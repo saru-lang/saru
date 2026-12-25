@@ -126,7 +126,7 @@ An answer has a status, the kind of its body, more headers and the body. `http.i
 
 To ask other servers, `http.get(address)` gives the reply to a single request. `http.client()` makes a client that keeps cookies and connections between requests, and `http.clientWith(hops, ms, most)` one with limits of your own; `c.send(e)` takes an `http.Errand`, which `http.errand(method, address, kind, body)` makes, and `c.open(e)` leaves the body to be read piece by piece with `c.read`. Forms with files are in `std.mime.multipart`, cookies in `std.net.http.cookiejar`.
 
-For HTTPS, `tls.identity` makes an identity from the bytes of a file with certificates and one with their key, both in PEM. `http.listenAndServeSecure(address, tls.Config([id], []), h)` then serves with it, and `http.serveSecure` takes a listener. With several identities, a client is shown the one for the host that it asks for.
+For HTTPS, `tls.identity` makes an identity from the bytes of a file with certificates and one with their key, both in PEM. `http.listenAndServeSecure(address, tls.config([id], []), h)` then serves with it, and `http.serveSecure` takes a listener. With several identities, a client is shown the one for the host that it asks for. `clients` in a `tls.Config` says which clients have to show a certificate, and with `keys` a client that comes back is known by a ticket. A client that shows a certificate, trusts others than the system does, or comes back with a ticket gives `net.Terms` to `net.dialSecureWith`.
 
 A service, below, is the choice when the state must survive a restart or laws are to speak of it. It answers one request after the other.
 

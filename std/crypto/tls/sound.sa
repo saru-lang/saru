@@ -12,13 +12,25 @@ proof encryptedSound(r: Received, m: Bytes, s: suites.Suite, group: Option[group
         case None:
             pass
         case Some(shared):
-            secret = nextSecret(s, firstSecret(s), shared)
-            seen = r.state.seen + m
-            nextShape(s, firstSecret(s), shared)
-            secretShape(s, secret, "c hs traffic", seen)
-            secretShape(s, secret, "s hs traffic", seen)
-            sideShape(s, secretFor(s, secret, "c hs traffic", seen))
-            sideShape(s, secretFor(s, secret, "s hs traffic", seen))
+            taken = valueOf(m[44:], 41, 0)
+            if taken is Some and (taken.value != [0, 0] or r.state.ticket is None or r.state.ticket.value.suite != s):
+                pass
+            else:
+                seen = r.state.seen + m
+                mut base = firstSecret(s)
+                if taken is Some:
+                    base = knownSecret(s, r.state.ticket.value.secret)
+                secret = nextSecret(s, base, shared)
+                nextShape(s, base, shared)
+                secretShape(s, secret, "c hs traffic", seen)
+                secretShape(s, secret, "s hs traffic", seen)
+                sideShape(s, secretFor(s, secret, "c hs traffic", seen))
+                sideShape(s, secretFor(s, secret, "s hs traffic", seen))
+
+proof retriedSound(r: Received, m: Bytes, s: suites.Suite):
+    require isSound(r.state) and r.state.stage is Hello and len(m) < longest
+    ensure isSound(retried(r, m, s).state)
+    assert isSound(broken(r, Wrong).state)
 
 proof answeredSound(r: Received, m: Bytes):
     require isSound(r.state) and len(m) < longest and (r.state.stage is Hello or r.state.stage is Repeat)
@@ -31,9 +43,13 @@ proof answeredSound(r: Received, m: Bytes):
                 case Repeat(suite, group):
                     if s == suite and m[6:38] != retry:
                         encryptedSound(r, m, s, group)
+                    else:
+                        assert isSound(broken(r, Wrong).state)
                 case _:
                     if m[6:38] != retry:
                         encryptedSound(r, m, s, None)
+                    else:
+                        retriedSound(r, m, s)
 
 proof extendedSound(r: Received, m: Bytes):
     require isSound(r.state) and r.state.stage is Extensions and 4 <= len(m) < longest
@@ -45,14 +61,47 @@ proof judgedSound(r: Received, m: Bytes, trusted: List[x509.Cert], now: int):
     ensure isSound(judged(r, m, trusted, now).state)
     pass
 
-proof provedSound(r: Received, m: Bytes):
+proof provedOne(r: Received, m: Bytes):
     require isSound(r.state) and r.state.stage is Proof
     ensure isSound(proved(r, m).state)
-    pass
+    t = r.state
+    assert isSound(broken(r, Wrong).state)
+    assert isSound(broken(r, Forged).state)
+    if len(m) < 8 or m[0] != 15 or binary.big(m, 6, 2) != len(m) - 8:
+        assert proved(r, m).state == broken(r, Wrong).state
+    elif t.key is Other or binary.big(m, 4, 2) != kindOf(t.key) or not x509.isSigned(t.key, claim(serverWords, t.ours.key.suite, t.seen), m[8:]):
+        assert proved(r, m).state == broken(r, Forged).state
+    else:
+        assert proved(r, m).state == t.with(stage = Finish, seen = t.seen + m)
+        assert isSound(t.with(stage = Finish, seen = t.seen + m))
+
+proof provedGuest(r: Received, m: Bytes):
+    require isSound(r.state) and r.state.stage is GuestProof
+    ensure isSound(proved(r, m).state)
+    t = r.state
+    assert isSound(broken(r, Wrong).state)
+    assert isSound(broken(r, Forged).state)
+    if len(m) < 8 or m[0] != 15 or binary.big(m, 6, 2) != len(m) - 8:
+        assert proved(r, m).state == broken(r, Wrong).state
+    elif t.key is Other or binary.big(m, 4, 2) != kindOf(t.key) or not x509.isSigned(t.key, claim(clientWords, t.ours.key.suite, t.seen), m[8:]):
+        assert proved(r, m).state == broken(r, Forged).state
+    else:
+        assert proved(r, m).state == t.with(stage = Confirm, seen = t.seen + m)
+        assert isSound(t.with(stage = Confirm, seen = t.seen + m))
+
+proof provedSound(r: Received, m: Bytes):
+    require isSound(r.state) and (r.state.stage is Proof or r.state.stage is GuestProof)
+    ensure isSound(proved(r, m).state)
+    if r.state.stage is Proof:
+        provedOne(r, m)
+    else:
+        assert r.state.stage is GuestProof
+        provedGuest(r, m)
 
 proof finishedSound(r: Received, m: Bytes):
     require isSound(r.state) and r.state.stage is Finish
     ensure isSound(finished(r, m).state)
+    assert isSound(broken(r, Forged).state) and isSound(broken(r, Worn).state)
     t = r.state
     s = t.ours.key.suite
     seen = t.seen + m
@@ -60,13 +109,31 @@ proof finishedSound(r: Received, m: Bytes):
     nextShape(s, t.secret, zeros(suites.width(s)))
     secretShape(s, secret, "c ap traffic", seen)
     secretShape(s, secret, "s ap traffic", seen)
+    assert len(secretFor(s, secret, "c ap traffic", seen)) == suites.width(s)
+    assert len(secretFor(s, secret, "s ap traffic", seen)) == suites.width(s)
     sideShape(s, secretFor(s, secret, "c ap traffic", seen))
     sideShape(s, secretFor(s, secret, "s ap traffic", seen))
+    last = finish(s, t.ours.secret, seen)
+    finishShape(s, t.ours.secret, seen)
+    secretShape(s, secret, "res master", seen + last)
+    assert len(ticketSecret(s, secret, seen + last)) == suites.width(s)
 
 proof confirmedSound(r: Received, m: Bytes):
     require isSound(r.state) and r.state.stage is Confirm
     ensure isSound(confirmed(r, m).state)
-    sideShape(r.state.ours.key.suite, r.state.secret)
+    assert isSound(broken(r, Forged).state)
+    t = r.state
+    s = t.ours.key.suite
+    seen = t.seen + m
+    assert len(t.secret) == suites.width(s)
+    secretShape(s, t.master, "res master", seen)
+    assert len(ticketSecret(s, t.master, seen)) == suites.width(s)
+    sideShape(s, t.secret)
+
+proof invitationSound(r: Received, m: Bytes, now: int):
+    require isSound(r.state) and r.state.stage is Open and 4 <= len(m) < longest
+    ensure isSound(invitation(r, m, now).state)
+    pass
 
 proof updatedSound(r: Received, m: Bytes):
     require isSound(r.state) and r.state.stage is Open
@@ -85,15 +152,33 @@ proof answerSound(r: Received, m: Bytes, isLast: bool, trusted: List[x509.Cert],
         case Extensions:
             extendedSound(r, m)
         case Certificates:
-            judgedSound(r, m, trusted, now)
+            if m[0] == 13 and r.state.asks is None:
+                assert isSound(requested(r, m).state)
+            else:
+                judgedSound(r, m, trusted, now)
+        case Guest(must):
+            assert isSound(guest(r, m, must, trusted, now).state)
         case Proof:
             provedSound(r, m)
+        case GuestProof:
+            provedSound(r, m)
         case Finish:
-            finishedSound(r, m)
+            if isLast:
+                finishedSound(r, m)
+            else:
+                assert isSound(broken(r, Wrong).state)
         case Confirm:
-            confirmedSound(r, m)
+            if isLast:
+                confirmedSound(r, m)
+            else:
+                assert isSound(broken(r, Wrong).state)
         case Open:
-            updatedSound(r, m)
+            if m[0] == 4:
+                invitationSound(r, m, now)
+            elif m[0] == 24 and isLast:
+                updatedSound(r, m)
+            else:
+                assert isSound(broken(r, Wrong).state)
         case _:
             pass
 

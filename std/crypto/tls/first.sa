@@ -38,6 +38,7 @@ impl offers(host: Bytes, protocols: List[Bytes], mine: Bytes, cookie: Bytes) -> 
     addExtension(mut out, 10, [0, 6, 0x11, 0xec, 0, 0x1d, 0, 0x17])
     addExtension(mut out, 13, "\x00\x10\x04\x03\x05\x03\x08\x07\x08\x04\x04\x01\x05\x01\x06\x01\x06\x03")
     addExtension(mut out, 43, [2, 3, 4])
+    addExtension(mut out, 45, [1, 1])
     addExtension(mut out, 51, measured(mine))
     if len(cookie) > 0:
         addExtension(mut out, 44, cookie)
@@ -47,6 +48,9 @@ impl offers(host: Bytes, protocols: List[Bytes], mine: Bytes, cookie: Bytes) -> 
 
 impl hello(host: Bytes, protocols: List[Bytes], chance: Bytes, mine: Bytes, cookie: Bytes) -> Bytes:
     offered = offers(host, protocols, mine, cookie)
+    return helloWith(chance, offered)
+
+impl helloWith(chance: Bytes, offered: Bytes) -> Bytes:
     mut body: Bytes = [3, 3]
     body.reserve(50 + len(offered))
     body.append(chance)
@@ -57,6 +61,28 @@ impl hello(host: Bytes, protocols: List[Bytes], chance: Bytes, mine: Bytes, cook
     out.reserve(4 + len(body))
     out.append(binary.asBig(len(body), 3))
     out.append(body)
+    return out
+
+impl binder(s: suites.Suite, secret: Bytes, before: Bytes) -> Bytes:
+    key = secretFor(s, knownSecret(s, secret), "res binder", "")
+    return suites.code(s, derived(s, key, "finished", "", suites.width(s)), suites.hashed(s, before))
+
+impl helloAgain(t: Ticket, protocols: List[Bytes], chance: Bytes, mine: Bytes, now: int) -> Bytes:
+    n = suites.width(t.suite)
+    age = ((now - t.at) * 1000 + t.more) % 0x100000000
+    mut names: Bytes = binary.asBig(len(t.ticket) + 6, 2)
+    names.append(binary.asBig(len(t.ticket), 2))
+    names.append(t.ticket)
+    names.append(binary.asBig(age, 4))
+    mut offered = offers(t.host, protocols, mine, "")
+    names.append(zeros(3 + n))
+    offered.append(extension(41, names))
+    whole = helloWith(chance, offered)
+    before = whole[:len(whole) - 3 - n]
+    mut out = before.own()
+    out.append(binary.asBig(n + 1, 2))
+    out.push(n)
+    out.append(binder(t.suite, t.secret, before))
     return out
 
 impl shares(asked: Option[groups.Group], secret: Bytes) -> Option[Bytes]:
@@ -74,11 +100,24 @@ impl shares(asked: Option[groups.Group], secret: Bytes) -> Option[Bytes]:
             out.append(share(groups.X25519, beyond(mixed, 1184)))
             return Some(out)
 
+impl first(host: Bytes, protocols: List[Bytes], message: Bytes, secret: Bytes, ticket: Option[Ticket]) -> Tls:
+    return Tls(Hello, host.own(), protocols.clone(), "", message.own(), secret.own(), x509.Other, nobody(), nobody(), "", "", "", "", 0, "", None, ticket.clone())
+
 impl start(host: Bytes, protocols: List[Bytes], chance: Bytes, secret: Bytes) -> Received:
     match shares(None, secret):
         case Some(mine):
             message = hello(host, protocols, chance, mine, "")
             first = plain(greetingKind, 1, message)
-            return Received(Tls(Hello, host.own(), protocols.clone(), "", message, secret.own(), x509.Other, nothingYet(), nothingYet(), "", ""), first, "")
+            return Received(Tls(Hello, host.own(), protocols.clone(), "", message, secret.own(), x509.Other, nobody(), nobody(), "", "", "", "", 0, "", None, None), first, "")
         case None:
-            return Received(Tls(Hello, "", [], "", "", "", x509.Other, nothingYet(), nothingYet(), "", ""), "", "")
+            return Received(Tls(Hello, "", [], "", "", "", x509.Other, nobody(), nobody(), "", "", "", "", 0, "", None, None), "", "")
+
+impl startAgain(ticket: Ticket, protocols: List[Bytes], chance: Bytes, secret: Bytes, now: int) -> Received:
+    mineOpt = shares(None, secret)
+    match mineOpt:
+        case Some(mine):
+            message = helloAgain(ticket, protocols, chance, mine, now)
+            state = first(ticket.host, protocols, message, secret, Some(ticket.clone()))
+            return Received(state, plain(greetingKind, 1, message), "")
+        case None:
+            return Received(first(ticket.host, protocols, "", secret, Some(ticket.clone())), "", "")

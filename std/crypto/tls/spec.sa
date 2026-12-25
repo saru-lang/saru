@@ -7,8 +7,9 @@
 #   send       gives the bytes that carry data
 #
 # The two agree on a key with X25519 and ML-KEM together, or with X25519 or P-256
-# alone, and encrypt with AES in the mode GCM or with ChaCha20 and Poly1305. The server must show a certificate for the
-# host. No time that anything here takes is proved not to tell a secret.
+# alone, and encrypt with AES in the mode GCM or with ChaCha20 and Poly1305. The
+# server must show a certificate for the host, and may ask the client for one. A
+# client that comes again can show a ticket of the last time in place of all that. No time that anything here takes is proved not to tell a secret.
 
 use std.crypto.x509
 use std.encoding.binary
@@ -25,6 +26,9 @@ type Side(secret: Bytes, key: suites.Key, nonce: Bytes, count: int)
 type Stage = Hello
     | Repeat(suite: suites.Suite, group: Option[groups.Group])  # the server wants the first message once more, with a key for this group alone
     | Extensions | Certificates | Proof | Finish | Open
+    | Show(kinds: Bytes)  # the client has to call show, for which these kinds of signatures will do
+    | Guest(must: bool)  # a server waits for the certificates of the client, who may have none unless it must
+    | GuestProof
     | Confirm  # a server waits for the client to show that it saw the same messages
     | Closed  # the other side has said that no more comes
     | Broken(why: Why)
@@ -32,16 +36,34 @@ type Why = Refused  # the other side gave up
     | Wrong  # a message that is not as it must be
     | Forged  # somebody changed or made up what came
     | Untrusted(why: x509.Problem)
+    | Nameless  # a client that has to show a certificate has none
     | Worn  # the keys have served too often
+
+# What lets a client begin again with a server that it has talked to. It is as secret
+# as a key. key and peer are what the server showed then. more hides how old the
+# ticket is, at is when it came, and until when it ends.
+type Ticket(host: Bytes, suite: suites.Suite, secret: Bytes, ticket: Bytes, more: int, at: int, until: int, key: x509.Key, peer: Bytes)
+
+private const mostTicket = 8000  # bytes of a ticket, so that it fits into the first message
+
+fn isTicket(t: Ticket) -> bool:
+    return 0 < len(t.host) <= 253 and len(t.secret) == suites.width(t.suite) and 0 < len(t.ticket) <= mostTicket
+        and 0 <= t.more < 0x100000000 and 0 <= t.at <= t.until < 0x2000000000000 and t.key != x509.Other
 
 # seen is all messages of the greeting so far, and secret what the next keys
 # come from. protocols are those that the client offers for what follows, and
 # protocol is the one that was chosen, or "". input is the start of a record of
 # which the rest has not come, and message the start of a message.
 # Up to the answer of the server, secret is what a client keeps for all groups.
-# A server has no host, and in Confirm its secret is the one from which the keys
-# of the client come next.
-type Tls(stage: Stage, host: Bytes, protocols: List[Bytes], protocol: Bytes, seen: Bytes, secret: Bytes, key: x509.Key, ours: Side, theirs: Side, input: Bytes, message: Bytes):
+# A server has no host, and until it is open its secret is the one from which the
+# keys of the client come next, as is that of a client in Show. master is what the
+# secret for tickets comes from, which secret is in Open.
+#
+# peer is the certificate that the other side has shown, or "", and until when that
+# ends. visited is the host that a client asked the server for. asks is what the
+# server wants to see of the client. ticket is the one that a client offers, and later
+# the last one that it was given.
+type Tls(stage: Stage, host: Bytes, protocols: List[Bytes], protocol: Bytes, seen: Bytes, secret: Bytes, key: x509.Key, ours: Side, theirs: Side, input: Bytes, message: Bytes, master: Bytes, peer: Bytes, until: int, visited: Bytes, asks: Option[Bytes], ticket: Option[Ticket]):
     # Takes whatever came. reply is what to send now, and data the data that
     # came; what they held before is gone. trusted are the certificates to rely
     # on, and now is the time in seconds since 1970.
@@ -53,6 +75,23 @@ type Tls(stage: Stage, host: Bytes, protocols: List[Bytes], protocol: Bytes, see
     fn send(mut self, data: Bytes, mut reply: Bytes):
         require isSound(self) and self.stage is Open
         ensure isSound(self) and Sent(self, reply) == sent(old(self), data)
+
+    # Says who the client is, when the server has asked for that. chance is 32 bytes
+    # that nobody can foresee. The result is the signature, or "" if there is no
+    # identity or none that the server can check. Then the client has shown nobody,
+    # and it is for the server to say whether that will do.
+    fn show(mut self, id: Option[Identity], chance: Bytes, mut reply: Bytes) -> Bytes:
+        require isSound(self) and self.stage is Show and len(chance) == 32 and (id is None or isFit(id.value))
+        ensure isSound(self) and len(result) <= 1024 and Sent(self, reply) == introduced(old(self), id, result)
+        ensure result == "" or id is Some and x509.isSigned(x509.public(id.value.key),
+            claim(clientWords, old(self).ours.key.suite, old(self).seen + certificateText(id.value.chain)), result)
+
+    # Gives a client a ticket with which it can come again. key is one of those in
+    # Config, chance 24 bytes that nobody can foresee, and now the time in seconds since
+    # 1970.
+    fn invite(mut self, key: Bytes, chance: Bytes, now: int, mut reply: Bytes):
+        require isSound(self) and self.stage is Open and self.host == "" and len(key) == 32 and len(chance) == 24 and 0 <= now < 0x1000000000000
+        ensure isSound(self) and Sent(self, reply) == invited(old(self), key, chance, now)
 
     # Tells the other side that no more comes.
     fn finishSending(mut self, mut reply: Bytes):
@@ -98,6 +137,14 @@ private fn nextSecret(s: suites.Suite, secret: Bytes, mixedIn: Bytes) -> Bytes:
 
 private fn firstSecret(s: suites.Suite) -> Bytes:
     return suites.extracted(s, "", zeros(suites.width(s)))
+
+# What the secrets begin with if a ticket gives one that both sides know.
+private fn knownSecret(s: suites.Suite, secret: Bytes) -> Bytes:
+    return suites.extracted(s, "", secret)
+
+# What the secrets of tickets come from, when all messages of the greeting are there.
+private fn ticketSecret(s: suites.Suite, master: Bytes, seen: Bytes) -> Bytes:
+    return secretFor(s, master, "res master", seen)
 
 # The message that shows that who has the secret has seen the same messages.
 private fn finish(s: suites.Suite, secret: Bytes, seen: Bytes) -> Bytes:
@@ -184,14 +231,33 @@ private fn offers(host: Bytes, protocols: List[Bytes], mine: Bytes, cookie: Byte
         + extension(10, [0, 6, 0x11, 0xec, 0, 0x1d, 0, 0x17])  # all groups
         + extension(13, "\x00\x10\x04\x03\x05\x03\x08\x07\x08\x04\x04\x01\x05\x01\x06\x01\x06\x03")  # kinds of signatures
         + extension(43, [2, 3, 4])  # TLS 1.3
+        + extension(45, [1, 1])  # tickets will do, together with a new key
         + extension(51, binary.asBig(len(mine), 2) + mine)
         + (extension(44, cookie) if cookie != "" else "")
         + (extension(16, binary.asBig(len(named(protocols, len(protocols))), 2) + named(protocols, len(protocols))) if len(protocols) > 0 else "")
 
 private fn hello(host: Bytes, protocols: List[Bytes], chance: Bytes, mine: Bytes, cookie: Bytes) -> Bytes:
-    offered = offers(host, protocols, mine, cookie)
+    return helloWith(chance, offers(host, protocols, mine, cookie))
+
+private fn helloWith(chance: Bytes, offered: Bytes) -> Bytes:
     body = [3, 3] + chance + [0, 0, 6, 0x13, 1, 0x13, 2, 0x13, 3, 1, 0] + binary.asBig(len(offered), 2) + offered
     return [1] + binary.asBig(len(body), 3) + body
+
+# The part of the first message that shows that its sender knows the secret of a
+# ticket, where before is all ahead of it.
+private fn binder(s: suites.Suite, secret: Bytes, before: Bytes) -> Bytes:
+    key = secretFor(s, knownSecret(s, secret), "res binder", "")
+    return suites.code(s, derived(s, key, "finished", "", suites.width(s)), suites.hashed(s, before))
+
+# The first message with a ticket, which stands at its end.
+private fn helloAgain(t: Ticket, protocols: List[Bytes], chance: Bytes, mine: Bytes, now: int) -> Bytes:
+    require isTicket(t) and t.at <= now < t.until
+    n = suites.width(t.suite)
+    age = ((now - t.at) * 1000 + t.more) % 0x100000000
+    names = binary.asBig(len(t.ticket) + 6, 2) + binary.asBig(len(t.ticket), 2) + t.ticket + binary.asBig(age, 4)
+    whole = helloWith(chance, offers(t.host, protocols, mine, "") + extension(41, names + zeros(3 + n)))
+    before = whole[:len(whole) - 3 - n]
+    return before + binary.asBig(n + 1, 2) + [n] + binder(t.suite, t.secret, before)
 
 private fn plain(kind: int, version: int, message: Bytes) -> Bytes:
     require 0 <= kind < 256 and 0 <= version < 256
@@ -201,6 +267,7 @@ fn isSound(t: Tls) -> bool:
     return len(t.host) <= 253 and areNames(t.protocols) and isSide(t.ours) and isSide(t.theirs) and t.ours.key.suite == t.theirs.key.suite
         and (t.stage is Broken or len(t.secret) == (groups.kept if t.stage is Hello or t.stage is Repeat else suites.width(t.ours.key.suite)))
         and (not (t.stage is Hello) or len(t.seen) >= 38)
+        and (t.ticket is None or isTicket(t.ticket.value)) and len(t.visited) <= 253 and 0 <= t.until
         and len(t.input) < 65540 and len(t.message) < longest
 
 private fn nobody() -> Side:
@@ -213,7 +280,18 @@ fn start(host: Bytes, protocols: List[Bytes], chance: Bytes, secret: Bytes) -> r
     require 0 < len(host) <= 253 and areNames(protocols) and len(chance) == 32 and len(secret) == groups.kept
     ensure isSound(r.state)
     message = hello(host, protocols, chance, shares(None, secret).value, "")
-    return Received(Tls(Hello, host, protocols, "", message, secret, x509.Other, nobody(), nobody(), "", ""), plain(greetingKind, 1, message), "")
+    return Received(first(host, protocols, message, secret, None), plain(greetingKind, 1, message), "")
+
+private fn first(host: Bytes, protocols: List[Bytes], message: Bytes, secret: Bytes, ticket: Option[Ticket]) -> Tls:
+    return Tls(Hello, host, protocols, "", message, secret, x509.Other, nobody(), nobody(), "", "", "", "", 0, "", None, ticket)
+
+# The same for a client that has a ticket. The server may take it, or go on as if there
+# were none.
+fn startAgain(ticket: Ticket, protocols: List[Bytes], chance: Bytes, secret: Bytes, now: int) -> r: Received:
+    require isTicket(ticket) and ticket.at <= now < ticket.until and areNames(protocols) and len(chance) == 32 and len(secret) == groups.kept
+    ensure isSound(r.state)
+    message = helloAgain(ticket, protocols, chance, shares(None, secret).value, now)
+    return Received(first(ticket.host, protocols, message, secret, Some(ticket)), plain(greetingKind, 1, message), "")
 
 # The answers. Each message has its kind, its length in three bytes and as many bytes.
 
@@ -273,16 +351,21 @@ private fn encrypted(r: Received, m: Bytes, s: suites.Suite, asked: Option[group
         case None:
             return broken(r, Wrong)
         case Some(shared):
-            secret = nextSecret(s, firstSecret(s), shared)
             seen = t.seen + m
-            return r.with(state = t.with(stage = Extensions, seen = seen, secret = secret,
+            taken = valueOf(m[44:], 41, 0)
+            if taken is Some and (taken.value != [0, 0] or t.ticket is None or t.ticket.value.suite != s):
+                return broken(r, Wrong)
+            # Who the server is, the ticket says then.
+            known = t.with(ticket = None) if taken is None else t.with(ticket = None, key = t.ticket.value.key, peer = t.ticket.value.peer, until = t.ticket.value.until)
+            secret = nextSecret(s, firstSecret(s) if taken is None else knownSecret(s, t.ticket.value.secret), shared)
+            return r.with(state = known.with(stage = Extensions, seen = seen, secret = secret,
                 ours = side(s, secretFor(s, secret, "c hs traffic", seen)),
                 theirs = side(s, secretFor(s, secret, "s hs traffic", seen))))
 
 # Begins again, with a key for the group that the server asks for, and with what
-# it wants to see again. It must want one of the two, and P-256 is the only group
-# for which the client has offered to make a key and sent none. The first message counts by
-# its hash alone from now on.
+# it wants to see again, but without a ticket. It must want one of the two, and P-256 is
+# the only group for which the client has offered to make a key and sent none. The first
+# message counts by its hash alone from now on.
 private fn retried(r: Received, m: Bytes, s: suites.Suite) -> Received:
     require 44 <= len(m) < longest and len(r.state.secret) == groups.kept and len(r.state.seen) >= 38
     t = r.state
@@ -296,7 +379,7 @@ private fn retried(r: Received, m: Bytes, s: suites.Suite) -> Received:
             return broken(r, Wrong)
         case Some(mine):
             second = hello(t.host, t.protocols, t.seen[6:38], mine, cookie.value if cookie is Some else "")
-            return r.with(state = t.with(stage = Repeat(s, asked), seen = hashOnly(s, t.seen) + m + second),
+            return r.with(state = t.with(ticket = None, stage = Repeat(s, asked), seen = hashOnly(s, t.seen) + m + second),
                 reply = r.reply + plain(greetingKind, 3, second))
 
 private fn hashOnly(s: suites.Suite, m: Bytes) -> Bytes:
@@ -308,7 +391,7 @@ private fn extended(r: Received, m: Bytes) -> Received:
     t = r.state
     if m[0] != 8 or len(m) < 6 or binary.big(m, 4, 2) != len(m) - 6:
         return broken(r, Wrong)
-    next = t.with(stage = Certificates, seen = t.seen + m)
+    next = t.with(stage = Certificates if t.key is Other else Finish, seen = t.seen + m)
     match valueOf(m[6:], 16, 0):
         case None:
             return r.with(state = next)
@@ -332,18 +415,51 @@ private fn certificates(m: Bytes, at: int) -> List[Bytes]:
         return []
     return [m[at + 3:end]] + certificates(m, after)
 
+# The server asks who the client is.
+private fn requested(r: Received, m: Bytes) -> Received:
+    require 4 <= len(m) < longest
+    if len(m) < 7 or m[4] != 0 or binary.big(m, 5, 2) != len(m) - 7:
+        return broken(r, Wrong)
+    match valueOf(m[7:], 13, 0):
+        case None:
+            return broken(r, Wrong)
+        case Some(kinds):
+            return r.with(state = r.state.with(seen = r.state.seen + m, asks = Some(kinds[2:])))
+
+private fn untilOf(certificate: Bytes) -> int:
+    c = x509.read(certificate)
+    return c.value.until if c is Some and c.value.until >= 0 else 0
+
 private fn judged(r: Received, m: Bytes, trusted: List[x509.Cert], now: int) -> Received:
     if len(m) < 8 or m[0] != 11 or m[4] != 0 or binary.big(m, 5, 3) != len(m) - 8:
         return broken(r, Wrong)
     match x509.judge(r.state.host, certificates(m, 8), trusted, now):
         case Ok(key):
-            return r.with(state = r.state.with(stage = Proof, seen = r.state.seen + m, key = key))
+            own = certificates(m, 8)[0]
+            return r.with(state = r.state.with(stage = Proof, seen = r.state.seen + m, key = key, peer = own, until = untilOf(own)))
         case Err(why):
             return broken(r, Untrusted(why))
 
-# What the server signs, to show that the certificate is its own.
-private fn claim(s: suites.Suite, seen: Bytes) -> Bytes:
-    return [' ' for i in range(64)] + "TLS 1.3, server CertificateVerify" + [0] + suites.hashed(s, seen)
+# The certificates of a client, or none.
+private fn guest(r: Received, m: Bytes, must: bool, trusted: List[x509.Cert], now: int) -> Received:
+    if len(m) < 8 or m[0] != 11 or m[4] != 0 or binary.big(m, 5, 3) != len(m) - 8:
+        return broken(r, Wrong)
+    t = r.state
+    if len(m) == 8:
+        return broken(r, Nameless) if must else r.with(state = t.with(stage = Confirm, seen = t.seen + m))
+    match x509.judgeClient(certificates(m, 8), trusted, now):
+        case Ok(key):
+            own = certificates(m, 8)[0]
+            return r.with(state = t.with(stage = GuestProof, seen = t.seen + m, key = key, peer = own, until = untilOf(own)))
+        case Err(why):
+            return broken(r, Untrusted(why))
+
+private const serverWords = "TLS 1.3, server CertificateVerify"
+private const clientWords = "TLS 1.3, client CertificateVerify"
+
+# What a side signs, to show that the certificate is its own.
+private fn claim(words: Bytes, s: suites.Suite, seen: Bytes) -> Bytes:
+    return [' ' for i in range(64)] + words + [0] + suites.hashed(s, seen)
 
 # The number of the kind of signatures that a key makes, or 0.
 private fn kindOf(k: x509.Key) -> int:
@@ -351,7 +467,7 @@ private fn kindOf(k: x509.Key) -> int:
         case Rsa(key):
             return 0x0804
         case Ec(curve, point):
-            return 0x0403 if curve is P256 else 0x0503
+            return 0x0403 if curve is P256 else 0x0503 if curve is P384 else 0x0603
         case Ed(point):
             return 0x0807
         case Other:
@@ -361,11 +477,12 @@ private fn proved(r: Received, m: Bytes) -> Received:
     t = r.state
     if len(m) < 8 or m[0] != 15 or binary.big(m, 6, 2) != len(m) - 8:
         return broken(r, Wrong)
-    if t.key is Other or binary.big(m, 4, 2) != kindOf(t.key) or not x509.isSigned(t.key, claim(t.ours.key.suite, t.seen), m[8:]):
+    if t.key is Other or binary.big(m, 4, 2) != kindOf(t.key) or not x509.isSigned(t.key, claim(serverWords if t.stage is Proof else clientWords, t.ours.key.suite, t.seen), m[8:]):
         return broken(r, Forged)
-    return r.with(state = t.with(stage = Finish, seen = t.seen + m))
+    return r.with(state = t.with(stage = Finish if t.stage is Proof else Confirm, seen = t.seen + m))
 
-# The server has shown that it saw the same messages, and so does the client.
+# The server has shown that it saw the same messages, and so does the client, unless it
+# has to say who it is before that. Data can come from the server already.
 private fn finished(r: Received, m: Bytes) -> Received:
     t = r.state
     s = t.ours.key.suite
@@ -375,10 +492,26 @@ private fn finished(r: Received, m: Bytes) -> Received:
         return broken(r, Worn)
     seen = t.seen + m
     secret = nextSecret(s, t.secret, zeros(suites.width(s)))
-    return Received(t.with(stage = Open, seen = "", secret = zeros(suites.width(s)),
-            ours = side(s, secretFor(s, secret, "c ap traffic", seen)),
-            theirs = side(s, secretFor(s, secret, "s ap traffic", seen))),
-        r.reply + wrapped(t.ours, greetingKind, finish(s, t.ours.secret, seen)), r.data)
+    theirs = side(s, secretFor(s, secret, "s ap traffic", seen))
+    if t.asks is Some:
+        return r.with(state = t.with(stage = Show(t.asks.value), asks = None, seen = seen, secret = secretFor(s, secret, "c ap traffic", seen), master = secret, theirs = theirs))
+    last = finish(s, t.ours.secret, seen)
+    return Received(t.with(stage = Open, seen = "", secret = ticketSecret(s, secret, seen + last),
+            ours = side(s, secretFor(s, secret, "c ap traffic", seen)), theirs = theirs),
+        r.reply + wrapped(t.ours, greetingKind, last), r.data)
+
+# What a client says that was asked who it is. An empty list of certificates stands for
+# nobody.
+fn introduced(t: Tls, id: Option[Identity], signature: Bytes) -> r: Sent:
+    require isSound(t) and t.stage is Show and len(signature) <= 1024 and (id is None or isFit(id.value)) and (signature == "" or id is Some)
+    s = t.ours.key.suite
+    who = "\x0b\x00\x00\x04\x00\x00\x00\x00" if signature == "" else certificateText(id.value.chain) + proofText(id.value.key, signature)
+    whole = who + finish(s, t.ours.secret, t.seen + who)
+    n = (len(whole) + pieceLimit - 1) // pieceLimit
+    if t.ours.count + n > limit:
+        return Sent(t.with(stage = Broken(Worn)), "")
+    return Sent(t.with(stage = Open, seen = "", secret = ticketSecret(s, t.master, t.seen + whole), master = "", ours = side(s, t.secret)),
+        pieces(t.ours, greetingKind, whole, n))
 
 # The client has shown that it saw the same messages.
 private fn confirmed(r: Received, m: Bytes) -> Received:
@@ -386,7 +519,27 @@ private fn confirmed(r: Received, m: Bytes) -> Received:
     s = t.ours.key.suite
     if m != finish(s, t.theirs.secret, t.seen):
         return broken(r, Forged)
-    return r.with(state = t.with(stage = Open, seen = "", secret = zeros(suites.width(s)), theirs = side(s, t.secret)))
+    return r.with(state = t.with(stage = Open, seen = "", secret = ticketSecret(s, t.master, t.seen + m), master = "", theirs = side(s, t.secret)))
+
+# A ticket for a later visit. One that is not kept does no harm.
+private fn invitation(r: Received, m: Bytes, now: int) -> Received:
+    require 4 <= len(m) < longest and len(r.state.secret) == suites.width(r.state.ours.key.suite)
+    t = r.state
+    at = 13 + m[12] if len(m) > 13 else 0
+    if t.host == "" or at == 0 or at + 4 > len(m) or at + 4 + binary.big(m, at, 2) > len(m):
+        return broken(r, Wrong)
+    ticket = m[at + 2:at + 2 + binary.big(m, at, 2)]
+    lasts = binary.big(m, 4, 4)
+    end = least(now + least(lasts, longestVisit), t.until)
+    s = t.ours.key.suite
+    secret = derived(s, t.secret, "resumption", m[13:at], suites.width(s))
+    made = Ticket(t.host, s, secret, ticket, binary.big(m, 8, 4), now, end, t.key, t.peer)
+    return r.with(state = t.with(ticket = Some(made))) if now < end and isTicket(made) else r
+
+private const longestVisit = 604800  # how many seconds a ticket may last, which are 7 days
+
+private fn least(a: int, b: int) -> int:
+    return a if a < b else b
 
 private fn renewed(s: Side) -> Side:
     return side(s.key.suite, derived(s.key.suite, s.secret, "traffic upd", "", suites.width(s.key.suite)))
@@ -414,8 +567,12 @@ private fn answer(r: Received, m: Bytes, isLast: bool, trusted: List[x509.Cert],
         case Extensions:
             return extended(r, m)
         case Certificates:
-            return judged(r, m, trusted, now)
+            return requested(r, m) if m[0] == 13 and r.state.asks is None else judged(r, m, trusted, now)
+        case Guest(must):
+            return guest(r, m, must, trusted, now)
         case Proof:
+            return proved(r, m)
+        case GuestProof:
             return proved(r, m)
         case Finish:
             return finished(r, m) if isLast else broken(r, Wrong)
@@ -423,8 +580,10 @@ private fn answer(r: Received, m: Bytes, isLast: bool, trusted: List[x509.Cert],
             return confirmed(r, m) if isLast else broken(r, Wrong)
         case Open:
             if m[0] == 4:
-                return r  # a ticket for a later visit, which is not used
+                return invitation(r, m, now)
             return updated(r, m) if m[0] == 24 and isLast else broken(r, Wrong)
+        case Show(kinds):
+            return broken(r, Wrong)
         case _:
             return r
 
@@ -445,6 +604,10 @@ private fn answers(r: Received, s: Bytes, at: int, trusted: List[x509.Cert], now
         return r.with(state = r.state.with(message = s[at:]))
     return answers(answer(r, s[at:end], end == len(s), trusted, now), s, end, trusted, now)
 
+# Whether data can come.
+private fn isFlowing(s: Stage) -> bool:
+    return s is Open or s is Show
+
 private fn content(r: Received, kind: int, data: Bytes, trusted: List[x509.Cert], now: int) -> Received:
     t = r.state
     if kind == greetingKind and data != "":
@@ -452,13 +615,13 @@ private fn content(r: Received, kind: int, data: Bytes, trusted: List[x509.Cert]
     if t.message != "":
         return broken(r, Wrong)
     if kind == alertKind:
-        return r.with(state = t.with(stage = Closed)) if data == [1, 0] and t.stage is Open else broken(r, Refused)
-    return r.with(data = r.data + data) if kind == dataKind and t.stage is Open else broken(r, Wrong)
+        return r.with(state = t.with(stage = Closed)) if data == [1, 0] and isFlowing(t.stage) else broken(r, Refused)
+    return r.with(data = r.data + data) if kind == dataKind and isFlowing(t.stage) else broken(r, Wrong)
 
 # Old equipment on the way may want to see a record of kind 20, which says nothing.
 private fn record(r: Received, whole: Bytes, trusted: List[x509.Cert], now: int) -> Received:
     t = r.state
-    if whole[0] == 20 and whole[5:] == [1] and not (t.stage is Open):
+    if whole[0] == 20 and whole[5:] == [1] and not isFlowing(t.stage):
         return r
     if t.stage is Hello or t.stage is Repeat:
         return content(r, whole[0], whole[5:], trusted, now)
@@ -545,18 +708,113 @@ private fn areShort(chain: List[Bytes]) -> bool:
 fn isFit(id: Identity) -> bool:
     return areShort(id.chain)
 
+# Which clients a server lets in. The certificate of a client has to be backed by one of
+# those that are trusted.
+type Clients = Anyone  # and does not ask who they are
+    | Welcome(trusted: List[x509.Cert])  # and asks who they are, but some have no certificate
+    | Named(trusted: List[x509.Cert])  # only those with a certificate
+
 # How a server presents itself. It shows the first identity that is for the host
 # that a client asks for, or else the first one. protocols are names such as
-# "h2" for what it can talk once the connection is open, the best first.
-type Config(identities: List[Identity], protocols: List[Bytes])
+# "h2" for what it can talk once the connection is open, the best first. With keys, a
+# client can come again without the whole greeting. Each has 32 bytes that nobody can
+# foresee; the first one seals tickets, and the others still open those that they have
+# sealed. New keys are needed when other clients are let in.
+type Config(identities: List[Identity], protocols: List[Bytes], clients: Clients, keys: List[Bytes])
+
+# Lets anyone in and gives no tickets.
+fn config(identities: List[Identity], protocols: List[Bytes]) -> Config:
+    return Config(identities, protocols, Anyone, [])
 
 fn isReady(by: Config) -> bool:
     return len(by.identities) > 0 and all(isFit(id) for id in by.identities) and areNames(by.protocols)
+        and all(len(k) == 32 for k in by.keys)
+
+# What a client was when it got its ticket, which holds all of this under a key that
+# only the server knows.
+type Past(suite: suites.Suite, secret: Bytes, at: int, until: int, host: Bytes, peer: Bytes)
+
+fn isPast(p: Past) -> bool:
+    return len(p.secret) == suites.width(p.suite) and 0 <= p.at < 0x1000000000000 and 0 <= p.until < 0x2000000000000
+        and len(p.host) <= 253 and len(p.peer) <= 0x20000
+        and all(0 <= b < 256 for b in p.secret) and all(0 <= b < 256 for b in p.host) and all(0 <= b < 256 for b in p.peer)
+
+private fn pastText(p: Past) -> Bytes:
+    require isPast(p)
+    return binary.asBig(suites.number(p.suite), 2) + binary.asBig(p.at, 8) + binary.asBig(p.until, 8)
+        + [len(p.secret)] + p.secret + [len(p.host)] + p.host + p.peer
+
+private fn pastFrom(s: Bytes) -> Option[Past]:
+    if len(s) < 20:
+        return None
+    suite = try suites.numbered(binary.big(s, 0, 2))
+    at = 19 + s[18]
+    if s[18] != suites.width(suite) or at >= len(s) or at + 1 + s[at] > len(s):
+        return None
+    p = Past(suite, s[19:at], binary.big(s, 2, 8), binary.big(s, 10, 8), s[at + 1:at + 1 + s[at]], s[at + 1 + s[at]:])
+    return Some(p) if isPast(p) else None
+
+law pastComesBack(p: Past):
+    require isPast(p)
+    ensure pastFrom(pastText(p)) == Some(p)
+
+# chance is 12 bytes.
+private fn sealedPast(p: Past, key: Bytes, chance: Bytes) -> Bytes:
+    require len(key) == 32 and len(chance) == 12 and isPast(p)
+    return chance + suites.key(suites.Aes256, key).seal(chance, "", pastText(p))
+
+# What a ticket holds that one of the first n keys has sealed.
+private fn openedPast(keys: List[Bytes], ticket: Bytes, n: int) -> Option[Past]:
+    decreases n
+    require all(len(k) == 32 for k in keys) and len(ticket) < 0x100000
+    if n <= 0 or n > len(keys) or len(ticket) < 12:
+        return None
+    before = openedPast(keys, ticket, n - 1)
+    if before is Some:
+        return before
+    return pastFrom(try suites.key(suites.Aes256, keys[n - 1]).unseal(ticket[:12], "", ticket[12:]))
+
+# The ticket goes out in a message with how long it lasts, a number that hides its age,
+# and one that makes its secret differ from those of others.
+fn invited(t: Tls, key: Bytes, chance: Bytes, now: int) -> r: Sent:
+    require isSound(t) and t.stage is Open and len(key) == 32 and len(chance) == 24 and 0 <= now < 0x1000000000000
+    s = t.ours.key.suite
+    end = least(now + longestVisit, t.until) if t.peer != "" else now + longestVisit
+    past = Past(s, derived(s, t.secret, "resumption", chance[16:], suites.width(s)), now, end, t.visited, t.peer)
+    if end <= now or not isPast(past) or len(sealedPast(past, key, chance[:12])) > mostTicket:
+        return Sent(t, "")
+    if t.ours.count >= limit:
+        return Sent(t.with(stage = Broken(Worn)), "")
+    ticket = sealedPast(past, key, chance[:12])
+    body = binary.asBig(end - now, 4) + chance[12:16] + [8] + chance[16:] + binary.asBig(len(ticket), 2) + ticket + [0, 0]
+    return Sent(t.with(ours = used(t.ours)), wrapped(t.ours, greetingKind, [4] + binary.asBig(len(body), 3) + body))
 
 # What a client offers: how to encrypt, its public key for a group, the kinds of
 # signatures it can check, a text that it wants to see again, the host that it
-# asks for, or "", and names of protocols.
-type Offer(suite: suites.Suite, group: groups.Group, public: Bytes, kinds: Bytes, session: Bytes, host: Bytes, protocols: List[Bytes])
+# asks for, or "", names of protocols, and a ticket.
+type Offer(suite: suites.Suite, group: groups.Group, public: Bytes, kinds: Bytes, session: Bytes, host: Bytes, protocols: List[Bytes], visit: Option[Visit])
+
+# A ticket, what shows that the client knows its secret, and how many bytes at the end of
+# the message that does not cover.
+type Visit(ticket: Bytes, binder: Bytes, tail: int)
+
+private fn isMeasured(v: Option[Visit]) -> bool:
+    return v is None or 0 <= v.value.tail and len(v.value.ticket) <= mostTicket
+
+# Only the first ticket of a client counts, and none if the client does not want to use
+# it together with a new key.
+private fn visitOf(value: Option[Bytes], ways: Option[Bytes]) -> Option[Visit]:
+    v = try value
+    known = try ways
+    if not 1 in known[1:] or len(v) < 2:
+        return None
+    at = 2 + binary.big(v, 0, 2)
+    if at < 8 or at + 3 > len(v) or at + 2 + binary.big(v, at, 2) != len(v):
+        return None
+    n = binary.big(v, 2, 2)
+    if n < 0 or 8 + n > at or n > mostTicket or at + 3 + v[at + 2] > len(v):
+        return None
+    return Some(Visit(v[4:4 + n], v[at + 3:at + 3 + v[at + 2]], len(v) - at))
 
 # Why a client is turned away, as the number of an alert.
 private const unexpected = 10
@@ -635,7 +893,7 @@ private fn chosen(session: Bytes, ways: Bytes, extensions: Bytes) -> Reading:
                 return Unfit(noCommon)
             match keyAmong(keys.value[2:]):
                 case Some(k):
-                    return Offered(Offer(s, k.group, k.public, kinds.value[2:], session, hostOf(valueOf(extensions, 0, 0)), protocolsOf(valueOf(extensions, 16, 0))))
+                    return Offered(Offer(s, k.group, k.public, kinds.value[2:], session, hostOf(valueOf(extensions, 0, 0)), protocolsOf(valueOf(extensions, 16, 0)), visitOf(valueOf(extensions, 41, 0), valueOf(extensions, 45, 0))))
                 case None:
                     group = groupAmong(known.value[2:])
                     return Unfit(noCommon) if group is None else Without(s, group.value, session)
@@ -714,16 +972,29 @@ private fn dealOf(by: Config, o: Offer) -> Deal:
     protocol = protocolFor(by.protocols, o.protocols, 0)
     return Refusal(noProtocol) if protocol is None else Agreed(Choice(id.value, protocol.value))
 
-private fn choice(s: suites.Suite, session: Bytes, chance: Bytes, mine: Bytes) -> Bytes:
+# The ticket of the client if it still counts for this server. said is all that was said
+# before, and m the message with the ticket.
+private fn pastOf(by: Config, o: Offer, said: Bytes, m: Bytes, now: int) -> Option[Past]:
+    require isReady(by) and isMeasured(o.visit)
+    v = try o.visit
+    p = try openedPast(by.keys, v.ticket, len(by.keys))
+    if p.suite != o.suite or p.host != o.host or not p.at <= now < p.until or v.tail > len(m):
+        return None
+    if by.clients is Named and p.peer == "" or by.clients is Anyone and p.peer != "":
+        return None
+    return Some(p) if binder(p.suite, p.secret, said + m[:len(m) - v.tail]) == v.binder else None
+
+# again says that the server takes the ticket.
+private fn choice(s: suites.Suite, session: Bytes, chance: Bytes, mine: Bytes, again: bool) -> Bytes:
     require len(chance) == 32 and len(session) <= 32 and len(mine) <= 1200
-    more = extension(43, [3, 4]) + extension(51, mine)
+    more = extension(43, [3, 4]) + extension(51, mine) + (extension(41, [0, 0]) if again else "")
     body = [3, 3] + chance + [len(session)] + session + binary.asBig(suites.number(s), 2) + [0] + binary.asBig(len(more), 2) + more
     return [2] + binary.asBig(len(body), 3) + body
 
 # The message that asks the client to begin once more, with a key for this group.
 private fn onceMore(s: suites.Suite, group: groups.Group, session: Bytes) -> Bytes:
     require len(session) <= 32
-    return choice(s, session, retry, binary.asBig(groups.number(group), 2))
+    return choice(s, session, retry, binary.asBig(groups.number(group), 2), false)
 
 private fn listed(chain: List[Bytes], n: int) -> Bytes:
     decreases n
@@ -732,51 +1003,62 @@ private fn listed(chain: List[Bytes], n: int) -> Bytes:
         return ""
     return listed(chain, n - 1) + binary.asBig(len(chain[n - 1]), 3) + chain[n - 1] + [0, 0]
 
-# Which protocol it chose, and the certificates.
-private fn shown(c: Choice) -> Bytes:
+# Which protocol it chose.
+private fn protocolText(protocol: Bytes) -> Bytes:
+    require len(protocol) <= 255
+    name = extension(16, binary.asBig(len(protocol) + 1, 2) + [len(protocol)] + protocol) if protocol != "" else ""
+    return [8] + binary.asBig(len(name) + 2, 3) + binary.asBig(len(name), 2) + name
+
+fn certificateText(chain: List[Bytes]) -> Bytes:
+    body = listed(chain, len(chain))
+    return [11] + binary.asBig(len(body) + 4, 3) + [0] + binary.asBig(len(body), 3) + body
+
+private fn proofText(key: x509.Private, signature: Bytes) -> Bytes:
+    return [15] + binary.asBig(len(signature) + 4, 3) + binary.asBig(kindOf(x509.public(key)), 2) + binary.asBig(len(signature), 2) + signature
+
+# Asks for a certificate, with the kinds of signatures that a client offers as well.
+private const request = "\x0d\x00\x00\x19\x00\x00\x16\x00\x0d\x00\x12\x00\x10\x04\x03\x05\x03\x08\x07\x08\x04\x04\x01\x05\x01\x06\x01\x06\x03"
+
+# What a server says ahead of its signature.
+private fn shown(c: Choice, asks: bool) -> Bytes:
     require len(c.protocol) <= 255
-    protocol = extension(16, binary.asBig(len(c.protocol) + 1, 2) + [len(c.protocol)] + c.protocol) if c.protocol != "" else ""
-    body = listed(c.id.chain, len(c.id.chain))
-    return [8] + binary.asBig(len(protocol) + 2, 3) + binary.asBig(len(protocol), 2) + protocol
-        + [11] + binary.asBig(len(body) + 4, 3) + [0] + binary.asBig(len(body), 3) + body
+    return protocolText(c.protocol) + (request if asks else "") + certificateText(c.id.chain)
 
 # What a server has worked out about a client: the offer, the public key to send
 # and the secret that both know.
-private type Common(offer: Offer, public: Bytes, shared: Bytes)
+private type Common(offer: Offer, public: Bytes, shared: Bytes, past: Option[Past])
 
 # None if the key of the client is no such key, or if the server has to try
 # another secret.
-private fn commonOf(o: Offer, secret: Bytes) -> Option[Common]:
+private fn commonOf(o: Offer, secret: Bytes, past: Option[Past]) -> Option[Common]:
     require len(secret) == 64
     mine = try groups.answer(o.group, secret, o.public)
-    return Some(Common(o, mine.public, mine.shared))
+    return Some(Common(o, mine.public, mine.shared, past))
 
 private fn answerOf(c: Common, chance: Bytes) -> Bytes:
     require len(chance) == 32 and len(c.public) <= 1120 and len(c.offer.session) <= 32
-    return choice(c.offer.suite, c.offer.session, chance, share(c.offer.group, c.public))
-
-# What it shows, and the signature that proves that this is its own.
-private fn proving(by: Choice, signature: Bytes) -> Bytes:
-    require len(by.protocol) <= 255
-    return shown(by) + [15] + binary.asBig(len(signature) + 4, 3)
-        + binary.asBig(kindOf(x509.public(by.id.key)), 2) + binary.asBig(len(signature), 2) + signature
+    return choice(c.offer.suite, c.offer.session, chance, share(c.offer.group, c.public), c.past is Some)
 
 # The answer to a client, where m is all that was said so far. signature is for
-# all that both sides have said up to the certificates. The server may send data
-# at once, and rest is what else has come from the client.
-private fn welcome(by: Choice, m: Bytes, c: Common, rest: Bytes, chance: Bytes, signature: Bytes) -> Received:
+# all that both sides have said up to the certificates, and "" where a ticket takes
+# the place of both. The server may send data at once unless it asks who the client is,
+# and rest is what else has come from the client.
+private fn welcome(by: Choice, clients: Clients, m: Bytes, c: Common, rest: Bytes, chance: Bytes, signature: Bytes) -> Received:
     require isFit(by.id) and len(by.protocol) <= 255 and len(chance) == 32 and len(c.public) <= 1120 and len(c.offer.session) <= 32
     require len(signature) <= 1024
     s = c.offer.suite
     first = answerOf(c, chance)
-    before = nextSecret(s, firstSecret(s), c.shared)
+    before = nextSecret(s, firstSecret(s) if c.past is None else knownSecret(s, c.past.value.secret), c.shared)
     ours = side(s, secretFor(s, before, "s hs traffic", m + first))
-    whole = proving(by, signature) + finish(s, ours.secret, m + first + proving(by, signature))
+    who = protocolText(by.protocol) if c.past is Some else shown(by, not clients is Anyone) + proofText(by.id.key, signature)
+    whole = who + finish(s, ours.secret, m + first + who)
     seen = m + first + whole
     after = nextSecret(s, before, zeros(suites.width(s)))
-    state = Tls(Confirm, "", [], by.protocol, seen, secretFor(s, after, "c ap traffic", seen), x509.Other,
+    stage = Confirm if c.past is Some or clients is Anyone else Guest(clients is Named)
+    state = Tls(stage, "", [], by.protocol, seen, secretFor(s, after, "c ap traffic", seen), x509.Other,
         side(s, secretFor(s, after, "s ap traffic", seen)),
-        side(s, secretFor(s, before, "c hs traffic", m + first)), rest, "")
+        side(s, secretFor(s, before, "c hs traffic", m + first)), rest, "", after,
+        c.past.value.peer if c.past is Some else "", c.past.value.until if c.past is Some else 0, c.offer.host, None, None)
     return Received(state, plain(greetingKind, 3, first)
         + [20, 3, 3, 0, 1, 1]  # which old equipment on the way wants to see
         + pieces(ours, greetingKind, whole, (len(whole) + pieceLimit - 1) // pieceLimit), "")
@@ -798,19 +1080,20 @@ private fn turnedAway(alert: int) -> Meeting:
 # s is all that has come from the client since before, which is None at first.
 # chance and salt are 32 bytes each and secret 64 that nobody can foresee and that
 # never serve again. After Met, receive goes on with nothing new, as the client
-# may have sent more already.
-fn meet(by: Config, before: Option[Retry], s: Bytes, chance: Bytes, secret: Bytes, salt: Bytes) -> Meeting:
+# may have sent more already. trusted is there what by.clients trusts. now is the time in
+# seconds since 1970.
+fn meet(by: Config, before: Option[Retry], s: Bytes, chance: Bytes, secret: Bytes, salt: Bytes, now: int) -> Meeting:
     require isReady(by) and len(s) < 65540 and (before is None or len(before.value.said) <= 300)
     require len(chance) == 32 and len(secret) == 64 and len(salt) == 32
     ensure not (result is Met) or isSound(result.first.state)
     ensure not (result is Again) or before is None and len(result.before.said) <= 300 and len(result.rest) <= len(s)
     ensure not (firstOf(s, 0, "") is Part) or result is More
     ensure not (firstOf(s, 0, "") is Other) or result == turnedAway(firstOf(s, 0, "").alert)
-    ensure not (firstOf(s, 0, "") is Whole) or isReply(by, before, s, firstOf(s, 0, ""), chance, secret, result)
+    ensure not (firstOf(s, 0, "") is Whole) or isReply(by, before, s, firstOf(s, 0, ""), chance, secret, now, result)
 
 # Only a client that can check the signature is let in.
-private fn isReply(by: Config, before: Option[Retry], s: Bytes, first: First, chance: Bytes, secret: Bytes, m: Meeting) -> bool:
-    require first is Whole and 4 <= len(first.message) < longest and len(chance) == 32 and len(secret) == 64
+private fn isReply(by: Config, before: Option[Retry], s: Bytes, first: First, chance: Bytes, secret: Bytes, now: int, m: Meeting) -> bool:
+    require isReady(by) and first is Whole and 4 <= len(first.message) < longest and len(chance) == 32 and len(secret) == 64
     match reading(first.message):
         case Unfit(alert):
             return m == turnedAway(alert)
@@ -822,21 +1105,23 @@ private fn isReply(by: Config, before: Option[Retry], s: Bytes, first: First, ch
         case Offered(o):
             if before is Some and (before.value.suite != o.suite or before.value.group != o.group):
                 return m == turnedAway(changedMind)
-            common = commonOf(o, secret)
+            said = before.value.said if before is Some else ""
+            common = commonOf(o, secret, pastOf(by, o, said, first.message, now))
             if common is None:
                 return m == turnedAway(changedMind)
             match dealOf(by, o):
                 case Refusal(alert):
                     return m == turnedAway(alert)
                 case Agreed(choice):
-                    said = (before.value.said if before is Some else "") + first.message
-                    return m == turnedAway(inside) or m is Met and isWelcome(choice, said, common.value, s[first.end:], chance, m.first)
+                    return m == turnedAway(inside) or m is Met and isWelcome(choice, by.clients, said + first.message, common.value, s[first.end:], chance, m.first)
 
 # Whether there is a signature with which this is the answer: it stands in what
 # has been said, ahead of the last message.
-private fn isWelcome(by: Choice, m: Bytes, c: Common, rest: Bytes, chance: Bytes, r: Received) -> bool:
+private fn isWelcome(by: Choice, clients: Clients, m: Bytes, c: Common, rest: Bytes, chance: Bytes, r: Received) -> bool:
     require isFit(by.id) and len(by.protocol) <= 255 and len(chance) == 32 and len(c.public) <= 1120 and len(c.offer.session) <= 32
-    before = m + answerOf(c, chance) + shown(by)
+    if c.past is Some:
+        return r == welcome(by, clients, m, c, rest, chance, "")
+    before = m + answerOf(c, chance) + shown(by, not clients is Anyone)
     signature = r.state.seen[len(before) + 8:len(r.state.seen) - 4 - suites.width(c.offer.suite)]
-    return len(signature) <= 1024 and r == welcome(by, m, c, rest, chance, signature)
-        and x509.isSigned(x509.public(by.id.key), claim(c.offer.suite, before), signature)
+    return len(signature) <= 1024 and r == welcome(by, clients, m, c, rest, chance, signature)
+        and x509.isSigned(x509.public(by.id.key), claim(serverWords, c.offer.suite, before), signature)

@@ -16,24 +16,31 @@ import (
 
 const certificates = `use std.crypto.ecdsa
 use std.crypto.ed25519
+use std.crypto.rsa
 use std.crypto.x509
 use std.encoding.pem
 
 fn owner(kind: int, secret: Bytes) -> Option[x509.Private]:
-    require len(secret) == 48
-    ensure result is None or not result.value is x509.RsaOwner
+    require len(secret) == 66
+    ensure true
     if kind == 0:
         return Some(x509.EdOwner(ed25519.owner(secret[:32].own())))
     if kind == 1:
         return Some(x509.EcOwner(try ecdsa.owner(ecdsa.P256, secret[:32].own())))
-    return Some(x509.EcOwner(try ecdsa.owner(ecdsa.P384, secret.own())))
+    if kind == 2:
+        return Some(x509.EcOwner(try ecdsa.owner(ecdsa.P384, secret[:48].own())))
+    if kind == 3:
+        mut own = secret.own()
+        own[0] = own[0] % 2
+        return Some(x509.EcOwner(try ecdsa.owner(ecdsa.P521, own)))
+    return Some(x509.RsaOwner(rsa.make(2048)))
 
 fn made(s: Bytes) -> Option[Bytes]:
-    require len(s) == 163
+    require len(s) == 199
     ensure true
-    root = try owner(s[0], s[3:51])
-    site = try owner(s[1], s[51:99])
-    number = s[99:115].own()
+    root = try owner(s[0], s[3:69])
+    site = try owner(s[1], s[69:135])
+    number = s[135:151].own()
     since = 1700000000
     until = 4200000000 if s[2] % 2 == 1 else 2000000000
     mut hosts: List[Bytes] = []
@@ -46,21 +53,32 @@ fn made(s: Bytes) -> Option[Bytes]:
     own = x509.Wanted(title, hosts, since, until, false)
     if not x509.isPossible(top) or not x509.isPossible(own):
         return None
-    name = x509.nameOf(top.name)
+    by = x509.itself(top.name, root)
     rootKey = x509.public(root)
     siteKey = x509.public(site)
-    if len(name) > 1000 or rootKey is x509.Other or siteKey is x509.Other:
+    if not x509.isWritten(rootKey) or not x509.isWritten(siteKey) or not x509.canSign(by):
         return None
-    first = try x509.make(top, rootKey, name, root, number, s[115:147])
-    second = try x509.make(own, siteKey, name, root, s[147:163], s[115:147])
+    first = try x509.make(top, rootKey, by, number, s[151:183])
+    second = try x509.make(own, siteKey, by, s[183:199], s[151:183])
     mut out = pem.write(first, "CERTIFICATE")
     out.append(pem.write(second, "CERTIFICATE"))
     if x509.isOwner(site):
         out.append(x509.writeKey(site))
+    mut gone: List[x509.Revoked] = []
+    gone.push(x509.Revoked(x509.numberText(s[183:199]), 1700000001))
+    gone.push(x509.Revoked([5], 1700000002))
+    list = try x509.makeRevocations(gone, by, since, until, 7, s[151:183])
+    out.append(pem.write(list, "X509 CRL"))
+    # What this module reads itself.
+    read = try x509.readRevocations(list)
+    a = try x509.read(first)
+    b = try x509.read(second)
+    fits = x509.isListOf(read, a) and not x509.isListOf(read, b) and x509.isRevoked(b, read) and not x509.isRevoked(a, read)
+    out.append("good" if fits else "bad")
     return Some(out)
 
 impl f(s: Bytes) -> Bytes:
-    if len(s) != 163:
+    if len(s) != 199:
         return []
     match take made(s):
         case Some(out):
@@ -75,15 +93,15 @@ func TestCertificatesForGo(t *testing.T) {
 	exe := program(t, certificates, bytesToBytes, "f")
 	r := rand.New(rand.NewSource(14))
 	in := filepath.Join(t.TempDir(), "in")
-	for i := range 9 {
-		data := make([]byte, 163)
+	for i := range 25 {
+		data := make([]byte, 199)
 		r.Read(data)
-		data[0], data[1], data[2] = byte(i%3), byte(i/3), byte(i%4)
+		data[0], data[1], data[2] = byte(i%5), byte(i/5), byte(i%4)
 		switch i {
 		case 4:
-			clear(data[99:115])
+			clear(data[135:151])
 		case 5:
-			clear(data[99:110])
+			clear(data[135:146])
 		}
 		if err := os.WriteFile(in, data, 0o644); err != nil {
 			t.Fatal(err)
@@ -108,7 +126,24 @@ func TestCertificatesForGo(t *testing.T) {
 			t.Fatal(i, err)
 		}
 		site := pair.Leaf
-		if want := bytes.TrimLeft(data[147:], "\x00"); !bytes.Equal(site.SerialNumber.Bytes(), want) || site.IsCA {
+		published, said := pem.Decode(rest)
+		for published != nil && published.Type != "X509 CRL" {
+			published, said = pem.Decode(said)
+		}
+		if published == nil || string(said) != "good" {
+			t.Fatalf("%d: %q", i, said)
+		}
+		list, err := x509.ParseRevocationList(published.Bytes)
+		if err != nil {
+			t.Fatal(i, err)
+		}
+		if err := list.CheckSignatureFrom(root); err != nil {
+			t.Error(i, err)
+		}
+		if gone := list.RevokedCertificateEntries; len(gone) != 2 || gone[0].SerialNumber.Cmp(site.SerialNumber) != 0 || gone[1].RevocationTime.Unix() != 1700000002 || list.Number.Int64() != 7 {
+			t.Error(i, gone, list.Number)
+		}
+		if want := bytes.TrimLeft(data[183:], "\x00"); !bytes.Equal(site.SerialNumber.Bytes(), want) || site.IsCA {
 			t.Error(site.SerialNumber, site.IsCA)
 		}
 		if want := []int64{2000000000, 4200000000}[data[2]%2]; site.NotAfter.Unix() != want {

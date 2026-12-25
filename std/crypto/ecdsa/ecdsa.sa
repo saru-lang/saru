@@ -3,6 +3,7 @@ use std.internal.curves
 use std.internal.modular
 use std.internal.p256
 use std.internal.p384
+use std.internal.p521
 use std.math.bits
 use std.slices
 
@@ -16,6 +17,10 @@ impl verify(k: Kind, key: Bytes, digest: Bytes, r: Bytes, s: Bytes) -> bool:
             proof:
                 assert curve(P384) == curves.p384()
             return verify384(key, digest, r, s)
+        case P521:
+            proof:
+                assert curve(P521) == curves.p521()
+            return verify521(key, digest, r, s)
 
 fn verify256(key: Bytes, digest: Bytes, r: Bytes, s: Bytes) -> bool:
     require len(digest) >= 1 and len(digest) <= 64 and len(r) <= 1000 and len(s) <= 1000
@@ -864,6 +869,368 @@ fn readScalar384(s: Bytes) -> Option[p384.Scalar]:
         assert not (
             modular.number(s)
                 < 0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973
+        )
+    return None
+
+fn verify521(key: Bytes, digest: Bytes, r: Bytes, s: Bytes) -> bool:
+    require len(digest) >= 1 and len(digest) <= 64 and len(r) <= 1000 and len(s) <= 1000
+    ensure result
+        == (
+            curves.isKey(curves.p521(), key)
+                and isSigned(curves.p521(), key, digest, modular.number(r), modular.number(s))
+        )
+    proof:
+        c = curves.p521()
+        assert c.width == 66
+        assert c.p
+            == 0x1ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+        assert c.n
+            == 0x1fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409
+        assert c.b
+            == 0x51953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00
+        assert c.x
+            == 0xc6858e06b70404e9cd9e3ecb662395b4429c648139053fb521f828af606b4d3dbaa14b5e77efe75928fe1dc127a2ffa8de3348b3c1856a429bf97e7e31c2e5bd66
+        assert c.y
+            == 0x11839296a789a3bc0045c8a5fb42c7d1bd998f54449579b446817afbd17273e662c97ee72995ef42640c550b9013fad0761353c7086a272c24088be94769fd16650
+    if len(key) != 133:
+        proof:
+            assert not curves.isKey(c, key)
+        return false
+    if key[0] != 4:
+        proof:
+            assert not curves.isKey(c, key)
+        return false
+    xs = key[1:67]
+    ys = key[67:]
+    proof:
+        assert len(key) == 133
+        assert len(xs) == 66 and len(ys) == 66
+        assert xs == key[1:67] and ys == key[67:133]
+    gx = p521.baseX()
+    gy = p521.baseY()
+    bv = p521.b()
+    proof:
+        assert gx.value() == c.x and gy.value() == c.y and bv.value() == c.b
+        assert gx.modulus() == c.p and gy.modulus() == c.p and bv.modulus() == c.p
+        assert curves.fits(gx, c) and curves.fits(gy, c) and curves.fits(bv, c)
+        assert curves.fits(gx, c) and curves.fits(gy, c)
+    match readCoord521(xs):
+        case None:
+            proof:
+                assert modular.number(xs) >= c.p
+                assert not curves.isOn(c, modular.number(xs), modular.number(ys))
+                assert not curves.isKey(c, key)
+            return false
+        case Some(kx):
+            match readCoord521(ys):
+                case None:
+                    proof:
+                        assert modular.number(ys) >= c.p
+                        assert not curves.isOn(c, modular.number(xs), modular.number(ys))
+                        assert not curves.isKey(c, key)
+                    return false
+                case Some(ky):
+                    proof:
+                        assert len(xs) == 66 and len(ys) == 66
+                        assert len(key) == 133
+                        binary.fits(xs, 0, 66)
+                        binary.fits(ys, 0, 66)
+                        assert kx.value() == modular.number(xs)
+                        assert ky.value() == modular.number(ys)
+                        assert 0 <= kx.value() and kx.value() < c.p
+                        assert 0 <= ky.value() and ky.value() < c.p
+                        assert kx.modulus() == c.p and ky.modulus() == c.p
+                        assert curves.fits(kx, c) and curves.fits(ky, c)
+                    proof:
+                        assert curves.fits(kx, c) and curves.fits(ky, c)
+                    on = curves.stands(kx, ky, bv, c)
+                    if not on:
+                        proof:
+                            assert not curves.isOn(c, kx.value(), ky.value())
+                            assert not curves.isOn(c, modular.number(xs), modular.number(ys))
+                            assert not curves.isKey(c, key)
+                        return false
+                    proof:
+                        assert curves.isOn(c, modular.number(xs), modular.number(ys))
+                        assert curves.isKey(c, key)
+                    ro = readScalar521(r)
+                    match ro:
+                        case None:
+                            proof:
+                                assert not (0 < modular.number(r) and modular.number(r) < c.n)
+                                assert not isSigned(
+                                    c, key, digest, modular.number(r), modular.number(s)
+                                )
+                            return false
+                        case Some(rs):
+                            so = readScalar521(s)
+                            match so:
+                                case None:
+                                    proof:
+                                        assert not (
+                                            0 < modular.number(s) and modular.number(s) < c.n
+                                        )
+                                        assert not isSigned(
+                                            c, key, digest, modular.number(r), modular.number(s)
+                                        )
+                                    return false
+                                case Some(ss):
+                                    proof:
+                                        assert 0 < modular.number(r) and modular.number(r) < c.n
+                                        assert 0 < modular.number(s) and modular.number(s) < c.n
+                                        assert rs.value() == modular.number(r)
+                                        assert ss.value() == modular.number(s)
+                                        assert rs.modulus() == c.n and ss.modulus() == c.n
+                                    mut end = 66
+                                    if len(digest) < end:
+                                        end = len(digest)
+                                    part = digest[:end]
+                                    proof:
+                                        assert 0 <= end and end <= len(digest)
+                                        assert part == digest[:c.width]
+                                        assert len(part) <= 66
+                                    padded = pad(part, 66)
+                                    z = p521.scalar(padded)
+                                    proof:
+                                        assert len(padded) == 66
+                                        assert modular.number(padded) == modular.number(part)
+                                        assert z.value() == modular.number(part) % c.n
+                                        assert z.modulus() == c.n
+                                    u = meets(gx, gy, kx, ky, z, rs, ss, c)
+                                    proof:
+                                        assert gx.value() == c.x and gy.value() == c.y
+                                        assert kx.value() == modular.number(xs)
+                                        assert ky.value() == modular.number(ys)
+                                    match u:
+                                        case None:
+                                            proof:
+                                                assert curves.place(u) == curves.Nowhere
+                                                assert z.value()
+                                                    == modular.number(digest[:c.width]) % c.n
+                                                assert rs.value() == modular.number(r)
+                                                assert ss.value() == modular.number(s)
+                                                assert gx.value() == c.x and gy.value() == c.y
+                                                assert kx.value() == modular.number(xs)
+                                                assert ky.value() == modular.number(ys)
+                                                modular.timesRest(
+                                                    modular.number(digest[:c.width]),
+                                                    modular.inverse(modular.number(s), c.n),
+                                                    c.n
+                                                )
+                                                assert curves.sumOf(
+                                                    c,
+                                                    curves.times(
+                                                        c,
+                                                        modular.number(digest[:c.width])
+                                                            * modular.inverse(
+                                                                modular.number(s), c.n
+                                                            )
+                                                            % c.n,
+                                                        curves.At(c.x, c.y)
+                                                    ),
+                                                    curves.times(
+                                                        c,
+                                                        modular.number(r)
+                                                            * modular.inverse(
+                                                                modular.number(s), c.n
+                                                            )
+                                                            % c.n,
+                                                        curves.At(
+                                                            modular.number(xs), modular.number(ys)
+                                                        )
+                                                    )
+                                                )
+                                                    == curves.Nowhere
+                                                assert not isSigned(
+                                                    c,
+                                                    key,
+                                                    digest,
+                                                    modular.number(r),
+                                                    modular.number(s)
+                                                )
+                                            return false
+                                        case Some(spot):
+                                            proof:
+                                                assert curves.place(u)
+                                                    == curves.At(spot.x.value(), spot.y.value())
+                                                assert z.value()
+                                                    == modular.number(digest[:c.width]) % c.n
+                                                assert rs.value() == modular.number(r)
+                                                assert ss.value() == modular.number(s)
+                                                assert gx.value() == c.x and gy.value() == c.y
+                                                assert kx.value() == modular.number(xs)
+                                                assert ky.value() == modular.number(ys)
+                                                modular.timesRest(
+                                                    modular.number(digest[:c.width]),
+                                                    modular.inverse(modular.number(s), c.n),
+                                                    c.n
+                                                )
+                                                assert curves.sumOf(
+                                                    c,
+                                                    curves.times(
+                                                        c,
+                                                        modular.number(digest[:c.width])
+                                                            * modular.inverse(
+                                                                modular.number(s), c.n
+                                                            )
+                                                            % c.n,
+                                                        curves.At(c.x, c.y)
+                                                    ),
+                                                    curves.times(
+                                                        c,
+                                                        modular.number(r)
+                                                            * modular.inverse(
+                                                                modular.number(s), c.n
+                                                            )
+                                                            % c.n,
+                                                        curves.At(
+                                                            modular.number(xs), modular.number(ys)
+                                                        )
+                                                    )
+                                                )
+                                                    == curves.At(spot.x.value(), spot.y.value())
+                                                assert curves.isKey(c, key)
+                                            xb = spot.x.bytes()
+                                            proof:
+                                                assert len(xb) == 66
+                                                assert modular.number(xb) == spot.x.value()
+                                            sx = p521.scalar(xb)
+                                            eq = sx.bytes() == rs.bytes()
+                                            proof:
+                                                assert sx.value() == spot.x.value() % c.n
+                                                assert rs.value() == modular.number(r)
+                                                binary.comesBack(sx.value(), 66)
+                                                binary.comesBack(rs.value(), 66)
+                                                assert sx.bytes() == binary.asBig(sx.value(), 66)
+                                                assert rs.bytes() == binary.asBig(rs.value(), 66)
+                                                if sx.bytes() == rs.bytes():
+                                                    assert binary.big(sx.bytes(), 0, 66)
+                                                        == binary.big(rs.bytes(), 0, 66)
+                                                    assert sx.value() == rs.value()
+                                                if sx.value() == rs.value():
+                                                    assert sx.bytes() == rs.bytes()
+                                                rn = modular.number(r)
+                                                sn = modular.number(s)
+                                                assert len(key) == 133 and c.width == 66
+                                                assert len(digest) >= 1 and len(digest) <= 64
+                                                assert len(key) >= 1 + c.width
+                                                X = spot.x.value()
+                                                Y = spot.y.value()
+                                                assert eq == (X % c.n == rn)
+                                                assert modular.number(xs)
+                                                    == modular.number(key[1:1 + c.width])
+                                                assert modular.number(ys)
+                                                    == modular.number(key[1 + c.width:])
+                                                assert curves.sumOf(
+                                                    c,
+                                                    curves.times(
+                                                        c,
+                                                        modular.number(digest[:c.width])
+                                                            * modular.inverse(sn, c.n)
+                                                            % c.n,
+                                                        curves.At(c.x, c.y)
+                                                    ),
+                                                    curves.times(
+                                                        c,
+                                                        rn * modular.inverse(sn, c.n) % c.n,
+                                                        curves.At(
+                                                            modular.number(key[1:1 + c.width]),
+                                                            modular.number(key[1 + c.width:])
+                                                        )
+                                                    )
+                                                )
+                                                    == curves.At(X, Y)
+                                                assert 0 < rn and rn < c.n
+                                                assert 0 < sn and sn < c.n
+                                                isSignedAt(c, key, digest, rn, sn, X, Y)
+                                                assert isSigned(c, key, digest, rn, sn)
+                                                    == (X % c.n == rn)
+                                                assert isSigned(c, key, digest, rn, sn) == eq
+                                            return eq
+
+fn readCoord521(s: Bytes) -> Option[p521.Element]:
+    require len(s) == 66
+    ensure result is None or result.value.value() == modular.number(s)
+    ensure (result is None)
+        == (
+            modular.number(s)
+                >= 0x1ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+        )
+    match p521.read(s):
+        case None:
+            proof:
+                assert modular.number(s)
+                    >= 0x1ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+            return None
+        case Some(x):
+            proof:
+                assert x.value() == modular.number(s)
+            return Some(x)
+
+fn readScalar521(s: Bytes) -> Option[p521.Scalar]:
+    require len(s) <= 1000
+    ensure result is None or result.value.value() == modular.number(s)
+    ensure result is None
+        or result.value.modulus()
+            == 0x1fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409
+    ensure (result is None)
+        == (
+            not (
+                0 < modular.number(s)
+                    and modular.number(s)
+                        < 0x1fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409
+            )
+        )
+    body = trimmed(s)
+    proof:
+        assert modular.number(body) == modular.number(s)
+    if len(body) == 0:
+        proof:
+            assert modular.number(s) == 0
+        return None
+    assert len(body) >= 1 and body[0] != 0
+    proof:
+        assert all(0 <= b and b < 256 for b in body)
+        lowerFront(body, len(body))
+        assert modular.number(body) == binary.big(body, 0, len(body))
+        assert modular.number(body) >= body[0] * bits.two(8 * (len(body) - 1))
+        assert body[0] >= 1
+        assert modular.number(body) > 0
+    if len(body) > 66:
+        proof:
+            bits.twoGrows(8 * 66, 8 * (len(body) - 1))
+            assert bits.two(528)
+                == 0x1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+            assert 0x1fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409
+                < bits.two(528)
+            assert bits.two(8 * (len(body) - 1)) >= bits.two(528)
+            assert modular.number(body) >= bits.two(528)
+            assert modular.number(body)
+                > 0x1fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409
+        return None
+    assert len(body) <= 66
+    padded = pad(body, 66)
+    proof:
+        assert len(padded) == 66
+        assert modular.number(padded) == modular.number(s)
+    sc = p521.scalar(padded)
+    proof:
+        p521.scalarStays(padded)
+        assert sc.value()
+            == modular.number(padded)
+                % 0x1fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409
+        assert sc.modulus()
+            == 0x1fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409
+    if sc.bytes() == padded:
+        proof:
+            assert modular.number(s)
+                < 0x1fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409
+            assert sc.value() == modular.number(s)
+        return Some(sc)
+    proof:
+        assert not (
+            modular.number(s)
+                < 0x1fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409
         )
     return None
 

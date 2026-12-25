@@ -28,7 +28,31 @@ proof rowOfTwo(a: int, x: Bytes, b: int, y: Bytes):
 proof shortLength(kind: int, body: Bytes):
     require 0 <= kind < 256 and len(body) < 1000
     ensure len(asn1.write(kind, body)) <= len(body) + 4
-    pass
+    writeLen(kind, body)
+
+proof writeLen(kind: int, body: Bytes):
+    require 0 <= kind < 256 and len(body) < 65536
+    ensure len(asn1.write(kind, body)) <= len(body) + 4
+    n = len(body)
+    if n < 128:
+        assert asn1.write(kind, body) == [kind, n] + body
+        assert len(asn1.write(kind, body)) == len(body) + 2
+    elif n < 256:
+        assert binary.asBig(n, 1) == [n]
+        assert asn1.write(kind, body) == [kind, 0x81, n] + body
+        assert len(asn1.write(kind, body)) == len(body) + 3
+    elif n < 65536:
+        assert binary.asBig(n // 256, 1) == [n // 256]
+        assert binary.asBig(n, 2) == [n // 256, n % 256]
+        assert asn1.write(kind, body) == [kind, 0x82, n // 256, n % 256] + body
+        assert len(asn1.write(kind, body)) == len(body) + 4
+    else:
+        assert binary.asBig(n // 65536, 1) == [n // 65536 % 256]
+        assert binary.asBig(n // 256, 2) == [n // 65536 % 256, n // 256 % 256]
+        assert binary.asBig(n, 3) == [n // 65536 % 256, n // 256 % 256, n % 256]
+        assert asn1.write(kind, body) == [kind, 0x83, n // 65536 % 256, n // 256 % 256, n % 256] + body
+        assert len(asn1.write(kind, body)) == len(body) + 5
+        assert false
 
 # A wrapped key: the version, the kind and the secret.
 proof wrappedParts(kind: Bytes, secret: Bytes):
@@ -67,9 +91,9 @@ proof edComesBack(key: ed25519.Private):
 proof ecComesBack(key: ecdsa.Private):
     require isOwner(EcOwner(key))
     ensure wrappedKey(wrappedWritten(EcOwner(key))) == Some(EcOwner(key))
-    curve = p256 if key.kind is P256 else p384
+    curve = p256 if key.kind is P256 else p384 if key.kind is P384 else p521
     assert ecdsa.owner(key.kind, key.secret) == Some(key)
-    assert len(key.secret) <= 48
+    assert len(key.secret) <= 66
     one: Bytes = [1]
     kind = asn1.write(asn1.nameKind, ecKey) + asn1.write(asn1.nameKind, curve)
     inner = asn1.write(asn1.numberKind, one) + asn1.write(asn1.bytesKind, key.secret)
@@ -102,6 +126,14 @@ proof ecComesBack(key: ecdsa.Private):
             assert found384 == Some(key)
             assert owned(found384) == Some(EcOwner(found384.value))
             assert owned(found384) == Some(EcOwner(key))
+        case P521:
+            assert curve == p521 and curve != p256 and curve != p384
+            assert key.kind == ecdsa.P521
+            found521 = ecdsa.owner(ecdsa.P521, key.secret)
+            assert found521 == ecdsa.owner(key.kind, key.secret)
+            assert found521 == Some(key)
+            assert owned(found521) == Some(EcOwner(found521.value))
+            assert owned(found521) == Some(EcOwner(key))
     assert ecOwner(secret, curve) == Some(EcOwner(key))
     assert ecKey != rsaKey + [1] and ecKey != edKey
 
@@ -123,9 +155,9 @@ proof keyBytes(k: Private):
     match k:
         case EcOwner(key):
             assert ecdsa.owner(key.kind, key.secret) == Some(key)
-            assert len(key.secret) <= 48
+            assert len(key.secret) <= 66
             assert secretOf(k) == key.secret
-            curve = p256 if key.kind is P256 else p384
+            curve = p256 if key.kind is P256 else p384 if key.kind is P384 else p521
             assert all(0 <= b < 256 for b in ecKey)
             assert all(0 <= b < 256 for b in curve)
             kind = asn1.write(asn1.nameKind, ecKey) + asn1.write(asn1.nameKind, curve)
@@ -147,7 +179,47 @@ proof keyBytes(k: Private):
             shortBytes(asn1.bytesKind, key.secret)
             wrappedBytes(asn1.write(asn1.nameKind, edKey), asn1.write(asn1.bytesKind, key.secret))
         case RsaOwner(key):
-            assert not isOwner(k)
+            assert isOwner(k)
+            assert rsa.isMatched(key)
+            assert isWritten(Rsa(key.key))
+            assert all(0 <= b < 256 for b in key.key.n) and all(0 <= b < 256 for b in key.key.e)
+            assert all(all(0 <= b < 256 for b in s) and len(s) <= 1024 for s in [key.p, key.q, key.dp, key.dq, key.inverse])
+            assert secretOf(k) == ""
+            assert all(0 <= b < 256 for b in rsaKey + [1]) and len(rsaKey + [1]) < 0x1000000
+            writeBytes(asn1.nameKind, rsaKey + [1])
+            assert all(0 <= b < 256 for b in asn1.write(5, "")) and len(asn1.write(5, "")) < 0x1000000
+            allJoin(asn1.write(asn1.nameKind, rsaKey + [1]), asn1.write(5, ""))
+            kind = asn1.write(asn1.nameKind, rsaKey + [1]) + asn1.write(5, "")
+            assert all(0 <= b < 256 for b in kind) and len(kind) < 0x1000000
+            assert len(key.key.n) <= 1024 and len(key.key.e) <= 8
+            assert len(rsa.undoing(key)) == len(key.key.n)
+            assert all(0 <= b < 256 for b in rsa.undoing(key))
+            numbers: List[Bytes] = [key.key.n, key.key.e, rsa.undoing(key), key.p, key.q, key.dp, key.dq, key.inverse]
+            assert all(all(0 <= b < 256 for b in s) and len(s) <= 1024 for s in numbers)
+            assert numberText("") == [0]
+            numberItemBytes("")
+            assert all(0 <= b < 256 for b in numberItem("")) and len(numberItem("")) <= 5
+            numbersWrittenBytes(numbers, 8)
+            assert all(0 <= b < 256 for b in numbersWritten(numbers, 8)) and len(numbersWritten(numbers, 8)) <= 8240
+            allJoin(numberItem(""), numbersWritten(numbers, 8))
+            body = numberItem("") + numbersWritten(numbers, 8)
+            assert all(0 <= b < 256 for b in body) and len(body) < 0x1000000
+            writeBytes(asn1.rowKind, body)
+            secret = asn1.write(asn1.rowKind, body)
+            writeLen(asn1.rowKind, body)
+            assert all(0 <= b < 256 for b in secret) and len(secret) < 0x1000000
+            assert all(0 <= b < 256 for b in asn1.write(asn1.numberKind, [0]))
+            writeBytes(asn1.numberKind, [0])
+            writeBytes(asn1.rowKind, kind)
+            assert all(0 <= b < 256 for b in asn1.write(asn1.rowKind, kind)) and len(asn1.write(asn1.rowKind, kind)) < 0x1000000
+            writeBytes(asn1.bytesKind, secret)
+            assert all(0 <= b < 256 for b in asn1.write(asn1.bytesKind, secret)) and len(asn1.write(asn1.bytesKind, secret)) < 0x1000000
+            allJoin(asn1.write(asn1.numberKind, [0]), asn1.write(asn1.rowKind, kind))
+            allJoin(asn1.write(asn1.numberKind, [0]) + asn1.write(asn1.rowKind, kind), asn1.write(asn1.bytesKind, secret))
+            inner = asn1.write(asn1.numberKind, [0]) + asn1.write(asn1.rowKind, kind) + asn1.write(asn1.bytesKind, secret)
+            assert all(0 <= b < 256 for b in inner) and len(inner) < 0x1000000
+            writeBytes(asn1.rowKind, inner)
+            assert all(0 <= b < 256 for b in wrappedWritten(k))
 
 proof shortBytes(kind: int, body: Bytes):
     require 0 <= kind < 256 and len(body) < 128 and all(0 <= b < 256 for b in body)
@@ -159,7 +231,7 @@ proof shortBytes(kind: int, body: Bytes):
     assert all(0 <= b < 256 for b in head + body)
 
 proof wrappedBytes(kind: Bytes, secret: Bytes):
-    require len(kind) < 40 and len(secret) < 64
+    require len(kind) < 25 and len(secret) < 90
     require all(0 <= b < 256 for b in kind) and all(0 <= b < 256 for b in secret)
     ensure all(0 <= b < 256 for b in keyWritten(kind, secret))
     zero: Bytes = [0]
@@ -175,7 +247,7 @@ proof wrappedBytes(kind: Bytes, secret: Bytes):
 
 # keyComesBack for a secret of bytes, which is what a key can hold.
 proof comesBackForBytes(k: Private):
-    require isOwner(k) and all(0 <= b < 256 for b in secretOf(k))
+    require isOwner(k) and isShort(k) and all(0 <= b < 256 for b in secretOf(k))
     ensure readKey(writeKey(k)) == Some(k)
     match k:
         case EcOwner(key):
@@ -183,7 +255,218 @@ proof comesBackForBytes(k: Private):
         case EdOwner(key):
             edComesBack(key)
         case RsaOwner(key):
-            assert not isOwner(k)
+            assert isOwner(k)
+            assert isShort(k)
+            assert rsa.isMatched(key)
+            assert isWritten(Rsa(key.key))
+            assert all(0 <= b < 256 for b in key.key.n) and all(0 <= b < 256 for b in key.key.e)
+            assert all(all(0 <= b < 256 for b in s) and len(s) <= 1024 for s in [key.p, key.q, key.dp, key.dq, key.inverse])
+            assert len(key.key.n) >= 128 and key.key.n[0] >= 128
+            assert len(key.key.e) >= 1 and key.key.e[0] != 0
+            assert len(key.p) > 0 and key.p[0] != 0
+            assert len(key.q) > 0 and key.q[0] != 0
+            assert len(key.dp) > 0 and key.dp[0] != 0
+            assert len(key.dq) > 0 and key.dq[0] != 0
+            assert len(key.inverse) > 0 and key.inverse[0] != 0
+            assert len(key.key.n) <= 1024 and len(key.key.e) <= 8
+            assert len(rsa.undoing(key)) == len(key.key.n)
+            assert all(0 <= b < 256 for b in rsa.undoing(key))
+            numbers: List[Bytes] = [key.key.n, key.key.e, rsa.undoing(key), key.p, key.q, key.dp, key.dq, key.inverse]
+            assert all(all(0 <= b < 256 for b in s) and len(s) <= 1024 for s in numbers)
+            kind = asn1.write(asn1.nameKind, rsaKey + [1]) + asn1.write(5, "")
+            body = numberItem("") + numbersWritten(numbers, 8)
+            secret = asn1.write(asn1.rowKind, body)
+            v = asn1.write(asn1.numberKind, [0])
+            kder = asn1.write(asn1.rowKind, kind)
+            sder = asn1.write(asn1.bytesKind, secret)
+            assert wrappedWritten(k) == asn1.write(asn1.rowKind, v + kder + sder)
+            numberTextBytes("")
+            numberItemBytes("")
+            numbersWrittenBytes(numbers, 8)
+            assert len(numberItem("")) <= 5
+            assert len(numbersWritten(numbers, 8)) <= 8240
+            assert len(body) <= 8245 and len(body) < 0x1000000
+            assert len(rsaKey + [1]) < 0x1000000
+            assert len(kind) <= len(rsaKey + [1]) + 4 + 2 and len(kind) < 0x1000000
+            assert len(secret) <= len(body) + 4 and len(secret) < 0x1000000
+            assert len(v) <= 3 and len(kder) <= len(kind) + 4 and len(sder) <= len(secret) + 4
+            assert len(v + kder + sder) < 0x1000000
+            asn1.readsWithin(asn1.rowKind, v + kder + sder)
+            assert asn1.within(asn1.write(asn1.rowKind, v + kder + sder), asn1.rowKind) == asn1.items(v + kder + sder)
+            assert asn1.items("") == Some([])
+            assert asn1.items("") is Some
+            asn1.readsBack(asn1.bytesKind, secret, "")
+            assert asn1.write(asn1.bytesKind, secret) + "" == sder
+            assert asn1.items(sder) == Some([asn1.Item(asn1.bytesKind, sder, secret)])
+            assert asn1.items(sder) is Some
+            asn1.readsBack(asn1.rowKind, kind, sder)
+            assert asn1.items(kder + sder) == Some([
+                asn1.Item(asn1.rowKind, kder, kind), asn1.Item(asn1.bytesKind, sder, secret)])
+            assert asn1.items(kder + sder) is Some
+            asn1.readsBack(asn1.numberKind, [0], kder + sder)
+            assert v + (kder + sder) == v + kder + sder
+            assert asn1.items(v + kder + sder) == Some([
+                asn1.Item(asn1.numberKind, v, [0]),
+                asn1.Item(asn1.rowKind, kder, kind),
+                asn1.Item(asn1.bytesKind, sder, secret)])
+            assert asn1.within(asn1.write(asn1.rowKind, v + kder + sder), asn1.rowKind) == Some([
+                asn1.Item(asn1.numberKind, v, [0]),
+                asn1.Item(asn1.rowKind, kder, kind),
+                asn1.Item(asn1.bytesKind, sder, secret)])
+            assert parts(wrappedWritten(k), asn1.rowKind) == [
+                asn1.Item(asn1.numberKind, v, [0]),
+                asn1.Item(asn1.rowKind, kder, kind),
+                asn1.Item(asn1.bytesKind, sder, secret)]
+            asn1.readsWithin(asn1.rowKind, kind)
+            assert asn1.within(kder, asn1.rowKind) == asn1.items(kind)
+            assert asn1.items("") == Some([])
+            asn1.readsBack(5, "", "")
+            assert asn1.items(asn1.write(5, "")) == Some([asn1.Item(5, asn1.write(5, ""), "")])
+            assert asn1.items(asn1.write(5, "")) is Some
+            asn1.readsBack(asn1.nameKind, rsaKey + [1], asn1.write(5, ""))
+            assert asn1.items(kind) == Some([
+                asn1.Item(asn1.nameKind, asn1.write(asn1.nameKind, rsaKey + [1]), rsaKey + [1]),
+                asn1.Item(5, asn1.write(5, ""), "")])
+            assert asn1.within(kder, asn1.rowKind) == Some([
+                asn1.Item(asn1.nameKind, asn1.write(asn1.nameKind, rsaKey + [1]), rsaKey + [1]),
+                asn1.Item(5, asn1.write(5, ""), "")])
+            assert parts(kder, asn1.rowKind) == [
+                asn1.Item(asn1.nameKind, asn1.write(asn1.nameKind, rsaKey + [1]), rsaKey + [1]),
+                asn1.Item(5, asn1.write(5, ""), "")]
+            assert parts(kder, asn1.rowKind)[0].kind == asn1.nameKind
+            assert parts(kder, asn1.rowKind)[0].body == rsaKey + [1]
+            asn1.readsWithin(asn1.rowKind, body)
+            assert asn1.within(secret, asn1.rowKind) == asn1.items(body)
+            assert numberText("") == [0]
+            assert numberItem("") == asn1.write(asn1.numberKind, [0])
+            numbersWrittenItems(numbers, 8)
+            compItems(numbers)
+            assert asn1.items(numbersWritten(numbers, 8)) == Some([
+                asn1.Item(asn1.numberKind, numberItem(numbers[0]), numberText(numbers[0])),
+                asn1.Item(asn1.numberKind, numberItem(numbers[1]), numberText(numbers[1])),
+                asn1.Item(asn1.numberKind, numberItem(numbers[2]), numberText(numbers[2])),
+                asn1.Item(asn1.numberKind, numberItem(numbers[3]), numberText(numbers[3])),
+                asn1.Item(asn1.numberKind, numberItem(numbers[4]), numberText(numbers[4])),
+                asn1.Item(asn1.numberKind, numberItem(numbers[5]), numberText(numbers[5])),
+                asn1.Item(asn1.numberKind, numberItem(numbers[6]), numberText(numbers[6])),
+                asn1.Item(asn1.numberKind, numberItem(numbers[7]), numberText(numbers[7]))])
+            assert asn1.items(numbersWritten(numbers, 8)) is Some
+            asn1.readsBack(asn1.numberKind, numberText(""), numbersWritten(numbers, 8))
+            assert asn1.items(body) == Some([
+                asn1.Item(asn1.numberKind, numberItem(""), numberText(""))]
+                + asn1.items(numbersWritten(numbers, 8)).value)
+            assert asn1.items(body) == Some([
+                asn1.Item(asn1.numberKind, numberItem(""), [0]),
+                asn1.Item(asn1.numberKind, numberItem(numbers[0]), numberText(numbers[0])),
+                asn1.Item(asn1.numberKind, numberItem(numbers[1]), numberText(numbers[1])),
+                asn1.Item(asn1.numberKind, numberItem(numbers[2]), numberText(numbers[2])),
+                asn1.Item(asn1.numberKind, numberItem(numbers[3]), numberText(numbers[3])),
+                asn1.Item(asn1.numberKind, numberItem(numbers[4]), numberText(numbers[4])),
+                asn1.Item(asn1.numberKind, numberItem(numbers[5]), numberText(numbers[5])),
+                asn1.Item(asn1.numberKind, numberItem(numbers[6]), numberText(numbers[6])),
+                asn1.Item(asn1.numberKind, numberItem(numbers[7]), numberText(numbers[7]))])
+            bareNumberText(key.key.n)
+            bareNumberText(key.key.e)
+            bareNumberText(key.p)
+            bareNumberText(key.q)
+            bareNumberText(key.dp)
+            bareNumberText(key.dq)
+            bareNumberText(key.inverse)
+            assert bare(numberText(key.key.n)) == key.key.n
+            assert bare(numberText(key.key.e)) == key.key.e
+            assert bare(numberText(key.p)) == key.p
+            assert bare(numberText(key.q)) == key.q
+            assert bare(numberText(key.dp)) == key.dp
+            assert bare(numberText(key.dq)) == key.dq
+            assert bare(numberText(key.inverse)) == key.inverse
+            assert asn1.within(secret, asn1.rowKind) == Some([
+                asn1.Item(asn1.numberKind, numberItem(""), [0]),
+                asn1.Item(asn1.numberKind, numberItem(numbers[0]), numberText(numbers[0])),
+                asn1.Item(asn1.numberKind, numberItem(numbers[1]), numberText(numbers[1])),
+                asn1.Item(asn1.numberKind, numberItem(numbers[2]), numberText(numbers[2])),
+                asn1.Item(asn1.numberKind, numberItem(numbers[3]), numberText(numbers[3])),
+                asn1.Item(asn1.numberKind, numberItem(numbers[4]), numberText(numbers[4])),
+                asn1.Item(asn1.numberKind, numberItem(numbers[5]), numberText(numbers[5])),
+                asn1.Item(asn1.numberKind, numberItem(numbers[6]), numberText(numbers[6])),
+                asn1.Item(asn1.numberKind, numberItem(numbers[7]), numberText(numbers[7]))])
+            assert asn1.within(secret, asn1.rowKind) == Some([
+                asn1.Item(asn1.numberKind, numberItem(""), [0]),
+                asn1.Item(asn1.numberKind, numberItem(key.key.n), numberText(key.key.n)),
+                asn1.Item(asn1.numberKind, numberItem(key.key.e), numberText(key.key.e)),
+                asn1.Item(asn1.numberKind, numberItem(rsa.undoing(key)), numberText(rsa.undoing(key))),
+                asn1.Item(asn1.numberKind, numberItem(key.p), numberText(key.p)),
+                asn1.Item(asn1.numberKind, numberItem(key.q), numberText(key.q)),
+                asn1.Item(asn1.numberKind, numberItem(key.dp), numberText(key.dp)),
+                asn1.Item(asn1.numberKind, numberItem(key.dq), numberText(key.dq)),
+                asn1.Item(asn1.numberKind, numberItem(key.inverse), numberText(key.inverse))])
+            assert parts(secret, asn1.rowKind) == [
+                asn1.Item(asn1.numberKind, numberItem(""), [0]),
+                asn1.Item(asn1.numberKind, numberItem(key.key.n), numberText(key.key.n)),
+                asn1.Item(asn1.numberKind, numberItem(key.key.e), numberText(key.key.e)),
+                asn1.Item(asn1.numberKind, numberItem(rsa.undoing(key)), numberText(rsa.undoing(key))),
+                asn1.Item(asn1.numberKind, numberItem(key.p), numberText(key.p)),
+                asn1.Item(asn1.numberKind, numberItem(key.q), numberText(key.q)),
+                asn1.Item(asn1.numberKind, numberItem(key.dp), numberText(key.dp)),
+                asn1.Item(asn1.numberKind, numberItem(key.dq), numberText(key.dq)),
+                asn1.Item(asn1.numberKind, numberItem(key.inverse), numberText(key.inverse))]
+            psec = parts(secret, asn1.rowKind)
+            nineItems(psec,
+                asn1.Item(asn1.numberKind, numberItem(""), [0]),
+                asn1.Item(asn1.numberKind, numberItem(key.key.n), numberText(key.key.n)),
+                asn1.Item(asn1.numberKind, numberItem(key.key.e), numberText(key.key.e)),
+                asn1.Item(asn1.numberKind, numberItem(rsa.undoing(key)), numberText(rsa.undoing(key))),
+                asn1.Item(asn1.numberKind, numberItem(key.p), numberText(key.p)),
+                asn1.Item(asn1.numberKind, numberItem(key.q), numberText(key.q)),
+                asn1.Item(asn1.numberKind, numberItem(key.dp), numberText(key.dp)),
+                asn1.Item(asn1.numberKind, numberItem(key.dq), numberText(key.dq)),
+                asn1.Item(asn1.numberKind, numberItem(key.inverse), numberText(key.inverse)))
+            assert psec[0] == asn1.Item(asn1.numberKind, numberItem(""), [0])
+            assert psec[1] == asn1.Item(asn1.numberKind, numberItem(key.key.n), numberText(key.key.n))
+            assert psec[2] == asn1.Item(asn1.numberKind, numberItem(key.key.e), numberText(key.key.e))
+            assert psec[3] == asn1.Item(asn1.numberKind, numberItem(rsa.undoing(key)), numberText(rsa.undoing(key)))
+            assert psec[4] == asn1.Item(asn1.numberKind, numberItem(key.p), numberText(key.p))
+            assert psec[5] == asn1.Item(asn1.numberKind, numberItem(key.q), numberText(key.q))
+            assert psec[6] == asn1.Item(asn1.numberKind, numberItem(key.dp), numberText(key.dp))
+            assert psec[7] == asn1.Item(asn1.numberKind, numberItem(key.dq), numberText(key.dq))
+            assert psec[8] == asn1.Item(asn1.numberKind, numberItem(key.inverse), numberText(key.inverse))
+            itemFields(psec[0], asn1.numberKind, numberItem(""), [0])
+            itemFields(psec[1], asn1.numberKind, numberItem(key.key.n), numberText(key.key.n))
+            itemFields(psec[2], asn1.numberKind, numberItem(key.key.e), numberText(key.key.e))
+            itemFields(psec[3], asn1.numberKind, numberItem(rsa.undoing(key)), numberText(rsa.undoing(key)))
+            itemFields(psec[4], asn1.numberKind, numberItem(key.p), numberText(key.p))
+            itemFields(psec[5], asn1.numberKind, numberItem(key.q), numberText(key.q))
+            itemFields(psec[6], asn1.numberKind, numberItem(key.dp), numberText(key.dp))
+            itemFields(psec[7], asn1.numberKind, numberItem(key.dq), numberText(key.dq))
+            itemFields(psec[8], asn1.numberKind, numberItem(key.inverse), numberText(key.inverse))
+            assert psec[0].kind == asn1.numberKind and psec[1].kind == asn1.numberKind
+            assert psec[2].kind == asn1.numberKind and psec[3].kind == asn1.numberKind
+            assert psec[4].kind == asn1.numberKind and psec[5].kind == asn1.numberKind
+            assert psec[6].kind == asn1.numberKind and psec[7].kind == asn1.numberKind
+            assert psec[8].kind == asn1.numberKind
+            assert len(psec) == 9
+            allKinds(psec)
+            assert psec[0].body == [0]
+            assert psec[1].body == numberText(key.key.n)
+            assert psec[2].body == numberText(key.key.e)
+            assert psec[4].body == numberText(key.p)
+            assert psec[5].body == numberText(key.q)
+            assert psec[6].body == numberText(key.dp)
+            assert psec[7].body == numberText(key.dq)
+            assert psec[8].body == numberText(key.inverse)
+            assert all(x.kind == asn1.numberKind for x in psec)
+            assert bare(psec[1].body) == key.key.n
+            assert bare(psec[2].body) == key.key.e
+            assert bare(psec[4].body) == key.p
+            assert bare(psec[5].body) == key.q
+            assert bare(psec[6].body) == key.dp
+            assert bare(psec[7].body) == key.dq
+            assert bare(psec[8].body) == key.inverse
+            assert key.key == rsa.Key(key.key.n, key.key.e)
+            assert key == rsa.Private(key.key, key.p, key.q, key.dp, key.dq, key.inverse)
+            assert rsa.Private(rsa.Key(key.key.n, key.key.e), key.p, key.q, key.dp, key.dq, key.inverse) == key
+            assert rsaOwner(secret) == Some(RsaOwner(key))
+            assert RsaOwner(key) == k
+            assert wrappedKey(wrappedWritten(k)) == Some(k)
     data = wrappedWritten(k)
     label: Bytes = "PRIVATE KEY"
     keyBytes(k)
@@ -197,3 +480,163 @@ proof comesBackForBytes(k: Private):
 proof keyComesBack(k: Private):
     assert all(0 <= b < 256 for b in secretOf(k))
     comesBackForBytes(k)
+
+proof writeBytes(kind: int, body: Bytes):
+    require 0 <= kind < 256 and len(body) < 0x1000000 and all(0 <= b < 256 for b in body)
+    ensure all(0 <= b < 256 for b in asn1.write(kind, body))
+    pass
+
+proof numberTextBytes(s: Bytes):
+    require all(0 <= b < 256 for b in s)
+    ensure all(0 <= b < 256 for b in numberText(s))
+    ensure len(numberText(s)) <= len(s) + 1
+    decreases len(s)
+    if len(s) == 0:
+        assert numberText(s) == [0]
+    elif s[0] == 0 and len(s) > 1:
+        numberTextBytes(s[1:])
+        assert all(0 <= b < 256 for b in s[1:])
+        assert numberText(s) == numberText(s[1:])
+    elif s[0] >= 128:
+        assert numberText(s) == [0] + s
+        assert all(0 <= b < 256 for b in [0] + s)
+    else:
+        assert numberText(s) == s
+
+proof numberItemBytes(s: Bytes):
+    require all(0 <= b < 256 for b in s) and len(s) <= 1024
+    ensure all(0 <= b < 256 for b in numberItem(s))
+    ensure len(numberItem(s)) <= len(s) + 5
+    numberTextBytes(s)
+    assert numberItem(s) == asn1.write(asn1.numberKind, numberText(s))
+    assert len(numberText(s)) <= len(s) + 1 and len(numberText(s)) < 0x1000000
+    writeLen(asn1.numberKind, numberText(s))
+    assert len(numberItem(s)) <= len(s) + 5
+    writeBytes(asn1.numberKind, numberText(s))
+
+proof numbersWrittenBytes(ns: List[Bytes], n: int):
+    require all(all(0 <= b < 256 for b in s) and len(s) <= 1024 for s in ns)
+    require 0 <= n
+    ensure all(0 <= b < 256 for b in numbersWritten(ns, n))
+    ensure len(numbersWritten(ns, n)) <= n * 1030
+    decreases n
+    if n <= 0 or n > len(ns):
+        assert numbersWritten(ns, n) == ""
+        assert len(numbersWritten(ns, n)) == 0
+    else:
+        numbersWrittenBytes(ns, n - 1)
+        numberItemBytes(ns[n - 1])
+        assert numbersWritten(ns, n) == numbersWritten(ns, n - 1) + numberItem(ns[n - 1])
+        allJoin(numbersWritten(ns, n - 1), numberItem(ns[n - 1]))
+        assert len(numbersWritten(ns, n)) == len(numbersWritten(ns, n - 1)) + len(numberItem(ns[n - 1]))
+        assert len(numberItem(ns[n - 1])) <= len(ns[n - 1]) + 5
+        assert len(ns[n - 1]) <= 1024
+        assert len(numbersWritten(ns, n)) <= (n - 1) * 1030 + 1029
+        assert n * 1030 == (n - 1) * 1030 + 1030
+        assert (n - 1) * 1030 + 1029 <= n * 1030
+
+proof bareNumberText(s: Bytes):
+    require len(s) > 0 and s[0] != 0 and all(0 <= b < 256 for b in s)
+    ensure bare(numberText(s)) == s
+    if s[0] >= 128:
+        assert numberText(s) == [0] + s
+        assert len([0] + s) > 1 and ([0] + s)[0] == 0
+        assert bare([0] + s) == s
+    else:
+        assert numberText(s) == s
+        assert bare(s) == s
+
+proof numbersWrittenShift(ns: List[Bytes], n: int):
+    require 1 <= n and n <= len(ns)
+    ensure numbersWritten(ns, n) == numberItem(ns[0]) + numbersWritten(ns[1:], n - 1)
+    decreases n
+    if n == 1:
+        assert numbersWritten(ns, 1) == "" + numberItem(ns[0])
+        assert numbersWritten(ns[1:], 0) == ""
+    else:
+        numbersWrittenShift(ns, n - 1)
+        assert numbersWritten(ns, n) == numbersWritten(ns, n - 1) + numberItem(ns[n - 1])
+        assert numbersWritten(ns, n - 1) == numberItem(ns[0]) + numbersWritten(ns[1:], n - 2)
+        assert ns[1:][n - 2] == ns[n - 1]
+        assert numbersWritten(ns[1:], n - 1) == numbersWritten(ns[1:], n - 2) + numberItem(ns[n - 1])
+        assert (numberItem(ns[0]) + numbersWritten(ns[1:], n - 2)) + numberItem(ns[n - 1])
+            == numberItem(ns[0]) + (numbersWritten(ns[1:], n - 2) + numberItem(ns[n - 1]))
+
+proof numbersWrittenItems(ns: List[Bytes], n: int):
+    require all(all(0 <= b < 256 for b in s) and len(s) <= 1024 for s in ns)
+    require 0 <= n and n <= len(ns)
+    ensure asn1.items(numbersWritten(ns, n))
+        == Some([asn1.Item(asn1.numberKind, numberItem(ns[i]), numberText(ns[i])) for i in range(n)])
+    decreases n
+    if n == 0:
+        assert numbersWritten(ns, n) == ""
+        assert asn1.items("") == Some([])
+        assert [asn1.Item(asn1.numberKind, numberItem(ns[i]), numberText(ns[i])) for i in range(n)] == []
+    else:
+        numbersWrittenShift(ns, n)
+        assert len(ns[1:]) == len(ns) - 1
+        assert 0 <= n - 1 and n - 1 <= len(ns[1:])
+        assert all(all(0 <= b < 256 for b in s) and len(s) <= 1024 for s in ns[1:])
+        numbersWrittenItems(ns[1:], n - 1)
+        numberTextBytes(ns[0])
+        assert len(numberText(ns[0])) <= len(ns[0]) + 1 and len(numberText(ns[0])) < 0x1000000
+        assert asn1.items(numbersWritten(ns[1:], n - 1)) is Some
+        assert numberItem(ns[0]) == asn1.write(asn1.numberKind, numberText(ns[0]))
+        asn1.readsBack(asn1.numberKind, numberText(ns[0]), numbersWritten(ns[1:], n - 1))
+        assert asn1.items(numbersWritten(ns, n))
+            == Some([asn1.Item(asn1.numberKind, numberItem(ns[0]), numberText(ns[0]))]
+                + asn1.items(numbersWritten(ns[1:], n - 1)).value)
+        assert [asn1.Item(asn1.numberKind, numberItem(ns[1:][i]), numberText(ns[1:][i])) for i in range(n - 1)]
+            == [asn1.Item(asn1.numberKind, numberItem(ns[i + 1]), numberText(ns[i + 1])) for i in range(n - 1)]
+        assert [asn1.Item(asn1.numberKind, numberItem(ns[i]), numberText(ns[i])) for i in range(n)]
+            == [asn1.Item(asn1.numberKind, numberItem(ns[0]), numberText(ns[0]))]
+                + [asn1.Item(asn1.numberKind, numberItem(ns[i + 1]), numberText(ns[i + 1])) for i in range(n - 1)]
+
+
+proof compItems(ns: List[Bytes]):
+    ensure [asn1.Item(asn1.numberKind, numberItem(ns[i]), numberText(ns[i])) for i in range(8)]
+        == [asn1.Item(asn1.numberKind, numberItem(ns[0]), numberText(ns[0])),
+            asn1.Item(asn1.numberKind, numberItem(ns[1]), numberText(ns[1])),
+            asn1.Item(asn1.numberKind, numberItem(ns[2]), numberText(ns[2])),
+            asn1.Item(asn1.numberKind, numberItem(ns[3]), numberText(ns[3])),
+            asn1.Item(asn1.numberKind, numberItem(ns[4]), numberText(ns[4])),
+            asn1.Item(asn1.numberKind, numberItem(ns[5]), numberText(ns[5])),
+            asn1.Item(asn1.numberKind, numberItem(ns[6]), numberText(ns[6])),
+            asn1.Item(asn1.numberKind, numberItem(ns[7]), numberText(ns[7]))]
+    pass
+
+
+proof nineItems(p: List[asn1.Item], a0: asn1.Item, a1: asn1.Item, a2: asn1.Item, a3: asn1.Item, a4: asn1.Item, a5: asn1.Item, a6: asn1.Item, a7: asn1.Item, a8: asn1.Item):
+    require p == [a0, a1, a2, a3, a4, a5, a6, a7, a8]
+    ensure p[0] == a0 and p[1] == a1 and p[2] == a2 and p[3] == a3 and p[4] == a4
+    ensure p[5] == a5 and p[6] == a6 and p[7] == a7 and p[8] == a8
+    indexEq(p, [a0, a1, a2, a3, a4, a5, a6, a7, a8], 0)
+    indexEq(p, [a0, a1, a2, a3, a4, a5, a6, a7, a8], 1)
+    indexEq(p, [a0, a1, a2, a3, a4, a5, a6, a7, a8], 2)
+    indexEq(p, [a0, a1, a2, a3, a4, a5, a6, a7, a8], 3)
+    indexEq(p, [a0, a1, a2, a3, a4, a5, a6, a7, a8], 4)
+    indexEq(p, [a0, a1, a2, a3, a4, a5, a6, a7, a8], 5)
+    indexEq(p, [a0, a1, a2, a3, a4, a5, a6, a7, a8], 6)
+    indexEq(p, [a0, a1, a2, a3, a4, a5, a6, a7, a8], 7)
+    indexEq(p, [a0, a1, a2, a3, a4, a5, a6, a7, a8], 8)
+
+proof indexEq(xs: List[asn1.Item], ys: List[asn1.Item], i: int):
+    require xs == ys and 0 <= i < len(xs)
+    ensure xs[i] == ys[i]
+    pass
+
+proof itemFields(it: asn1.Item, kind: int, whole: Bytes, body: Bytes):
+    require it == asn1.Item(kind, whole, body)
+    ensure it.kind == kind and it.body == body
+    pass
+
+proof allKinds(p: List[asn1.Item]):
+    require len(p) == 9
+    require p[0].kind == asn1.numberKind and p[1].kind == asn1.numberKind
+    require p[2].kind == asn1.numberKind and p[3].kind == asn1.numberKind
+    require p[4].kind == asn1.numberKind and p[5].kind == asn1.numberKind
+    require p[6].kind == asn1.numberKind and p[7].kind == asn1.numberKind
+    require p[8].kind == asn1.numberKind
+    ensure all(x.kind == asn1.numberKind for x in p)
+    assert p == [p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]]
+    pass

@@ -42,17 +42,17 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `log/slog` | The same with fields that other programs can read | |
 | `log/syslog` | The same for the log of the system, or for a computer that collects lines | |
 | `expvar` | Numbers by which a program shows how it does | |
-| `crypto/tls` | TLS 1.3, with keys that hold against quantum computers too, and the choice of a protocol (ALPN) and of a certificate by the name of the host | certificates of clients, and resuming |
-| `crypto/x509` | Certificates and the files with their keys, also making both | revocation, and numbers of keys in the certificates that it makes |
+| `crypto/tls` | TLS 1.3, with keys that hold against quantum computers too, the choice of a protocol (ALPN) and of a certificate by the name of the host, certificates of clients, and tickets with which a client comes back faster | |
+| `crypto/x509` | Certificates, the files with their keys, and lists of certificates that count no more: reading, checking and making them | |
 | `crypto/aes`, `crypto/cipher` | The cipher AES, and encryption with it that shows any change (GCM), and older modes that others may ask for (CTR, CBC) | |
 | `crypto/sha256`, `crypto/sha512`, `crypto/sha3` | SHA-2 and SHA-3, also of data that comes in pieces | |
 | `crypto/sha1` | SHA-1, for what still asks for it, such as WebSocket. It protects nothing | |
 | `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Codes and keys made with any hash; keys made from passwords | |
-| `crypto/ecdh` | Agreement on a key, with X25519, P-256 or P-384 | P-521 |
+| `crypto/ecdh` | Agreement on a key, with X25519, P-256, P-384 or P-521 | |
 | `crypto/mlkem` | Agreement on a key that quantum computers cannot find out either | |
 | `crypto/rsa`, `crypto/ecdsa`, `crypto/ed25519` | Signatures | |
 | `crypto/mldsa` | Signatures that quantum computers cannot forge either | |
-| `crypto/hpke` | Messages for the owner of a public key, whom nobody has to talk to first | keys that hold against quantum computers |
+| `crypto/hpke` | Messages for the owner of a public key, whom nobody has to talk to first, also with keys that hold against quantum computers | |
 | `crypto/rand` | Bytes that nobody can foresee | |
 | `encoding/hex`, `encoding/base32`, `encoding/base64` | Bytes as text | |
 | `encoding/ascii85` | Bytes as text in PostScript and PDF | |
@@ -102,7 +102,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `internal/dns` | Questions and answers of name servers | |
 | `internal/sealed` | Encryption that shows any change, from `internal/chacha20` and `internal/poly1305` | |
 | `internal/modular`, `internal/field25519`, `internal/scalar25519`, `internal/p256`, `internal/p384` | Arithmetic modulo a large number, any or that of a curve | |
-| `internal/curves` | Points of the curves P-256 and P-384 | |
+| `internal/curves`, `internal/p521` | Points of the curves P-256, P-384 and P-521, and the numbers of the last one | |
 | `internal/suites`, `internal/groups` | The ways to hash, to encrypt and to agree on a key that TLS knows | |
 | `internal/ghash` | The sum that GCM makes its tags from | |
 | `internal/hpack` | How HTTP/2 writes headers | |

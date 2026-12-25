@@ -1,6 +1,7 @@
 use std.crypto.sha256
 use std.encoding.binary
 use std.internal.modular
+use std.math.big
 use std.math.bits
 
 const limbBase = 0x40000000
@@ -710,3 +711,401 @@ fn powAt(i: int, bases: List[List[int]], exps: List[Bytes], mods: List[modular.M
         assert modular.below(bases[i], mods[i])
         assert len(exps[i]) <= 1024
     return raise(bases[i], exps[i], mods[i])
+
+impl sign(k: Private, digest: Bytes) -> Option[Bytes]:
+    if not isKey(k.key):
+        return None
+    if not fits(k):
+        return None
+    L = len(k.key.n)
+    kb = kindBytes(len(digest))
+    mut tail: Bytes = []
+    tail.append(kb)
+    tail.append(digest)
+    proof:
+        kindLen(len(digest))
+        assert tail == kb + digest
+        assert len(tail) == 19 + len(digest)
+    filling = L - 3 - len(tail)
+    proof:
+        assert filling >= 0
+    mut em: Bytes = [0, 1]
+    for i in range(filling):
+        invariant 0 <= i <= filling and len(em) == 2 + i
+        invariant em == [0, 1] + [255 for j in range(i)]
+        em.push(255)
+    proof:
+        assert len(em) == 2 + filling
+    em.push(0)
+    em.append(tail)
+    proof:
+        assert em == [0, 1] + [255 for i in range(filling)] + [0] + tail
+        assert tail == kb + digest
+        assert len(em) == L
+        assert em == [0, 1] + [255 for i in range(filling)] + [0] + kb + digest
+    proof:
+        lowBit(k.key.n, len(k.key.n))
+        moreThanOne(k.key.n, len(k.key.n))
+        lowBit(k.p, len(k.p))
+        lowBit(k.q, len(k.q))
+        moreThanOne(k.p, len(k.p))
+        moreThanOne(k.q, len(k.q))
+        bytesLessByLength(k.p, k.key.n)
+        bytesLessByLength(k.q, k.key.n)
+    mp = modular.modulus(k.p)
+    mq = modular.modulus(k.q)
+    emP = modular.read(em, mp)
+    emQ = modular.read(em, mq)
+    dpPad = pad(k.dp, len(k.p))
+    dqPad = pad(k.dq, len(k.q))
+    bases: List[List[int]] = [emP, emQ]
+    exps: List[Bytes] = [dpPad, dqPad]
+    mods: List[modular.Modulus] = [mp.clone(), mq.clone()]
+    proof:
+        assert len(bases) == 2 and len(exps) == 2 and len(mods) == 2
+        assert modular.ready(mods[0]) and modular.ready(mods[1])
+        assert modular.below(bases[0], mods[0]) and modular.below(bases[1], mods[1])
+        assert len(exps[0]) <= 1024 and len(exps[1]) <= 1024
+    rows = [parallel powAt(i, bases, exps, mods) for i in range(2)]
+    proof:
+        assert modular.below(rows[0], mods[0]) and modular.below(rows[1], mods[1])
+        assert modular.below(rows[0], mp) and modular.below(rows[1], mq)
+    s1 = rows[0].clone()
+    s2 = rows[1].clone()
+    proof:
+        binary.fits(k.p, 0, len(k.p))
+        binary.fits(k.q, 0, len(k.q))
+        binary.fits(k.key.n, 0, len(k.key.n))
+        assert modular.ready(mp) and modular.ready(mq)
+        assert modular.of(mp.n) == modular.number(k.p)
+        assert modular.of(mq.n) == modular.number(k.q)
+        assert modular.below(s1, mp) and modular.below(s2, mq)
+        assert modular.of(s1) < modular.of(mp.n)
+        assert modular.of(s2) < modular.of(mq.n)
+    s2b = modular.written(s2, len(k.q))
+    proof:
+        assert modular.number(s2b) == modular.of(s2)
+    d = modular.minus(s1, modular.read(s2b, mp), mp)
+    invp = modular.read(k.inverse, mp)
+    hval = modular.product(d, invp, mp)
+    qlimbs = mq.n.clone()
+    proof:
+        assert modular.areLimbs(qlimbs)
+        assert modular.of(qlimbs) == modular.number(k.q)
+        assert modular.below(hval, mp) and modular.below(s2, mq)
+        assert modular.of(hval) < modular.of(mp.n)
+        assert modular.of(s2) < modular.of(mq.n)
+        assert modular.of(qlimbs) < bits.two(8 * len(k.q))
+        assert modular.of(hval) < bits.two(8 * len(k.p))
+        assert modular.of(s2) < bits.two(8 * len(k.q))
+        assert len(qlimbs) >= 1 and len(hval) >= 1 and len(s2) >= 1
+        assert len(s2) <= len(qlimbs)
+    s = mulAdd(qlimbs, hval, s2)
+    proof:
+        assert modular.of(s) == modular.of(qlimbs) * modular.of(hval) + modular.of(s2)
+        assert modular.of(qlimbs) == modular.number(k.q)
+        assert modular.of(hval) < modular.number(k.p)
+        assert modular.of(s2) < modular.number(k.q)
+        modular.valueRange(s2, len(s2))
+        modular.valueRange(hval, len(hval))
+        modular.valueRange(qlimbs, len(qlimbs))
+        assert 0 <= modular.of(qlimbs) and 0 <= modular.of(hval) and 0 <= modular.of(s2)
+        assert modular.of(hval) <= modular.number(k.p) - 1
+        assert modular.of(s2) <= modular.number(k.q) - 1
+        assert modular.of(qlimbs) * modular.of(hval) <= modular.number(k.q) * (modular.number(k.p) - 1)
+        assert modular.of(qlimbs) * modular.of(hval) + modular.of(s2) < modular.number(k.q) * modular.number(k.p)
+        assert modular.of(qlimbs) * modular.of(hval) + modular.of(s2) < modular.number(k.p) * modular.number(k.q)
+        assert modular.number(k.p) < bits.two(8 * len(k.p))
+        assert modular.number(k.q) < bits.two(8 * len(k.q))
+        assert 0 <= modular.number(k.p) and 0 <= modular.number(k.q)
+        assert modular.number(k.p) * modular.number(k.q) < bits.two(8 * len(k.p)) * bits.two(8 * len(k.q))
+        bits.twoAdds(8 * len(k.p), 8 * len(k.q))
+        assert bits.two(8 * len(k.p)) * bits.two(8 * len(k.q)) == bits.two(8 * (len(k.p) + len(k.q)))
+        bits.twoGrows(8 * (len(k.p) + len(k.q)), 8 * len(k.key.n))
+        assert modular.of(s) < bits.two(8 * len(k.key.n))
+    sig = modular.written(s, len(k.key.n))
+    if verify(k.key, digest, sig):
+        return Some(sig)
+    return None
+
+impl undoing(k: Private) -> Bytes:
+    p = big.fromBytes(k.p)
+    q = big.fromBytes(k.q)
+    e = big.fromBytes(k.key.e)
+    x = big.fromBytes(k.dp)
+    y = big.fromBytes(k.dq)
+    proof:
+        big.bytesAreBig(k.p)
+        big.bytesAreBig(k.q)
+        big.bytesAreBig(k.key.e)
+        big.bytesAreBig(k.dp)
+        big.bytesAreBig(k.dq)
+        assert p == modular.number(k.p)
+        assert q == modular.number(k.q)
+        assert e == modular.number(k.key.e)
+        assert x == modular.number(k.dp)
+        assert y == modular.number(k.dq)
+    mut pm1 = p.clone()
+    pm1.sub(big.Int.of(1))
+    mut qm1 = q.clone()
+    qm1.sub(big.Int.of(1))
+    phi = big.product(pm1, qm1)
+    proof:
+        assert pm1 == modular.number(k.p) - 1
+        assert qm1 == modular.number(k.q) - 1
+        assert phi == (modular.number(k.p) - 1) * (modular.number(k.q) - 1)
+    xy = big.product(x, y)
+    exy = big.product(e, xy)
+    mut sum = x.clone()
+    sum.add(y)
+    sum.sub(exy)
+    proof:
+        assert sum == modular.number(k.dp) + modular.number(k.dq)
+            - modular.number(k.key.e) * modular.number(k.dp) * modular.number(k.dq)
+        assert phi > 0
+    div = big.divide(sum, phi)
+    d = div.rest.clone()
+    proof:
+        assert sum == div.quotient * phi + d
+        assert 0 <= d and d < phi
+        modular.sameRest(sum, d, div.quotient, phi)
+        modular.smallRest(d, phi)
+        assert d == sum % phi
+        assert phi < modular.number(k.key.n)
+        binary.fits(k.key.n, 0, len(k.key.n))
+        assert modular.number(k.key.n) < bits.two(8 * len(k.key.n))
+        assert 0 <= d and d < bits.two(8 * len(k.key.n))
+    out = big.toBytes(d, len(k.key.n))
+    proof:
+        big.bytesAreBig(out)
+        assert modular.number(out) == d
+        assert modular.number(out)
+            == (modular.number(k.dp) + modular.number(k.dq)
+                - modular.number(k.key.e) * modular.number(k.dp) * modular.number(k.dq))
+                % ((modular.number(k.p) - 1) * (modular.number(k.q) - 1))
+        binary.goesBack(out)
+        assert binary.big(out, 0, len(out)) == d
+        assert binary.asBig(d, len(k.key.n)) == out
+        assert out
+            == binary.asBig(
+                (modular.number(k.dp) + modular.number(k.dq)
+                    - modular.number(k.key.e) * modular.number(k.dp) * modular.number(k.dq))
+                    % ((modular.number(k.p) - 1) * (modular.number(k.q) - 1)),
+                len(k.key.n)
+            )
+    return out
+
+proof undoes(k: Private):
+    p = modular.number(k.p)
+    q = modular.number(k.q)
+    e = modular.number(k.key.e)
+    x = modular.number(k.dp)
+    y = modular.number(k.dq)
+    p1 = p - 1
+    q1 = q - 1
+    M = p1 * q1
+    raw = x + y - e * x * y
+    val = raw % M
+    assert p > 2 and q > 2
+    assert M > 0
+    assert all(0 <= b < 256 for b in k.key.n)
+    binary.fits(k.key.n, 0, len(k.key.n))
+    assert modular.number(k.key.n) < bits.two(8 * len(k.key.n))
+    assert modular.number(k.key.n) == p * q
+    assert M < p * q
+    assert 0 <= val and val < M
+    assert val < bits.two(8 * len(k.key.n))
+    binary.comesBack(val, len(k.key.n))
+    assert modular.number(undoing(k)) == val
+    ux = e * x // p1
+    uy = e * y // q1
+    qq = raw // M
+    assert e * x == p1 * ux + 1
+    assert e * y == q1 * uy + 1
+    assert raw == M * qq + val
+    assert e * x % p1 == 1 and e * y % q1 == 1
+    T = ux * uy + e * qq
+    u = raw - M * qq
+    assert val == u
+    assert 1 - e * x == -(p1 * ux)
+    assert 1 - e * y == -(q1 * uy)
+    assert (1 - e * x) * (1 - e * y) == M * (ux * uy)
+    assert 1 - e * raw == 1 - e * x - e * y + e * e * x * y
+    assert 1 - e * raw == (1 - e * x) * (1 - e * y)
+    assert 1 - e * u == 1 - e * raw + e * M * qq
+    assert 1 - e * u == M * (ux * uy) + e * M * qq
+    assert M * (ux * uy) + e * M * qq == M * T
+    assert 1 - e * u == M * T
+    assert e * u == M * (-T) + 1
+    assert M > 1
+    bits.divided(e * u, M, -T, 1)
+    assert e * u % M == 1
+    mulSame(val, u, e)
+    assert val * e == u * e
+    assert e * val == val * e and u * e == e * u
+    assert e * val == e * u
+    modular.sameRest(e * val, e * u, 0, M)
+    assert e * val % M == 1
+    assert val * e == e * val
+    assert modular.number(undoing(k)) == val
+    mulSame(modular.number(undoing(k)), val, e)
+    assert modular.number(undoing(k)) * e == val * e
+    assert modular.number(undoing(k)) * e % M == 1
+
+proof mulSame(a: int, b: int, c: int):
+    require a == b
+    ensure a * c == b * c
+    pass
+
+proof bigMod(a: int, b: int, d: big.Division):
+    require b > 0 and a == d.quotient * b + d.rest and 0 <= d.rest and d.rest < b
+    ensure a % b == d.rest
+    modular.sameRest(a, d.rest, d.quotient, b)
+    modular.smallRest(d.rest, b)
+
+fn aboveSmall(a: big.Int, n: int) -> bool:
+    require n >= 0
+    ensure result == (a > n)
+    t = big.Int.of(n)
+    ok = t.before(a)
+    proof:
+        assert t == n
+        assert ok == (t < a)
+        assert ok == (a > n)
+    return ok
+
+fn differ(a: big.Int, b: big.Int) -> bool:
+    ensure result == (a != b)
+    ab = a.before(b)
+    ba = b.before(a)
+    proof:
+        assert ab == (a < b)
+        assert ba == (b < a)
+        assert (ab or ba) == (a != b)
+    return ab or ba
+
+fn equalSmall(a: big.Int, n: int) -> bool:
+    require n >= 0
+    ensure result == (a == n)
+    t = big.Int.of(n)
+    ab = a.before(t)
+    ba = t.before(a)
+    proof:
+        assert t == n
+        assert ab == (a < t)
+        assert ba == (t < a)
+        assert (not ab and not ba) == (a == n)
+    return not ab and not ba
+
+fn modOne(a: big.Int, m: big.Int) -> bool:
+    require m > 1
+    ensure result == (a % m == 1)
+    d = big.divide(a, m)
+    proof:
+        bigMod(a, m, d)
+        assert a % m == d.rest
+    eq = equalSmall(d.rest, 1)
+    proof:
+        assert eq == (d.rest == 1)
+        assert eq == (a % m == 1)
+    return eq
+
+impl isMatched(k: Private) -> bool:
+    if not isKey(k.key):
+        return false
+    p = big.fromBytes(k.p)
+    q = big.fromBytes(k.q)
+    e = big.fromBytes(k.key.e)
+    n = big.fromBytes(k.key.n)
+    dp = big.fromBytes(k.dp)
+    dq = big.fromBytes(k.dq)
+    inv = big.fromBytes(k.inverse)
+    two = big.Int.of(2)
+    one = big.Int.of(1)
+    proof:
+        big.bytesAreBig(k.p)
+        big.bytesAreBig(k.q)
+        big.bytesAreBig(k.key.e)
+        big.bytesAreBig(k.key.n)
+        big.bytesAreBig(k.dp)
+        big.bytesAreBig(k.dq)
+        big.bytesAreBig(k.inverse)
+        assert modular.number(k.p) == binary.big(k.p, 0, len(k.p))
+        assert modular.number(k.q) == binary.big(k.q, 0, len(k.q))
+        assert modular.number(k.key.e) == binary.big(k.key.e, 0, len(k.key.e))
+        assert modular.number(k.key.n) == binary.big(k.key.n, 0, len(k.key.n))
+        assert modular.number(k.dp) == binary.big(k.dp, 0, len(k.dp))
+        assert modular.number(k.dq) == binary.big(k.dq, 0, len(k.dq))
+        assert modular.number(k.inverse) == binary.big(k.inverse, 0, len(k.inverse))
+        assert p == modular.number(k.p) and q == modular.number(k.q)
+        assert e == modular.number(k.key.e) and n == modular.number(k.key.n)
+        assert dp == modular.number(k.dp) and dq == modular.number(k.dq)
+        assert inv == modular.number(k.inverse)
+        assert two == 2 and one == 1
+    if not aboveSmall(p, 2):
+        proof:
+            assert not (modular.number(k.p) > 2)
+        return false
+    if not aboveSmall(q, 2):
+        proof:
+            assert not (modular.number(k.q) > 2)
+        return false
+    if not differ(p, q):
+        proof:
+            assert not (modular.number(k.p) != modular.number(k.q))
+        return false
+    prod = big.product(p, q)
+    proof:
+        assert prod == p * q
+        assert modular.number(k.p) * modular.number(k.q) == p * q
+        assert prod == modular.number(k.p) * modular.number(k.q)
+        assert n == modular.number(k.key.n)
+    if differ(n, prod):
+        proof:
+            assert n != prod
+            assert modular.number(k.key.n) != modular.number(k.p) * modular.number(k.q)
+        return false
+    mut pm1 = p.clone()
+    pm1.sub(one.clone())
+    mut qm1 = q.clone()
+    qm1.sub(one.clone())
+    proof:
+        assert pm1 == p - 1 and qm1 == q - 1
+        assert pm1 > 0 and qm1 > 0
+    ep = big.product(e, dp)
+    proof:
+        assert ep == e * dp
+    if not modOne(ep, pm1):
+        proof:
+            assert ep % pm1 != 1
+            assert modular.number(k.key.e) * modular.number(k.dp) % (modular.number(k.p) - 1) != 1
+        return false
+    eq = big.product(e, dq)
+    proof:
+        assert eq == e * dq
+    if not modOne(eq, qm1):
+        proof:
+            assert eq % qm1 != 1
+            assert modular.number(k.key.e) * modular.number(k.dq) % (modular.number(k.q) - 1) != 1
+        return false
+    qi = big.product(q, inv)
+    proof:
+        assert qi == q * inv
+    if not modOne(qi, p):
+        proof:
+            assert qi % p != 1
+            assert modular.number(k.q) * modular.number(k.inverse) % modular.number(k.p) != 1
+        return false
+    proof:
+        assert modular.number(k.p) * modular.number(k.q) == p * q
+        assert prod == modular.number(k.p) * modular.number(k.q)
+        assert n == modular.number(k.key.n)
+        assert not (n != prod)
+        assert n == prod
+        assert modular.number(k.p) > 2 and modular.number(k.q) > 2
+        assert modular.number(k.p) != modular.number(k.q)
+        assert modular.number(k.key.n) == modular.number(k.p) * modular.number(k.q)
+        assert modular.number(k.key.e) * modular.number(k.dp) % (modular.number(k.p) - 1) == 1
+        assert modular.number(k.key.e) * modular.number(k.dq) % (modular.number(k.q) - 1) == 1
+        assert modular.number(k.q) * modular.number(k.inverse) % modular.number(k.p) == 1
+    return true

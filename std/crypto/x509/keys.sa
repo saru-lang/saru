@@ -94,6 +94,13 @@ impl ecOwner(s: Bytes, known: Bytes) -> Option[Private]:
         r = owned(got)
         assert ecOwner(s, known) == r
         return r
+    if curve == "\x2b\x81\x04\x00\x23":
+        secret = p[1].body.own()
+        assert secret == p[1].body
+        got = ecdsa.owner(ecdsa.P521, secret)
+        r = owned(got)
+        assert ecOwner(s, known) == r
+        return r
     assert ecOwner(s, known) is None
     return None
 
@@ -155,10 +162,12 @@ impl isSigned(key: Key, data: Bytes, signature: Bytes) -> bool:
             mut d = sha256.sha256(data)
             if kind is P384:
                 d = sha512.sha384(data)
-            assert d == (sha256.sha256(data) if kind is P256 else sha512.sha384(data))
+            if kind is P521:
+                d = sha512.sha512(data)
+            assert d == (sha256.sha256(data) if kind is P256 else sha512.sha384(data) if kind is P384 else sha512.sha512(data))
             assert 1 <= len(d) and len(d) <= 64
             ok = isEcSigned(kind, point, d, signature)
-            assert ok == isEcSigned(kind, point, sha256.sha256(data) if kind is P256 else sha512.sha384(data), signature)
+            assert ok == isEcSigned(kind, point, sha256.sha256(data) if kind is P256 else sha512.sha384(data) if kind is P384 else sha512.sha512(data), signature)
             assert isSigned(key, data, signature) == ok
             return ok
         case Ed(point):
@@ -192,42 +201,33 @@ impl sign(key: Private, data: Bytes, chance: Bytes) -> Option[Bytes]:
             mut d = sha256.sha256(data)
             if k.kind is P384:
                 d = sha512.sha384(data)
-            assert d == (sha256.sha256(data) if k.kind is P256 else sha512.sha384(data))
+            if k.kind is P521:
+                d = sha512.sha512(data)
+            assert d == (sha256.sha256(data) if k.kind is P256 else sha512.sha384(data) if k.kind is P384 else sha512.sha512(data))
             assert 1 <= len(d) and len(d) <= 64
             match ecdsa.sign(k, d, chance):
                 case Some(sig):
                     proof:
-                        assert len(sig.r) <= 48 and len(sig.s) <= 48
+                        assert len(sig.r) <= 66 and len(sig.s) <= 66
                     re = encodeNumber(sig.r)
                     se = encodeNumber(sig.s)
-                    mut reItem: Bytes = [asn1.numberKind]
-                    reItem.push(len(re))
-                    reItem.append(re)
-                    mut seItem: Bytes = [asn1.numberKind]
-                    seItem.push(len(se))
-                    seItem.append(se)
+                    reItem = asn1.write(asn1.numberKind, re)
+                    seItem = asn1.write(asn1.numberKind, se)
                     mut body: Bytes = []
                     body.append(reItem)
                     body.append(seItem)
-                    mut out: Bytes = [asn1.rowKind]
-                    out.push(len(body))
-                    out.append(body)
+                    out = asn1.write(asn1.rowKind, body)
                     proof:
-                        assert len(re) <= 49 and len(se) <= 49
-                        assert len(body) <= 102 and len(body) < 128
-                        assert 0 <= asn1.numberKind and asn1.numberKind < 256
-                        assert 0 <= asn1.rowKind and asn1.rowKind < 256
-                        shortWrite(asn1.numberKind, re)
-                        shortWrite(asn1.numberKind, se)
-                        shortWrite(asn1.rowKind, body)
-                        assert asn1.write(asn1.numberKind, re) == reItem
-                        assert asn1.write(asn1.numberKind, se) == seItem
-                        assert body == reItem + seItem
+                        assert len(re) <= 67 and len(se) <= 67
+                        shortLength(asn1.numberKind, re)
+                        shortLength(asn1.numberKind, se)
+                        assert len(reItem) <= len(re) + 4 and len(seItem) <= len(se) + 4
+                        assert len(body) == len(reItem) + len(seItem)
+                        assert len(body) <= 142 and len(body) < 1000
+                        shortLength(asn1.rowKind, body)
+                        assert len(out) <= len(body) + 4 and len(out) <= 1024
                         assert body == asn1.write(asn1.numberKind, re) + asn1.write(asn1.numberKind, se)
-                        assert asn1.write(asn1.rowKind, body) == out
-                        assert out == asn1.write(asn1.rowKind, asn1.write(asn1.numberKind, re) + asn1.write(asn1.numberKind, se))
                         ecSignatureMatches(k.kind, k.public, d, sig.r, sig.s, re, se, out)
-                    assert len(out) <= 1024
                     assert public(key) == Ec(k.kind, k.public)
                     assert isSigned(public(key), data, out)
                     return Some(out)
@@ -352,3 +352,15 @@ proof ecSignatureMatches(kind: ecdsa.Kind, point: Bytes, digest: Bytes, r: Bytes
     assert p[0].body[0] == re[0] and p[1].body[0] == se[0]
     assert ecdsa.verify(kind, point, digest, re, se) == ecdsa.verify(kind, point, digest, r, s)
     assert isEcSigned(kind, point, digest, out) == ecdsa.verify(kind, point, digest, re, se)
+
+impl isShort(k: Private) -> bool:
+    match k:
+        case RsaOwner(key):
+            ok = len(key.p) > 0 and key.p[0] != 0 and len(key.q) > 0 and key.q[0] != 0
+                and len(key.dp) > 0 and key.dp[0] != 0 and len(key.dq) > 0 and key.dq[0] != 0
+                and len(key.inverse) > 0 and key.inverse[0] != 0
+            assert ok == isShort(k)
+            return ok
+        case _:
+            assert isShort(k)
+            return true

@@ -60,13 +60,13 @@ impl certificates(m: Bytes, at: int) -> List[Bytes]:
         i = after
     return out
 
-impl claim(s: suites.Suite, seen: Bytes) -> Bytes:
+impl claim(words: Bytes, s: suites.Suite, seen: Bytes) -> Bytes:
     mut out: Bytes = []
-    out.reserve(146)
+    out.reserve(64 + len(words) + 1 + suites.width(s))
     for k in range(64):
         invariant out == [' ' for i in range(k)]
         out.push(' ')
-    out.append("TLS 1.3, server CertificateVerify")
+    out.append(words)
     out.push(0)
     out.append(suites.hashed(s, seen))
     return out
@@ -89,7 +89,7 @@ fn takeHello(mut t: Tls, mut reply: Bytes, m: Bytes, data: Bytes):
                         t.stage = Broken(Wrong)
                 case _:
                     if asked:
-                        startAgain(mut t, mut reply, m, s, data)
+                        againHello(mut t, mut reply, m, s, data)
                     else:
                         encrypt(mut t, m, s, None, reply, data)
 
@@ -100,13 +100,25 @@ fn encrypt(mut t: Tls, m: Bytes, s: suites.Suite, group: Option[groups.Group], r
         case None:
             t.stage = Broken(Wrong)
         case Some(shared):
-            t.secret = nextSecret(s, firstSecret(s), shared)
+            taken = valueOf(m[44:], 41, 0)
+            if taken is Some and (taken.value != [0, 0] or t.ticket is None or t.ticket.value.suite != s):
+                t.stage = Broken(Wrong)
+                return
             t.seen.append(m)
+            if taken is Some:
+                tk = t.ticket.value.clone()
+                t.key = tk.key.clone()
+                t.peer = tk.peer.own()
+                t.until = tk.until
+                t.secret = nextSecret(s, knownSecret(s, tk.secret), shared)
+            else:
+                t.secret = nextSecret(s, firstSecret(s), shared)
+            t.ticket = None
             t.ours = side(s, secretFor(s, t.secret, "c hs traffic", t.seen))
             t.theirs = side(s, secretFor(s, t.secret, "s hs traffic", t.seen))
             t.stage = Extensions
 
-fn startAgain(mut t: Tls, mut reply: Bytes, m: Bytes, s: suites.Suite, data: Bytes):
+fn againHello(mut t: Tls, mut reply: Bytes, m: Bytes, s: suites.Suite, data: Bytes):
     require 44 <= len(m) < longest and len(t.secret) == groups.kept and len(t.seen) >= 38
     ensure Received(t, reply, data) == retried(Received(old(t), old(reply), data), m, s)
     more = m[44:]
@@ -130,5 +142,6 @@ fn startAgain(mut t: Tls, mut reply: Bytes, m: Bytes, s: suites.Suite, data: Byt
             seen.append(m)
             seen.append(second)
             t.seen = seen
+            t.ticket = None
             t.stage = Repeat(s, asked)
             reply.append(plain(greetingKind, 3, second))

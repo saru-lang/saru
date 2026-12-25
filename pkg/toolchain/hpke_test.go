@@ -14,6 +14,7 @@ import (
 
 const hpkes = `use std.crypto.ecdh
 use std.crypto.hpke
+use std.crypto.mlkem
 use std.encoding.binary
 
 # Part n of the input, each of which has its length ahead.
@@ -40,14 +41,26 @@ fn add(mut out: Bytes, x: Bytes):
 
 fn suite(s: Bytes) -> hpke.Suite:
     ensure true
-    mut kind = ecdh.X25519
+    mut kind = hpke.Curve(ecdh.X25519)
     mut hashed = hpke.Sha256
     mut cipher = hpke.Aes128
     if len(s) == 3:
         if s[0] == 1:
-            kind = ecdh.P256
+            kind = hpke.Curve(ecdh.P256)
         if s[0] == 2:
-            kind = ecdh.P384
+            kind = hpke.Curve(ecdh.P384)
+        if s[0] == 3:
+            kind = hpke.Curve(ecdh.P521)
+        if s[0] == 4:
+            kind = hpke.MlKem(mlkem.Kem768)
+        if s[0] == 5:
+            kind = hpke.MlKem(mlkem.Kem1024)
+        if s[0] == 6:
+            kind = hpke.MlKemX25519
+        if s[0] == 7:
+            kind = hpke.MlKemP256
+        if s[0] == 8:
+            kind = hpke.MlKemP384
         if s[1] == 1:
             hashed = hpke.Sha384
         if s[1] == 2:
@@ -71,8 +84,15 @@ impl f(s: Bytes) -> Bytes:
     mut out: Bytes = []
     its = suite(part(s, 0))
     secret = part(s, 1)
-    if len(secret) != ecdh.width(its.kind) or len(part(s, 6)) != ecdh.width(its.kind):
+    chance = part(s, 6)
+    needs = hpke.chanceWidth(its.kind)
+    if len(secret) != hpke.keyWidth(its.kind) or len(chance) < needs:
         return out
+    match hpke.publicKey(its.kind, secret):
+        case Some(public):
+            add(mut out, public)
+        case None:
+            return out
     match hpke.receive(its, secret, part(s, 2), "info"):
         case Some(got):
             mut r = got
@@ -82,7 +102,7 @@ impl f(s: Bytes) -> Bytes:
             add(mut out, r.export("context", 40))
         case None:
             return out
-    match hpke.send(its, part(s, 5), "info", part(s, 6)):
+    match hpke.send(its, part(s, 5), "info", chance[:needs]):
         case Some(begun):
             add(mut out, begun.start)
             mut w = begun.sender.clone()
@@ -107,27 +127,31 @@ func TestSealedForOwners(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for k, curve := range []ecdh.Curve{ecdh.X25519(), ecdh.P256(), ecdh.P384()} {
+	kinds := []hpke.KEM{
+		hpke.DHKEM(ecdh.X25519()), hpke.DHKEM(ecdh.P256()), hpke.DHKEM(ecdh.P384()), hpke.DHKEM(ecdh.P521()),
+		hpke.MLKEM768(), hpke.MLKEM1024(), hpke.MLKEM768X25519(), hpke.MLKEM768P256(), hpke.MLKEM1024P384(),
+	}
+	for k, kind := range kinds {
 		for h, kdf := range []hpke.KDF{hpke.HKDFSHA256(), hpke.HKDFSHA384(), hpke.HKDFSHA512()} {
 			for c, aead := range []hpke.AEAD{hpke.AES128GCM(), hpke.AES256GCM(), hpke.ChaCha20Poly1305()} {
-				mine, err := curve.GenerateKey(rand.Reader)
+				owner, err := kind.GenerateKey()
 				must(err)
-				chance, err := curve.GenerateKey(rand.Reader)
+				mine, err := owner.Bytes()
 				must(err)
-				owner, err := hpke.NewDHKEMPrivateKey(mine)
-				must(err)
+				chance := make([]byte, 100)
+				rand.Read(chance)
 				start, w, err := hpke.NewSender(owner.PublicKey(), kdf, aead, []byte("info"))
 				must(err)
 				one, err := w.Seal([]byte("open"), []byte("from Go"))
 				must(err)
 				// The ciphers do several blocks at once, and the rest in another way.
-				long := bytes.Repeat([]byte("a message"), 600)[:[]int{63, 255, 256, 257, 512, 513, 769, 1000, 5000}[3*k+h]]
+				long := bytes.Repeat([]byte("a message"), 600)[:[]int{63, 255, 256, 257, 512, 513, 769, 1000, 5000}[(3*k+h)%9]]
 				two, err := w.Seal([]byte("open"), long)
 				must(err)
 				shared, err := w.Export("context", 40)
 				must(err)
 				var in []byte
-				for _, x := range [][]byte{{byte(k), byte(h), byte(c)}, mine.Bytes(), start, one, two, mine.PublicKey().Bytes(), chance.Bytes()} {
+				for _, x := range [][]byte{{byte(k), byte(h), byte(c)}, mine, start, one, two, owner.PublicKey().Bytes(), chance} {
 					in = append(binary.BigEndian.AppendUint32(in, uint32(len(x))), x...)
 				}
 				file := filepath.Join(t.TempDir(), "in")
@@ -144,7 +168,7 @@ func TestSealedForOwners(t *testing.T) {
 					out = out[4+n:]
 					return x
 				}
-				for _, want := range [][]byte{[]byte("from Go"), []byte("refused"), long, shared} {
+				for _, want := range [][]byte{owner.PublicKey().Bytes(), []byte("from Go"), []byte("refused"), long, shared} {
 					if got := next(); !bytes.Equal(got, want) {
 						t.Fatalf("%d %d %d: read %q, not %q", k, h, c, got, want)
 					}

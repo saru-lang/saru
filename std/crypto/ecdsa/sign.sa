@@ -5,6 +5,7 @@ use std.internal.curves
 use std.internal.modular
 use std.internal.p256
 use std.internal.p384
+use std.internal.p521
 use std.math.bits
 
 impl owner(k: Kind, take secret: Bytes) -> Option[Private]:
@@ -138,6 +139,71 @@ impl owner(k: Kind, take secret: Bytes) -> Option[Private]:
                                 + binary.asBig(spot.y.value(), curve(P384).width)
                     return Some(Private(k, secret, pub))
 
+        case P521:
+            proof:
+                assert k == P521
+                assert curve(P521) == curves.p521()
+                assert curve(P521).width == 66
+                assert curve(P521).p
+                    == 0x1ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+                assert curve(P521).n
+                    == 0x1fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409
+                assert curve(P521).x
+                    == 0xc6858e06b70404e9cd9e3ecb662395b4429c648139053fb521f828af606b4d3dbaa14b5e77efe75928fe1dc127a2ffa8de3348b3c1856a429bf97e7e31c2e5bd66
+                assert curve(P521).y
+                    == 0x11839296a789a3bc0045c8a5fb42c7d1bd998f54449579b446817afbd17273e662c97ee72995ef42640c550b9013fad0761353c7086a272c24088be94769fd16650
+            if len(secret) != 66:
+                proof:
+                    assert len(secret) != curve(P521).width
+                return None
+            ok = p521.isSecret(secret)
+            if not ok:
+                proof:
+                    assert not (
+                        0 < modular.number(secret) and modular.number(secret) < curve(P521).n
+                    )
+                return None
+            proof:
+                assert 0 < modular.number(secret) and modular.number(secret) < curve(P521).n
+            gx = p521.baseX()
+            gy = p521.baseY()
+            proof:
+                assert curve(P521).p > 3 and curve(P521).p % 2 == 1
+                assert gx.value() == curve(P521).x and gy.value() == curve(P521).y
+                assert gx.modulus() == curve(P521).p and gy.modulus() == curve(P521).p
+                assert 0 <= gx.value() and gx.value() < curve(P521).p
+                assert 0 <= gy.value() and gy.value() < curve(P521).p
+                assert curves.fits(gx, curve(P521)) and curves.fits(gy, curve(P521))
+            u = curves.multiple(secret, gx, gy, curve(P521))
+            proof:
+                assert curves.place(u)
+                    == curves.times(
+                        curve(P521), modular.number(secret), curves.At(curve(P521).x, curve(P521).y)
+                    )
+            match u:
+                case None:
+                    return None
+                case Some(spot):
+                    proof:
+                        assert curves.place(u) == curves.At(spot.x.value(), spot.y.value())
+                        assert curves.times(
+                            curve(P521),
+                            modular.number(secret),
+                            curves.At(curve(P521).x, curve(P521).y)
+                        )
+                            == curves.At(spot.x.value(), spot.y.value())
+                        assert spot.x.bytes() == binary.asBig(spot.x.value(), curve(P521).width)
+                        assert spot.y.bytes() == binary.asBig(spot.y.value(), curve(P521).width)
+                    mut pub: Bytes = [4]
+                    pub.append(spot.x.bytes())
+                    pub.append(spot.y.bytes())
+                    proof:
+                        assert pub
+                            == [4]
+                                + binary.asBig(spot.x.value(), curve(P521).width)
+                                + binary.asBig(spot.y.value(), curve(P521).width)
+                    return Some(Private(k, secret, pub))
+
 impl sign(key: Private, digest: Bytes, chance: Bytes) -> Option[Signature]:
     match key.kind:
         case P256:
@@ -160,6 +226,21 @@ impl sign(key: Private, digest: Bytes, chance: Bytes) -> Option[Signature]:
                 assert curve(key.kind) == curves.p384()
                 assert curve(key.kind).width == 48
             r = sign384(key, digest, chance)
+            proof:
+                assert r is None
+                    or (
+                        len(r.value.r) == curve(key.kind).width
+                            and len(r.value.s) == curve(key.kind).width
+                    )
+                assert r is None or verify(key.kind, key.public, digest, r.value.r, r.value.s)
+            return r
+
+        case P521:
+            proof:
+                assert key.kind == P521
+                assert curve(key.kind) == curves.p521()
+                assert curve(key.kind).width == 66
+            r = sign521(key, digest, chance)
             proof:
                 assert r is None
                     or (
@@ -516,5 +597,179 @@ fn sign384(key: Private, digest: Bytes, chance: Bytes) -> Option[Signature]:
                 proof:
                     assert len(rb) == 48 and len(sb) == 48
                     assert verify(P384, key.public, digest, rb, sb)
+                return Some(Signature(rb, sb))
+            return None
+fn sign521(key: Private, digest: Bytes, chance: Bytes) -> Option[Signature]:
+    require 1 <= len(digest) and len(digest) <= 64 and len(chance) == 32
+    ensure result is None or (len(result.value.r) == 66 and len(result.value.s) == 66)
+    ensure result is None or verify(P521, key.public, digest, result.value.r, result.value.s)
+    proof:
+        c = curves.p521()
+        assert c.width == 66
+        assert c.p
+            == 0x1ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+        assert c.n
+            == 0x1fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409
+        assert c.b
+            == 0x51953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00
+        assert c.x
+            == 0xc6858e06b70404e9cd9e3ecb662395b4429c648139053fb521f828af606b4d3dbaa14b5e77efe75928fe1dc127a2ffa8de3348b3c1856a429bf97e7e31c2e5bd66
+        assert c.y
+            == 0x11839296a789a3bc0045c8a5fb42c7d1bd998f54449579b446817afbd17273e662c97ee72995ef42640c550b9013fad0761353c7086a272c24088be94769fd16650
+    if len(key.secret) != 66:
+        return None
+    okd = p521.isSecret(key.secret)
+    if not okd:
+        return None
+    proof:
+        assert 0 < modular.number(key.secret) and modular.number(key.secret) < c.n
+    d = p521.scalar(key.secret)
+    proof:
+        modular.smallRest(modular.number(key.secret), c.n)
+        assert d.value() == modular.number(key.secret)
+    mut end = 66
+    if len(digest) < end:
+        end = len(digest)
+    part = digest[:end]
+    padded = pad(part, 66)
+    z = p521.scalar(padded)
+    eb = z.bytes()
+    proof:
+        assert part == digest[:66]
+        assert len(padded) == 66
+        assert modular.number(padded) == modular.number(part)
+        assert z.value() == modular.number(part) % c.n
+        assert len(eb) == 66
+        assert modular.number(eb) == z.value()
+    mut V = repeat(1, 32)
+    mut K = repeat(0, 32)
+    proof:
+        assert len(V) == 32 and len(K) == 32
+    sep0: Bytes = [0]
+    mut data0: Bytes = []
+    data0.append(V)
+    data0.append(sep0)
+    data0.append(key.secret)
+    data0.append(eb)
+    data0.append(chance)
+    K = hmac.hmac(sha256.new(), K, data0)
+    V = hmac.hmac(sha256.new(), K, V)
+    proof:
+        assert len(V) == 32 and len(K) == 32
+    sep1: Bytes = [1]
+    mut data1: Bytes = []
+    data1.append(V)
+    data1.append(sep1)
+    data1.append(key.secret)
+    data1.append(eb)
+    data1.append(chance)
+    K = hmac.hmac(sha256.new(), K, data1)
+    V = hmac.hmac(sha256.new(), K, V)
+    proof:
+        assert len(V) == 32 and len(K) == 32
+    mut kBytes = repeat(0, 66)
+    mut found = false
+    mut round = 0
+    while round < 100 and not found:
+        invariant 0 <= round and round <= 100
+        invariant not found
+            or (
+                len(kBytes) == 66
+                    and all(0 <= b and b < 256 for b in kBytes)
+                    and 0 < modular.number(kBytes)
+                    and modular.number(kBytes) < c.n
+            )
+        decreases 100 - round
+        mut T: Bytes = []
+        while len(T) < 66:
+            invariant 0 <= len(T) and len(T) % 32 == 0 and all(0 <= b and b < 256 for b in T)
+            decreases 80 - len(T)
+            V = hmac.hmac(sha256.new(), K, V)
+            proof:
+                assert len(V) == 32 and all(0 <= b and b < 256 for b in V)
+                beforeLen = len(T)
+                assert beforeLen % 32 == 0
+            T.append(V)
+            proof:
+                assert len(T) == beforeLen + 32
+                modular.sameRest(beforeLen + 32, beforeLen, 1, 32)
+                assert len(T) % 32 == 0 and all(0 <= b and b < 256 for b in T)
+        proof:
+            assert len(T) >= 32 and all(0 <= b and b < 256 for b in T)
+        mut cand: Bytes = []
+        for j in range(66):
+            invariant len(cand) == j
+            cand.push(T[j])
+        cand[0] = cand[0] & 1
+        proof:
+            assert len(cand) == 66 and all(0 <= b < 256 for b in cand)
+        okc = p521.isSecret(cand)
+        if okc:
+            kBytes = cand.own()
+            found = true
+            proof:
+                assert len(kBytes) == 66
+                assert all(0 <= b and b < 256 for b in kBytes)
+                assert 0 < modular.number(kBytes) and modular.number(kBytes) < c.n
+        else:
+            mut bad: Bytes = []
+            bad.append(V)
+            bad.append(sep0)
+            K = hmac.hmac(sha256.new(), K, bad)
+            V = hmac.hmac(sha256.new(), K, V)
+            proof:
+                assert len(V) == 32 and len(K) == 32
+        round = round + 1
+    if not found:
+        return None
+    proof:
+        assert len(kBytes) == 66 and all(0 <= b and b < 256 for b in kBytes)
+        assert 0 < modular.number(kBytes) and modular.number(kBytes) < c.n
+    ks = p521.scalar(kBytes)
+    proof:
+        modular.smallRest(modular.number(kBytes), c.n)
+        assert ks.value() == modular.number(kBytes)
+    gx = p521.baseX()
+    gy = p521.baseY()
+    bv = p521.b()
+    proof:
+        assert c.p > 3 and c.p % 2 == 1
+        assert gx.value() == c.x and gy.value() == c.y and bv.value() == c.b
+        assert gx.modulus() == c.p and gy.modulus() == c.p and bv.modulus() == c.p
+        assert 0 <= gx.value() and gx.value() < c.p
+        assert 0 <= gy.value() and gy.value() < c.p
+        assert 0 <= bv.value() and bv.value() < c.p
+        assert curves.fits(gx, c) and curves.fits(gy, c) and curves.fits(bv, c)
+    h = curves.hidden(kBytes, gx, gy, bv)
+    match h:
+        case None:
+            return None
+        case Some(wp):
+            xb = wp.x.bytes()
+            proof:
+                assert len(xb) == 66
+                assert modular.number(xb) == wp.x.value()
+            r = p521.scalar(xb)
+            rz = r.isZero()
+            if rz:
+                return None
+            rb = r.bytes()
+            proof:
+                assert len(rb) == 66
+                assert r.value() == wp.x.value() % c.n
+            rd = r.times(d)
+            sum = z.plus(rd)
+            kinv = ks.inverse()
+            s = kinv.times(sum)
+            sz = s.isZero()
+            if sz:
+                return None
+            sb = s.bytes()
+            proof:
+                assert len(sb) == 66
+            if verify(P521, key.public, digest, rb, sb):
+                proof:
+                    assert len(rb) == 66 and len(sb) == 66
+                    assert verify(P521, key.public, digest, rb, sb)
                 return Some(Signature(rb, sb))
             return None

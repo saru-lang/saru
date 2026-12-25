@@ -59,7 +59,7 @@ impl safely(certificates: Bytes, key: Bytes, others: Bytes, otherKey: Bytes) -> 
             ids.push(id)
         case None:
             pass
-    return runSafely(tls.Config(ids, ["spoken/2", "http/1.1"]))
+    return runSafely(tls.config(ids, ["spoken/2", "http/1.1"]))
 `
 
 func TestHTTPSServer(t *testing.T) {

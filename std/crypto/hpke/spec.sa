@@ -1,9 +1,12 @@
 # Messages for the owner of a public key, whom nobody has to talk to first, after
-# RFC 9180 in its base mode.
+# RFC 9180 in its base mode, and draft-ietf-hpke-pq for keys that quantum computers
+# cannot find out either.
 
 use std.crypto.ecdh
 use std.crypto.hkdf
+use std.crypto.mlkem
 use std.crypto.sha256
+use std.crypto.sha3
 use std.crypto.sha512
 use std.encoding.binary
 use std.internal.suites
@@ -14,8 +17,69 @@ type Hash = Sha256 | Sha384 | Sha512
 
 type Cipher = Aes128 | Aes256 | ChaCha
 
+# The kind of the keys. Those that name ML-KEM and a curve hold as long as one of the
+# two does.
+type Kind = Curve(kind: ecdh.Kind)
+    | MlKem(kind: mlkem.Kind)
+    | MlKemX25519  # with ML-KEM-768, also known as X-Wing
+    | MlKemP256  # with ML-KEM-768
+    | MlKemP384  # with ML-KEM-1024
+
+# How many bytes a private key has.
+fn keyWidth(k: Kind) -> int:
+    match k:
+        case Curve(kind):
+            return ecdh.width(kind)
+        case MlKem(kind):
+            return 64
+        case _:
+            return 32
+
+# How many bytes of chance send takes.
+fn chanceWidth(k: Kind) -> int:
+    match k:
+        case Curve(kind):
+            return ecdh.width(kind)
+        case MlKem(kind):
+            return 32
+        case _:
+            return 32 + ecdh.width(partOf(k).curve)
+
+private type Mix(kem: mlkem.Kind, curve: ecdh.Kind, label: Bytes)
+
+private fn partOf(k: Kind) -> Mix:
+    match k:
+        case MlKemP256:
+            return Mix(mlkem.Kem768, ecdh.P256, "MLKEM768-P256")
+        case MlKemP384:
+            return Mix(mlkem.Kem1024, ecdh.P384, "MLKEM1024-P384")
+        case _:
+            return Mix(mlkem.Kem768, ecdh.X25519, "\\.//^\\")
+
+# The two private keys that one of 32 bytes stands for.
+private type Both(kem: Bytes, curve: Bytes)
+
+private fn bothOf(k: Kind, secret: Bytes) -> Both:
+    require len(secret) == 32
+    many = sha3.shake256(secret, 64 + ecdh.width(partOf(k).curve))
+    return Both(many[:64], many[64:])
+
+# The public key that belongs to a private one, which is any bytes that nobody can
+# foresee. For a curve of NIST they come from ecdh.drawn. None if they are not fit
+# for its curve, which chance gives once in 2**32 times.
+fn publicKey(k: Kind, secret: Bytes) -> Option[Bytes]:
+    require len(secret) == keyWidth(k)
+    match k:
+        case Curve(kind):
+            return ecdh.publicKey(kind, secret)
+        case MlKem(kind):
+            return Some(mlkem.key(kind, secret).public())
+        case _:
+            both = bothOf(k, secret)
+            return Some(mlkem.key(partOf(k).kem, both.kem).public() + try ecdh.publicKey(partOf(k).curve, both.curve))
+
 # What both sides have to agree on.
-type Suite(kind: ecdh.Kind, hash: Hash, cipher: Cipher)
+type Suite(kind: Kind, hash: Hash, cipher: Cipher)
 
 # The side that writes. count is how many messages there were.
 type Sender(state: State, count: int):
@@ -58,12 +122,27 @@ private fn name(s: Suite) -> Bytes:
         + binary.asBig(hashNumber(s.hash), 2)
         + binary.asBig(cipherNumber(s.cipher), 2)
 
-private fn kindNumber(k: ecdh.Kind) -> int:
+private fn kindNumber(k: Kind) -> int:
+    match k:
+        case Curve(kind):
+            return curveNumber(kind)
+        case MlKem(kind):
+            return 0x41 if kind is mlkem.Kem768 else 0x42
+        case MlKemX25519:
+            return 0x647a
+        case MlKemP256:
+            return 0x50
+        case MlKemP384:
+            return 0x51
+
+private fn curveNumber(k: ecdh.Kind) -> int:
     match k:
         case ecdh.P256:
             return 0x10
         case ecdh.P384:
             return 0x11
+        case ecdh.P521:
+            return 0x12
         case ecdh.X25519:
             return 0x20
 
@@ -108,18 +187,36 @@ type Started(start: Bytes, sender: Sender)
 type State(suite: Suite, key: suites.Key, nonce: Bytes, exports: Bytes)
 
 # Begins messages to the owner of public. info is known to both. chance is as many
-# bytes as ecdh.width says that nobody can foresee, new ones each time. None if
+# bytes as chanceWidth says that nobody can foresee, new ones each time. None if
 # public is no key, or in one of 2**32 cases for the curves of NIST, where other
 # bytes will do.
 fn send(suite: Suite, public: Bytes, info: Bytes, chance: Bytes) -> Option[Started]:
-    require len(chance) == ecdh.width(suite.kind)
-    start = try ecdh.publicKey(suite.kind, chance)
-    secret = try ecdh.shared(suite.kind, chance, public)
-    return Some(
-        Started(
-            start, Sender(stateOf(suite, sharedSecret(suite.kind, secret, start, public), info), 0)
-        )
-    )
+    require len(chance) == chanceWidth(suite.kind)
+    one = try agreed(suite.kind, public, chance)
+    return Some(Started(one.start, Sender(stateOf(suite, one.shared, info), 0)))
+
+# What goes to the other side, and the secret that both know then.
+private type Common(start: Bytes, shared: Bytes)
+
+private fn agreed(k: Kind, public: Bytes, chance: Bytes) -> Option[Common]:
+    require len(chance) == chanceWidth(k)
+    match k:
+        case Curve(kind):
+            secret = ecdh.drawn(kind, chance)
+            start = try ecdh.publicKey(kind, secret)
+            return Some(Common(start, sharedSecret(kind, try ecdh.shared(kind, secret, public), start, public)))
+        case MlKem(kind):
+            sent = try mlkem.send(kind, public, chance)
+            return Some(Common(sent.sent, sent.shared))
+        case _:
+            its = partOf(k)
+            at = mlkem.publicWidth(its.kem)
+            theirs = public[at:]
+            first = try mlkem.send(its.kem, public[:at], chance[:32])
+            secret = ecdh.drawn(its.curve, chance[32:])
+            start = try ecdh.publicKey(its.curve, secret)
+            second = try ecdh.shared(its.curve, secret, theirs)
+            return Some(Common(first.sent + start, sha3.sum256(first.shared + second + start + theirs + its.label)))
 
 private fn stateOf(suite: Suite, shared: Bytes, info: Bytes) -> State:
     h = suite.hash
@@ -148,8 +245,8 @@ private fn extracted(h: Hash, its: Bytes, salt: Bytes, label: Bytes, secret: Byt
 
 # The secret that ecdh gives is spread evenly, together with both public keys.
 private fn sharedSecret(k: ecdh.Kind, agreed: Bytes, start: Bytes, public: Bytes) -> Bytes:
-    h = Sha384 if k is ecdh.P384 else Sha256
-    its = "KEM" + binary.asBig(kindNumber(k), 2)
+    h = Sha512 if k is ecdh.P521 else Sha384 if k is ecdh.P384 else Sha256
+    its = "KEM" + binary.asBig(curveNumber(k), 2)
     return expanded(
         h, its, extracted(h, its, "", "eae_prk", agreed), "shared_secret", start + public, width(h)
     )
@@ -157,10 +254,26 @@ private fn sharedSecret(k: ecdh.Kind, agreed: Bytes, start: Bytes, public: Bytes
 # Begins to read what comes after start. secret is the private key. None if start
 # is none that anyone sends.
 fn receive(suite: Suite, secret: Bytes, start: Bytes, info: Bytes) -> Option[Receiver]:
-    require len(secret) == ecdh.width(suite.kind)
-    public = try ecdh.publicKey(suite.kind, secret)
-    agreed = try ecdh.shared(suite.kind, secret, start)
-    return Some(Receiver(stateOf(suite, sharedSecret(suite.kind, agreed, start, public), info), 0))
+    require len(secret) == keyWidth(suite.kind)
+    return Some(Receiver(stateOf(suite, try found(suite.kind, secret, start), info), 0))
+
+private fn found(k: Kind, secret: Bytes, start: Bytes) -> Option[Bytes]:
+    require len(secret) == keyWidth(k)
+    match k:
+        case Curve(kind):
+            public = try ecdh.publicKey(kind, secret)
+            return Some(sharedSecret(kind, try ecdh.shared(kind, secret, start), start, public))
+        case MlKem(kind):
+            return mlkem.key(kind, secret).shared(start)
+        case _:
+            its = partOf(k)
+            both = bothOf(k, secret)
+            at = mlkem.sentWidth(its.kem)
+            theirs = start[at:]
+            public = try ecdh.publicKey(its.curve, both.curve)
+            first = try mlkem.key(its.kem, both.kem).shared(start[:at])
+            second = try ecdh.shared(its.curve, both.curve, theirs)
+            return Some(sha3.sum256(first + second + theirs + public + its.label))
 
 fn width(h: Hash) -> int:
     match h:

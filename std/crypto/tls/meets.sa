@@ -25,7 +25,53 @@ proof readingShape(m: Bytes):
     require 4 <= len(m) < longest
     ensure not (reading(m) is Unfit) or 0 <= reading(m).alert < 256
     ensure not (reading(m) is Without) or len(reading(m).session) <= 32
-    ensure not (reading(m) is Offered) or len(reading(m).offer.session) <= 32
+    ensure not (reading(m) is Offered) or len(reading(m).offer.session) <= 32 and len(reading(m).offer.host) <= 253 and isMeasured(reading(m).offer.visit)
+    if len(m) >= 41 and m[38] <= 32 and 41 + m[38] <= len(m):
+        ways = 41 + m[38]
+        end = ways + binary.big(m, ways - 2, 2)
+        if ways <= end and end + 4 <= len(m):
+            chosenShape(m[39:39 + m[38]], m[ways:end], m[end + 4:])
+
+proof chosenShape(session: Bytes, ways: Bytes, extensions: Bytes):
+    require len(session) <= 32 and len(ways) < longest and len(extensions) < longest
+    ensure not (chosen(session, ways, extensions) is Unfit) or 0 <= chosen(session, ways, extensions).alert < 256
+    ensure not (chosen(session, ways, extensions) is Without) or len(chosen(session, ways, extensions).session) <= 32
+    ensure not (chosen(session, ways, extensions) is Offered) or len(chosen(session, ways, extensions).offer.session) <= 32
+        and len(chosen(session, ways, extensions).offer.host) <= 253 and isMeasured(chosen(session, ways, extensions).offer.visit)
+    keys = valueOf(extensions, 51, 0)
+    if suiteAmong(ways, 0) is Some and keys is Some:
+        key = keyAmong(keys.value[2:])
+        assert key is None or not (chosen(session, ways, extensions) is Without)
+    hostShape(valueOf(extensions, 0, 0))
+    visitShape(valueOf(extensions, 41, 0), valueOf(extensions, 45, 0))
+
+proof hostShape(value: Option[Bytes]):
+    ensure len(hostOf(value)) <= 253
+    pass
+
+proof visitShape(value: Option[Bytes], ways: Option[Bytes]):
+    ensure isMeasured(visitOf(value, ways))
+    pass
+
+# A ticket that opens holds what is one.
+proof pastShape(by: Config, o: Offer, said: Bytes, m: Bytes, now: int):
+    require isReady(by) and isMeasured(o.visit)
+    ensure pastOf(by, o, said, m, now) is None or isPast(pastOf(by, o, said, m, now).value)
+    if o.visit is Some:
+        openedShape(by.keys, o.visit.value.ticket, len(by.keys))
+
+proof openedShape(keys: List[Bytes], ticket: Bytes, n: int):
+    require all(len(k) == 32 for k in keys) and len(ticket) < 0x100000
+    ensure openedPast(keys, ticket, n) is None or isPast(openedPast(keys, ticket, n).value)
+    decreases n
+    if 0 < n <= len(keys) and len(ticket) >= 12:
+        openedShape(keys, ticket, n - 1)
+        inside = suites.key(suites.Aes256, keys[n - 1]).unseal(ticket[:12], "", ticket[12:])
+        if inside is Some:
+            pastFromShape(inside.value)
+
+proof pastFromShape(s: Bytes):
+    ensure pastFrom(s) is None or isPast(pastFrom(s).value)
     pass
 
 proof identityShape(ids: List[Identity], kinds: Bytes, host: Bytes, i: int):
@@ -50,26 +96,31 @@ proof dealShape(by: Config, o: Offer):
     identityShape(by.identities, o.kinds, "", 0)
     protocolShape(by.protocols, o.protocols, 0)
 
-proof commonShape(o: Offer, secret: Bytes):
+proof commonShape(o: Offer, secret: Bytes, past: Option[Past]):
     require len(secret) == 64
-    ensure commonOf(o, secret) is None or len(commonOf(o, secret).value.public) <= 1120 and commonOf(o, secret).value.offer == o
+    ensure commonOf(o, secret, past) is None or len(commonOf(o, secret, past).value.public) <= 1120 and commonOf(o, secret, past).value.offer == o and commonOf(o, secret, past).value.past == past
     groups.shape(o.group, zeros(groups.kept), secret, o.public)
     made = groups.answer(o.group, secret, o.public)
     if made is None:
-        assert commonOf(o, secret) is None
+        assert commonOf(o, secret, past) is None
     else:
         assert len(made.value.public) <= 1120
-        assert commonOf(o, secret) == Some(Common(o, made.value.public, made.value.shared))
+        assert commonOf(o, secret, past) == Some(Common(o, made.value.public, made.value.shared, past))
 
-proof welcomeSound(by: Choice, m: Bytes, c: Common, rest: Bytes, chance: Bytes, signature: Bytes):
+proof welcomeSound(by: Choice, clients: Clients, m: Bytes, c: Common, rest: Bytes, chance: Bytes, signature: Bytes):
     require isFit(by.id) and len(by.protocol) <= 255 and len(chance) == 32 and len(c.public) <= 1120 and len(c.offer.session) <= 32
     require len(signature) <= 1024 and len(rest) < 65540
-    ensure isSound(welcome(by, m, c, rest, chance, signature).state)
+    require len(c.offer.host) <= 253 and (c.past is None or isPast(c.past.value))
+    ensure isSound(welcome(by, clients, m, c, rest, chance, signature).state)
     s = c.offer.suite
     first = answerOf(c, chance)
-    before = nextSecret(s, firstSecret(s), c.shared)
+    mut base = firstSecret(s)
+    if c.past is Some:
+        base = knownSecret(s, c.past.value.secret)
+        secretShape(s, c.past.value.secret, "res master", m + first)
+    before = nextSecret(s, base, c.shared)
     after = nextSecret(s, before, zeros(suites.width(s)))
-    seen = welcome(by, m, c, rest, chance, signature).state.seen
+    seen = welcome(by, clients, m, c, rest, chance, signature).state.seen
     secretShape(s, after, "c ap traffic", seen)
     secretShape(s, after, "s ap traffic", seen)
     secretShape(s, before, "c hs traffic", m + first)
@@ -77,28 +128,29 @@ proof welcomeSound(by: Choice, m: Bytes, c: Common, rest: Bytes, chance: Bytes, 
     sideShape(s, secretFor(s, before, "c hs traffic", m + first))
 
 # The signature stands where isWelcome looks for it.
-proof signatureStands(by: Choice, m: Bytes, c: Common, rest: Bytes, chance: Bytes, signature: Bytes):
+proof signatureStands(by: Choice, clients: Clients, m: Bytes, c: Common, rest: Bytes, chance: Bytes, signature: Bytes):
     require isFit(by.id) and len(by.protocol) <= 255 and len(chance) == 32 and len(c.public) <= 1120 and len(c.offer.session) <= 32
-    require len(signature) <= 1024
-    require x509.isSigned(x509.public(by.id.key), claim(c.offer.suite, m + answerOf(c, chance) + shown(by)), signature)
-    ensure isWelcome(by, m, c, rest, chance, welcome(by, m, c, rest, chance, signature))
+    require len(signature) <= 1024 and c.past is None
+    require x509.isSigned(x509.public(by.id.key), claim(serverWords, c.offer.suite, m + answerOf(c, chance) + shown(by, not clients is Anyone)), signature)
+    ensure isWelcome(by, clients, m, c, rest, chance, welcome(by, clients, m, c, rest, chance, signature))
     s = c.offer.suite
     first = answerOf(c, chance)
     ours = side(s, secretFor(s, nextSecret(s, firstSecret(s), c.shared), "s hs traffic", m + first))
-    last = finish(s, ours.secret, m + first + proving(by, signature))
-    finishShape(s, ours.secret, m + first + proving(by, signature))
-    seen = welcome(by, m, c, rest, chance, signature).state.seen
-    assert seen == m + first + (proving(by, signature) + last)
-    provingShape(by, signature)
-    front = m + first + shown(by)
-    whole = m + first + proving(by, signature)
+    head = shown(by, not clients is Anyone) + proofText(by.id.key, signature)
+    last = finish(s, ours.secret, m + first + head)
+    finishShape(s, ours.secret, m + first + head)
+    seen = welcome(by, clients, m, c, rest, chance, signature).state.seen
+    assert seen == m + first + (head + last)
+    proofTextShape(by.id.key, signature)
+    front = m + first + shown(by, not clients is Anyone)
+    whole = m + first + head
     assert seen == whole + last and len(seen) - 4 - suites.width(s) == len(whole)
-    assert seen[len(front) + 8:len(whole)] == proving(by, signature)[len(shown(by)) + 8:]
+    assert seen[len(front) + 8:len(whole)] == signature
 
-proof provingShape(by: Choice, signature: Bytes):
-    require len(by.protocol) <= 255
-    ensure len(proving(by, signature)) == len(shown(by)) + 8 + len(signature)
-    ensure proving(by, signature)[len(shown(by)) + 8:] == signature
-    ahead = [15] + binary.asBig(len(signature) + 4, 3) + binary.asBig(kindOf(x509.public(by.id.key)), 2) + binary.asBig(len(signature), 2)
+proof proofTextShape(key: x509.Private, signature: Bytes):
+    require len(signature) <= 1024
+    ensure len(proofText(key, signature)) == 8 + len(signature)
+    ensure proofText(key, signature)[8:] == signature
+    ahead = [15] + binary.asBig(len(signature) + 4, 3) + binary.asBig(kindOf(x509.public(key)), 2) + binary.asBig(len(signature), 2)
     assert len(ahead) == 8
-    assert proving(by, signature) == shown(by) + ahead + signature
+    assert proofText(key, signature) == ahead + signature

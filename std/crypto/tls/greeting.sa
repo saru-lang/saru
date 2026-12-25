@@ -20,7 +20,86 @@ fn takeExtensions(mut t: Tls, m: Bytes, reply: Bytes, data: Bytes):
             return
         t.protocol = s[3:].own()
     t.seen.append(m)
-    t.stage = Certificates
+    if t.key is x509.Other:
+        t.stage = Certificates
+    else:
+        t.stage = Finish
+
+impl isFlowing(s: Stage) -> bool:
+    return s is Open or s is Show
+
+impl requested(r: Received, m: Bytes) -> Received:
+    mut out = r.clone()
+    if len(m) < 7 or m[4] != 0 or binary.big(m, 5, 2) != len(m) - 7:
+        out.state.stage = Broken(Wrong)
+        return out
+    match valueOf(m[7:], 13, 0):
+        case None:
+            out.state.stage = Broken(Wrong)
+            return out
+        case Some(kinds):
+            out.state.seen.append(m)
+            mut askKinds: Bytes = ""
+            if len(kinds) >= 2:
+                askKinds = kinds[2:].own()
+            proof:
+                assert askKinds == kinds[2:]
+            out.state.asks = Some(askKinds)
+            return out
+
+impl untilOf(certificate: Bytes) -> int:
+    c = x509.read(certificate)
+    if c is Some and c.value.until >= 0:
+        return c.value.until
+    return 0
+
+impl guest(r: Received, m: Bytes, must: bool, trusted: List[x509.Cert], now: int) -> Received:
+    mut out = r.clone()
+    if len(m) < 8 or m[0] != 11 or m[4] != 0 or binary.big(m, 5, 3) != len(m) - 8:
+        out.state.stage = Broken(Wrong)
+        return out
+    if len(m) == 8:
+        if must:
+            out.state.stage = Broken(Nameless)
+            return out
+        out.state.seen.append(m)
+        out.state.stage = Confirm
+        return out
+    match x509.judgeClient(certificates(m, 8), trusted, now):
+        case Ok(key):
+            own = certificates(m, 8)[0].own()
+            out.state.seen.append(m)
+            out.state.stage = GuestProof
+            out.state.key = key
+            out.state.peer = own.own()
+            out.state.until = untilOf(own)
+            return out
+        case Err(why):
+            out.state.stage = Broken(Untrusted(why))
+            return out
+
+impl invitation(r: Received, m: Bytes, now: int) -> Received:
+    mut out = r.clone()
+    mut at = 0
+    if len(m) > 13:
+        at = 13 + m[12]
+    if out.state.host == "" or at == 0 or at + 4 > len(m) or at + 4 + binary.big(m, at, 2) > len(m):
+        out.state.stage = Broken(Wrong)
+        return out
+    if now < 0 or now >= 0x2000000000000:
+        return out
+    ticket = m[at + 2:at + 2 + binary.big(m, at, 2)]
+    lasts = binary.big(m, 4, 4)
+    end = least(now + least(lasts, longestVisit), out.state.until)
+    s = out.state.ours.key.which()
+    secret = derived(s, out.state.secret, "resumption", m[13:at], suites.width(s))
+    tk = Ticket(out.state.host.own(), s, secret, ticket.own(), binary.big(m, 8, 4), now, end, out.state.key.clone(), out.state.peer.own())
+    if now < end and isTicket(tk):
+        out.state.ticket = Some(tk)
+    return out
+
+impl least(a: int, b: int) -> int:
+    return a if a < b else b
 
 fn isAmong(x: Bytes, xs: List[Bytes]) -> bool:
     ensure result == (x in xs)
@@ -38,7 +117,10 @@ fn takeCertificates(mut t: Tls, m: Bytes, trusted: List[x509.Cert], now: int, re
     verdict = x509.judge(t.host, certificates(m, 8), trusted, now)
     match take verdict:
         case Ok(key):
+            own = certificates(m, 8)[0].own()
             t.key = key
+            t.peer = own.own()
+            t.until = untilOf(own)
             t.seen.append(m)
             t.stage = Proof
         case Err(why):
@@ -49,12 +131,33 @@ fn takeProof(mut t: Tls, m: Bytes, reply: Bytes, data: Bytes):
     if len(m) < 8 or m[0] != 15 or binary.big(m, 6, 2) != len(m) - 8:
         t.stage = Broken(Wrong)
         return
-    said = claim(t.ours.key.which(), t.seen)
-    if t.key is Other or binary.big(m, 4, 2) != kindOf(t.key) or not x509.isSigned(t.key, said, m[8:]):
+    suite = t.ours.key.which()
+    words = serverWords if t.stage is Proof else clientWords
+    said = claim(words, suite, t.seen)
+    proof:
+        assert suite == t.ours.key.suite
+        assert words == (serverWords if t.stage is Proof else clientWords)
+        assert said == claim(serverWords if t.stage is Proof else clientWords, t.ours.key.suite, t.seen)
+    if t.key is Other:
+        proof:
+            assert proved(Received(t, reply, data), m) == Received(t.with(stage = Broken(Forged)), reply, data)
+        t.stage = Broken(Forged)
+        return
+    if binary.big(m, 4, 2) != kindOf(t.key):
+        proof:
+            assert proved(Received(t, reply, data), m) == Received(t.with(stage = Broken(Forged)), reply, data)
+        t.stage = Broken(Forged)
+        return
+    if not x509.isSigned(t.key, said, m[8:]):
+        proof:
+            assert proved(Received(t, reply, data), m) == Received(t.with(stage = Broken(Forged)), reply, data)
         t.stage = Broken(Forged)
         return
     t.seen.append(m)
-    t.stage = Finish
+    if t.stage is Proof:
+        t.stage = Finish
+    else:
+        t.stage = Confirm
 
 fn takeFinished(mut t: Tls, mut reply: Bytes, m: Bytes, data: Bytes):
     require isSound(t)
@@ -68,13 +171,23 @@ fn takeFinished(mut t: Tls, mut reply: Bytes, m: Bytes, data: Bytes):
         return
     t.seen.append(m)
     secret = nextSecret(s, t.secret, zeros(suites.width(s)))
+    theirsSide = side(s, secretFor(s, secret, "s ap traffic", t.seen))
+    if t.asks is Some:
+        t.stage = Show(t.asks.value.clone())
+        t.asks = None
+        t.secret = secretFor(s, secret, "c ap traffic", t.seen)
+        t.master = secret
+        t.theirs = theirsSide
+        return
     last = finish(s, t.ours.secret, t.seen)
     proof:
         finishShape(s, t.ours.secret, t.seen)
     wrap(mut t.ours, greetingKind, last, mut reply)
+    mut seenAll = t.seen.clone()
+    seenAll.append(last)
+    t.secret = ticketSecret(s, secret, seenAll)
     t.ours = side(s, secretFor(s, secret, "c ap traffic", t.seen))
-    t.theirs = side(s, secretFor(s, secret, "s ap traffic", t.seen))
-    t.secret = zeros(suites.width(s))
+    t.theirs = theirsSide
     t.seen = ""
     t.stage = Open
 
@@ -85,8 +198,12 @@ fn takeConfirmed(mut t: Tls, m: Bytes, reply: Bytes, data: Bytes):
     if finish(s, t.theirs.secret, t.seen) != m:
         t.stage = Broken(Forged)
         return
-    t.theirs = side(s, t.secret)
-    t.secret = zeros(suites.width(s))
+    mut seenAll = t.seen.clone()
+    seenAll.append(m)
+    oldSecret = t.secret.clone()
+    t.secret = ticketSecret(s, t.master, seenAll)
+    t.master = ""
+    t.theirs = side(s, oldSecret)
     t.seen = ""
     t.stage = Open
 
@@ -118,8 +235,15 @@ fn takeMessage(mut t: Tls, mut reply: Bytes, m: Bytes, isLast: bool, trusted: Li
         case Extensions:
             takeExtensions(mut t, m, reply, data)
         case Certificates:
-            takeCertificates(mut t, m, trusted, now, reply, data)
+            if m[0] == 13 and t.asks is None:
+                takeRequested(mut t, m, reply, data)
+            else:
+                takeCertificates(mut t, m, trusted, now, reply, data)
+        case Guest(must):
+            takeGuest(mut t, m, must, trusted, now, reply, data)
         case Proof:
+            takeProof(mut t, m, reply, data)
+        case GuestProof:
             takeProof(mut t, m, reply, data)
         case Finish:
             takeFinished(mut t, mut reply, m, data)
@@ -127,10 +251,37 @@ fn takeMessage(mut t: Tls, mut reply: Bytes, m: Bytes, isLast: bool, trusted: Li
             takeConfirmed(mut t, m, reply, data)
         case Open:
             if m[0] == 4:
+                takeInvitation(mut t, m, now, reply, data)
                 return
             if m[0] == 24 and isLast:
                 takeUpdate(mut t, mut reply, m, data)
             else:
                 t.stage = Broken(Wrong)
+        case Show(kinds):
+            t.stage = Broken(Wrong)
         case _:
             pass
+
+fn takeRequested(mut t: Tls, m: Bytes, reply: Bytes, data: Bytes):
+    require 4 <= len(m) < longest and isSound(t)
+    ensure Received(t, reply, data) == requested(Received(old(t), reply, data), m)
+    got = requested(Received(t.clone(), reply.clone(), data.clone()), m)
+    t.stage = got.state.stage.clone()
+    t.seen = got.state.seen.clone()
+    t.asks = got.state.asks.clone()
+
+fn takeGuest(mut t: Tls, m: Bytes, must: bool, trusted: List[x509.Cert], now: int, reply: Bytes, data: Bytes):
+    ensure Received(t, reply, data) == guest(Received(old(t), reply, data), m, must, trusted, now)
+    got = guest(Received(t.clone(), reply.clone(), data.clone()), m, must, trusted, now)
+    t.stage = got.state.stage.clone()
+    t.seen = got.state.seen.clone()
+    t.key = got.state.key.clone()
+    t.peer = got.state.peer.own()
+    t.until = got.state.until
+
+fn takeInvitation(mut t: Tls, m: Bytes, now: int, reply: Bytes, data: Bytes):
+    require 4 <= len(m) < longest and isSound(t) and t.stage is Open
+    ensure Received(t, reply, data) == invitation(Received(old(t), reply, data), m, now)
+    got = invitation(Received(t.clone(), reply.clone(), data.clone()), m, now)
+    t.stage = got.state.stage.clone()
+    t.ticket = got.state.ticket.clone()

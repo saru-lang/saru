@@ -1,6 +1,7 @@
 # Certificates, after RFC 5280, as far as two sides need them to know whom they
 # are talking to: reading one, following a chain of them to one it trusts, and
-# the key with which the owner of one shows that it is theirs.
+# the key with which the owner of one shows that it is theirs. Also lists of those
+# that count no more.
 
 use std.crypto.ecdsa
 use std.crypto.ed25519
@@ -22,8 +23,11 @@ type Signing = ByRsa(digest: int) | ByEc(digest: int) | ByEd | ByOther
 # signed is the part that the signature is for. The names of the issuer and the
 # subject are compared but not read. Times are in seconds since 1970. depth is
 # how many authorities may stand between this one and the last certificate, if
-# that is limited.
-type Cert(signed: Bytes, signing: Signing, signature: Bytes, issuer: Bytes, subject: Bytes, since: int, until: int, key: Key, hosts: List[Bytes], isAuthority: bool, depth: Option[int], mayCertify: bool, maySign: bool, mayServe: bool, hasUnknown: bool)
+# that is limited. number is how the issuer tells it from others, id names its key
+# and issuerId that of the issuer, where "" says that the certificate does not tell.
+# mayServe and mayAsk are for the two sides of a connection, and mayRevoke for lists
+# of certificates that count no more.
+type Cert(signed: Bytes, signing: Signing, signature: Bytes, issuer: Bytes, subject: Bytes, since: int, until: int, key: Key, hosts: List[Bytes], isAuthority: bool, depth: Option[int], mayCertify: bool, maySign: bool, mayServe: bool, hasUnknown: bool, number: Bytes, id: Bytes, issuerId: Bytes, mayAsk: bool, mayRevoke: bool)
 
 # The items within an item of this kind, or none if it is no such item.
 private fn parts(s: Bytes, kind: int) -> List[asn1.Item]:
@@ -70,6 +74,7 @@ private const ecSigned = "\x2a\x86\x48\xce\x3d\x04\x03"
 private const edKey = "\x2b\x65\x70"  # also for a signature
 private const p256 = "\x2a\x86\x48\xce\x3d\x03\x01\x07"
 private const p384 = "\x2b\x81\x04\x00\x22"
+private const p521 = "\x2b\x81\x04\x00\x23"
 
 private fn signingOf(algorithm: Bytes) -> Signing:
     p = parts(algorithm, asn1.rowKind)
@@ -116,6 +121,8 @@ private fn keyOf(info: Bytes) -> Key:
         return Ec(ecdsa.P256, p[1].body[1:])
     if kind[0].body == ecKey and kind[1].body == p384:
         return Ec(ecdsa.P384, p[1].body[1:])
+    if kind[0].body == ecKey and kind[1].body == p521:
+        return Ec(ecdsa.P521, p[1].body[1:])
     return Other
 
 private type Extension(name: Bytes, critical: bool, value: Bytes)
@@ -131,6 +138,8 @@ private fn extension(s: Bytes) -> Extension:
     p = parts(s, asn1.rowKind)
     return Extension(p[0].body, len(p) == 3 and p[1].body != [0], p[len(p) - 1].body)
 
+private const idName = "\x55\x1d\x0e"
+private const issuerIdName = "\x55\x1d\x23"
 private const usageName = "\x55\x1d\x0f"
 private const hostsName = "\x55\x1d\x11"
 private const authorityName = "\x55\x1d\x13"
@@ -158,12 +167,15 @@ private fn allows(es: List[Extension], useOf: int) -> bool:
                 case Some(p):
                     return len(p) == 1 and p[0].kind == asn1.bitsKind and len(p[0].body) >= 2 and p[0].body[1] & useOf != 0
 
-private fn allowsServing(es: List[Extension]) -> bool:
+private const serving = "\x2b\x06\x01\x05\x05\x07\x03\x01"
+private const asking = "\x2b\x06\x01\x05\x05\x07\x03\x02"
+
+private fn allowsPurpose(es: List[Extension], purpose: Bytes) -> bool:
     match valueOf(es, purposesName, 0):
         case None:
             return true
         case Some(purposes):
-            return any(p.kind == asn1.nameKind and (p.body == "\x2b\x06\x01\x05\x05\x07\x03\x01" or p.body == "\x55\x1d\x25\x00")
+            return any(p.kind == asn1.nameKind and (p.body == purpose or p.body == "\x55\x1d\x25\x00")
                 for p in parts(purposes, asn1.rowKind))
 
 # What the extension with this name lists, or [].
@@ -173,6 +185,21 @@ private fn listed(es: List[Extension], name: Bytes) -> List[asn1.Item]:
             return []
         case Some(value):
             return parts(value, asn1.rowKind)
+
+private fn idIn(es: List[Extension]) -> Bytes:
+    match valueOf(es, idName, 0):
+        case None:
+            return ""
+        case Some(value):
+            match asn1.items(value):
+                case Some(p):
+                    return p[0].body if len(p) == 1 and p[0].kind == asn1.bytesKind else ""
+                case None:
+                    return ""
+
+private fn issuerIdIn(es: List[Extension]) -> Bytes:
+    p = listed(es, issuerIdName)
+    return p[0].body if len(p) > 0 and p[0].kind == 0x80 else ""
 
 # What is not understood must not be overlooked if the issuer says so. Limits
 # on the names that an authority may certify are never overlooked.
@@ -202,7 +229,8 @@ fn certOf(outer: List[asn1.Item], fields: List[asn1.Item], at: int, since: int, 
         keyOf(fields[at + 5].whole),
         [strings.toLower(h.body) for h in listed(es, hostsName) if h.kind == 0x82],
         isFlag(limits), depth, allows(es, 0x04), allows(es, 0x80),
-        allowsServing(es), any(isUnknown(e) for e in es))
+        allowsPurpose(es, serving), any(isUnknown(e) for e in es), fields[at].body, idIn(es), issuerIdIn(es),
+        allowsPurpose(es, asking), allows(es, 0x02))
 
 # A certificate is what is signed, how, and the signature. What is signed has
 # a version, which the oldest leave out, a number, how it is signed once more,
@@ -256,44 +284,51 @@ fn isEcSigned(kind: ecdsa.Kind, point: Bytes, digestOf: Bytes, signature: Bytes)
 
 # Whether c was issued by the owner of the key, whose name is subject.
 private fn isIssued(c: Cert, subject: Bytes, key: Key) -> bool:
-    if c.issuer != subject:
-        return false
+    return c.issuer == subject and isSignedAs(c.signed, c.signing, c.signature, key)
+
+private fn isSignedAs(data: Bytes, signing: Signing, signature: Bytes, key: Key) -> bool:
     match key:
         case Rsa(k):
-            match c.signing:
+            match signing:
                 case ByRsa(n):
-                    return rsa.verify(k, digest(c.signed, n), c.signature)
+                    return rsa.verify(k, digest(data, n), signature)
                 case _:
                     return false
         case Ec(kind, point):
-            match c.signing:
+            match signing:
                 case ByEc(n):
-                    return isEcSigned(kind, point, digest(c.signed, n), c.signature)
+                    return isEcSigned(kind, point, digest(data, n), signature)
                 case _:
                     return false
         case Ed(point):
-            return c.signing is ByEd and ed25519.verify(point, c.signed, c.signature)
+            return signing is ByEd and ed25519.verify(point, data, signature)
         case Other:
             return false
 
 fn isValid(c: Cert, now: int) -> bool:
     return c.since <= now <= c.until
 
+# Which side shows the certificates.
+private type Role = Serving | Asking
+
+private fn isMeantFor(c: Cert, role: Role) -> bool:
+    return c.mayServe if role is Serving else c.mayAsk
+
 # Whether c may be the issuer of a certificate below which there are more others.
-private fn mayIssue(c: Cert, more: int, now: int) -> bool:
-    return c.isAuthority and c.mayCertify and c.mayServe and not c.hasUnknown and isValid(c, now) and (c.depth is None or more <= c.depth.value)
+private fn mayIssue(c: Cert, more: int, role: Role, now: int) -> bool:
+    return c.isAuthority and c.mayCertify and isMeantFor(c, role) and not c.hasUnknown and isValid(c, now) and (c.depth is None or more <= c.depth.value)
 
 # Whether certificate i was issued by one that is trusted, or by the next one
 # in the list, for which the same is true.
-private fn isBacked(certs: List[Cert], i: int, trusted: List[Cert], now: int) -> bool:
+private fn isBacked(certs: List[Cert], i: int, trusted: List[Cert], role: Role, now: int) -> bool:
     decreases len(certs) - i
     require 0 <= i and i <= len(certs)
     if i < 0 or i >= len(certs):
         return false
     if any(isValid(t, now) and isIssued(certs[i], t.subject, t.key) for t in trusted):
         return true
-    return i + 1 < len(certs) and mayIssue(certs[i + 1], i, now)
-        and isIssued(certs[i], certs[i + 1].subject, certs[i + 1].key) and isBacked(certs, i + 1, trusted, now)
+    return i + 1 < len(certs) and mayIssue(certs[i + 1], i, role, now)
+        and isIssued(certs[i], certs[i + 1].subject, certs[i + 1].key) and isBacked(certs, i + 1, trusted, role, now)
 
 # "*.example.com" stands for one more word before ".example.com".
 fn isHost(name: Bytes, host: Bytes) -> bool:
@@ -305,7 +340,7 @@ fn isHost(name: Bytes, host: Bytes) -> bool:
 type Problem = Unreadable
     | WrongHost
     | Expired  # or not valid yet
-    | Unfit  # not made for a server
+    | Unfit  # not made for this side of a connection
     | Unknown  # by none that is trusted
 
 # Whether the certificates that a server sent, its own first, show that it is
@@ -315,14 +350,26 @@ fn judge(host: Bytes, sent: List[Bytes], trusted: List[Cert], now: int) -> Resul
     certs = good(sent, len(sent))
     if not 1 <= len(sent) <= 10 or len(certs) < len(sent):
         return Err(Unreadable)
-    own = certs[0]
-    if not any(isHost(name, host) for name in own.hosts):
+    if not any(isHost(name, host) for name in certs[0].hosts):
         return Err(WrongHost)
+    return judged(certs, trusted, Serving, now)
+
+private fn judged(certs: List[Cert], trusted: List[Cert], role: Role, now: int) -> Result[Key, Problem]:
+    require len(certs) > 0
+    own = certs[0]
     if not isValid(own, now):
         return Err(Expired)
-    if not own.maySign or not own.mayServe or own.hasUnknown:
+    if not own.maySign or not isMeantFor(own, role) or own.hasUnknown:
         return Err(Unfit)
-    return Ok(own.key) if isBacked(certs, 0, trusted, now) else Err(Unknown)
+    return Ok(own.key) if isBacked(certs, 0, trusted, role, now) else Err(Unknown)
+
+# The same for the certificates that a client sent. Who the client is, its own
+# certificate says.
+fn judgeClient(sent: List[Bytes], trusted: List[Cert], now: int) -> Result[Key, Problem]:
+    certs = good(sent, len(sent))
+    if not 1 <= len(sent) <= 10 or len(certs) < len(sent):
+        return Err(Unreadable)
+    return judged(certs, trusted, Asking, now)
 
 # The key of an owner.
 type Private = RsaOwner(key: rsa.Private) | EcOwner(key: ecdsa.Private) | EdOwner(key: ed25519.Private)
@@ -373,6 +420,8 @@ private fn ecOwner(s: Bytes, known: Bytes) -> Option[Private]:
     curve = named[0].body if known == "" and len(named) == 1 else known
     if curve == p256:
         return owned(ecdsa.owner(ecdsa.P256, p[1].body))
+    if curve == p521:
+        return owned(ecdsa.owner(ecdsa.P521, p[1].body))
     return owned(ecdsa.owner(ecdsa.P384, p[1].body)) if curve == p384 else None
 
 # The secret once more in a wrapping of its own.
@@ -401,7 +450,7 @@ fn isSigned(key: Key, data: Bytes, signature: Bytes) -> bool:
         case Rsa(k):
             return rsa.verifyPss(k, sha256.sha256(data), signature)
         case Ec(kind, point):
-            return isEcSigned(kind, point, sha256.sha256(data) if kind is P256 else sha512.sha384(data), signature)
+            return isEcSigned(kind, point, sha256.sha256(data) if kind is P256 else sha512.sha384(data) if kind is P384 else sha512.sha512(data), signature)
         case Ed(point):
             return ed25519.verify(point, data, signature)
         case Other:
@@ -412,9 +461,9 @@ fn sign(key: Private, data: Bytes, chance: Bytes) -> Option[Bytes]:
     require len(chance) == 32
     ensure result is None or isSigned(public(key), data, result.value) and len(result.value) <= 1024
 
-# Making certificates. Those who sign them have elliptic keys, which are short and
-# quick to make: any 32 bytes that nobody can foresee are a secret for
-# ed25519.owner.
+# Making certificates. Keys on elliptic curves are short and quick to make: any 32
+# bytes that nobody can foresee are a secret for ed25519.owner. rsa.make is for the
+# sake of those who take nothing else.
 
 # What a certificate is to say. name is for people, and hosts are what a server is
 # called, such as "example.org" or "*.example.org". Times are in seconds since
@@ -436,23 +485,75 @@ fn nameOf(name: Bytes) -> Bytes:
     one = asn1.write(asn1.nameKind, commonName) + asn1.write(0x0c, name)
     return asn1.write(asn1.rowKind, asn1.write(asn1.setKind, asn1.write(asn1.rowKind, one)))
 
-# Whether c says what is wanted for this key, and was issued by the owner, whose
-# name is issuer.
-fn isMade(c: Cert, w: Wanted, key: Key, issuer: Bytes, owner: Private) -> bool:
+# A number of DER without zeros in front, but with one where the first bit would
+# make it a number below zero.
+fn numberText(s: Bytes) -> Bytes:
+    decreases len(s)
+    if len(s) == 0:
+        return [0]
+    return numberText(s[1:]) if s[0] == 0 and len(s) > 1 else [0] + s if s[0] >= 128 else s
+
+private fn numberItem(s: Bytes) -> Bytes:
+    return asn1.write(asn1.numberKind, numberText(s))
+
+# A key as it stands in a certificate.
+private fn keyText(key: Key) -> Bytes:
+    match key:
+        case Rsa(k):
+            return asn1.write(asn1.rowKind, numberItem(k.n) + numberItem(k.e))
+        case Ec(kind, point):
+            return point
+        case Ed(point):
+            return point
+        case Other:
+            return ""
+
+# What names a key in the certificates that this module makes, after RFC 7093.
+fn idOf(key: Key) -> Bytes:
+    return sha256.sha256(keyText(key))[:20]
+
+# Who signs a certificate or a list: the name and the id from its own certificate,
+# and its key.
+type Issuer(name: Bytes, id: Bytes, owner: Private)
+
+fn issuer(own: Cert, owner: Private) -> Issuer:
+    return Issuer(own.subject, own.id, owner)
+
+# For a certificate that is to be its own issuer.
+fn itself(name: Bytes, owner: Private) -> Issuer:
+    return Issuer(nameOf(name), idOf(public(owner)), owner)
+
+# Whether a certificate or a list can say who that is.
+fn canSign(by: Issuer) -> bool:
+    return len(by.name) < 0x100000 and len(by.id) < 0x10000 and isOwner(by.owner)
+
+# Whether c says what is wanted for this key, and was issued by this issuer.
+fn isMade(c: Cert, w: Wanted, key: Key, by: Issuer) -> bool:
     return c.since == w.since and c.until == w.until and c.key == key
         and c.subject == nameOf(w.name) and c.hosts == [strings.toLower(h) for h in w.hosts]
-        and c.isAuthority == w.isAuthority and c.mayCertify == w.isAuthority and c.maySign and c.mayServe
-        and c.depth is None and not c.hasUnknown and isIssued(c, issuer, public(owner))
+        and c.isAuthority == w.isAuthority and c.mayCertify == w.isAuthority and c.maySign and c.mayServe and c.mayAsk
+        and c.mayRevoke == w.isAuthority and c.id == idOf(key) and c.issuerId == by.id
+        and c.depth is None and not c.hasUnknown and isIssued(c, by.name, public(by.owner))
 
-# A certificate for this key. issuer is the subject of the owner's own certificate,
-# or nameOf(w.name) for one that is to be its own issuer. number is one that the
-# issuer has not used before. chance is 32 bytes that nobody can foresee. The
-# result is None if chance gives no signature, as in sign, or if it would have more
-# than 16 MB.
-fn make(w: Wanted, key: Key, issuer: Bytes, owner: Private, number: Bytes, chance: Bytes) -> Option[Bytes]:
-    require isPossible(w) and not key is Other and not owner is RsaOwner and len(chance) == 32
-    require 0 < len(number) <= 19 and len(issuer) < 0x100000
-    ensure result is None or read(result.value) is Some and isMade(read(result.value).value, w, key, issuer, owner)
+# A certificate for this key. number is one that the issuer has not used before. chance
+# is 32 bytes that nobody can foresee. The result is None if chance gives no signature,
+# as in sign, or if it would have more than 16 MB.
+fn make(w: Wanted, key: Key, by: Issuer, number: Bytes, chance: Bytes) -> Option[Bytes]:
+    require isPossible(w) and isWritten(key) and canSign(by) and len(chance) == 32 and 0 < len(number) <= 19
+    ensure result is None or read(result.value) is Some and isMade(read(result.value).value, w, key, by)
+        and read(result.value).value.number == numberText(number)
+
+# Whether a certificate can hold the key: a number has no zeros in front.
+fn isWritten(key: Key) -> bool:
+    match key:
+        case Rsa(k):
+            return rsa.isKey(k) and k.e[0] != 0
+        case Other:
+            return false
+        case Ec(kind, point):
+            return len(point) < 1000
+        case Ed(point):
+            return len(point) < 1000
 
 # A file for a key, as readKey takes it, after RFC 5958.
 fn writeKey(k: Private) -> Bytes:
@@ -460,20 +561,27 @@ fn writeKey(k: Private) -> Bytes:
     return pem.write(wrappedWritten(k), "PRIVATE KEY")
 
 private fn wrappedWritten(k: Private) -> Bytes:
+    require isOwner(k)
     match k:
         case EcOwner(key):
-            curve = asn1.write(asn1.nameKind, p256 if key.kind is P256 else p384)
+            curve = asn1.write(asn1.nameKind, p256 if key.kind is P256 else p384 if key.kind is P384 else p521)
             secret = asn1.write(asn1.rowKind, asn1.write(asn1.numberKind, [1]) + asn1.write(asn1.bytesKind, key.secret))
             return keyWritten(asn1.write(asn1.nameKind, ecKey) + curve, secret)
         case EdOwner(key):
             return keyWritten(asn1.write(asn1.nameKind, edKey), asn1.write(asn1.bytesKind, key.secret))
         case RsaOwner(key):
-            return ""
+            kind = asn1.write(asn1.nameKind, rsaKey + [1]) + asn1.write(5, "")
+            numbers = [key.key.n, key.key.e, rsa.undoing(key), key.p, key.q, key.dp, key.dq, key.inverse]
+            return keyWritten(kind, asn1.write(asn1.rowKind, numberItem("") + numbersWritten(numbers, 8)))
+
+private fn numbersWritten(ns: List[Bytes], n: int) -> Bytes:
+    decreases n
+    return "" if n <= 0 or n > len(ns) else numbersWritten(ns, n - 1) + numberItem(ns[n - 1])
 
 private fn keyWritten(kind: Bytes, secret: Bytes) -> Bytes:
     return asn1.write(asn1.rowKind, asn1.write(asn1.numberKind, [0]) + asn1.write(asn1.rowKind, kind) + asn1.write(asn1.bytesKind, secret))
 
-# Whether the parts of an elliptic key belong together, as those that owner gives.
+# Whether the parts of a key belong together, as those that owner and rsa.make give.
 fn isOwner(k: Private) -> bool:
     match k:
         case EcOwner(key):
@@ -481,8 +589,84 @@ fn isOwner(k: Private) -> bool:
         case EdOwner(key):
             return len(key.secret) == 32 and ed25519.owner(key.secret) == key and all(0 <= b < 256 for b in key.secret)
         case RsaOwner(key):
-            return false
+            return rsa.isMatched(key) and isWritten(Rsa(key.key)) and all(0 <= b < 256 for b in key.key.n + key.key.e)
+                and all(all(0 <= b < 256 for b in s) and len(s) <= 1024 for s in [key.p, key.q, key.dp, key.dq, key.inverse])
+
+# The numbers of an RSA key come back without zeros in front.
+fn isShort(k: Private) -> bool:
+    match k:
+        case RsaOwner(key):
+            return all(len(s) > 0 and s[0] != 0 for s in [key.p, key.q, key.dp, key.dq, key.inverse])
+        case _:
+            return true
 
 law keyComesBack(k: Private):
-    require isOwner(k)
+    require isOwner(k) and isShort(k)
     ensure readKey(writeKey(k)) == Some(k)
+
+# Lists of certificates that count no more, which their issuers publish.
+
+# A certificate by its number, and since when it counts no more.
+type Revoked(number: Bytes, at: int)
+
+# The names are as in Cert. until is when a newer list is to be there. hasUnknown says
+# that the list is of a kind that must not be used without understanding it, such as
+# one that has only what is new.
+type Revocations(signed: Bytes, signing: Signing, signature: Bytes, issuer: Bytes, since: int, until: Option[int], revoked: List[Revoked], hasUnknown: bool)
+
+private fn revokedIn(items: List[asn1.Item], n: int) -> Option[List[Revoked]]:
+    decreases n
+    if n <= 0 or n > len(items):
+        return Some([])
+    before = try revokedIn(items, n - 1)
+    p = parts(items[n - 1].whole, asn1.rowKind)
+    if len(p) < 2 or p[0].kind != asn1.numberKind:
+        return None
+    return Some(before + [Revoked(p[0].body, try seconds(p[1]))])
+
+# Reads a list as it is published, which is a block "X509 CRL" in PEM or the bytes in
+# one.
+fn readRevocations(s: Bytes) -> Option[Revocations]:
+    outer = parts(s, asn1.rowKind)
+    if len(outer) != 3 or outer[2].kind != asn1.bitsKind or len(outer[2].body) == 0 or outer[2].body[0] != 0:
+        return None
+    fields = parts(outer[0].whole, asn1.rowKind)
+    at = 1 if len(fields) > 0 and fields[0].kind == asn1.numberKind else 0
+    if len(fields) < at + 3 or fields[at].whole != outer[1].whole:
+        return None
+    since = try seconds(fields[at + 2])
+    hasUntil = len(fields) > at + 3 and (fields[at + 3].kind == 0x17 or fields[at + 3].kind == 0x18)
+    next = at + 4 if hasUntil else at + 3
+    hasItems = len(fields) > next and fields[next].kind == asn1.rowKind
+    items = parts(fields[next].whole, asn1.rowKind) if hasItems else []
+    revoked = try revokedIn(items, len(items))
+    more = extensionItems(fields)
+    if not all(isExtension(e.whole) for e in more):
+        return None
+    hasUnknown = any(extension(e.whole).critical for e in more)
+    signing = signingOf(outer[1].whole)
+    if not hasUntil:
+        return Some(Revocations(outer[0].whole, signing, outer[2].body[1:], fields[at + 1].whole, since, None, revoked, hasUnknown))
+    until = try seconds(fields[at + 3])
+    return Some(Revocations(outer[0].whole, signing, outer[2].body[1:], fields[at + 1].whole, since, Some(until), revoked, hasUnknown))
+
+# Whether the owner of a certificate made this list and may do so.
+fn isListOf(l: Revocations, by: Cert) -> bool:
+    return l.issuer == by.subject and by.mayRevoke and by.key != Other and isSignedAs(l.signed, l.signing, l.signature, by.key)
+
+# Whether a certificate is on a list, which has to be of its issuer.
+fn isRevoked(c: Cert, l: Revocations) -> bool:
+    return c.issuer == l.issuer and any(r.number == c.number for r in l.revoked)
+
+fn isTime(at: int) -> bool:
+    return 0 <= at < 253402300800
+
+# A list to publish. number is one more than that of the last list.
+fn makeRevocations(revoked: List[Revoked], by: Issuer, since: int, until: int, number: int, chance: Bytes) -> Option[Bytes]:
+    require canSign(by) and len(chance) == 32 and isTime(since) and isTime(until) and 0 <= number < 0x8000000000000000
+    require len(revoked) < 0x100000 and all(0 < len(r.number) <= 20 and isTime(r.at) and numberText(r.number) == r.number for r in revoked)
+    ensure result is None or readRevocations(result.value) is Some and isPublished(readRevocations(result.value).value, revoked, by, since, until)
+
+fn isPublished(l: Revocations, revoked: List[Revoked], by: Issuer, since: int, until: int) -> bool:
+    return l.revoked == revoked and l.since == since and l.until == Some(until) and l.issuer == by.name and not l.hasUnknown
+        and isSignedAs(l.signed, l.signing, l.signature, public(by.owner))

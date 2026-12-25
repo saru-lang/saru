@@ -1,16 +1,24 @@
 # Two sides that see only each other's public key agree on a secret: with
-# X25519, after RFC 7748, or on the curves P-256 and P-384, after NIST SP 800-56A.
+# X25519, after RFC 7748, or on the curves P-256, P-384 and P-521, after
+# NIST SP 800-56A.
 
 use std.encoding.binary
 use std.internal.curves
 use std.internal.modular
 use std.math.bits
 
-type Kind = X25519 | P256 | P384
+type Kind = X25519 | P256 | P384 | P521
 
 # How many bytes a private key and the secret have.
 fn width(k: Kind) -> int:
-    return 48 if k is P384 else 32
+    return 66 if k is P521 else 48 if k is P384 else 32
+
+# The private key that bytes from chance give. They are taken as they are, but only
+# one bit of the first byte belongs to a number for P-521.
+fn drawn(k: Kind, chance: Bytes) -> s: Bytes:
+    require len(chance) == width(k)
+    ensure len(s) == width(k)
+    return [chance[0] % 2] + chance[1:] if k is P521 else chance
 
 # The public key that belongs to a private one. For X25519 any bytes are a
 # private key. For the others they are a number, and there is None if that is 0
@@ -24,6 +32,8 @@ fn publicKey(k: Kind, secret: Bytes) -> Option[Bytes]:
             return pointKey(curves.p256(), secret)
         case P384:
             return pointKey(curves.p384(), secret)
+        case P521:
+            return pointKey(curves.p521(), secret)
 
 # The secret that both sides know. None if the other side sent something that is
 # no public key, or that gives the same secret to all.
@@ -39,13 +49,15 @@ fn shared(k: Kind, secret: Bytes, public: Bytes) -> Option[Bytes]:
             return pointShared(curves.p256(), secret, public)
         case P384:
             return pointShared(curves.p384(), secret, public)
+        case P521:
+            return pointShared(curves.p521(), secret, public)
 
 law shape(k: Kind, secret: Bytes, public: Bytes):
     require len(secret) == width(k)
     ensure publicKey(k, secret) is None or len(publicKey(k, secret).value) == (32 if k is X25519 else 1 + 2 * width(k))
     ensure shared(k, secret, public) is None or len(shared(k, secret, public).value) == width(k)
 
-# P-256 and P-384.
+# The curves of NIST.
 
 private fn isSecret(c: curves.Curve, secret: Bytes) -> bool:
     return len(secret) == c.width and 0 < modular.number(secret) < c.n

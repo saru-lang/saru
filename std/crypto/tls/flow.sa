@@ -38,7 +38,7 @@ fn takeMessages(mut t: Tls, mut reply: Bytes, s: Bytes, trusted: List[x509.Cert]
 fn takeContent(mut t: Tls, mut reply: Bytes, mut data: Bytes, kind: int, s: Bytes, trusted: List[x509.Cert], now: int):
     require isSound(t)
     ensure Received(t, reply, data) == content(Received(old(t), old(reply), old(data)), kind, s, trusted, now)
-    if kind == dataKind and len(t.message) == 0 and t.stage is Open:
+    if kind == dataKind and len(t.message) == 0 and isFlowing(t.stage):
         data.append(s)
         return
     if kind == greetingKind and len(s) > 0:
@@ -47,7 +47,7 @@ fn takeContent(mut t: Tls, mut reply: Bytes, mut data: Bytes, kind: int, s: Byte
         takeMessages(mut t, mut reply, joined, trusted, now, data)
         return
     if len(t.message) == 0 and kind == alertKind:
-        if s == [1, 0] and t.stage is Open:
+        if s == [1, 0] and isFlowing(t.stage):
             t.stage = Closed
         else:
             t.stage = Broken(Refused)
@@ -57,7 +57,7 @@ fn takeContent(mut t: Tls, mut reply: Bytes, mut data: Bytes, kind: int, s: Byte
 fn takeRecord(mut t: Tls, mut reply: Bytes, mut data: Bytes, whole: Bytes, trusted: List[x509.Cert], now: int):
     require isSound(t) and 5 <= len(whole) < 65541
     ensure Received(t, reply, data) == record(Received(old(t), old(reply), old(data)), whole, trusted, now)
-    if whole[0] == 20 and whole[5:] == [1] and not (t.stage is Open):
+    if whole[0] == 20 and whole[5:] == [1] and not isFlowing(t.stage):
         return
     if t.stage is Hello or t.stage is Repeat:
         takeContent(mut t, mut reply, mut data, whole[0], whole[5:], trusted, now)
@@ -97,6 +97,137 @@ fn takeRecords(mut t: Tls, mut reply: Bytes, mut data: Bytes, s: Bytes, trusted:
         takeRecord(mut t, mut reply, mut data, s[at:end], trusted, now)
         at = end
 
+proof introducedSound(t: Tls, id: Option[Identity], signature: Bytes):
+    require isSound(t) and t.stage is Show and len(signature) <= 1024 and (id is None or isFit(id.value)) and (signature == "" or id is Some)
+    ensure isSound(introduced(t, id, signature).state)
+    s = t.ours.key.suite
+    who = "\x0b\x00\x00\x04\x00\x00\x00\x00" if signature == "" else certificateText(id.value.chain) + proofText(id.value.key, signature)
+    whole = who + finish(s, t.ours.secret, t.seen + who)
+    state = introduced(t, id, signature).state
+    if t.ours.count + (len(whole) + pieceLimit - 1) // pieceLimit > limit:
+        assert state.stage is Broken
+        assert isSound(state)
+    else:
+        assert state.stage is Open
+        secretShape(s, t.master, "res master", t.seen + whole)
+        sideShape(s, t.secret)
+        assert len(t.secret) == suites.width(s)
+        assert len(state.secret) == suites.width(s)
+        assert isSound(state)
+
+proof invitedSound(t: Tls, key: Bytes, chance: Bytes, now: int):
+    require isSound(t) and t.stage is Open and t.host == "" and len(key) == 32 and len(chance) == 24 and 0 <= now < 0x1000000000000
+    ensure isSound(invited(t, key, chance, now).state)
+    assert isSound(invited(t, key, chance, now).state)
+
+impl introduced(t: Tls, id: Option[Identity], signature: Bytes) -> Sent:
+    s = t.ours.key.which()
+    proof:
+        assert s == t.ours.key.suite
+    mut who: Bytes = []
+    if signature == "":
+        who.append("\x0b\x00\x00\x04\x00\x00\x00\x00")
+    else:
+        match id:
+            case Some(whoId):
+                who.append(certificateText(whoId.chain))
+                who.append(proofText(whoId.key, signature))
+            case None:
+                proof:
+                    assert false
+                who.append("\x0b\x00\x00\x04\x00\x00\x00\x00")
+    proof:
+        assert who == ("\x0b\x00\x00\x04\x00\x00\x00\x00" if signature == "" else certificateText(id.value.chain) + proofText(id.value.key, signature))
+    mut seen = t.seen.clone()
+    seen.append(who)
+    proof:
+        assert seen == t.seen + who
+    last = finish(s, t.ours.secret, seen)
+    mut whole = who.clone()
+    whole.append(last)
+    proof:
+        assert whole == who + finish(s, t.ours.secret, t.seen + who)
+    n = (len(whole) + pieceLimit - 1) // pieceLimit
+    proof:
+        assert n == (len((who if signature == "" else certificateText(id.value.chain) + proofText(id.value.key, signature)) + finish(s, t.ours.secret, t.seen + who)) + pieceLimit - 1) // pieceLimit
+    if t.ours.count + n > limit:
+        mut worn = t.clone()
+        worn.stage = Broken(Worn)
+        proof:
+            assert worn == t.with(stage = Broken(Worn))
+        return Sent(worn, "")
+    mut reply: Bytes = []
+    mut sideOld = t.ours.clone()
+    proof:
+        hidden = pieces(t.ours, greetingKind, whole, n)
+    wrapAll(mut sideOld, greetingKind, whole, mut reply)
+    assert reply == hidden
+    mut state = t.clone()
+    state.stage = Open
+    state.seen = ""
+    mut seenAll = t.seen.clone()
+    seenAll.append(whole)
+    proof:
+        assert seenAll == t.seen + whole
+    state.secret = ticketSecret(s, t.master, seenAll)
+    state.master = ""
+    state.ours = side(s, t.secret)
+    proof:
+        assert state == t.with(stage = Open, seen = "", secret = ticketSecret(s, t.master, t.seen + whole), master = "", ours = side(s, t.secret))
+    return Sent(state, reply)
+
+impl invited(t: Tls, key: Bytes, chance: Bytes, now: int) -> Sent:
+    s = t.ours.key.which()
+    mut end = now + longestVisit
+    if t.peer != "":
+        end = least(now + longestVisit, t.until)
+    secret = derived(s, t.secret, "resumption", chance[16:], suites.width(s))
+    past = Past(s, secret, now, end, t.visited.own(), t.peer.own())
+    proof:
+        assert s == t.ours.key.suite
+        assert end == (least(now + longestVisit, t.until) if t.peer != "" else now + longestVisit)
+        assert secret == derived(s, t.secret, "resumption", chance[16:], suites.width(s))
+        assert past == Past(s, derived(s, t.secret, "resumption", chance[16:], suites.width(s)), now, end, t.visited, t.peer)
+        derivedShape(s, t.secret, "resumption", chance[16:], suites.width(s))
+        assert len(secret) == suites.width(s)
+        assert len(t.visited) <= 253
+    if end <= now or not isPast(past):
+        return Sent(t.clone(), "")
+    proof:
+        assert isPast(past)
+    ticket = sealedPast(past, key, chance[:12])
+    proof:
+        assert ticket == sealedPast(Past(s, derived(s, t.secret, "resumption", chance[16:], suites.width(s)), now, end, t.visited, t.peer), key, chance[:12])
+    if len(ticket) > mostTicket:
+        return Sent(t.clone(), "")
+    if t.ours.count >= limit:
+        mut worn = t.clone()
+        worn.stage = Broken(Worn)
+        proof:
+            assert worn == t.with(stage = Broken(Worn))
+        return Sent(worn, "")
+    mut body: Bytes = binary.asBig(end - now, 4)
+    body.append(chance[12:16])
+    body.push(8)
+    body.append(chance[16:])
+    body.append(binary.asBig(len(ticket), 2))
+    body.append(ticket)
+    body.append([0, 0])
+    mut msg: Bytes = [4]
+    msg.append(binary.asBig(len(body), 3))
+    msg.append(body)
+    proof:
+        assert body == binary.asBig(end - now, 4) + chance[12:16] + [8] + chance[16:] + binary.asBig(len(ticket), 2) + ticket + [0, 0]
+        assert msg == [4] + binary.asBig(len(body), 3) + body
+    mut reply: Bytes = []
+    mut side = t.ours.clone()
+    wrap(mut side, greetingKind, msg, mut reply)
+    mut state = t.clone()
+    state.ours = used(t.ours)
+    proof:
+        assert state == t.with(ours = used(t.ours))
+    return Sent(state, reply)
+
 struct Tls:
     impl receive(mut self, more: Bytes, trusted: List[x509.Cert], now: int, mut reply: Bytes, mut data: Bytes):
         proof:
@@ -125,3 +256,46 @@ struct Tls:
             return
         wrap(mut self.ours, alertKind, [1, 0], mut reply)
         self.stage = Closed
+
+    impl show(mut self, id: Option[Identity], chance: Bytes, mut reply: Bytes) -> Bytes:
+        before = self.clone()
+        mut signature: Bytes = ""
+        if id is Some:
+            mut seen = self.seen.clone()
+            seen.append(certificateText(id.value.chain))
+            msg = claim(clientWords, self.ours.key.which(), seen)
+            match x509.sign(id.value.key, msg, chance):
+                case Some(sig):
+                    signature = sig.own()
+                case None:
+                    signature = ""
+        sent = introduced(before, id, signature)
+        state = sent.state.clone()
+        rep = sent.reply.clone()
+        proof:
+            assert sent == introduced(before, id, signature)
+            assert state == sent.state and rep == sent.reply
+            introducedSound(before, id, signature)
+        reply.clear()
+        proof:
+            assert reply == ""
+        self = state
+        reply.append(rep)
+        proof:
+            assert Sent(self, reply) == introduced(before, id, signature)
+        return signature
+
+    impl invite(mut self, key: Bytes, chance: Bytes, now: int, mut reply: Bytes):
+        before = self.clone()
+        sent = invited(before, key, chance, now)
+        state = sent.state.clone()
+        rep = sent.reply.clone()
+        proof:
+            assert sent == invited(before, key, chance, now)
+            assert state == sent.state and rep == sent.reply
+            invitedSound(before, key, chance, now)
+        reply.clear()
+        self = state
+        reply.append(rep)
+        proof:
+            assert Sent(self, reply) == invited(before, key, chance, now)

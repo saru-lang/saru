@@ -104,17 +104,51 @@ impl allows(es: List[Extension], useOf: int) -> bool:
                 case Some(p):
                     return len(p) == 1 and p[0].kind == asn1.bitsKind and len(p[0].body) >= 2 and p[0].body[1] & useOf != 0
 
-impl allowsServing(es: List[Extension]) -> bool:
+impl allowsPurpose(es: List[Extension], purpose: Bytes) -> bool:
     match valueOf(es, purposesName, 0):
         case None:
+            assert allowsPurpose(es, purpose)
             return true
         case Some(purposes):
             ps = parts(purposes, asn1.rowKind)
             for k in range(len(ps)):
-                invariant not any(p.kind == asn1.nameKind and (p.body == "\x2b\x06\x01\x05\x05\x07\x03\x01" or p.body == "\x55\x1d\x25\x00") for p in ps[:k])
-                if ps[k].kind == asn1.nameKind and (ps[k].body == "\x2b\x06\x01\x05\x05\x07\x03\x01" or ps[k].body == "\x55\x1d\x25\x00"):
+                invariant not any(p.kind == asn1.nameKind and (p.body == purpose or p.body == "\x55\x1d\x25\x00") for p in ps[:k])
+                if ps[k].kind == asn1.nameKind and (ps[k].body == purpose or ps[k].body == "\x55\x1d\x25\x00"):
+                    assert any(p.kind == asn1.nameKind and (p.body == purpose or p.body == "\x55\x1d\x25\x00") for p in ps)
+                    assert allowsPurpose(es, purpose)
                     return true
+            assert not any(p.kind == asn1.nameKind and (p.body == purpose or p.body == "\x55\x1d\x25\x00") for p in ps)
+            assert not allowsPurpose(es, purpose)
             return false
+
+impl idIn(es: List[Extension]) -> Bytes:
+    match valueOf(es, idName, 0):
+        case None:
+            assert idIn(es) == ""
+            return ""
+        case Some(value):
+            match asn1.items(value):
+                case Some(p):
+                    if len(p) == 1 and p[0].kind == asn1.bytesKind:
+                        out = p[0].body.own()
+                        assert out == p[0].body
+                        assert idIn(es) == out
+                        return out
+                    assert idIn(es) == ""
+                    return ""
+                case None:
+                    assert idIn(es) == ""
+                    return ""
+
+impl issuerIdIn(es: List[Extension]) -> Bytes:
+    p = listed(es, issuerIdName)
+    if len(p) > 0 and p[0].kind == 0x80:
+        out = p[0].body.own()
+        assert out == p[0].body
+        assert issuerIdIn(es) == out
+        return out
+    assert issuerIdIn(es) == ""
+    return ""
 
 impl listed(es: List[Extension], name: Bytes) -> List[asn1.Item] from es:
     match valueOf(es, name, 0):
@@ -248,6 +282,11 @@ impl keyOf(info: Bytes) -> Key:
         assert point == p[1].body[1:]
         assert keyOf(info) == Ec(ecdsa.P384, point)
         return Ec(ecdsa.P384, point)
+    if kind[0].body == "\x2a\x86\x48\xce\x3d\x02\x01" and kind[1].body == "\x2b\x81\x04\x00\x23":
+        point = p[1].body[1:].own()
+        assert point == p[1].body[1:]
+        assert keyOf(info) == Ec(ecdsa.P521, point)
+        return Ec(ecdsa.P521, point)
     assert keyOf(info) == Other
     return Other
 
@@ -386,8 +425,18 @@ impl certOf(outer: List[asn1.Item], fields: List[asn1.Item], at: int, since: int
     assert certify == allows(es, 0x04)
     sign = allows(es, 0x80)
     assert sign == allows(es, 0x80)
-    serve = allowsServing(es)
-    assert serve == allowsServing(es)
+    serve = allowsPurpose(es, serving)
+    assert serve == allowsPurpose(es, serving)
+    ask = allowsPurpose(es, asking)
+    assert ask == allowsPurpose(es, asking)
+    revoke = allows(es, 0x02)
+    assert revoke == allows(es, 0x02)
+    number = fields[at].body.own()
+    assert number == fields[at].body
+    ident = idIn(es)
+    assert ident == idIn(es)
+    issuerIdent = issuerIdIn(es)
+    assert issuerIdent == issuerIdIn(es)
     unknown = anyUnknown(es)
     assert unknown == any(isUnknown(e) for e in es)
     proof:
@@ -397,8 +446,15 @@ impl certOf(outer: List[asn1.Item], fields: List[asn1.Item], at: int, since: int
     assert whole.hosts == hosts
     assert whole.depth == depth and whole.isAuthority == authority
     assert whole.hasUnknown == unknown
+    assert whole.signed == signed and whole.signing == signing and whole.signature == signature
+    assert whole.issuer == issuer and whole.subject == subject and whole.since == since and whole.until == until
+    assert whole.key == key and whole.hosts == hosts and whole.isAuthority == authority and whole.depth == depth
+    assert whole.mayCertify == certify and whole.maySign == sign and whole.mayServe == serve
+    assert whole.number == number and whole.id == ident and whole.issuerId == issuerIdent
+    assert whole.mayAsk == ask and whole.mayRevoke == revoke
     cert = Cert(signed, signing, signature, issuer, subject, since, until, key, hosts,
-        authority, depth, certify, sign, serve, unknown)
+        authority, depth, certify, sign, serve, unknown, number, ident, issuerIdent, ask, revoke)
+    assert cert == whole
     assert cert == certOf(outer, fields, at, since, until)
     return cert
 
@@ -509,40 +565,44 @@ impl isEcSigned(kind: ecdsa.Kind, point: Bytes, digestOf: Bytes, signature: Byte
     return ok
 
 impl isIssued(c: Cert, subject: Bytes, key: Key) -> bool:
-    if c.issuer != subject:
-        assert not isIssued(c, subject, key)
-        return false
+    ok = c.issuer == subject and isSignedAs(c.signed, c.signing, c.signature, key)
+    assert ok == isIssued(c, subject, key)
+    return ok
+
+impl isSignedAs(data: Bytes, signing: Signing, signature: Bytes, key: Key) -> bool:
     match key:
         case Rsa(k):
-            match c.signing:
+            match signing:
                 case ByRsa(n):
-                    d = digest(c.signed, n)
-                    assert d == digest(c.signed, n)
+                    d = digest(data, n)
+                    assert d == digest(data, n)
                     assert len(d) == 32 or len(d) == 48 or len(d) == 64
-                    ok = rsa.verify(k, d, c.signature)
-                    assert ok == rsa.verify(k, digest(c.signed, n), c.signature)
-                    assert isIssued(c, subject, key) == ok
+                    ok = rsa.verify(k, d, signature)
+                    assert ok == rsa.verify(k, digest(data, n), signature)
+                    assert isSignedAs(data, signing, signature, key) == ok
                     return ok
                 case _:
-                    assert not isIssued(c, subject, key)
+                    assert not isSignedAs(data, signing, signature, key)
                     return false
         case Ec(kind, point):
-            match c.signing:
+            match signing:
                 case ByEc(n):
-                    d = digest(c.signed, n)
-                    assert d == digest(c.signed, n)
+                    d = digest(data, n)
+                    assert d == digest(data, n)
                     assert 1 <= len(d) and len(d) <= 64
-                    ok = isEcSigned(kind, point, d, c.signature)
-                    assert ok == isEcSigned(kind, point, digest(c.signed, n), c.signature)
-                    assert isIssued(c, subject, key) == ok
+                    ok = isEcSigned(kind, point, d, signature)
+                    assert ok == isEcSigned(kind, point, digest(data, n), signature)
+                    assert isSignedAs(data, signing, signature, key) == ok
                     return ok
                 case _:
-                    assert not isIssued(c, subject, key)
+                    assert not isSignedAs(data, signing, signature, key)
                     return false
         case Ed(point):
-            return c.signing is ByEd and ed25519.verify(point, c.signed, c.signature)
+            ok = signing is ByEd and ed25519.verify(point, data, signature)
+            assert ok == isSignedAs(data, signing, signature, key)
+            return ok
         case Other:
-            assert not isIssued(c, subject, key)
+            assert not isSignedAs(data, signing, signature, key)
             return false
 
 impl isValid(c: Cert, now: int) -> bool:
@@ -550,11 +610,18 @@ impl isValid(c: Cert, now: int) -> bool:
     assert ok == isValid(c, now)
     return ok
 
-impl mayIssue(c: Cert, more: int, now: int) -> bool:
+impl isMeantFor(c: Cert, role: Role) -> bool:
+    ok = c.mayServe if role is Serving else c.mayAsk
+    assert ok == isMeantFor(c, role)
+    return ok
+
+impl mayIssue(c: Cert, more: int, role: Role, now: int) -> bool:
     valid = isValid(c, now)
     assert valid == isValid(c, now)
-    ok = c.isAuthority and c.mayCertify and c.mayServe and not c.hasUnknown and valid and (c.depth is None or more <= c.depth.value)
-    assert ok == mayIssue(c, more, now)
+    meant = isMeantFor(c, role)
+    assert meant == isMeantFor(c, role)
+    ok = c.isAuthority and c.mayCertify and meant and not c.hasUnknown and valid and (c.depth is None or more <= c.depth.value)
+    assert ok == mayIssue(c, more, role, now)
     return ok
 
 fn trustedIssues(c: Cert, trusted: List[Cert], now: int) -> bool:
@@ -578,37 +645,37 @@ fn trustedIssues(c: Cert, trusted: List[Cert], now: int) -> bool:
     assert not any(isValid(t, now) and isIssued(c, t.subject, t.key) for t in trusted)
     return false
 
-impl isBacked(certs: List[Cert], i: int, trusted: List[Cert], now: int) -> bool:
+impl isBacked(certs: List[Cert], i: int, trusted: List[Cert], role: Role, now: int) -> bool:
     mut j = i
     while j < len(certs):
         invariant i <= j and j <= len(certs)
-        invariant isBacked(certs, i, trusted, now) == isBacked(certs, j, trusted, now)
+        invariant isBacked(certs, i, trusted, role, now) == isBacked(certs, j, trusted, role, now)
         decreases len(certs) - j
         issued = trustedIssues(certs[j], trusted, now)
         assert issued == any(isValid(t, now) and isIssued(certs[j], t.subject, t.key) for t in trusted)
         if issued:
-            assert isBacked(certs, j, trusted, now)
-            assert isBacked(certs, i, trusted, now)
+            assert isBacked(certs, j, trusted, role, now)
+            assert isBacked(certs, i, trusted, role, now)
             return true
         assert not any(isValid(t, now) and isIssued(certs[j], t.subject, t.key) for t in trusted)
         mut advanced = false
         if j + 1 < len(certs):
-            may = mayIssue(certs[j + 1], j, now)
-            assert may == mayIssue(certs[j + 1], j, now)
+            may = mayIssue(certs[j + 1], j, role, now)
+            assert may == mayIssue(certs[j + 1], j, role, now)
             if may:
                 up = isIssued(certs[j], certs[j + 1].subject, certs[j + 1].key)
                 assert up == isIssued(certs[j], certs[j + 1].subject, certs[j + 1].key)
                 if up:
-                    assert isBacked(certs, j, trusted, now) == isBacked(certs, j + 1, trusted, now)
+                    assert isBacked(certs, j, trusted, role, now) == isBacked(certs, j + 1, trusted, role, now)
                     j += 1
                     advanced = true
         if not advanced:
-            assert isBacked(certs, j, trusted, now) == false
-            assert isBacked(certs, i, trusted, now) == false
+            assert isBacked(certs, j, trusted, role, now) == false
+            assert isBacked(certs, i, trusted, role, now) == false
             return false
     assert j == len(certs)
-    assert isBacked(certs, j, trusted, now) == false
-    assert isBacked(certs, i, trusted, now) == false
+    assert isBacked(certs, j, trusted, role, now) == false
+    assert isBacked(certs, i, trusted, role, now) == false
     return false
 
 fn hostMatches(hosts: List[Bytes], host: Bytes) -> bool:
@@ -626,6 +693,29 @@ fn hostMatches(hosts: List[Bytes], host: Bytes) -> bool:
     assert not any(isHost(name, host) for name in hosts)
     return false
 
+impl judged(certs: List[Cert], trusted: List[Cert], role: Role, now: int) -> Result[Key, Problem]:
+    own = certs[0].clone()
+    assert own == certs[0]
+    valid = isValid(own, now)
+    assert valid == isValid(own, now)
+    if not valid:
+        assert judged(certs, trusted, role, now) == Err(Expired)
+        return Err(Expired)
+    meant = isMeantFor(own, role)
+    assert meant == isMeantFor(own, role)
+    if not own.maySign or not meant or own.hasUnknown:
+        assert judged(certs, trusted, role, now) == Err(Unfit)
+        return Err(Unfit)
+    backed = isBacked(certs, 0, trusted, role, now)
+    assert backed == isBacked(certs, 0, trusted, role, now)
+    if backed:
+        key = own.key.clone()
+        assert key == own.key
+        assert judged(certs, trusted, role, now) == Ok(own.key)
+        return Ok(key)
+    assert judged(certs, trusted, role, now) == Err(Unknown)
+    return Err(Unknown)
+
 impl judge(host: Bytes, sent: List[Bytes], trusted: List[Cert], now: int) -> Result[Key, Problem]:
     if not (1 <= len(sent) and len(sent) <= 10):
         assert judge(host, sent, trusted, now) == Err(Unreadable)
@@ -636,27 +726,27 @@ impl judge(host: Bytes, sent: List[Bytes], trusted: List[Cert], now: int) -> Res
         assert judge(host, sent, trusted, now) == Err(Unreadable)
         return Err(Unreadable)
     assert len(certs) >= 1
-    own = certs[0].clone()
-    assert own == certs[0]
-    matches = hostMatches(own.hosts, host)
-    assert matches == any(isHost(name, host) for name in own.hosts)
+    matches = hostMatches(certs[0].hosts, host)
+    assert matches == any(isHost(name, host) for name in certs[0].hosts)
     if not matches:
         assert judge(host, sent, trusted, now) == Err(WrongHost)
         return Err(WrongHost)
-    valid = isValid(own, now)
-    assert valid == isValid(own, now)
-    if not valid:
-        assert judge(host, sent, trusted, now) == Err(Expired)
-        return Err(Expired)
-    if not own.maySign or not own.mayServe or own.hasUnknown:
-        assert judge(host, sent, trusted, now) == Err(Unfit)
-        return Err(Unfit)
-    backed = isBacked(certs, 0, trusted, now)
-    assert backed == isBacked(certs, 0, trusted, now)
-    if backed:
-        key = own.key.clone()
-        assert key == own.key
-        assert judge(host, sent, trusted, now) == Ok(own.key)
-        return Ok(key)
-    assert judge(host, sent, trusted, now) == Err(Unknown)
-    return Err(Unknown)
+    r = judged(certs, trusted, Serving, now)
+    assert r == judged(certs, trusted, Serving, now)
+    assert judge(host, sent, trusted, now) == r
+    return r
+
+impl judgeClient(sent: List[Bytes], trusted: List[Cert], now: int) -> Result[Key, Problem]:
+    if not (1 <= len(sent) and len(sent) <= 10):
+        assert judgeClient(sent, trusted, now) == Err(Unreadable)
+        return Err(Unreadable)
+    certs = good(sent, len(sent))
+    assert certs == good(sent, len(sent))
+    if len(certs) < len(sent):
+        assert judgeClient(sent, trusted, now) == Err(Unreadable)
+        return Err(Unreadable)
+    assert len(certs) >= 1
+    r = judged(certs, trusted, Asking, now)
+    assert r == judged(certs, trusted, Asking, now)
+    assert judgeClient(sent, trusted, now) == r
+    return r

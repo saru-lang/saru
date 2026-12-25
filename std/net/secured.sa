@@ -108,7 +108,7 @@ struct SecureConn:
         trusted: List[x509.Cert] = []
         mut reply: Bytes = []
         mut data: Bytes = []
-        self.state.receive(came, trusted, 0, mut reply, mut data)
+        self.state.receive(came, trusted, syscall.now() // 1000, mut reply, mut data)
         self.ended = not (self.state.stage is Open)
         if len(reply) > 0:
             try self.line.write(reply)
@@ -120,22 +120,43 @@ struct SecureConn:
     impl protocol(self) -> Bytes:
         return self.state.protocol.own()
 
+    impl peer(self) -> Bytes:
+        return self.state.peer.own()
+
+    impl ticket(self) -> Option[tls.Ticket]:
+        return self.state.ticket.clone()
+
     fn of(take line: Conn, take state: tls.Tls, take early: Bytes) -> SecureConn:
         require tls.isSound(state) and state.stage is Open
         return SecureConn(line, state, early, 0, false)
+
+fn trustedOf(clients: tls.Clients) -> List[x509.Cert]:
+    match clients:
+        case Anyone:
+            return []
+        case Welcome(trusted):
+            return trusted.clone()
+        case Named(trusted):
+            return trusted.clone()
 
 impl secured(take c: Conn, by: tls.Config) -> Result[SecureConn, errors.Problem]:
     chance = rand.read(32)
     secret = rand.read(64)
     salt = rand.read(32)
+    proof:
+        assert tls.isReady(by)
+        assert all(len(k) == 32 for k in by.keys)
     mut before: Option[tls.Retry] = None
     mut came: Bytes = []
+    now = syscall.now() // 1000
+    proof:
+        assert 0 <= now and now < 0x1000000000000
     while true:
         invariant before is None or len(before.value.said) <= 300
         n = try c.read(mut came, least)
         if n == 0 or len(came) >= 65540:
             return Err(errors.Garbled)
-        match tls.meet(by, before, came, chance, secret, salt):
+        match tls.meet(by, before, came, chance, secret, salt, now):
             case More:
                 pass
             case TurnedAway(reply):
@@ -147,31 +168,60 @@ impl secured(take c: Conn, by: tls.Config) -> Result[SecureConn, errors.Problem]
                 came = rest.clone()
             case Met(first):
                 try c.write(first.reply)
-                trusted: List[x509.Cert] = []
-                return agree(c, first.state.clone(), [], trusted, 0)
+                trusted = trustedOf(by.clients.clone())
+                return agreeServer(c, first.state.clone(), [], trusted, now, by.keys.clone())
 
-impl dialSecure(address: Bytes, protocols: List[Bytes]) -> Result[SecureConn, errors.Problem]:
+impl terms(protocols: List[Bytes]) -> Terms:
+    return Terms(protocols.clone(), None, None, None)
+
+impl areFit(t: Terms) -> bool:
+    ok = tls.areNames(t.protocols) and (t.id is None or tls.isFit(t.id.value)) and (t.ticket is None or tls.isTicket(t.ticket.value))
+    assert ok == areFit(t)
+    return ok
+
+impl dialSecureWith(address: Bytes, by: Terms, ms: int) -> Result[SecureConn, errors.Problem]:
     match strings.cutLast(address, ":"):
         case Some(parts):
             mut c = try dial(address)
-            c.setTimeout(greetTime)
-            mut safe = try securedTo(c, parts.before, protocols)
+            c.setTimeout(ms)
+            mut safe = try securedWith(c, parts.before, by)
             safe.setDeadline(0)
             return Ok(safe)
         case None:
             return Err(errors.Invalid)
 
+impl dialSecure(address: Bytes, protocols: List[Bytes]) -> Result[SecureConn, errors.Problem]:
+    return dialSecureWith(address, Terms(protocols.clone(), None, None, None), greetTime)
+
 impl securedTo(take c: Conn, host: Bytes, protocols: List[Bytes]) -> Result[SecureConn, errors.Problem]:
+    return securedWith(c, host, Terms(protocols.clone(), None, None, None))
+
+impl securedWith(take c: Conn, host: Bytes, by: Terms) -> Result[SecureConn, errors.Problem]:
     name = small(host)
     if len(name) < 1 or len(name) > 253:
         return Err(errors.UnknownHost)
     chance = rand.read(32)
     secret = rand.read(128)
-    first = tls.start(name, protocols, chance, secret)
+    now = syscall.now() // 1000
+    proof:
+        assert 0 <= now and now < 0x1000000000000
+        assert areFit(by)
+    mut first = tls.start(name, by.protocols.clone(), chance, secret)
+    match by.ticket:
+        case Some(ticket):
+            if ticket.host == name and ticket.at <= now and now < ticket.until:
+                first = tls.startAgain(ticket, by.protocols.clone(), chance, secret, now)
+        case None:
+            pass
     try c.write(first.reply)
-    trusted = roots()
+    mut trusted: List[x509.Cert] = []
+    match by.trusted:
+        case Some(list):
+            trusted = list.clone()
+        case None:
+            trusted = roots()
     came = try some(c)
-    return agree(c, first.state.clone(), came, trusted, syscall.now() // 1000)
+    return agreeClient(c, first.state.clone(), came, trusted, now, by.id.clone())
 
 fn some(c: Conn) -> Result[Bytes, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
@@ -179,10 +229,8 @@ fn some(c: Conn) -> Result[Bytes, errors.Problem]:
     n = try c.read(mut came, piece)
     return Ok(came) if n > 0 else Err(errors.Cut)
 
-# Carries messages to and fro until both sides have the keys. came is what the
-# other side has sent that state has not seen.
-fn agree(take c: Conn, take given: tls.Tls, take first: Bytes, trusted: List[x509.Cert], now: int) -> Result[SecureConn, errors.Problem]:
-    require tls.isSound(given)
+fn agreeServer(take c: Conn, take given: tls.Tls, take first: Bytes, trusted: List[x509.Cert], now: int, keys: List[Bytes]) -> Result[SecureConn, errors.Problem]:
+    require tls.isSound(given) and 0 <= now and now < 0x1000000000000 and all(len(k) == 32 for k in keys)
     ensure result is Ok or errors.possible(result.why)
     mut state = given
     mut came = first
@@ -193,7 +241,50 @@ fn agree(take c: Conn, take given: tls.Tls, take first: Bytes, trusted: List[x50
         state.receive(came, trusted, now, mut reply, mut data)
         if len(reply) > 0:
             try c.write(reply)
+            reply = []
         if state.stage is Open:
+            if len(keys) > 0 and state.host == "":
+                proof:
+                    assert len(keys[0]) == 32
+                chance = rand.read(24)
+                state.invite(keys[0], chance, now, mut reply)
+                if len(reply) > 0:
+                    try c.write(reply)
+            if state.stage is Open:
+                return Ok(SecureConn.of(c, state, data))
+            return Err(errors.Garbled)
+        match state.stage:
+            case Broken(why):
+                if why is Untrusted:
+                    return Err(errors.Untrusted)
+                return Err(errors.Garbled)
+            case Closed:
+                return Err(errors.Closed)
+            case _:
+                pass
+        came = try some(c)
+
+fn agreeClient(take c: Conn, take given: tls.Tls, take first: Bytes, trusted: List[x509.Cert], now: int, id: Option[tls.Identity]) -> Result[SecureConn, errors.Problem]:
+    require tls.isSound(given) and 0 <= now and now < 0x1000000000000 and (id is None or tls.isFit(id.value))
+    ensure result is Ok or errors.possible(result.why)
+    mut state = given
+    mut came = first
+    mut reply: Bytes = []
+    mut data: Bytes = []
+    while true:
+        invariant tls.isSound(state)
+        state.receive(came, trusted, now, mut reply, mut data)
+        if state.stage is Show:
+            chance = rand.read(32)
+            proof:
+                assert id is None or tls.isFit(id.value)
+            sig = state.show(id.clone(), chance, mut reply)
+        if len(reply) > 0:
+            try c.write(reply)
+            reply = []
+        if state.stage is Open:
+            proof:
+                assert state.stage is Open
             return Ok(SecureConn.of(c, state, data))
         match state.stage:
             case Broken(why):
