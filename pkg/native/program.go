@@ -44,7 +44,7 @@ func (c *Compiler) spawn() {
 	for i := 1; i < 5; i++ {
 		c.Load(Reg(i), 0)
 	}
-	c.Syscall(SysClone)
+	c.System(SysClone)
 	c.Bcond(Hs, "no child")
 	c.Cbnz(0, "spawned")
 	for i := range 3 {
@@ -52,7 +52,7 @@ func (c *Compiler) spawn() {
 		c.Ldr(0, 0, i)
 		c.Load(1, uint64(i))
 		c.Load(2, 0)
-		c.Syscall(SysDup)
+		c.System(SysDup)
 		c.Bcond(Hs, "stillborn")
 	}
 	c.Load(0, brokenPipe) // which this program may ignore
@@ -60,25 +60,25 @@ func (c *Compiler) spawn() {
 	c.Addi(1, 1, 8)
 	c.Load(2, 0)
 	c.Load(3, 8)
-	c.Syscall(SysSignal)
+	c.System(SysSignal)
 	c.Ldr(0, SP, 4)
 	c.Cbz(0, "same directory")
-	c.Syscall(SysDirectory)
+	c.System(SysDirectory)
 	c.Bcond(Hs, "stillborn")
 	c.Label("same directory")
 	c.Load(0, 3)
 	c.Load(1, 0xFFFFFFFF)
 	c.Load(2, 4) // when the other program starts
-	c.Syscall(SysClosing)
+	c.System(SysClosing)
 	c.Ldr(0, SP, 0)
 	c.Ldr(1, SP, 1)
 	c.Ldr(2, SP, 2)
-	c.Syscall(SysProgram)
+	c.System(SysProgram)
 	c.Label("stillborn")
 	c.Ldr(1, SP, 5)
 	c.Str(0, 1, 0)
 	c.Load(0, 127)
-	c.Syscall(SysLeave)
+	c.System(SysLeave)
 	c.Label("no child")
 	c.Sub(0, Zero, 0)
 	c.Label("spawned")

@@ -202,7 +202,7 @@ func (m *module) tree() []string {
 		out = append(out, b.String())
 	}
 	for kind, list := range map[string]any{"logic": m.logic, "machine": m.machine, "def": m.defs, "spec": m.specs, "fn": m.fns,
-		"interface": m.interfaces, "extended": m.extended, "contract": m.contracts, "service": m.services} {
+		"interface": m.interfaces, "extended": m.extended, "contract": m.contracts} {
 		v := reflect.ValueOf(list)
 		for i := range v.Len() {
 			add(kind, v.Index(i).Interface())

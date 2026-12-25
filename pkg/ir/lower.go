@@ -1771,52 +1771,22 @@ func (l *lowering) runtime(sym string, results int, args ...*Value) []*Value {
 	return out
 }
 
-// service runs a program that goes on. Its arguments are where to listen and
-// the path of a log, and f gives the code to end with.
-func (c *compiler) service(f *core.Fn) {
-	l, regs := c.start(inner+"main", 2)
-	l.frame = &frame{fn: f, vars: map[string][]int{}, frozen: map[string]*Block{}}
-	state := l.emit(Start, 0)
-	state.State = true
-	good, bad := l.block(), l.block()
-	bad.Cold = true
-	l.branch(l.op(Eq, regs[0], l.num(3)), good, bad)
-	l.begin(bad)
-	l.text(l.runtime, "usage: PROGRAM [ADDRESS:]PORT LOGFILE\n")
-	l.runtime("exit", 0, l.num(ExitBadArguments))
-	l.jump(good)
-	l.begin(good)
-	place, path := l.load(8, regs[1], 8, state), l.load(8, regs[1], 16, state)
-	l.graph.sites[f.Name] = 2
-	result, _ := l.invoke(f, [][]*Value{{place, l.runtime("length", 2, place)[1]}, {path, l.runtime("length", 2, path)[1]}})
-	l.runtime("exit", 0, result[0])
-	l.cur.Out = nil
-}
-
-// program runs f with the arguments and the environment, and ends with the code
-// that it gives.
+// program runs f with the arguments and ends with the code that it gives.
 func (c *compiler) program(f *core.Fn) {
 	l, regs := c.start(inner+"main", 2)
 	l.frame = &frame{fn: f, vars: map[string][]int{}, frozen: map[string]*Block{}}
 	state := l.emit(Start, 0)
 	state.State = true
-	word := &core.Type{Kind: core.I64}
-	texts := func(t *core.Type, at, n *Value) []*Value {
-		ptr := l.emit(Alloc, 0, l.op(Mul, n, l.num(l.spread(t.Elem).stride)))
-		l.each(at, n, word, func(at, i *Value) {
-			s := l.runtime("length", 2, l.load(8, at, 0, state))
-			s[1] = l.op(Sub, s[1], l.num(1)) // without the zero that ends it
-			l.fill(l.element(ptr, i, t.Elem), t.Elem, l.clone(&core.Type{Kind: core.Slice, Elem: t.Elem.Elem}, s, true))
-		})
-		return []*Value{ptr, n, n}
-	}
-	args := texts(f.Params[0].Type, l.op(Add, regs[1], l.num(8)), l.op(Sub, regs[0], l.num(1)))
-	at := l.op(Add, regs[1], l.op(Add, l.op(Mul, regs[0], l.num(8)), l.num(8)))
-	env := texts(f.Params[1].Type, at, l.runtime("count", 1, at)[0])
+	t, n := f.Params[0].Type, l.op(Sub, regs[0], l.num(1))
+	ptr := l.emit(Alloc, 0, l.op(Mul, n, l.num(l.spread(t.Elem).stride)))
+	l.each(l.op(Add, regs[1], l.num(8)), n, &core.Type{Kind: core.I64}, func(at, i *Value) {
+		s := l.runtime("length", 2, l.load(8, at, 0, state))
+		s[1] = l.op(Sub, s[1], l.num(1)) // without the zero that ends it
+		l.fill(l.element(ptr, i, t.Elem), t.Elem, l.clone(&core.Type{Kind: core.Slice, Elem: t.Elem.Elem}, s, true))
+	})
 	l.graph.sites[f.Name] = 2
-	result, _ := l.invoke(f, [][]*Value{args, env[:l.words(f.Params[1].Type)]})
+	result, _ := l.invoke(f, [][]*Value{{ptr, n, n}})
 	if c.tidy {
-		l.drop(&core.Type{Kind: core.Vec, Elem: f.Params[1].Type.Elem}, env)
 		l.runtime("leaks", 0)
 	}
 	l.runtime("exit", 0, result[0])
@@ -1826,15 +1796,9 @@ func (c *compiler) program(f *core.Fn) {
 // main reads the arguments of the program, checks what the spec requires,
 // calls f and prints what it gives, if that is something.
 func (c *compiler) main(f *core.Fn) {
-	for _, s := range c.prog.Services {
-		if s.Run == f && s.Word == "program" {
-			c.program(f)
-			return
-		}
-		if s.Run == f {
-			c.service(f)
-			return
-		}
+	if f == c.prog.Main {
+		c.program(f)
+		return
 	}
 	names, requires := f.Params, f.Requires
 	silent := f.Result.Kind == core.Unit && !slices.ContainsFunc(f.Params, func(p core.Param) bool { return p.Mode == core.MutRef })
@@ -1992,8 +1956,8 @@ func (c *compiler) main(f *core.Fn) {
 	l.cur.Out = nil
 }
 
-// Codes that a program ends with when it cannot do its work. The library takes 6,
-// for a service that cannot listen or keep its log, and 7, when every task waits.
+// Codes that a program ends with when it cannot do its work. The library takes 7,
+// when every task waits.
 const (
 	ExitBadArguments = 2
 	ExitPrecondition = 3

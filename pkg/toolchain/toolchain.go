@@ -3,7 +3,9 @@ package toolchain
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -185,7 +187,7 @@ func CheckWith(dir string, o Options) (*Result, error) {
 		r.Reminder = remind(root.Files)
 		r.Waits = unending(prog)
 		r.Unsaid = unsaid(prog)
-		if len(prog.Services) == 0 {
+		if prog.Main == nil {
 			r.Unmade = frontend.Unmade(root, std.Module)
 		}
 	}
@@ -284,11 +286,6 @@ func open(prog *core.Program) []*core.Diagnostic {
 			out = append(out, d)
 		}
 	}
-	for _, s := range prog.Services {
-		if s.Run == nil {
-			out = append(out, &core.Diagnostic{Pos: s.Pos, Code: "unimplemented-spec", Message: "no type implements the " + s.Word + " " + s.Name})
-		}
-	}
 	return out
 }
 
@@ -341,7 +338,7 @@ func image(prog *core.Program, f *core.Fn, o native.Options) ([]byte, []native.M
 	return elf.Executable(m.Code, machine), m.Marks, nil
 }
 
-// proved gives a function of a package, or the one that runs a service, and nil
+// proved gives a function of a package, or where it begins if it is a program, and nil
 // unless every obligation of the package is proved.
 func proved(dir, fn string) (*Result, *core.Fn, error) {
 	r, err := CheckWith(dir, Options{Entry: fn})
@@ -349,15 +346,27 @@ func proved(dir, fn string) (*Result, *core.Fn, error) {
 		return r, nil, err
 	}
 	f := r.program.Fn(fn)
-	for _, s := range r.program.Services {
-		if s.Name == fn {
-			f = s.Run
-		}
+	if r.program.Main != nil && fn == frontend.EntryName {
+		f = r.program.Main
 	}
 	if f == nil || f.Proof {
 		return nil, nil, fmt.Errorf("there is no fn named %s", fn)
 	}
 	return r, f, nil
+}
+
+// Entry is where a program begins, and the name that the program goes by.
+type Entry struct{ Name, Function string }
+
+// Program gives the entry of a directory that is a program.
+func Program(dir string) (e Entry, ok bool, err error) {
+	if _, err := os.Stat(filepath.Join(dir, frontend.EntryFile)); errors.Is(err, fs.ErrNotExist) {
+		return e, false, nil
+	} else if err != nil {
+		return e, false, err
+	}
+	at, err := filepath.Abs(dir)
+	return Entry{filepath.Base(at), frontend.EntryName}, err == nil, err
 }
 
 // Build writes an executable that runs fn. It writes nothing
@@ -374,10 +383,10 @@ func Build(dir, fn, out string, o native.Options) (*Result, error) {
 	return r, install(out, code)
 }
 
-// Run proves the package and becomes the program that runs fn, so it returns
+// Run proves the package and becomes the program that begins at e, so it returns
 // only if it cannot. The target is the Host.
-func Run(dir, fn string, o native.Options, args []string) (*Result, error) {
-	r, f, err := proved(dir, fn)
+func Run(dir string, e Entry, o native.Options, args []string) (*Result, error) {
+	r, f, err := proved(dir, e.Function)
 	if f == nil {
 		return r, err
 	}
@@ -386,11 +395,11 @@ func Run(dir, fn string, o native.Options, args []string) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	exe, err := keep(fn, code)
+	exe, err := keep(e.Name, code)
 	if err != nil {
 		return nil, err
 	}
-	return r, syscall.Exec(exe, append([]string{fn}, args...), os.Environ())
+	return r, syscall.Exec(exe, append([]string{e.Name}, args...), os.Environ())
 }
 
 // keep puts a program into the cache, where the same one has the same place

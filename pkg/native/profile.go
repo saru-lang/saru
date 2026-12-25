@@ -23,7 +23,7 @@ func (c *Compiler) watch() {
 	c.Load(3, 0x11) // shared, at this address
 	c.Load(4, 3)
 	c.Load(5, 0)
-	c.Syscall(SysMmap)
+	c.System(SysMmap)
 	c.Bcond(Hs, "bad arguments")
 	c.Adr(1, "start")
 	c.Str(1, 0, 1)
@@ -38,7 +38,7 @@ func (c *Compiler) watch() {
 	c.Load(0, 2) // the processor time of the program and of the system for it
 	c.Addi(1, SP, 0)
 	c.Load(2, 0)
-	c.Syscall(SysTimer)
+	c.System(SysTimer)
 	c.Addi(SP, SP, 32)
 }
 

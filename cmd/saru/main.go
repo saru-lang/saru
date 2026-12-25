@@ -24,16 +24,20 @@ const usage = `usage: saru COMMAND [FLAGS] DIR ...
   fmt     [--check] DIR
           give the files of the package one layout and one order; with --check,
           list what is out of place and change nothing
-  run     [--check-memory] [--without PASSES] DIR FUNCTION [ARGUMENTS]
-          prove the package, then run a function, a program or a service of it
+  run     [--check-memory] [--without PASSES] DIR [ARGUMENTS]
+          prove the program in DIR, then run it
   build   [--json] [--check-memory] [--target SYSTEM] [--without PASSES]
-          [-o FILE] DIR FUNCTION
-          prove the package, then write an executable
-  perf    [--json] DIR FUNCTION [ARGUMENTS]
-          prove the package, then measure a function and show its slowest lines
+          [-o FILE] DIR
+          prove the program in DIR, then write an executable
+  perf    [--json] DIR [ARGUMENTS]
+          prove the program in DIR, then measure it and show its slowest lines
   add     [--as NAME] DIR PACKAGE[@VERSION]
           let the package in DIR use another one, such as github.com/owner/name
           or ../name, or give it a newer version
+
+A directory with a file main.sa is a program, which begins at its fn main. For
+any other, run, build and perf take the name of a function of its spec.sa after
+DIR.
 
 --without leaves out optimizations, which are named with commas between them, or
 all of them. A program that is right only then shows a mistake of the compiler.
@@ -105,31 +109,46 @@ func run(args []string) error {
 		return format(rest[0], *only)
 	case "run":
 		memory, without := flags.Bool("check-memory", false, spoil), leave()
-		rest, err := parse(2, any)
+		rest, err := parse(1, any)
 		if err != nil {
 			return err
 		}
-		r, err := toolchain.Run(rest[0], rest[1], native.Options{CheckMemory: *memory, Without: passes(*without)}, rest[2:])
+		e, given, err := entry(rest)
+		if err != nil {
+			return err
+		}
+		r, err := toolchain.Run(rest[0], e, native.Options{CheckMemory: *memory, Without: passes(*without)}, given)
 		return show(os.Stderr, r, err, false)
 	case "build":
 		out := flags.String("o", "", "the executable to write")
 		memory, without := flags.Bool("check-memory", false, spoil), leave()
 		target := flags.String("target", toolchain.Host(), "the system to build for: "+strings.Join(toolchain.Targets, ", "))
-		rest, err := parse(2, 2)
+		rest, err := parse(1, 2)
 		if err != nil {
 			return err
+		}
+		e, given, err := entry(rest)
+		if err != nil {
+			return err
+		}
+		if len(given) > 0 {
+			return fmt.Errorf("%s is a program, which begins at main, so build takes no function", rest[0])
 		}
 		if *out == "" {
-			*out = rest[1]
+			*out = e.Name
 		}
-		r, err := toolchain.Build(rest[0], rest[1], *out, native.Options{CheckMemory: *memory, Target: *target, Without: passes(*without)})
+		r, err := toolchain.Build(rest[0], e.Function, *out, native.Options{CheckMemory: *memory, Target: *target, Without: passes(*without)})
 		return show(os.Stdout, r, err, *asJSON)
 	case "perf":
-		rest, err := parse(2, any)
+		rest, err := parse(1, any)
 		if err != nil {
 			return err
 		}
-		r, p, err := toolchain.Perf(rest[0], rest[1], rest[2:], os.Stdin)
+		e, given, err := entry(rest)
+		if err != nil {
+			return err
+		}
+		r, p, err := toolchain.Perf(rest[0], e.Function, given, os.Stdin)
 		if p == nil {
 			return show(os.Stderr, r, err, *asJSON)
 		}
@@ -155,6 +174,19 @@ func run(args []string) error {
 		return nil
 	}
 	return fmt.Errorf("there is no command %s\n%s", name, usage)
+}
+
+// entry reads where to begin from what follows the flags: a directory, the name
+// of a function unless the directory is a program, and the arguments.
+func entry(rest []string) (toolchain.Entry, []string, error) {
+	e, ok, err := toolchain.Program(rest[0])
+	if err != nil || ok {
+		return e, rest[1:], err
+	}
+	if len(rest) < 2 {
+		return e, nil, fmt.Errorf("%s has no main.sa, so it is no program: name a function of it to run", rest[0])
+	}
+	return toolchain.Entry{Name: rest[1], Function: rest[1]}, rest[2:], nil
 }
 
 // passes reads a list of optimizations.

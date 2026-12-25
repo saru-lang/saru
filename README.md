@@ -26,7 +26,9 @@ impl largest(xs: List[int]) -> int:
     return m
 ```
 
-Someone who uses or reviews the module reads the first file only. If the code were wrong for a single list, it would not compile, and the compiler would look for a list that shows the mistake.
+A directory with a file `main.sa` is a program, which begins at the `main` of that file.
+
+Someone who uses or reviews the module reads `spec.sa` only. If the code were wrong for a single list, it would not compile, and the compiler would look for a list that shows the mistake.
 
 A promise can also be about several functions at once. This `law` is from [examples/rle](examples/rle), which packs runs of equal bytes:
 
@@ -60,12 +62,12 @@ bin/saru run examples/basics sort 3 1 2
 | --- | --- |
 | `saru check DIR` | Proves a package |
 | `saru fmt DIR` | Gives its files the one order and layout that all Saru code has |
-| `saru run DIR FUNCTION [ARGUMENTS]` | Proves it, then runs a function, a program or a service of it |
-| `saru build -o FILE DIR FUNCTION` | Proves it, then writes an executable |
-| `saru perf DIR FUNCTION [ARGUMENTS]` | Proves it, then shows which lines take the time |
+| `saru run DIR [ARGUMENTS]` | Proves a program, then runs it |
+| `saru build -o FILE DIR` | Proves it, then writes an executable |
+| `saru perf DIR [ARGUMENTS]` | Proves it, then shows which lines take the time |
 | `saru add DIR PACKAGE` | Lets it use another package, such as `github.com/owner/name` |
 
-`saru` without arguments lists the flags. [docs/examples.md](docs/examples.md) lists complete programs, among them a shop that serves HTTP and never oversells.
+Where there is no `main.sa`, these three take the name of a function after `DIR`, as in the example above. `saru` without arguments lists the flags. [docs/examples.md](docs/examples.md) lists complete programs, among them a shop that serves HTTP and never oversells.
 
 An agent learns the language from the skill in [skills/saru](skills/saru/SKILL.md). Copy or link that directory into the skills of the agent, such as `~/.claude/skills/saru`. It is also the reference of the language for people.
 

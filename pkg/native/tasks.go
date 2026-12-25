@@ -210,7 +210,7 @@ func (c *Compiler) hireWorker() {
 	c.Load(2, 0)
 	c.Load(3, 0)
 	c.Load(4, 0)
-	c.Syscall(SysClone)
+	c.System(SysClone)
 	c.Bcond(Hs, end)
 	c.Cbnz(0, "hired")
 	c.Mov(0, c.Past)
@@ -300,6 +300,6 @@ func (c *Compiler) aside() {
 	}
 	c.Addi(0, SP, 0)
 	c.Load(1, 0)
-	c.Syscall(SysAltStack)
+	c.System(SysAltStack)
 	c.Addi(SP, SP, 32)
 }

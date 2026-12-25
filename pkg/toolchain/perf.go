@@ -3,7 +3,6 @@ package toolchain
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -55,11 +54,6 @@ func Perf(dir, fn string, args []string, input io.Reader) (*Result, *Profile, er
 	r, f, err := proved(dir, fn)
 	if f == nil {
 		return r, nil, err
-	}
-	for _, s := range r.program.Services {
-		if s.Run == f && s.Word == "service" {
-			return nil, nil, errors.New("a service does not end, so perf cannot measure it")
-		}
 	}
 	tmp, err := os.MkdirTemp("", "saru-perf")
 	if err != nil {
@@ -124,7 +118,7 @@ func Perf(dir, fn string, args []string, input io.Reader) (*Result, *Profile, er
 	if err != nil {
 		return nil, nil, err
 	}
-	c := &counter{marks: marks, root: root, sources: maps.Clone(root.Files), lines: map[native.Mark]map[string]int{}}
+	c := &counter{marks: marks, size: uint64(len(code)), root: root, sources: maps.Clone(root.Files), lines: map[native.Mark]map[string]int{}}
 	for start := time.Now(); c.all < 2000 && time.Since(start) < 3*time.Second; {
 		if _, err := file.WriteAt(make([]byte, 16), 0); err != nil {
 			return nil, nil, err
@@ -163,6 +157,7 @@ func measure(exe string, args []string, in []byte, samples *os.File) (time.Durat
 // the part of the runtime that the statement was using, or "".
 type counter struct {
 	marks   []native.Mark
+	size    uint64 // the bytes of the program, of which the code is a part
 	root    *frontend.Package
 	sources map[string]string
 	lines   map[native.Mark]map[string]int
@@ -173,17 +168,20 @@ func (c *counter) count(b []byte) {
 	word := func(i int) uint64 { return binary.LittleEndian.Uint64(b[8*i:]) }
 	base := word(1)
 	at := func(address uint64) *native.Mark {
-		if address < base || address >= base+1<<20 {
+		if address < base || address >= base+c.size {
 			return nil
 		}
-		i := sort.Search(len(c.marks), func(i int) bool { return uint64(c.marks[i].At) > address-base })
-		return &c.marks[max(i-1, 0)]
+		i := max(sort.Search(len(c.marks), func(i int) bool { return uint64(c.marks[i].At) > address-base })-1, 0)
+		if i > 0 && uint64(c.marks[i].At) == address-base && c.marks[i-1].Fn == native.TheSystem {
+			i--
+		}
+		return &c.marks[i]
 	}
 	for i := range int(min(word(0), native.Samples)) {
 		m, within := at(word(2+2*i)), ""
 		if m == nil {
 			m = &native.Mark{}
-			m.Fn = "the system"
+			m.Fn = native.TheSystem
 		}
 		if m.Pos.Line == 0 {
 			// The runtime works for the statement that it returns to.
