@@ -479,7 +479,9 @@ func (c *checker) ghostMethod(e *core.Expr) {
 	e.Kind, e.Name = core.Call, name
 	// The name is full already, so it is looked up outside every module.
 	d := c.defs[name]
-	if m := c.made[t.Name]; t.Kind == core.Named && m.of.nameless {
+	if m := c.made[t.Name]; t.Kind == core.Named && (m.of.nameless || m.of.logic == nil && len(m.args) == len(d.params) && len(e.Targs) == 0) {
+		// A method of what is stored has the types of just that. To solve them
+		// would give what they stand for.
 		e.Name, e.Index = c.def(d, m.args).Name, resolved
 		return
 	}

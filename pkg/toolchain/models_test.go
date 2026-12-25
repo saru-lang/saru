@@ -323,3 +323,84 @@ fn number(mut out: Bytes, n: int):
 		}
 	}
 }
+
+// What a reader or a writer of the library promises has to reach those who put one
+// around another, where both are stored in another way than their promises say.
+func TestPromisesOfWhatIsAroundAnother(t *testing.T) {
+	const spec = `fn total(s: Bytes) -> int:
+    require len(s) < 1000
+    ensure result == -1 or result == len(s)
+
+fn head(s: Bytes) -> Bytes:
+    require len(s) > 3
+    ensure result == "" or result == s[:3]
+
+fn kept(s: Bytes) -> Bytes:
+    ensure result == s or result == "x"
+`
+	const code = `use std.bufio
+use std.compress.gzip
+use std.io
+
+impl total(s: Bytes) -> int:
+    mut r = bufio.Reader.new(io.Buffer.of(s))
+    match io.readAll(mut r, 1000):
+        case Ok(got):
+            return len(got)
+        case Err(why):
+            return -1
+
+impl head(s: Bytes) -> Bytes:
+    mut r = bufio.Reader.new(io.Buffer.of(s))
+    mut out: Bytes = []
+    match r.readExactly(mut out, 3):
+        case Ok:
+            return out
+        case Err(why):
+            return []
+
+impl kept(s: Bytes) -> Bytes:
+    mut w = bufio.Writer.new(io.Buffer.new())
+    proof:
+        begun = w
+    match w.write(s):
+        case Err(why):
+            return "x".own()
+        case Ok:
+            pass
+    proof:
+        middle = w
+        before = acts
+    match w.flush():
+        case Err(why):
+            return "x".own()
+        case Ok:
+            pass
+    proof:
+        w.tookMore(begun, middle, before, s, acts[len(before):], "")
+        assert s + "" == s
+        assert w.took(begun, before + acts[len(before):], s)
+        assert w.passed[len(begun.passed):] == w.passed
+        assert begun.held + s == s
+        assert w.passed + w.held == w.passed
+        assert w.passed == s
+    mut b = w.to.clone()
+    mut out: Bytes = []
+    if s == "":
+        return out
+    match io.readAll(mut b, 9223372036854775807):
+        case Ok(got):
+            proof:
+                assert got + "" == got
+            return got
+        case Err(why):
+            return "x".own()
+`
+	if r := check(t, map[string]string{"spec.sa": spec, "a.sa": code}); !r.OK {
+		t.Fatal(r.Diagnostics)
+	}
+	wrong := strings.Replace(code, "return len(got)", "return len(got) - 1", 1)
+	if r := check(t, map[string]string{"spec.sa": spec, "a.sa": wrong}); r.OK {
+		t.Fatal("a wrong length is taken for the right one")
+	}
+}

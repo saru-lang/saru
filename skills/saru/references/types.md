@@ -131,11 +131,17 @@ struct Version implements cmp.Ordered:
 `spec.sa` may say it instead, and then need not repeat what the interface promises. A method stands there only to promise more, or to have `self` where the interface has `mut self`:
 
 ```python
-type File(id: int) implements io.Reader, io.Writer:
-    fn read(self, mut into: Bytes, most: int) -> Result[int, errors.Problem]
+type Zeros(left: int) implements io.Reader:        # so many bytes that are 0
+    invariant 0 <= self.left
+
+    fn gave(self, was: Zeros, did: List[outside.Act], got: Bytes) -> bool:
+        return self.left == was.left - len(got) and all(c == 0 for c in got)
+
+    fn isOver(self, did: List[outside.Act]) -> bool:
+        return self.left == 0
 ```
 
-An interface can also have functions with `ensure`, which only code calls, and a `proof` function without a body, which only promises and proofs use. The type gives it a meaning with a `fn` in `spec.sa`, as in `fn value(self) -> int:` with `return self.n`. Generic code is proved once, for every type that keeps the laws. There is no inheritance.
+An interface can also have functions with `ensure`, which only code calls, and a `proof` function without a body, which only promises and proofs use. The type gives it a meaning with a `fn` in `spec.sa`, as `Zeros` does for `gave` and `isOver`. The promise of `io.readAll` is made of these two, so a caller that reads a `Zeros(5)` to its end knows that 5 bytes came and that each is 0. One that says only `true` tells its callers nothing. Generic code is proved once, for every type that keeps the laws. There is no inheritance.
 
 ## Values of different types in one place
 
@@ -176,7 +182,7 @@ A new type that implements `Discount` can be given at once, and nothing that tak
 - Only the methods of the interface can be used on it. `match` cannot tell what type it was, so what differs between types belongs in a method.
 - A proof knows what the interface promises, and nothing of which types there are. That a value made from `Minus(50, 5)` acts as that one does is known. State as a `law` of the interface what callers need of every type.
 - An interface that promises something needs at least one type in the program that implements it.
-- An interface with a method that has a second `Self`, or none, is not a type of values. `cmp.Ordered` is one of those.
+- An interface with a method that has a second `Self`, or none, is not a type of values. `cmp.Ordered`, `io.Reader` and `io.Writer` are such.
 - A method cannot call the method of the same name of an interface value that it holds, as a group of shapes that adds up its parts would. A type that contains itself does that: `type Shape = Square(n: int) | Group(parts: List[Shape])`.
 
 A call is a branch on the type, as a `match` written by hand is, and costs the same.

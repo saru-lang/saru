@@ -16,8 +16,16 @@ import (
 const unpacker = `use std.compress.gzip
 use std.errors
 use std.io
+use std.outside
 
 type Drip(data: Bytes, at: int, each: int) implements io.Reader:
+    fn gave(self, was: Drip, did: List[outside.Act], got: Bytes) -> bool:
+        return self.with(at = was.at) == was and did == [] and self.at == was.at + len(got)
+            and (got == "" or 0 <= was.at and self.at <= len(self.data) and self.data[was.at:self.at] == got)
+
+    fn isOver(self, did: List[outside.Act]) -> bool:
+        return self.at < 0 or self.at >= len(self.data) or self.each <= 0
+
     fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
         mut n = len(self.data) - self.at
         if self.at < 0 or n <= 0 or self.each <= 0:
@@ -29,6 +37,15 @@ type Drip(data: Bytes, at: int, each: int) implements io.Reader:
         into.append(self.data[self.at:self.at + n])
         self.at = self.at + n
         return Ok(n)
+
+    proof gaveNone(self):
+        pass
+
+    proof gaveMore(self, was: Drip, now: Drip, a: List[outside.Act], x: Bytes, b: List[outside.Act], y: Bytes):
+        pass
+
+    proof overAfter(self, a: List[outside.Act], b: List[outside.Act]):
+        pass
 
 impl f(s: Bytes) -> Bytes:
     if len(s) < 2:

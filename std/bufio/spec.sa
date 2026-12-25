@@ -2,13 +2,23 @@
 
 use std.errors
 use std.io
+use std.outside
 use std.strings
 
 # Reads ahead, so that whole lines and exact numbers of bytes can be taken. What
-# it has read of from and not given yet is ahead.
-type Reader[R: io.Reader](from: R, ahead: Bytes) implements io.Reader:
+# it has read of from and not given yet is ahead, and taken is all that it has read.
+type Reader[R: io.Reader](from: R, ahead: Bytes, proof taken: Bytes) implements io.Reader:
     fn new(from: R) -> Reader[R]:
-        ensure result == Reader(from, "")
+        ensure result == Reader(from, "", "")
+
+    fn gave(self, was: Reader[R], did: List[outside.Act], got: Bytes) -> bool:
+        return len(was.taken) <= len(self.taken)
+            and self.taken[:len(was.taken)] == was.taken
+            and was.ahead + self.taken[len(was.taken):] == got + self.ahead
+            and self.from.gave(was.from, did, self.taken[len(was.taken):])
+
+    fn isOver(self, did: List[outside.Act]) -> bool:
+        return self.ahead == "" and self.from.isOver(did)
 
     # Puts the next line in line, without its line feed and a carriage return
     # before that. The result is false at the end. The last line needs no line
@@ -17,6 +27,14 @@ type Reader[R: io.Reader](from: R, ahead: Bytes) implements io.Reader:
         require 0 <= most
         ensure result is Ok or errors.possible(result.why)
         ensure result is Err or len(line) <= most and all(c != '\n' for c in line)
+        ensure result is Err
+            or not result.value
+            or self.gave(old(self), acts, line + "\n")
+                and (line == "" or line[len(line) - 1] != '\r')
+            or self.gave(old(self), acts, line + "\r\n")
+            or self.gave(old(self), acts, line) and line != "" and self.isOver(acts)
+        ensure result is Err or result.value or line == "" and self.isOver(acts)
+        ensure result is Err or result.value or self.gave(old(self), acts, "")
 
     # Adds all up to and with the next such byte to into. Fails with Cut at the
     # end, and with TooLong if it is not among the next most bytes.
@@ -28,6 +46,7 @@ type Reader[R: io.Reader](from: R, ahead: Bytes) implements io.Reader:
             or len(old(into)) < len(into) <= len(old(into)) + most
                 and into[len(into) - 1] == end
                 and all(c != end for c in into[len(old(into)):len(into) - 1])
+        ensure result is Err or self.gave(old(self), acts, into[len(old(into)):])
 
     # Adds just so many bytes to into. Fails with Cut if there are not so many.
     fn readExactly(mut self, mut into: Bytes, count: int) -> Result[Nothing, errors.Problem]:
@@ -35,6 +54,7 @@ type Reader[R: io.Reader](from: R, ahead: Bytes) implements io.Reader:
         ensure result is Ok or errors.possible(result.why)
         ensure into[:len(old(into))] == old(into)
         ensure result is Err or len(into) == len(old(into)) + count
+        ensure result is Err or self.gave(old(self), acts, into[len(old(into)):])
 
     # Reads ahead until there are so many bytes, or up to the end. The result
     # says whether there are.
@@ -42,7 +62,10 @@ type Reader[R: io.Reader](from: R, ahead: Bytes) implements io.Reader:
         require 0 <= count
         ensure result is Ok or errors.possible(result.why)
         ensure self.ahead[:len(old(self).ahead)] == old(self).ahead
-        ensure result is Err or result.value == (count <= len(self.ahead))
+        ensure result is Err
+            or result.value == (count <= len(self.ahead))
+                and self.gave(old(self), acts, "")
+                and (result.value or self.from.isOver(acts))
 
     # The bytes that are ahead, how many they are, and the one at i.
     fn peek(self) -> Bytes:
@@ -57,17 +80,23 @@ type Reader[R: io.Reader](from: R, ahead: Bytes) implements io.Reader:
 
     fn skip(mut self, count: int):
         require 0 <= count <= len(self.ahead)
-        ensure self.ahead == old(self).ahead[count:]
+        ensure self == old(self).with(ahead = old(self).ahead[count:])
 
 # Gathers what is written and passes it on in large parts. What is held when it
-# is given up is lost, so flush comes last.
-type Writer[W: io.Writer](to: W, held: Bytes) implements io.Writer:
+# is given up is lost, so flush comes last. passed is all that it has passed on.
+type Writer[W: io.Writer](to: W, held: Bytes, proof passed: Bytes) implements io.Writer:
     fn new(to: W) -> Writer[W]:
-        ensure result == Writer(to, "")
+        ensure result == Writer(to, "", "")
+
+    fn took(self, was: Writer[W], did: List[outside.Act], data: Bytes) -> bool:
+        return len(was.passed) <= len(self.passed)
+            and self.passed[:len(was.passed)] == was.passed
+            and was.held + data == self.passed[len(was.passed):] + self.held
+            and self.to.took(was.to, did, self.passed[len(was.passed):])
 
     fn flush(mut self) -> Result[Nothing, errors.Problem]:
         ensure result is Ok or errors.possible(result.why)
-        ensure result is Err or self.held == ""
+        ensure result is Err or self.held == "" and self.took(old(self), acts, "")
 
 # Whole lines for a program that is told its input in pieces. It keeps what is
 # left and puts the next piece after it.

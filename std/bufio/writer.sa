@@ -1,25 +1,86 @@
 use std.errors
 use std.io
+use std.outside
 
 const heldSize = 65536
 
 struct Writer[W: io.Writer]:
+    to: W
+    held: Bytes
+    proof passed: Bytes
+
     invariant len(self.held) <= heldSize
 
     impl new(take to: W) -> Writer[W]:
-        return Writer(to, [])
+        return Writer(to, [], "")
 
     impl flush(mut self) -> Result[Nothing, errors.Problem]:
         if len(self.held) == 0:
+            proof:
+                self.tookNone()
             return Ok
         try self.to.write(self.held)
+        proof:
+            self.passed = self.passed + self.held
         self.held.clear()
         return Ok
 
     fn write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
+        proof:
+            self.tookNone()
         if len(data) > heldSize - len(self.held):
             try self.flush()
         if len(data) >= heldSize:
-            return self.to.write(data)
+            proof:
+                before = acts
+                middle = self
+            try self.to.write(data)
+            proof:
+                self.passed = self.passed + data
+                assert self.passed[len(middle.passed):] == data
+                assert middle.held + data == data + self.held
+                assert self.took(middle, acts[len(before):], data)
+                assert "" + data == data
+                self.tookMore(old(self), middle, before, "", acts[len(before):], data)
+            return Ok
+        proof:
+            middle = self
         self.held.append(data)
+        proof:
+            self.to.tookNone()
+            assert self.passed[len(self.passed):] == ""
+            assert middle.held + data == "" + self.held
+            assert self.took(middle, [], data)
+            self.tookMore(old(self), middle, acts, "", [], data)
         return Ok
+
+    proof tookNone(self):
+        self.to.tookNone()
+        assert self.passed[len(self.passed):] == ""
+        assert self.held + "" == "" + self.held
+
+    proof tookMore(
+        self,
+        was: Writer[W],
+        now: Writer[W],
+        a: List[outside.Act],
+        x: Bytes,
+        b: List[outside.Act],
+        y: Bytes
+    ):
+        if now.took(was, a, x) and self.took(now, b, y):
+            p = now.passed[len(was.passed):]
+            q = self.passed[len(now.passed):]
+            wentOn(self.passed, now.passed, was.passed)
+            self.to.tookMore(was.to, now.to, a, p, b, q)
+            assert was.held + (x + y) == (was.held + x) + y
+            assert (p + now.held) + y == p + (now.held + y)
+            assert p + (q + self.held) == (p + q) + self.held
+
+# What both parts of a text grew by is what the whole of it grew by.
+proof wentOn(now: Bytes, middle: Bytes, was: Bytes):
+    require len(was) <= len(middle) <= len(now)
+    require middle[:len(was)] == was and now[:len(middle)] == middle
+    ensure now[:len(was)] == was
+    ensure now[len(was):] == middle[len(was):] + now[len(middle):]
+    assert now[:len(was)] == now[:len(middle)][:len(was)]

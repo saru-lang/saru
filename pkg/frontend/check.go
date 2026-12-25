@@ -368,7 +368,8 @@ func (c *checker) implements(f *core.Fn, t *fnDecl) {
 // agrees compares the types of a function with those of its promise.
 func (c *checker) agrees(f *core.Fn, of *fnDecl) {
 	same := func(got *core.Type, want *core.Type, what string) {
-		if want = c.resolve(of.Pos, meant(want), false); !core.Same(c.stands(got), c.stands(want)) {
+		want = c.resolve(of.Pos, meant(want), false)
+		if is := c.stands(got); !core.Same(is, c.stands(want)) && !core.Same(is, c.asMeant(want)) {
 			core.Fail(f.Pos, "signature", "%s of %s is %s, and its promise says %s", what, f.Name, c.stands(got), want)
 		}
 	}
@@ -378,6 +379,20 @@ func (c *checker) agrees(f *core.Fn, of *fnDecl) {
 		}
 	}
 	same(f.Result, of.Result, "the result")
+}
+
+// asMeant gives a type of specifications for what its arguments stand for. A
+// struct that says itself what it stands for says it of those.
+func (c *checker) asMeant(t *core.Type) *core.Type {
+	m := c.made[t.Name]
+	if t.Kind != core.Named || m.of == nil || len(m.args) == 0 {
+		return t
+	}
+	args := make([]*core.Type, len(m.args))
+	for i, a := range m.args {
+		args[i] = c.stands(a)
+	}
+	return c.instance(c.here, m.of, args, false)
 }
 
 // stands gives the type that specifications use for a value of type t.
