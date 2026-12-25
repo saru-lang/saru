@@ -2,6 +2,7 @@ package verify
 
 import (
 	"math"
+	"math/big"
 
 	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/kernel"
@@ -22,12 +23,18 @@ func literal(t *kernel.Term) (float64, bool) {
 	return math.Float64frombits(t.Args[0].Num.Uint64()), true
 }
 
+// The names of what proofs know of the order.
+const (
+	isNumeral = "float is a number"
+	placed    = "float place"
+)
+
 // numeral says that t is no NaN.
 func numeral(t *kernel.Term) *kernel.Term {
 	if _, ok := literal(t); ok {
 		return kernel.True() // no literal is one
 	}
-	return kernel.App("float is a number", kernel.Bool, t)
+	return kernel.App(isNumeral, kernel.Bool, t)
 }
 
 // place gives the place of t in the line of all numbers. Both zeros have one.
@@ -39,7 +46,7 @@ func place(t *kernel.Term) *kernel.Term {
 		}
 		return kernel.Num(n)
 	}
-	return kernel.App("float place", kernel.Int, t)
+	return kernel.App(placed, kernel.Int, t)
 }
 
 // float gives the meaning of an operation on floats, or nil when e means the
@@ -56,6 +63,9 @@ func float(e *core.Expr, args []*kernel.Term) *kernel.Term {
 		if e.Name == "isNan" {
 			return kernel.Not(numeral(args[0]))
 		}
+		if args[0].Op == kernel.OpApp && args[0].Name == "float" && e.Name == "bits" {
+			return args[0].Args[0]
+		}
 		if from := args[0]; e.Name == "bits" && from.Op == kernel.OpApp && from.Name == "float.ofBits" {
 			n := from.Args[0]
 			return kernel.Ite(ranged(n, &core.Type{Kind: core.U64}), n, kernel.App("float.bits", kernel.Int, from))
@@ -69,10 +79,23 @@ func float(e *core.Expr, args []*kernel.Term) *kernel.Term {
 }
 
 // floats gives what is known of the bits of a float: they are a number of 64
-// bits, and each float has its own.
+// bits, each float has its own, and each such number is the bits of one. That a
+// float has its own is said with a function that proofs know nothing else of,
+// because with float.ofBits the two promises would call for each other for ever.
 func floats() map[string]*kernel.Def {
-	x := kernel.Var("x", real)
+	x, n := kernel.Var("x", real), kernel.Var("n", kernel.Int)
+	word := &core.Type{Kind: core.U64}
 	bits := kernel.App("float.bits", kernel.Int, x)
-	own := kernel.Eq(kernel.App("float.ofBits", real, bits), x)
-	return map[string]*kernel.Def{"float.bits": {Name: "float.bits", Params: []*kernel.Term{x}, Sort: kernel.Int, Promise: kernel.And(ranged(bits, &core.Type{Kind: core.U64}), own)}}
+	own := kernel.Eq(kernel.App("float with the bits", real, bits), x)
+	made := kernel.App("float.bits", kernel.Int, kernel.App("float.ofBits", real, n))
+	least := kernel.BigNum(new(big.Int).Lsh(big.NewInt(1), 63)) // the bits of -0.0
+	line := kernel.Ite(kernel.Lt(bits, least), bits, kernel.Sub(least, bits))
+	most := kernel.BigNum(new(big.Int).SetUint64(math.Float64bits(math.Inf(1))))
+	size := kernel.Mod(bits, least)
+	return map[string]*kernel.Def{
+		placed:         {Name: placed, Params: []*kernel.Term{x}, Sort: kernel.Int, Promise: kernel.Eq(kernel.App(placed, kernel.Int, x), line)},
+		isNumeral:      {Name: isNumeral, Params: []*kernel.Term{x}, Sort: kernel.Bool, Promise: kernel.Iff(kernel.App(isNumeral, kernel.Bool, x), kernel.Le(size, most))},
+		"float.bits":   {Name: "float.bits", Params: []*kernel.Term{x}, Sort: kernel.Int, Promise: kernel.And(ranged(bits, word), own)},
+		"float.ofBits": {Name: "float.ofBits", Params: []*kernel.Term{n}, Sort: real, Promise: kernel.Implies(ranged(n, word), kernel.Eq(made, n))},
+	}
 }

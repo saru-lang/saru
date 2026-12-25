@@ -20,4 +20,4 @@ That the modules in `std/crypto` compute what the standards say is proved. That 
 
 ## Floats
 
-A proof about floats says that the code takes the same steps as the promise. It does not say how close the result is to the exact number.
+A proof knows the bits of a float and the order of floats, so what is promised in these terms is exact, as for `math.round` and `math.mod`. Of arithmetic such as `x * y` it knows only that the code takes the same steps as the promise, not how close the result is to the exact number. `math.sin` and the like therefore promise nothing, and their error is measured.

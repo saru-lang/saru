@@ -1,10 +1,14 @@
 # Functions on floats. They give the same bits on every computer, because they
-# are made of the operations of the language alone. What a proof knows of them is
-# little; how near they come to the exact values is measured, and the error is
-# below two units in the last place unless a comment says otherwise.
+# are made of the operations of the language alone. Taking a float apart, rounding
+# it and what a division leaves are exact, and the promises say so in whole steps
+# of smallest. How near the other functions come to the exact values is measured
+# and not proved, so they promise nothing: the error is below two units in the last
+# place unless a comment says otherwise.
 #
 # What the language has itself is not here: float.sqrt, abs, floor, ceil, fma,
 # trunc, isNan, bits and ofBits.
+
+use std.math.bits
 
 const pi = 3.141592653589793
 const e = 2.718281828459045
@@ -16,6 +20,11 @@ const smallest = 5e-324  # above 0.0
 
 private const signBit = 0x8000000000000000
 private const infBits = 0x7ff0000000000000
+private const pointBits = 0x10000000000000  # 2**52, by which the power starts to count
+
+# x is part * 2**power, and part is at least 0.5 and less than 1.0 in size. For
+# 0.0, an infinity and a NaN it is x itself, with a power of 0.
+type Parts(part: float, power: int)
 
 # The parts of a float
 
@@ -29,46 +38,116 @@ fn isInf(x: float) -> bool:
 fn inf() -> float:
     return float.ofBits(infBits)
 
+fn isFinite(x: float) -> bool:
+    return float.bits(x) % signBit < infBits
+
+fn steps(x: float) -> int:
+    require isFinite(x)
+    return stepsIn(float.bits(x) % signBit)
+
+# The size of a number whose bits are u, in steps of smallest, of which it always is a
+# whole number. So promises can say exactly what a float is worth.
+private fn stepsIn(u: int) -> int:
+    require 0 <= u <= infBits
+    field = u // pointBits
+    return u if field == 0 else (pointBits + u % pointBits) * bits.two(field - 1)
+
 # The size of x with the sign of y.
 fn copySign(x: float, y: float) -> float:
     return float.ofBits(float.bits(x) % signBit + (signBit if isNegative(y) else 0))
 
-# x is part * 2**power, and part is at least 0.5 and less than 1.0 in size. For
-# 0.0, an infinity and a NaN it is x itself, with a power of 0.
-type Parts(part: float, power: int)
-
 fn split(x: float) -> Parts:
     ensure -1074 < result.power <= 1024
+    ensure isSplit(x, result.part, result.power)
+        if isFinite(x) and steps(x) > 0
+        else result == Parts(x, 0)
 
-# part * 2**power.
+private fn isSplit(x: float, part: float, power: int) -> bool:
+    if not isFinite(part) or isNegative(part) != isNegative(x) or power < -1074:
+        return false
+    return bits.two(1073) <= steps(part) < unit()
+        and steps(part) * bits.two(power + 1074) == steps(x) * unit()
+
+# The steps from 0.0 to 1.0.
+private fn unit() -> int:
+    return bits.two(1074)
+
+# part * 2**power. Only a result close to 0.0 is rounded, to the nearest float and of
+# two that are equally near to the even one. What is too large becomes an infinity.
 fn scale(part: float, power: int) -> float:
-    ensure true
+    ensure isWorth(result, part, moved(steps(part), power)) if isFinite(part) else result == part
+
+private fn isWorth(y: float, x: float, n: int) -> bool:
+    if n >= tooLarge():
+        return isInf(y) and isNegative(y) == isNegative(x)
+    return isFinite(y) and isNegative(y) == isNegative(x) and steps(y) == n
+
+# The size of a float after largest, if there was one.
+private fn tooLarge() -> int:
+    return bits.two(2098)
+
+private fn moved(n: int, power: int) -> int:
+    require 0 <= n
+    return n * bits.two(power) if power >= 0 else nearestEven(n, bits.two(-power))
+
+# a / b as a whole number, and of two that are equally near the even one.
+private fn nearestEven(a: int, b: int) -> int:
+    require 0 < b
+    q = a // b
+    r = a % b
+    return q + (1 if 2 * r > b or 2 * r == b and q % 2 == 1 else 0)
 
 # The next float after x on the way to y.
 fn nextAfter(x: float, y: float) -> float:
     ensure x != y or result == x
+    ensure float.isNan(result) or line(x) != line(y) or result == x
+    ensure float.isNan(result) or line(x) == 0 or isNegative(result) == isNegative(x)
+    ensure x == y or float.isNan(result) == (float.isNan(x) or float.isNan(y))
+    ensure float.isNan(result)
+        or line(result) == line(x) + (1 if line(x) < line(y) else -1 if line(x) > line(y) else 0)
+
+# The place of x among all floats in their order, with 0 for 0.0 and -0.0.
+private fn line(x: float) -> int:
+    return signBit - float.bits(x) if isNegative(x) else float.bits(x)
 
 # Rounding
 
-# Without what is after the point.
+# Without what is after the point. An infinity or a NaN stays what it is, also below.
 fn trunc(x: float) -> float:
-    ensure true
+    ensure isWhole(result, x, steps(x) // unit()) if isFinite(x) else result == x
+
+# Whether y is a whole number with the sign of x that is worth n.
+private fn isWhole(y: float, x: float, n: int) -> bool:
+    return isNegative(y) == isNegative(x) and isFinite(y) and steps(y) == n * unit()
 
 # The nearest whole number, and of two that are equally near the one further from 0.
 fn round(x: float) -> float:
-    ensure true
+    ensure isWhole(result, x, (steps(x) + bits.two(1073)) // unit()) if isFinite(x) else result == x
 
 # The same, but of two that are equally near the even one.
 fn roundToEven(x: float) -> float:
-    ensure true
+    ensure isWhole(result, x, nearestEven(steps(x), unit())) if isFinite(x) else result == x
 
 # What is left of x after taking y away as often as it fits, with the sign of x.
 fn mod(x: float, y: float) -> float:
-    ensure true
+    ensure divides(x, y) or (result == x if isFinite(x) and isInf(y) else float.isNan(result))
+    ensure not divides(x, y) or isLeft(result, x, steps(x) % steps(y))
+
+private fn divides(x: float, y: float) -> bool:
+    return isFinite(x) and isFinite(y) and steps(y) > 0
+
+# Whether y is n steps, where a negative n is a sign other than that of x.
+private fn isLeft(y: float, x: float, n: int) -> bool:
+    if not isFinite(y):
+        return false
+    return steps(y) == (n if n >= 0 else -n)
+        and isNegative(y) == (isNegative(x) if n >= 0 else not isNegative(x))
 
 # The same after taking away the nearest whole number of times.
 fn remainder(x: float, y: float) -> float:
-    ensure true
+    ensure divides(x, y) or (result == x if isFinite(x) and isInf(y) else float.isNan(result))
+    ensure not divides(x, y)
+        or isLeft(result, x, steps(x) - nearestEven(steps(x), steps(y)) * steps(y))
 
 # Powers and logarithms
 

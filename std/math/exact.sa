@@ -1,0 +1,109 @@
+# Floats taken apart into a whole number and a power of two, and put together again.
+# What is computed with these is exact.
+
+use std.math.bits
+
+type Sized(m: u64, power: int)
+
+# Size m * 2**power, counted in the steps that also steps counts. Only where the
+# power is 0 can m be below 2**52.
+fn sized(x: float) -> Sized:
+    require isFinite(x)
+    ensure 0 <= result.m < 2 * pointBits and 0 <= result.power <= 2045
+    ensure result.power == 0 or result.m >= pointBits
+    ensure steps(x) == result.m * bits.two(result.power)
+    u = float.bits(x)
+    fieldU = (u >> 52) & 0x7ff
+    frac = u & 0x000fffffffffffff
+    proof:
+        partsOf(u, fieldU)
+        fracOf(u)
+        assert bits.two(0) == 1
+    if fieldU == 0:
+        return Sized(frac, 0)
+    return Sized(frac + 0x0010000000000000, fieldU - 1)
+
+proof fracOf(u: int):
+    require 0 <= u < word
+    ensure bits.both(u, 0x000fffffffffffff) == u % signBit % pointBits
+    bits.bothLow(u, 52)
+    assert bits.two(52) == pointBits
+    q = u // signBit
+    r = u % signBit
+    assert u == signBit * q + r and r == pointBits * (r // pointBits) + r % pointBits
+    bits.divided(u, pointBits, 2048 * q + r // pointBits, r % pointBits)
+
+# The number of size m * 2**power with the sign of like.
+fn made(m: u64, power: int, like: float) -> float:
+    require 0 <= m < 2 * pointBits and 0 <= power
+    require m == 0 or bits.len64(m) + power <= 2098
+    ensure isNegative(result) == isNegative(like) and isFinite(result)
+    ensure steps(result) == m * bits.two(power)
+    if m == 0:
+        proof:
+            zeroOf(like)
+        return copySign(0.0, like)
+    L = bits.len64(m)
+    proof:
+        lengthOf(m)
+    room = 53 - L
+    shift = room if room < power else power
+    proof:
+        bits.twoAdds(L, shift)
+        mulLess(m, bits.two(L), bits.two(shift))
+        bits.twoGrows(L + shift, 53)
+        assert bits.two(53) == 2 * pointBits and bits.two(52) == pointBits
+        if shift == room:
+            bits.twoAdds(L - 1, shift)
+            mulNoMore(bits.two(L - 1), m, bits.two(shift))
+        bits.divided(m * bits.two(shift), word, 0, m * bits.two(shift))
+    moved = (m << shift) % word
+    left: u64 = power - shift
+    proof:
+        assert moved == m * bits.two(shift)
+        packed(moved, left)
+        bits.twoAdds(shift, left)
+        assert m * bits.two(shift) * bits.two(left) == m * (bits.two(shift) * bits.two(left))
+        hasSize(like, left * pointBits + moved)
+    size = left * 0x0010000000000000 + moved
+    if isNegative(like):
+        return float.ofBits(size + signBit)
+    return float.ofBits(size)
+
+proof lengthOf(m: int):
+    require 0 < m < 2 * pointBits
+    ensure 1 <= bits.len64(m) <= 53
+    ensure bits.two(bits.len64(m) - 1) <= m < bits.two(bits.len64(m))
+    bits.len64Bounds(m)
+    L = bits.len64(m)
+    assert bits.two(53) == 2 * pointBits
+    if L <= 0:
+        assert false
+    if L > 53:
+        bits.twoGrows(53, L - 1)
+        assert false
+
+proof mulLess(a: int, b: int, c: int):
+    require 0 <= a and a < b and c > 0
+    ensure a * c < b * c
+    assert b - a >= 1
+    assert (b - a) * c >= c
+    assert b * c - a * c == (b - a) * c
+
+proof mulNoMore(a: int, b: int, c: int):
+    require 0 <= a and a <= b and c > 0
+    ensure a * c <= b * c
+    if a < b:
+        mulLess(a, b, c)
+
+# The bits of a size are those of m, moved up by the power.
+proof packed(m: int, t: int):
+    require 0 <= m < 2 * pointBits and 0 <= t <= 2045 and (t == 0 or m >= pointBits)
+    ensure 0 <= t * pointBits + m < infBits
+    ensure stepsIn(t * pointBits + m) == m * bits.two(t)
+    u = t * pointBits + m
+    assert bits.two(0) == 1
+    if m < pointBits:
+        bits.divided(u, pointBits, 0, m)
+    else:
+        bits.divided(u, pointBits, t + 1, m - pointBits)

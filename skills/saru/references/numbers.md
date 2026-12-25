@@ -11,8 +11,9 @@
 
 A `float` has 64 bits. Literals have a point, as in `1.5` and `2.5e-3`. `/` divides floats only, and `//` and `%` integers only. `float(n)` makes a float of an integer, and `float.trunc(x)` an integer of a float. The other functions are `float.sqrt`, `abs`, `floor`, `ceil`, `fma`, `isNan`, `bits` and `ofBits`. The bits of a float are a number from 0 to 2^64 - 1.
 
-- A proof knows that an operation gives one result, and nothing about which one. Code therefore has to take the steps of its promise in the same order: `a + b` and `b + a` are not known to be equal. A `sum` of floats adds from the left, starting at `0.0`.
-- `==` compares bits, so a NaN equals itself, and `0.0` and `-0.0` differ. A proof knows that `float.ofBits(float.bits(x)) == x`. `<` and `<=` are false for a NaN.
+- A proof knows that an operation that computes, such as `+` or `float.sqrt`, gives one result, and nothing about which one. Code therefore has to take the steps of its promise in the same order: `a + b` and `b + a` are not known to be equal. A `sum` of floats adds from the left, starting at `0.0`.
+- `==` compares bits, so a NaN equals itself, and `0.0` and `-0.0` differ. `<` and `<=` are false for a NaN. A proof knows what `isNan`, `<` and `<=` say of the bits, and that `float.bits` and `float.ofBits` undo each other.
+- What a float is worth can be promised exactly in integers: `math.steps(x)` is its size as a whole number of steps of `math.smallest`. The promises of `std.math` for rounding and `mod` are examples.
 
 ## Calls in parallel
 

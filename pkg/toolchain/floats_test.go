@@ -342,3 +342,45 @@ func TestOldProcessor(t *testing.T) {
 		t.Errorf("got %q, %v", out, err)
 	}
 }
+
+// What a proof knows of the bits and the order of floats is so, and no more than that.
+func TestProofsAboutFloats(t *testing.T) {
+	const word = "    require 0 <= n < 0x10000000000000000\n"
+	for _, c := range []struct {
+		claim string
+		holds bool
+	}{
+		{"float.bits(1.5) == 0x3ff8000000000000", true},
+		{"float.bits(1.5) == 0x3ff0000000000000", false},
+		{"float.bits(float.ofBits(n)) == n", true},
+		{"float.bits(float.ofBits(n)) < 0x8000000000000000", false},
+		{"float.ofBits(float.bits(x)) == x", true},
+		{"float.bits(x) != float.bits(y) or x == y", true},
+		{"x == y or x < y or y < x", false}, // the two zeros, or a NaN
+		{"float.isNan(x) or float.isNan(y) or x <= y or y < x", true},
+		{"x <= y or y < x", false},
+		{"not float.isNan(float.ofBits(0x7ff0000000000000))", true},
+		{"float.isNan(float.ofBits(0x7ff0000000000001))", true},
+		{"float.isNan(float.ofBits(0xfff0000000000001))", true},
+		{"float.isNan(float.ofBits(0xfff0000000000000))", false},
+		{"float.ofBits(0x8000000000000000) <= 0.0 and 0.0 <= float.ofBits(0x8000000000000000)", true},
+		{"float.ofBits(0x8000000000000001) < 0.0 and 0.0 < float.ofBits(1)", true},
+		{"float.ofBits(0xbff0000000000000) < float.ofBits(0xbfe0000000000000)", true},
+		{"float.ofBits(0xbfe0000000000000) < float.ofBits(0xbff0000000000000)", false},
+		{"x + y == y + x", false},
+		{"1 == 2", false},
+	} {
+		r := check(t, map[string]string{
+			"spec.sa":  "law claimed(x: float, y: float, n: int):\n" + word + "    ensure " + c.claim + "\n",
+			"proof.sa": "proof claimed(x: float, y: float, n: int):\n    pass\n",
+		})
+		if r.OK != c.holds {
+			t.Errorf("%s: proved %v", c.claim, r.OK)
+		}
+		for _, d := range r.Diagnostics {
+			if !strings.Contains(d.Error(), "unproved") {
+				t.Errorf("%s: %v", c.claim, d)
+			}
+		}
+	}
+}

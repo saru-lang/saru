@@ -25,75 +25,190 @@ impl split(x: float) -> Parts:
     u = float.bits(x)
     fieldU = (u >> 52) & 0x7ff
     field: int = fieldU
-    if field == 0:
-        frac = u & 0x000fffffffffffff
-        if frac == 0:
-            return Parts(x, 0)
-        L = bits.len64(frac)
-        proof:
-            bits.len64Bounds(frac)
-            assert 1 <= L
-            if L > 52:
-                bits.twoGrows(52, L - 1)
-                assert false
-            assert L <= 52
-        shift = 53 - L
-        proof:
-            assert 1 <= shift and shift <= 52
-        norm = ((frac << shift) % word) & 0x000fffffffffffff
-        part = float.ofBits((u & high) | 0x3fe0000000000000 | norm)
-        return Parts(part, L - 1074)
-    if field == 2047:
+    proof:
+        partsOf(u, fieldU)
+        sizeOf(x)
+    if fieldU == 2047 or (u & 0x7fffffffffffffff) == 0:
         return Parts(x, 0)
-    part = float.ofBits((u & 0x800fffffffffffff) | 0x3fe0000000000000)
-    return Parts(part, field - 1022)
+    if fieldU != 0:
+        proof:
+            withField(x, fieldU, 1022)
+            m = pointBits + u % signBit % pointBits
+            isSplitAt(x, m, fieldU - 1, 53)
+        return Parts(
+            float.ofBits(u - fieldU * 0x0010000000000000 + 0x3fe0000000000000), field - 1022
+        )
+    a = sized(x)
+    L = bits.len64(a.m)
+    proof:
+        lengthOf(a.m)
+        isSplitAt(x, a.m, a.power, L)
+    return Parts(made(a.m, 1074 - L, x), a.power + L - 1074)
+
+# The bits of x with to in the field of the power.
+proof withField(x: float, field: int, to: int):
+    require isFinite(x) and field == float.bits(x) % signBit // pointBits and 1 <= to <= 2046
+    ensure 0 <= float.bits(x) - field * pointBits
+        and float.bits(x) - field * pointBits + to * pointBits < word
+    ensure isNegative(float.ofBits(float.bits(x) - field * pointBits + to * pointBits))
+            == isNegative(x)
+        and isFinite(float.ofBits(float.bits(x) - field * pointBits + to * pointBits))
+    ensure steps(float.ofBits(float.bits(x) - field * pointBits + to * pointBits))
+        == (pointBits + float.bits(x) % signBit % pointBits) * bits.two(to - 1)
+    signedBits(x)
+    m = pointBits + float.bits(x) % signBit % pointBits
+    packed(m, to - 1)
+    hasSize(x, (to - 1) * pointBits + m)
+    assert float.bits(x) - field * pointBits + to * pointBits
+        == (to - 1) * pointBits + m + (signBit if isNegative(x) else 0)
+
+# What a number with m of L bits is worth when it is moved to between 0.5 and 1.0.
+proof isSplitAt(x: float, m: int, power: int, L: int):
+    require isFinite(x) and steps(x) == m * bits.two(power) and 0 <= power
+    require 1 <= L <= 53 and bits.two(L - 1) <= m < bits.two(L)
+    ensure bits.two(1073) <= m * bits.two(1074 - L) < unit()
+    ensure m * bits.two(1074 - L) * bits.two(power + L) == steps(x) * unit()
+    c = bits.two(1074 - L)
+    bits.twoAdds(L - 1, 1074 - L)
+    bits.twoAdds(L, 1074 - L)
+    mulNoMore(bits.two(L - 1), m, c)
+    mulLess(m, bits.two(L), c)
+    bits.twoAdds(1074 - L, power + L)
+    bits.twoAdds(power, 1074)
+    assert m * c * bits.two(power + L) == m * (c * bits.two(power + L))
+    assert m * bits.two(power) * bits.two(1074) == m * (bits.two(power) * bits.two(1074))
 
 impl scale(part: float, power: int) -> float:
     u = float.bits(part)
     fieldU = (u >> 52) & 0x7ff
     field: int = fieldU
-    if field != 0 and field != 2047 and power >= -1024 and power <= 1024:
-        e = power + field - 1023
-        if e >= -1022 and e <= 1023:
+    proof:
+        partsOf(u, fieldU)
+    if field != 0 and field != 2047 and power >= -2046 and power <= 2046:
+        to = field + power
+        if to >= 1 and to <= 2046:
+            toU: u64 = to
             proof:
-                assert 1 <= e + 1023 and e + 1023 <= 2046
-            be: u64 = e + 1023
-            return float.ofBits((u & 0x800fffffffffffff) | (be << 52))
+                withField(part, field, to)
+                m = pointBits + u % signBit % pointBits
+                movedAt(m, field - 1, power)
+                isSmall(m, to - 1)
+            return float.ofBits(u - fieldU * 0x0010000000000000 + toU * 0x0010000000000000)
     return scaleSlow(part, power)
 
+# Where no bit of m is lost, the powers add.
+proof movedAt(m: int, s: int, power: int):
+    require 0 <= m and 0 <= s and 0 <= s + power
+    ensure 0 <= m * bits.two(s) and moved(m * bits.two(s), power) == m * bits.two(s + power)
+    mulNoMore(0, m, bits.two(s))
+    if power >= 0:
+        bits.twoAdds(s, power)
+        assert m * bits.two(s) * bits.two(power) == m * (bits.two(s) * bits.two(power))
+    else:
+        bits.twoAdds(s + power, -power)
+        k = bits.two(-power)
+        n = m * bits.two(s + power)
+        mulNoMore(0, m, bits.two(s + power))
+        assert m * bits.two(s) == k * n
+        bits.divided(k * n, k, n, 0)
+
+proof isSmall(m: int, s: int):
+    require 0 <= m < 2 * pointBits and 0 <= s <= 2045
+    ensure m * bits.two(s) < tooLarge()
+    assert bits.two(53) == 2 * pointBits
+    mulLess(m, 2 * pointBits, bits.two(s))
+    bits.twoAdds(53, s)
+    bits.twoGrows(53 + s, 2098)
+
 fn scaleSlow(part: float, power: int) -> float:
-    u0 = float.bits(part)
-    if (u0 & 0x7fffffffffffffff) == 0 or float.isNan(part) or isInf(part):
-        return part
-    if power < -2000000:
-        return copySign(0.0, part)
-    if power > 2000000:
-        return copySign(inf(), part)
-    mut f = part
-    mut e = power
-    if float.abs(f) < 2.2250738585072014e-308:
-        f = f * 4503599627370496.0
-        e = e - 52
-    u = float.bits(f)
-    fieldU = (u >> 52) & 0x7ff
-    field: int = fieldU
-    e = e + field - 1023
-    if e > 1023:
-        return copySign(inf(), f)
-    if e < -1075:
-        return copySign(0.0, f)
-    if e < -1022:
-        e = e + 53
-        proof:
-            assert 1 <= e + 1023 and e + 1023 <= 53
-        be: u64 = e + 1023
-        newBits = (u & 0x800fffffffffffff) | (be << 52)
-        return 1.1102230246251565e-16 * float.ofBits(newBits)
+    ensure isWorth(result, part, moved(steps(part), power)) if isFinite(part) else result == part
+    size = float.bits(part) & 0x7fffffffffffffff
     proof:
-        assert 1 <= e + 1023 and e + 1023 <= 2046
-    be: u64 = e + 1023
-    newBits = (u & 0x800fffffffffffff) | (be << 52)
-    return float.ofBits(newBits)
+        sizeOf(part)
+    if size >= infBits:
+        return part
+    if size == 0:
+        proof:
+            nothingLeft(0, power)
+        return part
+    a = sized(part)
+    L = bits.len64(a.m)
+    proof:
+        lengthOf(a.m)
+        mulLess(0, a.m, bits.two(a.power))
+        isSmall(a.m, a.power)
+    if power > 2098:
+        proof:
+            isLarge(a.m, a.power + power, L)
+            infOf(part)
+            movedAt(a.m, a.power, power)
+        return copySign(inf(), part)
+    to = a.power + power if power >= -2200 else -2200
+    if to >= 0:
+        proof:
+            movedAt(a.m, a.power, power)
+        if L + to > 2098:
+            proof:
+                isLarge(a.m, to, L)
+                infOf(part)
+            return copySign(inf(), part)
+        proof:
+            isBounded(a.m, to, L)
+        return made(a.m, to, part)
+    if to < -53:
+        proof:
+            mulLess(a.m, 2 * pointBits, bits.two(a.power))
+            assert bits.two(54) == 4 * pointBits
+            bits.twoAdds(54, a.power)
+            bits.twoGrows(54 + a.power, -power)
+            nothingLeft(steps(part), power)
+            zeroOf(part)
+        return copySign(0.0, part)
+    # The last bits of m go, and what is left is a number of steps.
+    k = -to
+    one: u64 = 1
+    parity = (a.m >> k) & 1
+    r = (a.m + ((one << (k - 1)) - 1) + parity) >> k
+    proof:
+        bits.twoGrows(k - 1, 52)
+        assert bits.two(52) == pointBits and bits.two(k) == 2 * bits.two(k - 1)
+        K = bits.two(k)
+        bits.bothLow(a.m // K, 1)
+        roundsEven(a.m, k)
+        bits.twoAdds(a.power, k)
+        evenWhole(a.m, bits.two(a.power), K)
+        fitsLen(r)
+        isSmall(r, 0)
+    return made(r, 0, part)
+
+# Less than half a step, or nothing from the start.
+proof nothingLeft(n: int, power: int):
+    require n == 0 or 0 < n and power < 0 and 2 * n < bits.two(-power)
+    ensure moved(n, power) == 0 and 0 < tooLarge()
+    if power < 0:
+        bits.divided(n, bits.two(-power), 0, n)
+
+proof isLarge(m: int, s: int, L: int):
+    require 0 <= s and 1 <= L and bits.two(L - 1) <= m and L + s > 2098
+    ensure m * bits.two(s) >= tooLarge()
+    mulNoMore(bits.two(L - 1), m, bits.two(s))
+    bits.twoAdds(L - 1, s)
+    bits.twoGrows(2098, L - 1 + s)
+
+proof infOf(x: float):
+    ensure isInf(copySign(inf(), x)) and isNegative(copySign(inf(), x)) == isNegative(x)
+    assert float.bits(inf()) == infBits
+    bits.divided(infBits, signBit, 0, infBits)
+    y = copySign(inf(), x)
+    assert float.bits(y) == infBits + (signBit if isNegative(x) else 0)
+    bits.divided(infBits + signBit, signBit, 1, infBits)
+
+proof isBounded(m: int, s: int, L: int):
+    require 0 <= m < bits.two(L) and 0 <= s and 0 <= L and L + s <= 2098
+    ensure m * bits.two(s) < tooLarge()
+    mulLess(m, bits.two(L), bits.two(s))
+    bits.twoAdds(L, s)
+    bits.twoGrows(L + s, 2098)
 
 impl nextAfter(x: float, y: float) -> float:
     if x == y:
@@ -102,15 +217,34 @@ impl nextAfter(x: float, y: float) -> float:
         return nanF()
     if x <= y and y <= x:
         return x
+    proof:
+        sizeOf(x)
+        signedBits(x)
+        assert line(x) != line(y)
     if (float.bits(x) & 0x7fffffffffffffff) == 0:
+        proof:
+            one = copySign(float.ofBits(1), y)
+            assert float.bits(float.ofBits(1)) == 1
+            assert float.bits(one) == 1 + (signBit if isNegative(y) else 0)
+            assert line(x) == 0
         return copySign(float.ofBits(1), y)
     if (y > x) == (x > 0.0):
         return float.ofBits((float.bits(x) + 1) % word)
+    proof:
+        u = float.bits(x)
+        next = float.ofBits(u - 1)
+        assert u % signBit > 0
+        assert float.bits(next) == u - 1
+        if isNegative(x):
+            bits.divided(u - 1, signBit, 1, u - 1 - signBit)
+        else:
+            bits.divided(u - 1, signBit, 0, u - 1)
     return float.ofBits((float.bits(x) - 1) % word)
 
 fn nanF() -> float:
     return float.ofBits(0x7ff8000000000001)
 
+# scale for a part that is no subnormal, whose field needs no look.
 fn scaleE(part: float, power: int) -> float:
     if power >= -2046 and power <= 2046:
         u = float.bits(part)
