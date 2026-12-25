@@ -652,7 +652,7 @@ func (l *lowering) simple(e *core.Expr) *Value {
 		if e.Kind == core.And {
 			// A length is never negative, so one comparison of numbers without
 			// a sign tells whether an index is in range.
-			if x.Op == Le && isConst(x.Args[0], 0) && y.Op == Lt && y.Args[0] == x.Args[1] && e.Args[1].Args[1].Kind == core.Len {
+			if x.Op == Le && isConst(x.Args[0], 0) && y.Op == Lt && y.Args[0] == x.Args[1] && e.Args[1].Kind == core.Lt && e.Args[1].Args[1].Kind == core.Len {
 				return l.op(Ult, y.Args[0], y.Args[1])
 			}
 			return l.op(And, x, y)
