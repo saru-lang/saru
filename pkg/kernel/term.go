@@ -532,18 +532,70 @@ func product(x, y *Poly) *Poly {
 		return (&Poly{Const: new(big.Int)}).plus(x, y.Const)
 	}
 	out := (&Poly{Const: new(big.Int)}).plus(y, x.Const).plus(&Poly{new(big.Int), x.Parts}, y.Const)
+	// The products of the parts are gathered first and summed up once, as a
+	// sum of n parts would otherwise be written out n times.
+	var parts []Part
+	at := map[int]int{}
+	factors := make([][]*Term, len(y.Parts))
+	for j, b := range y.Parts {
+		factors[j] = b.Atom.Factors()
+	}
+	var name []byte
 	for _, a := range x.Parts {
-		for _, b := range y.Parts {
-			fs := append(a.Atom.Factors(), b.Atom.Factors()...)
+		left := a.Atom.Factors()
+		for j, b := range y.Parts {
+			fs := append(append(make([]*Term, 0, len(left)+len(factors[j])), left...), factors[j]...)
 			slices.SortFunc(fs, func(a, b *Term) int { return cmp.Compare(a.Key(), b.Key()) })
-			t, name, place := fs[0], fmt.Sprintf("mul:%d", fs[0].Key()), mix(7, placeOf(fs[0].Key()))
+			name = strconv.AppendInt(append(name[:0], "mul:"...), int64(fs[0].Key()), 10)
+			place := mix(7, placeOf(fs[0].Key()))
 			for _, f := range fs[1:] {
-				t, name, place = Mul(t, f), name+fmt.Sprintf(",%d", f.Key()), mix(place, placeOf(f.Key()))
+				name = strconv.AppendInt(append(name, ','), int64(f.Key()), 10)
+				place = mix(place, placeOf(f.Key()))
 			}
-			t.key = intern(name, place)
-			out = out.plus(&Poly{new(big.Int), []Part{{t.key, unit, t}}}, times(a.By, b.By))
+			key := internBytes(name, place)
+			by := times(a.By, b.By)
+			if k, ok := at[key]; ok {
+				parts[k].By = new(big.Int).Add(parts[k].By, by)
+				continue
+			}
+			t := fs[0]
+			for _, f := range fs[1:] {
+				t = Mul(t, f)
+			}
+			t.key = key
+			at[key] = len(parts)
+			parts = append(parts, Part{key, by, t})
 		}
 	}
+	slices.SortFunc(parts, func(a, b Part) int { return cmp.Compare(a.Key, b.Key) })
+	parts = slices.DeleteFunc(parts, func(p Part) bool { return p.By.Sign() == 0 })
+	return out.plus(&Poly{new(big.Int), parts}, unit)
+}
+
+// summed adds polynomials up.
+func summed(ps []*Poly) *Poly {
+	if len(ps) == 1 {
+		return ps[0]
+	}
+	out := &Poly{Const: new(big.Int)}
+	n := 0
+	for _, q := range ps {
+		out.Const.Add(out.Const, q.Const)
+		n += len(q.Parts)
+	}
+	parts := make([]Part, 0, n)
+	for _, q := range ps {
+		parts = append(parts, q.Parts...)
+	}
+	slices.SortStableFunc(parts, func(a, b Part) int { return cmp.Compare(a.Key, b.Key) })
+	for _, x := range parts {
+		if k := len(out.Parts) - 1; k >= 0 && out.Parts[k].Key == x.Key {
+			out.Parts[k].By = new(big.Int).Add(out.Parts[k].By, x.By)
+			continue
+		}
+		out.Parts = append(out.Parts, x)
+	}
+	out.Parts = slices.DeleteFunc(out.Parts, func(x Part) bool { return x.By.Sign() == 0 })
 	return out
 }
 
@@ -556,10 +608,23 @@ func (t *Term) Poly() *Poly {
 	case OpNum:
 		p = &Poly{Const: t.Num}
 	case OpAdd:
-		p = &Poly{Const: new(big.Int)}
-		for _, a := range t.Args {
-			p = p.plus(a.Poly(), unit)
+		// A long sum is a tree of sums. Their parts are summed up once, and
+		// the sums inside keep no sum of their own.
+		var addends []*Poly
+		var gather func(u *Term)
+		gather = func(u *Term) {
+			if u.Op != OpAdd || u.poly != nil {
+				addends = append(addends, u.Poly())
+				return
+			}
+			for _, a := range u.Args {
+				gather(a)
+			}
 		}
+		for _, a := range t.Args {
+			gather(a)
+		}
+		p = summed(addends)
 	case OpMul:
 		p = product(t.Args[0].Poly(), t.Args[1].Poly())
 	default:
