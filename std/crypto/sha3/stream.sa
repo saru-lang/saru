@@ -5,7 +5,7 @@ type Stream(block: int, proof added: Bytes)
 
 # Here state is the one after the whole blocks, and left the bytes after them.
 struct Stream:
-    state: Cube
+    state: List[u64]
     left: Bytes
     block: int
     proof added: Bytes
@@ -13,7 +13,8 @@ struct Stream:
     self = Stream(self.block, self.added)
     invariant self.block == 72 or self.block == 104 or self.block == 136 or self.block == 144
         or self.block == 168
-    invariant words(self.state) == taken(self.added, self.block, len(self.added) // self.block)
+    invariant len(self.state) == 25
+        and self.state == taken(self.added, self.block, len(self.added) // self.block)
     invariant self.left == self.added[len(self.added) // self.block * self.block:]
 
     fn start(block: int) -> Stream:
@@ -32,7 +33,6 @@ struct Stream:
             takenSame(before, full, block, count)
             self.added = full
         mut at = 0
-        mut st = self.state
         if len(self.left) > 0:
             at = len(data) if len(data) < block - len(self.left) else block - len(self.left)
             self.left.append(data[:at])
@@ -44,22 +44,23 @@ struct Stream:
                     bits.divided(len(full), block, count, len(self.left))
                     assert full[block * count:] == self.left
                 return
-            st = absorbed(st, self.left, 0, 1, block, full, count)
+            absorbed(mut self.state, self.left, 0, 1, block, full, count)
             self.left.clear()
         proof:
             assert len(before) == block * count + len(old(self).left)
             done = count + 1 if len(old(self).left) > 0 else count
             assert len(before) + at == block * done
-            assert words(st) == taken(full, block, done)
+            assert self.state == taken(full, block, done)
         more = (len(data) - at) // block
         proof:
             assert full[block * done:block * (done + more)] == data[at:at + block * more]
-        self.state = absorbed(st, data, at, more, block, full, done)
+        absorbed(mut self.state, data, at, more, block, full, done)
         self.left.append(data[at + block * more:])
         proof:
             assert len(full) == block * (done + more) + (len(data) - at) % block
             bits.divided(len(full), block, done + more, (len(data) - at) % block)
             assert full[block * (done + more):] == data[at + block * more:]
+            assert self.state == taken(full, block, done + more)
 
     fn rate(self) -> int:
         ensure result == self.block
@@ -67,14 +68,17 @@ struct Stream:
         return self.block
 
     # The state that the first block of SHAKE output comes from.
-    fn closing(self) -> Cube:
-        ensure words(result) == opened(self.added, self.block)
-        return closed(self.state, self.left, self.block, 0x1f, self.added)
+    fn closing(self) -> List[u64]:
+        ensure len(result) == 25 and result == opened(self.added, self.block)
+        mut l = self.state.clone()
+        closed(mut l, self.left, self.block, 0x1f, self.added)
+        return l
 
     fn sum(self, n: int) -> Bytes:
         require n >= 0
         ensure result == sponge(self.added, self.block, 0x06, n)
-        return ended(self.state, self.left, self.block, 0x06, n, self.added)
+        mut l = self.state.clone()
+        return ended(mut l, self.left, self.block, 0x06, n, self.added)
 
 struct Hash224:
     inner: Stream
