@@ -184,48 +184,375 @@ impl sideBytes(parts: List[view Bytes]) -> Bytes:
 
 impl six(s: Bytes) -> Option[Bytes]:
     at = gapIn(s)
-    if at is None:
-        parts = strings.split(s, ':')
-        if isSide(parts, true):
-            b = sideBytes(parts)
-            if len(b) == 16:
-                return Some(b)
+    match at:
+        case None:
+            if len(s) == 0:
+                proof:
+                    assert not isSide(strings.split("", ':'), true)
+                return None
+            match take sideOut(s, true):
+                case Some(b):
+                    proof:
+                        assert isSide(side(s), true)
+                        assert b == sideBytes(side(s))
+                        assert strings.split(s, ':') == side(s)
+                    if len(b) == 16:
+                        proof:
+                            assert len(sideBytes(strings.split(s, ':'))) == 16
+                        return Some(b)
+                    proof:
+                        assert not (isSide(strings.split(s, ':'), true)
+                            and len(sideBytes(strings.split(s, ':'))) == 16)
+                    return None
+                case None:
+                    proof:
+                        assert not isSide(side(s), true)
+                        assert strings.split(s, ':') == side(s)
+                    return None
+        case Some(where):
+            left = sideOut(s[:where], false)
+            right = sideOut(s[where + 2:], true)
+            match take left:
+                case Some(lb):
+                    match take right:
+                        case Some(rb):
+                            known = len(lb) + len(rb)
+                            proof:
+                                assert isSide(side(s[:where]), false)
+                                assert isSide(side(s[where + 2:]), true)
+                                assert lb == sideBytes(side(s[:where]))
+                                assert rb == sideBytes(side(s[where + 2:]))
+                            if known > 14:
+                                return None
+                            proof:
+                                assert 0 <= 16 - known
+                            z = zeros(16 - known)
+                            mut out = lb
+                            out.append(z)
+                            out.append(rb)
+                            proof:
+                                assert out == sideBytes(side(s[:where])) + zeros(16 - known)
+                                    + sideBytes(side(s[where + 2:]))
+                            return Some(out)
+                        case None:
+                            proof:
+                                assert not isSide(side(s[where + 2:]), true)
+                            return None
+                case None:
+                    proof:
+                        assert not isSide(side(s[:where]), false)
+                    return None
+
+fn sideOut(t: Bytes, ends: bool) -> r: Option[Bytes]:
+    ensure (r is Some) == isSide(side(t), ends)
+    ensure r is None or r.value == sideBytes(side(t))
+    if len(t) == 0:
+        proof:
+            assert side(t) == []
+            assert isSide(side(t), ends)
+            assert sideBytes(side(t)) == ""
+        return Some("")
+    proof:
+        mut parts: List[Bytes] = []
+    mut out: Bytes = []
+    mut ok = true
+    mut start = 0
+    mut i = 0
+    while i < len(t):
+        invariant 0 <= start <= i <= len(t)
+        invariant all(t[k] != ':' for k in range(start, i))
+        invariant parts + [t[start:i]] == strings.splitFirst(t, ':', i)
+        invariant ok == all(isGroup(x) for x in parts)
+        invariant not ok or out == sideBytes(parts)
+        decreases len(t) - i
+        proof:
+            oldParts = parts
+            oldOut = out
+        if t[i] == ':':
+            p = t[start:i]
+            g = groupTry(p)
+            proof:
+                parts = oldParts + [p]
+            match g:
+                case Some(v):
+                    proof:
+                        assert isGroup(p)
+                        assert v == group(p)
+                    if ok:
+                        out.push(v // 256)
+                        out.push(v % 256)
+                        proof:
+                            sideBytesAppendGroup(oldParts, p)
+                            assert out == oldOut + [v // 256, v % 256]
+                            assert out == oldOut + [group(p) // 256, group(p) % 256]
+                            assert out == sideBytes(parts)
+                    else:
+                        proof:
+                            assert not all(isGroup(x) for x in parts)
+                case None:
+                    if ok:
+                        ok = false
+                    proof:
+                        assert not isGroup(p)
+                        assert not all(isGroup(x) for x in parts)
+            proof:
+                assert strings.splitFirst(t, ':', i + 1) == parts + [""]
+            start = i + 1
+        i += 1
+    p = t[start:len(t)]
+    proof:
+        assert strings.splitFirst(t, ':', len(t)) == strings.split(t, ':')
+        assert parts + [p] == strings.split(t, ':')
+        assert side(t) == strings.split(t, ':')
+    g = groupTry(p)
+    match g:
+        case Some(v):
+            proof:
+                assert isGroup(p)
+                assert v == group(p)
+            if ok:
+                out.push(v // 256)
+                out.push(v % 256)
+                proof:
+                    sideBytesAppendGroup(parts, p)
+                    assert out == sideBytes(parts + [p])
+                    assert isSide(side(t), ends)
+                    assert sideBytes(side(t)) == out
+                return Some(out)
+        case None:
+            pass
+    if ok and ends and isFour(p):
+        proof:
+            assert not isGroup(p)
+        out.append(four(p))
+        proof:
+            sideBytesAppendFour(parts, p)
+            assert out == sideBytes(parts + [p])
+            assert isSide(side(t), ends)
+            assert sideBytes(side(t)) == out
+        return Some(out)
+    proof:
+        if not ok:
+            assert not all(isGroup(x) for x in parts)
+            assert not isSide(side(t), ends)
+        else:
+            assert not isGroup(p)
+            assert not (ends and isFour(p))
+            assert not isSide(side(t), ends)
+    return None
+
+proof sideFirstPrefix(parts: List[Bytes], p: Bytes, n: int):
+    require 0 <= n <= len(parts)
+    ensure sideFirst(parts + [p], n) == sideFirst(parts, n)
+    decreases n
+    if n > 0:
+        sideFirstPrefix(parts, p, n - 1)
+        assert (parts + [p])[n - 1] == parts[n - 1]
+
+proof sideBytesAppendGroup(parts: List[Bytes], p: Bytes):
+    require all(isGroup(x) or isFour(x) for x in parts)
+    require isGroup(p)
+    ensure sideBytes(parts + [p]) == sideBytes(parts) + [group(p) // 256, group(p) % 256]
+    n = len(parts)
+    sideFirstPrefix(parts, p, n)
+    assert sideBytes(parts) == sideFirst(parts, n)
+    assert sideBytes(parts + [p]) == sideFirst(parts + [p], n + 1)
+    assert sideFirst(parts + [p], n + 1) == sideFirst(parts + [p], n) + [group(p) // 256, group(p) % 256]
+
+proof sideBytesAppendFour(parts: List[Bytes], p: Bytes):
+    require all(isGroup(x) or isFour(x) for x in parts)
+    require isFour(p) and not isGroup(p)
+    ensure sideBytes(parts + [p]) == sideBytes(parts) + four(p)
+    n = len(parts)
+    sideFirstPrefix(parts, p, n)
+    assert sideBytes(parts) == sideFirst(parts, n)
+    assert sideBytes(parts + [p]) == sideFirst(parts + [p], n + 1)
+    assert sideFirst(parts + [p], n + 1) == sideFirst(parts + [p], n) + four(p)
+
+fn hasDot(s: Bytes) -> bool:
+    ensure result == any(s[k] == '.' for k in range(len(s)))
+    for i in range(len(s)):
+        invariant all(s[k] != '.' for k in range(i))
+        if s[i] == '.':
+            return true
+    return false
+
+proof splitPlainPrefix(s: Bytes, n: int):
+    require 0 <= n <= len(s) and all(s[k] != '.' for k in range(n))
+    ensure strings.splitFirst(s, '.', n) == [s[:n]]
+    decreases n
+    if n > 0:
+        splitPlainPrefix(s, n - 1)
+        assert s[n - 1] != '.'
+        assert s[:n] == s[:n - 1] + [s[n - 1]]
+
+proof noDotSplit(s: Bytes):
+    require all(c != '.' for c in s)
+    ensure strings.split(s, '.') == [s]
+    splitPlainPrefix(s, len(s))
+
+fn partTry(p: Bytes) -> r: Option[int]:
+    ensure (r is Some) == isPart(p)
+    ensure r is None or r.value == strconv.number(p) and 0 <= r.value <= 255
+    n = len(p)
+    if n < 1 or n > 3:
+        proof:
+            assert not isPart(p)
         return None
-    left = side(s[:at.value])
-    right = side(s[at.value + 2:])
-    if not isSide(left, false) or not isSide(right, true):
+    if n == 1:
+        c = p[0]
+        if not strconv.isDigit(c):
+            proof:
+                assert not strconv.isNumber(p)
+                assert not isPart(p)
+            return None
+        v = c - '0'
+        proof:
+            assert strconv.isNumber(p)
+            assert strconv.number(p) == v
+            assert isPart(p)
+        return Some(v)
+    if p[0] == '0':
+        proof:
+            assert not isPart(p)
         return None
-    lb = sideBytes(left)
-    rb = sideBytes(right)
-    known = len(lb) + len(rb)
-    if known > 14:
+    if n == 2:
+        c0 = p[0]
+        c1 = p[1]
+        if not strconv.isDigit(c0) or not strconv.isDigit(c1):
+            proof:
+                assert not strconv.isNumber(p)
+                assert not isPart(p)
+            return None
+        v = (c0 - '0') * 10 + (c1 - '0')
+        proof:
+            assert strconv.isNumber(p)
+            assert strconv.number(p) == v
+            assert isPart(p)
+        return Some(v)
+    c0 = p[0]
+    c1 = p[1]
+    c2 = p[2]
+    if not strconv.isDigit(c0) or not strconv.isDigit(c1) or not strconv.isDigit(c2):
+        proof:
+            assert not strconv.isNumber(p)
+            assert not isPart(p)
         return None
-    z = zeros(16 - known)
-    mut out = lb
-    out.append(z)
-    out.append(rb)
-    return Some(out)
+    v = (c0 - '0') * 100 + (c1 - '0') * 10 + (c2 - '0')
+    proof:
+        assert strconv.numberFirst(p, 1) == p[0] - '0'
+        assert strconv.numberFirst(p, 2) == (p[0] - '0') * 10 + (p[1] - '0')
+        assert strconv.numberFirst(p, 3) == (p[0] - '0') * 100 + (p[1] - '0') * 10 + (p[2] - '0')
+        assert strconv.isNumber(p)
+        assert strconv.number(p) == v
+        assert 0 <= v <= 999
+    if v > 255:
+        proof:
+            assert not isPart(p)
+        return None
+    proof:
+        assert isPart(p)
+    return Some(v)
+
+fn parseFour(s: Bytes) -> r: Option[Bytes]:
+    ensure (r is Some) == isFour(s)
+    ensure r is None or r.value == four(s)
+    proof:
+        mut parts: List[Bytes] = []
+    mut out: Bytes = []
+    out.reserve(4)
+    mut ok = true
+    mut count = 0
+    mut start = 0
+    mut i = 0
+    while i < len(s):
+        invariant 0 <= start <= i <= len(s)
+        invariant all(s[k] != '.' for k in range(start, i))
+        invariant count == len(parts)
+        invariant 0 <= count <= i
+        invariant parts + [s[start:i]] == strings.splitFirst(s, '.', i)
+        invariant ok == (count <= 3 and all(isPart(x) for x in parts))
+        invariant not ok or out == [strconv.number(x) for x in parts]
+        decreases len(s) - i
+        proof:
+            oldParts = parts
+            oldOut = out
+        if s[i] == '.':
+            p = s[start:i]
+            g = partTry(p)
+            proof:
+                parts = oldParts + [p]
+            match g:
+                case Some(v):
+                    if ok and count < 3:
+                        out.push(v)
+                        proof:
+                            assert isPart(p)
+                            assert v == strconv.number(p)
+                            assert count + 1 <= 3
+                            assert all(isPart(x) for x in parts)
+                            assert out == oldOut + [v]
+                            assert out == oldOut + [strconv.number(p)]
+                            assert out == [strconv.number(x) for x in parts]
+                    else:
+                        if ok:
+                            ok = false
+                        proof:
+                            assert isPart(p)
+                            assert not (count + 1 <= 3 and all(isPart(x) for x in parts))
+                            assert not ok
+                case None:
+                    if ok:
+                        ok = false
+                    proof:
+                        assert not isPart(p)
+                        assert not all(isPart(x) for x in parts)
+                        assert not ok
+            proof:
+                assert strings.splitFirst(s, '.', i + 1) == parts + [""]
+            count += 1
+            start = i + 1
+        i += 1
+    p = s[start:len(s)]
+    proof:
+        assert strings.splitFirst(s, '.', len(s)) == strings.split(s, '.')
+        assert parts + [p] == strings.split(s, '.')
+    g = partTry(p)
+    match g:
+        case Some(v):
+            if ok and count == 3:
+                out.push(v)
+                proof:
+                    assert isPart(p)
+                    assert v == strconv.number(p)
+                    assert len(parts + [p]) == 4
+                    assert all(isPart(x) for x in parts + [p])
+                    assert isFour(s)
+                    assert out == [strconv.number(x) for x in parts + [p]]
+                    assert out == four(s)
+                return Some(out)
+        case None:
+            pass
+    proof:
+        assert not isFour(s)
+    return None
 
 impl parse(s: Bytes) -> Option[Bytes]:
-    parts = strings.split(s, '.')
-    if len(parts) == 4:
-        mut ok = true
-        for i in range(4):
-            invariant ok == all(isPart(parts[k]) for k in range(i))
-            if not isPart(parts[i]):
-                ok = false
-        if ok:
-            mut out: Bytes = []
-            out.reserve(4)
-            for i in range(4):
-                invariant out == [strconv.number(parts[k]) for k in range(i)]
-                out.push(strconv.number(parts[i]))
+    if not hasDot(s):
+        proof:
+            noDotSplit(s)
+            assert not isFour(s)
+        return six(s)
+    match parseFour(s):
+        case Some(b):
             proof:
                 assert isFour(s)
-                assert out == [strconv.number(p) for p in strings.split(s, '.')]
-                assert out == four(s)
-            return Some(out)
-    return six(s)
+                assert b == four(s)
+            return Some(b)
+        case None:
+            proof:
+                assert not isFour(s)
+            return six(s)
 
 impl hexText(n: int) -> Bytes:
     decreases n

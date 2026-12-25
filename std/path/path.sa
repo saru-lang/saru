@@ -1144,7 +1144,205 @@ impl spansFrom(s: Bytes, i: int, take done: List[Span]) -> Option[Spans]:
             found.push(Span(first.value.value, last.value.value))
             at = next + 1 + last.value.size
 
+fn hasSpecial(s: Bytes) -> bool:
+    ensure result == any(s[k] == '[' or s[k] == '\\' for k in range(len(s)))
+    for i in range(len(s)):
+        invariant all(s[k] != '[' and s[k] != '\\' for k in range(i))
+        if s[i] == '[' or s[i] == '\\':
+            return true
+    return false
+
+fn plainParts(s: Bytes, i: int) -> List[Part]:
+    require 0 <= i <= len(s)
+    decreases len(s) - i
+    if i >= len(s):
+        return []
+    part = Any if s[i] == '*' else One if s[i] == '?' else Exactly(s[i])
+    return [part] + plainParts(s, i + 1)
+
+proof partsFromPlain(s: Bytes, i: int):
+    require 0 <= i <= len(s)
+    require all(s[k] != '[' and s[k] != '\\' for k in range(i, len(s)))
+    ensure partsFrom(s, i) is Some
+    ensure partsFrom(s, i).value == plainParts(s, i)
+    decreases len(s) - i
+    if i >= len(s):
+        assert partsFrom(s, i) == Some([])
+        assert plainParts(s, i) == []
+    else:
+        partsFromPlain(s, i + 1)
+        assert s[i] != '[' and s[i] != '\\'
+        part = Any if s[i] == '*' else One if s[i] == '?' else Exactly(s[i])
+        assert plainParts(s, i) == [part] + plainParts(s, i + 1)
+        assert partsFrom(s, i) == Some([part] + partsFrom(s, i + 1).value)
+
+fn nextChar(s: Bytes, i: int) -> r: utf8.Char:
+    require 0 <= i < len(s)
+    ensure 1 <= r.size <= 4 and i + r.size <= len(s)
+    return utf8.charAt(s, i)
+
+fn fitsPlain(pattern: Bytes, p: int, name: Bytes, i: int) -> bool:
+    require 0 <= p <= len(pattern) and 0 <= i <= len(name)
+    decreases len(pattern) - p, len(name) - i
+    if p >= len(pattern):
+        return i >= len(name)
+    c = pattern[p]
+    if c == '*':
+        return fitsPlain(pattern, p + 1, name, i)
+            or i < len(name) and name[i] != '/' and fitsPlain(pattern, p, name, i + 1)
+    if c == '?':
+        if i >= len(name) or name[i] == '/':
+            return false
+        c2 = utf8.charAt(name, i)
+        return fitsPlain(pattern, p + 1, name, i + c2.size)
+    if i >= len(name) or name[i] != c:
+        return false
+    return fitsPlain(pattern, p + 1, name, i + 1)
+
+proof fitsPlainEnd(s: Bytes, p: int, name: Bytes, i: int):
+    require p >= len(s) and 0 <= i <= len(name)
+    ensure fitsPlain(s, p, name, i) == (i >= len(name))
+    pass
+
+proof fitsPlainAny(s: Bytes, p: int, name: Bytes, i: int):
+    require 0 <= p < len(s) and 0 <= i <= len(name) and s[p] == '*'
+    ensure fitsPlain(s, p, name, i)
+        == (fitsPlain(s, p + 1, name, i)
+            or i < len(name) and name[i] != '/' and fitsPlain(s, p, name, i + 1))
+    pass
+
+proof fitsPlainOne(s: Bytes, p: int, name: Bytes, i: int):
+    require 0 <= p < len(s) and 0 <= i <= len(name) and s[p] == '?'
+    ensure fitsPlain(s, p, name, i)
+        == (i < len(name) and name[i] != '/'
+            and fitsPlain(s, p + 1, name, i + utf8.charAt(name, i).size))
+    pass
+
+proof fitsPlainLit(s: Bytes, p: int, name: Bytes, i: int, c: int):
+    require 0 <= p < len(s) and 0 <= i <= len(name) and s[p] == c and c != '*' and c != '?'
+    ensure fitsPlain(s, p, name, i)
+        == (i < len(name) and name[i] == c and fitsPlain(s, p + 1, name, i + 1))
+    pass
+
+proof fitsSame(a: List[Part], b: List[Part], k: int, name: Bytes, i: int):
+    require a == b and 0 <= k and 0 <= i
+    ensure fits(a, k, name, i) == fits(b, k, name, i)
+    pass
+
+proof fitsUnfoldAny(parts: List[Part], k: int, name: Bytes, i: int):
+    require 0 <= k < len(parts) and 0 <= i and parts[k] is Any
+    ensure fits(parts, k, name, i)
+        == (fits(parts, k + 1, name, i)
+            or i < len(name) and name[i] != '/' and fits(parts, k, name, i + 1))
+    pass
+
+proof fitsUnfoldOther(parts: List[Part], k: int, name: Bytes, i: int):
+    require 0 <= k < len(parts) and 0 <= i and not (parts[k] is Any)
+    ensure fits(parts, k, name, i)
+        == (taken(parts[k], name, i) > 0
+            and fits(parts, k + 1, name, i + taken(parts[k], name, i)))
+    pass
+
+proof fitsFrom(parts: List[Part], k: int, name: Bytes, i: int):
+    require 0 <= k <= len(parts) and 0 <= i
+    ensure fits(parts, k, name, i) == fits(parts[k:], 0, name, i)
+    decreases len(parts) - k, len(name) - i
+    if k >= len(parts):
+        assert parts[k:] == []
+    else:
+        p = parts[k]
+        if p is Any:
+            fitsUnfoldAny(parts, k, name, i)
+            assert parts[k:][0] is Any
+            fitsUnfoldAny(parts[k:], 0, name, i)
+            fitsFrom(parts, k + 1, name, i)
+            fitsFrom(parts[k:], 1, name, i)
+            assert parts[k:][1:] == parts[k + 1:]
+            if i < len(name):
+                fitsFrom(parts, k, name, i + 1)
+        else:
+            fitsUnfoldOther(parts, k, name, i)
+            assert parts[k:][0] == p
+            fitsUnfoldOther(parts[k:], 0, name, i)
+            fitsFrom(parts, k + 1, name, i + taken(p, name, i))
+            fitsFrom(parts[k:], 1, name, i + taken(p, name, i))
+
+proof fitsPlainEq(s: Bytes, p: int, name: Bytes, i: int):
+    require 0 <= p <= len(s) and 0 <= i <= len(name)
+    ensure fitsPlain(s, p, name, i) == fits(plainParts(s, p), 0, name, i)
+    decreases len(s) - p, len(name) - i
+    if p >= len(s):
+        fitsPlainEnd(s, p, name, i)
+        assert plainParts(s, p) == []
+        pass
+    else:
+        c = s[p]
+        if c == '*':
+            fitsPlainAny(s, p, name, i)
+            assert plainParts(s, p) == [Any] + plainParts(s, p + 1)
+            assert plainParts(s, p)[0] is Any
+            fitsUnfoldAny(plainParts(s, p), 0, name, i)
+            fitsPlainTail(s, p, name, i)
+            fitsPlainEq(s, p + 1, name, i)
+            if i < len(name):
+                fitsPlainEq(s, p, name, i + 1)
+            else:
+                assert not (i < len(name))
+            assert fitsPlain(s, p, name, i) == fits(plainParts(s, p), 0, name, i)
+            pass
+        elif c == '?':
+            fitsPlainOne(s, p, name, i)
+            assert plainParts(s, p) == [One] + plainParts(s, p + 1)
+            assert plainParts(s, p)[0] == One
+            assert plainParts(s, p)[0] is One
+            assert taken(plainParts(s, p)[0], name, i) == taken(One, name, i)
+            fitsUnfoldOther(plainParts(s, p), 0, name, i)
+            fitsPlainTail(s, p, name, i)
+            if i < len(name) and name[i] != '/':
+                assert i < len(name) and name[i] != '/'
+                c2 = nextChar(name, i)
+                assert c2 == utf8.charAt(name, i)
+                assert c2.size == utf8.charAt(name, i).size
+                assert c2.size >= 1
+                fitsPlainTail(s, p, name, i + c2.size)
+                fitsPlainEq(s, p + 1, name, i + c2.size)
+                assert taken(One, name, i) == c2.size
+                assert taken(One, name, i) > 0
+            else:
+                assert not (i < len(name) and name[i] != '/')
+                assert taken(One, name, i) == 0
+                assert not (taken(One, name, i) > 0)
+            assert fitsPlain(s, p, name, i) == fits(plainParts(s, p), 0, name, i)
+            pass
+        else:
+            fitsPlainLit(s, p, name, i, c)
+            assert plainParts(s, p) == [Exactly(c)] + plainParts(s, p + 1)
+            assert plainParts(s, p)[0] == Exactly(c)
+            assert taken(plainParts(s, p)[0], name, i) == taken(Exactly(c), name, i)
+            fitsUnfoldOther(plainParts(s, p), 0, name, i)
+            fitsPlainTail(s, p, name, i)
+            if i < len(name) and name[i] == c:
+                assert i < len(name) and name[i] == c
+                fitsPlainTail(s, p, name, i + 1)
+                fitsPlainEq(s, p + 1, name, i + 1)
+                assert taken(Exactly(c), name, i) == 1
+                assert taken(Exactly(c), name, i) > 0
+            else:
+                assert not (i < len(name) and name[i] == c)
+                assert taken(Exactly(c), name, i) == 0
+                assert not (taken(Exactly(c), name, i) > 0)
+            assert fitsPlain(s, p, name, i) == fits(plainParts(s, p), 0, name, i)
+            pass
+
 impl matches(pattern: Bytes, name: Bytes) -> bool:
+    if not hasSpecial(pattern):
+        proof:
+            assert all(pattern[k] != '[' and pattern[k] != '\\' for k in range(len(pattern)))
+            partsFromPlain(pattern, 0)
+            fitsPlainEq(pattern, 0, name, 0)
+            assert partsFrom(pattern, 0) is Some
+            assert partsFrom(pattern, 0).value == plainParts(pattern, 0)
+        return fitsPlain(pattern, 0, name, 0)
     parsed = partsFrom(pattern, 0)
     assert parsed is Some
     match parsed:
@@ -1152,6 +1350,7 @@ impl matches(pattern: Bytes, name: Bytes) -> bool:
             return fits(parts, 0, name, 0)
         case None:
             return false
+
 
 impl taken(p: Part, name: Bytes, i: int) -> int:
     ensure result == 0 or i + result <= len(name)
@@ -1177,3 +1376,19 @@ impl taken(p: Part, name: Bytes, i: int) -> int:
             proof:
                 assert spans[:len(spans)] == spans
             return c.size if within != others else 0
+
+proof fitsCons(p: Part, rest: List[Part], name: Bytes, i: int):
+    require 0 <= i
+    ensure fits([p] + rest, 1, name, i) == fits(rest, 0, name, i)
+    assert ([p] + rest)[1:] == rest
+    fitsFrom([p] + rest, 1, name, i)
+    pass
+
+proof fitsPlainTail(s: Bytes, p: int, name: Bytes, i: int):
+    require 0 <= p < len(s) and 0 <= i
+    ensure fits(plainParts(s, p), 1, name, i) == fits(plainParts(s, p + 1), 0, name, i)
+    c = s[p]
+    part = Any if c == '*' else One if c == '?' else Exactly(c)
+    assert plainParts(s, p) == [part] + plainParts(s, p + 1)
+    fitsCons(part, plainParts(s, p + 1), name, i)
+    pass
