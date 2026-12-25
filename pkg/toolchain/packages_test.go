@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/saru-lang/saru/pkg/packages"
-	"github.com/saru-lang/saru/std"
 
 	"github.com/saru-lang/saru/pkg/native"
 )
@@ -430,22 +429,6 @@ fn stop(code: int):
 		if r := check(t, files); r.OK {
 			t.Errorf("%s is accepted", name)
 		}
-	}
-}
-
-// Nothing proves the standard library again for those who use it, so this has to.
-func TestStdIsProved(t *testing.T) {
-	for _, m := range std.Modules() {
-		t.Run(m, func(t *testing.T) {
-			t.Parallel()
-			r, err := Check(m)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, d := range r.Diagnostics {
-				t.Error(d)
-			}
-		})
 	}
 }
 

@@ -14,8 +14,8 @@ import (
 var files embed.FS
 
 // Embedded says that the modules are those that come with the toolchain, which
-// its tests prove, and not those in the directory that SARU_STD names, for
-// whoever works on them.
+// cmd/provestd proves when it is built, and not those in the directory that
+// SARU_STD names, for whoever works on them.
 func Embedded() bool { return os.Getenv("SARU_STD") == "" }
 
 func source() fs.FS {
