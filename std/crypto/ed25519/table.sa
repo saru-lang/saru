@@ -1,0 +1,1325 @@
+use std.encoding.binary
+use std.internal.field25519
+use std.internal.modular
+use std.math.bits
+
+type Row(a: Spot, b: Spot, c: Spot, d: Spot, e: Spot, f: Spot, g: Spot, h: Spot)
+
+proof absSigned(d: int, ab: int, ng: int):
+    require ab == (0 - d if d < 0 else d)
+    require ng == 0 or ng == 1
+    require (ng == 1) == (d < 0)
+    ensure ab * (1 - 2 * ng) == d
+    if d < 0:
+        assert ng == 1
+        assert ab == 0 - d
+        assert ab * (1 - 2 * ng) == d
+    else:
+        assert ng == 0
+        assert ab == d
+        assert ab * (1 - 2 * ng) == d
+
+fn baseTimesBytes(k: Bytes) -> Spot:
+    require len(k) == 32 and all(0 <= b < 256 for b in k)
+    require binary.little(k, 0, 32) < bits.two(255)
+    ensure onC(asPoint(result))
+    ensure sameP(asPoint(result), times(binary.little(k, 0, 32), 64, base()))
+    digits = signedDigits(k)
+    mut odd = nowhereSpot()
+    mut even = nowhereSpot()
+    proof:
+        assert len(digits) == 64
+        nowhereOnC()
+        assert asPoint(odd) == nowhere() and asPoint(even) == nowhere()
+        assert few(0, base()) == nowhere()
+        sumOfNowhereP(nowhere())
+        assert oddPos(digits, 0) == 0 and oddNeg(digits, 0) == 0
+        assert evenPos(digits, 0) == 0 and evenNeg(digits, 0) == 0
+        assert sameP(
+            sumOf(asPoint(odd), few(oddNeg(digits, 0), base())), few(oddPos(digits, 0), base())
+        )
+        assert sameP(
+            sumOf(asPoint(even), few(evenNeg(digits, 0), base())), few(evenPos(digits, 0), base())
+        )
+    mut r = 0
+    while r < 32:
+        invariant 0 <= r and r <= 32 and len(digits) == 64
+        invariant onC(asPoint(odd)) and onC(asPoint(even))
+        invariant sameP(
+            sumOf(asPoint(odd), few(oddNeg(digits, r), base())), few(oddPos(digits, r), base())
+        )
+        invariant sameP(
+            sumOf(asPoint(even), few(evenNeg(digits, r), base())), few(evenPos(digits, r), base())
+        )
+        decreases 32 - r
+        proof:
+            assert 0 <= 2 * r and 2 * r < len(digits)
+            assert 0 <= 2 * r + 1 and 2 * r + 1 < len(digits)
+        row = rowAt(r)
+        # odd digit
+        dO = digits[2 * r + 1]
+        abO = absOf(dO)
+        ngO = signOf(dO)
+        selO = pickRow(row, abO)
+        pO = chooseSign(selO, dO)
+        nxtO = add(odd, pO)
+        proof:
+            digitProofRow(row, selO, pO, r, dO, abO, ngO)
+            assert onC(asPoint(selO)) and onC(asPoint(pO))
+            assert dO == 0
+                or sameP(
+                    asPoint(pO),
+                    negPoint(few((0 - dO) * bits.two(8 * r), base()))
+                        if dO < 0
+                        else few(dO * bits.two(8 * r), base())
+                )
+            assert dO != 0 or sameP(asPoint(pO), nowhere())
+            assert abO == (0 - dO if dO < 0 else dO)
+            assert ngO == 0 or ngO == 1
+            assert (ngO == 1) == (dO < 0)
+            assert 0 <= abO and bits.two(8 * r) >= 0
+            assert asPoint(nxtO) == sumOf(asPoint(odd), asPoint(pO))
+            sumOfCurve(asPoint(odd), asPoint(pO))
+            assert onC(asPoint(nxtO))
+            digitParts(dO, abO, ngO)
+            assert abO * (1 - ngO) == (0 if dO < 0 else dO)
+            assert abO * ngO == (0 - dO if dO < 0 else 0)
+            modular.times(bits.two(8 * r), abO * (1 - ngO), 0 if dO < 0 else dO)
+            assert bits.two(8 * r) * (abO * (1 - ngO)) == bits.two(8 * r) * (0 if dO < 0 else dO)
+            assert abO * (1 - ngO) * bits.two(8 * r) == (0 if dO < 0 else dO) * bits.two(8 * r)
+            modular.times(bits.two(8 * r), abO * ngO, 0 - dO if dO < 0 else 0)
+            assert bits.two(8 * r) * (abO * ngO) == bits.two(8 * r) * (0 - dO if dO < 0 else 0)
+            assert abO * ngO * bits.two(8 * r) == (0 - dO if dO < 0 else 0) * bits.two(8 * r)
+            oddNonneg(digits, r)
+            oddNonneg(digits, r + 1)
+            assert oddPos(digits, r + 1)
+                == oddPos(digits, r) + (0 if dO < 0 else dO) * bits.two(8 * r)
+            assert oddPos(digits, r + 1) == oddPos(digits, r) + abO * (1 - ngO) * bits.two(8 * r)
+            assert oddNeg(digits, r + 1)
+                == oddNeg(digits, r) + (0 - dO if dO < 0 else 0) * bits.two(8 * r)
+            assert oddNeg(digits, r + 1) == oddNeg(digits, r) + abO * ngO * bits.two(8 * r)
+            addInvariant(
+                odd,
+                pO,
+                nxtO,
+                oddPos(digits, r),
+                oddNeg(digits, r),
+                oddPos(digits, r + 1),
+                oddNeg(digits, r + 1),
+                dO,
+                abO,
+                ngO,
+                bits.two(8 * r)
+            )
+            assert sameP(
+                sumOf(asPoint(nxtO), few(oddNeg(digits, r + 1), base())),
+                few(oddPos(digits, r + 1), base())
+            )
+        # even digit
+        dE = digits[2 * r]
+        abE = absOf(dE)
+        ngE = signOf(dE)
+        selE = pickRow(row, abE)
+        pE = chooseSign(selE, dE)
+        nxtE = add(even, pE)
+        proof:
+            digitProofRow(row, selE, pE, r, dE, abE, ngE)
+            assert onC(asPoint(selE)) and onC(asPoint(pE))
+            assert dE == 0
+                or sameP(
+                    asPoint(pE),
+                    negPoint(few((0 - dE) * bits.two(8 * r), base()))
+                        if dE < 0
+                        else few(dE * bits.two(8 * r), base())
+                )
+            assert dE != 0 or sameP(asPoint(pE), nowhere())
+            assert abE == (0 - dE if dE < 0 else dE)
+            assert ngE == 0 or ngE == 1
+            assert (ngE == 1) == (dE < 0)
+            assert 0 <= abE and bits.two(8 * r) >= 0
+            assert asPoint(nxtE) == sumOf(asPoint(even), asPoint(pE))
+            sumOfCurve(asPoint(even), asPoint(pE))
+            assert onC(asPoint(nxtE))
+            digitParts(dE, abE, ngE)
+            assert abE * (1 - ngE) == (0 if dE < 0 else dE)
+            assert abE * ngE == (0 - dE if dE < 0 else 0)
+            modular.times(bits.two(8 * r), abE * (1 - ngE), 0 if dE < 0 else dE)
+            assert bits.two(8 * r) * (abE * (1 - ngE)) == bits.two(8 * r) * (0 if dE < 0 else dE)
+            assert abE * (1 - ngE) * bits.two(8 * r) == (0 if dE < 0 else dE) * bits.two(8 * r)
+            modular.times(bits.two(8 * r), abE * ngE, 0 - dE if dE < 0 else 0)
+            assert bits.two(8 * r) * (abE * ngE) == bits.two(8 * r) * (0 - dE if dE < 0 else 0)
+            assert abE * ngE * bits.two(8 * r) == (0 - dE if dE < 0 else 0) * bits.two(8 * r)
+            evenNonneg(digits, r)
+            evenNonneg(digits, r + 1)
+            assert evenPos(digits, r + 1)
+                == evenPos(digits, r) + (0 if dE < 0 else dE) * bits.two(8 * r)
+            assert evenPos(digits, r + 1) == evenPos(digits, r) + abE * (1 - ngE) * bits.two(8 * r)
+            assert evenNeg(digits, r + 1)
+                == evenNeg(digits, r) + (0 - dE if dE < 0 else 0) * bits.two(8 * r)
+            assert evenNeg(digits, r + 1) == evenNeg(digits, r) + abE * ngE * bits.two(8 * r)
+            addInvariant(
+                even,
+                pE,
+                nxtE,
+                evenPos(digits, r),
+                evenNeg(digits, r),
+                evenPos(digits, r + 1),
+                evenNeg(digits, r + 1),
+                dE,
+                abE,
+                ngE,
+                bits.two(8 * r)
+            )
+            assert sameP(
+                sumOf(asPoint(nxtE), few(evenNeg(digits, r + 1), base())),
+                few(evenPos(digits, r + 1), base())
+            )
+        odd = nxtO
+        even = nxtE
+        r = r + 1
+    accO = sixteenSpot(odd)
+    proof:
+        assert asPoint(accO) == sixteen(asPoint(odd))
+        sixteenOnC(asPoint(odd))
+        assert onC(asPoint(accO))
+        oddNonneg(digits, 32)
+        sixteenSumInvariant(asPoint(odd), oddPos(digits, 32), oddNeg(digits, 32))
+        assert sameP(
+            sumOf(asPoint(accO), few(16 * oddNeg(digits, 32), base())),
+            few(16 * oddPos(digits, 32), base())
+        )
+        assert 0 <= 16 * oddPos(digits, 32) and 0 <= 16 * oddNeg(digits, 32)
+    out = add(accO, even)
+    proof:
+        assert asPoint(out) == sumOf(asPoint(accO), asPoint(even))
+        sumOfCurve(asPoint(accO), asPoint(even))
+        assert onC(asPoint(out))
+        oddNonneg(digits, 32)
+        evenNonneg(digits, 32)
+        assert 0 <= 16 * oddPos(digits, 32) and 0 <= 16 * oddNeg(digits, 32)
+        assert 0 <= evenPos(digits, 32) and 0 <= evenNeg(digits, 32)
+        combineInvariant(
+            accO,
+            even,
+            16 * oddNeg(digits, 32),
+            evenNeg(digits, 32),
+            16 * oddPos(digits, 32),
+            evenPos(digits, 32)
+        )
+        assert sameP(
+            sumOf(asPoint(out), few(16 * oddNeg(digits, 32) + evenNeg(digits, 32), base())),
+            few(16 * oddPos(digits, 32) + evenPos(digits, 32), base())
+        )
+        oddParts(digits, 32)
+        evenParts(digits, 32)
+        weightedSplit(digits, 32)
+        P = 16 * oddPos(digits, 32) + evenPos(digits, 32)
+        N = 16 * oddNeg(digits, 32) + evenNeg(digits, 32)
+        assert P - N == weighted(digits, 64)
+        K = binary.little(k, 0, 32)
+        assert weighted(digits, 64) == K
+        assert P - N == K
+        binary.fits(k, 0, 32)
+        assert K >= 0
+        assert P >= N
+        assert P >= 0 and N >= 0
+        baseOnC()
+        fewOnC(K, base())
+        fewOnC(N, base())
+        fewOnC(P, base())
+        assert P == (P - N) + N
+        assert few(P, base()) == few((P - N) + N, base())
+        fewAdds(P - N, N, base())
+        assert sameP(few(P, base()), sumOf(few(P - N, base()), few(N, base())))
+        sumOfCurve(few(P - N, base()), few(N, base()))
+        assert onC(sumOf(few(P - N, base()), few(N, base())))
+        assert onC(few(P, base()))
+        onCFacts(few(P, base()))
+        onCFacts(sumOf(few(P - N, base()), few(N, base())))
+        assert sameP(sumOf(asPoint(out), few(N, base())), few(P, base()))
+        sameTrans(
+            sumOf(asPoint(out), few(N, base())),
+            few(P, base()),
+            sumOf(few(P - N, base()), few(N, base()))
+        )
+        assert sameP(sumOf(asPoint(out), few(N, base())), sumOf(few(P - N, base()), few(N, base())))
+        assert onC(asPoint(out))
+        sumOfCancelRight(asPoint(out), few(P - N, base()), few(N, base()))
+        assert sameP(asPoint(out), few(P - N, base()))
+        assert P - N == K
+        assert sameP(asPoint(out), few(K, base()))
+        bits.twoGrows(255, 256)
+        assert K < bits.two(256)
+        timesFew(K, 64, base())
+        assert sameP(times(K, 64, base()), few(K, base()))
+        sameSym(times(K, 64, base()), few(K, base()))
+        assert sameP(few(K, base()), times(K, 64, base()))
+        onCFacts(few(K, base()))
+        sameTrans(asPoint(out), few(K, base()), times(K, 64, base()))
+        assert sameP(asPoint(out), times(K, 64, base()))
+    return out
+
+# k in 64 signed hexadecimal digits, each between -8 and 8.
+fn signedDigits(k: Bytes) -> List[int]:
+    require len(k) == 32 and all(0 <= b < 256 for b in k)
+    require binary.little(k, 0, 32) < bits.two(255)
+    ensure len(result) == 64
+    ensure all(-8 <= d and d <= 8 for d in result)
+    ensure weighted(result, 64) == binary.little(k, 0, 32)
+    mut out: List[int] = []
+    mut carry = 0
+    mut i = 0
+    while i < 63:
+        invariant 0 <= i and i <= 63 and len(out) == i and carry >= 0 and carry <= 1
+        invariant all(-8 <= d and d <= 8 for d in out)
+        invariant weighted(out, i) + carry * bits.two(4 * i)
+            == binary.little(k, 0, 32) % bits.two(4 * i)
+        decreases 63 - i
+        u = digit(k, i)
+        d = u + carry
+        c = (d + 8) >> 4
+        nd = d - 16 * c
+        proof:
+            hexDigitOf(k, 32, i)
+            K = binary.little(k, 0, 32)
+            assert u == (K // bits.two(4 * i)) % 16
+            assert 0 <= u and u < 16
+            assert 0 <= d and d <= 16
+            assert d + 8 >= 8 and d + 8 <= 24
+            assert c == (d + 8) // 16
+            if d <= 7:
+                bits.divided(d + 8, 16, 0, d + 8)
+                assert c == 0
+                assert nd == d
+                assert 0 <= nd and nd <= 7
+            else:
+                bits.divided(d + 8, 16, 1, d - 8)
+                assert c == 1
+                assert nd == d - 16
+                assert -8 <= nd and nd <= 0
+            assert -8 <= nd and nd <= 8
+            assert c >= 0 and c <= 1
+            assert bits.two(4 * i) > 0
+            nibbleSplit(K, i)
+            assert K % bits.two(4 * (i + 1)) == K % bits.two(4 * i) + u * bits.two(4 * i)
+            assert K % bits.two(4 * i) == weighted(out, i) + carry * bits.two(4 * i)
+            weightedAppend(out, nd, i)
+        out.push(nd)
+        proof:
+            assert len(out) == i + 1
+            assert out[i] == nd
+            weightedPush(out, i, nd)
+            assert weighted(out, i + 1) == weighted(out, i) + nd * bits.two(4 * i)
+            assert weighted(out, i + 1) + c * bits.two(4 * (i + 1))
+                == weighted(out, i) + (d - 16 * c) * bits.two(4 * i) + c * bits.two(4 * (i + 1))
+            bits.twoAdds(4 * i, 4)
+            assert bits.two(4) == 16
+            assert bits.two(4 * (i + 1)) == 16 * bits.two(4 * i)
+            assert weighted(out, i + 1) + c * bits.two(4 * (i + 1))
+                == weighted(out, i) + d * bits.two(4 * i)
+            assert all(-8 <= x and x <= 8 for x in out):
+                if len(out) - 1 == i:
+                    assert out[i] == nd
+                else:
+                    pass
+        carry = c
+        i = i + 1
+    u = digit(k, 63)
+    d = u + carry
+    proof:
+        hexDigitOf(k, 32, 63)
+        K2 = binary.little(k, 0, 32)
+        assert K2 < bits.two(255)
+        bits.divided(63, 16, 3, 15)
+        assert u == (K2 // bits.two(4 * 63)) % 16
+        assert bits.two(4 * 63) == bits.two(252)
+        assert K2 // bits.two(252) < 8
+        q = K2 // bits.two(252)
+        assert 0 <= q and q < 8
+        bits.divided(q, 16, 0, q)
+        assert q % 16 == q
+        assert u == q
+        assert u == K2 // bits.two(252)
+        assert u >= 0 and u <= 7
+        assert d >= 0 and d <= 8
+        assert weighted(out, 63) + carry * bits.two(4 * 63) == K2 % bits.two(252)
+        assert K2 == K2 % bits.two(252) + (K2 // bits.two(252)) * bits.two(252)
+        assert bits.two(4 * 64) == 16 * bits.two(252)
+    proof:
+        weightedAppend(out, d, 63)
+    out.push(d)
+    proof:
+        assert len(out) == 64
+        assert weighted(out, 64) == weighted(out, 63) + d * bits.two(4 * 63)
+        K3 = binary.little(k, 0, 32)
+        assert d == u + carry
+        assert weighted(out, 64) == weighted(out, 63) + (u + carry) * bits.two(252)
+        assert weighted(out, 64) == weighted(out, 63) + carry * bits.two(252) + u * bits.two(252)
+        assert weighted(out, 64) == K3 % bits.two(252) + u * bits.two(252)
+        assert weighted(out, 64) == K3
+        assert all(-8 <= x and x <= 8 for x in out):
+            if len(out) - 1 == 63:
+                assert out[63] == d
+            else:
+                pass
+    return out
+
+proof nibbleSplit(K: int, i: int):
+    require K >= 0 and i >= 0
+    ensure K % bits.two(4 * (i + 1))
+        == K % bits.two(4 * i) + (K // bits.two(4 * i)) % 16 * bits.two(4 * i)
+    p = bits.two(4 * i)
+    assert p >= 1
+    bits.twoAdds(4 * i, 4)
+    assert bits.two(4) == 16
+    assert bits.two(4 * (i + 1)) == p * 16
+    q = K // p
+    r = K % p
+    assert K == p * q + r
+    assert 0 <= r and r < p
+    assert q == 16 * (q // 16) + q % 16
+    assert 0 <= q % 16 and q % 16 < 16
+    assert K == (p * 16) * (q // 16) + (p * (q % 16) + r)
+    assert 0 <= p * (q % 16) + r and p * (q % 16) + r < p * 16
+    bits.divided(K, p * 16, q // 16, p * (q % 16) + r)
+
+proof weightedAppend(ds: List[int], x: int, n: int):
+    require 0 <= n and len(ds) == n
+    ensure weighted(ds + [x], n + 1) == weighted(ds, n) + x * bits.two(4 * n)
+    ensure weighted(ds + [x], n) == weighted(ds, n)
+    weightedPrefix(ds, x, n)
+    assert (ds + [x])[n] == x
+    assert weighted(ds + [x], n + 1) == weighted(ds + [x], n) + (ds + [x])[n] * bits.two(4 * n)
+
+proof weightedPrefix(ds: List[int], x: int, m: int):
+    require 0 <= m and m <= len(ds)
+    ensure weighted(ds + [x], m) == weighted(ds, m)
+    decreases m
+    if m > 0:
+        weightedPrefix(ds, x, m - 1)
+        assert (ds + [x])[m - 1] == ds[m - 1]
+        assert weighted(ds + [x], m)
+            == weighted(ds + [x], m - 1) + (ds + [x])[m - 1] * bits.two(4 * (m - 1))
+        assert weighted(ds, m) == weighted(ds, m - 1) + ds[m - 1] * bits.two(4 * (m - 1))
+
+proof weightedPush(ds: List[int], n: int, x: int):
+    require 0 <= n and len(ds) == n + 1 and ds[n] == x
+    ensure weighted(ds, n + 1) == weighted(ds, n) + x * bits.two(4 * n)
+    pass
+
+fn oddPos(ds: List[int], n: int) -> int:
+    require n >= 0 and len(ds) >= 2 * n
+    decreases n
+    if n <= 0:
+        return 0
+    d = ds[2 * (n - 1) + 1]
+    return oddPos(ds, n - 1) + (0 if d < 0 else d) * bits.two(8 * (n - 1))
+
+fn oddNeg(ds: List[int], n: int) -> int:
+    require n >= 0 and len(ds) >= 2 * n
+    decreases n
+    if n <= 0:
+        return 0
+    d = ds[2 * (n - 1) + 1]
+    return oddNeg(ds, n - 1) + (0 - d if d < 0 else 0) * bits.two(8 * (n - 1))
+
+fn evenPos(ds: List[int], n: int) -> int:
+    require n >= 0 and len(ds) >= 2 * n
+    decreases n
+    if n <= 0:
+        return 0
+    d = ds[2 * (n - 1)]
+    return evenPos(ds, n - 1) + (0 if d < 0 else d) * bits.two(8 * (n - 1))
+
+fn evenNeg(ds: List[int], n: int) -> int:
+    require n >= 0 and len(ds) >= 2 * n
+    decreases n
+    if n <= 0:
+        return 0
+    d = ds[2 * (n - 1)]
+    return evenNeg(ds, n - 1) + (0 - d if d < 0 else 0) * bits.two(8 * (n - 1))
+
+fn absOf(d: int) -> int:
+    require -8 <= d and d <= 8
+    ensure 0 <= result and result <= 8
+    ensure result == (0 - d if d < 0 else d)
+    neg = signOf(d)
+    proof:
+        assert neg == 0 or neg == 1
+        assert (neg == 1) == (d < 0)
+        if d < 0:
+            assert neg == 1
+            assert d * (1 - 2 * neg) == 0 - d
+            assert 0 <= 0 - d and 0 - d <= 8
+        else:
+            assert neg == 0
+            assert d * (1 - 2 * neg) == d
+            assert 0 <= d and d <= 8
+    return d * (1 - 2 * neg)
+
+fn signOf(d: int) -> int:
+    require -8 <= d and d <= 8
+    ensure result == 0 or result == 1
+    ensure (result == 1) == (d < 0)
+    return 1 - ((d + 16) >> 4)
+
+fn pickRow(row: Row, abs: int) -> Spot:
+    require 0 <= abs and abs <= 8
+    ensure asPoint(result)
+        == (
+            nowhere()
+                if abs == 0
+                else asPoint(row.a)
+                if abs == 1
+                else asPoint(row.b)
+                if abs == 2
+                else asPoint(row.c)
+                if abs == 3
+                else asPoint(row.d)
+                if abs == 4
+                else asPoint(row.e)
+                if abs == 5
+                else asPoint(row.f)
+                if abs == 6
+                else asPoint(row.g)
+                if abs == 7
+                else asPoint(row.h)
+        )
+    out0 = nowhereSpot()
+    same1 = isSame(1, abs)
+    out1 = chooseSpot(row.a, out0, same1)
+    same2 = isSame(2, abs)
+    out2 = chooseSpot(row.b, out1, same2)
+    same3 = isSame(3, abs)
+    out3 = chooseSpot(row.c, out2, same3)
+    same4 = isSame(4, abs)
+    out4 = chooseSpot(row.d, out3, same4)
+    same5 = isSame(5, abs)
+    out5 = chooseSpot(row.e, out4, same5)
+    same6 = isSame(6, abs)
+    out6 = chooseSpot(row.f, out5, same6)
+    same7 = isSame(7, abs)
+    out7 = chooseSpot(row.g, out6, same7)
+    same8 = isSame(8, abs)
+    out8 = chooseSpot(row.h, out7, same8)
+    proof:
+        assert 0 <= same1 and same1 <= 1 and (same1 == 1) == (abs == 1)
+        assert 0 <= same2 and same2 <= 1 and (same2 == 1) == (abs == 2)
+        assert 0 <= same3 and same3 <= 1 and (same3 == 1) == (abs == 3)
+        assert 0 <= same4 and same4 <= 1 and (same4 == 1) == (abs == 4)
+        assert 0 <= same5 and same5 <= 1 and (same5 == 1) == (abs == 5)
+        assert 0 <= same6 and same6 <= 1 and (same6 == 1) == (abs == 6)
+        assert 0 <= same7 and same7 <= 1 and (same7 == 1) == (abs == 7)
+        assert 0 <= same8 and same8 <= 1 and (same8 == 1) == (abs == 8)
+        if abs == 0:
+            assert same1 == 0 and same2 == 0 and same3 == 0 and same4 == 0
+            assert same5 == 0 and same6 == 0 and same7 == 0 and same8 == 0
+            assert asPoint(out8) == nowhere()
+        elif abs == 1:
+            assert same1 == 1 and same2 == 0 and same3 == 0 and same4 == 0
+            assert same5 == 0 and same6 == 0 and same7 == 0 and same8 == 0
+            assert asPoint(out8) == asPoint(row.a)
+        elif abs == 2:
+            assert same1 == 0 and same2 == 1 and same3 == 0 and same4 == 0
+            assert same5 == 0 and same6 == 0 and same7 == 0 and same8 == 0
+            assert asPoint(out8) == asPoint(row.b)
+        elif abs == 3:
+            assert same1 == 0 and same2 == 0 and same3 == 1 and same4 == 0
+            assert same5 == 0 and same6 == 0 and same7 == 0 and same8 == 0
+            assert asPoint(out8) == asPoint(row.c)
+        elif abs == 4:
+            assert same1 == 0 and same2 == 0 and same3 == 0 and same4 == 1
+            assert same5 == 0 and same6 == 0 and same7 == 0 and same8 == 0
+            assert asPoint(out8) == asPoint(row.d)
+        elif abs == 5:
+            assert same1 == 0 and same2 == 0 and same3 == 0 and same4 == 0
+            assert same5 == 1 and same6 == 0 and same7 == 0 and same8 == 0
+            assert asPoint(out8) == asPoint(row.e)
+        elif abs == 6:
+            assert same1 == 0 and same2 == 0 and same3 == 0 and same4 == 0
+            assert same5 == 0 and same6 == 1 and same7 == 0 and same8 == 0
+            assert asPoint(out8) == asPoint(row.f)
+        elif abs == 7:
+            assert same1 == 0 and same2 == 0 and same3 == 0 and same4 == 0
+            assert same5 == 0 and same6 == 0 and same7 == 1 and same8 == 0
+            assert asPoint(out8) == asPoint(row.g)
+        else:
+            assert abs == 8
+            assert same1 == 0 and same2 == 0 and same3 == 0 and same4 == 0
+            assert same5 == 0 and same6 == 0 and same7 == 0 and same8 == 1
+            assert asPoint(out8) == asPoint(row.h)
+    return out8
+
+fn chooseSpot(a: Spot, b: Spot, first: int) -> Spot:
+    require 0 <= first and first <= 1
+    ensure asPoint(result) == (asPoint(a) if first == 1 else asPoint(b))
+    return Spot(
+        a.x.chosen(b.x, first),
+        a.y.chosen(b.y, first),
+        a.z.chosen(b.z, first),
+        a.t.chosen(b.t, first)
+    )
+
+fn chooseSign(sel: Spot, d: int) -> Spot:
+    require -8 <= d and d <= 8
+    ensure asPoint(result) == (negPoint(asPoint(sel)) if d < 0 else asPoint(sel))
+    neg = signOf(d)
+    negSel = negSpot(sel)
+    return Spot(
+        negSel.x.chosen(sel.x, neg),
+        negSel.y.chosen(sel.y, neg),
+        negSel.z.chosen(sel.z, neg),
+        negSel.t.chosen(sel.t, neg)
+    )
+
+fn negSpot(p: Spot) -> Spot:
+    ensure asPoint(result) == negPoint(asPoint(p))
+    zero = field25519.small(0)
+    return Spot(zero.minus(p.x), p.y, p.z, zero.minus(p.t))
+
+proof digitProofRow(row: Row, sel: Spot, chosen: Spot, r: int, d: int, ab: int, ng: int):
+    require 0 <= r and r < 32 and -8 <= d and d <= 8
+    require onC(asPoint(row.a)) and sameP(asPoint(row.a), few(1 * bits.two(8 * r), base()))
+    require onC(asPoint(row.b)) and sameP(asPoint(row.b), few(2 * bits.two(8 * r), base()))
+    require onC(asPoint(row.c)) and sameP(asPoint(row.c), few(3 * bits.two(8 * r), base()))
+    require onC(asPoint(row.d)) and sameP(asPoint(row.d), few(4 * bits.two(8 * r), base()))
+    require onC(asPoint(row.e)) and sameP(asPoint(row.e), few(5 * bits.two(8 * r), base()))
+    require onC(asPoint(row.f)) and sameP(asPoint(row.f), few(6 * bits.two(8 * r), base()))
+    require onC(asPoint(row.g)) and sameP(asPoint(row.g), few(7 * bits.two(8 * r), base()))
+    require onC(asPoint(row.h)) and sameP(asPoint(row.h), few(8 * bits.two(8 * r), base()))
+    require 0 <= ab and ab <= 8
+    require ab == (0 - d if d < 0 else d)
+    require ng == 0 or ng == 1
+    require (ng == 1) == (d < 0)
+    require asPoint(sel)
+        == (
+            nowhere()
+                if ab == 0
+                else asPoint(row.a)
+                if ab == 1
+                else asPoint(row.b)
+                if ab == 2
+                else asPoint(row.c)
+                if ab == 3
+                else asPoint(row.d)
+                if ab == 4
+                else asPoint(row.e)
+                if ab == 5
+                else asPoint(row.f)
+                if ab == 6
+                else asPoint(row.g)
+                if ab == 7
+                else asPoint(row.h)
+        )
+    require asPoint(chosen) == (negPoint(asPoint(sel)) if d < 0 else asPoint(sel))
+    ensure onC(asPoint(sel))
+    ensure onC(asPoint(chosen))
+    ensure d == 0
+        or sameP(
+            asPoint(chosen),
+            negPoint(few((0 - d) * bits.two(8 * r), base()))
+                if d < 0
+                else few(d * bits.two(8 * r), base())
+        )
+    m = field25519.prime
+    ed25519Prime()
+    baseOnC()
+    if ab == 0:
+        assert d == 0
+        assert asPoint(sel) == nowhere()
+        nowhereOnC()
+        assert onC(asPoint(sel))
+        assert sameP(asPoint(sel), nowhere())
+        chosenSignProof(sel, chosen, r, d, ab, ng)
+        assert onC(asPoint(chosen))
+        assert d == 0
+            or sameP(
+                asPoint(chosen),
+                negPoint(few((0 - d) * bits.two(8 * r), base()))
+                    if d < 0
+                    else few(d * bits.two(8 * r), base())
+            )
+    elif ab == 1:
+        assert asPoint(sel) == asPoint(row.a)
+        assert onC(asPoint(row.a))
+        assert sameP(asPoint(row.a), few(1 * bits.two(8 * r), base()))
+        assert onC(asPoint(sel))
+        assert sameP(asPoint(sel), few(ab * bits.two(8 * r), base()))
+        chosenSignProof(sel, chosen, r, d, ab, ng)
+        assert onC(asPoint(chosen))
+        assert d == 0
+            or sameP(
+                asPoint(chosen),
+                negPoint(few((0 - d) * bits.two(8 * r), base()))
+                    if d < 0
+                    else few(d * bits.two(8 * r), base())
+            )
+    elif ab == 2:
+        assert asPoint(sel) == asPoint(row.b)
+        assert onC(asPoint(row.b))
+        assert sameP(asPoint(row.b), few(2 * bits.two(8 * r), base()))
+        assert onC(asPoint(sel))
+        assert sameP(asPoint(sel), few(ab * bits.two(8 * r), base()))
+        chosenSignProof(sel, chosen, r, d, ab, ng)
+        assert onC(asPoint(chosen))
+        assert d == 0
+            or sameP(
+                asPoint(chosen),
+                negPoint(few((0 - d) * bits.two(8 * r), base()))
+                    if d < 0
+                    else few(d * bits.two(8 * r), base())
+            )
+    elif ab == 3:
+        assert asPoint(sel) == asPoint(row.c)
+        assert onC(asPoint(row.c))
+        assert sameP(asPoint(row.c), few(3 * bits.two(8 * r), base()))
+        assert onC(asPoint(sel))
+        assert sameP(asPoint(sel), few(ab * bits.two(8 * r), base()))
+        chosenSignProof(sel, chosen, r, d, ab, ng)
+        assert onC(asPoint(chosen))
+        assert d == 0
+            or sameP(
+                asPoint(chosen),
+                negPoint(few((0 - d) * bits.two(8 * r), base()))
+                    if d < 0
+                    else few(d * bits.two(8 * r), base())
+            )
+    elif ab == 4:
+        assert asPoint(sel) == asPoint(row.d)
+        assert onC(asPoint(row.d))
+        assert sameP(asPoint(row.d), few(4 * bits.two(8 * r), base()))
+        assert onC(asPoint(sel))
+        assert sameP(asPoint(sel), few(ab * bits.two(8 * r), base()))
+        chosenSignProof(sel, chosen, r, d, ab, ng)
+        assert onC(asPoint(chosen))
+        assert d == 0
+            or sameP(
+                asPoint(chosen),
+                negPoint(few((0 - d) * bits.two(8 * r), base()))
+                    if d < 0
+                    else few(d * bits.two(8 * r), base())
+            )
+    elif ab == 5:
+        assert asPoint(sel) == asPoint(row.e)
+        assert onC(asPoint(row.e))
+        assert sameP(asPoint(row.e), few(5 * bits.two(8 * r), base()))
+        assert onC(asPoint(sel))
+        assert sameP(asPoint(sel), few(ab * bits.two(8 * r), base()))
+        chosenSignProof(sel, chosen, r, d, ab, ng)
+        assert onC(asPoint(chosen))
+        assert d == 0
+            or sameP(
+                asPoint(chosen),
+                negPoint(few((0 - d) * bits.two(8 * r), base()))
+                    if d < 0
+                    else few(d * bits.two(8 * r), base())
+            )
+    elif ab == 6:
+        assert asPoint(sel) == asPoint(row.f)
+        assert onC(asPoint(row.f))
+        assert sameP(asPoint(row.f), few(6 * bits.two(8 * r), base()))
+        assert onC(asPoint(sel))
+        assert sameP(asPoint(sel), few(ab * bits.two(8 * r), base()))
+        chosenSignProof(sel, chosen, r, d, ab, ng)
+        assert onC(asPoint(chosen))
+        assert d == 0
+            or sameP(
+                asPoint(chosen),
+                negPoint(few((0 - d) * bits.two(8 * r), base()))
+                    if d < 0
+                    else few(d * bits.two(8 * r), base())
+            )
+    elif ab == 7:
+        assert asPoint(sel) == asPoint(row.g)
+        assert onC(asPoint(row.g))
+        assert sameP(asPoint(row.g), few(7 * bits.two(8 * r), base()))
+        assert onC(asPoint(sel))
+        assert sameP(asPoint(sel), few(ab * bits.two(8 * r), base()))
+        chosenSignProof(sel, chosen, r, d, ab, ng)
+        assert onC(asPoint(chosen))
+        assert d == 0
+            or sameP(
+                asPoint(chosen),
+                negPoint(few((0 - d) * bits.two(8 * r), base()))
+                    if d < 0
+                    else few(d * bits.two(8 * r), base())
+            )
+    else:
+        assert ab == 8
+        assert asPoint(sel) == asPoint(row.h)
+        assert onC(asPoint(row.h))
+        assert sameP(asPoint(row.h), few(8 * bits.two(8 * r), base()))
+        assert onC(asPoint(sel))
+        assert sameP(asPoint(sel), few(ab * bits.two(8 * r), base()))
+        chosenSignProof(sel, chosen, r, d, ab, ng)
+        assert onC(asPoint(chosen))
+        assert d == 0
+            or sameP(
+                asPoint(chosen),
+                negPoint(few((0 - d) * bits.two(8 * r), base()))
+                    if d < 0
+                    else few(d * bits.two(8 * r), base())
+            )
+
+proof chosenSignProof(sel: Spot, chosen: Spot, r: int, d: int, ab: int, ng: int):
+    require 0 <= r and -8 <= d and d <= 8
+    require 0 <= ab and ab <= 8
+    require ab == (0 - d if d < 0 else d)
+    require ng == 0 or ng == 1
+    require (ng == 1) == (d < 0)
+    require onC(asPoint(sel))
+    require ab == 0 or sameP(asPoint(sel), few(ab * bits.two(8 * r), base()))
+    require ab != 0 or sameP(asPoint(sel), nowhere())
+    require asPoint(chosen) == (negPoint(asPoint(sel)) if d < 0 else asPoint(sel))
+    ensure onC(asPoint(chosen))
+    ensure d == 0
+        or sameP(
+            asPoint(chosen),
+            negPoint(few((0 - d) * bits.two(8 * r), base()))
+                if d < 0
+                else few(d * bits.two(8 * r), base())
+        )
+    m = field25519.prime
+    ed25519Prime()
+    baseOnC()
+    T = bits.two(8 * r)
+    if d == 0:
+        assert ab == 0
+        assert asPoint(chosen) == asPoint(sel)
+        assert onC(asPoint(chosen))
+        assert d == 0
+            or sameP(
+                asPoint(chosen), negPoint(few((0 - d) * T, base())) if d < 0 else few(d * T, base())
+            )
+    else:
+        if d < 0:
+            assert ng == 1
+            assert ab == 0 - d
+            assert ab != 0
+            assert sameP(asPoint(sel), few(ab * T, base()))
+            assert asPoint(chosen) == negPoint(asPoint(sel))
+            negOnC(asPoint(sel))
+            assert onC(asPoint(chosen))
+            negSameP(asPoint(sel), few(ab * T, base()))
+            assert sameP(negPoint(asPoint(sel)), negPoint(few(ab * T, base())))
+            assert sameP(asPoint(chosen), negPoint(few((0 - d) * T, base())))
+            assert sameP(
+                asPoint(chosen), negPoint(few((0 - d) * T, base())) if d < 0 else few(d * T, base())
+            )
+        else:
+            assert ng == 0
+            assert ab == d
+            assert ab != 0
+            assert sameP(asPoint(sel), few(ab * T, base()))
+            assert asPoint(chosen) == asPoint(sel)
+            assert onC(asPoint(chosen))
+            assert sameP(asPoint(chosen), few(d * T, base()))
+            assert sameP(
+                asPoint(chosen), negPoint(few((0 - d) * T, base())) if d < 0 else few(d * T, base())
+            )
+        assert d == 0
+            or sameP(
+                asPoint(chosen), negPoint(few((0 - d) * T, base())) if d < 0 else few(d * T, base())
+            )
+
+proof digitParts(d: int, ab: int, ng: int):
+    require ab == (0 - d if d < 0 else d)
+    require ng == 0 or ng == 1
+    require (ng == 1) == (d < 0)
+    ensure ab * (1 - ng) == (0 if d < 0 else d)
+    ensure ab * ng == (0 - d if d < 0 else 0)
+    if d < 0:
+        assert ng == 1
+        assert ab == 0 - d
+        assert ab * (1 - ng) == 0
+        assert ab * ng == 0 - d
+    else:
+        assert ng == 0
+        assert ab == d
+        assert ab * (1 - ng) == d
+        assert ab * ng == 0
+
+proof oddNonneg(ds: List[int], n: int):
+    require 0 <= n and len(ds) >= 2 * n
+    ensure oddPos(ds, n) >= 0 and oddNeg(ds, n) >= 0
+    decreases n
+    if n <= 0:
+        pass
+    else:
+        oddNonneg(ds, n - 1)
+        d = ds[2 * (n - 1) + 1]
+        assert bits.two(8 * (n - 1)) >= 1
+        if d < 0:
+            assert (0 if d < 0 else d) == 0
+            assert (0 - d if d < 0 else 0) == 0 - d
+            assert 0 - d > 0
+            assert 0 <= (0 - d) * bits.two(8 * (n - 1))
+        else:
+            assert (0 if d < 0 else d) == d
+            assert (0 - d if d < 0 else 0) == 0
+            assert 0 <= d * bits.two(8 * (n - 1))
+        assert oddPos(ds, n) >= 0 and oddNeg(ds, n) >= 0
+
+proof addInvariant(
+    acc: Spot,
+    p: Spot,
+    nxt: Spot,
+    pos: int,
+    neg: int,
+    pos2: int,
+    neg2: int,
+    d: int,
+    ab: int,
+    ng: int,
+    T: int
+):
+    require onC(base())
+    require onC(asPoint(acc)) and onC(asPoint(p)) and onC(asPoint(nxt))
+    require asPoint(nxt) == sumOf(asPoint(acc), asPoint(p))
+    require 0 <= pos and 0 <= neg and 0 <= pos2 and 0 <= neg2
+    require ab == (0 - d if d < 0 else d)
+    require 0 <= ab and T >= 0
+    require ng == 0 or ng == 1
+    require (ng == 1) == (d < 0)
+    require pos2 == pos + ab * T * (1 - ng)
+    require neg2 == neg + ab * T * ng
+    require d == 0
+        or sameP(asPoint(p), negPoint(few((0 - d) * T, base())) if d < 0 else few(d * T, base()))
+    require d != 0 or sameP(asPoint(p), nowhere())
+    require sameP(sumOf(asPoint(acc), few(neg, base())), few(pos, base()))
+    ensure onC(asPoint(nxt))
+    ensure sameP(sumOf(asPoint(nxt), few(neg2, base())), few(pos2, base()))
+    m = field25519.prime
+    ed25519Prime()
+    baseOnC()
+    B = base()
+    A = asPoint(acc)
+    P = asPoint(p)
+    N = asPoint(nxt)
+    Fneg = few(neg, B)
+    Fpos = few(pos, B)
+    Fneg2 = few(neg2, B)
+    Fpos2 = few(pos2, B)
+    onCFacts(A)
+    onCFacts(P)
+    onCFacts(N)
+    fewOnC(neg, B)
+    fewOnC(pos, B)
+    fewOnC(neg2, B)
+    fewOnC(pos2, B)
+    assert onC(Fneg) and onC(Fpos) and onC(Fneg2) and onC(Fpos2)
+    assert ab * T >= 0
+    if d == 0:
+        assert ab == 0
+        assert ng == 0
+        assert pos2 == pos and neg2 == neg
+        assert sameP(P, nowhere())
+        nowhereOnC()
+        sumOfCurve(A, nowhere())
+        assert onC(sumOf(A, nowhere()))
+        sumOfNowhereP(A)
+        assert sameP(sumOf(A, nowhere()), A)
+        sameRefl(A)
+        sumOfPreserve(A, P, A, nowhere())
+        assert sameP(sumOf(A, P), sumOf(A, nowhere()))
+        sumOfCurve(A, P)
+        onCFacts(sumOf(A, P))
+        onCFacts(sumOf(A, nowhere()))
+        sameTrans(sumOf(A, P), sumOf(A, nowhere()), A)
+        assert sameP(N, A)
+        sameRefl(Fneg)
+        sumOfPreserve(N, Fneg, A, Fneg)
+        assert sameP(sumOf(N, Fneg), sumOf(A, Fneg))
+        sumOfCurve(N, Fneg)
+        sumOfCurve(A, Fneg)
+        onCFacts(sumOf(N, Fneg))
+        onCFacts(sumOf(A, Fneg))
+        assert sameP(sumOf(A, Fneg), Fpos)
+        assert neg2 == neg and pos2 == pos
+        assert Fneg2 == Fneg and Fpos2 == Fpos
+        sameTrans(sumOf(N, Fneg), sumOf(A, Fneg), Fpos)
+        assert sameP(sumOf(N, Fneg2), Fpos2)
+    else:
+        if d < 0:
+            assert ng == 1
+            assert ab == 0 - d
+            assert ab * T == (0 - d) * T
+            assert pos2 == pos
+            assert neg2 == neg + ab * T
+            Q = few(ab * T, B)
+            fewOnC(ab * T, B)
+            assert onC(Q)
+            assert sameP(P, negPoint(Q))
+            negOnC(Q)
+            Qneg = negPoint(Q)
+            assert onC(Qneg)
+            assert sameP(P, Qneg)
+            # Fneg2 ~ Fneg + Q
+            fewAdds(neg, ab * T, B)
+            assert sameP(Fneg2, sumOf(Fneg, Q))
+            sameSym(Fneg2, sumOf(Fneg, Q))
+            assert sameP(sumOf(Fneg, Q), Fneg2)
+            sumOfCurve(Fneg, Q)
+            R = sumOf(Fneg, Q)
+            assert onC(R)
+            # N ~ A+P, swap middle
+            assert N == sumOf(A, P)
+            sameRefl(N)
+            sumOfPreserve(N, Fneg2, sumOf(A, P), R)
+            assert sameP(sumOf(N, Fneg2), sumOf(sumOf(A, P), R))
+            sumOfCurve(A, P)
+            onCFacts(sumOf(A, P))
+            onCFacts(R)
+            sumOfCurve(sumOf(A, P), R)
+            sumOfSwapMiddle(A, P, Fneg, Q)
+            assert sameP(sumOf(sumOf(A, P), R), sumOf(sumOf(A, Fneg), sumOf(P, Q)))
+            X = sumOf(A, Fneg)
+            sumOfCurve(A, Fneg)
+            assert onC(X)
+            # P+Q ~ nowhere
+            sameRefl(Q)
+            sumOfPreserve(P, Q, Qneg, Q)
+            assert sameP(sumOf(P, Q), sumOf(Qneg, Q))
+            sumOfComm(Q, Qneg)
+            assert sumOf(Qneg, Q) == sumOf(Q, Qneg)
+            sumOfSelfNeg(Q)
+            assert sameP(sumOf(Q, Qneg), nowhere())
+            nowhereOnC()
+            sumOfCurve(Qneg, Q)
+            onCFacts(sumOf(Qneg, Q))
+            sameTrans(sumOf(P, Q), sumOf(Qneg, Q), nowhere())
+            assert sameP(sumOf(P, Q), nowhere())
+            sumOfCurve(P, Q)
+            onCFacts(sumOf(P, Q))
+            sameRefl(X)
+            sumOfPreserve(X, sumOf(P, Q), X, nowhere())
+            assert sameP(sumOf(X, sumOf(P, Q)), sumOf(X, nowhere()))
+            sumOfCurve(X, sumOf(P, Q))
+            onCFacts(sumOf(X, sumOf(P, Q)))
+            sumOfNowhereP(X)
+            assert sameP(sumOf(X, nowhere()), X)
+            sumOfCurve(X, nowhere())
+            onCFacts(sumOf(X, nowhere()))
+            sameTrans(sumOf(X, sumOf(P, Q)), sumOf(X, nowhere()), X)
+            assert sameP(sumOf(X, sumOf(P, Q)), X)
+            assert sameP(X, Fpos)
+            sameTrans(sumOf(X, sumOf(P, Q)), X, Fpos)
+            assert sameP(sumOf(X, sumOf(P, Q)), Fpos)
+            # chain
+            sumOfCurve(N, Fneg2)
+            onCFacts(sumOf(N, Fneg2))
+            onCFacts(sumOf(sumOf(A, P), R))
+            onCFacts(sumOf(X, sumOf(P, Q)))
+            sameTrans(sumOf(N, Fneg2), sumOf(sumOf(A, P), R), sumOf(X, sumOf(P, Q)))
+            sameTrans(sumOf(N, Fneg2), sumOf(X, sumOf(P, Q)), Fpos)
+            assert pos2 == pos and neg2 == neg + ab * T
+            assert Fpos2 == Fpos
+            assert sameP(sumOf(N, Fneg2), Fpos2)
+        else:
+            assert ng == 0
+            assert ab == d
+            assert pos2 == pos + ab * T
+            assert neg2 == neg
+            Finc = few(ab * T, B)
+            fewOnC(ab * T, B)
+            assert onC(Finc)
+            assert sameP(P, Finc)
+            # N+Fneg ~ (A+Fneg)+P by rotate
+            assert N == sumOf(A, P)
+            sumOfCurve(A, P)
+            onCFacts(sumOf(A, P))
+            sumOfRotate(A, P, Fneg)
+            assert sameP(sumOf(N, Fneg), sumOf(sumOf(A, Fneg), P))
+            X = sumOf(A, Fneg)
+            sumOfCurve(A, Fneg)
+            assert onC(X)
+            sameRefl(X)
+            sumOfPreserve(X, P, X, Finc)
+            assert sameP(sumOf(X, P), sumOf(X, Finc))
+            assert sameP(X, Fpos)
+            sameRefl(Finc)
+            sumOfPreserve(X, Finc, Fpos, Finc)
+            assert sameP(sumOf(X, Finc), sumOf(Fpos, Finc))
+            fewAdds(pos, ab * T, B)
+            assert sameP(Fpos2, sumOf(Fpos, Finc))
+            sameSym(Fpos2, sumOf(Fpos, Finc))
+            assert sameP(sumOf(Fpos, Finc), Fpos2)
+            sumOfCurve(X, P)
+            onCFacts(sumOf(X, P))
+            sumOfCurve(X, Finc)
+            onCFacts(sumOf(X, Finc))
+            sumOfCurve(Fpos, Finc)
+            onCFacts(sumOf(Fpos, Finc))
+            sumOfCurve(N, Fneg)
+            onCFacts(sumOf(N, Fneg))
+            sameTrans(sumOf(N, Fneg), sumOf(X, P), sumOf(X, Finc))
+            sameTrans(sumOf(N, Fneg), sumOf(X, Finc), sumOf(Fpos, Finc))
+            sameTrans(sumOf(N, Fneg), sumOf(Fpos, Finc), Fpos2)
+            assert neg2 == neg
+            assert Fneg2 == Fneg
+            assert sameP(sumOf(N, Fneg2), Fpos2)
+
+proof evenNonneg(ds: List[int], n: int):
+    require 0 <= n and len(ds) >= 2 * n
+    ensure evenPos(ds, n) >= 0 and evenNeg(ds, n) >= 0
+    decreases n
+    if n <= 0:
+        pass
+    else:
+        evenNonneg(ds, n - 1)
+        d = ds[2 * (n - 1)]
+        assert bits.two(8 * (n - 1)) >= 1
+        if d < 0:
+            assert (0 if d < 0 else d) == 0
+            assert (0 - d if d < 0 else 0) == 0 - d
+            assert 0 - d > 0
+            assert 0 <= (0 - d) * bits.two(8 * (n - 1))
+        else:
+            assert (0 if d < 0 else d) == d
+            assert (0 - d if d < 0 else 0) == 0
+            assert 0 <= d * bits.two(8 * (n - 1))
+        assert evenPos(ds, n) >= 0 and evenNeg(ds, n) >= 0
+
+fn sixteenSpot(p: Spot) -> Spot:
+    ensure asPoint(result) == sixteen(asPoint(p))
+    a = double(p)
+    b = double(a)
+    c = double(b)
+    d = double(c)
+    proof:
+        assert asPoint(a) == twice(asPoint(p))
+        assert asPoint(b) == twice(asPoint(a))
+        assert asPoint(c) == twice(asPoint(b))
+        assert asPoint(d) == twice(asPoint(c))
+        assert sixteen(asPoint(p)) == twice(twice(twice(twice(asPoint(p)))))
+    return d
+
+proof combineInvariant(accO: Spot, even: Spot, No: int, Ne: int, Po: int, Pe: int):
+    require onC(base())
+    require onC(asPoint(accO)) and onC(asPoint(even))
+    require 0 <= No and 0 <= Ne and 0 <= Po and 0 <= Pe
+    require sameP(sumOf(asPoint(accO), few(No, base())), few(Po, base()))
+    require sameP(sumOf(asPoint(even), few(Ne, base())), few(Pe, base()))
+    ensure sameP(
+        sumOf(sumOf(asPoint(accO), asPoint(even)), few(No + Ne, base())), few(Po + Pe, base())
+    )
+    m = field25519.prime
+    ed25519Prime()
+    baseOnC()
+    A = asPoint(accO)
+    E = asPoint(even)
+    fewOnC(No, base())
+    fewOnC(Ne, base())
+    fewOnC(Po, base())
+    fewOnC(Pe, base())
+    fewOnC(No + Ne, base())
+    fewOnC(Po + Pe, base())
+    sumOfCurve(A, E)
+    sumOfCurve(few(No, base()), few(Ne, base()))
+    fewAdds(No, Ne, base())
+    assert sameP(few(No + Ne, base()), sumOf(few(No, base()), few(Ne, base())))
+    sameSym(few(No + Ne, base()), sumOf(few(No, base()), few(Ne, base())))
+    assert sameP(sumOf(few(No, base()), few(Ne, base())), few(No + Ne, base()))
+    sameRefl(sumOf(A, E))
+    sumOfPreserve(
+        sumOf(A, E), few(No + Ne, base()), sumOf(A, E), sumOf(few(No, base()), few(Ne, base()))
+    )
+    assert sameP(
+        sumOf(sumOf(A, E), few(No + Ne, base())),
+        sumOf(sumOf(A, E), sumOf(few(No, base()), few(Ne, base())))
+    )
+    sumOfSwapMiddle(A, E, few(No, base()), few(Ne, base()))
+    assert sameP(
+        sumOf(sumOf(A, E), sumOf(few(No, base()), few(Ne, base()))),
+        sumOf(sumOf(A, few(No, base())), sumOf(E, few(Ne, base())))
+    )
+    sumOfCurve(A, few(No, base()))
+    sumOfCurve(E, few(Ne, base()))
+    onCFacts(sumOf(A, few(No, base())))
+    onCFacts(sumOf(E, few(Ne, base())))
+    sumOfPreserve(
+        sumOf(A, few(No, base())), sumOf(E, few(Ne, base())), few(Po, base()), few(Pe, base())
+    )
+    assert sameP(
+        sumOf(sumOf(A, few(No, base())), sumOf(E, few(Ne, base()))),
+        sumOf(few(Po, base()), few(Pe, base()))
+    )
+    fewAdds(Po, Pe, base())
+    assert sameP(few(Po + Pe, base()), sumOf(few(Po, base()), few(Pe, base())))
+    sameSym(few(Po + Pe, base()), sumOf(few(Po, base()), few(Pe, base())))
+    assert sameP(sumOf(few(Po, base()), few(Pe, base())), few(Po + Pe, base()))
+    sumOfCurve(few(Po, base()), few(Pe, base()))
+    sumOfCurve(sumOf(A, E), few(No + Ne, base()))
+    sumOfCurve(sumOf(A, E), sumOf(few(No, base()), few(Ne, base())))
+    sumOfCurve(sumOf(A, few(No, base())), sumOf(E, few(Ne, base())))
+    onCFacts(sumOf(A, E))
+    onCFacts(sumOf(few(No, base()), few(Ne, base())))
+    onCFacts(sumOf(sumOf(A, E), few(No + Ne, base())))
+    onCFacts(sumOf(sumOf(A, E), sumOf(few(No, base()), few(Ne, base()))))
+    onCFacts(sumOf(sumOf(A, few(No, base())), sumOf(E, few(Ne, base()))))
+    onCFacts(sumOf(few(Po, base()), few(Pe, base())))
+    sameTrans(
+        sumOf(sumOf(A, E), few(No + Ne, base())),
+        sumOf(sumOf(A, E), sumOf(few(No, base()), few(Ne, base()))),
+        sumOf(sumOf(A, few(No, base())), sumOf(E, few(Ne, base())))
+    )
+    sameTrans(
+        sumOf(sumOf(A, E), few(No + Ne, base())),
+        sumOf(sumOf(A, few(No, base())), sumOf(E, few(Ne, base()))),
+        sumOf(few(Po, base()), few(Pe, base()))
+    )
+    sameTrans(
+        sumOf(sumOf(A, E), few(No + Ne, base())),
+        sumOf(few(Po, base()), few(Pe, base())),
+        few(Po + Pe, base())
+    )
+    assert sameP(sumOf(sumOf(A, E), few(No + Ne, base())), few(Po + Pe, base()))
+
+proof oddParts(ds: List[int], n: int):
+    require 0 <= n and len(ds) >= 2 * n
+    ensure oddPos(ds, n) - oddNeg(ds, n) == oddWeighted(ds, n)
+    decreases n
+    if n <= 0:
+        pass
+    else:
+        oddParts(ds, n - 1)
+        d = ds[2 * (n - 1) + 1]
+        if d < 0:
+            assert (0 if d < 0 else d) == 0
+            assert (0 - d if d < 0 else 0) == 0 - d
+        else:
+            assert (0 if d < 0 else d) == d
+            assert (0 - d if d < 0 else 0) == 0
+        assert (0 if d < 0 else d) - (0 - d if d < 0 else 0) == d
+        assert oddWeighted(ds, n) == oddWeighted(ds, n - 1) + d * bits.two(8 * (n - 1))
+        assert oddPos(ds, n) - oddNeg(ds, n)
+            == (oddPos(ds, n - 1) - oddNeg(ds, n - 1))
+                + ((0 if d < 0 else d) - (0 - d if d < 0 else 0)) * bits.two(8 * (n - 1))
+
+fn oddWeighted(ds: List[int], n: int) -> int:
+    require n >= 0 and len(ds) >= 2 * n
+    decreases n
+    if n <= 0:
+        return 0
+    return oddWeighted(ds, n - 1) + ds[2 * (n - 1) + 1] * bits.two(8 * (n - 1))
+
+proof evenParts(ds: List[int], n: int):
+    require 0 <= n and len(ds) >= 2 * n
+    ensure evenPos(ds, n) - evenNeg(ds, n) == evenWeighted(ds, n)
+    decreases n
+    if n <= 0:
+        pass
+    else:
+        evenParts(ds, n - 1)
+        d = ds[2 * (n - 1)]
+        if d < 0:
+            assert (0 if d < 0 else d) == 0
+            assert (0 - d if d < 0 else 0) == 0 - d
+        else:
+            assert (0 if d < 0 else d) == d
+            assert (0 - d if d < 0 else 0) == 0
+        assert (0 if d < 0 else d) - (0 - d if d < 0 else 0) == d
+        assert evenWeighted(ds, n) == evenWeighted(ds, n - 1) + d * bits.two(8 * (n - 1))
+        assert evenPos(ds, n) - evenNeg(ds, n)
+            == (evenPos(ds, n - 1) - evenNeg(ds, n - 1))
+                + ((0 if d < 0 else d) - (0 - d if d < 0 else 0)) * bits.two(8 * (n - 1))
+
+fn evenWeighted(ds: List[int], n: int) -> int:
+    require n >= 0 and len(ds) >= 2 * n
+    decreases n
+    if n <= 0:
+        return 0
+    return evenWeighted(ds, n - 1) + ds[2 * (n - 1)] * bits.two(8 * (n - 1))
+
+proof weightedSplit(ds: List[int], n: int):
+    require 0 <= n and len(ds) >= 2 * n
+    ensure weighted(ds, 2 * n) == evenWeighted(ds, n) + 16 * oddWeighted(ds, n)
+    decreases n
+    if n == 0:
+        pass
+    else:
+        weightedSplit(ds, n - 1)
+        assert len(ds) >= 2 * (n - 1)
+        assert 0 <= 2 * n - 2 and 2 * n - 2 < len(ds)
+        weightedStep(ds, 2 * n - 2)
+        assert 0 <= 2 * n - 1 and 2 * n - 1 < len(ds)
+        weightedStep(ds, 2 * n - 1)
+        evenWeightedStep(ds, n - 1)
+        oddWeightedStep(ds, n - 1)
+        assert 2 * (n - 1) == 2 * n - 2
+        assert 4 * (2 * n - 2) == 8 * (n - 1)
+        assert 4 * (2 * n - 1) == 8 * (n - 1) + 4
+        bits.twoAdds(8 * (n - 1), 4)
+        assert bits.two(4) == 16
+        assert bits.two(4 * (2 * n - 1)) == 16 * bits.two(8 * (n - 1))
+        assert weighted(ds, 2 * n)
+            == weighted(ds, 2 * (n - 1))
+                + ds[2 * n - 2] * bits.two(8 * (n - 1))
+                + ds[2 * n - 1] * bits.two(4 * (2 * n - 1))
+        assert evenWeighted(ds, n)
+            == evenWeighted(ds, n - 1) + ds[2 * n - 2] * bits.two(8 * (n - 1))
+        assert oddWeighted(ds, n) == oddWeighted(ds, n - 1) + ds[2 * n - 1] * bits.two(8 * (n - 1))
+        assert weighted(ds, 2 * n) == evenWeighted(ds, n) + 16 * oddWeighted(ds, n)
+
+proof weightedStep(ds: List[int], k: int):
+    require k >= 0 and len(ds) > k
+    ensure weighted(ds, k + 1) == weighted(ds, k) + ds[k] * bits.two(4 * k)
+    pass
+
+proof evenWeightedStep(ds: List[int], n: int):
+    require 0 <= n and len(ds) >= 2 * n + 2
+    ensure evenWeighted(ds, n + 1) == evenWeighted(ds, n) + ds[2 * n] * bits.two(8 * n)
+    pass
+
+proof oddWeightedStep(ds: List[int], n: int):
+    require 0 <= n and len(ds) >= 2 * n + 2
+    ensure oddWeighted(ds, n + 1) == oddWeighted(ds, n) + ds[2 * n + 1] * bits.two(8 * n)
+    pass
+
+# The number that the first n digits give in base 16.
+fn weighted(ds: List[int], n: int) -> int:
+    decreases n
+    if n <= 0:
+        return 0
+    return weighted(ds, n - 1) + ds[n - 1] * bits.two(4 * (n - 1))
+
+proof rowStepPoint(p: Point, T: int):
+    require onC(base()) and onC(p) and T >= 0 and sameP(p, few(T, base()))
+    ensure sameP(sixteen(sixteen(p)), few(256 * T, base()))
+    baseOnC()
+    fewOnC(T, base())
+    twoSixteensPreserve(p, few(T, base()))
+    assert sameP(sixteen(sixteen(p)), sixteen(sixteen(few(T, base()))))
+    twoSixteensFew(few(T, base()))
+    assert sameP(sixteen(sixteen(few(T, base()))), few(256, few(T, base())))
+    fewTimes(256, T, base())
+    sameSym(few(256 * T, base()), few(256, few(T, base())))
+    assert sameP(few(256, few(T, base())), few(256 * T, base()))
+    sixteenOnC(p)
+    sixteenOnC(sixteen(p))
+    sixteenOnC(few(T, base()))
+    sixteenOnC(sixteen(few(T, base())))
+    fewOnC(256, few(T, base()))
+    onCFacts(sixteen(sixteen(p)))
+    onCFacts(sixteen(sixteen(few(T, base()))))
+    onCFacts(few(256, few(T, base())))
+    sameTrans(sixteen(sixteen(p)), sixteen(sixteen(few(T, base()))), few(256, few(T, base())))
+    sameTrans(sixteen(sixteen(p)), few(256, few(T, base())), few(256 * T, base()))
+
+proof rowAddPoint(p: Point, q: Point, a: int, b: int):
+    require onC(base()) and onC(p) and onC(q) and a >= 0 and b >= 0
+    require sameP(p, few(a, base())) and sameP(q, few(b, base()))
+    ensure sameP(sumOf(p, q), few(a + b, base()))
+    baseOnC()
+    fewOnC(a, base())
+    fewOnC(b, base())
+    sumOfCurve(p, q)
+    sumOfPreserve(p, q, few(a, base()), few(b, base()))
+    assert sameP(sumOf(p, q), sumOf(few(a, base()), few(b, base())))
+    fewAdds(a, b, base())
+    sameSym(few(a + b, base()), sumOf(few(a, base()), few(b, base())))
+    assert sameP(sumOf(few(a, base()), few(b, base())), few(a + b, base()))
+    sumOfCurve(few(a, base()), few(b, base()))
+    onCFacts(sumOf(p, q))
+    onCFacts(sumOf(few(a, base()), few(b, base())))
+    sameTrans(sumOf(p, q), sumOf(few(a, base()), few(b, base())), few(a + b, base()))

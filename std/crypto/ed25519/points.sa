@@ -36,37 +36,140 @@ proof littleSamePrefix(a: Bytes, b: Bytes, n: int):
         assert binary.little(b, 0, n)
             == binary.little(b, 0, n - 1) + b[n - 1] * bits.two(8 * (n - 1))
 
-fn scalarTimes(p: Spot, k: Bytes) -> Spot:
-    require len(k) == 32 and all(0 <= b < 256 for b in k)
-    ensure asPoint(result) == times(binary.little(k, 0, 32), 64, asPoint(p))
-    table = tableOf(p)
+fn picked(table: List[Spot], d: int) -> Spot:
+    require len(table) == 16 and 0 <= d < 16
+    ensure result.x == table[d].x and result.y == table[d].y
+    ensure result.z == table[d].z and result.t == table[d].t
+    mut out = table[0]
+    mut j = 0
+    while j < 16:
+        invariant 0 <= j <= 16 and len(table) == 16
+        invariant d < j
+            or (
+                out.x == table[0].x
+                    and out.y == table[0].y
+                    and out.z == table[0].z
+                    and out.t == table[0].t
+            )
+        invariant j <= d
+            or (
+                out.x == table[d].x
+                    and out.y == table[d].y
+                    and out.z == table[d].z
+                    and out.t == table[d].t
+            )
+        decreases 16 - j
+        same = isSame(j, d)
+        proof:
+            assert 0 <= same <= 1
+            assert (same == 1) == (j == d)
+            before = out
+        out = Spot(
+            table[j].x.chosen(out.x, same),
+            table[j].y.chosen(out.y, same),
+            table[j].z.chosen(out.z, same),
+            table[j].t.chosen(out.t, same)
+        )
+        proof:
+            assert out.x == (table[j].x if same == 1 else before.x)
+            assert out.y == (table[j].y if same == 1 else before.y)
+            assert out.z == (table[j].z if same == 1 else before.z)
+            assert out.t == (table[j].t if same == 1 else before.t)
+            if j == d:
+                assert same == 1
+                assert out.x == table[d].x and out.y == table[d].y
+                assert out.z == table[d].z and out.t == table[d].t
+            else:
+                assert same == 0
+                assert out.x == before.x and out.y == before.y
+                assert out.z == before.z and out.t == before.t
+        j = j + 1
     proof:
+        assert d < 16
+        assert d < j
+    return out
+
+fn isSame(a: int, b: int) -> int:
+    require 0 <= a < 16 and 0 <= b < 16
+    ensure 0 <= result <= 1
+    ensure (result == 1) == (a == b)
+    d = a - b
+    square = d * d
+    proof:
+        if a >= b:
+            upTo225(a - b)
+        else:
+            upTo225(b - a)
+            assert d * d == (b - a) * (b - a)
+        assert 0 <= square <= 225
+        assert bits.two(8) == 256
+        if square == 0:
+            assert d == 0
+            assert a == b
+            assert (square + 255) >> 8 == 0
+            assert (square + 255) // 256 == 0
+        else:
+            assert square >= 1
+            assert square - 1 >= 0 and square - 1 < 256
+            bits.divided(square + 255, 256, 1, square - 1)
+            assert (square + 255) >> 8 == 1
+            assert (square + 255) // 256 == 1
+            assert a != b
+    return 1 - (square + 255 >> 8)
+
+proof upTo225(d: int):
+    require 0 <= d < 16
+    ensure 0 <= d * d <= 225
+    assert d <= 15
+    assert d * d <= 15 * 15
+
+fn bothBytes(sBytes: Bytes, kBytes: Bytes, p: Spot) -> Spot:
+    require len(sBytes) == 32 and len(kBytes) == 32
+    require all(0 <= b < 256 for b in sBytes) and all(0 <= b < 256 for b in kBytes)
+    ensure asPoint(result)
+        == both(binary.little(sBytes, 0, 32), binary.little(kBytes, 0, 32), 64, asPoint(p))
+    baseTable = tableOf(baseSpot())
+    pTable = tableOf(p)
+    proof:
+        S = binary.little(sBytes, 0, 32)
+        K = binary.little(kBytes, 0, 32)
+        B = base()
         P = asPoint(p)
-        K = binary.little(k, 0, 32)
-        binary.fits(k, 0, 32)
-        assert all(asPoint(table[j]) == few(j, P) for j in range(16))
-        assert K < bits.two(256)
+        binary.fits(sBytes, 0, 32)
+        binary.fits(kBytes, 0, 32)
+        assert all(asPoint(baseTable[j]) == few(j, B) for j in range(16))
+        assert all(asPoint(pTable[j]) == few(j, P) for j in range(16))
+        bits.divided(S, bits.two(256), 0, S)
         bits.divided(K, bits.two(256), 0, K)
-        assert K // bits.two(256) == 0
+        assert S // bits.two(256) == 0 and K // bits.two(256) == 0
         assert bits.two(4 * (64 - 0)) == bits.two(256)
+        assert both(0, 0, 0, P) == nowhere()
     mut acc = nowhereSpot()
     proof:
         assert asPoint(acc) == nowhere()
-        assert asPoint(acc) == times(K // bits.two(4 * (64 - 0)), 0, P)
+        assert asPoint(acc) == both(S // bits.two(4 * (64 - 0)), K // bits.two(4 * (64 - 0)), 0, P)
     mut i = 0
     while i < 64:
-        invariant 0 <= i <= 64 and len(table) == 16
-        invariant asPoint(acc) == times(K // bits.two(4 * (64 - i)), i, P)
+        invariant 0 <= i <= 64 and len(baseTable) == 16 and len(pTable) == 16
+        invariant asPoint(acc)
+            == both(S // bits.two(4 * (64 - i)), K // bits.two(4 * (64 - i)), i, P)
         decreases 64 - i
         pos = 63 - i
-        d = digit(k, pos)
+        ds = digit(sBytes, pos)
+        dk = digit(kBytes, pos)
         proof:
-            hexDigitOf(k, 32, pos)
-            assert d == (K // bits.two(4 * pos)) % 16
+            hexDigitOf(sBytes, 32, pos)
+            hexDigitOf(kBytes, 32, pos)
+            assert ds == (S // bits.two(4 * pos)) % 16
+            assert dk == (K // bits.two(4 * pos)) % 16
+            hexUnfold(S, pos)
             hexUnfold(K, pos)
-            assert K // bits.two(4 * pos) == 16 * (K // bits.two(4 * (64 - i))) + d
-            assert (K // bits.two(4 * pos)) % 16 == d
+            assert S // bits.two(4 * pos) == 16 * (S // bits.two(4 * (64 - i))) + ds
+            assert K // bits.two(4 * pos) == 16 * (K // bits.two(4 * (64 - i))) + dk
+            assert (S // bits.two(4 * pos)) // 16 == S // bits.two(4 * (64 - i))
             assert (K // bits.two(4 * pos)) // 16 == K // bits.two(4 * (64 - i))
+            assert (S // bits.two(4 * pos)) % 16 == ds
+            assert (K // bits.two(4 * pos)) % 16 == dk
         a1 = double(acc)
         a2 = double(a1)
         a3 = double(a2)
@@ -77,36 +180,57 @@ fn scalarTimes(p: Spot, k: Bytes) -> Spot:
             assert asPoint(a3) == twice(asPoint(a2))
             assert asPoint(a4) == twice(asPoint(a3))
             assert asPoint(a4) == sixteen(asPoint(acc))
-        entry = picked(table, d)
+        eS = baseTable[ds]
+        eK = pTable[dk]
         proof:
-            assert asPoint(entry) == asPoint(table[d])
-            tableAt(table, P, d)
-            assert asPoint(table[d]) == few(d, P)
-        nxt = add(a4, entry)
+            tableAt(baseTable, B, ds)
+            tableAt(pTable, P, dk)
+            assert asPoint(eS) == few(ds, B)
+            assert asPoint(eK) == few(dk, P)
+        n1 = add(a4, eS)
+        n2 = add(n1, eK)
         proof:
-            assert asPoint(nxt) == sumOf(asPoint(a4), asPoint(entry))
-            assert asPoint(nxt)
-                == sumOf(sixteen(times(K // bits.two(4 * (64 - i)), i, P)), few(d, P))
-            assert times(K // bits.two(4 * pos), i + 1, P)
+            assert asPoint(n1) == sumOf(asPoint(a4), asPoint(eS))
+            assert asPoint(n2) == sumOf(asPoint(n1), asPoint(eK))
+            assert asPoint(a4)
+                == sixteen(both(S // bits.two(4 * (64 - i)), K // bits.two(4 * (64 - i)), i, P))
+            assert asPoint(n2)
                 == sumOf(
-                    sixteen(times((K // bits.two(4 * pos)) // 16, i, P)),
+                    sumOf(
+                        sixteen(
+                            both(S // bits.two(4 * (64 - i)), K // bits.two(4 * (64 - i)), i, P)
+                        ),
+                        few(ds, B)
+                    ),
+                    few(dk, P)
+                )
+            assert both(S // bits.two(4 * pos), K // bits.two(4 * pos), i + 1, P)
+                == sumOf(
+                    sumOf(
+                        sixteen(
+                            both(
+                                (S // bits.two(4 * pos)) // 16, (K // bits.two(4 * pos)) // 16, i, P
+                            )
+                        ),
+                        few((S // bits.two(4 * pos)) % 16, B)
+                    ),
                     few((K // bits.two(4 * pos)) % 16, P)
                 )
-            assert asPoint(nxt) == times(K // bits.two(4 * pos), i + 1, P)
-            assert asPoint(nxt) == times(K // bits.two(4 * (64 - (i + 1))), i + 1, P)
-        acc = nxt
+            assert asPoint(n2) == both(S // bits.two(4 * pos), K // bits.two(4 * pos), i + 1, P)
+            assert asPoint(n2)
+                == both(
+                    S // bits.two(4 * (64 - (i + 1))), K // bits.two(4 * (64 - (i + 1))), i + 1, P
+                )
+        acc = n2
         i = i + 1
     proof:
-        assert 64 - 64 == 0
-        assert bits.two(4 * (64 - 64)) == 1
-        assert K >= 0
-        bits.divided(K, 1, K, 0)
         assert i == 64
+        assert S >= 0 and K >= 0
+        bits.divided(S, 1, S, 0)
+        bits.divided(K, 1, K, 0)
+        assert S // bits.two(4 * (64 - i)) == S
         assert K // bits.two(4 * (64 - i)) == K
-        assert asPoint(acc) == times(K // bits.two(4 * (64 - i)), i, P)
-        assert asPoint(acc) == times(K, 64, P)
-        assert K == binary.little(k, 0, 32)
-        assert P == asPoint(p)
+        assert asPoint(acc) == both(S, K, 64, P)
     return acc
 
 fn asPoint(s: Spot) -> Point:
@@ -144,6 +268,20 @@ fn tableOf(p: Spot) -> List[Spot]:
                     assert asPoint(out[j]) == few(j, asPoint(p))
         i = i + 1
     return out
+
+fn baseSpot() -> Spot:
+    ensure Point(result.x.n, result.y.n, result.z.n, result.t.n) == base()
+    x: field25519.Element = field25519.read(
+        "\x1a\xd5\x25\x8f\x60\x2d\x56\xc9\xb2\xa7\x25\x95\x60\xc7\x2c\x69\x5c\xdc\xd6\xfd\x31\xe2\xa4\xc0\xfe\x53\x6e\xcd\xd3\x36\x69\x21"
+    )
+    y: field25519.Element = field25519.read(
+        "\x58\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66"
+    )
+    z: field25519.Element = field25519.small(1)
+    t: field25519.Element = field25519.read(
+        "\xa3\xdd\xb7\xa5\xb3\x8a\xde\x6d\xf5\x52\x51\x77\x80\x9f\xf0\x20\x7d\xe3\xab\x64\x8e\x4e\xea\x66\x65\x76\x8b\xd7\x0f\x5f\x87\x67"
+    )
+    return Spot(x, y, z, t)
 
 fn nowhereSpot() -> Spot:
     ensure Point(result.x.n, result.y.n, result.z.n, result.t.n) == nowhere()
@@ -346,93 +484,6 @@ proof twiceAt(X: int, Y: int, Z: int, Tt: int, A: int, B: int, C: int):
         == point((X + Y) * (X + Y) - A - B, B - A - C, B - A, 0 - A - B)
     pass
 
-fn picked(table: List[Spot], d: int) -> Spot:
-    require len(table) == 16 and 0 <= d < 16
-    ensure result.x == table[d].x and result.y == table[d].y
-    ensure result.z == table[d].z and result.t == table[d].t
-    mut out = table[0]
-    mut j = 0
-    while j < 16:
-        invariant 0 <= j <= 16 and len(table) == 16
-        invariant d < j
-            or (
-                out.x == table[0].x
-                    and out.y == table[0].y
-                    and out.z == table[0].z
-                    and out.t == table[0].t
-            )
-        invariant j <= d
-            or (
-                out.x == table[d].x
-                    and out.y == table[d].y
-                    and out.z == table[d].z
-                    and out.t == table[d].t
-            )
-        decreases 16 - j
-        same = isSame(j, d)
-        proof:
-            assert 0 <= same <= 1
-            assert (same == 1) == (j == d)
-            before = out
-        out = Spot(
-            table[j].x.chosen(out.x, same),
-            table[j].y.chosen(out.y, same),
-            table[j].z.chosen(out.z, same),
-            table[j].t.chosen(out.t, same)
-        )
-        proof:
-            assert out.x == (table[j].x if same == 1 else before.x)
-            assert out.y == (table[j].y if same == 1 else before.y)
-            assert out.z == (table[j].z if same == 1 else before.z)
-            assert out.t == (table[j].t if same == 1 else before.t)
-            if j == d:
-                assert same == 1
-                assert out.x == table[d].x and out.y == table[d].y
-                assert out.z == table[d].z and out.t == table[d].t
-            else:
-                assert same == 0
-                assert out.x == before.x and out.y == before.y
-                assert out.z == before.z and out.t == before.t
-        j = j + 1
-    proof:
-        assert d < 16
-        assert d < j
-    return out
-
-fn isSame(a: int, b: int) -> int:
-    require 0 <= a < 16 and 0 <= b < 16
-    ensure 0 <= result <= 1
-    ensure (result == 1) == (a == b)
-    d = a - b
-    square = d * d
-    proof:
-        if a >= b:
-            upTo225(a - b)
-        else:
-            upTo225(b - a)
-            assert d * d == (b - a) * (b - a)
-        assert 0 <= square <= 225
-        assert bits.two(8) == 256
-        if square == 0:
-            assert d == 0
-            assert a == b
-            assert (square + 255) >> 8 == 0
-            assert (square + 255) // 256 == 0
-        else:
-            assert square >= 1
-            assert square - 1 >= 0 and square - 1 < 256
-            bits.divided(square + 255, 256, 1, square - 1)
-            assert (square + 255) >> 8 == 1
-            assert (square + 255) // 256 == 1
-            assert a != b
-    return 1 - (square + 255 >> 8)
-
-proof upTo225(d: int):
-    require 0 <= d < 16
-    ensure 0 <= d * d <= 225
-    assert d <= 15
-    assert d * d <= 15 * 15
-
 proof tableAt(table: List[Spot], P: Point, i: int):
     require len(table) == 16 and 0 <= i < 16
     require all(asPoint(table[j]) == few(j, P) for j in range(16))
@@ -569,130 +620,6 @@ proof sumOfAt(
     require E == 2 * (Z * Qz % field25519.prime) % field25519.prime
     ensure sumOf(Point(X, Y, Z, Pt), Point(Qx, Qy, Qz, Qt)) == point(B - A, E - C, E + C, B + A)
     pass
-
-fn bothBytes(sBytes: Bytes, kBytes: Bytes, p: Spot) -> Spot:
-    require len(sBytes) == 32 and len(kBytes) == 32
-    require all(0 <= b < 256 for b in sBytes) and all(0 <= b < 256 for b in kBytes)
-    ensure asPoint(result)
-        == both(binary.little(sBytes, 0, 32), binary.little(kBytes, 0, 32), 64, asPoint(p))
-    baseTable = tableOf(baseSpot())
-    pTable = tableOf(p)
-    proof:
-        S = binary.little(sBytes, 0, 32)
-        K = binary.little(kBytes, 0, 32)
-        B = base()
-        P = asPoint(p)
-        binary.fits(sBytes, 0, 32)
-        binary.fits(kBytes, 0, 32)
-        assert all(asPoint(baseTable[j]) == few(j, B) for j in range(16))
-        assert all(asPoint(pTable[j]) == few(j, P) for j in range(16))
-        bits.divided(S, bits.two(256), 0, S)
-        bits.divided(K, bits.two(256), 0, K)
-        assert S // bits.two(256) == 0 and K // bits.two(256) == 0
-        assert bits.two(4 * (64 - 0)) == bits.two(256)
-        assert both(0, 0, 0, P) == nowhere()
-    mut acc = nowhereSpot()
-    proof:
-        assert asPoint(acc) == nowhere()
-        assert asPoint(acc) == both(S // bits.two(4 * (64 - 0)), K // bits.two(4 * (64 - 0)), 0, P)
-    mut i = 0
-    while i < 64:
-        invariant 0 <= i <= 64 and len(baseTable) == 16 and len(pTable) == 16
-        invariant asPoint(acc)
-            == both(S // bits.two(4 * (64 - i)), K // bits.two(4 * (64 - i)), i, P)
-        decreases 64 - i
-        pos = 63 - i
-        ds = digit(sBytes, pos)
-        dk = digit(kBytes, pos)
-        proof:
-            hexDigitOf(sBytes, 32, pos)
-            hexDigitOf(kBytes, 32, pos)
-            assert ds == (S // bits.two(4 * pos)) % 16
-            assert dk == (K // bits.two(4 * pos)) % 16
-            hexUnfold(S, pos)
-            hexUnfold(K, pos)
-            assert S // bits.two(4 * pos) == 16 * (S // bits.two(4 * (64 - i))) + ds
-            assert K // bits.two(4 * pos) == 16 * (K // bits.two(4 * (64 - i))) + dk
-            assert (S // bits.two(4 * pos)) // 16 == S // bits.two(4 * (64 - i))
-            assert (K // bits.two(4 * pos)) // 16 == K // bits.two(4 * (64 - i))
-            assert (S // bits.two(4 * pos)) % 16 == ds
-            assert (K // bits.two(4 * pos)) % 16 == dk
-        a1 = double(acc)
-        a2 = double(a1)
-        a3 = double(a2)
-        a4 = double(a3)
-        proof:
-            assert asPoint(a1) == twice(asPoint(acc))
-            assert asPoint(a2) == twice(asPoint(a1))
-            assert asPoint(a3) == twice(asPoint(a2))
-            assert asPoint(a4) == twice(asPoint(a3))
-            assert asPoint(a4) == sixteen(asPoint(acc))
-        eS = baseTable[ds]
-        eK = pTable[dk]
-        proof:
-            tableAt(baseTable, B, ds)
-            tableAt(pTable, P, dk)
-            assert asPoint(eS) == few(ds, B)
-            assert asPoint(eK) == few(dk, P)
-        n1 = add(a4, eS)
-        n2 = add(n1, eK)
-        proof:
-            assert asPoint(n1) == sumOf(asPoint(a4), asPoint(eS))
-            assert asPoint(n2) == sumOf(asPoint(n1), asPoint(eK))
-            assert asPoint(a4)
-                == sixteen(both(S // bits.two(4 * (64 - i)), K // bits.two(4 * (64 - i)), i, P))
-            assert asPoint(n2)
-                == sumOf(
-                    sumOf(
-                        sixteen(
-                            both(S // bits.two(4 * (64 - i)), K // bits.two(4 * (64 - i)), i, P)
-                        ),
-                        few(ds, B)
-                    ),
-                    few(dk, P)
-                )
-            assert both(S // bits.two(4 * pos), K // bits.two(4 * pos), i + 1, P)
-                == sumOf(
-                    sumOf(
-                        sixteen(
-                            both(
-                                (S // bits.two(4 * pos)) // 16, (K // bits.two(4 * pos)) // 16, i, P
-                            )
-                        ),
-                        few((S // bits.two(4 * pos)) % 16, B)
-                    ),
-                    few((K // bits.two(4 * pos)) % 16, P)
-                )
-            assert asPoint(n2) == both(S // bits.two(4 * pos), K // bits.two(4 * pos), i + 1, P)
-            assert asPoint(n2)
-                == both(
-                    S // bits.two(4 * (64 - (i + 1))), K // bits.two(4 * (64 - (i + 1))), i + 1, P
-                )
-        acc = n2
-        i = i + 1
-    proof:
-        assert i == 64
-        assert S >= 0 and K >= 0
-        bits.divided(S, 1, S, 0)
-        bits.divided(K, 1, K, 0)
-        assert S // bits.two(4 * (64 - i)) == S
-        assert K // bits.two(4 * (64 - i)) == K
-        assert asPoint(acc) == both(S, K, 64, P)
-    return acc
-
-fn baseSpot() -> Spot:
-    ensure Point(result.x.n, result.y.n, result.z.n, result.t.n) == base()
-    x = field25519.read(
-        "\x1a\xd5\x25\x8f\x60\x2d\x56\xc9\xb2\xa7\x25\x95\x60\xc7\x2c\x69\x5c\xdc\xd6\xfd\x31\xe2\xa4\xc0\xfe\x53\x6e\xcd\xd3\x36\x69\x21"
-    )
-    y = field25519.read(
-        "\x58\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66\x66"
-    )
-    z = field25519.small(1)
-    t = field25519.read(
-        "\xa3\xdd\xb7\xa5\xb3\x8a\xde\x6d\xf5\x52\x51\x77\x80\x9f\xf0\x20\x7d\xe3\xab\x64\x8e\x4e\xea\x66\x65\x76\x8b\xd7\x0f\x5f\x87\x67"
-    )
-    return Spot(x, y, z, t)
 
 fn spotWritten(p: Spot) -> Bytes:
     ensure result == written(Point(p.x.n, p.y.n, p.z.n, p.t.n))
