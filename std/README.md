@@ -22,7 +22,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `math/bits` | What `& \| ^ << >>` mean, laws about them, and counting, turning and reversing bits | |
 | `math/rand` | Random numbers that a seed decides, spread evenly or as nature and texts spread them, and `ChaCha8`, whose numbers nobody foresees who does not know the seed | |
 | `errors` | What files and connections can fail with, as a type with a case for each. Every other module declares such a type for its own failures, so Go's `errors.New` and `errors.Is` have no counterpart | |
-| `os` | Programs, files as a whole or open, what is known of them, links, directories, arguments, the environment and the terminal | |
+| `os` | Programs, files as a whole or open, what is known of them, locks on parts of open files, links, directories, arguments, the environment and the terminal | |
 | `os/exec` | Starting other programs, talking to them and waiting for their end | |
 | `os/user` | The users and groups of the computer | |
 | `os/signal` | Getting signals, such as that of Ctrl-C, instead of what they do | |
