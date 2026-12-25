@@ -23,45 +23,287 @@ impl trunc(x: float) -> float:
     u = float.bits(x)
     fieldU = (u >> 52) & 0x7ff
     field: int = fieldU
+    proof:
+        partsOf(u, fieldU)
     if field >= 1075:
+        proof:
+            if isFinite(x):
+                isWholeAlready(x)
         return x
     if field < 1023:
+        proof:
+            isBelow(x, 1022)
+            zeroOf(x)
         return copySign(0.0, x)
     k = 1075 - field
     proof:
         assert 1 <= k and k <= 52
+        lowMask(k)
+        cutsAt(x, field, 0)
+        bits.bothLow(u, k)
+        cutsWhole(pointBits + u % signBit % pointBits, bits.two(field - 1), bits.two(k))
     m = ((one << k) - 1) % word
+    proof:
+        assert m == bits.two(k) - 1
     return float.ofBits(u - (u & m))
+
+# The field of the power in the bits of a float.
+proof partsOf(u: int, field: int):
+    require 0 <= u < word and field == bits.both(u // 0x10000000000000, 0x7ff)
+    ensure field == u % signBit // pointBits
+    bits.bothLow(u // pointBits, 11)
+    assert bits.two(11) == 0x800
+
+# All floats from 2**52 on are whole numbers.
+proof isWholeAlready(x: float):
+    require isFinite(x) and float.bits(x) % signBit // pointBits >= 1075
+    ensure isWhole(x, x, steps(x) // unit())
+    u = float.bits(x) % signBit
+    field = u // pointBits
+    m = pointBits + u % pointBits
+    bits.twoAdds(field - 1075, 1074)
+    t = bits.two(1074)
+    a = bits.two(field - 1075)
+    assert steps(x) == m * (a * t)
+    assert m * (a * t) == (m * a) * t
+    assert 0 <= m * a
+    bits.divided((m * a) * t, t, m * a, 0)
+
+# What has a small field is less than a power of two.
+proof isBelow(x: float, most: int):
+    require isFinite(x) and float.bits(x) % signBit // pointBits <= most and 1 <= most
+    ensure 0 <= steps(x) < bits.two(most + 52)
+    u = float.bits(x) % signBit
+    field = u // pointBits
+    m = pointBits + u % pointBits
+    assert bits.two(52) == pointBits and bits.two(53) == 2 * pointBits
+    if field == 0:
+        bits.twoGrows(52, most + 52)
+    else:
+        bits.twoAdds(53, field - 1)
+        mulLess(m, bits.two(53), bits.two(field - 1))
+        bits.twoGrows(field + 52, most + 52)
+
+proof zeroOf(x: float):
+    ensure isWhole(copySign(0.0, x), x, 0)
+    assert float.bits(0.0) == 0
+    copiesSign(0.0, x)
+
+proof copiesSign(a: float, x: float):
+    require float.bits(a) < infBits
+    ensure isNegative(copySign(a, x)) == isNegative(x) and isFinite(copySign(a, x))
+    ensure steps(copySign(a, x)) == stepsIn(float.bits(a))
+    hasSize(x, float.bits(a))
+
+proof hasSize(x: float, u: int):
+    require 0 <= u < infBits
+    ensure isNegative(float.ofBits(u + (signBit if isNegative(x) else 0))) == isNegative(x)
+        and isFinite(float.ofBits(u + (signBit if isNegative(x) else 0)))
+    ensure steps(float.ofBits(u + (signBit if isNegative(x) else 0))) == stepsIn(u)
+    y = float.ofBits(u + (signBit if isNegative(x) else 0))
+    if isNegative(x):
+        assert float.bits(y) == u + signBit
+        bits.divided(u + signBit, signBit, 1, u)
+    else:
+        assert float.bits(y) == u
+        bits.divided(u, signBit, 0, u)
+    assert float.bits(y) % signBit == u
+
+# A mask of the last k bits.
+proof lowMask(k: int):
+    require 1 <= k <= 52
+    ensure 2 <= bits.two(k) <= pointBits and bits.two(k) == 2 * bits.two(k - 1)
+    ensure (bits.two(k) - 1) % word == bits.two(k) - 1 and bits.two(k - 1) % word == bits.two(k - 1)
+    ensure (bits.two(k - 1) - 1) % word == bits.two(k - 1) - 1
+    bits.twoGrows(1, k)
+    bits.twoGrows(k, 52)
+    assert bits.two(52) == pointBits
+
+# What is left when add goes to the bits of x and those below the point go.
+proof cutsAt(x: float, field: int, add: int):
+    require isFinite(x) and field == float.bits(x) % signBit // pointBits and 1023 <= field <= 1074
+    require 0 <= add <= bits.two(1074 - field)
+    ensure float.bits(x) + add < word
+    ensure steps(x) == (pointBits + float.bits(x) % signBit % pointBits) * bits.two(field - 1)
+    ensure unit() == bits.two(1075 - field) * bits.two(field - 1)
+    ensure isWhole(
+        float.ofBits(float.bits(x) + add - (float.bits(x) + add) % bits.two(1075 - field)),
+        x,
+        (pointBits + float.bits(x) % signBit % pointBits + add) // bits.two(1075 - field)
+    )
+    u = float.bits(x)
+    K = bits.two(1075 - field)
+    M = pointBits + u % signBit % pointBits
+    y = float.ofBits(u + add - (u + add) % K)
+    k = 1075 - field
+    T = bits.two(field - 1)
+    bits.twoAdds(k, field - 1)
+    c = bits.two(52 - k)
+    bits.twoAdds(52 - k, k)
+    assert pointBits == c * K and bits.two(52) == pointBits
+    bits.twoGrows(1, k)
+    bits.twoGrows(k, 52)
+    assert K == 2 * bits.two(k - 1)
+    g = u % signBit % pointBits
+    sign = 1 if isNegative(x) else 0
+    signedBits(x)
+    assert u == sign * signBit + field * pointBits + g
+    q = (g + add) // K
+    r = (g + add) % K
+    assert g + add == q * K + r
+    cutFits(g + add, c, K)
+    assert signBit == 2048 * pointBits
+    bits.divided(u + add, K, (sign * 2048 + field) * c + q, r)
+    stepsAt(field, q * K)
+    U = field * pointBits + q * K
+    assert u + add - (u + add) % K == U + sign * signBit
+    hasSize(x, U)
+    assert y == float.ofBits(U + (signBit if isNegative(x) else 0))
+    assert isNegative(y) == isNegative(x) and isFinite(y) and steps(y) == stepsIn(U)
+    bits.divided(M + add, K, c + q, r)
+    assert pointBits + q * K == (c + q) * K
+    assert (c + q) * K * T == (c + q) * (K * T)
+    assert steps(y) == (c + q) * unit() and (M + add) // K == c + q
+
+proof signedBits(x: float):
+    ensure float.bits(x) == float.bits(x) % signBit + (signBit if isNegative(x) else 0)
+    u = float.bits(x)
+    if isNegative(x):
+        bits.divided(u, signBit, 1, u - signBit)
+    else:
+        bits.divided(u, signBit, 0, u)
+
+# Below c + 1/2 times K, a whole number of K is at most c.
+proof cutFits(a: int, c: int, K: int):
+    require 0 <= a and 2 * a < (2 * c + 1) * K + 1 and 0 < K and 0 <= c
+    ensure 0 <= a // K * K <= c * K
+    q = a // K
+    if q > c:
+        mulNoMore(c + 1, q, K)
+        assert (c + 1) * K == c * K + K
+        assert false
+    mulNoMore(q, c, K)
+
+# The same bits read with the power field and the rest g, which may just have run over.
+proof stepsAt(field: int, g: int):
+    require 1 <= field < 2046 and 0 <= g <= pointBits
+    ensure 0 <= field * pointBits + g < infBits
+    ensure stepsIn(field * pointBits + g) == (pointBits + g) * bits.two(field - 1)
+    u = field * pointBits + g
+    if g < pointBits:
+        bits.divided(u, pointBits, field, g)
+    else:
+        bits.divided(u, pointBits, field + 1, 0)
+        assert bits.two(field) == 2 * bits.two(field - 1)
+
+# M is a number of steps of size t, and k t of them are one unit.
+proof cutsWhole(m: int, t: int, k: int):
+    require 0 <= m and 0 < t and 0 < k
+    ensure m * t // (k * t) == m // k
+    q = m // k
+    r = m % k
+    assert m == q * k + r
+    assert m * t == q * (k * t) + r * t
+    assert 0 <= r * t
+    mulLess(r, k, t)
+    bits.divided(m * t, k * t, q, r * t)
 
 impl round(x: float) -> float:
     one: u64 = 1
     u = float.bits(x)
     fieldU = (u >> 52) & 0x7ff
     field: int = fieldU
+    proof:
+        partsOf(u, fieldU)
     if field >= 1075:
+        proof:
+            if isFinite(x):
+                isWholeAlready(x)
         return x
     if field < 1022:
+        proof:
+            isBelow(x, 1021)
+            assert bits.two(1074) == 2 * bits.two(1073)
+            zeroOf(x)
         return copySign(0.0, x)
     if field == 1022:
+        proof:
+            isHalf(x)
+            oneOf(x)
         return copySign(1.0, x)
     k = 1075 - field
     proof:
         assert 1 <= k and k <= 52
+        lowMask(k)
+        T = bits.two(field - 1)
+        M = pointBits + u % signBit % pointBits
+        cutsAt(x, field, bits.two(k - 1))
+        bits.twoAdds(k - 1, field - 1)
+        assert steps(x) + bits.two(1073) == (M + bits.two(k - 1)) * T
+        cutsWhole(M + bits.two(k - 1), T, bits.two(k))
     add = (one << (k - 1)) % word
     v = (u + add) % word
+    proof:
+        assert add == bits.two(k - 1)
+        assert 0 <= u + add < word
+        bits.divided(u + add, word, 0, u + add)
+        assert v == u + add
     m = ((one << k) - 1) % word
+    proof:
+        assert m == bits.two(k) - 1
+    proof:
+        bits.bothLow(v, k)
     return float.ofBits(v - (v & m))
+
+# From 0.5 to 1.0.
+proof isHalf(x: float):
+    require isFinite(x) and float.bits(x) % signBit // pointBits == 1022
+    ensure bits.two(1073) <= steps(x) < bits.two(1074) and unit() == 2 * bits.two(1073)
+    ensure (steps(x) == bits.two(1073)) == (float.bits(x) % pointBits == 0)
+    u = float.bits(x) % signBit
+    m = pointBits + u % pointBits
+    t = bits.two(1021)
+    assert bits.two(52) == pointBits
+    bits.twoAdds(52, 1021)
+    bits.twoAdds(53, 1021)
+    mulNoMore(pointBits, m, t)
+    mulLess(m, 2 * pointBits, t)
+    if m > pointBits:
+        mulLess(pointBits, m, t)
+
+proof oneOf(x: float):
+    ensure isWhole(copySign(1.0, x), x, 1)
+    assert float.bits(1.0) == 0x3ff0000000000000
+    copiesSign(1.0, x)
+    bits.divided(0x3ff0000000000000, pointBits, 1023, 0)
+    bits.twoAdds(52, 1022)
+    assert bits.two(52) == pointBits
 
 impl roundToEven(x: float) -> float:
     one: u64 = 1
     u = float.bits(x)
     fieldU = (u >> 52) & 0x7ff
     field: int = fieldU
+    proof:
+        partsOf(u, fieldU)
     if field >= 1075:
+        proof:
+            if isFinite(x):
+                isWholeAlready(x)
         return x
     if field < 1022:
+        proof:
+            isBelow(x, 1021)
+            assert bits.two(1074) == 2 * bits.two(1073)
+            zeroOf(x)
         return copySign(0.0, x)
     if field == 1022:
+        proof:
+            isHalf(x)
+            oneOf(x)
+            zeroOf(x)
+            bits.bothLow(u, 52)
+            assert bits.two(52) == pointBits
         frac = u & 0x000fffffffffffff
         if frac != 0:
             return copySign(1.0, x)
@@ -69,157 +311,323 @@ impl roundToEven(x: float) -> float:
     k = 1075 - field
     proof:
         assert 1 <= k and k <= 52
+        lowMask(k)
     parity = (u >> k) & 1
     add = (((one << (k - 1)) - 1) % word) + parity
+    proof:
+        K = bits.two(k)
+        T = bits.two(field - 1)
+        M = pointBits + u % signBit % pointBits
+        bits.bothLow(u // K, 1)
+        parityOf(x, field)
+        assert parity == M // K % 2
+        cutsAt(x, field, add)
+        roundsEven(M, k)
+        evenWhole(M, T, K)
     v = (u + add) % word
+    proof:
+        assert add == bits.two(k - 1) - 1 + parity
+        assert 0 <= u + add < word
+        bits.divided(u + add, word, 0, u + add)
+        assert v == u + add
     m = ((one << k) - 1) % word
+    proof:
+        assert m == bits.two(k) - 1
+    proof:
+        bits.bothLow(v, k)
     return float.ofBits(v - (v & m))
 
-impl mod(x: float, y: float) -> float:
-    ux = float.bits(x)
-    uy = float.bits(y)
-    fracX = ux & 0x000fffffffffffff
-    fracY = uy & 0x000fffffffffffff
-    fxU = (ux >> 52) & 0x7ff
-    fyU = (uy >> 52) & 0x7ff
-    fx: int = fxU
-    fy: int = fyU
-    if fx == 2047:
-        return nanF()
-    if fy == 2047:
-        if fracY != 0:
-            return nanF()
-        return x
-    if fy == 0 and fracY == 0:
-        return nanF()
-    if fx == 0 and fracX == 0:
-        return x
-    ax = float.abs(x)
-    ay = float.abs(y)
-    if ax < ay:
-        return x
-    if ax == ay:
-        return copySign(0.0, x)
-    sx = significand(x)
-    sy = significand(y)
-    n = sx.e - sy.e
-    if n < 0:
-        return x
-    r0 = sx.m % sy.m
-    r = shiftMod(r0, n, sy.m)
-    return copySign(scale(float(r), sy.e), x)
-
-fn significand(x: float) -> Sig:
-    require ((float.bits(x) >> 52) & 0x7ff) != 0 or (float.bits(x) & 0x000fffffffffffff) != 0
-    require ((float.bits(x) >> 52) & 0x7ff) != 2047
-    ensure -1126 <= result.e and result.e <= 971
-    ensure 0x0010000000000000 <= result.m and result.m < 0x0020000000000000
+proof parityOf(x: float, field: int):
+    require field == float.bits(x) % signBit // pointBits and 1023 <= field <= 1074
+    ensure float.bits(x) // bits.two(1075 - field) % 2
+        == (pointBits + float.bits(x) % signBit % pointBits) // bits.two(1075 - field) % 2
     u = float.bits(x)
-    fieldU = (u >> 52) & 0x7ff
-    field: int = fieldU
-    frac = u & 0x000fffffffffffff
-    if field == 0:
-        L = bits.len64(frac)
-        shift = 53 - L
-        proof:
-            bits.len64Bounds(frac)
-            assert 1 <= L
-            if L > 52:
-                bits.twoGrows(52, L - 1)
-                assert false
-            assert L <= 52
-            assert 1 <= shift and shift <= 52
-            bits.twoAdds(L, 53 - L)
-            bits.twoAdds(L - 1, 53 - L)
-            c = bits.two(53 - L)
-            assert c > 0
-            assert bits.two(53) == bits.two(L) * c
-            assert bits.two(52) == bits.two(L - 1) * c
-            mulLess(frac, bits.two(L), c)
-            assert frac * c < bits.two(53)
-            mulNoMore(bits.two(L - 1), frac, c)
-            assert bits.two(52) <= frac * c
-            assert frac * c < word
-            bits.divided(frac * c, word, 0, frac * c)
-            assert (frac * c) % word == frac * c
-            assert 0x0010000000000000 <= (frac << shift) % word
-            assert (frac << shift) % word < 0x0020000000000000
-        m = (frac << shift) % word
-        return Sig(m, L - 1127)
-    m = frac | 0x0010000000000000
+    k = 1075 - field
+    K = bits.two(k)
+    c = bits.two(52 - k)
+    bits.twoAdds(52 - k, k)
+    assert bits.two(52) == pointBits
+    g = u % signBit % pointBits
+    sign = 1 if isNegative(x) else 0
+    q = g // K
+    r = g % K
+    assert g == q * K + r
+    a = sign * 2048 + field
+    signedBits(x)
+    assert u == a * pointBits + g
+    bits.divided(u, K, a * c + q, r)
+    bits.divided(pointBits + g, K, c + q, r)
+    if k < 52:
+        half = bits.two(51 - k)
+        assert c == 2 * half
+        assert a * c + q == 2 * (a * half) + q
+        bits.divided(a * c + q, 2, a * half + q // 2, q % 2)
+        bits.divided(c + q, 2, half + q // 2, q % 2)
+    else:
+        assert c == 1 and field == 1023
+
+proof roundsEven(m: int, k: int):
+    require 0 <= m and 1 <= k
+    ensure (m + bits.two(k - 1) - 1 + m // bits.two(k) % 2) // bits.two(k)
+        == nearestEven(m, bits.two(k))
+    K = bits.two(k)
+    h = bits.two(k - 1)
+    assert K == 2 * h
+    q = m // K
+    r = m % K
+    p = q % 2
+    assert m == q * K + r
+    if r + h - 1 + p >= K:
+        bits.divided(m + h - 1 + p, K, q + 1, r + h - 1 + p - K)
+    else:
+        bits.divided(m + h - 1 + p, K, q, r + h - 1 + p)
+
+proof evenWhole(m: int, t: int, k: int):
+    require 0 <= m and 0 < t and 0 < k
+    ensure 0 < k * t and nearestEven(m * t, k * t) == nearestEven(m, k)
+    q = m // k
+    r = m % k
+    assert m == q * k + r
+    assert m * t == q * (k * t) + r * t
+    assert 0 <= r * t and 0 < k * t
+    mulLess(r, k, t)
+    bits.divided(m * t, k * t, q, r * t)
+    if 2 * r > k:
+        mulLess(k, 2 * r, t)
+    elif 2 * r < k:
+        mulLess(2 * r, k, t)
+
+impl mod(x: float, y: float) -> float:
+    sizeX = float.bits(x) & 0x7fffffffffffffff
+    sizeY = float.bits(y) & 0x7fffffffffffffff
     proof:
-        bits.bothFits(u, 0x000fffffffffffff)
-        bits.eitherFits(frac, 0x0010000000000000)
-        assert 0x0010000000000000 <= m and m < 0x0020000000000000
-    return Sig(m, field - 1075)
+        sizeOf(x)
+        sizeOf(y)
+    if sizeX >= infBits or sizeY > infBits or sizeY == 0:
+        return nanF()
+    if sizeY == infBits:
+        return x
+    a = sized(x)
+    b = sized(y)
+    if a.power < b.power:
+        proof:
+            isLess(a.m, a.power, b.m, b.power)
+            bits.divided(steps(x), steps(y), 0, steps(x))
+        return x
+    r = shiftMod(a.m % b.m, a.power - b.power, b.m)
+    proof:
+        modOf(a.m, a.power, b.m, b.power)
+        fitsLen(r)
+    return made(r, b.power, x)
 
-proof mulLess(a: int, b: int, c: int):
-    require 0 <= a and a < b and c > 0
-    ensure a * c < b * c
-    assert b - a >= 1
-    assert (b - a) * c >= c
-    assert b * c - a * c == (b - a) * c
+proof sizeOf(x: float):
+    ensure bits.both(float.bits(x), 0x7fffffffffffffff) == float.bits(x) % signBit
+    ensure not isFinite(x) or (steps(x) == 0) == (float.bits(x) % signBit == 0)
+    bits.bothLow(float.bits(x), 63)
+    assert bits.two(63) == signBit
+    if isFinite(x):
+        u = float.bits(x) % signBit
+        if u >= pointBits:
+            mulLess(0, pointBits + u % pointBits, bits.two(u // pointBits - 1))
 
-proof mulNoMore(a: int, b: int, c: int):
-    require 0 <= a and a <= b and c > 0
-    ensure a * c <= b * c
-    if a < b:
-        mulLess(a, b, c)
+# With a larger power the number is larger, because its m is at least 2**52.
+proof isLess(m: int, s: int, n: int, t: int):
+    require 0 <= m < 2 * pointBits and pointBits <= n and 0 <= s < t
+    ensure m * bits.two(s) < n * bits.two(t)
+    mulLess(m, 2 * pointBits, bits.two(s))
+    assert 2 * pointBits * bits.two(s) == pointBits * bits.two(s + 1)
+    bits.twoGrows(s + 1, t)
+    mulNoMore(bits.two(s + 1), bits.two(t), pointBits)
+    mulNoMore(pointBits, n, bits.two(t))
 
 fn shiftMod(v: u64, n: int, y: u64) -> u64:
     require 0 <= n and 0 <= v and v < y and 0 < y
     ensure 0 <= result and result < y
+    ensure result == v * bits.two(n) % y
     mut r = v
     mut k = n
+    proof:
+        assert bits.two(0) == 1
     while k > 0:
         invariant 0 <= r and r < y and 0 <= k
+        invariant r * bits.two(k) % y == v * bits.two(n) % y
         decreases k
         step = 63 if k > 63 else k
         proof:
             assert 1 <= step and step <= 63
+            bits.twoAdds(step, 64 - step)
+            assert bits.two(64) == word
+            c = bits.two(step)
+            d = bits.two(64 - step)
+            h = r // d
+            l = r % d
+            assert r == d * h + l
+            assert r * c == word * h + l * c
+            mulLess(l, d, c)
+            bits.divided(r * c, word, h, l * c)
         high = r >> (64 - step)
         low = (r << step) % word
         proof:
             assert high < y
         q = bits.div64(high, low, y)
+        proof:
+            assert q.quotient * y + q.rest == r * bits.two(step)
+            bits.divided(r * bits.two(step), y, q.quotient, q.rest)
+            bits.twoAdds(step, k - step)
+            modMul(r * bits.two(step), bits.two(k - step), y)
+            assert r * bits.two(step) * bits.two(k - step) == r * bits.two(k)
         r = q.rest
         k = k - step
+    proof:
+        bits.divided(r, y, 0, r)
     return r
 
+proof modMul(a: int, c: int, n: int):
+    require 0 <= a and 0 < c and 0 < n
+    ensure a % n * c % n == a * c % n
+    q = a // n
+    r = a % n
+    assert a == n * q + r
+    assert a * c == n * (q * c) + r * c
+    assert 0 <= r * c
+    h = r * c // n
+    l = r * c % n
+    assert r * c == n * h + l
+    assert n * (q * c) + n * h == n * (q * c + h)
+    bits.divided(a * c, n, q * c + h, l)
+
+proof modOf(m: int, s: int, n: int, t: int):
+    require 0 <= m and 0 < n and 0 <= t <= s
+    ensure 0 < n * bits.two(t)
+    ensure m * bits.two(s) % (n * bits.two(t)) == m % n * bits.two(s - t) % n * bits.two(t)
+    bits.twoAdds(s - t, t)
+    k = bits.two(s - t)
+    T = bits.two(t)
+    modMul(m, k, n)
+    assert m * bits.two(s) == m * k * T
+    scaled(m * k, n, T)
+
+# Both the number and what divides it are t times as large.
+proof scaled(a: int, n: int, t: int):
+    require 0 <= a and 0 < n and 0 < t
+    ensure 0 < n * t and a * t % (n * t) == a % n * t and a * t // (n * t) == a // n
+    q = a // n
+    r = a % n
+    assert a == q * n + r
+    assert a * t == q * (n * t) + r * t
+    assert 0 <= r * t and 0 < n * t
+    mulLess(r, n, t)
+    bits.divided(a * t, n * t, q, r * t)
+
+proof fitsLen(m: int):
+    require 0 <= m < 2 * pointBits
+    ensure m == 0 or 1 <= bits.len64(m) <= 53
+    if m > 0:
+        lengthOf(m)
+
 impl remainder(x: float, y: float) -> float:
-    tiny = float.ofBits(0x0020000000000000)
-    halfMax = 1.7976931348623157e308 / 2.0
-    if float.isNan(x) or float.isNan(y) or isInf(x):
+    sizeX = float.bits(x) & 0x7fffffffffffffff
+    sizeY = float.bits(y) & 0x7fffffffffffffff
+    proof:
+        sizeOf(x)
+        sizeOf(y)
+    if sizeX >= infBits or sizeY > infBits or sizeY == 0:
         return nanF()
-    if (float.bits(y) & 0x7fffffffffffffff) == 0:
-        return nanF()
-    if isInf(y):
+    if sizeY == infBits:
         return x
-    mut a = x
-    mut b = y
-    mut sign = false
-    if a < 0.0:
-        a = -a
-        sign = true
-    if b < 0.0:
-        b = -b
-    if a == b:
-        if sign:
-            return -0.0
-        return 0.0
-    if b <= halfMax:
-        a = mod(a, b + b)
-    if b < tiny:
-        if a + a > b:
-            a = a - b
-            if a + a >= b:
-                a = a - b
-    else:
-        bHalf = 0.5 * b
-        if a > bHalf:
-            a = a - b
-            if a >= bHalf:
-                a = a - b
-    if sign:
-        a = -a
-    return a
+    a = sized(x)
+    b = sized(y)
+    if a.power + 1 < b.power:
+        proof:
+            isLess(a.m, a.power + 1, b.m, b.power)
+            assert a.m * bits.two(a.power + 1) == 2 * steps(x)
+            takesNone(steps(x), steps(y))
+        return x
+    if a.power < b.power:
+        # x is below y, and more than half of it if a.m is above b.m.
+        proof:
+            T = bits.two(a.power)
+            assert bits.two(b.power) == 2 * T
+            assert steps(y) == 2 * b.m * T
+            mulLess(a.m, 2 * b.m, T)
+        if a.m <= b.m:
+            proof:
+                mulNoMore(a.m, b.m, bits.two(a.power))
+                takesNone(steps(x), steps(y))
+            return x
+        rest = 2 * b.m - a.m
+        proof:
+            mulLess(b.m, a.m, bits.two(a.power))
+            takesOne(steps(x), steps(y))
+            assert rest * bits.two(a.power) == steps(y) - steps(x)
+            mulLess(0, rest, bits.two(a.power))
+            fitsLen(rest)
+        return made(rest, a.power, turned(x))
+    # What is left of 2 * y tells whether y was taken an even number of times.
+    twice = 2 * b.m
+    left = shiftMod(a.m % twice, a.power - b.power, twice)
+    odd = left >= b.m
+    r = left - b.m if odd else left
+    proof:
+        modOf(a.m, a.power, twice, b.power)
+        T = bits.two(b.power)
+        halved(steps(x), b.m, T, left)
+        fitsLen(r)
+        assert steps(x) - nearestEven(steps(x), steps(y)) * steps(y) == nearRest(left, b.m) * T
+        mulNoMore(0, r, T)
+    if 2 * r > b.m or 2 * r == b.m and odd:
+        proof:
+            fitsLen(b.m - r)
+            mulLess(0, b.m - r, bits.two(b.power))
+            assert nearRest(left, b.m) == -(b.m - r)
+            assert -(b.m - r) * bits.two(b.power) == -((b.m - r) * bits.two(b.power))
+        return made(b.m - r, b.power, turned(x))
+    proof:
+        assert nearRest(left, b.m) == r
+        assert steps(x) - nearestEven(steps(x), steps(y)) * steps(y) == r * bits.two(b.power)
+    return made(r, b.power, x)
+
+proof takesNone(a: int, b: int):
+    require 0 <= a and 0 < b and 2 * a <= b
+    ensure nearestEven(a, b) == 0
+    bits.divided(a, b, 0, a)
+
+proof takesOne(a: int, b: int):
+    require 0 <= a < b < 2 * a
+    ensure nearestEven(a, b) == 1
+    bits.divided(a, b, 0, a)
+
+# With the other sign.
+fn turned(x: float) -> float:
+    ensure isNegative(result) != isNegative(x)
+    u = float.bits(x)
+    return float.ofBits(u - signBit if u >= signBit else u + signBit)
+
+# How a is rounded when left * t is what remains of it after taking 2 * n * t.
+proof halved(a: int, n: int, t: int, left: int):
+    require 0 <= a and 0 < n and 0 < t and 0 <= left < 2 * n
+    require 0 < 2 * n * t and a % (2 * n * t) == left * t
+    ensure a - nearestEven(a, n * t) * (n * t) == nearRest(left, n) * t
+    q = a // (2 * n * t)
+    odd = 1 if left >= n else 0
+    r = left - odd * n
+    b = n * t
+    assert 0 < b
+    assert a == 2 * n * t * q + left * t
+    assert 2 * n * t * q == 2 * q * b
+    assert left * t == odd * b + r * t
+    assert 0 <= r * t
+    mulLess(r, n, t)
+    bits.divided(a, b, 2 * q + odd, r * t)
+    bits.divided(2 * q + odd, 2, q, odd)
+    if 2 * r > n:
+        mulLess(n, 2 * r, t)
+    elif 2 * r < n:
+        mulLess(2 * r, n, t)
+    assert (r - n) * t == r * t - b
+
+# What is left after y was taken the nearest whole number of times, negative if that
+# was once too often, in the same units as left and n.
+fn nearRest(left: int, n: int) -> int:
+    r = left - n if left >= n else left
+    return r - n if 2 * r > n or 2 * r == n and left >= n else r
