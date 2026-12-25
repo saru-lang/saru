@@ -4,14 +4,16 @@
 #   tasks add WORDS     adds a task
 #   tasks done NUMBER   marks a task as done
 
-use std.errors
-use std.os
 use std.strconv
 use std.strings
 
-const file = "tasks.txt"
-
 type Task(text: Bytes, done: bool)
+
+# What the arguments ask for.
+type Command = Show | Add(text: Bytes) | Finish(number: int) | Unclear
+
+# What the program does once it has read the file.
+type Answer = Print(text: Bytes) | Save(data: Bytes) | Refuse(why: Bytes)
 
 # The file has a line for each task: "x " and its text when it is done, and
 # "- " and its text when it is not. A line that starts in another way is a task
@@ -36,8 +38,10 @@ fn task(line: Bytes) -> Task:
 fn read(data: Bytes) -> List[Task]:
     return [task(line) for line in strings.split(data, '\n') if line != ""]
 
-# What the arguments ask for.
-type Command = Show | Add(text: Bytes) | Finish(number: int) | Unclear
+# What is written is read again as the same tasks.
+law comesBack(tasks: List[Task]):
+    require all(not '\n' in t.text for t in tasks)
+    ensure read(write(tasks, len(tasks))) == tasks
 
 fn joined(words: List[Bytes], n: int) -> Bytes:
     decreases n
@@ -63,78 +67,32 @@ fn show(tasks: List[Task], n: int) -> Bytes:
         return ""
     return show(tasks, n - 1) + strconv.intText(n) + " " + line(tasks[n - 1]) + "\n"
 
-type State = Fresh | Reading(command: Command) | Saving | Ending(code: int)
+fn saved(tasks: List[Task]) -> Answer:
+    return Save(write(tasks, len(tasks)))
 
-fn start() -> State:
-    return Fresh
-
-fn stop(why: Bytes) -> os.Next[State]:
-    return os.Next(Ending(1), os.Warn(why))
-
-fn save(tasks: List[Task]) -> os.Next[State]:
-    return os.Next(Saving, os.Write(file, write(tasks, len(tasks))))
-
-fn perform(c: Command, tasks: List[Task]) -> os.Next[State]:
+fn perform(c: Command, tasks: List[Task]) -> Answer:
     match c:
         case Show:
-            return os.Next(Ending(0), os.Print(show(tasks, len(tasks))))
+            return Print(show(tasks, len(tasks)))
         case Add(text):
-            return save(tasks + [Task(text, false)])
+            return saved(tasks + [Task(text, false)])
         case Finish(number):
             if number < 1 or number > len(tasks):
-                return stop("there is no task with this number\n")
-            return save(set(tasks, number - 1, tasks[number - 1].with(done = true)))
+                return Refuse("there is no task with this number\n")
+            return saved(set(tasks, number - 1, tasks[number - 1].with(done = true)))
         case Unclear:
-            return stop("usage: tasks [add WORDS | done NUMBER]\n")
+            return Refuse("usage: tasks [add WORDS | done NUMBER]\n")
 
-fn step(s: State, e: os.Event) -> os.Next[State]:
-    match s:
-        case Fresh:
-            match e:
-                case Begin(args):
-                    return os.Next(Reading(command(args)), os.Read(file))
-                case _:
-                    return stop("the program did not begin\n")
-        case Reading(command):
-            match e:
-                case Got(data):
-                    return perform(command, read(data))
-                case Failed(why):
-                    if why is NotFound:
-                        return perform(command, [])
-                    return stop("cannot read tasks.txt\n")
-                case _:
-                    return stop("cannot read tasks.txt\n")
-        case Saving:
-            if e is Fine:
-                return os.Next(Ending(0), os.Done(0))
-            return stop("cannot write tasks.txt\n")
-        case Ending(code):
-            return os.Next(s, os.Done(code))
-
-program tasks = os.Program(start, step)
-
-# What is written is read again as the same tasks.
-law comesBack(tasks: List[Task]):
-    require all(not '\n' in t.text for t in tasks)
-    ensure read(write(tasks, len(tasks))) == tasks
-
-fn written(ask: os.Ask) -> Bytes:
-    match ask:
-        case Write(path, data):
-            return data
-        case _:
-            return ""
+# data is what the file has, and nothing if there is none.
+fn answer(args: List[Bytes], data: Bytes) -> Answer:
+    return perform(command(args), read(data))
 
 # Whatever the arguments are and whatever the file has, a new file has every
 # task of the old one.
 law noTaskIsLost(args: List[Bytes], data: Bytes):
-    asked = step(Reading(command(args)), os.Got(data)).ask
+    given = answer(args, data)
     before = read(data)
-    after = read(written(asked))
-    ensure not asked is Write or len(before) <= len(after) and all(after[i].text == before[i].text for i in range(len(before)))
-
-# If the file is there and cannot be read, it stays as it is.
-law unreadIsUntouched(args: List[Bytes], why: errors.Problem):
-    require not why is NotFound
-    ensure step(Reading(command(args)), os.Failed(why)).ask is Warn
+    after = read(given.data)
+    ensure not given is Save
+        or len(before) <= len(after)
+            and all(after[i].text == before[i].text for i in range(len(before)))

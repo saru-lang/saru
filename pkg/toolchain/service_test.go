@@ -160,7 +160,7 @@ func serveShop(t *testing.T) *server {
 	return serveFiles(t, load(t, "../../examples/shop"))
 }
 
-// serveFiles runs the first service of a program.
+// serveFiles runs a program that takes a port and the file of its log.
 func serveFiles(t *testing.T, files map[string]string) *server {
 	t.Helper()
 	target := tested(t)
@@ -169,7 +169,7 @@ func serveFiles(t *testing.T, files map[string]string) *server {
 		t.Fatal(d)
 	}
 	// Freed memory is spoiled, so that using it shows.
-	code, err := executable(prog, prog.Services[0].Run, native.Options{CheckMemory: true, Target: target})
+	code, err := executable(prog, prog.Main, native.Options{CheckMemory: true, Target: target})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,9 +290,6 @@ use std.strconv
 
 type Notes(count: int, last: Bytes)
 
-fn none() -> Notes:
-    return Notes(0, "")
-
 fn look(n: Notes, r: http.Request) -> http.Response:
     return http.Response(200, http.Plain, [], strconv.intText(n.count) + ":" + n.last)
 
@@ -304,20 +301,41 @@ fn loaded(saved: Bytes) -> Option[Notes]:
         return None
     return Some(Notes(binary.big(saved, 0, 4), saved[4:]))
 
-service notes = http.Server(none, look, act, loaded)
+fn after(first: Notes, log: List[http.Request]) -> Notes:
+    decreases len(log)
+    if len(log) == 0:
+        return first
+    return act(after(first, log[:len(log) - 1]), log[len(log) - 1]).state
+
+type Notebook(notes: Notes) implements http.Server:
+    fn after(self, saved: Bytes, log: List[http.Request]) -> bool:
+        return self.notes == after(Notes(0, ""), log)
+            if saved == ""
+            else loaded(saved) is Some and self.notes == after(loaded(saved).value, log)
+
+    fn shown(self, r: http.Request) -> http.Response:
+        return look(self.notes, r)
+
+    fn answers(self, r: http.Request) -> http.Response:
+        return act(self.notes, r).answer
+
+    fn follows(self, was: Notebook, r: http.Request) -> bool:
+        return self.notes == act(was.notes, r).state
 `
 
-const notesCode = `type Notebook = Notes
-
-struct Notebook implements notes:
+const notesCode = `struct Notebook:
     count: int
     last: Bytes
 
-    self = Notes(self.count, self.last)
+    self = Notebook(Notes(self.count, self.last))
     invariant 0 <= self.count <= 1000000
 
-    fn start() -> Notebook:
+    fn empty() -> Notebook:
+        ensure result.after("", [])
         return Notebook(0, [])
+
+    proof goesOn(self, was: Notebook, saved: Bytes, log: List[http.Request], r: http.Request):
+        assert (log + [r])[:len(log)] == log
 
     fn look(self, r: http.Request) -> http.Response:
         mut body: Bytes = []
@@ -350,11 +368,20 @@ struct Notebook implements notes:
         return Some(Notebook(n, saved[4:].own()))
 `
 
-// The file of a service that saves its state stays short, and has all that was
+const notesMain = `use std.errors
+use std.net.http
+
+fn main(args: List[Bytes]) -> Result[Nothing, errors.Problem]:
+    if len(args) != 2:
+        return Err(errors.Invalid)
+    return http.serveLogged(args[0], args[1], Notebook.empty())
+`
+
+// The file of a server that saves its state stays short, and has all that was
 // answered whenever the server is killed.
 func TestServiceSavesItsState(t *testing.T) {
 	changeServer(t, "const longest = 67108864", "const longest = 2000")
-	s := serveFiles(t, map[string]string{"spec.sa": notesSpec, "notes.sa": notesCode})
+	s := serveFiles(t, map[string]string{"spec.sa": notesSpec, "notes.sa": notesCode, "main.sa": notesMain})
 	r := rand.New(rand.NewSource(4))
 	count, saved := 0, 0
 	for range 12 {
@@ -416,7 +443,7 @@ func TestServiceSavesItsState(t *testing.T) {
 	}
 	log[30] ^= 1 // what is damaged is not taken for a new beginning
 	os.WriteFile(s.log, log, 0o600)
-	if out, err := exec.Command(s.exe, fmt.Sprint(s.port), s.log).CombinedOutput(); err == nil || !strings.Contains(string(out), "the service ended") {
+	if out, err := exec.Command(s.exe, fmt.Sprint(s.port), s.log).CombinedOutput(); err == nil || !strings.Contains(string(out), "what came is broken") {
 		t.Errorf("a damaged file: %v, %s", err, out)
 	}
 }

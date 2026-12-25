@@ -569,15 +569,6 @@ func (f *Fn) Output() Param {
 	return Param{}
 }
 
-// Service is a service or a program of a spec, as Word says. Nothing implements
-// it when Run is nil.
-type Service struct {
-	Pos  Pos
-	Word string
-	Name string
-	Run  *Fn
-}
-
 // Foreign says that a file is not one of the package at hand.
 func Foreign(file string) bool {
 	return strings.HasPrefix(file, "std/") || strings.HasPrefix(file, "../") || strings.Contains(file, "@")
@@ -589,7 +580,8 @@ type Program struct {
 	Specs []*Spec
 	Fns   []*Fn
 
-	Services []Service
+	// Main is what the system calls, if this is a program.
+	Main *Fn
 	// Bits is ahead of the names of the defs of std.math.bits, which say what
 	// the operations on bits mean.
 	Bits string

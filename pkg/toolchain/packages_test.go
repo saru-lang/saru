@@ -284,7 +284,7 @@ func refused(t *testing.T, dir, want string) {
 	before := text(t, mod) + text(t, sum)
 	_, check := Check(dir)
 	_, build := Build(dir, "four", filepath.Join(t.TempDir(), "four"), native.Options{Target: Host()})
-	_, run := Run(dir, "four", native.Options{}, []string{"1"})
+	_, run := Run(dir, Entry{"four", "four"}, native.Options{}, []string{"1"})
 	_, _, perf := Perf(dir, "four", []string{"1"}, nil)
 	for i, err := range []error{check, build, run, perf} {
 		if err == nil || !strings.Contains(err.Error(), want) {

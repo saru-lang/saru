@@ -17,7 +17,7 @@ import (
 	"github.com/saru-lang/saru/std"
 )
 
-// tool builds the first program of a package. Freed memory is spoiled and a
+// tool builds the program in a directory. Freed memory is spoiled and a
 // leak ends the program with a code of its own.
 func tool(t *testing.T, dir string) string {
 	t.Helper()
@@ -26,7 +26,7 @@ func tool(t *testing.T, dir string) string {
 	if d != nil {
 		t.Fatal(d)
 	}
-	code, err := executable(prog, prog.Services[0].Run, native.Options{CheckMemory: true, Target: target})
+	code, err := executable(prog, prog.Main, native.Options{CheckMemory: true, Target: target})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,14 +97,14 @@ func TestProgramsReachTheSystem(t *testing.T) {
 		{"list a file", "", "write a x|list a|remove a|remove a", "fine|failed it is no directory|fine|failed not found", 0},
 		{"no path", "", "read |write  x|list ", "failed not found|failed not found|failed not found", 0},
 		{"input", "typed", "input|input", "got typed|got ", 0},
-		{"environment", "", "variable GREETING|variable EMPTY|variable GREET|variable ", "got hello=you|got |failed not found|failed not found", 0},
+		{"environment", "", "variable GREETING|variable EMPTY|variable GREET|variable ", "got hello=you|got |none|none", 0},
 		{"code", "", "done 7|now", "", 7},
 		{"no such code", "", "done 256", "", 255},
-		{"connection", "", "connect 127.0.0.1 " + port + "|send hey|receive|receive|close|close", "opened|fine|got HEY|got |fine|failed error 9", 0},
-		{"named host", "", "connect localhost " + port + "|send x|receive", "opened|fine|got X", 0},
-		{"nobody there", "", "connect localhost " + unused, "failed connection refused", 0},
-		{"no such port", "", "connect localhost 65536", "failed this makes no sense", 0},
-		{"no such host", "", "connect 1.2.3.256 80|connect a..b 80|connect  80", "failed unknown host|failed unknown host|failed unknown host", 0},
+		{"connection", "", "talk 127.0.0.1:" + port + " hey", "got HEY", 0},
+		{"named host", "", "talk localhost:" + port + " x", "got X", 0},
+		{"nobody there", "", "talk localhost:" + unused + " x", "failed connection refused", 0},
+		{"no such port", "", "talk localhost:65536 x", "failed this makes no sense", 0},
+		{"no such host", "", "talk 1.2.3.256:80 x|talk a..b:80 x", "failed unknown host|failed unknown host", 0},
 		{"much", "", "write a " + long + "|read a", "fine|got " + long, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -114,12 +114,12 @@ func TestProgramsReachTheSystem(t *testing.T) {
 					word, rest, _ := strings.Cut(a, " ")
 					args = append(args, word)
 					switch word {
-					case "write", "append", "rename", "connect":
+					case "write", "append", "rename", "talk":
 						x, y, _ := strings.Cut(rest, " ")
 						args = append(args, x, y)
 					case "part":
 						args = append(args, strings.Split(rest, " ")...)
-					case "input", "receive", "close", "now":
+					case "input", "now":
 					default:
 						args = append(args, rest)
 					}

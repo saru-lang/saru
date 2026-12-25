@@ -3,7 +3,6 @@ package toolchain
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -55,11 +54,6 @@ func Perf(dir, fn string, args []string, input io.Reader) (*Result, *Profile, er
 	r, f, err := proved(dir, fn)
 	if f == nil {
 		return r, nil, err
-	}
-	for _, s := range r.program.Services {
-		if s.Run == f && s.Word == "service" {
-			return nil, nil, errors.New("a service does not end, so perf cannot measure it")
-		}
 	}
 	tmp, err := os.MkdirTemp("", "saru-perf")
 	if err != nil {

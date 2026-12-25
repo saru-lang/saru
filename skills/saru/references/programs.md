@@ -1,4 +1,4 @@
-# Packages, programs and services
+# Packages, programs and servers
 
 ## Packages
 
@@ -25,6 +25,29 @@ After a change to a `saru.mod` by hand, `saru add` brings `saru.sum` up to date.
 - To publish a version, push a tag such as `v1.2.0`. A package that others fetch cannot need a `../` path.
 - A package cannot use `std.syscall`, so one that has to do with the outside, such as a database client, describes the conversation: from its state and the bytes that came, it computes the next state and the bytes to send. The program that uses it does the sending through `std.os`.
 
+## Programs
+
+A directory with a file `main.sa` is a program, and any other is a library. The program begins at the function `main` of that file:
+
+```python
+use std.errors
+use std.os
+
+fn main(args: List[Bytes]) -> Result[Nothing, errors.Problem]:
+    for i in range(len(args)):
+        data = try os.read(args[i])
+        try os.output().write(data)
+    return Ok
+```
+
+`args` are the arguments after the program's name. A `main` that gives a `Result` ends with 0, or tells why it failed on the standard error and ends with 1. One that gives an `int` chooses the code itself, from 0 to 255, and one that gives nothing ends with 0.
+
+`main` promises nothing, because nobody calls it, so `spec.sa` cannot declare it, and a directory that has no other promises needs no `spec.sa`. It is proved like all code: it has to meet the `require` of whatever it calls. Keep it to reading, calling and writing, and put what matters into functions with promises, as `examples/tasks` does. Its `answer` says what the new file has, and a `law` that no task is lost.
+
+`saru run DIR ARGUMENTS` proves and runs it, and `saru build DIR` writes an executable. `saru perf` with the arguments of `run` shows which lines take the time. Time spent in the runtime, such as copying or growing a sequence, counts for the line that caused it. An input that keeps the program busy for 50 ms or more gives the clearest picture.
+
+Several programs that share code are directories next to each other, whose `saru.mod` names the library, as in `stock = ../stock`.
+
 ## Files in a program
 
 `embed("logo.png")` in code is what a file of the package holds, as a `view Bytes`. The path is written out and starts at the directory of the file that names it. `embed("assets/")`, with `/` at its end, is a tar archive of all files below a directory, except those whose names, or the names of whose directories, begin with a dot. The bytes are part of the program, so nothing is read when it runs, and of a package that others fetch they come along. `tar.open(io.Buffer.of(embed("assets/")))` from `std.archive.tar` makes a tree of such a directory, where `read` and `list` find its files.
@@ -33,47 +56,11 @@ A proof knows how many bytes there are, but not which. `spec.sa` cannot name suc
 
 ## Functions as programs
 
-`saru build DIR FUNCTION` makes an executable of a function that `spec.sa` declares. An `int` parameter is read from an argument, a `Bytes` parameter from the file its argument names (`-` is standard input), and a last `List[int]` parameter from all remaining arguments. The result is printed.
-
-`saru run DIR FUNCTION ARGUMENTS` builds and runs it in one step, and `saru perf` with the same arguments shows which lines take the time. Time spent in the runtime, such as copying or growing a sequence, counts for the line that caused it. An input that keeps the program busy for 50 ms or more gives the clearest picture.
+In a directory without `main.sa`, `run`, `build` and `perf` take the name of a function that `spec.sa` declares after `DIR`. An `int` parameter is read from an argument, a `Bytes` parameter from the file its argument names (`-` is standard input), and a last `List[int]` parameter from all remaining arguments. The result is printed.
 
 A `require` is checked when the program starts, so it may use only comparisons of numbers and lengths.
 
-A program exits with 2 when its arguments cannot be read, 3 when they break its `require`, 4 when memory runs out, 5 when the stack does, 6 when a service cannot use its port or its log, 7 when every task [waits](tasks.md#when-every-task-waits), and 8 when the processor is older than x86-64-v3. With `--check-memory`, `run` and `build` make a program that also overwrites freed memory and exits with 9 if any is left at the end. `build --target` builds for another system: `macos-arm64`, `linux-arm64` or `linux-x86-64`.
-
-## Programs that use the system
-
-A function of the kind above only computes. A program that reads and writes files, talks over the network or needs the time is declared in `spec.sa`, as a function of its state and of what happened last:
-
-```python
-use std.os
-
-type State = Fresh | Showing | Ending(code: int)
-
-fn start() -> State:
-    return Fresh
-
-fn step(s: State, e: os.Event) -> os.Next[State]:
-    match s:
-        case Fresh:
-            return os.Next(Showing, os.Read("notes.txt"))
-        case Showing:
-            match e:
-                case Got(data):
-                    return os.Next(Ending(0), os.Print(data))
-                case _:
-                    return os.Next(Ending(1), os.Warn("cannot read notes.txt\n"))
-        case Ending(code):
-            return os.Next(s, os.Done(code))
-
-program notes = os.Program(start, step)
-```
-
-`step` gives the next state and one thing to ask of the system. The first event is `Begin` with the arguments, and each later event tells how the last request turned out. `std/os/spec.sa` lists all requests and events. That of a request that failed is `Failed(why)`, where `why` is a `Problem` of `std.errors`. Those for the network, the clock and random bytes are in `std.net`, `std.time` and `std.crypto.rand`, as in `os.Net(net.Connect("example.com", 80))`. The implementation is a struct that `implements notes` and has `start` and `step`, and stands for the state. `examples/tasks` shows one.
-
-Laws can speak of `step`, and of `notesAfter(events)`, the state after any events. That is how `examples/tasks` states that no answer of the system makes it lose a task.
-
-`saru run DIR notes ARGUMENTS` passes the arguments on. The program ends with the code in `Done`, which it chooses besides those above.
+A program exits with 2 when its arguments cannot be read, 3 when they break its `require`, 4 when memory runs out, 5 when the stack does, 7 when every task [waits](tasks.md#when-every-task-waits), and 8 when the processor is older than x86-64-v3. With `--check-memory`, `run` and `build` make a program that also overwrites freed memory and exits with 9 if any is left at the end. `build --target` builds for another system: `macos-arm64`, `linux-arm64` or `linux-x86-64`.
 
 ## Servers
 
@@ -128,33 +115,35 @@ To ask other servers, `http.get(address)` gives the reply to a single request. `
 
 For HTTPS, `tls.identity` makes an identity from the bytes of a file with certificates and one with their key, both in PEM. `http.listenAndServeSecure(address, tls.config([id], []), h)` then serves with it, and `http.serveSecure` takes a listener. Clients that know HTTP/2 use it, unless the second argument of `tls.config` names protocols without `h2`. With several identities, a client is shown the one for the host that it asks for. `clients` in a `tls.Config` says which clients have to show a certificate, and with `keys` a client that comes back is known by a ticket. A client that shows a certificate, trusts others than the system does, or comes back with a ticket gives `net.Terms` to `net.dialSecureWith`, or to `secureBy` of an `http.Client`.
 
-A service, below, is the choice when the state must survive a restart or laws are to speak of it. It answers one request after the other.
+When the state must survive a restart, or laws are to speak of it, the choice is a server [that keeps its state](#servers-that-keep-their-state), which answers one request after the other.
 
-## Services
+## Servers that keep their state
 
-A line in `spec.sa` makes a service of three functions of that file:
+`http.serveLogged(place, file, first)` adds each request that may change something to a file, and syncs the file before it sends the answer. When it starts, it takes the state `first`, does the requests in the file again and drops an incomplete one at the end. Both are proved, on the contracts of `std/syscall`. The place is a port, which answers this machine only, or an address with a port, such as `0.0.0.0:8080`, which lets others in.
 
-```python
-use std.net.http
-
-service online = http.Server(openShop, look, act)
-```
-
-`openShop()` is the state at the start. `look(state, request)` answers a `GET` or `HEAD` and changes nothing. `act(state, request)` answers any other request and gives an `http.Step` with the new state. The implementation is a struct that `implements online` and has `start`, `look` and `act`, and stands for the state. `examples/shop/online.sa` shows one.
-
-`saru run DIR online 8080 shop.log` starts it, with its port and the file of its log. A port alone answers this machine only, and `0.0.0.0:8080` lets others in. A connection that does nothing for a minute is closed.
-
-The server in `std.net.http` adds each request that may change something to the log, and syncs the log before it sends the answer. When it starts, it runs the requests in the log again and drops an incomplete one at the end. Both are proved, on the contracts of `std/syscall`.
-
-Such a log grows for as long as the service runs. With a fourth function the service saves its state now and then, and the log begins anew behind it:
+The state is a type that `implements http.Server`. `spec.sa` says what its answers are, and which state a list of requests leads to:
 
 ```python
-fn loaded(saved: Bytes) -> Option[Notes]:
-    if len(saved) < 4:
-        return None
-    return Some(Notes(binary.big(saved, 0, 4), saved[4:]))
+fn after(log: List[http.Request]) -> Shop:
+    decreases len(log)
+    if len(log) == 0:
+        return openShop()
+    return act(after(log[:len(log) - 1]), log[len(log) - 1]).state
 
-service notes = http.Server(none, look, act, loaded)
+type Online(shop: Shop) implements http.Server:
+    fn after(self, saved: Bytes, log: List[http.Request]) -> bool:
+        return saved == "" and self.shop == after(log)
+
+    fn shown(self, r: http.Request) -> http.Response:
+        return look(self.shop, r)
+
+    fn answers(self, r: http.Request) -> http.Response:
+        return act(self.shop, r).answer
+
+    fn follows(self, was: Online, r: http.Request) -> bool:
+        return self.shop == act(was.shop, r).state
 ```
 
-`loaded` says which state a saved text stands for. The struct then has `save(self) -> Option[Bytes]`, which is proved to give a text that stands for its state, or `None` when it cannot, and `load(saved: Bytes) -> Option[Self]`, which reads one. Laws still speak of `notesAfter(log)`, for the state that a saved text gives is one that requests have led to.
+Here `look(shop, request)` gives the answer to a `GET` or `HEAD`, which changes nothing, and `act(shop, request)` an `http.Step` with the next state and the answer to any other request. A `law` can then promise something of `after(log)` for every `log`, which holds however often the server starts again. The `struct` has `look` and `act`, which compute the answers, and the proof `goesOn`. `examples/shop` shows all of it.
+
+The file grows for as long as the server runs, unless the struct can save its state. `save(self) -> Option[Bytes]` gives a text that stands for the state, and `load(saved: Bytes) -> Option[Self]` reads one. `after` then says which states a text and the requests behind it lead to, and now and then the file begins anew with such a text. A struct that gives `None` from both keeps all requests.

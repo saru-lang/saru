@@ -650,16 +650,6 @@ func (c *Compiler) length() {
 	c.Addi(1, 1, 1)
 	c.Cbnz(2, "length more")
 	c.Ret()
-	// count gives how many words there are from x0 to a zero.
-	c.Label("count")
-	c.Mov(1, 0)
-	c.Load(0, 0)
-	c.Label("count more")
-	c.LdrIndex(2, 1, 0)
-	c.Addi(0, 0, 1)
-	c.Cbnz(2, "count more")
-	c.Subi(0, 0, 1)
-	c.Ret()
 }
 
 // printInt writes x0 in decimal.

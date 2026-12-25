@@ -160,9 +160,8 @@ type module struct {
 	contracts  []*fnDecl          // what that file says of functions that change something
 	uses       map[string]token   // short name to module path
 	seen       map[string]*module // what uses names
-	services   []*service
-	embedded   map[string]bool // the paths whose files the module has
-	language   bool            // whether it declares what belongs to the language
+	embedded   map[string]bool    // the paths whose files the module has
+	language   bool               // whether it declares what belongs to the language
 }
 
 var reserved = map[string]bool{}
@@ -174,7 +173,7 @@ func init() {
 	for _, w := range strings.Fields(`
 		fn impl law type struct interface proof mut take view private if elif else while for in range
 		return break pass require ensure invariant decreases implements assert and or not
-		all any old len int bool float u8 u16 u32 u64 List Bytes true false result match case is const use service extern parallel try`) {
+		all any old len int bool float u8 u16 u32 u64 List Bytes true false result match case is const use extern parallel try`) {
 		reserved[w] = true
 	}
 }
@@ -577,7 +576,7 @@ func (p *parser) file() {
 			at++
 		}
 		name := p.toks[min(at, len(p.toks)-1)].text
-		if private && (t.text == "use" || t.text == "service" || t.text == "program") {
+		if private && (t.text == "use") {
 			core.Fail(t.pos, "syntax", "%s cannot be private", t.text)
 		}
 		p.open(name, private)
@@ -592,9 +591,6 @@ func (p *parser) file() {
 			p.declareType()
 		case "interface":
 			p.interfaces()
-		case "service", "program":
-			p.next()
-			p.service(t.pos, t.text)
 		case "law":
 			p.law()
 		case steady:
