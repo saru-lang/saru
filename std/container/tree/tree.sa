@@ -1,0 +1,1935 @@
+use std.cmp
+use std.map
+use std.syscall
+
+# More entries than any memory has room for, and how a program ends without memory.
+const most = 0x2000000000000000
+const noMemory = 4
+
+struct Tree[K: cmp.Ordered, V]:
+    root: Node[K, V]
+
+    self = flat(self.root)
+    invariant wf(self.root)
+
+    impl new() -> Tree[K, V]:
+        root: Node[K, V] = Node([], [], 0)
+        return Tree(root)
+
+    impl from(entries: List[map.Entry[K, V]]) -> Tree[K, V]:
+        root = build(entries, 0, len(entries))
+        assert flat(root) == entries
+        return Tree(root)
+
+    impl len(self) -> int:
+        return self.root.count
+
+    impl at(self, i: int) -> view map.Entry[K, V]:
+        return entryAt(self.root, i)
+
+    impl slice(self, i: int, j: int) -> List[map.Entry[K, V]]:
+        empty: List[map.Entry[K, V]] = []
+        return collect(self.root, i, j, empty)
+
+    impl search(self, key: K) -> int:
+        spot = seek(self.root, key)
+        return spot.at
+
+    impl find(self, key: K) -> Option[int]:
+        spot = seek(self.root, key)
+        if spot.there:
+            return Some(spot.at)
+        return None
+
+    impl get(self, key: K, missing: V) -> view V from self, missing:
+        return lookup(self.root, key, missing)
+
+    impl put(mut self, key: K, take value: V):
+        proof:
+            before = flat(self.root)
+            putOrdered(before, key, value)
+        checkSize(self.root)
+        added = insert(mut self.root, key, value)
+        if len(self.root.entries) > 32:
+            total = self.root.count
+            first = self.root.replace(Node([], [], 0))
+            proof:
+                was = first
+            grown = Node([], [first], total)
+            assert kids(grown) == [flat(was)]
+            proof:
+                single(kids(grown), grown.entries)
+            assert flat(grown) == flat(was)
+            assert wf(grown)
+            self.root = splitChild(grown, 0)
+
+    impl setValue(mut self, i: int, take value: V):
+        proof:
+            before = flat(self.root)
+        setAt(mut self.root, i, value)
+        proof:
+            sameKeysOrdered(before, flat(self.root))
+
+    impl remove(mut self, key: K) -> bool:
+        spot = seek(self.root, key)
+        if spot.there:
+            removed = self.removeAt(spot.at)
+            return true
+        return false
+
+    impl removeAt(mut self, i: int) -> map.Entry[K, V]:
+        proof:
+            before = flat(self.root)
+            dropOrdered(before, i)
+        checkSize(self.root)
+        top = self.root.replace(Node([], [], 0))
+        got = takeAt(top, i)
+        match take got:
+            case Taken(node, out):
+                self.root = lift(node)
+                return out
+
+    impl clear(mut self):
+        self.root = Node([], [], 0)
+
+# A count stays far from the largest int. No memory has room for that many
+# entries, but only the program itself can say so.
+fn checkSize[K, V](n: Node[K, V]):
+    require wf(n)
+    ensure len(flat(n)) < most
+    if n.count >= most:
+        syscall.exit(noMemory)
+
+# The entries of all children, with those of the node between them.
+fn flat[K, V](n: Node[K, V]) -> List[map.Entry[K, V]]:
+    decreases size(n), 1
+    if len(n.children) == 0:
+        return n.entries
+    return glue(kids(n), n.entries)
+
+fn glue[T](ps: List[List[T]], es: List[T]) -> List[T]:
+    if len(ps) == 0:
+        return []
+    return ps[0] + tail(ps[1:], es)
+
+# Each entry ahead of its part.
+fn tail[T](ps: List[List[T]], es: List[T]) -> List[T]:
+    decreases len(es)
+    if len(es) == 0 or len(ps) == 0:
+        return []
+    return [es[0]] + ps[0] + tail(ps[1:], es[1:])
+
+fn wf[K, V](n: Node[K, V]) -> bool:
+    decreases size(n)
+    return n.count == len(flat(n))
+        and (len(n.children) == 0 or len(n.children) == len(n.entries) + 1)
+        and all(wf(c) for c in n.children)
+
+# A node for the entries from lo up to hi, with all leaves about equally deep.
+fn build[K, V](entries: List[map.Entry[K, V]], lo: int, hi: int) -> Node[K, V]:
+    require 0 <= lo <= hi <= len(entries)
+    ensure wf(result) and flat(result) == entries[lo:hi]
+    decreases hi - lo
+    n = hi - lo
+    if n <= 32:
+        mut own: List[map.Entry[K, V]] = []
+        own.append(entries[lo:hi])
+        return Node(own, [], n)
+    parts = 32 if n >= 543 else (n + 1) // 17
+    mut es: List[map.Entry[K, V]] = []
+    mut cs: List[Node[K, V]] = []
+    mut pos = lo
+    proof:
+        mut ps: List[List[map.Entry[K, V]]] = []
+    for c in range(parts - 1):
+        invariant lo <= pos <= hi and hi - pos >= parts - 1 - c
+        invariant len(es) == c and len(cs) == c and len(ps) == c
+        invariant all(wf(x) for x in cs) and ps == [flat(x) for x in cs]
+        invariant head(ps, es) == entries[lo:pos]
+        size = (hi - pos - (parts - 1 - c)) // (parts - c)
+        child = build(entries, pos, pos + size)
+        sep = entries[pos + size].clone()
+        proof:
+            headAdd(ps, es, flat(child), sep)
+            joinSlices(entries, lo, pos, pos + size)
+            joinSlices(entries, lo, pos + size, pos + size + 1)
+            assert entries[pos + size:pos + size + 1] == [sep]
+            ps = ps + [flat(child)]
+        cs.push(child)
+        es.push(sep)
+        pos += size + 1
+    last = build(entries, pos, hi)
+    proof:
+        all1 = ps + [flat(last)]
+        cut(all1, es, len(es))
+        assert all1[:len(es)] == ps and es[:len(es)] == es
+        assert tail(all1[len(es) + 1:], es[len(es):]) == []
+        joinSlices(entries, lo, pos, hi)
+        assert glue(all1, es) == entries[lo:hi]
+    cs.push(last)
+    out = Node(es, cs, n)
+    assert kids(out) == all1
+    assert flat(out) == entries[lo:hi]
+    assert len(flat(out)) == n
+    assert all(wf(x) for x in cs)
+    return out
+
+# Each part ahead of its entry.
+fn head[T](ps: List[List[T]], es: List[T]) -> List[T]:
+    decreases len(es)
+    if len(es) == 0 or len(ps) == 0:
+        return []
+    return ps[0] + [es[0]] + head(ps[1:], es[1:])
+
+proof headAdd[T](ps: List[List[T]], es: List[T], x: List[T], e: T):
+    require len(ps) == len(es)
+    ensure head(ps + [x], es + [e]) == head(ps, es) + x + [e]
+    k = len(es)
+    qs = ps + [x]
+    fs = es + [e]
+    headStep(qs, fs, k)
+    assert qs[:k + 1] == qs and fs[:k + 1] == fs
+    assert qs[:k] == ps and fs[:k] == es
+
+proof headStep[T](ps: List[List[T]], es: List[T], k: int):
+    require 0 <= k < len(es) and k < len(ps)
+    ensure head(ps[:k + 1], es[:k + 1]) == head(ps[:k], es[:k]) + ps[k] + [es[k]]
+    decreases k
+    if k == 0:
+        assert head(ps[:0], es[:0]) == []
+        assert head(ps[:1][1:], es[:1][1:]) == []
+    else:
+        ps1 = ps[1:]
+        es1 = es[1:]
+        headStep(ps1, es1, k - 1)
+        assert ps[:k + 1][1:] == ps1[:k]
+        assert es[:k + 1][1:] == es1[:k]
+        assert ps[:k][1:] == ps1[:k - 1]
+        assert es[:k][1:] == es1[:k - 1]
+        assert ps1[k - 1] == ps[k] and es1[k - 1] == es[k]
+
+proof joinSlices[T](t: List[T], a: int, b: int, c: int):
+    require 0 <= a <= b <= c <= len(t)
+    ensure t[a:b] + t[b:c] == t[a:c]
+    pass
+
+proof cut[T](ps: List[List[T]], es: List[T], j: int):
+    require len(ps) == len(es) + 1 and 0 <= j < len(ps)
+    ensure glue(ps, es) == head(ps[:j], es[:j]) + ps[j] + tail(ps[j + 1:], es[j:])
+    decreases j
+    if j == 0:
+        assert head(ps[:0], es[:0]) == []
+        assert es[0:] == es
+    else:
+        ps1 = ps[1:]
+        es1 = es[1:]
+        cut(ps1, es1, j - 1)
+        assert ps1[j - 1] == ps[j]
+        assert ps1[j:] == ps[j + 1:]
+        assert es1[j - 1:] == es[j:]
+        assert ps1[:j - 1] == ps[:j][1:]
+        assert es1[:j - 1] == es[:j][1:]
+        assert head(ps[:j], es[:j]) == ps[0] + [es[0]] + head(ps1[:j - 1], es1[:j - 1])
+        unfold(ps1, es)
+
+proof unfold[T](ps: List[List[T]], es: List[T]):
+    require len(ps) > 0 and len(es) > 0
+    ensure tail(ps, es) == [es[0]] + glue(ps, es[1:])
+    rest = tail(ps[1:], es[1:])
+    assert tail(ps, es) == [es[0]] + ps[0] + rest
+    assert glue(ps, es[1:]) == ps[0] + rest
+
+fn entryAt[K, V](n: Node[K, V], i: int) -> view map.Entry[K, V]:
+    require wf(n) and 0 <= i < len(flat(n))
+    ensure result == flat(n)[i]
+    decreases size(n)
+    if len(n.children) == 0:
+        return n.entries[i]
+    way = walk(n, i)
+    j = way.child
+    proof:
+        arrive(n, j, way.rest)
+    if way.rest < n.children[j].count:
+        return entryAt(n.children[j], way.rest)
+    return n.entries[j]
+
+fn walk[K, V](n: Node[K, V], i: int) -> Way:
+    require wf(n) and len(n.children) > 0 and 0 <= i < n.count
+    ensure 0 <= result.child <= len(n.entries)
+    ensure 0 <= result.rest <= len(flat(n.children[result.child]))
+    ensure result.rest < len(flat(n.children[result.child])) or result.child < len(n.entries)
+    ensure i == len(head(kids(n)[:result.child], n.entries[:result.child])) + result.rest
+    mut j = 0
+    mut rest = i
+    proof:
+        assert head(kids(n)[:0], n.entries[:0]) == []
+    while rest > n.children[j].count:
+        invariant 0 <= j <= len(n.entries) and 0 <= rest
+        invariant i == len(head(kids(n)[:j], n.entries[:j])) + rest
+        decreases len(n.entries) - j
+        proof:
+            cut(kids(n), n.entries, j)
+            if j == len(n.entries):
+                assert tail(kids(n)[j + 1:], n.entries[j:]) == []
+                assert false
+            headStep(kids(n), n.entries, j)
+        rest -= n.children[j].count + 1
+        j += 1
+    proof:
+        cut(kids(n), n.entries, j)
+        if j == len(n.entries):
+            assert tail(kids(n)[j + 1:], n.entries[j:]) == []
+    return Way(j, rest)
+
+# Where the walk ends, seen in the whole.
+proof arrive[K, V](n: Node[K, V], j: int, rest: int):
+    require wf(n) and len(n.children) > 0 and 0 <= j <= len(n.entries)
+    require 0 <= rest <= len(flat(n.children[j]))
+    require rest < len(flat(n.children[j])) or j < len(n.entries)
+    ensure len(head(kids(n)[:j], n.entries[:j])) + rest < len(flat(n))
+    ensure flat(n)[len(head(kids(n)[:j], n.entries[:j])) + rest]
+        == (flat(n.children[j])[rest] if rest < len(flat(n.children[j])) else n.entries[j])
+    cut(kids(n), n.entries, j)
+    assert kids(n)[j] == flat(n.children[j])
+    if rest == len(flat(n.children[j])):
+        entryPlace(kids(n), n.entries, j)
+
+# The entry at i of the node stands behind the child at i.
+proof entryPlace[T](ps: List[List[T]], es: List[T], i: int):
+    require len(ps) == len(es) + 1 and 0 <= i < len(es)
+    ensure len(head(ps[:i], es[:i])) + len(ps[i]) < len(glue(ps, es))
+    ensure glue(ps, es)[len(head(ps[:i], es[:i])) + len(ps[i])] == es[i]
+    cut(ps, es, i)
+    r = tail(ps[i + 1:], es[i:])
+    assert es[i:][0] == es[i] and len(ps[i + 1:]) > 0
+    assert r[0] == es[i]
+
+# Appends the entries at the places from i up to j.
+fn collect[K, V](
+    n: Node[K, V], i: int, j: int, take start: List[map.Entry[K, V]]
+) -> List[map.Entry[K, V]]:
+    require wf(n) and 0 <= i <= j <= len(flat(n))
+    ensure result == start + flat(n)[i:j]
+    decreases size(n)
+    proof:
+        first = start
+    mut out = start
+    if len(n.children) == 0:
+        out.append(n.entries[i:j])
+        return out
+    mut before = 0
+    proof:
+        assert head(kids(n)[:0], n.entries[:0]) == []
+        assert clip(head(kids(n)[:0], n.entries[:0]), i, j) == []
+    for c in range(len(n.entries)):
+        invariant before == len(head(kids(n)[:c], n.entries[:c])) and 0 <= before <= n.count
+        invariant out == first + clip(head(kids(n)[:c], n.entries[:c]), i, j)
+        proof:
+            headStep(kids(n), n.entries, c)
+            cut(kids(n), n.entries, c + 1)
+            done = head(kids(n)[:c], n.entries[:c])
+            part = flat(n.children[c])
+            assert kids(n)[c] == part
+            clipAdd(done, part, i, j)
+            clipAdd(done + part, [n.entries[c]], i, j)
+        size = n.children[c].count
+        proof:
+            assert wf(n.children[c])
+            was = out
+        if i < before + size and before < j and i < j:
+            lo = i - before if i > before else 0
+            hi = j - before if j - before < size else size
+            proof:
+                assert part == flat(n.children[c]) and len(part) == size and len(done) == before
+                assert lo == less(i, len(done))
+                assert part[lo:hi] == clip(part, less(i, len(done)), less(j, len(done)))
+            out = collect(n.children[c], lo, hi, out)
+            assert out == was + clip(part, less(i, len(done)), less(j, len(done)))
+        assert out == was + clip(part, less(i, len(done)), less(j, len(done)))
+        if i <= before + size and before + size < j:
+            out.push(n.entries[c].clone())
+        assert out
+            == was
+                + clip(part, less(i, len(done)), less(j, len(done)))
+                + clip([n.entries[c]], less(i, len(done + part)), less(j, len(done + part)))
+        before += size + 1
+    last = len(n.entries)
+    proof:
+        cut(kids(n), n.entries, last)
+        assert tail(kids(n)[last + 1:], n.entries[last:]) == []
+        done = head(kids(n)[:last], n.entries[:last])
+        assert kids(n)[last] == flat(n.children[last])
+        clipAdd(done, flat(n.children[last]), i, j)
+        assert flat(n) == done + flat(n.children[last])
+        assert clip(flat(n), i, j) == flat(n)[i:j]
+    size = n.children[last].count
+    proof:
+        assert wf(n.children[last])
+        was = out
+    if i < before + size and before < j and i < j:
+        lo = i - before if i > before else 0
+        hi = j - before if j - before < size else size
+        out = collect(n.children[last], lo, hi, out)
+    assert out == was + clip(flat(n.children[last]), less(i, before), less(j, before))
+    return out
+
+# The part of t from i up to j, as far as t goes.
+fn clip[T](t: List[T], i: int, j: int) -> List[T]:
+    require 0 <= i <= j
+    return t[i if i < len(t) else len(t):j if j < len(t) else len(t)]
+
+proof clipAdd[T](a: List[T], b: List[T], i: int, j: int):
+    require 0 <= i <= j
+    ensure clip(a + b, i, j) == clip(a, i, j) + clip(b, less(i, len(a)), less(j, len(a)))
+    t = a + b
+    n = len(a)
+    x = less(i, n) if less(i, n) < len(b) else len(b)
+    y = less(j, n) if less(j, n) < len(b) else len(b)
+    lo = i if i < len(t) else len(t)
+    hi = j if j < len(t) else len(t)
+    assert clip(t, i, j) == t[lo:hi]
+    assert clip(b, less(i, n), less(j, n)) == b[x:y]
+    if hi <= n:
+        assert t[lo:hi] == a[lo:hi]
+        assert b[x:y] == []
+        assert clip(a, i, j) == a[lo:hi]
+    elif lo >= n:
+        assert t[lo:hi] == b[x:y]
+        assert clip(a, i, j) == []
+    else:
+        assert t[lo:hi] == a[lo:n] + b[0:y]
+        assert clip(a, i, j) == a[lo:n]
+
+fn less(i: int, n: int) -> int:
+    return i - n if i > n else 0
+
+fn seek[K: cmp.Ordered, V](n: Node[K, V], key: K) -> Spot:
+    require wf(n) and isInOrder(flat(n))
+    ensure result.at == place(flat(n), key, len(flat(n))) and 0 <= result.at <= n.count
+    ensure result.there == (find(flat(n), key) is Some)
+    ensure not result.there or find(flat(n), key) == Some(result.at)
+    decreases size(n)
+    i = lower(n.entries, key)
+    there = i < len(n.entries) and n.entries[i].key == key
+    if len(n.children) == 0:
+        proof:
+            es = n.entries
+            placeAt(es, key, i)
+        return Spot(i, there)
+    before = skip(n, i)
+    if there:
+        here = before + n.children[i].count
+        proof:
+            entryPlace(kids(n), n.entries, i)
+            hit(flat(n), key, here)
+        return Spot(here, true)
+    proof:
+        around(n, i, key)
+        within(
+            head(kids(n)[:i], n.entries[:i]),
+            flat(n.children[i]),
+            tail(kids(n)[i + 1:], n.entries[i:]),
+            key
+        )
+    spot = seek(n.children[i], key)
+    return Spot(before + spot.at, spot.there)
+
+# The first place in entries whose key does not come before this one.
+fn lower[K: cmp.Ordered, V](es: List[map.Entry[K, V]], key: K) -> int:
+    ensure 0 <= result <= len(es)
+    ensure result == 0 or es[result - 1].key.before(key)
+    ensure result == len(es) or not es[result].key.before(key)
+    mut lo = 0
+    mut hi = len(es)
+    while lo < hi:
+        invariant 0 <= lo <= hi <= len(es)
+        invariant lo == 0 or es[lo - 1].key.before(key)
+        invariant hi == len(es) or not es[hi].key.before(key)
+        decreases hi - lo
+        mid = lo + (hi - lo) // 2
+        if es[mid].key.before(key):
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+proof placeAt[K: cmp.Ordered, V](t: List[map.Entry[K, V]], key: K, p: int):
+    require isInOrder(t) and 0 <= p <= len(t)
+    require p == 0 or t[p - 1].key.before(key)
+    require p == len(t) or not t[p].key.before(key)
+    ensure place(t, key, len(t)) == p
+    assert all(not t[j].key.before(key) for j in range(p, len(t))):
+        if j > p:
+            ordered(t, p, j)
+            t[p].key.leadsOn(t[j].key, key)
+    placeStops(t, key, p, len(t))
+
+proof ordered[K: cmp.Ordered, V](t: List[map.Entry[K, V]], i: int, j: int):
+    require isInOrder(t) and 0 <= i < j < len(t)
+    ensure t[i].key.before(t[j].key)
+    decreases j - i
+    assert t[j - 1].key.before(t[j].key)
+    if i < j - 1:
+        ordered(t, i, j - 1)
+        t[i].key.leadsOn(t[j - 1].key, t[j].key)
+
+proof placeStops[K: cmp.Ordered, V](t: List[map.Entry[K, V]], key: K, p: int, n: int):
+    require 0 <= p <= n <= len(t)
+    require p == 0 or t[p - 1].key.before(key)
+    require all(not t[j].key.before(key) for j in range(p, n))
+    ensure place(t, key, n) == p
+    decreases n - p
+    if n > p:
+        placeStops(t, key, p, n - 1)
+
+# How many of the entries are in the first i children and between them.
+fn skip[K, V](n: Node[K, V], i: int) -> int:
+    require wf(n) and len(n.children) > 0 and 0 <= i <= len(n.entries)
+    ensure result == len(head(kids(n)[:i], n.entries[:i]))
+    ensure result + len(flat(n.children[i])) <= n.count
+    proof:
+        ps = kids(n)
+        es = n.entries
+        cut(ps, es, i)
+    mut sum = 0
+    for k in range(i):
+        invariant sum == len(head(kids(n)[:k], n.entries[:k])) and sum <= n.count
+        proof:
+            headStep(kids(n), n.entries, k)
+            cut(kids(n), n.entries, k + 1)
+        sum += n.children[k].count + 1
+    return sum
+
+proof hit[K: cmp.Ordered, V](t: List[map.Entry[K, V]], key: K, p: int):
+    require isInOrder(t) and 0 <= p < len(t) and t[p].key == key
+    ensure place(t, key, len(t)) == p
+    ensure find(t, key) == Some(p)
+    key.oneWay(key)
+    if p > 0:
+        assert t[p - 1].key.before(t[p].key)
+    placeAt(t, key, p)
+
+# What the parts around the child at i are to a key that lower sends there.
+proof around[K: cmp.Ordered, V](n: Node[K, V], i: int, key: K):
+    require wf(n) and len(n.children) > 0 and 0 <= i <= len(n.entries) and isInOrder(flat(n))
+    require i == 0 or n.entries[i - 1].key.before(key)
+    require i == len(n.entries) or not n.entries[i].key.before(key) and n.entries[i].key != key
+    ensure flat(n)
+        == head(kids(n)[:i], n.entries[:i])
+            + flat(n.children[i])
+            + tail(kids(n)[i + 1:], n.entries[i:])
+    ensure isInOrder(flat(n.children[i]))
+    ensure i == 0
+        or head(kids(n)[:i], n.entries[:i])[
+            len(head(kids(n)[:i], n.entries[:i])) - 1
+        ].key.before(key)
+    ensure i > 0 or len(head(kids(n)[:i], n.entries[:i])) == 0
+    ensure i == len(n.entries) and len(tail(kids(n)[i + 1:], n.entries[i:])) == 0
+        or i < len(n.entries)
+            and len(tail(kids(n)[i + 1:], n.entries[i:])) > 0
+            and tail(kids(n)[i + 1:], n.entries[i:])[0] == n.entries[i]
+    ps = kids(n)
+    es = n.entries
+    cut(ps, es, i)
+    assert ps[i] == flat(n.children[i])
+    l = head(ps[:i], es[:i])
+    r = tail(ps[i + 1:], es[i:])
+    middleOrdered(l, ps[i], r)
+    if i > 0:
+        headStep(ps, es, i - 1)
+        assert l == head(ps[:i - 1], es[:i - 1]) + ps[i - 1] + [es[i - 1]]
+        assert l[len(l) - 1] == es[i - 1]
+    else:
+        assert l == []
+    if i < len(es):
+        assert es[i:][0] == es[i] and len(ps[i + 1:]) > 0
+        assert r[0] == es[i]
+    else:
+        assert r == []
+
+proof middleOrdered[K: cmp.Ordered, V](
+    l: List[map.Entry[K, V]], m: List[map.Entry[K, V]], r: List[map.Entry[K, V]]
+):
+    require isInOrder(l + m + r)
+    ensure isInOrder(m)
+    t = l + m + r
+    assert all(m[i - 1].key.before(m[i].key) for i in range(1, len(m))):
+        assert t[len(l) + i] == m[i]
+        assert t[len(l) + i - 1] == m[i - 1]
+
+# What holds of a key in a part of a table holds of it in the whole table.
+proof within[K: cmp.Ordered, V](
+    l: List[map.Entry[K, V]], m: List[map.Entry[K, V]], r: List[map.Entry[K, V]], key: K
+):
+    require isInOrder(l + m + r)
+    require len(l) == 0 or l[len(l) - 1].key.before(key)
+    require len(r) == 0 or not r[0].key.before(key) and r[0].key != key
+    ensure isInOrder(m)
+    ensure place(l + m + r, key, len(l + m + r)) == len(l) + place(m, key, len(m))
+    ensure (find(l + m + r, key) is None) == (find(m, key) is None)
+    ensure find(m, key) is None or find(l + m + r, key) == Some(len(l) + find(m, key).value)
+    t = l + m + r
+    middleOrdered(l, m, r)
+    q = place(m, key, len(m))
+    placeBounds(m, key, len(m))
+    p = len(l) + q
+    if q > 0:
+        assert t[p - 1] == m[q - 1]
+    elif len(l) > 0:
+        assert t[p - 1] == l[len(l) - 1]
+    if q < len(m):
+        assert t[p] == m[q]
+    elif len(r) > 0:
+        assert t[p] == r[0]
+    placeAt(t, key, p)
+
+proof placeBounds[K: cmp.Ordered, V](t: List[map.Entry[K, V]], key: K, n: int):
+    require 0 <= n <= len(t)
+    ensure place(t, key, n) == 0 or t[place(t, key, n) - 1].key.before(key)
+    ensure all(not t[j].key.before(key) for j in range(place(t, key, n), n))
+    decreases n
+    if n > 0 and not t[n - 1].key.before(key):
+        placeBounds(t, key, n - 1)
+
+fn lookup[K: cmp.Ordered, V](n: Node[K, V], key: K, missing: V) -> view V from n, missing:
+    require wf(n) and isInOrder(flat(n))
+    ensure result == get(flat(n), key, missing)
+    decreases size(n)
+    i = lower(n.entries, key)
+    if i < len(n.entries) and n.entries[i].key == key:
+        proof:
+            if len(n.children) == 0:
+                es = n.entries
+                hit(es, key, i)
+            else:
+                entryPlace(kids(n), n.entries, i)
+                hit(flat(n), key, len(head(kids(n)[:i], n.entries[:i])) + len(kids(n)[i]))
+        return n.entries[i].value
+    if len(n.children) == 0:
+        proof:
+            es = n.entries
+            placeAt(es, key, i)
+        return missing
+    proof:
+        around(n, i, key)
+        getWithin(
+            head(kids(n)[:i], n.entries[:i]),
+            flat(n.children[i]),
+            tail(kids(n)[i + 1:], n.entries[i:]),
+            key,
+            missing
+        )
+    return lookup(n.children[i], key, missing)
+
+proof getWithin[K: cmp.Ordered, V](
+    l: List[map.Entry[K, V]], m: List[map.Entry[K, V]], r: List[map.Entry[K, V]], key: K, missing: V
+):
+    require isInOrder(l + m + r)
+    require len(l) == 0 or l[len(l) - 1].key.before(key)
+    require len(r) == 0 or not r[0].key.before(key) and r[0].key != key
+    ensure get(l + m + r, key, missing) == get(m, key, missing)
+    within(l, m, r, key)
+    at = find(m, key)
+    if at is Some:
+        assert (l + m + r)[len(l) + at.value] == m[at.value]
+
+proof putOrdered[K: cmp.Ordered, V](t: List[map.Entry[K, V]], key: K, value: V):
+    require isInOrder(t)
+    ensure isInOrder(put(t, key, value))
+    at = place(t, key, len(t))
+    placeBounds(t, key, len(t))
+    there = find(t, key) is Some
+    k = at if find(t, key) is None else at + 1
+    e = map.Entry(key, value)
+    u = t[:at] + [e] + t[k:]
+    assert u == put(t, key, value)
+    assert k >= len(t) or key.before(t[k].key):
+        if k < len(t):
+            if there:
+                assert t[at].key == key
+                assert t[at].key.before(t[at + 1].key)
+            else:
+                assert not t[at].key.before(key)
+                assert t[at].key != key
+                key.decides(t[at].key)
+    assert all(u[i - 1].key.before(u[i].key) for i in range(1, len(u))):
+        if i < at:
+            assert u[i - 1] == t[i - 1] and u[i] == t[i]
+        elif i == at:
+            assert u[i - 1] == t[at - 1] and u[i] == e
+        elif i == at + 1:
+            assert u[i - 1] == e and u[i] == t[k]
+        else:
+            assert u[i - 1] == t[k + i - at - 2] and u[i] == t[k + i - at - 1]
+
+fn insert[K: cmp.Ordered, V](mut n: Node[K, V], key: K, take value: V) -> bool:
+    require wf(n) and isInOrder(flat(n)) and len(flat(n)) < most
+    ensure wf(n) and flat(n) == put(flat(old(n)), key, value)
+    ensure result == (find(flat(old(n)), key) is None)
+    decreases size(n)
+    proof:
+        whole = flat(n)
+        entry = map.Entry(key, value)
+    i = lower(n.entries, key)
+    if i < len(n.entries) and n.entries[i].key == key:
+        proof:
+            ps = kids(n)
+            es = n.entries
+            if len(n.children) == 0:
+                hit(es, key, i)
+            else:
+                entryPlace(ps, es, i)
+                here = len(head(ps[:i], es[:i])) + len(ps[i])
+                hit(whole, key, here)
+                setEntry(ps, es, i, entry)
+        n.entries[i].value = value
+        proof:
+            assert n.entries == set(es, i, entry)
+            if len(n.children) > 0:
+                assert kids(n) == ps
+        return false
+    if len(n.children) == 0:
+        proof:
+            es = n.entries
+            placeAt(es, key, i)
+        mut own = n.entries.replace([])
+        fresh = map.Entry(key.clone(), value)
+        proof:
+            wasOwn = own
+            putOwn = fresh
+        own.push(fresh)
+        mut hole2 = len(own) - 1
+        while hole2 > i:
+            invariant i <= hole2 < len(own) and len(own) == len(wasOwn) + 1
+            invariant own == wasOwn[:hole2] + [putOwn] + wasOwn[hole2:]
+            decreases hole2
+            proof:
+                shift(wasOwn, putOwn, hole2)
+            own.swap(hole2 - 1, hole2)
+            hole2 -= 1
+        n.entries = own
+        n.count += 1
+        return true
+    proof:
+        ps = kids(n)
+        es = n.entries
+        around(n, i, key)
+        l = head(ps[:i], es[:i])
+        m = ps[i]
+        r = tail(ps[i + 1:], es[i:])
+        assert flat(n.children[i]) == m
+        within(l, m, r, key)
+        putWithin(l, m, r, key, value)
+        change(ps, es, i, put(m, key, value))
+        cut(ps, es, i)
+    proof:
+        cs0 = n.children
+    added = insert(mut n.children[i], key, value)
+    if added:
+        n.count += 1
+    proof:
+        kid = n.children[i]
+        kidsSet(cs0, i, kid)
+        wfSet(cs0, i, kid)
+        assert n.children == set(cs0, i, kid)
+    assert kids(n) == set(ps, i, put(m, key, value))
+    assert flat(n) == put(whole, key, value)
+    proof:
+        putLen(whole, key, value)
+        assert n.count == len(flat(n))
+        assert len(n.children) == len(n.entries) + 1
+        assert all(wf(c) for c in n.children)
+        assert wf(n)
+    if len(n.children[i].entries) > 32:
+        whole2 = n.replace(Node([], [], 0))
+        n = splitChild(whole2, i)
+    return added
+
+proof setEntry[T](ps: List[List[T]], es: List[T], i: int, e: T):
+    require len(ps) == len(es) + 1 and 0 <= i < len(es)
+    ensure len(head(ps[:i], es[:i])) + len(ps[i]) < len(glue(ps, es))
+    ensure glue(ps, set(es, i, e)) == set(glue(ps, es), len(head(ps[:i], es[:i])) + len(ps[i]), e)
+    fs = set(es, i, e)
+    splitAtEntry(ps, es, i)
+    splitAtEntry(ps, fs, i)
+    assert fs[:i] == es[:i] and fs[i + 1:] == es[i + 1:] and fs[i] == e
+
+proof splitAtEntry[T](ps: List[List[T]], es: List[T], i: int):
+    require len(ps) == len(es) + 1 and 0 <= i < len(es)
+    ensure glue(ps, es) == head(ps[:i], es[:i]) + ps[i] + [es[i]] + glue(ps[i + 1:], es[i + 1:])
+    cut(ps, es, i)
+    rest = ps[i + 1:]
+    later = es[i:]
+    assert later[0] == es[i] and later[1:] == es[i + 1:] and len(rest) > 0
+    assert tail(rest, later) == [es[i]] + glue(rest, es[i + 1:])
+
+# One swap moves what was put in one place down.
+proof shift[T](b: List[T], x: T, h: int):
+    require 0 < h <= len(b)
+    ensure set(set(b[:h] + [x] + b[h:], h - 1, x), h, b[h - 1]) == b[:h - 1] + [x] + b[h - 1:]
+    v = b[:h] + [x] + b[h:]
+    u = set(set(v, h - 1, x), h, b[h - 1])
+    w = b[:h - 1] + [x] + b[h - 1:]
+    assert len(u) == len(w)
+    assert all(u[k] == w[k] for k in range(len(u))):
+        if k < h - 1:
+            assert u[k] == b[k] and w[k] == b[k]
+        elif k == h - 1:
+            assert u[k] == x and w[k] == x
+        elif k == h:
+            assert u[k] == b[h - 1] and w[k] == b[h - 1]
+        else:
+            assert u[k] == b[k - 1] and w[k] == b[k - 1]
+
+proof putWithin[K: cmp.Ordered, V](
+    l: List[map.Entry[K, V]], m: List[map.Entry[K, V]], r: List[map.Entry[K, V]], key: K, value: V
+):
+    require isInOrder(l + m + r)
+    require len(l) == 0 or l[len(l) - 1].key.before(key)
+    require len(r) == 0 or not r[0].key.before(key) and r[0].key != key
+    ensure put(l + m + r, key, value) == l + put(m, key, value) + r
+    t = l + m + r
+    within(l, m, r, key)
+    q = place(m, key, len(m))
+    p = len(l) + q
+    k = q if find(m, key) is None else q + 1
+    assert 0 <= q <= len(m) and k <= len(m)
+    assert t[:p] == l + m[:q]
+    assert t[len(l) + k:] == m[k:] + r
+    assert put(t, key, value) == t[:p] + [map.Entry(key, value)] + t[len(l) + k:]
+    assert put(m, key, value) == m[:q] + [map.Entry(key, value)] + m[k:]
+
+proof change[T](ps: List[List[T]], es: List[T], j: int, x: List[T]):
+    require len(ps) == len(es) + 1 and 0 <= j < len(ps)
+    ensure glue(set(ps, j, x), es) == head(ps[:j], es[:j]) + x + tail(ps[j + 1:], es[j:])
+    qs = set(ps, j, x)
+    cut(qs, es, j)
+    assert qs[:j] == ps[:j]
+    assert qs[j + 1:] == ps[j + 1:]
+
+proof kidsSet[K, V](cs: List[Node[K, V]], i: int, x: Node[K, V]):
+    require 0 <= i < len(cs)
+    ensure [flat(c) for c in set(cs, i, x)] == set([flat(c) for c in cs], i, flat(x))
+    u = [flat(c) for c in set(cs, i, x)]
+    w = set([flat(c) for c in cs], i, flat(x))
+    assert len(u) == len(w)
+    assert all(u[k] == w[k] for k in range(len(u))):
+        if k != i:
+            assert set(cs, i, x)[k] == cs[k]
+
+proof wfSet[K, V](cs: List[Node[K, V]], i: int, x: Node[K, V]):
+    require 0 <= i < len(cs) and all(wf(c) for c in cs) and wf(x)
+    ensure all(wf(c) for c in set(cs, i, x))
+    u = set(cs, i, x)
+    assert all(wf(u[k]) for k in range(len(u))):
+        if k != i:
+            assert u[k] == cs[k]
+
+proof putLen[K: cmp.Ordered, V](t: List[map.Entry[K, V]], key: K, value: V):
+    ensure len(put(t, key, value)) == len(t) + (1 if find(t, key) is None else 0)
+    at = place(t, key, len(t))
+    k = at if find(t, key) is None else at + 1
+    assert put(t, key, value) == t[:at] + [map.Entry(key, value)] + t[k:]
+
+fn kids[K, V](n: Node[K, V]) -> List[List[map.Entry[K, V]]]:
+    decreases size(n), 0
+    return [flat(c) for c in n.children]
+
+proof single[T](ps: List[List[T]], es: List[T]):
+    require len(ps) == 1 and len(es) == 0
+    ensure glue(ps, es) == ps[0]
+    assert tail(ps[1:], es) == []
+
+fn splitChild[K, V](take n: Node[K, V], j: int) -> Node[K, V]:
+    require wf(n) and 0 <= j < len(n.children) and len(n.children[j].entries) >= 3
+    require len(flat(n)) < 0x4000000000000000
+    ensure wf(result) and flat(result) == flat(n) and result.count == n.count
+    ensure len(result.children) > 0 and len(result.entries) == len(n.entries) + 1
+    mut m = n
+    proof:
+        ps = kids(m)
+        es = m.entries
+        cs = m.children
+        whole = flat(m)
+        c = cs[j]
+        inner = kids(c)
+        assert ps[j] == flat(c)
+        cut(ps, es, j)
+        assert len(flat(c)) <= len(flat(n))
+        assert wf(c)
+    total = m.children[j].count
+    mid = len(m.children[j].entries) // 2
+    mut lows = m.children[j].entries.replace([])
+    mut upper: List[map.Entry[K, V]] = []
+    while len(lows) > mid + 1:
+        invariant mid + 1 <= len(lows) <= len(c.entries) and lows == c.entries[:len(lows)]
+        invariant len(upper) == len(c.entries) - len(lows)
+        invariant all(upper[k] == c.entries[len(c.entries) - 1 - k] for k in range(len(upper)))
+        decreases len(lows)
+        x = lows.pop()
+        upper.push(x)
+    proof:
+        wasUpper = upper
+    for k in range(len(upper) // 2):
+        invariant len(upper) == len(wasUpper)
+        invariant all(
+            upper[w]
+                == (wasUpper[len(upper) - 1 - w] if w < k or w >= len(upper) - k else wasUpper[w])
+            for w in range(len(upper))
+        )
+        upper.swap(k, len(upper) - 1 - k)
+    assert upper == c.entries[mid + 1:]
+    middle = lows.pop()
+    assert lows == c.entries[:mid] and middle == c.entries[mid]
+    m.children[j].entries = lows
+    mut cs2 = m.children[j].children.replace([])
+    mut below: List[Node[K, V]] = []
+    if len(cs2) > 0:
+        while len(cs2) > mid + 1:
+            invariant mid + 1 <= len(cs2) <= len(c.children) and cs2 == c.children[:len(cs2)]
+            invariant len(below) == len(c.children) - len(cs2)
+            invariant all(
+                below[k] == c.children[len(c.children) - 1 - k] for k in range(len(below))
+            )
+            decreases len(cs2)
+            y = cs2.pop()
+            below.push(y)
+        proof:
+            wasBelow = below
+        for k in range(len(below) // 2):
+            invariant len(below) == len(wasBelow)
+            invariant all(
+                below[w]
+                    == (
+                        wasBelow[len(below) - 1 - w]
+                            if w < k or w >= len(below) - k
+                            else wasBelow[w]
+                    )
+                for w in range(len(below))
+            )
+            below.swap(k, len(below) - 1 - k)
+        assert below == c.children[mid + 1:]
+    m.children[j].children = cs2
+    size = sizeOfPart(upper, below, c, mid)
+    proof:
+        low = m.children[j].children
+        high = below
+    right = Node(upper, below, size)
+    m.children[j].count = total - size - 1
+    proof:
+        left = m.children[j]
+        a = flat(left)
+        b = flat(right)
+        halves(c, left, middle, right, mid)
+        assert ps[j] == a + [middle] + b
+        spliced(ps, es, j, a, middle, b)
+        sep = middle
+        added = right
+        if len(c.children) > 0:
+            wfSlice(c.children, 0, mid + 1)
+            wfSlice(c.children, mid + 1, len(c.children))
+            assert c.children[0:mid + 1] == left.children
+            assert c.children[mid + 1:len(c.children)] == right.children
+        assert all(wf(x) for x in left.children)
+        assert len(left.children) == 0 or len(left.children) == len(left.entries) + 1
+        assert left.count == len(flat(left))
+        assert wf(left)
+        assert wf(right)
+        assert m.children == set(cs, j, left)
+    mut es2 = m.entries.replace([])
+    proof:
+        wasEntries = es2
+        putEntry = middle
+    es2.push(middle)
+    mut hole1 = len(es2) - 1
+    while hole1 > j:
+        invariant j <= hole1 < len(es2) and len(es2) == len(wasEntries) + 1
+        invariant es2 == wasEntries[:hole1] + [putEntry] + wasEntries[hole1:]
+        decreases hole1
+        proof:
+            shift(wasEntries, putEntry, hole1)
+        es2.swap(hole1 - 1, hole1)
+        hole1 -= 1
+    m.entries = es2
+    mut cs3 = m.children.replace([])
+    proof:
+        wasChildren = cs3
+        putChild = right
+    cs3.push(right)
+    mut spot = len(cs3) - 1
+    while spot > j + 1:
+        invariant j + 1 <= spot < len(cs3) and len(cs3) == len(wasChildren) + 1
+        invariant cs3 == wasChildren[:spot] + [putChild] + wasChildren[spot:]
+        decreases spot
+        proof:
+            shift(wasChildren, putChild, spot)
+        cs3.swap(spot - 1, spot)
+        spot -= 1
+    m.children = cs3
+    proof:
+        setInsert(cs, j, left, added)
+    assert m.children == cs[:j] + [left, added] + cs[j + 1:]
+    proof:
+        wfSlice(cs, 0, j)
+        wfSlice(cs, j + 1, len(cs))
+        assert cs[0:j] == cs[:j] and cs[j + 1:len(cs)] == cs[j + 1:]
+        assert all(wf(x) for x in [left, added])
+        wfJoin(cs[:j], [left, added])
+        wfJoin(cs[:j] + [left, added], cs[j + 1:])
+        kidsSlice(cs, 0, j)
+        kidsSlice(cs, j + 1, len(cs))
+        kidsJoin(cs[:j], [left, added])
+        kidsJoin(cs[:j] + [left, added], cs[j + 1:])
+        kidsPair(left, added)
+    assert kids(m) == ps[:j] + [a, b] + ps[j + 1:]
+    assert flat(m) == whole
+    return m
+
+# The number of entries of the upper half of c.
+fn sizeOfPart[K, V](
+    es: List[map.Entry[K, V]], cs: List[Node[K, V]], proof c: Node[K, V], proof mid: int
+) -> int:
+    require wf(c) and 0 <= mid < len(c.entries) and es == c.entries[mid + 1:]
+    require len(flat(c)) < 0x4000000000000000
+    require len(c.children) == 0 and len(cs) == 0
+        or len(c.children) > 0 and cs == c.children[mid + 1:]
+    ensure result == len(flat(Node(es, cs, 0))) and 0 <= result < c.count
+    proof:
+        if len(c.children) == 0:
+            assert flat(Node(es, cs, 0)) == es
+        else:
+            ps = kids(c)
+            qs = kids(Node(es, cs, 0))
+            kidsSlice(c.children, mid + 1, len(c.children))
+            wfSlice(c.children, mid + 1, len(c.children))
+            assert c.children[mid + 1:len(c.children)] == cs
+            assert c.entries[mid:mid + 1] == [c.entries[mid]]
+            joinSlices(c.entries, 0, mid, mid + 1)
+            joinSlices(c.entries, 0, mid + 1, len(c.entries))
+            assert qs == ps[mid + 1:]
+            glueJoin(ps[:mid + 1], c.entries[:mid], c.entries[mid], qs, es)
+            joinSlices(ps, 0, mid + 1, len(ps))
+            assert ps[:mid + 1] + qs == ps
+            assert c.entries[:mid] + [c.entries[mid]] + es == c.entries
+            assert len(flat(Node(es, cs, 0))) < len(flat(c))
+    return sizeOf(es, cs)
+
+proof glueJoin[T](pa: List[List[T]], ea: List[T], m: T, pb: List[List[T]], eb: List[T]):
+    require len(pa) == len(ea) + 1 and len(pb) == len(eb) + 1
+    ensure glue(pa + pb, ea + [m] + eb) == glue(pa, ea) + [m] + glue(pb, eb)
+    decreases len(ea)
+    ps = pa + pb
+    es = ea + [m] + eb
+    assert ps[0] == pa[0]
+    if len(ea) == 0:
+        assert ps[1:] == pb
+        assert es[0] == m and es[1:] == eb
+        assert tail(pa[1:], ea) == []
+        assert tail(ps[1:], es) == [m] + pb[0] + tail(pb[1:], eb)
+    else:
+        pa1 = pa[1:]
+        ea1 = ea[1:]
+        glueJoin(pa1, ea1, m, pb, eb)
+        assert ps[1:] == pa1 + pb
+        assert es[1:] == ea1 + [m] + eb
+        assert es[0] == ea[0]
+        unfold(ps[1:], es)
+        unfold(pa[1:], ea)
+        x = glue(pa1, ea1)
+        y = glue(pb, eb)
+        assert glue(ps[1:], es[1:]) == x + [m] + y
+        assert glue(ps, es) == pa[0] + [ea[0]] + x + [m] + y
+        assert glue(pa, ea) == pa[0] + [ea[0]] + x
+
+# The number of entries of a node with these entries and children.
+fn sizeOf[K, V](es: List[map.Entry[K, V]], cs: List[Node[K, V]]) -> int:
+    require len(cs) == 0 or len(cs) == len(es) + 1
+    require all(wf(c) for c in cs)
+    require len(flat(Node(es, cs, 0))) < 0x4000000000000000
+    ensure result == len(flat(Node(es, cs, 0)))
+    if len(cs) == 0:
+        return len(es)
+    proof:
+        ps = [flat(c) for c in cs]
+        assert kids(Node(es, cs, 0)) == ps
+        assert head(ps[:0], es[:0]) == []
+        cut(ps, es, len(es))
+        assert tail(ps[len(es) + 1:], es[len(es):]) == []
+        assert es[:len(es)] == es
+    mut sum = 0
+    for k in range(len(es)):
+        invariant sum == len(head(ps[:k], es[:k])) and sum <= len(flat(Node(es, cs, 0)))
+        proof:
+            headStep(ps, es, k)
+            cut(ps, es, k + 1)
+        sum += cs[k].count + 1
+    proof:
+        cut(ps, es, len(es))
+        assert kids(Node(es, cs, 0)) == ps
+        assert flat(Node(es, cs, 0)) == glue(ps, es)
+        assert flat(Node(es, cs, 0)) == head(ps[:len(es)], es[:len(es)]) + ps[len(es)]
+        assert wf(cs[len(es)])
+        assert cs[len(es)].count == len(ps[len(es)])
+    return sum + cs[len(es)].count
+
+# The two halves of a node and the entry between them stand for the node.
+proof halves[K, V](
+    c: Node[K, V], left: Node[K, V], m: map.Entry[K, V], right: Node[K, V], mid: int
+):
+    require 0 <= mid < len(c.entries)
+    require len(c.children) == 0 or len(c.children) == len(c.entries) + 1
+    require m == c.entries[mid]
+    require left.entries == c.entries[:mid] and right.entries == c.entries[mid + 1:]
+    require len(c.children) == 0 and len(left.children) == 0 and len(right.children) == 0
+        or len(c.children) > 0
+            and left.children == c.children[:mid + 1]
+            and right.children == c.children[mid + 1:]
+    ensure flat(c) == flat(left) + [m] + flat(right)
+    pieces(c.entries, mid)
+    assert c.entries == left.entries + [m] + right.entries
+    if len(c.children) > 0:
+        kidsSlice(c.children, 0, mid + 1)
+        kidsSlice(c.children, mid + 1, len(c.children))
+        assert c.children[0:mid + 1] == c.children[:mid + 1]
+        assert c.children[mid + 1:len(c.children)] == c.children[mid + 1:]
+        assert kids(left) == kids(c)[:mid + 1]
+        assert kids(right) == kids(c)[mid + 1:]
+        joinSlices(kids(c), 0, mid + 1, len(kids(c)))
+        assert kids(left) + kids(right) == kids(c)
+        glueJoin(kids(left), left.entries, m, kids(right), right.entries)
+
+proof pieces[T](t: List[T], i: int):
+    require 0 <= i < len(t)
+    ensure t == t[:i] + [t[i]] + t[i + 1:]
+    w = t[:i] + [t[i]] + t[i + 1:]
+    assert len(w) == len(t)
+    assert all(t[x] == w[x] for x in range(len(t)))
+
+# Two parts and the entry between them stand for the same as one part.
+proof spliced[T](ps: List[List[T]], es: List[T], j: int, a: List[T], m: T, b: List[T]):
+    require len(ps) == len(es) + 1 and 0 <= j < len(ps) and ps[j] == a + [m] + b
+    ensure glue(ps[:j] + [a, b] + ps[j + 1:], es[:j] + [m] + es[j:]) == glue(ps, es)
+    qs = ps[:j] + [a, b] + ps[j + 1:]
+    fs = es[:j] + [m] + es[j:]
+    cut(ps, es, j)
+    cut(qs, fs, j)
+    assert qs[:j] == ps[:j]
+    assert fs[:j] == es[:j]
+    assert qs[j] == a
+    rest = qs[j + 1:]
+    later = fs[j:]
+    assert rest[0] == b and rest[1:] == ps[j + 1:]
+    assert later[0] == m and later[1:] == es[j:]
+    assert tail(rest, later) == [m] + b + tail(ps[j + 1:], es[j:])
+
+proof wfSlice[K, V](cs: List[Node[K, V]], i: int, j: int):
+    require 0 <= i <= j <= len(cs) and all(wf(c) for c in cs)
+    ensure all(wf(c) for c in cs[i:j])
+    u = cs[i:j]
+    assert all(wf(u[k]) for k in range(len(u))):
+        assert u[k] == cs[i + k]
+
+# Setting one child and putting another behind it.
+proof setInsert[T](cs: List[T], j: int, l: T, r: T):
+    require 0 <= j < len(cs)
+    ensure set(cs, j, l)[:j + 1] + [r] + set(cs, j, l)[j + 1:] == cs[:j] + [l, r] + cs[j + 1:]
+    u = set(cs, j, l)
+    assert u[:j + 1] == cs[:j] + [l]
+    assert u[j + 1:] == cs[j + 1:]
+
+proof wfJoin[K, V](a: List[Node[K, V]], b: List[Node[K, V]]):
+    require all(wf(c) for c in a) and all(wf(c) for c in b)
+    ensure all(wf(c) for c in a + b)
+    u = a + b
+    assert all(wf(u[k]) for k in range(len(u))):
+        if k < len(a):
+            assert u[k] == a[k]
+        else:
+            assert u[k] == b[k - len(a)]
+
+proof kidsSlice[K, V](cs: List[Node[K, V]], i: int, j: int):
+    require 0 <= i <= j <= len(cs)
+    ensure [flat(c) for c in cs[i:j]] == [flat(c) for c in cs][i:j]
+    u = [flat(c) for c in cs[i:j]]
+    w = [flat(c) for c in cs][i:j]
+    assert len(u) == len(w)
+    assert all(u[k] == w[k] for k in range(len(u))):
+        assert cs[i:j][k] == cs[i + k]
+
+proof kidsJoin[K, V](a: List[Node[K, V]], b: List[Node[K, V]]):
+    ensure [flat(c) for c in a + b] == [flat(c) for c in a] + [flat(c) for c in b]
+    u = [flat(c) for c in a + b]
+    w = [flat(c) for c in a] + [flat(c) for c in b]
+    assert len(u) == len(w)
+    assert all(u[k] == w[k] for k in range(len(u))):
+        if k < len(a):
+            assert (a + b)[k] == a[k]
+        else:
+            assert (a + b)[k] == b[k - len(a)]
+
+proof kidsPair[K, V](l: Node[K, V], r: Node[K, V]):
+    ensure [flat(c) for c in [l, r]] == [flat(l), flat(r)]
+    u = [flat(c) for c in [l, r]]
+    w = [flat(l), flat(r)]
+    assert len(u) == 2
+    assert u[0] == w[0] and u[1] == w[1]
+    assert all(u[k] == w[k] for k in range(len(u)))
+
+fn setAt[K, V](mut n: Node[K, V], i: int, take value: V):
+    require wf(n) and 0 <= i < len(flat(n))
+    ensure wf(n) and n.count == old(n).count
+    ensure flat(n) == set(flat(old(n)), i, map.Entry(flat(old(n))[i].key, value))
+    decreases size(n)
+    if len(n.children) == 0:
+        n.entries[i].value = value
+        return
+    way = walk(n, i)
+    j = way.child
+    proof:
+        ps = kids(n)
+        es = n.entries
+        whole = flat(n)
+        arrive(n, j, way.rest)
+        e = map.Entry(whole[i].key, value)
+        m = ps[j]
+        assert flat(n.children[j]) == m
+    if way.rest < n.children[j].count:
+        proof:
+            l = head(ps[:j], es[:j])
+            r = tail(ps[j + 1:], es[j:])
+            cut(ps, es, j)
+            change(ps, es, j, set(m, way.rest, e))
+            setMiddle(l, m, r, way.rest, e)
+        proof:
+            cs0 = n.children
+        setAt(mut n.children[j], way.rest, value)
+        proof:
+            kid = n.children[j]
+            kidsSet(cs0, j, kid)
+            wfSet(cs0, j, kid)
+            assert n.children == set(cs0, j, kid)
+            assert n.count == len(flat(n))
+            assert len(n.children) == len(n.entries) + 1
+            assert all(wf(c) for c in n.children)
+        assert kids(n) == set(ps, j, set(m, way.rest, e))
+    else:
+        proof:
+            setEntry(ps, es, j, e)
+        n.entries[j].value = value
+        assert n.entries == set(es, j, e)
+        assert kids(n) == ps
+
+proof setMiddle[T](l: List[T], m: List[T], r: List[T], k: int, e: T):
+    require 0 <= k < len(m)
+    ensure l + set(m, k, e) + r == set(l + m + r, len(l) + k, e)
+    pass
+
+proof sameKeysOrdered[K: cmp.Ordered, V](a: List[map.Entry[K, V]], b: List[map.Entry[K, V]]):
+    require isInOrder(a) and len(a) == len(b)
+    require all(a[i].key == b[i].key for i in range(len(a)))
+    ensure isInOrder(b)
+    assert all(b[i - 1].key.before(b[i].key) for i in range(1, len(b))):
+        assert a[i - 1].key.before(a[i].key)
+        assert a[i - 1].key == b[i - 1].key and a[i].key == b[i].key
+
+proof dropOrdered[K: cmp.Ordered, V](t: List[map.Entry[K, V]], at: int):
+    require isInOrder(t) and 0 <= at < len(t)
+    ensure isInOrder(t[:at] + t[at + 1:])
+    u = t[:at] + t[at + 1:]
+    assert all(u[i - 1].key.before(u[i].key) for i in range(1, len(u))):
+        if i < at:
+            assert u[i - 1] == t[i - 1] and u[i] == t[i]
+        elif i > at:
+            assert u[i - 1] == t[i] and u[i] == t[i + 1]
+        else:
+            assert u[i - 1] == t[i - 1] and u[i] == t[i + 1]
+            ordered(t, i - 1, i + 1)
+
+# Takes out the entry at place i.
+fn takeAt[K, V](take n: Node[K, V], i: int) -> Taken[K, V]:
+    require wf(n) and 0 <= i < len(flat(n)) and len(flat(n)) < 0x4000000000000000
+    ensure wf(result.node) and result.out == flat(n)[i]
+    ensure flat(result.node) == flat(n)[:i] + flat(n)[i + 1:]
+    decreases len(flat(n)), size(n)
+    mut m = n
+    proof:
+        whole = flat(n)
+    if len(m.children) == 0:
+        m.count -= 1
+        mut held = m.entries.replace([])
+        proof:
+            wasLeaf = held
+        proof:
+            whole(wasLeaf, i)
+        mut up3 = i
+        while up3 < len(held) - 1:
+            invariant i <= up3 < len(held) and len(held) == len(wasLeaf)
+            invariant held
+                == wasLeaf[:i] + wasLeaf[i + 1:up3 + 1] + [wasLeaf[i]] + wasLeaf[up3 + 1:]
+            decreases len(held) - up3
+            proof:
+                sink(wasLeaf, i, up3)
+            held.swap(up3, up3 + 1)
+            up3 += 1
+        proof:
+            sunk(wasLeaf, i)
+            assert held
+                == wasLeaf[:i] + wasLeaf[i + 1:len(wasLeaf)] + [wasLeaf[i]] + wasLeaf[len(wasLeaf):]
+        own = held.pop()
+        m.entries = held
+        return Taken(m, own)
+    m = ready(m, i)
+    way = walk(m, i)
+    j = way.child
+    proof:
+        ps = kids(m)
+        es = m.entries
+        cs = m.children
+        arrive(m, j, way.rest)
+        m1 = ps[j]
+        assert flat(m.children[j]) == m1
+        l = head(ps[:j], es[:j])
+    proof:
+        if len(es) > 0:
+            cut(ps, es, j)
+            if j == 0:
+                assert es[j:][0] == es[0] and len(ps[1:]) > 0
+                assert len(tail(ps[j + 1:], es[j:])) > 0
+            else:
+                headStep(ps, es, j - 1)
+                assert len(l) > 0
+            assert len(ps[j]) < len(whole)
+    m.count -= 1
+    size = m.children[j].count
+    if way.rest < size:
+        proof:
+            r = tail(ps[j + 1:], es[j:])
+            less = m1[:way.rest] + m1[way.rest + 1:]
+            cut(ps, es, j)
+            change(ps, es, j, less)
+            dropMiddle(l, m1, r, way.rest)
+        proof:
+            cs1 = m.children
+        child = m.children[j].replace(Node([], [], 0))
+        got = takeAt(child, way.rest)
+        match take got:
+            case Taken(node, out):
+                m.children[j] = node
+                proof:
+                    kid = m.children[j]
+                    setTwice(cs1, j, Node([], [], 0), kid)
+                    assert m.children == set(cs1, j, kid)
+                    kidsSet(cs1, j, kid)
+                    wfSet(cs1, j, kid)
+                assert kids(m) == set(ps, j, less)
+                assert flat(m) == whole[:i] + whole[i + 1:]
+                return Taken(m, out)
+    if size > 0:
+        proof:
+            splitAtEntry(ps, es, j)
+            less = m1[:size - 1]
+            z = glue(ps[j + 1:], es[j + 1:])
+        proof:
+            cs2 = m.children
+        child = m.children[j].replace(Node([], [], 0))
+        got = takeAt(child, size - 1)
+        match take got:
+            case Taken(node, last):
+                proof:
+                    moved = last
+                    assert m1[size:] == []
+                    assert m1 == less + [moved]
+                m.children[j] = node
+                mut held = m.entries.replace([])
+                out = held[j].replace(last)
+                m.entries = held
+                proof:
+                    kid = m.children[j]
+                    setTwice(cs2, j, Node([], [], 0), kid)
+                    assert m.children == set(cs2, j, kid)
+                    kidsSet(cs2, j, kid)
+                    wfSet(cs2, j, kid)
+                    qs = kids(m)
+                    fs = m.entries
+                    assert [flat(c) for c in cs2] == ps
+                    assert flat(kid) == less
+                    assert qs == set(ps, j, less)
+                    assert fs == set(es, j, moved)
+                    splitAtEntry(qs, fs, j)
+                    assert qs[:j] == ps[:j] and fs[:j] == es[:j]
+                    assert qs[j + 1:] == ps[j + 1:] and fs[j + 1:] == es[j + 1:]
+                    assert flat(m) == l + less + [moved] + z
+                    assert flat(m) == l + m1 + z
+                    assert whole == l + m1 + [es[j]] + z
+                    assert whole[:i] == l + m1 and whole[i + 1:] == z
+                return Taken(m, out)
+    proof:
+        assert way.rest == 0 and i == len(l) and len(ps[j]) == 0
+        dropEmpty(ps, es, j, i)
+    mut held = m.entries.replace([])
+    proof:
+        wasHeld = held
+    proof:
+        whole(wasHeld, j)
+    mut up4 = j
+    while up4 < len(held) - 1:
+        invariant j <= up4 < len(held) and len(held) == len(wasHeld)
+        invariant held == wasHeld[:j] + wasHeld[j + 1:up4 + 1] + [wasHeld[j]] + wasHeld[up4 + 1:]
+        decreases len(held) - up4
+        proof:
+            sink(wasHeld, j, up4)
+        held.swap(up4, up4 + 1)
+        up4 += 1
+    proof:
+        sunk(wasHeld, j)
+        assert held
+            == wasHeld[:j] + wasHeld[j + 1:len(wasHeld)] + [wasHeld[j]] + wasHeld[len(wasHeld):]
+    gone = held.pop()
+    m.entries = held
+    mut kept = m.children.replace([])
+    proof:
+        wasKept = kept
+    proof:
+        whole(wasKept, j)
+    mut up5 = j
+    while up5 < len(kept) - 1:
+        invariant j <= up5 < len(kept) and len(kept) == len(wasKept)
+        invariant kept == wasKept[:j] + wasKept[j + 1:up5 + 1] + [wasKept[j]] + wasKept[up5 + 1:]
+        decreases len(kept) - up5
+        proof:
+            sink(wasKept, j, up5)
+        kept.swap(up5, up5 + 1)
+        up5 += 1
+    proof:
+        sunk(wasKept, j)
+        assert kept
+            == wasKept[:j] + wasKept[j + 1:len(wasKept)] + [wasKept[j]] + wasKept[len(wasKept):]
+    empty = kept.pop()
+    m.children = kept
+    assert m.entries == es[:j] + es[j + 1:] and m.children == cs[:j] + cs[j + 1:]
+    proof:
+        wfSlice(cs, 0, j)
+        wfSlice(cs, j + 1, len(cs))
+        assert cs[0:j] == cs[:j] and cs[j + 1:len(cs)] == cs[j + 1:]
+        wfJoin(cs[:j], cs[j + 1:])
+        kidsSlice(cs, 0, j)
+        kidsSlice(cs, j + 1, len(cs))
+        kidsJoin(cs[:j], cs[j + 1:])
+    assert kids(m) == ps[:j] + ps[j + 1:]
+    proof:
+        assert len(m.children) == len(m.entries) + 1
+        inner(m)
+        assert flat(m) == glue(kids(m), m.entries)
+        assert whole == glue(ps, es)
+        dropEmpty(ps, es, j, i)
+        assert kids(m) == ps[:j] + ps[j + 1:]
+        assert m.entries == es[:j] + es[j + 1:]
+    assert flat(m) == whole[:i] + whole[i + 1:]
+    proof:
+        assert len(flat(m)) == len(whole) - 1
+        assert m.count == len(flat(m))
+        assert m.children == cs[:j] + cs[j + 1:]
+        wfSlice(cs, 0, j)
+        wfSlice(cs, j + 1, len(cs))
+        assert cs[0:j] == cs[:j] and cs[j + 1:len(cs)] == cs[j + 1:]
+        wfJoin(cs[:j], cs[j + 1:])
+        assert all(wf(c) for c in m.children)
+        assert len(m.children) == len(m.entries) + 1
+        sound(m)
+    return Taken(m, gone)
+
+proof whole[T](b: List[T], i: int):
+    require 0 <= i < len(b)
+    ensure b == b[:i] + b[i + 1:i + 1] + [b[i]] + b[i + 1:]
+    w = b[:i] + b[i + 1:i + 1] + [b[i]] + b[i + 1:]
+    assert b[i + 1:i + 1] == []
+    assert len(w) == len(b)
+    assert all(b[x] == w[x] for x in range(len(b)))
+
+# One swap moves the element to be taken out one place up.
+proof sink[T](b: List[T], i: int, k: int):
+    require 0 <= i <= k < len(b) - 1
+    ensure len(b[:i] + b[i + 1:k + 1] + [b[i]] + b[k + 1:]) == len(b)
+    ensure (b[:i] + b[i + 1:k + 1] + [b[i]] + b[k + 1:])[k] == b[i]
+    ensure (b[:i] + b[i + 1:k + 1] + [b[i]] + b[k + 1:])[k + 1] == b[k + 1]
+    ensure set(set(b[:i] + b[i + 1:k + 1] + [b[i]] + b[k + 1:], k, b[k + 1]), k + 1, b[i])
+        == b[:i] + b[i + 1:k + 2] + [b[i]] + b[k + 2:]
+    v = b[:i] + b[i + 1:k + 1] + [b[i]] + b[k + 1:]
+    assert len(b[:i] + b[i + 1:k + 1]) == k
+    assert v[k] == b[i] and v[k + 1] == b[k + 1]
+    u = set(set(v, k, b[k + 1]), k + 1, b[i])
+    w = b[:i] + b[i + 1:k + 2] + [b[i]] + b[k + 2:]
+    assert len(u) == len(w)
+    assert all(u[x] == w[x] for x in range(len(u))):
+        if x < i:
+            assert u[x] == b[x] and w[x] == b[x]
+        elif x < k:
+            assert u[x] == b[x + 1] and w[x] == b[x + 1]
+        elif x == k:
+            assert u[x] == b[k + 1] and w[x] == b[k + 1]
+        elif x == k + 1:
+            assert u[x] == b[i] and w[x] == b[i]
+        else:
+            assert u[x] == b[x] and w[x] == b[x]
+
+proof sunk[T](b: List[T], i: int):
+    require 0 <= i < len(b)
+    ensure len(b[:i] + b[i + 1:len(b)] + [b[i]] + b[len(b):]) == len(b)
+    ensure (b[:i] + b[i + 1:len(b)] + [b[i]] + b[len(b):])[:len(b) - 1] == b[:i] + b[i + 1:]
+    ensure (b[:i] + b[i + 1:len(b)] + [b[i]] + b[len(b):])[len(b) - 1] == b[i]
+    assert b[len(b):] == []
+    assert b[i + 1:len(b)] == b[i + 1:]
+    v = b[:i] + b[i + 1:]
+    assert len(v) == len(b) - 1
+    assert b[:i] + b[i + 1:len(b)] + [b[i]] + b[len(b):] == v + [b[i]]
+    assert (v + [b[i]])[:len(b) - 1] == v
+
+# Sees that the child that holds place i is not about to run empty.
+fn ready[K, V](take n: Node[K, V], i: int) -> Node[K, V]:
+    require wf(n) and len(n.children) > 0 and 0 <= i < len(flat(n))
+    require len(flat(n)) < 0x4000000000000000
+    ensure wf(result) and flat(result) == flat(n) and len(result.children) > 0
+    ensure result.count == n.count
+    ensure len(n.entries) == 0 and result == n or len(result.entries) >= 1
+    if len(n.entries) == 0:
+        return n
+    way = walk(n, i)
+    j = way.child
+    mut m = n
+    if j < len(m.entries):
+        m = tidy(m, j)
+    if 0 < j and j - 1 < len(m.entries):
+        m = tidy(m, j - 1)
+    return m
+
+# Joins the children at k and k + 1 if one is nearly empty or both are small.
+fn tidy[K, V](take n: Node[K, V], k: int) -> Node[K, V]:
+    require wf(n) and len(n.children) > 0 and 0 <= k < len(n.entries)
+    require len(flat(n)) < 0x4000000000000000
+    ensure wf(result)
+        and flat(result) == flat(n)
+        and len(result.children) > 0
+        and result.count == n.count
+    ensure len(result.entries) >= 1
+    x = len(n.children[k].entries)
+    y = len(n.children[k + 1].entries)
+    low = len(n.children[k].children) == 0
+    high = len(n.children[k + 1].children) == 0
+    if low and not high or high and not low:
+        return n
+    if len(n.entries) < 2:
+        return n
+    if x > 1 and y > 1 and (x >= 32 or y >= 32 - x):
+        return n
+    mut m = n
+    proof:
+        ps = kids(m)
+        es = m.entries
+        cs = m.children
+        whole = flat(m)
+        a = ps[k]
+        b = ps[k + 1]
+        sep = es[k]
+        assert flat(cs[k]) == a and flat(cs[k + 1]) == b
+        inner(m)
+        assert whole == glue(ps, es)
+        assert (len(cs[k].children) == 0) == (len(cs[k + 1].children) == 0)
+        splitAtEntry(ps, es, k)
+        assert ps[k + 1:][1:] == ps[k + 2:]
+        assert glue(ps[k + 1:], es[k + 1:]) == b + tail(ps[k + 2:], es[k + 1:])
+    mut kept = m.children.replace([])
+    proof:
+        wasKept = kept
+    proof:
+        whole(wasKept, k + 1)
+    mut up1 = k + 1
+    while up1 < len(kept) - 1:
+        invariant k + 1 <= up1 < len(kept) and len(kept) == len(wasKept)
+        invariant kept
+            == wasKept[:k + 1] + wasKept[k + 1 + 1:up1 + 1] + [wasKept[k + 1]] + wasKept[up1 + 1:]
+        decreases len(kept) - up1
+        proof:
+            sink(wasKept, k + 1, up1)
+        kept.swap(up1, up1 + 1)
+        up1 += 1
+    proof:
+        sunk(wasKept, k + 1)
+        assert kept
+            == wasKept[:k + 1]
+                + wasKept[k + 1 + 1:len(wasKept)]
+                + [wasKept[k + 1]]
+                + wasKept[len(wasKept):]
+    right = kept.pop()
+    m.children = kept
+    mut held = m.entries.replace([])
+    proof:
+        wasHeld = held
+    proof:
+        whole(wasHeld, k)
+    mut up2 = k
+    while up2 < len(held) - 1:
+        invariant k <= up2 < len(held) and len(held) == len(wasHeld)
+        invariant held == wasHeld[:k] + wasHeld[k + 1:up2 + 1] + [wasHeld[k]] + wasHeld[up2 + 1:]
+        decreases len(held) - up2
+        proof:
+            sink(wasHeld, k, up2)
+        held.swap(up2, up2 + 1)
+        up2 += 1
+    proof:
+        sunk(wasHeld, k)
+        assert held
+            == wasHeld[:k] + wasHeld[k + 1:len(wasHeld)] + [wasHeld[k]] + wasHeld[len(wasHeld):]
+    entry = held.pop()
+    m.entries = held
+    assert m.children == cs[:k + 1] + cs[k + 2:] and right == cs[k + 1]
+    assert m.entries == es[:k] + es[k + 1:] and entry == sep
+    proof:
+        rest = m.children
+        wfSlice(cs, 0, k + 1)
+        wfSlice(cs, k + 2, len(cs))
+        assert cs[0:k + 1] == cs[:k + 1] and cs[k + 2:len(cs)] == cs[k + 2:]
+        wfJoin(cs[:k + 1], cs[k + 2:])
+        kidsSlice(cs, 0, k + 1)
+        kidsSlice(cs, k + 2, len(cs))
+        kidsJoin(cs[:k + 1], cs[k + 2:])
+        assert wf(cs[k]) and wf(right)
+        assert rest[k] == cs[k]
+    mut kids2 = m.children.replace([])
+    left = kids2[k].replace(Node([], [], 0))
+    assert left == cs[k]
+    assert right == cs[k + 1] and entry == es[k]
+    proof:
+        assert left.children == cs[k].children and right.children == cs[k + 1].children
+        if len(cs[k].children) == 0:
+            assert len(cs[k + 1].children) == 0
+            assert len(left.children) == 0 and len(right.children) == 0
+        else:
+            assert len(cs[k + 1].children) != 0
+            assert len(left.children) != 0 and len(right.children) != 0
+    fused = absorb(left, entry, right)
+    proof:
+        kid = fused
+    kids2[k] = fused
+    m.children = kids2
+    proof:
+        qs = kids(m)
+        fs = m.entries
+        joined = a + [sep] + b
+        setTwice(rest, k, Node([], [], 0), kid)
+        assert m.children == set(rest, k, kid)
+        kidsSet(rest, k, kid)
+        wfSet(rest, k, kid)
+        assert [flat(c) for c in rest] == ps[:k + 1] + ps[k + 2:]
+        assert flat(kid) == joined
+        squeeze(ps, k, joined)
+        unsqueeze(es, k)
+        assert fs == es[:k] + es[k + 1:]
+        assert qs == ps[:k] + [joined] + ps[k + 2:]
+        spliced(qs, fs, k, a, sep, b)
+        unsplice(ps, k, joined)
+        assert qs[:k] + [a, b] + qs[k + 1:] == ps
+        assert fs[:k] + [sep] + fs[k:] == es
+        assert len(m.children) == len(m.entries) + 1
+        inner(m)
+        assert flat(m) == glue(qs, fs)
+        assert glue(qs, fs) == glue(ps, es)
+        assert flat(m) == whole
+        assert m.count == len(flat(m))
+        assert rest == cs[:k + 1] + cs[k + 2:]
+        assert all(wf(c) for c in rest)
+        assert wf(kid)
+        assert all(wf(c) for c in set(rest, k, kid))
+        assert all(wf(c) for c in m.children)
+        assert len(m.children) == len(m.entries) + 1
+        sound(m)
+    if len(m.children[k].entries) > 32:
+        return splitChild[K, V](m, k)
+    return m
+
+# Makes one node of a, the entry and b.
+fn absorb[K, V](take a: Node[K, V], take entry: map.Entry[K, V], take b: Node[K, V]) -> Node[K, V]:
+    require wf(a) and wf(b) and (len(a.children) == 0) == (len(b.children) == 0)
+    require len(flat(a)) + len(flat(b)) < 0x4000000000000000
+    ensure wf(result) and flat(result) == flat(a) + [entry] + flat(b)
+    mut z = a
+    proof:
+        left = a
+        right = b
+        m = entry
+    mut other = b
+    more = other.count
+    z.count += more + 1
+    z.entries.push(entry)
+    mut es = other.entries.replace([])
+    proof:
+        wasEs = es
+    for k in range(len(es) // 2):
+        invariant len(es) == len(wasEs)
+        invariant all(
+            es[w] == (wasEs[len(es) - 1 - w] if w < k or w >= len(es) - k else wasEs[w])
+            for w in range(len(es))
+        )
+        es.swap(k, len(es) - 1 - k)
+    while len(es) > 0:
+        invariant len(es) <= len(right.entries)
+        invariant all(es[k] == right.entries[len(right.entries) - 1 - k] for k in range(len(es)))
+        invariant z.entries == left.entries + [m] + right.entries[:len(right.entries) - len(es)]
+        invariant z.children == left.children and z.count == left.count + right.count + 1
+        decreases len(es)
+        x = es.pop()
+        z.entries.push(x)
+    mut cs = other.children.replace([])
+    proof:
+        wasCs = cs
+    for k in range(len(cs) // 2):
+        invariant len(cs) == len(wasCs)
+        invariant all(
+            cs[w] == (wasCs[len(cs) - 1 - w] if w < k or w >= len(cs) - k else wasCs[w])
+            for w in range(len(cs))
+        )
+        cs.swap(k, len(cs) - 1 - k)
+    while len(cs) > 0:
+        invariant len(cs) <= len(right.children)
+        invariant all(cs[k] == right.children[len(right.children) - 1 - k] for k in range(len(cs)))
+        invariant z.children == left.children + right.children[:len(right.children) - len(cs)]
+        invariant z.entries == left.entries + [m] + right.entries
+        invariant z.count == left.count + right.count + 1
+        decreases len(cs)
+        y = cs.pop()
+        z.children.push(y)
+    proof:
+        if len(left.children) > 0:
+            kidsJoin(left.children, right.children)
+            assert kids(z) == kids(left) + kids(right)
+            glueJoin(kids(left), left.entries, m, kids(right), right.entries)
+        assert flat(z) == flat(left) + [m] + flat(right)
+        wfJoin(left.children, right.children)
+        assert z.count == len(flat(z))
+        assert len(z.children) == 0 or len(z.children) == len(z.entries) + 1
+    return z
+
+proof squeeze[T](xs: List[T], k: int, v: T):
+    require 0 <= k < len(xs) - 1
+    ensure set(xs[:k + 1] + xs[k + 2:], k, v) == xs[:k] + [v] + xs[k + 2:]
+    u = set(xs[:k + 1] + xs[k + 2:], k, v)
+    w = xs[:k] + [v] + xs[k + 2:]
+    assert len(u) == len(w)
+    assert all(u[x] == w[x] for x in range(len(u))):
+        if x < k:
+            assert u[x] == xs[x] and w[x] == xs[x]
+        elif x > k:
+            assert u[x] == xs[x + 1] and w[x] == xs[x + 1]
+
+proof unsqueeze[T](xs: List[T], k: int):
+    require 0 <= k < len(xs)
+    ensure (xs[:k] + xs[k + 1:])[:k] + [xs[k]] + (xs[:k] + xs[k + 1:])[k:] == xs
+    u = xs[:k] + xs[k + 1:]
+    assert u[:k] == xs[:k]
+    assert u[k:] == xs[k + 1:]
+    pieces(xs, k)
+
+proof unsplice[T](xs: List[T], k: int, v: T):
+    require 0 <= k < len(xs) - 1
+    ensure (xs[:k] + [v] + xs[k + 2:])[:k]
+            + [xs[k], xs[k + 1]]
+            + (xs[:k] + [v] + xs[k + 2:])[k + 1:]
+        == xs
+    u = xs[:k] + [v] + xs[k + 2:]
+    assert u[:k] == xs[:k]
+    assert u[k + 1:] == xs[k + 2:]
+    rest = xs[k + 1:]
+    pieces(xs, k)
+    pieces(rest, 0)
+    assert rest[:0] == [] and rest[0] == xs[k + 1] and rest[1:] == xs[k + 2:]
+    assert rest == [xs[k + 1]] + xs[k + 2:]
+    assert xs == xs[:k] + [xs[k]] + [xs[k + 1]] + xs[k + 2:]
+    assert [xs[k], xs[k + 1]] == [xs[k]] + [xs[k + 1]]
+
+proof dropMiddle[T](l: List[T], m: List[T], r: List[T], k: int):
+    require 0 <= k < len(m)
+    ensure l + (m[:k] + m[k + 1:]) + r == (l + m + r)[:len(l) + k] + (l + m + r)[len(l) + k + 1:]
+    t = l + m + r
+    assert t[:len(l) + k] == l + m[:k]
+    assert t[len(l) + k + 1:] == m[k + 1:] + r
+
+proof setTwice[T](xs: List[T], k: int, a: T, b: T):
+    require 0 <= k < len(xs)
+    ensure set(set(xs, k, a), k, b) == set(xs, k, b)
+    u = set(set(xs, k, a), k, b)
+    w = set(xs, k, b)
+    assert len(u) == len(w)
+    assert all(u[x] == w[x] for x in range(len(u)))
+
+proof dropEmpty[T](ps: List[List[T]], es: List[T], j: int, at: int):
+    require len(ps) == len(es) + 1 and 0 <= j < len(es) and len(ps[j]) == 0
+    require at == len(head(ps[:j], es[:j]))
+    ensure 0 <= at < len(glue(ps, es)) and glue(ps, es)[at] == es[j]
+    ensure glue(ps[:j] + ps[j + 1:], es[:j] + es[j + 1:])
+        == glue(ps, es)[:at] + glue(ps, es)[at + 1:]
+    qs = ps[:j] + ps[j + 1:]
+    fs = es[:j] + es[j + 1:]
+    splitAtEntry(ps, es, j)
+    assert ps[j] == []
+    l = head(ps[:j], es[:j])
+    z = glue(ps[j + 1:], es[j + 1:])
+    assert glue(ps, es) == l + [es[j]] + z
+    cut(qs, fs, j)
+    assert qs[:j] == ps[:j] and fs[:j] == es[:j]
+    assert qs[j] == ps[j + 1]
+    assert qs[j + 1:] == ps[j + 2:] and fs[j:] == es[j + 1:]
+    assert ps[j + 1:][1:] == ps[j + 2:]
+    assert z == ps[j + 1] + tail(ps[j + 2:], es[j + 1:])
+    assert glue(qs, fs) == l + z
+    t = glue(ps, es)
+    assert t[:len(l)] == l
+    assert t[len(l) + 1:] == z
+
+# What a node with children stands for.
+proof inner[K, V](n: Node[K, V]):
+    require len(n.children) > 0
+    ensure flat(n) == glue(kids(n), n.entries)
+    pass
+
+# What makes a node well formed.
+proof sound[K, V](n: Node[K, V]):
+    require n.count == len(flat(n))
+    require len(n.children) == 0 or len(n.children) == len(n.entries) + 1
+    require all(wf(c) for c in n.children)
+    ensure wf(n)
+    pass
+
+# A root with no entry, or with one that fits into one node with both its
+# children or stands beside an empty one, gives way to what is below it.
+fn lift[K, V](take root: Node[K, V]) -> Node[K, V]:
+    require wf(root) and len(flat(root)) < 0x4000000000000000
+    ensure wf(result) and flat(result) == flat(root)
+    if len(root.entries) == 0 and len(root.children) == 1:
+        proof:
+            assert kids(root) == [flat(root.children[0])]
+            single(kids(root), root.entries)
+            assert flat(root) == flat(root.children[0])
+        mut m = root
+        only = m.children.pop()
+        return only
+    if len(root.entries) != 1 or len(root.children) != 2:
+        return root
+    x = len(root.children[0].entries)
+    y = len(root.children[1].entries)
+    low = len(root.children[0].children) == 0
+    high = len(root.children[1].children) == 0
+    if low and not high or high and not low:
+        return root
+    if x > 0 and y > 0 and (x >= 32 or y >= 32 - x):
+        return root
+    proof:
+        ps = kids(root)
+        es = root.entries
+        cs = root.children
+        inner(root)
+        splitAtEntry(ps, es, 0)
+        assert ps[:0] == [] and es[:0] == [] and head(ps[:0], es[:0]) == []
+        single(ps[1:], es[1:])
+        assert flat(root) == flat(cs[0]) + [es[0]] + flat(cs[1])
+        assert wf(cs[0]) and wf(cs[1])
+    mut m = root
+    right = m.children.pop()
+    left = m.children.pop()
+    entry = m.entries.pop()
+    assert left == cs[0] and right == cs[1] and entry == es[0]
+    proof:
+        if len(cs[0].children) == 0:
+            assert len(left.children) == 0 and len(right.children) == 0
+        else:
+            assert len(left.children) != 0 and len(right.children) != 0
+    return absorb(left, entry, right)
+
+# A node of a B tree. A leaf has no children. Every other node has one more child
+# than entries, and its entries stand between them. count is the number of entries
+# of the node and all below it.
+type Node[K, V](entries: List[map.Entry[K, V]], children: List[Node[K, V]], count: int)
+
+# Which child a place is in, and where in it. rest is the number of its entries
+# if it is the entry behind that child.
+type Way(child: int, rest: int)
+
+# Where a key is or has to go.
+type Spot(at: int, there: bool)
+
+# A node without one of its entries, and that entry.
+type Taken[K, V](node: Node[K, V], out: map.Entry[K, V])
+
+proof sliceInOrder[K: cmp.Ordered, V](t: List[map.Entry[K, V]], i: int, j: int):
+    middleOrdered(t[:i], t[i:j], t[j:])
+    assert t[:i] + t[i:j] + t[j:] == t
+
+proof finds[K: cmp.Ordered, V](t: List[map.Entry[K, V]], i: int):
+    hit(t, t[i].key, i)
+
+proof putGives[K: cmp.Ordered, V](t: List[map.Entry[K, V]], key: K, value: V, other: K, missing: V):
+    putOrdered(t, key, value)
+    u = put(t, key, value)
+    at = place(t, key, len(t))
+    placeBounds(t, key, len(t))
+    k = at if find(t, key) is None else at + 1
+    assert u == t[:at] + [map.Entry(key, value)] + t[k:]
+    assert u[at] == map.Entry(key, value)
+    if other == key:
+        hit(u, key, at)
+    else:
+        was = find(t, other)
+        now = find(u, other)
+        if was is Some:
+            j = was.value
+            if j < at:
+                assert u[j] == t[j]
+                hit(u, other, j)
+            else:
+                assert j >= k
+                assert u[j - k + at + 1] == t[j]
+                hit(u, other, j - k + at + 1)
+        elif now is Some:
+            j = now.value
+            assert j != at
+            if j < at:
+                assert u[j] == t[j]
+                hit(t, other, j)
+            else:
+                assert u[j] == t[j - at - 1 + k]
+                hit(t, other, j - at - 1 + k)
+            assert false
+
+proof removeGives[K: cmp.Ordered, V](t: List[map.Entry[K, V]], key: K, other: K, missing: V):
+    at = find(t, key)
+    if at is None:
+        assert remove(t, key) == t
+    else:
+        p = at.value
+        dropOrdered(t, p)
+        u = t[:p] + t[p + 1:]
+        assert u == remove(t, key)
+        was = find(t, other)
+        now = find(u, other)
+        if now is Some:
+            j = now.value
+            if j < p:
+                assert u[j] == t[j]
+                hit(t, other, j)
+                if other == key:
+                    hit(t, key, j)
+                    assert false
+            else:
+                assert u[j] == t[j + 1]
+                hit(t, other, j + 1)
+                if other == key:
+                    hit(t, key, j + 1)
+                    assert false
+        elif other != key and was is Some:
+            j = was.value
+            assert j != p
+            if j < p:
+                assert u[j] == t[j]
+                hit(u, other, j)
+            else:
+                assert u[j - 1] == t[j]
+                hit(u, other, j - 1)
+            assert false

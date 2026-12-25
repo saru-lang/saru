@@ -2,6 +2,8 @@ package toolchain
 
 import (
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -63,6 +65,9 @@ fn below(xs: List[int], n: int) -> List[int]:
 
 fn clean(mut m: map.Map[int, bool]):
     ensure m == [e for e in old(m) if not e.value]
+
+fn zeros(xs: List[int]) -> r: List[int]:
+    ensure r == [0 for x in xs] and len([0 for x in xs]) == len(xs)
 `
 	const code = `use std.map
 use std.slices
@@ -72,6 +77,13 @@ impl below(xs: List[int], n: int) -> List[int]:
 
 impl clean(mut m: map.Map[int, bool]):
     m.removeWhere(fn(e) = e.value)
+
+impl zeros(xs: List[int]) -> List[int]:
+    mut out: List[int] = []
+    for i in range(len(xs)):
+        invariant out == [0 for x in xs[:i]]
+        out.push(0)
+    return out
 
 proof oneMore[T](a: List[T], e: T, b: List[T]):
     ensure [x for x in a + [e] if x in b] == [x for x in a if x in b] + ([e] if e in b else [])
@@ -204,4 +216,110 @@ fn heldBy[T](h: Holder[T]) -> view T:
     return h.held
 `
 	alike(t, code, []byte("abc"), []byte("ba"))
+}
+
+func TestTrees(t *testing.T) {
+	const code = `use std.container.tree
+use std.map
+
+impl f(s: Bytes) -> Bytes:
+    mut t = tree.Tree[int, int].new()
+    mut out: Bytes = []
+    mut i = 0
+    while i + 2 < len(s):
+        invariant 0 <= i
+        decreases len(s) - i
+        how = s[i]
+        key = s[i + 1] * 7 + s[i + 2] % 7
+        if how < 130:
+            t.put(key, i)
+        elif how < 190:
+            was = t.remove(key)
+            out.push('-' if was else '.')
+        elif how < 220:
+            if t.len() > 0:
+                gone = t.removeAt(key % t.len())
+                number(mut out, gone.key)
+        elif how < 230:
+            if t.len() > 0:
+                t.setValue(key % t.len(), i)
+        elif how < 240:
+            number(mut out, t.search(key))
+        else:
+            number(mut out, t.get(key, 1))
+        i += 3
+    number(mut out, t.len())
+    each = t.slice(t.len() // 5, t.len())
+    for k in range(len(each)):
+        number(mut out, each[k].key)
+        number(mut out, each[k].value)
+    again = tree.Tree[int, int].from(each)
+    for k in range(again.len()):
+        e = again.at(k)
+        number(mut out, e.key)
+    return out
+
+fn number(mut out: Bytes, n: int):
+    ensure true
+    out.push((n // 256) % 256)
+    out.push(n % 256)
+`
+	exe := program(t, code, bytesToBytes, "f")
+	r := rand.New(rand.NewPCG(7, 8))
+	for _, size := range []int{0, 90, 3000, 30000, 60000} {
+		data := make([]byte, size)
+		for i := range data {
+			data[i] = byte(r.IntN(256))
+		}
+		type entry struct{ key, value int }
+		var all []entry
+		var want []byte
+		number := func(n int) { want = append(want, byte(n>>8), byte(n)) }
+		for i := 0; i+2 < size; i += 3 {
+			key := int(data[i+1])*7 + int(data[i+2])%7
+			at, there := slices.BinarySearchFunc(all, key, func(e entry, k int) int { return e.key - k })
+			switch how := data[i]; {
+			case how < 130 && there:
+				all[at].value = i
+			case how < 130:
+				all = slices.Insert(all, at, entry{key, i})
+			case how < 190 && there:
+				all = slices.Delete(all, at, at+1)
+				want = append(want, '-')
+			case how < 190:
+				want = append(want, '.')
+			case how < 220:
+				if len(all) > 0 {
+					number(all[key%len(all)].key)
+					all = slices.Delete(all, key%len(all), key%len(all)+1)
+				}
+			case how < 230:
+				if len(all) > 0 {
+					all[key%len(all)].value = i
+				}
+			case how < 240:
+				number(at)
+			case there:
+				number(all[at].value)
+			default:
+				number(1)
+			}
+		}
+		number(len(all))
+		all = all[len(all)/5:]
+		for _, e := range all {
+			number(e.key)
+			number(e.value)
+		}
+		for _, e := range all {
+			number(e.key)
+		}
+		file := filepath.Join(t.TempDir(), "in")
+		if err := os.WriteFile(file, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := output(t, exe, file); err != nil || strings.TrimSpace(out) != strings.TrimSpace(string(want)) {
+			t.Fatalf("%d bytes: %v, %d bytes came and %d were wanted", size, err, len(out), len(want))
+		}
+	}
 }

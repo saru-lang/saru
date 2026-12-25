@@ -366,6 +366,14 @@ fn keep(mut k: Keep, v: view List[int]):
 fn f(mut k: Keep):
     a = [1, 2]
     keep(mut k, a)`, "ended-view", ""},
+		{"view kept by a generic call", `fn keep[T](mut out: List[T], x: T):
+    out.push(x.clone())
+fn f() -> int:
+    mut a = [1, 2]
+    mut vs: List[view List[int]] = []
+    keep(mut vs, a[0:1])
+    a.push(3)
+    return len(vs)`, "ended-view", ""},
 		{"writing through a view", `fn f(v: List[int]):
     require len(v) > 0
     v[0] = 1`, "immutable", ""},

@@ -459,14 +459,14 @@ func define(env *Env, rule Rule, t *Term) ([][]*Term, error) {
 	switch {
 	case rule == Unfold && t.Op == OpApp:
 		def := env.Defs[t.Name]
-		if def == nil || def.Body == nil {
+		if def == nil || def.Body == nil || len(def.Params) != len(t.Args) {
 			return nil, fmt.Errorf("no definition for %s", t.Name)
 		}
 		return one(equal(t, Reduce(def.at(def.Body, t))))
 
 	case rule == Promised && t.Op == OpApp:
 		def := env.Defs[t.Name]
-		if def == nil || def.Promise == nil {
+		if def == nil || def.Promise == nil || len(def.Params) != len(t.Args) {
 			return nil, fmt.Errorf("%s promises nothing", t.Name)
 		}
 		return one(def.at(def.Promise, t))

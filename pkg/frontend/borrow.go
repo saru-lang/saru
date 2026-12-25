@@ -424,15 +424,30 @@ func (t *tracker) changes(e *core.Expr, f *core.Fn) {
 		place, got := e.Args[i].Args[0], all
 		if into, sure := t.unknown(place.Type); !sure {
 			got = nil
-			for k, a := range e.Args {
+			for _, a := range e.Args {
 				from, _ := t.unknown(a.Type)
 				if slices.ContainsFunc(from, func(n string) bool { return slices.Contains(into, n) }) {
-					got = got.add(reads[k])
+					got = got.add(t.inside(a))
 				}
 			}
 		}
 		t.gain(place, got)
 	}
+}
+
+// inside gives where the views look that an argument contains, and leaves out the
+// memory of the argument itself. That is all a call can take from it if no view
+// is part of any type at hand.
+func (t *tracker) inside(a *core.Expr) sources {
+	if a.Kind == core.Borrow || a.Kind == core.SliceOf {
+		return t.inside(a.Args[0])
+	}
+	out := t.held(a)
+	if a.Kind == core.Var && a.Type.IsView() && out[source{a.Name, ""}] {
+		out = maps.Clone(out)
+		delete(out, source{a.Name, ""})
+	}
+	return out
 }
 
 // unknown lists the types in a type of which nothing is known, and says whether

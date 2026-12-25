@@ -289,6 +289,10 @@ func (c *checker) gatherer(e *core.Expr, g *gathered, body, cond *core.Expr, out
 		name += "]"
 	}
 	name = strings.ReplaceAll(name, "'0", "")
+	over := ""
+	if g.item != nil && !starts {
+		over = g.param(g.item).Name // also if no element says anything of it
+	}
 	key := name
 	for _, p := range g.params {
 		key += " " + p.Type.String()
@@ -300,8 +304,8 @@ func (c *checker) gatherer(e *core.Expr, g *gathered, body, cond *core.Expr, out
 		name += "'"
 	}
 	c.gathers[key] = name
-	if g.item != nil && !starts {
-		c.over[name] = g.param(g.item).Name
+	if over != "" {
+		c.over[name] = over
 	}
 
 	n := variable(e, rounds, integer)
