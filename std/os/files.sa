@@ -1,6 +1,7 @@
 use std.errors
 use std.io.fs
 use std.syscall
+use std.time
 
 struct File:
     impl read(self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
@@ -43,6 +44,30 @@ struct File:
 
     impl sync(self) -> Result[Nothing, errors.Problem]:
         return errors.done(syscall.sync(self.id))
+
+    impl lock(self, start: int, count: int, how: Lock, ms: int) -> Result[Nothing, errors.Problem]:
+        kind = 0 if how is Shared else 1
+        begun = time.ticks()
+        mut pause = 1
+        while true:
+            invariant 1 <= pause and pause <= 25
+            done = syscall.lock(self.id, kind, start, count)
+            if done != syscall.later:
+                return errors.done(done)
+            passed = time.ticks() - begun
+            if passed >= ms:
+                return errors.done(done)
+            mut left = ms
+            if passed > 0:
+                assert passed < ms
+                left = ms - passed
+            wait = pause if pause < left else left
+            try time.sleep(wait)
+            if pause < 25:
+                pause = pause * 2 if pause * 2 < 25 else 25
+
+    impl unlock(self, start: int, count: int) -> Result[Nothing, errors.Problem]:
+        return errors.done(syscall.lock(self.id, 2, start, count))
 
     fn drop(self):
         if self.id > 2:
