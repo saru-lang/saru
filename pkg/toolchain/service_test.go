@@ -53,6 +53,13 @@ func (s *server) kill() {
 // hangs up or falls silent.
 func (s *server) talk(pieces ...string) string {
 	s.t.Helper()
+	return s.answer(0, pieces...)
+}
+
+// answer is talk for an answer of at least least bytes, which it waits for as
+// long as a busy machine may take, so that only an answer that is lost is short.
+func (s *server) answer(least int, pieces ...string) string {
+	s.t.Helper()
 	c, err := net.Dial("tcp", s.address())
 	if err != nil {
 		s.t.Fatal(err)
@@ -66,19 +73,21 @@ func (s *server) talk(pieces ...string) string {
 			break
 		}
 	}
-	// The answer may take a while to start on a busy machine; once it has
-	// started, a pause of 300 ms ends it.
+	// The answer may take a while on a busy machine; once it is there, a pause
+	// of 300 ms ends it.
 	var out []byte
 	buf := make([]byte, 64<<10)
-	wait := 10 * time.Second
 	for {
+		wait := 10 * time.Second
+		if len(out) > 0 && len(out) >= least {
+			wait = 300 * time.Millisecond
+		}
 		c.SetReadDeadline(time.Now().Add(wait))
 		n, err := c.Read(buf)
 		out = append(out, buf[:n]...)
 		if err != nil {
 			break
 		}
-		wait = 300 * time.Millisecond
 	}
 	return string(out)
 }
@@ -236,7 +245,7 @@ func TestServiceSpeaksHTTP(t *testing.T) {
 		{"lines without a return", []string{"GET / HTTP/1.1\r\nA: b\nHost: x\r\n\r\n"}, bad},
 		{"nonsense", []string{"\x00\x01\r\n\r\n"}, bad},
 	} {
-		if got := s.talk(c.in...); got != c.out {
+		if got := s.answer(len(c.out), c.in...); got != c.out {
 			t.Errorf("%s: got %.300q, want %.300q", c.name, got, c.out)
 		}
 	}
