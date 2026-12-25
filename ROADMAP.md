@@ -42,7 +42,7 @@ Programs run on macOS with ARM64, and on Linux with ARM64 and x86-64. Windows, p
 
 ## The standard library
 
-It is to cover what Go's does. [std/README.md](std/README.md) compares the two and says what comes next. After that come windows, drawing and input.
+It covers what Go's does, as [std/README.md](std/README.md) shows package by package. `bench/library` measures each module against Go's, and every one is to be faster. After that come windows, drawing and input.
 
 ## The toolchain
 
