@@ -4,9 +4,11 @@ use std.math.bits
 struct Key:
     bytes: Bytes
     schedule: Bytes
+    hashed: Bytes
 
     self = Key(self.bytes)
     invariant self.schedule == stretched(self.bytes)
+    invariant self.hashed == block(self.bytes, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
 
     impl encrypt(self, s: Bytes) -> Bytes:
         mut out: Bytes = []
@@ -25,6 +27,11 @@ struct Key:
                 assert i // 16 == 0 and i % 16 == i
             overZeros(before, t, out)
         return out
+
+    impl hashKey(self) -> Bytes:
+        proof:
+            assert self.hashed == block(self.bytes, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        return self.hashed.clone()
 
     impl decrypt(self, s: Bytes) -> Bytes:
         proof:
@@ -72,11 +79,12 @@ struct Key:
             ]
         return out
 
-    fn make(take bytes: Bytes, take schedule: Bytes) -> Key:
+    fn make(take bytes: Bytes, take schedule: Bytes, take hashed: Bytes) -> Key:
         require len(bytes) == 16 or len(bytes) == 24 or len(bytes) == 32
         require schedule == stretched(bytes)
+        require hashed == block(bytes, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
         ensure result == Key(bytes)
-        return Key(bytes, schedule)
+        return Key(bytes, schedule, hashed)
 
 fn afterC(s: Bytes, w: Bytes, n: int) -> t: Bytes:
     require len(s) == 16
@@ -510,7 +518,27 @@ impl key(take bytes: Bytes) -> Key:
     w = stretchedC(bytes)
     proof:
         assert w == stretched(bytes)
-    return Key.make(bytes, w)
+    mut h: Bytes = []
+    h.reserve(16)
+    h.append(zeroBlock())
+    proof:
+        known(bytes)
+        before = h
+        assert all(b == 0 for b in before)
+        assert zeroBlock()[:12] == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        assert numbered(zeroBlock()[:12], 0) == zeroBlock()
+    crossBlocks(mut h, w, zeroBlock(), 1, bytes, zeroBlock()[:12], 0)
+    proof:
+        t = block(bytes, zeroBlock())
+        assert all(h[i] == before[i] ^ t[i] for i in range(16))
+        overZeros(before, t, h)
+        assert h == block(bytes, zeroBlock())
+        assert h == block(bytes, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    return Key.make(bytes, w, h)
+
+fn zeroBlock() -> view List[u8]:
+    ensure result == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 
 fn stretchedC(key: Bytes) -> w: Bytes:
     require len(key) == 16 or len(key) == 24 or len(key) == 32

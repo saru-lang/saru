@@ -15,13 +15,50 @@ struct Wide:
 impl ghash(key: Bytes, open: Bytes, hidden: Bytes) -> Bytes:
     h: List[u64] = [binary.big64(key, 0), binary.big64(key, 8)]
     mut acc: List[u64] = [0, 0]
+    if len(open) + len(hidden) <= 128:
+        mut data: Bytes = []
+        data.reserve(16 * ((len(open) + 15) // 16 + (len(hidden) + 15) // 16 + 1))
+        data.append(open)
+        z1 = (16 - len(open) % 16) % 16
+        for i in range(z1):
+            invariant data == open + [0 for j in range(i)]
+            data.push(0)
+        proof:
+            assert data == open + filling(len(open))
+        data.append(hidden)
+        z2 = (16 - len(hidden) % 16) % 16
+        for i in range(z2):
+            invariant data == open + filling(len(open)) + hidden + [0 for j in range(i)]
+            data.push(0)
+        proof:
+            assert data == open + filling(len(open)) + hidden + filling(len(hidden))
+        binary.putBig64(mut data, 8 * len(open))
+        binary.putBig64(mut data, 8 * len(hidden))
+        proof:
+            assert data == covered(open, hidden)
+        addUp(mut acc, h, data, len(data) // 16)
+        proof:
+            bigSplit(key, 0, 8, 8)
+            assert bits.two(8 * 8) == wide
+            mulRight(h[0], bits.two(8 * 8), wide)
+            H = binary.big(key, 0, 16)
+            assert H == h[0] * wide + h[1]
+            assert len(data) == len(covered(open, hidden))
+            sameSum(H, 0, covered(open, hidden), data, len(data) // 16)
+        data.clear()
+        binary.putBig64(mut data, acc[0])
+        binary.putBig64(mut data, acc[1])
+        proof:
+            assert data == binary.asBig(acc[0], 8) + binary.asBig(acc[1], 8)
+            asBigPair(acc[0], acc[1])
+        return data
     addPadded(mut acc, h, open)
     addPadded(mut acc, h, hidden)
-    mut last: Bytes = []
-    last.reserve(16)
-    binary.putBig64(mut last, 8 * len(open))
-    binary.putBig64(mut last, 8 * len(hidden))
-    addUp(mut acc, h, last, 1)
+    mut out: Bytes = []
+    out.reserve(16)
+    binary.putBig64(mut out, 8 * len(open))
+    binary.putBig64(mut out, 8 * len(hidden))
+    addUp(mut acc, h, out, 1)
     proof:
         bigSplit(key, 0, 8, 8)
         assert bits.two(8 * 8) == wide
@@ -34,14 +71,13 @@ impl ghash(key: Bytes, open: Bytes, hidden: Bytes) -> Bytes:
         filled(hidden)
         m = len(a) // 16
         n = len(b) // 16
-        assert covered(open, hidden) == a + b + last
+        assert covered(open, hidden) == a + b + out
         bits.divided(len(a + b), 16, m + n, 0)
-        bits.divided(len(a + b + last), 16, m + n + 1, 0)
+        bits.divided(len(a + b + out), 16, m + n + 1, 0)
         sumJoins(H, 0, a, b, m, n)
-        sumJoins(H, 0, a + b, last, m + n, 1)
+        sumJoins(H, 0, a + b, out, m + n, 1)
         asBigPair(acc[0], acc[1])
-    mut out: Bytes = []
-    out.reserve(16)
+    out.clear()
     binary.putBig64(mut out, acc[0])
     binary.putBig64(mut out, acc[1])
     proof:
@@ -54,6 +90,13 @@ fn addPadded(mut acc: view List[u64], h: view List[u64], s: Bytes):
     ensure len(acc) == 2
     ensure acc[0] * wide + acc[1]
         == sumOf(h[0] * wide + h[1], old(acc)[0] * wide + old(acc)[1], s + filling(len(s)), len(s + filling(len(s))) // 16)
+    if len(s) == 0:
+        proof:
+            assert filling(0) == []
+            assert s + filling(0) == []
+            assert sumOf(h[0] * wide + h[1], old(acc)[0] * wide + old(acc)[1], [], 0)
+                == old(acc)[0] * wide + old(acc)[1]
+        return
     n = len(s) // 16
     proof:
         H = h[0] * wide + h[1]
