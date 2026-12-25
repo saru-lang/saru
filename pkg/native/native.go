@@ -2,6 +2,7 @@ package native
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"sync"
 
@@ -69,12 +70,18 @@ const runtimeSize = 1 << 15
 // Program compiles the code that runs a fn as a command: it reads the
 // arguments, checks the precondition, calls the fn and prints the result.
 func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, processor func(*Compiler, []*ir.Func) Processor) (*Image, error) {
-	// What a function is made of takes far more memory before it is optimized.
+	// What a function is made of takes far more memory before it is optimized, so
+	// no more of them are made than are optimized at once.
 	var wg sync.WaitGroup
+	turns := make(chan bool, runtime.GOMAXPROCS(0))
 	limits := traits.Limits
 	limits.Without = o.Without
 	funcs, err := ir.Compile(prog, entry, o.CheckMemory, o.Target, func(f *ir.Func) {
-		wg.Go(func() { ir.Optimize(f, limits) })
+		turns <- true
+		wg.Go(func() {
+			ir.Optimize(f, limits)
+			<-turns
+		})
 	})
 	wg.Wait()
 	if err != nil {

@@ -3,6 +3,7 @@ package frontend
 import (
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/saru-lang/saru/pkg/core"
@@ -28,12 +29,18 @@ type Comment struct {
 
 var symbols = []string{"+=", "-=", "*=", "->", "=>", "==", "!=", "<=", ">=", "//", "<<", ">>", "/", "(", ")", "[", "]", "{", "}", ",", ":", ";", "=", "<", ">", "+", "-", "*", "%", "&", ".", "|", "^"}
 
+// spare holds the lists of the words of files that were read, for the next ones.
+var spare sync.Pool
+
 func lex(file, src string) []token { return scan(file, src, func(Comment) {}) }
 
 // scan reads the words of a file and gives its comments to comment.
 func scan(file, src string, comment func(Comment)) []token {
-	// A word takes some four bytes of a file, so the list seldom has to grow.
-	out := make([]token, 0, len(src)/4+1)
+	out, _ := spare.Get().([]token)
+	if out = out[:0]; cap(out) < len(src)/8 {
+		// A word takes some four bytes of a file, so the list seldom has to grow.
+		out = make([]token, 0, len(src)/4+1)
+	}
 	line, start, newline := 1, 0, true
 	for i := 0; i < len(src); {
 		c := src[i]

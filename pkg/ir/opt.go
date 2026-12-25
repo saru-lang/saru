@@ -1108,7 +1108,7 @@ func (b *builder) arrange() {
 }
 
 // Uses is how often the code speaks of v.
-func (v *Value) Uses() int { return v.uses }
+func (v *Value) Uses() int { return int(v.uses) }
 
 // Order is the position of a block in the code.
 func (x *Block) Order() int { return x.order }

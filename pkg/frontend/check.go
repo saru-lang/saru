@@ -52,6 +52,7 @@ type waiting struct {
 
 type checker struct {
 	prog       *core.Program
+	stdShown   bool // whether the standard library was proved before
 	mods       map[string]*module
 	types      map[string]*typeEntry
 	variants   map[string]variantRef
@@ -201,7 +202,10 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 		}
 		c.later(func() {
 			f.Requires, f.Ensures = duplicates(t.Requires), duplicates(t.Ensures)
-			f.Decreases, f.Body = duplicates(t.Decreases), repeated(t.Body)
+			f.Decreases = duplicates(t.Decreases)
+			if !c.settled(t, args, f) {
+				f.Body = repeated(t.Body)
+			}
 			if t.nameless && c.prog.Owns(f.Result) {
 				f.Body[0].Expr = own(f.Body[0].Expr, f.Result)
 			}
@@ -217,6 +221,14 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 		})
 	})
 	return f
+}
+
+// settled says that the steps of f need no look, as it is a proof of the standard
+// library that was checked before. They are most of what the library says. One with
+// type arguments may use proofs that come with these types, so its steps can close
+// a circle.
+func (c *checker) settled(t *fnDecl, args []*core.Type, f *core.Fn) bool {
+	return c.stdShown && f.Proof && !f.Asked && len(args) == 0 && t.mod.std()
 }
 
 // derived runs check for the body of t. If the body is what a promise says, and

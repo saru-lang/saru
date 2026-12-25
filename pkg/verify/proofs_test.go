@@ -112,3 +112,35 @@ func TestStdStandsApart(t *testing.T) {
 		}
 	}
 }
+
+// A file may have far more proofs than a check asks for. The others stay in it.
+func TestOnlyWhatIsWantedIsRead(t *testing.T) {
+	dir, now := t.TempDir(), time.Now()
+	wanted, other, late := print{1}, print{2}, print{3}
+	l := openLibrary(dir, false, now)
+	put(t, l, wanted)
+	put(t, l, other)
+	l = openLibrary(dir, false, now)
+	l.want([]*Obligation{claim, claim}, []print{wanted, late})
+	if l.load(claim, wanted) == nil || l.load(claim, other) != nil {
+		t.Fatal("the library has another proof than the wanted one")
+	}
+	if err := l.store(claim, late, &kernel.Step{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.close(claim); err != nil {
+		t.Fatal(err)
+	}
+	if s := l.shelf(claim); s.proofs != nil {
+		t.Errorf("a closed shelf holds %d proofs", len(s.proofs))
+	}
+	if l.load(claim, late) == nil {
+		t.Error("a closed shelf is not read again")
+	}
+	l = openLibrary(dir, false, now)
+	for _, p := range []print{wanted, other, late} {
+		if l.load(claim, p) == nil {
+			t.Errorf("proof %d is lost", p[0])
+		}
+	}
+}
