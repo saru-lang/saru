@@ -198,7 +198,9 @@ func follows(c, given *Value, holds bool) (int64, bool) {
 	x, y, p, q := find(c.Args[0]), find(c.Args[1]), find(given.Args[0]), find(given.Args[1])
 	straight, crossed := same(x, p) && same(y, q), same(x, q) && same(y, p)
 	switch {
-	case straight && c.Op == given.Op:
+	case straight && c.Op == given.Op && (c == given || c.Tests() || c.Op == And || c.Op == Or || c.Op == Xor):
+		// Two phis with the same operands may still differ, and so may what reads
+		// memory or acts.
 		return truth(holds), true
 	case crossed && (c.Op == Lt && given.Op == Le || c.Op == Le && given.Op == Lt || c.Op == Ult && given.Op == Ule || c.Op == Ule && given.Op == Ult):
 		return truth(!holds), true
