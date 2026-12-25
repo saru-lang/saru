@@ -135,7 +135,7 @@ func (c *Compiler) runtime() {
 		{"allocating memory", c.alloc}, {"freeing memory", c.free}, {"growing a sequence", c.grow},
 		{"copying memory", c.copy}, {"comparing memory", c.same}, {"hashing", c.digest},
 		{"reading arguments", c.parse}, {"reading arguments", c.length}, {"printing", c.printInt},
-		{"reading a file", c.readFile}, {"writing", c.write}, {"calling the system", c.asked},
+		{"reading a file", c.readFile}, {"writing", c.write}, {calling, c.asked},
 	} {
 		c.mark(ir.Place{Fn: part.name})
 		part.make()

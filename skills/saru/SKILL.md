@@ -146,7 +146,7 @@ proof joiningAdds(a: List[Account], b: List[Account]):
 - A loop `while true:` needs no `decreases` if it waits in its turns for something outside of the program, another task, or a type that is not known, because nobody can show that this comes. It ends by `break` or `return`. Its `invariant` lines hold as in any loop.
 - An `int` is stored in 64 bits. Arithmetic must be proved to stay within them, dividends to be at least 0 and divisors above 0. A `Bytes` holds `u8`; the other stored sizes are in [numbers](references/numbers.md).
 - `==` compares values of any type, lists by their elements.
-- Lists have `push`, `append`, `pop`, `clear` and `reserve`, and `xs.swap(i, j)`, which exchanges two elements of any type. `xs.append(ys)` copies the elements of `ys`, all at once where they hold no memory of their own, so it is faster than a loop that pushes them. They may be a part of `xs` itself, as in `xs.append(xs[a:b])`. Any place has `clone()`, and `replace(x)`, which gives the old value and leaves `x`. `v.own()` gives a copy of what a view shows.
+- Lists have `push`, `append`, `pop`, `cut`, `clear` and `reserve`, and `xs.swap(i, j)`, which exchanges two elements of any type. `xs.append(ys)` copies the elements of `ys`, all at once where they hold no memory of their own, so it is faster than a loop that pushes them. They may be a part of `xs` itself, as in `xs.append(xs[a:b])`. `xs.cut(n)` leaves the first `n` elements. Any place has `clone()`, and `replace(x)`, which gives the old value and leaves `x`. `v.own()` gives a copy of what a view shows.
 - `all`, `any`, `sum`, `in` and lists with `for` belong to promises and proofs. Code that runs uses loops and `parallel`.
 
 ## Failures

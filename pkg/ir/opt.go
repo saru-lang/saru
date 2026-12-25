@@ -861,7 +861,8 @@ func (b *builder) combine() {
 				if p.Op == Mul && p.uses == 1 || p.Op == Shl && p.uses == 1 && q.Op != Shl && q.Op != Mul {
 					p, q = q, p
 				}
-				if q.Op == Shl && q.Args[1].Op == Const {
+				// In half a register there is no shift by 32 places or more.
+				if q.Op == Shl && q.Args[1].Op == Const && (v.Size != 4 || q.Args[1].Imm < 32) {
 					v.Op, v.Args, v.Imm = AddShl, []*Value{p, q.Args[0]}, q.Args[1].Imm
 				} else if q.Op == Mul && q.uses == 1 && p.Op != Const {
 					v.Op, v.Args = MulAdd, []*Value{q.Args[0], q.Args[1], p}

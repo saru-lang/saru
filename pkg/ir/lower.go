@@ -1404,6 +1404,9 @@ func (l *lowering) apply(e *core.Expr, given []*Value) []*Value {
 		v[1] = n
 	case "reserve":
 		v = l.room(v, l.op(Add, v[1], given[0]), t)
+	case "cut":
+		l.dropAll(t, []*Value{l.element(v[0], given[0], t), l.op(Sub, v[1], given[0])}, false)
+		v[1] = given[0]
 	case "clear":
 		l.dropAll(t, v, false)
 		v[1] = l.num(0)

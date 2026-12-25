@@ -23,9 +23,14 @@ fn encoded(data: Bytes, mark: int, search: Search) -> s: Bytes:
     ensure mark != 1 or blocks(s, 0, "", len(data)) == Ok(Whole(data, len(s)))
     ensure mark != 0 or isPart(s, data)
     n = len(data)
-    mut head = places()
-    mut before = places()
+    quick = search.tries == 0
+    zero16: u16 = 0
+    zero32: u32 = 0
+    mut near = times(zero32, widthFor(n, 4096))
+    mut head = times(zero32, widthFor(n, search.width))
+    mut before = times(zero16, 1 if quick else widthFor(n, 32768))
     mut packed: List[u32] = []
+    mut tally = emptyTally()
     mut out: Bytes = []
     out.reserve(n // 2 + 64)
     mut last: u64 = 0
@@ -36,19 +41,26 @@ fn encoded(data: Bytes, mark: int, search: Search) -> s: Bytes:
         rowLen(out, last, count)
     while start < n:
         invariant 0 <= start <= n
-        invariant len(head) == 32768 and len(before) == 32768
+        invariant 0 < len(near) and 0 < len(head) and 0 < len(before)
         invariant isRow(out, last, count) and len(out) <= 1100000 * start
         invariant inRow(pieces, data, mark)
         invariant start == (0 if len(pieces) == 0 else pieces[len(pieces) - 1].end)
         invariant row(out, last, count) == piecesCoded(pieces, len(pieces), data, mark)
         decreases n - start
-        end = findTokens(data, start, mut head, mut before, mut packed, search)
-        plan = planFor(packed, end - start)
+        mut end = start
+        if quick:
+            end = findFast(data, start, mut head, mut packed, mut tally)
+        else:
+            end = findTokens(
+                data, start, mut near, mut head, mut before, mut packed, mut tally, search
+            )
+        plan = planFor(packed, tally, end - start)
         final = mark if end == n else 0
         proof:
             at = 8 * len(out) + count
             rowLen(out, last, count)
             p = Piece(plan, tokensOf(packed), start, end, at)
+            assert covers(packed, tally, data, start, end)
             assert planOk(p.plan, p.tokens, p.end - p.start)
             assert all(tokenOk(t) for t in p.tokens):
                 tokensUnpackedOk(packed)
@@ -92,13 +104,26 @@ fn encoded(data: Bytes, mark: int, search: Search) -> s: Bytes:
         assert data[:0] == ""
     return out
 
-fn places() -> List[u32]:
-    ensure len(result) == 32768
-    mut out: List[u32] = []
-    out.reserve(32768)
-    for i in range(32768):
+# How many places are remembered: no more than a match can reach, and few for
+# little data.
+fn widthFor(n: int, most: int) -> int:
+    require 0 < most <= 32768
+    ensure 0 < result
+    mut width = 256
+    while width < n and width < most:
+        invariant 0 < width < 65536
+        decreases 65536 - width
+        width *= 2
+    return width
+
+fn times[T](zero: T, n: int) -> List[T]:
+    require 0 <= n
+    ensure len(result) == n
+    mut out: List[T] = []
+    out.reserve(n)
+    for i in range(n):
         invariant len(out) == i
-        out.push(0)
+        out.push(zero.clone())
     return out
 
 # The pieces follow each other in the data and in the bits.

@@ -57,6 +57,8 @@ impl doors(n: int) -> int:
     for i in range(3):
         row.push(Door.new('0' + i))
     last = row.pop()
+    row.cut(1)
+    say("/")
     row.clear()
     say(" ")
     for i in range(2):
@@ -96,7 +98,7 @@ func TestDrops(t *testing.T) {
 	// The task that has no name ends while the function gives up what it has.
 	end := strings.Split(strings.TrimSuffix(last, "50\n"), "")
 	slices.Sort(end)
-	if err != nil || said != "a ab c ,d x 01 pq [m ," || strings.Join(end, "") != ",2gmru" {
+	if err != nil || said != "a ab c ,d x 1/0 pq [m ," || strings.Join(end, "") != ",2gmru" {
 		t.Errorf("got %q, %v", out, err)
 	}
 }

@@ -599,6 +599,11 @@ func (g *random) change(depth int) {
 			g.line(depth, "if len("+v.name+") < "+room+":")
 			g.line(depth+1, v.name+".push("+g.value(kind, 2)+")")
 		case 2:
+			if n := g.Intn(4); g.Intn(2) == 0 {
+				g.line(depth, fmt.Sprintf("if len(%s) >= %d:", v.name, n))
+				g.line(depth+1, fmt.Sprintf("%s.cut(%d)", v.name, n))
+				return
+			}
 			g.line(depth, "if len("+v.name+") > 0:")
 			n := g.fresh()
 			g.line(depth+1, n+" = "+v.name+".pop()")

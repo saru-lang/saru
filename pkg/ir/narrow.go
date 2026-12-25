@@ -216,52 +216,70 @@ func (b *builder) gather() {
 			if n := len(parts); n != 2 && n != 4 && n != 8 {
 				continue
 			}
-			b.gathered(v, parts, order)
+			if all := gathered(v, parts, order); all != nil {
+				all.ID, all.Block, all.Place = b.id(), x, v.Place
+				at := 0
+				for _, a := range parts {
+					at = max(at, order[byteLoad(a)]+1)
+				}
+				x.Values = slices.Insert(x.Values, at, all)
+				for k := at; k < len(x.Values); k++ {
+					order[x.Values[k]] = k
+				}
+				i++
+			}
 		}
 	}
 	b.rewrite()
 	b.sweep()
 }
 
-func (b *builder) gathered(v *Value, parts []*Value, order map[*Value]int) {
+// byteLoad gives the load of a byte that may be shifted.
+func byteLoad(v *Value) *Value {
+	if v.Op == Shl && v.Args[1].Op == Const {
+		v = v.Args[0]
+	}
+	return v
+}
+
+// gathered makes the one load that gives all parts of v, if they are bytes that
+// lie side by side. Others may need some of these bytes too, so their loads stay.
+func gathered(v *Value, parts []*Value, order map[*Value]int) *Value {
 	n := len(parts)
 	loads := make([]*Value, n) // by the byte of the number that they give
-	for _, p := range parts {
-		at := int64(0)
-		if p.Op == Shl && p.Args[1].Op == Const && p.uses == 1 {
-			p, at = p.Args[0], p.Args[1].Imm
+	for _, q := range parts {
+		p, at := byteLoad(q), int64(0)
+		if p != q {
+			at = q.Args[1].Imm
 		}
 		_, here := order[p]
-		if !here || p.Op != Load || p.Size != 1 || p.uses != 1 || at%8 != 0 || at/8 >= int64(n) || loads[at/8] != nil {
-			return
+		if !here || p.Op != Load || p.Size != 1 || at%8 != 0 || at/8 >= int64(n) || loads[at/8] != nil {
+			return nil
 		}
 		loads[at/8] = p
 	}
 	base, first := address(loads[0], 0)
-	last := loads[0]
 	up, down := true, true
 	for i, p := range loads {
 		terms, off := address(p, 0)
 		if p.Mem != loads[0].Mem || !slices.Equal(terms, base) {
-			return
+			return nil
 		}
 		up, down = up && off == first+int64(i), down && off == first-int64(i)
-		if order[p] > order[last] {
-			last = p
-		}
 	}
 	low := loads[0]
 	if down {
 		low = loads[n-1]
 	} else if !up {
-		return
+		return nil
 	}
-	last.Args, last.Imm, last.Size = []*Value{low.Args[0]}, low.Imm, n
+	all := &Value{Op: Load, Args: []*Value{low.Args[0]}, Imm: low.Imm, Size: n, Mem: low.Mem}
 	if up {
-		v.same = last
-		return
+		v.same = all
+	} else {
+		v.Op, v.Args, v.Size = Rev, []*Value{all}, n
 	}
-	v.Op, v.Args, v.Size = Rev, []*Value{last}, n
+	return all
 }
 
 // address splits an address, which is argument at of v, into terms and a

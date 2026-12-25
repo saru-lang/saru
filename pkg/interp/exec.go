@@ -160,6 +160,13 @@ func (m *machine) builtin(e *core.Expr, at scope) *Value {
 	case "clear":
 		p.Parts = nil
 		return &Value{}
+	case "cut":
+		if v.I.Sign() < 0 || v.I.Cmp(big.NewInt(int64(len(p.Parts)))) > 0 {
+			fail(e.Pos, "cut to more elements than there are")
+		}
+		n := v.I.Int64()
+		p.Parts = p.Parts[:n:n]
+		return &Value{}
 	case "reserve":
 		return &Value{}
 	case "push":

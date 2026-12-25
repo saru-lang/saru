@@ -2,12 +2,16 @@ package native
 
 import (
 	"maps"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/saru-lang/saru/pkg/ir"
 )
+
+// calling is what a profile says of the time that the system takes.
+const calling = "calling the system"
 
 // parts holds the code of the functions of std/internal/machine that are more
 // than an instruction.
@@ -60,7 +64,11 @@ func (c *Compiler) asked() {
 			n, _ := strconv.Atoi(number)
 			c.Invoke(n)
 		} else {
+			c.mark(ir.Place{Fn: path.Base(name)})
 			parts[name[1:]](c)
+			c.Ret()
+			c.mark(ir.Place{Fn: calling})
+			continue
 		}
 		c.Ret()
 	}

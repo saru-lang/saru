@@ -537,7 +537,7 @@ func (c *checker) test(e *core.Expr) {
 }
 
 // builtins are the methods that values have by themselves.
-var builtins = map[string]bool{"push": true, "pop": true, "append": true, "clear": true, "reserve": true, "clone": true, "own": true, "replace": true, "swap": true}
+var builtins = map[string]bool{"push": true, "pop": true, "append": true, "clear": true, "cut": true, "reserve": true, "clone": true, "own": true, "replace": true, "swap": true}
 
 // execMethod turns a method call in code that runs into a call or a builtin.
 func (c *checker) execMethod(e *core.Expr) {
@@ -799,7 +799,7 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 	args := 1
 	e.Type = nothing
 	switch e.Name {
-	case "push", "append", "reserve", "replace":
+	case "push", "append", "cut", "reserve", "replace":
 		args = 2
 	case "swap":
 		args = 3
@@ -819,7 +819,7 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 		} else {
 			e.Args[1] = c.lend(a, &core.Type{Kind: core.Slice, Elem: t.Elem})
 		}
-	case "reserve":
+	case "cut", "reserve":
 		e.Args[1] = c.value(e.Args[1], word64)
 	case "swap":
 		e.Args[1], e.Args[2] = c.value(e.Args[1], word64), c.value(e.Args[2], word64)
