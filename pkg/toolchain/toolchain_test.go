@@ -698,6 +698,16 @@ const sizedType = `interface Sized:
 // Code that uses what the language has to offer and is right.
 func TestRightCodeIsProved(t *testing.T) {
 	for name, impl := range map[string]string{
+		"equal lists written out": `
+fn same(a: int, b: int, c: int, d: int) -> bool:
+    require [a, c] == [b, d]
+    ensure a == b and c == d
+    return true
+fn last(a: int, b: int, xs: List[int], ys: List[int]) -> bool:
+    require xs + [a] == ys + [b]
+    ensure a == b
+    return true
+`,
 		"operations on bits": `
 use std.math.bits
 fn turned(x: int, n: int) -> int:
