@@ -43,6 +43,22 @@ fn isLink(link: Link) -> bool:
 fn isUsable(link: Link) -> bool:
     return not link is H2 or link.caller.ready
 
+fn wayOf(link: Link) -> outside.Line:
+    match link:
+        case Clear(conn):
+            return conn.to
+        case Sealed(safe):
+            return safe.to
+        case H2(conn, caller):
+            return conn.to
+
+# Whether all of acts was done over the connection that was there, which is there still or
+# has gone.
+fn isSame(was: Option[Link], now: Option[Link], acts: List[outside.Act]) -> bool:
+    if was is None:
+        return now is None and acts == []
+    return outside.isOn(wayOf(was.value), acts) and (now is None or wayOf(now.value) == wayOf(was.value))
+
 # Opens one connection, and does whatever else there is to do after that.
 fn isDialing(acts: List[outside.Act]) -> bool:
     return len(acts) > 0 and acts[0] is outside.Dialed and outside.dials(acts) == 1
@@ -64,10 +80,12 @@ fn h2Limits() -> h2.Limits:
     return h2.Limits(h2Streams, h2Head, h2Body)
 
 # Opens the connection to host and port, with TLS when scheme is https.
-fn tlsLink(take c: net.Conn, scheme: Bytes, host: Bytes, terms: net.Terms, ms: int) -> Result[Link, errors.Problem]:
+fn tlsLink(take c: net.Conn, scheme: Bytes, host: Bytes, terms: net.Terms, ms: int, proof port: int) -> Result[Link, errors.Problem]:
     require 0 < ms and net.areFit(terms) and c.to.protocol == ""
     ensure result is Err or isLink(result.value) and isUsable(result.value)
     ensure outside.dials(acts) == 0 and asks(acts) == []
+    ensure c.to != outside.plain(addressOf(Site(scheme, host, port))) or areAt(Site(scheme, host, port), acts)
+        and (result is Err or isTo(wayOf(result.value), Site(scheme, host, port)))
     ensure result is Ok or outside.hasLost(acts)
     ensure result is Ok or errors.possible(result.why)
     if scheme != "https":
@@ -81,25 +99,33 @@ fn tlsLink(take c: net.Conn, scheme: Bytes, host: Bytes, terms: net.Terms, ms: i
         proof:
             before = acts
             asksNone(before)
+            assert outside.dials(before) == 0
         wrote = safe.write(out)
         proof:
             asksSaid(safe.to, out, wrote is Err)
             asksOn(before, acts[len(before):])
             outside.joined(before, acts[len(before):])
             outside.aboutSaid(safe.to, out, wrote is Err)
+            site = Site(scheme, host, port)
+            onIsThere(c.to == outside.plain(addressOf(site)), safe.to, site, before, acts[len(before):])
         try wrote
         return Ok(H2(safe, caller))
     return Ok(Sealed(safe))
 
-fn dialHost(host: Bytes, port: int, ms: int) -> Result[net.Conn, errors.Problem]:
+fn dialHost(host: Bytes, port: int, ms: int, proof scheme: Bytes) -> Result[net.Conn, errors.Problem]:
     require 0 < ms
     ensure isDialing(acts) and asks(acts) == [] and (result is Err or result.value.to.protocol == "")
+    ensure areAt(Site(scheme, host, port), acts)
+    ensure result is Err or result.value.to == outside.plain(addressOf(Site(scheme, host, port)))
     ensure result is Ok or outside.hasLost(acts)
     ensure result is Ok or errors.possible(result.why)
     mut address: Bytes = host.clone()
     address.push(':')
     strconv.appendInt(mut address, port)
-    return net.dialWithin(address, ms if ms < 0x100000000 else 0xffffffff)
+    made = net.dialWithin(address, ms if ms < 0x100000000 else 0xffffffff)
+    proof:
+        dialsThere(Site(scheme, host, port), made is Err)
+    return made
 
 # Reads one byte, or fails at the end.
 fn readOne(c: net.Conn) -> Result[int, errors.Problem]:
@@ -269,18 +295,27 @@ fn dialTo(scheme: Bytes, host: Bytes, port: int, proxy: Option[url.Url], terms: 
     require 0 < ms and net.areFit(terms) and 0 <= port < 65536 and (scheme == "http" or scheme == "https")
     ensure result is Err or isLink(result.value) and isUsable(result.value)
     ensure isDialing(acts) and (proxy is Some or asks(acts) == [])
-    ensure result is Ok or outside.hasLost(acts) or outside.hasHeard(acts) or result.why is Invalid and proxy is Some
+    ensure proxy is Some or areAt(Site(scheme, host, port), acts)
+        and (result is Err or isTo(wayOf(result.value), Site(scheme, host, port)))
+    ensure result is Ok or outside.hasLost(acts) or proxy is Some and (outside.hasHeard(acts) or result.why is Invalid)
     ensure result is Ok or errors.possible(result.why)
     match proxy:
         case None:
-            c = try dialHost(host, port, ms)
-            return tlsLink(c, scheme, host, terms, ms)
+            c = try dialHost(host, port, ms, scheme)
+            proof:
+                site = Site(scheme, host, port)
+                did = acts
+                assert areAt(site, did)
+            made = tlsLink(c, scheme, host, terms, ms, port)
+            proof:
+                areAtBoth(site, did, acts[len(did):])
+            return made
         case Some(p):
-            mut c = try dialHost(p.host, portOf(p), ms)
+            mut c = try dialHost(p.host, portOf(p), ms, p.scheme)
             if p.scheme == "socks5":
                 c.setTimeout(ms)
                 try socksTalk(c, host, port, p.user)
-                return tlsLink(c, scheme, host, terms, ms)
+                return tlsLink(c, scheme, host, terms, ms, port)
             if p.scheme == "https":
                 if scheme == "https":
                     return Err(errors.Invalid)
@@ -297,7 +332,7 @@ fn dialTo(scheme: Bytes, host: Bytes, port: int, proxy: Option[url.Url], terms: 
                 c.setTimeout(ms)
                 try c.write(tunnelTo(host, port, p))
                 try readConnect(c)
-                return tlsLink(c, scheme, host, terms, ms)
+                return tlsLink(c, scheme, host, terms, ms, port)
             return Ok(Clear(c))
 
 # Sends a call over HTTP/2 and reads until its answer's headers have come.
@@ -310,7 +345,7 @@ fn h2Open(
 ) -> H2Tried:
     require 0 < ms and h2.isRequest(headers) and h2.areShort(headers)
     require given.to.protocol == "h2"
-    ensure outside.dials(acts) == 0 and asks(acts) == []
+    ensure outside.dials(acts) == 0 and asks(acts) == [] and outside.isOn(given.to, acts)
     ensure result is H2Done or result is H2Retry or outside.hasLost(acts) or isHeardOverH2(acts)
     ensure not result is H2Retry or not givenCaller.ready and not outside.hasSent(acts) or isHeardOverH2(acts)
     ensure not result is H2Done or 0 < result.out.stream and isHeardOverH2(acts) and result.out.conn.to == given.to
@@ -339,7 +374,7 @@ fn h2Open(
             while true:
                 invariant 0 < stream <= caller.called
                 invariant 0 <= status and status < 1000
-                invariant conn.to == given.to and outside.dials(acts) == 0 and asks(acts) == []
+                invariant conn.to == given.to and outside.dials(acts) == 0 and asks(acts) == [] and outside.isOn(given.to, acts)
                 invariant not gotReplied or isHeardOverH2(acts)
                 mut came: Bytes = []
                 conn.setTimeout(ms)
@@ -353,6 +388,7 @@ fn h2Open(
                     outside.aboutHeard(given.to, came, n is Err)
                     asksOn(before, more)
                     asksNone(more)
+                    outside.joinedOn(given.to, before, more)
                     assert more == outside.heard(given.to, came, n is Err)
                     assert came == "" or isHeardOverH2(more):
                         assert came == "" or more[0] is outside.Came and more[0].by.protocol == "h2"
@@ -404,6 +440,7 @@ fn h2Open(
                 wrote = tryWrite(mut conn, mut out)
                 proof:
                     staysHeard(heard, acts[len(heard):])
+                    outside.joinedOn(given.to, heard, acts[len(heard):])
                     asksOn(heard, acts[len(heard):])
                     assert isHeardOverH2(acts)
                 match wrote:
@@ -418,7 +455,7 @@ fn h2Open(
             return H2Done(H2Out(conn, caller, stream, status, replyHeaders, first, ended))
 
 fn tryWrite(mut c: net.SecureConn, mut out: Bytes) -> Result[Nothing, errors.Problem]:
-    ensure c.to == old(c).to and outside.dials(acts) == 0 and not outside.hasHeard(acts)
+    ensure c.to == old(c).to and outside.dials(acts) == 0 and not outside.hasHeard(acts) and outside.isOn(c.to, acts)
     ensure c.to.protocol != "h2" or asks(acts) == []
     ensure result is Ok or outside.hasLost(acts)
     ensure result is Ok or errors.possible(result.why)
@@ -433,7 +470,7 @@ type FlowBatch(data: Bytes, ended: bool, gone: bool)
 fn flowStep(mut link: Option[Link], ms: int, flow: int) -> Result[FlowBatch, errors.Problem]:
     require 0 < ms and flow > 0
     require isLinkIn(link)
-    ensure isLinkIn(link) and outside.dials(acts) == 0 and asks(acts) == []
+    ensure isLinkIn(link) and outside.dials(acts) == 0 and asks(acts) == [] and isSame(old(link), link, acts)
     ensure result is Ok or errors.possible(result.why)
     held = link.replace(None)
     match take held:
@@ -490,6 +527,7 @@ fn flowStep(mut link: Option[Link], ms: int, flow: int) -> Result[FlowBatch, err
                     proof:
                         outside.joined(heard, acts[len(heard):])
                         asksOn(heard, acts[len(heard):])
+                        outside.joinedOn(c.to, heard, acts[len(heard):])
                     if wrote is Err:
                         return Ok(FlowBatch(data, ended, true))
                     link = Some(H2(c, call))
@@ -505,7 +543,7 @@ fn flowStep(mut link: Option[Link], ms: int, flow: int) -> Result[FlowBatch, err
 fn flowRelease(mut link: Option[Link], ms: int, flow: int, n: int) -> bool:
     require 0 < ms and 0 < n and n <= h2Body
     require isLinkIn(link)
-    ensure isLinkIn(link) and outside.dials(acts) == 0 and asks(acts) == []
+    ensure isLinkIn(link) and outside.dials(acts) == 0 and asks(acts) == [] and isSame(old(link), link, acts)
     held = link.replace(None)
     match take held:
         case None:
@@ -535,7 +573,7 @@ fn flowRelease(mut link: Option[Link], ms: int, flow: int, n: int) -> bool:
 fn flowFinish(mut link: Option[Link], ms: int, flow: int, ended: bool, gone: bool) -> bool:
     require 0 < ms
     require isLinkIn(link)
-    ensure isLinkIn(link) and outside.dials(acts) == 0 and asks(acts) == []
+    ensure isLinkIn(link) and outside.dials(acts) == 0 and asks(acts) == [] and isSame(old(link), link, acts)
     ensure old(link) is Some or acts == [] and not result
     held = link.replace(None)
     match take held:
