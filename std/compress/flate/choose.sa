@@ -1,18 +1,23 @@
 use std.math.bits
 
+# How often each symbol comes in a block, whose end counts once.
+type Tally(counts: List[int])
+
 # The plan that takes the fewest bits for a block of size bytes.
 fn planFor(packed: List[u32], tally: Tally, size: int) -> Plan:
     require 0 < len(packed) <= mostTokens and 0 < size and all(isPacked(p) for p in packed)
     require isTally(tally, tokensOf(packed))
     ensure planOk(result, tokensOf(packed), size)
+    lcounts = tally.counts[:286]
+    dcounts = tally.counts[286:]
     proof:
-        assert all(0 <= n < 0x1000000000000 for n in tally.lengths)
-        assert all(0 <= n < 0x1000000000000 for n in tally.distances)
-    lSizes = sizesFor(tally.lengths, 15)
-    dSizes = sizesFor(tally.distances, 15)
+        assert all(0 <= n < 0x1000000000000 for n in lcounts)
+        assert all(0 <= n < 0x1000000000000 for n in dcounts)
+    lSizes = sizesFor(lcounts, 15)
+    dSizes = sizesFor(dcounts, 15)
     proof:
-        assert all(lSizes[i] > 0 for i in range(286) if tally.lengths[i] > 0)
-        assert all(dSizes[i] > 0 for i in range(30) if tally.distances[i] > 0)
+        assert all(lSizes[i] > 0 for i in range(286) if lcounts[i] > 0)
+        assert all(dSizes[i] > 0 for i in range(30) if dcounts[i] > 0)
         assert len(lSizes) == 286 and len(dSizes) == 30
     mut n = 286
     while n > 257 and lSizes[n - 1] == 0:
@@ -53,7 +58,7 @@ fn planFor(packed: List[u32], tally: Tally, size: int) -> Plan:
         assert isCode(lengths) and isCode(distances)
         assert 257 <= len(lengths) and len(lengths) <= 286
         assert 1 <= len(distances) and len(distances) <= 30
-        assert tally.lengths[256] == 1
+        assert lcounts[256] == 1
         assert lSizes[256] > 0
         assert all(0 <= x and x <= 15 for x in lSizes)
         assert all(0 <= x and x <= 15 for x in dSizes)
@@ -135,11 +140,11 @@ fn planFor(packed: List[u32], tally: Tally, size: int) -> Plan:
     proof:
         assert 4 <= k and k <= 19
         assert all(code[order()[i]] == 0 for i in range(k, 19))
-        assert all(counted(tokensOf(packed)[j], tally.lengths, tally.distances) for j in range(len(packed))):
-            assert counted(tokensOf(packed)[j], tally.lengths, tally.distances)
+        assert all(counted(tokensOf(packed)[j], lcounts, dcounts) for j in range(len(packed))):
+            assert counted(tokensOf(packed)[j], lcounts, dcounts)
         assert all(tokenKnown(tokensOf(packed)[j], lengths, distances) for j in range(len(packed))):
             countedKnown(
-                tokensOf(packed)[j], lengths, distances, tally.lengths, tally.distances, lSizes, dSizes, n, m
+                tokensOf(packed)[j], lengths, distances, lcounts, dcounts, lSizes, dSizes, n, m
             )
     mut ownBits = 3 + 14 + 3 * k
     proof:
@@ -159,7 +164,7 @@ fn planFor(packed: List[u32], tally: Tally, size: int) -> Plan:
     mut fixedBits = 3
     for s in range(n):
         invariant 0 <= ownBits <= 5000 + s * 2000000 and 0 <= fixedBits <= 3 + s * 2000000
-        f = tally.lengths[s]
+        f = lcounts[s]
         if f > 0:
             more = lengthMoreFast(s) if s > 256 else 0
             proof:
@@ -171,7 +176,7 @@ fn planFor(packed: List[u32], tally: Tally, size: int) -> Plan:
     for s in range(m):
         invariant 0 <= ownBits <= 600000000 + s * 2000000
         invariant 0 <= fixedBits <= 600000000 + s * 2000000
-        f = tally.distances[s]
+        f = dcounts[s]
         more = distanceMoreFast(s)
         proof:
             assert 0 <= more <= 16 and 0 <= distances[s] <= 15
@@ -201,89 +206,11 @@ fn planFor(packed: List[u32], tally: Tally, size: int) -> Plan:
         return Own(k, code, items, lengths, distances)
     return Fixed
 
-proof few(a: int, b: int, m: int, n: int):
-    require 0 <= a <= m and 0 <= b <= n
-    ensure 0 <= a * b <= m * n
-    pass
-
-# How often each symbol comes in a block, whose end counts once.
-type Tally(lengths: List[int], distances: List[int])
-
 fn isTally(tally: Tally, tokens: List[Token]) -> bool:
-    return len(tally.lengths) == 286
-        and len(tally.distances) == 30
-        and tally.lengths[256] == 1
-        and all(0 <= n <= len(tokens) + 1 for n in tally.lengths)
-        and all(0 <= n <= len(tokens) + 1 for n in tally.distances)
-        and all(counted(t, tally.lengths, tally.distances) for t in tokens)
-
-fn emptyTally() -> Tally:
-    ensure isTally(result, [])
-    mut lengths = zeros(286)
-    lengths[256] = 1
-    return Tally(lengths, zeros(30))
-
-fn tallyByte(mut tally: Tally, byte: int, proof tokens: List[Token]):
-    require 0 <= byte < 256 and isTally(tally, tokens) and len(tokens) < mostTokens
-    ensure isTally(tally, tokens + [Lit(byte)])
-    proof:
-        was = tally
-    tally.lengths[byte] += 1
-    proof:
-        tallied(was, tally, tokens, Lit(byte))
-
-fn tallyCopy(mut tally: Tally, n: int, distance: int, proof tokens: List[Token]):
-    require 3 <= n <= 258 and 1 <= distance <= 32768
-    require isTally(tally, tokens) and len(tokens) < mostTokens
-    ensure isTally(tally, tokens + [copyOf(n, distance)])
-    proof:
-        was = tally
-    tally.lengths[symbolOfLength(n)] += 1
-    tally.distances[symbolOfDistance(distance)] += 1
-    proof:
-        tallied(was, tally, tokens, copyOf(n, distance))
-
-proof tallied(was: Tally, now: Tally, tokens: List[Token], t: Token):
-    require isTally(was, tokens) and counted(t, now.lengths, now.distances)
-    require len(now.lengths) == 286 and len(now.distances) == 30 and now.lengths[256] == 1
-    require all(was.lengths[i] <= now.lengths[i] <= was.lengths[i] + 1 for i in range(286))
-    require all(was.distances[i] <= now.distances[i] <= was.distances[i] + 1 for i in range(30))
-    ensure isTally(now, tokens + [t])
-    assert all(0 <= n <= len(tokens) + 2 for n in now.lengths)
-    assert all(0 <= n <= len(tokens) + 2 for n in now.distances)
-    assert all(counted(x, now.lengths, now.distances) for x in tokens):
-        countedGrow(x, was.lengths, was.distances, now.lengths, now.distances)
-
-fn counted(t: Token, lf: List[int], df: List[int]) -> bool:
-    match t:
-        case Lit(byte):
-            return 0 <= byte and byte < len(lf) and lf[byte] > 0
-        case Copy(n, distance, symbol, extra, lm, far, dextra, dm):
-            return 0 <= symbol
-                and symbol < len(lf)
-                and lf[symbol] > 0
-                and 0 <= far
-                and far < len(df)
-                and df[far] > 0
-
-proof countedGrow(t: Token, lf: List[int], df: List[int], lf2: List[int], df2: List[int]):
-    require counted(t, lf, df)
-    require len(lf2) == len(lf) and len(df2) == len(df)
-    require all(lf2[i] >= lf[i] for i in range(len(lf)))
-    require all(df2[i] >= df[i] for i in range(len(df)))
-    ensure counted(t, lf2, df2)
-    match t:
-        case Lit(byte):
-            assert 0 <= byte and byte < len(lf2)
-            assert lf2[byte] >= lf[byte]
-            assert lf2[byte] > 0
-        case Copy(n, distance, symbol, extra, lm, far, dextra, dm):
-            assert 0 <= symbol and symbol < len(lf2)
-            assert lf2[symbol] >= lf[symbol]
-            assert lf2[symbol] > 0
-            assert 0 <= far and far < len(df2)
-            assert df2[far] >= df[far]
-            assert df2[far] > 0
+    return len(tally.counts) == 316
+        and tally.counts[256] == 1
+        and all(0 <= n <= len(tokens) + 1 for n in tally.counts)
+        and all(counted(t, tally.counts[:286], tally.counts[286:]) for t in tokens)
 
 proof isCodeCut(sizes: List[int], n: int):
     require isCode(sizes)
@@ -392,6 +319,18 @@ proof itemsKnown(items: List[Item], itemFreq: List[int], code: List[int]):
         assert code[item.sym] > 0
         assert code[item.sym] <= 7
 
+fn counted(t: Token, lf: List[int], df: List[int]) -> bool:
+    match t:
+        case Lit(byte):
+            return 0 <= byte and byte < len(lf) and lf[byte] > 0
+        case Copy(n, distance, symbol, extra, lm, far, dextra, dm):
+            return 0 <= symbol
+                and symbol < len(lf)
+                and lf[symbol] > 0
+                and 0 <= far
+                and far < len(df)
+                and df[far] > 0
+
 proof countedKnown(
     t: Token,
     lengths: List[int],
@@ -450,6 +389,11 @@ proof countedKnown(
             assert known(distances, far)
             assert tokenKnown(t, lengths, distances)
 
+proof few(a: int, b: int, m: int, n: int):
+    require 0 <= a <= m and 0 <= b <= n
+    ensure 0 <= a * b <= m * n
+    pass
+
 proof ownPlanOk(
     k: int,
     code: List[int],
@@ -469,6 +413,40 @@ proof ownPlanOk(
     ensure planOk(Own(k, code, items, lengths, distances), tokens, size)
     assert planOk(Own(k, code, items, lengths, distances), tokens, size)
 
+fn emptyTally() -> Tally:
+    ensure isTally(result, [])
+    mut counts = zeros(316)
+    counts[256] = 1
+    return Tally(counts)
+
+proof tallied(was: Tally, now: Tally, tokens: List[Token], t: Token):
+    require isTally(was, tokens) and counted(t, now.counts[:286], now.counts[286:])
+    require len(now.counts) == 316 and now.counts[256] == 1
+    require all(was.counts[i] <= now.counts[i] <= was.counts[i] + 1 for i in range(316))
+    ensure isTally(now, tokens + [t])
+    assert all(0 <= n <= len(tokens) + 2 for n in now.counts)
+    assert all(counted(x, now.counts[:286], now.counts[286:]) for x in tokens):
+        countedGrow(x, was.counts[:286], was.counts[286:], now.counts[:286], now.counts[286:])
+
+proof countedGrow(t: Token, lf: List[int], df: List[int], lf2: List[int], df2: List[int]):
+    require counted(t, lf, df)
+    require len(lf2) == len(lf) and len(df2) == len(df)
+    require all(lf2[i] >= lf[i] for i in range(len(lf)))
+    require all(df2[i] >= df[i] for i in range(len(df)))
+    ensure counted(t, lf2, df2)
+    match t:
+        case Lit(byte):
+            assert 0 <= byte and byte < len(lf2)
+            assert lf2[byte] >= lf[byte]
+            assert lf2[byte] > 0
+        case Copy(n, distance, symbol, extra, lm, far, dextra, dm):
+            assert 0 <= symbol and symbol < len(lf2)
+            assert lf2[symbol] >= lf[symbol]
+            assert lf2[symbol] > 0
+            assert 0 <= far and far < len(df2)
+            assert df2[far] >= df[far]
+            assert df2[far] > 0
+
 fn putBlock(
     mut out: Bytes,
     mut last: u64,
@@ -485,7 +463,8 @@ fn putBlock(
     require 0 <= start < end <= len(data)
         and planOk(plan, tokensOf(packed), end - start)
         and 0 <= final <= 1
-    ensure isRow(out, last, count) and count <= 47
+    ensure isRow(out, last, count)
+        and count <= 47
         and len(out) <= len(old(out)) + 0x1000 + 8 * (end - start) + 8 * len(packed) + 8
     ensure row(out, last, count)
         == row(old(out), old(last), old(count))
@@ -1189,68 +1168,75 @@ fn emitBlockTokens(
         == row(old(out), old(last), old(count)) + tokensCoded(tokensOf(packed), lengths, distances)
     ensure len(out) <= len(old(out)) + 8 * len(packed) + 8
     ensure len(tokensCoded(tokensOf(packed), lengths, distances)) <= 64 * len(packed)
-    mut distBase: List[int] = []
-    distBase.reserve(30)
-    for i in range(30):
-        invariant len(distBase) == i
-        invariant all(x == 0 for x in distBase)
-        distBase.push(0)
-    mut distMore: List[int] = []
-    distMore.reserve(30)
-    for i in range(30):
-        invariant len(distMore) == i
-        invariant all(x == 0 for x in distMore)
-        distMore.push(0)
-    for sy in range(30):
-        invariant len(distBase) == 30 and len(distMore) == 30
-        invariant all(distBase[j] == distanceBase(j) for j in range(sy))
-        invariant all(distMore[j] == distanceMore(j) for j in range(sy))
-        distBase[sy] = distanceBaseFast(sy)
-        distMore[sy] = distanceMoreFast(sy)
-    mut lpacked: List[int] = []
-    lpacked.reserve(len(lcodes))
+    tabs = distancePairs()
+    mut codes: List[int] = []
+    codes.reserve(len(lcodes) + len(dcodes))
     for i in range(len(lcodes)):
-        invariant len(lpacked) == i
+        invariant len(codes) == i
         invariant all(
-            (lengths[j] == 0 or lpacked[j] == lcodes[j] + 65536 * lengths[j])
-                and 0 <= lpacked[j]
-                and lpacked[j] < 0x1000000
+            (lengths[j] == 0 or codes[j] == lcodes[j] + 65536 * lengths[j])
+                and 0 <= codes[j]
+                and codes[j] < 0x1000000
             for j in range(i)
         )
         if lengths[i] > 0:
             proof:
                 assert lengths[i] <= 15 and lcodes[i] >= 0 and lcodes[i] < 65536
-            lpacked.push(lcodes[i] + (lengths[i] << 16))
+            codes.push(lcodes[i] + (lengths[i] << 16))
             proof:
                 assert lengths[i] << 16 == 65536 * lengths[i]
         else:
-            lpacked.push(0)
+            codes.push(0)
             proof:
-                assert lpacked[i] == 0
-    mut dpacked: List[int] = []
-    dpacked.reserve(len(dcodes))
+                assert codes[i] == 0
+    dbase = len(codes)
+    proof:
+        assert dbase == len(lcodes)
     for i in range(len(dcodes)):
-        invariant len(dpacked) == i
+        invariant len(codes) == dbase + i
         invariant all(
-            (distances[j] == 0 or dpacked[j] == dcodes[j] + 65536 * distances[j])
-                and 0 <= dpacked[j]
-                and dpacked[j] < 0x1000000
+            (lengths[j] == 0 or codes[j] == lcodes[j] + 65536 * lengths[j])
+                and 0 <= codes[j]
+                and codes[j] < 0x1000000
+            for j in range(dbase)
+        )
+        invariant all(
+            (distances[j] == 0 or codes[dbase + j] == dcodes[j] + 65536 * distances[j])
+                and 0 <= codes[dbase + j]
+                and codes[dbase + j] < 0x1000000
             for j in range(i)
         )
         if distances[i] > 0:
             proof:
                 assert distances[i] <= 15 and dcodes[i] >= 0 and dcodes[i] < 65536
-            dpacked.push(dcodes[i] + (distances[i] << 16))
+            codes.push(dcodes[i] + (distances[i] << 16))
             proof:
                 assert distances[i] << 16 == 65536 * distances[i]
         else:
-            dpacked.push(0)
+            codes.push(0)
             proof:
-                assert dpacked[i] == 0
+                assert codes[dbase + i] == 0
     proof:
-        assert len(lpacked) == len(lcodes) and len(dpacked) == len(dcodes)
-        assert all(0 <= lpacked[j] and lpacked[j] < 0x1000000 for j in range(len(lpacked)))
-        assert all(0 <= dpacked[j] and dpacked[j] < 0x1000000 for j in range(len(dpacked)))
+        assert len(codes) == len(lcodes) + len(dcodes)
+        assert all(
+            (lengths[j] == 0 or codes[j] == lcodes[j] + 65536 * lengths[j])
+                and 0 <= codes[j]
+                and codes[j] < 0x1000000
+            for j in range(dbase)
+        )
+        assert all(
+            (distances[j] == 0 or codes[dbase + j] == dcodes[j] + 65536 * distances[j])
+                and 0 <= codes[dbase + j]
+                and codes[dbase + j] < 0x1000000
+            for j in range(len(dcodes))
+        )
+        assert all(0 <= codes[j] and codes[j] < 0x1000000 for j in range(len(codes))):
+            if j < dbase:
+                assert 0 <= codes[j] and codes[j] < 0x1000000
+            else:
+                assert 0 <= j - dbase and j - dbase < len(dcodes)
+                assert dbase + (j - dbase) == j
+                assert 0 <= codes[dbase + (j - dbase)] and codes[dbase + (j - dbase)] < 0x1000000
     proof:
         initOut = out
         initLast = last
@@ -1287,10 +1273,10 @@ fn emitBlockTokens(
                 assert 0 <= lcodes[p] and lcodes[p] < bits.two(lengths[p])
                 assert lcodes[p] < 65536
                 assert lsbBits(lcodes[p], lengths[p]) == symbolCoded(lengths, p)
-                assert p < len(lpacked)
-                assert lpacked[p] == lcodes[p] + 65536 * lengths[p]
-                assert 0 <= lpacked[p] and lpacked[p] < 0x1000000
-            lpk = lpacked[p]
+                assert p < dbase and dbase <= len(codes)
+                assert codes[p] == lcodes[p] + 65536 * lengths[p]
+                assert 0 <= codes[p] and codes[p] < 0x1000000
+            lpk = codes[p]
             lc = lpk % 65536
             lsz = lpk // 65536
             proof:
@@ -1346,24 +1332,30 @@ fn emitBlockTokens(
                 assert t.extra == nlen - lengthBase(t.symbol)
                 assert t.extra == extra
                 assert 0 <= extra and extra < bits.two(lm)
-            dm = distMore[dsym]
-            dextra = dist - distBase[dsym]
+            tab = tabs[dsym]
+            dm = tab // 65536
+            dextra = dist - tab % 65536
             proof:
+                assert tabs[dsym] == distanceBase(dsym) + 65536 * distanceMore(dsym)
+                assert 0 <= distanceBase(dsym) and distanceBase(dsym) < 65536
+                assert 0 <= distanceMore(dsym) and distanceMore(dsym) <= 13
+                bits.divided(tab, 65536, distanceMore(dsym), distanceBase(dsym))
+                assert dm == distanceMore(dsym)
+                assert tab % 65536 == distanceBase(dsym)
+                assert dextra == dist - distanceBase(dsym)
                 assert t.far == dsym
                 assert 0 <= lsym and lsym <= 285
                 assert 0 <= dsym and dsym <= 29
                 assert 0 <= extra and extra < bits.two(lm)
                 assert lm <= 5
                 assert dsym < 30
-                assert distBase[dsym] == distanceBase(dsym)
-                assert distMore[dsym] == distanceMore(dsym)
                 assert t.dm == distanceMore(dsym) and t.dm == dm
                 assert t.dextra == dist - distanceBase(dsym) and t.dextra == dextra
                 assert 0 <= dextra and dextra < bits.two(dm)
                 assert dm <= 13
                 assert 1 <= lengths[lsym] and lengths[lsym] <= 15
                 assert 1 <= distances[dsym] and distances[dsym] <= 15
-                assert lsym < len(lpacked) and dsym < len(dpacked)
+                assert lsym < dbase and dbase + dsym < len(codes)
                 codeOfBound(lengths, lsym)
                 revBitsBound(codeOf(lengths, lsym), lengths[lsym])
                 lsbBitsRev(codeOf(lengths, lsym), lengths[lsym])
@@ -1380,14 +1372,14 @@ fn emitBlockTokens(
                 assert lsbBits(dcodes[dsym], distances[dsym]) == symbolCoded(distances, dsym)
                 lsbBitsLen(extra, lm)
                 lsbBitsLen(dextra, dm)
-                assert lpacked[lsym] == lcodes[lsym] + 65536 * lengths[lsym]
-                assert dpacked[dsym] == dcodes[dsym] + 65536 * distances[dsym]
-                assert 0 <= lpacked[lsym] and lpacked[lsym] < 0x1000000
-                assert 0 <= dpacked[dsym] and dpacked[dsym] < 0x1000000
-            lpk = lpacked[lsym]
+                assert codes[lsym] == lcodes[lsym] + 65536 * lengths[lsym]
+                assert codes[dbase + dsym] == dcodes[dsym] + 65536 * distances[dsym]
+                assert 0 <= codes[lsym] and codes[lsym] < 0x1000000
+                assert 0 <= codes[dbase + dsym] and codes[dbase + dsym] < 0x1000000
+            lpk = codes[lsym]
             lc = lpk % 65536
             lsz = lpk // 65536
-            dpk = dpacked[dsym]
+            dpk = codes[dbase + dsym]
             dc = dpk % 65536
             dsz = dpk // 65536
             proof:
@@ -1574,64 +1566,6 @@ proof rowBoundLoose(
         assert 8 * len(out) >= 8 * (len(baseOut) + 8 * i + 16) + 8
         assert false
 
-proof distanceSymBucket(k: int):
-    require 256 <= k and k < 32768
-    ensure distanceSymbol(k + 1) == distanceSymbol((k >> 7) * 128 + 1)
-    b = k >> 7
-    assert b == k // 128
-    k0 = b * 128
-    assert 256 <= k0 and k0 <= k and k - k0 < 128
-    assert bits.two(7) == 128
-    lengthHalvesOwn(k, 7)
-    lengthHalvesOwn(k0, 7)
-    assert k // 128 == b and k0 // 128 == b
-    assert bits.two(7) == 128
-    assert k // 128 == b and k0 // 128 == b
-    assert bits.length(k) == 7 + bits.length(k // 128)
-    assert bits.length(k0) == 7 + bits.length(k0 // 128)
-    assert bits.length(k) == 7 + bits.length(b)
-    assert bits.length(k0) == 7 + bits.length(b)
-    assert bits.length(k) == bits.length(k0)
-    lengthAboveOwn(k)
-    assert bits.two(8) == 256
-    if bits.length(k) <= 8:
-        bits.twoGrows(bits.length(k), 8)
-        assert bits.two(bits.length(k)) <= bits.two(8)
-        assert bits.two(bits.length(k)) > k
-        assert false
-    assert bits.length(k) >= 9
-    e = bits.length(k) - 2
-    assert 7 <= e
-    bits.twoAdds(7, e - 7)
-    D = bits.two(e)
-    M = bits.two(e - 7)
-    assert D == 128 * M and M >= 1
-    r = k % 128
-    assert k == 128 * b + r and 0 <= r and r < 128
-    q = b // M
-    sm = b % M
-    assert b == M * q + sm and 0 <= sm and sm < M
-    assert k0 == D * q + 128 * sm
-    assert 0 <= 128 * sm and 128 * sm < D
-    bits.divided(k0, D, q, 128 * sm)
-    assert k == D * q + (128 * sm + r)
-    assert 0 <= 128 * sm + r and 128 * sm + r < D
-    bits.divided(k, D, q, 128 * sm + r)
-    assert k // D == q and k0 // D == q
-    assert distanceSymbol(k + 1) == 2 * e + k // bits.two(e)
-    assert distanceSymbol(k0 + 1) == 2 * e + k0 // bits.two(e)
-
-proof lengthHalvesOwn(x: int, k: int):
-    require k >= 0 and x >= bits.two(k)
-    ensure bits.length(x) == k + bits.length(x // bits.two(k))
-    decreases k
-    if k > 0:
-        h = bits.two(k - 1)
-        lengthHalvesOwn(x // 2, k - 1)
-        assert (x // 2) // h == x // (2 * h)
-        bits.twoAdds(1, k - 1)
-        assert 2 * h == bits.two(k)
-
 proof rowBoundEnd(
     out: Bytes,
     last: int,
@@ -1804,3 +1738,61 @@ proof catAssocRight5(a: List[int], b: List[int], c: List[int], d: List[int], e: 
     catAssoc3(a + b + c, d, e)
     catAssoc3(a + b, c, d + e)
     catAssoc3(a, b, c + (d + e))
+
+proof distanceSymBucket(k: int):
+    require 256 <= k and k < 32768
+    ensure distanceSymbol(k + 1) == distanceSymbol((k >> 7) * 128 + 1)
+    b = k >> 7
+    assert b == k // 128
+    k0 = b * 128
+    assert 256 <= k0 and k0 <= k and k - k0 < 128
+    assert bits.two(7) == 128
+    lengthHalvesOwn(k, 7)
+    lengthHalvesOwn(k0, 7)
+    assert k // 128 == b and k0 // 128 == b
+    assert bits.two(7) == 128
+    assert k // 128 == b and k0 // 128 == b
+    assert bits.length(k) == 7 + bits.length(k // 128)
+    assert bits.length(k0) == 7 + bits.length(k0 // 128)
+    assert bits.length(k) == 7 + bits.length(b)
+    assert bits.length(k0) == 7 + bits.length(b)
+    assert bits.length(k) == bits.length(k0)
+    lengthAboveOwn(k)
+    assert bits.two(8) == 256
+    if bits.length(k) <= 8:
+        bits.twoGrows(bits.length(k), 8)
+        assert bits.two(bits.length(k)) <= bits.two(8)
+        assert bits.two(bits.length(k)) > k
+        assert false
+    assert bits.length(k) >= 9
+    e = bits.length(k) - 2
+    assert 7 <= e
+    bits.twoAdds(7, e - 7)
+    D = bits.two(e)
+    M = bits.two(e - 7)
+    assert D == 128 * M and M >= 1
+    r = k % 128
+    assert k == 128 * b + r and 0 <= r and r < 128
+    q = b // M
+    sm = b % M
+    assert b == M * q + sm and 0 <= sm and sm < M
+    assert k0 == D * q + 128 * sm
+    assert 0 <= 128 * sm and 128 * sm < D
+    bits.divided(k0, D, q, 128 * sm)
+    assert k == D * q + (128 * sm + r)
+    assert 0 <= 128 * sm + r and 128 * sm + r < D
+    bits.divided(k, D, q, 128 * sm + r)
+    assert k // D == q and k0 // D == q
+    assert distanceSymbol(k + 1) == 2 * e + k // bits.two(e)
+    assert distanceSymbol(k0 + 1) == 2 * e + k0 // bits.two(e)
+
+proof lengthHalvesOwn(x: int, k: int):
+    require k >= 0 and x >= bits.two(k)
+    ensure bits.length(x) == k + bits.length(x // bits.two(k))
+    decreases k
+    if k > 0:
+        h = bits.two(k - 1)
+        lengthHalvesOwn(x // 2, k - 1)
+        assert (x // 2) // h == x // (2 * h)
+        bits.twoAdds(1, k - 1)
+        assert 2 * h == bits.two(k)

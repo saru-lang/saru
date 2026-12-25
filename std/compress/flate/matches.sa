@@ -9,12 +9,6 @@ const mostTokens = 32768  # in a block
 # match if length is 0.
 type Match(length: int, dist: int)
 
-fn isMatch(data: Bytes, pos: int, m: Match) -> bool:
-    return m.length == 0
-        or 4 <= m.length <= 258 and 0 <= pos and pos + m.length <= len(data)
-            and 1 <= m.dist <= 32768 and m.dist <= pos
-            and all(data[pos - m.dist + k] == data[pos + k] for k in range(m.length))
-
 # How hard to look: tries candidates of a chain are compared, and a match of
 # nice bytes ends the search. One of 4 bytes counts only if it is at most near
 # away, as more would cost more than the bytes. The places inside a match of at
@@ -22,130 +16,31 @@ fn isMatch(data: Bytes, pos: int, m: Match) -> bool:
 # less than lazy bytes gives way to a longer one a byte later. After every 2 ** patience bytes
 # without a match one more is passed over at each step. With no tries at all
 # findFast does the work. width is how many places are remembered.
-type Search(tries: int, nice: int, near: int, inside: int, lazy: int, patience: int, width: int):
-    invariant 0 <= self.patience <= 62 and 0 < self.width <= 32768
+type Search(tries: int, nice: int, inside: int, lazy: int, patience: int):
+    invariant 0 <= self.patience <= 62
 
 fn searchFor(effort: Effort) -> Search:
     match effort:
         case Fast:
-            return Search(0, 0, 0, 0, 0, 0, 16384)
+            return Search(0, 0, 0, 0, 0)
         case Usual:
-            return Search(4, 32, 2048, 258, 0, 8, 16384)
+            return Search(2, 8, 16, 0, 8)
         case Best:
-            return Search(1024, 258, 4096, 258, 258, 62, 32768)
-
-# Where to look for what has come before. near leads from the first four bytes
-# at a place to the last place where they stood, and head does so with five
-# bytes. before tells of a place how far back the one before it is that head led
-# to, or 0. All are only hints, so nothing has to be known of them. They are
-# small, as every step waits for them.
-fn remember(
-    pos: int, word: u64, mut near: List[u32], mut head: List[u32], mut before: List[u16]
-):
-    require 0 <= pos < 0x1000000000000 and 0 < len(near) and 0 < len(head) and 0 < len(before)
-    ensure len(near) == len(old(near)) and len(head) == len(old(head))
-        and len(before) == len(old(before))
-    five = hash5(word) & (len(head) - 1)
-    back = (pos + 0x100000000 - head[five]) % 0x100000000
-    before[pos & (len(before) - 1)] = back if back < 0x10000 else 0
-    head[five] = pos % 0x100000000
-    near[hash4(word) & (len(near) - 1)] = pos % 0x100000000
-
-# The first bytes of a word decide these numbers of 15 bits.
-fn hash4(word: u64) -> int:
-    ensure 0 <= result
-    return ((word * 0x9e3779b100000000) % 0x10000000000000000) >> 49
-
-fn hash5(word: u64) -> int:
-    ensure 0 <= result
-    return ((word * 0xb185ebca87000000) % 0x10000000000000000) >> 49
-
-# packed and tally are of the data from start up to pos.
-fn covers(packed: List[int], tally: Tally, data: Bytes, start: int, pos: int) -> bool:
-    return 0 <= start <= pos <= len(data)
-        and (len(packed) == 0) == (pos == start)
-        and all(isPacked(p) for p in packed)
-        and all(tokenOk(t) for t in tokensOf(packed))
-        and isTally(tally, tokensOf(packed))
-        and tokensFit(tokensOf(packed), start)
-        and tokensLen(tokensOf(packed)) == pos - start
-        and decodeTokens(tokensOf(packed), data[:start]) == data[:pos]
-
-fn begin(mut packed: List[u32], mut tally: Tally, proof data: Bytes, proof start: int):
-    require 0 <= start <= len(data)
-    ensure covers(packed, tally, data, start, start) and len(packed) == 0
-    packed.clear()
-    tally = emptyTally()
-    proof:
-        assert tokensOf(packed) == []
-
-fn addByte(mut packed: List[u32], mut tally: Tally, byte: u8, proof data: Bytes, proof start: int, proof pos: int):
-    require covers(packed, tally, data, start, pos) and pos < len(data) and data[pos] == byte
-    require len(packed) < mostTokens
-    ensure covers(packed, tally, data, start, pos + 1) and len(packed) == len(old(packed)) + 1
-    proof:
-        was = packed
-        tokens = tokensOf(packed)
-        tok = Lit(byte)
-        litTokenOk(byte)
-        assert tokenFits(tok, start + tokensLen(tokens))
-        tokensFitAppend(tokens, tok, start)
-        tokensOkAppend(tokens, tok)
-        tokensLenAppend(tokens, tok)
-        sliceOne(data, pos)
-        sliceAdd(data, pos, pos + 1)
-        assert data[:pos] + [byte] == data[:pos + 1]
-        decodeTokensAppend(tokens, tok, data[:start])
-        assert stepDecode(tok, decodeTokens(tokens, data[:start])) == data[:pos] + [byte]
-        packedLitOk(byte)
-        unpackedLit(byte)
-        tokensOfAppend(packed, byte)
-        packedAllAppend(packed, byte)
-    tallyByte(mut tally, byte, tokens)
-    packed.push(byte)
-    proof:
-        assert packed == was + [byte]
-        assert tokensOf(packed) == tokens + [tok]
-
-fn addCopy(
-    mut packed: List[u32], mut tally: Tally, length: int, dist: int, proof data: Bytes, proof start: int, proof pos: int
-):
-    require covers(packed, tally, data, start, pos) and len(packed) < mostTokens
-    require 4 <= length and isMatch(data, pos, Match(length, dist))
-    ensure covers(packed, tally, data, start, pos + length)
-    ensure len(packed) == len(old(packed)) + 1
-    val = 0x800000 + (length - 3) * 0x8000 + (dist - 1)
-    proof:
-        was = packed
-        tokens = tokensOf(packed)
-        tok = copyOf(length, dist)
-        copyOfOk(length, dist)
-        assert tokenFits(tok, start + tokensLen(tokens))
-        tokensFitAppend(tokens, tok, start)
-        tokensOkAppend(tokens, tok)
-        tokensLenAppend(tokens, tok)
-        copiedFromData(data, pos, dist, length)
-        decodeTokensAppend(tokens, tok, data[:start])
-        assert decodeTokens(tokens + [tok], data[:start]) == data[:pos + length]
-        packedCopyOk(length, dist)
-        unpackedCopy(length, dist)
-        assert isPacked(val) and unpacked(val) == tok
-        tokensOfAppend(packed, val)
-        packedAllAppend(packed, val)
-    tallyCopy(mut tally, length, dist, tokens)
-    packed.push(val)
-    proof:
-        assert packed == was + [val]
-        assert tokensOf(packed) == tokens + [tok]
+            return Search(1024, 258, 258, 258, 62)
 
 # The tokens of the next block, which begins at start and ends at the result.
 fn findTokens(
-    data: Bytes, start: int, mut near: List[u32], mut head: List[u32], mut before: List[u16],
-    mut packed: List[u32], mut tally: Tally, search: Search
+    data: Bytes,
+    start: int,
+    mut head: List[u16],
+    mut before: List[u16],
+    mut packed: List[u32],
+    mut tally: Tally,
+    search: Search
 ) -> int:
     require len(data) < 0x1000000000000 and 0 <= start < len(data)
-    require 0 < len(near) and 0 < len(head) and 0 < len(before)
-    ensure 0 < len(near) and 0 < len(head) and 0 < len(before)
+    require 0 < len(head) and 0 < len(before)
+    ensure 0 < len(head) and 0 < len(before)
     ensure start < result <= len(data) and 0 < len(packed) <= mostTokens
     ensure covers(packed, tally, data, start, result)
     n = len(data)
@@ -156,7 +51,7 @@ fn findTokens(
     mut passed = 0
     while pos < n and len(packed) + 1 < mostTokens:
         invariant start <= pos <= n and len(packed) <= mostTokens
-        invariant 0 < len(near) and 0 < len(head) and 0 < len(before)
+        invariant 0 < len(head) and 0 < len(before)
         invariant covers(packed, tally, data, start, pos) and isMatch(data, pos, held)
         invariant 0 <= passed <= misses <= pos - start
         decreases 2 * (n - pos) + (1 if held.length == 0 else 0)
@@ -167,16 +62,12 @@ fn findTokens(
             passed -= 1
         elif at + 8 <= n:
             word = binary.little64(data, at)
-            next = findMatch(
-                data,
-                at,
-                held.length,
-                head[hash5(word) & (len(head) - 1)],
-                near[hash4(word) & (len(near) - 1)],
-                before,
-                search
-            )
-            remember(at, word, mut near, mut head, mut before)
+            far = head[hash5(word) & (len(head) - 1)]
+            if far != 0:
+                next = findMatch(data, at, held.length, far, n, before, search)
+            else:
+                next = Match(0, 0)
+            remember(at, word, mut head, mut before)
         better = next.length > held.length
         if better:
             if held.length > 0:
@@ -193,75 +84,33 @@ fn findTokens(
             addCopy(mut packed, mut tally, held.length, held.dist, data, start, pos)
             pos += held.length
             mut q = at + 1 if held.length <= search.inside else pos - 1
-            while q < pos and q + 8 <= n:
-                invariant 0 <= q
-                invariant 0 < len(near) and 0 < len(head) and 0 < len(before)
-                decreases pos - q
-                remember(q, binary.little64(data, q), mut near, mut head, mut before)
-                q += 1
+            if q < pos and q + 8 <= n:
+                mut word = binary.little64(data, q)
+                while q < pos and q + 8 <= n:
+                    invariant 0 <= q
+                    invariant 0 < len(head) and 0 < len(before)
+                    invariant 0 <= word and word < 0x10000000000000000
+                    decreases pos - q
+                    remember(q, word, mut head, mut before)
+                    q += 1
+                    if q + 8 <= n:
+                        word = ((word >> 8) + data[q + 7] * 0x100000000000000)
+                            % 0x10000000000000000
             held = Match(0, 0)
             misses = 0
             passed = 0
     return pos
 
-# The same in a hurry: only the last place that began alike is looked at.
-fn findFast(
-    data: Bytes, start: int, mut head: List[u32], mut packed: List[u32], mut tally: Tally
-) -> int:
-    require len(data) < 0x1000000000000 and 0 <= start < len(data) and 0 < len(head)
-    ensure len(head) == len(old(head))
-    ensure start < result <= len(data) and 0 < len(packed) <= mostTokens
-    ensure covers(packed, tally, data, start, result)
-    n = len(data)
-    begin(mut packed, mut tally, data, start)
-    mask = len(head) - 1
-    mut pos = start
-    mut misses = 0
-    while pos + 8 <= n and len(packed) < mostTokens:
-        invariant start <= pos <= n and len(packed) <= mostTokens
-        invariant len(head) == mask + 1 and len(head) == len(old(head))
-        invariant covers(packed, tally, data, start, pos)
-        invariant 0 <= misses <= pos - start
-        decreases n - pos
-        proof:
-            before = pos
-        word = binary.little64(data, pos)
-        slot = hash5(word) & mask
-        d = (pos + 0x100000000 - head[slot]) % 0x100000000
-        head[slot] = pos % 0x100000000
-        mut length = 0
-        if 1 <= d and d <= 32768 and d <= pos
-                and binary.little32(data, pos - d) == word % 0x100000000:
-            rem = n - pos
-            length = matchLen(data, pos - d, pos, rem if rem < 258 else 258)
-        if length >= 4:
-            addCopy(mut packed, mut tally, length, d, data, start, pos)
-            pos += length
-            misses = 0
-            if pos + 7 <= n:
-                head[hash5(binary.little64(data, pos - 1)) & mask] = (pos - 1) % 0x100000000
-        else:
-            addByte(mut packed, mut tally, data[pos], data, start, pos)
-            pos += 1
-            misses += 1
-            # After every 32 bytes without a match one more is passed over.
-            mut passed = misses >> 5
-            while passed > 0 and pos < n and len(packed) < mostTokens:
-                invariant start <= pos <= n and len(packed) <= mostTokens
-                invariant covers(packed, tally, data, start, pos)
-                invariant before < pos and 0 <= misses <= pos - start
-                decreases passed
-                addByte(mut packed, mut tally, data[pos], data, start, pos)
-                pos += 1
-                misses += 1
-                passed -= 1
-    while pos < n and len(packed) < mostTokens:
-        invariant start <= pos <= n and len(packed) <= mostTokens
-        invariant covers(packed, tally, data, start, pos)
-        decreases n - pos
-        addByte(mut packed, mut tally, data[pos], data, start, pos)
-        pos += 1
-    return pos
+# packed and tally are of the data from start up to pos.
+fn covers(packed: List[int], tally: Tally, data: Bytes, start: int, pos: int) -> bool:
+    return 0 <= start <= pos <= len(data)
+        and (len(packed) == 0) == (pos == start)
+        and all(isPacked(p) for p in packed)
+        and all(tokenOk(t) for t in tokensOf(packed))
+        and isTally(tally, tokensOf(packed))
+        and tokensFit(tokensOf(packed), start)
+        and tokensLen(tokensOf(packed)) == pos - start
+        and decodeTokens(tokensOf(packed), data[:start]) == data[:pos]
 
 # A token in one number: a byte as it is, a copy with its distance less 1 in
 # the lowest 15 bits, its length less 3 above, and bit 23.
@@ -270,6 +119,108 @@ fn isPacked(p: int) -> bool:
 
 fn tokensOf(packed: List[int]) -> List[Token]:
     return [unpacked(p) for p in packed]
+
+fn unpacked(p: int) -> Token:
+    return Lit(p) if p < 256 else copyOf((p - 0x800000) // 0x8000 + 3, p % 0x8000 + 1)
+
+fn copyOf(n: int, distance: int) -> Token:
+    symbol = lengthSymbol(n)
+    far = distanceSymbol(distance)
+    return Copy(
+        n,
+        distance,
+        symbol,
+        n - lengthBase(symbol),
+        lengthMore(symbol),
+        far,
+        distance - distanceBase(far),
+        distanceMore(far)
+    )
+
+fn lengthSymbol(n: int) -> int:
+    k = n - 3
+    if n == 258:
+        return 285
+    if k < 8:
+        return 257 + k
+    e = bits.length(k) - 3
+    return 257 + 4 * e + k // bits.two(e)
+
+fn distanceSymbol(distance: int) -> int:
+    k = distance - 1
+    if k < 4:
+        return k
+    e = bits.length(k) - 2
+    return 2 * e + k // bits.two(e)
+
+fn begin(mut packed: List[u32], mut tally: Tally, proof data: Bytes, proof start: int):
+    require 0 <= start <= len(data)
+    ensure covers(packed, tally, data, start, start) and len(packed) == 0
+    packed.clear()
+    tally = emptyTally()
+    proof:
+        assert tokensOf(packed) == []
+
+fn isMatch(data: Bytes, pos: int, m: Match) -> bool:
+    return m.length == 0
+        or 4 <= m.length <= 258
+            and 0 <= pos
+            and pos + m.length <= len(data)
+            and 1 <= m.dist <= 32768
+            and m.dist <= pos
+            and all(data[pos - m.dist + k] == data[pos + k] for k in range(m.length))
+
+# A match at pos of more than atLeast bytes. far and close are where to look, as
+# they were remembered.
+fn findMatch(
+    data: Bytes,
+    pos: int,
+    atLeast: int,
+    far: int,
+    n: int,
+    before: List[u16],
+    search: Search
+) -> Match:
+    require 0 <= pos and pos + 8 <= len(data) and 0 <= atLeast and 0 <= far and far < 0x10000
+    require n == len(data) and 0 < len(before)
+    ensure isMatch(data, pos, result)
+    rem = n - pos
+    maxL = rem if rem < 258 else 258
+    mask = len(before) - 1
+    mut best = atLeast if atLeast > 4 else 4
+    mut dist = 0
+    if best < maxL:
+        # A longer match has the same last four bytes.
+        mut end = binary.little32(data, pos + best - 3)
+        mut d = (pos + 1 + 0x10000 - far) % 0x10000
+        mut left = search.tries
+        limit = pos if pos < 32768 else 32768
+        while left > 0:
+            invariant 4 <= best < maxL and 0 <= d
+            invariant dist == 0 or isMatch(data, pos, Match(best, dist))
+            decreases left
+            if d > limit:
+                break
+            c = pos - d
+            if d > 0 and binary.little32(data, c + best - 3) == end:
+                L = matchLen(data, c, pos, maxL)
+                if L > best:
+                    proof:
+                        assert c == pos - d
+                        assert isMatch(data, pos, Match(L, d))
+                    if L >= search.nice or L == maxL:
+                        return Match(L, d)
+                    best = L
+                    dist = d
+                    end = binary.little32(data, pos + best - 3)
+            back = before[c & mask]
+            if back == 0:
+                break
+            d += back
+            left -= 1
+        if dist > 0:
+            return Match(best, dist)
+    return Match(0, 0)
 
 # How many bytes from a on are the same as from b on, of the first maxL.
 fn matchLen(data: Bytes, a: int, b: int, maxL: int) -> int:
@@ -514,88 +465,141 @@ proof littleSplit(s: Bytes, at: int, n: int, m: int):
         assert binary.little(s, at, n + m) == s[at] + 256 * binary.little(s, at + 1, n + m - 1)
         assert binary.little(s, at, n) == s[at] + 256 * binary.little(s, at + 1, n - 1)
 
-# A match at pos of more than atLeast bytes. far and close are where to look, as
-# they were remembered.
-fn findMatch(
-    data: Bytes, pos: int, atLeast: int, far: u32, close: u32, before: List[u16], search: Search
-) -> Match:
-    require 0 <= pos and pos + 8 <= len(data) and 0 <= atLeast and 0 < len(before)
-    ensure isMatch(data, pos, result)
-    rem = len(data) - pos
-    maxL = rem if rem < 258 else 258
-    mask = len(before) - 1
-    mut best = atLeast if atLeast > 4 else 4
-    mut dist = 0
-    if best < maxL:
-        # A longer match has the same last four bytes.
-        mut end = binary.little32(data, pos + best - 3)
-        mut d = (pos + 0x100000000 - far) % 0x100000000
-        mut tries = search.tries
-        while tries > 0:
-            invariant 4 <= best < maxL and 0 <= d
-            invariant dist == 0 or isMatch(data, pos, Match(best, dist))
-            decreases tries
-            if d > 32768 or d > pos:
-                break
-            c = pos - d
-            if d > 0 and binary.little32(data, c + best - 3) == end:
-                L = matchLen(data, c, pos, maxL)
-                if L > best:
-                    proof:
-                        assert c == pos - d
-                        assert isMatch(data, pos, Match(L, d))
-                    if L >= search.nice or L == maxL:
-                        return Match(L, d)
-                    best = L
-                    dist = d
-                    end = binary.little32(data, pos + best - 3)
-            back = before[c & mask]
-            if back == 0:
-                break
-            d += back
-            tries -= 1
-        if dist > 0:
-            return Match(best, dist)
-    if atLeast == 0:
-        d = (pos + 0x100000000 - close) % 0x100000000
-        if 1 <= d and d <= search.near and d <= 32768 and d <= pos:
-            c = pos - d
-            L = matchLen(data, c, pos, maxL)
-            if L >= 4:
-                proof:
-                    assert c == pos - d
-                return Match(L, d)
-    return Match(0, 0)
+# Where to look for what has come before. near leads from the first four bytes
+# at a place to the last place where they stood, and head does so with five
+# bytes. before tells of a place how far back the one before it is that head led
+# to, or 0. All are only hints, so nothing has to be known of them. They are
+# small, as every step waits for them.
+fn remember(pos: int, word: u64, mut head: List[u16], mut before: List[u16]):
+    require 0 <= pos < 0x1000000000000 and 0 < len(head) and 0 < len(before)
+    ensure len(head) == len(old(head)) and len(before) == len(old(before))
+    at = (pos + 1) % 0x10000
+    slot = hash5(word) & (len(head) - 1)
+    back = (at + 0x10000 - head[slot]) % 0x10000
+    before[pos & (len(before) - 1)] = back
+    head[slot] = at
 
-fn copyOf(n: int, distance: int) -> Token:
-    symbol = lengthSymbol(n)
-    far = distanceSymbol(distance)
-    return Copy(
-        n,
-        distance,
-        symbol,
-        n - lengthBase(symbol),
-        lengthMore(symbol),
-        far,
-        distance - distanceBase(far),
-        distanceMore(far)
-    )
+fn addByte(
+    mut packed: List[u32],
+    mut tally: Tally,
+    byte: u8,
+    proof data: Bytes,
+    proof start: int,
+    proof pos: int
+):
+    require covers(packed, tally, data, start, pos) and pos < len(data) and data[pos] == byte
+    require len(packed) < mostTokens
+    ensure covers(packed, tally, data, start, pos + 1) and len(packed) == len(old(packed)) + 1
+    proof:
+        was = packed
+        tokens = tokensOf(packed)
+        tok = Lit(byte)
+        litTokenOk(byte)
+        assert tokenFits(tok, start + tokensLen(tokens))
+        tokensFitAppend(tokens, tok, start)
+        tokensOkAppend(tokens, tok)
+        tokensLenAppend(tokens, tok)
+        sliceOne(data, pos)
+        sliceAdd(data, pos, pos + 1)
+        assert data[:pos] + [byte] == data[:pos + 1]
+        decodeTokensAppend(tokens, tok, data[:start])
+        assert stepDecode(tok, decodeTokens(tokens, data[:start])) == data[:pos] + [byte]
+        packedLitOk(byte)
+        unpackedLit(byte)
+        tokensOfAppend(packed, byte)
+        packedAllAppend(packed, byte)
+        wasT = tally
+    tally.counts[byte] += 1
+    proof:
+        tallied(wasT, tally, tokens, Lit(byte))
+    packed.push(byte)
+    proof:
+        assert packed == was + [byte]
+        assert tokensOf(packed) == tokens + [tok]
 
-fn lengthSymbol(n: int) -> int:
-    k = n - 3
-    if n == 258:
-        return 285
-    if k < 8:
-        return 257 + k
-    e = bits.length(k) - 3
-    return 257 + 4 * e + k // bits.two(e)
+proof packedLitOk(b: int):
+    require 0 <= b and b < 256
+    ensure isPacked(b)
+    pass
 
-fn distanceSymbol(distance: int) -> int:
-    k = distance - 1
-    if k < 4:
-        return k
-    e = bits.length(k) - 2
-    return 2 * e + k // bits.two(e)
+proof unpackedLit(b: int):
+    require 0 <= b and b < 256
+    ensure unpacked(b) == Lit(b)
+    pass
+
+proof tokensOfAppend(packed: List[u32], p: u32):
+    ensure tokensOf(packed + [p]) == tokensOf(packed) + [unpacked(p)]
+    decreases len(packed)
+    if len(packed) == 0:
+        assert packed + [p] == [p]
+        assert tokensOf(packed) == []
+        assert tokensOf(packed + [p]) == [unpacked(p)]
+    else:
+        tokensOfAppend(packed[1:], p)
+        assert (packed + [p])[0] == packed[0]
+        assert (packed + [p])[1:] == packed[1:] + [p]
+        assert tokensOf(packed) == [unpacked(packed[0])] + tokensOf(packed[1:])
+        assert tokensOf(packed + [p]) == [unpacked(packed[0])] + tokensOf(packed[1:] + [p])
+        assert tokensOf(packed + [p]) == tokensOf(packed) + [unpacked(p)]
+
+proof packedAllAppend(packed: List[u32], p: u32):
+    require all(isPacked(x) for x in packed)
+    require isPacked(p)
+    ensure all(isPacked(x) for x in packed + [p])
+    decreases len(packed)
+    if len(packed) == 0:
+        assert packed + [p] == [p]
+    else:
+        packedAllAppend(packed[1:], p)
+        assert (packed + [p])[0] == packed[0]
+        assert (packed + [p])[1:] == packed[1:] + [p]
+        assert all(isPacked(x) for x in packed[1:])
+    assert all(isPacked(x) for x in packed + [p]):
+        if x == p:
+            assert isPacked(x)
+        else:
+            assert isPacked(x)
+
+fn addCopy(
+    mut packed: List[u32],
+    mut tally: Tally,
+    length: int,
+    dist: int,
+    proof data: Bytes,
+    proof start: int,
+    proof pos: int
+):
+    require covers(packed, tally, data, start, pos) and len(packed) < mostTokens
+    require 4 <= length and isMatch(data, pos, Match(length, dist))
+    ensure covers(packed, tally, data, start, pos + length)
+    ensure len(packed) == len(old(packed)) + 1
+    val = 0x800000 + (length - 3) * 0x8000 + (dist - 1)
+    proof:
+        was = packed
+        tokens = tokensOf(packed)
+        tok = copyOf(length, dist)
+        copyOfOk(length, dist)
+        assert tokenFits(tok, start + tokensLen(tokens))
+        tokensFitAppend(tokens, tok, start)
+        tokensOkAppend(tokens, tok)
+        tokensLenAppend(tokens, tok)
+        copiedFromData(data, pos, dist, length)
+        decodeTokensAppend(tokens, tok, data[:start])
+        assert decodeTokens(tokens + [tok], data[:start]) == data[:pos + length]
+        packedCopyOk(length, dist)
+        unpackedCopy(length, dist)
+        assert isPacked(val) and unpacked(val) == tok
+        tokensOfAppend(packed, val)
+        packedAllAppend(packed, val)
+        wasT = tally
+    tally.counts[symbolOfLength(length)] += 1
+    tally.counts[286 + symbolOfDistance(dist)] += 1
+    proof:
+        tallied(wasT, tally, tokens, copyOf(length, dist))
+    packed.push(val)
+    proof:
+        assert packed == was + [val]
+        assert tokensOf(packed) == tokens + [tok]
 
 proof copyOfOk(n: int, distance: int):
     require 3 <= n <= 258 and 1 <= distance <= 32768
@@ -771,48 +775,85 @@ proof unpackedCopy(n: int, dist: int):
     assert val % 0x8000 + 1 == dist
     assert unpacked(val) == copyOf(n, dist)
 
-fn unpacked(p: int) -> Token:
-    return Lit(p) if p < 256 else copyOf((p - 0x800000) // 0x8000 + 3, p % 0x8000 + 1)
-
-proof tokensOfAppend(packed: List[u32], p: u32):
-    ensure tokensOf(packed + [p]) == tokensOf(packed) + [unpacked(p)]
-    decreases len(packed)
-    if len(packed) == 0:
-        assert packed + [p] == [p]
-        assert tokensOf(packed) == []
-        assert tokensOf(packed + [p]) == [unpacked(p)]
-    else:
-        tokensOfAppend(packed[1:], p)
-        assert (packed + [p])[0] == packed[0]
-        assert (packed + [p])[1:] == packed[1:] + [p]
-        assert tokensOf(packed) == [unpacked(packed[0])] + tokensOf(packed[1:])
-        assert tokensOf(packed + [p]) == [unpacked(packed[0])] + tokensOf(packed[1:] + [p])
-        assert tokensOf(packed + [p]) == tokensOf(packed) + [unpacked(p)]
-
-proof packedAllAppend(packed: List[u32], p: u32):
-    require all(isPacked(x) for x in packed)
-    require isPacked(p)
-    ensure all(isPacked(x) for x in packed + [p])
-    decreases len(packed)
-    if len(packed) == 0:
-        assert packed + [p] == [p]
-    else:
-        packedAllAppend(packed[1:], p)
-        assert (packed + [p])[0] == packed[0]
-        assert (packed + [p])[1:] == packed[1:] + [p]
-        assert all(isPacked(x) for x in packed[1:])
-    assert all(isPacked(x) for x in packed + [p]):
-        if x == p:
-            assert isPacked(x)
+# The same in a hurry: only the last place that began alike is looked at.
+fn findFast(
+    data: Bytes,
+    start: int,
+    mut head: List[u16],
+    mut packed: List[u32],
+    mut tally: Tally,
+    shift: int
+) -> int:
+    require len(data) < 0x1000000000000 and 0 <= start < len(data) and 0 < len(head)
+    require 0 <= shift and shift <= 62
+    ensure len(head) == len(old(head))
+    ensure start < result <= len(data) and 0 < len(packed) <= mostTokens
+    ensure covers(packed, tally, data, start, result)
+    n = len(data)
+    begin(mut packed, mut tally, data, start)
+    mask = len(head) - 1
+    mut pos = start
+    mut misses = 0
+    mut word: u64 = 0
+    if pos + 8 <= n:
+        word = binary.little64(data, pos)
+    while pos + 8 <= n and len(packed) < mostTokens:
+        invariant start <= pos <= n and len(packed) <= mostTokens
+        invariant len(head) == mask + 1 and len(head) == len(old(head))
+        invariant covers(packed, tally, data, start, pos)
+        invariant 0 <= misses <= pos - start
+        decreases n - pos
+        proof:
+            before = pos
+        slot = hash5(word) & mask
+        d = (pos + 0x10000 - head[slot]) % 0x10000
+        head[slot] = pos % 0x10000
+        mut length = 0
+        limit = pos if pos < 32768 else 32768
+        proof:
+            assert 0 <= limit and limit <= 32768 and limit <= pos
+        if 1 <= d and d <= limit and binary.little32(data, pos - d) == word % 0x100000000:
+            rem = n - pos
+            length = matchLen(data, pos - d, pos, rem if rem < 258 else 258)
+        if length >= 4:
+            addCopy(mut packed, mut tally, length, d, data, start, pos)
+            pos += length
+            misses = 0
+            if pos + 7 <= n:
+                head[hash5(binary.little64(data, pos - 1)) & mask] = (pos - 1) % 0x10000
+            if pos + 8 <= n:
+                word = binary.little64(data, pos)
         else:
-            assert isPacked(x)
+            addByte(mut packed, mut tally, data[pos], data, start, pos)
+            pos += 1
+            misses += 1
+            if pos + 8 <= n:
+                proof:
+                    assert 0 <= pos + 7 and pos + 7 < n
+                word = ((word >> 8) + data[pos + 7] * 0x100000000000000) % 0x10000000000000000
+            # After 2 ** shift bytes without a match one more is passed over.
+            mut passed = misses >> shift
+            while passed > 0 and pos < n and len(packed) < mostTokens:
+                invariant start <= pos <= n and len(packed) <= mostTokens
+                invariant covers(packed, tally, data, start, pos)
+                invariant before < pos and 0 <= misses <= pos - start
+                decreases passed
+                addByte(mut packed, mut tally, data[pos], data, start, pos)
+                pos += 1
+                misses += 1
+                if pos + 8 <= n:
+                    proof:
+                        assert 0 <= pos + 7 and pos + 7 < n
+                    word = ((word >> 8) + data[pos + 7] * 0x100000000000000) % 0x10000000000000000
+                passed -= 1
+    while pos < n and len(packed) < mostTokens:
+        invariant start <= pos <= n and len(packed) <= mostTokens
+        invariant covers(packed, tally, data, start, pos)
+        decreases n - pos
+        addByte(mut packed, mut tally, data[pos], data, start, pos)
+        pos += 1
+    return pos
 
-proof packedLitOk(b: int):
-    require 0 <= b and b < 256
-    ensure isPacked(b)
-    pass
-
-proof unpackedLit(b: int):
-    require 0 <= b and b < 256
-    ensure unpacked(b) == Lit(b)
-    pass
+fn hash5(word: u64) -> int:
+    ensure 0 <= result
+    return ((((word % 0x10000000000) * 0xb185ebca87) % 0x10000000000000000) % 0x10000000000) >> 25

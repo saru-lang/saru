@@ -11,11 +11,6 @@ impl write(data: Bytes) -> Bytes:
         return "\x03\x00".own()
     return encoded(data, 1, searchFor(Usual))
 
-impl writeWith(data: Bytes, effort: Effort) -> Bytes:
-    if len(data) == 0:
-        return "\x03\x00".own()
-    return encoded(data, 1, searchFor(effort))
-
 # The blocks of data, which is not empty. With mark 1 the last block says that it is
 # the last one. With 0 none does, and an empty block ends at a whole byte.
 fn encoded(data: Bytes, mark: int, search: Search) -> s: Bytes:
@@ -23,12 +18,13 @@ fn encoded(data: Bytes, mark: int, search: Search) -> s: Bytes:
     ensure mark != 1 or blocks(s, 0, "", len(data)) == Ok(Whole(data, len(s)))
     ensure mark != 0 or isPart(s, data)
     n = len(data)
-    quick = search.tries == 0
-    zero16: u16 = 0
-    zero32: u32 = 0
-    mut near = times(zero32, widthFor(n, 4096))
-    mut head = times(zero32, widthFor(n, search.width))
-    mut before = times(zero16, 1 if quick else widthFor(n, 32768))
+    mut effective = search
+    if n <= 8192 and effective.tries > 0:
+        effective = Search(0, effective.nice, effective.inside, effective.lazy, effective.patience)
+    quick = effective.tries == 0
+    small = n <= 8192
+    mut head = zero16s(widthFor(n, 1024 if small else 16384 if quick else 32768))
+    mut before = zero16s(1 if quick else widthFor(n, 32768))
     mut packed: List[u32] = []
     mut tally = emptyTally()
     mut out: Bytes = []
@@ -41,7 +37,7 @@ fn encoded(data: Bytes, mark: int, search: Search) -> s: Bytes:
         rowLen(out, last, count)
     while start < n:
         invariant 0 <= start <= n
-        invariant 0 < len(near) and 0 < len(head) and 0 < len(before)
+        invariant 0 < len(head) and 0 < len(before)
         invariant isRow(out, last, count) and count <= 47 and len(out) <= 1100000 * start
         invariant inRow(pieces, data, mark)
         invariant start == (0 if len(pieces) == 0 else pieces[len(pieces) - 1].end)
@@ -49,11 +45,9 @@ fn encoded(data: Bytes, mark: int, search: Search) -> s: Bytes:
         decreases n - start
         mut end = start
         if quick:
-            end = findFast(data, start, mut head, mut packed, mut tally)
+            end = findFast(data, start, mut head, mut packed, mut tally, 8 if small else 6)
         else:
-            end = findTokens(
-                data, start, mut near, mut head, mut before, mut packed, mut tally, search
-            )
+            end = findTokens(data, start, mut head, mut before, mut packed, mut tally, effective)
         plan = planFor(packed, tally, end - start)
         final = mark if end == n else 0
         proof:
@@ -104,6 +98,23 @@ fn encoded(data: Bytes, mark: int, search: Search) -> s: Bytes:
         assert data[:0] == ""
     return out
 
+fn zero16s(n: int) -> List[u16]:
+    require 0 <= n
+    ensure len(result) == n
+    mut out: List[u16] = []
+    out.reserve(n)
+    if n > 0:
+        out.push(0)
+        while len(out) < n:
+            invariant 0 < len(out) and len(out) <= n
+            decreases n - len(out)
+            k = n - len(out)
+            if k < len(out):
+                out.append(out[:k])
+            else:
+                out.append(out[:len(out)])
+    return out
+
 # How many places are remembered: no more than a match can reach, and few for
 # little data.
 fn widthFor(n: int, most: int) -> int:
@@ -115,16 +126,6 @@ fn widthFor(n: int, most: int) -> int:
         decreases 65536 - width
         width *= 2
     return width
-
-fn times[T](zero: T, n: int) -> List[T]:
-    require 0 <= n
-    ensure len(result) == n
-    mut out: List[T] = []
-    out.reserve(n)
-    for i in range(n):
-        invariant len(out) == i
-        out.push(zero.clone())
-    return out
 
 # The pieces follow each other in the data and in the bits.
 fn inRow(pieces: List[Piece], data: Bytes, mark: int) -> bool:
@@ -360,6 +361,11 @@ proof partRead(s: Bytes, pieces: List[Piece], i: int, data: Bytes):
         partRead(s, pieces, i + 1, data)
         assert pieces[i + 1].at == next and pieces[i + 1].start == p.end
 
+impl writeWith(data: Bytes, effort: Effort) -> Bytes:
+    if len(data) == 0:
+        return "\x03\x00".own()
+    return encoded(data, 1, searchFor(effort))
+
 impl writePart(data: Bytes) -> Bytes:
     if len(data) == 0:
         proof:
@@ -375,6 +381,23 @@ impl writePartWith(data: Bytes, effort: Effort) -> Bytes:
             assert data == ""
         return []
     return encoded(data, 0, searchFor(effort))
+
+fn zero32s(n: int) -> List[u32]:
+    require 0 <= n
+    ensure len(result) == n
+    mut out: List[u32] = []
+    out.reserve(n)
+    if n > 0:
+        out.push(0)
+        while len(out) < n:
+            invariant 0 < len(out) and len(out) <= n
+            decreases n - len(out)
+            k = n - len(out)
+            if k < len(out):
+                out.append(out[:k])
+            else:
+                out.append(out[:len(out)])
+    return out
 
 proof sliceOne(data: Bytes, pos: int):
     require 0 <= pos and pos < len(data)
@@ -489,6 +512,47 @@ fn reverseFast(value: int, width: int) -> int:
         assert bits.reverse16(value) >> (16 - width) == revBits(value, width)
     return bits.reverse16(value) >> (16 - width)
 
+fn revBits(value: int, width: int) -> int:
+    decreases width
+    if width <= 0:
+        return 0
+    return 2 * revBits(value % bits.two(width - 1), width - 1) + (value // bits.two(width - 1)) % 2
+
+proof revBitsReversed(value: int, width: int):
+    require 0 <= value and value < bits.two(width) and 0 <= width and width <= 16
+    ensure revBits(value, width) == bits.reversed(value, width)
+    decreases width
+    if width <= 0:
+        assert bits.two(0) == 1
+        assert value == 0
+        assert revBits(value, width) == 0
+        assert bits.reversed(value, width) == 0
+    else:
+        bits.reversedSplit(value, width - 1, width)
+        bits.reversedZero(1)
+        bits.twoAdds(1, width - 1)
+        assert bits.two(width) == 2 * bits.two(width - 1)
+        assert value % bits.two(width) == value:
+            bits.divided(value, bits.two(width), 0, value)
+        assert 0 <= value % bits.two(width - 1)
+            and value % bits.two(width - 1) < bits.two(width - 1)
+        revBitsReversed(value % bits.two(width - 1), width - 1)
+        top = value // bits.two(width - 1)
+        assert top == 0 or top == 1:
+            bits.divided(value, bits.two(width - 1), top, value % bits.two(width - 1))
+            assert value == bits.two(width - 1) * top + value % bits.two(width - 1)
+            if top >= 2:
+                assert value >= 2 * bits.two(width - 1)
+                assert 2 * bits.two(width - 1) == bits.two(width)
+                assert false
+        assert bits.reversed(top, 1) == top % 2
+        assert top % 2 == top
+        assert revBits(value, width) == 2 * revBits(value % bits.two(width - 1), width - 1) + top
+        assert bits.reversed(value, width)
+            == bits.reversed(value % bits.two(width - 1), width - 1) * 2 + top
+        assert 2 * revBits(value % bits.two(width - 1), width - 1) + top
+            == 2 * bits.reversed(value % bits.two(width - 1), width - 1) + top
+
 proof reversedTwice(x: int, n: int):
     require 0 <= x and x < bits.two(n) and 0 <= n and n <= 16
     ensure bits.reversed(bits.reversed(x, n), n) == x
@@ -509,8 +573,7 @@ proof reversedTwice(x: int, n: int):
         assert 0 <= top and top < 2
         bits.reversedSplit(x, n - 1, n)
         bits.reversedZero(1)
-        assert bits.reversed(x, n)
-            == bits.reversed(low, n - 1) * 2 + bits.reversed(top, 1)
+        assert bits.reversed(x, n) == bits.reversed(low, n - 1) * 2 + bits.reversed(top, 1)
         assert bits.reversed(top, 1) == top % 2
         assert top % 2 == top
         y = bits.reversed(x, n)
@@ -519,57 +582,14 @@ proof reversedTwice(x: int, n: int):
         bits.reversedSplit(y, 1, n)
         bits.reversedZero(n - 1)
         assert bits.reversed(y, n)
-            == bits.reversed(y % 2, 1) * bits.two(n - 1)
-                + bits.reversed(y // 2, n - 1)
+            == bits.reversed(y % 2, 1) * bits.two(n - 1) + bits.reversed(y // 2, n - 1)
         assert y % 2 == top and y // 2 == bits.reversed(low, n - 1)
         assert bits.reversed(top, 1) == top
-        assert 0 <= bits.reversed(low, n - 1)
-            and bits.reversed(low, n - 1) < bits.two(n - 1)
+        assert 0 <= bits.reversed(low, n - 1) and bits.reversed(low, n - 1) < bits.two(n - 1)
         reversedTwice(low, n - 1)
         assert bits.reversed(bits.reversed(low, n - 1), n - 1) == low
         assert bits.reversed(y, n) == top * bits.two(n - 1) + low
         assert top * bits.two(n - 1) + low == x
-
-proof revBitsReversed(value: int, width: int):
-    require 0 <= value and value < bits.two(width) and 0 <= width and width <= 16
-    ensure revBits(value, width) == bits.reversed(value, width)
-    decreases width
-    if width <= 0:
-        assert bits.two(0) == 1
-        assert value == 0
-        assert revBits(value, width) == 0
-        assert bits.reversed(value, width) == 0
-    else:
-        bits.reversedSplit(value, width - 1, width)
-        bits.reversedZero(1)
-        bits.twoAdds(1, width - 1)
-        assert bits.two(width) == 2 * bits.two(width - 1)
-        assert value % bits.two(width) == value:
-            bits.divided(value, bits.two(width), 0, value)
-        assert 0 <= value % bits.two(width - 1) and value % bits.two(width - 1) < bits.two(width - 1)
-        revBitsReversed(value % bits.two(width - 1), width - 1)
-        top = value // bits.two(width - 1)
-        assert top == 0 or top == 1:
-            bits.divided(value, bits.two(width - 1), top, value % bits.two(width - 1))
-            assert value == bits.two(width - 1) * top + value % bits.two(width - 1)
-            if top >= 2:
-                assert value >= 2 * bits.two(width - 1)
-                assert 2 * bits.two(width - 1) == bits.two(width)
-                assert false
-        assert bits.reversed(top, 1) == top % 2
-        assert top % 2 == top
-        assert revBits(value, width)
-            == 2 * revBits(value % bits.two(width - 1), width - 1) + top
-        assert bits.reversed(value, width)
-            == bits.reversed(value % bits.two(width - 1), width - 1) * 2 + top
-        assert 2 * revBits(value % bits.two(width - 1), width - 1) + top
-            == 2 * bits.reversed(value % bits.two(width - 1), width - 1) + top
-
-fn revBits(value: int, width: int) -> int:
-    decreases width
-    if width <= 0:
-        return 0
-    return 2 * revBits(value % bits.two(width - 1), width - 1) + (value // bits.two(width - 1)) % 2
 
 proof modPowerStep(value: int, i: int):
     require 0 <= value and 0 <= i
