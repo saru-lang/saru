@@ -126,11 +126,30 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 			settleAll(d.env, way)
 		}
 	}
-	kept, prints := openLibrary(opt.Proofs, opt.Std, time.Now()), &printer{}
+	each := func(visit func(i int)) {
+		var next atomic.Int64
+		var wg sync.WaitGroup
+		for range cap(turns) {
+			wg.Go(func() {
+				for i := int(next.Add(1)) - 1; i < len(todo); i = int(next.Add(1)) - 1 {
+					visit(i)
+				}
+			})
+		}
+		wg.Wait()
+	}
+	prints, by := make([]print, len(todo)), &printer{}
+	each(func(i int) { InTurn(func() { prints[i] = by.of(todo[i]) }) })
+	kept := openLibrary(opt.Proofs, opt.Std, time.Now())
+	kept.want(todo, prints)
 	done := make([]outcome, len(todo))
 	attempt := func(prove prove, patience int) (open int) {
-		failed := map[string]*atomic.Int64{}
+		failed, left := map[string]*atomic.Int64{}, map[string]*atomic.Int64{}
 		for _, o := range todo {
+			if left[o.Fn] == nil {
+				left[o.Fn] = &atomic.Int64{}
+			}
+			left[o.Fn].Add(1)
 			if failed[o.Fn] == nil {
 				failed[o.Fn] = &atomic.Int64{}
 			}
@@ -138,30 +157,32 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 				failed[o.Fn] = failed[todo[0].Fn]
 			}
 		}
-		var next atomic.Int64
-		var wg sync.WaitGroup
-		for range cap(turns) {
-			wg.Go(func() {
-				for i := next.Add(1) - 1; int(i) < len(todo); i = next.Add(1) - 1 {
-					if done[i].proved || done[i].err != nil {
-						continue
+		each(func(i int) {
+			if done[i].proved || done[i].err != nil {
+				left[todo[i].Fn].Add(-1)
+				return
+			}
+			InTurn(func() {
+				defer func() {
+					if left[todo[i].Fn].Add(-1) > 0 {
+						return
 					}
-					InTurn(func() {
-						failures := failed[todo[i].Fn]
-						if done[i].untried = int(failures.Load()) >= patience; done[i].untried {
-							return
-						}
-						start, before := time.Now(), done[i].took
-						done[i] = settle(todo[i], prints.of(todo[i]), kept, prove)
-						done[i].took = before + time.Since(start)
-						if !done[i].proved {
-							failures.Add(1)
-						}
-					})
+					if err := kept.close(todo[i]); err != nil && done[i].err == nil {
+						done[i].err = err
+					}
+				}()
+				failures := failed[todo[i].Fn]
+				if done[i].untried = int(failures.Load()) >= patience; done[i].untried {
+					return
+				}
+				start, before := time.Now(), done[i].took
+				done[i] = settle(todo[i], prints[i], kept, prove)
+				done[i].took = before + time.Since(start)
+				if !done[i].proved {
+					failures.Add(1)
 				}
 			})
-		}
-		wg.Wait()
+		})
 		for _, d := range done {
 			if !d.proved {
 				open++

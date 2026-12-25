@@ -115,41 +115,42 @@ type Place struct {
 	Pos core.Pos
 }
 
-// Value is a word that an instruction computes, or a state of memory.
+// Value is a word that an instruction computes, or a state of memory. There are
+// more of them than of anything else, so its fields leave no gaps.
 type Value struct {
-	ID   int
-	Op   Op
-	Args []*Value
-	Imm  int64
-	Sym  string
-	Size int // bytes that a Load or Store moves; 4 for arithmetic modulo 2^32
+	ID int
+	Op Op
 	// Half says that a Param, Result or Load is known to be below 2^32.
-	Half  bool
-	Shift int
-	// Mem is the state of memory that a Load reads. Loads of one address in
-	// one state give one value, wherever they are.
-	Mem *Value
+	Half bool
 	// State marks a value that is a state of memory and takes no register.
 	State bool
-	Block *Block
 	// Carries marks a sum or a difference and the value behind it, an Ult or an
 	// AddUlt, which asks whether the first went beyond 64 bits. Processors tell
 	// so at once.
 	Carries bool
-	// Lane is what a Scan, Map or Fold does with sixteen bytes at once.
-	Lane *Lane
-	// Place is the statement that the value was made for, if there is one.
-	Place Place
-
-	same *Value // set when another value takes this one's place
-	uses int
 	// near says that only the block of the value uses it, as far as thread knows.
 	near bool
 	// hit says that a read found the phi while it was being filled, so
 	// something may point at it.
-	hit bool
+	hit   bool
+	Args  []*Value
+	Imm   int64
+	Sym   string
+	Size  int // bytes that a Load or Store moves; 4 for arithmetic modulo 2^32
+	Shift int
+	// Mem is the state of memory that a Load reads. Loads of one address in
+	// one state give one value, wherever they are.
+	Mem   *Value
+	Block *Block
+	// Lane is what a Scan, Map or Fold does with sixteen bytes at once.
+	Lane *Lane
+	// Place is the statement that the value was made for, or nil.
+	Place *Place
+
+	same *Value // set when another value takes this one's place
+	uses int32
 	// swept is the last sweep that found the value in use.
-	swept int
+	swept int32
 }
 
 func (v *Value) String() string {
@@ -224,7 +225,7 @@ type Func struct {
 	ids    int
 	blocks int
 	walks  int
-	sweeps int
+	sweeps int32
 }
 
 // IDs is the last number that a value of the function has.
@@ -265,7 +266,7 @@ func (f *Func) String() string {
 type builder struct {
 	*Func
 	cur    *Block
-	here   Place
+	here   *Place
 	vars   int // how many variables there are for what thread takes apart
 	limits Limits
 	// spare is a phi that turned out to have one value before anything pointed

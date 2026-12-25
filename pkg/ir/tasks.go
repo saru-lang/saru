@@ -272,7 +272,7 @@ func (l *lowering) task(e *core.Expr) *Value {
 func (c *compiler) stub(name string, f *core.Fn, call *core.Expr) {
 	l, in := c.start(name, 1)
 	l.Task = true
-	l.here = Place{f.Name, call.Pos}
+	l.here = &Place{f.Name, call.Pos}
 	given := l.emit(Start, 0)
 	given.State = true
 	l.frame = &frame{vars: map[string][]int{}, frozen: map[string]*Block{}}

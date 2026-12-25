@@ -25,6 +25,9 @@ type Package struct {
 	Std   bool                // whether this is a module of the standard library
 	Path  string              // of a module of the standard library: what use lines call it
 	Entry string              // a function that is to run, though no other code may call it
+	// Shown says that the standard library was proved before, so that its proofs
+	// are taken at their word.
+	Shown bool
 }
 
 // Module gives the files of a directory of the package under their full names.
@@ -98,6 +101,9 @@ func Unmade(root *Package, lib Library) []string {
 			names = append(names, s.Name)
 		}
 	}
+	// Whether code can compute something does not depend on the steps of proofs.
+	quick := *root
+	quick.Shown = true
 	made := make([]bool, len(names))
 	var all sync.WaitGroup
 	// Each load holds the whole package, so more at once cost memory and save no time.
@@ -105,7 +111,7 @@ func Unmade(root *Package, lib Library) []string {
 	for i, n := range names {
 		all.Go(func() {
 			free <- true
-			_, _, diag := load(root, lib, map[string]bool{}, n)
+			_, _, diag := load(&quick, lib, map[string]bool{}, n)
 			made[i] = diag == nil
 			<-free
 		})
@@ -123,7 +129,7 @@ func Unmade(root *Package, lib Library) []string {
 func load(root *Package, lib Library, proofs map[string]bool, called string) (prog *core.Program, trying string, diag *core.Diagnostic) {
 	defer core.Catch(&diag)
 	c := &checker{
-		prog: &core.Program{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
+		stdShown: root.Shown, prog: &core.Program{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
 		made: map[string]made{}, opaque: map[string]*interfaceDecl{}, interfaces: map[string]*interfaceDecl{},
 		defs: map[string]*defDecl{}, specs: map[string]*specDecl{}, fns: map[string]*fnDecl{},
 		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{}, brief: map[string]bool{}, mixes: map[string]*mixed{}, lambdas: map[string]*typeEntry{}, over: map[string]string{}, modelling: map[string]bool{}, elements: map[string]string{},
@@ -265,6 +271,7 @@ func (m *module) parse(files map[string]string) {
 	for _, n := range names {
 		p := &parser{toks: lex(n, files[n]), src: m, spec: isSpec(n)}
 		p.file()
+		spare.Put(p.toks)
 	}
 	m.join()
 }

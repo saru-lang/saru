@@ -286,7 +286,12 @@ func (e *Expr) Table() bool {
 // [list, body] or [low, high, body]. Total and Each are the same, with a
 // condition before the body if Index is 1.
 type Expr struct {
-	Kind    Kind
+	Kind Kind
+	Mut  bool
+	Move bool
+	// Wraps says that a number counts only up to a multiple of 2^64, or that
+	// this remainder is taken here, or the quotient.
+	Wraps   bool
 	Pos     Pos
 	Type    *Type
 	Name    string
@@ -294,12 +299,7 @@ type Expr struct {
 	Args    []*Expr
 	Variant int
 	Index   int
-	Mut     bool
-	Move    bool
 	Arms    []*Arm
-	// Wraps says that a number counts only up to a multiple of 2^64, or that
-	// this remainder is taken here, or the quotient.
-	Wraps bool
 	// Targs are type arguments that the program text gives.
 	Targs []*Type
 }
@@ -449,15 +449,20 @@ const (
 
 type Stmt struct {
 	Kind  StmtKind
-	Pos   Pos
-	Name  string
 	Ghost bool
 	Mut   bool
 	// Take says that a match moves the fields out of its subject. Try says that
 	// it stands for a try, and Within that this one is part of an expression.
-	Take       bool
-	Try        bool
-	Within     bool
+	Take   bool
+	Try    bool
+	Within bool
+	// DropOld says that an assignment replaces a live value that owns memory.
+	DropOld bool
+	// Hears says that this is the loop over what a channel gives, which nobody
+	// shows to end.
+	Hears      bool
+	Pos        Pos
+	Name       string
 	Type       *Type
 	Place      *Expr
 	Expr       *Expr
@@ -466,11 +471,6 @@ type Stmt struct {
 	Arms       []*Arm
 	Invariants []*Expr
 	Decreases  []*Expr
-	// DropOld says that an assignment replaces a live value that owns memory.
-	DropOld bool
-	// Hears says that this is the loop over what a channel gives, which nobody
-	// shows to end.
-	Hears bool
 	// Drops names the variables whose memory is freed: by Return and Break
 	// before they leave, by Free in place.
 	Drops []string

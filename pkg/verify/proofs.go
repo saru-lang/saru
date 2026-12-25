@@ -34,6 +34,9 @@ type library struct {
 	std   bool // whether files without a prefix are of the standard library
 	today uint32
 
+	// wanted has the claims at hand by function, or is nil for whatever there is.
+	wanted map[string]map[print]bool
+
 	lock    sync.Mutex
 	shelves map[string]*shelf
 
@@ -46,6 +49,7 @@ type library struct {
 // much alike, so a file for each would take many times the room.
 type shelf struct {
 	file   string
+	wanted map[print]bool
 	lock   sync.Mutex
 	proofs map[print]*kept
 	stale  bool // the file lacks a proof or the day of its last use
@@ -61,13 +65,24 @@ func openLibrary(dir string, std bool, now time.Time) *library {
 	return &library{dir: dir, std: std, today: day(now), shelves: map[string]*shelf{}, saved: now}
 }
 
+// want tells the library which proofs it will be asked for.
+func (l *library) want(todo []*Obligation, prints []print) {
+	l.wanted = map[string]map[print]bool{}
+	for i, o := range todo {
+		if l.wanted[o.Fn] == nil {
+			l.wanted[o.Fn] = map[print]bool{}
+		}
+		l.wanted[o.Fn][prints[i]] = true
+	}
+}
+
 func day(at time.Time) uint32 { return uint32(at.Unix() / (24 * 60 * 60)) }
 
 func (l *library) shelf(o *Obligation) *shelf {
 	l.lock.Lock()
 	s := l.shelves[o.Fn]
 	if s == nil {
-		s = &shelf{file: filepath.Join(l.dir, l.shelfOf(o))}
+		s = &shelf{file: filepath.Join(l.dir, l.shelfOf(o)), wanted: l.wanted[o.Fn]}
 		l.shelves[o.Fn] = s
 	}
 	l.lock.Unlock()
@@ -87,29 +102,46 @@ func (l *library) shelfOf(o *Obligation) string {
 
 const headSize = sha256.Size + 4 + 4 // the print, the day and the length of the proof
 
-func readShelf(file string) map[print]*kept {
+// mostPacked is how many bytes at most one byte of a packed file stands for.
+const mostPacked = 1032
+
+// readShelf gives the proofs in a file. With wanted, it gives those alone: a file
+// also has the proofs of earlier versions of a function and of others with its
+// name, which may be a hundred times as many.
+func readShelf(file string, wanted map[print]bool) map[print]*kept {
 	out := map[print]*kept{}
 	packed, err := os.ReadFile(file)
 	if err != nil {
 		return out
 	}
-	data, _ := io.ReadAll(flate.NewReader(bytes.NewReader(packed)))
-	for len(data) > headSize {
-		used := binary.LittleEndian.Uint32(data[sha256.Size:])
-		n := int(binary.LittleEndian.Uint32(data[sha256.Size+4:]))
-		if len(data)-headSize < n {
-			break
+	from := flate.NewReader(bytes.NewReader(packed))
+	for {
+		var head [headSize]byte
+		if _, err := io.ReadFull(from, head[:]); err != nil {
+			return out
 		}
-		out[print(data)] = &kept{used, data[headSize:][:n:n]}
-		data = data[headSize+n:]
+		n := int(binary.LittleEndian.Uint32(head[sha256.Size+4:]))
+		if n > mostPacked*len(packed) {
+			return out // the file is damaged
+		}
+		if wanted != nil && !wanted[print(head[:])] {
+			if _, err := io.CopyN(io.Discard, from, int64(n)); err != nil {
+				return out
+			}
+			continue
+		}
+		proof := make([]byte, n)
+		if _, err := io.ReadFull(from, proof); err != nil {
+			return out
+		}
+		out[print(head[:])] = &kept{binary.LittleEndian.Uint32(head[sha256.Size:]), proof}
 	}
-	return out
 }
 
 // open reads the file when the shelf is first asked. The caller has the lock.
 func (s *shelf) open() {
 	if s.proofs == nil {
-		s.proofs = readShelf(s.file)
+		s.proofs = readShelf(s.file, s.wanted)
 	}
 }
 
@@ -152,6 +184,22 @@ func (l *library) store(o *Obligation, p print, step *kernel.Step) error {
 	return l.save()
 }
 
+// close writes the shelf of a function whose claims are all dealt with, and
+// forgets it. The shelves of a large module take gigabytes together. One that is
+// asked again is read again.
+func (l *library) close(o *Obligation) error {
+	s := l.shelf(o)
+	if err := s.save(l.today); err != nil {
+		return err
+	}
+	s.lock.Lock()
+	defer s.lock.Unlock()
+	if !s.stale {
+		s.proofs = nil
+	}
+	return nil
+}
+
 func (l *library) save() error {
 	l.lock.Lock()
 	shelves := slices.Collect(maps.Values(l.shelves))
@@ -186,7 +234,7 @@ func (s *shelf) save(today uint32) error {
 	if err := syscall.Flock(int(turn.Fd()), syscall.LOCK_EX); err != nil {
 		return err
 	}
-	all := readShelf(s.file)
+	all := readShelf(s.file, nil)
 	for p, k := range s.proofs {
 		if old := all[p]; old == nil || old.used <= k.used {
 			all[p] = k

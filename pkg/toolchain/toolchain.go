@@ -130,6 +130,8 @@ func CheckWith(dir string, o Options) (*Result, error) {
 		return nil, err
 	}
 	root.Entry = o.Entry
+	stdShown := std.Embedded() || o.Entry == ""
+	root.Shown = stdShown && !own
 	r := &Result{Diagnostics: []*core.Diagnostic{}}
 	prog, d := frontend.Load(root, std.Module)
 	if d != nil {
@@ -149,7 +151,7 @@ func CheckWith(dir string, o Options) (*Result, error) {
 		return nil, err
 	}
 	shown, sure := map[string]string{}, false
-	report, err := verify.Verify(prog, verify.Options{Proofs: cache.Proofs(kept), Std: own, Only: fn, Quick: o.Quick, First: o.First, StdProved: std.Embedded() || o.Entry == "", Wrong: func(open map[string]bool) bool {
+	report, err := verify.Verify(prog, verify.Options{Proofs: cache.Proofs(kept), Std: own, Only: fn, Quick: o.Quick, First: o.First, StdProved: stdShown, Wrong: func(open map[string]bool) bool {
 		var wg sync.WaitGroup
 		var mu sync.Mutex
 		for _, f := range prog.Fns {

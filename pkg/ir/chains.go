@@ -89,7 +89,7 @@ func (b *builder) steps(x *Block) bool {
 				d := of[u]
 				var in *Value
 				if a.Op == Add && d == p {
-					if in = other(p, a); in == nil || a.uses != 2+int(truth(q == a)) {
+					if in = other(p, a); in == nil || a.uses != 2+int32(truth(q == a)) {
 						continue
 					}
 				} else if a.Op == Sub && d.Op == Sub && p == a && a.uses == 2 {

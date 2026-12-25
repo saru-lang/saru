@@ -232,8 +232,8 @@ func (c *Compiler) Fused(v *ir.Value) bool { return c.fused[v] }
 func (c *Compiler) InFloats(v *ir.Value) bool { return c.floats[v] }
 
 func (c *Compiler) value(v *ir.Value) {
-	if v.Place.Fn != "" {
-		c.mark(v.Place)
+	if v.Place != nil {
+		c.mark(*v.Place)
 	}
 	switch v.Op {
 	case ir.Param, ir.Result, ir.Start, ir.Phi:

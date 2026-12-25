@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"runtime/debug"
 	"strings"
 	"time"
 
@@ -46,12 +45,7 @@ all of them. A program that is right only then shows a mistake of the compiler.
 var errRejected = errors.New("rejected")
 
 func main() {
-	// The prover makes much garbage and lives for a short time.
-	// Above the limit it is collected sooner, so that a machine that does other
-	// work as well does not run out of memory. A large module, such as std.net.http,
-	// holds more than 1 GiB, and a limit below that is spent on collecting nothing.
-	debug.SetGCPercent(400)
-	debug.SetMemoryLimit(2 << 30)
+	thrift()
 	if err := run(os.Args[1:]); err != nil {
 		if err != errRejected {
 			fmt.Fprintln(os.Stderr, "saru:", err)
