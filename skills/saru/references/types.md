@@ -53,7 +53,19 @@ struct Queue:
 
 ## Fields that only proofs use
 
-A struct may stand for more than it stores. This one stands for all numbers that it was given and stores their sum:
+A struct may stand for more than it stores. This one stands for all numbers that it was given and stores their sum. In `spec.sa`:
+
+```python
+type Total(proof seen: List[int]):
+    fn sum(self) -> int:
+        return add(self.seen)
+
+    fn push(mut self, x: int):
+        require 0 <= x <= 255 and len(self.seen) < 1000
+        ensure self.seen == old(self).seen + [x]
+```
+
+and in the code:
 
 ```python
 struct Total:
@@ -72,6 +84,7 @@ struct Total:
 
 `seen` takes no memory and no time. It has the types of promises, so `List[int]` is a list of any numbers.
 
+- The type says `proof` too, before each field that comes from such a one. No code has to hold what is in there, so a promise about that field alone shows nothing: a `push` that forgets the number keeps it as well. What counts is a promise about what code gives, as that of `sum`. Without the word the check fails with `proof-field`. Store what the field says, or ask the person the promise belongs to.
 - A value is made with all its fields, as in `Total(0, [])`. What is given for `seen` is an expression of a proof.
 - Only a `proof:` block changes the field, and code that runs cannot read it.
 - Code that runs cannot compare two such values with `==` or use one as the key of a map, because it cannot see all that they are.

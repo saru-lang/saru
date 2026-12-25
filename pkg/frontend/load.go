@@ -126,7 +126,7 @@ func load(root *Package, lib Library, proofs map[string]bool, called string) (pr
 		made: map[string]made{}, opaque: map[string]*interfaceDecl{}, interfaces: map[string]*interfaceDecl{},
 		defs: map[string]*defDecl{}, specs: map[string]*specDecl{}, fns: map[string]*fnDecl{},
 		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{}, brief: map[string]bool{}, mixes: map[string]*mixed{}, lambdas: map[string]*typeEntry{}, over: map[string]string{}, modelling: map[string]bool{}, elements: map[string]string{},
-		source: map[string]any{}, generic: map[any]string{},
+		source: map[string]any{}, standing: map[string]standing{}, proofOnly: map[string]bool{}, generic: map[any]string{},
 	}
 	c.prog.Index()
 	first := &module{pkg: root}
@@ -233,6 +233,7 @@ func load(root *Package, lib Library, proofs map[string]bool, called string) (pr
 	c.owned()
 	c.sortDefs()
 	c.sortFns()
+	c.held()
 	c.steadies()
 	borrows(c.prog, c.calls)
 	return c.prog, "", nil

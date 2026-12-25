@@ -64,6 +64,8 @@ type checker struct {
 	calls      map[string][]string
 	promised   map[string][]string
 	waiting    []waiting
+	standing   map[string]standing // the structs that say what they stand for
+	proofOnly  map[string]bool     // what interfaces promise for proofs alone
 	gathers    map[string]string
 	brief      map[string]bool   // the defs of nameless functions
 	spelled    int               // how many of their calls were spelled out
@@ -621,6 +623,9 @@ func (c *checker) promisedDef(self *core.Type, name string) *core.Def {
 			return d
 		}
 		d := c.def(&q, nil)
+		if !slices.ContainsFunc(of.fns, func(f *fnDecl) bool { return f.Name == name }) {
+			c.proofOnly[d.Name] = true
+		}
 		c.chooses(self, nil, d, name)
 		return d
 	}

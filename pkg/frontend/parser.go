@@ -382,6 +382,16 @@ func meanings(ps []core.Param) []core.Param {
 	return out
 }
 
+// meantFields does the same for the fields of a type, which say which of them
+// exist only in proofs.
+func meantFields(ps []core.Param) []core.Param {
+	out := meanings(ps)
+	for i, q := range ps {
+		out[i].Ghost = q.Ghost
+	}
+	return out
+}
+
 func (p *parser) list(open, close string, item func()) {
 	p.expect(open)
 	p.out.open(p.at - 1)
@@ -470,7 +480,8 @@ func (p *parser) variant(name string) core.Variant {
 	if p.is("(") {
 		p.list("(", ")", func() {
 			private := p.accept("private")
-			q := core.Param{Name: p.fresh().text, Private: private}
+			ghost := p.accept("proof")
+			q := core.Param{Name: p.fresh().text, Private: private, Ghost: ghost}
 			p.expect(":")
 			q.Type = p.typ()
 			v.Fields = append(v.Fields, q)
@@ -694,7 +705,7 @@ func (p *parser) declareType() {
 	if p.spec {
 		logic := &typeDecl{decl: d.decl, TypeDecl: &core.TypeDecl{Pos: d.Pos, Name: d.Name, Struct: d.Struct}, spec: true}
 		for _, v := range cases {
-			logic.Logic = append(logic.Logic, core.Variant{Name: v.Name, Fields: meanings(v.Fields)})
+			logic.Logic = append(logic.Logic, core.Variant{Name: v.Name, Fields: meantFields(v.Fields)})
 		}
 		p.src.logic = append(p.src.logic, logic)
 		d.derived = true

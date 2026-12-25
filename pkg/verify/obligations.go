@@ -14,6 +14,12 @@ import (
 // Obligations lists everything that must hold for the program to be correct.
 // It leaves out the standard library when that was proved before.
 func Obligations(prog *core.Program, stdProved bool) []*Obligation {
+	out, _ := claims(prog, stdProved)
+	return out
+}
+
+// claims gives the obligations, and the doubts whether they say anything.
+func claims(prog *core.Program, stdProved bool) ([]*Obligation, []*doubt) {
 	g := &gen{prog: prog, stdProved: stdProved, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: floats(), Data: map[kernel.Sort]*kernel.Data{}, Opaque: map[kernel.Sort]bool{real: true}, Computed: &sync.Map{}}}
 	for _, t := range prog.Types {
 		if t.Opaque {
@@ -59,7 +65,7 @@ func Obligations(prog *core.Program, stdProved bool) []*Obligation {
 			g.function(f)
 		}
 	}
-	return g.out
+	return g.out, g.doubts
 }
 
 // shown says that what is at a place was proved with the toolchain.
@@ -516,11 +522,19 @@ func (g *gen) function(f *core.Fn) {
 	for _, c := range g.requires(f, in) {
 		st.assume(c.f)
 	}
+	g.returns = nil
+	if at := promisedRequire(f); at != nil {
+		g.doubt(at.Pos, "unmet-require", "no input meets what "+f.Name+" requires, so its promise says nothing", st)
+	}
 	g.rank = g.meanings(f.Decreases, st.env)
 	g.block(f.Body, st, func(st *state) { g.finish(st, f.Pos, nil) })
+	if !f.Proof && !g.prog.Sure(f) && !NeverReturns(f) {
+		g.doubt(f.Pos, "never-returns", f.Name+" never returns, so what it promises of its result says nothing; let it return, or promise ensure false", g.returns...)
+	}
 }
 
 func (g *gen) finish(st *state, pos core.Pos, result *kernel.Term) {
+	g.returns = append(g.returns, st.fork())
 	final := env{}
 	for n := range g.entry {
 		final[n] = st.env[n]

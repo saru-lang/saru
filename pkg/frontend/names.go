@@ -346,6 +346,14 @@ func (c *checker) instance(pos core.Pos, e *typeEntry, args []*core.Type, machin
 				d.Logic = shape
 			} else if e.logic.Struct != e.machine.Struct || !sameShape(d.Logic, shape) {
 				core.Fail(e.machine.Pos, "type", "%s must have the cases and fields that its type gives it", e.name)
+			} else if e.machine.Model == nil {
+				for i, v := range shape {
+					for k, f := range v.Fields {
+						if f.Ghost && !d.Logic[i].Fields[k].Ghost {
+							unheld(e.machine.Pos, f.Name, e.name)
+						}
+					}
+				}
 			}
 		})
 		if m := c.methodOf(e, dropping); m != nil {

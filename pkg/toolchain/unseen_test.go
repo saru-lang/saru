@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-const totalSpec = `type Total(seen: List[int]):
+const totalSpec = `type Total(proof seen: List[int]):
     fn sum(self) -> int:
         return add(self.seen)
 
@@ -125,7 +125,7 @@ func TestFieldsOfProofs(t *testing.T) {
 			"            assert self.seen[:len(self.seen) - 1] == old(self).seen\n", "", "        ensure result == Total([])\n", "",
 			"    invariant self.now == add(self.seen)\n", "", "    invariant self.many == len(self.seen)\n", "",
 			"        invariant len(t.seen) == i\n", "").Replace(totalCode)
-		spec := strings.NewReplacer("Total(seen: List[int])", "Total(now: int, many: int)", "return add(self.seen)", "return self.now",
+		spec := strings.NewReplacer("Total(proof seen: List[int])", "Total(now: int, many: int)", "return add(self.seen)", "return self.now",
 			" and len(self.seen) < 1000", "", "self.seen == old(self).seen + [x]", "self.many == old(self).many + 1",
 			"result.seen == []", "result.many == 0").Replace(totalSpec)
 		with, err := os.ReadFile(exe)
@@ -220,7 +220,7 @@ impl run(x: int) -> int:
 
 // A type holds values that stand for others without a struct of its own.
 func TestPartsThatStandForOthers(t *testing.T) {
-	spec := `type Tally(seen: List[int]):
+	spec := `type Tally(proof seen: List[int]):
     fn new() -> Tally:
         ensure result.seen == []
 
@@ -366,7 +366,7 @@ impl run(n: int) -> int:
 }
 
 func TestListsOfValuesThatStandForOthers(t *testing.T) {
-	spec := `type Tally(seen: List[int]):
+	spec := `type Tally(proof seen: List[int]):
     fn new() -> Tally:
         ensure result.seen == []
 

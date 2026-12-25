@@ -174,7 +174,7 @@ func (m *module) joinTypes() {
 				t := *d.TypeDecl
 				t.Machine, t.Always = nil, nil
 				for _, v := range d.Machine {
-					t.Logic = append(t.Logic, core.Variant{Name: v.Name, Fields: meanings(v.Fields)})
+					t.Logic = append(t.Logic, core.Variant{Name: v.Name, Fields: meantFields(v.Fields)})
 				}
 				logic.TypeDecl = &t
 				m.logic = append(m.logic, &logic)
@@ -571,7 +571,11 @@ func (c *checker) twin(e *typeEntry) {
 func (c *checker) standsFor(m made, d *core.TypeDecl, t *core.Type) *core.Expr {
 	of := m.of.machine
 	if of.twin == nil {
-		return c.ghost(c.model(m, d.Pos), nil)
+		means := c.ghost(c.model(m, d.Pos), nil)
+		if !m.of.nameless && c.general(m.args) {
+			c.standing[d.Name] = standing{means, d}
+		}
+		return means
 	}
 	meant, kept := make([]*core.Type, len(m.args)), make([]*core.Type, len(m.args))
 	for i, a := range m.args {

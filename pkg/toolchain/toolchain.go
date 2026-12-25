@@ -48,7 +48,17 @@ type Result struct {
 	// program itself has none.
 	Unmade []string `json:"unmade,omitempty"`
 
+	// Waits names the promised functions of the package that may wait for ever
+	// in a loop of its own, so that what they promise may never come.
+	Waits []Wait `json:"waits,omitempty"`
+
 	program *core.Program
+}
+
+// Wait is a function and a loop on its way that nothing shows to end.
+type Wait struct {
+	Function string   `json:"function"`
+	Loop     core.Pos `json:"loop"`
 }
 
 // moduleOf gives the files of a module by its path in the whole program.
@@ -158,7 +168,7 @@ func CheckWith(dir string, o Options) (*Result, error) {
 	}
 	r.Proved, r.Reused, r.Slowest = report.Proved, report.Reused, report.Slowest
 	failed, untried := blame(report.Failures, shown, sure)
-	r.Diagnostics = append(r.Diagnostics, failed...)
+	r.Diagnostics = append(append(r.Diagnostics, failed...), report.Empty...)
 	r.Untried = untried + report.Untried
 	if fn == "" {
 		for _, d := range open(prog) {
@@ -169,11 +179,61 @@ func CheckWith(dir string, o Options) (*Result, error) {
 	}
 	if r.OK = len(r.Diagnostics) == 0; r.OK && fn == "" {
 		r.Reminder = remind(root.Files)
+		r.Waits = unending(prog)
 		if len(prog.Services) == 0 {
 			r.Unmade = frontend.Unmade(root, std.Module)
 		}
 	}
 	return r, nil
+}
+
+// unending finds the promised functions of the package at hand that reach a loop of
+// it that waits. One that promises false of its return says so itself.
+func unending(prog *core.Program) (out []Wait) {
+	var loop func(f *core.Fn, seen map[string]bool) *core.Pos
+	loop = func(f *core.Fn, seen map[string]bool) *core.Pos {
+		if f == nil || f.Proof || seen[f.Name] || core.Foreign(f.Pos.File) {
+			return nil
+		}
+		seen[f.Name] = true
+		if at := waiting(f.Body); at != nil {
+			return at
+		}
+		for _, n := range f.Calls {
+			if at := loop(prog.Fn(n), seen); at != nil {
+				return at
+			}
+		}
+		return nil
+	}
+	for _, f := range prog.Fns {
+		if f.Instance || !verify.Promised(f) || verify.NeverReturns(f) {
+			continue
+		}
+		if at := loop(f, map[string]bool{}); at != nil {
+			out = append(out, Wait{f.Name, *at})
+		}
+	}
+	return out
+}
+
+// waiting finds a loop that nothing shows to end.
+func waiting(b []*core.Stmt) *core.Pos {
+	for _, s := range b {
+		if s.Kind == core.While && s.Hears {
+			return &s.Pos
+		}
+		parts := [][]*core.Stmt{s.Then, s.Else}
+		for _, a := range s.Arms {
+			parts = append(parts, a.Body)
+		}
+		for _, p := range parts {
+			if at := waiting(p); at != nil {
+				return at
+			}
+		}
+	}
+	return nil
 }
 
 // blame gives each failure the input that shows it, by function. When there is
