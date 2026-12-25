@@ -16,30 +16,9 @@ private const turn = 0x2b8324804fc1df0b2b4d00993dfbd7a72f431806ad2fe478c4ee1b274
 # The point at x // z and y // z, where t // z is the product of the two.
 private type Point(x: int, y: int, z: int, t: int)
 
-# secret is 32 bytes that nobody else may know, and public what others check
-# signatures with.
-type Private(secret: Bytes, public: Bytes):
-    invariant len(self.secret) == 32 and self.public == publicOf(self.secret)
-
-fn publicOf(secret: Bytes) -> Bytes:
-    require len(secret) == 32
-    return written(times(secretNumber(secret), 64, base()))
-
-# y, and in the last bit whether x is odd.
-private fn written(p: Point) -> Bytes:
-    m = field25519.prime
-    w = modular.power(p.z, m - 2, m)
-    return binary.asLittle(p.y * w % m + p.x * w % m % 2 * bits.two(255), 32)
-
-# p counted k times, for a k of n hexadecimal digits.
-private fn times(k: int, n: int, p: Point) -> Point:
-    decreases n
-    if n <= 0:
-        return nowhere()
-    return sumOf(sixteen(times(k // 16, n - 1, p)), few(k % 16, p))
-
-private fn nowhere() -> Point:
-    return Point(0, 1, 1, 0)
+private fn point(e: int, f: int, g: int, h: int) -> Point:
+    p = field25519.prime
+    return Point(e * f % p, g * h % p, f * g % p, e * h % p)
 
 private fn sumOf(p: Point, q: Point) -> Point:
     m = field25519.prime
@@ -49,19 +28,21 @@ private fn sumOf(p: Point, q: Point) -> Point:
     e = 2 * (p.z * q.z % m) % m
     return point(b - a, e - c, e + c, b + a)
 
-private fn point(e: int, f: int, g: int, h: int) -> Point:
-    p = field25519.prime
-    return Point(e * f % p, g * h % p, f * g % p, e * h % p)
-
-private fn sixteen(p: Point) -> Point:
-    return twice(twice(twice(twice(p))))
-
 private fn twice(p: Point) -> Point:
     m = field25519.prime
     a = p.x * p.x % m
     b = p.y * p.y % m
     c = 2 * (p.z * p.z % m) % m
     return point((p.x + p.y) * (p.x + p.y) - a - b, b - a - c, b - a, 0 - a - b)
+
+private fn nowhere() -> Point:
+    return Point(0, 1, 1, 0)
+
+private fn base() -> Point:
+    return Point(
+        0x216936d3cd6e53fec0a4e231fdd6dc5c692cc7609525a7b2c9562d608f25d51a,
+        0x6666666666666666666666666666666666666666666666666666666666666658, 1,
+        0x67875f0fd78b766566ea4e8e64abe37d20f09f80775152f56dde8ab3a5b7dda3)
 
 # p counted k times, one after the other.
 private fn few(k: int, p: Point) -> Point:
@@ -70,45 +51,36 @@ private fn few(k: int, p: Point) -> Point:
         return nowhere()
     return sumOf(few(k - 1, p), p)
 
-# The number that belongs to a secret, some of whose bits are always the same.
-private fn secretNumber(secret: Bytes) -> int:
-    return binary.little(sha512.sha512(secret), 0, 32) % bits.two(254) // 8 * 8 + bits.two(254)
+private fn sixteen(p: Point) -> Point:
+    return twice(twice(twice(twice(p))))
 
-private fn base() -> Point:
-    return Point(
-        0x216936d3cd6e53fec0a4e231fdd6dc5c692cc7609525a7b2c9562d608f25d51a,
-        0x6666666666666666666666666666666666666666666666666666666666666658,
-        1,
-        0x67875f0fd78b766566ea4e8e64abe37d20f09f80775152f56dde8ab3a5b7dda3
-    )
+# p counted k times, for a k of n hexadecimal digits.
+private fn times(k: int, n: int, p: Point) -> Point:
+    decreases n
+    if n <= 0:
+        return nowhere()
+    return sumOf(sixteen(times(k // 16, n - 1, p)), few(k % 16, p))
 
-fn owner(secret: Bytes) -> Private:
-    require len(secret) == 32
-    return Private(secret, publicOf(secret))
+# The base counted s times and p counted k times, together.
+private fn both(s: int, k: int, n: int, p: Point) -> Point:
+    decreases n
+    if n <= 0:
+        return nowhere()
+    return sumOf(sumOf(sixteen(both(s // 16, k // 16, n - 1, p)), few(s % 16, base())), few(k % 16, p))
 
-# In 64 bytes. What the code does, and how long that takes, must depend on
-# nothing but the length of the message.
-fn sign(key: Private, message: Bytes) -> Bytes:
-    r = numberOf(sha512.sha512(key.secret)[32:] + message)
-    start = written(times(r, 64, base()))
-    k = numberOf(start + key.public + message)
-    return start + binary.asLittle((r + k * secretNumber(key.secret)) % scalar25519.order, 32)
+# y, and in the last bit whether x is odd.
+private fn written(p: Point) -> Bytes:
+    m = field25519.prime
+    w = modular.power(p.z, m - 2, m)
+    return binary.asLittle(p.y * w % m + p.x * w % m % 2 * bits.two(255), 32)
 
-private fn numberOf(s: Bytes) -> int:
-    return binary.little(sha512.sha512(s), 0, 64) % scalar25519.order
-
-# Whether the owner of the public key signed the message.
-fn verify(public: Bytes, message: Bytes, signature: Bytes) -> bool:
-    if len(public) != 32
-            or len(signature) != 64
-            or binary.little(signature, 32, 32) >= scalar25519.order:
-        return false
-    match opposite(public):
-        case None:
-            return false
-        case Some(p):
-            k = numberOf(signature[:32] + public + message)
-            return written(both(binary.little(signature, 32, 32), k, 64, p)) == signature[:32]
+# A number whose square times v is u, unless that is so for no number.
+private fn root(u: int, v: int) -> int:
+    m = field25519.prime
+    v3 = v * v % m * v % m
+    v7 = v3 * v3 % m * v % m
+    x = u * v3 % m * modular.power(u * v7 % m, bits.two(252) - 3, m) % m
+    return x if v * (x * x % m) % m == u else x * turn % m
 
 # The point on the other side of the one that 32 bytes stand for: -x and y.
 private fn opposite(s: Bytes) -> Option[Point]:
@@ -126,19 +98,41 @@ private fn opposite(s: Bytes) -> Option[Point]:
     w = (0 - x) % m if x % 2 == odd else x
     return Some(Point(w, y, 1, w * y % m))
 
-# A number whose square times v is u, unless that is so for no number.
-private fn root(u: int, v: int) -> int:
-    m = field25519.prime
-    v3 = v * v % m * v % m
-    v7 = v3 * v3 % m * v % m
-    x = u * v3 % m * modular.power(u * v7 % m, bits.two(252) - 3, m) % m
-    return x if v * (x * x % m) % m == u else x * turn % m
+# The number that belongs to a secret, some of whose bits are always the same.
+private fn secretNumber(secret: Bytes) -> int:
+    return binary.little(sha512.sha512(secret), 0, 32) % bits.two(254) // 8 * 8 + bits.two(254)
 
-# The base counted s times and p counted k times, together.
-private fn both(s: int, k: int, n: int, p: Point) -> Point:
-    decreases n
-    if n <= 0:
-        return nowhere()
-    return sumOf(
-        sumOf(sixteen(both(s // 16, k // 16, n - 1, p)), few(s % 16, base())), few(k % 16, p)
-    )
+fn publicOf(secret: Bytes) -> Bytes:
+    require len(secret) == 32
+    return written(times(secretNumber(secret), 64, base()))
+
+# secret is 32 bytes that nobody else may know, and public what others check
+# signatures with.
+type Private(secret: Bytes, public: Bytes):
+    invariant len(self.secret) == 32 and self.public == publicOf(self.secret)
+
+fn owner(secret: Bytes) -> Private:
+    require len(secret) == 32
+    return Private(secret, publicOf(secret))
+
+private fn numberOf(s: Bytes) -> int:
+    return binary.little(sha512.sha512(s), 0, 64) % scalar25519.order
+
+# In 64 bytes. What the code does, and how long that takes, must depend on
+# nothing but the length of the message.
+fn sign(key: Private, message: Bytes) -> Bytes:
+    r = numberOf(sha512.sha512(key.secret)[32:] + message)
+    start = written(times(r, 64, base()))
+    k = numberOf(start + key.public + message)
+    return start + binary.asLittle((r + k * secretNumber(key.secret)) % scalar25519.order, 32)
+
+# Whether the owner of the public key signed the message.
+fn verify(public: Bytes, message: Bytes, signature: Bytes) -> bool:
+    if len(public) != 32 or len(signature) != 64 or binary.little(signature, 32, 32) >= scalar25519.order:
+        return false
+    match opposite(public):
+        case None:
+            return false
+        case Some(p):
+            k = numberOf(signature[:32] + public + message)
+            return written(both(binary.little(signature, 32, 32), k, 64, p)) == signature[:32]
