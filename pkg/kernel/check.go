@@ -133,9 +133,9 @@ func Check(env *Env, s Sequent, proof *Step) error {
 	if err := env.inhabited(); err != nil {
 		return err
 	}
-	scope, formed := map[int]*Term{}, map[*Term]bool{}
+	scope := map[int]*Term{}
 	for i, h := range s.Assumptions() {
-		if err := env.wellFormed(h, formed); err != nil {
+		if err := env.wellFormed(h); err != nil {
 			return err
 		}
 		if !h.Closed() {
@@ -143,10 +143,10 @@ func Check(env *Env, s Sequent, proof *Step) error {
 		}
 		scope[i] = h
 	}
-	return check(env, scope, formed, proof)
+	return check(env, scope, proof)
 }
 
-func check(env *Env, scope map[int]*Term, formed map[*Term]bool, s *Step) error {
+func check(env *Env, scope map[int]*Term, s *Step) error {
 	if s == nil {
 		return errors.New("proof is incomplete")
 	}
@@ -154,7 +154,7 @@ func check(env *Env, scope map[int]*Term, formed map[*Term]bool, s *Step) error 
 		if t == nil {
 			return errors.New("a step names no term")
 		}
-		if err := env.wellFormed(t, formed); err != nil {
+		if err := env.wellFormed(t); err != nil {
 			return err
 		}
 		if !t.Closed() {
@@ -178,7 +178,7 @@ func check(env *Env, scope map[int]*Term, formed map[*Term]bool, s *Step) error 
 			scope[id] = f
 			id++
 		}
-		err := check(env, scope, formed, s.Next[i])
+		err := check(env, scope, s.Next[i])
 		for k := first; k < id; k++ {
 			delete(scope, k)
 		}

@@ -39,10 +39,12 @@ func (e *Env) sort(s Sort) bool {
 	return s == Int || s == Bool || e.Data[s] != nil || e.Opaque[s]
 }
 
-// wellFormed looks once at a part that many terms share. Those in formed have
-// passed before.
-func (e *Env) wellFormed(t *Term, formed map[*Term]bool) error {
-	if formed[t] {
+// wellFormed looks once at a part that many terms share: a term remembers the
+// environment it has passed in, and how much that environment then knew, since
+// a name that was not yet defined passes as any function.
+func (e *Env) wellFormed(t *Term) error {
+	stamp := formed{e, len(e.Defs), len(e.Data), len(e.Opaque)}
+	if f := t.formed.Load(); f != nil && *f == stamp {
 		return nil
 	}
 	bad := func() error { return fmt.Errorf("malformed term with operator %d", t.Op) }
@@ -50,7 +52,7 @@ func (e *Env) wellFormed(t *Term, formed map[*Term]bool) error {
 		if a == nil {
 			return bad()
 		}
-		if err := e.wellFormed(a, formed); err != nil {
+		if err := e.wellFormed(a); err != nil {
 			return err
 		}
 	}
@@ -145,6 +147,13 @@ func (e *Env) wellFormed(t *Term, formed map[*Term]bool) error {
 	if !ok {
 		return bad()
 	}
-	formed[t] = true
+	t.formed.Store(&stamp)
 	return nil
+}
+
+// formed is an environment and the number of its definitions, data and opaque
+// sorts.
+type formed struct {
+	env                 *Env
+	defs, data, opaques int
 }
