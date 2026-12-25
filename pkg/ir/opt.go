@@ -8,7 +8,7 @@ import (
 // Passes names the steps of Optimize that a program can do without, in the order
 // in which they first run. A result that is wrong with one of them and right
 // without it shows where to look for the mistake.
-var Passes = []string{"homes", "renumber", "thread", "selects", "sets", "hoist", "vectorize", "unroll", "gather", "scatter", "narrow", "combine", "carry"}
+var Passes = []string{"renumber", "thread", "selects", "sets", "hoist", "vectorize", "unroll", "gather", "scatter", "narrow", "homes", "combine", "carry"}
 
 // skips says that a pass is to be left out, wherever it would run.
 func (b *builder) skips(pass string) bool { return slices.Contains(b.limits.Without, pass) }
@@ -19,7 +19,6 @@ func Optimize(f *Func, limits Limits) {
 	b := &builder{Func: f, limits: limits}
 	b.fresh()
 	b.clean()
-	b.homes()
 	b.renumber()
 	b.clean()
 	b.thread(true)
@@ -37,6 +36,7 @@ func Optimize(f *Func, limits Limits) {
 	b.gather()
 	b.scatter()
 	b.narrow()
+	b.homes()
 	b.combine()
 	b.chains()
 	b.carry()

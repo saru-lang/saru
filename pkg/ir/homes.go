@@ -10,6 +10,10 @@ const (
 // homes gives room in the frame to small pieces of memory that a function gives
 // back itself on every way that it can take. Nobody else can own such a piece,
 // as it would be given back twice.
+//
+// It runs after the passes that move and merge values. A Load from new memory
+// reads the state from before anything was written there, which is right only
+// while each round of a loop has memory at an address of its own.
 func (b *builder) homes() {
 	if b.skips("homes") {
 		return
