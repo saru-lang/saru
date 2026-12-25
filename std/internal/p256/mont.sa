@@ -33,6 +33,15 @@ fn add3(x: u64, y: u64, c: u64) -> Step:
     carry = b1 + b2
     return Step(lo, carry)
 
+fn add2(x: u64, y: u64) -> Step:
+    ensure x + y == result.lo + result.hi * wide
+    ensure result.hi <= 1
+    s = (x + y) % wide
+    hi: u64 = 1 if s < x else 0
+    proof:
+        addLemma(x, y, s, hi)
+    return Step(s, hi)
+
 proof add3Lemma(x: int, y: int, c: int, s: int, b1: int, lo: int, b2: int):
     require 0 <= x < wide and 0 <= y < wide and 0 <= c <= 1
     require s == (x + y) % wide and b1 == (1 if s < x else 0)
@@ -146,7 +155,7 @@ fn montRoundP(acc: Acc, ai: u64, b0: u64, b1: u64, b2: u64, b3: u64) -> Acc:
     h2 = ai * b2 >> 64
     l3 = (ai * b3) % wide
     h3 = ai * b3 >> 64
-    x0 = add3(acc.a, l0, 0)
+    x0 = add2(acc.a, l0)
     x1 = add3(acc.b, l1, x0.hi)
     x2 = add3(acc.c, l2, x1.hi)
     x3 = add3(acc.d, l3, x2.hi)
@@ -154,7 +163,7 @@ fn montRoundP(acc: Acc, ai: u64, b0: u64, b1: u64, b2: u64, b3: u64) -> Acc:
         smallTop(acc.a, acc.b, acc.c, acc.d, acc.e)
     x4 = acc.e + x3.hi
     t0 = x0.lo
-    y1 = add3(x1.lo, h0, 0)
+    y1 = add2(x1.lo, h0)
     t1 = y1.lo
     y2 = add3(x2.lo, h1, y1.hi)
     t2 = y2.lo
@@ -167,11 +176,11 @@ fn montRoundP(acc: Acc, ai: u64, b0: u64, b1: u64, b2: u64, b3: u64) -> Acc:
     q = t0
     low = (q << 32) % wide
     high = q >> 32
-    r1 = add3(t1, low, 0)
+    r1 = add2(t1, low)
     n0 = r1.lo
     r2 = add3(t2, high, r1.hi)
     n1 = r2.lo
-    less = subStep(q, low, 0)
+    less = sub2(q, low)
     top = (q - high - less.hi) % wide
     r3 = add3(t3, less.lo, r2.hi)
     n2 = r3.lo
@@ -366,6 +375,60 @@ proof atLeast(a: int, b: int, p: int):
     ensure a * p >= b * p
     assert (a - b) * p >= 0
 
+proof differZero(x: int):
+    require x >= 0
+    ensure bits.differ(x, 0) == x
+    assert bits.two(0) == 1
+    bits.bothLow(x, 0)
+    assert bits.both(x, 0) == x % 1
+    bits.divided(x, 1, x, 0)
+    assert x % 1 == 0
+    assert bits.both(x, 0) == 0
+    bits.sumOfBits(x, 0)
+    assert x + 0 == bits.either(x, 0) + bits.both(x, 0)
+    assert bits.either(x, 0) == x
+    assert bits.either(x, 0) == bits.differ(x, 0) + bits.both(x, 0)
+    assert bits.differ(x, 0) == x
+
+proof bothOnes(x: int):
+    require 0 <= x < wide
+    ensure bits.both(x, wide - 1) == x
+    assert bits.two(64) == wide
+    bits.bothLow(x, 64)
+    assert bits.both(x, bits.two(64) - 1) == x % bits.two(64)
+    bits.divided(x, wide, 0, x)
+    assert x % wide == x
+    assert bits.both(x, wide - 1) == x
+
+proof maskPick(a: int, b: int, first: int):
+    require 0 <= a < wide and 0 <= b < wide and (first == 0 or first == 1)
+    ensure (b ^ ((a ^ b) & ((0 - first) % wide))) == (a if first == 1 else b)
+    mask = (0 - first) % wide
+    bits.differFits(a, b)
+    assert 0 <= bits.differ(a, b) and bits.differ(a, b) < wide
+    if first == 1:
+        bits.divided(-1, wide, -1, wide - 1)
+        assert mask == wide - 1
+        bothOnes(bits.differ(a, b))
+        assert (a ^ b) & mask == bits.differ(a, b)
+        assert bits.differ(b, bits.differ(a, b)) == b ^ ((a ^ b) & mask)
+        bits.differTwice(a, b)
+        bits.differTurned(b, bits.differ(a, b))
+        assert bits.differ(b, bits.differ(a, b)) == a
+    else:
+        assert first == 0
+        bits.divided(0, wide, 0, 0)
+        assert mask == 0
+        bits.bothLow(bits.differ(a, b), 0)
+        assert bits.two(0) == 1
+        bits.divided(bits.differ(a, b), 1, bits.differ(a, b), 0)
+        assert bits.differ(a, b) % 1 == 0
+        assert bits.both(bits.differ(a, b), 0) == 0
+        assert (a ^ b) & mask == 0
+        differZero(b)
+        assert bits.differ(b, 0) == b
+        assert bits.differ(b, 0) == b ^ ((a ^ b) & mask)
+
 fn settle(t0: u64, t1: u64, t2: u64, t3: u64, t4: u64, m0: u64, m1: u64, m2: u64, m3: u64) -> Acc:
     require val5(t0, t1, t2, t3, t4) < 2 * val4(m0, m1, m2, m3)
     require val4(m0, m1, m2, m3) > 0
@@ -373,7 +436,7 @@ fn settle(t0: u64, t1: u64, t2: u64, t3: u64, t4: u64, m0: u64, m1: u64, m2: u64
     ensure val4(result.a, result.b, result.c, result.d) < val4(m0, m1, m2, m3)
     ensure val4(result.a, result.b, result.c, result.d)
         == val5(t0, t1, t2, t3, t4) % val4(m0, m1, m2, m3)
-    s0 = subStep(t0, m0, 0)
+    s0 = sub2(t0, m0)
     d0 = s0.lo
     br1 = s0.hi
     s1 = subStep(t1, m1, br1)
@@ -386,12 +449,11 @@ fn settle(t0: u64, t1: u64, t2: u64, t3: u64, t4: u64, m0: u64, m1: u64, m2: u64
     d3 = s3.lo
     br4 = s3.hi
     under: u64 = 1 if t4 < br4 else 0
-    keep = under
-    drop = 1 - under
-    r0 = (t0 * keep + d0 * drop) % wide
-    r1 = (t1 * keep + d1 * drop) % wide
-    r2 = (t2 * keep + d2 * drop) % wide
-    r3 = (t3 * keep + d3 * drop) % wide
+    mask: u64 = (0 - under) % wide
+    r0 = d0 ^ ((t0 ^ d0) & mask)
+    r1 = d1 ^ ((t1 ^ d1) & mask)
+    r2 = d2 ^ ((t2 ^ d2) & mask)
+    r3 = d3 ^ ((t3 ^ d3) & mask)
     proof:
         m = val4(m0, m1, m2, m3)
         T = val5(t0, t1, t2, t3, t4)
@@ -403,15 +465,22 @@ fn settle(t0: u64, t1: u64, t2: u64, t3: u64, t4: u64, m0: u64, m1: u64, m2: u64
         assert t3 - m3 - br3 == d3 - br4 * wide
         assert T - m == D + (t4 - br4) * wide * wide * wide * wide
         assert under == (1 if t4 < br4 else 0)
-        assert keep == under and drop == 1 - under
+        assert under == 0 or under == 1
+        assert mask == (0 - under) % wide
+        maskPick(t0, d0, under)
+        maskPick(t1, d1, under)
+        maskPick(t2, d2, under)
+        maskPick(t3, d3, under)
         if under == 1:
             assert t4 < br4
             assert T < m
-            assert keep == 1 and drop == 0
+            assert 0 <= T and T < m
+            bits.divided(T, m, 0, T)
             assert r0 == t0 and r1 == t1 and r2 == t2 and r3 == t3
             assert val4(r0, r1, r2, r3) == T
             assert T % m == T
         else:
+            assert under == 0
             assert t4 >= br4
             assert t4 - br4 >= 0
             if t4 - br4 >= 1:
@@ -422,7 +491,6 @@ fn settle(t0: u64, t1: u64, t2: u64, t3: u64, t4: u64, m0: u64, m1: u64, m2: u64
             assert t4 == br4
             assert D == T - m
             assert D < m
-            assert keep == 0 and drop == 1
             assert r0 == d0 and r1 == d1 and r2 == d2 and r3 == d3
             assert val4(r0, r1, r2, r3) == D
             assert D >= 0
@@ -445,6 +513,28 @@ fn subStep(x: u64, y: u64, b: u64) -> Step:
         subLemma(x, y, b, s, b1, d, b2)
     borrow = b1 + b2
     return Step(d, borrow)
+
+fn sub2(x: u64, y: u64) -> Step:
+    ensure x - y == result.lo - result.hi * wide
+    ensure result.hi <= 1
+    d = (x - y) % wide
+    hi: u64 = 1 if x < y else 0
+    proof:
+        sub2Lemma(x, y, d, hi)
+    return Step(d, hi)
+
+proof sub2Lemma(x: int, y: int, d: int, b: int):
+    require 0 <= x < wide and 0 <= y < wide
+    require d == (x - y) % wide and b == (1 if x < y else 0)
+    ensure x - y == d - b * wide and b <= 1
+    if x < y:
+        assert b == 1
+        bits.divided(x - y, wide, -1, d)
+        assert x - y == d - wide
+    else:
+        assert b == 0
+        bits.divided(x - y, wide, 0, d)
+        assert x - y == d
 
 proof subLemma(x: int, y: int, b: int, s: int, b1: int, d: int, b2: int):
     require 0 <= x < wide and 0 <= y < wide and 0 <= b <= 1

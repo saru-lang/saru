@@ -1,0 +1,984 @@
+use std.encoding.binary
+use std.internal.modular
+use std.math.bits
+
+proof eitherBit(a: int, b: int):
+    require (a == 0 or a == 1) and (b == 0 or b == 1)
+    ensure 0 <= bits.either(a, b) and bits.either(a, b) <= 1
+    if a == 0:
+        if b == 0:
+            assert bits.either(0, 0) == 0
+        else:
+            assert b == 1
+            assert bits.either(0, 1) == 1
+    else:
+        assert a == 1
+        if b == 0:
+            assert bits.either(1, 0) == 1
+        else:
+            assert b == 1
+            assert bits.either(1, 1) == 1
+
+# The four bits of k at window i, from the top.
+fn window(k: Bytes, i: int) -> int:
+    require 0 <= i and i < 2 * len(k)
+    byte = k[i // 2]
+    shift = 4 * (1 - i % 2)
+    return (byte >> shift) & 15
+
+impl steady[E: Number](k: Bytes, x: E, y: E, proof c: Curve) -> Option[Spot[E]]:
+    fast = windowFast(k, x, y, c)
+    match take fast:
+        case Some(spot):
+            proof:
+                assert within[E](Some(spot), c)
+                assert place[E](Some(spot)) == times(c, modular.number(k), At(x.value(), y.value()))
+            return Some(spot)
+        case None:
+            # Chance leads here for no key that anybody will ever make.
+            return slow(k, x, y, c)
+
+fn windowFast[E: Number](k: Bytes, x: E, y: E, proof c: Curve) -> Option[Spot[E]]:
+    require grouped(c) and len(k) <= 66 and fits(x, c) and fits(y, c)
+    require isOn(c, x.value(), y.value())
+    ensure result is None
+        or (
+            within[E](result, c)
+                and place[E](result) == times(c, modular.number(k), At(x.value(), y.value()))
+        )
+    found = windowTable(x, y, c)
+    match take found:
+        case None:
+            return None
+        case Some(table):
+            proof:
+                assert len(table) == 16
+                assert all(fits(table[j].x, c) and fits(table[j].y, c) for j in range(16))
+                assert all(
+                    At(table[j].x.value(), table[j].y.value())
+                        == times(c, j, At(x.value(), y.value()))
+                    for j in range(1, 16)
+                )
+            return windowLoop(k, x, y, table, c)
+
+fn windowLoop[E: Number](
+    k: Bytes, x: E, y: E, table: List[Spot[E]], proof c: Curve
+) -> Option[Spot[E]]:
+    require grouped(c) and len(k) <= 66 and fits(x, c) and fits(y, c)
+    require isOn(c, x.value(), y.value())
+    require len(table) == 16
+    require all(fits(table[j].x, c) and fits(table[j].y, c) for j in range(16))
+    require all(
+        At(table[j].x.value(), table[j].y.value()) == times(c, j, At(x.value(), y.value()))
+        for j in range(1, 16)
+    )
+    ensure result is None
+        or (
+            within[E](result, c)
+                and place[E](result) == times(c, modular.number(k), At(x.value(), y.value()))
+        )
+    one = x.unit()
+    zero = one.minus(one)
+    N = 2 * len(k)
+    proof:
+        P = c.p
+        base = At(x.value(), y.value())
+        M = modular.number(k)
+        L = len(k)
+        assert N == 2 * L
+        onCurveAt(x, y, c)
+        sameMod(x, one, c)
+        assert one.value() == 1 and one.modulus() == P
+        assert P > 3 and P % 2 == 1
+        modular.smallRest(1, P)
+        sameMod(x, zero, c)
+        assert zero.value() == 0 and zero.modulus() == P
+        modular.smallRest(0, P)
+        assert fits(one, c) and fits(zero, c)
+        combZeroNotUnit(P)
+        assert not unit(zero.value(), P)
+        assert all(0 <= b < 256 for b in k)
+        binary.fits(k, 0, L)
+        assert 0 <= M and M < bits.two(8 * L)
+        assert bits.two(8 * L) == bits.two(4 * N)
+        bits.divided(M, bits.two(4 * N), 0, M)
+        assert M // bits.two(4 * N) == 0
+    mut t = Triple(zero.clone(), zero.clone(), zero.clone())
+    mut started = 0
+    proof:
+        assert fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
+        assert t.z.value() == 0
+        assert not unit(t.z.value(), P)
+        mut done = 0
+        assert done == M // bits.two(4 * (N - 0))
+        assert done >= 0
+    for i in range(N):
+        invariant 0 <= i and i <= N
+        invariant fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
+        invariant 0 <= started and started <= 1
+        invariant started == 1 or done == 0
+        invariant done >= 0
+        invariant done == M // bits.two(4 * (N - i))
+        invariant not unit(t.z.value(), P)
+            or samePoint(P, times(c, done, base), t.x.value(), t.y.value(), t.z.value())
+        proof:
+            before = done
+            was = started
+            assert was == 1 or before == 0
+            assert 0 <= before
+            assert 0 <= i and i < N
+        col = 4 * (N - 1 - i)
+        j = window(k, i)
+        proof:
+            windowSpec(k, i)
+            assert 0 <= j and j < 16
+            assert j == (M // bits.two(col)) % 16
+            assert before == M // bits.two(col + 4)
+            windowSplit(M, col)
+            assert M // bits.two(col) == 16 * before + j
+            assert col + 4 == 4 * (N - i)
+            assert 16 * before + j == M // bits.two(4 * (N - (i + 1)))
+            assert 16 * before + j >= 0
+        e = combPick(table, j, c)
+        proof:
+            assert len(table) == 16
+            assert e.x.value() == table[j].x.value()
+            assert e.y.value() == table[j].y.value()
+            assert e.x.modulus() == table[0].x.modulus()
+            assert e.y.modulus() == table[0].y.modulus()
+            assert fits(table[0].x, c) and fits(table[0].y, c)
+            assert fits(table[j].x, c) and fits(table[j].y, c)
+            assert e.x.modulus() == P and e.y.modulus() == P
+            assert fits(e.x, c) and fits(e.y, c)
+        d1 = doubleStep(t, before, base, c)
+        d2 = doubleStep(d1, 2 * before, base, c)
+        d3 = doubleStep(d2, 4 * before, base, c)
+        d4 = doubleStep(d3, 8 * before, base, c)
+        proof:
+            assert fits(d4.x, c) and fits(d4.y, c) and fits(d4.z, c)
+            assert not unit(d4.z.value(), P)
+                or samePoint(P, times(c, 16 * before, base), d4.x.value(), d4.y.value(), d4.z.value())
+        t = combChoose(d4, e, j, started, times(c, 16 * before, base), c)
+        nz = combNonzeroMask(j)
+        proof:
+            assert fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
+            assert 0 <= nz and nz <= 1 and nz == (0 if j == 0 else 1)
+            assert 0 <= started and started <= 1
+            assert j == 0 or At(e.x.value(), e.y.value()) == times(c, j, base)
+            chosenKeeps(t, e, j, started, before, 16, j, base, c)
+            done = 16 * before + j
+            assert done == M // bits.two(4 * (N - (i + 1)))
+            assert done >= 0
+            assert not unit(t.z.value(), P)
+                or samePoint(P, times(c, done, base), t.x.value(), t.y.value(), t.z.value())
+        started = started | nz
+        proof:
+            assert started == was | nz
+            assert was == 0 or was == 1
+            assert nz == 0 or nz == 1
+            eitherBit(was, nz)
+            assert 0 <= started and started <= 1
+            if started == 0:
+                assert was == 0 and nz == 0
+                assert j == 0
+                assert before == 0
+                assert done == 0
+    proof:
+        assert done == M // bits.two(0)
+        bits.divided(M, bits.two(0), M, 0)
+        assert done == M
+        assert fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
+        assert not unit(t.z.value(), P)
+            or samePoint(P, times(c, M, base), t.x.value(), t.y.value(), t.z.value())
+    finished = finishTriple(t, times(c, M, base), c)
+    match take finished:
+        case Some(spot):
+            proof:
+                assert within[E](Some(spot), c)
+                assert place[E](Some(spot)) == times(c, M, base)
+            return Some(spot)
+        case None:
+            return None
+
+fn windowTable[E: Number](x: E, y: E, proof c: Curve) -> Option[List[Spot[E]]]:
+    require grouped(c) and fits(x, c) and fits(y, c) and isOn(c, x.value(), y.value())
+    ensure result is None
+        or (
+            len(result.value) == 16
+                and all(fits(result.value[j].x, c) and fits(result.value[j].y, c) for j in range(16))
+                and all(
+                    At(result.value[j].x.value(), result.value[j].y.value())
+                        == times(c, j, At(x.value(), y.value()))
+                    for j in range(1, 16)
+                )
+                and result.value[0].x.value() == result.value[1].x.value()
+                and result.value[0].y.value() == result.value[1].y.value()
+        )
+    one = x.unit()
+    zero = one.minus(one)
+    proof:
+        P = c.p
+        base = At(x.value(), y.value())
+        onCurveAt(x, y, c)
+        sameMod(x, one, c)
+        assert one.value() == 1 and one.modulus() == P
+        assert P > 3 and P % 2 == 1
+        modular.smallRest(1, P)
+        sameMod(x, zero, c)
+        assert zero.value() == 0 and zero.modulus() == P
+        modular.smallRest(0, P)
+        assert fits(one, c) and fits(zero, c)
+        combZeroNotUnit(P)
+        assert not unit(zero.value(), P)
+    mut proj: List[Triple[E]] = []
+    proj.push(Triple(x.clone(), y.clone(), one.clone()))
+    proof:
+        assert len(proj) == 1
+        assert fits(proj[0].x, c) and fits(proj[0].y, c) and fits(proj[0].z, c)
+        samePointAtOne(x, y, c)
+        timesOne(c, base)
+        assert samePoint(P, times(c, 1, base), proj[0].x.value(), proj[0].y.value(), proj[0].z.value())
+    t2 = twicePoint(proj[0].clone(), times(c, 1, base), c)
+    proj.push(t2)
+    proof:
+        assert len(proj) == 2
+        assert fits(proj[1].x, c) and fits(proj[1].y, c) and fits(proj[1].z, c)
+        timesEven(c, 1, base)
+        assert sumOf(c, times(c, 1, base), times(c, 1, base)) == times(c, 2 * 1, base)
+        assert 2 * 1 == 2
+        assert samePoint(P, times(c, 1, base), proj[0].x.value(), proj[0].y.value(), proj[0].z.value())
+        assert not unit(proj[1].z.value(), P)
+            or samePoint(P, times(c, 2, base), proj[1].x.value(), proj[1].y.value(), proj[1].z.value())
+        assert all(
+            fits(proj[k].x, c) and fits(proj[k].y, c) and fits(proj[k].z, c)
+            for k in range(len(proj))
+        ):
+            if k < 1:
+                assert k == 0
+            else:
+                assert k == 1
+        assert all(
+            not unit(proj[k].z.value(), P)
+                or samePoint(
+                    P,
+                    times(c, k + 1, base),
+                    proj[k].x.value(),
+                    proj[k].y.value(),
+                    proj[k].z.value()
+                )
+            for k in range(len(proj))
+        ):
+            if k < 1:
+                assert k == 0
+            else:
+                assert k == 1
+    for j in range(3, 16):
+        invariant 3 <= j and j <= 16
+        invariant len(proj) == j - 1
+        invariant all(
+            fits(proj[k].x, c) and fits(proj[k].y, c) and fits(proj[k].z, c)
+            for k in range(len(proj))
+        )
+        invariant all(
+            not unit(proj[k].z.value(), P)
+                or samePoint(
+                    P,
+                    times(c, k + 1, base),
+                    proj[k].x.value(),
+                    proj[k].y.value(),
+                    proj[k].z.value()
+                )
+            for k in range(len(proj))
+        )
+        prev = proj[j - 2].clone()
+        proof:
+            assert fits(prev.x, c) and fits(prev.y, c) and fits(prev.z, c)
+            assert not unit(prev.z.value(), P)
+                or samePoint(
+                    P,
+                    times(c, j - 1, base),
+                    prev.x.value(),
+                    prev.y.value(),
+                    prev.z.value()
+                )
+        next = plusPoint(prev, x, y, times(c, j - 1, base), c)
+        proj.push(next)
+        proof:
+            assert len(proj) == j
+            assert fits(proj[j - 1].x, c) and fits(proj[j - 1].y, c)
+            assert fits(proj[j - 1].z, c)
+            timesAdds(c, j - 1, 1, base)
+            timesOne(c, base)
+            assert sumOf(c, times(c, j - 1, base), base) == times(c, j, base)
+            assert not unit(proj[j - 1].z.value(), P)
+                or samePoint(
+                    P,
+                    times(c, j, base),
+                    proj[j - 1].x.value(),
+                    proj[j - 1].y.value(),
+                    proj[j - 1].z.value()
+                )
+            assert all(
+                fits(proj[k].x, c) and fits(proj[k].y, c) and fits(proj[k].z, c)
+                for k in range(len(proj))
+            ):
+                if k < j - 1:
+                    pass
+                else:
+                    assert k == j - 1
+            assert all(
+                not unit(proj[k].z.value(), P)
+                    or samePoint(
+                        P,
+                        times(c, k + 1, base),
+                        proj[k].x.value(),
+                        proj[k].y.value(),
+                        proj[k].z.value()
+                    )
+                for k in range(len(proj))
+            ):
+                if k < j - 1:
+                    pass
+                else:
+                    assert k == j - 1
+    proof:
+        assert len(proj) == 15
+        assert all(
+            fits(proj[k].x, c) and fits(proj[k].y, c) and fits(proj[k].z, c)
+            for k in range(15)
+        )
+        assert all(
+            not unit(proj[k].z.value(), P)
+                or samePoint(
+                    P,
+                    times(c, k + 1, base),
+                    proj[k].x.value(),
+                    proj[k].y.value(),
+                    proj[k].z.value()
+                )
+            for k in range(15)
+        )
+    mut pref: List[E] = [one.clone()]
+    for k in range(15):
+        invariant 0 <= k and k <= 15
+        invariant len(pref) == k + 1
+        invariant all(fits(pref[t], c) for t in range(len(pref)))
+        invariant pref[0].value() == 1
+        invariant all(
+            pref[t + 1].value() == pref[t].value() * proj[t].z.value() % P for t in range(k)
+        )
+        zk = proj[k].z.clone()
+        nxt = pref[k].times(zk)
+        pref.push(nxt)
+        proof:
+            assert len(pref) == k + 2
+            assert fits(pref[k], c)
+            assert fits(proj[k].z, c)
+            sameMod(pref[k], nxt, c)
+            assert nxt.value() == pref[k].value() * proj[k].z.value() % P
+            assert 0 <= nxt.value() and nxt.value() < P
+            assert fits(nxt, c)
+            assert fits(pref[k + 1], c)
+            assert pref[k + 1].value() == pref[k].value() * proj[k].z.value() % P
+            assert all(fits(pref[t], c) for t in range(len(pref))):
+                if t < k + 1:
+                    pass
+                else:
+                    assert t == k + 1
+            assert all(
+                pref[t + 1].value() == pref[t].value() * proj[t].z.value() % P for t in range(k + 1)
+            ):
+                if t < k:
+                    pass
+                else:
+                    assert t == k
+    proof:
+        assert len(pref) == 16
+        assert all(fits(pref[t], c) for t in range(16))
+        assert pref[0].value() == 1
+        assert all(
+            pref[t + 1].value() == pref[t].value() * proj[t].z.value() % P for t in range(15)
+        )
+    total = pref[15].clone()
+    invTotal = total.inverse()
+    prod = total.times(invTotal)
+    diff = prod.minus(one)
+    check = diff.isZero()
+    if not check:
+        return None
+    proof:
+        assert fits(total, c)
+        sameMod(x, invTotal, c)
+        sameMod(x, prod, c)
+        sameMod(x, diff, c)
+        assert one.modulus() == P
+        assert invTotal.modulus() == P
+        assert invTotal.value() == modular.inverse(total.value(), P)
+        modular.inverseUndoes(total.value(), P)
+        assert 0 <= invTotal.value() and invTotal.value() < P
+        assert fits(invTotal, c)
+        assert prod.value() == total.value() * invTotal.value() % P
+        assert diff.value() == (prod.value() - 1) % P
+        assert check == (diff.value() == 0)
+        assert diff.value() == 0
+        modular.smallRest(0, P)
+        restOfDiff(prod.value(), 1, P)
+        modular.smallRest(prod.value(), P)
+        assert prod.value() == 1
+        assert total.value() * invTotal.value() % P == 1
+    mut rev: List[Spot[E]] = []
+    mut cur = invTotal.clone()
+    proof:
+        assert fits(cur, c)
+        assert cur.value() * pref[15].value() % P == 1
+        assert len(rev) == 0
+    for t in range(15):
+        invariant 0 <= t and t <= 15
+        invariant len(rev) == t
+        invariant fits(cur, c)
+        invariant cur.value() * pref[15 - t].value() % P == 1
+        invariant all(
+            fits(rev[r].x, c) and fits(rev[r].y, c)
+                and At(rev[r].x.value(), rev[r].y.value()) == times(c, 15 - r, base)
+            for r in range(len(rev))
+        )
+        k = 14 - t
+        proof:
+            assert 0 <= k and k < 15
+            assert fits(pref[k], c)
+            assert fits(proj[k].x, c) and fits(proj[k].y, c) and fits(proj[k].z, c)
+            zk = proj[k].z.value()
+            pk = pref[k].value()
+            curVal = cur.value()
+            assert 0 <= zk and zk < P
+            assert 0 <= pk and pk < P
+            assert 0 <= curVal and curVal < P
+            assert pref[k + 1].value() == pk * zk % P
+            assert curVal * pref[k + 1].value() % P == 1
+        z = proj[k].z.clone()
+        p = pref[k].clone()
+        invZ = cur.times(p)
+        nxtCur = cur.times(z)
+        proof:
+            sameMod(cur, invZ, c)
+            sameMod(cur, nxtCur, c)
+            assert invZ.value() == curVal * pk % P
+            assert nxtCur.value() == curVal * zk % P
+            assert 0 <= invZ.value() and invZ.value() < P
+            assert 0 <= nxtCur.value() and nxtCur.value() < P
+            assert fits(invZ, c) and fits(nxtCur, c)
+            mulModAssoc(curVal, pk, zk, P)
+            assert curVal * (pk * zk % P) % P == (curVal * pk % P) * zk % P
+            assert invZ.value() * zk % P == 1
+            assert zk * invZ.value() % P == 1
+            modular.inverseNonzero(zk, invZ.value(), P)
+            assert unit(zk, P)
+            modular.onlyInverse(zk, invZ.value(), P)
+            assert invZ.value() == modular.inverse(zk, P)
+            mulModSwap(curVal, pk, zk, P)
+            assert (curVal * pk % P) * zk % P == (curVal * zk % P) * pk % P
+            assert nxtCur.value() * pk % P == 1
+        proof:
+            assert not unit(proj[k].z.value(), P)
+                or samePoint(
+                    P,
+                    times(c, k + 1, base),
+                    proj[k].x.value(),
+                    proj[k].y.value(),
+                    proj[k].z.value()
+                )
+            assert samePoint(
+                P,
+                times(c, k + 1, base),
+                proj[k].x.value(),
+                proj[k].y.value(),
+                proj[k].z.value()
+            )
+        spot = affineOf(proj[k].clone(), invZ, times(c, k + 1, base), c)
+        proof:
+            assert fits(spot.x, c) and fits(spot.y, c)
+            assert place[E](Some(spot)) == times(c, k + 1, base)
+        rev.push(spot)
+        proof:
+            assert len(rev) == t + 1
+            assert rev[t].x.value() == spot.x.value()
+            assert rev[t].y.value() == spot.y.value()
+            assert At(rev[t].x.value(), rev[t].y.value()) == times(c, 15 - t, base)
+            assert all(
+                fits(rev[r].x, c) and fits(rev[r].y, c)
+                    and At(rev[r].x.value(), rev[r].y.value()) == times(c, 15 - r, base)
+                for r in range(len(rev))
+            ):
+                if r < t:
+                    pass
+                else:
+                    assert r == t
+        cur = nxtCur
+        proof:
+            assert fits(cur, c)
+            assert cur.value() * pref[15 - (t + 1)].value() % P == 1
+    proof:
+        assert len(rev) == 15
+        assert all(
+            fits(rev[r].x, c) and fits(rev[r].y, c)
+                and At(rev[r].x.value(), rev[r].y.value()) == times(c, 15 - r, base)
+            for r in range(15)
+        )
+    mut table: List[Spot[E]] = []
+    first = rev[14].clone()
+    table.push(first.clone())
+    table.push(first.clone())
+    proof:
+        assert len(table) == 2
+        assert table[0].x.value() == first.x.value()
+        assert table[0].y.value() == first.y.value()
+        assert table[1].x.value() == first.x.value()
+        assert table[1].y.value() == first.y.value()
+        assert fits(table[0].x, c) and fits(table[0].y, c)
+        assert fits(table[1].x, c) and fits(table[1].y, c)
+        assert table[0].x.value() == table[1].x.value()
+        assert table[0].y.value() == table[1].y.value()
+        assert At(table[1].x.value(), table[1].y.value()) == times(c, 1, base)
+        assert all(
+            fits(table[d].x, c) and fits(table[d].y, c) for d in range(len(table))
+        ):
+            if d == 0:
+                pass
+            else:
+                assert d == 1
+        assert all(
+            At(table[d].x.value(), table[d].y.value()) == times(c, d, base)
+            for d in range(1, len(table))
+        ):
+            assert d == 1
+    for j in range(2, 16):
+        invariant 2 <= j and j <= 16
+        invariant len(table) == j
+        invariant table[0].x.value() == table[1].x.value()
+        invariant table[0].y.value() == table[1].y.value()
+        invariant all(fits(table[d].x, c) and fits(table[d].y, c) for d in range(len(table)))
+        invariant all(
+            At(table[d].x.value(), table[d].y.value()) == times(c, d, base)
+            for d in range(1, len(table))
+        )
+        proof:
+            assert 0 <= 15 - j and 15 - j < 15
+            assert fits(rev[15 - j].x, c) and fits(rev[15 - j].y, c)
+            assert At(rev[15 - j].x.value(), rev[15 - j].y.value())
+                == times(c, 15 - (15 - j), base)
+            assert At(rev[15 - j].x.value(), rev[15 - j].y.value()) == times(c, j, base)
+        item = rev[15 - j].clone()
+        table.push(item)
+        proof:
+            assert len(table) == j + 1
+            assert fits(table[j].x, c) and fits(table[j].y, c)
+            assert At(table[j].x.value(), table[j].y.value()) == times(c, j, base)
+            assert all(fits(table[d].x, c) and fits(table[d].y, c) for d in range(len(table))):
+                if d < j:
+                    pass
+                else:
+                    assert d == j
+            assert all(
+                At(table[d].x.value(), table[d].y.value()) == times(c, d, base)
+                for d in range(1, len(table))
+            ):
+                if d < j:
+                    pass
+                else:
+                    assert d == j
+    proof:
+        assert len(table) == 16
+        assert table[0].x.value() == table[1].x.value()
+        assert table[0].y.value() == table[1].y.value()
+        assert all(fits(table[j].x, c) and fits(table[j].y, c) for j in range(16))
+        assert all(
+            At(table[j].x.value(), table[j].y.value()) == times(c, j, base)
+            for j in range(1, 16)
+        )
+    return Some(table)
+
+fn doubleStep[E: Number](
+    t: Triple[E], proof h: int, proof base: Point, proof c: Curve
+) -> Triple[E]:
+    require fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
+    require not unit(t.z.value(), c.p)
+        or samePoint(c.p, times(c, h, base), t.x.value(), t.y.value(), t.z.value())
+    ensure fits(result.x, c) and fits(result.y, c) and fits(result.z, c)
+    ensure not unit(result.z.value(), c.p)
+        or samePoint(c.p, times(c, 2 * h, base), result.x.value(), result.y.value(), result.z.value())
+    out = twicePoint(t, times(c, h, base), c)
+    proof:
+        timesEven(c, h, base)
+        assert sumOf(c, times(c, h, base), times(c, h, base)) == times(c, 2 * h, base)
+    return out
+
+fn affineOf[E: Number](
+    t: Triple[E], inv: E, proof target: Point, proof c: Curve
+) -> Spot[E]:
+    require fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
+    require fits(inv, c)
+    require samePoint(c.p, target, t.x.value(), t.y.value(), t.z.value())
+    require t.z.value() * inv.value() % c.p == 1
+    ensure fits(result.x, c) and fits(result.y, c)
+    ensure place[E](Some(result)) == target
+    i2 = inv.squared()
+    xo = t.x.times(i2)
+    i3 = i2.times(inv)
+    yo = t.y.times(i3)
+    proof:
+        P = c.p
+        assert P > 3 and P % 2 == 1
+        sameMod(t.x, i2, c)
+        assert i2.modulus() == P
+        assert i2.value() == inv.value() * inv.value() % P
+        sameMod(t.x, xo, c)
+        assert xo.value() == t.x.value() * i2.value() % P
+        mulRightRest(t.x.value(), inv.value() * inv.value(), P)
+        assert xo.value() == t.x.value() * (inv.value() * inv.value()) % P
+        sameMod(t.x, i3, c)
+        assert i3.modulus() == P
+        assert i3.value() == i2.value() * inv.value() % P
+        mulLeftRest(inv.value() * inv.value(), inv.value(), P)
+        assert i3.value() == inv.value() * inv.value() * inv.value() % P
+        sameMod(t.x, yo, c)
+        assert yo.value() == t.y.value() * i3.value() % P
+        mulRightRest(t.y.value(), inv.value() * inv.value() * inv.value(), P)
+        assert yo.value() == t.y.value() * (inv.value() * inv.value() * inv.value()) % P
+        assert 0 <= xo.value() and xo.value() < P
+        assert 0 <= yo.value() and yo.value() < P
+        assert fits(xo, c) and fits(yo, c)
+        finishPoint(
+            P,
+            c,
+            target,
+            t.x.value(),
+            t.y.value(),
+            t.z.value(),
+            inv.value(),
+            xo.value(),
+            yo.value()
+        )
+        assert target == At(xo.value(), yo.value())
+        assert place[E](Some(Spot(xo, yo))) == At(xo.value(), yo.value())
+    return Spot(xo, yo)
+
+fn finishTriple[E: Number](t: Triple[E], proof target: Point, proof c: Curve) -> Option[Spot[E]]:
+    require fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
+    require not unit(t.z.value(), c.p)
+        or samePoint(c.p, target, t.x.value(), t.y.value(), t.z.value())
+    ensure result is None or within[E](result, c) and place[E](result) == target
+    z = t.z.clone()
+    inv = z.inverse()
+    prod = z.times(inv)
+    one = t.x.unit()
+    diff = prod.minus(one)
+    check = diff.isZero()
+    if check:
+        proof:
+            P = c.p
+            assert P > 3 and P % 2 == 1
+            sameMod(t.x, inv, c)
+            sameMod(t.x, prod, c)
+            sameMod(t.x, one, c)
+            sameMod(t.x, diff, c)
+            assert one.value() == 1 and one.modulus() == P
+            modular.smallRest(1, P)
+            assert inv.modulus() == P
+            assert inv.value() == modular.inverse(z.value(), P)
+            modular.inverseUndoes(z.value(), P)
+            assert 0 <= inv.value() and inv.value() < P
+            assert fits(inv, c)
+            assert prod.modulus() == P
+            assert prod.value() == z.value() * inv.value() % P
+            assert diff.modulus() == P
+            assert diff.value() == (prod.value() - 1) % P
+            assert check == (diff.value() == 0)
+            assert diff.value() == 0
+            modular.smallRest(0, P)
+            restOfDiff(prod.value(), 1, P)
+            modular.smallRest(prod.value(), P)
+            assert prod.value() == 1
+            assert z.value() * inv.value() % P == 1
+            modular.inverseNonzero(z.value(), inv.value(), P)
+            assert unit(z.value(), P)
+            assert samePoint(P, target, t.x.value(), t.y.value(), z.value())
+        spot = affineOf(t, inv, target, c)
+        proof:
+            assert within[E](Some(spot), c)
+            assert place[E](Some(spot)) == target
+        return Some(spot)
+    return None
+
+proof windowSplit(M: int, e: int):
+    require M >= 0 and e >= 0
+    ensure M // bits.two(e) == 16 * (M // bits.two(e + 4)) + (M // bits.two(e)) % 16
+    B = bits.two(e)
+    assert B >= 1
+    assert bits.two(4) == 16
+    bits.twoAdds(e, 4)
+    assert bits.two(e + 4) == 16 * B
+    q = M // B
+    r = M % B
+    bits.divided(M, B, q, r)
+    assert M == B * q + r and 0 <= r and r < B
+    q1 = q // 16
+    r1 = q % 16
+    bits.divided(q, 16, q1, r1)
+    assert q == 16 * q1 + r1 and 0 <= r1 and r1 < 16
+    assert M == (16 * B) * q1 + (B * r1 + r)
+    assert 0 <= B * r1 + r and B * r1 + r < 16 * B
+    bits.divided(M, 16 * B, q1, B * r1 + r)
+    assert M // (16 * B) == q1
+    assert M // bits.two(e + 4) == q1
+    assert q == 16 * (M // bits.two(e + 4)) + q % 16
+
+proof mulModAssoc(a: int, b: int, c: int, p: int):
+    require p > 1
+    ensure a * (b * c % p) % p == (a * b % p) * c % p
+    mulRightRest(a, b * c, p)
+    mulLeftRest(a * b, c, p)
+    assert a * (b * c) == (a * b) * c
+    assert a * (b * c % p) % p == a * (b * c) % p
+    assert (a * b % p) * c % p == (a * b) * c % p
+    assert a * (b * c % p) % p == (a * b % p) * c % p
+
+proof mulModSwap(a: int, b: int, c: int, p: int):
+    require p > 1
+    ensure (a * b % p) * c % p == (a * c % p) * b % p
+    mulModAssoc(a, b, c, p)
+    mulModAssoc(a, c, b, p)
+    assert (a * b % p) * c % p == a * (b * c % p) % p
+    assert (a * c % p) * b % p == a * (c * b % p) % p
+    assert b * c == c * b
+    assert a * (b * c % p) % p == a * (c * b % p) % p
+    assert (a * b % p) * c % p == (a * c % p) * b % p
+
+proof divBy2T(a: int, T: int):
+    require a >= 0 and T > 0
+    ensure (a // T) // 2 == a // (2 * T)
+    q = a // T
+    r = a % T
+    q2 = q // 2
+    qb = q % 2
+    bits.divided(a, T, q, r)
+    assert 0 <= r and r < T
+    assert a == q * T + r
+    bits.divided(q, 2, q2, qb)
+    assert q == 2 * q2 + qb and qb == 0 or qb == 1
+    assert 0 <= qb * T + r and qb * T + r < 2 * T
+    assert a == q2 * (2 * T) + (qb * T + r)
+    bits.divided(a, 2 * T, q2, qb * T + r)
+    assert a // (2 * T) == q2
+    assert q // 2 == q2
+
+proof divByPow(a: int, T: int, t: int):
+    require a >= 0 and T > 0 and t >= 0
+    ensure (a // T) // bits.two(t) == a // (T * bits.two(t))
+    decreases t
+    if t <= 0:
+        assert bits.two(0) == 1
+        assert (a // T) // 1 == a // T
+        assert T * 1 == T
+    else:
+        bits.twoAdds(1, t - 1)
+        assert bits.two(t) == 2 * bits.two(t - 1)
+        D = bits.two(t - 1)
+        assert D > 0
+        divByPow(a, T, t - 1)
+        divBy2T(a // T, D)
+        divBy2T(a, T * D)
+        assert bits.two(t) == 2 * D
+        assert (a // T) // bits.two(t) == ((a // T) // D) // 2
+        assert ((a // T) // D) // 2 == (a // T) // (2 * D)
+        assert (a // T) // D == a // (T * D)
+        assert (a // (T * D)) // 2 == a // (2 * (T * D))
+        assert (a // T) // (2 * D) == (a // (T * D)) // 2
+        assert 2 * (T * D) == T * (2 * D)
+        assert T * (2 * D) == T * bits.two(t)
+
+proof mod16Bits(q: int):
+    require q >= 0
+    ensure q % 16
+        == q % 2 + 2 * (q // 2 % 2) + 4 * (q // 4 % 2) + 8 * (q // 8 % 2)
+    q0 = q // 2
+    r0 = q % 2
+    bits.divided(q, 2, q0, r0)
+    q1 = q0 // 2
+    r1 = q0 % 2
+    bits.divided(q0, 2, q1, r1)
+    q2 = q1 // 2
+    r2 = q1 % 2
+    bits.divided(q1, 2, q2, r2)
+    q3 = q2 // 2
+    r3 = q2 % 2
+    bits.divided(q2, 2, q3, r3)
+    assert r0 == 0 or r0 == 1
+    assert r1 == 0 or r1 == 1
+    assert r2 == 0 or r2 == 1
+    assert r3 == 0 or r3 == 1
+    assert q == 2 * q0 + r0
+    assert q0 == 2 * q1 + r1
+    assert q1 == 2 * q2 + r2
+    assert q2 == 2 * q3 + r3
+    assert q == 16 * q3 + (8 * r3 + 4 * r2 + 2 * r1 + r0)
+    assert 0 <= 8 * r3 + 4 * r2 + 2 * r1 + r0
+    assert 8 * r3 + 4 * r2 + 2 * r1 + r0 < 16
+    bits.divided(q, 16, q3, 8 * r3 + 4 * r2 + 2 * r1 + r0)
+    assert q % 16 == 8 * r3 + 4 * r2 + 2 * r1 + r0
+    assert q == 4 * q1 + (2 * r1 + r0)
+    assert 0 <= 2 * r1 + r0 and 2 * r1 + r0 < 4
+    bits.divided(q, 4, q1, 2 * r1 + r0)
+    assert q // 4 == q1
+    assert q == 8 * q2 + (4 * r2 + 2 * r1 + r0)
+    assert 0 <= 4 * r2 + 2 * r1 + r0 and 4 * r2 + 2 * r1 + r0 < 8
+    bits.divided(q, 8, q2, 4 * r2 + 2 * r1 + r0)
+    assert q // 8 == q2
+    assert q // 2 == q0
+    assert q // 2 % 2 == r1
+    assert q // 4 % 2 == r2
+    assert q // 8 % 2 == r3
+    assert q % 16 == q % 2 + 2 * (q // 2 % 2) + 4 * (q // 4 % 2) + 8 * (q // 8 % 2)
+
+proof nibbleBits(x: int, sh: int):
+    require x >= 0 and (sh == 0 or sh == 4)
+    ensure x // bits.two(sh) % 16
+        == (x // bits.two(sh) % 2)
+            + 2 * (x // bits.two(sh + 1) % 2)
+            + 4 * (x // bits.two(sh + 2) % 2)
+            + 8 * (x // bits.two(sh + 3) % 2)
+    T = bits.two(sh)
+    assert T >= 1
+    q = x // T
+    mod16Bits(q)
+    assert bits.two(1) == 2 and bits.two(2) == 4 and bits.two(3) == 8
+    divByPow(x, T, 1)
+    divByPow(x, T, 2)
+    divByPow(x, T, 3)
+    bits.twoAdds(sh, 1)
+    bits.twoAdds(sh, 2)
+    bits.twoAdds(sh, 3)
+    assert T * bits.two(1) == bits.two(sh + 1)
+    assert T * bits.two(2) == bits.two(sh + 2)
+    assert T * bits.two(3) == bits.two(sh + 3)
+    assert q // 2 == x // bits.two(sh + 1)
+    assert q // 4 == x // bits.two(sh + 2)
+    assert q // 8 == x // bits.two(sh + 3)
+    assert q % 16 == (x // bits.two(sh) % 2)
+        + 2 * (x // bits.two(sh + 1) % 2)
+        + 4 * (x // bits.two(sh + 2) % 2)
+        + 8 * (x // bits.two(sh + 3) % 2)
+
+proof windowBitOfBig(k: Bytes, i: int, t: int):
+    require 0 <= i and i < 2 * len(k) and 0 <= t and t < 4
+    require all(0 <= b < 256 for b in k)
+    ensure combBit(k, 4 * (2 * len(k) - 1 - i) + t)
+        == (k[i // 2] // bits.two(4 * (1 - i % 2) + t)) % 2
+    L = len(k)
+    r = i // 2
+    q = i % 2
+    bits.divided(i, 2, r, q)
+    assert q == 0 or q == 1
+    assert i % 2 == q
+    sh = 4 * (1 - q)
+    assert sh == 0 or sh == 4
+    pos = 4 * (2 * L - 1 - i) + t
+    assert pos == 8 * (L - 1 - r) + (sh + t)
+    assert 0 <= sh + t and sh + t < 8
+    assert 0 <= pos and pos < 8 * L
+    bits.divided(pos, 8, L - 1 - r, sh + t)
+    assert pos // 8 == L - 1 - r
+    assert pos % 8 == sh + t
+    assert 0 <= r and r < L
+    combBitSpec(k, pos)
+    combBitOfBig(k, 0, L, pos)
+    assert binary.big(k, 0, L) == modular.number(k)
+    assert combBit(k, pos) == (modular.number(k) // bits.two(pos)) % 2
+    assert (modular.number(k) // bits.two(pos)) % 2
+        == (k[L - 1 - pos // 8] // bits.two(pos % 8)) % 2
+    assert L - 1 - pos // 8 == r
+    assert pos % 8 == sh + t
+    assert sh + t == 4 * (1 - i % 2) + t
+
+proof windowColumn(k: Bytes, i: int):
+    require 0 <= i and i < 2 * len(k)
+    require all(0 <= b < 256 for b in k)
+    ensure window(k, i) == combColumn(k, 4 * (2 * len(k) - 1 - i), 1)
+    L = len(k)
+    r = i // 2
+    q = i % 2
+    bits.divided(i, 2, r, q)
+    assert q == 0 or q == 1
+    sh = 4 * (1 - q)
+    assert sh == 0 or sh == 4
+    col = 4 * (2 * L - 1 - i)
+    assert 0 <= r and r < L
+    byte = k[r]
+    assert 0 <= byte and byte < 256
+    assert (byte >> sh) == byte // bits.two(sh)
+    bits.bothLow(byte >> sh, 4)
+    assert bits.two(4) == 16
+    assert (byte >> sh) & 15 == (byte >> sh) % 16
+    assert window(k, i) == (byte >> sh) & 15
+    b0 = combBit(k, col)
+    b1 = combBit(k, col + 1)
+    b2 = combBit(k, col + 2)
+    b3 = combBit(k, col + 3)
+    assert combColumn(k, col, 1) == b0 + 2 * b1 + 4 * b2 + 8 * b3
+    windowBitOfBig(k, i, 0)
+    windowBitOfBig(k, i, 1)
+    windowBitOfBig(k, i, 2)
+    windowBitOfBig(k, i, 3)
+    assert b0 == (byte // bits.two(sh)) % 2
+    assert b1 == (byte // bits.two(sh + 1)) % 2
+    assert b2 == (byte // bits.two(sh + 2)) % 2
+    assert b3 == (byte // bits.two(sh + 3)) % 2
+    nibbleBits(byte, sh)
+    assert byte // bits.two(sh) % 16 == b0 + 2 * b1 + 4 * b2 + 8 * b3
+    assert (byte >> sh) % 16 == b0 + 2 * b1 + 4 * b2 + 8 * b3
+    assert window(k, i) == combColumn(k, col, 1)
+
+proof windowSpec(k: Bytes, i: int):
+    require 0 <= i and i < 2 * len(k) and len(k) <= 66
+    require all(0 <= b < 256 for b in k)
+    ensure 0 <= window(k, i) and window(k, i) < 16
+    ensure window(k, i) == (modular.number(k) // bits.two(4 * (2 * len(k) - 1 - i))) % 16
+    L = len(k)
+    col = 4 * (2 * L - 1 - i)
+    assert 0 <= col
+    assert col + 3 <= 4096
+    windowColumn(k, i)
+    combColumnSpec(k, col, 1)
+    out = combColumn(k, col, 1)
+    assert 0 <= out and out < 16
+    assert window(k, i) == out
+    M = modular.number(k)
+    binary.fits(k, 0, L)
+    assert M == binary.big(k, 0, L)
+    assert M >= 0
+    qM = M // bits.two(col)
+    mod16Bits(out)
+    mod16Bits(qM)
+    assert bits.two(1) == 2
+    assert bits.two(2) == 4
+    assert bits.two(3) == 8
+    assert bits.two(col) >= 1
+    divByPow(M, bits.two(col), 1)
+    divByPow(M, bits.two(col), 2)
+    divByPow(M, bits.two(col), 3)
+    bits.twoAdds(col, 1)
+    bits.twoAdds(col, 2)
+    bits.twoAdds(col, 3)
+    assert bits.two(col) * bits.two(1) == bits.two(col + 1)
+    assert bits.two(col) * bits.two(2) == bits.two(col + 2)
+    assert bits.two(col) * bits.two(3) == bits.two(col + 3)
+    assert qM // 2 == M // bits.two(col + 1)
+    assert qM // 4 == M // bits.two(col + 2)
+    assert qM // 8 == M // bits.two(col + 3)
+    assert qM % 2 == out % 2
+    assert qM // 2 % 2 == out // 2 % 2
+    assert qM // 4 % 2 == out // 4 % 2
+    assert qM // 8 % 2 == out // 8 % 2
+    assert qM % 16 == out % 16
+    modular.smallRest(out, 16)
+    assert out % 16 == out
+    assert window(k, i) == qM % 16

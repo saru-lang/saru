@@ -627,6 +627,226 @@ fn combPick[E: Number](table: List[Spot[E]], j: int, proof c: Curve) -> Spot[E]:
         assert sy.modulus() == table[0].y.modulus()
     return Spot(sx, sy)
 
+fn combChoose[E: Number](
+    doubled: Triple[E], e: Spot[E], j: int, started: int, proof s: Point, proof c: Curve
+) -> Triple[E]:
+    require fits(doubled.x, c) and fits(doubled.y, c) and fits(doubled.z, c)
+    require fits(e.x, c) and fits(e.y, c)
+    require 0 <= j and j < 16 and 0 <= started and started <= 1
+    require not unit(doubled.z.value(), c.p)
+        or samePoint(c.p, s, doubled.x.value(), doubled.y.value(), doubled.z.value())
+    ensure fits(result.x, c) and fits(result.y, c) and fits(result.z, c)
+    ensure not unit(result.z.value(), c.p)
+        or (j == 0 and samePoint(c.p, s, result.x.value(), result.y.value(), result.z.value()))
+        or (
+            j != 0 and started == 0
+                and samePoint(
+                    c.p, At(e.x.value(), e.y.value()), result.x.value(), result.y.value(), result.z.value()
+                )
+        )
+        or (
+            j != 0 and started == 1
+                and samePoint(
+                    c.p,
+                    sumOf(c, s, At(e.x.value(), e.y.value())),
+                    result.x.value(),
+                    result.y.value(),
+                    result.z.value()
+                )
+        )
+    plus = plusPoint(doubled.clone(), e.x.clone(), e.y.clone(), s, c)
+    one = e.x.unit()
+    zero = one.minus(one)
+    same = combZeroMask(j)
+    nz = combNonzeroMask(j)
+    proof:
+        P = c.p
+        assert fits(doubled.x, c) and fits(doubled.y, c) and fits(doubled.z, c)
+        assert fits(e.x, c) and fits(e.y, c)
+        assert P > 3 and P % 2 == 1
+        sameMod(e.x, one, c)
+        assert one.value() == 1 and one.modulus() == P
+        modular.smallRest(1, P)
+        sameMod(e.x, zero, c)
+        assert zero.value() == 0 and zero.modulus() == P
+        modular.smallRest(0, P)
+        assert fits(one, c) and fits(zero, c)
+        combZeroNotUnit(P)
+        assert 0 <= same and same <= 1 and same == (1 if j == 0 else 0)
+        assert 0 <= nz and nz <= 1 and nz == (0 if j == 0 else 1)
+        assert same + nz == 1
+        assert fits(plus.x, c) and fits(plus.y, c) and fits(plus.z, c)
+    affine = Triple(e.x.clone(), e.y.clone(), one.clone())
+    ident = Triple(zero.clone(), zero.clone(), zero.clone())
+    proof:
+        assert fits(affine.x, c) and fits(affine.y, c) and fits(affine.z, c)
+        assert fits(ident.x, c) and fits(ident.y, c) and fits(ident.z, c)
+        assert affine.x.value() == e.x.value()
+        assert affine.y.value() == e.y.value()
+        assert affine.z.value() == 1
+        assert ident.x.value() == 0 and ident.y.value() == 0 and ident.z.value() == 0
+    unstarted = combSelect(affine.clone(), ident.clone(), nz, c)
+    startedSel = combSelect(plus.clone(), doubled.clone(), nz, c)
+    out = combSelect(startedSel.clone(), unstarted.clone(), started, c)
+    proof:
+        assert fits(unstarted.x, c) and fits(unstarted.y, c) and fits(unstarted.z, c)
+        assert fits(startedSel.x, c) and fits(startedSel.y, c) and fits(startedSel.z, c)
+        assert fits(out.x, c) and fits(out.y, c) and fits(out.z, c)
+        if started == 0:
+            assert out.x.value() == unstarted.x.value()
+            assert out.y.value() == unstarted.y.value()
+            assert out.z.value() == unstarted.z.value()
+            if nz == 1:
+                assert j != 0
+                assert out.x.value() == affine.x.value()
+                assert out.y.value() == affine.y.value()
+                assert out.z.value() == affine.z.value()
+                samePointAtOne(e.x, e.y, c)
+                assert samePoint(P, At(e.x.value(), e.y.value()), out.x.value(), out.y.value(), out.z.value())
+                assert j != 0 and started == 0
+                    and samePoint(P, At(e.x.value(), e.y.value()), out.x.value(), out.y.value(), out.z.value())
+            else:
+                assert j == 0
+                assert nz == 0
+                assert out.x.value() == ident.x.value()
+                assert out.y.value() == ident.y.value()
+                assert out.z.value() == ident.z.value()
+                assert out.z.value() == 0
+                assert not unit(out.z.value(), P)
+        else:
+            assert started == 1
+            assert out.x.value() == startedSel.x.value()
+            assert out.y.value() == startedSel.y.value()
+            assert out.z.value() == startedSel.z.value()
+            if nz == 1:
+                assert j != 0
+                assert out.x.value() == plus.x.value()
+                assert out.y.value() == plus.y.value()
+                assert out.z.value() == plus.z.value()
+                if unit(out.z.value(), P):
+                    assert unit(plus.z.value(), P)
+                    assert samePoint(
+                        P,
+                        sumOf(c, s, At(e.x.value(), e.y.value())),
+                        out.x.value(),
+                        out.y.value(),
+                        out.z.value()
+                    )
+                assert not unit(out.z.value(), P)
+                    or (
+                        j != 0 and started == 1
+                            and samePoint(
+                                P,
+                                sumOf(c, s, At(e.x.value(), e.y.value())),
+                                out.x.value(),
+                                out.y.value(),
+                                out.z.value()
+                            )
+                    )
+            else:
+                assert j == 0
+                assert out.x.value() == doubled.x.value()
+                assert out.y.value() == doubled.y.value()
+                assert out.z.value() == doubled.z.value()
+                if unit(out.z.value(), P):
+                    assert unit(doubled.z.value(), P)
+                    assert samePoint(P, s, out.x.value(), out.y.value(), out.z.value())
+                assert not unit(out.z.value(), P)
+                    or (j == 0 and samePoint(P, s, out.x.value(), out.y.value(), out.z.value()))
+        assert not unit(out.z.value(), P)
+            or (j == 0 and samePoint(P, s, out.x.value(), out.y.value(), out.z.value()))
+            or (
+                j != 0 and started == 0
+                    and samePoint(P, At(e.x.value(), e.y.value()), out.x.value(), out.y.value(), out.z.value())
+            )
+            or (
+                j != 0 and started == 1
+                    and samePoint(
+                        P,
+                        sumOf(c, s, At(e.x.value(), e.y.value())),
+                        out.x.value(),
+                        out.y.value(),
+                        out.z.value()
+                    )
+            )
+    return out
+
+proof chosenKeeps[E: Number](
+    t: Triple[E], e: Spot[E], j: int, was: int, before: int,
+    proof mult: int, proof digit: int, proof base: Point, proof c: Curve
+):
+    require grouped(c) and onCurve(c, base)
+    require fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
+    require fits(e.x, c) and fits(e.y, c)
+    require 0 <= j and j < 16 and 0 <= was and was <= 1
+    require was == 1 or before == 0
+    require before >= 0 and mult >= 1 and digit >= 0
+    require j == 0 or At(e.x.value(), e.y.value()) == times(c, digit, base)
+    require not unit(t.z.value(), c.p)
+        or (
+            (j == 0 and samePoint(c.p, times(c, mult * before, base), t.x.value(), t.y.value(), t.z.value()))
+            or (
+                j != 0 and was == 0
+                    and samePoint(c.p, At(e.x.value(), e.y.value()), t.x.value(), t.y.value(), t.z.value())
+            )
+            or (
+                j != 0 and was == 1
+                    and samePoint(
+                        c.p,
+                        sumOf(c, times(c, mult * before, base), At(e.x.value(), e.y.value())),
+                        t.x.value(),
+                        t.y.value(),
+                        t.z.value()
+                    )
+            )
+        )
+    ensure not unit(t.z.value(), c.p)
+        or samePoint(
+            c.p,
+            times(c, mult * before + (0 if j == 0 else digit), base),
+            t.x.value(),
+            t.y.value(),
+            t.z.value()
+        )
+    P = c.p
+    if unit(t.z.value(), P):
+        if j == 0:
+            assert samePoint(P, times(c, mult * before, base), t.x.value(), t.y.value(), t.z.value())
+            assert mult * before + (0 if j == 0 else digit) == mult * before
+        else:
+            assert 1 <= j and j < 16
+            assert At(e.x.value(), e.y.value()) == times(c, digit, base)
+            if was == 0:
+                assert before == 0
+                assert mult * before + digit == digit
+                assert samePoint(P, times(c, digit, base), t.x.value(), t.y.value(), t.z.value())
+                assert samePoint(
+                    P,
+                    times(c, mult * before + (0 if j == 0 else digit), base),
+                    t.x.value(),
+                    t.y.value(),
+                    t.z.value()
+                )
+            else:
+                timesAdds(c, mult * before, digit, base)
+                assert sumOf(c, times(c, mult * before, base), times(c, digit, base))
+                    == times(c, mult * before + digit, base)
+                assert samePoint(
+                    P,
+                    times(c, mult * before + digit, base),
+                    t.x.value(),
+                    t.y.value(),
+                    t.z.value()
+                )
+                assert mult * before + (0 if j == 0 else digit) == mult * before + digit
+                assert samePoint(
+                    P,
+                    times(c, mult * before + (0 if j == 0 else digit), base),
+                    t.x.value(),
+                    t.y.value(),
+                    t.z.value()
+                )
+
 impl baseTimes[E: Number](k: Bytes, s: int, table: List[Spot[E]], proof c: Curve) -> Option[Spot[E]]:
     proof:
         P = c.p
@@ -727,86 +947,26 @@ impl baseTimes[E: Number](k: Bytes, s: int, table: List[Spot[E]], proof c: Curve
             timesEven(c, before, G)
             assert sumOf(c, times(c, before, G), times(c, before, G))
                 == times(c, 2 * before, G)
-        plus = plusPoint(doubled.clone(), e.x.clone(), e.y.clone(), times(c, 2 * before, G), c)
-        same = combZeroMask(j)
+        t = combChoose(doubled, e, j, started, times(c, 2 * before, G), c)
         nz = combNonzeroMask(j)
         proof:
-            assert 0 <= same and same <= 1 and same == (1 if j == 0 else 0)
-            assert 0 <= nz and nz <= 1 and nz == (0 if j == 0 else 1)
-            assert same + nz == 1
-            assert fits(doubled.x, c) and fits(doubled.y, c) and fits(doubled.z, c)
-            assert fits(plus.x, c) and fits(plus.y, c) and fits(plus.z, c)
-        affine = Triple(e.x.clone(), e.y.clone(), one.clone())
-        ident = Triple(zero.clone(), zero.clone(), zero.clone())
-        proof:
-            assert fits(affine.x, c) and fits(affine.y, c) and fits(affine.z, c)
-            assert fits(ident.x, c) and fits(ident.y, c) and fits(ident.z, c)
-            assert affine.z.value() == 1
-            assert ident.z.value() == 0
-        unstarted = combSelect(affine.clone(), ident.clone(), nz, c)
-        startedSel = combSelect(plus.clone(), doubled.clone(), nz, c)
-        t = combSelect(startedSel.clone(), unstarted.clone(), started, c)
-        started = started | nz
-        proof:
             assert fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
-            if was == 0:
-                assert before == 0
-                assert t.x.value() == unstarted.x.value()
-                assert t.y.value() == unstarted.y.value()
-                assert t.z.value() == unstarted.z.value()
-                if nz == 1:
-                    assert t.x.value() == affine.x.value()
-                    assert t.y.value() == affine.y.value()
-                    assert t.z.value() == affine.z.value()
-                    assert j != 0
-                    assert tooth(j, s) > 0
-                    assert At(e.x.value(), e.y.value()) == times(c, tooth(j, s), G)
-                    samePointAtOne(e.x, e.y, c)
-                    assert samePoint(P, At(e.x.value(), e.y.value()), e.x.value(), e.y.value(), 1)
-                    assert samePoint(P, times(c, tooth(j, s), G), t.x.value(), t.y.value(), t.z.value())
-                else:
-                    assert j == 0
-                    assert t.x.value() == ident.x.value()
-                    assert t.y.value() == ident.y.value()
-                    assert t.z.value() == ident.z.value()
-                    assert t.z.value() == 0
-                    combZeroNotUnit(P)
-                    assert not unit(t.z.value(), P)
-            else:
-                assert was == 1
-                assert t.x.value() == startedSel.x.value()
-                assert t.y.value() == startedSel.y.value()
-                assert t.z.value() == startedSel.z.value()
-                if nz == 1:
-                    assert t.x.value() == plus.x.value()
-                    assert t.y.value() == plus.y.value()
-                    assert t.z.value() == plus.z.value()
-                    assert j != 0
-                    assert tooth(j, s) > 0
-                    assert At(e.x.value(), e.y.value()) == times(c, tooth(j, s), G)
-                    timesAdds(c, 2 * before, tooth(j, s), G)
-                    assert sumOf(c, times(c, 2 * before, G), At(e.x.value(), e.y.value()))
-                        == times(c, 2 * before + tooth(j, s), G)
-                    if unit(t.z.value(), P):
-                        assert unit(plus.z.value(), P)
-                        assert samePoint(P, sumOf(c, times(c, 2 * before, G), At(e.x.value(), e.y.value())), plus.x.value(), plus.y.value(), plus.z.value())
-                        assert samePoint(P, times(c, 2 * before + tooth(j, s), G), t.x.value(), t.y.value(), t.z.value())
-                else:
-                    assert j == 0
-                    assert t.x.value() == doubled.x.value()
-                    assert t.y.value() == doubled.y.value()
-                    assert t.z.value() == doubled.z.value()
-                    assert tooth(0, s) == 0
-                    assert 2 * before + tooth(0, s) == 2 * before
-                    if unit(t.z.value(), P):
-                        assert unit(doubled.z.value(), P)
-                        assert samePoint(P, sumOf(c, times(c, before, G), times(c, before, G)), doubled.x.value(), doubled.y.value(), doubled.z.value())
-                        assert samePoint(P, times(c, 2 * before, G), t.x.value(), t.y.value(), t.z.value())
+            assert 0 <= nz and nz <= 1 and nz == (0 if j == 0 else 1)
+            assert 0 <= started and started <= 1
+            assert j == 0 or At(e.x.value(), e.y.value()) == times(c, tooth(j, s), G)
+            chosenKeeps(t, e, j, started, before, 2, tooth(j, s), G, c)
             done = 2 * before + tooth(j, s)
-            assert started == was | nz
             combBlocksAdvance(M, s, i, col, j)
             assert done == combBlocks(M, s, i + 1)
             assert done >= 0
+            assert not unit(t.z.value(), P)
+                or samePoint(P, times(c, done, G), t.x.value(), t.y.value(), t.z.value())
+        started = started | nz
+        proof:
+            assert started == was | nz
+            assert was == 0 or was == 1
+            assert nz == 0 or nz == 1
+            eitherBit(was, nz)
             assert 0 <= started and started <= 1
             if started == 0:
                 assert was == 0 and nz == 0
@@ -818,98 +978,21 @@ impl baseTimes[E: Number](k: Bytes, s: int, table: List[Spot[E]], proof c: Curve
         combBlocksEnd(M, s)
         assert done == M
         assert fits(t.x, c) and fits(t.y, c) and fits(t.z, c)
-    z = t.z.clone()
-    inv = z.inverse()
-    prod = z.times(inv)
-    one2 = one.clone()
-    diff = prod.minus(one2)
-    check = diff.isZero()
-    if check:
-        proof:
-            sameMod(one, inv, c)
-            sameMod(one, prod, c)
-            sameMod(one, one2, c)
-            sameMod(one, diff, c)
-            assert one2.value() == 1
-            assert one2.modulus() == P
-            assert inv.modulus() == P
-            assert inv.value() == modular.inverse(z.value(), P)
-            assert prod.modulus() == P
-            assert prod.value() == z.value() * inv.value() % P
-            assert diff.modulus() == P
-            assert diff.value() == (prod.value() - 1) % P
-            assert check == (diff.value() == 0)
-            assert diff.value() == 0
-            modular.smallRest(0, P)
-            restOfDiff(prod.value(), 1, P)
-            modular.smallRest(prod.value(), P)
-            assert prod.value() == 1
-            assert z.value() * inv.value() % P == 1
-            modular.inverseNonzero(z.value(), inv.value(), P)
-            assert unit(z.value(), P)
-            assert samePoint(P, times(c, done, G), t.x.value(), t.y.value(), z.value())
-            assert samePoint(P, times(c, M, G), t.x.value(), t.y.value(), z.value())
-        i2 = inv.squared()
-        xo = t.x.times(i2)
-        i3 = i2.times(inv)
-        yo = t.y.times(i3)
-        proof:
-            sameMod(one, i2, c)
-            sameMod(one, xo, c)
-            sameMod(one, i3, c)
-            sameMod(one, yo, c)
-            assert i2.modulus() == P
-            assert i2.value() == inv.value() * inv.value() % P
-            assert xo.modulus() == P
-            assert xo.value() == t.x.value() * i2.value() % P
-            mulRightRest(t.x.value(), inv.value() * inv.value(), P)
-            assert xo.value() == t.x.value() * (inv.value() * inv.value()) % P
-            assert i3.modulus() == P
-            assert i3.value() == i2.value() * inv.value() % P
-            mulLeftRest(inv.value() * inv.value(), inv.value(), P)
-            assert i3.value() == inv.value() * inv.value() * inv.value() % P
-            assert yo.modulus() == P
-            assert yo.value() == t.y.value() * i3.value() % P
-            mulRightRest(t.y.value(), inv.value() * inv.value() * inv.value(), P)
-            assert yo.value() == t.y.value() * (inv.value() * inv.value() * inv.value()) % P
-            assert 0 <= xo.value() < P and 0 <= yo.value() < P
-            assert fits(xo, c) and fits(yo, c)
-            finishPoint(
-                P,
-                c,
-                times(c, M, G),
-                t.x.value(),
-                t.y.value(),
-                z.value(),
-                inv.value(),
-                xo.value(),
-                yo.value()
-            )
-            assert times(c, M, G) == At(xo.value(), yo.value())
-            assert within[E](Some(Spot(xo, yo)), c)
-            assert place[E](Some(Spot(xo, yo))) == At(xo.value(), yo.value())
-        return Some(Spot(xo, yo))
-    proof:
-        if unit(z.value(), P):
-            unitUndoes(z.value(), P)
-            sameMod(one, inv, c)
-            sameMod(one, prod, c)
-            sameMod(one, one2, c)
-            sameMod(one, diff, c)
-            assert inv.modulus() == P and prod.modulus() == P and diff.modulus() == P
-            assert inv.value() == modular.inverse(z.value(), P)
-            assert prod.value() == z.value() * inv.value() % P
-            assert prod.value() == 1
-            assert diff.value() == (prod.value() - 1) % P
-            assert diff.value() == 0
-            assert check == (diff.value() == 0)
-            assert check
-            assert false
-        assert not unit(z.value(), P)
-    out = slow(k, e1.x, e1.y, c)
-    proof:
-        assert within[E](out, c)
-        assert place[E](out) == times(c, modular.number(k), At(e1.x.value(), e1.y.value()))
-        assert At(e1.x.value(), e1.y.value()) == G
-        assert place[E](out) == times(c, M, G)
-    return out
+        assert not unit(t.z.value(), P)
+            or samePoint(P, times(c, M, G), t.x.value(), t.y.value(), t.z.value())
+    finished = finishTriple(t, times(c, M, G), c)
+    match take finished:
+        case Some(spot):
+            proof:
+                assert within[E](Some(spot), c)
+                assert place[E](Some(spot)) == times(c, M, G)
+            return Some(spot)
+        case None:
+            out = slow(k, e1.x, e1.y, c)
+            proof:
+                assert within[E](out, c)
+                assert place[E](out)
+                    == times(c, modular.number(k), At(e1.x.value(), e1.y.value()))
+                assert At(e1.x.value(), e1.y.value()) == G
+                assert place[E](out) == times(c, M, G)
+            return out
