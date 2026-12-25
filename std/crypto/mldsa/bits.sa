@@ -1,3 +1,4 @@
+use std.encoding.binary
 use std.internal.modular
 use std.math.bits
 
@@ -32,29 +33,424 @@ proof genStep(s: Bytes, at: int, b: int):
     ensure sum(bit(s, at + t) * power2(t) for t in range(b + 1)) == sum(bit(s, at + t) * power2(t) for t in range(b)) + bit(s, at + b) * power2(b)
     pass
 
+fn bits(s: Bytes, at: int, n: int) -> int:
+    decreases n
+    if n <= 0:
+        return 0
+    return bit(s, at) + 2 * bits(s, at + 1, n - 1)
+
+proof genStepRange(s: Bytes, at: int, a: int, b: int):
+    require 0 <= a and a < b
+    ensure sum(bit(s, at + t) * power2(t) for t in range(a, b)) == sum(bit(s, at + t) * power2(t) for t in range(a, b - 1)) + bit(s, at + b - 1) * power2(b - 1)
+    pass
+
+proof bitsSplitEnd(s: Bytes, at: int, n: int):
+    require n >= 1
+    ensure bits(s, at, n) == bits(s, at, n - 1) + bits.two(n - 1) * bit(s, at + n - 1)
+    decreases n
+    if n == 1:
+        assert bits(s, at, 1) == bit(s, at)
+        assert bits(s, at, 0) == 0
+        assert bits.two(0) == 1
+    else:
+        bitsSplitEnd(s, at + 1, n - 1)
+        bits.twoAdds(1, n - 2)
+        assert bits.two(n - 1) == 2 * bits.two(n - 2)
+        assert bits(s, at, n) == bit(s, at) + 2 * bits(s, at + 1, n - 1)
+        assert bits(s, at, n - 1) == bit(s, at) + 2 * bits(s, at + 1, n - 2)
+        assert bits(s, at + 1, n - 1) == bits(s, at + 1, n - 2) + bits.two(n - 2) * bit(s, at + 1 + n - 2)
+
+proof numberBits(s: Bytes, at: int, n: int):
+    require n >= 0
+    ensure sum(bit(s, at + b) * power2(b) for b in range(n)) == bits(s, at, n)
+    decreases n
+    if n <= 0:
+        assert bits(s, at, n) == 0
+    else:
+        genStepRange(s, at, 0, n)
+        assert sum(bit(s, at + b) * power2(b) for b in range(n)) == sum(bit(s, at + b) * power2(b) for b in range(n - 1)) + bit(s, at + n - 1) * power2(n - 1)
+        numberBits(s, at, n - 1)
+        assert sum(bit(s, at + b) * power2(b) for b in range(n - 1)) == bits(s, at, n - 1)
+        power2Eq(n - 1)
+        assert power2(n - 1) == bits.two(n - 1)
+        bitsSplitEnd(s, at, n)
+        assert bits(s, at, n) == bits(s, at, n - 1) + bits.two(n - 1) * bit(s, at + n - 1)
+
+proof bitOfByte(s: Bytes, i: int, k: int):
+    require 0 <= i < len(s) and 0 <= k and k < 8
+    ensure bit(s, 8 * i + k) == s[i] // (1 << k) % 2
+    assert (8 * i + k) // 8 == i and (8 * i + k) % 8 == k
+    power2Eq(k)
+    assert 1 << k == bits.two(k)
+
+proof modTwoSum(q: int, b: int):
+    require 0 <= b and b <= 1
+    ensure (2 * q + b) % 2 == b
+    if b == 0:
+        bits.divided(2 * q, 2, q, 0)
+    else:
+        assert b == 1
+        bits.divided(2 * q + 1, 2, q, 1)
+
+proof modTwoAny(a: int, b: int):
+    require 0 <= b
+    ensure (2 * a + b) % 2 == b % 2
+    q = b // 2
+    r = b % 2
+    assert b == 2 * q + r and 0 <= r and r < 2
+    bits.divided(b, 2, q, r)
+    assert b % 2 == r
+    assert 2 * a + b == 2 * (a + q) + r
+    modTwoSum(a + q, r)
+    assert (2 * a + b) % 2 == r
+
+proof concatLeftAt(a: List[int], b: List[int], k: int):
+    require 0 <= k and k < len(a)
+    ensure (a + b)[k] == a[k]
+    pass
+
+proof concatAt(a: List[int], b: List[int], k: int):
+    require 0 <= k < len(b)
+    ensure (a + b)[len(a) + k] == b[k]
+    decreases k
+    if k > 0:
+        concatAt(a, b, k - 1)
+
+proof catAssoc3(a: List[int], b: List[int], c: List[int]):
+    ensure (a + b) + c == a + (b + c)
+    pass
+
+proof catEmptyList(a: List[int]):
+    ensure a + [] == a
+    pass
+
+proof lsbBitsAt(value: int, width: int, j: int):
+    require 0 <= value and 0 <= width and 0 <= j and j < width
+    ensure lsbBits(value, width)[j] == (value // bits.two(j)) % 2
+    decreases j
+    if j == 0:
+        assert lsbBits(value, width) == [value % 2] + lsbBits(value // 2, width - 1)
+        assert lsbBits(value, width)[0] == value % 2
+        assert bits.two(0) == 1
+    else:
+        rest = lsbBits(value // 2, width - 1)
+        lsbBitsLen(value // 2, width - 1)
+        assert len(rest) == width - 1
+        assert lsbBits(value, width) == [value % 2] + rest
+        concatAt([value % 2], rest, j - 1)
+        assert lsbBits(value, width)[j] == rest[j - 1]
+        lsbBitsAt(value // 2, width - 1, j - 1)
+        bits.twoAdds(1, j - 1)
+        assert bits.two(j) == 2 * bits.two(j - 1)
+        d = bits.two(j - 1)
+        q = value // (2 * d)
+        r = value % (2 * d)
+        assert value == (2 * d) * q + r and 0 <= r and r < 2 * d
+        assert r == 2 * (r // 2) + r % 2
+        assert 0 <= r // 2 and r // 2 < d
+        assert value == 2 * (d * q + r // 2) + r % 2
+        bits.divided(value, 2, d * q + r // 2, r % 2)
+        assert value // 2 == d * q + r // 2
+        bits.divided(value // 2, d, q, r // 2)
+        assert (value // 2) // d == q
+        assert q == value // (2 * d)
+
+fn lsbBits(value: int, width: int) -> List[int]:
+    decreases width
+    if width <= 0:
+        return []
+    return [value % 2] + lsbBits(value // 2, width - 1)
+
+proof lsbBitsLen(value: int, width: int):
+    require 0 <= width
+    ensure len(lsbBits(value, width)) == width
+    decreases width
+    if width > 0:
+        lsbBitsLen(value // 2, width - 1)
+proof bitsOfList(s: Bytes, seq: List[int], at: int, bi: int, n: int):
+    require 0 <= at and 0 <= n and at + n <= 8 * len(s)
+    require 0 <= bi and bi + n <= len(seq)
+    require all(bit(s, at + j) == seq[bi + j] for j in range(n))
+    ensure bits(s, at, n) == listBits(seq, bi, n)
+    decreases n
+    if n > 0:
+        bitsOfList(s, seq, at + 1, bi + 1, n - 1)
+        assert all(bit(s, at + 1 + j) == seq[bi + 1 + j] for j in range(n - 1)):
+            assert bit(s, at + 1 + j) == seq[bi + 1 + j]
+        assert bits(s, at, n) == bit(s, at) + 2 * bits(s, at + 1, n - 1)
+        assert listBits(seq, bi, n) == seq[bi] + 2 * listBits(seq, bi + 1, n - 1)
+        assert seq[bi] == bit(s, at)
+
+fn listBits(bits: List[int], at: int, n: int) -> int:
+    decreases n
+    if n <= 0:
+        return 0
+    return bits[at] + 2 * listBits(bits, at + 1, n - 1)
+
+proof lsbBitsValue(value: int, n: int):
+    require 0 <= value and 0 <= n
+    ensure listBits(lsbBits(value, n), 0, n) == value % bits.two(n)
+    decreases n
+    if n > 0:
+        lsbBitsValue(value // 2, n - 1)
+        bits.twoAdds(1, n - 1)
+        assert bits.two(n) == 2 * bits.two(n - 1)
+        rest = lsbBits(value // 2, n - 1)
+        lsbBitsLen(value // 2, n - 1)
+        assert len(rest) == n - 1
+        assert lsbBits(value, n) == [value % 2] + rest
+        listBitsConsShift(value % 2, rest, 0, n - 1)
+        assert listBits(lsbBits(value, n), 0, n) == value % 2 + 2 * listBits(rest, 0, n - 1)
+        d = bits.two(n - 1)
+        q = value // (2 * d)
+        r = value % (2 * d)
+        assert value == (2 * d) * q + r and 0 <= r and r < 2 * d
+        assert r == 2 * (r // 2) + r % 2
+        assert 0 <= r // 2 and r // 2 < d
+        assert value == 2 * (d * q + r // 2) + r % 2
+        bits.divided(value, 2, d * q + r // 2, r % 2)
+        assert value // 2 == d * q + r // 2
+        bits.divided(value // 2, d, q, r // 2)
+        assert (value // 2) % d == r // 2
+        assert value % (2 * d) == 2 * ((value // 2) % d) + value % 2
+        assert listBits(rest, 0, n - 1) == (value // 2) % d
+
+proof listBitsConsShift(x: int, rest: List[int], off: int, n: int):
+    require 0 <= off and 0 <= n and off + n <= len(rest)
+    ensure listBits([x] + rest, 1 + off, n) == listBits(rest, off, n)
+    decreases n
+    if n > 0:
+        listBitsConsShift(x, rest, off + 1, n - 1)
+        concatAt([x], rest, off)
+        assert ([x] + rest)[1 + off] == rest[off]
+        assert listBits([x] + rest, 1 + off, n)
+            == ([x] + rest)[1 + off] + 2 * listBits([x] + rest, 2 + off, n - 1)
+        assert 1 + off + 1 == 2 + off
+        assert listBits(rest, off, n) == rest[off] + 2 * listBits(rest, off + 1, n - 1)
+proof bitsBound(data: Bytes, at: int, n: int):
+    require 0 <= at and 0 <= n and at + n <= 8 * len(data)
+    ensure 0 <= bits(data, at, n) and bits(data, at, n) < bits.two(n)
+    decreases n
+    if n <= 0:
+        assert bits(data, at, n) == 0
+        assert bits.two(0) == 1
+    else:
+        bitsBound(data, at + 1, n - 1)
+        assert bits(data, at, n) == bit(data, at) + 2 * bits(data, at + 1, n - 1)
+        b = bit(data, at)
+        assert 0 <= b and b <= 1
+        bits.twoAdds(1, n - 1)
+        assert bits.two(n) == 2 * bits.two(n - 1)
+        assert 0 <= bits(data, at + 1, n - 1) and bits(data, at + 1, n - 1) < bits.two(n - 1)
+        assert b + 2 * bits(data, at + 1, n - 1) < 2 * bits.two(n - 1)
+proof bitsAppend(data: Bytes, at: int, n: int, m: int):
+    require 0 <= at and 0 <= n and 0 <= m and at + n + m <= 8 * len(data)
+    ensure bits(data, at, n + m) == bits(data, at, n) + bits.two(n) * bits(data, at + n, m)
+    decreases n
+    if n == 0:
+        assert bits.two(0) == 1
+        assert bits(data, at, 0) == 0
+        assert 0 + m == m
+        assert 0 + bits(data, at, m) == bits(data, at, m)
+    else:
+        assert bits(data, at, n + m) == bit(data, at) + 2 * bits(data, at + 1, n + m - 1)
+        bitsAppend(data, at + 1, n - 1, m)
+        assert bits(data, at + 1, n - 1 + m)
+            == bits(data, at + 1, n - 1) + bits.two(n - 1) * bits(data, at + 1 + (n - 1), m)
+        assert at + 1 + (n - 1) == at + n
+        assert bits(data, at, n) == bit(data, at) + 2 * bits(data, at + 1, n - 1)
+        bits.twoAdds(1, n - 1)
+        assert bits.two(n) == 2 * bits.two(n - 1)
+        assert bit(data, at)
+                + 2 * (bits(data, at + 1, n - 1) + bits.two(n - 1) * bits(data, at + n, m))
+            == (bit(data, at) + 2 * bits(data, at + 1, n - 1))
+                + 2 * bits.two(n - 1) * bits(data, at + n, m)
+proof bitsByte(data: Bytes, i: int):
+    require 0 <= i and i < len(data)
+    require 0 <= data[i] and data[i] < 256
+    ensure bits(data, 8 * i, 8) == data[i]
+    assert all(bit(data, 8 * i + j) == lsbBits(data[i], 8)[j] for j in range(8)):
+        bitOfByte(data, i, j)
+        lsbBitsAt(data[i], 8, j)
+    bitsOfList(data, lsbBits(data[i], 8), 8 * i, 0, 8)
+    lsbBitsValue(data[i], 8)
+    assert listBits(lsbBits(data[i], 8), 0, 8) == data[i] % 256
+    assert bits.two(8) == 256
+    bits.divided(data[i], 256, 0, data[i])
+    assert data[i] % 256 == data[i]
+proof bitsDrop(data: Bytes, at: int, n: int, k: int):
+    require 0 <= at and 0 <= n and 0 <= k and k <= n and at + n <= 8 * len(data)
+    ensure bits(data, at, n) // bits.two(k) == bits(data, at + k, n - k)
+    decreases k
+    if k == 0:
+        assert bits.two(0) == 1
+        assert bits(data, at, n) // 1 == bits(data, at, n)
+        assert at + 0 == at and n - 0 == n
+    else:
+        assert n >= 1
+        assert bits(data, at, n) == bit(data, at) + 2 * bits(data, at + 1, n - 1)
+        bitsDrop(data, at + 1, n - 1, k - 1)
+        a = bits(data, at + 1, n - 1)
+        b = bit(data, at)
+        assert 0 <= b and b <= 1
+        bits.twoAdds(1, k - 1)
+        assert bits.two(k) == 2 * bits.two(k - 1)
+        q = a // bits.two(k - 1)
+        r = a % bits.two(k - 1)
+        bits.divided(a, bits.two(k - 1), q, r)
+        assert a == bits.two(k - 1) * q + r and 0 <= r and r < bits.two(k - 1)
+        assert b + 2 * a == bits.two(k) * q + (2 * r + b)
+        assert 0 <= 2 * r + b and 2 * r + b < bits.two(k)
+        bits.divided(b + 2 * a, bits.two(k), q, 2 * r + b)
+        assert (b + 2 * a) // bits.two(k) == q
+        assert q == bits(data, at + k, n - k)
+        assert at + k == at + 1 + (k - 1) and n - k == n - 1 - (k - 1)
+proof bitsLow(data: Bytes, at: int, n: int, k: int):
+    require 0 <= at and 0 <= k and k <= n and at + n <= 8 * len(data)
+    ensure bits(data, at, n) % bits.two(k) == bits(data, at, k)
+    bitsAppend(data, at, k, n - k)
+    bitsBound(data, at, k)
+    assert bits(data, at, n) == bits(data, at, k) + bits.two(k) * bits(data, at + k, n - k)
+    assert 0 <= bits(data, at, k) and bits(data, at, k) < bits.two(k)
+    bits.divided(bits(data, at, n), bits.two(k), bits(data, at + k, n - k), bits(data, at, k))
+
+proof sumStep(xs: List[int], a: int, b: int):
+    require 0 <= a and a < b and b <= len(xs)
+    ensure sum(xs[t] for t in range(a, b)) == sum(xs[t] for t in range(a, b - 1)) + xs[b - 1]
+    pass
+
+proof sumEmpty(xs: List[int], a: int):
+    require 0 <= a and a <= len(xs)
+    ensure sum(xs[t] for t in range(a, a)) == 0
+    pass
+
+proof sumCanonStep(xs: List[int], m: int):
+    require 0 < m and m <= len(xs)
+    ensure sum(xs[t] for t in range(m)) == sum(xs[t] for t in range(m - 1)) + xs[m - 1]
+    pass
+
+proof sumHead(xs: List[int], a: int, b: int):
+    require 0 <= a and a < b and b <= len(xs)
+    ensure sum(xs[t] for t in range(a, b)) == xs[a] + sum(xs[t] for t in range(a + 1, b))
+    decreases b - a
+    if a + 1 < b:
+        sumHead(xs, a, b - 1)
+        sumStep(xs, a, b)
+        sumStep(xs, a + 1, b)
+    else:
+        assert a + 1 == b
+        sumStep(xs, a, b)
+        assert sum(xs[t] for t in range(a, a)) == 0
+        assert sum(xs[t] for t in range(a + 1, b)) == 0
+
+
+proof numberStep(s: Bytes, d: int, i: int, n: int):
+    require n >= 1
+    ensure sum(bit(s, d * i + b) * power2(b) for b in range(n)) == sum(bit(s, d * i + b) * power2(b) for b in range(n - 1)) + bit(s, d * i + n - 1) * power2(n - 1)
+    pass
+
+proof numberMoved(s: Bytes, d: int, i: int, at: int, n: int):
+    require n >= 0 and at == d * i
+    ensure sum(bit(s, d * i + b) * power2(b) for b in range(n)) == sum(bit(s, at + b) * power2(b) for b in range(n))
+    decreases n
+    if n > 0:
+        numberMoved(s, d, i, at, n - 1)
+        numberStep(s, d, i, n)
+        genStepRange(s, at, 0, n)
+
+proof numberDefAt(s: Bytes, d: int, i: int, at: int):
+    require d >= 0 and at == d * i
+    ensure number(s, d, i) == sum(bit(s, at + b) * power2(b) for b in range(d))
+    numberMoved(s, d, i, at, d)
+    assert number(s, d, i) == sum(bit(s, d * i + b) * power2(b) for b in range(d))
+
+proof readLittle(s: Bytes, at: int, width: int, r: int, d: int, little: int):
+    require 0 <= at and 0 <= width and at + width <= 8 * len(s)
+    require width % 8 == 0 and 0 <= r and 0 <= d and r + d <= width
+    require little == bits(s, at, width)
+    ensure (little >> r) & ((1 << d) - 1) == bits(s, at + r, d)
+    power2Eq(d)
+    assert 1 << d == bits.two(d)
+    assert little >> r == little // bits.two(r)
+    bitsDrop(s, at, width, r)
+    assert bits(s, at + r, width - r) == little // bits.two(r)
+    bitsLow(s, at + r, width - r, d)
+    assert bits(s, at + r, width - r) % bits.two(d) == bits(s, at + r, d)
+    bits.bothLow(little // bits.two(r), d)
+    assert (little >> r) & ((1 << d) - 1) == (little // bits.two(r)) % bits.two(d)
+
 fn readNumber(s: Bytes, d: int, i: int) -> int:
     require 1 <= d and d <= 20 and 0 <= i and i < 4096 and d * i + d <= 8 * len(s)
     ensure result == number(s, d, i)
     ensure 0 <= result and result < bits.two(d)
-    mut v = 0
-    for b in range(d):
-        invariant 0 <= b and b <= d
-        invariant v == sum(bit(s, d * i + t) * power2(t) for t in range(b))
-        invariant 0 <= v and v < bits.two(b)
-        proof:
-            assert 0 <= d * i + b and d * i + b < 8 * len(s)
-            power2Eq(b)
-            assert 1 << b == bits.two(b)
-            bits.twoFits(b)
-        x = bitAt(s, d * i + b)
-        proof:
-            genStep(s, d * i, b)
-            bits.twoAdds(1, b)
-            assert bits.two(b + 1) == 2 * bits.two(b)
-        v = v + x * (1 << b)
+    start = d * i
+    q = start // 8
+    r = start % 8
     proof:
+        divMod(start, 8, q, r)
+        assert start == 8 * q + r and 0 <= r and r < 8
+        assert 0 <= q and q < len(s)
+        assert 0 <= s[q] and s[q] < 256
+        assert r + d <= 27
+        bitsByte(s, q)
+        assert bits(s, 8 * q, 8) == s[q]
+    mut little = 0
+    little = s[q]
+    if r + d > 8:
+        proof:
+            assert q + 1 < len(s)
+            assert 0 <= s[q + 1] and s[q + 1] < 256
+            bitsByte(s, q + 1)
+            bitsAppend(s, 8 * q, 8, 8)
+        little = little + 256 * s[q + 1]
+        proof:
+            assert bits(s, 8 * q, 16) == little
+    if r + d > 16:
+        proof:
+            assert q + 2 < len(s)
+            assert 0 <= s[q + 2] and s[q + 2] < 256
+            bitsByte(s, q + 2)
+            bitsAppend(s, 8 * q, 16, 8)
+        little = little + 65536 * s[q + 2]
+        proof:
+            assert bits(s, 8 * q, 24) == little
+    if r + d > 24:
+        proof:
+            assert q + 3 < len(s)
+            assert 0 <= s[q + 3] and s[q + 3] < 256
+            bitsByte(s, q + 3)
+            bitsAppend(s, 8 * q, 24, 8)
+        little = little + 16777216 * s[q + 3]
+        proof:
+            assert bits(s, 8 * q, 32) == little
+    proof:
+        assert 0 <= little
+        assert number(s, d, i) == bits(s, start, d):
+            numberDefAt(s, d, i, start)
+            numberBits(s, start, d)
+        if r + d <= 8:
+            assert little == bits(s, 8 * q, 8)
+            readLittle(s, 8 * q, 8, r, d, little)
+            assert bits(s, 8 * q + r, d) == bits(s, start, d)
+        elif r + d <= 16:
+            assert little == bits(s, 8 * q, 16)
+            readLittle(s, 8 * q, 16, r, d, little)
+            assert bits(s, 8 * q + r, d) == bits(s, start, d)
+        elif r + d <= 24:
+            assert little == bits(s, 8 * q, 24)
+            readLittle(s, 8 * q, 24, r, d, little)
+            assert bits(s, 8 * q + r, d) == bits(s, start, d)
+        else:
+            assert little == bits(s, 8 * q, 32)
+            readLittle(s, 8 * q, 32, r, d, little)
+            assert bits(s, 8 * q + r, d) == bits(s, start, d)
+        assert bits(s, start, d) == number(s, d, i)
         bits.twoFits(d)
-    return v
+    value = (little >> r) & ((1 << d) - 1)
+    proof:
+        assert value == number(s, d, i)
+        assert 0 <= value and value < bits.two(d)
+    return value
 
 proof byteStep(f: List[int], d: int, k: int, b: int):
     require 1 <= d and d <= 20 and len(f) == 256 and 0 <= k and k < 32 * d and 0 <= b and b < 8
@@ -68,11 +464,79 @@ proof writtenAt(f: List[int], d: int, k: int):
     ensure written(f, d)[k] == sum(f[(8 * k + b) // d] // power2((8 * k + b) % d) % 2 * power2(b) for b in range(8))
     pass
 
+fn writeInto4(mut out: Bytes, f: List[u32]):
+    require len(f) == 256 and len(out) <= 100000
+    ensure out == old(out) + written(f, 4)
+    ensure len(out) == len(old(out)) + 32 * 4
+    proof:
+        mut seen: List[int] = []
+    for k in range(32 * 4):
+        invariant len(seen) == k and out == old(out) + seen
+        invariant len(out) == len(old(out)) + k
+        invariant all(seen[t] == written(f, 4)[t] for t in range(k))
+        mut v = 0
+        for b in range(8):
+            invariant v == sum(f[(8 * k + t) // 4] // power2((8 * k + t) % 4) % 2 * power2(t) for t in range(b))
+            invariant 0 <= v and v < bits.two(b)
+            at = 8 * k + b
+            j = 2 * k if b < 4 else 2 * k + 1
+            r = b if b < 4 else b - 4
+            proof:
+                assert 0 <= at and at < 256 * 4
+                if b < 4:
+                    assert at == 4 * (2 * k) + b
+                    divMod(at, 4, 2 * k, b)
+                else:
+                    assert at == 4 * (2 * k + 1) + (b - 4)
+                    divMod(at, 4, 2 * k + 1, b - 4)
+                assert at == 4 * j + r and 0 <= r and r < 4
+                assert at // 4 == j and at % 4 == r
+                if j >= 256:
+                    mulLe(4, 256, j)
+                assert 0 <= j and j < 256
+            x = f[j]
+            y = (x >> r) & 1
+            proof:
+                bits.bothLow(x // bits.two(r), 1)
+                power2Eq(r)
+                assert x >> r == x // bits.two(r)
+                assert y == x // power2(r) % 2
+                assert 0 <= y and y <= 1
+                power2Eq(b)
+                assert 1 << b == bits.two(b)
+                bits.twoFits(b)
+                byteStep(f, 4, k, b)
+                bits.twoAdds(1, b)
+                assert bits.two(b + 1) == 2 * bits.two(b)
+            v = v + y * (1 << b)
+        proof:
+            assert bits.two(8) == 256
+            assert v == sum(f[(8 * k + t) // 4] // power2((8 * k + t) % 4) % 2 * power2(t) for t in range(8))
+            writtenAt(f, 4, k)
+            assert v == written(f, 4)[k]
+            before = seen
+            seen = seen + [v]
+        out.push(v)
+        proof:
+            assert out == old(out) + seen
+    proof:
+        assert len(seen) == 32 * 4
+        assert len(written(f, 4)) == 32 * 4
+        assert all(seen[t] == written(f, 4)[t] for t in range(32 * 4))
+        modularSame(seen, written(f, 4))
+
 # Adds d bits of each number to out.
 fn writeInto(mut out: Bytes, f: List[u32], d: int):
     require 1 <= d and d <= 20 and len(f) == 256 and len(out) <= 100000
     ensure out == old(out) + written(f, d)
     ensure len(out) == len(old(out)) + 32 * d
+    if d == 4:
+        proof:
+            assert written(f, d) == written(f, 4)
+        writeInto4(mut out, f)
+        proof:
+            assert out == old(out) + written(f, d)
+        return
     proof:
         mut seen: List[int] = []
     for k in range(32 * d):
@@ -149,8 +613,12 @@ fn maskFrom(k: Kind, s: Bytes) -> List[u32]:
                 assert bits.two(18) == 262144
                 assert bits.two(20) == 1048576
             maskAt(k, s, j)
-        v = (reach + prime - x) % prime
+        s0 = reach + prime - x
         proof:
+            assert 0 <= s0 and s0 < 2 * prime
+        v = reduceP(s0)
+        proof:
+            assert v == s0 % prime
             modular.sameRest(reach + prime - x, reach - x, 1, prime)
         out.push(v)
     proof:

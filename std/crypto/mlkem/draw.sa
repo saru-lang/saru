@@ -10,6 +10,55 @@ proof smallAt(seed: Bytes, n: int, i: int):
         - bit(sha3.shake256(seed + [n], 128), 4 * i + 3)) % prime
     pass
 
+# The number that four bits of a secret give, without reading memory at a place
+# that depends on them.
+fn centered(x: int) -> int:
+    require 0 <= x < 16
+    ensure 0 <= result < p
+    ensure result == (lsbBits(x, 4)[0] + lsbBits(x, 4)[1] - lsbBits(x, 4)[2] - lsbBits(x, 4)[3]) % p
+    proof:
+        if x == 0:
+            assert smallTable()[0] == 0
+        elif x == 1:
+            assert smallTable()[1] == 1
+        elif x == 2:
+            assert smallTable()[2] == 1
+        elif x == 3:
+            assert smallTable()[3] == 2
+        elif x == 4:
+            assert smallTable()[4] == 3328
+        elif x == 5:
+            assert smallTable()[5] == 0
+        elif x == 6:
+            assert smallTable()[6] == 0
+        elif x == 7:
+            assert smallTable()[7] == 1
+        elif x == 8:
+            assert smallTable()[8] == 3328
+        elif x == 9:
+            assert smallTable()[9] == 0
+        elif x == 10:
+            assert smallTable()[10] == 0
+        elif x == 11:
+            assert smallTable()[11] == 1
+        elif x == 12:
+            assert smallTable()[12] == 3327
+        elif x == 13:
+            assert smallTable()[13] == 3328
+        elif x == 14:
+            assert smallTable()[14] == 3328
+        elif x == 15:
+            assert smallTable()[15] == 0
+    return (x % 2 + x // 2 % 2 + p - x // 4 % 2 - x // 8) % p
+
+fn smallTable() -> view List[u16]:
+    ensure len(result) == 16
+    ensure all(result[n] == (lsbBits(n, 4)[0] + lsbBits(n, 4)[1]
+        - lsbBits(n, 4)[2] - lsbBits(n, 4)[3]) % p for n in range(16))
+    return [
+        0, 1, 1, 2, 3328, 0, 0, 1, 3328, 0, 0, 1, 3327, 3328, 3328, 0
+    ]
+
 fn smallFast(seed: Bytes, n: int) -> List[u16]:
     require 0 <= n and n < 256
     ensure result == small(seed, n)
@@ -20,59 +69,106 @@ fn smallFast(seed: Bytes, n: int) -> List[u16]:
     proof:
         assert part == seed + [n]
         assert s == sha3.shake256(seed + [n], 128)
+        assert p == prime
+    table = smallTable()
     mut out: List[u16] = []
     out.reserve(256)
-    for i in range(256):
-        invariant len(out) == i and all(x < p for x in out)
-        invariant all(out[j] == small(seed, n)[j] for j in range(i))
-        q = i // 2
-        sh = 4 * (i % 2)
+    for q in range(128):
+        invariant len(out) == 2 * q and all(x < p for x in out)
+        invariant all(out[j] == small(seed, n)[j] for j in range(2 * q))
         proof:
-            divMod(i, 2, q, i % 2)
-            assert i == 2 * q + i % 2
-            assert 4 * i == 8 * q + sh
             assert 0 <= q and q < 128
             assert 0 <= s[q] and s[q] < 256
-            assert 0 <= sh and sh < 8
-            bitOfByte(s, q, sh)
-            bitOfByte(s, q, sh + 1)
-            bitOfByte(s, q, sh + 2)
-            bitOfByte(s, q, sh + 3)
-            shiftBit(s[q], sh)
-            shiftBit(s[q], sh + 1)
-            shiftBit(s[q], sh + 2)
-            shiftBit(s[q], sh + 3)
-            assert bit(s, 4 * i) == (s[q] >> sh) & 1
-            assert bit(s, 4 * i + 1) == (s[q] >> (sh + 1)) & 1
-            assert bit(s, 4 * i + 2) == (s[q] >> (sh + 2)) & 1
-            assert bit(s, 4 * i + 3) == (s[q] >> (sh + 3)) & 1
-            assert p == prime
-        b0 = (s[q] >> sh) & 1
-        b1 = (s[q] >> (sh + 1)) & 1
-        b2 = (s[q] >> (sh + 2)) & 1
-        b3 = (s[q] >> (sh + 3)) & 1
+        byte = s[q]
+        low = byte % 16
+        high = byte // 16
         proof:
-            assert b0 == bit(s, 4 * i)
-            assert b1 == bit(s, 4 * i + 1)
-            assert b2 == bit(s, 4 * i + 2)
-            assert b3 == bit(s, 4 * i + 3)
-            assert 0 <= b0 and b0 <= 1 and 0 <= b1 and b1 <= 1
-            assert 0 <= b2 and b2 <= 1 and 0 <= b3 and b3 <= 1
-            assert 0 <= b0 + b1 + p - b2 - b3
-            smallAt(seed, n, i)
-        v = (b0 + b1 + p - b2 - b3) % p
+            assert 0 <= byte and byte < 256
+            assert 0 <= low and low < 16 and 0 <= high and high < 16
+            assert bits.two(4) == 16
+            i0 = 2 * q
+            i1 = 2 * q + 1
+            assert 4 * i0 == 8 * q and 4 * i1 == 8 * q + 4
+            assert 0 <= i0 and i0 < 256 and 0 <= i1 and i1 < 256
+            lsbBitsMod(byte, 4)
+            lsbBitsSplit(byte, 4, 4)
+            lsbBitsLen(low, 4)
+            lsbBitsLen(high, 4)
+            assert lsbBits(byte, 4) == lsbBits(low, 4)
+            assert lsbBits(byte, 8) == lsbBits(low, 4) + lsbBits(high, 4)
+            bitOfByte(s, q, 0)
+            bitOfByte(s, q, 1)
+            bitOfByte(s, q, 2)
+            bitOfByte(s, q, 3)
+            bitOfByte(s, q, 4)
+            bitOfByte(s, q, 5)
+            bitOfByte(s, q, 6)
+            bitOfByte(s, q, 7)
+            shiftBit(byte, 0)
+            shiftBit(byte, 1)
+            shiftBit(byte, 2)
+            shiftBit(byte, 3)
+            shiftBit(byte, 4)
+            shiftBit(byte, 5)
+            shiftBit(byte, 6)
+            shiftBit(byte, 7)
+            assert all(lsbBits(low, 4)[k] == bit(s, 8 * q + k) for k in range(4)):
+                bitOfByte(s, q, k)
+                lsbBitsAt(low, 4, k)
+                lsbBitsAt(byte, 4, k)
+                assert lsbBits(low, 4)[k] == lsbBits(byte, 4)[k]
+                assert lsbBits(byte, 4)[k] == byte // bits.two(k) % 2
+                power2Eq(k)
+                assert bits.two(k) == 1 << k
+                assert 1 * bits.two(k) == bits.two(k)
+                divSame(byte, 1 * bits.two(k), bits.two(k))
+                assert bit(s, 8 * q + k) == byte // bits.two(k) % 2
+                assert lsbBits(low, 4)[k] == bit(s, 8 * q + k)
+            assert all(lsbBits(high, 4)[k] == bit(s, 8 * q + 4 + k) for k in range(4)):
+                bitOfByte(s, q, 4 + k)
+                lsbBitsAt(high, 4, k)
+                lsbBitsAt(byte, 8, 4 + k)
+                concatAt(lsbBits(low, 4), lsbBits(high, 4), k)
+                assert lsbBits(byte, 8)[4 + k] == lsbBits(high, 4)[k]
+                assert lsbBits(byte, 8)[4 + k] == byte // bits.two(4 + k) % 2
+                bits.twoAdds(4, k)
+                assert bits.two(4 + k) == 16 * bits.two(k)
+                power2Eq(4 + k)
+                assert bits.two(4 + k) == 1 << (4 + k)
+                assert 1 * bits.two(4 + k) == bits.two(4 + k)
+                divSame(byte, 1 * bits.two(4 + k), bits.two(4 + k))
+                assert bit(s, 8 * q + 4 + k) == byte // bits.two(4 + k) % 2
+                assert lsbBits(high, 4)[k] == bit(s, 8 * q + 4 + k)
+            assert bit(s, 8 * q) == lsbBits(low, 4)[0]
+            assert bit(s, 8 * q + 1) == lsbBits(low, 4)[1]
+            assert bit(s, 8 * q + 2) == lsbBits(low, 4)[2]
+            assert bit(s, 8 * q + 3) == lsbBits(low, 4)[3]
+            assert bit(s, 8 * q + 4) == lsbBits(high, 4)[0]
+            assert bit(s, 8 * q + 5) == lsbBits(high, 4)[1]
+            assert bit(s, 8 * q + 6) == lsbBits(high, 4)[2]
+            assert bit(s, 8 * q + 7) == lsbBits(high, 4)[3]
+            smallAt(seed, n, i0)
+            smallAt(seed, n, i1)
+            assert table[low] == (lsbBits(low, 4)[0] + lsbBits(low, 4)[1]
+                - lsbBits(low, 4)[2] - lsbBits(low, 4)[3]) % p
+            assert table[low] == small(seed, n)[i0]
+            assert table[high] == (lsbBits(high, 4)[0] + lsbBits(high, 4)[1]
+                - lsbBits(high, 4)[2] - lsbBits(high, 4)[3]) % p
+            assert table[high] == small(seed, n)[i1]
+            assert 0 <= table[low] and table[low] < p
+            assert 0 <= table[high] and table[high] < p
+        out.push(centered(low))
+        out.push(centered(high))
         proof:
-            modular.sameRest(b0 + b1 + p - b2 - b3, b0 + b1 - b2 - b3, 1, p)
-            assert v == small(seed, n)[i]
-            assert 0 <= v and v < p
-        out.push(v)
-        proof:
-            assert out[i] == small(seed, n)[i]
-            assert all(out[j] == small(seed, n)[j] for j in range(i + 1)):
-                if j == i:
+            assert out[2 * q] == small(seed, n)[2 * q]
+            assert out[2 * q + 1] == small(seed, n)[2 * q + 1]
+            assert all(out[j] == small(seed, n)[j] for j in range(2 * q + 2)):
+                if j == 2 * q:
+                    assert out[j] == small(seed, n)[j]
+                elif j == 2 * q + 1:
                     assert out[j] == small(seed, n)[j]
                 else:
-                    assert j < i
+                    assert j < 2 * q
     proof:
         assert all(out[j] == small(seed, n)[j] for j in range(256)):
             assert j < 256
