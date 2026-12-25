@@ -404,3 +404,50 @@ impl kept(s: Bytes) -> Bytes:
 		t.Fatal("a wrong length is taken for the right one")
 	}
 }
+
+// What always holds of a type is promised with its name, so code has to give that
+// type and not another one that stands for the same.
+func TestTheTypeThatIsPromised(t *testing.T) {
+	const spec = `type Few = List[int]:
+    invariant len(self) <= 3
+
+type Many = List[int]
+
+`
+	const code = `struct Few:
+    items: List[int]
+
+    self = self.items
+
+    fn new() -> Few:
+        ensure result == [1]
+        return Few([1])
+
+struct Many:
+    items: List[int]
+
+    self = self.items
+
+    fn new() -> Many:
+        ensure result == [1, 2, 3, 4, 5]
+        return Many([1, 2, 3, 4, 5])
+
+`
+	const some = ":\n    ensure len(result) > 0\n"
+	for _, c := range []struct {
+		promise, impl string
+		good          bool
+	}{
+		{"fn make() -> Few" + some, "impl make() -> Few:\n    return Few.new()\n", true},
+		{"fn make() -> List[int]" + some, "impl make() -> Many:\n    return Many.new()\n", true},
+		{"fn make() -> Few" + some, "impl make() -> Many:\n    return Many.new()\n", false},
+		{"fn make() -> Few" + some, "impl make() -> List[int]:\n    return [1, 2, 3, 4, 5]\n", false},
+		{"fn make() -> List[Few]" + some, "impl make() -> List[Many]:\n    return [Many.new()]\n", false},
+		{"fn make() -> Few:\n    return [1, 2, 3, 4, 5]\n", "impl make() -> Many:\n    return Many.new()\n", false},
+	} {
+		r := check(t, map[string]string{"spec.sa": spec + c.promise, "a.sa": code + c.impl})
+		if r.OK != c.good || !c.good && r.Diagnostics[0].Code != "signature" {
+			t.Errorf("%s%s: %v", c.promise, c.impl, r.Diagnostics)
+		}
+	}
+}
