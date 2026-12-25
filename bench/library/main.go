@@ -915,8 +915,13 @@ func main() {
 	saru := flag.String("saru", "saru", "path to the Saru compiler")
 	rounds := flag.Int("n", 9, "number of rounds for each item")
 	target := flag.Int64("target", 100, "target milliseconds for one round")
+	data := flag.String("data", "", "only write the input of the programs to this file, as for saru perf")
 	flag.Parse()
 	filters := flag.Args()
+	if *data != "" {
+		writeInput(*data, buildSections())
+		return
+	}
 
 	dir, err := os.MkdirTemp("", "saru-library")
 	must(err)
