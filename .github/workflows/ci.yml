@@ -39,7 +39,8 @@ jobs:
       matrix:
         part: [std 0, std 1, std 2, std 3, mutants]
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # A module with many new proofs takes long the first time.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -51,8 +52,9 @@ jobs:
       # prover found would hide that the present one no longer finds it, so a
       # change to what searches starts from nothing.
       - name: Take the proofs of earlier runs
+        id: earlier
         if: startsWith(matrix.part, 'std')
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/saru/proofs/std
           key: proofs ${{ matrix.part }} ${{ hashFiles('pkg/prover/*.go', 'pkg/kernel/*.go', 'pkg/verify/*.go', '!pkg/*/*_test.go') }} ${{ hashFiles('std/**', 'pkg/**/*.go') }}
@@ -72,7 +74,15 @@ jobs:
             test -n "$modules"
             run="^TestStdIsProved\$/^($modules)\$"
           fi
-          ../../toolchain.test -test.v -test.timeout 12m -test.run "$run" | tee ../../log
+          ../../toolchain.test -test.v -test.timeout 40m -test.run "$run" | tee ../../log
+      # Also when a test fails, so that the next run goes on from there. The name of
+      # such a part is its own, because what is kept under a name cannot be replaced.
+      - name: Keep the proofs
+        if: always() && steps.earlier.outcome == 'success' && steps.earlier.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/saru/proofs/std
+          key: ${{ steps.earlier.outputs.cache-primary-key }}${{ job.status != 'success' && format(' {0}-{1}', github.run_id, github.run_attempt) || '' }}
       - name: Slowest tests
         if: always()
         run: |
