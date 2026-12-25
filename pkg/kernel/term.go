@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Sort names the kind of value a term denotes: int, bool, list[S] or a
@@ -85,6 +86,8 @@ type Term struct {
 
 	settled bool
 	print   [sha256.Size]byte
+	// formed tells the environment in which the term was last found well formed.
+	formed atomic.Pointer[formed]
 }
 
 func Var(name string, s Sort) *Term { return &Term{Op: OpVar, Sort: s, Name: name} }
