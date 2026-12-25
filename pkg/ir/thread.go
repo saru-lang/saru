@@ -371,4 +371,5 @@ func (b *builder) mend(all ...moved) {
 			}
 		})
 	}
+	b.Func.lead()
 }

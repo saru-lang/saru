@@ -86,6 +86,7 @@ func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string, made 
 	told := 0
 	tell := func() {
 		for _, f := range c.funcs[told:] {
+			f.lead()
 			made(f)
 		}
 		told = len(c.funcs)

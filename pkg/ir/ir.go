@@ -196,6 +196,10 @@ type Block struct {
 	defs   map[int]*Value
 	sealed bool
 	open   map[int]*Value
+	// starts stand for what nothing gave a value. They go ahead of Values, the
+	// last one first, at once when the function is made, as one at a time would
+	// move all the others each time.
+	starts []*Value
 }
 
 type Func struct {
@@ -325,7 +329,7 @@ func (b *builder) readIn(n int, x *Block) *Value {
 	case len(x.Preds) == 0:
 		// Nothing gave the variable a value, so nothing uses the word either.
 		v = &Value{ID: b.id(), Op: Start, State: n < 0, Block: x}
-		x.Values = append([]*Value{v}, x.Values...)
+		x.starts = append(x.starts, v)
 	case len(x.Preds) == 1:
 		// Blocks on a straight way there keep no note, as there are many.
 		from := x.Preds[0]
@@ -344,6 +348,17 @@ func (b *builder) readIn(n int, x *Block) *Value {
 }
 
 func (b *builder) id() int { b.ids++; return b.ids }
+
+// lead puts the starts of each block ahead of its values.
+func (f *Func) lead() {
+	for _, x := range f.Blocks {
+		if len(x.starts) > 0 {
+			slices.Reverse(x.starts)
+			x.Values = append(x.starts, x.Values...)
+			x.starts = nil
+		}
+	}
+}
 
 func (b *builder) phi(x *Block, n int) *Value {
 	v := &Value{ID: b.id(), Op: Phi, State: n < 0, Block: x}
