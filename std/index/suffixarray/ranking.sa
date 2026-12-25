@@ -2,39 +2,111 @@
 # with those of the other places.
 type Step(order: List[u32], rank: List[u32], classes: int)
 
-fn first(text: Bytes, mut next: List[u32]) -> Step:
-    require len(text) < 0x80000000
-    ensure ready(text, result, 1)
+proof keyAtRange2(t: Bytes, i: int):
+    require 0 <= i
+    ensure [keyAt(t, j + 2) for j in range(i + 1)]
+        == [keyAt(t, j + 2) for j in range(i)] + [keyAt(t, i + 2)]
+    decreases i
+    if i > 0:
+        keyAtRange2(t, i - 1)
+
+fn keyAt(t: Bytes, p: int) -> u32:
+    if p < 0 or p >= len(t):
+        return 0
+    return (t[p] + 1) * 257 + (t[p + 1] + 1 if p + 1 < len(t) else 0)
+
+fn first(text: Bytes, mut next: List[u32], zeros: List[u32], ident: List[u32]) -> Step:
+    require len(text) < 0x80000000 and len(zeros) >= 66049
+    require all(zeros[i] == 0 for i in range(66049))
+    require len(ident) == len(text) and all(ident[i] == i for i in range(len(text)))
+    ensure ready(text, result, 4)
     n = len(text)
-    mut key: List[u32] = []
-    key.reserve(n)
-    mut zero: List[u32] = []
-    zero.reserve(n)
-    for i in range(n):
-        invariant len(key) == i and len(zero) == i
-        invariant all(key[j] == text[j] and key[j] < 256 for j in range(i))
-            and all(v == 0 for v in zero)
-        key.push(text[i])
-        zero.push(0)
-    ident = places0(n)
     proof:
+        assert all(0 <= b < 256 for b in text)
+    mut keys: List[u32] = []
+    keys.reserve(n + 2)
+    mut top = 0
+    for i in range(n + 2):
+        invariant keys == [keyAt(text, j) for j in range(i)]
+        invariant all(keys[j] <= top for j in range(i))
+        invariant top <= 66048
+        k = keyAt(text, i)
+        keys.push(k)
+        if k > top:
+            top = k
+        proof:
+            keyAtRange(text, i)
+            keyAtValue(text, i)
+            assert all(keys[j] <= top for j in range(i + 1))
+    proof:
+        keyAtRange(text, n + 2)
+        assert keys == [keyAt(text, j) for j in range(n + 2)]
+        assert all(keys[x] < 66049 for x in range(n + 2)):
+            keyAtValue(text, x)
+        assert all(keys[x] <= top for x in range(n + 2))
+        assert top < 66049
+    r1 = keys[:n]
+    r2 = keys[2:n + 2]
+    proof:
+        assert all(r1[x] == keyAt(text, x) for x in range(n))
+        assert all(r2[x] == keyAt(text, x + 2) for x in range(n))
+        assert all(r1[x] < 66049 and r2[x] < 66049 for x in range(n))
         ids = [i for i in range(n)]
         assert perm(ident, ids, n)
-    order = countSort(ident, key, 256, mut next, ids)
+    a = countSort(ident, r2, top + 1, mut next, zeros, ids)
     proof:
-        inv = moved(keysOf(key, ident), ids)
-        assert all(
-            all(alike(text, i, j, 1) == (key[i] == key[j] and zero[i] == zero[j]) for i in range(n))
-            for j in range(n)
-        )
+        ia = moved(keysOf(r2, ident), ids)
+    b = countSort(a, r1, top + 1, mut next, zeros, ia)
+    proof:
+        ib = moved(keysOf(r1, a), ia)
         assert all(
             all(
-                below(text, i, j, 1) == (key[i] < key[j] or key[i] == key[j] and zero[i] < zero[j])
+                r1[b[x]] < r1[b[y]] or r1[b[x]] == r1[b[y]] and r2[b[x]] <= r2[b[y]]
+                for x in range(y)
+            )
+            for y in range(n)
+        ):
+            assert all(
+                r1[b[x]] < r1[b[y]] or r1[b[x]] == r1[b[y]] and r2[b[x]] <= r2[b[y]]
+                for x in range(y)
+            ):
+                i = b[x]
+                j = b[y]
+                assert earlier(r1, ia, i, j)
+                if r1[i] == r1[j]:
+                    u = ia[i]
+                    v = ia[j]
+                    assert a[u] == i and a[v] == j
+                    assert earlier(r2, ids, a[u], a[v])
+        assert all(
+            all(alike(text, i, j, 4) == (r1[i] == r1[j] and r2[i] == r2[j]) for i in range(n))
+            for j in range(n)
+        ):
+            assert all(
+                alike(text, i, j, 4) == (r1[i] == r1[j] and r2[i] == r2[j]) for i in range(n)
+            ):
+                split(text, i, j, 2, 2)
+                keyAtMatches(text, i, j)
+                keyAtMatches(text, i + 2, j + 2)
+                assert r1[i] == keyAt(text, i) and r1[j] == keyAt(text, j)
+                assert r2[i] == keyAt(text, i + 2) and r2[j] == keyAt(text, j + 2)
+        assert all(
+            all(
+                below(text, i, j, 4) == (r1[i] < r1[j] or r1[i] == r1[j] and r2[i] < r2[j])
                 for i in range(n)
             )
             for j in range(n)
-        )
-    return number(order, key, zero, 1, text, inv)
+        ):
+            assert all(
+                below(text, i, j, 4) == (r1[i] < r1[j] or r1[i] == r1[j] and r2[i] < r2[j])
+                for i in range(n)
+            ):
+                split(text, i, j, 2, 2)
+                keyAtMatches(text, i, j)
+                keyAtMatches(text, i + 2, j + 2)
+                assert r1[i] == keyAt(text, i) and r1[j] == keyAt(text, j)
+                assert r2[i] == keyAt(text, i + 2) and r2[j] == keyAt(text, j + 2)
+    return number(b, r1, r2, 4, text, ib)
 
 # What the first ranking and each doubling give.
 fn ready(t: Bytes, s: Step, k: int) -> bool:
@@ -44,8 +116,10 @@ fn ready(t: Bytes, s: Step, k: int) -> bool:
         and perm(s.order, inverse(s.order), n)
         and ranks(t, s.rank, k)
         and all(s.rank[i] < n for i in range(n))
+        and all(s.rank[i] < s.classes for i in range(n))
         and all(all(s.rank[s.order[a]] <= s.rank[s.order[b]] for a in range(b)) for b in range(n))
         and 0 <= s.classes <= n
+        and (n == 0 or 1 <= s.classes)
         and (s.classes == n or k < n)
         and (s.classes < n or all(s.rank[s.order[a]] == a for a in range(n)))
 
@@ -67,19 +141,82 @@ fn ranks(t: Bytes, rank: List[int], k: int) -> bool:
 fn agree(t: Bytes, rank: List[int], i: int, j: int, k: int) -> bool:
     return alike(t, i, j, k) == (rank[i] == rank[j]) and below(t, i, j, k) == (rank[i] < rank[j])
 
-# The places 0 to n - 1.
-fn places0(n: int) -> List[u32]:
-    require 0 <= n < 0x80000000
-    ensure len(result) == n and all(result[i] == i for i in range(n))
-    mut out: List[u32] = []
-    out.reserve(n)
-    for i in range(n):
-        invariant len(out) == i and all(out[j] == j for j in range(i))
-        out.push(i)
-    return out
+proof keyAtRange(t: Bytes, i: int):
+    require 0 <= i
+    ensure [keyAt(t, j) for j in range(i + 1)] == [keyAt(t, j) for j in range(i)] + [keyAt(t, i)]
+    decreases i
+    if i > 0:
+        keyAtRange(t, i - 1)
+
+proof keyAtValue(t: Bytes, p: int):
+    require 0 <= p and all(0 <= b < 256 for b in t)
+    ensure (p >= len(t)) == (keyAt(t, p) == 0)
+    ensure p < len(t) or keyAt(t, p) == 0
+    ensure p >= len(t) or 257 <= keyAt(t, p) <= 66048
+    ensure p >= len(t) or keyAt(t, p) == (t[p] + 1) * 257 + (t[p + 1] + 1 if p + 1 < len(t) else 0)
+    if p < len(t):
+        assert 0 <= t[p] < 256
+        assert 1 <= t[p] + 1 <= 256
+        if p + 1 < len(t):
+            assert 0 <= t[p + 1] < 256
+            assert 1 <= t[p + 1] + 1 <= 256
+        assert (t[p + 1] + 1 if p + 1 < len(t) else 0) <= 256
+
+proof keyAtMatches(t: Bytes, i: int, j: int):
+    require 0 <= i and 0 <= j and all(0 <= b < 256 for b in t)
+    ensure alike(t, i, j, 2) == (keyAt(t, i) == keyAt(t, j))
+    ensure below(t, i, j, 2) == (keyAt(t, i) < keyAt(t, j))
+    keyAtValue(t, i)
+    keyAtValue(t, j)
+    keyAtValue(t, i + 1)
+    keyAtValue(t, j + 1)
+    assert alike(t, i, j, 2) == (matches(t, i, j) and matches(t, i + 1, j + 1))
+    assert below(t, i, j, 2)
+        == (precedes(t, i, j) or matches(t, i, j) and precedes(t, i + 1, j + 1))
+    assert matches(t, i, j)
+        == ((i >= len(t) and j >= len(t)) or i < len(t) and j < len(t) and t[i] == t[j])
+    assert precedes(t, i, j)
+        == ((i >= len(t) and j < len(t)) or i < len(t) and j < len(t) and t[i] < t[j])
+    if i >= len(t) and j >= len(t):
+        assert keyAt(t, i) == 0 and keyAt(t, j) == 0
+    elif i >= len(t):
+        assert keyAt(t, i) == 0 and keyAt(t, j) >= 257
+    elif j >= len(t):
+        assert keyAt(t, j) == 0 and keyAt(t, i) >= 257
+    elif t[i] < t[j]:
+        assert t[i] + 1 < t[j] + 1
+        assert (t[i] + 1) * 257 + 256 < (t[j] + 1) * 257
+        assert keyAt(t, i) < keyAt(t, j)
+    elif t[j] < t[i]:
+        assert t[j] + 1 < t[i] + 1
+        assert (t[j] + 1) * 257 + 256 < (t[i] + 1) * 257
+        assert keyAt(t, j) < keyAt(t, i)
+    else:
+        assert t[i] == t[j]
+        assert keyAt(t, i) == (t[i] + 1) * 257 + (t[i + 1] + 1 if i + 1 < len(t) else 0)
+        assert keyAt(t, j) == (t[i] + 1) * 257 + (t[j + 1] + 1 if j + 1 < len(t) else 0)
+        if i + 1 >= len(t) and j + 1 >= len(t):
+            assert keyAt(t, i) == keyAt(t, j)
+        elif i + 1 >= len(t):
+            assert keyAt(t, i) == (t[i] + 1) * 257 and keyAt(t, j) >= (t[i] + 1) * 257 + 1
+            assert keyAt(t, i) < keyAt(t, j)
+        elif j + 1 >= len(t):
+            assert keyAt(t, j) == (t[i] + 1) * 257 and keyAt(t, i) >= (t[i] + 1) * 257 + 1
+            assert keyAt(t, j) < keyAt(t, i)
+        elif t[i + 1] < t[j + 1]:
+            assert keyAt(t, i) < keyAt(t, j)
+        elif t[j + 1] < t[i + 1]:
+            assert keyAt(t, j) < keyAt(t, i)
+        else:
+            assert keyAt(t, i) == keyAt(t, j)
 
 fn number(
-    take order: List[u32], r1: List[u32], r2: List[u32], k: int, proof t: Bytes, proof inv: List[int]
+    take order: List[u32],
+    r1: List[u32],
+    r2: List[u32],
+    k: int,
+    proof t: Bytes,
+    proof inv: List[int]
 ) -> Step:
     require len(t) < 0x80000000 and len(order) == len(t) and 1 <= k
     require perm(order, inv, len(t)) and len(r1) == len(t) and len(r2) == len(t)
@@ -113,10 +250,13 @@ fn number(
         assert all(rank[i] < n for i in range(n))
     rank[order[0]] = 0
     mut cur = 0
+    mut prev1 = r1[order[0]]
+    mut prev2 = r2[order[0]]
     proof:
         assert rank[order[0]] == 0
     for p in range(1, n):
         invariant len(rank) == n and 0 <= cur < p and cur == rank[order[p - 1]]
+        invariant prev1 == r1[order[p - 1]] and prev2 == r2[order[p - 1]]
         invariant rank[order[0]] == 0 and all(rank[i] < n for i in range(n))
         invariant all(all(rank[order[a]] <= rank[order[b]] for a in range(b)) for b in range(p))
         invariant all(
@@ -125,9 +265,13 @@ fn number(
         invariant k < n or all(rank[order[q]] == q for q in range(p))
         invariant cur < p - 1 or all(rank[order[q]] == q for q in range(p))
         x = order[p]
-        y = order[p - 1]
+        a1 = r1[x]
+        a2 = r2[x]
         proof:
+            y = order[p - 1]
             before = rank
+            assert prev1 == r1[y] and prev2 == r2[y]
+            assert a1 == r1[x] and a2 == r2[x]
             assert inv[x] == p and inv[y] == p - 1
             assert all(order[a] != x for a in range(p)):
                 assert inv[order[a]] == a
@@ -137,9 +281,11 @@ fn number(
             turned(t, y, x, k)
             if k >= n:
                 differ(t, y, x, k)
-        if r1[x] != r1[y] or r2[x] != r2[y]:
+        if a1 != prev1 or a2 != prev2:
             cur += 1
         rank[x] = cur
+        prev1 = a1
+        prev2 = a2
         proof:
             assert all(rank[order[a]] == before[order[a]] for a in range(p))
             assert all(
@@ -193,8 +339,13 @@ fn number(
         assert perm(order, inverse(order), n)
         assert ranks(t, rank, k)
         assert all(rank[i] < n for i in range(n))
+        assert all(rank[i] <= cur for i in range(n)):
+            a = inv[i]
+            assert rank[order[a]] <= rank[order[n - 1]]
+        assert all(rank[i] < classes for i in range(n))
         assert all(all(rank[order[a]] <= rank[order[b]] for a in range(b)) for b in range(n))
         assert 0 <= classes <= n
+        assert n == 0 or 1 <= classes
         assert classes == n or k < n
         assert classes < n or all(rank[order[a]] == a for a in range(n))
     return Step(order, rank, classes)
@@ -218,27 +369,48 @@ proof indexed(a: List[int], x: int, p: int, q: int):
     if a[p - 1] != x:
         indexed(a, x, p - 1, q)
 
-fn double(rank: List[u32], k: int, mut next: List[u32], proof t: Bytes) -> Step:
+# The places 0 to n - 1.
+fn places0(n: int, zeros: List[u32]) -> List[u32]:
+    require 0 <= n < 0x80000000 and len(zeros) >= n
+    ensure len(result) == n and all(result[i] == i for i in range(n))
+    mut out: List[u32] = []
+    out.append(zeros[:n])
+    for i in range(n):
+        invariant len(out) == n and all(out[j] == j for j in range(i))
+        out[i] = i
+    return out
+
+fn double(
+    rank: List[u32],
+    k: int,
+    classes: int,
+    ident: List[u32],
+    mut next: List[u32],
+    zeros: List[u32],
+    proof t: Bytes
+) -> Step:
     require len(t) < 0x80000000 and 1 <= k < len(t)
+    require len(zeros) >= len(rank) and all(zeros[i] == 0 for i in range(len(rank)))
     require ranks(t, rank, k) and all(rank[i] < len(t) for i in range(len(t)))
+    require 1 <= classes < len(rank) and all(rank[i] < classes for i in range(len(t)))
+    require len(ident) == len(t) and all(ident[i] == i for i in range(len(t)))
     ensure ready(t, result, 2 * k)
     n = len(rank)
-    mut r2 = rank.clone()
-    for i in range(n):
+    mut r2: List[u32] = []
+    r2.append(zeros[:n])
+    for i in range(n - k):
         invariant len(r2) == n
-        invariant all(r2[x] == (rank[x + k] + 1 if x + k < n else 0) for x in range(i))
-        if i + k < n:
-            r2[i] = rank[i + k] + 1
-        else:
-            r2[i] = 0
-    ident = places0(n)
+        invariant all(r2[x] == (rank[x + k] + 1 if x < i else 0) for x in range(n))
+        r2[i] = rank[i + k] + 1
+    proof:
+        assert all(r2[x] == (rank[x + k] + 1 if x + k < n else 0) for x in range(n))
     proof:
         ids = [i for i in range(n)]
         assert perm(ident, ids, n)
-    a = countSort(ident, r2, n + 1, mut next, ids)
+    a = countSort(ident, r2, classes + 1, mut next, zeros, ids)
     proof:
         ia = moved(keysOf(r2, ident), ids)
-    b = countSort(a, rank, n + 1, mut next, ia)
+    b = countSort(a, rank, classes, mut next, zeros, ia)
     proof:
         ib = moved(keysOf(rank, a), ia)
         assert all(
