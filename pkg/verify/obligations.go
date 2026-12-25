@@ -14,7 +14,7 @@ import (
 // Obligations lists everything that must hold for the program to be correct.
 // It leaves out the standard library when that was proved before.
 func Obligations(prog *core.Program, stdProved bool) []*Obligation {
-	g := &gen{prog: prog, stdProved: stdProved, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: map[string]*kernel.Def{}, Data: map[kernel.Sort]*kernel.Data{}, Opaque: map[kernel.Sort]bool{real: true}, Computed: &sync.Map{}}}
+	g := &gen{prog: prog, stdProved: stdProved, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: floats(), Data: map[kernel.Sort]*kernel.Data{}, Opaque: map[kernel.Sort]bool{real: true}, Computed: &sync.Map{}}}
 	for _, t := range prog.Types {
 		if t.Opaque {
 			g.env.Opaque[kernel.Sort(t.Name)] = true

@@ -2,6 +2,7 @@ package toolchain
 
 import (
 	"bytes"
+	"cmp"
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
@@ -12,11 +13,13 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"math"
 	"math/big"
 	mathrand "math/rand"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -299,4 +302,43 @@ func TestDeepAndGrayPictures(t *testing.T) {
 	if !bytes.Equal(all[3], whole.Pix) {
 		t.Error("it reads another deep picture than Go wrote")
 	}
+}
+
+const sortedFloats = `use std.encoding.binary
+use std.slices
+
+impl f(s: Bytes) -> Bytes:
+    mut xs: List[float] = []
+    for i in range(len(s) // 8):
+        xs.push(float.ofBits(binary.little64(s, 8 * i)))
+    slices.sort(mut xs)
+    mut out: Bytes = []
+    for i in range(len(xs)):
+        n = float.bits(xs[i])
+        for k in range(8):
+            b: u8 = (n >> 8 * k) & 0xff
+            out.push(b)
+    return out
+`
+
+func TestFloatsHaveOneOrder(t *testing.T) {
+	r := mathrand.New(mathrand.NewSource(7))
+	all := []float64{0, math.Copysign(0, -1), math.Inf(1), math.Inf(-1), 5e-324, -5e-324, 1, 1}
+	for range 500 {
+		all = append(all, r.NormFloat64(), math.Ldexp(r.Float64()-0.5, r.Intn(2000)-1000))
+	}
+	bits := func(xs []float64) (b []byte) {
+		for _, x := range xs {
+			b = binary.LittleEndian.AppendUint64(b, math.Float64bits(x))
+		}
+		return b
+	}
+	data := bits(append(all, math.NaN()))
+	slices.SortFunc(all, func(a, b float64) int {
+		if a == b {
+			return cmp.Compare(math.Copysign(1, a), math.Copysign(1, b))
+		}
+		return cmp.Compare(a, b)
+	})
+	alike(t, sortedFloats, data, bits(append(all, math.NaN())))
 }
