@@ -36,6 +36,12 @@ for r in range(32):
 for (r, j), (x, y) in E.items():
     assert (y * y - x * x - 1 - D * x * x * y * y) % P == 0, (r, j)
 
+# The odd multiples of the base point for the width-5 NAF.
+for j in (9, 11, 13, 15):
+    E[(0, j)] = add(E[(0, 8)], E[(0, j - 8)])
+    x, y = E[(0, j)]
+    assert (y * y - x * x - 1 - D * x * x * y * y) % P == 0, (0, j)
+
 def limbs(v):
     return "field25519.limbs(%s)" % ", ".join(hex((v >> (51 * k)) & (2**51 - 1)) for k in range(5))
 
@@ -54,23 +60,33 @@ w.append("use std.internal.field25519")
 w.append("use std.math.bits")
 w.append("")
 
+def write_entry(r, j):
+    x, y = E[(r, j)]
+    t = x * y % P
+    w.append("fn entry_%d_%d() -> Spot:" % (r, j))
+    if r == 0 and j % 2 == 1:
+        w.append("    ensure onC(asPoint(result)) and sameP(asPoint(result), few(%d * bits.two(8 * %d), base())) and result.z.n == 1" % (j, r))
+    else:
+        w.append("    ensure onC(asPoint(result)) and sameP(asPoint(result), few(%d * bits.two(8 * %d), base()))" % (j, r))
+    w.append("    x: field25519.Element = %s" % limbs(x))
+    w.append("    y: field25519.Element = %s" % limbs(y))
+    w.append("    z: field25519.Element = field25519.small(1)")
+    w.append("    t: field25519.Element = %s" % limbs(t))
+    w.append("    s = Spot(x, y, z, t)")
+    w.append("    proof:")
+    if r == 0 and j % 2 == 1:
+        w.append("        assert z.n == 1")
+    w.append("        assert asPoint(s) == %s" % point(r, j))
+    w.append("        entryLiteral_%d_%d()" % (r, j))
+    w.append("        equalBase(asPoint(s), %s, %d * bits.two(8 * %d))" % (point(r, j), j, r))
+    w.append("    return s")
+    w.append("")
+
 for r in range(32):
     for j in range(1, 9):
-        x, y = E[(r, j)]
-        t = x * y % P
-        w.append("fn entry_%d_%d() -> Spot:" % (r, j))
-        w.append("    ensure onC(asPoint(result)) and sameP(asPoint(result), few(%d * bits.two(8 * %d), base()))" % (j, r))
-        w.append("    x: field25519.Element = %s" % limbs(x))
-        w.append("    y: field25519.Element = %s" % limbs(y))
-        w.append("    z: field25519.Element = field25519.small(1)")
-        w.append("    t: field25519.Element = %s" % limbs(t))
-        w.append("    s = Spot(x, y, z, t)")
-        w.append("    proof:")
-        w.append("        assert asPoint(s) == %s" % point(r, j))
-        w.append("        entryLiteral_%d_%d()" % (r, j))
-        w.append("        equalBase(asPoint(s), %s, %d * bits.two(8 * %d))" % (point(r, j), j, r))
-        w.append("    return s")
-        w.append("")
+        write_entry(r, j)
+for j in (9, 11, 13, 15):
+    write_entry(0, j)
 
 # proofs about the literal points
 for r in range(32):
@@ -132,6 +148,38 @@ for r in range(32):
             w.append("    onCFromSameAffine(%s, few(%d * %s, base()))" % (pt, j, T))
             w.append("    assert onC(%s)" % pt)
         w.append("")
+
+
+# proofs of the odd multiples of the base point
+for j in (9, 11, 13, 15):
+    k = j - 8
+    x, y = E[(0, j)]
+    t = x * y % P
+    pt = point(0, j)
+    T = "bits.two(8 * 0)"
+    w.append("proof entryLiteral_0_%d():" % j)
+    w.append("    ensure onC(%s)" % pt)
+    w.append("    ensure sameP(%s, few(%d * %s, base()))" % (pt, j, T))
+    w.append("    assert sameP(%s, sumOf(%s, %s))" % (pt, point(0, 8), point(0, k)))
+    w.append("    entryLiteral_0_8()")
+    w.append("    entryLiteral_0_%d()" % k)
+    w.append("    baseOnC()")
+    w.append("    rowAddPoint(%s, %s, 8 * %s, %d * %s)" % (point(0, 8), point(0, k), T, k, T))
+    w.append("    assert 8 * %s + %d * %s == %d * %s" % (T, k, T, j, T))
+    w.append("    sumOfCurve(%s, %s)" % (point(0, 8), point(0, k)))
+    w.append("    onCFacts(sumOf(%s, %s))" % (point(0, 8), point(0, k)))
+    w.append("    sameTrans(%s, sumOf(%s, %s), few(%d * %s, base()))" % (pt, point(0, 8), point(0, k), j, T))
+    w.append("    assert sameP(%s, few(%d * %s, base()))" % (pt, j, T))
+    w.append("    baseOnC()")
+    w.append("    fewOnC(%d * %s, base())" % (j, T))
+    w.append("    assert 0 <= %s.x and %s.x < field25519.prime" % (pt, pt))
+    w.append("    assert 0 <= %s.y and %s.y < field25519.prime" % (pt, pt))
+    w.append("    assert 0 <= %s.z and %s.z < field25519.prime" % (pt, pt))
+    w.append("    assert 0 <= %s.t and %s.t < field25519.prime" % (pt, pt))
+    w.append("    assert %s.t == %s.x * %s.y %% field25519.prime" % (pt, pt, pt))
+    w.append("    onCFromSameAffine(%s, few(%d * %s, base()))" % (pt, j, T))
+    w.append("    assert onC(%s)" % pt)
+    w.append("")
 
 
 # one row function per row, then rowAt chooses the row
