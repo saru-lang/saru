@@ -19,6 +19,16 @@ type compiler struct {
 	// flags is the sum or difference whose carry the flags still tell.
 	flags *ir.Value
 	ends  int
+	// tested is the condition of a choice whose comparison the flags still
+	// hold, as asked by told.
+	tested *ir.Value
+	told   cond
+}
+
+// Label begins code that other places may jump to, with flags of their own.
+func (c *compiler) Label(name string) {
+	c.tested = nil
+	c.asm.Label(name)
 }
 
 // v13 to v15 hold floats that have no register while they are used, and those

@@ -165,6 +165,9 @@ func (c *compiler) Value(v *ir.Value) {
 	if v.Op != ir.Over {
 		c.flags = nil
 	}
+	if v.Op != ir.Select {
+		c.tested = nil
+	}
 	switch v.Op {
 	case ir.Machine:
 		c.machine(v)
@@ -321,13 +324,18 @@ func (c *compiler) Value(v *ir.Value) {
 		c.Out(v, func(d reg) { c.cset(d, c.Compare(v)) })
 	case ir.Select:
 		c.Out(v, func(d reg) {
-			var k cond
-			if t := v.Args[0]; c.Fused(t) {
+			// Choices by one condition, one after the other, compare once.
+			t := v.Args[0]
+			k := c.told
+			switch {
+			case c.tested == t:
+			case c.Fused(t):
 				k = c.Compare(t)
-			} else {
+			default:
 				c.Cmp(c.In(t, 16), zr)
 				k = ne
 			}
+			c.tested, c.told = t, k
 			if d >= vector {
 				c.emit(0x1E600C00 | uint32(c.float(v.Args[2], 1))<<16 | uint32(k)<<12 | uint32(c.float(v.Args[1], 0))<<5 | uint32(d-vector))
 				return
