@@ -12,6 +12,7 @@ import (
 
 	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/pkg/prover"
 	"github.com/saru-lang/saru/pkg/verify"
 	"github.com/saru-lang/saru/std"
@@ -452,7 +453,7 @@ func TestSystem(t *testing.T) {
 				t.Fatal(d)
 			}
 			for _, each := range Targets {
-				code, err := executable(prog, prog.Fn("calls"), true, each)
+				code, err := executable(prog, prog.Fn("calls"), native.Options{CheckMemory: true, Target: each})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -539,10 +540,10 @@ func TestDeclarations(t *testing.T) {
 		if d != nil {
 			t.Fatal(name, d)
 		}
-		if _, err := executable(prog, prog.Fn("main"), false, Linux); (err != nil) != c.fails || err != nil && !strings.Contains(err.Error(), "says nothing of that system") {
+		if _, err := executable(prog, prog.Fn("main"), native.Options{Target: Linux}); (err != nil) != c.fails || err != nil && !strings.Contains(err.Error(), "says nothing of that system") {
 			t.Errorf("%s: %v", name, err)
 		}
-		if _, err := executable(prog, prog.Fn("main"), false, MacOS); err != nil && name != "on this one" {
+		if _, err := executable(prog, prog.Fn("main"), native.Options{Target: MacOS}); err != nil && name != "on this one" {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

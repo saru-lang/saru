@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/saru-lang/saru/pkg/native"
 )
 
 const (
@@ -42,7 +44,7 @@ func TestEmbed(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "pack")
 	run := func(name string, args ...string) string {
 		t.Helper()
-		if r, err := Build(dir, name, file, false, Host()); err != nil {
+		if r, err := Build(dir, name, file, native.Options{Target: Host()}); err != nil {
 			t.Fatal(err)
 		} else if len(r.Diagnostics) > 0 {
 			t.Fatal(r.Diagnostics)

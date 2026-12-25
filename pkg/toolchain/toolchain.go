@@ -20,6 +20,7 @@ import (
 	"github.com/saru-lang/saru/pkg/elf"
 	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/pkg/interp"
+	"github.com/saru-lang/saru/pkg/ir"
 	"github.com/saru-lang/saru/pkg/macho"
 	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/pkg/packages"
@@ -247,11 +248,16 @@ func Host() string {
 	return Linux
 }
 
-func executable(prog *core.Program, f *core.Fn, checkMemory bool, target string) ([]byte, error) {
-	if !slices.Contains(Targets, target) {
-		return nil, fmt.Errorf("there is no target %s: name one of %s", target, strings.Join(Targets, ", "))
+func executable(prog *core.Program, f *core.Fn, o native.Options) ([]byte, error) {
+	if !slices.Contains(Targets, o.Target) {
+		return nil, fmt.Errorf("there is no target %s: name one of %s", o.Target, strings.Join(Targets, ", "))
 	}
-	code, _, err := image(prog, f, native.Options{CheckMemory: checkMemory, Target: target})
+	for _, p := range o.Without {
+		if !slices.Contains(ir.Passes, p) {
+			return nil, fmt.Errorf("there is no optimization %s: name some of %s", p, strings.Join(ir.Passes, ", "))
+		}
+	}
+	code, _, err := image(prog, f, o)
 	return code, err
 }
 
@@ -289,14 +295,14 @@ func proved(dir, fn string) (*Result, *core.Fn, error) {
 	return r, f, nil
 }
 
-// Build writes an executable that runs fn on the target. It writes nothing
+// Build writes an executable that runs fn. It writes nothing
 // unless every obligation of the package is proved.
-func Build(dir, fn, out string, checkMemory bool, target string) (*Result, error) {
+func Build(dir, fn, out string, o native.Options) (*Result, error) {
 	r, f, err := proved(dir, fn)
 	if f == nil {
 		return r, err
 	}
-	code, err := executable(r.program, f, checkMemory, target)
+	code, err := executable(r.program, f, o)
 	if err != nil {
 		return nil, err
 	}
@@ -304,13 +310,14 @@ func Build(dir, fn, out string, checkMemory bool, target string) (*Result, error
 }
 
 // Run proves the package and becomes the program that runs fn, so it returns
-// only if it cannot.
-func Run(dir, fn string, checkMemory bool, args []string) (*Result, error) {
+// only if it cannot. The target is the Host.
+func Run(dir, fn string, o native.Options, args []string) (*Result, error) {
 	r, f, err := proved(dir, fn)
 	if f == nil {
 		return r, err
 	}
-	code, err := executable(r.program, f, checkMemory, Host())
+	o.Target = Host()
+	code, err := executable(r.program, f, o)
 	if err != nil {
 		return nil, err
 	}

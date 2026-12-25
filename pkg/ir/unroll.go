@@ -7,6 +7,9 @@ import "slices"
 // for the next can stay in registers. It does so within other loops, where the
 // time goes.
 func (b *builder) unroll() {
+	if b.skips("unroll") {
+		return
+	}
 	const most, room = 8, 320
 	done := map[*Block]bool{}
 	for changed := true; changed; {

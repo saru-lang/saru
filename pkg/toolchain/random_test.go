@@ -1,0 +1,964 @@
+package toolchain
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/interp"
+	"github.com/saru-lang/saru/pkg/ir"
+	"github.com/saru-lang/saru/pkg/native"
+	"github.com/saru-lang/saru/std"
+)
+
+// The machine code of programs that nobody thought of gives what the interpreter
+// gives, with all optimizations and without some of them. PROGRAMS sets how many
+// programs are tried and SEED the number of the first one. A failure shows the
+// program, made as short as it gets, and the optimization it takes. When the
+// compiler itself stops, the numbers of the programs at hand are the last ones
+// that -v shows.
+//
+// [spec: building/optimizations-keep-the-meaning]
+func TestRandomPrograms(t *testing.T) {
+	target := tested(t)
+	count, first := 40, 1
+	if n, err := strconv.Atoi(os.Getenv("PROGRAMS")); err == nil {
+		count = n
+	}
+	if n, err := strconv.Atoi(os.Getenv("SEED")); err == nil {
+		first = n
+	}
+	ran := make([]int, count)
+	t.Run("seed", func(t *testing.T) {
+		for i := range count {
+			t.Run(strconv.Itoa(first+i), func(t *testing.T) {
+				t.Parallel()
+				ran[i] = tryRandom(t, int64(first+i), target)
+			})
+		}
+	})
+	total := 0
+	for _, n := range ran {
+		total += n
+	}
+	if t.Logf("%d runs of %d programs", total, count); count >= 40 && total < count*randomInputs/2 {
+		t.Error("most programs leave what the interpreter allows, so the test says little")
+	}
+}
+
+const (
+	randomInputs = 30
+	randomSpec   = "fn f(xs: List[int]) -> out: List[int]:\n    ensure len(out) >= 0\n"
+)
+
+// tryRandom compares one program and says how many inputs it could take.
+func tryRandom(t *testing.T, seed int64, target string) (ran int) {
+	r := rand.New(rand.NewSource(seed))
+	code := randomProgram(r)
+	var some []string
+	for _, p := range ir.Passes {
+		if r.Intn(2) == 0 {
+			some = append(some, p)
+		}
+	}
+	if r.Intn(3) == 0 {
+		some = ir.Passes
+	}
+	var inputs [][]int64
+	for range randomInputs {
+		xs := make([]int64, []int{r.Intn(4), r.Intn(20), r.Intn(80)}[r.Intn(3)])
+		for i := range xs {
+			xs[i] = r.Int63n(2*randomMost+1) - randomMost
+			switch r.Intn(4) {
+			case 0:
+				xs[i] = r.Int63n(9) - 2
+			case 1:
+				xs[i] = pickOf(r, randomLiterals...)
+			}
+		}
+		inputs = append(inputs, xs)
+	}
+	dir := t.TempDir()
+	for _, without := range [][]string{nil, some} {
+		n, xs, wrong, err := differs(dir, code, target, without, inputs)
+		if err != nil {
+			t.Fatalf("seed %d: %v\n%s", seed, err, code)
+		}
+		if ran = max(ran, n); wrong == "" {
+			continue
+		}
+		still := func(code string, without []string) bool {
+			_, _, wrong, err := differs(dir, code, target, without, [][]int64{xs})
+			return err == nil && wrong != ""
+		}
+		code = shorter(code, func(code string) bool { return still(code, without) })
+		_, _, wrong, _ = differs(dir, code, target, without, [][]int64{xs})
+		var blamed []string
+		for _, p := range ir.Passes {
+			if !slices.Contains(without, p) && !still(code, append(slices.Clone(without), p)) {
+				blamed = append(blamed, p)
+			}
+		}
+		t.Fatalf("seed %d, without %v: %s\nit is right without any one of %v\nf(%v)\n%s", seed, without, wrong, blamed, xs, code)
+	}
+	return ran
+}
+
+// differs runs a program on inputs and says how the first wrong result differs
+// from what the interpreter gives. It leaves out inputs for which the program does
+// what a proof would have ruled out.
+func differs(dir, code, target string, without []string, inputs [][]int64) (ran int, at []int64, wrong string, err error) {
+	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": code, "spec.sa": randomSpec}}, std.Module)
+	if d != nil {
+		return 0, nil, "", fmt.Errorf("%s: %s", d.Pos, d.Message)
+	}
+	f := prog.Fn("f")
+	if f == nil || f.Missing {
+		return 0, nil, "", errors.New("there is no f")
+	}
+	made, err := executable(prog, f, native.Options{CheckMemory: true, Target: target, Without: without})
+	if err != nil {
+		return 0, nil, "", err
+	}
+	exe := filepath.Join(dir, "f")
+	if err := install(exe, made); err != nil {
+		return 0, nil, "", err
+	}
+	for _, xs := range inputs {
+		want, err := interp.Run(prog, f, []*interp.Value{interp.ListValue(xs...)})
+		if err != nil {
+			continue
+		}
+		ran++
+		var args, parts []string
+		for _, x := range xs {
+			args = append(args, fmt.Sprint(x))
+		}
+		for _, p := range want.Parts {
+			parts = append(parts, p.String())
+		}
+		ctx, stop := context.WithTimeout(context.Background(), 20*time.Second)
+		out, err := exec.CommandContext(ctx, exe, args...).CombinedOutput()
+		stop()
+		got := strings.TrimSpace(string(out))
+		if got != strings.Join(parts, " ") || err != nil {
+			return ran, xs, fmt.Sprintf("the machine code gives %q, %v, and the interpreter %q", got, err, strings.Join(parts, " ")), nil
+		}
+	}
+	return ran, nil, "", nil
+}
+
+// shorter drops lines, each with those that are indented below it, for as long as
+// the program stays wrong. It has half a minute, which is enough on Linux.
+func shorter(code string, wrong func(string) bool) string {
+	lines := strings.Split(strings.TrimSuffix(code, "\n"), "\n")
+	until := time.Now().Add(30 * time.Second)
+	depth := func(s string) int { return len(s) - len(strings.TrimLeft(s, " ")) }
+	for changed := true; changed && time.Now().Before(until); {
+		changed = false
+		for i := len(lines) - 1; i >= 0; i-- {
+			if time.Now().After(until) {
+				break
+			}
+			end := i + 1
+			for end < len(lines) && depth(lines[end]) > depth(lines[i]) {
+				end++
+			}
+			less := slices.Delete(slices.Clone(lines), i, end)
+			if wrong(strings.Join(less, "\n") + "\n") {
+				lines, changed = less, true
+				continue
+			}
+			// What stands in a block may do without the line above it.
+			if end > i+1 {
+				var in []string
+				for _, l := range lines[i+1 : end] {
+					in = append(in, strings.TrimPrefix(l, "    "))
+				}
+				if less = slices.Replace(slices.Clone(lines), i, end, in...); wrong(strings.Join(less, "\n") + "\n") {
+					lines, changed = less, true
+				}
+			}
+		}
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
+// The numbers of a random program. An expression knows between which two its value
+// is, so that nothing overflows.
+const (
+	randomMost = 1000
+	randomWord = "0x10000000000000000"
+)
+
+var randomLiterals = []int64{0, 1, 2, 3, 7, 8, 10, 16, 31, 32, 48, 57, 64, 97, 100, 255, 256, 999}
+
+type number struct {
+	text      string
+	low, high int64
+}
+
+type variable struct {
+	name    string
+	kind    string // a type of randomKinds
+	mutable bool
+	// Of numbers, and of the length of the lists that an index is in.
+	low, high int64
+	in        string
+}
+
+type routine struct {
+	name   string
+	takes  []string
+	gives  string
+	mutate bool // its first parameter is one that it changes
+}
+
+var randomKinds = []string{"int", "int", "int", "bool", "List[int]", "Bytes", "Bytes", "Shape", "Shape", "Point"}
+
+type random struct {
+	*rand.Rand
+	strings.Builder
+	names    int
+	vars     []variable
+	routines []routine
+	gives    string
+	loops    int
+	budget   int
+}
+
+// randomProgram writes small functions, each of which may call those before it.
+// They have what the optimizations look for: tests that come again, choices,
+// matches, loops over lists and bytes, loops of a few rounds, and words.
+func randomProgram(r *rand.Rand) string {
+	g := &random{Rand: r}
+	g.WriteString(`type Point(x: int, y: int, on: bool)
+type Shape = Dot | Line(a: int, b: int) | Box(p: Point, n: int) | Many(of: List[int])
+
+fn at(xs: List[int], i: int) -> int:
+    if i < 0 or i >= len(xs):
+        return 0
+    return xs[i]
+fn byteAt(xs: Bytes, i: int) -> int:
+    return xs[i] if 0 <= i < len(xs) else -1
+fn small(w: u64) -> int:
+    return w % 1001
+fn word(n: int) -> u64:
+    return n + 1000
+fn turned(w: u64, n: int) -> u64:
+    return w >> n | (w << 64 - n) % ` + randomWord + `
+fn high(a: u64, b: u64) -> u64:
+    mut c = a
+    c = a * b >> 64
+    return c
+fn keyIf(on: bool) -> Bytes:
+    if on:
+        return "key".own()
+    return "desc".own()
+fn half(n: int) -> int:
+    return (n >> 7 | (n << 25) % 0x100000000) % 0x100000000
+`)
+	for i := range 2 + g.Intn(4) {
+		f := routine{name: fmt.Sprintf("g%d", i), gives: pickOf(g, "int", "bool", "bool", "List[int]", "Shape", "Point"), mutate: g.Intn(5) == 0}
+		if f.mutate = f.mutate && i > 0; f.mutate {
+			f.takes, f.gives = []string{"List[int]"}, ""
+		}
+		for range 1 + g.Intn(3) {
+			f.takes = append(f.takes, pickOf(g, randomKinds...))
+		}
+		if i == 0 {
+			f.gives = "bool"
+			f.takes = append(f.takes, "Bytes", "Bytes")
+		}
+		g.vars = nil
+		var params []string
+		for k, kind := range f.takes {
+			v := variable{name: g.fresh(), kind: kind, low: -randomMost, high: randomMost}
+			change := ""
+			if v.mutable = f.mutate && k == 0; v.mutable {
+				change = "mut "
+			}
+			g.vars = append(g.vars, v)
+			params = append(params, change+v.name+": "+kind)
+		}
+		arrow := " -> " + f.gives
+		if f.gives == "" {
+			arrow = ""
+		}
+		fmt.Fprintf(g, "fn %s(%s)%s:\n", f.name, strings.Join(params, ", "), arrow)
+		g.gives, g.budget = f.gives, 2+g.Intn(8)
+		done := false
+		if f.gives != "" && g.Intn(2) == 0 {
+			done = g.brief()
+		} else {
+			g.block(1)
+		}
+		if f.gives == "" {
+			g.line(1, "return")
+		} else if !done {
+			g.answer(1)
+		}
+		g.routines = append(g.routines, f)
+	}
+	g.WriteString("\nimpl f(xs: List[int]) -> List[int]:\n")
+	g.vars = []variable{{name: "xs", kind: "List[int]"}}
+	g.gives, g.budget = "", 6+g.Intn(14)
+	g.line(1, "mut out: List[int] = []")
+	for _, kind := range []string{"Shape", "Shape", "Bytes", "Point"} {
+		g.declare(1, kind)
+	}
+	for i := range 3 {
+		v := variable{name: g.fresh(), kind: "int", low: -randomMost, high: randomMost}
+		g.line(1, fmt.Sprintf("%s = at(xs, %d)", v.name, i))
+		g.vars = append(g.vars, v)
+	}
+	for range 3 {
+		g.ask(1)
+	}
+	g.block(1)
+	for _, v := range g.vars {
+		g.show(1, v)
+	}
+	g.line(1, "return out")
+	return g.String()
+}
+
+// brief writes the start of a function that is short enough to become a part of
+// its callers: some ways out, one of which may look into a value. It says whether
+// these are all.
+func (g *random) brief() bool {
+	g.budget = 0
+	if g.Intn(3) > 0 {
+		g.line(1, "if "+g.truth(1)+":")
+		g.line(2, "return "+g.plain())
+	}
+	if s, ok := g.some("Shape", false); ok {
+		a, b := g.fresh(), g.fresh()
+		known := len(g.vars)
+		g.vars = append(g.vars, variable{name: a, kind: "int", low: -randomMost, high: randomMost}, variable{name: b, kind: "int", low: -randomMost, high: randomMost})
+		g.line(1, "match "+s.name+":")
+		g.line(2, "case Line("+a+", "+b+"):")
+		g.answer(3)
+		g.vars = g.vars[:known]
+		g.line(2, "case _:")
+		if g.Intn(2) == 0 {
+			g.line(3, "return "+g.plain())
+			return true
+		}
+		g.line(3, "pass")
+	}
+	return false
+}
+
+// plain gives a value that takes no time, which for a truth is one that the code
+// knows.
+func (g *random) plain() string {
+	if g.gives == "bool" {
+		return pickOf(g, "true", "false")
+	}
+	return g.value(g.gives, 0)
+}
+
+// answer returns a value, often after it has made a text that has to be freed
+// between the choice of the value and the end of the function.
+func (g *random) answer(depth int) {
+	from, ok := g.some("Bytes", false)
+	if !ok || g.Intn(3) == 0 {
+		g.line(depth, "return "+g.value(g.gives, 2))
+		return
+	}
+	known := len(g.vars)
+	v := variable{name: g.fresh(), kind: "Bytes"}
+	g.line(depth, v.name+" = "+from.name+".clone()")
+	g.vars = append(g.vars, v)
+	if g.gives == "bool" {
+		others := []string{`"key"`}
+		for _, w := range g.vars {
+			if w.kind == "Bytes" && w.name != v.name && w.name != from.name {
+				others = append(others, w.name)
+			}
+		}
+		other := others[len(others)-1]
+		g.line(depth, "return "+v.name+pickOf(g, " == ", " != ")+other)
+	} else {
+		g.line(depth, "return "+g.value(g.gives, 2))
+	}
+	g.vars = g.vars[:known]
+}
+
+func pickOf[T any](g interface{ Intn(int) int }, xs ...T) T { return xs[g.Intn(len(xs))] }
+
+func (g *random) fresh() string { g.names++; return fmt.Sprintf("v%d", g.names) }
+
+func (g *random) line(depth int, s string) {
+	g.WriteString(strings.Repeat("    ", depth) + s + "\n")
+}
+
+// show adds what a variable holds to the result.
+func (g *random) show(depth int, v variable) {
+	switch v.kind {
+	case "int":
+		g.line(depth, "out.push("+v.name+")")
+	case "bool":
+		g.line(depth, "out.push(1 if "+v.name+" else 0)")
+	case "u64":
+		g.line(depth, "out.push(small("+v.name+"))")
+	case "List[int]":
+		g.line(depth, "out.append("+v.name+")")
+	case "Bytes":
+		i := g.fresh()
+		g.line(depth, "for "+i+" in range(len("+v.name+")):")
+		g.line(depth+1, "out.push("+v.name+"["+i+"])")
+	case "Point":
+		g.line(depth, "out.push("+v.name+".x - "+v.name+".y)")
+		g.line(depth, "out.push(1 if "+v.name+".on else 0)")
+	case "Shape":
+		a, b := g.fresh(), g.fresh()
+		g.line(depth, "match "+v.name+":")
+		g.line(depth+1, "case Dot:")
+		g.line(depth+2, "out.push(7)")
+		g.line(depth+1, "case Line("+a+", "+b+"):")
+		g.line(depth+2, "out.push("+a+" - "+b+")")
+		g.line(depth+1, "case Box("+a+", "+b+"):")
+		g.line(depth+2, "out.push("+a+".y + "+b+")")
+		g.line(depth+1, "case Many("+a+"):")
+		g.line(depth+2, "out.append("+a+")")
+	}
+}
+
+func (g *random) block(depth int) {
+	known := len(g.vars)
+	for n := 1 + g.Intn(4); n > 0 && g.budget > 0 || depth == 1 && g.budget > 0; n-- {
+		g.budget--
+		g.statement(depth)
+	}
+	if depth > 1 {
+		g.line(depth, "pass")
+		g.vars = g.vars[:known]
+	}
+}
+
+// some gives a variable of a kind, or false.
+func (g *random) some(kind string, mutable bool) (variable, bool) {
+	var fit []variable
+	for _, v := range g.vars {
+		if v.kind == kind && (v.mutable || !mutable) {
+			fit = append(fit, v)
+		}
+	}
+	if len(fit) == 0 {
+		return variable{}, false
+	}
+	return pickOf(g, fit...), true
+}
+
+func (g *random) statement(depth int) {
+	switch k := g.Intn(22); {
+	case k >= 20 && depth < 5:
+		g.ask(depth)
+	case k < 4:
+		g.declare(depth, append([]string{"u64"}, randomKinds...)...)
+	case k < 9:
+		g.change(depth)
+	case k < 13 && depth < 5:
+		g.line(depth, "if "+g.truth(2)+":")
+		g.block(depth + 1)
+		if g.Intn(3) == 0 {
+			g.line(depth, "elif "+g.truth(2)+":")
+			g.block(depth + 1)
+		}
+		if g.Intn(2) == 0 {
+			g.line(depth, "else:")
+			g.block(depth + 1)
+		}
+	case k < 17 && g.loops < 2:
+		g.loops++
+		g.loop(depth)
+		g.loops--
+	case k < 18 && depth < 5:
+		if s, ok := g.some("Shape", false); ok {
+			g.match(depth, s)
+			return
+		}
+		g.declare(depth, append([]string{"u64"}, randomKinds...)...)
+	case k == 18 && depth > 1 && g.loops > 0:
+		g.line(depth, "if "+g.truth(1)+":")
+		g.line(depth+1, "break")
+	case k == 19 && depth > 1 && g.gives != "":
+		g.line(depth, "if "+g.truth(1)+":")
+		g.line(depth+1, "return "+g.value(g.gives, 1))
+	default:
+		g.change(depth)
+	}
+}
+
+// ask calls one function several times for different things, as a reader of text
+// asks for one word after another.
+func (g *random) ask(depth int) {
+	var fit []routine
+	for _, f := range g.routines {
+		if f.gives == "bool" {
+			fit = append(fit, f)
+		}
+	}
+	if len(fit) == 0 {
+		g.change(depth)
+		return
+	}
+	f := pickOf(g, fit...)
+	call := func() string {
+		args := g.arguments(f.takes, "")
+		if args == nil {
+			return g.truth(1)
+		}
+		return f.name + "(" + strings.Join(args, ", ") + ")"
+	}
+	join := func() string { return call() + pickOf(g, " and ", " or ") + call() }
+	// What it is asked depends on the input.
+	all := g.vars
+	if slices.Contains(f.takes, "Bytes") {
+		g.vars = slices.DeleteFunc(slices.Clone(all), func(v variable) bool { return v.kind == "Bytes" })
+		for range 3 {
+			v := variable{name: g.fresh(), kind: "Bytes"}
+			g.line(depth, v.name+" = keyIf("+g.compare(0)+")")
+			g.vars = append(g.vars, v)
+		}
+	}
+	// The result says which way was taken.
+	way := variable{name: g.fresh(), kind: "int", high: 9}
+	g.line(depth, "mut "+way.name+" = 0")
+	g.vars = append(g.vars, way)
+	known := len(g.vars)
+	g.line(depth, "if "+join()+":")
+	g.line(depth+1, way.name+" = 1")
+	v := variable{name: g.fresh(), kind: "bool"}
+	g.line(depth+1, v.name+" = "+call())
+	g.vars = append(g.vars, v)
+	g.line(depth+1, "if "+v.name+pickOf(g, " and ", " or ")+call()+":")
+	g.line(depth+2, way.name+" = 2")
+	g.block(depth + 2)
+	g.vars = g.vars[:known]
+	g.line(depth, "elif "+call()+":")
+	g.line(depth+1, way.name+" = 3")
+	g.block(depth + 1)
+	g.vars = append(all, way)
+}
+
+func (g *random) declare(depth int, kinds ...string) {
+	v := variable{name: g.fresh(), kind: pickOf(g, kinds...), mutable: g.Intn(3) > 0, low: -randomMost, high: randomMost}
+	of := g.value(v.kind, 3)
+	if v.kind == "int" && g.Intn(3) == 0 {
+		n := g.number(3)
+		of, v.low, v.high = n.text, n.low, n.high
+	}
+	change := ""
+	if v.mutable {
+		change = "mut "
+	}
+	g.line(depth, change+v.name+": "+v.kind+" = "+of)
+	g.vars = append(g.vars, v)
+}
+
+func (g *random) change(depth int) {
+	var fit []variable
+	for _, v := range g.vars {
+		if v.mutable {
+			fit = append(fit, v)
+		}
+	}
+	if len(fit) == 0 {
+		g.declare(depth, append([]string{"u64"}, randomKinds...)...)
+		return
+	}
+	v := pickOf(g, fit...)
+	if v.kind == "List[int]" || v.kind == "Bytes" {
+		kind, room := "int", "120"
+		if v.kind == "Bytes" {
+			kind = "u8"
+		}
+		for _, f := range g.routines {
+			if f.mutate && v.kind == "List[int]" && g.Intn(2) == 0 {
+				if args := g.arguments(f.takes[1:], v.name); args != nil {
+					g.line(depth, f.name+"("+strings.Join(append([]string{"mut " + v.name}, args...), ", ")+")")
+					return
+				}
+			}
+		}
+		switch g.Intn(6) {
+		case 0, 1:
+			g.line(depth, "if len("+v.name+") < "+room+":")
+			g.line(depth+1, v.name+".push("+g.value(kind, 2)+")")
+		case 2:
+			g.line(depth, "if len("+v.name+") > 0:")
+			n := g.fresh()
+			g.line(depth+1, n+" = "+v.name+".pop()")
+		case 3:
+			i := g.number(2)
+			g.line(depth, "if 0 <= "+i.text+" < len("+v.name+"):")
+			g.line(depth+1, v.name+"["+i.text+"] = "+g.value(kind, 2))
+		case 4:
+			g.line(depth, "if len("+v.name+") > 3:")
+			g.line(depth+1, fmt.Sprintf("%s.swap(%d, %d)", v.name, g.Intn(4), g.Intn(4)))
+		case 5:
+			i := g.fresh()
+			g.line(depth, "for "+i+" in range(len("+v.name+")):")
+			known := len(g.vars)
+			g.vars = append(g.vars, variable{name: i, kind: "int", low: 0, high: 200, in: v.name})
+			g.line(depth+1, v.name+"["+i+"] = "+g.value(kind, 3))
+			g.vars = g.vars[:known]
+		}
+		return
+	}
+	if v.kind == "Point" && g.Intn(2) == 0 {
+		g.line(depth, v.name+"."+pickOf(g, "x", "y")+" = "+g.value("int", 2))
+		return
+	}
+	if v.kind == "int" {
+		g.line(depth, v.name+" = "+g.within(g.number(3), v.low, v.high))
+		return
+	}
+	g.line(depth, v.name+" = "+g.value(v.kind, 2))
+}
+
+func (g *random) loop(depth int) {
+	i := g.fresh()
+	v := variable{name: i, kind: "int", low: 0, high: 200}
+	known := len(g.vars)
+	switch g.Intn(4) {
+	case 0:
+		v.high = int64(1 + g.Intn(9))
+		g.line(depth, fmt.Sprintf("for %s in range(%d):", i, v.high))
+	case 1:
+		// The loop counts by itself, and may leave out some.
+		v.high = int64(3 + g.Intn(30))
+		g.line(depth, "mut "+i+" = 0")
+		g.line(depth, fmt.Sprintf("while %s < %d:", i, v.high))
+		g.line(depth+1, fmt.Sprintf("decreases %d - %s", v.high, i))
+		g.line(depth+1, fmt.Sprintf("%s += %s", i, pickOf(g, "1", "1", "2", "3")))
+		v.high += 3
+	default:
+		list, ok := g.some(pickOf(g, "List[int]", "Bytes"), false)
+		if !ok {
+			v.high = 17
+			g.line(depth, "for "+i+" in range(17):")
+			break
+		}
+		v.in = list.name
+		g.line(depth, "for "+i+" in range(len("+list.name+")):")
+	}
+	g.vars = append(g.vars, v)
+	g.budget++
+	g.block(depth + 1)
+	g.vars = g.vars[:known]
+}
+
+func (g *random) match(depth int, s variable) {
+	a, b := g.fresh(), g.fresh()
+	number := func(name string) variable {
+		return variable{name: name, kind: "int", low: -randomMost, high: randomMost}
+	}
+	g.line(depth, "match "+s.name+":")
+	// What is matched cannot change while its parts have names.
+	vars := g.vars
+	for _, c := range []struct {
+		head string
+		has  []variable
+	}{
+		{"Dot", nil},
+		{"Line(" + a + ", " + b + ")", []variable{number(a), number(b)}},
+		{"Box(" + a + ", " + b + ")", []variable{{name: a, kind: "Point"}, number(b)}},
+	} {
+		if g.Intn(4) == 0 {
+			continue
+		}
+		g.line(depth+1, "case "+c.head+":")
+		g.vars = nil
+		for _, v := range vars {
+			v.mutable = v.mutable && v.name != s.name
+			g.vars = append(g.vars, v)
+		}
+		g.vars = append(g.vars, c.has...)
+		g.block(depth + 2)
+	}
+	g.vars = slices.DeleteFunc(slices.Clone(vars), func(v variable) bool { return v.name == s.name })
+	g.line(depth+1, "case _:")
+	g.block(depth + 2)
+	g.vars = vars
+}
+
+func (g *random) several(kinds []string) (out []string) {
+	for _, k := range kinds {
+		out = append(out, g.value(k, 1))
+	}
+	return out
+}
+
+// arguments gives what a call takes. A value of several parts needs a name to be
+// lent, so there may be none, and then the result is nil.
+func (g *random) arguments(kinds []string, except string) (out []string) {
+	vars := g.vars
+	defer func() { g.vars = vars }()
+	g.vars = slices.DeleteFunc(slices.Clone(vars), func(v variable) bool { return v.name == except })
+	for _, k := range kinds {
+		switch v, ok := g.some(k, false); {
+		case k == "int" || k == "bool":
+			out = append(out, g.value(k, 0))
+		case ok && (k != "Bytes" || g.Intn(4) > 0):
+			out = append(out, v.name)
+		case k == "Bytes":
+			out = append(out, pickOf(g, `"key"`, `"desc"`))
+		default:
+			return nil
+		}
+	}
+	return out
+}
+
+// call gives a call of a function that gives a kind of value, or "".
+func (g *random) call(kind string) string {
+	var fit []routine
+	for _, f := range g.routines {
+		if f.gives == kind {
+			fit = append(fit, f)
+		}
+	}
+	if len(fit) == 0 {
+		return ""
+	}
+	f := pickOf(g, fit...)
+	args := g.arguments(f.takes, "")
+	if args == nil {
+		return ""
+	}
+	return f.name + "(" + strings.Join(args, ", ") + ")"
+}
+
+// value writes an expression of a kind whose numbers are in the usual range.
+func (g *random) value(kind string, depth int) string {
+	if depth > 0 && g.Intn(4) == 0 {
+		if s := g.call(kind); s != "" {
+			return s
+		}
+	}
+	old, ok := g.some(kind, false)
+	ok = ok && g.Intn(2) == 0
+	switch kind {
+	case "int":
+		return g.within(g.number(depth), -randomMost, randomMost)
+	case "u8":
+		return g.within(g.number(depth), 0, 255)
+	case "bool":
+		return g.truth(depth)
+	case "u64":
+		return g.word(depth)
+	case "List[int]":
+		if ok {
+			return old.name + ".clone()"
+		}
+		return "[" + strings.Join(g.several(slices.Repeat([]string{"int"}, 1+g.Intn(4))), ", ") + "]"
+	case "Bytes":
+		if ok {
+			return old.name + ".clone()"
+		}
+		if g.Intn(3) == 0 {
+			return "keyIf(" + g.truth(1) + ")"
+		}
+		return pickOf(g, `"a1 b,c".own()`, `"key".own()`, `"desc".own()`, `"".own()`, `"the quick brown fox, 0123456789 and ABC".own()`)
+	case "Point":
+		if ok {
+			return old.name
+		}
+		return "Point(" + strings.Join(g.several([]string{"int", "int", "bool"}), ", ") + ")"
+	}
+	if ok {
+		return old.name + ".clone()"
+	}
+	switch g.Intn(4) {
+	case 0:
+		return "Line(" + strings.Join(g.several([]string{"int", "int"}), ", ") + ")"
+	case 1:
+		return "Box(" + strings.Join(g.several([]string{"Point", "int"}), ", ") + ")"
+	case 2:
+		return "Many(" + g.value("List[int]", 0) + ")"
+	}
+	return "Dot"
+}
+
+// within brings a number between two others.
+func (g *random) within(n number, low, high int64) string {
+	if n.low >= low && n.high <= high {
+		return n.text
+	}
+	if n.low >= 0 && low <= 0 {
+		return fmt.Sprintf("%s %% %d", n.text, high+1)
+	}
+	return fmt.Sprintf("(%s - %d) %% %d + %d", n.text, n.low, high-low+1, low)
+}
+
+func (g *random) number(depth int) number {
+	if depth <= 0 || g.Intn(4) == 0 {
+		if v, ok := g.some("int", false); ok && g.Intn(8) > 0 {
+			return number{v.name, v.low, v.high}
+		}
+		n := pickOf(g, randomLiterals...)
+		return number{fmt.Sprint(n), n, n}
+	}
+	const most = 1 << 61
+	x, y := g.number(depth-1), g.number(depth-1)
+	switch g.Intn(17) {
+	case 0, 1:
+		if x.low+y.low > -most && x.high+y.high < most {
+			return number{"(" + x.text + " + " + y.text + ")", x.low + y.low, x.high + y.high}
+		}
+	case 2, 3:
+		if x.low-y.high > -most && x.high-y.low < most {
+			return number{"(" + x.text + " - " + y.text + ")", x.low - y.high, x.high - y.low}
+		}
+	case 4:
+		if a, b := max(-x.low, x.high), max(-y.low, y.high); a < 1<<30 && b < 1<<30 {
+			return number{"(" + x.text + " * " + y.text + ")", -a * b, a * b}
+		}
+	case 5, 6:
+		if x.low >= 0 {
+			by := pickOf[int64](g, 2, 3, 5, 7, 8, 10, 64, 100, 1000)
+			if g.Intn(2) == 0 {
+				return number{fmt.Sprintf("(%s // %d)", x.text, by), 0, x.high / by}
+			}
+			return number{fmt.Sprintf("(%s %% %d)", x.text, by), 0, by - 1}
+		}
+	case 7:
+		if x.low >= 0 && y.low >= 0 && y.high < most {
+			return number{"(" + x.text + pickOf(g, " // ", " % ") + "(" + y.text + " + 1))", 0, max(x.high, y.high)}
+		}
+	case 8:
+		if x.low >= 0 && y.low >= 0 {
+			high := int64(1)
+			for high <= x.high || high <= y.high {
+				high *= 2
+			}
+			return number{"(" + x.text + pickOf(g, " & ", " | ", " ^ ") + y.text + ")", 0, high}
+		}
+	case 9:
+		if by := g.Intn(12); x.low >= 0 && x.high < 1<<40 {
+			if g.Intn(2) == 0 {
+				return number{fmt.Sprintf("(%s << %d)", x.text, by), 0, x.high << by}
+			}
+			return number{fmt.Sprintf("(%s >> %d)", x.text, by), 0, x.high >> by}
+		}
+	case 10, 11:
+		return number{"(" + x.text + " if " + g.truth(depth-1) + " else " + y.text + ")", min(x.low, y.low), max(x.high, y.high)}
+	case 12, 13:
+		// A list that an index goes through is read there without a test.
+		for _, v := range g.vars {
+			if v.in != "" && g.Intn(2) == 0 {
+				return number{v.in + "[" + v.name + "]", -randomMost, randomMost}
+			}
+		}
+		if l, ok := g.some("List[int]", false); ok {
+			return number{"at(" + l.name + ", " + x.text + ")", -randomMost, randomMost}
+		}
+		if l, ok := g.some("Bytes", false); ok {
+			return number{"byteAt(" + l.name + ", " + x.text + ")", -1, 255}
+		}
+	case 14:
+		if p, ok := g.some("Point", false); ok {
+			return number{p.name + pickOf(g, ".x", ".y"), -randomMost, randomMost}
+		}
+		if l, ok := g.some(pickOf(g, "List[int]", "Bytes"), false); ok {
+			return number{"len(" + l.name + ")", 0, 200}
+		}
+	case 15:
+		if g.Intn(2) == 0 {
+			return number{"small(" + g.word(depth-1) + ")", 0, 1000}
+		}
+		if x.low >= 0 && x.high < 1<<32 {
+			return number{"half(" + x.text + ")", 0, 1<<32 - 1}
+		}
+	case 16:
+		if s := g.call("int"); s != "" {
+			return number{s, -randomMost, randomMost}
+		}
+	}
+	return x
+}
+
+// word writes an expression modulo 2^64.
+func (g *random) word(depth int) string {
+	if v, ok := g.some("u64", false); ok && (depth <= 0 || g.Intn(3) == 0) {
+		return v.name
+	}
+	if depth <= 0 {
+		return "word(" + g.value("int", 0) + ")"
+	}
+	x, y := g.word(depth-1), g.word(depth-1)
+	switch g.Intn(6) {
+	case 0:
+		return "((" + x + pickOf(g, " + ", " * ", " - ") + y + ") % " + randomWord + ")"
+	case 1:
+		return "(" + x + pickOf(g, " & ", " | ", " ^ ") + y + ")"
+	case 2:
+		return fmt.Sprintf("(%s >> %d)", x, g.Intn(63))
+	case 3:
+		return fmt.Sprintf("((%s << %d) %% %s)", x, g.Intn(63), randomWord)
+	case 4:
+		return fmt.Sprintf("turned(%s, %d)", x, 2+g.Intn(61))
+	}
+	return "high(" + x + ", " + y + ")"
+}
+
+func (g *random) truth(depth int) string {
+	if depth <= 0 || g.Intn(6) == 0 {
+		if v, ok := g.some("bool", false); ok && g.Intn(3) > 0 {
+			return v.name
+		}
+		return g.compare(0)
+	}
+	switch g.Intn(10) {
+	case 0, 1:
+		return "(" + g.truth(depth-1) + pickOf(g, " and ", " or ") + g.truth(depth-1) + ")"
+	case 2:
+		return "(not " + g.truth(depth-1) + ")"
+	case 3:
+		if s := g.call("bool"); s != "" {
+			return s
+		}
+	case 4:
+		if v, ok := g.some("Shape", false); ok {
+			return "(" + v.name + " is " + pickOf(g, "Dot", "Line", "Box") + ")"
+		}
+	case 5:
+		// Tests of one byte, as readers of text have them.
+		x := g.number(1).text
+		return "(" + x + " == " + fmt.Sprint(32+g.Intn(32)) + " or " + x + " == " + fmt.Sprint(32+g.Intn(90)) + " or 48 <= " + x + " <= 57)"
+	case 6, 7:
+		kind := pickOf(g, "List[int]", "Bytes", "Bytes", "Shape", "Point")
+		x, _ := g.some(kind, false)
+		if y, ok := g.some(kind, false); ok && (x.name != y.name || kind == "Bytes") {
+			other := y.name
+			if x.name == y.name {
+				other = pickOf(g, `"key"`, `"desc"`)
+			}
+			return "(" + x.name + pickOf(g, " == ", " != ") + other + ")"
+		}
+	}
+	return g.compare(depth - 1)
+}
+
+// compare avoids to compare a number with itself, which is no question.
+func (g *random) compare(depth int) string {
+	x, y := g.number(depth).text, g.number(depth).text
+	if x == y || g.Intn(3) == 0 {
+		y = fmt.Sprint(pickOf(g, randomLiterals...))
+	}
+	return "(" + x + pickOf(g, " < ", " <= ", " == ", " != ", " > ") + y + ")"
+}

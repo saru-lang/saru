@@ -8,6 +8,9 @@ import "slices"
 // With whole, only choices go that are known on every way to them, as those
 // between the cases of what a function in place has just made.
 func (b *builder) thread(whole bool) {
+	if b.skips("thread") {
+		return
+	}
 	b.fresh()
 	b.settle()
 	b.dominators()

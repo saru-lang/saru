@@ -5,6 +5,14 @@ import (
 	"strconv"
 )
 
+// Passes names the steps of Optimize that a program can do without, in the order
+// in which they first run. A result that is wrong with one of them and right
+// without it shows where to look for the mistake.
+var Passes = []string{"homes", "renumber", "thread", "selects", "sets", "hoist", "vectorize", "unroll", "gather", "scatter", "narrow", "combine", "carry"}
+
+// skips says that a pass is to be left out, wherever it would run.
+func (b *builder) skips(pass string) bool { return slices.Contains(b.limits.Without, pass) }
+
 // Optimize makes the code of f shorter and faster without changing what it
 // does, and puts its blocks in the order they are written out.
 func Optimize(f *Func, limits Limits) {
@@ -452,6 +460,9 @@ type key struct {
 // renumber computes everything once: code whose result is known on every way
 // to it gives way to that result. What became simpler is simplified again.
 func (b *builder) renumber() {
+	if b.skips("renumber") {
+		return
+	}
 	b.dominators()
 	b.nested()
 	known := map[key][]*Value{}
@@ -527,6 +538,9 @@ func (v *Value) slow() bool {
 // selects turns a choice between two values that are cheap to compute into an
 // instruction, which costs nothing when the choice is hard to foresee.
 func (b *builder) selects() {
+	if b.skips("selects") {
+		return
+	}
 	quick := func(x *Block, from *Block, to *Block) bool {
 		if len(x.Preds) != 1 || x.Preds[0] != from || len(x.Succs) != 1 || x.Succs[0] != to || len(x.Phis) > 0 {
 			return false
@@ -786,6 +800,9 @@ func (b *builder) nests() []*loop {
 
 // hoist moves what gives the same in every round of a loop ahead of it.
 func (b *builder) hoist() {
+	if b.skips("hoist") {
+		return
+	}
 	loops := b.nests()
 	slices.SortStableFunc(loops, func(x, y *loop) int { return y.head.Depth - x.head.Depth })
 	for _, l := range loops {
@@ -828,6 +845,9 @@ func (b *builder) hoist() {
 
 // combine joins operations that one instruction can do.
 func (b *builder) combine() {
+	if b.skips("combine") {
+		return
+	}
 	b.sweep()
 	for _, x := range b.Blocks {
 		for _, v := range x.Values {
@@ -874,6 +894,9 @@ func (b *builder) combine() {
 // carry finds the additions of a carry or a borrow, as numbers of many words
 // need them, and puts what asks for one behind the sum that made it.
 func (b *builder) carry() {
+	if b.skips("carry") {
+		return
+	}
 	b.sweep()
 	for _, x := range b.Blocks {
 		at := map[*Value]int{}

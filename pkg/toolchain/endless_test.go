@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/std"
 )
 
@@ -147,7 +148,7 @@ func numbered(t *testing.T, code string) []string {
 	if d != nil {
 		t.Fatal(d)
 	}
-	program, err := executable(prog, prog.Fn("results"), true, target)
+	program, err := executable(prog, prog.Fn("results"), native.Options{CheckMemory: true, Target: target})
 	if err != nil {
 		t.Fatal(err)
 	}

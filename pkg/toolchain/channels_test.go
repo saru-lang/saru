@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/pkg/prover"
 	"github.com/saru-lang/saru/pkg/verify"
 	"github.com/saru-lang/saru/std"
@@ -522,7 +523,7 @@ func TestKeys(t *testing.T) {
 		t.Fatal(d)
 	}
 	target := tested(t)
-	code, err := executable(prog, prog.Fn("audit"), true, target)
+	code, err := executable(prog, prog.Fn("audit"), native.Options{CheckMemory: true, Target: target})
 	if err != nil {
 		t.Fatal(err)
 	}

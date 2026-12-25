@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/pkg/toolchain"
 )
 
@@ -64,7 +65,7 @@ func main() {
 		}
 		args := strings.Fields(t.n)
 		exe := filepath.Join(dir, t.name)
-		r, err := toolchain.Build("bench/tasks/saru", t.name, exe, false, toolchain.Host())
+		r, err := toolchain.Build("bench/tasks/saru", t.name, exe, native.Options{Target: toolchain.Host()})
 		must(err)
 		if !r.OK {
 			must(fmt.Errorf("%s: %v", t.name, r.Diagnostics[0]))

@@ -230,6 +230,7 @@ fn shorter(a: Bytes, b: Bytes) -> view Bytes from a, b:
 | `saru fmt DIR` | Gives the files their order and layout. `--check` changes nothing, and fails if something is out of place, as a repository's CI needs it |
 | `saru run DIR FUNCTION ARGUMENTS` | Proves, then runs |
 | `saru build -o FILE DIR FUNCTION` | Proves, then writes an executable |
+| `saru run --without all DIR FUNCTION ARGUMENTS` | Runs without optimizations. A result that is wrong only without this flag shows a mistake of the compiler, to be reported. `build` takes the flag too |
 | `saru perf DIR FUNCTION ARGUMENTS` | Proves, then shows which lines take the time |
 | `saru add DIR PACKAGE` | Lets the package use another one |
 

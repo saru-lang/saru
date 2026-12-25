@@ -9,6 +9,8 @@ import (
 
 	"github.com/saru-lang/saru/pkg/packages"
 	"github.com/saru-lang/saru/std"
+
+	"github.com/saru-lang/saru/pkg/native"
 )
 
 // forge stands for the servers that have the repositories of packages.
@@ -281,8 +283,8 @@ func refused(t *testing.T, dir, want string) {
 	mod, sum := filepath.Join(dir, packages.Manifest), filepath.Join(dir, packages.Sums)
 	before := text(t, mod) + text(t, sum)
 	_, check := Check(dir)
-	_, build := Build(dir, "four", filepath.Join(t.TempDir(), "four"), false, Host())
-	_, run := Run(dir, "four", false, []string{"1"})
+	_, build := Build(dir, "four", filepath.Join(t.TempDir(), "four"), native.Options{Target: Host()})
+	_, run := Run(dir, "four", native.Options{}, []string{"1"})
 	_, _, perf := Perf(dir, "four", []string{"1"}, nil)
 	for i, err := range []error{check, build, run, perf} {
 		if err == nil || !strings.Contains(err.Error(), want) {

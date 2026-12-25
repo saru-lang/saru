@@ -7,6 +7,9 @@ const lowHalf = 1<<32 - 1
 // narrow does arithmetic modulo 2^32 in half registers, where the remainder
 // takes no instruction, and finds the rotations among it.
 func (b *builder) narrow() {
+	if b.skips("narrow") {
+		return
+	}
 	half := b.halves()
 	b.sweep()
 	for _, x := range b.Blocks {
@@ -183,6 +186,9 @@ func (b *builder) halves() map[*Value]bool {
 
 // gather reads numbers that are put together from bytes in one go.
 func (b *builder) gather() {
+	if b.skips("gather") {
+		return
+	}
 	b.sweep()
 	for _, x := range b.Blocks {
 		order := map[*Value]int{}
@@ -281,6 +287,9 @@ func address(v *Value, at int) (terms []*Value, off int64) {
 
 // scatter writes the bytes of a number in one go when they lie side by side.
 func (b *builder) scatter() {
+	if b.skips("scatter") {
+		return
+	}
 	b.sweep()
 	for _, x := range b.Blocks {
 		b.cur = x

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/std"
 )
 
@@ -82,7 +83,7 @@ func TestDrops(t *testing.T) {
 	if d != nil {
 		t.Fatal(d)
 	}
-	code, err := executable(prog, prog.Fn("doors"), true, target)
+	code, err := executable(prog, prog.Fn("doors"), native.Options{CheckMemory: true, Target: target})
 	if err != nil {
 		t.Fatal(err)
 	}

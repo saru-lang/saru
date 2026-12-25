@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/pkg/toolchain"
 )
 
@@ -141,7 +142,7 @@ func build(dir, cpu string, groups []group) error {
 	for _, g := range groups {
 		for _, p := range g.programs {
 			module, fn := p.source()
-			r, err := toolchain.Build(module, fn, executable(dir, p, saru), false, toolchain.Host())
+			r, err := toolchain.Build(module, fn, executable(dir, p, saru), native.Options{Target: toolchain.Host()})
 			if err != nil {
 				return err
 			}

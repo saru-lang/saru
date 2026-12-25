@@ -143,7 +143,7 @@ func tasked(t *testing.T, code, spec, fn, target string) (exe []byte) {
 	if d != nil {
 		t.Fatal(d)
 	}
-	exe, err := executable(prog, prog.Fn(fn), true, target)
+	exe, err := executable(prog, prog.Fn(fn), native.Options{CheckMemory: true, Target: target})
 	if err != nil {
 		t.Fatal(err)
 	}
