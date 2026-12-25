@@ -2,38 +2,131 @@ use std.internal.modular
 use std.math.bits
 
 const wide = 0x10000000000000000
+const T = 0x8000000000000
+const mask = 0x7ffffffffffff
+const limbLimit = 0x8000000100000
 
-type Pair(low: int, high: int)
+type Wide(lo: int, hi: int)
 
-type Four(a: int, b: int, c: int, d: int)
+struct Wide:
+    lo: u64
+    hi: u64
 
-type Five(a: int, b: int, c: int, d: int, carry: int)
+type Reduced(a: int, b: int, c: int, d: int, e: int)
 
-type Folded(a: int, b: int, c: int, d: int, carry: int)
-
-struct Pair:
-    low: u64
-    high: u64
-
-struct Four:
+struct Reduced:
     a: u64
     b: u64
     c: u64
     d: u64
+    e: u64
 
-struct Five:
-    a: u64
-    b: u64
-    c: u64
-    d: u64
-    carry: u64
+proof quotientBelow(q: int, x: int, m: int):
+    require T > 0 and q * T <= x and x < m * T
+    ensure q < m
+    if q >= m:
+        mulLe(m, q, T)
+        assert m * T <= q * T
+        assert m * T <= x
+        assert x < m * T
 
-struct Folded:
-    a: u64
-    b: u64
-    c: u64
-    d: u64
-    carry: u64
+proof limbProduct(x: int, y: int):
+    require 0 <= x < limbLimit and 0 <= y < limbLimit
+    ensure x * y < 0x100000000000000000000000000
+    assert x < 0x10000000000000 and y < 0x10000000000000
+    productBelow(x, y, 0x10000000000000, 0x10000000000000)
+
+proof productBelow(x: int, y: int, m: int, n: int):
+    require 0 <= x < m and 0 <= y < n
+    ensure x * y < m * n
+    mulLe(x, m - 1, y)
+    assert x * y <= (m - 1) * y
+    mulLe(y, n - 1, m - 1)
+    assert (m - 1) * y <= (m - 1) * (n - 1)
+    assert (m - 1) * (n - 1) < m * n
+
+fn mulBelow(a: u64, b: u64) -> bits.Product:
+    require 0 <= a < 0x200000000000000 and 0 <= b < 0x20000000000000
+    ensure 0 <= result.low < wide and 0 <= result.high < 0x400000000000
+    ensure result.low + result.high * wide == a * b
+    low = (a * b) % wide
+    high = a * b >> 64
+    proof:
+        assert a < 0x200000000000000 and b < 0x20000000000000
+        productBelow(a, b, 0x200000000000000, 0x20000000000000)
+        assert a * b < 0x4000000000000000000000000000
+        assert low == (a * b) % wide and high == (a * b) // wide
+        assert low + high * wide == a * b
+        assert 0 <= low
+        assert high * wide <= a * b
+        assert high * wide < 0x4000000000000000000000000000
+        if high >= 0x400000000000:
+            mulLe(0x400000000000, high, wide)
+            assert high * wide >= 0x400000000000 * wide
+            assert 0x400000000000 * wide == 0x4000000000000000000000000000
+            assert false
+        assert high < 0x400000000000
+    return bits.Product(high, low)
+
+fn column5(
+    p0: bits.Product, p1: bits.Product, p2: bits.Product, p3: bits.Product, p4: bits.Product
+) -> Wide:
+    require 0 <= p0.low < wide and 0 <= p0.high < 0x400000000000
+    require 0 <= p1.low < wide and 0 <= p1.high < 0x400000000000
+    require 0 <= p2.low < wide and 0 <= p2.high < 0x400000000000
+    require 0 <= p3.low < wide and 0 <= p3.high < 0x400000000000
+    require 0 <= p4.low < wide and 0 <= p4.high < 0x400000000000
+    ensure 0 <= result.lo < wide and 0 <= result.hi < 0x2000000000000
+    ensure result.lo + result.hi * wide
+        == (p0.low + p0.high * wide)
+            + (p1.low + p1.high * wide)
+            + (p2.low + p2.high * wide)
+            + (p3.low + p3.high * wide)
+            + (p4.low + p4.high * wide)
+    s1 = (p0.low + p1.low) % wide
+    c1: u64 = 1 if s1 < p0.low else 0
+    h1 = (p0.high + p1.high + c1) % wide
+    s2 = (s1 + p2.low) % wide
+    c2: u64 = 1 if s2 < s1 else 0
+    h2 = (h1 + p2.high + c2) % wide
+    s3 = (s2 + p3.low) % wide
+    c3: u64 = 1 if s3 < s2 else 0
+    h3 = (h2 + p3.high + c3) % wide
+    s4 = (s3 + p4.low) % wide
+    c4: u64 = 1 if s4 < s3 else 0
+    h4 = (h3 + p4.high + c4) % wide
+    proof:
+        addCarry(p0.low, p1.low, s1, c1)
+        assert p0.high + p1.high + c1 < wide
+        bits.divided(p0.high + p1.high + c1, wide, 0, p0.high + p1.high + c1)
+        assert h1 == p0.high + p1.high + c1 and h1 < 0x800000000000
+        assert s1 + h1 * wide == (p0.low + p0.high * wide) + (p1.low + p1.high * wide)
+        addCarry(s1, p2.low, s2, c2)
+        assert h1 + p2.high + c2 < wide
+        bits.divided(h1 + p2.high + c2, wide, 0, h1 + p2.high + c2)
+        assert h2 == h1 + p2.high + c2 and h2 < 0x1000000000000
+        assert s2 + h2 * wide
+            == (p0.low + p0.high * wide) + (p1.low + p1.high * wide) + (p2.low + p2.high * wide)
+        addCarry(s2, p3.low, s3, c3)
+        assert h2 + p3.high + c3 < wide
+        bits.divided(h2 + p3.high + c3, wide, 0, h2 + p3.high + c3)
+        assert h3 == h2 + p3.high + c3 and h3 < 0x1000000000000
+        assert s3 + h3 * wide
+            == (p0.low + p0.high * wide)
+                + (p1.low + p1.high * wide)
+                + (p2.low + p2.high * wide)
+                + (p3.low + p3.high * wide)
+        addCarry(s3, p4.low, s4, c4)
+        assert h3 + p4.high + c4 < wide
+        bits.divided(h3 + p4.high + c4, wide, 0, h3 + p4.high + c4)
+        assert h4 == h3 + p4.high + c4 and h4 < 0x2000000000000
+        assert s4 + h4 * wide
+            == (p0.low + p0.high * wide)
+                + (p1.low + p1.high * wide)
+                + (p2.low + p2.high * wide)
+                + (p3.low + p3.high * wide)
+                + (p4.low + p4.high * wide)
+    return Wide(s4, h4)
 
 proof addCarry(x: int, y: int, s: int, c: int):
     require 0 <= x < wide and 0 <= y < wide and 0 <= s < wide
@@ -53,423 +146,539 @@ proof addCarry(x: int, y: int, s: int, c: int):
         assert s < x
         assert c == 1
 
-# Adds two words and a carry that may be more than one.
-fn addStep(x: u64, y: u64, carry: u64) -> Pair:
-    ensure 0 <= result.low < wide and 0 <= result.high < wide
-    ensure result.high == (x + y + carry) // wide
-    ensure result.low == (x + y + carry) % wide
-    s1 = (x + y) % wide
-    c1: u64 = 1 if s1 < x else 0
-    low = (s1 + carry) % wide
-    c2: u64 = 1 if low < s1 else 0
-    high = (c1 + c2) % wide
+fn column3(p0: bits.Product, p1: bits.Product, p2: bits.Product) -> Wide:
+    require 0 <= p0.low < wide and 0 <= p0.high < 0x400000000000
+    require 0 <= p1.low < wide and 0 <= p1.high < 0x400000000000
+    require 0 <= p2.low < wide and 0 <= p2.high < 0x400000000000
+    ensure 0 <= result.lo < wide and 0 <= result.hi < 0x2000000000000
+    ensure result.lo + result.hi * wide
+        == (p0.low + p0.high * wide) + (p1.low + p1.high * wide) + (p2.low + p2.high * wide)
+    s1 = (p0.low + p1.low) % wide
+    c1: u64 = 1 if s1 < p0.low else 0
+    h1 = (p0.high + p1.high + c1) % wide
+    s2 = (s1 + p2.low) % wide
+    c2: u64 = 1 if s2 < s1 else 0
+    h2 = (h1 + p2.high + c2) % wide
     proof:
-        addCarry(x, y, s1, c1)
-        addCarry(s1, carry, low, c2)
-        assert (c1 + c2) * wide + low == x + y + carry
-        modWide(c1 + c2)
-        assert high == c1 + c2
-        bits.divided(x + y + carry, wide, high, low)
-    return Pair(low, high)
+        addCarry(p0.low, p1.low, s1, c1)
+        assert p0.high + p1.high + c1 < wide
+        bits.divided(p0.high + p1.high + c1, wide, 0, p0.high + p1.high + c1)
+        assert h1 == p0.high + p1.high + c1 and h1 < 0x800000000000
+        assert s1 + h1 * wide == (p0.low + p0.high * wide) + (p1.low + p1.high * wide)
+        addCarry(s1, p2.low, s2, c2)
+        assert h1 + p2.high + c2 < wide
+        bits.divided(h1 + p2.high + c2, wide, 0, h1 + p2.high + c2)
+        assert h2 == h1 + p2.high + c2 and h2 < 0x1000000000000
+        assert s2 + h2 * wide
+            == (p0.low + p0.high * wide) + (p1.low + p1.high * wide) + (p2.low + p2.high * wide)
+    return Wide(s2, h2)
 
-fn addStep0(x: u64, y: u64) -> Pair:
-    ensure 0 <= result.low < wide and 0 <= result.high <= 1
-    ensure result.high == (x + y) // wide
-    ensure result.low == (x + y) % wide
-    s = (x + y) % wide
-    c: u64 = 1 if s < x else 0
-    proof:
-        addCarry(x, y, s, c)
-        assert c <= 1
-        bits.divided(x + y, wide, c, s)
-    return Pair(s, c)
+proof addNoCarry(x: int, y: int, c: int, low: int, over: int):
+    require 0 <= x and 0 <= y and 0 <= c <= 1
+    require over * wide + low == x + y + c
+    require 0 <= low < wide and 0 <= over <= 1
+    require x + y + c < wide
+    ensure over == 0 and low == x + y + c
+    if over == 1:
+        assert wide <= over * wide + low
+        assert x + y + c >= wide
+    assert over == 0
+    assert low == x + y + c
 
-fn add4(x0: u64, x1: u64, x2: u64, x3: u64, y0: u64, y1: u64, y2: u64, y3: u64) -> Five:
-    ensure 0 <= result.a < wide and 0 <= result.b < wide
-    ensure 0 <= result.c < wide and 0 <= result.d < wide and 0 <= result.carry <= 1
-    ensure (result.a + result.b * wide + result.c * wide * wide + result.d * wide * wide * wide + result.carry * wide * wide * wide * wide) == (x0 + x1 * wide + x2 * wide * wide + x3 * wide * wide * wide) + (y0 + y1 * wide + y2 * wide * wide + y3 * wide * wide * wide)
-    s0 = addStep0(x0, y0)
-    s1 = addStep(x1, y1, s0.high)
-    s2 = addStep(x2, y2, s1.high)
-    s3 = addStep(x3, y3, s2.high)
-    proof:
-        assert s0.high <= 1 and s1.high <= 1 and s2.high <= 1 and s3.high <= 1
-        assert s0.high * wide + s0.low == x0 + y0
-        assert s1.high * wide + s1.low == x1 + y1 + s0.high
-        assert s2.high * wide + s2.low == x2 + y2 + s1.high
-        assert s3.high * wide + s3.low == x3 + y3 + s2.high
-        assert s0.low + s1.low * wide + s2.low * wide * wide + s3.low * wide * wide * wide
-            + s3.high * wide * wide * wide * wide
-            == x0 + x1 * wide + x2 * wide * wide + x3 * wide * wide * wide
-            + y0 + y1 * wide + y2 * wide * wide + y3 * wide * wide * wide
-    return Five(s0.low, s1.low, s2.low, s3.low, s3.high)
+proof andFull(x: int):
+    require 0 <= x < wide
+    ensure (x & 0xffffffffffffffff) == x
+    bits.bothLow(x, 64)
+    assert bits.two(64) == wide
+    assert 0xffffffffffffffff == wide - 1
+    bits.divided(x, wide, 0, x)
+    assert x % wide == x
 
-fn sub4(x0: u64, x1: u64, x2: u64, x3: u64, y0: u64, y1: u64, y2: u64, y3: u64) -> Five:
-    ensure 0 <= result.a < wide and 0 <= result.b < wide
-    ensure 0 <= result.c < wide and 0 <= result.d < wide and 0 <= result.carry <= 1
-    ensure (result.a + result.b * wide + result.c * wide * wide + result.d * wide * wide * wide) - result.carry * wide * wide * wide * wide
-        == (x0 + x1 * wide + x2 * wide * wide + x3 * wide * wide * wide) - (y0 + y1 * wide + y2 * wide * wide + y3 * wide * wide * wide)
-    d0 = bits.sub64(x0, y0, 0)
-    d1 = bits.sub64(x1, y1, d0.borrow)
-    d2 = bits.sub64(x2, y2, d1.borrow)
-    d3 = bits.sub64(x3, y3, d2.borrow)
-    proof:
-        assert d0.low - d0.borrow * wide == x0 - y0
-        assert d1.low - d1.borrow * wide == x1 - y1 - d0.borrow
-        assert d2.low - d2.borrow * wide == x2 - y2 - d1.borrow
-        assert d3.low - d3.borrow * wide == x3 - y3 - d2.borrow
-        assert d0.low + d1.low * wide + d2.low * wide * wide + d3.low * wide * wide * wide
-            - d3.borrow * wide * wide * wide * wide
-            == x0 + x1 * wide + x2 * wide * wide + x3 * wide * wide * wide
-            - y0 - y1 * wide - y2 * wide * wide - y3 * wide * wide * wide
-    return Five(d0.low, d1.low, d2.low, d3.low, d3.borrow)
+proof lowSplit(x: int):
+    require 0 <= x < wide
+    ensure (x & mask) == x % T
+    bits.bothLow(x, 51)
 
-proof carryFits(a: int, b: int, r: int, c: int, h: int, l: int, q: int, s: int):
-    require 0 <= a < wide and 0 <= b < wide and 0 <= r < wide and 0 <= c < wide
-    require 0 <= h < wide and 0 <= l < wide and h * wide + l == a * b
-    require 0 <= s < wide and 0 <= q <= 2 and q * wide + s == r + l + c
-    ensure h + q < wide
-    if q <= 1:
-        if h >= wide - 1:
-            assert h * wide >= (wide - 1) * wide
-            assert (wide - 1) * wide > (wide - 1) * (wide - 1)
-        assert a * b <= (wide - 1) * (wide - 1)
-        assert h <= wide - 2
-    else:
-        assert q == 2
-        assert r <= wide - 1 and c <= wide - 1
-        assert r + l + c >= 2 * wide
-        assert l >= 2
-        assert a * b <= (wide - 1) * (wide - 1)
-        if h >= wide - 2:
-            assert h * wide >= (wide - 2) * wide
-            assert (wide - 2) * wide > (wide - 1) * (wide - 1) - 2
-        assert h <= wide - 3
+proof splitWord(low: int, high: int, lo: int, c: int):
+    require 0 <= low < wide and 0 <= high < 0x100000
+    require lo == low & mask
+    require c == ((low >> 51) + ((high << 13) % wide)) % wide
+    ensure 0 <= lo < T and 0 <= c < 0x400000000
+    ensure low + high * wide == c * T + lo
+    bits.bothLow(low, 51)
+    assert lo == low % T and lo < T
+    assert (low >> 51) == low // T and (low >> 51) < 0x2000
+    bits.divided(low, T, low >> 51, lo)
+    assert low == (low >> 51) * T + lo
+    assert high << 13 == high * 0x2000
+    assert high * 0x2000 < 0x200000000
+    bits.divided(high * 0x2000, wide, 0, high * 0x2000)
+    assert (high << 13) % wide == high * 0x2000
+    assert (low >> 51) + high * 0x2000 < 0x400000000
+    assert c == (low >> 51) + high * 0x2000
+    assert c < 0x400000000
+    assert high * wide == high * 0x2000 * T
+    assert low + high * wide == c * T + lo
 
-# a * b + r + carry, giving a new limb and a carry.
-fn mulStep(a: u64, b: u64, r: u64, carry: u64) -> Pair:
-    ensure 0 <= result.low < wide and 0 <= result.high < wide
-    ensure result.high * wide + result.low == a * b + r + carry
-    p_lo = (a * b) % wide
-    p_hi = a * b >> 64
-    s1 = (r + p_lo) % wide
-    c1: u64 = 1 if s1 < r else 0
-    low = (s1 + carry) % wide
-    c2: u64 = 1 if low < s1 else 0
-    high = (p_hi + c1 + c2) % wide
+fn carry51(r: Wide) -> u64:
+    require 0 <= r.lo < wide and 0 <= r.hi < 0x2000000000000
+    ensure 0 <= result < 0x4000000000000000
+    ensure result * T + (r.lo & mask) == r.lo + r.hi * wide
+    ensure result == (r.lo + r.hi * wide) // T
+    lo = r.lo >> 51
+    hi = (r.hi << 13) % wide
+    c = (lo + hi) % wide
     proof:
-        assert p_lo == (a * b) % wide
-        assert p_hi == (a * b) // wide
-        assert p_hi * wide + p_lo == a * b
-        addCarry(r, p_lo, s1, c1)
-        addCarry(s1, carry, low, c2)
-        assert (c1 + c2) * wide + low == r + p_lo + carry
-        assert c1 + c2 <= 2
-        carryFits(a, b, r, carry, p_hi, p_lo, c1 + c2, low)
-        assert p_hi + c1 + c2 < wide
-        modWide(p_hi + c1 + c2)
-        assert high == p_hi + c1 + c2
-        assert high * wide + low == a * b + r + carry
-    return Pair(low, high)
+        V = r.lo + r.hi * wide
+        assert 0 <= r.lo < wide and 0 <= r.hi < 0x2000000000000
+        assert 0 <= lo and lo == r.lo // T and lo < 0x2000
+        assert 0 <= r.hi and r.hi < 0x2000000000000
+        assert r.hi * 0x2000 < 0x4000000000000000
+        assert r.hi << 13 == r.hi * 0x2000
+        assert hi == r.hi * 0x2000
+        assert hi < 0x4000000000000000
+        assert lo + hi < 0x4000000000002000
+        bits.divided(lo + hi, wide, 0, lo + hi)
+        assert c == lo + hi
+        assert 0 <= c < 0x4000000000000000
+        bits.bothLow(r.lo, 51)
+        assert (r.lo & mask) == r.lo % T
+        bits.divided(r.lo, T, lo, r.lo & mask)
+        assert r.lo == lo * T + (r.lo & mask)
+        assert r.hi * wide == hi * T
+        assert V == c * T + (r.lo & mask)
+        assert 0 <= (r.lo & mask) < T
+        bits.divided(V, T, c, r.lo & mask)
+        assert c == V // T
+    return c
 
-# Adds a small number s to four words and folds the carry with 38.
-fn foldSmall(x0: u64, x1: u64, x2: u64, x3: u64, s: u64) -> Folded:
-    require s < 0xffffffffffffffdb
-    ensure 0 <= result.a < wide and 0 <= result.b < wide
-    ensure 0 <= result.c < wide and 0 <= result.d < wide and 0 <= result.carry <= 1
-    ensure (result.a + result.b * wide + result.c * wide * wide + result.d * wide * wide * wide) + 2 * result.carry * prime == (x0 + x1 * wide + x2 * wide * wide + x3 * wide * wide * wide) + s
-    e0 = bits.add64(x0, s, 0)
-    e1 = bits.add64(x1, 0, e0.carry)
-    e2 = bits.add64(x2, 0, e1.carry)
-    e3 = bits.add64(x3, 0, e2.carry)
-    y0 = e0.low
-    y1 = e1.low
-    y2 = e2.low
-    y3 = e3.low
-    d = e3.carry
-    s2 = (d * 38) % wide
-    r0 = (y0 + s2) % wide
-    proof:
-        assert e0.carry * wide + y0 == x0 + s
-        assert e1.carry * wide + y1 == x1 + e0.carry
-        assert e2.carry * wide + y2 == x2 + e1.carry
-        assert d * wide + y3 == x3 + e2.carry
-        assert (y0 + y1 * wide + y2 * wide * wide + y3 * wide * wide * wide)
-            + d * wide * wide * wide * wide
-            == x0 + x1 * wide + x2 * wide * wide + x3 * wide * wide * wide + s
-        assert d <= 1
-        assert 38 * d < wide
-        bits.divided(d * 38, wide, 0, d * 38)
-        assert s2 == d * 38
-        assert wide * wide * wide * wide == 38 + 2 * prime
-        if d == 0:
-            assert s2 == 0
-            assert y0 + y1 * wide + y2 * wide * wide + y3 * wide * wide * wide
-                == x0 + x1 * wide + x2 * wide * wide + x3 * wide * wide * wide + s
-            modWide(y0)
-            assert r0 == y0
-            assert (r0 + y1 * wide + y2 * wide * wide + y3 * wide * wide * wide)
-                + 2 * d * prime
-                == x0 + x1 * wide + x2 * wide * wide + x3 * wide * wide * wide + s
-        else:
-            assert d == 1
-            assert (y0 + y1 * wide + y2 * wide * wide + y3 * wide * wide * wide)
-                <= s - 1
-            assert y0 <= y1 * 0 + y2 * 0 + y3 * 0 + y0
-            assert y0 <= s - 1
-            assert s + 37 < wide
-            assert y0 + 38 < wide
-            bits.divided(y0 + 38, wide, 0, y0 + 38)
-            assert r0 == y0 + 38
-            assert (r0 + y1 * wide + y2 * wide * wide + y3 * wide * wide * wide)
-                + 2 * prime
-                == x0 + x1 * wide + x2 * wide * wide + x3 * wide * wide * wide + s
-    return Folded(r0, y1, y2, y3, d)
+proof productColumns(
+    a0: int,
+    a1: int,
+    a2: int,
+    a3: int,
+    a4: int,
+    b0: int,
+    b1: int,
+    b2: int,
+    b3: int,
+    b4: int,
+    r0: int,
+    r1: int,
+    r2: int,
+    r3: int,
+    r4: int
+):
+    require r0 == a0 * b0 + 19 * (a1 * b4 + a2 * b3 + a3 * b2 + a4 * b1)
+    require r1 == a0 * b1 + a1 * b0 + 19 * (a2 * b4 + a3 * b3 + a4 * b2)
+    require r2 == a0 * b2 + a1 * b1 + a2 * b0 + 19 * (a3 * b4 + a4 * b3)
+    require r3 == a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + 19 * a4 * b4
+    require r4 == a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0
+    ensure (
+            (a0 + a1 * T + a2 * T * T + a3 * T * T * T + a4 * T * T * T * T)
+                * (b0 + b1 * T + b2 * T * T + b3 * T * T * T + b4 * T * T * T * T)
+        )
+            % prime
+        == (r0 + r1 * T + r2 * T * T + r3 * T * T * T + r4 * T * T * T * T) % prime
+    A = a0 + a1 * T + a2 * T * T + a3 * T * T * T + a4 * T * T * T * T
+    B = b0 + b1 * T + b2 * T * T + b3 * T * T * T + b4 * T * T * T * T
+    row0 = a0 * b0 + a0 * b1 * T + a0 * b2 * T * T + a0 * b3 * T * T * T + a0 * b4 * T * T * T * T
+    row1 = a1 * b0 * T
+        + a1 * b1 * T * T
+        + a1 * b2 * T * T * T
+        + a1 * b3 * T * T * T * T
+        + a1 * b4 * T * T * T * T * T
+    row2 = a2 * b0 * T * T
+        + a2 * b1 * T * T * T
+        + a2 * b2 * T * T * T * T
+        + a2 * b3 * T * T * T * T * T
+        + a2 * b4 * T * T * T * T * T * T
+    row3 = a3 * b0 * T * T * T
+        + a3 * b1 * T * T * T * T
+        + a3 * b2 * T * T * T * T * T
+        + a3 * b3 * T * T * T * T * T * T
+        + a3 * b4 * T * T * T * T * T * T * T
+    row4 = a4 * b0 * T * T * T * T
+        + a4 * b1 * T * T * T * T * T
+        + a4 * b2 * T * T * T * T * T * T
+        + a4 * b3 * T * T * T * T * T * T * T
+        + a4 * b4 * T * T * T * T * T * T * T * T
+    c0 = a0 * b0
+    c1 = a0 * b1 + a1 * b0
+    c2 = a0 * b2 + a1 * b1 + a2 * b0
+    c3 = a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0
+    c4 = a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0
+    c5 = a1 * b4 + a2 * b3 + a3 * b2 + a4 * b1
+    c6 = a2 * b4 + a3 * b3 + a4 * b2
+    c7 = a3 * b4 + a4 * b3
+    c8 = a4 * b4
+    assert a0 * B == row0
+    assert a1 * T * B == row1
+    assert a2 * T * T * B == row2
+    assert a3 * T * T * T * B == row3
+    assert a4 * T * T * T * T * B == row4
+    assert A * B == row0 + row1 + row2 + row3 + row4
+    assert row0 + row1 + row2 + row3 + row4
+        == c0
+            + c1 * T
+            + c2 * T * T
+            + c3 * T * T * T
+            + c4 * T * T * T * T
+            + c5 * T * T * T * T * T
+            + c6 * T * T * T * T * T * T
+            + c7 * T * T * T * T * T * T * T
+            + c8 * T * T * T * T * T * T * T * T
+    assert T * T * T * T * T == 19 + prime
+    assert c5 * T * T * T * T * T == c5 * (19 + prime)
+    assert c6 * T * T * T * T * T * T == c6 * T * (19 + prime)
+    assert c7 * T * T * T * T * T * T * T == c7 * T * T * (19 + prime)
+    assert c8 * T * T * T * T * T * T * T * T == c8 * T * T * T * (19 + prime)
+    R = r0 + r1 * T + r2 * T * T + r3 * T * T * T + r4 * T * T * T * T
+    K = c5 + c6 * T + c7 * T * T + c8 * T * T * T
+    assert r0 == c0 + 19 * c5
+    assert r1 == c1 + 19 * c6
+    assert r2 == c2 + 19 * c7
+    assert r3 == c3 + 19 * c8
+    assert r4 == c4
+    assert A * B == R + K * prime
+    modular.sameRest(A * B, R, K, prime)
 
-# The product of two four-word numbers, folded modulo prime. All products come
-# first; each row adds their low and high halves in two runs of carries.
-fn mulFold(a0: u64, a1: u64, a2: u64, a3: u64,
-            b0: u64, b1: u64, b2: u64, b3: u64) -> Folded:
-    ensure 0 <= result.a < wide and 0 <= result.b < wide
-    ensure 0 <= result.c < wide and 0 <= result.d < wide and 0 <= result.carry <= 1
-    ensure (result.a + result.b * wide + result.c * wide * wide + result.d * wide * wide * wide) % prime == (a0 + a1 * wide + a2 * wide * wide + a3 * wide * wide * wide) * (b0 + b1 * wide + b2 * wide * wide + b3 * wide * wide * wide) % prime
-    p00 = bits.mul64(a0, b0)
-    p01 = bits.mul64(a0, b1)
-    p02 = bits.mul64(a0, b2)
-    p03 = bits.mul64(a0, b3)
-    p10 = bits.mul64(a1, b0)
-    p11 = bits.mul64(a1, b1)
-    p12 = bits.mul64(a1, b2)
-    p13 = bits.mul64(a1, b3)
-    p20 = bits.mul64(a2, b0)
-    p21 = bits.mul64(a2, b1)
-    p22 = bits.mul64(a2, b2)
-    p23 = bits.mul64(a2, b3)
-    p30 = bits.mul64(a3, b0)
-    p31 = bits.mul64(a3, b1)
-    p32 = bits.mul64(a3, b2)
-    p33 = bits.mul64(a3, b3)
-    x00 = bits.add64(0, p00.low, 0)
-    x01 = bits.add64(0, p01.low, x00.carry)
-    x02 = bits.add64(0, p02.low, x01.carry)
-    x03 = bits.add64(0, p03.low, x02.carry)
-    y01 = bits.add64(x01.low, p00.high, 0)
-    y02 = bits.add64(x02.low, p01.high, y01.carry)
-    y03 = bits.add64(x03.low, p02.high, y02.carry)
-    proof:
-        assert a0 * (b0 + b1 * wide + b2 * wide * wide + b3 * wide * wide * wide) == a0 * b0 + a0 * b1 * wide + a0 * b2 * wide * wide + a0 * b3 * wide * wide * wide
-        low0 = x00.low + y01.low * wide + y02.low * wide * wide + y03.low * wide * wide * wide
-        top0 = p03.high + x03.carry + y03.carry
-        assert low0 + top0 * wide * wide * wide * wide == (0 + 0 * wide + 0 * wide * wide + 0 * wide * wide * wide) + a0 * (b0 + b1 * wide + b2 * wide * wide + b3 * wide * wide * wide)
-        mulLe(a0, wide - 1, (b0 + b1 * wide + b2 * wide * wide + b3 * wide * wide * wide))
-        assert a0 * (b0 + b1 * wide + b2 * wide * wide + b3 * wide * wide * wide) <= (wide - 1) * (wide * wide * wide * wide - 1)
-        assert low0 >= 0 and top0 < wide
-    y = Five(x00.low, y01.low, y02.low, y03.low, p03.high + x03.carry + y03.carry)
-    x10 = bits.add64(y.b, p10.low, 0)
-    x11 = bits.add64(y.c, p11.low, x10.carry)
-    x12 = bits.add64(y.d, p12.low, x11.carry)
-    x13 = bits.add64(y.carry, p13.low, x12.carry)
-    y11 = bits.add64(x11.low, p10.high, 0)
-    y12 = bits.add64(x12.low, p11.high, y11.carry)
-    y13 = bits.add64(x13.low, p12.high, y12.carry)
-    proof:
-        assert a1 * (b0 + b1 * wide + b2 * wide * wide + b3 * wide * wide * wide) == a1 * b0 + a1 * b1 * wide + a1 * b2 * wide * wide + a1 * b3 * wide * wide * wide
-        low1 = x10.low + y11.low * wide + y12.low * wide * wide + y13.low * wide * wide * wide
-        top1 = p13.high + x13.carry + y13.carry
-        assert low1 + top1 * wide * wide * wide * wide == (y.b + y.c * wide + y.d * wide * wide + y.carry * wide * wide * wide) + a1 * (b0 + b1 * wide + b2 * wide * wide + b3 * wide * wide * wide)
-        mulLe(a1, wide - 1, (b0 + b1 * wide + b2 * wide * wide + b3 * wide * wide * wide))
-        assert a1 * (b0 + b1 * wide + b2 * wide * wide + b3 * wide * wide * wide) <= (wide - 1) * (wide * wide * wide * wide - 1)
-        assert low1 >= 0 and top1 < wide
-    z = Five(x10.low, y11.low, y12.low, y13.low, p13.high + x13.carry + y13.carry)
-    x20 = bits.add64(z.b, p20.low, 0)
-    x21 = bits.add64(z.c, p21.low, x20.carry)
-    x22 = bits.add64(z.d, p22.low, x21.carry)
-    x23 = bits.add64(z.carry, p23.low, x22.carry)
-    y21 = bits.add64(x21.low, p20.high, 0)
-    y22 = bits.add64(x22.low, p21.high, y21.carry)
-    y23 = bits.add64(x23.low, p22.high, y22.carry)
-    proof:
-        assert a2 * (b0 + b1 * wide + b2 * wide * wide + b3 * wide * wide * wide) == a2 * b0 + a2 * b1 * wide + a2 * b2 * wide * wide + a2 * b3 * wide * wide * wide
-        low2 = x20.low + y21.low * wide + y22.low * wide * wide + y23.low * wide * wide * wide
-        top2 = p23.high + x23.carry + y23.carry
-        assert low2 + top2 * wide * wide * wide * wide == (z.b + z.c * wide + z.d * wide * wide + z.carry * wide * wide * wide) + a2 * (b0 + b1 * wide + b2 * wide * wide + b3 * wide * wide * wide)
-        mulLe(a2, wide - 1, (b0 + b1 * wide + b2 * wide * wide + b3 * wide * wide * wide))
-        assert a2 * (b0 + b1 * wide + b2 * wide * wide + b3 * wide * wide * wide) <= (wide - 1) * (wide * wide * wide * wide - 1)
-        assert low2 >= 0 and top2 < wide
-    w = Five(x20.low, y21.low, y22.low, y23.low, p23.high + x23.carry + y23.carry)
-    x30 = bits.add64(w.b, p30.low, 0)
-    x31 = bits.add64(w.c, p31.low, x30.carry)
-    x32 = bits.add64(w.d, p32.low, x31.carry)
-    x33 = bits.add64(w.carry, p33.low, x32.carry)
-    y31 = bits.add64(x31.low, p30.high, 0)
-    y32 = bits.add64(x32.low, p31.high, y31.carry)
-    y33 = bits.add64(x33.low, p32.high, y32.carry)
-    proof:
-        assert a3 * (b0 + b1 * wide + b2 * wide * wide + b3 * wide * wide * wide) == a3 * b0 + a3 * b1 * wide + a3 * b2 * wide * wide + a3 * b3 * wide * wide * wide
-        low3 = x30.low + y31.low * wide + y32.low * wide * wide + y33.low * wide * wide * wide
-        top3 = p33.high + x33.carry + y33.carry
-        assert low3 + top3 * wide * wide * wide * wide == (w.b + w.c * wide + w.d * wide * wide + w.carry * wide * wide * wide) + a3 * (b0 + b1 * wide + b2 * wide * wide + b3 * wide * wide * wide)
-        mulLe(a3, wide - 1, (b0 + b1 * wide + b2 * wide * wide + b3 * wide * wide * wide))
-        assert a3 * (b0 + b1 * wide + b2 * wide * wide + b3 * wide * wide * wide) <= (wide - 1) * (wide * wide * wide * wide - 1)
-        assert low3 >= 0 and top3 < wide
-    v = Five(x30.low, y31.low, y32.low, y33.low, p33.high + x33.carry + y33.carry)
-    t0 = y.a
-    t1 = z.a
-    t2 = w.a
-    t3 = v.a
-    t4 = v.b
-    t5 = v.c
-    t6 = v.d
-    t7 = v.carry
-    m4 = bits.mul64(t4, 38)
-    m5 = bits.mul64(t5, 38)
-    m6 = bits.mul64(t6, 38)
-    m7 = bits.mul64(t7, 38)
-    f0 = bits.add64(t0, m4.low, 0)
-    f1 = bits.add64(t1, m5.low, f0.carry)
-    f2 = bits.add64(t2, m6.low, f1.carry)
-    f3 = bits.add64(t3, m7.low, f2.carry)
-    g1 = bits.add64(f1.low, m4.high, 0)
-    g2 = bits.add64(f2.low, m5.high, g1.carry)
-    g3 = bits.add64(f3.low, m6.high, g2.carry)
-    proof:
-        assert m7.high * wide + m7.low == t7 * 38 and t7 * 38 <= 38 * (wide - 1)
-        assert m7.high <= 37
-    r0 = f0.low
-    r1 = g1.low
-    r2 = g2.low
-    r3 = g3.low
-    c = m7.high + f3.carry + g3.carry
-    s = (c * 38) % wide
-    proof:
-        assert (y.a + y.b * wide + y.c * wide * wide + y.d * wide * wide * wide + y.carry * wide * wide * wide * wide) == a0 * (b0 + b1 * wide + b2 * wide * wide + b3 * wide * wide * wide)
-        assert (z.a + z.b * wide + z.c * wide * wide + z.d * wide * wide * wide + z.carry * wide * wide * wide * wide) == y.b + y.c * wide + y.d * wide * wide + y.carry * wide * wide * wide
-            + a1 * (b0 + b1 * wide + b2 * wide * wide + b3 * wide * wide * wide)
-        assert (w.a + w.b * wide + w.c * wide * wide + w.d * wide * wide * wide + w.carry * wide * wide * wide * wide) == z.b + z.c * wide + z.d * wide * wide + z.carry * wide * wide * wide
-            + a2 * (b0 + b1 * wide + b2 * wide * wide + b3 * wide * wide * wide)
-        assert (v.a + v.b * wide + v.c * wide * wide + v.d * wide * wide * wide + v.carry * wide * wide * wide * wide) == w.b + w.c * wide + w.d * wide * wide + w.carry * wide * wide * wide
-            + a3 * (b0 + b1 * wide + b2 * wide * wide + b3 * wide * wide * wide)
-        assert t0 + t1 * wide + t2 * wide * wide + t3 * wide * wide * wide
-            + t4 * wide * wide * wide * wide + t5 * wide * wide * wide * wide * wide
-            + t6 * wide * wide * wide * wide * wide * wide
-            + t7 * wide * wide * wide * wide * wide * wide * wide
-            == (a0 + a1 * wide + a2 * wide * wide + a3 * wide * wide * wide) * (b0 + b1 * wide + b2 * wide * wide + b3 * wide * wide * wide)
-        assert (r0 + r1 * wide + r2 * wide * wide + r3 * wide * wide * wide) + c * wide * wide * wide * wide
-            == t0 + t1 * wide + t2 * wide * wide + t3 * wide * wide * wide
-            + 38 * (t4 + t5 * wide + t6 * wide * wide + t7 * wide * wide * wide)
-        assert c <= 39
-        assert 39 * 38 < wide
-        assert c * 38 < wide
-        bits.divided(c * 38, wide, 0, c * 38)
-        assert s == c * 38
-    folded = foldSmall(r0, r1, r2, r3, s)
-    proof:
-        H = t4 + t5 * wide + t6 * wide * wide + t7 * wide * wide * wide
-        assert (folded.a + folded.b * wide + folded.c * wide * wide + folded.d * wide * wide * wide) + 2 * folded.carry * prime == (r0 + r1 * wide + r2 * wide * wide + r3 * wide * wide * wide) + s
-        assert (r0 + r1 * wide + r2 * wide * wide + r3 * wide * wide * wide) + c * wide * wide * wide * wide
-            == t0 + t1 * wide + t2 * wide * wide + t3 * wide * wide * wide + 38 * H
-        assert wide * wide * wide * wide == 38 + 2 * prime
-        assert (a0 + a1 * wide + a2 * wide * wide + a3 * wide * wide * wide) * (b0 + b1 * wide + b2 * wide * wide + b3 * wide * wide * wide)
-            == (folded.a + folded.b * wide + folded.c * wide * wide + folded.d * wide * wide * wide) + 2 * (H + c + folded.carry) * prime
-        modular.sameRest((a0 + a1 * wide + a2 * wide * wide + a3 * wide * wide * wide) * (b0 + b1 * wide + b2 * wide * wide + b3 * wide * wide * wide),
-            (folded.a + folded.b * wide + folded.c * wide * wide + folded.d * wide * wide * wide),
-            2 * (H + c + folded.carry), prime)
-    return folded
+proof squareColumns(
+    a0: int, a1: int, a2: int, a3: int, a4: int, r0: int, r1: int, r2: int, r3: int, r4: int
+):
+    require r0 == a0 * a0 + 38 * a1 * a4 + 38 * a2 * a3
+    require r1 == 2 * a0 * a1 + 38 * a2 * a4 + 19 * a3 * a3
+    require r2 == 2 * a0 * a2 + a1 * a1 + 38 * a3 * a4
+    require r3 == 2 * a0 * a3 + 2 * a1 * a2 + 19 * a4 * a4
+    require r4 == 2 * a0 * a4 + 2 * a1 * a3 + a2 * a2
+    ensure (
+            (a0 + a1 * T + a2 * T * T + a3 * T * T * T + a4 * T * T * T * T)
+                * (a0 + a1 * T + a2 * T * T + a3 * T * T * T + a4 * T * T * T * T)
+        )
+            % prime
+        == (r0 + r1 * T + r2 * T * T + r3 * T * T * T + r4 * T * T * T * T) % prime
+    A = a0 + a1 * T + a2 * T * T + a3 * T * T * T + a4 * T * T * T * T
+    c0 = a0 * a0
+    c1 = 2 * a0 * a1
+    c2 = 2 * a0 * a2 + a1 * a1
+    c3 = 2 * a0 * a3 + 2 * a1 * a2
+    c4 = 2 * a0 * a4 + 2 * a1 * a3 + a2 * a2
+    c5 = 2 * a1 * a4 + 2 * a2 * a3
+    c6 = 2 * a2 * a4 + a3 * a3
+    c7 = 2 * a3 * a4
+    c8 = a4 * a4
+    assert T * T * T * T * T == 19 + prime
+    assert A * A
+        == c0
+            + c1 * T
+            + c2 * T * T
+            + c3 * T * T * T
+            + c4 * T * T * T * T
+            + c5 * T * T * T * T * T
+            + c6 * T * T * T * T * T * T
+            + c7 * T * T * T * T * T * T * T
+            + c8 * T * T * T * T * T * T * T * T
+    assert c5 * T * T * T * T * T == c5 * (19 + prime)
+    assert c6 * T * T * T * T * T * T == c6 * T * (19 + prime)
+    assert c7 * T * T * T * T * T * T * T == c7 * T * T * (19 + prime)
+    assert c8 * T * T * T * T * T * T * T * T == c8 * T * T * T * (19 + prime)
+    R = r0 + r1 * T + r2 * T * T + r3 * T * T * T + r4 * T * T * T * T
+    K = c5 + c6 * T + c7 * T * T + c8 * T * T * T
+    assert r0 == c0 + 19 * c5
+    assert r1 == c1 + 19 * c6
+    assert r2 == c2 + 19 * c7
+    assert r3 == c3 + 19 * c8
+    assert r4 == c4
+    assert A * A == R + K * prime
+    modular.sameRest(A * A, R, K, prime)
+
+proof onlyZero(a: int, b: int, c: int, d: int, e: int):
+    require 0 <= a < T and 0 <= b < T and 0 <= c < T and 0 <= d < T and 0 <= e < T
+    ensure (a == 0 and b == 0 and c == 0 and d == 0 and e == 0)
+        == (a + b * T + c * T * T + d * T * T * T + e * T * T * T * T == 0)
+    if a != 0:
+        assert a >= 1
+        assert b * T >= 0 and c * T * T >= 0 and d * T * T * T >= 0 and e * T * T * T * T >= 0
+    elif b != 0:
+        assert b >= 1
+        assert c * T * T >= 0 and d * T * T * T >= 0 and e * T * T * T * T >= 0
+        assert b * T >= T
+    elif c != 0:
+        assert c >= 1
+        assert d * T * T * T >= 0 and e * T * T * T * T >= 0
+        assert c * T * T >= T * T
+    elif d != 0:
+        assert d >= 1
+        assert e * T * T * T * T >= 0
+        assert d * T * T * T >= T * T * T
+    elif e != 0:
+        assert e >= 1
+        assert e * T * T * T * T >= T * T * T * T
 
 proof modWide(x: int):
     require 0 <= x < wide
     ensure x % wide == x
     bits.divided(x, wide, 0, x)
 
-proof onlyZero(a: int, b: int, c: int, d: int):
-    require 0 <= a < wide and 0 <= b < wide and 0 <= c < wide and 0 <= d < wide
-    ensure (a == 0 and b == 0 and c == 0 and d == 0)
-        == (a + b * wide + c * wide * wide + d * wide * wide * wide == 0)
-    if a != 0:
-        assert a >= 1
-        assert b * wide >= 0 and c * wide * wide >= 0 and d * wide * wide * wide >= 0
-    elif b != 0:
-        assert b >= 1
-        assert c * wide * wide >= 0 and d * wide * wide * wide >= 0
-        assert b * wide >= wide
-    elif c != 0:
-        assert c >= 1
-        assert d * wide * wide * wide >= 0
-        assert c * wide * wide >= wide * wide
-    elif d != 0:
-        assert d >= 1
-        assert d * wide * wide * wide >= wide * wide * wide
-
-# Reduces four words to their number below prime.
-fn reduceCanonical(a: u64, b: u64, c: u64, d: u64) -> Four:
-    ensure 0 <= result.a < wide and 0 <= result.b < wide
-    ensure 0 <= result.c < wide and 0 <= result.d < wide
-    ensure result.a + result.b * wide + result.c * wide * wide + result.d * wide * wide * wide
-        == (a + b * wide + c * wide * wide + d * wide * wide * wide) % prime
-    ensure result.a + result.b * wide + result.c * wide * wide + result.d * wide * wide * wide < prime
-    h = d >> 63
-    d0 = d & 0x7fffffffffffffff
-    s = (h * 19) % wide
-    t = add4(a, b, c, d0, s, 0, 0, 0)
+fn reduceCanonical(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> Reduced:
+    require 0 <= a0 < limbLimit and 0 <= a1 < limbLimit and 0 <= a2 < limbLimit
+    require 0 <= a3 < limbLimit and 0 <= a4 < limbLimit
+    ensure 0 <= result.a < T and 0 <= result.b < T and 0 <= result.c < T
+    ensure 0 <= result.d < T and 0 <= result.e < T
+    ensure result.a
+            + result.b * T
+            + result.c * T * T
+            + result.d * T * T * T
+            + result.e * T * T * T * T
+        == (a0 + a1 * T + a2 * T * T + a3 * T * T * T + a4 * T * T * T * T) % prime
+    p = propagate(a0, a1, a2, a3, a4)
+    t0 = (p.a + 19) % wide
+    c0 = t0 >> 51
+    t1 = (p.b + c0) % wide
+    c1 = t1 >> 51
+    t2 = (p.c + c1) % wide
+    c2 = t2 >> 51
+    t3 = (p.d + c2) % wide
+    c3 = t3 >> 51
+    t4 = (p.e + c3) % wide
+    c = t4 >> 51
+    v0 = (p.a + 19 * c) % wide
+    r0 = v0 & mask
+    k0 = v0 >> 51
+    v1 = (p.b + k0) % wide
+    r1 = v1 & mask
+    k1 = v1 >> 51
+    v2 = (p.c + k1) % wide
+    r2 = v2 & mask
+    k2 = v2 >> 51
+    v3 = (p.d + k2) % wide
+    r3 = v3 & mask
+    k3 = v3 >> 51
+    v4 = (p.e + k3) % wide
+    r4 = v4 & mask
+    k4 = v4 >> 51
     proof:
-        assert h == 0 or h == 1
-        bits.bothLow(d, 63)
-        assert 0x8000000000000000 == bits.two(63)
-        assert d0 == d % 0x8000000000000000
-        assert h == d // 0x8000000000000000
-        bits.divided(d, 0x8000000000000000, h, d0)
-        assert d == d0 + h * 0x8000000000000000
-        assert d0 < 0x8000000000000000
-        assert 0x8000000000000000 * wide * wide * wide == 0x8000000000000000000000000000000000000000000000000000000000000000
-        assert 0x8000000000000000 * wide * wide * wide == 19 + prime
-        assert a + b * wide + c * wide * wide + d0 * wide * wide * wide < 0x8000000000000000 * wide * wide * wide
-        assert h * 19 < wide
-        bits.divided(h * 19, wide, 0, h * 19)
-        assert s == h * 19
-        assert (t.a + t.b * wide + t.c * wide * wide + t.d * wide * wide * wide)
-            + t.carry * wide * wide * wide * wide
-            == a + b * wide + c * wide * wide + d0 * wide * wide * wide + s
-        assert t.carry == 0
-        assert a + b * wide + c * wide * wide + d * wide * wide * wide
-            == t.a + t.b * wide + t.c * wide * wide + t.d * wide * wide * wide + h * prime
-    z = sub4(t.a, t.b, t.c, t.d, 0xffffffffffffffed, 0xffffffffffffffff, 0xffffffffffffffff, 0x7fffffffffffffff)
-    b0 = z.carry
-    proof:
-        assert 0xffffffffffffffed + 0xffffffffffffffff * wide
-            + 0xffffffffffffffff * wide * wide + 0x7fffffffffffffff * wide * wide * wide == prime
-        assert (z.a + z.b * wide + z.c * wide * wide + z.d * wide * wide * wide)
-            - b0 * wide * wide * wide * wide
-            == t.a + t.b * wide + t.c * wide * wide + t.d * wide * wide * wide - prime
-    inv = 1 - b0
-    r0 = (z.a * inv + t.a * b0) % wide
-    r1 = (z.b * inv + t.b * b0) % wide
-    r2 = (z.c * inv + t.c * b0) % wide
-    r3 = (z.d * inv + t.d * b0) % wide
-    proof:
-        if b0 == 0:
-            assert inv == 1
-            modWide(z.a)
-            modWide(z.b)
-            modWide(z.c)
-            modWide(z.d)
-            assert r0 == z.a and r1 == z.b and r2 == z.c and r3 == z.d
-            assert t.a + t.b * wide + t.c * wide * wide + t.d * wide * wide * wide >= prime
-            assert (z.a + z.b * wide + z.c * wide * wide + z.d * wide * wide * wide)
-                == t.a + t.b * wide + t.c * wide * wide + t.d * wide * wide * wide - prime
-            assert (z.a + z.b * wide + z.c * wide * wide + z.d * wide * wide * wide) < prime
-            bits.divided(a + b * wide + c * wide * wide + d * wide * wide * wide, prime,
-                1 + h, r0 + r1 * wide + r2 * wide * wide + r3 * wide * wide * wide)
+        A = a0 + a1 * T + a2 * T * T + a3 * T * T * T + a4 * T * T * T * T
+        P = p.a + p.b * T + p.c * T * T + p.d * T * T * T + p.e * T * T * T * T
+        assert p.a < T + 64 and p.b < T + 64 and p.c < T + 64
+        assert p.d < T + 64 and p.e < T + 64
+        assert P % prime == A % prime
+        assert P >= 0
+        assert P < T * T * T * T * T + 128 * T * T * T * T
+        assert T * T * T * T * T == 19 + prime
+        assert p.a + 19 < 2 * T and p.a + 19 < wide
+        bits.divided(p.a + 19, wide, 0, p.a + 19)
+        assert 0 <= t0 and t0 == p.a + 19 and t0 < 2 * T
+        bits.bothLow(t0, 51)
+        assert (t0 & mask) == t0 % T and c0 == t0 // T and c0 <= 1
+        bits.divided(t0, T, c0, t0 & mask)
+        assert t0 == c0 * T + (t0 & mask) and (t0 & mask) < T
+        assert p.b + c0 < 2 * T and p.b + c0 < wide
+        bits.divided(p.b + c0, wide, 0, p.b + c0)
+        assert 0 <= t1 and t1 == p.b + c0 and t1 < 2 * T
+        bits.bothLow(t1, 51)
+        assert (t1 & mask) == t1 % T and c1 == t1 // T and c1 <= 1
+        bits.divided(t1, T, c1, t1 & mask)
+        assert t1 == c1 * T + (t1 & mask) and (t1 & mask) < T
+        assert p.c + c1 < 2 * T and p.c + c1 < wide
+        bits.divided(p.c + c1, wide, 0, p.c + c1)
+        assert 0 <= t2 and t2 == p.c + c1 and t2 < 2 * T
+        bits.bothLow(t2, 51)
+        assert (t2 & mask) == t2 % T and c2 == t2 // T and c2 <= 1
+        bits.divided(t2, T, c2, t2 & mask)
+        assert t2 == c2 * T + (t2 & mask) and (t2 & mask) < T
+        assert p.d + c2 < 2 * T and p.d + c2 < wide
+        bits.divided(p.d + c2, wide, 0, p.d + c2)
+        assert 0 <= t3 and t3 == p.d + c2 and t3 < 2 * T
+        bits.bothLow(t3, 51)
+        assert (t3 & mask) == t3 % T and c3 == t3 // T and c3 <= 1
+        bits.divided(t3, T, c3, t3 & mask)
+        assert t3 == c3 * T + (t3 & mask) and (t3 & mask) < T
+        assert p.e + c3 < 2 * T and p.e + c3 < wide
+        bits.divided(p.e + c3, wide, 0, p.e + c3)
+        assert 0 <= t4 and t4 == p.e + c3 and t4 < 2 * T
+        bits.bothLow(t4, 51)
+        assert (t4 & mask) == t4 % T and c == t4 // T and c <= 1
+        bits.divided(t4, T, c, t4 & mask)
+        assert t4 == c * T + (t4 & mask) and (t4 & mask) < T
+        Lw = (t0 & mask)
+            + (t1 & mask) * T
+            + (t2 & mask) * T * T
+            + (t3 & mask) * T * T * T
+            + (t4 & mask) * T * T * T * T
+        assert (T - 1) * (1 + T + T * T + T * T * T + T * T * T * T) == T * T * T * T * T - 1
+        assert 0 <= Lw < T * T * T * T * T
+        assert P + 19 == Lw + c * T * T * T * T * T
+        bits.divided(P + 19, T * T * T * T * T, c, Lw)
+        assert c == (P + 19) // (T * T * T * T * T)
+        assert P + 19 < 2 * T * T * T * T * T
+        assert p.a + 19 * c < 2 * T and p.a + 19 * c < wide
+        bits.divided(p.a + 19 * c, wide, 0, p.a + 19 * c)
+        assert 0 <= v0 and v0 == p.a + 19 * c and v0 < 2 * T
+        bits.bothLow(v0, 51)
+        assert r0 == v0 % T and k0 == v0 // T and k0 <= 1
+        bits.divided(v0, T, k0, r0)
+        assert v0 == k0 * T + r0 and r0 < T
+        assert p.b + k0 < 2 * T and p.b + k0 < wide
+        bits.divided(p.b + k0, wide, 0, p.b + k0)
+        assert 0 <= v1 and v1 == p.b + k0 and v1 < 2 * T
+        bits.bothLow(v1, 51)
+        assert r1 == v1 % T and k1 == v1 // T and k1 <= 1
+        bits.divided(v1, T, k1, r1)
+        assert v1 == k1 * T + r1 and r1 < T
+        assert p.c + k1 < 2 * T and p.c + k1 < wide
+        bits.divided(p.c + k1, wide, 0, p.c + k1)
+        assert 0 <= v2 and v2 == p.c + k1 and v2 < 2 * T
+        bits.bothLow(v2, 51)
+        assert r2 == v2 % T and k2 == v2 // T and k2 <= 1
+        bits.divided(v2, T, k2, r2)
+        assert v2 == k2 * T + r2 and r2 < T
+        assert p.d + k2 < 2 * T and p.d + k2 < wide
+        bits.divided(p.d + k2, wide, 0, p.d + k2)
+        assert 0 <= v3 and v3 == p.d + k2 and v3 < 2 * T
+        bits.bothLow(v3, 51)
+        assert r3 == v3 % T and k3 == v3 // T and k3 <= 1
+        bits.divided(v3, T, k3, r3)
+        assert v3 == k3 * T + r3 and r3 < T
+        assert p.e + k3 < 2 * T and p.e + k3 < wide
+        bits.divided(p.e + k3, wide, 0, p.e + k3)
+        assert 0 <= v4 and v4 == p.e + k3 and v4 < 2 * T
+        bits.bothLow(v4, 51)
+        assert r4 == v4 % T and k4 == v4 // T and k4 <= 1
+        bits.divided(v4, T, k4, r4)
+        assert v4 == k4 * T + r4 and r4 < T
+        R = r0 + r1 * T + r2 * T * T + r3 * T * T * T + r4 * T * T * T * T
+        assert 0 <= R < T * T * T * T * T
+        assert P + 19 * c == R + k4 * T * T * T * T * T
+        if c == 0:
+            assert P + 19 < T * T * T * T * T
+            assert P < T * T * T * T * T - 19
+            assert T * T * T * T * T - 19 == prime
+            assert P < prime
+            assert R + k4 * T * T * T * T * T < T * T * T * T * T
+            assert k4 == 0
+            assert R == P
+            assert R < prime
         else:
-            assert b0 == 1
-            assert 1 - b0 == 0
-            bits.divided(0, wide, 0, 0)
-            assert inv == 0
-            modWide(t.a)
-            modWide(t.b)
-            modWide(t.c)
-            modWide(t.d)
-            assert r0 == t.a and r1 == t.b and r2 == t.c and r3 == t.d
-            assert t.a + t.b * wide + t.c * wide * wide + t.d * wide * wide * wide < prime
-            bits.divided(a + b * wide + c * wide * wide + d * wide * wide * wide, prime,
-                h, r0 + r1 * wide + r2 * wide * wide + r3 * wide * wide * wide)
-    return Four(r0, r1, r2, r3)
+            assert c == 1
+            assert P + 19 >= T * T * T * T * T
+            assert P + 19 < 2 * T * T * T * T * T
+            assert R + k4 * T * T * T * T * T >= T * T * T * T * T
+            assert k4 == 1
+            assert R == P - prime
+            assert 128 * T * T * T * T + 19 < prime
+            assert R < 128 * T * T * T * T + 19
+            assert R < prime
+        assert R < prime
+        modular.smallRest(R, prime)
+        assert R % prime == R
+        modular.sameRest(P, R, c, prime)
+        assert R % prime == P % prime
+        assert R % prime == A % prime
+        assert R == A % prime
+    return Reduced(r0, r1, r2, r3, r4)
+
+fn propagate(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> Reduced:
+    require 0 <= a0 < 0x20000000000000 and 0 <= a1 < 0x20000000000000
+    require 0 <= a2 < 0x20000000000000 and 0 <= a3 < 0x20000000000000
+    require 0 <= a4 < 0x20000000000000
+    ensure 0 <= result.a < 0x8000000000040 and 0 <= result.b < 0x8000000000040
+    ensure 0 <= result.c < 0x8000000000040 and 0 <= result.d < 0x8000000000040
+    ensure 0 <= result.e < 0x8000000000040
+    ensure (
+            result.a
+                + result.b * T
+                + result.c * T * T
+                + result.d * T * T * T
+                + result.e * T * T * T * T
+        )
+            % prime
+        == (a0 + a1 * T + a2 * T * T + a3 * T * T * T + a4 * T * T * T * T) % prime
+    d0 = a0 >> 51
+    d1 = a1 >> 51
+    d2 = a2 >> 51
+    d3 = a3 >> 51
+    d4 = a4 >> 51
+    l0 = ((a0 & mask) + (19 * d4) % wide) % wide
+    l1 = ((a1 & mask) + d0) % wide
+    l2 = ((a2 & mask) + d1) % wide
+    l3 = ((a3 & mask) + d2) % wide
+    l4 = ((a4 & mask) + d3) % wide
+    proof:
+        bits.bothLow(a0, 51)
+        bits.bothLow(a1, 51)
+        bits.bothLow(a2, 51)
+        bits.bothLow(a3, 51)
+        bits.bothLow(a4, 51)
+        assert (a0 & mask) == a0 % T and (a1 & mask) == a1 % T
+        assert (a2 & mask) == a2 % T and (a3 & mask) == a3 % T
+        assert (a4 & mask) == a4 % T
+        assert d0 == a0 // T and d1 == a1 // T and d2 == a2 // T
+        assert d3 == a3 // T and d4 == a4 // T
+        assert d0 < 4 and d1 < 4 and d2 < 4 and d3 < 4 and d4 < 4
+        bits.divided(a0, T, d0, a0 & mask)
+        bits.divided(a1, T, d1, a1 & mask)
+        bits.divided(a2, T, d2, a2 & mask)
+        bits.divided(a3, T, d3, a3 & mask)
+        bits.divided(a4, T, d4, a4 & mask)
+        assert a0 == d0 * T + (a0 & mask)
+        assert a1 == d1 * T + (a1 & mask)
+        assert a2 == d2 * T + (a2 & mask)
+        assert a3 == d3 * T + (a3 & mask)
+        assert a4 == d4 * T + (a4 & mask)
+        assert 19 * d4 < wide
+        bits.divided(19 * d4, wide, 0, 19 * d4)
+        assert (a0 & mask) + 19 * d4 < T + 64
+        bits.divided((a0 & mask) + 19 * d4, wide, 0, (a0 & mask) + 19 * d4)
+        assert l0 == (a0 & mask) + 19 * d4 and l0 < T + 64
+        assert (a1 & mask) + d0 < T + 4
+        bits.divided((a1 & mask) + d0, wide, 0, (a1 & mask) + d0)
+        assert l1 == (a1 & mask) + d0 and l1 < T + 4
+        assert (a2 & mask) + d1 < T + 4
+        bits.divided((a2 & mask) + d1, wide, 0, (a2 & mask) + d1)
+        assert l2 == (a2 & mask) + d1 and l2 < T + 4
+        assert (a3 & mask) + d2 < T + 4
+        bits.divided((a3 & mask) + d2, wide, 0, (a3 & mask) + d2)
+        assert l3 == (a3 & mask) + d2 and l3 < T + 4
+        assert (a4 & mask) + d3 < T + 4
+        bits.divided((a4 & mask) + d3, wide, 0, (a4 & mask) + d3)
+        assert l4 == (a4 & mask) + d3 and l4 < T + 4
+        carryRest(a0, a1, a2, a3, a4, d0, d1, d2, d3, d4, l0, l1, l2, l3, l4)
+    return Reduced(l0, l1, l2, l3, l4)
+
+proof carryRest(
+    r0: int,
+    r1: int,
+    r2: int,
+    r3: int,
+    r4: int,
+    c0: int,
+    c1: int,
+    c2: int,
+    c3: int,
+    c4: int,
+    rr0: int,
+    rr1: int,
+    rr2: int,
+    rr3: int,
+    rr4: int
+):
+    require rr0 == r0 - c0 * T + 19 * c4
+    require rr1 == r1 - c1 * T + c0
+    require rr2 == r2 - c2 * T + c1
+    require rr3 == r3 - c3 * T + c2
+    require rr4 == r4 - c4 * T + c3
+    ensure (r0 + r1 * T + r2 * T * T + r3 * T * T * T + r4 * T * T * T * T) % prime
+        == (rr0 + rr1 * T + rr2 * T * T + rr3 * T * T * T + rr4 * T * T * T * T) % prime
+    R = r0 + r1 * T + r2 * T * T + r3 * T * T * T + r4 * T * T * T * T
+    RR = rr0 + rr1 * T + rr2 * T * T + rr3 * T * T * T + rr4 * T * T * T * T
+    assert T * T * T * T * T == 19 + prime
+    assert R
+        == (rr0 + c0 * T - 19 * c4)
+            + (rr1 + c1 * T - c0) * T
+            + (rr2 + c2 * T - c1) * T * T
+            + (rr3 + c3 * T - c2) * T * T * T
+            + (rr4 + c4 * T - c3) * T * T * T * T
+    assert R == RR + c4 * (T * T * T * T * T - 19)
+    assert R == RR + c4 * prime
+    modular.sameRest(R, RR, c4, prime)
