@@ -3,6 +3,7 @@ package prover
 import (
 	"fmt"
 	"math/big"
+	"slices"
 
 	"github.com/saru-lang/saru/pkg/kernel"
 )
@@ -146,24 +147,27 @@ func (s *search) concrete(k known, try maker) (known bool, end *result) {
 	if len(t.Free()) == 0 {
 		return false, nil
 	}
-	args := make([]*kernel.Term, len(t.Args))
+	args, plan := make([]*kernel.Term, len(t.Args)), plan{map[int]*kernel.Term{}, map[int]*kernel.Term{}}
 	for i, a := range t.Args {
 		if len(a.Free()) == 0 {
 			args[i] = a
 			continue
 		}
-		for _, m := range s.eq.group(s.eq.rootOf(a)) {
-			if len(m.Free()) == 0 {
-				args[i] = m
-				break
-			}
-		}
-		if args[i] == nil && a.Sort == kernel.Int {
+		if args[i] = s.plainly(a); args[i] == nil && a.Sort == kernel.Int {
 			args[i] = s.amount(a)
 		}
-		if args[i] == nil {
+		if args[i] == nil && !(s.goal[t.Key()] && s.canBuild(a, plan)) {
 			return false, nil
 		}
+	}
+	for i, a := range t.Args {
+		if args[i] != nil {
+			continue
+		}
+		if r := s.build(a, plan, k.gen); r != nil {
+			return true, r
+		}
+		args[i] = s.plainly(a)
 	}
 	u := &kernel.Term{Op: t.Op, Sort: t.Sort, Name: t.Name, Args: args, Variant: t.Variant, Index: t.Index}
 	name := fmt.Sprintf("concrete:%d:%d", t.Key(), u.Key())
@@ -189,6 +193,87 @@ func (s *search) concrete(k known, try maker) (known bool, end *result) {
 		hyps[i] = id
 	}
 	return true, try(name, k.gen, &kernel.Step{Rule: kernel.Congruence, Hyps: hyps, Terms: []*kernel.Term{t, u}})
+}
+
+// plainly gives a term without variables that t is known to equal, or nil.
+func (s *search) plainly(t *kernel.Term) *kernel.Term {
+	if len(t.Free()) == 0 {
+		return t
+	}
+	for _, m := range s.eq.group(s.eq.rootOf(t)) {
+		if len(m.Free()) == 0 {
+			return m
+		}
+	}
+	return nil
+}
+
+// plan says from which equal term, whose parts all are known, each of some terms is
+// put together without variables.
+type plan struct {
+	terms map[int]*kernel.Term
+	// classes has the same for each class of equal terms that was looked at, or nil
+	// for one that has no such term or is being looked at.
+	classes map[int]*kernel.Term
+}
+
+// canBuild plans how to write t, such as a list of values that have names, without
+// variables. It says no if something in it is not known.
+func (s *search) canBuild(t *kernel.Term, p plan) bool {
+	if s.looks++; s.plainly(t) != nil {
+		return true
+	}
+	if t.Sort == kernel.Bool {
+		return false // equal truths are not in classes
+	}
+	k := s.eq.find(t)
+	from, been := p.classes[k]
+	if !been {
+		p.classes[k] = nil
+		for _, m := range s.eq.group(s.eq.rootOf(t)) {
+			if made(m) && !slices.ContainsFunc(m.Args, func(a *kernel.Term) bool { return !s.canBuild(a, p) }) {
+				from = m
+				break
+			}
+		}
+		p.classes[k] = from
+	}
+	if from != nil {
+		p.terms[t.Key()] = from
+	}
+	return from != nil
+}
+
+// made says that a term is made of its arguments, so that it can be written without
+// variables if they can.
+func made(t *kernel.Term) bool {
+	switch t.Op {
+	case kernel.OpPush, kernel.OpConcat, kernel.OpCon, kernel.OpApp:
+		return true
+	}
+	return false
+}
+
+// build derives, as planned, that t equals a term without variables.
+func (s *search) build(t *kernel.Term, p plan, gen int) *result {
+	if s.plainly(t) != nil {
+		return nil
+	}
+	m := p.terms[t.Key()]
+	hyps, args := make([]int, len(m.Args)), make([]*kernel.Term, len(m.Args))
+	for i, a := range m.Args {
+		if r := s.build(a, p, gen); r != nil {
+			return r
+		}
+		args[i] = s.plainly(a)
+		id, r := s.link(a, args[i], gen)
+		if r != nil {
+			return r
+		}
+		hyps[i] = id
+	}
+	u := &kernel.Term{Op: m.Op, Sort: m.Sort, Name: m.Name, Args: args, Variant: m.Variant, Index: m.Index}
+	return s.take(&kernel.Step{Rule: kernel.Congruence, Hyps: hyps, Terms: []*kernel.Term{m, u}}, gen)
 }
 
 // fewRounds is how often a call may repeat itself that is worked out although

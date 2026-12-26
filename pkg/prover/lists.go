@@ -191,3 +191,73 @@ func (s *search) slice(k known, try maker) *result {
 	}
 	return nil
 }
+
+// mostJoined is how deep ownParts looks into a list.
+const mostJoined = 4
+
+// ownParts says that a list is joined from slices of itself, as xs is where
+// xs == [xs[0]] + xs[1:]. A read of it leads to one of the slice and that to one of
+// the list, at the same place under a longer name, and so on for ever.
+func (s *search) ownParts(list, t *kernel.Term, depth int) bool {
+	if t.Op != kernel.OpPush && t.Op != kernel.OpConcat || depth == mostJoined {
+		return false
+	}
+	for _, a := range t.Args {
+		if a.Sort != t.Sort {
+			continue // the element that is pushed
+		}
+		for _, m := range s.eq.group(s.eq.rootOf(a)) {
+			if m.Op == kernel.OpSlice && s.eq.find(m.Args[0]) == s.eq.find(list) || s.ownParts(list, m, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// known writes a sum with the numbers that its parts are known to be, which tells
+// that two names are for one place.
+func (s *search) known(t *kernel.Term) *kernel.Term {
+	p := t.Poly()
+	parts, changed := make([]*kernel.Term, 0, len(p.Parts)+1), false
+	for _, x := range p.Parts {
+		n := x.Atom
+		for _, m := range s.eq.group(s.eq.rootOf(n)) {
+			if m.Op == kernel.OpNum || m.Op == kernel.OpAdd {
+				if is := s.amount(m); is != nil {
+					n, changed = is, true
+					break
+				}
+			}
+		}
+		parts = append(parts, kernel.Mul(kernel.BigNum(x.By), n))
+	}
+	if !changed {
+		return t
+	}
+	return kernel.Add(append(parts, kernel.BigNum(p.Const))...)
+}
+
+// read notes that t reads the list l at a place.
+func (s *search) read(l *kernel.Term, at int, t *kernel.Term) {
+	k := [2]int{l.Key(), at}
+	s.reads[k] = t
+	s.undo = append(s.undo, func() { delete(s.reads, k) })
+}
+
+// sameRead says that two reads of equal lists at one place, for which they have other
+// names, give the same.
+func (s *search) sameRead(a, b *kernel.Term, gen int, try maker) *result {
+	if s.eq.find(a) == s.eq.find(b) || a.Sort == kernel.Bool {
+		return nil
+	}
+	name := fmt.Sprintf("eq:%d:%d", a.Key(), b.Key())
+	if s.lemmas[name] {
+		return nil
+	}
+	id, r := s.link(a.Args[0], b.Args[0], gen)
+	if r != nil {
+		return r
+	}
+	return try(name, gen, &kernel.Step{Rule: kernel.Congruence, Hyps: []int{id, -1}, Terms: []*kernel.Term{a, b}})
+}
