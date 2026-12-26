@@ -244,7 +244,28 @@ type random struct {
 // matches, loops over lists and bytes, loops of a few rounds, and words.
 func randomProgram(r *rand.Rand) string {
 	g := &random{Rand: r}
-	g.WriteString(`type Point(x: int, y: int, on: bool)
+	g.WriteString(`use std.cmp
+use std.ops
+type Point(x: int, y: int, on: bool)
+type Size(n: int, m: int) implements cmp.Ordered, ops.Minus, ops.Negative, ops.Plus, ops.Times:
+    fn plus(self, b: Size) -> Size:
+        return Size((self.n + b.n) % 1001, self.m + b.m)
+    fn plus(self, p: Point) -> Point:
+        return Point((self.n + p.x) % 1001, (self.m + p.y) % 1001, not p.on)
+    fn minus(self, b: Size) -> Size:
+        return Size((self.n - b.n) % 1001, self.m - b.m)
+    fn times(self, k: int) -> Size:
+        return Size((self.n * (k % 1001)) % 1001, self.m)
+    fn negative(self) -> Size:
+        return Size(-self.n, -self.m)
+    fn before(self, b: Size) -> bool:
+        return self.n < b.n or self.n == b.n and self.m < b.m
+    proof oneWay(self, b: Size):
+        pass
+    proof leadsOn(self, b: Size, c: Size):
+        pass
+    proof decides(self, b: Size):
+        pass
 type Shape = Dot | Line(a: int, b: int) | Box(p: Point, n: int) | Many(of: List[int])
 type Turn = fn(int) -> int
 interface Scene:
@@ -974,7 +995,7 @@ func (g *random) number(depth int) number {
 	}
 	const most = 1 << 61
 	x, y := g.number(depth-1), g.number(depth-1)
-	switch g.Intn(17) {
+	switch g.Intn(18) {
 	case 0, 1:
 		if x.low+y.low > -most && x.high+y.high < most {
 			return number{"(" + x.text + " + " + y.text + ")", x.low + y.low, x.high + y.high}
@@ -1034,6 +1055,10 @@ func (g *random) number(depth int) number {
 		if l, ok := g.some(pickOf(g, "List[int]", "Bytes"), false); ok {
 			return number{"len(" + l.name + ")", 0, 200}
 		}
+	case 17:
+		if x.low > -1<<40 && x.high < 1<<40 && y.low > -1<<40 && y.high < 1<<40 {
+			return number{"(" + g.size(x, y) + ")" + pickOf(g, ".n", ".n", ".m"), -1 << 45, 1 << 45}
+		}
 	case 15:
 		if g.Intn(2) == 0 {
 			return number{"small(" + g.word(depth-1) + ")", 0, 1000}
@@ -1054,6 +1079,26 @@ func (g *random) number(depth int) number {
 		}
 	}
 	return x
+}
+
+// size gives a value of a type with operators of its own.
+func (g *random) size(x, y number) string {
+	one, two := "Size("+x.text+", "+y.text+")", "Size("+y.text+", 1)"
+	switch g.Intn(6) {
+	case 0:
+		return one + " + " + two
+	case 1:
+		return one + " - " + two + " * 3"
+	case 2:
+		return pickOf(g, "7", "-2") + " * " + one
+	case 3:
+		return "-" + one + " + " + two
+	case 4:
+		if p, ok := g.some("Point", false); ok {
+			return "Size((" + one + " + " + p.name + ").x, 2)"
+		}
+	}
+	return one
 }
 
 // word writes an expression modulo 2^64.
@@ -1104,6 +1149,10 @@ func (g *random) truth(depth int) string {
 		// Tests of one byte, as readers of text have them.
 		x := g.number(1).text
 		return "(" + x + " == " + fmt.Sprint(32+g.Intn(32)) + " or " + x + " == " + fmt.Sprint(32+g.Intn(90)) + " or 48 <= " + x + " <= 57)"
+	case 8:
+		if x, y, z := g.number(depth-1), g.number(0), g.number(0); x.low > -1<<40 && x.high < 1<<40 {
+			return "(" + g.size(x, y) + pickOf(g, " < ", " <= ", " > ", " >= ", " == ") + g.size(z, y) + ")"
+		}
 	case 6, 7:
 		kind := pickOf(g, "List[int]", "Bytes", "Bytes", "Shape", "Point")
 		x, _ := g.some(kind, false)

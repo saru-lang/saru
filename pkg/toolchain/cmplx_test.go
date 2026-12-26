@@ -39,9 +39,9 @@ fn call(name: Bytes, a: cmplx.Complex, b: cmplx.Complex) -> cmplx.Complex:
 		code.WriteString("    if name == \"" + n + "\":\n        return cmplx." + n + "(a)\n")
 	}
 	code.WriteString(`    if name == "mul":
-        return cmplx.mul(a, b)
+        return a * b
     if name == "div":
-        return cmplx.div(a, b)
+        return a / b
     return cmplx.pow(a, b)
 
 impl f(s: Bytes) -> Bytes:

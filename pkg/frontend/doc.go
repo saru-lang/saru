@@ -117,7 +117,7 @@ func (d *exports) shown(p *part, owner string) []string {
 		out = append(out, p.head...)
 		had := len(out)
 		for _, q := range p.inside {
-			if q.kind == "fn" && !d.module.open[name+"."+q.name] {
+			if q.kind == "fn" && !d.module.open[name+"."+q.name] && !p.operates(q.name) {
 				continue
 			}
 			if q.apart {
@@ -129,7 +129,7 @@ func (d *exports) shown(p *part, owner string) []string {
 			out[had-1] = strings.TrimSuffix(out[had-1], ":")
 		}
 		return append(out, d.fields(name)...)
-	case p.kind != "fn" || !d.runs[name]:
+	case p.kind != "fn" || !d.runs[name] || signs[p.name] != "":
 		return append(out, p.all...)
 	}
 	if d.mayDiffer(name) {
@@ -191,6 +191,12 @@ type part struct {
 	all     []string // with the block
 	left    int      // how many lines of the declaration that it is in begin with it
 	inside  []*part
+}
+
+// operates says that a method is there for an operator, which others can use
+// although the interface does not say what it takes and gives.
+func (p *part) operates(method string) bool {
+	return method != comes && signs[method] != "" && slices.ContainsFunc(p.head, func(line string) bool { return strings.Contains(line, " implements ") })
 }
 
 // indented gives a line the place of this declaration.

@@ -60,6 +60,9 @@ func (c *checker) spot(e *core.Expr) *core.Expr {
 	case core.Call, core.Method, core.SliceOf:
 		return c.hoist(c.value(e, nil))
 	default:
+		if _, method := operator(e); method != "" {
+			return c.hoist(c.value(e, nil))
+		}
 		core.Fail(e.Pos, "type", "expected a variable, a field or an element; give the value a name first")
 	}
 	return e
@@ -211,6 +214,10 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		e.Args[1], e.Args[2] = c.value(e.Args[1], word64), c.value(e.Args[2], word64)
 		e.Type = &core.Type{Kind: core.Slice, Elem: e.Args[0].Type.Elem}
 	case core.Neg:
+		if x := c.operates(e); x != nil {
+			e = x
+			break
+		}
 		e.Args[0] = c.value(e.Args[0], nil)
 		e.Type = numeric(e, word64)
 		e.Args[0] = c.fit(e.Args[0], e.Type)
@@ -240,12 +247,14 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		e.Args[0] = c.value(e.Args[0], boolean)
 		e.Type = boolean
 	case core.Add, core.Sub, core.Mul, core.Div, core.Mod:
-		if e.Kind == core.Add {
-			c.joins(e)
+		if c.wraps(e) {
+			break
 		}
-		if !c.wraps(e) {
-			e.Type = numbers()
+		if x := c.operates(e); x != nil {
+			e = x
+			break
 		}
+		e.Type = numbers()
 	case core.BitAnd, core.BitOr, core.BitXor:
 		if e.Type = numbers(); e.Type.Kind == core.Float {
 			core.Fail(e.Pos, "type", "a float has no operations on bits; use float.bits")
@@ -261,6 +270,10 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		e.Args[0] = c.fit(e.Args[0], e.Type)
 		c.shifted(e, true)
 	case core.Lt, core.Le:
+		if x := c.operates(e); x != nil {
+			e = x
+			break
+		}
 		numbers()
 		e.Type = boolean
 	case core.Eq, core.Ne:
@@ -509,7 +522,8 @@ func (c *checker) passing(e *core.Expr) {
 	for root.Type == nil && (root.Kind == core.Field || root.Kind == core.Index) {
 		root = root.Args[0]
 	}
-	if root.Type != nil || root.Kind != core.Call && root.Kind != core.Method {
+	_, method := operator(root) // it may turn out to be a call
+	if root.Type != nil || root.Kind != core.Call && root.Kind != core.Method && method == "" {
 		return
 	}
 	v := c.value(root, nil)
@@ -721,6 +735,9 @@ func mentions(e *core.Expr, name string) bool {
 
 // lend checks an argument that a call only reads.
 func (c *checker) lend(a *core.Expr, want *core.Type) *core.Expr {
+	if a.Kind == core.Borrow && a.Type != nil {
+		return a // an operator did so already
+	}
 	if want.Kind == core.Lent {
 		return c.value(a, want)
 	}

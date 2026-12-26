@@ -80,7 +80,7 @@ impl f(s: Bytes) -> Bytes:
                         case Some(b):
                             match z:
                                 case Some(m):
-                                    p = big.product(a, b)
+                                    p = a * b
                                     say(mut out, p)
                                     sums(mut out, a, b)
                                     modulo(mut out, a, b, m)
@@ -189,7 +189,7 @@ impl run(n: int) -> int:
     mut b = big.Int.of(1)
     for _ in range(n // 2 + 1):
         b.scale(999983, 5)
-    p = big.product(a, b)
+    p = a * b
     d = big.divide(p, b)
     return d.rest.sign()
 `

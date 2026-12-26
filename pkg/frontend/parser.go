@@ -965,6 +965,9 @@ func (p *parser) interfaces() {
 	p.inside(selfType, d.params, func() {
 		p.block(at.col, func() {
 			if p.is("law") {
+				if d.open() {
+					core.Fail(p.peek().pos, "syntax", "%s leaves types open, so no law can speak of all that implement it", d.name)
+				}
 				d.fns = append(d.fns, p.promisedLaw())
 				return
 			}
