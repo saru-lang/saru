@@ -1,5 +1,6 @@
 use std::encoding
 use std::strconv
+use std::string as texts
 use std::strings
 use std::text::tabwriter
 use std::time
@@ -8,7 +9,7 @@ pub impl Flag:
     pub name: view bytes
     pub value: view bytes
     pub switch: bool
-    pub about: view bytes
+    pub about: view string
 
 pub impl Options:
     pub values: List[view bytes]
@@ -101,22 +102,26 @@ pub impl parse(flags: List[Flag], args: List[bytes]) -> Result[Options, Problem]
     assert parsed(flags, values, args, i) == Ok(Options(values, args[i:]))
     return Ok(Options(values, args[i:]))
 
-pub impl line(f: Flag) -> List[bytes]:
-    mut name: bytes = []
-    name.append("  -")
-    name.append(f.name)
-    if not f.switch:
-        name.append(" VALUE")
-    mut about: bytes = []
-    about.append(f.about)
+pub impl line(f: Flag) -> List[string]:
+    name = plain(f.name)
+    value = "" if f.switch else " VALUE"
+    mut about = f.about.clone()
     if not (f.value == "" or f.switch):
         about.append(" (")
-        about.append(f.value)
-        about.push(')')
-    return [name, about]
+        about.append(plain(f.value))
+        about.append(")")
+    assert about == line(f)[1]
+    head = f"  -{name}{value}"
+    assert head == line(f)[0]
+    return [head, about]
 
-pub impl usage(flags: List[Flag]) -> bytes:
-    mut rows: List[List[bytes]] = []
+impl plain(b: bytes) -> string:
+    if texts.isText(b):
+        return string.ofValid(b.clone())
+    return "" if len(b) >= 0x10000000000000 else strconv.quote(b)
+
+pub impl usage(flags: List[Flag]) -> string:
+    mut rows: List[List[string]] = []
     for k, flag in flags:
         invariant rows == [line(flags[t]) for t in range(k)]
         rows.push(line(flag))
@@ -215,13 +220,13 @@ proof partsAreBack(names: List[bytes], parts: List[Option[Setting]]):
     assert all(Settings.ofRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names))):
         settingFound(names, parts, i, 0)
 
-impl flagsOf(s: Settings, about: List[bytes], n: int) -> List[Flag] from s, about:
+impl flagsOf(s: Settings, about: List[string], n: int) -> List[Flag] from s, about:
     mut out: List[Flag] = []
     if n > len(s.names) or n > len(s.parts):
         return out
     for i in range(n):
         invariant out == flagsOf(s, about, i)
-        mut line: view bytes = ""
+        mut line: view string = ""
         if i < len(about):
             line = about[i]
         match s.parts[i]:
@@ -246,7 +251,7 @@ impl given(parts: List[Option[Setting]], values: List[view bytes], n: int) -> Li
 
 pub impl typed[T: Coded](usual: T, args: List[bytes]) -> Result[Typed[T], Misused]:
     s = usual.toFlags()
-    about: List[bytes] = []
+    about: List[string] = []
     flags = flagsOf(s, about, len(s.names))
     match parse(flags, args):
         case Err(why):
@@ -258,17 +263,17 @@ pub impl typed[T: Coded](usual: T, args: List[bytes]) -> Result[Typed[T], Misuse
             x = try T.ofFlags(now) else what: Err(Unfit(what))
             return Ok(Typed(x, o.rest.clone()))
 
-pub impl help[T: Coded](usual: T, about: List[bytes]) -> bytes:
+pub impl help[T: Coded](usual: T, about: List[string]) -> string:
     s = usual.toFlags()
     flags = flagsOf(s, about, len(s.names))
     return usage(flags)
 
-pub impl shown(p: Misused) -> bytes:
+pub impl text(p: Misused) -> string:
     match p:
-        case Unheard(name): return f"there is no option -{name}"
-        case Unset(name): return f"-{name} needs a value"
+        case Unheard(name): return f"there is no option -{plain(name)}"
+        case Unset(name): return f"-{plain(name)} needs a value"
         case Unfit(what):
-            why = encoding.shown(what)
+            why = plain(encoding.shown(what))
             return f"-{why}"
 
 lemma flagCount(s: Settings, n: int):

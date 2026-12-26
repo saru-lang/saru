@@ -98,32 +98,30 @@ lemma zerosAreText(n: int, width: int):
     if width > 1 and n % 10 == 0:
         zerosAreText(n // 10, width - 1)
 
-# A layout that is text gives text, because only bytes of ASCII begin a piece.
-lemma layoutIsText(m: Moment, layout: bytes, i: int):
-    require isMoment(m) and 0 <= i <= len(layout) and string.isText(layout[i:])
-    ensure string.isText(formatFrom(m, layout, i))
+# A layout that is text gives text. done is what is written ahead of the rest of it.
+lemma layoutIsText(m: Moment, layout: bytes, i: int, done: bytes):
+    require isMoment(m) and 0 <= i <= len(layout) and string.isText(done + layout[i:])
+    ensure string.isText(done + formatFrom(m, layout, i))
     decreases len(layout) - i
-    if i == len(layout):
-        assert string.isText("")
-    elif layout[i] < 0x80:
+    if i < len(layout):
         piece = pieceAt(layout, i)
         next = i + len(piece)
-        pieceIsAscii(layout, i)
-        string.asciiIsText(piece)
-        assert piece + layout[next:] == layout[i:]
-        string.joinedIsText(piece, layout[next:])
-        shownIsText(m, piece)
-        layoutIsText(m, layout, next)
-        joinTexts(shown(m, piece), formatFrom(m, layout, next))
+        new = shown(m, piece)
+        assert done + piece + layout[next:] == done + layout[i:]
+        if 0 <= layout[i] < 0x80:
+            pieceIsAscii(layout, i)
+            string.asciiIsText(piece)
+            shownIsText(m, piece)
+            string.swappedIsText(done, piece, layout[next:], new)
+        else:
+            noPieceAt(layout, i, len(pieces()))
+            assert all(0 <= pieces()[k][0] < 0x80 for k in range(len(pieces())))
+            assert all(q != [layout[i]] for q in pieces())
+            shownNotPiece(m, piece)
+        layoutIsText(m, layout, next, done + new)
+        assert done + new + formatFrom(m, layout, next) == done + formatFrom(m, layout, i)
     else:
-        next = highEnd(layout, i)
-        rest = layout[i:]
-        assert next < len(layout) implies rest[next - i] == layout[next]
-        string.cutIsText(rest, next - i)
-        assert rest[:next - i] == layout[i:next] and rest[next - i:] == layout[next:]
-        highStays(m, layout, i, next)
-        layoutIsText(m, layout, next)
-        joinTexts(layout[i:next], formatFrom(m, layout, next))
+        assert formatFrom(m, layout, i) == layout[i:]
 
 lemma pieceIsAscii(layout: bytes, i: int):
     require 0 <= i < len(layout) and 0 <= layout[i] < 0x80
@@ -139,35 +137,13 @@ lemma longestIsAscii(layout: bytes, i: int, best: bytes, n: int):
         p = pieces()[n - 1]
         longestIsAscii(layout, i, p if len(p) > len(best) and isAt(layout, i, p) else best, n - 1)
 
-# Where the bytes from i on end that are not of ASCII.
-fn highEnd(s: bytes, i: int) -> end: int:
-    require 0 <= i <= len(s)
-    ensure i <= end <= len(s) and all(s[k] >= 0x80 for k in range(i, end))
-    ensure end == len(s) or s[end] < 0x80
-    ensure i < len(s) and s[i] >= 0x80 implies i < end
-    decreases len(s) - i
-    return highEnd(s, i + 1) if i < len(s) and s[i] >= 0x80 else i
-
-lemma highStays(m: Moment, layout: bytes, i: int, end: int):
-    require isMoment(m) and 0 <= i <= end <= len(layout)
-    require all(layout[k] >= 0x80 for k in range(i, end))
-    ensure formatFrom(m, layout, i) == layout[i:end] + formatFrom(m, layout, end)
-    decreases end - i
-    if i < end:
-        assert all(0 <= pieces()[k][0] < 0x80 for k in range(len(pieces())))
-        noPieceAt(layout, i, len(pieces()))
-        assert all(q != [layout[i]] for q in pieces())
-        shownNotPiece(m, [layout[i]])
-        highStays(m, layout, i + 1, end)
-        assert layout[i:end] == [layout[i]] + layout[i + 1:end]
-
 lemma noPieceAt(layout: bytes, i: int, n: int):
-    require 0 <= i < len(layout) and layout[i] >= 0x80 and n <= len(pieces())
+    require 0 <= i < len(layout) and not 0 <= layout[i] < 0x80 and n <= len(pieces())
     ensure longestPiece(layout, i, [layout[i]], n) == [layout[i]]
     decreases n
     if n > 0:
         p = pieces()[n - 1]
-        assert all(len(pieces()[k]) > 0 and pieces()[k][0] < 0x80 for k in range(len(pieces())))
+        assert all(len(pieces()[k]) > 0 and 0 <= pieces()[k][0] < 0x80 for k in range(len(pieces())))
         if isAt(layout, i, p):
             assert layout[i:i + len(p)][0] == layout[i]
         noPieceAt(layout, i, n - 1)
