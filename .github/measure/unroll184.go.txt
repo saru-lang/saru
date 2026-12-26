@@ -178,10 +178,13 @@ func (n *induction) lay(times int) {
 // forward gives a load the word that was stored at its address just before, and
 // drops a store that another one covers before anything reads it.
 func (b *builder) forward() {
+	// A list that moved to another field is found there by a load, which may have
+	// given way to the address that it had before. So place asks what is known by
+	// now. Otherwise the two would seem to be two lists.
 	place := func(v *Value, at int) (*Value, int64) {
-		p, off := v.Args[at], v.Imm
+		p, off := find(v.Args[at]), v.Imm
 		for p.Op == Add && p.Args[1].Op == Const {
-			p, off = p.Args[0], off+p.Args[1].Imm
+			p, off = find(p.Args[0]), off+p.Args[1].Imm
 		}
 		return p, off
 	}

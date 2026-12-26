@@ -232,7 +232,55 @@ var (
 	randomLetters = []string{`'a'`, `','`, `'é'`, `'漢'`, `'😀'`}
 )
 
-var randomKinds = []string{"int", "int", "int", "bool", "List[int]", "bytes", "bytes", "string", "string", "Shape", "Shape", "Point", "Turn", "Scene"}
+var randomKinds = []string{"int", "int", "int", "bool", "List[int]", "bytes", "bytes", "string", "string", "Shape", "Shape", "Point", "Turn", "Scene",
+	"Item", "Option[int]", "List[Item]", "List[Item]", "List[Cell]", "List[Cell]", "List[Point]", "List[string]"}
+
+// randomRecords has the fields of the types that lists of records have.
+var randomRecords = map[string][]variable{
+	"Item":  {{name: "n", kind: "int"}, {name: "keys", kind: "List[int]"}, {name: "more", kind: "List[int]"}},
+	"Cell":  {{name: "s", kind: "string"}, {name: "of", kind: "Option[bytes]"}, {name: "k", kind: "Option[int]"}},
+	"Point": {{name: "x", kind: "int"}, {name: "y", kind: "int"}, {name: "on", kind: "bool"}},
+}
+
+// partsAt gives what is behind a name, such as v1 or v2[0], as variables of their
+// own, so that everything that is done with a variable is done with them too.
+func partsAt(name, kind string, mutable bool) []variable {
+	fields, ok := randomRecords[kind]
+	if !ok {
+		return []variable{{name: name, kind: kind, mutable: mutable, low: -randomMost, high: randomMost}}
+	}
+	var out []variable
+	for _, f := range fields {
+		out = append(out, variable{name: name + "." + f.name, kind: f.kind, mutable: mutable, low: -randomMost, high: randomMost})
+	}
+	return out
+}
+
+// ownerOf is the variable that a part belongs to.
+func ownerOf(name string) string {
+	if at := strings.IndexAny(name, ".["); at >= 0 {
+		return name[:at]
+	}
+	return name
+}
+
+// elementOf gives the kind of the elements of a list other than List[int], or "".
+func elementOf(kind string) string {
+	if of, ok := strings.CutPrefix(kind, "List["); ok && kind != "List[int]" {
+		return strings.TrimSuffix(of, "]")
+	}
+	return ""
+}
+
+// without gives the variables where nothing changes what belongs to the owner of
+// name, because a loop or a match looks at it.
+func (g *random) without(name string) (out []variable) {
+	for _, v := range g.vars {
+		v.mutable = v.mutable && ownerOf(v.name) != ownerOf(name)
+		out = append(out, v)
+	}
+	return out
+}
 
 type random struct {
 	*rand.Rand
@@ -273,6 +321,8 @@ type Size(n: int, m: int) implements cmp.Ordered, ops.Minus, ops.Negative, ops.P
         pass
     proof decides(self, b: Size):
         pass
+type Item(n: int, keys: List[int], more: List[int])
+type Cell(s: string, of: Option[bytes], k: Option[int])
 type Shape = Dot | Line(a: int, b: int) | Box(p: Point, n: int) | Many(of: List[int])
 type Turn = fn(int) -> int
 const table = [3, 1, 4, 1, 5, 926, 535, -8]
@@ -331,13 +381,19 @@ fn ints(take xs: List[int]) -> List[int]:
     return xs
 fn raw(take s: bytes) -> bytes:
     return s
+fn orElse(o: Option[int], n: int) -> int:
+    match o:
+        case Some(k): return k
+        case None: return n
+fn sizeOf(o: Option[bytes]) -> int:
+    return len(o.value) if o is Some else -1
 fn half(n: int) -> int:
     return (n >> 7 | (n << 25) % 0x100000000) % 0x100000000
 `)
 	for i := range 2 + g.Intn(4) {
-		f := routine{name: fmt.Sprintf("g%d", i), gives: pickOf(g, "int", "bool", "bool", "List[int]", "Shape", "Point", "Turn", "Scene", "(int, List[int])", "string", "(bytes, bool)", "(Shape, int, bytes)"), mutate: g.Intn(5) == 0}
+		f := routine{name: fmt.Sprintf("g%d", i), gives: pickOf(g, "int", "bool", "bool", "List[int]", "Shape", "Point", "Turn", "Scene", "(int, List[int])", "string", "(bytes, bool)", "(Shape, int, bytes)", "Item", "List[Item]", "List[Cell]", "Option[int]"), mutate: g.Intn(5) == 0}
 		if f.mutate = f.mutate && i > 0; f.mutate {
-			f.takes, f.gives = []string{"List[int]"}, ""
+			f.takes, f.gives = []string{pickOf(g, "List[int]", "List[Item]", "List[Cell]")}, ""
 		}
 		for range 1 + g.Intn(3) {
 			f.takes = append(f.takes, pickOf(g, randomKinds...))
@@ -380,7 +436,7 @@ fn half(n: int) -> int:
 	g.vars = []variable{{name: "xs", kind: "List[int]"}}
 	g.gives, g.budget = "", 6+g.Intn(14)
 	g.line(1, "mut out: List[int] = []")
-	for _, kind := range []string{"Shape", "Shape", "bytes", "string", "Point", "Turn", "Scene"} {
+	for _, kind := range []string{"Shape", "Shape", "bytes", "string", "Point", "Turn", "Scene", "List[Item]", "List[Cell]"} {
 		g.declare(1, kind)
 	}
 	for i := range 3 {
@@ -517,6 +573,21 @@ func (g *random) line(depth int, s string) {
 
 // show adds what a variable holds to the result.
 func (g *random) show(depth int, v variable) {
+	if of := elementOf(v.kind); of != "" {
+		i := g.fresh()
+		g.line(depth, "out.push(len("+v.name+"))")
+		g.line(depth, "for "+i+" in range(len("+v.name+")):")
+		for _, p := range partsAt(v.name+"["+i+"]", of, false) {
+			g.show(depth+1, p)
+		}
+		return
+	}
+	if v.kind == "Item" {
+		for _, p := range partsAt(v.name, v.kind, false) {
+			g.show(depth, p)
+		}
+		return
+	}
 	switch v.kind {
 	case "int":
 		g.line(depth, "out.push("+v.name+")")
@@ -535,6 +606,10 @@ func (g *random) show(depth int, v variable) {
 		g.line(depth, "for "+c+" in "+v.name+":")
 		g.line(depth+1, "out.push("+c+".code)")
 		g.line(depth, "out.push("+v.name+".countBytes())")
+	case "Option[int]":
+		g.line(depth, "out.push(orElse("+v.name+", -1001))")
+	case "Option[bytes]":
+		g.line(depth, "out.push(sizeOf("+v.name+"))")
 	case "Turn":
 		g.line(depth, "out.push("+v.name+"("+fmt.Sprint(g.Intn(9))+"))")
 	case "Scene":
@@ -586,7 +661,11 @@ func (g *random) some(kind string, mutable bool) (variable, bool) {
 }
 
 func (g *random) statement(depth int) {
-	switch k := g.Intn(25); {
+	switch k := g.Intn(31); {
+	case k >= 28 && g.loops < 2 && depth < 5:
+		g.records(depth)
+	case k >= 25 && depth < 5:
+		g.ranges(depth)
 	case k >= 23:
 		g.apart(depth)
 	case k == 22 && depth < 5:
@@ -646,7 +725,7 @@ func (g *random) apart(depth int) {
 	var made []variable
 	for _, k := range partsOf(kind) {
 		old, ok := g.some(k, true)
-		if ok = ok && old.in == "" && !slices.Contains(to, old.name) && (k != "int" || old.low == -randomMost && old.high == randomMost); ok && g.Intn(2) == 0 {
+		if ok = ok && old.in == "" && ownerOf(old.name) == old.name && !slices.Contains(to, old.name) && (k != "int" || old.low == -randomMost && old.high == randomMost); ok && g.Intn(2) == 0 {
 			to = append(to, old.name)
 			continue
 		}
@@ -770,21 +849,37 @@ func (g *random) change(depth int) {
 		g.declare(depth, append([]string{"u64"}, randomKinds...)...)
 		return
 	}
-	v := pickOf(g, fit...)
+	g.changeOf(depth, pickOf(g, fit...))
+}
+
+func (g *random) changeOf(depth int, v variable) {
+	if elementOf(v.kind) != "" {
+		g.element(depth, v, true)
+		return
+	}
+	if v.kind == "Item" && g.Intn(3) > 0 {
+		g.changeOf(depth, pickOf(g, partsAt(v.name, v.kind, true)...))
+		return
+	}
 	if v.kind == "List[int]" || v.kind == "bytes" {
 		kind, room := "int", "120"
 		if v.kind == "bytes" {
 			kind = "u8"
 		}
-		for _, f := range g.routines {
-			if f.mutate && v.kind == "List[int]" && g.Intn(2) == 0 {
-				if args := g.arguments(f.takes[1:], v.name); args != nil {
-					g.line(depth, f.name+"("+strings.Join(append([]string{"mut " + v.name}, args...), ", ")+")")
-					return
-				}
-			}
+		if g.changing(depth, v) {
+			return
 		}
-		switch g.Intn(6) {
+		switch g.Intn(8) {
+		case 6:
+			g.line(depth, v.name+" = "+g.value(v.kind, 1))
+		case 7:
+			// It moves here from another place, which may be next to this one.
+			from, ok := g.some(v.kind, true)
+			if !ok || from.name == v.name || from.kind != v.kind {
+				g.line(depth, v.name+".clear()")
+				return
+			}
+			g.line(depth, v.name+" = "+from.name+".replace([])")
 		case 0, 1:
 			g.line(depth, "if len("+v.name+") < "+room+":")
 			g.line(depth+1, v.name+".push("+g.value(kind, 2)+")")
@@ -837,11 +932,280 @@ func (g *random) change(depth int) {
 	g.line(depth, v.name+" = "+g.value(v.kind, 2))
 }
 
+// changing calls a function that changes a variable, if there is one.
+func (g *random) changing(depth int, v variable) bool {
+	for _, f := range g.routines {
+		if f.mutate && v.kind == f.takes[0] && g.Intn(2) == 0 {
+			if args := g.arguments(f.takes[1:], v.name); args != nil {
+				g.line(depth, f.name+"("+strings.Join(append([]string{"mut " + v.name}, args...), ", ")+")")
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// guarded writes a block that runs if a condition holds.
+func (g *random) guarded(depth int, condition string, body func(depth int)) {
+	known := len(g.vars)
+	g.line(depth, "if "+condition+":")
+	body(depth + 1)
+	g.vars = g.vars[:known]
+}
+
+// records fills a list in a loop, takes from it and reads it, most often within
+// another loop. When the rounds are few and known, the optimizer writes them out
+// and then knows where in memory each one works.
+func (g *random) records(depth int) {
+	defer func(loops, known int) {
+		if g.loops > loops {
+			g.loops, g.vars = loops, g.vars[:known]
+		}
+	}(g.loops, len(g.vars))
+	sum := variable{name: g.fresh(), kind: "int", high: randomMost}
+	g.line(depth, "mut "+sum.name+" = 0")
+	g.vars = append(g.vars, sum)
+	defer func(known int) { g.vars = g.vars[:known] }(len(g.vars))
+	round := func(rounds string) {
+		i := variable{name: g.fresh(), kind: "int", high: 9}
+		g.line(depth, "for "+i.name+" in range("+rounds+"):")
+		g.vars = append(g.vars, i)
+		g.loops++
+		depth++
+	}
+	if g.loops == 0 && g.Intn(4) > 0 {
+		round(pickOf(g, "2", "5", g.within(g.number(1), 0, 9)))
+	}
+	list, ok := g.some(pickOf(g, "List[Item]", "List[Cell]", "List[Point]", "List[string]"), true)
+	fresh := !ok || g.Intn(3) > 0
+	if fresh {
+		list = variable{name: g.fresh(), kind: pickOf(g, "List[Item]", "List[Item]", "List[Cell]", "List[Cell]", "List[Point]", "List[string]"), mutable: true}
+		g.line(depth, "mut "+list.name+": "+list.kind+" = "+pickOf(g, "[]", "[]", g.value(list.kind, 1)))
+		g.vars = append(g.vars, list)
+	}
+	outer, known, loops := depth, len(g.vars), g.loops
+	if g.Intn(5) > 0 {
+		round(pickOf(g, "1", "2", "2", "3", "4", g.within(g.number(1), 0, 9)))
+	}
+	for range 1 + g.Intn(3) {
+		g.element(depth, list, !fresh || g.Intn(4) == 0)
+	}
+	if g.Intn(2) == 0 {
+		depth, g.vars, g.loops = outer, g.vars[:known], loops
+	}
+	add := func(depth int, at string) {
+		for _, p := range partsAt(at, elementOf(list.kind), false) {
+			if g.Intn(4) > 0 {
+				g.line(depth, fmt.Sprintf("%s = (%s * 3 + %s) %% 1001", sum.name, sum.name, g.measure(p)))
+			}
+		}
+		g.line(depth, sum.name+" = ("+sum.name+" * 3 + 1) % 1001")
+	}
+	if g.Intn(2) == 0 {
+		i := g.fresh()
+		g.line(depth, "for "+i+" in range(len("+list.name+")):")
+		add(depth+1, list.name+"["+i+"]")
+	} else {
+		n := g.Intn(3)
+		g.guarded(depth, fmt.Sprintf("len(%s) > %d", list.name, n), func(depth int) { add(depth, fmt.Sprintf("%s[%d]", list.name, n)) })
+	}
+}
+
+// measure gives a small number that says something about a variable.
+func (g *random) measure(v variable) string {
+	switch v.kind {
+	case "bool":
+		return "(1 if " + v.name + " else 0)"
+	case "List[int]":
+		return pickOf(g, fmt.Sprintf("at(%s, %d)", v.name, g.Intn(3)), "len("+v.name+")")
+	case "string":
+		return v.name + pickOf(g, ".countBytes()", ".countChars()")
+	case "Option[int]":
+		return "orElse(" + v.name + ", 77)"
+	case "Option[bytes]":
+		return "sizeOf(" + v.name + ")"
+	}
+	return v.name
+}
+
+// element does something with the elements of a list that own memory or have
+// fields. A list that is not fresh may be long already, so it is asked first.
+func (g *random) element(depth int, v variable, ask bool) {
+	of := elementOf(v.kind)
+	at := func(i any) string { return fmt.Sprintf("%s[%v]", v.name, i) }
+	longer := func(n int) string { return fmt.Sprintf("len(%s) > %d", v.name, n) }
+	if ask && g.changing(depth, v) {
+		return
+	}
+	switch k := g.Intn(14); {
+	case k < 5:
+		push := func(depth int) {
+			g.line(depth, v.name+".push("+g.value(of, 1)+")")
+			if g.Intn(2) == 0 {
+				g.touch(depth, partsAt(at("len("+v.name+") - 1"), of, true))
+			}
+		}
+		if ask {
+			g.guarded(depth, "len("+v.name+") < 40", push)
+		} else {
+			push(depth)
+		}
+	case k < 7:
+		g.guarded(depth, longer(0), func(depth int) {
+			p := variable{name: g.fresh(), kind: of, mutable: true}
+			g.line(depth, "mut "+p.name+": "+of+" = "+v.name+".pop()")
+			g.touch(depth, partsAt(p.name, of, true))
+			if g.Intn(2) == 0 {
+				g.line(depth, v.name+".push("+p.name+")")
+			}
+		})
+	case k < 9:
+		n := g.Intn(3)
+		g.guarded(depth, longer(n), func(depth int) { g.touch(depth, partsAt(at(n), of, true)) })
+	case k < 11:
+		n, m := g.Intn(3), g.Intn(3)
+		g.guarded(depth, longer(max(n, m)), func(depth int) {
+			g.touch(depth, append(partsAt(at(n), of, true), partsAt(at(m), of, true)...))
+		})
+	case k == 11:
+		n, m := g.Intn(3), g.Intn(3)
+		g.guarded(depth, longer(max(n, m)), func(depth int) {
+			g.line(depth, fmt.Sprintf("%s.swap(%d, %d)", v.name, n, m))
+			g.touch(depth, partsAt(at(n), of, true))
+		})
+	case k == 12:
+		n := g.Intn(3)
+		if n == 0 {
+			g.line(depth, v.name+".clear()")
+			return
+		}
+		g.guarded(depth, longer(n), func(depth int) { g.line(depth, fmt.Sprintf("%s.cut(%d)", v.name, n)) })
+	default:
+		n := g.Intn(3)
+		g.guarded(depth, longer(n), func(depth int) {
+			if of == "string" || g.Intn(2) == 0 { // whose replace is about text
+				g.line(depth, at(n)+" = "+g.value(of, 1))
+				g.touch(depth, partsAt(at(n), of, true))
+				return
+			}
+			old := g.fresh()
+			g.line(depth, old+": "+of+" = "+at(n)+".replace("+g.value(of, 1)+")")
+			g.touch(depth, append(partsAt(old, of, false), partsAt(at(n), of, true)...))
+		})
+	}
+}
+
+// touch reads and changes a few of the parts of an element, one after the other.
+func (g *random) touch(depth int, parts []variable) {
+	all := g.vars
+	first := pickOf(g, parts...)
+	for n := range 2 + g.Intn(3) {
+		g.vars = append(slices.Clone(all), parts...)
+		p := first
+		if g.Intn(3) == 0 {
+			p = pickOf(g, parts...)
+		}
+		if n > 0 && p.mutable && g.Intn(2) == 0 {
+			g.changeOf(depth, p)
+			continue
+		}
+		x := variable{name: g.fresh(), kind: "int", high: randomMost}
+		g.line(depth, fmt.Sprintf("%s = (%s + %s) %% 1001", x.name, g.measure(p), g.value("int", 0)))
+		all = append(all, x)
+	}
+	g.vars = all
+}
+
+// ranges asks one number several times in a row whether it is in a range, with
+// and without a sign.
+func (g *random) ranges(depth int) {
+	x := variable{name: g.fresh(), kind: "int"}
+	names := []string{x.name}
+	switch g.Intn(4) {
+	case 0:
+		x.kind = "u64"
+		g.line(depth, x.name+": u64 = "+g.word(2))
+	case 1:
+		// The same difference as a number and as a word that wraps around.
+		a, b, y := g.value("int", 0), g.value("int", 0), variable{name: g.fresh(), kind: "u64"}
+		g.line(depth, fmt.Sprintf("%s = %s + 1000 - (%s + 1000)", x.name, a, b))
+		g.line(depth, fmt.Sprintf("%s: u64 = (word(%s) - word(%s)) %% %s", y.name, a, b, randomWord))
+		x.low, x.high = -2*randomMost, 2*randomMost
+		names = append(names, y.name)
+		g.vars = append(g.vars, y)
+	default:
+		n := g.number(2)
+		g.line(depth, x.name+" = "+n.text)
+		x.low, x.high = n.low, n.high
+	}
+	g.vars = append(g.vars, x)
+	way := variable{name: g.fresh(), kind: "int", high: 9}
+	g.line(depth, "mut "+way.name+" = 0")
+	low, high := int64(0), pickOf(g, randomLiterals...)
+	if g.Intn(3) == 0 {
+		low = min(high, pickOf(g, randomLiterals...))
+	}
+	known := len(g.vars)
+	for n := range 2 + g.Intn(3) {
+		word, test := "if ", g.inRange(pickOf(g, names...), low, high)
+		if n == 0 && g.Intn(2) == 0 {
+			test = names[0] + " > " + fmt.Sprint(high)
+		}
+		if n > 0 && g.Intn(2) == 0 {
+			word = "elif "
+		}
+		g.line(depth, word+test+":")
+		g.line(depth+1, fmt.Sprintf("%s = %d", way.name, n+1))
+		// A block that does more than this stays a choice, and one that leaves
+		// tells what is so behind it.
+		switch k := g.Intn(4); {
+		case k == 0 && g.gives != "":
+			g.line(depth+1, "return "+g.value(g.gives, 1))
+		case k == 1 && g.loops > 0:
+			g.line(depth+1, pickOf(g, "break", "continue"))
+		case k < 3:
+			g.change(depth + 1)
+			g.vars = g.vars[:known]
+		}
+	}
+	g.vars = append(g.vars, way)
+}
+
+// inRange asks something about a number and the ends of a range.
+func (g *random) inRange(name string, low, high int64) string {
+	is := func(sign string, n int64) string { return fmt.Sprintf("%s %s %d", name, sign, n) }
+	switch g.Intn(9) {
+	case 0, 1:
+		return is(pickOf(g, ">", ">="), high)
+	case 2:
+		return is(pickOf(g, "<", "<="), high)
+	case 3:
+		return is(pickOf(g, "<", ">=", "=="), low)
+	case 4, 5:
+		return "(" + is("<", low) + " or " + is(pickOf(g, ">", ">="), high) + ")"
+	case 6:
+		return "(" + is(">", high) + " or " + is("<", low) + ")"
+	}
+	return fmt.Sprintf("(%d <= %s %s %d)", low, name, pickOf(g, "<", "<="), high)
+}
+
 func (g *random) loop(depth int) {
 	i := g.fresh()
 	v := variable{name: i, kind: "int", low: 0, high: 200}
 	known := len(g.vars)
-	switch g.Intn(4) {
+	switch g.Intn(5) {
+	case 4:
+		if list, ok := g.some(pickOf(g, "List[Item]", "List[Cell]", "List[Point]"), g.Intn(2) == 0); ok {
+			// The number of elements stays, and each of them may change.
+			vars := g.vars
+			defer func() { g.vars = vars }()
+			g.vars = append(slices.DeleteFunc(slices.Clone(vars), func(v variable) bool { return ownerOf(v.name) == ownerOf(list.name) }),
+				partsAt(list.name+"["+i+"]", elementOf(list.kind), list.mutable)...)
+			known = len(g.vars)
+			g.line(depth, "for "+i+" in range(len("+list.name+")):")
+			break
+		}
+		fallthrough
 	case 0:
 		v.high = int64(1 + g.Intn(9))
 		g.line(depth, fmt.Sprintf("for %s in range(%d):", i, v.high))
@@ -858,11 +1222,7 @@ func (g *random) loop(depth int) {
 			// The string cannot change while a loop goes over it.
 			vars := g.vars
 			defer func() { g.vars = vars }()
-			g.vars = nil
-			for _, w := range vars {
-				w.mutable = w.mutable && w.name != text.name
-				g.vars = append(g.vars, w)
-			}
+			g.vars = g.without(text.name)
 			c, n := g.fresh(), variable{name: g.fresh(), kind: "int", low: 0, high: 0x10ffff}
 			if g.Intn(2) == 0 {
 				g.line(depth, "for "+i+", "+c+" in "+text.name+":")
@@ -893,11 +1253,7 @@ func (g *random) loop(depth int) {
 		// The list cannot change while a loop goes over it.
 		vars := g.vars
 		defer func() { g.vars = vars }()
-		g.vars = nil
-		for _, w := range vars {
-			w.mutable = w.mutable && w.name != list.name
-			g.vars = append(g.vars, w)
-		}
+		g.vars = g.without(list.name)
 		x := variable{name: g.fresh(), kind: "int", low: -randomMost, high: randomMost}
 		if list.kind == "bytes" {
 			x.low, x.high = 0, 255
@@ -967,7 +1323,7 @@ func (g *random) several(kinds []string) (out []string) {
 func (g *random) arguments(kinds []string, except string) (out []string) {
 	vars := g.vars
 	defer func() { g.vars = vars }()
-	g.vars = slices.DeleteFunc(slices.Clone(vars), func(v variable) bool { return v.name == except })
+	g.vars = slices.DeleteFunc(slices.Clone(vars), func(v variable) bool { return ownerOf(v.name) == ownerOf(except) })
 	for _, k := range kinds {
 		switch v, ok := g.some(k, false); {
 		case k == "int" || k == "bool":
@@ -1041,6 +1397,16 @@ func (g *random) value(kind string, depth int) string {
 	}
 	old, ok := g.some(kind, false)
 	ok = ok && g.Intn(2) == 0
+	if of := elementOf(kind); of != "" && !ok {
+		return "[" + strings.Join(g.several(slices.Repeat([]string{of}, g.Intn(3))), ", ") + "]"
+	}
+	if fields := randomRecords[kind]; fields != nil && kind != "Point" && !ok {
+		var kinds []string
+		for _, f := range fields {
+			kinds = append(kinds, f.kind)
+		}
+		return kind + "(" + strings.Join(g.several(kinds), ", ") + ")"
+	}
 	switch kind {
 	case "int":
 		return g.within(g.number(depth), -randomMost, randomMost)
@@ -1081,6 +1447,10 @@ func (g *random) value(kind string, depth int) string {
 		return old.name + ".clone()"
 	}
 	switch kind {
+	case "Option[int]":
+		return pickOf(g, "None", "Some("+g.value("int", 0)+")", "Some("+g.value("int", 0)+")")
+	case "Option[bytes]":
+		return pickOf(g, "None", "Some("+g.value("bytes", 0)+")", "Some("+g.value("bytes", 0)+")")
 	case "Turn":
 		switch g.Intn(5) {
 		case 0:
@@ -1127,7 +1497,7 @@ func (g *random) function() string {
 	defer func(was bool) { g.vars, g.routines, g.nameless = vars, routines, was }(g.nameless)
 	g.vars, g.routines, g.nameless = nil, nil, true
 	for _, v := range vars {
-		if v.kind == "int" || v.kind == "bool" || v.kind == "u64" || v.kind == "Point" {
+		if ownerOf(v.name) == v.name && (v.kind == "int" || v.kind == "bool" || v.kind == "u64" || v.kind == "Point") {
 			v.in = ""
 			g.vars = append(g.vars, v)
 		}
@@ -1312,6 +1682,11 @@ func (g *random) truth(depth int) string {
 		if v, ok := g.some("Shape", false); ok {
 			return "(" + v.name + " is " + pickOf(g, "Dot", "Line", "Box") + ")"
 		}
+	case 9:
+		if v, ok := g.some("int", false); ok {
+			high := pickOf(g, randomLiterals...)
+			return "(" + g.inRange(v.name, 0, high) + ")"
+		}
 	case 5:
 		// Tests of one byte, as readers of text have them.
 		x := g.number(1).text
@@ -1321,7 +1696,7 @@ func (g *random) truth(depth int) string {
 			return "(" + g.size(x, y) + pickOf(g, " < ", " <= ", " > ", " >= ", " == ") + g.size(z, y) + ")"
 		}
 	case 6, 7:
-		kind := pickOf(g, "List[int]", "bytes", "bytes", "string", "Shape", "Point")
+		kind := pickOf(g, "List[int]", "bytes", "bytes", "string", "Shape", "Point", "Item", "List[Item]", "List[Cell]", "Option[int]")
 		x, _ := g.some(kind, false)
 		if y, ok := g.some(kind, false); ok && (x.name != y.name || kind == "bytes" || kind == "string") {
 			other := y.name
