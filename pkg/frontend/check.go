@@ -196,7 +196,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 			c.agrees(f, t.contract)
 		}
 		if t.Extern {
-			passable(f)
+			c.passable(f)
 			c.later(func() { c.contract(f, t) })
 			return
 		}

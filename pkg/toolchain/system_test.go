@@ -517,10 +517,10 @@ func TestDeclarations(t *testing.T) {
 		"a short path":        {"extern fn f() -> int:\n    macos-arm64 = \"f\" in \"f.dylib\"\n", "after in stands the path"},
 		"no path":             {"extern fn f() -> int:\n    macos-arm64 = \"f\" in f\n", "after in stands the path"},
 		"nine numbers":        {"extern fn f(a: int, b: int, c: int, d: int, e: int, g: int, h: int, i: int, j: int, x: float):\n    macos-arm64 = \"f\" in \"/f\"\n", "passes 1 floats and 9 other values"},
-		"a text of a library": {"extern fn f() -> Bytes:\n    macos-arm64 = \"f\" in \"/f\"\n", "f gives a number, a float, a bool or nothing"},
+		"a text of a library": {"extern fn f() -> Bytes:\n    macos-arm64 = \"f\" in \"/f\"\n", "f gives a number, a float, a bool, a record of up to four floats or nothing"},
 		"to add to a library": {"extern fn f(mut a: Bytes, n: int):\n    macos-arm64 = \"f\" in \"/f\"\n", "a library cannot take a"},
-		"another constant":    {"extern const windows\n", "linux, x86, channels, guards are the only constants"},
-		"the constant twice":  {"extern const linux\nextern const linux\n", "linux, x86, channels, guards are the only constants"},
+		"another constant":    {"extern const windows\n", "linux, x86, channels, guards, libraries are the only constants"},
+		"the constant twice":  {"extern const linux\nextern const linux\n", "linux, x86, channels, guards, libraries are the only constants"},
 	} {
 		_, d := load(c.source + use)
 		if d == nil || !strings.Contains(d.Error(), c.want) {

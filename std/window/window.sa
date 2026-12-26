@@ -1,0 +1,363 @@
+use std.container.list
+use std.image
+use std.internal.objc
+use std.syscall
+
+const standard = 15  # it has a title and can be closed, put away and resized
+
+# The keys that stand for a character, by their numbers.
+const symbols = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.\0\0`"
+
+# The numbers of the keys F1 to F12, which happen to be these letters.
+const functions = "zxcv`abdemgo"
+const noAlpha = 5  # each pixel has 4 bytes, and the last one means nothing
+
+struct Screen:
+    seen: List[Seen]
+    waiting: list.Deque[Event]
+    app: int
+
+    impl open(mut self, title: Bytes, width: int, height: int) -> Window:
+        room = objc.pool()
+        made = objc.send(objc.class("NSWindow\0"), "alloc\0", 0, 0, 0, 0)
+        w = objc.sendFloats(
+            made,
+            "initWithContentRect:styleMask:backing:defer:\0",
+            standard,
+            2,
+            0,
+            0.0,
+            0.0,
+            float(width),
+            float(height)
+        )
+        tell(w, "setTitle:\0", objc.text(title))
+        tell(w, "center\0", 0)
+        tell(w, "setAcceptsMouseMovedEvents:\0", 1)
+        tell(contentOf(w), "setWantsLayer:\0", 1)
+        # The button would close the window without asking. Now it adds itself to a
+        # list, where watch finds it.
+        closer = objc.send(objc.class("NSMutableArray\0"), "new\0", 0, 0, 0, 0)
+        button = objc.send(w, "standardWindowButton:\0", 0, 0, 0, 0)
+        tell(button, "setTarget:\0", closer)
+        tell(button, "setAction:\0", objc.name("addObject:\0"))
+        tell(w, "makeKeyAndOrderFront:\0", 0)
+        number = objc.send(w, "windowNumber\0", 0, 0, 0, 0)
+        out = Window(w, number)
+        self.seen.push(Seen(number, closer, out.width(), out.height()))
+        objc.drain(room)
+        return out
+
+    impl next(mut self, ms: int) -> Option[Event]:
+        until = syscall.ticks() + ms
+        while true:
+            invariant all(isEvent(e) for e in self.waiting)
+            if self.waiting.len() > 0:
+                e = self.waiting.popFront()
+                return Some(e)
+            left = until - syscall.ticks()
+            room = objc.pool()
+            e = coming(self.app, left if left > 0 else 0)
+            if e != 0:
+                self.read(e)
+            self.watch()
+            objc.drain(room)
+            if e == 0 and left <= 0 and self.waiting.len() == 0:
+                return None
+
+    # Turns an event of the system into those that it means here.
+    fn read(mut self, e: int):
+        kind = objc.send(e, "type\0", 0, 0, 0, 0)
+        of = objc.send(e, "window\0", 0, 0, 0, 0)
+        mut number = objc.send(of, "windowNumber\0", 0, 0, 0, 0)
+        if kind == 10 or kind == 11:
+            # A program that types for somebody names no window.
+            if of == 0 and len(self.seen) > 0:
+                number = self.seen[len(self.seen) - 1].number
+            # No view here takes keys, so the system would only sound its bell.
+            self.press(e, number, kind == 10)
+            return
+        if of != 0:
+            self.point(e, kind, of, number)
+        tell(self.app, "sendEvent:\0", e)
+
+    fn press(mut self, e: int, number: int, down: bool):
+        held = heldIn(e)
+        key = keyOf(objc.send(e, "keyCode\0", 0, 0, 0, 0) & 0xffff)
+        if not down:
+            self.waiting.pushBack(Event(number, KeyUp(key, held)))
+            return
+        if held.command and key == Symbol('q'):
+            self.waiting.pushBack(Event(number, Closing))
+            return
+        again = objc.asks(e, "isARepeat\0", 0)
+        self.waiting.pushBack(Event(number, KeyDown(key, held.clone(), again)))
+        if held.command or held.control:
+            return
+        text = objc.read(objc.send(e, "characters\0", 0, 0, 0, 0))
+        if isWritten(text):
+            self.waiting.pushBack(Event(number, Typed(text)))
+
+    fn point(mut self, e: int, kind: int, of: int, number: int):
+        at = objc.place(e, "locationInWindow\0")
+        size = objc.area(contentOf(of), "frame\0")
+        x = at.x
+        y = size.height - at.y
+        if not (0.0 <= x and x <= size.width and 0.0 <= y and y <= size.height):
+            return
+        if kind == 5 or kind == 6 or kind == 7 or kind == 27:
+            self.waiting.pushBack(Event(number, Moved(x, y)))
+        elif kind == 22:
+            across = objc.measure(e, "scrollingDeltaX\0")
+            along = objc.measure(e, "scrollingDeltaY\0")
+            self.waiting.pushBack(Event(number, Scrolled(0.0 - across, 0.0 - along)))
+        elif kind == 1 or kind == 3 or kind == 25:
+            button = buttonOf(e)
+            self.waiting.pushBack(Event(number, ButtonDown(button, x, y, heldIn(e))))
+        elif kind == 2 or kind == 4 or kind == 26:
+            button = buttonOf(e)
+            self.waiting.pushBack(Event(number, ButtonUp(button, x, y, heldIn(e))))
+
+    # Looks which windows are gone, have another size or are to be closed.
+    fn watch(mut self):
+        mut i = len(self.seen)
+        while i > 0:
+            decreases i
+            invariant i <= len(self.seen) and all(isEvent(e) for e in self.waiting)
+            i -= 1
+            there = self.stays(i)
+            if not there:
+                self.seen.swap(i, len(self.seen) - 1)
+                gone = self.seen.pop()
+
+    fn stays(mut self, i: int) -> bool:
+        require 0 <= i < len(self.seen)
+        ensure len(self.seen) == len(old(self).seen)
+        s = self.seen[i].clone()
+        w = objc.send(self.app, "windowWithWindowNumber:\0", s.number, 0, 0, 0)
+        if w == 0:
+            tell(s.closer, "release\0", 0)
+            return false
+        if objc.send(s.closer, "count\0", 0, 0, 0, 0) > 0:
+            tell(s.closer, "removeAllObjects\0", 0)
+            self.waiting.pushBack(Event(s.number, Closing))
+        size = objc.area(contentOf(w), "frame\0")
+        width = side(size.width)
+        height = side(size.height)
+        if width != s.width or height != s.height:
+            self.seen[i] = Seen(s.number, s.closer, width, height)
+            self.waiting.pushBack(Event(s.number, Resized(width, height)))
+        return true
+
+fn tell(to: int, message: Bytes, what: int):
+    require len(message) > 0 and message[len(message) - 1] == 0
+    done = objc.send(to, message, what, 0, 0, 0)
+
+fn contentOf(window: int) -> int:
+    return objc.send(window, "contentView\0", 0, 0, 0, 0)
+
+# Waits for an event of the system.
+fn coming(app: int, ms: int) -> int:
+    require 0 <= ms
+    until = objc.sendFloats(
+        objc.class("NSDate\0"),
+        "dateWithTimeIntervalSinceNow:\0",
+        0,
+        0,
+        0,
+        float(ms) / 1000.0,
+        0.0,
+        0.0,
+        0.0
+    )
+    return objc.send(
+        app,
+        "nextEventMatchingMask:untilDate:inMode:dequeue:\0",
+        -1,
+        until,
+        objc.text("kCFRunLoopDefaultMode"),
+        1
+    )
+
+fn heldIn(e: int) -> Held:
+    flags = objc.send(e, "modifierFlags\0", 0, 0, 0, 0)
+    return Held(
+        flags & 0x20000 != 0, flags & 0x40000 != 0, flags & 0x80000 != 0, flags & 0x100000 != 0
+    )
+
+fn keyOf(code: int) -> Key:
+    ensure isKey(result)
+    if 0 <= code < len(symbols):
+        c = symbols[code]
+        if 32 < c and c < 127:
+            return Symbol(c)
+    if code == 49:
+        return Space
+    if code == 36 or code == 76:
+        return Enter
+    if code == 48:
+        return Tab
+    if code == 51:
+        return Backspace
+    if code == 53:
+        return Escape
+    if code == 117:
+        return Delete
+    if code == 123:
+        return Left
+    if code == 124:
+        return Right
+    if code == 125:
+        return Down
+    if code == 126:
+        return Up
+    if code == 115:
+        return Home
+    if code == 119:
+        return End
+    if code == 116:
+        return PageUp
+    if code == 121:
+        return PageDown
+    for i in range(12):
+        if functions[i] == code:
+            return Function(i + 1)
+    return Unknown
+
+# Whether a text is one that somebody writes. The system also has characters for
+# the arrows and the like, which it counts from 0xf700 on.
+fn isWritten(text: Bytes) -> bool:
+    ensure not result or len(text) > 0
+    if len(text) == 0:
+        return false
+    if text[0] < 32 or text[0] == 127:
+        return false
+    return not (len(text) == 3 and text[0] == 0xef and 0x9c <= text[1] and text[1] <= 0xa3)
+
+fn buttonOf(e: int) -> int:
+    ensure 0 <= result < 32
+    n = objc.send(e, "buttonNumber\0", 0, 0, 0, 0)
+    return n if 0 <= n < 32 else 31
+
+fn side(x: float) -> int:
+    ensure 0 <= result < largest
+    n = float.trunc(x)
+    return n if 0 <= n < largest else 0
+
+struct Window:
+    object: int
+    number: int
+
+    impl id(self) -> int:
+        return self.number
+
+    impl width(self) -> int:
+        size = objc.area(contentOf(self.object), "frame\0")
+        return side(size.width)
+
+    impl height(self) -> int:
+        size = objc.area(contentOf(self.object), "frame\0")
+        return side(size.height)
+
+    impl scale(self) -> float:
+        return objc.measure(self.object, "backingScaleFactor\0")
+
+    impl rename(self, title: Bytes):
+        room = objc.pool()
+        tell(self.object, "setTitle:\0", objc.text(title))
+        objc.drain(room)
+
+    impl show(self, picture: image.Image):
+        if syscall.linux or picture.width == 0 or picture.height == 0:
+            return
+        room = objc.pool()
+        space = colorSpace()
+        paper = context(0, picture.width, picture.height, 8, picture.width * 4, space, noAlpha)
+        to = memory(paper)
+        if to != 0:
+            copy(to, picture.pixels, len(picture.pixels))
+            shown = finish(paper)
+            tell(objc.send(contentOf(self.object), "layer\0", 0, 0, 0, 0), "setContents:\0", shown)
+            tell(objc.class("CATransaction\0"), "flush\0", 0)
+            discardImage(shown)
+        discardContext(paper)
+        discardSpace(space)
+        objc.drain(room)
+
+    # The window goes away on the thread that has all windows.
+    fn drop(self):
+        if isMain():
+            tell(self.object, "close\0", 0)
+        else:
+            done = objc.send(
+                self.object,
+                "performSelectorOnMainThread:withObject:waitUntilDone:\0",
+                objc.name("close\0"),
+                0,
+                0,
+                0
+            )
+
+extern fn colorSpace() -> int:
+    macos-arm64 = "CGColorSpaceCreateDeviceRGB" in "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+
+extern fn context(
+    data: int, width: int, height: int, bits: int, row: int, space: int, how: int
+) -> int:
+    macos-arm64 = "CGBitmapContextCreate" in "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+
+extern fn memory(context: int) -> int:
+    macos-arm64 = "CGBitmapContextGetData" in "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+
+extern fn copy(to: int, from: Bytes, count: int):
+    require 0 <= count <= len(from)
+    macos-arm64 = "memmove" in "/usr/lib/libSystem.B.dylib"
+
+extern fn finish(context: int) -> int:
+    macos-arm64 = "CGBitmapContextCreateImage" in "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+
+extern fn discardImage(image: int):
+    macos-arm64 = "CGImageRelease" in "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+
+extern fn discardContext(context: int):
+    macos-arm64 = "CGContextRelease" in "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+
+extern fn discardSpace(space: int):
+    macos-arm64 = "CGColorSpaceRelease" in "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+
+fn isMain() -> bool:
+    return false if syscall.linux else onMain() != 0
+
+extern fn onMain() -> u32:
+    macos-arm64 = "pthread_main_np" in "/usr/lib/libSystem.B.dylib"
+
+impl begin() -> Result[Screen, Problem]:
+    if syscall.linux:
+        return Err(NoScreen)
+    if not isMain():
+        return Err(NotMain)
+    session = sessionNow()
+    if session == 0:
+        return Err(NoScreen)
+    release(session)
+    ready = load()
+    app = objc.send(objc.class("NSApplication\0"), "sharedApplication\0", 0, 0, 0, 0)
+    if app == 0 or not ready:
+        return Err(NoScreen)
+    room = objc.pool()
+    tell(app, "setActivationPolicy:\0", 0)
+    tell(app, "finishLaunching\0", 0)
+    tell(app, "activateIgnoringOtherApps:\0", 1)
+    objc.drain(room)
+    return Ok(Screen([], list.Deque.new[Event](), app))
+
+# What the system knows of who is logged in, or 0 if nobody is.
+extern fn sessionNow() -> int:
+    macos-arm64 = "CGSessionCopyCurrentDictionary" in "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+
+extern fn release(object: int):
+    macos-arm64 = "CFRelease" in "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+
+# This also has the program load all that windows need.
+extern fn load() -> bool:
+    macos-arm64 = "NSApplicationLoad" in "/System/Library/Frameworks/AppKit.framework/AppKit"

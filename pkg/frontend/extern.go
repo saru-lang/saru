@@ -32,7 +32,7 @@ import (
 // Such a function follows the rules of C and also takes floats and bools, and
 // gives a number, a float or a bool just as it is. A struct of up to four floats
 // goes as those floats, and a larger one as the address of a list that is laid
-// out like it. An address that a library gives is an int, which a struct of the
+// out like it. Such a struct as the result is a record of floats. An address that a library gives is an int, which a struct of the
 // module keeps to itself and gives back in its method drop.
 
 // home is what use lines call a module, also when it is the one at hand.
@@ -67,8 +67,9 @@ func (p *parser) system(pos core.Pos) {
 }
 
 // condition reads "extern const linux" or "extern const x86", which are true on
-// that system and on that processor alone, or "extern const channels" or "extern
-// const guards", which are true in a program that has a channel or a guarded task.
+// that system and on that processor alone, or "extern const channels", "extern
+// const guards" or "extern const libraries", which are true in a program that has
+// a channel, has a guarded task, or calls another library than the system's.
 // What tests them is proved for both answers.
 func (p *parser) condition() {
 	p.system(p.next().pos)
@@ -143,12 +144,12 @@ func (p *parser) reached(f *fnDecl) {
 }
 
 // passable requires that the system can take the parameters of f.
-func passable(f *core.Fn) {
+func (c *checker) passable(f *core.Fn) {
 	if f.On == nil {
 		return
 	}
 	if fromLibrary(f) {
-		passableTo(f)
+		c.later(func() { c.passableTo(f) })
 		return
 	}
 	adds := false
@@ -182,7 +183,7 @@ func fromLibrary(f *core.Fn) bool {
 }
 
 // passableTo requires that such a library can take the parameters of f.
-func passableTo(f *core.Fn) {
+func (c *checker) passableTo(f *core.Fn) {
 	single := func(t *core.Type) bool { return t.IsInt() || t.Kind == core.Bool || t.Kind == core.Float }
 	floats := 0
 	for _, p := range f.Params {
@@ -196,12 +197,25 @@ func passableTo(f *core.Fn) {
 			core.Fail(f.Pos, "extern", "a library cannot take %s: it takes numbers, floats, bools, lists of those and mut views of them", p.Name)
 		}
 	}
-	if f.Result.Kind != core.Unit && !single(f.Result) {
-		core.Fail(f.Pos, "extern", "%s gives a number, a float, a bool or nothing, as a function of a library does", f.Name)
+	if f.Result.Kind != core.Unit && !single(f.Result) && !c.floats(f.Result) {
+		core.Fail(f.Pos, "extern", "%s gives a number, a float, a bool, a record of up to four floats or nothing, as a function of a library does", f.Name)
 	}
 	if words := len(f.Params) - floats; words > inC || floats > inC {
 		core.Fail(f.Pos, "extern", "%s passes %d floats and %d other values, and a library takes at most %d of each", f.Name, floats, words, inC)
 	}
+}
+
+// floats says that t is a record of up to four floats, each of which C gives in a
+// register of its own.
+func (c *checker) floats(t *core.Type) bool {
+	if t.Kind != core.Named {
+		return false
+	}
+	d := c.prog.Type(t.Name)
+	if d.Drop != "" || len(d.Machine) != 1 || len(d.Machine[0].Fields) == 0 || len(d.Machine[0].Fields) > 4 {
+		return false
+	}
+	return !slices.ContainsFunc(d.Machine[0].Fields, func(p core.Param) bool { return p.Ghost || p.Type.Kind != core.Float })
 }
 
 // inC is how many floats, and how many other values, C passes in registers.

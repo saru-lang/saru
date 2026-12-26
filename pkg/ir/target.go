@@ -13,7 +13,11 @@ type known map[string]bool
 // gone, and with it the calls that this target may not have. So is what only a
 // program with a channel or a guarded task needs, if entry leads to none.
 func decided(prog *core.Program, entry *core.Fn, target string) *core.Program {
-	k := known{core.OnLinux: target != core.MacOS, core.OnX86: target == core.LinuxX86, core.WithChannels: leads(prog, entry, channels), core.WithGuards: leads(prog, entry, guards)}
+	libraries := func(e *core.Expr) bool { return e.Kind == core.Call && prog.Fn(e.Name).On[target].Library != "" }
+	k := known{
+		core.OnLinux: target != core.MacOS, core.OnX86: target == core.LinuxX86, core.WithChannels: leads(prog, entry, channels),
+		core.WithGuards: leads(prog, entry, guards), core.WithLibraries: leads(prog, entry, libraries),
+	}
 	out := *prog
 	out.Fns = slices.Clone(prog.Fns)
 	out.Index()

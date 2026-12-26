@@ -588,16 +588,17 @@ type Entry struct {
 }
 
 // The names of truths that depend on the target, and on whether the program has
-// a channel or a guarded task. A proof knows nothing of them, so what is proved holds either way.
+// a channel or a guarded task, or calls another library than the system's. A proof knows nothing of them, so what is proved holds either way.
 const (
-	OnLinux      = "linux"
-	OnX86        = "x86"
-	WithChannels = "channels"
-	WithGuards   = "guards"
+	OnLinux       = "linux"
+	OnX86         = "x86"
+	WithChannels  = "channels"
+	WithGuards    = "guards"
+	WithLibraries = "libraries"
 )
 
 // Settled lists them.
-var Settled = []string{OnLinux, OnX86, WithChannels, WithGuards}
+var Settled = []string{OnLinux, OnX86, WithChannels, WithGuards, WithLibraries}
 
 // Settled says that e is one of these.
 func (e *Expr) Settled() bool {
