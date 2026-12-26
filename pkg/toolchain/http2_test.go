@@ -272,6 +272,7 @@ func TestHTTP2ForGo(t *testing.T) {
 			}()
 			writer.Write(large[:100000])
 			cancel()
+			writer.CloseWithError(context.Canceled) // net/http waits for the body if an answer has begun
 			if err := <-gone; err == nil {
 				t.Error("what was given up came to an end")
 			}
