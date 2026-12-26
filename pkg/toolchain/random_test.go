@@ -494,6 +494,9 @@ func (g *random) show(depth int, v variable) {
 		g.line(depth, "out.push("+v.name+"("+fmt.Sprint(g.Intn(9))+"))")
 	case "Scene":
 		g.line(depth, "out.push("+v.name+".seen("+fmt.Sprint(g.Intn(9))+"))")
+		all := g.fresh()
+		g.line(depth, all+": List[Scene] = ["+v.name+".clone(), "+g.value("Scene", 1)+"]")
+		g.line(depth, "out.push(seenLast("+all+", "+fmt.Sprint(g.Intn(9))+"))")
 	case "Point":
 		g.line(depth, "out.push("+v.name+".x - "+v.name+".y)")
 		g.line(depth, "out.push(1 if "+v.name+".on else 0)")
@@ -1043,7 +1046,7 @@ func (g *random) number(depth int) number {
 			if v.kind == "Turn" {
 				return number{v.name + "(" + at + ")", -randomMost, randomMost}
 			}
-			return number{pickOf(g, v.name+".seen("+at+")", "seenLast(["+v.name+".clone()], "+at+")"), -randomMost, randomMost}
+			return number{v.name + ".seen(" + at + ")", -randomMost, randomMost}
 		}
 		if s := g.call("int"); s != "" {
 			return number{s, -randomMost, randomMost}
