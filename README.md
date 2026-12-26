@@ -84,7 +84,7 @@ An agent learns the language from the skill in [skills/saru](skills/saru/SKILL.m
 
 ## Packages
 
-A package is a git repository, and a version of it is a tag such as `v1.2.0`. `saru.mod` names the packages that are used, and `saru.sum` holds a digest of the content of each. A package from elsewhere is proved again on the machine that uses it, and it cannot reach files or the network by itself: it asks, and the program that uses it decides.
+A package is a git repository, and a version of it is a tag such as `v1.2.0`. `saru.toml` names the packages that are used, and `saru.lock` holds a digest of the content of each. A package from elsewhere is proved again on the machine that uses it. It is held to what holds for all code in Saru: it reaches files, the network and other programs through the standard library only. It cannot call the system by itself, and cannot bring code in C.
 
 ## What a proof is worth
 
