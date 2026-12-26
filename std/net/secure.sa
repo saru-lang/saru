@@ -1,19 +1,42 @@
 use std.crypto.x509
+use std.internal.keychain
 use std.syscall
 
 const partSize = 65536  # how much is read at once
 
-# The certificates that the system trusts.
+# The certificates that the system trusts. macOS has them in a keychain, and its
+# file for programs from elsewhere is years behind.
 fn roots() -> List[x509.Cert]:
-    mut file = syscall.openTo("/etc/ssl/cert.pem\0", 0, 0)
-    if file < 0:
-        file = syscall.openTo("/etc/ssl/certs/ca-certificates.crt\0", 0, 0)
+    mut out: List[x509.Cert] = []
+    if not syscall.linux:
+        kept = keychain.certificates(
+            contents("/System/Library/Keychains/SystemRootCertificates.keychain\0")
+        )
+        for i in range(len(kept)):
+            match x509.read(kept[i]):
+                case Some(c):
+                    # Some are there that others have signed, and are no roots.
+                    if c.issuer == c.subject:
+                        out.push(c.clone())
+                case None:
+                    pass
+    if len(out) > 0:
+        return out
+    mut data = contents("/etc/ssl/cert.pem\0")
+    if len(data) == 0:
+        data = contents("/etc/ssl/certs/ca-certificates.crt\0")
+    return x509.readAll(data)
+
+# What is in a file, or nothing if there is none. Its path ends with a zero.
+fn contents(path: Bytes) -> Bytes:
+    require len(path) > 0 and path[len(path) - 1] == 0
     mut data: Bytes = []
-    data.reserve(partSize)
+    file = syscall.openTo(path, 0, 0)
     if file >= 0:
+        data.reserve(partSize)
         code = syscall.readAll(file, mut data)
         done = syscall.close(file)
-    return x509.readAll(data)
+    return data
 
 fn small(host: Bytes) -> Bytes:
     ensure len(result) == len(host)

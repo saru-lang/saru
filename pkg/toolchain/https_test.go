@@ -129,11 +129,14 @@ func trust(t *testing.T, ca tls.Certificate) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const of = "/etc/ssl/cert.pem"
-	if strings.Count(string(source), of) != 1 {
-		t.Fatal("the certificates of the system are read from another place")
+	text := string(source)
+	for _, of := range []string{"/System/Library/Keychains/SystemRootCertificates.keychain", "/etc/ssl/cert.pem"} {
+		if strings.Count(text, of) != 1 {
+			t.Fatal("the certificates of the system are read from another place")
+		}
+		text = strings.Replace(text, of, roots, 1)
 	}
-	if err := os.WriteFile(file, []byte(strings.Replace(string(source), of, roots, 1)), 0o644); err != nil {
+	if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SARU_STD", lib)
