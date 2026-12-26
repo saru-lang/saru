@@ -1,0 +1,65 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash # it fails when any command of a pipe does
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the version is that of the tag
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.27.x
+          check-latest: true
+          cache-dependency-path: go.mod
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          version: ~> v2
+          args: release --clean --release-notes docs/releases/${{ github.ref_name }}.md
+
+  # What people download proves, builds and runs programs, on a machine without Go.
+  try:
+    needs: build
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, system: linux-x86-64 }
+          - { runner: ubuntu-24.04-arm, system: linux-arm64 }
+          - { runner: macos-15, system: macos-arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: examples
+      - name: Run it
+        run: |
+          gh release download "$GITHUB_REF_NAME" --pattern "*-${{ matrix.system }}.tar.gz" --output saru.tar.gz
+          mkdir saru && tar -xzf saru.tar.gz -C saru
+          saru/saru version | tee version
+          grep -q "^saru ${GITHUB_REF_NAME#v} (" version
+          test "$(saru/saru run examples/basics sort 3 1 2 2>/dev/null)" = "1 2 3"
+          saru/saru build -o fetch examples/fetch
+          ./fetch https://example.com | grep -q "Example Domain"
+
+  publish:
+    needs: try
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest

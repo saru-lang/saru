@@ -77,6 +77,15 @@ fn draws(mut out: Bytes) -> Result[Nothing, gpu.Problem]:
     q = canvas.read()
     show(mut out, q, 2, 46)
     show(mut out, q, 60, 2)
+    match take canvas.frame(gpu.Color(0.0, 0.0, 1.0, 1.0)):
+        case Some(got):
+            mut f = got
+            f.give(gpu.floats([1.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0]))
+            f.draw(s, v, 0, 3)
+            f.finish()
+        case None:
+            pass
+    show(mut out, canvas.read(), 32, 24)
     # One that is given up changes nothing.
     left = canvas.frame(gpu.Color(0.0, 0.0, 0.0, 1.0))
     lines(mut out, wrong(g, source, "nowhere"))
@@ -149,7 +158,7 @@ func TestGraphics(t *testing.T) {
 	if strings.HasPrefix(out, "no gpu") {
 		t.Skip("this computer has no graphics processor")
 	}
-	begins := "255 0 0 255 ;0 0 255 255 ;0 0 255 255 ;0 255 0 255 ;255 255 255 255 ;bad there is no function nowhere\nbad "
+	begins := "255 0 0 255 ;0 0 255 255 ;0 0 255 255 ;0 255 0 255 ;255 255 255 255 ;51 0 204 255 ;bad there is no function nowhere\nbad "
 	if err != nil || !strings.HasPrefix(out, begins) || !strings.Contains(out, "error:") || !strings.HasSuffix(strings.TrimSpace(out), "ok\nnot main\nshown") {
 		t.Errorf("got %s, %v", out, err)
 	}

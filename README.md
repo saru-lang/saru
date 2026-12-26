@@ -49,14 +49,24 @@ law decodeUndoesEncode(xs: Bytes):
 
 ## Getting started
 
-Building the compiler takes Go. It produces programs for macOS on ARM64 and for Linux on ARM64 and x86-64. Those for x86-64 need AVX2, FMA and BMI, the level x86-64-v3, which Intel's servers have had since 2013 and AMD's since 2017.
+```sh
+brew install saru-lang/tap/saru
+```
+
+The [releases](https://github.com/saru-lang/saru/releases) have the same for a download: one file, `saru`, which needs nothing else to prove and build programs, and the skill that teaches the language to an agent. This writes a first program and runs it:
 
 ```sh
-git clone https://github.com/saru-lang/saru.git
-cd saru
-go build -o bin/saru ./cmd/saru
-bin/saru run examples/basics sort 3 1 2
+mkdir hello
+cat > hello/main.sa <<'END'
+use std.os
+
+fn main(args: List[Bytes]) -> int:
+    return 0 if os.output().write("Hello from Saru\n") is Ok else 1
+END
+saru run hello
 ```
+
+`saru` produces programs for macOS on ARM64 and for Linux on ARM64 and x86-64. Those for x86-64 need AVX2, FMA and BMI, the level x86-64-v3, which Intel's servers have had since 2013 and AMD's since 2017.
 
 | Command | What it does |
 | --- | --- |
@@ -67,9 +77,9 @@ bin/saru run examples/basics sort 3 1 2
 | `saru perf DIR [ARGUMENTS]` | Proves it, then shows which lines take the time |
 | `saru add DIR PACKAGE` | Lets it use another package, such as `github.com/owner/name` |
 
-Where there is no `main.sa`, these three take the name of a function after `DIR`, as in the example above. `saru` without arguments lists the flags. [docs/examples.md](docs/examples.md) lists complete programs, among them a shop that serves HTTP and never oversells.
+Where there is no `main.sa`, these three take the name of a function after `DIR`, as in `saru run examples/basics sort 3 1 2` in a clone of this repository. `saru` without arguments lists the flags. [docs/examples.md](docs/examples.md) lists complete programs, among them a shop that serves HTTP and never oversells.
 
-An agent learns the language from the skill in [skills/saru](skills/saru/SKILL.md). Copy or link that directory into the skills of the agent, such as `~/.claude/skills/saru`. It is also the reference of the language for people.
+An agent learns the language from the skill in [skills/saru](skills/saru/SKILL.md). Copy or link that directory, which a release has as well, into the skills of the agent, such as `~/.claude/skills/saru`. It is also the reference of the language for people.
 
 ## Packages
 
@@ -88,6 +98,16 @@ Proofs and the programs of `saru run` are kept in one place for all packages and
 A check proves on half of the processors. `GOMAXPROCS=2 saru check DIR` keeps it to two in all, which helps when several checks run at once.
 
 ## Development
+
+Building the compiler takes Go:
+
+```sh
+git clone https://github.com/saru-lang/saru.git
+cd saru
+go build -o bin/saru ./cmd/saru
+```
+
+These are the checks of a change:
 
 ```sh
 go vet ./... && go test ./... && go run ./cmd/provestd

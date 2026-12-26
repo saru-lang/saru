@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -33,6 +34,7 @@ const usage = `usage: saru COMMAND [FLAGS] DIR ...
   add     [--as NAME] DIR PACKAGE[@VERSION]
           let the package in DIR use another one, such as github.com/owner/name
           or ../name, or give it a newer version
+  version say which saru this is
 
 A directory with a file main.sa is a program, which begins at its fn main. For
 any other, run, build and perf take the name of a function of its spec.sa after
@@ -62,6 +64,10 @@ func run(args []string) error {
 	name := args[0]
 	if name == "help" || name == "-h" || name == "--help" {
 		fmt.Print(usage)
+		return nil
+	}
+	if name == "version" || name == "--version" {
+		fmt.Println("saru", version())
 		return nil
 	}
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
@@ -168,6 +174,25 @@ func run(args []string) error {
 		return nil
 	}
 	return fmt.Errorf("there is no command %s\n%s", name, usage)
+}
+
+// version is that of the tag at the commit this was built from, or development
+// where there is none. Go puts both into what it builds in a git repository.
+func version() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok || info.Main.Version == "" {
+		return "of an unknown version"
+	}
+	v := strings.TrimPrefix(info.Main.Version, "v")
+	if strings.ContainsAny(v, "-(") {
+		v = "development"
+	}
+	for _, s := range info.Settings {
+		if s.Key == "vcs.revision" && len(s.Value) >= 7 {
+			v += " (" + s.Value[:7] + ")"
+		}
+	}
+	return v
 }
 
 // entry reads where to begin from what follows the flags: a directory, the name
