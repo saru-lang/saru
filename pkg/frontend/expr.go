@@ -497,11 +497,7 @@ func (p *parser) primary() *core.Expr {
 	switch t.text {
 	case "(":
 		p.out.apart(p.at - 1)
-		p.out.open(p.at - 1)
-		e := p.within(p.expr)
-		p.expect(")")
-		p.out.close(p.at - 1)
-		return e
+		return p.brackets(t)
 	case "[":
 		p.out.apart(p.at - 1)
 		p.at--

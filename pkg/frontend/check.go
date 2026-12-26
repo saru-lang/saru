@@ -903,6 +903,10 @@ func (c *checker) block(b []*core.Stmt) []*core.Stmt {
 	var pos core.Pos
 	var out []*core.Stmt
 	for i := 0; i < len(b); i++ {
+		if !c.proof && partOf(b[i]) >= 0 {
+			steps, n := c.moveApart(b[i:])
+			b = slices.Concat(b[:i], steps, b[i+n:])
+		}
 		if !c.proof && chooses(b[i]) {
 			b = slices.Concat(b[:i], split(b[i]), b[i+1:])
 		}
@@ -1099,6 +1103,7 @@ func (c *checker) stmt(s *core.Stmt) {
 				s.Expr = c.raw(s.Expr)
 			}
 			s.Type = s.Expr.Type
+			severally(s.Expr, s.Parts)
 			c.declare(s.Pos, s.Name, &binding{typ: s.Type, ghost: true, mut: s.Mut})
 		} else {
 			if s.Type != nil {
@@ -1114,6 +1119,7 @@ func (c *checker) stmt(s *core.Stmt) {
 			if s.Type = s.Expr.Type; s.Type.Kind == core.Unit {
 				core.Fail(s.Pos, "type", "this call gives no value")
 			}
+			severally(s.Expr, s.Parts)
 			c.declare(s.Pos, s.Name, &binding{typ: s.Type, mut: s.Mut})
 		}
 		s.Name = c.scope[s.Name].id
@@ -1405,6 +1411,9 @@ func (c *checker) variant(pos core.Pos, t *core.Type, name string) int {
 			}
 		}
 	}
+	if strings.HasPrefix(name, core.Several) {
+		core.Fail(pos, "type", "this pattern is for %s values at once, and it meets a value of the type %s", strings.TrimPrefix(name, core.Several), t)
+	}
 	if c.mixes[t.Name] != nil {
 		core.Fail(pos, "type", "%s is an interface, and match cannot tell what type a value of it has; give the interface a method for what differs", t)
 	}
@@ -1533,6 +1542,9 @@ func (c *checker) lookup(e *core.Expr) *binding {
 	b := c.scope[e.Name]
 	if b == nil && c.actsHere(e.Name) {
 		return &binding{id: core.ActsName, typ: c.actsType(e.Pos), ghost: true, mut: true}
+	}
+	if b == nil && e.Name == unwanted {
+		core.Fail(e.Pos, "unknown-name", "%s stands for a value that nothing reads; give the value a name", unwanted)
 	}
 	if b == nil {
 		core.Fail(e.Pos, "unknown-name", "%s is not declared", e.Name)

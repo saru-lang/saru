@@ -45,7 +45,7 @@ declaration = "use" NAME { "." NAME } [ "as" NAME ]
             | "impl" NAME [ generics ] [ "=" cases ] BLOCK(member)
 
 function   = ( [ "opaque" ] "fn" | "impl" | "proof" | "lemma" ) NAME [ generics ] params [ "->" answer ] [ BLOCK(claim | statement) ]
-answer     = [ NAME ":" ] type [ "from" NAME { "," NAME } ]
+answer     = ( [ NAME ":" ] gives | "(" [ NAME ":" ] gives { "," [ NAME ":" ] gives } ")" ) [ "from" NAME { "," NAME } ]
 
 generics   = "[" LIST( NAME [ ":" path ] ) "]"
 params     = "(" LIST( [ "mut" | "take" | "ghost" ] ( "self" | NAME ":" type ) ) ")"
@@ -63,8 +63,11 @@ asked      = [ "ghost" ] "fn" NAME params [ "->" answer ] [ BLOCK(claim) ]
 claim      = "require" expr | "ensure" expr | "decreases" expr { "," expr } | NAME "=" expr
 path       = NAME [ "." NAME ]
 type       = "int" | "u8" | "u16" | "u32" | "u64" | "bool" | "float" | "Bytes" | "List" "[" type "]"
-           | "view" type | "Self" | path [ "[" LIST( type ) "]" ] | "fn" "(" LIST( type ) ")" "->" type
+           | "view" type | "Self" | path [ "[" LIST( type ) "]" ] | "fn" "(" LIST( type ) ")" "->" gives
+gives      = type | "(" gives { "," gives } ")"
 ```
+
+Behind an arrow, the types that `Option` and `Result` have in brackets are `gives` too.
 
 An `impl` is that of a function if a bracket `(` follows its name and generics, and that of a type otherwise. Only an `impl` and a function that an interface asks for or already promises may end without a block. `spec.sa` has no `impl`, `proof` or `lemma`, and no `take`, `view`, `from` or size of a number. The standard library also has functions that the system does, which begin with `extern`, and an `impl` of `int` and the like, which gives them what an interface asks for.
 
@@ -73,6 +76,7 @@ An `impl` is that of a function if a bracket `(` follows its name and generics, 
 ```
 statement  = [ "mut" ] NAME [ ":" type ] "=" expr
            | place ( "=" | "+=" | "-=" | "*=" | "//=" | "%=" ) expr
+           | [ "mut" ] NAME "," [ "mut" ] NAME { "," [ "mut" ] NAME } "=" expr
            | NAME "," NAME "=" "channel" "[" type "]" "(" expr ")"
            | "if" expr BLOCK(statement) { "elif" expr BLOCK(statement) } [ "else" BLOCK(statement) ]
            | "match" [ "take" ] expr BLOCK(case)
@@ -85,11 +89,11 @@ statement  = [ "mut" ] NAME [ ":" type ] "=" expr
 loop       = "invariant" expr | "decreases" expr { "," expr } | statement
 case       = "case" pattern [ "if" expr ] ( BLOCK(statement) | ":" statement )
 pattern    = shape { "|" shape }
-shape      = NAME | "_" | path [ "(" LIST( pattern ) ")" ] | [ "-" ] NUMBER | TEXT | BYTE | "true" | "false"
+shape      = NAME | "_" | path [ "(" LIST( pattern ) ")" ] | "(" pattern { "," pattern } ")" | [ "-" ] NUMBER | TEXT | BYTE | "true" | "false"
 place      = expr that ends in a name, a field or an index
 ```
 
-Behind `=` and `return` a `match` may stand in the place of `expr`, where each case has one `expr` that it gives.
+Behind `=` and `return` a `match` may stand in the place of `expr`, where each case has one `expr` that it gives. Behind `=`, a case may have `"return" [ expr ]` instead.
 
 ## Expressions
 
@@ -113,7 +117,7 @@ From what binds least to what binds most:
 | `a.name`, `a.name(x)`, `a.with(name = x)`, `a[i]`, `a[i:j]`, `f(x)`, `a[i](x)`, `f(x)(y)` | |
 
 ```
-primary    = NUMBER | FLOAT | TEXT | FORMAT | BYTE | "true" | "false" | "(" expr ")"
+primary    = NUMBER | FLOAT | TEXT | FORMAT | BYTE | "true" | "false" | "(" expr { "," expr } ")"
            | path [ types ] [ arguments ]
            | "[" LIST( expr ) "]" | "[" expr each "]"
            | ( "all" | "any" | "sum" ) "(" expr each ")"

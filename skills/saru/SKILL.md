@@ -138,6 +138,7 @@ Whatever a promise allows, some code will do, so it has to exclude each result t
 - Numbers may be written as `1_000_000`, `0xff`, `0b101` or, to the base 8, `0o644`, and a byte in a text as `\xff`. As in Python, `&`, `^` and `|` bind less than a shift, a shift less than `+`, and all of them more than a comparison. They are defined for every integer, one below zero having ones without end at its left.
 - A name ends with the block that it is made in. A value that depends on a condition is `x = a if c else b`.
 - A name that nothing reads is an error, in code too, because it is often a misspelled one. `_` stands for a value that is not wanted: `_ = f(x)`, `for _ in range(n)`, `case Some(_)`.
+- `fn bounds(xs: List[int]) -> (low: int, high: int)` gives [several values](#several-results).
 - Arguments can be named after those without a name, in any order: `area(3, high = 4)`, `Order(id = 1, paid = true)`. The names are those of the promise.
 - `decreases` gives one or more numbers, compared in order, that get smaller with each recursive call and are not negative. `size(x)` is larger than `size` of any part of `x`. A function of `spec.sa` has to end for every input, so `require` does not count there: a call with `xs[n - 1]` stands behind `if n <= 0 or n > len(xs)`, also when `require n <= len(xs)` is there.
 - A list read outside its range has no defined value, so no proof can rest on it. The bounds of a slice stop at the ends of the list.
@@ -203,8 +204,30 @@ fn cost(p: Payment, day: Option[int]) -> int:
 - A pattern is a constructor with a pattern for each field, a whole number, a text, `true` or `false`, a new name for whatever is there, `_`, or several of them with `|`, which then all give the same names. A name is never compared with: that is `case n if n == limit`.
 - The first case that fits is taken. All together have to cover every value, and a case that nothing is left for is an error.
 - What a case does stands in a block, or behind the colon if it is one statement without a block of its own.
-- With `=` or `return` ahead, each case gives a value.
+- With `=` or `return` ahead, each case gives a value. Behind `=`, a case can have `return` instead, which leaves the function: `case None: return 0`.
 - `match take x:` moves the parts out of `x` in place of looking at them.
+
+## Several results
+
+```python
+fn bounds(xs: List[int]) -> (low: int, high: int):
+    require len(xs) > 0
+    ensure low in xs and high in xs and all(low <= x <= high for x in xs)
+
+fn spread(xs: List[int]) -> int:
+    require len(xs) > 0 and all(0 <= x <= 1000 for x in xs)
+    low, high = bounds(xs)
+    return high - low
+
+fn halves(s: Bytes) -> (Bytes, Bytes):
+    ensure result.first + result.second == s
+    return (s[:len(s) // 2], s[len(s) // 2:])
+```
+
+- The names behind the arrow are for the `ensure` lines. An `impl` need not repeat them. A caller that takes nothing apart, such as another promise, writes `bounds(xs).first`, and so on up to `fourth`, for there are at most four.
+- `(a, b)` makes several values, and `case (a, b):` looks at them, also within `Ok(...)`. `Result[(int, int), Problem]` can fail as a whole, and `low, high = try safe(xs)` names what went well.
+- Each name in front of `=` is a new one, with `mut` ahead of it if it is to change, or a variable that is there and changes, as both do in `a, b = (b, a)`. `_` leaves one out. The values move to their names, so they can be views or own memory.
+- The type of a field or a parameter cannot be several types. A type with named fields says what each value is wherever it is kept.
 
 ## Failures
 

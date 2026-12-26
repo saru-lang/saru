@@ -48,7 +48,7 @@ func (p *parser) signature() *signature {
 	s := &signature{}
 	p.list("(", ")", func() { s.takes = append(s.takes, p.typ()) })
 	p.expect("->")
-	s.gives = p.typ()
+	s.gives = p.gives()
 	return s
 }
 
@@ -261,16 +261,30 @@ func (c *checker) eta(e *core.Expr, takes int) {
 	if full := c.absolute(name); c.fns[full] == nil && c.defs[full] == nil && c.specs[full] == nil {
 		core.Fail(e.Pos, "unknown-name", "there is no fn named %s", name)
 	}
-	call := node(core.Call, e.Pos)
+	*e = *caller(e.Pos, name, takes)
+}
+
+// caller is a nameless function that does no more than call the one with a name.
+func caller(pos core.Pos, name string, takes int) *core.Expr {
+	call := node(core.Call, pos)
 	call.Name = name
-	arm := &core.Arm{Pos: e.Pos, Result: call}
+	arm := &core.Arm{Pos: pos, Result: call}
 	for i := range takes {
 		arm.Binds = append(arm.Binds, taking(i))
-		x := node(core.Var, e.Pos)
-		x.Name = taking(i)
-		call.Args = append(call.Args, x)
+		call.Args = append(call.Args, variableAt(pos, taking(i)))
 	}
-	*e = core.Expr{Kind: core.Lambda, Pos: e.Pos, Name: hidden(name), Arms: []*core.Arm{arm}}
+	return &core.Expr{Kind: core.Lambda, Pos: pos, Name: hidden(name), Arms: []*core.Arm{arm}}
+}
+
+// onlyLent says that e is a parameter that is any function at all, where one is
+// wanted that is kept. A promise is about whatever is given for it, and its impl
+// takes the function to own it.
+func (c *checker) onlyLent(e *core.Expr) bool {
+	if e.Kind != core.Var || c.scope[e.Name] == nil {
+		return false
+	}
+	t := seenAs(c.scope[e.Name].typ)
+	return t != nil && t.Kind == core.Named && c.mixes[t.Name] == nil && c.opaque[t.Name] != nil && c.opaque[t.Name].sig != nil
 }
 
 // reading is what a nameless function reads from around it.
@@ -738,6 +752,12 @@ func (c *checker) holds(e *core.Expr, want *core.Type, machine bool) {
 	kept := c.functional(want)
 	if kept && !known {
 		s := c.function(want)
+		if c.onlyLent(e) {
+			if machine {
+				core.Fail(e.Pos, "type", "%s is a function that is only lent here, so nothing can keep it; write take before the parameter", e.Name)
+			}
+			*e = *caller(e.Pos, e.Name, len(s.takes))
+		}
 		if c.eta(e, len(s.takes)); e.Kind == core.Lambda {
 			want = c.nameless(e, s, machine, true)
 		}

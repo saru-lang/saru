@@ -85,7 +85,7 @@ func (v *Value) String() string {
 	if in == "" || in == core.Void { // Ok alone is how programs write it
 		return v.Name
 	}
-	return v.Name + "(" + in + ")"
+	return core.Plain(v.Name) + "(" + in + ")"
 }
 
 func printable(s string) bool {

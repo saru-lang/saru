@@ -28,7 +28,9 @@ var owned = map[string]bool{optionType: true, resultType: true, core.Void: true,
 // language is the module that declares them.
 func language() *module {
 	m := &module{path: "std/language", prefix: "language", language: true}
-	m.parse(map[string]string{"std/language/" + specFile: outcomes})
+	m.read(map[string]string{"std/language/" + specFile: outcomes})
+	m.several()
+	m.join()
 	return m
 }
 

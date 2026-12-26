@@ -116,7 +116,14 @@ func (p *parser) shape(names *[]token) *core.Pattern {
 	case t.kind == 'f' || t.kind == 'w':
 		core.Fail(t.pos, "syntax", "a pattern holds names, whole numbers and texts; compare other values behind an if")
 	case p.is("("):
-		core.Fail(t.pos, "syntax", "a pattern needs no brackets around it")
+		pat.Kind = core.Made
+		p.list("(", ")", func() { pat.Of = append(pat.Of, p.pattern(names)) })
+		if len(pat.Of) < 2 {
+			core.Fail(t.pos, "syntax", "a pattern needs no brackets around it")
+		}
+		enough(t.pos, len(pat.Of))
+		pat.Name = severalOf(len(pat.Of))
+		return pat
 	}
 	n := p.path()
 	p.valued(n)
@@ -146,8 +153,9 @@ func (p *parser) shape(names *[]token) *core.Pattern {
 }
 
 // chosen reads the value that a statement gives to a name or to the caller,
-// which may be that of a match.
-func (p *parser) chosen(of int) *core.Expr {
+// which may be that of a match. Behind a name, a case may leave the function with a
+// value of its own instead, which given says is what the statement does anyway.
+func (p *parser) chosen(of int, given bool) *core.Expr {
 	t := p.peek()
 	if !p.is("match") {
 		return p.expr()
@@ -158,13 +166,33 @@ func (p *parser) chosen(of int) *core.Expr {
 	e.Move = take
 	p.arms(of, func(a *core.Arm, of int) {
 		p.block(of, func() {
+			at := p.peek()
 			if a.Result != nil {
-				core.Fail(p.peek().pos, "syntax", "each case of this match gives one value")
+				core.Fail(at.pos, "syntax", "each case of this match gives one value")
 			}
-			a.Result = p.expr()
+			if !p.accept("return") {
+				a.Result = p.expr()
+				return
+			}
+			switch a.Result = node(core.Leave, at.pos); {
+			case given:
+				core.Fail(at.pos, "syntax", "return stands ahead of the match already, so each case has the value alone")
+			case p.ghost:
+				core.Fail(at.pos, "ghost", "each case gives a value here, because a proof returns nothing to leave with")
+			case !p.peek().newline:
+				a.Result.Args = []*core.Expr{p.expr()}
+			}
 		})
 	}, &e.Arms)
+	if !given && !slices.ContainsFunc(e.Arms, func(a *core.Arm) bool { return a.Result.Kind != core.Leave }) {
+		core.Fail(t.pos, "syntax", "each case leaves the function, so nothing gives a value here; write the match without a name for its value")
+	}
 	return e
+}
+
+// leaves says that some case of a match leaves the function in place of giving a value.
+func leaves(e *core.Expr) bool {
+	return e.Kind == core.Case && slices.ContainsFunc(e.Arms, func(a *core.Arm) bool { return a.Result.Kind == core.Leave })
 }
 
 // chooses says that a statement of code takes its value from a match.
@@ -189,6 +217,12 @@ func split(s *core.Stmt) []*core.Stmt {
 	for _, a := range e.Arms {
 		g, arm := give, *a
 		g.Place, g.Expr, arm.Result = duplicate(give.Place), a.Result, nil
+		if a.Result.Kind == core.Leave {
+			g = core.Stmt{Kind: core.Return, Pos: a.Result.Pos}
+			if len(a.Result.Args) > 0 {
+				g.Expr = a.Result.Args[0]
+			}
+		}
 		arm.Body = []*core.Stmt{&g}
 		m.Arms = append(m.Arms, &arm)
 	}
@@ -814,6 +848,7 @@ func (c *checker) first(s *core.Stmt, b *binding) {
 	if b.typ = s.Expr.Type; b.typ.Kind == core.Unit {
 		core.Fail(s.Pos, "type", "this call gives no value")
 	}
+	severally(s.Expr, b.later.Parts)
 	s.Place.Name, s.Place.Type, b.later.Type = b.id, b.typ, b.typ
 	c.fnc.Locals[b.id] = core.Param{Name: b.id, Type: b.typ}
 	if c.prog.Owns(b.typ) {

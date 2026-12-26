@@ -317,7 +317,7 @@ fn half(n: int) -> int:
     return (n >> 7 | (n << 25) % 0x100000000) % 0x100000000
 `)
 	for i := range 2 + g.Intn(4) {
-		f := routine{name: fmt.Sprintf("g%d", i), gives: pickOf(g, "int", "bool", "bool", "List[int]", "Shape", "Point", "Turn", "Scene"), mutate: g.Intn(5) == 0}
+		f := routine{name: fmt.Sprintf("g%d", i), gives: pickOf(g, "int", "bool", "bool", "List[int]", "Shape", "Point", "Turn", "Scene", "(int, List[int])", "(Bytes, bool)", "(Shape, int, Bytes)"), mutate: g.Intn(5) == 0}
 		if f.mutate = f.mutate && i > 0; f.mutate {
 			f.takes, f.gives = []string{"List[int]"}, ""
 		}
@@ -563,7 +563,11 @@ func (g *random) some(kind string, mutable bool) (variable, bool) {
 }
 
 func (g *random) statement(depth int) {
-	switch k := g.Intn(22); {
+	switch k := g.Intn(25); {
+	case k >= 23:
+		g.apart(depth)
+	case k == 22 && depth < 5:
+		g.chosen(depth)
 	case k >= 20 && depth < 5:
 		g.ask(depth)
 	case k < 4:
@@ -600,6 +604,68 @@ func (g *random) statement(depth int) {
 	default:
 		g.change(depth)
 	}
+}
+
+// partsOf gives the kinds of several values that stand together, or nil.
+func partsOf(kind string) []string {
+	if kind == "" || kind[0] != '(' {
+		return nil
+	}
+	return strings.Split(strings.Trim(kind, "()"), ", ")
+}
+
+// apart names each of several values that a function gives, or that stand together
+// for no more than that. Some go to variables that are there.
+func (g *random) apart(depth int) {
+	kind := pickOf(g, "(int, List[int])", "(Bytes, bool)", "(Shape, int, Bytes)", "(int, int)")
+	value := g.value(kind, 2)
+	var to []string
+	var made []variable
+	for _, k := range partsOf(kind) {
+		old, ok := g.some(k, true)
+		if ok = ok && old.in == "" && !slices.Contains(to, old.name) && (k != "int" || old.low == -randomMost && old.high == randomMost); ok && g.Intn(2) == 0 {
+			to = append(to, old.name)
+			continue
+		}
+		if g.Intn(6) == 0 {
+			to = append(to, "_")
+			continue
+		}
+		v := variable{name: g.named(k), kind: k, mutable: g.Intn(2) == 0, low: -randomMost, high: randomMost}
+		made = append(made, v)
+		if v.mutable {
+			to = append(to, "mut "+v.name)
+		} else {
+			to = append(to, v.name)
+		}
+	}
+	g.line(depth, strings.Join(to, ", ")+" = "+value)
+	g.vars = append(g.vars, made...)
+}
+
+// chosen takes a value from a match, where a case may leave the function.
+func (g *random) chosen(depth int) {
+	s, ok := g.some("Shape", false)
+	if !ok {
+		g.change(depth)
+		return
+	}
+	v := variable{name: g.fresh(), kind: pickOf(g, "int", "bool", "List[int]", "Bytes"), low: -randomMost, high: randomMost}
+	leaves := func() string {
+		if g.gives != "" && g.Intn(2) == 0 {
+			return "return " + g.value(g.gives, 1)
+		}
+		return g.value(v.kind, 1)
+	}
+	a := g.fresh()
+	g.line(depth, v.name+" = match "+s.name+":")
+	g.line(depth+1, fmt.Sprintf("case Line(%d | %d, _): %s", g.Intn(3), 3+g.Intn(3), leaves()))
+	g.line(depth+1, "case Line("+a+", _) if "+a+pickOf(g, " < ", " == ")+fmt.Sprint(pickOf(g, randomLiterals...))+": "+leaves())
+	g.line(depth+1, "case Dot:")
+	g.line(depth+2, leaves())
+	g.line(depth+1, "case _: "+g.value(v.kind, 1))
+	g.line(depth, "_ = "+readOf(v.name))
+	g.vars = append(g.vars, v)
 }
 
 // ask calls one function several times for different things, as a reader of text
@@ -882,6 +948,9 @@ func (g *random) value(kind string, depth int) string {
 		if s := g.call(kind); s != "" {
 			return s
 		}
+	}
+	if kinds := partsOf(kind); kinds != nil {
+		return "(" + strings.Join(g.several(kinds), ", ") + ")"
 	}
 	old, ok := g.some(kind, false)
 	ok = ok && g.Intn(2) == 0
