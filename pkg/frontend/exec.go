@@ -197,23 +197,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		if want != nil && want.Kind == core.Slice && isString(e.Type) {
 			return c.fit(e, want)
 		}
-		if c.prog.Owns(e.Type) {
-			if e.Kind == core.Shown {
-				core.Fail(e.Pos, "moved", "this is a view, so it cannot be moved; use own")
-			}
-			if e.Kind != core.Var {
-				core.Fail(e.Pos, "moved", "a part cannot be moved out of its owner; use replace, pop or clone")
-			}
-			b := c.byID(e.Name)
-			if b.mode != core.Own || b.bound {
-				core.Fail(e.Pos, "moved", "%s is borrowed, so it cannot be moved; use clone", plain(e.Name))
-			}
-			if b.frozen {
-				core.Fail(e.Pos, "borrowed", "%s cannot move while a match looks inside it", plain(e.Name))
-			}
-			e.Move = true
-			delete(c.live, b.id)
-		}
+		c.moves(e)
 	case core.SliceOf:
 		e.Args[0] = c.place(c.bytesOf(e.Args[0]))
 		if !e.Args[0].Type.IsSeq() {
@@ -449,6 +433,29 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		return e
 	}
 	return c.fit(e, want)
+}
+
+// moves takes a value that owns memory out of the place e, which has to be a variable
+// that owns it.
+func (c *checker) moves(e *core.Expr) {
+	if !c.prog.Owns(e.Type) {
+		return
+	}
+	if e.Kind == core.Shown {
+		core.Fail(e.Pos, "moved", "this is a view, so it cannot be moved; use own")
+	}
+	if e.Kind != core.Var {
+		core.Fail(e.Pos, "moved", "a part cannot be moved out of its owner; use replace, pop or clone")
+	}
+	b := c.byID(e.Name)
+	if b.mode != core.Own || b.bound {
+		core.Fail(e.Pos, "moved", "%s is borrowed, so it cannot be moved; use clone", plain(e.Name))
+	}
+	if b.frozen {
+		core.Fail(e.Pos, "borrowed", "%s cannot move while a match looks inside it", plain(e.Name))
+	}
+	e.Move = true
+	delete(c.live, b.id)
 }
 
 // peeked gives a view of what is in some place, if one is wanted, and a view
@@ -691,8 +698,11 @@ func (c *checker) execMethod(e *core.Expr) {
 			if len(f.Params) == 0 || f.Params[0].Name != "self" {
 				core.Fail(e.Pos, "type", "%s has no self; call it as %s.%s(...)", f.Name, f.Self, e.Name)
 			}
-			if f.Params[0].Mode == core.MutRef {
+			switch f.Params[0].Mode {
+			case core.MutRef:
 				e.Args[0] = &core.Expr{Kind: core.Borrow, Pos: r.Pos, Mut: true, Args: []*core.Expr{r}}
+			case core.Own:
+				c.moves(r) // it was checked as a place, which does not move it
 			}
 			e.Kind, e.Name, e.Index = core.Call, f.Name, resolved
 			return

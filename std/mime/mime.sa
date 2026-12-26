@@ -1,4 +1,4 @@
-pub impl typeOf(ending: bytes) -> Option[bytes]
+pub impl typeOf(ending: bytes) -> Option[string]
 
 pub impl isWord(s: bytes) -> bool:
     if len(s) == 0:
@@ -46,6 +46,10 @@ pub impl parse(s: bytes) -> Option[Media]:
             return None
         kind = s[start:second]
         pos = second
+    proof:
+        wordIsText(s, start)
+        if first < len(s) and s[first] == '/':
+            kindIsText(s, start)
     mut done: List[Parameter] = []
     mut j = pos
     while true:
@@ -73,7 +77,7 @@ pub impl parse(s: bytes) -> Option[Media]:
         if semicolon >= len(s):
             assert parametersFrom(s, j) == Some([])
             assert parametersFrom(s, pos) == Some(done)
-            return Some(Media(strings.toLower(kind), done))
+            return Some(Media(string.ofValid(strings.toLower(kind)), done))
         if s[semicolon] != ';':
             assert parametersFrom(s, j) is None
             assert parametersFrom(s, pos) is None
@@ -82,7 +86,7 @@ pub impl parse(s: bytes) -> Option[Media]:
         if startp >= len(s):
             assert parametersFrom(s, j) == Some([])
             assert parametersFrom(s, pos) == Some(done)
-            return Some(Media(strings.toLower(kind), done))
+            return Some(Media(string.ofValid(strings.toLower(kind)), done))
         f = parameterAt(s, startp)
         match f:
             case None:
@@ -198,6 +202,37 @@ impl wordEnd(s: bytes, i: int) -> int:
     assert wordEnd(s, j) == j
     return j
 
+# What is a word, in small letters.
+lemma wordIsText(s: bytes, i: int):
+    require 0 <= i
+    ensure all(isPlain(c) for c in s[i:wordEnd(s, i)])
+    ensure string.isText(strings.toLower(s[i:wordEnd(s, i)]))
+    wordsArePlain(s, i)
+    lowIsText(s[i:wordEnd(s, i)])
+
+lemma wordsArePlain(s: bytes, i: int):
+    require 0 <= i
+    ensure all(isPlain(c) for c in s[i:wordEnd(s, i)])
+    decreases len(s) - i
+    if i < len(s) and isPlain(s[i]):
+        wordsArePlain(s, i + 1)
+        assert s[i:wordEnd(s, i)] == [s[i]] + s[i + 1:wordEnd(s, i)]
+
+lemma lowIsText(w: bytes):
+    require all(0 <= c < 0x80 for c in w)
+    ensure string.isText(strings.toLower(w))
+    string.asciiIsText(strings.toLower(w))
+
+# The two words of a kind with the '/' between them.
+lemma kindIsText(s: bytes, i: int):
+    require 0 <= i and wordEnd(s, i) < len(s) and s[wordEnd(s, i)] == '/'
+    ensure string.isText(strings.toLower(s[i:wordEnd(s, wordEnd(s, i) + 1)]))
+    e = wordEnd(s, i)
+    wordsArePlain(s, i)
+    wordsArePlain(s, e + 1)
+    assert s[i:wordEnd(s, e + 1)] == s[i:e] + "/" + s[e + 1:wordEnd(s, e + 1)]
+    lowIsText(s[i:wordEnd(s, e + 1)])
+
 impl parameterAt(s: bytes, i: int) -> Option[Found]:
     e = wordEnd(s, i)
     if e == i or e >= len(s) or s[e] != '=':
@@ -207,7 +242,9 @@ impl parameterAt(s: bytes, i: int) -> Option[Found]:
             return None
         case Some(v):
             end = v.end
-            name = strings.toLower(s[i:e])
+            proof:
+                wordIsText(s, i)
+            name = string.ofValid(strings.toLower(s[i:e]))
             text = v.text.clone()
             return Some(Found(Parameter(name, text), end))
 
@@ -242,9 +279,9 @@ impl quoted(s: bytes, i: int) -> Option[Piece]:
         k = at + 1
 
 pub impl write(m: Media) -> bytes:
-    mut out: bytes = m.kind.clone()
+    mut out = m.kind.clone().intoBytes()
     for i, parameter in m.parameters:
-        invariant out == m.kind + written(m.parameters, i)
+        invariant out == m.kind.bytes + written(m.parameters, i)
         out.append(parameterText(parameter))
     return out
 

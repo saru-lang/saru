@@ -9,11 +9,12 @@ use std::encoding::hex
 use std::strings
 use std::unicode::utf8
 
-pub type Parameter(name: bytes, value: bytes)
-pub type Media(kind: bytes, parameters: List[Parameter])
+# A value in quotes can have any bytes, so nothing promises that it is text.
+pub type Parameter(name: string, value: bytes)
+pub type Media(kind: string, parameters: List[Parameter])
 
 # The kind of a file by what its name ends with, which path.ext gives.
-fn typeOf(ending: bytes) -> Option[bytes]:
+fn typeOf(ending: bytes) -> Option[string]:
     match strings.toLower(ending):
         case ".html" | ".htm": return Some("text/html; charset=utf-8")
         case ".css": return Some("text/css; charset=utf-8")
@@ -29,7 +30,7 @@ fn typeOf(ending: bytes) -> Option[bytes]:
         case ".gz": return Some("application/gzip")
         case e: return pictureOf(e)
 
-fn pictureOf(e: bytes) -> Option[bytes]:
+fn pictureOf(e: bytes) -> Option[string]:
     match e:
         case ".png": return Some("image/png")
         case ".jpg" | ".jpeg": return Some("image/jpeg")
@@ -40,7 +41,7 @@ fn pictureOf(e: bytes) -> Option[bytes]:
         case ".ico": return Some("image/x-icon")
         case _: return mediumOf(e)
 
-fn mediumOf(e: bytes) -> Option[bytes]:
+fn mediumOf(e: bytes) -> Option[string]:
     match e:
         case ".woff": return Some("font/woff")
         case ".woff2": return Some("font/woff2")
@@ -57,7 +58,7 @@ fn mediumOf(e: bytes) -> Option[bytes]:
 # looks like text is "text/plain; charset=utf-8", and all else "application/octet-stream".
 # Whoever serves what others have sent must not take "text/html" from here, because
 # then their scripts run.
-fn guess(data: bytes) -> bytes:
+fn guess(data: bytes) -> string:
     start = data[:512]
     text = strings.trimLeft(start, " \t\n\r\x0c")
     if isPage(text):
@@ -84,7 +85,7 @@ fn isPage(text: bytes) -> bool:
     return any(isTag(text, tag) for tag in tags())
 
 # Formats that say behind a length what they are.
-fn contained(data: bytes) -> Option[bytes]:
+fn contained(data: bytes) -> Option[string]:
     if len(data) < 12:
         return None
     if data[:4] == "RIFF":
@@ -100,7 +101,7 @@ fn isTag(text: bytes, tag: bytes) -> bool:
     n = len(tag)
     return n < len(text) and strings.equalFold(text[:n], tag) and (text[n] == ' ' or text[n] == '>') or text[:4] == "<!--"
 
-type Mark(start: bytes, kind: bytes)
+type Mark(start: bytes, kind: string)
 
 fn marks() -> List[Mark]:
     return [
@@ -124,7 +125,7 @@ fn marks() -> List[Mark]:
     ]
 
 # What the last of the first n marks says that data begins with.
-fn marked(data: bytes, ms: List[Mark], n: int) -> Option[bytes]:
+fn marked(data: bytes, ms: List[Mark], n: int) -> Option[string]:
     decreases n
     if n <= 0 or n > len(ms):
         return None
@@ -181,7 +182,7 @@ fn parameterAt(s: bytes, i: int) -> f: Option[Found]:
     if e == i or e >= len(s) or s[e] != '=':
         return None
     v = try valueAt(s, e + 1)
-    return Some(Found(Parameter(strings.toLower(s[i:e]), v.text), v.end))
+    return Some(Found(Parameter(string.ofValid(strings.toLower(s[i:e])), v.text), v.end))
 
 # What follows the kind. No name may come twice.
 fn parametersFrom(s: bytes, i: int) -> Option[List[Parameter]]:
@@ -206,11 +207,11 @@ fn parse(s: bytes) -> Option[Media]:
     if first == start:
         return None
     if first >= len(s) or s[first] != '/':
-        return Some(Media(strings.toLower(s[start:first]), try parametersFrom(s, first)))
+        return Some(Media(string.ofValid(strings.toLower(s[start:first])), try parametersFrom(s, first)))
     second = wordEnd(s, first + 1)
     if second == first + 1:
         return None
-    return Some(Media(strings.toLower(s[start:second]), try parametersFrom(s, second)))
+    return Some(Media(string.ofValid(strings.toLower(s[start:second])), try parametersFrom(s, second)))
 
 fn escaped(s: bytes) -> bytes:
     decreases len(s)
@@ -220,7 +221,7 @@ fn escaped(s: bytes) -> bytes:
     return escaped(s[:len(s) - 1]) + (['\\', c] if c == '"' or c == '\\' else [c])
 
 fn parameterText(p: Parameter) -> bytes:
-    return "; " + p.name + "=" + (p.value if isWord(p.value) else "\"" + escaped(p.value) + "\"")
+    return "; " + p.name.bytes + "=" + (p.value if isWord(p.value) else "\"" + escaped(p.value) + "\"")
 
 # The first n parameters.
 fn written(ps: List[Parameter], n: int) -> bytes:
@@ -230,7 +231,7 @@ fn written(ps: List[Parameter], n: int) -> bytes:
     return written(ps, n - 1) + parameterText(ps[n - 1])
 
 fn write(m: Media) -> bytes:
-    return m.kind + written(m.parameters, len(m.parameters))
+    return m.kind.bytes + written(m.parameters, len(m.parameters))
 
 fn isSmallWord(s: bytes) -> bool:
     return isWord(s) and strings.toLower(s) == s
@@ -277,8 +278,8 @@ fn codedFrom(s: bytes, i: int, n: int) -> bytes:
         return "?= =?utf-8?q?" + next + codedFrom(s, i + size, len(next))
     return next + codedFrom(s, i + size, n + len(next))
 
-fn encodeWords(s: bytes) -> bytes:
-    return s if needsNone(s) else "=?utf-8?q?" + codedFrom(s, 0, 0) + "?="
+fn encodeWords(s: bytes) -> string:
+    return string.ofValid(s if needsNone(s) else "=?utf-8?q?" + codedFrom(s, 0, 0) + "?=")
 
 # What the code in a word stands for, from i on.
 fn uncoded(s: bytes, i: int) -> Option[bytes]:
@@ -346,7 +347,8 @@ fn decodedFrom(s: bytes, i: int, after: bool) -> bytes:
         return decodedFrom(s, gap, true)
     return [s[i]] + decodedFrom(s, i + 1, false)
 
-# A text with all such words as what they stand for, in UTF-8.
+# A text with all such words as what they stand for, in UTF-8. What stands around them stays
+# as it is, and may be no text.
 fn decodeWords(s: bytes) -> bytes:
     return decodedFrom(s, 0, false)
 
