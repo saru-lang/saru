@@ -66,3 +66,48 @@ func TestChoicesAroundACall(t *testing.T) {
 		t.Error(ran, wrong, err)
 	}
 }
+
+// Comparisons of the same two words, once with a sign and once without. The one
+// on the right can be below zero, whether it is a number that has to be in a
+// range or a difference that wraps around.
+const signless = `impl f(n: int) -> int:
+    if n > 9:
+        return 1
+    if n < 0 or n > 9:
+        return 2
+    return 3
+
+impl g(a: int, b: int) -> int:
+    d = a - b
+    x: u64 = a
+    y: u64 = b
+    if d > 5:
+        return 1
+    if (x - y) % 0x10000000000000000 > 5:
+        return 2
+    return 3
+`
+
+const signlessSpec = `fn f(n: int) -> out: int:
+    ensure n > 9 implies out == 1
+    ensure n < 0 implies out == 2
+
+fn g(a: int, b: int) -> out: int:
+    require 0 <= a < 1000 and 0 <= b < 1000
+    ensure a > b + 5 implies out == 1
+    ensure a < b implies out == 2
+`
+
+func TestChoicesWithAndWithoutASign(t *testing.T) {
+	for fn, cases := range map[string]map[string]string{
+		"f": {"12": "1", "-594": "2", "-1": "2", "0": "3", "9": "3"},
+		"g": {"9 2": "1", "3 900": "2", "0 1": "2", "3 1": "3"},
+	} {
+		exe := program(t, signless, signlessSpec, fn)
+		for in, want := range cases {
+			if got, err := output(t, exe, strings.Fields(in)...); err != nil || strings.TrimSpace(got) != want {
+				t.Errorf("%s(%s) gives %s, %v, not %s", fn, in, got, err, want)
+			}
+		}
+	}
+}

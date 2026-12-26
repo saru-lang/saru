@@ -186,7 +186,7 @@ func arriving(v *Value, x *Block, i int) *Value {
 	if v.Op < Add || v.Op > In || v.Op >= Neg && v.Op <= MulSub || v.Op == High {
 		return v
 	}
-	w := &Value{Op: v.Op, Args: []*Value{arriving(v.Args[0], x, i), arriving(v.Args[1], x, i)}}
+	w := &Value{Op: v.Op, Ranged: v.Ranged, Args: []*Value{arriving(v.Args[0], x, i), arriving(v.Args[1], x, i)}}
 	if w.Args[0].Op == Const && w.Args[1].Op == Const {
 		if n, ok := compute(v.Op, w.Args[0].Imm, w.Args[1].Imm); ok {
 			return &Value{Op: Const, Imm: n}
@@ -260,10 +260,8 @@ func follows(c, given *Value, holds bool) (int64, bool) {
 		return truth(!holds), true
 	case straight && (c.Op == Eq && given.Op == Ne || c.Op == Ne && given.Op == Eq):
 		return truth(!holds), true
-	case straight && c.Op == Ult && given.Op == Lt && !holds:
-		// What an index without a sign is compared to is never negative.
-		return 0, true
-	case crossed && c.Op == Ult && given.Op == Le && holds:
+	case c.Ranged && (straight && given.Op == Lt && !holds || crossed && given.Op == Le && holds):
+		// An index that is not below a length is out of range.
 		return 0, true
 	}
 	return 0, false

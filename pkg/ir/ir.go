@@ -129,6 +129,9 @@ type Value struct {
 	// AddUlt, which asks whether the first went beyond 64 bits. Processors tell
 	// so at once.
 	Carries bool
+	// Ranged marks an Ult that asks whether an index is in range. Args[1] is a
+	// length then, which is never negative. That of another Ult can be any word.
+	Ranged bool
 	// near says that only the block of the value uses it, as far as thread knows.
 	near bool
 	// hit says that a read found the phi while it was being filled, so
