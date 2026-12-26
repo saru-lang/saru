@@ -517,3 +517,31 @@ func TestPromisesOfGenericImpls(t *testing.T) {
 		})
 	}
 }
+
+// The search for a type that implements an interface goes over those of the language
+// itself too, which are no data types: the kernel then refused every proof.
+func TestInterfaceOfALibraryAsAField(t *testing.T) {
+	r := check(t, map[string]string{"spec.sa": `use std.io.fs
+use std.os
+
+type Site(files: fs.Tree)
+
+type Kind = One | Two(n: int) | Three
+
+fn folder(path: Bytes) -> os.Folder:
+    return os.Folder(path)
+
+law onlyOne(k: Kind):
+    require k is Two
+    ensure k is not One and k is not Three
+`, "a.sa": `proof onlyOne(k: Kind):
+    match k:
+        case Two(n):
+            assert n == n
+        case _:
+            pass
+`})
+	if len(r.Diagnostics) > 0 {
+		t.Error(r.Diagnostics)
+	}
+}

@@ -324,7 +324,11 @@ func (c *checker) possible(m *mixed) bool {
 		if e.machine == nil || len(e.params) > 0 {
 			continue
 		}
-		if of, _ := c.among(m.of.pos, m, c.instance(m.of.pos, e, nil, true), true); of != nil {
+		t := builtinTypes[name]
+		if t == nil {
+			t = c.instance(m.of.pos, e, nil, true)
+		}
+		if of, _ := c.among(m.of.pos, m, t, true); of != nil {
 			return true
 		}
 	}
