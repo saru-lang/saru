@@ -354,6 +354,9 @@ func (c *checker) nameless(e *core.Expr, s *signature, machine, kept bool) *core
 		if t.Kind == core.Latest {
 			core.Fail(v.Pos, "share", "a nameless function cannot use a Latest; take a share of what it has first")
 		}
+		if kept && machine && c.function(t) == nil && c.lentHere(v, t) {
+			core.Fail(v.Pos, "moved", "%[1]s is only lent here, so a function that is kept cannot hold it, and %[1]s.clone() within that function comes too late; ahead of it, give it a copy with a name of its own, as in own = %[1]s.clone()", v.Name)
+		}
 		if t.Kind == core.Slice {
 			t = &core.Type{Kind: core.Vec, Elem: t.Elem}
 		}
@@ -401,6 +404,19 @@ func (c *checker) nameless(e *core.Expr, s *signature, machine, kept bool) *core
 		}
 	}
 	return c.instance(e.Pos, of, args, machine)
+}
+
+// lentHere says that a variable of type t is a view, or a parameter without take, of
+// what has memory, so that nothing can become its owner.
+func (c *checker) lentHere(v *core.Expr, t *core.Type) bool {
+	if v.Kind != core.Var || t.Kind == core.Slice {
+		return v.Kind == core.Var
+	}
+	if t.Kind == core.Lent {
+		return c.prog.Owns(t.Elem)
+	}
+	b := c.scope[v.Name]
+	return b != nil && (b.mode == core.Ref || b.mode == core.MutRef) && c.prog.Owns(t)
 }
 
 // bindAll declares the parameters of a nameless function.

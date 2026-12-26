@@ -51,6 +51,43 @@ func TestElementsOfPartsAreElements(t *testing.T) {
 	}
 }
 
+// That "ab" is [] + "ab" as well does not hide what it is put together from.
+func TestListsJoinedWithNothing(t *testing.T) {
+	env, list := &Env{Defs: map[string]*Def{}, Data: map[Sort]*Data{}}, ListOf(Int)
+	a, b, c, out, x := Var("a", list), Var("b", list), Var("c", list), Var("out", list), Var("x", Int)
+	text := func(to *Term) *Term {
+		for _, n := range "took " {
+			to = Push(to, Num(int64(n)))
+		}
+		return to
+	}
+	five := text(Empty(list))
+	from := Concat(Empty(list), five)
+	same := []*Term{Eq(from, five), Eq(out, Concat(from, b)), Eq(a, Concat(Push(b, x), c))}
+	whole := Concat(Concat(Push(Concat(Concat(five, b), b), x), c), b)
+	for _, q := range []struct {
+		name string
+		s    Sequent
+		want bool
+	}{
+		{"the same pieces", sq(same, Eq(Concat(Concat(out, a), b), whole)), true},
+		{"other pieces", sq(same, Eq(Concat(Concat(out, a), c), whole)), false},
+		{"a list that is only known to be itself with nothing", sq([]*Term{Eq(a, Concat(Empty(list), a))}, Eq(Concat(a, b), b)), false},
+	} {
+		t.Run(q.name, func(t *testing.T) {
+			p, _ := attempt(env, q.s, newNotes(), try{folded, 1, 500, 0}) // enough to compare the pieces
+			if (p != nil) != q.want {
+				t.Fatalf("proved = %v, want %v", p != nil, q.want)
+			}
+			if p != nil {
+				if err := Check(env, q.s, p); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 // Lists that are parts of each other lead back to themselves.
 func TestLookingThroughPartsEnds(t *testing.T) {
 	env, list := &Env{Defs: map[string]*Def{}, Data: map[Sort]*Data{}}, ListOf(Int)

@@ -11,13 +11,15 @@ func joins(t *kernel.Term) bool {
 	return t.Op == kernel.OpEmpty || t.Op == kernel.OpPush || t.Op == kernel.OpConcat
 }
 
-// joined finds a term equal to t that says how t is put together.
+// joined finds a term equal to t that says how t is put together. That "a" is
+// [] + "a" says nothing of it.
 func (s *search) joined(t *kernel.Term) *kernel.Term {
-	if joins(t) {
+	says := func(m *kernel.Term) bool { return joins(m) && (m.Op == kernel.OpEmpty || !s.whole(m)) }
+	if says(t) {
 		return t
 	}
 	for _, m := range s.eq.group(s.eq.rootOf(t)) {
-		if joins(m) {
+		if says(m) {
 			return m
 		}
 	}

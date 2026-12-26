@@ -26,13 +26,15 @@ type writer struct {
 	sizes map[*kernel.Term]int
 	// left is how many more values may be written inside each other.
 	left int
+	// exact writes calls with their type arguments, and texts as lists of numbers.
+	exact bool
 }
 
 // show leaves out the inner parts of long values. A list after a few updates
 // speaks of the list before each of them many times over, so that its text
 // would fill gigabytes.
 func show(env *kernel.Env, t *kernel.Term) string {
-	e := &writer{env, map[*kernel.Term]int{}, math.MaxInt}
+	e := &writer{Env: env, sizes: map[*kernel.Term]int{}, left: math.MaxInt}
 	if e.size(t) > longText {
 		e.left = deepest
 	}
@@ -50,6 +52,18 @@ func (e *writer) size(t *kernel.Term) int {
 		e.sizes[t] = n
 	}
 	return n
+}
+
+// sides writes what is compared. The same call for two types can read alike, as the
+// kernel has one sort for a text and a list of numbers, and then it says more.
+func (e *writer) sides(a, b *kernel.Term) (string, string) {
+	x, y := e.show(a), e.show(b)
+	if x != y || e.exact || a.Key() == b.Key() {
+		return x, y
+	}
+	e.exact = true
+	defer func() { e.exact = false }()
+	return e.show(a), e.show(b)
 }
 
 func (e *writer) show(t *kernel.Term) string {
@@ -85,6 +99,9 @@ func (e *writer) show(t *kernel.Term) string {
 		return "(" + s(1) + " if " + s(0) + " else " + s(2) + ")"
 	case kernel.OpApp:
 		name, args := untyped(t.Name), t.Args
+		if e.exact {
+			name = core.Plain(t.Name)
+		}
 		if f, ok := strings.CutSuffix(name, ".call"); ok && strings.HasPrefix(name, "fn") {
 			name, args = "("+f+")", args[1:]
 		}
@@ -100,12 +117,14 @@ func (e *writer) show(t *kernel.Term) string {
 		if tag, n := t.Args[0], t.Args[1]; tag.Op == kernel.OpTag && n.Op == kernel.OpNum {
 			return e.show(tag.Args[0]) + " is " + e.Data[tag.Args[0].Sort].Variants[n.Num.Int64()].Name
 		}
-		return infix("==")
+		a, b := e.sides(t.Args[0], t.Args[1])
+		return a + " == " + b
 	case kernel.OpNot:
 		switch in := t.Args[0]; in.Op {
 		case kernel.OpEq:
 			if in.Args[0].Op != kernel.OpTag {
-				return e.show(in.Args[0]) + " != " + e.show(in.Args[1])
+				a, b := e.sides(in.Args[0], in.Args[1])
+				return a + " != " + b
 			}
 		case kernel.OpLe:
 			if a, ok := less(in.Args[0]); ok {
@@ -223,12 +242,12 @@ func (e *writer) list(t *kernel.Term) string {
 				text = append(text, byte(x.Num.Int64()))
 			}
 		}
-		if n := len(run); n > shown && len(text) == n {
+		if n := len(run); n > shown && len(text) == n && !e.exact {
 			out = append(out, fmt.Sprintf("%q...%q", text[:shown-ending], text[n-ending:]))
 		} else if n > shown {
 			parts = append(append(parts[:shown-ending:shown-ending], "..."), parts[n-ending:]...)
 			out = append(out, "["+strings.Join(parts, ", ")+"]")
-		} else if n > 1 && len(text) == n {
+		} else if n > 1 && len(text) == n && !e.exact {
 			out = append(out, fmt.Sprintf("%q", text))
 		} else {
 			out = append(out, "["+strings.Join(parts, ", ")+"]")

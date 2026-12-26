@@ -13,6 +13,19 @@ Feature: Proving a package
     When the package is checked
     Then the check names the claim and shows its goal shortened to what a person can read
 
+  @proving/tells-apart-what-reads-alike
+  Scenario: A goal that compares what two types give names the types
+    Given a claim that a list of numbers and a text are written as the same JSON
+    When the package is checked
+    Then the check refuses it with a goal whose two sides differ
+
+  @proving/texts-in-steps
+  Scenario: A text put together in steps is the one written at once
+    Given a promise of a text with whole numbers in it
+    And code that appends one part of it after the other
+    When the package is checked
+    Then the promise is proved without any steps
+
   @proving/worktrees-share-proofs
   Scenario: What was proved in one worktree is not proved again in another
     Given a package that was proved
