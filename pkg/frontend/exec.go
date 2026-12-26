@@ -257,7 +257,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		e.Type = numbers()
 	case core.BitAnd, core.BitOr, core.BitXor:
 		if e.Type = numbers(); e.Type.Kind == core.Float {
-			core.Fail(e.Pos, "type", "a float has no operations on bits; use float.bits")
+			core.Fail(e.Pos, "type", "an f64 has no operations on bits; use f64.bits")
 		}
 	case core.Shl, core.Shr:
 		if c.wraps(e) {

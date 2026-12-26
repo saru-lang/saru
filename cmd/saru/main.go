@@ -23,7 +23,7 @@ const usage = `usage: saru COMMAND [FLAGS] DIR ...
           prove that the package in DIR does what its spec.sa says
   doc     [--json] DIR [MODULE]
           list what other modules can use of the package in DIR, or of a module
-          that a use line of it names, such as std.strings
+          that a use line of it names, such as std::strings
   fmt     [--check] DIR
           give the files of the package one layout and one order; with --check,
           list what is out of place and change nothing

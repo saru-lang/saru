@@ -202,7 +202,7 @@ func init() {
 		use const type interface implements fn impl pub mut take view if elif else match case for in range while
 		return break continue pass and or not is try spawn true false self Self
 		law proof lemma ghost opaque represents require ensure invariant decreases assert implies all any old
-		len int bool float u8 u16 u32 u64 List Bytes`) {
+		len int bool f64 u8 u16 u32 u64 List bytes float Bytes i8 i16 i32 f32 string char`) {
 		reserved[w] = true
 	}
 }
@@ -265,23 +265,51 @@ func (p *parser) hint() string {
 // foreign tells those who know other languages what to write here.
 var foreign = map[string]string{
 	"struct": "; write impl NAME: for how the values of a type are stored", "private": "; a name without pub is known to its module only",
-	"pure": "; a fn says without the word whether promises can speak of what it gives", "parallel": "; std.slices has mapParallel, and a coroutine runs beside the rest",
+	"pure": "; a fn says without the word whether promises can speak of what it gives", "parallel": "; std::slices has mapParallel, and a coroutine runs beside the rest",
 	"forall": "; write all(p(x) for x in xs)",
 	"exists": "; write any(p(x) for x in xs)",
 	"True":   "; write true", "False": "; write false",
 	"def": "; write fn", "spec": "; write fn", "let": "; write name = value, or mut name = value", "enum": "; write type", "Nothing": "; write Void", "Task": "; write Coroutine", "start": "; write spawn to start a coroutine",
 	"check": "; write ensure", "ensures": "; write ensure", "requires": "; write require", "always": "; write invariant",
-	"i64": "; write int", "list": "; write List[T]", "bytes": "; write Bytes", "{": "; blocks are indented after a colon",
+	"i64": "; write int", "list": "; write List[T]", "float": "; write f64", "Bytes": "; write bytes", "{": "; blocks are indented after a colon",
 	"null": "; there is no null: write None, which is an Option[T]",
 	"try":  "; try stands before a call and hands its failure to the caller, so nothing can have this name", "except": "; write match, with case Err(why)", "raise": "; write return Err(...)",
+	"string": later, "char": later, "i8": later, "i16": later, "i32": later, "f32": later,
 }
+
+// later is said of the words that are kept for types to come.
+const later = "; this word is for a type that a later version has, so until then nothing can have this name"
+
+// newWord has the types that had another name in versions before 0.4.0.
+var newWord = map[string]string{"float": "f64", "Bytes": "bytes"}
 
 func (p *parser) name() token {
 	t := p.next()
 	if !t.names() {
-		core.Fail(t.pos, "syntax", "expected a name, found %q%s", t.text, foreign[t.text])
+		hint := foreign[t.text]
+		if hint == "" && t.kind == 'n' && builtinTypes[t.text] != nil {
+			hint = "; it is a type, so nothing else can have this name"
+		}
+		core.Fail(t.pos, "syntax", "expected a name, found %q%s", t.text, hint)
 	}
 	return t
+}
+
+// inCode refuses the sign of use lines behind a name in code.
+func (p *parser) inCode(t token) {
+	if !p.is("::") {
+		return
+	}
+	way := []string{t.text}
+	for p.accept("::") {
+		way = append(way, p.next().text)
+	}
+	last := len(way) - 1
+	below := ""
+	if last > 1 {
+		below = " below a line use " + strings.Join(way[:last], "::")
+	}
+	core.Fail(t.pos, "syntax", "write %s.%s%s; :: stands in use lines alone", way[last-1], way[last], below)
 }
 
 // names says that t can stand for something, as self and Self do besides the
@@ -293,11 +321,12 @@ func (t token) names() bool {
 // path parses a name that may start with the name of a module or a type.
 func (p *parser) path() token {
 	t := p.peek()
-	if (builtinTypes[t.text] != nil || t.text == listWord) && p.ahead(1).text == "." {
+	if (builtinTypes[t.text] != nil && newWord[t.text] == "" || t.text == listWord) && p.ahead(1).text == "." {
 		p.next()
 	} else {
 		t = p.name()
 	}
+	p.inCode(t)
 	if t.text == latestType {
 		p.src.uses[coroutinesUse] = token{text: coroutinesPath, pos: t.pos}
 	}
@@ -384,11 +413,11 @@ func (p *parser) typ() *core.Type {
 		return p.signature().kept()
 	case t.text == "bool":
 		return kind(core.Bool)
-	case t.text == "float":
+	case t.text == "f64":
 		return float
 	case t.text == "int":
 		return word64
-	case t.text == "Bytes":
+	case t.text == "bytes":
 		return ownBytes
 	case t.text == "List":
 		p.expect("[")
@@ -422,7 +451,7 @@ func (p *parser) typ() *core.Type {
 		}
 		return out
 	}
-	core.Fail(t.pos, "syntax", "expected a type, such as int, bool, float, Bytes, List[int] or a declared one, found %q%s", t.text, foreign[t.text])
+	core.Fail(t.pos, "syntax", "expected a type, such as int, bool, f64, bytes, List[int] or a declared one, found %q%s", t.text, foreign[t.text])
 	return nil
 }
 
@@ -624,24 +653,35 @@ func (p *parser) constant() {
 	}
 }
 
-// use parses "use std.map", after which map names the module, or "use std.map as
+// use parses "use std::map", after which map names the module, or "use std::map as
 // tree", after which tree does.
 func (p *parser) use() {
 	t := p.name()
-	short := t.text
-	for p.accept(".") {
+	short, dotted := t.text, false
+	for p.is("::") || p.is(".") && !p.peek().newline {
+		p.out.tight(p.at)
+		p.out.tight(p.at + 1)
+		dotted = p.next().text == "." || dotted
 		short = p.name().text
 		t.text += "/" + short
 	}
+	as := ""
 	if p.is("as") && !p.peek().newline {
 		p.next()
 		short = p.fresh().text
+		as = " as " + short
+	}
+	if dotted {
+		core.Fail(t.pos, "syntax", "write use %s%s; saru fmt does it by itself", usePath(t.text), as)
 	}
 	if old, ok := p.src.uses[short]; ok && old.text != t.text {
-		core.Fail(t.pos, "duplicate", "two modules are called %s; give one another name, as in use %s as other", short, strings.ReplaceAll(t.text, "/", "."))
+		core.Fail(t.pos, "duplicate", "two modules are called %s; give one another name, as in use %s as other", short, usePath(t.text))
 	}
 	p.src.uses[short] = t
 }
+
+// usePath writes the path of a module as a use line does.
+func usePath(path string) string { return strings.ReplaceAll(path, "/", "::") }
 
 func (p *parser) exprs() []*core.Expr {
 	from, parts := p.at, []int(nil)
@@ -778,7 +818,7 @@ func (p *parser) cases(d *typeDecl) (alias *core.Type, out []core.Variant) {
 	}
 	p.expect("=")
 	t, after := p.peek(), p.ahead(1)
-	if t.text == "int" || t.text == "bool" || t.text == "float" || t.text == "Bytes" || t.text == "List" || t.text == "fn" || after.text == "." || after.text == "[" && !after.newline {
+	if t.text == "int" || t.text == "bool" || t.text == "f64" || t.text == "bytes" || t.text == "List" || t.text == "fn" || after.text == "." || after.text == "[" && !after.newline {
 		return p.typ(), nil
 	}
 	if p.accept("|") {
@@ -881,7 +921,7 @@ func (p *parser) structure(public bool) {
 	}
 	var names []token
 	for first := true; first || p.accept(","); first = false {
-		if t := p.peek(); builtinTypes[t.text] != nil {
+		if t := p.peek(); builtinTypes[t.text] != nil && newWord[t.text] == "" {
 			names = append(names, p.next())
 		} else {
 			names = append(names, p.fresh())
@@ -994,8 +1034,8 @@ func (p *parser) extend(at token, names []token) {
 		n := t.text
 		if n == "int" {
 			n = "i64"
-		} else if n == "Bytes" {
-			n = "bytes"
+		} else if n == "f64" {
+			n = "float"
 		}
 		d := &typeDecl{decl: decl{mod: p.src, pos: t.pos}, TypeDecl: &core.TypeDecl{Pos: t.pos, Name: n}, implements: []token{of}}
 		p.inside(n, nil, func() {
@@ -1266,8 +1306,8 @@ func (p *parser) function() *fnDecl {
 			core.Fail(f.Pos, "syntax", "a method belongs in the block of its type")
 		}
 		p.self = b.Logic()
-		if of == "Bytes" {
-			f.Name = "bytes." + rest
+		if of == "f64" {
+			f.Name = "float." + rest
 		}
 	}
 	f.params = p.typeParams()

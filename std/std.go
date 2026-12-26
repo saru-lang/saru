@@ -30,7 +30,7 @@ func Modules() []string {
 	var out []string
 	fs.WalkDir(source(), ".", func(p string, d fs.DirEntry, err error) error {
 		if err == nil && strings.HasSuffix(p, ".sa") {
-			if m := "std." + strings.ReplaceAll(path.Dir(p), "/", "."); !slices.Contains(out, m) {
+			if m := "std::" + strings.ReplaceAll(path.Dir(p), "/", "::"); !slices.Contains(out, m) {
 				out = append(out, m)
 			}
 		}

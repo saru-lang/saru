@@ -184,7 +184,7 @@ func (c *checker) talk(e *core.Expr) {
 func (c *checker) nanos(e *core.Expr) *core.Expr {
 	e = c.look(e)
 	if m := c.mods[timePath]; m == nil || e.Type.Kind != core.Named || e.Type.Name != m.full(lengthType) {
-		core.Fail(e.Pos, "type", "expected how long to wait, which is a Duration of std.time such as 5 * time.second, found %s", e.Type.Shown())
+		core.Fail(e.Pos, "type", "expected how long to wait, which is a Duration of std::time such as 5 * time.second, found %s", e.Type.Shown())
 	}
 	f := node(core.Field, e.Pos, e)
 	f.Name = "nanos"

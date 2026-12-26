@@ -478,6 +478,43 @@ type T = A  # why A
 	}
 }
 
+// Forms that an older version took are written anew, and lines that get longer or
+// shorter by that are broken where they have to be.
+func TestOldFormsGetTheNewOnes(t *testing.T) {
+	t.Parallel()
+	f := formatted(t, map[string]string{"spec.sa": `use std.strings
+use std.net.http
+use std.net
+use std.html.template as pages
+
+# How long a float is.
+fn long(x: float, s: Bytes) -> List[Bytes]:
+    return [f"{float.trunc(x)} Bytes", strings.trim(s)]
+`}, "spec.sa")
+	expect(t, f.Text, `
+use std::html::template as pages
+use std::net
+use std::net::http
+use std::strings
+
+# How long a float is.
+fn long(x: f64, s: bytes) -> List[bytes]:
+    return [f"{f64.trunc(x)} Bytes", strings.trim(s)]
+`)
+	if !f.Changed() || f.Lines != 6 || f.First != 1 || len(f.Moved) != 3 || f.Moved[0].What != "use std::net" {
+		t.Errorf("got %v, %d lines, the first is %d, and moved %+v", f.Changed(), f.Lines, f.First, f.Moved)
+	}
+}
+
+// Only a person can give another name to what is called as a type is now.
+func TestNamesThatAreTypesNowAreLeft(t *testing.T) {
+	t.Parallel()
+	out, bad := Module(map[string]string{"spec.sa": "fn f(bytes: Bytes) -> int:\n    return len(bytes)\n"})
+	if len(out) != 0 || len(bad) != 1 || !strings.Contains(bad[0].Message, "it is a type, so nothing else can have this name") {
+		t.Errorf("got %v and %v", out, bad)
+	}
+}
+
 func TestFilesWithErrorsStayAsTheyAre(t *testing.T) {
 	good, bad := "fn f(x: int)->int:\n    return x\n", "fn g(:\n"
 	out, diags := Module(map[string]string{"spec.sa": good, "code.sa": bad, "more.sa": good})

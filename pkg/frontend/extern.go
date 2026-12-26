@@ -18,7 +18,7 @@ import (
 //	    linux-arm64 = 46
 //
 // The system gets the parameters in order: a number as it is, and a list as the
-// address of its elements, or 0 if it has none. After a mut Bytes comes the
+// address of its elements, or 0 if it has none. After a mut bytes comes the
 // number of bytes that may be added to it. The system gets where its bytes end
 // and that number, or how many more it has room for if that is less. Then it has
 // as many more as the result says. A result below 0 is minus the number of an
@@ -26,7 +26,7 @@ import (
 //
 // Any other dynamic library of the system is named by its path:
 //
-//	extern fn setSize(to: int, name: int, width: float, height: float):
+//	extern fn setSize(to: int, name: int, width: f64, height: f64):
 //	    macos-arm64 = "objc_msgSend" in "/usr/lib/libobjc.A.dylib"
 //
 // Such a function follows the rules of C and also takes floats and bools, and
@@ -163,7 +163,7 @@ func (c *checker) passable(f *core.Fn) {
 				core.Fail(f.Pos, "extern", "after %s stands an int, the number of bytes that may be added to it", p.Name)
 			}
 		default:
-			core.Fail(f.Pos, "extern", "the system cannot take %s: it takes numbers, lists of numbers, mut views of them and one mut Bytes that it adds to", p.Name)
+			core.Fail(f.Pos, "extern", "the system cannot take %s: it takes numbers, lists of numbers, mut views of them and one mut bytes that it adds to", p.Name)
 		}
 	}
 	if f.Result.Kind != core.I64 && (f.Result.Kind != core.Unit || adds) {
@@ -194,14 +194,14 @@ func (c *checker) passableTo(f *core.Fn) {
 			}
 		case t.Kind == core.Slice && single(t.Elem):
 		default:
-			core.Fail(f.Pos, "extern", "a library cannot take %s: it takes numbers, floats, bools, lists of those and mut views of them", p.Name)
+			core.Fail(f.Pos, "extern", "a library cannot take %s: it takes numbers, f64, bools, lists of those and mut views of them", p.Name)
 		}
 	}
 	if f.Result.Kind != core.Unit && !single(f.Result) && !c.floats(f.Result) {
-		core.Fail(f.Pos, "extern", "%s gives a number, a float, a bool, a record of up to four floats or nothing, as a function of a library does", f.Name)
+		core.Fail(f.Pos, "extern", "%s gives a number, an f64, a bool, a record of up to four f64 or nothing, as a function of a library does", f.Name)
 	}
 	if words := len(f.Params) - floats; words > inC || floats > inC {
-		core.Fail(f.Pos, "extern", "%s passes %d floats and %d other values, and a library takes at most %d of each", f.Name, floats, words, inC)
+		core.Fail(f.Pos, "extern", "%s passes %d f64 and %d other values, and a library takes at most %d of each", f.Name, floats, words, inC)
 	}
 }
 

@@ -115,9 +115,36 @@ type Options struct {
 	Entry string
 }
 
+// modulePath gives the path of a module that is named as in a use line.
+func modulePath(name string) (string, error) {
+	if strings.Contains(name, ".") {
+		return "", fmt.Errorf("the module %s is written %s, as in a use line", name, strings.ReplaceAll(name, ".", "::"))
+	}
+	return strings.ReplaceAll(name, "::", "/"), nil
+}
+
+// packageIn reads the package in dir. A name such as std::strings stands for a module of
+// the standard library, and own says that it is one.
+func packageIn(dir string) (root *frontend.Package, own bool, err error) {
+	if strings.HasPrefix(dir, "std::") {
+		root, err = library(dir)
+		return root, true, err
+	}
+	if root, err = packages.Load(dir); err != nil && strings.HasPrefix(dir, "std.") {
+		if _, none := os.Stat(dir); none != nil {
+			_, err = modulePath(dir)
+		}
+	}
+	return root, false, err
+}
+
 // library gives a module of the standard library as a package of its own.
 func library(name string) (*frontend.Package, error) {
-	p := &frontend.Package{Files: map[string]string{}, Std: true, Path: strings.ReplaceAll(name, ".", "/")}
+	at, err := modulePath(name)
+	if err != nil {
+		return nil, err
+	}
+	p := &frontend.Package{Files: map[string]string{}, Std: true, Path: at}
 	for n, s := range std.Module(p.Path) {
 		p.Files[filepath.Base(n)] = s
 	}
@@ -128,11 +155,7 @@ func library(name string) (*frontend.Package, error) {
 }
 
 func CheckWith(dir string, o Options) (*Result, error) {
-	root, err := packages.Load(dir)
-	own := strings.HasPrefix(dir, "std.")
-	if own {
-		root, err = library(dir)
-	}
+	root, own, err := packageIn(dir)
 	if err != nil {
 		return nil, err
 	}

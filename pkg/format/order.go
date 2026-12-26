@@ -90,9 +90,9 @@ func (t *text) within(s span, depth int) []*declaration {
 		if d.is("invariant", "represents") {
 			continue
 		}
-		for d.name = word(); at+2 < len(t.Words) && t.Words[at+1].Text == "."; {
+		for d.name = word(); at+2 < len(t.Words) && (t.Words[at+1].Text == "." || t.Words[at+1].Text == "::"); {
 			at += 2
-			d.name += "." + word()
+			d.name += t.Words[at-1].Text + word()
 		}
 	}
 	return out
@@ -222,7 +222,7 @@ func (s *sorter) sort(ds []*declaration) {
 	}
 	uses := pick("use")
 	slices.SortStableFunc(uses, func(a, b *declaration) int {
-		return slices.Compare(strings.Split(a.name, "."), strings.Split(b.name, "."))
+		return slices.Compare(strings.Split(a.name, "::"), strings.Split(b.name, "::"))
 	})
 	s.out = append(uses, pick("const")...)
 	types := pick("type", storage, "interface")

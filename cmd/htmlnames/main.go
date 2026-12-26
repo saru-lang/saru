@@ -155,7 +155,7 @@ func printText(fnName, text string) {
 			fmt.Fprintf(&b, "\\x%02x", c)
 		}
 	}
-	fmt.Printf("\nfn %s() -> view Bytes:\n    return \"%s\"\n", fnName, b.String())
+	fmt.Printf("\nfn %s() -> view bytes:\n    return \"%s\"\n", fnName, b.String())
 }
 
 // paged holds texts in pages, so that no text goes over the end of one.
@@ -243,10 +243,10 @@ func main() {
 	printPages("slotTable", "view List[u64]", slots/page, func(fnName string, i int) {
 		printWords(fnName, "u64", entries[i*page:(i+1)*page], 12)
 	})
-	printPages("nameText", "view Bytes", len(texts), func(fnName string, i int) {
+	printPages("nameText", "view bytes", len(texts), func(fnName string, i int) {
 		printText(fnName, texts[i])
 	})
-	printPages("valueText", "view Bytes", len(values), func(fnName string, i int) {
+	printPages("valueText", "view bytes", len(values), func(fnName string, i int) {
 		printText(fnName, values[i])
 	})
 }

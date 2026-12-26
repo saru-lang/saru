@@ -339,7 +339,7 @@ func (p *parser) shift() *core.Expr {
 	}
 }
 
-// operation makes an operation on bits. std.math.bits says what these mean.
+// operation makes an operation on bits. std::math::bits says what these mean.
 func (p *parser) operation(k core.Kind, pos core.Pos, x, y *core.Expr) *core.Expr {
 	p.src.uses[bitsUse] = token{text: bitsPath, pos: pos}
 	return node(k, pos, x, y)
@@ -489,7 +489,7 @@ func (p *parser) primary() *core.Expr {
 	case 'f':
 		f, err := strconv.ParseFloat(t.text, 64)
 		if err != nil {
-			core.Fail(t.pos, "syntax", "%s is too large for a float", t.text)
+			core.Fail(t.pos, "syntax", "%s is too large for an f64", t.text)
 		}
 		e := named(core.Real, t.text)
 		e.Num = new(big.Int).SetUint64(math.Float64bits(f))
@@ -530,12 +530,12 @@ func (p *parser) primary() *core.Expr {
 		return named(core.Old, n)
 	case "len":
 		return node(core.Len, t.pos, p.args()...)
-	case "float":
+	case "f64":
 		name := ""
 		if p.accept(".") {
 			name = p.next().text
 			if _, ok := core.Functions[name]; !ok || name == "" {
-				core.Fail(t.pos, "unknown-name", "there is no function float.%s", name)
+				core.Fail(t.pos, "unknown-name", "there is no function f64.%s", name)
 			}
 		}
 		return named(core.Math, name, p.args()...)
@@ -556,6 +556,7 @@ func (p *parser) primary() *core.Expr {
 	if !t.names() {
 		core.Fail(t.pos, "syntax", "expected an expression, found %q%s", t.text, foreign[t.text])
 	}
+	p.inCode(t)
 	p.valued(t)
 	targs := p.typeArgs(t.text)
 	if p.is("(") && !p.peek().newline {

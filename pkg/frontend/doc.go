@@ -36,7 +36,7 @@ func Exports(root *Package, use string, lib Library) (out []Export, diag *core.D
 				user.Files[n] = text
 			}
 		}
-		user.Files["use.sa"] = "use " + strings.ReplaceAll(use, "/", ".") + "\n"
+		user.Files["use.sa"] = "use " + usePath(use) + "\n"
 		root = &user
 	}
 	prog, diag := Load(root, lib)

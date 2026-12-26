@@ -33,7 +33,7 @@ func (p *parser) embed(t token) *core.Expr {
 	if !ok {
 		core.Fail(t.pos, "embed", "there is no %s in the package; the path starts at the directory of this file, and names that begin with a dot are left out", name)
 	}
-	q := &parser{toks: lex(t.pos.File, fmt.Sprintf("fn file() -> view Bytes:\n    ensure len(result) == %d\n    return \"\"", len(data))), src: m}
+	q := &parser{toks: lex(t.pos.File, fmt.Sprintf("fn file() -> view bytes:\n    ensure len(result) == %d\n    return \"\"", len(data))), src: m}
 	for i := range q.toks {
 		q.toks[i].pos = t.pos
 		if q.toks[i].kind == 't' {

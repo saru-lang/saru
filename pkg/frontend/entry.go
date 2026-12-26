@@ -37,10 +37,10 @@ func (m *module) entry() {
 		}
 	}
 	if f == nil || f.Pos.File != EntryFile {
-		core.Fail(at, "entry", "%s has the function that the program begins with: fn main(args: List[Bytes])", EntryFile)
+		core.Fail(at, "entry", "%s has the function that the program begins with: fn main(args: List[bytes])", EntryFile)
 	}
 	if len(f.Params) != 1 || !f.Params[0].Type.IsSeq() || !core.Same(f.Params[0].Type.Elem, ownBytes) || f.Params[0].Mode == core.MutRef {
-		core.Fail(f.Pos, "entry", "main takes the arguments of the program and nothing else: fn main(args: List[Bytes])")
+		core.Fail(f.Pos, "entry", "main takes the arguments of the program and nothing else: fn main(args: List[bytes])")
 	}
 	end := "    return ENTRY.ended(main(args))"
 	switch f.Result.Kind {
@@ -51,7 +51,7 @@ func (m *module) entry() {
 	default:
 		m.uses[entryUse] = token{text: entryPath, pos: f.Pos}
 	}
-	p := &parser{toks: lex(EntryFile, "fn BEGIN(take args: List[Bytes]) -> int:\n"+end), src: m}
+	p := &parser{toks: lex(EntryFile, "fn BEGIN(take args: List[bytes]) -> int:\n"+end), src: m}
 	names := strings.NewReplacer("BEGIN", begin, "ENTRY", entryUse)
 	for i := range p.toks {
 		p.toks[i].pos, p.toks[i].text = f.Pos, names.Replace(p.toks[i].text)
