@@ -221,6 +221,9 @@ func (c *checker) library(pos core.Pos, name string, args ...*core.Type) *core.T
 
 // single refuses to copy, compare or hash what holds an end of a channel.
 func (c *checker) single(pos core.Pos, t *core.Type, why string) {
+	if why == "compared" || why == "hashed" {
+		c.compared = append(c.compared, comparison{pos, t})
+	}
 	if c.prog.Ends(t) {
 		core.Fail(pos, "channel", "an end of a channel has one owner and stands for no value, so nothing that holds one can be %s", why)
 	}

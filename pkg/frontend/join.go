@@ -342,7 +342,7 @@ func (m *module) joinFns() {
 		}
 		switch {
 		case promise != nil:
-			f.carry(promise)
+			f.carry(f.lentFunction(promise))
 		case s != nil && !s.Law:
 			f.implements = &token{text: f.Name, pos: f.Pos}
 		case of != nil && of.pure != nil:

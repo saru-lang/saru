@@ -32,6 +32,8 @@ func TestLanguageExamples(t *testing.T) {
 		{"spec.sa": find("use std.cmp"), "a.sa": "use std.cmp\n" + find("impl Version")},
 		{"spec.sa": find("interface Ordered")},
 		{"spec.sa": find("interface Discount"), "a.sa": find("fn offer(") + "fn lent(lent: Minus) -> int:\n    d: Discount = lent.clone()\n    return d.apply(60)\n"},
+		{"spec.sa": find("interface Shape")},
+		{"spec.sa": "fn go(n: int) -> r: int:\n    ensure r >= 0\n", "a.sa": find("type Request") + "impl go(n: int) -> int:\n    rs = routes()\n    return len(answer(rs, Request(\"/\", \"\"))) + n % 2\n"},
 		{"spec.sa": find("use std.slices"), "a.sa": "impl countIf[T](xs: List[T], wanted: fn(T) -> bool) -> int:\n    mut n = 0\n    for i in range(len(xs)):\n        invariant n == countIf(xs[:i], wanted) and 0 <= n <= i\n        n += 1 if wanted(xs[i]) else 0\n    return n\n"},
 		{"a.sa": find("fn shorter")},
 		{"spec.sa": find("type Problem")},

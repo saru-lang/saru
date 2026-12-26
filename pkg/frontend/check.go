@@ -74,6 +74,7 @@ type checker struct {
 	spelled    int               // how many of their calls were spelled out
 	mixes      map[string]*mixed // the interfaces that are types of values
 	mixing     []*mixed
+	compared   []comparison
 	modelling  map[string]bool       // the structs whose meaning is being worked out
 	lambdas    map[string]*typeEntry // nameless functions by what they do
 	// over names the parameter that such a def goes over.
@@ -106,6 +107,8 @@ type checker struct {
 	// spokenOf has the functions that promises or proofs speak of although nothing
 	// says what they give, and where the first of these is.
 	spokenOf map[string]core.Pos
+	// declares has what declares each spec, also one for particular types.
+	declares map[*core.Spec]*specDecl
 	called   []string
 	// judged says that the expression is part of a specification.
 	judged bool
@@ -384,6 +387,10 @@ func (c *checker) implements(f *core.Fn, t *fnDecl) {
 	}
 	s := c.spec(of, args)
 	f.Implements = s
+	if !f.Missing && slices.ContainsFunc(of.params, func(q typeParam) bool { return q.sig != nil && c.mixes[solved[q.name].Name] != nil }) {
+		// Any function can be a value, so this is an impl for any.
+		c.spec(of, c.anyTypes(of.params, sp)).Met = true
+	}
 	for i, p := range f.Params {
 		if got := c.stands(p.Type); !core.Same(got, s.Params[i].Type) {
 			bad("parameter %s stands for %s, its spec says %s", p.Name, got, s.Params[i].Type)

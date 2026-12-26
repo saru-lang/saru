@@ -360,7 +360,8 @@ func (p *parser) typ() *core.Type {
 	switch {
 	case t.kind != 'n':
 	case t.text == "fn":
-		core.Fail(t.pos, "syntax", "a function can be a parameter, and no part of another type")
+		p.at--
+		return p.signature().kept()
 	case t.text == "bool":
 		return kind(core.Bool)
 	case t.text == "float":
@@ -517,11 +518,16 @@ func (p *parser) params(types *[]typeParam) []core.Param {
 				core.Fail(t.pos, "syntax", "write mut or take before the name of the parameter")
 			}
 			if at := p.peek(); at.text == "fn" && at.kind == 'n' {
-				if types == nil || q.Mode != unsettled {
-					core.Fail(at.pos, "syntax", "a function is only read, by a fn or a law of its own name")
+				s := p.signature()
+				if p.promises && q.Mode == unsettled {
+					core.Fail(at.pos, "syntax", "a method of an interface has one code for all functions that it is given, so it keeps them: write take before the parameter")
 				}
-				q.Type = named(hidden(q.Name))
-				*types = append((*types)[:len(*types):len(*types)], typeParam{name: q.Type.Name, sig: p.signature()})
+				if types == nil || q.Mode != unsettled {
+					q.Type = s.kept()
+				} else {
+					q.Type = named(hidden(q.Name))
+					*types = append((*types)[:len(*types):len(*types)], typeParam{name: q.Type.Name, sig: s})
+				}
 			} else {
 				q.Type = p.typ()
 			}
@@ -732,7 +738,7 @@ func (p *parser) cases(d *typeDecl) (alias *core.Type, out []core.Variant) {
 	}
 	p.expect("=")
 	t, after := p.peek(), p.ahead(1)
-	if t.text == "int" || t.text == "bool" || t.text == "float" || t.text == "Bytes" || t.text == "List" || after.text == "." || after.text == "[" && !after.newline {
+	if t.text == "int" || t.text == "bool" || t.text == "float" || t.text == "Bytes" || t.text == "List" || t.text == "fn" || after.text == "." || after.text == "[" && !after.newline {
 		return p.typ(), nil
 	}
 	if p.accept("|") {
@@ -992,7 +998,9 @@ func (p *parser) promisedLaw() *fnDecl {
 	at := p.next()
 	f := &fnDecl{decl: decl{mod: p.src, pos: at.pos}, Fn: &core.Fn{Pos: at.pos, Proof: true, Result: nothing}}
 	f.Name = p.fresh().text
+	p.promises = false
 	f.Params = meanings(p.params(nil))
+	p.promises = true
 	p.block(at.col, func() {
 		if p.accept("require") {
 			f.Requires = append(f.Requires, p.expr())
