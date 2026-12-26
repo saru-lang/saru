@@ -1,6 +1,7 @@
 package toolchain
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -47,5 +48,19 @@ func TestChoicesThatLookAlike(t *testing.T) {
 		if got, err := output(t, exe, n); err != nil || strings.TrimSpace(got) != want {
 			t.Errorf("f(%s) gives %s, %v, not %s", n, got, err, want)
 		}
+	}
+}
+
+// A call compares for itself, so that a choice behind it has to ask again. This
+// program needs so many registers and loops that two choices by one condition
+// get to both sides of a call.
+func TestChoicesAroundACall(t *testing.T) {
+	code, err := os.ReadFile("testdata/around_a_call.sa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran, _, wrong, err := differs(t.TempDir(), string(code), tested(t), nil, [][]int64{{999, -134, 1}})
+	if ran != 1 || wrong != "" || err != nil {
+		t.Error(ran, wrong, err)
 	}
 }
