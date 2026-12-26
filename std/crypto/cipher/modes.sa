@@ -14,11 +14,11 @@ pub impl Crossing:
     pad: Bytes
     ghost used: int
 
-    represents Crossing(self.ready.bytes, self.start, self.used)
+    represents Crossing(self.ready.raw, self.start, self.used)
     invariant len(self.start) == 16 and 0 <= self.used
     invariant len(self.counter) == 16 and self.counter == counted(self.start, self.used // 16)
     invariant 0 <= self.pos and self.pos < 16 and self.pos == self.used % 16
-    invariant self.pos == 0 or self.pad == aes.block(self.ready.bytes, self.counter)
+    invariant self.pos == 0 or self.pad == aes.block(self.ready.raw, self.counter)
 
     pub impl new(key: Bytes, start: Bytes) -> Crossing:
         k = aes.key(key.clone())
@@ -38,11 +38,11 @@ pub impl Crossing:
             invariant 0 <= i and i <= n and len(data) == n
             invariant self.used == u and self.start == old(self).start
             invariant self.ready == old(self).ready
-            invariant all(data[j] == before[j] ^ stepByte(self.ready.bytes, self.start, u + j) for j in range(i))
+            invariant all(data[j] == before[j] ^ stepByte(self.ready.raw, self.start, u + j) for j in range(i))
             invariant all(data[j] == before[j] for j in range(i, n))
             invariant len(self.counter) == 16 and self.counter == counted(self.start, (u + i) // 16)
             invariant 0 <= self.pos and self.pos < 16 and self.pos == (u + i) % 16
-            invariant self.pos == 0 or self.pad == aes.block(self.ready.bytes, self.counter)
+            invariant self.pos == 0 or self.pad == aes.block(self.ready.raw, self.counter)
             decreases n - i
             count = binary.big32(self.counter, 12)
             if self.pos == 0 and i == 0 and n >= 16 and n // 16 <= 0xffffffff - count:
@@ -55,13 +55,13 @@ pub impl Crossing:
                     bits.divided(n, 16, blocks, n % 16)
                 whole = self.ready.crossed(self.counter[:12], count, data)
                 proof:
-                    chunkKeys(self.ready.bytes, self.start, at, self.counter, count, was)
+                    chunkKeys(self.ready.raw, self.start, at, self.counter, count, was)
                 data = whole
                 self.counter = advanced(self.counter, blocks)
                 self.pos = n % 16
                 proof:
                     advancedCounted(self.start, at, blocks)
-                    assert all(data[j] == before[j] ^ stepByte(self.ready.bytes, self.start, u + j) for j in range(n)):
+                    assert all(data[j] == before[j] ^ stepByte(self.ready.raw, self.start, u + j) for j in range(n)):
                         assert u + j == 16 * at + j
                     bits.divided(u + n, 16, at + blocks, n % 16)
                 if self.pos != 0:
@@ -79,12 +79,12 @@ pub impl Crossing:
                 chunk = self.ready.crossed(self.counter[:12], count, data[i:i + 16 * blocks])
                 proof:
                     assert len(chunk) == 16 * blocks
-                    chunkKeys(self.ready.bytes, self.start, at, self.counter, count, was[i:i + 16 * blocks])
+                    chunkKeys(self.ready.raw, self.start, at, self.counter, count, was[i:i + 16 * blocks])
                 paste(mut data, i, chunk)
                 self.counter = advanced(self.counter, blocks)
                 proof:
                     advancedCounted(self.start, at, blocks)
-                    assert all(data[j] == before[j] ^ stepByte(self.ready.bytes, self.start, u + j) for j in range(i + 16 * blocks)):
+                    assert all(data[j] == before[j] ^ stepByte(self.ready.raw, self.start, u + j) for j in range(i + 16 * blocks)):
                         if j >= i:
                             assert data[j] == chunk[j - i]
                             assert was[i:i + 16 * blocks][j - i] == before[j]
@@ -105,7 +105,7 @@ pub impl Crossing:
                     assert u + i == 16 * at + p
                 xorFrom(mut data, i, self.pad, self.pos, span)
                 proof:
-                    assert all(data[j] == before[j] ^ stepByte(self.ready.bytes, self.start, u + j) for j in range(i + span)):
+                    assert all(data[j] == before[j] ^ stepByte(self.ready.raw, self.start, u + j) for j in range(i + span)):
                         if j >= i:
                             assert data[j] == was[j] ^ self.pad[p + j - i]
                             bits.divided(u + j, 16, at, p + j - i)
@@ -123,8 +123,8 @@ pub impl Crossing:
                         bits.divided(u + i, 16, at, p + span)
         proof:
             self.used = u + n
-            assert all(data[j] == crossed(self.ready.bytes, self.start, u, before)[j] for j in range(n))
-            assert data == crossed(self.ready.bytes, self.start, u, before)
+            assert all(data[j] == crossed(self.ready.raw, self.start, u, before)[j] for j in range(n))
+            assert data == crossed(self.ready.raw, self.start, u, before)
 
 # The byte that the byte at the place n of the whole is crossed with.
 fn stepByte(key: Bytes, start: Bytes, n: int) -> int:
@@ -412,7 +412,7 @@ pub impl chain(key: aes.Key, first: Bytes, data: Bytes) -> Bytes:
     mut last = first.clone()
     for b in range(n):
         invariant len(last) == 16 and len(out) == 16 * b
-        invariant out == chained(key.bytes, first, data, b)
+        invariant out == chained(key.raw, first, data, b)
         invariant last == (out[len(out) - 16:] if b > 0 else first)
         mut x: Bytes = []
         x.reserve(16)
@@ -422,13 +422,13 @@ pub impl chain(key: aes.Key, first: Bytes, data: Bytes) -> Bytes:
             x.push(data[16 * b + i] ^ last[i])
         e = key.encrypt(x)
         proof:
-            chainStep(key.bytes, first, data, b, last, x)
+            chainStep(key.raw, first, data, b, last, x)
             was = out
         out.append(e)
         last = e.clone()
         proof:
             assert out == was + e
-            assert out == chained(key.bytes, first, data, b + 1)
+            assert out == chained(key.raw, first, data, b + 1)
             assert out[len(out) - 16:] == e
     return out
 
@@ -449,7 +449,7 @@ pub impl unchain(key: aes.Key, first: Bytes, hidden: Bytes) -> Bytes:
     proof:
         assert all(out[j] == opened[j] ^ first[j] for j in range(16))
         assert all(out[j] == opened[j] ^ hidden[j - 16] for j in range(16, n))
-        chainOpened(key.bytes, first, hidden, opened, out, n // 16)
+        chainOpened(key.raw, first, hidden, opened, out, n // 16)
         assert hidden[:16 * (n // 16)] == hidden
     return out
 
