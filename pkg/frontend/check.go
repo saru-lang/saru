@@ -1417,6 +1417,7 @@ func (c *checker) byID(id string) *binding {
 // variant finds the constructor of t with a name, which may leave out the
 // module.
 func (c *checker) variant(pos core.Pos, t *core.Type, name string) int {
+	c.here = pos
 	if t.Kind == core.Named && c.made[t.Name].of != nil {
 		for _, full := range []string{c.absolute(name), c.absolute(name) + stored} {
 			if v, ok := c.variants[full]; ok && v.of == c.made[t.Name].of {

@@ -96,8 +96,10 @@ func aCharacter(s string) bool {
 	return len(s) == 1 || utf8.ValidString(s) && utf8.RuneCountInString(s) == 1
 }
 
-// textType gives one of the two types.
+// textType gives one of the two types. It may be the first to ask for it, and what is
+// looked up in the module of the type says nothing of the place at hand.
 func (c *checker) textType(pos core.Pos, name string, machine bool) *core.Type {
+	defer func(here core.Pos) { c.here = here }(c.here)
 	return c.instance(pos, c.types[name], nil, machine)
 }
 
@@ -198,6 +200,7 @@ func (c *checker) literalText(e *core.Expr, want *core.Type, machine bool) *core
 		return makes(stringType, c.textType(e.Pos, stringType, true), e)
 	}
 	// It lies in the program once, as a constant does, and is shown to be valid once.
+	defer func(here core.Pos) { c.here = here }(c.here)
 	k := c.texts[e.Name]
 	if k == nil {
 		is := node(core.Text, e.Pos)
