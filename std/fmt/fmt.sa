@@ -1,4 +1,5 @@
 use std::strconv
+use std::string as texts
 use std::time
 
 impl Look:
@@ -28,92 +29,105 @@ impl Look:
         return Look("None")
 
     pub impl ofList(items: List[Look]) -> Look:
-        mut out: bytes = "["
+        mut out: string = "["
         for i in range(len(items)):
             invariant out == "[" + listed(items, i)
             if i > 0:
                 out.append(", ")
             out.append(items[i].text)
-        out.push(']')
+        out.append("]")
         return Look(out)
 
     pub impl ofRecord(names: List[bytes], parts: List[Option[Look]]) -> Look:
-        mut out: bytes = "("
+        mut out: string = "("
         for i in range(len(names)):
             invariant out == "(" + fields(names, parts, i)
             if i > 0:
                 out.append(", ")
-            out.append(names[i])
+            out.append(string.ofValid(names[i].clone()))
             out.append(": ")
             match parts[i]:
                 case Some(part): out.append(part.text)
                 case None: out.append("None")
-        out.push(')')
+        out.append(")")
         return Look(out)
 
-    pub impl ofCase(name: bytes, record: Option[Look]) -> Look:
+    pub impl ofCase(name: string, record: Option[Look]) -> Look:
         match record:
             case Some(r): return Look(f"{name}{r.text}")
             case None: return Look(name.clone())
 
-    pub impl ofType(name: bytes, record: Look) -> Look:
+    pub impl ofType(name: string, record: Look) -> Look:
         return Look(f"{name}{record.text}")
 
-pub impl show[T: Shown](x: T) -> bytes:
+pub impl show[T: Shown](x: T) -> string:
     match take x.look():
         case Look(text): return text
 
-pub impl padLeft(s: bytes, width: int, fill: int) -> bytes:
-    n = len(s)
+pub impl padLeft(s: string, width: int, fill: char) -> string:
+    mut out: string = ""
+    n = s.countChars()
     if width <= n:
-        out = s.clone()
-        return out
-    pad = width - n
-    mut out: bytes = []
-    out.reserve(width)
-    for i in range(pad):
-        invariant out == [fill for j in range(i)]
+        return s.clone()
+    for i in range(width - n):
+        invariant out == repeated(fill, i)
         out.push(fill)
     out.append(s)
     return out
 
-pub impl padRight(s: bytes, width: int, fill: int) -> bytes:
-    n = len(s)
+pub impl padRight(s: string, width: int, fill: char) -> string:
+    mut out = s.clone()
+    n = s.countChars()
     if width <= n:
-        out = s.clone()
         return out
-    pad = width - n
-    mut out: bytes = []
-    out.reserve(width)
-    out.append(s)
-    for i in range(pad):
-        invariant out == s + [fill for j in range(i)]
+    for i in range(width - n):
+        invariant out == s + repeated(fill, i)
         out.push(fill)
     return out
 
-pub impl sprintf(form: bytes, parts: List[view bytes]) -> bytes:
+pub impl sprintf(form: string, parts: List[view string]) -> string:
+    f: view bytes = form
     mut out: bytes = []
-    out.reserve(len(form))
+    out.reserve(len(f))
     mut i = 0
     mut k = 0
-    while i < len(form):
-        invariant 0 <= i <= len(form)
+    assert out + f[0:] == f
+    while i < len(f):
+        invariant 0 <= i <= len(f)
         invariant 0 <= k <= len(parts)
-        invariant out + filled(form, parts, i, k) == filled(form, parts, 0, 0)
-        decreases len(form) - i
-        if form[i] != '%' or i + 1 >= len(form):
-            out.push(form[i])
-            i += 1
+        invariant out + filled(f, parts, i, k) == filled(f, parts, 0, 0)
+        invariant texts.isText(out + f[i:])
+        decreases len(f) - i
+        proof:
+            before = out
+        if f[i] == '%' and i + 1 < len(f) and f[i + 1] == 's' and k < len(parts):
+            put(mut out, parts[k])
+            proof:
+                swapped(before, f, i, "%s", parts[k].bytes)
+            i += 2
+            k += 1
+        elif f[i] == '%' and i + 1 < len(f) and f[i + 1] == '%':
+            out.push('%')
+            proof:
+                swapped(before, f, i, "%%", "%")
+            i += 2
         else:
-            if form[i + 1] == 's' and k < len(parts):
-                out.append(parts[k])
-                i += 2
-                k += 1
-            else:
-                if form[i + 1] == '%':
-                    out.push('%')
-                    i += 2
-                else:
-                    out.push(form[i])
-                    i += 1
-    return out
+            out.push(f[i])
+            assert out + f[i + 1:] == before + f[i:]
+            i += 1
+    assert out == out + f[i:]
+    return string.ofValid(out)
+
+# Appends a string, of which it is known within here that it is text.
+fn put(mut out: bytes, part: string):
+    ensure out == old(out) + part.bytes and texts.isText(part.bytes)
+    out.append(part.bytes)
+
+# Two signs of a text that become another text.
+lemma swapped(done: bytes, form: bytes, i: int, part: bytes, new: bytes):
+    require 0 <= i and i + 2 <= len(form) and texts.isText(done + form[i:])
+    require (part == "%s" or part == "%%") and form[i:i + 2] == part and texts.isText(new)
+    ensure texts.isText(done + new + form[i + 2:])
+    assert done + part + form[i + 2:] == done + form[i:]
+    assert texts.isText("%s") and texts.isText("%%")
+    texts.swappedIsText(done, part, form[i + 2:], new)

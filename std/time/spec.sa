@@ -53,7 +53,7 @@ pub type Duration(nanos: int) implements cmp.Ordered, ops.Minus, ops.Negative, o
         return f64(self.nanos) / f64(b.nanos)
 
     fn text(self) -> string:
-        return string.ofValid(formatDuration(self))
+        return formatDuration(self)
 
 const mostNanos = 0x7fffffffffffffff
 
@@ -102,7 +102,7 @@ pub type Time(seconds: int, nanos: int) implements cmp.Ordered, ops.Minus, ops.P
         return lasting(self.total() - b.total())
 
     fn text(self) -> string:
-        return string.ofValid(formatTime(self))
+        return formatTime(self)
 
 const firstSecond = -62135596800  # 0001-01-01 00:00:00
 const lastSecond = 253402300799  # 9999-12-31 23:59:59
@@ -305,7 +305,11 @@ fn fraction(nanos: int) -> bytes:
     return "." + padded(nanos, 9)
 
 # As in 2026-12-23T19:04:05.250Z or 2026-12-23T19:04:05+08:00.
-fn formatRfc3339(m: Moment) -> bytes:
+fn formatRfc3339(m: Moment) -> string:
+    require isMoment(m)
+    return string.ofValid(rfc3339(m))
+
+fn rfc3339(m: Moment) -> bytes:
     require isMoment(m)
     return padded(m.date.year, 4) + "-" + padded(m.date.month, 2) + "-" + padded(m.date.day, 2) + "T" + padded(m.hour, 2) + ":" + padded(m.minute, 2) + ":" + padded(m.second, 2) + fraction(m.nanos) + offsetText(m.offset // minute)
 
@@ -351,13 +355,9 @@ pub law parseReadsFormat(m: Moment):
     require isMoment(m)
     ensure parseRfc3339(formatRfc3339(m)) == Some(m)
 
-pub law rfc3339IsText(m: Moment):
-    require isMoment(m)
-    ensure string.isText(formatRfc3339(m))
-
 # A Time as a text, which is of the same kind and in UTC, and back. fmt, JSON and the
 # other formats write it so.
-fn formatTime(t: Time) -> bytes:
+fn formatTime(t: Time) -> string:
     return formatRfc3339(moment(t, zero))
 
 fn parseTime(s: bytes) -> Option[Time]:
@@ -372,7 +372,11 @@ fn nameOf(names: bytes, k: int) -> bytes:
     return names[3 * k:3 * k + 3]
 
 # As HTTP and mail write it: Wed, 23 Dec 2026 19:04:05 GMT.
-fn formatHttp(t: Time) -> bytes:
+fn formatHttp(t: Time) -> string:
+    require isTime(t)
+    return string.ofValid(httpText(t))
+
+fn httpText(t: Time) -> bytes:
     require isTime(t)
     m = moment(t, zero)
     return nameOf("SunMonTueWedThuFriSat", (dayNumber(m.date) + 4) % 7) + ", " + padded(m.date.day, 2) + " " + nameOf("JanFebMarAprMayJunJulAugSepOctNovDec", m.date.month - 1) + " " + padded(m.date.year, 4) + " " + padded(m.hour, 2) + ":" + padded(m.minute, 2) + ":" + padded(m.second, 2) + " GMT"
@@ -380,7 +384,7 @@ fn formatHttp(t: Time) -> bytes:
 # So it can stand in a header.
 pub law httpDateIsPlain(t: Time):
     require isTime(t)
-    ensure all(' ' <= c <= '~' for c in formatHttp(t))
+    ensure all(' ' <= c <= '~' for c in formatHttp(t).bytes)
 
 # Dates further on
 
@@ -408,15 +412,15 @@ fn isoWeek(d: Date) -> Week:
     ensure thursday < dayNumber(Date(result.year + 1, 1, 1))
     ensure 0 <= thursday - dayNumber(Date(result.year, 1, 1)) - 7 * (result.number - 1) < 7
 
-fn monthName(month: int) -> bytes:
+fn monthName(month: int) -> string:
     require 1 <= month <= 12
-    names: List[bytes] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    names: List[string] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
     return names[month - 1]
 
 # 0 is Sunday, as weekday gives it.
-fn weekdayName(day: int) -> bytes:
+fn weekdayName(day: int) -> string:
     require 0 <= day < 7
-    names: List[bytes] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    names: List[string] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
     return names[day]
 
 # Any form of text for a moment. A layout shows how Monday, January 2, 2006 at
@@ -457,7 +461,7 @@ fn shown(m: Moment, piece: bytes) -> bytes:
     if piece == "January":
         return monthName(m.date.month)
     if piece == "Jan":
-        return monthName(m.date.month)[:3]
+        return monthName(m.date.month).bytes[:3]
     if piece == "01":
         return padded(m.date.month, 2)
     if piece == "1":
@@ -473,7 +477,7 @@ fn shown(m: Moment, piece: bytes) -> bytes:
     if piece == "Monday":
         return weekdayName((dayNumber(m.date) + 4) % 7)
     if piece == "Mon":
-        return weekdayName((dayNumber(m.date) + 4) % 7)[:3]
+        return weekdayName((dayNumber(m.date) + 4) % 7).bytes[:3]
     if piece == "15":
         return padded(m.hour, 2)
     if piece == "03":
@@ -514,19 +518,22 @@ fn formatFrom(m: Moment, layout: bytes, i: int) -> bytes:
     piece = pieceAt(layout, i)
     return shown(m, piece) + formatFrom(m, layout, i + len(piece))
 
-fn format(m: Moment, layout: bytes) -> bytes:
+fn format(m: Moment, layout: string) -> string:
     require isMoment(m)
-    return formatFrom(m, layout, 0)
+    return string.ofValid(formatFrom(m, layout, 0))
 
 # The moment that s shows in this layout. What the layout leaves out is that of
 # the start of the year 1970 in UTC. The result is None if no moment looks so.
-fn parse(s: bytes, layout: bytes) -> Option[Moment]:
-    ensure result is None or isMoment(result.value) and format(result.value, layout) == s
+fn parse(s: bytes, layout: string) -> Option[Moment]:
+    ensure result is None or isMoment(result.value) and format(result.value, layout).bytes == s
 
 # Lengths of time as text
 
 # As in "1h15m30.918s", "2m0s", "1.5s", "250ms", "1.5µs" and "0s".
-fn formatDuration(d: Duration) -> bytes:
+fn formatDuration(d: Duration) -> string:
+    return string.ofValid(durationText(d))
+
+fn durationText(d: Duration) -> bytes:
     if d < zero:
         return "-" + lengthText(-d.nanos)
     return lengthText(d.nanos)

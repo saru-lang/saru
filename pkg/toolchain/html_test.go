@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 const markup = `use std::encoding::hex
@@ -24,9 +25,14 @@ impl f(s: bytes) -> bytes:
         a = hex.decode(lines[i])
         if a is None:
             break
-        out.append(hex.encode(html.unescape(a.value)))
-        out.push(' ')
-        out.append(hex.encode(html.escape(a.value)))
+        match string.of(a.value.clone()):
+            case Some(text):
+                out.append(hex.encode(html.unescape(text)))
+                out.push(' ')
+                out.append(hex.encode(html.escape(text)))
+            case None:
+                out.append("- ")
+                out.append(hex.encode(html.escapeBytes(a.value)))
         out.push('\n')
     return out
 `
@@ -51,7 +57,11 @@ func TestPagesAreThoseOfGo(t *testing.T) {
 	var in, want strings.Builder
 	ask := func(s string) {
 		fmt.Fprintf(&in, "%x\n", s)
-		fmt.Fprintf(&want, "%s %s\n", hex.EncodeToString([]byte(html.UnescapeString(s))), hex.EncodeToString([]byte(html.EscapeString(s))))
+		read := "-" // what is no text is only written
+		if utf8.ValidString(s) {
+			read = hex.EncodeToString([]byte(html.UnescapeString(s)))
+		}
+		fmt.Fprintf(&want, "%s %s\n", read, hex.EncodeToString([]byte(html.EscapeString(s))))
 	}
 	for _, n := range names {
 		ask("&" + n)

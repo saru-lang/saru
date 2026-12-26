@@ -142,7 +142,7 @@ fn kept(take value: bytes) -> Entry:
 fn isFresh(e: Entry) -> bool:
     return time.now() < e.until
 
-fn measured(xs: List[int]) -> bytes:
+fn measured(xs: List[int]) -> string:
     began = time.ticks()
     work(xs)
     return time.formatDuration(time.ticks() - began)
@@ -256,7 +256,7 @@ fn about(r: http.Request) -> http.Response:
 - `http.field(r, "text")` is a field of a form or of the query, `http.form(r)` and `http.query(r)` give all, and `http.login(r)` the name and password of basic authentication. Compare that with `http.hasLogin(r, login)`, which tells nobody by its time how much was right.
 - `http.redirect("/notes", 303)` sends the browser on. It requires a place without blanks and line breaks, so text from a request goes through `url.encode` first.
 - Put `routes.OwnSite([], h)` around an application that knows its users by cookies or a password. It refuses what a page of another site makes a browser send.
-- What a browser shows as HTML needs `html.escape` for every text that comes from others, or a template of `std::html::template`.
+- What a browser shows as HTML needs `html.escape` for every text that comes from others, or `html.escapeBytes` where it is still `bytes`, or a template of `std::html::template`.
 
 ### WebSocket
 
