@@ -68,7 +68,7 @@ func examples(t *testing.T) []string {
 	if err != nil || len(dirs) < 8 {
 		t.Fatalf("found %d examples: %v", len(dirs), err)
 	}
-	return dirs
+	return slices.DeleteFunc(dirs, func(dir string) bool { return filepath.Ext(dir) == ".md" })
 }
 
 func load(t *testing.T, dir string) map[string]string {

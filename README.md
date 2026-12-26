@@ -1,132 +1,126 @@
 # Saru
 
-Saru is a programming language for code that agents write and people rely on. A person reads what a program promises. An agent writes the code. The compiler builds the program only when it has proved that the code keeps every promise, for every input.
+**You can read it. You can't write it. Your agent can.**
 
-It aims to be a language for any kind of software, from services and command-line tools to systems programming and applications with a user interface, that is as fast as C++ and Rust and as easy to read as Python. It is in early development; [ROADMAP.md](ROADMAP.md) says where it is going.
+Saru is a programming language for code that agents write and people rely on. You read what a program promises. Your agent writes the code, and a proof that the code keeps every promise for every input. Without that proof, there is no program.
 
-## What it looks like
+## What you read
 
-A module is a directory. Its file `spec.sa` holds the promises:
-
-```python
-fn largest(xs: List[int]) -> int:
-    require len(xs) > 0
-    ensure all(x <= result for x in xs) and result in xs
-```
-
-The other files hold the code and the proofs:
-
-```python
-impl largest(xs: List[int]) -> int:
-    mut m = xs[0]
-    for i in range(1, len(xs)):
-        invariant all(x <= m for x in xs[:i]) and m in xs
-        if xs[i] > m:
-            m = xs[i]
-    return m
-```
-
-A directory with a file `main.sa` is a program, which begins at the `main` of that file.
-
-Someone who reviews the module reads `spec.sa` only. If the code were wrong for a single list, it would not compile, and the compiler would look for a list that shows the mistake.
-
-A promise can also be about several functions at once. This `law` is from [examples/rle](examples/rle), which packs runs of equal bytes:
+Run-length coding packs runs of equal bytes. This is what matters about it, from [examples/rle/spec.sa](examples/rle/spec.sa):
 
 ```python
 law decodeUndoesEncode(xs: bytes):
     ensure decode(encode(xs)) == xs
 ```
 
-## What sets it apart
+Whatever is packed comes back the same. That is no test with a few samples: it is proved for every `xs` there can be.
 
-- **Proofs in place of tests.** A proof covers all inputs, so there is no test command. The compiler also proves that no index is out of range, no arithmetic overflows and no recursion goes on for ever.
-- **Memory without a garbage collector or lifetime annotations.** Every value has one owner and is freed when that owner is gone. The compiler finds out by itself how long a reference is good for.
-- **Coroutines without data races.** Any function can run beside the others with `spawn`, at less cost than a goroutine, and coroutines share nothing that can change. None outlives the function that started it, so a library cannot leave one running that its user does not see. They talk through channels, whose messages keep the promises of their type, and can own a large value together while another one takes its place. [skills/saru/references/coroutines.md](skills/saru/references/coroutines.md) describes them.
-- **Nothing is paid for at run time.** Invariants and proofs produce no machine code. [The benchmarks](bench/README.md) compare its speed with that of C, C++, Rust and Go, and show where it is still behind.
-- **Object-oriented and generic.** Types have methods, invariants and fields that only their module knows. Interfaces carry laws that every type behind them has to keep.
-- **One toolchain, with nothing below it.** The prover, the proof checker, the code generator and the writer of executables are its own. There is no LLVM, no external solver and no linker.
-- **A standard library written in Saru** and proved like any other code. It has the scope of Go's, and [std/README.md](std/README.md) lists the modules.
+## What you don't
+
+This is a small part of what it took, from [examples/rle/rle.sa](examples/rle/rle.sa):
+
+```python
+lemma decodeEncodeFrom(xs: bytes, i: int):
+    require 0 <= i <= len(xs)
+    ensure decode(encodeFrom(xs, i)) == xs[i:len(xs)]
+    decreases len(xs) - i
+    if i < len(xs):
+        k = run(xs, i, 1)
+        assert 1 <= k <= 255 and i + k <= len(xs)
+        assert encodeFrom(xs, i) == [k, xs[i]] + encodeFrom(xs, i + k)
+        runIsEqual(xs, i, 1)
+        repeatIsSlice(xs, i, run(xs, i, 1))
+        decodeEncodeFrom(xs, i + run(xs, i, 1))
+```
+
+You could write a short function in Saru by hand. A whole program is another matter: every index, every sum, every loop and every promise needs a proof, and one gap is enough for the compiler to refuse all of it. The standard library has about ten lines of code and proof for each line of promises. That is too much work for a person, and an agent does not mind.
+
+So Saru does not try to be pleasant to write. It is made to be easy to read where a person decides, and impossible to get past where an agent works.
+
+| | Does | Never has to |
+| --- | --- | --- |
+| **You** | say what the program must do, and approve `spec.sa` | read the code |
+| **Your agent** | writes `spec.sa` with you, then the code and the proofs | be trusted |
+| **The compiler** | checks every proof, and builds the program | guess |
+
+## When the agent is wrong
+
+Say it treats the second byte as part of the first run, whatever it is. Tests may miss that. `saru check` does not:
+
+```text
+rle.sa:44:19: unproved: cannot prove that the invariant holds after an iteration
+  counterexample: encode("7b") returns [2, 55], but the spec says [1, 55, 1, 98]
+```
+
+The agent reads this and tries again. It cannot weaken the promise from within its code, or prove something about other code than what runs. [How the compiler holds an agent to a promise](docs/proving.md) goes through its ways out, one by one.
 
 ## Getting started
+
+Install the compiler. It is one file, and needs nothing else to prove and build programs:
 
 ```sh
 brew install saru-lang/tap/saru
 ```
 
-The [releases](https://github.com/saru-lang/saru/releases) have the same for a download: one file, `saru`, which needs nothing else to prove and build programs, and the skill that teaches the language to an agent. This writes a first program and runs it:
+The [releases](https://github.com/saru-lang/saru/releases) have it as a download. Then tell your agent what you want:
 
-```sh
-mkdir hello
-cat > hello/main.sa <<'END'
-use std::os
+```text
+Write a program in Saru that <what it should do>.
 
-fn main(args: List[bytes]) -> int:
-    return 0 if os.output().write("Hello from Saru\n") is Ok else 1
-END
-saru run hello
+Learn the language first, from skills/saru/SKILL.md in github.com/saru-lang/saru,
+at the tag of the version that `saru version` prints. It looks like Python and is not.
+
+Begin with spec.sa and show it to me. Write the code when I have approved it, and
+do not change spec.sa after that without asking me. You are done when `saru check`
+says "0 failed".
 ```
 
-`saru` produces programs for macOS on ARM64 and for Linux on ARM64 and x86-64. Those for x86-64 need AVX2, FMA and BMI, the level x86-64-v3, which Intel's servers have had since 2013 and AMD's since 2017.
+While it works, read [how to read a `spec.sa`](docs/reading.md). It is the only part of the language you need, and there is no tutorial for the rest on purpose.
 
-| Command | What it does |
+Programs run on macOS on ARM64, and on Linux on ARM64 and x86-64 (x86-64-v3, which Intel's servers have had since 2013 and AMD's since 2017).
+
+## If you are an agent
+
+- Read [skills/saru/SKILL.md](skills/saru/SKILL.md) before you write a line, at the version of `saru` that you have. What you know of Python will mislead you.
+- `saru doc std::strings` shows what a module of the library offers, as it is in your version. [std/README.md](std/README.md) lists the modules.
+- `spec.sa` belongs to the person. If a promise is wrong or cannot be kept, say so, and leave it as it is.
+- To work on Saru itself, begin with [AGENTS.md](AGENTS.md).
+
+## What you get
+
+- **Proofs in place of tests.** No index is out of range, no arithmetic overflows, no recursion goes on for ever, and every promise holds. There is no test command: a `law` says more than a test.
+- **Speed without a price for safety.** Proofs produce no machine code. There is no garbage collector, and no lifetimes are annotated. [The benchmarks](bench/README.md) compare it with C, C++, Rust and Go, and show where it is still behind.
+- **Coroutines without data races.** Any function can run beside the others with `spawn`. Coroutines share nothing that can change, and none outlives the function that started it.
+- **A standard library with the scope of Go's**, from JSON to HTTP and TLS, written in Saru and proved like any other code.
+- **One toolchain with nothing below it.** The prover, the proof checker and the code generator are its own. There is no LLVM, no external solver and no linker.
+
+Saru is in early development, and each release still changes the language. [The roadmap](ROADMAP.md) says where it is going and what is left out on purpose.
+
+## What a proof is not
+
+A proof shows that the code does what `spec.sa` says. It cannot tell whether `spec.sa` says what you meant, so that part stays with you. [What a proof rests on](docs/trust.md) lists everything else that has to be right.
+
+## Documentation
+
+| For people | |
 | --- | --- |
-| `saru check DIR` | Proves a package |
-| `saru doc DIR [MODULE]` | Lists what others can use of it, or of a module such as `std::strings` |
-| `saru fmt DIR` | Gives its files the one order and layout that all Saru code has |
-| `saru run DIR [ARGUMENTS]` | Proves a program, then runs it |
-| `saru build -o FILE DIR` | Proves it, then writes an executable |
-| `saru perf DIR [ARGUMENTS]` | Proves it, then shows which lines take the time |
-| `saru add PACKAGE` | Lets the package in the current directory use another one, such as `github.com/owner/name` |
-| `saru remove PACKAGE` | Undoes that |
-| `saru update [PACKAGE]` | Gives one package or all their newest versions |
-| `saru pkg deps [PACKAGE]` | Shows the tree of packages, or who needs this one |
+| [Reading a spec.sa](docs/reading.md) | The promises, and how to find what is missing from them |
+| [Holding an agent to a promise](docs/proving.md) | How a proof comes about, and why there is no way around it |
+| [What a proof rests on](docs/trust.md) | What has to be trusted |
+| [Examples](examples/README.md) | Complete programs, among them a shop that never oversells |
+| [The toolchain](docs/toolchain.md) | Commands, packages and the cache |
+| [Release notes](docs/releases) | What changed in each version |
 
-Where there is no `main.sa`, `run`, `build` and `perf` take the name of a function after `DIR`, as in `saru run examples/basics sort 3 1 2` in a clone of this repository. `saru` without arguments lists the flags. [docs/examples.md](docs/examples.md) lists complete programs, among them a shop that serves HTTP and never oversells.
+| For agents | |
+| --- | --- |
+| [The skill](skills/saru/SKILL.md) | The language, with [its grammar](skills/saru/references/grammar.md) |
+| [The standard library](std/README.md) | Each module, beside its counterpart in Go |
 
-An agent learns the language from the skill in [skills/saru](skills/saru/SKILL.md). Copy or link that directory, which a release has as well, into the skills of the agent, such as `~/.claude/skills/saru`. It is also the reference of the language for people.
+| For contributors | |
+| --- | --- |
+| [Contributing](CONTRIBUTING.md) | Building and testing the compiler |
+| [Decisions](docs/adr) | Choices that the design rests on |
 
-## Packages
+## License
 
-A package is a git repository, and a version of it is a tag such as `v1.2.0`. `saru.toml` names the packages that are used, and `saru.lock` holds a digest of the content of each. `add` and `update` check the package with the new versions first, and change nothing if that fails.
-
-A package from elsewhere is proved again on the machine that uses it. It is held to what holds for all code in Saru: it reaches files, the network and other programs through the standard library only. It cannot call the system by itself, and cannot bring code in C.
-
-## What a proof is worth
-
-A proof shows that the code does what `spec.sa` says. Whether `spec.sa` says the right thing is for a person to judge. [docs/trust.md](docs/trust.md) lists what else has to be right for a proof to hold.
-
-## The cache
-
-Proofs and the programs of `saru run` are kept in one place for all packages and worktrees, so a second worktree proves only what differs and takes no room of its own. That place is `saru` in the cache directory of the user, such as `~/Library/Caches` or `~/.cache`, or what `SARU_CACHE` names. What nobody has used for 30 days is removed. All of it can be deleted at any time, and costs only the time to prove again.
-
-## The processors
-
-A check proves on half of the processors. `GOMAXPROCS=2 saru check DIR` keeps it to two in all, which helps when several checks run at once.
-
-## Development
-
-Building the compiler takes Go:
-
-```sh
-git clone https://github.com/saru-lang/saru.git
-cd saru
-go build -o bin/saru ./cmd/saru
-```
-
-These are the checks of a change:
-
-```sh
-go vet ./... && go test ./... && go run ./cmd/provestd
-```
-
-`go test` tests the compiler and the prover, and `cmd/provestd` proves the standard library as a step of building `saru`. The compiler contains the standard library. `SARU_STD=std bin/saru check std::net::url` checks a module as it is on disk, without a new build. It takes the other modules by their promises, and a build proves the code of all that it uses.
-
-`SARU_TEST_TARGET=linux-x86-64 go test ./pkg/toolchain` tests programs for another target, on a machine where an emulator runs them. An emulator hides races and says nothing about speed, so `sh bench/hardware.sh` checks both on a Linux machine with an x86-64 processor.
-
-`PROGRAMS=1000 SEED=1 go test -run RandomPrograms ./pkg/toolchain` compares the machine code of 1000 random programs with the interpreter. CI does so every night with other ones. A failure shows a short program and the optimization that spoils it, and `saru run --without thread` runs a program of your own without the optimization `thread`, or without any with `all`.
-
-The slowest test makes every small change to every package and expects each to be refused:
-
-```sh
-MUTANTS=1000 go test -timeout 0 -run Mutants ./pkg/toolchain
-```
+[Apache 2.0](LICENSE)
