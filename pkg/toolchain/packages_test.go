@@ -266,6 +266,18 @@ law same(n: int):
 	}
 }
 
+// A program in a directory of the library that it uses names the one above it.
+func TestProgramWithinItsLibrary(t *testing.T) {
+	home := t.TempDir()
+	put(t, home, map[string]string{
+		"spec.sa": twiceSpec, "num.sa": twiceImpl,
+		"app/saru.mod": "num = ..\n",
+		"app/spec.sa":  useTwice, "app/a.sa": useImpl,
+	})
+	accept(t, filepath.Join(home, "app"))
+	accept(t, home)
+}
+
 // text gives what a file holds, and "" if there is none.
 func text(t *testing.T, file string) string {
 	t.Helper()

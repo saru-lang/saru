@@ -46,7 +46,7 @@ fn main(args: List[Bytes]) -> Result[Nothing, errors.Problem]:
 
 `saru run DIR ARGUMENTS` proves and runs it, and `saru build DIR` writes an executable. `saru perf` with the arguments of `run` shows which lines take the time. Time spent in the runtime, such as copying or growing a sequence, counts for the line that caused it. An input that keeps the program busy for 50 ms or more gives the clearest picture.
 
-Several programs that share code are directories next to each other, whose `saru.mod` names the library, as in `stock = ../stock`.
+Several programs that share code are directories next to each other, whose `saru.mod` names the library, as in `stock = ../stock`. A program can also lie in a directory of the library itself, whose `saru.mod` then says `stock = ..`.
 
 ## Files in a program
 

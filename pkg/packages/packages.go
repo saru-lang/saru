@@ -41,7 +41,11 @@ type Need struct {
 	Name, Source, Version string
 }
 
-func (n Need) local() bool { return strings.HasPrefix(n.Source, "../") }
+func (n Need) local() bool { return outside(n.Source) }
+
+// outside tells whether a path leaves the directory that it starts from, be it
+// only to the one above it.
+func outside(p string) bool { return p == ".." || strings.HasPrefix(p, "../") }
 
 func (n Need) String() string {
 	return strings.TrimSpace(fmt.Sprintf("%s = %s %s", n.Name, n.Source, n.Version))
@@ -296,7 +300,7 @@ func (g *graph) visit(s *source, local bool, here string) error {
 // place gives the path of a local package from the package at hand.
 func (g *graph) place(here string, n Need) (string, error) {
 	p := path.Join(here, n.Source)
-	if strings.HasPrefix(p, "../") {
+	if outside(p) {
 		return p, nil
 	}
 	return "", fmt.Errorf("%s needs %s, which lies inside the package at hand", here, n.Source)
