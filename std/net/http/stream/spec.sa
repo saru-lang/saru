@@ -21,8 +21,8 @@ pub interface Handler:
         ensure result is Ok or errors.possible(result.why)
 
 pub type State = Asked  # nothing has been answered
-    | Answering  # begin has begun an answer
-    | Answered  # answer has given all of it
+    | Answering(status: int)  # begin has begun an answer
+    | Answered(status: int)  # answer has given all of it
 
 # The body of the request begins as kind. came is what came of it and after it, and given
 # what read has given. chunks says that the body of the answer goes out in chunks, and bare
@@ -40,6 +40,15 @@ type Talk(state: State, ghost overH2: bool, ghost chunks: bool, ghost bare: bool
         return self == was and outside.dials(did) == 0
             and (self.overH2 or isCarried(outside.delivered(did), data, self.chunks, self.bare))
 
+    # The status of the answer that was given or has begun, for a handler that holds another
+    # one and tells what that has done.
+    fn status(self) -> Option[int]:
+        match self.state:
+            case Asked:
+                return None
+            case Answering(status) | Answered(status):
+                return Some(status)
+
     # Reads what comes next of the body of the request. A client that waits for it is told to
     # go on first.
     fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
@@ -51,14 +60,14 @@ type Talk(state: State, ghost overH2: bool, ghost chunks: bool, ghost bare: bool
     # Sends a whole answer.
     fn answer(mut self, r: http.Response) -> Result[Void, errors.Problem]:
         require self.state is Asked and http.isSafe(r)
-        ensure self == old(self).with(state = Answered) and (result is Ok or errors.possible(result.why))
+        ensure self == old(self).with(state = Answered(r.status)) and (result is Ok or errors.possible(result.why))
         ensure result is Err or self.overH2 or isWhole(outside.delivered(acts), r, self.bare)
         ensure outside.dials(acts) == 0 and len(outside.sent(acts)) <= 1
 
     # Begins an answer whose body follows with write. r.body is not looked at.
     fn begin(mut self, r: http.Response) -> Result[Void, errors.Problem]:
         require self.state is Asked and http.isSafe(r)
-        ensure self == old(self).with(state = Answering, bare = old(self).bare or http.hasNoBody(r.status))
+        ensure self == old(self).with(state = Answering(r.status), bare = old(self).bare or http.hasNoBody(r.status))
         ensure result is Ok or errors.possible(result.why)
         ensure result is Err or self.overH2 or isStart(outside.delivered(acts), r, self.chunks)
         ensure outside.dials(acts) == 0 and len(outside.sent(acts)) <= 2

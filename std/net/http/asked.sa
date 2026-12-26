@@ -1,0 +1,109 @@
+use std.crypto.hmac
+use std.crypto.sha256
+use std.encoding.base64
+use std.mime
+use std.net.textproto
+use std.net.url
+use std.strings
+
+# What a program asks of a request, and the redirect, which is an answer.
+
+pub impl part(r: Request, name: Bytes) -> Bytes:
+    match url.first(r.parts, name):
+        case Some(found):
+            return found
+        case None:
+            return ""
+
+pub impl place(r: Request) -> view Bytes:
+    return r.path[:url.findByte(r.path, '?', 0)]
+
+pub impl query(r: Request) -> List[url.Field]:
+    at = url.findByte(r.path, '?', 0)
+    if at == len(r.path):
+        proof:
+            assert r.path[at + 1:] == ""
+            assert url.fields("") == []
+        return []
+    return url.fields(r.path[at + 1:])
+
+pub impl redirect(to: Bytes, status: int) -> Response:
+    return Response(status, Plain, [textproto.Header("Location", to.clone())], [])
+
+proof redirectIsSafe(to: Bytes, status: int):
+    h = textproto.Header("Location", to)
+    assert textproto.isName(h.name)
+    assert textproto.isText(to)
+    assert isFree(h)
+    r = redirect(to, status)
+    assert r == Response(status, Plain, [h], "")
+    assert kindText(r.kind) == "text/plain; charset=utf-8"
+    assert textproto.isText(kindText(r.kind))
+    assert all(isFree(x) for x in r.headers)
+
+pub impl form(r: Request) -> List[url.Field]:
+    match header(r, "content-type"):
+        case Some(kind):
+            match mime.parse(kind):
+                case Some(media):
+                    if media.kind == "application/x-www-form-urlencoded":
+                        return url.fields(r.body)
+                case None:
+                    pass
+        case None:
+            pass
+    return []
+
+pub impl field(r: Request, name: Bytes) -> Option[Bytes]:
+    sent = url.first(form(r), name)
+    if sent is Some:
+        return sent
+    return url.first(query(r), name)
+
+pub impl login(r: Request) -> Option[Login]:
+    said = try header(r, "authorization")
+    if len(said) < 6:
+        assert not strings.equalFold(said[:6], "basic ")
+        return None
+    if not strings.equalFold(said[:6], "basic "):
+        return None
+    code = try base64.decode(trim(said[6:]), base64.Standard)
+    pair = try strings.cut(code, ":")
+    return Some(Login(pair.before.clone(), pair.after.clone()))
+
+# Digests hide also how long the right ones are. After they were the same, comparing the
+# texts tells nobody anything.
+pub impl hasLogin(r: Request, one: Login) -> bool:
+    match login(r):
+        case Some(given):
+            sameUser = hmac.same(sha256.sha256(given.user), sha256.sha256(one.user))
+            samePassword = hmac.same(sha256.sha256(given.password), sha256.sha256(one.password))
+            if not sameUser or not samePassword:
+                return false
+            return given == one
+        case None:
+            return false
+
+pub impl isForged(r: Request, trusted: List[Bytes]) -> bool:
+    if onlyLooks(r) or r.method == "OPTIONS":
+        return false
+    return isFromElsewhere(r, trusted)
+
+pub impl isFromElsewhere(r: Request, trusted: List[Bytes]) -> bool:
+    origin = header(r, "origin")
+    if origin is Some:
+        if origin.value in trusted:
+            return false
+    site = header(r, "sec-fetch-site")
+    if site is Some:
+        if site.value != "":
+            return site.value != "same-origin" and site.value != "none"
+    if origin is Some:
+        return not isOwn(origin.value, header(r, "host"))
+    return false
+
+pub impl isSafe(r: Response) -> bool:
+    kind = kindText(r.kind)
+    if r.status < 100 or r.status >= 1000 or not textproto.isText(kind):
+        return false
+    return all(isFree(h) for h in r.headers)
