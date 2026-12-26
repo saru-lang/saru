@@ -96,7 +96,7 @@ func TestNewElementsThatAreMovedOn(t *testing.T) {
 	t.Parallel()
 	runsAlike(t, "fn run(n: int) -> bytes:\n    require n == 7\n    ensure true\n", `use std::encoding::json
 type One(n: int) implements json.Coded
-type Few(names: List[bytes]) implements json.Coded
+type Few(names: List[string]) implements json.Coded
 impl run(n: int) -> bytes:
     mut out = json.encode([One(1), One(n)])
     few = [Few(["a"]), Few([])]

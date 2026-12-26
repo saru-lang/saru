@@ -1,5 +1,8 @@
 use std::math::bits
-type Plain(end: int, quote: bool)
+use std::string as texts
+use std::unicode::utf8
+
+type Plain(end: int, quote: bool, isAscii: bool)
 
 fn breakAtOf(s: bytes, i: int) -> int:
     ensure result == breakAt(s, i)
@@ -17,17 +20,22 @@ fn plainScan(s: bytes, i: int, separator: int) -> Plain:
     ensure result.end == plainEnd(s, i, separator)
     ensure i <= result.end <= len(s)
     ensure result.quote == any(s[k] == '"' for k in range(i, result.end))
+    ensure result.isAscii implies all(0 <= s[k] < 0x80 for k in range(i, result.end))
     mut j = i
     mut quote = false
+    mut isAscii = true
     while j < len(s) and s[j] != separator and breakAtOf(s, j) == 0:
         invariant i <= j <= len(s)
         invariant plainEnd(s, j, separator) == plainEnd(s, i, separator)
         invariant quote == any(s[k] == '"' for k in range(i, j))
+        invariant isAscii implies all(0 <= s[k] < 0x80 for k in range(i, j))
         decreases len(s) - j
         if s[j] == '"':
             quote = true
+        if s[j] >= 0x80:
+            isAscii = false
         j += 1
-    return Plain(j, quote)
+    return Plain(j, quote, isAscii)
 
 fn paired(s: bytes) -> bool:
     decreases len(s)
@@ -112,7 +120,7 @@ fn quotedScan(s: bytes, start: int, mut field: bytes) -> Option[int]:
             j += 1
     return None
 
-fn afterField(s: bytes, separator: int, rows: List[List[bytes]], now: List[bytes], next: int, i: int) -> Result[List[List[bytes]], SyntaxError]:
+fn afterField(s: bytes, separator: int, rows: List[List[string]], now: List[string], next: int, i: int) -> Result[List[List[string]], SyntaxError]:
     if next >= len(s):
         return Ok(rows + [now])
     if s[next] == separator:
@@ -121,17 +129,17 @@ fn afterField(s: bytes, separator: int, rows: List[List[bytes]], now: List[bytes
         return Err(SyntaxError(i))
     return table(s, separator, next + breakAt(s, next), rows + [now], [])
 
-lemma tableAtEnd(s: bytes, separator: int, i: int, rows: List[List[bytes]], row: List[bytes]):
+lemma tableAtEnd(s: bytes, separator: int, i: int, rows: List[List[string]], row: List[string]):
     require row == [] and i >= len(s)
     ensure table(s, separator, i, rows, row) == Ok(rows)
     pass
 
-lemma tableSkipBreak(s: bytes, separator: int, i: int, rows: List[List[bytes]], row: List[bytes]):
+lemma tableSkipBreak(s: bytes, separator: int, i: int, rows: List[List[string]], row: List[string]):
     require row == [] and breakAt(s, i) > 0
     ensure table(s, separator, i, rows, row) == table(s, separator, i + breakAt(s, i), rows, [])
     pass
 
-lemma tablePlainBad(s: bytes, separator: int, i: int, rows: List[List[bytes]], row: List[bytes], e: int):
+lemma tablePlainBad(s: bytes, separator: int, i: int, rows: List[List[string]], row: List[string], e: int):
     require 0 <= i <= len(s)
     require not (i < len(s) and s[i] == '"')
     require not (row == [] and i >= len(s))
@@ -141,51 +149,61 @@ lemma tablePlainBad(s: bytes, separator: int, i: int, rows: List[List[bytes]], r
     ensure table(s, separator, i, rows, row) == Err(SyntaxError(i))
     pass
 
-lemma tableQuotedOk(s: bytes, separator: int, i: int, rows: List[List[bytes]], row: List[bytes], e: int, field: bytes, next: int):
+lemma tableQuotedOk(s: bytes, separator: int, i: int, rows: List[List[string]], row: List[string], e: int, field: string, next: int):
     require 0 <= i < len(s) and s[i] == '"'
     require not (row == [] and i >= len(s))
     require not (row == [] and breakAt(s, i) > 0)
     require closing(s, i + 1) == Some(e)
-    require field == undoubled(s[i + 1:e])
+    require string.of(undoubled(s[i + 1:e])) == Some(field)
     require next == e + 1
     ensure table(s, separator, i, rows, row) == afterField(s, separator, rows, row + [field], next, i)
     pass
 
-lemma tablePlainOk(s: bytes, separator: int, i: int, rows: List[List[bytes]], row: List[bytes], e: int, field: bytes, next: int):
+lemma tablePlainOk(s: bytes, separator: int, i: int, rows: List[List[string]], row: List[string], e: int, field: string, next: int):
     require 0 <= i <= len(s)
     require not (i < len(s) and s[i] == '"')
     require not (row == [] and i >= len(s))
     require not (row == [] and breakAt(s, i) > 0)
     require e == plainEnd(s, i, separator)
     require not ('"' in s[i:e])
-    require field == s[i:e]
+    require string.of(s[i:e]) == Some(field)
     require next == e
     ensure table(s, separator, i, rows, row) == afterField(s, separator, rows, row + [field], next, i)
     pass
 
-lemma afterFieldBreak(s: bytes, separator: int, rows: List[List[bytes]], now: List[bytes], next: int, i: int):
+lemma afterFieldBreak(s: bytes, separator: int, rows: List[List[string]], now: List[string], next: int, i: int):
     require next < len(s) and s[next] != separator and breakAt(s, next) > 0
     ensure afterField(s, separator, rows, now, next, i) == table(s, separator, next + breakAt(s, next), rows + [now], [])
     pass
 
-pub impl isSeparator(c: int) -> bool
+lemma tableNoText(s: bytes, separator: int, i: int, rows: List[List[string]], row: List[string], held: bytes):
+    require 0 <= i <= len(s) and string.of(held) is None
+    require not (row == [] and i >= len(s))
+    require not (row == [] and breakAt(s, i) > 0)
+    require held == undoubled(s[i + 1:closing(s, i + 1).value]) and closing(s, i + 1) is Some
+        if i < len(s) and s[i] == '"' else held == s[i:plainEnd(s, i, separator)]
+    ensure table(s, separator, i, rows, row) == Err(SyntaxError(i))
+    pass
 
-pub impl read(s: bytes, separator: int) -> Result[List[List[bytes]], SyntaxError]:
-    mut rows: List[List[bytes]] = []
-    mut row: List[bytes] = []
+pub impl isSeparator(c: char) -> bool
+
+pub impl read(s: bytes, separator: char) -> Result[List[List[string]], SyntaxError]:
+    apart = separator.code
+    mut rows: List[List[string]] = []
+    mut row: List[string] = []
     mut i: int = 0
     while true:
         invariant 0 <= i <= len(s)
-        invariant table(s, separator, i, rows, row) == table(s, separator, 0, [], [])
+        invariant table(s, apart, i, rows, row) == table(s, apart, 0, [], [])
         decreases len(s) - i
         if row == [] and i >= len(s):
             proof:
-                tableAtEnd(s, separator, i, rows, row)
+                tableAtEnd(s, apart, i, rows, row)
             return Ok(rows)
         if row == [] and breakAtOf(s, i) > 0:
             b = breakAtOf(s, i)
             proof:
-                tableSkipBreak(s, separator, i, rows, row)
+                tableSkipBreak(s, apart, i, rows, row)
             i += b
         else:
             proof:
@@ -193,34 +211,37 @@ pub impl read(s: bytes, separator: int) -> Result[List[List[bytes]], SyntaxError
                 oldRow = row
             quoted = i < len(s) and s[i] == '"'
             mut e: int = 0
-            mut field: bytes = []
+            mut isAscii = false
+            mut held: bytes = []
             if quoted:
-                match quotedScan(s, i + 1, mut field):
+                match quotedScan(s, i + 1, mut held):
                     case Some(end):
                         e = end
                     case None:
                         return Err(SyntaxError(i))
             else:
-                p = plainScan(s, i, separator)
+                p = plainScan(s, i, apart)
                 e = p.end
                 if p.quote:
                     assert '"' in s[i:e]
                     return Err(SyntaxError(i))
-                field = s[i:e].clone()
+                held = s[i:e].clone()
+                isAscii = p.isAscii
+            field = try fieldOf(held, isAscii) else Err(SyntaxError(i))
             mut next = e
             if quoted:
                 next = e + 1
             if quoted:
                 proof:
-                    tableQuotedOk(s, separator, i, oldRows, oldRow, e, field, next)
+                    tableQuotedOk(s, apart, i, oldRows, oldRow, e, field, next)
             else:
                 proof:
-                    tablePlainOk(s, separator, i, oldRows, oldRow, e, field, next)
+                    tablePlainOk(s, apart, i, oldRows, oldRow, e, field, next)
             row.push(field)
             if next >= len(s):
                 rows.push(row)
                 return Ok(rows)
-            if s[next] == separator:
+            if s[next] == apart:
                 i = next + 1
             else:
                 b = breakAtOf(s, next)
@@ -229,6 +250,16 @@ pub impl read(s: bytes, separator: int) -> Result[List[List[bytes]], SyntaxError
                 rows.push(row)
                 row = []
                 i = next + b
+
+# The bytes as a string. Those that are known to be ASCII are not looked at again.
+fn fieldOf(take held: bytes, isAscii: bool) -> Option[string]:
+    require isAscii implies all(0 <= c < 0x80 for c in held)
+    ensure result == string.of(held)
+    if isAscii:
+        proof:
+            texts.asciiIsText(held)
+        return Some(string.ofValid(held))
+    return string.of(held)
 
 lemma doubledAdd(x: bytes, y: bytes):
     ensure doubled(x + y) == doubled(x) + doubled(y)
@@ -275,7 +306,7 @@ fn appendDoubled(mut out: bytes, field: bytes):
         i += 1
 
 fn appendField(mut out: bytes, field: bytes, separator: int):
-    require isSeparator(separator)
+    require separates(separator)
     ensure out == old(out) + fieldText(field, separator)
     if isPlainCheck(field, separator):
         out.append(field)
@@ -284,47 +315,147 @@ fn appendField(mut out: bytes, field: bytes, separator: int):
     appendDoubled(mut out, field)
     out.push('"')
 
-fn appendRow(mut out: bytes, row: List[bytes], separator: int):
-    require isSeparator(separator)
-    ensure out == old(out) + rowText(row, separator)
+fn appendRow(mut out: bytes, row: List[string], separator: int):
+    require separates(separator)
+    ensure out == old(out) + rowText(row, separator) and texts.isText(rowText(row, separator))
+    proof:
+        texts.asciiIsText("")
+        texts.asciiIsText("\n")
+        texts.asciiIsText([separator])
     if row == [""]:
         out.append("\"\"")
         out.push('\n')
+        proof:
+            texts.asciiIsText("\"\"\n")
         return
     mut i = 0
     while i < len(row):
         invariant 0 <= i <= len(row)
-        invariant out == old(out) + fieldsText(row, separator, i)
+        invariant out == old(out) + fieldsText(row, separator, i) and texts.isText(fieldsText(row, separator, i))
         decreases len(row) - i
         if i > 0:
             out.push(separator)
         appendField(mut out, row[i], separator)
+        proof:
+            before = fieldsText(row, separator, i)
+            fieldIsText(row[i], separator)
+            texts.joinedIsText(before, [separator])
+            texts.joinedIsText(before + [separator], fieldText(row[i], separator))
         i += 1
     out.push('\n')
+    proof:
+        texts.joinedIsText(fieldsText(row, separator, len(row)), "\n")
 
-pub impl write(rows: List[List[bytes]], separator: int) -> bytes:
+pub impl write(rows: List[List[string]], separator: char) -> string:
+    apart = separator.code
     mut out: bytes = []
     mut i = 0
     while i < len(rows):
         invariant 0 <= i <= len(rows)
-        invariant out == rowsText(rows, separator, i)
+        invariant out == rowsText(rows, apart, i) and texts.isText(out)
         decreases len(rows) - i
-        appendRow(mut out, rows[i], separator)
+        proof:
+            before = out
+        appendRow(mut out, rows[i], apart)
+        proof:
+            texts.joinedIsText(before, rowText(rows[i], apart))
         i += 1
-    return out
+    return string.ofValid(out)
 
-fn shifted(t: Result[List[List[bytes]], SyntaxError], d: int) -> Result[List[List[bytes]], SyntaxError]:
+lemma doubledIsText(s: bytes):
+    require texts.isText(s)
+    ensure texts.isText(doubled(s))
+    decreases len(s)
+    if len(s) == 0:
+        texts.asciiIsText("")
+        return
+    texts.firstOfText(s)
+    n = utf8.charAt(s, 0).size
+    a = s[:n]
+    b = s[n:]
+    assert a + b == s
+    doubledAdd(a, b)
+    doubledIsText(b)
+    if s[0] < 0x80:
+        c = s[0]
+        assert n == 1
+        assert len(a) == 1 and a[0] == c
+        assert a[1:] == ""
+        assert doubled("") == ""
+        if c == '"':
+            assert doubled(a) == "\"\""
+            texts.asciiIsText("\"\"")
+        else:
+            assert a[0] != '"'
+            assert doubled(a) == [a[0]] + doubled(a[1:])
+            assert doubled(a) == [c]
+            texts.asciiIsText([c])
+    else:
+        doubledPlain(a)
+    texts.joinedIsText(doubled(a), doubled(b))
+
+lemma doubledPlain(s: bytes):
+    require all(c >= 0x80 for c in s)
+    ensure doubled(s) == s
+    decreases len(s)
+    if len(s) > 0:
+        doubledPlain(s[1:])
+        assert s[0] != '"' and [s[0]] + s[1:] == s
+
+lemma fieldIsText(f: bytes, sep: int):
+    require separates(sep) and texts.isText(f)
+    ensure texts.isText(fieldText(f, sep))
+    doubledIsText(f)
+    texts.asciiIsText("\"")
+    texts.joinedIsText("\"", doubled(f))
+    texts.joinedIsText("\"" + doubled(f), "\"")
+
+lemma fieldsAreText(row: List[string], sep: int, n: int):
+    require separates(sep) and 0 <= n <= len(row) and all(texts.isText(f) for f in row)
+    ensure texts.isText(fieldsText(row, sep, n))
+    decreases n
+    if n <= 0:
+        texts.asciiIsText("")
+        return
+    fieldIsText(row[n - 1], sep)
+    if n > 1:
+        fieldsAreText(row, sep, n - 1)
+        texts.asciiIsText([sep])
+        texts.joinedIsText(fieldsText(row, sep, n - 1), [sep])
+        texts.joinedIsText(fieldsText(row, sep, n - 1) + [sep], fieldText(row[n - 1], sep))
+
+lemma rowIsText(row: List[string], sep: int):
+    require separates(sep) and all(texts.isText(f) for f in row)
+    ensure texts.isText(rowText(row, sep))
+    fieldsAreText(row, sep, len(row))
+    texts.asciiIsText("\n")
+    texts.asciiIsText("\"\"")
+    texts.joinedIsText("\"\"", "\n")
+    texts.joinedIsText(fieldsText(row, sep, len(row)), "\n")
+
+lemma rowsAreText(rows: List[List[string]], sep: int, n: int):
+    require separates(sep) and 0 <= n <= len(rows) and areTexts(rows)
+    ensure texts.isText(rowsText(rows, sep, n))
+    decreases n
+    if n <= 0:
+        texts.asciiIsText("")
+        return
+    rowsAreText(rows, sep, n - 1)
+    rowIsText(rows[n - 1], sep)
+    texts.joinedIsText(rowsText(rows, sep, n - 1), rowText(rows[n - 1], sep))
+
+fn shifted(t: Result[List[List[string]], SyntaxError], d: int) -> Result[List[List[string]], SyntaxError]:
     match t:
         case Ok(rs):
             return Ok(rs)
         case Err(why):
             return Err(SyntaxError(why.at + d))
 
-lemma shiftedZero(t: Result[List[List[bytes]], SyntaxError]):
+lemma shiftedZero(t: Result[List[List[string]], SyntaxError]):
     ensure shifted(t, 0) == t
     pass
 
-lemma shiftedShifted(t: Result[List[List[bytes]], SyntaxError], d1: int, d2: int):
+lemma shiftedShifted(t: Result[List[List[string]], SyntaxError], d1: int, d2: int):
     ensure shifted(shifted(t, d2), d1) == shifted(t, d1 + d2)
     pass
 
@@ -417,16 +548,16 @@ lemma plainEndClean(s: bytes, i: int, n: int, sep: int):
         assert all(s[k] != '"' for k in range(i, i + n)):
             pass
 
-lemma fieldsTextStart(row: List[bytes], sep: int, n: int):
-    require isSeparator(sep)
+lemma fieldsTextStart(row: List[string], sep: int, n: int):
+    require separates(sep)
     require 1 <= n <= len(row)
     ensure fieldsText(row, sep, n) == "" or (fieldsText(row, sep, n)[0] != '\n' and fieldsText(row, sep, n)[0] != '\r')
     ensure fieldsText(row, sep, n) != "" or n == 1 and fieldText(row[0], sep) == ""
     decreases n
     pass
 
-lemma tableFieldStep(p: bytes, f: bytes, sep: int, d: int, t: bytes, rows: List[List[bytes]], row: List[bytes]):
-    require isSeparator(sep)
+lemma tableFieldStep(p: bytes, f: string, sep: int, d: int, t: bytes, rows: List[List[string]], row: List[string]):
+    require separates(sep) and texts.isText(f)
     require d == sep or d == '\n'
     require row != [] or breakAt(p + fieldText(f, sep) + [d] + t, len(p)) == 0
     ensure table(p + fieldText(f, sep) + [d] + t, sep, len(p), rows, row)
@@ -435,10 +566,12 @@ lemma tableFieldStep(p: bytes, f: bytes, sep: int, d: int, t: bytes, rows: List[
     i = len(p)
     ft = fieldText(f, sep)
     e = i + len(ft)
+    assert string.of(f.bytes) == Some(f)
     if isPlain(f, sep):
-        assert all(s[i + k] != sep and s[i + k] != '"' and s[i + k] != '\n' and s[i + k] != '\r' for k in range(len(f))):
+        assert all(s[i + k] != sep and s[i + k] != '"' and s[i + k] != '\n' and s[i + k] != '\r' for k in range(len(f.bytes))):
             pass
-        plainEndClean(s, i, len(f), sep)
+        plainEndClean(s, i, len(f.bytes), sep)
+        assert s[i:e] == f.bytes
         tablePlainOk(s, sep, i, rows, row, e, f, e)
     else:
         doubledPaired(f)
@@ -450,9 +583,9 @@ lemma tableFieldStep(p: bytes, f: bytes, sep: int, d: int, t: bytes, rows: List[
         undoubledDoubled(f)
         tableQuotedOk(s, sep, i, rows, row, e - 1, f, e)
 
-lemma tableFieldsDelim(row: List[bytes], sep: int, n: int, d: int, tail: bytes, rowsPrefix: List[List[bytes]]):
-    require 1 <= n <= len(row)
-    require isSeparator(sep)
+lemma tableFieldsDelim(row: List[string], sep: int, n: int, d: int, tail: bytes, rowsPrefix: List[List[string]]):
+    require 1 <= n <= len(row) and all(texts.isText(f) for f in row)
+    require separates(sep)
     require d == sep or d == '\n'
     require breakAt(fieldsText(row, sep, n) + [d] + tail, 0) == 0
     ensure table(fieldsText(row, sep, n) + [d] + tail, sep, 0, rowsPrefix, [])
@@ -502,7 +635,7 @@ lemma inOffset(p: bytes, t: bytes, a: int, b: int, c: int):
     assert all(t[a + k] == (p + t)[len(p) + a + k] for k in range(b - a)):
         pass
 
-lemma tableLater(p: bytes, t: bytes, sep: int, i: int, rows: List[List[bytes]], row: List[bytes]):
+lemma tableLater(p: bytes, t: bytes, sep: int, i: int, rows: List[List[string]], row: List[string]):
     require 0 <= i <= len(t)
     ensure table(p + t, sep, len(p) + i, rows, row) == shifted(table(t, sep, i, rows, row), len(p))
     decreases len(t) - i
@@ -519,10 +652,16 @@ lemma tableLater(p: bytes, t: bytes, sep: int, i: int, rows: List[List[bytes]], 
             assert breakAt(s, j) == 0
         if i < len(t) and t[i] == '"':
             closingLater(p, t, i + 1)
-            if closing(t, i + 1) is Some:
+            if closing(t, i + 1) is Some and string.of(undoubled(t[i + 1:closing(t, i + 1).value])) is None:
                 c2 = closing(t, i + 1).value
                 c1 = closing(s, j + 1).value
-                f = undoubled(t[i + 1:c2])
+                sliceOffset(p, t, i + 1, c2)
+                tableNoText(t, sep, i, rows, row, undoubled(t[i + 1:c2]))
+                tableNoText(s, sep, j, rows, row, undoubled(s[j + 1:c1]))
+            elif closing(t, i + 1) is Some:
+                c2 = closing(t, i + 1).value
+                c1 = closing(s, j + 1).value
+                f = string.of(undoubled(t[i + 1:c2])).value
                 sliceOffset(p, t, i + 1, c2)
                 next2 = c2 + 1
                 next1 = c1 + 1
@@ -549,8 +688,13 @@ lemma tableLater(p: bytes, t: bytes, sep: int, i: int, rows: List[List[bytes]], 
             inOffset(p, t, i, e2, '"')
             if '"' in t[i:e2]:
                 tablePlainBad(t, sep, i, rows, row, e2)
+            elif string.of(t[i:e2]) is None:
+                sliceOffset(p, t, i, e2)
+                tableNoText(t, sep, i, rows, row, t[i:e2])
+                tableNoText(s, sep, j, rows, row, s[j:e1])
             else:
-                f = t[i:e2]
+                sliceOffset(p, t, i, e2)
+                f = string.of(t[i:e2]).value
                 next2 = e2
                 next1 = e1
                 tablePlainOk(t, sep, i, rows, row, e2, f, next2)
@@ -570,9 +714,9 @@ lemma tableLater(p: bytes, t: bytes, sep: int, i: int, rows: List[List[bytes]], 
                         assert afterField(t, sep, rows, now, next2, i) == table(t, sep, next2 + b, rows + [now], [])
                         tableLater(p, t, sep, next2 + b, rows + [now], [])
 
-lemma tableRowText(row: List[bytes], sep: int, tail: bytes, rowsPrefix: List[List[bytes]]):
-    require isSeparator(sep)
-    require len(row) > 0
+lemma tableRowText(row: List[string], sep: int, tail: bytes, rowsPrefix: List[List[string]]):
+    require separates(sep)
+    require len(row) > 0 and all(texts.isText(f) for f in row)
     ensure table(rowText(row, sep) + tail, sep, 0, rowsPrefix, [])
         == shifted(table(tail, sep, 0, rowsPrefix + [row], []), len(rowText(row, sep)))
     r = rowText(row, sep)
@@ -590,9 +734,9 @@ lemma tableRowText(row: List[bytes], sep: int, tail: bytes, rowsPrefix: List[Lis
         tableFieldsDelim(row, sep, n, '\n', tail, rowsPrefix)
         tableLater(r, tail, sep, 0, rowsPrefix + [row], [])
 
-lemma tableRowsTail(rows: List[List[bytes]], sep: int, n: int, tail: bytes):
-    require 0 <= n <= len(rows)
-    require isSeparator(sep)
+lemma tableRowsTail(rows: List[List[string]], sep: int, n: int, tail: bytes):
+    require 0 <= n <= len(rows) and areTexts(rows)
+    require separates(sep)
     require all(len(rows[k]) > 0 for k in range(n))
     ensure table(rowsText(rows, sep, n) + tail, sep, 0, [], [])
         == shifted(table(tail, sep, 0, rows[:n], []), len(rowsText(rows, sep, n)))
@@ -612,9 +756,11 @@ lemma tableRowsTail(rows: List[List[bytes]], sep: int, n: int, tail: bytes):
         assert rows[:n - 1] + [last] == rows[:n]
         shiftedShifted(t, len(p), len(r))
 
-proof comesBack(rows: List[List[bytes]], separator: int):
-    tableRowsTail(rows, separator, len(rows), "")
-    assert rowsText(rows, separator, len(rows)) + "" == rowsText(rows, separator, len(rows))
+proof comesBack(rows: List[List[string]], separator: char):
+    apart = separator.code
+    rowsAreText(rows, apart, len(rows))
+    tableRowsTail(rows, apart, len(rows), "")
+    assert rowsText(rows, apart, len(rows)) + "" == rowsText(rows, apart, len(rows))
 
 pub impl wholeRows(s: bytes) -> view bytes:
     mut end = 0
@@ -631,7 +777,7 @@ pub impl wholeRows(s: bytes) -> view bytes:
             flips(quotes(s, i))
     return s[:end]
 
-lemma rowsTogether(a: List[List[bytes]], b: List[List[bytes]], separator: int, n: int):
+lemma rowsTogether(a: List[List[string]], b: List[List[string]], separator: int, n: int):
     require 0 <= n <= len(b)
     ensure rowsText(a + b, separator, len(a) + n) == rowsText(a, separator, len(a)) + rowsText(b, separator, n)
     decreases n
@@ -641,14 +787,17 @@ lemma rowsTogether(a: List[List[bytes]], b: List[List[bytes]], separator: int, n
     else:
         rowsOfFront(a, b, separator, len(a))
 
-lemma rowsOfFront(a: List[List[bytes]], b: List[List[bytes]], separator: int, n: int):
+lemma rowsOfFront(a: List[List[string]], b: List[List[string]], separator: int, n: int):
     require 0 <= n <= len(a)
     ensure rowsText(a + b, separator, n) == rowsText(a, separator, n)
     decreases n
     pass
 
-proof writesInPieces(a: List[List[bytes]], b: List[List[bytes]], separator: int):
-    rowsTogether(a, b, separator, len(b))
+proof writesInPieces(a: List[List[string]], b: List[List[string]], separator: char):
+    rowsTogether(a, b, separator.code, len(b))
+    rowsAreText(a, separator.code, len(a))
+    rowsAreText(b, separator.code, len(b))
+    rowsAreText(a + b, separator.code, len(a + b))
 
 lemma flips(n: int):
     ensure ((n + 1) % 2 == 1) == (n % 2 == 0) and (n % 2 == 0 or n % 2 == 1)

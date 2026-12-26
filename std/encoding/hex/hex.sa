@@ -1,4 +1,5 @@
 use std::math::bits
+use std::string as texts
 
 const unhex = "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\xff\xff\xff\xff\xff\xff\xff\x0a\x0b\x0c\x0d\x0e\x0f\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x0a\x0b\x0c\x0d\x0e\x0f\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff"
 const hexDigits = "0123456789abcdef"
@@ -37,7 +38,7 @@ fn hexCheck(text: bytes) -> bool:
             return false
     return true
 
-pub impl encode(data: bytes) -> bytes:
+pub impl encode(data: bytes) -> string:
     mut out: bytes = []
     out.reserve(2 * len(data) + 4)
     for i, x in data:
@@ -52,7 +53,17 @@ pub impl encode(data: bytes) -> bytes:
         out.append([hi, lo])
         proof:
             assert out == encodeFirst(data, i) + [hi, lo]
-    return out
+    proof:
+        encodeFirstHex(data, len(data))
+        hexIsText(out)
+    return string.ofValid(out)
+
+lemma hexIsText(s: bytes):
+    require all(value(c) is Some for c in s)
+    ensure texts.isText(s)
+    assert all(0 <= s[k] < 0x80 for k in range(len(s))):
+        assert value(s[k]) is Some
+    texts.asciiIsText(s)
 
 lemma digitTable(n: int):
     require 0 <= n and n < 16
@@ -211,14 +222,51 @@ fn putRow(mut out: bytes, data: bytes, at: int):
             assert data[at:k + 1] == data[at:k] + [data[k]]
     out.append("|\n")
 
-pub impl dump(data: bytes) -> bytes:
+pub impl dump(data: bytes) -> string:
     lines = (len(data) + 15) // 16
     mut out: bytes = []
     out.reserve(79 * lines)
     for i in range(lines):
         invariant out == rows(data, i)
         putRow(mut out, data, 16 * i)
-    return out
+    proof:
+        rowsAreAscii(data, lines)
+        texts.asciiIsText(out)
+    return string.ofValid(out)
+
+fn isAscii(s: bytes) -> bool:
+    return all(0 <= c < 0x80 for c in s)
+
+lemma digitsAreAscii(x: int, n: int):
+    require 0 <= x
+    ensure isAscii(digits(x, n))
+    decreases n
+    pass
+
+lemma cellsAreAscii(data: bytes, at: int, n: int):
+    require 0 <= at and all(0 <= b < 256 for b in data)
+    ensure isAscii(cells(data, at, n))
+    decreases n
+    if n > 0:
+        cellsAreAscii(data, at, n - 1)
+        if at + n - 1 < len(data):
+            digitsAreAscii(data[at + n - 1], 2)
+
+lemma rowsAreAscii(data: bytes, n: int):
+    require all(0 <= b < 256 for b in data)
+    ensure isAscii(rows(data, n))
+    decreases n
+    if n > 0:
+        rowsAreAscii(data, n - 1)
+        at = 16 * (n - 1)
+        digitsAreAscii(at, 8)
+        cellsAreAscii(data, at, 16)
+        part = data[at:at + 16]
+        shown: bytes = [c if ' ' <= c <= '~' else '.' for c in part]
+        assert all(0 <= shown[k] < 0x80 for k in range(len(shown))):
+            assert shown[k] == (part[k] if ' ' <= part[k] <= '~' else '.')
+        assert isAscii(digits(at, 8) + "  " + cells(data, at, 16) + "|")
+        assert isAscii(row(data, at))
 
 lemma valueDigit(n: int):
     require 0 <= n < 16

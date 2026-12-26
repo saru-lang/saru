@@ -150,13 +150,12 @@ type Visit(at: time.Time, took: time.Duration, until: Option[time.Time], pauses:
 impl run(n: int) -> bytes:
     at = time.ofUnix(1790000000123456, time.microsecond) + 789 * time.nanosecond
     v = Visit(at, 1500 * time.millisecond, None, [time.minute, n * time.microsecond])
-    mut out = json.encode(v)
-    out.push('\n')
+    mut out: bytes = f"{json.encode(v)}\n"
     match json.decode[Visit](out[:len(out) - 1]):
         case Ok(w):
             out.append("same" if w == v else "another")
         case Err(why):
-            out.append(json.shown(why))
+            out.append(json.text(why))
     out.push('\n')
     out.append(fmt.show(v))
     for text in [
@@ -169,7 +168,7 @@ impl run(n: int) -> bytes:
             case Ok(w):
                 out.append(json.encode(w))
             case Err(why):
-                out.append(json.shown(why))
+                out.append(json.text(why))
     return out
 `, `{"at":"2026-09-21T14:13:20.123456789Z","took":"1.5s","pauses":["1m0s","7µs"]}
 same

@@ -252,15 +252,17 @@ func TestTextsPutTogetherInSteps(t *testing.T) {
 // [spec: proving/tells-apart-what-reads-alike]
 func TestGoalsTellTypesApart(t *testing.T) {
 	t.Parallel()
-	ds := check(t, map[string]string{"a.sa": `use std::encoding::json
+	ds := check(t, map[string]string{"a.sa": `fn kept[T](x: T) -> int:
+    ensure true
+    return hash(x) & 1
 
 fn f() -> int:
     xs: List[int] = [104, 105]
     hi: bytes = "hi"
-    assert json.encode(xs) == json.encode(hi)
+    assert kept(xs) == kept(hi)
     return 0
 `}).Diagnostics
-	if want := "json.encode[List[int]]([104, 105]) == json.encode[bytes]([104, 105])"; len(ds) != 1 || ds[0].Goal != want {
+	if want := "kept[List[int]]([104, 105]) == kept[bytes]([104, 105])"; len(ds) != 1 || ds[0].Goal != want {
 		t.Errorf("got %v, want one with the goal %s", ds, want)
 	}
 }

@@ -106,7 +106,7 @@ fn isTrue(v: json.Value) -> bool:
         case json.Number(digits):
             return not isZero(digits, 0)
         case json.Text(s):
-            return len(s) > 0
+            return s != ""
         case json.Array(items):
             return len(items) > 0
         case json.Object(members):
@@ -280,31 +280,31 @@ fn valuesOf(
 
 fn called(name: bytes, vs: List[json.Value]) -> Option[json.Value]:
     if name == "print" or name == "trusted":
-        return Some(json.Text(printed(vs, len(vs))))
+        return textValue(printed(vs, len(vs)))
     if name == "println":
-        return Some(json.Text(line(vs, len(vs)) + "\n"))
+        return textValue(line(vs, len(vs)) + "\n")
     if name == "html":
-        return Some(json.Text(html.escapeBytes(printed(vs, len(vs)))))
+        return textValue(html.escapeBytes(printed(vs, len(vs))))
     if name == "jstext":
         s = printed(vs, len(vs))
-        return Some(json.Text(scriptText(s, len(s))))
+        return textValue(scriptText(s, len(s)))
     if name == "css":
         s = printed(vs, len(vs))
-        return Some(json.Text(s if isStyle(s) else "unset"))
+        return textValue(s if isStyle(s) else "unset")
     if name == "bare":
         s = printed(vs, len(vs))
-        return Some(json.Text(bare(s, len(s))))
+        return textValue(bare(s, len(s)))
     if name == "quoted":
-        return Some(json.Text("\"" + html.escapeBytes(printed(vs, len(vs))) + "\""))
+        return textValue("\"" + html.escapeBytes(printed(vs, len(vs))) + "\"")
     if name == "urlquery":
-        return Some(json.Text(url.encode(printed(vs, len(vs)))))
+        return textValue(url.encode(printed(vs, len(vs))))
     if name == "link":
         address = printed(vs, len(vs))
-        return Some(json.Text(link(address, len(address)) if isHarmless(address) else "#"))
+        return textValue(link(address, len(address)) if isHarmless(address) else "#")
     if len(vs) == 0:
         return None
     if name == "printf":
-        return Some(json.Text(try formatted(try json.asText(vs[0]), vs[1:], 0, 0)))
+        return textValue(try formatted(try json.asText(vs[0]), vs[1:], 0, 0))
     if name == "index":
         return insideAll(vs[0], vs, 1)
     if name == "eq":
@@ -315,8 +315,8 @@ fn called(name: bytes, vs: List[json.Value]) -> Option[json.Value]:
         if name == "len":
             return Some(number(try lengthOf(vs[0])))
         if name == "json":
-            written = json.write(vs[0])
-            return Some(json.Text(inScript(written, len(written))))
+            written = json.write(vs[0]).bytes
+            return textValue(inScript(written, len(written)))
         return None
     if name == "slice":
         if len(vs) > 3:
@@ -338,6 +338,11 @@ fn called(name: bytes, vs: List[json.Value]) -> Option[json.Value]:
     if name == "ge":
         return Some(json.Bool(not try comesBefore(vs[0], vs[1])))
     return None
+
+# A text that a function made. None if it is no UTF-8, as when slice cuts a character
+# apart.
+fn textValue(s: bytes) -> Option[json.Value]:
+    return Some(json.Text(try string.of(s)))
 
 # What printf gives: the text f from a place on, where the values from used on stand
 # in place of "%v" and its like. None if there are more values than places for them,
@@ -490,12 +495,12 @@ fn isAny(v: json.Value, vs: List[json.Value], n: int) -> bool:
     return 0 < n <= len(vs) and (isSame(v, vs[n - 1]) or isAny(v, vs, n - 1))
 
 fn number(n: int) -> json.Value:
-    return json.Number(strconv.intText(n))
+    return json.Number(f"{n}")
 
 fn lengthOf(v: json.Value) -> Option[int]:
     match v:
         case json.Text(s):
-            return Some(len(s))
+            return Some(len(s.bytes))
         case json.Array(items):
             return Some(len(items))
         case json.Object(members):
@@ -540,7 +545,7 @@ fn placeOf(v: json.Value) -> Option[int]:
     match v:
         case json.Number(digits):
             return Some(strconv.number(digits))
-                if len(digits) < 16 and strconv.isNumber(digits)
+                if len(digits.bytes) < 16 and strconv.isNumber(digits)
                 else None
         case _:
             return None
@@ -548,8 +553,8 @@ fn placeOf(v: json.Value) -> Option[int]:
 fn sliced(v: json.Value, from: int, to: Option[int]) -> Option[json.Value]:
     match v:
         case json.Text(s):
-            end = to.value if to is Some else len(s)
-            return Some(json.Text(s[from:end])) if from <= end <= len(s) else None
+            end = to.value if to is Some else len(s.bytes)
+            return textValue(s.bytes[from:end]) if from <= end <= len(s.bytes) else None
         case json.Array(items):
             end = to.value if to is Some else len(items)
             return Some(json.Array(items[from:end])) if from <= end <= len(items) else None
@@ -921,7 +926,8 @@ fn operand(s: bytes, at: int, depth: int) -> f: Result[Found, SyntaxError]:
         return Ok(fields(s, end, Variable(s[at:end])))
     if c == '"' or c == '`':
         t = try textAt(s, at)
-        return Ok(Found(Constant(json.Text(t.value)), t.end))
+        text = try string.of(t.value) else Err(SyntaxError(at))
+        return Ok(Found(Constant(json.Text(text)), t.end))
     if c == '(':
         if depth <= 0:
             return Err(SyntaxError(at))

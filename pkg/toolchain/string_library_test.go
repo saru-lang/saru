@@ -116,15 +116,15 @@ impl run(n: int) -> bytes:
     bad: bytes = "[\"a\", \"\xff\"]"
     match json.decode[List[string]](bad):
         case Ok(_): out.append("taken\n")
-        case Err(why): out.append(f"{json.shown(why)}\n")
+        case Err(why): out.append(f"{json.text(why)}\n")
     match json.decode[Pet]("{\"name\": \"\xc3\", \"tags\": []}"):
         case Ok(_): out.append("taken\n")
-        case Err(why): out.append(f"{json.shown(why)}\n")
+        case Err(why): out.append(f"{json.text(why)}\n")
     return out
 `
 	runsAlike(t, spec, code, "{\"name\":\"Zoë\",\"tags\":[\"é\",\"\\\"漢\\\"\"],\"nick\":\"z\"}\n"+
 		"Pet(name: \"Zoë\", tags: [\"é\", \"\\\"漢\\\"\"], nick: \"z\")\nsame\n"+
-		"[\"a\",\"é\"] \"é\" {\"of\":{\"items\":[\"b\"]}}\nat 6: [1] is not a text\nat 9: name is not a text\n")
+		"[\"a\",\"é\"] \"é\" {\"of\":{\"items\":[\"b\"]}}\nat 6: this is no JSON\nat 9: this is no JSON\n")
 }
 
 // Lists, options and what is nested of them hold strings in each format that has
@@ -172,14 +172,14 @@ type Pages(one: Page[string], two: Page[List[string]]) implements json.Coded
     bad: bytes = "{\"tags\": [\"a\", \"\xff\"]}"
     match json.decode[User](bad):
         case Ok(_): out.append("taken\n")
-        case Err(why): out.append(f"{json.shown(why)}\n")
+        case Err(why): out.append(f"{json.text(why)}\n")
 `, `{"a":[["é"],[]],"b":["漢",null],"c":["😀"],"e":[{"tags":["a","b"]}]}
 deep
 ["Empty",{"One":{"name":"é"}},{"Many":{"names":["漢",""],"more":"x"}}]
 choice
 pages
 whole
-at 15: tags[1] is not a text
+at 15: this is no JSON
 `},
 		{"xml", `type Inner(names: List[string]) implements xml.Coded
 
@@ -190,13 +190,13 @@ type Doc(name: string, tags: List[string], rows: List[List[string]], more: Optio
     match xml.encode(d.clone(), "doc"):
         case Some(text):
             out.append(f"{text}\n")
-            if len(text) < 1000:
+            if text.countBytes() < 1000:
                 back = xml.decode[Doc](text)
                 if back == Ok(d):
                     out.append("read\n")
         case None: out.append("no XML\n")
-    bad: bytes = "\xff"
-    if Inner.ofXml(xml.Content("", [], [xml.Content(bad, [], [])])) is Err:
+    bad: bytes = "<doc><names><item>\xff</item></names></doc>"
+    if xml.decode[Inner](bad) is Err:
         out.append("refused\n")
 `, `same
 <doc><name>é</name><tags><item>漢</item><item>b</item></tags><rows><item><item>a</item></item><item><item>😀</item><item>c</item></item></rows><more>x</more><some><item>y</item></some><inner><item><names><item>é</item></names></item></inner></doc>

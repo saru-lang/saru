@@ -1,5 +1,6 @@
 use std::encoding::hex
 use std::strconv
+use std::string as texts
 use std::strings
 use std::unicode::utf8
 
@@ -86,6 +87,147 @@ lemma asciiChar(s: bytes, at: int):
     ensure charAt(s, at) == Some(utf8.Char(s[at], 1))
     assert utf8.charAt(s, at) == utf8.Char(s[at], 1)
     assert utf8.encode(s[at]) == s[at:at + 1]
+
+# What is read is text, because each of its characters is.
+
+lemma charReadIsText(s: bytes, at: int):
+    require charAt(s, at) is Some
+    ensure texts.isText(s[at:at + charAt(s, at).value.size])
+    c = charAt(s, at).value
+    texts.charIsText(c.value)
+    assert s[at:at + c.size] == utf8.encoded(c.value)
+
+lemma moreIsText(s: bytes, at: int, done: bytes):
+    require charAt(s, at) is Some and texts.isText(done)
+    ensure texts.isText(done + s[at:at + charAt(s, at).value.size])
+    charReadIsText(s, at)
+    texts.joinedIsText(done, s[at:at + charAt(s, at).value.size])
+
+lemma referenceIsText(s: bytes, at: int, done: bytes):
+    require 0 <= at < len(s) and reference(s, at) is Ok and texts.isText(done)
+    ensure texts.isText(done + reference(s, at).value.value)
+    cut = strings.indexAny(s[at + 1:at + 14], ";")
+    meaningIsText(s[at + 1:at + 1 + cut.value])
+    texts.joinedIsText(done, reference(s, at).value.value)
+
+lemma meaningIsText(name: bytes):
+    ensure meaning(name) is None or texts.isText(meaning(name).value)
+    if name == "lt" or name == "gt" or name == "amp" or name == "quot" or name == "apos":
+        texts.asciiIsText(meaning(name).value)
+    elif meaning(name) is Some:
+        c = numberOf(name[1:]).value
+        texts.charIsText(c)
+        assert utf8.encode(c) == utf8.encoded(c)
+
+lemma asciiAfter(done: bytes, c: int):
+    require texts.isText(done) and 0 <= c < 0x80
+    ensure texts.isText(done + [c])
+    texts.asciiIsText([c])
+    texts.joinedIsText(done, [c])
+
+lemma textIsText(s: bytes, at: int, done: bytes):
+    require 0 <= at and texts.isText(done)
+    ensure textFrom(s, at, done) is Err or texts.isText(textFrom(s, at, done).value.value)
+    decreases len(s) - at
+    if at >= len(s) or s[at] == '<' or s[at:at + 3] == "]]>":
+        return
+    if s[at] == '\r':
+        asciiAfter(done, '\n')
+        textIsText(s, afterBreak(s, at), done + "\n")
+    elif s[at] == '&':
+        if reference(s, at) is Ok:
+            referenceIsText(s, at, done)
+            r = reference(s, at).value
+            textIsText(s, r.end, done + r.value)
+    elif charAt(s, at) is Some:
+        moreIsText(s, at, done)
+        z = charAt(s, at).value.size
+        textIsText(s, at + z, done + s[at:at + z])
+
+lemma quotedIsText(s: bytes, at: int, quote: int, done: bytes):
+    require 0 <= at and texts.isText(done)
+    ensure quotedFrom(s, at, quote, done) is Err or texts.isText(quotedFrom(s, at, quote, done).value.value)
+    decreases len(s) - at
+    if at >= len(s) or s[at] == '<' or s[at] == quote:
+        return
+    if s[at] == '\r':
+        asciiAfter(done, ' ')
+        quotedIsText(s, afterBreak(s, at), quote, done + " ")
+    elif s[at] == '\n' or s[at] == '\t':
+        asciiAfter(done, ' ')
+        quotedIsText(s, at + 1, quote, done + " ")
+    elif s[at] == '&':
+        if reference(s, at) is Ok:
+            referenceIsText(s, at, done)
+            r = reference(s, at).value
+            quotedIsText(s, r.end, quote, done + r.value)
+    elif charAt(s, at) is Some:
+        moreIsText(s, at, done)
+        z = charAt(s, at).value.size
+        quotedIsText(s, at + z, quote, done + s[at:at + z])
+
+lemma plainIsText(s: bytes, at: int, end: bytes, done: bytes):
+    require 0 <= at and texts.isText(done)
+    ensure plainFrom(s, at, end, done) is Err or texts.isText(plainFrom(s, at, end, done).value.value)
+    decreases len(s) - at
+    if s[at:at + len(end)] == end or charAt(s, at) is None:
+        return
+    if s[at] == '\r':
+        asciiAfter(done, '\n')
+        plainIsText(s, afterBreak(s, at), end, done + "\n")
+    else:
+        moreIsText(s, at, done)
+        z = charAt(s, at).value.size
+        plainIsText(s, at + z, end, done + s[at:at + z])
+
+lemma nameGoesOn(s: bytes, at: int):
+    require 0 <= at <= len(s)
+    ensure at <= nameEnd(s, at) <= len(s) and texts.isText(s[at:nameEnd(s, at)])
+    decreases len(s) - at
+    c = charAt(s, at)
+    if c is Some and goesOnInName(c.value.value):
+        nameGoesOn(s, at + c.value.size)
+        startsText(s, at, nameEnd(s, at))
+    else:
+        assert s[at:at] == ""
+        texts.asciiIsText("")
+
+# A character and the text behind it.
+lemma startsText(s: bytes, at: int, end: int):
+    require charAt(s, at) is Some and at + charAt(s, at).value.size <= end <= len(s)
+    require texts.isText(s[at + charAt(s, at).value.size:end])
+    ensure texts.isText(s[at:end])
+    z = charAt(s, at).value.size
+    charReadIsText(s, at)
+    texts.joinedIsText(s[at:at + z], s[at + z:end])
+    assert s[at:at + z] + s[at + z:end] == s[at:end]
+
+lemma nameIsText(s: bytes, at: int):
+    require 0 <= at <= len(s) and afterName(s, at) is Ok
+    ensure texts.isText(s[at:afterName(s, at).value])
+    z = charAt(s, at).value.size
+    nameGoesOn(s, at + z)
+    startsText(s, at, nameEnd(s, at + z))
+
+lemma directiveIsText(s: bytes, at: int, open: int, quote: int):
+    require 0 <= at <= len(s) and directiveEnd(s, at, open, quote) is Ok
+    ensure at <= directiveEnd(s, at, open, quote).value <= len(s)
+    ensure texts.isText(s[at:directiveEnd(s, at, open, quote).value])
+    decreases len(s) - at
+    c = charAt(s, at)
+    end = directiveEnd(s, at, open, quote).value
+    if quote == 0 and s[at] == '>' and open <= 0:
+        assert s[at:at] == ""
+        texts.asciiIsText("")
+        return
+    next = at + c.value.size
+    if quote != 0:
+        directiveIsText(s, next, open, 0 if s[at] == quote else quote)
+    elif s[at] == '"' or s[at] == '\'':
+        directiveIsText(s, next, open, s[at])
+    else:
+        directiveIsText(s, next, open + (1 if s[at] == '<' else -1 if s[at] == '>' else 0), 0)
+    startsText(s, at, end)
 
 pub impl read(s: bytes) -> Result[List[Node], SyntaxError]:
     mut nodes: List[Node] = []
@@ -176,7 +318,9 @@ fn readTextNode(s: bytes, at: int, depth: int, mut out: List[Node]) -> Result[in
         case Ok(text):
             if text.end <= at:
                 return Err(SyntaxError(at))
-            addText(mut out, text.value.clone())
+            proof:
+                textIsText(s, at, "")
+            addText(mut out, string.ofValid(text.value.clone()))
             return Ok(text.end)
 
 # textFrom as a loop, which appends a run of plain characters at once.
@@ -250,9 +394,9 @@ lemma textStep(s: bytes, at: int, n: int, done: bytes):
     require charAt(s, at) is Some and charAt(s, at).value.size == n
     ensure textFrom(s, at, done) == textFrom(s, at + n, done + s[at:at + n])
 
-fn addText(mut out: List[Node], take text: bytes):
+fn addText(mut out: List[Node], take text: string):
     ensure out == withText(old(out), text)
-    if len(text) == 0:
+    if text.countBytes() == 0:
         return
     if len(out) > 0 and out[len(out) - 1] is Text:
         proof:
@@ -284,7 +428,9 @@ fn readData(s: bytes, at: int, depth: int, mut out: List[Node]) -> Result[int, S
         case Err(why):
             return Err(why)
         case Ok(data):
-            addText(mut out, data.value.clone())
+            proof:
+                plainIsText(s, at + 9, "]]>", "")
+            addText(mut out, string.ofValid(data.value.clone()))
             return Ok(data.end)
 
 lemma sliceIndex(s: bytes, a: int, b: int, k: int):
@@ -371,7 +517,9 @@ fn readComment(s: bytes, at: int, depth: int, mut out: List[Node]) -> Result[int
         case Ok(text):
             if not isAt(s, text.end, ">"):
                 return Err(SyntaxError(text.end))
-            out.push(Comment(text.value.clone()))
+            proof:
+                plainIsText(s, at + 4, "--", "")
+            out.push(Comment(string.ofValid(text.value.clone())))
             return Ok(text.end + 1)
 
 fn readDirective(s: bytes, at: int, depth: int, mut out: List[Node]) -> Result[int, SyntaxError]:
@@ -386,7 +534,9 @@ fn readDirective(s: bytes, at: int, depth: int, mut out: List[Node]) -> Result[i
         case Err(why):
             return Err(why)
         case Ok(end):
-            out.push(Directive(s[at + 2:end].clone()))
+            proof:
+                directiveIsText(s, at + 2, 0, 0)
+            out.push(Directive(string.ofValid(s[at + 2:end].clone())))
             return Ok(end + 1)
 
 fn findDirectiveEnd(s: bytes, at: int) -> Result[int, SyntaxError]:
@@ -448,7 +598,10 @@ fn readInstruction(s: bytes, at: int, depth: int, mut out: List[Node]) -> Result
                 case Err(why):
                     return Err(why)
                 case Ok(data):
-                    out.push(Instruction(s[at + 2:end].clone(), data.value.clone()))
+                    proof:
+                        nameIsText(s, at + 2)
+                        plainIsText(s, start, "?>", "")
+                    out.push(Instruction(string.ofValid(s[at + 2:end].clone()), string.ofValid(data.value.clone())))
                     return Ok(data.end)
 
 fn readName(s: bytes, at: int) -> Result[int, SyntaxError]:
@@ -495,7 +648,9 @@ fn readElement(s: bytes, at: int, depth: int) -> Result[Found, SyntaxError]:
         case Err(why):
             return Err(why)
         case Ok(named):
-            match readTag(s, s[at + 1:named], named):
+            proof:
+                nameIsText(s, at + 1)
+            match readTag(s, string.ofValid(s[at + 1:named].clone()), named):
                 case Err(why):
                     return Err(why)
                 case Ok(tag):
@@ -512,12 +667,12 @@ fn readElement(s: bytes, at: int, depth: int) -> Result[Found, SyntaxError]:
                                         closingTag(s, closing, name)
                                     if not isAt(s, closing, "</") or not isAt(s, closing + 2, name):
                                         return Err(SyntaxError(closing))
-                                    close = skip(s, closing + 2 + len(name))
+                                    close = skip(s, closing + 2 + name.countBytes())
                                     if not isAt(s, close, ">"):
                                         return Err(SyntaxError(closing))
                                     return Ok(Found(Element(name, attributes, inside), close + 1))
 
-fn readTag(s: bytes, name: bytes, at: int) -> Result[Tag, SyntaxError]:
+fn readTag(s: bytes, take name: string, at: int) -> Result[Tag, SyntaxError]:
     require 0 <= at and at <= len(s)
     ensure result == attributesFrom(s, name, at, [])
     ensure result is Err or at < result.value.end and result.value.end <= len(s)
@@ -531,9 +686,9 @@ fn readTag(s: bytes, name: bytes, at: int) -> Result[Tag, SyntaxError]:
         decreases len(s) - from
         next = skip(s, from)
         if isAt(s, next, ">"):
-            return Ok(Tag(name.clone(), done, false, next + 1))
+            return Ok(Tag(name, done, false, next + 1))
         if isAt(s, next, "/>"):
-            return Ok(Tag(name.clone(), done, true, next + 2))
+            return Ok(Tag(name, done, true, next + 2))
         if next == from:
             return Err(SyntaxError(from))
         match readName(s, next):
@@ -555,7 +710,10 @@ fn readTag(s: bytes, name: bytes, at: int) -> Result[Tag, SyntaxError]:
                             return Err(SyntaxError(next))
                         proof:
                             attributeStep(s, name, from, done, next, end, open, value)
-                        addAttribute(mut done, mut table, Attribute(key.clone(), value.value.clone()))
+                            nameIsText(s, next)
+                            quotedIsText(s, open + 1, s[open], "")
+                        one = Attribute(string.ofValid(key.clone()), string.ofValid(value.value.clone()))
+                        addAttribute(mut done, mut table, one)
                         from = value.end
 
 fn readQuoted(s: bytes, at: int, quote: int) -> Result[Read, SyntaxError]:
@@ -625,7 +783,7 @@ lemma quotedStep(s: bytes, at: int, n: int, quote: int, done: bytes):
 
 lemma attributeStep(
     s: bytes,
-    name: bytes,
+    name: string,
     at: int,
     done: List[Attribute],
     next: int,
@@ -640,10 +798,12 @@ lemma attributeStep(
     require open == afterSpaces(s, afterSpaces(s, end) + 1) and 0 <= open and open < len(s)
     require s[open] == '"' or s[open] == '\''
     require quotedFrom(s, open + 1, s[open], "") == Ok(value)
-    require all(a.name != s[next:end] for a in done)
+    require all(a.name.bytes != s[next:end] for a in done)
     ensure attributesFrom(s, name, at, done)
-        == attributesFrom(s, name, value.end, done + [Attribute(s[next:end], value.value)])
-    assert not any(a.name == s[next:end] for a in done)
+        == attributesFrom(
+            s, name, value.end, done + [Attribute(string.ofValid(s[next:end]), string.ofValid(value.value))]
+        )
+    assert not any(a.name.bytes == s[next:end] for a in done)
 
 lemma closingTag(s: bytes, at: int, name: bytes):
     require 0 <= at and at <= len(s)
@@ -707,8 +867,9 @@ fn blank(n: Node) -> bool:
     ensure result == isBlank(n)
     match n:
         case Text(value):
-            for i, x in value:
-                invariant all(isSpace(c) for c in value[:i])
+            b: view bytes = value
+            for i, x in b:
+                invariant all(isSpace(c) for c in b[:i])
                 if not isSpace(x):
                     return false
             return true
