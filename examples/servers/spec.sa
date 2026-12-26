@@ -1,0 +1,44 @@
+# Settings of some servers, which are read from JSON and written in another form.
+#
+#   servers < servers.json          says what they are
+#   servers -as=xml < servers.json  gives them as XML
+
+use std.encoding.json
+use std.encoding.xml
+use std.flag
+use std.fmt
+
+type Server(
+    host: Bytes, port: int, tags: List[Bytes], login: Login
+) implements json.Coded, xml.Coded, fmt.Shown:
+    invariant 0 < self.port < 65536
+
+type Login = Open
+    | Password(
+        user: Bytes, secretFile as "secret_file": Bytes
+    ) implements json.Coded, xml.Coded, fmt.Shown
+
+# note may be missing in a text.
+type Settings(
+    servers: List[Server], note: Option[Bytes]
+) implements json.Coded, xml.Coded, fmt.Shown
+
+# No setting is lost or changed on the way through JSON.
+law keeps(s: Settings):
+    require s.keepsJson() and json.isSound(s.toJson(), json.deepest)
+    ensure json.decode[Settings](json.encode(s)) == Ok(s)
+
+type Form = Shown as "text" | Json as "json" | Xml as "xml" implements flag.Word
+
+type Options(form as "as": Form) implements flag.Coded
+
+# What is written in a form, or for people why there is nothing.
+fn converted(text: Bytes, form: Form) -> Result[Bytes, Bytes]:
+    require len(text) < 0x1000000000000
+    s = try json.decode[Settings](text) else why: Err(json.shown(why))
+    match form:
+        case Shown: return Ok(fmt.show(s))
+        case Json: return Ok(json.encode(s))
+        case Xml:
+            out = try xml.encode(s, "settings") else Err("XML cannot hold a text of these settings")
+            return Ok(out)

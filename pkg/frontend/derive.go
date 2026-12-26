@@ -501,7 +501,7 @@ func (w *deriver) asks(f form, s *shape) *asked {
 					return a
 				}
 			}
-			w.refuse("%s is of any type, so write %s: %s", s.where, s.name, w.wanted(f))
+			w.refuse("%s is of any type, so write %s: %s", s.where, s.name, w.wanted(f, s))
 		}
 	}
 	d, impl := s.mod.typeNamed(s.name)
@@ -515,12 +515,12 @@ func (w *deriver) asks(f form, s *shape) *asked {
 			}
 		}
 	}
-	w.refuse("%s is a %s, which does not implement %s", s.where, w.said(s), w.wanted(f))
+	w.refuse("%s is a %s, which does not implement %s", s.where, w.said(s), w.wanted(f, s))
 	return nil
 }
 
 // wanted names the interface that a type needs to stand where the form is f.
-func (w *deriver) wanted(f form) string {
+func (w *deriver) wanted(f form, s *shape) string {
 	if f == w.a.form {
 		return w.at.text
 	}
@@ -536,7 +536,7 @@ func (w *deriver) wanted(f form) string {
 		}
 	}
 	if len(out) == 0 {
-		w.refuse("%s can hold only simple values as parts of a record", w.a.form.name)
+		w.refuse("%s is a %s, and %s can hold only simple values there", s.where, w.said(s), w.a.form.name)
 	}
 	return strings.Join(out, " or ")
 }

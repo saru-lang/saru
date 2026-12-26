@@ -17,6 +17,7 @@ A failed claim is settled in the code or the proof. When the promise itself is w
 | --- | --- |
 | A claim is not proved, or a proof needs a lemma | [proofs](references/proofs.md) |
 | A type needs methods, an invariant or another way of storing it, code is for any type, values of different types stand in one list, or a function takes a function, as sorting by a key does | [types](references/types.md) |
+| Values of a program's own types come from or go to JSON, XML, a database, the arguments or a person, or a package has a format of its own | [formats](references/formats.md) |
 | Code uses floats, unsigned numbers or bits | [numbers](references/numbers.md) |
 | Something runs beside the rest, waits without holding it up, splits its work among the processors, or sends messages to it; many own one large value, or it is replaced while they read it | [coroutines](references/coroutines.md) |
 | The result is a command, a program that uses files or the network, a server, or a package for others | [programs](references/programs.md) |

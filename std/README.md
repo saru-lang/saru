@@ -54,23 +54,24 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `crypto/mldsa` | Signatures that quantum computers cannot forge either |
 | `crypto/hpke` | Messages for the owner of a public key, whom nobody has to talk to first, also with keys that hold against quantum computers |
 | `crypto/rand` | Bytes that nobody can foresee |
+| `encoding` | Why a value of a format does not fit a type, and what the formats below need to keep records |
 | `encoding/hex`, `encoding/base32`, `encoding/base64` | Bytes as text |
 | `encoding/ascii85` | Bytes as text in PostScript and PDF |
 | `encoding/pem`, `encoding/asn1` | What certificates are written in |
 | `encoding/binary` | Numbers as bytes |
-| `encoding/json` | JSON |
+| `encoding/json` | JSON, as values of its own and as those of a type |
 | `encoding/csv` | Tables as text |
 | `encoding/json/jsontext` | JSON piece by piece, for texts too long for the memory |
-| `database/sql`, `database/sql/driver` | Databases: connections that coroutines share, rows and transactions; what the module of a database has to give |
-| `encoding/xml` | XML, read into nodes and written from them |
+| `database/sql`, `database/sql/driver` | Databases: connections that coroutines share, rows, also as values of a type, and transactions; what the module of a database has to give |
+| `encoding/xml` | XML, as nodes and as values of a type |
 | `io` | What can be read from and written to, as interfaces, also from any place in it, and what joins, cuts and copies such streams |
 | `io/fs` | Trees of files, wherever they are, and walking through them |
 | `bufio` | Reading and writing with few calls of the system: lines, exact numbers of bytes; lines from pieces of input |
 | `mime` | Which type a file has by its name, types with parameters as headers hold them, and words of any language in headers |
 | `mime/quotedprintable` | Text for mail, with short lines and only ASCII |
 | `mime/multipart` | Forms with files, and other bodies of several parts |
-| `flag` | Arguments of a command |
-| `fmt` | A text with places that values fill, and columns |
+| `flag` | Arguments of a command, also as values of a type |
+| `fmt` | A text with places that values fill, columns, and any value shown to people |
 | `regexp` | Regular expressions, whose time grows only as fast as the text |
 | `html` | Text within HTML |
 | `html/template` | The same as `text/template` for web pages, where no value can add a tag or a script |
@@ -132,7 +133,7 @@ These have no module of their own, because something else does their work or the
 | Functions that say in one word what an expression says | that expression: `Compare` is `==` and `cmp.Ordered`, `ContainsAny` is `indexAny(…) is Some`, `ContainsFunc` is `find(…) is Some` |
 | `container/ring` | a list and `%` |
 | `io/ioutil`, `encoding/json/v2`, `math/rand/v2` | `io` and `os`, `encoding/json`, `math/rand`: Go keeps two versions of each |
-| `encoding`, `crypto`, `crypto/elliptic`, `crypto/x509/pkix` | the modules below them |
+| `crypto`, `crypto/elliptic`, `crypto/x509/pkix` | the modules below them |
 | `time/tzdata` | `time` |
 | `path/filepath` | `path`, `io/fs` and `os.absolute`: all systems that Saru builds for write paths with `/` |
 | `hash/maphash` | the function `hash(x)` of the language, which takes a value of any type and changes with each start of a program |
@@ -141,7 +142,8 @@ These have no module of their own, because something else does their work or the
 | `testing` and what is below it, `crypto/mlkem/mlkemtest`, `net/http/httptest` | proofs, checked by `saru check` |
 | `net/http/pprof`, `net/http/httptrace`, `runtime/pprof` | `saru perf` |
 | `encoding/gob`, `net/rpc`, `net/rpc/jsonrpc` | `encoding/json`; `gob` and `net/rpc` speak formats of Go alone |
+| `reflect` | [`implements json.Coded`](../skills/saru/references/formats.md) and the like: the compiler writes and proves what a program in Go does with the types of its fields while it runs |
 | `crypto/subtle` | `hmac.same` |
 | `crypto/des`, `crypto/dsa`, `crypto/rc4`, `crypto/md5` | left out, because they are broken |
-| `runtime` and what is below it, `reflect`, `unique`, `weak`, `structs`, `plugin` | left out: there is no garbage collector and no type at run time |
+| `runtime` and what is below it, `unique`, `weak`, `structs`, `plugin` | left out: there is no garbage collector and no type at run time |
 | `go/...`, `debug/...`, `regexp/syntax`, `text/template/parse`, `crypto/fips140` | left out: they are parts of Go's tools and builds |

@@ -16,7 +16,7 @@ import (
 //	at'        reads one of them
 //	to', of'   write and read a list or an Option
 //	from'      reads a list from some element on
-//	held', sure'  say of a list or an Option what isHeld and hasJson of json.Coded do
+//	held', sure'  say of a list or an Option what keepsJson and hasJson of json.Coded do
 //	back', next'  prove that a list or an Option comes back
 //	sound'     has the invariants of the type
 
@@ -519,7 +519,8 @@ func or(names ...string) string {
 	return ""
 }
 
-// local is the name of what the code has for a field.
+// local is the name of what the code has for a field. Other names beside these end
+// with two marks.
 func (f keptField) local() string { return f.name + "'" }
 
 // firsts is how a promise begins, and how its code does.
@@ -656,7 +657,7 @@ func (w *deriver) whole() {
 	if w.a.back != "" {
 		w.put(code, 1, "proof %s(self):", w.a.back)
 		w.put(code, 2, "decreases size(self), 1")
-		w.put(code, 2, "v' = self.%s()", w.a.write)
+		w.put(code, 2, "v'' = self.%s()", w.a.write)
 		each(code, func(depth, i int, v kept, x func(keptField) string) {
 			w.shown(code, depth+1, i, v, records[i], x)
 		})
@@ -766,7 +767,7 @@ func (w *deriver) readFields(b *strings.Builder, depth, i int, v kept, from, ste
 	for j, f := range v.fields {
 		call := fmt.Sprintf("at%s'%d'%d%s(%s)", w.mark, i, j, w.args, from)
 		if step != "" {
-			call += fmt.Sprintf(" else why': Err(%s.within(%s, why'))", w.enc(), step)
+			call += fmt.Sprintf(" else why'': Err(%s.within(%s, why''))", w.enc(), step)
 		}
 		w.put(b, depth, "%s = try %s", f.local(), call)
 		names = append(names, f.local())
@@ -783,20 +784,20 @@ func (w *deriver) readFields(b *strings.Builder, depth, i int, v kept, from, ste
 }
 
 func (w *deriver) readCase(b *strings.Builder, part int, vs []kept, sound string) {
-	w.put(b, 2, "name' = try %s.caseName() else %s", w.a.param, w.fail("", w.unlike("one of its cases")))
+	w.put(b, 2, "name'' = try %s.caseName() else %s", w.a.param, w.fail("", w.unlike("one of its cases")))
 	for i, v := range vs {
-		w.put(b, 2, "if name' == %s:", quoted1(v.said))
+		w.put(b, 2, "if name'' == %s:", quoted1(v.said))
 		if len(v.fields) == 0 {
 			w.put(b, 3, "return Ok(%s)", v.name)
 			continue
 		}
 		step := w.field(v.said)
-		w.put(b, 3, "c' = try %s.caseFields() else %s", w.a.param, w.fail(step, w.enc()+".Missing"))
-		w.put(b, 3, "if not c'.isRecord():")
+		w.put(b, 3, "c'' = try %s.caseFields() else %s", w.a.param, w.fail(step, w.enc()+".Missing"))
+		w.put(b, 3, "if not c''.isRecord():")
 		w.put(b, 4, "return %s", w.fail(step, w.unlike("a record")))
-		w.readFields(b, 3, i, v, "c'", step, sound)
+		w.readFields(b, 3, i, v, "c''", step, sound)
 	}
-	name := "name'"
+	name := "name''"
 	if part == inCode {
 		name += ".clone()"
 	}
@@ -806,16 +807,16 @@ func (w *deriver) readCase(b *strings.Builder, part int, vs []kept, sound string
 // shown writes the proof that one variant comes back.
 func (w *deriver) shown(b *strings.Builder, depth, i int, v kept, of *form, x func(keptField) string) {
 	if !w.d.Struct {
-		w.put(b, depth, "assert v'.caseName() == Some(%s)", quoted1(v.said))
+		w.put(b, depth, "assert v''.caseName() == Some(%s)", quoted1(v.said))
 	}
 	if of == nil {
 		return
 	}
-	r := "v'"
+	r := "v''"
 	if !w.d.Struct {
-		r = fmt.Sprintf("c'%d", i)
-		w.put(b, depth, "c'%d = %s", i, w.record(inSpec, i, v, of, x))
-		w.put(b, depth, "assert v'.caseFields() == Some(%s)", r)
+		r = fmt.Sprintf("c''%d", i)
+		w.put(b, depth, "c''%d = %s", i, w.record(inSpec, i, v, of, x))
+		w.put(b, depth, "assert v''.caseFields() == Some(%s)", r)
 	}
 	p := *w.partsOf(*of)
 	w.put(b, depth, "assert %s.isRecord()", r)
@@ -823,10 +824,10 @@ func (w *deriver) shown(b *strings.Builder, depth, i int, v kept, of *form, x fu
 	for _, f := range v.fields {
 		parts = append(parts, w.partOf(inSpec, p, f, x(f)))
 	}
-	w.put(b, depth, "parts'%d = [%s]", i, strings.Join(parts, ", "))
-	w.put(b, depth, "assert %s == %s.ofRecord(names%s'%d(), parts'%d)", r, w.form(*of), w.mark, i, i)
+	w.put(b, depth, "parts''%d: List[Option[%s]] = [%s]", i, w.form(p), strings.Join(parts, ", "))
+	w.put(b, depth, "assert %s == %s.ofRecord(names%s'%d(), parts''%d)", r, w.form(*of), w.mark, i, i)
 	for j, f := range v.fields {
-		w.put(b, depth, "found%s'%d'%d(parts'%d, %s)", w.mark, i, j, i, x(f))
+		w.put(b, depth, "found%s'%d'%d(parts''%d, %s)", w.mark, i, j, i, x(f))
 		w.put(b, depth, "assert at%s'%d'%d%s(%s) == Ok(%s)", w.mark, i, j, w.args, r, x(f))
 	}
 }
