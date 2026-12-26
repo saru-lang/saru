@@ -91,6 +91,9 @@ func (s *search) lemmaRound() (bool, *result) {
 	if added {
 		return true, nil
 	}
+	if r := s.auto(terms, try); r != nil || added {
+		return true, r
+	}
 	if !s.hasty {
 		s.hasty = true
 		s.undo = append(s.undo, func() { s.hasty = false })

@@ -194,7 +194,11 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 	if opt.First {
 		allowed = 1
 	}
-	left := attempt(prover.Quick, len(todo))
+	some := len(todo)
+	if opt.First && opt.Quick {
+		some = 1 // a trial needs to know no more
+	}
+	left := attempt(prover.Quick, some)
 	if left > 0 && !opt.Quick {
 		left = attempt(prover.Steady, allowed)
 	}
@@ -238,14 +242,26 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 			r.Reused++
 		}
 	}
+	if AllTimes != nil {
+		AllTimes(r.Slowest)
+	}
 	sort.Slice(r.Slowest, func(i, j int) bool { return r.Slowest[i].Took > r.Slowest[j].Took })
 	r.Slowest = r.Slowest[:min(len(r.Slowest), 5)]
 	return r, nil
 }
 
+// AllTimes sees how long each claim took, in the order of the claims.
+var AllTimes func([]Timing)
+
 type prove func(*kernel.Env, kernel.Sequent) *kernel.Step
 
 func settle(o *Obligation, name print, kept *library, prove prove) outcome {
+	if Describe != nil {
+		if proof := kept.load(o, name); proof != nil {
+			describe(o, proof)
+			return outcome{proved: true, reused: true}
+		}
+	}
 	if proof := kept.load(o, name); proof != nil && kernel.Check(o.Env, o.Sequent, proof) == nil {
 		return outcome{proved: true, reused: true}
 	}

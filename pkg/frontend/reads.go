@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/saru-lang/saru/pkg/core"
 )
@@ -28,7 +29,7 @@ func (p *parser) leave() {
 			first = n
 		}
 	}
-	if first != "" {
+	if first != "" && os.Getenv("SARU_ABLATE") == "" {
 		core.Fail(p.names[last][first].pos, "unread", "nothing reads %s; if its value is not wanted, write %s in the place of the name", first, unwanted)
 	}
 	p.names = p.names[:last]

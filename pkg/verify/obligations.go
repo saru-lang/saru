@@ -9,6 +9,7 @@ import (
 
 	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/kernel"
+	"github.com/saru-lang/saru/pkg/prover"
 )
 
 // Obligations lists everything that must hold for the program to be correct.
@@ -17,6 +18,9 @@ func Obligations(prog *core.Program, stdProved bool) []*Obligation {
 	out, _ := claims(prog, stdProved)
 	return out
 }
+
+// Within narrows a trial to the functions at some places.
+var Within func(core.Pos) bool
 
 // claims gives the obligations, and the doubts whether they say anything.
 func claims(prog *core.Program, stdProved bool) ([]*Obligation, []*doubt) {
@@ -49,7 +53,13 @@ func claims(prog *core.Program, stdProved bool) ([]*Obligation, []*doubt) {
 	early, humble := g.early(), g.humble(rests)
 	plain, blind := g.env, g.blind(rests)
 	told := map[bool]map[string]*kernel.Env{false: {}, true: {}}
+	if Within != nil {
+		g.out = nil
+	}
 	for _, f := range prog.Fns {
+		if Within != nil && !Within(f.Pos) {
+			continue
+		}
 		if !f.Instance && !f.Extern && !f.Embeds && !f.Missing && (f.Asked || !g.shown(f.Pos)) {
 			low, base := humble[f.Pos], plain
 			if low {
@@ -557,6 +567,11 @@ func (g *gen) function(f *core.Fn) {
 	for _, c := range g.requires(f, in) {
 		st.assume(c.f)
 	}
+	before := g.env
+	if prover.Trial("lemmas") || prover.Trial("induction") {
+		g.env = g.helped(f)
+		defer func() { g.env = before }()
+	}
 	g.returns = nil
 	if at := promisedRequire(f); at != nil {
 		g.doubt(at.Pos, "unmet-require", "no input meets what "+f.Name+" requires, so its promise says nothing", st)
@@ -747,7 +762,42 @@ func (g *gen) match(s *core.Stmt, st *state, rest func(*state)) {
 type round struct{ next, end func(*state) }
 
 func (g *gen) loop(s *core.Stmt, st *state, rest func(*state)) {
+	changed := map[string]bool{}
+	assigned(s.Then, changed)
+	begin := func(extra []guess) *state {
+		at := st.fork()
+		if changed[core.ActsName] || g.acts(s.Expr) || g.act(s.Then) {
+			g.didSome(at)
+		}
+		for _, n := range sortedNames(changed) {
+			if n != core.ActsName && at.env[n] != nil {
+				g.renew(at, n)
+			}
+		}
+		for _, x := range extra {
+			at.assume(x.says(at.env))
+		}
+		for _, e := range s.Invariants {
+			at.assume(g.meaning(e, at.env))
+		}
+		return at
+	}
+	var extra []guess
+	if prover.Trial("ranges") && !g.ghost && !g.skip {
+		extra = g.kept(s, st, func(extra []guess) (*state, *state) {
+			at := begin(extra)
+			c := g.run(at, s.Expr)
+			body := at.fork()
+			body.assume(c)
+			return at, body
+		})
+	}
 	hold := func(st *state, when string) {
+		for _, x := range extra {
+			f := x.says(st.env)
+			g.prove(st, s.Pos, "a range that nobody wrote holds "+when, f)
+			st.assume(f)
+		}
 		for _, e := range s.Invariants {
 			f := g.meaning(e, st.env)
 			g.prove(st, e.Pos, "the invariant holds "+when, f)
@@ -755,21 +805,7 @@ func (g *gen) loop(s *core.Stmt, st *state, rest func(*state)) {
 		}
 	}
 	hold(st.fork(), "before the loop")
-	changed := map[string]bool{}
-	assigned(s.Then, changed)
-	at := st.fork()
-	if changed[core.ActsName] || g.acts(s.Expr) || g.act(s.Then) {
-		delete(changed, core.ActsName)
-		g.didSome(at)
-	}
-	for _, n := range sortedNames(changed) {
-		if at.env[n] != nil {
-			g.renew(at, n)
-		}
-	}
-	for _, e := range s.Invariants {
-		at.assume(g.meaning(e, at.env))
-	}
+	at := begin(extra)
 	c := g.run(at, s.Expr)
 	body, after := at.fork(), at.fork()
 	body.assume(c)

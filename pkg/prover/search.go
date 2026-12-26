@@ -47,6 +47,9 @@ type search struct {
 	// nonlinear holds the products that linear facts treat as unknowns.
 	nonlinear map[int]known
 	thorough  bool
+	// autos says that lemmas are used without a call, and eager that this also
+	// goes for those of which it is not known that what they require holds.
+	autos, eager bool
 	// hasty says that no simpler form of a count is worth waiting for.
 	hasty  bool
 	folded bool
@@ -103,7 +106,19 @@ var (
 
 // Quick searches for a proof with little effort, which is enough for nearly all
 // claims that hold.
-func Quick(env *kernel.Env, sq kernel.Sequent) *kernel.Step { return schedule(env, sq, quick) }
+func Quick(env *kernel.Env, sq kernel.Sequent) *kernel.Step {
+	if env.Defs[AutoName] != nil {
+		return schedule(env, sq, withLemmas)
+	}
+	return schedule(env, sq, quick)
+}
+
+var withLemmas = append(quick[:len(quick):len(quick)], try{helped, 2, 40000}, try{helped, 3, 80000}, try{eager, 2, 80000})
+
+// Glance gives up at once on what is not plain.
+func Glance(env *kernel.Env, sq kernel.Sequent) *kernel.Step {
+	return schedule(env, sq, []try{{folded, 1, 6000}, {usual, 2, 25000}})
+}
 
 // Steady does what mostly helps after Quick.
 func Steady(env *kernel.Env, sq kernel.Sequent) *kernel.Step { return schedule(env, sq, steady) }
@@ -149,6 +164,9 @@ const (
 	// for elements of joined lists, and computes calls that could be unfolded
 	// just as well. This matters seldom and takes effort away from other steps.
 	thorough
+	// helped also uses lemmas that no step names, and eager more of them.
+	helped
+	eager
 )
 
 func (n *notes) plain(t *kernel.Term) bool {
@@ -169,7 +187,7 @@ func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, limit int, m mode, ef
 	s := &search{
 		env: env, notes: n, scope: map[int]*kernel.Term{}, gens: map[int]int{}, byKey: map[int]int{},
 		termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
-		arith: newSimplex(), eq: newClasses(), out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, patient: effort >= effortLimit/3, limit: limit, budget: effort, given: map[[3]int]bool{}, solved: map[solving]*kernel.Term{}, thorough: m == thorough, folded: m == folded || m == sealed,
+		arith: newSimplex(), eq: newClasses(), out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, patient: effort >= effortLimit/3, limit: limit, budget: effort, given: map[[3]int]bool{}, solved: map[solving]*kernel.Term{}, thorough: m == thorough, autos: m == helped || m == eager, eager: m == eager, folded: m == folded || m == sealed,
 	}
 	if m == folded {
 		s.goal = map[int]bool{sq.Goal.Key(): true}

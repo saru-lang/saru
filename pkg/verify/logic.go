@@ -81,6 +81,8 @@ type gen struct {
 	// returns has what is known at each return of the function at hand.
 	returns []*state
 	doubts  []*doubt
+	known   map[string]*kernel.Lemma
+	ranged  map[*core.Stmt][]guess
 }
 
 func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {
