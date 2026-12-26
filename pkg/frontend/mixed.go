@@ -20,17 +20,29 @@ type mixed struct {
 	t     *core.Type
 	decl  *core.TypeDecl
 	cases []*mixedCase
+	codes []*mixedCode
 	defs  []*mixedDef
 	fns   []*mixedFn
 	tag   *core.Def
+	// means is what proofs take the type for. Only for one whose values are
+	// functions is that another one, as fn(int) is for fn(u8).
+	means *mixed
 }
 
+// mixedCase is what proofs know of the values that were made from those of one
+// type.
 type mixedCase struct {
-	t *core.Type // as it is stored
-	// from is the def that makes the value of the interface, back the one that
-	// gives the value in it, and made the function that code calls for from.
+	t *core.Type // that of specifications
+	// from is the def that makes the value of the interface, and back the one
+	// that gives the value in it.
 	from, back *core.Def
-	made       *core.Fn
+}
+
+// mixedCode is a case as it is stored.
+type mixedCode struct {
+	t    *core.Type
+	of   *mixedCase
+	made *core.Fn // what code calls to make the value
 }
 
 type mixedDef struct {
@@ -71,12 +83,20 @@ func (c *checker) mixed(pos core.Pos, of *interfaceDecl) *core.Type {
 		single(f.Name, f.Params, f.Result)
 	}
 	m := &mixed{of: of, t: named(name), decl: &core.TypeDecl{Pos: of.pos, Name: name, Opaque: true, Owned: true, Mixed: true}}
-	c.prog.AddType(m.decl)
-	c.opaque[name] = of
+	m.means = m
 	c.mixes[name] = m
-	c.mixing = append(c.mixing, m)
-	m.tag = c.open(m, "which", []core.Param{{Name: "self", Type: m.t}}, integer)
+	c.enlist(m)
 	return m.t
+}
+
+// enlist makes a type known that has the values of several others.
+func (c *checker) enlist(m *mixed) {
+	c.prog.AddType(m.decl)
+	c.opaque[m.t.Name] = m.of
+	c.mixing = append(c.mixing, m)
+	if m.means == m {
+		m.tag = c.open(m, "which", []core.Param{{Name: "self", Type: m.t}}, integer)
+	}
 }
 
 // open declares a def of which proofs know no more than its checks.
@@ -94,60 +114,92 @@ func (c *checker) fulfils(t *core.Type, want *interfaceDecl) (ok bool) {
 	return ok
 }
 
-// among gives the case of a type, which may be new, or nil if the type does
-// not implement the interface.
-func (c *checker) among(pos core.Pos, m *mixed, t *core.Type, machine bool) *mixedCase {
+// among gives the case of a type, which may be new, and how it is stored. It
+// gives nil if the type does not implement the interface. Proofs can speak of a
+// type that code stores as another one, and then there is only the case.
+func (c *checker) among(pos core.Pos, m *mixed, t *core.Type, machine bool) (*mixedCase, *mixedCode) {
 	if !machine {
 		t = keeping(t)
 	}
 	if t.Kind == core.Slice || t.Kind == core.Named && c.prog.Type(t.Name).Opaque || !c.fulfils(t, m.of) {
-		return nil
+		return nil, nil
 	}
 	logic := t.Logic()
-	for _, x := range m.cases {
-		if core.Same(x.t.Logic(), logic) {
+	for _, x := range m.codes {
+		if core.Same(x.of.t, logic) {
 			if !core.Same(x.t, t) {
 				core.Fail(pos, "type", "%s and %s cannot both be given for %s, because promises do not tell them apart", x.t, t, m.of.name)
 			}
-			return x
+			return x.of, x
 		}
+	}
+	var of *mixedCase
+	if i := slices.IndexFunc(m.cases, func(x *mixedCase) bool { return core.Same(x.t, logic) }); i >= 0 {
+		of = m.cases[i]
+	} else {
+		of = c.caseOf(m, logic)
+	}
+	if e := c.made[t.Name].of; t.Kind == core.Named && e.machine == nil {
+		return of, nil
 	}
 	if len(t.Args) > 0 {
 		c.instance(pos, c.made[t.Name].of, t.Args, true)
 	}
-	k := len(m.cases)
+	return of, c.stores(m, of, t)
+}
+
+// nameOf gives the name of the case for the values of a type.
+func nameOf(t *core.Type) string {
+	if t.Kind == core.Named {
+		return t.Name
+	}
+	return t.String()
+}
+
+// caseOf adds a case to what proofs know of m.
+func (c *checker) caseOf(m *mixed, t *core.Type) *mixedCase {
+	k, name := len(m.cases), nameOf(t)
 	x := &mixedCase{t: t}
 	m.cases = append(m.cases, x)
-	name := t.Name
-	if t.Kind != core.Named {
-		name = t.String()
-	}
-	m.decl.Machine = append(m.decl.Machine, core.Variant{Name: name, Fields: []core.Param{{Name: "it", Type: t}}})
 	at := &core.Expr{Pos: m.of.pos}
-	self, it, result := variable(at, "self", m.t), variable(at, "it", logic), variable(at, "result", m.t)
-
-	x.back = c.open(m, "as "+name, []core.Param{{Name: "self", Type: m.t}}, logic)
-	x.back.Sense = built(core.Field, at, logic, self)
-	x.back.Sense.Variant = k
-	x.from = c.open(m, "of "+name, []core.Param{{Name: "it", Type: logic}}, m.t)
-	x.from.Sense = built(core.Make, at, m.t, it)
-	x.from.Sense.Name, x.from.Sense.Variant = name, k
+	self, it, result := variable(at, "self", m.t), variable(at, "it", t), variable(at, "result", m.t)
+	x.back = c.open(m, "as "+name, []core.Param{{Name: "self", Type: m.t}}, t)
+	x.from = c.open(m, "of "+name, []core.Param{{Name: "it", Type: t}}, m.t)
+	if m.of.sig == nil { // the cases of a function are stored in another order
+		x.back.Sense = built(core.Field, at, t, self)
+		x.back.Sense.Variant = k
+		x.from.Sense = built(core.Make, at, m.t, it)
+		x.from.Sense.Name, x.from.Sense.Variant = name, k
+	}
 	x.from.Checks = []*core.Expr{
 		built(core.Eq, at, boolean, calling(at, m.tag, result), whole(at, int64(k))),
 		built(core.Eq, at, boolean, calling(at, x.back, result), it),
 	}
 	c.calls[x.from.Name] = []string{m.tag.Name, x.back.Name}
 	c.promised[x.from.Name] = c.calls[x.from.Name]
+	return x
+}
 
+// stores adds the way in which the values of a case are stored as t, and the
+// function that makes one.
+func (c *checker) stores(m *mixed, of *mixedCase, t *core.Type) *mixedCode {
+	k, name, at := len(m.codes), nameOf(t), &core.Expr{Pos: m.of.pos}
+	m.decl.Machine = append(m.decl.Machine, core.Variant{Name: name, Fields: []core.Param{{Name: "it", Type: t}}})
 	stored := variable(at, "it", t)
 	stored.Move = c.prog.Owns(t)
 	value := built(core.Make, at, m.t, stored)
 	value.Name, value.Variant = name, k
-	x.made = &core.Fn{Pos: m.of.pos, Name: x.from.Name, Module: m.of.mod.path, Params: []core.Param{{Name: "it", Type: t}}, Result: m.t, Instance: true,
-		Ensures: []*core.Expr{built(core.Eq, at, boolean, result, calling(at, x.from, it))},
+	it := variable(at, "it", t.Logic())
+	if !core.Same(it.Type, of.t) {
+		it = c.abstract(it)
+	}
+	x := &mixedCode{t: t, of: of}
+	x.made = &core.Fn{Pos: m.of.pos, Name: m.t.Name + ".of " + name, Module: m.of.mod.path, Params: []core.Param{{Name: "it", Type: t}}, Result: m.t, Instance: true,
+		Ensures: []*core.Expr{built(core.Eq, at, boolean, variable(at, "result", m.means.t), calling(at, of.from, it))},
 		Body:    []*core.Stmt{{Kind: core.Return, Pos: m.of.pos, Expr: value}}}
 	x.made.Locals = map[string]core.Param{"it": x.made.Params[0]}
 	c.prog.AddFn(x.made)
+	m.codes = append(m.codes, x)
 	return x
 }
 
@@ -175,20 +227,29 @@ func (c *checker) given(e *core.Expr, want *core.Type, machine bool) *core.Expr 
 	if want == nil || want.Kind != core.Named || c.mixes[want.Name] == nil || core.Same(e.Type, want) {
 		return nil
 	}
-	x := c.among(e.Pos, c.mixes[want.Name], e.Type, machine)
-	if x == nil {
+	m := c.mixes[want.Name]
+	var made *core.Fn
+	var of *mixedCase
+	if m.of.sig != nil {
+		made, of = c.keeps(m, e.Type, machine)
+	} else if is, x := c.among(e.Pos, m, e.Type, machine); x != nil {
+		made, of = x.made, is
+	} else {
+		of = is
+	}
+	if of == nil {
 		return nil
 	}
 	if machine {
 		out := built(core.Call, e, want, e)
-		out.Name = x.made.Name
+		out.Name = made.Name
 		c.called = append(c.called, out.Name)
 		return out
 	}
 	if c.fnc == nil {
-		c.called = append(c.called, x.from.Name)
+		c.called = append(c.called, of.from.Name)
 	}
-	return calling(e, x.from, e)
+	return calling(e, of.from, e)
 }
 
 // chooses takes note of a method of an interface that is called on a value of
@@ -216,18 +277,18 @@ func (c *checker) mix() {
 		again = false
 		for i := 0; i < len(c.mixing); i++ {
 			m := c.mixing[i]
-			if len(m.cases) == 0 && c.possible(m) {
+			if m.of.sig == nil && len(m.cases) == 0 && c.possible(m) {
 				again = true
 			}
 			for _, d := range m.defs {
 				for len(d.cases) < len(m.cases) {
-					d.cases = append(d.cases, c.defOf(m.cases[len(d.cases)].t.Logic(), d.name))
+					d.cases = append(d.cases, c.defOf(m.cases[len(d.cases)].t, d.name))
 					again = true
 				}
 			}
 			for _, f := range m.fns {
-				for len(f.cases) < len(m.cases) {
-					f.cases = append(f.cases, c.fnOf(m.cases[len(f.cases)].t, f.name))
+				for len(f.cases) < len(m.codes) {
+					f.cases = append(f.cases, c.fnOf(m.codes[len(f.cases)].t, f.name))
 					again = true
 				}
 			}
@@ -263,7 +324,7 @@ func (c *checker) possible(m *mixed) bool {
 		if e.machine == nil || len(e.params) > 0 {
 			continue
 		}
-		if t := c.instance(m.of.pos, e, nil, true); c.among(m.of.pos, m, t, true) != nil {
+		if of, _ := c.among(m.of.pos, m, c.instance(m.of.pos, e, nil, true), true); of != nil {
 			return true
 		}
 	}
@@ -324,7 +385,7 @@ func (c *checker) runsCase(m *mixed, f *mixedFn) {
 		f.f.Locals[p.Name] = p
 	}
 	choice := &core.Stmt{Kind: core.Match, Pos: pos, Expr: variable(at, "self", m.t)}
-	for k, x := range m.cases {
+	for k, x := range m.codes {
 		call := built(core.Call, at, f.f.Result)
 		call.Name = f.cases[k].Name
 		c.calls["fn "+f.f.Name] = append(c.calls["fn "+f.f.Name], call.Name)
@@ -350,7 +411,7 @@ func (c *checker) runsCase(m *mixed, f *mixedFn) {
 		}
 		choice.Arms = append(choice.Arms, &core.Arm{Pos: pos, Name: x.t.Name, Variant: k, Binds: []string{"_"}, Body: []*core.Stmt{s}})
 	}
-	if f.f.Body = []*core.Stmt{choice}; len(m.cases) == 0 {
+	if f.f.Body = []*core.Stmt{choice}; len(m.codes) == 0 {
 		// There is no value to call it on.
 		forever := built(core.Truth, at, boolean)
 		forever.Name = "True"

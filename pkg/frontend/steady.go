@@ -84,8 +84,17 @@ func (c *checker) loose(t *core.Type, within map[string]bool) *core.Type {
 // steadies requires that the functions which promises speak of give the same
 // each time.
 func (c *checker) steadies() {
+	// One impl can be for any types, and promises speak of it for particular ones.
+	spoken := map[*specDecl]core.Pos{}
 	for _, s := range c.prog.Specs {
-		at, asked := c.spokenOf[s.Name]
+		if at, asked := c.spokenOf[s.Name]; asked {
+			if _, seen := spoken[c.declares[s]]; !seen {
+				spoken[c.declares[s]] = at
+			}
+		}
+	}
+	for _, s := range c.prog.Specs {
+		at, asked := spoken[c.declares[s]]
 		if s.Steady = asked; !asked {
 			continue
 		}

@@ -447,6 +447,10 @@ func (p *parser) unary() *core.Expr {
 			if e.Name, e.Targs = n.text, targs; n.text == results {
 				p.src.uses[errorsUse] = token{text: errorsPath, pos: n.pos}
 			}
+		case p.is("(") && !t.newline && (e.Kind == core.Index || e.Kind == core.Method || e.Kind == core.Call):
+			e = node(core.Method, t.pos, e)
+			e.Name = applies
+			p.given(e)
 		default:
 			return e
 		}
@@ -565,11 +569,22 @@ func (p *parser) primary() *core.Expr {
 	return e
 }
 
+// typeNext says that the word n words later begins a type. One that begins the
+// place of a function in a list, as in fs[i](x), has a small letter and is no
+// type of the language.
+func (p *parser) typeNext(n int) bool {
+	for p.ahead(n+1).text == "." && p.ahead(n+1).kind == 's' {
+		n += 2
+	}
+	t := p.ahead(n)
+	return t.kind == 'n' && (capital(t.text) || t.text == "view" || t.text == "fn" || builtinTypes[t.text] != nil)
+}
+
 // typeArgs parses type arguments where they are given: before a call, or
 // before a function of a type, as in Map[bytes, i64].new(). Names of types
 // start with a capital, so a bracket after any other name holds an index.
 func (p *parser) typeArgs(of string) []*core.Type {
-	if !p.is("[") || p.peek().newline {
+	if !p.is("[") || p.peek().newline || !p.typeNext(1) {
 		return nil
 	}
 	depth, end := 0, p.at

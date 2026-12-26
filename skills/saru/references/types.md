@@ -1,4 +1,4 @@
-# Types, methods, interfaces, mixed values and functions as parameters
+# Types, methods, interfaces, mixed values and functions as values
 
 ## Storage and methods
 
@@ -183,11 +183,35 @@ A new type that implements `Discount` can be given at once, and nothing that tak
 - A proof knows what the interface promises, and nothing of which types there are. That a value made from `Minus(50, 5)` acts as that one does is known. State as a `law` of the interface what callers need of every type.
 - An interface that promises something needs at least one type in the program that implements it.
 - An interface with a method that has a second `Self`, or none, is not a type of values. `cmp.Ordered`, `io.Reader` and `io.Writer` are such.
-- A method cannot call the method of the same name of an interface value that it holds, as a group of shapes that adds up its parts would. A type that contains itself does that: `type Shape = Square(n: int) | Group(parts: List[Shape])`.
+- A parameter of a method that is a function needs `take`, because one code serves all functions that are given.
 
 A call is a branch on the type, as a `match` written by hand is, and costs the same.
 
-## A function as a parameter
+A type can hold values of the interface that it implements, and its methods can call themselves on these:
+
+```python
+interface Shape:
+    fn area(self) -> int
+
+type Square(side: int) implements Shape:
+    fn area(self) -> int:
+        return self.side * self.side
+
+type Group(parts: List[Shape]) implements Shape:
+    fn area(self) -> int:
+        decreases size(self)
+        return total(self.parts, len(self.parts))
+
+fn total(shapes: List[Shape], n: int) -> int:
+    decreases size(shapes), n
+    if n <= 0 or n > len(shapes):
+        return 0
+    return total(shapes, n - 1) + shapes[n - 1].area()
+```
+
+Such a method begins its `decreases` line with `size(self)`, and so does the `impl` of it. Any type of the program may be inside, so only this shows that the calls come to an end. Neither the type nor a part of it can have a `represents` line then, because its size would be that of what it stands for, and not of what it stores.
+
+## Functions as parameters
 
 ```python
 use std.slices
@@ -213,7 +237,44 @@ Each function that is given gets code of its own, so a call costs what it would 
 - Its expression is proved for every argument, with nothing known of the values that it reads from around it. `fn(x) = x + 1` may not fit in an `int`, so it is refused in code that runs.
 - To a proof two nameless functions are the same if they differ only in the names of their parameters. An `impl` therefore passes on the function that its promise names.
 - It copies a list or a record that it gives, and it cannot read what the same call changes.
-- A function is a parameter and nothing else: no variable, field or list keeps one, and an interface cannot ask for a method that takes one.
+
+## Functions that are kept
+
+`fn(int) -> int` is also a type of values, for a variable, a field, a list, a case, a result, or a parameter with `take`:
+
+```python
+type Request(path: Bytes, user: Bytes)
+
+type Handler = fn(Request) -> Bytes
+
+type Route(path: Bytes, run: Handler)
+
+fn greet(r: Request) -> Bytes:
+    return f"hello {r.user}"
+
+fn tagged(take next: Handler, take tag: Bytes) -> Handler:
+    return fn(r) = join(next(r), tag)
+
+fn join(text: Bytes, tag: Bytes) -> Bytes:
+    return f"{text} {tag}"
+
+fn routes() -> List[Route]:
+    return [Route("/", greet), Route("/news", tagged(greet, "today"))]
+
+fn answer(rs: List[Route], r: Request) -> Bytes:
+    for route in rs:
+        if route.path == r.path:
+            return route.run(r)
+    return "not found"
+```
+
+The name of a `fn` or a nameless function becomes such a value where the type is wanted, so a variable needs its type: `f: fn(int) -> int = fn(x) = x + 1`. A call is a branch on which function it is.
+
+- A nameless function that is kept owns what it reads. It copies numbers, also those in fields, and any other variable moves into it as a whole. Clone what is needed afterwards into a variable of its own first. It cannot keep a view, an end of a channel, a `Latest`, a value that is closed when it is given up, such as a file, or a function that is only lent, which is a parameter without `take`.
+- What it calls has to say its answer. So it cannot write to a file or wait, and gives the same each time.
+- A proof knows of a value from elsewhere only that it gives the same for the same arguments, and of one that was made in sight what its function gives. Where callers rely on more, as on an argument that must be positive or a result that is, an interface with one method states it.
+- Two functions are equal to a proof if they are written the same and hold the same. So where a promise gives a function, it and the `impl` leave the work to one named `fn`, as `join` above. Code cannot compare or hash functions, nor values that have one in them.
+- A function can call itself through a value that holds it, and a type can hold functions that take the type. `decreases` has to show an end of these calls too, so `type T(f: fn(T) -> int)` is accepted, and `fn(t) = t.f(t)` is refused.
 
 ## Laws for a function
 

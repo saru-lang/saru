@@ -83,7 +83,7 @@ func Load(root *Package, lib Library) (*core.Program, *core.Diagnostic) {
 func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Program, trying string, diag *core.Diagnostic) {
 	defer core.Catch(&diag)
 	c := &checker{
-		stdShown: root.Shown, prog: &core.Program{}, spokenOf: map[string]core.Pos{}, sought: map[string]bool{}, unmade: map[string]func(){}, leads: map[string][]string{}, anyOf: map[string]string{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
+		stdShown: root.Shown, prog: &core.Program{}, spokenOf: map[string]core.Pos{}, declares: map[*core.Spec]*specDecl{}, sought: map[string]bool{}, unmade: map[string]func(){}, leads: map[string][]string{}, anyOf: map[string]string{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
 		made: map[string]made{}, opaque: map[string]*interfaceDecl{}, interfaces: map[string]*interfaceDecl{},
 		defs: map[string]*defDecl{}, specs: map[string]*specDecl{}, fns: map[string]*fnDecl{},
 		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{}, brief: map[string]bool{}, mixes: map[string]*mixed{}, lambdas: map[string]*typeEntry{}, over: map[string]string{}, modelling: map[string]bool{}, elements: map[string]string{},
@@ -193,6 +193,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 		c.work()
 	}
 	c.mix()
+	c.keepable()
 	c.layouts()
 	c.owned()
 	c.sortDefs()
@@ -441,7 +442,7 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 		c.bounds(t.Pos, t.params, args, c.at)
 		d.Params = c.params(t.decl, t.Params, false)
 		d.Result = c.resolve(t.Pos, t.Result, false)
-		if !d.Ghost && !d.Instance && !t.nameless {
+		if ofFunctions := t.with[giving] != nil; !d.Ghost && !d.Instance && !t.nameless && !ofFunctions {
 			for _, p := range append(d.Params[:len(d.Params):len(d.Params)], core.Param{Type: d.Result}) {
 				c.specOnly(t.Pos, p.Type)
 			}
@@ -525,6 +526,7 @@ func (c *checker) spec(t *specDecl, args []*core.Type) *core.Spec {
 	}
 	s := &core.Spec{Pos: t.Pos, Name: name, Law: t.Law}
 	s.Instance = name != instanceName(t.mod.full(t.Name), c.anyTypes(t.params, context{t.mod, nil}))
+	c.declares[s] = t
 	c.prog.Specs = append(c.prog.Specs, s)
 	c.in(t.decl.context(args), func() {
 		c.bounds(t.Pos, t.params, args, c.at)
@@ -602,6 +604,12 @@ func (c *checker) lawsFor(d *defDecl, args []*core.Type) {
 func (c *checker) specOnly(pos core.Pos, t *core.Type) {
 	if t.Elem != nil {
 		c.specOnly(pos, t.Elem)
+	}
+	if c.functional(t) {
+		for _, a := range t.Args {
+			c.specOnly(pos, a)
+		}
+		return
 	}
 	if t.Kind != core.Named || c.prog.Type(t.Name).Opaque {
 		return
@@ -732,22 +740,24 @@ func (c *checker) origin(name string, decl any, instance bool) {
 
 // around refuses a circle that closes only for particular types. That calls
 // lead to smaller cases is shown for generic code as it stands, where a method
-// that an interface promises is no part of any circle.
+// that an interface promises is no part of any circle. One that chooses by the
+// type of a value may be, for terms.go shows that this ends.
 func (c *checker) around(pos core.Pos, name string, instance bool, group map[string]int, calls map[string][]string) {
 	if !instance {
 		return
 	}
-	plain, chooses := c.generic[c.source[name]], c.mixes[name[:max(0, strings.LastIndexByte(name, '.'))]] != nil
+	chooses := func(name string) bool { return c.mixes[name[:max(0, strings.LastIndexByte(name, '.'))]] != nil }
+	if chooses(name) {
+		return
+	}
+	plain := c.generic[c.source[name]]
 	for _, n := range calls[name] {
 		if g, ok := group[n]; !ok || g != group[name] {
 			continue
 		}
-		if chooses {
-			core.Fail(pos, "termination", "%s can lead to itself through %s, so nothing shows that this ends; a method of an interface cannot call the same one of a value that it holds", name, n)
-		}
 		found := false
 		for _, m := range calls[plain] {
-			if c.source[m] == c.source[n] {
+			if m == n || c.source[m] == c.source[n] && !chooses(m) && !chooses(n) {
 				found = true
 				if group[m] != group[plain] {
 					found = false
@@ -827,7 +837,7 @@ func (c *checker) layouts() {
 			if made[d] {
 				continue
 			}
-			ok := len(d.Machine) == 0
+			ok := len(d.Machine) == 0 || c.functional(named(d.Name)) // others may have the first function
 			for _, v := range d.Machine {
 				ok = ok || !slices.ContainsFunc(v.Fields, func(f core.Param) bool {
 					return f.Type.Kind == core.Named && !f.Ghost && !made[c.prog.Type(f.Type.Name)]
@@ -850,6 +860,7 @@ func (c *checker) sortDefs() {
 	if c.together(group) {
 		order, group = components(len(c.prog.Defs), func(i int) string { return c.prog.Defs[i].Name }, c.calls)
 	}
+	c.smallerDefs(group)
 	c.nested(group)
 	sorted := make([]*core.Def, len(order))
 	for at, i := range order {
@@ -875,6 +886,7 @@ func (c *checker) sortFns() {
 		calls[f.Name] = c.calls["fn "+f.Name]
 	}
 	_, group := components(len(c.prog.Fns), func(i int) string { return c.prog.Fns[i].Name }, calls)
+	c.smallerFns(group, calls)
 	for _, f := range c.prog.Fns {
 		f.Group, f.Calls = group[f.Name], calls[f.Name]
 		c.around(f.Pos, f.Name, f.Instance, group, calls)

@@ -13,8 +13,6 @@ To be placed in that order when their turn comes:
 
 - a limit for the memory of a whole program, as a container sets one, at which a coroutine fails before the system ends the program; this takes a heap that gives small blocks back
 - a promise about the messages of a channel that depends on a value at hand, such as that all jobs are less than the length of a list which the workers share
-- functions kept in variables, fields and lists
-- interfaces whose methods call themselves on the values inside, as a group of shapes does
 - signed numbers of 8, 16 and 32 bits, and `f32`
 - proofs of how exact a result in floats is
 - proofs that code on secrets takes the same time for each of them

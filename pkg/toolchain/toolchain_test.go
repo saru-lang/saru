@@ -1013,8 +1013,7 @@ impl sorted(xs: List[int]) -> List[int]:
     return slices.map(ps, fn(p) = one.name)`, "", ""},
 		{"a function to keep", `fn f(x: int) -> int:
     _ = fn(y) = y
-    return x`, "", "type", "no value to keep"},
-		{"a function in a type", `type F(f: fn(int) -> int)`, "", "syntax", "a function can be a parameter"},
+    return x`, "", "type", "the type of this function is not known here"},
 		{"two functions compared", `fn f(g: fn(int) -> int, h: fn(int) -> int) -> bool:
     return g == h`, "", "type", "functions cannot be compared"},
 		{"a function compared with itself", `fn f(g: fn(int) -> int) -> bool:

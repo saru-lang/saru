@@ -272,7 +272,7 @@ func open(prog *core.Program) []*core.Diagnostic {
 	}
 	var out []*core.Diagnostic
 	for _, s := range prog.Specs {
-		if !met[s] && !s.Instance {
+		if !met[s] && !s.Met && !s.Instance {
 			d := &core.Diagnostic{Pos: s.Pos, Code: "unimplemented-spec", Message: "nothing implements " + s.Name}
 			if s.Law {
 				d.Counterexample, _ = interp.Counterexample(prog, interp.Law(s))

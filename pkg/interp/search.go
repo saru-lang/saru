@@ -32,6 +32,9 @@ func Counterexample(prog *core.Program, f *core.Fn) (found string, tried int) {
 		}
 	}
 	g := NewSampler(prog, 1)
+	if slices.ContainsFunc(f.Params, func(p core.Param) bool { return g.ends(p.Type) == endless }) {
+		return "", 0
+	}
 	start := time.Now()
 	for i := 0; i < randomTries && time.Since(start) < patience; i++ {
 		wild := i > randomTries/2
@@ -294,6 +297,9 @@ func (g *Sampler) value(t *core.Type, size int) *Value {
 			return TextValue(b.String())
 		}
 		v := &Value{Kind: core.List}
+		if g.ends(t.Elem) == endless {
+			return v
+		}
 		for n := g.r.Intn(size + 1); n > 0; n-- {
 			v.Parts = append(v.Parts, g.value(t.Elem, size/2))
 		}
@@ -305,6 +311,9 @@ func (g *Sampler) value(t *core.Type, size int) *Value {
 	}
 	all := variants(d)
 	k := g.r.Intn(len(all))
+	for g.height(all[k]) == endless { // one of the others is not
+		k = g.r.Intn(len(all))
+	}
 	if size <= 0 {
 		// Most cases of a type like that of an expression hold more of it, so
 		// that a value made of any of them may never end.
@@ -347,20 +356,27 @@ func variants(d *core.TypeDecl) []core.Variant {
 func (g *Sampler) height(v core.Variant) int {
 	h := 0
 	for _, f := range v.Fields {
-		t := f.Type
-		for t.Kind == core.Coroutine || t.Kind == core.Lent {
-			t = t.Elem
-		}
-		if t.Kind != core.Named {
-			continue // a list can be empty
-		}
-		inner, known := g.heights[t.Name]
-		if !known {
-			return endless
-		}
-		h = max(h, inner)
+		h = max(h, g.ends(f.Type))
 	}
 	return h
+}
+
+// ends gives the height of the lowest value of a type. There may be none, as of
+// functions that are all made from others: the first may be in another program.
+func (g *Sampler) ends(t *core.Type) int {
+	for t.Kind == core.Coroutine || t.Kind == core.Lent {
+		t = t.Elem
+	}
+	if t.Kind != core.Named {
+		return 0 // a list can be empty
+	}
+	if h, known := g.heights[t.Name]; known {
+		return h
+	}
+	if d := g.prog.Type(t.Name); d.Opaque && len(d.Machine) == 0 {
+		return 0
+	}
+	return endless
 }
 
 // lowest picks one of the variants with the lowest values.
