@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"slices"
 	"sync"
+	"sync/atomic"
 )
 
 type Def struct {
@@ -53,6 +54,8 @@ type Env struct {
 	// Computed is for a search to remember values in. The kernel does not look
 	// at it.
 	Computed *sync.Map
+	// finite tells what there was when all data was last found to have a finite value.
+	finite atomic.Pointer[formed]
 }
 
 // at gives f, which speaks of the parameters of d, for one call of d.

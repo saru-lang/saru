@@ -3,8 +3,13 @@ package kernel
 import "fmt"
 
 // inhabited refuses a data type with no finite value, because the rules
-// assume that every sort has one.
+// assume that every sort has one. All claims of a module share an environment, so
+// what it knew when none was found is remembered, as wellFormed does for terms.
 func (e *Env) inhabited() error {
+	stamp := formed{e, 0, len(e.Data), len(e.Opaque)}
+	if f := e.finite.Load(); f != nil && *f == stamp {
+		return nil
+	}
 	known := map[Sort]bool{}
 	for changed := true; changed; {
 		changed = false
@@ -29,6 +34,7 @@ func (e *Env) inhabited() error {
 			return fmt.Errorf("type %s has no finite value", s)
 		}
 	}
+	e.finite.Store(&stamp)
 	return nil
 }
 
