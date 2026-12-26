@@ -12,15 +12,23 @@ import (
 	"strings"
 )
 
-// Sums is the file that has the digest of every package from elsewhere that
-// the package at hand needs, directly or not. Only Add writes it.
-const Sums = "saru.sum"
+// Lock is the file that has the digest of every package from elsewhere that
+// the package at hand needs, directly or not. Only Add writes it. formerLock
+// did so before Saru 0.4.0.
+const (
+	Lock       = "saru.lock"
+	formerLock = "saru.sum"
+)
 
-// readSums gives the digests in dir, each by source@version.
-func readSums(dir string) (map[string]string, error) {
+// readLock gives the digests in dir, each by source@version.
+func readLock(dir string) (map[string]string, error) {
 	out := map[string]string{}
-	b, err := os.ReadFile(filepath.Join(dir, Sums))
+	b, err := os.ReadFile(filepath.Join(dir, Lock))
 	if errors.Is(err, fs.ErrNotExist) {
+		// Without this, somebody would have the digests made anew.
+		if _, err := os.Stat(filepath.Join(dir, formerLock)); err == nil {
+			return nil, fmt.Errorf("%s has taken the place of %s, with the same lines: rename it", Lock, formerLock)
+		}
 		return out, nil
 	}
 	if err != nil {
@@ -31,7 +39,7 @@ func readSums(dir string) (map[string]string, error) {
 		if len(f) == 0 {
 			continue
 		}
-		fail := func(why string) error { return fmt.Errorf("%s:%d: %s", Sums, i+1, why) }
+		fail := func(why string) error { return fmt.Errorf("%s:%d: %s", Lock, i+1, why) }
 		if len(f) != 3 || !sources.MatchString(f[0]) || !versions.MatchString(f[1]) || !digests.MatchString(f[2]) {
 			return nil, fail("a line is SOURCE VERSION DIGEST")
 		}
@@ -44,9 +52,9 @@ func readSums(dir string) (map[string]string, error) {
 	return out, nil
 }
 
-// writeSums replaces the digests in dir. There is no file if there are none.
-func writeSums(dir string, sums map[string]string) error {
-	file := filepath.Join(dir, Sums)
+// writeLock replaces the digests in dir. There is no file if there are none.
+func writeLock(dir string, sums map[string]string) error {
+	file := filepath.Join(dir, Lock)
 	if len(sums) == 0 {
 		if err := os.Remove(file); !errors.Is(err, fs.ErrNotExist) {
 			return err

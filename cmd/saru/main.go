@@ -310,6 +310,13 @@ func show(w io.Writer, r *toolchain.Result, err error, asJSON bool) error {
 		if r.Untried > 0 {
 			fmt.Fprintf(w, "%d more claims wait until these are fixed\n", r.Untried)
 		}
+		for _, p := range r.Written {
+			name := p.Package
+			if name == "" {
+				name = "this package"
+			}
+			fmt.Fprintf(w, "%s was written for Saru %s, and this is Saru %s\n", name, p.Saru, version())
+		}
 		if r.Reminder != "" {
 			fmt.Fprintln(w, r.Reminder)
 		}

@@ -53,7 +53,17 @@ type Result struct {
 	// open, so that no proof covers it.
 	Unsaid []Unsaid `json:"unsaid,omitempty"`
 
+	// Written names the packages with something wrong in them that were written
+	// for another version of Saru, which may be the reason.
+	Written []Written `json:"written,omitempty"`
+
 	program *core.Program
+}
+
+// Written says for which version of Saru a package was written.
+type Written struct {
+	Package string `json:"package"` // "" for the one at hand
+	Saru    string `json:"saru"`
 }
 
 // Wait is a function and a loop on its way that nothing shows to end.
@@ -128,6 +138,50 @@ func CheckWith(dir string, o Options) (*Result, error) {
 
 // checkPackage checks what was loaded. own says that it is a module that saru carries.
 func checkPackage(root *frontend.Package, own bool, o Options) (*Result, error) {
+	r, err := prove(root, own, o)
+	if err == nil {
+		r.Written = writtenFor(root, r.Diagnostics, packages.Version())
+	}
+	return r, err
+}
+
+// writtenFor finds the packages with something wrong in them that were not written
+// for the version now, which is "" if this saru is not a released one.
+func writtenFor(root *frontend.Package, wrong []*core.Diagnostic, now string) (out []Written) {
+	for _, d := range wrong {
+		if p := owner(root, d.Pos.File); p != nil && p.Saru != "" && p.Saru != now {
+			if w := (Written{p.Name, p.Saru}); !slices.Contains(out, w) {
+				out = append(out, w)
+			}
+		}
+	}
+	return out
+}
+
+// owner gives the package that a file belongs to, or nil if it is one of the
+// standard library.
+func owner(root *frontend.Package, file string) *frontend.Package {
+	if !core.Foreign(file) {
+		return root
+	}
+	seen, best := map[*frontend.Package]bool{}, (*frontend.Package)(nil)
+	var find func(p *frontend.Package)
+	find = func(p *frontend.Package) {
+		seen[p] = true
+		if p.Name != "" && strings.HasPrefix(file, p.Name+"/") && (best == nil || len(best.Name) < len(p.Name)) {
+			best = p
+		}
+		for _, q := range p.Needs {
+			if !seen[q] {
+				find(q)
+			}
+		}
+	}
+	find(root)
+	return best
+}
+
+func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	fn := o.Only
 	root.Entry = o.Entry
 	stdShown := std.Embedded() || o.Entry == ""

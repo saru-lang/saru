@@ -75,12 +75,12 @@ fn main(args: List[Bytes]):
 func TestMainUsesAPackageNextToIt(t *testing.T) {
 	t.Parallel()
 	dir := write(t, map[string]string{
-		"stock/spec.sa":   "fn left(had: int, sold: int) -> int:\n    require 0 <= sold <= had <= 100\n    return had - sold\n",
-		"stock/stock.sa":  "pub impl left(had: int, sold: int) -> int\n",
-		"server/saru.mod": "stock = ../stock\n",
-		"server/main.sa":  "use stock\n\nfn main(args: List[Bytes]) -> int:\n    return stock.left(10, 3)\n",
-		"admin/saru.mod":  "stock = ../stock\n",
-		"admin/main.sa":   "use stock\n\nfn main(args: List[Bytes]) -> int:\n    return stock.left(10, len(args))\n",
+		"stock/spec.sa":    "fn left(had: int, sold: int) -> int:\n    require 0 <= sold <= had <= 100\n    return had - sold\n",
+		"stock/stock.sa":   "pub impl left(had: int, sold: int) -> int\n",
+		"server/saru.toml": "[dependencies]\nstock = \"../stock\"\n",
+		"server/main.sa":   "use stock\n\nfn main(args: List[Bytes]) -> int:\n    return stock.left(10, 3)\n",
+		"admin/saru.toml":  "[dependencies]\nstock = \"../stock\"\n",
+		"admin/main.sa":    "use stock\n\nfn main(args: List[Bytes]) -> int:\n    return stock.left(10, len(args))\n",
 	})
 	if _, code := began(t, filepath.Join(dir, "server")); code != 7 {
 		t.Error("ended with", code)
