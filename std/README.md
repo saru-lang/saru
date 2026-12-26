@@ -24,9 +24,10 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `os/exec` | Starting other programs, talking to them and waiting for their end, also for a limited time |
 | `os/user` | The users and groups of the computer |
 | `os/signal` | Getting signals, such as that of Ctrl-C, instead of what they do |
-| `net` | Listeners and connections over TCP and Unix sockets, with TLS on either side, UDP |
+| `net` | Listeners and connections over TCP and Unix sockets, with TLS on either side, UDP, also for groups. The network interfaces of the computer are left out, because each system tells them in another way and few programs need them |
 | `outside` | What promises say of all that a call did over the network and with files, such as how many connections it opened and what it sent; `net`, the client of `net/http` and `os` promise it |
 | `outside/disk` | What a disk has of files after what a program did to them, and what a loss of power may leave of that. It exists only in proofs |
+| `net/dns` | Asking name servers for addresses, names, mail servers, services and texts. In Go it is a part of `net` |
 | `net/http` | HTTP/1.1, and HTTP/2 over TLS: a server, and a client that follows redirects, keeps cookies and connections, takes compressed bodies and goes through proxies (HTTP, HTTPS, SOCKS5) |
 | `net/http/stream` | A server whose bodies come and go piece by piece: large files, and answers that go on for long |
 | `net/http/httputil` | A server that passes requests on to another one |
@@ -50,17 +51,17 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Codes and keys made with any hash; keys made from passwords |
 | `crypto/ecdh` | Agreement on a key, with X25519, P-256, P-384 or P-521 |
 | `crypto/mlkem` | Agreement on a key that quantum computers cannot find out either |
-| `crypto/rsa`, `crypto/ecdsa`, `crypto/ed25519` | Signatures |
+| `crypto/rsa`, `crypto/ecdsa`, `crypto/ed25519` | Signatures, and with RSA also encryption of short messages (OAEP) |
 | `crypto/mldsa` | Signatures that quantum computers cannot forge either |
 | `crypto/hpke` | Messages for the owner of a public key, whom nobody has to talk to first, also with keys that hold against quantum computers |
 | `crypto/rand` | Bytes that nobody can foresee |
 | `encoding` | Why a value of a format does not fit a type, and what the formats below need to keep records |
-| `encoding/hex`, `encoding/base32`, `encoding/base64` | Bytes as text |
+| `encoding/hex`, `encoding/base32`, `encoding/base64` | Bytes as text, also piece by piece |
 | `encoding/ascii85` | Bytes as text in PostScript and PDF |
 | `encoding/pem`, `encoding/asn1` | What certificates are written in |
 | `encoding/binary` | Numbers as bytes |
 | `encoding/json` | JSON, as values of its own and as those of a type, on one line or for people to read |
-| `encoding/csv` | Tables as text |
+| `encoding/csv` | Tables as text, also row by row |
 | `encoding/json/jsontext` | JSON piece by piece, for texts too long for the memory |
 | `database/sql`, `database/sql/driver` | Databases: connections that coroutines share, rows, also as values of a type, and transactions; what the module of a database has to give. A driver may prepare commands and keep them by their text, so Go's `Stmt` has no counterpart |
 | `encoding/xml` | XML, as nodes and as values of a type |

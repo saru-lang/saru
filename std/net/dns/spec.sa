@@ -1,0 +1,191 @@
+# Asking name servers for more than the addresses that std.net finds by itself,
+# after RFC 1035, RFC 2782 and RFC 3596.
+
+use std.encoding.binary
+use std.errors
+use std.internal.dns
+use std.net
+use std.strconv
+
+# What to ask for.
+pub type Kind = V4  # addresses with 4 bytes
+    | V6  # addresses with 16 bytes
+    | Alias  # the name that this one stands for (CNAME)
+    | Host  # the name of an address, which nameOf writes as a name (PTR)
+    | Mail  # who takes the mail (MX)
+    | Servers  # the name servers (NS)
+    | Services  # where a service is, for a name such as "_imaps._tcp.example.org" (SRV)
+    | Texts  # what somebody has written there (TXT)
+
+# What comes. Of mail servers the one with the lowest preference is the first to
+# try, and of services that with the lowest priority; weight says which part of
+# those with the same one goes there.
+pub type Record = Address(ip: Bytes) | Name(name: Bytes) | MailServer(preference: int, name: Bytes)
+    | Service(priority: int, weight: int, port: int, name: Bytes) | Text(value: Bytes)
+
+fn numberOf(kind: Kind) -> int:
+    match kind:
+        case V4:
+            return 1
+        case V6:
+            return 28
+        case Alias:
+            return 5
+        case Host:
+            return 12
+        case Mail:
+            return 15
+        case Servers:
+            return 2
+        case Services:
+            return 33
+        case Texts:
+            return 16
+
+# The question as it goes to a server. None if the name is none. id is a number
+# that nobody can foresee, so that nobody else can answer in time.
+fn question(id: int, name: Bytes, kind: Kind) -> Option[Bytes]:
+    require 0 <= id < 65536
+    q = try dns.question(id, name, dns.V4)
+    return Some(q[:len(q) - 3] + [numberOf(kind), 0, 1])
+
+# The name that begins at at. A length above 191 is the first of two bytes that say
+# where the rest is. left ends one that leads to itself.
+fn nameAt(s: Bytes, at: int, left: int) -> Option[Bytes]:
+    decreases left
+    require left <= longest
+    if left <= 0 or at < 0 or at >= len(s):
+        return None
+    if s[at] == 0:
+        return Some("")
+    if s[at] >= 192:
+        return nameAt(s, (s[at] - 192) * 256 + s[at + 1], left - 1) if at + 1 < len(s) else None
+    stop = at + 1 + s[at]
+    if s[at] >= 64 or s[at] < 0 or stop > len(s):
+        return None
+    rest = try nameAt(s, stop, left - 1)
+    return Some(s[at + 1:stop] + ("." + rest if rest != "" else ""))
+
+const longest = 256  # labels and leaps that a name may have
+
+# Texts of up to 255 bytes one after the other, which belong together.
+fn textAt(s: Bytes, at: int, stop: int) -> Option[Bytes]:
+    decreases stop - at
+    if at < 0 or stop > len(s) or at >= stop:
+        return Some("") if at == stop else None
+    if s[at] < 0:
+        return None
+    return Some(s[at + 1:at + 1 + s[at]] + try textAt(s, at + 1 + s[at], stop))
+
+# What a record says whose bytes are s[at:stop].
+fn recordAt(s: Bytes, at: int, stop: int, kind: Kind) -> r: Option[Record]:
+    require 0 <= at <= stop <= len(s)
+    match kind:
+        case V4:
+            return Some(Address(s[at:stop])) if stop - at == 4 else None
+        case V6:
+            return Some(Address(s[at:stop])) if stop - at == 16 else None
+        case Mail:
+            if stop - at < 3:
+                return None
+            return Some(MailServer(binary.big16(s, at), try nameAt(s, at + 2, longest)))
+        case Services:
+            if stop - at < 7:
+                return None
+            return Some(Service(binary.big16(s, at), binary.big16(s, at + 2), binary.big16(s, at + 4), try nameAt(s, at + 6, longest)))
+        case Texts:
+            return Some(Text(try textAt(s, at, stop)))
+        case _:
+            return Some(Name(try nameAt(s, at, longest)))
+
+# Where a name ends that begins at at.
+fn nameEnd(s: Bytes, at: int) -> end: Option[int]:
+    decreases len(s) - at
+    ensure end is None or at < end.value <= len(s)
+    if at < 0 or at >= len(s) or s[at] < 0:
+        return None
+    if s[at] == 0:
+        return Some(at + 1)
+    if s[at] >= 192:
+        return Some(at + 2) if at + 2 <= len(s) else None
+    return None if s[at] >= 64 else nameEnd(s, at + s[at] + 1)
+
+# The records of a kind among the count that begin at at, after those in done.
+fn recordsFrom(s: Bytes, at: int, count: int, kind: Kind, done: List[Record]) -> r: Result[List[Record], errors.Problem]:
+    decreases count
+    ensure r is Ok or errors.possible(r.why)
+    if count <= 0:
+        return Ok(done)
+    match nameEnd(s, at):
+        case None:
+            return Err(errors.Garbled)
+        case Some(end):
+            if end + 10 > len(s):
+                return Err(errors.Garbled)
+            next = end + 10 + binary.big16(s, end + 8)
+            if next < end + 10 or next > len(s):
+                return Err(errors.Garbled)
+            if binary.big16(s, end) != numberOf(kind) or binary.big16(s, end + 2) != 1:
+                return recordsFrom(s, next, count - 1, kind, done)
+            match recordAt(s, end + 10, next, kind):
+                case None:
+                    return Err(errors.Garbled)
+                case Some(record):
+                    return recordsFrom(s, next, count - 1, kind, done + [record])
+
+# What a reply says to a question, which it repeats. There are no records if the
+# name has none of this kind. UnknownHost says that there is no such name, Refused
+# that the server does not want to answer, and Cut that it has more to say than
+# one datagram holds.
+fn answer(asked: Bytes, reply: Bytes, kind: Kind) -> r: Result[List[Record], errors.Problem]:
+    require len(asked) >= 12
+    ensure r is Ok or errors.possible(r.why)
+    if not isReply(asked, reply):
+        return Err(errors.Garbled)
+    if reply[2] // 2 % 2 == 1:
+        return Err(errors.Cut)
+    if reply[3] % 16 == 3:
+        return Err(errors.UnknownHost)
+    if reply[3] % 16 != 0:
+        return Err(errors.Refused)
+    return recordsFrom(reply, len(asked), binary.big16(reply, 6), kind, [])
+
+fn isReply(asked: Bytes, reply: Bytes) -> bool:
+    return len(reply) >= len(asked) >= 12
+        and reply[:2] == asked[:2]
+        and reply[2] >= 128
+        and reply[4:6] == asked[4:6]
+        and reply[12:len(asked)] == asked[12:]
+
+# The name under which the name of an address is found, such as
+# "4.3.2.1.in-addr.arpa" for 1.2.3.4.
+fn nameOf(ip: Bytes) -> Bytes:
+    require len(ip) == 4 or len(ip) == 16
+    return partsBack(ip, len(ip)) + ("in-addr.arpa" if len(ip) == 4 else "ip6.arpa")
+
+fn partsBack(ip: Bytes, n: int) -> Bytes:
+    decreases n
+    if n <= 0 or n > len(ip):
+        return ""
+    c = ip[n - 1]
+    part = strconv.intText(c) + "." if len(ip) == 4 else [digit(c % 16), '.', digit(c // 16), '.']
+    return part + partsBack(ip, n - 1)
+
+fn digit(n: int) -> int:
+    require 0 <= n < 16
+    return '0' + n if n < 10 else 'a' + n - 10
+
+# The name servers that this computer uses, in their order.
+fn servers() -> List[net.Addr]:
+    ensure all(len(a.ip) in [4, 16] and a.port == 53 for a in result)
+
+# Asks a server, up to three times within so many milliseconds. Whoever can change
+# what goes over the network can change the answer.
+fn ask(server: net.Addr, name: Bytes, kind: Kind, ms: int) -> Result[List[Record], errors.Problem]:
+    require len(server.ip) in [4, 16] and 0 < server.port < 65536 and 3 <= ms < 0x100000000
+    ensure result is Ok or errors.possible(result.why)
+
+# Asks the servers of this computer, one after the other until one answers.
+# Each has 5 seconds. NotFound says that there is none.
+fn lookUp(name: Bytes, kind: Kind) -> Result[List[Record], errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)

@@ -1,0 +1,269 @@
+use std.encoding.binary
+use std.errors
+use std.internal.dns
+use std.net
+use std.net.netip
+use std.os
+use std.strconv
+use std.strings
+use std.syscall
+use std.time
+
+impl numberOf(kind: Kind) -> int:
+    ensure 0 < result < 256
+    match kind:
+        case V4:
+            return 1
+        case V6:
+            return 28
+        case Alias:
+            return 5
+        case Host:
+            return 12
+        case Mail:
+            return 15
+        case Servers:
+            return 2
+        case Services:
+            return 33
+        case Texts:
+            return 16
+
+pub impl question(id: int, name: Bytes, kind: Kind) -> Option[Bytes]:
+    q = try dns.question(id, name, dns.V4)
+    mut out = q[:len(q) - 3].clone()
+    out.push(numberOf(kind))
+    out.push(0)
+    out.push(1)
+    return Some(out)
+
+impl nameAt(s: Bytes, at: int, left: int) -> Option[Bytes]:
+    decreases left
+    if left <= 0 or at < 0 or at >= len(s):
+        return None
+    if s[at] == 0:
+        return Some([])
+    if s[at] >= 192:
+        if at + 1 >= len(s):
+            return None
+        return nameAt(s, (s[at] - 192) * 256 + s[at + 1], left - 1)
+    size = s[at]
+    if size >= 64 or size > len(s) - at - 1:
+        return None
+    rest = try nameAt(s, at + 1 + size, left - 1)
+    mut out = s[at + 1:at + 1 + size].clone()
+    if len(rest) > 0:
+        out.push('.')
+        out.append(rest)
+    return Some(out)
+
+fn joined(done: Bytes, rest: Option[Bytes]) -> Option[Bytes]:
+    return Some(done + try rest)
+
+impl textAt(s: Bytes, at: int, stop: int) -> Option[Bytes]:
+    if at == stop:
+        return Some([])
+    if at < 0 or at > stop or stop > len(s):
+        return None
+    mut out: Bytes = []
+    mut i = at
+    while i < stop:
+        invariant at <= i <= stop and textAt(s, at, stop) == joined(out, textAt(s, i, stop))
+        decreases stop - i
+        size = s[i]
+        if size > stop - i - 1:
+            return None
+        out.append(s[i + 1:i + 1 + size])
+        i += 1 + size
+    return Some(out)
+
+impl recordAt(s: Bytes, at: int, stop: int, kind: Kind) -> Option[Record]:
+    match kind:
+        case V4:
+            return Some(Address(s[at:stop].clone())) if stop - at == 4 else None
+        case V6:
+            return Some(Address(s[at:stop].clone())) if stop - at == 16 else None
+        case Mail:
+            if stop - at < 3:
+                return None
+            name = try nameAt(s, at + 2, longest)
+            return Some(MailServer(binary.big16(s, at), name))
+        case Services:
+            if stop - at < 7:
+                return None
+            name = try nameAt(s, at + 6, longest)
+            return Some(Service(binary.big16(s, at), binary.big16(s, at + 2), binary.big16(s, at + 4), name))
+        case Texts:
+            return Some(Text(try textAt(s, at, stop)))
+        case _:
+            return Some(Name(try nameAt(s, at, longest)))
+
+impl nameEnd(s: Bytes, at: int) -> Option[int]:
+    mut i = at
+    while 0 <= i < len(s) and 0 < s[i] < 64:
+        invariant nameEnd(s, at) == nameEnd(s, i)
+        decreases len(s) - i
+        i += s[i] + 1
+    if i < 0 or i >= len(s):
+        return None
+    if s[i] == 0:
+        return Some(i + 1)
+    return Some(i + 2) if s[i] >= 192 and i + 2 <= len(s) else None
+
+impl recordsFrom(
+    s: Bytes, at: int, count: int, kind: Kind, take done: List[Record]
+) -> Result[List[Record], errors.Problem]:
+    mut out = done
+    mut i = at
+    mut left = count
+    number = numberOf(kind)
+    while left > 0:
+        invariant recordsFrom(s, at, count, kind, done) == recordsFrom(s, i, left, kind, out)
+        decreases left
+        match nameEnd(s, i):
+            case None:
+                return Err(errors.Garbled)
+            case Some(end):
+                if len(s) - end < 10:
+                    return Err(errors.Garbled)
+                size = binary.big16(s, end + 8)
+                if size > len(s) - end - 10:
+                    return Err(errors.Garbled)
+                next = end + 10 + size
+                if binary.big16(s, end) == number and binary.big16(s, end + 2) == 1:
+                    match take recordAt(s, end + 10, next, kind):
+                        case None:
+                            return Err(errors.Garbled)
+                        case Some(r):
+                            out.push(r)
+                i = next
+                left -= 1
+    return Ok(out)
+
+pub impl answer(asked: Bytes, reply: Bytes, kind: Kind) -> Result[List[Record], errors.Problem]:
+    if not isReply(asked, reply):
+        return Err(errors.Garbled)
+    if reply[2] // 2 % 2 == 1:
+        return Err(errors.Cut)
+    if reply[3] % 16 == 3:
+        return Err(errors.UnknownHost)
+    if reply[3] % 16 != 0:
+        return Err(errors.Refused)
+    return recordsFrom(reply, len(asked), binary.big16(reply, 6), kind, [])
+
+impl isReply(asked: Bytes, reply: Bytes) -> bool:
+    if len(asked) < 12 or len(reply) < len(asked):
+        return false
+    return reply[:2] == asked[:2]
+        and reply[2] >= 128
+        and reply[4:6] == asked[4:6]
+        and reply[12:len(asked)] == asked[12:]
+
+pub impl nameOf(ip: Bytes) -> Bytes:
+    mut out: Bytes = []
+    mut n = len(ip)
+    while n > 0:
+        invariant 0 <= n <= len(ip) and out + partsBack(ip, n) == partsBack(ip, len(ip))
+        decreases n
+        c = ip[n - 1]
+        if len(ip) == 4:
+            strconv.appendInt(mut out, c)
+            out.push('.')
+        else:
+            out.append([digit(c % 16), '.', digit(c // 16), '.'])
+        n -= 1
+    out.append("in-addr.arpa" if len(ip) == 4 else "ip6.arpa")
+    return out
+
+impl digit(n: int) -> int:
+    return '0' + n if n < 10 else 'a' + n - 10
+
+pub impl servers() -> List[net.Addr]:
+    mut out: List[net.Addr] = []
+    match os.read("/etc/resolv.conf"):
+        case Err(_):
+            pass
+        case Ok(text):
+            for line in strings.lines(text):
+                invariant all((len(a.ip) == 4 or len(a.ip) == 16) and a.port == 53 for a in out)
+                words = strings.fields(line)
+                if len(words) > 1:
+                    if words[0] == "nameserver":
+                        match netip.parse(words[1]):
+                            case Some(ip):
+                                if len(ip) == 4 or len(ip) == 16:
+                                    out.push(net.Addr(ip.clone(), 53))
+                            case None:
+                                pass
+    return out
+
+pub impl ask(server: net.Addr, name: Bytes, kind: Kind, ms: int) -> Result[List[Record], errors.Problem]:
+    match question(syscall.random() % 65536, name, kind):
+        case None:
+            return Err(errors.Invalid)
+        case Some(asked):
+            if len(asked) < 12 or len(asked) > 65535:
+                return Err(errors.Invalid)
+            end = time.now() + ms
+            for _ in range(3):
+                said = byDatagram(server, asked, kind, ms // 3)
+                match take said:
+                    case Err(Cut):
+                        left = end - time.now()
+                        return byStream(server, asked, kind, left if 0 < left < ms else 1)
+                    case Err(TimedOut):
+                        pass
+                    case Err(why):
+                        return Err(why)
+                    case Ok(found):
+                        return Ok(found)
+            return Err(errors.TimedOut)
+
+# Others can send a datagram as well, so one that is no reply does not count.
+fn byDatagram(server: net.Addr, asked: Bytes, kind: Kind, ms: int) -> Result[List[Record], errors.Problem]:
+    require len(asked) >= 12 and 0 < ms < 0x100000000
+    ensure result is Ok or errors.possible(result.why)
+    mut c = try net.dialPacket(server.text())
+    c.setReadDeadline(time.now() + ms)
+    try c.write(asked)
+    for _ in range(100):
+        mut reply: Bytes = []
+        reply.reserve(4096)
+        _ = try c.readFrom(mut reply)
+        if isReply(asked, reply):
+            return answer(asked, reply, kind)
+    return Err(errors.Garbled)
+
+# In a stream, the length comes before each message.
+fn byStream(server: net.Addr, asked: Bytes, kind: Kind, ms: int) -> Result[List[Record], errors.Problem]:
+    require 12 <= len(asked) < 65536 and 0 < ms < 0x100000000
+    ensure result is Ok or errors.possible(result.why)
+    mut c = try net.dialWithin(server.text(), ms)
+    c.setTimeout(ms)
+    mut whole: Bytes = [len(asked) // 256, len(asked) % 256]
+    whole.append(asked)
+    try c.write(whole)
+    mut came: Bytes = []
+    for _ in range(65537):
+        if len(came) >= 2:
+            if len(came) >= 2 + came[0] * 256 + came[1]:
+                return answer(asked, came[2:].clone(), kind)
+        n = try c.read(mut came, 65536)
+        if n == 0:
+            return Err(errors.Cut)
+    return Err(errors.Garbled)
+
+pub impl lookUp(name: Bytes, kind: Kind) -> Result[List[Record], errors.Problem]:
+    mut last = errors.NotFound
+    for server in servers():
+        invariant errors.possible(last)
+        if (len(server.ip) == 4 or len(server.ip) == 16) and 0 < server.port < 65536:
+            said = ask(server, name, kind, 5000)
+            match take said:
+                case Ok(found):
+                    return Ok(found)
+                case Err(why):
+                    if why is UnknownHost or why is Invalid:
+                        return Err(why)
+                    last = why
+    return Err(last)
