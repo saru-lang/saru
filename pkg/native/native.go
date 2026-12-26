@@ -25,6 +25,8 @@ type Compiler struct {
 	texts map[string]string
 	order []string
 	names int // that Unique gave
+	// statics has the constants that hold places of their own.
+	statics []string
 	// HasCoroutines says that the program has coroutines, and room how much of
 	// the stack each function needs.
 	HasCoroutines bool
@@ -57,7 +59,11 @@ type Options struct {
 type Image struct {
 	Code  []byte
 	Needs []macho.Need // the functions of libraries that the code calls
-	Marks []Mark       // in the order of the code
+	// Data follows the addresses of these functions on macOS, and Places says which
+	// words of it count from its start and have to become addresses.
+	Data   []byte
+	Places []int
+	Marks  []Mark // in the order of the code
 }
 
 // Mark says what the code is for from At on, up to the next mark. A part of the
@@ -120,21 +126,28 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 	for _, s := range c.order {
 		size += len(s)
 	}
+	if c.Linux {
+		for _, s := range c.statics {
+			size += len(s) + 32
+		}
+	}
 	c.Settle(size)
 	c.runtime()
 	for _, s := range c.order {
 		c.written(s)
 	}
 	c.sites()
+	laid := c.lay()
 	code, at, err := c.Finish()
 	if err != nil {
 		return nil, err
 	}
 	c.ledger.settle(code, at)
+	data, places := c.place(code, at, laid)
 	for i := range c.marks {
 		c.marks[i].At = at(c.marks[i].At)
 	}
-	return &Image{code, c.Needs, c.marks}, nil
+	return &Image{code, c.Needs, data, places, c.marks}, nil
 }
 
 // Unique makes a name for a label.

@@ -239,6 +239,8 @@ func (c *Compiler) value(v *ir.Value) {
 	case ir.Param, ir.Result, ir.Start, ir.Phi:
 	case ir.Const, ir.Data, ir.Slot, ir.Code:
 		c.Out(v, func(d Reg) { c.Make(v, d) })
+	case ir.Static:
+		c.Out(v, func(d Reg) { c.Far(d, c.Static(v.Sym)) })
 	case ir.Seed:
 		c.Out(v, func(d Reg) { c.Ldr(d, 28, heapSeed+int(v.Imm)) })
 	case ir.Over, ir.Eq, ir.Ne, ir.Lt, ir.Le, ir.Ult, ir.Ule, ir.In, ir.FLt, ir.FLe, ir.FNaN:

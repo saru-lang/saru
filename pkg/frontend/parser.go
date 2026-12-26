@@ -179,15 +179,17 @@ type module struct {
 	interfaces []*interfaceDecl
 	extended   []*typeDecl // what types of the language itself implement
 	consts     map[string]*core.Expr
-	open       map[string]bool     // the names in the file with the promises, and whether other modules can use them
-	runs       map[string]bool     // the functions that code of other modules can call
-	pubs       map[string]core.Pos // where that file has pub before a name
-	cases      map[string]string   // the type of each constructor that the file declares
-	contracts  []*fnDecl           // what that file says of functions that change something
-	uses       map[string]token    // short name to module path
-	seen       map[string]*module  // what uses names
-	embedded   map[string]bool     // the paths whose files the module has
-	language   bool                // whether it declares what belongs to the language
+	typed      map[string]*core.Type // the types that the text gives to constants
+	made       map[string]*constant  // the constants that are no plain numbers or texts
+	open       map[string]bool       // the names in the file with the promises, and whether other modules can use them
+	runs       map[string]bool       // the functions that code of other modules can call
+	pubs       map[string]core.Pos   // where that file has pub before a name
+	cases      map[string]string     // the type of each constructor that the file declares
+	contracts  []*fnDecl             // what that file says of functions that change something
+	uses       map[string]token      // short name to module path
+	seen       map[string]*module    // what uses names
+	embedded   map[string]bool       // the paths whose files the module has
+	language   bool                  // whether it declares what belongs to the language
 }
 
 var reserved = map[string]bool{}
@@ -452,7 +454,7 @@ func meant(t *core.Type) *core.Type {
 func meanings(ps []core.Param) []core.Param {
 	out := make([]core.Param, len(ps))
 	for i, q := range ps {
-		out[i] = core.Param{Name: q.Name, Type: meant(q.Type), Private: q.Private}
+		out[i] = core.Param{Name: q.Name, Type: meant(q.Type), Private: q.Private, Default: q.Default}
 	}
 	return out
 }
@@ -505,7 +507,9 @@ func (p *parser) typeParams() []typeParam {
 // unsettled marks a parameter that is only read, until its type is known.
 const unsettled core.Mode = 255
 
-func (p *parser) params(types *[]typeParam) []core.Param {
+// params reads the parameters of the function with a name. One that is a function
+// adds to types.
+func (p *parser) params(of string, types *[]typeParam) []core.Param {
 	var out []core.Param
 	p.list("(", ")", func() {
 		q := core.Param{Mode: unsettled}
@@ -550,6 +554,9 @@ func (p *parser) params(types *[]typeParam) []core.Param {
 			} else {
 				q.Type = p.typ()
 			}
+		}
+		if p.is("=") {
+			p.otherwise(of, &q)
 		}
 		if q.Ghost {
 			q.Type = meant(q.Type)
@@ -602,11 +609,19 @@ func (p *parser) unproven() {
 
 func (p *parser) constant() {
 	n := p.fresh()
+	var t *core.Type
+	if p.accept(":") {
+		t = p.typ()
+	}
 	p.expect("=")
 	if p.src.consts[n.text] != nil {
 		core.Fail(n.pos, "duplicate", "the constant %s is declared twice", n.text)
 	}
+	p.asides, p.tries = 0, 0
 	p.src.consts[n.text] = p.expr()
+	if t != nil {
+		p.src.typed[n.text] = t
+	}
 }
 
 // use parses "use std.map", after which map names the module, or "use std.map as
@@ -1041,7 +1056,8 @@ func (p *parser) promisedLaw() *fnDecl {
 	f := &fnDecl{decl: decl{mod: p.src, pos: at.pos}, Fn: &core.Fn{Pos: at.pos, Proof: true, Result: nothing}}
 	f.Name = p.fresh().text
 	p.promises = false
-	f.Params = meanings(p.params(nil))
+	f.Params = meanings(p.params(f.Name, nil))
+	f.inOrder()
 	p.promises = true
 	p.block(at.col, func() {
 		if p.accept("require") {
@@ -1138,7 +1154,8 @@ func (p *parser) law() {
 	s.Name = p.fresh().text
 	callable(s.Pos, s.Name)
 	s.params = p.typeParams()
-	s.Params = meanings(p.params(&s.params))
+	s.Params = meanings(p.params(s.Name, &s.params))
+	(&fnDecl{lemma: true, Fn: &core.Fn{Pos: s.Pos, Params: s.Params}}).inOrder()
 	s.Result = core.Param{Name: "result", Type: nothing}
 	if p.accept("for") {
 		of := p.path()
@@ -1238,11 +1255,15 @@ func (p *parser) function() *fnDecl {
 		}
 	}
 	f.params = p.typeParams()
+	outward := p.owner
+	p.owner = f.params
 	if of := &f.params; p.promises {
-		f.Params = p.params(nil)
+		f.Params = p.params(f.Name, nil)
 	} else {
-		f.Params = p.params(of)
+		f.Params = p.params(f.Name, of)
 	}
+	p.owner = outward
+	f.inOrder()
 	p.self = self
 	outer := p.names
 	p.names = []map[string]*local{{}}

@@ -11,8 +11,9 @@ import (
 	"github.com/saru-lang/saru/pkg/core"
 )
 
-// constants works out what each constant is: a number or a text, written out or
-// computed from numbers and other constants.
+// constants works out the constants that are a number or a text, written out or
+// computed from numbers and other constants. These stand in the place of their
+// names. All others are made when something uses them.
 func constants(order []*module) {
 	f := &folder{done: map[*core.Expr]bool{}, at: map[*core.Expr]bool{}}
 	for _, m := range order {
@@ -26,28 +27,33 @@ type folder struct{ done, at map[*core.Expr]bool }
 
 func (f *folder) constant(m *module, name string) *core.Expr {
 	e := m.consts[name]
-	if f.done[e] || e.Kind == core.Truth {
+	switch {
+	case m.made[name] != nil:
+		return nil
+	case f.done[e] || e.Kind == core.Truth && m.typed[name] == nil:
 		return e
 	}
 	if f.at[e] {
-		core.Fail(e.Pos, "constant", "the constant %s is made from itself", name)
+		core.Fail(e.Pos, "constant", "%s is made from itself", core.ConstantNamed(name))
 	}
 	f.at[e] = true
 	out := f.fold(m, e)
+	if t := m.typed[name]; out == nil || t != nil && !(out.Kind == core.Num && t == word64 && t.Has(out.Num) || out.Kind == core.Real && t == float || out.Kind == core.Text && t == ownBytes) {
+		m.made[name] = &constant{mod: m, name: name, is: e, typed: t}
+		return nil
+	}
 	f.done[out], m.consts[name] = true, out
 	return out
 }
 
+// fold gives the number or the text that e is, or nil if it is something else.
 func (f *folder) fold(m *module, e *core.Expr) *core.Expr {
-	bad := func() {
-		core.Fail(e.Pos, "constant", "a constant is a number or a text, or made from numbers and constants with +, -, *, //, %%, / and what works on bits")
-	}
 	switch e.Kind {
 	case core.Num, core.Real, core.Text:
 		return e
 	case core.Var:
 		if m.consts[e.Name] == nil {
-			bad()
+			return nil
 		}
 		if promising(e.Pos) && !promising(m.consts[e.Name].Pos) {
 			core.Fail(e.Pos, "weakened-spec", "a promise cannot use %s, which another file than %s declares", e.Name, specFile)
@@ -56,7 +62,7 @@ func (f *folder) fold(m *module, e *core.Expr) *core.Expr {
 	case core.Field:
 		of := m.seen[e.Args[0].Name]
 		if e.Args[0].Kind != core.Var || of == nil || of.consts[e.Name] == nil {
-			bad()
+			return nil
 		}
 		if shown, declared := of.open[e.Name]; !shown {
 			if declared {
@@ -67,13 +73,13 @@ func (f *folder) fold(m *module, e *core.Expr) *core.Expr {
 		return f.constant(of, e.Name)
 	case core.Neg, core.Add, core.Sub, core.Mul, core.Div, core.Mod, core.BitAnd, core.BitOr, core.BitXor, core.Shl, core.Shr:
 	default:
-		bad()
+		return nil
 	}
 	args := make([]*core.Expr, len(e.Args))
 	for i, a := range e.Args {
 		args[i] = f.fold(m, a)
-		if args[i].Kind != args[0].Kind || args[i].Kind == core.Text || args[i].Kind == core.Truth {
-			bad()
+		if args[i] == nil || args[i].Kind != args[0].Kind || args[i].Kind == core.Text || args[i].Kind == core.Truth {
+			return nil
 		}
 	}
 	if args[0].Kind == core.Real {

@@ -90,7 +90,7 @@ Elements that do not fit on the one line inside the brackets get a line each, an
 ## Promises
 
 ```python
-const limit = 1000                          # a number or a text
+const limit = 1000                          # a constant
 
 type Account(id: int, balance: int)         # a record
 type Payment = Cash | Card(number: int)     # a choice; each case may have fields
@@ -130,7 +130,6 @@ Whatever a promise allows, some code will do, so it has to exclude each result t
 
 - Types are `int`, `float`, `bool`, `List[T]`, `Bytes` (a list of bytes, which is also text) and declared types. A type may contain itself, in a list or directly as in `Neg(of: Term)`, and such a part lies in memory of its own.
 - In promises and proofs an `int` has no bounds.
-- A `const` may be computed from numbers and other constants, as in `const day = 24 * hour`.
 - A body is a series of `name = value`, `if` and [`match`](#cases). Every path ends in `return`. Loops are written as `sum`, `all`, `any` or a list with `for`, as in `[x * 2 for x in xs if x > 0]`, each with an optional `if`, over a list or `range(a, b)`. Anything else is recursion. A function that calls itself in such a loop, as one that adds up a tree does, has `decreases size(x)`.
 - Expressions: `+ - * // %`, the operations on bits `& | ^ << >>`, comparisons that may be chained, `and or not`, `p implies q`, `x in xs`, `a if c else b`, `x is Card`, `x is not None`, `r.field`, `r.with(field = v)`, `xs[i]`, `xs[a:b]`, `xs + ys`, `[a, b]`, `len(xs)`, `set(xs, i, v)`, `"text"` and `'c'`. `x.clone()` is `x` itself there, so a function whose code needs the copy can still be used in promises and proofs. What code cannot copy, such as an end of a channel, has no `clone()` there either.
 - An operator between values of declared types is a call of a method, in promises and code alike. `a + b` is `plus` of the type of `a`, or of `b` where `a` is a number, and `a < b` is `before`. [The table](references/types.md#operators) has all of them, and `saru doc` shows which ones a type has.
@@ -228,6 +227,29 @@ fn halves(s: Bytes) -> (Bytes, Bytes):
 - `(a, b)` makes several values, and `case (a, b):` looks at them, also within `Ok(...)`. `Result[(int, int), Problem]` can fail as a whole, and `low, high = try safe(xs)` names what went well.
 - Each name in front of `=` is a new one, with `mut` ahead of it if it is to change, or a variable that is there and changes, as both do in `a, b = (b, a)`. `_` leaves one out. The values move to their names, so they can be views or own memory.
 - The type of a field or a parameter cannot be several types. A type with named fields says what each value is wherever it is kept.
+
+## Constants and parameters with a value
+
+```python
+const day = 24 * 60 * 60
+const colors = ["red", "green", "blue"]
+const squares: List[int] = [n * n for n in range(256)]
+const usual = Limits(10, 30 * day)
+
+type Limits(most: int, seconds: int)
+
+fn connect(host: Bytes, port: int = 5432, limits: Limits = usual) -> int:
+    require 0 < port < 65536
+    ensure 0 <= result < 100
+
+fn both(host: Bytes) -> int:
+    return connect(host) + connect(host, limits = Limits(1, day))
+```
+
+- A constant is a number, a text, a list, a record or a case, and anything that promises can compute from these with functions, operators and other constants. A type behind its name says what the value does not, as for `[]`, `None` or a `List[u32]`.
+- A list, a text or a value that has one lies in the program once. Code reads it as a view, so `colors.clone()` gives a list to change or to own. A table that a function computes belongs in a constant: it is worked out when the program is built, for which there is about a second. What is closed or counted when it is given up, such as a file or a `Share`, is no constant.
+- A proof knows of a constant what it knows of a function that gives its value.
+- `port: int = 5432` in the promise of a function lets a call leave `port` out. Such parameters stand last, and the value is that of a constant. The `impl` does not repeat it. For a method that an interface asks for, the interface says it, and no type that implements the interface does.
 
 ## Failures
 

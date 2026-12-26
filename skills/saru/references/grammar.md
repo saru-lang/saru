@@ -37,7 +37,7 @@ A line ends a declaration, a member or a statement. It goes on within brackets, 
 file       = { [ "pub" ] declaration }
 
 declaration = "use" NAME { "." NAME } [ "as" NAME ]
-            | "const" NAME "=" expr
+            | "const" NAME [ ":" type ] "=" expr
             | "type" NAME [ generics ] ( fields | "=" cases | "=" type ) [ implements ] [ BLOCK(member) ]
             | "interface" NAME [ generics ] [ "by" path ] BLOCK(asked)
             | "law" NAME [ generics ] params [ "for" path ] BLOCK(claim)
@@ -48,7 +48,7 @@ function   = ( [ "opaque" ] "fn" | "impl" | "proof" | "lemma" ) NAME [ generics 
 answer     = ( [ NAME ":" ] gives | "(" [ NAME ":" ] gives { "," [ NAME ":" ] gives } ")" ) [ "from" NAME { "," NAME } ]
 
 generics   = "[" LIST( NAME [ ":" path ] ) "]"
-params     = "(" LIST( [ "mut" | "take" | "ghost" ] ( "self" | NAME ":" type ) ) ")"
+params     = "(" LIST( [ "mut" | "take" | "ghost" ] ( "self" | NAME ":" type [ "=" expr ] ) ) ")"
 fields     = "(" LIST( [ "ghost" ] NAME [ "as" TEXT ] ":" type ) ")"
 cases      = NAME [ "as" TEXT ] [ fields ] { "|" NAME [ "as" TEXT ] [ fields ] }
 implements = "implements" path { "," path }

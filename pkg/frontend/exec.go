@@ -34,7 +34,7 @@ func (c *checker) spot(e *core.Expr) *core.Expr {
 	if e.Type != nil {
 		return e
 	}
-	if c.named(e); e.Kind == core.Text { // a constant text
+	if c.named(e, true); e.Kind == core.Text { // a constant text
 		return c.hoist(c.value(e, peekText))
 	}
 	switch e.Kind {
@@ -141,7 +141,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 	if e.Type != nil { // it was checked already
 		return c.fit(peeked(e, want), want)
 	}
-	c.named(e)
+	c.named(e, true)
 	c.applied(e)
 	c.holds(e, want, true)
 	if e.Kind == core.Method {
@@ -455,7 +455,7 @@ func (c *checker) fit(e *core.Expr, want *core.Type) *core.Expr {
 // fit in a word.
 func (c *checker) wraps(e *core.Expr) bool {
 	x, by := e.Args[0], e.Args[1]
-	c.named(by)
+	c.named(by, true)
 	if by.Kind != core.Num || by.Type != nil {
 		return false
 	}
@@ -482,7 +482,7 @@ func (c *checker) wraps(e *core.Expr) bool {
 }
 
 func (c *checker) wrapped(e *core.Expr) *core.Expr {
-	c.named(e)
+	c.named(e, true)
 	switch e.Kind {
 	case core.Num:
 	case core.Add, core.Sub, core.Mul, core.Neg:
@@ -542,7 +542,7 @@ func (c *checker) fleeting(e *core.Expr) bool {
 }
 
 func (c *checker) lookAs(e *core.Expr, want *core.Type) *core.Expr {
-	c.named(e)
+	c.named(e, true)
 	switch e.Kind {
 	case core.Var, core.Field, core.Index:
 		return c.place(e)
@@ -591,7 +591,7 @@ func (c *checker) execMethod(e *core.Expr) {
 		return
 	}
 	if k := r.Kind; k == core.Var || k == core.Field || k == core.Index {
-		c.named(r)
+		c.named(r, true)
 	}
 	if k := r.Kind; k == core.Var || k == core.Field || k == core.Index {
 		r = c.place(r)
@@ -759,7 +759,7 @@ func (c *checker) lend(a *core.Expr, want *core.Type) *core.Expr {
 			return c.value(&core.Expr{Kind: core.Var, Pos: a.Pos, Name: a.Name}, want)
 		}
 		if a.Type == nil {
-			c.named(a)
+			c.named(a, true)
 		}
 		if a.Kind == core.Var || a.Kind == core.Field || a.Kind == core.Index || a.Kind == core.Text {
 			return c.value(a, want)

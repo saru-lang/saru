@@ -47,6 +47,14 @@ func (p *parser) field() *core.Arm {
 // it is known what is called.
 func ordered(e *core.Expr, params []core.Param) {
 	if len(e.Arms) == 0 {
+		if n := len(e.Args); n < len(params) {
+			out := append(slices.Clone(e.Args), make([]*core.Expr, len(params)-n)...)
+			if name := leftOut(e, out, params); name == "" {
+				e.Args = out
+			} else if params[len(params)-1].Default != nil {
+				core.Fail(e.Pos, "type", "%s is not given", name)
+			}
+		}
 		return
 	}
 	out := make([]*core.Expr, len(params))
@@ -69,16 +77,17 @@ func ordered(e *core.Expr, params []core.Param) {
 		}
 		out[i] = a.Result
 	}
-	for i, x := range out {
-		if x == nil {
-			core.Fail(e.Pos, "type", "%s is not given", params[i].Name)
-		}
+	if name := leftOut(e, out, params); name != "" {
+		core.Fail(e.Pos, "type", "%s is not given", name)
 	}
 	e.Args, e.Arms = out, nil
 }
 
 // asks gives the parameters of a function as its promise names them.
-func (c *checker) asks(t *fnDecl) []core.Param {
+func (c *checker) asks(t *fnDecl) []core.Param { return c.valued(t.mod, t.Name, c.names(t)) }
+
+// names finds them, without what an interface says of them.
+func (c *checker) names(t *fnDecl) []core.Param {
 	if t.contract != nil {
 		return t.contract.Params
 	}

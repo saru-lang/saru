@@ -4,6 +4,7 @@ package arm64
 
 import (
 	"github.com/saru-lang/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/elf"
 	"github.com/saru-lang/saru/pkg/ir"
 	"github.com/saru-lang/saru/pkg/macho"
 	"github.com/saru-lang/saru/pkg/native"
@@ -54,6 +55,7 @@ var Traits = native.Traits{
 	Kept:   []reg{19, 20, 21, 22, 23, 24, 25, 26, 27, 29},
 	Zero:   true,
 	Past:   6,
+	Origin: elf.Address(elf.ARM64),
 }
 
 // Program compiles a program for an ARM64 processor.
@@ -70,6 +72,9 @@ func (c *compiler) Finish() ([]byte, func(int) int, error) {
 	c.island(true)
 	if len(c.Needs) > 0 {
 		c.labels["imports"] = macho.Data(4*len(c.code)) / 4
+	}
+	if !c.linux {
+		c.StaticsFrom(macho.Data(4*len(c.code))+macho.Addresses(c.Needs), func(label string, at int) { c.labels[label] = at / 4 })
 	}
 	return c.finish()
 }

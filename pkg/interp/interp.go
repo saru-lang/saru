@@ -30,6 +30,9 @@ type machine struct {
 	prog  *core.Program
 	steps int
 	depth int
+	// constants has those that were worked out, by their names in code and in promises.
+	constants map[string]*Value
+	fixed     bool // whether the value of a constant is worked out, which is the same in each run
 }
 
 type scope map[string]*Value
@@ -237,6 +240,9 @@ func (m *machine) eval(e *core.Expr, in scope) *Value {
 	case core.Call:
 		defer m.enter()()
 		d := m.prog.Def(e.Name)
+		if d.Constant {
+			return m.constant("def "+d.Name, func() *Value { return m.eval(d.Body, scope{}) })
+		}
 		body := d.Body
 		if body == nil {
 			body = d.Sense

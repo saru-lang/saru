@@ -154,7 +154,13 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 	}
 	constants(order)
 	for _, m := range order {
+		if !m.language {
+			m.clear()
+		}
+	}
+	for _, m := range order {
 		c.declareAll(m)
+		c.apartFromConstants(m)
 	}
 	c.storable(order)
 	for _, m := range order {
@@ -173,6 +179,8 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 	}
 	c.work()
 	// What nothing uses is still worth a look.
+	c.unusedConstants(first)
+	c.work()
 	for _, d := range first.defs {
 		if !d.lazy {
 			continue
@@ -209,6 +217,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 	c.held()
 	c.steadies()
 	c.quiet()
+	c.fixed()
 	borrows(c.prog, c.calls)
 	if root.Program() {
 		c.prog.Main = c.prog.Fn(begin)
@@ -229,6 +238,7 @@ func (c *checker) work() {
 func (m *module) names() {
 	m.open, m.runs, m.pubs, m.cases = map[string]bool{}, map[string]bool{}, map[string]core.Pos{}, map[string]string{}
 	m.consts, m.uses, m.seen = map[string]*core.Expr{}, map[string]token{}, map[string]*module{}
+	m.typed, m.made = map[string]*core.Type{}, map[string]*constant{}
 }
 
 func (m *module) parse(files map[string]string) {
@@ -452,7 +462,7 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 	c.origin(name, t, d.Instance)
 	c.in(t.decl.context(args), func() {
 		c.bounds(t.Pos, t.params, args, c.at)
-		d.Params = c.params(t.decl, t.Params, false)
+		d.Params = c.params(t.decl, c.valued(t.mod, t.Name, t.Params), false)
 		d.Result = c.resolve(t.Pos, t.Result, false)
 		if ofFunctions := t.with[giving] != nil; !d.Ghost && !d.Instance && !t.nameless && !ofFunctions {
 			for _, p := range append(d.Params[:len(d.Params):len(d.Params)], core.Param{Type: d.Result}) {
@@ -909,7 +919,9 @@ func (c *checker) sortDefs() {
 				core.Fail(d.Checks[0].Pos, "termination", "a check of %s cannot use %s, which depends on it", d.Name, n)
 			}
 		}
-		c.around(d.Pos, d.Name, d.Instance, group, c.calls)
+		if c.around(d.Pos, d.Name, d.Instance, group, c.calls); d.Constant {
+			fromItself(d.Pos, d.Name, group, c.calls)
+		}
 		recursion(d.Pos, d.Name, d.Decreases, group, c.calls, func(n string) []*core.Expr { return c.prog.Def(n).Decreases })
 	}
 	c.prog.Defs = sorted
@@ -924,7 +936,9 @@ func (c *checker) sortFns() {
 	c.smallerFns(group, calls)
 	for _, f := range c.prog.Fns {
 		f.Group, f.Calls = group[f.Name], calls[f.Name]
-		c.around(f.Pos, f.Name, f.Instance, group, calls)
+		if c.around(f.Pos, f.Name, f.Instance, group, calls); f.Constant {
+			fromItself(f.Pos, f.Name, group, calls)
+		}
 		recursion(f.Pos, f.Name, f.Decreases, group, calls, func(n string) []*core.Expr { return c.prog.Fn(n).Decreases })
 	}
 	for _, w := range c.waiting {

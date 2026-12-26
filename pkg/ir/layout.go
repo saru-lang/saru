@@ -137,6 +137,9 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 			return
 		}
 		g.writes[f.Name] = map[string]*core.Type{}
+		if f.Constant {
+			return // no code is made of it
+		}
 		size := 0
 		if f.Extern {
 			if _, ok := f.On[target]; f.On != nil && !ok {

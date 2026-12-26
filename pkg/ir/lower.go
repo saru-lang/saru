@@ -1101,6 +1101,9 @@ func (l *lowering) inline(f *core.Fn) bool {
 // them by the result, and give nothing.
 func (l *lowering) call(e *core.Expr, yes, no *Block) []*Value {
 	f := l.prog.Fn(e.Name)
+	if f.Constant {
+		return l.constant(f)
+	}
 	in := make([][]*Value, len(f.Params))
 	out := make([]*place, len(f.Params))
 	changes := false

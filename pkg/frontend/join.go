@@ -33,7 +33,6 @@ func (m *module) join() {
 	m.export()
 	m.joinTypes()
 	m.joinFns()
-	m.clear()
 }
 
 // export settles which names other modules can use. The mark stands where the
@@ -113,7 +112,7 @@ func (m *module) clear() {
 		if e == nil {
 			return
 		}
-		if e.Kind == core.Call {
+		if e.Kind == core.Call || e.Kind == core.Var && m.made[e.Name] != nil {
 			need(of, e.Pos, e.Name)
 		}
 		for _, a := range e.Args {
@@ -129,7 +128,10 @@ func (m *module) clear() {
 			return
 		}
 		for _, q := range params {
-			types(of, pos, q.Type)
+			if types(of, pos, q.Type); q.Default != nil && q.Default.Index == spelled {
+				_, short, _ := strings.Cut(q.Default.Name, apartBy)
+				names(of, m.consts[short]) // what a parameter is if a call leaves it out
+			}
 		}
 		types(of, pos, result)
 		for _, e := range requires {

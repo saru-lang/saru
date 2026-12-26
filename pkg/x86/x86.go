@@ -5,6 +5,7 @@ package x86
 
 import (
 	"github.com/saru-lang/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/elf"
 	"github.com/saru-lang/saru/pkg/ir"
 	"github.com/saru-lang/saru/pkg/native"
 )
@@ -29,6 +30,7 @@ var Traits = native.Traits{
 	Pushes: 8,
 	Extra:  spares,
 	Past:   23,
+	Origin: elf.Address(elf.X86),
 
 	Restores: true,
 }

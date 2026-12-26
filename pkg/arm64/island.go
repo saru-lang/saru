@@ -24,7 +24,7 @@ func near(from, to int) bool { return to-from >= -Reach && to-from < Reach }
 func (c *compiler) firstFixup() (at int, known bool) {
 	for ; c.settled < len(c.fixups); c.settled++ {
 		f := c.fixups[c.settled]
-		if f.form == 'b' {
+		if f.form == 'b' || f.form == 'p' {
 			continue
 		}
 		to, ok := c.labels[f.label]
@@ -74,7 +74,7 @@ func (c *compiler) island(last bool) {
 	var kept, taken []fixup
 	for _, f := range c.fixups[c.settled:] {
 		to, ok := c.labels[f.label]
-		if f.form == 'b' || ok && near(f.at, to) || !ok && last {
+		if f.form == 'b' || f.form == 'p' || ok && near(f.at, to) || !ok && last {
 			kept = append(kept, f)
 			continue
 		}

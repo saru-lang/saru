@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 )
 
 type Pos struct {
@@ -386,6 +387,8 @@ type Param struct {
 	Said string
 	Type *Type
 	Mode Mode
+	// Default is what a parameter is where a call does not give it, or nil.
+	Default *Expr
 	// Private fields belong to the module of their type, or to its methods.
 	Private bool
 	// Wider is the type of a parameter that holds all that the promise admits,
@@ -462,8 +465,10 @@ type Def struct {
 	Instance bool
 	// Asked says that it was made because a proof speaks of it, so the module it
 	// belongs to was proved without it.
-	Asked  bool
-	Lemmas []*Lemma
+	Asked bool
+	// Constant says that it is the value of a constant.
+	Constant bool
+	Lemmas   []*Lemma
 }
 
 // Lemma is a fact about a def that proofs use on their own. It speaks of
@@ -606,6 +611,9 @@ type Fn struct {
 	// Asked says that this code was made because other code calls it, so the
 	// module it belongs to was proved without it.
 	Asked bool
+	// Constant says that it gives the value of a constant, or a view of it, which is
+	// worked out when the program is built.
+	Constant bool
 	// Acts says whether a call does something outside of the program.
 	Acts Acting
 	// Missing says that nobody has proved this law yet. Others may use it, and
@@ -701,6 +709,8 @@ type Program struct {
 	Bits string
 	// Coroutines is ahead of the names of the functions of the scheduler.
 	Coroutines string
+	// Fixed has the constants that were worked out, for all who ask for them.
+	Fixed *sync.Map
 
 	types map[string]*TypeDecl
 	defs  map[string]*Def
@@ -712,7 +722,7 @@ func (p *Program) Index() {
 	if p.lists == nil {
 		p.lists = map[string]*Expr{}
 	}
-	p.types, p.defs, p.fns = map[string]*TypeDecl{}, map[string]*Def{}, map[string]*Fn{}
+	p.types, p.defs, p.fns, p.Fixed = map[string]*TypeDecl{}, map[string]*Def{}, map[string]*Fn{}, &sync.Map{}
 	for _, t := range p.Types {
 		p.types[t.Name] = t
 	}
@@ -1036,6 +1046,19 @@ const Void = "Void"
 // Stored ends the internal name of a struct that has other fields than the
 // type it stores.
 const Stored = "~"
+
+// OfParameter stands between a function and a parameter in the name of the constant
+// that this is if a call does not give it.
+const OfParameter = ":"
+
+// ConstantNamed is how a message calls a constant by its name.
+func ConstantNamed(name string) string {
+	if of, param, ok := strings.Cut(name, OfParameter); ok {
+		param, _, _ = strings.Cut(param, "'")
+		return "the value that " + of + " has for " + param
+	}
+	return "the constant " + name
+}
 
 // Several begins the names of the records that the language has for several values
 // that a function gives. The number of these ends it.

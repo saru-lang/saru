@@ -20,12 +20,19 @@ const (
 	ARM64 Machine = 183
 )
 
+// Address says where in memory the code of a program begins.
+func Address(machine Machine) uint64 { return base + uint64(start(machine)) }
+
+func start(machine Machine) int {
+	if machine == X86 {
+		return (header + 31) &^ 31 // the code has places that are multiples of 32
+	}
+	return header
+}
+
 // Executable wraps position-independent code that begins at its entry.
 func Executable(code []byte, machine Machine) []byte {
-	start := header
-	if machine == X86 {
-		start = (header + 31) &^ 31 // the code has places that are multiples of 32
-	}
+	start := start(machine)
 	var b bytes.Buffer
 	put := func(vs ...any) {
 		for _, v := range vs {

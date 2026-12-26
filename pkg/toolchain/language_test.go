@@ -37,6 +37,7 @@ func TestLanguageExamples(t *testing.T) {
 		{"spec.sa": "fn go(n: int) -> r: int:\n    ensure r >= 0\n", "a.sa": find("type Request") + "impl go(n: int) -> int:\n    rs = routes()\n    return len(answer(rs, Request(\"/\", \"\"))) + n % 2\n"},
 		{"spec.sa": find("use std.slices"), "a.sa": "impl countIf[T](xs: List[T], wanted: fn(T) -> bool) -> int:\n    mut n = 0\n    for i in range(len(xs)):\n        invariant n == countIf(xs[:i], wanted) and 0 <= n <= i\n        n += 1 if wanted(xs[i]) else 0\n    return n\n"},
 		{"a.sa": find("fn shorter")},
+		{"spec.sa": find("const day"), "a.sa": "impl connect(host: Bytes, port: int, limits: Limits) -> int:\n    return squares[limits.most % 256] % 10 + len(host) % 2 + port % 2\n"},
 		{"spec.sa": find("type Problem")},
 		{"spec.sa": find("type Queue"), "a.sa": find("pub impl Queue")},
 		{
