@@ -508,6 +508,7 @@ func (b *builder) renumber() {
 			if v.Op >= Add && v.Op <= Ule && v.Size == 0 && v.Op != High && v.Op != Neg && v.Op != Ror && v.Op != Without && v.Op != XorRor && v.Op != Rev && v.Op != AddShl && v.Op != MulAdd && v.Op != MulSub {
 				b.here = v.Place
 				if r := b.op(v.Op, v.Args[0], v.Args[1]); r != v {
+					r.Ranged = r.Ranged || v.Ranged && r.Op == Ult
 					v.same = r
 				}
 			} else {
@@ -535,7 +536,7 @@ func (b *builder) renumber() {
 				first := known[k]
 				for at := first; at != 0; at = seen[at-1].next {
 					if e := seen[at-1].v; e.Block.over(x) {
-						w.same = e
+						w.same, e.Ranged = e, e.Ranged && w.Ranged
 						break
 					}
 				}
