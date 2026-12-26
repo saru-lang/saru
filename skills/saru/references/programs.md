@@ -248,7 +248,8 @@ fn about(r: http.Request) -> http.Response:
           decreases size(self)
           served = self.to.serve(r, client, mut talk)
           status = talk.status()
-          log.print(f"{r.method} {r.path} {status.value if status is Some else 0}")
+          asked: bytes = f"{r.method} {r.path}"
+          log.print(f"{strconv.quote(asked)} {status.value if status is Some else 0}")
           return served
   ```
 

@@ -25,46 +25,12 @@ impl coded(s: bytes) -> bytes:
             assert coded(s[:i + 1]) == coded(s[:i]) + ['=', capital(c // 16), capital(c % 16)]
     return out
 
-impl codedFrom(s: bytes, i: int, n: int) -> bytes:
-    if i < 0 or i >= len(s):
-        return ""
-    mut out: bytes = []
-    mut k = i
-    mut used = n
-    while k < len(s):
-        invariant 0 <= k
-        invariant out + codedFrom(s, k, used) == codedFrom(s, i, n)
-        decreases len(s) - k
-        size = utf8.charAt(s, k).size
-        next = coded(s[k:k + size])
-        proof:
-            codedLen(s[k:k + size])
-        assert len(next) <= 12
-        if used > 0 and used > wordLimit - len(next):
-            assert codedFrom(s, k, used)
-                == "?= =?utf-8?q?" + next + codedFrom(s, k + size, len(next))
-            out.append("?= =?utf-8?q?")
-            out.append(next)
-            k += size
-            used = len(next)
-        else:
-            assert codedFrom(s, k, used) == next + codedFrom(s, k + size, used + len(next))
-            out.append(next)
-            k += size
-            used += len(next)
-    assert codedFrom(s, k, used) == ""
-    return out
-
-pub impl encodeWords(s: bytes) -> bytes:
-    if needsNone(s):
-        return s.clone()
-    mut out: bytes = []
-    out.append("=?utf-8?q?")
+fn appendCoded(mut out: bytes, s: bytes):
+    ensure out == old(out) + codedFrom(s, 0, 0)
     mut k = 0
     mut used = 0
     while k < len(s):
-        invariant 0 <= k
-        invariant out + codedFrom(s, k, used) + "?=" == "=?utf-8?q?" + codedFrom(s, 0, 0) + "?="
+        invariant 0 <= k and out + codedFrom(s, k, used) == old(out) + codedFrom(s, 0, 0)
         decreases len(s) - k
         size = utf8.charAt(s, k).size
         next = coded(s[k:k + size])
@@ -84,8 +50,47 @@ pub impl encodeWords(s: bytes) -> bytes:
             k += size
             used += len(next)
     assert codedFrom(s, k, used) == ""
+
+pub impl encodeWords(s: bytes) -> string:
+    if needsNone(s):
+        proof:
+            string.asciiIsText(s)
+        return string.ofValid(s.clone())
+    mut out: bytes = "=?utf-8?q?"
+    appendCoded(mut out, s)
     out.append("?=")
-    return out
+    proof:
+        codedFromAscii(s, 0, 0)
+        string.asciiIsText("=?utf-8?q?")
+        string.asciiIsText("?=")
+        string.joinedIsText("=?utf-8?q?", codedFrom(s, 0, 0))
+        string.joinedIsText("=?utf-8?q?" + codedFrom(s, 0, 0), "?=")
+    return string.ofValid(out)
+
+lemma codedFromAscii(s: bytes, i: int, n: int):
+    require all(0 <= c < 256 for c in s)
+    ensure string.isText(codedFrom(s, i, n))
+    decreases len(s) - i
+    if i < 0 or i >= len(s):
+        string.asciiIsText("")
+    else:
+        size = utf8.charAt(s, i).size
+        next = coded(s[i:i + size])
+        codedAscii(s[i:i + size])
+        string.asciiIsText("?= =?utf-8?q?")
+        string.joinedIsText("?= =?utf-8?q?", next)
+        codedFromAscii(s, i + size, len(next))
+        codedFromAscii(s, i + size, n + len(next))
+        string.joinedIsText("?= =?utf-8?q?" + next, codedFrom(s, i + size, len(next)))
+        string.joinedIsText(next, codedFrom(s, i + size, n + len(next)))
+
+lemma codedAscii(s: bytes):
+    require all(0 <= c < 256 for c in s)
+    ensure all(0 <= c < 0x80 for c in coded(s)) and string.isText(coded(s))
+    decreases len(s)
+    if len(s) > 0:
+        codedAscii(s[:len(s) - 1])
+    string.asciiIsText(coded(s))
 
 impl uncoded(s: bytes, i: int) -> Option[bytes]:
     if i < 0 or i >= len(s):

@@ -14,7 +14,7 @@ import (
 const loggers = `use std::log::syslog
 use std::net
 
-fn sent(take w: Result[syslog.Writer, errors.Problem], text: bytes) -> bool:
+fn sent(take w: Result[syslog.Writer, errors.Problem], text: string) -> bool:
     ensure true
     match take w:
         case Ok(given):
