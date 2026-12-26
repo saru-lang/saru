@@ -115,7 +115,6 @@ func library(name string) (*frontend.Package, error) {
 }
 
 func CheckWith(dir string, o Options) (*Result, error) {
-	fn := o.Only
 	root, err := packages.Load(dir)
 	own := strings.HasPrefix(dir, "std.")
 	if own {
@@ -124,9 +123,15 @@ func CheckWith(dir string, o Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	return checkPackage(root, own, o)
+}
+
+// checkPackage checks what was loaded. own says that it is a module that saru carries.
+func checkPackage(root *frontend.Package, own bool, o Options) (*Result, error) {
+	fn := o.Only
 	root.Entry = o.Entry
 	stdShown := std.Embedded() || o.Entry == ""
-	root.Shown = stdShown && !own
+	root.Shown = stdShown && !root.Std
 	r := &Result{Diagnostics: []*core.Diagnostic{}}
 	prog, d := frontend.Load(root, std.Module)
 	if d != nil {

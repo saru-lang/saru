@@ -24,3 +24,10 @@ Feature: Times and lengths of time
     Given a record with a moment and a length of time in it
     When a program writes it as JSON and reads that
     Then it has the same record, to the nanosecond
+
+  @time/in-a-text
+  Scenario: A length of time stands in a text as people write it
+    Given a program that writes a length of time and a moment into a text with values
+    When it runs
+    Then the text has "1m30s" and "2026-12-23T19:04:05Z"
+    And a promise about that text says the same

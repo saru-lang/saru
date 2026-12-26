@@ -1547,7 +1547,14 @@ func TestMutants(t *testing.T) {
 				t.Fatal(err)
 			}
 			files := root.Files
-			if _, d := frontend.Load(&frontend.Package{Files: files, Data: root.Data}, std.Module); d != nil {
+			changed := func(files map[string]string) *frontend.Package {
+				p := &frontend.Package{Files: files, Data: root.Data}
+				if path := strings.TrimPrefix(dir, "../../"); strings.HasPrefix(path, "std/") {
+					p.Std, p.Path = true, path
+				}
+				return p
+			}
+			if _, d := frontend.Load(changed(files), std.Module); d != nil {
 				t.Fatal(d) // then the mutants would be refused for nothing
 			}
 			var mutants []map[string]string
@@ -1574,18 +1581,13 @@ func TestMutants(t *testing.T) {
 			order = order[:min(sample, len(order))]
 			refused := 0
 			for _, i := range order {
-				all := maps.Clone(root.Data)
-				if all == nil {
-					all = map[string]string{}
-				}
-				maps.Copy(all, mutants[i])
-				if r, err := CheckWith(write(t, all), Options{First: true}); err != nil {
+				if r, err := checkPackage(changed(mutants[i]), false, Options{First: true}); err != nil {
 					t.Fatal(err)
 				} else if !r.OK {
 					refused++
 					continue
 				}
-				prog, _ := frontend.Load(&frontend.Package{Files: mutants[i], Data: root.Data}, std.Module)
+				prog, _ := frontend.Load(changed(mutants[i]), std.Module)
 				for _, f := range prog.Fns {
 					if f.Implements == nil || f.Proof || core.Foreign(f.Pos.File) {
 						continue

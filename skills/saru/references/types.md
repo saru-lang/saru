@@ -193,6 +193,20 @@ Now `now + 5 * second` is a `Time`, and `now - began > 30 * second` compares two
 - An operator says with `return` what it gives. It only reads both sides, and cannot use the system or wait. A type that stands for a number or a list has the operators of these in promises, so its methods have to give just that, as `ensure result == self + b`.
 - Code for any type gets an operator from an interface of its own that asks for the method, such as `fn plus(self, b: Self) -> Self`, and can state laws about it. Those of `std.ops` leave open what stands on the right, so nothing is known of a `T` by them. The order of a `T` is written `a.before(b)`, because `<` between floats is another one.
 
+## Values in a text
+
+`f"paid {m}"` writes what the type of `m` gives with the method `text` of `strconv.Written`, in promises and code alike:
+
+```python
+use std.strconv
+
+type Money(cents: int) implements strconv.Written:
+    fn text(self) -> Bytes:
+        return f"{self.cents // 100}.{self.cents % 100 // 10}{self.cents % 10}"
+```
+
+`bool`, `time.Time` and `time.Duration` have it, as in `f"took {time.ticks() - began}"`, which writes `took 1m30s`. It is for a type with one obvious text. For the fields of any value there is `fmt.show`.
+
 ## Values of different types in one place
 
 The name of an interface is also a type. A variable, field, parameter or list of that type holds values of every type that implements the interface. In `spec.sa`:
