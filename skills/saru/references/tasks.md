@@ -145,7 +145,7 @@ A program in which every task waits for another, and no time, file or thread can
 
 `t = start alone f(x)` gives the task a thread of the system for itself. All that `f` calls and waits for happens on that thread. Tasks that `f` starts are ordinary ones.
 
-A task keeps its processor until it waits or ends. When as many tasks as there are processors compute for a second, the others stand still for that second, and so do their timers and connections. `alone` is for what has to go on meanwhile, such as sound.
+Tasks that compute for long share the processors with the others: when a connection or a timer waits, one of them makes room within a few milliseconds. `alone` is for what must not wait even that long, such as sound.
 
 ## Memory
 

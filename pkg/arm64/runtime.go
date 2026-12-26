@@ -376,3 +376,29 @@ func (c *compiler) Interrupted() {
 	c.Ldr(3, 2, pc)
 	c.Ldr(4, 2, link)
 }
+
+func (c *compiler) Moment() native.Moment {
+	first := 2
+	if c.Linux {
+		first = 23
+	}
+	// Behind the registers come the stack, the place in the program and the flags.
+	return native.Moment{Result: first, Program: first + 32, Thread: first + 28, Words: [][2]int{{first, 28}, {first + 29, 5}}}
+}
+
+func (c *compiler) Floating(at int, out bool) int {
+	first := 36 // the 32 vectors, and the two words for how to compute
+	if c.Linux {
+		first = 59
+	}
+	for i := range 65 {
+		if out {
+			c.Ldr(3, 2, first+i)
+			c.Str(3, 4, at+i)
+		} else {
+			c.Ldr(3, 4, at+i)
+			c.Str(3, 2, first+i)
+		}
+	}
+	return at + 65
+}

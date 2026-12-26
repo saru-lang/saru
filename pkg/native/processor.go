@@ -261,6 +261,12 @@ type Runtime interface {
 	// 4 where the function it was in returns to if that calls no other. What
 	// the system says of the program is at register 2.
 	Interrupted()
+	// Moment says where the registers of a task are then. Floating moves those
+	// for floats and vectors between there and the words at register 4, from the
+	// one given on: to these words if out, and else back. The result is the word
+	// after the last one.
+	Moment() Moment
+	Floating(at int, out bool) int
 	// Library calls a function of the library of macOS, and Ask does so with the
 	// arguments of a call in place and gives its result like Invoke.
 	Library(name string)
@@ -289,6 +295,8 @@ const (
 	SysDirectory
 	SysClosing
 	SysProgram
+	SysThread // what the system calls this thread
+	SysTell   // sends one a signal
 )
 
 // Float says that a register holds floats.

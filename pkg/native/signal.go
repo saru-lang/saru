@@ -36,7 +36,7 @@ func (c *Compiler) uses(sym string) bool {
 }
 
 // handles says whether signals come to the program.
-func (c *Compiler) handles() bool { return c.profiled || c.heeds }
+func (c *Compiler) handles() bool { return c.profiled || c.heeds || c.Tasked }
 
 // listen makes the page.
 func (c *Compiler) listen() {

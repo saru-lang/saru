@@ -19,6 +19,9 @@ use std.internal.machine
 #   the thread is kept over leave().
 # - Who adds work first makes it visible and then looks for sleepers. Who goes
 #   to sleep first says so and then looks for work. One of them sees the other.
+# - A task that keeps its processor while others wait is cut: it leaves in the
+#   middle of its code, but never in that of the scheduler or the runtime. So it
+#   holds no lock then, and nothing that belongs to the thread.
 
 const ever = 9223372036854775807
 
@@ -57,7 +60,10 @@ const childAt = 34  # a task to begin while another one waits for it
 const stackAt = 35  # a large one to use again
 const allAt = 36
 const aloneAt = 37  # 1 for a thread that belongs to one task at a time, and guards
-const roundsAt = 38
+const awayAt = 38  # 1 during a call of the system that may take long
+const seenAt = 39  # the task that the guard has seen there
+# The next two words belong to std.internal.machine, and so do those from 128 on.
+
 # What others change seldom.
 const asleepAt = 64
 const belowAt = 65  # the next one of those that sleep
@@ -100,7 +106,8 @@ const stackSpare = 1048576  # for code that does not look whether there is room
 const stackLast = 1048575  # the last word
 const pageSize = 65536
 const guards = 2
-const watch = 10000  # microseconds
+const watch = 2000  # microseconds
+const turns = 5  # how many times that a task may run while others wait
 const patience = 40  # microseconds to look for work before a thread sleeps
 
 fn hold(at: int):
@@ -167,10 +174,15 @@ impl start(task: int):
     push(machine.get(shared, sharedAt) if machine.get(worker, aloneAt) != 0 else worker, task)
     call(shared)
 
-# Wakes a worker if there is one for whom there may be work.
+# Wakes a worker if there is one for whom there may be work. If all are awake, the
+# guard sees to it that none keeps others waiting.
 fn call(shared: int):
-    if machine.observe(shared, seekingAt) == 0 and machine.observe(shared, seatsAt) > 0:
+    if machine.observe(shared, seekingAt) != 0:
+        return
+    if machine.observe(shared, seatsAt) > 0:
         rouse(shared)
+    elif machine.observe(shared, alertAt) == 0 and machine.get(shared, fullAt) == 0:
+        alert(shared)
 
 # The same, but only if there is something that no worker has taken.
 fn offer(shared: int):
@@ -321,9 +333,8 @@ fn loop(shared: int, worker: int, begin: int):
 # system and from threads that belong to one task.
 fn lookAround(shared: int, worker: int, t: int) -> int:
     mut out = t
-    if machine.observe(shared, watchedAt) > 0 and machine.swap(shared, pollingAt, 1) == 0:
-        ready = poll(shared, worker, 0)
-        machine.release(shared, pollingAt, 0)
+    if machine.observe(shared, watchedAt) > 0:
+        ready = ask(shared, worker)
         if ready != 0:
             if out == 0:
                 out = ready
@@ -336,6 +347,14 @@ fn lookAround(shared: int, worker: int, t: int) -> int:
     if out == 0:
         out = steal(machine.get(shared, sharedAt))
     return out
+
+# Gives a task for which the system has something, or 0.
+fn ask(shared: int, worker: int) -> int:
+    if machine.observe(shared, watchedAt) <= 0 or machine.swap(shared, pollingAt, 1) != 0:
+        return 0
+    ready = poll(shared, worker, 0)
+    machine.release(shared, pollingAt, 0)
+    return ready
 
 # Says who goes on with a task that waited: the worker at hand if it is the
 # result, or another one if that is 0.
@@ -431,6 +450,8 @@ fn work(shared: int, worker: int, t: int) -> int:
         machine.put(worker, runningAt, 0)
         waiter = machine.swap(ended, stateAt, done)
         return hand(shared, worker, waiter) if waiter != begun else 0
+    if place == machine.cut:
+        return postpone(shared, worker, record)
     machine.put(record, placeAt, place)
     awaited = machine.get(worker, awaitedAt)
     child = machine.get(worker, childAt)
@@ -440,6 +461,14 @@ fn work(shared: int, worker: int, t: int) -> int:
     if machine.exchange(awaited, stateAt, begun, record) == begun:
         return 0
     return record
+
+# Puts a task that was cut behind all others. The result is one that waits for the
+# system, whose time has come, or 0.
+fn postpone(shared: int, worker: int, record: int) -> int:
+    machine.put(record, placeAt, machine.parted())
+    machine.put(worker, runningAt, 0)
+    push(machine.get(shared, sharedAt), record)
+    return ask(shared, worker)
 
 # Runs a task on a stack of its own.
 fn launch(shared: int, worker: int, t: int) -> int:
@@ -558,25 +587,47 @@ fn found(shared: int, seeking: bool):
 # A worker that got a task from the queue of the system soon asks again, so none
 # is woken for that. But the task may take long, or the worker finds others. For
 # this there is a guard, a thread that looks now and then whether somebody has
-# asked, as long as nobody does.
+# asked, as long as nobody does. It also cuts a task that runs for long while
+# others wait: at once if they wait for the system, which nobody asks, and after
+# some turns if they wait for a processor.
 fn guard(shared: int):
     ensure false
     mut last = 0
     while true:
-        machine.rest(shared, alertAt, 1, watch)
+        for k in range(turns):
+            machine.rest(shared, alertAt, 1, watch)
+            if machine.observe(shared, seatsAt) <= 0 and unasked(shared):
+                cutLong(shared)
         asked = machine.observe(shared, askedAt)
-        if asked == last:
+        if waiting(shared) and machine.observe(shared, seatsAt) <= 0:
+            cutLong(shared)
+        elif asked == last:
             if unasked(shared):
                 call(shared)
             else:
                 before = machine.swap(shared, alertAt, 0)
-                if unasked(shared):
+                if unasked(shared) or waiting(shared):
                     machine.release(shared, alertAt, 1)
                 while true:
                     if machine.observe(shared, alertAt) != 0:
                         break
                     machine.sleep(shared, alertAt, 0)
         last = asked
+
+# Cuts the tasks that already ran when the guard looked the last time.
+fn cutLong(shared: int):
+    mut worker = machine.observe(shared, firstAt)
+    while true:
+        if worker == 0:
+            return
+        t = machine.observe(worker, runningAt)
+        busy = machine.observe(worker, asleepAt) == 0
+            and machine.observe(worker, awayAt) == 0
+            and machine.observe(shared, pollerAt) != worker
+        if t != 0 and busy and t == machine.get(worker, seenAt):
+            machine.nudge(worker)
+        machine.put(worker, seenAt, t)
+        worker = machine.get(worker, peerAt)
 
 # Says that nobody asks the system for the tasks that wait for it.
 fn alert(shared: int):
@@ -591,7 +642,9 @@ fn alert(shared: int):
     if machine.hire(worker) != 0:
         machine.put(shared, guardAt, 0)
         machine.release(shared, alertAt, 0)
-        call(shared)
+        if machine.observe(shared, seekingAt) == 0 and machine.observe(shared, seatsAt) > 0:
+            rouse(shared)
+        machine.put(shared, fullAt, 1)
 
 # Whether tasks wait for the system and no worker asks for them.
 fn unasked(shared: int) -> bool:
