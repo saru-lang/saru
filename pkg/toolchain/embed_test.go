@@ -113,13 +113,13 @@ func TestPackageEmbeds(t *testing.T) {
 	})
 	add(t, dir, "example.com/num@1.0.0", "")
 	accept(t, dir)
-	sums := text(t, filepath.Join(dir, "saru.sum"))
+	sums := text(t, filepath.Join(dir, "saru.lock"))
 	files["data/a"] = "z"
 	f.release("example.com/num", "1.0.1", files)
 	add(t, dir, "example.com/num@1.0.1", "")
 	accept(t, dir)
 	first := func(s string) string { return s[strings.Index(s, "sha256:"):] }
-	if first(sums) == first(text(t, filepath.Join(dir, "saru.sum"))) {
+	if first(sums) == first(text(t, filepath.Join(dir, "saru.lock"))) {
 		t.Error("another file, and the same digest")
 	}
 }

@@ -2,24 +2,39 @@
 
 ## Packages
 
-`saru.mod` lists the packages that a package uses:
+`saru.toml` says what a package is and what it needs:
 
+```toml
+[package]
+name = "weather"
+saru = "0.4.0"
+
+[dependencies]
+toml = "github.com/owner/saru-toml 1.2.0"   # from git tag v1.2.0
+shapes = "../shapes"                        # on this machine
+
+[replace]
+"github.com/owner/base" = "../base"
 ```
-toml = github.com/owner/saru-toml 1.2.0   # from git tag v1.2.0
-shapes = ../shapes                        # on this machine
-```
 
-`saru add DIR github.com/owner/saru-toml` writes the first line with the newest version, and `@1.2.0` after the source chooses one. `--as NAME` chooses the name. `use toml` then gives the names of the package's main directory as `toml.NAME`, and `use toml.dates` those of its directory `dates/`.
+- `name` is what `saru add` calls the package where nobody chooses another name.
+- `saru` is the version of Saru that the package was written for. An older one refuses the package. Any other tries, and names that version if something in the package is wrong.
+- `[dependencies]` has what the package itself needs, by the name that `use` lines begin with. `use toml` gives the names of the package's main directory as `toml.NAME`, and `use toml.dates` those of its directory `dates/`.
+- `[replace]` puts a directory or `"SOURCE VERSION"` in the place of a package wherever it is needed, also by other packages, such as a repaired copy. It counts only in the package at hand.
 
-`saru.sum` has a digest of each version of each package from elsewhere that is needed, directly or through another package, also through one in a `../` directory:
+All of it can be left out, and a package that needs no other can do without the file. It takes these keys and no others, with texts in double quotes.
+
+`saru add DIR github.com/owner/saru-toml` writes the line for a package with its newest version, and `@1.2.0` after the source chooses one. `--as NAME` chooses the name.
+
+`saru.lock` has a digest of each version of each package from elsewhere that is needed, directly or through another package, also through one in a `../` directory:
 
 ```
 github.com/owner/saru-toml 1.2.0 sha256:4f0c...
 ```
 
-Only `saru add` writes it, and it belongs in the repository next to `saru.mod`. A digest says what the version held when it was first added. `check`, `run`, `build` and `perf` refuse a package that has no line there or has another digest, and `add` never replaces the digest of a version that is still needed.
+Only `saru add` writes it, and it belongs in the repository next to `saru.toml`. A digest says what the version held when it was first added. `check`, `run`, `build` and `perf` refuse a package that has no line there or has another digest, and `add` never replaces the digest of a version that is still needed.
 
-After a change to a `saru.mod` by hand, `saru add` brings `saru.sum` up to date. Name a package that is listed already, by its `../` path or as `SOURCE@VERSION` with the version it has, so that no version changes.
+After a change to a `saru.toml` by hand, `saru add` brings `saru.lock` up to date. Name a package that is listed already, by its `../` path or as `SOURCE@VERSION` with the version it has, so that no version changes.
 
 - Versions with the same first number promise to be compatible, and below 1.0.0 those with the same second number. When several packages need versions of one package that are compatible, all get the newest of these. Versions that are not compatible exist side by side, with types of their own.
 - To publish a version, push a tag such as `v1.2.0`. A package that others fetch cannot need a `../` path.
@@ -46,7 +61,7 @@ fn main(args: List[Bytes]) -> Result[Void, errors.Problem]:
 
 `saru run DIR ARGUMENTS` proves and runs it, and `saru build DIR` writes an executable. `saru perf` with the arguments of `run` shows which lines take the time. Time spent in the runtime, such as copying or growing a sequence, counts for the line that caused it. An input that keeps the program busy for 50 ms or more gives the clearest picture.
 
-Several programs that share code are directories next to each other, whose `saru.mod` names the library, as in `stock = ../stock`. A program can also lie in a directory of the library itself, whose `saru.mod` then says `stock = ..`.
+Several programs that share code are directories next to each other, whose `saru.toml` names the library, as in `stock = "../stock"`. A program can also lie in a directory of the library itself, whose `saru.toml` then says `stock = ".."`.
 
 ## Files in a program
 

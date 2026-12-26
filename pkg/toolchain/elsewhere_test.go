@@ -249,8 +249,8 @@ func TestTypesOfOtherPackagesInThoseOfTheLibrary(t *testing.T) {
 	put(t, dir, map[string]string{
 		"fake/spec.sa": fakeSpec, "fake/fake.sa": fakeImpl,
 		"things/spec.sa": rankSpec, "things/things.sa": rankImpl,
-		"asks/saru.mod": "fake = ../fake\n", "asks/main.sa": usesFake,
-		"holds/saru.mod": "things = ../things\n", "holds/main.sa": usesRanks,
+		"asks/saru.toml": "[dependencies]\nfake = \"../fake\"\n", "asks/main.sa": usesFake,
+		"holds/saru.toml": "[dependencies]\nthings = \"../things\"\n", "holds/main.sa": usesRanks,
 	})
 	accept(t, filepath.Join(dir, "asks"))
 	accept(t, filepath.Join(dir, "holds"))
