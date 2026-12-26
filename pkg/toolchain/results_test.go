@@ -538,7 +538,9 @@ impl run(n: int) -> Bytes:
 
 func TestParametersWithoutAName(t *testing.T) {
 	t.Parallel()
-	runsAlike(t, "fn run(n: int) -> int:\n    ensure result == n\n", `impl run(n: int) -> int:
+	runsAlike(t, "fn run(n: int) -> int:\n    ensure result == n\n", `use std.time
+
+impl run(n: int) -> int:
     return third(1, 2, n)
 
 fn third(_: int, _: int, n: int) -> int:
@@ -546,7 +548,7 @@ fn third(_: int, _: int, n: int) -> int:
     _, inbox = channel[int](3)
     _ = second(1, n)
     for _ in range(2):
-        _ = inbox.receive(1)
+        _ = inbox.receive(time.millisecond)
     return n
 
 fn second(_: int, n: int) -> int:
