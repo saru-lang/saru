@@ -86,6 +86,8 @@ type Traits struct {
 	Pushes int
 	// Zero says that there is a register with the number 0.
 	Zero bool
+	// Origin is where the code of a program for Linux begins in memory.
+	Origin uint64
 	// Extra is how many words the processor wants for itself behind the state
 	// of each heap.
 	Extra int
@@ -116,6 +118,8 @@ type Instructions interface {
 	Finish() (code []byte, at func(int) int, err error)
 	Word(n uint64)            // 8 bytes that are data, ahead of a function
 	Bytes(label, data string) // between functions
+	// Far loads the address of what Static has a label for.
+	Far(d Reg, label string)
 	// Settle comes between functions, for processors whose jumps do not reach
 	// everywhere, and behind the last one with the size of what follows.
 	Settle(size int)

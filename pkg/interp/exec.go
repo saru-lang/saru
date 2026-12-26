@@ -49,7 +49,12 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 		return m.copied(v)
 	case core.Borrow, core.Shown:
 		return m.run(e.Args[0], at)
-	case core.Eq, core.Ne, core.Len, core.Is, core.Hash:
+	case core.Hash:
+		if m.fixed {
+			fail(e.Pos, "a hash is another number in each run")
+		}
+		return pure(e, []*Value{m.look(e.Args[0], at)})
+	case core.Eq, core.Ne, core.Len, core.Is:
 		args := make([]*Value, len(e.Args))
 		for i, a := range e.Args {
 			args[i] = m.look(a, at)
@@ -94,6 +99,9 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 		f := m.prog.Fn(e.Name)
 		if f.Extern || slices.ContainsFunc(f.Params, func(p core.Param) bool { return p.Ghost }) {
 			panic(errPromised)
+		}
+		if f.Constant {
+			return m.constant(f.Name, func() *Value { return m.call(f, nil) })
 		}
 		args := make([]*Value, len(e.Args))
 		for i, a := range e.Args {

@@ -217,6 +217,13 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 	c.in(t.decl.context(args), func() {
 		c.bounds(t.Pos, t.params, args, c.at)
 		c.signature(f, t)
+		if !t.Proof && !t.nameless {
+			for i, q := range c.asks(t) {
+				if i < len(f.Params) {
+					f.Params[i].Default = q.Default
+				}
+			}
+		}
 		if t.implements != nil {
 			c.implements(f, t)
 		}
@@ -950,7 +957,7 @@ func (c *checker) steady(pos core.Pos, run func()) {
 	n := len(c.hoisted)
 	run()
 	for _, h := range c.hoisted[n:] {
-		if c.prog.Owns(h.Type) || !fixed(h.Expr) {
+		if c.prog.Owns(h.Type) || !fixed(h.Expr) && !c.constant(h.Expr) {
 			core.Fail(pos, "nested-call", "a value that is lent here needs a name; give it one in a statement of its own")
 		}
 	}
@@ -1209,7 +1216,9 @@ func (c *checker) stmt(s *core.Stmt) {
 		if (s.Expr == nil) != (c.fnc.Result.Kind == core.Unit) {
 			core.Fail(s.Pos, "type", "this function returns %s", c.fnc.Result)
 		}
-		if s.Expr != nil {
+		if s.Expr != nil && c.fnc.Constant {
+			s.Expr = c.lasting(s.Expr, c.fnc.Result)
+		} else if s.Expr != nil {
 			s.Expr = c.outermost(s.Expr, c.fnc.Result)
 		}
 		for n := range c.live {
@@ -1556,6 +1565,9 @@ func (c *checker) writable(e *core.Expr, b *binding) {
 	if b.ghost {
 		core.Fail(e.Pos, "ghost", "%s exists only in proofs", e.Name)
 	}
+	if !b.mut && strings.HasPrefix(e.Name, ".held") {
+		core.Fail(e.Pos, "immutable", "only what a variable has can change, and this is a constant or what a call gives; clone it into a variable first")
+	}
 	if !b.mut {
 		core.Fail(e.Pos, "immutable", "%s is not declared mut", e.Name)
 	}
@@ -1590,9 +1602,13 @@ func (c *checker) changes(e *core.Expr) {
 
 // named resolves a name that is no variable: a constant or a constructor
 // without fields, perhaps of another module.
-func (c *checker) named(e *core.Expr) {
+func (c *checker) named(e *core.Expr, machine bool) {
 	c.here = e.Pos
 	name := e.Name
+	if of, short, ok := strings.Cut(name, apartBy); ok && e.Kind == core.Var && e.Index == spelled {
+		c.puts(e, c.mods[of], short, machine) // a value that a call leaves out
+		return
+	}
 	switch {
 	case e.Kind == core.Field && e.Args[0].Kind == core.Var && c.scope[e.Args[0].Name] == nil:
 		of := e.Args[0].Name
@@ -1611,16 +1627,25 @@ func (c *checker) named(e *core.Expr) {
 		if c.shown(mod, short); mod == c.at.mod {
 			c.promise(short)
 		}
-		if n.Kind == core.Num && n.Num.Sign() < 0 {
-			e.Kind, e.Name = core.Neg, ""
-			e.Args = []*core.Expr{{Kind: core.Num, Pos: e.Pos, Num: new(big.Int).Neg(n.Num)}}
-		} else {
-			e.Kind, e.Name, e.Num, e.Args = n.Kind, n.Name, n.Num, nil
-		}
+		c.puts(e, mod, short, machine)
 		return
 	}
 	if _, ok := c.variants[mod.full(short)]; ok {
 		e.Kind, e.Name, e.Args = core.Call, name, nil
+	}
+}
+
+// puts puts the constant of a module in the place of e.
+func (c *checker) puts(e *core.Expr, mod *module, name string, machine bool) {
+	if k := mod.made[name]; k != nil {
+		c.gives(e, k, machine)
+		return
+	}
+	if n := mod.consts[name]; n.Kind == core.Num && n.Num.Sign() < 0 {
+		e.Kind, e.Name, e.Index = core.Neg, "", 0
+		e.Args = []*core.Expr{{Kind: core.Num, Pos: e.Pos, Num: new(big.Int).Neg(n.Num)}}
+	} else {
+		e.Kind, e.Name, e.Index, e.Num, e.Args = n.Kind, n.Name, 0, n.Num, nil
 	}
 }
 

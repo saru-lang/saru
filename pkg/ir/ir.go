@@ -60,6 +60,7 @@ const (
 	Load    // from Args[0] + Args[1] << Shift + Imm; there may be no Args[1]
 	Store   // Args[0] at Args[1] + Args[2] << Shift + Imm
 	Data    // the address of the constant bytes Sym
+	Static  // the address of what Sym says, as Laid reads it, which has places of its own in it
 	Seed    // a number that is chosen when the program starts, or what the processor can do if Imm is 1
 	Slot    // the address of Imm bytes in the frame
 	Code    // the address of the function Sym
@@ -106,7 +107,7 @@ const (
 )
 
 var names = [...]string{"none", "const", "param", "phi", "add", "sub", "mul", "high", "div", "mod", "and", "or", "xor", "shl", "shr", "asr", "neg",
-	"ror", "without", "xorror", "rev", "addshl", "muladd", "mulsub", "addult", "addwith", "subwith", "over", "eq", "ne", "lt", "le", "ult", "ule", "in", "select", "load", "store", "data", "seed", "slot", "code", "call", "result", "alloc",
+	"ror", "without", "xorror", "rev", "addshl", "muladd", "mulsub", "addult", "addwith", "subwith", "over", "eq", "ne", "lt", "le", "ult", "ule", "in", "select", "load", "store", "data", "static", "seed", "slot", "code", "call", "result", "alloc",
 	"free", "grow", "copy", "same", "digest", "scan", "map", "fill", "fold", "decimal", "repunit", "mask", "low", "clear", "ones", "flip", "udiv", "umod", "start", "machine",
 	"fadd", "fsub", "fmul", "fdiv", "fneg", "fabs", "fsqrt", "ffloor", "fceil", "fma", "fof", "flt", "fle", "fnan", "trunc", "plain", "round"}
 

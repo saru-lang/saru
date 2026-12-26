@@ -237,6 +237,7 @@ type random struct {
 	gives    string
 	loops    int
 	budget   int
+	nameless bool // a function without a name is being written, which copies nothing
 }
 
 // randomProgram writes small functions, each of which may call those before it.
@@ -268,6 +269,13 @@ type Size(n: int, m: int) implements cmp.Ordered, ops.Minus, ops.Negative, ops.P
         pass
 type Shape = Dot | Line(a: int, b: int) | Box(p: Point, n: int) | Many(of: List[int])
 type Turn = fn(int) -> int
+const table = [3, 1, 4, 1, 5, 926, 535, -8]
+const words = ["key", "", "desc", "a constant that is a little longer than the others"]
+const shapes = [Box(Point(1, 2, true), 3), Many(table), Line(7, -7), Dot, Many([])]
+const turns: List[Turn] = [bump, fn(n) = (n * 3) % 1001]
+const scenes: List[Scene] = [Leaf(4), Group([Leaf(2), Lit(bump, table)], bump)]
+fn moved(n: int, by: int = 3, of: List[int] = table, s: Shape = Line(1, 2)) -> int:
+    return (n + by + len(of) + (s.a if s is Line else 0)) % 1001
 interface Scene:
     fn seen(self, n: int) -> int
 type Leaf(n: int) implements Scene:
@@ -960,6 +968,22 @@ func (g *random) value(kind string, depth int) string {
 		}
 		return "(" + strings.Join(of, ", ") + ")"
 	}
+	if !g.nameless && g.Intn(8) == 0 {
+		switch kind {
+		case "int":
+			return pickOf(g, "moved("+g.value(kind, 0)+")", "moved("+g.value(kind, 0)+", s = shapes[1])", fmt.Sprintf("table[%d]", g.Intn(8)))
+		case "List[int]":
+			return "table.clone()"
+		case "Bytes":
+			return fmt.Sprintf("words[%d].clone()", g.Intn(4))
+		case "Shape":
+			return fmt.Sprintf("shapes[%d].clone()", g.Intn(5))
+		case "Turn":
+			return fmt.Sprintf("turns[%d].clone()", g.Intn(2))
+		case "Scene":
+			return fmt.Sprintf("scenes[%d].clone()", g.Intn(2))
+		}
+	}
 	old, ok := g.some(kind, false)
 	ok = ok && g.Intn(2) == 0
 	switch kind {
@@ -1037,8 +1061,8 @@ func (g *random) value(kind string, depth int) string {
 // it.
 func (g *random) function() string {
 	vars, routines := g.vars, g.routines
-	defer func() { g.vars, g.routines = vars, routines }()
-	g.vars, g.routines = nil, nil
+	defer func(was bool) { g.vars, g.routines, g.nameless = vars, routines, was }(g.nameless)
+	g.vars, g.routines, g.nameless = nil, nil, true
 	for _, v := range vars {
 		if v.kind == "int" || v.kind == "bool" || v.kind == "u64" || v.kind == "Point" {
 			v.in = ""

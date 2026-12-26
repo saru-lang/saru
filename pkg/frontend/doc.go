@@ -153,13 +153,78 @@ func (d *exports) shown(p *part, owner string) []string {
 			said = append(said, line...)
 		}
 	}
-	head := p.within(impl, impl.head)
+	head := withValues(p.head, p.within(impl, impl.head))
 	last := len(head) - 1
 	head[last] = answers(p.head[len(p.head)-1], strings.TrimSuffix(head[last], ":"))
 	if len(said)+len(more) > 0 {
 		head[last] += ":"
 	}
 	return slices.Concat(out, head, said, more)
+}
+
+// withValues gives the parameters of an impl the values that the promise says for
+// calls without them.
+func withValues(promise, impl []string) []string {
+	values := map[string]string{}
+	name := func(q string) string {
+		of, _, _ := strings.Cut(q, ":")
+		return strings.TrimPrefix(of, "take ")
+	}
+	text := strings.Join(promise, "\n")
+	for _, at := range parametersIn(text) {
+		if q := text[at[0]:at[1]]; at[2] > 0 {
+			values[name(q)] = text[at[2]:at[1]]
+		}
+	}
+	text = strings.Join(impl, "\n")
+	for _, at := range slices.Backward(parametersIn(text)) {
+		if value := values[name(text[at[0]:at[1]])]; value != "" {
+			text = text[:at[1]] + " " + value + text[at[1]:]
+		}
+	}
+	return strings.Split(text, "\n")
+}
+
+// parametersIn finds the parameters in the head of a function: where each begins and
+// ends, and where its value begins, or 0.
+func parametersIn(text string) (out [][3]int) {
+	depth, quoted := 0, byte(0)
+	at := [3]int{}
+	end := func(i int) {
+		q := text[at[0]:i]
+		at[1] = at[0] + len(strings.TrimRight(q, " \n"))
+		at[0] += len(q) - len(strings.TrimLeft(q, " \n"))
+		if at[0] < at[1] {
+			out = append(out, at)
+		}
+		at = [3]int{i + 1}
+	}
+	for i := 0; i < len(text); i++ {
+		switch ch := text[i]; {
+		case quoted != 0:
+			if ch == '\\' {
+				i++
+			} else if ch == quoted {
+				quoted = 0
+			}
+		case ch == '"' || ch == '\'':
+			quoted = ch
+		case ch == '(' && depth == 0:
+			depth, at = 1, [3]int{i + 1}
+		case ch == '(' || ch == '[':
+			depth++
+		case ch == ')' || ch == ']':
+			if depth--; depth == 0 && ch == ')' {
+				end(i)
+				return out
+			}
+		case ch == ',' && depth == 1:
+			end(i)
+		case ch == '=' && depth == 1 && at[2] == 0:
+			at[2] = i
+		}
+	}
+	return out
 }
 
 // answers gives the types behind the arrow of an impl the names that the promise has

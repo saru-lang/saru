@@ -180,12 +180,28 @@ func CheckWith(dir string, o Options) (*Result, error) {
 			}
 		}
 	}
+	if len(r.Diagnostics) == 0 {
+		r.Diagnostics = append(r.Diagnostics, unfixed(prog, own)...)
+	}
 	if r.OK = len(r.Diagnostics) == 0; r.OK && fn == "" {
 		r.Reminder = remind(root.Files)
 		r.Waits = unending(prog)
 		r.Unsaid = unsaid(prog)
 	}
 	return r, nil
+}
+
+// unfixed lists the constants of the package at hand that no build can work out,
+// although all that is claimed of them is proved.
+func unfixed(prog *core.Program, own bool) (out []*core.Diagnostic) {
+	for _, f := range prog.Fns {
+		if f.Constant && (own || !core.Foreign(f.Pos.File)) {
+			if _, err := interp.Constant(prog, f); err != nil {
+				out = append(out, &core.Diagnostic{Pos: f.Pos, Code: "constant", Message: interp.Unfixed(f, err)})
+			}
+		}
+	}
+	return out
 }
 
 // unending finds the promised functions of the package at hand that reach a loop of
@@ -327,7 +343,7 @@ func image(prog *core.Program, f *core.Fn, o native.Options) ([]byte, []native.M
 		return nil, nil, err
 	}
 	if o.Target == MacOS {
-		return macho.Executable(m.Code, m.Needs), m.Marks, nil
+		return macho.Executable(m.Code, m.Needs, m.Data, m.Places), m.Marks, nil
 	}
 	return elf.Executable(m.Code, machine), m.Marks, nil
 }

@@ -108,6 +108,9 @@ func (a *asm) align(to int) {
 
 func (a *asm) Word(n uint64) { a.code = binary.LittleEndian.AppendUint64(a.code, n) }
 
+// Far is Adr, which reaches everything.
+func (a *asm) Far(d reg, label string) { a.Adr(d, label) }
+
 func (a *asm) Bytes(label, data string) {
 	if len(data) >= 32 {
 		a.align(32) // a register is read at once if it is in one line of the cache

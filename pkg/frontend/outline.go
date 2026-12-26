@@ -220,6 +220,7 @@ func (m *module) tree() []string {
 		}
 	}
 	add("const", m.consts)
+	add("typed", m.typed)
 	add("use", m.uses)
 	add("open", m.open)
 	add("pub", slices.Sorted(maps.Keys(m.pubs)))

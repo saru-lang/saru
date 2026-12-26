@@ -303,6 +303,19 @@ func (a *asm) Bytes(label, s string) {
 	a.quiet--
 }
 
+// Far loads the address of a constant. On macOS these are in a segment of their own,
+// which two instructions can reach from everywhere.
+func (a *asm) Far(d reg, l string) {
+	if a.linux {
+		a.Adr(d, l)
+		return
+	}
+	a.jump('p', 0x90000000|field(d), l)
+	a.quiet++ // no island comes between the two
+	a.Addi(d, d, 0)
+	a.quiet--
+}
+
 // Adr loads the address of a label.
 func (a *asm) Adr(d reg, l string) { a.jump('a', 0x10000000|field(d), l) }
 
@@ -320,6 +333,13 @@ func (a *asm) finish() ([]byte, func(int) int, error) {
 			if err := a.distant(f.at, to); err != nil {
 				return nil, nil, err
 			}
+			continue
+		}
+		if f.form == 'p' {
+			// The code begins at the start of one of the pages that this counts.
+			pages := uint32(to>>10 - f.at>>10)
+			a.code[f.at] |= pages&3<<29 | pages>>2&(1<<19-1)<<5
+			a.code[f.at+1] |= uint32(4*to&4095) << 10
 			continue
 		}
 		limit, shift, bits := 1<<25, 0, 26

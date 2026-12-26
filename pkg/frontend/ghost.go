@@ -87,7 +87,7 @@ func (c *checker) met(e *core.Expr, t *core.Type) bool {
 func (c *checker) copied(e *core.Expr) *core.Expr {
 	for e.Kind == core.Method && e.Name == "clone" && len(e.Args) == 1 {
 		r := e.Args[0]
-		if _, _, static := c.method(e); static || r.Kind == core.Var && c.scope[r.Name] == nil {
+		if _, _, static := c.method(e); static || r.Kind == core.Var && c.scope[r.Name] == nil && c.at.mod.consts[r.Name] == nil {
 			break // a module or a type has it, and not a value
 		}
 		t := c.raw(duplicate(r)).Type
@@ -132,7 +132,7 @@ func (c *checker) copyable(pos core.Pos, t *core.Type, seen map[string]bool) {
 
 func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 	e = c.copied(e)
-	c.named(e)
+	c.named(e, false)
 	c.applied(e)
 	c.holds(e, want, false)
 	if e.Kind == core.Method {
@@ -529,7 +529,7 @@ func (c *checker) defined(e *core.Expr, want *core.Type) *core.Def {
 		}
 		core.Fail(e.Pos, "unknown-name", "there is no fn named %s", e.Name)
 	}
-	ordered(e, t.Params)
+	ordered(e, c.valued(t.mod, t.Name, t.Params))
 	return c.def(t, c.solve(e, t.decl, c.targs(e, false), t.Params, e.Args, t.Result, want, false))
 }
 
@@ -608,7 +608,7 @@ func (c *checker) ghostMethod(e *core.Expr) {
 		e.Name, e.Index = c.def(d, m.args).Name, resolved
 		return
 	}
-	ordered(e, d.Params)
+	ordered(e, c.valued(d.mod, d.Name, d.Params))
 	e.Name = c.def(d, c.solve(e, d.decl, c.targs(e, false), d.Params, e.Args, d.Result, nil, false)).Name
 	e.Index = resolved
 }

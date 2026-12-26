@@ -78,6 +78,24 @@ const codeAt = 0x1000
 // addresses of the functions that it needs.
 func Data(size int) int { return align(codeAt+size, page) - codeAt }
 
+// Addresses says how many bytes these take. The data of a program follows them.
+func Addresses(needs []Need) int { return 8 * len(needs) }
+
+// rebases tells the loader which words of the third segment are addresses, to which
+// it adds how far the program is from where it was made for.
+func rebases(at []int) []byte {
+	var b command
+	b.WriteByte(0x11) // as pointers
+	for _, n := range at {
+		b.WriteByte(0x22) // from the start of segment 2
+		b.Write(binary.AppendUvarint(nil, uint64(n)))
+		b.WriteByte(0x51)
+	}
+	b.WriteByte(0)
+	b.Write(make([]byte, align(b.Len(), 16)-b.Len()))
+	return b.Bytes()
+}
+
 // Need is a function of a dynamic library, which is that of the system if it has
 // no path.
 type Need struct{ Library, Symbol string }
@@ -119,19 +137,35 @@ func binds(needs []Need, from []string) []byte {
 }
 
 // Executable wraps position-independent code whose first instruction is the
-// entry point, with the functions it needs of dynamic libraries.
-func Executable(code []byte, needs []Need) []byte {
+// entry point, with the functions it needs of dynamic libraries. Behind their
+// addresses comes data, where the words at places count from its start.
+func Executable(code []byte, needs []Need, held []byte, places []int) []byte {
 	from := libraries(needs)
 	textSize := align(codeAt+len(code), page)
 	var data [][]byte
 	var linked []byte
 	loader := make([]uint32, 10)
 	end := textSize
+	segmented := make([]byte, Addresses(needs), align(Addresses(needs)+len(held), page))
+	if segmented = append(segmented, held...); len(segmented) > 0 {
+		size := cap(segmented)
+		data = [][]byte{segment("__DATA", uint64(base+textSize), uint64(size), uint64(textSize), uint64(size), 3)}
+		end += size
+	}
 	if len(needs) > 0 {
-		data = [][]byte{segment("__DATA", uint64(base+textSize), page, uint64(textSize), page, 3)}
-		end += page
 		linked = binds(needs, from)
 		loader[2], loader[3] = uint32(end), uint32(len(linked))
+	}
+	if len(places) > 0 {
+		at := make([]int, len(places))
+		for i, n := range places {
+			at[i] = Addresses(needs) + n
+			word := segmented[at[i]:]
+			binary.LittleEndian.PutUint64(word, base+uint64(textSize+Addresses(needs))+binary.LittleEndian.Uint64(word))
+		}
+		moves := rebases(at)
+		loader[0], loader[1] = uint32(end+len(linked)), uint32(len(moves))
+		linked = append(linked, moves...)
 	}
 	signed := end + len(linked)
 	slots := align(signed, hashPage) / hashPage
@@ -177,6 +211,8 @@ func Executable(code []byte, needs []Need) []byte {
 	}
 	out.Write(make([]byte, codeAt-out.Len()))
 	out.Write(code)
+	out.Write(make([]byte, textSize-out.Len()))
+	out.Write(segmented)
 	out.Write(make([]byte, end-out.Len()))
 	out.Write(linked)
 	return append(out.Bytes(), signature(out.Bytes(), sigSize)...)
