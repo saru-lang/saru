@@ -30,7 +30,6 @@ import (
 
 // Each thousand of characters gives one number, and each hundred texts.
 const characters = `use std::unicode
-use std::unicode::utf8
 
 fn bit(yes: bool) -> u64:
     ensure result <= 1
@@ -47,7 +46,7 @@ fn textMixed(sum: u64, s: bytes) -> u64:
         out = mixed(out, s[i])
     return out
 
-fn kinds(c: int) -> u64:
+fn kinds(c: char) -> u64:
     ensure true
     mut k = bit(unicode.isLetter(c)) + 2 * bit(unicode.isDigit(c)) + 4 * bit(unicode.isNumber(c))
     k += 8 * bit(unicode.isSpace(c)) + 16 * bit(unicode.isLower(c)) + 32 * bit(unicode.isUpper(c))
@@ -59,21 +58,22 @@ impl results() -> List[int]:
     mut out: List[int] = []
     for block in range(1115):
         mut h: u64 = 0
-        mut text: bytes = []
+        mut text: string = ""
         mut same = 0
-        for c in range(block * 1000 - 1000, block * 1000):
-            h = mixed(h, kinds(c))
-            if utf8.isChar(c):
-                lower = unicode.toLower(c)
-                upper = unicode.toUpper(c)
-                h = mixed(mixed(mixed(h, lower), upper), unicode.toTitle(c))
-                one = utf8.encoded(c)
-                text.append(one)
-                low = utf8.encoded(lower)
-                high = utf8.encoded(upper)
-                if unicode.isSameFolded(one, low) and unicode.isSameFolded(high, one):
-                    same += 1
-        text.push(0xff)
+        for n in range(block * 1000 - 1000, block * 1000):
+            match char.of(n):
+                case None: h = mixed(h, 0)
+                case Some(c):
+                    h = mixed(h, kinds(c))
+                    lower = unicode.toLower(c)
+                    upper = unicode.toUpper(c)
+                    h = mixed(mixed(mixed(h, lower.code), upper.code), unicode.toTitle(c).code)
+                    text.push(c)
+                    one = c.text()
+                    low = lower.text()
+                    high = upper.text()
+                    if unicode.isSameFolded(one, low) and unicode.isSameFolded(high, one):
+                        same += 1
         small = unicode.lowerText(text)
         large = unicode.upperText(text)
         h = textMixed(textMixed(h, small), large)
@@ -109,7 +109,6 @@ func TestCharactersAreThoseOfGo(t *testing.T) {
 				}
 			}
 		}
-		text.WriteByte(0xff)
 		small, large := strings.ToLower(text.String()), strings.ToUpper(text.String())
 		for _, s := range []string{small, large} {
 			h = mix(h, uint64(len(s)))
@@ -129,6 +128,57 @@ func TestCharactersAreThoseOfGo(t *testing.T) {
 	for i := range want {
 		if got[i] != want[i] {
 			t.Errorf("number %d of the characters from %d is %s, not %s", i%3, (i/3-1)*1000, got[i], want[i])
+		}
+	}
+}
+
+// What Go reads from bytes in quotes are the bytes that were put there, whether they
+// are text or not, and every character of a text stays as it is.
+func TestQuotedBytesAreReadByGo(t *testing.T) {
+	t.Parallel()
+	const code = `use std::strconv
+
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
+    mut at = 0
+    while at < len(s):
+        invariant 0 <= at
+        decreases len(s) - at
+        part = s[at:at + 16]
+        line = strconv.quote(part)
+        out.append(line)
+        out.append("\n" if strconv.unquote(line) == Some(part.clone()) else " is read as something else\n")
+        at += 16
+    return out
+`
+	r := rand.New(rand.NewSource(3))
+	pool := []string{"a", "\"", "\\", "\n", "\x00", "\x7f", "\u0080", "é", "漢", "\ufffd", "😀", "\U0010ffff", "\xff", "\xc3", "\xe6\xbc", "\xed\xa0\x80", "\xf0\x9f\x98", "\xc0\x80"}
+	var in []byte
+	for len(in) < 16*4000 {
+		in = append(in, pool[r.Intn(len(pool))]...)
+	}
+	in = in[:16*4000]
+	file := filepath.Join(t.TempDir(), "in")
+	if err := os.WriteFile(file, in, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := output(t, program(t, code, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f"), file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if len(lines) != 4000 {
+		t.Fatalf("%d lines, not 4000", len(lines))
+	}
+	for i, line := range lines {
+		part := string(in[16*i : 16*i+16])
+		if got, err := strconv.Unquote(line); err != nil || got != part || !utf8.ValidString(line) {
+			t.Fatalf("%q is written as %s", part, line)
+		}
+		for _, c := range part {
+			if c > 0x7f && c != utf8.RuneError && !strings.ContainsRune(line, c) {
+				t.Fatalf("%q is written as %s, without %c", part, line, c)
+			}
 		}
 	}
 }
