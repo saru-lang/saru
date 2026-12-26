@@ -31,3 +31,28 @@ Feature: Packages that a package uses
     Given a package that was written for another version of Saru
     When something in it is wrong
     Then the check names that version
+
+  @packages/upgrade-that-breaks-changes-nothing
+  Scenario: An upgrade that breaks another package changes nothing
+    Given a package that calls a function of another one
+    When the other one is upgraded to a version without that function
+    Then the upgrade is refused, naming both packages
+    And all files are as they were
+
+  @packages/upgrade-of-what-others-need
+  Scenario: A package that only others need can be upgraded
+    Given a package that is needed only by another one
+    When somebody upgrades it
+    Then all that need it get the newest version that is compatible
+
+  @packages/older-version-stays
+  Scenario: An older version that stays in use is pointed out
+    Given a package that another one needs in an older version
+    When the package at hand moves to a version that is not compatible with it
+    Then both versions are in use, and it is said for whom the older one stays
+
+  @packages/removed-with-its-digests
+  Scenario: A package is removed with all that only it needed
+    Given a package that brought another one along
+    When it is removed
+    Then neither of them is listed any more

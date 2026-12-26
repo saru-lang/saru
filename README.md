@@ -76,7 +76,10 @@ saru run hello
 | `saru run DIR [ARGUMENTS]` | Proves a program, then runs it |
 | `saru build -o FILE DIR` | Proves it, then writes an executable |
 | `saru perf DIR [ARGUMENTS]` | Proves it, then shows which lines take the time |
-| `saru add DIR PACKAGE` | Lets it use another package, such as `github.com/owner/name` |
+| `saru add PACKAGE` | Lets the package in the current directory use another one, such as `github.com/owner/name` |
+| `saru remove PACKAGE` | Undoes that |
+| `saru update [PACKAGE]` | Gives one package or all their newest versions |
+| `saru pkg deps [PACKAGE]` | Shows the tree of packages, or who needs this one |
 
 Where there is no `main.sa`, `run`, `build` and `perf` take the name of a function after `DIR`, as in `saru run examples/basics sort 3 1 2` in a clone of this repository. `saru` without arguments lists the flags. [docs/examples.md](docs/examples.md) lists complete programs, among them a shop that serves HTTP and never oversells.
 
@@ -84,7 +87,9 @@ An agent learns the language from the skill in [skills/saru](skills/saru/SKILL.m
 
 ## Packages
 
-A package is a git repository, and a version of it is a tag such as `v1.2.0`. `saru.toml` names the packages that are used, and `saru.lock` holds a digest of the content of each. A package from elsewhere is proved again on the machine that uses it. It is held to what holds for all code in Saru: it reaches files, the network and other programs through the standard library only. It cannot call the system by itself, and cannot bring code in C.
+A package is a git repository, and a version of it is a tag such as `v1.2.0`. `saru.toml` names the packages that are used, and `saru.lock` holds a digest of the content of each. `add` and `update` check the package with the new versions first, and change nothing if that fails.
+
+A package from elsewhere is proved again on the machine that uses it. It is held to what holds for all code in Saru: it reaches files, the network and other programs through the standard library only. It cannot call the system by itself, and cannot bring code in C.
 
 ## What a proof is worth
 

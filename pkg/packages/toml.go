@@ -181,6 +181,12 @@ func (s *scanner) quoted() (string, error) {
 	return s.text[from : from+n], nil
 }
 
+// drop gives the text of the file without a key.
+func (d *document) drop(table, key string) string {
+	at := d.find(table, key).line
+	return strings.Join(append(append([]string{}, d.lines[:at]...), d.lines[at+1:]...), "\n")
+}
+
 // set gives the text of the file with another value for a key. All else stays,
 // with its comments.
 func (d *document) set(table, key, value string) string {

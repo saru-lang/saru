@@ -335,6 +335,6 @@ fn shorter(a: Bytes, b: Bytes) -> view Bytes from a, b:
 | `saru build -o FILE DIR` | Proves, then writes an executable |
 | `saru run --without all DIR ARGUMENTS` | Runs without optimizations. A result that is wrong only without this flag shows a mistake of the compiler, to be reported. `build` takes the flag too |
 | `saru perf DIR ARGUMENTS` | Proves, then shows which lines take the time |
-| `saru add DIR PACKAGE` | Lets the package use another one |
+| `saru add PACKAGE` | Lets the package in the current directory use another one. This, `remove`, `update` and `pkg deps` are described in [programs.md](references/programs.md#packages) |
 
 The work is done when `fmt` has run and `check` ends with `0 failed`. Below that it may list functions as `unsaid`: no promise mentions their result, a parameter that they change, or their `acts`, so any code at all would pass there. Say what is meant, or tell the person whom the promise belongs to that only a test covers it.

@@ -53,6 +53,9 @@ type Result struct {
 	// open, so that no proof covers it.
 	Unsaid []Unsaid `json:"unsaid,omitempty"`
 
+	// Idle has what saru.toml names and nothing needs.
+	Idle []string `json:"idle,omitempty"`
+
 	// Written names the packages with something wrong in them that were written
 	// for another version of Saru, which may be the reason.
 	Written []Written `json:"written,omitempty"`
@@ -246,6 +249,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		r.Reminder = remind(root.Files)
 		r.Waits = unending(prog)
 		r.Unsaid = unsaid(prog)
+		r.Idle = root.Idle
 	}
 	return r, nil
 }

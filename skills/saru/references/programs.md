@@ -24,7 +24,17 @@ shapes = "../shapes"                        # on this machine
 
 All of it can be left out, and a package that needs no other can do without the file. It takes these keys and no others, with texts in double quotes.
 
-`saru add DIR github.com/owner/saru-toml` writes the line for a package with its newest version, and `@1.2.0` after the source chooses one. `--as NAME` chooses the name.
+These commands are about the package in the current directory, or in `DIR` with `-C DIR`:
+
+| Command | What it does |
+| --- | --- |
+| `saru add github.com/owner/saru-toml` | Writes the line for a package with its newest version. `@1.2.0` after the source chooses one, also an older one, and `--as NAME` the name |
+| `saru remove toml` | Takes the line away. Here and below, a package is given by its name or its source |
+| `saru update` | Gives all packages in `[dependencies]` their newest versions, and `saru update toml` only one. `@1.3.0` chooses the version |
+| `saru update github.com/owner/base` | Upgrades a package that only others need: it gets a line of its own, with the newest version that is compatible with the one in use |
+| `saru pkg deps` | Shows the tree of packages and what each asked for. `saru pkg deps toml` shows who needs that one |
+
+`add` and `update` check the package with the new versions first. If that fails, they say which package does not work with which, and change no file. So add a package before code calls it in ways that are not proved yet. When they succeed, they list each package whose version changed with the files of its specs that differ, and older versions that stay in use beside a new one.
 
 `saru.lock` has a digest of each version of each package from elsewhere that is needed, directly or through another package, also through one in a `../` directory:
 
@@ -32,7 +42,7 @@ All of it can be left out, and a package that needs no other can do without the 
 github.com/owner/saru-toml 1.2.0 sha256:4f0c...
 ```
 
-Only `saru add` writes it, and it belongs in the repository next to `saru.toml`. A digest says what the version held when it was first added. `check`, `run`, `build` and `perf` refuse a package that has no line there or has another digest, and `add` never replaces the digest of a version that is still needed.
+Only these commands write it, and it belongs in the repository next to `saru.toml`. A digest says what the version held when it was first added. `check`, `run`, `build` and `perf` refuse a package that has no line there or has another digest, and no command replaces the digest of a version that is still needed.
 
 After a change to a `saru.toml` by hand, `saru add` brings `saru.lock` up to date. Name a package that is listed already, by its `../` path or as `SOURCE@VERSION` with the version it has, so that no version changes.
 

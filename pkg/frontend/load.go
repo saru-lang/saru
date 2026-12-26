@@ -24,6 +24,7 @@ type Package struct {
 	Path  string              // of a module of the standard library: what use lines call it
 	Entry string              // a function that is to run, though no other code may call it
 	Saru  string              // the version of Saru that it was written for, if it says so
+	Idle  []string            // of the package at hand: what it names in its manifest and nothing needs
 	// Shown says that the standard library was proved before, so that its proofs
 	// are taken at their word.
 	Shown bool

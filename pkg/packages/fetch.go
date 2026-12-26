@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -127,21 +128,29 @@ func download(n Need, dir string) error {
 	return nil
 }
 
-// newest gives the highest version among the tags of a repository.
-func newest(source string) (string, error) {
+// released gives the versions among the tags of a repository, the newest last.
+func released(source string) ([]string, error) {
 	out, err := git(os.TempDir(), "ls-remote", "--tags", "--refs", "https://"+source)
+	if err != nil {
+		return nil, err
+	}
+	var all []string
+	for _, line := range strings.Split(out, "\n") {
+		if _, tag, _ := strings.Cut(line, "refs/tags/v"); versions.MatchString(tag) {
+			all = append(all, tag)
+		}
+	}
+	if len(all) == 0 {
+		return nil, fmt.Errorf("%s has no version: a version is a git tag such as v1.0.0", source)
+	}
+	slices.SortFunc(all, Compare)
+	return all, nil
+}
+
+func newest(source string) (string, error) {
+	all, err := released(source)
 	if err != nil {
 		return "", err
 	}
-	best := ""
-	for _, line := range strings.Split(out, "\n") {
-		_, tag, _ := strings.Cut(line, "refs/tags/v")
-		if versions.MatchString(tag) && (best == "" || Compare(best, tag) < 0) {
-			best = tag
-		}
-	}
-	if best == "" {
-		return "", fmt.Errorf("%s has no version: a version is a git tag such as v1.0.0", source)
-	}
-	return best, nil
+	return all[len(all)-1], nil
 }
