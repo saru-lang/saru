@@ -133,36 +133,52 @@ func TestTablesAreKnown(t *testing.T) {
 	}
 }
 
-// Nor do the invariants of loops that do so.
+// Nor do the invariants of loops that do so, whatever the keys are: also those of a
+// type with an invariant, which is known only of what the code has at hand.
 func TestLoopsWithTables(t *testing.T) {
 	t.Parallel()
 	const spec = `use std::map
 
+type Point(x: int, name: string)
+type Even(n: int):
+    invariant self.n % 2 == 0
+
 # Where a value of xs is, for each that is not skipped.
-fn places(xs: List[int], skipped: List[int]) -> List[map.Entry[int, int]]:
+fn places(xs: List[KEY], skipped: List[KEY]) -> List[map.Entry[KEY, int]]:
     ensure all(x in skipped or map.has(result, x) for x in xs)
     ensure all(not map.has(result, x) for x in skipped)
     ensure all(x in skipped or 0 <= map.get(result, x, -1) < len(xs) for x in xs)
 
 # How often id is in xs[:n].
-fn count(xs: List[int], id: int, n: int) -> int:
+fn count(xs: List[KEY], id: KEY, n: int) -> int:
     decreases n
     if n <= 0:
         return 0
     return count(xs, id, n - 1) + (1 if xs[n - 1] == id else 0)
 
-fn countOf(xs: List[int], id: int) -> int:
+fn countOf(xs: List[KEY], id: KEY) -> int:
     ensure result == count(xs, id, len(xs))
 
 # Whether a value of xs is there twice.
-fn twice(xs: List[int]) -> bool:
+fn twice(xs: List[KEY]) -> bool:
     ensure result == any(xs[k] in xs[:k] for k in range(len(xs)))
+
+fn known(xs: List[KEY]) -> Map[KEY, int]:
+    ensure all(x in result for x in xs) and all(e.key in xs for e in result)
+
+# The values of xs that are not skipped.
+fn others(xs: List[KEY], skipped: List[KEY]) -> Set[KEY]:
+    ensure all(x in result or x in skipped for x in xs)
+    ensure all(x not in result for x in skipped)
+
+fn allKnown(m: Map[KEY, int], s: Set[KEY], xs: List[KEY]) -> bool:
+    ensure result == all(x in m and x in s for x in xs)
 `
 	const code = `use std::set
 use std::map
 
-impl places(xs: List[int], skipped: List[int]) -> Map[int, int]:
-    mut at = Map[int, int].new()
+impl places(xs: List[KEY], skipped: List[KEY]) -> Map[KEY, int]:
+    mut at = Map[KEY, int].new()
     for i, x in xs:
         invariant all(map.has(at, y) for y in xs[:i])
         invariant all(0 <= map.get(at, y, -1) < i for y in xs[:i])
@@ -174,16 +190,16 @@ impl places(xs: List[int], skipped: List[int]) -> Map[int, int]:
         _ = at.remove(x)
     return at
 
-impl countOf(xs: List[int], id: int) -> int:
-    mut seen = Map[int, int].new()
+impl countOf(xs: List[KEY], id: KEY) -> int:
+    mut seen = Map[KEY, int].new()
     for i, x in xs:
         invariant map.get(seen, id, 0) == count(xs, id, i)
         invariant all(0 <= e.value <= i for e in seen)
         seen.put(x, seen.get(x, 0) + 1)
     return seen.get(id, 0)
 
-impl twice(xs: List[int]) -> bool:
-    mut seen = Set[int].new()
+impl twice(xs: List[KEY]) -> bool:
+    mut seen = Set[KEY].new()
     for i, x in xs:
         invariant all(y in seen for y in xs[:i]) and all(y in xs[:i] for y in seen)
         invariant all(not (xs[k] in xs[:k]) for k in range(i))
@@ -191,8 +207,66 @@ impl twice(xs: List[int]) -> bool:
         if not new:
             return true
     return false
+
+impl known(xs: List[KEY]) -> Map[KEY, int]:
+    mut m: Map[KEY, int] = Map.new()
+    for i, x in xs:
+        invariant all(xs[k] in m for k in range(i)) and all(e.key in xs for e in m)
+        m.put(x.clone(), 1)
+    return m
+
+impl others(xs: List[KEY], skipped: List[KEY]) -> Set[KEY]:
+    mut out: Set[KEY] = Set.new()
+    for i, x in xs:
+        invariant all(xs[k] in out for k in range(i))
+        _ = out.add(x)
+    for i, x in skipped:
+        invariant all(y in out or y in skipped[:i] for y in xs)
+        invariant all(skipped[k] not in out for k in range(i))
+        _ = out.remove(x)
+    return out
+
+impl allKnown(m: Map[KEY, int], s: Set[KEY], xs: List[KEY]) -> bool:
+    for i, x in xs:
+        invariant all(y in m and y in s for y in xs[:i])
+        if x not in m or x not in s:
+            return false
+    return true
 `
-	if r := check(t, map[string]string{"spec.sa": spec, "loops.sa": code}); !r.OK {
-		t.Fatal(r.Diagnostics)
+	for _, key := range []string{"int", "bytes", "string", "char", "Point", "Even", "Option[string]"} {
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+			of := func(text string) string { return strings.ReplaceAll(text, "KEY", key) }
+			if r := check(t, map[string]string{"spec.sa": of(spec), "loops.sa": of(code)}); !r.OK {
+				t.Error(r.Diagnostics)
+			}
+		})
+	}
+}
+
+// What is proved of a function for any type holds for every value that is given for it.
+// What rests on the invariant of a type that it names still needs that.
+func TestPromisesForAnyTypeNeedNoInvariant(t *testing.T) {
+	t.Parallel()
+	const spec = `type Level(n: int):
+    invariant self.n > 0
+opaque fn same[T](x: T, y: T) -> r: bool:
+    ensure r == (x == y)
+    return x == y
+opaque fn above[T](x: T, y: Level) -> r: int:
+    ensure r > 0 or x != x
+    return y.n
+law l(n: int, m: int):
+    ensure `
+	const code = "proof l(n: int, m: int):\n    pass\n"
+	for claim, holds := range map[string]bool{
+		"same(Level(n), Level(m)) == (n == m)":        true,
+		"n > 0 implies above(Level(m), Level(n)) > 0": true,
+		"m > 0 implies above(Level(m), Level(n)) > 0": false,
+	} {
+		r := check(t, map[string]string{"spec.sa": spec + claim + "\n", "a.sa": code})
+		if r.OK != holds {
+			t.Errorf("%s: %v", claim, r.Diagnostics)
+		}
 	}
 }

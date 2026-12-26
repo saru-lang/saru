@@ -467,6 +467,11 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 	c.in(t.decl.context(args), func() {
 		c.bounds(from, t.params, args, c.at)
 		d.Params = c.params(t.decl, c.valued(t.mod, t.Name, t.Params), false)
+		for i, p := range t.Params {
+			d.Params[i].Free = slices.ContainsFunc(t.params, func(q typeParam) bool {
+				return p.Type.Kind == core.Named && p.Type.Name == q.name && q.bound == nil && q.sig == nil
+			})
+		}
 		d.Result = c.resolve(t.Pos, t.Result, false)
 		if ofFunctions := t.with[giving] != nil; !d.Ghost && !d.Instance && !t.nameless && !ofFunctions {
 			for _, p := range append(d.Params[:len(d.Params):len(d.Params)], core.Param{Type: d.Result}) {

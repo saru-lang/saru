@@ -157,7 +157,12 @@ func (c *checker) writtenTable(e *core.Expr, want *core.Type, machine bool) *cor
 		return c.ghost(items, &core.Type{Kind: core.List, Elem: elem})
 	}
 	out := node(core.Call, e.Pos, items)
-	out.Name, out.Index = c.fn(c.methodOf(c.types[e.Name+stored], "of"), args).Name, resolved
+	of := c.fn(c.methodOf(c.types[e.Name+stored], "of"), args)
+	of.Asks = "the values of this Set are all different"
+	if e.Name == mapType {
+		of.Asks = "the keys of this Map are all different"
+	}
+	out.Name, out.Index = of.Name, resolved
 	return c.value(out, nil)
 }
 

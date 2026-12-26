@@ -411,6 +411,9 @@ type Param struct {
 	// Boxed says that a field may hold a value of the type that it is part of.
 	// So it lies in memory of its own.
 	Boxed bool
+	// Free says that the type of this parameter is a type parameter of which its
+	// declaration asks nothing.
+	Free bool
 }
 
 // Variant is a case of a type. A field with the mode Ref lends the value of a
@@ -574,8 +577,11 @@ type Stmt struct {
 }
 
 type Fn struct {
-	Pos        Pos
-	Name       string
+	Pos  Pos
+	Name string
+	// Asks says in words what its require lines do, for whoever does not see that
+	// it is called.
+	Asks       string
 	Proof      bool
 	Params     []Param
 	Result     *Type
