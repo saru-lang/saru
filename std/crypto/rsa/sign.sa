@@ -43,6 +43,20 @@ pub impl signPss(k: Private, digest: Bytes, salt: Bytes) -> Option[Bytes]:
     em.append(h)
     em.push(0xbc)
     assert len(em) == L
+    sig = undone(k, em)
+    if verifyPss(k.key, digest, sig):
+        return Some(sig)
+    return None
+
+# What the owner of the key makes of a number: x to the power of d, by way of both
+# primes. Nothing is proved of its value, so whoever calls this checks it.
+fn undone(k: Private, em: Bytes) -> Bytes:
+    require isKey(k.key) and len(em) == len(k.key.n)
+    require 2 <= len(k.p) <= 512 and 2 <= len(k.q) <= 512 and k.p[0] >= 128 and k.q[0] >= 128
+    require k.p[len(k.p) - 1] % 2 == 1 and k.q[len(k.q) - 1] % 2 == 1
+    require len(k.dp) <= len(k.p) and len(k.dq) <= len(k.q) and len(k.inverse) <= len(k.p)
+    require len(k.p) < len(k.key.n) and len(k.q) < len(k.key.n) and len(k.p) + len(k.q) <= len(k.key.n)
+    ensure len(result) == len(k.key.n)
     proof:
         lowBit(k.key.n, len(k.key.n))
         moreThanOne(k.key.n, len(k.key.n))
@@ -116,10 +130,7 @@ pub impl signPss(k: Private, digest: Bytes, salt: Bytes) -> Option[Bytes]:
             == bits.two(8 * (len(k.p) + len(k.q)))
         bits.twoGrows(8 * (len(k.p) + len(k.q)), 8 * len(k.key.n))
         assert modular.of(s) < bits.two(8 * len(k.key.n))
-    sig = modular.written(s, len(k.key.n))
-    if verifyPss(k.key, digest, sig):
-        return Some(sig)
-    return None
+    return modular.written(s, len(k.key.n))
 
 fn fits(k: Private) -> bool:
     ensure result
@@ -506,80 +517,7 @@ pub impl sign(k: Private, digest: Bytes) -> Option[Bytes]:
         assert tail == kb + digest
         assert len(em) == L
         assert em == [0, 1] + [255 for i in range(filling)] + [0] + kb + digest
-    proof:
-        lowBit(k.key.n, len(k.key.n))
-        moreThanOne(k.key.n, len(k.key.n))
-        lowBit(k.p, len(k.p))
-        lowBit(k.q, len(k.q))
-        moreThanOne(k.p, len(k.p))
-        moreThanOne(k.q, len(k.q))
-        bytesLessByLength(k.p, k.key.n)
-        bytesLessByLength(k.q, k.key.n)
-    mp = modular.modulus(k.p)
-    mq = modular.modulus(k.q)
-    emP = modular.read(em, mp)
-    emQ = modular.read(em, mq)
-    dpPad = pad(k.dp, len(k.p))
-    dqPad = pad(k.dq, len(k.q))
-    first = spawn modular.raised(emP, dpPad, mp)
-    s2 = modular.raised(emQ, dqPad, mq)
-    s1 = first.wait()
-    proof:
-        binary.fits(k.p, 0, len(k.p))
-        binary.fits(k.q, 0, len(k.q))
-        binary.fits(k.key.n, 0, len(k.key.n))
-        assert modular.ready(mp) and modular.ready(mq)
-        assert modular.of(mp.n) == modular.number(k.p)
-        assert modular.of(mq.n) == modular.number(k.q)
-        assert modular.below(s1, mp) and modular.below(s2, mq)
-        assert modular.of(s1) < modular.of(mp.n)
-        assert modular.of(s2) < modular.of(mq.n)
-    s2b = modular.written(s2, len(k.q))
-    proof:
-        assert modular.number(s2b) == modular.of(s2)
-    d = modular.minus(s1, modular.read(s2b, mp), mp)
-    invp = modular.read(k.inverse, mp)
-    hval = modular.product(d, invp, mp)
-    qlimbs = modular.limbs(k.q)
-    proof:
-        assert modular.areLimbs(qlimbs)
-        assert modular.of(qlimbs) == modular.number(k.q)
-        assert modular.below(hval, mp) and modular.below(s2, mq)
-        assert modular.of(hval) < modular.of(mp.n)
-        assert modular.of(s2) < modular.of(mq.n)
-        assert modular.of(qlimbs) < bits.two(8 * len(k.q))
-        assert modular.of(hval) < bits.two(8 * len(k.p))
-        assert modular.of(s2) < bits.two(8 * len(k.q))
-        assert len(qlimbs) >= 1 and len(hval) >= 1 and len(s2) >= 1
-    s = mulAdd(qlimbs, hval, s2)
-    proof:
-        assert modular.of(s) == modular.of(qlimbs) * modular.of(hval) + modular.of(s2)
-        assert modular.of(qlimbs) == modular.number(k.q)
-        assert modular.of(hval) < modular.number(k.p)
-        assert modular.of(s2) < modular.number(k.q)
-        modular.valueRange(s2, len(s2))
-        modular.valueRange(hval, len(hval))
-        modular.valueRange(qlimbs, len(qlimbs))
-        assert 0 <= modular.of(qlimbs) and 0 <= modular.of(hval) and 0 <= modular.of(s2)
-        assert modular.of(hval) <= modular.number(k.p) - 1
-        assert modular.of(s2) <= modular.number(k.q) - 1
-        assert modular.of(qlimbs) * modular.of(hval)
-            <= modular.number(k.q) * (modular.number(k.p) - 1)
-        assert modular.of(qlimbs) * modular.of(hval) + modular.of(s2)
-            < modular.number(k.q) * modular.number(k.p)
-        assert modular.of(qlimbs) * modular.of(hval) + modular.of(s2)
-            < modular.number(k.p) * modular.number(k.q)
-        assert modular.number(k.p) < bits.two(8 * len(k.p))
-        assert modular.number(k.q) < bits.two(8 * len(k.q))
-        assert 0 <= modular.number(k.p) and 0 <= modular.number(k.q)
-        assert modular.number(k.p) * modular.number(k.q)
-            < bits.two(8 * len(k.p)) * bits.two(8 * len(k.q))
-        bits.twoAdds(8 * len(k.p), 8 * len(k.q))
-        assert bits.two(8 * len(k.p)) * bits.two(8 * len(k.q))
-            == bits.two(8 * (len(k.p) + len(k.q)))
-        bits.twoGrows(8 * (len(k.p) + len(k.q)), 8 * len(k.key.n))
-        assert modular.of(s) < bits.two(8 * len(k.key.n))
-    sig = modular.written(s, len(k.key.n))
+    sig = undone(k, em)
     if verify(k.key, digest, sig):
         return Some(sig)
     return None

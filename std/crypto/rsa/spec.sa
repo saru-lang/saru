@@ -1,4 +1,4 @@
-# RSA signatures, after RFC 8017.
+# RSA signatures and encryption, after RFC 8017.
 
 use std.crypto.sha256
 use std.encoding.binary
@@ -102,6 +102,34 @@ fn signPss(k: Private, digest: Bytes, salt: Bytes) -> Option[Bytes]:
 fn sign(k: Private, digest: Bytes) -> Option[Bytes]:
     require len(digest) == 32 or len(digest) == 48 or len(digest) == 64
     ensure result is None or verify(k.key, digest, result.value)
+
+# Hides a message for the owner of the key (OAEP with SHA-256). It has room for
+# len(k.n) - 66 bytes, and the result is None if there are more. So it hides a key,
+# and that key hides the rest, as std.crypto.hpke does it all at once. Both sides
+# have the label, which says what the message is for and may be "". seed is 32 bytes
+# that nobody can foresee.
+fn encrypt(k: Key, message: Bytes, label: Bytes, seed: Bytes) -> Option[Bytes]:
+    require len(seed) == 32
+    if not isKey(k) or len(message) > len(k.n) - 66:
+        return None
+    whole = block(len(k.n), message, label, seed)
+    return Some(opened(k, whole)) if isSound(k, whole) else None
+
+fn block(size: int, message: Bytes, label: Bytes, seed: Bytes) -> Bytes:
+    require 66 <= size and len(message) <= size - 66 and len(seed) == 32
+    data = sha256.sha256(label) + [0 for i in range(size - 66 - len(message))] + [1] + message
+    masked = mixed(data, mask(seed, (size - 2) // 32))
+    return [0] + mixed(seed, mask(masked, 1)) + masked
+
+# A message that was hidden, and the seed that hid it.
+pub type Plain(message: Bytes, seed: Bytes)
+
+# Finds the message again, or gives None if it was hidden for another key, with
+# another label, or changed on the way. Nothing says which of these it is.
+fn decrypt(k: Private, hidden: Bytes, label: Bytes) -> Option[Plain]:
+    ensure result is None
+        or len(result.value.seed) == 32
+            and encrypt(k.key, result.value.message, label, result.value.seed) == Some(hidden)
 
 # Whether the numbers of a key belong together. That p and q are primes is another
 # question.

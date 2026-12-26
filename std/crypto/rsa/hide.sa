@@ -1,0 +1,73 @@
+use std.crypto.sha256
+
+pub impl encrypt(k: Key, message: Bytes, label: Bytes, seed: Bytes) -> Option[Bytes]:
+    if not isKey(k):
+        return None
+    size = len(k.n)
+    if len(message) > size - 66:
+        return None
+    mut data: Bytes = []
+    data.reserve(size)
+    data.append(sha256.sha256(label))
+    for i in range(size - 66 - len(message)):
+        invariant data == sha256.sha256(label) + [0 for j in range(i)]
+        data.push(0)
+    data.push(1)
+    data.append(message)
+    proof:
+        plain = data
+        assert len(plain) == size - 33
+    unmask(mut data, maskBytes(seed, (size - 2) // 32), size - 33)
+    proof:
+        assert data[:size - 33] == data and plain[:size - 33] == plain
+    mut hidden = seed.clone()
+    unmask(mut hidden, maskBytes(data, 1), 32)
+    proof:
+        assert hidden[:32] == hidden and seed[:32] == seed
+    mut whole: Bytes = [0]
+    whole.reserve(size)
+    whole.append(hidden)
+    whole.append(data)
+    proof:
+        assert whole == block(size, message, label, seed)
+    if not belowBytes(whole, k.n):
+        return None
+    return Some(openedBytes(k, whole))
+
+# Every step is done whatever came, and the last one, which hides the result once
+# more, decides alone. So nobody learns from the time where a wrong one went wrong.
+pub impl decrypt(k: Private, hidden: Bytes, label: Bytes) -> Option[Plain]:
+    if not fits(k):
+        return None
+    size = len(k.key.n)
+    if len(hidden) != size:
+        return None
+    if not belowBytes(hidden, k.key.n):
+        return None
+    whole = undone(k, hidden)
+    mut data = whole[33:].clone()
+    mut seed = whole[1:33].clone()
+    unmask(mut seed, maskBytes(data, 1), 32)
+    unmask(mut data, maskBytes(seed, (size - 2) // 32), size - 33)
+    mut start = 0
+    mut found = 0
+    for i in range(32, size - 33):
+        invariant 0 <= found <= 1 and 0 <= start <= size - 33 and (found == 1 or start == 0)
+        ends = 1 if data[i] != 0 else 0
+        first = ends if found == 0 else 0
+        step = first * (i + 1)
+        proof:
+            assert first == 0 or first == 1
+            assert step == 0 or step == i + 1
+        # start is 0 up to the first one.
+        start += step
+        found += first
+    message = data[start if found == 1 and start >= 33 else size - 33:].clone()
+    again = encrypt(k.key, message, label, seed)
+    match again:
+        case Some(same):
+            if same == hidden:
+                return Some(Plain(message, seed))
+        case None:
+            pass
+    return None
