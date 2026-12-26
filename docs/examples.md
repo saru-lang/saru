@@ -12,6 +12,7 @@
 | [rooms](../examples/rooms) | Room bookings read from text; accepted bookings never overlap |
 | [rle](../examples/rle) | Run-length coding; decoding an encoding gives back the input |
 | [shop](../examples/shop) | Customers, stock, orders and refunds; nobody goes into debt, nothing is oversold, and the till always agrees with the open orders. It is served over HTTP, and its state after a restart is that of the requests in its log |
+| [log](../examples/log) | A log in a file; a record that was accepted is there after a loss of power, whenever that comes |
 | [tasks](../examples/tasks) | A to-do list in a file, as a command-line program; what it writes has every task that it read |
 | [matrix](../examples/matrix) | Multiplying matrices of floats, on one processor and on all of them; both give the same bits as the promise |
 | [keys](../examples/keys) | Looking for weak keys with a pool of workers and two channels; no key is called weak without a factor that shows it |

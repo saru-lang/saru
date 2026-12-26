@@ -1,0 +1,912 @@
+use std.errors
+use std.path
+
+proof wholeStays(disk: Disk, step: Step):
+    if isWhole(disk):
+        wholeLost(disk, true)
+        match step:
+            case Opened(name, how, file):
+                wholeOpened(disk, name, how, file)
+            case Got(by, came, _):
+                h = handleOf(disk.handles, by)
+                heldIs(disk, disk.handles, by)
+                wholeHandle(disk, h.with(at = h.at + len(came)))
+            case Put(to, data):
+                h = handleOf(disk.handles, to)
+                heldIs(disk, disk.handles, to)
+                wholeWrote(disk, h, placeOf(disk, h), data)
+                next = wrote(disk, h, placeOf(disk, h), data)
+                if data != "":
+                    wholeHandle(next, h.with(at = placeOf(disk, h) + len(data)))
+            case PutAt(into, from, bytes):
+                heldIs(disk, disk.handles, into)
+                wholeWrote(disk, handleOf(disk.handles, into), from, bytes)
+            case Sought(file, place):
+                heldIs(disk, disk.handles, file)
+                wholeHandle(disk, handleOf(disk.handles, file).with(at = place))
+            case Resized(file, length):
+                h = handleOf(disk.handles, file)
+                heldIs(disk, disk.handles, file)
+                if h.file is Some:
+                    f = disk.files[h.file.value]
+                    longest = len(f.data) if len(f.data) > length else length
+                    wholeFile(
+                        disk,
+                        h.file.value,
+                        touched(f, length, longest, over(f.data[:length], length, ""))
+                    )
+            case Synced(file):
+                h = handleOf(disk.handles, file)
+                heldIs(disk, disk.handles, file)
+                if h.file is Some:
+                    wholeFile(disk, h.file.value, staged(disk.files[h.file.value], true))
+                else:
+                    wholeSettled(disk, h.path)
+                    wholeMade(
+                        disk.with(names = settledIn(disk.names, h.path)),
+                        [d for d in disk.made if path.dir(d) != h.path]
+                    )
+            case Ordered(file):
+                h = handleOf(disk.handles, file)
+                heldIs(disk, disk.handles, file)
+                if h.file is Some:
+                    wholeFile(disk, h.file.value, staged(disk.files[h.file.value], false))
+            case Broke(file):
+                h = handleOf(disk.handles, file)
+                heldIs(disk, disk.handles, file)
+                wholeLost(disk, disk.lost)
+                if h.file is Some:
+                    wholeFile(disk, h.file.value, disk.files[h.file.value].with(broken = true))
+            case Renamed(before, now):
+                file = fileOf(disk, before)
+                casesAre(disk, disk.names, before)
+                if file is Some and file != fileOf(disk, now):
+                    wholeCase(disk, now, caseOf(disk, file.value))
+                    wholeCase(withCase(disk, now, caseOf(disk, file.value)), before, Case(None, 0))
+            case Linked(first, second):
+                file = fileOf(disk, first)
+                casesAre(disk, disk.names, first)
+                if file is Some:
+                    wholeCase(disk, second, caseOf(disk, file.value))
+            case Removed(name):
+                wholeCase(disk, name, Case(None, 0))
+            case MadeDirectory(name):
+                wholeMade(disk, disk.made + [name])
+            case _:
+                pass
+
+proof wholeLost(disk: Disk, lost: bool):
+    require isWhole(disk)
+    ensure isWhole(disk.with(lost = lost))
+    next = disk.with(lost = lost)
+    assert all(isCases(next, n.cases) for n in next.names):
+        assert isCases(disk, n.cases)
+    assert all(isFile(next, h.file) for h in next.handles):
+        assert isFile(disk, h.file)
+
+proof wholeOpened(disk: Disk, name: Bytes, how: How, file: int):
+    require isWhole(disk)
+    ensure isWhole(opened(disk, name, how, file))
+    there = fileOf(disk, name)
+    h = Handle(file, name, there, 0, how is AtEnd)
+    casesAre(disk, disk.names, name)
+    wholeLost(disk, true)
+    if there is None:
+        if how is Reading:
+            wholeHandle(disk, h)
+        else:
+            new_ = Some(len(disk.files))
+            made = disk.with(files = disk.files + [Stored("", [Stage("", [])], 0, false)])
+            assert isWhole(made)
+            wholeCase(made, name, Case(new_, 0))
+            wholeHandle(withCase(made, name, Case(new_, 0)), h.with(file = new_))
+    elif how is Anew:
+        f = disk.files[there.value]
+        wholeFile(disk, there.value, touched(f, 0, len(f.data), ""))
+        wholeHandle(withFile(disk, there.value, touched(f, 0, len(f.data), "")), h)
+    else:
+        wholeHandle(disk, h)
+
+# What a number leads to is in the list or nothing.
+proof heldIs(disk: Disk, handles: List[Handle], number: int):
+    require all(isFile(disk, h.file) for h in handles)
+    ensure isFile(disk, handleOf(handles, number).file)
+    decreases len(handles)
+    if len(handles) > 0:
+        heldIs(disk, handles[:len(handles) - 1], number)
+
+proof wholeHandle(disk: Disk, h: Handle):
+    require isWhole(disk) and isFile(disk, h.file)
+    ensure isWhole(withHandle(disk, h))
+    next = withHandle(disk, h)
+    assert all(isCases(next, n.cases) for n in next.names)
+    assert all(isFile(next, g.file) for g in next.handles)
+
+proof wholeWrote(disk: Disk, h: Handle, start: int, data: Bytes):
+    require isWhole(disk) and isFile(disk, h.file)
+    ensure isWhole(wrote(disk, h, start, data))
+    ensure len(wrote(disk, h, start, data).files) == len(disk.files)
+    wholeLost(disk, true)
+    wholeLost(disk, disk.lost)
+    if h.file is Some:
+        f = disk.files[h.file.value]
+        wholeFile(
+            disk, h.file.value, touched(f, start, start + len(data), over(f.data, start, data))
+        )
+
+proof wholeFile(disk: Disk, i: int, f: Stored):
+    require isWhole(disk)
+        and 0 <= i < len(disk.files)
+        and len(f.stages) > 0
+        and 0 <= f.least < len(f.stages)
+    ensure isWhole(withFile(disk, i, f))
+    next = withFile(disk, i, f)
+    assert len(next.files) == len(disk.files)
+    assert all(isCases(next, n.cases) for n in next.names)
+    assert all(isFile(next, h.file) for h in next.handles)
+
+proof wholeSettled(disk: Disk, directory: Bytes):
+    require isWhole(disk)
+    ensure isWhole(disk.with(names = settledIn(disk.names, directory)))
+    names = settledIn(disk.names, directory)
+    next = disk.with(names = names)
+    assert all(isCases(next, names[i].cases) for i in range(len(names))):
+        assert isCases(disk, disk.names[i].cases)
+
+proof wholeMade(disk: Disk, made: List[Bytes]):
+    require isWhole(disk)
+    ensure isWhole(disk.with(made = made))
+    next = disk.with(made = made)
+    assert all(isCases(next, n.cases) for n in next.names):
+        assert isCases(disk, n.cases)
+    assert all(isFile(next, h.file) for h in next.handles):
+        assert isFile(disk, h.file)
+
+# What a path may lead to is in the list or nothing.
+proof casesAre(disk: Disk, names: List[Name], name: Bytes):
+    require all(isCases(disk, n.cases) for n in names)
+    ensure isCases(disk, casesOf(names, name))
+    decreases len(names)
+    if len(names) > 0:
+        casesAre(disk, names[:len(names) - 1], name)
+
+proof wholeCase(disk: Disk, name: Bytes, c: Case):
+    require isWhole(disk) and isFile(disk, c.file)
+    ensure isWhole(withCase(disk, name, c))
+    next = withCase(disk, name, c)
+    casesAre(disk, disk.names, name)
+    cases = casesOf(disk.names, name) + [c]
+    assert isCases(disk, cases)
+    assert next.names == disk.names + [Name(name, cases)]
+    assert all(isCases(next, n.cases) for n in next.names):
+        assert isCases(disk, n.cases)
+
+proof afterBoth(disk: Disk, a: List[Step], b: List[Step]):
+    decreases len(b)
+    if len(b) == 0:
+        assert a + b == a
+    else:
+        n = len(b) - 1
+        afterBoth(disk, a, b[:n])
+        afterMore(disk, a + b[:n], b[n])
+        afterMore(after(disk, a), b[:n], b[n])
+        assert a + b == (a + b[:n]) + [b[n]] and b == b[:n] + [b[n]]
+
+proof readsWhole(disk: Disk, name: Bytes, file: int, data: Bytes):
+    a = Opened(name, Reading, file)
+    b = Got(file, data, true)
+    none: List[Step] = []
+    assert none + [a] == [a] and [a] + [b] == [a, b]
+    afterMore(disk, none, a)
+    afterMore(disk, [a], b)
+    h = Handle(file, name, fileOf(disk, name), 0, false)
+    now = did(disk, a)
+    assert fileOf(disk, name) is Some
+    assert now == opened(disk, name, Reading, file)
+    assert now == withHandle(disk, h)
+    heldLast(disk.handles, h)
+    all_ = disk.files[h.file.value].data
+    assert isAt(all_, 0, data, true)
+    assert all_[0:0 + len(data)] == data and len(data) >= len(all_)
+
+proof heldLast(handles: List[Handle], h: Handle):
+    ensure handleOf(handles + [h], h.number) == h
+    more = handles + [h]
+    assert more[len(more) - 1] == h
+
+proof afterMore(disk: Disk, steps: List[Step], step: Step):
+    all_ = steps + [step]
+    assert all_[:len(all_) - 1] == steps and all_[len(all_) - 1] == step
+
+proof keptStays(disk: Disk, name: Bytes, left: Option[Bytes]):
+    casesAre(disk, disk.names, name)
+    c = casesOf(disk.names, name)[0]
+    assert mayLeave(disk, name, left) == mayBe(disk, c, left)
+    if left is Some:
+        cleanHas(disk.files[c.file.value], c.stage, left.value)
+
+proof cleanHas(f: Stored, stage: int, left: Bytes):
+    require isClean(f, stage) and 0 <= f.least < len(f.stages)
+    ensure mayHave(f, stage, left) == (left == f.data)
+    last = len(f.stages) - 1
+    assert (stage if stage > f.least else f.least) == last
+    assert agrees(f.stages[last], left) == (left == f.data)
+
+proof directoryKeeps(disk: Disk, name: Bytes, file: int):
+    directory = path.dir(name)
+    a = Opened(directory, Reading, file)
+    afterTwo(disk, a, Synced(file))
+    h = Handle(file, directory, fileOf(disk, directory), 0, false)
+    assert h.file is None
+    now = did(disk, a)
+    assert now == opened(disk, directory, Reading, file)
+    assert now == withHandle(disk, h)
+    heldLast(disk.handles, h)
+    then = did(now, Synced(file))
+    left_ = [d for d in disk.made if path.dir(d) != directory]
+    assert then == now.with(names = settledIn(disk.names, directory), made = left_)
+    lessBelow(disk.made, directory, name)
+    casesAre(disk, disk.names, name)
+    settledCases(disk.names, directory, name)
+
+proof afterTwo(disk: Disk, a: Step, b: Step):
+    ensure after(disk, [a]) == did(disk, a) and after(disk, [a, b]) == did(did(disk, a), b)
+    none: List[Step] = []
+    assert none + [a] == [a] and [a] + [b] == [a, b]
+    afterMore(disk, none, a)
+    afterMore(disk, [a], b)
+
+proof lessBelow(directories: List[Bytes], directory: Bytes, name: Bytes):
+    require not isBelow(directories, name)
+    ensure not isBelow([d for d in directories if path.dir(d) != directory], name)
+    decreases len(directories)
+    n = len(directories) - 1
+    if n >= 0:
+        first = directories[:n]
+        assert directories == first + [directories[n]]
+        assert not isBelow(first, name):
+            assert all(name[:len(first[i]) + 1] != first[i] + "/" for i in range(n)):
+                assert first[i] == directories[i] and directories[i] in directories
+        lessBelow(first, directory, name)
+
+proof settledCases(names: List[Name], directory: Bytes, name: Bytes):
+    require path.dir(name) == directory
+    ensure casesOf(settledIn(names, directory), name)
+        == [casesOf(names, name)[len(casesOf(names, name)) - 1]]
+    decreases len(names)
+    n = len(names) - 1
+    if n >= 0:
+        settledCases(names[:n], directory, name)
+        all_ = settledIn(names, directory)
+        assert all_[:n] == settledIn(names[:n], directory)
+        assert len(all_) == n + 1 and all_[n].path == names[n].path
+
+proof logOpens(disk: Disk, name: Bytes, file: int):
+    a = Opened(name, AtEnd, file)
+    none: List[Step] = []
+    assert none + [a] == [a]
+    afterMore(disk, none, a)
+    h = Handle(file, name, fileOf(disk, name), 0, true)
+    assert fileOf(disk, name) is Some
+    assert did(disk, a) == withHandle(disk, h)
+    heldLast(disk.handles, h)
+    assert withHandle(disk, h).made == disk.made
+    assert isReached(withHandle(disk, h), name) and isKept(withHandle(disk, h), name)
+
+proof logCut(disk: Disk, name: Bytes, file: int, length: int):
+    heldIs(disk, disk.handles, file)
+    h = handleOf(disk.handles, file)
+    i = h.file.value
+    cut = did(disk, Resized(file, length))
+    done = did(cut, Synced(file))
+    afterTwo(disk, Resized(file, length), Synced(file))
+    wholeStays(disk, Resized(file, length))
+    wholeStays(cut, Synced(file))
+    cutTo(disk, file, length)
+    f = cut.files[i]
+    c = casesOf(disk.names, name)[0]
+    assert isClean(disk.files[i], c.stage) and not f.broken
+    g = staged(f, true)
+    assert g.stages == f.stages + [Stage(f.data, [])] and g.least == len(f.stages)
+    assert done == withFile(cut, i, g)
+    assert done.files[i] == g and g.stages[g.least] == Stage(f.data, [])
+    assert casesOf(done.names, name) == [c]
+    assert fileOf(done, name) == h.file and fileOf(disk, name) == h.file
+    assert len(f.stages) == len(disk.files[i].stages)
+    assert isClean(g, c.stage)
+
+# What cutting a file off does to it.
+proof cutTo(disk: Disk, file: int, length: int):
+    require isWhole(disk) and handleOf(disk.handles, file).file is Some
+    require 0 <= length <= len(disk.files[handleOf(disk.handles, file).file.value].data)
+    ensure did(disk, Resized(file, length))
+        == withFile(
+            disk,
+            handleOf(disk.handles, file).file.value,
+            touched(
+                disk.files[handleOf(disk.handles, file).file.value],
+                length,
+                len(disk.files[handleOf(disk.handles, file).file.value].data),
+                disk.files[handleOf(disk.handles, file).file.value].data[:length]
+            )
+        )
+    heldIs(disk, disk.handles, file)
+    h = handleOf(disk.handles, file)
+    f = disk.files[h.file.value]
+    front = f.data[:length]
+    overEnd(front, "")
+    assert len(front) == length and over(front, length, "") == front
+    assert (len(f.data) if len(f.data) > length else length) == len(f.data)
+
+proof overEnd(data: Bytes, more: Bytes):
+    ensure over(data, len(data), more) == data + more
+    assert data[len(data) + len(more):] == ""
+
+proof cutKeeps(disk: Disk, name: Bytes, file: int, length: int, left: Option[Bytes]):
+    heldIs(disk, disk.handles, file)
+    h = handleOf(disk.handles, file)
+    f = disk.files[h.file.value]
+    now = did(disk, Resized(file, length))
+    afterTwo(disk, Resized(file, length), Synced(file))
+    cutTo(disk, file, length)
+    c = casesOf(disk.names, name)[0]
+    assert now.made == disk.made and isReached(now, name) and not now.lost
+    assert casesOf(now.names, name) == [c] and mayBe(now, c, left)
+    g = now.files[h.file.value]
+    assert g == touched(f, length, len(f.data), f.data[:length])
+    assert isClean(f, c.stage)
+    end = len(f.stages) - 1
+    last = g.stages[end]
+    assert len(g.stages) == end + 1 and last == Stage(f.data, [Span(length, len(f.data))])
+    assert (c.stage if c.stage > g.least else g.least) == end
+    assert left is Some and mayHave(g, c.stage, left.value)
+    assert agrees(g.stages[end], left.value)
+    startKept(last, length, left.value)
+
+# Of a file that changed from a place on, the rest is as it was.
+proof startKept(s: Stage, length: int, left: Bytes):
+    require agrees(s, left) and 0 <= length <= len(s.data) and s.changed != []
+    require all(c.start >= length for c in s.changed)
+    ensure left[:length] == s.data[:length]
+    if length > 0:
+        assert not any(c.start <= length - 1 < c.end for c in s.changed)
+        assert any(c.start <= length - 1 < c.end for c in s.changed)
+            or length - 1 < len(left) and left[length - 1] == s.data[length - 1]
+    assert len(left) >= length
+    assert all(left[i] == s.data[i] for i in range(length)):
+        assert not any(c.start <= i < c.end for c in s.changed)
+
+proof logGrows(disk: Disk, name: Bytes, file: int, data: Bytes, steps: List[Step]):
+    heldIs(disk, disk.handles, file)
+    h = handleOf(disk.handles, file)
+    i = h.file.value
+    put = did(disk, Put(file, data))
+    done = did(put, Synced(file))
+    afterTwo(disk, Put(file, data), Synced(file))
+    wholeStays(disk, Put(file, data))
+    wholeStays(put, Synced(file))
+    if data != "":
+        putAdds(disk, file, data)
+    else:
+        assert put == disk and disk.files[i].data + data == disk.files[i].data
+    f = put.files[i]
+    assert done == withFile(put, i, staged(f, true))
+    assert done.files[i] == staged(f, true)
+    assert isClean(disk.files[i], casesOf(disk.names, name)[0].stage) and not f.broken
+    g = staged(f, true)
+    assert g.stages == f.stages + [Stage(f.data, [])] and g.least == len(f.stages)
+    assert done.files[i].stages[done.files[i].least] == Stage(f.data, [])
+    c = casesOf(disk.names, name)[0]
+    assert casesOf(done.names, name) == [c]
+    assert fileOf(done, name) == h.file and fileOf(disk, name) == h.file
+    assert f.data == disk.files[i].data + data
+    assert len(f.stages) == len(disk.files[i].stages)
+    assert isClean(done.files[i], c.stage)
+
+# What a write at the end does to a file, and that it does nothing else.
+proof putAdds(disk: Disk, file: int, data: Bytes):
+    require isWhole(disk) and handleOf(disk.handles, file).file is Some
+    require data != ""
+        and placeOf(disk, handleOf(disk.handles, file))
+            == len(disk.files[handleOf(disk.handles, file).file.value].data)
+    ensure added(disk, did(disk, Put(file, data)), file, data)
+    heldIs(disk, disk.handles, file)
+    heldNumber(disk.handles, file)
+    h = handleOf(disk.handles, file)
+    f = disk.files[h.file.value]
+    n = len(f.data)
+    overEnd(f.data, data)
+    more = touched(f, n, n + len(data), f.data + data)
+    moved = h.with(at = n + len(data))
+    now = did(disk, Put(file, data))
+    assert over(f.data, n, data) == f.data + data and placeOf(disk, h) == n
+    assert wrote(disk, h, n, data) == withFile(disk, h.file.value, more)
+    assert now == put(disk, h, data)
+    assert now == withHandle(withFile(disk, h.file.value, more), moved)
+    heldLast(disk.handles, moved)
+    assert now.files[h.file.value] == more
+
+fn added(disk: Disk, now: Disk, file: int, data: Bytes) -> bool:
+    h = handleOf(disk.handles, file)
+    f = disk.files[h.file.value]
+    n = len(f.data)
+    return now.names == disk.names
+        and now.lost == disk.lost
+        and now.made == disk.made
+        and now.files == set(disk.files, h.file.value, touched(f, n, n + len(data), f.data + data))
+        and handleOf(now.handles, file) == h.with(at = n + len(data))
+
+proof heldNumber(handles: List[Handle], number: int):
+    ensure handleOf(handles, number).number == number
+    decreases len(handles)
+    if len(handles) > 0:
+        heldNumber(handles[:len(handles) - 1], number)
+
+proof logKeeps(
+    disk: Disk,
+    name: Bytes,
+    file: int,
+    data: Bytes,
+    done: bool,
+    steps: List[Step],
+    n: int,
+    left: Option[Bytes]
+):
+    keptStays(disk, name, left)
+    if n == 0:
+        assert steps[:0] == []
+    else:
+        part = steps[0].data
+        one: List[Step] = [steps[0]]
+        assert steps == one + [steps[1]] and steps[0] == Put(file, part)
+        now = did(disk, steps[0])
+        afterTwo(disk, steps[0], steps[1])
+        if n == 1:
+            assert steps[:1] == one
+            partKeeps(disk, name, file, part, left)
+        else:
+            assert steps[:n] == steps
+            if done:
+                logGrows(disk, name, file, data, steps)
+                keptStays(after(disk, steps), name, left)
+            elif steps[1] is Refused:
+                assert did(now, steps[1]) == now
+                partKeeps(disk, name, file, part, left)
+            else:
+                assert steps[1] == Broke(file)
+                wholeStays(disk, steps[0])
+                if part != "":
+                    putAdds(disk, file, part)
+                else:
+                    assert now == disk
+                assert handleOf(now.handles, file).file is Some
+                brokenSame(now, name, file, left)
+                partKeeps(disk, name, file, part, left)
+
+proof partKeeps(disk: Disk, name: Bytes, file: int, data: Bytes, left: Option[Bytes]):
+    require isWhole(disk) and isLog(disk, name, file)
+    require mayLeave(did(disk, Put(file, data)), name, left)
+    ensure left is Some and left.value[:len(holds(disk, name).value)] == holds(disk, name).value
+    if data != "":
+        putKeeps(disk, name, file, data, left)
+    else:
+        assert did(disk, Put(file, data)) == disk
+        keptStays(disk, name, left)
+
+# A write that was not synced may be there or not, and takes nothing away.
+proof putKeeps(disk: Disk, name: Bytes, file: int, data: Bytes, left: Option[Bytes]):
+    require isWhole(disk) and isLog(disk, name, file) and data != ""
+    require mayLeave(did(disk, Put(file, data)), name, left)
+    ensure left is Some and left.value[:len(holds(disk, name).value)] == holds(disk, name).value
+    heldIs(disk, disk.handles, file)
+    h = handleOf(disk.handles, file)
+    f = disk.files[h.file.value]
+    n = len(f.data)
+    now = did(disk, Put(file, data))
+    putAdds(disk, file, data)
+    c = casesOf(disk.names, name)[0]
+    assert casesOf(now.names, name) == [c] and mayBe(now, c, left)
+    g = now.files[h.file.value]
+    end = len(f.stages) - 1
+    last = g.stages[end]
+    assert len(g.stages) == end + 1 and last == Stage(f.data, [Span(n, n + len(data))])
+    assert (c.stage if c.stage > g.least else g.least) == end
+    startKept(last, n, left.value)
+
+# That a file could not be synced changes nothing of what may be left.
+proof brokenSame(disk: Disk, name: Bytes, file: int, left: Option[Bytes]):
+    require isWhole(disk) and handleOf(disk.handles, file).file is Some
+    ensure mayLeave(did(disk, Broke(file)), name, left) == mayLeave(disk, name, left)
+    heldIs(disk, disk.handles, file)
+    now = did(disk, Broke(file))
+    h = handleOf(disk.handles, file)
+    if h.file is Some:
+        i = h.file.value
+        assert now == withFile(disk, i, disk.files[i].with(broken = true))
+        assert all(mayBe(now, c, left) == mayBe(disk, c, left) for c in casesOf(disk.names, name)):
+            if c.file is Some and left is Some:
+                f = disk.files[c.file.value]
+                g = now.files[c.file.value]
+                if c.file.value == i:
+                    assert g == f.with(broken = true)
+                else:
+                    assert g == f
+                assert g.stages == f.stages and g.least == f.least
+                assert mayHave(g, c.stage, left.value) == mayHave(f, c.stage, left.value)
+
+proof sparedStays(disk: Disk, name: Bytes, steps: List[Step], left: Option[Bytes]):
+    sparedAt(disk, name, steps)
+    if after(disk, steps) != disk:
+        asideSame(after(disk, steps), disk, name, steps[1].file, left)
+
+# What spares a file, after its first two steps.
+proof sparedAt(disk: Disk, name: Bytes, steps: List[Step]):
+    require isWhole(disk) and isApart(disk, name) and spares(name, steps)
+    ensure after(disk, steps) == disk
+        or len(steps) > 1 and isAside(after(disk, steps), disk, name, steps[1].file)
+    quietNothing(disk, steps[0])
+    none: List[Step] = []
+    assert steps[:1] == none + [steps[0]]
+    afterMore(disk, none, steps[0])
+    if len(steps) == 1:
+        assert steps == steps[:1]
+    else:
+        assert steps[:2] == steps[:1] + [steps[1]]
+        afterMore(disk, steps[:1], steps[1])
+        if len(steps) == 2 and isQuiet(steps[1]):
+            quietNothing(disk, steps[1])
+            assert steps == steps[:2]
+        else:
+            file = steps[1].file
+            openedAside(disk, name, file)
+            one = after(disk, steps[:2])
+            fresh = name + ".new"
+            assert len(fresh) == len(name) + 4
+            asideAll(one, disk, name, fresh, file, steps[2:])
+            afterBoth(disk, steps[:2], steps[2:])
+            assert steps == steps[:2] + steps[2:]
+
+# Whether a path leads to what it did, while file is another one that is open.
+fn isAside(now: Disk, disk: Disk, name: Bytes, file: int) -> bool:
+    h = handleOf(now.handles, file)
+    return isWhole(now)
+        and h.file is Some
+        and now.lost == disk.lost
+        and now.made == disk.made
+        and casesOf(now.names, name) == casesOf(disk.names, name)
+        and all(
+            c.file is None
+                or c.file != h.file and now.files[c.file.value] == disk.files[c.file.value]
+            for c in casesOf(disk.names, name)
+        )
+
+proof quietNothing(disk: Disk, s: Step):
+    ensure not isQuiet(s) or did(disk, s) == disk
+
+# To open a new file next to another one leaves that one alone.
+proof openedAside(disk: Disk, name: Bytes, file: int):
+    require isWhole(disk) and isApart(disk, name)
+    ensure isAside(did(disk, Opened(name + ".new", Anew, file)), disk, name, file)
+    ensure isReady(did(disk, Opened(name + ".new", Anew, file)), name, file, "")
+    fresh = name + ".new"
+    assert len(fresh) == len(name) + 4
+    now = did(disk, Opened(fresh, Anew, file))
+    wholeStays(disk, Opened(fresh, Anew, file))
+    there = fileOf(disk, fresh)
+    casesAre(disk, disk.names, fresh)
+    casesAre(disk, disk.names, name)
+    cases = casesOf(disk.names, name)
+    if there is None:
+        new_ = Some(len(disk.files))
+        entry = Name(fresh, casesOf(disk.names, fresh) + [Case(new_, 0)])
+        casesLast(disk.names, entry, name)
+        casesLast(disk.names, entry, fresh)
+        h = Handle(file, fresh, new_, 0, false)
+        heldLast(disk.handles, h)
+        made = disk.with(files = disk.files + [Stored("", [Stage("", [])], 0, false)])
+        assert now == opened(disk, fresh, Anew, file)
+        assert now == withHandle(withCase(made, fresh, Case(new_, 0)), h)
+        assert now.handles == disk.handles + [h] and now.names == disk.names + [entry]
+        assert now.made == disk.made
+        assert now.files == disk.files + [Stored("", [Stage("", [])], 0, false)]
+        assert entry.cases[len(entry.cases) - 1] == Case(new_, 0)
+        assert now.files[len(disk.files)] == Stored("", [Stage("", [])], 0, false)
+        assert all(
+            c.file is None
+                or c.file != h.file and now.files[c.file.value] == disk.files[c.file.value]
+            for c in cases
+        )
+        assert handleOf(now.handles, file) == h and isWhole(now) and not now.lost and not disk.lost
+        assert casesOf(now.names, name) == cases
+    else:
+        h = Handle(file, fresh, there, 0, false)
+        heldLast(disk.handles, h)
+        f = disk.files[there.value]
+        assert now.handles == disk.handles + [h] and now.names == disk.names
+        assert now.files == set(disk.files, there.value, touched(f, 0, len(f.data), ""))
+        assert now.files[there.value] == touched(f, 0, len(f.data), "")
+        assert all(
+            c.file is None
+                or c.file != h.file and now.files[c.file.value] == disk.files[c.file.value]
+            for c in cases
+        )
+        assert handleOf(now.handles, file) == h and isWhole(now) and not now.lost and not disk.lost
+        assert casesOf(now.names, name) == cases
+
+# Whether an open file has just data, is next to a path, and can be trusted.
+fn isReady(now: Disk, name: Bytes, file: int, data: Bytes) -> bool:
+    h = handleOf(now.handles, file)
+    return h.file is Some
+        and fileOf(now, name + ".new") == h.file
+        and now.files[h.file.value].data == data
+        and placeOf(now, h) == len(data)
+        and not now.files[h.file.value].broken
+
+proof casesLast(names: List[Name], n: Name, name: Bytes):
+    ensure casesOf(names + [n], name) == (n.cases if n.path == name else casesOf(names, name))
+    more = names + [n]
+    assert more[len(more) - 1] == n and more[:len(more) - 1] == names
+
+proof asideAll(now: Disk, disk: Disk, name: Bytes, fresh: Bytes, file: int, steps: List[Step]):
+    require isAside(now, disk, name, file) and fresh != name
+    require all(isBeside(fresh, file, s) for s in steps)
+    ensure isAside(after(now, steps), disk, name, file)
+    decreases len(steps)
+    if len(steps) > 0:
+        n = len(steps) - 1
+        asideAll(now, disk, name, fresh, file, steps[:n])
+        asideOne(after(now, steps[:n]), disk, name, fresh, file, steps[n])
+
+proof asideOne(now: Disk, disk: Disk, name: Bytes, fresh: Bytes, file: int, s: Step):
+    require isAside(now, disk, name, file) and isBeside(fresh, file, s) and fresh != name
+    ensure isAside(did(now, s), disk, name, file)
+    wholeStays(now, s)
+    quietNothing(now, s)
+    h = handleOf(now.handles, file)
+    heldIs(now, now.handles, file)
+    heldNumber(now.handles, file)
+    then = did(now, s)
+    match s:
+        case Put(_, data):
+            start = placeOf(now, h)
+            f = now.files[h.file.value]
+            more = touched(f, start, start + len(data), over(f.data, start, data))
+            moved = h.with(at = start + len(data))
+            if data != "":
+                assert then == withHandle(withFile(now, h.file.value, more), moved)
+                asideFile(now, disk, name, file, more)
+                asideHandle(withFile(now, h.file.value, more), disk, name, file, moved)
+            else:
+                assert then == now
+        case Ordered(_):
+            assert then == withFile(now, h.file.value, staged(now.files[h.file.value], false))
+            asideFile(now, disk, name, file, staged(now.files[h.file.value], false))
+        case Broke(_):
+            assert then == withFile(now, h.file.value, now.files[h.file.value].with(broken = true))
+            asideFile(now, disk, name, file, now.files[h.file.value].with(broken = true))
+        case Removed(_):
+            casesLast(now.names, Name(fresh, casesOf(now.names, fresh) + [Case(None, 0)]), name)
+            assert then == withCase(now, fresh, Case(None, 0))
+        case _:
+            assert then == now
+
+# A change of the file that is open leaves the one at the path alone.
+proof asideFile(now: Disk, disk: Disk, name: Bytes, file: int, f: Stored):
+    require isAside(now, disk, name, file) and len(f.stages) > 0 and 0 <= f.least < len(f.stages)
+    ensure isAside(withFile(now, handleOf(now.handles, file).file.value, f), disk, name, file)
+    h = handleOf(now.handles, file)
+    heldIs(now, now.handles, file)
+    then = withFile(now, h.file.value, f)
+    wholeFile(now, h.file.value, f)
+    assert all(
+        c.file is None or c.file != h.file and then.files[c.file.value] == disk.files[c.file.value]
+        for c in casesOf(disk.names, name)
+    )
+
+proof asideHandle(now: Disk, disk: Disk, name: Bytes, file: int, h: Handle):
+    require isAside(now, disk, name, file) and h.number == file
+    require h.file == handleOf(now.handles, file).file
+    ensure isAside(withHandle(now, h), disk, name, file)
+    heldIs(now, now.handles, file)
+    wholeHandle(now, h)
+    heldLast(now.handles, h)
+    then = withHandle(now, h)
+    assert then.files == now.files and then.names == now.names
+
+proof asideSame(now: Disk, disk: Disk, name: Bytes, file: int, left: Option[Bytes]):
+    require isAside(now, disk, name, file) and isWhole(disk)
+    ensure mayLeave(now, name, left) == mayLeave(disk, name, left)
+    ensure holds(now, name) == holds(disk, name)
+    cases = casesOf(disk.names, name)
+    casesAre(disk, disk.names, name)
+    assert all(mayBe(now, c, left) == mayBe(disk, c, left) for c in cases)
+    assert cases[len(cases) - 1] in cases
+
+proof replacedWhole(
+    disk: Disk, name: Bytes, data: Bytes, steps: List[Step], n: int, left: Option[Bytes]
+):
+    last = len(steps) - 1
+    if n == 0:
+        assert steps[:0] == []
+    elif n <= last:
+        front = steps[:last]
+        assert steps[:n] == front[:n]
+        sparedPart(name, front, n)
+        sparedStays(disk, name, steps[:n], left)
+    else:
+        assert steps[:n] == steps[:last] + [steps[last]]
+        afterMore(disk, steps[:last], steps[last])
+        readyToReplace(disk, name, data, steps)
+        renamedOver(after(disk, steps[:last]), disk, name, steps[1].file, data, left)
+
+# The first part of such steps is one as well.
+proof sparedPart(name: Bytes, steps: List[Step], n: int):
+    require spares(name, steps) and 0 < n <= len(steps)
+    ensure spares(name, steps[:n])
+    part = steps[:n]
+    assert part[0] == steps[0]
+    if n > 1:
+        assert part[1] == steps[1]
+        if steps[1] is Opened:
+            assert all(
+                isBeside(name + ".new", steps[1].file, part[2:][i]) for i in range(len(part[2:]))
+            ):
+                assert part[2:][i] == steps[2:][i]
+
+# The disk ahead of the last step, which gives the file its name.
+proof readyToReplace(disk: Disk, name: Bytes, data: Bytes, steps: List[Step]):
+    require isWhole(disk) and isApart(disk, name) and replaces(name, data, steps)
+    ensure isAside(after(disk, steps[:len(steps) - 1]), disk, name, steps[1].file)
+    ensure isReady(after(disk, steps[:len(steps) - 1]), name, steps[1].file, data)
+    ensure isStaged(after(disk, steps[:len(steps) - 1]), steps[1].file, data)
+    n = len(steps)
+    file = steps[1].file
+    none: List[Step] = []
+    front = steps[:n - 1]
+    assert front[0] == steps[0] and front[1] == steps[1]
+    assert steps[1] == Opened(name + ".new", Anew, file)
+    quietNothing(disk, steps[0])
+    assert steps[:1] == none + [steps[0]] and steps[:2] == steps[:1] + [steps[1]]
+    assert steps[:3] == steps[:2] + [steps[2]]
+    afterMore(disk, none, steps[0])
+    afterMore(disk, steps[:1], steps[1])
+    afterMore(disk, steps[:2], steps[2])
+    openedAside(disk, name, file)
+    one = after(disk, steps[:2])
+    assert len(name + ".new") == len(name) + 4
+    putReady(one, name, file, data)
+    asideOne(one, disk, name, name + ".new", file, steps[2])
+    two = after(disk, steps[:3])
+    quietAll(two, steps[3:n - 2])
+    afterBoth(disk, steps[:3], steps[3:n - 2])
+    assert steps[:n - 2] == steps[:3] + steps[3:n - 2]
+    assert after(disk, steps[:n - 2]) == two
+    assert steps[:n - 1] == steps[:n - 2] + [steps[n - 2]]
+    afterMore(disk, steps[:n - 2], steps[n - 2])
+    asideOne(two, disk, name, name + ".new", file, steps[n - 2])
+    orderedReady(two, name, file, data)
+
+fn isStaged(disk: Disk, file: int, data: Bytes) -> bool:
+    f = disk.files[handleOf(disk.handles, file).file.value]
+    return f.stages[len(f.stages) - 1] == Stage(data, [])
+
+proof putReady(now: Disk, name: Bytes, file: int, data: Bytes):
+    require isWhole(now) and isReady(now, name, file, "")
+    ensure isReady(did(now, Put(file, data)), name, file, data)
+    if data != "":
+        putAdds(now, file, data)
+    heldIs(now, now.handles, file)
+
+proof quietAll(disk: Disk, steps: List[Step]):
+    require all(isQuiet(s) for s in steps)
+    ensure after(disk, steps) == disk
+    decreases len(steps)
+    if len(steps) > 0:
+        n = len(steps) - 1
+        quietAll(disk, steps[:n])
+        quietNothing(disk, steps[n])
+
+proof orderedReady(now: Disk, name: Bytes, file: int, data: Bytes):
+    require isWhole(now) and isReady(now, name, file, data)
+    ensure isReady(did(now, Ordered(file)), name, file, data)
+    ensure isStaged(did(now, Ordered(file)), file, data)
+    h = handleOf(now.handles, file)
+    heldIs(now, now.handles, file)
+    g = now.files[h.file.value]
+    f = staged(g, false)
+    then = did(now, Ordered(file))
+    assert then == withFile(now, h.file.value, f)
+    assert then.files[h.file.value] == f and handleOf(then.handles, file) == h
+    assert f == g.with(stages = g.stages + [Stage(data, [])])
+    assert f.stages[len(f.stages) - 1] == Stage(data, [])
+
+# What a path may lead to once a file that is ready has its name.
+proof renamedOver(now: Disk, disk: Disk, name: Bytes, file: int, data: Bytes, left: Option[Bytes]):
+    require isWhole(disk) and isAside(now, disk, name, file)
+    require isReady(now, name, file, data) and isStaged(now, file, data)
+    ensure not mayLeave(did(now, Renamed(name + ".new", name)), name, left)
+        or left == Some(data)
+        or mayLeave(disk, name, left)
+    ensure holds(did(now, Renamed(name + ".new", name)), name) == Some(data)
+    ensure disk.lost or isWritten(did(now, Renamed(name + ".new", name)), name)
+    ensure isReached(did(now, Renamed(name + ".new", name)), name) == isReached(disk, name)
+    fresh = name + ".new"
+    assert len(fresh) == len(name) + 4
+    node = handleOf(now.handles, file).file
+    f = now.files[node.value]
+    cases = casesOf(disk.names, name)
+    casesAre(disk, disk.names, name)
+    assert cases[len(cases) - 1] in cases
+    assert fileOf(now, name) != node
+    c = caseOf(now, node.value)
+    there = withCase(now, name, c)
+    casesLast(now.names, Name(name, cases + [c]), name)
+    then = did(now, Renamed(fresh, name))
+    assert then == withCase(there, fresh, Case(None, 0))
+    casesLast(there.names, Name(fresh, casesOf(there.names, fresh) + [Case(None, 0)]), name)
+    all_ = cases + [c]
+    assert casesOf(then.names, name) == all_ and all_[len(all_) - 1] == c
+    assert then.files == now.files and then.lost == disk.lost and then.made == disk.made
+    assert fileOf(then, name) == node and f.data == data
+    assert isClean(f, c.stage)
+    if mayBe(then, c, left):
+        assert left is Some and mayHave(f, len(f.stages) - 1, left.value)
+        assert agrees(f.stages[len(f.stages) - 1], left.value)
+        assert left.value == data
+    else:
+        assert all(mayBe(then, d, left) == mayBe(disk, d, left) for d in cases)
+        assert isReached(then, name) == isReached(disk, name)
+        if not mayLeave(disk, name, left):
+            assert all(not mayBe(then, d, left) for d in all_)
+            assert not then.lost and not (left is None and not isReached(then, name))
+            assert not mayLeave(then, name, left)
+
+proof replacedHolds(disk: Disk, name: Bytes, data: Bytes, steps: List[Step]):
+    last = len(steps) - 1
+    assert steps == steps[:last] + [steps[last]]
+    afterMore(disk, steps[:last], steps[last])
+    readyToReplace(disk, name, data, steps)
+    renamedOver(after(disk, steps[:last]), disk, name, steps[1].file, data, None)
+
+proof readsHeld(disk: Disk, name: Bytes, got: Result[Bytes, errors.Problem], steps: List[Step]):
+    none: List[Step] = []
+    if len(steps) == 1:
+        assert steps == none + [steps[0]]
+        afterMore(disk, none, steps[0])
+    else:
+        assert steps == [steps[0], steps[1]]
+        if got is Ok and holds(disk, name) is Some:
+            readsWhole(disk, name, steps[0].file, got.value)
+
+proof readsKeep(disk: Disk, name: Bytes, got: Result[Bytes, errors.Problem], steps: List[Step]):
+    none: List[Step] = []
+    if len(steps) == 1:
+        assert steps == none + [steps[0]]
+        afterMore(disk, none, steps[0])
+    else:
+        assert steps == [steps[0], steps[1]]
+        afterTwo(disk, steps[0], steps[1])
+        file = steps[0].file
+        wholeStays(disk, steps[0])
+        wholeStays(did(disk, steps[0]), steps[1])
+        h = Handle(file, name, fileOf(disk, name), 0, false)
+        now = did(disk, steps[0])
+        assert now == opened(disk, name, Reading, file)
+        assert now == withHandle(disk, h)
+        then = did(now, steps[1])
+        if got is Ok:
+            assert then
+                == withHandle(
+                    now,
+                    handleOf(now.handles, file).with(
+                        at = handleOf(now.handles, file).at + len(got.value)
+                    )
+                )
+        else:
+            assert then == now
+        assert then.files == disk.files and then.names == disk.names
+        assert then.made == disk.made and (not then.lost or disk.lost)
+        assert not disk.lost or then.lost
+        assert fileOf(then, name) == fileOf(disk, name)
+        assert isReached(then, name) == isReached(disk, name)
+        assert isKept(then, name) == isKept(disk, name)

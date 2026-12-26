@@ -64,7 +64,7 @@ A program exits with 2 when its arguments cannot be read, 3 when they break its 
 
 ## What a call did outside
 
-In an `ensure`, `acts` is the list of all that the call did over the network, in order. `std/outside/spec.sa` has the type of an act and functions that count them:
+In an `ensure`, `acts` is the list of all that the call did over the network and with files, in order. `std/outside/spec.sa` has the type of an act and functions that count them:
 
 ```python
 use std.net
@@ -81,10 +81,26 @@ The list has everything, so what a promise does not allow is refused: a second c
 
 - A function that promises nothing about `acts` may have done anything, so a caller can promise nothing of its own.
 - A task that a function starts is one act, `Began`, and what the task does is not in the list.
-- Files, programs and the clock are not in it, and neither is the end of a connection whose value is given up.
+- Programs, the clock and the log are not in it, and neither is the end of a connection or a file whose value is given up.
 - Where a call goes through an interface, the promise of the interface has to speak of `acts`.
 
 A promise that covers reuse or repetition compares `acts` with what was there before. `Client` in `std/net/http/spec.sa` does so for connections that wait.
+
+### Data that survives a loss of power
+
+What was done with files is a list of steps, `outside.steps(acts)`, and `std.outside.disk` says what a disk has after them. The disk is a `proof` parameter. As `acts` are in order, what holds after each first part of the steps holds whenever the power fails:
+
+```python
+fn add(mut log: Log, record: Bytes, proof before: disk.Disk) -> Result[Nothing, errors.Problem]:
+    require isOpen(log, before) and not '\n' in record
+    ensure disk.commits(log.file.id, record + "\n", result is Ok, outside.steps(acts))
+    ensure result is Err or isOpen(log, disk.after(before, outside.steps(acts)))
+```
+
+- `examples/log` has all of it: a log that adds records, the law that they survive, and how it opens what a loss of power has left.
+- `os.write` replaces a whole file. `disk.replacedWhole` says that the old or the new content is there at any time. The new one is sure to be there once the directory is synced too, by `sync` of a file that `os.open` gives for it, as `disk.directoryKeeps` says. A directory that you made needs the same for the one above it.
+- After a `sync` that failed, a second one proves nothing. Read the file anew.
+- What was read is what the disk has only if nobody else changed the file. A promise about it says so with `disk.explains`.
 
 ## Servers
 

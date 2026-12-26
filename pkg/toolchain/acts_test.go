@@ -83,9 +83,14 @@ impl ask(place: Bytes, data: Bytes) -> bool:
 }
 
 // Every way from a promised function of the standard library to a call of the
-// system for connections goes through one that adds to acts.
-func TestStdTellsOfConnections(t *testing.T) {
-	calls := []string{"connect", "beginConnect", "listen", "accept", "serveAt", "dialAt", "next", "receive", "send", "receiveFrom", "sendTo", "endSending", "stop", "resolve"}
+// system for connections or files goes through one that adds to acts.
+func TestStdTellsOfWhatItDoes(t *testing.T) {
+	connections := []string{"connect", "beginConnect", "listen", "accept", "serveAt", "dialAt", "next", "receive", "send", "receiveFrom", "sendTo", "endSending", "stop", "resolve"}
+	files := []string{"open", "openTo", "read", "readAt", "readAll", "write", "writeAt", "put", "seek", "length", "truncate", "sync", "order", "lock", "rename", "remove", "makeDirectory", "removeDirectory", "link", "symlink", "readLink", "permit", "permitAt", "setTimes", "entries", "mode", "about", "aboutOpen", "enter"}
+	// std/outside/spec.sa says that acts leave these out: what is given to the log,
+	// other programs and signals, the rules of time zones, what the network reads of
+	// the system, such as the keys that it trusts, and what a program shows at its end.
+	apart := []string{"std/log", "std/log/slog", "std/os/exec", "std/os/signal", "std/time", "std/net", "std/internal/entry"}
 	for _, m := range std.Modules() {
 		if m == "std.syscall" || strings.HasPrefix(m, "std.internal.tasks") {
 			continue
@@ -109,7 +114,11 @@ func TestStdTellsOfConnections(t *testing.T) {
 				seen[f.Name] = true
 				for _, n := range f.Calls {
 					if name, ok := strings.CutPrefix(n, "syscall."); ok {
-						if slices.Contains(calls, name) {
+						in := f.Module
+						if in == "" {
+							in = strings.ReplaceAll(m, ".", "/")
+						}
+						if slices.Contains(connections, name) || slices.Contains(files, name) && !slices.Contains(apart, in) {
 							return f.Name + " calls " + n
 						}
 					} else if g := prog.Fn(n); g != nil && !strings.HasPrefix(n, "~") {
