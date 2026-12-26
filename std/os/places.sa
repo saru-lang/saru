@@ -81,6 +81,11 @@ fn aboutAt(path: Bytes, follows: bool) -> Result[syscall.About, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
     return known(syscall.about(try named(path), follows))
 
+# What a name in an open directory is, also if that is a link.
+fn aboutIn(directory: int, name: Bytes) -> Result[syscall.About, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    return known(syscall.aboutIn(directory, try named(name)))
+
 # What the system tells of a thing, if it could.
 fn known(found: syscall.About) -> Result[syscall.About, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
@@ -105,6 +110,24 @@ fn permitted(path: Bytes, permissions: int) -> Result[Void, errors.Problem]:
     require 0 <= permissions < 4096
     ensure result is Ok or errors.possible(result.why)
     return errors.done(syscall.permitAt(try named(path), permissions))
+
+pub impl ownerOf(path: Bytes) -> Result[Owner, errors.Problem]:
+    found = looked(path, true)
+    proof:
+        outside.filedOne(acts[0].step)
+    if found is Err:
+        return Err(found.why)
+    return Ok(Owner(found.value.user, found.value.group))
+
+pub impl setOwner(path: Bytes, owner: Owner) -> Result[Void, errors.Problem]:
+    done = given(path, owner)
+    proof:
+        acts += did(disk.Marked(path), path, problemOf(done))
+    return done
+
+fn given(path: Bytes, owner: Owner) -> Result[Void, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    return errors.done(syscall.giveTo(try named(path), owner.user, owner.group))
 
 # The time of the last reading becomes now.
 pub impl setChanged(path: Bytes, ms: int) -> Result[Void, errors.Problem]:
@@ -357,6 +380,27 @@ pub impl homeDirectory() -> Option[Bytes]:
         case None:
             pass
     return None
+
+pub impl cacheDirectory() -> Option[Bytes]:
+    return directoryOf("XDG_CACHE_HOME", "/.cache", "/Library/Caches")
+
+pub impl settingsDirectory() -> Option[Bytes]:
+    return directoryOf("XDG_CONFIG_HOME", "/.config", "/Library/Application Support")
+
+# What a variable says on Linux, or a place below the directory of the user.
+fn directoryOf(name: Bytes, onLinux: Bytes, onMac: Bytes) -> Option[Bytes]:
+    ensure result is None or result.value != ""
+    if syscall.linux:
+        match variable(name):
+            case Some(said):
+                # One that does not begin with "/" does not count.
+                if path.isAbs(said) and len(said) > 0:
+                    return Some(said.clone())
+            case None:
+                pass
+    mut place = try homeDirectory()
+    place.append(onLinux if syscall.linux else onMac)
+    return Some(place)
 
 pub impl programPath() -> Result[Bytes, errors.Problem]:
     mut out: Bytes = []

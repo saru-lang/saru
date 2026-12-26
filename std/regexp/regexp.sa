@@ -138,6 +138,54 @@ pub impl Regexp:
             assert s[rest:len(s)] == s[rest:]
         return out
 
+    pub impl replaceBy(self, s: Bytes, change: fn(List[Bytes]) -> Bytes) -> Bytes:
+        proof:
+            p = patterns.parse(self.text).value
+            all_ = allFrom(p, s, 0, -1)
+            mut seen: List[Match] = []
+        mut memo = matching.empty()
+        mut out: Bytes = []
+        mut rest = 0
+        mut i = 0
+        mut ended = -1
+        while i <= len(s):
+            invariant 0 <= i and matching.isTrue(memo, self.machine, s)
+            invariant seen + allFrom(p, s, i, ended) == all_
+            invariant out == changedFirst(s, seen, len(seen), change)
+            invariant rest == (spanOf(seen[len(seen) - 1]).stop if len(seen) > 0 else 0)
+            invariant 0 <= rest <= len(s)
+            decreases len(s) - i
+            hit = self.nextHit(s, i, ended, mut memo)
+            if hit is None:
+                break
+            proof:
+                m = matchOf(hit.value.point)
+                before = seen
+                seen = seen + [m]
+                assert allFrom(p, s, i, ended)
+                    == [m] + allFrom(p, s, hit.value.next, hit.value.ended)
+                assert seen + allFrom(p, s, hit.value.next, hit.value.ended) == all_
+                sameChanged(s, before, seen, len(before), change)
+                assert seen[len(before)] == m and len(seen) == len(before) + 1
+                assert changedFirst(s, seen, len(seen), change)
+                    == changedFirst(s, before, len(before), change)
+                        + s[rest:spanOf(m).start]
+                        + change(textsOf(s, m))
+            out.append(part(s, rest, hit.value.at.start))
+            texts = textsAt(s, hit.value.point)
+            changed = change(texts)
+            out.append(changed)
+            rest = hit.value.at.stop
+            i = hit.value.next
+            ended = hit.value.ended
+        proof:
+            assert allFrom(p, s, i, ended) == []
+            assert seen == all_
+        out.append(part(s, rest, len(s)))
+        proof:
+            assert s[rest:len(s)] == s[rest:]
+        return out
+
     pub impl split(self, s: Bytes) -> List[Bytes]:
         proof:
             p = patterns.parse(self.text).value
@@ -660,6 +708,41 @@ lemma replacedAlike(
         assert a[n - 1] == b[n - 1]
         if n > 1:
             assert a[n - 2] == b[n - 2]
+
+lemma sameChanged(
+    s: Bytes, a: List[Match], b: List[Match], n: int, change: fn(List[Bytes]) -> Bytes
+):
+    require 0 <= n <= len(a) and n <= len(b) and b[:len(a)] == a and len(a) == n
+    ensure changedFirst(s, b, n, change) == changedFirst(s, a, n, change)
+    assert all(a[k] == b[k] for k in range(n)):
+        assert b[:len(a)][k] == b[k]
+    changedAlike(s, a, b, n, change)
+
+lemma changedAlike(
+    s: Bytes, a: List[Match], b: List[Match], n: int, change: fn(List[Bytes]) -> Bytes
+):
+    require 0 <= n <= len(a) and n <= len(b) and all(a[k] == b[k] for k in range(n))
+    ensure changedFirst(s, b, n, change) == changedFirst(s, a, n, change)
+    decreases n
+    if n > 0:
+        changedAlike(s, a, b, n - 1, change)
+        assert a[n - 1] == b[n - 1]
+        if n > 1:
+            assert a[n - 2] == b[n - 2]
+
+# The text of each group.
+fn textsAt(s: Bytes, p: ways.Point) -> List[Bytes]:
+    require isWithin(p.marks, len(s))
+    ensure result == textsOf(s, matchOf(p))
+    mut out: List[Bytes] = []
+    out.reserve(len(p.marks) // 2)
+    for k in range(len(p.marks) // 2):
+        invariant len(out) == k
+        invariant all(out[j] == groupText(s, matchOf(p), j) for j in range(k))
+        mut group: Bytes = []
+        addGroup(mut group, s, p, k)
+        out.push(group)
+    return out
 
 # The slice, up to the end of the text if b lies beyond it.
 fn part(s: Bytes, a: int, b: int) -> r: view Bytes from s:

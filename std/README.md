@@ -20,8 +20,8 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `math/bits` | What `& \| ^ << >>` mean, laws about them, and counting, turning and reversing bits |
 | `math/rand` | Random numbers that a seed decides, spread evenly or as nature and texts spread them, and `ChaCha8`, whose numbers nobody foresees who does not know the seed |
 | `errors` | What files and connections can fail with, as a type with a case for each. Every other module declares such a type for its own failures, so Go's `errors.New` and `errors.Is` have no counterpart |
-| `os` | Programs, files as a whole or open, what is known of them, locks on parts of open files, links, directories, arguments, the environment and the terminal |
-| `os/exec` | Starting other programs, talking to them and waiting for their end |
+| `os` | Programs, files as a whole or open, what is known of them, whom they belong to, locks on parts of open files, links, directories, one that no path leads out of, arguments, the environment and the terminal |
+| `os/exec` | Starting other programs, talking to them and waiting for their end, also for a limited time |
 | `os/user` | The users and groups of the computer |
 | `os/signal` | Getting signals, such as that of Ctrl-C, instead of what they do |
 | `net` | Listeners and connections over TCP and Unix sockets, with TLS on either side, UDP |
@@ -39,7 +39,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `net/url` | URLs and percent encoding |
 | `time` | The clock, dates, time zones and lengths of time, and their text in any layout. Times count milliseconds, or microseconds where a name says `Micros`, which is what databases keep |
 | `log` | Lines with a time for the standard error or a file |
-| `log/slog` | The same with fields that other programs can read |
+| `log/slog` | The same with fields and groups of them that other programs can read |
 | `log/syslog` | The same for the log of the system, or for a computer that collects lines |
 | `expvar` | Numbers by which a program shows how it does |
 | `crypto/tls` | TLS 1.3, with keys that hold against quantum computers too, the choice of a protocol (ALPN) and of a certificate by the name of the host, certificates of clients, and tickets with which a client comes back faster |
@@ -59,7 +59,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `encoding/ascii85` | Bytes as text in PostScript and PDF |
 | `encoding/pem`, `encoding/asn1` | What certificates are written in |
 | `encoding/binary` | Numbers as bytes |
-| `encoding/json` | JSON, as values of its own and as those of a type |
+| `encoding/json` | JSON, as values of its own and as those of a type, on one line or for people to read |
 | `encoding/csv` | Tables as text |
 | `encoding/json/jsontext` | JSON piece by piece, for texts too long for the memory |
 | `database/sql`, `database/sql/driver` | Databases: connections that coroutines share, rows, also as values of a type, and transactions; what the module of a database has to give. A driver may prepare commands and keep them by their text, so Go's `Stmt` has no counterpart |
@@ -122,7 +122,9 @@ A module has the path of the package in Go that does the same. Code calls it by 
 
 ## Where the rest of Go's library went
 
-These have no module of their own, because something else does their work or they are about Go itself.
+[go.txt](go.txt) goes through the library of Go function by function: each has a counterpart there or a reason why it has none. A test holds the list against both libraries, so a function that is new in Go fails it until somebody decides. Where the list says `gap`, there is nothing yet although a program could want it. The larger ones are requests for certificates and keys in files of their own (`crypto/x509`), sockets that another program hands over (`net`), the types of the columns of a result (`database/sql`), the one form of a JSON text that signatures need, and paths freed of their links (`path/filepath`).
+
+These packages have no module of their own, because something else does their work or they are about Go itself.
 
 | Go's packages | In Saru |
 | --- | --- |

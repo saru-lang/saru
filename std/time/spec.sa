@@ -343,18 +343,51 @@ fn partText(ms: int) -> Bytes:
         return "." + padded(ms // 100, 1)
     return "." + (padded(ms // 10, 2) if ms % 10 == 0 else padded(ms, 3))
 
+# The same for microseconds, as in "1m2.500125s", "1.5ms" and "250µs".
+fn formatDurationMicros(us: int) -> Bytes:
+    if us % 1000 == 0:
+        return formatDuration(us // 1000)
+    if us < 0:
+        return "-" + microsText(-us)
+    return microsText(us)
+
+fn microsText(us: int) -> Bytes:
+    require 0 < us
+    if us < 1000:
+        return strconv.intText(us) + "µs"
+    if us < 1000000:
+        return strconv.intText(us // 1000) + "." + withoutZeros(us % 1000, 3) + "ms"
+    ms = us // 1000
+    hours = strconv.intText(ms // hour) + "h" if ms >= hour else ""
+    minutes = strconv.intText(ms % hour // minute) + "m" if ms >= minute else ""
+    return hours + minutes + strconv.intText(us % 60000000 // 1000000) + "." + withoutZeros(us % 1000000, 6) + "s"
+
+# n with zeros ahead of it, until it has width digits, and without those at its end.
+fn withoutZeros(n: int, width: int) -> Bytes:
+    decreases width
+    require 0 <= n and 0 <= width
+    if width <= 1 or n % 10 != 0:
+        return padded(n, width)
+    return withoutZeros(n // 10, width - 1)
+
 # Reads what formatDuration writes, and any other row of numbers with the units
-# h, m, s and ms, such as "90m" and "-1.5h". What is less than a millisecond is
-# left out. None if s is something else or longer than endOfTime.
+# h, m, s, ms and µs or us, such as "90m" and "-1.5h". What is less than a
+# millisecond is left out. None if s is something else or longer than endOfTime.
 fn parseDuration(s: Bytes) -> r: Option[int]:
     ensure r is None or -endOfTime <= r.value <= endOfTime
+    us = try parseDurationMicros(s)
+    return Some(-(-us // 1000) if us < 0 else us // 1000)
+
+# The same for microseconds, of which none is left out.
+fn parseDurationMicros(s: Bytes) -> r: Option[int]:
+    ensure r is None or -mostMicro <= r.value <= mostMicro
     i = 1 if s != "" and (s[0] == '+' or s[0] == '-') else 0
     if s[i:] == "0":
         return Some(0)
     if i >= len(s):
         return None
     total = try sumFrom(s, i, 0)
-    return Some(-(total // 1000) if s[0] == '-' else total // 1000)
+    return Some(-total if s[0] == '-' else total)
 
 const mostMicro = 9007199254740992000  # endOfTime in microseconds
 
@@ -382,7 +415,7 @@ fn lengthAt(s: Bytes, i: int) -> r: Option[Length]:
         return None
     whole = firstDigits(s[i:point], point - i)
     part = firstDigits(s[point + 1:end], 9) if hasPart else 0
-    return Some(Length(whole * unit + part * unit // 1000000000, end + (2 if unit == 1000 else 1)))
+    return Some(Length(whole * unit + part * unit // 1000000000, end + unitSize(s, end)))
 
 # Where the digits end that begin at i.
 fn digitsFrom(s: Bytes, i: int) -> end: int:
@@ -406,7 +439,18 @@ fn unitAt(s: Bytes, i: int) -> int:
         return 3600000000
     if s[i] == 'm':
         return 1000 if i + 1 < len(s) and s[i + 1] == 's' else 60000000
+    if s[i] == 'u':
+        return 1 if i + 1 < len(s) and s[i + 1] == 's' else 0
+    if s[i] == 0xc2:  # the first byte of "µ"
+        return 1 if i + 2 < len(s) and s[i + 1] == 0xb5 and s[i + 2] == 's' else 0
     return 1000000 if s[i] == 's' else 0
+
+# How many bytes that unit has.
+fn unitSize(s: Bytes, i: int) -> int:
+    unit = unitAt(s, i)
+    if unit == 1:
+        return 2 if s[i] == 'u' else 3
+    return 2 if unit == 1000 else 1
 
 # Places and their clocks
 
@@ -457,6 +501,10 @@ fn nowMicros() -> int:
 # Milliseconds on a clock that only measures how long something takes. It never
 # goes back, also when somebody sets the time.
 fn ticks() -> int:
+    ensure 0 <= result
+
+# This clock in microseconds.
+fn ticksMicros() -> int:
     ensure 0 <= result
 
 fn sleep(ms: int) -> Result[Void, errors.Problem]:
