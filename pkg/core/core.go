@@ -13,6 +13,9 @@ type Pos struct {
 	File string `json:"file"`
 	Line int    `json:"line"`
 	Col  int    `json:"column"`
+	// Made tells the parts of what the compiler made for a place apart. It is
+	// negative in code, and positive in promises.
+	Made int `json:"-"`
 }
 
 func (p Pos) String() string { return fmt.Sprintf("%s:%d:%d", p.File, p.Line, p.Col) }
@@ -377,6 +380,8 @@ const (
 
 type Param struct {
 	Name string
+	// Said is the name that a field has outside of the program, if it is another.
+	Said string
 	Type *Type
 	Mode Mode
 	// Private fields belong to the module of their type, or to its methods.
@@ -395,6 +400,7 @@ type Param struct {
 // variable, which goes on to own its memory.
 type Variant struct {
 	Name   string
+	Said   string // the name outside of the program, if it is another
 	Fields []Param
 }
 

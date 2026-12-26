@@ -32,10 +32,12 @@ var symbols = []string{"+=", "-=", "*=", "//=", "%=", "->", "=>", "==", "!=", "<
 // spare holds the lists of the words of files that were read, for the next ones.
 var spare sync.Pool
 
-func lex(file, src string) []token { return scan(file, src, func(Comment) {}) }
+func lex(file, src string) []token { return scan(file, src, false, func(Comment) {}) }
 
-// scan reads the words of a file and gives its comments to comment.
-func scan(file, src string, comment func(Comment)) []token {
+// scan reads the words of a file and gives its comments to comment. In a text
+// that the compiler made, names may hold a "'", which keeps them apart from
+// those of a program.
+func scan(file, src string, made bool, comment func(Comment)) []token {
 	out, _ := spare.Get().([]token)
 	if out = out[:0]; cap(out) < len(src)/8 {
 		// A word takes some four bytes of a file, so the list seldom has to grow.
@@ -74,7 +76,7 @@ func scan(file, src string, comment func(Comment)) []token {
 			continue
 		case c == '_' || unicode.IsLetter(rune(c)) && c < 128:
 			kind = 'n'
-			for j < len(src) && (src[j] == '_' || src[j] >= '0' && src[j] <= '9' || src[j] < 128 && unicode.IsLetter(rune(src[j]))) {
+			for j < len(src) && (src[j] == '_' || made && src[j] == '\'' || src[j] >= '0' && src[j] <= '9' || src[j] < 128 && unicode.IsLetter(rune(src[j]))) {
 				j++
 			}
 		case c >= '0' && c <= '9':

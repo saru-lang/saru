@@ -109,6 +109,11 @@ type checker struct {
 	called   []string
 	// judged says that the expression is part of a specification.
 	judged bool
+	// told says that it is what a fn that says its answer ensures. No code runs that,
+	// so it can speak of size.
+	told bool
+	// coded and words count the types for which code was made, and the words of it.
+	coded, words int
 	// copies says that the expression is one of code, where a copy means what it
 	// is a copy of.
 	copies bool

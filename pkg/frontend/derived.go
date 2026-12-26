@@ -1,0 +1,945 @@
+package frontend
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/saru-lang/saru/pkg/core"
+)
+
+// What follows writes the functions of a type for a format. Those that are only
+// there for others have a name with a mark in it:
+//
+//	parts'     the parts of a record or of a case, as the format has them
+//	at'        reads one of them
+//	to', of'   write and read a list or an Option
+//	from'      reads a list from some element on
+//	held', sure'  say of a list or an Option what isHeld and hasJson of json.Coded do
+//	back', next'  prove that a list or an Option comes back
+//	sound'     has the invariants of the type
+
+func (w *deriver) enc() string { return w.module(w.c.mods[encodingPath]) }
+
+func (w *deriver) unlike(what string) string {
+	return w.enc() + ".Unlike(" + strconv.Quote(what) + ")"
+}
+
+// fail gives the answer for a value that does not fit at a step, or right here.
+func (w *deriver) fail(step, why string) string {
+	return fmt.Sprintf("Err(%s.Mismatch([%s], %s))", w.enc(), step, why)
+}
+
+func (w *deriver) field(name string) string {
+	return fmt.Sprintf("%s.Field(%s)", w.enc(), quoted1(name))
+}
+
+// quoted1 writes a text as a program has it.
+func quoted1(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := range len(s) {
+		switch c := s[i]; {
+		case c == '"' || c == '\\':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		case c < ' ' || c >= 0x7f:
+			fmt.Fprintf(&b, "\\x%02x", c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// itemsOf and partsOf give the form that a list and a record have for what is in them.
+func (w *deriver) itemsOf(f form) *form { return f.inner("ofList", 0, "asList", w.a) }
+func (w *deriver) partsOf(f form) *form { return f.inner("ofRecord", 1, "part", w.a) }
+
+// writes gives what stands for x in a form.
+func (w *deriver) writes(part int, f form, s *shape, x string) string {
+	switch s.kind {
+	case bytesShape:
+		if part == inCode {
+			x += ".clone()"
+		}
+		fallthrough
+	case wholeShape, truthShape, floatShape:
+		return w.form(f) + ".of" + kinds[s.kind].name + "(" + x + ")"
+	case listShape, maybeShape:
+		return w.to(part, s) + w.helper(f, s) + "(" + x + ")"
+	}
+	return x + "." + w.a.write + "()"
+}
+
+// narrow says that what a shape stores has less room than what it promises.
+func narrow(s *shape) bool { return s != nil && (s.most > 0 || narrow(s.elem)) }
+
+// to begins the name of what writes a list or an Option. The code of a promise
+// takes all that this admits, so code for narrow numbers has a name of its own.
+func (w *deriver) to(part int, s *shape) string {
+	if part == inCode && w.d.spec && narrow(s) {
+		return "put"
+	}
+	return "to"
+}
+
+// writer writes the first lines of what writes a list or an Option.
+func (w *deriver) writer(b *strings.Builder, part int, s *shape, n, param, result string, rank int) {
+	name, first := w.to(part, s), firsts[part]
+	if name != "to" {
+		first = "fn"
+	}
+	w.put(b, 0, "%s %s%s%s(%s: %s) -> %s:", first, name, n, w.params, param, w.typed(s, part), result)
+	if name != "to" {
+		w.put(b, 1, "ensure result == to%s(%s)", n, param)
+	}
+	w.put(b, 1, "decreases size(%s), %d", param, rank)
+}
+
+// reads writes the statements that name what v of a form stands for.
+func (w *deriver) reads(b *strings.Builder, part, depth int, f form, s *shape, v, name, step string) {
+	nested := func(call string) {
+		if step == "" {
+			w.put(b, depth, "%s = try %s", name, call)
+			return
+		}
+		w.put(b, depth, "%s = try %s else why': Err(%s.within(%s, why'))", name, call, w.enc(), step)
+	}
+	switch s.kind {
+	case wholeShape, truthShape, floatShape, bytesShape:
+		k := kinds[s.kind]
+		wanted := k.wanted
+		if s.most > 0 {
+			wanted += fmt.Sprintf(" from 0 to %d", s.most)
+		}
+		look := name
+		if s.kind == bytesShape && part == inCode {
+			look += "'look"
+		}
+		w.put(b, depth, "%s = try %s.as%s() else %s", look, v, k.name, w.fail(step, w.unlike(wanted)))
+		if s.most > 0 {
+			w.put(b, depth, "if not 0 <= %s <= %d:", name, s.most)
+			w.put(b, depth+1, "return %s", w.fail(step, w.unlike(wanted)))
+		}
+		if look != name {
+			w.put(b, depth, "%s = %s.clone()", name, look)
+		}
+	case listShape, maybeShape:
+		nested("of" + w.helper(f, s) + w.args + "(" + v + ")")
+	default:
+		nested(w.typed(s, part) + "." + w.a.read + "(" + v + ")")
+	}
+}
+
+// holds says whether the law holds for x.
+func (w *deriver) holds(f form, s *shape, x string) string {
+	switch s.kind {
+	case truthShape:
+		return "true"
+	case wholeShape:
+		out := w.enc() + ".inWord(" + x + ")"
+		if s.most > 0 {
+			out = fmt.Sprintf("0 <= %s <= %d", x, s.most)
+		}
+		return w.also(f, s, x, out)
+	case floatShape:
+		return w.also(f, s, x, "")
+	case bytesShape:
+		return w.also(f, s, x, w.enc()+".inBytes("+x+")")
+	case listShape, maybeShape:
+		return "held" + w.helper(f, s) + "(" + x + ")"
+	}
+	return x + "." + w.a.held + "()"
+}
+
+// also adds to a condition on a simple value the one that the form has.
+func (w *deriver) also(f form, s *shape, x, out string) string {
+	n := "has" + kinds[s.kind].name
+	if f.method(n) == nil {
+		if out == "" {
+			return "true"
+		}
+		return out
+	}
+	more := w.form(f) + "." + n + "(" + x + ")"
+	if out == "" {
+		return more
+	}
+	return out + " and " + more
+}
+
+// fits says whether the format has something for x.
+func (w *deriver) fits(f form, s *shape, x string) string {
+	if !w.frail(f, s, map[*typeDecl]bool{}) {
+		return "true"
+	}
+	switch s.kind {
+	case wholeShape, truthShape, floatShape, bytesShape:
+		return w.also(f, s, x, "")
+	case listShape, maybeShape:
+		return "sure" + w.helper(f, s) + "(" + x + ")"
+	}
+	return x + "." + w.a.sure + "()"
+}
+
+// comesBack writes the steps that show it of x.
+func (w *deriver) comesBack(b *strings.Builder, depth int, f form, s *shape, x string) {
+	switch s.kind {
+	case wholeShape, truthShape, floatShape, bytesShape:
+		w.put(b, depth, "assert %s.as%s() == Some(%s)", w.writes(inSpec, f, s, x), kinds[s.kind].name, x)
+	case listShape, maybeShape:
+		w.put(b, depth, "back%s(%s)", w.helper(f, s), x)
+	default:
+		w.put(b, depth, "%s.%s()", x, w.a.back)
+	}
+}
+
+func all(parts []string) string {
+	parts = slices.DeleteFunc(parts, func(p string) bool { return p == "true" })
+	if len(parts) == 0 {
+		return "true"
+	}
+	return strings.Join(parts, " and ")
+}
+
+// helper writes the functions for a list or an Option once, and gives the end of
+// their names.
+func (w *deriver) helper(f form, s *shape) string {
+	key := w.form(f) + " " + w.typed(s, inCode)
+	if n := w.helpers[key]; n != "" {
+		return n
+	}
+	n := fmt.Sprintf("%s'%d", w.mark, len(w.helpers))
+	w.helpers[key] = n
+	if s.kind == listShape {
+		w.list(f, s, n)
+	} else {
+		w.maybe(f, s, n)
+	}
+	return n
+}
+
+func (w *deriver) list(f form, s *shape, n string) {
+	w.needs(f, s, "a list", "ofList", "asList")
+	in := w.itemsOf(f)
+	if in == nil {
+		w.refuse("%s has a list, and %s does not say what its items are", s.where, f.name)
+	}
+	w.simple(*in, s.elem)
+	spec, code := &w.others[inSpec], &w.others[inCode]
+	F, P, enc := w.form(f), w.form(*in), w.enc()
+	T := [2]string{w.typed(s, inSpec), w.typed(s, inCode)}
+	var b strings.Builder
+	if w.a.write != "" {
+		each := "[" + w.writes(inSpec, *in, s.elem, "x'") + " for x' in %s]"
+		w.writer(&b, inSpec, s, n, "xs'", F, 2)
+		w.put(&b, 1, "return %s.ofList(%s)", F, fmt.Sprintf(each, "xs'"))
+		spec.WriteString(b.String())
+		b.Reset()
+		w.writer(&b, inCode, s, n, "xs'", F, 2)
+		w.put(&b, 1, "mut out': List[%s] = []", P)
+		w.put(&b, 1, "for i' in range(len(xs')):")
+		w.put(&b, 2, "invariant out' == "+each, "xs'[:i']")
+		w.put(&b, 2, "out'.push(%s)", w.writes(inCode, *in, s.elem, "xs'[i']"))
+		w.put(&b, 1, "return %s.ofList(out')", F)
+		code.WriteString(b.String())
+		b.Reset()
+	}
+	item := enc + ".Item(i')"
+	list := func(part int, first string) {
+		w.put(&b, 0, "%s of%s%s(v': %s) -> Result[%s, %s.Mismatch]:", first, n, w.params, F, T[part], enc)
+		w.put(&b, 1, "decreases size(v'), 2")
+		w.put(&b, 1, "items' = try v'.asList() else %s", w.fail("", w.unlike("a list")))
+	}
+	if w.a.read != "" {
+		list(inSpec, "fn")
+		w.put(&b, 1, "return from%s%s(items', 0, [])", n, w.args)
+		w.put(&b, 0, "fn from%s%s(items': List[%s], i': int, done': %s) -> Result[%s, %s.Mismatch]:", n, w.params, P, T[inSpec], T[inSpec], enc)
+		w.put(&b, 1, "decreases size(items'), len(items') - i'")
+		w.put(&b, 1, "if i' < 0 or i' >= len(items'):")
+		w.put(&b, 2, "return Ok(done')")
+		w.reads(&b, inSpec, 1, *in, s.elem, "items'[i']", "x'", item)
+		w.put(&b, 1, "return from%s%s(items', i' + 1, done' + [x'])", n, w.args)
+		spec.WriteString(b.String())
+		b.Reset()
+		list(inCode, "impl")
+		w.put(&b, 1, "mut out': %s = []", T[inCode])
+		w.put(&b, 1, "for i' in range(len(items')):")
+		w.put(&b, 2, "invariant from%s%s(items', i', out') == from%s%s(items', 0, [])", n, w.args, n, w.args)
+		w.reads(&b, inCode, 2, *in, s.elem, "items'[i']", "x'", item)
+		w.put(&b, 2, "out'.push(x')")
+		w.put(&b, 1, "return Ok(out')")
+		code.WriteString(b.String())
+		b.Reset()
+	}
+	if w.a.held != "" {
+		w.put(&b, 0, "fn held%s%s(xs': %s) -> bool:", n, w.params, T[inSpec])
+		w.put(&b, 1, "decreases size(xs'), 2")
+		w.put(&b, 1, "return all(%s for x' in xs')", w.holds(*in, s.elem, "x'"))
+		spec.WriteString(b.String())
+		b.Reset()
+	}
+	if w.a.sure != "" && w.frail(f, s, map[*typeDecl]bool{}) {
+		w.put(&b, 0, "fn sure%s%s(xs': %s) -> bool:", n, w.params, T[inSpec])
+		w.put(&b, 1, "decreases size(xs'), 2")
+		w.put(&b, 1, "return all(%s for x' in xs')", w.fits(*in, s.elem, "x'"))
+		spec.WriteString(b.String())
+		b.Reset()
+	}
+	if w.a.back != "" {
+		w.put(&b, 0, "lemma back%s%s(xs': %s):", n, w.params, T[inSpec])
+		w.put(&b, 1, "require held%s(xs')", n)
+		w.put(&b, 1, "ensure of%s%s(to%s(xs')) == Ok(xs')", n, w.args, n)
+		w.put(&b, 1, "decreases size(xs'), len(xs') + 2")
+		w.put(&b, 1, "assert xs'[:0] == []")
+		w.put(&b, 1, "next%s(xs', 0)", n)
+		items := "[" + w.writes(inSpec, *in, s.elem, "x'") + " for x' in xs']"
+		w.put(&b, 1, "assert %s.ofList(%s).asList() == Some(%s)", F, items, items)
+		w.put(&b, 0, "lemma next%s%s(xs': %s, i': int):", n, w.params, T[inSpec])
+		w.put(&b, 1, "require held%s(xs') and 0 <= i' <= len(xs')", n)
+		w.put(&b, 1, "ensure from%s%s(%s, i', xs'[:i']) == Ok(xs')", n, w.args, items)
+		w.put(&b, 1, "decreases size(xs'), len(xs') - i'")
+		w.put(&b, 1, "if i' < len(xs'):")
+		w.comesBack(&b, 2, *in, s.elem, "xs'[i']")
+		w.put(&b, 2, "next%s(xs', i' + 1)", n)
+		w.put(&b, 2, "assert xs'[:i' + 1] == xs'[:i'] + [xs'[i']]")
+		code.WriteString(b.String())
+	}
+}
+
+// simple refuses what a form cannot hold at a place.
+func (w *deriver) simple(f form, s *shape) {
+	switch s.kind {
+	case wholeShape, truthShape, floatShape, bytesShape:
+		k := kinds[s.kind]
+		w.needs(f, s, k.what, "of"+k.name, "as"+k.name)
+	case listShape, maybeShape:
+		w.helper(f, s)
+	default:
+		w.keeps(f, s)
+	}
+}
+
+// maybe writes the functions for an Option that is no field, but stands in a list
+// or as the whole.
+func (w *deriver) maybe(f form, s *shape, n string) {
+	if s.elem.kind == maybeShape {
+		w.refuse("%s has an Option in an Option, and nothing tells their None apart", s.where)
+	}
+	w.needs(f, s, "an Option that is no field", "ofNone", "isNone")
+	w.simple(f, s.elem)
+	spec, code := &w.others[inSpec], &w.others[inCode]
+	F, enc := w.form(f), w.enc()
+	T := [2]string{w.typed(s, inSpec), w.typed(s, inCode)}
+	for part, b := range []*strings.Builder{spec, code} {
+		word := []string{"fn", "impl"}[part]
+		if w.a.write != "" {
+			w.writer(b, part, s, n, "x'", F, 3)
+			w.put(b, 1, "match x':")
+			w.put(b, 2, "case Some(y'): return %s", w.writes(part, f, s.elem, "y'"))
+			w.put(b, 2, "case None: return %s.ofNone()", F)
+		}
+		if w.a.read != "" {
+			w.put(b, 0, "%s of%s%s(v': %s) -> Result[%s, %s.Mismatch]:", word, n, w.params, F, T[part], enc)
+			w.put(b, 1, "decreases size(v'), 3")
+			w.put(b, 1, "if v'.isNone():")
+			w.put(b, 2, "return Ok(None)")
+			w.reads(b, part, 1, f, s.elem, "v'", "x'", "")
+			w.put(b, 1, "return Ok(Some(x'))")
+		}
+	}
+	w.says(f, s, n)
+	if w.a.back != "" {
+		w.put(code, 0, "lemma back%s%s(x': %s):", n, w.params, T[inSpec])
+		w.put(code, 1, "require held%s(x')", n)
+		w.put(code, 1, "ensure of%s%s(to%s(x')) == Ok(x')", n, w.args, n)
+		w.put(code, 1, "decreases size(x'), 3")
+		w.put(code, 1, "match x':")
+		w.put(code, 2, "case Some(y'):")
+		w.comesBack(code, 3, f, s.elem, "y'")
+		w.put(code, 2, "case None: pass")
+	}
+}
+
+// says writes what tells of an Option whether the law holds for it, and whether
+// the format has it. What is in it must not look like None.
+func (w *deriver) says(f form, s *shape, n string) {
+	doubt := f.method("isNone") != nil && w.empty(s.elem)
+	write := func(name, holds string) {
+		for part, b := range []*strings.Builder{&w.others[inSpec], &w.others[inCode]} {
+			if part == inCode && (name == "held" || !doubt) {
+				break // code that runs can do what the promise says
+			}
+			w.put(b, 0, "%s %s%s%s(x': %s) -> bool:", firsts[part], name, n, w.params, w.typed(s, part))
+			w.put(b, 1, "decreases size(x'), 3")
+			w.put(b, 1, "match x':")
+			w.put(b, 2, "case Some(y'):")
+			if doubt {
+				w.put(b, 3, "w' = %s", w.writes(part, f, s.elem, "y'"))
+				w.put(b, 3, "return %s", all([]string{holds, "not w'.isNone()"}))
+			} else {
+				w.put(b, 3, "return %s", holds)
+			}
+			w.put(b, 2, "case None: return true")
+		}
+	}
+	if w.a.held != "" {
+		write("held", w.holds(f, s.elem, "y'"))
+	}
+	if w.a.sure != "" && w.frail(f, s, map[*typeDecl]bool{}) {
+		write("sure", w.fits(f, s.elem, "y'"))
+	}
+}
+
+// part writes the functions for a field that may be missing once, and gives the
+// end of their names. What they make is a part of a record.
+func (w *deriver) part(f form, s *shape) string {
+	key := "part " + w.form(f) + " " + w.typed(s, inCode)
+	if n := w.helpers[key]; n != "" {
+		return n
+	}
+	if s.elem.kind == maybeShape {
+		w.refuse("%s is an Option of an Option, and nothing tells their None apart", s.where)
+	}
+	n := fmt.Sprintf("%s'%d", w.mark, len(w.helpers))
+	w.helpers[key] = n
+	w.simple(f, s.elem)
+	spec, code := &w.others[inSpec], &w.others[inCode]
+	for part, b := range []*strings.Builder{spec, code} {
+		if w.a.write == "" {
+			break
+		}
+		w.writer(b, part, s, n, "x'", "Option["+w.form(f)+"]", 3)
+		w.put(b, 1, "match x':")
+		w.put(b, 2, "case Some(y'): return Some(%s)", w.writes(part, f, s.elem, "y'"))
+		w.put(b, 2, "case None: return None")
+	}
+	w.says(f, s, n)
+	if w.a.back != "" {
+		w.put(code, 0, "lemma back%s%s(x': %s):", n, w.params, w.typed(s, inSpec))
+		w.put(code, 1, "require held%s(x')", n)
+		w.put(code, 1, "ensure x' is None or %s", w.law(f, s.elem, "x'.value"))
+		w.put(code, 1, "decreases size(x'), 3")
+		w.put(code, 1, "match x':")
+		w.put(code, 2, "case Some(y'):")
+		w.comesBack(code, 3, f, s.elem, "y'")
+		w.put(code, 2, "case None: pass")
+	}
+	return n
+}
+
+// law says of x that it comes back.
+func (w *deriver) law(f form, s *shape, x string) string {
+	to := w.writes(inSpec, f, s, x)
+	out := ""
+	switch s.kind {
+	case wholeShape, truthShape, floatShape, bytesShape:
+		return fmt.Sprintf("%s.as%s() == Some(%s)", to, kinds[s.kind].name, x)
+	case listShape, maybeShape:
+		out = fmt.Sprintf("of%s%s(%s) == Ok(%s)", w.helper(f, s), w.args, to, x)
+	default:
+		out = fmt.Sprintf("%s.%s(%s) == Ok(%s)", w.typed(s, inSpec), w.a.read, to, x)
+	}
+	if f.method("isNone") != nil {
+		out += " and not " + to + ".isNone()"
+	}
+	return out
+}
+
+// kept is one case of a choice, or the one that a record has.
+type kept struct {
+	name   string // in the program
+	said   string // outside of it
+	fields []keptField
+}
+
+type keptField struct {
+	name, said string
+	shape      *shape
+}
+
+// variants gives what a type holds, with the types of the fields as they are stored.
+func (w *deriver) variants() (out []kept) {
+	of := w.d.Machine
+	if w.impl != nil && !w.impl.bare {
+		of = w.impl.Machine
+	}
+	params := map[string]*shape{}
+	for _, p := range w.d.params {
+		params[p.name] = &shape{kind: anyShape, name: p.name}
+	}
+	names := map[string]string{}
+	for i, v := range of {
+		first := v
+		if i < len(w.d.Machine) {
+			first = w.d.Machine[i]
+		}
+		k := kept{name: v.Name, said: or(first.Said, v.Said, v.Name)}
+		if old, ok := names[k.said]; ok && !w.d.Struct {
+			w.refuse("its cases %s and %s have the same name %q outside of the program", old, k.name, k.said)
+		}
+		names[k.said] = k.name
+		inside := map[string]string{}
+		for j, q := range v.Fields {
+			f := keptField{name: q.Name, said: or(q.Said, q.Name)}
+			if j < len(first.Fields) {
+				f.said = or(first.Fields[j].Said, f.said)
+			}
+			if q.Ghost {
+				w.refuse("%s is only there for proofs, so it needs methods of its own", q.Name)
+			}
+			if old, ok := inside[f.said]; ok {
+				w.refuse("its fields %s and %s have the same name %q outside of the program", old, f.name, f.said)
+			}
+			inside[f.said] = f.name
+			f.shape = w.shapeOf(w.m, q.Type, params, "its field "+q.Name)
+			k.fields = append(k.fields, f)
+		}
+		out = append(out, k)
+	}
+	return out
+}
+
+func or(names ...string) string {
+	for _, n := range names {
+		if n != "" {
+			return n
+		}
+	}
+	return ""
+}
+
+// local is the name of what the code has for a field.
+func (f keptField) local() string { return f.name + "'" }
+
+// firsts is how a promise begins, and how its code does.
+var firsts = [2]string{"fn", "impl"}
+
+// first is how a method begins. Its code is for others if the type is.
+func (w *deriver) first(part int) string {
+	if _, ok := w.m.pubs[w.d.Name]; part == inCode && (ok || w.impl != nil && w.impl.public) {
+		return "pub impl"
+	}
+	return firsts[part]
+}
+
+// whole writes what the interface asks for.
+func (w *deriver) whole() {
+	vs := w.variants()
+	choice := !w.d.Struct
+	spec, code := &w.methods[inSpec], &w.methods[inCode]
+	F, enc := w.form(w.a.form), w.enc()
+	records := make([]*form, len(vs)) // what holds the fields of each
+	for i, v := range vs {
+		of := w.a.form
+		if choice {
+			w.needs(of, &shape{where: "it"}, "several cases", "ofCase", "caseName")
+			if len(v.fields) == 0 {
+				continue
+			}
+			c := of.inner("ofCase", 1, "caseFields", w.a)
+			if c == nil {
+				w.refuse("its case %s has fields, and %s can hold only cases without them", v.name, of.name)
+			}
+			of = *c
+		}
+		s := &shape{where: "it"}
+		if choice {
+			s.where = "its case " + v.name
+		}
+		w.needs(of, s, "fields", "ofRecord", "part")
+		if w.a.read != "" {
+			w.needs(of, s, "fields", "", "isRecord")
+		}
+		if w.partsOf(of) == nil {
+			w.refuse("%s has fields, and %s does not say what they are", s.where, of.name)
+		}
+		records[i] = &of
+		w.fields(i, v, of)
+	}
+	sound := w.sound(vs)
+	each := func(b *strings.Builder, line func(depth, i int, v kept, x func(keptField) string)) {
+		if !choice {
+			line(1, 0, vs[0], func(f keptField) string { return "self." + f.name })
+			return
+		}
+		w.put(b, 2, "match self:")
+		for i, v := range vs {
+			var binds []string
+			for _, f := range v.fields {
+				binds = append(binds, f.local())
+			}
+			arm := v.name
+			if len(binds) > 0 {
+				arm += "(" + strings.Join(binds, ", ") + ")"
+			}
+			w.put(b, 3, "case %s:", arm)
+			line(3, i, v, keptField.local)
+		}
+	}
+	for part, b := range []*strings.Builder{spec, code} {
+		if w.a.write != "" {
+			w.put(b, 1, "%s %s(self) -> %s:", w.first(part), w.a.write, F)
+			w.put(b, 2, "decreases size(self), 1")
+			each(b, func(depth, i int, v kept, x func(keptField) string) {
+				made := w.record(part, i, v, records[i], x)
+				if choice {
+					made = fmt.Sprintf("%s.ofCase(%s%s)", F, quoted1(v.said), w.caseOf(made))
+				}
+				w.put(b, depth+1, "return %s", made)
+			})
+		}
+		if w.a.read != "" {
+			w.put(b, 1, "%s %s(%s: %s) -> Result[%s, %s.Mismatch]:", w.first(part), w.a.read, w.a.param, F, w.self, enc)
+			w.put(b, 2, "decreases size(%s), 1", w.a.param)
+			if choice {
+				w.readCase(b, part, vs, sound)
+			} else {
+				w.put(b, 2, "if not %s.isRecord():", w.a.param)
+				w.put(b, 3, "return %s", w.fail("", w.unlike("a record")))
+				if part == inCode && sound != "" && w.narrowed(vs[0]) {
+					w.readFields(b, 2, 0, vs[0], w.a.param, "", "is"+sound)
+				} else {
+					w.readFields(b, 2, 0, vs[0], w.a.param, "", sound)
+				}
+			}
+		}
+	}
+	says := func(name string, parts func(v kept, x func(keptField) string) []string) {
+		w.put(spec, 1, "fn %s(self) -> bool:", name)
+		w.put(spec, 2, "decreases size(self), 1")
+		each(spec, func(depth, i int, v kept, x func(keptField) string) {
+			w.put(spec, depth+1, "return %s", all(parts(v, x)))
+		})
+	}
+	if w.a.held != "" {
+		says(w.a.held, func(v kept, x func(keptField) string) (out []string) {
+			for _, f := range v.fields {
+				out = append(out, w.fieldSays(w.holds, "held", f, x(f)))
+			}
+			if sound != "" {
+				out = append(out, w.call(sound, v, x))
+			}
+			return out
+		})
+	}
+	if w.a.sure != "" {
+		self := &shape{kind: namedShape, mod: w.m, name: w.d.Name}
+		for _, p := range w.d.params {
+			self.args = append(self.args, &shape{kind: anyShape, name: p.name})
+		}
+		if w.frail(w.a.form, self, map[*typeDecl]bool{}) {
+			says(w.a.sure, func(v kept, x func(keptField) string) (out []string) {
+				for _, f := range v.fields {
+					out = append(out, w.fieldSays(w.fits, "sure", f, x(f)))
+				}
+				return out
+			})
+		} else {
+			w.put(spec, 1, "fn %s(self) -> bool:", w.a.sure)
+			w.put(spec, 2, "return true")
+		}
+	}
+	if w.a.back != "" {
+		w.put(code, 1, "proof %s(self):", w.a.back)
+		w.put(code, 2, "decreases size(self), 1")
+		w.put(code, 2, "v' = self.%s()", w.a.write)
+		each(code, func(depth, i int, v kept, x func(keptField) string) {
+			w.shown(code, depth+1, i, v, records[i], x)
+		})
+	}
+}
+
+func (w *deriver) caseOf(made string) string {
+	if g := w.a.form.method("ofCase"); g != nil && len(g.Params) < 2 {
+		return ""
+	}
+	if made == "" {
+		return ", None"
+	}
+	return ", Some(" + made + ")"
+}
+
+// record writes what makes the record of a variant.
+func (w *deriver) record(part, i int, v kept, of *form, x func(keptField) string) string {
+	if of == nil {
+		return ""
+	}
+	var parts []string
+	for _, f := range v.fields {
+		parts = append(parts, w.partOf(part, *w.partsOf(*of), f, x(f)))
+	}
+	return fmt.Sprintf("%s.ofRecord(names%s'%d(), [%s])", w.form(*of), w.mark, i, strings.Join(parts, ", "))
+}
+
+func (w *deriver) partOf(part int, p form, f keptField, x string) string {
+	if f.shape.kind == maybeShape {
+		return w.to(part, f.shape) + w.part(p, f.shape) + "(" + x + ")"
+	}
+	return "Some(" + w.writes(part, p, f.shape, x) + ")"
+}
+
+// fieldSays gives a condition on a field.
+func (w *deriver) fieldSays(of func(form, *shape, string) string, name string, f keptField, x string) string {
+	p := *w.fieldForm(f)
+	if f.shape.kind != maybeShape {
+		return of(p, f.shape, x)
+	}
+	if name == "sure" && !w.frail(p, f.shape, map[*typeDecl]bool{}) {
+		return "true"
+	}
+	return name + w.part(p, f.shape) + "(" + x + ")"
+}
+
+// fieldForm is the form that a field of the type has.
+func (w *deriver) fieldForm(keptField) *form {
+	of := w.a.form
+	if !w.d.Struct {
+		of = *of.inner("ofCase", 1, "caseFields", w.a)
+	}
+	return w.partsOf(of)
+}
+
+// fields writes the names of the fields of a variant, and what reads each.
+func (w *deriver) fields(i int, v kept, of form) {
+	spec, code := &w.others[inSpec], &w.others[inCode]
+	p := *w.partsOf(of)
+	var names []string
+	for _, f := range v.fields {
+		names = append(names, quoted1(f.said))
+	}
+	w.put(spec, 0, "fn names%s'%d() -> List[Bytes]:", w.mark, i)
+	w.put(spec, 1, "return [%s]", strings.Join(names, ", "))
+	for j, f := range v.fields {
+		s, step := f.shape, w.field(f.said)
+		if s.kind == maybeShape {
+			w.part(p, s)
+		} else {
+			w.simple(p, s)
+		}
+		if w.a.read == "" {
+			continue
+		}
+		var bs [2]strings.Builder // reads may write helpers in between
+		for part := range bs {
+			b := &bs[part]
+			w.put(b, 0, "%s at%s'%d'%d%s(v': %s) -> Result[%s, %s.Mismatch]:", firsts[part], w.mark, i, j, w.params, w.form(of), w.typed(s, part), w.enc())
+			w.put(b, 1, "decreases size(v'), 0")
+			w.put(b, 1, "p' = try v'.part(%s) else why': Err(%s.Mismatch([%s], why'))", quoted1(f.said), w.enc(), step)
+			if s.kind == maybeShape {
+				w.put(b, 1, "w' = try p' else Ok(None)")
+				if p.method("isNone") != nil {
+					w.put(b, 1, "if w'.isNone():")
+					w.put(b, 2, "return Ok(None)")
+				}
+				w.reads(b, part, 1, p, s.elem, "w'", "x'", step)
+				w.put(b, 1, "return Ok(Some(x'))")
+			} else {
+				w.put(b, 1, "w' = try p' else %s", w.fail(step, w.enc()+".Missing"))
+				w.reads(b, part, 1, p, s, "w'", "x'", step)
+				w.put(b, 1, "return Ok(x')")
+			}
+		}
+		spec.WriteString(bs[inSpec].String())
+		code.WriteString(bs[inCode].String())
+	}
+	if w.a.back != "" {
+		w.found(i, v, of)
+	}
+}
+
+// readFields writes the end of a reader, which makes a variant of its fields.
+func (w *deriver) readFields(b *strings.Builder, depth, i int, v kept, from, step, sound string) {
+	var names []string
+	for j, f := range v.fields {
+		call := fmt.Sprintf("at%s'%d'%d%s(%s)", w.mark, i, j, w.args, from)
+		if step != "" {
+			call += fmt.Sprintf(" else why': Err(%s.within(%s, why'))", w.enc(), step)
+		}
+		w.put(b, depth, "%s = try %s", f.local(), call)
+		names = append(names, f.local())
+	}
+	if sound != "" {
+		w.put(b, depth, "if not %s:", w.call(sound, v, keptField.local))
+		w.put(b, depth+1, "return %s", w.fail("", w.enc()+".Refused"))
+	}
+	made := v.name
+	if len(names) > 0 {
+		made += "(" + strings.Join(names, ", ") + ")"
+	}
+	w.put(b, depth, "return Ok(%s)", made)
+}
+
+func (w *deriver) readCase(b *strings.Builder, part int, vs []kept, sound string) {
+	w.put(b, 2, "name' = try %s.caseName() else %s", w.a.param, w.fail("", w.unlike("one of its cases")))
+	for i, v := range vs {
+		w.put(b, 2, "if name' == %s:", quoted1(v.said))
+		if len(v.fields) == 0 {
+			w.put(b, 3, "return Ok(%s)", v.name)
+			continue
+		}
+		step := w.field(v.said)
+		w.put(b, 3, "c' = try %s.caseFields() else %s", w.a.param, w.fail(step, w.enc()+".Missing"))
+		w.put(b, 3, "if not c'.isRecord():")
+		w.put(b, 4, "return %s", w.fail(step, w.unlike("a record")))
+		w.readFields(b, 3, i, v, "c'", step, sound)
+	}
+	name := "name'"
+	if part == inCode {
+		name += ".clone()"
+	}
+	w.put(b, 2, "return %s", w.fail("", w.enc()+".Unknown("+name+")"))
+}
+
+// shown writes the proof that one variant comes back.
+func (w *deriver) shown(b *strings.Builder, depth, i int, v kept, of *form, x func(keptField) string) {
+	if !w.d.Struct {
+		w.put(b, depth, "assert v'.caseName() == Some(%s)", quoted1(v.said))
+	}
+	if of == nil {
+		return
+	}
+	r := "v'"
+	if !w.d.Struct {
+		r = fmt.Sprintf("c'%d", i)
+		w.put(b, depth, "c'%d = %s", i, w.record(inSpec, i, v, of, x))
+		w.put(b, depth, "assert v'.caseFields() == Some(%s)", r)
+	}
+	p := *w.partsOf(*of)
+	w.put(b, depth, "assert %s.isRecord()", r)
+	var parts []string
+	for _, f := range v.fields {
+		parts = append(parts, w.partOf(inSpec, p, f, x(f)))
+	}
+	w.put(b, depth, "parts'%d = [%s]", i, strings.Join(parts, ", "))
+	w.put(b, depth, "assert %s == %s.ofRecord(names%s'%d(), parts'%d)", r, w.form(*of), w.mark, i, i)
+	for j, f := range v.fields {
+		w.put(b, depth, "found%s'%d'%d(parts'%d, %s)", w.mark, i, j, i, x(f))
+		w.put(b, depth, "assert at%s'%d'%d%s(%s) == Ok(%s)", w.mark, i, j, w.args, r, x(f))
+	}
+}
+
+// found writes for each field of a variant the proof that it comes back. That
+// knows no more of the others than that they are there, so a record with many
+// fields takes no longer for each.
+func (w *deriver) found(i int, v kept, of form) {
+	b := &w.others[inCode]
+	p := *w.partsOf(of)
+	names := fmt.Sprintf("names%s'%d()", w.mark, i)
+	w.put(b, 0, "lemma apart%s'%d():", w.mark, i)
+	w.put(b, 1, "ensure %s.areApart(%s) and len(%s) == %d", w.enc(), names, names, len(v.fields))
+	for j, f := range v.fields {
+		var proof strings.Builder // the steps may write helpers in between
+		held, rank := "", "4"
+		if f.shape.kind == listShape {
+			rank = "len(x') + 3" // above that of the proof for the list
+		}
+		if f.shape.kind == maybeShape {
+			end := w.part(p, f.shape)
+			held = "held" + end + "(x')"
+			w.put(&proof, 1, "back%s(x')", end)
+		} else {
+			held = w.holds(p, f.shape, "x'")
+			w.comesBack(&proof, 1, p, f.shape, "x'")
+		}
+		part := w.partOf(inSpec, p, f, "x'")
+		w.put(b, 0, "lemma found%s'%d'%d%s(parts': List[Option[%s]], x': %s):", w.mark, i, j, w.params, w.form(p), w.typed(f.shape, inSpec))
+		w.put(b, 1, "require len(parts') == %d and parts'[%d] == %s and %s", len(v.fields), j, part, held)
+		w.put(b, 1, "ensure at%s'%d'%d%s(%s.ofRecord(%s, parts')) == Ok(x')", w.mark, i, j, w.args, w.form(of), names)
+		w.put(b, 1, "decreases size(x'), %s", rank)
+		b.WriteString(proof.String())
+		w.put(b, 1, "apart%s'%d()", w.mark, i)
+		w.put(b, 1, "v' = %s.ofRecord(%s, parts')", w.form(of), names)
+		w.put(b, 1, "assert v'.part(%s[%d]) == Ok(parts'[%d])", names, j, j)
+		w.put(b, 1, "assert v'.part(%s) == Ok(%s)", quoted1(f.said), part)
+	}
+}
+
+// sound writes a function that has the invariants of the type, and gives its
+// name, or nothing if there are none.
+func (w *deriver) sound(vs []kept) string {
+	always := slices.Clone(w.d.Always)
+	if w.impl != nil {
+		always = append(always, w.impl.Always...)
+	}
+	if len(always) == 0 {
+		return ""
+	}
+	if !w.d.Struct {
+		w.refuse("it is a choice with an invariant, so it needs methods of its own")
+	}
+	locals := map[string]string{}
+	name := "sound" + w.mark
+	for part, b := range []*strings.Builder{&w.others[inSpec], &w.others[inCode]} {
+		var params, names []string
+		for _, f := range vs[0].fields {
+			params, names = append(params, f.local()+": "+w.typed(f.shape, part)), append(names, f.local())
+			locals[f.name] = f.local()
+		}
+		if part == inCode && !w.narrowed(vs[0]) {
+			break
+		}
+		w.put(b, 0, "fn %s%s%s(%s) -> bool:", []string{"", "is"}[part], name, w.params, strings.Join(params, ", "))
+		if part == inCode {
+			w.put(b, 1, "ensure result == %s(%s)", name, strings.Join(names, ", "))
+		}
+		w.put(b, 1, "return true")
+	}
+	w.fill = func(f *fnDecl) {
+		if f.Name != name && f.Name != "is"+name {
+			return
+		}
+		var is *core.Expr
+		for _, e := range always {
+			e = w.ofFields(duplicate(e), locals)
+			if is != nil {
+				both := node(core.And, e.Pos)
+				both.Args = []*core.Expr{is, e}
+				e = both
+			}
+			is = e
+		}
+		*f.pure, *f.Body[0].Expr = *is, *is // in place, for the promise has it as well
+	}
+	return name
+}
+
+// narrowed says that code for a variant needs functions of its own beside those of
+// the promises, because it stores less than these admit.
+func (w *deriver) narrowed(v kept) bool {
+	return w.d.spec && slices.ContainsFunc(v.fields, func(f keptField) bool { return narrow(f.shape) })
+}
+
+// call gives a call of a function of all fields.
+func (w *deriver) call(name string, v kept, x func(keptField) string) string {
+	var args []string
+	for _, f := range v.fields {
+		args = append(args, x(f))
+	}
+	return name + "(" + strings.Join(args, ", ") + ")"
+}
+
+// ofFields makes an invariant one of the fields, which are there before the value is.
+func (w *deriver) ofFields(e *core.Expr, locals map[string]string) *core.Expr {
+	if e == nil {
+		return nil
+	}
+	if e.Kind == core.Field && e.Args[0].Kind == core.Var && e.Args[0].Name == "self" && locals[e.Name] != "" {
+		out := node(core.Var, e.Pos)
+		out.Name = locals[e.Name]
+		return out
+	}
+	if e.Kind == core.Var && e.Name == "self" {
+		w.refuse("its invariant speaks of more than the fields of self, so it needs methods of its own")
+	}
+	for i, a := range e.Args {
+		e.Args[i] = w.ofFields(a, locals)
+	}
+	for _, a := range e.Arms {
+		a.Result, a.Guard = w.ofFields(a.Result, locals), w.ofFields(a.Guard, locals)
+	}
+	return e
+}

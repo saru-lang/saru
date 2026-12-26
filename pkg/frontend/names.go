@@ -150,7 +150,7 @@ func (c *checker) full(e *core.Expr) string {
 // promise refuses, in the file with the promises, a name of another file.
 func (c *checker) promise(name string) {
 	m := c.at.mod
-	if first, _, _ := strings.Cut(name, "."); isSpec(c.here.File) && m.declares(first) {
+	if first, _, _ := strings.Cut(name, "."); promising(c.here) && m.declares(first) {
 		if _, ok := m.open[first]; ok {
 			return
 		}

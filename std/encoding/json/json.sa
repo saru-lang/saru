@@ -1,3 +1,4 @@
+use std.encoding
 use std.encoding.hex
 use std.strconv
 
@@ -7,7 +8,190 @@ pub impl Value =
     | Number(digits: Bytes)
     | Text(value: Bytes)
     | Array(items: List[Value])
-    | Object(members: List[Member])
+    | Object(members: List[Member]):
+    pub impl ofBool(b: bool) -> Value:
+        return Bool(b)
+
+    pub impl asBool(self) -> Option[bool]:
+        return asBool(self)
+
+    pub impl ofInt(n: int) -> Value:
+        return Number(strconv.formatInt(n, 10))
+
+    pub impl asInt(self) -> Option[int]:
+        return asInt(self)
+
+    pub impl ofFloat(x: float) -> Value:
+        return Number(strconv.formatFloat(x))
+
+    pub impl asFloat(self) -> Option[float]:
+        match self:
+            case Number(digits):
+                match strconv.parseFloat(digits):
+                    case Ok(x): return Some(x)
+                    case Err(_): return None
+            case _: return None
+
+    pub impl hasFloat(x: float) -> bool:
+        v = Value.ofFloat(x)
+        return isSound(v, 0) and v.asFloat() == Some(x)
+
+    pub impl ofBytes(take s: Bytes) -> Value:
+        return Text(s)
+
+    pub impl asBytes(self) -> Option[view Bytes]:
+        return asText(self)
+
+    pub impl ofNone() -> Value:
+        return Null
+
+    pub impl isNone(self) -> bool:
+        return self is Null
+
+    pub impl ofList(take items: List[Value]) -> Value:
+        return Array(items)
+
+    pub impl asList(self) -> Option[view List[Value]]:
+        return asList(self)
+
+    pub impl ofRecord(names: List[Bytes], take parts: List[Option[Value]]) -> Value:
+        proof:
+            given = parts
+        mut left = parts
+        mut members: List[Member] = []
+        for i in range(len(names)):
+            invariant len(left) == len(given) and all(left[k] == given[k] for k in range(i, len(given)))
+            invariant members == joined(names, given, i)
+            match take left[i].replace(None):
+                case Some(v): members.push(Member(names[i].clone(), v))
+                case None: pass
+        return Object(members)
+
+    pub impl isRecord(self) -> bool:
+        return self is Object
+
+    pub impl part(self, name: Bytes) -> Result[Option[view Value], encoding.Reason] from self:
+        match self:
+            case Object(members):
+                mut found: Option[view Value] = None
+                for i in range(len(members)):
+                    invariant named(members, name, i) == Ok(found)
+                    if members[i].name == name:
+                        if found is Some:
+                            proof:
+                                staysTwice(members, name, i + 1, len(members))
+                            return Err(encoding.Twice)
+                        found = Some(members[i].value)
+                return Ok(found)
+            case _:
+                return Ok(None)
+
+    pub impl ofCase(name: Bytes, take fields: Option[Value]) -> Value:
+        match take fields:
+            case Some(v): return Object([Member(name.clone(), v)])
+            case None: return Text(name.clone())
+
+    pub impl caseName(self) -> Option[view Bytes]:
+        match self:
+            case Text(name): return Some(name)
+            case Object(members): return Some(members[0].name) if len(members) == 1 else None
+            case _: return None
+
+    pub impl caseFields(self) -> Option[view Value]:
+        match self:
+            case Object(members): return Some(members[0].value) if len(members) == 1 else None
+            case _: return None
+
+    pub impl toJson(self) -> Value:
+        return self.clone()
+
+    pub impl ofJson(v: Value) -> Result[Value, encoding.Mismatch]:
+        return Ok(v.clone())
+
+    proof comesBack(self):
+        pass
+
+pub impl encode[T: Coded](x: T) -> Bytes:
+    v = x.toJson()
+    return write(v)
+
+pub impl decode[T: Coded](s: Bytes) -> Result[T, Problem]:
+    v = try read(s) else why: Err(Malformed(why.at))
+    match T.ofJson(v):
+        case Ok(x):
+            return Ok(x)
+        case Err(what):
+            return Err(Unfit(placeOf(s, what.path), what))
+
+pub impl shown(p: Problem) -> Bytes:
+    match p:
+        case Malformed(at): return f"at {at}: this is no JSON"
+        case Unfit(at, what):
+            why = encoding.shown(what)
+            return f"at {at}: {why}"
+
+pub impl placeOf(s: Bytes, path: List[encoding.Step]) -> int:
+    mut at = afterSpaces(s, 0)
+    for step in path:
+        invariant 0 <= at <= len(s)
+        match step:
+            case Item(n): at = try itemFrom(s, at, n) else at
+            case Field(name): at = try fieldFrom(s, at, name) else at
+    return at
+
+# Where the item at n of the array at a place begins.
+fn itemFrom(s: Bytes, start: int, n: int) -> Option[int]:
+    require 0 <= start <= len(s)
+    ensure result is None or 0 <= result.value <= len(s)
+    if char(s, start) != Some('['):
+        return None
+    mut at = start + 1
+    mut left = n
+    while left > 0:
+        invariant 0 <= at <= len(s)
+        decreases left
+        match valueAt(s, at, deepest):
+            case Ok(found): at = afterSpaces(s, found.end)
+            case Err(_): return None
+        if char(s, at) != Some(','):
+            return None
+        at += 1
+        left -= 1
+    at = afterSpaces(s, at)
+    return Some(at) if at < len(s) and s[at] != ']' else None
+
+# Where the value of the last member with a name of the object at a place begins.
+fn fieldFrom(s: Bytes, start: int, name: Bytes) -> Option[int]:
+    require 0 <= start <= len(s)
+    ensure result is None or 0 <= result.value <= len(s)
+    if char(s, start) != Some('{'):
+        return None
+    mut found: Option[int] = None
+    mut at = start + 1
+    while true:
+        invariant 0 <= at <= len(s) and (found is None or 0 <= found.value <= len(s))
+        decreases len(s) - at
+        quote = afterSpaces(s, at)
+        if char(s, quote) != Some('"'):
+            return found
+        match readQuoted(s, quote + 1):
+            case Err(_): return found
+            case Ok(q):
+                colon = afterSpaces(s, q.end)
+                if char(s, colon) != Some(':'):
+                    return found
+                value = afterSpaces(s, colon + 1)
+                if value >= len(s):
+                    return found
+                if q.value == name:
+                    found = Some(value)
+                match valueAt(s, value, deepest):
+                    case Err(_): return found
+                    case Ok(v):
+                        after = afterSpaces(s, v.end)
+                        if char(s, after) != Some(','):
+                            return found
+                        at = after + 1
 
 impl char(s: Bytes, i: int) -> Option[int]:
     if 0 <= i and i < len(s):
@@ -1311,3 +1495,38 @@ proof numberChars(digits: Bytes):
     numberIs(digits, at)
     assert len(digits[at:end]) == end - at
     assert at == 0 and end == len(digits)
+
+lemma staysTwice(members: List[Member], name: Bytes, n: int, more: int):
+    require 0 <= n <= more <= len(members) and named(members, name, n) is Err
+    ensure named(members, name, more) == named(members, name, n)
+    decreases more
+    if more > n:
+        staysTwice(members, name, n, more - 1)
+
+lemma namedOfMore(members: List[Member], m: Member, name: Bytes, n: int):
+    require n <= len(members)
+    ensure named(members + [m], name, n) == named(members, name, n)
+    decreases n
+    if n > 0:
+        namedOfMore(members, m, name, n - 1)
+
+lemma namedOfJoined(names: List[Bytes], parts: List[Option[Value]], i: int, n: int):
+    require encoding.areApart(names) and len(parts) == len(names) and 0 <= i < len(names) and 0 <= n <= len(names)
+    ensure named(joined(names, parts, n), names[i], len(joined(names, parts, n))) == Ok(parts[i] if i < n else None)
+    decreases n
+    if n > 0:
+        namedOfJoined(names, parts, i, n - 1)
+        before = joined(names, parts, n - 1)
+        if parts[n - 1] is Some:
+            namedOfMore(before, Member(names[n - 1], parts[n - 1].value), names[i], len(before))
+
+proof intIsBack(n: int):
+    intComesBack(n)
+
+proof partsAreBack(names: List[Bytes], parts: List[Option[Value]]):
+    assert all(Value.ofRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names))):
+        namedOfJoined(names, parts, i, len(names))
+
+proof isDecoded[T: Coded](x: T):
+    x.comesBack()
+    comesBack(x.toJson())

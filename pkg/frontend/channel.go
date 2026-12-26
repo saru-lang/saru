@@ -74,7 +74,7 @@ func (p *parser) channel() []*core.Stmt {
 
 // end gives the type that Sender[T] or Receiver[T] means.
 func (c *checker) end(pos core.Pos, t *core.Type, machine bool) *core.Type {
-	if isSpec(pos.File) {
+	if promising(pos) {
 		core.Fail(pos, "channel", "promises say nothing of channels; %s belongs in the code", t.Name)
 	}
 	if len(t.Args) != 1 {

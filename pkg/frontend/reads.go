@@ -36,7 +36,7 @@ func (p *parser) leave() {
 
 func (p *parser) know(n token, mut bool) {
 	if n.text != unwanted {
-		p.names[len(p.names)-1][n.text] = &local{mut: mut, read: n.text == core.ActsName, pos: n.pos}
+		p.names[len(p.names)-1][n.text] = &local{mut: mut, read: n.text == core.ActsName || n.pos.Made != 0, pos: n.pos}
 	}
 }
 

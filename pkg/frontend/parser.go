@@ -158,6 +158,9 @@ type interfaceDecl struct {
 	defs []*defDecl
 	fns  []*fnDecl
 	sig  *signature // of an interface that only a function has
+	// by is the type from whose methods the compiler makes what the interface
+	// asks for.
+	by *token
 }
 
 // module is one namespace: what a directory of source files declares.
@@ -535,18 +538,28 @@ func (p *parser) params(types *[]typeParam) []core.Param {
 }
 
 func (p *parser) variant(name string) core.Variant {
-	v := core.Variant{Name: name}
+	v := core.Variant{Name: name, Said: p.said()}
 	if p.is("(") {
 		p.list("(", ")", func() {
 			ghost := p.accept("ghost")
 			p.unproven()
 			q := core.Param{Name: p.fresh().text, Ghost: ghost}
+			q.Said = p.said()
 			p.expect(":")
 			q.Type = p.typ()
 			v.Fields = append(v.Fields, q)
 		})
 	}
 	return v
+}
+
+// said reads the name that a field or a case has outside of the program.
+func (p *parser) said() string {
+	if !p.is("as") || p.ahead(1).kind != 't' || p.peek().newline {
+		return ""
+	}
+	p.next()
+	return p.next().text
 }
 
 // unproven refuses proof ahead of a field or a parameter.
@@ -937,6 +950,11 @@ func (p *parser) interfaces() {
 	at := p.next()
 	d := &interfaceDecl{decl: decl{mod: p.src, pos: at.pos}, name: p.fresh().text}
 	d.params = p.typeParams()
+	if p.is(byWord) {
+		p.next()
+		of := p.path()
+		d.by = &of
+	}
 	p.promises = true
 	p.inside(selfType, d.params, func() {
 		p.block(at.col, func() {
@@ -955,7 +973,13 @@ func (p *parser) interfaces() {
 			def.Ghost = !p.spec
 			d.defs = append(d.defs, def)
 			if !proof {
-				f.Ensures = []*core.Expr{f.equals()}
+				e := f.equals()
+				if call := e.Args[1]; call.Kind == core.Call { // it takes no self, so the type has it
+					of := node(core.Var, f.Pos)
+					of.Name = selfType
+					call.Kind, call.Targs, call.Args = core.Method, nil, append([]*core.Expr{of}, call.Args...)
+				}
+				f.Ensures = []*core.Expr{e}
 				d.fns = append(d.fns, f)
 			}
 		})

@@ -1,0 +1,555 @@
+package frontend
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/saru-lang/saru/pkg/core"
+)
+
+// An interface with "by FORM" asks for what follows from the declaration of a
+// type: what a value is in some format, such as JSON, and which value that stands
+// for. FORM is the type of what the format has, and its methods say how it holds
+// a number, a list, a record or a choice. For each type that implements the
+// interface and has none of its functions, the compiler writes them here as text
+// of the language, with the proofs of the laws. That goes the way of all other
+// text, so nothing rests on this file.
+
+const (
+	byWord       = "by"
+	encodingPath = "std/encoding"
+	mismatchType = "Mismatch"
+	// encodingUse names the module whose types say why a value does not fit.
+	encodingUse = "encoding'"
+)
+
+// form is a type that says how a format holds values.
+type form struct {
+	mod  *module
+	name string
+}
+
+// asked says which function of an interface has which part. Those that it does
+// not ask for are empty.
+type asked struct {
+	of          *interfaceDecl
+	form        form
+	write, read string
+	sure, held  string
+	back        string
+	param       string // of read, as the interface calls it
+}
+
+// shape is the type of a field, with other names for types put in place.
+type shape struct {
+	kind  shapeKind
+	most  uint64  // of a whole number that is stored in fewer than 64 bits
+	elem  *shape  // of a list or an Option
+	mod   *module // of a declared type
+	name  string
+	args  []*shape
+	where string // how the program has it, for messages
+}
+
+type shapeKind uint8
+
+const (
+	wholeShape shapeKind = iota
+	truthShape
+	floatShape
+	bytesShape
+	listShape
+	maybeShape
+	namedShape
+	anyShape // a type parameter
+)
+
+func (c *checker) derive(order []*module) {
+	for _, m := range order {
+		m.aliases()
+	}
+	for _, m := range order {
+		for _, d := range m.interfaces {
+			if d.by != nil {
+				c.asksOf(d)
+			}
+		}
+	}
+	for _, m := range order {
+		seen := map[string]bool{}
+		for _, d := range slices.Concat(m.machine, m.logic) {
+			if d.stores || seen[d.Name] {
+				continue
+			}
+			seen[d.Name] = true
+			for _, n := range d.implements {
+				of := m.interfaceNamed(n.text)
+				if of == nil || of.by == nil {
+					continue
+				}
+				a := c.asksOf(of)
+				if !m.has(d, a) {
+					c.write(m, d, n, a)
+				}
+			}
+		}
+	}
+}
+
+// reach finds the module and the short name that a name in the text of m means.
+func (m *module) reach(name string) (*module, string) {
+	if of, rest, ok := strings.Cut(name, "."); ok && m.seen[of] != nil {
+		return m.seen[of], rest
+	}
+	return m, name
+}
+
+func (m *module) interfaceNamed(name string) *interfaceDecl {
+	of, short := m.reach(name)
+	for _, d := range of.interfaces {
+		if d.name == short {
+			return d
+		}
+	}
+	return nil
+}
+
+// typeNamed gives the declaration of a type and its impl, if it has one.
+func (m *module) typeNamed(name string) (d, impl *typeDecl) {
+	for _, x := range slices.Concat(m.logic, m.machine) {
+		if x.Name != name {
+			continue
+		}
+		if x.stores {
+			impl = x
+		} else {
+			d = x
+		}
+	}
+	return d, impl
+}
+
+// fnNamed gives what is promised of a function, or else its code.
+func (m *module) fnNamed(name string) (out *fnDecl) {
+	for _, f := range slices.Concat(m.contracts, m.fns) {
+		if f.Name == name && (out == nil || out.carries) {
+			out = f
+		}
+	}
+	return out
+}
+
+// has says whether the program gives a type any of the functions itself.
+func (m *module) has(d *typeDecl, a *asked) bool {
+	for _, n := range []string{a.write, a.read, a.sure, a.held} {
+		if n != "" && m.fnNamed(d.Name+"."+n) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// asksOf finds what an interface asks for by the types of its functions.
+func (c *checker) asksOf(d *interfaceDecl) *asked {
+	m := d.mod
+	a := &asked{of: d}
+	a.form.mod, a.form.name = m.reach(d.by.text)
+	if of, _ := a.form.mod.typeNamed(a.form.name); of == nil || len(of.params) > 0 {
+		core.Fail(d.by.pos, "unknown-type", "by names a declared type without type parameters, whose methods say how a format holds values, and %s is none", d.by.text)
+	}
+	is := func(t *core.Type) bool {
+		if t == nil || t.Kind != core.Named {
+			return false
+		}
+		mod, name := m.reach(t.Name)
+		return form{mod, name} == a.form
+	}
+	self := func(ps []core.Param) bool { return len(ps) == 1 && ps[0].Name == "self" && ps[0].Mode != core.MutRef }
+	for _, f := range d.fns {
+		part := (*string)(nil)
+		switch r := f.Result; {
+		case f.Proof && self(f.Params):
+			part = &a.back
+		case f.Proof || len(f.Params) != 1:
+		case self(f.Params) && is(r):
+			part = &a.write
+		case self(f.Params) && r.Kind == core.Bool:
+			part = &a.sure
+		case f.Params[0].Name != "self" && is(f.Params[0].Type) && r.Kind == core.Named && r.Name == "Result" && r.Args[0].Name == selfType:
+			if mod, name := m.reach(r.Args[1].Name); mod.path == encodingPath && name == mismatchType {
+				part, a.param = &a.read, f.Params[0].Name
+			}
+		}
+		if part == nil || *part != "" {
+			core.Fail(f.Pos, "derive", "the compiler cannot make %s of %s: by %s, it makes one fn(self) -> %s, one fn(v: %s) -> Result[Self, encoding.Mismatch], one fn(self) -> bool, one ghost fn(self) -> bool and one law of self", f.Name, d.name, d.by.text, d.by.text, d.by.text)
+		}
+		*part = f.Name
+	}
+	for _, f := range d.defs {
+		if slices.ContainsFunc(d.fns, func(g *fnDecl) bool { return g.Name == f.Name }) {
+			continue
+		}
+		if !self(f.Params) || f.Result.Kind != core.Bool || a.held != "" {
+			core.Fail(f.Pos, "derive", "the compiler cannot make %s of %s: the only ghost fn that it makes is one that says of self whether the law holds for it", f.Name, d.name)
+		}
+		a.held = f.Name
+	}
+	if a.back != "" && (a.write == "" || a.read == "" || a.held == "") {
+		core.Fail(d.pos, "derive", "a law of %s that the compiler proves needs a function that writes, one that reads, and a ghost fn that says for which values the law holds", d.name)
+	}
+	return a
+}
+
+// method gives a function of a form, or nil.
+func (f form) method(name string) *fnDecl { return f.mod.fnNamed(f.name + "." + name) }
+
+// of finds the form that a type within the signature of a method of f names.
+func (f form) of(t *core.Type) (form, bool) {
+	for t != nil {
+		if t.Kind == core.Named && len(t.Args) > 0 {
+			t = t.Args[0]
+		} else if t.Elem != nil {
+			t = t.Elem
+		} else {
+			break
+		}
+	}
+	if t == nil || t.Kind != core.Named {
+		return form{}, false
+	}
+	mod, name := f.mod.reach(t.Name)
+	d, _ := mod.typeNamed(name)
+	return form{mod, name}, d != nil
+}
+
+// inner gives the form of the parts that two methods, of which one writes and one
+// reads, take and give. It is nil if the format does not offer them.
+func (f form) inner(write string, param int, read string, a *asked) *form {
+	var out *form
+	see := func(t *core.Type) {
+		if of, ok := f.of(t); ok {
+			out = &of
+		}
+	}
+	if a.write != "" {
+		g := f.method(write)
+		if g == nil || len(g.Params) <= param {
+			return nil
+		}
+		see(g.Params[param].Type)
+	}
+	if a.read != "" {
+		g := f.method(read)
+		if g == nil {
+			return nil
+		}
+		see(g.Result)
+	}
+	return out
+}
+
+// deriver writes what one type needs for one interface.
+type deriver struct {
+	c    *checker
+	m    *module
+	d    *typeDecl // as the type is declared
+	impl *typeDecl // how it is stored, if an impl says so
+	a    *asked
+	at   token
+	// params and args are the type parameters of d, as a declaration and a call have them.
+	params, args string
+	self         string
+	mark         string // of the names that are made
+	// fill puts the invariants into the function that has them.
+	fill    func(*fnDecl)
+	helpers map[string]string
+	// methods and others are the text for the block of the type and for its file,
+	// each for the promises, or else for the code.
+	methods, others [2]strings.Builder
+}
+
+const (
+	inSpec = iota
+	inCode
+)
+
+func (w *deriver) put(b *strings.Builder, depth int, form string, args ...any) {
+	b.WriteString(strings.Repeat("    ", depth))
+	fmt.Fprintf(b, form, args...)
+	b.WriteByte('\n')
+}
+
+func (w *deriver) refuse(form string, args ...any) {
+	core.Fail(w.at.pos, "derive", "the compiler cannot make %s for %s: %s", w.at.text, w.d.Name, fmt.Sprintf(form, args...))
+}
+
+// module gives the name by which the text at hand can speak of a module.
+func (w *deriver) module(m *module) string {
+	use := encodingUse
+	if m.path != encodingPath {
+		use = strings.ReplaceAll(m.path, "/", "'") + "'"
+		if use == "'" {
+			use = "root'"
+		}
+	}
+	w.m.uses[use], w.m.seen[use] = token{text: m.path, pos: w.at.pos}, m
+	return use
+}
+
+func (w *deriver) nameOf(m *module, name string) string {
+	if m == w.m || m.language {
+		return name
+	}
+	return w.module(m) + "." + name
+}
+
+func (w *deriver) form(f form) string { return w.nameOf(f.mod, f.name) }
+
+func (c *checker) write(m *module, d *typeDecl, at token, a *asked) {
+	w := &deriver{c: c, m: m, d: d, a: a, at: at, helpers: map[string]string{}}
+	w.at.pos = d.pos
+	_, w.impl = m.typeNamed(d.Name)
+	if d.alias != nil || d.Machine == nil || w.impl != nil && w.impl.Model != nil {
+		w.refuse("its impl stores it in another way than it is declared, so it needs methods of its own")
+	}
+	c.coded++
+	w.mark = fmt.Sprintf("'%s'%d", d.Name, c.coded)
+	if len(d.params) > 0 {
+		var names, whole []string
+		for _, p := range d.params {
+			names, whole = append(names, p.name), append(whole, p.name)
+			if p.bound != nil {
+				whole[len(whole)-1] += ": " + p.bound.text
+			}
+		}
+		w.args, w.params = "["+strings.Join(names, ", ")+"]", "["+strings.Join(whole, ", ")+"]"
+	}
+	w.self = d.Name + w.args
+	w.whole()
+	w.parse()
+}
+
+// parse reads what was written as text of the module.
+func (w *deriver) parse() {
+	words := func(text string, part int, spec bool) *parser {
+		toks := slices.Clone(scan(w.at.pos.File, text, true, func(Comment) {}))
+		for i := range toks {
+			w.c.words++
+			toks[i].pos = w.at.pos
+			toks[i].pos.Made = w.c.words
+			if part == inCode {
+				toks[i].pos.Made = -w.c.words
+			}
+		}
+		return &parser{toks: toks, src: w.m, spec: spec}
+	}
+	for part := range w.methods {
+		spec := part == inSpec && w.d.spec
+		words(w.others[part].String(), part, spec).file()
+		if w.fill != nil {
+			for _, f := range w.m.fns {
+				w.fill(f)
+			}
+		}
+		of, stores := w.d, false
+		if part == inCode {
+			if stores = true; w.impl != nil {
+				of = w.impl
+			}
+		}
+		p := words(":\n"+w.methods[part].String(), part, spec)
+		p.inside(w.d.Name, w.d.params, func() {
+			p.block(1, func() { p.member(of, stores) })
+		})
+	}
+}
+
+// shapeOf tells what a field of the type holds.
+func (w *deriver) shapeOf(m *module, t *core.Type, by map[string]*shape, where string) *shape {
+	out := &shape{where: where}
+	switch t.Kind {
+	case core.I64:
+		out.kind = wholeShape
+		return out
+	case core.U8, core.U16, core.U32:
+		out.kind = wholeShape
+		out.most = map[core.TypeKind]uint64{core.U8: 1<<8 - 1, core.U16: 1<<16 - 1, core.U32: 1<<32 - 1}[t.Kind]
+		return out
+	case core.Bool:
+		out.kind = truthShape
+		return out
+	case core.Float:
+		out.kind = floatShape
+		return out
+	case core.Vec:
+		if t.Elem.Kind == core.U8 {
+			out.kind = bytesShape
+			return out
+		}
+		out.kind, out.elem = listShape, w.shapeOf(m, t.Elem, by, where)
+		return out
+	case core.Named:
+		if s := by[t.Name]; s != nil {
+			out = new(*s)
+			out.where = where
+			return out
+		}
+		if t.Name == "Option" && len(t.Args) == 1 {
+			out.kind, out.elem = maybeShape, w.shapeOf(m, t.Args[0], by, where)
+			return out
+		}
+		out.kind = namedShape
+		out.mod, out.name = m.reach(t.Name)
+		for _, a := range t.Args {
+			out.args = append(out.args, w.shapeOf(m, a, by, where))
+		}
+		d, impl := out.mod.typeNamed(out.name)
+		if d != nil && d.alias != nil && impl == nil && len(d.params) == len(t.Args) {
+			inner := map[string]*shape{}
+			for i, p := range d.params {
+				inner[p.name] = out.args[i]
+			}
+			return w.shapeOf(out.mod, d.alias, inner, where)
+		}
+		return out
+	}
+	w.refuse("%s is a %s, which no value outside of the program can stand for", where, t)
+	return nil
+}
+
+// typed writes the type of a shape, as promises or as code that runs have it.
+func (w *deriver) typed(s *shape, part int) string {
+	switch s.kind {
+	case wholeShape:
+		if part == inCode {
+			if n := map[uint64]string{1<<8 - 1: "u8", 1<<16 - 1: "u16", 1<<32 - 1: "u32"}[s.most]; n != "" {
+				return n
+			}
+		}
+		return "int"
+	case truthShape:
+		return "bool"
+	case floatShape:
+		return "float"
+	case bytesShape:
+		return "Bytes"
+	case listShape:
+		return "List[" + w.typed(s.elem, part) + "]"
+	case maybeShape:
+		return "Option[" + w.typed(s.elem, part) + "]"
+	case anyShape:
+		return s.name
+	}
+	name := w.nameOf(s.mod, s.name)
+	if len(s.args) > 0 {
+		var args []string
+		for _, a := range s.args {
+			args = append(args, w.typed(a, part))
+		}
+		name += "[" + strings.Join(args, ", ") + "]"
+	}
+	return name
+}
+
+// kinds has for each simple shape the methods of a form for it, and what a
+// Mismatch says that it wants.
+var kinds = map[shapeKind]struct{ name, wanted, what string }{
+	wholeShape: {"Int", "a whole number", "whole numbers"},
+	truthShape: {"Bool", "true or false", "truths"},
+	floatShape: {"Float", "a number", "floats"},
+	bytesShape: {"Bytes", "a text", "texts"},
+}
+
+// needs refuses a shape that a form cannot hold.
+func (w *deriver) needs(f form, s *shape, what string, write, read string) {
+	for _, n := range []struct {
+		asked, name string
+	}{{w.a.write, write}, {w.a.read, read}} {
+		if n.asked != "" && n.name != "" && f.method(n.name) == nil {
+			w.refuse("%s has %s, and %s cannot hold those, because it has no %s", s.where, what, f.name, n.name)
+		}
+	}
+}
+
+// keeps refuses a declared type that does not implement the interface for f.
+func (w *deriver) keeps(f form, s *shape) {
+	if f != w.a.form {
+		w.refuse("%s is a %s, and %s can hold only simple values there", s.where, w.said(s), w.a.form.name)
+	}
+	if s.kind == anyShape {
+		for _, p := range w.d.params {
+			if p.name == s.name && (p.bound == nil || w.m.interfaceNamed(p.bound.text) != w.a.of) {
+				w.refuse("%s is of any type, so write %s: %s", s.where, s.name, w.at.text)
+			}
+		}
+		return
+	}
+	d, impl := s.mod.typeNamed(s.name)
+	ok := false
+	for _, x := range []*typeDecl{d, impl} {
+		if x != nil {
+			for _, n := range x.implements {
+				ok = ok || x.mod.interfaceNamed(n.text) == w.a.of
+			}
+		}
+	}
+	if !ok {
+		w.refuse("%s is a %s, which does not implement %s", s.where, w.said(s), w.at.text)
+	}
+}
+
+// said gives the name of a declared type for a message.
+func (w *deriver) said(s *shape) string {
+	if s.mod == w.m || s.mod.language {
+		return s.name
+	}
+	return s.mod.path[strings.LastIndexByte(s.mod.path, '/')+1:] + "." + s.name
+}
+
+// frail says whether some value of a shape may have nothing that stands for it in
+// the format, although it is of the type.
+func (w *deriver) frail(f form, s *shape, seen map[*typeDecl]bool) bool {
+	switch s.kind {
+	case wholeShape, truthShape, floatShape, bytesShape:
+		return f.method("has"+kinds[s.kind].name) != nil
+	case listShape, maybeShape:
+		return w.frail(f, s.elem, seen) || s.kind == maybeShape && w.empty(s.elem)
+	case anyShape:
+		return true
+	}
+	d, impl := s.mod.typeNamed(s.name)
+	if d == nil || s.mod.has(d, w.a) || slices.ContainsFunc(s.args, func(a *shape) bool { return w.frail(f, a, seen) }) {
+		return true
+	}
+	if seen[d] {
+		return false
+	}
+	seen[d] = true
+	of := d
+	if impl != nil && !impl.bare {
+		of = impl
+	}
+	any := map[string]*shape{}
+	for _, p := range d.params {
+		any[p.name] = &shape{kind: truthShape} // its argument was looked at above
+	}
+	return slices.ContainsFunc(of.Machine, func(v core.Variant) bool {
+		return slices.ContainsFunc(v.Fields, func(q core.Param) bool {
+			return w.frail(f, w.shapeOf(d.mod, q.Type, any, q.Name), seen)
+		})
+	})
+}
+
+// empty says that a value of a shape may look like None in the format, so that
+// an Option of it does not come back.
+func (w *deriver) empty(s *shape) bool {
+	if s.kind == anyShape {
+		return true
+	}
+	if s.kind != namedShape {
+		return false
+	}
+	d, _ := s.mod.typeNamed(s.name)
+	return d == nil || s.mod.has(d, w.a)
+}

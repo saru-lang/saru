@@ -195,8 +195,8 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		seq(0)
 		e.Type = integer
 	case core.Size:
-		if c.judged {
-			core.Fail(e.Pos, "not-executable", "size belongs in a decreases line or a proof")
+		if c.judged && !c.told {
+			core.Fail(e.Pos, "not-executable", "size belongs in a decreases line, a proof, or an ensure line of a fn that says its answer")
 		}
 		arity(e, 1)
 		sub(0, nil)
@@ -454,13 +454,17 @@ func (c *checker) ofCode(d *core.Def) bool {
 	if from == nil {
 		from = e.machine
 	}
-	return !isSpec(from.Pos.File)
+	return !promising(from.Pos)
 }
 
 // ghostMethod turns a method call in a spec or a proof into a plain call.
 func (c *checker) ghostMethod(e *core.Expr) {
 	if name, given, ok := c.method(e); ok {
 		e.Kind, e.Name, e.Targs, e.Args = core.Call, name, given, e.Args[1:]
+		return
+	}
+	if r := e.Args[0]; r.Kind == core.Var && c.scope[r.Name] == nil && c.at.args[r.Name] != nil {
+		c.meansOfType(e, c.at.args[r.Name].Logic())
 		return
 	}
 	t := c.raw(duplicate(e.Args[0])).Type
@@ -503,6 +507,24 @@ func (c *checker) ghostMethod(e *core.Expr) {
 	ordered(e, d.Params)
 	e.Name = c.def(d, c.solve(e, d.decl, c.targs(e, false), d.Params, e.Args, d.Result, nil, false)).Name
 	e.Index = resolved
+}
+
+// meansOfType resolves T.name(...) as ofType does, for promises and proofs.
+func (c *checker) meansOfType(e *core.Expr, t *core.Type) {
+	var d *core.Def
+	if t.Kind == core.Named && c.prog.Type(t.Name).Opaque {
+		d = c.promisedDef(t, e.Name)
+	} else if m := c.made[t.Name]; t.Kind == core.Named && m.of != nil {
+		if of := c.defs[m.of.name+"."+e.Name]; of != nil {
+			d = c.def(of, m.args)
+		}
+	} else if of := c.defs[methodsOf(t, false)+"."+e.Name]; of != nil {
+		d = c.def(of, nil)
+	}
+	if d == nil || len(d.Params) > 0 && d.Params[0].Name == "self" {
+		core.Fail(e.Pos, "unknown-name", "%s has no fn %s that promises and proofs can call without a value", e.Args[0].Name, e.Name)
+	}
+	e.Kind, e.Name, e.Index, e.Args = core.Call, d.Name, resolved, e.Args[1:]
 }
 
 // resolved marks a call whose name already is that of an instance.
