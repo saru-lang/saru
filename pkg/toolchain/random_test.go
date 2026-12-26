@@ -1037,7 +1037,13 @@ func (g *random) element(depth int, v variable, ask bool) {
 	if ask && g.changing(depth, v) {
 		return
 	}
-	switch k := g.Intn(14); {
+	switch k := g.Intn(18); {
+	case k >= 14 && of == "Item":
+		n := g.Intn(3)
+		m := pickOf(g, n, n, n, g.Intn(3))
+		g.guarded(depth, longer(max(n, m)), func(depth int) {
+			g.move(depth, partsAt(at(n), of, true), partsAt(at(m), of, true))
+		})
 	case k < 5:
 		push := func(depth int) {
 			g.line(depth, v.name+".push("+g.value(of, 1)+")")
@@ -1114,6 +1120,50 @@ func (g *random) touch(depth int, parts []variable) {
 		all = append(all, x)
 	}
 	g.vars = all
+}
+
+// move reads and changes a list before it goes to another field, of the same
+// element or another one, and after that.
+func (g *random) move(depth int, from, to []variable) {
+	lists := func(vs []variable) variable {
+		return pickOf(g, slices.DeleteFunc(slices.Clone(vs), func(v variable) bool { return v.kind != "List[int]" })...)
+	}
+	a, b := lists(from), lists(to)
+	if a.name == b.name {
+		b = from[len(from)-1]
+	}
+	if a.name == b.name {
+		b = from[len(from)-2]
+	}
+	i := pickOf(g, "0", "1", g.within(g.number(1), 0, 1))
+	g.guarded(depth, "len("+a.name+") > 1", func(depth int) {
+		all := len(g.vars)
+		put := func(v variable, i string) { g.line(depth, v.name+"["+i+"] = "+g.value("int", 0)) }
+		get := func(v variable) {
+			x := variable{name: g.fresh(), kind: "int", low: -randomMost, high: randomMost}
+			g.line(depth, x.name+" = "+v.name+"["+i+"]")
+			g.vars = append(g.vars, x)
+		}
+		// A few of these are left out, so that each may be the first or the last.
+		for _, step := range []func(){
+			func() { put(a, pickOf(g, "0", "1")) },
+			func() { get(a) },
+			func() { g.line(depth, a.name+"["+i+"] = ("+a.name+"["+i+"] + 7) % 1001") },
+		} {
+			if g.Intn(8) > 0 {
+				step()
+			}
+		}
+		g.line(depth, b.name+" = "+a.name+".replace([])")
+		if g.Intn(4) == 0 {
+			put(b, pickOf(g, "0", "1"))
+		}
+		get(b)
+		for _, x := range g.vars[all:] {
+			g.line(depth, "if len("+b.name+") < 90:")
+			g.line(depth+1, b.name+".push("+x.name+")")
+		}
+	})
 }
 
 // ranges asks one number several times in a row whether it is in a range, with
