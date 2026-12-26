@@ -1,0 +1,32 @@
+# The toolchain
+
+`saru` is one program. `saru` without arguments lists its commands with all flags.
+
+| Command | What it does |
+| --- | --- |
+| `saru check DIR` | Proves a package |
+| `saru doc DIR [MODULE]` | Lists what others can use of it, or of a module such as `std::strings` |
+| `saru fmt DIR` | Gives its files the one order and layout that all Saru code has |
+| `saru run DIR [ARGUMENTS]` | Proves a program, then runs it |
+| `saru build -o FILE DIR` | Proves it, then writes an executable |
+| `saru perf DIR [ARGUMENTS]` | Proves it, then shows which lines take the time |
+| `saru add PACKAGE` | Lets the package in the current directory use another one, such as `github.com/owner/name` |
+| `saru remove PACKAGE` | Undoes that |
+| `saru update [PACKAGE]` | Gives one package or all their newest versions |
+| `saru pkg deps [PACKAGE]` | Shows the tree of packages, or who needs this one |
+
+A directory with a file `main.sa` is a program, which begins at the `main` of that file. Where there is none, `run`, `build` and `perf` take the name of a function after `DIR`, as in `saru run examples/basics sort 3 1 2` in a clone of this repository.
+
+## Packages
+
+A package is a git repository, and a version of it is a tag such as `v1.2.0`. `saru.toml` names the packages that are used, and `saru.lock` holds a digest of the content of each. `add` and `update` check the package with the new versions first, and change nothing if that fails.
+
+A package from elsewhere is proved again on the machine that uses it. It is held to what holds for all code in Saru: it reaches files, the network and other programs through the standard library only. It cannot call the system by itself, and cannot bring code in C.
+
+## The cache
+
+Proofs and the programs of `saru run` are kept in one place for all packages and worktrees, so a second worktree proves only what differs and takes no room of its own. That place is `saru` in the cache directory of the user, such as `~/Library/Caches` or `~/.cache`, or what `SARU_CACHE` names. What nobody has used for 30 days is removed. All of it can be deleted at any time, and costs only the time to prove again.
+
+## The processors
+
+A check proves on half of the processors. `GOMAXPROCS=2 saru check DIR` keeps it to two in all, which helps when several checks run at once.
