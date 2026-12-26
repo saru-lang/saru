@@ -465,7 +465,7 @@ func (c *checker) proofCall(s *core.Stmt) {
 				r = c.stands(r)
 			}
 			m := c.made[r.Name]
-			if of := methodsOf(r, false); of != "" {
+			if of, _ := c.ownerOf(r, e.Name, false); of != "" {
 				if of == "int" {
 					of = "i64" // the laws of all whole numbers are the same
 				}
@@ -579,7 +579,7 @@ func (c *checker) ghostMethod(e *core.Expr) {
 	if m := c.made[t.Name].of; t.Kind == core.Named && m != nil && c.defs[m.name+"."+e.Name] == nil {
 		t = c.stands(t)
 	}
-	name := methodsOf(t, false)
+	name, _ := c.ownerOf(t, e.Name, false)
 	if t.Kind != core.Named && name == "" {
 		core.Fail(e.Pos, "unknown-name", "%s has no methods in promises and proofs", t)
 	}
@@ -622,8 +622,8 @@ func (c *checker) meansOfType(e *core.Expr, t *core.Type) {
 		if of := c.defs[m.of.name+"."+e.Name]; of != nil {
 			d = c.def(of, m.args)
 		}
-	} else if of := c.defs[methodsOf(t, false)+"."+e.Name]; of != nil {
-		d = c.def(of, nil)
+	} else if of, args := c.ownerOf(t, e.Name, false); c.defs[of+"."+e.Name] != nil {
+		d = c.def(c.defs[of+"."+e.Name], args)
 	}
 	if d == nil || len(d.Params) > 0 && d.Params[0].Name == "self" {
 		core.Fail(e.Pos, "unknown-name", "%s has no fn %s that promises and proofs can call without a value", e.Args[0].Name, e.Name)

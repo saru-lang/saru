@@ -724,9 +724,12 @@ func (c *checker) adopt(f *core.Fn, t *fnDecl) {
 	for _, q := range of.params {
 		self.Args = append(self.Args, &core.Type{Kind: core.Named, Name: q.name})
 	}
+	if t.Self == listWord {
+		self = &core.Type{Kind: core.Vec, Elem: self.Args[0]}
+	}
 	self = c.resolve(t.Pos, self, !f.Proof || of.machine != nil)
 	promised, shows := t.contract == nil || !t.contract.brief, false
-	c.promises(c.entry(self), func(of *interfaceDecl) {
+	c.promisesOfAll(of, func(of *interfaceDecl) {
 		for _, p := range of.fns {
 			sign := of.operates(p.Name) && self.Kind == core.Named
 			if t.Name != t.Self+"."+p.Name && !(sign && plainName(t.Name) == t.Self+"."+p.Name) {

@@ -124,6 +124,144 @@ pub impl Value =
     proof jsonComesBack(self):
         pass
 
+impl int implements Coded:
+    impl toJson(self) -> Value:
+        return Value.ofInt(self)
+
+    impl ofJson(v: Value) -> Result[int, encoding.Mismatch]:
+        x = try v.asInt() else Err(encoding.Mismatch([], encoding.Unlike("a whole number")))
+        return Ok(x)
+
+    impl hasJson(self) -> bool:
+        return true
+
+    proof jsonComesBack(self):
+        assert Value.ofInt(self).asInt() == Some(self)
+
+impl bool implements Coded:
+    impl toJson(self) -> Value:
+        return Value.ofBool(self)
+
+    impl ofJson(v: Value) -> Result[bool, encoding.Mismatch]:
+        x = try v.asBool() else Err(encoding.Mismatch([], encoding.Unlike("true or false")))
+        return Ok(x)
+
+    impl hasJson(self) -> bool:
+        return true
+
+    proof jsonComesBack(self):
+        assert Value.ofBool(self).asBool() == Some(self)
+
+impl float implements Coded:
+    impl toJson(self) -> Value:
+        return Value.ofFloat(self)
+
+    impl ofJson(v: Value) -> Result[float, encoding.Mismatch]:
+        x = try v.asFloat() else Err(encoding.Mismatch([], encoding.Unlike("a number")))
+        return Ok(x)
+
+    impl hasJson(self) -> bool:
+        return Value.hasFloat(self)
+
+    proof jsonComesBack(self):
+        assert Value.ofFloat(self).asFloat() == Some(self)
+
+impl Bytes implements Coded:
+    impl toJson(self) -> Value:
+        return Value.ofBytes(self.clone())
+
+    impl ofJson(v: Value) -> Result[Bytes, encoding.Mismatch]:
+        x = try v.asBytes() else Err(encoding.Mismatch([], encoding.Unlike("a text")))
+        return Ok(x.clone())
+
+    impl hasJson(self) -> bool:
+        return true
+
+    proof jsonComesBack(self):
+        assert Value.ofBytes(self).asBytes() == Some(self)
+
+impl time.Time implements Coded:
+    impl toJson(self) -> Value:
+        return Value.ofTime(self)
+
+    impl ofJson(v: Value) -> Result[time.Time, encoding.Mismatch]:
+        x = try v.asTime() else Err(encoding.Mismatch([], encoding.Unlike("a time such as 2026-12-23T19:04:05Z")))
+        return Ok(x)
+
+    impl hasJson(self) -> bool:
+        return true
+
+    proof jsonComesBack(self):
+        assert Value.ofTime(self).asTime() == Some(self)
+
+impl time.Duration implements Coded:
+    impl toJson(self) -> Value:
+        return Value.ofDuration(self)
+
+    impl ofJson(v: Value) -> Result[time.Duration, encoding.Mismatch]:
+        x = try v.asDuration() else Err(encoding.Mismatch([], encoding.Unlike("a length of time such as 1m30s")))
+        return Ok(x)
+
+    impl hasJson(self) -> bool:
+        return true
+
+    proof jsonComesBack(self):
+        assert Value.ofDuration(self).asDuration() == Some(self)
+
+impl Option[T: Coded] implements Coded:
+    impl toJson(self) -> Value:
+        match self:
+            case Some(x): return x.toJson()
+            case None: return Null
+
+    impl ofJson(v: Value) -> Result[Option[T], encoding.Mismatch]:
+        if v is Null:
+            return Ok(None)
+        x = try T.ofJson(v)
+        return Ok(Some(x))
+
+    impl hasJson(self) -> bool:
+        match self:
+            case Some(x): return x.hasJson()
+            case None: return true
+
+    proof jsonComesBack(self):
+        if self is Some:
+            self.value.jsonComesBack()
+
+impl List[T: Coded] implements Coded:
+    impl toJson(self) -> Value:
+        mut out: List[Value] = []
+        for i in range(len(self)):
+            invariant out == [x.toJson() for x in self[:i]]
+            out.push(self[i].toJson())
+        return Array(out)
+
+    impl ofJson(v: Value) -> Result[List[T], encoding.Mismatch]:
+        items = try v.asList() else Err(encoding.Mismatch([], encoding.Unlike("a list")))
+        mut out: List[T] = []
+        for i in range(len(items)):
+            invariant itemsOf(items, i, out) == itemsOf(items, 0, [])
+            x = try T.ofJson(items[i]) else why: Err(encoding.within(encoding.Item(i), why))
+            out.push(x)
+        return Ok(out)
+
+    impl hasJson(self) -> bool:
+        return all(x.hasJson() for x in self)
+
+    proof jsonComesBack(self):
+        assert self[:0] == []
+        itemsComeBack(self, 0)
+
+lemma itemsComeBack[T: Coded](xs: List[T], i: int):
+    require all(x.keepsJson() for x in xs) and 0 <= i <= len(xs)
+    ensure itemsOf([x.toJson() for x in xs], i, xs[:i]) == Ok(xs)
+    decreases len(xs) - i
+    if i < len(xs):
+        xs[i].jsonComesBack()
+        itemsComeBack(xs, i + 1)
+        assert xs[:i + 1] == xs[:i] + [xs[i]]
+
 pub impl encode[T: Coded](x: T) -> Bytes:
     v = x.toJson()
     return write(v)

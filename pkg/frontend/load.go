@@ -162,6 +162,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 		c.declareAll(m)
 		c.apartFromConstants(m)
 	}
+	c.extend(order)
 	c.storable(order)
 	for _, m := range order {
 		c.lawsOfTypes(m)
@@ -294,12 +295,6 @@ func (c *checker) declareAll(m *module) {
 		}
 		*side = d
 		variant(e, vs, d.Pos)
-	}
-	for _, d := range m.extended {
-		if c.types[d.Name] != nil {
-			core.Fail(d.Pos, "duplicate", "%s implements an interface already", d.Name)
-		}
-		c.types[d.Name] = &typeEntry{name: d.Name, machine: d}
 	}
 	for _, d := range m.interfaces {
 		n := m.full(d.name)
@@ -698,7 +693,7 @@ func (c *checker) delivers(d *typeDecl, of *interfaceDecl) {
 	}
 	for _, f := range of.defs {
 		owner := d.Name
-		if b := builtinTypes[owner]; b != nil {
+		if b := builtinTypes[owner]; b != nil && owner != listWord {
 			owner = methodsOf(b.Logic(), false)
 		}
 		if c.defs[d.mod.full(owner+"."+f.Name)] == nil {
@@ -739,10 +734,10 @@ func (c *checker) promises(e *typeEntry, visit func(of *interfaceDecl)) {
 func (c *checker) adoptDef(d *core.Def, t *defDecl, args []*core.Type) {
 	of, short, method := strings.Cut(t.Name, ".")
 	e := c.types[t.mod.full(of)]
-	if !method || e == nil || t.self != nil || builtinTypes[of] != nil {
+	if !method || e == nil || t.self != nil || builtinTypes[of] != nil || of == listWord {
 		return // delivers looks at those of the language's own types
 	}
-	c.promises(e, func(i *interfaceDecl) {
+	c.promisesOfAll(e, func(i *interfaceDecl) {
 		for _, p := range i.defs {
 			if plainName(short) != p.Name || p.Name != short && !i.operates(p.Name) {
 				continue
