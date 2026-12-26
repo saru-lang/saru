@@ -62,7 +62,12 @@ func claims(prog *core.Program, stdProved bool) ([]*Obligation, []*doubt) {
 				}
 				g.env = known[f.Module]
 			}
+			first := len(g.out)
 			g.function(f)
+			from := &way{g, f, g.env}
+			for i, o := range g.out[first:] {
+				o.from, o.nth = from, i
+			}
 		}
 	}
 	return g.out, g.doubts
@@ -747,7 +752,45 @@ func (g *gen) match(s *core.Stmt, st *state, rest func(*state)) {
 type round struct{ next, end func(*state) }
 
 func (g *gen) loop(s *core.Stmt, st *state, rest func(*state)) {
+	changed := map[string]bool{}
+	assigned(s.Then, changed)
+	head := func(ranges []func(env) *kernel.Term) (at, body, after *state) {
+		at = st.fork()
+		if changed[core.ActsName] || g.acts(s.Expr) || g.act(s.Then) {
+			g.didSome(at)
+		}
+		for _, n := range sortedNames(changed) {
+			if n != core.ActsName && at.env[n] != nil {
+				g.renew(at, n)
+			}
+		}
+		for _, says := range ranges {
+			at.assume(says(at.env))
+		}
+		for _, e := range s.Invariants {
+			at.assume(g.meaning(e, at.env))
+		}
+		c := g.run(at, s.Expr)
+		body, after = at.fork(), at.fork()
+		body.assume(c)
+		after.assume(kernel.Not(c))
+		return at, body, after
+	}
+	var ranges []func(env) *kernel.Term
+	if g.loops != nil && !g.ghost {
+		ranges = g.keeps(s, st, head)
+	}
 	hold := func(st *state, when string) {
+		claims := g.out
+		for _, says := range ranges {
+			f := says(st.env)
+			g.prove(st, s.Pos, "a range that the loop keeps to holds "+when, f)
+			st.assume(f)
+		}
+		if ranges != nil {
+			g.loops.found = append(g.loops.found, g.out[len(claims):]...)
+			g.out = claims
+		}
 		for _, e := range s.Invariants {
 			f := g.meaning(e, st.env)
 			g.prove(st, e.Pos, "the invariant holds "+when, f)
@@ -755,25 +798,7 @@ func (g *gen) loop(s *core.Stmt, st *state, rest func(*state)) {
 		}
 	}
 	hold(st.fork(), "before the loop")
-	changed := map[string]bool{}
-	assigned(s.Then, changed)
-	at := st.fork()
-	if changed[core.ActsName] || g.acts(s.Expr) || g.act(s.Then) {
-		delete(changed, core.ActsName)
-		g.didSome(at)
-	}
-	for _, n := range sortedNames(changed) {
-		if at.env[n] != nil {
-			g.renew(at, n)
-		}
-	}
-	for _, e := range s.Invariants {
-		at.assume(g.meaning(e, at.env))
-	}
-	c := g.run(at, s.Expr)
-	body, after := at.fork(), at.fork()
-	body.assume(c)
-	after.assume(kernel.Not(c))
+	_, body, after := head(ranges)
 	rank := g.meanings(s.Decreases, body.env)
 	g.split(st, func(end func(*state)) {
 		next := func(st *state) {

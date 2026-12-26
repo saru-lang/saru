@@ -5,6 +5,7 @@ import (
 	"compress/flate"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -65,14 +66,27 @@ func openLibrary(dir string, std bool, now time.Time) *library {
 	return &library{dir: dir, std: std, today: day(now), shelves: map[string]*shelf{}, saved: now}
 }
 
-// want tells the library which proofs it will be asked for.
+// want tells the library which proofs it will be asked for, besides those that
+// it knows of.
 func (l *library) want(todo []*Obligation, prints []print) {
-	l.wanted = map[string]map[print]bool{}
+	if l.wanted == nil {
+		l.wanted = map[string]map[print]bool{}
+	}
 	for i, o := range todo {
 		if l.wanted[o.Fn] == nil {
 			l.wanted[o.Fn] = map[print]bool{}
 		}
 		l.wanted[o.Fn][prints[i]] = true
+	}
+	// What was read before may lack some of them.
+	for name, s := range l.shelves {
+		if s.lock.Lock(); s.proofs != nil {
+			now := readShelf(s.file, l.wanted[name])
+			maps.Copy(now, s.proofs)
+			s.proofs = now
+		}
+		s.wanted = l.wanted[name]
+		s.lock.Unlock()
 	}
 }
 
@@ -169,6 +183,41 @@ func (l *library) store(o *Obligation, p print, step *kernel.Step) error {
 	if err != nil {
 		return err
 	}
+	return l.keep(o, p, proof)
+}
+
+// rangesHead begins the note that stands in the place of a proof if a claim
+// needs the ranges of the loops of its function. No packed proof begins so.
+const rangesHead = "ranges "
+
+func (l *library) storeRanges(o *Obligation, p print, ranges [][]guess) error {
+	note, err := json.Marshal(ranges)
+	if err != nil {
+		return err
+	}
+	return l.keep(o, p, append([]byte(rangesHead), note...))
+}
+
+func (l *library) loadRanges(o *Obligation, p print) (ranges [][]guess) {
+	s := l.shelf(o)
+	s.lock.Lock()
+	defer s.lock.Unlock()
+	s.open()
+	k := s.proofs[p]
+	if k == nil {
+		return nil
+	}
+	note, ok := bytes.CutPrefix(k.proof, []byte(rangesHead))
+	if !ok || json.Unmarshal(note, &ranges) != nil {
+		return nil
+	}
+	if k.used != l.today {
+		k.used, s.stale = l.today, true
+	}
+	return ranges
+}
+
+func (l *library) keep(o *Obligation, p print, proof []byte) error {
 	s := l.shelf(o)
 	s.lock.Lock()
 	s.open()

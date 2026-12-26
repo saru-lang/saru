@@ -11,7 +11,7 @@ import (
 func TestLanguageExamples(t *testing.T) {
 	t.Parallel()
 	var text []byte
-	for _, name := range []string{"SKILL.md", "references/types.md", "references/coroutines.md"} {
+	for _, name := range []string{"SKILL.md", "references/proofs.md", "references/types.md", "references/coroutines.md"} {
 		b, err := os.ReadFile("../../skills/saru/" + name)
 		if err != nil {
 			t.Fatal(err)

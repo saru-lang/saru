@@ -1,6 +1,6 @@
 # Proofs
 
-A caller knows only what `require` and `ensure` say, not the body. If a function in another file than `spec.sa` has neither and does no more than compute a value, that value is known. After a loop, only its invariants and the negated condition are known about variables that it changed.
+A caller knows only what `require` and `ensure` say, not the body. If a function in another file than `spec.sa` has neither and does no more than compute a value, that value is known. After a loop, only its invariants, the negated condition and [the ranges that are found](#ranges-in-loops) are known about variables that it changed.
 
 - `assert FACT` proves a step and makes it known afterwards.
 - What has no variables in it is computed: `assert 14 ^ 13 == 3`, `assert sha256.sha256("abc")[0] == 0xba` and `assert all(table()[i] == entry(i) for i in range(256))` need no steps, and neither does `f(xs)` where `xs == [1, 2, 3]` is known. A proof never needs a lemma for one number.
@@ -11,10 +11,32 @@ A caller knows only what `require` and `ensure` say, not the body. If a function
 - A parameter marked `ghost`, as in `ghost disk: List[int]`, exists only in promises and proofs.
 - `old(p)` is the value a parameter came in with, and `result` is the returned value.
 
+## Ranges in loops
+
+An invariant says what a loop computes, and leaves out how large its numbers get:
+
+```python
+type Line(price: int, count: int):
+    invariant 0 <= self.price <= 1000000 and 0 <= self.count <= 1000
+
+fn total(xs: List[Line]) -> int:
+    require len(xs) <= 1000000
+    ensure result == sum(x.price * x.count for x in xs)
+
+impl total(xs: List[Line]) -> int:
+    mut n = 0
+    for i, x in xs:
+        invariant n == sum(y.price * y.count for y in xs[:i])
+        n += x.price * x.count
+    return n
+```
+
+Where a claim that compares sizes, such as `<=`, fails without it, `check` looks for the most that a number grows or falls by in one round, and multiplies it by the number of rounds. Both need a limit, from a `require` or the invariant of a type, and the message names the one that is missing. A range is found only for a variable that is a number itself, not for a field such as `self.total`, and only where a fixed amount per round bounds it. Any other, such as `h < 1000` after `h = mix(h)`, takes an invariant.
+
 ## When a claim fails
 
 1. If there is a counterexample, the code is wrong. Fix it. Claims that wait for it are only counted, and so are those of a function after four have failed.
-2. Otherwise read the goal and the facts of `check --json`. A missing fact about a loop variable is a missing invariant. A `…` stands for the inner parts of a value that is too long to show, such as a list after many updates.
+2. Otherwise read the goal and the facts of `check --json`. A missing fact about a loop variable is a missing invariant, or a missing limit if the message names one. A `…` stands for the inner parts of a value that is too long to show, such as a list after many updates.
 3. Work on one function with `check --only FUNCTION`, and add `--quick` to give up early on claims that are hard to prove. Add an `assert` for each step you would write on paper, and see which fails first.
 4. If a step needs induction, write a lemma. One also helps where many facts are known, because its proof sees only what it requires.
 5. Split a function that has many branches, best along the functions of its promise. Each path is proved apart, so paths multiply.

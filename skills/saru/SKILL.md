@@ -153,7 +153,7 @@ A function that says its answer needs an `impl` if there is a faster way than th
 impl sumAll(xs: List[int]) -> int:
     mut n = 0
     for i in range(len(xs)):
-        invariant n == sum(x for x in xs[:i]) and 0 <= n <= limit * i
+        invariant n == sum(x for x in xs[:i])
         n += xs[i]
     return n
 
@@ -175,7 +175,7 @@ proof joiningAdds(a: List[Account], b: List[Account]):
 - An `impl` has the parameters of its `fn`, by the same names. It takes the `require` and `ensure` from there and has to work for all that they allow, so it cannot add a `require`, and where it stores a parameter as `u32`, the promise has a `require` that keeps the number in that range. A `fn` that gives a new version of its input can have an `impl` that returns nothing and changes that parameter, marked `mut`.
 - `name = value` names a value for good, and `mut name = value` makes a variable, which `=`, `+=`, `-=`, `*=`, `//=` and `%=` change. The other statements are `if`, `elif` and `else`, `while` with `decreases` and the loops with `for`, both with `invariant` lines ahead of what they do, `break`, `continue`, `match`, `return`, `pass` and calls.
 - `for i in range(a, b)` counts, `for x in xs` goes over the elements of a list, and `for i, x in xs` has the index too, which the invariants need: `invariant n == count(xs[:i])`. An element is seen in its place and not copied, so the list cannot change in the loop. One that changes it goes over the indexes.
-- `x in xs`, `all`, `any` and a list with `for` run as they are written, over a list or a range, and mean what they do in promises. `sum` and `+` for lists belong to promises and proofs: code adds in a loop, where it is seen that no sum gets too large, and joins with `append` or `f"{a}{b}"`.
+- `x in xs`, `all`, `any` and a list with `for` run as they are written, over a list or a range, and mean what they do in promises. `sum` and `+` for lists belong to promises and proofs: code adds in a loop, where [limits of the parts and of their number](references/proofs.md#ranges-in-loops) show that no sum gets too large, and joins with `append` or `f"{a}{b}"`.
 - A loop `while true:` needs no `decreases` if it waits in its turns for something outside of the program, another coroutine, or a type that is not known, because nobody can show that this comes. It ends by `break` or `return`. Its `invariant` lines hold as in any loop. `check` names each promised function that may wait in such a loop for ever, because what it promises may then never come. One that surely never returns has to promise `ensure false`.
 - An `int` is stored in 64 bits. Arithmetic must be proved to stay within them, and divisors to be above 0. `//` rounds down and `%` is never negative, so `-7 // 2` is -4 and `-7 % 2` is 1. A `Bytes` holds `u8`; the other stored sizes are in [numbers](references/numbers.md).
 - `==` compares values of any type, lists by their elements.

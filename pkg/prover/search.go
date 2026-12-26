@@ -93,6 +93,7 @@ type try struct {
 // the standard library and the examples, each of which was searched in every
 // way. The first two tries find 99 of 100 proofs.
 var (
+	glance  = []try{{folded, 1, 6000}, {usual, 2, 25000}}
 	quick   = []try{{folded, 1, 12000}, {usual, 2, 25000}, {usual, 1, 80000}, {folded, 3, 25000}}
 	steady  = []try{{plainOnly, 1, effortLimit}, {folded, 2, 80000}, {usual, 2, effortLimit}, {thorough, 1, 80000}, {thorough, 3, effortLimit}}
 	patient = []try{
@@ -104,6 +105,9 @@ var (
 // Quick searches for a proof with little effort, which is enough for nearly all
 // claims that hold.
 func Quick(env *kernel.Env, sq kernel.Sequent) *kernel.Step { return schedule(env, sq, quick) }
+
+// Glance gives up at once on what is not plain.
+func Glance(env *kernel.Env, sq kernel.Sequent) *kernel.Step { return schedule(env, sq, glance) }
 
 // Steady does what mostly helps after Quick.
 func Steady(env *kernel.Env, sq kernel.Sequent) *kernel.Step { return schedule(env, sq, steady) }
