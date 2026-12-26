@@ -145,7 +145,7 @@ impl weigh(w: Word) -> int:
 proof light(a: Word, b: Word):
     pass
 `, ""},
-		{"a float", `
+		{"an f64", `
 use std.math
 fn wave(x: float) -> float:
     ensure result == math.sin(x)

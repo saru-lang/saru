@@ -600,7 +600,7 @@ lemma isPair[T: json.Coded](x: Pair[T]):
     pass
 `
 	}
-	const elements = "a Bytes stands for a list here, and its elements do not implement Coded"
+	const elements = "bytes stand for a list here, and their elements do not implement Coded"
 	for name, c := range map[string]struct{ params, body, says string }{
 		"a text":           {"s: Bytes", "isArray(s)", elements},
 		"another name":     {"s: Raw", "isArray(s)", elements},

@@ -159,7 +159,7 @@ fn f(xs: List[P]):
 func TestTextsWithValues(t *testing.T) {
 	t.Parallel()
 	refusals(t, []refusal{
-		{`a.sa:2:15: type: a float can be written in several ways; choose one, as in {strconv.formatFixed(x, 2)}`, `fn f(x: float) -> Bytes:
+		{`a.sa:2:15: type: an f64 can be written in several ways; choose one, as in {strconv.formatFixed(x, 2)}`, `fn f(x: float) -> Bytes:
     return f"{x}"
 `},
 		{`a.sa:2:15: type: a text takes numbers, texts and what implements strconv.Written, and this is Option[int]`, `fn f(x: Option[int]) -> Bytes:
