@@ -1,0 +1,206 @@
+use std.encoding
+use std.strconv
+
+# How values of a type stand in a document
+
+impl Content:
+    pub impl ofInt(n: int) -> Content:
+        return Content(strconv.formatInt(n, 10), [], [])
+
+    pub impl asInt(self) -> Option[int]:
+        match strconv.parseInt(try self.asBytes(), 10):
+            case Ok(n): return Some(n)
+            case Err(_): return None
+
+    pub impl ofBool(b: bool) -> Content:
+        if b:
+            return Content("true", [], [])
+        return Content("false", [], [])
+
+    pub impl asBool(self) -> Option[bool]:
+        s = try self.asBytes()
+        if s == "true":
+            return Some(true)
+        return Some(false) if s == "false" else None
+
+    pub impl ofFloat(x: float) -> Content:
+        return Content(strconv.formatFloat(x), [], [])
+
+    pub impl asFloat(self) -> Option[float]:
+        match strconv.parseFloat(try self.asBytes()):
+            case Ok(x): return Some(x)
+            case Err(_): return None
+
+    pub impl hasFloat(x: float) -> bool:
+        c = Content.ofFloat(x)
+        return c.asFloat() == Some(x)
+
+    pub impl ofBytes(take s: Bytes) -> Content:
+        return Content(s, [], [])
+
+    pub impl asBytes(self) -> Option[view Bytes]:
+        return Some(self.text) if len(self.fields) == 0 and len(self.items) == 0 else None
+
+    pub impl ofList(take items: List[Content]) -> Content:
+        return Content("", [], items)
+
+    pub impl asList(self) -> Option[view List[Content]]:
+        return Some(self.items) if len(self.fields) == 0 and isSpaces(self.text) else None
+
+    pub impl ofRecord(names: List[Bytes], take parts: List[Option[Content]]) -> Content:
+        return Content("", encoding.join(names, parts), [])
+
+    pub impl isRecord(self) -> bool:
+        return isSpaces(self.text)
+
+    pub impl part(self, name: Bytes) -> Result[Option[view Content], encoding.Reason] from self:
+        return encoding.find(self.fields, name)
+
+    pub impl ofCase(name: Bytes, take record: Option[Content]) -> Content:
+        match take record:
+            case Some(r): return Content("", [encoding.Part(name.clone(), r)], [])
+            case None: return Content(name.clone(), [], [])
+
+    pub impl caseName(self) -> Option[view Bytes]:
+        if len(self.fields) == 0:
+            return Some(self.text)
+        return Some(self.fields[0].name) if len(self.fields) == 1 else None
+
+    pub impl caseFields(self) -> Option[view Content]:
+        return Some(self.fields[0].value) if len(self.fields) == 1 else None
+
+proof intIsBack(n: int):
+    strconv.parseReadsFormat(n, 10)
+
+proof partsAreBack(names: List[Bytes], parts: List[Option[Content]]):
+    encoding.isFound(names, parts)
+    assert all(Content.ofRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names))):
+        assert encoding.find(encoding.join(names, parts), names[i]) == Ok(parts[i])
+
+pub impl nodesOf(c: Content) -> List[Node]:
+    decreases size(c)
+    mut out: List[Node] = []
+    if len(c.text) > 0:
+        out.push(Text(c.text.clone()))
+    proof:
+        first = out
+    for i in range(len(c.fields)):
+        invariant out == first + [Element(p.name, [], nodesOf(p.value)) for p in c.fields[:i]]
+        out.push(Element(c.fields[i].name.clone(), [], nodesOf(c.fields[i].value)))
+    proof:
+        second = out
+    for i in range(len(c.items)):
+        invariant out == second + [Element("item", [], nodesOf(x)) for x in c.items[:i]]
+        out.push(Element("item", [], nodesOf(c.items[i])))
+    return out
+
+pub impl contentOf(attributes: List[Attribute], inside: List[Node]) -> Content:
+    decreases size(inside), len(inside) + 1
+    mut text: Bytes = []
+    mut fields: List[encoding.Part[Content]] = []
+    mut items: List[Content] = []
+    for i in range(len(attributes)):
+        invariant fields == [encoding.Part(a.name, Content(a.value, [], [])) for a in attributes[:i]]
+        fields.push(encoding.Part(attributes[i].name.clone(), Content(attributes[i].value.clone(), [], [])))
+    proof:
+        given = fields
+    for i in range(len(inside)):
+        invariant text == textIn(inside, i) and fields == given + fieldsIn(inside, i) and items == itemsIn(inside, i)
+        match inside[i]:
+            case Text(value): text.append(value)
+            case Element(name, more, nodes):
+                x = contentOf(more, nodes)
+                if name == "item":
+                    items.push(x)
+                else:
+                    fields.push(encoding.Part(name.clone(), x))
+            case _: pass
+    return Content(text, fields, items)
+
+impl contentFrom(document: List[Node], i: int) -> Content:
+    if i < 0:
+        return Content("", [], [])
+    for k in range(i, len(document)):
+        invariant contentFrom(document, i) == contentFrom(document, k)
+        match document[k]:
+            case Element(_, attributes, inside): return contentOf(attributes, inside)
+            case _: pass
+    return Content("", [], [])
+
+pub impl decode[T: Coded](s: Bytes) -> Result[T, Problem]:
+    document = try read(s) else why: Err(Malformed(why.at))
+    c = contentFrom(document, 0)
+    match T.ofXml(c):
+        case Ok(x): return Ok(x)
+        case Err(what): return Err(Unfit(placeOf(s, what.path), what))
+
+pub impl encode[T: Coded](x: T, name: Bytes) -> Option[Bytes]:
+    c = x.toXml()
+    node = Element(name.clone(), [], nodesOf(c))
+    if not isSound(node, deepest):
+        return None
+    nodes = [node]
+    return Some(write(nodes))
+
+proof isDecoded[T: Coded](x: T, name: Bytes):
+    x.comesBack()
+    comesBack([Element(name, [], nodesOf(x.toXml()))])
+
+pub impl shown(p: Problem) -> Bytes:
+    match p:
+        case Malformed(at): return f"at {at}: this is no XML"
+        case Unfit(at, what):
+            why = encoding.shown(what)
+            return f"at {at}: {why}"
+
+pub impl placeOf(s: Bytes, path: List[encoding.Step]) -> int:
+    start = 3 if isAt(s, 0, "\xef\xbb\xbf") else 0
+    mut at = 0
+    match elementFrom(s, start, None, 0):
+        case Some(first): at = first
+        case None: return 0
+    for step in path:
+        invariant 0 <= at <= len(s)
+        inside = try startOf(s, at) else at
+        match step:
+            case Item(n): at = try elementFrom(s, inside, Some("item"), n) else at
+            case Field(name): at = try elementFrom(s, inside, Some(name), 0) else at
+    return at
+
+# Where the inside of the element at a place begins.
+fn startOf(s: Bytes, at: int) -> Option[int]:
+    require 0 <= at <= len(s) and len(s) < 0x1000000000000
+    ensure result is None or 0 <= result.value <= len(s)
+    if at >= len(s) or s[at] != '<':
+        return None
+    match readName(s, at + 1):
+        case Err(_): return None
+        case Ok(end):
+            match readTag(s, s[at + 1:end], end):
+                case Err(_): return None
+                case Ok(tag): return None if tag.isEmpty else Some(tag.end)
+
+# Where the element begins, among those next to each other from start on, that has
+# others of its name ahead of it, as many as skipped says. Without a name each counts.
+fn elementFrom(s: Bytes, start: int, name: Option[view Bytes], skipped: int) -> Option[int]:
+    require 0 <= start <= len(s) and len(s) < 0x1000000000000
+    ensure result is None or 0 <= result.value < len(s)
+    mut at = start
+    mut left = skipped
+    while at < len(s) and not isAt(s, at, "</"):
+        invariant 0 <= at <= len(s)
+        decreases len(s) - at
+        mut nodes: List[Node] = []
+        match readNode(s, at, deepest, mut nodes):
+            case Err(_): return None
+            case Ok(end):
+                if len(nodes) > 0:
+                    match nodes[0]:
+                        case Element(found, _, _):
+                            if name is None or name.value == found:
+                                if left <= 0:
+                                    return Some(at)
+                                left -= 1
+                        case _: pass
+                at = end
+    return None

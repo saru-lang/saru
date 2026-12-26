@@ -472,31 +472,73 @@ func (w *deriver) needs(f form, s *shape, what string, write, read string) {
 	}
 }
 
-// keeps refuses a declared type that does not implement the interface for f.
-func (w *deriver) keeps(f form, s *shape) {
-	if f != w.a.form {
-		w.refuse("%s is a %s, and %s can hold only simple values there", s.where, w.said(s), w.a.form.name)
+// asks finds the interface by which a declared type has the form f, or refuses
+// the type if it implements none.
+func (w *deriver) asks(f form, s *shape) *asked {
+	if f == w.a.form && s.mod == w.m && s.name == w.d.Name {
+		return w.a // the type itself, within itself
+	}
+	fits := func(m *module, name string) *asked {
+		if of := m.interfaceNamed(name); of != nil && of.by != nil {
+			if a := w.c.asksOf(of); a.form == f && (f != w.a.form || of == w.a.of) {
+				for _, n := range [][2]string{{w.a.write, a.write}, {w.a.read, a.read}, {w.a.sure, a.sure}, {w.a.held, a.held}, {w.a.back, a.back}} {
+					if n[0] != "" && n[1] == "" {
+						return nil
+					}
+				}
+				return a
+			}
+		}
+		return nil
 	}
 	if s.kind == anyShape {
 		for _, p := range w.d.params {
-			if p.name == s.name && (p.bound == nil || w.m.interfaceNamed(p.bound.text) != w.a.of) {
-				w.refuse("%s is of any type, so write %s: %s", s.where, s.name, w.at.text)
+			if p.name != s.name {
+				continue
 			}
+			if p.bound != nil {
+				if a := fits(w.m, p.bound.text); a != nil {
+					return a
+				}
+			}
+			w.refuse("%s is of any type, so write %s: %s", s.where, s.name, w.wanted(f))
 		}
-		return
 	}
 	d, impl := s.mod.typeNamed(s.name)
-	ok := false
 	for _, x := range []*typeDecl{d, impl} {
-		if x != nil {
-			for _, n := range x.implements {
-				ok = ok || x.mod.interfaceNamed(n.text) == w.a.of
+		if x == nil {
+			continue
+		}
+		for _, n := range x.implements {
+			if a := fits(x.mod, n.text); a != nil {
+				return a
 			}
 		}
 	}
-	if !ok {
-		w.refuse("%s is a %s, which does not implement %s", s.where, w.said(s), w.at.text)
+	w.refuse("%s is a %s, which does not implement %s", s.where, w.said(s), w.wanted(f))
+	return nil
+}
+
+// wanted names the interface that a type needs to stand where the form is f.
+func (w *deriver) wanted(f form) string {
+	if f == w.a.form {
+		return w.at.text
 	}
+	var out []string
+	for _, m := range []*module{w.a.of.mod, f.mod} {
+		for _, d := range m.interfaces {
+			if d.by != nil && w.c.asksOf(d).form == f {
+				name := m.path[strings.LastIndexByte(m.path, '/')+1:] + "." + d.name
+				if !slices.Contains(out, name) {
+					out = append(out, name)
+				}
+			}
+		}
+	}
+	if len(out) == 0 {
+		w.refuse("%s can hold only simple values as parts of a record", w.a.form.name)
+	}
+	return strings.Join(out, " or ")
 }
 
 // said gives the name of a declared type for a message.
@@ -509,41 +551,46 @@ func (w *deriver) said(s *shape) string {
 
 // frail says whether some value of a shape may have nothing that stands for it in
 // the format, although it is of the type.
-func (w *deriver) frail(f form, s *shape, seen map[*typeDecl]bool) bool {
+func (w *deriver) frail(f form, s *shape, seen map[string]bool) bool {
 	switch s.kind {
 	case wholeShape, truthShape, floatShape, bytesShape:
 		return f.method("has"+kinds[s.kind].name) != nil
-	case listShape, maybeShape:
-		return w.frail(f, s.elem, seen) || s.kind == maybeShape && w.empty(s.elem)
+	case listShape:
+		return w.frail(*w.itemsOf(f), s.elem, seen)
+	case maybeShape:
+		return w.frail(f, s.elem, seen) || w.empty(f, s.elem)
 	case anyShape:
 		return true
 	}
 	d, impl := s.mod.typeNamed(s.name)
-	if d == nil || s.mod.has(d, w.a) || slices.ContainsFunc(s.args, func(a *shape) bool { return w.frail(f, a, seen) }) {
+	if d == nil || s.mod.has(d, w.asks(f, s)) {
 		return true
 	}
-	if seen[d] {
+	key := w.typed(s, inCode)
+	if seen[key] {
 		return false
 	}
-	seen[d] = true
+	if seen[key] = true; len(seen) > 1000 {
+		return true // a type that has ever larger ones of its own kind in it
+	}
 	of := d
 	if impl != nil && !impl.bare {
 		of = impl
 	}
-	any := map[string]*shape{}
-	for _, p := range d.params {
-		any[p.name] = &shape{kind: truthShape} // its argument was looked at above
+	params := map[string]*shape{}
+	for i, p := range d.params {
+		params[p.name] = s.args[i]
 	}
 	return slices.ContainsFunc(of.Machine, func(v core.Variant) bool {
 		return slices.ContainsFunc(v.Fields, func(q core.Param) bool {
-			return w.frail(f, w.shapeOf(d.mod, q.Type, any, q.Name), seen)
+			return w.frail(*w.fieldForm(f, d.Struct), w.shapeOf(d.mod, q.Type, params, q.Name), seen)
 		})
 	})
 }
 
 // empty says that a value of a shape may look like None in the format, so that
 // an Option of it does not come back.
-func (w *deriver) empty(s *shape) bool {
+func (w *deriver) empty(f form, s *shape) bool {
 	if s.kind == anyShape {
 		return true
 	}
@@ -551,5 +598,5 @@ func (w *deriver) empty(s *shape) bool {
 		return false
 	}
 	d, _ := s.mod.typeNamed(s.name)
-	return d == nil || s.mod.has(d, w.a)
+	return d == nil || s.mod.has(d, w.asks(f, s))
 }

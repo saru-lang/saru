@@ -528,6 +528,8 @@ func (c *checker) anyTypes(params []typeParam, at context) []*core.Type {
 		if p.bound != nil {
 			c.in(at, func() { bound = c.interfaceOf(p.bound) })
 			name += ": " + bound.mod.full(bound.name)
+		} else if c.types[name] != nil {
+			name += ": any type" // the program has declared one of that name
 		}
 		if c.prog.Type(name) == nil {
 			c.prog.AddType(&core.TypeDecl{Name: name, Opaque: true, Owned: bound != nil})

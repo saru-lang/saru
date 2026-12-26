@@ -1,0 +1,42 @@
+use std.database.sql.driver
+use std.encoding
+
+impl Row:
+    pub impl ofRecord(names: List[Bytes], take parts: List[Option[driver.Value]]) -> Row:
+        return Row(encoding.join(names, parts))
+
+    pub impl isRecord(self) -> bool:
+        return true
+
+    pub impl part(self, name: Bytes) -> Result[Option[view driver.Value], encoding.Reason] from self:
+        return encoding.find(self.parts, name)
+
+proof partsAreBack(names: List[Bytes], parts: List[Option[driver.Value]]):
+    encoding.isFound(names, parts)
+    assert all(Row.ofRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names))):
+        assert encoding.find(encoding.join(names, parts), names[i]) == Ok(parts[i])
+
+pub impl record[T: Coded](names: List[Bytes], cells: List[driver.Value]) -> Result[T, encoding.Mismatch]:
+    mut parts: List[encoding.Part[driver.Value]] = []
+    for i in range(len(names)):
+        invariant parts == columns(names, cells, i)
+        parts.push(encoding.Part(names[i].clone(), cells[i].clone()))
+    row = Row(parts)
+    return T.ofRow(row)
+
+pub impl records[C: driver.Conn, T: Coded](mut s: Session[C], command: Bytes, args: List[driver.Value], most: int) -> Result[List[T], Unread]:
+    names = try s.query(command, args) else why: Err(Failed(why))
+    mut out: List[T] = []
+    while len(out) < most:
+        invariant s.open == old(s).open and (len(out) <= most or len(out) == 0)
+        decreases most - len(out)
+        mut cells: List[driver.Value] = []
+        there = try s.next(mut cells) else why: Err(Failed(why))
+        if not there:
+            return Ok(out)
+        at = len(out)
+        if len(cells) != len(names):
+            return Err(Unfit(encoding.Mismatch([encoding.Item(at)], encoding.Unlike("as long as the names of the columns"))))
+        x = try record[T](names, cells) else why: Err(Unfit(encoding.within(encoding.Item(at), why)))
+        out.push(x)
+    return Ok(out)

@@ -1,5 +1,7 @@
 # The options of a program, as in: grep -count=3 --quiet -name x file
 
+use std.encoding
+use std.strconv
 use std.strings
 use std.text.tabwriter
 
@@ -52,3 +54,144 @@ fn line(f: Flag) -> List[Bytes]:
 # What to print for somebody who asks for help.
 fn usage(flags: List[Flag]) -> Bytes:
     return tabwriter.write([line(f) for f in flags], 2)
+
+# Options as values of a type
+
+# What an option has for a value.
+pub type Setting(text: Bytes, switch: bool):
+    fn ofInt(n: int) -> Setting:
+        return Setting(strconv.formatInt(n, 10), false)
+
+    fn asInt(self) -> Option[int]:
+        n = strconv.parseInt(self.text, 10)
+        return Some(n.value) if n is Ok else None
+
+    fn ofBool(b: bool) -> Setting:
+        return Setting("true" if b else "false", true)
+
+    fn asBool(self) -> Option[bool]:
+        return Some(self.text == "true") if self.text == "true" or self.text == "false" else None
+
+    fn ofFloat(x: float) -> Setting:
+        return Setting(strconv.formatFloat(x), false)
+
+    fn asFloat(self) -> Option[float]:
+        x = strconv.parseFloat(self.text)
+        return Some(x.value) if x is Ok else None
+
+    fn hasFloat(x: float) -> bool:
+        return Setting.ofFloat(x).asFloat() == Some(x)
+
+    fn ofBytes(s: Bytes) -> Setting:
+        return Setting(s, false)
+
+    fn asBytes(self) -> Option[Bytes]:
+        return Some(self.text)
+
+    # A choice whose cases have no fields is the name of the case.
+    fn ofCase(name: Bytes) -> Setting:
+        return Setting(name, false)
+
+    fn caseName(self) -> Option[Bytes]:
+        return Some(self.text)
+
+# The options of a program. One without a setting has no usual value.
+pub type Settings(names: List[Bytes], parts: List[Option[Setting]]):
+    fn ofRecord(names: List[Bytes], parts: List[Option[Setting]]) -> Settings:
+        require len(parts) == len(names)
+        return Settings(names, parts)
+
+    fn isRecord(self) -> bool:
+        return true
+
+    fn part(self, name: Bytes) -> Result[Option[Setting], encoding.Reason]:
+        ensure result is Err or result.value is None or size(result.value.value) < size(self)
+        return Ok(settingOf(self.names, self.parts, name, 0))
+
+fn settingOf(names: List[Bytes], parts: List[Option[Setting]], name: Bytes, i: int) -> Option[Setting]:
+    decreases len(names) - i
+    ensure result is None or size(result.value) < size(parts)
+    if i < 0 or i >= len(names) or i >= len(parts):
+        return None
+    return parts[i] if names[i] == name else settingOf(names, parts, name, i + 1)
+
+pub law intIsBack(n: int) for Setting.ofInt:
+    require encoding.inWord(n)
+    ensure Setting.ofInt(n).asInt() == Some(n)
+
+pub law partsAreBack(names: List[Bytes], parts: List[Option[Setting]]) for Settings.ofRecord:
+    require encoding.areApart(names) and len(parts) == len(names)
+    ensure all(Settings.ofRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names)))
+
+# For a type with "implements flag.Coded" the compiler writes all of this, and proves
+# the law. Each field is the option with its name, and one that is a bool is a switch.
+pub interface Coded by Settings:
+    fn toFlags(self) -> Settings
+    fn ofFlags(v: Settings) -> Result[Self, encoding.Mismatch]
+    ghost fn isHeld(self) -> bool
+
+    law comesBack(self):
+        require self.isHeld()
+        ensure Self.ofFlags(self.toFlags()) == Ok(self)
+
+# The same for a type that a single option can hold, such as a choice whose cases
+# have no fields. A type of a field needs it.
+pub interface Word by Setting:
+    fn toWord(self) -> Setting
+    fn ofWord(v: Setting) -> Result[Self, encoding.Mismatch]
+    ghost fn isHeld(self) -> bool
+
+    law comesBack(self):
+        require self.isHeld()
+        ensure Self.ofWord(self.toWord()) == Ok(self)
+
+# The first n settings as flags. about has a line of help for each, if it is as long.
+fn flagsOf(s: Settings, about: List[Bytes], n: int) -> List[Flag]:
+    decreases n
+    if n <= 0 or n > len(s.names) or n > len(s.parts):
+        return []
+    help = about[n - 1] if n <= len(about) else ""
+    match s.parts[n - 1]:
+        case Some(x): return flagsOf(s, about, n - 1) + [Flag(s.names[n - 1], x.text, x.switch, help)]
+        case None: return flagsOf(s, about, n - 1) + [Flag(s.names[n - 1], "", false, help)]
+
+# The first n settings with what an answer of parse has for them. An empty value for
+# one that has no usual value leaves it so.
+fn given(parts: List[Option[Setting]], values: List[Bytes], n: int) -> List[Option[Setting]]:
+    decreases n
+    if n <= 0 or n > len(parts) or n > len(values):
+        return []
+    match parts[n - 1]:
+        case Some(x): return given(parts, values, n - 1) + [Some(Setting(values[n - 1], x.switch))]
+        case None: return given(parts, values, n - 1) + [None if values[n - 1] == "" else Some(Setting(values[n - 1], false))]
+
+# rest is what follows the options.
+pub type Typed[T](value: T, rest: List[Bytes])
+pub type Misused = Unheard(name: Bytes) | Unset(name: Bytes) | Unfit(what: encoding.Mismatch)
+
+# The options as a value of a type. usual has what those are that are not given.
+fn typed[T: Coded](usual: T, args: List[Bytes]) -> Result[Typed[T], Misused]:
+    s = usual.toFlags()
+    match parse(flagsOf(s, [], len(s.names)), args):
+        case Err(why):
+            match why:
+                case Unknown(name): return Err(Unheard(name))
+                case NoValue(name): return Err(Unset(name))
+        case Ok(o):
+            x = try T.ofFlags(Settings(s.names, given(s.parts, o.values, len(s.parts)))) else what: Err(Unfit(what))
+            return Ok(Typed(x, o.rest))
+
+pub law usualIsTyped[T: Coded](usual: T):
+    require usual.isHeld() and len(usual.toFlags().names) == len(usual.toFlags().parts)
+    ensure typed(usual, []) == Ok(Typed(usual, []))
+
+# What to print for somebody who asks for help. about has a line for each field.
+fn help[T: Coded](usual: T, about: List[Bytes]) -> Bytes:
+    return usage(flagsOf(usual.toFlags(), about, len(usual.toFlags().names)))
+
+# For people, such as "-port is not a whole number".
+fn shown(p: Misused) -> Bytes:
+    match p:
+        case Unheard(name): return f"there is no option -{name}"
+        case Unset(name): return f"-{name} needs a value"
+        case Unfit(what): return f"-{encoding.shown(what)}"

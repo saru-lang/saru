@@ -1,3 +1,5 @@
+use std.encoding
+use std.strconv
 use std.strings
 use std.text.tabwriter
 
@@ -119,3 +121,169 @@ pub impl usage(flags: List[Flag]) -> Bytes:
         rows.push(line(flag))
     assert rows == [line(f) for f in flags]
     return tabwriter.write(rows, 2)
+
+impl Setting:
+    pub impl ofInt(n: int) -> Setting:
+        return Setting(strconv.formatInt(n, 10), false)
+
+    pub impl asInt(self) -> Option[int]:
+        match strconv.parseInt(self.text, 10):
+            case Ok(n): return Some(n)
+            case Err(_): return None
+
+    pub impl ofBool(b: bool) -> Setting:
+        if b:
+            return Setting("true", true)
+        return Setting("false", true)
+
+    pub impl asBool(self) -> Option[bool]:
+        if self.text == "true":
+            return Some(true)
+        return Some(false) if self.text == "false" else None
+
+    pub impl ofFloat(x: float) -> Setting:
+        return Setting(strconv.formatFloat(x), false)
+
+    pub impl asFloat(self) -> Option[float]:
+        match strconv.parseFloat(self.text):
+            case Ok(x): return Some(x)
+            case Err(_): return None
+
+    pub impl hasFloat(x: float) -> bool:
+        s = Setting.ofFloat(x)
+        return s.asFloat() == Some(x)
+
+    pub impl ofBytes(take s: Bytes) -> Setting:
+        return Setting(s, false)
+
+    pub impl asBytes(self) -> Option[view Bytes]:
+        return Some(self.text)
+
+    pub impl ofCase(name: Bytes) -> Setting:
+        return Setting(name.clone(), false)
+
+    pub impl caseName(self) -> Option[view Bytes]:
+        return Some(self.text)
+
+impl Settings:
+    pub impl ofRecord(names: List[Bytes], take parts: List[Option[Setting]]) -> Settings:
+        return Settings(names.clone(), parts)
+
+    pub impl isRecord(self) -> bool:
+        return true
+
+    pub impl part(self, name: Bytes) -> Result[Option[view Setting], encoding.Reason] from self:
+        for i in range(len(self.names)):
+            invariant settingOf(self.names, self.parts, name, 0) == settingOf(self.names, self.parts, name, i)
+            if i >= len(self.parts):
+                return Ok(None)
+            if self.names[i] == name:
+                match self.parts[i]:
+                    case Some(x): return Ok(Some(x))
+                    case None: return Ok(None)
+        return Ok(None)
+
+proof intIsBack(n: int):
+    strconv.parseReadsFormat(n, 10)
+
+lemma settingFound(names: List[Bytes], parts: List[Option[Setting]], i: int, k: int):
+    require encoding.areApart(names) and len(parts) == len(names) and 0 <= k <= i < len(names)
+    ensure settingOf(names, parts, names[i], k) == parts[i]
+    decreases i - k
+    if k < i:
+        assert names[i] != names[k]
+        settingFound(names, parts, i, k + 1)
+
+proof partsAreBack(names: List[Bytes], parts: List[Option[Setting]]):
+    assert all(Settings.ofRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names))):
+        settingFound(names, parts, i, 0)
+
+impl flagsOf(s: Settings, about: List[Bytes], n: int) -> List[Flag] from s, about:
+    mut out: List[Flag] = []
+    if n > len(s.names) or n > len(s.parts):
+        return out
+    for i in range(n):
+        invariant out == flagsOf(s, about, i)
+        mut line: view Bytes = ""
+        if i < len(about):
+            line = about[i]
+        match s.parts[i]:
+            case Some(x): out.push(Flag(s.names[i], x.text, x.switch, line))
+            case None: out.push(Flag(s.names[i], "", false, line))
+    return out
+
+impl given(parts: List[Option[Setting]], values: List[view Bytes], n: int) -> List[Option[Setting]]:
+    mut out: List[Option[Setting]] = []
+    if n > len(parts) or n > len(values):
+        return out
+    for i in range(n):
+        invariant out == given(parts, values, i)
+        match parts[i]:
+            case Some(x): out.push(Some(Setting(values[i].clone(), x.switch)))
+            case None:
+                if len(values[i]) == 0:
+                    out.push(None)
+                else:
+                    out.push(Some(Setting(values[i].clone(), false)))
+    return out
+
+pub impl typed[T: Coded](usual: T, args: List[Bytes]) -> Result[Typed[T], Misused]:
+    s = usual.toFlags()
+    about: List[Bytes] = []
+    flags = flagsOf(s, about, len(s.names))
+    match parse(flags, args):
+        case Err(why):
+            match why:
+                case Unknown(name): return Err(Unheard(name.clone()))
+                case NoValue(name): return Err(Unset(name.clone()))
+        case Ok(o):
+            now = Settings(s.names.clone(), given(s.parts, o.values, len(s.parts)))
+            x = try T.ofFlags(now) else what: Err(Unfit(what))
+            return Ok(Typed(x, o.rest.clone()))
+
+pub impl help[T: Coded](usual: T, about: List[Bytes]) -> Bytes:
+    s = usual.toFlags()
+    flags = flagsOf(s, about, len(s.names))
+    return usage(flags)
+
+pub impl shown(p: Misused) -> Bytes:
+    match p:
+        case Unheard(name): return f"there is no option -{name}"
+        case Unset(name): return f"-{name} needs a value"
+        case Unfit(what):
+            why = encoding.shown(what)
+            return f"-{why}"
+
+lemma flagCount(s: Settings, n: int):
+    require len(s.names) == len(s.parts) and 0 <= n <= len(s.parts)
+    ensure len(flagsOf(s, [], n)) == n
+    decreases n
+    if n > 0:
+        flagCount(s, n - 1)
+
+lemma flagAt(s: Settings, n: int, k: int):
+    require len(s.names) == len(s.parts) and 0 <= k < n <= len(s.parts)
+    ensure k < len(flagsOf(s, [], n)) and flagsOf(s, [], n)[k].value == (s.parts[k].value.text if s.parts[k] is Some else "")
+    decreases n
+    flagCount(s, n)
+    flagCount(s, n - 1)
+    if k < n - 1:
+        flagAt(s, n - 1, k)
+
+lemma usualGiven(s: Settings, n: int):
+    require len(s.names) == len(s.parts) and 0 <= n <= len(s.parts)
+    ensure given(s.parts, [f.value for f in flagsOf(s, [], len(s.names))], n) == s.parts[:n]
+    decreases n
+    flagCount(s, len(s.names))
+    if n > 0:
+        usualGiven(s, n - 1)
+        flagAt(s, len(s.names), n - 1)
+        assert s.parts[:n] == s.parts[:n - 1] + [s.parts[n - 1]]
+
+proof usualIsTyped[T: Coded](usual: T):
+    s = usual.toFlags()
+    usualGiven(s, len(s.names))
+    usual.comesBack()
+    flags = flagsOf(s, [], len(s.names))
+    assert parse(flags, []) == Ok(Options([f.value for f in flags], []))
+    assert s == Settings(s.names, s.parts)

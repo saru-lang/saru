@@ -20,7 +20,14 @@ import (
 //	back', next'  prove that a list or an Option comes back
 //	sound'     has the invariants of the type
 
-func (w *deriver) enc() string { return w.module(w.c.mods[encodingPath]) }
+// enc names the module that says why a value does not fit. What only writes does
+// not need it.
+func (w *deriver) enc() string {
+	if m := w.c.mods[encodingPath]; m != nil {
+		return w.module(m)
+	}
+	return ""
+}
 
 func (w *deriver) unlike(what string) string {
 	return w.enc() + ".Unlike(" + strconv.Quote(what) + ")"
@@ -71,7 +78,7 @@ func (w *deriver) writes(part int, f form, s *shape, x string) string {
 	case listShape, maybeShape:
 		return w.to(part, s) + w.helper(f, s) + "(" + x + ")"
 	}
-	return x + "." + w.a.write + "()"
+	return x + "." + w.asks(f, s).write + "()"
 }
 
 // narrow says that what a shape stores has less room than what it promises.
@@ -130,7 +137,7 @@ func (w *deriver) reads(b *strings.Builder, part, depth int, f form, s *shape, v
 	case listShape, maybeShape:
 		nested("of" + w.helper(f, s) + w.args + "(" + v + ")")
 	default:
-		nested(w.typed(s, part) + "." + w.a.read + "(" + v + ")")
+		nested(w.typed(s, part) + "." + w.asks(f, s).read + "(" + v + ")")
 	}
 }
 
@@ -152,7 +159,7 @@ func (w *deriver) holds(f form, s *shape, x string) string {
 	case listShape, maybeShape:
 		return "held" + w.helper(f, s) + "(" + x + ")"
 	}
-	return x + "." + w.a.held + "()"
+	return x + "." + w.asks(f, s).held + "()"
 }
 
 // also adds to a condition on a simple value the one that the form has.
@@ -173,7 +180,7 @@ func (w *deriver) also(f form, s *shape, x, out string) string {
 
 // fits says whether the format has something for x.
 func (w *deriver) fits(f form, s *shape, x string) string {
-	if !w.frail(f, s, map[*typeDecl]bool{}) {
+	if !w.frail(f, s, map[string]bool{}) {
 		return "true"
 	}
 	switch s.kind {
@@ -182,7 +189,7 @@ func (w *deriver) fits(f form, s *shape, x string) string {
 	case listShape, maybeShape:
 		return "sure" + w.helper(f, s) + "(" + x + ")"
 	}
-	return x + "." + w.a.sure + "()"
+	return x + "." + w.asks(f, s).sure + "()"
 }
 
 // comesBack writes the steps that show it of x.
@@ -193,7 +200,7 @@ func (w *deriver) comesBack(b *strings.Builder, depth int, f form, s *shape, x s
 	case listShape, maybeShape:
 		w.put(b, depth, "back%s(%s)", w.helper(f, s), x)
 	default:
-		w.put(b, depth, "%s.%s()", x, w.a.back)
+		w.put(b, depth, "%s.%s()", x, w.asks(f, s).back)
 	}
 }
 
@@ -282,7 +289,7 @@ func (w *deriver) list(f form, s *shape, n string) {
 		spec.WriteString(b.String())
 		b.Reset()
 	}
-	if w.a.sure != "" && w.frail(f, s, map[*typeDecl]bool{}) {
+	if w.a.sure != "" && w.frail(f, s, map[string]bool{}) {
 		w.put(&b, 0, "fn sure%s%s(xs': %s) -> bool:", n, w.params, T[inSpec])
 		w.put(&b, 1, "decreases size(xs'), 2")
 		w.put(&b, 1, "return all(%s for x' in xs')", w.fits(*in, s.elem, "x'"))
@@ -319,7 +326,7 @@ func (w *deriver) simple(f form, s *shape) {
 	case listShape, maybeShape:
 		w.helper(f, s)
 	default:
-		w.keeps(f, s)
+		w.asks(f, s)
 	}
 }
 
@@ -367,7 +374,7 @@ func (w *deriver) maybe(f form, s *shape, n string) {
 // says writes what tells of an Option whether the law holds for it, and whether
 // the format has it. What is in it must not look like None.
 func (w *deriver) says(f form, s *shape, n string) {
-	doubt := f.method("isNone") != nil && w.empty(s.elem)
+	doubt := f.method("isNone") != nil && w.empty(f, s.elem)
 	write := func(name, holds string) {
 		for part, b := range []*strings.Builder{&w.others[inSpec], &w.others[inCode]} {
 			if part == inCode && (name == "held" || !doubt) {
@@ -389,7 +396,7 @@ func (w *deriver) says(f form, s *shape, n string) {
 	if w.a.held != "" {
 		write("held", w.holds(f, s.elem, "y'"))
 	}
-	if w.a.sure != "" && w.frail(f, s, map[*typeDecl]bool{}) {
+	if w.a.sure != "" && w.frail(f, s, map[string]bool{}) {
 		write("sure", w.fits(f, s.elem, "y'"))
 	}
 }
@@ -441,7 +448,7 @@ func (w *deriver) law(f form, s *shape, x string) string {
 	case listShape, maybeShape:
 		out = fmt.Sprintf("of%s%s(%s) == Ok(%s)", w.helper(f, s), w.args, to, x)
 	default:
-		out = fmt.Sprintf("%s.%s(%s) == Ok(%s)", w.typed(s, inSpec), w.a.read, to, x)
+		out = fmt.Sprintf("%s.%s(%s) == Ok(%s)", w.typed(s, inSpec), w.asks(f, s).read, to, x)
 	}
 	if f.method("isNone") != nil {
 		out += " and not " + to + ".isNone()"
@@ -589,6 +596,9 @@ func (w *deriver) whole() {
 				if choice {
 					made = fmt.Sprintf("%s.ofCase(%s%s)", F, quoted1(v.said), w.caseOf(made))
 				}
+				if w.a.read == "" && !choice && w.a.form.method("ofType") != nil {
+					made = fmt.Sprintf("%s.ofType(%s, %s)", F, quoted1(v.said), made)
+				}
 				w.put(b, depth+1, "return %s", made)
 			})
 		}
@@ -631,7 +641,7 @@ func (w *deriver) whole() {
 		for _, p := range w.d.params {
 			self.args = append(self.args, &shape{kind: anyShape, name: p.name})
 		}
-		if w.frail(w.a.form, self, map[*typeDecl]bool{}) {
+		if w.frail(w.a.form, self, map[string]bool{}) {
 			says(w.a.sure, func(v kept, x func(keptField) string) (out []string) {
 				for _, f := range v.fields {
 					out = append(out, w.fieldSays(w.fits, "sure", f, x(f)))
@@ -684,20 +694,19 @@ func (w *deriver) partOf(part int, p form, f keptField, x string) string {
 
 // fieldSays gives a condition on a field.
 func (w *deriver) fieldSays(of func(form, *shape, string) string, name string, f keptField, x string) string {
-	p := *w.fieldForm(f)
+	p := *w.fieldForm(w.a.form, w.d.Struct)
 	if f.shape.kind != maybeShape {
 		return of(p, f.shape, x)
 	}
-	if name == "sure" && !w.frail(p, f.shape, map[*typeDecl]bool{}) {
+	if name == "sure" && !w.frail(p, f.shape, map[string]bool{}) {
 		return "true"
 	}
 	return name + w.part(p, f.shape) + "(" + x + ")"
 }
 
-// fieldForm is the form that a field of the type has.
-func (w *deriver) fieldForm(keptField) *form {
-	of := w.a.form
-	if !w.d.Struct {
+// fieldForm is the form that a field of a type has whose own form is of.
+func (w *deriver) fieldForm(of form, record bool) *form {
+	if !record {
 		of = *of.inner("ofCase", 1, "caseFields", w.a)
 	}
 	return w.partsOf(of)
@@ -865,7 +874,7 @@ func (w *deriver) sound(vs []kept) string {
 	if w.impl != nil {
 		always = append(always, w.impl.Always...)
 	}
-	if len(always) == 0 {
+	if len(always) == 0 || w.a.read == "" {
 		return ""
 	}
 	if !w.d.Struct {
