@@ -369,6 +369,10 @@ func (c *compiler) Foreign(what macho.Need, args, result string) {
 		c.Andi(0, 0, 1<<16-1)
 	case "u32":
 		c.Andi(0, 0, 1<<32-1)
+	case "1", "2", "3", "4":
+		for i := range int(result[0] - '0') {
+			c.Mov(reg(i), vector+reg(i))
+		}
 	}
 	c.Pin()
 	c.Ldr(lr, sp, 0)

@@ -67,11 +67,11 @@ const (
 )
 
 // ForeignCall begins the names of calls of other libraries. Behind it come a
-// letter for each argument, f for a float and w for any other, the type of the
-// result after a >, the function, and the library.
+// letter for each argument, f for a float and w for any other, after a > the type
+// of the result, or how many floats it has, the function, and the library.
 const ForeignCall = ".foreign "
 
-func foreign(f *core.Fn, on core.Entry) string {
+func (l *lowering) foreign(f *core.Fn, on core.Entry) string {
 	var args strings.Builder
 	for _, p := range f.Params {
 		if p.Type.Kind == core.Float {
@@ -80,7 +80,11 @@ func foreign(f *core.Fn, on core.Entry) string {
 			args.WriteByte('w')
 		}
 	}
-	return fmt.Sprintf("%s%s>%s %s %s", ForeignCall, &args, f.Result, on.Symbol, on.Library)
+	result := f.Result.String()
+	if f.Result.Kind == core.Named {
+		result = strconv.Itoa(l.words(f.Result))
+	}
+	return fmt.Sprintf("%s%s>%s %s %s", ForeignCall, &args, result, on.Symbol, on.Library)
 }
 
 // atMost is how many bytes one call may add to a list.
@@ -121,7 +125,7 @@ func (l *lowering) system(f *core.Fn, in [][]*Value) (result []*Value, changed [
 	name := LibraryCall + on.Symbol
 	switch {
 	case on.Library != "":
-		name = foreign(f, on)
+		name = l.foreign(f, on)
 	case on.Symbol == "":
 		name = SystemCall + strconv.Itoa(on.Number)
 	}
@@ -133,10 +137,13 @@ func (l *lowering) system(f *core.Fn, in [][]*Value) (result []*Value, changed [
 	if f.Result.Kind == core.Unit {
 		return nil, changed
 	}
-	n := l.emit(Result, 0, call)
-	n.Half = l.shape(f.Result).sizes[0] <= 4
+	for i, size := range l.shape(f.Result).sizes {
+		v := l.emit(Result, int64(i), call)
+		v.Half = size <= 4
+		result = append(result, v)
+	}
 	if grows >= 0 {
-		v := in[grows]
+		n, v := result[0], in[grows]
 		more := l.either(func(yes, no *Block) { l.branch(l.op(Lt, n, l.num(0)), yes, no) }, func(failed bool) *Value {
 			if failed {
 				return l.num(0)
@@ -145,7 +152,7 @@ func (l *lowering) system(f *core.Fn, in [][]*Value) (result []*Value, changed [
 		})
 		changed[grows] = []*Value{v[0], l.op(Add, v[1], more), v[2]}
 	}
-	return []*Value{n}, changed
+	return result, changed
 }
 
 // least gives the smaller of two numbers, where one below 0 counts as large.

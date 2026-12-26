@@ -12,6 +12,15 @@ import (
 )
 
 const libraries = `
+type Rect(x: float, y: float, width: float, height: float)
+type Point(x: float, y: float)
+
+extern fn grown(x: float, y: float, w: float, h: float, dx: float, dy: float) -> Rect:
+    macos-arm64 = "CGRectInset" in "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+extern fn turned(x: float, y: float, by: view List[float]) -> Point:
+    macos-arm64 = "CGPointApplyAffineTransform" in "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+extern fn mainThread() -> u32:
+    macos-arm64 = "pthread_main_np" in "/usr/lib/libSystem.B.dylib"
 extern fn power(x: float, y: float) -> float:
     macos-arm64 = "pow" in "/usr/lib/libSystem.B.dylib"
 extern fn scaled(x: float, n: int) -> float:
@@ -57,6 +66,12 @@ fn calls(n: int) -> int:
         return 8
     if right(k, 100.0, 2.5, 200.0) != k + 2.5:
         return 4
+    r = grown(k, 1.0, 10.0, 20.0, 0.0 - 1.0, 2.0)
+    if r != Rect(k - 1.0, 3.0, 12.0, 16.0):
+        return 9
+    p = turned(k, 2.0, [0.0, 1.0, 1.0, 0.0, 5.0, 0.0])
+    if p != Point(7.0, k):
+        return 10
     room = pool()
     text = sendText(class("NSString\0"), method("stringWithUTF8String:\0"), "four\0")
     if send(text, method("length\0")) != 4:
@@ -68,8 +83,16 @@ fn calls(n: int) -> int:
     return 7
 `
 
+const elsewhere = `
+fn elsewhere(out: Sender[int]) -> int:
+    for i in range(100):
+        r = out.send(7 if mainThread() == 0 and calls(i) == 7 else 12)
+    return 1
+`
+
 // A library gets floats, numbers and lists where C has them, on the stack of the
-// thread, and what the caller keeps in registers is still there afterwards.
+// thread, and what the caller keeps in registers is still there afterwards. The
+// thread that began the program belongs to main alone.
 func TestLibraries(t *testing.T) {
 	if tested(t) != MacOS {
 		t.Skip("only programs for macOS use dynamic libraries")
@@ -92,10 +115,25 @@ func TestLibraries(t *testing.T) {
         r = ts.pop().wait()
         if r != 7:
             good = r
+        if mainThread() != 1:
+            good = 11
+    return good
+`,
+		"channels": `
+    out, inbox = channel[int](4)
+    first = start elsewhere(out)
+    second = start elsewhere(out)
+    out.close()
+    mut good = 7
+    for x in inbox:
+        if x != 7 or mainThread() != 1:
+            good = x + 100
+    a = first.wait()
+    b = second.wait()
     return good
 `,
 	} {
-		files := map[string]string{"a.sa": libraries + "impl main(n: int) -> int:" + body, "spec.sa": "fn main(n: int) -> int:\n    ensure true\n"}
+		files := map[string]string{"a.sa": libraries + elsewhere + "impl main(n: int) -> int:" + body, "spec.sa": "fn main(n: int) -> int:\n    ensure true\n"}
 		prog, d := frontend.Load(&frontend.Package{Std: true, Path: "std/odd", Files: files}, std.Module)
 		if d != nil {
 			t.Fatal(d)
