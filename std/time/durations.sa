@@ -106,7 +106,62 @@ impl lengthText(ms: int) -> Bytes:
         assert out == lengthText(ms)
     return out
 
+pub impl formatDurationMicros(us: int) -> Bytes:
+    if us % 1000 == 0:
+        return formatDuration(us // 1000)
+    mut out: Bytes = []
+    out.reserve(30)
+    if us >= 0:
+        appendMicros(mut out, us)
+        return out
+    out.push('-')
+    if us < -9223372036854775807:
+        proof:
+            assert microsText(9223372036854775808) == "2562047788h0m54.775808s"
+        out.append("2562047788h0m54.775808s")
+        return out
+    appendMicros(mut out, -us)
+    return out
+
+fn appendMicros(mut out: Bytes, us: int):
+    require 0 < us
+    ensure out == old(out) + microsText(us)
+    if us < 1000:
+        strconv.appendInt(mut out, us)
+        out.append("µs")
+        return
+    if us < 1000000:
+        strconv.appendInt(mut out, us // 1000)
+        out.push('.')
+        appendWithoutZeros(mut out, us % 1000, 3)
+        out.append("ms")
+        return
+    ms = us // 1000
+    if ms >= hour:
+        strconv.appendInt(mut out, ms // hour)
+        out.push('h')
+    if ms >= minute:
+        strconv.appendInt(mut out, ms % hour // minute)
+        out.push('m')
+    strconv.appendInt(mut out, us % 60000000 // 1000000)
+    out.push('.')
+    appendWithoutZeros(mut out, us % 1000000, 6)
+    out.push('s')
+
+fn appendWithoutZeros(mut out: Bytes, n: int, width: int):
+    require 0 <= n and 0 <= width
+    ensure out == old(out) + withoutZeros(n, width)
+    decreases width
+    if width <= 1 or n % 10 != 0:
+        appendPadded(mut out, n, width)
+    else:
+        appendWithoutZeros(mut out, n // 10, width - 1)
+
 pub impl parseDuration(s: Bytes) -> Option[int]:
+    us = try parseDurationMicros(s)
+    return Some(-(-us // 1000) if us < 0 else us // 1000)
+
+pub impl parseDurationMicros(s: Bytes) -> Option[int]:
     mut start = 0
     mut negative = false
     if len(s) > 0 and (s[0] == '+' or s[0] == '-'):
@@ -154,31 +209,30 @@ pub impl parseDuration(s: Bytes) -> Option[int]:
         if total > mostMicro - more:
             return None
         total += more
-        pos = end + (2 if unit == 1000 else 1)
-    ms = total // 1000
-    return Some(-ms if negative else ms)
+        pos = end + sizeOf(s, end)
+    return Some(-total if negative else total)
 
 # The number from i to end, or None if a length with it cannot fit after total.
 fn wholeOf(s: Bytes, i: int, end: int, total: int) -> Option[int]:
     require 0 <= i <= end == digitsFrom(s, i) and end <= len(s) and 0 <= total
     require all(strconv.isDigit(s[k]) for k in range(i, end))
-    ensure result is None or 0 <= result.value <= mostMicro and result.value == firstDigits(s[i:end], end - i)
+    ensure result is None or 0 <= result.value <= mostMicro + 9 and result.value == firstDigits(s[i:end], end - i)
     ensure result is Some or lengthAt(s, i) is None or total + lengthAt(s, i).value.amount > mostMicro
     mut num = 0
     for k in range(end - i):
-        invariant 0 <= num <= mostMicro and num == firstDigits(s[i:end], k)
+        invariant 0 <= num <= mostMicro + 9 and num == firstDigits(s[i:end], k)
         d = s[i + k] - '0'
         assert 0 <= d <= 9 and s[i:end][k] == s[i + k]
-        if num > (mostMicro - 9) // 10:
+        if num > mostMicro // 10:
             proof:
                 growsOn(s[i:end], k, end - i)
                 whole = firstDigits(s[i:end], end - i)
-                assert whole > mostMicro // 1000
+                assert whole > mostMicro
                 one = lengthAt(s, i)
                 if one is Some:
                     hasPart = end < len(s) and s[end] == '.'
                     unit = unitAt(s, digitsFrom(s, end + 1) if hasPart else end)
-                    assert 1000 <= unit
+                    assert 1 <= unit
                     fitsTimes(whole, unit)
                     assert one.value.amount >= whole * unit
             return None
@@ -203,14 +257,25 @@ fn partOf(s: Bytes, i: int, end: int) -> int:
 
 fn unitOf(s: Bytes, i: int) -> int:
     require 0 <= i
-    ensure result == unitAt(s, i) and result in [0, 1000, 1000000, 60000000, 3600000000]
+    ensure result == unitAt(s, i) and result in [0, 1, 1000, 1000000, 60000000, 3600000000]
     if i >= len(s):
         return 0
     if s[i] == 'h':
         return 3600000000
     if s[i] == 'm':
         return 1000 if i + 1 < len(s) and s[i + 1] == 's' else 60000000
+    if s[i] == 'u':
+        return 1 if i + 1 < len(s) and s[i + 1] == 's' else 0
+    if s[i] == 0xc2:
+        return 1 if i + 2 < len(s) and s[i + 1] == 0xb5 and s[i + 2] == 's' else 0
     return 1000000 if s[i] == 's' else 0
+
+fn sizeOf(s: Bytes, i: int) -> int:
+    require 0 <= i < len(s) and unitAt(s, i) != 0
+    ensure result == unitSize(s, i) and i + result <= len(s)
+    if s[i] == 'm' or s[i] == 'u':
+        return 2 if i + 1 < len(s) and s[i + 1] == 's' else 1
+    return 3 if s[i] == 0xc2 else 1
 
 lemma growsOn(digits: Bytes, a: int, b: int):
     require 0 <= a <= b <= len(digits) and all(strconv.isDigit(c) for c in digits)
@@ -223,9 +288,9 @@ lemma growsOn(digits: Bytes, a: int, b: int):
         growsOn(digits, a - 1, a - 1)
 
 lemma fitsTimes(n: int, unit: int):
-    require 0 <= n and 1000 <= unit
-    ensure n * 1000 <= n * unit
-    assert n * unit - n * 1000 == n * (unit - 1000)
+    require 0 <= n and 1 <= unit
+    ensure n <= n * unit
+    assert n * unit - n == n * (unit - 1)
 
 lemma fitsIn(n: int, unit: int, room: int):
     require 0 < unit and n <= room // unit

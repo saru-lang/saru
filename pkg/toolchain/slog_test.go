@@ -19,7 +19,7 @@ fn all_(path: Bytes, form: slog.Form) -> Result[Void, errors.Problem]:
     log = try slog.Logger.open(path, form, slog.Info)
     log.debug("nobody sees this")
     log.info("a \"new\" user\n")
-    log.print(slog.Warn, "slow", [slog.number("ms", -12), slog.text("path", "/a b"), json.Member("in", json.Object([slog.number("x", 1), json.Member("ok", json.Bool(true))]))])
+    log.print(slog.Warn, "slow", [slog.number("ms", -12), slog.text("path", "/a b"), slog.group("in", [slog.number("x", 1), slog.group("deep", [json.Member("ok", json.Bool(true))])])])
     mine = try log.more([slog.text("request", "17")])
     mine.error("gone")
     return Ok
@@ -41,7 +41,7 @@ func TestStructuredLog(t *testing.T) {
 	}
 	got := regexp.MustCompile(`time=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z `).ReplaceAllString(text(t, filepath.Join(dir, "plain")), "")
 	want := `level=INFO msg="a \"new\" user\n"
-level=WARN msg=slow ms=-12 path="/a b" in.x=1 in.ok=true
+level=WARN msg=slow ms=-12 path="/a b" in.x=1 in.deep.ok=true
 level=ERROR msg=gone request=17
 `
 	if got != want {
@@ -58,7 +58,7 @@ level=ERROR msg=gone request=17
 		lines = append(lines, string(b))
 	}
 	if s := strings.Join(lines, "\n"); s != `{"level":"INFO","msg":"a \"new\" user\n"}
-{"in":{"ok":true,"x":1},"level":"WARN","ms":-12,"msg":"slow","path":"/a b"}
+{"in":{"deep":{"ok":true},"x":1},"level":"WARN","ms":-12,"msg":"slow","path":"/a b"}
 {"level":"ERROR","msg":"gone","request":"17"}` {
 		t.Errorf("got\n%s", s)
 	}

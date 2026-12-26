@@ -149,6 +149,76 @@ pub type Folder(path: Bytes) implements fs.Tree:
                 )
             or not isPlace(self.path, path) and result is Err and acts == []
 
+# An open directory out of which no path leads, for paths that come from somebody
+# else. A path is one below the directory, as fs.isPath says, so ".." and "/" lead
+# nowhere, and a link on the way or at its end is never followed, whoever makes it
+# and whenever: opening one fails. id is the number of the directory, which it
+# keeps when somebody renames it, and path is what it was opened as.
+pub type Root(path: Bytes, id: int) implements fs.Tree:
+    # Like the functions of these names, but below the directory.
+
+    fn open(self, path: Bytes) -> Result[File, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        ensure isInside(self.path, path, result, acts, opened(placeIn(self.path, path), disk.Reading, result))
+
+    fn create(self, path: Bytes) -> Result[File, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        ensure isInside(self.path, path, result, acts, opened(placeIn(self.path, path), disk.Anew, result))
+
+    fn openEnd(self, path: Bytes) -> Result[File, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        ensure isInside(self.path, path, result, acts, opened(placeIn(self.path, path), disk.AtEnd, result))
+
+    fn createNew(self, path: Bytes) -> Result[File, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        ensure isInside(self.path, path, result, acts, opened(placeIn(self.path, path), disk.Fresh, result))
+
+    fn edit(self, path: Bytes) -> Result[File, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        ensure isInside(self.path, path, result, acts, opened(placeIn(self.path, path), disk.Editing, result))
+
+    fn makeDirectory(self, path: Bytes) -> Result[Void, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        ensure isInside(self.path, path, result, acts, did(disk.MadeDirectory(placeIn(self.path, path)), placeIn(self.path, path), problemOf(result)))
+
+    fn remove(self, path: Bytes) -> Result[Void, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        ensure isInside(self.path, path, result, acts, did(disk.Removed(placeIn(self.path, path)), placeIn(self.path, path), problemOf(result)))
+
+    fn rename(self, path: Bytes, to: Bytes) -> Result[Void, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        ensure acts == did(disk.Renamed(placeIn(self.path, path), placeIn(self.path, to)), "", problemOf(result))
+            or not (isPlace(self.path, path) and isPlace(self.path, to)) and result is Err and acts == []
+
+    # What the path itself is, so of a link that it is one.
+    fn info(self, path: Bytes) -> Result[fs.Info, errors.Problem]:
+        ensure hasLooked(placeIn(self.path, path), false, result, acts)
+            or not isPlace(self.path, path) and result is Err and acts == []
+
+    fn read(self, path: Bytes) -> Result[Bytes, errors.Problem]:
+        ensure outside.areFiled(acts)
+                and disk.reads(placeIn(self.path, path), result, outside.steps(acts))
+            or not isPlace(self.path, path) and result is Err and acts == []
+
+    fn list(self, path: Bytes) -> Result[List[fs.Entry], errors.Problem]:
+        ensure isInside(
+            self.path,
+            path,
+            result,
+            acts,
+            did(
+                disk.Listed(placeIn(self.path, path), [e.name for e in result.value] if result is Ok else []),
+                placeIn(self.path, path),
+                problemOf(result)
+            )
+        )
+
+# Whether a call did this, or nothing for a path that is none below the directory.
+fn isInside[T](
+    directory: Bytes, path: Bytes, got: Result[T, errors.Problem], acts: List[outside.Act], done: List[outside.Act]
+) -> bool:
+    return acts == done or not isPlace(directory, path) and got is Err and acts == []
+
 fn hasLooked(
     path: Bytes, follows: bool, got: Result[fs.Info, errors.Problem], acts: List[outside.Act]
 ) -> bool:
@@ -168,6 +238,12 @@ fn isPlace(directory: Bytes, path: Bytes) -> bool:
 
 # A file for a while. Whoever makes it removes it.
 pub type Named(path: Bytes, file: File)
+
+# Opens a directory as a Root. A link in this path is followed.
+fn root(path: Bytes) -> Result[Root, errors.Problem]:
+    ensure result is Err or result.value.path == path and path != ""
+    ensure result is Ok or errors.possible(result.why)
+    ensure acts == did(disk.Opened(path, disk.Reading, result.value.id if result is Ok else 0), path, problemOf(result))
 
 # Opens a file to read it.
 fn open(path: Bytes) -> Result[File, errors.Problem]:
@@ -291,6 +367,22 @@ fn setPermissions(path: Bytes, permissions: int) -> Result[Void, errors.Problem]
     ensure result is Ok or errors.possible(result.why)
     ensure acts == did(disk.Marked(path), path, problemOf(result))
 
+# To which user and group a file belongs, by the numbers that os.user has names for.
+pub type Owner(user: int, group: int):
+    invariant 0 <= self.user < 0x100000000 and 0 <= self.group < 0x100000000
+
+fn ownerOf(path: Bytes) -> Result[Owner, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    ensure outside.areFiled(acts) and len(acts) == 1
+    ensure outside.steps(acts) == [disk.Refused(path, result.why)]
+        if result is Err
+        else outside.steps(acts)[0] is disk.Looked and outside.steps(acts)[0].asked == path
+
+# Gives a file to somebody. Only the administrator may give it to another user.
+fn setOwner(path: Bytes, owner: Owner) -> Result[Void, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    ensure acts == did(disk.Marked(path), path, problemOf(result))
+
 # Says when a file was changed, in milliseconds since 1970.
 fn setChanged(path: Bytes, ms: int) -> Result[Void, errors.Problem]:
     require 0 <= ms < time.endOfTime
@@ -404,6 +496,15 @@ fn absolute(place: Bytes) -> Result[Bytes, errors.Problem]:
 
 # The directory of the user.
 fn homeDirectory() -> Option[Bytes]:
+    ensure result is None or result.value != ""
+
+# Where programs keep what they can make again, and what the user has chosen, each
+# in a directory of its own there. macOS and Linux have their own places for that,
+# below homeDirectory() if the user has said nothing else.
+fn cacheDirectory() -> Option[Bytes]:
+    ensure result is None or result.value != ""
+
+fn settingsDirectory() -> Option[Bytes]:
     ensure result is None or result.value != ""
 
 # The file with this program.

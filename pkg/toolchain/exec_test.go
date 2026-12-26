@@ -16,6 +16,7 @@ use std.io
 use std.os
 use std.os.exec
 use std.strings
+use std.time
 
 fn shell(line: Bytes, input: Bytes) -> Result[exec.Output, errors.Problem]:
     c = exec.command("sh", ["-c", line.clone(), "sh", "two words", ""])
@@ -79,6 +80,22 @@ fn talks() -> Result[int, errors.Problem]:
         return Ok(5)
     return Ok(0)
 
+# A program that has time, one that talks too long, one that closes its pipes and
+# goes on, and one that takes no input.
+fn limits() -> bool:
+    ensure true
+    quick = exec.runWithin(exec.command("cat", []), "some text", 10000)
+    if not says(quick, 0, "some text", ""):
+        return false
+    for line in ["sleep 60", "exec >&- 2>&-; sleep 60", "while true; do echo; done"]:
+        begun = time.ticks()
+        late = exec.runWithin(exec.command("sh", ["-c", line.clone()]), "text", 100)
+        took = time.ticks() - begun
+        if late is Ok or late.why is not TimedOut or not 90 <= took < 5000:
+            return false
+    none = exec.runWithin(exec.command("sleep", ["60"]), "", 0)
+    return none is Err and none.why is TimedOut
+
 impl f(s: Bytes) -> int:
     cat = exec.command("cat", [])
     whole = exec.run(cat, s)
@@ -128,6 +145,8 @@ impl f(s: Bytes) -> int:
         n = jobs.pop().wait()
         if n != 3:
             return 20
+    if not limits():
+        return 30
     # Each program and each end of a pipe was given back.
     for _ in range(400):
         if many() != 3:

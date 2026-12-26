@@ -1,0 +1,179 @@
+use std.errors
+use std.io.fs
+use std.outside
+use std.outside.disk
+use std.slices
+use std.strings
+use std.syscall
+
+# A name in an open directory.
+type Spot(directory: File, name: Bytes)
+
+pub impl root(path: Bytes) -> Result[Root, errors.Problem]:
+    made = rootAt(path)
+    proof:
+        acts += did(disk.Opened(path, disk.Reading, made.value.id if made is Ok else 0), path, problemOf(made))
+    return made
+
+fn rootAt(path: Bytes) -> Result[Root, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    ensure result is Err or result.value.path == path and path != ""
+    if len(path) == 0:
+        return Err(errors.NotFound)
+    id = try opening(path, 0)
+    mode = syscall.mode(id)
+    if mode < 0 or mode // 4096 != 4:
+        _ = syscall.close(id)
+        return Err(errors.NotDirectory)
+    return Ok(Root(path.clone(), id))
+
+impl Root:
+    pub impl open(self, path: Bytes) -> Result[File, errors.Problem]:
+        place = try placed(self.path, path)
+        file = self.opening(path, 0)
+        proof:
+            acts += opened(place, disk.Reading, file)
+        return file
+
+    pub impl create(self, path: Bytes) -> Result[File, errors.Problem]:
+        place = try placed(self.path, path)
+        file = self.opening(path, 1)
+        proof:
+            acts += opened(place, disk.Anew, file)
+        return file
+
+    pub impl openEnd(self, path: Bytes) -> Result[File, errors.Problem]:
+        place = try placed(self.path, path)
+        file = self.opening(path, 2)
+        proof:
+            acts += opened(place, disk.AtEnd, file)
+        return file
+
+    pub impl createNew(self, path: Bytes) -> Result[File, errors.Problem]:
+        place = try placed(self.path, path)
+        file = self.opening(path, 3)
+        proof:
+            acts += opened(place, disk.Fresh, file)
+        return file
+
+    pub impl edit(self, path: Bytes) -> Result[File, errors.Problem]:
+        place = try placed(self.path, path)
+        file = self.opening(path, 4)
+        proof:
+            acts += opened(place, disk.Editing, file)
+        return file
+
+    pub impl makeDirectory(self, path: Bytes) -> Result[Void, errors.Problem]:
+        place = try placed(self.path, path)
+        done = self.makes(path)
+        proof:
+            acts += did(disk.MadeDirectory(place), place, problemOf(done))
+        return done
+
+    pub impl remove(self, path: Bytes) -> Result[Void, errors.Problem]:
+        place = try placed(self.path, path)
+        done = self.clears(path)
+        proof:
+            acts += did(disk.Removed(place), place, problemOf(done))
+        return done
+
+    pub impl rename(self, path: Bytes, to: Bytes) -> Result[Void, errors.Problem]:
+        place = try placed(self.path, path)
+        toPlace = try placed(self.path, to)
+        done = self.renames(path, to)
+        proof:
+            acts += did(disk.Renamed(place, toPlace), "", problemOf(done))
+        return done
+
+    pub impl info(self, path: Bytes) -> Result[fs.Info, errors.Problem]:
+        place = try placed(self.path, path)
+        found = self.about(path)
+        proof:
+            step: disk.Step = disk.Looked(place, false, infoOf(found.value), found.value.device, found.value.number)
+                if found is Ok
+                else disk.Marked(place)
+            acts += did(step, place, problemOf(found))
+        return Ok(infoOf(try found))
+
+    pub impl read(self, path: Bytes) -> Result[Bytes, errors.Problem]:
+        place = try placed(self.path, path)
+        file = self.opens(path, 0)
+        if file is Err:
+            proof:
+                outside.filedOne(disk.Refused(place, file.why))
+                acts += [outside.Filed(disk.Refused(place, file.why))]
+            return Err(file.why)
+        return readFrom(place, file.value)
+
+    pub impl list(self, path: Bytes) -> Result[List[fs.Entry], errors.Problem]:
+        place = try placed(self.path, path)
+        listed = self.has(path)
+        if listed is Err:
+            proof:
+                acts += [outside.Filed(disk.Refused(place, listed.why))]
+            return Err(listed.why)
+        mut entries = try listed
+        proof:
+            before = entries
+        slices.sortBy(mut entries, fn(e) = e.name)
+        proof:
+            assert all(fs.isName(e.name) for e in entries):
+                slices.sortByHas(before, fn(x) = x.name, e)
+            acts += [outside.Filed(disk.Listed(place, [e.name for e in entries]))]
+        return Ok(entries)
+
+    fn opening(self, path: Bytes, how: int) -> Result[File, errors.Problem]:
+        require 0 <= how <= 4
+        ensure result is Ok or errors.possible(result.why)
+        return Ok(File(try self.opens(path, how)))
+
+    fn opens(self, path: Bytes, how: int) -> Result[int, errors.Problem]:
+        require 0 <= how <= 5
+        ensure result is Ok or errors.possible(result.why)
+        spot = try self.reached(path)
+        return errors.given(syscall.openIn(spot.directory.id, try named(spot.name), how, anyone))
+
+    fn makes(self, path: Bytes) -> Result[Void, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        spot = try self.reached(path)
+        return errors.done(syscall.makeIn(spot.directory.id, try named(spot.name)))
+
+    # Removes a file or an empty directory, as cleared does.
+    fn clears(self, path: Bytes) -> Result[Void, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        spot = try self.reached(path)
+        name = try named(spot.name)
+        found = try known(syscall.aboutIn(spot.directory.id, name))
+        return errors.done(syscall.removeIn(spot.directory.id, name, found.mode // 4096 == 4))
+
+    fn renames(self, path: Bytes, to: Bytes) -> Result[Void, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        spot = try self.reached(path)
+        new = try self.reached(to)
+        return errors.done(
+            syscall.renameIn(spot.directory.id, try named(spot.name), new.directory.id, try named(new.name))
+        )
+
+    fn about(self, path: Bytes) -> Result[syscall.About, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        spot = try self.reached(path)
+        return aboutIn(spot.directory.id, spot.name)
+
+    fn has(self, path: Bytes) -> Result[List[fs.Entry], errors.Problem]:
+        ensure all(fs.isName(e.name) for e in result.value)
+            if result is Ok
+            else errors.possible(result.why)
+        return entriesFrom(try self.opens(path, 5))
+
+    # Opens each directory on the way to the last name of a path.
+    fn reached(self, path: Bytes) -> Result[Spot, errors.Problem]:
+        ensure result is Ok or errors.possible(result.why)
+        mut directory = File(try errors.given(syscall.openIn(self.id, ".\0", 5, 0)))
+        mut names = strings.split(path, '/')
+        last = names.pop()
+        for name in names:
+            directory = File(try errors.given(syscall.openIn(directory.id, try named(name), 5, 0)))
+        return Ok(Spot(directory, last.clone()))
+
+    fn drop(self):
+        _ = syscall.close(self.id)
