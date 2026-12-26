@@ -2,6 +2,7 @@
 # their keys were first put. No key appears twice.
 
 pub type Entry[K, V](key: K, value: V)
+
 type Map[K, V] = List[Entry[K, V]]:
     invariant unique(self)
 
@@ -61,16 +62,25 @@ type Map[K, V] = List[Entry[K, V]]:
         ensure result == same(self, b)
 
 # Where key is among the first n entries.
-pub fn find[K, V](m: Map[K, V], key: K, n: int) -> at: Option[int]:
+pub opaque fn find[K, V](m: Map[K, V], key: K, n: int) -> at: Option[int]:
     decreases n
-    ensure at is None or 0 <= at.value < n and m[at.value].key == key
+    ensure at is None implies all(m[i].key != key for i in range(n))
+    ensure at is Some
+        implies 0 <= at.value < n
+            and m[at.value].key == key
+            and all(m[i].key != key for i in range(at.value + 1, n))
     if n <= 0:
         return None
     if m[n - 1].key == key:
         return Some(n - 1)
     return find(m, key, n - 1)
 
+pub law findByKeys[K, V](a: List[Entry[K, V]], b: List[Entry[K, V]], key: K, n: int):
+    require n <= len(a) and n <= len(b) and all(a[i].key == b[i].key for i in range(n))
+    ensure find(a, key, n) == find(b, key, n)
+
 pub fn get[K, V](m: Map[K, V], key: K, missing: V) -> V:
+    ensure result == (m[find(m, key, len(m)).value].value if has(m, key) else missing)
     at = find(m, key, len(m))
     return missing if at is None else m[at.value].value
 
@@ -78,12 +88,40 @@ pub fn put[K, V](m: Map[K, V], key: K, value: V) -> Map[K, V]:
     at = find(m, key, len(m))
     return m + [Entry(key, value)] if at is None else set(m, at.value, Entry(key, value))
 
-pub fn has[K, V](m: Map[K, V], key: K) -> bool:
+pub opaque fn has[K, V](m: Map[K, V], key: K) -> bool:
+    ensure result == any(e.key == key for e in m)
+    ensure result == (find(m, key, len(m)) is Some)
     return find(m, key, len(m)) is Some
+
+pub law putGives[K, V](m: Map[K, V], key: K, value: V, other: K, missing: V):
+    ensure get(put(m, key, value), other, missing)
+        == (value if other == key else get(m, other, missing))
+    ensure has(put(m, key, value), other) == (other == key or has(m, other))
+
+pub law hasWithMore[K, V](a: List[Entry[K, V]], e: Entry[K, V], key: K):
+    require has(a, key)
+    ensure has(a + [e], key)
 
 # Whether no key appears twice.
 pub fn unique[K, V](m: Map[K, V]) -> bool:
-    return all(find(m, m[i].key, i) is None for i in range(len(m)))
+    return all(all(m[a].key != m[b].key for a in range(b)) for b in range(len(m)))
+
+pub law uniqueAfterRemoveWhere[K, V](m: Map[K, V], unwanted: fn(Entry[K, V]) -> bool):
+    require unique(m)
+    ensure unique([e for e in m if not unwanted(e)])
+
+# In a map each entry is found by its key.
+pub law found[K, V](items: List[Entry[K, V]], i: int):
+    require unique(items) and 0 <= i < len(items)
+    ensure find(items, items[i].key, len(items)) == Some(i)
+
+pub law uniqueByKeys[K, V](a: List[Entry[K, V]], b: List[Entry[K, V]]):
+    require unique(a) and len(a) == len(b) and all(a[i].key == b[i].key for i in range(len(a)))
+    ensure unique(b)
+
+pub law uniqueAfterPush[K, V](a: List[Entry[K, V]], e: Entry[K, V]):
+    require unique(a) and find(a, e.key, len(a)) is None
+    ensure unique(a + [e])
 
 # Without key. The last entry takes its place, so nothing else moves.
 pub fn remove[K, V](m: Map[K, V], key: K) -> Map[K, V]:
@@ -93,9 +131,14 @@ pub fn remove[K, V](m: Map[K, V], key: K) -> Map[K, V]:
         return m
     return m[:last] if at.value == last else set(m, at.value, m[last])[:last]
 
-pub law uniqueAfterRemoveWhere[K, V](m: Map[K, V], unwanted: fn(Entry[K, V]) -> bool):
+pub law removeRemoves[K, V](m: Map[K, V], key: K, other: K):
     require unique(m)
-    ensure unique([e for e in m if not unwanted(e)])
+    ensure unique(remove(m, key)) and not has(remove(m, key), key)
+    ensure other == key or has(remove(m, key), other) == has(m, other)
+
+pub law removeKeeps[K, V](m: Map[K, V], key: K, other: K, missing: V):
+    require unique(m) and other != key
+    ensure get(remove(m, key), other, missing) == get(m, other, missing)
 
 # With the first n entries of more put one after the other.
 pub fn putFirst[K, V](m: Map[K, V], more: Map[K, V], n: int) -> Map[K, V]:
@@ -110,34 +153,23 @@ pub law putAllGives[K, V](m: Map[K, V], more: Map[K, V], key: K, missing: V):
 
 # Whether two tables give the same value for every key.
 pub fn same[K, V](a: Map[K, V], b: Map[K, V]) -> bool:
-    return len(a) == len(b) and all(has(b, e.key) and b[find(b, e.key, len(b)).value].value == e.value for e in a)
+    return len(a) == len(b)
+        and all(has(b, e.key) and b[find(b, e.key, len(b)).value].value == e.value for e in a)
 
-pub law removeRemoves[K, V](m: Map[K, V], key: K, other: K):
-    require unique(m)
-    ensure unique(remove(m, key)) and not has(remove(m, key), key)
-    ensure other == key or has(remove(m, key), other) == has(m, other)
+# What the same tables are asked, they answer alike, whatever the order of their
+# entries, and they stay the same when the same is done to both.
+pub law sameGives[K, V](a: Map[K, V], b: Map[K, V], key: K, missing: V):
+    require unique(a) and unique(b) and same(a, b)
+    ensure has(a, key) == has(b, key) and get(a, key, missing) == get(b, key, missing)
 
-pub law removeKeeps[K, V](m: Map[K, V], key: K, other: K, missing: V):
-    require unique(m) and other != key
-    ensure get(remove(m, key), other, missing) == get(m, other, missing)
+pub law sameBothWays[K, V](a: Map[K, V], b: Map[K, V]):
+    require unique(a) and unique(b) and same(a, b)
+    ensure same(b, a)
 
-# In a map each entry is found by its key.
-pub law found[K, V](items: List[Entry[K, V]], i: int):
-    require unique(items) and 0 <= i < len(items)
-    ensure find(items, items[i].key, len(items)) == Some(i)
+pub law sameAfterPut[K, V](a: Map[K, V], b: Map[K, V], key: K, value: V):
+    require unique(a) and unique(b) and same(a, b)
+    ensure same(put(a, key, value), put(b, key, value))
 
-pub law findByKeys[K, V](a: List[Entry[K, V]], b: List[Entry[K, V]], key: K, n: int):
-    require n <= len(a) and n <= len(b) and all(a[i].key == b[i].key for i in range(n))
-    ensure find(a, key, n) == find(b, key, n)
-
-pub law hasWithMore[K, V](a: List[Entry[K, V]], e: Entry[K, V], key: K):
-    require has(a, key)
-    ensure has(a + [e], key)
-
-pub law uniqueByKeys[K, V](a: List[Entry[K, V]], b: List[Entry[K, V]]):
-    require unique(a) and len(a) == len(b) and all(a[i].key == b[i].key for i in range(len(a)))
-    ensure unique(b)
-
-pub law uniqueAfterPush[K, V](a: List[Entry[K, V]], e: Entry[K, V]):
-    require unique(a) and find(a, e.key, len(a)) is None
-    ensure unique(a + [e])
+pub law sameAfterRemove[K, V](a: Map[K, V], b: Map[K, V], key: K):
+    require unique(a) and unique(b) and same(a, b)
+    ensure same(remove(a, key), remove(b, key))

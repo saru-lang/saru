@@ -42,8 +42,6 @@ pub impl Map[K, V]:
     pub impl find(self, key: K) -> Option[int]:
         if not self.complete:
             return search(self.items, key)
-        proof:
-            walkFinds(self.slots, self.items, key)
         width = len(self.slots)
         mut at = home(key, width)
         mut left = width
@@ -82,8 +80,6 @@ pub impl Map[K, V]:
         proof:
             before = self.items
         self.items[at].value = value
-        proof:
-            uniqueByKeys(before, self.items)
         if self.complete:
             proof:
                 indexedByKeys(self.slots, before, self.items)
@@ -93,8 +89,6 @@ pub impl Map[K, V]:
             before = self.items
         n = len(self.items)
         self.items.push(Entry(key.clone(), value))
-        proof:
-            uniqueAfterPush(before, Entry(key, value))
         if n >= 4294967294:
             self.complete = false
             return
@@ -145,8 +139,6 @@ pub impl Map[K, V]:
                 proof:
                     indexedAfterRemoveSwap(oldSlots, oldItems, pKey, pLast, at)
             sweep(mut self.slots, self.items, pKey)
-        proof:
-            uniqueAfterRemove(oldItems, key)
         return true
 
     pub impl removeWhere(mut self, unwanted: fn(Entry[K, V]) -> bool):
@@ -173,7 +165,6 @@ pub impl Map[K, V]:
         proof:
             assert self.items == [e for e in before if not unwanted(e)]
             uniqueAfterRemoveWhere(before, unwanted)
-            assert unique(self.items)
         self.complete = complete
         if not complete:
             return
@@ -240,7 +231,7 @@ pub impl Map[K, V]:
                 return false
         return true
 
-fn indexed[K, V](slots: List[int], items: List[Entry[K, V]], n: int) -> bool:
+opaque fn indexed[K, V](slots: List[int], items: List[Entry[K, V]], n: int) -> bool:
     return len(slots) > 0
         and slotOk(slots, n)
         and all(
@@ -266,21 +257,6 @@ fn search[K, V](items: List[Entry[K, V]], key: K) -> Option[int]:
         if items[i].key == key:
             at = Some(i)
     return at
-
-lemma walkFinds[K, V](slots: List[int], items: List[Entry[K, V]], key: K):
-    require indexed(slots, items, len(items))
-    ensure walk(slots, items, key, home(key, len(slots)), len(slots))
-        == find(items, key, len(items))
-    i = walk(slots, items, key, home(key, len(slots)), len(slots))
-    at = find(items, key, len(items))
-    if at is None and i is Some:
-        absent(items, key, i.value, len(items))
-
-lemma absent[K, V](items: List[Entry[K, V]], key: K, i: int, n: int):
-    require find(items, key, n) is None and 0 <= i < n
-    ensure items[i].key != key
-    decreases n
-    pass
 
 # Where the walk for key starts. The width is a power of two, so this is what is
 # left of the hash after a division by it.
@@ -421,7 +397,6 @@ lemma placed[K, V](slots: List[int], items: List[Entry[K, V]], n: int, p: int):
         for i in range(n + 1)
     ):
         if i < n:
-            absent(items, items[n].key, i, n)
             walkAfterSet(
                 slots, items, items[i].key, home(items[i].key, len(slots)), len(slots), p, n + 1
             )
@@ -442,7 +417,6 @@ lemma walkToNew[K, V](
         if slots[at] == tomb():
             walkToNew(slots, items, n, after(at, len(slots)), left - 1, p)
         else:
-            absent(items, items[n].key, slots[at] - 1, n)
             walkToNew(slots, items, n, after(at, len(slots)), left - 1, p)
 
 # Filling an empty or marked slot changes no walk that ends at an entry.
@@ -654,7 +628,6 @@ lemma walkSwapLast[K, V](
         pass
     elif s == at + 1:
         assert pos == pKey and nextSlots[pos] == tomb()
-        keysApart(items, at, len(items) - 1)
         assert items[at].key != key
         assert walk(slots, items, key, pos, left)
             == walk(slots, items, key, after(pos, len(slots)), left - 1)
@@ -662,12 +635,6 @@ lemma walkSwapLast[K, V](
     else:
         walkContinues(nextSlots, nextItems, key, pos, left)
         walkSwapLast(slots, items, key, pKey, pLast, at, after(pos, len(slots)), left - 1)
-
-lemma keysApart[K, V](items: List[Entry[K, V]], i: int, j: int):
-    require unique(items) and 0 <= i < len(items) and 0 <= j < len(items) and i != j
-    ensure items[i].key != items[j].key
-    found(items, i)
-    found(items, j)
 
 lemma walkContinues[K, V](slots: List[int], items: List[Entry[K, V]], key: K, pos: int, left: int):
     require 0 <= pos < len(slots) and left > 0
@@ -782,40 +749,15 @@ lemma walkSwept[K, V](
         elif slots[at] != 0 and items[slots[at] - 1].key != key:
             walkSwept(slots, items, key, after(at, len(slots)), left - 1, p)
 
-lemma uniqueAfterRemove[K, V](m: List[Entry[K, V]], key: K):
-    require unique(m)
-    ensure unique(remove(m, key))
-    at = find(m, key, len(m))
-    if at is None:
-        pass
-    elif at.value == len(m) - 1:
-        r = m[:len(m) - 1]
-        assert all(find(r, r[i].key, i) is None for i in range(len(r))):
-            findByKeys(m, r, r[i].key, i)
-    else:
-        r = set(m, at.value, m[len(m) - 1])[:len(m) - 1]
-        assert all(find(r, r[i].key, i) is None for i in range(len(r))):
-            same = find(r, r[i].key, i)
-            if same is Some:
-                j = same.value
-                oi = len(m) - 1 if i == at.value else i
-                oj = len(m) - 1 if j == at.value else j
-                if oj < oi:
-                    uniqueApart(m, oj, oi)
-                else:
-                    uniqueApart(m, oi, oj)
-
-lemma uniqueApart[K, V](items: List[Entry[K, V]], i: int, j: int):
-    require unique(items) and 0 <= i < j < len(items)
-    ensure items[i].key != items[j].key
-    absent(items, items[j].key, i, j)
-
 proof findByKeys[K, V](a: List[Entry[K, V]], b: List[Entry[K, V]], key: K, n: int):
-    decreases n
     pass
 
+proof putGives[K, V](m: Map[K, V], key: K, value: V, other: K, missing: V):
+    if other != key:
+        findByKeys(m, put(m, key, value), other, len(m))
+
 proof hasWithMore[K, V](a: List[Entry[K, V]], e: Entry[K, V], key: K):
-    findByKeys(a, a + [e], key, len(a))
+    pass
 
 proof uniqueAfterRemoveWhere[K, V](m: Map[K, V], unwanted: fn(Entry[K, V]) -> bool):
     uniqueFiltered(m, unwanted, len(m))
@@ -835,11 +777,8 @@ lemma uniqueFiltered[K, V](m: List[Entry[K, V]], unwanted: fn(Entry[K, V]) -> bo
         else:
             assert [e for e in m[:n] if not unwanted(e)]
                 == [e for e in m[:n - 1] if not unwanted(e)] + [m[n - 1]]
-            kept = [e for e in m[:n - 1] if not unwanted(e)]
-            assert all(m[i].key != m[n - 1].key for i in range(n - 1)):
-                uniqueApart(m, i, n - 1)
+            assert all(m[i].key != m[n - 1].key for i in range(n - 1))
             absentFiltered(m, unwanted, m[n - 1].key, n - 1)
-            uniqueAfterPush(kept, m[n - 1])
 
 lemma absentFiltered[K, V](m: List[Entry[K, V]], unwanted: fn(Entry[K, V]) -> bool, key: K, n: int):
     require 0 <= n <= len(m) and all(m[i].key != key for i in range(n))
@@ -857,109 +796,21 @@ lemma absentFiltered[K, V](m: List[Entry[K, V]], unwanted: fn(Entry[K, V]) -> bo
         else:
             assert [e for e in m[:n] if not unwanted(e)]
                 == [e for e in m[:n - 1] if not unwanted(e)] + [m[n - 1]]
-            absentAfterAppend([e for e in m[:n - 1] if not unwanted(e)], m[n - 1], key)
-
-lemma absentAfterAppend[K, V](a: List[Entry[K, V]], e: Entry[K, V], key: K):
-    require find(a, key, len(a)) is None and e.key != key
-    ensure find(a + [e], key, len(a) + 1) is None
-    assert find(a + [e], key, len(a) + 1) == find(a + [e], key, len(a))
-    findByKeys(a, a + [e], key, len(a))
 
 proof found[K, V](items: List[Entry[K, V]], i: int):
-    foundAmong(items, i, len(items))
-
-lemma foundAmong[K, V](items: List[Entry[K, V]], i: int, n: int):
-    require unique(items) and 0 <= i < n <= len(items)
-    ensure find(items, items[i].key, n) == Some(i)
-    decreases n
-    if i < n - 1:
-        foundAmong(items, i, n - 1)
+    pass
 
 proof uniqueByKeys[K, V](a: List[Entry[K, V]], b: List[Entry[K, V]]):
-    assert all(find(b, b[i].key, i) is None for i in range(len(b))):
-        findByKeys(a, b, b[i].key, i)
+    pass
 
 proof uniqueAfterPush[K, V](a: List[Entry[K, V]], e: Entry[K, V]):
-    b = a + [e]
-    assert all(find(b, b[i].key, i) is None for i in range(len(b))):
-        findByKeys(a, b, b[i].key, i)
+    pass
 
 proof removeRemoves[K, V](m: List[Entry[K, V]], key: K, other: K):
-    uniqueAfterRemove(m, key)
-    at = find(m, key, len(m))
-    if at is None:
-        pass
-    elif at.value == len(m) - 1:
-        last = len(m) - 1
-        r = m[:last]
-        assert all(r[i].key != key for i in range(len(r))):
-            uniqueApart(m, i, last)
-        if other != key:
-            if has(m, other):
-                j = find(m, other, len(m)).value
-                presentHas(r, other, j)
-            if has(r, other):
-                j = find(r, other, len(r)).value
-                presentHas(m, other, j)
-    else:
-        last = len(m) - 1
-        r = set(m, at.value, m[last])[:last]
-        assert all(r[i].key != key for i in range(len(r))):
-            if i == at.value:
-                pass
-            else:
-                if i < at.value:
-                    uniqueApart(m, i, at.value)
-                else:
-                    uniqueApart(m, at.value, i)
-        assert not has(r, key)
-        if other != key:
-            if has(m, other):
-                j = find(m, other, len(m)).value
-                if j == last:
-                    presentHas(r, other, at.value)
-                else:
-                    presentHas(r, other, j)
-            if has(r, other):
-                j = find(r, other, len(r)).value
-                if j == at.value:
-                    pass
-                else:
-                    presentHas(m, other, j)
-
-lemma presentHas[K, V](items: List[Entry[K, V]], key: K, j: int):
-    require 0 <= j < len(items) and items[j].key == key
-    ensure has(items, key)
-    if find(items, key, len(items)) is None:
-        absent(items, key, j, len(items))
+    pass
 
 proof removeKeeps[K, V](m: List[Entry[K, V]], key: K, other: K, missing: V):
-    uniqueAfterRemove(m, key)
-    at = find(m, key, len(m))
-    if at is None:
-        pass
-    elif at.value == len(m) - 1:
-        last = len(m) - 1
-        r = m[:last]
-        jm = find(m, other, len(m))
-        assert jm == find(m, other, last)
-        findByKeys(m, r, other, last)
-    else:
-        last = len(m) - 1
-        r = set(m, at.value, m[last])[:last]
-        jm = find(m, other, len(m))
-        jr = find(r, other, len(r))
-        if jm is None:
-            if jr is Some:
-                if jr.value == at.value:
-                    pass
-                else:
-                    presentHas(m, other, jr.value)
-        else:
-            if jm.value == last:
-                found(r, at.value)
-            else:
-                found(r, jm.value)
+    pass
 
 proof putAllGives[K, V](m: Map[K, V], more: Map[K, V], key: K, missing: V):
     putFirstGives(m, more, len(more), key, missing)
@@ -973,91 +824,60 @@ lemma putFirstGives[K, V](m: Map[K, V], more: Map[K, V], n: int, key: K, missing
         assert more[:n] == []
     else:
         putFirstGives(m, more, n - 1, key, missing)
-        prev = putFirst(m, more, n - 1)
-        e = more[n - 1]
-        assert putFirst(m, more, n) == put(prev, e.key, e.value)
-        putFirstUnique(m, more, n - 1)
-        uniqueAfterPut(prev, e.key, e.value)
-        if key == e.key:
-            getAfterPutSame(prev, e.key, missing, e.value)
-            assert get(put(prev, e.key, e.value), key, missing) == e.value
-            assert find(more[:n], key, n) == Some(n - 1)
-            assert get(more[:n], key, get(m, key, missing)) == e.value
-        else:
-            getAfterPutOther(prev, e.key, key, missing, e.value)
-            assert get(put(prev, e.key, e.value), key, missing) == get(prev, key, missing)
-            assert find(more[:n], key, n) == find(more[:n - 1], key, n - 1):
-                assert find(more[:n], key, n) == find(more[:n], key, n - 1)
-                findByKeys(more[:n], more[:n - 1], key, n - 1)
-            assert get(more[:n], key, get(m, key, missing))
-                == get(more[:n - 1], key, get(m, key, missing))
+        findByKeys(more[:n], more[:n - 1], key, n - 1)
+        assert find(more[:n], key, n)
+            == (Some(n - 1) if more[n - 1].key == key else find(more[:n - 1], key, n - 1))
+        putGives(putFirst(m, more, n - 1), more[n - 1].key, more[n - 1].value, key, missing)
 
-lemma putFirstUnique[K, V](m: Map[K, V], more: Map[K, V], n: int):
-    require unique(m) and unique(more) and 0 <= n <= len(more)
-    ensure unique(putFirst(m, more, n))
-    decreases n
-    if n > 0:
-        putFirstUnique(m, more, n - 1)
-        uniqueAfterPut(putFirst(m, more, n - 1), more[n - 1].key, more[n - 1].value)
+proof sameGives[K, V](a: Map[K, V], b: Map[K, V], key: K, missing: V):
+    if has(b, key) and not has(a, key):
+        hasFewer(a, b, key)
 
-lemma uniqueAfterPut[K, V](m: Map[K, V], key: K, value: V):
-    require unique(m)
-    ensure unique(put(m, key, value))
-    at = find(m, key, len(m))
-    if at is None:
-        assert put(m, key, value) == m + [Entry(key, value)]
-        uniqueAfterPush(m, Entry(key, value))
-    else:
-        r = set(m, at.value, Entry(key, value))
-        assert put(m, key, value) == r
-        assert all(r[i].key == m[i].key for i in range(len(m))):
-            if i != at.value:
-                pass
-        uniqueByKeys(m, r)
+# A table whose keys another one has, besides one more, has fewer.
+lemma hasFewer[K, V](a: Map[K, V], b: Map[K, V], more: K):
+    require unique(a) and unique(b) and all(has(b, e.key) for e in a)
+    require has(b, more) and not has(a, more)
+    ensure len(a) < len(b)
+    decreases len(a)
+    if len(a) > 0:
+        last = len(a) - 1
+        rest = remove(b, a[last].key)
+        removeRemoves(b, a[last].key, more)
+        assert all(has(rest, a[i].key) for i in range(last)):
+            removeRemoves(b, a[last].key, a[i].key)
+        hasFewer(a[:last], rest, more)
 
-lemma getAfterPutSame[K, V](m: Map[K, V], key: K, missing: V, value: V):
-    require unique(m)
-    ensure get(put(m, key, value), key, missing) == value
-    at = find(m, key, len(m))
-    if at is None:
-        r = m + [Entry(key, value)]
-        assert put(m, key, value) == r
-        uniqueAfterPush(m, Entry(key, value))
-        found(r, len(m))
-        assert find(r, key, len(r)) == Some(len(m))
-        assert get(r, key, missing) == value
-    else:
-        r = set(m, at.value, Entry(key, value))
-        assert put(m, key, value) == r
-        assert all(r[i].key == m[i].key for i in range(len(m))):
-            if i != at.value:
-                pass
-        uniqueByKeys(m, r)
-        assert r[at.value].key == key
-        found(r, at.value)
-        assert find(r, key, len(r)) == Some(at.value)
-        assert get(r, key, missing) == value
+proof sameBothWays[K, V](a: Map[K, V], b: Map[K, V]):
+    assert all(gives(a, b[i]) for i in range(len(b))):
+        sameGives(a, b, b[i].key, b[i].value)
 
-lemma getAfterPutOther[K, V](m: Map[K, V], key: K, other: K, missing: V, value: V):
-    require unique(m) and other != key
-    ensure get(put(m, key, value), other, missing) == get(m, other, missing)
-    at = find(m, key, len(m))
-    if at is None:
-        r = m + [Entry(key, value)]
-        assert put(m, key, value) == r
-        assert find(r, other, len(r)) == find(m, other, len(m)):
-            assert find(r, other, len(r)) == find(r, other, len(m))
-            findByKeys(m, r, other, len(m))
-        assert get(r, other, missing) == get(m, other, missing)
-    else:
-        r = set(m, at.value, Entry(key, value))
-        assert put(m, key, value) == r
-        assert all(r[i].key == m[i].key for i in range(len(m))):
-            if i != at.value:
-                pass
-        assert find(r, other, len(r)) == find(m, other, len(m)):
-            findByKeys(m, r, other, len(m))
-        assert get(r, other, missing) == get(m, other, missing)
+fn gives[K, V](m: Map[K, V], e: Entry[K, V]) -> bool:
+    return has(m, e.key) and m[find(m, e.key, len(m)).value].value == e.value
+
+proof sameAfterPut[K, V](a: Map[K, V], b: Map[K, V], key: K, value: V):
+    after = put(a, key, value)
+    assert unique(after)
+    sameGives(a, b, key, value)
+    assert all(gives(put(b, key, value), after[i]) for i in range(len(after))):
+        x = after[i]
+        sameGives(a, b, x.key, x.value)
+        found(after, i)
+        putGives(a, key, value, x.key, x.value)
+        putGives(b, key, value, x.key, x.value)
+
+proof sameAfterRemove[K, V](a: Map[K, V], b: Map[K, V], key: K):
+    after = remove(a, key)
+    assert unique(after)
+    sameGives(a, b, key, b[0].value)
+    assert all(gives(remove(b, key), after[i]) for i in range(len(after))):
+        x = after[i]
+        sameGives(a, b, x.key, x.value)
+        found(after, i)
+        removeRemoves(a, key, x.key)
+        removeRemoves(b, key, x.key)
+        if x.key != key:
+            removeKeeps(a, key, x.key, x.value)
+            removeKeeps(b, key, x.key, x.value)
 
 lemma homeFits[K](key: K, width: int):
     require width > 0
