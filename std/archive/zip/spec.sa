@@ -17,8 +17,8 @@ use std.time
 
 pub type Kind = File | Directory | Link | Special  # the data of a link is where it leads
 
-# changed is in milliseconds since 1970. It is kept in whole seconds.
-pub type Header(name: Bytes, kind: Kind, permissions: int, changed: int, comment: Bytes)
+# An archive keeps when a member was changed in whole seconds.
+pub type Header(name: Bytes, kind: Kind, permissions: int, changed: time.Time, comment: Bytes)
 
 # A file in an archive. packed bytes of data in the archive stand for length
 # bytes, and sum is their crc32. at is where the head of the file begins.
@@ -144,7 +144,7 @@ fn memberAt(s: Bytes, at: int, shift: int) -> Result[Member, Problem]:
     truePlace = number(large, second, 8) if place == 0xffffffff else place
     if trueLength >= limit or truePacked >= limit or truePlace >= limit:
         return Err(Bad)
-    header = Header(name, kindOf(s, at, name), permissionsOf(s, at, name), changedOf(s, at, more), s[comment:end])
+    header = Header(name, kindOf(s, at, name), permissionsOf(s, at, name), time.ofUnix(changedOf(s, at, more), time.second), s[comment:end])
     secret = number(s, at + 8, 2) % 2 == 1
     return Ok(Member(header, number(s, at + 10, 2), secret, number(s, at + 16, 4), truePacked, trueLength, shift + truePlace))
 
@@ -177,19 +177,19 @@ fn permissionsOf(s: Bytes, at: int, name: Bytes) -> int:
     all_ = 0o777 if strings.hasSuffix(name, "/") else 0o666
     return all_ - 0o222 if s[at + 38] % 2 == 1 else all_
 
-# The time of Unix in the extra data, or else that of DOS, which is taken as one
+# In seconds since 1970: the time of Unix in the extra data, or else that of DOS, which is taken as one
 # in UTC because nothing says where it was.
 fn changedOf(s: Bytes, at: int, more: Bytes) -> int:
     known = field(more, 0x5455)
     if known is Some and len(known.value) >= 5 and known.value[0] % 2 == 1:
         n = number(known.value, 1, 4)
-        return 1000 * (n if n < 0x80000000 else n - 0x100000000)
+        return n if n < 0x80000000 else n - 0x100000000
     clock = number(s, at + 12, 2)
     day = number(s, at + 14, 2)
     date = time.Date(1980 + day // 512, day // 32 % 16, day % 32)
     if not time.isDate(date):
         return 0
-    return time.dayLength * time.dayNumber(date) + 1000 * (clock // 2048 * 3600 + clock // 32 % 64 * 60 + clock % 32 * 2)
+    return 86400 * time.dayNumber(date) + clock // 2048 * 3600 + clock // 32 % 64 * 60 + clock % 32 * 2
 
 # Where the data of a member begins, after its head, of which s are the first 30
 # bytes.
@@ -231,10 +231,10 @@ fn dataOf(s: Bytes, m: Member, most: int) -> Result[Bytes, Problem]:
     start = m.at + try headLength(s[m.at:m.at + 30])
     return unpacked(m, s[start:start + m.packed], most) if start + m.packed <= len(s) else Err(Cut)
 
-# Whether an archive can say this.
+# Whether an archive can say this. time.floor(t, time.second) makes a time that it can.
 fn isSound(h: Header) -> bool:
     return 0 < len(h.name) < 65536 and len(h.comment) < 65536 and 0 <= h.permissions < 4096
-        and h.changed % 1000 == 0 and 0 <= h.changed < 2147483648000
+        and h.changed.nanos == 0 and 0 <= h.changed.seconds < 0x80000000
         and (h.kind is Directory) == strings.hasSuffix(h.name, "/")
 
 # Files with data, for an archive that fits into the memory.

@@ -331,11 +331,8 @@ func (c *compiler) Clock() {
 	c.move(rsi, in(rsp))
 	c.load(rax, 228) // clock_gettime
 	c.bytes(0x0F, 0x05)
-	c.op(wide, 0x69, rdi, at(rsp, 0), small(1000000)...)
-	// One 1000th of a number of 32 bits, rounded down.
-	c.op(wide, 0x69, rcx, at(rsp, 8), small(274877907)...)
-	c.op(wide, 0xC1, 5, in(rcx), 38)
-	c.op(wide, add, rdi, in(rcx))
+	c.op(wide, 0x69, rdi, at(rsp, 0), small(1000000000)...)
+	c.op(wide, add, rdi, at(rsp, 8))
 	c.Addi(sp, sp, 16)
 }
 

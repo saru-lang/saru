@@ -15,7 +15,7 @@ pub impl Upgrade:
     pub origins: List[Bytes]
     pub protocols: List[Bytes]
     pub most: int
-    pub idle: int
+    pub idle: time.Duration
 
     fn serve(
         self, r: http.Request, client: net.Addr, mut talk: stream.Talk
@@ -86,7 +86,7 @@ lemma isFreeWith(name: Bytes, value: Bytes):
     pass
 
 pub impl on(take to: Handler) -> Upgrade:
-    return Upgrade(to, [], [], 1048576, 30000)
+    return Upgrade(to, [], [], 1048576, 30 * time.second)
 
 impl refusal(r: http.Request, origins: List[Bytes]) -> Option[int]:
     if r.method != "GET":
@@ -136,7 +136,7 @@ impl chosen(own: List[Bytes], offered: Option[Bytes]) -> Bytes:
             return name.clone()
     return ""
 
-pub impl visit(to: url.Url, take h: Handler, ms: int) -> Result[Void, errors.Problem]:
+pub impl visit(to: url.Url, take h: Handler, limit: time.Duration) -> Result[Void, errors.Problem]:
     key = base64.encode(rand.read(16), base64.Standard, true)
     mut target = to.path.clone()
     if len(to.query) > 0:
@@ -148,8 +148,8 @@ pub impl visit(to: url.Url, take h: Handler, ms: int) -> Result[Void, errors.Pro
     safe = to.scheme == "wss" or to.scheme == "https"
     port = to.port.value if to.port is Some else 443 if safe else 80
     address = f"{to.host}:{port}"
-    mut line = try dialed(address, safe, ms)
-    line.setTimeout(ms)
+    mut line = try dialed(address, safe, limit)
+    line.setTimeout(limit)
     try line.write(f"GET {target} HTTP/1.1\r\n{head}\n\r\n")
     mut came: Bytes = []
     while true:
@@ -170,16 +170,25 @@ pub impl visit(to: url.Url, take h: Handler, ms: int) -> Result[Void, errors.Pro
                 if accept.value != acceptOf(key):
                     return Err(errors.Refused)
                 asked = http.Request("GET", target, head, [], time.now(), [])
-                converse(line, came[next:], false, 1048576, 30000, h, asked, net.Addr([], 0), "")
+                converse(
+                    line,
+                    came[next:],
+                    false,
+                    1048576,
+                    30 * time.second,
+                    h,
+                    asked,
+                    net.Addr([], 0),
+                    ""
+                )
                 return Ok
 
-fn dialed(address: Bytes, safe: bool, ms: int) -> Result[net.Stream, errors.Problem]:
-    require 0 < ms < 0x100000000
+fn dialed(address: Bytes, safe: bool, limit: time.Duration) -> Result[net.Stream, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
     if safe:
-        c = try net.dialSecureWith(address, net.terms(["http/1.1"]), ms)
+        c = try net.dialSecureWith(address, net.terms(["http/1.1"]), limit)
         line: net.Stream = c
         return Ok(line)
-    c = try net.dialWithin(address, ms)
+    c = try net.dialWithin(address, limit)
     line: net.Stream = c
     return Ok(line)

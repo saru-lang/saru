@@ -53,7 +53,7 @@ impl Slow:
     ms: int
 
     fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
-        _ = time.sleep(self.ms)
+        _ = time.sleep(self.ms * time.millisecond)
         return http.Response(200, http.Plain, [], "slow")
 
 # Adds a trailer that says what the handler inside has answered.
@@ -95,8 +95,8 @@ fn site() -> routes.Table:
         routes.get("/", echo("home")),
         routes.get("/page/{id}", routes.Page(page)),
         routes.get("/broken", routes.Page(broken)),
-        routes.Route("GET", "/slow", routes.Within(200, Slow(1000))),
-        routes.Route("GET", "/quick", routes.Within(5000, Slow(1))),
+        routes.Route("GET", "/slow", routes.Within(200 * time.millisecond, Slow(1000))),
+        routes.Route("GET", "/quick", routes.Within(5 * time.second, Slow(1))),
         routes.Route("POST", "/small", routes.Whole(echo("small"), 10)),
         routes.below("/told", Told(routes.whole(echo("told")))),
         routes.below("/admin", routes.Guarded("the panel", [http.Login("ann", "s3:cret"), http.Login("bob", "b")], admin())),

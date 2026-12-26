@@ -1,12 +1,13 @@
 use std.strconv
 use std.strings
+use std.time
 
 pub impl Request:
     pub method: view Bytes
     pub path: view Bytes
     pub head: view Bytes
     pub body: Bytes
-    pub at: int
+    pub at: time.Time
     pub parts: List[url.Field]
 
 # Reading a request.
@@ -269,7 +270,7 @@ fn readFirst(line: Bytes) -> Option[First]:
 
 # The rest of the head goes from start to end - 3, if there is more than the
 # first line.
-fn readOpening(s: Bytes, end: int, start: int, more: bool, first: First, at: int) -> Opening from s, first:
+fn readOpening(s: Bytes, end: int, start: int, more: bool, first: First, at: time.Time) -> Opening from s, first:
     require 4 <= end <= len(s) and end <= headLimit and 0 <= start <= len(s)
     require start == len(first.method) + len(first.path) + len(first.version) + 3 and more == (start <= end - 3)
     ensure result == openingOf(s, end, linesIn(s[start:end - 3], more), [first.method, first.path, first.version], at)
@@ -336,7 +337,7 @@ lemma bodyStage(b: bodies.Body, at: bodies.Stage):
     pass
 
 # Reads the head of the request at the start of what a connection has sent.
-pub impl parseOpening(s: Bytes, at: int) -> Opening:
+pub impl parseOpening(s: Bytes, at: time.Time) -> Opening from s:
     mut most = len(s)
     if most > headLimit:
         most = headLimit
@@ -361,13 +362,13 @@ pub impl parseOpening(s: Bytes, at: int) -> Opening:
         return Refused(400)
     return readOpening(s, end, lineEnd + 1, lineEnd < len(head), first.value, at)
 
-lemma openingByLines(s: Bytes, most: int, end: int, lines: List[Bytes], line: Bytes, at: int):
+lemma openingByLines(s: Bytes, most: int, end: int, lines: List[Bytes], line: Bytes, at: time.Time):
     require most == (len(s) if len(s) < headLimit else headLimit) and headEnd(s, most) == Some(end)
     require strings.split(s[:end - 3], '\n') == [line] + lines
     ensure parseOpening(s, at) == openingOf(s, end, lines, strings.split(line, ' '), at)
     assert strings.split(s[:end - 3], '\n')[1:] == lines
 
-lemma openingBounds(s: Bytes, at: int):
+lemma openingBounds(s: Bytes, at: time.Time):
     require parseOpening(s, at) is Opened
     ensure 4 <= parseOpening(s, at).next <= len(s) and parseOpening(s, at).request.body == ""
     ensure isPositive(parseOpening(s, at).body)
@@ -413,7 +414,7 @@ lemma sizedTaken(n: int, s: Bytes):
             assert s[:n] == [s[0]] + rest[:n - 1]
 
 # Finds the request at the start of what a connection has sent.
-pub impl parse(s: Bytes, at: int) -> Message:
+pub impl parse(s: Bytes, at: time.Time) -> Message from s:
     o = parseOpening(s, at)
     match o:
         case Incomplete:
@@ -464,7 +465,7 @@ impl asksToWait(line: Bytes) -> bool:
         return false
     return strings.equalFold(value(line, "expect"), "100-continue")
 
-pub impl isWaiting(s: Bytes, at: int) -> bool:
+pub impl isWaiting(s: Bytes, at: time.Time) -> bool:
     o = parseOpening(s, at)
     match o:
         case Opened(_, next, _, _, _, waits):
@@ -835,13 +836,23 @@ fn checksumFrom(s: Bytes, start: int) -> int:
         sum = (sum * 16807 + c) % 2147483647
     return sum
 
-fn appendRecord(mut log: Bytes, s: Bytes, at: int):
-    require 0 <= at
+fn appendRecord(mut log: Bytes, s: Bytes, at: time.Time):
+    require time.epoch <= at
     ensure log == old(log) + record(s, at)
+    n = time.unix(at, time.millisecond)
     appendLow(mut log, len(s))
-    appendLow(mut log, at)
-    appendLow(mut log, checksumFrom(s, at))
+    appendLow(mut log, n)
+    appendLow(mut log, checksumFrom(s, n))
     log.append(s)
+
+impl stamp(n: int) -> time.Time:
+    return time.ofUnix(n, time.millisecond)
+
+# What the log says of a time, and gives back.
+lemma stampStays(at: time.Time):
+    require isStamp(at)
+    ensure 0 <= time.unix(at, time.millisecond) < 0x20000000000000 and stamp(time.unix(at, time.millisecond)) == at
+    time.unixKeeps(at, time.millisecond)
 
 pub impl onlyLooks(r: Request) -> bool
 
@@ -895,10 +906,10 @@ lemma checksumRange(s: Bytes, start: int, n: int):
 
 # A log that begins with a record says so, whatever follows.
 lemma recordReads(s: Bytes, at: int, more: Bytes):
-    require 0 < len(s) < 0x100000000000000 and 0 <= at < time
-    ensure wholeRecord(record(s, at) + more) == Some(21 + len(s))
-    ensure (record(s, at) + more)[21 + len(s):] == more
-    ensure (record(s, at) + more)[21:21 + len(s)] == s and fromBytes((record(s, at) + more)[7:], 7) == at
+    require 0 < len(s) < 0x100000000000000 and 0 <= at < 0x20000000000000
+    ensure wholeRecord(recordOf(s, at) + more) == Some(21 + len(s))
+    ensure (recordOf(s, at) + more)[21 + len(s):] == more
+    ensure (recordOf(s, at) + more)[21:21 + len(s)] == s and fromBytes((recordOf(s, at) + more)[7:], 7) == at
     sum = checksum(s, at, len(s))
     checksumRange(s, at, len(s))
     boundOfBytes()
@@ -908,7 +919,7 @@ lemma recordReads(s: Bytes, at: int, more: Bytes):
     a = lowBytes(len(s), 7)
     b = lowBytes(at, 7)
     c = lowBytes(sum, 7)
-    log = record(s, at) + more
+    log = recordOf(s, at) + more
     assert log == a + b + c + s + more
     inOrder(a, b, c, s, more)
     readLow(len(s), 7, b + c + s + more)
@@ -965,36 +976,38 @@ lemma cutAfter(a: Bytes, b: Bytes, cut: int):
     pass
 
 lemma cutRecordReads(s: Bytes, at: int, cut: int):
-    require len(s) <= headLimit + bodyLimit and 0 <= at < time and 0 <= cut < len(record(s, at))
-    ensure wholeRecord(record(s, at)[:cut]) is None
+    require len(s) <= headLimit + bodyLimit and 0 <= at < 0x20000000000000 and 0 <= cut < len(recordOf(s, at))
+    ensure wholeRecord(recordOf(s, at)[:cut]) is None
     lowLength(len(s), 7)
     lowLength(at, 7)
     lowLength(checksum(s, at, len(s)), 7)
     if cut >= 21:
         boundOfBytes()
-        rest = record(s, at)[7:cut]
-        part = record(s, at)[:cut]
+        rest = recordOf(s, at)[7:cut]
+        part = recordOf(s, at)[:cut]
         more = lowBytes(at, 7) + lowBytes(checksum(s, at, len(s)), 7) + s
-        assert record(s, at) == lowBytes(len(s), 7) + more
+        assert recordOf(s, at) == lowBytes(len(s), 7) + more
         cutAfter(lowBytes(len(s), 7), more, cut)
         assert part == lowBytes(len(s), 7) + rest
         readLow(len(s), 7, rest)
-        assert fromBytes(part, 7) == len(s) and len(part) == cut and len(record(s, at)) == 21 + len(s)
+        assert fromBytes(part, 7) == len(s) and len(part) == cut and len(recordOf(s, at)) == 21 + len(s)
 
-proof cutRecordIsDropped(log: Bytes, s: Bytes, at: int, cut: int):
+proof cutRecordIsDropped(log: Bytes, s: Bytes, at: time.Time, cut: int):
     decreases len(log)
     more = record(s, at)[:cut]
     if log == "":
-        cutRecordReads(s, at, cut)
+        stampStays(at)
+        cutRecordReads(s, time.unix(at, time.millisecond), cut)
         assert log + more == more
     else:
         recordStays(log, more)
         cutRecordIsDropped(log[wholeRecord(log).value:], s, at, cut)
 
-proof savedComesBack(saved: Bytes, at: int, log: Bytes):
+proof savedComesBack(saved: Bytes, at: time.Time, log: Bytes):
     file = opening(saved, at) + log
     rest = record(saved, at) + log
-    recordReads(saved, at, log)
+    stampStays(at)
+    recordReads(saved, time.unix(at, time.millisecond), log)
     assert file == savedMark + rest
     assert file[:7] == savedMark
     assert file[7:] == rest
@@ -1003,12 +1016,14 @@ proof savedComesBack(saved: Bytes, at: int, log: Bytes):
     assert file[28:28 + n] == rest[21:21 + n]
     assert file[28 + n:] == rest[21 + n:]
 
-proof logIsNotSaved(s: Bytes, at: int, log: Bytes):
+proof logIsNotSaved(s: Bytes, at: time.Time, log: Bytes):
     lowLength(len(s), 7)
     file = record(s, at) + log
-    recordReads(s, at, log)
+    n = time.unix(at, time.millisecond)
+    stampStays(at)
+    recordReads(s, n, log)
     if file[:7] == savedMark:
-        rest = lowBytes(at, 7) + lowBytes(checksum(s, at, len(s)), 7) + s + log
+        rest = lowBytes(n, 7) + lowBytes(checksum(s, n, len(s)), 7) + s + log
         assert file == lowBytes(len(s), 7) + rest
         boundOfBytes()
         readLow(len(s), 7, rest)
@@ -1017,11 +1032,12 @@ proof logIsNotSaved(s: Bytes, at: int, log: Bytes):
         assert fromBytes(savedMark, 7) > 0xa000000000000
     assert file[0:] == file
 
-proof wholeRecordIsKept(log: Bytes, s: Bytes, at: int):
+proof wholeRecordIsKept(log: Bytes, s: Bytes, at: time.Time):
     decreases len(log)
     more = record(s, at)
     if log == "":
-        recordReads(s, at, "")
+        stampStays(at)
+        recordReads(s, time.unix(at, time.millisecond), "")
         assert log + more == more and more + "" == more
     else:
         recordStays(log, more)

@@ -3,7 +3,6 @@ use std.syscall
 
 const word = 0x10000000000000000
 const half = 0x8000000000000000
-const early = -9223372036854775807
 
 type Step(value: int, next: int)
 
@@ -15,7 +14,7 @@ type Counts(
     timecnt: int, typecnt: int, charcnt: int, leapcnt: int, ttisstdcnt: int, ttisgmtcnt: int
 )
 
-type Rule(month: int, week: int, weekday: int, timeMs: int)
+type Rule(month: int, week: int, weekday: int, seconds: int)
 
 type RuleSet(
     stdOffset: int,
@@ -76,23 +75,23 @@ pub impl zone(name: Bytes) -> Result[Zone, errors.Problem]:
 
 fn zoneOf(data: Bytes) -> Option[Zone]:
     ensure result is None or isInOrder(result.value)
-    first = try readCounts(data, 0)
-    v1size = first.timecnt * 4
-        + first.timecnt
-        + first.typecnt * 6
-        + first.charcnt
-        + first.leapcnt * 8
-        + first.ttisstdcnt
-        + first.ttisgmtcnt
+    early = try readCounts(data, 0)
+    v1size = early.timecnt * 4
+        + early.timecnt
+        + early.typecnt * 6
+        + early.charcnt
+        + early.leapcnt * 8
+        + early.ttisstdcnt
+        + early.ttisgmtcnt
     proof:
         assert 0 <= v1size and v1size <= 200000000000
-    second = 44 + v1size
+    behind = 44 + v1size
     proof:
-        assert 0 <= second and second <= 200000000000
-    h = try readCounts(data, second)
+        assert 0 <= behind and behind <= 200000000000
+    h = try readCounts(data, behind)
     if h.typecnt <= 0:
         return None
-    v2start = second + 44
+    v2start = behind + 44
     v2size = h.timecnt * 8
         + h.timecnt
         + h.typecnt * 6
@@ -124,7 +123,7 @@ fn zoneOf(data: Bytes) -> Option[Zone]:
     initType = firstNonDst(data, ttStart, h.typecnt)
     initInfo = try readType(data, ttStart, initType, h.typecnt, abbrStart, h.charcnt)
     mut changes: List[Change] = []
-    changes.push(Change(early, initInfo.offset, initInfo.short.clone()))
+    changes.push(Change(first, initInfo.offset, initInfo.short.clone()))
     proof:
         assert isInOrder(Zone("", changes))
     mut i = 0
@@ -136,14 +135,13 @@ fn zoneOf(data: Bytes) -> Option[Zone]:
             assert timeStart + i * 8 + 8 <= len(data)
             assert typeIdxStart + i < len(data)
         sec = try readS64(data, timeStart + i * 8)
-        if sec < -9223372036854775 or sec > 9223372036854775:
-            return None
-        proof:
-            assert -9223372036854775808 <= sec * 1000 and sec * 1000 <= 9223372036854775807
-        at = sec * 1000
+        at = ofUnix(sec, second)
         idx = try readU8(data, typeIdxStart + i)
         info = try readType(data, ttStart, idx, h.typecnt, abbrStart, h.charcnt)
         c = Change(at, info.offset, info.short.clone())
+        if at == first:
+            # Some files begin with what was before all times.
+            changes.clear()
         added = addOrdered(mut changes, c)
         if not added:
             return None
@@ -165,13 +163,13 @@ fn zoneOf(data: Bytes) -> Option[Zone]:
                     assert -1440 < rules.dstOffset and rules.dstOffset < 1440
                     assert -1440 < rules.stdOffset and rules.stdOffset < 1440
                 if startAt < endAt:
-                    c1 = Change(startAt, rules.dstOffset, rules.dstName.clone())
-                    c2 = Change(endAt, rules.stdOffset, rules.stdName.clone())
+                    c1 = Change(startAt, inMinutes(rules.dstOffset), rules.dstName.clone())
+                    c2 = Change(endAt, inMinutes(rules.stdOffset), rules.stdName.clone())
                     _ = addOrdered(mut changes, c1)
                     _ = addOrdered(mut changes, c2)
                 else:
-                    c1 = Change(endAt, rules.stdOffset, rules.stdName.clone())
-                    c2 = Change(startAt, rules.dstOffset, rules.dstName.clone())
+                    c1 = Change(endAt, inMinutes(rules.stdOffset), rules.stdName.clone())
+                    c2 = Change(startAt, inMinutes(rules.dstOffset), rules.dstName.clone())
                     _ = addOrdered(mut changes, c1)
                     _ = addOrdered(mut changes, c2)
                 year += 1
@@ -248,7 +246,14 @@ fn readType(
         return None
     short = try shortName(data, abbrStart + desig, abbrStart + charcnt)
     minutes = try minutesOf(sec)
-    return Some(Change(0, minutes, short))
+    return Some(Change(epoch, inMinutes(minutes), short))
+
+fn inMinutes(n: int) -> Duration:
+    require -1440 < n < 1440
+    ensure isOffset(result)
+    proof:
+        assert n * 60000000000 % 60000000000 == 0
+    return Duration(n * 60000000000)
 
 fn readS32(data: Bytes, at: int) -> Option[int]:
     ensure result is None or -0x80000000 <= result.value and result.value < 0x80000000
@@ -378,10 +383,10 @@ fn parseRules(text: Bytes) -> Option[RuleSet]:
         or 0 <= result.value.end.weekday and result.value.end.weekday <= 6
     ensure result is None
         or not result.value.hasDst
-        or 0 <= result.value.start.timeMs and result.value.start.timeMs <= 172800000
+        or 0 <= result.value.start.seconds and result.value.start.seconds <= 172800
     ensure result is None
         or not result.value.hasDst
-        or 0 <= result.value.end.timeMs and result.value.end.timeMs <= 172800000
+        or 0 <= result.value.end.seconds and result.value.end.seconds <= 172800
     std = try parseName(text, 0)
     stdOff = try parseOffset(text, std.next)
     mut pos = stdOff.next
@@ -526,7 +531,7 @@ fn parseRule(text: Bytes, at: int) -> Option[RuleStep]:
     ensure result is None or 1 <= result.value.value.week and result.value.value.week <= 5
     ensure result is None or 0 <= result.value.value.weekday and result.value.value.weekday <= 6
     ensure result is None
-        or 0 <= result.value.value.timeMs and result.value.value.timeMs <= 172800000
+        or 0 <= result.value.value.seconds and result.value.value.seconds <= 172800
     if at >= len(text) or text[at] != 'M':
         return None
     mut i = at + 1
@@ -547,38 +552,37 @@ fn parseRule(text: Bytes, at: int) -> Option[RuleStep]:
     i = ds.next
     if month < 1 or month > 12 or week < 1 or week > 5 or weekday > 6:
         return None
-    mut timeMs = 7200000
+    mut seconds = 7200
     if i < len(text) and text[i] == '/':
         i += 1
         clock = try readClock(text, i, 47)
         proof:
             assert clock.value <= 47 * 3600 + 3599
-            assert clock.value * 1000 <= 172800000
-        timeMs = clock.value * 1000
+        seconds = clock.value
         i = clock.next
-    return Some(RuleStep(Rule(month, week, weekday, timeMs), i))
+    return Some(RuleStep(Rule(month, week, weekday, seconds), i))
 
-fn ruleTime(rule: Rule, year: int, offset: int) -> int:
+fn ruleTime(rule: Rule, year: int, offset: int) -> Time:
     require 1970 <= year and year <= 2100
     require 1 <= rule.month and rule.month <= 12 and 1 <= rule.week and rule.week <= 5
     require 0 <= rule.weekday
         and rule.weekday <= 6
-        and 0 <= rule.timeMs
-        and rule.timeMs <= 172800000
+        and 0 <= rule.seconds
+        and rule.seconds <= 172800
     require -1440 < offset and offset < 1440
     d = ruleDate(rule, year)
-    return dayNumber(d) * dayLength + rule.timeMs - offset * 60000
+    return ofUnix(dayNumber(d) * daySeconds + rule.seconds - offset * 60, second)
 
 fn ruleDate(rule: Rule, year: int) -> Date:
     require 1970 <= year and year <= 2100
     require 1 <= rule.month and rule.month <= 12 and 1 <= rule.week and rule.week <= 5
     require 0 <= rule.weekday and rule.weekday <= 6
     ensure isDate(result)
-    first = Date(year, rule.month, 1)
+    start = Date(year, rule.month, 1)
     proof:
-        dayNumberFits(first)
-        assert isDate(first)
-    w = weekday(dayNumber(first))
+        dayNumberFits(start)
+        assert isDate(start)
+    w = weekday(dayNumber(start))
     mut day = 1 + (rule.weekday - w + 7) % 7 + (rule.week - 1) * 7
     if day > monthLength(year, rule.month):
         day -= 7
@@ -631,7 +635,7 @@ lemma utcInOrder():
 
 pub impl isInOrder(z: Zone) -> bool
 
-pub impl changeAt(z: Zone, t: int) -> Change:
+pub impl changeAt(z: Zone, t: Time) -> Change:
     mut lo = 0
     mut hi = len(z.changes)
     while lo < hi:
@@ -666,8 +670,8 @@ pub impl changeAt(z: Zone, t: int) -> Change:
         assert lastChange(z.changes, t, len(z.changes)) == lastChange(z.changes, t, lo)
     if lo == 0:
         proof:
-            assert lastChange(z.changes, t, 0) == Change(0, 0, "UTC")
-        return Change(0, 0, "UTC")
+            assert lastChange(z.changes, t, 0) == Change(epoch, zero, "UTC")
+        return Change(epoch, zero, "UTC")
     proof:
         assert z.changes[lo - 1].at <= t
         assert lastChange(z.changes, t, lo) == z.changes[lo - 1]
@@ -684,7 +688,7 @@ lemma sortedLe(changes: List[Change], i: int, j: int):
         assert changes[j - 1].at < changes[j].at
         sortedLe(changes, i, j - 1)
 
-lemma lastChangeSkip(changes: List[Change], t: int, a: int, b: int):
+lemma lastChangeSkip(changes: List[Change], t: Time, a: int, b: int):
     require 0 <= a and a <= b and b <= len(changes)
     require all(changes[i].at > t for i in range(a, b))
     decreases b - a
@@ -695,6 +699,3 @@ lemma lastChangeSkip(changes: List[Change], t: int, a: int, b: int):
         assert changes[b - 1].at > t
         assert lastChange(changes, t, b) == lastChange(changes, t, b - 1)
         lastChangeSkip(changes, t, a, b - 1)
-
-pub impl ticks() -> int:
-    return syscall.ticks()

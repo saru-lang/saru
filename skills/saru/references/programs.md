@@ -102,6 +102,34 @@ fn add(mut log: Log, record: Bytes, ghost before: disk.Disk) -> Result[Void, err
 - After a `sync` that failed, a second one proves nothing. Read the file anew.
 - What was read is what the disk has only if nobody else changed the file. A promise about it says so with `disk.explains`.
 
+## Time
+
+`std.time` has a type for a moment, `time.Time`, and one for a length of time, `time.Duration`. The whole library takes and gives these two, and a number is neither of them:
+
+```python
+type Entry(value: Bytes, until: time.Time)
+
+const patience = 30 * time.second
+
+fn kept(take value: Bytes) -> Entry:
+    return Entry(value, time.now() + 5 * time.minute)
+
+fn isFresh(e: Entry) -> bool:
+    return time.now() < e.until
+
+fn measured(xs: List[int]) -> Bytes:
+    began = time.ticks()
+    work(xs)
+    return time.formatDuration(time.ticks() - began)
+```
+
+- `d // time.millisecond` is how many whole milliseconds `d` has, and `d / time.second` its seconds as a float. A number becomes a length by a product: `n * time.millisecond`.
+- `time.unix(t, time.second)` counts the seconds since 1970, and `time.ofUnix(n, time.second)` is the way back. Both take `time.millisecond` and `time.microsecond` too.
+- Sums need no proof that they fit. A `Time` lies in the years 1 to 9999 and a `Duration` has at most 292 years, and what would lie beyond is the last value there is. So `(t + d) - t == d` has a condition, which the law `time.thereAndBack` states.
+- `time.now()` is a `Time` and may jump when somebody sets the clock. `time.ticks()` measures, so it gives a `Duration`, and the check refuses to compare the two.
+- As a limit, `time.zero` or less has already passed, and `time.longest` never does. `c.setDeadline(time.last)` takes a deadline away.
+- `time.Moment` is what clocks and calendars show at a place: `time.moment(t, 2 * time.hour)`, and `time.timeOf(m)` back.
+
 ## Servers
 
 A server starts a coroutine for each connection, and the coroutine is plain code that reads, writes and waits:
@@ -118,7 +146,7 @@ fn listen(address: Bytes) -> Result[Void, errors.Problem]:
 
 fn talk(take given: net.Conn):
     mut c = given
-    c.setTimeout(60000)
+    c.setTimeout(time.minute)
     for data in c:
         sent = c.write(data)
         if sent is Err:
@@ -153,7 +181,7 @@ An answer has a status, the kind of its body, more headers and the body. `http.i
 
 Several pages and more than whole answers are a [web application](#web-applications).
 
-To ask other servers, `http.get(address)` gives the reply to a single request. `http.client()` makes a client that keeps cookies and connections between requests and uses the proxy that the environment names, and `http.clientWith(hops, ms, most, proxy, jar)` one with limits, a proxy and cookies of your own; `c.send(e)` takes an `http.Errand`, which `http.errand(method, address, kind, body)` makes, and `c.open(e)` leaves the body to be read piece by piece with `c.read`. Forms with files are in `std.mime.multipart`, cookies in `std.net.http.cookiejar`.
+To ask other servers, `http.get(address)` gives the reply to a single request. `http.client()` makes a client that keeps cookies and connections between requests and uses the proxy that the environment names, and `http.clientWith(hops, limit, most, proxy, jar)` one with limits, a proxy and cookies of your own; `c.send(e)` takes an `http.Errand`, which `http.errand(method, address, kind, body)` makes, and `c.open(e)` leaves the body to be read piece by piece with `c.read`. Forms with files are in `std.mime.multipart`, cookies in `std.net.http.cookiejar`.
 
 For HTTPS, `tls.identity` makes an identity from the bytes of a file with certificates and one with their key, both in PEM. `http.listenAndServeSecure(address, tls.config([id], []), h)` then serves with it, and `http.serveSecure` takes a listener and a `Latest[http.Secure]`, which `Latest(Share(http.secure(config)))` makes. When certificates are renewed, `by.set(Share(http.secure(next)))` shows the new ones to all who come from then on, and open connections stay as they are. Clients that know HTTP/2 use it, unless the second argument of `tls.config` names protocols without `h2`. With several identities, a client is shown the one for the host that it asks for. `clients` in a `tls.Config` says which clients have to show a certificate, and with `keys` a client that comes back is known by a ticket. A client that shows a certificate, trusts others than the system does, or comes back with a ticket gives `net.Terms` to `net.dialSecureWith`, or to `secureBy` of an `http.Client`.
 
@@ -184,8 +212,8 @@ fn about(r: http.Request) -> http.Response:
 
 - `http.part(r, "id")` is the text for `{id}`, without percent signs. It can be any text, also `..` or one with a `/`. `{rest...}` at the end of a path stands for all that follows, also nothing. Its value is safe as a path below a directory: a request with `..`, `%2F` or the like in there gets 404.
 - The order of routes means nothing: a text goes ahead of a name, and a name ahead of the rest. Two routes for the same requests, and paths that make no sense, fail as the `require` of `table`. A proof sees that routes are clear for about twenty in one table. More of them go into tables below a path, each made by a function of its own. Ask `if routes.areClear(list)` where a program computes them.
-- `routes.get`, `post`, `put`, `patch` and `delete` take an `http.Handler`, whose request has its whole body, up to 1 MiB. `routes.Route(method, path, h)` takes a `stream.Handler`, such as `routes.Whole(handler, most)` with another limit, or `routes.Within(ms, handler)`, which answers 503 after so long.
-- `static` above is `try files.directory("public")` of `std.net.http.files`, which serves what is below a directory, and `files.tree(t)` does so for an `fs.Tree`, such as `t = try tar.open(io.Buffer.of(embed("assets/")))`. A request for a directory gets its `index.html`. Files that begin with a dot, and links below the directory, are 404. Clients ask each time whether a file has changed; `files.Directory(path, seconds)` spares them that for so long. What needs a password lies in a directory of its own, not below one that is open to all.
+- `routes.get`, `post`, `put`, `patch` and `delete` take an `http.Handler`, whose request has its whole body, up to 1 MiB. `routes.Route(method, path, h)` takes a `stream.Handler`, such as `routes.Whole(handler, most)` with another limit, or `routes.Within(limit, handler)`, which answers 503 after so long.
+- `static` above is `try files.directory("public")` of `std.net.http.files`, which serves what is below a directory, and `files.tree(t)` does so for an `fs.Tree`, such as `t = try tar.open(io.Buffer.of(embed("assets/")))`. A request for a directory gets its `index.html`. Files that begin with a dot, and links below the directory, are 404. Clients ask each time whether a file has changed; `files.Directory(path, time.hour)` spares them that for an hour. What needs a password lies in a directory of its own, not below one that is open to all.
 - `routes.Page(f)` answers with a function. A [function that is kept](types.md#functions-that-are-kept) cannot wait or ask anybody, so a handler that does is a type with what it asks in a field.
 - What runs ahead of a handler, or after it, is a type that holds a `stream.Handler` and calls it. As that may hold another one of these, its `serve` begins with `decreases size(self)`:
 
@@ -224,9 +252,9 @@ impl Live:
 ```
 
 - The loop over `socket` goes over the messages of the other side until it has gone. `socket.send(m)` answers.
-- `socket.speaker()` is for other coroutines, which send with it at any time. Here the coroutine that has the notes keeps the speakers and tells all of them what is new. It uses `sendWithin(m, 0)` and leaves out whoever is too slow, because otherwise one of them holds up all.
+- `socket.speaker()` is for other coroutines, which send with it at any time. Here the coroutine that has the notes keeps the speakers and tells all of them what is new. It uses `sendWithin(m, time.zero)` and leaves out whoever is too slow, because otherwise one of them holds up all.
 - `websocket.on(h)` refuses pages of other sites, whose requests come with the cookies of the user. `websocket.Upgrade(h, origins, protocols, most, idle)` names sites that may, protocols, the size of a message and how long a side may be silent before it is asked whether it is there.
-- `websocket.visit(url, h, ms)` is a client with the same kind of handler.
+- `websocket.visit(url, h, limit)` is a client with the same kind of handler.
 
 ## Servers that keep their state
 

@@ -1,0 +1,294 @@
+use std.math.bits
+use std.strconv
+
+# That parseDuration reads what formatDuration writes.
+
+lemma firstOfLonger(x: Bytes, c: int, k: int):
+    require 0 <= k <= len(x)
+    ensure firstDigits(x + [c], k) == firstDigits(x, k)
+    decreases k
+    if k > 0:
+        firstOfLonger(x, c, k - 1)
+        assert (x + [c])[k - 1] == x[k - 1]
+
+lemma digitsBack(n: int):
+    require 0 <= n
+    ensure firstDigits(strconv.digits(n), len(strconv.digits(n))) == n
+    ensure all(strconv.isDigit(c) for c in strconv.digits(n)) and 0 < len(strconv.digits(n))
+    decreases n
+    if n >= 10:
+        digitsBack(n // 10)
+        x = strconv.digits(n // 10)
+        firstOfLonger(x, '0' + n % 10, len(x))
+
+lemma paddedBack(n: int, width: int):
+    require 0 <= n < pow10(width) and 0 <= width
+    ensure firstDigits(padded(n, width), width) == n and len(padded(n, width)) == width
+    ensure all(strconv.isDigit(c) for c in padded(n, width))
+    decreases width
+    if width > 0:
+        paddedBack(n // 10, width - 1)
+        firstOfLonger(padded(n // 10, width - 1), '0' + n % 10, width - 1)
+
+lemma placesBack(n: int, width: int):
+    require 0 < n < pow10(width) and 0 < width
+    ensure firstDigits(withoutZeros(n, width), width) == n and 0 < len(withoutZeros(n, width)) <= width
+    ensure all(strconv.isDigit(c) for c in withoutZeros(n, width))
+    decreases width
+    if width <= 1 or n % 10 != 0:
+        paddedBack(n, width)
+    else:
+        placesBack(n // 10, width - 1)
+
+lemma digitsTo(s: Bytes, i: int, j: int):
+    require 0 <= i <= j <= len(s) and all(strconv.isDigit(s[k]) for k in range(i, j))
+    require j == len(s) or not strconv.isDigit(s[j])
+    ensure digitsFrom(s, i) == j
+    decreases j - i
+    if i < j:
+        digitsTo(s, i + 1, j)
+
+lemma insideOf(s: Bytes, ahead: Bytes, part: Bytes, behind: Bytes):
+    require s == ahead + part + behind
+    ensure s[len(ahead):len(ahead) + len(part)] == part
+    ensure all(s[len(ahead) + k] == part[k] for k in range(len(part)))
+    pass
+
+fn unitText(unit: int) -> Bytes:
+    if unit == 1:
+        return "ns"
+    if unit == 1000:
+        return "µs"
+    if unit == 1000000:
+        return "ms"
+    if unit == giga:
+        return "s"
+    return "m" if unit == 60 * giga else "h"
+
+lemma unitSays(unit: int):
+    ensure 1 <= len(unitText(unit)) <= 3
+    if unit == 1:
+        pass
+    elif unit == 1000:
+        pass
+    elif unit == 1000000:
+        pass
+    elif unit == giga:
+        pass
+
+# A whole number with its unit.
+lemma wholeAhead(s: Bytes, ahead: Bytes, n: int, unit: int, behind: Bytes):
+    require s == ahead + strconv.digits(n) + unitText(unit) + behind and 0 <= n
+    require unit in [1, 1000, 1000000, giga, 60 * giga, 3600 * giga]
+    require behind == "" or strconv.isDigit(behind[0])
+    ensure lengthAt(s, len(ahead)) == Some(Length(n * unit, len(s) - len(behind)))
+    i = len(ahead)
+    word = strconv.digits(n)
+    digitsBack(n)
+    unitSays(unit)
+    assert s == ahead + word + (unitText(unit) + behind)
+    insideOf(s, ahead, word, unitText(unit) + behind)
+    insideOf(s, ahead + word, unitText(unit), behind)
+    end = i + len(word)
+    assert len(s) == end + len(unitText(unit)) + len(behind)
+    assert s[end:] == unitText(unit) + behind
+    assert all(strconv.isDigit(s[k]) for k in range(i, end)):
+        assert s[k] == word[k - i]
+    unitAhead(s, end, unit, behind)
+    digitsTo(s, i, end)
+    assert s[i:end] == word
+    plainLength(s, i, end, n, unit)
+
+# What stands for a unit is read as that, whatever follows a number may follow it.
+lemma unitAhead(s: Bytes, i: int, unit: int, behind: Bytes):
+    require 0 <= i < len(s) and unit in [1, 1000, 1000000, giga, 60 * giga, 3600 * giga]
+    require s[i:] == unitText(unit) + behind and (behind == "" or strconv.isDigit(behind[0]))
+    ensure unitAt(s, i) == unit and unitSize(s, i) == len(unitText(unit))
+    ensure not strconv.isDigit(s[i]) and s[i] != '.'
+    rest = s[i:]
+    assert s[i] == rest[0]
+    if len(s) > i + 1:
+        assert s[i + 1] == rest[1]
+    if len(s) > i + 2:
+        assert s[i + 2] == rest[2]
+
+lemma plainLength(s: Bytes, i: int, end: int, n: int, unit: int):
+    require 0 <= i < end < len(s) and digitsFrom(s, i) == end and s[end] != '.'
+    require unitAt(s, end) == unit != 0 and firstDigits(s[i:end], end - i) == n
+    ensure lengthAt(s, i) == Some(Length(n * unit, end + unitSize(s, end)))
+    pass
+
+lemma partLength(s: Bytes, i: int, point: int, end: int, n: int, part: int, unit: int):
+    require 0 <= i < point and point + 1 < end < len(s) and digitsFrom(s, i) == point and s[point] == '.'
+    require digitsFrom(s, point + 1) == end and unitAt(s, end) == unit != 0
+    require firstDigits(s[i:point], point - i) == n and firstDigits(s[point + 1:end], 9) == part
+    ensure lengthAt(s, i) == Some(Length(n * unit + part * unit // giga, end + unitSize(s, end)))
+    pass
+
+# A number with places after a point and its unit.
+lemma partAhead(s: Bytes, ahead: Bytes, n: int, places: Bytes, unit: int, behind: Bytes):
+    require s == ahead + strconv.digits(n) + "." + places + unitText(unit) + behind and 0 <= n
+    require unit in [1, 1000, 1000000, giga, 60 * giga, 3600 * giga]
+    require behind == "" or strconv.isDigit(behind[0])
+    require 0 < len(places) <= 9 and all(strconv.isDigit(c) for c in places)
+    ensure lengthAt(s, len(ahead)) == Some(Length(n * unit + firstDigits(places, 9) * unit // giga, len(s) - len(behind)))
+    i = len(ahead)
+    word = strconv.digits(n)
+    digitsBack(n)
+    unitSays(unit)
+    point = i + len(word)
+    end = point + 1 + len(places)
+    assert s == ahead + word + ("." + places + unitText(unit) + behind)
+    insideOf(s, ahead, word, "." + places + unitText(unit) + behind)
+    assert s[point] == '.'
+    assert len(s) == end + len(unitText(unit)) + len(behind)
+    assert s == ahead + word + "." + places + (unitText(unit) + behind)
+    before = ahead + word + "."
+    assert len(before) == point + 1
+    insideOf(s, before, places, unitText(unit) + behind)
+    assert all(strconv.isDigit(s[k]) for k in range(i, point)):
+        assert s[k] == word[k - i]
+    assert all(strconv.isDigit(s[k]) for k in range(point + 1, end)):
+        assert s[len(before) + (k - point - 1)] == places[k - point - 1]
+    assert s[end:] == unitText(unit) + behind
+    unitAhead(s, end, unit, behind)
+    digitsTo(s, i, point)
+    digitsTo(s, point + 1, end)
+    assert s[i:point] == word and s[point + 1:end] == places
+    partLength(s, i, point, end, n, firstDigits(places, 9), unit)
+
+# What amountText writes with its unit.
+lemma amountAhead(s: Bytes, ahead: Bytes, n: int, unit: int, width: int, behind: Bytes):
+    require s == ahead + amountText(n, unit, width) + unitText(unit) + behind and 0 <= n
+    require unit == 1000 and width == 3 or unit == 1000000 and width == 6 or unit == giga and width == 9
+    require behind == "" or strconv.isDigit(behind[0])
+    ensure lengthAt(s, len(ahead)) == Some(Length(n, len(s) - len(behind)))
+    w = n // unit
+    p = n % unit
+    assert n == w * unit + p
+    if p == 0:
+        wholeAhead(s, ahead, w, unit, behind)
+    else:
+        assert pow10(3) == 1000 and pow10(6) == 1000000 and pow10(9) == 1000000000
+        placesBack(p, width)
+        places = withoutZeros(p, width)
+        partAhead(s, ahead, w, places, unit, behind)
+        filledUp(places, width)
+        assert firstDigits(places, 9) * unit // giga == p
+
+lemma filledUp(places: Bytes, width: int):
+    require len(places) <= width and width in [3, 6, 9]
+    ensure firstDigits(places, 9) * pow10(width) == firstDigits(places, width) * giga
+    assert pow10(3) == 1000 and pow10(6) == 1000000 and pow10(9) == 1000000000
+    if width < 9:
+        assert firstDigits(places, 7) == firstDigits(places, 6) * 10
+        assert firstDigits(places, 8) == firstDigits(places, 7) * 10
+        assert firstDigits(places, 9) == firstDigits(places, 8) * 10
+    if width < 6:
+        assert firstDigits(places, 4) == firstDigits(places, 3) * 10
+        assert firstDigits(places, 5) == firstDigits(places, 4) * 10
+        assert firstDigits(places, 6) == firstDigits(places, 5) * 10
+
+lemma lengthBack(s: Bytes, ahead: Bytes, n: int):
+    require 0 <= n <= mostNanos and s == ahead + lengthText(n)
+    ensure sumFrom(s, len(ahead), 0) == Some(n)
+    if n <= 0:
+        assert s == ahead + strconv.digits(0) + unitText(giga) + ""
+        wholeAhead(s, ahead, 0, giga, "")
+    elif n < 1000:
+        assert s == ahead + strconv.digits(n) + unitText(1) + ""
+        wholeAhead(s, ahead, n, 1, "")
+    elif n < 1000000:
+        assert s == ahead + amountText(n, 1000, 3) + unitText(1000) + ""
+        amountAhead(s, ahead, n, 1000, 3, "")
+    elif n < giga:
+        assert s == ahead + amountText(n, 1000000, 6) + unitText(1000000) + ""
+        amountAhead(s, ahead, n, 1000000, 6, "")
+    else:
+        clockBack(s, ahead, n)
+
+lemma clockBack(s: Bytes, ahead: Bytes, n: int):
+    require giga <= n <= mostNanos and s == ahead + lengthText(n)
+    ensure sumFrom(s, len(ahead), 0) == Some(n)
+    seconds = n // giga
+    h = seconds // 3600
+    m = seconds % 3600 // 60
+    rest = n % (60 * giga)
+    bits.divided(n, 60 * giga, seconds // 60, seconds % 60 * giga + n % giga)
+    bits.divided(seconds // 60, 60, h, m)
+    assert n == h * (3600 * giga) + m * (60 * giga) + rest
+    hours = strconv.digits(h) + "h" if seconds >= 3600 else ""
+    minutes = strconv.digits(m) + "m" if seconds >= 60 else ""
+    end = amountText(rest, giga, 9) + "s"
+    digitsBack(h)
+    digitsBack(m)
+    digitsBack(rest // giga)
+    assert strconv.isDigit(end[0])
+    assert s == ahead + hours + minutes + end
+    if seconds >= 3600:
+        assert s == ahead + strconv.digits(h) + unitText(3600 * giga) + (minutes + end)
+        assert strconv.isDigit((minutes + end)[0])
+        wholeAhead(s, ahead, h, 3600 * giga, minutes + end)
+    before = h * (3600 * giga)
+    assert sumFrom(s, len(ahead), 0) == sumFrom(s, len(ahead + hours), before)
+    if seconds >= 60:
+        assert s == (ahead + hours) + strconv.digits(m) + unitText(60 * giga) + end
+        wholeAhead(s, ahead + hours, m, 60 * giga, end)
+    assert sumFrom(s, len(ahead + hours), before) == sumFrom(s, len(ahead + hours + minutes), before + m * (60 * giga))
+    assert s == (ahead + hours + minutes) + amountText(rest, giga, 9) + unitText(giga) + ""
+    amountAhead(s, ahead + hours + minutes, rest, giga, 9, "")
+
+proof durationComesBack(d: Duration):
+    n = -d.nanos if d.nanos < 0 else d.nanos
+    s = formatDuration(d)
+    text = lengthText(n)
+    beginsWithDigit(n)
+    if d.nanos < 0:
+        assert s == "-" + text
+        lengthBack(s, "-", n)
+        assert s[1:] == text and s[0] == '-' and s[1:] != "0" and len(s) > 1
+        assert sumFrom(s, 1, 0) == Some(n)
+        assert s != "" and s[1:] != ""
+        signed(s, n)
+        assert lasting(-n) == d
+    else:
+        ahead = s[:0]
+        assert len(ahead) == 0 and s == ahead + text
+        lengthBack(s, ahead, n)
+        assert s[0:] == s and s != "0" and s[0] != '-' and s[0] != '+' and len(s) > 1
+        assert sumFrom(s, 0, 0) == Some(n)
+        assert parseDuration(s) == Some(lasting(n))
+        assert lasting(n) == d
+
+lemma signed(s: Bytes, n: int):
+    require 1 < len(s) and s[0] == '-' and s[1:] != "0" and sumFrom(s, 1, 0) == Some(n)
+    ensure parseDuration(s) == Some(lasting(-n))
+    pass
+
+lemma beginsWithDigit(n: int):
+    ensure strconv.isDigit(lengthText(n)[0]) and 1 < len(lengthText(n))
+    seconds = n // giga
+    if n >= giga and seconds >= 3600:
+        digitsBack(seconds // 3600)
+        firstOf(strconv.digits(seconds // 3600), lengthText(n))
+    elif n >= giga and seconds >= 60:
+        digitsBack(seconds % 3600 // 60)
+        firstOf(strconv.digits(seconds % 3600 // 60), lengthText(n))
+    elif n >= giga:
+        digitsBack(n % (60 * giga) // giga)
+        firstOf(strconv.digits(n % (60 * giga) // giga), lengthText(n))
+    elif n >= 1000000:
+        digitsBack(n // 1000000)
+        firstOf(strconv.digits(n // 1000000), lengthText(n))
+    elif n >= 1000:
+        digitsBack(n // 1000)
+        firstOf(strconv.digits(n // 1000), lengthText(n))
+    elif n > 0:
+        digitsBack(n)
+        firstOf(strconv.digits(n), lengthText(n))
+
+lemma firstOf(word: Bytes, s: Bytes):
+    require 0 < len(word) and s[:len(word)] == word and len(word) < len(s)
+    require all(strconv.isDigit(c) for c in word)
+    ensure strconv.isDigit(s[0]) and 1 < len(s)
+    assert s[:len(word)][0] == s[0]

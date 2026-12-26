@@ -20,6 +20,12 @@ const (
 	// errorsUse stands for the module that says why a message did not go out.
 	errorsUse  = "&errors"
 	errorsPath = "std/errors"
+
+	// timePath has the type that says how long an end waits at most, and that
+	// of moments.
+	timePath   = "std/time"
+	lengthType = "Duration"
+	momentType = "Time"
 )
 
 // talks are the methods that the ends of a channel have.
@@ -135,7 +141,7 @@ func (c *checker) talk(e *core.Expr) {
 	case e.Name != map[core.TypeKind]string{core.Sender: sends, core.Receiver: receives}[t.Kind]:
 		core.Fail(e.Pos, "unknown-name", "a %s has no method %s; it has %s, clone and close%s", t, e.Name, map[core.TypeKind]string{core.Sender: sends, core.Receiver: receives}[t.Kind], former[e.Name])
 	case len(e.Args) != args && len(e.Args) != args+1:
-		core.Fail(e.Pos, "type", "%s takes %s", e.Name, map[core.TypeKind]string{core.Sender: "a message, and at most how many milliseconds to wait", core.Receiver: "at most how many milliseconds to wait"}[t.Kind])
+		core.Fail(e.Pos, "type", "%s takes %s", e.Name, map[core.TypeKind]string{core.Sender: "a message, and how long to wait at most, as in 5 * time.second", core.Receiver: "how long to wait at most, as in 5 * time.second"}[t.Kind])
 	}
 	c.fnc.Talks = true
 	e.Args[0] = &core.Expr{Kind: core.Borrow, Pos: r.Pos, Type: t, Args: []*core.Expr{r}}
@@ -144,7 +150,7 @@ func (c *checker) talk(e *core.Expr) {
 	}
 	timed := len(e.Args) > args
 	if timed {
-		e.Args[args] = c.value(e.Args[args], word64)
+		e.Args[args] = c.nanos(e.Args[args])
 	}
 	c.alive(r)
 
@@ -172,6 +178,18 @@ func (c *checker) talk(e *core.Expr) {
 	for _, x := range out {
 		e.Arms = append(e.Arms, &core.Arm{Pos: e.Pos, Result: x})
 	}
+}
+
+// nanos takes a length of time apart, for the scheduler counts nanoseconds.
+func (c *checker) nanos(e *core.Expr) *core.Expr {
+	e = c.look(e)
+	if m := c.mods[timePath]; m == nil || e.Type.Kind != core.Named || e.Type.Name != m.full(lengthType) {
+		core.Fail(e.Pos, "type", "expected how long to wait, which is a Duration of std.time such as 5 * time.second, found %s", e.Type.Shown())
+	}
+	f := node(core.Field, e.Pos, e)
+	f.Name = "nanos"
+	c.field(f, true)
+	return f
 }
 
 // maker makes values of a type that the language has, for what comes back from

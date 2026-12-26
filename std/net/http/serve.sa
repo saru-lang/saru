@@ -4,6 +4,7 @@ use std.outside
 use std.strconv
 use std.strings
 use std.syscall
+use std.time
 
 # What a request is answered with, and how much of the input it was.
 type Turn(length: int, keep: bool)
@@ -13,8 +14,8 @@ fn answer[S: Server](app: S, r: Request) -> Response:
 
 # Answers the request that s begins with, if there is a whole one. What it may
 # change is in the log before anybody hears of it.
-fn turn[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, s: Bytes, at: int, ghost saved: Bytes, ghost disk: List[int]) -> Turn:
-    require 0 <= at < time and intact(disk + log) and app.after(saved, logged(disk + log))
+fn turn[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, s: Bytes, at: time.Time, ghost saved: Bytes, ghost disk: List[int]) -> Turn:
+    require isStamp(at) and intact(disk + log) and app.after(saved, logged(disk + log))
     ensure intact(disk + log) and app.after(saved, logged(disk + log))
     ensure 0 <= result.length <= len(s) and (result.length > 0 or out == old(out) or not result.keep)
     ensure parse(s, at) is Got implies out == old(out) + write(answer(old(app), parse(s, at).request), result.keep, parse(s, at).request.method == "HEAD")
@@ -55,13 +56,13 @@ fn headSize(s: Bytes) -> Option[int]:
 fn headLines(s: Bytes) -> List[Bytes]:
     return strings.split(s[:headSize(s).value - 3], '\n')
 
-lemma parsed(s: Bytes, at: int):
+lemma parsed(s: Bytes, at: time.Time):
     ensure parse(s, at) is Got implies headSize(s) is Some and 4 <= headSize(s).value <= len(s) and headSize(s).value <= headLimit
     ensure parse(s, at) is Got implies parse(s, at) == withBody(openingOf(s, headSize(s).value, headLines(s)[1:], strings.split(headLines(s)[0], ' '), at), s)
     pass
 
 # The head says the same whatever follows it.
-lemma openingSame(s: Bytes, n: int, end: int, lines: List[Bytes], first: List[Bytes], at: int):
+lemma openingSame(s: Bytes, n: int, end: int, lines: List[Bytes], first: List[Bytes], at: time.Time):
     require 4 <= end <= n <= len(s)
     ensure openingOf(s[:n], end, lines, first, at) == openingOf(s, end, lines, first, at)
     if len(first) == 3:
@@ -85,7 +86,7 @@ lemma takenAlone(at: bodies.Stage, s: Bytes):
     assert taken(at, s[:n]) == All(bodies.given(at, s), n)
     assert taken(at, s).end == n
 
-lemma requestAlone(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], at: int):
+lemma requestAlone(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], at: time.Time):
     require 4 <= end <= len(s) and withBody(openingOf(s, end, lines, first, at), s) is Got
     ensure end <= withBody(openingOf(s, end, lines, first, at), s).length <= len(s)
     ensure withBody(openingOf(s, end, lines, first, at), s).length <= end + bodyLimit
@@ -106,7 +107,7 @@ lemma requestAlone(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], a
     openingSame(s, n, end, lines, first, at)
     assert withBody(o, s[:n]) == m
 
-lemma messageBounds(s: Bytes, at: int):
+lemma messageBounds(s: Bytes, at: time.Time):
     require parse(s, at) is Got
     ensure 0 < parse(s, at).length <= len(s) and parse(s, at).length <= headLimit + bodyLimit
     parsed(s, at)
@@ -128,7 +129,7 @@ lemma headOfStart(s: Bytes, m: int, n: int):
         assert s[:m][n - 4:n] == s[n - 4:n]
 
 # A request reads the same without what follows it.
-lemma messageAlone(s: Bytes, at: int):
+lemma messageAlone(s: Bytes, at: time.Time):
     require parse(s, at) is Got
     ensure parse(s[:parse(s, at).length], at) == parse(s, at)
     n = parse(s, at).length
@@ -149,8 +150,8 @@ lemma messageAlone(s: Bytes, at: int):
     openingByLines(s[:n], least, end, headLines(s)[1:], headLines(s)[0], at)
 
 # Answers all whole requests in s and returns how much of s they were.
-fn takeTurns[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, s: Bytes, at: int, ghost saved: Bytes, ghost disk: List[int]) -> Turn:
-    require 0 <= at < time and intact(disk + log) and app.after(saved, logged(disk + log))
+fn takeTurns[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, s: Bytes, at: time.Time, ghost saved: Bytes, ghost disk: List[int]) -> Turn:
+    require isStamp(at) and intact(disk + log) and app.after(saved, logged(disk + log))
     ensure intact(disk + log) and app.after(saved, logged(disk + log)) and 0 <= result.length <= len(s)
     mut used = 0
     mut keep = true
@@ -192,7 +193,7 @@ fn replay[S: Server](mut app: S, log: view Bytes, ghost saved: Bytes) -> int:
             more = false
         else:
             n = record.value
-            at = firstSeven(rest[7:])
+            at = stamp(firstSeven(rest[7:]))
             match parse(rest[21:n], at):
                 case Got(r, _, _):
                     proof:
@@ -213,15 +214,15 @@ fn replay[S: Server](mut app: S, log: view Bytes, ghost saved: Bytes) -> int:
     return used
 
 lemma oneRecord(log: Bytes, n: int):
-    require wholeRecord(log) == Some(n) and parse(log[21:n], fromBytes(log[7:], 7)) is Got
-    ensure intact(log[:n]) and logged(log[:n]) == [parse(log[21:n], fromBytes(log[7:], 7)).request]
+    require wholeRecord(log) == Some(n) and parse(log[21:n], stamp(fromBytes(log[7:], 7))) is Got
+    ensure intact(log[:n]) and logged(log[:n]) == [parse(log[21:n], stamp(fromBytes(log[7:], 7))).request]
     ensure logged(log) == logged(log[:n]) + logged(log[n:])
     startOfRecord(log, n)
     head = log[:n]
     assert head[n:] == "" and head != ""
     assert logged(head[n:]) == [] and intact(head[n:])
     assert intact(head)
-    assert logged(head) == [parse(head[21:n], fromBytes(head[7:], 7)).request] + logged(head[n:])
+    assert logged(head) == [parse(head[21:n], stamp(fromBytes(head[7:], 7))).request] + logged(head[n:])
 
 lemma startOfRecord(log: Bytes, n: int):
     require wholeRecord(log) == Some(n)
@@ -281,7 +282,7 @@ lemma firstAndRest(xs: List[Bytes]):
 # always the one that the log leads to.
 
 # moved is when something last went to or fro.
-type Connection(input: Bytes, output: Bytes, sent: int, ends: bool, open: bool, moved: int)
+type Connection(input: Bytes, output: Bytes, sent: int, ends: bool, open: bool, moved: time.Time)
 
 # What to send to a socket: out from here to where the next part starts.
 type Part(socket: int, from: int, ends: bool)
@@ -296,8 +297,8 @@ const longest = 67108864
 
 # Puts a file that begins with what was saved in the place of the one at path. None says
 # that this one stays. The new one is whole on the disk before it takes that place.
-fn begin(path: Bytes, saved: Bytes, at: int) -> Result[Option[int], errors.Problem]:
-    require 0 < len(path) and path[len(path) - 1] == 0 and 0 < len(saved) and 0 <= at < time
+fn begin(path: Bytes, saved: Bytes, at: time.Time) -> Result[Option[int], errors.Problem]:
+    require 0 < len(path) and path[len(path) - 1] == 0 and 0 < len(saved) and isStamp(at)
     if len(saved) >= 0x100000000000000:
         return Ok(None)
     mut aside = path[:len(path) - 1].clone()
@@ -336,7 +337,7 @@ fn hangUp(socket: int, mut c: Connection):
     c.open = false
     _ = syscall.close(socket)
 
-fn acceptAll(queue: int, listener: int, mut allOf: List[Connection], at: int):
+fn acceptAll(queue: int, listener: int, mut allOf: List[Connection], at: time.Time):
     require all(fine(c) for c in allOf)
     ensure all(fine(c) for c in allOf)
     for _ in range(1024):
@@ -347,7 +348,7 @@ fn acceptAll(queue: int, listener: int, mut allOf: List[Connection], at: int):
         while len(allOf) <= socket:
             invariant all(fine(c) for c in allOf)
             decreases socket - len(allOf) + 1
-            allOf.push(Connection([], [], 0, false, false, 0))
+            allOf.push(Connection([], [], 0, false, false, time.epoch))
         allOf[socket].open = true
         allOf[socket].moved = at
         if syscall.watch(queue, socket, 0) < 0:
@@ -355,7 +356,7 @@ fn acceptAll(queue: int, listener: int, mut allOf: List[Connection], at: int):
 
 # Sends data after what the connection still waits to send. The log is empty,
 # for the disk has it.
-fn deliver(queue: int, socket: int, mut c: Connection, data: view Bytes, ends: bool, at: int, log: Bytes):
+fn deliver(queue: int, socket: int, mut c: Connection, data: view Bytes, ends: bool, at: time.Time, log: Bytes):
     require log == "" and fine(c)
     ensure fine(c)
     if ends:
@@ -390,8 +391,8 @@ fn deliver(queue: int, socket: int, mut c: Connection, data: view Bytes, ends: b
         hangUp(socket, mut c)
 
 # Reads what a socket has, answers it into out and remembers what to send.
-fn receive[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, mut parts: List[Part], mut inbox: Bytes, mut c: Connection, socket: int, at: int, ghost saved: Bytes, ghost disk: List[int]):
-    require 0 <= at < time and intact(disk + log) and app.after(saved, logged(disk + log)) and fine(c)
+fn receive[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, mut parts: List[Part], mut inbox: Bytes, mut c: Connection, socket: int, at: time.Time, ghost saved: Bytes, ghost disk: List[int]):
+    require isStamp(at) and intact(disk + log) and app.after(saved, logged(disk + log)) and fine(c)
     ensure intact(disk + log) and app.after(saved, logged(disk + log)) and fine(c)
     inbox.clear()
     inbox.append(c.input)
@@ -410,7 +411,7 @@ fn receive[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, mut parts: Lis
         c.input.append(inbox[done.length:])
     parts.push(Part(socket, from, not done.keep))
 
-fn deliverAll(queue: int, mut allOf: List[Connection], parts: List[Part], out: Bytes, at: int, log: Bytes):
+fn deliverAll(queue: int, mut allOf: List[Connection], parts: List[Part], out: Bytes, at: time.Time, log: Bytes):
     require log == "" and all(fine(c) for c in allOf)
     ensure all(fine(c) for c in allOf)
     for i in range(len(parts)):
@@ -423,11 +424,11 @@ fn deliverAll(queue: int, mut allOf: List[Connection], parts: List[Part], out: B
         if 0 <= from and from <= to and to <= len(out) and 0 <= socket and socket < len(allOf):
             deliver(queue, socket, mut allOf[socket], out[from:to], parts[i].ends, at, log)
 
-const idle = 60000  # how long, in milliseconds, a connection may do nothing
-const pause = 5000  # how often to look for such connections
+const idle = time.minute  # how long a connection may do nothing
+const pause = 5 * time.second  # how often to look for such connections
 
-fn hangUpIdle(mut allOf: List[Connection], at: int):
-    require 0 <= at < time and all(fine(c) for c in allOf)
+fn hangUpIdle(mut allOf: List[Connection], at: time.Time):
+    require isStamp(at) and all(fine(c) for c in allOf)
     ensure all(fine(c) for c in allOf)
     n = len(allOf)
     for i in range(n):
@@ -435,7 +436,7 @@ fn hangUpIdle(mut allOf: List[Connection], at: int):
         # The clock may be set back.
         if allOf[i].moved > at:
             allOf[i].moved = at
-        if allOf[i].open and allOf[i].moved < at - idle:
+        if allOf[i].open and at - allOf[i].moved > idle:
             hangUp(i, mut allOf[i])
 
 # The address and the port that a text such as "0.0.0.0:80", "[::]:80" or "80"
@@ -522,15 +523,18 @@ fn work[S: Server](place: Bytes, path: Bytes, take first: S) -> Result[Void, err
     mut out: Bytes = []
     mut inbox: Bytes = []
     mut parts: List[Part] = []
-    mut swept = syscall.now()
+    mut swept = time.ticks()
     while true:
-        invariant 0 <= swept < time
         invariant 0 <= left
         invariant log == "" and intact(disk) and app.after(saved, logged(disk)) and all(fine(c) for c in allOf)
-        n = syscall.wait(queue, mut events, pause)
+        n = syscall.wait(queue, mut events, pause // time.nanosecond)
         if n != syscall.disturbed:
             try errors.done(n)
-        at = syscall.now()
+        # The log counts milliseconds, and a request has the time that it finds there.
+        came = time.now()
+        at = time.floor(came, time.millisecond)
+        proof:
+            wholeIsStamp(came)
         out.clear()
         parts.clear()
         assert disk + log == disk
@@ -565,6 +569,13 @@ fn work[S: Server](place: Bytes, path: Bytes, take first: S) -> Result[Void, err
                         file = next.value
                         if left < len(now):
                             left = len(now)
-        if at < swept or at - swept >= pause:
+        if time.ticks() - swept >= pause:
             hangUpIdle(mut allOf, at)
-            swept = at
+            swept = time.ticks()
+
+lemma wholeIsStamp(t: time.Time):
+    require time.isTime(t) and time.epoch <= t
+    ensure isStamp(time.floor(t, time.millisecond))
+    assert t.nanos - t.nanos % 1000000 == t.nanos // 1000000 * 1000000
+    assert t.nanos // 1000000 * 1000000 % 1000000 == 0
+    assert 0 <= t.seconds

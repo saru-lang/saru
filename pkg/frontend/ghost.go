@@ -594,7 +594,7 @@ func (c *checker) ghostMethod(e *core.Expr) {
 	if t.Kind == core.Named {
 		name = c.made[t.Name].of.name
 	}
-	c.offered(e.Pos, t, e.Name)
+	c.offered(e.Pos, t, e.Name, false)
 	name += "." + e.Name
 	if c.defs[name] == nil {
 		core.Fail(e.Pos, "unknown-name", "there is no fn named %s that promises and proofs can use%s", name, former[name[strings.LastIndexByte(name, '.')+1:]])

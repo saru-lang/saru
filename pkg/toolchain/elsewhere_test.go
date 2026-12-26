@@ -15,6 +15,7 @@ type Fake(ghost said: List[driver.Step]) implements driver.Conn:
         return self.said
 `
 	fakeImpl = `use std.database.sql.driver
+use std.time
 
 pub impl Fake:
     left: int
@@ -22,7 +23,7 @@ pub impl Fake:
 
     represents Fake(self.said)
 
-    pub impl connect(address: Bytes, ms: int) -> Result[Fake, driver.Problem]:
+    pub impl connect(address: Bytes, limit: time.Duration) -> Result[Fake, driver.Problem]:
         return Ok(Fake(0, []))
 
     pub impl query(mut self, command: Bytes, args: List[driver.Value]) -> Result[List[Bytes], driver.Problem]:

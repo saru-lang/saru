@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -120,63 +121,63 @@ impl f(s: Bytes) -> Bytes:
     mut out: Bytes = []
     for line in strings.split(s, '\n'):
         match strconv.parseInt(line, 10):
-            case Ok(us):
-                text = time.formatDurationMicros(us)
+            case Ok(n):
+                d = n * time.nanosecond
+                text = time.formatDuration(d)
                 out.append(text)
-                back = time.parseDurationMicros(text)
-                if back != Some(us) and -9007199254740992000 <= us <= 9007199254740992000:
+                if time.parseDuration(text) != Some(d):
                     out.append(" does not come back")
-                if -62135510400000000 <= us < 253402214400000000:
-                    out.push(' ')
-                    out.append(time.formatRfc3339Micros(us, 90))
+                t = time.epoch + d
+                out.push(' ')
+                out.append(time.formatRfc3339(time.moment(t, 90 * time.minute)))
+                if time.parseTime(time.formatTime(t)) != Some(t):
+                    out.append(" does not come back")
             case Err(_):
-                match time.parseDurationMicros(line):
-                    case Some(us):
-                        out.append(strconv.intText(us))
+                match time.parseDuration(line):
+                    case Some(d):
+                        out.append(strconv.intText(d.nanos))
                     case None:
                         out.append("none")
         out.push('\n')
-    before = time.nowMicros()
-    begun = time.ticksMicros()
-    _ = time.sleep(20)
-    passed = time.ticksMicros() - begun
-    if passed < 20000 or passed > 10000000:
+    before = time.now()
+    begun = time.ticks()
+    _ = time.sleep(20 * time.millisecond)
+    passed = time.ticks() - begun
+    if passed < 20 * time.millisecond or passed > 10 * time.second:
         out.append("the ticks are wrong")
-    if time.nowMicros() - before < 15000 or time.now() - before // 1000 > 10000:
+    if not 15 * time.millisecond <= time.now() - before <= 10 * time.second:
         out.append("the clock is wrong")
     return out
 `
 
-func TestMicrosecondsAreThoseOfGo(t *testing.T) {
+func TestNanosecondsAreThoseOfGo(t *testing.T) {
 	r := rand.New(rand.NewSource(5))
-	numbers := []int64{0, 1, -1, 999, 1000, 1001, 1500, 999999, 1000000, 1000001, 60000000, 60000001, 3600000000, 3600000001, -90500100, 1798273800123456, -9223372036854775}
+	numbers := []int64{0, 1, -1, 999, 1000, 1001, 1500, 999999, 1000000, 1000001, 60000000000, 60000000001, 3600000000000, 3600000001000, -90500100, 1798273800123456789, math.MaxInt64, -math.MaxInt64}
 	for range 2000 {
-		numbers = append(numbers, (r.Int63()>>r.Intn(62))/1000*[]int64{1, 1, 10, 100, 1000}[r.Intn(5)]/1000*[]int64{1, -1}[r.Intn(2)])
+		numbers = append(numbers, (r.Int63()>>r.Intn(62))/1000*[]int64{1, 1, 10, 100, 1000}[r.Intn(5)]*[]int64{1, -1}[r.Intn(2)])
 	}
 	var in, want []string
 	place := time.FixedZone("", 90*60)
-	for _, us := range numbers {
-		in = append(in, fmt.Sprint(us))
-		line := (time.Duration(us) * time.Microsecond).String()
-		if at := time.UnixMicro(us).In(place); us >= -62135510400000000 && us < 253402214400000000 {
-			layout := "2006-01-02T15:04:05Z07:00"
-			if us%1000000 != 0 {
-				layout = "2006-01-02T15:04:05.000Z07:00"
-			}
-			if us%1000 != 0 {
-				layout = "2006-01-02T15:04:05.000000Z07:00"
-			}
-			line += " " + at.Format(layout)
+	for _, n := range numbers {
+		in = append(in, fmt.Sprint(n))
+		at := time.Unix(0, n).In(place)
+		// The library shows as many threes of digits as the fraction needs.
+		layout := "2006-01-02T15:04:05Z07:00"
+		if n%1000 != 0 {
+			layout = "2006-01-02T15:04:05.000000000Z07:00"
+		} else if n%1000000 != 0 {
+			layout = "2006-01-02T15:04:05.000000Z07:00"
+		} else if n%1000000000 != 0 {
+			layout = "2006-01-02T15:04:05.000Z07:00"
 		}
-		want = append(want, line)
+		want = append(want, time.Duration(n).String()+" "+at.Format(layout))
 	}
-	for _, s := range []string{"1us", "1µs", "-3.5us", "1h2us", "1u", "1µ", "µs", "1.9999999us", "2562047h47m16.854775807s", "1h1m1s1ms1us", "1ns", ""} {
+	for _, s := range []string{"1us", "1µs", "1μs", "-3.5us", "1h2us", "1u", "1µ", "µs", "1.9999999us", "2562047h47m16.854775807s", "2562047h47m16.854775808s", "-2562047h47m16.854775807s", "1h1m1s1ms1us", "1ns", "1.5ns", "1h1ns", ""} {
 		in = append(in, s)
-		d, err := time.ParseDuration(s)
-		if err != nil || s == "1ns" { // a nanosecond is no unit of the library
+		if d, err := time.ParseDuration(s); err != nil {
 			want = append(want, "none")
 		} else {
-			want = append(want, fmt.Sprint(d.Microseconds()))
+			want = append(want, fmt.Sprint(d.Nanoseconds()))
 		}
 	}
 	alike(t, finely, []byte(strings.Join(in, "\n")), []byte(strings.Join(want, "\n")))

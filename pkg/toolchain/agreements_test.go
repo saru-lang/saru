@@ -238,6 +238,7 @@ fn go(n: int) -> int:
     ensure result == n
 `
 	const code = `
+use std.time
 impl Rep:
     data: List[int]
     n: int
@@ -279,7 +280,7 @@ impl go(n: int) -> int:
     assert named.clone() == named
     out, inbox = channel[int](1)
     other = again(out)
-    _ = other.send(1, 0)
+    _ = other.send(1, time.zero)
     _ = inbox
     last = lasts(cs)
     return last[1] if v[0] == n else 0

@@ -34,7 +34,7 @@ fn tell(take given: net.Conn):
                 pass
             case Err(_):
                 return
-        match time.sleep(20):
+        match time.sleep(20 * time.millisecond):
             case Ok:
                 pass
             case Err(_):

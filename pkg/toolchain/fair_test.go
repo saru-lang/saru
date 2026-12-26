@@ -34,8 +34,8 @@ fn late(naps: int) -> int:
     mut worst = 0
     for _ in range(naps):
         begin = time.ticks()
-        _ = time.sleep(1)
-        took = time.ticks() - begin
+        _ = time.sleep(time.millisecond)
+        took = (time.ticks() - begin) // time.millisecond
         worst = took if took > worst else worst
     return worst
 
@@ -72,9 +72,9 @@ const fairSpec = `fn fair(coroutines: int, rounds: int) -> List[int]:
 `
 
 // fairly makes the program with a scheduler that looks every so many
-// microseconds whether a coroutine has to let others run.
+// nanoseconds whether a coroutine has to let others run.
 func fairly(t *testing.T, target, watch string) []byte {
-	const usual = "const watch = 2000 "
+	const usual = "const watch = 2000000 "
 	module := func(name string) map[string]string {
 		files := std.Module(name)
 		if name == "std/internal/coroutines" {
@@ -106,13 +106,13 @@ func TestCoroutinesThatComputeLetOthersRun(t *testing.T) {
 	target := tested(t)
 	for _, each := range targets(t) {
 		if each != target {
-			fairly(t, each, "2000")
+			fairly(t, each, "2000000")
 		}
 	}
 	for _, c := range []struct {
 		watch, rounds string
 		runs          int
-	}{{"2000", "60000000", 1}, {"20", "5000000", 10}} {
+	}{{"2000000", "60000000", 1}, {"20000", "5000000", 10}} {
 		exe := filepath.Join(t.TempDir(), "fair")
 		if err := writeProgram(exe, fairly(t, target, c.watch)); err != nil {
 			t.Fatal(err)

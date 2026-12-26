@@ -118,8 +118,9 @@ func (c *checker) callable(m *module, name string) {
 }
 
 // offered refuses a method that neither the module of its type promises nor
-// an interface of that type.
-func (c *checker) offered(pos core.Pos, t *core.Type, method string) {
+// an interface of that type, and in code one that is only there for promises and
+// proofs.
+func (c *checker) offered(pos core.Pos, t *core.Type, method string, code bool) {
 	e := c.entry(t)
 	if e == nil || e.nameless || t.Kind != core.Named || c.prog.Type(t.Name).Opaque {
 		return
@@ -135,7 +136,9 @@ func (c *checker) offered(pos core.Pos, t *core.Type, method string) {
 	}
 	if c.here = pos; !asked {
 		c.shown(d.mod, d.Name+"."+method)
-		c.callable(d.mod, d.Name+"."+method)
+		if code {
+			c.callable(d.mod, d.Name+"."+method)
+		}
 	}
 }
 

@@ -20,6 +20,7 @@ use std.net.http.stream
 use std.net.textproto
 use std.net.url
 use std.strings
+use std.time
 
 # A text is in UTF-8.
 pub type Message = Text(text: Bytes) | Binary(data: Bytes)
@@ -63,10 +64,9 @@ type Speaker():
         ensure result is Ok or errors.possible(result.why)
 
     # Fails with TimedOut if the other side is so slow that the message has to wait for longer
-    # than so many milliseconds, which 0 does not do at all. Whoever tells many the same uses
+    # than so much time, and it does not wait at all with time.zero. Whoever tells many the same uses
     # this, so that a slow one does not hold up the others.
-    fn sendWithin(self, m: Message, ms: int) -> Result[Void, errors.Problem]:
-        require 0 <= ms < 0x1000000000000
+    fn sendWithin(self, m: Message, limit: time.Duration) -> Result[Void, errors.Problem]:
         ensure result is Ok or errors.possible(result.why)
 
     # The same for one more coroutine.
@@ -81,12 +81,12 @@ type Speaker():
 # A page of another site gets 403, because its requests come with the cookies of the user
 # and it could read all that is said. origins are the other sites that may, such as
 # "https://example.com". protocols are names of what this side can talk, the best first. No
-# message may have more than most bytes. A side that says nothing for idle milliseconds is
+# message may have more than most bytes. A side that says nothing for as long as idle is
 # asked whether it is there, and is gone if it says nothing for as long again.
 type Upgrade(
-    to: Handler, origins: List[Bytes], protocols: List[Bytes], most: int, idle: int
+    to: Handler, origins: List[Bytes], protocols: List[Bytes], most: int, idle: time.Duration
 ) implements stream.Handler:
-    invariant 0 <= self.most < 0x1000000000000 and 1000 <= self.idle < 0x1000000000000
+    invariant 0 <= self.most < 0x1000000000000 and time.second <= self.idle
     invariant all(textproto.isName(p) for p in self.protocols)
 
 # Frames, in which messages travel
@@ -141,7 +141,7 @@ fn isCode(code: int) -> bool:
 
 # With no other sites, messages of up to 1 MiB, and 30 seconds.
 fn on(to: Handler) -> Upgrade:
-    return Upgrade(to, [], [], 1048576, 30000)
+    return Upgrade(to, [], [], 1048576, 30 * time.second)
 
 # What is wrong with a request, as a status, or None if it can become a WebSocket.
 fn refusal(r: http.Request, origins: List[Bytes]) -> Option[int]:
@@ -183,10 +183,10 @@ fn chosen(own: List[Bytes], offered: Option[Bytes]) -> Bytes:
 
 # Connects to an address such as "wss://example.com/live", talks as the handler does, and
 # returns when that is done. The handler gets the request that was sent. It fails if there is
-# no connection within so many milliseconds, and with Refused if the server does not know
+# no connection within so much time, and with Refused if the server does not know
 # WebSocket or does not want to.
-fn visit(to: url.Url, h: Handler, ms: int) -> Result[Void, errors.Problem]:
-    require url.isSound(to) and 0 < ms < 0x100000000
+fn visit(to: url.Url, h: Handler, limit: time.Duration) -> Result[Void, errors.Problem]:
+    require url.isSound(to)
     ensure result is Ok or errors.possible(result.why)
 
 # masked says that the frame has to hide its data with a key, as those of clients do and

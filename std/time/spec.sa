@@ -1,13 +1,187 @@
-# The clock, dates, and lengths of time.
+# Moments and lengths of time, both exact to the nanosecond, the clock, and dates.
+#
+# time.now() + 5 * time.second is a Time, and time.now() - began a Duration. An int is
+# neither of the two, and none of them is taken for the other. No sum is too large: what
+# would lie beyond the end of the calendar is its last moment, and what would be longer
+# than the longest Duration is that one.
 
+use std.cmp
 use std.errors
+use std.ops
 use std.strconv
 
-pub const endOfTime = 9007199254740992  # every time, in milliseconds since 1970, is less than this
+const giga = 1000000000  # nanoseconds of a second
+
+# Lengths of time
+
+# At most about 292 years, ahead or back.
+pub type Duration(nanos: int) implements cmp.Ordered, ops.Minus, ops.Negative, ops.Over, ops.Plus, ops.Quotient, ops.Rest, ops.Times:
+    invariant -mostNanos <= self.nanos <= mostNanos
+
+    fn before(self, b: Duration) -> bool:
+        return self.nanos < b.nanos
+
+    fn plus(self, b: Duration) -> Duration:
+        return lasting(self.nanos + b.nanos)
+
+    fn minus(self, b: Duration) -> Duration:
+        return lasting(self.nanos - b.nanos)
+
+    fn negative(self) -> Duration:
+        return Duration(-self.nanos)
+
+    fn times(self, n: int) -> Duration:
+        return lasting(self.nanos * n)
+
+    # One of n equal parts, rounded down.
+    fn quotient(self, n: int) -> Duration:
+        require 0 < n
+        return Duration(self.nanos // n)
+
+    # How often b fits in: d // time.millisecond is how many milliseconds d has.
+    fn quotient(self, b: Duration) -> int:
+        require zero < b
+        return self.nanos // b.nanos
+
+    # What is left then.
+    fn rest(self, b: Duration) -> Duration:
+        require zero < b
+        return Duration(self.nanos % b.nanos)
+
+    # The same with a fraction: d / time.second is how many seconds d has.
+    fn over(self, b: Duration) -> float:
+        return float(self.nanos) / float(b.nanos)
+
+const mostNanos = 0x7fffffffffffffff
+
+pub const zero = Duration(0)
+pub const nanosecond = Duration(1)
+pub const microsecond = Duration(1000)
+pub const millisecond = Duration(1000000)
+pub const second = Duration(giga)
+pub const minute = Duration(60 * giga)
+pub const hour = Duration(3600 * giga)
+pub const day = Duration(86400 * giga)
+pub const longest = Duration(mostNanos)  # a limit that never comes
+
+# What every Duration is that code has.
+pub fn isDuration(d: Duration) -> bool:
+    return -mostNanos <= d.nanos <= mostNanos
+
+# The length of so many nanoseconds, or the longest one there is, ahead or back.
+pub fn lasting(nanos: int) -> Duration:
+    return Duration(within(nanos, -mostNanos, mostNanos))
+
+pub fn within(n: int, least: int, most: int) -> int:
+    return least if n < least else most if n > most else n
+
+# Moments
+
+# So many seconds since 1970-01-01 00:00 UTC, and nanoseconds after these. It lies in one
+# of the years from 1 to 9999.
+pub type Time(seconds: int, nanos: int) implements cmp.Ordered, ops.Minus, ops.Plus:
+    invariant firstSecond <= self.seconds <= lastSecond and 0 <= self.nanos < 1000000000
+
+    # All its nanoseconds since 1970.
+    pub fn total(self) -> int:
+        return self.seconds * giga + self.nanos
+
+    fn before(self, b: Time) -> bool:
+        return self.seconds < b.seconds or self.seconds == b.seconds and self.nanos < b.nanos
+
+    fn plus(self, d: Duration) -> Time:
+        return ofTotal(self.total() + d.nanos)
+
+    fn minus(self, d: Duration) -> Time:
+        return ofTotal(self.total() - d.nanos)
+
+    fn minus(self, b: Time) -> Duration:
+        return lasting(self.total() - b.total())
+
+const firstSecond = -62135596800  # 0001-01-01 00:00:00
+const lastSecond = 253402300799  # 9999-12-31 23:59:59
+
+pub const epoch = Time(0, 0)  # 1970-01-01 00:00 UTC
+pub const first = Time(firstSecond, 0)
+pub const last = Time(lastSecond, giga - 1)
+
+# What every Time is that code has.
+fn isTime(t: Time) -> bool:
+    return firstSecond <= t.seconds <= lastSecond and 0 <= t.nanos < giga
+
+# The moment so many nanoseconds after 1970 began, or the first or the last one there is.
+pub fn ofTotal(nanos: int) -> Time:
+    n = within(nanos, firstSecond * giga, lastSecond * giga + giga - 1)
+    return Time(n // giga, n % giga)
+
+pub fn isInReach(nanos: int) -> bool:
+    return firstSecond * giga <= nanos < lastSecond * giga + giga
+
+pub law thereAndBack(t: Time, d: Duration):
+    require isTime(t) and isInReach(t.total() + d.nanos) and -longest <= d <= longest
+    ensure (t + d) - t == d and (t + d) - d == t
+
+pub law betweenThem(t: Time, u: Time):
+    require isTime(t) and isTime(u) and -longest < t - u < longest
+    ensure u + (t - u) == t
+
+pub law laterByMore(t: Time, d: Duration):
+    require isTime(t) and t < last and zero < d
+    ensure t < t + d
+
+# Whoever comes first has the smaller total, and nobody shares one.
+pub law earlier(t: Time, u: Time):
+    require isTime(t) and isTime(u)
+    ensure (t < u) == (t.total() < u.total())
+
+pub law sameTotal(t: Time, u: Time):
+    require isTime(t) and isTime(u) and t.total() == u.total()
+    ensure t == u
+
+# How many whole units have passed since 1970 began, as many formats and other programs
+# count time: unix(t, time.second), or with time.millisecond.
+fn unix(t: Time, unit: Duration) -> int:
+    require isUnit(unit)
+    return t.total() // unit.nanos
+
+# The moment after so many of them.
+fn ofUnix(n: int, unit: Duration) -> Time:
+    require isUnit(unit)
+    return ofTotal(n * unit.nanos)
+
+# A second, or a part of one that 1000 or 1000000 of make one.
+pub fn isUnit(d: Duration) -> bool:
+    return d == second or d == millisecond or d == microsecond
+
+pub law unixComesBack(n: int, unit: Duration):
+    require isUnit(unit) and isInReach(n * unit.nanos)
+    ensure unix(ofUnix(n, unit), unit) == n
+
+pub law unixKeeps(t: Time, unit: Duration):
+    require isUnit(unit) and isTime(t) and t.nanos % unit.nanos == 0
+    ensure ofUnix(unix(t, unit), unit) == t and (unit == second implies unix(t, unit) == t.seconds)
+
+# The start of the unit in which t lies.
+fn floor(t: Time, unit: Duration) -> Time:
+    require isUnit(unit)
+    return Time(t.seconds, t.nanos - t.nanos % unit.nanos)
+
+# Clocks
+
+fn now() -> Time:
+    ensure epoch <= result
+
+# What a clock shows that only measures how long something takes: the time since some
+# moment ahead of the start of the program. It never goes back, also when somebody sets
+# the time, so time.ticks() - began is what has passed since began = time.ticks().
+fn ticks() -> Duration:
+    ensure zero <= result
+
+# Goes on when so much time has passed, which is at once if d is not above zero.
+fn sleep(d: Duration) -> Result[Void, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
 
 # Dates
-
-pub const dayLength = 86400000  # milliseconds
 
 pub type Date(year: int, month: int, day: int)
 
@@ -64,22 +238,35 @@ fn weekday(n: int) -> int:
     require firstDay <= n <= lastDay
     return (n + 4) % 7
 
-# A moment as clocks and calendars show it at a place that is offset minutes
-# ahead of UTC.
+# A moment as clocks and calendars show it at a place that is offset ahead of UTC, such as
+# 2 * time.hour. nanos are those after the second.
 
-pub type Moment(date: Date, hour: int, minute: int, second: int, ms: int, offset: int)
+pub type Moment(date: Date, hour: int, minute: int, second: int, nanos: int, offset: Duration)
 
 fn isMoment(m: Moment) -> bool:
-    return isDate(m.date) and 0 <= m.hour < 24 and 0 <= m.minute < 60 and 0 <= m.second < 60 and 0 <= m.ms < 1000 and -1440 < m.offset < 1440
+    return isDate(m.date) and 0 <= m.hour < 24 and 0 <= m.minute < 60 and 0 <= m.second < 60 and 0 <= m.nanos < giga and isOffset(m.offset)
 
-# Milliseconds since 1970-01-01 00:00 UTC.
-fn unix(m: Moment) -> t: int:
+# Whole minutes, and less than a day.
+fn isOffset(d: Duration) -> bool:
+    return -day < d < day and d % minute == zero
+
+# The first or the last moment there is if the offset leads beyond it.
+fn timeOf(m: Moment) -> Time:
     require isMoment(m)
-    return dayNumber(m.date) * dayLength + ((m.hour * 60 + m.minute - m.offset) * 60 + m.second) * 1000 + m.ms
+    return ofTotal(secondOf(m) * giga + m.nanos)
 
-fn moment(t: int, offset: int) -> m: Moment:
-    require -1440 < offset < 1440 and (firstDay + 1) * dayLength <= t < lastDay * dayLength
-    ensure isMoment(m) and m.offset == offset and unix(m) == t
+# The seconds since 1970 of the second that m shows.
+fn secondOf(m: Moment) -> int:
+    require isMoment(m)
+    return dayNumber(m.date) * daySeconds + (m.hour * 60 + m.minute) * 60 + m.second - m.offset // second
+
+const daySeconds = 86400
+
+# Where the offset leads beyond the calendar, in its first or last day, UTC is shown.
+fn moment(t: Time, offset: Duration) -> m: Moment:
+    require isOffset(offset)
+    ensure isMoment(m) and timeOf(m) == t
+    ensure m.offset == (offset if firstSecond <= t.seconds + offset // second <= lastSecond else zero)
 
 # Moments as text
 
@@ -91,6 +278,7 @@ fn padded(n: int, width: int) -> Bytes:
         return ""
     return padded(n // 10, width - 1) + ['0' + n % 10]
 
+# The offset is in minutes here, as the text has it.
 fn offsetText(offset: int) -> Bytes:
     require -1440 < offset and offset < 1440
     if offset == 0:
@@ -98,10 +286,22 @@ fn offsetText(offset: int) -> Bytes:
     size = -offset if offset < 0 else offset
     return ("-" if offset < 0 else "+") + padded(size // 60, 2) + ":" + padded(size % 60, 2)
 
+# What follows the second: nothing, or three, six or nine digits after a point, the
+# fewest that say it all.
+fn fraction(nanos: int) -> Bytes:
+    require 0 <= nanos < giga
+    if nanos == 0:
+        return ""
+    if nanos % 1000000 == 0:
+        return "." + padded(nanos // 1000000, 3)
+    if nanos % 1000 == 0:
+        return "." + padded(nanos // 1000, 6)
+    return "." + padded(nanos, 9)
+
 # As in 2026-12-23T19:04:05.250Z or 2026-12-23T19:04:05+08:00.
 fn formatRfc3339(m: Moment) -> Bytes:
     require isMoment(m)
-    return padded(m.date.year, 4) + "-" + padded(m.date.month, 2) + "-" + padded(m.date.day, 2) + "T" + padded(m.hour, 2) + ":" + padded(m.minute, 2) + ":" + padded(m.second, 2) + ("" if m.ms == 0 else "." + padded(m.ms, 3)) + offsetText(m.offset)
+    return padded(m.date.year, 4) + "-" + padded(m.date.month, 2) + "-" + padded(m.date.day, 2) + "T" + padded(m.hour, 2) + ":" + padded(m.minute, 2) + ":" + padded(m.second, 2) + fraction(m.nanos) + offsetText(m.offset // minute)
 
 fn isDigits(s: Bytes) -> bool:
     return all('0' <= c <= '9' for c in s)
@@ -126,7 +326,7 @@ fn offsetOf(zone: Bytes) -> Option[int]:
         return None
     return Some((hours * 60 + minutes) * (-1 if zone[0] == '-' else 1))
 
-# A second may have any number of digits after the point. Those after the third
+# A second may have any number of digits after the point. Those after the ninth
 # are left out.
 fn parseRfc3339(s: Bytes) -> Option[Moment]:
     if len(s) < 20 or not isDigits(s[:4] + s[5:7] + s[8:10] + s[11:13] + s[14:16] + s[17:19]):
@@ -136,52 +336,41 @@ fn parseRfc3339(s: Bytes) -> Option[Moment]:
     end = digitsEnd(s, 20) if s[19] == '.' else 19
     if end == 20:
         return None
-    ms = strconv.number((s[20:end] + "000")[:3])
+    nanos = strconv.number((s[20:end] + "000000000")[:9])
     date = Date(strconv.number(s[:4]), strconv.number(s[5:7]), strconv.number(s[8:10]))
-    m = Moment(date, strconv.number(s[11:13]), strconv.number(s[14:16]), strconv.number(s[17:19]), ms, try offsetOf(s[end:]))
+    m = Moment(date, strconv.number(s[11:13]), strconv.number(s[14:16]), strconv.number(s[17:19]), nanos, (try offsetOf(s[end:])) * minute)
     return Some(m) if isMoment(m) else None
 
 pub law parseReadsFormat(m: Moment):
     require isMoment(m)
     ensure parseRfc3339(formatRfc3339(m)) == Some(m)
 
-# The same in microseconds since 1970, with six digits after the point where three do
-# not say it all, as in 2026-12-23T19:04:05.250125Z.
-fn formatRfc3339Micros(t: int, offset: int) -> Bytes:
-    require -1440 < offset < 1440 and (firstDay + 1) * dayLength <= t // 1000 < lastDay * dayLength
-    m = moment(t // 1000, offset)
-    if t % 1000 == 0:
-        return formatRfc3339(m)
-    return formatRfc3339(m)[:19] + "." + padded(m.ms, 3) + padded(t % 1000, 3) + offsetText(offset)
+# A Time as a text, which is of the same kind and in UTC, and back. fmt, JSON and the
+# other formats write it so.
+fn formatTime(t: Time) -> Bytes:
+    return formatRfc3339(moment(t, zero))
 
-# What parseRfc3339 reads, in microseconds since 1970. Digits after the sixth are left out.
-fn parseRfc3339Micros(s: Bytes) -> Option[int]:
-    m = try parseRfc3339(s)
-    return Some(unix(m) * 1000 + afterMillis(s))
+fn parseTime(s: Bytes) -> Option[Time]:
+    return Some(timeOf(try parseRfc3339(s)))
 
-# The microseconds that follow the last whole millisecond.
-fn afterMillis(s: Bytes) -> int:
-    if len(s) < 20 or s[19] != '.':
-        return 0
-    return strconv.number((s[20:digitsEnd(s, 20)] + "000000")[3:6])
-
-pub law parseReadsMicros(t: int, offset: int):
-    require -1440 < offset < 1440 and (firstDay + 1) * dayLength <= t // 1000 < lastDay * dayLength
-    ensure parseRfc3339Micros(formatRfc3339Micros(t, offset)) == Some(t)
+pub law timeComesBack(t: Time):
+    require isTime(t)
+    ensure parseTime(formatTime(t)) == Some(t)
 
 fn nameOf(names: Bytes, k: int) -> Bytes:
     require 0 <= k and 3 * k + 3 <= len(names)
     return names[3 * k:3 * k + 3]
 
 # As HTTP and mail write it: Wed, 23 Dec 2026 19:04:05 GMT.
-fn formatHttp(m: Moment) -> Bytes:
-    require isMoment(m) and m.offset == 0
+fn formatHttp(t: Time) -> Bytes:
+    require isTime(t)
+    m = moment(t, zero)
     return nameOf("SunMonTueWedThuFriSat", (dayNumber(m.date) + 4) % 7) + ", " + padded(m.date.day, 2) + " " + nameOf("JanFebMarAprMayJunJulAugSepOctNovDec", m.date.month - 1) + " " + padded(m.date.year, 4) + " " + padded(m.hour, 2) + ":" + padded(m.minute, 2) + ":" + padded(m.second, 2) + " GMT"
 
 # So it can stand in a header.
-pub law httpDateIsPlain(m: Moment):
-    require isMoment(m) and m.offset == 0
-    ensure all(' ' <= c <= '~' for c in formatHttp(m))
+pub law httpDateIsPlain(t: Time):
+    require isTime(t)
+    ensure all(' ' <= c <= '~' for c in formatHttp(t))
 
 # Dates further on
 
@@ -228,28 +417,29 @@ fn weekdayName(day: int) -> Bytes:
 fn pieceAt(layout: Bytes, i: int) -> piece: Bytes:
     require 0 <= i < len(layout)
     ensure isAt(layout, i, piece)
-    return longest(layout, i, [layout[i]], len(pieces()))
+    return longestPiece(layout, i, [layout[i]], len(pieces()))
 
 fn isAt(layout: Bytes, i: int, piece: Bytes) -> bool:
     return 0 <= i and len(piece) > 0 and layout[i:i + len(piece)] == piece
 
 # The longest of the first n pieces that stands at i, or best.
-fn longest(layout: Bytes, i: int, best: Bytes, n: int) -> piece: Bytes:
+fn longestPiece(layout: Bytes, i: int, best: Bytes, n: int) -> piece: Bytes:
     decreases n
     ensure isAt(layout, i, best) implies isAt(layout, i, piece)
     if n <= 0:
         return best
     p = pieces()[n - 1]
-    return longest(layout, i, p if len(p) > len(best) and isAt(layout, i, p) else best, n - 1)
+    return longestPiece(layout, i, p if len(p) > len(best) and isAt(layout, i, p) else best, n - 1)
 
 fn pieces() -> List[Bytes]:
-    return ["2006", "06", "January", "Jan", "01", "1", "02", "_2", "2", "002", "Monday", "Mon", "15", "03", "3", "04", "4", "05", "5", ".000", "PM", "pm", "Z07:00", "-07:00", "-0700"]
+    return ["2006", "06", "January", "Jan", "01", "1", "02", "_2", "2", "002", "Monday", "Mon", "15", "03", "3", "04", "4", "05", "5", ".000", "PM", "pm", "Z07:00", "-07:00", "-0700", ".000000", ".000000000"]
 
 fn shown(m: Moment, piece: Bytes) -> Bytes:
     require isMoment(m)
     hour = (m.hour + 11) % 12 + 1
-    size = -m.offset if m.offset < 0 else m.offset
-    sign = "-" if m.offset < 0 else "+"
+    offset = m.offset // minute
+    size = -offset if offset < 0 else offset
+    sign = "-" if offset < 0 else "+"
     if piece == "2006":
         return padded(m.date.year, 4)
     if piece == "06":
@@ -289,13 +479,17 @@ fn shown(m: Moment, piece: Bytes) -> Bytes:
     if piece == "5":
         return strconv.intText(m.second)
     if piece == ".000":
-        return "." + padded(m.ms, 3)
+        return "." + padded(m.nanos // 1000000, 3)
+    if piece == ".000000":
+        return "." + padded(m.nanos // 1000, 6)
+    if piece == ".000000000":
+        return "." + padded(m.nanos, 9)
     if piece == "PM":
         return "PM" if m.hour >= 12 else "AM"
     if piece == "pm":
         return "pm" if m.hour >= 12 else "am"
     if piece == "Z07:00":
-        return offsetText(m.offset)
+        return offsetText(offset)
     if piece == "-07:00":
         return sign + padded(size // 60, 2) + ":" + padded(size % 60, 2)
     if piece == "-0700":
@@ -319,53 +513,34 @@ fn format(m: Moment, layout: Bytes) -> Bytes:
 fn parse(s: Bytes, layout: Bytes) -> Option[Moment]:
     ensure result is None or isMoment(result.value) and format(result.value, layout) == s
 
-# Lengths of time, in milliseconds
+# Lengths of time as text
 
-pub const second = 1000
-pub const minute = 60000
-pub const hour = 3600000
+# As in "1h15m30.918s", "2m0s", "1.5s", "250ms", "1.5µs" and "0s".
+fn formatDuration(d: Duration) -> Bytes:
+    if d < zero:
+        return "-" + lengthText(-d.nanos)
+    return lengthText(d.nanos)
 
-# As in "1h15m30.918s", "2m0s", "1.5s", "250ms" and "0s".
-fn formatDuration(ms: int) -> Bytes:
-    if ms < 0:
-        return "-" + lengthText(-ms)
-    return lengthText(ms)
-
-fn lengthText(ms: int) -> Bytes:
-    if ms <= 0:
+fn lengthText(n: int) -> Bytes:
+    if n <= 0:
         return "0s"
-    if ms < second:
-        return strconv.intText(ms) + "ms"
-    hours = strconv.intText(ms // hour) + "h" if ms >= hour else ""
-    minutes = strconv.intText(ms % hour // minute) + "m" if ms >= minute else ""
-    return hours + minutes + strconv.intText(ms % minute // second) + partText(ms % second) + "s"
+    if n < 1000:
+        return strconv.intText(n) + "ns"
+    if n < 1000000:
+        return amountText(n, 1000, 3) + "µs"
+    if n < giga:
+        return amountText(n, 1000000, 6) + "ms"
+    seconds = n // giga
+    hours = strconv.intText(seconds // 3600) + "h" if seconds >= 3600 else ""
+    minutes = strconv.intText(seconds % 3600 // 60) + "m" if seconds >= 60 else ""
+    return hours + minutes + amountText(n % (60 * giga), giga, 9) + "s"
 
-# What follows the seconds, without zeros at its end.
-fn partText(ms: int) -> Bytes:
-    if ms % 1000 == 0:
-        return ""
-    if ms % 100 == 0:
-        return "." + padded(ms // 100, 1)
-    return "." + (padded(ms // 10, 2) if ms % 10 == 0 else padded(ms, 3))
-
-# The same for microseconds, as in "1m2.500125s", "1.5ms" and "250µs".
-fn formatDurationMicros(us: int) -> Bytes:
-    if us % 1000 == 0:
-        return formatDuration(us // 1000)
-    if us < 0:
-        return "-" + microsText(-us)
-    return microsText(us)
-
-fn microsText(us: int) -> Bytes:
-    require 0 < us
-    if us < 1000:
-        return strconv.intText(us) + "µs"
-    if us < 1000000:
-        return strconv.intText(us // 1000) + "." + withoutZeros(us % 1000, 3) + "ms"
-    ms = us // 1000
-    hours = strconv.intText(ms // hour) + "h" if ms >= hour else ""
-    minutes = strconv.intText(ms % hour // minute) + "m" if ms >= minute else ""
-    return hours + minutes + strconv.intText(us % 60000000 // 1000000) + "." + withoutZeros(us % 1000000, 6) + "s"
+# How many units of so many nanoseconds n has, with up to width places after a point.
+fn amountText(n: int, unit: int, width: int) -> Bytes:
+    require 0 <= n and 0 < unit and 0 <= width
+    if n % unit == 0:
+        return strconv.intText(n // unit)
+    return strconv.intText(n // unit) + "." + withoutZeros(n % unit, width)
 
 # n with zeros ahead of it, until it has width digits, and without those at its end.
 fn withoutZeros(n: int, width: int) -> Bytes:
@@ -375,38 +550,33 @@ fn withoutZeros(n: int, width: int) -> Bytes:
         return padded(n, width)
     return withoutZeros(n // 10, width - 1)
 
-# Reads what formatDuration writes, and any other row of numbers with the units
-# h, m, s, ms and µs or us, such as "90m" and "-1.5h". What is less than a
-# millisecond is left out. None if s is something else or longer than endOfTime.
-fn parseDuration(s: Bytes) -> r: Option[int]:
-    ensure r is None or -endOfTime <= r.value <= endOfTime
-    us = try parseDurationMicros(s)
-    return Some(-(-us // 1000) if us < 0 else us // 1000)
-
-# The same for microseconds, of which none is left out.
-fn parseDurationMicros(s: Bytes) -> r: Option[int]:
-    ensure r is None or -mostMicro <= r.value <= mostMicro
+# Reads what formatDuration writes, and any other row of numbers with the units h, m, s,
+# ms, µs or us, and ns, such as "90m" and "-1.5h". What is less than a nanosecond is left
+# out. None if s is something else or longer than the longest Duration.
+fn parseDuration(s: Bytes) -> Option[Duration]:
     i = 1 if s != "" and (s[0] == '+' or s[0] == '-') else 0
     if s[i:] == "0":
-        return Some(0)
+        return Some(zero)
     if i >= len(s):
         return None
     total = try sumFrom(s, i, 0)
-    return Some(-total if s[0] == '-' else total)
+    return Some(lasting(-total if s[0] == '-' else total))
 
-const mostMicro = 9007199254740992000  # endOfTime in microseconds
+pub law durationComesBack(d: Duration):
+    require isDuration(d)
+    ensure parseDuration(formatDuration(d)) == Some(d)
 
-# A number with its unit, in microseconds, and where it ends.
+# A number with its unit, in nanoseconds, and where it ends.
 type Length(amount: int, end: int)
 
 # What all lengths from i on add up to, after those that make sum.
 fn sumFrom(s: Bytes, i: int, sum: int) -> r: Option[int]:
     decreases len(s) - i
-    ensure r is None or sum <= r.value and (sum > mostMicro or r.value <= mostMicro)
+    ensure r is None or sum <= r.value and (sum > mostNanos or r.value <= mostNanos)
     if i >= len(s):
         return Some(sum)
     one = lengthAt(s, i)
-    if one is None or i < 0 or sum + one.value.amount > mostMicro:
+    if one is None or i < 0 or sum + one.value.amount > mostNanos:
         return None
     return sumFrom(s, one.value.end, sum + one.value.amount)
 
@@ -436,36 +606,38 @@ fn firstDigits(digits: Bytes, n: int) -> r: int:
         return 0
     return firstDigits(digits, n - 1) * 10 + (digits[n - 1] - '0' if n <= len(digits) and strconv.isDigit(digits[n - 1]) else 0)
 
-# How long the unit is that stands at i, in microseconds, or 0 if none does.
+# How many nanoseconds the unit has that stands at i, or 0 if none does.
 fn unitAt(s: Bytes, i: int) -> int:
     if i < 0 or i >= len(s):
         return 0
     if s[i] == 'h':
-        return 3600000000
+        return 3600000000000
     if s[i] == 'm':
-        return 1000 if i + 1 < len(s) and s[i + 1] == 's' else 60000000
-    if s[i] == 'u':
+        return 1000000 if i + 1 < len(s) and s[i + 1] == 's' else 60000000000
+    if s[i] == 'n':
         return 1 if i + 1 < len(s) and s[i + 1] == 's' else 0
-    if s[i] == 0xc2:  # the first byte of "µ"
-        return 1 if i + 2 < len(s) and s[i + 1] == 0xb5 and s[i + 2] == 's' else 0
-    return 1000000 if s[i] == 's' else 0
+    if s[i] == 'u':
+        return 1000 if i + 1 < len(s) and s[i + 1] == 's' else 0
+    if s[i] == 0xc2 or s[i] == 0xce:  # the first byte of "µ", or of the Greek "μ"
+        return 1000 if i + 2 < len(s) and s[i + 1] == (0xb5 if s[i] == 0xc2 else 0xbc) and s[i + 2] == 's' else 0
+    return giga if s[i] == 's' else 0
 
 # How many bytes that unit has.
 fn unitSize(s: Bytes, i: int) -> int:
     unit = unitAt(s, i)
-    if unit == 1:
+    if unit == 1000:
         return 2 if s[i] == 'u' else 3
-    return 2 if unit == 1000 else 1
+    return 2 if unit == 1 or unit == 1000000 else 1
 
 # Places and their clocks
 
 # A place where clocks change at certain moments, and what they show from each on.
 pub type Zone(name: Bytes, changes: List[Change])
 
-# offset is in minutes ahead of UTC, and short is what people there call that,
-# such as "CEST".
-pub type Change(at: int, offset: int, short: Bytes):
-    invariant -1440 < self.offset < 1440
+# From at on, the clocks are offset ahead of UTC, and short is what people there call
+# that, such as "CEST".
+pub type Change(at: Time, offset: Duration, short: Bytes):
+    invariant isOffset(self.offset)
 
 fn utc() -> Zone:
     ensure result == Zone("UTC", [])
@@ -484,34 +656,12 @@ fn isInOrder(z: Zone) -> bool:
 
 # What the clocks of the zone show at a time: the last change that is not after
 # it. Before the first one, and without any, that is UTC.
-fn changeAt(z: Zone, t: int) -> Change:
+fn changeAt(z: Zone, t: Time) -> Change:
     require isInOrder(z)
     return lastChange(z.changes, t, len(z.changes))
 
-fn lastChange(changes: List[Change], t: int, n: int) -> Change:
+fn lastChange(changes: List[Change], t: Time, n: int) -> Change:
     decreases n
     if n <= 0:
-        return Change(0, 0, "UTC")
+        return Change(epoch, zero, "UTC")
     return changes[n - 1] if changes[n - 1].at <= t else lastChange(changes, t, n - 1)
-
-# Milliseconds since 1970.
-fn now() -> int:
-    ensure 0 <= result < endOfTime
-
-# The same clock in microseconds, the finer of the two units in which this library
-# counts time. A number of them has Micros in its name wherever it stands.
-fn nowMicros() -> int:
-    ensure 0 <= result < endOfTime * 1000
-
-# Milliseconds on a clock that only measures how long something takes. It never
-# goes back, also when somebody sets the time.
-fn ticks() -> int:
-    ensure 0 <= result
-
-# This clock in microseconds.
-fn ticksMicros() -> int:
-    ensure 0 <= result
-
-fn sleep(ms: int) -> Result[Void, errors.Problem]:
-    require 0 <= ms
-    ensure result is Ok or errors.possible(result.why)

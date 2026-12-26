@@ -173,7 +173,7 @@ type Time(nanos: int) implements ops.Minus, ops.Plus:
         return Length(self.nanos - b.nanos)
 ```
 
-Now `now + 5 * second` is a `Time`, and `now - began > 30 * second` compares two lengths. Adding two times is refused, because `Time` has no `plus` that takes one.
+Now `now + 5 * second` is a `Time`, and `now - began > 30 * second` compares two lengths. Adding two times is refused, because `Time` has no `plus` that takes one. `Time` and `Duration` of [`std.time`](programs.md#time) are made this way, with sums that stop at the ends in place of the `require`.
 
 | Written | Runs | Which the type has with |
 | --- | --- | --- |

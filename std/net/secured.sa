@@ -4,12 +4,12 @@ use std.crypto.x509
 use std.errors
 use std.outside
 use std.strings
-use std.syscall
+use std.time
 
 # Connections with TLS, for one coroutine each.
 
 const piece = 65536  # how much is encrypted at once
-const greetTime = 30000  # how long the first messages may take, in milliseconds
+const greetTime = 30 * time.second  # how long the first messages may take
 
 pub impl SecureConn:
     line: Conn
@@ -98,11 +98,11 @@ pub impl SecureConn:
         outside.joinedOn(self.to, a, b)
         outside.joinedBytes(a, b)
 
-    pub impl setDeadline(mut self, at: int):
+    pub impl setDeadline(mut self, at: time.Time):
         self.line.setDeadline(at)
 
-    pub impl setTimeout(mut self, ms: int):
-        self.line.setTimeout(ms)
+    pub impl setTimeout(mut self, limit: time.Duration):
+        self.line.setTimeout(limit)
 
     pub impl localAddr(self) -> Addr:
         return self.line.localAddr()
@@ -198,7 +198,7 @@ pub impl SecureConn:
         trusted: List[x509.Cert] = []
         mut reply: Bytes = []
         mut data: Bytes = []
-        self.state.receive(came, trusted, syscall.now() // 1000, mut reply, mut data)
+        self.state.receive(came, trusted, time.now(), mut reply, mut data)
         self.ended = not (self.state.stage is Open)
         if len(reply) > 0:
             try self.line.put(reply)
@@ -249,9 +249,7 @@ fn greeted(take c: Conn, by: tls.Config) -> Result[SecureConn, errors.Problem]:
         assert all(len(k) == 32 for k in by.keys)
     mut before: Option[tls.Retry] = None
     mut came: Bytes = []
-    now = syscall.now() // 1000
-    proof:
-        assert 0 <= now and now < 0x1000000000000
+    now = time.now()
     while true:
         invariant before is None or len(before.value.said) <= 300
         n = try c.obtain(mut came, least, -1)
@@ -280,18 +278,18 @@ pub impl areFit(t: Terms) -> bool:
     assert ok == areFit(t)
     return ok
 
-pub impl dialSecureWith(address: Bytes, by: Terms, ms: int) -> Result[SecureConn, errors.Problem]:
+pub impl dialSecureWith(address: Bytes, by: Terms, limit: time.Duration) -> Result[SecureConn, errors.Problem]:
     match strings.cutLast(address, ":"):
         case Some(parts):
             mut c = try dial(address)
-            c.setTimeout(ms)
+            c.setTimeout(limit)
             proof:
                 did = acts
             made = securedWith(c, parts.before, by)
             proof:
                 outside.joined(did, acts[len(did):])
             mut safe = try made
-            safe.setDeadline(0)
+            safe.setDeadline(time.last)
             return Ok(safe)
         case None:
             proof:
@@ -321,9 +319,8 @@ fn greeting(take c: Conn, host: Bytes, by: Terms) -> Result[SecureConn, errors.P
         return Err(errors.UnknownHost)
     chance = rand.read(32)
     secret = rand.read(128)
-    now = syscall.now() // 1000
+    now = time.now()
     proof:
-        assert 0 <= now and now < 0x1000000000000
         assert areFit(by)
     mut first = tls.start(name, by.protocols.clone(), chance, secret)
     match by.ticket:
@@ -355,8 +352,8 @@ fn some(c: Conn) -> Result[Bytes, errors.Problem]:
     n = try c.obtain(mut came, piece, -1)
     return Ok(came) if n > 0 else Err(errors.Cut)
 
-fn agreeServer(take c: Conn, take given: tls.Tls, take first: Bytes, trusted: List[x509.Cert], now: int, keys: List[Bytes], ghost host: Bytes) -> Result[SecureConn, errors.Problem]:
-    require tls.isSound(given) and 0 <= now and now < 0x1000000000000 and all(len(k) == 32 for k in keys)
+fn agreeServer(take c: Conn, take given: tls.Tls, take first: Bytes, trusted: List[x509.Cert], now: time.Time, keys: List[Bytes], ghost host: Bytes) -> Result[SecureConn, errors.Problem]:
+    require tls.isSound(given) and all(len(k) == 32 for k in keys)
     ensure result.value.to == outside.secret(c.to.address, host, result.value.state.protocol) if result is Ok else errors.possible(result.why)
     mut state = given
     mut came = first
@@ -390,8 +387,8 @@ fn agreeServer(take c: Conn, take given: tls.Tls, take first: Bytes, trusted: Li
                 pass
         came = try some(c)
 
-fn agreeClient(take c: Conn, take given: tls.Tls, take first: Bytes, trusted: List[x509.Cert], now: int, id: Option[tls.Identity], ghost host: Bytes) -> Result[SecureConn, errors.Problem]:
-    require tls.isSound(given) and 0 <= now and now < 0x1000000000000 and (id is None or tls.isFit(id.value))
+fn agreeClient(take c: Conn, take given: tls.Tls, take first: Bytes, trusted: List[x509.Cert], now: time.Time, id: Option[tls.Identity], ghost host: Bytes) -> Result[SecureConn, errors.Problem]:
+    require tls.isSound(given) and (id is None or tls.isFit(id.value))
     ensure result.value.to == outside.secret(c.to.address, host, result.value.state.protocol) if result is Ok else errors.possible(result.why)
     mut state = given
     mut came = first

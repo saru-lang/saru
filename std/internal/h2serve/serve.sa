@@ -1,3 +1,4 @@
+use std.cmp
 use std.errors
 use std.internal.h2
 use std.net
@@ -5,7 +6,6 @@ use std.net.textproto
 use std.time
 
 const belowPiece = 65536
-const endOfTime = 9007199254740992
 
 # What a Line gets back from the owner.
 type Reply = LineData(data: Bytes) | LineEnd | LineAck
@@ -232,12 +232,10 @@ pub impl Duty:
             self.line.giveUp()
 
 # Reads what comes over the connection below, for the owner that decrypts it.
-fn readBelow(take c: net.Conn, sender: Sender[Ask], stop: Receiver[bool], poll: int, idle: int):
-    require 0 < poll and 0 < idle
+fn readBelow(take c: net.Conn, sender: Sender[Ask], stop: Receiver[bool], poll: time.Duration, idle: time.Duration):
     mut line = c
-    mut last = time.now()
+    mut last = time.ticks()
     while true:
-        invariant 0 <= last and last < time.endOfTime
         line.setTimeout(poll)
         mut buf: Bytes = []
         got = line.read(mut buf, belowPiece)
@@ -246,9 +244,7 @@ fn readBelow(take c: net.Conn, sender: Sender[Ask], stop: Receiver[bool], poll: 
                 if n == 0:
                     _ = sender.send(Ended)
                     return
-                last = time.now()
-                proof:
-                    assert 0 <= last and last < time.endOfTime
+                last = time.ticks()
                 sent = sender.send(Came(buf, true))
                 match sent:
                     case Ok:
@@ -257,15 +253,15 @@ fn readBelow(take c: net.Conn, sender: Sender[Ask], stop: Receiver[bool], poll: 
                         return
             case Err(why):
                 if why is TimedOut:
-                    halted = stop.receive(0)
+                    halted = stop.receive(time.zero)
                     match halted:
                         case Ok(_):
                             return
                         case Err(problem):
                             if problem is Closed:
                                 return
-                    now = time.now()
-                    if now >= last and now - last >= idle:
+                    now = time.ticks()
+                    if now - last >= idle:
                         last = now
                         sent = sender.send(Quiet)
                         match sent:
@@ -341,11 +337,10 @@ fn flushWriters(mut streams: List[Stream], machine: h2.Machine):
                 pass
         i += 1
 
-fn writeOut(mut line: net.SecureConn, mut outgoing: Bytes, ms: int) -> bool:
-    require 0 < ms
+fn writeOut(mut line: net.SecureConn, mut outgoing: Bytes, limit: time.Duration) -> bool:
     if len(outgoing) == 0:
         return true
-    line.setTimeout(ms)
+    line.setTimeout(limit)
     data = outgoing.replace([])
     match line.write(data):
         case Ok:
@@ -397,11 +392,11 @@ fn handleAsk(
     mut last: int,
     mut outgoing: Bytes,
     mut line: net.SecureConn,
-    write: int,
+    write: time.Duration,
     limits: h2.Limits,
     take m: Ask
 ) -> Handled:
-    require 0 < write and 0 <= last and last <= machine.asked and machine.limits == limits
+    require 0 <= last and last <= machine.asked and machine.limits == limits
     ensure 0 <= last and last <= machine.asked
     ensure machine.limits == limits
     match take m:
@@ -701,7 +696,7 @@ fn handleAsk(
                 return Handled(false, [])
             return Handled(true, [])
 
-pub impl run[A: Answerer](take conn: net.SecureConn, whole: bool, limits: h2.Limits, idle: int, write: int, take a: A):
+pub impl run[A: Answerer](take conn: net.SecureConn, whole: bool, limits: h2.Limits, idle: time.Duration, write: time.Duration, take a: A):
     mut line = conn
     below = line.below()
     match take below:
@@ -715,15 +710,12 @@ fn runWith[A: Answerer](
     take belowConn: net.Conn,
     whole: bool,
     limits: h2.Limits,
-    idle: int,
-    write: int,
+    idle: time.Duration,
+    write: time.Duration,
     take a: A
 ):
-    require 0 < idle and 0 < write
     ensure true
-    mut poll = idle
-    if poll > 1000:
-        poll = 1000
+    poll = cmp.min(idle, time.second)
     out, inbox = channel[Ask](1024)
     stop, stopIn = channel[bool](1)
     readerSender = out.clone()
@@ -760,10 +752,10 @@ fn ownWith[A: Answerer](
     take out: Sender[Ask],
     take inbox: Receiver[Ask],
     limits: h2.Limits,
-    write: int,
+    write: time.Duration,
     take a: A
 ):
-    require 0 < write and machine.limits == limits
+    require machine.limits == limits
     mut streams: List[Stream] = []
     mut last = 0
     while true:

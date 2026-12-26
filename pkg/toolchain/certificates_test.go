@@ -19,6 +19,7 @@ use std.crypto.ed25519
 use std.crypto.rsa
 use std.crypto.x509
 use std.encoding.pem
+use std.time
 
 fn owner(kind: int, secret: Bytes) -> Option[x509.Private]:
     require len(secret) == 66
@@ -41,8 +42,8 @@ fn made(s: Bytes) -> Option[Bytes]:
     root = try owner(s[0], s[3:69])
     site = try owner(s[1], s[69:135])
     number = s[135:151].clone()
-    since = 1700000000
-    until = 4200000000 if s[2] % 2 == 1 else 2000000000
+    since = time.ofUnix(1700000000, time.second)
+    until = time.ofUnix(4200000000 if s[2] % 2 == 1 else 2000000000, time.second)
     mut hosts: List[Bytes] = []
     hosts.push("Example.org")
     hosts.push("*.example.org")
@@ -65,8 +66,8 @@ fn made(s: Bytes) -> Option[Bytes]:
     if x509.isOwner(site):
         out.append(x509.writeKey(site))
     mut gone: List[x509.Revoked] = []
-    gone.push(x509.Revoked(x509.numberText(s[183:199]), 1700000001))
-    gone.push(x509.Revoked([5], 1700000002))
+    gone.push(x509.Revoked(x509.numberText(s[183:199]), since + time.second))
+    gone.push(x509.Revoked([5], since + 2 * time.second))
     list = try x509.makeRevocations(gone, by, since, until, 7, s[151:183])
     out.append(pem.write(list, "X509 CRL"))
     # What this module reads itself.

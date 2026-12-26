@@ -73,7 +73,7 @@ func (w *deriver) writes(part int, f form, s *shape, x string) string {
 			x += ".clone()"
 		}
 		fallthrough
-	case wholeShape, truthShape, floatShape:
+	case wholeShape, truthShape, floatShape, timeShape, lengthShape:
 		return w.form(f) + ".of" + kinds[s.kind].name + "(" + x + ")"
 	case listShape, maybeShape:
 		return w.to(part, s) + w.helper(f, s) + "(" + x + ")"
@@ -116,7 +116,7 @@ func (w *deriver) reads(b *strings.Builder, part, depth int, f form, s *shape, v
 		w.put(b, depth, "%s = try %s else why': Err(%s.within(%s, why'))", name, call, w.enc(), step)
 	}
 	switch s.kind {
-	case wholeShape, truthShape, floatShape, bytesShape:
+	case wholeShape, truthShape, floatShape, bytesShape, timeShape, lengthShape:
 		k := kinds[s.kind]
 		wanted := k.wanted
 		if s.most > 0 {
@@ -156,6 +156,10 @@ func (w *deriver) holds(f form, s *shape, x string) string {
 		return w.also(f, s, x, "")
 	case bytesShape:
 		return w.also(f, s, x, w.enc()+".inBytes("+x+")")
+	case timeShape:
+		return w.also(f, s, x, w.nameOf(s.mod, "isTime")+"("+x+")")
+	case lengthShape:
+		return w.also(f, s, x, w.nameOf(s.mod, "isDuration")+"("+x+")")
 	case listShape, maybeShape:
 		return "held" + w.helper(f, s) + "(" + x + ")"
 	}
@@ -184,7 +188,7 @@ func (w *deriver) fits(f form, s *shape, x string) string {
 		return "true"
 	}
 	switch s.kind {
-	case wholeShape, truthShape, floatShape, bytesShape:
+	case wholeShape, truthShape, floatShape, bytesShape, timeShape, lengthShape:
 		return w.also(f, s, x, "")
 	case listShape, maybeShape:
 		return "sure" + w.helper(f, s) + "(" + x + ")"
@@ -195,7 +199,7 @@ func (w *deriver) fits(f form, s *shape, x string) string {
 // comesBack writes the steps that show it of x.
 func (w *deriver) comesBack(b *strings.Builder, depth int, f form, s *shape, x string) {
 	switch s.kind {
-	case wholeShape, truthShape, floatShape, bytesShape:
+	case wholeShape, truthShape, floatShape, bytesShape, timeShape, lengthShape:
 		w.put(b, depth, "assert %s.as%s() == Some(%s)", w.writes(inSpec, f, s, x), kinds[s.kind].name, x)
 	case listShape, maybeShape:
 		w.put(b, depth, "back%s(%s)", w.helper(f, s), x)
@@ -320,7 +324,7 @@ func (w *deriver) list(f form, s *shape, n string) {
 // simple refuses what a form cannot hold at a place.
 func (w *deriver) simple(f form, s *shape) {
 	switch s.kind {
-	case wholeShape, truthShape, floatShape, bytesShape:
+	case wholeShape, truthShape, floatShape, bytesShape, timeShape, lengthShape:
 		k := kinds[s.kind]
 		w.needs(f, s, k.what, "of"+k.name, "as"+k.name)
 	case listShape, maybeShape:
@@ -443,7 +447,7 @@ func (w *deriver) law(f form, s *shape, x string) string {
 	to := w.writes(inSpec, f, s, x)
 	out := ""
 	switch s.kind {
-	case wholeShape, truthShape, floatShape, bytesShape:
+	case wholeShape, truthShape, floatShape, bytesShape, timeShape, lengthShape:
 		return fmt.Sprintf("%s.as%s() == Some(%s)", to, kinds[s.kind].name, x)
 	case listShape, maybeShape:
 		out = fmt.Sprintf("of%s%s(%s) == Ok(%s)", w.helper(f, s), w.args, to, x)

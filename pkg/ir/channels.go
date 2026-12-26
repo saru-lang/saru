@@ -1,6 +1,7 @@
 package ir
 
 import (
+	"math"
 	"slices"
 
 	"github.com/saru-lang/saru/pkg/core"
@@ -57,7 +58,7 @@ func (l *lowering) talk(e *core.Expr) []*Value {
 	t := e.Args[0].Type
 	end := l.value(e.Args[0])[0]
 	var given []*Value
-	time, at, held := l.num(-1), 1, 0
+	time, at, held := l.num(math.MinInt64), 1, 0
 	if t.Kind == core.Sender {
 		given = l.value(e.Args[1])
 		held = l.keep(t.Elem, given)

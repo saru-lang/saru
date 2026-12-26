@@ -26,6 +26,7 @@ use std.net
 use std.net.http
 use std.strconv
 use std.syscall
+use std.time
 type Site(by: Share[Latest[http.Secure]], next: Share[http.Secure]) implements http.Handler:
     fn right(self, r: http.Request, a: http.Response) -> bool:
         return true
@@ -45,7 +46,7 @@ fn begin(first: http.Secure, next: http.Secure) -> int:
             out.push('\n')
             _ = syscall.put(1, out)
             by = Share(Latest(Share(first.clone())))
-            http.serveSecure(l, by.value, Site(by.clone(), Share(next.clone())), http.Limits(5000, 5000, 5000))
+            http.serveSecure(l, by.value, Site(by.clone(), Share(next.clone())), http.Limits(5 * time.second, 5 * time.second, 5 * time.second))
             return 0
         case Err(_):
             return 1

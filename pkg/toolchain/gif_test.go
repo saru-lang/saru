@@ -17,6 +17,7 @@ import (
 const gifs = `use std.image
 use std.image.gif
 use std.encoding.binary
+use std.time
 
 # Each file of the input is read and written again: first all pictures as they
 # are, with their times, and then the new file.
@@ -37,7 +38,7 @@ impl f(s: Bytes) -> Bytes:
                 out.push(film.rounds & 255)
                 out.push(len(film.frames) & 255)
                 for i in range(len(film.frames)):
-                    out.push(film.frames[i].ms // 10 & 255)
+                    out.push(film.frames[i].lasts // (10 * time.millisecond) & 255)
                     out.append(film.frames[i].picture.pixels)
                 if gif.isWritable(film):
                     again = gif.write(film)

@@ -17,6 +17,7 @@ import (
 )
 
 const channelHead = `
+use std.time
 type Job(id: int, share: int):
     invariant 0 <= self.share <= 100
 type Ask(n: int, reply: Sender[int])
@@ -58,10 +59,9 @@ fn f(inbox: Receiver[Job]) -> int:
         case None:
             return 0`,
 		"a promise after a time": `
-fn f(inbox: Receiver[Job], ms: int) -> int:
-    require ms >= 0
+fn f(inbox: Receiver[Job], limit: time.Duration) -> int:
     ensure 0 <= result <= 100
-    match inbox.receive(ms):
+    match inbox.receive(limit):
         case Ok(job):
             return job.share
         case Err(why):
@@ -115,10 +115,10 @@ func TestWrongChannelsAreRejected(t *testing.T) {
         assert job.share < 100 #!`, "unproved", ""},
 		{"no room", `fn f(n: int):
     _, _ = channel[int](n) #!`, "unproved", "the room for messages is not negative"},
-		{"a negative time", `fn f(inbox: Receiver[int], n: int):
-    _ = inbox.receive(n) #!`, "unproved", "the time to wait is not negative"},
-		{"a negative time to send", `fn f(out: Sender[int], n: int):
-    _ = out.send(1, n) #!`, "unproved", "the time to wait is not negative"},
+		{"a number as a limit", `fn f(inbox: Receiver[int], n: int):
+    _ = inbox.receive(n) #!`, "type", "a Duration of std.time such as 5 * time.second, found int"},
+		{"a moment as a limit to send", `fn f(out: Sender[int]):
+    _ = out.send(1, time.now()) #!`, "type", "a Duration of std.time such as 5 * time.second, found time.Time"},
 		{"a view as a message", `fn f(out: Sender[view List[int]]): #!
     pass`, "channel", "looks into memory"},
 		{"a view in a message", `type Look(xs: view List[int])
@@ -223,7 +223,8 @@ func TestNoChannelsInPromises(t *testing.T) {
 // that waits for one may wait for ever, or hear that there is none.
 func TestChannelsProveNothing(t *testing.T) {
 	t.Parallel()
-	const head = `
+	const head = `use std.time
+
 extern fn stops() -> int:
     ensure 1 == 2
     linux-arm64 = 1
@@ -275,8 +276,8 @@ fn hear(inbox: Receiver[Never]) -> int:
 		opened + "_ = inbox.receive()\nassert 1 == 2",
 		opened + "r = inbox.receive()\nassert r is Some",
 		opened + "r = inbox.receive()\nassert r is None",
-		opened + "_ = inbox.receive(5)\nassert 1 == 2",
-		opened + "r = inbox.receive(5)\nassert r is Ok",
+		opened + "_ = inbox.receive(time.second)\nassert 1 == 2",
+		opened + "r = inbox.receive(time.second)\nassert r is Ok",
 		opened + "_ = spawn hear(inbox)\nassert 1 == 2",
 		opened + "_ = hear(inbox)\nassert 1 == 2",
 		opened + "for _ in inbox:\n    pass\nassert 1 == 2",
@@ -358,7 +359,7 @@ fn sit(inbox: Receiver[int]) -> int:
     return n
 fn late(out: Sender[int], ms: int) -> int:
     if ms > 0:
-        _ = time.sleep(ms)
+        _ = time.sleep(ms * time.millisecond)
     return 1 if out.send(7) is Ok else 0
 fn busy(out: Sender[int]) -> int:
     mut n = 1
@@ -383,7 +384,7 @@ impl silence(kind: int) -> int:
     if kind == 3:
         _ = spawn sit(inbox)
         _ = spawn sit(inbox)
-        _ = inbox.receive(20)
+        _ = inbox.receive(20 * time.millisecond)
         return get(inbox)
     if kind == 4:
         _ = spawn late(out, 30)
@@ -392,7 +393,7 @@ impl silence(kind: int) -> int:
         _ = spawn busy(out)
         return get(inbox)
     if kind == 6:
-        return 7 if inbox.receive(30) is Err else 0
+        return 7 if inbox.receive(30 * time.millisecond) is Err else 0
     if kind == 7:
         _ = spawn get(inbox)
         return 7 if out.send(1) is Ok else 0
@@ -401,7 +402,7 @@ impl silence(kind: int) -> int:
         _ = spawn late(out, 0)
         return get(inbox)
     t = spawn sit(inbox)
-    _ = time.sleep(30)
+    _ = time.sleep(30 * time.millisecond)
     out.close()
     return 7 + t.wait()
 `
@@ -425,10 +426,11 @@ func TestSilence(t *testing.T) {
 }
 
 const lonely = `
+use std.time
 type Letter(back: Sender[List[int]], text: Bytes)
 
 fn told(inbox: Receiver[List[int]]) -> int:
-    match inbox.receive(1):
+    match inbox.receive(time.millisecond):
         case Ok(xs):
             return len(xs)
         case Err(_):
@@ -439,8 +441,8 @@ impl lonely(n: int) -> int:
     mut sum = 0
     for i in range(n):
         reply, back = channel[List[int]](1)
-        _ = reply.send([i, i, i], 0)
-        _ = out.send(Letter(reply, "never read".clone()), 0)
+        _ = reply.send([i, i, i], time.zero)
+        _ = out.send(Letter(reply, "never read".clone()), time.zero)
         got = told(back)
         none = told(back)
         if 0 <= sum <= 1000000 and 0 <= got <= 3 and none == 0:

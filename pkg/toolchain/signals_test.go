@@ -68,10 +68,10 @@ fn watched() -> int:
     blows = spawn storm(0)
     begun = time.ticks()
     for _ in range(5):
-        slept = time.sleep(100)
+        slept = time.sleep(100 * time.millisecond)
         if slept is Err:
             return 8
-    if time.ticks() - begun < 500:
+    if time.ticks() - begun < 500 * time.millisecond:
         return 9
     for i in range(60):
         invariant len(work) == 60 - i
@@ -90,7 +90,7 @@ impl f(n: int) -> int:
     out, inbox = channel[int](4)
     wanted = [signal.terminate, signal.userTwo()]
     passing = spawn passOn(wanted, out)
-    _ = time.sleep(50)
+    _ = time.sleep(50 * time.millisecond)
     if not tell("kill -TERM $PPID; sleep 0.1; kill -USR2 $PPID; sleep 0.1; kill -TERM $PPID"):
         return 12
     mut sum = 0

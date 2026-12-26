@@ -312,7 +312,7 @@ func (c *compiler) atomic(name string, at reg) {
 func (c *compiler) Clock() {
 	c.emit(0xD53BE040 | 1) // cntvct_el0
 	c.emit(0xD53BE000 | 2) // cntfrq_el0
-	c.Load(3, 1000000)
+	c.Load(3, 1000000000)
 	c.Udiv(0, 1, 2)
 	c.Msub(1, 0, 2, 1)
 	c.Mul(1, 1, 3)

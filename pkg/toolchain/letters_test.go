@@ -84,7 +84,7 @@ fn one(mut out: Bytes, kind: int, a: Bytes, b: Bytes):
     elif kind == 'd':
         match mail.parseDate(a):
             case Some(m):
-                strconv.appendInt(mut out, time.unix(m))
+                strconv.appendInt(mut out, time.unix(time.timeOf(m), time.millisecond))
                 out.push(1)
                 out.append(mail.formatDate(m))
             case None:
@@ -315,10 +315,12 @@ func TestLettersAreThoseOfGo(t *testing.T) {
 const jar = `use std.net.http.cookiejar
 use std.net.url
 use std.strings
+use std.time
 
 impl f(s: Bytes) -> Bytes:
     mut out: Bytes = []
     mut jar = cookiejar.new()
+    now = time.ofUnix(1766577600, time.second)
     lines = strings.split(s, '\n')
     for i in range(len(lines)):
         match strings.cut(lines[i], "\t"):
@@ -326,12 +328,12 @@ impl f(s: Bytes) -> Bytes:
                 match url.parse(c.before):
                     case Some(u):
                         if len(c.after) == 0:
-                            out.append(jar.header(u, 1766577600000))
+                            out.append(jar.header(u, now))
                             out.push('\n')
                         else:
                             mut given: List[Bytes] = []
                             given.push(c.after.clone())
-                            jar.add(u, given, 1766577600000)
+                            jar.add(u, given, now)
                     case None:
                         out.append("?")
             case None:

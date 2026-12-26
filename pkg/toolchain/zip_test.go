@@ -16,6 +16,7 @@ import (
 const zipReads = `use std.archive.zip
 use std.io
 use std.strconv
+use std.time
 
 impl f(s: Bytes) -> Bytes:
     mut out: Bytes = []
@@ -29,7 +30,7 @@ impl f(s: Bytes) -> Bytes:
                 out.push(' ')
                 strconv.appendInt(mut out, m.header.permissions)
                 out.push(' ')
-                strconv.appendInt(mut out, m.header.changed)
+                strconv.appendInt(mut out, time.unix(m.header.changed, time.millisecond))
                 out.push(' ')
                 out.append(m.header.comment)
                 out.push('\n')
@@ -188,14 +189,15 @@ func TestZipWritesForGo(t *testing.T) {
 
 const zipTwice = `use std.archive.zip
 use std.io
+use std.time
 
 impl f(s: Bytes) -> Bytes:
     if len(s) >= 0x1000000:
         return []
     mut to = zip.Packing.new(io.Buffer.new())
-    mut done = to.add(zip.Header("one", zip.File, 0o644, 1700000000000, ""), s)
+    mut done = to.add(zip.Header("one", zip.File, 0o644, time.ofUnix(1700000000, time.second), ""), s)
     done = to.finish()
-    done = to.add(zip.Header("two", zip.File, 0o600, 1700000000000, ""), s)
+    done = to.add(zip.Header("two", zip.File, 0o600, time.ofUnix(1700000000, time.second), ""), s)
     done = to.finish()
     if done is Err:
         return "not written".clone()

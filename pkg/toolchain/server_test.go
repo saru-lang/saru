@@ -46,7 +46,7 @@ impl Site:
     fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
         _ = self.seen.send(2 if r.path == "/quit" else 1)
         if r.path == "/slow":
-            _ = time.sleep(400)
+            _ = time.sleep(400 * time.millisecond)
         mut body: Bytes = []
         if r.path == "/large":
             for _ in range(1000000):
@@ -85,7 +85,7 @@ fn run(idle: int, read: int, write: int) -> int:
             seen, all_ = channel[int](100)
             t = spawn total(all_, l)
             all_.close()
-            http.serveWithin(l, Site(seen), http.Limits(idle, read, write))
+            http.serveWithin(l, Site(seen), http.Limits(idle * time.millisecond, read * time.millisecond, write * time.millisecond))
             return t.wait()
         case Err(_):
             return -1

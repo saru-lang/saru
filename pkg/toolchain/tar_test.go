@@ -16,6 +16,7 @@ const tarReads = `use std.archive.tar
 use std.errors
 use std.io
 use std.strconv
+use std.time
 
 impl f(s: Bytes) -> Bytes:
     mut out: Bytes = []
@@ -36,7 +37,7 @@ impl f(s: Bytes) -> Bytes:
                                 out.append(to)
                             case _:
                                 pass
-                        numbers = [one.header.permissions, one.header.changed, one.header.user, one.header.group, one.length]
+                        numbers = [one.header.permissions, time.unix(one.header.changed, time.millisecond), one.header.user, one.header.group, one.length]
                         for i in range(5):
                             out.push(' ')
                             strconv.appendInt(mut out, numbers[i])

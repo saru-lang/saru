@@ -1,0 +1,220 @@
+use std.errors
+use std.math.bits
+use std.syscall
+
+impl Duration:
+    pub impl before(self, b: Duration) -> bool:
+        return self.nanos < b.nanos
+
+    pub impl plus(self, b: Duration) -> Duration:
+        return added(self.nanos, b.nanos)
+
+    pub impl minus(self, b: Duration) -> Duration:
+        return added(self.nanos, -b.nanos)
+
+    pub impl negative(self) -> Duration:
+        return Duration(-self.nanos)
+
+    pub impl times(self, n: int) -> Duration:
+        return product(self.nanos, n)
+
+    pub impl quotient(self, n: int) -> Duration:
+        return Duration(self.nanos // n)
+
+    pub impl quotient(self, b: Duration) -> int:
+        return self.nanos // b.nanos
+
+    pub impl rest(self, b: Duration) -> Duration:
+        return Duration(self.nanos % b.nanos)
+
+    pub impl over(self, b: Duration) -> float:
+        return float(self.nanos) / float(b.nanos)
+
+    proof oneWay(self, b: Duration):
+        pass
+
+    proof leadsOn(self, b: Duration, c: Duration):
+        pass
+
+    proof decides(self, b: Duration):
+        pass
+
+fn added(a: int, b: int) -> Duration:
+    require -mostNanos <= a <= mostNanos and -mostNanos <= b <= mostNanos
+    ensure result == lasting(a + b)
+    if b >= 0:
+        return Duration(a + b if a <= mostNanos - b else mostNanos)
+    return Duration(a + b if a >= -mostNanos - b else -mostNanos)
+
+fn product(a: int, n: int) -> Duration:
+    require -mostNanos <= a <= mostNanos
+    ensure result == lasting(a * n)
+    if a == 0 or n == 0:
+        return zero
+    # Two numbers of up to 31 bits, which most are, need no division.
+    if -0x80000000 < n < 0x80000000 and -0x80000000 < a < 0x80000000:
+        return Duration(a * n)
+    if n < -mostNanos:
+        return Duration(mostNanos if a < 0 else -mostNanos)
+    size = n if n > 0 else -n
+    room = mostNanos // size
+    if -room <= a <= room:
+        proof:
+            fits(a, n, size, room)
+        return Duration(a * n)
+    proof:
+        overflows(a, n, size, room)
+    return Duration(mostNanos if (a > 0) == (n > 0) else -mostNanos)
+
+lemma fits(a: int, n: int, size: int, room: int):
+    require 0 < size and (n == size or n == -size) and room == mostNanos // size and -room <= a <= room
+    ensure -mostNanos <= a * n <= mostNanos
+    assert room * size <= mostNanos
+    if a >= 0:
+        assert a * size <= room * size
+    else:
+        assert -a * size <= room * size
+
+lemma overflows(a: int, n: int, size: int, room: int):
+    require 0 < size and (n == size or n == -size) and room == mostNanos // size and not -room <= a <= room
+    ensure a * n > mostNanos if (a > 0) == (n > 0) else a * n < -mostNanos
+    assert (room + 1) * size > mostNanos
+    if a > 0:
+        assert a * size >= (room + 1) * size
+    else:
+        assert -a * size >= (room + 1) * size
+
+impl Time:
+    pub impl before(self, b: Time) -> bool:
+        return self.seconds < b.seconds or self.seconds == b.seconds and self.nanos < b.nanos
+
+    pub impl plus(self, d: Duration) -> Time:
+        proof:
+            shifted(self.total(), d.nanos)
+        nanos = self.nanos + d.nanos % 1000000000
+        if nanos >= 1000000000:
+            return nearest(self.seconds + d.nanos // 1000000000 + 1, nanos - 1000000000)
+        return nearest(self.seconds + d.nanos // 1000000000, nanos)
+
+    pub impl minus(self, d: Duration) -> Time:
+        return self.plus(Duration(-d.nanos))
+
+    pub impl minus(self, b: Time) -> Duration:
+        apart = self.seconds - b.seconds
+        nanos = self.nanos - b.nanos
+        assert -1000000000 < nanos < 1000000000
+        proof:
+            assert self.total() - b.total() == apart * giga + nanos
+        if -9223372036 < apart < 9223372036:
+            return Duration(apart * 1000000000 + nanos)
+        if apart > 9223372037:
+            return longest
+        if apart < -9223372037:
+            return Duration(-mostNanos)
+        if apart > 0:
+            return added(9223372036000000000, (apart - 9223372036) * 1000000000 + nanos)
+        return added(-9223372036000000000, (apart + 9223372036) * 1000000000 + nanos)
+
+    proof oneWay(self, b: Time):
+        pass
+
+    proof leadsOn(self, b: Time, c: Time):
+        pass
+
+    proof decides(self, b: Time):
+        pass
+
+lemma shifted(total: int, d: int):
+    ensure total + d == total + d // giga * giga + d % giga
+    pass
+
+# The moment nanos after a second, or the first or the last one there is.
+fn nearest(seconds: int, nanos: int) -> Time:
+    require 0 <= nanos < giga
+    ensure result == ofTotal(seconds * giga + nanos)
+    if seconds < firstSecond:
+        proof:
+            decomposed(Time(firstSecond, 0))
+        return first
+    if seconds > lastSecond:
+        proof:
+            decomposed(Time(lastSecond, giga - 1))
+        return last
+    proof:
+        decomposed(Time(seconds, nanos))
+    return Time(seconds, nanos)
+
+lemma decomposed(t: Time):
+    require 0 <= t.nanos < giga
+    ensure t.total() // giga == t.seconds and t.total() % giga == t.nanos
+    bits.divided(t.total(), giga, t.seconds, t.nanos)
+
+proof thereAndBack(t: Time, d: Duration):
+    decomposed(t)
+    n = t.total() + d.nanos
+    assert ofTotal(n).total() == n
+
+proof betweenThem(t: Time, u: Time):
+    decomposed(t)
+
+proof laterByMore(t: Time, d: Duration):
+    n = within(t.total() + d.nanos, firstSecond * giga, lastSecond * giga + giga - 1)
+    assert ofTotal(n).total() == n
+    assert t.total() < last.total()
+
+proof earlier(t: Time, u: Time):
+    pass
+
+proof sameTotal(t: Time, u: Time):
+    decomposed(t)
+    decomposed(u)
+
+pub impl unix(t: Time, unit: Duration) -> int:
+    if unit == second:
+        proof:
+            decomposed(t)
+        return t.seconds
+    n = 1000000000 // unit.nanos
+    proof:
+        assert n * unit.nanos == giga
+        bits.divided(t.total(), unit.nanos, t.seconds * n + t.nanos // unit.nanos, t.nanos % unit.nanos)
+    return t.seconds * n + t.nanos // unit.nanos
+
+pub impl ofUnix(n: int, unit: Duration) -> Time:
+    if unit == second:
+        return nearest(n, 0)
+    parts = 1000000000 // unit.nanos
+    proof:
+        assert parts * unit.nanos == giga
+        assert n * unit.nanos == n // parts * giga + n % parts * unit.nanos
+    return nearest(n // parts, n % parts * unit.nanos)
+
+proof unixComesBack(n: int, unit: Duration):
+    t = ofUnix(n, unit)
+    assert t.total() == n * unit.nanos
+
+proof unixKeeps(t: Time, unit: Duration):
+    u = ofUnix(unix(t, unit), unit)
+    parts = giga // unit.nanos
+    assert parts * unit.nanos == giga
+    bits.divided(t.total(), unit.nanos, t.seconds * parts + t.nanos // unit.nanos, 0)
+    assert unix(t, unit) * unit.nanos == t.total()
+    decomposed(t)
+    assert u.total() == t.total()
+    sameTotal(t, u)
+
+pub impl floor(t: Time, unit: Duration) -> Time:
+    return Time(t.seconds, t.nanos - t.nanos % unit.nanos)
+
+pub impl isTime(t: Time) -> bool:
+    return firstSecond <= t.seconds and t.seconds <= lastSecond and 0 <= t.nanos and t.nanos < 1000000000
+
+pub impl now() -> Time:
+    n = syscall.now()
+    return Time(n // 1000000000, n % 1000000000)
+
+pub impl ticks() -> Duration:
+    return Duration(syscall.ticks())
+
+pub impl sleep(d: Duration) -> Result[Void, errors.Problem]:
+    return errors.done(syscall.sleep(d.nanos if d.nanos > 0 else 0))

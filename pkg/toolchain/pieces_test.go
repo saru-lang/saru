@@ -164,7 +164,7 @@ fn heard(address: Bytes, group: Bytes, to: Bytes) -> Result[Bytes, errors.Proble
     port = l.localAddr().port
     from = try net.listenPacket(to)
     try from.writeTo("to all", net.Addr(group.clone(), port))
-    l.setReadDeadline(time.now() + 2000)
+    l.setReadDeadline(time.now() + 2 * time.second)
     mut into: Bytes = []
     into.reserve(100)
     _ = try l.readFrom(mut into)

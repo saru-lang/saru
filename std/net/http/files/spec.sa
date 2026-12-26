@@ -36,11 +36,9 @@ use std.time
 # all: where "a" and "A" are the same file, as on most disks of macOS, another spelling goes
 # around the route that asks for it.
 #
-# fresh is for how many seconds a client need not ask again. With 0 it asks each time, and
+# fresh is for how long a client need not ask again. Below a second it asks each time, and
 # mostly learns that nothing has changed.
-type Directory(from: os.Root, fresh: int) implements stream.Handler:
-    invariant 0 <= self.fresh
-
+type Directory(from: os.Root, fresh: time.Duration) implements stream.Handler:
     # No request leads out of the directory: whatever a call looks at or reads is below it.
     fn serve(
         self, r: http.Request, client: net.Addr, mut talk: stream.Talk
@@ -80,12 +78,11 @@ fn hasOpened(file: int, done: List[outside.Act]) -> bool:
 # The same for any tree. It gives each file as a whole, so that is for files that fit into
 # the memory. They are known by their contents, because those of an archive in a program say
 # nothing of when they were changed.
-type Tree(from: fs.Tree, fresh: int) implements stream.Handler:
-    invariant 0 <= self.fresh
+type Tree(from: fs.Tree, fresh: time.Duration) implements stream.Handler
 
-# What is known of a file. changed is in milliseconds since 1970, or 0 if nobody knows. tag
+# What is known of a file. changed is time.epoch if nobody knows it. tag
 # is another one whenever the file is.
-type About(kind: Bytes, length: int, changed: int, tag: Bytes):
+type About(kind: Bytes, length: int, changed: time.Time, tag: Bytes):
     invariant 0 <= self.length and textproto.isText(self.kind) and textproto.isText(self.tag)
 
 # What a request gets, after RFC 9110: the file, some bytes of it, or that the client has it
@@ -95,12 +92,12 @@ type Choice = Whole | Part(from: int, to: int) | Same | Failed | Beyond
 
 # Fails if there is no such directory.
 fn directory(path: Bytes) -> Result[Directory, errors.Problem]:
-    ensure (result.value.from.path == path and result.value.fresh == 0)
+    ensure (result.value.from.path == path and result.value.fresh == time.zero)
         if result is Ok
         else errors.possible(result.why)
 
 fn tree(from: fs.Tree) -> Tree:
-    return Tree(from, 0)
+    return Tree(from, time.zero)
 
 # Whether a path in a tree can be asked for: none of its names is empty or "..", has a zero
 # or a "/" in it, or begins with ".".
@@ -154,21 +151,23 @@ fn isAmong(tag: Bytes, list: Bytes) -> bool:
         )
 
 # HTTP counts whole seconds.
-fn isNotAfter(changed: int, text: Bytes) -> bool:
+fn isNotAfter(changed: time.Time, text: Bytes) -> bool:
     at = time.parse(text, "Mon, 02 Jan 2006 15:04:05 GMT")
-    return isDate(changed) and at is Some and changed - changed % 1000 <= time.unix(at.value)
+    return isDate(changed)
+        and at is Some
+        and time.floor(changed, time.second) <= time.timeOf(at.value)
 
-fn isDate(changed: int) -> bool:
-    return 0 < changed < 253370764800000
+fn isDate(changed: time.Time) -> bool:
+    return time.epoch < changed
 
 fn isStill(condition: Option[Bytes], a: About) -> bool:
     return condition is None
         or condition.value == a.tag
         or isDate(a.changed) and condition.value == dateText(a.changed)
 
-fn dateText(changed: int) -> Bytes:
+fn dateText(changed: time.Time) -> Bytes:
     require isDate(changed)
-    return time.formatHttp(time.moment(changed, 0))
+    return time.formatHttp(changed)
 
 # The bytes that "bytes=0-99", "bytes=100-" or "bytes=-100", which is the last 100, mean.
 # Who asks for several parts, or in another way, gets the whole file.
@@ -215,8 +214,7 @@ fn kindOf(way: Bytes, start: Bytes) -> Bytes:
     return "text/plain; charset=utf-8" if strings.hasPrefix(kind, "text/") else kind
 
 # The headers for a file. nosniff keeps browsers from taking it for another kind.
-fn headersFor(a: About, fresh: int) -> List[textproto.Header]:
-    require 0 <= fresh
+fn headersFor(a: About, fresh: time.Duration) -> List[textproto.Header]:
     return [
         textproto.Header("ETag", a.tag),
         textproto.Header("Accept-Ranges", "bytes"),
@@ -225,6 +223,7 @@ fn headersFor(a: About, fresh: int) -> List[textproto.Header]:
     ]
         + ([textproto.Header("Last-Modified", dateText(a.changed))] if isDate(a.changed) else [])
 
-fn caching(fresh: int) -> Bytes:
-    require 0 <= fresh
-    return "max-age=" + strconv.intText(fresh) if fresh > 0 else "no-cache"
+fn caching(fresh: time.Duration) -> Bytes:
+    return "max-age=" + strconv.intText(fresh // time.second)
+        if fresh >= time.second
+        else "no-cache"

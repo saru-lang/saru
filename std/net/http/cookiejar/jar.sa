@@ -1,3 +1,4 @@
+use std.cmp
 use std.hash.fnv
 use std.net.netip
 use std.net.url
@@ -12,7 +13,7 @@ pub impl Jar:
     pub cookies: List[Cookie]
     pub shared: Suffixes
 
-    pub impl add(mut self, u: url.Url, lines: List[Bytes], at: int):
+    pub impl add(mut self, u: url.Url, lines: List[Bytes], at: time.Time):
         proof:
             assert self.shared == old(self).shared
         for i, line in lines:
@@ -23,7 +24,7 @@ pub impl Jar:
                 place(mut self.cookies, c.value, at)
             assert self.cookies == added(old(self).cookies, old(self).shared, u, lines[:i + 1], at)
 
-    pub impl header(self, u: url.Url, at: int) -> Bytes:
+    pub impl header(self, u: url.Url, at: time.Time) -> Bytes:
         mut cs: List[Cookie] = []
         for i, cookie in self.cookies:
             invariant cs == [c for c in self.cookies[:i] if isFor(c, u, at)]
@@ -229,7 +230,7 @@ impl hasColon(word: Bytes) -> bool:
             return true
     return false
 
-impl dateOf(s: Bytes) -> Option[int]:
+impl dateOf(s: Bytes) -> Option[time.Time]:
     words = strings.fieldsBy(s, isGap)
     mut numbers: List[int] = []
     mut months: List[int] = []
@@ -259,16 +260,16 @@ impl dateOf(s: Bytes) -> Option[int]:
         if not strconv.isNumber(clock[i]):
             return None
     m = time.Moment(time.Date(yearOf(numbers[1]), months[0], numbers[0]),
-        strconv.number(clock[0]), strconv.number(clock[1]), strconv.number(clock[2]), 0, 0)
-    return Some(time.unix(m)) if time.isMoment(m) else None
+        strconv.number(clock[0]), strconv.number(clock[1]), strconv.number(clock[2]), 0, time.zero)
+    return Some(time.timeOf(m)) if time.isMoment(m) else None
 
-impl end(parts: List[Pair], at: int) -> Option[int]:
+impl end(parts: List[Pair], at: time.Time) -> Option[time.Time]:
     seconds = attribute(parts, "max-age")
     if seconds is Some and strconv.isNumber(seconds.value):
         n = strconv.number(seconds.value)
-        return Some(at + 1000 * (n if n < longest else longest))
+        return Some(at + cmp.min(n * time.second, longest))
     if seconds is Some and len(seconds.value) >= 1 and seconds.value[:1] == "-" and strconv.isNumber(seconds.value[1:]):
-        return Some(0)
+        return Some(time.epoch)
     return dateOf(try attribute(parts, "expires"))
 
 impl isPlain(s: Bytes) -> bool:
@@ -278,7 +279,7 @@ impl isPlain(s: Bytes) -> bool:
             return false
     return true
 
-pub impl parse(line: Bytes, u: url.Url, at: int) -> Option[Cookie]:
+pub impl parse(line: Bytes, u: url.Url, at: time.Time) -> Option[Cookie]:
     raw = strings.split(line, ';')
     mut parts: List[Pair] = []
     for i, x in raw:
@@ -308,7 +309,7 @@ pub impl parse(line: Bytes, u: url.Url, at: int) -> Option[Cookie]:
         domain = u.host.clone()
     return Some(Cookie(first.name.clone(), first.value.clone(), domain, path, alone, secure, end(parts[1:], at)))
 
-pub impl isFor(c: Cookie, u: url.Url, at: int) -> bool:
+pub impl isFor(c: Cookie, u: url.Url, at: time.Time) -> bool:
     return (u.host == c.domain if c.alone else isWithin(u.host, c.domain)) and isBelow(u.path, c.path)
         and (u.scheme == "https" or not c.secure) and (c.until is None or at < c.until.value)
 
@@ -318,7 +319,7 @@ impl isSame(a: Cookie, b: Cookie) -> bool:
 impl rank(c: Cookie) -> int:
     return -len(c.path)
 
-fn place(mut cs: List[Cookie], c: Cookie, at: int):
+fn place(mut cs: List[Cookie], c: Cookie, at: time.Time):
     ensure cs == put(old(cs), c, at)
     if c.until is Some and c.until.value <= at:
         n = len(cs)
@@ -347,7 +348,7 @@ fn place(mut cs: List[Cookie], c: Cookie, at: int):
         if not found:
             cs.push(c.clone())
 
-proof staysHome(c: Cookie, u: url.Url, v: url.Url, line: Bytes, at: int):
+proof staysHome(c: Cookie, u: url.Url, v: url.Url, line: Bytes, at: time.Time):
     pass
 
 pub impl find(header: Bytes, name: Bytes) -> Option[Bytes]:
@@ -397,7 +398,7 @@ fn hasEquals(s: Bytes) -> bool:
             return true
     return false
 
-pub impl write(c: Cookie, at: int) -> Bytes:
+pub impl write(c: Cookie, at: time.Time) -> Bytes:
     mut out = c.name.clone()
     out.push('=')
     out.append(c.value)
@@ -411,7 +412,7 @@ pub impl write(c: Cookie, at: int) -> Bytes:
     match c.until:
         case Some(until):
             out.append("; Max-Age=")
-            seconds = (until - at) // 1000 if until > at else 0
+            seconds = (until - at) // time.second if until > at else 0
             strconv.appendInt(mut out, seconds)
         case None:
             pass
@@ -515,19 +516,19 @@ lemma attributesSay(path: Bytes, secure: bool, age: Option[Bytes]):
     else:
         assert attributes(path, secure, age) == second
 
-lemma endOf(ps: List[Pair], at: int, age: Bytes):
-    require 0 <= at < time.endOfTime and attribute(ps, "max-age") == Some(age)
-    require strconv.isNumber(age) and strconv.number(age) <= longest
-    ensure end(ps, at) == Some(at + 1000 * strconv.number(age))
+lemma endOf(ps: List[Pair], at: time.Time, age: Bytes):
+    require attribute(ps, "max-age") == Some(age)
+    require strconv.isNumber(age) and strconv.number(age) * time.second <= longest
+    ensure end(ps, at) == Some(at + strconv.number(age) * time.second)
     pass
 
-lemma endless(ps: List[Pair], at: int):
-    require 0 <= at < time.endOfTime and attribute(ps, "max-age") is None and attribute(ps, "expires") is None
+lemma endless(ps: List[Pair], at: time.Time):
+    require attribute(ps, "max-age") is None and attribute(ps, "expires") is None
     ensure end(ps, at) is None
     pass
 
-lemma parsed(line: Bytes, u: url.Url, at: int, ps: List[Pair], c: Cookie):
-    require isSound(c) and 0 <= at < time.endOfTime and c.alone and c.domain == u.host
+lemma parsed(line: Bytes, u: url.Url, at: time.Time, ps: List[Pair], c: Cookie):
+    require isSound(c) and c.alone and c.domain == u.host
     require u.scheme == "https" or not c.secure
     require ps == [pair(part) for part in strings.split(line, ';')] and strings.contains(line, "=") and len(ps) > 0
     require ps[0] == Pair(c.name, c.value) and attribute(ps[1:], "domain") is None and attribute(ps[1:], "path") == Some(c.path)
@@ -535,14 +536,14 @@ lemma parsed(line: Bytes, u: url.Url, at: int, ps: List[Pair], c: Cookie):
     ensure parse(line, u, at) == Some(c)
     assert isPlain(c.name) and isPlain(c.value) and c.name != "" and c.path[:1] == "/"
 
-lemma cookieOf(c: Cookie, u: url.Url, at: int, line: Bytes, parts: List[Bytes], age: Option[Bytes]):
-    require isSound(c) and 0 <= at < time.endOfTime and c.alone and c.domain == u.host
+lemma cookieOf(c: Cookie, u: url.Url, at: time.Time, line: Bytes, parts: List[Bytes], age: Option[Bytes]):
+    require isSound(c) and c.alone and c.domain == u.host
     require u.scheme == "https" or not c.secure
     require strings.split(line, ';') == parts and strings.contains(line, "=")
     require [pair(part) for part in parts] == [Pair(c.name, c.value)] + attributes(c.path, c.secure, age)
     require c.until is None and age is None
-        or c.until is Some and age is Some and strconv.isNumber(age.value) and strconv.number(age.value) <= longest
-            and c.until.value == at + 1000 * strconv.number(age.value)
+        or c.until is Some and age is Some and strconv.isNumber(age.value) and strconv.number(age.value) * time.second <= longest
+            and c.until.value == at + strconv.number(age.value) * time.second
     ensure parse(line, u, at) == Some(c)
     ps = [pair(part) for part in parts]
     rest = attributes(c.path, c.secure, age)
@@ -563,7 +564,7 @@ lemma cookieOf(c: Cookie, u: url.Url, at: int, line: Bytes, parts: List[Bytes], 
         assert attribute(rest, "secure") is None
     parsed(line, u, at, ps, c)
 
-proof writtenComesBack(c: Cookie, u: url.Url, at: int):
+proof writtenComesBack(c: Cookie, u: url.Url, at: time.Time):
     first = c.name + "=" + c.value
     path = " Path=" + c.path
     line = write(c, at)
@@ -592,8 +593,11 @@ proof writtenComesBack(c: Cookie, u: url.Url, at: int):
             assert [pair(part) for part in [first, path]] == [pair(first), pair(path)]
             cookieOf(c, u, at, line, [first, path], None)
     else:
-        n = (c.until.value - at) // 1000
+        n = (c.until.value - at) // time.second
         digitsArePlain(n, 8)
+        time.betweenThem(c.until.value, at)
+        assert n * time.second == c.until.value - at
+        assert at + n * time.second == c.until.value
         bareStays(strconv.digits(n))
         age = " Max-Age=" + strconv.digits(n)
         plainText(" Max-Age=", strconv.digits(n))

@@ -7,6 +7,7 @@ use std.net.textproto
 use std.net.url
 use std.outside
 use std.strings
+use std.time
 
 const idleMost = 32  # how many clients wait for the next requests
 const piece = 16384  # how much of a body is read at once
@@ -25,13 +26,13 @@ pub impl Proxy:
     to: url.Url
     behind: bool
     secure: bool
-    ms: int
+    limit: time.Duration
     most: int
     back: Sender[Idle]
     idle: Receiver[Idle]
 
-    represents Proxy(self.to, self.behind, self.secure, self.ms, self.most)
-    invariant isTarget(self.to) and 0 < self.ms and 0 <= self.most < 0x1000000000000
+    represents Proxy(self.to, self.behind, self.secure, self.limit, self.most)
+    invariant isTarget(self.to) and 0 <= self.most < 0x1000000000000
 
     pub impl serve(self, r: http.Request, client: net.Addr) -> http.Response:
         match take asked(self, r, client):
@@ -68,7 +69,7 @@ pub impl Proxy:
         match take fetched(mut c, e, self.most):
             case Ok(reply):
                 c.forget()
-                _ = self.back.send(Idle(c), 0)
+                _ = self.back.send(Idle(c), time.zero)
                 if not 100 <= reply.status < 1000:
                     return failed(502)
                 proof:
@@ -81,27 +82,27 @@ pub impl Proxy:
     # for whoever asked.
     fn taken(self) -> http.Client:
         ensure isPlain(result) and acts == []
-        match take self.idle.receive(0):
+        match take self.idle.receive(time.zero):
             case Ok(idle):
                 match take idle:
                     case Idle(client):
                         return client
             case Err(_):
-                return http.clientWith(0, self.ms, self.most, http.Direct, cookiejar.new())
+                return http.clientWith(0, self.limit, self.most, http.Direct, cookiejar.new())
 
-    fn of(to: url.Url, behind: bool, secure: bool, ms: int, most: int) -> Proxy:
-        require isTarget(to) and 0 < ms and 0 <= most < 0x1000000000000
-        ensure result == Proxy(to, behind, secure, ms, most)
+    fn of(to: url.Url, behind: bool, secure: bool, limit: time.Duration, most: int) -> Proxy:
+        require isTarget(to) and 0 <= most < 0x1000000000000
+        ensure result == Proxy(to, behind, secure, limit, most)
         back, idle = channel[Idle](idleMost)
-        return Proxy(to.clone(), behind, secure, ms, most, back, idle)
+        return Proxy(to.clone(), behind, secure, limit, most, back, idle)
 
 pub impl isTarget(to: url.Url) -> bool
 
 pub impl proxy(to: url.Url) -> Proxy:
-    return Proxy.of(to, false, false, 30000, 67108864)
+    return Proxy.of(to, false, false, 30 * time.second, 67108864)
 
-pub impl proxyWith(to: url.Url, behind: bool, secure: bool, ms: int, most: int) -> Proxy:
-    return Proxy.of(to, behind, secure, ms, most)
+pub impl proxyWith(to: url.Url, behind: bool, secure: bool, limit: time.Duration, most: int) -> Proxy:
+    return Proxy.of(to, behind, secure, limit, most)
 
 impl isOfConnection(h: textproto.Header) -> bool:
     return strings.equalFold(h.name, "connection")

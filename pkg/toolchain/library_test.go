@@ -441,6 +441,7 @@ func TestSumsAreThoseOfGo(t *testing.T) {
 const archives = `use std.compress.gzip
 use std.compress.zlib
 use std.io
+use std.time
 
 impl f(s: Bytes) -> Bytes:
     if len(s) == 0:
@@ -449,7 +450,7 @@ impl f(s: Bytes) -> Bytes:
     if s[0] == 'g':
         return gzip.write(rest)
     if s[0] == 'n':
-        return gzip.writeNamed(gzip.Header("a name", "a comment", 1000000000), rest)
+        return gzip.writeNamed(gzip.Header("a name", "a comment", time.ofUnix(1000000000, time.second)), rest)
     if s[0] == 'p':
         return inPieces(rest)
     if s[0] == 'z':
@@ -596,17 +597,17 @@ impl f(s: Bytes) -> Bytes:
     for i in range(6000):
         ms = i % 1000
         t = (i * 7919 * 1000003) % 7000000000 * 1000 + ms - 3000000000000
-        m = time.moment(t, 0 if i % 5 == 0 else i * 13 % 2800 - 1400)
+        m = time.moment(time.ofUnix(t, time.millisecond), time.zero if i % 5 == 0 else (i * 13 % 2800 - 1400) * time.minute)
         layout = layouts[i % len(layouts)].clone()
         text = time.format(m, layout)
         out.append(text)
         out.append(" = ")
         match time.parse(text, layout):
             case Some(back):
-                put(mut out, time.unix(back))
+                put(mut out, time.unix(time.timeOf(back), time.millisecond))
             case None:
                 out.append("none ")
-        length = time.formatDuration(ms * (i - 3000))
+        length = time.formatDuration(ms * (i - 3000) * time.millisecond)
         out.append(length)
         out.push('\n')
     for k in range(len(zones)):
@@ -615,13 +616,13 @@ impl f(s: Bytes) -> Bytes:
                 out.append("no zone")
             case Ok(z):
                 for i in range(400):
-                    c = time.changeAt(z, i * 5000000000 + 1)
-                    put(mut out, c.offset)
+                    c = time.changeAt(z, time.ofUnix(i * 5000000, time.second) + time.millisecond)
+                    put(mut out, c.offset // time.minute)
         out.push('\n')
     for k in range(len(lengths)):
         match time.parseDuration(lengths[k]):
-            case Some(ms):
-                put(mut out, ms)
+            case Some(d):
+                put(mut out, d.nanos)
             case None:
                 out.append("none")
         out.push('\n')
@@ -672,7 +673,7 @@ impl f(s: Bytes) -> Bytes:
 		if d, err := time.ParseDuration(s); err != nil {
 			want = append(want, "none")
 		} else {
-			want = append(want, fmt.Sprint(d.Milliseconds(), " "))
+			want = append(want, fmt.Sprint(d.Nanoseconds(), " "))
 		}
 	}
 	bad := 0

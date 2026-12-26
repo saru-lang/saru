@@ -1,3 +1,4 @@
+use std.cmp
 use std.errors
 use std.os
 use std.strings
@@ -53,22 +54,20 @@ pub impl isEnd(e: End) -> bool
 pub impl run(c: Command, input: Bytes) -> Result[Output, errors.Problem]:
     return runUntil(c, input, None)
 
-pub impl runWithin(c: Command, input: Bytes, ms: int) -> Result[Output, errors.Problem]:
-    return runUntil(c, input, Some(ms))
+pub impl runWithin(c: Command, input: Bytes, limit: time.Duration) -> Result[Output, errors.Problem]:
+    return runUntil(c, input, Some(limit))
 
-# How many milliseconds are left of a limit, or -1 if there is none.
-fn left(begun: int, limit: Option[int]) -> int:
-    require 0 <= begun and (limit is None or 0 <= limit.value < 0x1000000000000)
-    ensure -1 <= result < 0x1000000000000
+# How much is left of a limit, for syscall, or -1 if there is none.
+fn left(begun: time.Duration, limit: Option[time.Duration]) -> int:
+    ensure -1 <= result and (limit is None or 0 <= result)
     match limit:
         case None:
             return -1
-        case Some(ms):
-            passed = time.ticks() - begun
-            return ms if passed <= 0 else ms - passed if passed < ms else 0
+        case Some(whole):
+            rest = whole - (time.ticks() - begun)
+            return rest.nanos if rest > time.zero else 0
 
-fn runUntil(c: Command, input: Bytes, limit: Option[int]) -> Result[Output, errors.Problem]:
-    require limit is None or 0 <= limit.value < 0x1000000000000
+fn runUntil(c: Command, input: Bytes, limit: Option[time.Duration]) -> Result[Output, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
     ensure result is Err or isEnd(result.value.end)
     begun = time.ticks()
@@ -119,8 +118,7 @@ fn runUntil(c: Command, input: Bytes, limit: Option[int]) -> Result[Output, erro
                 p.closeInput()
 
 # Waits for the end of a program that has closed its pipes.
-fn endWithin(mut p: Process, begun: int, limit: Option[int]) -> Result[End, errors.Problem]:
-    require 0 <= begun and (limit is None or 0 <= limit.value < 0x1000000000000)
+fn endWithin(mut p: Process, begun: time.Duration, limit: Option[time.Duration]) -> Result[End, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
     ensure result is Err or isEnd(result.value)
     p.closeInput()
@@ -136,7 +134,7 @@ fn endWithin(mut p: Process, begun: int, limit: Option[int]) -> Result[End, erro
         if rest == 0:
             why = cutOff(mut p)
             return Err(why)
-        try time.sleep(rest if 0 <= rest < 5 else 5)
+        try time.sleep(cmp.min(rest * time.nanosecond, 5 * time.millisecond))
 
 # Kills a program for which there is no more time.
 fn cutOff(mut p: Process) -> errors.Problem:

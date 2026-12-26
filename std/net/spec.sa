@@ -12,6 +12,7 @@ use std.net.netip
 use std.outside
 use std.strconv
 use std.syscall
+use std.time
 
 # Where a socket is. ip has 4 bytes or 16, and none for a socket that is a file.
 pub type Addr(ip: Bytes, port: int):
@@ -78,7 +79,7 @@ pub interface Stream:
         ensure outside.dials(acts) == 0 and outside.sent(acts) == [data] and outside.areNoFiles(acts)
         ensure outside.delivered(acts) == data and outside.received(acts) == ""
 
-    fn setTimeout(mut self, ms: int):
+    fn setTimeout(mut self, limit: time.Duration):
         ensure acts == []
 
     fn closeWrite(mut self) -> Result[Void, errors.Problem]:
@@ -141,19 +142,19 @@ type Conn(id: int, readBy: int, writeBy: int, ghost to: outside.Line) implements
     fn write(self, data: Bytes) -> Result[Void, errors.Problem]:
         ensure acts == outside.said(self.to, data, result is Err)
 
-    # Reads and writes fail with TimedOut from this moment on, which is a time as
-    # time.now gives it, or 0 for never.
-    fn setDeadline(mut self, at: int):
+    # Reads and writes fail with TimedOut from this moment on. With time.last they never do.
+    fn setDeadline(mut self, at: time.Time):
         ensure self.id == old(self).id and self.to == old(self).to
 
-    fn setReadDeadline(mut self, at: int):
+    fn setReadDeadline(mut self, at: time.Time):
         ensure self.id == old(self).id and self.to == old(self).to
 
-    fn setWriteDeadline(mut self, at: int):
+    fn setWriteDeadline(mut self, at: time.Time):
         ensure self.id == old(self).id and self.to == old(self).to
 
-    # Does what setDeadline does, for a moment that is so many milliseconds away.
-    fn setTimeout(mut self, ms: int):
+    # Does what setDeadline does, for a moment that is so far away. Unlike that one, it stays
+    # so when somebody sets the time.
+    fn setTimeout(mut self, limit: time.Duration):
         ensure self.id == old(self).id and self.to == old(self).to
 
     # The same connection once more, for example to give one to what reads and one
@@ -223,10 +224,10 @@ type SecureConn(line: Conn, state: tls.Tls, early: Bytes, at: int, ended: bool, 
         ensure all(a is Came or a is Ended or a is Failed for a in acts)
         ensure outside.dials(acts) == 0 and not outside.hasSent(acts) and outside.isOn(self.to, acts)
 
-    fn setDeadline(mut self, at: int):
+    fn setDeadline(mut self, at: time.Time):
         ensure self.to == old(self).to
 
-    fn setTimeout(mut self, ms: int):
+    fn setTimeout(mut self, limit: time.Duration):
         ensure self.to == old(self).to
 
     fn localAddr(self) -> Addr:
@@ -292,7 +293,7 @@ type PacketConn(id: int, readBy: int):
         ensure result is Ok or errors.possible(result.why)
         ensure acts == [outside.Other]
 
-    fn setReadDeadline(mut self, at: int):
+    fn setReadDeadline(mut self, at: time.Time):
         ensure self.id == old(self).id
 
     # Has what is sent to a group, which is an address for that such as 239.1.2.3,
@@ -324,18 +325,15 @@ fn dial(address: Bytes) -> Result[Conn, errors.Problem]:
     ensure result.value.to == outside.plain(address) if result is Ok else errors.possible(result.why)
     ensure acts == outside.dialed(outside.plain(address), result is Err)
 
-# The same, but fails with TimedOut if there is no connection after so many
-# milliseconds. The addresses of a name share them, and to look the name up does
-# not count.
-fn dialWithin(address: Bytes, ms: int) -> Result[Conn, errors.Problem]:
-    require 0 < ms < 0x100000000
+# The same, but fails with TimedOut if there is no connection after so much time. The
+# addresses of a name share it, and to look the name up does not count.
+fn dialWithin(address: Bytes, limit: time.Duration) -> Result[Conn, errors.Problem]:
     ensure result.value.to == outside.plain(address) if result is Ok else errors.possible(result.why)
     ensure acts == outside.dialed(outside.plain(address), result is Err)
 
 # The same for a connection that comes from an address of this computer, such as
 # "192.168.1.5:0", where port 0 leaves the choice to the system.
-fn dialFrom(local: Bytes, address: Bytes, ms: int) -> Result[Conn, errors.Problem]:
-    require 0 < ms < 0x100000000
+fn dialFrom(local: Bytes, address: Bytes, limit: time.Duration) -> Result[Conn, errors.Problem]:
     ensure result.value.to == outside.plain(address) if result is Ok else errors.possible(result.why)
     ensure acts == outside.dialed(outside.plain(address), result is Err)
 
@@ -370,9 +368,9 @@ fn terms(protocols: List[Bytes]) -> Terms:
 fn areFit(t: Terms) -> bool:
     return tls.areNames(t.protocols) and (t.id is None or tls.isFit(t.id.value)) and (t.ticket is None or tls.isTicket(t.ticket.value))
 
-# Fails with TimedOut if the connection is not ready after so many milliseconds.
-fn dialSecureWith(address: Bytes, by: Terms, ms: int) -> Result[SecureConn, errors.Problem]:
-    require areFit(by) and 0 < ms < 0x100000000
+# Fails with TimedOut if the connection is not ready after so much time.
+fn dialSecureWith(address: Bytes, by: Terms, limit: time.Duration) -> Result[SecureConn, errors.Problem]:
+    require areFit(by)
     ensure result is Ok or errors.possible(result.why)
     ensure result is Err or result.value.to.safe
     ensure outside.dials(acts) == 1 and (result is Ok or outside.hasLost(acts))

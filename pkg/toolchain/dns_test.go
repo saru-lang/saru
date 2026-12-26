@@ -17,6 +17,7 @@ use std.net.dns
 use std.net.netip
 use std.strconv
 use std.strings
+use std.time
 
 fn show(mut out: Bytes, r: dns.Record):
     ensure true
@@ -43,7 +44,7 @@ impl f(s: Bytes) -> Bytes:
         for kind in kinds:
             out.append(name)
             out.append(": ")
-            match dns.ask(server, name, kind, 300):
+            match dns.ask(server, name, kind, 300 * time.millisecond):
                 case Ok(found):
                     for r in found:
                         show(mut out, r)

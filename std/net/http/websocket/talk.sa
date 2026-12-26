@@ -2,11 +2,12 @@ use std.crypto.rand
 use std.errors
 use std.net
 use std.net.http
+use std.time
 use std.unicode.utf8
 
-const waits = 1000  # after so many milliseconds the reader looks whether somebody still wants what comes
-const parting = 2000  # how long the other side has for its part of the end
-const writing = 30000  # how long a frame may take to be sent
+const waits = time.second  # after so long the reader looks whether somebody still wants what comes
+const parting = 2 * time.second  # how long the other side has for its part of the end
+const writing = 30 * time.second  # how long a frame may take to be sent
 const large = 65536  # how much is read at once
 
 pub impl Socket:
@@ -43,8 +44,8 @@ pub impl Speaker:
     pub impl send(self, m: Message) -> Result[Void, errors.Problem]:
         return self.asks.send(Say(m.clone()))
 
-    pub impl sendWithin(self, m: Message, ms: int) -> Result[Void, errors.Problem]:
-        return self.asks.send(Say(m.clone()), ms)
+    pub impl sendWithin(self, m: Message, limit: time.Duration) -> Result[Void, errors.Problem]:
+        return self.asks.send(Say(m.clone()), limit)
 
     pub impl share(self) -> Speaker:
         return Speaker(self.asks.clone())
@@ -219,13 +220,13 @@ fn converse(
     early: Bytes,
     server: bool,
     most: int,
-    idle: int,
+    idle: time.Duration,
     to: Handler,
     r: http.Request,
     client: net.Addr,
     protocol: Bytes
 ):
-    require 0 <= most and 0 < idle
+    require 0 <= most
     match line.below():
         case Err(_):
             pass
@@ -246,12 +247,10 @@ fn converse(
 
 # Reads what comes, and goes on only when the owner says so, so that nobody can fill the
 # memory with messages that the program does not take.
-fn listen(take below: net.Conn, asks: Sender[Ask], may: Receiver[bool], idle: int):
-    require 0 < idle
+fn listen(take below: net.Conn, asks: Sender[Ask], may: Receiver[bool], idle: time.Duration):
     mut c = below
-    mut quiet = 0
+    mut quiet = time.zero
     while true:
-        invariant 0 <= quiet <= idle
         c.setTimeout(waits)
         mut data: Bytes = []
         got = c.read(mut data, large)
@@ -260,20 +259,20 @@ fn listen(take below: net.Conn, asks: Sender[Ask], may: Receiver[bool], idle: in
                 if n == 0:
                     _ = asks.send(Gone)
                     return
-                quiet = 0
+                quiet = time.zero
                 told = asks.send(Came(data))
                 word = may.receive()
                 if told is Err or word is None:
                     drain(c)
                     return
             case Err(TimedOut):
-                word = may.receive(0)
+                word = may.receive(time.zero)
                 if word is Err:
                     if word.why is Closed:
                         return
-                quiet = quiet + waits if quiet < idle - waits else idle
+                quiet += waits
                 if quiet >= idle:
-                    quiet = 0
+                    quiet = time.zero
                     if asks.send(Quiet) is Err:
                         return
             case Err(_):

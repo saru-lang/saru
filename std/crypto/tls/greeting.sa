@@ -1,6 +1,8 @@
+use std.cmp
 use std.crypto.x509
 use std.encoding.binary
 use std.internal.suites
+use std.time
 
 # What becomes of the state with each message. The functions change it in place
 # and add to reply.
@@ -47,13 +49,13 @@ impl requested(r: Received, m: Bytes) -> Received:
             out.state.asks = Some(askKinds)
             return out
 
-impl untilOf(certificate: Bytes) -> int:
+impl untilOf(certificate: Bytes) -> time.Time:
     c = x509.read(certificate)
-    if c is Some and c.value.until >= 0:
+    if c is Some:
         return c.value.until
-    return 0
+    return time.epoch
 
-impl guest(r: Received, m: Bytes, must: bool, trusted: List[x509.Cert], now: int) -> Received:
+impl guest(r: Received, m: Bytes, must: bool, trusted: List[x509.Cert], now: time.Time) -> Received:
     mut out = r.clone()
     if len(m) < 8 or m[0] != 11 or m[4] != 0 or binary.big(m, 5, 3) != len(m) - 8:
         out.state.stage = Broken(Wrong)
@@ -78,7 +80,7 @@ impl guest(r: Received, m: Bytes, must: bool, trusted: List[x509.Cert], now: int
             out.state.stage = Broken(Untrusted(why))
             return out
 
-impl invitation(r: Received, m: Bytes, now: int) -> Received:
+impl invitation(r: Received, m: Bytes, now: time.Time) -> Received:
     mut out = r.clone()
     mut at = 0
     if len(m) > 13:
@@ -86,20 +88,15 @@ impl invitation(r: Received, m: Bytes, now: int) -> Received:
     if out.state.host == "" or at == 0 or at + 4 > len(m) or at + 4 + binary.big(m, at, 2) > len(m):
         out.state.stage = Broken(Wrong)
         return out
-    if now < 0 or now >= 0x2000000000000:
-        return out
     ticket = m[at + 2:at + 2 + binary.big(m, at, 2)]
     lasts = binary.big(m, 4, 4)
-    end = least(now + least(lasts, longestVisit), out.state.until)
+    end = cmp.min(now + cmp.min(lasts * time.second, longestVisit), out.state.until)
     s = out.state.ours.key.which()
     secret = derived(s, out.state.secret, "resumption", m[13:at], suites.width(s))
     tk = Ticket(out.state.host.clone(), s, secret, ticket.clone(), binary.big(m, 8, 4), now, end, out.state.key.clone(), out.state.peer.clone())
     if now < end and isTicket(tk):
         out.state.ticket = Some(tk)
     return out
-
-impl least(a: int, b: int) -> int:
-    return a if a < b else b
 
 fn isAmong(x: Bytes, xs: List[Bytes]) -> bool:
     ensure result == (x in xs)
@@ -109,7 +106,7 @@ fn isAmong(x: Bytes, xs: List[Bytes]) -> bool:
             return true
     return false
 
-fn takeCertificates(mut t: Tls, m: Bytes, trusted: List[x509.Cert], now: int, reply: Bytes, data: Bytes):
+fn takeCertificates(mut t: Tls, m: Bytes, trusted: List[x509.Cert], now: time.Time, reply: Bytes, data: Bytes):
     ensure Received(t, reply, data) == judged(Received(old(t), reply, data), m, trusted, now)
     if len(m) < 8 or m[0] != 11 or m[4] != 0 or binary.big(m, 5, 3) != len(m) - 8:
         t.stage = Broken(Wrong)
@@ -221,7 +218,7 @@ fn takeUpdate(mut t: Tls, mut reply: Bytes, m: Bytes, data: Bytes):
         t.ours = renewed(t.ours)
     t.theirs = renewed(t.theirs)
 
-fn takeMessage(mut t: Tls, mut reply: Bytes, m: Bytes, isLast: bool, trusted: List[x509.Cert], now: int, data: Bytes):
+fn takeMessage(mut t: Tls, mut reply: Bytes, m: Bytes, isLast: bool, trusted: List[x509.Cert], now: time.Time, data: Bytes):
     require isSound(t) and 4 <= len(m) < longest
     ensure Received(t, reply, data) == answer(Received(old(t), old(reply), data), m, isLast, trusted, now)
     if not isLast and (t.stage is Hello or t.stage is Repeat or t.stage is Finish or t.stage is Confirm):
@@ -270,7 +267,7 @@ fn takeRequested(mut t: Tls, m: Bytes, reply: Bytes, data: Bytes):
     t.seen = got.state.seen.clone()
     t.asks = got.state.asks.clone()
 
-fn takeGuest(mut t: Tls, m: Bytes, must: bool, trusted: List[x509.Cert], now: int, reply: Bytes, data: Bytes):
+fn takeGuest(mut t: Tls, m: Bytes, must: bool, trusted: List[x509.Cert], now: time.Time, reply: Bytes, data: Bytes):
     ensure Received(t, reply, data) == guest(Received(old(t), reply, data), m, must, trusted, now)
     got = guest(Received(t.clone(), reply.clone(), data.clone()), m, must, trusted, now)
     t.stage = got.state.stage.clone()
@@ -279,7 +276,7 @@ fn takeGuest(mut t: Tls, m: Bytes, must: bool, trusted: List[x509.Cert], now: in
     t.peer = got.state.peer.clone()
     t.until = got.state.until
 
-fn takeInvitation(mut t: Tls, m: Bytes, now: int, reply: Bytes, data: Bytes):
+fn takeInvitation(mut t: Tls, m: Bytes, now: time.Time, reply: Bytes, data: Bytes):
     require 4 <= len(m) < longest and isSound(t) and t.stage is Open
     ensure Received(t, reply, data) == invitation(Received(old(t), reply, data), m, now)
     got = invitation(Received(t.clone(), reply.clone(), data.clone()), m, now)

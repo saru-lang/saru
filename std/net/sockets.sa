@@ -1,13 +1,15 @@
+use std.cmp
 use std.errors
 use std.net.netip
 use std.outside
 use std.strconv
 use std.strings
 use std.syscall
+use std.time
 
 const least = 4096  # the least room to read into
 const noPlace = -49
-const dialTime = 30000  # milliseconds
+const dialTime = 30 * time.second
 const timedOut = -60
 const closed = -57
 
@@ -47,17 +49,17 @@ pub impl Listener:
                     return Err(errors.problem(-socket))
 
     pub impl receive(self) -> Option[Conn]:
-        mut pause = 5
+        mut pause = 5 * time.millisecond
         while true:
-            invariant 0 <= pause <= 1000 and all(a is outside.Other for a in acts)
+            invariant all(a is outside.Other for a in acts)
             match self.accept():
                 case Ok(c):
                     return Some(c)
                 case Err(why):
                     if why is Closed:
                         return None
-            _ = syscall.sleep(pause)
-            pause = pause * 2 if pause < 500 else 1000
+            _ = time.sleep(pause)
+            pause = cmp.min(2 * pause, time.second)
 
     pub impl shutdown(self):
         proof:
@@ -187,18 +189,18 @@ pub impl Conn:
                 return Err(errors.problem(-n))
         return Ok
 
-    pub impl setDeadline(mut self, at: int):
+    pub impl setDeadline(mut self, at: time.Time):
         self.setReadDeadline(at)
         self.writeBy = self.readBy
 
-    pub impl setReadDeadline(mut self, at: int):
-        self.readBy = ticksAt(at)
+    pub impl setReadDeadline(mut self, at: time.Time):
+        self.readBy = ticksAfter(at - time.now())
 
-    pub impl setWriteDeadline(mut self, at: int):
-        self.writeBy = ticksAt(at)
+    pub impl setWriteDeadline(mut self, at: time.Time):
+        self.writeBy = ticksAfter(at - time.now())
 
-    pub impl setTimeout(mut self, ms: int):
-        self.readBy = ticksAfter(ms)
+    pub impl setTimeout(mut self, limit: time.Duration):
+        self.readBy = ticksAfter(limit)
         self.writeBy = self.readBy
 
     pub impl tryClone(self) -> Result[Conn, errors.Problem]:
@@ -279,17 +281,13 @@ fn pull(socket: int, mut into: Bytes, count: int, until: int, listener: int) -> 
         if len(into) == 0:
             into = []
 
-# A moment of time.now as syscall.ticks counts it.
-fn ticksAt(at: int) -> int:
+# What syscall.ticks gives after so much time, or 0 for never if that is long.
+fn ticksAfter(limit: time.Duration) -> int:
     ensure 0 <= result
-    if at <= 0:
-        return 0
-    return ticksAfter(at - syscall.now())
-
-# The moment that is so many milliseconds away, or 0 for never if that is long.
-fn ticksAfter(ms: int) -> int:
-    ensure 0 <= result
-    return syscall.ticks() + ms if 0 < ms < syscall.most else 1 if ms <= 0 else 0
+    if limit <= time.zero:
+        return 1
+    now = syscall.ticks()
+    return now + limit.nanos if now < 0x4000000000000000 and limit.nanos < 0x4000000000000000 else 0
 
 pub impl PacketConn:
     id: int
@@ -360,8 +358,8 @@ pub impl PacketConn:
                 return Err(errors.problem(-n))
             _ = syscall.await(self.id, 1, 0, -1)
 
-    pub impl setReadDeadline(mut self, at: int):
-        self.readBy = ticksAt(at)
+    pub impl setReadDeadline(mut self, at: time.Time):
+        self.readBy = ticksAfter(at - time.now())
 
     pub impl localAddr(self) -> Addr:
         place = syscall.placeAt(self.id, false)
@@ -439,25 +437,24 @@ fn placesOf(host: Bytes, none: Bytes) -> List[Bytes]:
             return lookup(host)
 
 pub impl dial(address: Bytes) -> Result[Conn, errors.Problem]:
-    made = firstOf("", address, 0)
+    made = firstOf("", address, None)
     proof:
         acts += outside.dialed(outside.plain(address), made is Err)
     return made
 
-pub impl dialWithin(address: Bytes, ms: int) -> Result[Conn, errors.Problem]:
-    made = firstOf("", address, ms)
+pub impl dialWithin(address: Bytes, limit: time.Duration) -> Result[Conn, errors.Problem]:
+    made = firstOf("", address, Some(limit))
     proof:
         acts += outside.dialed(outside.plain(address), made is Err)
     return made
 
-pub impl dialFrom(local: Bytes, address: Bytes, ms: int) -> Result[Conn, errors.Problem]:
-    made = reachFrom(local, address, ms)
+pub impl dialFrom(local: Bytes, address: Bytes, limit: time.Duration) -> Result[Conn, errors.Problem]:
+    made = reachFrom(local, address, limit)
     proof:
         acts += outside.dialed(outside.plain(address), made is Err)
     return made
 
-fn reachFrom(local: Bytes, address: Bytes, ms: int) -> Result[Conn, errors.Problem]:
-    require 0 < ms < 0x100000000
+fn reachFrom(local: Bytes, address: Bytes, limit: time.Duration) -> Result[Conn, errors.Problem]:
     ensure result.value.to == outside.plain(address) if result is Ok else errors.possible(result.why)
     match parted(local):
         case Some(a):
@@ -465,34 +462,33 @@ fn reachFrom(local: Bytes, address: Bytes, ms: int) -> Result[Conn, errors.Probl
             places = placesOf(a.ip, here)
             if len(places) == 1:
                 if len(places[0]) == 4 or len(places[0]) == 16:
-                    return firstOf(syscall.place(places[0], a.port), address, ms)
+                    return firstOf(syscall.place(places[0], a.port), address, Some(limit))
             return Err(errors.Invalid)
         case None:
             return Err(errors.Invalid)
 
 # Connects to the first address of a host that takes the connection, for which
-# they share ms milliseconds. If ms is 0, each has the usual time. from is the
+# they share the limit. Without one, each has the usual time. from is the
 # place on this side, or "" for any.
-fn firstOf(from: Bytes, address: Bytes, ms: int) -> Result[Conn, errors.Problem]:
-    require 0 <= ms < 0x100000000
+fn firstOf(from: Bytes, address: Bytes, limit: Option[time.Duration]) -> Result[Conn, errors.Problem]:
     ensure result.value.to == outside.plain(address) if result is Ok else errors.possible(result.why)
     match parted(address):
         case Some(a):
             here: Bytes = [127, 0, 0, 1]
             places = placesOf(a.ip, here)
-            end = syscall.ticks() + ms
+            began = time.ticks()
             mut last = errors.problem(68)
             for i in range(len(places)):
                 invariant errors.possible(last)
-                now = syscall.ticks()
-                mut until = now + dialTime
-                if ms > 0:
-                    if now >= end:
+                mut share = dialTime
+                if limit is Some:
+                    left = limit.value - (time.ticks() - began)
+                    if left <= time.zero:
                         return Err(errors.TimedOut)
-                    until = now + 1 + (end - now) // (len(places) - i)
+                    share = left // (len(places) - i)
                 if len(places[i]) == 4 or len(places[i]) == 16:
                     place = syscall.place(places[i], a.port)
-                    match reachPlace(from, place, until, outside.plain(address)):
+                    match reachPlace(from, place, share, outside.plain(address)):
                         case Ok(c):
                             return Ok(c)
                         case Err(why):
@@ -501,12 +497,13 @@ fn firstOf(from: Bytes, address: Bytes, ms: int) -> Result[Conn, errors.Problem]
         case None:
             return Err(errors.Invalid)
 
-# Connects to a place before the clock reaches until. Now and then the system finds no port for this side that
+# Connects to a place within so much time. Now and then the system finds no port for this side that
 # is free, or takes the one that it connects to, so that the socket has itself as
 # the other side. Another attempt helps.
-fn reachPlace(from: Bytes, place: Bytes, until: int, ghost to: outside.Line) -> Result[Conn, errors.Problem]:
-    require len(place) > 0 and 0 < until
+fn reachPlace(from: Bytes, place: Bytes, limit: time.Duration, ghost to: outside.Line) -> Result[Conn, errors.Problem]:
+    require len(place) > 0
     ensure result.value.to == to if result is Ok else errors.possible(result.why)
+    until = ticksAfter(limit)
     for _ in range(3):
         id = syscall.dialAt(from, place, false)
         if id >= 0:
@@ -586,4 +583,4 @@ fn reachFile(path: Bytes) -> Result[Conn, errors.Problem]:
     if not isPath(path):
         return Err(errors.Invalid)
     place = syscall.placeOfFile(path)
-    return reachPlace("", place, syscall.ticks() + dialTime, outside.plain(path))
+    return reachPlace("", place, dialTime, outside.plain(path))
