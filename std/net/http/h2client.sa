@@ -4,12 +4,13 @@ use std.errors
 use std.internal.h2
 use std.net
 use std.net.netip
-use std.os
 use std.net.textproto
 use std.net.url
+use std.os
 use std.outside
 use std.strconv
 use std.strings
+use std.time
 
 const h2Streams = 100
 const h2Head = 65536
@@ -80,8 +81,8 @@ fn h2Limits() -> h2.Limits:
     return h2.Limits(h2Streams, h2Head, h2Body)
 
 # Opens the connection to host and port, with TLS when scheme is https.
-fn tlsLink(take c: net.Conn, scheme: Bytes, host: Bytes, terms: net.Terms, ms: int, ghost port: int) -> Result[Link, errors.Problem]:
-    require 0 < ms and net.areFit(terms) and c.to.protocol == ""
+fn tlsLink(take c: net.Conn, scheme: Bytes, host: Bytes, terms: net.Terms, limit: time.Duration, ghost port: int) -> Result[Link, errors.Problem]:
+    require net.areFit(terms) and c.to.protocol == ""
     ensure result is Err or isLink(result.value) and isUsable(result.value)
     ensure outside.dials(acts) == 0 and asks(acts) == [] and not outside.hasHeard(acts)
     ensure c.to != outside.plain(addressOf(Site(scheme, host, port))) or areAt(Site(scheme, host, port), acts)
@@ -91,7 +92,7 @@ fn tlsLink(take c: net.Conn, scheme: Bytes, host: Bytes, terms: net.Terms, ms: i
     if scheme != "https":
         return Ok(Clear(c))
     mut line = c
-    line.setTimeout(ms)
+    line.setTimeout(limit)
     mut safe = try net.securedWith(line, host, terms)
     if safe.protocol() == "h2":
         mut out: Bytes = []
@@ -118,8 +119,7 @@ fn tlsLink(take c: net.Conn, scheme: Bytes, host: Bytes, terms: net.Terms, ms: i
         return Ok(H2(safe, caller))
     return Ok(Sealed(safe))
 
-fn dialHost(host: Bytes, port: int, ms: int, ghost scheme: Bytes) -> Result[net.Conn, errors.Problem]:
-    require 0 < ms
+fn dialHost(host: Bytes, port: int, limit: time.Duration, ghost scheme: Bytes) -> Result[net.Conn, errors.Problem]:
     ensure isDialing(acts) and asks(acts) == [] and not outside.hasHeard(acts) and (result is Err or result.value.to.protocol == "")
     ensure areAt(Site(scheme, host, port), acts)
     ensure result is Err or result.value.to == outside.plain(addressOf(Site(scheme, host, port)))
@@ -128,7 +128,7 @@ fn dialHost(host: Bytes, port: int, ms: int, ghost scheme: Bytes) -> Result[net.
     mut address: Bytes = host.clone()
     address.push(':')
     strconv.appendInt(mut address, port)
-    made = net.dialWithin(address, ms if ms < 0x100000000 else 0xffffffff)
+    made = net.dialWithin(address, limit)
     proof:
         dialsThere(Site(scheme, host, port), made is Err)
     return made
@@ -297,8 +297,8 @@ fn readConnect(c: net.Conn) -> Result[Void, errors.Problem]:
     return Err(errors.Garbled)
 
 # What opens the connection for a call, through a proxy when there is one.
-fn dialTo(scheme: Bytes, host: Bytes, port: int, proxy: Option[url.Url], terms: net.Terms, ms: int) -> Result[Link, errors.Problem]:
-    require 0 < ms and net.areFit(terms) and 0 <= port < 65536 and (scheme == "http" or scheme == "https")
+fn dialTo(scheme: Bytes, host: Bytes, port: int, proxy: Option[url.Url], terms: net.Terms, limit: time.Duration) -> Result[Link, errors.Problem]:
+    require net.areFit(terms) and 0 <= port < 65536 and (scheme == "http" or scheme == "https")
     ensure result is Err or isLink(result.value) and isUsable(result.value)
     ensure isDialing(acts) and (proxy is Some or asks(acts) == [] and not outside.hasHeard(acts))
     ensure proxy is Some or areAt(Site(scheme, host, port), acts)
@@ -307,25 +307,25 @@ fn dialTo(scheme: Bytes, host: Bytes, port: int, proxy: Option[url.Url], terms: 
     ensure result is Ok or errors.possible(result.why)
     match proxy:
         case None:
-            c = try dialHost(host, port, ms, scheme)
+            c = try dialHost(host, port, limit, scheme)
             proof:
                 site = Site(scheme, host, port)
                 did = acts
                 assert areAt(site, did)
-            made = tlsLink(c, scheme, host, terms, ms, port)
+            made = tlsLink(c, scheme, host, terms, limit, port)
             proof:
                 areAtBoth(site, did, acts[len(did):])
             return made
         case Some(p):
-            mut c = try dialHost(p.host, portOf(p), ms, p.scheme)
+            mut c = try dialHost(p.host, portOf(p), limit, p.scheme)
             if p.scheme == "socks5":
-                c.setTimeout(ms)
+                c.setTimeout(limit)
                 try socksTalk(c, host, port, p.user)
-                return tlsLink(c, scheme, host, terms, ms, port)
+                return tlsLink(c, scheme, host, terms, limit, port)
             if p.scheme == "https":
                 if scheme == "https":
                     return Err(errors.Invalid)
-                c.setTimeout(ms)
+                c.setTimeout(limit)
                 mut one = terms.clone()
                 one.protocols = ["http/1.1"]
                 proof:
@@ -335,7 +335,7 @@ fn dialTo(scheme: Bytes, host: Bytes, port: int, proxy: Option[url.Url], terms: 
             if p.scheme != "http":
                 return Err(errors.Invalid)
             if scheme == "https":
-                c.setTimeout(ms)
+                c.setTimeout(limit)
                 try c.write(tunnelTo(host, port, p))
                 proof:
                     asked = acts
@@ -344,7 +344,7 @@ fn dialTo(scheme: Bytes, host: Bytes, port: int, proxy: Option[url.Url], terms: 
                     outside.joined(asked, acts[len(asked):])
                     open = acts
                 try through
-                made = tlsLink(c, scheme, host, terms, ms, port)
+                made = tlsLink(c, scheme, host, terms, limit, port)
                 proof:
                     outside.joined(open, acts[len(open):])
                 return made
@@ -356,9 +356,9 @@ fn h2Open(
     take givenCaller: h2.Caller,
     headers: List[textproto.Header],
     body: Bytes,
-    ms: int
+    limit: time.Duration
 ) -> H2Tried:
-    require 0 < ms and h2.isRequest(headers) and h2.areShort(headers)
+    require h2.isRequest(headers) and h2.areShort(headers)
     require given.to.protocol == "h2"
     ensure outside.dials(acts) == 0 and asks(acts) == [] and outside.isOn(given.to, acts)
     ensure result is H2Done or result is H2Retry or outside.hasLost(acts) or isHeardOverH2(acts)
@@ -367,7 +367,7 @@ fn h2Open(
     ensure result is H2Done or result is H2Retry or result is H2Bad and errors.possible(result.why)
     mut conn = given
     mut caller = givenCaller
-    conn.setTimeout(ms)
+    conn.setTimeout(limit)
     mut out: Bytes = []
     asked = caller.call(headers, body, true, mut out)
     match asked:
@@ -392,7 +392,7 @@ fn h2Open(
                 invariant conn.to == given.to and outside.dials(acts) == 0 and asks(acts) == [] and outside.isOn(given.to, acts)
                 invariant gotReplied implies isHeardOverH2(acts)
                 mut came: Bytes = []
-                conn.setTimeout(ms)
+                conn.setTimeout(limit)
                 proof:
                     before = acts
                 n = conn.read(mut came, 65536)
@@ -483,8 +483,8 @@ fn tryWrite(mut c: net.SecureConn, mut out: Bytes) -> Result[Void, errors.Proble
 type FlowBatch(data: Bytes, ended: bool, gone: bool)
 
 # Reads one batch of an HTTP/2 answer, for the stream flow.
-fn flowStep(mut link: Option[Link], ms: int, flow: int) -> Result[FlowBatch, errors.Problem]:
-    require 0 < ms and flow > 0
+fn flowStep(mut link: Option[Link], limit: time.Duration, flow: int) -> Result[FlowBatch, errors.Problem]:
+    require flow > 0
     require isLinkIn(link)
     ensure isLinkIn(link) and outside.dials(acts) == 0 and asks(acts) == [] and isSame(old(link), link, acts)
     ensure result is Ok or errors.possible(result.why)
@@ -497,7 +497,7 @@ fn flowStep(mut link: Option[Link], ms: int, flow: int) -> Result[FlowBatch, err
                 case H2(conn, caller):
                     mut c = conn
                     mut call = caller
-                    c.setTimeout(ms)
+                    c.setTimeout(limit)
                     mut came: Bytes = []
                     n = c.read(mut came, 65536)
                     proof:
@@ -559,8 +559,8 @@ fn flowStep(mut link: Option[Link], ms: int, flow: int) -> Result[FlowBatch, err
                     return Ok(FlowBatch([], false, true))
 
 # Gives back n bytes of the room of an HTTP/2 answer.
-fn flowRelease(mut link: Option[Link], ms: int, flow: int, n: int) -> bool:
-    require 0 < ms and 0 < n and n <= h2Body
+fn flowRelease(mut link: Option[Link], limit: time.Duration, flow: int, n: int) -> bool:
+    require 0 < n and n <= h2Body
     require isLinkIn(link)
     ensure isLinkIn(link) and outside.dials(acts) == 0 and asks(acts) == [] and isSame(old(link), link, acts)
     held = link.replace(None)
@@ -575,7 +575,7 @@ fn flowRelease(mut link: Option[Link], ms: int, flow: int, n: int) -> bool:
                     mut out: Bytes = []
                     if call.permits(flow, n):
                         call.release(flow, n, mut out)
-                    c.setTimeout(ms)
+                    c.setTimeout(limit)
                     wrote = tryWrite(mut c, mut out)
                     if wrote is Err:
                         return false
@@ -589,8 +589,7 @@ fn flowRelease(mut link: Option[Link], ms: int, flow: int, n: int) -> bool:
                     return true
 
 # Gives up the HTTP/2 stream at hand; says whether the connection stays.
-fn flowFinish(mut link: Option[Link], ms: int, flow: int, ended: bool, gone: bool) -> bool:
-    require 0 < ms
+fn flowFinish(mut link: Option[Link], limit: time.Duration, flow: int, ended: bool, gone: bool) -> bool:
     require isLinkIn(link)
     ensure isLinkIn(link) and outside.dials(acts) == 0 and asks(acts) == [] and isSame(old(link), link, acts)
     ensure old(link) is Some or acts == [] and not result
@@ -607,7 +606,7 @@ fn flowFinish(mut link: Option[Link], ms: int, flow: int, ended: bool, gone: boo
                     if not ended and not gone and call.permits(flow, 0):
                         call.giveUp(flow, mut out)
                     mut alive = true
-                    c.setTimeout(ms)
+                    c.setTimeout(limit)
                     wrote = tryWrite(mut c, mut out)
                     if wrote is Err:
                         alive = false

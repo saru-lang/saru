@@ -3,6 +3,7 @@ use std.encoding.binary
 use std.hash.crc32
 use std.math.bits
 use std.strings
+use std.time
 
 # One more entry at the end.
 lemma dirGrows(hs: List[Header], ps: List[Packed], h: Header, p: Packed, i: int, n: int):
@@ -437,15 +438,15 @@ lemma entryIsRead(before: Bytes, h: Header, p: Packed, after: Bytes):
     assert mode % 4096 == h.permissions
     assert permissionsOf(s, at, name) == number(s, at + 40, 2) % 4096
     assert permissionsOf(s, at, name) == h.permissions
-    seconds = h.changed // 1000
+    seconds = h.changed.seconds
     known = [1] + binary.asLittle(seconds, 4)
     assert len(known) == 5 and known[0] == 1
     fieldIs(known, [1], seconds, 4, "")
     assert field(more, 0x5455) == Some(known)
-    assert number(known, 1, 4) == seconds and seconds < 0x80000000 and 1000 * seconds == h.changed
-    assert 1000 * seconds == h.changed and seconds < 0x80000000
+    assert number(known, 1, 4) == seconds and seconds < 0x80000000 and seconds == h.changed.seconds
+    assert seconds == h.changed.seconds and seconds < 0x80000000
     timeWins(s, at, more, seconds)
-    assert changedOf(s, at, more) == h.changed
+    assert changedOf(s, at, more) == h.changed.seconds
     large = wideEntry(p)[4:4 + w] if w > 0 else ""
     first = 8 if p.length >= wide else 0
     second = first + (8 if p.packed >= wide else 0)
@@ -499,13 +500,13 @@ lemma entryIsRead(before: Bytes, h: Header, p: Packed, after: Bytes):
 lemma moreIsRead(h: Header, p: Packed):
     require isSound(h) and isSmallPacked(p)
     ensure len(entryMore(h, p)) == 9 + (4 + wideBytes(p) if wideBytes(p) > 0 else 0)
-    ensure field(entryMore(h, p), 0x5455) == Some([1] + binary.asLittle(h.changed // 1000, 4))
+    ensure field(entryMore(h, p), 0x5455) == Some([1] + binary.asLittle(h.changed.seconds, 4))
     ensure field(entryMore(h, p), 1)
         == (Some(wideEntry(p)[4:4 + wideBytes(p)]) if wideBytes(p) > 0 else None)
     ensure len(wideEntry(p)) == 4 + wideBytes(p)
     w = wideBytes(p)
-    time = timeBytes(h.changed)
-    known = [1] + binary.asLittle(h.changed // 1000, 4)
+    time = timeBytes(h.changed.seconds)
+    known = [1] + binary.asLittle(h.changed.seconds, 4)
     assert bits.two(16) == 0x10000 and bits.two(0) == 1
     assert len(time) == 9 and len(known) == 5
     assert time == "" + binary.asLittle(0x5455, 2) + (binary.asLittle(5, 2) + known)
@@ -608,7 +609,7 @@ lemma fieldIs(s: Bytes, a: Bytes, x: int, n: int, b: Bytes):
 lemma timeWins(s: Bytes, at: int, more: Bytes, seconds: int):
     require 0 <= seconds < 0x80000000
     require field(more, 0x5455) == Some([1] + binary.asLittle(seconds, 4))
-    ensure changedOf(s, at, more) == 1000 * seconds
+    ensure changedOf(s, at, more) == seconds
     known = [1] + binary.asLittle(seconds, 4)
     assert bits.two(32) == 0x100000000
     assert len(known) == 5 and known[0] == 1
@@ -663,9 +664,12 @@ lemma assembled(
         and number(s, at + 16, 4) == sum
     require kindOf(s, at, h.name) == h.kind
         and permissionsOf(s, at, h.name) == h.permissions
-        and changedOf(s, at, more) == h.changed
+        and changedOf(s, at, more) == h.changed.seconds
+    require 0 <= h.changed.seconds < 0x80000000 and h.changed.nanos == 0
     ensure memberAt(s, at, 0) == Ok(Member(h, method, false, sum, packed, length, place))
     assert 0x800 % 2 == 0
+    time.unixKeeps(h.changed, time.second)
+    assert time.ofUnix(h.changed.seconds, time.second) == h.changed
     assert Header(h.name, h.kind, h.permissions, h.changed, h.comment) == h
 
 lemma listedAt(hs: List[Header], ps: List[Packed], i: int, n: int):
@@ -1102,9 +1106,9 @@ lemma dataIsRead(
     head = localStart(h, p)
     local = localBytes(h, p)
     middle = wideLocal(p) if large else ""
-    assert local == head + h.name + middle + timeBytes(h.changed)
+    assert local == head + h.name + middle + timeBytes(h.changed.seconds)
     assert len(head) == 30
-    assert len(timeBytes(h.changed)) == 9 and len(middle) == extra - 9
+    assert len(timeBytes(h.changed.seconds)) == 9 and len(middle) == extra - 9
     assert len(local) == 30 + len(h.name) + extra
     s = before + local + body + after
     at = len(before)

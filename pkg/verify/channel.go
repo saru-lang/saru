@@ -36,9 +36,7 @@ func (g *gen) talk(st *state, e *core.Expr) *kernel.Term {
 		at++
 	}
 	if len(e.Args) > at {
-		time := kernel.Le(kernel.Num(0), g.run(st, e.Args[at]))
-		g.prove(st, e.Pos, "the time to wait is not negative", time)
-		st.assume(time)
+		g.run(st, e.Args[at])
 	}
 	out := g.fresh(e.Name, sortOf(e.Type))
 	st.assume(g.stored(out, e.Type)...)

@@ -21,9 +21,11 @@ const (
 	errorsUse  = "&errors"
 	errorsPath = "std/errors"
 
-	// timePath has the type that says how long an end waits at most.
+	// timePath has the type that says how long an end waits at most, and that
+	// of moments.
 	timePath   = "std/time"
 	lengthType = "Duration"
+	momentType = "Time"
 )
 
 // talks are the methods that the ends of a channel have.

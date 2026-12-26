@@ -1,6 +1,7 @@
 use std.compress.flate
 use std.encoding.binary
 use std.hash.crc32
+use std.time
 
 pub impl member(s: Bytes, at: int, most: int) -> Result[Member, Problem]:
     head = try opened(s, at)
@@ -25,7 +26,7 @@ pub impl member(s: Bytes, at: int, most: int) -> Result[Member, Problem]:
                     or binary.little32(s, end + 4) != len(data) % 0x100000000:
                 return Err(Damaged)
             mut h = head
-            header = h.header.replace(Header("", "", 0))
+            header = h.header.replace(Header("", "", time.epoch))
             return Ok(Member(header, data, end + 8))
 
 lemma openedBounds(s: Bytes, at: int):
@@ -68,7 +69,7 @@ lemma openedBounds(s: Bytes, at: int):
                         assert opened(s, at)
                             == Ok(
                                 Opened(
-                                    Header(name.text, comment.text, binary.little(s, at + 4, 4)),
+                                    Header(name.text, comment.text, time.ofUnix(binary.little(s, at + 4, 4), time.second)),
                                     comment.next
                                 )
                             )
@@ -83,7 +84,7 @@ lemma openedBounds(s: Bytes, at: int):
                         assert opened(s, at)
                             == Ok(
                                 Opened(
-                                    Header(name.text, comment.text, binary.little(s, at + 4, 4)),
+                                    Header(name.text, comment.text, time.ofUnix(binary.little(s, at + 4, 4), time.second)),
                                     comment.next + 2
                                 )
                             )
@@ -148,7 +149,7 @@ impl opened(s: Bytes, at: int) -> Result[Opened, Problem]:
     ntext = n.text.replace([])
     ctext = c.text.replace([])
     cnext = c.next
-    header = Header(ntext, ctext, binary.little32(s, at + 4))
+    header = Header(ntext, ctext, time.ofUnix(binary.little32(s, at + 4), time.second))
     if has & 2 == 0:
         return Ok(Opened(header, cnext))
     if cnext + 2 > len(s):
@@ -362,9 +363,9 @@ pub impl writeWith(data: Bytes, effort: flate.Effort) -> Bytes:
         assert out[4] == 0 and out[5] == 0 and out[6] == 0 and out[7] == 0
         littleZeros(out, 4, 4)
         assert binary.little(out, 4, 4) == 0
-        assert opened(out, 0) == Ok(Opened(Header("", "", 0), 10))
+        assert opened(out, 0) == Ok(Opened(Header("", "", time.epoch), 10))
         assert opened(out, 0) is Ok
-        assert opened(out, 0).value.header == Header("", "", 0)
+        assert opened(out, 0).value.header == Header("", "", time.epoch)
         assert opened(out, 0).value.next == 10
         assert flate.read(out[10:], n) == Ok(flate.Whole(data, len(comp)))
         end = 10 + len(comp)
@@ -411,8 +412,8 @@ pub impl writeWith(data: Bytes, effort: flate.Effort) -> Bytes:
         assert len(data) == n
         assert end + 8 == len(out)
         assert end + 8 <= len(out) and not (end + 8 > len(out))
-        memberWritten(out, data, Header("", "", 0), 10, len(comp), n)
-        assert member(out, 0, n) == Ok(Member(Header("", "", 0), data, len(out)))
+        memberWritten(out, data, Header("", "", time.epoch), 10, len(comp), n)
+        assert member(out, 0, n) == Ok(Member(Header("", "", time.epoch), data, len(out)))
         assert member(out, 0, n).value.next >= len(out)
         membersSingle(out, n)
         assert members(out, 0, "", n) == Ok(data)
@@ -506,7 +507,7 @@ pub impl writeNamed(header: Header, data: Bytes) -> Bytes:
     out.push(0x8b)
     out.push(8)
     out.push(24)
-    out.append(binary.asLittle64(header.modified, 4))
+    out.append(binary.asLittle64(header.modified.seconds, 4))
     out.push(0)
     out.push(0xff)
     out.append(header.name)
@@ -519,7 +520,7 @@ pub impl writeNamed(header: Header, data: Bytes) -> Bytes:
     if len(out) >= 0x1000000000000:
         return out
     proof:
-        modB = binary.asLittle(header.modified, 4)
+        modB = binary.asLittle(header.modified.seconds, 4)
         crcB = binary.asLittle(crc, 4)
         lenB = binary.asLittle(n % 0x100000000, 4)
         tail = crcB + lenB
@@ -549,8 +550,8 @@ pub impl writeNamed(header: Header, data: Bytes) -> Bytes:
         assert 0 <= crc and crc < 0x100000000
         binary.comesBack(crc, 4)
         binary.comesBack(n % 0x100000000, 4)
-        binary.comesBack(header.modified, 4)
-        assert binary.little(modB, 0, 4) == header.modified
+        binary.comesBack(header.modified.seconds, 4)
+        assert binary.little(modB, 0, 4) == header.modified.seconds
         assert binary.little(crcB, 0, 4) == crc
         assert binary.little(lenB, 0, 4) == n % 0x100000000
         assert flate.read(comp, n) == Ok(flate.Whole(data, len(comp)))
@@ -563,7 +564,7 @@ pub impl writeNamed(header: Header, data: Bytes) -> Bytes:
             inMiddle(prefix, modB, restAll, 2)
             inMiddle(prefix, modB, restAll, 3)
         littleSame4(out, 4, modB)
-        assert binary.little(out, 4, 4) == header.modified
+        assert binary.little(out, 4, 4) == header.modified.seconds
         assert all(out[10 + k] == header.name[k] for k in range(len(header.name))):
             inMiddle(beforeName, header.name, restName, k)
         assert all(out[10 + k] != 0 for k in range(len(header.name))):
@@ -613,6 +614,8 @@ pub impl writeNamed(header: Header, data: Bytes) -> Bytes:
         assert textIf(out[3] & 16 != 0, out, 10 + len(header.name) + 1) is Ok
         assert textIf(out[3] & 16 != 0, out, 10 + len(header.name) + 1).value.text == header.comment
         assert textIf(out[3] & 16 != 0, out, 10 + len(header.name) + 1).value.next == headerLen
+        time.unixKeeps(header.modified, time.second)
+        assert time.ofUnix(header.modified.seconds, time.second) == header.modified
         assert Header(header.name, header.comment, header.modified) == header
         assert not (out[3] & 2 != 0)
         assert opened(out, 0) == Ok(Opened(header, headerLen))

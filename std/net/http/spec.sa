@@ -1,5 +1,5 @@
-use std.crypto.tls
 use std.compress.gzip
+use std.crypto.tls
 use std.encoding.base64
 use std.errors
 use std.internal.bodies
@@ -19,9 +19,9 @@ use std.time
 # HTTP/1.1 for programs that answer requests, after RFC 9112.
 
 # path has the query behind it, such as "/notes?page=2". head holds the header lines,
-# and at is when the request came, in milliseconds since 1970. parts are what a route of
+# and at is when the request came. parts are what a route of
 # std.net.http.routes has found in the path, and none before that.
-type Request(method: Bytes, path: Bytes, head: Bytes, body: Bytes, at: int, parts: List[url.Field])
+type Request(method: Bytes, path: Bytes, head: Bytes, body: Bytes, at: time.Time, parts: List[url.Field])
 
 # What the part of the path is that a route calls so, or "" if it names none. Only a part
 # that stands for all the rest of a path can be "" otherwise.
@@ -59,7 +59,6 @@ pub type Step[S](state: S, answer: Response)
 
 const headLimit = 16384  # the most bytes that a head may have
 const bodyLimit = 1048576  # the most bytes that a body may have, with the sizes of its chunks
-pub const time = 9007199254740992  # every time is less than this
 
 # What a connection has sent begins with a whole request, with a part of one,
 # or with something else, which gets status and ends the connection.
@@ -125,7 +124,7 @@ pub type Opening = Opened(request: Request, next: int, body: bodies.Stage, keep:
     | Incomplete
     | Refused(status: int)
 
-fn openingOf(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], at: int) -> Opening:
+fn openingOf(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], at: time.Time) -> Opening:
     if len(first) != 3 or first[0] == "" or first[1] == "":
         return Refused(400)
     if first[2] != "HTTP/1.1\r" and first[2] != "HTTP/1.0\r":
@@ -148,7 +147,7 @@ fn openingOf(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], at: int
         return Refused(400)
     return Opened(r, end, bodies.sized(strconv.number(lengths[0]) if len(lengths) > 0 else 0), keep, new, waits)
 
-fn parseOpening(s: Bytes, at: int) -> Opening:
+fn parseOpening(s: Bytes, at: time.Time) -> Opening:
     head = headEnd(s, len(s) if len(s) < headLimit else headLimit)
     if head is None:
         return Incomplete if len(s) < headLimit else Refused(431)
@@ -180,7 +179,7 @@ fn withBody(o: Opening, s: Bytes) -> Message:
                 case Wrong:
                     return Bad(400)
 
-fn parse(s: Bytes, at: int) -> Message:
+fn parse(s: Bytes, at: time.Time) -> Message:
     return withBody(parseOpening(s, at), s)
 
 fn asksToWait(line: Bytes) -> bool:
@@ -188,7 +187,7 @@ fn asksToWait(line: Bytes) -> bool:
 
 # Whether s is the head of a request that waits for a word before it
 # sends its body. The server then says goOn.
-fn isWaiting(s: Bytes, at: int) -> bool:
+fn isWaiting(s: Bytes, at: time.Time) -> bool:
     o = parseOpening(s, at)
     return o is Opened and o.waits and len(s) == o.next and parse(s, at) is More
 
@@ -420,7 +419,17 @@ fn checksum(s: Bytes, start: int, n: int) -> int:
         return start % 2147483647
     return (checksum(s, start, n - 1) * 16807 + s[n - 1]) % 2147483647
 
-pub fn record(s: Bytes, at: int) -> Bytes:
+# The log counts milliseconds since 1970, so a server takes the time of a request as that.
+pub fn isStamp(at: time.Time) -> bool:
+    return time.epoch <= at and at.nanos % 1000000 == 0 and time.isTime(at)
+
+pub fn stamp(n: int) -> time.Time:
+    return time.ofUnix(n, time.millisecond)
+
+pub fn record(s: Bytes, at: time.Time) -> Bytes:
+    return recordOf(s, time.unix(at, time.millisecond))
+
+fn recordOf(s: Bytes, at: int) -> Bytes:
     return lowBytes(len(s), 7) + lowBytes(at, 7) + lowBytes(checksum(s, at, len(s)), 7) + s
 
 # The size of the record that log begins with.
@@ -440,7 +449,7 @@ fn logged(log: Bytes) -> List[Request]:
     if record is None:
         return []
     n = record.value
-    m = parse(log[21:n], fromBytes(log[7:], 7))
+    m = parse(log[21:n], stamp(fromBytes(log[7:], 7)))
     return [m.request] + logged(log[n:]) if m is Got else []
 
 # Whether log consists of whole records only.
@@ -452,16 +461,16 @@ pub fn intact(log: Bytes) -> bool:
     if record is None:
         return false
     n = record.value
-    return parse(log[21:n], fromBytes(log[7:], 7)) is Got and intact(log[n:])
+    return parse(log[21:n], stamp(fromBytes(log[7:], 7))) is Got and intact(log[n:])
 
 # Losing power while a record is written loses that record and nothing else.
-pub law cutRecordIsDropped(log: Bytes, s: Bytes, at: int, cut: int):
-    require intact(log) and 0 <= at < time and len(s) <= headLimit + bodyLimit
+pub law cutRecordIsDropped(log: Bytes, s: Bytes, at: time.Time, cut: int):
+    require intact(log) and isStamp(at) and len(s) <= headLimit + bodyLimit
     require 0 <= cut < len(record(s, at))
     ensure logged(log + record(s, at)[:cut]) == logged(log)
 
-pub law wholeRecordIsKept(log: Bytes, s: Bytes, at: int):
-    require intact(log) and 0 <= at < time and 0 < len(s) <= headLimit + bodyLimit
+pub law wholeRecordIsKept(log: Bytes, s: Bytes, at: time.Time):
+    require intact(log) and isStamp(at) and 0 < len(s) <= headLimit + bodyLimit
     require parse(s, at) is Got
     ensure intact(log + record(s, at))
     ensure logged(log + record(s, at)) == logged(log) + [parse(s, at).request]
@@ -485,15 +494,15 @@ pub fn storedIn(file: Bytes) -> Option[Stored]:
     at = try logStart(file)
     return Some(Stored(file[28:at] if at > 0 else "", file[at:]))
 
-pub fn opening(saved: Bytes, at: int) -> Bytes:
+pub fn opening(saved: Bytes, at: time.Time) -> Bytes:
     return savedMark + record(saved, at)
 
-pub law savedComesBack(saved: Bytes, at: int, log: Bytes):
-    require 0 < len(saved) < 0x100000000000000 and 0 <= at < time
+pub law savedComesBack(saved: Bytes, at: time.Time, log: Bytes):
+    require 0 < len(saved) < 0x100000000000000 and isStamp(at)
     ensure storedIn(opening(saved, at) + log) == Some(Stored(saved, log))
 
-pub law logIsNotSaved(s: Bytes, at: int, log: Bytes):
-    require 0 < len(s) <= headLimit + bodyLimit and 0 <= at < time
+pub law logIsNotSaved(s: Bytes, at: time.Time, log: Bytes):
+    require 0 < len(s) <= headLimit + bodyLimit and isStamp(at)
     ensure storedIn(record(s, at) + log) == Some(Stored("", record(s, at) + log))
 
 # A server where every connection is a coroutine. A handler answers its
@@ -508,10 +517,9 @@ pub interface Handler:
     fn serve(self, r: Request, client: net.Addr) -> Response:
         ensure self.right(r, result) and isSafe(result)
 
-# How long, in milliseconds, a connection may be open without a request, take to
+# How long a connection may be open without a request, take to
 # send one, and take to receive the answers.
-pub type Limits(idle: int, read: int, write: int):
-    invariant self.idle > 0 and self.read > 0 and self.write > 0
+pub type Limits(idle: time.Duration, read: time.Duration, write: time.Duration)
 
 # Answers the requests of all connections until the listener is shut down. Then
 # those that have begun are answered, and it returns when all connections are
@@ -579,7 +587,7 @@ fn headOf(hs: List[textproto.Header]) -> Bytes:
     return strings.join(host + others + cookies, "\n")
 
 # The same request as one that came in lines. at is when it came.
-fn requestOf(hs: List[textproto.Header], head: Bytes, body: Bytes, at: int) -> Request:
+fn requestOf(hs: List[textproto.Header], head: Bytes, body: Bytes, at: time.Time) -> Request:
     require h2.isRequest(hs) and head == headOf(hs)
     return Request(hs[0].value, hs[3].value, head, body, at, [])
 
@@ -604,7 +612,7 @@ pub law fieldsAreRequest(c: Call):
     ensure h2.isRequest(callFields(c, "https"))
 
 # A request as it was sent, when it came, and its answer.
-pub type Exchange(asked: Bytes, at: int, answer: Response)
+pub type Exchange(asked: Bytes, at: time.Time, answer: Response)
 
 # Whether each of them is one whole request with an answer of the handler to it.
 pub fn isServed[H: Handler](h: H, es: List[Exchange]) -> bool:
@@ -632,7 +640,7 @@ fn sentFor(e: Exchange) -> Bytes:
 fn reply(m: Message, answer: Response) -> Bytes:
     return write(answer, m.keep, m.request.method == "HEAD") if m is Got else ""
 
-pub fn refusalTo(s: Bytes, at: int) -> Bytes:
+pub fn refusalTo(s: Bytes, at: time.Time) -> Bytes:
     return refusal(parse(s, at))
 
 fn refusal(m: Message) -> Bytes:
@@ -955,7 +963,7 @@ pub fn answerIn(acts: List[outside.Act]) -> Bytes:
 # What a client did to get one reply, when a connection waited to each of the sites in open.
 # jar has the cookies at first, of which it sent those that were valid at now. At kept it has
 # put those of the reply into the jar.
-pub type Trip(e: Errand, jar: cookiejar.Jar, now: int, kept: int, open: List[Site], acts: List[outside.Act], reply: Result[Reply, errors.Problem])
+pub type Trip(e: Errand, jar: cookiejar.Jar, now: time.Time, kept: time.Time, open: List[Site], acts: List[outside.Act], reply: Result[Reply, errors.Problem])
 
 fn cookiesOf(t: Trip) -> Bytes:
     return t.jar.header(t.e.to, t.now)
@@ -965,12 +973,10 @@ pub fn cookieLines(headers: List[textproto.Header]) -> List[Bytes]:
     return [h.value for h in headers if strings.equalFold(h.name, "set-cookie")]
 
 # What a jar has after a reply from to with these headers.
-pub fn withCookies(jar: cookiejar.Jar, to: url.Url, headers: List[textproto.Header], at: int) -> cookiejar.Jar:
-    require 0 <= at < time.endOfTime
+pub fn withCookies(jar: cookiejar.Jar, to: url.Url, headers: List[textproto.Header], at: time.Time) -> cookiejar.Jar:
     return jar.with(cookies = cookiejar.added(jar.cookies, jar.shared, to, cookieLines(headers), at))
 
 pub fn jarAfter(t: Trip) -> cookiejar.Jar:
-    require 0 <= t.kept < time.endOfTime
     return t.jar if t.reply is Err else withCookies(t.jar, t.e.to, t.reply.value.headers, t.kept)
 
 fn isAsked(d: Bytes, c: Call) -> bool:
@@ -1045,7 +1051,7 @@ pub fn isKept(t: Trip, more: Bytes) -> bool:
 # then, and the connection waits if it can.
 pub fn leadsTo(a: Trip, b: Trip) -> bool:
     return a.reply is Ok and next(a.e, a.reply.value) == Some(b.e)
-        and 0 <= a.kept < time.endOfTime and b.jar == jarAfter(a)
+        and b.jar == jarAfter(a)
         and (isKept(a, "") implies siteOf(a.e.to) in b.open)
 
 # What a client did for an errand: it gave up the reply that it had before, went where the
@@ -1076,7 +1082,7 @@ pub fn isSettled(trips: List[Trip], hops: int) -> bool:
 pub fn isJarAfter(jar: cookiejar.Jar, trips: List[Trip]) -> bool:
     require len(trips) > 0
     t = trips[len(trips) - 1]
-    return 0 <= t.kept < time.endOfTime and jar == jarAfter(t)
+    return jar == jarAfter(t)
 
 # Whether a client with this jar and these connections has gone so for an errand, as far as
 # it had to. Giving up a reply opens no connection and asks for nothing.
@@ -1155,7 +1161,7 @@ pub fn isStartOf(t: Tour, given: Bytes) -> bool:
 
 # Asks servers. It keeps their cookies, and keeps connections open, so that the
 # next errand to the same host takes less time. It goes where next says, up to hops
-# times. No part of a call may take longer than so many milliseconds, and no body
+# times. No part of a call may take longer than limit, and no body
 # may have more than most bytes.
 #
 # What it sends for an errand is writeCall(callFor(e, …), …), and what comes is
@@ -1165,8 +1171,8 @@ pub fn isStartOf(t: Tour, given: Bytes) -> bool:
 # open has the sites to which a connection waits, and none while an answer is read. tour is
 # what was done for the last errand, and given what read has given since open, or the body
 # that send has read, as it was sent.
-type Client(jar: cookiejar.Jar, hops: int, ms: int, most: int, proxy: Proxy, terms: net.Terms, ghost open: List[Site], ghost tour: Tour, ghost given: Bytes) implements io.Reader:
-    invariant 0 <= self.hops and 0 < self.ms and 0 <= self.most < 0x1000000000000 and net.areFit(self.terms)
+type Client(jar: cookiejar.Jar, hops: int, limit: time.Duration, most: int, proxy: Proxy, terms: net.Terms, ghost open: List[Site], ghost tour: Tour, ghost given: Bytes) implements io.Reader:
+    invariant 0 <= self.hops and 0 <= self.most < 0x1000000000000 and net.areFit(self.terms)
 
     pub fn gave(self, was: Client, did: List[outside.Act], got: Bytes) -> bool:
         return self.tour == was.tour.with(rest = was.tour.rest + did) and self.given == was.given + got
@@ -1263,12 +1269,12 @@ pub law failsForReason(c: Client, e: Errand, jar: cookiejar.Jar, open: List[Site
 
 # With 10 hops, 30 seconds, 64 MiB and the proxy of the environment.
 fn client() -> Client:
-    ensure result == Client(cookiejar.Jar([], cookiejar.Suffixes([])), 10, 30000, 67108864, Environment, net.terms(["h2", "http/1.1"]), [], Tour([], [], []), "")
+    ensure result == Client(cookiejar.Jar([], cookiejar.Suffixes([])), 10, 30 * time.second, 67108864, Environment, net.terms(["h2", "http/1.1"]), [], Tour([], [], []), "")
 
-fn clientWith(hops: int, ms: int, most: int, proxy: Proxy, jar: cookiejar.Jar) -> Client:
-    require 0 <= hops and 0 < ms and 0 <= most < 0x1000000000000
+fn clientWith(hops: int, limit: time.Duration, most: int, proxy: Proxy, jar: cookiejar.Jar) -> Client:
+    require 0 <= hops and 0 <= most < 0x1000000000000
     require proxy is Through implies url.isSound(proxy.to) and proxy.to.scheme in ["http", "https", "socks5"]
-    ensure result == Client(jar, hops, ms, most, proxy, net.terms(["h2", "http/1.1"]), [], Tour([], [], []), "")
+    ensure result == Client(jar, hops, limit, most, proxy, net.terms(["h2", "http/1.1"]), [], Tour([], [], []), "")
 
 # What an address gives. Fails with Invalid if it is none of the web.
 fn get(address: Bytes) -> Result[Reply, errors.Problem]:

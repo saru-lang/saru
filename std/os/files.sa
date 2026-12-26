@@ -1,3 +1,4 @@
+use std.cmp
 use std.errors
 use std.io.fs
 use std.outside
@@ -79,8 +80,8 @@ impl File:
             acts += [outside.Filed(step)]
         return done
 
-    pub impl lock(self, start: int, count: int, how: Lock, ms: int) -> Result[Void, errors.Problem]:
-        done = self.locked(start, count, how, ms)
+    pub impl lock(self, start: int, count: int, how: Lock, limit: time.Duration) -> Result[Void, errors.Problem]:
+        done = self.locked(start, count, how, limit)
         proof:
             acts += did(disk.Marked(""), "", problemOf(done))
         return done
@@ -116,29 +117,19 @@ impl File:
     proof holdsMore(self, start: int, x: Bytes, y: Bytes):
         pass
 
-    fn locked(self, start: int, count: int, how: Lock, ms: int) -> Result[Void, errors.Problem]:
+    fn locked(self, start: int, count: int, how: Lock, limit: time.Duration) -> Result[Void, errors.Problem]:
         require 0 <= start and 0 < count and start + count <= 0x7fffffffffffffff
-        require 0 <= ms < 0x1000000000000
         ensure result is Ok or errors.possible(result.why)
         kind = 0 if how is Shared else 1
         begun = time.ticks()
-        mut pause = 1
+        mut pause = time.millisecond
         while true:
-            invariant 1 <= pause and pause <= 25
             done = syscall.lock(self.id, kind, start, count)
-            if done != syscall.later:
+            left = limit - (time.ticks() - begun)
+            if done != syscall.later or left <= time.zero:
                 return errors.done(done)
-            passed = time.ticks() - begun
-            if passed >= ms:
-                return errors.done(done)
-            mut left = ms
-            if passed > 0:
-                assert passed < ms
-                left = ms - passed
-            wait = pause if pause < left else left
-            try time.sleep(wait)
-            if pause < 25:
-                pause = pause * 2 if pause * 2 < 25 else 25
+            try time.sleep(cmp.min(pause, left))
+            pause = cmp.min(2 * pause, 25 * time.millisecond)
 
     fn drop(self):
         if self.id > 2:

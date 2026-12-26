@@ -10,6 +10,7 @@ use std.io.fs
 use std.outside
 use std.strconv
 use std.strings
+use std.time
 
 pub type Kind = File
     | Directory
@@ -17,9 +18,9 @@ pub type Kind = File
     | Link(to: Bytes)  # one more name of an earlier member
     | Special  # a device or a pipe
 
-# changed is in milliseconds since 1970. owner and team are the names that go
+# An archive keeps when a member was changed to the millisecond. owner and team are the names that go
 # with the numbers user and group, or "".
-pub type Header(name: Bytes, kind: Kind, permissions: int, changed: int, user: int, group: int, owner: Bytes, team: Bytes)
+pub type Header(name: Bytes, kind: Kind, permissions: int, changed: time.Time, user: int, group: int, owner: Bytes, team: Bytes)
 
 # What stands before the data of a member. The data are length bytes from start
 # on, and next is where another head begins.
@@ -174,7 +175,7 @@ fn headerAt(s: Bytes, at: int, rs: List[Record]) -> Result[Header, Problem]:
     changed = try changedOf(rs, s, at + 136)
     owner = textOf(rs, "uname", textAt(s, at + 265, 32) if named else "")
     team = textOf(rs, "gname", textAt(s, at + 297, 32) if named else "")
-    return Ok(Header(name, kind, permissions.value % 4096, changed, user, group, owner, team))
+    return Ok(Header(name, kind, permissions.value % 4096, time.ofUnix(changed, time.millisecond), user, group, owner, team))
 
 # The head from at on, or None at the end of the archive, which is a block of
 # zeros or the end of s. The data need not be in s.
@@ -226,10 +227,10 @@ pub law headStaysWithin(s: Bytes, at: int) for headAt:
         and 0 <= headAt(s, at).value.value.length < limit
         and headAt(s, at).value.value.start <= headAt(s, at).value.value.next
 
-# Whether an archive can say this.
+# Whether an archive can say this. time.floor(t, time.millisecond) makes a time that it can.
 fn isSound(h: Header) -> bool:
     return isText(h.name) and h.name != "" and isText(h.owner) and isText(h.team) and leadsToText(h.kind)
-        and 0 <= h.permissions < 4096 and -1000000000000000 < h.changed < 1000000000000000
+        and 0 <= h.permissions < 4096 and time.isTime(h.changed) and h.changed.nanos % 1000000 == 0
         and 0 <= h.user < 1000000000000000 and 0 <= h.group < 1000000000000000
 
 fn leadsToText(k: Kind) -> bool:

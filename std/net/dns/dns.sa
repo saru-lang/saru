@@ -197,20 +197,19 @@ pub impl servers() -> List[net.Addr]:
                                 pass
     return out
 
-pub impl ask(server: net.Addr, name: Bytes, kind: Kind, ms: int) -> Result[List[Record], errors.Problem]:
+pub impl ask(server: net.Addr, name: Bytes, kind: Kind, limit: time.Duration) -> Result[List[Record], errors.Problem]:
     match question(syscall.random() % 65536, name, kind):
         case None:
             return Err(errors.Invalid)
         case Some(asked):
             if len(asked) < 12 or len(asked) > 65535:
                 return Err(errors.Invalid)
-            end = time.now() + ms
+            began = time.ticks()
             for _ in range(3):
-                said = byDatagram(server, asked, kind, ms // 3)
+                said = byDatagram(server, asked, kind, limit // 3)
                 match take said:
                     case Err(Cut):
-                        left = end - time.now()
-                        return byStream(server, asked, kind, left if 0 < left < ms else 1)
+                        return byStream(server, asked, kind, limit - (time.ticks() - began))
                     case Err(TimedOut):
                         pass
                     case Err(why):
@@ -220,11 +219,11 @@ pub impl ask(server: net.Addr, name: Bytes, kind: Kind, ms: int) -> Result[List[
             return Err(errors.TimedOut)
 
 # Others can send a datagram as well, so one that is no reply does not count.
-fn byDatagram(server: net.Addr, asked: Bytes, kind: Kind, ms: int) -> Result[List[Record], errors.Problem]:
-    require len(asked) >= 12 and 0 < ms < 0x100000000
+fn byDatagram(server: net.Addr, asked: Bytes, kind: Kind, limit: time.Duration) -> Result[List[Record], errors.Problem]:
+    require len(asked) >= 12
     ensure result is Ok or errors.possible(result.why)
     mut c = try net.dialPacket(server.text())
-    c.setReadDeadline(time.now() + ms)
+    c.setReadDeadline(time.now() + limit)
     try c.write(asked)
     for _ in range(100):
         mut reply: Bytes = []
@@ -235,11 +234,11 @@ fn byDatagram(server: net.Addr, asked: Bytes, kind: Kind, ms: int) -> Result[Lis
     return Err(errors.Garbled)
 
 # In a stream, the length comes before each message.
-fn byStream(server: net.Addr, asked: Bytes, kind: Kind, ms: int) -> Result[List[Record], errors.Problem]:
-    require 12 <= len(asked) < 65536 and 0 < ms < 0x100000000
+fn byStream(server: net.Addr, asked: Bytes, kind: Kind, limit: time.Duration) -> Result[List[Record], errors.Problem]:
+    require 12 <= len(asked) < 65536
     ensure result is Ok or errors.possible(result.why)
-    mut c = try net.dialWithin(server.text(), ms)
-    c.setTimeout(ms)
+    mut c = try net.dialWithin(server.text(), limit)
+    c.setTimeout(limit)
     mut whole: Bytes = [len(asked) // 256, len(asked) % 256]
     whole.append(asked)
     try c.write(whole)
@@ -258,7 +257,7 @@ pub impl lookUp(name: Bytes, kind: Kind) -> Result[List[Record], errors.Problem]
     for server in servers():
         invariant errors.possible(last)
         if (len(server.ip) == 4 or len(server.ip) == 16) and 0 < server.port < 65536:
-            said = ask(server, name, kind, 5000)
+            said = ask(server, name, kind, 5 * time.second)
             match take said:
                 case Ok(found):
                     return Ok(found)

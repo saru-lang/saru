@@ -48,8 +48,8 @@ pub impl Packing[W: io.Writer]:
             size,
             len(data),
             self.written,
-            dosClock(header.changed),
-            dosDay(header.changed)
+            dosClock(header.changed.seconds),
+            dosDay(header.changed.seconds)
         )
         mut head: Bytes = []
         putLocal(mut head, header, p)
@@ -163,15 +163,15 @@ lemma onceMore(
 
 # The time of day and the day as DOS writes them, which begins in 1980.
 fn dosClock(changed: int) -> int:
-    require 0 <= changed < 2147483648000
+    require 0 <= changed < 0x80000000
     ensure 0 <= result < 0x10000
-    seconds = changed % time.dayLength // 1000
+    seconds = changed % 86400
     return seconds // 3600 * 2048 + seconds // 60 % 60 * 32 + seconds % 60 // 2
 
 fn dosDay(changed: int) -> int:
-    require 0 <= changed < 2147483648000
+    require 0 <= changed < 0x80000000
     ensure 0 <= result < 0x10000
-    date = time.dateOf(changed // time.dayLength)
+    date = time.dateOf(changed // 86400)
     if date.year < 1980:
         return 33
     return (date.year - 1980) % 128 * 512 + date.month % 16 * 32 + date.day % 32
@@ -194,7 +194,7 @@ fn putLocal(mut out: Bytes, h: Header, p: Packed):
         binary.putLittle16(mut out, 16)
         binary.putLittle64(mut out, p.length)
         binary.putLittle64(mut out, p.packed)
-    putTime(mut out, h.changed)
+    putTime(mut out, h.changed.seconds)
 
 fn isFit(p: Packed) -> bool:
     return 0 <= p.method < 0x10000
@@ -209,7 +209,7 @@ fn isFit(p: Packed) -> bool:
 fn localBytes(h: Header, p: Packed) -> Bytes:
     require isSound(h) and isFit(p)
     large = p.packed >= wide or p.length >= wide
-    return localStart(h, p) + h.name + (wideLocal(p) if large else "") + timeBytes(h.changed)
+    return localStart(h, p) + h.name + (wideLocal(p) if large else "") + timeBytes(h.changed.seconds)
 
 # The 30 bytes ahead of the name.
 fn localStart(h: Header, p: Packed) -> Bytes:
@@ -240,11 +240,11 @@ fn wideLocal(p: Packed) -> Bytes:
         + binary.asLittle(p.packed, 8)
 
 fn timeBytes(changed: int) -> Bytes:
-    require 0 <= changed < 2147483648000
+    require 0 <= changed < 0x80000000
     return binary.asLittle(0x5455, 2)
         + binary.asLittle(5, 2)
         + [1]
-        + binary.asLittle(changed // 1000, 4)
+        + binary.asLittle(changed, 4)
 
 # What both heads of a member begin with after their versions.
 fn putCommon(mut out: Bytes, h: Header, p: Packed):
@@ -258,12 +258,12 @@ fn putCommon(mut out: Bytes, h: Header, p: Packed):
 
 # The extra data that holds the time of Unix.
 fn putTime(mut out: Bytes, changed: int):
-    require 0 <= changed < 2147483648000
+    require 0 <= changed < 0x80000000
     ensure out == old(out) + timeBytes(changed)
     binary.putLittle16(mut out, 0x5455)
     binary.putLittle16(mut out, 5)
     out.push(1)
-    binary.putLittle32(mut out, changed // 1000)
+    binary.putLittle32(mut out, changed)
 
 # What the directory says of a member.
 fn putEntry(mut out: Bytes, h: Header, p: Packed):
@@ -274,7 +274,7 @@ fn putEntry(mut out: Bytes, h: Header, p: Packed):
     more = wideBytes(p)
     if more > 0:
         putWide(mut out, p)
-    putTime(mut out, h.changed)
+    putTime(mut out, h.changed.seconds)
     out.append(h.comment)
 
 # What putEntry writes: 46 bytes, the name, the numbers that need more than 32
@@ -322,7 +322,7 @@ fn modeOf(h: Header) -> int:
 
 fn entryMore(h: Header, p: Packed) -> Bytes:
     require isSound(h) and isFit(p)
-    return (wideEntry(p) if wideBytes(p) > 0 else "") + timeBytes(h.changed)
+    return (wideEntry(p) if wideBytes(p) > 0 else "") + timeBytes(h.changed.seconds)
 
 fn wideEntry(p: Packed) -> Bytes:
     require isFit(p)
@@ -457,8 +457,8 @@ pub impl write(files: List[Content]) -> Bytes:
             before = out
             mut body: Bytes = []
         size = len(y.data)
-        clock = dosClock(y.header.changed)
-        day = dosDay(y.header.changed)
+        clock = dosClock(y.header.changed.seconds)
+        day = dosDay(y.header.changed.seconds)
         mut p = Packed(stored, crc32.sum(y.data), size, size, len(out), clock, day)
         mut small = false
         if size < 0x1000000000000:

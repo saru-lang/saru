@@ -11,7 +11,8 @@ impl Kept[C: driver.Conn]:
         self.conn.close()
 
 # A connection that nobody uses, or the place of one that is gone.
-type Place[C: driver.Conn] = Free(kept: Kept[C], made: int, since: int) | Gone
+# made and since are what time.ticks said when it was connected and last given back.
+type Place[C: driver.Conn] = Free(kept: Kept[C], made: time.Duration, since: time.Duration) | Gone
 
 # What has to give a place back, with a connection or, at its end, without one.
 type Seat[C: driver.Conn](back: Sender[Place[C]], left: bool)
@@ -48,12 +49,12 @@ pub impl Pool[C: driver.Conn]:
         return Pool[C](address.clone(), limits, back, ready, unmade)
 
     pub impl session(self) -> Result[Session[C], driver.Problem]:
-        match take self.ready.receive(0):
+        match take self.ready.receive(time.zero):
             case Ok(place):
                 return self.fitted(place, Seat[C](self.back.clone(), false))
             case Err(_):
                 pass
-        match self.unmade.receive(0):
+        match self.unmade.receive(time.zero):
             case Ok(_):
                 return self.connected(Seat[C](self.back.clone(), false))
             case Err(_):
@@ -71,8 +72,8 @@ pub impl Pool[C: driver.Conn]:
         ensure result is Err or not result.value.open and result.value.steps == []
         match take place:
             case Free(waiting, made, since):
-                now = time.now()
-                if now - self.limits.age <= made and now - self.limits.idle <= since:
+                now = time.ticks()
+                if now - made <= self.limits.age and now - since <= self.limits.idle:
                     mut kept = waiting
                     alive = kept.conn.isAlive()
                     if alive:
@@ -86,7 +87,7 @@ pub impl Pool[C: driver.Conn]:
         ensure result is Err or not result.value.open and result.value.steps == []
         match take C.connect(self.address, self.limits.answer):
             case Ok(conn):
-                return Ok(Session.of(Kept(conn), time.now(), seat))
+                return Ok(Session.of(Kept(conn), time.ticks(), seat))
             case Err(why):
                 return Err(why)
 
@@ -106,7 +107,7 @@ pub impl Pool[C: driver.Conn]:
 # still works. before has the steps of earlier sessions.
 pub impl Session[C: driver.Conn]:
     kept: List[Kept[C]]
-    made: int
+    made: time.Duration
     open: bool
     good: bool
     seat: Seat[C]
@@ -212,7 +213,7 @@ pub impl Session[C: driver.Conn]:
         self.open = false
         return r
 
-    fn of(take kept: Kept[C], made: int, take seat: Seat[C]) -> Session[C]:
+    fn of(take kept: Kept[C], made: time.Duration, take seat: Seat[C]) -> Session[C]:
         ensure not result.open and result.steps == []
         proof:
             before = kept.conn.steps()
@@ -229,7 +230,7 @@ pub impl Session[C: driver.Conn]:
         if good:
             good = kept.conn.reset()
         if good:
-            now = time.now()
+            now = time.ticks()
             self.seat.leave(Free(kept, self.made, now))
 
 # Whether the connection is of no more use.

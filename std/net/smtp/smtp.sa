@@ -3,9 +3,10 @@ use std.errors
 use std.net
 use std.net.mail
 use std.net.textproto
+use std.outside
 use std.strconv
 use std.strings
-use std.outside
+use std.time
 
 const most = 65536  # how long a reply may be
 const piece = 4096  # how much is read at once
@@ -21,20 +22,18 @@ pub impl Client:
     host: Bytes
     can: List[Bytes]
     secret: bool
-    ms: int
+    limit: time.Duration
     link: Link
     rest: Bytes  # what came and was not used yet
     name: Bytes  # what this side calls itself
 
-    represents Client(self.host, self.can, self.secret, self.ms, self.link is not Shut)
-    invariant 0 < self.ms
+    represents Client(self.host, self.can, self.secret, self.limit, self.link is not Shut)
     invariant isKept(self.secret, self.link)
 
     # One that has only just connected.
-    fn over(take conn: net.Conn, host: Bytes, name: Bytes, ms: int) -> Client:
-        require 0 < ms
-        ensure result == Client(host, [], false, ms, true)
-        return Client(host.clone(), [], false, ms, Plain(conn), [], name.clone())
+    fn over(take conn: net.Conn, host: Bytes, name: Bytes, limit: time.Duration) -> Client:
+        ensure result == Client(host, [], false, limit, true)
+        return Client(host.clone(), [], false, limit, Plain(conn), [], name.clone())
 
     pub impl offers(self, word: Bytes, kind: Bytes) -> bool:
         return offered(self.can, word, kind)
@@ -188,7 +187,7 @@ pub impl Client:
 
     # Goes on with TLS over the plain connection.
     fn encrypt(mut self) -> Result[Void, Problem]:
-        ensure self.ms == old(self).ms and self.host == old(self).host and (result is Err or self.secret and self.open)
+        ensure self.limit == old(self).limit and self.host == old(self).host and (result is Err or self.secret and self.open)
         ensure outside.dials(acts) == 0 and outside.sent(acts) == [] and outside.isSecret(acts)
         ensure result is Err or any(a is outside.Greeted and a.host == self.host for a in acts)
         link = self.link.replace(Shut)
@@ -255,18 +254,18 @@ pub impl Client:
                 case Err(why):
                     return Err(Lost(why))
 
-    # No step may take longer than ms.
+    # No step may take longer than the limit.
     fn wait(mut self):
         ensure self == old(self) and self.name == old(self).name and self.rest == old(self).rest and acts == []
         link = self.link.replace(Shut)
         match take link:
             case Plain(conn):
                 mut c = conn
-                c.setTimeout(self.ms)
+                c.setTimeout(self.limit)
                 self.link = Plain(c)
             case Safe(safe):
                 mut s = safe
-                s.setTimeout(self.ms)
+                s.setTimeout(self.limit)
                 self.link = Safe(s)
             case Shut:
                 pass
@@ -353,14 +352,14 @@ fn hostOf(address: Bytes) -> Result[Bytes, Problem]:
         case None:
             return Err(Lost(errors.Invalid))
 
-pub impl dial(address: Bytes, name: Bytes, ms: int) -> Result[Client, Problem]:
+pub impl dial(address: Bytes, name: Bytes, limit: time.Duration) -> Result[Client, Problem]:
     host = try hostOf(address)
     match net.dial(address):
         case Ok(conn):
             proof:
                 dialed = acts
                 outside.dialsOne(acts[0])
-            mut c = Client.over(conn, host, name, ms)
+            mut c = Client.over(conn, host, name, limit)
             ready = c.ask("", 2)
             proof:
                 outside.joined(dialed, acts[len(dialed):])
@@ -374,14 +373,14 @@ pub impl dial(address: Bytes, name: Bytes, ms: int) -> Result[Client, Problem]:
         case Err(why):
             return Err(Lost(why))
 
-pub impl dialSecure(address: Bytes, name: Bytes, ms: int) -> Result[Client, Problem]:
+pub impl dialSecure(address: Bytes, name: Bytes, limit: time.Duration) -> Result[Client, Problem]:
     host = try hostOf(address)
     match net.dial(address):
         case Ok(conn):
             proof:
                 dialed = acts
                 outside.dialsOne(acts[0])
-            mut c = Client.over(conn, host, name, ms)
+            mut c = Client.over(conn, host, name, limit)
             c.wait()
             safe = c.encrypt()
             proof:

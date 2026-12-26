@@ -20,7 +20,7 @@ const piece = 65536  # how much of a file is in the memory at once
 
 pub impl Directory:
     pub from: os.Root
-    pub fresh: int
+    pub fresh: time.Duration
 
     pub impl serve(
         self, r: http.Request, client: net.Addr, mut talk: stream.Talk
@@ -354,12 +354,15 @@ lemma plainIsText(s: Bytes):
 fn dateTag(info: fs.Info) -> Bytes:
     ensure textproto.isText(result)
     mut tag: Bytes = "\""
-    strconv.appendInt(mut tag, info.changed)
+    strconv.appendInt(mut tag, info.changed.seconds)
+    tag.push('.')
+    strconv.appendInt(mut tag, info.changed.nanos)
     tag.push('-')
     strconv.appendInt(mut tag, info.length)
     tag.push('"')
     proof:
-        numberIsText(info.changed)
+        numberIsText(info.changed.seconds)
+        numberIsText(info.changed.nanos)
         numberIsText(info.length)
     return tag
 
@@ -394,8 +397,8 @@ fn spanOf(c: Choice, length: int) -> Option[Span]:
             return None
 
 # The answer without its body.
-fn answerFor(a: About, c: Choice, fresh: int) -> http.Response:
-    require 0 <= fresh and (c is Part implies 0 <= c.from < c.to)
+fn answerFor(a: About, c: Choice, fresh: time.Duration) -> http.Response:
+    require (c is Part implies 0 <= c.from < c.to)
     ensure http.isSafe(result) and result.body == ""
     mut headers = headersFor(a, fresh)
     proof:
@@ -424,12 +427,12 @@ fn answerFor(a: About, c: Choice, fresh: int) -> http.Response:
                 416, http.Plain, [textproto.Header("Content-Range", f"bytes */{a.length}")], ""
             )
 
-lemma headersAreFree(a: About, fresh: int):
-    require 0 <= fresh and textproto.isText(a.tag)
+lemma headersAreFree(a: About, fresh: time.Duration):
+    require textproto.isText(a.tag)
     ensure all(http.isFree(h) for h in headersFor(a, fresh))
-    numberIsText(fresh)
+    numberIsText(fresh // time.second)
     isFreeWith("ETag", a.tag)
-    assert textproto.isText("max-age=" + strconv.intText(fresh))
+    assert textproto.isText("max-age=" + strconv.intText(fresh // time.second))
         and textproto.isText(caching(fresh))
     isFreeWith("Cache-Control", caching(fresh))
     assert http.isFree(textproto.Header("Accept-Ranges", "bytes"))
@@ -459,10 +462,10 @@ lemma headersAreFree(a: About, fresh: int):
             assert x == textproto.Header("Last-Modified", dateText(a.changed))
         assert http.isFree(x)
 
-lemma dateIsText(changed: int):
+lemma dateIsText(changed: time.Time):
     require isDate(changed)
     ensure textproto.isText(dateText(changed))
-    time.httpDateIsPlain(time.moment(changed, 0))
+    time.httpDateIsPlain(changed)
 
 lemma isFreeWith(name: Bytes, value: Bytes):
     require http.isFree(textproto.Header(name, "")) and textproto.isText(value)
@@ -489,7 +492,7 @@ fn copied(f: os.File, span: Span, mut talk: stream.Talk) -> Result[Void, errors.
 
 pub impl Tree:
     pub from: fs.Tree
-    pub fresh: int
+    pub fresh: time.Duration
 
     fn serve(
         self, r: http.Request, client: net.Addr, mut talk: stream.Talk
@@ -515,7 +518,7 @@ pub impl Tree:
                                 return self.send(r, way, info.changed, data, mut talk)
 
     fn send(
-        self, r: http.Request, way: Bytes, changed: int, data: Bytes, mut talk: stream.Talk
+        self, r: http.Request, way: Bytes, changed: time.Time, data: Bytes, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
         require talk.state is Asked
         ensure result is Ok or errors.possible(result.why)
@@ -554,10 +557,10 @@ type Span(from: int, to: int):
     invariant 0 <= self.from <= self.to
 
 pub impl directory(path: Bytes) -> Result[Directory, errors.Problem]:
-    return Ok(Directory(try os.root(path), 0))
+    return Ok(Directory(try os.root(path), time.zero))
 
 pub impl tree(take from: fs.Tree) -> Tree:
-    return Tree(from, 0)
+    return Tree(from, time.zero)
 
 impl isShown(way: Bytes) -> bool:
     if not fs.isPath(way):
@@ -620,12 +623,12 @@ impl isAmong(tag: Bytes, list: Bytes) -> bool:
             return true
     return false
 
-impl isNotAfter(changed: int, text: Bytes) -> bool:
+impl isNotAfter(changed: time.Time, text: Bytes) -> bool:
     if not isDate(changed):
         return false
     match time.parse(text, "Mon, 02 Jan 2006 15:04:05 GMT"):
         case Some(at):
-            return changed - changed % 1000 <= time.unix(at)
+            return time.floor(changed, time.second) <= time.timeOf(at)
         case None:
             return false
 
@@ -680,7 +683,7 @@ impl kindOf(way: Bytes, start: Bytes) -> Bytes:
         return "text/plain; charset=utf-8"
     return kind
 
-impl headersFor(a: About, fresh: int) -> List[textproto.Header]:
+impl headersFor(a: About, fresh: time.Duration) -> List[textproto.Header]:
     mut out: List[textproto.Header] = []
     out.push(textproto.Header("ETag", a.tag.clone()))
     out.push(textproto.Header("Accept-Ranges", "bytes"))
@@ -690,7 +693,8 @@ impl headersFor(a: About, fresh: int) -> List[textproto.Header]:
         out.push(textproto.Header("Last-Modified", dateText(a.changed)))
     return out
 
-impl caching(fresh: int) -> Bytes:
-    if fresh > 0:
-        return f"max-age={fresh}"
+impl caching(fresh: time.Duration) -> Bytes:
+    if fresh >= time.second:
+        seconds = fresh // time.second
+        return f"max-age={seconds}"
     return "no-cache"

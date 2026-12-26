@@ -1,14 +1,15 @@
 # What a module gives that knows how to talk to a kind of database.
 
 use std.errors
+use std.time
 
 # What a database holds in a place of a table. A number that is neither, such as
-# one with a fixed number of decimals, comes as Text. micros is a time as
-# time.nowMicros gives it, in microseconds since 1970, which is as fine as
-# databases commonly keep times. So one that was read is found again by
-# "where at = ...". A time that is finer or too far away comes as Text.
+# one with a fixed number of decimals, comes as Text. A Time comes just as the database
+# has it, so one that was read is found again by "where at = ...". Most databases keep
+# microseconds, and time.floor(t, time.microsecond) is what such a one makes of t. A
+# time that is too far away comes as Text.
 pub type Value = Null | Bool(value: bool) | Integer(value: int) | Real(value: float)
-    | Text(value: Bytes) | Blob(value: Bytes) | Time(micros: int):
+    | Text(value: Bytes) | Blob(value: Bytes) | Time(at: time.Time):
     # How it holds what a field of a type has, as sql.Coded asks for it.
 
     fn ofInt(n: int) -> Value:
@@ -44,6 +45,24 @@ pub type Value = Null | Bool(value: bool) | Integer(value: int) | Real(value: fl
         match self:
             case Text(value): return Some(value)
             case Blob(value): return Some(value)
+            case _: return None
+
+    fn ofTime(t: time.Time) -> Value:
+        return Time(t)
+
+    fn asTime(self) -> Option[time.Time]:
+        match self:
+            case Time(at): return Some(at)
+            case _: return None
+
+    # SQL has no type for lengths of time that all databases know, so one is a whole number
+    # of nanoseconds, which a database can compare and add up.
+    fn ofDuration(d: time.Duration) -> Value:
+        return Integer(d.nanos)
+
+    fn asDuration(self) -> Option[time.Duration]:
+        match self:
+            case Integer(value): return Some(time.lasting(value))
             case _: return None
 
     fn ofNone() -> Value:
@@ -129,9 +148,8 @@ fn saysSuccess(s: Step) -> bool:
 pub interface Conn:
     ghost fn steps(self) -> List[Step]
 
-    # ms is how long each answer may take, that of the connecting included.
-    fn connect(address: Bytes, ms: int) -> Result[Self, Problem]:
-        require 0 < ms
+    # limit is how long each answer may take, that of the connecting included.
+    fn connect(address: Bytes, limit: time.Duration) -> Result[Self, Problem]:
         ensure result.value.steps() == [] if result is Ok else possible(result.why)
 
     # Asks for rows. The result is the names of their columns, and next gives

@@ -2,6 +2,7 @@
 
 use std.strconv
 use std.strings
+use std.time
 
 lemma recordAdded(a: Bytes, ra: List[Record], n: int, key: Bytes, value: Bytes):
     require records(a) == Ok(ra) and isKey(key)
@@ -990,7 +991,7 @@ lemma headerReads(one: Bytes, rs: List[Record], h: Header, length: int, cut: int
     require numberAt(one, 100, 8) == Some(h.permissions)
     require numberAt(one, 108, 8) == Some(h.user) and numberAt(one, 116, 8) == Some(h.group)
     require numberAt(one, 124, 12) == Some(length)
-    require numberAt(one, 136, 12) == Some(h.changed // 1000 if h.changed >= 0 else 0)
+    require numberAt(one, 136, 12) == Some(millis(h) // 1000 if millis(h) >= 0 else 0)
     require valueOf(rs, "path") == kept(len(h.name) > 100 and cut == 0, h.name)
     require valueOf(rs, "linkpath") == kept(len(targetOf(h.kind)) > 100, targetOf(h.kind))
     require valueOf(rs, "uname") == kept(len(h.owner) > 32, h.owner)
@@ -1001,8 +1002,8 @@ lemma headerReads(one: Bytes, rs: List[Record], h: Header, length: int, cut: int
         == kept(length >= 8589934592 and length < 1000000000000000, strconv.intText(length))
     require valueOf(rs, "mtime")
         == kept(
-            h.changed < 0 or h.changed % 1000 != 0 or h.changed // 1000 >= 8589934592,
-            timeSpec(h.changed)
+            millis(h) < 0 or millis(h) % 1000 != 0 or millis(h) // 1000 >= 8589934592,
+            timeSpec(millis(h))
         )
     ensure headerAt(one, 0, rs) == Ok(h)
     ensure numberOf(rs, "size", one, 124, 12) == Ok(length)
@@ -1012,7 +1013,8 @@ lemma headerReads(one: Bytes, rs: List[Record], h: Header, length: int, cut: int
     countReads(one, rs, "gid", h.group, 116, 8)
     if length >= 8589934592 and length < 1000000000000000:
         numberText(length)
-    changedReads(one, rs, h.changed)
+    millisKeep(h)
+    changedReads(one, rs, millis(h))
     assert one[257:262] == one[257:265][:5]
     assert one[257:262] == "ustar"
     assert textOf(rs, "uname", textAt(one, 265, 32)) == h.owner
@@ -1048,6 +1050,16 @@ fn targetOf(k: Kind) -> Bytes:
             return to
         case _:
             return ""
+
+# When a member was changed, as an archive counts.
+fn millis(h: Header) -> int:
+    ensure not isSound(h) or -1000000000000000 < result < 1000000000000000
+    return time.unix(h.changed, time.millisecond)
+
+lemma millisKeep(h: Header):
+    require isSound(h)
+    ensure time.ofUnix(millis(h), time.millisecond) == h.changed
+    time.unixKeeps(h.changed, time.millisecond)
 
 fn timeSpec(changed: int) -> Bytes:
     a = changed if changed >= 0 else -changed
