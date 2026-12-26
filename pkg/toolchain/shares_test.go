@@ -168,17 +168,17 @@ fn f(place: Latest[Room]) -> int:
 	}
 }
 
-// What a place has is nothing that a pure function may depend on, nor a
-// parallel call.
-func TestPlacesAreNotPure(t *testing.T) {
+// What a place has is nothing that a function may depend on whose results promises
+// speak of, nor a parallel call.
+func TestPlacesGiveNoSteadyAnswer(t *testing.T) {
 	const reads = `
 fn look(n: int) -> int:
     place = Latest(Share(n))
     return place.now().value
 `
-	r := check(t, map[string]string{"spec.sa": "pure fn g(n: int) -> int:\n    ensure true\n", "a.sa": reads + "impl g(n: int) -> int:\n    return look(n)\n"})
+	r := check(t, map[string]string{"spec.sa": "fn g(n: int) -> int:\n    ensure true\nlaw same(n: int):\n    ensure g(n) == g(n)\n", "a.sa": reads + "impl g(n: int) -> int:\n    return look(n)\nproof same(n: int):\n    pass\n"})
 	if len(r.Diagnostics) == 0 || r.Diagnostics[0].Code != "effect" {
-		t.Errorf("a pure function: %v", r.Diagnostics)
+		t.Errorf("in a promise: %v", r.Diagnostics)
 	}
 	r = check(t, map[string]string{"a.sa": reads + "fn g() -> List[int]:\n    return [parallel look(i) for i in range(5)]\n"})
 	if len(r.Diagnostics) == 0 || r.Diagnostics[0].Code != "parallel" {

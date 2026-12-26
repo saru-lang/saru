@@ -2,55 +2,125 @@ package frontend
 
 import "github.com/saru-lang/saru/pkg/core"
 
-// A pure fn of spec.sa says what is true of its result, and that this depends
-// on nothing but the parameters:
+// A fn of spec.sa that has only ensure lines says what is true of its result,
+// and not what that is. Promises and proofs can speak of what it gives all the
+// same, if it gives the same whenever it is given the same:
 //
-//	pure fn toLower(c: int) -> int:
-//	    ensure not 0 <= c < 128 or result == strings.lower(c)
+//	fn sin(x: float) -> float:
+//	    ensure ...
 //
-// So promises and proofs can speak of what it gives. They know a function of
-// which nothing is known but the ensure lines. That there is one follows from
-// the impl, so the proof of that does not know what pure functions promise:
-// with an ensure line that nothing can fulfil, it would prove itself.
-const steady = "pure"
+//	law wave(x: float):
+//	    ensure abs(sin(x)) <= 1.0
+//
+// They know a function of which nothing is known but the ensure lines. That
+// there is one follows from the impl, so the proof of that does not know what
+// such functions promise: with an ensure line that nothing can fulfil, it would
+// prove itself.
 
-// steady makes the promise that was just read a pure one.
-func (p *parser) steady(pos core.Pos) {
-	specs := p.src.specs
-	if len(specs) == 0 || specs[len(specs)-1].Pos.Line < pos.Line {
-		core.Fail(pos, "syntax", "a pure fn gives a result, and changes no parameter")
+// unsaid gives the def that stands for such a function, which is made for the
+// first that speaks of it.
+func (c *checker) unsaid(e *core.Expr, s *specDecl, want *core.Type) *core.Def {
+	if s.Law {
+		core.Fail(e.Pos, "unknown-name", "%s is a law, which gives no value", e.Name)
 	}
-	s := specs[len(specs)-1]
-	if s.Returns != nil {
-		core.Fail(pos, "syntax", "%s says what it gives, so it is pure without the word", s.Name)
+	if s.def == nil {
+		s.def = &defDecl{decl: s.decl, lazy: true, Def: &core.Def{Pos: s.Pos, Name: s.Name, Params: s.Params, Result: s.Result.Type,
+			ResultName: s.Result.Name, Steady: true, Checks: where(s.Requires, s.Checks)}}
 	}
-	if len(s.params) > 0 {
-		core.Fail(pos, "syntax", "a pure fn takes no types")
+	ordered(e, s.Params)
+	args := c.solve(e, s.decl, c.targs(e, false), s.Params, e.Args, s.Result.Type, want, false)
+	d := c.def(s.def, args)
+	if _, seen := c.spokenOf[d.Name]; seen {
+		return d
 	}
-	s.steady = true
+	c.spokenOf[d.Name] = e.Pos
+	c.spec(s, args)
+	for i, p := range d.Params {
+		if t := s.Params[i].Type; c.unlike(s.mod, t) {
+			c.eitherWay(e.Pos, e.Name, t)
+		}
+		if t := c.loose(p.Type, map[string]bool{}); t != nil {
+			c.eitherWay(e.Pos, e.Name, t)
+		}
+	}
+	return d
 }
 
-// steadies requires of each pure fn that its impl always gives the same. What it
-// is given has to be equal for the impl whenever it is for promises, which two
-// maps with another order inside, for example, are not.
+func (c *checker) eitherWay(at core.Pos, name string, t *core.Type) {
+	core.Fail(at, "type", "promises cannot speak of what %s gives: two values of %s can be equal and yet be stored in different ways, so %s might tell them apart", name, t.Shown(), name)
+}
+
+// loose finds a type within t of which code may see more than promises do, such
+// as a map, whose entries have an order in memory. A type within itself counts as
+// one, because nobody could say in one line that memory can hold its values.
+func (c *checker) loose(t *core.Type, within map[string]bool) *core.Type {
+	switch t.Kind {
+	case core.Int, core.Bool, core.Float:
+		return nil
+	case core.List:
+		return c.loose(t.Elem, within)
+	case core.Named:
+		d := c.prog.Type(t.Name)
+		if d.Opaque || d.Mixed || d.Shared || d.Model != nil || d.Drop != "" || within[t.Name] || c.carries(t) {
+			return t
+		}
+		within[t.Name] = true
+		defer delete(within, t.Name)
+		for _, v := range d.Logic {
+			for _, f := range v.Fields {
+				if f.Ghost {
+					return t
+				}
+				if of := c.loose(f.Type, within); of != nil {
+					return of
+				}
+			}
+		}
+		return nil
+	}
+	return t
+}
+
+// steadies requires that the functions which promises speak of give the same
+// each time.
 func (c *checker) steadies() {
 	for _, s := range c.prog.Specs {
-		if !s.Steady {
+		at, asked := c.spokenOf[s.Name]
+		if s.Steady = asked; !asked {
 			continue
 		}
-		for _, p := range s.Params {
-			t := p.Type
-			if t.Kind == core.List {
-				t = t.Elem
-			}
-			if t.Kind != core.Int && t.Kind != core.Bool {
-				core.Fail(s.Pos, "type", "a pure fn takes numbers, truths and lists of them, and %s is none", p.Name)
-			}
-		}
 		for _, f := range c.prog.Fns {
-			if f.Implements == s && (!c.prog.Sure(f) || c.prog.Varies(f)) {
-				core.Fail(s.Pos, "effect", "%s is pure, but its impl uses the system, a channel or a Latest, which may give something else each time", s.Name)
+			if f.Implements != s {
+				continue
+			}
+			// For any type, only this says how the values are stored.
+			for _, q := range f.Params {
+				if t := c.modelled(q.Type); t != nil {
+					c.eitherWay(at, s.Name, t)
+				}
+			}
+			if !c.prog.Sure(f) || c.prog.Varies(f) {
+				core.Fail(at, "effect", "promises cannot speak of what %s gives: it uses the system, a channel or a Latest, so it may give something else each time", s.Name)
 			}
 		}
 	}
+}
+
+// modelled finds a type within t whose values stand for others.
+func (c *checker) modelled(t *core.Type) *core.Type {
+	if t.Elem != nil {
+		return c.modelled(t.Elem)
+	}
+	if t.Kind != core.Named {
+		return nil
+	}
+	if c.prog.Type(t.Name).Model != nil {
+		return t
+	}
+	for _, a := range t.Args {
+		if of := c.modelled(a); of != nil {
+			return of
+		}
+	}
+	return nil
 }

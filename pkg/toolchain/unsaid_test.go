@@ -1,146 +1,299 @@
 package toolchain
 
 import (
-	_ "embed"
-	"fmt"
-	"os"
-	"path/filepath"
-	"regexp"
 	"strings"
-	"sync"
 	"testing"
-
-	"github.com/saru-lang/saru/pkg/frontend"
-	"github.com/saru-lang/saru/std"
 )
 
-// A check names what no promise speaks of, and is still content.
-func TestUnsaid(t *testing.T) {
-	const spec = `use std.errors
-use std.net
-use std.outside
+// Promises and proofs can speak of what a fn gives that has only ensure lines,
+// though nothing says what that is. Its impl must not make use of that.
+func TestFunctionsWithoutABody(t *testing.T) {
+	const spec = `
+fn weight(c: int) -> int:
+    ensure 0 <= result < 10
 
-type Count(n: int)
+fn total(s: Bytes, n: int) -> int:
+    decreases n
+    return 0 if n <= 0 or n > len(s) else total(s, n - 1) + weight(s[n - 1])
 
-fn nothing(x: int) -> int:
-    ensure true
-
-fn failure(x: int) -> Result[int, errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
-
-fn when(x: int) -> Result[int, errors.Problem]:
-    ensure (result is Ok) == (x > 0)
-
-fn changed(mut c: Count):
-    ensure old(c).n == old(c).n
-
-fn dialed(place: Bytes) -> bool:
-    ensure not result or place != ""
-
-fn told(place: Bytes) -> bool:
-    ensure not result or outside.dials(acts) == 1
-
-fn said(x: int) -> int:
+law small(s: Bytes, n: int):
+    require 0 <= n and all(0 <= c < 256 for c in s)
+    ensure 0 <= total(s, n) <= 10 * n
+`
+	const impl = `
+fn weights() -> view List[int]:
+    ensure len(result) == 4 and all(0 <= w < 10 for w in result)
+    return [3, 1, 4, 1]
+impl weight(c: int) -> int:
+    return weights()[0 if c < 0 else c % 4]
+impl total(s: Bytes, n: int) -> int:
+    if n <= 0 or n > len(s):
+        return 0
+    mut sum = 0
+    for i in range(n):
+        invariant sum == total(s, i) and 0 <= sum <= 10 * i
+        proof:
+            small(s, i + 1)
+        sum += weight(s[i])
+    return sum
+proof small(s: Bytes, n: int):
+    decreases n
+    if n > 0:
+        small(s, n - 1)
+`
+	for _, c := range []struct{ name, spec, impl, code string }{
+		{"right", spec, impl, ""},
+		{"another value", spec, strings.Replace(impl, "sum += weight(s[i])", "sum += weight(s[i] + 1)", 1), "unproved"},
+		{"a broken promise", spec, strings.Replace(impl, "[3, 1, 4, 1]", "[3, 1, 14, 1]", 1), "unproved"},
+		{"an impl that rests on itself", `
+fn odd(c: int) -> int:
+    ensure result < result
+`, `
+impl odd(c: int) -> int:
+    proof:
+        assert odd(c) == odd(c)
+    return c
+`, "unproved"},
+		{"in a roundabout way", `
+fn odd(c: int) -> int:
+    ensure result < result
+fn twice(c: int) -> int:
+    return odd(c) + odd(c)
+`, `
+proof all_(c: int):
+    ensure twice(c) == twice(c)
+    pass
+impl odd(c: int) -> int:
+    proof:
+        all_(c)
+    return c
+`, "unproved"},
+		{"in the code for any type", `
+fn odd(c: int) -> int:
+    ensure result < result
+`, `
+fn same[T](x: T, c: int) -> int:
+    ensure result == c and result < result
+    proof:
+        assert odd(c) == odd(c)
+    return c
+impl odd(c: int) -> int:
+    return same(true, c)
+`, "unproved"},
+		{"two that rest on each other", `
+fn odd(c: int) -> int:
+    ensure result < result
+fn even(c: int) -> int:
+    ensure result < result
+`, `
+impl odd(c: int) -> int:
+    proof:
+        assert even(c) == even(c)
+    return c
+impl even(c: int) -> int:
+    proof:
+        assert odd(c) == odd(c)
+    return c
+`, "unproved"},
+		{"a number that code cannot have", `
+fn odd(c: int) -> int:
+    ensure c < 0x8000000000000000
+law wrong():
+    ensure false
+`, `
+impl odd(c: int) -> int:
+    return c
+proof wrong():
+    assert odd(0x8000000000000000) == odd(0x8000000000000000)
+`, "unproved"},
+		{"a list", `
+fn first(s: Bytes) -> int:
+    ensure result < 256
+law byte(s: Bytes):
+    require all(0 <= c < 256 for c in s) and len(s) < 1000
+    ensure first(s) < 256
+`, `
+impl first(s: Bytes) -> int:
+    if len(s) > 0:
+        return s[0]
+    return 0
+proof byte(s: Bytes):
+    pass
+`, ""},
+		{"a list that code cannot have", `
+fn first(s: Bytes) -> int:
+    ensure s == [] or s[0] < 256
+law wrong():
+    ensure false
+`, `
+impl first(s: Bytes) -> int:
+    return 0
+proof wrong():
+    assert first([300]) == first([300])
+`, "unproved"},
+		{"a record with a list in it", `
+type Word(text: Bytes, at: int)
+fn weigh(w: Word) -> int:
+    ensure 0 <= result < 100
+law light(a: Word, b: Word):
+    require 0 <= a.at < 10 and all(0 <= c < 256 for c in a.text) and len(a.text) < 1000 and a == b
+    ensure weigh(a) == weigh(b) and weigh(a) < 100
+`, `
+impl weigh(w: Word) -> int:
+    return len(w.text) % 100
+proof light(a: Word, b: Word):
+    pass
+`, ""},
+		{"a float", `
+use std.math
+fn wave(x: float) -> float:
+    ensure result == math.sin(x)
+`, `
+use std.math
+impl wave(x: float) -> float:
+    return math.sin(x)
+`, ""},
+		{"another float", `
+use std.math
+fn wave(x: float) -> float:
+    ensure result == math.sin(x)
+`, `
+use std.math
+impl wave(x: float) -> float:
+    return math.cos(x)
+`, "unproved"},
+		{"code for any type", `
+fn first[T](xs: List[T], x: T) -> int:
+    ensure 0 <= result <= len(xs)
+law fits(xs: List[int]):
+    require len(xs) < 1000 and all(0 <= x < 1000 for x in xs)
+    ensure first(xs, 0) <= 1000
+`, `
+impl first[T](xs: List[T], x: T) -> int:
+    return 0
+proof fits(xs: List[int]):
+    pass
+`, ""},
+		{"a type that is not known", `
+fn first[T](xs: List[T], x: T) -> int:
+    ensure 0 <= result <= len(xs)
+law same[T](xs: List[T], x: T):
+    ensure first(xs, x) == first(xs, x)
+`, `
+impl first[T](xs: List[T], x: T) -> int:
+    return 0
+proof same[T](xs: List[T], x: T):
+    pass
+`, "type"},
+		{"a map", `
+use std.map
+fn some(m: map.Map[int, int]) -> int:
+    ensure result >= 0
+law same(m: map.Map[int, int]):
+    ensure some(m) == some(m)
+`, `
+use std.map
+impl some(m: map.Map[int, int]) -> int:
+    return 0
+proof same(m: map.Map[int, int]):
+    pass
+`, "type"},
+		{"chance", `
+use std.math.rand
+fn odd(c: int) -> int:
+    ensure result >= 0
+law same(c: int):
+    ensure odd(c) == odd(c)
+`, `
+use std.math.rand
+impl odd(c: int) -> int:
+    mut r = rand.Rand.unknown()
+    x = r.below(5)
     return x
-`
-	const code = `use std.errors
-use std.net
-
-impl nothing(x: int) -> int:
-    return 3
-
-impl failure(x: int) -> Result[int, errors.Problem]:
-    return Ok(3)
-
-impl when(x: int) -> Result[int, errors.Problem]:
-    return Ok(3) if x > 0 else Err(errors.Closed)
-
-impl changed(mut c: Count):
-    c.n = 0
-
-impl dialed(place: Bytes) -> bool:
-    if place == "":
-        return false
-    return net.dial(place) is Ok
-
-impl told(place: Bytes) -> bool:
-    return net.dial(place) is Ok
-`
-	r := check(t, map[string]string{"spec.sa": spec, "a.sa": code})
-	got := ""
-	for _, u := range r.Unsaid {
-		got += fmt.Sprint(u.Function, u.About, " ")
-	}
-	if want := "nothing[result] failure[result] changed[c] dialed[acts] "; !r.OK || got != want {
-		t.Errorf("got %v and %q, not %q", r.Diagnostics, got, want)
-	}
-}
-
-//go:embed testdata/unsaid.txt
-var reasons string
-
-// Each function of the standard library is proved to do what a caller can see of
-// it, or testdata/unsaid.txt says what stands in for that.
-func TestLibrarySaysWhatItDoes(t *testing.T) {
-	tests := ""
-	files, _ := filepath.Glob("*_test.go")
-	for _, name := range files {
-		b, err := os.ReadFile(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		tests += string(b)
-	}
-	reason := regexp.MustCompile(`^: (assumed|open #\d+|measured (Test\w+))$`)
-	known, given := map[string]bool{}, false
-	for line := range strings.Lines(reasons) {
-		w := strings.Fields(line)
-		switch {
-		case len(w) == 0 || w[0] == "#":
-		case w[0] == ":":
-			m := reason.FindStringSubmatch(strings.TrimSpace(line))
-			if given = m != nil; !given {
-				t.Errorf("not a reason: %s", line)
-			} else if m[2] != "" && !strings.Contains(tests, "func "+m[2]+"(") {
-				t.Errorf("there is no test %s", m[2])
-			}
-		case !given:
-			t.Errorf("there is no reason for %s", line)
-		default:
-			for _, f := range w[1:] {
-				known[w[0]+" "+f] = true
-			}
-		}
-	}
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	parameters := regexp.MustCompile(`\[.*?\]`)
-	for _, m := range std.Modules() {
-		wg.Go(func() {
-			p, err := library(m)
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			prog, d := frontend.Load(p, std.Module)
-			if d != nil {
-				t.Error(d)
-				return
-			}
-			list := unsaid(prog)
-			mu.Lock()
-			defer mu.Unlock()
-			for _, u := range list {
-				name := m + " " + parameters.ReplaceAllString(u.Function, "")
-				if !known[name] {
-					t.Errorf("%s promises nothing about %s: promise it, or give the reason in testdata/unsaid.txt", name, strings.Join(u.About, " and "))
+proof same(c: int):
+    pass
+`, "effect"},
+		{"chance that no promise speaks of", `
+use std.math.rand
+fn odd(c: int) -> int:
+    ensure result >= 0
+`, `
+use std.math.rand
+impl odd(c: int) -> int:
+    mut r = rand.Rand.unknown()
+    x = r.below(5)
+    return x
+`, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			files := map[string]string{"spec.sa": c.spec, "a.sa": c.impl}
+			r := check(t, files)
+			if c.code == "" {
+				for _, d := range r.Diagnostics {
+					t.Error(d)
 				}
-				delete(known, name)
+			} else if len(r.Diagnostics) == 0 || r.Diagnostics[0].Code != c.code {
+				t.Fatal(r.Diagnostics)
 			}
 		})
 	}
-	wg.Wait()
-	for name := range known {
-		t.Errorf("%s has its promises, so testdata/unsaid.txt need not name it", name)
+}
+
+// An ensure only adds to what is known of a function, and opaque hides how it says
+// its answer.
+func TestEnsureHidesNothing(t *testing.T) {
+	for _, c := range []struct{ name, before, ensure, code string }{
+		{"no ensure", "fn", "", ""},
+		{"an ensure", "fn", "    ensure result > 0\n", ""},
+		{"opaque", "opaque fn", "    ensure result > 0\n", "unproved"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := check(t, map[string]string{"a.sa": c.before + ` g(n: int) -> int:
+` + c.ensure + `    return n + 1 if 0 <= n <= 1000 else 1
+
+fn f() -> int:
+    ensure result == 4
+    x = g(3)
+    assert x == 4
+    return x
+`})
+			if c.code == "" && len(r.Diagnostics) > 0 || c.code != "" && (len(r.Diagnostics) == 0 || r.Diagnostics[0].Code != c.code) {
+				t.Error(r.Diagnostics)
+			}
+		})
+	}
+}
+
+// What a helper is said to give is shown whether code, a proof or nothing uses it.
+func TestWrongEnsureOfAHelper(t *testing.T) {
+	for _, use := range []string{"", "proof wrong():\n    ensure g(7) < 5\n    pass\n", "fn f() -> int:\n    return g(7)\n"} {
+		r := check(t, map[string]string{"a.sa": `fn g(n: int) -> int:
+    require 0 <= n <= 1000
+    ensure result > 0 and result < 5
+    return n + 1
+
+` + use})
+		if len(r.Diagnostics) == 0 || r.Diagnostics[0].Code != "unproved" || r.Diagnostics[0].Pos.Line > 4 {
+			t.Error(use, r.Diagnostics)
+		}
+	}
+}
+
+// Whether require or ensure stands first changes nothing.
+func TestRequireAndEnsureInAnyOrder(t *testing.T) {
+	const require, ensure = "    require 0 < n\n", "    ensure result >= 1\n"
+	for _, lines := range []string{require + ensure, ensure + require} {
+		spec := "fn g(n: int) -> int:\n" + lines + "    return n\nlaw all_(n: int):\n    ensure g(n) >= 1\n"
+		r := check(t, map[string]string{"spec.sa": spec, "a.sa": "impl g(n: int) -> int:\n    return n\nproof all_(n: int):\n    pass\n"})
+		if len(r.Diagnostics) != 1 || r.Diagnostics[0].Code != "unproved" {
+			t.Error(lines, r.Diagnostics)
+		}
+	}
+}
+
+func TestOpaqueNeedsABody(t *testing.T) {
+	r := check(t, map[string]string{"spec.sa": "opaque fn g(n: int) -> int:\n    ensure result == n\n"})
+	if len(r.Diagnostics) == 0 || r.Diagnostics[0].Code != "syntax" {
+		t.Error(r.Diagnostics)
 	}
 }

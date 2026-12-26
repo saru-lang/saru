@@ -91,10 +91,22 @@ type checker struct {
 	// owner is the type whose methods may see its private fields.
 	owner string
 	// inner takes note that the code at hand sees private fields.
-	inner  *bool
-	scope  map[string]*binding
-	taken  map[string]int
-	called []string
+	inner *bool
+	scope map[string]*binding
+	taken map[string]int
+	// sought has the defs that proofs or promises speak of, but for code that only
+	// says that it gives what its def does. The checks of the others wait in
+	// unmade. leads has what the body of a def speaks of, making is the def whose
+	// body is at hand, and anyOf has the def for any type of one for some.
+	sought map[string]bool
+	unmade map[string]func()
+	leads  map[string][]string
+	making string
+	anyOf  map[string]string
+	// spokenOf has the functions that promises or proofs speak of although nothing
+	// says what they give, and where the first of these is.
+	spokenOf map[string]core.Pos
+	called   []string
 	// judged says that the expression is part of a specification.
 	judged bool
 	// copies says that the expression is one of code, where a copy means what it
