@@ -596,7 +596,7 @@ func (c *checker) ghostMethod(e *core.Expr) {
 	}
 	name, _ := c.ownerOf(t, e.Name, false)
 	if t.Kind != core.Named && name == "" {
-		core.Fail(e.Pos, "unknown-name", "%s has no methods in promises and proofs", t)
+		core.Fail(e.Pos, "unknown-name", "%s has no methods in promises and proofs%s", t, former[e.Name])
 	}
 	if t.Kind == core.Named && c.prog.Type(t.Name).Opaque {
 		p := c.promisedDef(t, e.Name)
