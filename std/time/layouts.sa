@@ -56,7 +56,7 @@ pub impl format(m: Moment, layout: Bytes) -> Bytes:
 fn kindLengths() -> view List[int]:
     ensure len(result) == len(pieces())
     ensure all(len(pieces()[k]) == result[k] for k in range(len(pieces())))
-    return [4, 2, 7, 3, 2, 1, 2, 2, 1, 3, 6, 3, 2, 2, 1, 2, 1, 2, 1, 4, 2, 2, 6, 6, 5]
+    return [4, 2, 7, 3, 2, 1, 2, 2, 1, 3, 6, 3, 2, 2, 1, 2, 1, 2, 1, 4, 2, 2, 6, 6, 5, 7, 10]
 
 fn kindAt(layout: Bytes, i: int) -> int:
     require 0 <= i and i < len(layout)
@@ -275,20 +275,44 @@ fn kindAt(layout: Bytes, i: int) -> int:
             assert pieceAt(layout, i) == [layout[i]]
         return -1
     if c == '.':
+        if i + 10 <= len(layout) and layout[i:i + 10] == ".000000000":
+            proof:
+                assert ".000000000" in pieces()
+                assert ".000000000"[0] == c
+                assert all(q[0] != '.' or len(q) <= 10 for q in pieces())
+                noLonger0(layout, i, ".000000000", c)
+                pieceIs(layout, i, ".000000000")
+                assert pieces()[26] == ".000000000"
+                assert pieceAt(layout, i) == pieces()[26]
+            return 26
+        if i + 7 <= len(layout) and layout[i:i + 7] == ".000000":
+            proof:
+                assert ".000000" in pieces()
+                assert ".000000"[0] == c
+                assert not isAt(layout, i, ".000000000")
+                assert all(q[0] != '.' or len(q) <= 7 or q == ".000000000" for q in pieces())
+                noLonger1(layout, i, ".000000", c, ".000000000")
+                pieceIs(layout, i, ".000000")
+                assert pieces()[25] == ".000000"
+                assert pieceAt(layout, i) == pieces()[25]
+            return 25
         if i + 4 <= len(layout) and layout[i:i + 4] == ".000":
             proof:
                 assert ".000" in pieces()
                 assert ".000"[0] == c
-                assert all(q[0] != '.' or len(q) <= 4 for q in pieces())
-                noLonger0(layout, i, ".000", c)
+                assert not isAt(layout, i, ".000000000") and not isAt(layout, i, ".000000")
+                assert all(
+                    q[0] != '.' or len(q) <= 4 or q == ".000000000" or q == ".000000" for q in pieces()
+                )
+                noLonger2(layout, i, ".000", c, ".000000000", ".000000")
                 pieceIs(layout, i, ".000")
                 assert pieces()[19] == ".000"
                 assert pieceAt(layout, i) == pieces()[19]
             return 19
         proof:
             assert not isAt(layout, i, ".000")
-            assert all(q[0] != '.' or len(q) <= 1 or q == ".000" for q in pieces())
-            noLonger1(layout, i, [c], c, ".000")
+            assert all(q[0] != '.' or len(q) <= 1 or 4 <= len(q) and q[:4] == ".000" for q in pieces())
+            noPoint(layout, i, c)
             pieceIs(layout, i, [c])
             assert all(q != [layout[i]] for q in pieces())
             assert pieceAt(layout, i) == [layout[i]]
@@ -693,6 +717,22 @@ lemma noLonger2(layout: Bytes, i: int, p: Bytes, c: int, x: Bytes, y: Bytes):
                     assert isAt(layout, i, y)
                     assert false
 
+lemma notAt(layout: Bytes, i: int, q: Bytes):
+    require 0 <= i < len(layout) and 4 <= len(q) and q[:4] == ".000" and not isAt(layout, i, ".000")
+    ensure not isAt(layout, i, q)
+    if layout[i:i + len(q)] == q:
+        assert layout[i:i + 4] == layout[i:i + len(q)][:4]
+
+lemma noPoint(layout: Bytes, i: int, c: int):
+    require 0 <= i < len(layout) and layout[i] == c == '.' and not isAt(layout, i, ".000")
+    require all(q[0] != '.' or len(q) <= 1 or 4 <= len(q) and q[:4] == ".000" for q in pieces())
+    ensure all(isAt(layout, i, q) implies len(q) <= 1 for q in pieces())
+    assert all(isAt(layout, i, q) implies len(q) <= 1 for q in pieces()):
+        if isAt(layout, i, q):
+            atStarts(layout, i, q)
+            if len(q) > 1:
+                notAt(layout, i, q)
+
 lemma shownNotPiece(m: Moment, p: Bytes):
     require isMoment(m)
     require all(q != p for q in pieces())
@@ -747,6 +787,10 @@ lemma shownNotPiece(m: Moment, p: Bytes):
     assert p != "-07:00"
     assert pieces()[24] == "-0700"
     assert p != "-0700"
+    assert pieces()[25] == ".000000"
+    assert p != ".000000"
+    assert pieces()[26] == ".000000000"
+    assert p != ".000000000"
     assert shown(m, p) == p
 
 fn putShown(mut out: Bytes, m: Moment, kind: int):
@@ -790,22 +834,37 @@ fn putShown(mut out: Bytes, m: Moment, kind: int):
         return
     if kind == 19:
         out.push('.')
-        append3(mut out, m.ms)
+        append3(mut out, m.nanos // 1000000)
         proof:
             assert pieces()[19] == ".000"
-            assert shown(m, pieces()[19]) == "." + padded(m.ms, 3)
+            assert shown(m, pieces()[19]) == "." + padded(m.nanos // 1000000, 3)
         return
+    if kind == 25:
+        out.push('.')
+        appendPadded(mut out, m.nanos // 1000, 6)
+        proof:
+            assert pieces()[25] == ".000000"
+            assert shown(m, pieces()[25]) == "." + padded(m.nanos // 1000, 6)
+        return
+    if kind == 26:
+        out.push('.')
+        appendPadded(mut out, m.nanos, 9)
+        proof:
+            assert pieces()[26] == ".000000000"
+            assert shown(m, pieces()[26]) == "." + padded(m.nanos, 9)
+        return
+    offset = m.offset // minute
     if kind == 22:
-        size = -m.offset if m.offset < 0 else m.offset
+        size = -offset if offset < 0 else offset
         mut sign: Bytes = "+"
-        if m.offset < 0:
+        if offset < 0:
             sign = "-"
-        if m.offset == 0:
+        if offset == 0:
             out.push('Z')
             proof:
                 assert pieces()[22] == "Z07:00"
-                assert shown(m, pieces()[22]) == offsetText(m.offset)
-                assert offsetText(m.offset) == "Z"
+                assert shown(m, pieces()[22]) == offsetText(offset)
+                assert offsetText(offset) == "Z"
             return
         out.append(sign)
         append2(mut out, size // 60)
@@ -813,13 +872,13 @@ fn putShown(mut out: Bytes, m: Moment, kind: int):
         append2(mut out, size % 60)
         proof:
             assert pieces()[22] == "Z07:00"
-            assert shown(m, pieces()[22]) == offsetText(m.offset)
-            assert offsetText(m.offset) == sign + padded(size // 60, 2) + ":" + padded(size % 60, 2)
+            assert shown(m, pieces()[22]) == offsetText(offset)
+            assert offsetText(offset) == sign + padded(size // 60, 2) + ":" + padded(size % 60, 2)
         return
     if kind == 23:
-        size = -m.offset if m.offset < 0 else m.offset
+        size = -offset if offset < 0 else offset
         mut sign: Bytes = "+"
-        if m.offset < 0:
+        if offset < 0:
             sign = "-"
         out.append(sign)
         append2(mut out, size // 60)
@@ -949,9 +1008,9 @@ fn putShown(mut out: Bytes, m: Moment, kind: int):
         return
     proof:
         assert kind == 24
-    size = -m.offset if m.offset < 0 else m.offset
+    size = -offset if offset < 0 else offset
     mut sign: Bytes = "+"
-    if m.offset < 0:
+    if offset < 0:
         sign = "-"
     out.append(sign)
     append2(mut out, size // 60)
@@ -1071,7 +1130,8 @@ impl pieceAt(layout: Bytes, i: int) -> Bytes:
 
 impl shown(m: Moment, piece: Bytes) -> Bytes:
     hour = (m.hour + 11) % 12 + 1
-    size = -m.offset if m.offset < 0 else m.offset
+    offset = m.offset // minute
+    size = -offset if offset < 0 else offset
     if piece == "2006":
         return padded(m.date.year, 4)
     if piece == "06":
@@ -1147,37 +1207,47 @@ impl shown(m: Moment, piece: Bytes) -> Bytes:
     if piece == ".000":
         mut out: Bytes = []
         out.push('.')
-        out.append(padded(m.ms, 3))
+        out.append(padded(m.nanos // 1000000, 3))
         proof:
-            assert out == "." + padded(m.ms, 3)
+            assert out == "." + padded(m.nanos // 1000000, 3)
+        return out
+    if piece == ".000000":
+        mut out: Bytes = []
+        out.push('.')
+        appendPadded(mut out, m.nanos // 1000, 6)
+        return out
+    if piece == ".000000000":
+        mut out: Bytes = []
+        out.push('.')
+        appendPadded(mut out, m.nanos, 9)
         return out
     if piece == "PM":
         return "PM" if m.hour >= 12 else "AM"
     if piece == "pm":
         return "pm" if m.hour >= 12 else "am"
     if piece == "Z07:00":
-        return offsetText(m.offset)
+        return offsetText(offset)
     if piece == "-07:00":
         mut out: Bytes = []
-        out.push('-' if m.offset < 0 else '+')
+        out.push('-' if offset < 0 else '+')
         out.append(padded(size // 60, 2))
         out.push(':')
         out.append(padded(size % 60, 2))
         proof:
             assert out
-                == ("-" if m.offset < 0 else "+")
+                == ("-" if offset < 0 else "+")
                     + padded(size // 60, 2)
                     + ":"
                     + padded(size % 60, 2)
         return out
     if piece == "-0700":
         mut out: Bytes = []
-        out.push('-' if m.offset < 0 else '+')
+        out.push('-' if offset < 0 else '+')
         out.append(padded(size // 60, 2))
         out.append(padded(size % 60, 2))
         proof:
             assert out
-                == ("-" if m.offset < 0 else "+") + padded(size // 60, 2) + padded(size % 60, 2)
+                == ("-" if offset < 0 else "+") + padded(size // 60, 2) + padded(size % 60, 2)
         return out
     return piece.clone()
 
@@ -1197,7 +1267,7 @@ pub impl parse(s: Bytes, layout: Bytes) -> Option[Moment]:
         assert all((fields[k] == 6) == (k >= 12 and k <= 14) for k in range(len(pieces())))
         assert all((fields[k] == 7) == (k >= 15 and k <= 16) for k in range(len(pieces())))
         assert all((fields[k] == 8) == (k >= 17 and k <= 18) for k in range(len(pieces())))
-        assert all((fields[k] == 9) == (k == 19) for k in range(len(pieces())))
+        assert all((fields[k] == 9) == (k == 19 or k >= 25) for k in range(len(pieces())))
         assert all((fields[k] == 10) == (k >= 20 and k <= 21) for k in range(len(pieces())))
         assert all((fields[k] == 11) == (k >= 22 and k <= 24) for k in range(len(pieces())))
         assert all(startTable()[pieces()[k][0]] != 0 for k in range(len(pieces())))
@@ -1210,7 +1280,7 @@ pub impl parse(s: Bytes, layout: Bytes) -> Option[Moment]:
     mut hour = 0
     mut minute = 0
     mut second = 0
-    mut ms = 0
+    mut nanos = 0
     mut offset = 0
     mut hasAmPm = false
     mut isPm = false
@@ -1226,7 +1296,7 @@ pub impl parse(s: Bytes, layout: Bytes) -> Option[Moment]:
         invariant 0 <= hour and hour <= 99
         invariant 0 <= minute and minute <= 99
         invariant 0 <= second and second <= 99
-        invariant 0 <= ms and ms <= 999
+        invariant 0 <= nanos and nanos <= 999999999
         invariant -1440 <= offset and offset <= 1440
         decreases len(layout) - i
         kind = kindAt(layout, i)
@@ -1282,7 +1352,7 @@ pub impl parse(s: Bytes, layout: Bytes) -> Option[Moment]:
                         second = v
                 else:
                     if field == 9:
-                        ms = v
+                        nanos = v
                     elif field == 10:
                         if v == 1:
                             isPm = true
@@ -1323,7 +1393,7 @@ pub impl parse(s: Bytes, layout: Bytes) -> Option[Moment]:
         else:
             if hour == 12:
                 hour = 0
-    m = Moment(Date(year, month, day), hour, minute, second, ms, offset)
+    m = Moment(Date(year, month, day), hour, minute, second, nanos, Duration(offset * 60000000000))
     if not isMoment(m):
         return None
     if format(m, layout) != s:
@@ -1341,23 +1411,25 @@ fn kindFields() -> view List[int]:
     ensure all((result[k] == 6) == (k >= 12 and k <= 14) for k in range(len(pieces())))
     ensure all((result[k] == 7) == (k >= 15 and k <= 16) for k in range(len(pieces())))
     ensure all((result[k] == 8) == (k >= 17 and k <= 18) for k in range(len(pieces())))
-    ensure all((result[k] == 9) == (k == 19) for k in range(len(pieces())))
+    ensure all((result[k] == 9) == (k == 19 or k >= 25) for k in range(len(pieces())))
     ensure all((result[k] == 10) == (k >= 20 and k <= 21) for k in range(len(pieces())))
     ensure all((result[k] == 11) == (k >= 22 and k <= 24) for k in range(len(pieces())))
-    return [0, 1, 2, 2, 2, 2, 3, 3, 3, 4, 5, 5, 6, 6, 6, 7, 7, 8, 8, 9, 10, 10, 11, 11, 11]
+    return [0, 1, 2, 2, 2, 2, 3, 3, 3, 4, 5, 5, 6, 6, 6, 7, 7, 8, 8, 9, 10, 10, 11, 11, 11, 9, 9]
 
 fn readAt(kind: int, s: Bytes, j: int) -> Option[Scan]:
     require 0 <= kind and kind < len(pieces())
     require 0 <= j and j <= len(s)
     ensure result is None or 0 <= result.value.next and result.value.next <= len(s)
     ensure result is None
-        or kind == 22
-        or kind == 23
-        or kind == 24
+        or kind == 19
+        or kind >= 22
         or 0 <= result.value.value and result.value.value < 10000
     ensure result is None
-        or kind != 9 and kind != 19
+        or kind != 9
         or 0 <= result.value.value and result.value.value < 1000
+    ensure result is None
+        or not (kind == 19 or kind >= 25)
+        or 0 <= result.value.value and result.value.value < giga
     ensure result is None
         or not (
             kind == 1
@@ -1386,6 +1458,12 @@ fn readAt(kind: int, s: Bytes, j: int) -> Option[Scan]:
         or -1440 < result.value.value and result.value.value < 1440
     if kind == 0:
         return read4(s, j)
+    if kind == 19:
+        return readFraction(s, j, 3)
+    if kind == 25:
+        return readFraction(s, j, 6)
+    if kind == 26:
+        return readFraction(s, j, 9)
     if kind >= 22:
         if kind == 22:
             return readColonOffset(s, j, true)
@@ -1408,10 +1486,6 @@ fn readAt(kind: int, s: Bytes, j: int) -> Option[Scan]:
         return read2(s, j)
     if kind == 9:
         return read3(s, j)
-    if kind == 19:
-        if j >= len(s) or s[j] != '.':
-            return None
-        return read3(s, j + 1)
     if kind == 5 or kind == 8 or kind == 14 or kind == 16 or kind == 18:
         return readOneOrTwo(s, j)
     if kind == 2:
@@ -1444,6 +1518,27 @@ fn readAt(kind: int, s: Bytes, j: int) -> Option[Scan]:
             return Some(Scan(0, j + 2))
         return None
     return None
+
+# A point and so many digits after it, as nanoseconds.
+fn readFraction(s: Bytes, j: int, width: int) -> Option[Scan]:
+    require 0 <= j <= len(s) and 0 <= width <= 9
+    ensure result is None or 0 <= result.value.next <= len(s) and 0 <= result.value.value < giga
+    if j + width >= len(s) or s[j] != '.':
+        return None
+    mut n = 0
+    for k in range(9):
+        invariant 0 <= n < pow10(k)
+        proof:
+            pow10UpTo(k)
+            pow10Step(k)
+        n = n * 10
+        if k < width:
+            c = s[j + 1 + k]
+            if not strconv.isDigit(c):
+                return None
+            n += c - '0'
+    assert pow10(9) == 1000000000
+    return Some(Scan(n, j + 1 + width))
 
 fn read4(s: Bytes, j: int) -> Option[Scan]:
     require 0 <= j and j <= len(s)

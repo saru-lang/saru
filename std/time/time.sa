@@ -1,19 +1,5 @@
-use std.errors
 use std.math.bits
 use std.strconv
-use std.syscall
-
-pub impl now() -> int:
-    return syscall.now()
-
-pub impl nowMicros() -> int:
-    return syscall.nowMicros()
-
-pub impl ticksMicros() -> int:
-    return syscall.ticksMicros()
-
-pub impl sleep(ms: int) -> Result[Void, errors.Problem]:
-    return errors.done(syscall.sleep(ms))
 
 pub impl isLeap(year: int) -> bool:
     return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
@@ -66,10 +52,16 @@ pub impl weekday(n: int) -> int:
     return x % 7
 
 pub impl isMoment(m: Moment) -> bool:
-    return isDate(m.date) and 0 <= m.hour and m.hour < 24 and 0 <= m.minute and m.minute < 60 and 0 <= m.second and m.second < 60 and 0 <= m.ms and m.ms < 1000 and -1440 < m.offset and m.offset < 1440
+    return isDate(m.date) and 0 <= m.hour and m.hour < 24 and 0 <= m.minute and m.minute < 60 and 0 <= m.second and m.second < 60 and 0 <= m.nanos and m.nanos < 1000000000 and isOffset(m.offset)
 
-pub impl unix(m: Moment) -> int:
-    return dayNumber(m.date) * dayLength + ((m.hour * 60 + m.minute - m.offset) * 60 + m.second) * 1000 + m.ms
+pub impl isOffset(d: Duration) -> bool:
+    return -86400000000000 < d.nanos and d.nanos < 86400000000000 and d.nanos % 60000000000 == 0
+
+pub impl timeOf(m: Moment) -> Time:
+    return nearest(secondOf(m), m.nanos)
+
+impl secondOf(m: Moment) -> int:
+    return dayNumber(m.date) * daySeconds + (m.hour * 60 + m.minute) * 60 + m.second - m.offset // second
 
 lemma modShift7(x: int, k: int):
     ensure (x + 7 * k) % 7 == x % 7
@@ -310,20 +302,34 @@ lemma leapOfDecomp(c: int, b: int, k: int, s: int):
     else:
         bits.divided(year, 400, c + 1, 0)
 
-pub impl moment(t: int, offset: int) -> Moment:
-    base = firstDay * dayLength
-    shifted = t + offset * 60000 - base
-    n = firstDay + shifted // dayLength
-    inDay = shifted % dayLength
+pub impl moment(t: Time, offset: Duration) -> Moment:
+    at = t.seconds + offset // second
+    if at < firstSecond or at > lastSecond:
+        return momentAt(t, t.seconds, zero)
+    return momentAt(t, at, offset)
+
+# seconds are those that the clocks show since the start of 1970.
+fn momentAt(t: Time, seconds: int, offset: Duration) -> m: Moment:
+    require isOffset(offset) and seconds == t.seconds + offset // second and firstSecond <= seconds <= lastSecond
+    ensure isMoment(m) and timeOf(m) == t and m.offset == offset
+    shifted = seconds - firstSecond
+    n = firstDay + shifted // daySeconds
+    inDay = shifted % daySeconds
     date = dateOf(n)
-    hour = inDay // 3600000
-    rem1 = inDay % 3600000
-    minute = rem1 // 60000
-    rem2 = rem1 % 60000
-    second = rem2 // 1000
-    ms = rem2 % 1000
-    m = Moment(date, hour, minute, second, ms, offset)
+    m = Moment(date, inDay // 3600, inDay % 3600 // 60, inDay % 60, t.nanos, offset)
+    proof:
+        decomposed(t)
+        inParts(inDay)
+        assert dayNumber(date) * daySeconds + inDay == seconds
+        assert secondOf(m) == t.seconds
     return m
+
+lemma inParts(n: int):
+    require 0 <= n
+    ensure (n // 3600 * 60 + n % 3600 // 60) * 60 + n % 60 == n
+    r = n % 3600
+    assert n == n // 3600 * 3600 + r and r == r // 60 * 60 + r % 60
+    bits.divided(n, 60, n // 3600 * 60 + r // 60, r % 60)
 
 fn appendPadded(mut out: Bytes, n: int, width: int):
     require 0 <= n and 0 <= width
@@ -358,9 +364,9 @@ impl offsetText(offset: int) -> Bytes:
 
 pub impl formatRfc3339(m: Moment) -> Bytes:
     mut total = 19
-    if m.ms != 0:
-        total += 4
-    if m.offset == 0:
+    if m.nanos != 0:
+        total += 10
+    if m.offset == zero:
         total += 1
     else:
         total += 6
@@ -377,17 +383,45 @@ pub impl formatRfc3339(m: Moment) -> Bytes:
     appendPadded(mut out, m.minute, 2)
     out.push(':')
     appendPadded(mut out, m.second, 2)
-    if m.ms != 0:
-        out.push('.')
-        appendPadded(mut out, m.ms, 3)
-    zone = offsetText(m.offset)
+    appendFraction(mut out, m.nanos)
+    zone = offsetText(m.offset // minute)
     out.append(zone)
     return out
+
+fn appendFraction(mut out: Bytes, nanos: int):
+    require 0 <= nanos < giga
+    ensure out == old(out) + fraction(nanos)
+    if nanos == 0:
+        return
+    out.push('.')
+    if nanos % 1000000 == 0:
+        appendPadded(mut out, nanos // 1000000, 3)
+    elif nanos % 1000 == 0:
+        appendPadded(mut out, nanos // 1000, 6)
+    else:
+        appendPadded(mut out, nanos, 9)
+
+impl fraction(nanos: int) -> Bytes:
+    mut out: Bytes = []
+    appendFraction(mut out, nanos)
+    return out
+
+pub impl formatTime(t: Time) -> Bytes:
+    m = moment(t, zero)
+    return formatRfc3339(m)
+
+pub impl parseTime(s: Bytes) -> Option[Time]:
+    m = try parseRfc3339(s)
+    return Some(timeOf(m))
+
+proof timeComesBack(t: Time):
+    parseReadsFormat(moment(t, zero))
 
 pub impl nameOf(names: Bytes, k: int) -> view Bytes:
     return names[3 * k:3 * k + 3]
 
-pub impl formatHttp(m: Moment) -> Bytes:
+pub impl formatHttp(t: Time) -> Bytes:
+    m = moment(t, zero)
     mut out: Bytes = []
     out.reserve(29)
     w = weekday(dayNumber(m.date))
@@ -501,88 +535,34 @@ pub impl parseRfc3339(s: Bytes) -> Option[Moment]:
             return None
     if end == 20:
         return None
-    mut ms = 0
+    mut nanos = 0
     if s[19] == '.':
-        frac = s[20:end]
-        if len(frac) >= 3:
-            three = frac[:3]
-            ms = strconv.number(three)
-            assert three == (frac + "000")[:3]
+        part = s[20:end]
+        proof:
+            digitsAhead(s, 20)
+            isDigitsJoin(part, "000000000")
+        if len(part) >= 9:
+            nine = part[:9]
+            nanos = strconv.number(nine)
+            assert nine == (part + "000000000")[:9]
         else:
-            mut tail: Bytes = []
-            tail.append(frac)
-            tail.append("000")
-            assert tail == frac + "000"
-            three = tail[:3]
-            ms = strconv.number(three)
+            mut filled: Bytes = []
+            filled.reserve(18)
+            filled.append(part)
+            filled.append("000000000")
+            assert filled == part + "000000000"
+            nanos = strconv.number(filled[:9])
     year = strconv.number(y4)
     month = strconv.number(mo2)
     day = strconv.number(d2)
-    hour = strconv.number(h2)
-    minute = strconv.number(mi2)
-    second = strconv.number(se2)
+    hours = strconv.number(h2)
+    minutes = strconv.number(mi2)
+    seconds = strconv.number(se2)
     offset = try offsetOf(s[end:])
-    date = Date(year, month, day)
-    m = Moment(date, hour, minute, second, ms, offset)
+    m = Moment(Date(year, month, day), hours, minutes, seconds, nanos, offset * minute)
     if not isMoment(m):
         return None
     return Some(m)
-
-pub impl formatRfc3339Micros(t: int, offset: int) -> Bytes:
-    m = moment(t // 1000, offset)
-    if t % 1000 == 0:
-        return formatRfc3339(m)
-    proof:
-        formatLength(m)
-    whole = formatRfc3339(m)
-    mut out = whole[:19].clone()
-    out.push('.')
-    appendPadded(mut out, m.ms, 3)
-    appendPadded(mut out, t % 1000, 3)
-    zone = offsetText(offset)
-    out.append(zone)
-    return out
-
-pub impl parseRfc3339Micros(s: Bytes) -> Option[int]:
-    m = try parseRfc3339(s)
-    proof:
-        isNear(m)
-        isPart(s)
-    return Some(unix(m) * 1000 + afterMillis(s))
-
-lemma isPart(s: Bytes):
-    ensure 0 <= afterMillis(s) < 1000
-    if len(s) >= 20 and s[19] == '.':
-        digitsAhead(s, 20)
-        threeAfter(s[20:digitsEnd(s, 20)])
-
-lemma threeAfter(digits: Bytes):
-    require isDigits(digits)
-    ensure strconv.isNumber((digits + "000000")[3:6])
-    ensure 0 <= strconv.number((digits + "000000")[3:6]) < 1000
-    zeros: Bytes = "000000"
-    filled = digits + zeros
-    isDigitsJoin(digits, zeros)
-    assert filled == filled[:3] + filled[3:6] + filled[6:]
-    isDigitsJoin(filled[:3] + filled[3:6], filled[6:])
-    isDigitsJoin(filled[:3], filled[3:6])
-    threeDigits(filled[3:6])
-
-# No year of four digits is so far away that its microseconds need more than 64 bits.
-lemma isNear(m: Moment):
-    require isMoment(m)
-    ensure -1000000000000000 < unix(m) < 1000000000000000
-    dayNumberFits(m.date)
-
-impl afterMillis(s: Bytes) -> int:
-    if len(s) < 20 or s[19] != '.':
-        return 0
-    mut digits = s[20:digitsEnd(s, 20)].clone()
-    proof:
-        digitsAhead(s, 20)
-        threeAfter(s[20:digitsEnd(s, 20)])
-    digits.append("000000")
-    return strconv.number(digits[3:6])
 
 lemma digitsAhead(s: Bytes, i: int):
     require 0 <= i <= len(s)
@@ -592,143 +572,6 @@ lemma digitsAhead(s: Bytes, i: int):
         digitsAhead(s, i + 1)
         isDigitsJoin(s[i:i + 1], s[i + 1:digitsEnd(s, i + 1)])
         assert s[i:digitsEnd(s, i)] == s[i:i + 1] + s[i + 1:digitsEnd(s, i + 1)]
-
-lemma threeDigits(s: Bytes):
-    require len(s) == 3 and isDigits(s)
-    ensure 0 <= strconv.number(s) < 1000
-    assert s == [s[0], s[1], s[2]]
-    numberAppend([s[0], s[1]], s[2])
-    numberAppend([s[0]], s[1])
-    numberAppend([], s[0])
-
-proof parseReadsMicros(t: int, offset: int):
-    m = moment(t // 1000, offset)
-    f = formatRfc3339(m)
-    parseReadsFormat(m)
-    formatLength(m)
-    if t % 1000 == 0:
-        endsInMillis(m)
-    else:
-        a = padded(m.ms, 3)
-        b = padded(t % 1000, 3)
-        s = f[:19] + "." + a + b + offsetText(offset)
-        assert s == formatRfc3339Micros(t, offset)
-        withMicros(m, t % 1000)
-        assert unix(m) == t // 1000
-
-# Three digits, or none, leave no microseconds.
-lemma endsInMillis(m: Moment):
-    require isMoment(m)
-    ensure afterMillis(formatRfc3339(m)) == 0
-    s = formatRfc3339(m)
-    formatLength(m)
-    formatMsOk(m)
-    formatSecond(m)
-    offsetTextNotDigit(m.offset)
-    offsetTextLen(m.offset)
-    headSuffix(s, 19)
-    if m.ms != 0:
-        assert s[19] == '.'
-        assert digitsEnd(s, 20) == 23
-        assert (s[20:23] + "000000")[3:6] == "000"
-    else:
-        assert s[19] != '.'
-
-fn sixDigits(m: Moment, n: int) -> Bytes:
-    require isMoment(m) and 0 <= n < 1000
-    return formatRfc3339(m)[:19] + "." + padded(m.ms, 3) + padded(n, 3) + offsetText(m.offset)
-
-lemma withMicros(m: Moment, n: int):
-    require isMoment(m) and 0 <= n < 1000
-    ensure parseRfc3339(sixDigits(m, n)) == Some(m) and afterMillis(sixDigits(m, n)) == n
-    s = sixDigits(m, n)
-    f = formatRfc3339(m)
-    a = padded(m.ms, 3)
-    b = padded(n, 3)
-    zone = offsetText(m.offset)
-    formatLength(m)
-    formatDigitsOk(m)
-    formatFields(m)
-    paddedLen(m.ms, 3)
-    paddedLen(n, 3)
-    paddedNumber(m.ms, 3)
-    paddedNumber(n, 3)
-    offsetTextLen(m.offset)
-    offsetTextRoundtrip(m.offset)
-    offsetTextNotDigit(m.offset)
-    head = f[:19]
-    assert s[:19] == head
-    assert s[19] == '.'
-    assert s == head + "." + (a + b) + zone
-    sliceMid(s, head + ".", a + b, zone)
-    assert len(head + ".") == 20 and len(a + b) == 6
-    assert s[20:26] == a + b
-    sliceMid(s, head + "." + a + b, zone, "")
-    assert len(s) == 26 + len(zone)
-    assert s[26:] == zone
-    headSuffix(s, 26)
-    paddedDigits(m.ms, 3)
-    paddedDigits(n, 3)
-    isDigitsJoin(a, b)
-    paddedIndexDigits(m.ms, 3)
-    paddedIndexDigits(n, 3)
-    allDigits(s, 20, 26)
-    digitsEndStep(s, 20)
-    digitsEndStep(s, 21)
-    digitsEndStep(s, 22)
-    digitsEndStep(s, 23)
-    digitsEndStep(s, 24)
-    digitsEndStep(s, 25)
-    assert digitsEnd(s, 26) == 26
-    assert digitsEnd(s, 20) == 26
-    sameWithin(s, f, 0, 4)
-    sameWithin(s, f, 5, 7)
-    sameWithin(s, f, 8, 10)
-    sameWithin(s, f, 11, 13)
-    sameWithin(s, f, 14, 16)
-    sameWithin(s, f, 17, 19)
-    sameByte(s, f, 4)
-    sameByte(s, f, 7)
-    sameByte(s, f, 10)
-    sameByte(s, f, 13)
-    sameByte(s, f, 16)
-    inThrees(a, b)
-    assert [s[4], s[7], s[10], s[13], s[16]] == "--T::"
-    assert strconv.number((s[20:26] + "000")[:3]) == m.ms
-    assert offsetOf(s[26:]) == Some(m.offset)
-    assert (digitsEnd(s, 20) if s[19] == '.' else 19) == 26
-    assert Moment(Date(strconv.number(s[:4]), strconv.number(s[5:7]), strconv.number(s[8:10])), strconv.number(s[11:13]), strconv.number(s[14:16]), strconv.number(s[17:19]), strconv.number((s[20:26] + "000")[:3]), offsetOf(s[26:]).value) == m
-    assert strconv.number((s[20:26] + "000000")[3:6]) == n
-    assert afterMillis(s) == n
-    assert parseRfc3339(s) == Some(m)
-
-lemma inThrees(a: Bytes, b: Bytes):
-    require len(a) == 3 and len(b) == 3
-    ensure (a + b + "000")[:3] == a and (a + b + "000000")[3:6] == b
-    short: Bytes = "000"
-    long: Bytes = "000000"
-    assert a + b + short == a + (b + short)
-    sliceMid(a + b + short, "", a, b + short)
-    sliceMid(a + b + long, a, b, long)
-
-lemma sameWithin(s: Bytes, f: Bytes, i: int, j: int):
-    require 0 <= i <= j <= 19 and len(s) >= 19 and len(f) >= 19 and s[:19] == f[:19]
-    ensure s[i:j] == f[i:j]
-    assert s[:19][i:j] == s[i:j]
-    assert f[:19][i:j] == f[i:j]
-
-# Digits stay digits where they stand in a longer text.
-lemma allDigits(s: Bytes, i: int, j: int):
-    require 0 <= i <= j <= len(s) and isDigits(s[i:j])
-    ensure all('0' <= s[k] <= '9' for k in range(i, j))
-    assert all('0' <= s[k] <= '9' for k in range(i, j)):
-        assert s[i:j][k - i] == s[k]
-
-lemma sameByte(s: Bytes, f: Bytes, i: int):
-    require 0 <= i < 19 and len(s) >= 19 and len(f) >= 19 and s[:19] == f[:19]
-    ensure s[i] == f[i]
-    assert s[:19][i] == s[i]
-    assert f[:19][i] == f[i]
 
 fn pow10(n: int) -> int:
     decreases n
@@ -823,19 +666,77 @@ lemma offsetTextLen(offset: int):
 
 lemma offsetTextNotDigit(offset: int):
     require -1440 < offset and offset < 1440
-    ensure not ('0' <= offsetText(offset)[0] and offsetText(offset)[0] <= '9')
+    ensure not ('0' <= offsetText(offset)[0] and offsetText(offset)[0] <= '9') and offsetText(offset)[0] != '.'
     pass
 
 proof parseReadsFormat(m: Moment):
     s = formatRfc3339(m)
     formatDigitsOk(m)
-    formatMsOk(m)
+    fractionOk(m)
     formatFields(m)
+    wholeMinutes(m.offset)
     assert (digitsEnd(s, 20) if s[19] == '.' else 19) == rfcEnd(s)
-    assert Moment(Date(strconv.number(s[:4]), strconv.number(s[5:7]), strconv.number(s[8:10])), strconv.number(s[11:13]), strconv.number(s[14:16]), strconv.number(s[17:19]), strconv.number((s[20:rfcEnd(s)] + "000")[:3]), offsetOf(s[rfcEnd(s):]).value) == m
+    assert Moment(Date(strconv.number(s[:4]), strconv.number(s[5:7]), strconv.number(s[8:10])), strconv.number(s[11:13]), strconv.number(s[14:16]), strconv.number(s[17:19]), strconv.number((s[20:rfcEnd(s)] + "000000000")[:9]), offsetOf(s[rfcEnd(s):]).value * minute) == m
+
+lemma wholeMinutes(d: Duration):
+    require isOffset(d)
+    ensure (d // minute) * minute == d and -1440 < d // minute < 1440
+    pass
+
+# The digits of a fraction, which are 3, 6 or 9.
+fn places(nanos: int) -> Bytes:
+    require 0 <= nanos
+    if nanos % 1000000 == 0:
+        return padded(nanos // 1000000, 3)
+    return padded(nanos // 1000, 6) if nanos % 1000 == 0 else padded(nanos, 9)
+
+lemma placesOk(nanos: int):
+    require 0 < nanos < giga
+    ensure fraction(nanos) == "." + places(nanos)
+    ensure isDigits(places(nanos)) and 3 <= len(places(nanos)) <= 9
+    ensure strconv.number((places(nanos) + "000000000")[:9]) == nanos
+    p = places(nanos)
+    if nanos % 1000000 == 0:
+        n = nanos // 1000000
+        paddedLen(n, 3)
+        paddedDigits(n, 3)
+        paddedNumber(n, 3)
+        assert (p + "000000000")[:9] == p + "000" + "000"
+        thousand(p)
+        thousand(p + "000")
+    elif nanos % 1000 == 0:
+        n = nanos // 1000
+        paddedLen(n, 6)
+        paddedDigits(n, 6)
+        paddedNumber(n, 6)
+        assert (p + "000000000")[:9] == p + "000"
+        thousand(p)
+    else:
+        paddedLen(nanos, 9)
+        paddedDigits(nanos, 9)
+        paddedNumber(nanos, 9)
+        assert (p + "000000000")[:9] == p
+
+lemma thousand(p: Bytes):
+    ensure strconv.number(p + "000") == strconv.number(p) * 1000
+    numberAppend(p, '0')
+    numberAppend(p + "0", '0')
+    numberAppend(p + "00", '0')
+    assert p + ['0'] == p + "0" and p + "0" + ['0'] == p + "00" and p + "00" + ['0'] == p + "000"
+
+# Where digits end that go up to j.
+lemma digitsRun(s: Bytes, i: int, j: int):
+    require 0 <= i <= j <= len(s) and isDigits(s[i:j]) and (j == len(s) or not '0' <= s[j] <= '9')
+    ensure digitsEnd(s, i) == j
+    decreases j - i
+    if i < j:
+        assert s[i:j][0] == s[i]
+        assert s[i:j][1:] == s[i + 1:j]
+        digitsRun(s, i + 1, j)
+
 lemma formatLength(m: Moment):
     require isMoment(m)
-    ensure len(formatRfc3339(m)) == 19 + (0 if m.ms == 0 else 4) + len(offsetText(m.offset))
+    ensure len(formatRfc3339(m)) == 19 + len(fraction(m.nanos)) + len(offsetText(m.offset // minute))
     ensure len(formatRfc3339(m)) >= 20
     paddedLen(m.date.year, 4)
     paddedLen(m.date.month, 2)
@@ -843,11 +744,8 @@ lemma formatLength(m: Moment):
     paddedLen(m.hour, 2)
     paddedLen(m.minute, 2)
     paddedLen(m.second, 2)
-    offsetTextLen(m.offset)
-    if m.ms == 0:
-        pass
-    else:
-        paddedLen(m.ms, 3)
+    wholeMinutes(m.offset)
+    offsetTextLen(m.offset // minute)
 
 fn rfcEnd(s: Bytes) -> int:
     return digitsEnd(s, 20) if s[19] == '.' else 19
@@ -889,31 +787,31 @@ lemma formatMiddle(m: Moment):
     H = padded(m.hour, 2)
     MI = padded(m.minute, 2)
     S = padded(m.second, 2)
-    msPart = "" if m.ms == 0 else "." + padded(m.ms, 3)
-    Z = offsetText(m.offset)
+    part = fraction(m.nanos)
+    Z = offsetText(m.offset // minute)
     s = formatRfc3339(m)
-    rM = D + "T" + H + ":" + MI + ":" + S + msPart + Z
+    rM = D + "T" + H + ":" + MI + ":" + S + part + Z
     preM = Y + "-"
     assert s == preM + M + "-" + rM
     sliceMid(s, preM, M, "-" + rM)
     assert len(preM) == 5
     sliceMid(s, preM + M, "-", rM)
     assert len(preM + M) == 7
-    rD = H + ":" + MI + ":" + S + msPart + Z
+    rD = H + ":" + MI + ":" + S + part + Z
     preD = Y + "-" + M + "-"
     assert s == preD + D + "T" + rD
     sliceMid(s, preD, D, "T" + rD)
     assert len(preD) == 8
     sliceMid(s, preD + D, "T", rD)
     assert len(preD + D) == 10
-    rH = MI + ":" + S + msPart + Z
+    rH = MI + ":" + S + part + Z
     preH = Y + "-" + M + "-" + D + "T"
     assert s == preH + H + ":" + rH
     sliceMid(s, preH, H, ":" + rH)
     assert len(preH) == 11
     sliceMid(s, preH + H, ":", rH)
     assert len(preH + H) == 13
-    rI = S + msPart + Z
+    rI = S + part + Z
     preI = Y + "-" + M + "-" + D + "T" + H + ":"
     assert s == preI + MI + ":" + rI
     sliceMid(s, preI, MI, ":" + rI)
@@ -924,16 +822,16 @@ lemma formatMiddle(m: Moment):
 lemma formatSecond(m: Moment):
     require isMoment(m)
     ensure formatRfc3339(m)[17:19] == padded(m.second, 2)
-    ensure formatRfc3339(m)[19:] == ("" if m.ms == 0 else "." + padded(m.ms, 3)) + offsetText(m.offset)
+    ensure formatRfc3339(m)[19:] == fraction(m.nanos) + offsetText(m.offset // minute)
     Y = padded(m.date.year, 4)
     M = padded(m.date.month, 2)
     D = padded(m.date.day, 2)
     H = padded(m.hour, 2)
     MI = padded(m.minute, 2)
     S = padded(m.second, 2)
-    msPart = "" if m.ms == 0 else "." + padded(m.ms, 3)
-    Z = offsetText(m.offset)
-    rest = msPart + Z
+    part = fraction(m.nanos)
+    Z = offsetText(m.offset // minute)
+    rest = part + Z
     pre = Y + "-" + M + "-" + D + "T" + H + ":" + MI + ":"
     s = formatRfc3339(m)
     assert s == pre + S + rest
@@ -966,30 +864,33 @@ lemma formatDigitsOk(m: Moment):
     S = padded(m.second, 2)
     isDigitsSix(Y, M, D, H, MI, S)
 
-lemma formatMsOk(m: Moment):
+lemma fractionOk(m: Moment):
     require isMoment(m)
-    ensure rfcEnd(formatRfc3339(m)) == (23 if m.ms != 0 else 19)
+    ensure rfcEnd(formatRfc3339(m)) == 19 + len(fraction(m.nanos))
     ensure rfcEnd(formatRfc3339(m)) != 20
-    ensure strconv.number((formatRfc3339(m)[20:rfcEnd(formatRfc3339(m))] + "000")[:3]) == m.ms
+    ensure strconv.number((formatRfc3339(m)[20:rfcEnd(formatRfc3339(m))] + "000000000")[:9]) == m.nanos
     formatLength(m)
-    offsetTextLen(m.offset)
+    formatSecond(m)
+    wholeMinutes(m.offset)
+    offsetTextNotDigit(m.offset // minute)
+    offsetTextLen(m.offset // minute)
     s = formatRfc3339(m)
-    Z = offsetText(m.offset)
-    if m.ms == 0:
-        pass
+    zone = offsetText(m.offset // minute)
+    headSuffix(s, 19)
+    if m.nanos == 0:
+        assert s[19:] == zone and zone[0] != '.'
+        assert s[20:19] + "000000000" == "000000000"
     else:
-        msText = padded(m.ms, 3)
-        paddedNumber(m.ms, 3)
-        assert s[19:] == "." + msText + Z
-        headSuffix(s, 19)
-        sliceMid(s[19:], ".", msText, Z)
-        headSuffix(s, 23)
-        offsetTextNotDigit(m.offset)
-        paddedIndexDigits(m.ms, 3)
-        assert s[20] == msText[0] and s[21] == msText[1] and s[22] == msText[2]
-        digitsEndStep(s, 20)
-        digitsEndStep(s, 21)
-        digitsEndStep(s, 22)
+        placesOk(m.nanos)
+        p = places(m.nanos)
+        end = 20 + len(p)
+        assert s[19:] == "." + p + zone
+        sliceMid(s[19:], ".", p, zone)
+        assert s[20:end] == p:
+            assert s[20:end] == s[19:][1:1 + len(p)]
+        assert s[end] == zone[0]:
+            assert s[end] == s[19:][1 + len(p)]
+        digitsRun(s, 20, end)
 
 lemma formatFields(m: Moment):
     require isMoment(m)
@@ -997,21 +898,26 @@ lemma formatFields(m: Moment):
     ensure strconv.number(formatRfc3339(m)[11:13]) == m.hour
     ensure strconv.number(formatRfc3339(m)[14:16]) == m.minute
     ensure strconv.number(formatRfc3339(m)[17:19]) == m.second
-    ensure offsetOf(formatRfc3339(m)[rfcEnd(formatRfc3339(m)):]) == Some(m.offset)
+    ensure offsetOf(formatRfc3339(m)[rfcEnd(formatRfc3339(m)):]) == Some(m.offset // minute)
     assert 1 <= m.date.day and m.date.day <= 31
     formatHead(m)
     formatMiddle(m)
     formatSecond(m)
-    formatMsOk(m)
+    fractionOk(m)
     paddedNumber(m.date.year, 4)
     paddedNumber(m.date.month, 2)
     paddedNumber(m.date.day, 2)
     paddedNumber(m.hour, 2)
     paddedNumber(m.minute, 2)
     paddedNumber(m.second, 2)
-    offsetTextRoundtrip(m.offset)
-    if m.ms == 0:
-        pass
+    wholeMinutes(m.offset)
+    offsetTextRoundtrip(m.offset // minute)
+    s = formatRfc3339(m)
+    formatLength(m)
+    zone = offsetText(m.offset // minute)
+    assert s[19:] == fraction(m.nanos) + zone
+    assert s[rfcEnd(s):] == zone:
+        assert s[rfcEnd(s):] == s[19:][len(fraction(m.nanos)):]
 
 lemma paddedIndexDigits(n: int, w: int):
     require n >= 0 and w >= 0
@@ -1032,7 +938,8 @@ lemma digitsEndStep(s: Bytes, i: int):
     ensure digitsEnd(s, i) == digitsEnd(s, i + 1)
     pass
 
-proof httpDateIsPlain(m: Moment):
+proof httpDateIsPlain(t: Time):
+    m = moment(t, zero)
     paddedIsPlain(m.date.day, 2)
     paddedIsPlain(m.date.year, 4)
     paddedIsPlain(m.hour, 2)
@@ -1044,7 +951,7 @@ proof httpDateIsPlain(m: Moment):
     assert isPlain(month)
     clock = padded(m.hour, 2) + ":" + padded(m.minute, 2) + ":" + padded(m.second, 2) + " GMT"
     assert isPlain(clock)
-    text = formatHttp(m)
+    text = formatHttp(t)
     assert text == day + month + clock
     plainJoins(day, month)
     plainJoins(day + month, clock)

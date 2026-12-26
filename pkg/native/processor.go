@@ -261,7 +261,7 @@ type Runtime interface {
 	// the limit already.
 	Reserve(d, at, limit Reg, full string)
 
-	// Clock gives the time in microseconds in register 0.
+	// Clock gives the time in nanoseconds in register 0.
 	Clock()
 	// Interrupted leaves in 3 where the program was when a signal came, and in
 	// 4 where the function it was in returns to if that calls no other. What
