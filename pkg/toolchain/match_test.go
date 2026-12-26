@@ -84,7 +84,7 @@ fn below(xs: List[int], n: int) -> bool:
 impl run(n: int) -> bytes:
     xs = [3, 1, 4, 1, 5, -9]
     items = [Item("a".clone(), 1), Item("bc".clone(), 2), Item("def".clone(), 3)]
-    mut out = f"{count(xs, 1)} {len(xs)} {xs[5] // 2}\n"
+    mut out: bytes = f"{count(xs, 1)} {len(xs)} {xs[5] // 2}\n"
     for x in xs:
         if x == 4:
             continue
@@ -101,7 +101,8 @@ impl run(n: int) -> bytes:
     low = [-1, -2, 3]
     if small(xs) and n > 3 and below(low, 2) and not below(low, 3):
         out.append("!\n")
-    for c in "xyz":
+    ends: bytes = "xyz"
+    for c in ends:
         out.push(c)
     for y in doubled([1, 2, 3, 4]):
         out.append(f"<{y}>")
@@ -130,7 +131,7 @@ fn f(xs: List[P]):
     for p in xs:
         eat(p)
 `},
-		{`a.sa:2:14: type: for goes over range(...), a list or what a Receiver gives, and this is int`, `fn f(n: int):
+		{`a.sa:2:14: type: for goes over range(...), a list, a string or what a Receiver gives, and this is int`, `fn f(n: int):
     for x in n:
         _ = x
 `},
@@ -235,7 +236,7 @@ func TestTextsPutTogetherInSteps(t *testing.T) {
     return f"took {d} at {t}, {d}: {t}"
 `
 	const code = `impl line(d: int, t: int) -> bytes:
-    mut out = f"took {d}"
+    mut out: bytes = f"took {d}"
     out.append(f" at {t}, {d}: ")
     out.append(f"{t}")
     return out
@@ -255,7 +256,8 @@ func TestGoalsTellTypesApart(t *testing.T) {
 
 fn f() -> int:
     xs: List[int] = [104, 105]
-    assert json.encode(xs) == json.encode("hi")
+    hi: bytes = "hi"
+    assert json.encode(xs) == json.encode(hi)
     return 0
 `}).Diagnostics
 	if want := "json.encode[List[int]]([104, 105]) == json.encode[bytes]([104, 105])"; len(ds) != 1 || ds[0].Goal != want {
@@ -306,7 +308,7 @@ proof weighs(s: Shape):
             assert y > 0
 
 impl run(n: int) -> bytes:
-    mut out = f"{described(Dot)} {described(Line(1))} {described(Line(500))} {described(Line(50))}\n"
+    mut out: bytes = f"{described(Dot)} {described(Line(1))} {described(Line(500))} {described(Line(50))}\n"
     out.append(
         f"{described(Pair(None, Ok("yes".clone())))} {described(Pair(Some(4), Err(4)))} {described(Pair(None, Err(6)))} {described(Pair(None, Ok("no".clone())))}\n"
     )
@@ -347,7 +349,7 @@ fn back(take r: Result[bytes, int]) -> bytes:
         case Err(_): return "err".clone()
 
 fn both(n: int) -> Result[int, int]:
-    text = match n:
+    text: bytes = match n:
         case 9: "nine".clone()
         case _: try pick(n)
     size = match text:
@@ -477,7 +479,7 @@ fn f(n: int) -> int:
         case Some(x) if x: return 1
         case _: return 2
 `},
-		{`a.sa:4:17: type: expected int, found bytes`, `fn f(n: int) -> int:
+		{`a.sa:4:17: type: expected int, found string`, `fn f(n: int) -> int:
     x = match n:
         case 0: 1
         case _: "a"

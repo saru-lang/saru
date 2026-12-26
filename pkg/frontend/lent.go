@@ -25,7 +25,7 @@ const listWord = "List"
 // that may have type parameters.
 func (p *parser) lends() bool {
 	t := p.peek().text
-	return t == listWord || t == optionType || p.ahead(1).text == "."
+	return textTypes[t] && !p.src.declaresText() || t == listWord || t == optionType || p.ahead(1).text == "."
 }
 
 func (p *parser) lend(at token) {

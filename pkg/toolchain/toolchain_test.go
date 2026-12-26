@@ -784,7 +784,7 @@ fn first(parts: List[view bytes]) -> view bytes:
     return parts[0]
 fn f() -> int:
     ensure result == 1
-    mut text = "ab".clone()
+    mut text: bytes = "ab".clone()
     mut parts: List[view bytes] = []
     parts.push(text[0:1])
     v = first(parts)

@@ -128,13 +128,13 @@ law joiningAdds(a: List[Account], b: List[Account]):   # true for all inputs
 
 Whatever a promise allows, some code will do, so it has to exclude each result that would be wrong. The same goes for what a function does outside of the program: [acts](references/programs.md#what-a-call-did-outside) tells how often a connection was opened and what was sent.
 
-- Types are `int`, `f64`, `bool`, `List[T]`, `bytes` (a list of bytes, which is also text) and declared types. A type may contain itself, in a list or directly as in `Neg(of: Term)`, and such a part lies in memory of its own.
+- Types are `int`, `f64`, `bool`, `string`, `char`, `bytes`, `List[T]` and declared types. A type may contain itself, in a list or directly as in `Neg(of: Term)`, and such a part lies in memory of its own.
 - In promises and proofs an `int` has no bounds.
-- `bytes` and `List[int]` are two types, in promises as in code, though an element of `bytes` is an `int` in promises. `"a"` is `bytes`, and `[1, 2]` is what its place asks for, which a name says with its type: `head: bytes = [1, 2]`. Where one is meant as the other, write `[c for c in s]`.
+- `bytes` and `List[int]` are two types, in promises as in code, though an element of `bytes` is an `int` in promises. `[1, 2]` is what its place asks for, which a name says with its type: `head: bytes = [1, 2]`. Where one is meant as the other, write `[c for c in s]`.
 - A body is a series of `name = value`, `if` and [`match`](#cases). Every path ends in `return`. Loops are written as `sum`, `all`, `any` or a list with `for`, as in `[x * 2 for x in xs if x > 0]`, each with an optional `if`, over a list or `range(a, b)`. Anything else is recursion. A function that calls itself in such a loop, as one that adds up a tree does, has `decreases size(x)`.
 - Expressions: `+ - * // %`, the operations on bits `& | ^ << >>`, comparisons that may be chained, `and or not`, `p implies q`, `x in xs`, `a if c else b`, `x is Card`, `x is not None`, `r.field`, `r.with(field = v)`, `xs[i]`, `xs[a:b]`, `xs + ys`, `[a, b]`, `len(xs)`, `set(xs, i, v)`, `"text"` and `'c'`. `x.clone()` is `x` itself there, so a function whose code needs the copy can still be used in promises and proofs. What code cannot copy, such as an end of a channel, has no `clone()` there either.
 - An operator between values of declared types is a call of a method, in promises and code alike. `a + b` is `plus` of the type of `a`, or of `b` where `a` is a number, and `a < b` is `before`. [The table](references/types.md#operators) has all of them, and `saru doc` shows which ones a type has.
-- `f"order {id} costs {total}"` is a text with values in it, which are whole numbers, texts, `bool`, `time.Time`, `time.Duration` and what [implements `strconv.Written`](references/types.md#values-in-a-text). It means the same in promises and in code. A `{` of the text itself is written `{{`. A float has no one way to be written, so `strconv` of the library offers several.
+- `f"order {id} costs {total}"` is a `string` with values in it, or `bytes` where these are wanted. The values are whole numbers, strings, `bool`, `time.Time`, `time.Duration` and what [implements `strconv.Written`](references/types.md#values-in-a-text). `bytes` stand only in one that is `bytes` itself. It means the same in promises and in code. A `{` of the text itself is written `{{`. A float has no one way to be written, so `strconv` of the library offers several.
 - Numbers may be written as `1_000_000`, `0xff`, `0b101` or, to the base 8, `0o644`, and a byte in a text as `\xff`. As in Python, `&`, `^` and `|` bind less than a shift, a shift less than `+`, and all of them more than a comparison. They are defined for every integer, one below zero having ones without end at its left.
 - A name ends with the block that it is made in. A value that depends on a condition is `x = a if c else b`.
 - A name that nothing reads is an error, in code too, because it is often a misspelled one. `_` stands for a value that is not wanted: `_ = f(x)`, `for _ in range(n)`, `case Some(_)`.
@@ -148,6 +148,25 @@ Whatever a promise allows, some code will do, so it has to exclude each result t
 - `opaque fn` hides how a function says its answer: outside of its module it is known by its `ensure` lines and [its laws](references/types.md#laws-for-a-function) alone. The same word ahead of an `fn` in the other files hides its code from whatever calls it. This keeps proofs short where the way is long, as in a table or a faster variant, and what is true of the result is all that matters.
 
 A function that says its answer needs an `impl` if there is a faster way than the one it is written in, such as a loop in place of recursion. The compiler says when it cannot turn the promise itself into code.
+
+## Text
+
+```python
+fn initial(name: string) -> Option[char]:
+    return Some(name.chars()[0]) if len(name.chars()) > 0 else None
+
+fn parsed(line: bytes) -> Option[string]:       # what comes from outside is bytes
+    text = try string.of(line)
+    return Some(f"read {text}, {text.countChars()} characters")
+```
+
+- A `string` is always valid UTF-8, and a `char` is one Unicode scalar value. What a person sees as one sign can be several, such as a letter and its accent.
+- What stands for text is a `string`. Files and their names, the arguments of a program and what a connection brings are `bytes`, because nothing promises that they are valid. The standard library still takes and gives `bytes` for most text.
+- A literal is what its place wants: `"a"` a `string` or `bytes`, and `'a'` a `char` or a number. `x = "a"` is a `string`. `x: bytes = "a"` says otherwise, and `"\xff"` is never a `string`.
+- A `string` can be given where `bytes` are wanted, at no cost, and `string.of(b)` gives an `Option[string]` of `bytes`. This holds for one value and not within another: a `List[string]` is no `List[bytes]`.
+- `s[i]`, `s[a:b]` and `len(s)` are refused, because a character takes 1 to 4 bytes. `s.countBytes()` and `s.countChars()` are the two lengths. `for c in s` goes over the characters, `for i, c in s` counts them too, and invariants speak of them as `s.chars()[:i]`. For work byte by byte, name the bytes: `b: view bytes = s`.
+- Code builds one with `+`, `f"…"`, or `append`, `push` of a `char` and `appendInt` on a `mut` one. `==` and `<` compare. `c.code` is the number of a `char`, and `char.of(n)` gives an `Option[char]`.
+- Promises know a string by `s.bytes`. That these are valid is known wherever code has the string. The laws about it are those of `std::string`, which needs another name in its `use` line: `use std::string as texts`. A `law` for all strings that needs it says `require texts.isText(s.bytes)`.
 
 ## Code
 
@@ -177,7 +196,7 @@ proof joiningAdds(a: List[Account], b: List[Account]):
 - An `impl` has the parameters of its `fn`, by the same names. It takes the `require` and `ensure` from there and has to work for all that they allow, so it cannot add a `require`, and where it stores a parameter as `u32`, the promise has a `require` that keeps the number in that range. A `fn` that gives a new version of its input can have an `impl` that returns nothing and changes that parameter, marked `mut`.
 - `name = value` names a value for good, and `mut name = value` makes a variable, which `=`, `+=`, `-=`, `*=`, `//=` and `%=` change. The other statements are `if`, `elif` and `else`, `while` with `decreases` and the loops with `for`, both with `invariant` lines ahead of what they do, `break`, `continue`, `match`, `return`, `pass` and calls.
 - `for i in range(a, b)` counts, `for x in xs` goes over the elements of a list, and `for i, x in xs` has the index too, which the invariants need: `invariant n == count(xs[:i])`. An element is seen in its place and not copied, so the list cannot change in the loop. One that changes it goes over the indexes.
-- `x in xs`, `all`, `any` and a list with `for` run as they are written, over a list or a range, and mean what they do in promises. `sum` and `+` for lists belong to promises and proofs: code adds in a loop, where [limits of the parts and of their number](references/proofs.md#ranges-in-loops) show that no sum gets too large, and joins with `append` or `f"{a}{b}"`.
+- `x in xs`, `all`, `any` and a list with `for` run as they are written, over a list or a range, and mean what they do in promises. `sum` and `+` for lists belong to promises and proofs: code adds in a loop, where [limits of the parts and of their number](references/proofs.md#ranges-in-loops) show that no sum gets too large, and joins with `append` or `f"{a}{b}"`. Strings have `+` in both.
 - A loop `while true:` needs no `decreases` if it waits in its turns for something outside of the program, another coroutine, or a type that is not known, because nobody can show that this comes. It ends by `break` or `return`. Its `invariant` lines hold as in any loop. `check` names each promised function that may wait in such a loop for ever, because what it promises may then never come. One that surely never returns has to promise `ensure false`.
 - An `int` is stored in 64 bits. Arithmetic must be proved to stay within them, and divisors to be above 0. `//` rounds down and `%` is never negative, so `-7 // 2` is -4 and `-7 % 2` is 1. `bytes` hold `u8`; the other stored sizes are in [numbers](references/numbers.md).
 - `==` compares values of any type, lists by their elements.

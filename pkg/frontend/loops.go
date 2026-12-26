@@ -59,10 +59,12 @@ func (c *checker) loopOver(s *core.Stmt) {
 	switch {
 	case of.IsSeq():
 		c.overList(s, of)
+	case isString(of):
+		c.overString(s)
 	case of.Kind == core.Receiver, of.Kind == core.Named && c.made[of.Name].of != nil && c.methodOf(c.made[of.Name].of, receives) != nil:
 		c.overChannel(s)
 	default:
-		core.Fail(s.Expr.Pos, "type", "for goes over range(...), a list or what a Receiver gives, and this is %s", t)
+		core.Fail(s.Expr.Pos, "type", "for goes over range(...), a list, a string or what a Receiver gives, and this is %s", t)
 	}
 }
 

@@ -74,7 +74,7 @@ func Sketch(file, src string) (o *Outline, diag *core.Diagnostic) {
 	for _, t := range toks {
 		o.Words = append(o.Words, Word{Text: t.raw, Kind: t.kind, Pos: t.pos})
 	}
-	m := &module{}
+	m := &module{hasText: declaresText(toks)}
 	m.names()
 	p := &parser{toks: toks, src: m, spec: isSpec(file), out: o}
 	p.file()

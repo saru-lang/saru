@@ -70,10 +70,11 @@ type checker struct {
 	standing   map[string]standing // the structs that say what they stand for
 	proofOnly  map[string]bool     // what interfaces promise for proofs alone
 	gathers    map[string]string
-	listing    map[parameter]bool // what lists found
-	brief      map[string]bool    // the defs of nameless functions
-	spelled    int                // how many of their calls were spelled out
-	mixes      map[string]*mixed  // the interfaces that are types of values
+	listing    map[parameter]bool   // what lists found
+	brief      map[string]bool      // the defs of nameless functions
+	texts      map[string]*constant // the texts that are written out, as strings
+	spelled    int                  // how many of their calls were spelled out
+	mixes      map[string]*mixed    // the interfaces that are types of values
 	mixing     []*mixed
 	compared   []comparison
 	modelling  map[string]bool       // the structs whose meaning is being worked out
@@ -1416,6 +1417,7 @@ func (c *checker) byID(id string) *binding {
 // variant finds the constructor of t with a name, which may leave out the
 // module.
 func (c *checker) variant(pos core.Pos, t *core.Type, name string) int {
+	c.here = pos
 	if t.Kind == core.Named && c.made[t.Name].of != nil {
 		for _, full := range []string{c.absolute(name), c.absolute(name) + stored} {
 			if v, ok := c.variants[full]; ok && v.of == c.made[t.Name].of {
@@ -1654,6 +1656,9 @@ func (c *checker) puts(e *core.Expr, mod *module, name string, machine bool) {
 		e.Args = []*core.Expr{{Kind: core.Num, Pos: e.Pos, Num: new(big.Int).Neg(n.Num)}}
 	} else {
 		e.Kind, e.Name, e.Index, e.Num, e.Args = n.Kind, n.Name, 0, n.Num, nil
+		if n.Kind == core.Text {
+			e.Index = n.Index
+		}
 	}
 }
 
@@ -1748,7 +1753,7 @@ func (c *checker) method(e *core.Expr) (static string, given []*core.Type, ok bo
 		if _, module := c.at.mod.uses[r.Name]; module {
 			return r.Name + "." + e.Name, e.Targs, true
 		}
-		if capital(r.Name) && c.at.args[r.Name] == nil && c.types[c.absolute(r.Name)] != nil {
+		if (capital(r.Name) || textTypes[r.Name]) && c.at.args[r.Name] == nil && c.types[c.absolute(r.Name)] != nil {
 			return r.Name + "." + e.Name, append(r.Targs[:len(r.Targs):len(r.Targs)], e.Targs...), true
 		}
 	case r.Kind == core.Field && r.Args[0].Kind == core.Var && c.scope[r.Args[0].Name] == nil && capital(r.Name):

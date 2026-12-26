@@ -189,6 +189,7 @@ type module struct {
 	uses       map[string]token      // short name to module path
 	seen       map[string]*module    // what uses names
 	embedded   map[string]bool       // the paths whose files the module has
+	hasText    bool                  // whether it declares string and char, as far as its form tells
 	language   bool                  // whether it declares what belongs to the language
 }
 
@@ -274,7 +275,7 @@ var foreign = map[string]string{
 	"i64": "; write int", "list": "; write List[T]", "float": "; write f64", "Bytes": "; write bytes", "{": "; blocks are indented after a colon",
 	"null": "; there is no null: write None, which is an Option[T]",
 	"try":  "; try stands before a call and hands its failure to the caller, so nothing can have this name", "except": "; write match, with case Err(why)", "raise": "; write return Err(...)",
-	"string": later, "char": later, "i8": later, "i16": later, "i32": later, "f32": later,
+	"i8": later, "i16": later, "i32": later, "f32": later,
 }
 
 // later is said of the words that are kept for types to come.
@@ -285,9 +286,12 @@ var newWord = map[string]string{"float": "f64", "Bytes": "bytes"}
 
 func (p *parser) name() token {
 	t := p.next()
+	if (textTypes[t.text] || t.text == "bytes") && p.src.declaresText() {
+		return t
+	}
 	if !t.names() {
 		hint := foreign[t.text]
-		if hint == "" && t.kind == 'n' && builtinTypes[t.text] != nil {
+		if hint == "" && t.kind == 'n' && (builtinTypes[t.text] != nil || textTypes[t.text]) {
 			hint = "; it is a type, so nothing else can have this name"
 		}
 		core.Fail(t.pos, "syntax", "expected a name, found %q%s", t.text, hint)
@@ -439,6 +443,9 @@ func (p *parser) typ() *core.Type {
 		return builtinTypes[t.text]
 	case t.text == selfType && p.self != nil:
 		return p.self
+	case textTypes[t.text]:
+		p.needsText(t.pos)
+		return named(t.text)
 	case !reserved[t.text]:
 		p.at--
 		out := &core.Type{Kind: core.Named, Name: p.path().text}
@@ -451,7 +458,7 @@ func (p *parser) typ() *core.Type {
 		}
 		return out
 	}
-	core.Fail(t.pos, "syntax", "expected a type, such as int, bool, f64, bytes, List[int] or a declared one, found %q%s", t.text, foreign[t.text])
+	core.Fail(t.pos, "syntax", "expected a type, such as int, bool, f64, string, char, bytes, List[int] or a declared one, found %q%s", t.text, foreign[t.text])
 	return nil
 }
 
@@ -662,7 +669,11 @@ func (p *parser) use() {
 		p.out.tight(p.at)
 		p.out.tight(p.at + 1)
 		dotted = p.next().text == "." || dotted
-		short = p.name().text
+		if t.text+"/"+p.peek().text == stringPath { // whose name is that of the type
+			short = p.next().text
+		} else {
+			short = p.name().text
+		}
 		t.text += "/" + short
 	}
 	as := ""
@@ -670,6 +681,8 @@ func (p *parser) use() {
 		p.next()
 		short = p.fresh().text
 		as = " as " + short
+	} else if t.text == stringPath {
+		core.Fail(t.pos, "syntax", "string is a type, so its module needs another name here: use std::string as texts")
 	}
 	if dotted {
 		core.Fail(t.pos, "syntax", "write use %s%s; saru fmt does it by itself", usePath(t.text), as)
@@ -1455,7 +1468,7 @@ func pure(b []*core.Stmt) *core.Expr {
 			return s.Expr
 		}
 	case core.Let:
-		if s.Mut || s.Ghost || s.Type != nil && !promising(s.Pos) {
+		if s.Mut || s.Ghost || s.Type != nil && !promising(s.Pos) && !isBytes(s.Type) {
 			return nil
 		}
 		if then := pure(rest); then != nil {

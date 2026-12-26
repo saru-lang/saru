@@ -16,7 +16,7 @@ fn wave(i: int, k: f64) -> f64:
 fn mix(x: int, i: int, y: u8) -> u16:
     return (steep(i % 40) + i * 7 + y + x) % 65536
 fn made(xs: List[int], names: List[bytes], i: int) -> Item:
-    mut name = "item ".clone()
+    mut name: bytes = "item ".clone()
     if i < len(names):
         name.append(names[i])
     mut parts: List[List[int]] = []
