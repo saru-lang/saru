@@ -92,10 +92,10 @@ func TestFrontPage(t *testing.T) {
 	if report == nil {
 		t.Fatal("README.md shows no report")
 	}
-	for _, line := range strings.Split(strings.TrimSpace(report[1]), "\n") {
-		if !strings.Contains(said.String(), line) {
-			t.Errorf("README.md says %q, and check says:\n%s", line, said.String())
-		}
+	// Which counterexample is found first may change with the compiler.
+	line, example, _ := strings.Cut(report[1], "encode(")
+	if !strings.Contains(said.String(), line+"encode(") || !strings.Contains(example, "but the spec says") {
+		t.Errorf("README.md says:\n%s\nand check says:\n%s", report[1], said.String())
 	}
 }
 
