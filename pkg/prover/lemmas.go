@@ -625,15 +625,15 @@ func (s *search) solve(pattern, target *kernel.Term, bound string) *kernel.Term 
 	k := solving{pattern.Key(), target.Key(), bound}
 	w, ok := s.solved[k]
 	if !ok {
-		w = solve(pattern, target, bound)
+		w = Solve(pattern, target, bound)
 		s.solved[k] = w
 	}
 	return w
 }
 
-// solve finds the value of the variable bound that makes pattern the target, if
+// Solve finds the value of the variable bound that makes pattern the target, if
 // what the variable is multiplied by divides all of the rest.
-func solve(pattern, target *kernel.Term, bound string) *kernel.Term {
+func Solve(pattern, target *kernel.Term, bound string) *kernel.Term {
 	v := kernel.Var(bound, kernel.Int)
 	c := pattern.Poly().Of(v.Key())
 	if c == nil || c.Sign() == 0 {

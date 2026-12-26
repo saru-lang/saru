@@ -116,16 +116,19 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 	if opt.First {
 		allowed = 1
 	}
-	left := w.attempt(prover.Quick, len(todo), false)
+	left := w.attempt(prover.Quick, len(todo), false, nil)
 	w.loops = map[*way]*loops{}
 	if slices.ContainsFunc(w.done, func(d outcome) bool { return d.noted != nil }) {
-		left = w.widen(true, allowed)
-	}
-	if left > 0 && !opt.Quick {
-		left = w.attempt(prover.Steady, allowed, true)
+		left = w.widen(byNote, allowed)
 	}
 	if left > 0 {
-		left = w.widen(false, allowed)
+		left = w.widen(bySmaller, allowed)
+	}
+	if left > 0 && !opt.Quick {
+		left = w.attempt(prover.Steady, allowed, true, nil)
+	}
+	if left > 0 {
+		left = w.widen(byRanges, allowed)
 	}
 	if left > 0 {
 		open := map[string]bool{}
@@ -138,7 +141,7 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 		// The search for a wrong result takes seconds, so it waits until a
 		// claim looks like one.
 		if !opt.Wrong(open) && !opt.Quick {
-			w.attempt(prover.Prove, allowed, true)
+			w.attempt(prover.Prove, allowed, true, nil)
 		}
 	}
 	if err := w.kept.save(); err != nil {
@@ -250,8 +253,9 @@ func (w *work) add(more []*Obligation) {
 }
 
 // attempt gives how many claims are open after it. With both, claims that stand
-// with the ranges of loops are tried without them first.
-func (w *work) attempt(prove prove, patience int, both bool) (open int) {
+// with the ranges of loops are tried without them first. If among is there, it
+// says which claims are tried.
+func (w *work) attempt(prove prove, patience int, both bool, among func(i int) bool) (open int) {
 	todo, done := w.todo, w.done
 	failed, left := map[string]*atomic.Int64{}, map[string]*atomic.Int64{}
 	for _, o := range todo {
@@ -267,7 +271,7 @@ func (w *work) attempt(prove prove, patience int, both bool) (open int) {
 		}
 	}
 	w.each(0, func(i int) {
-		if done[i].proved || done[i].err != nil || done[i].dropped {
+		if done[i].proved || done[i].err != nil || done[i].dropped || among != nil && !among(i) {
 			left[todo[i].Fn].Add(-1)
 			return
 		}
@@ -305,16 +309,27 @@ func (w *work) attempt(prove prove, patience int, both bool) (open int) {
 	return open
 }
 
-// widen looks for the ranges of the loops of functions that have open claims,
-// and tries these claims with them. It gives how many claims are open then. If
-// noted is set, it takes the ranges that an earlier check found, and only for
-// the claims that needed them.
-func (w *work) widen(noted bool, patience int) (left int) {
+// widening is what claims are stated again with.
+type widening uint8
+
+const (
+	byNote    widening = iota // what an earlier check found, where a claim needed it
+	bySmaller                 // the smaller cases of lemmas that have a measure and do not use it
+	byRanges                  // the ranges of loops
+)
+
+// widen looks for what functions that have open claims leave out, and tries
+// these claims with it. It gives how many claims are open then.
+func (w *work) widen(with widening, patience int) (left int) {
+	noted := with == byNote
 	claims, ranges := map[*way][]int{}, map[*way][2]int{}
 	var ways []*way
 	for i, d := range w.done {
 		from := w.todo[i].from
-		if d.proved || d.dropped || d.err != nil || from == nil || w.loops[from] != nil || noted && d.noted == nil || !ofOrder(w.todo[i].Sequent.Goal) {
+		if d.proved || d.dropped || d.err != nil || from == nil || w.loops[from] != nil {
+			continue
+		}
+		if alone := from.g.alone(from.fn); noted && d.noted == nil || !noted && alone != (with == bySmaller) || !alone && !ofOrder(w.todo[i].Sequent.Goal) {
 			continue
 		}
 		if claims[from] == nil {
@@ -351,9 +366,17 @@ func (w *work) widen(noted bool, patience int) (left int) {
 		ranges[from] = [2]int{len(w.todo), len(w.todo) + len(found)}
 		w.add(found)
 	}
-	if len(ranges) > 0 {
-		if w.attempt(prover.Quick, len(w.todo), false) > 0 && !w.opt.Quick {
-			w.attempt(prover.Steady, patience, false)
+	if len(ranges) > 0 && with == bySmaller {
+		// A lemma that does not follow from them soon is mostly wrong or needs
+		// more steps, so nothing else is tried with them.
+		from := len(w.todo)
+		for _, at := range ranges {
+			from = min(from, at[0])
+		}
+		w.attempt(prover.Quick, len(w.todo), false, func(i int) bool { return i >= from || claims[w.todo[i].from] != nil })
+	} else if len(ranges) > 0 {
+		if w.attempt(prover.Quick, len(w.todo), false, nil) > 0 && !w.opt.Quick {
+			w.attempt(prover.Steady, patience, false, nil)
 		}
 	}
 	for from, at := range ranges {
@@ -363,8 +386,8 @@ func (w *work) widen(noted bool, patience int) (left int) {
 			held = false // the function is another one now
 		}
 		for _, i := range claims[from] {
-			if !held {
-				// Without the ranges, nothing holds that rests on them.
+			if !held || with == bySmaller && open(w.done[i]) {
+				// Without the ranges or cases, nothing holds that rests on them.
 				w.todo[i], w.prints[i], w.done[i] = w.plain[i].Obligation, w.plain[i].print, outcome{}
 				delete(w.plain, i)
 			} else if w.done[i].proved && !noted {

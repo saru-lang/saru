@@ -62,6 +62,9 @@ const (
 	untilEnd              // what the condition of the loop says, or one step beyond
 	grows
 	falls
+	// ofSmaller is not a range. It chooses the smaller case of a lemma that has
+	// the number At. By has a bit for each require that is a condition of it.
+	ofSmaller
 )
 
 // growth is what is known of a variable at the head of a loop.
@@ -80,7 +83,11 @@ type growth struct {
 func (w *way) again(noted [][]guess) (same []*Obligation, l *loops) {
 	g := *w.g
 	g.out, g.doubts, g.env = nil, nil, w.env
-	g.loops = &loops{looks: mostLooks, known: map[*core.Stmt][]guess{}, list: noted, given: noted != nil, grown: map[string]*growth{}}
+	looks := mostLooks
+	if g.alone(w.fn) {
+		looks = caseLooks
+	}
+	g.loops = &loops{looks: looks, known: map[*core.Stmt][]guess{}, list: noted, given: noted != nil, grown: map[string]*growth{}}
 	g.function(w.fn)
 	return g.out, g.loops
 }
