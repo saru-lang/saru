@@ -8,7 +8,7 @@ const limbBase = 0x10000000000000000
 
 type StepS(lo: u64, hi: u64)
 
-impl signPss(k: Private, digest: Bytes, salt: Bytes) -> Option[Bytes]:
+pub impl signPss(k: Private, digest: Bytes, salt: Bytes) -> Option[Bytes]:
     if not isKey(k.key):
         return None
     if not fits(k):
@@ -58,20 +58,9 @@ impl signPss(k: Private, digest: Bytes, salt: Bytes) -> Option[Bytes]:
     emQ = modular.read(em, mq)
     dpPad = pad(k.dp, len(k.p))
     dqPad = pad(k.dq, len(k.q))
-    bases: List[List[u64]] = [emP, emQ]
-    exps: List[Bytes] = [dpPad, dqPad]
-    mods: List[modular.Modulus] = [mp.clone(), mq.clone()]
-    proof:
-        assert len(bases) == 2 and len(exps) == 2 and len(mods) == 2
-        assert modular.ready(mods[0]) and modular.ready(mods[1])
-        assert modular.below(bases[0], mods[0]) and modular.below(bases[1], mods[1])
-        assert len(exps[0]) <= 1024 and len(exps[1]) <= 1024
-    rows = [parallel powAt(i, bases, exps, mods) for i in range(2)]
-    proof:
-        assert modular.below(rows[0], mods[0]) and modular.below(rows[1], mods[1])
-        assert modular.below(rows[0], mp) and modular.below(rows[1], mq)
-    s1 = rows[0].clone()
-    s2 = rows[1].clone()
+    first = spawn modular.raised(emP, dpPad, mp)
+    s2 = modular.raised(emQ, dqPad, mq)
+    s1 = first.wait()
     proof:
         binary.fits(k.p, 0, len(k.p))
         binary.fits(k.q, 0, len(k.q))
@@ -169,7 +158,7 @@ fn fits(k: Private) -> bool:
         return false
     return true
 
-proof bytesLessByLength(a: Bytes, b: Bytes):
+lemma bytesLessByLength(a: Bytes, b: Bytes):
     require len(a) >= 1 and len(b) >= 1 and len(a) < len(b) and b[0] >= 128
     require all(0 <= x and x < 256 for x in a) and all(0 <= x and x < 256 for x in b)
     ensure modular.number(a) < modular.number(b)
@@ -184,7 +173,7 @@ proof bytesLessByLength(a: Bytes, b: Bytes):
     assert 128 * bits.two(8 * (len(b) - 1)) >= bits.two(8 * (len(b) - 1))
     assert modular.number(a) < modular.number(b)
 
-proof bigLowerFront(s: Bytes, n: int):
+lemma bigLowerFront(s: Bytes, n: int):
     require 1 <= n and n <= len(s) and all(0 <= b and b < 256 for b in s)
     ensure binary.big(s, 0, n) >= s[0] * bits.two(8 * (n - 1))
     decreases n
@@ -210,20 +199,6 @@ fn pad(e: Bytes, to: int) -> Bytes:
         out.push(0)
     out.append(e)
     return out
-
-fn powAt(
-    i: int, bases: List[List[u64]], exps: List[Bytes], mods: List[modular.Modulus]
-) -> List[u64]:
-    require len(bases) == 2 and len(exps) == 2 and len(mods) == 2 and 0 <= i and i < 2
-    require modular.ready(mods[0]) and modular.ready(mods[1])
-    require modular.below(bases[0], mods[0]) and modular.below(bases[1], mods[1])
-    require len(exps[0]) <= 1024 and len(exps[1]) <= 1024
-    ensure modular.below(result, mods[i])
-    proof:
-        assert modular.ready(mods[i])
-        assert modular.below(bases[i], mods[i])
-        assert len(exps[i]) <= 1024
-    return modular.raised(bases[i], exps[i], mods[i])
 
 fn mulAdd(q: List[u64], h: List[u64], c: List[u64]) -> List[u64]:
     require modular.areLimbs(q) and modular.areLimbs(h) and modular.areLimbs(c)
@@ -436,19 +411,19 @@ fn mulStep(a: u64, b: u64, c: u64, d: u64) -> StepS:
         assert high + first + second < limbBase
     return StepS(t, high + first + second)
 
-proof mulBound(a: int, b: int, c: int, d: int):
+lemma mulBound(a: int, b: int, c: int, d: int):
     require 0 <= a < limbBase and 0 <= b < limbBase and 0 <= c < limbBase and 0 <= d < limbBase
     ensure 0 <= a * b + c + d < limbBase * limbBase and 0 <= a * b
     atLeast(limbBase - 1, a, b)
     atLeast(limbBase - 1, b, limbBase - 1)
     atLeast(a, 0, b)
 
-proof limbsAfterSet(xs: List[int], i: int, x: int):
+lemma limbsAfterSet(xs: List[int], i: int, x: int):
     require modular.areLimbs(xs) and 0 <= i and i < len(xs) and 0 <= x and x < limbBase
     ensure modular.areLimbs(set(xs, i, x))
     assert all(0 <= y and y < limbBase for y in set(xs, i, x))
 
-proof valueSet(xs: List[int], i: int, x: int, n: int):
+lemma valueSet(xs: List[int], i: int, x: int, n: int):
     require 0 <= i and i < n and n <= len(xs)
     ensure modular.value(set(xs, i, x), n) == modular.value(xs, n) + (x - xs[i]) * modular.place(i)
     decreases n
@@ -464,7 +439,7 @@ proof valueSet(xs: List[int], i: int, x: int, n: int):
         modular.oneMore(set(xs, i, x), n - 1, xs[n - 1])
         modular.oneMore(xs, n - 1, xs[n - 1])
 
-proof placeAdds(m: int, n: int):
+lemma placeAdds(m: int, n: int):
     require m >= 0 and n >= 0
     ensure modular.place(m + n) == modular.place(m) * modular.place(n)
     decreases n
@@ -480,7 +455,7 @@ proof placeAdds(m: int, n: int):
         assert limbBase * (modular.place(m) * modular.place(n - 1))
             == modular.place(m) * (limbBase * modular.place(n - 1))
 
-proof valuePrefix(xs: List[int], n: int, m: int):
+lemma valuePrefix(xs: List[int], n: int, m: int):
     require 0 <= n and n <= m and m <= len(xs) and modular.areLimbs(xs)
     ensure modular.value(xs, n) <= modular.value(xs, m)
     decreases m - n
@@ -493,14 +468,14 @@ proof valuePrefix(xs: List[int], n: int, m: int):
         valuePrefix(xs, n, m - 1)
         assert modular.value(xs, m) == modular.value(xs, m - 1) + xs[m - 1] * modular.place(m - 1)
 
-proof placeGrows(m: int, n: int):
+lemma placeGrows(m: int, n: int):
     require 0 <= m and m <= n
     ensure modular.place(m) <= modular.place(n)
     bits.twoGrows(64 * m, 64 * n)
     assert modular.place(m) == bits.two(64 * m)
     assert modular.place(n) == bits.two(64 * n)
 
-impl sign(k: Private, digest: Bytes) -> Option[Bytes]:
+pub impl sign(k: Private, digest: Bytes) -> Option[Bytes]:
     if not isKey(k.key):
         return None
     if not fits(k):
@@ -546,20 +521,9 @@ impl sign(k: Private, digest: Bytes) -> Option[Bytes]:
     emQ = modular.read(em, mq)
     dpPad = pad(k.dp, len(k.p))
     dqPad = pad(k.dq, len(k.q))
-    bases: List[List[u64]] = [emP, emQ]
-    exps: List[Bytes] = [dpPad, dqPad]
-    mods: List[modular.Modulus] = [mp.clone(), mq.clone()]
-    proof:
-        assert len(bases) == 2 and len(exps) == 2 and len(mods) == 2
-        assert modular.ready(mods[0]) and modular.ready(mods[1])
-        assert modular.below(bases[0], mods[0]) and modular.below(bases[1], mods[1])
-        assert len(exps[0]) <= 1024 and len(exps[1]) <= 1024
-    rows = [parallel powAt(i, bases, exps, mods) for i in range(2)]
-    proof:
-        assert modular.below(rows[0], mods[0]) and modular.below(rows[1], mods[1])
-        assert modular.below(rows[0], mp) and modular.below(rows[1], mq)
-    s1 = rows[0].clone()
-    s2 = rows[1].clone()
+    first = spawn modular.raised(emP, dpPad, mp)
+    s2 = modular.raised(emQ, dqPad, mq)
+    s1 = first.wait()
     proof:
         binary.fits(k.p, 0, len(k.p))
         binary.fits(k.q, 0, len(k.q))
@@ -620,7 +584,7 @@ impl sign(k: Private, digest: Bytes) -> Option[Bytes]:
         return Some(sig)
     return None
 
-impl isMatched(k: Private) -> bool:
+pub impl isMatched(k: Private) -> bool:
     if not isKey(k.key):
         return false
     p = big.fromBytes(k.p)
@@ -754,7 +718,7 @@ fn modOne(a: big.Int, m: big.Int) -> bool:
         assert eq == (a % m == 1)
     return eq
 
-proof bigMod(a: int, b: int, d: big.Division):
+lemma bigMod(a: int, b: int, d: big.Division):
     require b > 0 and a == d.quotient * b + d.rest and 0 <= d.rest and d.rest < b
     ensure a % b == d.rest
     modular.sameRest(a, d.rest, d.quotient, b)
@@ -773,7 +737,7 @@ fn equalSmall(a: big.Int, n: int) -> bool:
         assert (not ab and not ba) == (a == n)
     return not ab and not ba
 
-impl undoing(k: Private) -> Bytes:
+pub impl undoing(k: Private) -> Bytes:
     p = big.fromBytes(k.p)
     q = big.fromBytes(k.q)
     e = big.fromBytes(k.key.e)
@@ -905,19 +869,19 @@ proof undoes(k: Private):
     assert modular.number(undoing(k)) * e == val * e
     assert modular.number(undoing(k)) * e % M == 1
 
-proof mulSame(a: int, b: int, c: int):
+lemma mulSame(a: int, b: int, c: int):
     require a == b
     ensure a * c == b * c
     pass
 
-proof numberZeroFront(s: Bytes):
+lemma numberZeroFront(s: Bytes):
     ensure modular.number([0] + s) == modular.number(s)
     bigZeroFront(s, len(s))
     assert len([0] + s) == len(s) + 1
     assert modular.number([0] + s) == binary.big([0] + s, 0, len(s) + 1)
     assert modular.number(s) == binary.big(s, 0, len(s))
 
-proof bigZeroFront(s: Bytes, n: int):
+lemma bigZeroFront(s: Bytes, n: int):
     require 0 <= n and n <= len(s)
     ensure binary.big([0] + s, 0, n + 1) == binary.big(s, 0, n)
     decreases n
@@ -975,7 +939,7 @@ fn fitLimbs(x: List[u64], k: int) -> List[u64]:
     assert modular.of(out) == modular.of(x)
     return out
 
-proof topZero(xs: List[int], k: int, n: int):
+lemma topZero(xs: List[int], k: int, n: int):
     require k >= 0 and k <= n and n <= len(xs) and modular.areLimbs(xs)
     require modular.value(xs, n) < modular.place(k)
     ensure modular.value(xs, n) == modular.value(xs, k)

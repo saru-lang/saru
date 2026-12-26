@@ -247,26 +247,26 @@ law onlyTypes(p: Pair):
 law both(x: int):
     ensure second(x) == first(x)
 
-private fn inner(x: int) -> int:
+fn inner(x: int) -> int:
     return deep(x)
 
-private fn deep(x: int) -> int:
+fn deep(x: int) -> int:
     return x
 
-fn second(x: int) -> int:
+pub fn second(x: int) -> int:
     return inner(x)
 
 law aboutFirst(x: int):
     ensure first(x) == x
 
-fn first(x: int) -> int:
+pub fn first(x: int) -> int:
     return inner(x)
 
-private fn unused(x: int) -> int:
+fn unused(x: int) -> int:
     return x
 
 type Pair(a: int, b: int)
-private const limit = 3
+const limit = 3
 use std.strings
 use std.map
 `
@@ -275,23 +275,23 @@ use std.map
 use std.map
 use std.strings
 
-private const limit = 3
+const limit = 3
 
 type Pair(a: int, b: int)
 
 law onlyTypes(p: Pair):
     ensure p == p
 
-fn second(x: int) -> int:
+pub fn second(x: int) -> int:
     return inner(x)
 
-private fn inner(x: int) -> int:
+fn inner(x: int) -> int:
     return deep(x)
 
-private fn deep(x: int) -> int:
+fn deep(x: int) -> int:
     return x
 
-fn first(x: int) -> int:
+pub fn first(x: int) -> int:
     return inner(x)
 
 # Belongs to second.
@@ -301,27 +301,27 @@ law both(x: int):
 law aboutFirst(x: int):
     ensure first(x) == x
 
-private fn unused(x: int) -> int:
+fn unused(x: int) -> int:
     return x
 `)
 }
 
 func TestHelpersThatUseEachOther(t *testing.T) {
-	expect(t, formatted(t, map[string]string{"spec.sa": `private fn odd(n: int) -> bool:
+	expect(t, formatted(t, map[string]string{"spec.sa": `fn odd(n: int) -> bool:
     return n != 0 and even(n - 1)
 
-private fn even(n: int) -> bool:
+fn even(n: int) -> bool:
     return n == 0 or odd(n - 1)
 
-fn isEven(n: int) -> bool:
+pub fn isEven(n: int) -> bool:
     return even(n)
-`}, "spec.sa").Text, `fn isEven(n: int) -> bool:
+`}, "spec.sa").Text, `pub fn isEven(n: int) -> bool:
     return even(n)
 
-private fn even(n: int) -> bool:
+fn even(n: int) -> bool:
     return n == 0 or odd(n - 1)
 
-private fn odd(n: int) -> bool:
+fn odd(n: int) -> bool:
     return n != 0 and even(n - 1)
 `)
 }
@@ -341,7 +341,7 @@ law firstIsSame(x: int):
 fn second(x: int) -> int:
     return x
 `,
-		"code.sa": `proof alone(x: int):
+		"code.sa": `lemma alone(x: int):
     ensure x == x
     pass
 
@@ -351,17 +351,17 @@ fn help(x: int) -> int:
 impl second(x: int) -> int:
     return help(x)
 
-proof lemma(x: int):
+lemma more(x: int):
     ensure x == x
     pass
 
 proof firstIsSame(x: int):
-    lemma(x)
+    more(x)
 
 impl first(x: int) -> int:
     return help(x)
 
-struct Box:
+impl Box:
     fn inner(self) -> int:
         return self.n
     fn count(self) -> int:
@@ -375,7 +375,7 @@ struct Box:
 `,
 	}
 	f := formatted(t, files, "code.sa")
-	expect(t, f.Text, `struct Box:
+	expect(t, f.Text, `impl Box:
     n: int
 
     invariant self.n >= 0
@@ -393,9 +393,9 @@ impl first(x: int) -> int:
     return help(x)
 
 proof firstIsSame(x: int):
-    lemma(x)
+    more(x)
 
-proof lemma(x: int):
+lemma more(x: int):
     ensure x == x
     pass
 
@@ -405,7 +405,7 @@ fn help(x: int) -> int:
 impl second(x: int) -> int:
     return help(x)
 
-proof alone(x: int):
+lemma alone(x: int):
     ensure x == x
     pass
 `)

@@ -1,0 +1,275 @@
+package frontend
+
+import (
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/saru-lang/saru/pkg/core"
+)
+
+// Export is what other modules can use by one name.
+type Export struct {
+	Name string `json:"name"`
+	// Kind is the word that declares it: impl for a function that code can call,
+	// and fn for one that is for promises and proofs.
+	Kind string `json:"kind"`
+	// Text is all there is to know about it: the comment and the declaration of
+	// spec.sa, where a function has the types that its impl takes and gives.
+	Text string `json:"text"`
+	// Varies says that a function may give something else each time.
+	Varies bool `json:"varies,omitempty"`
+}
+
+// Exports lists what a module lets others use, in the order of its spec.sa. The
+// module is the one that a use line of the package names, or with no name the
+// package itself.
+func Exports(root *Package, use string, lib Library) (out []Export, diag *core.Diagnostic) {
+	files := root.Module("")
+	if use != "" {
+		// Only what is used is loaded, and a program would say what it uses.
+		_, _, files = root.find(use, lib)
+		user := *root
+		user.Files = map[string]string{}
+		for n, text := range root.Files {
+			if strings.Contains(n, "/") {
+				user.Files[n] = text
+			}
+		}
+		user.Files["use.sa"] = "use " + strings.ReplaceAll(use, "/", ".") + "\n"
+		root = &user
+	}
+	prog, diag := Load(root, lib)
+	if diag != nil {
+		return nil, diag
+	}
+	defer core.Catch(&diag)
+	d := &exports{module: &module{}, impls: map[string]*part{}, varies: map[core.Pos]bool{}}
+	d.parse(files)
+	for _, f := range prog.Fns {
+		if f.Result != nil && f.Result.Kind != core.Unit && (!prog.Sure(f) || prog.Varies(f)) {
+			d.varies[f.Pos] = true
+		}
+	}
+	var promises []*part
+	for _, n := range slices.Sorted(maps.Keys(files)) {
+		o, bad := Sketch(n, files[n])
+		if bad != nil {
+			return nil, bad
+		}
+		parts := o.parts(strings.Split(files[n], "\n"))
+		if isSpec(n) {
+			promises = parts
+			continue
+		}
+		for _, p := range parts {
+			d.done(p, "")
+		}
+	}
+	for _, p := range promises {
+		if !d.module.open[p.name] {
+			continue
+		}
+		e := Export{Name: p.name, Kind: p.kind, Text: strings.Join(d.shown(p, ""), "\n")}
+		if d.runs[p.name] {
+			e.Kind = "impl"
+			e.Varies = d.mayDiffer(p.name)
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+// exports has what the text of a module is put together from.
+type exports struct {
+	*module
+	impls  map[string]*part // those that other modules can use, by their full names
+	varies map[core.Pos]bool
+}
+
+// done notes the impls that other modules can use.
+func (d *exports) done(p *part, owner string) {
+	if p.kind != "impl" {
+		return
+	}
+	if p.public {
+		d.impls[owner+p.name] = p
+	}
+	if capital(p.name) {
+		for _, q := range p.inside {
+			d.done(q, p.name+".")
+		}
+	}
+}
+
+func (d *exports) mayDiffer(name string) bool {
+	p := d.impls[name]
+	return p != nil && d.varies[p.pos]
+}
+
+// shown gives the lines of a declaration of spec.sa, without what other modules
+// cannot use.
+func (d *exports) shown(p *part, owner string) []string {
+	name := owner + p.name
+	out := slices.Clone(p.comment)
+	switch {
+	case p.kind == "type":
+		out = append(out, p.head...)
+		had := len(out)
+		for _, q := range p.inside {
+			if q.kind == "fn" && !d.module.open[name+"."+q.name] {
+				continue
+			}
+			if q.apart {
+				out = append(out, "")
+			}
+			out = append(out, d.shown(q, name+".")...)
+		}
+		if len(p.inside) > 0 && len(out) == had {
+			out[had-1] = strings.TrimSuffix(out[had-1], ":")
+		}
+		return append(out, d.fields(name)...)
+	case p.kind != "fn" || !d.runs[name]:
+		return append(out, p.all...)
+	}
+	if d.mayDiffer(name) {
+		out = append(out, p.indented("# It may give something else each time.")...)
+	}
+	impl := d.impls[name]
+	if impl == nil {
+		return append(out, p.all...) // the system does it
+	}
+	// Whoever calls it gives and gets what the impl says, on the terms of both.
+	var more []string
+	for _, q := range p.inside {
+		if q.kind != "require" && q.kind != "ensure" && q.kind != "decreases" {
+			more = p.all[len(p.all)-q.left-len(q.comment):]
+			break
+		}
+	}
+	said := slices.Clone(p.all[len(p.head) : len(p.all)-len(more)])
+	for _, q := range impl.inside {
+		if line := p.within(impl, q.all); q.kind == "ensure" && !strings.Contains(strings.Join(said, "\n"), strings.Join(line, "\n")) {
+			said = append(said, line...)
+		}
+	}
+	head := p.within(impl, impl.head)
+	last := len(head) - 1
+	head[last] = strings.TrimSuffix(head[last], ":")
+	if len(said)+len(more) > 0 {
+		head[last] += ":"
+	}
+	return slices.Concat(out, head, said, more)
+}
+
+// fields gives the fields of the impl of a type that other modules can read.
+func (d *exports) fields(name string) (out []string) {
+	p := d.impls[name]
+	if p == nil {
+		return nil
+	}
+	for _, q := range p.inside {
+		if q.kind == "" && q.public {
+			out = append(append(out, q.comment...), q.all...)
+		}
+	}
+	if out != nil {
+		out = slices.Concat([]string{""}, p.head, out)
+	}
+	return out
+}
+
+// part is a declaration, or a line within one, with the lines of text it has.
+type part struct {
+	kind    string // the word that says what it is, and "" for a field
+	name    string
+	public  bool
+	pos     core.Pos
+	comment []string // what is said right above it
+	apart   bool     // whether there is an empty line above that
+	head    []string // the lines ahead of its block
+	all     []string // with the block
+	left    int      // how many lines of the declaration that it is in begin with it
+	inside  []*part
+}
+
+// indented gives a line the place of this declaration.
+func (p *part) indented(line string) []string { return []string{indentOf(p.head[0]) + line} }
+
+// within moves lines of q to where this declaration stands.
+func (p *part) within(q *part, lines []string) []string {
+	var out []string
+	for _, l := range lines {
+		if l != "" {
+			l = indentOf(p.head[0]) + strings.TrimPrefix(l, indentOf(q.head[0]))
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+func indentOf(line string) string { return line[:len(line)-len(strings.TrimLeft(line, " "))] }
+
+// parts takes a file apart along the lines that begin a declaration, a member
+// or a statement.
+func (o *Outline) parts(lines []string) []*part {
+	at := slices.Sorted(maps.Keys(o.Lines))
+	end := len(o.Words) - 1 // the last word marks the end of the file
+	// until gives the number of the line that the word ahead of i ends on.
+	until := func(i int) int { return o.Words[i-1].Pos.Line + strings.Count(o.Words[i-1].Text, "\n") }
+	var read func(k, depth int) ([]*part, int)
+	read = func(k, depth int) (out []*part, next int) {
+		for k < len(at) && o.Lines[at[k]] >= depth {
+			first := at[k]
+			p := &part{}
+			p.is(o.Words[first:])
+			behind := end // the first word that is not in the head
+			if k+1 < len(at) {
+				behind = at[k+1]
+			}
+			from, head := o.Words[first].Pos.Line, until(behind)
+			p.inside, k = read(k+1, o.Lines[first]+1)
+			behind = end
+			if k < len(at) {
+				behind = at[k]
+			}
+			to := until(behind)
+			p.head, p.all = lines[from-1:head], lines[from-1:to]
+			for _, q := range p.inside {
+				q.left = to - q.left + 1
+			}
+			p.left = from
+			above := from - 1
+			for above > 0 && strings.HasPrefix(strings.TrimLeft(lines[above-1], " "), "#") {
+				above--
+			}
+			p.comment, p.apart = lines[above:from-1], above > 0 && lines[above-1] == ""
+			out = append(out, p)
+		}
+		return out, k
+	}
+	out, _ := read(0, 0)
+	return out
+}
+
+// is reads the first words of a declaration.
+func (p *part) is(words []Word) {
+	i := 0
+	if words[i].Text == "pub" {
+		p.public = true
+		i++
+	}
+	p.pos = words[i].Pos
+	for slices.Contains([]string{"extern", slow, opaque, "ghost"}, words[i].Text) && words[i+1].Kind == 'n' {
+		i++
+	}
+	if Reserved(words[i].Text) {
+		p.kind = words[i].Text
+		i++
+	}
+	p.name = words[i].Text
+	for i+2 < len(words) && words[i+1].Text == "." {
+		p.name += "." + words[i+2].Text
+		i += 2
+	}
+}

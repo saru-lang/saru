@@ -30,7 +30,7 @@ impl byte(i: int) -> int:
     return logo[i]
 
 impl pack() -> Bytes:
-    return embed("assets/").own()
+    return embed("assets/").clone()
 `
 )
 
@@ -102,7 +102,7 @@ func TestPackageEmbeds(t *testing.T) {
 	f := newForge(t)
 	files := map[string]string{
 		"spec.sa": "fn first() -> int:\n    ensure 0 <= result < 256\n",
-		"a.sa":    "impl first() -> int:\n    return embed(\"data/a\")[0]\n", "data/a": "x", "data/b": "y",
+		"a.sa":    "pub impl first() -> int:\n    return embed(\"data/a\")[0]\n", "data/a": "x", "data/b": "y",
 	}
 	f.release("example.com/num", "1.0.0", files)
 	dir := t.TempDir()

@@ -1,8 +1,8 @@
 # Types, methods, interfaces, mixed values and functions as parameters
 
-## Structs and methods
+## Storage and methods
 
-A type with fields or cases needs no struct: it is stored as it is declared. A struct is for the methods of a type, for what is always true of its values, and for storing them in another way than the type describes. This queue is a list in its promises, in `spec.sa`:
+A type with fields or cases is stored as it is declared. An `impl` of the type is for its methods, for what is always true of its values, and for storing them in another way than the type describes. This queue is a list in its promises, in `spec.sa`:
 
 ```python
 type Queue = List[int]:
@@ -23,40 +23,40 @@ type Queue = List[int]:
 It is stored with the number of values that were taken already, so that taking one moves nothing:
 
 ```python
-struct Queue:
+pub impl Queue:
     items: List[int]
     taken: int
 
-    self = self.items[self.taken:]
+    represents self.items[self.taken:]
     invariant 0 <= self.taken <= len(self.items)
 
-    impl new() -> Queue:
+    pub impl new() -> Queue:
         return Queue([], 0)
 
-    impl len(self) -> int:
+    pub impl len(self) -> int:
         return len(self.items) - self.taken
 
-    impl add(mut self, x: int):
+    pub impl add(mut self, x: int):
         self.items.push(x)
 
-    impl next(mut self) -> int:
+    pub impl next(mut self) -> int:
         self.taken += 1
         return self.items[self.taken - 1]
 ```
 
-- `self = ...` says what the value stands for. Callers reason about that and never about the fields, which only the methods can use. Every type that holds such values, as `Option[Queue]`, `List[Queue]` or `type State = Idle | Busy(work: Queue)`, stands for one that holds what they stand for; it needs no struct for that, unless it also contains itself.
-- `invariant` states what is true of every value outside its methods. It is proved for each method that makes or changes a value, and may be used wherever code has one. A `law` speaks of every value that can be written down, so it says in `require` what it needs of this. On a type in `spec.sa` it speaks of what the value stands for, and on a struct with a line `self = ...` of the fields.
-- Without a line `self = ...` the struct has the fields of its type. `private` before a field keeps it to the methods.
-- `proof` before a field keeps it to the proofs, as in `proof seen: Bytes`. See below.
+- `represents` says what the value stands for. Callers reason about that and never about the fields, which only the methods can use. Every type that holds such values, as `Option[Queue]`, `List[Queue]` or `type State = Idle | Busy(work: Queue)`, stands for one that holds what they stand for; it needs no `impl` for that, unless it also contains itself.
+- `invariant` states what is true of every value outside its methods. It is proved for each method that makes or changes a value, and may be used wherever code has one. A `law` speaks of every value that can be written down, so it says in `require` what it needs of this. On a type in `spec.sa` it speaks of what the value stands for, and on an `impl` with a line `represents` of the fields.
+- Without a line `represents` the `impl` has the fields of its type, which it may store in other sizes. The module can use them all, and [other modules](../SKILL.md#what-other-modules-can-use) those with `pub`. What is true in every state of a value belongs into an `invariant`, which every function of the module has to keep.
+- `ghost` before a field keeps it to the proofs, as in `ghost seen: Bytes`. See below.
 - A method without `self` is called on the type, as in `Queue.new()`, or `T.start()` for a type parameter.
-- A method that the type in `spec.sa` does list is not a `fn` of the struct, and other modules cannot call it.
+- A method that `spec.sa` does not have is an `fn` of the `impl`, for its module only.
 
 ## Fields that only proofs use
 
-A struct may stand for more than it stores. This one stands for all numbers that it was given and stores their sum. In `spec.sa`:
+A value may stand for more than it stores. This one stands for all numbers that it was given and stores their sum. In `spec.sa`:
 
 ```python
-type Total(proof seen: List[int]):
+type Total(ghost seen: List[int]):
     fn sum(self) -> int:
         return add(self.seen)
 
@@ -68,11 +68,11 @@ type Total(proof seen: List[int]):
 and in the code:
 
 ```python
-struct Total:
+impl Total:
     now: int
-    proof seen: List[int]
+    ghost seen: List[int]
 
-    self = Total(self.seen)
+    represents Total(self.seen)
     invariant self.now == add(self.seen)
 
     impl push(mut self, x: int):
@@ -84,7 +84,7 @@ struct Total:
 
 `seen` takes no memory and no time. It has the types of promises, so `List[int]` is a list of any numbers.
 
-- The type says `proof` too, before each field that comes from such a one. No code has to hold what is in there, so a promise about that field alone shows nothing: a `push` that forgets the number keeps it as well. What counts is a promise about what code gives, as that of `sum`. Without the word the check fails with `proof-field`. Store what the field says, or ask the person the promise belongs to.
+- The type says `ghost` too, before each field that comes from such a one. No code has to hold what is in there, so a promise about that field alone shows nothing: a `push` that forgets the number keeps it as well. What counts is a promise about what code gives, as that of `sum`. Without the word the check fails with `ghost-field`. Store what the field says, or ask the person the promise belongs to.
 - A value is made with all its fields, as in `Total(0, [])`. What is given for `seen` is an expression of a proof.
 - Only a `proof:` block changes the field, and code that runs cannot read it.
 - Code that runs cannot compare two such values with `==` or use one as the key of a map, because it cannot see all that they are.
@@ -95,7 +95,7 @@ struct Total:
 use std.cmp
 use std.slices
 
-type Version(major: int, minor: int):
+type Version(major: int, minor: int) implements cmp.Ordered:
     fn before(self, b: Version) -> bool:        # a method: v.before(w)
         return self.major < b.major or self.major == b.major and self.minor < b.minor
 
@@ -114,10 +114,10 @@ interface Ordered:
         ensure not (self.before(b) and b.before(self))
 ```
 
-A type keeps them if its struct says `implements` and has a proof of each law. `int`, `bool` and `Bytes` implement `cmp.Ordered` already.
+A type keeps them if its declaration says `implements` and its `impl` has a proof of each law. `int`, `bool` and `Bytes` implement `cmp.Ordered` already.
 
 ```python
-struct Version implements cmp.Ordered:
+impl Version:
     proof oneWay(self, b: Version):
         pass
 
@@ -128,7 +128,7 @@ struct Version implements cmp.Ordered:
         pass
 ```
 
-`spec.sa` may say it instead, and then need not repeat what the interface promises. A method stands there only to promise more, or to have `self` where the interface has `mut self`:
+`spec.sa` need not repeat what the interface promises. A method stands there only to promise more, or to have `self` where the interface has `mut self`:
 
 ```python
 type Zeros(left: int) implements io.Reader:        # so many bytes that are 0
@@ -141,7 +141,7 @@ type Zeros(left: int) implements io.Reader:        # so many bytes that are 0
         return self.left == 0
 ```
 
-An interface can also have functions with `ensure`, which only code calls, and a `proof` function without a body, which only promises and proofs use. The type gives it a meaning with a `fn` in `spec.sa`, as `Zeros` does for `gave` and `isOver`. The promise of `io.readAll` is made of these two, so a caller that reads a `Zeros(5)` to its end knows that 5 bytes came and that each is 0. One that says only `true` tells its callers nothing. Generic code is proved once, for every type that keeps the laws. There is no inheritance.
+An interface can also have functions with `ensure`, which only code calls, and a `ghost fn` without a body, which only promises and proofs use. The type gives it a meaning with a `fn` in `spec.sa`, as `Zeros` does for `gave` and `isOver`. The promise of `io.readAll` is made of these two, so a caller that reads a `Zeros(5)` to its end knows that 5 bytes came and that each is 0. One that says only `true` tells its callers nothing. Generic code is proved once, for every type that keeps the laws. There is no inheritance.
 
 ## Values of different types in one place
 
@@ -214,10 +214,6 @@ Each function that is given gets code of its own, so a call costs what it would 
 - To a proof two nameless functions are the same if they differ only in the names of their parameters. An `impl` therefore passes on the function that its promise names.
 - It copies a list or a record that it gives, and it cannot read what the same call changes.
 - A function is a parameter and nothing else: no variable, field or list keeps one, and an interface cannot ask for a method that takes one.
-
-## Code for one type among many
-
-A list of numbers written out, as in `keys: view List[u32] = [0x428a2f98, 0x71374491]`, is part of the program, and a view of it takes no time to make.
 
 ## Laws for a function
 

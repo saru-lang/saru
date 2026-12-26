@@ -377,7 +377,7 @@ fn programs() -> int:
     if len(ends) != 4:
         return c.failed
     args: List[Bytes] = ["sh", "-c", "basename \"$(pwd)\"; echo $WORD $#; cat; exit 3", "", "a b"]
-    shell = syscall.spawn("/bin/sh\0", args, ["WORD=hello", "PATH=/usr/bin:/bin"], "in", [ends[0], ends[3], 2])
+    shell = syscall.start("/bin/sh\0", args, ["WORD=hello", "PATH=/usr/bin:/bin"], "in", [ends[0], ends[3], 2])
     holds(mut c, shell > 0)
     same(mut c, syscall.close(ends[0]), 0)
     same(mut c, syscall.close(ends[3]), 0)
@@ -392,14 +392,14 @@ fn programs() -> int:
     same(mut c, syscall.close(ends[2]), 0)
     same(mut c, syscall.endedProgram(shell, true), 3)
     same(mut c, syscall.endedProgram(shell, true), -10)
-    sleeper = syscall.spawn("/bin/sleep\0", ["sleep", "20"], [], "", [0, 1, 2])
+    sleeper = syscall.start("/bin/sleep\0", ["sleep", "20"], [], "", [0, 1, 2])
     holds(mut c, sleeper > 0)
     if sleeper > 0:
         same(mut c, syscall.signal(sleeper, 15), 0)
     same(mut c, syscall.endedProgram(sleeper, true), 256 + 15)
-    same(mut c, syscall.spawn("/none\0", ["none"], [], "", [0, 1, 2]), -2)
-    same(mut c, syscall.spawn("/bin/sh\0", ["sh"], [], "none", [0, 1, 2]), -2)
-    same(mut c, syscall.spawn("/bin/sh\0", ["sh"], [], "", [0, 1, 999]), -9)
+    same(mut c, syscall.start("/none\0", ["none"], [], "", [0, 1, 2]), -2)
+    same(mut c, syscall.start("/bin/sh\0", ["sh"], [], "none", [0, 1, 2]), -2)
+    same(mut c, syscall.start("/bin/sh\0", ["sh"], [], "", [0, 1, 999]), -9)
     holds(mut c, syscall.program() > 1)
     mut all1: Bytes = []
     known = syscall.variables(mut all1)

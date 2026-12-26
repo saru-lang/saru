@@ -82,7 +82,7 @@ func (v *Value) String() string {
 		}
 		return "[" + in + "]"
 	}
-	if in == "" || in == core.Nothing { // Ok alone is how programs write it
+	if in == "" || in == core.Void { // Ok alone is how programs write it
 		return v.Name
 	}
 	return v.Name + "(" + in + ")"

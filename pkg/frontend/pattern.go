@@ -472,7 +472,7 @@ func (m *matching) made(rows []*row, cols []column, at int, root string, without
 	// parts gives the patterns for the fields. Ok has none to give where it has
 	// nothing to tell.
 	parts := func(q *core.Pattern) []*core.Pattern {
-		if kind, _ := c.outcome(on.typ); q.Name == "Ok" && kind == resultType && isNothing(c.made[on.typ.Name].args[0]) && len(q.Of) == 0 {
+		if kind, _ := c.outcome(on.typ); q.Name == "Ok" && kind == resultType && isVoid(c.made[on.typ.Name].args[0]) && len(q.Of) == 0 {
 			return []*core.Pattern{{Pos: q.Pos}}
 		}
 		return q.Of

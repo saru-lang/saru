@@ -30,13 +30,13 @@ type item struct {
 }
 
 var (
-	starts = regexp.MustCompile(`^(?:private )?(?:proof|fn|impl|law) ([\w.]+)`)
+	starts = regexp.MustCompile(`^(?:pub )?(?:proof|lemma|fn|impl|law) ([\w.]+)`)
 	word   = regexp.MustCompile(`"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_]\w*(?:\.\w+)*|0x[0-9a-fA-F_]+|\d+|[^\s\w]`)
 	kept   = map[string]bool{}
 )
 
 func init() {
-	for _, w := range strings.Fields(`proof fn impl law if elif else for in while return pass match case and or not all any sum assert mut take
+	for _, w := range strings.Fields(`pub proof lemma fn impl law if elif else for in while return pass match case and or not all any sum assert mut take
 		require ensure invariant decreases len range result old view int bool Bytes List u8 u16 u32 u64 float`) {
 		kept[w] = true
 	}

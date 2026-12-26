@@ -15,7 +15,7 @@ use std.outside
 
 fn ask(place: Bytes, data: Bytes) -> bool:
     ensure outside.dials(acts) == 1
-    ensure not result or acts == [outside.Dialed(outside.plain(place)), outside.Sent(outside.plain(place), data)]
+    ensure result implies acts == [outside.Dialed(outside.plain(place)), outside.Sent(outside.plain(place), data)]
 `
 
 // What a function says that it does outside of the program is what its code
@@ -53,16 +53,14 @@ impl ask(place: Bytes, data: Bytes) -> bool:
 			"use std.net\n\nimpl ask(place: Bytes) -> int:\n    t = spawn tried(place)\n    return t.wait()\n\nfn tried(place: Bytes) -> int:\n    return 1 if net.dial(place) is Ok else 0\n", "unproved"},
 		{"a coroutine that says so", "use std.outside\n\nfn ask(place: Bytes) -> int:\n    ensure acts == [outside.Began]\n",
 			"use std.net\n\nimpl ask(place: Bytes) -> int:\n    t = spawn tried(place)\n    return t.wait()\n\nfn tried(place: Bytes) -> int:\n    return 1 if net.dial(place) is Ok else 0\n", ""},
-		{"many calls at once", quiet,
-			"use std.net\n\nimpl ask(place: Bytes) -> int:\n    made = [parallel tried(i) for i in range(3)]\n    return len(made)\n\nfn tried(i: int) -> int:\n    return 1 if net.dial(\"a:1\") is Ok else 0\n", "parallel"},
 		{"an interface that does not tell", quiet,
-			"use std.net\n\ninterface Asker:\n    fn go(self) -> int:\n        ensure 0 <= result\n\ntype Dialer(n: int)\n\nstruct Dialer implements Asker:\n    n: int\n\n    impl go(self) -> int:\n        return 1 if net.dial(\"a:1\") is Ok else 0\n\nfn led[A: Asker](a: A) -> int:\n    ensure 0 <= result\n    return a.go()\n\nimpl ask(place: Bytes) -> int:\n    return led(Dialer(1))\n", "unproved"},
+			"use std.net\n\ninterface Asker:\n    fn go(self) -> int:\n        ensure 0 <= result\n\ntype Dialer(n: int) implements Asker\n\nimpl Dialer:\n    n: int\n\n    impl go(self) -> int:\n        return 1 if net.dial(\"a:1\") is Ok else 0\n\nfn led[A: Asker](a: A) -> int:\n    ensure 0 <= result\n    return a.go()\n\nimpl ask(place: Bytes) -> int:\n    return led(Dialer(1))\n", "unproved"},
 		{"a value of any type", quiet,
-			"use std.net\n\ninterface Asker:\n    fn go(self) -> int:\n        ensure 0 <= result\n\ntype Dialer(n: int)\n\nstruct Dialer implements Asker:\n    n: int\n\n    impl go(self) -> int:\n        return 1 if net.dial(\"a:1\") is Ok else 0\n\nimpl ask(place: Bytes) -> int:\n    a: Asker = Dialer(1)\n    return a.go()\n", "unproved"},
+			"use std.net\n\ninterface Asker:\n    fn go(self) -> int:\n        ensure 0 <= result\n\ntype Dialer(n: int) implements Asker\n\nimpl Dialer:\n    n: int\n\n    impl go(self) -> int:\n        return 1 if net.dial(\"a:1\") is Ok else 0\n\nimpl ask(place: Bytes) -> int:\n    a: Asker = Dialer(1)\n    return a.go()\n", "unproved"},
 		{"a program that adds an act", asks, strings.Replace(good, "            return false", "            proof:\n                acts += [outside.Began]\n            return false", 1), "extern"},
 		{"a program that sets the acts", quiet, "use std.net\nuse std.outside\n\nimpl ask(place: Bytes) -> int:\n    _ = net.dial(place)\n    proof:\n        acts = [outside.Began]\n    return 1\n", "acts"},
 		{"a parameter that hides them", "use std.net\n\nfn ask(acts: Bytes) -> int:\n    ensure acts == \"\" or acts != \"\"\n", "impl ask(acts: Bytes) -> int:\n    return 1 if net.dial(acts) is Ok else 0\n", "acts"},
-		{"a parameter of proofs that hides them", quiet, "use std.net\n\nimpl ask(place: Bytes) -> int:\n    return hidden(place, 0)\n\nfn hidden(place: Bytes, proof acts: int) -> int:\n    ensure result >= 0\n    return 1 if net.dial(place) is Ok else 0\n", "acts"},
+		{"a parameter of proofs that hides them", quiet, "use std.net\n\nimpl ask(place: Bytes) -> int:\n    return hidden(place, 0)\n\nfn hidden(place: Bytes, ghost acts: int) -> int:\n    ensure result >= 0\n    return 1 if net.dial(place) is Ok else 0\n", "acts"},
 		{"a value that acts when it is given up", "use std.database.sql\nuse std.database.sql.driver\nuse std.outside\n\nfn ask[C: driver.Conn](s: sql.Session[C]) -> int:\n    require s.open\n    ensure acts == []\n", "use std.database.sql\nuse std.database.sql.driver\n\nimpl ask[C: driver.Conn](s: sql.Session[C]) -> int:\n    return 0\n", "acts"},
 		{"a require", "use std.outside\n\nfn ask() -> int:\n    require acts == []\n    ensure result == 1\n", "impl ask() -> int:\n    return 1\n", "unknown-name"},
 		{"no use line", "fn ask() -> int:\n    ensure acts == []\n", "impl ask() -> int:\n    return 1\n", "unknown-name"},

@@ -6,7 +6,7 @@ import (
 
 // Several owners have one value through shares of it. Nobody sees another one
 // change it: a share whose value changes gets a copy first, unless it is the
-// only one. So proofs take a share for a struct with one field, and know no more.
+// only one. So proofs take a share for an impl with one field, and know no more.
 //
 // A Latest is a place for one share after another. Any coroutine that has it at hand
 // may take a share of what is there now, or put another one there. Nothing is

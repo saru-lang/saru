@@ -101,10 +101,18 @@ func (c *checker) absolute(name string) string {
 func (c *checker) shown(m *module, name string) {
 	if name = strings.Replace(name, stored, "", 1); m != c.at.mod && !m.open[name] {
 
-		if _, private := m.open[name]; private {
-			core.Fail(c.here, "private", "%s is private to the module %s", name, m.prefix)
+		if _, known := m.open[name]; known {
+			core.Fail(c.here, "private", "only the module %s can use %s; it has no pub", m.prefix, name)
 		}
 		core.Fail(c.here, "private", "%s of the module %s does not declare %s, so other modules cannot use it", specFile, m.prefix, name)
+	}
+}
+
+// callable refuses, in code, a function of another module that is only there for
+// promises and proofs.
+func (c *checker) callable(m *module, name string) {
+	if name = strings.Replace(name, stored, "", 1); m != c.at.mod && !m.runs[name] {
+		core.Fail(c.here, "private", "%s of the module %s is for promises and proofs; code can call it once that module says pub impl %s", name, m.prefix, name)
 	}
 }
 
@@ -126,6 +134,7 @@ func (c *checker) offered(pos core.Pos, t *core.Type, method string) {
 	}
 	if c.here = pos; !asked {
 		c.shown(d.mod, d.Name+"."+method)
+		c.callable(d.mod, d.Name+"."+method)
 	}
 }
 
@@ -186,6 +195,9 @@ func (c *checker) resolve(pos core.Pos, t *core.Type, machine bool) *core.Type {
 		if !machine {
 			a = a.Logic()
 		}
+		if a.Kind == core.Slice && !a.Given {
+			a = &core.Type{Kind: core.Slice, Elem: a.Elem, Given: true}
+		}
 		return a
 	}
 	c.here = pos
@@ -207,7 +219,7 @@ func (c *checker) resolve(pos core.Pos, t *core.Type, machine bool) *core.Type {
 		return c.latest(pos, t, machine)
 	}
 	if e == nil {
-		core.Fail(pos, "unknown-type", "there is no type named %s", t.Name)
+		core.Fail(pos, "unknown-type", "there is no type named %s%s", t.Name, foreign[t.Name])
 	}
 	args := make([]*core.Type, len(t.Args))
 	for i, a := range t.Args {
@@ -297,7 +309,7 @@ func (c *checker) instance(pos core.Pos, e *typeEntry, args []*core.Type, machin
 	}
 	noCoroutines(pos, args)
 	if machine && e.machine == nil {
-		core.Fail(pos, "unknown-type", "nothing says how %s is stored: it contains itself, or a type that has a struct with other fields; so it needs a struct of its own", e.name)
+		core.Fail(pos, "unknown-type", "nothing says how %s is stored: it contains itself, or a type that has an impl with other fields; so it needs an impl of its own", e.name)
 	}
 	t := &core.Type{Kind: core.Named, Name: instanceName(e.name, args), Args: args}
 	logic := make([]*core.Type, len(args))
@@ -374,7 +386,7 @@ func (c *checker) instance(pos core.Pos, e *typeEntry, args []*core.Type, machin
 	return t
 }
 
-// selfFacts checks the always and model clauses of a struct.
+// selfFacts checks the always and model clauses of an impl.
 func (c *checker) selfFacts(e *typeEntry, d *core.TypeDecl, t *core.Type, args []*core.Type) {
 	c.in(context{e.machine.mod, bindings(e.params, args)}, func() {
 		c.begin([]core.Param{{Name: "self", Type: t.Logic()}}, d.Pos)
@@ -433,7 +445,7 @@ func bindings(params []typeParam, args []*core.Type) map[string]*core.Type {
 	return out
 }
 
-// provides says whether a struct implements any interface.
+// provides says whether an impl implements any interface.
 func (c *checker) provides(t *core.Type) bool {
 	e := c.entry(t)
 	return e != nil && e.machine != nil && len(e.machine.implements) > 0
@@ -583,7 +595,7 @@ func (c *checker) solve(e *core.Expr, d decl, given []*core.Type, ps []core.Para
 		solved[d.params[i].name] = t
 	}
 	open := func() bool { return slices.Contains(slices.Collect(maps.Values(solved)), nil) }
-	// What implements an interface is the struct, not what it stands for.
+	// What implements an interface is the impl, not what it stands for.
 	bound := func(q typeParam) bool { return q.bound != nil }
 	var speaks func(t *core.Type) bool // of a type that implements one
 	speaks = func(t *core.Type) bool {

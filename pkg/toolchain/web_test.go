@@ -29,9 +29,9 @@ use std.net.http
 use std.net.http.cookiejar
 use std.net.textproto
 
-type Pages(name: Bytes)
+type Pages(name: Bytes) implements http.Handler
 
-struct Pages implements http.Handler:
+impl Pages:
     name: Bytes
 
     fn right(self, r: http.Request, a: http.Response) -> bool:

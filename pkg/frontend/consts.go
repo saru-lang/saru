@@ -60,7 +60,7 @@ func (f *folder) fold(m *module, e *core.Expr) *core.Expr {
 		}
 		if shown, declared := of.open[e.Name]; !shown {
 			if declared {
-				core.Fail(e.Pos, "private", "%s is private to the module %s", e.Name, of.prefix)
+				core.Fail(e.Pos, "private", "only the module %s can use %s; it has no pub", of.prefix, e.Name)
 			}
 			core.Fail(e.Pos, "private", "%s of the module %s does not declare %s, so other modules cannot use it", specFile, of.prefix, e.Name)
 		}

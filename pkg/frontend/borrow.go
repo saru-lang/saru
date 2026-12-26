@@ -360,15 +360,6 @@ func (t *tracker) walk(e *core.Expr) {
 			core.Fail(e.Pos, "ended-view", "%s looks into memory that %s", plain(e.Name), why)
 		}
 	}
-	if e.Kind == core.Spread {
-		f := t.prog.Fn(e.Args[0].Name)
-		if f.Group == t.fn.Group {
-			core.Fail(e.Pos, "parallel", "%s calls %s again, so it cannot run in parallel", f.Name, t.fn.Name)
-		}
-		if n := t.asks(f.Name, map[string]bool{}); n != "" {
-			core.Fail(e.Pos, "parallel", "%s uses %s, and what the system does depends on the order", f.Name, n)
-		}
-	}
 	for i, a := range e.Args {
 		if !t.prog.Unseen(e, i) {
 			t.walk(a)
@@ -723,7 +714,7 @@ func (t *tracker) escapes(pos core.Pos, x source, inner map[string]bool) {
 		}
 		return
 	}
-	core.Fail(pos, "ended-view", "this returns a view of %s, whose memory is freed here; return a copy made with own()", plain(name))
+	core.Fail(pos, "ended-view", "this returns a view of %s, whose memory is freed here; return a copy made with clone()", plain(name))
 }
 
 // leave requires that nothing the caller gets back looks into memory that ends

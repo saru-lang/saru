@@ -135,7 +135,7 @@ func (e *writer) show(t *kernel.Term) string {
 	case kernel.OpCon:
 		name := core.Plain(e.Data[t.Sort].Variants[t.Variant].Name)
 		in := join(t.Args, ", ")
-		if len(t.Args) == 0 || in == core.Nothing { // Ok alone is how programs write it
+		if len(t.Args) == 0 || in == core.Void { // Ok alone is how programs write it
 			return name
 		}
 		return name + "(" + in + ")"

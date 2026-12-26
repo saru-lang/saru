@@ -12,20 +12,20 @@ use std.outside
 # How much is held before it is compressed.
 const piece = 0x100000
 
-struct Packing[W: io.Writer]:
+pub impl Packing[W: io.Writer]:
     to: W
     held: Bytes
     crc: int
     length: int
     started: bool
     effort: flate.Effort
-    proof finished: List[Finished]
-    proof body: Bytes
-    proof bodyData: Bytes
-    proof seen: Bytes
-    proof given: Bytes
+    ghost finished: List[Finished]
+    ghost body: Bytes
+    ghost bodyData: Bytes
+    ghost seen: Bytes
+    ghost given: Bytes
 
-    self = Packing(self.to, self.seen, self.given)
+    represents Packing(self.to, self.seen, self.given)
     invariant len(self.held) < piece
     invariant all(flate.isPart(m.body, m.data) for m in self.finished)
     invariant flate.isPart(self.body, self.bodyData)
@@ -36,7 +36,7 @@ struct Packing[W: io.Writer]:
     invariant self.crc == crc32.sum(self.bodyData) and 0 <= self.crc < 0x100000000
     invariant self.length == len(self.bodyData) % 0x100000000
 
-    impl new(take to: W) -> Packing[W]:
+    pub impl new(take to: W) -> Packing[W]:
         proof:
             assert flate.isPart("", "")
             assert dataFrom([], 0) == ""
@@ -44,7 +44,7 @@ struct Packing[W: io.Writer]:
             assert crc32.sum("") == 0
         return Packing(to, "", 0, 0, false, flate.Usual, [], "", "", "", "")
 
-    impl newWith(take to: W, effort: flate.Effort) -> Packing[W]:
+    pub impl newWith(take to: W, effort: flate.Effort) -> Packing[W]:
         proof:
             assert flate.isPart("", "")
             assert dataFrom([], 0) == ""
@@ -52,10 +52,10 @@ struct Packing[W: io.Writer]:
             assert crc32.sum("") == 0
         return Packing(to, "", 0, 0, false, effort, [], "", "", "", "")
 
-    impl inner(self) -> view W:
+    pub impl inner(self) -> view W:
         return self.to
 
-    impl write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
+    pub impl write(mut self, data: Bytes) -> Result[Void, errors.Problem]:
         n = len(data)
         mut i = 0
         proof:
@@ -141,7 +141,7 @@ struct Packing[W: io.Writer]:
             assert data[:n] == data
         return Ok
 
-    impl finish(mut self) -> Result[Nothing, errors.Problem]:
+    pub impl finish(mut self) -> Result[Void, errors.Problem]:
         proof:
             self.tookNone()
         if len(self.held) > 0:
@@ -161,8 +161,8 @@ struct Packing[W: io.Writer]:
         mut tail: Bytes = []
         tail.push(3)
         tail.push(0)
-        tail.append(binary.asLittle(self.crc, 4))
-        tail.append(binary.asLittle(self.length, 4))
+        tail.append(binary.asLittle64(self.crc, 4))
+        tail.append(binary.asLittle64(self.length, 4))
         proof:
             done = Finished(self.body, self.bodyData)
             before = self.finished
@@ -213,7 +213,7 @@ struct Packing[W: io.Writer]:
 
     # Compresses a piece and gives it on. What was seen and given counts whether or
     # not the writer takes it, as after a failure nothing is promised about it.
-    fn pack(mut self, chunk: Bytes) -> Result[Nothing, errors.Problem]:
+    fn pack(mut self, chunk: Bytes) -> Result[Void, errors.Problem]:
         require 0 < len(chunk) <= piece and len(self.held) == 0
         ensure result is Ok or errors.possible(result.why)
         ensure self.seen == old(self).seen + chunk
@@ -314,7 +314,7 @@ fn trailed(data: Bytes) -> Bytes:
         + binary.asLittle(crc32.sum(data), 4)
         + binary.asLittle(len(data) % 0x100000000, 4)
 
-proof appended(members: List[Finished], more: Finished, i: int):
+lemma appended(members: List[Finished], more: Finished, i: int):
     require 0 <= i <= len(members)
     ensure bytesFrom(members + [more], i)
         == bytesFrom(members, i) + (header() + more.body + trailed(more.data))
@@ -343,7 +343,7 @@ proof appended(members: List[Finished], more: Finished, i: int):
         assert members[i].data + (dataFrom(members, i + 1) + more.data)
             == (members[i].data + dataFrom(members, i + 1)) + more.data
 
-proof readsAll(s: Bytes, finished: List[Finished], i: int, out: Bytes, most: int):
+lemma readsAll(s: Bytes, finished: List[Finished], i: int, out: Bytes, most: int):
     require 0 <= i < len(finished) and all(flate.isPart(m.body, m.data) for m in finished)
     require len(s) >= len(bytesFrom(finished, i))
     require s[len(s) - len(bytesFrom(finished, i)):] == bytesFrom(finished, i)
@@ -391,7 +391,7 @@ proof readsAll(s: Bytes, finished: List[Finished], i: int, out: Bytes, most: int
             assert (out + m.data) + dataFrom(finished, i + 1)
                 == out + (m.data + dataFrom(finished, i + 1))
 
-proof memberAt(s: Bytes, at: int, m: Finished, after: Bytes, most: int):
+lemma memberAt(s: Bytes, at: int, m: Finished, after: Bytes, most: int):
     require 0 <= at <= len(s) and len(s) < 0x1000000000000 and most < 0x1000000000000
     require flate.isPart(m.body, m.data) and len(m.data) <= most
     require s[at:] == header() + m.body + trailed(m.data) + after
@@ -445,12 +445,12 @@ proof memberAt(s: Bytes, at: int, m: Finished, after: Bytes, most: int):
     littleSame(s, end + 4, lenB, 0, 4)
     memberHere(s, at, m.data, len(stream), most)
 
-proof emptyEnd(most: int):
+lemma emptyEnd(most: int):
     require 0 <= most and most < 0x1000000000000
     ensure flate.read("\x03\x00", most) == Ok(flate.Whole("", 2))
     assert flate.read("\x03\x00", most) == Ok(flate.Whole("", 2))
 
-proof memberHere(s: Bytes, at: int, data: Bytes, used: int, most: int):
+lemma memberHere(s: Bytes, at: int, data: Bytes, used: int, most: int):
     require 0 <= at <= len(s) and len(s) < 0x1000000000000
     require 0 <= most < 0x1000000000000 and 0 <= used and at + 10 + used + 8 <= len(s)
     require opened(s, at) == Ok(Opened(Header("", "", 0), at + 10))
@@ -460,7 +460,7 @@ proof memberHere(s: Bytes, at: int, data: Bytes, used: int, most: int):
     ensure member(s, at, most) == Ok(Member(Header("", "", 0), data, at + 10 + used + 8))
     assert member(s, at, most) == Ok(Member(Header("", "", 0), data, at + 10 + used + 8))
 
-proof longer(finished: List[Finished], i: int):
+lemma longer(finished: List[Finished], i: int):
     require 0 <= i < len(finished)
     ensure len(bytesFrom(finished, i)) > 0
     m = finished[i]
@@ -468,7 +468,7 @@ proof longer(finished: List[Finished], i: int):
         == header() + m.body + trailed(m.data) + bytesFrom(finished, i + 1)
     assert len(header()) == 10
 
-proof modAdd(a: int, b: int):
+lemma modAdd(a: int, b: int):
     require 0 <= a and 0 <= b
     ensure (a % 0x100000000 + b) % 0x100000000 == (a + b) % 0x100000000
     m = 0x100000000
@@ -484,7 +484,7 @@ proof modAdd(a: int, b: int):
 # A member that is complete: its parts, and what they hold.
 type Finished(body: Bytes, data: Bytes)
 
-proof passedOn[W: io.Writer](
+lemma passedOn[W: io.Writer](
     was: Packing[W],
     now: Packing[W],
     last: Packing[W],

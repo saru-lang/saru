@@ -122,14 +122,13 @@ type callGraph struct {
 	inside     map[string]bool
 	passes     map[string]int // words that a call gives and takes back
 	coroutines bool           // whether any call runs as a coroutine, or a channel or a Latest is made
-	threads    bool           // whether it runs on more than one thread
 	// published has the types of the values that a Latest may have.
 	published map[string]bool
 }
 
 // graph looks at everything that entry can call.
 func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
-	g := &callGraph{prog, map[string][]string{}, map[string]int{}, map[string]int{}, map[string]map[string]*core.Type{}, map[string]bool{}, map[string]bool{}, map[string]int{}, false, false, map[string]bool{}}
+	g := &callGraph{prog, map[string][]string{}, map[string]int{}, map[string]int{}, map[string]map[string]*core.Type{}, map[string]bool{}, map[string]bool{}, map[string]int{}, false, map[string]bool{}}
 	talks := false
 	shapes := &layouts{prog, map[string]*shape{}, map[string]*spread{}}
 	var visit func(f *core.Fn)
@@ -157,7 +156,6 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 		}, func(e *core.Expr) {
 			size++
 			g.coroutines = g.coroutines || e.Kind == core.Start || e.Kind == core.Channel || e.Kind == core.Publish
-			g.threads = g.threads || g.coroutines || e.Kind == core.Spread
 			if e.Kind == core.Publish {
 				g.published[e.Type.Elem.String()] = true
 			}

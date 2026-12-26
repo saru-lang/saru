@@ -1,4 +1,4 @@
-# Numbers and parallel calls
+# Numbers
 
 ## Stored sizes
 
@@ -14,7 +14,3 @@ A `float` has 64 bits. Literals have a point, as in `1.5` and `2.5e-3`. `/` divi
 - A proof knows that an operation that computes, such as `+` or `float.sqrt`, gives one result, and nothing about which one. Code therefore has to take the steps of its promise in the same order: `a + b` and `b + a` are not known to be equal. A `sum` of floats adds from the left, starting at `0.0`.
 - `==` compares bits, so a NaN equals itself, and `0.0` and `-0.0` differ. `<` and `<=` are false for a NaN. A proof knows what `isNan`, `<` and `<=` say of the bits, and that `float.bits` and `float.ofBits` undo each other.
 - What a float is worth can be promised exactly in integers: `math.steps(x)` is its size as a whole number of steps of `math.smallest`. The promises of `std.math` for rounding and `mod` are examples.
-
-## Calls in parallel
-
-`rows = [parallel rowOf(data, cells, i) for i in range(n)]` gives the results of `n` calls in order, made on all processors. `rowOf` is a function that only reads its arguments and gives a value without views. Each argument is `i` itself or the same for every call. The proof is that of a single call: its `require` must hold for every `i`, and its `ensure` is known of every element. Starting the threads takes about 0.1 ms, so the calls together should take longer than that. Calls in parallel within one of them run one after the other.

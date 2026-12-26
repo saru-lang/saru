@@ -3,7 +3,7 @@ use std.internal.padding
 use std.math.bits
 
 # (a + b) % WORD is the same as adding the reduced parts and reducing again.
-proof sumMod(a: int, b: int):
+lemma sumMod(a: int, b: int):
     require a >= 0 and b >= 0
     ensure (a % wordRange + b % wordRange) % wordRange == (a + b) % wordRange
     qa = a // wordRange
@@ -14,19 +14,19 @@ proof sumMod(a: int, b: int):
     rr = (ra + rb) % wordRange
     bits.divided(a + b, wordRange, qa + qb + carry, rr)
 
-proof addMod(a: int, b: int):
+lemma addMod(a: int, b: int):
     require a >= 0 and 0 <= b < wordRange
     ensure (a % wordRange + b) % wordRange == (a + b) % wordRange
     assert b % wordRange == b
     sumMod(a, b)
 
-proof eitherEnds(a: int, b: int, ah: int, bh: int, al: int, bl: int):
+lemma eitherEnds(a: int, b: int, ah: int, bh: int, al: int, bl: int):
     require a // 2 == ah and a % 2 == al and b // 2 == bh and b % 2 == bl
     ensure (a | b) == 2 * (ah | bh) + (1 if al == 1 or bl == 1 else 0)
     bits.eitherStep(a, b)
 
 # (a | b) % 2^n only depends on the low n bits of a and b.
-proof eitherLow(a: int, b: int, n: int):
+lemma eitherLow(a: int, b: int, n: int):
     require 0 <= a and 0 <= b and n >= 0
     ensure (a | b) % bits.two(n) == (a % bits.two(n)) | (b % bits.two(n))
     decreases n
@@ -51,13 +51,13 @@ proof eitherLow(a: int, b: int, n: int):
         bits.divided(b, m, bh // h, 2 * (bh % h) + bl)
         eitherEnds(a % m, b % m, ah % h, bh % h, al, bl)
 
-proof eitherModWord(a: int, b: int):
+lemma eitherModWord(a: int, b: int):
     require 0 <= a < wordRange and 0 <= b
     ensure (a | b) % wordRange == a | (b % wordRange)
     eitherLow(a, b, 64)
     assert a % wordRange == a
 
-proof turnedEq(x: int, n: int):
+lemma turnedEq(x: int, n: int):
     require 0 <= x < wordRange and 1 <= n and n < 64
     ensure (x >> n | (x << 64 - n) % wordRange) == turned(x, n)
     eitherModWord(x >> n, x << 64 - n)
@@ -135,15 +135,15 @@ fn majorFn(x: u64, y: u64, z: u64) -> u64:
     v = (x & y) ^ (x & z) ^ (y & z)
     return v
 
-struct State:
-    a: u64
-    b: u64
-    c: u64
-    d: u64
-    e: u64
-    f: u64
-    g: u64
-    h: u64
+pub impl State:
+    pub a: u64
+    pub b: u64
+    pub c: u64
+    pub d: u64
+    pub e: u64
+    pub f: u64
+    pub g: u64
+    pub h: u64
 
 fn oneBlock(mut w: view List[u64], keys: view List[u64], s: State, data: view Bytes, at: int) -> State:
     require len(w) == 80 and len(keys) == 80 and keys == keys()
@@ -213,7 +213,7 @@ fn stateOf(s: List[int]) -> State:
 # first before blocks of full. The compiler puts the instructions of the
 # processor for that in its place, if there are any.
 fn compress(
-    mut s: view List[u64], data: view Bytes, at: int, count: int, proof init: State, proof full: Bytes, proof before: int
+    mut s: view List[u64], data: view Bytes, at: int, count: int, ghost init: State, ghost full: Bytes, ghost before: int
 ):
     require len(s) == 8 and 0 <= at and 0 <= count and at + 128 * count <= len(data)
     require 0 <= before and 128 * (before + count) <= len(full)
@@ -244,7 +244,7 @@ fn compress(
     s[7] = st.h
 
 fn addBlocks(
-    s: State, data: view Bytes, at: int, count: int, proof init: State, proof full: Bytes, proof before: int
+    s: State, data: view Bytes, at: int, count: int, ghost init: State, ghost full: Bytes, ghost before: int
 ) -> State:
     require 0 <= at and 0 <= count and at + 128 * count <= len(data)
     require 0 <= before and 128 * (before + count) <= len(full)
@@ -299,29 +299,29 @@ fn start256() -> State:
         0x22312194fc2bf72c, 0x9f555fa3c84c64c2, 0x2393b86b6f53b151, 0x963877195940eabd,
         0x96283ee2a88effe3, 0xbe5e1e2553863992, 0x2b0199fc2c85b8aa, 0x0eb72ddc81c52ca2)
 
-impl sha512(data: Bytes) -> Bytes:
+pub impl sha512(data: Bytes) -> Bytes:
     return digestOf(start512(), data)
 
-impl sha384(data: Bytes) -> Bytes:
-    return digestOf(start384(), data)[:48].own()
+pub impl sha384(data: Bytes) -> Bytes:
+    return digestOf(start384(), data)[:48].clone()
 
-impl sha512to256(data: Bytes) -> Bytes:
-    return digestOf(start256(), data)[:32].own()
+pub impl sha512to256(data: Bytes) -> Bytes:
+    return digestOf(start256(), data)[:32].clone()
 
 # What both hashes do with data in pieces.
-type Core(proof init: State, proof added: Bytes)
+type Core(ghost init: State, ghost added: Bytes)
 
 # Here s is the state after the whole blocks,
 # left the bytes after them, and the length is high times 2^64 and low.
-struct Core:
+impl Core:
     s: State
     left: Bytes
     high: u64
     low: u64
-    proof init: State
-    proof added: Bytes
+    ghost init: State
+    ghost added: Bytes
 
-    self = Core(self.init, self.added)
+    represents Core(self.init, self.added)
     invariant self.s == blocks(self.init, self.added, len(self.added) // 128)
     invariant self.left == self.added[len(self.added) // 128 * 128:]
     invariant len(self.added) % (wordRange * wordRange) == self.high * wordRange + self.low
@@ -380,7 +380,7 @@ struct Core:
             blocksTake(self.init, self.added, p, whole)
         return bytesOf(addBlocks(self.s, rest, 0, len(rest) // 128, self.init, p, whole))
 
-proof blocksTake(s: State, a: Bytes, b: Bytes, n: int):
+lemma blocksTake(s: State, a: Bytes, b: Bytes, n: int):
     require 0 <= n and 128 * n <= len(a) and 128 * n <= len(b)
     require a[:128 * n] == b[:128 * n]
     ensure blocks(s, a, n) == blocks(s, b, n)
@@ -393,7 +393,7 @@ proof blocksTake(s: State, a: Bytes, b: Bytes, n: int):
         assert b[128 * (n - 1):128 * n] == b[:128 * n][128 * (n - 1):]
 
 # What a length becomes in two words when n is added to it.
-proof longer(length: int, high: int, low: int, n: int):
+lemma longer(length: int, high: int, low: int, n: int):
     require 0 <= length and 0 <= n < wordRange and 0 <= high < wordRange and 0 <= low < wordRange
     require length % (wordRange * wordRange) == high * wordRange + low
     ensure (length + n) % (wordRange * wordRange)
@@ -410,32 +410,32 @@ proof longer(length: int, high: int, low: int, n: int):
         else:
             bits.divided(length + n, square, q + 1, low + n - wordRange)
 
-struct Hash:
+pub impl Hash:
     core: Core
 
-    self = Hash(self.core.added)
+    represents Hash(self.core.added)
     invariant self.core.init == first512()
 
     fn build() -> Hash:
         ensure result == Hash("")
         return Hash(Core.start(start512()))
 
-    impl of(self, data: Bytes) -> Bytes:
+    pub impl of(self, data: Bytes) -> Bytes:
         return sha512(data)
 
-    impl width(self) -> int:
+    pub impl width(self) -> int:
         return 64
 
-    impl block(self) -> int:
+    pub impl block(self) -> int:
         return 128
 
-    impl add(mut self, data: Bytes):
+    pub impl add(mut self, data: Bytes):
         self.core.add(data)
 
-    impl sum(self) -> Bytes:
+    pub impl sum(self) -> Bytes:
         return self.core.sum()
 
-    impl fresh(self) -> Hash:
+    pub impl fresh(self) -> Hash:
         return Hash.build()
 
     proof shape(self, data: Bytes):
@@ -444,35 +444,35 @@ struct Hash:
     proof alike(self, b: Hash, data: Bytes):
         pass
 
-impl new() -> Hash:
+pub impl new() -> Hash:
     return Hash.build()
 
-struct Hash384:
+pub impl Hash384:
     core: Core
 
-    self = Hash384(self.core.added)
+    represents Hash384(self.core.added)
     invariant self.core.init == first384()
 
     fn build() -> Hash384:
         ensure result == Hash384("")
         return Hash384(Core.start(start384()))
 
-    impl of(self, data: Bytes) -> Bytes:
+    pub impl of(self, data: Bytes) -> Bytes:
         return sha384(data)
 
-    impl width(self) -> int:
+    pub impl width(self) -> int:
         return 48
 
-    impl block(self) -> int:
+    pub impl block(self) -> int:
         return 128
 
-    impl add(mut self, data: Bytes):
+    pub impl add(mut self, data: Bytes):
         self.core.add(data)
 
-    impl sum(self) -> Bytes:
-        return self.core.sum()[:48].own()
+    pub impl sum(self) -> Bytes:
+        return self.core.sum()[:48].clone()
 
-    impl fresh(self) -> Hash384:
+    pub impl fresh(self) -> Hash384:
         return Hash384.build()
 
     proof shape(self, data: Bytes):
@@ -481,35 +481,35 @@ struct Hash384:
     proof alike(self, b: Hash384, data: Bytes):
         pass
 
-impl new384() -> Hash384:
+pub impl new384() -> Hash384:
     return Hash384.build()
 
-struct Hash256:
+pub impl Hash256:
     core: Core
 
-    self = Hash256(self.core.added)
+    represents Hash256(self.core.added)
     invariant self.core.init == first256()
 
     fn build() -> Hash256:
         ensure result == Hash256("")
         return Hash256(Core.start(start256()))
 
-    impl of(self, data: Bytes) -> Bytes:
+    pub impl of(self, data: Bytes) -> Bytes:
         return sha512to256(data)
 
-    impl width(self) -> int:
+    pub impl width(self) -> int:
         return 32
 
-    impl block(self) -> int:
+    pub impl block(self) -> int:
         return 128
 
-    impl add(mut self, data: Bytes):
+    pub impl add(mut self, data: Bytes):
         self.core.add(data)
 
-    impl sum(self) -> Bytes:
-        return self.core.sum()[:32].own()
+    pub impl sum(self) -> Bytes:
+        return self.core.sum()[:32].clone()
 
-    impl fresh(self) -> Hash256:
+    pub impl fresh(self) -> Hash256:
         return Hash256.build()
 
     proof shape(self, data: Bytes):
@@ -518,5 +518,5 @@ struct Hash256:
     proof alike(self, b: Hash256, data: Bytes):
         pass
 
-impl new256() -> Hash256:
+pub impl new256() -> Hash256:
     return Hash256.build()

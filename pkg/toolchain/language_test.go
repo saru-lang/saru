@@ -29,17 +29,17 @@ func TestLanguageExamples(t *testing.T) {
 	}
 	for _, files := range []map[string]string{
 		{"spec.sa": find("const limit"), "a.sa": find("impl sumAll")},
-		{"spec.sa": find("use std.cmp"), "a.sa": "use std.cmp\n" + find("struct Version")},
+		{"spec.sa": find("use std.cmp"), "a.sa": "use std.cmp\n" + find("impl Version")},
 		{"spec.sa": find("interface Ordered")},
 		{"spec.sa": find("interface Discount"), "a.sa": find("fn offer(") + "fn lent(lent: Minus) -> int:\n    d: Discount = lent.clone()\n    return d.apply(60)\n"},
 		{"spec.sa": find("use std.slices"), "a.sa": "impl countIf[T](xs: List[T], wanted: fn(T) -> bool) -> int:\n    mut n = 0\n    for i in range(len(xs)):\n        invariant n == countIf(xs[:i], wanted) and 0 <= n <= i\n        n += 1 if wanted(xs[i]) else 0\n    return n\n"},
 		{"a.sa": find("fn shorter")},
 		{"spec.sa": find("type Problem")},
-		{"spec.sa": find("type Queue"), "a.sa": find("struct Queue")},
+		{"spec.sa": find("type Queue"), "a.sa": find("pub impl Queue")},
 		{
 			"spec.sa": "fn pool(n: int) -> int:\n    ensure true\n",
 			"a.sa": "use std.errors\n" + find("type Job") + `
-fn feed(out: Sender[Job], n: int) -> Result[Nothing, errors.Problem]:
+fn feed(out: Sender[Job], n: int) -> Result[Void, errors.Problem]:
     for i in range(n):
         try out.send(Job(i, i % 101))
     return Ok
@@ -123,8 +123,8 @@ impl wrong(k: int) -> int:
 func TestMeaningForAnInterface(t *testing.T) {
 	const spec = `
 interface Number:
-    proof value(self) -> int
-    proof most(self) -> int
+    ghost fn value(self) -> int
+    ghost fn most(self) -> int
 
     law alike(self, b: Self):
         ensure self.most() == b.most()
@@ -174,11 +174,11 @@ fn fine() -> bool:
     ensure true
 `
 	const code = `
-struct Small:
-    private tens: int
-    private ones: int
+impl Small:
+    tens: int
+    ones: int
 
-    self = Small(self.tens * 10 + self.ones)
+    represents Small(self.tens * 10 + self.ones)
     invariant 0 <= self.tens < 10 and 0 <= self.ones < 10
 
     fn of(k: int) -> Small:
@@ -216,7 +216,7 @@ impl paired[N: Number](x: N) -> Option[Pair[N]]:
         same(out)
     return out
 
-proof same[N: Number](x: Option[Pair[N]]):
+lemma same[N: Number](x: Option[Pair[N]]):
     require x is Some
     ensure x.value.a.most() == x.value.b.most()
     x.value.a.alike(x.value.b)
@@ -249,8 +249,8 @@ func TestPartsOfConstants(t *testing.T) {
 
 impl part(i: int) -> Bytes:
     if greeting[i] == ' ' and strings.hasPrefix(greeting[i:], " w"):
-        return greeting[:i].own()
-    return greeting[i:i + 1].own()
+        return greeting[:i].clone()
+    return greeting[i:i + 1].clone()
 `, `const greeting = "hello world"
 
 fn part(i: int) -> Bytes:

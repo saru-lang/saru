@@ -35,7 +35,7 @@ fn show(mut out: Bytes, path: Bytes, kind: fs.Kind):
         case Special:
             out.append(" special")
 
-fn tell(mut out: Bytes, tree: os.Folder) -> Result[Nothing, errors.Problem]:
+fn tell(mut out: Bytes, tree: os.Folder) -> Result[Void, errors.Problem]:
     ensure true
     mut all_ = fs.walk(os.Folder(tree.path.clone()), ".")
     for step in all_:
@@ -65,7 +65,7 @@ fn tell(mut out: Bytes, tree: os.Folder) -> Result[Nothing, errors.Problem]:
         out.push('\n')
     return Ok
 
-fn change(mut out: Bytes) -> Result[Nothing, errors.Problem]:
+fn change(mut out: Bytes) -> Result[Void, errors.Problem]:
     ensure true
     try os.makeDirectories("new/deep/er")
     try os.makeDirectories("new/deep")
@@ -125,7 +125,7 @@ fn change(mut out: Bytes) -> Result[Nothing, errors.Problem]:
     out.push('\n')
     return Ok
 
-fn all_(mut out: Bytes, dir: Bytes) -> Result[Nothing, errors.Problem]:
+fn all_(mut out: Bytes, dir: Bytes) -> Result[Void, errors.Problem]:
     ensure true
     try os.enter(dir)
     try tell(mut out, os.Folder("."))

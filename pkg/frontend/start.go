@@ -114,8 +114,8 @@ func (c *checker) ownless(pos core.Pos, f *core.Fn) {
 func (c *checker) asked(e *core.Expr, of *core.Type) {
 	got := &core.Expr{Kind: core.Var, Pos: e.Pos, Name: core.Got, Type: of}
 	if of.Kind == core.Unit {
-		of = &core.Type{Kind: core.Named, Name: core.Nothing}
-		got = &core.Expr{Kind: core.Make, Pos: e.Pos, Type: of, Name: core.Nothing}
+		of = &core.Type{Kind: core.Named, Name: core.Void}
+		got = &core.Expr{Kind: core.Make, Pos: e.Pos, Type: of, Name: core.Void}
 	}
 	e.Type = c.library(e.Pos, resultType, of, c.problem())
 	made := &maker{c, e.Pos, e.Type}

@@ -26,10 +26,10 @@ const tooCalm = 11
 
 const chunk = 16384  # no frame that is sent is longer
 
-struct Machine:
+pub impl Machine:
     limits: Limits
     mode: int
-    proof sent: Bytes
+    ghost sent: Bytes
     room: int
     largest: int
     asked: int
@@ -54,7 +54,7 @@ struct Machine:
     said: int  # the stream that was named when leaving
     endAfter: int  # a stream whose Ended event follows the Piece just told
 
-    self = Machine(self.limits, self.mode == 1, self.sent, self.room, self.largest, self.asked)
+    represents Machine(self.limits, self.mode == 1, self.sent, self.room, self.largest, self.asked)
     invariant 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
     invariant self.mode == 0 or self.mode == 1
     invariant 0 <= self.asked <= self.last < 0x80000000 and 0 <= self.peer < 0x80000000
@@ -76,7 +76,7 @@ struct Machine:
     )
     invariant 0 <= self.endAfter <= self.asked and (self.endAfter == 0 or self.mode == 0)
 
-    impl new(limits: Limits, whole: bool, mut out: Bytes) -> Machine:
+    pub impl new(limits: Limits, whole: bool, mut out: Bytes) -> Machine:
         start = len(out)
         mut settings: Bytes = ""
         settings.push(0)
@@ -127,7 +127,7 @@ struct Machine:
             0
         )
 
-    impl receive(mut self, s: Bytes, mut events: List[Event], mut out: Bytes):
+    pub impl receive(mut self, s: Bytes, mut events: List[Event], mut out: Bytes):
         start = len(out)
         wholeNow = self.mode
         proof:
@@ -260,7 +260,7 @@ struct Machine:
             if self.dead or at >= len(data):
                 self.used = 0
             elif at > len(data) // 2:
-                self.buf = data[at:].own()
+                self.buf = data[at:].clone()
                 self.used = 0
             else:
                 self.buf = data
@@ -292,11 +292,11 @@ struct Machine:
             else:
                 assert old(self).mode != 1
 
-    impl isOver(self) -> bool:
+    pub impl isOver(self) -> bool:
         return self.dead
             or (self.left or self.peerGone) and len(self.coming) == 0 and len(self.answering) == 0
 
-    impl answer(
+    pub impl answer(
         mut self,
         stream: int,
         status: int,
@@ -336,7 +336,7 @@ struct Machine:
                     self.answering[i].started = true
                     self.answering[i].ends = ends
                     self.answering[i].off = 0
-                    self.answering[i].data = body.own()
+                    self.answering[i].data = body.clone()
         proof:
             mid = out
             room = self.room
@@ -353,7 +353,7 @@ struct Machine:
             else:
                 assert old(self).mode != 1
 
-    impl add(mut self, stream: int, body: Bytes, ends: bool, mut out: Bytes):
+    pub impl add(mut self, stream: int, body: Bytes, ends: bool, mut out: Bytes):
         start = len(out)
         proof:
             fitsNone(self.largest, self.room)
@@ -367,7 +367,7 @@ struct Machine:
             elif self.answering[i].started and not self.answering[i].ends:
                 off = self.answering[i].off
                 if off > len(self.answering[i].data) // 2:
-                    rest = self.answering[i].data[off:].own()
+                    rest = self.answering[i].data[off:].clone()
                     self.answering[i].off = 0
                     self.answering[i].data = rest.clone()
                 self.answering[i].data.append(body)
@@ -376,13 +376,13 @@ struct Machine:
         proof:
             self.sent = old(self).sent + out[start:]
 
-    impl waiting(self, stream: int) -> int:
+    pub impl waiting(self, stream: int) -> int:
         for x in self.answering:
             if x.id == stream:
                 return len(x.data) - x.off
         return 0
 
-    impl release(mut self, stream: int, n: int, mut out: Bytes):
+    pub impl release(mut self, stream: int, n: int, mut out: Bytes):
         start = len(out)
         found = self.answeringAt(stream)
         if found is Some and n > 0:
@@ -400,7 +400,7 @@ struct Machine:
             assert out[:start] == old(out)
             self.sent = old(self).sent + out[start:]
 
-    impl giveUp(mut self, stream: int, mut out: Bytes):
+    pub impl giveUp(mut self, stream: int, mut out: Bytes):
         start = len(out)
         found = self.answeringAt(stream)
         if found is Some:
@@ -417,7 +417,7 @@ struct Machine:
         proof:
             self.sent = old(self).sent + out[start:]
 
-    impl leave(mut self, mut out: Bytes):
+    pub impl leave(mut self, mut out: Bytes):
         start = len(out)
         if not self.dead and not self.left:
             self.left = true
@@ -788,7 +788,7 @@ struct Machine:
             if to - from > self.answering[i].length - self.answering[i].received:
                 return self.abort(stream, protocolError, mut w)
             self.answering[i].received += to - from
-        data = body[from:to].own()
+        data = body[from:to].clone()
         if flags % 2 == 1:
             if self.answering[i].length >= 0 and self.answering[i].length != self.answering[i].received:
                 return self.abort(stream, protocolError, mut w)
@@ -1429,7 +1429,7 @@ fn told(e: Event, mode: int, most: int, asked: int) -> bool:
         case Untouched(_):
             return false
 
-proof toldIsAsked(e: Event, mode: int, most: int, asked: int):
+lemma toldIsAsked(e: Event, mode: int, most: int, asked: int):
     require told(e, mode, most, asked)
     ensure isAsked(e, mode == 1, asked, most)
     match e:
@@ -1448,7 +1448,7 @@ proof toldIsAsked(e: Event, mode: int, most: int, asked: int):
         case Untouched(_):
             pass
 
-proof toldLater(e: Event, mode: int, most: int, before: int, now: int):
+lemma toldLater(e: Event, mode: int, most: int, before: int, now: int):
     require told(e, mode, most, before) and before <= now
     ensure told(e, mode, most, now)
     match e:
@@ -1473,9 +1473,9 @@ fn headerFrames(
     stream: int,
     over: bool,
     block: Bytes,
-    proof start: int,
-    proof largest: int,
-    proof room: int
+    ghost start: int,
+    ghost largest: int,
+    ghost room: int
 ):
     require 0 <= stream < 0x80000000 and 16384 <= largest < 0x1000000 and 0 <= room
     require 0 <= start <= len(out) and fits(out[start:], largest, room, room)

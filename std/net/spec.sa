@@ -14,7 +14,7 @@ use std.strconv
 use std.syscall
 
 # Where a socket is. ip has 4 bytes or 16, and none for a socket that is a file.
-type Addr(ip: Bytes, port: int):
+pub type Addr(ip: Bytes, port: int):
     # As in "127.0.0.1:80" and "[::1]:80".
     fn text(self) -> Bytes:
         if len(self.ip) == 4:
@@ -48,7 +48,7 @@ type Listener(id: int, path: Bytes):
         ensure isPlace(result)
 
 # What a server does with a connection, whether that is encrypted or not.
-interface Stream:
+pub interface Stream:
     # The methods are described at Conn.
     fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
         require 0 < most
@@ -68,7 +68,7 @@ interface Stream:
         ensure outside.received(acts) == into[len(old(into)):] and outside.delivered(acts) == ""
         ensure result is Err or 0 < result.value or outside.hasEnded(acts)
 
-    fn write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
+    fn write(mut self, data: Bytes) -> Result[Void, errors.Problem]:
         ensure result is Ok or errors.possible(result.why)
         ensure outside.dials(acts) == 0 and outside.sent(acts) == [data]
         ensure outside.delivered(acts) == data and outside.received(acts) == ""
@@ -76,7 +76,7 @@ interface Stream:
     fn setTimeout(mut self, ms: int):
         ensure true
 
-    fn closeWrite(mut self) -> Result[Nothing, errors.Problem]:
+    fn closeWrite(mut self) -> Result[Void, errors.Problem]:
         ensure result is Ok or errors.possible(result.why)
         ensure outside.dials(acts) == 0 and outside.sent(acts) == []
 
@@ -85,16 +85,16 @@ interface Stream:
 
 # A connection. One coroutine can read from it while another one writes. to is
 # what the acts of its methods call it.
-type Conn(id: int, readBy: int, writeBy: int, proof to: outside.Line) implements io.Reader, io.Writer, Stream:
-    fn gave(self, was: Conn, did: List[outside.Act], got: Bytes) -> bool:
+type Conn(id: int, readBy: int, writeBy: int, ghost to: outside.Line) implements io.Reader, io.Writer, Stream:
+    pub fn gave(self, was: Conn, did: List[outside.Act], got: Bytes) -> bool:
         return self.to == was.to and outside.isOn(self.to, did)
             and outside.received(did) == got
             and outside.delivered(did) == ""
 
-    fn isOver(self, did: List[outside.Act]) -> bool:
+    pub fn isOver(self, did: List[outside.Act]) -> bool:
         return outside.hasEnded(did)
 
-    fn took(self, was: Conn, did: List[outside.Act], data: Bytes) -> bool:
+    pub fn took(self, was: Conn, did: List[outside.Act], data: Bytes) -> bool:
         return self.to == was.to and outside.isOn(self.to, did)
             and outside.delivered(did) == data
             and outside.received(did) == ""
@@ -127,7 +127,7 @@ type Conn(id: int, readBy: int, writeBy: int, proof to: outside.Line) implements
             else acts == [outside.Failed(self.to)] or acts == [outside.Ended(self.to)]
 
     # Writes all of data.
-    fn write(self, data: Bytes) -> Result[Nothing, errors.Problem]:
+    fn write(self, data: Bytes) -> Result[Void, errors.Problem]:
         ensure acts == outside.said(self.to, data, result is Err)
 
     # Reads and writes fail with TimedOut from this moment on, which is a time as
@@ -147,11 +147,11 @@ type Conn(id: int, readBy: int, writeBy: int, proof to: outside.Line) implements
 
     # The same connection once more, for example to give one to what reads and one
     # to what writes. It is closed when both are given up.
-    fn twin(self) -> Result[Conn, errors.Problem]:
+    fn tryClone(self) -> Result[Conn, errors.Problem]:
         ensure result.value.to == self.to if result is Ok else errors.possible(result.why)
 
     # Says that no more is sent, and still reads.
-    fn closeWrite(self) -> Result[Nothing, errors.Problem]:
+    fn closeWrite(self) -> Result[Void, errors.Problem]:
         ensure acts == [outside.Quit(self.to)]
 
     # What a server does before it gives up a connection. Here there is nothing
@@ -167,16 +167,16 @@ type Conn(id: int, readBy: int, writeBy: int, proof to: outside.Line) implements
 # A connection where all is encrypted on the way. early is what came and was not
 # read yet, up to at, and ended says that no more comes. Its acts tell what is
 # sent and received, and not what that looks like on the way.
-type SecureConn(line: Conn, state: tls.Tls, early: Bytes, at: int, ended: bool, proof to: outside.Line) implements io.Reader, io.Writer, Stream:
-    fn gave(self, was: SecureConn, did: List[outside.Act], got: Bytes) -> bool:
+type SecureConn(line: Conn, state: tls.Tls, early: Bytes, at: int, ended: bool, ghost to: outside.Line) implements io.Reader, io.Writer, Stream:
+    pub fn gave(self, was: SecureConn, did: List[outside.Act], got: Bytes) -> bool:
         return self.to == was.to and outside.isOn(self.to, did)
             and outside.received(did) == got
             and outside.delivered(did) == ""
 
-    fn isOver(self, did: List[outside.Act]) -> bool:
+    pub fn isOver(self, did: List[outside.Act]) -> bool:
         return outside.hasEnded(did)
 
-    fn took(self, was: SecureConn, did: List[outside.Act], data: Bytes) -> bool:
+    pub fn took(self, was: SecureConn, did: List[outside.Act], data: Bytes) -> bool:
         return self.to == was.to and outside.isOn(self.to, did)
             and outside.delivered(did) == data
             and outside.received(did) == ""
@@ -191,7 +191,7 @@ type SecureConn(line: Conn, state: tls.Tls, early: Bytes, at: int, ended: bool, 
         ensure self.to == old(self).to
         ensure acts == outside.heard(self.to, into[len(old(into)):], result is Err)
 
-    fn write(mut self, data: Bytes) -> Result[Nothing, errors.Problem]:
+    fn write(mut self, data: Bytes) -> Result[Void, errors.Problem]:
         ensure self.to == old(self).to
         ensure acts == outside.said(self.to, data, result is Err)
 
@@ -247,7 +247,7 @@ type SecureConn(line: Conn, state: tls.Tls, early: Bytes, at: int, ended: bool, 
 
     # Tells the other side that no more is sent. This side cannot read any more
     # either.
-    fn closeWrite(mut self) -> Result[Nothing, errors.Problem]:
+    fn closeWrite(mut self) -> Result[Void, errors.Problem]:
         ensure self.to == old(self).to and acts == [outside.Quit(self.to)]
 
     # Tells the other side that no more comes. Without that, it cannot know
@@ -264,12 +264,12 @@ type PacketConn(id: int, readBy: int):
         ensure acts == [outside.Other]
 
     # Sends nothing to a place that is none.
-    fn writeTo(self, data: Bytes, to: Addr) -> Result[Nothing, errors.Problem]:
+    fn writeTo(self, data: Bytes, to: Addr) -> Result[Void, errors.Problem]:
         ensure result is Ok or errors.possible(result.why)
         ensure acts == ([outside.Other] if len(to.ip) in [4, 16] and 0 <= to.port < 65536 else [])
 
     # Sends a datagram to the one that dialPacket or dialUnixPacket was given.
-    fn write(self, data: Bytes) -> Result[Nothing, errors.Problem]:
+    fn write(self, data: Bytes) -> Result[Void, errors.Problem]:
         ensure result is Ok or errors.possible(result.why)
         ensure acts == [outside.Other]
 
@@ -328,7 +328,7 @@ fn dialSecure(address: Bytes, protocols: List[Bytes]) -> Result[SecureConn, erro
 # certificates that can stand for a server, or None for those of the system. id is what
 # the client shows to a server that asks who it is. A ticket of another host, or one
 # that has ended, does no harm.
-type Terms(protocols: List[Bytes], trusted: Option[List[x509.Cert]], id: Option[tls.Identity], ticket: Option[tls.Ticket])
+pub type Terms(protocols: List[Bytes], trusted: Option[List[x509.Cert]], id: Option[tls.Identity], ticket: Option[tls.Ticket])
 
 fn terms(protocols: List[Bytes]) -> Terms:
     return Terms(protocols, None, None, None)

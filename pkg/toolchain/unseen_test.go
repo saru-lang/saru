@@ -4,12 +4,11 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
 
-const totalSpec = `type Total(proof seen: List[int]):
+const totalSpec = `type Total(ghost seen: List[int]):
     fn sum(self) -> int:
         return add(self.seen)
 
@@ -31,12 +30,12 @@ fn run(n: int) -> int:
     ensure 0 <= result
 `
 
-const totalCode = `struct Total:
+const totalCode = `impl Total:
     now: int
-    proof seen: List[int]
+    ghost seen: List[int]
     many: int
 
-    self = Total(self.seen)
+    represents Total(self.seen)
     invariant self.now == add(self.seen)
     invariant self.many == len(self.seen)
     invariant 0 <= self.now <= 255 * self.many
@@ -100,7 +99,7 @@ func TestFieldsOfProofs(t *testing.T) {
 		"a proof changes code": {"self.seen = self.seen + [x]\n", "self.now = 3\n", "so a proof cannot change it"},
 		"a wrong value":        {"self.seen + [x]\n", "self.seen + [x + 1]\n", "cannot prove"},
 		"it is forgotten":      {"self.seen = self.seen + [x]\n", "pass\n", "cannot prove"},
-		"another module's":     {"    u = t.clone()\n", "    proof:\n        t.seen = []\n    u = t.clone()\n", "private"},
+		"another module's":     {"    u = t.clone()\n", "    proof:\n        t.seen = []\n    u = t.clone()\n", "only its methods know its field seen"},
 		"code compares":        {"return u.sum()", "return 1 if u == t else u.sum()", "cannot be compared"},
 		"generic code does":    {"return u.sum()", "return 1 if alike(u, t) else u.sum()", "cannot be compared"},
 		"a wrong start":        {"Total(0, [], 0)", "Total(0, [1], 0)", "cannot prove"},
@@ -120,12 +119,12 @@ func TestFieldsOfProofs(t *testing.T) {
 		if out, err := output(t, exe, "10"); out != "700071\n" || err != nil {
 			t.Errorf("%q, %v", out, err)
 		}
-		bare := strings.NewReplacer("    proof seen: List[int]\n", "", "[], ", "",
-			"    self = Total(self.seen)\n", "", "            self.seen = self.seen + [x]\n", "            pass\n",
+		bare := strings.NewReplacer("    ghost seen: List[int]\n", "", "[], ", "",
+			"    represents Total(self.seen)\n", "", "            self.seen = self.seen + [x]\n", "            pass\n",
 			"            assert self.seen[:len(self.seen) - 1] == old(self).seen\n", "", "        ensure result == Total([])\n", "",
 			"    invariant self.now == add(self.seen)\n", "", "    invariant self.many == len(self.seen)\n", "",
 			"for i in range(n):\n        invariant len(t.seen) == i\n", "for _ in range(n):\n").Replace(totalCode)
-		spec := strings.NewReplacer("Total(proof seen: List[int])", "Total(now: int, many: int)", "return add(self.seen)", "return self.now",
+		spec := strings.NewReplacer("Total(ghost seen: List[int])", "Total(now: int, many: int)", "return add(self.seen)", "return self.now",
 			" and len(self.seen) < 1000", "", "self.seen == old(self).seen + [x]", "self.many == old(self).many + 1",
 			"result.seen == []", "result.many == 0").Replace(totalSpec)
 		with, err := os.ReadFile(exe)
@@ -146,7 +145,7 @@ func TestFieldsOfProofs(t *testing.T) {
 // few of them.
 func TestLawsHoldForAllThatIsPromised(t *testing.T) {
 	spec := `interface Sized:
-    proof count(self) -> int
+    ghost fn count(self) -> int
 
     law some(self):
         ensure self.count() > 0
@@ -165,9 +164,9 @@ type Crowd(n: int) implements Sized:
 fn run(x: int) -> int:
     ensure result == sizeOf(Crowd(1))
 `
-	code := `struct Crowd:
+	code := `impl Crowd:
     n: int
-    self = Crowd(self.n)
+    represents Crowd(self.n)
     invariant self.n > 0
 
     fn one() -> Crowd:
@@ -220,7 +219,7 @@ impl run(x: int) -> int:
 
 // A type holds values that stand for others without a struct of its own.
 func TestPartsThatStandForOthers(t *testing.T) {
-	spec := `type Tally(proof seen: List[int]):
+	spec := `type Tally(ghost seen: List[int]):
     fn new() -> Tally:
         ensure result.seen == []
 
@@ -253,12 +252,12 @@ type Line(state: State, sent: int):
         require self.state is Ended or self.state is Idle or len(self.state.work.seen) < 1000
         ensure self.sent == old(self).sent + 1
         ensure (self.state is Busy) == (old(self).state is Busy)
-        ensure not (old(self).state is Busy) or self.state.work.seen == old(self).state.work.seen + [x]
+        ensure old(self).state is Busy implies self.state.work.seen == old(self).state.work.seen + [x]
 
     fn stop(mut self):
         ensure self.sent == old(self).sent
         ensure not (self.state is Busy)
-        ensure not (old(self).state is Busy) or self.state == Ended(Some(old(self).state.work))
+        ensure old(self).state is Busy implies self.state == Ended(Some(old(self).state.work))
 
 fn count(s: State) -> int:
     match s:
@@ -276,11 +275,11 @@ fn run(n: int) -> int:
     require 0 <= n < 1000
     ensure result == 90332
 `
-	code := `struct Tally:
+	code := `impl Tally:
     now: int
     size: int
-    proof seen: List[int]
-    self = Tally(self.seen)
+    ghost seen: List[int]
+    represents Tally(self.seen)
     invariant 0 <= self.size == len(self.seen) and 0 <= self.now <= self.size * 1000
 
     impl new() -> Tally:
@@ -295,7 +294,7 @@ fn run(n: int) -> int:
     impl many(self) -> int:
         return self.size
 
-struct Line:
+impl Line:
     impl new() -> Line:
         return Line(Idle, 0)
 
@@ -366,7 +365,7 @@ impl run(n: int) -> int:
 }
 
 func TestListsOfValuesThatStandForOthers(t *testing.T) {
-	spec := `type Tally(proof seen: List[int]):
+	spec := `type Tally(ghost seen: List[int]):
     fn new() -> Tally:
         ensure result.seen == []
 
@@ -404,11 +403,11 @@ fn run(n: int) -> int:
     require 0 <= n < 1000
     ensure result == 21
 `
-	code := `struct Tally:
+	code := `impl Tally:
     now: int
     size: int
-    proof seen: List[int]
-    self = Tally(self.seen)
+    ghost seen: List[int]
+    represents Tally(self.seen)
     invariant 0 <= self.size == len(self.seen) and 0 <= self.now <= self.size * 1000
 
     impl new() -> Tally:
@@ -558,37 +557,9 @@ proof two(s: Bytes, at: int):
 	}
 }
 
-func TestFunctionsWithoutCodeAreNamed(t *testing.T) {
-	spec := `fn twice(xs: List[int]) -> List[int]:
-    return xs + xs
-
-fn next(n: int) -> int:
-    require n < 100
-    return n + 1
-
-private fn inner(xs: List[int]) -> List[int]:
-    return xs + xs
-
-fn even(xs: List[int]) -> bool:
-    return len(twice(xs)) % 4 == 0
-
-fn made(xs: List[int]) -> List[int]:
-    return xs + xs
-`
-	code := `impl made(xs: List[int]) -> List[int]:
-    mut out = xs.own()
-    out.append(xs)
-    return out
-`
-	r := check(t, map[string]string{"spec.sa": spec, "a.sa": code})
-	if want := []string{"twice", "even"}; !r.OK || !slices.Equal(r.Unmade, want) {
-		t.Errorf("got %v and %q", r.Diagnostics, r.Unmade)
-	}
-}
-
-// Code that calls such a function is told what is missing.
+// Code that calls a function that no code can compute is told what is missing.
 func TestMissingImplIsNamed(t *testing.T) {
-	spec := `private fn twice(xs: List[int]) -> List[int]:
+	spec := `fn twice(xs: List[int]) -> List[int]:
     return xs + xs
 
 fn size4(n: int) -> int:

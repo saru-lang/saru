@@ -17,7 +17,7 @@ import (
 
 // crowds has coroutines of every shape: they start others and wait for them,
 // take, make and free memory on other threads than those that asked for it,
-// recurse, run parallel calls, and are left for the end of a scope to wait for.
+// recurse, and are left for the end of a scope to wait for.
 const crowds = `
 type Load(name: Bytes, parts: List[List[int]], share: float, tag: u8, wide: u32, on: bool)
 type Figure = Empty | Path(points: List[int], name: Bytes) | Count(count: int)
@@ -55,7 +55,7 @@ fn made(xs: view List[int], name: Bytes, i: int, share: float, tag: u8) -> Load:
         for j in range(k * 5 + len(xs)):
             part.push(turn(xs[j % len(xs)], j + i))
         parts.push(part)
-    mut own = name.own()
+    mut own = name.clone()
     own.push(97 + i % 26)
     return Load(own, parts, share * float(i), tag, i * 1000 % 4294967296, i % 3 == 0)
 fn seen(take l: Load) -> int:
@@ -73,7 +73,7 @@ fn shaped(xs: view List[int], i: int) -> Figure:
         return Empty
     if i % 3 == 1:
         return Count(len(xs))
-    return Path(xs.own(), "line".own())
+    return Path(xs.clone(), "line".clone())
 fn sized(take s: Figure) -> int:
     match s:
         case Empty:
@@ -89,10 +89,13 @@ fn inside(i: int, n: int) -> int:
     ts = [spawn turn(i, n), spawn turn(n, i)]
     return turn(bits(i % 9), len(ts))
 fn wide(i: int, n: int) -> int:
-    parts = [parallel inside(k, n) for k in range(i % 40)]
+    mut parts: List[Coroutine[int]] = []
+    for k in range(i % 40):
+        parts.push(spawn inside(k, n))
     mut sum = i
-    for k in range(len(parts)):
-        sum = turn(sum, parts[k])
+    for _ in range(len(parts)):
+        part = parts.pop().wait()
+        sum = turn(sum, part)
     return sum
 fn half(x: float) -> float:
     return x / 2.0

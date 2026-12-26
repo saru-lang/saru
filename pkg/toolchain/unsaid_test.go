@@ -60,7 +60,7 @@ fn odd(c: int) -> int:
 fn twice(c: int) -> int:
     return odd(c) + odd(c)
 `, `
-proof all_(c: int):
+lemma all_(c: int):
     ensure twice(c) == twice(c)
     pass
 impl odd(c: int) -> int:
@@ -266,7 +266,7 @@ fn f() -> int:
 
 // What a helper is said to give is shown whether code, a proof or nothing uses it.
 func TestWrongEnsureOfAHelper(t *testing.T) {
-	for _, use := range []string{"", "proof wrong():\n    ensure g(7) < 5\n    pass\n", "fn f() -> int:\n    return g(7)\n"} {
+	for _, use := range []string{"", "lemma wrong():\n    ensure g(7) < 5\n    pass\n", "fn f() -> int:\n    return g(7)\n"} {
 		r := check(t, map[string]string{"a.sa": `fn g(n: int) -> int:
     require 0 <= n <= 1000
     ensure result > 0 and result < 5

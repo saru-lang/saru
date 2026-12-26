@@ -50,9 +50,9 @@ use std.strconv
 impl f(port: int, ms: int, web: int) -> int:
     if ms <= 0 or ms > 60000:
         return -1
-    mut address: Bytes = "127.0.0.1:".own()
+    mut address: Bytes = "127.0.0.1:".clone()
     if web == 1:
-        address = "http://127.0.0.1:".own()
+        address = "http://127.0.0.1:".clone()
     strconv.appendInt(mut address, port)
     if web == 0:
         match net.dialWithin(address, ms):

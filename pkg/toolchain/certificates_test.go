@@ -24,13 +24,13 @@ fn owner(kind: int, secret: Bytes) -> Option[x509.Private]:
     require len(secret) == 66
     ensure true
     if kind == 0:
-        return Some(x509.EdOwner(ed25519.owner(secret[:32].own())))
+        return Some(x509.EdOwner(ed25519.owner(secret[:32].clone())))
     if kind == 1:
-        return Some(x509.EcOwner(try ecdsa.owner(ecdsa.P256, secret[:32].own())))
+        return Some(x509.EcOwner(try ecdsa.owner(ecdsa.P256, secret[:32].clone())))
     if kind == 2:
-        return Some(x509.EcOwner(try ecdsa.owner(ecdsa.P384, secret[:48].own())))
+        return Some(x509.EcOwner(try ecdsa.owner(ecdsa.P384, secret[:48].clone())))
     if kind == 3:
-        mut own = secret.own()
+        mut own = secret.clone()
         own[0] = own[0] % 2
         return Some(x509.EcOwner(try ecdsa.owner(ecdsa.P521, own)))
     return Some(x509.RsaOwner(rsa.make(2048)))
@@ -40,7 +40,7 @@ fn made(s: Bytes) -> Option[Bytes]:
     ensure true
     root = try owner(s[0], s[3:69])
     site = try owner(s[1], s[69:135])
-    number = s[135:151].own()
+    number = s[135:151].clone()
     since = 1700000000
     until = 4200000000 if s[2] % 2 == 1 else 2000000000
     mut hosts: List[Bytes] = []

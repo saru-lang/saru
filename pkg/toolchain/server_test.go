@@ -38,8 +38,8 @@ fn deep(n: int) -> int:
     text = strconv.intText(n)
     r = deep(n - 1)
     return r + len(text) if r < 1000 else r
-type Site(seen: Sender[int])
-struct Site implements http.Handler:
+type Site(seen: Sender[int]) implements http.Handler
+impl Site:
     seen: Sender[int]
     fn right(self, r: http.Request, a: http.Response) -> bool:
         return a.status == 200

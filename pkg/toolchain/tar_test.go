@@ -76,12 +76,12 @@ impl f(s: Bytes) -> Bytes:
                 match take entry:
                     case Some(one):
                         if one.length < 0 or one.length >= tar.limit or not tar.isSound(one.header):
-                            return "strange".own()
+                            return "strange".clone()
                         if not one.header.kind is tar.File and one.length != 0:
-                            return "strange".own()
+                            return "strange".clone()
                         begun = to.start(one.header, one.length)
                         if begun is Err:
-                            return "not begun".own()
+                            return "not begun".clone()
                         mut data: Bytes = []
                         for _ in range(1000):
                             got = from.read(mut data, 100000)
@@ -89,11 +89,11 @@ impl f(s: Bytes) -> Bytes:
                                 break
                         wrote = to.write(data)
                         if wrote is Err:
-                            return "not written".own()
+                            return "not written".clone()
                     case None:
                         break
             case Err(_):
-                return "broken".own()
+                return "broken".clone()
     _ = to.finish()
     mut out: Bytes = []
     _ = to.to.readAt(mut out, 100000000, 0)

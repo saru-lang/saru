@@ -68,7 +68,7 @@ fn many(s: float, t: float) -> float:
     return n + aa - bb - cc - dd - ee - ff - gg - hh - ii - jj - kk - ll - mm - nn - oo - pp - qq - rr - ss - tt
 
 fn across(xs: List[float], k: float) -> List[float]:
-    mut a = xs.own()
+    mut a = xs.clone()
     mut b: List[float] = []
     mut rows: List[List[float]] = []
     for i in range(len(xs)):

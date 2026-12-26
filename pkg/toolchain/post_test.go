@@ -23,7 +23,7 @@ import (
 // first, and says what happened.
 const postman = `use std.net.smtp
 
-fn note(mut out: Bytes, what: Bytes, r: Result[Nothing, smtp.Problem]):
+fn note(mut out: Bytes, what: Bytes, r: Result[Void, smtp.Problem]):
     ensure true
     out.append(what)
     out.append(" ")

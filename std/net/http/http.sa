@@ -1,12 +1,12 @@
 use std.strconv
 use std.strings
 
-struct Request:
-    method: view Bytes
-    path: view Bytes
-    head: view Bytes
-    body: Bytes
-    at: int
+pub impl Request:
+    pub method: view Bytes
+    pub path: view Bytes
+    pub head: view Bytes
+    pub body: Bytes
+    pub at: int
 
 # Reading a request.
 
@@ -35,7 +35,7 @@ impl headEnd(s: Bytes, n: int) -> Option[int]:
         from = i + 1
     return None
 
-proof notYet(s: Bytes, i: int):
+lemma notYet(s: Bytes, i: int):
     require 0 <= i < len(s)
     require s[i] != '\n' or i < 3 or s[i - 1] != '\r' or s[i - 2] != '\n' or s[i - 3] != '\r'
     ensure i < 3 or s[i - 3:i + 1] != "\r\n\r\n"
@@ -43,7 +43,7 @@ proof notYet(s: Bytes, i: int):
         end = s[i - 3:i + 1]
         assert end[0] == s[i - 3] and end[1] == s[i - 2] and end[2] == s[i - 1] and end[3] == s[i]
 
-proof headStays(s: Bytes, a: int, b: int):
+lemma headStays(s: Bytes, a: int, b: int):
     require a <= b and headEnd(s, a) is Some
     ensure headEnd(s, b) == headEnd(s, a)
     decreases b - a
@@ -76,12 +76,12 @@ impl isHeader(line: Bytes) -> bool:
         i += 1
     return i > 0 and i < n and line[i] == ':'
 
-impl isNamed(line: Bytes, name: Bytes) -> bool:
+pub impl isNamed(line: Bytes, name: Bytes) -> bool:
     if len(name) >= len(line) - 1:
         return false
     return line[len(name)] == ':' and strings.equalFold(line[:len(name)], name)
 
-impl value(line: Bytes, name: Bytes) -> view Bytes from line:
+pub impl value(line: Bytes, name: Bytes) -> view Bytes from line:
     return trim(line[len(name) + 1:len(line) - 1])
 
 # What the header lines read so far have in them that says how to go on.
@@ -102,12 +102,12 @@ fn see(mut h: Seen, line: Bytes):
     require 0 <= h.te < 1000000
     ensure 0 <= h.length and (h.lengths > 0 or h.length == 0)
     ensure h.lengths == old(h).lengths + (1 if isNamed(line, "content-length") else 0)
-    ensure h.numbers == (old(h).numbers and (not isNamed(line, "content-length") or strconv.isNumber(value(line, "content-length"))))
-    ensure not isNamed(line, "content-length") or not h.numbers or old(h).lengths > 0 or h.length == strconv.number(value(line, "content-length"))
+    ensure h.numbers == (old(h).numbers and (isNamed(line, "content-length") implies strconv.isNumber(value(line, "content-length"))))
+    ensure isNamed(line, "content-length") implies not h.numbers or old(h).lengths > 0 or h.length == strconv.number(value(line, "content-length"))
     ensure h.length == old(h).length or isNamed(line, "content-length") and old(h).lengths == 0
     ensure h.te == old(h).te + (1 if isNamed(line, "transfer-encoding") else 0)
     ensure old(h).te == 0 or h.chunked == old(h).chunked
-    ensure not isNamed(line, "transfer-encoding") or old(h).te > 0 or h.chunked == strings.equalFold(value(line, "transfer-encoding"), "chunked")
+    ensure isNamed(line, "transfer-encoding") implies old(h).te > 0 or h.chunked == strings.equalFold(value(line, "transfer-encoding"), "chunked")
     ensure h.close == (old(h).close or isNamed(line, "connection") and strings.equalFold(value(line, "connection"), "close"))
     ensure h.waits == (old(h).waits or asksToWait(line))
     if asksToWait(line):
@@ -134,7 +134,7 @@ fn linesIn(rest: Bytes, more: bool) -> List[Bytes]:
 fn readHeaders(rest: Bytes, more: bool, mut h: Seen) -> bool:
     require len(rest) < 100000 and h == Seen(0, true, 0, 0, false, false, false)
     ensure result == all(isHeader(line) for line in linesIn(rest, more))
-    ensure not result or says(h, linesIn(rest, more))
+    ensure result implies says(h, linesIn(rest, more))
     proof:
         mut done: List[Bytes] = []
     mut left: view Bytes = rest
@@ -162,20 +162,20 @@ fn readHeaders(rest: Bytes, more: bool, mut h: Seen) -> bool:
     assert done == linesIn(rest, more)
     return true
 
-proof oneBad(done: List[Bytes], left: List[Bytes]):
+lemma oneBad(done: List[Bytes], left: List[Bytes]):
     require len(left) > 0 and not isHeader(left[0])
     ensure not all(isHeader(line) for line in done + left)
     assert (done + left)[len(done)] == left[0]
 
-proof saysMore(h: Seen, now: Seen, lines: List[Bytes], line: Bytes):
+lemma saysMore(h: Seen, now: Seen, lines: List[Bytes], line: Bytes):
     require says(h, lines) and 0 <= now.length and (now.lengths > 0 or now.length == 0)
     require now.lengths == h.lengths + (1 if isNamed(line, "content-length") else 0)
-    require now.numbers == (h.numbers and (not isNamed(line, "content-length") or strconv.isNumber(value(line, "content-length"))))
-    require not isNamed(line, "content-length") or not now.numbers or h.lengths > 0 or now.length == strconv.number(value(line, "content-length"))
+    require now.numbers == (h.numbers and (isNamed(line, "content-length") implies strconv.isNumber(value(line, "content-length"))))
+    require isNamed(line, "content-length") implies not now.numbers or h.lengths > 0 or now.length == strconv.number(value(line, "content-length"))
     require now.length == h.length or isNamed(line, "content-length") and h.lengths == 0
     require now.te == h.te + (1 if isNamed(line, "transfer-encoding") else 0)
     require h.te == 0 or now.chunked == h.chunked
-    require not isNamed(line, "transfer-encoding") or h.te > 0 or now.chunked == strings.equalFold(value(line, "transfer-encoding"), "chunked")
+    require isNamed(line, "transfer-encoding") implies h.te > 0 or now.chunked == strings.equalFold(value(line, "transfer-encoding"), "chunked")
     require now.close == (h.close or isNamed(line, "connection") and strings.equalFold(value(line, "connection"), "close"))
     require now.waits == (h.waits or asksToWait(line))
     ensure says(now, lines + [line])
@@ -192,7 +192,7 @@ proof saysMore(h: Seen, now: Seen, lines: List[Bytes], line: Bytes):
     oneMoreClose(values(lines, "connection"), value(line, "connection"))
     assert now.close == any(strings.equalFold(v, "close") for v in values(lines + [line], "connection"))
 
-proof oneMoreClose(vs: List[Bytes], v: Bytes):
+lemma oneMoreClose(vs: List[Bytes], v: Bytes):
     ensure any(strings.equalFold(u, "close") for u in vs + [v]) == (any(strings.equalFold(u, "close") for u in vs) or strings.equalFold(v, "close"))
     if any(strings.equalFold(u, "close") for u in vs + [v]):
         assert any(strings.equalFold(u, "close") for u in vs) or strings.equalFold(v, "close")
@@ -201,7 +201,7 @@ proof oneMoreClose(vs: List[Bytes], v: Bytes):
         assert all((vs + [v])[i] == vs[i] for i in range(len(vs)))
         assert not any(strings.equalFold(u, "close") for u in vs)
 
-proof oneMoreWait(lines: List[Bytes], line: Bytes):
+lemma oneMoreWait(lines: List[Bytes], line: Bytes):
     ensure any(asksToWait(l) for l in lines + [line]) == (any(asksToWait(l) for l in lines) or asksToWait(line))
     more = lines + [line]
     if any(asksToWait(l) for l in more):
@@ -211,12 +211,12 @@ proof oneMoreWait(lines: List[Bytes], line: Bytes):
         assert all(more[i] == lines[i] for i in range(len(lines)))
         assert not any(asksToWait(l) for l in lines)
 
-proof moreLengths(h: Seen, now: Seen, lines: List[Bytes], line: Bytes):
+lemma moreLengths(h: Seen, now: Seen, lines: List[Bytes], line: Bytes):
     require h.lengths == len(values(lines, "content-length")) and h.numbers == all(strconv.isNumber(v) for v in values(lines, "content-length"))
     require h.lengths == 0 or not h.numbers or h.length == strconv.number(values(lines, "content-length")[0])
     require now.lengths == h.lengths + (1 if isNamed(line, "content-length") else 0)
-    require now.numbers == (h.numbers and (not isNamed(line, "content-length") or strconv.isNumber(value(line, "content-length"))))
-    require not isNamed(line, "content-length") or not now.numbers or h.lengths > 0 or now.length == strconv.number(value(line, "content-length"))
+    require now.numbers == (h.numbers and (isNamed(line, "content-length") implies strconv.isNumber(value(line, "content-length"))))
+    require isNamed(line, "content-length") implies not now.numbers or h.lengths > 0 or now.length == strconv.number(value(line, "content-length"))
     require now.length == h.length or isNamed(line, "content-length") and h.lengths == 0
     ensure now.lengths == len(values(lines + [line], "content-length")) and now.numbers == all(strconv.isNumber(v) for v in values(lines + [line], "content-length"))
     ensure now.lengths == 0 or not now.numbers or now.length == strconv.number(values(lines + [line], "content-length")[0])
@@ -226,12 +226,12 @@ proof moreLengths(h: Seen, now: Seen, lines: List[Bytes], line: Bytes):
     else:
         assert values(lines + [line], "content-length") == oldOnes
 
-proof moreCodings(h: Seen, now: Seen, lines: List[Bytes], line: Bytes):
+lemma moreCodings(h: Seen, now: Seen, lines: List[Bytes], line: Bytes):
     require h.te == len(values(lines, "transfer-encoding"))
     require len(values(lines, "transfer-encoding")) == 0 or h.chunked == strings.equalFold(values(lines, "transfer-encoding")[0], "chunked")
     require now.te == h.te + (1 if isNamed(line, "transfer-encoding") else 0)
     require h.te == 0 or now.chunked == h.chunked
-    require not isNamed(line, "transfer-encoding") or h.te > 0 or now.chunked == strings.equalFold(value(line, "transfer-encoding"), "chunked")
+    require isNamed(line, "transfer-encoding") implies h.te > 0 or now.chunked == strings.equalFold(value(line, "transfer-encoding"), "chunked")
     ensure now.te == len(values(lines + [line], "transfer-encoding"))
     ensure len(values(lines + [line], "transfer-encoding")) == 0 or now.chunked == strings.equalFold(values(lines + [line], "transfer-encoding")[0], "chunked")
     oldOnes = values(lines, "transfer-encoding")
@@ -325,17 +325,17 @@ impl taken(at: bodies.Stage, s: Bytes) -> Taken:
             assert b == bodies.body(bodies.Over)
     return Short
 
-proof bodyEq(b: bodies.Body):
+lemma bodyEq(b: bodies.Body):
     ensure b == bodies.body(b.stage)
     pass
 
-proof bodyStage(b: bodies.Body, at: bodies.Stage):
+lemma bodyStage(b: bodies.Body, at: bodies.Stage):
     require b == bodies.body(at)
     ensure b.stage == at
     pass
 
 # Reads the head of the request at the start of what a connection has sent.
-impl parseOpening(s: Bytes, at: int) -> Opening:
+pub impl parseOpening(s: Bytes, at: int) -> Opening:
     mut most = len(s)
     if most > headLimit:
         most = headLimit
@@ -360,13 +360,13 @@ impl parseOpening(s: Bytes, at: int) -> Opening:
         return Refused(400)
     return readOpening(s, end, lineEnd + 1, lineEnd < len(head), first.value, at)
 
-proof openingByLines(s: Bytes, most: int, end: int, lines: List[Bytes], line: Bytes, at: int):
+lemma openingByLines(s: Bytes, most: int, end: int, lines: List[Bytes], line: Bytes, at: int):
     require most == (len(s) if len(s) < headLimit else headLimit) and headEnd(s, most) == Some(end)
     require strings.split(s[:end - 3], '\n') == [line] + lines
     ensure parseOpening(s, at) == openingOf(s, end, lines, strings.split(line, ' '), at)
     assert strings.split(s[:end - 3], '\n')[1:] == lines
 
-proof openingBounds(s: Bytes, at: int):
+lemma openingBounds(s: Bytes, at: int):
     require parseOpening(s, at) is Opened
     ensure 4 <= parseOpening(s, at).next <= len(s) and parseOpening(s, at).request.body == ""
     ensure isPositive(parseOpening(s, at).body)
@@ -391,7 +391,7 @@ fn isPositive(at: bodies.Stage) -> bool:
             return true
 
 # A body of a known length is its first n bytes.
-proof sizedTaken(n: int, s: Bytes):
+lemma sizedTaken(n: int, s: Bytes):
     require 0 <= n
     ensure taken(bodies.sized(n), s) == (All(s[:n], n) if len(s) >= n else Short)
     decreases n
@@ -412,7 +412,7 @@ proof sizedTaken(n: int, s: Bytes):
             assert s[:n] == [s[0]] + rest[:n - 1]
 
 # Finds the request at the start of what a connection has sent.
-impl parse(s: Bytes, at: int) -> Message:
+pub impl parse(s: Bytes, at: int) -> Message:
     o = parseOpening(s, at)
     match o:
         case Incomplete:
@@ -463,7 +463,7 @@ impl asksToWait(line: Bytes) -> bool:
         return false
     return strings.equalFold(value(line, "expect"), "100-continue")
 
-impl isWaiting(s: Bytes, at: int) -> bool:
+pub impl isWaiting(s: Bytes, at: int) -> bool:
     o = parseOpening(s, at)
     match o:
         case Opened(_, next, _, _, _, waits):
@@ -474,7 +474,7 @@ impl isWaiting(s: Bytes, at: int) -> bool:
         case _:
             return false
 
-impl headers(r: Request) -> List[textproto.Header]:
+pub impl headers(r: Request) -> List[textproto.Header]:
     mut text: Bytes = []
     if r.head != "":
         text.append(r.head)
@@ -491,7 +491,7 @@ impl headers(r: Request) -> List[textproto.Header]:
         case Err(_):
             return []
 
-impl header(r: Request, name: Bytes) -> Option[Bytes]:
+pub impl header(r: Request, name: Bytes) -> Option[Bytes]:
     lines = strings.split(r.head, '\n')
     mut i = 0
     while i < len(lines):
@@ -501,19 +501,19 @@ impl header(r: Request, name: Bytes) -> Option[Bytes]:
         if isNamed(lines[i], name):
             proof:
                 valuesFirst(lines, name, i)
-            return Some(value(lines[i], name).own())
+            return Some(value(lines[i], name).clone())
         i += 1
     proof:
         valuesNone(lines, name, len(lines))
     return None
 
-proof valuesOne(line: Bytes, rest: List[Bytes], name: Bytes):
-    ensure not isNamed(line, name) or values([line] + rest, name) == [value(line, name)] + values(rest, name)
+lemma valuesOne(line: Bytes, rest: List[Bytes], name: Bytes):
+    ensure isNamed(line, name) implies values([line] + rest, name) == [value(line, name)] + values(rest, name)
     ensure isNamed(line, name) or values([line] + rest, name) == values(rest, name)
-    ensure not isNamed(line, name) or values([line], name) == [value(line, name)]
+    ensure isNamed(line, name) implies values([line], name) == [value(line, name)]
     pass
 
-proof valuesJoin(a: List[Bytes], b: List[Bytes], name: Bytes):
+lemma valuesJoin(a: List[Bytes], b: List[Bytes], name: Bytes):
     ensure values(a + b, name) == values(a, name) + values(b, name)
     decreases len(a)
     if len(a) == 0:
@@ -531,7 +531,7 @@ proof valuesJoin(a: List[Bytes], b: List[Bytes], name: Bytes):
             assert values(a, name) == values(a[1:], name)
             assert values(a + b, name) == values(a[1:] + b, name)
 
-proof valuesNone(lines: List[Bytes], name: Bytes, n: int):
+lemma valuesNone(lines: List[Bytes], name: Bytes, n: int):
     require 0 <= n <= len(lines)
     require all(not isNamed(lines[k], name) for k in range(n))
     ensure values(lines[:n], name) == []
@@ -543,7 +543,7 @@ proof valuesNone(lines: List[Bytes], name: Bytes, n: int):
         assert not isNamed(lines[n - 1], name)
         assert values([lines[n - 1]], name) == []
 
-proof valuesFirst(lines: List[Bytes], name: Bytes, i: int):
+lemma valuesFirst(lines: List[Bytes], name: Bytes, i: int):
     require 0 <= i < len(lines)
     require all(not isNamed(lines[k], name) for k in range(i))
     require isNamed(lines[i], name)
@@ -554,14 +554,14 @@ proof valuesFirst(lines: List[Bytes], name: Bytes, i: int):
     valuesOne(lines[i], lines[i + 1:], name)
     assert values(lines, name) == [value(lines[i], name)] + values(lines[i + 1:], name)
 
-impl cookie(r: Request, name: Bytes) -> Option[Bytes]:
+pub impl cookie(r: Request, name: Bytes) -> Option[Bytes]:
     match header(r, "cookie"):
         case Some(cookies):
             return cookiejar.find(cookies, name)
         case None:
             return None
 
-impl reason(status: int) -> view Bytes:
+pub impl reason(status: int) -> view Bytes:
     if status == 200:
         return "OK"
     if status == 201:
@@ -632,7 +632,7 @@ impl reason(status: int) -> view Bytes:
         return "HTTP Version Not Supported"
     return "Other"
 
-impl kindText(k: Kind) -> Bytes:
+pub impl kindText(k: Kind) -> Bytes:
     match k:
         case Plain:
             return "text/plain; charset=utf-8"
@@ -641,7 +641,7 @@ impl kindText(k: Kind) -> Bytes:
         case Html:
             return "text/html; charset=utf-8"
         case Other(name):
-            return name.own()
+            return name.clone()
 
 fn appendHeaderLines(mut out: Bytes, hs: List[textproto.Header], n: int):
     require 0 <= n <= len(hs)
@@ -658,7 +658,7 @@ fn appendHeaderLines(mut out: Bytes, hs: List[textproto.Header], n: int):
         out.append("\r\n")
         i += 1
 
-proof headerLineNext(hs: List[textproto.Header], n: int):
+lemma headerLineNext(hs: List[textproto.Header], n: int):
     require 0 < n <= len(hs)
     ensure headerLines(hs, n) == headerLines(hs, n - 1) + hs[n - 1].name + ": " + hs[n - 1].value + "\r\n"
     pass
@@ -696,12 +696,12 @@ fn appendResponse(mut out: Bytes, r: Response, keep: bool, bare: bool):
     if not bare and not hasNoBody(r.status):
         out.append(r.body)
 
-impl write(r: Response, keep: bool, bare: bool) -> Bytes:
+pub impl write(r: Response, keep: bool, bare: bool) -> Bytes:
     mut out: Bytes = []
     appendResponse(mut out, r, keep, bare)
     return out
 
-impl writeStart(r: Response, keep: bool, chunks: bool) -> Bytes:
+pub impl writeStart(r: Response, keep: bool, chunks: bool) -> Bytes:
     mut length: view Bytes = ""
     if chunks:
         length = "Transfer-Encoding: chunked\r\n"
@@ -722,7 +722,7 @@ impl writeStart(r: Response, keep: bool, chunks: bool) -> Bytes:
         startIs(r, length, keep)
     return out
 
-proof startIs(r: Response, length: Bytes, keep: bool):
+lemma startIs(r: Response, length: Bytes, keep: bool):
     ensure headText(r, length, keep) == "HTTP/1.1 " + strconv.intText(r.status) + " " + reason(r.status) + "\r\n"
         + ("" if hasNoBody(r.status) else "Content-Type: " + kindText(r.kind) + "\r\n")
         + ("" if hasNoBody(r.status) else length)
@@ -731,7 +731,7 @@ proof startIs(r: Response, length: Bytes, keep: bool):
 
 # The log.
 
-proof boundOfBytes():
+lemma boundOfBytes():
     ensure bound(6) == 281474976710656 and bound(7) == 72057594037927936
     assert bound(3) == 16777216
     assert bound(6) == 281474976710656
@@ -754,7 +754,7 @@ fn appendLow(mut out: Bytes, n: int):
         out.push(left % 256)
         left = left // 256
 
-proof lowFirst(n: int, count: int):
+lemma lowFirst(n: int, count: int):
     require count > 0
     ensure lowBytes(n, count) == [n % 256] + lowBytes(n // 256, count - 1)
     pass
@@ -782,24 +782,24 @@ fn firstSeven(s: Bytes) -> int:
 fn holdsFrom(s: Bytes, i: int, n: int) -> bool:
     return n == fromBytes(s[i:], 7 - i) and 0 <= n < bound(7 - i)
 
-proof nothingRead(s: Bytes):
+lemma nothingRead(s: Bytes):
     ensure holdsFrom(s, 7, 0)
     pass
 
-proof allRead(s: Bytes, n: int):
+lemma allRead(s: Bytes, n: int):
     require holdsFrom(s, 0, n)
     ensure n == fromBytes(s, 7) and 0 <= n < 72057594037927936
     boundOfBytes()
     assert s[0:] == s
 
-proof oneMoreByte(s: Bytes, i: int, n: int):
+lemma oneMoreByte(s: Bytes, i: int, n: int):
     require 0 < i <= 7 and 7 <= len(s) and holdsFrom(s, i, n) and 0 <= s[i - 1] < 256
     ensure holdsFrom(s, i - 1, s[i - 1] + 256 * n) and 0 <= n < 281474976710656
     boundOfBytes()
     boundGrows(7 - i, 6)
     assert s[i - 1:][1:] == s[i:] and s[i - 1:][0] == s[i - 1]
 
-proof boundGrows(a: int, b: int):
+lemma boundGrows(a: int, b: int):
     require a <= b
     ensure 1 <= bound(a) <= bound(b)
     decreases b
@@ -823,6 +823,8 @@ fn appendRecord(mut log: Bytes, s: Bytes, at: int):
     appendLow(mut log, checksumFrom(s, at))
     log.append(s)
 
+pub impl onlyLooks(r: Request) -> bool
+
 impl logStart(file: Bytes) -> Option[int]:
     if len(file) < 7:
         return Some(0)
@@ -841,7 +843,7 @@ impl wholeRecord(log: Bytes) -> Option[int]:
         return None
     return Some(21 + n)
 
-proof lowLength(n: int, count: int):
+lemma lowLength(n: int, count: int):
     require 0 <= count
     ensure len(lowBytes(n, count)) == count
     decreases count
@@ -849,7 +851,7 @@ proof lowLength(n: int, count: int):
         lowLength(n // 256, count - 1)
 
 # Reading a number gives back what was written.
-proof readLow(n: int, count: int, more: Bytes):
+lemma readLow(n: int, count: int, more: Bytes):
     require 0 <= count and 0 <= n < bound(count)
     ensure fromBytes(lowBytes(n, count) + more, count) == n
     decreases count
@@ -858,7 +860,7 @@ proof readLow(n: int, count: int, more: Bytes):
         assert (lowBytes(n, count) + more)[1:] == lowBytes(n // 256, count - 1) + more
         assert (lowBytes(n, count) + more)[0] == n % 256
 
-proof readsPrefix(s: Bytes, more: Bytes, count: int):
+lemma readsPrefix(s: Bytes, more: Bytes, count: int):
     require count <= len(s)
     ensure fromBytes(s + more, count) == fromBytes(s, count)
     decreases count
@@ -866,13 +868,13 @@ proof readsPrefix(s: Bytes, more: Bytes, count: int):
         assert (s + more)[1:] == s[1:] + more
         readsPrefix(s[1:], more, count - 1)
 
-proof checksumRange(s: Bytes, start: int, n: int):
+lemma checksumRange(s: Bytes, start: int, n: int):
     ensure 0 <= checksum(s, start, n) < 2147483647
     decreases n
     pass
 
 # A log that begins with a record says so, whatever follows.
-proof recordReads(s: Bytes, at: int, more: Bytes):
+lemma recordReads(s: Bytes, at: int, more: Bytes):
     require 0 < len(s) < 0x100000000000000 and 0 <= at < time
     ensure wholeRecord(record(s, at) + more) == Some(21 + len(s))
     ensure (record(s, at) + more)[21 + len(s):] == more
@@ -893,12 +895,12 @@ proof recordReads(s: Bytes, at: int, more: Bytes):
     readLow(at, 7, c + s + more)
     readLow(sum, 7, s + more)
 
-proof middle(before: Bytes, s: Bytes, after: Bytes, n: int):
+lemma middle(before: Bytes, s: Bytes, after: Bytes, n: int):
     require n == len(before)
     ensure (before + s + after)[n:n + len(s)] == s
     pass
 
-proof inOrder(a: Bytes, b: Bytes, c: Bytes, s: Bytes, more: Bytes):
+lemma inOrder(a: Bytes, b: Bytes, c: Bytes, s: Bytes, more: Bytes):
     require len(a) == 7 and len(b) == 7 and len(c) == 7
     ensure a + b + c + s + more == a + (b + c + s + more)
     ensure (a + b + c + s + more)[7:] == b + c + s + more and b + c + s + more == b + (c + s + more)
@@ -916,7 +918,7 @@ proof inOrder(a: Bytes, b: Bytes, c: Bytes, s: Bytes, more: Bytes):
     assert allOfIt[21 + len(s):] == more
 
 # What follows a whole record does not change it.
-proof recordStays(log: Bytes, more: Bytes):
+lemma recordStays(log: Bytes, more: Bytes):
     require wholeRecord(log) is Some
     ensure wholeRecord(log + more) == wholeRecord(log) and wholeRecord(log).value <= len(log)
     ensure (log + more)[21:wholeRecord(log).value] == log[21:wholeRecord(log).value]
@@ -937,12 +939,12 @@ proof recordStays(log: Bytes, more: Bytes):
     assert wholeRecord(log + more) == Some(21 + n)
 
 # What is cut off a list that begins with a begins with a too.
-proof cutAfter(a: Bytes, b: Bytes, cut: int):
+lemma cutAfter(a: Bytes, b: Bytes, cut: int):
     require len(a) <= cut <= len(a + b)
     ensure (a + b)[:cut] == a + (a + b)[len(a):cut]
     pass
 
-proof cutRecordReads(s: Bytes, at: int, cut: int):
+lemma cutRecordReads(s: Bytes, at: int, cut: int):
     require len(s) <= headLimit + bodyLimit and 0 <= at < time and 0 <= cut < len(record(s, at))
     ensure wholeRecord(record(s, at)[:cut]) is None
     lowLength(len(s), 7)

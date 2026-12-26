@@ -2,6 +2,7 @@ package format
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -10,15 +11,17 @@ import (
 // the lines that belong to it.
 type declaration struct {
 	span
-	word    string // what it is: use, const, type, struct, fn, impl, proof, law and so on
+	word    string // what it is: use, const, type, storage, fn, impl, proof, lemma, law and so on
 	name    string
-	private bool
+	public  bool // whether pub stands before it
 	members []*declaration
 	was     int // its place in the file
 }
 
 // shown is how a message calls it.
-func (d *declaration) shown() string { return strings.TrimSpace(d.word + " " + d.name) }
+func (d *declaration) shown() string {
+	return strings.TrimSpace(strings.TrimSuffix(d.word, " of a type") + " " + d.name)
+}
 
 func (d *declaration) is(words ...string) bool { return slices.Contains(words, d.word) }
 
@@ -26,7 +29,7 @@ func (d *declaration) is(words ...string) bool { return slices.Contains(words, d
 func (t *text) declarations() []*declaration {
 	out := t.within(span{0, len(t.Words) - 1}, 0)
 	for _, d := range out {
-		if d.is("type", "struct", "interface") {
+		if d.is("type", storage, "interface") {
 			d.members = t.within(d.span, 1)
 			for _, m := range d.members {
 				m.name = d.name + "." + m.name
@@ -34,6 +37,18 @@ func (t *text) declarations() []*declaration {
 		}
 	}
 	return out
+}
+
+// storage is the word for the impl of a type.
+const storage = "impl of a type"
+
+// stores says whether the impl whose name is at this place is that of a type.
+func (t *text) stores(at int) bool {
+	at++
+	if b := t.Brackets[at]; b != nil && t.Words[at].Text == "[" {
+		at = b.Close + 1
+	}
+	return at >= len(t.Words) || t.Words[at].Text != "("
 }
 
 func (t *text) within(s span, depth int) []*declaration {
@@ -49,7 +64,7 @@ func (t *text) within(s span, depth int) []*declaration {
 		out = append(out, d)
 		at := i
 		word := func() string { return t.Words[min(at, len(t.Words)-1)].Text }
-		if d.private = word() == "private"; d.private {
+		if d.public = word() == "pub"; d.public {
 			at++
 		}
 		if d.word = word(); d.word == "extern" {
@@ -61,15 +76,18 @@ func (t *text) within(s span, depth int) []*declaration {
 			at++
 			d.word = word()
 		}
-		if at++; depth > 0 && d.word == "proof" && at+1 < len(t.Words) && t.Words[at+1].Text == ":" {
+		if at++; d.word == "ghost" && word() == "fn" {
+			at++
+			d.word = "fn"
+		} else if depth > 0 && !d.is("fn", "impl", "proof", "lemma", "law", "invariant", "represents", "ghost") {
 			d.word = "field"
-		} else if depth > 0 && !d.is("fn", "impl", "proof", "law", "invariant") {
+			at--
+		} else if d.word == "ghost" {
 			d.word = "field"
-			if at--; word() == "self" {
-				d.word = "self"
-			}
+		} else if depth == 0 && d.word == "impl" && t.stores(at) {
+			d.word = storage
 		}
-		if d.is("invariant", "self") {
+		if d.is("invariant", "represents") {
 			continue
 		}
 		for d.name = word(); at+2 < len(t.Words) && t.Words[at+1].Text == "."; {
@@ -86,7 +104,7 @@ func (t *text) mentions(d *declaration) []string {
 	var out []string
 	from := d.a
 	for _, m := range d.members {
-		if m.is("fn", "impl", "proof", "law") {
+		if m.is("fn", "impl", "proof", "lemma", "law") {
 			out = append(out, t.spoken(span{from, m.a})...)
 			from = m.a
 		}
@@ -136,18 +154,20 @@ func (t *text) called(i int) bool {
 
 // promises is what spec.sa says of the order of the other files.
 type promises struct {
+	spec bool              // whether the file at hand is spec.sa itself, which nothing but made is known of
+	made map[string]bool   // the functions of which the other files have an impl, and whether with pub
 	at   map[string]int    // the place of each fn, type and law, and of each method
 	host map[string]string // the declaration that each law stands below, if any
 }
 
 // sorted gives the declarations of a file in their order. That of spec.sa,
-// where by is nil, comes with what is asked of the other files. Where no rule
+// comes with what is asked of the other files. Where no rule
 // says what comes first, the author does.
 func (t *text) sorted(ds []*declaration, by *promises) ([]*declaration, *promises) {
 	s := &sorter{text: t, by: by, named: map[string]*declaration{}, placed: map[*declaration]bool{}, helps: map[*declaration]bool{},
 		laws: map[*declaration][]*declaration{}, host: map[*declaration]*declaration{}, spoken: map[*declaration][]string{}}
 	s.sort(ds)
-	if by == nil {
+	if by.spec {
 		by = promised(s.out, s.host)
 	}
 	for _, d := range s.out {
@@ -166,9 +186,9 @@ func (s *sorter) members(d *declaration, by *promises) {
 		switch at, ok := by.at[m.name]; {
 		case m.is("field"):
 			return -2
-		case m.is("self", "invariant"):
+		case m.is("represents", "invariant"):
 			return -1
-		case ok && !m.is("proof"):
+		case ok && !m.is("proof", "lemma"):
 			return at
 		}
 		return nowhere
@@ -205,14 +225,14 @@ func (s *sorter) sort(ds []*declaration) {
 		return slices.Compare(strings.Split(a.name, "."), strings.Split(b.name, "."))
 	})
 	s.out = append(uses, pick("const")...)
-	types := pick("type", "struct", "interface")
+	types := pick("type", storage, "interface")
 	for _, d := range ds {
-		if d.is("fn", "law", "proof", "type", "struct", "interface") {
+		if d.is("fn", "law", "proof", "lemma", "type", storage, "interface") {
 			s.named[d.name] = d
 		}
 	}
-	if s.by != nil {
-		s.code(types, pick("impl", "fn", "proof"))
+	if !s.by.spec {
+		s.code(types, pick("impl", "fn", "proof", "lemma"))
 		return
 	}
 	for _, d := range types {
@@ -221,13 +241,17 @@ func (s *sorter) sort(ds []*declaration) {
 		}
 	}
 	fns := pick("fn")
+	// Where nothing is for others, as in a program, all functions are alike.
+	exports := slices.ContainsFunc(ds, func(d *declaration) bool { return d.public }) || slices.Contains(slices.Collect(maps.Values(s.by.made)), true)
 	for _, d := range fns {
-		s.helps[d] = d.private
+		used := slices.ContainsFunc(slices.Concat(types, fns), func(u *declaration) bool { return u != d && slices.Contains(s.mentions(u), d.name) })
+		_, done := s.by.made[d.name]
+		s.helps[d] = exports && used && !d.public && !done
 	}
 	// Without the laws, first, to know what the last is that each mentions.
 	start := len(s.out)
 	s.place(types)
-	s.place(slices.DeleteFunc(slices.Clone(fns), func(d *declaration) bool { return d.private }))
+	s.place(slices.DeleteFunc(slices.Clone(fns), func(d *declaration) bool { return s.helps[d] }))
 	at := map[*declaration]int{}
 	for i, d := range s.out {
 		at[d] = i
@@ -247,7 +271,7 @@ func (s *sorter) sort(ds []*declaration) {
 	}
 	s.out, s.placed = s.out[:start], map[*declaration]bool{}
 	s.place(types)
-	s.place(slices.DeleteFunc(slices.Clone(fns), func(d *declaration) bool { return d.private }))
+	s.place(slices.DeleteFunc(slices.Clone(fns), func(d *declaration) bool { return s.helps[d] }))
 	s.place(slices.DeleteFunc(laws, func(l *declaration) bool { return s.host[l] != nil }))
 	s.place(fns)
 }
@@ -267,7 +291,7 @@ func (s *sorter) code(types, rest []*declaration) {
 	follow(rest)
 	code := map[string]*declaration{}
 	for _, d := range slices.Concat(types, rest) {
-		if d.is("struct", "impl") {
+		if d.is(storage, "impl") {
 			code[d.name] = d
 		}
 	}
@@ -347,6 +371,15 @@ func (t *text) cases(d *declaration) []string {
 		}
 	}
 	return out
+}
+
+// makes notes the functions that a file has an impl of.
+func (t *text) makes(made map[string]bool) {
+	for _, d := range t.declarations() {
+		if d.is("impl") {
+			made[d.name] = d.public
+		}
+	}
 }
 
 // promised says what spec.sa asks of the other files, from its declarations in

@@ -72,7 +72,7 @@ fn shown(mut out: Bytes, t: Tree):
 
 impl f(s: Bytes) -> Bytes:
     mut out: Bytes = []
-    t = Fork("top", [Leaf(3), Fork(s.own(), [Leaf(1)]), Fork("c", [])])
+    t = Fork("top", [Leaf(3), Fork(s.clone(), [Leaf(1)]), Fork("c", [])])
     match named(t, s):
         case Some(kid):
             shown(mut out, kid)
@@ -83,7 +83,7 @@ impl f(s: Bytes) -> Bytes:
             many.push(first(t))
             for i in range(len(many)):
                 shown(mut out, many[i])
-            again = kid.own()
+            again = kid.clone()
             if again == kid and again != inner:
                 out.append(" same")
         case None:
@@ -105,7 +105,7 @@ impl f(s: Bytes) -> Bytes:
     match found(qs, "a"):
         case Some(n):
             out.append(n)
-            kept = n.own()
+            kept = n.clone()
             out.append(kept)
         case None:
             pass
@@ -144,7 +144,7 @@ func TestViewsOfRecordsEnd(t *testing.T) {
 			t.Errorf("%s\ngives %v", x.code, r.Diagnostics)
 		}
 	}
-	r := check(t, map[string]string{"spec.sa": "type Box(key: Bytes, n: int)\n\nfn g(s: Bytes) -> Box:\n    ensure true\n", "a.sa": "impl g(s: Bytes) -> view Box from s:\n    b = Box(s.own(), 1)\n    return b\n"})
+	r := check(t, map[string]string{"spec.sa": "type Box(key: Bytes, n: int)\n\nfn g(s: Bytes) -> Box:\n    ensure true\n", "a.sa": "impl g(s: Bytes) -> view Box from s:\n    b = Box(s.clone(), 1)\n    return b\n"})
 	if len(r.Diagnostics) == 0 || !strings.Contains(r.Diagnostics[0].Message, "freed here") {
 		t.Error(r.Diagnostics)
 	}

@@ -18,7 +18,7 @@ use std.os.exec
 use std.strings
 
 fn shell(line: Bytes, input: Bytes) -> Result[exec.Output, errors.Problem]:
-    c = exec.command("sh", ["-c", line.own(), "sh", "two words", ""])
+    c = exec.command("sh", ["-c", line.clone(), "sh", "two words", ""])
     return exec.run(c, input)
 
 fn code(out: Result[exec.Output, errors.Problem]) -> int:

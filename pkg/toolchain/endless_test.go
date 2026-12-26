@@ -14,8 +14,8 @@ const sources = `interface Source:
     fn next(mut self) -> Option[int]:
         ensure true
     fn width(self) -> int
-type Three(left: int)
-struct Three implements Source:
+type Three(left: int) implements Source
+impl Three:
     fn next(mut self) -> Option[int]:
         if self.left <= 0:
             return None
@@ -23,8 +23,8 @@ struct Three implements Source:
         return Some(self.left)
     fn width(self) -> int:
         return 3
-type Same(n: int)
-struct Same implements Source:
+type Same(n: int) implements Source
+impl Same:
     fn next(self) -> Option[int]:
         return Some(self.n)
     fn width(self) -> int:
@@ -182,20 +182,20 @@ type Row = List[int] implements Store:
 fn stored(x: int) -> n: int:
     ensure n == 4 or x < 1 or 99 < x
 `
-	const code = `struct One:
+	const code = `impl One:
     impl put(mut self, x: int) -> bool:
         self.x = x
         return x < 100
-struct Any:
+impl Any:
     impl put(self, x: int) -> bool:
         return x < 100
-struct Two:
+impl Two:
     fn put(mut self, x: int) -> bool:
         self.y = x
         return x < 100
-struct Row:
+impl Row:
     items: List[int]
-    self = self.items
+    represents self.items
     impl new() -> Row:
         return Row([])
     fn put(mut self, x: int) -> bool:
@@ -223,7 +223,7 @@ impl stored(x: int) -> int:
 		{"as they are", "", "", ""},
 		{"that ask for more", "ensure self.x == x\n", "require x < 5\n        ensure self.x == x\n", "cannot add a require"},
 		{"of nobody", "fn put(self, x: int) -> bool\n", "fn put(self, x: int) -> bool\n    fn odd(self) -> bool\n", "odd"},
-		{"without a struct", "type Row = List[int] implements Store:\n", "type Bare = List[int] implements Store\ntype Row = List[int] implements Store:\n", "Bare needs a struct"},
+		{"without a struct", "type Row = List[int] implements Store:\n", "type Bare = List[int] implements Store\ntype Row = List[int] implements Store:\n", "Bare needs an impl"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ds := check(t, map[string]string{"spec.sa": strings.Replace(spec, c.spec, c.code, 1), "a.sa": code}).Diagnostics

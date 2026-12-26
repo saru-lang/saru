@@ -24,7 +24,7 @@ func TestErrorsAreProved(t *testing.T) {
 		"a value and both failures": `
 fn sum(xs: List[int]) -> r: Result[int, Problem]:
     ensure len(xs) == 0 or xs[0] > 9 or xs[0] < -99 or r == Ok(xs[0] + 1)
-    ensure not (len(xs) > 0 and xs[0] > 9) or r is Err and r.why is TooBig and r.why.by == xs[0] - 9
+    ensure len(xs) > 0 and xs[0] > 9 implies r is Err and r.why is TooBig and r.why.by == xs[0] - 9
     if len(xs) == 0:
         return Err(Missing)
     x = try small(xs[0])
@@ -38,7 +38,7 @@ fn next(xs: List[int]) -> r: Option[int]:
     return Some(x + 1)`,
 		"within a larger expression, from left to right": `
 fn both(x: int, y: int) -> r: Result[int, Problem]:
-    ensure not (x > 9 and x > y) or r == Err(TooBig(x - 9))
+    ensure x > 9 and x > y implies r == Err(TooBig(x - 9))
     ensure x > 9 or y > 9 or x < -99 or y < -99 or r == Ok(x - y)
     return Ok(try small(x) - try small(y))`,
 		"one try in another": `
@@ -47,7 +47,7 @@ fn twice(x: int) -> r: Result[int, Problem]:
     return Ok(try small(try small(x) + 1))`,
 		"in the parts of an if": `
 fn chosen(x: int, y: int) -> r: Result[int, Problem]:
-    ensure not (0 < x < 9) or r == Ok(x)
+    ensure 0 < x < 9 implies r == Ok(x)
     return Ok(try small(x)) if x > 0 else Ok(try small(y))`,
 		"as a condition": `
 fn even(x: int) -> r: Result[int, Problem]:
@@ -69,7 +69,7 @@ fn all1(xs: List[int]) -> r: Result[int, Problem]:
     return Ok(len(xs))`,
 		"in the range of a loop": `
 fn count(xs: List[int]) -> r: Option[int]:
-    ensure not (len(xs) > 0 and 0 <= xs[0]) or r == Some(xs[0])
+    ensure len(xs) > 0 and 0 <= xs[0] implies r == Some(xs[0])
     mut n = 0
     for i in range(try head(xs)):
         invariant n == i
@@ -98,7 +98,7 @@ fn third(xs: List[int]) -> r: Option[int]:
     zs = try rest(ys)
     return head(zs)`,
 		"a success that says nothing": `
-fn check(x: int) -> r: Result[Nothing, Problem]:
+fn check(x: int) -> r: Result[Void, Problem]:
     ensure (r is Ok) == (x > 0) and (r == Ok) == (x > 0)
     return Ok if x > 0 else Err(Missing)
 fn twice(x: int, y: int) -> r: Result[int, Problem]:
@@ -108,7 +108,7 @@ fn twice(x: int, y: int) -> r: Result[int, Problem]:
     return Ok(x - y)
 fn told(x: int) -> r: int:
     ensure r == (1 if x > 0 else 0)
-    all1: List[Result[Nothing, Problem]] = [check(x), Ok]
+    all1: List[Result[Void, Problem]] = [check(x), Ok]
     match all1[0]:
         case Ok:
             return 1
@@ -120,7 +120,7 @@ fn first[T, E](r: Result[T, E], other: T) -> T:
             return value.clone()
         case Err(_):
             return other.clone()
-fn passed(x: int) -> r: Result[Nothing, Problem]:
+fn passed(x: int) -> r: Result[Void, Problem]:
     done = try check(x)
     return Ok(first(check(x), done))`,
 		"in lists and records": `
@@ -174,7 +174,7 @@ fn two(mut xs: List[int]) -> r: Option[int]:
 fn plus(x: int) -> Result[int, Problem]:
     y = try small(x)
     return small(y + 1)
-proof small9(x: int):
+lemma small9(x: int):
     require plus(x) is Ok
     ensure plus(x) == Ok(x + 1)
     match small(x):
@@ -182,7 +182,7 @@ proof small9(x: int):
             assert y == x
         case Err(_):
             pass
-proof whole(r: Result[int, Problem]):
+lemma whole(r: Result[int, Problem]):
     require r is Ok
     ensure r == Ok(r.value)
     pass`,
@@ -272,7 +272,7 @@ fn f(x: int) -> Result[int, Problem]:
 		{"a promise", "", `fn f(x: int) -> Result[int, Problem]:
     ensure try small(x) == x
     return Ok(x)`, "try", ""},
-		{"a proof", "", `proof f(x: int):
+		{"a proof", "", `lemma f(x: int):
     ensure x == x
     y = try small(x)
     assert y == y`, "try", ""},
@@ -288,7 +288,7 @@ fn f(xs: List[int]) -> Option[List[int]]:
             return 0
         case TooBig(by):
             return by`, "unproved", "the value is Err"},
-		{"the value of an Err is no value", law, `proof same(a: Result[int, Problem], b: Result[int, Problem]):
+		{"the value of an Err is no value", law, `lemma same(a: Result[int, Problem], b: Result[int, Problem]):
     require a is Err and b is Err
     ensure a.value == b.value
     pass
@@ -331,12 +331,12 @@ fn check(x: int) -> Result[Done, Problem]:
     return Ok(Done)
 fn f(x: int) -> Result[int, Problem]:
     try check(x)
-    return Ok(x)`, "unused-result", "Result[Nothing, E]"},
-		{"Nothing as a value", "", `fn f(x: int) -> Result[Nothing, Problem]:
-    return Ok(Nothing)`, "syntax", "Ok alone"},
-		{"Nothing as a case", "", `fn f(r: Result[Nothing, Problem]) -> bool:
-    return r is Ok and r.value is Nothing`, "syntax", "Ok alone"},
-		{"a name for nothing", "", `fn f(r: Result[Nothing, Problem]) -> bool:
+    return Ok(x)`, "unused-result", "Result[Void, E]"},
+		{"Void as a value", "", `fn f(x: int) -> Result[Void, Problem]:
+    return Ok(Void)`, "syntax", "Ok alone"},
+		{"Void as a case", "", `fn f(r: Result[Void, Problem]) -> bool:
+    return r is Ok and r.value is Void`, "syntax", "Ok alone"},
+		{"a name for nothing", "", `fn f(r: Result[Void, Problem]) -> bool:
     match r:
         case Ok(_):
             return true
@@ -352,13 +352,13 @@ fn f(x: int) -> Result[int, Problem]:
             return true
         case Err(_):
             return false`, "type", "1 fields"},
-		{"a type named Nothing", "", `type Nothing(x: int)`, "reserved", "belongs to the language"},
+		{"a type named Void", "", `type Void(x: int)`, "reserved", "belongs to the language"},
 		{"a missing case", "", `fn f(x: int) -> int:
     match small(x):
         case Ok(y):
             return y`, "missing-case", "Err"},
 		{"a name of the language", "", `type Result(x: int)`, "reserved", "belongs to the language"},
-		{"a case of the language", "", `type Found = Some(x: int) | Nothing`, "reserved", "belongs to the language"},
+		{"a case of the language", "", `type Found = Some(x: int) | Void`, "reserved", "belongs to the language"},
 		{"a function named Ok", "", `fn Ok(x: int) -> int:
     return x`, "reserved", "belongs to the language"},
 		{"a variable named try", "", `fn f(x: int) -> int:
@@ -467,7 +467,7 @@ impl failures(xs: List[int]) -> List[int]:
 
 // A Result, an Option and try become the code that types of one's own and
 // match written out become.
-func TestErrorsCostNothing(t *testing.T) {
+func TestErrorsCostVoid(t *testing.T) {
 	const loop = `impl run(xs: List[int]) -> int:
     mut n = 0
     for i in range(len(xs)):

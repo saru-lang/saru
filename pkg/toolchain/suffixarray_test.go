@@ -57,7 +57,7 @@ impl f(s: Bytes) -> Bytes:
         invariant 0 <= i and i <= len(lines)
         decreases len(lines) - i
         if len(lines[i]) < 0x80000000 and len(lines[i + 1]) > 0:
-            index = suffixarray.Index.new(lines[i].own())
+            index = suffixarray.Index.new(lines[i].clone())
             out.append(strconv.formatInt(index.count(lines[i + 1]), 10))
             out.push(' ')
             few = index.places(lines[i + 1], 3)

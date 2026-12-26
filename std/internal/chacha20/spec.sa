@@ -1,17 +1,17 @@
 # The stream cipher ChaCha20, after RFC 8439. The key has 32 bytes and the
 # nonce 12. One key never takes the same nonce for two messages.
 
-private const wordRange = 0x100000000
+const wordRange = 0x100000000
 
 # x turned n places to the left within 32 bits.
-private fn turned(x: int, n: int) -> int:
+fn turned(x: int, n: int) -> int:
     return (x << n | x >> 32 - n) % wordRange
 
 type State(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int, j: int, k: int, l: int, m: int, n: int, o: int, p: int)
 
-private type Four(a: int, b: int, c: int, d: int)
+type Four(a: int, b: int, c: int, d: int)
 
-private fn quarter(s: Four) -> Four:
+fn quarter(s: Four) -> Four:
     require 0 <= s.a < wordRange and 0 <= s.b < wordRange and 0 <= s.c < wordRange and 0 <= s.d < wordRange
     a1 = (s.a + s.b) % wordRange
     d1 = turned(s.d ^ a1, 16)
@@ -23,7 +23,7 @@ private fn quarter(s: Four) -> Four:
     return Four(a2, turned(b1 ^ c2, 7), c2, d2)
 
 # Four quarters on the columns of the state and then four on its diagonals.
-private fn doubleRound(s: State) -> State:
+fn doubleRound(s: State) -> State:
     require 0 <= s.a < wordRange and 0 <= s.b < wordRange and 0 <= s.c < wordRange and 0 <= s.d < wordRange
     require 0 <= s.e < wordRange and 0 <= s.f < wordRange and 0 <= s.g < wordRange and 0 <= s.h < wordRange
     require 0 <= s.i < wordRange and 0 <= s.j < wordRange and 0 <= s.k < wordRange and 0 <= s.l < wordRange
@@ -38,30 +38,30 @@ private fn doubleRound(s: State) -> State:
     t = quarter(Four(y.a, v.b, w.c, x.d))
     return State(p.a, q.a, r.a, t.a, t.b, p.b, q.b, r.b, r.c, t.c, p.c, q.c, q.d, r.d, t.d, p.d)
 
-private fn rounds(s: State, n: int) -> State:
+fn rounds(s: State, n: int) -> State:
     decreases n
     if n <= 0:
         return s
     return doubleRound(rounds(s, n - 1))
 
 # The number that four bytes from at on give, the smallest place first.
-private fn wordAt(s: Bytes, at: int) -> int:
+fn wordAt(s: Bytes, at: int) -> int:
     require 0 <= at and at + 4 <= len(s)
     return s[at] + s[at + 1] * 0x100 + s[at + 2] * 0x10000 + s[at + 3] * 0x1000000
 
-fn start(key: Bytes, count: int, nonce: Bytes) -> State:
+pub fn start(key: Bytes, count: int, nonce: Bytes) -> State:
     return State(0x61707865, 0x3320646e, 0x79622d32, 0x6b206574,
         wordAt(key, 0), wordAt(key, 4), wordAt(key, 8), wordAt(key, 12),
         wordAt(key, 16), wordAt(key, 20), wordAt(key, 24), wordAt(key, 28),
         count % wordRange, wordAt(nonce, 0), wordAt(nonce, 4), wordAt(nonce, 8))
 
 # The four bytes of x + y, the smallest place first.
-private fn wordBytes(x: int, y: int) -> Bytes:
+fn wordBytes(x: int, y: int) -> Bytes:
     n = (x + y) % wordRange
     return [n % 0x100, n // 0x100 % 0x100, n // 0x10000 % 0x100, n // 0x1000000]
 
 # The 64 bytes of the stream that belong to one count.
-fn block(key: Bytes, count: int, nonce: Bytes) -> Bytes:
+pub fn block(key: Bytes, count: int, nonce: Bytes) -> Bytes:
     s = start(key, count, nonce)
     t = rounds(s, 10)
     return wordBytes(s.a, t.a) + wordBytes(s.b, t.b) + wordBytes(s.c, t.c) + wordBytes(s.d, t.d)
@@ -71,7 +71,7 @@ fn block(key: Bytes, count: int, nonce: Bytes) -> Bytes:
 
 # Random numbers from the same machine, with 8 rounds, after C2SP chacha8rand. The
 # words of a block, of which only those that held the key are added to it.
-private fn fastBlock(key: Bytes, count: int) -> List[int]:
+fn fastBlock(key: Bytes, count: int) -> List[int]:
     s = start(key, count, [0 for i in range(12)])
     t = rounds(s, 4)
     return [t.a, t.b, t.c, t.d,
@@ -81,12 +81,13 @@ private fn fastBlock(key: Bytes, count: int) -> List[int]:
 
 # Number k of the 32 with 64 bits each that four blocks from count on give. They
 # are taken across: the first word of each block, then the second of each.
-fn drawn(key: Bytes, count: int, k: int) -> int:
+pub fn drawn(key: Bytes, count: int, k: int) -> int:
     block = count + k % 2 * 2
     return fastBlock(key, block)[k // 2] + wordRange * fastBlock(key, block + 1)[k // 2]
 
 fn draw(key: Bytes, count: int, mut into: List[int]):
     require len(key) == 32 and 0 <= count <= 12 and len(into) == 32
+    require all(0 <= x < 0x10000000000000000 for x in into)
     ensure len(into) == 32 and all(into[k] == drawn(key, count, k) for k in range(32))
 
 # Encrypts data, and decrypts what was encrypted. The first block of the stream

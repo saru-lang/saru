@@ -30,7 +30,7 @@ type Drops(data: Bytes, at: int, most: int) implements io.Reader:
     fn isOver(self, did: List[outside.Act]) -> bool:
         return self.at < 0 or self.at >= len(self.data) or self.most <= 0
 
-struct Drops:
+impl Drops:
     data: Bytes
     at: int
     most: int
@@ -56,7 +56,7 @@ struct Drops:
 
 fn copy(s: Bytes, most: int, whole: bool) -> Bytes:
     ensure true
-    mut from = jsontext.Decoder.new(Drops(s.own(), 0, most), 1000)
+    mut from = jsontext.Decoder.new(Drops(s.clone(), 0, most), 1000)
     mut to = jsontext.Encoder.new(io.Buffer.new())
     mut good = true
     mut going = true
@@ -89,7 +89,7 @@ fn copy(s: Bytes, most: int, whole: bool) -> Bytes:
                     good = false
                     going = false
     if not good:
-        return "!\n".own()
+        return "!\n".clone()
     _ = to.flush()
     mut out: Bytes = []
     _ = to.to.read(mut out, 100000)

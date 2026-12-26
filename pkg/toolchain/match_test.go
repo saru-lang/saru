@@ -72,7 +72,7 @@ impl label(id: int, name: Bytes) -> Bytes:
     return f"order {id} of {name}: {{{id * 2}}}\n"
 fn names(items: List[Item]) -> List[Bytes]:
     ensure result == [x.name for x in items if x.n > 1]
-    return [x.name.own() for x in items if x.n > 1]
+    return [x.name.clone() for x in items if x.n > 1]
 fn has(xs: List[Bytes], s: Bytes) -> bool:
     ensure result == (s in xs)
     return s in xs
@@ -82,7 +82,7 @@ fn below(xs: List[int], n: int) -> bool:
     return all(xs[i] < 0 for i in range(n))
 impl run(n: int) -> Bytes:
     xs = [3, 1, 4, 1, 5, -9]
-    items = [Item("a".own(), 1), Item("bc".own(), 2), Item("def".own(), 3)]
+    items = [Item("a".clone(), 1), Item("bc".clone(), 2), Item("def".clone(), 3)]
     mut out = f"{count(xs, 1)} {len(xs)} {xs[5] // 2}\n"
     for x in xs:
         if x == 4:
@@ -94,7 +94,7 @@ impl run(n: int) -> Bytes:
         if s in ["def", "x"]:
             out.append(s)
         out.push('.')
-    ab: List[Bytes] = ["a".own(), "b".own()]
+    ab: List[Bytes] = ["a".clone(), "b".clone()]
     if has(ab, "b") and not has(ab, "c") and 4 in xs and not 7 in xs:
         out.append("yes")
     low = [-1, -2, 3]
@@ -208,10 +208,10 @@ fn run(n: int) -> Bytes:
 `
 	const code = `impl word(n: int) -> Bytes:
     return match n:
-        case 0: "zero".own()
-        case 1 | 2: "few".own()
-        case k if k < 0: "less".own()
-        case _: "many".own()
+        case 0: "zero".clone()
+        case 1 | 2: "few".clone()
+        case k if k < 0: "less".clone()
+        case _: "many".clone()
 
 proof weighs(s: Shape):
     match s:
@@ -226,17 +226,17 @@ proof weighs(s: Shape):
 impl run(n: int) -> Bytes:
     mut out = f"{described(Dot)} {described(Line(1))} {described(Line(500))} {described(Line(50))}\n"
     out.append(
-        f"{described(Pair(None, Ok("yes".own())))} {described(Pair(Some(4), Err(4)))} {described(Pair(None, Err(6)))} {described(Pair(None, Ok("no".own())))}\n"
+        f"{described(Pair(None, Ok("yes".clone())))} {described(Pair(Some(4), Err(4)))} {described(Pair(None, Err(6)))} {described(Pair(None, Ok("no".clone())))}\n"
     )
     out.append(f"{weight(Line(-7))} {weight(Line(n))}\n")
     for i in range(-1, 5):
         out.append(f"{word(i)} ")
-    out.append(grab(Pair(Some(3), Ok("three".own()))))
-    out.append(grab(Pair(Some(4), Ok("ab".own()))))
-    out.append(grab(Pair(None, Ok("abc".own()))))
+    out.append(grab(Pair(Some(3), Ok("three".clone()))))
+    out.append(grab(Pair(Some(4), Ok("ab".clone()))))
+    out.append(grab(Pair(None, Ok("abc".clone()))))
     out.append(grab(Pair(None, Err(5))))
     out.append(grab(Pair(None, Err(6))))
-    out.append(grab(Pair(Some(4), Ok("abc".own()))))
+    out.append(grab(Pair(Some(4), Ok("abc".clone()))))
     for i in [0, 1, 3, 4, 9]:
         match both(i):
             case Ok(41): out.append(" 41!")
@@ -252,21 +252,21 @@ fn grab(take p: Shape) -> Bytes:
         case Pair(Some(3), Ok(text)): return text
         case Pair(_, Ok(text)) if len(text) == 2: return text
         case Pair(None, other): return show(other)
-        case _: return "none".own()
+        case _: return "none".clone()
 
 fn show(take r: Result[Bytes, int]) -> Bytes:
     match take r:
-        case Err(5): return "five".own()
+        case Err(5): return "five".clone()
         case other: return back(other)
 
 fn back(take r: Result[Bytes, int]) -> Bytes:
     match take r:
         case Ok(t): return t
-        case Err(_): return "err".own()
+        case Err(_): return "err".clone()
 
 fn both(n: int) -> Result[int, int]:
     text = match n:
-        case 9: "nine".own()
+        case 9: "nine".clone()
         case _: try pick(n)
     size = match text:
         case "zero": 40

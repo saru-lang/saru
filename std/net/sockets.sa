@@ -11,8 +11,8 @@ const dialTime = 30000  # milliseconds
 const timedOut = -60
 const closed = -57
 
-struct Addr:
-    impl text(self) -> Bytes:
+impl Addr:
+    pub impl text(self) -> Bytes:
         mut out: Bytes = []
         if len(self.ip) != 4 and len(self.ip) != 16:
             return out
@@ -25,11 +25,11 @@ struct Addr:
         strconv.appendInt(mut out, self.port)
         return out
 
-struct Listener:
-    private id: int
-    private path: Bytes
+pub impl Listener:
+    id: int
+    path: Bytes
 
-    impl accept(self) -> Result[Conn, errors.Problem]:
+    pub impl accept(self) -> Result[Conn, errors.Problem]:
         proof:
             acts += [outside.Other]
         while true:
@@ -46,7 +46,7 @@ struct Listener:
                         return Err(errors.Closed)  # it was shut down just now
                     return Err(errors.problem(-socket))
 
-    impl receive(self) -> Option[Conn]:
+    pub impl receive(self) -> Option[Conn]:
         mut pause = 5
         while true:
             invariant 0 <= pause <= 1000 and all(a is outside.Other for a in acts)
@@ -59,12 +59,12 @@ struct Listener:
             _ = syscall.sleep(pause)
             pause = pause * 2 if pause < 500 else 1000
 
-    impl shutdown(self):
+    pub impl shutdown(self):
         proof:
             acts += [outside.Other]
         syscall.stop(self.id)
 
-    impl addr(self) -> Addr:
+    pub impl addr(self) -> Addr:
         place = syscall.placeAt(self.id, false)
         return addrOf(place)
 
@@ -87,22 +87,22 @@ fn addrOf(place: Bytes) -> Addr:
     ensure isPlace(result)
     return Addr(syscall.addressIn(place), syscall.portIn(place))
 
-struct Conn:
-    private id: int
-    private readBy: int
-    private writeBy: int
-    proof to: outside.Line
+pub impl Conn:
+    id: int
+    readBy: int
+    writeBy: int
+    pub ghost to: outside.Line
 
     invariant 0 <= self.readBy and 0 <= self.writeBy
 
-    impl read(self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+    pub impl read(self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
         n = self.obtain(mut into, most, -1)
         proof:
             acts += outside.heard(self.to, into[len(old(into)):], n is Err)
             outside.aboutHeard(self.to, into[len(old(into)):], n is Err)
         return n
 
-    impl readOpen(self, mut into: Bytes, most: int, l: Listener) -> Result[int, errors.Problem]:
+    pub impl readOpen(self, mut into: Bytes, most: int, l: Listener) -> Result[int, errors.Problem]:
         n = self.obtain(mut into, most, l.number())
         proof:
             acts += outside.heard(self.to, into[len(old(into)):], n is Err)
@@ -118,7 +118,7 @@ struct Conn:
         n = pull(self.id, mut into, most, self.readBy, listener)
         return errors.given(n)
 
-    impl arrived(self, mut into: Bytes) -> bool:
+    pub impl arrived(self, mut into: Bytes) -> bool:
         more = self.gathered(mut into)
         open = more is Ok and more.value
         proof:
@@ -151,14 +151,14 @@ struct Conn:
                     return Err(why)
         return Ok(true)
 
-    impl receive(self) -> Option[Bytes]:
+    pub impl receive(self) -> Option[Bytes]:
         mut data: Bytes = []
         n = pull(self.id, mut data, syscall.most, self.readBy, -1)
         proof:
             acts += outside.heard(self.to, data, n < 0)
         return Some(data) if n > 0 else None
 
-    impl write(self, data: view Bytes) -> Result[Nothing, errors.Problem]:
+    pub impl write(self, data: view Bytes) -> Result[Void, errors.Problem]:
         done = self.put(data)
         proof:
             acts += outside.said(self.to, data, done is Err)
@@ -166,7 +166,7 @@ struct Conn:
         return done
 
     # What write does, for those who say themselves what this means.
-    fn put(self, data: view Bytes) -> Result[Nothing, errors.Problem]:
+    fn put(self, data: view Bytes) -> Result[Void, errors.Problem]:
         ensure result is Ok or errors.possible(result.why)
         mut done = 0
         while true:
@@ -187,41 +187,41 @@ struct Conn:
                 return Err(errors.problem(-n))
         return Ok
 
-    impl setDeadline(mut self, at: int):
+    pub impl setDeadline(mut self, at: int):
         self.setReadDeadline(at)
         self.writeBy = self.readBy
 
-    impl setReadDeadline(mut self, at: int):
+    pub impl setReadDeadline(mut self, at: int):
         self.readBy = ticksAt(at)
 
-    impl setWriteDeadline(mut self, at: int):
+    pub impl setWriteDeadline(mut self, at: int):
         self.writeBy = ticksAt(at)
 
-    impl setTimeout(mut self, ms: int):
+    pub impl setTimeout(mut self, ms: int):
         self.readBy = ticksAfter(ms)
         self.writeBy = self.readBy
 
-    impl twin(self) -> Result[Conn, errors.Problem]:
+    pub impl tryClone(self) -> Result[Conn, errors.Problem]:
         id = try errors.given(syscall.duplicate(self.id))
         return Ok(Conn(id, self.readBy, self.writeBy, self.to))
 
-    impl closeWrite(self) -> Result[Nothing, errors.Problem]:
+    pub impl closeWrite(self) -> Result[Void, errors.Problem]:
         proof:
             acts += [outside.Quit(self.to)]
         return self.quit()
 
-    fn quit(self) -> Result[Nothing, errors.Problem]:
+    fn quit(self) -> Result[Void, errors.Problem]:
         ensure result is Ok or errors.possible(result.why)
         return errors.done(syscall.endSending(self.id))
 
-    impl sayEnd(self):
+    pub impl sayEnd(self):
         pass
 
-    impl localAddr(self) -> Addr:
+    pub impl localAddr(self) -> Addr:
         place = syscall.placeAt(self.id, false)
         return addrOf(place)
 
-    impl remoteAddr(self) -> Addr:
+    pub impl remoteAddr(self) -> Addr:
         place = syscall.placeAt(self.id, true)
         return addrOf(place)
 
@@ -242,7 +242,7 @@ struct Conn:
         outside.joinedOn(self.to, a, b)
         outside.joinedBytes(a, b)
 
-    fn of(id: int, proof to: outside.Line) -> Conn:
+    fn of(id: int, ghost to: outside.Line) -> Conn:
         ensure result.to == to
         return Conn(id, 0, 0, to)
 
@@ -284,13 +284,13 @@ fn ticksAfter(ms: int) -> int:
     ensure 0 <= result
     return syscall.ticks() + ms if 0 < ms < syscall.most else 1 if ms <= 0 else 0
 
-struct PacketConn:
-    private id: int
-    private readBy: int
+pub impl PacketConn:
+    id: int
+    readBy: int
 
     invariant 0 <= self.readBy
 
-    impl readFrom(self, mut into: Bytes) -> Result[Addr, errors.Problem]:
+    pub impl readFrom(self, mut into: Bytes) -> Result[Addr, errors.Problem]:
         proof:
             acts += [outside.Other]
         mut place: Bytes = []
@@ -308,7 +308,7 @@ struct PacketConn:
                 if n != syscall.disturbed:
                     return Err(errors.problem(-n))
 
-    impl writeTo(self, data: view Bytes, to: Addr) -> Result[Nothing, errors.Problem]:
+    pub impl writeTo(self, data: view Bytes, to: Addr) -> Result[Void, errors.Problem]:
         if len(to.ip) != 4 and len(to.ip) != 16 or not 0 <= to.port < 65536:
             return Err(errors.Invalid)
         mut ip = to.ip.clone()
@@ -320,11 +320,11 @@ struct PacketConn:
         place = syscall.place(ip, to.port)
         return self.post(data, place)
 
-    impl write(self, data: view Bytes) -> Result[Nothing, errors.Problem]:
+    pub impl write(self, data: view Bytes) -> Result[Void, errors.Problem]:
         return self.post(data, [])
 
     # place is empty where the socket knows the other side.
-    fn post(self, data: view Bytes, place: Bytes) -> Result[Nothing, errors.Problem]:
+    fn post(self, data: view Bytes, place: Bytes) -> Result[Void, errors.Problem]:
         ensure (result is Ok or errors.possible(result.why)) and acts == [outside.Other]
         proof:
             acts += [outside.Other]
@@ -343,10 +343,10 @@ struct PacketConn:
                 return Err(errors.problem(-n))
             _ = syscall.await(self.id, 1, 0, -1)
 
-    impl setReadDeadline(mut self, at: int):
+    pub impl setReadDeadline(mut self, at: int):
         self.readBy = ticksAt(at)
 
-    impl localAddr(self) -> Addr:
+    pub impl localAddr(self) -> Addr:
         place = syscall.placeAt(self.id, false)
         return addrOf(place)
 
@@ -356,7 +356,9 @@ struct PacketConn:
     fn drop(self):
         _ = syscall.hangUp(self.id)
 
-impl listen(address: Bytes) -> Result[Listener, errors.Problem]:
+pub impl isPlace(a: Addr) -> bool
+
+pub impl listen(address: Bytes) -> Result[Listener, errors.Problem]:
     syscall.manyFiles()
     id = try serve(address, false)
     return Ok(Listener.of(id, []))
@@ -398,7 +400,7 @@ fn parted(address: Bytes) -> Option[Addr]:
             port = strconv.number(c.after)
             if port >= 65536:
                 return None
-            return Some(Addr(c.before.own(), port))
+            return Some(Addr(c.before.clone(), port))
         case None:
             return None
 
@@ -419,19 +421,19 @@ fn placesOf(host: Bytes, none: Bytes) -> List[Bytes]:
         case None:
             return lookup(host)
 
-impl dial(address: Bytes) -> Result[Conn, errors.Problem]:
+pub impl dial(address: Bytes) -> Result[Conn, errors.Problem]:
     made = firstOf("", address, 0)
     proof:
         acts += outside.dialed(outside.plain(address), made is Err)
     return made
 
-impl dialWithin(address: Bytes, ms: int) -> Result[Conn, errors.Problem]:
+pub impl dialWithin(address: Bytes, ms: int) -> Result[Conn, errors.Problem]:
     made = firstOf("", address, ms)
     proof:
         acts += outside.dialed(outside.plain(address), made is Err)
     return made
 
-impl dialFrom(local: Bytes, address: Bytes, ms: int) -> Result[Conn, errors.Problem]:
+pub impl dialFrom(local: Bytes, address: Bytes, ms: int) -> Result[Conn, errors.Problem]:
     made = reachFrom(local, address, ms)
     proof:
         acts += outside.dialed(outside.plain(address), made is Err)
@@ -485,7 +487,7 @@ fn firstOf(from: Bytes, address: Bytes, ms: int) -> Result[Conn, errors.Problem]
 # Connects to a place before the clock reaches until. Now and then the system finds no port for this side that
 # is free, or takes the one that it connects to, so that the socket has itself as
 # the other side. Another attempt helps.
-fn reachPlace(from: Bytes, place: Bytes, until: int, proof to: outside.Line) -> Result[Conn, errors.Problem]:
+fn reachPlace(from: Bytes, place: Bytes, until: int, ghost to: outside.Line) -> Result[Conn, errors.Problem]:
     require len(place) > 0 and 0 < until
     ensure result.value.to == to if result is Ok else errors.possible(result.why)
     for _ in range(3):
@@ -506,11 +508,11 @@ fn reachPlace(from: Bytes, place: Bytes, until: int, proof to: outside.Line) -> 
             return Err(errors.problem(-id))
     return Err(errors.problem(-noPlace))
 
-impl listenPacket(address: Bytes) -> Result[PacketConn, errors.Problem]:
+pub impl listenPacket(address: Bytes) -> Result[PacketConn, errors.Problem]:
     id = try serve(address, true)
     return Ok(PacketConn.of(id))
 
-impl dialPacket(address: Bytes) -> Result[PacketConn, errors.Problem]:
+pub impl dialPacket(address: Bytes) -> Result[PacketConn, errors.Problem]:
     proof:
         acts += [outside.Other]
     match parted(address):
@@ -530,7 +532,7 @@ impl dialPacket(address: Bytes) -> Result[PacketConn, errors.Problem]:
         case None:
             return Err(errors.Invalid)
 
-impl dialUnixPacket(path: Bytes) -> Result[PacketConn, errors.Problem]:
+pub impl dialUnixPacket(path: Bytes) -> Result[PacketConn, errors.Problem]:
     proof:
         acts += [outside.Other]
     if not isPath(path):
@@ -538,7 +540,7 @@ impl dialUnixPacket(path: Bytes) -> Result[PacketConn, errors.Problem]:
     id = try errors.given(syscall.dialAt("", syscall.placeOfFile(path), true))
     return Ok(PacketConn.of(id))
 
-impl listenUnix(path: Bytes) -> Result[Listener, errors.Problem]:
+pub impl listenUnix(path: Bytes) -> Result[Listener, errors.Problem]:
     proof:
         acts += [outside.Other]
     if not isPath(path):
@@ -550,13 +552,13 @@ impl listenUnix(path: Bytes) -> Result[Listener, errors.Problem]:
 
 # Whether the system takes this for the name of a socket.
 fn isPath(path: Bytes) -> bool:
-    ensure not result or 0 < len(path) <= 100
+    ensure result implies 0 < len(path) <= 100
     for x in path:
         if x == 0:
             return false
     return 0 < len(path) <= 100
 
-impl dialUnix(path: Bytes) -> Result[Conn, errors.Problem]:
+pub impl dialUnix(path: Bytes) -> Result[Conn, errors.Problem]:
     made = reachFile(path)
     proof:
         acts += outside.dialed(outside.plain(path), made is Err)

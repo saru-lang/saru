@@ -157,7 +157,7 @@ func duplicate(e *core.Expr) *core.Expr {
 
 func (p *parser) expr() *core.Expr {
 	from := p.at
-	e := p.or()
+	e := p.implies()
 	// An if at the start of a line goes on with the line before it if it stands
 	// further to the right, and is a statement otherwise.
 	if t := p.peek(); p.is("if") && (!t.newline || t.col > p.col) {
@@ -171,6 +171,26 @@ func (p *parser) expr() *core.Expr {
 	}
 	p.out.whole(from, p.at)
 	return e
+}
+
+// implies reads A implies B, which says B or not A. It binds to the right.
+func (p *parser) implies() *core.Expr {
+	from := p.at
+	e := p.or()
+	t := p.peek()
+	if !p.accept("implies") {
+		return e
+	}
+	at := p.at - 1
+	then := p.implies()
+	p.out.joined(from, p.at, []int{at})
+	// The first of all that the right side offers is that the left one fails.
+	first := &then
+	for (*first).Kind == core.Or {
+		first = &(*first).Args[0]
+	}
+	*first = node(core.Or, t.pos, node(core.Not, e.Pos, e), *first)
+	return then
 }
 
 func (p *parser) or() *core.Expr {
@@ -380,7 +400,7 @@ func (p *parser) unary() *core.Expr {
 	if p.accept("try") {
 		return p.try(t)
 	}
-	if n := p.ahead(1); t.text == spawnWord && t.kind == 'n' && n.kind == 'n' && !n.newline && !reserved[n.text] {
+	if n := p.ahead(1); t.text == spawnWord && t.kind == 'n' && n.names() && !n.newline {
 		return p.start()
 	}
 	e := p.primary()
@@ -480,17 +500,6 @@ func (p *parser) primary() *core.Expr {
 		return e
 	case "[":
 		p.out.apart(p.at - 1)
-		if p.accept("parallel") {
-			p.out.open(p.at - 2)
-			e := p.rounds(core.Spread, t.pos, p.expr())
-			p.expect("]")
-			p.out.close(p.at - 1)
-			if len(e.Args) != 3 || e.Index == core.Filtered || e.Args[0].Kind != core.Num || e.Args[0].Num.Sign() != 0 {
-				core.Fail(t.pos, "syntax", "write [parallel f(x, i) for i in range(n)]")
-			}
-			e.Args = []*core.Expr{e.Args[2], e.Args[1]}
-			return e
-		}
 		p.at--
 		e := node(core.ListOf, t.pos)
 		p.list("[", "]", func() {
@@ -504,8 +513,6 @@ func (p *parser) primary() *core.Expr {
 		return named(core.Truth, map[string]string{"true": "True", "false": "False"}[t.text])
 	case "fn":
 		return p.nameless(t)
-	case "result":
-		return named(core.Var, "result")
 	case "old":
 		p.expect("(")
 		n := p.name().text
@@ -537,8 +544,8 @@ func (p *parser) primary() *core.Expr {
 		}
 		return node(map[string]core.Kind{"size": core.Size, "set": core.Set, "hash": core.Hash}[t.text], t.pos, p.args()...)
 	}
-	if t.kind != 'n' || reserved[t.text] {
-		core.Fail(t.pos, "syntax", "expected an expression, found %q", t.text)
+	if !t.names() {
+		core.Fail(t.pos, "syntax", "expected an expression, found %q%s", t.text, foreign[t.text])
 	}
 	p.valued(t)
 	targs := p.typeArgs(t.text)

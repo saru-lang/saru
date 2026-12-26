@@ -21,6 +21,9 @@ const usage = `usage: saru COMMAND [FLAGS] DIR ...
 
   check   [--json] [--only FUNCTION] [--quick] DIR
           prove that the package in DIR does what its spec.sa says
+  doc     [--json] DIR [MODULE]
+          list what other modules can use of the package in DIR, or of a module
+          that a use line of it names, such as std.strings
   fmt     [--check] DIR
           give the files of the package one layout and one order; with --check,
           list what is out of place and change nothing
@@ -100,6 +103,12 @@ func run(args []string) error {
 		}
 		r, err := toolchain.CheckWith(rest[0], toolchain.Options{Only: *only, Quick: *quick})
 		return show(os.Stdout, r, err, *asJSON)
+	case "doc":
+		rest, err := parse(1, 2)
+		if err != nil {
+			return err
+		}
+		return doc(rest[0], strings.Join(rest[1:], ""), *asJSON)
 	case "fmt":
 		only := flags.Bool("check", false, "change nothing, and fail if a file is out of place")
 		rest, err := parse(1, 1)
@@ -219,6 +228,33 @@ func passes(list string) []string {
 	return strings.Split(list, ",")
 }
 
+// doc shows what other modules can use, as Saru would declare it.
+func doc(dir, module string, asJSON bool) error {
+	r, err := toolchain.Doc(dir, module)
+	switch {
+	case err != nil:
+		return err
+	case asJSON:
+		if err := encode(r); err != nil {
+			return err
+		}
+	default:
+		for i, e := range r.Exports {
+			if i > 0 {
+				fmt.Println()
+			}
+			fmt.Println(e.Text)
+		}
+		for _, d := range r.Diagnostics {
+			fmt.Fprintln(os.Stderr, d)
+		}
+	}
+	if len(r.Diagnostics) > 0 {
+		return errRejected
+	}
+	return nil
+}
+
 // format says what stands in another line than before, so that nobody has to
 // search for it.
 func format(dir string, only bool) error {
@@ -276,9 +312,6 @@ func show(w io.Writer, r *toolchain.Result, err error, asJSON bool) error {
 		}
 		if r.Reminder != "" {
 			fmt.Fprintln(w, r.Reminder)
-		}
-		if len(r.Unmade) > 0 {
-			fmt.Fprintf(w, "no code: programs cannot call %s, which only spec.sa defines, until there is an impl\n", strings.Join(r.Unmade, ", "))
 		}
 		for _, l := range r.Waits {
 			fmt.Fprintf(w, "may wait for ever: %s, because nothing shows that the loop at %s ends\n", l.Function, l.Loop)

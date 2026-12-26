@@ -2,20 +2,20 @@ use std.encoding.binary
 use std.internal.padding
 use std.math.bits
 
-struct State:
-    a: u32
-    b: u32
-    c: u32
-    d: u32
-    e: u32
-    f: u32
-    g: u32
-    h: u32
+pub impl State:
+    pub a: u32
+    pub b: u32
+    pub c: u32
+    pub d: u32
+    pub e: u32
+    pub f: u32
+    pub g: u32
+    pub h: u32
 
 # What both hashes do with data in pieces.
-type Core(proof init: State, proof added: Bytes)
+type Core(ghost init: State, ghost added: Bytes)
 
-struct Core:
+impl Core:
     a: u32
     b: u32
     c: u32
@@ -26,10 +26,10 @@ struct Core:
     h: u32
     rest: Bytes
     count: u64
-    proof init: State
-    proof added: Bytes
+    ghost init: State
+    ghost added: Bytes
 
-    self = Core(self.init, self.added)
+    represents Core(self.init, self.added)
     invariant len(self.rest) < 64
     invariant self.count == len(self.added) % 0x10000000000000000
     invariant stateOf([self.a, self.b, self.c, self.d, self.e, self.f, self.g, self.h])
@@ -88,7 +88,7 @@ struct Core:
                     assert stateOf([self.a, self.b, self.c, self.d, self.e, self.f, self.g, self.h])
                         == blocks(self.init, self.added, len(self.added) // 64)
             if len(data) % 64 > 0:
-                self.rest = data[whole * 64:].own()
+                self.rest = data[whole * 64:].clone()
                 proof:
                     assert len(old(self).added) % 64 == 0
                     assert len(old(self).added) == len(old(self).added) // 64 * 64
@@ -218,7 +218,7 @@ struct Core:
                     == blocks(self.init, self.added, len(self.added) // 64)
         at += 64 * whole
         if at < len(data):
-            self.rest = data[at:].own()
+            self.rest = data[at:].clone()
             proof:
                 assert at == need + 64 * whole
                 assert need == 64 - len(old(self).rest)
@@ -271,32 +271,32 @@ struct Core:
             assert stateBytes(stateOf(st)) == digest(self.init, self.added)
         return bytesOf(st)
 
-struct Hash:
+pub impl Hash:
     core: Core
 
-    self = Hash(self.core.added)
+    represents Hash(self.core.added)
     invariant self.core.init == first256()
 
     fn build() -> Hash:
         ensure result == Hash("")
         return Hash(Core.start(start256()))
 
-    impl of(self, data: Bytes) -> Bytes:
+    pub impl of(self, data: Bytes) -> Bytes:
         return sha256(data)
 
-    impl width(self) -> int:
+    pub impl width(self) -> int:
         return 32
 
-    impl block(self) -> int:
+    pub impl block(self) -> int:
         return 64
 
-    impl add(mut self, data: Bytes):
+    pub impl add(mut self, data: Bytes):
         self.core.add(data)
 
-    impl sum(self) -> Bytes:
+    pub impl sum(self) -> Bytes:
         return self.core.sum()
 
-    impl fresh(self) -> Hash:
+    pub impl fresh(self) -> Hash:
         return Hash.build()
 
     proof shape(self, data: Bytes):
@@ -305,32 +305,32 @@ struct Hash:
     proof alike(self, b: Hash, data: Bytes):
         pass
 
-struct Hash224:
+pub impl Hash224:
     core: Core
 
-    self = Hash224(self.core.added)
+    represents Hash224(self.core.added)
     invariant self.core.init == first224()
 
     fn build() -> Hash224:
         ensure result == Hash224("")
         return Hash224(Core.start(start224()))
 
-    impl of(self, data: Bytes) -> Bytes:
+    pub impl of(self, data: Bytes) -> Bytes:
         return sha224(data)
 
-    impl width(self) -> int:
+    pub impl width(self) -> int:
         return 28
 
-    impl block(self) -> int:
+    pub impl block(self) -> int:
         return 64
 
-    impl add(mut self, data: Bytes):
+    pub impl add(mut self, data: Bytes):
         self.core.add(data)
 
-    impl sum(self) -> Bytes:
-        return self.core.sum()[:28].own()
+    pub impl sum(self) -> Bytes:
+        return self.core.sum()[:28].clone()
 
-    impl fresh(self) -> Hash224:
+    pub impl fresh(self) -> Hash224:
         return Hash224.build()
 
     proof shape(self, data: Bytes):
@@ -343,7 +343,7 @@ fn stateOf(s: List[int]) -> State:
     require len(s) == 8
     return State(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7])
 
-proof modAdd(a: int, b: int, d: int, m: int):
+lemma modAdd(a: int, b: int, d: int, m: int):
     require 0 < m and a % m == b % m
     ensure (a + d) % m == (b + d) % m
     r = a % m
@@ -361,7 +361,7 @@ proof modAdd(a: int, b: int, d: int, m: int):
     bits.divided(b + d, m, q2, ra)
     assert (a + d) % m == ra and (b + d) % m == ra
 
-proof wholeBlocks(init: State, p: Bytes, data: Bytes, n: int):
+lemma wholeBlocks(init: State, p: Bytes, data: Bytes, n: int):
     require 0 <= n and 64 * n <= len(data) and 64 * n <= len(p) and p[:64 * n] == data[:64 * n]
     ensure blocks(init, p, n) == blocksFrom(init, data, 0, n)
     decreases n
@@ -372,7 +372,7 @@ proof wholeBlocks(init: State, p: Bytes, data: Bytes, n: int):
         assert p[64 * (n - 1):64 * n] == p[:64 * n][64 * (n - 1):]
         assert data[64 * (n - 1):64 * n] == data[:64 * n][64 * (n - 1):]
 
-proof restBlocks(init: State, p: Bytes, whole: int, rest: Bytes, n: int):
+lemma restBlocks(init: State, p: Bytes, whole: int, rest: Bytes, n: int):
     require 0 <= whole and 0 <= n and 64 * n <= len(rest) and p[64 * whole:] == rest
     ensure blocks(init, p, whole + n) == blocksFrom(blocks(init, p, whole), rest, 0, n)
     decreases n
@@ -538,17 +538,17 @@ fn majorFn(x: int, y: int, z: int) -> int:
     v = (x & y) ^ (x & z) ^ (y & z)
     return v
 
-proof concatAfter(a: Bytes, b: Bytes, at: int):
+lemma concatAfter(a: Bytes, b: Bytes, at: int):
     require 0 <= at and at <= len(b)
     ensure (a + b)[len(a) + at:] == b[at:]
     pass
 
-proof concatTake(a: Bytes, b: Bytes, n: int):
+lemma concatTake(a: Bytes, b: Bytes, n: int):
     require 0 <= n and n <= len(b)
     ensure (a + b)[:len(a) + n] == a + b[:n]
     pass
 
-proof blocksFromSplit(s: State, data: Bytes, at: int, n: int, k: int):
+lemma blocksFromSplit(s: State, data: Bytes, at: int, n: int, k: int):
     require 0 <= at and 0 <= k and k <= n and at + 64 * n <= len(data)
     ensure blocksFrom(blocksFrom(s, data, at, k), data, at + 64 * k, n - k)
         == blocksFrom(s, data, at, n)
@@ -576,7 +576,7 @@ proof blocksFromSplit(s: State, data: Bytes, at: int, n: int, k: int):
         assert at + 64 * k + 64 * (n - 1 - k) == at + 64 * (n - 1)
         assert at + 64 * k + 64 * (n - k) == at + 64 * n
 
-proof blocksFromSame(s: State, a: Bytes, at: int, b: Bytes, from: int, n: int):
+lemma blocksFromSame(s: State, a: Bytes, at: int, b: Bytes, from: int, n: int):
     require 0 <= n and 0 <= at and at + 64 * n <= len(a)
     require 0 <= from and from + 64 * n <= len(b)
     require a[at:at + 64 * n] == b[from:from + 64 * n]
@@ -651,19 +651,19 @@ fn start224() -> State:
         0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4
     )
 
-impl sha256(data: Bytes) -> Bytes:
+pub impl sha256(data: Bytes) -> Bytes:
     return digestOf(start256(), data)
 
-impl sha224(data: Bytes) -> Bytes:
-    return digestOf(start224(), data)[:28].own()
+pub impl sha224(data: Bytes) -> Bytes:
+    return digestOf(start224(), data)[:28].clone()
 
 impl turned(x: int, n: int) -> int:
     proof:
         bits.twoGrows(32 - n, 30)
     return (x >> n | x << 32 - n) % wordRange
 
-impl new() -> Hash:
+pub impl new() -> Hash:
     return Hash.build()
 
-impl new224() -> Hash224:
+pub impl new224() -> Hash224:
     return Hash224.build()

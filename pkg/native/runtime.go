@@ -29,15 +29,13 @@ const (
 	heapSeed  = classes + 4 // and what the processor can do
 	heapKept  = classes + 6 // address and size of the pages that are kept
 	heapWords = heapKept + 2*keptPages
-	// The rest is there in a program with parallel calls.
-	heapCrew  = heapWords
-	heapBusy  = heapWords + 1
-	heapSpare = heapWords + 2
+	// The rest is there in a program with coroutines.
+	heapPool  = heapWords
+	heapSpare = heapWords + 1
 	heapLeft  = heapSpare + classes
-	// And these in a program with coroutines.
-	HeapSelf = heapLeft + classes     // the worker
-	HeapLoop = heapLeft + classes + 1 // where its loop waits
-	heapPeer = heapLeft + classes + 2 // the heap of another thread
+	HeapSelf  = heapLeft + classes     // the worker
+	HeapLoop  = heapLeft + classes + 1 // where its loop waits
+	heapPeer  = heapLeft + classes + 2 // the heap of another thread
 
 	chunkSize = 1 << 20
 	farBits   = 17
@@ -67,13 +65,13 @@ func (c *Compiler) start() {
 	for i := range c.heapWords() {
 		c.Str(Zero, 28, i)
 	}
-	if c.Crewed {
-		c.Subi(SP, SP, 8*crewWords)
+	if c.HasCoroutines {
+		c.Subi(SP, SP, 8*poolWords)
 		c.Addi(0, SP, 0)
-		for i := 0; i < crewWords; i++ {
+		for i := 0; i < poolWords; i++ {
 			c.Str(Zero, 0, i)
 		}
-		c.Str(0, 28, heapCrew)
+		c.Str(0, 28, heapPool)
 	}
 	c.Strict()
 	c.Load(9, stackSize)
@@ -112,10 +110,7 @@ func (c *Compiler) start() {
 
 func (c *Compiler) heapWords() int {
 	if c.HasCoroutines {
-		return heapPeer + 2 + c.Extra // an even number
-	}
-	if c.Crewed {
-		return heapLeft + classes + c.Extra
+		return heapPeer + 1 + c.Extra // an even number
 	}
 	return heapWords + c.Extra
 }
@@ -146,9 +141,6 @@ func (c *Compiler) runtime() {
 	if c.HasCoroutines {
 		c.mark(ir.Place{Fn: "starting threads"})
 		c.coroutines()
-	} else if c.Crewed {
-		c.mark(ir.Place{Fn: "handing out parallel calls"})
-		c.crew()
 	}
 	c.mark(ir.Place{Fn: "ending"})
 	if c.profiled {
@@ -231,7 +223,7 @@ func (c *Compiler) alloc() {
 	c.Ldr(0, 3, 0)
 	c.Cbz(0, "fresh")
 	c.Label("found")
-	if c.Crewed {
+	if c.HasCoroutines {
 		c.Ldr(16, 3, heapLeft)
 		c.Addi(16, 16, 1)
 		c.Str(16, 3, heapLeft)
@@ -241,7 +233,7 @@ func (c *Compiler) alloc() {
 	c.Label("allocated")
 	c.Ret()
 	c.Label("fresh")
-	if c.Crewed {
+	if c.HasCoroutines {
 		c.take("found")
 	}
 	c.Ldr(0, 28, heapNext)
@@ -372,7 +364,7 @@ func (c *Compiler) free() {
 	c.Ldr(16, 3, 0)
 	c.Str(16, 0, 0)
 	c.Str(0, 3, 0)
-	if c.Crewed {
+	if c.HasCoroutines {
 		c.hand()
 	}
 	c.Label("freed")

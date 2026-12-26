@@ -14,7 +14,7 @@ const longest = 0x100000
 # What of a member comes next.
 type Place = Head | Data | Trailer
 
-struct Unpacking[R: io.Reader]:
+pub impl Unpacking[R: io.Reader]:
     from: R
     place: Place
     data: flate.Unpacking  # the data of the member at hand
@@ -23,13 +23,13 @@ struct Unpacking[R: io.Reader]:
     crc: int
     length: int  # of the member so far, without what 32 bits cannot hold
     broken: Option[errors.Problem]
-    proof taken: Bytes
-    proof given: Bytes
-    proof at: int  # where the member at hand begins
-    proof start: int  # where its data begins
-    proof before: Bytes  # the data of the members before it
+    ghost taken: Bytes
+    ghost given: Bytes
+    ghost at: int  # where the member at hand begins
+    ghost start: int  # where its data begins
+    ghost before: Bytes  # the data of the members before it
 
-    self = Unpacking(self.from, self.taken, self.given)
+    represents Unpacking(self.from, self.taken, self.given)
     invariant self.broken is None or errors.possible(self.broken.value)
     invariant self.broken is Some or self.place is not Data or self.pending == ""
     invariant self.broken is Some
@@ -47,7 +47,7 @@ struct Unpacking[R: io.Reader]:
             self.before
         )
 
-    impl new(take from: R) -> Unpacking[R]:
+    pub impl new(take from: R) -> Unpacking[R]:
         return Unpacking(from, Head, flate.Unpacking.new(), "", false, 0, 0, None, "", "", 0, 0, "")
 
     impl read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
@@ -64,7 +64,7 @@ struct Unpacking[R: io.Reader]:
             invariant into == old(into) and out == ""
             invariant self.broken is None and self.given == old(self).given
             invariant self.grew(old(self), acts)
-            invariant self.place is not Data or self.pending == ""
+            invariant self.place is Data implies self.pending == ""
             invariant stands(
                 self.place,
                 self.data,
@@ -247,7 +247,7 @@ struct Unpacking[R: io.Reader]:
                 self.before,
                 new
             )
-            assert self.place is not Data or self.pending == new
+            assert self.place is Data implies self.pending == new
         if self.place is Data:
             proof:
                 assert self.data.seen + new + "" == self.data.seen + new
@@ -317,7 +317,7 @@ fn leads(s: Bytes, at: int, out: Bytes, to: int, end: Bytes) -> bool:
         case Ok(one):
             return at < one.next <= len(s) and leads(s, one.next, out + one.data, to, end)
 
-proof dataEnds(
+lemma dataEnds(
     data: flate.Unpacking,
     past: bool,
     crc: int,
@@ -336,7 +336,7 @@ proof dataEnds(
     assert taken[start:start + len(seen)] == seen
     assert taken[start + data.used:] == taken[start:][data.used:]
 
-proof memberEnds(
+lemma memberEnds(
     data: flate.Unpacking,
     pending: Bytes,
     past: bool,
@@ -371,7 +371,7 @@ proof memberEnds(
     assert hasMembers(taken, true, end + 8, given)
     assert taken[end + 8:] == taken[end:][8:]
 
-proof dataBegins(
+lemma dataBegins(
     last: flate.Unpacking,
     data: flate.Unpacking,
     pending: Bytes,
@@ -407,7 +407,7 @@ proof dataBegins(
     assert before + "" == before
     assert crc32.sum("") == 0
 
-proof standsOn(
+lemma standsOn(
     place: Place,
     data: flate.Unpacking,
     pending: Bytes,
@@ -442,14 +442,14 @@ proof standsOn(
             assert both[start:start + len(data.seen)] == taken[start:start + len(data.seen)]
             endOf(taken, more, start + data.used)
 
-proof endOf(s: Bytes, more: Bytes, at: int):
+lemma endOf(s: Bytes, more: Bytes, at: int):
     require 0 <= at <= len(s)
     ensure (s + more)[at:] == s[at:] + more
     assert s[:at] + s[at:] == s
     assert s[:at] + (s[at:] + more) == s + more
     sliceAfter(s[:at], s[at:] + more)
 
-proof grewOn[R: io.Reader](
+lemma grewOn[R: io.Reader](
     was: Unpacking[R],
     now: Unpacking[R],
     last: Unpacking[R],
@@ -465,7 +465,7 @@ proof grewOn[R: io.Reader](
     assert last.taken[len(was.taken):] == p + q
 
 # A text, and a header, are the same wherever they stand and whatever follows.
-proof textMoved(s: Bytes, i: int, t: Bytes, j: int):
+lemma textMoved(s: Bytes, i: int, t: Bytes, j: int):
     require 0 <= i <= len(s) and 0 <= j and len(s) - i <= len(t) - j
     require all(t[j + k] == s[i + k] for k in range(len(s) - i))
     require textAt(s, i) is Ok
@@ -481,7 +481,7 @@ proof textMoved(s: Bytes, i: int, t: Bytes, j: int):
             assert t[j + (1 + k)] == s[i + (1 + k)]
         textMoved(s, i + 1, t, j + 1)
 
-proof textIfMoved(there: bool, s: Bytes, i: int, t: Bytes, j: int):
+lemma textIfMoved(there: bool, s: Bytes, i: int, t: Bytes, j: int):
     require 0 <= i <= len(s) and 0 <= j and len(s) - i <= len(t) - j
     require all(t[j + k] == s[i + k] for k in range(len(s) - i))
     require textIf(there, s, i) is Ok
@@ -491,14 +491,14 @@ proof textIfMoved(there: bool, s: Bytes, i: int, t: Bytes, j: int):
     if there:
         textMoved(s, i, t, j)
 
-proof sameFrom(s: Bytes, i: int, t: Bytes, j: int, n: int):
+lemma sameFrom(s: Bytes, i: int, t: Bytes, j: int, n: int):
     require 0 <= i and 0 <= j and 0 <= n <= len(s) - i and len(s) - i <= len(t) - j
     require all(t[j + k] == s[i + k] for k in range(len(s) - i))
     ensure all(t[j + n + k] == s[i + n + k] for k in range(len(s) - i - n))
     assert all(t[j + n + k] == s[i + n + k] for k in range(len(s) - i - n)):
         assert t[j + (n + k)] == s[i + (n + k)]
 
-proof littleMoved(s: Bytes, i: int, t: Bytes, j: int, from: int, n: int):
+lemma littleMoved(s: Bytes, i: int, t: Bytes, j: int, from: int, n: int):
     require 0 <= i and 0 <= j and 0 <= from and 0 <= n <= len(s) - i - from and len(s) - i <= len(t) - j
     require all(t[j + k] == s[i + k] for k in range(len(s) - i))
     ensure binary.little(t, j + from, n) == binary.little(s, i + from, n)
@@ -506,7 +506,7 @@ proof littleMoved(s: Bytes, i: int, t: Bytes, j: int, from: int, n: int):
     assert all(t[j + from + k] == s[i + from + k] for k in range(n))
     littleSame(t, j + from, s, i + from, n)
 
-proof openedMoved(s: Bytes, i: int, t: Bytes, j: int):
+lemma openedMoved(s: Bytes, i: int, t: Bytes, j: int):
     require 0 <= i <= len(s) and 0 <= j and len(s) - i <= len(t) - j
     require isBytes(s) and t[j:][:len(s) - i] == s[i:]
     require opened(s, i) is Ok
@@ -541,7 +541,7 @@ proof openedMoved(s: Bytes, i: int, t: Bytes, j: int):
             assert s[i:i + c] == s[i:][:c]
 
 # The member that has come when its trailer is right.
-proof memberCame(s: Bytes, at: int, start: int, data: flate.Unpacking, pending: Bytes):
+lemma memberCame(s: Bytes, at: int, start: int, data: flate.Unpacking, pending: Bytes):
     require 0 <= at <= start <= len(s)
     require opened(s, at) is Ok and opened(s, at).value.next == start
     require isWhole(data) and start + data.used <= len(s) and len(data.seen) <= len(s) - start
@@ -565,7 +565,7 @@ proof memberCame(s: Bytes, at: int, start: int, data: flate.Unpacking, pending: 
         littleSame(s, end, pending, 0, 4)
         littleSame(s, end + 4, pending, 4, 4)
 
-proof memberStays(s: Bytes, more: Bytes, at: int, most: int, room: int):
+lemma memberStays(s: Bytes, more: Bytes, at: int, most: int, room: int):
     require isBytes(s)
     require 0 <= at <= len(s) and len(s) + len(more) < 0x1000000000000 and 0 <= most <= room < 0x1000000000000
     require member(s, at, most) is Ok
@@ -587,7 +587,7 @@ proof memberStays(s: Bytes, more: Bytes, at: int, most: int, room: int):
     littleSame(both, end, s, end, 4)
     littleSame(both, end + 4, s, end + 4, 4)
 
-proof leadsMore(s: Bytes, more: Bytes, at: int, out: Bytes, to: int, end: Bytes):
+lemma leadsMore(s: Bytes, more: Bytes, at: int, out: Bytes, to: int, end: Bytes):
     require isBytes(s)
     require 0 <= at <= len(s) and len(s) + len(more) < 0x1000000000000 and len(end) < 0x1000000000000
     require leads(s, at, out, to, end)
@@ -600,7 +600,7 @@ proof leadsMore(s: Bytes, more: Bytes, at: int, out: Bytes, to: int, end: Bytes)
         leadsMore(s, more, one.next, out + one.data, to, end)
 
 # One more member.
-proof leadsOn(s: Bytes, more: Bytes, at: int, out: Bytes, to: int, end: Bytes, data: Bytes):
+lemma leadsOn(s: Bytes, more: Bytes, at: int, out: Bytes, to: int, end: Bytes, data: Bytes):
     require isBytes(s)
     require 0 <= at <= to <= len(s) and len(s) + len(more) < 0x1000000000000
     require len(end) + len(data) < 0x1000000000000
@@ -619,13 +619,13 @@ proof leadsOn(s: Bytes, more: Bytes, at: int, out: Bytes, to: int, end: Bytes, d
     else:
         assert leads(s + more, last.next, out + data, last.next, end + data)
 
-proof leadsOnly(s: Bytes, at: int, out: Bytes, to: int, end: Bytes):
+lemma leadsOnly(s: Bytes, at: int, out: Bytes, to: int, end: Bytes):
     require 0 <= at <= len(s) and len(s) < 0x1000000000000 and len(end) < 0x1000000000000
     require leads(s, at, out, to, end)
     ensure at <= to
     pass
 
-proof leadsAll(s: Bytes, at: int, out: Bytes, end: Bytes):
+lemma leadsAll(s: Bytes, at: int, out: Bytes, end: Bytes):
     require 0 <= at < len(s) < 0x1000000000000 and len(end) < 0x1000000000000
     require leads(s, at, out, len(s), end)
     ensure members(s, at, out, len(end)) == Ok(end)

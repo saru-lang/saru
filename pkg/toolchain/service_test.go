@@ -344,11 +344,11 @@ type Notebook(notes: Notes) implements http.Server:
         return self.notes == act(was.notes, r).state
 `
 
-const notesCode = `struct Notebook:
+const notesCode = `impl Notebook:
     count: int
     last: Bytes
 
-    self = Notebook(Notes(self.count, self.last))
+    represents Notebook(Notes(self.count, self.last))
     invariant 0 <= self.count <= 1000000
 
     fn empty() -> Notebook:
@@ -371,7 +371,7 @@ const notesCode = `struct Notebook:
         return http.Response(200, http.Plain, [], "noted")
 
     fn save(self) -> Option[Bytes]:
-        mut out = binary.asBig(self.count, 4)
+        mut out = binary.asBig64(self.count, 4)
         proof:
             number = out
             binary.comesBack(self.count, 4)
@@ -386,13 +386,13 @@ const notesCode = `struct Notebook:
         n = binary.big(saved, 0, 4)
         if n < 0 or n > 1000000:
             return None
-        return Some(Notebook(n, saved[4:].own()))
+        return Some(Notebook(n, saved[4:].clone()))
 `
 
 const notesMain = `use std.errors
 use std.net.http
 
-fn main(args: List[Bytes]) -> Result[Nothing, errors.Problem]:
+fn main(args: List[Bytes]) -> Result[Void, errors.Problem]:
     if len(args) != 2:
         return Err(errors.Invalid)
     return http.serveLogged(args[0], args[1], Notebook.empty())

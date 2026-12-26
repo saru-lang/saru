@@ -8,7 +8,7 @@
 use std.encoding.hex
 
 # What comes next. Lines are what came of them so far.
-type Stage = Size(line: Bytes)
+pub type Stage = Size(line: Bytes)
     | Chunk(left: int)  # so many bytes of a chunk
     | Gap(line: Bytes)  # the line end after a chunk
     | Extra(line: Bytes)  # the lines after the last chunk
@@ -17,7 +17,7 @@ type Stage = Size(line: Bytes)
     | Over  # what follows the body
     | Wrong  # it was no body
 
-private const lineLimit = 4096  # the most bytes that a line may have
+const lineLimit = 4096  # the most bytes that a line may have
 
 fn chunked() -> Stage:
     return Size("")
@@ -27,7 +27,7 @@ fn sized(n: int) -> Stage:
     return Over if n == 0 else Rest(n)
 
 # How many digits s has from i on.
-private fn digits(s: Bytes, i: int) -> n: int:
+fn digits(s: Bytes, i: int) -> n: int:
     decreases len(s) - i
     ensure 0 <= n and (i > len(s) or i + n <= len(s))
     if i < 0 or i >= len(s) or hex.value(s[i]) is None:
@@ -35,21 +35,21 @@ private fn digits(s: Bytes, i: int) -> n: int:
     return 1 + digits(s, i + 1)
 
 # What a line with a size begins. Words after the size mean nothing.
-private fn begun(line: Bytes) -> Stage:
+fn begun(line: Bytes) -> Stage:
     n = digits(line, 0)
     if n == 0 or n > 8:
         return Wrong
     size = hex.number(line, n)
     return Extra("") if size <= 0 else Chunk(size)
 
-private fn endsLine(line: Bytes, c: int) -> bool:
+fn endsLine(line: Bytes, c: int) -> bool:
     return c == '\n' and len(line) > 0 and line[len(line) - 1] == '\r'
 
-private fn longer(line: Bytes, c: int) -> Bytes:
+fn longer(line: Bytes, c: int) -> Bytes:
     return line + [c]
 
 # What comes after the byte c.
-private fn step(at: Stage, c: int) -> Stage:
+fn step(at: Stage, c: int) -> Stage:
     match at:
         case Size(line):
             if endsLine(line, c):
@@ -74,28 +74,28 @@ private fn step(at: Stage, c: int) -> Stage:
         case Wrong:
             return Wrong
 
-private fn isData(at: Stage) -> bool:
+fn isData(at: Stage) -> bool:
     return at is Chunk or at is Rest or at is Endless
 
-fn isDone(at: Stage) -> bool:
+pub fn isDone(at: Stage) -> bool:
     return at is Over or at is Wrong
 
 # What comes after s.
-fn after(at: Stage, s: Bytes) -> Stage:
+pub fn after(at: Stage, s: Bytes) -> Stage:
     decreases len(s)
     if len(s) == 0 or isDone(at):
         return at
     return after(step(at, s[0]), s[1:])
 
 # The part of the body that s holds.
-fn given(at: Stage, s: Bytes) -> Bytes:
+pub fn given(at: Stage, s: Bytes) -> Bytes:
     decreases len(s)
     if len(s) == 0 or isDone(at):
         return ""
     return ([s[0]] if isData(at) else "") + given(step(at, s[0]), s[1:])
 
 # How much of s belongs to the body.
-fn used(at: Stage, s: Bytes) -> n: int:
+pub fn used(at: Stage, s: Bytes) -> n: int:
     decreases len(s)
     ensure 0 <= n <= len(s)
     if len(s) == 0 or isDone(at):
@@ -103,13 +103,13 @@ fn used(at: Stage, s: Bytes) -> n: int:
     return 1 + used(step(at, s[0]), s[1:])
 
 # It does not matter in which pieces a body comes.
-law pieces(at: Stage, a: Bytes, b: Bytes):
+pub law pieces(at: Stage, a: Bytes, b: Bytes):
     ensure after(at, a + b) == after(after(at, a), b)
     ensure given(at, a + b) == given(at, a) + given(after(at, a), b)
     ensure used(at, a + b) == used(at, a) + used(after(at, a), b)
 
 # What follows a body has no part in it.
-law endsThere(at: Stage, s: Bytes):
+pub law endsThere(at: Stage, s: Bytes):
     ensure after(at, s[:used(at, s)]) == after(at, s) and given(at, s[:used(at, s)]) == given(at, s)
     ensure used(at, s) == len(s) or isDone(after(at, s))
 
@@ -121,14 +121,14 @@ type Body(stage: Stage):
         ensure into == old(into) + given(old(self).stage, s)
         ensure result == used(old(self).stage, s)
 
-    fn isOver(self) -> bool:
+    pub fn isOver(self) -> bool:
         return self.stage is Over
 
-    fn isWrong(self) -> bool:
+    pub fn isWrong(self) -> bool:
         return self.stage is Wrong
 
     # Whether the body is whole if the connection ends here.
-    fn mayEnd(self) -> bool:
+    pub fn mayEnd(self) -> bool:
         return self.stage is Over or self.stage is Endless
 
 fn body(stage: Stage) -> Body:
@@ -136,25 +136,25 @@ fn body(stage: Stage) -> Body:
 
 # Writing a body in chunks: each piece of it, and then the last chunk.
 
-private fn sizeText(n: int) -> Bytes:
+fn sizeText(n: int) -> Bytes:
     decreases n
     if n < 16:
         return [hex.digit(n)] if 0 <= n else ""
     return sizeText(n // 16) + [hex.digit(n % 16)]
 
 # An empty piece is nothing, because an empty chunk would be the last.
-fn chunk(data: Bytes) -> Bytes:
+pub fn chunk(data: Bytes) -> Bytes:
     return sizeText(len(data)) + "\r\n" + data + "\r\n" if data != "" else ""
 
 # The same, added to out without a copy in between.
 fn putChunk(mut out: Bytes, data: Bytes):
     ensure out == old(out) + chunk(data)
 
-const last = "0\r\n\r\n"
+pub const last = "0\r\n\r\n"
 
-law comesBack(data: Bytes):
+pub law comesBack(data: Bytes):
     require len(data) < 0x100000000
     ensure given(chunked(), chunk(data)) == data and after(chunked(), chunk(data)) == chunked()
 
-law lastEnds():
+pub law lastEnds():
     ensure after(chunked(), last) == Over and given(chunked(), last) == "" and used(chunked(), last) == len(last)

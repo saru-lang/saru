@@ -60,7 +60,7 @@ func gives(prog *core.Program, t *core.Type) bool {
 		return false
 	}
 	if good := succeeds(prog, t); good != nil {
-		return slices.ContainsFunc(good.Fields, func(p core.Param) bool { return !strings.HasSuffix(p.Type.Name, core.Nothing) })
+		return slices.ContainsFunc(good.Fields, func(p core.Param) bool { return !strings.HasSuffix(p.Type.Name, core.Void) })
 	}
 	return true
 }

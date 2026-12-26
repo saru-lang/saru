@@ -570,8 +570,6 @@ func (l *lowering) value(e *core.Expr) []*Value {
 		return l.call(e, nil, nil)
 	case core.Builtin:
 		return l.builtin(e)
-	case core.Spread:
-		return l.parallel(e)
 	case core.All, core.Any:
 		return one(l.choice(func(yes, no *Block) { l.finds(e, yes, no) }))
 	case core.Each:
@@ -1203,105 +1201,6 @@ func (l *lowering) call(e *core.Expr, yes, no *Block) []*Value {
 	return l.reads(inner.out)
 }
 
-// parallel makes the results of many calls at the same time. The runtime runs
-// a function of its own for parts of the range, on every processor. That one
-// finds the arguments in the frame of the caller, and puts each result in its
-// place.
-func (l *lowering) parallel(e *core.Expr) []*Value {
-	call := e.Args[0]
-	f := l.prog.Fn(call.Name)
-	var words []*Value
-	for i, p := range f.Params {
-		if a := call.Args[i]; a.Kind != core.Var || a.Name != e.Name {
-			words = append(words, l.value(a)[:l.words(p.Type)]...)
-		}
-	}
-	n := l.value(e.Args[1])[0]
-	t := e.Type.Elem
-	l.bounded(n)
-	ptr := l.emit(Alloc, 0, l.op(Mul, n, l.num(l.spread(t).stride)))
-	defer l.let(l.hold(hold{what: memory, t: t, vals: []*Value{ptr, n}}))
-	home := l.emit(Slot, 0)
-	for k, v := range words {
-		l.store(8, v, home, int64(8*k))
-	}
-	l.sites++
-	name := fmt.Sprintf("parallel %d %s", l.sites, f.Name)
-	l.later(name, func() { l.part(name, f, call, e.Name) })
-	code := l.emit(Code, 0)
-	code.Sym = name
-	var run *Value
-	if area := int64(8 * len(words)); l.graph.coroutines {
-		run = l.scheduler("spread", area, code, home, n, ptr)
-	} else {
-		run = l.calls(area, ".parallel", code, home, n, ptr)
-	}
-	l.touched(run, f, t)
-	return []*Value{ptr, n, n}
-}
-
-// part makes the function that does some of the calls: from in[1] up to in[2],
-// with the arguments at in[0] and the results at in[3]. If in[1] is negative it
-// gives up those results instead, from its complement on.
-func (c *compiler) part(name string, f *core.Fn, call *core.Expr, number string) {
-	l, in := c.start(name, 4)
-	l.Deep, l.Helps = true, true
-	l.here = &Place{f.Name, call.Pos}
-	given := l.emit(Start, 0)
-	given.State = true
-	l.frame = &frame{vars: map[string][]int{}, frozen: map[string]*Block{}}
-	again := *call
-	again.Args = nil
-	at, counter := 0, l.fresh(1)
-	for i, p := range f.Params {
-		v := &core.Expr{Kind: core.Var, Pos: call.Pos, Name: p.Name, Type: p.Type}
-		again.Args = append(again.Args, v)
-		if a := call.Args[i]; a.Kind == core.Var && a.Name == number {
-			l.frame.vars[p.Name] = counter
-			continue
-		}
-		var words []*Value
-		for range l.words(p.Type) {
-			words = append(words, l.load(8, in[0], int64(8*at), given))
-			at++
-		}
-		l.bind(p.Name, p.Type, words)
-	}
-	home := l.next()
-	for _, p := range f.Params {
-		l.frame.frozen[p.Name] = home
-	}
-	t := f.Result
-	l.deep()
-	if l.guards {
-		give, make, end := l.block(), l.block(), l.block()
-		give.Cold = true
-		l.branch(l.op(Lt, in[1], l.num(0)), give, make)
-		l.begin(give)
-		if l.prog.Owns(t) {
-			from := l.op(Xor, in[1], l.num(-1))
-			l.dropAll(t, []*Value{l.element(in[3], from, t), l.op(Sub, in[2], from)}, how{})
-		}
-		l.jump(end)
-		defer func() {
-			l.jump(end)
-			l.begin(end)
-			l.cur.Out = nil
-		}()
-		l.begin(make)
-	}
-	first := l.element(in[3], in[1], t)
-	l.each(first, l.op(Sub, in[2], in[1]), t, func(to, i *Value) {
-		l.write(counter[0], l.op(Add, in[1], i))
-		if l.prog.Owns(t) {
-			defer l.let(l.hold(hold{what: all, t: t, vals: []*Value{first, i}}))
-		}
-		vs := l.value(&again)
-		l.set(place{t: t, base: to, elem: t, at: upTo(l.words(t))}, vs)
-	})
-	l.cur.Out = nil
-}
-
 // takes holds what a function got for itself. A private method may get a value
 // whose invariants do not hold.
 func (l *lowering) takes(f *core.Fn, inner *frame) {
@@ -1566,7 +1465,7 @@ func (l *lowering) builtin(e *core.Expr) []*Value {
 	if t := e.Args[0].Type; t.IsEnd() && e.Name == "close" {
 		l.giveUp(t, l.value(e.Args[0])[0])
 		return nil
-	} else if t.IsEnd() && e.Name == "twin" {
+	} else if t.IsEnd() && e.Name == "clone" {
 		end := l.value(e.Args[0])[0]
 		l.lend(t, end)
 		return []*Value{end}

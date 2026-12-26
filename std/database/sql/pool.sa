@@ -7,7 +7,7 @@ type Place[C: driver.Conn] = Free(conn: C, made: int, since: int) | Gone
 # What has to give a place back, with a connection or, at its end, without one.
 type Seat[C: driver.Conn](back: Sender[Place[C]], left: bool)
 
-struct Seat[C: driver.Conn]:
+impl Seat[C: driver.Conn]:
     back: Sender[Place[C]]
     left: bool
 
@@ -22,36 +22,36 @@ struct Seat[C: driver.Conn]:
 # Each place for a connection is a number in unmade at first. Once a session had
 # it, it is a message in ready. So connections are used again before others are
 # made.
-struct Pool[C: driver.Conn]:
+pub impl Pool[C: driver.Conn]:
     address: Bytes
     limits: Limits
     back: Sender[Place[C]]
     ready: Receiver[Place[C]]
     unmade: Receiver[int]
 
-    self = Pool[C](self.address, self.limits)
+    represents Pool[C](self.address, self.limits)
 
-    impl new(address: Bytes, limits: Limits) -> Pool[C]:
+    pub impl new(address: Bytes, limits: Limits) -> Pool[C]:
         back, ready = channel[Place[C]](limits.most)
         fill, unmade = channel[int](limits.most)
         for i in range(limits.most):
             _ = fill.send(i)
-        return Pool[C](address.own(), limits, back, ready, unmade)
+        return Pool[C](address.clone(), limits, back, ready, unmade)
 
-    impl session(self) -> Result[Session[C], driver.Problem]:
+    pub impl session(self) -> Result[Session[C], driver.Problem]:
         match take self.ready.receive(0):
             case Ok(place):
-                return self.fitted(place, Seat[C](self.back.twin(), false))
+                return self.fitted(place, Seat[C](self.back.clone(), false))
             case Err(_):
                 pass
         match self.unmade.receive(0):
             case Ok(_):
-                return self.connected(Seat[C](self.back.twin(), false))
+                return self.connected(Seat[C](self.back.clone(), false))
             case Err(_):
                 pass
         match take self.ready.receive(self.limits.wait):
             case Ok(place):
-                return self.fitted(place, Seat[C](self.back.twin(), false))
+                return self.fitted(place, Seat[C](self.back.clone(), false))
             case Err(_):
                 return Err(driver.Busy)
 
@@ -78,11 +78,11 @@ struct Pool[C: driver.Conn]:
             case Err(why):
                 return Err(why)
 
-    impl exec(self, command: Bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
+    pub impl exec(self, command: Bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
         mut s = try self.session()
         return s.exec(command, args)
 
-    impl first(self, command: Bytes, args: List[driver.Value]) -> Result[Option[List[driver.Value]], driver.Problem]:
+    pub impl first(self, command: Bytes, args: List[driver.Value]) -> Result[Option[List[driver.Value]], driver.Problem]:
         mut s = try self.session()
         _ = try s.query(command, args)
         mut row: List[driver.Value] = []
@@ -91,7 +91,7 @@ struct Pool[C: driver.Conn]:
             return Ok(None)
         return Ok(Some(row))
 
-    impl rows(self, command: Bytes, args: List[driver.Value], most: int) -> Result[List[List[driver.Value]], driver.Problem]:
+    pub impl rows(self, command: Bytes, args: List[driver.Value], most: int) -> Result[List[List[driver.Value]], driver.Problem]:
         mut s = try self.session()
         _ = try s.query(command, args)
         mut out: List[List[driver.Value]] = []
@@ -107,19 +107,19 @@ struct Pool[C: driver.Conn]:
 
 # The connection is in a list so that the end can take it out. good says that it
 # still works. before has the steps of earlier sessions.
-struct Session[C: driver.Conn]:
+pub impl Session[C: driver.Conn]:
     conn: List[C]
     made: int
     open: bool
     good: bool
     seat: Seat[C]
-    proof before: List[driver.Step]
-    proof steps: List[driver.Step]
+    ghost before: List[driver.Step]
+    ghost steps: List[driver.Step]
 
-    self = Session[C](self.open, self.steps)
+    represents Session[C](self.open, self.steps)
     invariant len(self.conn) == 1 and self.conn[0].steps() == self.before + self.steps
 
-    impl query(mut self, command: Bytes, args: List[driver.Value]) -> Result[List[Bytes], driver.Problem]:
+    pub impl query(mut self, command: Bytes, args: List[driver.Value]) -> Result[List[Bytes], driver.Problem]:
         r = self.conn[0].query(command, args)
         proof:
             step = driver.Queried(command, args, r)
@@ -128,7 +128,7 @@ struct Session[C: driver.Conn]:
         self.good = self.good and not lost(r)
         return r
 
-    impl next(mut self, mut row: List[driver.Value]) -> Result[bool, driver.Problem]:
+    pub impl next(mut self, mut row: List[driver.Value]) -> Result[bool, driver.Problem]:
         r = self.conn[0].next(mut row)
         proof:
             step = driver.Stepped(row, r)
@@ -137,7 +137,7 @@ struct Session[C: driver.Conn]:
         self.good = self.good and not lost(r)
         return r
 
-    impl exec(mut self, command: Bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
+    pub impl exec(mut self, command: Bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
         r = self.conn[0].exec(command, args)
         proof:
             step = driver.Executed(command, args, r)
@@ -146,7 +146,7 @@ struct Session[C: driver.Conn]:
         self.good = self.good and not lost(r)
         return r
 
-    impl begin(mut self, level: driver.Level, readOnly: bool) -> Result[Nothing, driver.Problem]:
+    pub impl begin(mut self, level: driver.Level, readOnly: bool) -> Result[Void, driver.Problem]:
         r = self.conn[0].begin(level, readOnly)
         proof:
             step = driver.Began(level, readOnly, r)
@@ -156,7 +156,7 @@ struct Session[C: driver.Conn]:
         self.open = r is Ok
         return r
 
-    impl commit(mut self) -> Result[Nothing, driver.Problem]:
+    pub impl commit(mut self) -> Result[Void, driver.Problem]:
         r = self.conn[0].commit()
         proof:
             step = driver.Committed(r)
@@ -167,7 +167,7 @@ struct Session[C: driver.Conn]:
         self.open = false
         return r
 
-    impl rollback(mut self) -> Result[Nothing, driver.Problem]:
+    pub impl rollback(mut self) -> Result[Void, driver.Problem]:
         r = self.conn[0].rollback()
         proof:
             step = driver.RolledBack(r)
@@ -204,3 +204,5 @@ fn lost[T](r: Result[T, driver.Problem]) -> bool:
             return why is Lost
         case Ok(_):
             return false
+
+pub impl usual() -> Limits

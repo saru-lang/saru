@@ -11,10 +11,10 @@ impl values(lines: List[Bytes], name: Bytes) -> List[Bytes]:
     for i, x in lines:
         invariant out == [value(line, name) for line in lines[:i] if isNamed(line, name)]
         if isNamed(x, name):
-            out.push(value(x, name).own())
+            out.push(value(x, name).clone())
     return out
 
-impl isFree(h: textproto.Header) -> bool:
+pub impl isFree(h: textproto.Header) -> bool:
     if not textproto.isName(h.name) or not textproto.isText(h.value):
         return false
     return not (
@@ -24,7 +24,9 @@ impl isFree(h: textproto.Header) -> bool:
             or strings.equalFold(h.name, "transfer-encoding")
     )
 
-impl isSound(c: Call) -> bool:
+pub impl hasNoBody(status: int) -> bool
+
+pub impl isSound(c: Call) -> bool:
     if not textproto.isName(c.method)
             or len(c.host) == 0
             or not isCleanText(c.host)
@@ -45,7 +47,7 @@ fn isCleanText(s: Bytes) -> bool:
             return false
     return true
 
-impl writeCall(c: Call, keep: bool) -> Bytes:
+pub impl writeCall(c: Call, keep: bool) -> Bytes:
     mut out: Bytes = []
     out.append(c.method)
     out.push(' ')
@@ -86,7 +88,7 @@ impl writeCall(c: Call, keep: bool) -> Bytes:
     out.append(c.body)
     return out
 
-impl readStart(method: Bytes, s: Bytes) -> Start:
+pub impl readStart(method: Bytes, s: Bytes) -> Start:
     decreases len(s)
     head = headEnd(s, len(s) if len(s) < replyLimit else replyLimit)
     if head is None:
@@ -98,7 +100,7 @@ impl readStart(method: Bytes, s: Bytes) -> Start:
     mut lines: List[Bytes] = []
     for i, part in parts:
         invariant lines == [parts[k] for k in range(i)]
-        lines.push(part.own())
+        lines.push(part.clone())
     assert lines == strings.split(s[:end - 3], '\n')
     if not isStatus(lines[0]):
         return NoReply
@@ -179,10 +181,10 @@ impl headerIn(line: Bytes) -> textproto.Header:
     proof:
         headerColon(line)
     at = url.findByte(line, ':', 0)
-    return textproto.Header(line[:at].own(), trim(line[at + 1:len(line) - 1]).own())
+    return textproto.Header(line[:at].clone(), trim(line[at + 1:len(line) - 1]).clone())
 
 # The first colon of a header line is before its '\r'.
-proof headerColon(line: Bytes):
+lemma headerColon(line: Bytes):
     require isHeader(line)
     ensure url.find(line, ':', 0) < len(line) - 1
     if url.find(line, ':', 0) >= len(line) - 1:
@@ -194,14 +196,14 @@ proof headerColon(line: Bytes):
                 findStops(line, ':', 0, i)
         assert false
 
-proof findStops(s: Bytes, c: int, j: int, i: int):
+lemma findStops(s: Bytes, c: int, j: int, i: int):
     require 0 <= j <= i < len(s) and s[i] == c
     ensure url.find(s, c, j) <= i
     decreases i - j
     if j < i:
         findStops(s, c, j + 1, i)
 
-impl readReply(method: Bytes, s: Bytes, ended: bool) -> Read:
+pub impl readReply(method: Bytes, s: Bytes, ended: bool) -> Read:
     start = readStart(method, s)
     match take start:
         case Begun(status, headers, next, body, _):
@@ -248,7 +250,7 @@ fn isAtWrong(b: bodies.Body) -> bool:
             bodyStage(b, bodies.Wrong)
     return b == other
 
-impl isReady(e: Errand) -> bool:
+pub impl isReady(e: Errand) -> bool:
     if len(e.to.host) == 0
             or not isCleanText(e.to.host)
             or len(e.to.path) == 0
@@ -268,7 +270,7 @@ impl isReady(e: Errand) -> bool:
             return false
     return true
 
-impl callFor(e: Errand, cookies: Bytes) -> Call:
+pub impl callFor(e: Errand, cookies: Bytes) -> Call:
     mut host: Bytes = []
     host.append(e.to.host)
     if e.to.port is Some:
@@ -325,7 +327,7 @@ proof callsAreSound(e: Errand, cookies: Bytes):
         assert all(isFree(h) for h in e.headers + [textproto.Header("Cookie", cookies)])
     assert isSound(callFor(e, cookies))
 
-proof digitsClean(n: int):
+lemma digitsClean(n: int):
     require 0 <= n
     ensure url.isClean(strconv.digits(n))
     decreases n
@@ -338,19 +340,19 @@ proof digitsClean(n: int):
         cleanJoined(strconv.digits(n // 10), ['0' + n % 10])
         assert url.isClean(strconv.digits(n))
 
-proof cleanJoined(a: Bytes, b: Bytes):
-    ensure not (url.isClean(a) and url.isClean(b)) or url.isClean(a + b)
+lemma cleanJoined(a: Bytes, b: Bytes):
+    ensure url.isClean(a) and url.isClean(b) implies url.isClean(a + b)
     pass
 
-proof freeAppended(hs: List[textproto.Header], h: textproto.Header):
+lemma freeAppended(hs: List[textproto.Header], h: textproto.Header):
     require all(isFree(x) for x in hs) and isFree(h)
     ensure all(isFree(x) for x in hs + [h])
     pass
 
-impl isTrusted(a: url.Url, b: url.Url) -> bool:
+pub impl isTrusted(a: url.Url, b: url.Url) -> bool:
     return a.host == b.host and a.port == b.port and (a.scheme == b.scheme or b.scheme == "https")
 
-impl next(e: Errand, r: Reply) -> Option[Errand]:
+pub impl next(e: Errand, r: Reply) -> Option[Errand]:
     if not (301 <= r.status <= 303 or r.status == 307 or r.status == 308):
         return None
     loc = try textproto.get(r.headers, "location")
@@ -471,7 +473,7 @@ proof nextIsReady(e: Errand, r: Reply, then: Errand):
                         assert false
 
 # What is left of free headers is free.
-proof trustedFree(hs: List[textproto.Header], a: url.Url, b: url.Url, n: int):
+lemma trustedFree(hs: List[textproto.Header], a: url.Url, b: url.Url, n: int):
     require all(isFree(h) for h in hs) and 0 <= n <= len(hs)
     ensure all(
         isFree(h)
@@ -495,7 +497,7 @@ proof trustedFree(hs: List[textproto.Header], a: url.Url, b: url.Url, n: int):
                 or not isOneOf(hs[n - 1], ["authorization", "cookie", "proxy-authorization"]):
             freeAppended(kept, hs[n - 1])
 
-proof otherFree(hs: List[textproto.Header], n: int):
+lemma otherFree(hs: List[textproto.Header], n: int):
     require all(isFree(h) for h in hs) and 0 <= n <= len(hs)
     ensure all(
         isFree(h)
@@ -532,7 +534,7 @@ impl isOneOf(h: textproto.Header, names: List[Bytes]) -> bool:
             found = true
     return found
 
-impl unpacked(r: Reply, most: int) -> Result[Reply, errors.Problem]:
+pub impl unpacked(r: Reply, most: int) -> Result[Reply, errors.Problem]:
     coding = textproto.get(r.headers, "content-encoding")
     if coding is None or not strings.equalFold(coding.value, "gzip") or r.body == "":
         return Ok(r.clone())
@@ -559,7 +561,7 @@ impl unpacked(r: Reply, most: int) -> Result[Reply, errors.Problem]:
                 return Err(errors.TooLong)
             return Err(errors.Garbled)
 
-impl errand(method: Bytes, address: Bytes, kind: Bytes, body: Bytes) -> Option[Errand]:
+pub impl errand(method: Bytes, address: Bytes, kind: Bytes, body: Bytes) -> Option[Errand]:
     to = try url.parse(address)
     if to.scheme != "http" and to.scheme != "https":
         return None

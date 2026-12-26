@@ -9,29 +9,29 @@ use std.strings
 use std.outside
 
 # What went wrong: the connection, or the server said no.
-type Problem = Lost(why: errors.Problem)
+pub type Problem = Lost(why: errors.Problem)
     | Refused(code: int, text: Bytes)
 
 # What the client says, each ended by a line end.
 
-private fn hello(name: Bytes) -> Bytes:
+fn hello(name: Bytes) -> Bytes:
     return "EHLO " + name + "\r\n"
 
-private fn isWide(at: Bytes) -> bool:
+fn isWide(at: Bytes) -> bool:
     return any(c >= 128 for c in at)
 
 # from may be "", for a message that nobody is to answer, such as one that tells
 # that another could not be delivered.
-private fn sender(from: Bytes, wide: bool) -> Bytes:
+fn sender(from: Bytes, wide: bool) -> Bytes:
     return "MAIL FROM:<" + from + ">" + (" BODY=8BITMIME SMTPUTF8" if wide else "") + "\r\n"
 
-private fn receiver(to: Bytes) -> Bytes:
+fn receiver(to: Bytes) -> Bytes:
     return "RCPT TO:<" + to + ">\r\n"
 
-private fn login(name: Bytes, password: Bytes) -> Bytes:
+fn login(name: Bytes, password: Bytes) -> Bytes:
     return "AUTH PLAIN " + base64.encode([0] + name + [0] + password, base64.Standard, true) + "\r\n"
 
-private fn withoutEnd(line: Bytes) -> Bytes:
+fn withoutEnd(line: Bytes) -> Bytes:
     return strings.trimSuffix(strings.trimSuffix(line, "\n"), "\r")
 
 # A message as it follows the command DATA. No line of it can end it too early.
@@ -40,15 +40,15 @@ fn wire(message: Bytes) -> Bytes:
 
 # A command is one line, so that what is sent as an address or a name cannot be
 # another command.
-law eachIsOneLine(from: Bytes, to: Bytes, wide: bool, name: Bytes, password: Bytes):
+pub law eachIsOneLine(from: Bytes, to: Bytes, wide: bool, name: Bytes, password: Bytes):
     require from == "" or mail.isAddress(from)
     require mail.isAddress(to) and all(0 <= c < 256 for c in name + password)
     ensure all(textproto.isText(s[:len(s) - 2]) for s in [sender(from, wide), receiver(to), login(name, password)])
 
-private fn offered(can: List[Bytes], word: Bytes, kind: Bytes) -> bool:
+fn offered(can: List[Bytes], word: Bytes, kind: Bytes) -> bool:
     return any(says(line, word, kind) for line in can)
 
-private fn says(line: Bytes, word: Bytes, kind: Bytes) -> bool:
+fn says(line: Bytes, word: Bytes, kind: Bytes) -> bool:
     words = strings.fields(line)
     return len(words) > 0 and strings.equalFold(words[0], word) and (kind == "" or any(strings.equalFold(w, kind) for w in words[1:]))
 
@@ -57,21 +57,21 @@ fn needsWide(from: Bytes, to: List[Bytes]) -> bool:
     return isWide(from) or any(isWide(at) for at in to)
 
 # All that is sent for one mail, in order.
-fn mailOf(from: Bytes, to: List[Bytes], message: Bytes) -> List[Bytes]:
+pub fn mailOf(from: Bytes, to: List[Bytes], message: Bytes) -> List[Bytes]:
     return [sender(from, needsWide(from, to))] + [receiver(at) for at in to] + ["DATA\r\n", wire(message)]
 
-const giveUp = "RSET\r\n"  # forgets the mail that was begun
+pub const giveUp = "RSET\r\n"  # forgets the mail that was begun
 
 # Whether a mail that failed was sent up to some place and no further, after which the
 # server may have been told to forget it.
-fn isCutMail(sent: List[Bytes], whole: List[Bytes]) -> bool:
+pub fn isCutMail(sent: List[Bytes], whole: List[Bytes]) -> bool:
     n = len(sent)
     return sent == whole[:n] or n > 0 and sent == whole[:n - 1] + [giveUp]
 
 # A server at work. host is its name, can is what it offers, and secret says that
 # nobody else can read along. No step may take longer than so many milliseconds. open says
 # that the connection has not been given up.
-type Client(host: Bytes, can: List[Bytes], secret: bool, ms: int, proof open: bool):
+type Client(host: Bytes, can: List[Bytes], secret: bool, ms: int, ghost open: bool):
     invariant 0 < self.ms
 
     # Whether the server offers something, such as "STARTTLS", or something of a
@@ -83,29 +83,29 @@ type Client(host: Bytes, can: List[Bytes], secret: bool, ms: int, proof open: bo
         return self.secret
 
     # Goes on with TLS. The server must show a certificate for its name.
-    fn startTls(mut self) -> Result[Nothing, Problem]:
+    fn startTls(mut self) -> Result[Void, Problem]:
         ensure self.ms == old(self).ms and self.host == old(self).host and (result is Err or self.secret and self.open)
         ensure outside.dials(acts) == 0
         ensure result is Err or any(a is outside.Greeted and a.host == self.host for a in acts)
 
     # A password only goes where nobody can read along.
-    fn login(mut self, name: Bytes, password: Bytes) -> Result[Nothing, Problem]:
+    fn login(mut self, name: Bytes, password: Bytes) -> Result[Void, Problem]:
         require self.secret
         ensure self == old(self) and outside.isSecret(acts) and outside.dials(acts) == 0
         ensure outside.sent(acts) == ([login(name, password)] if self.open else [])
 
     # Sends one message to all of these. The addresses in its headers mean nothing
     # here.
-    fn send(mut self, from: Bytes, to: List[Bytes], message: Bytes) -> Result[Nothing, Problem]:
+    fn send(mut self, from: Bytes, to: List[Bytes], message: Bytes) -> Result[Void, Problem]:
         require (from == "" or mail.isAddress(from)) and len(to) > 0 and all(mail.isAddress(at) for at in to)
         ensure self == old(self) and outside.dials(acts) == 0
         ensure outside.sent(acts) == mailOf(from, to, message) if result is Ok
             else isCutMail(outside.sent(acts), mailOf(from, to, message))
         # It tries unless it cannot.
         ensure outside.sent(acts) != [] or not self.open or needsWide(from, to) and not offered(self.can, "SMTPUTF8", "")
-        ensure not self.secret or outside.isSecret(acts)
+        ensure self.secret implies outside.isSecret(acts)
 
-    fn quit(mut self) -> Result[Nothing, Problem]:
+    fn quit(mut self) -> Result[Void, Problem]:
         ensure self == old(self).with(open = false) and outside.dials(acts) == 0
         ensure outside.sent(acts) == (["QUIT\r\n"] if old(self).open else [])
 

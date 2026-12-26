@@ -12,11 +12,11 @@ func TestTruthsTooFarToCompute(t *testing.T) {
 	r := check(t, map[string]string{"spec.sa": `
 type Box(on: bool, n: int)
 
-private fn even(n: int) -> bool:
+fn even(n: int) -> bool:
     decreases n
     return true if n <= 0 else not even(n - 1)
 
-private fn box(k: int) -> Box:
+fn box(k: int) -> Box:
     return Box(even(40000000), k)
 
 law keeps(k: int):

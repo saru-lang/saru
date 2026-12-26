@@ -28,7 +28,7 @@ impl largest(xs: List[int]) -> int:
 
 A directory with a file `main.sa` is a program, which begins at the `main` of that file.
 
-Someone who uses or reviews the module reads `spec.sa` only. If the code were wrong for a single list, it would not compile, and the compiler would look for a list that shows the mistake.
+Someone who reviews the module reads `spec.sa` only. If the code were wrong for a single list, it would not compile, and the compiler would look for a list that shows the mistake.
 
 A promise can also be about several functions at once. This `law` is from [examples/rle](examples/rle), which packs runs of equal bytes:
 
@@ -43,7 +43,7 @@ law decodeUndoesEncode(xs: Bytes):
 - **Memory without a garbage collector or lifetime annotations.** Every value has one owner and is freed when that owner is gone. The compiler finds out by itself how long a reference is good for.
 - **Coroutines without data races.** Any function can run beside the others with `spawn`, at less cost than a goroutine, and coroutines share nothing that can change. None outlives the function that started it, so a library cannot leave one running that its user does not see. They talk through channels, whose messages keep the promises of their type, and can own a large value together while another one takes its place. [skills/saru/references/coroutines.md](skills/saru/references/coroutines.md) describes them.
 - **Nothing is paid for at run time.** Invariants and proofs produce no machine code. [The benchmarks](bench/README.md) compare its speed with that of C, C++, Rust and Go, and show where it is still behind.
-- **Object-oriented and generic.** Types have methods, private fields and invariants. Interfaces carry laws that every type behind them has to keep.
+- **Object-oriented and generic.** Types have methods, invariants and fields that only their module knows. Interfaces carry laws that every type behind them has to keep.
 - **One toolchain, with nothing below it.** The prover, the proof checker, the code generator and the writer of executables are its own. There is no LLVM, no external solver and no linker.
 - **A standard library written in Saru** and proved like any other code. It has the scope of Go's, and [std/README.md](std/README.md) lists the modules.
 
@@ -71,13 +71,14 @@ saru run hello
 | Command | What it does |
 | --- | --- |
 | `saru check DIR` | Proves a package |
+| `saru doc DIR [MODULE]` | Lists what others can use of it, or of a module such as `std.strings` |
 | `saru fmt DIR` | Gives its files the one order and layout that all Saru code has |
 | `saru run DIR [ARGUMENTS]` | Proves a program, then runs it |
 | `saru build -o FILE DIR` | Proves it, then writes an executable |
 | `saru perf DIR [ARGUMENTS]` | Proves it, then shows which lines take the time |
 | `saru add DIR PACKAGE` | Lets it use another package, such as `github.com/owner/name` |
 
-Where there is no `main.sa`, these three take the name of a function after `DIR`, as in `saru run examples/basics sort 3 1 2` in a clone of this repository. `saru` without arguments lists the flags. [docs/examples.md](docs/examples.md) lists complete programs, among them a shop that serves HTTP and never oversells.
+Where there is no `main.sa`, `run`, `build` and `perf` take the name of a function after `DIR`, as in `saru run examples/basics sort 3 1 2` in a clone of this repository. `saru` without arguments lists the flags. [docs/examples.md](docs/examples.md) lists complete programs, among them a shop that serves HTTP and never oversells.
 
 An agent learns the language from the skill in [skills/saru](skills/saru/SKILL.md). Copy or link that directory, which a release has as well, into the skills of the agent, such as `~/.claude/skills/saru`. It is also the reference of the language for people.
 

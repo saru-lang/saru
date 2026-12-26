@@ -80,7 +80,7 @@ fn one(mut out: Bytes, kind: int, a: Bytes, b: Bytes):
             case None:
                 out.append("-")
     elif kind == 'f':
-        out.append(mail.format(mail.Address(a.own(), b.own())))
+        out.append(mail.format(mail.Address(a.clone(), b.clone())))
     elif kind == 'd':
         match mail.parseDate(a):
             case Some(m):
@@ -329,7 +329,7 @@ impl f(s: Bytes) -> Bytes:
                             out.push('\n')
                         else:
                             mut given: List[Bytes] = []
-                            given.push(c.after.own())
+                            given.push(c.after.clone())
                             jar.add(u, given, 1766577600000)
                     case None:
                         out.append("?")
