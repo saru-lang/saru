@@ -54,13 +54,20 @@ func (c *compiler) signsOf(f *core.Fn) *signs {
 			n := b.Name
 			if b.Kind == core.Assign && !b.Ghost && b.Place.Kind == core.Var {
 				n = b.Place.Name
-			} else if b.Kind != core.Let || b.Ghost {
+			} else if b.Kind != core.Let || b.Ghost || b.Later {
 				return
 			}
 			if s.never[n] && !s.natural(b.Expr) {
 				s.never[n], again = false, true
 			}
-		}, func(*core.Expr) {})
+		}, func(e *core.Expr) {
+			switch e.Kind {
+			case core.All, core.Any, core.Each:
+				if s.never[e.Name] && f.Locals[e.Name].Type.Narrow() == 0 && (e.Args[0].Type.IsSeq() || !s.natural(e.Args[0])) {
+					s.never[e.Name], again = false, true
+				}
+			}
+		})
 	}
 	return s
 }

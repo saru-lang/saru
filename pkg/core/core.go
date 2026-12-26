@@ -228,7 +228,7 @@ const (
 	All
 	Any
 	Total  // a sum over a range or a list; checking makes it a Call
-	Each   // a list made with for; checking makes it a Call
+	Each   // a list made with for; checking makes it a Call in promises and proofs
 	Lambda // a function without a name: Arms[0] has its parameters and its body; checking makes it a Make
 	Spread // the results of the call Args[0] for each Name from 0 up to Args[1], made at the same time
 	// Start is the call Args[0] as a coroutine, which has no name if Index is
@@ -240,6 +240,7 @@ const (
 	Channel
 	Publish // makes a Latest with the Share in Args[0]
 	Try     // the value in Args[0]; reading a function makes it a match
+	Format  // a text made of the texts and numbers in Args; checking joins them
 )
 
 // Got is the message in what receiving one gives.
@@ -312,12 +313,22 @@ type Expr struct {
 	Variant int
 	Index   int
 	Arms    []*Arm
+	// Means says what code that goes over a list computes, as a promise would
+	// say it, and then what it does so for each element.
+	Means []*Expr
 	// Targs are type arguments that the program text gives.
 	Targs []*Type
 }
 
 // Endless says that a loop with this condition is left only by a return.
 func (e *Expr) Endless() bool { return e.Kind == Truth && e.Name == "True" }
+
+// Filters says that a list made with for skips elements. Its condition stands
+// ahead of what it makes of each.
+func (e *Expr) Filters() bool { return e.Index == Filtered }
+
+// Filtered marks a sum or a list that skips what its condition refuses.
+const Filtered = 1
 
 // Arm is one case of a match. Binds names the variant's fields, "_" for none.
 type Arm struct {
@@ -327,7 +338,30 @@ type Arm struct {
 	Binds   []string
 	Result  *Expr
 	Body    []*Stmt
+	// Pattern is there for a case that is more than a constructor with names
+	// for its fields, and Guard for one with a condition. Checking makes a match
+	// without them.
+	Pattern *Pattern
+	Guard   *Expr
 }
+
+// Pattern is what a value has to look like.
+type Pattern struct {
+	Kind PatternKind
+	Pos  Pos
+	Name string     // of the constructor, or of what is named
+	Of   []*Pattern // for the fields, or the alternatives
+	Is   *Expr
+}
+
+type PatternKind uint8
+
+const (
+	Anything PatternKind = iota // which has the name Name, if that is not empty
+	Made                        // by the constructor Name
+	Equal                       // to Is
+	Either                      // of Of
+)
 
 type Mode uint8
 
@@ -461,6 +495,7 @@ const (
 	Break
 	Continue
 	Free
+	For // a loop over a list or a channel, for the names in Arms[0]; checking makes it a While
 )
 
 type Stmt struct {
@@ -474,6 +509,13 @@ type Stmt struct {
 	Within bool
 	// DropOld says that an assignment replaces a live value that owns memory.
 	DropOld bool
+	// Later says that a Let has no value yet: each case of the match after it
+	// gives one, with an Assign that is First.
+	Later, First bool
+	// Alias says that a Let gives one more name to the variable in Expr.
+	Alias bool
+	// Shows says that a Let gives an element of a list, or a view of it.
+	Shows bool
 	// Hears says that this is the loop over what a channel gives, which nobody
 	// shows to end.
 	Hears      bool

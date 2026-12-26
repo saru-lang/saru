@@ -518,7 +518,7 @@ func parts(e *core.Expr, local []string, read func(e *core.Expr, local []string)
 	bound := 0
 	switch e.Kind {
 	case core.All, core.Any, core.LetIn, core.Total, core.Each, core.Spread:
-		if bound = 1; e.Index == filtered && (e.Kind == core.Total || e.Kind == core.Each) {
+		if bound = 1; e.Index == core.Filtered && (e.Kind == core.Total || e.Kind == core.Each) {
 			bound = 2
 		}
 	}

@@ -187,6 +187,14 @@ fn f(x: int) -> Result[int, P]:
         n//=2
         n %=  500
     _=area( high=3 , wide = 4 )
+    _=match n :
+        case 1|2 :  1
+        case x  if x>3:
+            x
+        case _:   3 # why
+    match b :
+        case -1 : return Ok(1111111111111111111+1111111111111111111+1111111111111111111+111111111111111)
+        case _: pass
     return Ok(a+b+aLongNameForAValue)
 `
 	const want = `
@@ -206,6 +214,17 @@ fn f(x: int) -> Result[int, P]:
         n //= 2
         n %= 500
     _ = area(high = 3, wide = 4)
+    _ = match n:
+        case 1 | 2: 1
+        case x if x > 3:
+            x
+        case _: 3  # why
+    match b:
+        case -1:
+            return Ok(
+                1111111111111111111 + 1111111111111111111 + 1111111111111111111 + 111111111111111
+            )
+        case _: pass
     return Ok(a + b + aLongNameForAValue)
 `
 	expect(t, formatted(t, map[string]string{"spec.sa": spec, "a.sa": code}, "a.sa").Text, want)

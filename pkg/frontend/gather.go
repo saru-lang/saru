@@ -50,7 +50,7 @@ func whole(like *core.Expr, n int64) *core.Expr {
 func (c *checker) gather(e *core.Expr, want *core.Type) *core.Expr {
 	last := len(e.Args) - 1
 	body, cond, of := e.Args[last], (*core.Expr)(nil), e.Args[:last]
-	if e.Index == filtered {
+	if e.Index == core.Filtered {
 		cond, of = e.Args[last-1], e.Args[:last-1]
 	}
 	if len(of) == 0 {
@@ -189,9 +189,6 @@ func rebound(e *core.Expr, mark string) *core.Expr {
 	}
 	return within(e, nil)
 }
-
-// filtered marks a sum or a list that skips what its condition refuses.
-const filtered = 1
 
 // lift gives e with parameters for all that it reads. local holds the names
 // that are bound inside of it. They become names that only say how deep they

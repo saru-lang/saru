@@ -572,6 +572,10 @@ func (l *lowering) value(e *core.Expr) []*Value {
 		return l.builtin(e)
 	case core.Spread:
 		return l.parallel(e)
+	case core.All, core.Any:
+		return one(l.choice(func(yes, no *Block) { l.finds(e, yes, no) }))
+	case core.Each:
+		return l.makes(e)
 	case core.Start:
 		return one(l.coroutine(e))
 	case core.Channel:
@@ -801,6 +805,8 @@ func (l *lowering) cond(e *core.Expr, yes, no *Block) {
 		l.equal(x.Type, y.Type, l.value(x), l.value(y), no, yes)
 	case core.Lt, core.Le:
 		l.branch(l.less(e), yes, no)
+	case core.All, core.Any:
+		l.finds(e, yes, no)
 	case core.Is:
 		l.branch(l.op(Eq, l.value(e.Args[0])[0], l.num(int64(e.Variant))), yes, no)
 	case core.Call:
@@ -826,6 +832,10 @@ func (l *lowering) stmt(s *core.Stmt) {
 	defer func() { l.here = outer }()
 	switch s.Kind {
 	case core.Let:
+		if s.Later {
+			l.frame.vars[s.Name] = l.fresh(l.words(s.Type))
+			return
+		}
 		l.bind(s.Name, s.Type, l.value(s.Expr))
 		l.owns(s.Type, l.frame.vars[s.Name], false)
 	case core.Assign:

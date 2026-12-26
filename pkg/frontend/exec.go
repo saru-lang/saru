@@ -194,10 +194,10 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 			}
 			b := c.byID(e.Name)
 			if b.mode != core.Own || b.bound {
-				core.Fail(e.Pos, "moved", "%s is borrowed, so it cannot be moved; use clone or own", e.Name)
+				core.Fail(e.Pos, "moved", "%s is borrowed, so it cannot be moved; use clone or own", plain(e.Name))
 			}
 			if b.frozen {
-				core.Fail(e.Pos, "borrowed", "%s cannot move while a match looks inside it", e.Name)
+				core.Fail(e.Pos, "borrowed", "%s cannot move while a match looks inside it", plain(e.Name))
 			}
 			e.Move = true
 			delete(c.live, b.id)
@@ -240,6 +240,9 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		e.Args[0] = c.value(e.Args[0], boolean)
 		e.Type = boolean
 	case core.Add, core.Sub, core.Mul, core.Div, core.Mod:
+		if e.Kind == core.Add {
+			c.joins(e)
+		}
 		if !c.wraps(e) {
 			e.Type = numbers()
 		}
@@ -372,6 +375,12 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		c.builtin(e, top)
 	case core.Spread:
 		c.spread(e)
+	case core.All, core.Any, core.Each:
+		e = c.goesOver(e, want)
+	case core.Total:
+		core.Fail(e.Pos, "ghost", "sum adds numbers without bound, so it belongs in promises and proofs; code adds them in a loop, where each step has to fit")
+	case core.Format:
+		return c.fit(c.written(e), want)
 	case core.Start:
 		c.start(e)
 	case core.Channel:

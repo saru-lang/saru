@@ -11,7 +11,7 @@ import (
 
 type token struct {
 	text    string
-	kind    byte // 'n' name, 'd' number, 'f' float, 's' symbol, 't' text, 'c' character, 'e' end
+	kind    byte // 'n' name, 'd' number, 'f' float, 's' symbol, 't' text, 'w' text with values, 'c' character, 'e' end
 	pos     core.Pos
 	newline bool
 	col     int // where its line starts, if it is the first in it
@@ -66,6 +66,12 @@ func scan(file, src string, comment func(Comment)) []token {
 		j := i
 		kind := byte('s')
 		switch {
+		case c == 'f' && i+1 < len(src) && src[i+1] == '"':
+			end := formatted(pos, src, i+1)
+			out = append(out, token{src[i+2 : end-1], 'w', pos, newline, pos.Col, src[i:end]})
+			newline = false
+			i = end
+			continue
 		case c == '_' || unicode.IsLetter(rune(c)) && c < 128:
 			kind = 'n'
 			for j < len(src) && (src[j] == '_' || src[j] >= '0' && src[j] <= '9' || src[j] < 128 && unicode.IsLetter(rune(src[j]))) {

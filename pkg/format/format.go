@@ -247,12 +247,28 @@ func (p *page) declaration(d *declaration) {
 	}
 }
 
+// beside says that the block which begins with the word b stays behind the
+// colon, on the line that begins with a.
+func (p *page) beside(a, b, end int) bool {
+	if !p.Beside[b] {
+		return false
+	}
+	to := b + 1
+	for ; to < end; to++ {
+		if _, begins := p.Lines[to]; begins {
+			break
+		}
+	}
+	all := span{a, to}
+	return !p.broken(all) && p.Lines[a]*step+p.wide(all) <= width
+}
+
 // lines writes some whole lines of the file.
 func (p *page) lines(s span) {
 	for a := s.a; a < s.b; {
 		b := a + 1
 		for ; b < s.b; b++ {
-			if _, begins := p.Lines[b]; begins {
+			if _, begins := p.Lines[b]; begins && !p.beside(a, b, s.b) {
 				break
 			}
 		}

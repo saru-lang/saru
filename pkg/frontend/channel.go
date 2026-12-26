@@ -72,32 +72,6 @@ func (p *parser) channel() []*core.Stmt {
 	}
 }
 
-// heard rewrites "for x in inbox" as a loop that receives until the channel is
-// closed and empty.
-func (p *parser) heard(s *core.Stmt, of int, x token) []*core.Stmt {
-	from := p.expr()
-	at := from
-	for at.Kind == core.Field {
-		at = at.Args[0]
-	}
-	if at.Kind != core.Var {
-		core.Fail(from.Pos, "syntax", "for goes over range(...) or over what a Receiver with a name gives")
-	}
-	s.Kind, s.Hears, s.Expr = core.While, true, node(core.Truth, s.Pos)
-	s.Expr.Name = "True"
-	p.loop(s, of, nil, x)
-	if s.Decreases != nil {
-		core.Fail(s.Pos, "syntax", "this loop ends when the channel is closed, which no decreases line can show")
-	}
-	next := node(core.Method, from.Pos, from)
-	next.Name = receives
-	s.Then = []*core.Stmt{{Kind: core.Match, Pos: s.Pos, Expr: next, Arms: []*core.Arm{
-		{Pos: x.pos, Name: "Some", Binds: []string{x.text}, Body: s.Then},
-		{Pos: s.Pos, Name: "None", Body: []*core.Stmt{{Kind: core.Break, Pos: s.Pos}}},
-	}}}
-	return []*core.Stmt{s}
-}
-
 // end gives the type that Sender[T] or Receiver[T] means.
 func (c *checker) end(pos core.Pos, t *core.Type, machine bool) *core.Type {
 	if isSpec(pos.File) {

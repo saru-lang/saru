@@ -118,19 +118,26 @@ func (p *parser) tried(b []*core.Stmt) []*core.Stmt {
 		if s.Ghost {
 			continue
 		}
+		if chooses(s) && tries(s.Expr) {
+			steps := split(s)
+			for _, a := range steps[len(steps)-1].Arms {
+				a.Body = p.tried(a.Body)
+			}
+			return append(b[:i:i], p.tried(append(steps, b[i+1:]...))...)
+		}
 		if s.Kind == core.Return && s.Expr != nil && s.Expr.Kind == core.Cond && tries(s.Expr) {
 			apart(s)
 			s.Then, s.Else = p.tried(s.Then), p.tried(s.Else)
 		}
 		switch s.Kind {
-		case core.Let, core.Assign, core.Do, core.If, core.Match, core.Return:
+		case core.Let, core.Assign, core.Do, core.If, core.Match, core.Return, core.For:
 		default:
 			continue
 		}
 		if s.Expr == nil {
 			continue
 		}
-		whole := s.Expr.Kind == core.Try && s.Kind != core.If && s.Kind != core.Return
+		whole := s.Expr.Kind == core.Try && s.Kind != core.If && s.Kind != core.For && s.Kind != core.Return
 		var found []*core.Stmt
 		s.Expr = p.lift(s.Expr, whole, &found)
 		if len(found) == 0 {

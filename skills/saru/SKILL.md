@@ -110,8 +110,9 @@ Whatever a promise allows, some code will do, so it has to exclude each result t
 - Types are `int`, `float`, `bool`, `List[T]`, `Bytes` (a list of bytes, which is also text) and declared types. A type may contain itself, in a list or directly as in `Neg(of: Term)`, and such a part lies in memory of its own.
 - In promises and proofs an `int` has no bounds.
 - A `const` may be computed from numbers and other constants, as in `const day = 24 * hour`.
-- A body is a series of `name = value`, `if` and `match value:` with a `case` for each constructor, where a last `case _` stands for all that are left. Every path ends in `return`. Loops are written as `sum`, `all`, `any` or a list with `for`, each with an optional `if`, over a list or `range(a, b)`. Anything else is recursion. A function that calls itself in such a loop, as one that adds up a tree does, has `decreases size(x)`.
+- A body is a series of `name = value`, `if` and [`match`](#cases). Every path ends in `return`. Loops are written as `sum`, `all`, `any` or a list with `for`, as in `[x * 2 for x in xs if x > 0]`, each with an optional `if`, over a list or `range(a, b)`. Anything else is recursion. A function that calls itself in such a loop, as one that adds up a tree does, has `decreases size(x)`.
 - Expressions: `+ - * // %`, the operations on bits `& | ^ << >>`, comparisons that may be chained, `and or not`, `x in xs`, `a if c else b`, `x is Card`, `x is not None`, `r.field`, `r.with(field = v)`, `xs[i]`, `xs[a:b]`, `xs + ys`, `[a, b]`, `len(xs)`, `set(xs, i, v)`, `"text"` and `'c'`.
+- `f"order {id} costs {total}"` is a text with values in it, which are whole numbers and texts. It means the same in promises and in code. A `{` of the text itself is written `{{`. A float has no one way to be written, so `strconv` of the library offers several.
 - Numbers may be written as `1_000_000`, `0xff`, `0b101` or, to the base 8, `0o644`, and a byte in a text as `\xff`. As in Python, `&`, `^` and `|` bind less than a shift, a shift less than `+`, and all of them more than a comparison. They are defined for every integer, one below zero having ones without end at its left.
 - A name ends with the block that it is made in. A value that depends on a condition is `x = a if c else b`.
 - A name that nothing reads is an error, in code too, because it is often a misspelled one. `_` stands for a value that is not wanted: `_ = f(x)`, `for _ in range(n)`, `case Some(_)`.
@@ -149,12 +150,37 @@ proof joiningAdds(a: List[Account], b: List[Account]):
 ```
 
 - An `impl` has the parameters of its `fn`, by the same names. It takes the `require` and `ensure` from there and cannot add a `require`. A `fn` that gives a new version of its input can have an `impl` that returns nothing and changes that parameter, marked `mut`.
-- `name = value` names a value for good, and `mut name = value` makes a variable, which `=`, `+=`, `-=`, `*=`, `//=` and `%=` change. The other statements are `if`, `elif` and `else`, `while` with `decreases`, `for i in range(a, b)`, both with `invariant` lines ahead of what they do, `break`, `continue`, `match`, `return`, `pass` and calls.
+- `name = value` names a value for good, and `mut name = value` makes a variable, which `=`, `+=`, `-=`, `*=`, `//=` and `%=` change. The other statements are `if`, `elif` and `else`, `while` with `decreases` and the loops with `for`, both with `invariant` lines ahead of what they do, `break`, `continue`, `match`, `return`, `pass` and calls.
+- `for i in range(a, b)` counts, `for x in xs` goes over the elements of a list, and `for i, x in xs` has the index too, which the invariants need: `invariant n == count(xs[:i])`. An element is seen in its place and not copied, so the list cannot change in the loop. One that changes it goes over the indexes.
+- `x in xs`, `all`, `any` and a list with `for` run as they are written, over a list or a range, and mean what they do in promises. `sum` and `+` for lists belong to promises and proofs: code adds in a loop, where it is seen that no sum gets too large, and joins with `append` or `f"{a}{b}"`.
 - A loop `while true:` needs no `decreases` if it waits in its turns for something outside of the program, another coroutine, or a type that is not known, because nobody can show that this comes. It ends by `break` or `return`. Its `invariant` lines hold as in any loop. `check` names each promised function that may wait in such a loop for ever, because what it promises may then never come. One that surely never returns has to promise `ensure false`.
 - An `int` is stored in 64 bits. Arithmetic must be proved to stay within them, and divisors to be above 0. `//` rounds down and `%` is never negative, so `-7 // 2` is -4 and `-7 % 2` is 1. A `Bytes` holds `u8`; the other stored sizes are in [numbers](references/numbers.md).
 - `==` compares values of any type, lists by their elements.
 - Lists have `push`, `append`, `pop`, `cut`, `clear` and `reserve`, and `xs.swap(i, j)`, which exchanges two elements of any type. `xs.append(ys)` copies the elements of `ys`, all at once where they hold no memory of their own, so it is faster than a loop that pushes them. They may be a part of `xs` itself, as in `xs.append(xs[a:b])`. `xs.cut(n)` leaves the first `n` elements. Any place has `clone()`, and `replace(x)`, which gives the old value and leaves `x`. `v.own()` gives a copy of what a view shows.
-- `all`, `any`, `sum`, `in` and lists with `for` belong to promises and proofs. Code that runs uses loops and `parallel`.
+
+## Cases
+
+`match` looks at what a value is, in promises, code and proofs alike:
+
+```python
+fn cost(p: Payment, day: Option[int]) -> int:
+    fee = match p:
+        case Cash: 0
+        case Card(1 | 2): 5
+        case Card(n) if n > 1000: 10
+        case _: 7
+    match day:
+        case Some(0): return fee
+        case Some(d): return fee + d
+        case None:
+            return fee + 100
+```
+
+- A pattern is a constructor with a pattern for each field, a whole number, a text, `true` or `false`, a new name for whatever is there, `_`, or several of them with `|`, which then all give the same names. A name is never compared with: that is `case n if n == limit`.
+- The first case that fits is taken. All together have to cover every value, and a case that nothing is left for is an error.
+- What a case does stands in a block, or behind the colon if it is one statement without a block of its own.
+- With `=` or `return` ahead, each case gives a value.
+- `match take x:` moves the parts out of `x` in place of looking at them.
 
 ## Failures
 
@@ -185,10 +211,9 @@ fn dearer(prices: List[int], a: int, b: int) -> Result[int, Problem]:
 
 fn shown(prices: List[int], id: int) -> int:
     match price(prices, id):
-        case Ok(value):
-            return value
-        case Err(why):
-            return 0 if why is Unknown else 1000
+        case Ok(value): return value
+        case Err(Unknown): return 0
+        case Err(_): return 1000
 ```
 
 - `x.value` and `x.why` can be read where it is known which case `x` is, as after `if x is None: return`. This holds for the fields of every choice.
@@ -225,7 +250,7 @@ fn shorter(a: Bytes, b: Bytes) -> view Bytes from a, b:
 
 - `xs[a:b]` is a view and copies nothing. `view Tree` is a view of one value of a declared type, whose fields, methods and `match` work as those of the value do, and in generic code `view T` serves any type. Views can be stored and returned, as in `Option[view Tree]` or `List[view Tree]`. The promise of such an `impl` says `Tree`. Using one after what it points into has changed or is gone is an error when compiling.
 - `from a, b` says which parameters a returned view may point into. It is needed only when there is more than one candidate.
-- A part cannot be moved out of its owner. A function that finds one returns a view of it; to own it, use `replace`, `pop` or `clone`. `match take x:` moves the fields out.
+- A part cannot be moved out of its owner. A function that finds one returns a view of it; to own it, use `replace`, `pop` or `clone`.
 - A call that changes an argument stands alone, as in `x = next(mut state)` or `x = try next(mut state)`.
 
 ## Commands

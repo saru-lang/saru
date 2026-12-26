@@ -141,6 +141,8 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 		return g.channel(st, e)
 	case core.Spread:
 		return g.spread(st, e)
+	case core.All, core.Any, core.Each:
+		return g.goesOver(st, e)
 	case core.Start:
 		out, _ := g.start(st, e)
 		return out
@@ -338,6 +340,55 @@ func (g *gen) spread(st *state, e *core.Expr) *kernel.Term {
 	}
 	for _, c := range g.ensures(f, in, in, one, true) {
 		st.assume(kernel.Forall(i, kernel.Or(apart, c.f)))
+	}
+	return out
+}
+
+// goesOver gives what code finds out or makes by going over a list or a range.
+// What it does with one element, whichever that is, is what a promise says of
+// it. So the whole is what the promise says of the whole.
+func (g *gen) goesOver(st *state, e *core.Expr) *kernel.Term {
+	whole, means := e.Means[0], e.Means[1:]
+	bodies := len(e.Args) - 1
+	side := st.fork()
+	i := g.fresh(e.Name, kernel.Int)
+	var x, meant *kernel.Term
+	if e.Args[0].Type.IsSeq() {
+		list := g.run(st, e.Args[0])
+		side = st.fork()
+		in := inRange(list, i)
+		x, meant = kernel.At(list, i), kernel.At(g.meaning(means[0], st.env), i)
+		means = means[1:]
+		side.assume(in)
+		side.assume(g.stored(x, e.Args[0].Type.Elem)...)
+	} else {
+		from, to := g.run(st, e.Args[0]), g.run(st, e.Args[1])
+		side = st.fork()
+		side.assume(kernel.Le(from, i), kernel.Lt(i, to))
+		x, meant = i, i
+		bodies--
+	}
+	side.env[e.Name], side.env[means[0].Name] = x, meant
+	for k, a := range e.Args[len(e.Args)-bodies:] {
+		does := g.run(side, a)
+		says := g.meaning(means[k+1], side.env)
+		if same := kernel.Eq(does, says); does.Key() != says.Key() {
+			if does.Sort == kernel.Bool {
+				same = kernel.Iff(does, says)
+			}
+			g.prove(side, a.Pos, "this gives for each element what a promise means by it, for which each function that it calls has to say its answer", same)
+		}
+		if k < bodies-1 {
+			side.assume(does) // the last one is only there for those that pass
+		}
+	}
+	if g.acts(e) {
+		g.didSome(st)
+	}
+	out := g.meaning(whole, st.env)
+	if e.Kind == core.Each {
+		st.assume(g.stored(out, e.Type)...)
+		st.assume(kernel.Le(kernel.Len(out), kernel.Num(maxLen)))
 	}
 	return out
 }

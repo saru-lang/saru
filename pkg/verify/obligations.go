@@ -565,7 +565,7 @@ func (g *gen) block(b []*core.Stmt, st *state, then func(*state)) {
 	}
 	s := b[0]
 	rest := func(st *state) { g.block(b[1:], st, then) }
-	if s.Ghost && !g.ghost && (s.Kind == core.If || s.Kind == core.Match) {
+	if s.Ghost && !g.ghost && (s.Kind == core.If || s.Kind == core.Match || s.Kind == core.Block) {
 		// Only the statement belongs to the proof, not what comes after it.
 		g.ghost = true
 		defer func() { g.ghost = false }()
@@ -580,7 +580,9 @@ func (g *gen) block(b []*core.Stmt, st *state, then func(*state)) {
 	case core.Free:
 		rest(st)
 	case core.Let:
-		if s.Ghost {
+		if s.Later {
+			st.env[s.Name] = g.fresh(s.Name, sortOf(s.Type))
+		} else if s.Ghost {
 			st.env[s.Name] = g.meaning(s.Expr, st.env)
 		} else {
 			g.give(st, s.Name, s.Expr)
@@ -593,7 +595,7 @@ func (g *gen) block(b []*core.Stmt, st *state, then func(*state)) {
 			rest(st)
 			return
 		}
-		if s.Expr.Type.Kind == core.Coroutine && s.Place.Kind == core.Var {
+		if s.First || s.Expr.Type.Kind == core.Coroutine && s.Place.Kind == core.Var {
 			g.give(st, s.Place.Name, s.Expr)
 			rest(st)
 			return

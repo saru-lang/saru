@@ -64,6 +64,7 @@ func (m *module) clear() {
 		}
 		for _, a := range e.Arms {
 			names(of, a.Result)
+			names(of, a.Guard)
 		}
 	}
 	check := func(of string, pos core.Pos, params []core.Param, result *core.Type, requires []*core.Expr) {
@@ -224,6 +225,9 @@ func inPlaceOfSelf(e, model *core.Expr) *core.Expr {
 	}
 	for _, a := range e.Arms {
 		a.Result = inPlaceOfSelf(a.Result, model)
+		if a.Guard != nil {
+			a.Guard = inPlaceOfSelf(a.Guard, model)
+		}
 	}
 	return e
 }
@@ -722,7 +726,9 @@ func (c *checker) definable(mods []*module) {
 			}
 		}
 		return !slices.ContainsFunc(e.Args, func(a *core.Expr) bool { return !plain(m, a) }) &&
-			!slices.ContainsFunc(e.Arms, func(a *core.Arm) bool { return a.Result != nil && !plain(m, a.Result) })
+			!slices.ContainsFunc(e.Arms, func(a *core.Arm) bool {
+				return a.Result != nil && !plain(m, a.Result) || a.Guard != nil && !plain(m, a.Guard)
+			})
 	}
 	for again := true; again; {
 		again = false
