@@ -86,3 +86,21 @@ impl f(xs: List[int]) -> List[int]:
 		t.Errorf("f(%v): %s", xs, wrong)
 	}
 }
+
+// The first element of a list is stored in new memory and moved out of it at once.
+// When the loop that does so is written out, that store is read before the one
+// behind it, though the load names an older state of memory.
+//
+// [spec: building/optimizations-keep-the-meaning]
+func TestNewElementsThatAreMovedOn(t *testing.T) {
+	t.Parallel()
+	runsAlike(t, "fn run(n: int) -> bytes:\n    require n == 7\n    ensure true\n", `use std::encoding::json
+type One(n: int) implements json.Coded
+type Few(names: List[bytes]) implements json.Coded
+impl run(n: int) -> bytes:
+    mut out = json.encode([One(1), One(n)])
+    few = [Few(["a"]), Few([])]
+    out.append(json.encode(few))
+    return out
+`, `[{"n":1},{"n":7}][{"names":["a"]},{"names":[]}]`)
+}

@@ -1,4 +1,5 @@
 use std::strconv
+use std::strings
 use std::unicode::utf8
 
 pub impl char:
@@ -15,6 +16,11 @@ pub impl char:
         if self.code < 0x800:
             return 2
         return 3 if self.code < 0x10000 else 4
+
+    pub impl text(self) -> string:
+        proof:
+            charIsText(self.code)
+        return string(self.encoded())
 
     pub impl of(code: int) -> Option[char]
 
@@ -41,12 +47,18 @@ impl string:
             assert out == self.bytes + b.bytes
         return string(out)
 
+    pub impl text(self) -> string:
+        return self.clone()
+
     pub impl empty() -> string
 
     pub impl of(take b: bytes) -> Option[string]:
         if isText(b):
             return Some(string(b))
         return None
+
+    pub impl ofValid(take b: bytes) -> string:
+        return string(b)
 
     pub impl intoBytes(take self) -> bytes:
         match take self:
@@ -72,6 +84,82 @@ impl string:
         proof:
             joinTexts(self.bytes, b.bytes)
         self.bytes.append(b.bytes)
+
+    pub impl cut(self, by: string) -> Option[Cut]:
+        at = try strings.index(self.bytes, by.bytes)
+        proof:
+            strings.indexAt(self.bytes, by.bytes)
+            aroundIsText(self.bytes, by.bytes, at)
+        return Some(Cut(string(self.bytes[:at].clone()), string(self.bytes[at + len(by.bytes):].clone())))
+
+    pub impl split(self, by: string) -> List[string]:
+        mut out: List[string] = []
+        mut from = 0
+        proof:
+            mut rest = self
+        while true:
+            invariant 0 <= from <= len(self.bytes) and rest.bytes == self.bytes[from:]
+            invariant isText(rest.bytes) and out + rest.split(by) == self.split(by)
+            decreases len(self.bytes) - from
+            match strings.index(self.bytes[from:], by.bytes):
+                case Some(at):
+                    proof:
+                        strings.indexAt(rest.bytes, by.bytes)
+                        aroundIsText(rest.bytes, by.bytes, at)
+                        after = string(rest.bytes[at + len(by.bytes):])
+                        assert rest.split(by) == [string(rest.bytes[:at])] + after.split(by)
+                        assert self.bytes[from:from + at] == rest.bytes[:at]
+                        assert self.bytes[from + at + len(by.bytes):] == after.bytes
+                    out.push(string(self.bytes[from:from + at].clone()))
+                    from += at + len(by.bytes)
+                    proof:
+                        rest = after
+                case None:
+                    out.push(string(self.bytes[from:].clone()))
+                    proof:
+                        assert rest.split(by) == [rest]
+                    return out
+
+    pub impl join(parts: List[string], by: string) -> string:
+        mut out: string = ""
+        for i, part in parts:
+            invariant out == joinFirst(parts, by, i)
+            if i > 0:
+                out.append(by)
+            out.append(part)
+        return out
+
+    pub impl replace(self, part: string, new: string) -> string:
+        return string.join(self.split(part), new)
+
+    pub impl trim(self) -> string:
+        t = strings.trimSpace(self.bytes)
+        proof:
+            trimmedIsText(self.bytes)
+        return string(t.clone())
+
+    pub impl trimPrefix(self, part: string) -> string:
+        proof:
+            if strings.hasPrefix(self.bytes, part.bytes):
+                assert self.bytes == part.bytes + self.bytes[len(part.bytes):]
+                joinedIsText(part.bytes, self.bytes[len(part.bytes):])
+        return string(strings.trimPrefix(self.bytes, part.bytes).clone())
+
+    pub impl trimSuffix(self, part: string) -> string:
+        proof:
+            if strings.hasSuffix(self.bytes, part.bytes) and len(part.bytes) > 0:
+                aroundIsText(self.bytes, part.bytes, len(self.bytes) - len(part.bytes))
+        return string(strings.trimSuffix(self.bytes, part.bytes).clone())
+
+    pub impl toLower(self) -> string:
+        proof:
+            casesAreText(self.bytes)
+        return string(strings.toLower(self.bytes))
+
+    pub impl toUpper(self) -> string:
+        proof:
+            casesAreText(self.bytes)
+        return string(strings.toUpper(self.bytes))
 
     pub impl push(mut self, c: char):
         proof:
@@ -170,3 +258,140 @@ lemma digitsAreText(n: int):
 
 proof placesGoOn(s: string, at: int, nth: int):
     pass
+
+proof splitComesBack(s: string, by: string):
+    splitJoins(s, by)
+
+lemma splitJoins(s: string, by: string):
+    require len(by.bytes) > 0
+    ensure string.join(s.split(by), by) == s and len(s.split(by)) >= 1
+    decreases len(s.bytes)
+    match s.cut(by):
+        case Some(c):
+            strings.indexAt(s.bytes, by.bytes)
+            splitJoins(c.after, by)
+            rest = c.after.split(by)
+            joinMore(c.before, rest, by, len(rest))
+            assert s.bytes == c.before.bytes + by.bytes + c.after.bytes
+        case None: pass
+
+# One more part at the start.
+lemma joinMore(first: string, rest: List[string], by: string, n: int):
+    require 1 <= n <= len(rest)
+    ensure joinFirst([first] + rest, by, n + 1).bytes
+        == first.bytes + by.bytes + joinFirst(rest, by, n).bytes
+    decreases n
+    assert ([first] + rest)[n] == rest[n - 1]
+    if n > 1:
+        joinMore(first, rest, by, n - 1)
+
+proof asciiIsText(s: bytes):
+    asciiFrom(s, 0)
+
+lemma asciiFrom(s: bytes, i: int):
+    require 0 <= i <= len(s) and all(0 <= c < 0x80 for c in s)
+    ensure utf8.isValidFrom(s, i)
+    decreases len(s) - i
+    if i < len(s):
+        assert 0 <= s[i] < 0x80
+        asciiFrom(s, i + 1)
+
+# A text can be cut where a character begins.
+lemma cutIsText(s: bytes, i: int):
+    require isText(s) and 0 <= i < len(s) and not 0x80 <= s[i] < 0xc0
+    ensure isText(s[:i]) and isText(s[i:])
+    decreases len(s)
+    z = utf8.charAt(s, 0).size
+    sizeOfValid(s, 0)
+    if i == 0:
+        assert s[:0] == "" and s[0:] == s
+    else:
+        firstIsText(s)
+        assert z <= i
+        joinedIsText(s[:z], s[z:])
+        assert s[:z] + s[z:] == s
+        cutIsText(s[z:], i - z)
+        joinTexts(s[:z], s[z:][:i - z])
+        assert s[:z] + s[z:][:i - z] == s[:i]
+        assert s[z:][i - z:] == s[i:]
+
+# The first character by itself.
+lemma firstIsText(s: bytes):
+    require len(s) > 0 and isText(s)
+    ensure isText(s[:utf8.charAt(s, 0).size])
+    z = utf8.charAt(s, 0).size
+    sizeOfValid(s, 0)
+    assert utf8.charAt(s[:z], 0) == utf8.charAt(s, 0)
+    assert utf8.isValidFrom(s[:z], z)
+    assert utf8.isValidFrom(s[:z], 0)
+
+lemma aroundIsText(s: bytes, part: bytes, at: int):
+    require isText(s) and isText(part) and len(part) > 0 and strings.isAt(s, part, at)
+    ensure isText(s[:at]) and isText(s[at + len(part):])
+    assert s[at:at + len(part)][0] == s[at]
+    sizeOfValid(part, 0)
+    assert not 0x80 <= part[0] < 0xc0
+    cutIsText(s, at)
+    assert part + s[at + len(part):] == s[at:]
+    joinedIsText(part, s[at + len(part):])
+
+lemma trimmedIsText(s: bytes):
+    require isText(s)
+    ensure isText(strings.trimSpace(s))
+    these: bytes = " \t\n\x0b\x0c\r"
+    n = strings.right(s, these, len(s))
+    rightIsText(s, these, len(s))
+    leftIsText(s[:n], these, 0)
+
+lemma rightIsText(s: bytes, these: bytes, n: int):
+    require 0 <= n <= len(s) and isText(s[:n]) and all(0 <= c < 0x80 for c in these)
+    ensure isText(s[:strings.right(s, these, n)])
+    decreases n
+    if n > 0 and s[n - 1] in these:
+        assert s[:n][n - 1] == s[n - 1]
+        assert 0 <= s[n - 1] < 0x80
+        cutIsText(s[:n], n - 1)
+        assert s[:n][:n - 1] == s[:n - 1]
+        rightIsText(s, these, n - 1)
+
+lemma leftIsText(s: bytes, these: bytes, i: int):
+    require 0 <= i <= len(s) and isText(s[i:]) and all(0 <= c < 0x80 for c in these)
+    ensure isText(s[strings.left(s, these, i):])
+    decreases len(s) - i
+    if i < len(s) and s[i] in these:
+        assert 0 <= s[i] < 0x80
+        asciiIsText([s[i]])
+        assert [s[i]] + s[i + 1:] == s[i:]
+        joinedIsText([s[i]], s[i + 1:])
+        leftIsText(s, these, i + 1)
+
+lemma casesAreText(s: bytes):
+    require isText(s)
+    ensure isText(strings.toLower(s)) and isText(strings.toUpper(s))
+    assert all(isLike(strings.toLower(s)[k], s[k]) for k in range(len(s)))
+    assert all(isLike(strings.toUpper(s)[k], s[k]) for k in range(len(s)))
+    alikeIsText(s, strings.toLower(s), 0)
+    alikeIsText(s, strings.toUpper(s), 0)
+
+fn isLike(a: int, b: int) -> bool:
+    return a == b or 0 <= a < 0x80 and 0 <= b < 0x80
+
+# Other letters of ASCII in the same places leave a text a text.
+lemma alikeIsText(s: bytes, t: bytes, i: int):
+    require 0 <= i <= len(s) and len(t) == len(s) and all(isLike(t[k], s[k]) for k in range(len(s)))
+    require utf8.isValidFrom(s, i)
+    ensure utf8.isValidFrom(t, i)
+    decreases len(s) - i
+    if i < len(s):
+        assert isLike(t[i], s[i])
+        assert i + 1 < len(s) implies isLike(t[i + 1], s[i + 1])
+        assert i + 2 < len(s) implies isLike(t[i + 2], s[i + 2])
+        assert i + 3 < len(s) implies isLike(t[i + 3], s[i + 3])
+        sizeOfValid(s, i)
+        z = utf8.charAt(s, i).size
+        if s[i] < 0x80:
+            assert z == 1 and utf8.charAt(t, i).size == 1
+        else:
+            assert z > 1
+            assert utf8.charAt(t, i) == utf8.charAt(s, i)
+        alikeIsText(s, t, i + z)

@@ -5,12 +5,12 @@ A type that says `implements json.Coded` has all that JSON needs. The compiler w
 ```python
 use std::encoding::json
 
-type Server(host: bytes, port: int) implements json.Coded:
+type Server(host: string, port: int) implements json.Coded:
     invariant 0 < self.port < 65536
 
-type Login = Open | Password(user: bytes, secretFile as "secret_file": bytes) implements json.Coded
+type Login = Open | Password(user: string, secretFile as "secret_file": string) implements json.Coded
 
-type Config(servers: List[Server], login: Login, note: Option[bytes]) implements json.Coded
+type Config(servers: List[Server], login: Login, note: Option[string]) implements json.Coded
 
 fn reread(text: bytes) -> Result[bytes, json.Problem]:
     c = try json.decode[Config](text)
@@ -27,6 +27,7 @@ This text is a `Config`:
 - A case without fields is its name, as in `"login": "Open"`, and one with fields an object with that name for its only member.
 - A field that is an `Option` may be missing or `null`, and is `None` then. Every other field has to be there. What no field has the name of is passed over.
 - A text that breaks an invariant is an error, and so is a number that is too large for a stored type such as `u16`, or a field that is there twice. `json.shown(why)` tells the place and the field: `at 40: servers[1].port is missing`.
+- Text is a field of the type `string`, and a text that is not valid UTF-8 is an error there. A field of `bytes` takes and writes any bytes, so what is written may be no JSON.
 - A type of a field implements the same interface, and a type parameter has it for its bound: `type Page[T: json.Coded](items: List[T]) implements json.Coded`. A field of the type `json.Value` holds any JSON.
 - A `time.Time` is a text of RFC 3339, `"2026-12-23T19:04:05Z"`, and a `time.Duration` one such as `"1m30s"`. In a database the first is a time of its own kind, and the second a whole number of nanoseconds.
 - Private fields are written and read as well, because it is the module of the type that says `implements`.
@@ -34,7 +35,7 @@ This text is a `Config`:
 
 ## Values that are no record
 
-`json.decode[List[Server]](text)` and `json.encode(servers)` work without a type for the whole, and so do `int`, `bool`, `f64`, `bytes`, `time.Time`, `time.Duration`, an `Option`, which is `null` if it is `None`, and lists of all these. They also stand for a type parameter, as in `Page[int]`.
+`json.decode[List[Server]](text)` and `json.encode(servers)` work without a type for the whole, and so do `int`, `bool`, `f64`, `string`, `bytes`, `time.Time`, `time.Duration`, an `Option`, which is `null` if it is `None`, and lists of all these. They also stand for a type parameter, as in `Page[int]`.
 
 - `u8`, `u16` and `u32`, and lists of the last two, have to be fields, as in `type Ports(all: List[u16]) implements json.Coded`.
 - A `map.Map` is not `Coded`. The members of an object whose names are not known come with a `json.Value`.
@@ -78,7 +79,7 @@ An interface with `by` and a type asks the compiler for its functions. The metho
 
 | Kind of field | Writes | Reads |
 | --- | --- | --- |
-| `int`, `bool`, `f64`, `bytes` | `ofInt(n)`, `ofBool(b)`, `ofFloat(x)`, `ofBytes(s)` | `asInt(self)`, … give an `Option` |
+| `int`, `bool`, `f64`, `bytes`, and `string` as its bytes | `ofInt(n)`, `ofBool(b)`, `ofFloat(x)`, `ofBytes(s)` | `asInt(self)`, … give an `Option` |
 | `time.Time` | `ofTime(t)` | `asTime(self)` |
 | `time.Duration` | `ofDuration(d)` | `asDuration(self)` |
 | `List` | `ofList(items)` | `asList(self)` |

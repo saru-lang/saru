@@ -68,7 +68,7 @@ func (w *deriver) partsOf(f form) *form { return f.inner("ofRecord", 1, "part", 
 // writes gives what stands for x in a form.
 func (w *deriver) writes(part int, f form, s *shape, x string) string {
 	switch s.kind {
-	case bytesShape:
+	case bytesShape, stringShape:
 		if part == inCode {
 			x += ".clone()"
 		}
@@ -116,14 +116,14 @@ func (w *deriver) reads(b *strings.Builder, part, depth int, f form, s *shape, v
 		w.put(b, depth, "%s = try %s else why': Err(%s.within(%s, why'))", name, call, w.enc(), step)
 	}
 	switch s.kind {
-	case wholeShape, truthShape, floatShape, bytesShape, timeShape, lengthShape:
+	case wholeShape, truthShape, floatShape, bytesShape, stringShape, timeShape, lengthShape:
 		k := kinds[s.kind]
 		wanted := k.wanted
 		if s.most > 0 {
 			wanted += fmt.Sprintf(" from 0 to %d", s.most)
 		}
 		look := name
-		if s.kind == bytesShape && part == inCode {
+		if s.kind == bytesShape && part == inCode || s.kind == stringShape {
 			look += "'look"
 		}
 		w.put(b, depth, "%s = try %s.as%s() else %s", look, v, k.name, w.fail(step, w.unlike(wanted)))
@@ -131,7 +131,9 @@ func (w *deriver) reads(b *strings.Builder, part, depth int, f form, s *shape, v
 			w.put(b, depth, "if not 0 <= %s <= %d:", name, s.most)
 			w.put(b, depth+1, "return %s", w.fail(step, w.unlike(wanted)))
 		}
-		if look != name {
+		if s.kind == stringShape { // the format may hold what is no text
+			w.put(b, depth, "%s = try string.of(%s.clone()) else %s", name, look, w.fail(step, w.unlike(wanted)))
+		} else if look != name {
 			w.put(b, depth, "%s = %s.clone()", name, look)
 		}
 	case listShape, maybeShape:
@@ -156,6 +158,8 @@ func (w *deriver) holds(f form, s *shape, x string) string {
 		return w.also(f, s, x, "")
 	case bytesShape:
 		return w.also(f, s, x, w.enc()+".inBytes("+x+")")
+	case stringShape:
+		return w.also(f, s, x, w.enc()+".inBytes("+x+") and string.isText("+x+")")
 	case timeShape:
 		return w.also(f, s, x, w.nameOf(s.mod, "isTime")+"("+x+")")
 	case lengthShape:
@@ -188,7 +192,7 @@ func (w *deriver) fits(f form, s *shape, x string) string {
 		return "true"
 	}
 	switch s.kind {
-	case wholeShape, truthShape, floatShape, bytesShape, timeShape, lengthShape:
+	case wholeShape, truthShape, floatShape, bytesShape, stringShape, timeShape, lengthShape:
 		return w.also(f, s, x, "")
 	case listShape, maybeShape:
 		return "sure" + w.helper(f, s) + "(" + x + ")"
@@ -199,13 +203,24 @@ func (w *deriver) fits(f form, s *shape, x string) string {
 // comesBack writes the steps that show it of x.
 func (w *deriver) comesBack(b *strings.Builder, depth int, f form, s *shape, x string) {
 	switch s.kind {
-	case wholeShape, truthShape, floatShape, bytesShape, timeShape, lengthShape:
-		w.put(b, depth, "assert %s.as%s() == Some(%s)", w.writes(inSpec, f, s, x), kinds[s.kind].name, x)
+	case wholeShape, truthShape, floatShape, bytesShape, stringShape, timeShape, lengthShape:
+		w.put(b, depth, "assert %s.as%s() == Some(%s)", w.writes(inSpec, f, s, x), kinds[s.kind].name, plainOf(s, x))
+		if s.kind == stringShape {
+			w.put(b, depth, "assert string.of(%s.bytes) == Some(%s)", x, x)
+		}
 	case listShape, maybeShape:
 		w.put(b, depth, "back%s(%s)", w.helper(f, s), x)
 	default:
 		w.put(b, depth, "%s.%s()", x, w.asks(f, s).back)
 	}
+}
+
+// plainOf gives what a form holds for x: of a string, that is its bytes.
+func plainOf(s *shape, x string) string {
+	if s.kind == stringShape {
+		return x + ".bytes"
+	}
+	return x
 }
 
 func all(parts []string) string {
@@ -324,7 +339,7 @@ func (w *deriver) list(f form, s *shape, n string) {
 // simple refuses what a form cannot hold at a place.
 func (w *deriver) simple(f form, s *shape) {
 	switch s.kind {
-	case wholeShape, truthShape, floatShape, bytesShape, timeShape, lengthShape:
+	case wholeShape, truthShape, floatShape, bytesShape, stringShape, timeShape, lengthShape:
 		k := kinds[s.kind]
 		w.needs(f, s, k.what, "of"+k.name, "as"+k.name)
 	case listShape, maybeShape:
@@ -447,8 +462,8 @@ func (w *deriver) law(f form, s *shape, x string) string {
 	to := w.writes(inSpec, f, s, x)
 	out := ""
 	switch s.kind {
-	case wholeShape, truthShape, floatShape, bytesShape, timeShape, lengthShape:
-		return fmt.Sprintf("%s.as%s() == Some(%s)", to, kinds[s.kind].name, x)
+	case wholeShape, truthShape, floatShape, bytesShape, stringShape, timeShape, lengthShape:
+		return fmt.Sprintf("%s.as%s() == Some(%s)", to, kinds[s.kind].name, plainOf(s, x))
 	case listShape, maybeShape:
 		out = fmt.Sprintf("of%s%s(%s) == Ok(%s)", w.helper(f, s), w.args, to, x)
 	default:

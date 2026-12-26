@@ -845,6 +845,9 @@ func (c *checker) definable(mods []*module) {
 		}
 		return out
 	}
+	// A string has methods that say what they give and have the name of one that changes
+	// a list, as cut. That one gives nothing, so it is no part of an expression.
+	ofString := func(e *core.Expr) bool { return !commonly(e) && c.defs[stringType+"."+e.Name] != nil }
 	var plain func(m *module, e *core.Expr) bool
 	plain = func(m *module, e *core.Expr) bool {
 		switch e.Kind {
@@ -862,9 +865,13 @@ func (c *checker) definable(mods []*module) {
 				if !means(m, of.Name+"."+e.Name) {
 					return false
 				}
+			} else if of.Kind == core.Var && textTypes[of.Name] {
+				if c.defs[of.Name+"."+e.Name] == nil { // of the type itself, whose name is no variable
+					return false
+				}
 			} else if e.Name == "clone" && len(e.Args) == 1 && !(of.Kind == core.Var && capital(of.Name)) {
 				break // promises take it for the value itself
-			} else if builtins[e.Name] || opaque[e.Name] || asked[e.Name] || (talks[e.Name] || newest[e.Name]) && !given[e.Name] || of.Kind == core.Var && !means(m, of.Name+"."+e.Name) {
+			} else if builtins[e.Name] && !ofString(e) || opaque[e.Name] || asked[e.Name] || (talks[e.Name] || newest[e.Name]) && !given[e.Name] || of.Kind == core.Var && !means(m, of.Name+"."+e.Name) {
 				return false
 			}
 		}

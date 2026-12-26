@@ -59,6 +59,7 @@ const (
 	truthShape
 	floatShape
 	bytesShape
+	stringShape // the type of the language, which a format holds as its bytes
 	timeShape   // a Time of std::time
 	lengthShape // a Duration of it
 	listShape
@@ -401,6 +402,10 @@ func (w *deriver) shapeOf(m *module, t *core.Type, by map[string]*shape, where s
 			out.kind, out.elem = maybeShape, w.shapeOf(m, t.Args[0], by, where)
 			return out
 		}
+		if t.Name == stringType {
+			out.kind = stringShape
+			return out
+		}
 		out.kind = namedShape
 		out.mod, out.name = m.reach(t.Name)
 		if out.mod.path == timePath && len(t.Args) == 0 {
@@ -446,6 +451,8 @@ func (w *deriver) typed(s *shape, part int) string {
 		return "f64"
 	case bytesShape:
 		return "bytes"
+	case stringShape:
+		return stringType
 	case listShape:
 		return "List[" + w.typed(s.elem, part) + "]"
 	case maybeShape:
@@ -471,6 +478,7 @@ var kinds = map[shapeKind]struct{ name, wanted, what string }{
 	truthShape:  {"Bool", "true or false", "truths"},
 	floatShape:  {"Float", "a number", "floats"},
 	bytesShape:  {"Bytes", "a text", "texts"},
+	stringShape: {"Bytes", "a text", "texts"},
 	timeShape:   {"Time", "a time such as 2026-12-23T19:04:05Z", "times"},
 	lengthShape: {"Duration", "a length of time such as 1m30s", "lengths of time"},
 }
@@ -567,7 +575,7 @@ func (w *deriver) said(s *shape) string {
 // the format, although it is of the type.
 func (w *deriver) frail(f form, s *shape, seen map[string]bool) bool {
 	switch s.kind {
-	case wholeShape, truthShape, floatShape, bytesShape, timeShape, lengthShape:
+	case wholeShape, truthShape, floatShape, bytesShape, stringShape, timeShape, lengthShape:
 		return f.method("has"+kinds[s.kind].name) != nil
 	case listShape:
 		return w.frail(*w.itemsOf(f), s.elem, seen)
