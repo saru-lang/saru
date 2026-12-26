@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
+	"strconv"
 
 	"github.com/saru-lang/saru/pkg/kernel"
 )
@@ -90,6 +91,9 @@ func (s *search) lemmaRound() (bool, *result) {
 	}
 	if added {
 		return true, nil
+	}
+	if r := s.help(terms, try); r != nil || added {
+		return true, r
 	}
 	if !s.hasty {
 		s.hasty = true
@@ -375,7 +379,7 @@ func (s *search) define(k known, try maker) *result {
 					continue
 				}
 				at := t.Args[1].Key()
-				if s.ownParts(l, l, 0) {
+				if s.ownParts(l) {
 					at = s.known(t.Args[1]).Key()
 				}
 				if old := s.reads[[2]int{l.Key(), at}]; old != nil {
@@ -414,17 +418,18 @@ func (s *search) congruences(terms []known, agree func(a, b *kernel.Term) bool, 
 		if len(k.t.Args) == 0 {
 			continue
 		}
-		name, ints := fmt.Sprintf("%d:%s:%s:%d:%d", k.t.Op, k.t.Name, k.t.Sort, k.t.Variant, k.t.Index), false
+		kind, ints := appendKind(nil, k.t), false
 		for _, a := range k.t.Args {
 			if a.Sort == kernel.Int || a.Sort == kernel.Bool {
 				ints = true
 				continue
 			}
-			name += fmt.Sprintf(",%d", s.eq.find(a))
+			kind = strconv.AppendInt(append(kind, ','), int64(s.eq.find(a)), 10)
 		}
 		if !ints || k.t.Op == kernel.OpIte {
 			continue
 		}
+		name := string(kind)
 		if groups[name] == nil {
 			order = append(order, name)
 		}

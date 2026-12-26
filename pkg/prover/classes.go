@@ -3,7 +3,7 @@ package prover
 import (
 	"fmt"
 	"slices"
-	"strings"
+	"strconv"
 
 	"github.com/saru-lang/saru/pkg/kernel"
 )
@@ -39,8 +39,7 @@ func (c *classes) group(root *kernel.Term) []*kernel.Term {
 }
 
 func (c *classes) signature(t *kernel.Term) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "%d:%s:%s:%d:%d", t.Op, t.Name, t.Sort, t.Variant, t.Index)
+	b := appendKind(nil, t)
 	args := make([]int, len(t.Args))
 	for i, a := range t.Args {
 		args[i] = c.find(a)
@@ -49,9 +48,18 @@ func (c *classes) signature(t *kernel.Term) string {
 		slices.Sort(args)
 	}
 	for _, a := range args {
-		fmt.Fprintf(&b, ",%d", a)
+		b = strconv.AppendInt(append(b, ','), int64(a), 10)
 	}
-	return b.String()
+	return string(b)
+}
+
+// appendKind writes all of a term but its arguments.
+func appendKind(b []byte, t *kernel.Term) []byte {
+	b = strconv.AppendInt(b, int64(t.Op), 10)
+	b = append(append(b, ':'), t.Name...)
+	b = append(append(b, ':'), t.Sort...)
+	b = strconv.AppendInt(append(b, ':'), int64(t.Variant), 10)
+	return strconv.AppendInt(append(b, ':'), int64(t.Index), 10)
 }
 
 // sign records t under its current signature and joins it with a term that

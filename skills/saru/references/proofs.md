@@ -7,7 +7,7 @@ A caller knows only what `require` and `ensure` say, not the body. If a function
 - A function that calls itself is otherwise unfolded a few times only. `assert total(xs[:i + 1]) == total(xs[:i]) + xs[i]` names the step that a proof needs.
 - Two sums, or two lists made with `for`, that go over equally many elements are found equal if what they do with each is, as in `sum(x for x in xs[a:b]) == sum(xs[i] for i in range(a, b))`. Where the elements agree only by a step of their own, assert that for all of them first.
 - `assert all(P(k) for k in range(n)):` proves the claim for any one `k` with the steps in the block below it. The whole claim is known afterwards.
-- `lemma name(...):` with `require` and `ensure` is a claim that a call `name(...)` in another proof makes known. It may call itself on a smaller case, with `decreases`, which is induction. [Many such calls](#inductions-without-steps) can be left out.
+- `lemma name(...):` with `require` and `ensure` is a claim that a call `name(...)` in another proof makes known. [Many such calls](#lemmas-without-calls) can be left out. It may call itself on a smaller case, with `decreases`, which is induction, and [these calls](#inductions-without-steps) can mostly be left out too.
 - `proof:` in code begins a block of steps for the proof, such as calls of lemmas and names for values, as `before = xs`. A `mut seen: List[int] = []` in it, changed by later blocks, follows a loop. Nothing of it is there when the program runs.
 - A parameter marked `ghost`, as in `ghost disk: List[int]`, exists only in promises and proofs.
 - `old(p)` is the value a parameter came in with, and `result` is the returned value.
@@ -30,7 +30,29 @@ lemma powerGrows(n: int):
     pass
 ```
 
-Where a lemma has `decreases`, does not call itself and fails without it, `check` looks for the calls that could stand at its beginning. It takes them from how the definitions in its promise call themselves, here `powerGrows(n - 1)` for `n > 0`, or else from the measure, which gets smaller by one, or a list by its first or last element. Each has to show what a call that is written has to show. So begin with `pass`. If the lemma fails, write the steps that it lacks, and the calls of itself too if it still fails: once there is one, no others are looked for. The steps that are mostly missing are calls of other lemmas, which are never made by themselves, and equal lists such as `(a + b)[1:] == a[1:] + b`.
+Where a lemma has `decreases`, does not call itself and fails without it, `check` looks for the calls that could stand at its beginning. It takes them from how the definitions in its promise call themselves, here `powerGrows(n - 1)` for `n > 0`, or else from the measure, which gets smaller by one, or a list by its first or last element. Each has to show what a call that is written has to show. So begin with `pass`. If the lemma fails, write the steps that it lacks, and the calls of itself too if it still fails: once there is one, no others are looked for. The steps that are mostly missing are equal lists such as `(a + b)[1:] == a[1:] + b`, and calls of lemmas that [are not found](#lemmas-without-calls).
+
+## Lemmas without calls
+
+Where a claim fails, `check` tries it again with the lemmas of the same module, as if they were called:
+
+```python
+lemma totalJoined(a: List[int], b: List[int]):
+    ensure total(a + b) == total(a) + total(b)
+    decreases len(a)
+    if len(a) > 0:
+        assert (a + b)[1:] == a[1:] + b
+        totalJoined(a[1:], b)
+
+lemma totalOfThree(a: List[int], b: List[int], c: List[int]):
+    ensure total(a + b + c) == total(a) + total(b) + total(c)
+    pass
+```
+
+- A lemma is only used for what comes after it: code comes after all lemmas, a lemma after those that stand before it in its file or in a file whose name comes first, and each after what it calls. So a lemma that others need stands above them.
+- What it says has to tell what its parameters are. `ensure total(a + b) == …` does, wherever a proof meets the `total` of a joined list. One that speaks of its parameters only by `+`, `*` or `<=` is called.
+- One whose `require` takes a proof of its own, or a claim that needs several lemmas at once, mostly takes the call.
+- A lemma of another module, and one for any type where nothing calls it for the type at hand, is not looked for.
 
 ## Ranges in loops
 

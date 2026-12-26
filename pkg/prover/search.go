@@ -49,6 +49,9 @@ type search struct {
 	// nonlinear holds the products that linear facts treat as unknowns.
 	nonlinear map[int]known
 	thorough  bool
+	// helping says that it uses the helpers, and eager that it also does where it
+	// is not known that what they require holds.
+	helping, eager bool
 	// hasty says that no simpler form of a count is worth waiting for.
 	hasty  bool
 	folded bool
@@ -113,6 +116,8 @@ var (
 		{plainOnly, 1, effortLimit, 0}, {folded, 2, 80000, 40}, {folded, 2, effortLimit / 3, 0}, {usual, 2, effortLimit, 0},
 		{thorough, 1, 80000, 0}, {thorough, 3, effortLimit, 0},
 	}
+	soon    = []try{{eagerly, 1, 6000, 0}}
+	helped  = []try{{eagerly, 1, 25000, 0}, {eagerly, 2, 25000, 12}, {withHelpers, 2, 25000, 0}}
 	patient = []try{
 		{usual, 1, effortLimit, 0}, {usual, 3, effortLimit, 0}, {thorough, 1, effortLimit, 0}, {thorough, 2, effortLimit, 0}, {thorough, 4, effortLimit, 0},
 		{usual, 4, effortLimit, 0}, {sealed, 2, 80000, 0},
@@ -133,10 +138,31 @@ func Steady(env *kernel.Env, sq kernel.Sequent) *kernel.Step { return schedule(e
 // break.
 func Prove(env *kernel.Env, sq kernel.Sequent) *kernel.Step { return schedule(env, sq, patient) }
 
+// HelpedSoon searches with lemmas that no step names, and gives up at once. It
+// finds two of three proofs that Helped finds.
+func HelpedSoon(env *kernel.Env, sq kernel.Sequent, by []*Helper) *kernel.Step {
+	return with(by).schedule(env, sq, soon)
+}
+
+// Helped does what mostly helps after HelpedSoon.
+func Helped(env *kernel.Env, sq kernel.Sequent, by []*Helper) *kernel.Step {
+	return with(by).schedule(env, sq, helped)
+}
+
+func with(by []*Helper) *notes {
+	n := newNotes()
+	n.helpers = by
+	return n
+}
+
 func schedule(env *kernel.Env, sq kernel.Sequent, tries []try) *kernel.Step {
+	return newNotes().schedule(env, sq, tries)
+}
+
+func (n *notes) schedule(env *kernel.Env, sq kernel.Sequent, tries []try) *kernel.Step {
 	// ended has the lowest limit of each mode with which it saw all there is
 	// to see. More of the same would find nothing new.
-	ended, n := map[mode]int{}, newNotes()
+	ended := map[mode]int{}
 	if !n.plain(sq.Goal) {
 		ended[plainOnly] = 0
 	}
@@ -170,6 +196,10 @@ const (
 	// for elements of joined lists and of parts of lists, and computes calls that could be unfolded
 	// just as well. This matters seldom and takes effort away from other steps.
 	thorough
+	// withHelpers is usual with the helpers, and eagerly also uses them where
+	// what they require is not known to hold.
+	withHelpers
+	eagerly
 )
 
 func (n *notes) plain(t *kernel.Term) bool {
@@ -193,6 +223,7 @@ func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, t try) (*kernel.Step,
 		termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
 		arith: newSimplex(), eq: newClasses(), out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, patient: effort >= effortLimit/3, limit: limit, budget: effort, given: map[[3]int]bool{}, reads: map[[2]int]*kernel.Term{}, solved: map[solving]*kernel.Term{}, apart: map[[2]int]int{}, thorough: m == thorough, folded: m == folded || m == sealed,
 	}
+	s.helping, s.eager = m == withHelpers || m == eagerly, m == eagerly
 	if m == folded {
 		s.goal = map[int]bool{sq.Goal.Key(): true}
 		for _, a := range sq.Goal.Args {

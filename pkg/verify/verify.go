@@ -109,14 +109,15 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 	}
 	w := &work{
 		opt: opt, by: &printer{}, kept: openLibrary(opt.Proofs, opt.Std, time.Now()),
-		plain: map[int]printed{},
+		plain:   map[int]printed{},
+		helpers: &helpers{stated: map[*core.Fn]*helper{}, of: map[*way]*help{}},
 	}
 	w.add(todo)
 	allowed := patience
 	if opt.First {
 		allowed = 1
 	}
-	left := w.attempt(prover.Quick, len(todo), false, nil)
+	left := w.attempt(quick, len(todo), false, nil)
 	w.loops = map[*way]*loops{}
 	if slices.ContainsFunc(w.done, func(d outcome) bool { return d.noted != nil }) {
 		left = w.widen(byNote, allowed)
@@ -124,8 +125,14 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 	if left > 0 {
 		left = w.widen(bySmaller, allowed)
 	}
+	if left > 0 {
+		left = w.attempt(helpedSoon, allowed, true, nil)
+	}
 	if left > 0 && !opt.Quick {
-		left = w.attempt(prover.Steady, allowed, true, nil)
+		left = w.attempt(steady, allowed, true, nil)
+	}
+	if left > 0 {
+		left = w.attempt(helped, allowed, true, nil)
 	}
 	if left > 0 {
 		left = w.widen(byRanges, allowed)
@@ -141,7 +148,7 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 		// The search for a wrong result takes seconds, so it waits until a
 		// claim looks like one.
 		if !opt.Wrong(open) && !opt.Quick {
-			w.attempt(prover.Prove, allowed, true, nil)
+			w.attempt(patient, allowed, true, nil)
 		}
 	}
 	if err := w.kept.save(); err != nil {
@@ -218,7 +225,8 @@ type work struct {
 	plain map[int]printed
 	// loops has the functions whose ranges were looked for, and is nil until all
 	// claims were tried once.
-	loops map[*way]*loops
+	loops   map[*way]*loops
+	helpers *helpers
 }
 
 type printed struct {
@@ -255,7 +263,7 @@ func (w *work) add(more []*Obligation) {
 // attempt gives how many claims are open after it. With both, claims that stand
 // with the ranges of loops are tried without them first. If among is there, it
 // says which claims are tried.
-func (w *work) attempt(prove prove, patience int, both bool, among func(i int) bool) (open int) {
+func (w *work) attempt(how search, patience int, both bool, among func(i int) bool) (open int) {
 	todo, done := w.todo, w.done
 	failed, left := map[string]*atomic.Int64{}, map[string]*atomic.Int64{}
 	for _, o := range todo {
@@ -290,10 +298,10 @@ func (w *work) attempt(prove prove, patience int, both bool, among func(i int) b
 			}
 			start, before := time.Now(), done[i].took
 			if p, ok := w.plain[i]; ok && both {
-				done[i] = settle(p.Obligation, p.print, w.kept, prove, w.loops == nil)
+				done[i] = w.settle(p.Obligation, p.print, how)
 			}
 			if !done[i].proved && done[i].err == nil {
-				done[i] = settle(todo[i], w.prints[i], w.kept, prove, w.loops == nil)
+				done[i] = w.settle(todo[i], w.prints[i], how)
 			}
 			done[i].took = before + time.Since(start)
 			if !done[i].proved {
@@ -373,10 +381,13 @@ func (w *work) widen(with widening, patience int) (left int) {
 		for _, at := range ranges {
 			from = min(from, at[0])
 		}
-		w.attempt(prover.Quick, len(w.todo), false, func(i int) bool { return i >= from || claims[w.todo[i].from] != nil })
+		among := func(i int) bool { return i >= from || claims[w.todo[i].from] != nil }
+		if w.attempt(quick, len(w.todo), false, among) > 0 {
+			w.attempt(helped, patience, false, among)
+		}
 	} else if len(ranges) > 0 {
-		if w.attempt(prover.Quick, len(w.todo), false, nil) > 0 && !w.opt.Quick {
-			w.attempt(prover.Steady, patience, false, nil)
+		if w.attempt(quick, len(w.todo), false, nil) > 0 && !w.opt.Quick {
+			w.attempt(steady, patience, false, nil)
 		}
 	}
 	for from, at := range ranges {
@@ -411,25 +422,50 @@ func (w *work) widen(with widening, patience int) (left int) {
 	return left
 }
 
-type prove func(*kernel.Env, kernel.Sequent) *kernel.Step
+// search is one way to look for a proof: with what the steps say, or also with
+// lemmas that no step calls.
+type search struct {
+	alone func(*kernel.Env, kernel.Sequent) *kernel.Step
+	with  func(*kernel.Env, kernel.Sequent, []*prover.Helper) *kernel.Step
+}
 
-func settle(o *Obligation, name print, kept *library, prove prove, first bool) outcome {
-	if first && o.from != nil {
-		if noted := kept.loadRanges(o, name); noted != nil {
+var (
+	quick      = search{alone: prover.Quick}
+	steady     = search{alone: prover.Steady}
+	patient    = search{alone: prover.Prove}
+	helpedSoon = search{with: prover.HelpedSoon}
+	helped     = search{with: prover.Helped}
+)
+
+func (w *work) settle(o *Obligation, name print, how search) outcome {
+	if w.loops == nil && o.from != nil {
+		if noted := w.kept.loadRanges(o, name); noted != nil {
 			return outcome{noted: noted}
 		}
 	}
-	if proof := kept.load(o, name); proof != nil && kernel.Check(o.Env, o.Sequent, proof) == nil {
+	if proof := w.kept.load(o, name); proof != nil && kernel.Check(o.Env, o.Sequent, proof) == nil {
 		return outcome{proved: true, reused: true}
 	}
-	proof := prove(o.Env, o.Sequent)
+	env := o.Env
+	if proof := w.kept.load(o, withHelp(name)); proof != nil {
+		if h := w.helpers.at(o.from); h != nil && kernel.Check(h.env, o.Sequent, proof) == nil {
+			return outcome{proved: true, reused: true}
+		}
+	}
+	var proof *kernel.Step
+	if how.alone != nil {
+		proof = how.alone(env, o.Sequent)
+	} else if h := w.helpers.at(o.from); h != nil {
+		env, name = h.env, withHelp(name)
+		proof = how.with(env, o.Sequent, h.by)
+	}
 	if proof == nil {
 		return outcome{}
 	}
-	if err := kernel.Check(o.Env, o.Sequent, proof); err != nil {
+	if err := kernel.Check(env, o.Sequent, proof); err != nil {
 		return outcome{err: fmt.Errorf("the kernel rejected a proof of %q at %s: %w", o.What, o.Pos, err)}
 	}
-	return outcome{proved: true, err: kept.store(o, name, proof)}
+	return outcome{proved: true, err: w.kept.store(o, name, proof)}
 }
 
 func failure(o *Obligation) *core.Diagnostic {

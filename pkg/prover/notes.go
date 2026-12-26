@@ -20,6 +20,7 @@ type notes struct {
 	counts  map[int]bool
 	rounds  map[string]*rounds // how defs count, or nil for one that does not
 	near    []int              // the facts nearest to the goal, from the goal on
+	helpers []*Helper          // the lemmas that may be used though no step names them
 }
 
 // premise is all that a step of some rules depends on.
