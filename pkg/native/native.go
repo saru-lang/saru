@@ -101,8 +101,15 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 	c.Crewed = c.Tasked || hasCrew(funcs)
 	c.Processor = processor(c, funcs)
 	c.start()
-	for _, f := range funcs {
+	funcs, inner := c.ordered(funcs)
+	for i, f := range funcs {
+		if c.Tasked && i == inner {
+			c.Label(firstOf)
+		}
 		c.function(f)
+	}
+	if c.Tasked {
+		c.Label(endOf)
 	}
 	size := runtimeSize
 	for _, s := range c.order {

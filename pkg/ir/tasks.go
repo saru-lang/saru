@@ -136,6 +136,11 @@ const (
 	machine = inner + "machine."
 )
 
+// Schedules says whether a function belongs to the scheduler.
+func Schedules(name string) bool {
+	return strings.HasPrefix(name, inner+"tasks.") || strings.HasPrefix(name, machine)
+}
+
 // direct lists the functions of the machine that are single instructions, or
 // few.
 var direct = map[string]bool{

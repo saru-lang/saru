@@ -87,8 +87,10 @@ func (c *Compiler) start() {
 		c.Skills(9)
 		c.Str(9, 28, heapSeed+1)
 	}
-	if c.Tasked && c.handles() {
+	if c.Tasked {
 		c.aside()
+		c.Load(0, c.sigCut())
+		c.handle("cut")
 	}
 	if c.heeds {
 		c.listen()
@@ -154,6 +156,9 @@ func (c *Compiler) runtime() {
 	}
 	if c.heeds {
 		c.heard()
+	}
+	if c.Tasked {
+		c.cutter()
 	}
 	if c.handles() {
 		c.handled()

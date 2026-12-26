@@ -1,0 +1,141 @@
+package toolchain
+
+import (
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/native"
+	"github.com/saru-lang/saru/std"
+)
+
+// fair has tasks that compute for long, more than there are processors, and one
+// that wants to go on at a time all along.
+const fair = `use std.time
+
+impl fair(tasks: int, rounds: int) -> List[int]:
+    mut ts: List[Task[int]] = []
+    ticks = start late(200)
+    for i in range(tasks):
+        ts.push(start mixed(i % 3, rounds))
+    mut out = [ticks.wait()]
+    for i in range(tasks):
+        x = ts[i].replace(start same(0)).wait()
+        out.push(x)
+    return out
+
+fn same(x: int) -> int:
+    return x
+
+# By how many milliseconds the worst of so many naps was too long.
+fn late(naps: int) -> int:
+    mut worst = 0
+    for i in range(naps):
+        begin = time.ticks()
+        over = time.sleep(1)
+        took = time.ticks() - begin
+        worst = took if took > worst else worst
+    return worst
+
+# Computes with numbers, with floats and vectors, or with memory.
+fn mixed(kind: int, rounds: int) -> int:
+    if kind == 0:
+        mut x = 12345
+        for i in range(rounds):
+            x = (x * 1103515245 + 12345) % 2147483648
+        return x
+    if kind == 1:
+        mut xs: List[float] = []
+        for i in range(1000):
+            xs.push(float(i) / 7.0)
+        mut sum = 0.0
+        for k in range(rounds // 1000):
+            for j in range(1000):
+                sum = sum * 0.999 + xs[j] * xs[j]
+        return float.trunc(sum)
+    mut out = 7
+    for k in range(rounds // 100):
+        mut xs: List[int] = []
+        for i in range(30):
+            xs.push((out + i * k) % 1000003)
+        mut sum = 0
+        for j in range(30):
+            sum = (sum + xs[j]) % 1000003
+        out = sum
+    return out
+`
+
+const fairSpec = `fn fair(tasks: int, rounds: int) -> List[int]:
+    ensure true
+`
+
+// fairly makes the program with a scheduler that looks every so many
+// microseconds whether a task has to let others run.
+func fairly(t *testing.T, target, watch string) []byte {
+	const usual = "const watch = 2000 "
+	module := func(name string) map[string]string {
+		files := std.Module(name)
+		if name == "std/internal/tasks" {
+			found := false
+			for name, text := range files {
+				found = found || strings.Contains(text, usual)
+				files[name] = strings.Replace(text, usual, "const watch = "+watch+" ", 1)
+			}
+			if !found {
+				t.Fatal("the scheduler does not say how often it looks")
+			}
+		}
+		return files
+	}
+	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": fair, "spec.sa": fairSpec}}, module)
+	if d != nil {
+		t.Fatal(d)
+	}
+	code, err := executable(prog, prog.Fn("fair"), native.Options{CheckMemory: true, Target: target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code
+}
+
+// Tasks that compute share the processors with the others, and what they compute
+// does not suffer from that, however often they are cut.
+func TestTasksThatComputeLetOthersRun(t *testing.T) {
+	target := tested(t)
+	for _, each := range Targets {
+		if each != target {
+			fairly(t, each, "2000")
+		}
+	}
+	for _, c := range []struct {
+		watch, rounds string
+		runs          int
+	}{{"2000", "60000000", 1}, {"20", "5000000", 10}} {
+		exe := filepath.Join(t.TempDir(), "fair")
+		if err := writeProgram(exe, fairly(t, target, c.watch)); err != nil {
+			t.Fatal(err)
+		}
+		for range c.runs {
+			out, err := output(t, exe, "48", c.rounds)
+			if err != nil {
+				t.Fatal(err, out)
+			}
+			got := strings.Fields(out)
+			if len(got) != 49 {
+				t.Fatal(out)
+			}
+			// Without this a nap takes as long as a task computes, which is some
+			// hundred milliseconds. The machine may have other work too.
+			if late, _ := strconv.Atoi(got[0]); late > 100 {
+				t.Errorf("a nap of a millisecond took %d", late)
+			}
+			for i, x := range got[1:] {
+				if x != got[1+i%3] {
+					t.Errorf("task %d gives %s, not %s", i, x, got[1+i%3])
+				}
+			}
+		}
+	}
+}

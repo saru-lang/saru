@@ -158,7 +158,12 @@ func init() {
 		c.Addi(0, SP, 0)
 		c.B("back to the loop")
 	}
-	parts[machine+"become"] = func(c *Compiler) { c.Str(0, 28, HeapSelf) }
+	parts[machine+"become"] = func(c *Compiler) {
+		c.Str(0, 28, HeapSelf)
+		c.System(SysThread)
+		c.Ldr(1, 28, HeapSelf)
+		c.Str(0, 1, named)
+	}
 	parts[machine+"clock"] = func(c *Compiler) { c.Clock() }
 	parts[machine+"processors"] = func(c *Compiler) {
 		c.Subi(SP, SP, 16)
@@ -244,9 +249,7 @@ func (c *Compiler) tasks() {
 	c.enlist()
 	c.Mov(19, 0)
 	c.Strict()
-	if c.handles() {
-		c.aside()
-	}
+	c.aside()
 	c.Pin()
 	c.Mov(0, 19)
 	c.Bl(enterThread)

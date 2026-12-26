@@ -353,3 +353,43 @@ func (c *compiler) Interrupted() {
 // Only macOS has a library.
 func (c *compiler) Library(name string) { panic("there is no library with " + name) }
 func (c *compiler) Ask(name string)     { c.Library(name) }
+
+// Moment leaves out r15, which stands for register 28.
+func (c *compiler) Moment() native.Moment {
+	return native.Moment{Result: 13, Program: 21, Thread: 12, Words: [][2]int{{5, 7}, {13, 10}}}
+}
+
+// Floating finds the vectors where xsave has put them: their lower halves, a
+// word with a bit for each part that is there, and the upper halves. A part that
+// is not there is 0.
+func (c *compiler) Floating(at int, out bool) int {
+	const area, lower, there, upper = 28, 58, 64, 72
+	c.Ldr(6, 2, area)
+	some := func(first, n int) {
+		for i := range n {
+			if out {
+				c.Ldr(3, 6, first+i)
+				c.Str(3, 4, at)
+			} else {
+				c.Ldr(3, 4, at)
+				c.Str(3, 6, first+i)
+			}
+			at++
+		}
+	}
+	some(0, lower)
+	some(upper, 32)
+	if out {
+		some(there, 1)
+		return at
+	}
+	// The other parts are not of the task, and stay as they are.
+	c.Ldr(3, 6, there)
+	c.Lsri(3, 3, 3)
+	c.Lsli(3, 3, 3)
+	c.Ldr(5, 4, at)
+	c.Andi(5, 5, 7)
+	c.Add(3, 3, 5)
+	c.Str(3, 6, there)
+	return at + 1
+}
