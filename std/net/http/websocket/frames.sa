@@ -1,0 +1,190 @@
+use std.encoding.binary
+use std.math.bits
+
+impl readFrame(s: Bytes, masked: bool, most: int) -> Read:
+    if len(s) < 2:
+        return More
+    n = s[1] % 128
+    if s[0] // 16 % 8 != 0 or (s[1] >= 128) != masked or not isKind(s[0] % 16):
+        return Wrong(1002)
+    if s[0] % 16 >= 8 and (s[0] < 128 or n > 125):
+        return Wrong(1002)
+    size = 8 if n == 127 else 2 if n == 126 else 0
+    if len(s) < 2 + size:
+        return More
+    mut count: u64 = n
+    if size == 2:
+        count = binary.big16(s, 2)
+    elif size == 8:
+        count = binary.big64(s, 2)
+    if size > 0:
+        if count < (126 if size == 2 else 65536):
+            return Wrong(1002)
+    if most < 0 or count > most:
+        return Wrong(1009)
+    start = 2 + size + (4 if masked else 0)
+    if len(s) < start:
+        return More
+    if len(s) - start < count:
+        return More
+    mut data = s[start:start + count].clone()
+    if masked:
+        hide(mut data, s[start - 4:start])
+    return Got(Frame(s[0] >= 128, s[0] % 16, data), start + count)
+
+fn hide(mut data: Bytes, key: Bytes):
+    require len(key) == 4
+    ensure data == hidden(old(data), key)
+    n = len(data)
+    for i in range(n):
+        invariant len(data) == n and data[i:] == old(data)[i:]
+        invariant all(data[k] == old(data)[k] ^ key[k % 4] for k in range(i))
+        proof:
+            before = data
+            assert data[i] == data[i:][0] and old(data)[i] == old(data)[i:][0]
+        data[i] = data[i] ^ key[i % 4]
+        proof:
+            assert all(data[k] == before[k] for k in range(i))
+            assert data[i + 1:] == before[i:][1:] and old(data)[i + 1:] == old(data)[i:][1:]
+
+impl written(f: Frame, key: Bytes) -> Bytes:
+    mut out = headOf(f, len(key) > 0)
+    out.append(key)
+    if len(key) == 0:
+        out.append(f.data)
+        return out
+    mut data = f.data.clone()
+    hide(mut data, key)
+    out.append(data)
+    return out
+
+proof framesComeBack(f: Frame, key: Bytes, more: Bytes, most: int):
+    body = f.data if key == "" else hidden(f.data, key)
+    masked = key != ""
+    head = headOf(f, masked)
+    s = head + key + body + more
+    assert written(f, key) + more == s
+    assert len(body) == len(f.data)
+    headLength(f, masked)
+    startsWith(head, key, body, more)
+    headReads(f, masked, s)
+    if key != "":
+        hiddenTwice(f.data, key)
+    n = 2 + sizeOf(len(f.data))
+    placesOf(head, key, body, more, n)
+    readsWhole(s, f, key, body, most)
+
+lemma headLength(f: Frame, masked: bool):
+    require isFrame(f)
+    ensure len(headOf(f, masked)) == 2 + sizeOf(len(f.data))
+    pass
+
+lemma startsWith(head: Bytes, key: Bytes, body: Bytes, more: Bytes):
+    ensure (head + key + body + more)[:len(head)] == head
+    pass
+
+# What the first bytes of a frame say, whatever follows.
+lemma headReads(f: Frame, masked: bool, s: Bytes):
+    require isFrame(f) and len(f.data) < 0x8000000000000000
+    require len(headOf(f, masked)) <= len(s) and s[:len(headOf(f, masked))] == headOf(f, masked)
+    ensure s[0] % 16 == f.kind
+        and s[0] // 16 % 8 == 0
+        and (s[0] >= 128) == f.last
+        and (s[1] >= 128) == masked
+    ensure s[1] % 128 == (len(f.data) if len(f.data) < 126 else 126 if len(f.data) < 65536 else 127)
+    ensure len(f.data) < 126 or binary.big(s, 2, sizeOf(len(f.data))) == len(f.data)
+    head = headOf(f, masked)
+    n = len(f.data)
+    size = sizeOf(n)
+    v = n if n < 126 else 126 if n < 65536 else 127
+    assert head[0] == (f.kind + 128 if f.last else f.kind)
+    assert head[1] == (128 if masked else 0) + v
+    assert s[0] == s[:len(head)][0] and s[1] == s[:len(head)][1]
+    firstReads(f.kind)
+    secondReads(v)
+    if size > 0:
+        binary.comesBack(n, size)
+        numberReads(head, s, n, size)
+
+lemma firstReads(kind: int):
+    require 0 <= kind < 16
+    ensure kind % 16 == kind and kind // 16 % 8 == 0
+    ensure (kind + 128) % 16 == kind and (kind + 128) // 16 % 8 == 0
+    pass
+
+lemma secondReads(x: int):
+    require 0 <= x < 128
+    ensure x % 128 == x and (128 + x) % 128 == x and (0 + x) % 128 == x
+    pass
+
+lemma numberReads(head: Bytes, s: Bytes, n: int, size: int):
+    require size >= 0
+        and len(head) == 2 + size
+        and head[2:] == binary.asBig(n, size)
+        and s[:len(head)] == head
+    require binary.big(binary.asBig(n, size), 0, size) == n
+    ensure binary.big(s, 2, size) == n
+    b = binary.asBig(n, size)
+    assert all(s[2 + i] == b[0 + i] for i in range(size)):
+        assert s[2 + i] == head[2 + i] and head[2:][i] == head[2 + i]
+    binary.bigSame(s, 2, b, 0, size)
+
+lemma hiddenTwice(data: Bytes, key: Bytes):
+    require len(key) == 4
+    ensure hidden(hidden(data, key), key) == data
+    once = hidden(data, key)
+    assert all(once[i] ^ key[i % 4] == data[i] for i in range(len(data))):
+        bits.differTwice(data[i], key[i % 4])
+
+# How many bytes hold the length behind the first two.
+fn sizeOf(n: int) -> int:
+    return 0 if n < 126 else 2 if n < 65536 else 8
+
+lemma placesOf(head: Bytes, key: Bytes, body: Bytes, more: Bytes, n: int):
+    require n == len(head)
+    ensure (head + key + body + more)[n:n + len(key)] == key
+    ensure (head + key + body + more)[n + len(key):n + len(key) + len(body)] == body
+    middle(head, key, body + more, n)
+    assert head + key + body + more == head + key + (body + more)
+    middle(head + key, body, more, n + len(key))
+
+lemma middle(before: Bytes, body: Bytes, after: Bytes, n: int):
+    require n == len(before)
+    ensure (before + body + after)[n:n + len(body)] == body
+    pass
+
+# What readFrame finds where these things stand.
+lemma readsWhole(s: Bytes, f: Frame, key: Bytes, body: Bytes, most: int):
+    require isFrame(f)
+        and len(f.data) <= most
+        and (key == "" or len(key) == 4)
+        and len(body) == len(f.data)
+    require s[0] % 16 == f.kind
+        and s[0] // 16 % 8 == 0
+        and (s[0] >= 128) == f.last
+        and (s[1] >= 128) == (key != "")
+    require s[1] % 128
+        == (len(f.data) if len(f.data) < 126 else 126 if len(f.data) < 65536 else 127)
+    require len(f.data) < 126 or binary.big(s, 2, sizeOf(len(f.data))) == len(f.data)
+    require 2 + sizeOf(len(f.data)) + len(key) + len(body) <= len(s)
+    require s[2 + sizeOf(len(f.data)):2 + sizeOf(len(f.data)) + len(key)] == key
+    require s[2 + sizeOf(len(f.data)) + len(key):2 + sizeOf(len(f.data)) + len(key) + len(body)]
+        == body
+    require (body if key == "" else hidden(body, key)) == f.data
+    ensure readFrame(s, key != "", most) == Got(f, 2 + sizeOf(len(f.data)) + len(key) + len(body))
+    pass
+
+impl headOf(f: Frame, masked: bool) -> Bytes:
+    n = len(f.data)
+    mut out: Bytes = []
+    out.push(f.kind + 128 if f.last else f.kind)
+    mark = 128 if masked else 0
+    if n < 126:
+        out.push(mark + n)
+    elif n < 65536:
+        out.push(mark + 126)
+        binary.putBig16(mut out, n)
+    else:
+        out.push(mark + 127)
+        binary.putBig64(mut out, n)
+    return out

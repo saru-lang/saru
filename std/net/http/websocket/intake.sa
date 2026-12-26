@@ -1,0 +1,94 @@
+use std.encoding.binary
+use std.unicode.utf8
+
+# used is how much of what has come was looked at.
+impl Intake:
+    held: Bytes
+    used: int
+    masked: bool
+    most: int
+    kind: int
+    parts: Bytes
+
+    represents Intake(self.held[self.used:], self.masked, self.most, self.kind, self.parts)
+    invariant 0 <= self.used <= len(self.held)
+
+    impl add(mut self, data: Bytes):
+        if self.used == len(self.held):
+            self.held.clear()
+            self.used = 0
+        elif self.used > 65536 and self.used > len(self.held) // 2:
+            rest = self.held[self.used:].clone()
+            self.held = rest
+            self.used = 0
+        self.held.append(data)
+
+    impl next(mut self) -> Event:
+        match take readFrame(self.held[self.used:], self.masked, self.most):
+            case More:
+                return Nothing
+            case Wrong(code):
+                return Broken(code)
+            case Got(frame, length):
+                self.used += length
+                match take frame:
+                    case Frame(last, kind, data):
+                        if kind == 8:
+                            return endOf(data)
+                        if kind == 9:
+                            return Asked(data)
+                        if kind == 10:
+                            return Part
+                        return self.join(last, kind, data)
+
+    fn of(masked: bool, most: int) -> Intake:
+        require 0 <= most
+        ensure result == Intake("", masked, most, 0, "")
+        return Intake([], 0, masked, most, 0, [])
+
+    fn join(mut self, last: bool, kind: int, take data: Bytes) -> Event:
+        require kind in [0, 1, 2]
+        ensure result is Part or result is Whole or result is Broken
+        ensure result is Whole implies len(contentOf(result.message)) <= self.most
+        ensure self == old(self).with(kind = self.kind, parts = self.parts)
+        if (kind == 0) != (self.kind != 0):
+            return Broken(1002)
+        if len(data) > self.most - len(self.parts):
+            return Broken(1009)
+        if kind != 0:
+            self.kind = kind
+        if len(self.parts) == 0:
+            self.parts = data
+        else:
+            self.parts.append(data)
+        if not last:
+            return Part
+        whole = self.parts.replace([])
+        isText = self.kind == 1
+        self.kind = 0
+        if not isText:
+            return Whole(Binary(whole))
+        if not utf8.isValid(whole):
+            return Broken(1007)
+        return Whole(Text(whole))
+
+# A code that nobody may send breaks the rules, and so does a reason that is no text.
+fn endOf(data: Bytes) -> Event:
+    ensure result is Ended or result is Broken
+    if len(data) == 0:
+        return Ended(1005)
+    if len(data) == 1 or not utf8.isValid(data[2:]):
+        return Broken(1002 if len(data) == 1 else 1007)
+    code = binary.big16(data, 0)
+    if not isCode(code):
+        return Broken(1002)
+    return Ended(code)
+
+pub impl contentOf(m: Message) -> view Bytes:
+    match m:
+        case Text(text):
+            return text
+        case Binary(data):
+            return data
+
+pub impl isCode(code: int) -> bool
