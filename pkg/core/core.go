@@ -225,7 +225,10 @@ const (
 	Each   // a list made with for; checking makes it a Call
 	Lambda // a function without a name: Arms[0] has its parameters and its body; checking makes it a Make
 	Spread // the results of the call Args[0] for each Name from 0 up to Args[1], made at the same time
-	Start  // the call Args[0] as a task, which has a thread of its own if Name is Alone
+	// Start is the call Args[0] as a task. It has a thread of its own if Name is
+	// Alone. If Name is Guarded, the task fails without its starter, and Arms has
+	// what then becomes of the result: the one for Got, and the one for no result.
+	Start
 	// Channel makes a channel with room for Args[0] messages and gives the end
 	// to send, or gives the other end of the one in the variable Args[0], if
 	// Index is 1.
@@ -241,6 +244,9 @@ const Loose = ".loose"
 
 // Alone marks a task with a thread of its own.
 const Alone = "alone"
+
+// Guarded marks a task that ends by itself when it runs out of memory or stack.
+const Guarded = "guarded"
 
 // Fixed gives the number, or the bits of the float, that e is in every run,
 // or nil. Checking leaves no names of constants.
@@ -568,16 +574,20 @@ type Entry struct {
 }
 
 // The names of truths that depend on the target, and on whether the program has
-// a channel. A proof knows nothing of them, so what is proved holds either way.
+// a channel or a guarded task. A proof knows nothing of them, so what is proved holds either way.
 const (
 	OnLinux      = "linux"
 	OnX86        = "x86"
 	WithChannels = "channels"
+	WithGuards   = "guards"
 )
+
+// Settled lists them.
+var Settled = []string{OnLinux, OnX86, WithChannels, WithGuards}
 
 // Settled says that e is one of these.
 func (e *Expr) Settled() bool {
-	return e.Kind == Truth && (e.Name == OnLinux || e.Name == OnX86 || e.Name == WithChannels)
+	return e.Kind == Truth && slices.Contains(Settled, e.Name)
 }
 
 // Output is the parameter whose final value is the function's result, when it

@@ -246,7 +246,9 @@ func (c *Compiler) value(v *ir.Value) {
 			c.Value(v)
 		}
 	case ir.Call:
-		if v.Sym[0] == '.' {
+		if v.Sym == deep {
+			c.deep(v)
+		} else if v.Sym[0] == '.' {
 			c.call(v, v.Sym[1:])
 		} else {
 			c.call(v, "fn "+v.Sym)
@@ -284,12 +286,13 @@ func (c *Compiler) call(v *ir.Value, label string) {
 			c.Load(4, uint64(v.Imm))
 		}
 		c.Bl(label)
+		c.site(v)
 	})
 }
 
 func (c *Compiler) Pass(v *ir.Value, run func()) {
 	var ms []move
-	for i, a := range v.Args {
+	for i, a := range v.Given() {
 		ms = append(ms, move{out: Reg(i), from: none, value: a})
 	}
 	c.moves(ms)

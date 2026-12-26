@@ -32,7 +32,13 @@ const nextAt = 1
 const previousAt = 2
 const homeAt = 3
 const codeAt = 4  # 0 for a task that has left its stack
-const sizeAt = 5
+const sizeAt = 5  # a multiple of 8, and these
+
+# What the size says besides, in a program with guarded tasks: that the task
+# failed, that who started it belongs to a guarded one, and that it is one itself.
+const hasFailed = 1
+const isWithin = 2
+const isGuarded = 4
 
 const queued = 0
 const begun = 1
@@ -105,7 +111,7 @@ const stackSize = 8388608
 const stackSpare = 1048576  # for code that does not look whether there is room
 const stackLast = 1048575  # the last word
 const pageSize = 65536
-const guards = 2
+const watching = 2
 const watch = 2000  # microseconds
 const turns = 5  # how many times that a task may run while others wait
 const patience = 40  # microseconds to look for work before a thread sleeps
@@ -168,11 +174,19 @@ fn oldest(worker: int) -> int:
     return t
 
 impl start(task: int):
+    within(task)
     worker = machine.self()
     shared = machine.get(worker, allAt)
     machine.put(task, stateAt, queued)
     push(machine.get(shared, sharedAt) if machine.get(worker, aloneAt) != 0 else worker, task)
     call(shared)
+
+# A task that a guarded one starts does not end the program either. Whoever waits
+# for it fails with it.
+fn within(task: int):
+    if guards:
+        if machine.end() & inGuarded != 0 and machine.get(task, sizeAt) & isWithin == 0:
+            machine.count(task, sizeAt, isWithin)
 
 # Wakes a worker if there is one for whom there may be work. If all are awake, the
 # guard sees to it that none keeps others waiting.
@@ -235,7 +249,8 @@ impl wait(task: int) -> int:
             leave(task, 0)
             break
         if claim(task):
-            if fits(task):
+            # A guarded one has a stack of its own, which says so.
+            if fits(task) and not (guards and machine.get(task, sizeAt) & isGuarded != 0):
                 machine.run(machine.get(task, codeAt), task)
             else:
                 leave(task, task)
@@ -247,8 +262,12 @@ impl sweep(at: int, n: int) -> int:
     for i in range(n):
         invariant 0 <= left and left <= i
         task = machine.get(at, i)
-        if machine.observe(task, stateAt) == done:
-            machine.free(task, machine.get(task, sizeAt))
+        # One that failed stays for who waits for it.
+        size = machine.get(task, sizeAt) if machine.observe(task, stateAt) == done else hasFailed
+        if not guards and size != hasFailed:
+            machine.free(task, size)
+        elif guards and size & hasFailed == 0:
+            machine.free(task, size - (size & 7))
         else:
             machine.put(at, left, task)
             left += 1
@@ -302,7 +321,7 @@ impl begin(main: int, count: int, words: int):
 impl thread(worker: int):
     machine.become(worker)
     shared = machine.get(worker, allAt)
-    if machine.get(worker, aloneAt) == guards:
+    if machine.get(worker, aloneAt) == watching:
         guard(shared)
         return
     if machine.get(worker, aloneAt) != 0:
@@ -379,6 +398,7 @@ fn knock(worker: int):
 
 # Starts a task that has a thread of its own.
 impl alone(task: int):
+    within(task)
     shared = machine.get(machine.self(), allAt)
     machine.put(task, stateAt, begun)
     if channels:
@@ -443,11 +463,21 @@ fn work(shared: int, worker: int, t: int) -> int:
         place = machine.resume(machine.get(t, placeAt))
     else:
         place = launch(shared, worker, t)
+    if guards:
+        for k in range(ever):
+            if place != machine.failed:
+                break
+            if machine.get(worker, awayAt) != 0:
+                back()
+            place = bury(shared, worker, machine.get(worker, runningAt))
     record = machine.get(worker, runningAt)
     if place == 0:
         ended = machine.get(record, taskAt)
+        victim = machine.get(record, stateAt)
         dismiss(shared, worker, record)
         machine.put(worker, runningAt, 0)
+        if guards and ended == 0:
+            return victim
         waiter = machine.swap(ended, stateAt, done)
         return hand(shared, worker, waiter) if waiter != begun else 0
     if place == machine.cut:
@@ -474,12 +504,13 @@ fn postpone(shared: int, worker: int, record: int) -> int:
 fn launch(shared: int, worker: int, t: int) -> int:
     main = machine.get(t, codeAt)
     need = machine.get(main, -1)
+    also = inGuarded if guards and machine.get(t, sizeAt) & (isWithin | isGuarded) != 0 else 0
     if need <= 0 or need > stackSpare:
         block = large(shared, worker)
-        return enter(worker, t, main, block, 0, block + stackSize - recordSize, block + stackSpare)
+        return enter(worker, t, main, block, 0, block + stackSize - recordSize, block + stackSpare + also)
     bytes = (need + recordSize + 15) // 16 * 16
     block = machine.alloc(bytes)
-    return enter(worker, t, main, block, bytes, block + bytes - recordSize, block - 15)
+    return enter(worker, t, main, block, bytes, block + bytes - recordSize, block - 15 + also)
 
 fn enter(worker: int, t: int, main: int, block: int, bytes: int, record: int, bottom: int) -> int:
     machine.put(record, codeAt, 0)
@@ -637,7 +668,7 @@ fn alert(shared: int):
         machine.wake(shared, alertAt)
         return
     worker = newWorker(shared)
-    machine.put(worker, aloneAt, guards)
+    machine.put(worker, aloneAt, watching)
     machine.put(shared, guardAt, worker)
     if machine.hire(worker) != 0:
         machine.put(shared, guardAt, 0)

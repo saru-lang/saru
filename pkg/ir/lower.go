@@ -37,6 +37,10 @@ type compiler struct {
 	sites   int // of parallel calls
 	tidy    bool
 	target  string
+	// guards says that a task may fail alone, and fragile whose drop needs what
+	// its invariants say.
+	guards  bool
+	fragile map[string]bool
 }
 
 // lowering turns one function into code, and those it calls in place.
@@ -46,6 +50,12 @@ type lowering struct {
 	vars int
 	*frame
 	depth int
+	// held is what the function has to give up if it fails now, holds how often
+	// something was added to it, and answers where a call leaves the new words
+	// of a parameter.
+	held    []hold
+	holds   int
+	answers func(param int, word func(*Value) Word) []Word
 }
 
 // frame is one activation of a function that is being lowered.
@@ -76,12 +86,13 @@ func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string, made 
 			err = u
 		}
 	}()
+	guarded, breaks := leads(prog, entry, guards), fragile(prog)
 	forget(prog)
 	prog = decided(prog, entry, target)
 	entry = prog.Fn(entry.Name)
 	c := &compiler{
 		layouts: &layouts{prog, map[string]*shape{}, map[string]*spread{}},
-		graph:   graph(prog, entry, target), target: target, queued: map[string]bool{}, classes: map[string]int{}, tidy: tidy,
+		graph:   graph(prog, entry, target), target: target, queued: map[string]bool{}, classes: map[string]int{}, tidy: tidy, guards: guarded, fragile: breaks,
 	}
 	told := 0
 	tell := func() {
@@ -96,6 +107,9 @@ func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string, made 
 	if c.graph.tasks {
 		c.function(prog.Fn(prog.Tasks + "begin"))
 		c.function(prog.Fn(prog.Tasks + "thread"))
+		if guarded {
+			c.function(prog.Fn(prog.Tasks + "mourn"))
+		}
 	}
 	for len(c.queue) > 0 {
 		next := c.queue[0]
@@ -422,7 +436,11 @@ func (l *lowering) value(e *core.Expr) []*Value {
 		}
 		return out
 	case core.Var, core.Field, core.Index, core.Shown:
-		return l.get(l.place(e))
+		out := l.get(l.place(e))
+		if e.Move {
+			l.moved(l.frame.vars[core.Root(e).Name])
+		}
+		return out
 	case core.Borrow:
 		vs := l.value(e.Args[0])
 		if e.Type != nil && e.Type.Kind == core.Slice {
@@ -484,20 +502,28 @@ func (l *lowering) value(e *core.Expr) []*Value {
 	case core.Make:
 		s := l.shape(e.Type)
 		out := make([]*Value, len(s.sizes))
+		var held []int
 		if !l.prog.Type(e.Type.Name).Struct {
 			out[0] = l.num(int64(e.Variant))
 		}
 		for i, a := range e.Args {
 			vs := l.value(a)
-			if f := l.prog.Type(e.Type.Name).Machine[e.Variant].Fields[i]; f.Boxed {
+			f := l.prog.Type(e.Type.Name).Machine[e.Variant].Fields[i]
+			if f.Boxed {
+				id := l.keep(f.Type, vs)
 				box := l.emit(Alloc, 0, l.num(l.spread(f.Type).stride))
+				l.let(id)
 				l.fill(box, f.Type, vs)
 				vs = []*Value{box}
+				held = append(held, l.keep(&core.Type{Kind: core.Vec, Elem: f.Type}, []*Value{box, l.num(1), l.num(1)}))
+			} else if f.Mode != core.Ref {
+				held = append(held, l.keep(f.Type, vs))
 			}
 			for k, w := range s.fields[e.Variant][i] {
 				out[w] = vs[k]
 			}
 		}
+		l.let(held...)
 		for i := range out {
 			if out[i] == nil {
 				out[i] = l.num(0)
@@ -509,15 +535,13 @@ func (l *lowering) value(e *core.Expr) []*Value {
 			return l.table(e)
 		}
 		t := e.Type.Elem
-		var parts [][]*Value
-		for _, a := range e.Args {
-			parts = append(parts, l.value(a))
-		}
+		parts, held := l.values(e.Args, t)
 		n := l.num(int64(len(parts)))
 		if len(parts) == 0 {
 			return []*Value{n, n, n}
 		}
 		ptr := l.emit(Alloc, 0, l.num(int64(len(parts))*l.spread(t).stride))
+		l.let(held...)
 		for i, vs := range parts {
 			l.fill(l.op(Add, ptr, l.num(int64(i)*l.spread(t).stride)), t, vs)
 		}
@@ -534,6 +558,15 @@ func (l *lowering) value(e *core.Expr) []*Value {
 		return one(l.opened(e))
 	}
 	panic("value has no machine code at " + e.Pos.String())
+}
+
+// values gives those of several expressions of type t, and holds them.
+func (l *lowering) values(es []*core.Expr, t *core.Type) (out [][]*Value, held []int) {
+	for _, e := range es {
+		vs := l.value(e)
+		out, held = append(out, vs), append(held, l.keep(t, vs))
+	}
+	return out, held
 }
 
 // word gives the bits of a number.
@@ -772,33 +805,45 @@ func (l *lowering) stmt(s *core.Stmt) {
 	switch s.Kind {
 	case core.Let:
 		l.bind(s.Name, s.Type, l.value(s.Expr))
+		l.owns(s.Type, l.frame.vars[s.Name], false)
 	case core.Assign:
 		vs := l.value(s.Expr)
+		id := l.keep(s.Place.Type, vs)
 		p := l.place(s.Place)
+		l.let(id)
+		var old []*Value
 		if s.DropOld {
-			l.drop(p.t, l.get(p))
+			old = l.get(p)
 		}
 		l.set(p, vs)
+		if s.Place.Kind == core.Var && l.fn.Locals[s.Place.Name].Mode == core.Own {
+			l.owns(p.t, p.vars, false)
+		}
+		if s.DropOld {
+			l.drop(p.t, old)
+		}
 	case core.Do:
 		l.value(s.Expr)
 	case core.Block:
 		l.lower(s.Then)
 	case core.If:
 		if e := pushes([]*core.Stmt{s}); e != nil {
-			vars := l.fresh(1)
+			vars, held := l.fresh(1), l.held
 			l.pushed([]*core.Stmt{s}, vars)
+			l.held = held
 			l.apply(e, l.reads(vars))
 			return
 		}
 		yes, no, end := l.block(), l.block(), l.block()
 		l.cond(s.Expr, yes, no)
+		w := &ways{first: l.held}
 		l.begin(yes)
 		l.lower(s.Then)
-		l.jump(end)
+		l.leads(w, end)
 		l.begin(no)
 		l.lower(s.Else)
-		l.jump(end)
-		l.begin(end)
+		l.leads(w, end)
+		l.meet(w, end)
 	case core.While:
 		l.while(s)
 	case core.Match:
@@ -813,6 +858,25 @@ func (l *lowering) stmt(s *core.Stmt) {
 		l.finish(s)
 		l.begin(l.block())
 	}
+}
+
+// ways keeps apart what is held on several ways that begin alike. Those that
+// meet again hold the same then.
+type ways struct{ first, last []hold }
+
+// leads ends one of the ways by going to a block, and goes back to where the next
+// one begins.
+func (l *lowering) leads(w *ways, end *Block) {
+	if !l.dead() {
+		w.last = l.held
+	}
+	l.held = w.first
+	l.jump(end)
+}
+
+func (l *lowering) meet(w *ways, end *Block) {
+	l.held = w.last
+	l.begin(end)
 }
 
 func last(b []*core.Stmt) int {
@@ -875,7 +939,9 @@ func (l *lowering) drops(names []string) {
 		return
 	}
 	for _, n := range names {
-		l.drop(l.fn.Locals[n].Type, l.reads(l.frame.vars[n]))
+		vs := l.reads(l.frame.vars[n])
+		l.moved(l.frame.vars[n])
+		l.drop(l.fn.Locals[n].Type, vs)
 	}
 }
 
@@ -887,6 +953,7 @@ func (l *lowering) finish(s *core.Stmt) {
 	var vs []*Value
 	if s.Expr != nil {
 		vs = l.value(s.Expr)
+		defer l.let(l.keep(l.fn.Result, vs))
 	}
 	l.drops(s.Drops)
 	switch {
@@ -904,6 +971,7 @@ func (l *lowering) finish(s *core.Stmt) {
 // round, so that a round takes one jump.
 func (l *lowering) while(s *core.Stmt) {
 	before, body, end := l.block(), l.block(), l.block()
+	held := l.held
 	again := func(to *Block) {
 		if s.Expr.Endless() {
 			l.jump(to)
@@ -923,6 +991,7 @@ func (l *lowering) while(s *core.Stmt) {
 	l.begin(back)
 	l.jump(body)
 	l.seal(body)
+	l.held = held
 	l.begin(end)
 }
 
@@ -930,6 +999,10 @@ func (l *lowering) match(s *core.Stmt) {
 	p := l.place(s.Expr)
 	d := l.prog.Type(s.Expr.Type.Name)
 	end := l.block()
+	if s.Take && s.Expr.Kind == core.Var {
+		l.moved(p.vars)
+	}
+	w := &ways{first: l.held}
 	for i, a := range s.Arms {
 		next := l.block()
 		if i < len(s.Arms)-1 {
@@ -947,12 +1020,15 @@ func (l *lowering) match(s *core.Stmt) {
 			if f.Boxed && s.Take {
 				l.emit(Free, 0, at.base, l.num(l.spread(f.Type).stride))
 			}
+			if s.Take && f.Mode != core.Ref {
+				l.owns(f.Type, l.frame.vars[n], false)
+			}
 		}
 		l.lower(a.Body)
-		l.jump(end)
+		l.leads(w, end)
 		l.begin(next)
 	}
-	l.begin(end)
+	l.meet(w, end)
 }
 
 func isView(p core.Param) bool { return p.Type.Kind == core.Slice }
@@ -978,6 +1054,7 @@ func (l *lowering) call(e *core.Expr, yes, no *Block) []*Value {
 	in := make([][]*Value, len(f.Params))
 	out := make([]*place, len(f.Params))
 	changes := false
+	var held []int
 	for i, p := range f.Params {
 		a := e.Args[i]
 		if p.Mode == core.MutRef {
@@ -986,7 +1063,13 @@ func (l *lowering) call(e *core.Expr, yes, no *Block) []*Value {
 			continue
 		}
 		in[i] = l.value(a)[:l.words(p.Type)]
+		if p.Mode == core.Own {
+			held = append(held, l.keep(p.Type, in[i]))
+		}
 	}
+	// From here on the function that is called has what it takes.
+	l.let(held...)
+	before := l.held
 	for i, p := range out {
 		if p != nil {
 			in[i] = l.get(*p)[:l.words(f.Params[i].Type)]
@@ -1008,7 +1091,13 @@ func (l *lowering) call(e *core.Expr, yes, no *Block) []*Value {
 		if g == nil {
 			g = f
 		}
+		for i, p := range f.Params {
+			if out[i] != nil {
+				l.lends(e.Args[i].Args[0], p.Type, *out[i], i, nil)
+			}
+		}
 		result, changed := l.asks(g, in)
+		l.held = before
 		for i := range f.Params {
 			back(i, changed[i])
 		}
@@ -1016,6 +1105,12 @@ func (l *lowering) call(e *core.Expr, yes, no *Block) []*Value {
 	}
 	outer := l.frame
 	inner := l.enter(f, in)
+	for i, p := range f.Params {
+		if out[i] != nil {
+			l.lends(e.Args[i].Args[0], p.Type, *out[i], i, inner.vars[p.Name])
+		}
+	}
+	l.takes(f, inner)
 	for i, p := range f.Params {
 		// What the caller may only read stays as it is for the whole call.
 		a := e.Args[i]
@@ -1034,6 +1129,7 @@ func (l *lowering) call(e *core.Expr, yes, no *Block) []*Value {
 	l.frame = inner
 	l.lower(f.Body)
 	l.frame = outer
+	l.held = before
 	if inner.done == nil {
 		return nil
 	}
@@ -1065,6 +1161,7 @@ func (l *lowering) parallel(e *core.Expr) []*Value {
 	t := e.Type.Elem
 	l.bounded(n)
 	ptr := l.emit(Alloc, 0, l.op(Mul, n, l.num(l.spread(t).stride)))
+	defer l.let(l.hold(hold{what: memory, t: t, vals: []*Value{ptr, n}}))
 	home := l.emit(Slot, 0)
 	for k, v := range words {
 		l.store(8, v, home, int64(8*k))
@@ -1078,15 +1175,15 @@ func (l *lowering) parallel(e *core.Expr) []*Value {
 	if area := int64(8 * len(words)); l.graph.tasks {
 		run = l.scheduler("spread", area, code, home, n, ptr)
 	} else {
-		run = l.emit(Call, area, code, home, n, ptr)
-		run.Sym = ".parallel"
+		run = l.calls(area, ".parallel", code, home, n, ptr)
 	}
 	l.touched(run, f, t)
 	return []*Value{ptr, n, n}
 }
 
 // part makes the function that does some of the calls: from in[1] up to in[2],
-// with the arguments at in[0] and the results at in[3].
+// with the arguments at in[0] and the results at in[3]. If in[1] is negative it
+// gives up those results instead, from its complement on.
 func (c *compiler) part(name string, f *core.Fn, call *core.Expr, number string) {
 	l, in := c.start(name, 4)
 	l.Deep, l.Helps = true, true
@@ -1116,11 +1213,42 @@ func (c *compiler) part(name string, f *core.Fn, call *core.Expr, number string)
 		l.frame.frozen[p.Name] = home
 	}
 	t := f.Result
-	l.each(l.element(in[3], in[1], t), l.op(Sub, in[2], in[1]), t, func(to, i *Value) {
+	l.deep()
+	if l.guards && l.prog.Owns(t) {
+		give, make, end := l.block(), l.block(), l.block()
+		give.Cold = true
+		l.branch(l.op(Lt, in[1], l.num(0)), give, make)
+		l.begin(give)
+		from := l.op(Xor, in[1], l.num(-1))
+		l.dropAll(t, []*Value{l.element(in[3], from, t), l.op(Sub, in[2], from)}, how{})
+		l.jump(end)
+		defer func() {
+			l.jump(end)
+			l.begin(end)
+			l.cur.Out = nil
+		}()
+		l.begin(make)
+	}
+	first := l.element(in[3], in[1], t)
+	l.each(first, l.op(Sub, in[2], in[1]), t, func(to, i *Value) {
 		l.write(counter[0], l.op(Add, in[1], i))
-		l.set(place{t: t, base: to, elem: t, at: upTo(l.words(t))}, l.value(&again))
+		if l.prog.Owns(t) {
+			defer l.let(l.hold(hold{what: all, t: t, vals: []*Value{first, i}}))
+		}
+		vs := l.value(&again)
+		l.set(place{t: t, base: to, elem: t, at: upTo(l.words(t))}, vs)
 	})
 	l.cur.Out = nil
+}
+
+// takes holds what a function got for itself. A private method may get a value
+// whose invariants do not hold.
+func (l *lowering) takes(f *core.Fn, inner *frame) {
+	for i, p := range f.Params {
+		if p.Mode == core.Own {
+			l.owns(p.Type, inner.vars[p.Name], f.Private && i == 0 && p.Name == "self")
+		}
+	}
 }
 
 func (l *lowering) enter(f *core.Fn, in [][]*Value) *frame {
@@ -1227,11 +1355,40 @@ func (l *lowering) invoke(f *core.Fn, in [][]*Value) (result []*Value, changed [
 		home = slot(l.words(f.Result))
 		words = append(words, home)
 	}
-	call := l.emit(Call, used, words...)
-	call.Sym = f.Name
-	if f.Extern {
-		call.Sym = "." + f.Name
+	if l.guards {
+		l.answers = func(param int, word func(*Value) Word) (out []Word) {
+			p := f.Params[param]
+			if isView(p) {
+				return nil
+			}
+			if slots[param] != nil {
+				for k := range in[param] {
+					w := word(slots[param])
+					w.From, w.N = Behind, int64(8*k)
+					out = append(out, w)
+				}
+				return out
+			}
+			at := 0
+			if !how.out {
+				at = l.words(f.Result)
+			}
+			for i, q := range f.Params[:param] {
+				if q.Mode == core.MutRef && !isView(q) && slots[i] == nil {
+					at += l.words(q.Type)
+				}
+			}
+			for k := range in[param] {
+				out = append(out, Word{From: Given, N: int64(at + k)})
+			}
+			return out
+		}
 	}
+	name := f.Name
+	if f.Extern {
+		name = "." + f.Name
+	}
+	call := l.risky(used, name, words...)
 	l.wrote(f, call)
 	at := int64(0)
 	collect := func(from *Value, t *core.Type) []*Value {
@@ -1302,6 +1459,9 @@ func (c *compiler) function(f *core.Fn) {
 			}
 		}
 		l.frame = l.enter(f, in)
+		l.gives(f, home, how.out)
+		l.takes(f, l.frame)
+		l.deep()
 		l.leave = func(result []*Value) {
 			var out []*Value
 			if how.out {
@@ -1337,7 +1497,7 @@ func (c *compiler) function(f *core.Fn) {
 
 func (l *lowering) builtin(e *core.Expr) []*Value {
 	if e.Name == "wait" {
-		return l.join(l.value(e.Args[0])[0], e.Args[0].Type.Elem)
+		return l.join(l.value(e.Args[0])[0], e.Args[0].Type.Elem, false)
 	}
 	if t := e.Args[0].Type; t.IsEnd() && e.Name == "close" {
 		l.giveUp(t, l.value(e.Args[0])[0])
@@ -1361,15 +1521,16 @@ func (l *lowering) builtin(e *core.Expr) []*Value {
 	for _, a := range e.Args[1:] {
 		given = append(given, l.value(a)...)
 	}
+	if len(e.Args) == 2 && (e.Name == "push" || e.Name == "replace") {
+		defer l.let(l.keep(e.Args[1].Type, given))
+	}
 	return l.apply(e, given)
 }
 
 // appendAll adds elements that are named one by one.
 func (l *lowering) appendAll(e *core.Expr) {
-	var parts [][]*Value
-	for _, a := range e.Args[1].Args {
-		parts = append(parts, l.value(a))
-	}
+	parts, held := l.values(e.Args[1].Args, e.Args[1].Type.Elem)
+	defer l.let(held...)
 	p := l.place(e.Args[0].Args[0])
 	t := p.t.Elem
 	v := l.get(p)
@@ -1406,7 +1567,7 @@ func (l *lowering) apply(e *core.Expr, given []*Value) []*Value {
 		return nil
 	case "push":
 		if r := core.Root(e.Args[0].Args[0]); t.Kind == core.Task && r.Name == core.Loose {
-			v = l.swept(v, t)
+			v = l.swept(p, v, t)
 		}
 		v = l.room(v, l.op(Add, v[1], l.num(1)), t)
 		l.set(place{t: t, base: l.element(v[0], v[1], t), elem: t, at: upTo(l.words(t))}, given)
@@ -1419,7 +1580,9 @@ func (l *lowering) apply(e *core.Expr, given []*Value) []*Value {
 		}
 		if l.prog.Owns(t) {
 			to := l.element(v[0], v[1], t)
+			l.set(p, v) // which a clone that fails leaves as it is now
 			l.each(given[0], given[1], t, func(at, i *Value) {
+				defer l.let(l.hold(hold{what: all, t: t, vals: []*Value{to, i}}))
 				l.set(place{t: t, base: l.element(to, i, t), elem: t, at: upTo(l.words(t))}, l.clone(t, l.at(at, t), false))
 			})
 			v[1] = n
@@ -1433,11 +1596,13 @@ func (l *lowering) apply(e *core.Expr, given []*Value) []*Value {
 	case "reserve":
 		v = l.room(v, l.op(Add, v[1], given[0]), t)
 	case "cut":
-		l.dropAll(t, []*Value{l.element(v[0], given[0], t), l.op(Sub, v[1], given[0])}, false)
-		v[1] = given[0]
+		l.set(p, []*Value{v[0], given[0], v[2]})
+		l.dropAll(t, []*Value{l.element(v[0], given[0], t), l.op(Sub, v[1], given[0])}, how{})
+		return nil
 	case "clear":
-		l.dropAll(t, v, false)
-		v[1] = l.num(0)
+		l.set(p, []*Value{v[0], l.num(0), v[2]})
+		l.dropAll(t, v, how{})
+		return nil
 	case "pop":
 		v[1] = l.op(Sub, v[1], l.num(1))
 		l.set(p, v)
@@ -1467,14 +1632,26 @@ func (l *lowering) room(v []*Value, n *Value, t *core.Type) []*Value {
 // helper calls code that works on the words of a type. It returns n words. What
 // is too much for the registers goes through the frame of the caller.
 func (l *lowering) helper(kind string, t *core.Type, n int, body func(l *lowering, in []*Value) []*Value, words ...*Value) []*Value {
-	name := kind + " " + t.String()
-	many := len(words)
-	in, out := many > Registers-1, n > Registers
+	return l.use(l.define(kind+" "+t.String(), len(words), n, nil, body), n, words...)
+}
+
+// surely is helper for what never fails: without room on the stack the program
+// ends.
+func (l *lowering) surely(kind string, t *core.Type, body func(l *lowering, in []*Value), words ...*Value) {
+	l.use(l.code(kind+" "+t.String(), len(words), 0, func(l *lowering, in []*Value) []*Value {
+		body(l, in)
+		return nil
+	}), 0, words...)
+}
+
+// use calls a helper that was defined, which returns n words.
+func (l *lowering) use(name string, n int, words ...*Value) []*Value {
+	in, out := len(words) > Registers-1, n > Registers
 	var given []*Value
 	used := int64(0)
 	if in {
 		home := l.emit(Slot, used)
-		used += int64(8 * many)
+		used += int64(8 * len(words))
 		for k, v := range words {
 			l.store(8, v, home, int64(8*k))
 		}
@@ -1485,8 +1662,45 @@ func (l *lowering) helper(kind string, t *core.Type, n int, body func(l *lowerin
 		used += int64(8 * n)
 	}
 	given = append(given, words...)
+	call := l.risky(used, name, given...)
+	made := make([]*Value, n)
+	for i := range made {
+		if out {
+			made[i] = l.load(8, given[0], int64(8*i), call)
+		} else {
+			made[i] = l.emit(Result, int64(i), call)
+		}
+	}
+	return made
+}
+
+// define makes sure that there is a helper of this name for so many words, which
+// returns n, and gives the name. If it takes over what the words are, owned says
+// what that is.
+func (l *lowering) define(name string, many, n int, owned func(in []*Value) hold, body func(l *lowering, in []*Value) []*Value) string {
+	return l.code(name, many, n, func(l *lowering, in []*Value) []*Value {
+		if owned != nil {
+			id := l.hold(owned(in))
+			l.deep()
+			l.let(id)
+		} else {
+			l.deep()
+		}
+		return body(l, in)
+	})
+}
+
+func (l *lowering) code(name string, many, n int, body func(l *lowering, in []*Value) []*Value) string {
+	in, out := many > Registers-1, n > Registers
 	l.later(name, func() {
-		m, regs := l.start(name, len(given))
+		count := many
+		if in {
+			count = 1
+		}
+		if out {
+			count++
+		}
+		m, regs := l.start(name, count)
 		m.Deep, m.Helps = true, true
 		m.frame = &frame{vars: map[string][]int{}}
 		var to *Value
@@ -1511,17 +1725,7 @@ func (l *lowering) helper(kind string, t *core.Type, n int, body func(l *lowerin
 		}
 		m.cur.Out = result
 	})
-	call := l.emit(Call, used, given...)
-	call.Sym = name
-	made := make([]*Value, n)
-	for i := range made {
-		if out {
-			made[i] = l.load(8, given[0], int64(8*i), call)
-		} else {
-			made[i] = l.emit(Result, int64(i), call)
-		}
-	}
-	return made
+	return name
 }
 
 // each runs body for the elements of a sequence, given their addresses.
@@ -1566,65 +1770,73 @@ func (l *lowering) variants(t *core.Type, tag *Value, body func(v int)) {
 	l.begin(end)
 }
 
-func (l *lowering) drop(t *core.Type, v []*Value) { l.dropped(t, v, false) }
+func (l *lowering) drop(t *core.Type, v []*Value) { l.dropped(t, v, how{}) }
 
-// dropped frees what a value owns. With given, the ends of channels in it were
-// given up before.
-func (l *lowering) dropped(t *core.Type, v []*Value, given bool) {
-	given = given && l.prog.Ends(t) && !l.hasDrop(t)
+// dropped frees what a value owns.
+func (l *lowering) dropped(t *core.Type, v []*Value, h how) {
+	h.given = h.given && l.prog.Ends(t) && !l.closes(t, h)
 	switch {
 	case !l.prog.Owns(t):
 	case t.Kind == core.Task:
-		l.drop(t.Elem, l.join(v[0], t.Elem))
+		l.join(v[0], t.Elem, true)
 	case t.IsEnd():
-		if !given {
+		if !h.given {
 			l.giveUp(t, v[0])
 		}
 	case t.Kind == core.Vec:
-		l.dropAll(t.Elem, v, given)
+		id := l.hold(hold{what: memory, t: t.Elem, vals: []*Value{v[0], v[2]}})
+		l.dropAll(t.Elem, v, h)
+		l.let(id)
 		l.emit(Free, 0, v[0], l.op(Mul, v[2], l.num(l.spread(t.Elem).stride)))
-	case l.prog.Type(t.Name).Struct:
-		if d := l.prog.Type(t.Name); d.Drop != "" {
-			if _, left := l.invoke(l.prog.Fn(d.Drop), [][]*Value{v}); left[0] != nil {
-				v = left[0]
-			}
+	case !l.prog.Type(t.Name).Struct:
+		l.use(l.dropper(t, h), 0, v...)
+	case l.closes(t, h):
+		f := l.prog.Fn(l.prog.Type(t.Name).Drop)
+		bare := h
+		bare.bare = true
+		if f.Params[0].Mode != core.MutRef {
+			id := l.hold(hold{t: t, vals: v, how: bare})
+			l.invoke(f, [][]*Value{v})
+			l.let(id)
+		} else {
+			self := place{t: t, vars: l.fresh(len(v))}
+			l.writes(self.vars, v)
+			before := l.held
+			l.hold(hold{t: t, vars: self.vars, how: bare})
+			l.hold(hold{what: lends, t: t, to: self, root: self.vars[0]})
+			_, left := l.invoke(f, [][]*Value{v})
+			l.held = before
+			v = left[0]
 		}
-		l.dropFields(t, 0, v, given)
+		l.dropFields(t, 0, v, bare)
 	default:
-		l.helper(dropping("drop", given), t, 0, func(l *lowering, in []*Value) []*Value {
-			l.variants(t, in[0], func(k int) { l.dropFields(t, k, in, given) })
-			return nil
-		}, v...)
+		l.dropFields(t, 0, v, h)
 	}
 }
 
-// hasDrop says that t is a struct with a method for its end, which may still use
-// all that is in it.
-func (l *lowering) hasDrop(t *core.Type) bool {
-	return t.Kind == core.Named && l.prog.Type(t.Name).Drop != ""
-}
-
-func dropping(what string, given bool) string {
-	if given {
-		return what + " but ends"
+// dropFields drops the parts of a value. Those that it has not come to yet are
+// still held.
+func (l *lowering) dropFields(t *core.Type, variant int, v []*Value, h how) {
+	h.bare = false
+	fields := l.prog.Type(t.Name).Machine[variant].Fields
+	ids := make([]int, len(fields))
+	for i, f := range slices.Backward(fields) {
+		if of, words := l.piece(t, variant, i, v); f.Mode != core.Ref && l.prog.Owns(of) {
+			ids[i] = l.hold(hold{t: of, vals: words, how: h})
+		}
 	}
-	return what
-}
-
-func (l *lowering) dropFields(t *core.Type, variant int, v []*Value, given bool) {
-	for i := range l.prog.Type(t.Name).Machine[variant].Fields {
+	for i := range fields {
 		of, words := l.piece(t, variant, i, v)
-		l.dropped(of, words, given)
+		l.let(ids[i])
+		l.dropped(of, words, h)
 	}
 }
 
 // dropAll drops the elements of a sequence, which keeps its memory.
-func (l *lowering) dropAll(t *core.Type, v []*Value, given bool) {
+func (l *lowering) dropAll(t *core.Type, v []*Value, h how) {
 	if l.prog.Owns(t) {
-		l.helper(dropping("drop all", given), t, 0, func(l *lowering, in []*Value) []*Value {
-			l.each(in[0], in[1], t, func(at, _ *Value) { l.dropped(t, l.at(at, t), given) })
-			return nil
-		}, v[0], v[1])
+		h.given = h.given && l.prog.Ends(t)
+		l.use(l.dropperOf(all, t, h), 0, v[0], v[1])
 	}
 }
 
@@ -1643,6 +1855,7 @@ func (l *lowering) clone(t *core.Type, v []*Value, own bool) []*Value {
 		ptr := l.helper("clone all", t.Elem, 1, func(l *lowering, in []*Value) []*Value {
 			to := l.emit(Alloc, 0, in[2])
 			l.each(in[0], in[1], t.Elem, func(at, i *Value) {
+				defer l.let(l.keep(&core.Type{Kind: core.Vec, Elem: t.Elem}, []*Value{to, i, in[1]}))
 				l.fill(l.element(to, i, t.Elem), t.Elem, l.clone(t.Elem, l.at(at, t.Elem), false))
 			})
 			return []*Value{to}
@@ -1662,9 +1875,12 @@ func (l *lowering) clone(t *core.Type, v []*Value, own bool) []*Value {
 
 func (l *lowering) cloneFields(t *core.Type, variant int, v []*Value) []*Value {
 	out := slices.Clone(v)
+	var held []int
+	defer func() { l.let(held...) }()
 	for i, words := range l.shape(t).fields[variant] {
 		of, part := l.piece(t, variant, i, v)
 		part = l.clone(of, part, false)
+		held = append(held, l.keep(of, part))
 		for k, w := range words {
 			out[w] = part[k]
 		}
@@ -1790,8 +2006,7 @@ func (l *lowering) digest(t *core.Type, v []*Value, h *Value) *Value {
 
 // runtime calls a part of the runtime.
 func (l *lowering) runtime(sym string, results int, args ...*Value) []*Value {
-	call := l.emit(Call, 0, args...)
-	call.Sym = "." + sym
+	call := l.calls(0, "."+sym, args...)
 	out := make([]*Value, results)
 	for i := range out {
 		out[i] = l.emit(Result, int64(i), call)

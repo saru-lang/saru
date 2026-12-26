@@ -4,6 +4,21 @@ use std.time
 # A connection that nobody uses, or the place of one that is gone.
 type Place[C: driver.Conn] = Free(conn: C, made: int, since: int) | Gone
 
+# What has to give a place back, with a connection or, at its end, without one.
+type Seat[C: driver.Conn](back: Sender[Place[C]], left: bool)
+
+struct Seat[C: driver.Conn]:
+    back: Sender[Place[C]]
+    left: bool
+
+    fn leave(mut self, take p: Place[C]):
+        sent = self.back.send(p)
+        self.left = true
+
+    fn drop(self):
+        if not self.left:
+            sent = self.back.send(Gone)
+
 # Each place for a connection is a number in unmade at first. Once a session had
 # it, it is a message in ready. So connections are used again before others are
 # made.
@@ -26,42 +41,41 @@ struct Pool[C: driver.Conn]:
     impl session(self) -> Result[Session[C], driver.Problem]:
         match take self.ready.receive(0):
             case Ok(place):
-                return self.fitted(place)
+                return self.fitted(place, Seat[C](self.back.twin(), false))
             case Err(_):
                 pass
         match self.unmade.receive(0):
             case Ok(_):
-                return self.connected()
+                return self.connected(Seat[C](self.back.twin(), false))
             case Err(_):
                 pass
         match take self.ready.receive(self.limits.wait):
             case Ok(place):
-                return self.fitted(place)
+                return self.fitted(place, Seat[C](self.back.twin(), false))
             case Err(_):
                 return Err(driver.Busy)
 
     # A session with the connection at a place, or with a new one if that is too
     # old.
-    fn fitted(self, take place: Place[C]) -> Result[Session[C], driver.Problem]:
+    fn fitted(self, take place: Place[C], take seat: Seat[C]) -> Result[Session[C], driver.Problem]:
         ensure result is Ok or driver.possible(result.why)
         ensure result is Err or not result.value.open and result.value.steps == []
         match take place:
             case Free(conn, made, since):
                 now = time.now()
                 if now - self.limits.age <= made and now - self.limits.idle <= since:
-                    return Ok(Session.of(conn, made, self.back.twin()))
+                    return Ok(Session.of(conn, made, seat))
             case Gone:
                 pass
-        return self.connected()
+        return self.connected(seat)
 
-    fn connected(self) -> Result[Session[C], driver.Problem]:
+    fn connected(self, take seat: Seat[C]) -> Result[Session[C], driver.Problem]:
         ensure result is Ok or driver.possible(result.why)
         ensure result is Err or not result.value.open and result.value.steps == []
         match take C.connect(self.address, self.limits.wait):
             case Ok(conn):
-                return Ok(Session.of(conn, time.now(), self.back.twin()))
+                return Ok(Session.of(conn, time.now(), seat))
             case Err(why):
-                sent = self.back.send(Gone)
                 return Err(why)
 
     impl exec(self, command: Bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
@@ -98,7 +112,7 @@ struct Session[C: driver.Conn]:
     made: int
     open: bool
     good: bool
-    back: Sender[Place[C]]
+    seat: Seat[C]
     proof before: List[driver.Step]
     proof steps: List[driver.Step]
 
@@ -163,12 +177,12 @@ struct Session[C: driver.Conn]:
         self.open = false
         return r
 
-    fn of(take conn: C, made: int, take back: Sender[Place[C]]) -> Session[C]:
+    fn of(take conn: C, made: int, take seat: Seat[C]) -> Session[C]:
         ensure not result.open and result.steps == []
         proof:
             before = conn.steps()
             assert before + [] == before
-        return Session([conn], made, false, true, back, before, [])
+        return Session([conn], made, false, true, seat, before, [])
 
     fn drop(mut self):
         mut conn = self.conn.pop()
@@ -180,9 +194,7 @@ struct Session[C: driver.Conn]:
             good = conn.reset()
         if good:
             now = time.now()
-            sent = self.back.send(Free(conn, self.made, now))
-        else:
-            sent = self.back.send(Gone)
+            self.seat.leave(Free(conn, self.made, now))
 
 # Whether the connection is of no more use.
 fn lost[T](r: Result[T, driver.Problem]) -> bool:

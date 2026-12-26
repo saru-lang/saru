@@ -28,12 +28,15 @@ const (
 	inner = "~"
 )
 
-// start parses start f(x) and start alone f(x).
+// start parses start f(x), start alone f(x) and start guarded f(x).
 func (p *parser) start() *core.Expr {
 	e := node(core.Start, p.next().pos)
 	p.src.uses[tasksUse] = token{text: tasksPath, pos: e.Pos}
-	if n := p.ahead(1); p.is(core.Alone) && n.kind == 'n' && !n.newline && !reserved[n.text] {
+	if n := p.ahead(1); (p.is(core.Alone) || p.is(core.Guarded)) && n.kind == 'n' && !n.newline && !reserved[n.text] {
 		e.Name = p.next().text
+	}
+	if e.Name == core.Guarded {
+		p.src.uses[errorsUse] = token{text: errorsPath, pos: e.Pos}
 	}
 	e.Args = []*core.Expr{p.unary()}
 	return e
@@ -83,6 +86,23 @@ func (c *checker) start(e *core.Expr) {
 		core.Fail(e.Pos, "unused-result", "%s gives a result, which nobody would get; name the task, as in t = start %s(...), and wait for it", f.Name, f.Name)
 	}
 	e.Type = &core.Type{Kind: core.Task, Elem: f.Result}
+	if e.Name == core.Guarded && e.Index != noName {
+		c.ends(e)
+	}
+}
+
+// ends makes the result of a guarded task a Result, which is an Err if the
+// task had to end early.
+func (c *checker) ends(e *core.Expr) {
+	of := e.Type.Elem
+	got := &core.Expr{Kind: core.Var, Pos: e.Pos, Name: core.Got, Type: of}
+	if of.Kind == core.Unit {
+		of = &core.Type{Kind: core.Named, Name: core.Nothing}
+		got = &core.Expr{Kind: core.Make, Pos: e.Pos, Type: of, Name: core.Nothing}
+	}
+	e.Type.Elem = c.library(e.Pos, resultType, of, c.problem())
+	made := &maker{c, e.Pos, e.Type.Elem}
+	e.Arms = []*core.Arm{{Pos: e.Pos, Result: made.of("Ok", got)}, {Pos: e.Pos, Result: made.why("Exhausted")}}
 }
 
 // wait checks a call of the only method that a task has.

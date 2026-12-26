@@ -152,14 +152,39 @@ fn f() -> int:
     ensure result == 9
     t = start alone square(3)
     return t.wait()`,
-		"start and alone are names": `
+		"start, alone and guarded are names": `
 fn start(alone: int) -> int:
     ensure result == alone
     return alone
-fn f(start: int) -> int:
-    ensure result == start
+fn f(start: int, guarded: int) -> int:
+    ensure result == start + guarded
+    require 0 <= start < 9 and 0 <= guarded < 9
     alone = start
-    return alone`,
+    return alone + guarded`,
+		"a guarded task": `
+fn f() -> int:
+    ensure result == 9 or result == 0
+    t = start guarded square(3)
+    match t.wait():
+        case Ok(n):
+            return n
+        case Err(why):
+            assert why is Exhausted
+            return 0`,
+		"guarded tasks in a list": `
+fn f(n: int):
+    mut ts: List[Task[Result[int, errors.Problem]]] = []
+    for i in range(n):
+        invariant all(t is Err or t.value == 9 for t in ts)
+        ts.push(start guarded square(3))`,
+		"a guarded task that gives nothing": `
+fn quiet(n: int):
+    pass
+fn f():
+    start guarded quiet(1)
+    t = start guarded quiet(2)
+    r = t.wait()
+    assert r is Ok or r.why is Exhausted`,
 		"a type named Task": `
 type Task(n: int)
 fn f(t: Task) -> int:
@@ -398,6 +423,20 @@ fn f():
     for i in range(3): #!
         xs = [i]
         start look(xs)`, "lent", ""},
+		{"a guarded task that is sure to end well", `fn f() -> int:
+    ensure result == 4
+    t = start guarded square(2)
+    r = t.wait()
+    return r.value if r is Ok else 0`, "unproved", ""},
+		{"a guarded task as if it gave the result", `fn f() -> int:
+    t = start guarded square(2)
+    return t.wait()`, "type", ""},
+		{"a change while a guarded task reads", `fn f():
+    mut xs = [1]
+    t = start guarded total(xs)
+    xs.push(2) #!`, "lent", ""},
+		{"a result of a guarded task that nobody gets", `fn f():
+    start guarded square(2) #!`, "unused-result", ""},
 		{"in a proof", `proof f(x: int):
     ensure x == x
     assert start square(1) == 1`, "ghost", ""},

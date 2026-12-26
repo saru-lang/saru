@@ -215,6 +215,22 @@ struct Line:
     impl share(self) -> Line:
         return Line(self.stream, self.toOwner.twin())
 
+struct Duty:
+    line: Line
+    isDone: bool
+
+    self = Duty(self.line.stream, self.isDone)
+
+    impl of(line: Line) -> Duty:
+        return Duty(line.share(), false)
+
+    impl done(mut self):
+        self.isDone = true
+
+    fn drop(self):
+        if not self.isDone:
+            self.line.giveUp()
+
 # Reads what comes over the connection below, for the owner that decrypts it.
 fn readBelow(take c: net.Conn, sender: Sender[Ask], stop: Receiver[bool], poll: int, idle: int):
     require 0 < poll and 0 < idle
@@ -263,7 +279,9 @@ fn readBelow(take c: net.Conn, sender: Sender[Ask], stop: Receiver[bool], poll: 
 
 fn serveOne[A: Answerer](a: A, take headers: List[textproto.Header], take body: Bytes, take line: Line):
     require h2.isRequest(headers)
+    mut duty = Duty.of(line)
     a.begin(headers, body, line)
+    duty.done()
 
 fn findStream(xs: List[Stream], id: int) -> Option[int]:
     ensure result is None or 0 <= result.value and result.value < len(xs) and xs[result.value].id == id
@@ -764,6 +782,6 @@ fn ownWith[A: Answerer](
                         case Pending(stream, headers, body):
                             if 0 < stream and h2.isRequest(headers):
                                 taskLine = Line.open(stream, out.twin())
-                                start serveOne(a, headers, body, taskLine)
+                                start guarded serveOne(a, headers, body, taskLine)
                 if not handled.keep:
                     break

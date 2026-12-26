@@ -1,0 +1,228 @@
+use std.internal.machine
+
+# What happens when a guarded task has no memory or no room on its stack. The
+# registers it had are in the page of its worker, and its stack is as it was. A
+# task that mourns, on another stack, finds in the table that the compiler made
+# what each function on that stack held, gives it up, and has the first one go on
+# as if the function had returned that the task began with.
+#
+# The one that mourns may fail as well, as what it gives up can be deep. Then
+# another one does the same for it, up to the call where it gives something up.
+
+# The words of a state, which lies at the top of the stack of who mourns. First
+# the registers by their numbers, and with them these.
+const recordOf = 16  # that of the task that failed
+const endOf = 28  # where its stack ends
+const linkOf = 30  # where it was in the program
+const stackOf = 31
+const registers = 64
+const nowAt = 64  # the registers at the frame at hand
+const answersAt = 128  # what the function gave that it called
+const nextAnswerAt = 192  # and what it gives itself
+const wordsAt = 256  # for a call
+const stateWords = 4096
+const mostWords = 13  # that a call takes in registers
+
+# The bits of the end of a stack.
+const inGuarded = 2
+const mourning = 8
+
+# The phases, see pkg/ir/held.go.
+const phases = 3
+
+# Has a task mourn the one that failed, and gives what it is then to do.
+fn bury(shared: int, worker: int, victim: int) -> int:
+    block = large(shared, worker)
+    state = block + stackSize - 8 * stateWords
+    record = state - recordSize
+    for i in range(registers):
+        machine.put(state, i, machine.get(worker, 128 + i))
+    machine.put(state, recordOf, victim)
+    machine.put(record, stateAt, victim)
+    machine.put(record, codeAt, 0)
+    machine.put(record, blockAt, block)
+    machine.put(record, bytesAt, 0)
+    machine.put(record, taskAt, 0)
+    machine.put(record, pinAt, machine.get(victim, pinAt))
+    machine.put(worker, runningAt, record)
+    return machine.enter(machine.mourner(), state, record, block + stackSpare + inGuarded + mourning)
+
+impl mourn(state: int):
+    table = machine.table()
+    start = table - machine.get(table, 2)
+    for phase in range(1, phases + 1):
+        walk(state, table, start, phase)
+    land(state)
+
+# Goes from the function that failed to the one where the task began, or where one
+# that mourns called something.
+fn walk(state: int, table: int, start: int, phase: int):
+    require -machine.limit < table < machine.limit and -2 * machine.limit < start < 2 * machine.limit
+    functions = machine.get(table, 0)
+    sites = machine.get(table, 1)
+    for i in range(registers):
+        machine.put(state, nowAt + i, machine.get(state, i))
+    while true:
+        at = machine.get(state, nowAt + linkOf)
+        place = away(at, start)
+        site = find(table, 3 + twice(functions), sites, place)
+        if site >= 0 and machine.get(table, site) == place:
+            act(state, table, start, machine.get(table, site + 1), phase)
+        about = machine.get(table, find(table, 3, functions, place - 1) + 1)
+        kind = machine.get(table, about + 1)
+        if kind != 2:
+            unwind(state, table, about)
+        if kind != 0:
+            return
+        for i in range(registers):
+            machine.put(state, answersAt + i, machine.get(state, nextAnswerAt + i))
+
+fn twice(n: int) -> int:
+    ensure 0 <= result <= 2000000000
+    return 2 * n if 0 <= n < 1000000000 else 0
+
+# How far a place is behind the start of the program.
+fn away(at: int, start: int) -> int:
+    ensure 0 < result < machine.limit
+    if not (-machine.limit < at < machine.limit) or not (-machine.limit < start < machine.limit):
+        return 1
+    n = at - start
+    return n if 0 < n < machine.limit else 1
+
+# Finds among n pairs, which begin at a word of the table and are in order, the
+# last one that is not behind a place.
+fn find(table: int, first: int, n: int, place: int) -> int:
+    require 0 <= first <= 3000000000
+    ensure 0 <= result <= 5000000000
+    mut low = 0
+    mut high = n if 0 <= n < 1000000000 else 0
+    while high - low > 1:
+        invariant 0 <= low and low <= high and high < 1000000000
+        decreases high - low
+        middle = (low + high) // 2
+        if machine.get(table, first + 2 * middle) <= place:
+            low = middle
+        else:
+            high = middle
+    return first + 2 * low
+
+# Goes back to who called the function whose frame is at hand.
+fn unwind(state: int, table: int, about: int):
+    require -machine.limit < about < machine.limit
+    stack = machine.get(state, nowAt + stackOf)
+    size = machine.get(table, about)
+    for i in range(machine.get(table, about + 2)):
+        word = machine.get(table, about + 3 + (i if i < 64 else 0))
+        machine.put(state, nowAt + (word & 255), machine.get(stack, natural(word) >> 8))
+    top = clip(joined(stack, size))
+    if machine.x86:
+        machine.put(state, nowAt + linkOf, machine.get(top, 0))
+        machine.put(state, nowAt + stackOf, top + 8)
+    else:
+        machine.put(state, nowAt + stackOf, top)
+
+# Does what a site says for a phase.
+fn act(state: int, table: int, start: int, about: int, phase: int):
+    require -machine.limit < about < machine.limit
+    mut at = about
+    for k in range(machine.get(table, about)):
+        invariant -machine.limit < at < machine.limit
+        at = step(state, table, start, clip(at + 1), phase)
+
+# Keeps a number within what a word may have.
+fn clip(n: int) -> int:
+    ensure -machine.limit < result < machine.limit
+    return n if -machine.limit < n < machine.limit else 0
+
+fn natural(n: int) -> int:
+    ensure 0 <= result < machine.limit
+    return n if 0 <= n < machine.limit else 0
+
+const releasing = 0
+const discarding = 1
+const storing = 2
+const giving = 3
+
+# Does one step, and gives the place of its last word.
+fn step(state: int, table: int, start: int, about: int, phase: int) -> int:
+    require -machine.limit < about < machine.limit
+    ensure -machine.limit < result < machine.limit
+    sign = natural(machine.get(table, about))
+    kind = sign & 7
+    when = sign >> 3 & 3
+    size = sign >> 5 & 127
+    count = sign >> 12 & 4095
+    more = sign >> 24
+    mut at = about
+    mut code = 0
+    if kind == releasing:
+        at += 1
+        code = machine.get(table, at)
+    if (kind == releasing or kind == discarding) and when != phase:
+        for i in range(count):
+            invariant about <= at and at <= about + 1 + 2 * i
+            at += 1
+            if machine.get(table, at) & 7 >= 5:
+                at += 1
+        return clip(at)
+    for i in range(count):
+        invariant about <= at and at <= about + 1 + 2 * i
+        at += 1
+        word = natural(machine.get(table, at))
+        form = word & 7
+        n = word >> 3
+        if form >= 5:
+            at += 1
+        machine.put(state, wordsAt + i, mean(state, start, form, n, machine.get(table, at)))
+    first = machine.get(state, wordsAt)
+    if kind == releasing:
+        words = clip(state + 8 * wordsAt) if -machine.limit < state < machine.limit else 0
+        if count > mostWords:
+            machine.put(words, count, words)
+            machine.call(joined(code, start), words + 8 * count)
+        else:
+            machine.call(joined(code, start), words)
+    elif kind == discarding:
+        machine.discard(first, machine.get(state, wordsAt + 1), more)
+    elif kind == storing:
+        machine.spill(joined(first, more), machine.get(state, wordsAt + 1), size)
+    else:
+        machine.put(state, nextAnswerAt + more, first)
+    return clip(at)
+
+fn joined(a: int, b: int) -> int:
+    return a + b if -machine.limit < a < machine.limit and -machine.limit < b < machine.limit else 0
+
+# The value of a word of the table.
+fn mean(state: int, start: int, form: int, n: int, next: int) -> int:
+    if form == 0:
+        return n
+    if form == 1:
+        return machine.get(state, nowAt + (n & 63))
+    if form == 2:
+        return machine.get(machine.get(state, nowAt + stackOf), n)
+    if form == 3:
+        return joined(machine.get(state, nowAt + stackOf), n)
+    if form == 4:
+        return machine.get(state, answersAt + (n & 63))
+    if form == 5:
+        return joined(next, start)
+    return next
+
+# Leaves on the stack of the task what it needs to go on, as leave() does.
+fn land(state: int):
+    victim = machine.get(state, recordOf)
+    top = machine.get(state, nowAt + stackOf)
+    mut at = top - 96
+    if machine.x86:
+        at = top - 104
+        machine.put(at, 12, machine.get(state, nowAt + linkOf))
+        for i in range(5):
+            machine.put(at, i, machine.get(state, nowAt + 19 + i))
+    else:
+        for i in range(9):
+            machine.put(at, i, machine.get(state, nowAt + 19 + i))
+        machine.put(at, 9, machine.get(state, nowAt + 29))
+        machine.put(at, 10, machine.get(state, nowAt + linkOf))
+    machine.put(at, 11, machine.get(state, endOf))
+    machine.put(victim, placeAt, at)

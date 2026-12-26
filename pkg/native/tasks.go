@@ -32,11 +32,11 @@ func needs(v *ir.Value) int {
 		return 320
 	case ir.Call:
 		switch strings.TrimPrefix(v.Sym, "."+machine) {
-		case "part", "enter", "resume":
+		case "part", "enter", "resume", "call":
 			return unknown
 		case "leave":
 			return 8 * keptWords
-		case "run", "clock":
+		case "run", "clock", "table", "mourner", "spill", deep, ".fail", ".again":
 			return 16
 		}
 		switch {
@@ -85,13 +85,15 @@ func (c *Compiler) guard(check bool) {
 	c.Ldr(16, 28, HeapStack)
 	c.Andi(17, 16, 1)
 	c.Cbz(17, end)
+	c.Lsri(16, 16, 4)
+	c.Lsli(16, 16, 4)
 	c.Load(17, 0x5A5A5A5A5A5A5A5A)
 	if check {
-		c.LdrNear(16, 16, 15)
+		c.LdrNear(16, 16, 16)
 		c.Cmp(16, 17)
 		c.Bcond(Ne, "no stack")
 	} else {
-		c.StrNear(17, 16, 15)
+		c.StrNear(17, 16, 16)
 	}
 	c.Label(end)
 }

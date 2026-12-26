@@ -1,0 +1,387 @@
+package native
+
+import (
+	"encoding/binary"
+	"fmt"
+	"slices"
+
+	"github.com/saru-lang/saru/pkg/ir"
+)
+
+// A guarded task that has no memory or no room on the stack ends alone. Its
+// thread writes down the registers and goes back to the loop of its worker, which
+// has another task mourn it: std/internal/tasks/mourn.sa looks at the frames on
+// its stack, one after another, and finds in a table what each function held.
+// The table says so by the place that a call returns to.
+const (
+	mourns = "~tasks.mourn"
+	deep   = ".deep" // looks whether there is room on the stack
+	failed = 2       // what the loop gets from a task that failed
+
+	// What the end of a stack says besides, see tasks.sa.
+	guardedBit = 2
+	mourning   = 8
+
+	growsSome = "some grown"
+	growsAll  = "all grown"
+)
+
+// ledger is the table before it is written: words, some of which are places in
+// the code.
+type ledger struct {
+	functions, sites []entry
+	info             []uint64
+	known            map[string]int // what is in info already
+	starts           map[string]int // where functions are
+	texts            []spot
+	calls            []call
+	words            []spot
+	end, size        int // where the table ends, and its bytes
+}
+
+// entry is a place in the code, and where in info it is described.
+type entry struct{ here, info int }
+
+// spot is a word that will be the place so many bytes ahead of here.
+type spot struct{ word, here, back int }
+
+// call is a word that will be where a function is.
+type call struct {
+	word int
+	to   string
+}
+
+func watches(f *ir.Func) bool {
+	for _, b := range f.Blocks {
+		if slices.ContainsFunc(b.Values, func(v *ir.Value) bool { return v.Op == ir.Call && v.Sym == deep }) {
+			return true
+		}
+	}
+	return false
+}
+
+// enters notes how the frame of f is laid out: its size, what it is, and the
+// registers that it keeps with their slots.
+func (c *Compiler) enters(f *ir.Func) {
+	if !c.guarded {
+		return
+	}
+	kind := uint64(0)
+	if f.Task {
+		kind = 1
+	} else if f.Name == mourns {
+		kind = 2
+	}
+	info := []uint64{uint64(c.size()), kind, uint64(len(c.saved))}
+	for i, r := range c.saved {
+		info = append(info, uint64(r)|uint64((c.frame+7)/8+i)<<8)
+	}
+	l := &c.ledger
+	if l.starts == nil {
+		l.starts, l.known = map[string]int{}, map[string]int{}
+	}
+	here := c.Here()
+	l.starts[f.Name] = here
+	l.functions = append(l.functions, entry{here, l.describe(info, nil)})
+}
+
+// describe adds words to info, unless they are there. Some are to be the places
+// of functions or of texts.
+func (l *ledger) describe(info []uint64, calls []call) int {
+	key := fmt.Sprint(info, calls)
+	if at, ok := l.known[key]; ok {
+		return at
+	}
+	at := len(l.info)
+	l.known[key] = at
+	l.info = append(l.info, info...)
+	for _, k := range calls {
+		l.calls = append(l.calls, call{at + k.word, k.to})
+	}
+	return at
+}
+
+// The forms of a word in the table. The rest of it is a number.
+const (
+	formNumber   = iota // itself
+	formRegister        // the register with it
+	formSlot            // the slot of the frame
+	formFrame           // the address so many bytes above the stack
+	formGiven           // what the called function gave
+	formPlace           // the next word is a place in the code
+	formWide            // the next word is the number
+)
+
+// site says what the function holds during the call that was written last.
+func (c *Compiler) site(v *ir.Value) {
+	if !c.guarded || v.Held == nil {
+		return
+	}
+	info := []uint64{uint64(len(v.Held.Acts))}
+	var calls []call
+	add := func(form int, n int64) { info = append(info, uint64(form)|uint64(n)<<3) }
+	number := func(n int64) {
+		if n >= 0 && n < 1<<58 {
+			add(formNumber, n)
+		} else {
+			add(formWide, 0)
+			info = append(info, uint64(n))
+		}
+	}
+	place := func(to string) {
+		calls = append(calls, call{len(info), to})
+		info = append(info, 0)
+	}
+	for _, a := range v.Held.Acts {
+		info = append(info, uint64(a.Kind)|uint64(a.Phase)<<3|uint64(a.Size)<<5|uint64(len(a.Words))<<12|uint64(a.N)<<24)
+		if a.Kind == ir.Release {
+			place("fn " + a.Sym)
+		}
+		for _, w := range a.Words {
+			switch w.From {
+			case ir.Literal:
+				number(w.N)
+				continue
+			case ir.Given:
+				add(formGiven, w.N)
+				continue
+			}
+			x := v.Args[v.Held.From+w.Of]
+			if w.From == ir.Behind {
+				add(formSlot, (x.Imm+w.N)/8)
+				continue
+			}
+			switch x.Op {
+			case ir.Const:
+				number(x.Imm)
+				continue
+			case ir.Slot:
+				add(formFrame, x.Imm)
+				continue
+			case ir.Data:
+				add(formPlace, 0)
+				place(c.Data(x.Sym))
+				continue
+			case ir.Code:
+				add(formPlace, 0)
+				place("fn " + x.Sym)
+				continue
+			}
+			l := c.lives[x]
+			if l != nil {
+				l = l.root()
+			}
+			switch {
+			case l != nil && l.reg != none:
+				add(formRegister, int64(l.reg))
+			case l != nil && l.slot >= 0:
+				add(formSlot, int64(c.slotAt(l)))
+			default:
+				panic("nobody knows where " + x.String() + " is")
+			}
+		}
+	}
+	c.ledger.sites = append(c.ledger.sites, entry{c.Here(), c.ledger.describe(info, calls)})
+}
+
+// deep ends the task if there is no room on the stack.
+func (c *Compiler) deep(v *ir.Value) {
+	low := c.Unique("low")
+	c.StackLow(low)
+	c.After(func() {
+		c.Label(low)
+		c.Bl("no room")
+		c.site(v)
+	})
+}
+
+// sites writes the table: how many functions and sites there are and where it is
+// in the code, then each function and each site with the place where info
+// describes it, and then info.
+func (c *Compiler) sites() {
+	if !c.guarded {
+		return
+	}
+	l := &c.ledger
+	// What lies ahead must not have to look beyond the table.
+	c.Settle(1 << 30)
+	c.Label("sites at")
+	c.Adr(0, "sites")
+	c.Ret()
+	words := []uint64{uint64(len(l.functions)), uint64(len(l.sites)), 0}
+	first := len(words) + 2*len(l.functions) + 2*len(l.sites)
+	for _, es := range [][]entry{l.functions, l.sites} {
+		for _, e := range es {
+			l.words = append(l.words, spot{len(words), e.here, 0})
+			words = append(words, 0, uint64(first+e.info))
+		}
+	}
+	words = append(words, l.info...)
+	texts := map[string]spot{}
+	for i, s := range c.order {
+		texts[c.texts[s]] = l.texts[i]
+	}
+	for _, k := range l.calls {
+		s, ok := texts[k.to]
+		if !ok {
+			s.here = l.starts[k.to[len("fn "):]]
+		}
+		s.word = first + k.word
+		l.words = append(l.words, s)
+	}
+	data := make([]byte, 0, 8*len(words))
+	for _, w := range words {
+		data = binary.LittleEndian.AppendUint64(data, w)
+	}
+	c.Bytes("sites", string(data))
+	l.end, l.size = c.Here(), len(data)
+}
+
+// settle writes the places into the table once they are known.
+func (l *ledger) settle(code []byte, at func(int) int) {
+	if l.size == 0 {
+		return
+	}
+	table := at(l.end) - l.size
+	put := func(word, n int) { binary.LittleEndian.PutUint64(code[table+8*word:], uint64(n)) }
+	put(2, table)
+	for _, s := range l.words {
+		put(s.word, at(s.here)-s.back)
+	}
+}
+
+// written writes bytes that the program has, and notes where they are.
+func (c *Compiler) written(s string) {
+	name := c.texts[s]
+	for c.guarded && len(s)%4 != 0 {
+		s += "\x00" // so that they end where they seem to
+	}
+	c.Bytes(name, s)
+	c.ledger.texts = append(c.ledger.texts, spot{0, c.Here(), len(s)})
+}
+
+// refused comes where alloc has no memory, when all is again as it was called. If
+// grow did so, that has something to undo too.
+func (c *Compiler) refused() {
+	if !c.guarded {
+		c.B("no memory")
+		return
+	}
+	c.Label("refused")
+	if c.Pushes > 0 {
+		c.Ldr(16, SP, 0)
+	} else {
+		c.Mov(16, Link)
+	}
+	for _, from := range []string{growsSome, growsAll} {
+		next := c.Unique("next")
+		c.Adr(17, from)
+		c.Cmp(16, 17)
+		c.Bcond(Ne, next)
+		c.Addi(SP, SP, c.Pushes)
+		if from == growsSome {
+			c.Ldr(Link, SP, 0)
+			c.Addi(SP, SP, 16)
+		} else {
+			c.loadAll()
+		}
+		c.Label(next)
+	}
+	c.B("fail")
+}
+
+// starve has the first allocation fail that a guarded task asks for, then the
+// second one after that, then the third, and so on.
+func (c *Compiler) starve() {
+	if !c.starves || !c.guarded {
+		return
+	}
+	fed := c.Unique("fed")
+	c.Ldr(16, 28, HeapStack)
+	c.Andi(16, 16, guardedBit)
+	c.Cbz(16, fed)
+	c.Ldr(16, 28, heapCrew)
+	c.Addi(16, 16, 8*crewFed)
+	c.Mov(17, 11) // which Advance may change
+	c.Load(3, 1)
+	c.Advance(1, 2, 3, 16)
+	c.Mov(11, 17)
+	c.Ldr(2, 16, 1)
+	c.Cmp(1, 2)
+	c.Bcond(Ne, fed)
+	c.Addi(2, 2, 1)
+	c.Str(2, 16, 1)
+	c.Load(2, 0)
+	c.Str(2, 16, 0)
+	c.B("refused")
+	c.Label(fed)
+}
+
+// fail ends the task at hand, or the program if that is not a guarded one. All
+// is as when the program called the runtime, or began a function.
+func (c *Compiler) fail() {
+	c.Label("no room")
+	c.Load(16, ExitNoStack)
+	c.B("fails")
+	c.Label("again") // a task that mourns goes on
+	c.Ldr(16, 28, HeapStack)
+	c.Andi(16, 16, mourning)
+	c.Cbz(16, "fail")
+	c.Ret()
+	c.Label("fail")
+	c.Load(16, ExitNoMemory)
+	c.Label("fails")
+	c.Ldr(17, 28, HeapStack)
+	c.Andi(17, 17, guardedBit)
+	c.Cbz(17, "unguarded")
+	c.Ldr(17, 28, HeapLoop)
+	c.Cbz(17, "unguarded")
+	c.Ldr(17, 28, HeapSelf)
+	for _, r := range slices.Concat(c.Quick, c.Kept) {
+		c.Str(r, 17, cutAt+int(r))
+	}
+	for _, r := range c.Floats() {
+		c.Str(r, 17, cutAt+int(r))
+	}
+	c.Ldr(16, 28, HeapStack)
+	c.Str(16, 17, cutAt+28)
+	if c.Pushes > 0 {
+		c.Ldr(16, SP, 0)
+		c.Str(16, 17, cutAt+int(Link))
+	} else {
+		c.Str(Link, 17, cutAt+int(Link))
+	}
+	c.Addi(16, SP, c.Pushes)
+	c.Str(16, 17, cutAt+int(SP))
+	c.Load(0, failed)
+	c.B("back to the loop")
+	c.Label("unguarded")
+	c.Mov(0, 16)
+	c.System(SysExit)
+}
+
+func init() {
+	parts[machine+"table"] = func(c *Compiler) { c.B("sites at") }
+	parts[machine+"mourner"] = func(c *Compiler) { c.Adr(0, "fn "+mourns) }
+	// call has its words in memory, and takes as many as a call can have.
+	parts[machine+"call"] = func(c *Compiler) {
+		c.Mov(14, 0)
+		c.Mov(15, 1)
+		for r := range Reg(ir.Registers - 1) {
+			c.Ldr(r, 15, int(r))
+		}
+		c.Br(14)
+	}
+	parts[machine+"spill"] = func(c *Compiler) {
+		c.Label("spill more")
+		c.Strb(1, 0, 0)
+		c.Lsri(1, 1, 8)
+		c.Addi(0, 0, 1)
+		c.Subi(2, 2, 1)
+		c.Cbnz(2, "spill more")
+	}
+	parts[machine+"discard"] = func(c *Compiler) {
+		c.Mul(1, 1, 2)
+		c.B("free")
+	}
+}

@@ -18,10 +18,17 @@ const (
 	recordCode = 4
 	recordSize = 5
 	recordArgs = 6
+
+	// The size is a multiple of 8. What it has below that says that the task
+	// failed, that who started it belongs to a guarded one, or that it is one
+	// itself.
+	hasFailed = 1
+	isGuarded = 4
+	marksSize = 7
 )
 
 // scheduling lists the functions of the scheduler that the compiler calls.
-var scheduling = []string{"start", "alone", "wait", "spread", "begin", "thread", "aside", "back", "read", "write", "connect", "sleep", "sweep", "attend", "leftOver", "await", "stop", "hangUp", "ticks"}
+var scheduling = []string{"start", "alone", "wait", "spread", "begin", "thread", "aside", "back", "read", "write", "connect", "sleep", "sweep", "attend", "leftOver", "await", "stop", "hangUp", "ticks", "mourn"}
 
 // gentle lists the functions of std/syscall that have another one in their place
 // in a program with tasks, which lets other tasks run while it waits.
@@ -93,12 +100,11 @@ func (l *lowering) system(f *core.Fn, in [][]*Value) (result []*Value, changed [
 			words = append(words, most)
 		}
 	}
-	call := l.emit(Call, 0, words...)
-	if on := f.On[l.target]; on.Symbol != "" {
-		call.Sym = LibraryCall + on.Symbol
-	} else {
-		call.Sym = SystemCall + strconv.Itoa(on.Number)
+	name := LibraryCall + f.On[l.target].Symbol
+	if on := f.On[l.target]; on.Symbol == "" {
+		name = SystemCall + strconv.Itoa(on.Number)
 	}
+	call := l.calls(0, name, words...)
 	writes := l.graph.writes[f.Name]
 	for _, n := range slices.Sorted(maps.Keys(writes)) {
 		l.write(l.class(writes[n], 0), call)
@@ -220,13 +226,17 @@ func (l *lowering) bits(name string, in [][]*Value) *Value {
 	return nil
 }
 
+// failing lists the functions of the scheduler that need memory.
+var failing = []string{"channel", "spread"}
+
 // scheduler calls a function of the scheduler.
 func (l *lowering) scheduler(name string, area int64, args ...*Value) *Value {
 	f := l.prog.Fn(l.prog.Tasks + name)
 	l.function(f)
-	call := l.emit(Call, area, args...)
-	call.Sym = f.Name
-	return call
+	if slices.Contains(failing, name) {
+		return l.risky(area, f.Name, args...)
+	}
+	return l.calls(area, f.Name, args...)
 }
 
 // touched says that a call may have changed what f writes.
@@ -248,33 +258,45 @@ func (l *lowering) task(e *core.Expr) *Value {
 	f := l.prog.Fn(call.Name)
 	var words []*Value
 	args := make([][]*Value, len(f.Params))
+	var held []int
 	for i, p := range f.Params {
 		args[i] = l.value(call.Args[i])[:l.words(p.Type)]
 		words = append(words, args[i]...)
+		if p.Mode == core.Own {
+			held = append(held, l.keep(p.Type, args[i]))
+		}
 	}
+	size := 8 * int64(recordArgs+max(len(words), l.words(e.Type.Elem)))
+	record := l.emit(Alloc, 0, l.num(size))
+	l.let(held...)
 	l.lent("lend", f, func(i int) []*Value { return args[i] }, (*lowering).lend)
-	size := l.num(8 * int64(recordArgs+max(len(words), l.words(f.Result))))
-	record := l.emit(Alloc, 0, size)
 	l.sites++
 	name := fmt.Sprintf("start %d %s", l.sites, f.Name)
-	l.later(name, func() { l.stub(name, f, call) })
+	l.later(name, func() { l.stub(name, f, e, size) })
 	code := l.emit(Code, 0)
 	code.Sym = name
 	l.store(8, code, record, 8*recordCode)
-	l.store(8, size, record, 8*recordSize)
+	sign := size
+	if e.Name == core.Guarded {
+		sign |= isGuarded
+	}
+	l.store(8, l.num(sign), record, 8*recordSize)
 	for k, v := range words {
 		l.store(8, v, record, int64(8*(recordArgs+k)))
 	}
 	how := "start"
-	if e.Name != "" {
+	if e.Name == core.Alone {
 		how = e.Name
 	}
 	l.touched(l.scheduler(how, 0, record), f)
 	return record
 }
 
-// stub makes the function that carries out a task, given its record.
-func (c *compiler) stub(name string, f *core.Fn, call *core.Expr) {
+// stub makes the function that carries out the task of a start, given its record
+// of so many bytes. If the task fails, it says so in the record, or puts there
+// what a guarded one gives then.
+func (c *compiler) stub(name string, f *core.Fn, start *core.Expr, bytes int64) {
+	call := start.Args[0]
 	l, in := c.start(name, 1)
 	l.Task = true
 	l.here = &Place{f.Name, call.Pos}
@@ -299,17 +321,41 @@ func (c *compiler) stub(name string, f *core.Fn, call *core.Expr) {
 	for _, p := range f.Params {
 		l.frame.frozen[p.Name] = home
 	}
-	for k, v := range l.value(&again) {
+	lent := func(i int) []*Value { return l.reads(l.frame.vars[f.Params[i].Name]) }
+	if l.guards {
+		switch {
+		case start.Name != core.Guarded:
+			l.hold(hold{what: marks, vals: []*Value{in[0], l.num(bytes | hasFailed)}, param: 8 * recordSize})
+		case len(start.Arms) > 0:
+			l.hold(hold{what: marks, vals: append([]*Value{in[0]}, l.value(start.Arms[1].Result)...), param: 8 * recordArgs})
+		}
+		for i, p := range f.Params {
+			if p.Mode == core.Ref && l.prog.Ends(p.Type) {
+				l.hold(hold{what: ends, t: p.Type, vals: lent(i), how: how{lent: true}})
+			}
+		}
+	}
+	result := l.value(&again)
+	if len(start.Arms) > 0 {
+		l.bind(core.Got, f.Result, result)
+		result = l.value(start.Arms[0].Result)
+	}
+	for k, v := range result {
 		l.store(8, v, in[0], int64(8*(recordArgs+k)))
 	}
-	l.lent("return", f, func(i int) []*Value { return l.reads(l.frame.vars[f.Params[i].Name]) }, (*lowering).giveUp)
+	l.held = nil
+	for i, p := range f.Params {
+		if p.Mode == core.Ref && l.prog.Ends(p.Type) {
+			l.giveUpIn(p.Type, lent(i), how{lent: true})
+		}
+	}
 	l.cur.Out = nil
 }
 
 // swept makes room in a full list of tasks that have no names, where nobody
 // knows a place by its number: those that are done are freed. If most still
 // run, the list gets longer, so that a task costs the same however many run.
-func (l *lowering) swept(v []*Value, t *core.Type) []*Value {
+func (l *lowering) swept(p place, v []*Value, t *core.Type) []*Value {
 	n, room := l.fresh(1)[0], l.fresh(2)
 	full, longer, end := l.block(), l.block(), l.block()
 	l.write(n, v[1])
@@ -320,6 +366,9 @@ func (l *lowering) swept(v []*Value, t *core.Type) []*Value {
 	l.write(l.class(t, 0), call)
 	left := l.emit(Result, 0, call)
 	l.write(n, left)
+	if l.guards {
+		l.set(p, []*Value{v[0], left, v[2]}) // if there is no memory for more
+	}
 	l.branch(l.op(Lt, l.op(Mul, left, l.num(2)), v[2]), end, longer)
 	l.begin(longer)
 	more := l.room([]*Value{v[0], left, v[2]}, l.op(Add, l.op(Mul, v[2], l.num(2)), l.num(8)), t)
@@ -329,16 +378,42 @@ func (l *lowering) swept(v []*Value, t *core.Type) []*Value {
 	return []*Value{l.read(room[0]), l.read(n), l.read(room[1])}
 }
 
-// join waits for a task and gives its result. All memory that the task changed
-// is reached through addresses that are read only now.
-func (l *lowering) join(record *Value, t *core.Type) []*Value {
+// join waits for a task and gives its result, or drops that. All memory that the
+// task changed is reached through addresses that are read only now. If the task
+// failed, so does who waits for it, unless that one has failed itself and only
+// drops what it had.
+func (l *lowering) join(record *Value, t *core.Type, drops bool) []*Value {
 	call := l.scheduler("wait", 0, record)
 	size := l.emit(Result, 0, call)
+	end := l.block()
+	if l.guards {
+		failed, well := l.block(), l.block()
+		failed.Cold = true
+		l.branch(l.op(Eq, l.op(And, size, l.num(hasFailed)), l.num(0)), well, failed)
+		l.begin(failed)
+		size = l.op(And, size, l.num(^marksSize))
+		l.emit(Free, 0, record, size)
+		if drops {
+			l.risky(0, ".again")
+			l.jump(end)
+		} else {
+			l.risky(0, ".fail")
+			l.jump(well)
+		}
+		l.begin(well)
+		size = l.op(And, l.emit(Result, 0, call), l.num(^marksSize))
+	}
 	out := make([]*Value, l.words(t))
 	for k, size := range l.shape(t).sizes {
 		out[k] = l.load(8, record, int64(8*(recordArgs+k)), call)
 		out[k].Half = size <= 4
 	}
 	l.emit(Free, 0, record, size)
+	if drops {
+		l.drop(t, out)
+		out = nil
+	}
+	l.jump(end)
+	l.begin(end)
 	return out
 }

@@ -11,9 +11,9 @@ type known map[string]bool
 
 // decided gives the program for one target: code that only runs elsewhere is
 // gone, and with it the calls that this target may not have. So is what only a
-// program with a channel needs, if entry leads to none.
+// program with a channel or a guarded task needs, if entry leads to none.
 func decided(prog *core.Program, entry *core.Fn, target string) *core.Program {
-	k := known{core.OnLinux: target != core.MacOS, core.OnX86: target == core.LinuxX86, core.WithChannels: channels(prog, entry)}
+	k := known{core.OnLinux: target != core.MacOS, core.OnX86: target == core.LinuxX86, core.WithChannels: leads(prog, entry, channels), core.WithGuards: leads(prog, entry, guards)}
 	out := *prog
 	out.Fns = slices.Clone(prog.Fns)
 	out.Index()
@@ -108,8 +108,13 @@ func (k known) value(e *core.Expr) *core.Expr {
 	return &c
 }
 
-// channels says whether a function may come to make a channel.
-func channels(prog *core.Program, entry *core.Fn) bool {
+func channels(e *core.Expr) bool { return e.Kind == core.Channel }
+
+func guards(e *core.Expr) bool { return e.Kind == core.Start && e.Name == core.Guarded }
+
+// leads says whether a function, or what runs when a value is given up, may come
+// to an expression of a kind.
+func leads(prog *core.Program, entry *core.Fn, is func(*core.Expr) bool) bool {
 	seen := map[string]bool{}
 	var visit func(f *core.Fn) bool
 	visit = func(f *core.Fn) (found bool) {
@@ -118,9 +123,17 @@ func channels(prog *core.Program, entry *core.Fn) bool {
 		}
 		seen[f.Name] = true
 		statements(f.Body, func(*core.Stmt) {}, func(e *core.Expr) {
-			found = found || e.Kind == core.Channel || e.Kind == core.Call && visit(prog.Fn(e.Name))
+			found = found || is(e) || e.Kind == core.Call && visit(prog.Fn(e.Name))
 		})
 		return found
 	}
-	return visit(entry)
+	if visit(entry) {
+		return true
+	}
+	for _, t := range prog.Types {
+		if t.Drop != "" && !prog.Generic(prog.Fn(t.Drop).Params[0].Type) && visit(prog.Fn(t.Drop)) {
+			return true
+		}
+	}
+	return false
 }

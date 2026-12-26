@@ -82,7 +82,12 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 	case core.Channel:
 		panic(errPromised)
 	case core.Start: // when a task runs makes no difference to what it gives
-		return m.run(e.Args[0], at)
+		out := m.run(e.Args[0], at)
+		if len(e.Arms) == 0 {
+			return out
+		}
+		at[core.Got] = out
+		return m.run(e.Arms[0].Result, at)
 	case core.Call:
 		f := m.prog.Fn(e.Name)
 		if f.Extern || slices.ContainsFunc(f.Params, func(p core.Param) bool { return p.Ghost }) {

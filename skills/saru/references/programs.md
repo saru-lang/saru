@@ -113,7 +113,7 @@ impl echo() -> bool:
 fn listen(address: Bytes) -> Result[Nothing, errors.Problem]:
     l = try net.listen(address)
     for c in l:
-        start talk(c)
+        start guarded talk(c)
     return Ok
 
 fn talk(take given: net.Conn):
@@ -125,7 +125,7 @@ fn talk(take given: net.Conn):
             return
 ```
 
-A connection is closed when its owner gives it up. The loop over a listener ends when another task calls `l.shutdown()`, and the function then waits for the connections that are open.
+A guarded task that [runs out of memory](tasks.md#memory) ends alone, so one client cannot stop the server. A connection is closed when its owner gives it up. The loop over a listener ends when another task calls `l.shutdown()`, and the function then waits for the connections that are open.
 
 For HTTP, a type `implements http.Handler`:
 

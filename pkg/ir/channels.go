@@ -42,7 +42,11 @@ func (l *lowering) bounded(n *Value) {
 	over.Cold = true
 	l.branch(l.op(Le, n, l.num(1<<40)), enough, over)
 	l.begin(over)
-	l.runtime("exit", 0, l.num(ExitNoMemory))
+	if l.guards {
+		l.risky(0, ".fail")
+	} else {
+		l.runtime("exit", 0, l.num(ExitNoMemory))
+	}
 	l.jump(enough)
 	l.begin(enough)
 }
@@ -53,14 +57,16 @@ func (l *lowering) talk(e *core.Expr) []*Value {
 	t := e.Args[0].Type
 	end := l.value(e.Args[0])[0]
 	var given []*Value
-	time, at := l.num(-1), 1
+	time, at, held := l.num(-1), 1, 0
 	if t.Kind == core.Sender {
 		given = l.value(e.Args[1])
+		held = l.keep(t.Elem, given)
 		at++
 	}
 	if len(e.Args) > at {
 		time = l.value(e.Args[at])[0]
 	}
+	l.let(held)
 	note := l.emit(Slot, 0)
 	for k, v := range given {
 		l.store(8, v, note, int64(8*(noteWords+k)))
@@ -108,63 +114,83 @@ func (l *lowering) giveUp(t *core.Type, end *Value) {
 		l.scheduler("giveUp", 0, end, l.side(t))
 		return
 	}
-	l.helper("give up", t, 0, func(l *lowering, in []*Value) []*Value {
-		last, more, gone, end := l.block(), l.block(), l.block(), l.block()
-		is := l.emit(Result, 0, l.scheduler("giveUp", 0, in[0], l.side(t)))
-		l.branch(l.op(Eq, is, l.num(1)), last, end)
-		l.begin(last)
-		if l.prog.Owns(t.Elem) {
-			loop := l.block()
-			l.jump(loop)
-			l.cur = loop
-			note := l.emit(Slot, 0)
-			call := l.scheduler("leftover", int64(8*(noteWords+l.words(t.Elem))), in[0], note)
-			l.branch(l.op(Eq, l.emit(Result, 0, call), l.num(1)), more, gone)
-			l.begin(more)
-			l.drop(t.Elem, l.received(t.Elem, note, call))
-			back := l.block()
-			l.jump(back)
-			l.begin(back)
-			l.jump(loop)
-			l.seal(loop)
-			l.begin(gone)
-		}
-		l.scheduler("drain", 0, in[0])
-		l.jump(end)
-		l.begin(end)
-		return nil
-	}, end)
+	l.use(l.dropper(t, how{}), 0, end)
 }
 
-// ends does something to each end that a value of type t holds. With all it
-// also finds those that the value only looks at, and those that its drop needs.
-func (l *lowering) ends(what string, all bool, t *core.Type, v []*Value, do func(l *lowering, t *core.Type, end *Value)) {
-	inside := func(l *lowering, variant int, v []*Value) {
-		for i, f := range l.prog.Type(t.Name).Machine[variant].Fields {
-			if all || f.Mode != core.Ref {
-				of, words := l.piece(t, variant, i, v)
-				l.ends(what, all, of, words, do)
-			}
+// leaves gives up an end that receives.
+func (l *lowering) leaves(t *core.Type, channel *Value) {
+	last, end := l.block(), l.block()
+	is := l.emit(Result, 0, l.scheduler("giveUp", 0, channel, l.side(t)))
+	l.branch(l.op(Eq, is, l.num(1)), last, end)
+	l.begin(last)
+	l.remains(t, channel)
+	l.jump(end)
+	l.begin(end)
+}
+
+// remains frees what is still in a channel that nobody receives from.
+func (l *lowering) remains(t *core.Type, channel *Value) {
+	if l.prog.Owns(t.Elem) {
+		more, gone, loop := l.block(), l.block(), l.block()
+		l.jump(loop)
+		l.cur = loop
+		note := l.emit(Slot, 0)
+		call := l.scheduler("leftover", int64(8*(noteWords+l.words(t.Elem))), channel, note)
+		l.branch(l.op(Eq, l.emit(Result, 0, call), l.num(1)), more, gone)
+		l.begin(more)
+		id := l.hold(hold{what: left, t: t, vals: []*Value{channel}})
+		l.drop(t.Elem, l.received(t.Elem, note, call))
+		l.let(id)
+		back := l.block()
+		l.jump(back)
+		l.begin(back)
+		l.jump(loop)
+		l.seal(loop)
+		l.begin(gone)
+	}
+	l.scheduler("drain", 0, channel)
+}
+
+// giveUpIn gives up the ends in a value of type t, but not those that its own
+// drop needs. With lent it is a value that a task borrowed, and the ends are all
+// that it looks at.
+func (l *lowering) giveUpIn(t *core.Type, v []*Value, h how) {
+	switch {
+	case t.Kind == core.Task || !l.prog.Ends(t):
+	case !h.lent && (t.IsView() || l.closes(t, h)):
+	case t.Kind == core.Lent:
+		l.giveUpIn(t.Elem, v, h)
+	case t.IsEnd():
+		l.giveUp(t, v[0])
+	case t.IsSeq():
+		l.giveUpInAll(t.Elem, v, h)
+	case l.prog.Type(t.Name).Struct:
+		l.giveUpInFields(t, 0, v, h)
+	default:
+		l.use(l.closer(t, h), 0, v...)
+	}
+}
+
+func (l *lowering) giveUpInAll(t *core.Type, v []*Value, h how) {
+	l.use(l.closerOf(all, t, h), 0, v[0], v[1])
+}
+
+func (l *lowering) giveUpInFields(t *core.Type, variant int, v []*Value, h how) {
+	h.bare = false
+	fields := l.prog.Type(t.Name).Machine[variant].Fields
+	ids := make([]int, len(fields))
+	mine := func(i int) bool { return h.lent || fields[i].Mode != core.Ref }
+	for i := range slices.Backward(fields) {
+		if of, words := l.piece(t, variant, i, v); mine(i) && l.prog.Ends(of) {
+			ids[i] = l.hold(hold{what: ends, t: of, vals: words, how: h})
 		}
 	}
-	switch {
-	case t.Kind == core.Task || !l.prog.Ends(t) || t.IsView() && !all, !all && l.hasDrop(t):
-	case t.Kind == core.Lent:
-		l.ends(what, all, t.Elem, v, do)
-	case t.IsEnd():
-		do(l, t, v[0])
-	case t.IsSeq():
-		l.helper(what+" all", t.Elem, 0, func(l *lowering, in []*Value) []*Value {
-			l.each(in[0], in[1], t.Elem, func(at, _ *Value) { l.ends(what, all, t.Elem, l.at(at, t.Elem), do) })
-			return nil
-		}, v[0], v[1])
-	case l.prog.Type(t.Name).Struct:
-		inside(l, 0, v)
-	default:
-		l.helper(what, t, 0, func(l *lowering, in []*Value) []*Value {
-			l.variants(t, in[0], func(k int) { inside(l, k, in) })
-			return nil
-		}, v...)
+	for i := range fields {
+		if mine(i) {
+			of, words := l.piece(t, variant, i, v)
+			l.let(ids[i])
+			l.giveUpIn(of, words, h)
+		}
 	}
 }
 
@@ -172,8 +198,36 @@ func (l *lowering) ends(what string, all bool, t *core.Type, v []*Value, do func
 func (l *lowering) lent(what string, f *core.Fn, given func(i int) []*Value, do func(l *lowering, t *core.Type, end *Value)) {
 	for i, p := range f.Params {
 		if p.Mode == core.Ref && l.prog.Ends(p.Type) {
-			l.ends(what, true, p.Type, given(i), do)
+			l.ends(what, p.Type, given(i), do)
 		}
+	}
+}
+
+// ends does something to each end that a value of type t holds or looks at. It
+// never fails: without room on the stack the program ends.
+func (l *lowering) ends(what string, t *core.Type, v []*Value, do func(l *lowering, t *core.Type, end *Value)) {
+	inside := func(l *lowering, variant int, v []*Value) {
+		for i := range l.prog.Type(t.Name).Machine[variant].Fields {
+			of, words := l.piece(t, variant, i, v)
+			l.ends(what, of, words, do)
+		}
+	}
+	switch {
+	case t.Kind == core.Task || !l.prog.Ends(t):
+	case t.Kind == core.Lent:
+		l.ends(what, t.Elem, v, do)
+	case t.IsEnd():
+		do(l, t, v[0])
+	case t.IsSeq():
+		l.surely(what+" all", t.Elem, func(l *lowering, in []*Value) {
+			l.each(in[0], in[1], t.Elem, func(at, _ *Value) { l.ends(what, t.Elem, l.at(at, t.Elem), do) })
+		}, v[0], v[1])
+	case l.prog.Type(t.Name).Struct:
+		inside(l, 0, v)
+	default:
+		l.surely(what, t, func(l *lowering, in []*Value) {
+			l.variants(t, in[0], func(k int) { inside(l, k, in) })
+		}, v...)
 	}
 }
 
@@ -193,10 +247,18 @@ func (l *lowering) apart(names []string) bool {
 		return false
 	}
 	for _, n := range names {
-		l.ends("give up in", false, of(n), l.reads(l.frame.vars[n]), (*lowering).giveUp)
+		vars := l.frame.vars[n]
+		if l.guards && l.prog.Owns(of(n)) {
+			l.moved(vars)
+			l.hold(hold{t: of(n), vars: vars, how: how{given: true}})
+		}
+		l.giveUpIn(of(n), l.reads(vars), how{})
 	}
 	for _, n := range names {
-		l.dropped(of(n), l.reads(l.frame.vars[n]), true)
+		vars := l.frame.vars[n]
+		vs := l.reads(vars)
+		l.moved(vars)
+		l.dropped(of(n), vs, how{given: true})
 	}
 	return true
 }

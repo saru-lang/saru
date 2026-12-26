@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,6 +38,13 @@ use std.net.http.stream
 use std.strconv
 use std.syscall
 use std.time
+fn deep(n: int) -> int:
+    decreases n
+    if n <= 0:
+        return 0
+    text = strconv.intText(n)
+    r = deep(n - 1)
+    return r + len(text) if r < 1000 else r
 type Whole(n: int) implements http.Handler:
     fn right(self, r: http.Request, a: http.Response) -> bool:
         return true
@@ -44,12 +52,16 @@ type Whole(n: int) implements http.Handler:
     fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
         if r.path == "/slow":
             slept = time.sleep(500)
+        if r.path == "/deep":
+            slept = time.sleep(deep(1000000000))
         if r.path == "/none":
             return http.Response(204, http.Plain, [], "")
         return http.Response(200, http.Plain, [], r.body.own())
 type Pieces(n: int) implements stream.Handler:
     fn serve(self, r: http.Request, client: net.Addr, mut talk: stream.Talk) -> Result[Nothing, errors.Problem]:
         try talk.begin(http.Response(200, http.Plain, [], ""))
+        if r.path == "/deep":
+            slept = time.sleep(deep(1000000000))
         if r.path == "/broken":
             try talk.write("half")
             return Err(errors.Invalid)
@@ -261,6 +273,28 @@ func TestHTTP2ForGo(t *testing.T) {
 			cancel()
 			if err := <-gone; err == nil {
 				t.Error("what was given up came to an end")
+			}
+
+			// One that needs more than there is ends alone, on a connection with others.
+			var opened atomic.Int32
+			made.DialContext = func(ctx context.Context, network, to string) (net.Conn, error) {
+				opened.Add(1)
+				return new(net.Dialer).DialContext(ctx, network, to)
+			}
+			for i := range 24 {
+				all.Go(func() {
+					if i%3 == 0 {
+						if status, got, err := ask("GET", "/deep", nil); err == nil {
+							t.Errorf("without end, and yet %d %q", status, got)
+						}
+					} else if _, got, err := ask("POST", "/", large[:i*1000]); err != nil || !bytes.Equal(got, large[:i*1000]) {
+						t.Errorf("beside one without end: %d bytes, %v", len(got), err)
+					}
+				})
+			}
+			all.Wait()
+			if opened.Load() > 0 {
+				t.Errorf("%d connections more", opened.Load())
 			}
 
 			if pieces == 0 {

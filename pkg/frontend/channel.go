@@ -188,38 +188,50 @@ func (c *checker) talk(e *core.Expr) {
 
 	// The arms have what comes back: what went well, that nobody is at the
 	// other end, and that the time is over.
-	made := func(name string, fields ...*core.Expr) *core.Expr {
-		x := &core.Expr{Kind: core.Make, Pos: e.Pos, Type: e.Type, Name: name, Args: fields}
-		x.Variant = c.variant(e.Pos, e.Type, name)
-		return x
-	}
-	why := func(name string) *core.Expr {
-		p := c.problem()
-		return made("Err", &core.Expr{Kind: core.Make, Pos: e.Pos, Type: p, Name: name, Variant: c.variant(e.Pos, p, name)})
-	}
+	made := &maker{c: c, pos: e.Pos}
 	got := &core.Expr{Kind: core.Var, Pos: e.Pos, Name: core.Got, Type: t.Elem}
 	var out []*core.Expr
 	switch {
 	case t.Kind == core.Sender:
 		none := &core.Type{Kind: core.Named, Name: core.Nothing}
-		e.Type = c.library(e.Pos, resultType, none, c.problem())
-		out = []*core.Expr{made("Ok", &core.Expr{Kind: core.Make, Pos: e.Pos, Type: none, Name: core.Nothing}), why("Closed")}
+		made.t = c.library(e.Pos, resultType, none, c.problem())
+		out = []*core.Expr{made.of("Ok", &core.Expr{Kind: core.Make, Pos: e.Pos, Type: none, Name: core.Nothing}), made.why("Closed")}
 	case timed:
-		e.Type = c.library(e.Pos, resultType, t.Elem, c.problem())
-		out = []*core.Expr{made("Ok", got), why("Closed")}
+		made.t = c.library(e.Pos, resultType, t.Elem, c.problem())
+		out = []*core.Expr{made.of("Ok", got), made.why("Closed")}
 	default:
-		e.Type = c.library(e.Pos, optionType, t.Elem)
-		out = []*core.Expr{made("Some", got), made("None")}
+		made.t = c.library(e.Pos, optionType, t.Elem)
+		out = []*core.Expr{made.of("Some", got), made.of("None")}
 	}
 	if timed {
-		out = append(out, why("TimedOut"))
+		out = append(out, made.why("TimedOut"))
 	}
+	e.Type = made.t
 	for _, x := range out {
 		e.Arms = append(e.Arms, &core.Arm{Pos: e.Pos, Result: x})
 	}
 }
 
-// problem gives the type that says why a message did not go out or come in.
+// maker makes values of a type that the language has, for what comes back from
+// another task.
+type maker struct {
+	c   *checker
+	pos core.Pos
+	t   *core.Type
+}
+
+func (m *maker) of(name string, fields ...*core.Expr) *core.Expr {
+	return &core.Expr{Kind: core.Make, Pos: m.pos, Type: m.t, Name: name, Args: fields, Variant: m.c.variant(m.pos, m.t, name)}
+}
+
+// why makes an Err with this case of Problem.
+func (m *maker) why(name string) *core.Expr {
+	p := m.c.problem()
+	return m.of("Err", &core.Expr{Kind: core.Make, Pos: m.pos, Type: p, Name: name, Variant: m.c.variant(m.pos, p, name)})
+}
+
+// problem gives the type that says why a message did not go out or come in, or
+// why a task has no result.
 func (c *checker) problem() *core.Type {
 	m := c.mods[errorsPath]
 	return c.instance(core.Pos{}, c.types[m.full("Problem")], nil, true)

@@ -55,14 +55,15 @@ func (p *parser) system(pos core.Pos) {
 }
 
 // condition reads "extern const linux" or "extern const x86", which are true on
-// that system and on that processor alone, or "extern const channels", which is
-// true in a program that has one. What tests them is proved for both answers.
+// that system and on that processor alone, or "extern const channels" or "extern
+// const guards", which are true in a program that has a channel or a guarded task.
+// What tests them is proved for both answers.
 func (p *parser) condition() {
 	p.system(p.next().pos)
 	p.next()
 	n := p.name()
-	if !slices.Contains([]string{core.OnLinux, core.OnX86, core.WithChannels}, n.text) || p.src.consts[n.text] != nil {
-		core.Fail(n.pos, "extern", "%s, %s and %s are the only constants that the toolchain sets, and each is declared once", core.OnLinux, core.OnX86, core.WithChannels)
+	if !slices.Contains(core.Settled, n.text) || p.src.consts[n.text] != nil {
+		core.Fail(n.pos, "extern", "%s are the only constants that the toolchain sets, and each is declared once", strings.Join(core.Settled, ", "))
 	}
 	p.src.consts[n.text] = node(core.Truth, n.pos)
 	p.src.consts[n.text].Name = n.text

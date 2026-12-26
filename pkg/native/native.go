@@ -31,7 +31,10 @@ type Compiler struct {
 	Tasked   bool
 	room     map[string]int
 	profiled bool
-	heeds    bool     // it watches signals
+	heeds    bool // it watches signals
+	guarded  bool // it has tasks that may fail alone
+	starves  bool // it may be told to have no memory
+	ledger   ledger
 	Needs    []string // the functions of the system's library that the code calls
 	marks    []Mark
 
@@ -48,6 +51,7 @@ type Options struct {
 	Profile     bool     // write down where the program is, a thousand times a second
 	Target      string   // the system and the processor
 	Without     []string // the ir.Passes to leave out
+	Starve      bool     // have an allocation of guarded tasks fail, the next time after one more, and so on
 }
 
 // Image is a program before it becomes a file.
@@ -97,6 +101,10 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 	}
 	c.heeds = c.uses(setSignals)
 	c.Tasked = c.funcs["~tasks.begin"] != nil
+	c.guarded, c.starves = c.funcs[mourns] != nil, o.Starve
+	for _, sym := range []string{deep, ".fail", ".again"} {
+		c.harms[sym] = 0
+	}
 	// A channel brings the scheduler, and so its threads, even if nothing is started.
 	c.Crewed = c.Tasked || hasCrew(funcs)
 	c.Processor = processor(c, funcs)
@@ -118,12 +126,14 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 	c.Settle(size)
 	c.runtime()
 	for _, s := range c.order {
-		c.Bytes(c.texts[s], s)
+		c.written(s)
 	}
+	c.sites()
 	code, at, err := c.Finish()
 	if err != nil {
 		return nil, err
 	}
+	c.ledger.settle(code, at)
 	for i := range c.marks {
 		c.marks[i].At = at(c.marks[i].At)
 	}
@@ -244,8 +254,9 @@ func (c *Compiler) function(f *ir.Func) {
 		}
 	}
 	c.Label(c.where)
+	c.enters(f)
 	c.mark(ir.Place{Fn: f.Name})
-	if f.Deep {
+	if f.Deep && !watches(f) {
 		c.StackLow("no stack")
 	}
 	c.Adjust(-c.size())
