@@ -76,6 +76,7 @@ type checker struct {
 	mixing     []*mixed
 	compared   []comparison
 	modelling  map[string]bool       // the structs whose meaning is being worked out
+	again      map[string]bool       // the defs for that being made, and whether they call themselves
 	lambdas    map[string]*typeEntry // nameless functions by what they do
 	// over names the parameter that such a def goes over.
 	over map[string]string
@@ -504,16 +505,19 @@ func (c *checker) kept(f *core.Fn, what string, got, want *core.Type) {
 	}
 }
 
-// asMeant gives a type of specifications for what its arguments stand for. A
-// impl that says itself what it stands for says it of those.
+// asMeant gives a type of specifications for what its arguments stand for, and
+// theirs in turn. A impl that says itself what it stands for says it of those.
 func (c *checker) asMeant(t *core.Type) *core.Type {
+	if t.IsSeq() {
+		return &core.Type{Kind: core.List, Elem: c.asMeant(c.stands(t.Elem))}
+	}
 	m := c.made[t.Name]
 	if t.Kind != core.Named || m.of == nil || len(m.args) == 0 {
 		return t
 	}
 	args := make([]*core.Type, len(m.args))
 	for i, a := range m.args {
-		args[i] = c.stands(a)
+		args[i] = c.asMeant(c.stands(a))
 	}
 	return c.instance(c.here, m.of, args, false)
 }
@@ -562,7 +566,7 @@ func (c *checker) carriesEach(t *core.Type) bool {
 	// the list.
 	one := &core.Def{Pos: like.Pos, Name: "meaning of " + elem.String(), Params: []core.Param{{Name: "x", Type: elem}}, Result: to, ResultName: "result"}
 	one.Body = c.abstract(variable(like, "x", elem))
-	c.calls[one.Name] = callees(one.Body)
+	c.calls[one.Name] = c.meets(one.Body, map[string]bool{})
 	c.prog.AddDef(one)
 	body := built(core.Call, like, to, built(core.Index, like, elem, g.param(self), variable(like, round, integer)))
 	body.Name, body.Index = one.Name, resolved
@@ -601,8 +605,51 @@ func (c *checker) carries(t *core.Type) bool {
 	if !changed {
 		return false
 	}
-	d.Model = c.piecewise(d, t.Logic(), c.instance(d.Pos, m.of, args, false))
+	to := c.instance(d.Pos, m.of, args, false)
+	like := &core.Expr{Pos: d.Pos}
+	self := variable(like, "self", t.Logic())
+	call := built(core.Call, like, to, self)
+	call.Name, call.Index = "meaning of "+t.Name, resolved
+	d.Model = call // for a part that is of type t again
+	c.parts(d, t.Logic(), to)
 	return d.Model != nil
+}
+
+// parts says what a value of type t, which d declares, stands for. If t holds
+// itself, as a tree does, that takes a def that calls itself.
+func (c *checker) parts(d *core.TypeDecl, t, to *core.Type) {
+	call := d.Model
+	c.again[call.Name] = false
+	defer delete(c.again, call.Name)
+	means := c.piecewise(d, t, to)
+	if !c.again[call.Name] {
+		d.Model = means
+		return
+	}
+	if means == nil {
+		core.Fail(d.Pos, "endless", "nothing says what a %s stands for: it holds itself beside a part whose meaning has another type", t)
+	}
+	self := call.Args[0]
+	def := &core.Def{Pos: d.Pos, Name: call.Name, Params: []core.Param{{Name: "self", Type: t}}, Result: to, ResultName: "result", Body: means}
+	def.Decreases = []*core.Expr{built(core.Size, self, integer, self)}
+	c.calls[def.Name] = c.meets(means, map[string]bool{})
+	c.prog.AddDef(def)
+}
+
+// meets gives the defs that e calls, also those in what the values in it stand
+// for.
+func (c *checker) meets(e *core.Expr, seen map[string]bool) []string {
+	out := callees(e)
+	visit(e, func(x *core.Expr) {
+		if x.Kind != core.Model || seen[x.Args[0].Type.Name] {
+			return
+		}
+		seen[x.Args[0].Type.Name] = true
+		if means := c.prog.Type(x.Args[0].Type.Name).Model; means != nil {
+			out = append(out, c.meets(means, seen)...)
+		}
+	})
+	return out
 }
 
 // piecewise says that a value of type t, which d declares, stands for the one

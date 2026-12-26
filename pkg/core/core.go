@@ -5,6 +5,7 @@ package core
 import (
 	"fmt"
 	"math/big"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -747,6 +748,8 @@ func (p *Program) Lemma(f *Fn) { p.fns[f.Name] = f }
 // the value stands for itself.
 func (p *Program) Meaning(t *Type) *Expr {
 	switch {
+	case t.Kind == Lent:
+		return p.Meaning(t.Elem)
 	case t.Kind == Named:
 		return p.types[t.Name].Model
 	case t.IsSeq():
@@ -1006,9 +1009,15 @@ type Diagnostic struct {
 func (d *Diagnostic) Error() string { return fmt.Sprintf("%s: %s: %s", d.Pos, d.Code, d.Message) }
 
 func Fail(pos Pos, code, format string, args ...any) {
+	var types []*Type
+	for _, a := range args {
+		if t, ok := a.(*Type); ok && t != nil {
+			types = append(types, t)
+		}
+	}
 	for i, a := range args {
 		if t, ok := a.(*Type); ok && t != nil {
-			args[i] = t.Shown()
+			args[i] = t.beside(types)
 		} else if s, ok := a.(string); ok && strings.HasSuffix(s, "]") {
 			args[i] = shown.Replace(s)
 		}
@@ -1036,6 +1045,33 @@ var plain = strings.NewReplacer(Stored, "", Dot, ".", "vec[", "List[", "list[", 
 func (t *Type) Shown() string { return shown.Replace(Plain(t.String())) }
 
 var shown = strings.NewReplacer("i64", "int", "bytes", "Bytes")
+
+// beside writes a type in a message that has others too. One that a program
+// writes in the same way, and which is another one because a value is stored in
+// another way than promises see it, is told apart by a word.
+func (t *Type) beside(others []*Type) string {
+	out := t.Shown()
+	for _, o := range others {
+		if Same(t, o) || o.Shown() != out {
+			continue
+		}
+		if mine, its := t.withImpls(), o.withImpls(); mine != its {
+			return mine
+		}
+		if t.String() != t.Logic().String() {
+			return out + " as code stores it"
+		}
+	}
+	return out
+}
+
+// withImpls writes a type with the word impl ahead of each name that stands
+// for how an impl stores it.
+func (t *Type) withImpls() string {
+	return shown.Replace(Plain(impls.ReplaceAllString(t.String(), "impl $1")))
+}
+
+var impls = regexp.MustCompile(`([\pL\pN_.']+)` + Stored)
 
 func Catch(d **Diagnostic) {
 	if r := recover(); r != nil {

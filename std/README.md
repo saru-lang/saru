@@ -37,7 +37,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `net/smtp` | Sending mail |
 | `net/netip` | Addresses of version 4 and 6, and what their ranges are for |
 | `net/url` | URLs and percent encoding |
-| `time` | The clock, dates, time zones and lengths of time, and their text in any layout |
+| `time` | The clock, dates, time zones and lengths of time, and their text in any layout. Times count milliseconds, or microseconds where a name says `Micros`, which is what databases keep |
 | `log` | Lines with a time for the standard error or a file |
 | `log/slog` | The same with fields that other programs can read |
 | `log/syslog` | The same for the log of the system, or for a computer that collects lines |
@@ -62,7 +62,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `encoding/json` | JSON, as values of its own and as those of a type |
 | `encoding/csv` | Tables as text |
 | `encoding/json/jsontext` | JSON piece by piece, for texts too long for the memory |
-| `database/sql`, `database/sql/driver` | Databases: connections that coroutines share, rows, also as values of a type, and transactions; what the module of a database has to give |
+| `database/sql`, `database/sql/driver` | Databases: connections that coroutines share, rows, also as values of a type, and transactions; what the module of a database has to give. A driver may prepare commands and keep them by their text, so Go's `Stmt` has no counterpart |
 | `encoding/xml` | XML, as nodes and as values of a type |
 | `io` | What can be read from and written to, as interfaces, also from any place in it, and what joins, cuts and copies such streams |
 | `io/fs` | Trees of files, wherever they are, and walking through them |

@@ -379,7 +379,7 @@ func (c *checker) instance(pos core.Pos, e *typeEntry, args []*core.Type, machin
 				}
 			}
 		})
-		if m := c.methodOf(e, dropping); m != nil {
+		if m := c.methodOf(e, dropping); m != nil && !slices.ContainsFunc(args, c.onlySaid) {
 			d.Drop = c.fnName(m, args)
 			c.later(func() { c.fn(m, args) })
 		}
@@ -402,6 +402,16 @@ func (c *checker) selfFacts(e *typeEntry, d *core.TypeDecl, t *core.Type, args [
 			d.Model = c.standsFor(made{e, args}, d, t.Logic())
 		}
 	})
+}
+
+// onlySaid says whether t is what specifications use for values that are stored
+// as another type. No value of it is ever given up.
+func (c *checker) onlySaid(t *core.Type) bool {
+	if t.Elem != nil && c.onlySaid(t.Elem) || slices.ContainsFunc(t.Args, c.onlySaid) {
+		return true
+	}
+	of := c.made[t.Name].of
+	return t.Kind == core.Named && of != nil && c.types[of.name+stored] != nil
 }
 
 // mathematical says whether t is a type that only specifications have.
