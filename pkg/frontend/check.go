@@ -118,9 +118,6 @@ type checker struct {
 	told bool
 	// coded and words count the types for which code was made, and the words of it.
 	coded, words int
-	// copies says that the expression is one of code, where a copy means what it
-	// is a copy of.
-	copies bool
 	// before says that the expression speaks of the start of a call.
 	before bool
 	// proof says that the statements being checked are steps of a proof.

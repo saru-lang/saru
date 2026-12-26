@@ -104,7 +104,7 @@ func (c *checker) publish(e *core.Expr) {
 	r := e.Args[0]
 	t := r.Type
 	if !newest[e.Name] {
-		core.Fail(e.Pos, "unknown-name", "a %s has no method %s; it has %s, which gives the share that is there, and %s, which puts another one there", t, e.Name, takesNow, sets)
+		notOfLatest(e, t)
 	}
 	e.Kind = core.Builtin
 	c.fnc.Varies = true
@@ -119,6 +119,10 @@ func (c *checker) publish(e *core.Expr) {
 		e.Type = nothing
 	}
 	c.alive(r)
+}
+
+func notOfLatest(e *core.Expr, t *core.Type) {
+	core.Fail(e.Pos, "unknown-name", "a %s has no method %s; it has %s, which gives the share that is there, and %s, which puts another one there", t, e.Name, takesNow, sets)
 }
 
 // parted takes note that a change reaches into what a share has, and requires

@@ -253,10 +253,12 @@ func (s *search) expand(p known, try maker) *result {
 	return nil
 }
 
-// The kinds under which first knows what was computed and what expand did.
+// The kinds under which first knows what was computed, which calls were compared
+// round by round, and what expand did, which also takes the numbers below its own.
 const (
 	valued   = -2
-	expanded = -3
+	agreed   = -3
+	expanded = -4
 )
 
 func recent(ids []int) []int { return ids[max(0, len(ids)-factsPerFactor):] }
@@ -519,7 +521,9 @@ func (s *search) candidates(all *kernel.Term, terms []known) []known {
 				offer(s.match(p, k.t, bound), k.gen)
 			}
 			if s.thorough && p.Op == kernel.OpAt && p.Args[0].Closed() {
-				s.elements(p.Args[0], terms, func(at *kernel.Term, gen int) { offer(s.solve(p.Args[1], at, bound), gen) })
+				see := func(at *kernel.Term, gen int) { offer(s.solve(p.Args[1], at, bound), gen) }
+				s.elements(p.Args[0], terms, see)
+				s.places(p.Args[0], terms, see)
 			}
 		}
 		for _, a := range p.Args {
@@ -528,6 +532,24 @@ func (s *search) candidates(all *kernel.Term, terms []known) []known {
 	}
 	visit(all.Args[1])
 	return out
+}
+
+// places names those places in a part of a list where elements in play of the
+// whole list are: l[i] is l[a:b][i - a]. A claim about the elements of a part is
+// said of the whole list where the part is written out, and of the part where it
+// has a name, so that both forms meet.
+func (s *search) places(list *kernel.Term, terms []known, see func(at *kernel.Term, gen int)) {
+	for _, m := range s.eq.group(s.eq.rootOf(list)) {
+		if m.Op != kernel.OpSlice || s.whole(m) {
+			continue
+		}
+		s.looks += len(terms)
+		for _, k := range terms {
+			if k.t.Op == kernel.OpAt && s.eq.find(k.t.Args[0]) == s.eq.find(m.Args[0]) {
+				see(simplify(kernel.Sub(k.t.Args[1], m.Args[1])), k.gen)
+			}
+		}
+	}
 }
 
 // elements names places in a joined list: its last element, and where the

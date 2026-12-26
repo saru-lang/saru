@@ -845,6 +845,8 @@ func (c *checker) definable(mods []*module) {
 				if !means(m, of.Name+"."+e.Name) {
 					return false
 				}
+			} else if e.Name == "clone" && len(e.Args) == 1 && !(of.Kind == core.Var && capital(of.Name)) {
+				break // promises take it for the value itself
 			} else if builtins[e.Name] || opaque[e.Name] || asked[e.Name] || (talks[e.Name] || newest[e.Name]) && !given[e.Name] || of.Kind == core.Var && !means(m, of.Name+"."+e.Name) {
 				return false
 			}

@@ -26,6 +26,8 @@ type result struct {
 type pending struct {
 	step  *kernel.Step
 	facts int
+	// other is the proof of the second branch of a step that has one.
+	other *result
 }
 
 // search is a tableau prover. Every step it takes is computed by the kernel's
@@ -72,6 +74,8 @@ type search struct {
 	given  map[[3]int]bool
 	solved map[solving]*kernel.Term
 	cuts   int
+	// apart counts how often two calls that count were not shown to agree.
+	apart map[[2]int]int
 }
 
 const (
@@ -150,7 +154,7 @@ const (
 	// sealed takes apart no def at all: what defs promise is often enough.
 	sealed
 	// thorough also finds that products of equal factors are equal and looks
-	// for elements of joined lists, and computes calls that could be unfolded
+	// for elements of joined lists and of parts of lists, and computes calls that could be unfolded
 	// just as well. This matters seldom and takes effort away from other steps.
 	thorough
 )
@@ -173,7 +177,7 @@ func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, limit int, m mode, ef
 	s := &search{
 		env: env, notes: n, scope: map[int]*kernel.Term{}, gens: map[int]int{}, byKey: map[int]int{},
 		termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
-		arith: newSimplex(), eq: newClasses(), out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, patient: effort >= effortLimit/3, limit: limit, budget: effort, given: map[[3]int]bool{}, solved: map[solving]*kernel.Term{}, thorough: m == thorough, folded: m == folded || m == sealed,
+		arith: newSimplex(), eq: newClasses(), out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, patient: effort >= effortLimit/3, limit: limit, budget: effort, given: map[[3]int]bool{}, solved: map[solving]*kernel.Term{}, apart: map[[2]int]int{}, thorough: m == thorough, folded: m == folded || m == sealed,
 	}
 	if m == folded {
 		s.goal = map[int]bool{sq.Goal.Key(): true}
@@ -230,6 +234,12 @@ func (s *search) wrap(mark int, r *result) *result {
 		}
 		step := *p.step
 		step.Next = []*kernel.Step{r.step}
+		if p.other != nil {
+			step.Next = append(step.Next, p.other.step)
+			for id := range p.other.uses {
+				r.uses[id] = true
+			}
+		}
 		r.step = &step
 		for _, h := range step.Hyps {
 			if h >= 0 {
@@ -251,7 +261,7 @@ func (s *search) take(step *kernel.Step, gen int) *result {
 	s.budget -= 5
 	step.Out = s.next
 	s.next += len(facts)
-	s.steps = append(s.steps, pending{step, len(facts)})
+	s.steps = append(s.steps, pending{step, len(facts), nil})
 	for i, f := range facts {
 		if r := s.add(step.Out+i, f, gen); r != nil {
 			return r
@@ -574,6 +584,11 @@ func (s *search) run() *result {
 		if added {
 			continue
 		}
+		if added, end := s.agreements(best < 0); end != nil {
+			return s.wrap(mark, end)
+		} else if added {
+			continue
+		}
 		if best < 0 {
 			best = s.unmet()
 		}
@@ -698,21 +713,11 @@ func (s *search) split(id int) *result {
 	uses := map[int]bool{id: true}
 	gen := s.gens[id]
 	for i, c := range cases {
-		mark, arith, steps := len(s.undo), s.arith.mark(), len(s.steps)
-		s.closed[id] = true
-		s.undo = append(s.undo, func() { delete(s.closed, id) })
-		r := s.add(step.Out+i, c, gen)
-		if r != nil {
-			r = s.wrap(steps, r)
-		} else if r = s.run(); r != nil {
-			r = s.wrap(steps, r)
-		}
-		s.steps = s.steps[:steps]
-		for len(s.undo) > mark {
-			s.undo[len(s.undo)-1]()
-			s.undo = s.undo[:len(s.undo)-1]
-		}
-		s.arith.reset(arith)
+		r := s.branch(func() *result {
+			s.closed[id] = true
+			s.undo = append(s.undo, func() { delete(s.closed, id) })
+			return s.add(step.Out+i, c, gen)
+		})
 		if r == nil {
 			return nil
 		}
@@ -726,4 +731,24 @@ func (s *search) split(id int) *result {
 		step.Next = append(step.Next, r.step)
 	}
 	return &result{step, uses}
+}
+
+// branch closes a branch of the proof that begins with what begin adds, or
+// gives nil. What was known before is known again after it.
+func (s *search) branch(begin func() *result) *result {
+	mark, arith, steps := len(s.undo), s.arith.mark(), len(s.steps)
+	r := begin()
+	if r == nil {
+		r = s.run()
+	}
+	if r != nil {
+		r = s.wrap(steps, r)
+	}
+	s.steps = s.steps[:steps]
+	for len(s.undo) > mark {
+		s.undo[len(s.undo)-1]()
+		s.undo = s.undo[:len(s.undo)-1]
+	}
+	s.arith.reset(arith)
+	return r
 }

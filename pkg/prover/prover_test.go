@@ -15,8 +15,13 @@ func TestProve(t *testing.T) {
 	n := Var("n", Int)
 	sum := &Def{Name: "sum", Params: []*Term{l, n}, Sort: Int, Body: Ite(Le(n, Num(0)), Num(0),
 		Add(App("sum", Int, l, Sub(n, Num(1))), At(l, Sub(n, Num(1)))))}
+	from := Var("from", Int)
+	part := &Def{Name: "part", Params: []*Term{n, from, l}, Sort: Int, Body: Ite(Le(n, from), Num(0),
+		Add(App("part", Int, Sub(n, Num(1)), from, l), At(l, Sub(n, Num(1)))))}
+	upTo := &Def{Name: "upTo", Params: []*Term{n, l}, Sort: Int, Body: Ite(Le(n, Num(0)), Num(0),
+		Add(App("upTo", Int, Sub(n, Num(1)), l), At(l, Sub(n, Num(1)))))}
 	data := Sort("T")
-	env := &Env{Defs: map[string]*Def{"sum": sum}, Data: map[Sort]*Data{data: {Name: "T", Variants: []Variant{
+	env := &Env{Defs: map[string]*Def{"sum": sum, "part": part, "upTo": upTo}, Data: map[Sort]*Data{data: {Name: "T", Variants: []Variant{
 		{Name: "None"}, {Name: "Pair", Fields: []Sort{Int, ListOf(data)}},
 	}}}}
 	list := ListOf(Int)
@@ -24,6 +29,8 @@ func TestProve(t *testing.T) {
 	lit := Push(Push(Empty(list), Num(5)), Num(7))
 	d1, d2 := Var("d1", data), Var("d2", data)
 	kids := Var("kids", ListOf(data))
+	inPart := []*Term{Le(Num(0), x), Le(x, y), Le(y, Len(l))}
+	alike := Forall(k, Or(Lt(k, Num(0)), Le(x, k), Eq(At(l, k), At(m, k))))
 	cases := []struct {
 		name string
 		s    Sequent
@@ -75,6 +82,18 @@ func TestProve(t *testing.T) {
 			Eq(App("sum", Int, m, z), App("sum", Int, Slice(l, x, Len(l)), z))), true},
 		{"slices apart", sq([]*Term{Le(Num(0), x), Le(x, y), Le(y, Len(l))},
 			Eq(Concat(Slice(l, Num(0), x), Slice(l, y, Len(l))), l)), false},
+		{"sums of equal terms", sq([]*Term{alike}, Eq(App("upTo", Int, x, l), App("upTo", Int, x, m))), true},
+		{"sums of equal terms in a bound", sq([]*Term{alike, Le(App("upTo", Int, x, l), z)}, Le(App("upTo", Int, x, m), z)), true},
+		{"sums of one term more", sq([]*Term{alike}, Eq(App("upTo", Int, Add(x, Num(1)), l), App("upTo", Int, Add(x, Num(1)), m))), false},
+		{"a sum over a slice", sq(inPart, Eq(App("upTo", Int, Sub(y, x), Slice(l, x, y)), App("part", Int, y, x, l))), true},
+		{"a sum over a slice that is shorter", sq(inPart, Eq(App("upTo", Int, Sub(y, x), Slice(l, x, y)), App("part", Int, Add(y, Num(1)), x, l))), false},
+		{"a sum over a slice beyond the list", sq(inPart[:2], Eq(App("upTo", Int, Sub(y, x), Slice(l, x, y)), App("part", Int, y, x, l))), false},
+		{"a claim about a slice with a name", sq([]*Term{Le(Num(0), x), Eq(m, Slice(l, x, Len(l))), Forall(k, Or(Lt(k, x), Le(Len(l), k), Le(At(l, k), y)))},
+			Forall(k, Or(Lt(k, Num(0)), Le(Len(m), k), Le(At(m, k), y)))), true},
+		{"a place of a list that a slice has", sq([]*Term{Le(Num(0), x), Forall(k, Or(Lt(k, Num(0)), Le(Len(Slice(l, x, Len(l))), k), Le(At(Slice(l, x, Len(l)), k), y)))},
+			Forall(k, Or(Lt(k, x), Le(Len(l), k), Le(At(l, k), y)))), true},
+		{"a place of a list before the slice", sq([]*Term{Lt(Num(0), x), Forall(k, Or(Lt(k, Num(0)), Le(Len(Slice(l, x, Len(l))), k), Le(At(Slice(l, x, Len(l)), k), y)))},
+			Forall(k, Or(Lt(k, Sub(x, Num(1))), Le(Len(l), k), Le(At(l, k), y)))), false},
 		{"children unguarded", sq(nil, Lt(Rank(At(Field(d1, 1, 1, ListOf(data)), x)), Rank(d1))), false},
 	}
 	for _, c := range cases {
