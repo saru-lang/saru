@@ -186,6 +186,38 @@ impl first[T](xs: List[T], x: T) -> int:
 proof same[T](xs: List[T], x: T):
     pass
 `, "type"},
+		{"a number that code keeps in fewer bytes", `
+type Mark(code: int):
+    invariant 0 <= self.code < 1000
+fn weigh(m: Mark) -> int:
+    ensure 0 <= result < 10
+law light(a: Mark, b: Mark):
+    require 0 <= a.code < 1000 and a == b
+    ensure weigh(a) == weigh(b) and weigh(a) < 10
+`, `
+impl Mark:
+    code: u32
+impl weigh(m: Mark) -> int:
+    return m.code % 10
+proof light(a: Mark, b: Mark):
+    pass
+`, ""},
+		{"a type that stands for another", `
+type Mark(code: int)
+fn weigh(m: Mark) -> int:
+    ensure 0 <= result < 10
+law light(a: Mark):
+    ensure weigh(a) == weigh(a)
+`, `
+impl Mark:
+    low: u32
+    high: u32
+    represents Mark(self.low + self.high)
+impl weigh(m: Mark) -> int:
+    return m.low % 10
+proof light(a: Mark):
+    pass
+`, "type"},
 		{"a map", `
 use std::map
 fn some(m: Map[int, int]) -> int:

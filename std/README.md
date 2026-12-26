@@ -2,7 +2,7 @@
 
 A common program, such as a network service or a command-line tool, should need little else than the standard library. It covers what Go's does, and this page compares it with that of Go 1.27, package by package. What has many good answers or changes quickly is for packages that anyone can publish: drivers for single databases, web frameworks, clients for single services, formats such as YAML and TOML. When such a package lacks something below it, the standard library gets that part.
 
-A module has the path of the package in Go that does the same. Code calls it by the last part of that path, as in `use std::encoding::json` and `json.read`, so no two modules share that part. Most of it still takes and gives `bytes` for text, and moves to `string` module by module. Only the standard library can use `syscall` and what is in `internal`.
+A module has the path of the package in Go that does the same. Code calls it by the last part of that path, as in `use std::encoding::json` and `json.read`, so no two modules share that part. Only the standard library can use `syscall` and what is in `internal`.
 
 ## What there is
 
@@ -14,7 +14,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `map` | What `Map`, which is part of the language, does, with what `maps` does, and its laws |
 | `set` | The same for `Set`, whose values are there once each |
 | `string` | The types `string` and `char`, which need no `use` line |
-| `strings` | Text; also Go's `bytes` |
+| `strings` | Finding, splitting and changing `bytes`, and questions about texts; Go's `strings` and `bytes` |
 | `strconv` | Numbers in text |
 | `unicode` | What kind a character is, its script and letter case, for all of Unicode |
 | `math` | Functions on floats |
@@ -126,6 +126,17 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `internal/padding` | The end of a message that is hashed |
 
 `sync`, `context`, the timers of `time` and Go's `io.Pipe` have no counterpart, because [coroutines and channels](../skills/saru/references/coroutines.md) do their work. Where Go guards data with a `Mutex`, one coroutine owns it and answers questions. A `WaitGroup` is the end of a scope, which waits for its coroutines. A `Context` that is cancelled is an end of a channel that is given up, a timer is a `receive` with a limit, and a pipe is a channel of `bytes`.
+
+## Where text is a `string`
+
+`strconv`, `strings`, `unicode`, `errors` and `string` follow these rules. The other modules still have `bytes` for most text and move one by one.
+
+- What a promise means as text is a `string`, and one character a `char`: numbers that are written out, words with their letters changed, names that the library gives.
+- What nothing promises to be text is `bytes`: names of files, and what the system or a connection gives. A parser takes `bytes` too, because it refuses what does not fit anyway, and a `string` can be given there. It gives a `string` only where its format makes sure of that, so `strconv.unquote` gives `bytes`.
+- An operation that makes a string of a string is a method of `string`, as `s.trim()`, and that is where people look for it. A function on `bytes` stands beside it, as `strings.trimSpace(b)`, only where there is such work on `bytes`. It often gives a view, and the method is made from it.
+- A question, such as `strings.contains`, takes `bytes` and exists once. It takes a `string` if it means nothing for other bytes, as `unicode.isSameFolded`.
+- What a module tells a person is a `string`, which its function `text` gives, as `errors.text`. Bytes from outside stand in it as `strconv.quote(b)` writes them, which is text for any bytes.
+- Ideas that only promises and proofs compute with stay `bytes`, as `strconv.digits`, because bytes have positions. `string.ofValid` makes the result a string, and the laws of `std::string` show that it is one.
 
 ## Where the rest of Go's library went
 

@@ -112,7 +112,7 @@ fn deep(n: int) -> int:
         return 0
     text = strconv.formatInt(n, 10)
     r = deep(n - 1)
-    return r + 1 if len(text) > 3 and r < 1000 else r
+    return r + 1 if text.countBytes() > 3 and r < 1000 else r
 
 fn told(r: Result[driver.Done, driver.Problem]) -> bytes:
     ensure true

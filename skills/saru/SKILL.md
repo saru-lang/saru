@@ -161,13 +161,13 @@ fn parsed(line: bytes) -> Option[string]:       # what comes from outside is byt
 ```
 
 - A `string` is always valid UTF-8, and a `char` is one Unicode scalar value. What a person sees as one sign can be several, such as a letter and its accent.
-- What stands for text is a `string`. Files and their names, the arguments of a program and what a connection brings are `bytes`, because nothing promises that they are valid. The standard library still takes and gives `bytes` for most text.
+- What stands for text is a `string`. Files and their names, the arguments of a program and what a connection brings are `bytes`, because nothing promises that they are valid. In the standard library `strconv`, `unicode` and `errors` give strings, and most other modules still give `bytes` for text.
 - A literal is what its place wants: `"a"` a `string` or `bytes`, and `'a'` a `char` or a number. `x = "a"` is a `string`. `x: bytes = "a"` says otherwise, and `"\xff"` is never a `string`.
 - A `string` can be given where `bytes` are wanted, at no cost, and `string.of(b)` gives an `Option[string]` of `bytes`. This holds for one value and not within another: a `List[string]` is no `List[bytes]`.
 - `s[i]`, `s[a:b]` and `len(s)` are refused, because a character takes 1 to 4 bytes. `s.countBytes()` and `s.countChars()` are the two lengths. `for c in s` goes over the characters, `for i, c in s` counts them too, and invariants speak of them as `s.chars()[:i]`. For work byte by byte, name the bytes: `b: view bytes = s`.
-- Code builds one with `+`, `f"…"`, or `append`, `push` of a `char` and `appendInt` on a `mut` one. `==` and `<` compare. `c.code` is the number of a `char`, and `char.of(n)` gives an `Option[char]`.
-- `s.split(", ")`, `string.join(parts, ", ")`, `s.cut(":")` with what is `before` and `after`, `s.replace(a, b)`, `s.trim()`, `trimPrefix`, `trimSuffix`, `toLower` and `toUpper` give strings, so nothing is left to show. Questions such as `strings.contains(s, "x")` are those of `std::strings`, which take a string as `bytes`.
-- Promises know a string by `s.bytes`. That these are valid is known wherever code has the string. `string.isText(b)` says it of any `bytes`, and where that is proved, `string.ofValid(b)` makes a string without a test. A `law` for all strings that needs it says `require string.isText(s.bytes)`. The laws about it, such as `string.joinedIsText(a, b)`, are in `std::string`.
+- Code builds one with `+`, `f"…"`, or `append`, `push` of a `char` and `appendInt` on a `mut` one. `==` and `<` compare. `c.code` is the number of a `char`, and `char.of(n)` gives an `Option[char]`. `unicode.toLower(c)`, `unicode.isLetter(c)` and the like take a `char`.
+- `s.split(", ")`, `string.join(parts, ", ")`, `s.cut(":")` with what is `before` and `after`, `s.replace(a, b)`, `s.trim()`, `trimPrefix`, `trimSuffix`, `toLower` and `toUpper` give strings, so nothing is left to show. Questions such as `strings.contains(s, "x")` are those of `std::strings`, which take a string as `bytes`. `strconv.quote(b)` shows any `bytes` as text, with `\xff` for what is none.
+- Promises know a string by `s.bytes`. That these are valid is known wherever code has the string. With `use std::string as texts`, `texts.isText(b)` says it of any `bytes`, and where that is proved, `string.ofValid(b)` makes a string without a test, as `char.ofValid(n)` does where `utf8.isChar(n)` is. A `law` for all strings that needs it says `require texts.isText(s.bytes)`. The laws about it, such as `texts.joinedIsText(a, b)`, are in that module.
 
 ## Maps and sets
 
