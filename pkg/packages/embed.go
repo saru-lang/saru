@@ -19,7 +19,7 @@ func (s *source) gather(dir string) error {
 	for n, text := range s.files {
 		for _, m := range embeds.FindAllStringSubmatch(text, -1) {
 			at := path.Join(path.Dir(n), m[1])
-			if at == ".." || strings.HasPrefix(at, "../") {
+			if outside(at) {
 				continue
 			}
 			err := filepath.WalkDir(filepath.Join(dir, filepath.FromSlash(at)), func(p string, d fs.DirEntry, err error) error {
