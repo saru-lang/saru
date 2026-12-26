@@ -97,7 +97,11 @@ func TestExamplesAreProved(t *testing.T) {
 	for _, p := range append(examples(t), "testdata/shapes", "testdata/order", "testdata/tasks") {
 		t.Run(filepath.Base(p), func(t *testing.T) {
 			t.Parallel()
-			for _, d := range check(t, load(t, p)).Diagnostics {
+			r, err := Check(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range r.Diagnostics {
 				t.Errorf("%s\n goal %s\n facts %s", d, d.Goal, strings.Join(d.Facts, "\n  "))
 			}
 		})
@@ -1594,8 +1598,12 @@ func TestMutants(t *testing.T) {
 			t.Parallel()
 			turns <- true
 			defer func() { <-turns }()
-			files := load(t, dir)
-			if _, d := frontend.Load(&frontend.Package{Files: files}, std.Module); d != nil {
+			root, err := packages.Load(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			files := root.Files
+			if _, d := frontend.Load(&frontend.Package{Files: files, Data: root.Data}, std.Module); d != nil {
 				t.Fatal(d) // then the mutants would be refused for nothing
 			}
 			var mutants []map[string]string
@@ -1622,13 +1630,18 @@ func TestMutants(t *testing.T) {
 			order = order[:min(sample, len(order))]
 			refused := 0
 			for _, i := range order {
-				if r, err := CheckWith(write(t, mutants[i]), Options{First: true}); err != nil {
+				all := maps.Clone(root.Data)
+				if all == nil {
+					all = map[string]string{}
+				}
+				maps.Copy(all, mutants[i])
+				if r, err := CheckWith(write(t, all), Options{First: true}); err != nil {
 					t.Fatal(err)
 				} else if !r.OK {
 					refused++
 					continue
 				}
-				prog, _ := frontend.Load(&frontend.Package{Files: mutants[i]}, std.Module)
+				prog, _ := frontend.Load(&frontend.Package{Files: mutants[i], Data: root.Data}, std.Module)
 				for _, f := range prog.Fns {
 					if f.Implements == nil || f.Proof || core.Foreign(f.Pos.File) {
 						continue

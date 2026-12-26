@@ -1,6 +1,6 @@
 # Examples
 
-`tasks`, `fetch` and `shop` are programs, which `bin/saru run examples/tasks add buy milk` runs. Of the others, `saru run` takes a function, as in `bin/saru run examples/basics sort 3 1 2`.
+`tasks`, `fetch`, `shop` and `triangle` are programs, which `bin/saru run examples/tasks add buy milk` runs. Of the others, `saru run` takes a function, as in `bin/saru run examples/basics sort 3 1 2`.
 
 | Example | What is proved |
 | --- | --- |
@@ -18,12 +18,19 @@
 | [keys](../examples/keys) | Looking for weak keys with a pool of workers and two channels; no key is called weak without a factor that shows it |
 | [poll](../examples/poll) | A poll on the web, where every connection is a task and one task owns the votes; every answer is a count or "not found", and `POST /close` ends the program with the result. That no vote is lost is tested, not proved |
 | [fetch](../examples/fetch) | A command that prints what an address of the web gives, over HTTP or HTTPS. It is a `main` alone, without promises of its own |
+| [triangle](../examples/triangle) | A window on macOS with a triangle that the graphics processor turns. No promise tells what a picture shows |
 | [compiler](../examples/compiler) | Compiling arithmetic for a stack machine keeps its value |
 
 `fetch` is a command that uses the network:
 
 ```sh
 bin/saru run examples/fetch https://example.com
+```
+
+`triangle` opens a window. The left and right keys change its speed, the space bar stops it, and Escape ends the program:
+
+```sh
+bin/saru run examples/triangle
 ```
 
 `poll` serves until somebody closes it:

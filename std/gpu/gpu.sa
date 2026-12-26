@@ -1,0 +1,370 @@
+use std.image
+use std.internal.objc
+use std.math
+use std.syscall
+use std.window
+
+const pixels = 80  # 4 bytes for each: blue, green, red and opacity
+
+struct Gpu:
+    private device: int
+    private queue: int
+
+    impl shader(self, text: Bytes, vertex: Bytes, fragment: Bytes) -> Result[Shader, Problem]:
+        if not isMain():
+            return Err(NotMain)
+        room = objc.pool()
+        out = self.build(text, vertex, fragment)
+        objc.drain(room)
+        return out
+
+    impl vertices(self, data: Bytes, each: int) -> Result[Vertices, Problem]:
+        if syscall.linux or not isMain():
+            return Err(NotMain)
+        b = filled(
+            self.device, objc.name("newBufferWithBytes:length:options:\0"), data, len(data), 0
+        )
+        if b == 0:
+            return Err(NoRoom)
+        return Ok(Vertices.of(b, len(data) // each))
+
+    impl surface(self, w: window.Window) -> Result[Surface, Problem]:
+        if not isMain():
+            return Err(NotMain)
+        room = objc.pool()
+        app = objc.send(objc.class("NSApplication\0"), "sharedApplication\0", 0, 0, 0, 0)
+        of = objc.send(app, "windowWithWindowNumber:\0", w.id(), 0, 0, 0)
+        content = objc.send(of, "contentView\0", 0, 0, 0, 0)
+        layer = made("CAMetalLayer\0")
+        tell(layer, "setDevice:\0", self.device)
+        tell(layer, "setPixelFormat:\0", pixels)
+        tell(content, "setLayer:\0", layer)
+        tell(content, "setWantsLayer:\0", 1)
+        out = Surface.of(
+            layer,
+            objc.send(self.queue, "retain\0", 0, 0, 0, 0),
+            objc.send(of, "retain\0", 0, 0, 0, 0)
+        )
+        # From this the layer knows how many pixels it has.
+        done = objc.sendFloats(layer, "setContentsScale:\0", 0, 0, 0, w.scale(), 0.0, 0.0, 0.0)
+        objc.drain(room)
+        return Ok(out)
+
+    impl canvas(self, width: int, height: int) -> Result[Canvas, Problem]:
+        if not isMain():
+            return Err(NotMain)
+        room = objc.pool()
+        how = objc.send(
+            objc.class("MTLTextureDescriptor\0"),
+            "texture2DDescriptorWithPixelFormat:width:height:mipmapped:\0",
+            pixels,
+            width,
+            height,
+            0
+        )
+        tell(how, "setUsage:\0", 4)  # to draw there
+        tell(how, "setStorageMode:\0", 0)  # memory that the program sees as well
+        texture = objc.send(self.device, "newTextureWithDescriptor:\0", how, 0, 0, 0)
+        objc.drain(room)
+        if texture == 0:
+            return Err(NoRoom)
+        return Ok(Canvas.of(texture, objc.send(self.queue, "retain\0", 0, 0, 0, 0), width, height))
+
+    fn build(self, text: Bytes, vertex: Bytes, fragment: Bytes) -> Result[Shader, Problem]:
+        mut why: List[int] = [0]
+        library = compiled(
+            self.device,
+            objc.name("newLibraryWithSource:options:error:\0"),
+            objc.text(text),
+            0,
+            mut why
+        )
+        if library == 0:
+            return Err(BadShader(said(why[0])))
+        first = objc.send(library, "newFunctionWithName:\0", objc.text(vertex), 0, 0, 0)
+        second = objc.send(library, "newFunctionWithName:\0", objc.text(fragment), 0, 0, 0)
+        release(library)
+        if first == 0 or second == 0:
+            release(first)
+            release(second)
+            mut lacks: Bytes = []
+            lacks.append("there is no function ")
+            lacks.append(vertex if first == 0 else fragment)
+            return Err(BadShader(lacks))
+        how = made("MTLRenderPipelineDescriptor\0")
+        tell(how, "setVertexFunction:\0", first)
+        tell(how, "setFragmentFunction:\0", second)
+        tell(target(how), "setPixelFormat:\0", pixels)
+        why[0] = 0
+        state = planned(
+            self.device, objc.name("newRenderPipelineStateWithDescriptor:error:\0"), how, mut why
+        )
+        release(how)
+        release(first)
+        release(second)
+        if state == 0:
+            return Err(BadShader(said(why[0])))
+        return Ok(Shader.of(state))
+
+    fn of(device: int, queue: int) -> Gpu:
+        return Gpu(device, queue)
+
+    fn drop(self):
+        release(self.queue)
+        release(self.device)
+
+fn isMain() -> bool:
+    return false if syscall.linux else onMain() != 0
+
+extern fn onMain() -> u32:
+    macos-arm64 = "pthread_main_np" in "/usr/lib/libSystem.B.dylib"
+
+extern fn filled(device: int, name: int, data: Bytes, length: int, options: int) -> int:
+    require length == len(data)
+    macos-arm64 = "objc_msgSend" in "/usr/lib/libobjc.A.dylib"
+
+fn made(class: Bytes) -> int:
+    require len(class) > 0 and class[len(class) - 1] == 0
+    return objc.send(objc.class(class), "new\0", 0, 0, 0, 0)
+
+fn tell(to: int, message: Bytes, what: int):
+    require len(message) > 0 and message[len(message) - 1] == 0
+    done = objc.send(to, message, what, 0, 0, 0)
+
+extern fn compiled(device: int, name: int, text: int, options: int, mut why: view List[int]) -> int:
+    require len(why) == 1
+    macos-arm64 = "objc_msgSend" in "/usr/lib/libobjc.A.dylib"
+
+# What the system says of an error.
+fn said(error: int) -> Bytes:
+    return objc.read(objc.send(error, "localizedDescription\0", 0, 0, 0, 0))
+
+fn release(object: int):
+    tell(object, "release\0", 0)
+
+# What the first color goes to, of a pass or a pipeline.
+fn target(of: int) -> int:
+    colors = objc.send(of, "colorAttachments\0", 0, 0, 0, 0)
+    return objc.send(colors, "objectAtIndexedSubscript:\0", 0, 0, 0, 0)
+
+extern fn planned(device: int, name: int, how: int, mut why: view List[int]) -> int:
+    require len(why) == 1
+    macos-arm64 = "objc_msgSend" in "/usr/lib/libobjc.A.dylib"
+
+struct Shader:
+    private object: int
+
+    fn of(object: int) -> Shader:
+        return Shader(object)
+
+    fn id(self) -> int:
+        return self.object
+
+    fn drop(self):
+        release(self.object)
+
+struct Vertices:
+    private object: int
+    count: int
+
+    fn of(object: int, count: int) -> Vertices:
+        require 0 <= count
+        ensure result.count == count
+        return Vertices(object, count)
+
+    fn id(self) -> int:
+        return self.object
+
+    fn drop(self):
+        release(self.object)
+
+struct Surface:
+    private layer: int
+    private queue: int
+    private window: int
+
+    impl frame(self, background: Color) -> Option[Frame]:
+        if not isMain():
+            return None
+        # Bit 1 says that somebody sees the window. The system lets a program draw
+        # without a pause where nobody does.
+        if objc.send(self.window, "occlusionState\0", 0, 0, 0, 0) & 2 == 0:
+            slept = syscall.sleep(50)
+        room = objc.pool()
+        drawable = objc.send(self.layer, "nextDrawable\0", 0, 0, 0, 0)
+        mut out: Option[Frame] = None
+        if drawable != 0:
+            kept = objc.send(drawable, "retain\0", 0, 0, 0, 0)
+            out = Some(
+                begun(self.queue, objc.send(drawable, "texture\0", 0, 0, 0, 0), kept, background)
+            )
+        objc.drain(room)
+        return out
+
+    fn of(layer: int, queue: int, window: int) -> Surface:
+        return Surface(layer, queue, window)
+
+    fn drop(self):
+        release(self.layer)
+        release(self.queue)
+        release(self.window)
+
+# A frame on a texture. It owns the drawable.
+fn begun(queue: int, texture: int, drawable: int, background: Color) -> Frame:
+    ensure result.open
+    how = objc.send(objc.class("MTLRenderPassDescriptor\0"), "renderPassDescriptor\0", 0, 0, 0, 0)
+    to = target(how)
+    tell(to, "setTexture:\0", texture)
+    tell(to, "setLoadAction:\0", 2)  # begin with the color
+    tell(to, "setStoreAction:\0", 1)
+    done = objc.sendFloats(
+        to,
+        "setClearColor:\0",
+        0,
+        0,
+        0,
+        background.red,
+        background.green,
+        background.blue,
+        background.opacity
+    )
+    commands = objc.send(objc.send(queue, "commandBuffer\0", 0, 0, 0, 0), "retain\0", 0, 0, 0, 0)
+    encoder = objc.send(
+        objc.send(commands, "renderCommandEncoderWithDescriptor:\0", how, 0, 0, 0),
+        "retain\0",
+        0,
+        0,
+        0,
+        0
+    )
+    return Frame.of(commands, encoder, drawable)
+
+struct Canvas:
+    private texture: int
+    private queue: int
+    width: int
+    height: int
+
+    impl frame(self, background: Color) -> Option[Frame]:
+        if not isMain():
+            return None
+        room = objc.pool()
+        out = begun(self.queue, self.texture, 0, background)
+        objc.drain(room)
+        return Some(out)
+
+    impl read(self) -> image.Image:
+        count = self.width * self.height * 4
+        mut out: Bytes = []
+        out.reserve(count)
+        for i in range(count):
+            invariant len(out) == i
+            out.push(0)
+        if not syscall.linux:
+            # From the first pixel of the only layer on, all of them.
+            region: List[int] = [0, 0, 0, self.width, self.height, 1]
+            fetch(
+                self.texture,
+                objc.name("getBytes:bytesPerRow:fromRegion:mipmapLevel:\0"),
+                mut out,
+                self.width * 4,
+                region,
+                0
+            )
+        for i in range(self.width * self.height):
+            invariant len(out) == count
+            out.swap(4 * i, 4 * i + 2)
+        return image.Image.of(self.width, self.height, out)
+
+    fn of(texture: int, queue: int, width: int, height: int) -> Canvas:
+        require 0 < width < largest and 0 < height < largest
+        ensure result.width == width and result.height == height
+        return Canvas(texture, queue, width, height)
+
+    fn drop(self):
+        release(self.texture)
+        release(self.queue)
+
+extern fn fetch(
+    texture: int, name: int, mut to: view Bytes, row: int, region: List[int], level: int
+):
+    require len(region) == 6 and 0 <= region[4] <= 16384 and 0 <= row and row * region[4] <= len(to)
+    macos-arm64 = "objc_msgSend" in "/usr/lib/libobjc.A.dylib"
+
+struct Frame:
+    private commands: int
+    private encoder: int
+    private drawable: int  # 0 for a canvas
+    open: bool
+
+    impl give(self, data: Bytes):
+        if not syscall.linux:
+            handOver(
+                self.encoder, objc.name("setVertexBytes:length:atIndex:\0"), data, len(data), 1
+            )
+            handOver(
+                self.encoder, objc.name("setFragmentBytes:length:atIndex:\0"), data, len(data), 1
+            )
+
+    impl draw(self, s: Shader, v: Vertices, first: int, count: int):
+        if count == 0:
+            return
+        tell(self.encoder, "setRenderPipelineState:\0", s.id())
+        done = objc.send(self.encoder, "setVertexBuffer:offset:atIndex:\0", v.id(), 0, 0, 0)
+        drawn = objc.send(
+            self.encoder, "drawPrimitives:vertexStart:vertexCount:\0", 3, first, count, 0
+        )
+
+    impl finish(mut self):
+        room = objc.pool()
+        tell(self.encoder, "endEncoding\0", 0)
+        if self.drawable != 0:
+            tell(self.commands, "presentDrawable:\0", self.drawable)
+        tell(self.commands, "commit\0", 0)
+        if self.drawable == 0:
+            tell(self.commands, "waitUntilCompleted\0", 0)
+        objc.drain(room)
+        self.open = false
+
+    fn of(commands: int, encoder: int, drawable: int) -> Frame:
+        ensure result.open
+        return Frame(commands, encoder, drawable, true)
+
+    fn drop(self):
+        if self.open:
+            tell(self.encoder, "endEncoding\0", 0)
+        release(self.encoder)
+        release(self.commands)
+        release(self.drawable)
+
+extern fn handOver(encoder: int, name: int, data: Bytes, length: int, at: int):
+    require length == len(data)
+    macos-arm64 = "objc_msgSend" in "/usr/lib/libobjc.A.dylib"
+
+impl open() -> Result[Gpu, Problem]:
+    if syscall.linux:
+        return Err(NoGpu)
+    if not isMain():
+        return Err(NotMain)
+    device = firstDevice()
+    if device == 0 or moment() < 0.0:
+        return Err(NoGpu)
+    return Ok(Gpu.of(device, objc.send(device, "newCommandQueue\0", 0, 0, 0, 0)))
+
+extern fn firstDevice() -> int:
+    macos-arm64 = "MTLCreateSystemDefaultDevice" in "/System/Library/Frameworks/Metal.framework/Metal"
+
+# Has the program load the library with CAMetalLayer.
+extern fn moment() -> float:
+    macos-arm64 = "CACurrentMediaTime" in "/System/Library/Frameworks/QuartzCore.framework/QuartzCore"
+
+impl floats(xs: List[float]) -> Bytes:
+    mut out: Bytes = []
+    out.reserve(4 * len(xs))
+    for i in range(len(xs)):
+        invariant len(out) == 4 * i
+        n = math.float32bits(xs[i])
+        for k in range(4):
+            invariant len(out) == 4 * i + k
+            out.push((n >> (8 * k)) & 255)
+    return out

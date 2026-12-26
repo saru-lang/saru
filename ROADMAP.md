@@ -6,7 +6,7 @@ Saru is meant for every kind of software, so what it cannot do is work to be don
 
 In this order:
 
-1. **Graphics, sound and cameras, and windows on Linux**, as modules of the standard library. Systems and vendors offer these only as dynamic libraries, so the library calls those, and a program sees a module with promises like any other. `std/window` does so for windows on macOS. Text from an input method, as for Chinese, takes functions that the system calls.
+1. **Sound and cameras, and windows and graphics on Linux**, as modules of the standard library. Systems and vendors offer these only as dynamic libraries, so the library calls those, and a program sees a module with promises like any other. `std/window` and `std/gpu` do so for windows and graphics on macOS. Text from an input method, as for Chinese, takes functions that the system calls.
 2. **Direct access to memory and devices**, for drivers, kernels and data structures that a single owner cannot express.
 
 To be placed in that order when their turn comes:

@@ -342,3 +342,54 @@ func TestFloatsHaveOneOrder(t *testing.T) {
 	})
 	alike(t, sortedFloats, data, bits(append(all, math.NaN())))
 }
+
+const shortFloats = `use std.encoding.binary
+use std.math
+
+impl f(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    for i in range(len(s) // 8):
+        n = math.float32bits(float.ofBits(binary.little64(s, 8 * i)))
+        for k in range(4):
+            b: u8 = (n >> 8 * k) & 0xff
+            out.push(b)
+    return out
+`
+
+func TestShortFloatsAreThoseOfGo(t *testing.T) {
+	all := []float64{0, math.Inf(1), math.MaxFloat64, 5e-324, math.MaxFloat32, 1, 0.1}
+	add := func(x float64) { // and its neighbors
+		all = append(all, x, math.Nextafter(x, math.Inf(1)), math.Nextafter(x, 0))
+	}
+	r := mathrand.New(mathrand.NewSource(8))
+	for i := range 4000 {
+		n := r.Uint32() & 0x7fffffff
+		if i%4 == 0 {
+			n &= 0x7fffff // below the least normal one
+		}
+		x, next := float64(math.Float32frombits(n)), float64(math.Float32frombits(n+1))
+		if n >= 0x7f7fffff {
+			continue
+		}
+		add(x)
+		add((x + next) / 2)
+		all = append(all, math.Float64frombits(r.Uint64()&math.MaxInt64))
+	}
+	add(math.Ldexp(1, -149))
+	add(math.Ldexp(1, -150))
+	add(math.Ldexp(1, -126))
+	add(math.MaxFloat32 + math.Ldexp(1, 103)) // halfway to what has no place
+	var data, want []byte
+	for _, x := range all {
+		if math.IsNaN(x) {
+			continue
+		}
+		for _, x := range []float64{x, -x} {
+			data = binary.LittleEndian.AppendUint64(data, math.Float64bits(x))
+			want = binary.LittleEndian.AppendUint32(want, math.Float32bits(float32(x)))
+		}
+	}
+	data = binary.LittleEndian.AppendUint64(data, math.Float64bits(math.NaN()))
+	want = binary.LittleEndian.AppendUint32(want, math.Float32bits(float32(math.NaN())))
+	alike(t, shortFloats, data, want)
+}
