@@ -15,6 +15,7 @@ const drawing = `
 use std.gpu
 use std.image
 use std.strconv
+use std.time
 use std.window
 
 const source = "#include <metal_stdlib>\nusing namespace metal;\nvertex float4 place(uint i [[vertex_id]], const device packed_float2 *at [[buffer(0)]], constant float4 *extra [[buffer(1)]]) { return float4(float2(at[i]) + extra[1].xy, 0, 1); }\nfragment float4 paint(constant float4 *extra [[buffer(1)]]) { return extra[0]; }\n"
@@ -105,7 +106,7 @@ fn onWindow() -> Result[bool, gpu.Problem]:
             t = try g.surface(w)
             mut shown = false
             for _ in range(5):
-                _ = screen.next(1)
+                _ = screen.next(time.millisecond)
                 match take t.frame(gpu.Color(0.0, 0.0, 0.0, 1.0)):
                     case Some(first):
                         mut f = first
@@ -139,9 +140,6 @@ impl main(n: int) -> Bytes:
 // a window takes several frames.
 func TestGraphics(t *testing.T) {
 	t.Parallel()
-	if tested(t) != MacOS {
-		t.Skip("std.gpu knows macOS alone")
-	}
 	files := map[string]string{"a.sa": drawing, "spec.sa": "fn main(n: int) -> Bytes:\n    ensure true\n"}
 	prog, d := frontend.Load(&frontend.Package{Std: true, Path: "std/odd", Files: files}, std.Module)
 	if d != nil {
@@ -150,6 +148,11 @@ func TestGraphics(t *testing.T) {
 	code, err := executable(prog, prog.Fn("main"), native.Options{CheckMemory: true, Target: core.MacOS})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The program is made on every system, so that a pull request finds what is wrong
+	// in it: those are not tested on macOS.
+	if tested(t) != MacOS {
+		t.Skip("std.gpu knows macOS alone")
 	}
 	exe := filepath.Join(t.TempDir(), "main")
 	if err := writeProgram(exe, code); err != nil {

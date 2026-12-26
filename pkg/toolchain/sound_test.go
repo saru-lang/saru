@@ -89,9 +89,6 @@ impl main(n: int) -> Bytes:
 // Whether it can be heard, no test says, and a machine of CI may have no speakers.
 func TestSounds(t *testing.T) {
 	t.Parallel()
-	if tested(t) != MacOS {
-		t.Skip("std.sound knows macOS alone")
-	}
 	files := map[string]string{"a.sa": sounds, "spec.sa": "fn main(n: int) -> Bytes:\n    ensure true\n"}
 	prog, d := frontend.Load(&frontend.Package{Std: true, Path: "std/odd", Files: files}, std.Module)
 	if d != nil {
@@ -100,6 +97,11 @@ func TestSounds(t *testing.T) {
 	code, err := executable(prog, prog.Fn("main"), native.Options{CheckMemory: true, Target: core.MacOS})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The program is made on every system, so that a pull request finds what is wrong
+	// in it: those are not tested on macOS.
+	if tested(t) != MacOS {
+		t.Skip("std.sound knows macOS alone")
 	}
 	exe := filepath.Join(t.TempDir(), "main")
 	if err := writeProgram(exe, code); err != nil {
