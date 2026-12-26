@@ -66,6 +66,23 @@ const (
 	LibraryCall = ".library "
 )
 
+// ForeignCall begins the names of calls of other libraries. Behind it come a
+// letter for each argument, f for a float and w for any other, the type of the
+// result after a >, the function, and the library.
+const ForeignCall = ".foreign "
+
+func foreign(f *core.Fn, on core.Entry) string {
+	var args strings.Builder
+	for _, p := range f.Params {
+		if p.Type.Kind == core.Float {
+			args.WriteByte('f')
+		} else {
+			args.WriteByte('w')
+		}
+	}
+	return fmt.Sprintf("%s%s>%s %s %s", ForeignCall, &args, f.Result, on.Symbol, on.Library)
+}
+
 // atMost is how many bytes one call may add to a list.
 const atMost = 1 << 30
 
@@ -100,8 +117,12 @@ func (l *lowering) system(f *core.Fn, in [][]*Value) (result []*Value, changed [
 			words = append(words, most)
 		}
 	}
-	name := LibraryCall + f.On[l.target].Symbol
-	if on := f.On[l.target]; on.Symbol == "" {
+	on := f.On[l.target]
+	name := LibraryCall + on.Symbol
+	switch {
+	case on.Library != "":
+		name = foreign(f, on)
+	case on.Symbol == "":
 		name = SystemCall + strconv.Itoa(on.Number)
 	}
 	call := l.calls(0, name, words...)
@@ -113,6 +134,7 @@ func (l *lowering) system(f *core.Fn, in [][]*Value) (result []*Value, changed [
 		return nil, changed
 	}
 	n := l.emit(Result, 0, call)
+	n.Half = l.shape(f.Result).sizes[0] <= 4
 	if grows >= 0 {
 		v := in[grows]
 		more := l.either(func(yes, no *Block) { l.branch(l.op(Lt, n, l.num(0)), yes, no) }, func(failed bool) *Value {

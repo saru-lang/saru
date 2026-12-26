@@ -44,7 +44,7 @@ func needs(v *ir.Value) int {
 			return 96
 		case strings.HasPrefix(v.Sym, ir.SystemCall):
 			return 0
-		case strings.HasPrefix(v.Sym, ir.LibraryCall):
+		case strings.HasPrefix(v.Sym, ir.LibraryCall), strings.HasPrefix(v.Sym, ir.ForeignCall):
 			return 48
 		}
 		return 512
