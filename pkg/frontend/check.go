@@ -120,6 +120,7 @@ type checker struct {
 type loop struct {
 	start  map[string]bool
 	broken bool
+	hears  bool // it waits for what comes from elsewhere
 }
 
 func (c *checker) begin(ps []core.Param, pos core.Pos) {
@@ -171,7 +172,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 	if len(name) > 1000 {
 		core.Fail(t.Pos, "type", "%s needs itself for ever larger types", t.Name)
 	}
-	noTasks(c.here, args)
+	noCoroutines(c.here, args)
 	if u := c.fitted(t, args); u != nil {
 		return c.fn(u, nil)
 	}
@@ -282,7 +283,7 @@ func (c *checker) fitted(t *fnDecl, args []*core.Type) *fnDecl {
 func (c *checker) signature(f *core.Fn, t *fnDecl) {
 	f.Params = c.params(t.decl, t.Params, !t.Proof)
 	f.Result = c.resolve(t.Pos, t.Result, true)
-	c.tasks(f)
+	c.coroutines(f)
 	c.prog.AddFn(f)
 	if !c.prog.Views(f.Result) {
 		if len(f.From) > 0 && !f.Instance { // a view of a number is the number
@@ -1105,7 +1106,7 @@ func (c *checker) while(s *core.Stmt) {
 	}
 	c.fnc.Hears = c.fnc.Hears || s.Hears
 	c.measure(s.Decreases)
-	l := &loop{start: start}
+	l := &loop{start: start, hears: s.Hears}
 	c.loops = append(c.loops, l)
 	s.Then = c.block(s.Then)
 	c.loops = c.loops[:len(c.loops)-1]
@@ -1128,8 +1129,8 @@ func (c *checker) while(s *core.Stmt) {
 }
 
 // waits begins a loop "while true" of which nothing shows that it ends. That is
-// for loops that wait for something outside of the program or for a task, and
-// whether this one does is seen once it is known what each function calls.
+// for loops that wait for something outside of the program or for a coroutine,
+// and whether this one does is seen once it is known what each function calls.
 func (c *checker) waits(pos core.Pos) func() {
 	f, from, talks := c.fnc, len(c.called), c.fnc.Talks
 	f.Talks = false

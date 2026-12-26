@@ -4,9 +4,9 @@ import (
 	"github.com/saru-lang/saru/pkg/core"
 )
 
-// Tasks talk through channels. The two ends of one are values with an owner
-// like any other, and a task that borrows one counts as having it too. The one
-// for sending is closed when all that had it gave it up.
+// Coroutines talk through channels. The two ends of one are values with an
+// owner like any other, and a coroutine that borrows one counts as having it
+// too. The one for sending is closed when all that had it gave it up.
 
 const (
 	channelWord  = "channel"
@@ -52,7 +52,7 @@ func (p *parser) channel() []*core.Stmt {
 		core.Fail(p.peek().pos, "syntax", "two names are for the ends of a channel, as in out, inbox = channel[int](16)")
 	}
 	at := p.next()
-	p.src.uses[tasksUse] = token{text: tasksPath, pos: at.pos}
+	p.src.uses[coroutinesUse] = token{text: coroutinesPath, pos: at.pos}
 	p.src.uses[errorsUse] = token{text: errorsPath, pos: at.pos}
 	if !p.is("[") {
 		core.Fail(at.pos, "syntax", "channel needs the type of its messages, as in channel[int](16)")
@@ -116,8 +116,8 @@ func (c *checker) end(pos core.Pos, t *core.Type, machine bool) *core.Type {
 // message requires that values of type t can be sent. What they hold is known
 // once all types are.
 func (c *checker) message(pos core.Pos, t *core.Type) {
-	if t.Tasks() {
-		core.Fail(pos, "channel", "a task cannot be sent, because it never outlives the function that started it")
+	if t.Coroutines() {
+		core.Fail(pos, "channel", "a coroutine cannot be sent, because it never outlives the function that started it")
 	}
 	c.later(func() {
 		if c.prog.Views(t) && !c.prog.Generic(t) {
@@ -213,7 +213,7 @@ func (c *checker) talk(e *core.Expr) {
 }
 
 // maker makes values of a type that the language has, for what comes back from
-// another task.
+// another coroutine.
 type maker struct {
 	c   *checker
 	pos core.Pos
@@ -231,7 +231,7 @@ func (m *maker) why(name string) *core.Expr {
 }
 
 // problem gives the type that says why a message did not go out or come in, or
-// why a task has no result.
+// why a coroutine has no result.
 func (c *checker) problem() *core.Type {
 	m := c.mods[errorsPath]
 	return c.instance(core.Pos{}, c.types[m.full("Problem")], nil, true)

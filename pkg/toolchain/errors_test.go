@@ -150,11 +150,11 @@ fn lastOf(xs: List[int]) -> r: Option[int]:
     ensure len(xs) == 0 or r == Some(xs[len(xs) - 1])
     x = try last(xs)
     return Some(x)`,
-		"tasks": `
+		"coroutines": `
 fn pair(x: int, y: int) -> r: Result[int, Problem]:
     ensure x > 9 or y > 9 or x < -99 or y < -99 or r == Ok(x + y)
-    a = start small(x)
-    b = start small(y)
+    a = spawn small(x)
+    b = spawn small(y)
     return Ok(try a.wait() + try b.wait())`,
 		"what is changed by the call": `
 fn pop(mut xs: List[int]) -> r: Option[int]:
@@ -372,13 +372,13 @@ fn f(x: int) -> Result[int, Problem]:
 		{"a view that ends with the function", "", `fn f(x: int) -> Option[view List[int]]:
     xs = [x]
     return Some(xs)`, "ended-view", "freed here"},
-		{"a loan of a task", "", `fn long(xs: List[int]) -> Option[int]:
+		{"a loan of a coroutine", "", `fn long(xs: List[int]) -> Option[int]:
     return head(xs)
 fn f(x: int) -> Option[int]:
     mut xs = [x]
-    t = start long(xs)
+    t = spawn long(xs)
     xs.push(1)
-    return Some(try t.wait())`, "lent", "wait for the task first"},
+    return Some(try t.wait())`, "lent", "wait for the coroutine first"},
 		{"moved twice", "", `fn f(take r: Result[List[int], Problem]) -> Result[List[List[int]], Problem]:
     a = try r
     b = try r
@@ -393,7 +393,7 @@ fn f(x: int) -> Option[int]:
 	}
 }
 
-// Failures on their way out of code that owns lists and has tasks, run as
+// Failures on their way out of code that owns lists and has coroutines, run as
 // machine code that counts its memory.
 const outcomes = `type Trouble = Negative | Large(by: int)
 
@@ -435,8 +435,8 @@ fn namedOnes(xs: List[int]) -> List[Option[List[int]]]:
     return [named(xs), None, named(xs[len(xs) // 2:])]
 
 fn crew(xs: List[int]) -> Result[int, Trouble]:
-    a = start doubled(xs)
-    b = start doubled(xs[:len(xs) // 2])
+    a = spawn doubled(xs)
+    b = spawn doubled(xs[:len(xs) // 2])
     ys = try a.wait()
     zs = try b.wait()
     return Ok(len(ys))

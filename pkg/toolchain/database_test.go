@@ -162,10 +162,10 @@ impl f(s: Bytes) -> Bytes:
             out.append(" none " if row is None else " some ")
         case Err(_):
             pass
-    # 12 tasks share 3 connections.
-    mut ts: List[Task[int]] = []
+    # 12 coroutines share 3 connections.
+    mut ts: List[Coroutine[int]] = []
     for i in range(12):
-        ts.push(start one(p, "slow"))
+        ts.push(spawn one(p, "slow"))
     mut fresh = 0
     mut done = 0
     while len(ts) > 0:
@@ -179,10 +179,11 @@ impl f(s: Bytes) -> Bytes:
     out.push('/')
     out.append(strconv.formatInt(done, 10))
     out.push(' ')
-    # Tasks that fail in the middle of a command leave their places to others.
+    # Coroutines that fail in the middle of a command leave their places to
+    # others.
     for i in range(7):
-        t = start guarded one(p, "deep")
-        match t.wait():
+        t = spawn one(p, "deep")
+        match t.result():
             case Ok(_):
                 out.push('?')
             case Err(_):
@@ -198,7 +199,7 @@ impl f(s: Bytes) -> Bytes:
 func TestDatabases(t *testing.T) {
 	exe := program(t, fakeDriver, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
 	for address, want := range map[string]string{
-		// Of the three connections one was there before the tasks.
+		// Of the three connections one was there before the coroutines.
 		"here":  "1 2 42601 3 lost 1 2t 3 2 none 2/12 !!!!!!!1 busy ",
 		"there": "lost lost lost lost lost lost none lost 0/0 ???????lost lost ",
 	} {

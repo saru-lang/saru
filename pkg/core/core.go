@@ -33,11 +33,11 @@ const (
 	Slice // elements owned by someone else
 	Vec   // elements this value owns
 	Named
-	Task // a call that may still run; Elem is what it gives
+	Coroutine // a call that may still run; Elem is what it gives
 	// The two ends of a channel, whose messages are values of the type Elem.
 	Sender
 	Receiver
-	Latest // a place that has one Share of the type Elem after another, which tasks read and replace
+	Latest // a place that has one Share of the type Elem after another, which coroutines read and replace
 	Lent   // a value of the declared type Elem that someone else owns
 )
 
@@ -66,11 +66,11 @@ func (t *Type) String() string {
 		return "list[" + t.Elem.String() + "]"
 	case Named:
 		return t.Name
-	case Task:
+	case Coroutine:
 		if t.Elem.Kind == Unit {
-			return Stored + "Task"
+			return Stored + "Coroutine"
 		}
-		return Stored + "Task[" + t.Elem.String() + "]"
+		return Stored + "Coroutine[" + t.Elem.String() + "]"
 	case Sender:
 		return Stored + "Sender[" + t.Elem.String() + "]"
 	case Receiver:
@@ -155,7 +155,7 @@ func (t *Type) Logic() *Type {
 		return &Type{Kind: Int}
 	case t.IsSeq():
 		return &Type{Kind: List, Elem: t.Elem.Logic()}
-	case t.Kind == Task || t.Kind == Lent:
+	case t.Kind == Coroutine || t.Kind == Lent:
 		return t.Elem.Logic()
 	case t.IsEnd() || t.Kind == Latest:
 		return &Type{Kind: t.Kind, Elem: t.Elem.Logic()}
@@ -228,9 +228,8 @@ const (
 	Each   // a list made with for; checking makes it a Call
 	Lambda // a function without a name: Arms[0] has its parameters and its body; checking makes it a Make
 	Spread // the results of the call Args[0] for each Name from 0 up to Args[1], made at the same time
-	// Start is the call Args[0] as a task. It has a thread of its own if Name is
-	// Alone. If Name is Guarded, the task fails without its starter, and Arms has
-	// what then becomes of the result: the one for Got, and the one for no result.
+	// Start is the call Args[0] as a coroutine, which has no name if Index is
+	// NoName.
 	Start
 	// Channel makes a channel with room for Args[0] messages and gives the end
 	// to send, or gives the other end of the one in the variable Args[0], if
@@ -243,14 +242,11 @@ const (
 // Got is the message in what receiving one gives.
 const Got = ".got"
 
-// Loose is the list of the tasks that a function started without a name.
+// Loose is the list of the coroutines that a function started without a name.
 const Loose = ".loose"
 
-// Alone marks a task with a thread of its own.
-const Alone = "alone"
-
-// Guarded marks a task that ends by itself when it runs out of memory or stack.
-const Guarded = "guarded"
+// NoName is the Index of a Start whose coroutine has no name.
+const NoName = 1
 
 // Fixed gives the number, or the bits of the float, that e is in every run,
 // or nil. Checking leaves no names of constants.
@@ -522,7 +518,7 @@ type Fn struct {
 	Instance bool
 	// On says for each target how an extern function is reached there. It is nil
 	// for those that the compiler itself makes. Slow says that such a call may
-	// take long, so that other tasks go on meanwhile.
+	// take long, so that other coroutines go on meanwhile.
 	On   map[string]Entry
 	Slow bool
 	// Embeds says that it gives a file of the package, which is as long as it
@@ -587,8 +583,8 @@ type Entry struct {
 	Library string
 }
 
-// The names of truths that depend on the target, and on whether the program has
-// a channel or a guarded task, or calls another library than the system's. A proof knows nothing of them, so what is proved holds either way.
+// The names of truths that depend on the target, and on whether the program has a channel or a coroutine that may fail alone, or calls another library
+// than the system's. A proof knows nothing of them, so what is proved holds either way.
 const (
 	OnLinux       = "linux"
 	OnX86         = "x86"
@@ -635,8 +631,8 @@ type Program struct {
 	// Bits is ahead of the names of the defs of std.math.bits, which say what
 	// the operations on bits mean.
 	Bits string
-	// Tasks is ahead of the names of the functions of the scheduler.
-	Tasks string
+	// Coroutines is ahead of the names of the functions of the scheduler.
+	Coroutines string
 
 	types map[string]*TypeDecl
 	defs  map[string]*Def
@@ -706,12 +702,12 @@ func (p *Program) Fn(name string) *Fn         { return p.fns[name] }
 // Sure says that a call of f is sure to end. Every loop and every circle of
 // calls was shown to, but for a loop that waits. What the system does was not,
 // nor what some type does that is not known here, unless promises can speak of
-// it, nor what waits for a channel, nor the tasks that a function is given,
-// which it may wait for.
+// it, nor what waits for a channel, nor the coroutines that a function is
+// given, which it may wait for.
 func (p *Program) Sure(f *Fn) bool { return p.sure(f, map[string]bool{}) }
 
 func (p *Program) sure(f *Fn, seen map[string]bool) bool {
-	if f.Extern && !f.Known || f.Talks || f.Hears || slices.ContainsFunc(f.Params, func(q Param) bool { return q.Type.Tasks() }) {
+	if f.Extern && !f.Known || f.Talks || f.Hears || slices.ContainsFunc(f.Params, func(q Param) bool { return q.Type.Coroutines() }) {
 		return false
 	}
 	seen[f.Name] = true
@@ -723,7 +719,8 @@ func (p *Program) sure(f *Fn, seen map[string]bool) bool {
 	return true
 }
 
-// Varies says that a call of f may read or replace what other tasks replace.
+// Varies says that a call of f may read or replace what other coroutines
+// replace.
 func (p *Program) Varies(f *Fn) bool { return p.varies(f, map[string]bool{}) }
 
 func (p *Program) varies(f *Fn, seen map[string]bool) bool {
@@ -753,7 +750,7 @@ func (p *Program) Owns(t *Type) bool { return p.owns(t, map[string]bool{}) }
 // owns keeps in within the types that it has met, and whether it is still
 // inside them. A type inside itself has parts in memory of their own.
 func (p *Program) owns(t *Type, within map[string]bool) bool {
-	if t.Kind == Vec || t.Kind == Task || t.IsEnd() || t.Kind == Latest {
+	if t.Kind == Vec || t.Kind == Coroutine || t.IsEnd() || t.Kind == Latest {
 		return true
 	}
 	if t.Kind != Named {
@@ -783,7 +780,7 @@ func (p *Program) Views(t *Type) bool { return p.views(t, map[string]bool{}) }
 
 func (p *Program) views(t *Type, seen map[string]bool) bool {
 	switch {
-	case t.Kind == Slice || t.Kind == Lent || t.Kind == Task: // a task may read what others own
+	case t.Kind == Slice || t.Kind == Lent || t.Kind == Coroutine: // a coroutine may read what others own
 		return true
 	case t.Kind == Vec:
 		return p.views(t.Elem, seen)
@@ -805,15 +802,20 @@ func (p *Program) views(t *Type, seen map[string]bool) bool {
 	return false
 }
 
-// Tasks says whether a value of type t is a task or holds some.
-func (t *Type) Tasks() bool {
-	return t.Kind == Task || t.Elem != nil && t.Elem.Tasks() || slices.ContainsFunc(t.Args, (*Type).Tasks)
+// Coroutines says whether a value of type t is a coroutine or holds some.
+func (t *Type) Coroutines() bool {
+	return t.Kind == Coroutine || t.Elem != nil && t.Elem.Coroutines() || slices.ContainsFunc(t.Args, (*Type).Coroutines)
 }
 
 // Ends says whether a value of type t is an end of a channel or holds some.
 // Of a type of which nothing is known it says no.
 func (p *Program) Ends(t *Type) bool {
 	return p.within(t, (*Type).IsEnd, map[string]bool{})
+}
+
+// Sends says whether a value of type t is or holds an end that sends.
+func (p *Program) Sends(t *Type) bool {
+	return p.within(t, func(t *Type) bool { return t.Kind == Sender }, map[string]bool{})
 }
 
 // Generic says whether some of these types have a part that stands for any type.
@@ -843,7 +845,7 @@ func (p *Program) Single(t *Type) bool {
 		if t.Kind == Latest || t.Kind == Named && p.types[t.Name].Drop != "" {
 			return true
 		}
-		if t.IsSeq() || t.Kind == Task || t.Kind == Lent {
+		if t.IsSeq() || t.Kind == Coroutine || t.Kind == Lent {
 			return single(t.Elem, seen)
 		}
 		if t.Kind != Named || seen[t.Name] {
@@ -857,8 +859,8 @@ func (p *Program) Single(t *Type) bool {
 	return single(t, map[string]bool{})
 }
 
-// Latest says whether a value of type t is or holds a place that tasks replace
-// the value of.
+// Latest says whether a value of type t is or holds a place that coroutines
+// replace the value of.
 func (p *Program) Latest(t *Type) bool {
 	return p.within(t, func(t *Type) bool { return t.Kind == Latest }, map[string]bool{})
 }
@@ -896,7 +898,7 @@ func (p *Program) within(t *Type, is func(*Type) bool, seen map[string]bool) boo
 	switch {
 	case is(t):
 		return true
-	case t.IsSeq() || t.Kind == Task || t.Kind == Lent:
+	case t.IsSeq() || t.Kind == Coroutine || t.Kind == Lent:
 		return p.within(t.Elem, is, seen)
 	case t.Kind != Named || seen[t.Name]:
 		return false

@@ -36,10 +36,10 @@ func flow(n, space int) int {
 	return total(c)
 }
 
-func gather(n, tasks int) int {
+func gather(n, coroutines int) int {
 	c := make(chan int)
 	var g sync.WaitGroup
-	for range tasks {
+	for range coroutines {
 		g.Go(func() { produce(c, n) })
 	}
 	go func() { g.Wait(); close(c) }()

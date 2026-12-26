@@ -25,8 +25,8 @@ func (b *builder) homes() {
 			}
 		}
 	}
-	// If a task fails, functions may give back what they are given then, and the
-	// frame is not theirs to give back.
+	// If a coroutine fails, functions may give back what they are given then,
+	// and the frame is not theirs to give back.
 	passed := map[*Value]bool{}
 	var pass func(v *Value)
 	pass = func(v *Value) {

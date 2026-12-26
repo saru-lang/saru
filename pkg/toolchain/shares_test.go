@@ -100,8 +100,8 @@ func TestWrongSharesAreRejected(t *testing.T) {
     pass`, "share", "end of a channel"},
 		{"an end in a place", `fn f(s: Latest[List[Sender[int]]]): #!
     pass`, "share", "end of a channel"},
-		{"a task", `fn f(s: Share[Task[int]]): #!
-    pass`, "task", ""},
+		{"a coroutine", `fn f(s: Share[Coroutine[int]]): #!
+    pass`, "coroutine", ""},
 		{"a place that holds itself", `type Ring(next: List[Share[Latest[Ring]]]) #!`, "share", "hold itself"},
 		{"a change that needs another file", `fn f(mut p: Share[Pack]):
     p.value.n = 3 #!`, "owner", ""},
@@ -187,7 +187,7 @@ fn look(n: int) -> int:
 }
 
 // Kind 0 has readers and one that replaces the value, 1 two places with the same
-// value, 2 shares that other tasks give up, 3 more places than marks, 4 copies
+// value, 2 shares that other coroutines give up, 3 more places than marks, 4 copies
 // that change, and 5 trees with parts in common.
 //
 //go:embed testdata/places.sa
@@ -209,7 +209,7 @@ func TestLatest(t *testing.T) {
 	}
 }
 
-// Neither a type nor a task has to say that a program makes a place.
+// Neither a type nor a coroutine has to say that a program makes a place.
 func TestPlaceAlone(t *testing.T) {
 	exe := program(t, `
 impl f(n: int) -> int:
@@ -224,7 +224,7 @@ impl f(n: int) -> int:
 	}
 }
 
-// A program without tasks has threads as well if calls run in parallel.
+// A program without coroutines has threads as well if calls run in parallel.
 func TestSharesInParallel(t *testing.T) {
 	exe := program(t, `
 type Room(names: List[Bytes], n: int)
@@ -276,8 +276,8 @@ fn show(r: Share[Room], mut out: List[int], deep: int):
         show(r.value.next[i], mut out, deep - 1)
 `
 
-// Whatever is done to shares, each keeps its own value, all are freed, and a task
-// that runs out of memory on the way frees them as well.
+// Whatever is done to shares, each keeps its own value, all are freed, and a
+// coroutine that runs out of memory on the way frees them as well.
 func TestRandomShares(t *testing.T) {
 	target := tested(t)
 	for seed := range 60 {

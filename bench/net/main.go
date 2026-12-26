@@ -1,4 +1,4 @@
-// Command net compares servers with a task for each connection with those of
+// Command net compares servers with a coroutine for each connection with those of
 // Go: go run ./bench/net
 //
 // The clients run in this process and keep every connection busy with one

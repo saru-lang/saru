@@ -106,10 +106,10 @@ func TestLibraries(t *testing.T) {
             good = i
     return good
 `,
-		"tasks": `
-    mut ts: List[Task[int]] = []
+		"coroutines": `
+    mut ts: List[Coroutine[int]] = []
     for i in range(200):
-        ts.push(start calls(i))
+        ts.push(spawn calls(i))
     mut good = 7
     for i in range(len(ts)):
         r = ts.pop().wait()
@@ -121,8 +121,8 @@ func TestLibraries(t *testing.T) {
 `,
 		"channels": `
     out, inbox = channel[int](4)
-    first = start elsewhere(out)
-    second = start elsewhere(out)
+    first = spawn elsewhere(out)
+    second = spawn elsewhere(out)
     out.close()
     mut good = 7
     for x in inbox:

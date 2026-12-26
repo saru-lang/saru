@@ -253,7 +253,7 @@ func (p *parser) path() token {
 		t = p.name()
 	}
 	if t.text == latestType {
-		p.src.uses[tasksUse] = token{text: tasksPath, pos: t.pos}
+		p.src.uses[coroutinesUse] = token{text: coroutinesPath, pos: t.pos}
 	}
 	if p.is(".") {
 		p.next()

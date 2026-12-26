@@ -50,7 +50,7 @@ func TestMain(m *testing.M) {
 	}())
 }
 
-var samples = []string{"../../examples/basics", "../../examples/search", "testdata/shapes", "testdata/order", "testdata/functions", "testdata/mixed", "testdata/tasks", "testdata/trees"}
+var samples = []string{"../../examples/basics", "../../examples/search", "testdata/shapes", "testdata/order", "testdata/functions", "testdata/mixed", "testdata/coroutines", "testdata/trees"}
 
 func examples(t *testing.T) []string {
 	t.Helper()
@@ -94,7 +94,7 @@ func check(t *testing.T, files map[string]string) *Result {
 }
 
 func TestExamplesAreProved(t *testing.T) {
-	for _, p := range append(examples(t), "testdata/shapes", "testdata/order", "testdata/tasks") {
+	for _, p := range append(examples(t), "testdata/shapes", "testdata/order", "testdata/coroutines") {
 		t.Run(filepath.Base(p), func(t *testing.T) {
 			t.Parallel()
 			r, err := Check(p)
@@ -1593,7 +1593,7 @@ func TestMutants(t *testing.T) {
 	}
 	// A check uses all processors by itself, and many at once fill the memory.
 	turns := make(chan bool, 3)
-	for _, dir := range append(examples(t), "../../std/strings", "../../std/strconv", "../../std/map", "../../std/net/url", "testdata/functions", "testdata/mixed", "testdata/tasks") {
+	for _, dir := range append(examples(t), "../../std/strings", "../../std/strconv", "../../std/map", "../../std/net/url", "testdata/functions", "testdata/mixed", "testdata/coroutines") {
 		t.Run(filepath.Base(dir), func(t *testing.T) {
 			t.Parallel()
 			turns <- true

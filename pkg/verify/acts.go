@@ -46,13 +46,13 @@ func (g *gen) maybeDid(st *state, when *kernel.Term, side *state) {
 	}
 }
 
-// began gives the act that starts a task. What the task does is no act of the
-// function that started it, as nobody knows how far it is.
+// began gives the act that starts a coroutine. What the coroutine does is no
+// act of the function that started it, as nobody knows how far it is.
 func (g *gen) began() *kernel.Term {
 	s := sortOf(g.prog.Act.Elem)
 	i := slices.IndexFunc(g.prog.Type(g.prog.Act.Elem.Name).Logic, func(v core.Variant) bool { return strings.HasSuffix(v.Name, "Began") })
 	if i < 0 {
-		panic("std.outside has no act for a task that begins")
+		panic("std.outside has no act for a coroutine that begins")
 	}
 	return kernel.Push(kernel.Empty(sortOf(g.prog.Act)), kernel.Con(s, i))
 }

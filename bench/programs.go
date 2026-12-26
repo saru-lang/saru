@@ -34,9 +34,9 @@ type program struct {
 	// is given where only its instructions are counted.
 	n, few int
 
-	// tasks says that the program in Go is one of bench/tasks/go, which
-	// is told its name first.
-	tasks bool
+	// coroutines says that the program in Go is one of bench/coroutines/go,
+	// which is told its name first.
+	coroutines bool
 }
 
 type group struct {
@@ -78,8 +78,8 @@ var groups = []group{
 	}},
 	{name: "concurrency", programs: []program{
 		{name: "matrix-all", dir: "examples/matrix", fn: "productByAll", rivals: most, input: matrices},
-		{name: "tree", dir: "bench/tasks/saru", rivals: onlyGo, n: 32, tasks: true},
-		{name: "pool", dir: "bench/tasks/saru", rivals: onlyGo, n: 100000, tasks: true},
+		{name: "tree", dir: "bench/coroutines/saru", rivals: onlyGo, n: 32, coroutines: true},
+		{name: "pool", dir: "bench/coroutines/saru", rivals: onlyGo, n: 100000, coroutines: true},
 	}},
 	{name: "watched", watched: true, programs: []program{
 		{name: "checksum", rivals: most, input: noise},
@@ -110,7 +110,7 @@ func (p program) arguments(language int, input string) []string {
 	if p.name == "pool" {
 		args = append(args, workers)
 	}
-	if p.tasks && language == golang {
+	if p.coroutines && language == golang {
 		args = append([]string{p.name}, args...)
 	}
 	return args

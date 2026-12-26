@@ -54,8 +54,8 @@ func (g *gen) talk(st *state, e *core.Expr) *kernel.Term {
 	return out
 }
 
-// publish gives what a Latest has at the moment. Another task may have put it
-// there, so all that is known is what always holds of its type.
+// publish gives what a Latest has at the moment. Another coroutine may have put
+// it there, so all that is known is what always holds of its type.
 func (g *gen) publish(st *state, e *core.Expr) *kernel.Term {
 	if e.Name == "set" {
 		g.run(st, e.Args[1])

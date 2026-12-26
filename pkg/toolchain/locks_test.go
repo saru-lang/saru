@@ -97,7 +97,7 @@ fn handoff() -> Result[int, errors.Problem]:
     b = try os.edit("h")
     if a.lock(0, 10, os.Exclusive, 0) is Err:
         return Ok(1)
-    t = start release(a, 50)
+    t = spawn release(a, 50)
     started = time.ticks()
     r = b.lock(0, 10, os.Exclusive, 1000)
     elapsed = time.ticks() - started

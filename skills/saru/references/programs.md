@@ -42,7 +42,7 @@ fn main(args: List[Bytes]) -> Result[Nothing, errors.Problem]:
 
 `args` are the arguments after the program's name. A `main` that gives a `Result` ends with 0, or tells why it failed on the standard error and ends with 1. One that gives an `int` chooses the code itself, from 0 to 255, and one that gives nothing ends with 0.
 
-`main` promises nothing, because nobody calls it, so `spec.sa` cannot declare it, and a directory that has no other promises needs no `spec.sa`. It is proved like all code: it has to meet the `require` of whatever it calls. Keep it to reading, calling and writing, and put what matters into functions with promises, as `examples/tasks` does. Its `answer` says what the new file has, and a `law` that no task is lost.
+`main` promises nothing, because nobody calls it, so `spec.sa` cannot declare it, and a directory that has no other promises needs no `spec.sa`. It is proved like all code: it has to meet the `require` of whatever it calls. Keep it to reading, calling and writing, and put what matters into functions with promises, as `examples/tasks` does. Its `answer` says what the new file has, and a `law` that no coroutine is lost.
 
 `saru run DIR ARGUMENTS` proves and runs it, and `saru build DIR` writes an executable. `saru perf` with the arguments of `run` shows which lines take the time. Time spent in the runtime, such as copying or growing a sequence, counts for the line that caused it. An input that keeps the program busy for 50 ms or more gives the clearest picture.
 
@@ -60,7 +60,7 @@ In a directory without `main.sa`, `run`, `build` and `perf` take the name of a f
 
 A `require` is checked when the program starts, so it may use only comparisons of numbers and lengths.
 
-A program exits with 2 when its arguments cannot be read, 3 when they break its `require`, 4 when memory runs out, 5 when the stack does, 7 when every task [waits](tasks.md#when-every-task-waits), and 8 when the processor is older than x86-64-v3. With `--check-memory`, `run` and `build` make a program that also overwrites freed memory and exits with 9 if any is left at the end. `build --target` builds for another system: `macos-arm64`, `linux-arm64` or `linux-x86-64`.
+A program exits with 2 when its arguments cannot be read, 3 when they break its `require`, 4 when memory runs out, 5 when the stack does, 7 when every coroutine [waits](coroutines.md#when-every-coroutine-waits), and 8 when the processor is older than x86-64-v3. With `--check-memory`, `run` and `build` make a program that also overwrites freed memory and exits with 9 if any is left at the end. `build --target` builds for another system: `macos-arm64`, `linux-arm64` or `linux-x86-64`.
 
 ## What a call did outside
 
@@ -80,7 +80,7 @@ fn ask(place: Bytes, data: Bytes) -> bool:
 The list has everything, so what a promise does not allow is refused: a second connection, data sent twice, or a failure without a try. Only the standard library adds to it. Code and proofs can read `acts` too, in an `assert` or an `invariant`. A loop that does something outside needs an invariant about it.
 
 - A function that promises nothing about `acts` may have done anything, so a caller can promise nothing of its own.
-- A task that a function starts is one act, `Began`, and what the task does is not in the list.
+- A coroutine that a function starts is one act, `Began`, and what the coroutine does is not in the list.
 - Programs, the clock and the log are not in it, and neither is the end of a connection or a file whose value is given up.
 - Where a call goes through an interface, the promise of the interface has to speak of `acts`.
 
@@ -104,7 +104,7 @@ fn add(mut log: Log, record: Bytes, proof before: disk.Disk) -> Result[Nothing, 
 
 ## Servers
 
-A server starts a task for each connection, and the task is plain code that reads, writes and waits:
+A server starts a coroutine for each connection, and the coroutine is plain code that reads, writes and waits:
 
 ```python
 impl echo() -> bool:
@@ -113,7 +113,7 @@ impl echo() -> bool:
 fn listen(address: Bytes) -> Result[Nothing, errors.Problem]:
     l = try net.listen(address)
     for c in l:
-        start guarded talk(c)
+        spawn talk(c)
     return Ok
 
 fn talk(take given: net.Conn):
@@ -125,7 +125,7 @@ fn talk(take given: net.Conn):
             return
 ```
 
-A guarded task that [runs out of memory](tasks.md#memory) ends alone, so one client cannot stop the server. A connection is closed when its owner gives it up. The loop over a listener ends when another task calls `l.shutdown()`, and the function then waits for the connections that are open.
+A coroutine without a name that runs out of memory [ends alone](coroutines.md#when-a-coroutine-fails), so one client cannot stop the server. A connection is closed when its owner gives it up. The loop over a listener ends when another coroutine calls `l.shutdown()`, and the function then waits for the connections that are open.
 
 For HTTP, a type `implements http.Handler`:
 
@@ -147,7 +147,7 @@ impl hello() -> bool:
     return http.listenAndServe("127.0.0.1:8080", Hello("hello ")) is Ok
 ```
 
-`right` says which answers are right for a request, and `serve` is proved to give one. `client` is where the request came from, which `client.text()` writes. Many tasks call `serve` at once and only read the handler. What changes is read from a `Share[Latest[T]]` in a field if it is [replaced as a whole](tasks.md#the-latest-value), or else belongs to one task that the handler asks through a `Sender` in a field, as [a server that answers](tasks.md#the-usual-programs) does; a type with a `Sender` in a field is declared next to its `struct`, because `spec.sa` says nothing of channels. `examples/poll` shows this together with `http.serve`, which takes a listener that can be shut down. `http.serveWithin` also takes limits of time.
+`right` says which answers are right for a request, and `serve` is proved to give one. `client` is where the request came from, which `client.text()` writes. Many coroutines call `serve` at once and only read the handler. What changes is read from a `Share[Latest[T]]` in a field if it is [replaced as a whole](coroutines.md#the-latest-value), or else belongs to one coroutine that the handler asks through a `Sender` in a field, as [a server that answers](coroutines.md#the-usual-programs) does; a type with a `Sender` in a field is declared next to its `struct`, because `spec.sa` says nothing of channels. `examples/poll` shows this together with `http.serve`, which takes a listener that can be shut down. `http.serveWithin` also takes limits of time.
 
 An answer has a status, the kind of its body, more headers and the body. `http.isSafe` must hold for it, which the literal cases prove by themselves: names and values of headers are plain text, and the headers that say where a message ends are not among them. `http.header(r, name)` and `http.cookie(r, name)` read what came with a request.
 

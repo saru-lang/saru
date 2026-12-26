@@ -37,8 +37,8 @@ type compiler struct {
 	sites   int // of parallel calls
 	tidy    bool
 	target  string
-	// guards says that a task may fail alone, and fragile whose drop needs what
-	// its invariants say.
+	// guards says that a coroutine may fail alone, and fragile whose drop needs
+	// what its invariants say.
 	guards  bool
 	fragile map[string]bool
 }
@@ -104,11 +104,11 @@ func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string, made 
 	}
 	c.main(entry)
 	tell()
-	if c.graph.tasks {
-		c.function(prog.Fn(prog.Tasks + "begin"))
-		c.function(prog.Fn(prog.Tasks + "thread"))
+	if c.graph.coroutines {
+		c.function(prog.Fn(prog.Coroutines + "begin"))
+		c.function(prog.Fn(prog.Coroutines + "thread"))
 		if guarded {
-			c.function(prog.Fn(prog.Tasks + "mourn"))
+			c.function(prog.Fn(prog.Coroutines + "mourn"))
 		}
 	}
 	for len(c.queue) > 0 {
@@ -566,7 +566,7 @@ func (l *lowering) value(e *core.Expr) []*Value {
 	case core.Spread:
 		return l.parallel(e)
 	case core.Start:
-		return one(l.task(e))
+		return one(l.coroutine(e))
 	case core.Channel:
 		return one(l.opened(e))
 	case core.Publish:
@@ -1196,7 +1196,7 @@ func (l *lowering) parallel(e *core.Expr) []*Value {
 	code := l.emit(Code, 0)
 	code.Sym = name
 	var run *Value
-	if area := int64(8 * len(words)); l.graph.tasks {
+	if area := int64(8 * len(words)); l.graph.coroutines {
 		run = l.scheduler("spread", area, code, home, n, ptr)
 	} else {
 		run = l.calls(area, ".parallel", code, home, n, ptr)
@@ -1238,13 +1238,15 @@ func (c *compiler) part(name string, f *core.Fn, call *core.Expr, number string)
 	}
 	t := f.Result
 	l.deep()
-	if l.guards && l.prog.Owns(t) {
+	if l.guards {
 		give, make, end := l.block(), l.block(), l.block()
 		give.Cold = true
 		l.branch(l.op(Lt, in[1], l.num(0)), give, make)
 		l.begin(give)
-		from := l.op(Xor, in[1], l.num(-1))
-		l.dropAll(t, []*Value{l.element(in[3], from, t), l.op(Sub, in[2], from)}, how{})
+		if l.prog.Owns(t) {
+			from := l.op(Xor, in[1], l.num(-1))
+			l.dropAll(t, []*Value{l.element(in[3], from, t), l.op(Sub, in[2], from)}, how{})
+		}
 		l.jump(end)
 		defer func() {
 			l.jump(end)
@@ -1523,6 +1525,9 @@ func (l *lowering) builtin(e *core.Expr) []*Value {
 	if e.Name == "wait" {
 		return l.join(l.value(e.Args[0])[0], e.Args[0].Type.Elem, false)
 	}
+	if e.Args[0].Type.Kind == core.Coroutine && e.Name == "result" {
+		return l.tried(e)
+	}
 	if t := e.Args[0].Type; t.IsEnd() && e.Name == "close" {
 		l.giveUp(t, l.value(e.Args[0])[0])
 		return nil
@@ -1592,7 +1597,7 @@ func (l *lowering) apply(e *core.Expr, given []*Value) []*Value {
 		l.set(b, x)
 		return nil
 	case "push":
-		if r := core.Root(e.Args[0].Args[0]); t.Kind == core.Task && r.Name == core.Loose {
+		if r := core.Root(e.Args[0].Args[0]); t.Kind == core.Coroutine && r.Name == core.Loose {
 			v = l.swept(p, v, t)
 		}
 		v = l.room(v, l.op(Add, v[1], l.num(1)), t)
@@ -1803,7 +1808,7 @@ func (l *lowering) dropped(t *core.Type, v []*Value, h how) {
 	h.given = h.given && l.prog.Ends(t) && !l.closes(t, h)
 	switch {
 	case !l.prog.Owns(t):
-	case t.Kind == core.Task:
+	case t.Kind == core.Coroutine:
 		l.join(v[0], t.Elem, true)
 	case t.IsEnd():
 		if !h.given {
@@ -2238,7 +2243,7 @@ func (c *compiler) main(f *core.Fn) {
 }
 
 // Codes that a program ends with when it cannot do its work. The library takes 7,
-// when every task waits.
+// when every coroutine waits.
 const (
 	ExitBadArguments = 2
 	ExitPrecondition = 3

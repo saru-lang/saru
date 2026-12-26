@@ -11,8 +11,8 @@ import (
 )
 
 // A worker that waits for the system without a limit has to be told of a time
-// that another task starts to wait for, or that task sleeps until something else
-// happens. There is only one connection, so nothing else does.
+// that another coroutine starts to wait for, or that coroutine sleeps until
+// something else happens. There is only one connection, so nothing else does.
 func TestWaitsForATimeBesideAListener(t *testing.T) {
 	const code = `use std.net
 use std.time
@@ -21,7 +21,7 @@ impl f(address: Bytes) -> int:
     match take net.listen(address):
         case Ok(l):
             for c in l:
-                start tell(c)
+                spawn tell(c)
             return 0
         case Err(why):
             return 1

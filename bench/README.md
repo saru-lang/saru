@@ -36,13 +36,13 @@ Saru is behind in computing and in memory. In `spectral` half of the gap is the 
 
 The aim is that in every group the geometric mean is above 1, that no program is below 0.95x, and that none needs more than 1.1 times the memory of the smallest rival. Programs that miss the aim stay in the table and say so.
 
-The ratio is to the fastest rival for each program, so a mean of 1 is more than to be as fast as any one of the languages. The mean of `concurrency` says little by itself, because `tree` decides it: Saru runs a task that nobody has begun as a plain call. `checksum` and `rle` belong to no group. The compiler was made fast for just such loops, so they are there to notice when they get slower.
+The ratio is to the fastest rival for each program, so a mean of 1 is more than to be as fast as any one of the languages. The mean of `concurrency` says little by itself, because `tree` decides it: Saru runs a coroutine that nobody has begun as a plain call. `checksum` and `rle` belong to no group. The compiler was made fast for just such loops, so they are there to notice when they get slower.
 
 ### How the programs are compared
 
 - The other languages have the fastest version that we know. All versions of a program do the same steps on data of the same kind, but each may lay out its data and loops as is best for its compiler, and may replace a container of its library by a faster one made for the program. A faster version is welcome, and a version in Saru that loses is improved in the compiler, the library or its own code, never by leaving a rival slow.
 - No version uses hand-written vector code or packages. A specialised library can win by more: on a JSON file of 600 MB, the `minify` function of simdjson, which does not check the structure of the file, takes 0.15 s where `json` takes 0.46 s.
-- `sort` compares the sorting functions of the libraries, and `tree` and `pool` the tasks of Saru with goroutines.
+- `sort` compares the sorting functions of the libraries, and `tree` and `pool` the coroutines of Saru with goroutines.
 - The others are built at their highest optimisation level for the processor at hand. `-cpu x86-64-v3` builds them for that processor, the oldest that programs of Saru for x86-64 run on.
 - The languages take turns, and the median of the runs counts. Beside it stands half of the distance between the quartiles. Memory is the most that a program had at once; Linux does not show less than the 6 MB of the process that starts it.
 - C is there only for computing, because the other programs need containers that its library does not have.
@@ -71,30 +71,30 @@ A program is a directory in [programs](programs) with one directory for each lan
 | order, one at a time | 8.38 µs | 7.43 µs | 8.45 µs | 0.89x | 3 MB | 5 MB | 3 MB |
 | order, 32 at a time | 2.00 µs | 2.51 µs | 2.48 µs | 1.24x | 11 MB | 18 MB | 9 MB |
 
-## Tasks and channels against those of Go
+## Coroutines and channels against those of Go
 
-`go run ./bench/tasks` does the same work with [tasks](tasks/saru/tasks.sa) and with [goroutines](tasks/go/main.go) that answer over a channel, and then sends messages through [channels](tasks/saru/channels.sa) of [both](tasks/go/channels.go). These are the best of 9 runs with Go 1.27 on an Apple M4.
+`go run ./bench/coroutines` does the same work with [coroutines](coroutines/saru/coroutines.sa) and with [goroutines](coroutines/go/main.go) that answer over a channel, and then sends messages through [channels](coroutines/saru/channels.sa) of [both](coroutines/go/channels.go). These are the best of 9 runs with Go 1.27 on an Apple M4.
 
-| Tasks | Saru | Go | Processor time in Saru | Go | Memory in Saru | Go |
+| Coroutines | Saru | Go | Processor time in Saru | Go | Memory in Saru | Go |
 | --- | --- | --- | --- | --- | --- | --- |
 | `single 1000000`, each waited for at once | 15 ms | 222 ms | 26 ms | 326 ms | 1 MB | 10 MB |
 | `many 1000000`, all started first | 19 ms | 175 ms | 32 ms | 515 ms | 70 MB | 146 MB |
-| `tree 32`, tasks that start tasks | 8 ms | 577 ms | 55 ms | 4505 ms | 2 MB | 226 MB |
+| `tree 32`, coroutines that start coroutines | 8 ms | 577 ms | 55 ms | 4505 ms | 2 MB | 226 MB |
 | `chain 100000`, each waits for the next | 6 ms | 104 ms | 6 ms | 268 ms | 16 MB | 277 MB |
 | `naps 100000`, all sleep for 500 ms | 537 ms | 554 ms | 51 ms | 274 ms | 89 MB | 280 MB |
 | `pingPong 1000000`, a message there and back | 68 ms | 183 ms | 134 ms | 259 ms | 1 MB | 4 MB |
-| `flow 3000000 0`, from one task to another | 104 ms | 265 ms | 207 ms | 370 ms | 1 MB | 4 MB |
+| `flow 3000000 0`, from one coroutine to another | 104 ms | 265 ms | 207 ms | 370 ms | 1 MB | 4 MB |
 | `flow 3000000 1`, with room for one | 77 ms | 209 ms | 151 ms | 290 ms | 1 MB | 4 MB |
 | `flow 3000000 128`, with room for 128 | 71 ms | 76 ms | 141 ms | 99 ms | 1 MB | 4 MB |
-| `gather 10000 100`, from each of 100 tasks to one | 120 ms | 245 ms | 354 ms | 802 ms | 1 MB | 4 MB |
-| `pipe 1000 1000`, through 1000 tasks in a row | 25 ms | 41 ms | 118 ms | 385 ms | 3 MB | 7 MB |
+| `gather 10000 100`, from each of 100 coroutines to one | 120 ms | 245 ms | 354 ms | 802 ms | 1 MB | 4 MB |
+| `pipe 1000 1000`, through 1000 coroutines in a row | 25 ms | 41 ms | 118 ms | 385 ms | 3 MB | 7 MB |
 | `pool 100000 10`, jobs for 10 workers | 71 ms | 101 ms | 408 ms | 499 ms | 2 MB | 4 MB |
 
-`single` and `tree` gain most from one difference: a task that nobody has begun when it is waited for runs as a plain call. Go needs less memory for `many` when the goroutines write into one list and share a `sync.WaitGroup`: 24 MB. It also takes the processor away from a goroutine that computes for long, which Saru does not. With much room in the channel the two are equally fast, and Saru uses more processor time, because the sender and the receiver work on two processors that pass the channel back and forth.
+`single` and `tree` gain most from one difference: a coroutine that nobody has begun when it is waited for runs as a plain call. Go needs less memory for `many` when the goroutines write into one list and share a `sync.WaitGroup`: 24 MB. It also takes the processor away from a goroutine that computes for long, which Saru does not. With much room in the channel the two are equally fast, and Saru uses more processor time, because the sender and the receiver work on two processors that pass the channel back and forth.
 
 ## Servers against those of Go
 
-`go run ./bench/net` compares servers that have a task for each connection with [those of Go](net/go/main.go), which have a goroutine for each: one that sends back 64 bytes, and one that answers a small HTTP request, with `std.net.http` and `net/http`. The clients keep every connection busy with one request after another. These are the best of 3 runs with Go 1.27 on an Apple M4 that was also doing other work.
+`go run ./bench/net` compares servers that have a coroutine for each connection with [those of Go](net/go/main.go), which have a goroutine for each: one that sends back 64 bytes, and one that answers a small HTTP request, with `std.net.http` and `net/http`. The clients keep every connection busy with one request after another. These are the best of 3 runs with Go 1.27 on an Apple M4 that was also doing other work.
 
 | Server | Connections | Saru | Go | Processor time in Saru | Go | Memory in Saru | Go |
 | --- | --- | --- | --- | --- | --- | --- | --- |

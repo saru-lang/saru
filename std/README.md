@@ -61,7 +61,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `encoding/json` | JSON |
 | `encoding/csv` | Tables as text |
 | `encoding/json/jsontext` | JSON piece by piece, for texts too long for the memory |
-| `database/sql`, `database/sql/driver` | Databases: connections that tasks share, rows and transactions; what the module of a database has to give |
+| `database/sql`, `database/sql/driver` | Databases: connections that coroutines share, rows and transactions; what the module of a database has to give |
 | `encoding/xml` | XML, read into nodes and written from them |
 | `io` | What can be read from and written to, as interfaces, also from any place in it, and what joins, cuts and copies such streams |
 | `io/fs` | Trees of files, wherever they are, and walking through them |
@@ -100,7 +100,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `hash` | What all hashes have in common, so that code can take any of them |
 | `hash/crc32`, `hash/crc64`, `hash/adler32`, `hash/fnv` | Sums that show whether data has changed by accident |
 | `syscall` | System calls, which only the library uses |
-| `internal/tasks`, `internal/machine` | The scheduler of [tasks and channels](../skills/saru/references/tasks.md), and what the processor and the system do for it |
+| `internal/coroutines`, `internal/machine` | The scheduler of [coroutines and channels](../skills/saru/references/coroutines.md), and what the processor and the system do for it |
 | `internal/keychain` | The files in which macOS keeps the certificates that it trusts |
 | `internal/objc` | The objects of macOS and the messages that they take, below `window`, `gpu` and `sound` |
 | `internal/entry` | What a program does when its `main` is over |
@@ -112,12 +112,12 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `internal/suites`, `internal/groups` | The ways to hash, to encrypt and to agree on a key that TLS knows |
 | `internal/ghash` | The sum that GCM makes its tags from |
 | `internal/hpack` | How HTTP/2 writes headers |
-| `internal/h2`, `internal/h2serve` | HTTP/2: both sides without connections, and a server's connection with a task for each request |
+| `internal/h2`, `internal/h2serve` | HTTP/2: both sides without connections, and a server's connection with a coroutine for each request |
 | `internal/patterns`, `internal/ways`, `internal/building`, `internal/matching` | Regular expressions: reading them, what they mean, the steps that search for them, and the machine that goes through the steps |
 | `internal/entities` | The names that HTML has for characters |
 | `internal/padding` | The end of a message that is hashed |
 
-`sync`, `context`, the timers of `time` and Go's `io.Pipe` have no counterpart, because [tasks and channels](../skills/saru/references/tasks.md) do their work. Where Go guards data with a `Mutex`, one task owns it and answers questions. A `WaitGroup` is the end of a scope, which waits for its tasks. A `Context` that is cancelled is an end of a channel that is given up, a timer is a `receive` with a limit, and a pipe is a channel of `Bytes`.
+`sync`, `context`, the timers of `time` and Go's `io.Pipe` have no counterpart, because [coroutines and channels](../skills/saru/references/coroutines.md) do their work. Where Go guards data with a `Mutex`, one coroutine owns it and answers questions. A `WaitGroup` is the end of a scope, which waits for its coroutines. A `Context` that is cancelled is an end of a channel that is given up, a timer is a `receive` with a limit, and a pipe is a channel of `Bytes`.
 
 ## Where the rest of Go's library went
 

@@ -1,12 +1,12 @@
-# Two tasks for each number, all the way down.
+# Two coroutines for each number, all the way down.
 fn grown(n: int) -> int:
     require n >= 0
     ensure result == fib(n)
     decreases n
     if n < 2:
         return n
-    a = start grown(n - 1)
-    b = start grown(n - 2)
+    a = spawn grown(n - 1)
+    b = spawn grown(n - 2)
     x = a.wait()
     return (x + b.wait()) % 1000
 
@@ -21,19 +21,19 @@ fn square(xs: List[int], i: int) -> int:
         return x * 7
     return 0
 
-# A list of tasks that all read one list.
+# A list of coroutines that all read one list.
 impl squares(xs: List[int]) -> List[int]:
-    mut ts: List[Task[int]] = []
+    mut ts: List[Coroutine[int]] = []
     for i in range(len(xs)):
         invariant len(ts) == i
         invariant all(ts[k] == xs[k] * 7 if 0 <= xs[k] <= 1000 else ts[k] == 0 for k in range(i))
-        ts.push(start square(xs, i))
+        ts.push(spawn square(xs, i))
     mut out: List[int] = []
     for i in range(len(xs)):
         invariant len(ts) == len(xs) and len(out) == i
         invariant all(ts[k] == xs[k] * 7 if 0 <= xs[k] <= 1000 else ts[k] == 0 for k in range(i, len(xs)))
         invariant all(out[k] == xs[k] * 7 if 0 <= xs[k] <= 1000 else out[k] == 0 for k in range(i))
-        t = ts[i].replace(start square([1], 0))
+        t = ts[i].replace(spawn square([1], 0))
         out.push(t.wait())
     return out
 
@@ -59,8 +59,8 @@ fn merged(a: List[int], b: List[int]) -> List[int]:
             k += 1
     return out
 
-# Both halves are sorted at the same time, one by a task that reads what this
-# one has.
+# Both halves are sorted at the same time, one by a coroutine that reads what
+# this one has.
 fn order(xs: List[int]) -> List[int]:
     ensure len(result) == len(xs)
     ensure all(result[i] <= result[i + 1] for i in range(len(result) - 1))
@@ -68,7 +68,7 @@ fn order(xs: List[int]) -> List[int]:
     if len(xs) < 2:
         return xs.own()
     middle = len(xs) // 2
-    left = start order(xs[:middle])
+    left = spawn order(xs[:middle])
     right = order(xs[middle:])
     first = left.wait()
     return merged(first, right)
@@ -87,13 +87,13 @@ fn row(take own: List[int], names: List[Bytes], n: int) -> Row:
     cells.push(own)
     return Row(names[n % len(names)].clone(), cells, n)
 
-# Results that own memory, made from memory that the task takes.
+# Results that own memory, made from memory that the coroutine takes.
 impl rows(xs: List[int]) -> List[int]:
     names = ["one".own(), "two".own(), "three".own()]
-    mut ts: List[Task[Row]] = []
+    mut ts: List[Coroutine[Row]] = []
     for i in range(len(xs)):
         invariant len(ts) == i and all(ts[k].n == k for k in range(i))
-        ts.push(start row(xs[:i].own(), names, i))
+        ts.push(spawn row(xs[:i].own(), names, i))
     mut out: List[int] = []
     for i in range(len(xs)):
         invariant len(ts) == len(xs) - i and len(out) == 2 * i
@@ -102,28 +102,28 @@ impl rows(xs: List[int]) -> List[int]:
         out.push(len(r.name))
     return out
 
-# Tasks that nobody waits for by name, on every way out.
+# Coroutines that nobody waits for by name, on every way out.
 impl early(xs: List[int]) -> List[int]:
     names = ["a".own()]
     mut out: List[int] = []
-    unused = start row(xs.own(), names, 3)
+    unused = spawn row(xs.own(), names, 3)
     for i in range(len(xs)):
         invariant len(out) <= i
-        t = start row(xs[:i].own(), names, i)
+        t = spawn row(xs[:i].own(), names, i)
         if xs[i] >= 0 and xs[i] % 7 == 3:
             break
-        u = start square(xs, i)
+        u = spawn square(xs, i)
         if xs[i] < -900:
             return out
         out.push(u.wait())
         last = t.wait()
         if len(last.cells) == 4:
-            mut more = start row([], names, i)
-            more = start row([1], names, i)
+            mut more = spawn row([], names, i)
+            more = spawn row([1], names, i)
     out.push(len(out))
     return out
 
-fn counted(take a: Task[List[int]], take rest: List[Task[int]], more: int) -> int:
+fn counted(take a: Coroutine[List[int]], take rest: List[Coroutine[int]], more: int) -> int:
     require len(rest) <= 1 and all(t == more for t in rest) and 0 <= more <= 1000000000 and len(a) < 1000000000
     ensure result == len(a) + len(rest) * more
     mut n = 0
@@ -137,13 +137,13 @@ fn length(xs: List[int]) -> int:
     ensure result == len(xs) and 0 <= result
     return len(xs)
 
-# Tasks that go to other tasks.
+# Coroutines that go to other coroutines.
 impl passed(xs: List[int]) -> int:
     if len(xs) >= 1000000:
         return 2 * len(xs) + 1
     mut ys = xs.own()
     ys.push(1)
-    a = start order(ys)
-    b = start length(xs)
-    c = start counted(a, [b], len(xs))
+    a = spawn order(ys)
+    b = spawn length(xs)
+    c = spawn counted(a, [b], len(xs))
     return c.wait()

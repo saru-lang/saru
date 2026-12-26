@@ -386,7 +386,7 @@ func (c *compiler) Floating(at int, out bool) int {
 		some(there, 1)
 		return at
 	}
-	// The other parts are not of the task, and stay as they are.
+	// The other parts are not of the coroutine, and stay as they are.
 	c.Ldr(3, 6, there)
 	c.Lsri(3, 3, 3)
 	c.Lsli(3, 3, 3)

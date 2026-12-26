@@ -15,9 +15,9 @@ nproc
 echo "== correctness"
 go test -count=1 -timeout 0 ./pkg/ir ./pkg/x86 ./pkg/toolchain
 echo "== races"
-go test -count="${1:-20}" -timeout 0 -run 'Chatter|Channels|Crowds|Depths|HTTPS|Keys|Serve|Service|Sockets|System$|Tasks$|Waits' ./pkg/toolchain
-echo "== tasks against Go"
-go run ./bench/tasks
+go test -count="${1:-20}" -timeout 0 -run 'Chatter|Channels|Crowds|Depths|HTTPS|Keys|Serve|Service|Sockets|System$|Coroutines$|Waits' ./pkg/toolchain
+echo "== coroutines against Go"
+go run ./bench/coroutines
 if command -v clang++ >/dev/null && command -v rustc >/dev/null; then
 	echo "== speed against C, C++, Rust and Go for the same processors"
 	go run ./bench -cpu x86-64-v3

@@ -421,7 +421,7 @@ impl calls(kind: int, port: int, closed: int) -> int:
         return others()
     if kind == 4:
         return programs()
-    nap = start others()
+    nap = spawn others()
     a = files()
     b = connections(port % 65536, closed % 65536) if port >= 0 and closed >= 0 else 0
     c = nap.wait()
@@ -440,11 +440,11 @@ func freePort(t *testing.T) string {
 
 func TestSystem(t *testing.T) {
 	target := tested(t)
-	// Without tasks and with them, where some functions have another in their
-	// place.
-	plain := strings.Replace(calls, "nap = start others()", "nap = others()", 1)
+	// Without coroutines and with them, where some functions have another in
+	// their place.
+	plain := strings.Replace(calls, "nap = spawn others()", "nap = others()", 1)
 	plain = strings.Replace(plain, "c = nap.wait()", "c = nap", 1)
-	for name, source := range map[string]string{"plain": plain, "tasks": calls} {
+	for name, source := range map[string]string{"plain": plain, "coroutines": calls} {
 		t.Run(name, func(t *testing.T) {
 			exe := filepath.Join(t.TempDir(), "calls")
 			files := map[string]string{"a.sa": source, "spec.sa": "fn calls(kind: int, port: int, closed: int) -> int:\n    ensure true\n"}

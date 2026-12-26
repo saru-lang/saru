@@ -93,10 +93,10 @@ fn codeOf(k: window.Key) -> int:
 
 impl main(n: int) -> Bytes:
     mut out: Bytes = []
-    other = start begins()
+    other = spawn begins()
     r = other.wait()
     if r != 2:
-        say(mut out, "a task has windows", r, 0)
+        say(mut out, "a coroutine has windows", r, 0)
     match window.begin():
         case Err(why):
             if why is NoScreen:

@@ -42,7 +42,7 @@ fn runSafely(by: tls.Config) -> int:
             out.push('\n')
             done = syscall.put(1, out)
             seen, all_ = channel[int](100)
-            t = start total(all_, l)
+            t = spawn total(all_, l)
             all_.close()
             http.serveSecure(l, Latest(Share(http.secure(by))), Site(seen), http.Limits(2000, 2000, 2000))
             return t.wait()

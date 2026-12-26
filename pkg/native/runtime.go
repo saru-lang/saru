@@ -34,7 +34,7 @@ const (
 	heapBusy  = heapWords + 1
 	heapSpare = heapWords + 2
 	heapLeft  = heapSpare + classes
-	// And these in a program with tasks.
+	// And these in a program with coroutines.
 	HeapSelf = heapLeft + classes     // the worker
 	HeapLoop = heapLeft + classes + 1 // where its loop waits
 	heapPeer = heapLeft + classes + 2 // the heap of another thread
@@ -87,7 +87,7 @@ func (c *Compiler) start() {
 		c.Skills(9)
 		c.Str(9, 28, heapSeed+1)
 	}
-	if c.Tasked {
+	if c.HasCoroutines {
 		c.aside()
 		c.Load(0, c.sigCut())
 		c.handle("cut")
@@ -101,17 +101,17 @@ func (c *Compiler) start() {
 	c.Pin()
 	c.Mov(0, 19)
 	c.Mov(1, 20)
-	if c.Tasked {
+	if c.HasCoroutines {
 		c.Mov(2, 1)
 		c.Mov(1, 0)
 		c.Adr(0, "program")
-		c.Bl(beginTasks)
+		c.Bl(beginCoroutines)
 	}
 	c.Bl("fn ~main")
 }
 
 func (c *Compiler) heapWords() int {
-	if c.Tasked {
+	if c.HasCoroutines {
 		return heapPeer + 2 + c.Extra // an even number
 	}
 	if c.Crewed {
@@ -143,9 +143,9 @@ func (c *Compiler) runtime() {
 		c.mark(ir.Place{Fn: part.name})
 		part.make()
 	}
-	if c.Tasked {
+	if c.HasCoroutines {
 		c.mark(ir.Place{Fn: "starting threads"})
-		c.tasks()
+		c.coroutines()
 	} else if c.Crewed {
 		c.mark(ir.Place{Fn: "handing out parallel calls"})
 		c.crew()
@@ -157,7 +157,7 @@ func (c *Compiler) runtime() {
 	if c.heeds {
 		c.heard()
 	}
-	if c.Tasked {
+	if c.HasCoroutines {
 		c.cutter()
 	}
 	if c.handles() {
@@ -171,7 +171,7 @@ func (c *Compiler) runtime() {
 	c.quit("bad arguments", ExitBadArguments)
 	c.Label("leaks")
 	c.Ldr(1, 28, heapLive)
-	if c.Tasked {
+	if c.HasCoroutines {
 		c.leaks()
 	}
 	c.Cbnz(1, "leak")
@@ -485,7 +485,7 @@ func (c *Compiler) grow() {
 	c.Label("not grown")
 	c.loadAll()
 	if c.guarded {
-		c.B("fail")
+		c.B("starved")
 	} else {
 		c.B("no memory")
 	}

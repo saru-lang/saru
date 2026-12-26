@@ -1,4 +1,4 @@
-// Command go does what the programs in bench/tasks do.
+// Command go does what the programs in bench/coroutines do.
 package main
 
 import (

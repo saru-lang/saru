@@ -1,17 +1,18 @@
 use std.internal.machine
 
-# What happens when a guarded task has no memory or no room on its stack. The
+# What happens when a coroutine has no memory or no room on its stack. The
 # registers it had are in the page of its worker, and its stack is as it was. A
-# task that mourns, on another stack, finds in the table that the compiler made
-# what each function on that stack held, gives it up, and has the first one go on
-# as if the function had returned that the task began with.
+# coroutine that mourns, on another stack, finds in the table that the compiler
+# made what each function on that stack held, gives it up, and has the first one
+# go on as if the function had returned that the coroutine began with.
 #
 # The one that mourns may fail as well, as what it gives up can be deep. Then
 # another one does the same for it, up to the call where it gives something up.
 
 # The words of a state, which lies at the top of the stack of who mourns. First
 # the registers by their numbers, and with them these.
-const recordOf = 16  # that of the task that failed
+const recordOf = 16  # that of the coroutine that failed
+const whyOf = 17  # what the program would have ended with
 const endOf = 28  # where its stack ends
 const linkOf = 30  # where it was in the program
 const stackOf = 31
@@ -24,13 +25,13 @@ const stateWords = 4096
 const mostWords = 13  # that a call takes in registers
 
 # The bits of the end of a stack.
-const inGuarded = 2
+const failsAlone = 2
 const mourning = 8
 
 # The phases, see pkg/ir/held.go.
 const phases = 3
 
-# Has a task mourn the one that failed, and gives what it is then to do.
+# Has a coroutine mourn the one that failed, and gives what it is then to do.
 fn bury(shared: int, worker: int, victim: int) -> int:
     block = large(shared, worker)
     state = block + stackSize - 8 * stateWords
@@ -42,10 +43,10 @@ fn bury(shared: int, worker: int, victim: int) -> int:
     machine.put(record, codeAt, 0)
     machine.put(record, blockAt, block)
     machine.put(record, bytesAt, 0)
-    machine.put(record, taskAt, 0)
+    machine.put(record, coroutineAt, 0)
     machine.put(record, pinAt, machine.get(victim, pinAt))
     machine.put(worker, runningAt, record)
-    return machine.enter(machine.mourner(), state, record, block + stackSpare + inGuarded + mourning)
+    return machine.enter(machine.mourner(), state, record, block + stackSpare + failsAlone + mourning)
 
 impl mourn(state: int):
     table = machine.table()
@@ -54,8 +55,8 @@ impl mourn(state: int):
         walk(state, table, start, phase)
     land(state)
 
-# Goes from the function that failed to the one where the task began, or where one
-# that mourns called something.
+# Goes from the function that failed to the one where the coroutine began, or
+# where one that mourns called something.
 fn walk(state: int, table: int, start: int, phase: int):
     require -machine.limit < table < machine.limit and -2 * machine.limit < start < 2 * machine.limit
     functions = machine.get(table, 0)
@@ -142,6 +143,9 @@ const releasing = 0
 const discarding = 1
 const storing = 2
 const giving = 3
+const marking = 4
+
+const noStack = 5  # as whyOf has it
 
 # Does one step, and gives the place of its last word.
 fn step(state: int, table: int, start: int, about: int, phase: int) -> int:
@@ -186,6 +190,9 @@ fn step(state: int, table: int, start: int, about: int, phase: int) -> int:
         machine.discard(first, machine.get(state, wordsAt + 1), more)
     elif kind == storing:
         machine.spill(joined(first, more), machine.get(state, wordsAt + 1), size)
+    elif kind == marking:
+        missing = noRoom if machine.get(state, whyOf) == noStack else 0
+        machine.spill(joined(first, more), joined(machine.get(state, wordsAt + 1), missing), 8)
     else:
         machine.put(state, nextAnswerAt + more, first)
     return clip(at)
@@ -209,7 +216,7 @@ fn mean(state: int, start: int, form: int, n: int, next: int) -> int:
         return joined(next, start)
     return next
 
-# Leaves on the stack of the task what it needs to go on, as leave() does.
+# Leaves on the stack of the coroutine what it needs to go on, as leave() does.
 fn land(state: int):
     victim = machine.get(state, recordOf)
     top = machine.get(state, nowAt + stackOf)

@@ -49,10 +49,10 @@ impl ask(place: Bytes, data: Bytes) -> bool:
 			"use std.net\nuse std.outside\n\nimpl ask(place: Bytes, n: int) -> int:\n    for i in range(n):\n        invariant outside.dials(acts) <= i\n        c = net.dial(place)\n        d = net.dial(place)\n    return 1\n", "unproved"},
 		{"a function that does not say what it does", quiet,
 			"use std.net\n\nimpl ask(place: Bytes) -> int:\n    return tried(place)\n\nfn tried(place: Bytes) -> int:\n    return 1 if net.dial(place) is Ok else 0\n", "unproved"},
-		{"a task", quiet,
-			"use std.net\n\nimpl ask(place: Bytes) -> int:\n    t = start tried(place)\n    return t.wait()\n\nfn tried(place: Bytes) -> int:\n    return 1 if net.dial(place) is Ok else 0\n", "unproved"},
-		{"a task that says so", "use std.outside\n\nfn ask(place: Bytes) -> int:\n    ensure acts == [outside.Began]\n",
-			"use std.net\n\nimpl ask(place: Bytes) -> int:\n    t = start tried(place)\n    return t.wait()\n\nfn tried(place: Bytes) -> int:\n    return 1 if net.dial(place) is Ok else 0\n", ""},
+		{"a coroutine", quiet,
+			"use std.net\n\nimpl ask(place: Bytes) -> int:\n    t = spawn tried(place)\n    return t.wait()\n\nfn tried(place: Bytes) -> int:\n    return 1 if net.dial(place) is Ok else 0\n", "unproved"},
+		{"a coroutine that says so", "use std.outside\n\nfn ask(place: Bytes) -> int:\n    ensure acts == [outside.Began]\n",
+			"use std.net\n\nimpl ask(place: Bytes) -> int:\n    t = spawn tried(place)\n    return t.wait()\n\nfn tried(place: Bytes) -> int:\n    return 1 if net.dial(place) is Ok else 0\n", ""},
 		{"many calls at once", quiet,
 			"use std.net\n\nimpl ask(place: Bytes) -> int:\n    made = [parallel tried(i) for i in range(3)]\n    return len(made)\n\nfn tried(i: int) -> int:\n    return 1 if net.dial(\"a:1\") is Ok else 0\n", "parallel"},
 		{"an interface that does not tell", quiet,
@@ -92,7 +92,7 @@ func TestStdTellsOfWhatItDoes(t *testing.T) {
 	// the system, such as the keys that it trusts, and what a program shows at its end.
 	apart := []string{"std/log", "std/log/slog", "std/os/exec", "std/os/signal", "std/time", "std/net", "std/internal/entry"}
 	for _, m := range std.Modules() {
-		if m == "std.syscall" || strings.HasPrefix(m, "std.internal.tasks") {
+		if m == "std.syscall" || strings.HasPrefix(m, "std.internal.coroutines") {
 			continue
 		}
 		t.Run(m, func(t *testing.T) {

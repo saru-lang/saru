@@ -80,7 +80,7 @@ impl main(n: int) -> Bytes:
     out.push(' ')
     out.append(why(sound.open("no sound at all")))
     out.push(' ')
-    other = start aside()
+    other = spawn aside()
     out.append(other.wait())
     return out
 `

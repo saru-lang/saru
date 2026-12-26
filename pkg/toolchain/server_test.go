@@ -83,7 +83,7 @@ fn run(idle: int, read: int, write: int) -> int:
             out.push('\n')
             done = syscall.put(1, out)
             seen, all_ = channel[int](100)
-            t = start total(all_, l)
+            t = spawn total(all_, l)
             all_.close()
             http.serveWithin(l, Site(seen), http.Limits(idle, read, write))
             return t.wait()

@@ -1,55 +1,54 @@
 use std.internal.machine
 
-# Every processor has a worker, a thread that runs one task after another. A
-# task that waits for one that is not done leaves its stack, and its worker goes
-# on with another task. Whoever ends a task goes on with the one that waits for
-# it.
+# Every processor has a worker, a thread that runs one coroutine after another.
+# A coroutine that waits for one that is not done leaves its stack, and its
+# worker goes on with another coroutine. Whoever ends a coroutine goes on with
+# the one that waits for it.
 #
 # How each step is safe when others run at the same time:
 #
-# - A task that has not begun is in the queue of one worker, its home. Only who
+# - A coroutine that has not begun is in the queue of one worker, its home. Only who
 #   holds the lock of that queue takes it out, so one thread runs it.
-# - The state goes from begun to done, or from begun to the task that waits and
+# - The state goes from begun to done, or from begun to the coroutine that waits and
 #   then to done. Both changes are atomic, and either side sees what the other
 #   did first. After done nobody but the one that waits touches the record,
 #   which that one frees.
-# - A task that leaves is announced only by the loop of its worker, on another
+# - A coroutine that leaves is announced only by the loop of its worker, on another
 #   stack. So nobody can go on with a stack that is still in use.
-# - A task that has left can go on on another thread. So nothing that belongs to
+# - A coroutine that has left can go on on another thread. So nothing that belongs to
 #   the thread is kept over leave().
 # - Who adds work first makes it visible and then looks for sleepers. Who goes
 #   to sleep first says so and then looks for work. One of them sees the other.
-# - A task that keeps its processor while others wait is cut: it leaves in the
+# - A coroutine that keeps its processor while others wait is cut: it leaves in the
 #   middle of its code, but never in that of the scheduler or the runtime. So it
 #   holds no lock then, and nothing that belongs to the thread.
 
 const ever = 9223372036854775807
 
-# The words of the record of a task. The arguments, and later the results,
+# The words of the record of a coroutine. The arguments, and later the results,
 # follow them.
 const stateAt = 0
 const nextAt = 1
 const previousAt = 2
 const homeAt = 3
-const codeAt = 4  # 0 for a task that has left its stack
+const codeAt = 4  # 0 for a coroutine that has left its stack
 const sizeAt = 5  # a multiple of 8, and these
 
-# What the size says besides, in a program with guarded tasks: that the task
-# failed, that who started it belongs to a guarded one, and that it is one itself.
+# What the size says besides, in a program where coroutines fail alone: that the
+# coroutine failed, and that it was the stack that had no room.
 const hasFailed = 1
-const isWithin = 2
-const isGuarded = 4
+const noRoom = 2
 
 const queued = 0
 const begun = 1
 const done = 2
 
-# The record of a task that has a stack lies at the top of that, and begins like
-# the other one.
+# The record of a coroutine that has a stack lies at the top of that, and begins
+# like the other one.
 const placeAt = 5  # where to go on
 const blockAt = 6
 const bytesAt = 7  # how large the block is, or 0 for one of the large stacks
-const taskAt = 8
+const coroutineAt = 8
 const pinAt = 9  # the only worker that may go on with it, or 0
 const recordSize = 80
 
@@ -58,23 +57,23 @@ const lockAt = 0
 const headAt = 1
 const tailAt = 2
 const lengthAt = 3
-const addedAt = 4  # how many tasks ever came to the queue
+const addedAt = 4  # how many coroutines ever came to the queue
 # What only the worker uses.
 const runningAt = 32
 const awaitedAt = 33
-const childAt = 34  # a task to begin while another one waits for it
+const childAt = 34  # a coroutine to begin while another one waits for it
 const stackAt = 35  # a large one to use again
 const allAt = 36
-const aloneAt = 37  # 1 for a thread that belongs to one task at a time, and guards
+const aloneAt = 37  # 1 for a thread that belongs to one coroutine at a time, and guards
 const awayAt = 38  # 1 during a call of the system that may take long
-const seenAt = 39  # the task that the guard has seen there
+const seenAt = 39  # the coroutine that the guard has seen there
 # The next two words belong to std.internal.machine, and so do those from 128 on.
 
 # What others change seldom.
 const asleepAt = 64
 const belowAt = 65  # the next one of those that sleep
 const peerAt = 66  # the next one of all
-const giftAt = 67  # the task for a thread that belongs to it
+const giftAt = 67  # the coroutine for a thread that belongs to it
 
 # The words that all workers share.
 const seatsAt = 32  # how many more workers may be awake
@@ -86,17 +85,17 @@ const unusedAt = 37  # stacks that nobody had yet
 const unusedEndAt = 38
 const crewAt = 39  # how many workers there may be
 const fullAt = 40  # 1 when the system gives no more threads
-const alonesAt = 41  # threads that wait for a task of their own
+const alonesAt = 41  # threads that wait for a coroutine of their own
 const outsideAt = 42  # how many calls of the system are under way that may take long
-const engagedAt = 43  # how much the threads that belong to one task have to do
+const engagedAt = 43  # how much the threads that belong to one coroutine have to do
 const queueAt = 48  # of the system, or 0
 const bellAt = 49
-const watchedAt = 50  # how many tasks wait for the system or for a time
+const watchedAt = 50  # how many coroutines wait for the system or for a time
 const pollingAt = 51  # 1 while a worker asks the queue
 const pollerAt = 52  # the worker that sleeps there
 const eventsAt = 53
 const timesAt = 54  # what keeps the times, see waits.sa
-const sharedAt = 55  # the queue for tasks from elsewhere, which is like that of a worker
+const sharedAt = 55  # the queue for coroutines from elsewhere, which is like that of a worker
 const filesAt = 56  # the wait of each file that the queue watches, or 0
 const socketsAt = 57  # what sockets.sa keeps for each
 const mostAt = 58  # the largest number of a socket that ever waited
@@ -113,7 +112,7 @@ const stackLast = 1048575  # the last word
 const pageSize = 65536
 const watching = 2
 const watch = 2000  # microseconds
-const turns = 5  # how many times that a task may run while others wait
+const turns = 5  # how many times that a coroutine may run while others wait
 const patience = 40  # microseconds to look for work before a thread sleeps
 
 fn hold(at: int):
@@ -130,7 +129,7 @@ fn hold(at: int):
 fn release(at: int):
     machine.release(at, lockAt, 0)
 
-# Adds a task to the end of the queue of a worker.
+# Adds a coroutine to the end of the queue of a worker.
 fn push(worker: int, t: int):
     machine.put(t, nextAt, 0)
     machine.put(t, homeAt, worker)
@@ -146,7 +145,7 @@ fn push(worker: int, t: int):
     machine.count(worker, addedAt, 1)
     release(worker)
 
-# Takes a task out of the queue of a worker, whose lock the caller holds.
+# Takes a coroutine out of the queue of a worker, whose lock the caller holds.
 fn unlink(worker: int, t: int):
     after = machine.get(t, nextAt)
     before = machine.get(t, previousAt)
@@ -162,7 +161,7 @@ fn unlink(worker: int, t: int):
     if machine.get(t, codeAt) != 0:
         machine.put(t, stateAt, begun)
 
-# Gives the oldest task of the worker's own queue, or 0.
+# Gives the oldest coroutine of the worker's own queue, or 0.
 fn oldest(worker: int) -> int:
     if machine.observe(worker, lengthAt) == 0:
         return 0
@@ -173,20 +172,12 @@ fn oldest(worker: int) -> int:
     release(worker)
     return t
 
-impl start(task: int):
-    within(task)
+impl start(coroutine: int):
     worker = machine.self()
     shared = machine.get(worker, allAt)
-    machine.put(task, stateAt, queued)
-    push(machine.get(shared, sharedAt) if machine.get(worker, aloneAt) != 0 else worker, task)
+    machine.put(coroutine, stateAt, queued)
+    push(machine.get(shared, sharedAt) if machine.get(worker, aloneAt) != 0 else worker, coroutine)
     call(shared)
-
-# A task that a guarded one starts does not end the program either. Whoever waits
-# for it fails with it.
-fn within(task: int):
-    if guards:
-        if machine.end() & inGuarded != 0 and machine.get(task, sizeAt) & isWithin == 0:
-            machine.count(task, sizeAt, isWithin)
 
 # Wakes a worker if there is one for whom there may be work. If all are awake, the
 # guard sees to it that none keeps others waiting.
@@ -240,45 +231,42 @@ fn newWorker(shared: int) -> int:
     machine.put(worker, allAt, shared)
     return worker
 
-impl wait(task: int) -> int:
+impl wait(coroutine: int) -> int:
     while true:
-        now = machine.observe(task, stateAt)
+        now = machine.observe(coroutine, stateAt)
         if now == done:
             break
         if now == begun:
-            leave(task, 0)
+            leave(coroutine, 0)
             break
-        if claim(task):
+        if claim(coroutine):
             if libraries and machine.get(machine.self(), aloneAt) != 0:
-                # The thread of main has windows, which no other task may have.
-                alone(task)
-                leave(task, 0)
+                # The thread of main has windows, which no other coroutine may
+                # have.
+                alone(coroutine)
+                leave(coroutine, 0)
                 break
-            # A guarded one has a stack of its own, which says so.
-            if fits(task) and not (guards and machine.get(task, sizeAt) & isGuarded != 0):
-                machine.run(machine.get(task, codeAt), task)
+            # The stack of main does not say that what fails there fails alone.
+            if fits(coroutine) and not (guards and machine.end() & failsAlone == 0):
+                machine.run(machine.get(coroutine, codeAt), coroutine)
             else:
-                leave(task, task)
+                leave(coroutine, coroutine)
             break
-    return machine.get(task, sizeAt)
+    return machine.get(coroutine, sizeAt)
 
 impl sweep(at: int, n: int) -> int:
     mut left = 0
     for i in range(n):
         invariant 0 <= left and left <= i
-        task = machine.get(at, i)
-        # One that failed stays for who waits for it.
-        size = machine.get(task, sizeAt) if machine.observe(task, stateAt) == done else hasFailed
-        if not guards and size != hasFailed:
-            machine.free(task, size)
-        elif guards and size & hasFailed == 0:
-            machine.free(task, size - (size & 7))
+        coroutine = machine.get(at, i)
+        if machine.observe(coroutine, stateAt) == done:
+            machine.free(coroutine, machine.get(coroutine, sizeAt))
         else:
-            machine.put(at, left, task)
+            machine.put(at, left, coroutine)
             left += 1
     return left
 
-# Takes a task out of its queue, if it is still in one.
+# Takes a coroutine out of its queue, if it is still in one.
 fn claim(t: int) -> bool:
     worker = machine.observe(t, homeAt)
     hold(worker)
@@ -288,16 +276,16 @@ fn claim(t: int) -> bool:
     release(worker)
     return mine
 
-# Whether the stack at hand has room for a task. The word before its code says
-# how many bytes it needs, or 0 if nobody knows.
+# Whether the stack at hand has room for a coroutine. The word before its code
+# says how many bytes it needs, or 0 if nobody knows.
 fn fits(t: int) -> bool:
     need = machine.get(machine.get(t, codeAt), -1)
     if need <= 0 or need > stackSpare:
         return machine.end() % 2 == 0 and machine.room() > stackSpare
     return machine.room() >= need
 
-# Lets the worker do something else until a task is done, which may be to do
-# that task.
+# Lets the worker do something else until a coroutine is done, which may be to
+# do that coroutine.
 fn leave(t: int, begin: int):
     worker = machine.self()
     machine.put(worker, awaitedAt, t)
@@ -362,7 +350,7 @@ fn loop(shared: int, worker: int, begin: int):
             t = seek(shared, worker, false, false)
 
 # Now and then a worker that has enough to do also takes what comes from the
-# system and from threads that belong to one task.
+# system and from threads that belong to one coroutine.
 fn lookAround(shared: int, worker: int, t: int) -> int:
     mut out = t
     if machine.observe(shared, watchedAt) > 0:
@@ -380,7 +368,7 @@ fn lookAround(shared: int, worker: int, t: int) -> int:
         out = steal(machine.get(shared, sharedAt))
     return out
 
-# Gives a task for which the system has something, or 0.
+# Gives a coroutine for which the system has something, or 0.
 fn ask(shared: int, worker: int) -> int:
     if machine.observe(shared, watchedAt) <= 0 or machine.swap(shared, pollingAt, 1) != 0:
         return 0
@@ -388,7 +376,7 @@ fn ask(shared: int, worker: int) -> int:
     machine.release(shared, pollingAt, 0)
     return ready
 
-# Says who goes on with a task that waited: the worker at hand if it is the
+# Says who goes on with a coroutine that waited: the worker at hand if it is the
 # result, or another one if that is 0.
 fn hand(shared: int, worker: int, t: int) -> int:
     pin = machine.get(t, pinAt)
@@ -404,16 +392,15 @@ fn hand(shared: int, worker: int, t: int) -> int:
         knock(pin)
     return 0
 
-# Wakes a thread that belongs to one task.
+# Wakes a thread that belongs to one coroutine.
 fn knock(worker: int):
     if machine.swap(worker, asleepAt, 0) == 1:
         machine.wake(worker, asleepAt)
 
-# Starts a task that has a thread of its own.
-impl alone(task: int):
-    within(task)
+# Starts a coroutine on a thread that nobody else uses meanwhile.
+fn alone(coroutine: int):
     shared = machine.get(machine.self(), allAt)
-    machine.put(task, stateAt, begun)
+    machine.put(coroutine, stateAt, begun)
     if channels:
         before = machine.add(shared, engagedAt, 1)
     hold(shared)
@@ -421,20 +408,20 @@ impl alone(task: int):
     if idle != 0:
         machine.put(shared, alonesAt, machine.get(idle, belowAt))
         release(shared)
-        machine.release(idle, giftAt, task)
+        machine.release(idle, giftAt, coroutine)
         knock(idle)
         return
     release(shared)
     worker = newWorker(shared)
     machine.put(worker, aloneAt, 1)
-    machine.put(worker, giftAt, task)
+    machine.put(worker, giftAt, coroutine)
     if machine.hire(worker) != 0:
         if channels:
             before = machine.add(shared, engagedAt, -1)
-        start(task)  # without a thread it runs like any other
+        start(coroutine)  # without a thread it runs like any other
 
-# What a thread does that belongs to one task at a time. Nobody else takes tasks
-# from its queue, where only its own one comes when it can go on.
+# What a thread does that belongs to one coroutine at a time. Nobody else takes
+# coroutines from its queue, where only its own one comes when it can go on.
 fn serve(shared: int, worker: int):
     ensure false
     mut t = 0
@@ -467,8 +454,8 @@ fn doze(worker: int):
             return
         machine.sleep(worker, asleepAt, 1)
 
-# Runs a task until it is done or leaves its stack. The result is the one to go
-# on with, or 0.
+# Runs a coroutine until it is done or leaves its stack. The result is the one
+# to go on with, or 0.
 fn work(shared: int, worker: int, t: int) -> int:
     mut place = 0
     if machine.get(t, codeAt) == 0:
@@ -485,7 +472,7 @@ fn work(shared: int, worker: int, t: int) -> int:
             place = bury(shared, worker, machine.get(worker, runningAt))
     record = machine.get(worker, runningAt)
     if place == 0:
-        ended = machine.get(record, taskAt)
+        ended = machine.get(record, coroutineAt)
         victim = machine.get(record, stateAt)
         dismiss(shared, worker, record)
         machine.put(worker, runningAt, 0)
@@ -505,19 +492,20 @@ fn work(shared: int, worker: int, t: int) -> int:
         return 0
     return record
 
-# Puts a task that was cut behind all others. The result is one that waits for the
-# system, whose time has come, or 0.
+# Puts a coroutine that was cut behind all others. The result is one that waits
+# for the system, whose time has come, or 0.
 fn postpone(shared: int, worker: int, record: int) -> int:
     machine.put(record, placeAt, machine.parted())
     machine.put(worker, runningAt, 0)
     push(machine.get(shared, sharedAt), record)
     return ask(shared, worker)
 
-# Runs a task on a stack of its own.
+# Runs a coroutine on a stack of its own.
 fn launch(shared: int, worker: int, t: int) -> int:
     main = machine.get(t, codeAt)
     need = machine.get(main, -1)
-    also = inGuarded if guards and machine.get(t, sizeAt) & (isWithin | isGuarded) != 0 else 0
+    # Only the program itself has no size.
+    also = failsAlone if guards and machine.get(t, sizeAt) != 0 else 0
     if need <= 0 or need > stackSpare:
         block = large(shared, worker)
         return enter(worker, t, main, block, 0, block + stackSize - recordSize, block + stackSpare + also)
@@ -529,7 +517,7 @@ fn enter(worker: int, t: int, main: int, block: int, bytes: int, record: int, bo
     machine.put(record, codeAt, 0)
     machine.put(record, blockAt, block)
     machine.put(record, bytesAt, bytes)
-    machine.put(record, taskAt, t)
+    machine.put(record, coroutineAt, t)
     machine.put(record, pinAt, worker if machine.get(worker, aloneAt) != 0 else 0)
     machine.put(worker, runningAt, record)
     return machine.enter(main, t, record, bottom)
@@ -569,9 +557,9 @@ fn large(shared: int, worker: int) -> int:
     release(shared)
     return block
 
-# Finds a task for a worker that has none. It looks for a while and then sleeps
-# until there is one. counted says that it is one of those that seek, and tired
-# that it sleeps first.
+# Finds a coroutine for a worker that has none. It looks for a while and then
+# sleeps until there is one. counted says that it is one of those that seek, and
+# tired that it sleeps first.
 fn seek(shared: int, worker: int, counted: bool, tired: bool) -> int:
     mut seeking = counted
     for n in range(ever):
@@ -621,19 +609,19 @@ fn seek(shared: int, worker: int, counted: bool, tired: bool) -> int:
             seeking = true
     return 0
 
-# A worker has found a task, so it does not seek any more. If it was the last
-# one to do so, another one has to look for what else there is.
+# A worker has found a coroutine, so it does not seek any more. If it was the
+# last one to do so, another one has to look for what else there is.
 fn found(shared: int, seeking: bool):
     if seeking:
         seekers(shared, -1)
     offer(shared)
 
-# A worker that got a task from the queue of the system soon asks again, so none
-# is woken for that. But the task may take long, or the worker finds others. For
-# this there is a guard, a thread that looks now and then whether somebody has
-# asked, as long as nobody does. It also cuts a task that runs for long while
-# others wait: at once if they wait for the system, which nobody asks, and after
-# some turns if they wait for a processor.
+# A worker that got a coroutine from the queue of the system soon asks again, so
+# none is woken for that. But the coroutine may take long, or the worker finds
+# others. For this there is a guard, a thread that looks now and then whether
+# somebody has asked, as long as nobody does. It also cuts a coroutine that runs
+# for long while others wait: at once if they wait for the system, which nobody
+# asks, and after some turns if they wait for a processor.
 fn guard(shared: int):
     ensure false
     mut last = 0
@@ -658,7 +646,7 @@ fn guard(shared: int):
                     machine.sleep(shared, alertAt, 0)
         last = asked
 
-# Cuts the tasks that already ran when the guard looked the last time.
+# Cuts the coroutines that already ran when the guard looked the last time.
 fn cutLong(shared: int):
     mut worker = machine.observe(shared, firstAt)
     while true:
@@ -673,7 +661,7 @@ fn cutLong(shared: int):
         machine.put(worker, seenAt, t)
         worker = machine.get(worker, peerAt)
 
-# Says that nobody asks the system for the tasks that wait for it.
+# Says that nobody asks the system for the coroutines that wait for it.
 fn alert(shared: int):
     if machine.observe(shared, alertAt) != 0 or machine.swap(shared, alertAt, 1) != 0:
         return
@@ -690,11 +678,11 @@ fn alert(shared: int):
             rouse(shared)
         machine.put(shared, fullAt, 1)
 
-# Whether tasks wait for the system and no worker asks for them.
+# Whether coroutines wait for the system and no worker asks for them.
 fn unasked(shared: int) -> bool:
     return machine.observe(shared, watchedAt) > 0 and machine.observe(shared, pollingAt) == 0
 
-# Looks once for a task, or for a while if patient.
+# Looks once for a coroutine, or for a while if patient.
 fn search(shared: int, worker: int, patient: bool) -> int:
     until = machine.clock() + patience
     while true:
@@ -704,7 +692,7 @@ fn search(shared: int, worker: int, patient: bool) -> int:
         for k in range(30):
             machine.pause()
 
-# Whether a task is in any queue.
+# Whether a coroutine is in any queue.
 fn waiting(shared: int) -> bool:
     mut worker = machine.observe(shared, firstAt)
     while true:
@@ -727,7 +715,7 @@ fn rob(shared: int, worker: int) -> int:
             return t
         victim = machine.get(victim, peerAt)
 
-# Takes the oldest task that another worker has not begun.
+# Takes the oldest coroutine that another worker has not begun.
 fn steal(victim: int) -> int:
     length = machine.observe(victim, lengthAt)
     if length == 0:

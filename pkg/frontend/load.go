@@ -150,9 +150,9 @@ func load(root *Package, lib Library, proofs map[string]bool, called string) (pr
 	if root.Path == bitsPath {
 		c.prog.Bits = ""
 	}
-	c.prog.Tasks = inner + "tasks."
-	if root.Path == tasksPath {
-		c.prog.Tasks = ""
+	c.prog.Coroutines = inner + "coroutines."
+	if root.Path == coroutinesPath {
+		c.prog.Coroutines = ""
 	}
 	names := map[string]int{"bits": 1, "syscall": 1}
 	for i := 0; i < len(order); i++ {
@@ -163,7 +163,7 @@ func load(root *Package, lib Library, proofs map[string]bool, called string) (pr
 			}
 			pkg, path, found := order[i].pkg.find(u.text, lib)
 			mine := pkg == order[i].pkg || order[i].std() && (pkg == nil || pkg.Std)
-			if !mine && !strings.HasPrefix(short, tasksUse) && slices.Contains(strings.Split(u.text, "/"), "internal") {
+			if !mine && !strings.HasPrefix(short, coroutinesUse) && slices.Contains(strings.Split(u.text, "/"), "internal") {
 				core.Fail(u.pos, "internal", "%s is only for the package that it belongs to", strings.ReplaceAll(u.text, "/", "."))
 			}
 			if m := c.mods[path]; m != nil {
@@ -179,9 +179,9 @@ func load(root *Package, lib Library, proofs map[string]bool, called string) (pr
 				m.prefix = "bits"
 			} else if path == "std/syscall" {
 				m.prefix = "syscall"
-			} else if path == tasksPath || path == machinePath || path == entryPath {
+			} else if path == coroutinesPath || path == machinePath || path == entryPath {
 				m.prefix = inner + path[strings.LastIndexByte(path, '/')+1:]
-			} else if name := strings.TrimPrefix(short, tasksUse); names[name] == 0 {
+			} else if name := strings.TrimPrefix(short, coroutinesUse); names[name] == 0 {
 				names[name], m.prefix = 1, name
 			} else {
 				names[name]++
@@ -455,8 +455,8 @@ func (c *checker) settle(pos core.Pos, ps []core.Param) []core.Param {
 	for i, p := range ps {
 		switch k := p.Type.Kind; {
 		case p.Ghost:
-		case p.Mode == unsettled && k == core.Task:
-			core.Fail(pos, "task", "%s holds a task, so write take before it", p.Name)
+		case p.Mode == unsettled && k == core.Coroutine:
+			core.Fail(pos, "coroutine", "%s holds a coroutine, so write take before it", p.Name)
 		case p.Mode == unsettled && k == core.Vec:
 			p.Mode, p.Type = core.Ref, &core.Type{Kind: core.Slice, Elem: p.Type.Elem}
 			p.Private = true // the parameter was declared as a sequence, not as a view

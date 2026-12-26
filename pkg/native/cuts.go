@@ -2,23 +2,23 @@ package native
 
 import "github.com/saru-lang/saru/pkg/ir"
 
-// A task that keeps its processor for long while others wait is cut: its thread
+// A coroutine that keeps its processor for long while others wait is cut: its thread
 // gets a signal, whose handler writes down all registers and sends the thread
-// back to the loop of its worker, as if the task had left. To go on with it, on
+// back to the loop of its worker, as if the coroutine had left. To go on with it, on
 // any thread, the worker sends itself the same signal, and the handler puts all
-// registers back. So a task pays nothing for this until it is cut.
+// registers back. So a coroutine pays nothing for this until it is cut.
 //
 // What belongs to a thread, such as its heap, must not change hands half done.
 // Only the scheduler and the runtime work on that. So the code of the functions
 // that the scheduler uses comes first in the program and the runtime last, and
-// a task is cut only in what lies between.
+// a coroutine is cut only in what lies between.
 const (
 	cutAt   = 128 // where in the page of a worker the registers are, in words
 	cutSize = 128 // and how many words they have there
 	cutHead = keptWords + 2
 	nudged  = 40 // the word of a worker that says that it is to cut
 	named   = 41 // and that with what the system calls its thread
-	cut     = 1  // what the loop gets from a task that was cut
+	cut     = 1  // what the loop gets from a coroutine that was cut
 
 	// The labels around the code where that can happen.
 	firstOf = "what can be cut"
@@ -29,8 +29,8 @@ const (
 // words from what Interrupted leaves in register 2.
 type Moment struct {
 	Result, Program, Thread int // register 0, the place in the program, and register 28
-	// Words lists what else belongs to a task, each with its first word and how
-	// many there are.
+	// Words lists what else belongs to a coroutine, each with its first word
+	// and how many there are.
 	Words [][2]int
 }
 
@@ -44,7 +44,7 @@ func (c *Compiler) sigCut() uint64 {
 // ordered puts the functions that the scheduler uses ahead of the others, and
 // says how many they are.
 func (c *Compiler) ordered(funcs []*ir.Func) ([]*ir.Func, int) {
-	if !c.Tasked {
+	if !c.HasCoroutines {
 		return funcs, 0
 	}
 	used := map[string]bool{}
@@ -86,9 +86,10 @@ func init() {
 		c.Load(1, c.sigCut())
 		c.System(SysTell)
 	}
-	// parted moves the registers of a task from the page of the worker to memory
-	// of their own. Ahead of them it leaves what a task has on its stack that has
-	// left, so that resume, which knows no difference, goes to revive.
+	// parted moves the registers of a coroutine from the page of the worker to
+	// memory of their own. Ahead of them it leaves what a coroutine has on its
+	// stack that has left, so that resume, which knows no difference, goes to
+	// revive.
 	parts[machine+"parted"] = func(c *Compiler) {
 		c.Subi(SP, SP, 16)
 		c.Str(Link, SP, 0)
@@ -109,9 +110,9 @@ func init() {
 	}
 }
 
-// revive goes on with a task that was cut. The stack at hand is what parted
-// made, and that of the loop is free. The signal may come a little later than
-// the call returns.
+// revive goes on with a coroutine that was cut. The stack at hand is what
+// parted made, and that of the loop is free. The signal may come a little later
+// than the call returns.
 func (c *Compiler) revive() {
 	c.Label("revive")
 	c.Addi(1, SP, 0)
@@ -174,8 +175,8 @@ func (c *Compiler) cutter() {
 	c.Ret()
 }
 
-// exchange moves the registers of a task to the page of the worker at register
-// 4 if out, and else from there. The state of the heap is at 5.
+// exchange moves the registers of a coroutine to the page of the worker at
+// register 4 if out, and else from there. The state of the heap is at 5.
 func (c *Compiler) exchange(m Moment, out bool) {
 	c.Addi(4, 4, 8*cutAt)
 	at := 0
@@ -198,6 +199,6 @@ func (c *Compiler) exchange(m Moment, out bool) {
 	some(5, [2]int{c.ExtraAt(), c.Extra})
 	at = c.Floating(at, out)
 	if at > cutSize {
-		panic("a task has more registers than there is room for")
+		panic("a coroutine has more registers than there is room for")
 	}
 }

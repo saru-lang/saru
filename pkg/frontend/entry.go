@@ -12,7 +12,7 @@ const (
 	EntryFile = "main.sa"
 	EntryName = "main"
 
-	entryUse  = tasksUse + "entry"
+	entryUse  = coroutinesUse + "entry"
 	entryPath = "std/internal/entry"
 	begin     = inner + "begin"
 )

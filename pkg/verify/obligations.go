@@ -593,7 +593,7 @@ func (g *gen) block(b []*core.Stmt, st *state, then func(*state)) {
 			rest(st)
 			return
 		}
-		if s.Expr.Type.Kind == core.Task && s.Place.Kind == core.Var {
+		if s.Expr.Type.Kind == core.Coroutine && s.Place.Kind == core.Var {
 			g.give(st, s.Place.Name, s.Expr)
 			rest(st)
 			return

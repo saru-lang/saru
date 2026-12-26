@@ -1,5 +1,5 @@
-// Command tasks compares tasks and channels with those of Go:
-// go run ./bench/tasks [name ...]
+// Command coroutines compares coroutines and channels with those of Go:
+// go run ./bench/coroutines [name ...]
 package main
 
 import (
@@ -39,21 +39,21 @@ func run(exe string, args ...string) result {
 
 func must(err error) {
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tasks:", err)
+		fmt.Fprintln(os.Stderr, "coroutines:", err)
 		os.Exit(1)
 	}
 }
 
 func main() {
-	dir, err := os.MkdirTemp("", "saru-tasks")
+	dir, err := os.MkdirTemp("", "saru-coroutines")
 	must(err)
 	defer os.RemoveAll(dir)
 	golang := filepath.Join(dir, "go")
-	out, err := exec.Command("go", "build", "-o", golang, "./bench/tasks/go").CombinedOutput()
+	out, err := exec.Command("go", "build", "-o", golang, "./bench/coroutines/go").CombinedOutput()
 	if err != nil {
 		must(fmt.Errorf("%w\n%s", err, out))
 	}
-	fmt.Println("| Tasks | Saru | Go | Processor time in Saru | Go | Memory in Saru | Go |")
+	fmt.Println("| Coroutines | Saru | Go | Processor time in Saru | Go | Memory in Saru | Go |")
 	fmt.Println("| --- | --- | --- | --- | --- | --- | --- |")
 	for _, t := range []struct{ name, n string }{
 		{"single", "1000000"}, {"many", "1000000"}, {"tree", "32"}, {"chain", "100000"}, {"naps", "100000"},
@@ -65,7 +65,7 @@ func main() {
 		}
 		args := strings.Fields(t.n)
 		exe := filepath.Join(dir, t.name)
-		r, err := toolchain.Build("bench/tasks/saru", t.name, exe, native.Options{Target: toolchain.Host()})
+		r, err := toolchain.Build("bench/coroutines/saru", t.name, exe, native.Options{Target: toolchain.Host()})
 		must(err)
 		if !r.OK {
 			must(fmt.Errorf("%s: %v", t.name, r.Diagnostics[0]))

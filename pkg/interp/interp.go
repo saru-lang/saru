@@ -345,7 +345,7 @@ func sound(prog *core.Program, v *Value, t *core.Type) (ok bool) {
 		return false
 	}
 	switch {
-	case t.Kind == core.Task || t.Kind == core.Lent:
+	case t.Kind == core.Coroutine || t.Kind == core.Lent:
 		return sound(prog, v, t.Elem)
 	case t.IsSeq():
 		for _, p := range v.Parts {

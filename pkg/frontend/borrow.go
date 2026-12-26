@@ -62,8 +62,8 @@ type tracker struct {
 	// that a match lets a variable stand for.
 	views map[string]sources
 	base  map[string]sources
-	// tasks says what is lent to the tasks in a variable.
-	tasks map[string]sources
+	// coroutines says what is lent to the coroutines in a variable.
+	coroutines map[string]sources
 	// ended says why a variable can no longer be used.
 	ended  map[string]string
 	breaks []*breakPoint
@@ -82,7 +82,7 @@ func borrows(prog *core.Program, calls map[string][]string) {
 		if f.Proof || f.Extern {
 			continue
 		}
-		t := &tracker{prog: prog, calls: calls, fn: f, views: map[string]sources{}, base: map[string]sources{}, tasks: map[string]sources{}, ended: map[string]string{}}
+		t := &tracker{prog: prog, calls: calls, fn: f, views: map[string]sources{}, base: map[string]sources{}, coroutines: map[string]sources{}, ended: map[string]string{}}
 		for _, p := range f.Params {
 			switch {
 			case p.Ghost:
@@ -112,7 +112,7 @@ func borrows(prog *core.Program, calls map[string][]string) {
 
 func (t *tracker) fork() *tracker {
 	u := *t
-	u.views, u.base, u.tasks, u.ended = maps.Clone(t.views), maps.Clone(t.base), maps.Clone(t.tasks), maps.Clone(t.ended)
+	u.views, u.base, u.coroutines, u.ended = maps.Clone(t.views), maps.Clone(t.base), maps.Clone(t.coroutines), maps.Clone(t.ended)
 	return &u
 }
 
@@ -128,9 +128,9 @@ func (t *tracker) join(u *tracker) (news bool) {
 			}
 		}
 	}
-	for n, s := range u.tasks {
-		if old := t.tasks[n]; len(old.add(s)) > len(old) {
-			t.tasks[n] = old.add(s)
+	for n, s := range u.coroutines {
+		if old := t.coroutines[n]; len(old.add(s)) > len(old) {
+			t.coroutines[n] = old.add(s)
 			news = true
 		}
 	}
@@ -144,7 +144,7 @@ func (t *tracker) join(u *tracker) (news bool) {
 }
 
 func (t *tracker) become(u *tracker) {
-	t.views, t.base, t.tasks, t.ended = u.views, u.base, u.tasks, u.ended
+	t.views, t.base, t.coroutines, t.ended = u.views, u.base, u.coroutines, u.ended
 }
 
 func (t *tracker) local(name string) core.Param { return t.fn.Locals[name] }
@@ -265,7 +265,7 @@ func (t *tracker) held(e *core.Expr) sources {
 		var out sources
 		for i, p := range t.prog.Fn(e.Args[0].Name).Params {
 			if p.Type.IsEnd() {
-				continue // the task has it like the variable, however long that lives
+				continue // the coroutine has it like the variable, however long that lives
 			}
 			if p.Mode == core.Own || t.prog.Owns(p.Type) || t.prog.Views(p.Type) { // the rest is copied
 				out = out.add(t.read(e.Args[0].Args[i]))
@@ -273,7 +273,7 @@ func (t *tracker) held(e *core.Expr) sources {
 		}
 		return out
 	case core.Builtin:
-		if e.Name == waits {
+		if awaits(e) {
 			return t.held(e.Args[0])
 		}
 		return t.held(e.Args[0].Args[0])
@@ -349,9 +349,9 @@ func (t *tracker) walk(e *core.Expr) {
 	}
 	switch {
 	case e.Kind == core.Start:
-		t.tasks[starting] = t.tasks[starting].add(t.held(e))
+		t.coroutines[starting] = t.coroutines[starting].add(t.held(e))
 	case e.Kind == core.Var && e.Move:
-		delete(t.tasks, e.Name)
+		delete(t.coroutines, e.Name)
 		t.end(sources{{e.Name, ""}: true}, e.Pos, "was moved away")
 	case e.Kind == core.Call:
 		t.changes(e, t.prog.Fn(e.Name))
@@ -363,9 +363,9 @@ func (t *tracker) walk(e *core.Expr) {
 				core.Fail(a.Pos, "aliasing", "%s is read and changed by one call", shown(s))
 			}
 		}
-		if e.Name == "clear" && t.tasks[place.Name] != nil {
+		if e.Name == "clear" && t.coroutines[place.Name] != nil {
 			t.views[place.Name] = nil // it has waited for all of them
-			delete(t.tasks, place.Name)
+			delete(t.coroutines, place.Name)
 		}
 		h := sources(nil)
 		for _, a := range e.Args[1:] {
@@ -405,10 +405,10 @@ func (t *tracker) gain(place *core.Expr, s sources) {
 	}
 }
 
-// hold takes note of what is lent to the tasks that a variable now has.
+// hold takes note of what is lent to the coroutines that a variable now has.
 func (t *tracker) hold(n string) {
-	if p, ok := t.fn.Locals[n]; ok && p.Type.Tasks() {
-		t.tasks[n] = t.views[n]
+	if p, ok := t.fn.Locals[n]; ok && p.Type.Coroutines() {
+		t.coroutines[n] = t.views[n]
 	}
 }
 
@@ -526,11 +526,11 @@ func (t *tracker) block(b []*core.Stmt, inner map[string]bool) bool {
 func (t *tracker) stmt(s *core.Stmt, inner map[string]bool) bool {
 	free := func() {
 		for _, n := range s.Drops {
-			delete(t.tasks, n)
+			delete(t.coroutines, n)
 			t.end(sources{{n, ""}: true}, s.Pos, "was freed")
 		}
 	}
-	delete(t.tasks, starting)
+	delete(t.coroutines, starting)
 	switch s.Kind {
 	case core.Let:
 		t.walk(s.Expr)
@@ -594,14 +594,14 @@ func (t *tracker) stmt(s *core.Stmt, inner map[string]bool) bool {
 }
 
 func (t *tracker) loop(s *core.Stmt, inner map[string]bool) bool {
-	after := &breakPoint{tracker: &tracker{views: map[string]sources{}, base: maps.Clone(t.base), tasks: map[string]sources{}, ended: map[string]string{}}}
+	after := &breakPoint{tracker: &tracker{views: map[string]sources{}, base: maps.Clone(t.base), coroutines: map[string]sources{}, ended: map[string]string{}}}
 	t.breaks = append(t.breaks, after)
 	for {
-		delete(t.tasks, starting)
+		delete(t.coroutines, starting)
 		t.walk(s.Expr)
 		body := t.fork()
 		ends := body.block(s.Then, inner)
-		delete(body.tasks, starting)
+		delete(body.coroutines, starting)
 		if !ends || !t.join(body) {
 			break
 		}

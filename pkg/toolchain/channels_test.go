@@ -69,8 +69,8 @@ fn f(inbox: Receiver[Job], ms: int) -> int:
 fn f(n: int) -> int:
     ensure 0 <= result <= 100
     out, inbox = channel[Job](16)
-    a = start tally(inbox)
-    b = start tally(inbox)
+    a = spawn tally(inbox)
+    b = spawn tally(inbox)
     feed(out, n)
     out.close()
     x = a.wait()
@@ -79,7 +79,7 @@ fn f(n: int) -> int:
 		"an owner gives an end away": `
 fn f():
     out, inbox = channel[int](0)
-    t = start keep(out)
+    t = spawn keep(out)
     x = first(inbox)`,
 		"an answer": `
 fn f(asks: Sender[Ask]) -> int:
@@ -122,8 +122,8 @@ func TestWrongChannelsAreRejected(t *testing.T) {
 		{"a view in a message", `type Look(xs: view List[int])
 fn f(out: Sender[Look]): #!
     pass`, "channel", "looks into memory"},
-		{"a task as a message", `fn f(out: Sender[Task[int]]): #!
-    pass`, "channel", "a task cannot be sent"},
+		{"a coroutine as a message", `fn f(out: Sender[Coroutine[int]]): #!
+    pass`, "channel", "a coroutine cannot be sent"},
 		{"a receiver as a message", `fn f(out: Sender[Receiver[int]]): #!
     pass`, "channel", "a Receiver cannot be sent"},
 		{"a receiver in a message", `type Box(r: Receiver[int])
@@ -171,7 +171,7 @@ fn f(out: Sender[Option[Box]]): #!
     out, inbox = channel[int](1)
     return inbox
 fn f():
-    t = start made() #!`, "task", "make the channel here and pass an end"},
+    t = spawn made() #!`, "coroutine", "make the channel here and pass an end"},
 		{"a function without a name", `fn apply(g: fn(int) -> int) -> int:
     return g(1)
 fn f(inbox: Receiver[int]) -> int:
@@ -273,8 +273,7 @@ fn hear(inbox: Receiver[Never]) -> int:
 		opened + "r = inbox.receive()\nassert r is None",
 		opened + "r = inbox.receive(5)\nassert 1 == 2",
 		opened + "r = inbox.receive(5)\nassert r is Ok",
-		opened + "t = start hear(inbox)\nassert 1 == 2",
-		opened + "t = start alone hear(inbox)\nassert 1 == 2",
+		opened + "t = spawn hear(inbox)\nassert 1 == 2",
 		opened + "x = hear(inbox)\nassert 1 == 2",
 		opened + "for x in inbox:\n    pass\nassert 1 == 2",
 		opened + "r = inbox.receive()\nout.close()\ns = inbox.receive()\nassert r == s",
@@ -287,15 +286,14 @@ fn hear(inbox: Receiver[Never]) -> int:
 			t.Errorf("this is proved:\n%s", body)
 		}
 	}
-	// hang is proved, for its loop is one that ends. A task for it says so only
-	// when it was waited for.
+	// hang is proved, for its loop is one that ends. A coroutine for it says so
+	// only when it was waited for.
 	for _, body := range []string{
-		opened + "t = start hang(inbox)\nassert 1 == 2",
-		opened + "t = start alone hang(inbox)\nassert 1 == 2",
-		opened + "mut ts = [start hang(inbox)]\nassert len(ts) == 1 and 1 == 2",
+		opened + "t = spawn hang(inbox)\nassert 1 == 2",
+		opened + "mut ts = [spawn hang(inbox)]\nassert len(ts) == 1 and 1 == 2",
 	} {
 		if prove(body) {
-			t.Errorf("a task that talks tells this before it ends:\n%s", body)
+			t.Errorf("a coroutine that talks tells this before it ends:\n%s", body)
 		}
 	}
 	if !prove("out, inbox = channel[Fine](1)\nmatch inbox.receive():\n    case Some(x):\n        assert x.n > 0\n    case None:\n        pass") {
@@ -318,7 +316,7 @@ func program(t *testing.T, code, spec, fn string) string {
 	target := tested(t)
 	exe := filepath.Join(t.TempDir(), fn)
 	for _, each := range Targets {
-		if made := tasked(t, code, spec, fn, each); each == target {
+		if made := compiled(t, code, spec, fn, each); each == target {
 			if err := writeProgram(exe, made); err != nil {
 				t.Fatal(err)
 			}
@@ -375,52 +373,43 @@ impl silence(kind: int) -> int:
     if kind == 1:
         return late(out, 0)
     if kind == 2:
-        t = start sit(inbox)
+        t = spawn sit(inbox)
         return t.wait()
     if kind == 3:
-        t = start alone sit(inbox)
-        return t.wait()
-    if kind == 4:
-        a = start sit(inbox)
-        b = start sit(inbox)
+        a = spawn sit(inbox)
+        b = spawn sit(inbox)
         r = inbox.receive(20)
         return get(inbox)
+    if kind == 4:
+        t = spawn late(out, 30)
+        return get(inbox)
     if kind == 5:
-        t = start late(out, 30)
+        t = spawn busy(out)
         return get(inbox)
     if kind == 6:
-        t = start alone late(out, 30)
-        return get(inbox)
-    if kind == 7:
-        t = start busy(out)
-        return get(inbox)
-    if kind == 8:
-        t = start alone busy(out)
-        return get(inbox)
-    if kind == 9:
         return 7 if inbox.receive(30) is Err else 0
-    if kind == 10:
-        t = start alone get(inbox)
+    if kind == 7:
+        t = spawn get(inbox)
         return 7 if out.send(1) is Ok else 0
-    if kind == 11:
-        t = start late(out, 0)
-        u = start alone late(out, 0)
+    if kind == 8:
+        t = spawn late(out, 0)
+        u = spawn late(out, 0)
         return get(inbox)
-    t = start sit(inbox)
+    t = spawn sit(inbox)
     z = time.sleep(30)
     out.close()
     return 7 + t.wait()
 `
 
-// A program in which every task waits says so and ends. One that a time, a
+// A program in which every coroutine waits says so and ends. One that a time, a
 // thread or a computation will go on with does not.
 func TestSilence(t *testing.T) {
 	exe := program(t, silence, "fn silence(kind: int) -> int:\n    ensure true\n", "silence")
-	for kind := range 13 {
+	for kind := range 10 {
 		for range 40 {
 			got, err := output(t, exe, strconv.Itoa(kind))
-			if kind < 5 {
-				if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 7 || got != "every task waits, and nothing can wake one\n" {
+			if kind < 4 {
+				if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 7 || got != "every coroutine waits, and nothing can wake one\n" {
 					t.Fatalf("%d gives %q, %v", kind, got, err)
 				}
 			} else if err != nil || got != "7\n" {
@@ -454,9 +443,9 @@ impl lonely(n: int) -> int:
     return sum
 `
 
-// A channel in a program that starts no task. Waiting with a limit may still
-// bring in another thread, and what nobody receives is freed.
-func TestChannelsWithoutTasks(t *testing.T) {
+// A channel in a program that starts no coroutine. Waiting with a limit may
+// still bring in another thread, and what nobody receives is freed.
+func TestChannelsWithoutCoroutines(t *testing.T) {
 	exe := program(t, lonely, "fn lonely(n: int) -> int:\n    ensure true\n", "lonely")
 	for range 100 {
 		if got, err := output(t, exe, "20"); err != nil || got != "60\n" {
@@ -506,11 +495,11 @@ impl twins(n: int) -> int:
 
 // Only a program that makes a channel has any of their code.
 func TestNoChannelNoCode(t *testing.T) {
-	const quiet = "fn half(n: int) -> int:\n    return n // 2\nimpl run(n: int) -> int:\n    t = start half(n)\n    return t.wait()\n"
+	const quiet = "fn half(n: int) -> int:\n    return n // 2\nimpl run(n: int) -> int:\n    t = spawn half(n)\n    return t.wait()\n"
 	const loud = quiet + "fn unused():\n    out, inbox = channel[int](1)\n    r = out.send(1)\n"
 	const spec = "fn run(n: int) -> int:\n    ensure true\n"
 	for _, each := range Targets {
-		if string(tasked(t, quiet, spec, "run", each)) != string(tasked(t, loud, spec, "run", each)) {
+		if string(compiled(t, quiet, spec, "run", each)) != string(compiled(t, loud, spec, "run", each)) {
 			t.Errorf("a channel that nobody makes is in the program for %s", each)
 		}
 	}

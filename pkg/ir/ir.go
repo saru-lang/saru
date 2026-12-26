@@ -84,7 +84,7 @@ const (
 	Udiv    // of any words, taken as numbers without a sign
 	Umod
 	Start   // the state of memory when the function starts
-	Machine // what the scheduler of tasks does with the processor, as Sym says
+	Machine // what the scheduler of coroutines does with the processor, as Sym says
 	FAdd    // the operations on floats
 	FSub
 	FMul
@@ -243,8 +243,9 @@ type Func struct {
 	Deep bool
 	// Helps says that Deep is only a guess, for code that has no name.
 	Helps bool
-	// Task says that a task begins here, whose stack may be just large enough.
-	Task bool
+	// Coroutine says that a coroutine begins here, whose stack may be just
+	// large enough.
+	Coroutine bool
 	// Area is how many bytes at the bottom of the frame Slots and what calls
 	// are given take.
 	Area int64
