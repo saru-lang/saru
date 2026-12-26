@@ -146,6 +146,9 @@ func writes(name string, pos core.Pos, args ...*core.Expr) *core.Expr {
 // asText gives a value in a text as the text or the number that is written there.
 func (c *checker) asText(e *core.Expr, machine, whole bool) (x *core.Expr, number bool) {
 	if e.Kind == core.Text {
+		if whole {
+			valid(e)
+		}
 		return e, false
 	}
 	t, bad := c.attempt(duplicate(e), machine)

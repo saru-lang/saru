@@ -189,6 +189,7 @@ type module struct {
 	uses       map[string]token      // short name to module path
 	seen       map[string]*module    // what uses names
 	embedded   map[string]bool       // the paths whose files the module has
+	hasText    bool                  // whether it declares string and char, as far as its form tells
 	language   bool                  // whether it declares what belongs to the language
 }
 
@@ -668,7 +669,11 @@ func (p *parser) use() {
 		p.out.tight(p.at)
 		p.out.tight(p.at + 1)
 		dotted = p.next().text == "." || dotted
-		short = p.name().text
+		if t.text+"/"+p.peek().text == stringPath { // whose name is that of the type
+			short = p.next().text
+		} else {
+			short = p.name().text
+		}
 		t.text += "/" + short
 	}
 	as := ""
@@ -676,6 +681,8 @@ func (p *parser) use() {
 		p.next()
 		short = p.fresh().text
 		as = " as " + short
+	} else if t.text == stringPath {
+		core.Fail(t.pos, "syntax", "string is a type, so its module needs another name here: use std::string as texts")
 	}
 	if dotted {
 		core.Fail(t.pos, "syntax", "write use %s%s; saru fmt does it by itself", usePath(t.text), as)

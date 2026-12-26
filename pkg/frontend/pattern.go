@@ -464,9 +464,9 @@ func (m *matching) fits(is *core.Expr, t *core.Type) {
 	case core.Truth:
 		ok = t.Kind == core.Bool
 	case core.Text:
-		ok = t.IsSeq() && t.Elem.IsInt()
+		ok = t.IsSeq() && t.Elem.IsInt() || isString(t)
 	default:
-		ok = t.IsInt()
+		ok = t.IsInt() || character(is) && isChar(t)
 	}
 	if !ok {
 		core.Fail(is.Pos, "type", "%s is no value of %s", literalText(is), t)

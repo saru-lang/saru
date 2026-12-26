@@ -2,7 +2,7 @@
 
 A common program, such as a network service or a command-line tool, should need little else than the standard library. It covers what Go's does, and this page compares it with that of Go 1.27, package by package. What has many good answers or changes quickly is for packages that anyone can publish: drivers for single databases, web frameworks, clients for single services, formats such as YAML and TOML. When such a package lacks something below it, the standard library gets that part.
 
-A module has the path of the package in Go that does the same. Code calls it by the last part of that path, as in `use std::encoding::json` and `json.read`, so no two modules share that part. Text is `bytes`, which is both of Go's `string` and `[]byte`. Only the standard library can use `syscall` and what is in `internal`.
+A module has the path of the package in Go that does the same. Code calls it by the last part of that path, as in `use std::encoding::json` and `json.read`, so no two modules share that part. Most of it still takes and gives `bytes` for text, and moves to `string` module by module. Only the standard library can use `syscall` and what is in `internal`.
 
 ## What there is
 
@@ -12,6 +12,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `ops` | What `+`, `-`, `*`, `/`, `//` and `%` mean for a type of one's own, which Go has no counterpart for |
 | `slices` | Finding, changing and sorting lists of any type |
 | `map` | Hash table, which in Go is part of the language, with what `maps` does |
+| `string` | The types `string` and `char`, which need no `use` line |
 | `strings` | Text; also Go's `bytes` |
 | `strconv` | Numbers in text |
 | `unicode` | What kind a character is, its script and letter case, for all of Unicode |

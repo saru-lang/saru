@@ -290,7 +290,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 			e.Args[0], e.Args[1] = e.Args[1], e.Args[0]
 		}
 		if t := c.follows(e.Args[0], e.Args[1], true); t != nil {
-			e.Args[0] = c.value(e.Args[0], c.lent(t, true))
+			e.Args[0] = c.value(e.Args[0], c.beheld(t))
 		}
 		e.Args[0] = c.look(e.Args[0])
 		t := e.Args[0].Type
@@ -311,7 +311,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 			if a := e.Args[1]; t.IsSeq() && a.Kind == core.ListOf {
 				e.Args[1] = c.lend(a, &core.Type{Kind: core.Slice, Elem: t.Elem})
 			} else if (isBytes(t) || isString(t)) && c.wording(a, true) || isChar(t) && character(a) {
-				e.Args[1] = behind(c.value(a, c.lent(t, true)))
+				e.Args[1] = behind(c.value(a, c.beheld(t)))
 			} else {
 				e.Args[1] = c.look(a)
 			}
@@ -582,6 +582,9 @@ func (c *checker) lookAs(e *core.Expr, want *core.Type) *core.Expr {
 		return c.place(e)
 	case core.Shown:
 		return e // it was found to be a place already
+	}
+	if isString(want) && c.wording(e, true) { // a view does, so nothing is copied
+		want = c.beheld(want)
 	}
 	c.looks = true
 	e = c.value(e, want)

@@ -59,8 +59,7 @@ func TestOldFormsAreRefused(t *testing.T) {
 		"fn f(s: bytes) -> bytes:\n    return std::strings::trim(s)\n": "write strings.trim below a line use std::strings; ::",
 		"fn f(s: std::net::url::URL) -> int:\n    return 1\n":          "write url.URL below a line use std::net::url; ::",
 		"fn f(bytes: int) -> int:\n    return 1\n":                     `found "bytes"; it is a type, so nothing else can have this name`,
-		"fn f(s: string) -> int:\n    return 1\n":                      `found "string"; this word is for a type that a later version has`,
-		"fn f(char: int) -> int:\n    return 1\n":                      `found "char"; this word is for a type that a later version has`,
+		"fn f(char: int) -> int:\n    return 1\n":                      `found "char"; it is a type, so nothing else can have this name`,
 		"fn f(x: int) -> int:\n    return f32(x)\n":                    `found "f32"; this word is for a type that a later version has`,
 	} {
 		file := "spec.sa"

@@ -41,9 +41,19 @@ const (
 
 var textTypes = map[string]bool{stringType: true, charType: true}
 
+// declaresText says that the words of a file declare string or char.
+func declaresText(toks []token) bool {
+	for i, t := range toks[:max(0, len(toks)-2)] {
+		if t.newline && (t.text == "type" || t.text == "impl") && textTypes[toks[i+1].text] && toks[i+2].text != "implements" {
+			return true
+		}
+	}
+	return false
+}
+
 // declaresText says that a module is the one that declares string and char.
 func (m *module) declaresText() bool {
-	return m.path == stringPath || m.path == "" && m.pkg != nil && m.pkg.Path == stringPath
+	return m.hasText || m.path == stringPath || m.path == "" && m.pkg != nil && m.pkg.Path == stringPath
 }
 
 func (p *parser) needsText(pos core.Pos) {
@@ -129,7 +139,7 @@ func (c *checker) listedText(e *core.Expr, want *core.Type, machine bool) *core.
 // follows gives the type of a literal that stands beside another value, or nil.
 func (c *checker) follows(e, other *core.Expr, machine bool) *core.Type {
 	switch {
-	case character(e) && !character(other):
+	case character(e) && (!character(other) || e.Name == oneByte && other.Name == oneChar):
 	case c.wording(e, machine) && !c.wording(other, machine):
 	default:
 		return nil
@@ -161,6 +171,13 @@ func (c *checker) followsAll(es []*core.Expr, machine bool) *core.Type {
 	return nil
 }
 
+// valid refuses a text that is written out and is no string.
+func valid(e *core.Expr) {
+	if !utf8.ValidString(e.Name) {
+		core.Fail(e.Pos, "type", "this text is not valid UTF-8, so it is no string; where it is meant as bytes, say so, as in x: bytes = ...")
+	}
+}
+
 // literalText gives a text that is written out its type.
 func (c *checker) literalText(e *core.Expr, want *core.Type, machine bool) *core.Expr {
 	if isBytes(want) || e.Index == byteText {
@@ -171,9 +188,7 @@ func (c *checker) literalText(e *core.Expr, want *core.Type, machine bool) *core
 		}
 		return e
 	}
-	if !utf8.ValidString(e.Name) {
-		core.Fail(e.Pos, "type", "this text is not valid UTF-8, so it is no string; where it is meant as bytes, say so, as in x: bytes = ...")
-	}
+	valid(e)
 	if !machine {
 		e.Type = text
 		return makes(stringType, c.textType(e.Pos, stringType, false), e)
@@ -267,7 +282,7 @@ func noPositions(pos core.Pos, t *core.Type, what string) {
 //	at = 0
 //	proof: nth = 0
 //	while at < len(s.bytes):
-//	    invariant string.isPlace(s, at, nth)
+//	    invariant isPlace(s, at, nth)
 //	    c = s.charFrom(at, nth)
 //	    ...
 //	    at += c.size()
@@ -324,7 +339,9 @@ func (c *checker) overString(s *core.Stmt) {
 	loop.Kind, loop.Arms = core.While, nil
 	bytes := func() *core.Expr { e := node(core.Field, pos, v(over)); e.Name = "bytes"; return e }
 	loop.Expr = node(core.Lt, pos, v(at), node(core.Len, pos, bytes()))
-	loop.Invariants = append([]*core.Expr{call("isPlace", v(over), v(at), v(nth))}, loop.Invariants...)
+	place := node(core.Call, pos, v(over), v(at), v(nth))
+	place.Name, place.Index = c.mods[stringPath].full("isPlace"), spelled
+	loop.Invariants = append([]*core.Expr{place}, loop.Invariants...)
 	loop.Decreases = []*core.Expr{node(core.Sub, pos, node(core.Len, pos, bytes()), v(at))}
 	s.Then = append(out, list, let(at, true, word, number(pos, 0)), first, &loop)
 	c.stmt(s)
@@ -355,4 +372,13 @@ func lentText(t *core.Type) *core.Type {
 		return peekText
 	}
 	return t
+}
+
+// beheld gives the type of a literal that is only looked at. A char holds no memory,
+// so it is as good as a view of it.
+func (c *checker) beheld(t *core.Type) *core.Type {
+	if isChar(t) || t.IsView() {
+		return t
+	}
+	return c.lent(t, true)
 }

@@ -28,15 +28,6 @@ type char(code: int) implements cmp.Ordered:
     fn of(code: int) -> Option[char]:
         return Some(char(code)) if utf8.isChar(code) else None
 
-# Whether bytes are text. How UTF-8 is written stays within this module, and the laws
-# say what else has to be known of it.
-opaque fn isText(s: bytes) -> bool:
-    return utf8.isValid(s)
-
-pub law joinedIsText(a: bytes, b: bytes):
-    require isText(a)
-    ensure isText(a + b) == isText(b)
-
 pub type string(bytes: bytes) implements cmp.Ordered, ops.Plus:
     invariant isText(self.bytes)
 
@@ -79,27 +70,36 @@ pub type string(bytes: bytes) implements cmp.Ordered, ops.Plus:
     fn appendInt(mut self, n: int):
         ensure self.bytes == old(self).bytes + strconv.intText(n)
 
-    # Whether the character number nth begins at the byte at, or the string ends there.
-    opaque fn isPlace(self, at: int, nth: int) -> bool:
-        return 0 <= at <= len(self.bytes) and 0 <= nth <= len(self.chars())
-            and self.chars()[nth:] == charsFrom(self.bytes, at)
-            and utf8.isValidFrom(self.bytes, at)
-
     # The character at a place, for a loop over all of them.
     fn charFrom(self, at: int, ghost nth: int) -> char:
-        require at < len(self.bytes) and self.isPlace(at, nth)
+        require at < len(self.bytes) and isPlace(self, at, nth)
         ensure nth < len(self.chars()) and result == self.chars()[nth]
         ensure at + result.countBytes() <= len(self.bytes)
-        ensure self.isPlace(at + result.countBytes(), nth + 1)
+        ensure isPlace(self, at + result.countBytes(), nth + 1)
 
-pub law placesStart(s: string):
-    require isText(s.bytes)
-    ensure s.isPlace(0, 0)
+# Whether bytes are text. How UTF-8 is written stays within this module, and the laws
+# say what else has to be known of it.
+opaque fn isText(s: bytes) -> bool:
+    return utf8.isValid(s)
 
-pub law placesEnd(s: string, at: int, nth: int):
-    require s.isPlace(at, nth)
-    ensure 0 <= at <= len(s.bytes) and 0 <= nth <= len(s.chars())
-    ensure (at == len(s.bytes)) == (nth == len(s.chars()))
+pub law joinedIsText(a: bytes, b: bytes):
+    require isText(a)
+    ensure isText(a + b) == isText(b)
+
+pub law intIsText(n: int):
+    ensure isText(strconv.intText(n))
+
+# Whether the character number nth begins at the byte at, or the string ends there.
+pub opaque fn isPlace(s: string, at: int, nth: int) -> bool:
+    return 0 <= at <= len(s.bytes)
+        and 0 <= nth <= len(s.chars())
+        and s.chars()[nth:] == charsFrom(s.bytes, at)
+        and utf8.isValidFrom(s.bytes, at)
+
+pub law placesGoOn(s: string, at: int, nth: int) for isPlace:
+    ensure isText(s.bytes) and at == 0 and nth == 0 implies isPlace(s, at, nth)
+    ensure isPlace(s, at, nth) implies 0 <= at <= len(s.bytes) and 0 <= nth <= len(s.chars())
+    ensure isPlace(s, at, nth) implies (at == len(s.bytes)) == (nth == len(s.chars()))
 
 pub fn charsFrom(s: bytes, i: int) -> List[char]:
     decreases len(s) - i
@@ -107,6 +107,3 @@ pub fn charsFrom(s: bytes, i: int) -> List[char]:
         return []
     c = utf8.charAt(s, i)
     return [char(c.value)] + charsFrom(s, i + c.size)
-
-pub law intIsText(n: int):
-    ensure isText(strconv.intText(n))

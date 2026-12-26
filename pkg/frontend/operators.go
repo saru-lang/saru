@@ -321,7 +321,7 @@ func signOf(e *core.Expr) string {
 func (c *checker) operates(e *core.Expr) *core.Expr {
 	if len(e.Args) > 1 {
 		if t := c.follows(e.Args[0], e.Args[1], true); isString(t) || isChar(t) {
-			e.Args[0] = c.value(e.Args[0], c.lent(t, true))
+			e.Args[0] = c.value(e.Args[0], c.beheld(t))
 		}
 	}
 	e.Args[0] = c.look(e.Args[0])

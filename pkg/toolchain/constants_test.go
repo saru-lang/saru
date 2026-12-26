@@ -174,7 +174,7 @@ fn f():
 fn f():
     a[0] = 3
 `}},
-		{`a.sa:5:9: type: expected List[bytes], found view List[bytes]`, map[string]string{"a.sa": `const a = ["x"]
+		{`a.sa:5:9: type: expected List[bytes], found view List[string]`, map[string]string{"a.sa": `const a = ["x"]
 fn eat(take x: List[bytes]):
     pass
 fn f():
@@ -193,7 +193,7 @@ fn f() -> int:
 fn f() -> int:
     return a
 `}},
-		{`a.sa:1:16: type: expected int, found bytes`, map[string]string{"a.sa": `const a: int = "x"
+		{`a.sa:1:16: type: expected int, found string`, map[string]string{"a.sa": `const a: int = "x"
 `}},
 		{`a.sa:1:11: duplicate: a is declared twice, as a constant and as a function`, map[string]string{"a.sa": `const a = [1]
 fn a() -> int:
