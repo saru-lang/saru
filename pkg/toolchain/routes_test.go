@@ -268,6 +268,7 @@ func TestNotes(t *testing.T) {
 		{"GET", "/notes/2", "", "", 200, "<p>two"},
 		{"GET", "/notes/3", "", "", 404, "No such note"},
 		{"GET", "/about", "", "", 200, "About"},
+		{"GET", "/static/style.css", "", "", 200, "system-ui"},
 	} {
 		q, _ := http.NewRequest(x.method, "http://"+address+x.path, strings.NewReader(x.body))
 		q.Header.Set("Content-Type", x.kind)

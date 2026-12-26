@@ -14,6 +14,7 @@ import (
 
 	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/pkg/native"
+	"github.com/saru-lang/saru/pkg/packages"
 	"github.com/saru-lang/saru/std"
 )
 
@@ -22,7 +23,11 @@ import (
 func tool(t *testing.T, dir string) string {
 	t.Helper()
 	target := tested(t)
-	prog, d := frontend.Load(&frontend.Package{Files: load(t, dir)}, std.Module)
+	root, err := packages.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prog, d := frontend.Load(root, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}

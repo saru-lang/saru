@@ -1,0 +1,230 @@
+# Files for a browser, from a directory or from a tree such as an archive that is a part of
+# the program:
+#
+#     routes.below("/static", try files.directory("public"))
+#     routes.below("/static", files.tree(archive))
+#
+# A client that has a file already is told so, one that asks for a part of it gets that, and
+# a large file of a directory is read piece by piece.
+
+use std.errors
+use std.io.fs
+use std.mime
+use std.net
+use std.net.http
+use std.net.http.stream
+use std.net.textproto
+use std.net.url
+use std.os
+use std.outside
+use std.outside.disk
+use std.path
+use std.strconv
+use std.strings
+use std.time
+
+# What is below a directory. The path of a request is that of a file, which begins at the
+# directory, and routes.below takes away what stands ahead of it. For a directory, it is that of
+# its file index.html, and the answer is 404 if there is none: nobody is shown what a directory
+# has.
+#
+# Names that begin with "." are kept from everybody, except ".well-known". A link below the
+# directory is never followed, wherever it leads, which os.Root sees to at the moment of
+# opening. The directory itself may be reached through links.
+#
+# What needs a password belongs in a directory of its own, and not below one that is open to
+# all: where "a" and "A" are the same file, as on most disks of macOS, another spelling goes
+# around the route that asks for it.
+#
+# fresh is for how many seconds a client need not ask again. With 0 it asks each time, and
+# mostly learns that nothing has changed.
+type Directory(from: os.Root, fresh: int) implements stream.Handler:
+    invariant 0 <= self.fresh
+
+    # No request leads out of the directory: whatever a call looks at or reads is below it.
+    fn serve(
+        self, r: http.Request, client: net.Addr, mut talk: stream.Talk
+    ) -> Result[Void, errors.Problem]:
+        ensure staysBelow(self.from.path, acts)
+
+# Whether all that was done with files is about what is below a directory, and only reads.
+fn staysBelow(root: Bytes, acts: List[outside.Act]) -> bool:
+    return areBelow(root, acts, acts)
+
+fn areBelow(root: Bytes, acts: List[outside.Act], done: List[outside.Act]) -> bool:
+    return all(a is Filed implies isBelow(root, a.step, done) for a in acts)
+
+fn isBelow(root: Bytes, s: disk.Step, done: List[outside.Act]) -> bool:
+    match s:
+        case Opened(path, how, _):
+            return how is disk.Reading and isInside(root, path)
+        case Looked(asked, _, _, _, _):
+            return isInside(root, asked)
+        case GotAt(at, _, _, _):
+            return hasOpened(at, done)
+        case Measured(measured, _):
+            return hasOpened(measured, done)
+        case Refused(what, _):
+            return what == "" or isInside(root, what)
+        case _:
+            return false
+
+fn isInside(root: Bytes, path: Bytes) -> bool:
+    return isShown(path)
+        if root == "."
+        else path[:len(root) + 1] == root + "/" and isShown(path[len(root) + 1:])
+
+fn hasOpened(file: int, done: List[outside.Act]) -> bool:
+    return any(a is Filed and a.step is disk.Opened and a.step.file == file for a in done)
+
+# The same for any tree. It gives each file as a whole, so that is for files that fit into
+# the memory. They are known by their contents, because those of an archive in a program say
+# nothing of when they were changed.
+type Tree(from: fs.Tree, fresh: int) implements stream.Handler:
+    invariant 0 <= self.fresh
+
+# What is known of a file. changed is in milliseconds since 1970, or 0 if nobody knows. tag
+# is another one whenever the file is.
+type About(kind: Bytes, length: int, changed: int, tag: Bytes):
+    invariant 0 <= self.length and textproto.isText(self.kind) and textproto.isText(self.tag)
+
+# What a request gets, after RFC 9110: the file, some bytes of it, or that the client has it
+# already. Failed is for a client that wants the file only if it is still the same, and
+# Beyond for one that asks for bytes behind the end.
+type Choice = Whole | Part(from: int, to: int) | Same | Failed | Beyond
+
+# Fails if there is no such directory.
+fn directory(path: Bytes) -> Result[Directory, errors.Problem]:
+    ensure (result.value.from.path == path and result.value.fresh == 0)
+        if result is Ok
+        else errors.possible(result.why)
+
+fn tree(from: fs.Tree) -> Tree:
+    return Tree(from, 0)
+
+# Whether a path in a tree can be asked for: none of its names is empty or "..", has a zero
+# or a "/" in it, or begins with ".".
+fn isShown(way: Bytes) -> bool:
+    return fs.isPath(way) and all(isOpen(name) for name in strings.split(way, '/'))
+
+fn isOpen(name: Bytes) -> bool:
+    return (name[:1] != "." or name == ".well-known") and len(name) <= 255
+
+# The file that the path of a request stands for. What is written with percent signs means
+# what it does without them, so "%2e%2e" leads nowhere that ".." does not. Only "%2F" is no
+# "/": routes takes it for a part of a name, which no file can have. If it led to a file here,
+# "/a%2Fb" would go around a route for all below "/a".
+fn wayTo(place: Bytes) -> Option[Bytes]:
+    if place[:1] != "/" or strings.contains(place, "%2F") or strings.contains(place, "%2f"):
+        return None
+    way = url.decode(place[1:], false)
+    file = way + "index.html" if way == "" or way[len(way) - 1] == '/' else way
+    return Some(file) if isShown(file) else None
+
+law staysInTree(place: Bytes, way: Bytes):
+    require wayTo(place) == Some(way)
+    ensure isShown(way) and fs.isPath(way) and way != "."
+
+fn choice(r: http.Request, a: About) -> c: Choice:
+    require 0 <= a.length
+    ensure c is Part implies 0 <= c.from < c.to <= a.length
+    wanted = http.header(r, "if-match")
+    if wanted is Some and not isAmong(a.tag, wanted.value):
+        return Failed
+    if isKnown(r, a):
+        return Same
+    bytes_ = http.header(r, "range")
+    if bytes_ is None or r.method != "GET" or not isStill(http.header(r, "if-range"), a):
+        return Whole
+    return partIn(bytes_.value, a.length)
+
+# Whether the client has said that it has the file as it is now.
+fn isKnown(r: http.Request, a: About) -> bool:
+    tags = http.header(r, "if-none-match")
+    if tags is Some:
+        return isAmong(a.tag, tags.value)
+    since = http.header(r, "if-modified-since")
+    return since is Some and isNotAfter(a.changed, since.value)
+
+fn isAmong(tag: Bytes, list: Bytes) -> bool:
+    return strings.trim(list, " \t") == "*"
+        or any(
+            strings.trimPrefix(strings.trim(part, " \t"), "W/") == tag
+            for part in strings.split(list, ',')
+        )
+
+# HTTP counts whole seconds.
+fn isNotAfter(changed: int, text: Bytes) -> bool:
+    at = time.parse(text, "Mon, 02 Jan 2006 15:04:05 GMT")
+    return isDate(changed) and at is Some and changed - changed % 1000 <= time.unix(at.value)
+
+fn isDate(changed: int) -> bool:
+    return 0 < changed < 253370764800000
+
+fn isStill(condition: Option[Bytes], a: About) -> bool:
+    return condition is None
+        or condition.value == a.tag
+        or isDate(a.changed) and condition.value == dateText(a.changed)
+
+fn dateText(changed: int) -> Bytes:
+    require isDate(changed)
+    return time.formatHttp(time.moment(changed, 0))
+
+# The bytes that "bytes=0-99", "bytes=100-" or "bytes=-100", which is the last 100, mean.
+# Who asks for several parts, or in another way, gets the whole file.
+fn partIn(s: Bytes, length: int) -> c: Choice:
+    require 0 <= length
+    ensure c is Part implies 0 <= c.from < c.to <= length
+    if not strings.hasPrefix(s, "bytes="):
+        return Whole
+    cut = strings.cut(s[6:], "-")
+    if cut is None:
+        return Whole
+    first = strings.trim(cut.value.before, " \t")
+    last = strings.trim(cut.value.after, " \t")
+    if first == "":
+        return lastBytes(last, length)
+    if not strconv.isNumber(first) or last != "" and not strconv.isNumber(last):
+        return Whole
+    from = strconv.number(first)
+    if last != "" and strconv.number(last) < from:
+        return Whole
+    if not 0 <= from < length:
+        return Beyond
+    return Part(
+        from, strconv.number(last) + 1 if last != "" and strconv.number(last) < length else length
+    )
+
+fn lastBytes(count: Bytes, length: int) -> c: Choice:
+    require 0 <= length
+    ensure c is Part implies 0 <= c.from < c.to <= length
+    if not strconv.isNumber(count):
+        return Whole
+    n = strconv.number(count)
+    if n <= 0 or length == 0:
+        return Beyond
+    return Part(length - n if n < length else 0, length)
+
+# The kind of a file by its name, or else by how it begins. HTML and XML are only what a name
+# says, because nobody has meant a page by a file that merely looks like one.
+fn kindOf(way: Bytes, start: Bytes) -> Bytes:
+    named = mime.typeOf(path.ext(way))
+    if named is Some:
+        return named.value
+    kind = mime.guess(start)
+    return "text/plain; charset=utf-8" if strings.hasPrefix(kind, "text/") else kind
+
+# The headers for a file. nosniff keeps browsers from taking it for another kind.
+fn headersFor(a: About, fresh: int) -> List[textproto.Header]:
+    require 0 <= fresh
+    return [
+        textproto.Header("ETag", a.tag),
+        textproto.Header("Accept-Ranges", "bytes"),
+        textproto.Header("Cache-Control", caching(fresh)),
+        textproto.Header("X-Content-Type-Options", "nosniff")
+    ]
+        + ([textproto.Header("Last-Modified", dateText(a.changed))] if isDate(a.changed) else [])
+
+fn caching(fresh: int) -> Bytes:
+    require 0 <= fresh
+    return "max-age=" + strconv.intText(fresh) if fresh > 0 else "no-cache"
