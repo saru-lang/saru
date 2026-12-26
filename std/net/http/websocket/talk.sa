@@ -1,0 +1,339 @@
+use std.crypto.rand
+use std.errors
+use std.net
+use std.net.http
+use std.unicode.utf8
+
+const waits = 1000  # after so many milliseconds the reader looks whether somebody still wants what comes
+const parting = 2000  # how long the other side has for its part of the end
+const writing = 30000  # how long a frame may take to be sent
+const large = 65536  # how much is read at once
+
+pub impl Socket:
+    asks: Sender[Ask]
+    protocol: Bytes
+
+    represents Socket(self.protocol)
+
+    pub impl receive(self) -> Option[Message]:
+        reply, back = channel[Message](1)
+        try self.asks.send(Want(reply)) else None
+        return back.receive()
+
+    pub impl send(self, m: Message) -> Result[Void, errors.Problem]:
+        return self.asks.send(Say(m.clone()))
+
+    pub impl protocol(self) -> Bytes:
+        return self.protocol.clone()
+
+    pub impl speaker(self) -> Speaker:
+        return Speaker.of(self.asks.clone())
+
+    pub impl close(self, code: int, why: Bytes):
+        _ = self.asks.send(Quit(code, why.clone()))
+
+    fn of(take asks: Sender[Ask], protocol: Bytes) -> Socket:
+        return Socket(asks, protocol.clone())
+
+pub impl Speaker:
+    asks: Sender[Ask]
+
+    represents Speaker()
+
+    pub impl send(self, m: Message) -> Result[Void, errors.Problem]:
+        return self.asks.send(Say(m.clone()))
+
+    pub impl sendWithin(self, m: Message, ms: int) -> Result[Void, errors.Problem]:
+        return self.asks.send(Say(m.clone()), ms)
+
+    pub impl share(self) -> Speaker:
+        return Speaker(self.asks.clone())
+
+    fn of(take asks: Sender[Ask]) -> Speaker:
+        return Speaker(asks)
+
+# What the owner of a connection hears.
+type Ask = Came(data: Bytes)
+    | Quiet  # nothing has come for as long as the limit says
+    | Gone  # and nothing will come any more
+    | Want(reply: Sender[Message])
+    | Say(message: Message)
+    | Quit(code: int, why: Bytes)
+
+# What the owner knows. waiting has the messages that nobody has asked for yet, from first
+# on, and want is who waits for one. held says that the reader waits for a word.
+type Owned(
+    line: net.Stream,
+    server: bool,
+    intake: Intake,
+    waiting: List[Message],
+    first: int,
+    want: Option[Sender[Message]],
+    held: bool,
+    asked: bool,
+    said: bool,
+    done: bool
+):
+    invariant 0 <= self.first <= len(self.waiting)
+
+impl Owned:
+    line: net.Stream
+    server: bool
+    intake: Intake
+    waiting: List[Message]
+    first: int
+    want: Option[Sender[Message]]
+    held: bool
+    asked: bool  # whether a ping went out to which nothing has come
+    said: bool  # whether this side has said that it is done
+    done: bool  # whether nothing more is said or heard
+
+    # Whether nobody can want anything more.
+    fn isOver(self) -> bool:
+        return self.done and self.first == len(self.waiting)
+
+    # Whether the reader waits for a word, and gets it now because all messages are taken.
+    fn isReady(mut self) -> bool:
+        ready = self.held and self.first == len(self.waiting)
+        if ready:
+            self.held = false
+        return ready
+
+    fn hear(mut self, take ask: Ask):
+        match take ask:
+            case Came(data):
+                self.held = true
+                self.asked = false
+                self.bring(data)
+                self.look()
+            case Quiet:
+                if self.asked:
+                    self.done = true
+                elif not self.said:
+                    self.asked = true
+                    self.write(9, "")
+            case Gone:
+                self.done = true
+            case Want(reply):
+                self.give(reply)
+            case Say(message):
+                match message:
+                    case Text(text):
+                        if utf8.isValid(text):
+                            self.write(1, text)
+                        elif len(text) < 0x1000000000000:
+                            self.write(1, utf8.toValid(text))
+                    case Binary(data):
+                        self.write(2, data)
+            case Quit(code, why):
+                # The program takes no more messages.
+                self.waiting.clear()
+                self.first = 0
+                self.end(code, why)
+
+    # What came over the connection below.
+    fn bring(mut self, came: Bytes):
+        mut data: Bytes = []
+        more = self.line.feed(came, mut data)
+        self.intake.add(data)
+        if more is Err or not more.value:
+            self.done = true
+
+    # Goes through the frames that are there.
+    fn look(mut self):
+        while true:
+            invariant 0 <= self.first <= len(self.waiting)
+            decreases len(self.intake.input)
+            match take self.intake.next():
+                case Nothing:
+                    return
+                case Part:
+                    pass
+                case Whole(message):
+                    if not self.said:
+                        self.keep(message)
+                case Asked(data):
+                    self.write(10, data)
+                case Ended(code):
+                    self.end(1000 if code == 1005 else code, "")
+                    self.done = true
+                    return
+                case Broken(code):
+                    self.end(code, "")
+                    self.done = true
+                    return
+
+    # A message for the program.
+    fn keep(mut self, take message: Message):
+        ensure self.intake == old(self).intake
+        waits_ = self.want.replace(None)
+        match take waits_:
+            case Some(reply):
+                _ = reply.send(message)
+            case None:
+                self.waiting.push(message)
+
+    fn give(mut self, take reply: Sender[Message]):
+        if self.first < len(self.waiting):
+            message = self.waiting[self.first].replace(Text(""))
+            self.first += 1
+            if self.first == len(self.waiting):
+                self.waiting.clear()
+                self.first = 0
+            _ = reply.send(message)
+        elif not self.done:
+            self.want = Some(reply)
+
+    # Says that this side is done, once.
+    fn end(mut self, code: int, why: Bytes):
+        ensure self.intake == old(self).intake
+        if self.said:
+            return
+        mut data: Bytes = []
+        data.push(code // 256 % 256)
+        data.push(code % 256)
+        if len(why) <= 123:
+            data.append(why)
+        self.write(8, data)
+        self.said = true
+        _ = self.line.closeWrite()
+
+    fn write(mut self, kind: int, data: Bytes):
+        require isKind(kind) and (kind < 8 or len(data) <= 125)
+        ensure self.intake == old(self).intake
+        if self.said or self.done:
+            return
+        mut key: Bytes = ""
+        if not self.server:
+            key = rand.read(4)
+        self.line.setTimeout(writing)
+        sent = self.line.write(written(Frame(true, kind, data.clone()), key))
+        if sent is Err:
+            self.done = true
+
+# Talks over a connection that has just become a WebSocket, and returns when that is over.
+# Three coroutines share the work: one reads, one has the connection and writes, and one is
+# the program's. That one cannot stop the others, because it runs apart.
+fn converse(
+    take line: net.Stream,
+    early: Bytes,
+    server: bool,
+    most: int,
+    idle: int,
+    to: Handler,
+    r: http.Request,
+    client: net.Addr,
+    protocol: Bytes
+):
+    require 0 <= most and 0 < idle
+    match line.below():
+        case Err(_):
+            pass
+        case Ok(below):
+            asks, inbox = channel[Ask](16)
+            go, may = channel[bool](1)
+            reader = spawn listen(below, asks, may, idle)
+            may.close()
+            owner = spawn own(line, early, inbox, go, server, most)
+            inbox.close()
+            go.close()
+            t = spawn tell(to, r, client, Socket.of(asks.clone(), protocol))
+            code = 1000 if t.result() is Ok else 1011
+            _ = asks.send(Quit(code, ""))
+            asks.close()
+            _ = owner.result()
+            _ = reader.result()
+
+# Reads what comes, and goes on only when the owner says so, so that nobody can fill the
+# memory with messages that the program does not take.
+fn listen(take below: net.Conn, asks: Sender[Ask], may: Receiver[bool], idle: int):
+    require 0 < idle
+    mut c = below
+    mut quiet = 0
+    while true:
+        invariant 0 <= quiet <= idle
+        c.setTimeout(waits)
+        mut data: Bytes = []
+        got = c.read(mut data, large)
+        match got:
+            case Ok(n):
+                if n == 0:
+                    _ = asks.send(Gone)
+                    return
+                quiet = 0
+                told = asks.send(Came(data))
+                word = may.receive()
+                if told is Err or word is None:
+                    drain(c)
+                    return
+            case Err(TimedOut):
+                word = may.receive(0)
+                if word is Err:
+                    if word.why is Closed:
+                        return
+                quiet = quiet + waits if quiet < idle - waits else idle
+                if quiet >= idle:
+                    quiet = 0
+                    if asks.send(Quiet) is Err:
+                        return
+            case Err(_):
+                _ = asks.send(Gone)
+                return
+
+# A connection that is closed while something is there to read takes back what was written
+# last, which says why it ends.
+fn drain(take c: net.Conn):
+    mut line = c
+    line.setTimeout(waits)
+    mut data: Bytes = []
+    while true:
+        data.clear()
+        got = line.read(mut data, large)
+        match got:
+            case Ok(n):
+                if n == 0:
+                    return
+            case Err(_):
+                return
+
+fn own(
+    take line: net.Stream,
+    early: Bytes,
+    asks: Receiver[Ask],
+    go: Sender[bool],
+    server: bool,
+    most: int
+):
+    require 0 <= most
+    mut intake = Intake.of(server, most)
+    intake.add(early)
+    mut o = Owned(line, server, intake, [], 0, None, false, false, false, false)
+    # The line may hold more that came with the greeting, and gives it without new bytes.
+    o.bring("")
+    o.look()
+    while true:
+        if o.isOver():
+            return
+        next = heard(asks, o.said)
+        match take next:
+            case Err(_):
+                return
+            case Ok(ask):
+                o.hear(ask)
+        ready = o.isReady()
+        if ready:
+            if go.send(true) is Err:
+                return
+
+# Who waits only for the end does not wait for long.
+fn heard(asks: Receiver[Ask], ends: bool) -> Result[Ask, errors.Problem]:
+    if ends:
+        return asks.receive(parting)
+    match take asks.receive():
+        case Some(ask):
+            return Ok(ask)
+        case None:
+            return Err(errors.Closed)
+
+fn tell(to: Handler, r: http.Request, client: net.Addr, take socket: Socket):
+    to.talk(r, client, socket)

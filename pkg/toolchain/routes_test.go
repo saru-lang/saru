@@ -255,6 +255,10 @@ func TestNotes(t *testing.T) {
 	runs(t, address, tool(t, "../../examples/notes"), address)
 	client := &http.Client{Timeout: 20 * time.Second}
 	defer client.CloseIdleConnections()
+	live, a := shake(t, func() (net.Conn, error) { return net.Dial("tcp", address) }, "/live", upgrading)
+	if a.StatusCode != 101 {
+		t.Fatal(a.Status)
+	}
 	for _, x := range []struct {
 		method, path, kind, body string
 		status                   int
@@ -281,5 +285,10 @@ func TestNotes(t *testing.T) {
 		if err != nil || a.StatusCode != x.status || !strings.Contains(string(got), x.want) {
 			t.Errorf("%s %s gave %d %q, %v", x.method, x.path, a.StatusCode, got, err)
 		}
+	}
+	// Whoever watches has heard of both, and can add one too.
+	live.write(0x81, "three")
+	for i, text := range []string{"<b> one", "two", "three"} {
+		live.want(0x81, fmt.Sprintf(`{"id":%d,"text":"%s"}`, i+1, text))
 	}
 }

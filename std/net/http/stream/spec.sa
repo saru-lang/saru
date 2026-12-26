@@ -8,6 +8,7 @@ use std.internal.bodies
 use std.io
 use std.net
 use std.net.http
+use std.net.textproto
 use std.outside
 
 # Like http.Handler, but the body of the request comes from talk, and the answer
@@ -85,11 +86,24 @@ type Talk(state: State, ghost overH2: bool, ghost chunks: bool, ghost bare: bool
         ensure result is Err or self.overH2 or isSizedStart(outside.delivered(acts), r, length)
         ensure outside.dials(acts) == 0 and len(outside.sent(acts)) <= 1 and outside.areNoFiles(acts)
 
+    # Answers with 101, after which the connection speaks another protocol, such as WebSocket,
+    # and belongs to the caller. It fails with Invalid in HTTP/2, which has other ways, and the
+    # request can be answered then.
+    fn switch(mut self, protocol: Bytes, headers: List[textproto.Header]) -> Result[Switched, errors.Problem]:
+        require self.state is Asked and textproto.isText(protocol) and all(http.isFree(h) for h in headers)
+        ensure self == old(self).with(state = Answered(101)) or result == Err(errors.Invalid) and self == old(self)
+        ensure result is Ok or errors.possible(result.why)
+        ensure result is Err or self.overH2 or outside.delivered(acts) == http.writeSwitch(protocol, headers)
+        ensure outside.dials(acts) == 0 and len(outside.sent(acts)) <= 1 and outside.areNoFiles(acts)
+
     # Sends a piece of the body at once. It fails with Invalid unless an answer has
     # begun, and with TooLong if data has 4 GiB or more, or more than beginSized has said.
     fn write(mut self, data: Bytes) -> Result[Void, errors.Problem]:
         ensure self == old(self)
         ensure outside.dials(acts) == 0 and len(outside.sent(acts)) <= 1 and outside.areNoFiles(acts)
+
+# A connection that has left HTTP. early is what the client has sent already.
+pub type Switched(line: net.Stream, early: Bytes)
 
 # Whether sent is data as a part of the body of an answer.
 fn isCarried(sent: Bytes, data: Bytes, chunks: bool, bare: bool) -> bool:

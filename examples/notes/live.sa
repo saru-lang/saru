@@ -1,0 +1,36 @@
+use std.encoding.json
+use std.net
+use std.net.http
+use std.net.http.websocket
+
+# What happens while a page is open.
+
+# Shows each new note to whoever is connected, and takes notes from there too.
+type Live(asks: Sender[Ask]) implements websocket.Handler
+
+impl Live:
+    asks: Sender[Ask]
+
+    fn talk(self, r: http.Request, client: net.Addr, socket: websocket.Socket):
+        if self.asks.send(Watch(socket.speaker())) is Err:
+            return
+        for m in socket:
+            match m:
+                case Text(text):
+                    _ = add(self.asks, text)
+                case Binary(_):
+                    socket.close(1003, "only texts")
+
+# Tells all who watch of a note. Who has gone is left out from then on, and so is one so slow
+# that messages for it pile up: it sees all when it loads the page again.
+fn tell(mut watchers: List[websocket.Speaker], note: Note):
+    news = websocket.Text(json.encode(note))
+    mut i = 0
+    while i < len(watchers):
+        invariant 0 <= i <= len(watchers)
+        decreases len(watchers) - i
+        if watchers[i].sendWithin(news, 0) is Ok:
+            i += 1
+        else:
+            watchers.swap(i, len(watchers) - 1)
+            _ = watchers.pop()

@@ -1,12 +1,15 @@
 use std.errors
+use std.net.http.websocket
 
 # One coroutine has the notes, and the handlers ask it.
 type Ask = All(reply: Sender[List[Note]])
     | One(id: int, reply: Sender[Option[Note]])
     | Add(text: Bytes, reply: Sender[Note])  # without a reply if the note is not welcome
+    | Watch(who: websocket.Speaker)  # who is told of each new note
 
 fn keep(asks: Receiver[Ask]):
     mut notes: List[Note] = []
+    mut watchers: List[websocket.Speaker] = []
     for ask in asks:
         invariant areNumbered(notes) and len(notes) <= most
         match take ask:
@@ -19,7 +22,11 @@ fn keep(asks: Receiver[Ask]):
                     proof:
                         addedIsFound(notes, text, 0)
                     added(mut notes, text)
-                    _ = reply.send(notes[len(notes) - 1].clone())
+                    note = notes[len(notes) - 1].clone()
+                    tell(mut watchers, note)
+                    _ = reply.send(note)
+            case Watch(who):
+                watchers.push(who)
 
 fn all_(asks: Sender[Ask]) -> Result[List[Note], errors.Problem]:
     reply, back = channel[List[Note]](1)

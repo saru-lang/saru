@@ -18,7 +18,7 @@
 | [matrix](../examples/matrix) | Multiplying matrices of floats, on one processor and on all of them; both give the same bits as the promise |
 | [keys](../examples/keys) | Looking for weak keys with a pool of workers and two channels; no key is called weak without a factor that shows it |
 | [poll](../examples/poll) | A poll on the web, where every connection is a coroutine and one coroutine owns the votes; every answer is a count or "not found", and `POST /close` ends the program with the result. That no vote is lost is tested, not proved |
-| [notes](../examples/notes) | A board of notes on the web: routes, pages, a form, files within the program and a JSON interface, with a log around all of it. A new note is found by its number, and no other one changes |
+| [notes](../examples/notes) | A board of notes on the web: routes, pages, a form, files within the program, a JSON interface and a WebSocket that tells of new notes, with a log around all of it. A new note is found by its number, and no other one changes |
 | [fetch](../examples/fetch) | A command that prints what an address of the web gives, over HTTP or HTTPS. It is a `main` alone, without promises of its own |
 | [triangle](../examples/triangle) | A window on macOS with a triangle that the graphics processor turns. No promise tells what a picture shows |
 | [birthday](../examples/birthday) | Snow, a tree and a cake for Christmas and a birthday, with music that the program composes; on macOS. Beside bounds and overflow nothing is promised |

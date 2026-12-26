@@ -171,6 +171,7 @@ fn pages(asks: Sender[Ask]) -> routes.Table:
         routes.post("/notes", TakeForm(asks.clone())),
         routes.get("/about", routes.Page(about)),
         routes.below("/static", static),
+        routes.Route("GET", "/live", websocket.on(Live(asks.clone()))),
         routes.below("/api", api(asks)),
         routes.below("/admin", routes.Guarded("notes", logins, admin(asks)))
     ])
@@ -202,6 +203,30 @@ fn about(r: http.Request) -> http.Response:
 - `http.redirect("/notes", 303)` sends the browser on. It requires a place without blanks and line breaks, so text from a request goes through `url.encode` first.
 - Put `routes.OwnSite([], h)` around an application that knows its users by cookies or a password. It refuses what a page of another site makes a browser send.
 - What a browser shows as HTML needs `html.escape` for every text that comes from others, or a template of `std.html.template`.
+
+### WebSocket
+
+A type that `implements websocket.Handler` of `std.net.http.websocket` talks over a connection, which ends when `talk` returns:
+
+```python
+impl Live:
+    asks: Sender[Ask]
+
+    fn talk(self, r: http.Request, client: net.Addr, socket: websocket.Socket):
+        if self.asks.send(Watch(socket.speaker())) is Err:
+            return
+        for m in socket:
+            match m:
+                case Text(text):
+                    _ = add(self.asks, text)
+                case Binary(_):
+                    socket.close(1003, "only texts")
+```
+
+- The loop over `socket` goes over the messages of the other side until it has gone. `socket.send(m)` answers.
+- `socket.speaker()` is for other coroutines, which send with it at any time. Here the coroutine that has the notes keeps the speakers and tells all of them what is new. It uses `sendWithin(m, 0)` and leaves out whoever is too slow, because otherwise one of them holds up all.
+- `websocket.on(h)` refuses pages of other sites, whose requests come with the cookies of the user. `websocket.Upgrade(h, origins, protocols, most, idle)` names sites that may, protocols, the size of a message and how long a side may be silent before it is asked whether it is there.
+- `websocket.visit(url, h, ms)` is a client with the same kind of handler.
 
 ## Servers that keep their state
 
