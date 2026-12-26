@@ -283,13 +283,3 @@ func (c *checker) eachMeans(e *core.Expr, id string, bodies int) (out []*core.Ex
 	}
 	return out
 }
-
-// joins refuses + between lists, which would make a new one at each step.
-func (c *checker) joins(e *core.Expr) {
-	if k := e.Args[0].Kind; k == core.Num || k == core.Real {
-		return
-	}
-	if t := c.guess(e.Args[0], true); t != nil && seenAs(t).IsSeq() {
-		core.Fail(e.Pos, "type", "+ joins lists in promises and proofs; code writes xs.append(ys), or f\"{a}{b}\" for texts")
-	}
-}

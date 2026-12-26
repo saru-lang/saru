@@ -29,6 +29,7 @@ func cutLast(name string) (before, after string, ok bool) {
 // join brings together what the files of a module say of one name: a type and
 // its impl, a fn and its impl, a law and its proof.
 func (m *module) join() {
+	m.sided()
 	m.export()
 	m.joinTypes()
 	m.joinFns()
@@ -709,9 +710,19 @@ func (c *checker) selves(mods []*module) {
 				return out
 			}
 			c.promises(c.types[m.full(d.Name)], func(of *interfaceDecl) {
+				if of.open() {
+					return // nobody knows a value by what this asks for
+				}
 				for _, p := range of.defs {
 					name := d.Name + "." + p.Name
 					means := c.defs[m.full(strings.Replace(name, stored, "", 1))]
+					if short := c.types[m.full(strings.TrimSuffix(d.Name, stored))]; means == nil && of.operates(p.Name) && p.Name == comes && short.logic != nil && c.defs[m.full(name)] == nil {
+						if own := m.ordered(d, short.logic.alias); own != nil {
+							m.defs = append(m.defs, own)
+							c.defs[m.full(name)] = own
+						}
+						continue
+					}
 					if means == nil || c.defs[m.full(name)] != nil {
 						continue
 					}

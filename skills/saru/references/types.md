@@ -1,4 +1,4 @@
-# Types, methods, interfaces, mixed values and functions as values
+# Types, methods, operators, interfaces, mixed values and functions as values
 
 ## Storage and methods
 
@@ -142,6 +142,56 @@ type Zeros(left: int) implements io.Reader:        # so many bytes that are 0
 ```
 
 An interface can also have functions with `ensure`, which only code calls, and a `ghost fn` without a body, which only promises and proofs use. The type gives it a meaning with a `fn` in `spec.sa`, as `Zeros` does for `gave` and `isOver`. The promise of `io.readAll` is made of these two, so a caller that reads a `Zeros(5)` to its end knows that 5 bytes came and that each is 0. One that says only `true` tells its callers nothing. Generic code is proved once, for every type that keeps the laws. There is no inheritance.
+
+## Operators
+
+```python
+use std.cmp
+use std.ops
+
+const most = 0x7fffffffffffffff
+
+type Length(nanos: int) implements cmp.Ordered, ops.Times:
+    fn times(self, n: int) -> Length:
+        require -most <= self.nanos * n <= most
+        return Length(self.nanos * n)
+
+    fn before(self, b: Length) -> bool:
+        return self.nanos < b.nanos
+
+type Time(nanos: int) implements ops.Minus, ops.Plus:
+    fn plus(self, d: Length) -> Time:
+        require -most <= self.nanos + d.nanos <= most
+        return Time(self.nanos + d.nanos)
+
+    fn minus(self, d: Length) -> Time:
+        require -most <= self.nanos - d.nanos <= most
+        return Time(self.nanos - d.nanos)
+
+    fn minus(self, b: Time) -> Length:
+        require -most <= self.nanos - b.nanos <= most
+        return Length(self.nanos - b.nanos)
+```
+
+Now `now + 5 * second` is a `Time`, and `now - began > 30 * second` compares two lengths. Adding two times is refused, because `Time` has no `plus` that takes one.
+
+| Written | Runs | Which the type has with |
+| --- | --- | --- |
+| `a + b` | `a.plus(b)` | `ops.Plus` |
+| `a - b` | `a.minus(b)` | `ops.Minus` |
+| `a * b` | `a.times(b)` | `ops.Times` |
+| `a / b` | `a.over(b)` | `ops.Over` |
+| `a // b` | `a.quotient(b)` | `ops.Quotient` |
+| `a % b` | `a.rest(b)` | `ops.Rest` |
+| `-a` | `a.negative()` | `ops.Negative` |
+| `a < b`, `a > b` | `a.before(b)`, `b.before(a)` | `cmp.Ordered` |
+| `a <= b`, `a >= b` | `not b.before(a)`, `not a.before(b)` | `cmp.Ordered` |
+
+- The type on the left decides. Where a number stands there, `5 * d` runs `d.times(5)` and `5 + d` runs `d.plus(5)`; the other operators need the declared type on the left.
+- A type can have one method for each type on the right, as `minus` above, and each says what it needs with `require`. `==` compares all of two values and cannot be given another meaning.
+- `a += b` is `a = a + b`. For a value that holds much memory, a method that changes it in place, such as `add` of `big.Int`, is the cheaper way.
+- An operator says with `return` what it gives. It only reads both sides, and cannot use the system or wait. A type that stands for a number or a list has the operators of these in promises, so its methods have to give just that, as `ensure result == self + b`.
+- Code for any type gets an operator from an interface of its own that asks for the method, such as `fn plus(self, b: Self) -> Self`, and can state laws about it. Those of `std.ops` leave open what stands on the right, so nothing is known of a `T` by them. The order of a `T` is written `a.before(b)`, because `<` between floats is another one.
 
 ## Values of different types in one place
 

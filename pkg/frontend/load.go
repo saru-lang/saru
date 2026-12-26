@@ -87,7 +87,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 		made: map[string]made{}, opaque: map[string]*interfaceDecl{}, interfaces: map[string]*interfaceDecl{},
 		defs: map[string]*defDecl{}, specs: map[string]*specDecl{}, fns: map[string]*fnDecl{},
 		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{}, brief: map[string]bool{}, mixes: map[string]*mixed{}, lambdas: map[string]*typeEntry{}, over: map[string]string{}, modelling: map[string]bool{}, again: map[string]bool{}, elements: map[string]string{},
-		source: map[string]any{}, standing: map[string]standing{}, proofOnly: map[string]bool{}, generic: map[any]string{},
+		source: map[string]any{}, sides: map[string][]string{}, standing: map[string]standing{}, proofOnly: map[string]bool{}, generic: map[any]string{},
 	}
 	c.prog.Index()
 	first := &module{pkg: root}
@@ -162,6 +162,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 	}
 	c.definable(order)
 	c.selves(order)
+	c.list()
 	for _, f := range first.fns {
 		if f.Name == root.Entry && len(f.params) == 0 {
 			f.lazy = false
@@ -207,6 +208,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 	c.acting()
 	c.held()
 	c.steadies()
+	c.quiet()
 	borrows(c.prog, c.calls)
 	if root.Program() {
 		c.prog.Main = c.prog.Fn(begin)
@@ -669,6 +671,21 @@ func (c *checker) delivers(d *typeDecl, of *interfaceDecl) {
 	missing := func(what, name string) {
 		core.Fail(d.Pos, "missing-method", "%s implements %s, so it needs %s %s", strings.TrimSuffix(d.Name, stored), of.name, what, name)
 	}
+	if of.open() {
+		for _, f := range of.fns {
+			e := c.types[d.mod.full(d.Name)]
+			names := c.forms(e, f.Name)
+			for _, n := range names {
+				if g := c.methodOf(e, n); g != nil && !g.Proof {
+					c.fn(g, c.anyTypes(g.params, context{mod: g.mod})) // also if this module has no use for it
+				}
+			}
+			if names == nil && c.methodOf(e, f.Name) == nil {
+				missing("fn", f.Name)
+			}
+		}
+		return
+	}
 	for _, f := range of.defs {
 		owner := d.Name
 		if b := builtinTypes[owner]; b != nil {
@@ -717,10 +734,16 @@ func (c *checker) adoptDef(d *core.Def, t *defDecl, args []*core.Type) {
 	}
 	c.promises(e, func(i *interfaceDecl) {
 		for _, p := range i.defs {
-			if p.Name != short {
+			if plainName(short) != p.Name || p.Name != short && !i.operates(p.Name) {
 				continue
 			}
 			self := c.instance(t.Pos, e, args[:len(e.params)], false)
+			if i.operates(p.Name) {
+				c.adoptSignOf(d, t, self)
+			}
+			if i.open() || p.Name != short {
+				continue
+			}
 			c.in(context{i.mod, map[string]*core.Type{selfType: self}}, func() {
 				ps := c.params(p.decl, p.Params, false)
 				result := c.resolve(p.Pos, p.Result, false)

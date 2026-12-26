@@ -140,6 +140,10 @@ type checker struct {
 	// hoisted holds the values that the statement at hand needs a place for.
 	hoisted []*core.Stmt
 	loops   []*loop
+	// sides has the methods of each operator of a type, and operators the code
+	// of all of them.
+	sides     map[string][]string
+	operators []*core.Fn
 }
 
 // loop is a loop around the statement at hand.
@@ -720,10 +724,22 @@ func (c *checker) adopt(f *core.Fn, t *fnDecl) {
 	promised, shows := t.contract == nil || !t.contract.brief, false
 	c.promises(c.entry(self), func(of *interfaceDecl) {
 		for _, p := range of.fns {
+			sign := of.operates(p.Name) && self.Kind == core.Named
+			if t.Name != t.Self+"."+p.Name && !(sign && plainName(t.Name) == t.Self+"."+p.Name) {
+				continue
+			}
+			if promised = true; of.open() {
+				c.adoptOperator(f, t, of, p)
+			}
+			if sign {
+				c.adoptSign(f, t, self)
+			}
+			if of.open() {
+				continue
+			}
 			if t.Name != t.Self+"."+p.Name {
 				continue
 			}
-			promised = true
 			if t.lemma {
 				core.Fail(t.Pos, "syntax", "%s is a law of %s, so what shows it is a proof: write proof %s", p.Name, of.name, p.Name)
 			}

@@ -10,7 +10,11 @@ import (
 
 // ghost checks an expression of a spec or a proof. Its types are mathematical.
 func (c *checker) ghost(e *core.Expr, want *core.Type) *core.Expr {
-	e = c.meaning(e, want)
+	return c.becomes(c.meaning(e, want), want)
+}
+
+// becomes gives a value that was checked the type that is wanted.
+func (c *checker) becomes(e *core.Expr, want *core.Type) *core.Expr {
 	if x := c.given(e, want, false); x != nil {
 		return x
 	}
@@ -87,7 +91,14 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		c.ghostMethod(e)
 	}
 	c.constructor(e, want, false)
-	sub := func(i int, t *core.Type) { e.Args[i] = c.ghost(e.Args[i], t) }
+	checked := 0 // how many of the sides of an operator were looked at
+	sub := func(i int, t *core.Type) {
+		if i < checked {
+			e.Args[i] = c.becomes(e.Args[i], t)
+			return
+		}
+		e.Args[i] = c.ghost(e.Args[i], t)
+	}
 	both := func(t, result *core.Type) *core.Expr {
 		sub(0, t)
 		sub(1, t)
@@ -100,6 +111,15 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 			core.Fail(e.Args[i].Pos, "type", "expected a list, found %s", e.Args[i].Type)
 		}
 		return e.Args[i].Type
+	}
+	if _, method := operator(e); method != "" {
+		out, both := c.operatesIn(e, want)
+		if out != nil {
+			return out
+		}
+		if checked = 1; both {
+			checked = 2
+		}
 	}
 	switch e.Kind {
 	case core.Num:
@@ -136,6 +156,9 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		sub(0, boolean)
 		e.Type = boolean
 	case core.Add:
+		if want != nil && want.Kind == core.Named {
+			want = nil // no operation of the language gives that
+		}
 		sub(0, want)
 		if t := e.Args[0].Type; t.IsSeq() {
 			e.Kind = core.Concat
@@ -247,16 +270,8 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		} else {
 			d = c.defined(e, want)
 		}
-		if !e.Echo {
-			c.speaks(d)
-		}
-		if c.judged && d.Ghost && !c.ofCode(d) {
-			core.Fail(e.Pos, "weakened-spec", "a promise cannot use %s, which another file defines", d.Name)
-		}
+		c.spoken(e, d)
 		e.Name = d.Name
-		if c.fnc == nil {
-			c.called = append(c.called, d.Name)
-		}
 		ordered(e, d.Params)
 		arity(e, len(d.Params))
 		for i, p := range d.Params {
@@ -359,6 +374,19 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		core.Fail(e.Pos, "ghost", "this expression cannot be used in a promise or a proof")
 	}
 	return e
+}
+
+// spoken takes note that e speaks of what a def gives.
+func (c *checker) spoken(e *core.Expr, d *core.Def) {
+	if !e.Echo {
+		c.speaks(d)
+	}
+	if c.judged && d.Ghost && !c.ofCode(d) {
+		core.Fail(e.Pos, "weakened-spec", "a promise cannot use %s, which another file defines", d.Name)
+	}
+	if c.fnc == nil {
+		c.called = append(c.called, d.Name)
+	}
 }
 
 func (c *checker) bind(a *core.Arm, fields []core.Param, i int, run func()) {

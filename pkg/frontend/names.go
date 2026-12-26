@@ -126,7 +126,7 @@ func (c *checker) offered(pos core.Pos, t *core.Type, method string) {
 	}
 	asked := false
 	c.promises(e, func(of *interfaceDecl) {
-		asked = asked || slices.ContainsFunc(of.fns, func(f *fnDecl) bool { return f.Name == method }) ||
+		asked = asked || slices.ContainsFunc(of.fns, func(f *fnDecl) bool { return f.Name == plainName(method) }) ||
 			slices.ContainsFunc(of.defs, func(d *defDecl) bool { return d.Name == method })
 	})
 	d := e.machine
@@ -481,6 +481,9 @@ func (c *checker) bounds(pos core.Pos, params []typeParam, args []*core.Type, at
 		}
 		c.in(at, func() {
 			want := c.interfaceOf(p.bound)
+			if want.open() {
+				core.Fail(p.bound.pos, "type", "%s leaves types open, so nothing is known of a %s by it; declare an interface with the method that is needed, as fn plus(self, b: Self) -> Self", want.name, p.name)
+			}
 			if d := c.prog.Type(args[i].Name); args[i].Kind == core.Named && d != nil && d.Opaque {
 				if c.opaque[args[i].Name] == want {
 					return

@@ -9,6 +9,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | Module | Purpose |
 | --- | --- |
 | `cmp` | Which of two values comes first |
+| `ops` | What `+`, `-`, `*`, `/`, `//` and `%` mean for a type of one's own, which Go has no counterpart for |
 | `slices` | Finding, changing and sorting lists of any type |
 | `map` | Hash table, which in Go is part of the language, with what `maps` does |
 | `strings` | Text; also Go's `bytes` |
