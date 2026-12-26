@@ -31,7 +31,7 @@ This text is a `Config`:
 - Private fields are written and read as well, because it is the module of the type that says `implements`.
 - `json.encode(x)` requires `x.hasJson()`. That needs no proof where no field is a float, a `json.Value` or of a type with methods of its own. Otherwise ask with `if x.hasJson()`, because a NaN is not JSON.
 
-`saru check` refuses a type with a field that the format cannot hold, and names the field. An `Option` of an `Option`, a `u64`, a ghost field, an invariant that uses `self` other than for its fields, and an `impl` with `represents` are such cases for all formats. The type can then have methods of its own: all that the interface asks for, and a `proof` of its law.
+`saru check` refuses a type with a field that the format cannot hold, and names the field. An `Option` of an `Option`, a `u64`, a ghost field, an invariant that uses `self` other than for its fields, an `impl` with `represents`, and a type that contains itself by way of a type parameter, as `Page[Node]` in `Node`, are such cases for all formats. The type can then have methods of its own: all that the interface asks for, and a `proof` of its law.
 
 ## What is proved
 
