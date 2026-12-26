@@ -34,6 +34,10 @@ type Obligation struct {
 	What    string
 	Sequent kernel.Sequent
 	Env     *kernel.Env
+	// from is the function that the claim is about and nth its place among those
+	// of this function. A lemma has none.
+	from *way
+	nth  int
 }
 
 type state struct {
@@ -81,6 +85,8 @@ type gen struct {
 	// returns has what is known at each return of the function at hand.
 	returns []*state
 	doubts  []*doubt
+	// loops is there while the ranges of loops are looked for.
+	loops *loops
 }
 
 func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {
@@ -112,7 +118,7 @@ func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {
 			whole(h)
 		}
 	}
-	g.out = append(g.out, &Obligation{g.name, pos, what, kernel.Sequent{Hyps: hyps, Goal: goal}, g.env})
+	g.out = append(g.out, &Obligation{Fn: g.name, Pos: pos, What: what, Sequent: kernel.Sequent{Hyps: hyps, Goal: goal}, Env: g.env})
 }
 
 // open says whether a goal is about places in lists that are not given: whole

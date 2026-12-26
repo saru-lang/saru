@@ -45,8 +45,12 @@ type Timing struct {
 type outcome struct {
 	proved, reused bool
 	untried        bool
-	took           time.Duration
-	err            error
+	// noted has the ranges of loops with which the claim was proved before.
+	noted [][]guess
+	// dropped is for a claim about a range that is of no use.
+	dropped bool
+	took    time.Duration
+	err     error
 }
 
 type Options struct {
@@ -98,121 +102,46 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 		todo = slices.DeleteFunc(todo, func(o *Obligation) bool { return !Named(o.Fn, opt.Only) })
 		doubts = slices.DeleteFunc(doubts, func(d *doubt) bool { return !Named(d.fn, opt.Only) })
 	}
-	settleAll := func(env *kernel.Env, sq kernel.Sequent) {
-		for _, f := range sq.Assumptions() {
-			f.Settle()
-		}
-		sq.Goal.Settle()
-		for _, d := range env.Defs {
-			if d.Body != nil {
-				d.Body.Settle()
-			}
-			if d.Promise != nil {
-				d.Promise.Settle()
-			}
-			for _, p := range d.Params {
-				p.Settle()
-			}
-			for _, l := range d.Lemmas {
-				l.Claim.Settle()
-			}
-		}
-	}
-	for _, o := range todo {
-		settleAll(o.Env, o.Sequent)
-	}
 	for _, d := range doubts {
 		for _, way := range d.ways {
 			settleAll(d.env, way)
 		}
 	}
-	each := func(visit func(i int)) {
-		var next atomic.Int64
-		var wg sync.WaitGroup
-		for range cap(turns) {
-			wg.Go(func() {
-				for i := int(next.Add(1)) - 1; i < len(todo); i = int(next.Add(1)) - 1 {
-					visit(i)
-				}
-			})
-		}
-		wg.Wait()
+	w := &work{
+		opt: opt, by: &printer{}, kept: openLibrary(opt.Proofs, opt.Std, time.Now()),
+		plain: map[int]printed{},
 	}
-	prints, by := make([]print, len(todo)), &printer{}
-	each(func(i int) { InTurn(func() { prints[i] = by.of(todo[i]) }) })
-	kept := openLibrary(opt.Proofs, opt.Std, time.Now())
-	kept.want(todo, prints)
-	done := make([]outcome, len(todo))
-	attempt := func(prove prove, patience int) (open int) {
-		failed, left := map[string]*atomic.Int64{}, map[string]*atomic.Int64{}
-		for _, o := range todo {
-			if left[o.Fn] == nil {
-				left[o.Fn] = &atomic.Int64{}
-			}
-			left[o.Fn].Add(1)
-			if failed[o.Fn] == nil {
-				failed[o.Fn] = &atomic.Int64{}
-			}
-			if opt.First {
-				failed[o.Fn] = failed[todo[0].Fn]
-			}
-		}
-		each(func(i int) {
-			if done[i].proved || done[i].err != nil {
-				left[todo[i].Fn].Add(-1)
-				return
-			}
-			InTurn(func() {
-				defer func() {
-					if left[todo[i].Fn].Add(-1) > 0 {
-						return
-					}
-					if err := kept.close(todo[i]); err != nil && done[i].err == nil {
-						done[i].err = err
-					}
-				}()
-				failures := failed[todo[i].Fn]
-				if done[i].untried = int(failures.Load()) >= patience; done[i].untried {
-					return
-				}
-				start, before := time.Now(), done[i].took
-				done[i] = settle(todo[i], prints[i], kept, prove)
-				done[i].took = before + time.Since(start)
-				if !done[i].proved {
-					failures.Add(1)
-				}
-			})
-		})
-		for _, d := range done {
-			if !d.proved {
-				open++
-			}
-		}
-		return open
-	}
+	w.add(todo)
 	allowed := patience
 	if opt.First {
 		allowed = 1
 	}
-	left := attempt(prover.Quick, len(todo))
+	left := w.attempt(prover.Quick, len(todo), false)
+	w.loops = map[*way]*loops{}
+	if slices.ContainsFunc(w.done, func(d outcome) bool { return d.noted != nil }) {
+		left = w.widen(true, allowed)
+	}
 	if left > 0 && !opt.Quick {
-		left = attempt(prover.Steady, allowed)
+		left = w.attempt(prover.Steady, allowed, true)
+	}
+	if left > 0 {
+		left = w.widen(false, allowed)
 	}
 	if left > 0 {
 		open := map[string]bool{}
-		for i, d := range done {
+		for i, d := range w.done {
 			if !d.proved {
-				name, _, _ := strings.Cut(todo[i].Fn, "[")
+				name, _, _ := strings.Cut(w.todo[i].Fn, "[")
 				open[name] = true
 			}
 		}
 		// The search for a wrong result takes seconds, so it waits until a
 		// claim looks like one.
 		if !opt.Wrong(open) && !opt.Quick {
-			attempt(prover.Prove, allowed)
+			w.attempt(prover.Prove, allowed, true)
 		}
 	}
-	if err := kept.save(); err != nil {
+	if err := w.kept.save(); err != nil {
 		return nil, err
 	}
 	empty, err := founded(doubts)
@@ -220,17 +149,25 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 		return nil, err
 	}
 	r := &Report{Empty: empty}
-	for i, d := range done {
+	for i, d := range w.done {
 		if d.err != nil {
 			return nil, d.err
 		}
-		r.Slowest = append(r.Slowest, Timing{todo[i].Pos, todo[i].What, d.took})
+		if d.dropped {
+			continue
+		}
+		o := w.todo[i]
+		r.Slowest = append(r.Slowest, Timing{o.Pos, o.What, d.took})
 		if d.untried {
 			r.Untried++
 			continue
 		}
 		if !d.proved {
-			r.Failures = append(r.Failures, failure(todo[i]))
+			f := failure(o)
+			if l := w.loops[o.from]; l != nil {
+				f.Message += l.missing(o)
+			}
+			r.Failures = append(r.Failures, f)
 			continue
 		}
 		r.Proved++
@@ -243,9 +180,222 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 	return r, nil
 }
 
+// settleAll prepares a claim and its environment for more than one processor.
+func settleAll(env *kernel.Env, sq kernel.Sequent) {
+	for _, f := range sq.Assumptions() {
+		f.Settle()
+	}
+	sq.Goal.Settle()
+	for _, d := range env.Defs {
+		if d.Body != nil {
+			d.Body.Settle()
+		}
+		if d.Promise != nil {
+			d.Promise.Settle()
+		}
+		for _, p := range d.Params {
+			p.Settle()
+		}
+		for _, l := range d.Lemmas {
+			l.Claim.Settle()
+		}
+	}
+}
+
+// work is the claims at hand and how far their proofs are.
+type work struct {
+	opt    Options
+	by     *printer
+	kept   *library
+	todo   []*Obligation
+	prints []print
+	done   []outcome
+	// plain has the claims as they were without the ranges of loops, for those
+	// that now stand with them.
+	plain map[int]printed
+	// loops has the functions whose ranges were looked for, and is nil until all
+	// claims were tried once.
+	loops map[*way]*loops
+}
+
+type printed struct {
+	*Obligation
+	print print
+}
+
+func (w *work) each(from int, visit func(i int)) {
+	var next atomic.Int64
+	next.Store(int64(from))
+	var wg sync.WaitGroup
+	for range cap(turns) {
+		wg.Go(func() {
+			for i := int(next.Add(1)) - 1; i < len(w.todo); i = int(next.Add(1)) - 1 {
+				visit(i)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func (w *work) add(more []*Obligation) {
+	from := len(w.todo)
+	for _, o := range more {
+		settleAll(o.Env, o.Sequent)
+	}
+	w.todo = append(w.todo, more...)
+	w.prints = append(w.prints, make([]print, len(more))...)
+	w.done = append(w.done, make([]outcome, len(more))...)
+	w.each(from, func(i int) { InTurn(func() { w.prints[i] = w.by.of(w.todo[i]) }) })
+	w.kept.want(w.todo[from:], w.prints[from:])
+}
+
+// attempt gives how many claims are open after it. With both, claims that stand
+// with the ranges of loops are tried without them first.
+func (w *work) attempt(prove prove, patience int, both bool) (open int) {
+	todo, done := w.todo, w.done
+	failed, left := map[string]*atomic.Int64{}, map[string]*atomic.Int64{}
+	for _, o := range todo {
+		if left[o.Fn] == nil {
+			left[o.Fn] = &atomic.Int64{}
+		}
+		left[o.Fn].Add(1)
+		if failed[o.Fn] == nil {
+			failed[o.Fn] = &atomic.Int64{}
+		}
+		if w.opt.First {
+			failed[o.Fn] = failed[todo[0].Fn]
+		}
+	}
+	w.each(0, func(i int) {
+		if done[i].proved || done[i].err != nil || done[i].dropped {
+			left[todo[i].Fn].Add(-1)
+			return
+		}
+		InTurn(func() {
+			defer func() {
+				if left[todo[i].Fn].Add(-1) > 0 {
+					return
+				}
+				if err := w.kept.close(todo[i]); err != nil && done[i].err == nil {
+					done[i].err = err
+				}
+			}()
+			failures := failed[todo[i].Fn]
+			if done[i].untried = int(failures.Load()) >= patience; done[i].untried {
+				return
+			}
+			start, before := time.Now(), done[i].took
+			if p, ok := w.plain[i]; ok && both {
+				done[i] = settle(p.Obligation, p.print, w.kept, prove, w.loops == nil)
+			}
+			if !done[i].proved && done[i].err == nil {
+				done[i] = settle(todo[i], w.prints[i], w.kept, prove, w.loops == nil)
+			}
+			done[i].took = before + time.Since(start)
+			if !done[i].proved {
+				failures.Add(1)
+			}
+		})
+	})
+	for _, d := range done {
+		if !d.proved && !d.dropped {
+			open++
+		}
+	}
+	return open
+}
+
+// widen looks for the ranges of the loops of functions that have open claims,
+// and tries these claims with them. It gives how many claims are open then. If
+// noted is set, it takes the ranges that an earlier check found, and only for
+// the claims that needed them.
+func (w *work) widen(noted bool, patience int) (left int) {
+	claims, ranges := map[*way][]int{}, map[*way][2]int{}
+	var ways []*way
+	for i, d := range w.done {
+		from := w.todo[i].from
+		if d.proved || d.dropped || d.err != nil || from == nil || w.loops[from] != nil || noted && d.noted == nil || !ofOrder(w.todo[i].Sequent.Goal) {
+			continue
+		}
+		if claims[from] == nil {
+			ways = append(ways, from)
+		}
+		claims[from] = append(claims[from], i)
+	}
+	for _, from := range ways {
+		var same []*Obligation
+		InTurn(func() { same, w.loops[from] = from.again(w.done[claims[from][0]].noted) })
+		found := w.loops[from].found
+		if len(found) == 0 {
+			for _, i := range claims[from] {
+				w.done[i].noted = nil
+			}
+			if noted {
+				delete(w.loops, from)
+			}
+			continue
+		}
+		for _, i := range claims[from] {
+			was := w.todo[i]
+			o := same[was.nth]
+			if o.Pos != was.Pos || o.Sequent.Goal.Key() != was.Sequent.Goal.Key() {
+				panic(fmt.Sprintf("the claims of %s came in another order", o.Fn))
+			}
+			o.from, o.nth = from, was.nth
+			w.plain[i] = printed{w.todo[i], w.prints[i]}
+			w.todo[i] = o
+			settleAll(o.Env, o.Sequent)
+			w.prints[i] = w.by.of(o)
+			w.kept.want([]*Obligation{o}, []print{w.prints[i]})
+		}
+		ranges[from] = [2]int{len(w.todo), len(w.todo) + len(found)}
+		w.add(found)
+	}
+	if len(ranges) > 0 {
+		if w.attempt(prover.Quick, len(w.todo), false) > 0 && !w.opt.Quick {
+			w.attempt(prover.Steady, patience, false)
+		}
+	}
+	for from, at := range ranges {
+		open := func(d outcome) bool { return !d.proved }
+		held := !slices.ContainsFunc(w.done[at[0]:at[1]], open)
+		if noted && slices.ContainsFunc(claims[from], func(i int) bool { return open(w.done[i]) }) {
+			held = false // the function is another one now
+		}
+		for _, i := range claims[from] {
+			if !held {
+				// Without the ranges, nothing holds that rests on them.
+				w.todo[i], w.prints[i], w.done[i] = w.plain[i].Obligation, w.plain[i].print, outcome{}
+				delete(w.plain, i)
+			} else if w.done[i].proved && !noted {
+				w.done[i].err = w.kept.storeRanges(w.plain[i].Obligation, w.plain[i].print, w.loops[from].list)
+			}
+		}
+		if noted {
+			delete(w.loops, from) // other claims may need ranges that the note lacks
+		}
+		if !held {
+			for i := at[0]; i < at[1]; i++ {
+				w.done[i].dropped = true
+			}
+		}
+	}
+	for _, d := range w.done {
+		if !d.proved && !d.dropped {
+			left++
+		}
+	}
+	return left
+}
+
 type prove func(*kernel.Env, kernel.Sequent) *kernel.Step
 
-func settle(o *Obligation, name print, kept *library, prove prove) outcome {
+func settle(o *Obligation, name print, kept *library, prove prove, first bool) outcome {
+	if first && o.from != nil {
+		if noted := kept.loadRanges(o, name); noted != nil {
+			return outcome{noted: noted}
+		}
+	}
 	if proof := kept.load(o, name); proof != nil && kernel.Check(o.Env, o.Sequent, proof) == nil {
 		return outcome{proved: true, reused: true}
 	}
