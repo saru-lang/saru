@@ -141,6 +141,50 @@ func TestPromisesDoNotProveThemselves(t *testing.T) {
 	}
 }
 
+// The proof of what an interface asks for cannot rest on a lemma that takes it from
+// the interface.
+func TestLawsOfInterfacesDoNotProveThemselves(t *testing.T) {
+	t.Parallel()
+	const spec = counting + `
+interface Odd:
+    fn val(self) -> int
+
+    law one(self):
+        ensure down(self.val()) == 1
+
+type A(n: int) implements Odd:
+    fn val(self) -> int:
+        return self.n
+`
+	const impl = `
+impl A:
+    impl val(self) -> int:
+        return self.n
+
+    proof one(self):
+        pass
+`
+	for name, lemmas := range map[string]string{
+		"by its name":  "lemma a(x: A):\n    ensure down(x.val()) == 1\n    x.one()\n",
+		"for a number": "lemma a(n: int):\n    ensure down(n) == 1\n    A(n).one()\n",
+		"for any type": "lemma every[T: Odd](x: T):\n    ensure down(x.val()) == 1\n    x.one()\n\nlemma a(x: A):\n    ensure down(x.val()) == 1\n    every(x)\n",
+		"as a value":   "lemma every(x: Odd):\n    ensure down(x.val()) == 1\n    x.one()\n\nlemma a(x: A):\n    ensure down(x.val()) == 1\n    every(x)\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := check(t, map[string]string{"spec.sa": spec, "a.sa": lemmas + impl})
+			if len(r.Diagnostics) == 0 {
+				t.Fatal("it was proved")
+			}
+			for _, d := range r.Diagnostics {
+				if d.Code != "unproved" {
+					t.Errorf("another reason than the law: %s", d)
+				}
+			}
+		})
+	}
+}
+
 // A proof that was kept rests on lemmas that may come later after an edit.
 func TestKeptProofsKeepToTheOrder(t *testing.T) {
 	t.Setenv("SARU_CACHE", t.TempDir())
