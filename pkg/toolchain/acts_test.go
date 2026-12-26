@@ -84,7 +84,7 @@ impl ask(place: Bytes, data: Bytes) -> bool:
 // system for connections or files goes through one that adds to acts.
 func TestStdTellsOfWhatItDoes(t *testing.T) {
 	connections := []string{"connect", "beginConnect", "listen", "accept", "serveAt", "dialAt", "next", "receive", "send", "receiveFrom", "sendTo", "endSending", "stop", "resolve"}
-	files := []string{"open", "openTo", "read", "readAt", "readAll", "write", "writeAt", "put", "seek", "length", "truncate", "sync", "order", "lock", "rename", "remove", "makeDirectory", "removeDirectory", "link", "symlink", "readLink", "permit", "permitAt", "setTimes", "entries", "mode", "about", "aboutOpen", "enter"}
+	files := []string{"open", "openTo", "read", "readAt", "readAll", "write", "writeAt", "put", "seek", "length", "truncate", "sync", "order", "lock", "rename", "remove", "makeDirectory", "removeDirectory", "link", "symlink", "readLink", "permit", "permitAt", "setTimes", "entries", "mode", "about", "aboutOpen", "enter", "openIn", "aboutIn", "makeIn", "removeIn", "renameIn", "giveTo"}
 	// std/outside/spec.sa says that acts leave these out: what is given to the log,
 	// other programs and signals, the rules of time zones, what the network reads of
 	// the system, such as the keys that it trusts, and what a program shows at its end.

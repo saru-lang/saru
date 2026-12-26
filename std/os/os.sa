@@ -15,7 +15,13 @@ pub impl read(path: Bytes) -> Result[Bytes, errors.Problem]:
             outside.filedOne(disk.Refused(path, opened.why))
             acts += [outside.Filed(disk.Refused(path, opened.why))]
         return Err(opened.why)
-    file = File(opened.value)
+    return readFrom(path, opened.value)
+
+# Reads all of a file that was just opened at a path, and closes it.
+fn readFrom(path: Bytes, id: int) -> Result[Bytes, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    ensure outside.areFiled(acts) and disk.reads(path, result, outside.steps(acts))
+    file = File(id)
     mut data: Bytes = []
     length = syscall.length(file.id)
     if 0 < length and length < 1099511627776:
@@ -391,7 +397,13 @@ fn entriesOf(path: Bytes) -> Result[List[fs.Entry], errors.Problem]:
     ensure all(fs.isName(e.name) for e in result.value)
         if result is Ok
         else errors.possible(result.why)
-    directory = try opening(path, 0)
+    return entriesFrom(try opening(path, 0))
+
+# What an open directory has. It is closed then.
+fn entriesFrom(directory: int) -> Result[List[fs.Entry], errors.Problem]:
+    ensure all(fs.isName(e.name) for e in result.value)
+        if result is Ok
+        else errors.possible(result.why)
     mode = syscall.mode(directory)
     if mode < 0 or mode // 4096 != 4:
         _ = syscall.close(directory)
@@ -405,12 +417,12 @@ fn entriesOf(path: Bytes) -> Result[List[fs.Entry], errors.Problem]:
         n = syscall.entries(directory, mut data)
         if n <= 0:
             break
-        readEntries(mut entries, data, path)
+        readEntries(mut entries, data, directory)
     _ = syscall.close(directory)
     try errors.done(n)
     return Ok(entries)
 
-fn readEntries(mut entries: List[fs.Entry], data: Bytes, path: Bytes):
+fn readEntries(mut entries: List[fs.Entry], data: Bytes, directory: int):
     require all(fs.isName(e.name) for e in entries)
     ensure all(fs.isName(e.name) for e in entries)
     kind = syscall.entryKind()
@@ -433,7 +445,7 @@ fn readEntries(mut entries: List[fs.Entry], data: Bytes, path: Bytes):
                 mut what = kindOf(data[at + kind])
                 # Some file systems do not say what an entry is.
                 if data[at + kind] == 0:
-                    match aboutAt(fs.below(path, name), false):
+                    match aboutIn(directory, name):
                         case Ok(found):
                             what = kindOf(found.mode // 4096)
                         case Err(_):
