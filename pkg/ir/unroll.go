@@ -237,16 +237,27 @@ func (b *builder) forward() {
 		}
 	}
 	b.rewrite()
+	// What a new element is filled with is stored without a new state, so a load
+	// that reads it can name an older one. Where the load stands tells the truth.
 	for _, x := range b.Blocks {
 		for i := len(x.Values) - 1; i >= 0; i-- {
 			v := x.Values[i]
 			if v.Op != Store {
 				continue
 			}
-			for s := before[v]; s != nil && !read[s]; s = before[s] {
+			s := before[v]
+			for j := i - 1; j >= 0 && s != nil && !read[s]; j-- {
+				w := x.Values[j]
+				if w.Op == Load && !apart(w, 0, v) {
+					break
+				}
+				if w != s {
+					continue
+				}
 				if s.same == nil && same(s, 1, v) {
 					s.same = before[s]
 				}
+				s = before[s]
 			}
 		}
 	}
