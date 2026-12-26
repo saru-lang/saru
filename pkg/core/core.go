@@ -580,10 +580,11 @@ const (
 var Targets = []string{MacOS, Linux, LinuxX86}
 
 // Entry is where the system takes a call: the number of a system call, or the
-// name of a function of the system's library.
+// name of a function, which the system's library has unless another one is named.
 type Entry struct {
-	Number int
-	Symbol string
+	Number  int
+	Symbol  string
+	Library string
 }
 
 // The names of truths that depend on the target, and on whether the program has

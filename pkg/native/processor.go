@@ -4,7 +4,10 @@
 // heap and threads. A Processor adds how that is said to one of them.
 package native
 
-import "github.com/saru-lang/saru/pkg/ir"
+import (
+	"github.com/saru-lang/saru/pkg/ir"
+	"github.com/saru-lang/saru/pkg/macho"
+)
 
 // Reg is a register by its number. Numbers mean the same on every processor:
 //
@@ -271,6 +274,9 @@ type Runtime interface {
 	// arguments of a call in place and gives its result like Invoke.
 	Library(name string)
 	Ask(name string)
+	// Foreign calls a function of another library, given a letter for each
+	// argument and the type of the result as in ir.ForeignCall.
+	Foreign(what macho.Need, args, result string)
 }
 
 // What the runtime asks the system for.

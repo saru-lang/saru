@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -22,6 +23,17 @@ import (
 // and that number, or how many more it has room for if that is less. Then it has
 // as many more as the result says. A result below 0 is minus the number of an
 // error.
+//
+// Any other dynamic library of the system is named by its path:
+//
+//	extern fn setSize(to: int, name: int, width: float, height: float):
+//	    macos-arm64 = "objc_msgSend" in "/usr/lib/libobjc.A.dylib"
+//
+// Such a function follows the rules of C and also takes floats and bools, and
+// gives a number, a float or a bool just as it is. A struct of up to four floats
+// goes as those floats, and a larger one as the address of a list that is laid
+// out like it. An address that a library gives is an int, which a struct of the
+// module keeps to itself and gives back in its method drop.
 
 // home is what use lines call a module, also when it is the one at hand.
 func (m *module) home() string {
@@ -95,6 +107,15 @@ func (p *parser) entry(f *fnDecl) {
 	switch {
 	case how.Kind == core.Text && how.Name != "" && strings.Trim(how.Name, symbolic) == "":
 		e.Symbol = how.Name
+		if at := p.peek(); p.accept("in") {
+			path := p.next()
+			if e.Library = path.text; path.kind != 't' || !strings.HasPrefix(path.text, "/") || strings.Contains(path.text, "\x00") {
+				core.Fail(path.pos, "extern", "after in stands the path of a dynamic library as a text")
+			}
+			if on != core.MacOS {
+				core.Fail(at.pos, "extern", "a program for %s uses no dynamic library", on)
+			}
+		}
 	case number.Kind == core.Num && number.Num.IsInt64() && number.Num.Int64() < 1<<16:
 		if e.Number = int(number.Num.Int64()); how.Kind == core.Neg {
 			e.Number = -e.Number
@@ -126,6 +147,10 @@ func passable(f *core.Fn) {
 	if f.On == nil {
 		return
 	}
+	if fromLibrary(f) {
+		passableTo(f)
+		return
+	}
 	adds := false
 	for i, p := range f.Params {
 		switch t := p.Type; {
@@ -150,3 +175,34 @@ func passable(f *core.Fn) {
 
 // registers is how many values every system takes.
 const registers = 6
+
+// fromLibrary says whether some target has f in a library that is named.
+func fromLibrary(f *core.Fn) bool {
+	return slices.ContainsFunc(slices.Collect(maps.Values(f.On)), func(e core.Entry) bool { return e.Library != "" })
+}
+
+// passableTo requires that such a library can take the parameters of f.
+func passableTo(f *core.Fn) {
+	single := func(t *core.Type) bool { return t.IsInt() || t.Kind == core.Bool || t.Kind == core.Float }
+	floats := 0
+	for _, p := range f.Params {
+		switch t := p.Type; {
+		case p.Mode == core.Own && single(t):
+			if t.Kind == core.Float {
+				floats++
+			}
+		case t.Kind == core.Slice && single(t.Elem):
+		default:
+			core.Fail(f.Pos, "extern", "a library cannot take %s: it takes numbers, floats, bools, lists of those and mut views of them", p.Name)
+		}
+	}
+	if f.Result.Kind != core.Unit && !single(f.Result) {
+		core.Fail(f.Pos, "extern", "%s gives a number, a float, a bool or nothing, as a function of a library does", f.Name)
+	}
+	if words := len(f.Params) - floats; words > inC || floats > inC {
+		core.Fail(f.Pos, "extern", "%s passes %d floats and %d other values, and a library takes at most %d of each", f.Name, floats, words, inC)
+	}
+}
+
+// inC is how many floats, and how many other values, C passes in registers.
+const inC = 8

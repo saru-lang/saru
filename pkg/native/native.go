@@ -8,6 +8,7 @@ import (
 
 	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/ir"
+	"github.com/saru-lang/saru/pkg/macho"
 )
 
 // Compiler writes a program with the help of a Processor.
@@ -35,7 +36,7 @@ type Compiler struct {
 	guarded  bool // it has tasks that may fail alone
 	starves  bool // it may be told to have no memory
 	ledger   ledger
-	Needs    []string // the functions of the system's library that the code calls
+	Needs    []macho.Need // the functions of libraries that the code calls
 	marks    []Mark
 
 	*allocation
@@ -57,8 +58,8 @@ type Options struct {
 // Image is a program before it becomes a file.
 type Image struct {
 	Code  []byte
-	Needs []string // the functions of the system's library that the code calls
-	Marks []Mark   // in the order of the code
+	Needs []macho.Need // the functions of libraries that the code calls
+	Marks []Mark       // in the order of the code
 }
 
 // Mark says what the code is for from At on, up to the next mark. A part of the

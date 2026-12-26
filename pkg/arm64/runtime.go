@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/saru-lang/saru/pkg/ir"
+	"github.com/saru-lang/saru/pkg/macho"
 	"github.com/saru-lang/saru/pkg/native"
 )
 
@@ -339,11 +340,48 @@ func (c *compiler) Ask(name string) {
 	c.Addi(sp, sp, 16)
 }
 
-func (c *compiler) Library(name string) {
-	n := slices.Index(c.Needs, name)
+// Foreign finds the arguments in the first registers for words, where C wants the
+// floats in registers of their own and the others without gaps.
+func (c *compiler) Foreign(what macho.Need, args, result string) {
+	c.Subi(sp, sp, 16)
+	c.Str(lr, sp, 0)
+	words, floats := reg(0), reg(0)
+	for i, kind := range args {
+		if kind == 'f' {
+			c.Mov(vector+floats, reg(i))
+			floats++
+		} else {
+			if words != reg(i) {
+				c.Mov(words, reg(i))
+			}
+			words++
+		}
+	}
+	c.reach(what)
+	switch result {
+	case "float":
+		c.Mov(0, vector)
+	case "bool":
+		c.Andi(0, 0, 1)
+	case "u8":
+		c.Andi(0, 0, 1<<8-1)
+	case "u16":
+		c.Andi(0, 0, 1<<16-1)
+	case "u32":
+		c.Andi(0, 0, 1<<32-1)
+	}
+	c.Pin()
+	c.Ldr(lr, sp, 0)
+	c.Addi(sp, sp, 16)
+}
+
+func (c *compiler) Library(name string) { c.reach(macho.Need{Symbol: name}) }
+
+func (c *compiler) reach(what macho.Need) {
+	n := slices.Index(c.Needs, what)
 	if n < 0 {
 		n = len(c.Needs)
-		c.Needs = append(c.Needs, name)
+		c.Needs = append(c.Needs, what)
 	}
 	if !c.Tasked {
 		c.Adr(16, "imports")

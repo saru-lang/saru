@@ -78,14 +78,40 @@ const codeAt = 0x1000
 // addresses of the functions that it needs.
 func Data(size int) int { return align(codeAt+size, page) - codeAt }
 
-// binds tells the loader to put the addresses of functions of the system's
-// library in the third segment, one after the other.
-func binds(needs []string) []byte {
-	var b command
-	b.Write([]byte{0x11, 0x51, 0x72, 0}) // library 1, as pointers, from the start of segment 2
+// Need is a function of a dynamic library, which is that of the system if it has
+// no path.
+type Need struct{ Library, Symbol string }
+
+const system = "/usr/lib/libSystem.B.dylib"
+
+func (n Need) library() string {
+	if n.Library == "" {
+		return system
+	}
+	return n.Library
+}
+
+// libraries lists those that a program loads. Every program loads the system's.
+func libraries(needs []Need) []string {
+	all := []string{system}
 	for _, n := range needs {
+		if !slices.Contains(all, n.library()) {
+			all = append(all, n.library())
+		}
+	}
+	return all
+}
+
+// binds tells the loader to put the addresses of functions in the third segment,
+// one after the other.
+func binds(needs []Need, from []string) []byte {
+	var b command
+	b.Write([]byte{0x51, 0x72, 0}) // as pointers, from the start of segment 2
+	for _, n := range needs {
+		b.WriteByte(0x20) // the number of the library, from 1 on
+		b.Write(binary.AppendUvarint(nil, uint64(slices.Index(from, n.library())+1)))
 		b.WriteByte(0x40)
-		b.WriteString(n + "\x00\x90")
+		b.WriteString(n.Symbol + "\x00\x90")
 	}
 	b.WriteByte(0)
 	b.Write(make([]byte, align(b.Len(), 16)-b.Len()))
@@ -93,8 +119,9 @@ func binds(needs []string) []byte {
 }
 
 // Executable wraps position-independent code whose first instruction is the
-// entry point, with the functions it needs of the system's library.
-func Executable(code []byte, needs []string) []byte {
+// entry point, with the functions it needs of dynamic libraries.
+func Executable(code []byte, needs []Need) []byte {
+	from := libraries(needs)
 	textSize := align(codeAt+len(code), page)
 	var data [][]byte
 	var linked []byte
@@ -103,7 +130,7 @@ func Executable(code []byte, needs []string) []byte {
 	if len(needs) > 0 {
 		data = [][]byte{segment("__DATA", uint64(base+textSize), page, uint64(textSize), page, 3)}
 		end += page
-		linked = binds(needs)
+		linked = binds(needs, from)
 		loader[2], loader[3] = uint32(end), uint32(len(linked))
 	}
 	signed := end + len(linked)
@@ -134,9 +161,11 @@ func Executable(code []byte, needs []string) []byte {
 		finish(0x1B, &uuid),
 		words(0x32, 1, 11<<16, 11<<16, 0),
 		finish(0x80000028, &entry),
-		path(0xC, []uint32{2, 0x10000, 0x10000}, "/usr/lib/libSystem.B.dylib"),
-		words(0x1D, uint32(signed), uint32(sigSize)),
 	})
+	for _, l := range from {
+		cmds = append(cmds, path(0xC, []uint32{2, 0x10000, 0x10000}, l))
+	}
+	cmds = append(cmds, words(0x1D, uint32(signed), uint32(sigSize)))
 	size := 0
 	for _, c := range cmds {
 		size += len(c)

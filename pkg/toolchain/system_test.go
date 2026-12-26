@@ -513,6 +513,12 @@ func TestDeclarations(t *testing.T) {
 		"a bool":              {"extern fn f(a: bool) -> int:\n    linux-arm64 = 3\n", "the system cannot take a"},
 		"a list as a result":  {"extern fn f() -> Bytes:\n    linux-arm64 = 3\n", "the result of f has to be an int"},
 		"types":               {"extern fn f[T](a: int) -> int:\n    linux-arm64 = 3\n", "the system, which knows no types"},
+		"a library on Linux":  {"extern fn f() -> int:\n    linux-arm64 = \"f\" in \"/lib/f.so\"\n", "a program for linux-arm64 uses no dynamic library"},
+		"a short path":        {"extern fn f() -> int:\n    macos-arm64 = \"f\" in \"f.dylib\"\n", "after in stands the path"},
+		"no path":             {"extern fn f() -> int:\n    macos-arm64 = \"f\" in f\n", "after in stands the path"},
+		"nine numbers":        {"extern fn f(a: int, b: int, c: int, d: int, e: int, g: int, h: int, i: int, j: int, x: float):\n    macos-arm64 = \"f\" in \"/f\"\n", "passes 1 floats and 9 other values"},
+		"a text of a library": {"extern fn f() -> Bytes:\n    macos-arm64 = \"f\" in \"/f\"\n", "f gives a number, a float, a bool or nothing"},
+		"to add to a library": {"extern fn f(mut a: Bytes, n: int):\n    macos-arm64 = \"f\" in \"/f\"\n", "a library cannot take a"},
 		"another constant":    {"extern const windows\n", "linux, x86, channels, guards are the only constants"},
 		"the constant twice":  {"extern const linux\nextern const linux\n", "linux, x86, channels, guards are the only constants"},
 	} {

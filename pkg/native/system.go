@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/saru-lang/saru/pkg/ir"
+	"github.com/saru-lang/saru/pkg/macho"
 )
 
 // calling is what a profile says of the time that the system takes.
@@ -50,7 +51,7 @@ func (c *Compiler) asked() {
 	for _, f := range c.funcs {
 		for _, b := range f.Blocks {
 			for _, v := range b.Values {
-				if v.Op == ir.Call && (strings.HasPrefix(v.Sym, ir.SystemCall) || strings.HasPrefix(v.Sym, ir.LibraryCall) || parts[v.Sym[1:]] != nil) {
+				if v.Op == ir.Call && (strings.HasPrefix(v.Sym, ir.SystemCall) || strings.HasPrefix(v.Sym, ir.LibraryCall) || strings.HasPrefix(v.Sym, ir.ForeignCall) || parts[v.Sym[1:]] != nil) {
 					used[v.Sym] = true
 				}
 			}
@@ -61,6 +62,16 @@ func (c *Compiler) asked() {
 		if part := own[strings.TrimPrefix(name, ir.LibraryCall)]; part != nil {
 			part(c)
 			c.Ret()
+			continue
+		}
+		if call, ok := strings.CutPrefix(name, ir.ForeignCall); ok {
+			c.mark(ir.Place{Fn: TheSystem})
+			passes, of, _ := strings.Cut(call, " ")
+			symbol, library, _ := strings.Cut(of, " ")
+			args, result, _ := strings.Cut(passes, ">")
+			c.Foreign(macho.Need{Library: library, Symbol: "_" + symbol}, args, result)
+			c.Ret()
+			c.mark(ir.Place{Fn: calling})
 			continue
 		}
 		symbol, asks := strings.CutPrefix(name, ir.LibraryCall)

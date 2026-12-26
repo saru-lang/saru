@@ -2,6 +2,7 @@ package x86
 
 import (
 	"github.com/saru-lang/saru/pkg/ir"
+	"github.com/saru-lang/saru/pkg/macho"
 	"github.com/saru-lang/saru/pkg/native"
 )
 
@@ -353,6 +354,8 @@ func (c *compiler) Interrupted() {
 // Only macOS has a library.
 func (c *compiler) Library(name string) { panic("there is no library with " + name) }
 func (c *compiler) Ask(name string)     { c.Library(name) }
+
+func (c *compiler) Foreign(what macho.Need, _, _ string) { c.Library(what.Symbol) }
 
 // Moment leaves out r15, which stands for register 28.
 func (c *compiler) Moment() native.Moment {
