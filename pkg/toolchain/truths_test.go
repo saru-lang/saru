@@ -8,7 +8,7 @@ import (
 // A function gives the same for truths that are the same, however they are
 // written and wherever that is known from.
 func TestTruthsAsArguments(t *testing.T) {
-	r := check(t, map[string]string{"spec.sa": `private fn f(n: int, b: bool, c: bool) -> int:
+	r := check(t, map[string]string{"spec.sa": `fn f(n: int, b: bool, c: bool) -> int:
     decreases n
     return 0 if n <= 0 else (f(n - 1, c, b) + 1 if b else f(n - 1, b, c) * 2)
 
@@ -39,7 +39,7 @@ proof swapped(i: int, a: bool, c: bool):
 		t.Error(d)
 	}
 	r = check(t, map[string]string{"spec.sa": `
-private fn f(n: int, b: bool) -> int:
+fn f(n: int, b: bool) -> int:
     decreases n
     return 0 if n <= 0 else f(n - 1, b) + (1 if b else 2)
 

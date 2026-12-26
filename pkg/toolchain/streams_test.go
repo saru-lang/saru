@@ -22,7 +22,7 @@ use std.net.http.stream
 use std.time
 
 type App(n: int) implements stream.Handler:
-    fn serve(self, r: http.Request, client: net.Addr, mut talk: stream.Talk) -> Result[Nothing, errors.Problem]:
+    fn serve(self, r: http.Request, client: net.Addr, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
         ok = http.Response(200, http.Plain, [], "")
         if r.path == "/echo":
             try talk.begin(ok)

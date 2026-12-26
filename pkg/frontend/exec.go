@@ -373,8 +373,6 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		c.call(e, want, top)
 	case core.Builtin:
 		c.builtin(e, top)
-	case core.Spread:
-		c.spread(e)
 	case core.All, core.Any, core.Each:
 		e = c.goesOver(e, want)
 	case core.Total:
@@ -550,7 +548,15 @@ func (c *checker) test(e *core.Expr) {
 }
 
 // builtins are the methods that values have by themselves.
-var builtins = map[string]bool{"push": true, "pop": true, "append": true, "clear": true, "cut": true, "reserve": true, "clone": true, "own": true, "replace": true, "swap": true}
+var builtins = map[string]bool{"push": true, "pop": true, "append": true, "clear": true, "cut": true, "reserve": true, "clone": true, "replace": true, "swap": true}
+
+// unknown says that the code at hand has a type parameter in the place of t.
+func (c *checker) unknown(t *core.Type) bool {
+	return t.Given && slices.ContainsFunc(slices.Collect(maps.Values(c.at.args)), func(a *core.Type) bool { return core.Same(a, t) })
+}
+
+// former has methods that values had once.
+var former = map[string]string{"own": "; clone gives a value of its own", "twin": "; clone gives the same end for another owner"}
 
 // execMethod turns a method call in code that runs into a call or a builtin.
 func (c *checker) execMethod(e *core.Expr) {
@@ -568,7 +574,7 @@ func (c *checker) execMethod(e *core.Expr) {
 	}
 	if k := r.Kind; k == core.Var || k == core.Field || k == core.Index {
 		r = c.place(r)
-	} else if e.Name == "own" || e.Name == "clone" {
+	} else if e.Name == "clone" {
 		r = c.look(r)
 	} else if r = c.value(r, nil); r.Type.Kind != core.Slice {
 		r = behind(c.hoist(r))
@@ -617,7 +623,7 @@ func (c *checker) execMethod(e *core.Expr) {
 		}
 	}
 	if !builtins[e.Name] {
-		core.Fail(e.Pos, "unknown-name", "%s has no method %s", t, e.Name)
+		core.Fail(e.Pos, "unknown-name", "%s has no method %s%s", t, e.Name, former[e.Name])
 	}
 	unnamed(e)
 	e.Kind = core.Builtin
@@ -655,6 +661,9 @@ func (c *checker) runs(e *core.Expr, want *core.Type) *core.Fn {
 			core.Fail(e.Pos, "unknown-name", "%s says what a value is, but nothing makes it when the program runs; it needs an impl", e.Name)
 		}
 		core.Fail(e.Pos, "unknown-name", "there is no fn named %s", e.Name)
+	}
+	if e.Index != spelled {
+		c.callable(t.mod, t.Name)
 	}
 	ordered(e, c.asks(t))
 	return c.fn(t, c.solve(e, t.decl, c.targs(e, true), t.Params, e.Args, t.Result, want, true))
@@ -697,40 +706,6 @@ func (c *checker) call(e *core.Expr, want *core.Type, top bool) {
 		}
 	}
 	e.Type = f.Result
-}
-
-// spread checks calls that run at the same time. What they give cannot depend
-// on the order, because they only read what they share.
-func (c *checker) spread(e *core.Expr) {
-	call := e.Args[0]
-	c.steady(e.Pos, func() {
-		name := e.Name
-		outer := c.scope
-		c.scope = maps.Clone(outer)
-		delete(c.scope, name)
-		c.declare(e.Pos, name, &binding{typ: word64})
-		e.Name = c.scope[name].id
-		call = c.value(call, nil)
-		c.scope = outer
-	})
-	if call.Kind != core.Call {
-		core.Fail(e.Pos, "parallel", "parallel stands before a call of a fn")
-	}
-	e.Args[0] = call
-	f := c.prog.Fn(call.Name)
-	if f.Result.Kind == core.Unit || c.prog.Views(f.Result) {
-		core.Fail(e.Pos, "parallel", "%s runs in parallel, so it has to give a value that holds no view", f.Name)
-	}
-	for i, p := range f.Params {
-		if p.Ghost || p.Mode == core.MutRef || p.Mode == core.Own && c.prog.Owns(p.Type) {
-			core.Fail(e.Pos, "parallel", "%s runs in parallel, so it can only read %s", f.Name, p.Name)
-		}
-		if a := call.Args[i]; a.Kind != core.Var && mentions(a, e.Name) {
-			core.Fail(a.Pos, "parallel", "an argument is either %s itself or the same for every call", e.Name)
-		}
-	}
-	e.Args[1] = c.value(e.Args[1], word64)
-	e.Type = &core.Type{Kind: core.Vec, Elem: f.Result}
 }
 
 func mentions(e *core.Expr, name string) bool {
@@ -804,7 +779,7 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 	if e.Type != nil {
 		return // talk has checked it
 	}
-	mut := e.Name != "clone" && e.Name != "own"
+	mut := e.Name != "clone"
 	if mut && !top {
 		core.Fail(e.Pos, "nested-call", "%s stands alone, as in x = v.%s(...)", e.Name, e.Name)
 	}
@@ -862,22 +837,11 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 	case "clone":
 		still(e.Pos, t)
 		c.single(e.Pos, t, "copied")
-		e.Type = t
-		if b := c.byID(r.Name); r.Kind == core.Var && b != nil {
-			e.Type = b.declared()
+		// What a view shows is copied to a list. For a T of generic code, the copy
+		// is a T, also where that is a view.
+		if e.Type = t; t.Kind == core.Slice && !c.unknown(t) {
+			e.Type = &core.Type{Kind: core.Vec, Elem: t.Elem}
 		}
-	case "own":
-		if !t.IsSeq() && (r.Kind == core.Shown || !c.prog.Owns(t)) {
-			c.single(e.Pos, t, "copied")
-			e.Name, e.Type = "clone", t
-			break
-		}
-		if !t.IsSeq() {
-			core.Fail(e.Pos, "type", "own copies a sequence, found %s; use clone", t)
-		}
-		still(e.Pos, t)
-		c.single(e.Pos, t, "copied")
-		e.Name, e.Type = "clone", &core.Type{Kind: core.Vec, Elem: t.Elem}
 	}
 	c.alive(r)
 }

@@ -225,7 +225,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 				f.Body = repeated(t.Body)
 			}
 			if t.nameless && c.prog.Owns(f.Result) {
-				f.Body[0].Expr = own(f.Body[0].Expr, f.Result)
+				f.Body[0].Expr = own(f.Body[0].Expr)
 			}
 			owner := f.Self
 			if t.nameless {
@@ -252,14 +252,14 @@ func (c *checker) settled(t *fnDecl, args []*core.Type, f *core.Fn) bool {
 // derived runs check for the body of t. If the body is what a promise says, and
 // no code can compute that, it is an impl that is missing.
 func (c *checker) derived(t *fnDecl, check func()) {
-	if !t.lazy || t.implements == nil || t.implements.pos != t.Pos {
+	if !t.echoes && (!t.lazy || t.implements == nil || t.implements.pos != t.Pos) {
 		check()
 		return
 	}
 	defer func() {
 		r := recover()
 		if d, ok := r.(*core.Diagnostic); ok {
-			d.Message = fmt.Sprintf("%s needs an impl, because code cannot run what this says of it: %s", strings.ReplaceAll(t.Name, stored, ""), d.Message)
+			d.Message = fmt.Sprintf("%s needs an impl with a body, because code cannot run what its promise says: %s", strings.ReplaceAll(t.Name, stored, ""), d.Message)
 		}
 		if r != nil {
 			panic(r)
@@ -331,7 +331,7 @@ func (c *checker) signature(f *core.Fn, t *fnDecl) {
 }
 
 // implements links a function to the spec it carries out and requires the two
-// to speak of the same types. A struct with a model stands for that model.
+// to speak of the same types. An impl with a model stands for that model.
 func (c *checker) implements(f *core.Fn, t *fnDecl) {
 	bad := func(format string, args ...any) { core.Fail(f.Pos, "signature", format, args...) }
 	c.here = t.implements.pos
@@ -385,6 +385,7 @@ func (c *checker) implements(f *core.Fn, t *fnDecl) {
 		}
 		if !f.Proof { // a law may be shown for more than it speaks of
 			c.kept(f, p.Name, p.Type, of.Params[i].Type)
+			f.Params[i].Wider = c.wider(sp, f, p, of.written[i].Type)
 		}
 	}
 	switch {
@@ -413,9 +414,44 @@ func (c *checker) agrees(f *core.Fn, of *fnDecl) {
 	for i, p := range f.Params {
 		if p.Name != "self" {
 			same(p.Type, of.Params[i].Type, p.Name)
+			f.Params[i].Wider = c.wider(c.at, f, p, of.Params[i].Type)
 		}
 	}
 	same(f.Result, of.Result, "the result")
+}
+
+// wider gives the type of a parameter that has room for all that the promise
+// admits, if the one that the code names has not: a promise of an int says
+// nothing of its size. The require lines then have to show that it fits.
+func (c *checker) wider(at context, f *core.Fn, p core.Param, want *core.Type) *core.Type {
+	var wide func(got, want *core.Type) *core.Type
+	wide = func(got, want *core.Type) *core.Type {
+		switch {
+		case core.Same(got, want):
+		case want.Kind == core.Lent:
+			return wide(got, want.Elem)
+		case got.Kind == core.Lent:
+			return wide(got.Elem, want)
+		case want.Elem != nil && got.Elem != nil:
+			if e := wide(got.Elem, want.Elem); e != nil {
+				return &core.Type{Kind: got.Kind, Elem: e}
+			}
+		case want.IsInt():
+			if got.IsInt() && !core.Same(got, word64) {
+				return word64
+			}
+		case want.Kind != core.Named || at.args[want.Name] != nil || builtinTypes[want.Name] != nil:
+		default:
+			m := c.made[got.Name]
+			for i, a := range want.Args {
+				if m.of != nil && i < len(m.args) && wide(m.args[i], a) != nil {
+					core.Fail(f.Pos, "signature", "%s of %s is %s, which has no room for all that its promise admits", p.Name, f.Name, got)
+				}
+			}
+		}
+		return nil
+	}
+	return wide(p.Type, want)
 }
 
 // kept refuses a type of code that is not the one that a promise names, or has
@@ -457,7 +493,7 @@ func (c *checker) kept(f *core.Fn, what string, got, want *core.Type) {
 }
 
 // asMeant gives a type of specifications for what its arguments stand for. A
-// struct that says itself what it stands for says it of those.
+// impl that says itself what it stands for says it of those.
 func (c *checker) asMeant(t *core.Type) *core.Type {
 	m := c.made[t.Name]
 	if t.Kind != core.Named || m.of == nil || len(m.args) == 0 {
@@ -587,15 +623,15 @@ func (c *checker) piecewise(d *core.TypeDecl, t, to *core.Type) *core.Expr {
 	return out
 }
 
-// endless refuses a struct that says with "self =" what it stands for, where that
-// takes what another value of the struct stands for.
+// endless refuses an impl that says with represents what it stands for, where that
+// takes what another value of the impl stands for.
 func (c *checker) endless(t *core.Type) {
 	if of := c.made[t.Name].of.machine; of.twin == nil {
-		core.Fail(of.Pos, "endless", "what a %s stands for is made from what others of its kind stand for; only a struct with the fields of its type, and without \"self =\", can hold itself", t)
+		core.Fail(of.Pos, "endless", "what a %s stands for is made from what others of its kind stand for; only an impl with the fields of its type, and without a line represents, can hold itself", t)
 	}
 }
 
-// modelNow checks the model of a struct ahead of its turn, because a signature
+// modelNow checks the model of an impl ahead of its turn, because a signature
 // depends on its type.
 func (c *checker) modelNow(m made, d *core.TypeDecl, t *core.Type) {
 	if c.modelling[t.Name] {
@@ -622,13 +658,16 @@ func (c *checker) adopt(f *core.Fn, t *fnDecl) {
 		self.Args = append(self.Args, &core.Type{Kind: core.Named, Name: q.name})
 	}
 	self = c.resolve(t.Pos, self, !f.Proof || of.machine != nil)
-	promised := t.contract == nil || !t.contract.brief
+	promised, shows := t.contract == nil || !t.contract.brief, false
 	c.promises(c.entry(self), func(of *interfaceDecl) {
 		for _, p := range of.fns {
 			if t.Name != t.Self+"."+p.Name {
 				continue
 			}
 			promised = true
+			if t.lemma {
+				core.Fail(t.Pos, "syntax", "%s is a law of %s, so what shows it is a proof: write proof %s", p.Name, of.name, p.Name)
+			}
 			if len(t.Requires) > 0 {
 				core.Fail(t.Requires[0].Pos, "weakened-spec", "%s carries out a promise of %s, so it cannot add a require", t.Name, of.name)
 			}
@@ -636,7 +675,7 @@ func (c *checker) adopt(f *core.Fn, t *fnDecl) {
 				want := &core.Fn{Pos: p.Pos, Name: f.Name, Proof: p.Proof}
 				want.Params = c.params(p.decl, p.Params, !p.Proof)
 				want.Result = c.resolve(p.Pos, p.Result, true)
-				if p.Proof != f.Proof {
+				if shows = shows || p.Proof; p.Proof != f.Proof {
 					core.Fail(t.Pos, "signature", "%s is a proof where it carries out a law, and only there", t.Name)
 				}
 				same := core.Same(want.Result, f.Result) && slices.EqualFunc(want.Params, f.Params, func(a, b core.Param) bool {
@@ -654,6 +693,9 @@ func (c *checker) adopt(f *core.Fn, t *fnDecl) {
 			})
 		}
 	})
+	if f.Proof && !t.lemma && !shows {
+		core.Fail(t.Pos, "syntax", "no interface of %s has a law %s for this to prove; write lemma for what only other proofs use", strings.TrimSuffix(t.Self, stored), strings.TrimPrefix(t.Name, t.Self+"."))
+	}
 	if !promised {
 		core.Fail(t.contract.Pos, "syntax", "no interface of %s promises %s, so it needs require and ensure lines of its own", t.Self, strings.TrimPrefix(t.Name, t.Self+"."))
 	}
@@ -1028,12 +1070,12 @@ func (c *checker) stmt(s *core.Stmt) {
 		}
 		tried := s.Expr.Kind == core.Var && strings.HasPrefix(s.Expr.Name, triedValue)
 		s.Expr = c.outermost(s.Expr, nil)
-		if tried && isNothing(s.Expr.Type) {
+		if tried && isVoid(s.Expr.Type) {
 			s.Kind, s.Expr = core.Block, nil
 			return
 		}
 		if tried {
-			core.Fail(s.Pos, "unused-result", "the value that this try gives is not used; try stands alone for a Result[Nothing, E] only")
+			core.Fail(s.Pos, "unused-result", "the value that this try gives is not used; try stands alone for a Result[Void, E] only")
 		}
 		if s.Expr.Type.Kind != core.Unit {
 			core.Fail(s.Pos, "unused-result", "the result is not used")
@@ -1406,7 +1448,7 @@ func calls(e *core.Expr) bool {
 	return e.Kind == core.Call || e.Kind == core.Method || slices.ContainsFunc(e.Args, calls)
 }
 
-// unseen says that the field of a struct that e reads exists only in proofs.
+// unseen says that the field of an impl that e reads exists only in proofs.
 func (c *checker) unseen(e *core.Expr) bool {
 	d := c.prog.Type(e.Args[0].Type.Name)
 	return d.Struct && d.Machine[0].Fields[e.Index].Ghost
@@ -1516,7 +1558,7 @@ func (c *checker) constructor(e *core.Expr, want *core.Type, machine bool) bool 
 		from = v.of.machine
 	}
 	if from == nil {
-		core.Fail(e.Pos, "unknown-type", "nothing says how %s is stored, so it needs a struct", v.of.name)
+		core.Fail(e.Pos, "unknown-type", "nothing says how %s is stored, so it needs an impl", v.of.name)
 	}
 	shape := from.Logic
 	if from == v.of.machine {
@@ -1561,13 +1603,20 @@ func (c *checker) targs(e *core.Expr, machine bool) []*core.Type {
 	return out
 }
 
-// visible keeps private fields to the methods of their type.
+// visible keeps the fields of an impl to its module, and those of one that stands
+// for something else to its methods.
 func (c *checker) visible(e *core.Expr, of *typeEntry, f core.Param) {
-	if f.Private && c.owner == of.name && c.inner != nil {
+	name := strings.TrimSuffix(of.name, stored)
+	own := strings.TrimSuffix(c.owner, stored) == name
+	if f.Private && own && c.inner != nil {
 		*c.inner = true
 	}
-	if f.Private && c.owner != of.name {
-		core.Fail(e.Pos, "private", "%s of %s is private", f.Name, of.name)
+	switch m := of.machine; {
+	case !f.Private || own || m == nil:
+	case m.Model != nil && m.twin == nil:
+		core.Fail(e.Pos, "private", "%s stands for something else than it stores, so only its methods know its field %s", name, f.Name)
+	case m.mod != c.at.mod:
+		core.Fail(e.Pos, "private", "only the module of %s can use its field %s; it has no pub", name, f.Name)
 	}
 }
 

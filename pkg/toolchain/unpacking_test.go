@@ -57,7 +57,7 @@ impl f(s: Bytes) -> Bytes:
         return []
     each = s[0] * s[0] + 1
     most = s[1] * s[1] + 1
-    mut r = gzip.Unpacking[Drip].new(Drip(s[2:].own(), 0, each, true))
+    mut r = gzip.Unpacking[Drip].new(Drip(s[2:].clone(), 0, each, true))
     mut out: Bytes = []
     while true:
         match r.read(mut out, most):

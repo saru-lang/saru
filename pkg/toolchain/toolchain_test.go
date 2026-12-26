@@ -169,66 +169,19 @@ fn composite() -> bool:
     mut small: List[u16] = []
     small.push(xs[0])
     return small[0]`, "unproved", "does not fit in u16"},
-		{"call past the end in parallel", `fn at(xs: List[int], i: int) -> int:
-    require 0 <= i < len(xs)
-    return xs[i]
-impl first(xs: List[int]) -> int:
-    _ = [parallel at(xs, i) for i in range(len(xs) + 1)]
-    return xs[0]`, "unproved", ""},
-		{"less than no calls", `fn same(i: int) -> int:
-    return i
-impl double(x: int) -> int:
-    _ = [parallel same(i) for i in range(x)]
-    return 2 * x`, "unproved", "a negative number of calls"},
-		{"more than parallel calls promise", `opaque fn some(i: int) -> int:
-    ensure result >= 0
-    return 0
-impl first(xs: List[int]) -> int:
-    ys = [parallel some(i) for i in range(5)]
-    assert ys[2] == 0
-    return xs[0]`, "unproved", ""},
-		{"parallel change", `fn add(mut xs: List[int], i: int) -> int:
-    xs.push(i)
-    return i
-impl first(xs: List[int]) -> int:
-    mut a = xs.own()
-    _ = [parallel add(mut a, i) for i in range(5)]
-    return xs[0]`, "nested-call", ""},
-		{"parallel move", `fn eat(take xs: List[int], i: int) -> int:
-    return i
-impl first(xs: List[int]) -> int:
-    a = xs.own()
-    _ = [parallel eat(a, i) for i in range(5)]
-    return xs[0]`, "parallel", ""},
-		{"parallel views", `fn cut(xs: List[int], i: int) -> view List[int] from xs:
-    return xs
-impl first(xs: List[int]) -> int:
-    _ = [parallel cut(xs, i) for i in range(5)]
-    return xs[0]`, "parallel", ""},
-		{"parallel argument that varies", `fn same(i: int) -> int:
-    return i
-impl first(xs: List[int]) -> int:
-    _ = [parallel same(i + 1) for i in range(5)]
-    return xs[0]`, "parallel", ""},
-		{"parallel recursion", `fn again(i: int) -> int:
-    decreases i
-    if i <= 0:
-        return 0
-    _ = [parallel again(k) for k in range(i)]
-    return 1`, "parallel", ""},
 		{"does nothing", `impl clear(mut xs: view List[int]):
     pass`, "unproved", "clear("},
 		{"weaker contract", `impl first(xs: List[int]) -> int:
     require len(xs) > 5
     return xs[0]`, "weakened-spec", ""},
-		{"wrong sum", `proof lie(xs: List[int], x: int):
+		{"wrong sum", `lemma lie(xs: List[int], x: int):
     ensure sum(v for v in xs + [x]) == sum(v for v in xs)
     pass`, "unproved", ""},
 		{"bytes in a proof", `type Pack(data: Bytes)
-proof lie(p: Pack):
+lemma lie(p: Pack):
     ensure all(0 <= b < 256 for b in p.data)
     pass`, "unproved", ""},
-		{"wrong filter", `proof lie(xs: List[int], x: int):
+		{"wrong filter", `lemma lie(xs: List[int], x: int):
     ensure [v for v in xs + [x] if v > 0] == [v for v in xs if v > 0] + [x]
     pass`, "unproved", ""},
 		{"endless sum", `type Tree(value: int, kids: List[Tree])
@@ -254,9 +207,9 @@ fn depth(s: Shade) -> int:
         case _:
             return 2`, "duplicate", ""},
 		{"extern", `extern fn now() -> int`, "extern", ""},
-		{"ghost parameter runs", `fn at(xs: List[int], proof n: int) -> int:
+		{"ghost parameter runs", `fn at(xs: List[int], ghost n: int) -> int:
     return n`, "ghost", ""},
-		{"ghost parameter lies", `fn head(xs: List[int], proof n: int) -> int:
+		{"ghost parameter lies", `fn head(xs: List[int], ghost n: int) -> int:
     require n == len(xs) and n > 0
     return xs[0]
 impl double(x: int) -> int:
@@ -266,20 +219,20 @@ impl double(x: int) -> int:
 type Look(of: view Bytes) implements Kept:
     fn new() -> Look:
         return Look("x")`, "reference", ""},
-		{"circular lemma", `proof lie(x: int):
+		{"circular lemma", `lemma lie(x: int):
     ensure 1 == 2
     decreases x
     lie(x)`, "unproved", ""},
-		{"lemma without measure", `proof lie(x: int):
+		{"lemma without measure", `lemma lie(x: int):
     ensure 1 == 2
     lie(x)`, "termination", ""},
-		{"circular lemmas", `proof a():
+		{"circular lemmas", `lemma a():
     ensure 1 == 2
     b()
-proof b():
+lemma b():
     ensure 1 == 2
     a()`, "termination", ""},
-		{"lemma about any number", `proof lie(x: int):
+		{"lemma about any number", `lemma lie(x: int):
     ensure x < 9223372036854775808
     pass`, "unproved", ""},
 		{"ghost leaks", `impl double(x: int) -> int:
@@ -391,20 +344,18 @@ fn f() -> int:
 		{"writing through a view", `fn f(v: List[int]):
     require len(v) > 0
     v[0] = 1`, "immutable", ""},
-		{"private field", counterType + `fn f(c: Counter) -> int:
-    return c.n`, "private", ""},
-		{"private constructor", counterType + `fn f() -> Counter:
-    return Counter(-1)`, "private", ""},
-		{"always broken", `type Counter(private n: int):
+		{"never true of a new one", counterType + `fn f() -> Counter:
+    return Counter(-1)`, "unproved", ""},
+		{"always broken", `type Counter(n: int):
     invariant self.n >= 0
     fn down(mut self):
         require self.n < 100
         self.n -= 1`, "unproved", ""},
-		{"always never true at first", `type Counter(private n: int):
+		{"always never true at first", `type Counter(n: int):
     invariant self.n >= 0
     fn new() -> Counter:
         return Counter(-1)`, "unproved", ""},
-		{"always broken at a call", `type Counter(private n: int):
+		{"always broken at a call", `type Counter(n: int):
     invariant self.n >= 0
     fn get(self) -> int:
         ensure result >= 0
@@ -426,7 +377,7 @@ fn g(s: S):
 		{"circle through an interface", `interface Lies:
     law lie(self):
         ensure 1 == 2
-proof useIt[T: Lies](x: T):
+lemma useIt[T: Lies](x: T):
     ensure 1 == 2
     decreases 0
     x.lie()
@@ -500,7 +451,7 @@ impl nothing(x: int) -> int:
 
 func TestInterfacesInSpecs(t *testing.T) {
 	const ordered = `use std.cmp
-type Size(n: int):
+type Size(n: int) implements cmp.Ordered:
     fn before(self, b: Size) -> bool:
         return self.n <= b.n
 `
@@ -508,7 +459,7 @@ type Size(n: int):
 		spec, impl, code string
 	}{
 		"a law that does not hold": {ordered, `use std.cmp
-struct Size implements cmp.Ordered:
+impl Size:
     proof oneWay(self, b: Size):
         pass
     proof leadsOn(self, b: Size, c: Size):
@@ -516,7 +467,8 @@ struct Size implements cmp.Ordered:
     proof decides(self, b: Size):
         pass`, "unproved"},
 		"a law without a proof": {ordered, `use std.cmp
-struct Size implements cmp.Ordered`, "missing-method"},
+impl Size:
+    n: int`, "missing-method"},
 		"a type without an order": {`use std.slices
 type Size(n: int)
 fn least(xs: List[Size]) -> Size:
@@ -560,10 +512,10 @@ law l[T](x: T) for one:
     xs.push(true)`, "signature"},
 		"a method that is not as promised": {`type Many = List[int]:
     fn add(mut self, x: int):
-        ensure self == old(self) + [x]`, `struct Many:
+        ensure self == old(self) + [x]`, `impl Many:
     items: List[int]
     more: int
-    self = self.items
+    represents self.items
     impl add(mut self, x: int):
         self.more = x`, "unproved"},
 		"a promise about what is not promised": {`fn add(mut xs: List[int], x: int):
@@ -571,16 +523,6 @@ law l[T](x: T) for one:
     return xs
 impl add(mut xs: List[int], x: int):
     pass`, "weakened-spec"},
-		"a private name that callers need": {`private fn small(n: int) -> bool:
-    return n < 10
-fn next(n: int) -> int:
-    require small(n)
-    return n + 1`, "", "private"},
-		"a private type that callers need": {`private type Small(n: int)
-fn next(n: Small) -> int:
-    return n.n`, "", "private"},
-		"private code": {"", `private fn next(n: int) -> int:
-    return n`, "syntax"},
 		"a promise about memory": {`fn keep(take xs: List[int]) -> int:
     ensure result == len(xs)`, "", "syntax"},
 		"code among the promises": {`fn size(xs: List[int]) -> int:
@@ -604,8 +546,8 @@ impl size(xs: List[int]) -> int:
 func TestTypeOfCodeForAPromise(t *testing.T) {
 	const version = `use std.cmp
 use std.slices
-type Version(n: int)
-struct Version implements cmp.Ordered:
+type Version(n: int) implements cmp.Ordered
+impl Version:
     n: int
     fn before(self, b: Version) -> bool:
         return self.n < b.n
@@ -625,8 +567,8 @@ impl top(xs: List[int]) -> int:
 	if ds := check(t, map[string]string{"spec.sa": top, "a.sa": version}).Diagnostics; len(ds) > 0 {
 		t.Error(ds)
 	}
-	const known = "use std.cmp\nuse std.slices\ntype Version(n: int)\n" + top
-	hidden := strings.Replace(version, "type Version(n: int)\n", "", 1)
+	const known = "use std.cmp\nuse std.slices\ntype Version(n: int) implements cmp.Ordered\n" + top
+	hidden := strings.Replace(version, "type Version(n: int) implements cmp.Ordered\n", "", 1)
 	for name, more := range map[string]string{
 		"its type":              "",
 		"a method":              "fn first(a: Version, b: Version) -> bool:\n    return a.before(b)\n",
@@ -695,7 +637,7 @@ fn fine() -> int:
 	}
 }
 
-const counterType = `type Counter(private n: int):
+const counterType = `type Counter(n: int):
     fn len(self) -> int:
         ensure result == self.n
         return self.n
@@ -703,7 +645,7 @@ const counterType = `type Counter(private n: int):
 `
 
 const sizedType = `interface Sized:
-    proof sizeOf(self) -> n: int:
+    ghost fn sizeOf(self) -> n: int:
         ensure n >= 0
 `
 
@@ -767,10 +709,10 @@ fn swap(mut a: int, mut b: int):
         bits.differTurned(x, y)
         bits.differTwice(y, x)`,
 		"a claim about a few places holds for a place that is not given": `
-proof alike(x: Bytes, y: Bytes):
+lemma alike(x: Bytes, y: Bytes):
     require len(x) == 16 and len(y) == 16 and all(x[i] == y[i] for i in range(16))
     ensure x == y
-proof one(x: Bytes, y: Bytes, z: Bytes, k: int):
+lemma one(x: Bytes, y: Bytes, z: Bytes, k: int):
     require len(x) == 16 and all(x[i] == y[i] ^ z[i] for i in range(16)) and 3 <= k < len(x)
     ensure x[k] == y[k] ^ z[k]`,
 		"words without a sign": `
@@ -825,7 +767,7 @@ fn first(parts: List[view Bytes]) -> view Bytes:
     return parts[0]
 fn f() -> int:
     ensure result == 1
-    mut text = "ab".own()
+    mut text = "ab".clone()
     mut parts: List[view Bytes] = []
     parts.push(text[0:1])
     v = first(parts)
@@ -843,10 +785,10 @@ fn f(mut t: Two):
     moveAll(mut t.a, t.b)`,
 		"invariants": `
 type Counter = int
-struct Counter:
+impl Counter:
     n: int
     invariant self.n >= 0
-    self = self.n
+    represents self.n
     fn new() -> Counter:
         ensure result == 0
         return Counter(0)
@@ -892,15 +834,15 @@ fn f(mut xs: List[int], a: int):
 		"a list is all of itself": `
 fn total(xs: List[int]) -> int:
     return sum(x for x in xs)
-proof none(xs: List[int]):
+lemma none(xs: List[int]):
     ensure total(xs[:0]) == 0
     pass
-proof whole(xs: List[int], ys: List[int], i: int):
+lemma whole(xs: List[int], ys: List[int], i: int):
     require ys == xs[:i] and i == len(xs)
     ensure total(ys) == total(xs)
     assert xs[:len(xs)] == xs`,
 		"ghost parameters": `
-fn add(mut xs: List[int], x: int, proof was: List[int]):
+fn add(mut xs: List[int], x: int, ghost was: List[int]):
     require xs == was
     ensure xs == was + [x]
     xs.push(x)
@@ -924,14 +866,14 @@ fn total(t: Tree) -> int:
 fn twice(t: Tree) -> Tree:
     decreases size(t)
     return Tree(2 * t.value, [twice(k) for k in t.kids])
-proof grows(t: Tree, k: Tree):
+lemma grows(t: Tree, k: Tree):
     ensure total(t.with(kids = t.kids + [k])) == total(t) + total(k)
     pass
-proof doubled(t: Tree):
+lemma doubled(t: Tree):
     ensure total(twice(t)) == 2 * total(t)
     decreases size(t), 0
     kidsDoubled(t.kids, len(t.kids))
-proof kidsDoubled(kids: List[Tree], n: int):
+lemma kidsDoubled(kids: List[Tree], n: int):
     require 0 <= n <= len(kids)
     ensure sum(total(k) for k in [twice(k) for k in kids][:n]) == 2 * sum(total(k) for k in kids[:n])
     decreases size(kids), n
@@ -980,20 +922,20 @@ fn paid(os: List[Order], user: int) -> int:
         if os[i].paid and user == os[i].user:
             n += 1
     return n
-proof oneMore(os: List[Order], o: Order):
+lemma oneMore(os: List[Order], o: Order):
     ensure sum(total(x) for x in os + [o]) == sum(total(x) for x in os) + total(o)
     pass
-proof replaced(os: List[Order], i: int, o: Order):
+lemma replaced(os: List[Order], i: int, o: Order):
     require 0 <= i < len(os) and total(o) == total(os[i])
     ensure sum(total(x) for x in set(os, i, o)) == sum(total(x) for x in os)
     pass
-proof joined(a: List[Order], b: List[Order], u: int):
+lemma joined(a: List[Order], b: List[Order], u: int):
     ensure ofUser(a + b, u) == ofUser(a, u) + ofUser(b, u)
     pass
-proof only(os: List[Order], u: int):
+lemma only(os: List[Order], u: int):
     ensure all(o.user == u for o in ofUser(os, u))
     pass
-proof members(os: List[Order], o: Order):
+lemma members(os: List[Order], o: Order):
     ensure o in os + [o] and all(x in os + [o] for x in os) and all(x.paid for x in os if x.paid)
     pass`,
 		"generics": `
@@ -1017,29 +959,6 @@ fn f(xs: List[int]) -> int:
             at = i
             break
     return at`,
-		"parallel": `
-type Line(text: Bytes, sum: int)
-fn total(row: List[int]) -> int:
-    return sum(x for x in row)
-fn line(rows: List[List[int]], i: int, more: int) -> Line:
-    require 0 <= i < len(rows) and 0 <= more <= 10
-    require all(all(0 <= x <= 9 for x in row) for row in rows) and all(len(row) <= 1000 for row in rows)
-    ensure result.sum == total(rows[i]) + more and len(result.text) == 1
-    mut n = 0
-    for k in range(len(rows[i])):
-        invariant n == total(rows[i][:k]) and 0 <= n <= 9 * k
-        assert rows[i][:k + 1] == rows[i][:k] + [rows[i][k]]
-        n += rows[i][k]
-    assert rows[i][:len(rows[i])] == rows[i]
-    return Line("x".own(), n + more)
-fn lines(rows: List[List[int]]) -> int:
-    require len(rows) == 3
-    require all(all(0 <= x <= 9 for x in row) for row in rows) and all(len(row) <= 1000 for row in rows)
-    ensure result == total(rows[2]) + 5
-    mut out = [parallel line(rows, i, 5) for i in range(len(rows))]
-    assert len(out[0].text) == 1
-    last = out.pop()
-    return last.sum`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, d := range check(t, map[string]string{"a.sa": impl}).Diagnostics {
@@ -1078,7 +997,7 @@ fn before(ps: List[Person]) -> List[int]:
     return slices.map(ps, fn(p) = age(p))`, "weakened-spec", "a promise cannot use age"},
 		{"what is changed by the same call", `fn sorted(xs: List[int]) -> r: List[int]:
     ensure len(r) >= 0`, `impl sorted(xs: List[int]) -> List[int]:
-    mut ys = xs.own()
+    mut ys = xs.clone()
     slices.sortBy(mut ys, fn(x) = 0 if len(ys) == 0 else ys[0])
     return ys`, "aliasing", "ys is read and changed by one call"},
 		{"a record that is changed by the same call", `fn sorted(xs: List[int]) -> r: List[int]:
@@ -1086,9 +1005,9 @@ fn before(ps: List[Person]) -> List[int]:
 fn same(b: Box, x: int) -> bool:
     return len(b.ks) == x
 impl sorted(xs: List[int]) -> List[int]:
-    mut b = Box(xs.own(), Person([], 1))
+    mut b = Box(xs.clone(), Person([], 1))
     slices.sortBy(mut b.ks, fn(x) = same(b, x))
-    return b.ks.own()`, "aliasing", "b is read and changed by one call"},
+    return b.ks.clone()`, "aliasing", "b is read and changed by one call"},
 		{"a part of what a function holds", `fn names(ps: List[Person], one: Person) -> r: List[Bytes]:
     ensure len(r) == len(ps) and all(x == one.name for x in r)`, `impl names(ps: List[Person], one: Person) -> List[Bytes]:
     return slices.map(ps, fn(p) = one.name)`, "", ""},
@@ -1107,11 +1026,6 @@ impl sorted(xs: List[int]) -> List[int]:
 		{"a circle", `type Tree(kids: List[Tree])
 fn deep(t: Tree) -> List[int]:
     return slices.map(t.kids, fn(k) = len(deep(k)))`, "", "termination", ""},
-		{"a private field", `type Safe(private code: int):
-    fn new(x: int) -> Safe:
-        return Safe(x)
-fn codes(xs: List[Safe]) -> List[int]:
-    return slices.map(xs, fn(x) = x.code)`, "", "private", "code of Safe is private"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			files := map[string]string{"spec.sa": head + c.spec + "\n"}
@@ -1165,12 +1079,12 @@ func TestInterfacesAsTypes(t *testing.T) {
     return ss[2].area()`, "", ""},
 		{"a struct with other fields", `interface Log:
     fn write(mut self, x: int)
-type Kept = List[int]:
+type Kept = List[int] implements Log:
     fn new() -> Kept:
         ensure result == []
-` + single, `struct Kept implements Log:
+` + single, `impl Kept:
     items: List[int]
-    self = self.items
+    represents self.items
     impl new() -> Kept:
         return Kept([])
     fn write(mut self, x: int):
@@ -1179,9 +1093,9 @@ impl go(n: int) -> int:
     mut log: Log = Kept.new()
     log.write(n)
     return n`, "", ""},
-		{"a struct with other fields and a fn for promises", shape + "type Square(n: int):\n    fn new(n: int) -> Square:\n        ensure result == Square(n)\n" + single, `struct Square implements Shape:
+		{"a struct with other fields and a fn for promises", shape + "type Square(n: int) implements Shape:\n    fn new(n: int) -> Square:\n        ensure result == Square(n)\n" + single, `impl Square:
     m: int
-    self = Square(self.m)
+    represents Square(self.m)
     impl new(n: int) -> Square:
         ensure result.area() == n
         return Square(n)
@@ -1190,9 +1104,9 @@ impl go(n: int) -> int:
 impl go(n: int) -> int:
     s: Shape = Square.new(n)
     return s.area()`, "", ""},
-		{"a struct with other fields and a fn of the type", shape + square + single, `struct Square:
+		{"a struct with other fields and a fn of the type", shape + square + single, `impl Square:
     m: int
-    self = Square(self.m)
+    represents Square(self.m)
     impl area(self) -> int:
         return self.m`, "", ""},
 		{"a type that holds a struct with other fields", shape + `type Side(n: int):
@@ -1203,14 +1117,14 @@ impl go(n: int) -> int:
 type Square(side: Side) implements Shape:
     fn area(self) -> int:
         return self.side.long()
-` + single, `struct Side:
+` + single, `impl Side:
     m: int
-    self = Side(self.m)
+    represents Side(self.m)
     impl long(self) -> int:
         return self.m
     impl new(n: int) -> Side:
         return Side(n)
-struct Square:
+impl Square:
     side: Side
     impl area(self) -> int:
         return self.side.long()
@@ -1227,21 +1141,21 @@ law four(s: Shape):
     return s.area() + n - 4
 proof four(s: Shape):
     pass`, "unproved", ""},
-		{"a promise that no type keeps", bad + wrong, `proof both(xs: List[Bad]):
+		{"a promise that no type keeps", bad + wrong, `lemma both(xs: List[Bad]):
     ensure 1 == 2
     xs[0].up()
     xs[0].down()
 proof wrong(n: int):
     both([])`, "type", "nothing shows that what it promises is possible"},
-		{"a promise that rests on itself", bad + "type Loop(xs: List[Bad], n: int):\n    fn f(self) -> int:\n        return self.n\n" + wrong, `struct Loop implements Bad:
+		{"a promise that rests on itself", bad + "type Loop(xs: List[Bad], n: int) implements Bad:\n    fn f(self) -> int:\n        return self.n\n" + wrong, `impl Loop:
     proof up(self):
         up(self)
     proof down(self):
         down(self)
-proof up(b: Bad):
+lemma up(b: Bad):
     ensure b.f() > 0
     b.up()
-proof down(b: Bad):
+lemma down(b: Bad):
     ensure b.f() < 0
     b.down()
 proof wrong(n: int):
@@ -1317,7 +1231,7 @@ impl go(n: int) -> int:
 // impl cannot require more.
 func TestImplHasTheRequireOfItsMethod(t *testing.T) {
 	const spec = "type Order(price: int, xs: List[int]):\n    fn half(self) -> int:\n        require self.price >= 0\n        return self.price // 2\n"
-	const impl = "struct Order:\n    impl half(self) -> int:\n"
+	const impl = "impl Order:\n    impl half(self) -> int:\n"
 	if ds := check(t, map[string]string{"spec.sa": spec, "a.sa": impl + "        return self.price // 2\n"}).Diagnostics; len(ds) > 0 {
 		t.Error(ds)
 	}
@@ -1429,12 +1343,12 @@ func TestPerfFindsTheSlowLine(t *testing.T) {
 
 func TestPrivateNames(t *testing.T) {
 	inner := map[string]string{
-		"own/spec.sa": `const three = 3
+		"own/spec.sa": `pub const three = 3
 
-fn double(n: int) -> int:
+pub fn double(n: int) -> int:
     return n + n
 
-type Total(n: int):
+pub type Total(n: int):
     fn shown(self) -> int:
         ensure result == self.n
 
@@ -1442,25 +1356,25 @@ fn count(mut to: Total, n: int):
     require 0 <= to.n < 1000 and 0 <= n < 1000
     ensure to.n == old(to).n + n
 
-law doubled(n: int):
+pub law doubled(n: int):
     ensure double(n) == 2 * n
 
-private fn third(n: int) -> int:
+fn third(n: int) -> int:
     return n // 3
 
 fn thirds(n: int) -> int:
     require n >= 0
     ensure result == third(n)
 `,
-		"own/own.sa": `struct Total:
-    impl shown(self) -> int:
+		"own/own.sa": `impl Total:
+    pub impl shown(self) -> int:
         return self.n
 
     fn hidden(self) -> int:
         ensure result == self.n
         return self.n
 
-impl count(mut to: Total, n: int):
+pub impl count(mut to: Total, n: int):
     to.n = to.hidden() + n
 
 proof doubled(n: int):
@@ -1473,11 +1387,11 @@ const four = 4
 fn helper(n: int) -> int:
     return n
 
-proof lemma(n: int):
+lemma more(n: int):
     ensure helper(n) == n
     pass
 
-impl thirds(n: int) -> int:
+pub impl thirds(n: int) -> int:
     return n // 3
 `,
 	}
@@ -1511,12 +1425,12 @@ impl thirds(n: int) -> int:
     return 0`: true,
 		`fn a() -> int:
     return own.four`: true,
-		`proof a(n: int):
+		`lemma a(n: int):
     ensure n + own.four == n + 4
     pass`: true,
 		`fn a() -> int:
     proof:
-        own.lemma(1)
+        own.more(1)
     return 0`: true,
 	} {
 		inner["a.sa"] = "use own\n" + use + "\n"
@@ -1532,15 +1446,15 @@ impl thirds(n: int) -> int:
 func TestEndlessModelIsRejected(t *testing.T) {
 	spec := "type Node(value: int, next: Option[Node])\n\nfn node(v: int) -> Node:\n    return Node(v, None)\n"
 	for _, fields := range []string{
-		"    v: int\n    rest: Option[Node]\n    self = Node(self.v, self.rest)\n\nimpl node(v: int) -> Node:\n    return Node(v, None)\n",
-		"    v: int\n    rest: List[Node]\n    self = Node(self.v, None if self.rest == [] else Some(self.rest[0]))\n\nimpl node(v: int) -> Node:\n    return Node(v, [])\n",
+		"    v: int\n    rest: Option[Node]\n    represents Node(self.v, self.rest)\n\nimpl node(v: int) -> Node:\n    return Node(v, None)\n",
+		"    v: int\n    rest: List[Node]\n    represents Node(self.v, None if self.rest == [] else Some(self.rest[0]))\n\nimpl node(v: int) -> Node:\n    return Node(v, [])\n",
 	} {
-		r := check(t, map[string]string{"spec.sa": spec, "a.sa": "struct Node:\n" + fields})
+		r := check(t, map[string]string{"spec.sa": spec, "a.sa": "impl Node:\n" + fields})
 		if r.OK || r.Diagnostics[0].Code != "endless" {
 			t.Error(r.Diagnostics)
 		}
 	}
-	if r := check(t, map[string]string{"spec.sa": spec, "a.sa": "struct Node:\n    value: int\n    next: Option[Node]\n\nimpl node(v: int) -> Node:\n    return Node(v, None)\n"}); !r.OK {
+	if r := check(t, map[string]string{"spec.sa": spec, "a.sa": "impl Node:\n    value: int\n    next: Option[Node]\n\nimpl node(v: int) -> Node:\n    return Node(v, None)\n"}); !r.OK {
 		t.Error(r.Diagnostics)
 	}
 }
@@ -1700,9 +1614,9 @@ impl rows(xs: List[int]) -> List[int]:
     mut all_: List[Row] = []
     for i in range(len(xs)):
         if i % 3 == 0:
-            all_.push(Row(xs[:i].own(), Some(xs[i:].own()), i))
+            all_.push(Row(xs[:i].clone(), Some(xs[i:].clone()), i))
         else:
-            all_.push(Row(xs[:i].own(), None, i))
+            all_.push(Row(xs[:i].clone(), None, i))
     mut twice: List[Row] = []
     extend(mut twice, all_)
     extend(mut twice, all_[len(all_) // 2:])

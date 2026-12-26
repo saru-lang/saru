@@ -20,7 +20,7 @@ fn code(r: Result[int, errors.Problem]) -> int:
         case Err(_):
             return 100
 
-fn timedOut(r: Result[Nothing, errors.Problem]) -> bool:
+fn timedOut(r: Result[Void, errors.Problem]) -> bool:
     return r is Err and r.why is errors.TimedOut
 
 fn basic() -> Result[int, errors.Problem]:
@@ -108,7 +108,7 @@ fn handoff() -> Result[int, errors.Problem]:
         return Ok(3)
     return Ok(0)
 
-fn lockAndLeave(path: Bytes, start: int, count: int) -> Result[Nothing, errors.Problem]:
+fn lockAndLeave(path: Bytes, start: int, count: int) -> Result[Void, errors.Problem]:
     f = try os.edit(path)
     return f.lock(start, count, os.Exclusive, 0)
 

@@ -79,9 +79,11 @@ type typeDecl struct {
 	alias *core.Type
 	// spec says that the file with the promises declares it.
 	spec bool
-	// bare is a struct that says nothing of how its type is stored.
+	// bare is an impl that says nothing of how its type is stored.
 	bare bool
-	// stores says that this is a struct, which gives a type its storage.
+	// public says that this is an impl that other modules can use.
+	public bool
+	// stores says that this is the impl of a type, which gives it its storage.
 	stores bool
 	// derived says that the storage follows from the declaration of the type.
 	derived bool
@@ -105,7 +107,8 @@ type specDecl struct {
 	promised []*core.Expr // checks of an answer that the spec computes
 	decl
 	*core.Spec
-	about *token // the def that a law is for
+	written []core.Param // the parameters as the text has them
+	about   *token       // the def that a law is for
 	// plain says that no other code computes it.
 	plain bool
 	// opaque says that others do not go by its body.
@@ -118,8 +121,15 @@ type fnDecl struct {
 	decl
 	*core.Fn
 	implements *token
+	// lemma says that it proves no law.
+	lemma bool
 	// carries says that this is an impl, before it is known of what.
 	carries bool
+	// public says that code of other modules can call it.
+	public bool
+	// echoes says that this is an impl without a body, which runs what the
+	// promise says.
+	echoes bool
 	// pure is the body as one expression, if it is no more than that.
 	pure *core.Expr
 	// opaque says that others do not go by its body.
@@ -134,7 +144,7 @@ type fnDecl struct {
 	brief bool
 	// spec says that the file with the promises has it.
 	spec bool
-	// stores says that a struct has it.
+	// stores says that the impl of a type has it.
 	stores bool
 	// nameless says that an expression makes it, and owner is the type whose
 	// private fields it reads.
@@ -163,12 +173,15 @@ type module struct {
 	interfaces []*interfaceDecl
 	extended   []*typeDecl // what types of the language itself implement
 	consts     map[string]*core.Expr
-	open       map[string]bool    // the names in the file with the promises, and whether other modules can use them
-	contracts  []*fnDecl          // what that file says of functions that change something
-	uses       map[string]token   // short name to module path
-	seen       map[string]*module // what uses names
-	embedded   map[string]bool    // the paths whose files the module has
-	language   bool               // whether it declares what belongs to the language
+	open       map[string]bool     // the names in the file with the promises, and whether other modules can use them
+	runs       map[string]bool     // the functions that code of other modules can call
+	pubs       map[string]core.Pos // where that file has pub before a name
+	cases      map[string]string   // the type of each constructor that the file declares
+	contracts  []*fnDecl           // what that file says of functions that change something
+	uses       map[string]token    // short name to module path
+	seen       map[string]*module  // what uses names
+	embedded   map[string]bool     // the paths whose files the module has
+	language   bool                // whether it declares what belongs to the language
 }
 
 var reserved = map[string]bool{}
@@ -178,9 +191,10 @@ func Reserved(word string) bool { return reserved[word] }
 
 func init() {
 	for _, w := range strings.Fields(`
-		fn impl law type struct interface proof opaque mut take view private if elif else while for in range
-		return break continue pass require ensure invariant decreases implements assert and or not
-		all any old len int bool float u8 u16 u32 u64 List Bytes true false result match case is const use extern parallel try`) {
+		use const type interface implements fn impl pub mut take view if elif else match case for in range while
+		return break continue pass and or not is try spawn true false self Self
+		law proof lemma ghost opaque represents require ensure invariant decreases assert implies all any old
+		len int bool float u8 u16 u32 u64 List Bytes`) {
 		reserved[w] = true
 	}
 }
@@ -224,19 +238,30 @@ func (p *parser) accept(text string) bool {
 }
 
 func (p *parser) expect(text string) token {
-	if !p.is(text) {
-		core.Fail(p.peek().pos, "syntax", "expected %q, found %q%s", text, p.peek().text, foreign[p.peek().text])
+	if t := p.peek(); !p.is(text) {
+		core.Fail(t.pos, "syntax", "expected %q, found %q%s", text, t.text, p.hint())
 	}
 	return p.next()
 }
 
+// hint is what foreign says of the word at hand, or of the one before it, which
+// this language took for a name.
+func (p *parser) hint() string {
+	t := p.peek()
+	if hint := foreign[t.text]; hint != "" || t.kind != 'n' || p.at == 0 || p.toks[p.at-1].kind != 'n' {
+		return hint
+	}
+	return foreign[p.toks[p.at-1].text]
+}
+
 // foreign tells those who know other languages what to write here.
 var foreign = map[string]string{
-	"implies": "; write not (a) or b for a implies b",
-	"forall":  "; write all(p(x) for x in xs)",
-	"exists":  "; write any(p(x) for x in xs)",
-	"True":    "; write true", "False": "; write false",
-	"def": "; write fn", "spec": "; write fn", "let": "; write name = value, or mut name = value", "enum": "; write type",
+	"struct": "; write impl NAME: for how the values of a type are stored", "private": "; a name without pub is known to its module only",
+	"pure": "; a fn says without the word whether promises can speak of what it gives", "parallel": "; std.slices has mapParallel, and a coroutine runs beside the rest",
+	"forall": "; write all(p(x) for x in xs)",
+	"exists": "; write any(p(x) for x in xs)",
+	"True":   "; write true", "False": "; write false",
+	"def": "; write fn", "spec": "; write fn", "let": "; write name = value, or mut name = value", "enum": "; write type", "Nothing": "; write Void", "Task": "; write Coroutine", "start": "; write spawn to start a coroutine",
 	"check": "; write ensure", "ensures": "; write ensure", "requires": "; write require", "always": "; write invariant",
 	"i64": "; write int", "list": "; write List[T]", "bytes": "; write Bytes", "{": "; blocks are indented after a colon",
 	"null": "; there is no null: write None, which is an Option[T]",
@@ -245,10 +270,16 @@ var foreign = map[string]string{
 
 func (p *parser) name() token {
 	t := p.next()
-	if t.kind != 'n' || reserved[t.text] {
+	if !t.names() {
 		core.Fail(t.pos, "syntax", "expected a name, found %q%s", t.text, foreign[t.text])
 	}
 	return t
+}
+
+// names says that t can stand for something, as self and Self do besides the
+// names that a program declares.
+func (t token) names() bool {
+	return t.kind == 'n' && (!reserved[t.text] || t.text == "self" || t.text == selfType)
 }
 
 // path parses a name that may start with the name of a module or a type.
@@ -275,7 +306,7 @@ func (p *parser) ends() {
 		if t.text == ";" {
 			core.Fail(t.pos, "syntax", "a line ends without a semicolon")
 		}
-		core.Fail(t.pos, "syntax", "expected the end of the line, found %q%s", t.text, foreign[t.text])
+		core.Fail(t.pos, "syntax", "expected the end of the line, found %q%s", t.text, p.hint())
 	}
 }
 
@@ -341,7 +372,7 @@ func (p *parser) typ() *core.Type {
 		p.expect("]")
 		return &core.Type{Kind: core.Vec, Elem: e}
 	case (t.text == "u8" || t.text == "u16" || t.text == "u32" || t.text == "u64" || t.text == "view") && p.spec:
-		core.Fail(t.pos, "syntax", "%s says how a value is stored, which is for a struct or an impl to say", t.text)
+		core.Fail(t.pos, "syntax", "%s says how a value is stored, which is for an impl to say", t.text)
 	case t.text == "view":
 		v := p.typ()
 		if v.Kind == core.Named {
@@ -456,14 +487,21 @@ func (p *parser) params(types *[]typeParam) []core.Param {
 	p.list("(", ")", func() {
 		q := core.Param{Mode: unsettled}
 		switch {
-		case p.accept("proof"):
+		case p.accept("ghost"):
 			q.Mode, q.Ghost = core.Own, true
 		case p.accept("mut"):
 			q.Mode = core.MutRef
 		case p.accept("take"):
 			q.Mode = core.Own
 		}
-		n := p.fresh()
+		p.unproven()
+		n := p.peek()
+		if n.text == "self" {
+			p.next()
+			p.out.declares(p.at - 1)
+		} else {
+			n = p.fresh()
+		}
 		q.Name = n.text
 		if q.Name == "self" {
 			if p.self == nil || len(out) > 0 {
@@ -500,15 +538,22 @@ func (p *parser) variant(name string) core.Variant {
 	v := core.Variant{Name: name}
 	if p.is("(") {
 		p.list("(", ")", func() {
-			private := p.accept("private")
-			ghost := p.accept("proof")
-			q := core.Param{Name: p.fresh().text, Private: private, Ghost: ghost}
+			ghost := p.accept("ghost")
+			p.unproven()
+			q := core.Param{Name: p.fresh().text, Ghost: ghost}
 			p.expect(":")
 			q.Type = p.typ()
 			v.Fields = append(v.Fields, q)
 		})
 	}
 	return v
+}
+
+// unproven refuses proof ahead of a field or a parameter.
+func (p *parser) unproven() {
+	if t := p.peek(); p.is("proof") && p.ahead(2).text == ":" {
+		core.Fail(t.pos, "syntax", "a proof shows that a law holds; what only proofs use is marked with ghost")
+	}
 }
 
 func (p *parser) constant() {
@@ -551,23 +596,37 @@ func (p *parser) exprs() []*core.Expr {
 }
 
 // open takes note of a name that the file with the promises declares.
-func (p *parser) open(name string, private bool) {
-	if p.spec {
-		p.src.open[name] = !private
+func (p *parser) open(name string, public *token) {
+	if !p.spec {
+		return
+	}
+	p.src.open[name] = false
+	if public != nil {
+		p.src.pubs[name] = public.pos
 	}
 }
 
-// private reads the mark of a name that is only there to say what others do.
-func (p *parser) private() bool {
+// public reads the mark of a name that other modules can write.
+func (p *parser) public() *token {
 	t := p.peek()
-	if !p.accept("private") {
-		return false
-	}
-	if !p.spec {
-		core.Fail(t.pos, "syntax", "other modules see only what %s declares, so nothing else needs to be private", specFile)
+	if !p.accept("pub") {
+		return nil
 	}
 	p.toks[p.at].col = t.col // the block that follows is indented from the mark
-	return true
+	return &t
+}
+
+// exportable refuses the mark where nobody else could use the name.
+func (p *parser) exportable(t token, name string) {
+	switch {
+	case t.text == "use", t.text == "proof", t.text == "lemma":
+		core.Fail(t.pos, "syntax", "pub does not stand before %s; other modules use the laws of %s that have it", t.text, specFile)
+	case p.spec || t.text == "impl":
+	case t.text == "fn" || t.text == opaque || t.text == "extern":
+		core.Fail(t.pos, "syntax", "other modules can call only what has a promise: declare fn %s in %s, and write pub impl %s here", name, specFile, name)
+	default:
+		core.Fail(t.pos, "syntax", "other modules know only what %s declares, so pub %s %s belongs there", specFile, t.text, name)
+	}
 }
 
 // opaque marks a function that others know by its ensure lines and the laws for
@@ -585,7 +644,7 @@ func (p *parser) file() {
 		}
 		p.col = 1
 		p.out.line(p.at, 0)
-		private := p.private()
+		public := p.public()
 		t, at := p.peek(), p.at+1
 		if t.text == "extern" {
 			if at++; p.toks[min(p.at+1, len(p.toks)-1)].text == slow {
@@ -595,10 +654,10 @@ func (p *parser) file() {
 			at++
 		}
 		name := p.toks[min(at, len(p.toks)-1)].text
-		if private && (t.text == "use") {
-			core.Fail(t.pos, "syntax", "%s cannot be private", t.text)
+		if public != nil {
+			p.exportable(t, name)
 		}
-		p.open(name, private)
+		p.open(name, public)
 		switch t.text {
 		case "use":
 			p.next()
@@ -618,21 +677,23 @@ func (p *parser) file() {
 			} else {
 				p.src.fns = append(p.src.fns, p.function())
 			}
-		case "impl", "proof", "struct", "extern":
+		case "impl", "proof", "lemma", "extern":
 			if p.spec && t.text != "extern" {
 				core.Fail(t.pos, "syntax", "%s says what is true; how it is done, and why it is right, is for the other files", specFile)
 			}
-			if t.text == "struct" {
-				p.structure()
+			if t.text == "impl" && p.storing() {
+				p.structure(public != nil)
 				break
 			}
 			if t.text == "extern" && p.ahead(1).text == "const" {
 				p.condition()
 				break
 			}
-			p.src.fns = append(p.src.fns, p.function())
+			f := p.function()
+			f.public = public != nil && !p.spec
+			p.src.fns = append(p.src.fns, f)
 		default:
-			core.Fail(t.pos, "syntax", "expected fn, impl, law, proof, type, struct, interface, const or use, found %q%s", t.text, foreign[t.text])
+			core.Fail(t.pos, "syntax", "expected fn, impl, law, proof, lemma, type, interface, const or use, found %q%s", t.text, foreign[t.text])
 		}
 		p.ends()
 	}
@@ -649,7 +710,7 @@ func (p *parser) inside(name string, params []typeParam, run func()) {
 	p.self, p.owner = nil, nil
 }
 
-// cases reads what follows "type NAME" or "struct NAME": the fields of a
+// cases reads what follows "type NAME" or "impl NAME" of a type: the fields of a
 // record, the cases of a choice, or another type.
 func (p *parser) cases(d *typeDecl) (alias *core.Type, out []core.Variant) {
 	if p.is("(") {
@@ -675,7 +736,10 @@ func (p *parser) cases(d *typeDecl) (alias *core.Type, out []core.Variant) {
 }
 
 func (p *parser) implementing(d *typeDecl) {
-	if p.accept("implements") {
+	if at := p.peek(); p.accept("implements") {
+		if d.stores {
+			core.Fail(at.pos, "syntax", "write implements at the declaration of the type %s, which says what it offers", d.Name)
+		}
 		d.implements = append(d.implements, p.path())
 		for p.accept(",") {
 			d.implements = append(d.implements, p.path())
@@ -700,17 +764,22 @@ func (p *parser) declareType() {
 		return
 	}
 	for _, v := range cases {
-		p.open(v.Name, !p.src.open[d.Name])
+		if p.spec {
+			p.src.cases[v.Name] = d.Name
+		}
 	}
 	p.implementing(d)
 	if p.is(":") {
+		if of := p.ahead(1); !of.newline && capital(of.text) {
+			core.Fail(of.pos, "syntax", "write %s implements %s", d.Name, of.text)
+		}
 		p.inside(d.Name, d.params, func() {
 			p.block(at.col, func() { p.member(d, false) })
 		})
 	}
 	d.Machine = cases
 	if p.spec {
-		logic := &typeDecl{decl: d.decl, TypeDecl: &core.TypeDecl{Pos: d.Pos, Name: d.Name, Struct: d.Struct}, spec: true}
+		logic := &typeDecl{decl: d.decl, TypeDecl: &core.TypeDecl{Pos: d.Pos, Name: d.Name, Struct: d.Struct}, implements: d.implements, spec: true}
 		for _, v := range cases {
 			logic.Logic = append(logic.Logic, core.Variant{Name: v.Name, Fields: meantFields(v.Fields)})
 		}
@@ -720,8 +789,29 @@ func (p *parser) declareType() {
 	p.src.machine = append(p.src.machine, d)
 }
 
+// storing says that an impl is that of a type and not of a function.
+func (p *parser) storing() bool {
+	at := p.at + 2
+	if at < len(p.toks) && p.toks[at].text == "[" {
+		for depth := 0; at < len(p.toks); at++ {
+			if t := p.toks[at]; t.kind != 's' {
+				continue
+			} else if t.text == "[" {
+				depth++
+			} else if t.text == "]" {
+				if depth--; depth == 0 {
+					at++
+					break
+				}
+			}
+		}
+	}
+	t := p.toks[min(at, len(p.toks)-1)]
+	return t.kind == 's' && (t.text == ":" || t.text == "=" || t.text == ",") || t.text == "implements"
+}
+
 // structure reads how the values of a type are stored and what its methods do.
-func (p *parser) structure() {
+func (p *parser) structure(public bool) {
 	at := p.next()
 	var names []token
 	for first := true; first || p.accept(","); first = false {
@@ -735,14 +825,14 @@ func (p *parser) structure() {
 		p.extend(at, names)
 		return
 	}
-	d := &typeDecl{decl: decl{mod: p.src, pos: at.pos}, TypeDecl: &core.TypeDecl{Pos: at.pos, Struct: true}, stores: true}
+	d := &typeDecl{decl: decl{mod: p.src, pos: at.pos}, TypeDecl: &core.TypeDecl{Pos: at.pos, Struct: true}, stores: true, public: public}
 	d.Name = names[0].text
 	d.params = p.typeParams()
 	if p.is("=") {
 		d.Struct = false
 		var alias *core.Type
 		if alias, d.Machine = p.cases(d); alias != nil {
-			core.Fail(at.pos, "syntax", "a struct has fields or cases of its own")
+			core.Fail(at.pos, "syntax", "an impl of a type has fields or cases of its own")
 		}
 	}
 	p.implementing(d)
@@ -759,12 +849,13 @@ func (p *parser) structure() {
 }
 
 // member reads a line in the body of a type: a method, what always holds, or
-// how a struct stores its values.
+// how an impl stores its values.
 func (p *parser) member(d *typeDecl, stores bool) {
-	private := p.is("private") && (p.ahead(1).text == "fn" || p.ahead(1).text == opaque) && p.private()
-	t, after := p.peek(), p.ahead(1).text
+	public := p.public()
+	t := p.peek()
+	p.unproven()
 	switch {
-	case p.is("fn") || p.is(opaque) || p.is("impl") || p.is("proof") && (p.spec || p.ahead(2).text != ":"):
+	case p.is("fn") || p.is(opaque) || p.is("impl") || p.is("proof") || p.is("lemma"):
 		if p.spec && t.text != "fn" && t.text != opaque {
 			core.Fail(t.pos, "syntax", "%s says what is true; how it is done, and why it is right, is for the other files", specFile)
 		}
@@ -775,7 +866,11 @@ func (p *parser) member(d *typeDecl, stores bool) {
 			p.drops(f)
 		}
 		f.Self, f.Name, f.stores = d.Name, d.Name+"."+f.Name, stores
-		switch p.open(f.Name, private); {
+		if public != nil {
+			p.exportable(t, f.Name)
+		}
+		f.public = public != nil && !p.spec
+		switch p.open(f.Name, public); {
 		case p.spec && f.pure == nil:
 			p.src.contracts = append(p.src.contracts, f)
 		case d.alias != nil:
@@ -783,28 +878,31 @@ func (p *parser) member(d *typeDecl, stores bool) {
 		default:
 			p.src.fns = append(p.src.fns, f)
 		}
+	case public != nil && !stores, public != nil && (p.is("invariant") || p.is("represents")):
+		core.Fail(public.pos, "syntax", "pub stands before a function or a field")
 	case p.accept("invariant"):
 		d.Always = append(d.Always, p.expr())
-	case stores && t.text == "self" && after == "=":
-		p.next()
-		p.next()
+	case t.text == "private" && p.ahead(1).kind == 'n':
+		core.Fail(t.pos, "syntax", "expected fn, impl or a field, found %q%s", t.text, foreign[t.text])
+	case stores && t.text == "self":
+		core.Fail(t.pos, "syntax", "write represents and then the value that this stands for")
+	case stores && p.accept("represents"):
 		if d.Model != nil {
 			core.Fail(t.pos, "duplicate", "%s says twice what it stands for", d.Name)
 		}
 		d.Model = p.expr()
 	case stores:
-		private := p.accept("private")
-		ghost := p.accept("proof")
-		q := core.Param{Name: p.fresh().text, Private: private, Ghost: ghost}
+		ghost := p.accept("ghost")
+		q := core.Param{Name: p.fresh().text, Private: public == nil, Ghost: ghost}
 		p.expect(":")
 		q.Type = p.typ()
 		d.Machine[0].Fields = append(d.Machine[0].Fields, q)
 	default:
-		core.Fail(t.pos, "syntax", "expected fn or invariant, found %q", t.text)
+		core.Fail(t.pos, "syntax", "expected fn or invariant, found %q%s", t.text, foreign[t.text])
 	}
 }
 
-// extend reads "struct int, u8 implements NAME:", which gives types that the
+// extend reads "impl int, u8 implements NAME:", which gives types that the
 // language has by itself what an interface asks for.
 func (p *parser) extend(at token, names []token) {
 	if !p.src.std() {
@@ -846,7 +944,7 @@ func (p *parser) interfaces() {
 				d.fns = append(d.fns, p.promisedLaw())
 				return
 			}
-			proof := p.is("proof")
+			proof := p.is("ghost")
 			f := p.function()
 			changes := f.Result.Kind == core.Unit || slices.ContainsFunc(f.Params, func(p core.Param) bool { return p.Mode == core.MutRef })
 			if !proof && (changes || len(f.Requires)+len(f.Ensures) > 0) {
@@ -941,7 +1039,7 @@ func (p *parser) promise() {
 		p.src.contracts = append(p.src.contracts, f)
 		return
 	}
-	s := &specDecl{decl: f.decl, Spec: &core.Spec{Pos: f.Pos, Name: f.Name, Params: meanings(f.Params), Requires: f.Requires, Decreases: f.Decreases}}
+	s := &specDecl{decl: f.decl, written: f.Params, Spec: &core.Spec{Pos: f.Pos, Name: f.Name, Params: meanings(f.Params), Requires: f.Requires, Decreases: f.Decreases}}
 	s.Result = core.Param{Name: "result", Type: meant(f.Result)}
 	if f.pure != nil {
 		s.Returns, s.promised, s.opaque = f.pure, f.Ensures, f.opaque
@@ -961,7 +1059,7 @@ func (p *parser) law() {
 	at := p.next()
 	s := &specDecl{decl: decl{mod: p.src, pos: at.pos}, Spec: &core.Spec{Pos: at.pos, Law: true}}
 	if !p.spec {
-		core.Fail(at.pos, "syntax", "a law is a promise, so it belongs in %s; what only a proof needs is a proof", specFile)
+		core.Fail(at.pos, "syntax", "a law is a promise, so it belongs in %s; what only a proof needs is a lemma", specFile)
 	}
 	s.Name = p.fresh().text
 	callable(s.Pos, s.Name)
@@ -1002,7 +1100,7 @@ func (p *parser) law() {
 	p.src.specs = append(p.src.specs, s)
 }
 
-// function reads a fn, an impl or a proof.
+// function reads a fn, an impl, a proof or a lemma.
 func (p *parser) function() *fnDecl {
 	at := p.peek()
 	p.tries, p.asides = 0, 0
@@ -1019,7 +1117,18 @@ func (p *parser) function() *fnDecl {
 		p.expect("fn")
 	case p.accept("impl"):
 		f.carries = true
-	case p.accept("proof"):
+	case p.is("proof") || p.is("lemma"):
+		if p.promises {
+			core.Fail(at.pos, "syntax", "an interface asks for a function that only proofs use with ghost fn")
+		}
+		f.lemma = p.next().text == "lemma"
+		proof = true
+	case p.is("ghost"):
+		if !p.promises {
+			core.Fail(at.pos, "syntax", "ghost marks a field, a parameter or a function that an interface asks for; what proofs use besides is a lemma, or a fn")
+		}
+		p.next()
+		p.expect("fn")
 		proof = true
 	default:
 		if col := p.peek().col; p.accept(opaque) {
@@ -1077,6 +1186,11 @@ func (p *parser) function() *fnDecl {
 			}
 		}
 	}
+	for _, q := range f.Params {
+		if q.Name == "result" && f.Result.Kind != core.Unit {
+			core.Fail(at.pos, "syntax", "result is what %s gives, so no parameter of it can have this name", f.Name)
+		}
+	}
 	bare := p.promises || f.Extern
 	f.Proof = proof && !(p.promises && f.Result.Kind != core.Unit)
 	if f.Proof {
@@ -1084,6 +1198,11 @@ func (p *parser) function() *fnDecl {
 	}
 	p.ghost = proof
 	f.brief = p.brief && !p.is(":")
+	if f.carries && !p.is(":") {
+		f.echoes = true
+		p.names = outer
+		return f
+	}
 	if (bare || f.brief) && !p.is(":") {
 		p.names, p.ghost = outer, false
 		p.reached(f)
@@ -1107,6 +1226,9 @@ func (p *parser) function() *fnDecl {
 				e = node(core.LetIn, f.Body[i].Pos, duplicate(f.Body[i].Expr), e)
 				if e.Name = f.Body[i].Name; f.Body[i].Kind != core.Let {
 					core.Fail(t.pos, "syntax", "ensure comes before what a function does")
+				}
+				if e.Name == "result" {
+					core.Fail(f.Body[i].Pos, "syntax", "result is what %s gives, so nothing else that its ensure lines speak of can have this name", f.Name)
 				}
 			}
 			f.Ensures = append(f.Ensures, renamed(e, answer, "result"))
@@ -1329,7 +1451,7 @@ func (p *parser) stmt() []*core.Stmt {
 		s.Kind, s.Ghost, s.Place = core.Assign, true, p.expr()
 		p.next()
 		s.Expr = node(core.Add, t.pos, duplicate(s.Place), p.expr())
-	case p.is("mut") || t.kind == 'n' && !reserved[t.text] && (after == "=" || after == ":"):
+	case p.is("mut") || t.names() && (after == "=" || after == ":"):
 		p.binding(s)
 	case p.is("proof"):
 		p.next()
@@ -1436,7 +1558,12 @@ func (p *parser) stmt() []*core.Stmt {
 func (p *parser) binding(s *core.Stmt) {
 	at := p.peek()
 	mut := p.accept("mut")
-	n := p.fresh()
+	n := p.peek()
+	if n.text == "self" && !mut {
+		p.next() // a method that changes it gives it another value
+	} else {
+		n = p.fresh()
+	}
 	known := p.bound(n.text)
 	s.Ghost = p.ghost
 	var t *core.Type

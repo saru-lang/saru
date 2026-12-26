@@ -10,15 +10,15 @@ use std.strconv
 use std.strings
 use std.time
 
-struct Script implements http.Handler:
-    path: Bytes
-    args: List[Bytes]
-    root: Bytes
-    directory: Bytes
-    variables: List[Bytes]
-    secure: bool
+pub impl Script:
+    pub path: Bytes
+    pub args: List[Bytes]
+    pub root: Bytes
+    pub directory: Bytes
+    pub variables: List[Bytes]
+    pub secure: bool
 
-    impl serve(self, r: http.Request, client: net.Addr) -> http.Response:
+    pub impl serve(self, r: http.Request, client: net.Addr) -> http.Response:
         told = variables(self, r, client)
         c = exec.Command(self.path.clone(), self.args.clone(), self.directory.clone(), Some(told))
         match exec.run(c, r.body):
@@ -32,12 +32,12 @@ struct Script implements http.Handler:
                         pass
             case Err(_):
                 pass
-        body = http.reason(502).own()
+        body = http.reason(502).clone()
         proof:
             failureIsSafe(body)
         return http.Response(502, http.Plain, [], body)
 
-proof failureIsSafe(body: Bytes):
+lemma failureIsSafe(body: Bytes):
     ensure http.isSafe(http.Response(502, http.Plain, [], body))
     r = http.Response(502, http.Plain, [], body)
     assert http.kindText(r.kind) == "text/plain; charset=utf-8"
@@ -50,10 +50,10 @@ fn pair(name: Bytes, value: Bytes) -> Bytes:
     out.append(value)
     return out
 
-impl script(path: Bytes, root: Bytes) -> Script:
+pub impl script(path: Bytes, root: Bytes) -> Script:
     return Script(path.clone(), [], root.clone(), [], [], false)
 
-impl valueOf(variables: List[Bytes], name: Bytes) -> Bytes:
+pub impl valueOf(variables: List[Bytes], name: Bytes) -> Bytes:
     start = pair(name, "=")
     for i, variable in variables:
         invariant [v[len(name) + 1:] for v in variables[:i] if strings.hasPrefix(v, name + "=")] == []
@@ -63,13 +63,13 @@ impl valueOf(variables: List[Bytes], name: Bytes) -> Bytes:
             proof:
                 firstFound(variables, name, i, len(variables))
                 assert variables[:len(variables)] == variables
-            return v[len(name) + 1:].own()
+            return v[len(name) + 1:].clone()
         assert variables[:i + 1][:i] == variables[:i]
         assert [w[len(name) + 1:] for w in variables[:i + 1] if strings.hasPrefix(w, name + "=")] == []
     assert variables[:len(variables)] == variables
     return ""
 
-proof firstFound(variables: List[Bytes], name: Bytes, i: int, n: int):
+lemma firstFound(variables: List[Bytes], name: Bytes, i: int, n: int):
     require 0 <= i < n <= len(variables) and strings.hasPrefix(variables[i], name + "=")
     require [v[len(name) + 1:] for v in variables[:i] if strings.hasPrefix(v, name + "=")] == []
     ensure len([v[len(name) + 1:] for v in variables[:n] if strings.hasPrefix(v, name + "=")]) > 0
@@ -94,7 +94,7 @@ impl headerOf(variable: Bytes) -> Option[textproto.Header]:
         c = variable[i]
         name.push('-' if c == '_' else c)
         assert dashed(variable[5:i + 1]) == dashed(variable[5:i]) + ['-' if c == '_' else c]
-    value = variable[at + 1:].own()
+    value = variable[at + 1:].clone()
     if textproto.isName(name) and textproto.isValue(value):
         return Some(textproto.Header(name, value))
     return None
@@ -121,7 +121,7 @@ impl headOf(hs: List[textproto.Header]) -> Bytes:
         return ""
     lines = textproto.write(hs)
     assert len(textproto.write(hs)) >= 3
-    return lines[:len(lines) - 3].own()
+    return lines[:len(lines) - 3].clone()
 
 impl targetOf(variables: List[Bytes]) -> Bytes:
     whole = valueOf(variables, "REQUEST_URI")
@@ -135,7 +135,7 @@ impl targetOf(variables: List[Bytes]) -> Bytes:
         out.append(query)
     return out
 
-impl asked(variables: List[Bytes]) -> Option[Asked]:
+pub impl asked(variables: List[Bytes]) -> Option[Asked]:
     method = valueOf(variables, "REQUEST_METHOD")
     target = targetOf(variables)
     if not textproto.isName(method) or len(target) == 0 or not url.isClean(target):
@@ -147,17 +147,19 @@ impl asked(variables: List[Bytes]) -> Option[Asked]:
     assert hs == headersOf(variables, len(variables)) + ([textproto.Header("Content-Type", kind)] if kind != "" and textproto.isValue(kind) else [])
     return Some(Asked(method, target, headOf(hs)))
 
-impl write(r: http.Response) -> Bytes:
+pub impl client(variables: List[Bytes]) -> net.Addr
+
+pub impl write(r: http.Response) -> Bytes:
     mut status = strconv.intText(r.status)
     status.push(' ')
     status.append(http.reason(r.status))
-    mut lines = [textproto.Header("Status", status), textproto.Header("Content-Type", http.kindText(r.kind).own())]
+    mut lines = [textproto.Header("Status", status), textproto.Header("Content-Type", http.kindText(r.kind).clone())]
     lines.append(r.headers.clone())
     mut out = textproto.write(lines)
     out.append(r.body)
     return out
 
-impl answer(output: Bytes) -> Option[http.Response]:
+pub impl answer(output: Bytes) -> Option[http.Response]:
     match textproto.read(output, 0):
         case Ok(head):
             status = try statusOf(head.headers)
@@ -188,11 +190,11 @@ impl answer(output: Bytes) -> Option[http.Response]:
                     what = http.Other(value.clone())
                 case None:
                     pass
-            return Some(http.Response(status, what, others, output[head.next:].own()))
+            return Some(http.Response(status, what, others, output[head.next:].clone()))
         case Err(_):
             return None
 
-impl serve[H: http.Handler](h: H) -> Result[Nothing, errors.Problem]:
+pub impl serve[H: http.Handler](h: H) -> Result[Void, errors.Problem]:
     told = os.variables()
     length = valueOf(told, "CONTENT_LENGTH")
     mut body: Bytes = []
@@ -220,7 +222,7 @@ impl hostOf(host: Bytes) -> Bytes:
         case Some(at):
             if at >= 0 and at < len(host):
                 if strconv.isNumber(host[at + 1:]):
-                    return host[:at].own()
+                    return host[:at].clone()
             return host.clone()
         case None:
             return host.clone()
@@ -230,7 +232,7 @@ impl portOf(host: Bytes, secure: bool) -> Bytes:
         case Some(at):
             if at >= 0 and at < len(host):
                 if strconv.isNumber(host[at + 1:]):
-                    return host[at + 1:].own()
+                    return host[at + 1:].clone()
         case None:
             pass
     if secure:
@@ -242,7 +244,7 @@ impl before(s: Bytes, sign: Bytes) -> Bytes:
         strings.indexAt(s, sign)
     match strings.index(s, sign):
         case Some(at):
-            return s[:at].own()
+            return s[:at].clone()
         case None:
             return s.clone()
 
@@ -278,7 +280,7 @@ impl joined(values: List[Bytes], between: Bytes) -> Bytes:
     assert values[:len(values)] == values
     return strings.join(parts, between)
 
-impl variables(s: Script, r: http.Request, client: net.Addr) -> List[Bytes]:
+pub impl variables(s: Script, r: http.Request, client: net.Addr) -> List[Bytes]:
     hs = http.headers(r)
     hosts = textproto.values(hs, "host")
     mut host: Bytes = []
@@ -294,10 +296,10 @@ impl variables(s: Script, r: http.Request, client: net.Addr) -> List[Bytes]:
         from = netip.format(client.ip)
     mut query: Bytes = []
     if len(path) < len(r.path):
-        query = r.path[len(path) + 1:].own()
+        query = r.path[len(path) + 1:].clone()
     mut info: Bytes = path.clone()
     if strings.hasPrefix(path, s.root):
-        info = path[len(s.root):].own()
+        info = path[len(s.root):].clone()
     mut out = s.variables.clone()
     out.append([
         "SERVER_SOFTWARE=saru",

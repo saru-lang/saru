@@ -8,17 +8,17 @@
 
 use std.crypto.sha3
 
-type Kind = Kem768 | Kem1024
+pub type Kind = Kem768 | Kem1024
 
 # How many polynomials a key consists of.
-private fn count(k: Kind) -> int:
+fn count(k: Kind) -> int:
     return 3 if k is Kem768 else 4
 
 # How many bits are left of the numbers in the two parts of what is sent.
-private fn wide(k: Kind) -> int:
+fn wide(k: Kind) -> int:
     return 10 if k is Kem768 else 11
 
-private fn narrow(k: Kind) -> int:
+fn narrow(k: Kind) -> int:
     return 4 if k is Kem768 else 5
 
 fn publicWidth(k: Kind) -> int:
@@ -53,7 +53,7 @@ fn key(k: Kind, seed: Bytes) -> Key:
     return Key(k, seed)
 
 # The secret, and what to send so that the other side knows it too.
-type Sent(shared: Bytes, sent: Bytes)
+pub type Sent(shared: Bytes, sent: Bytes)
 
 # chance is 32 bytes that nobody can foresee. None if public is no public key.
 fn send(k: Kind, public: Bytes, chance: Bytes) -> Option[Sent]:
@@ -65,85 +65,85 @@ fn send(k: Kind, public: Bytes, chance: Bytes) -> Option[Sent]:
 
 # Polynomials. Each has 256 numbers from 0 up to prime, and X**256 is -1.
 
-private const prime = 3329
+const prime = 3329
 
 # A polynomial for each of the first 128 powers of 17 is one that is quick to
 # multiply. This is 17**n, and the number whose 7 bits are those of n turned
 # around.
-private fn power(n: int) -> int:
+fn power(n: int) -> int:
     decreases n
     return 1 if n <= 0 else power(n - 1) * 17 % prime
 
-private fn mirrored(n: int) -> int:
+fn mirrored(n: int) -> int:
     return n % 2 * 64 + n // 2 % 2 * 32 + n // 4 % 2 * 16 + n // 8 % 2 * 8 + n // 16 % 2 * 4 + n // 32 % 2 * 2 + n // 64 % 2
 
-private fn root(n: int) -> int:
+fn root(n: int) -> int:
     return power(mirrored(n))
 
 # One step to that form and one back, with pairs of numbers that are d apart.
-private fn split(f: List[int], d: int) -> g: List[int]:
+fn split(f: List[int], d: int) -> g: List[int]:
     require len(f) == 256 and 1 <= d <= 128
     ensure len(g) == 256
     return [(f[j] + root(128 // d + j // (2 * d)) * f[j + d]) % prime if j % (2 * d) < d
         else (f[j - d] - root(128 // d + j // (2 * d)) * f[j]) % prime for j in range(256)]
 
-private fn merged(f: List[int], d: int) -> g: List[int]:
+fn merged(f: List[int], d: int) -> g: List[int]:
     require len(f) == 256 and 1 <= d <= 128
     ensure len(g) == 256
     return [(f[j] + f[j + d]) % prime if j % (2 * d) < d
         else root(256 // d - 1 - j // (2 * d)) * (f[j] - f[j - d]) % prime for j in range(256)]
 
-private fn turned(f: List[int]) -> List[int]:
+fn turned(f: List[int]) -> List[int]:
     require len(f) == 256
     return split(split(split(split(split(split(split(f, 128), 64), 32), 16), 8), 4), 2)
 
-private fn back(f: List[int]) -> List[int]:
+fn back(f: List[int]) -> List[int]:
     require len(f) == 256
     g = merged(merged(merged(merged(merged(merged(merged(f, 2), 4), 8), 16), 32), 64), 128)
     return [x * 3303 % prime for x in g]
 
 # The product of two polynomials in that form.
-private fn product(f: List[int], g: List[int]) -> h: List[int]:
+fn product(f: List[int], g: List[int]) -> h: List[int]:
     require len(f) == 256 and len(g) == 256
     ensure len(h) == 256
     return [(f[j] * g[j] + f[j + 1] * g[j + 1] % prime * power(2 * mirrored(j // 2) + 1)) % prime if j % 2 == 0
         else (f[j - 1] * g[j] + f[j] * g[j - 1]) % prime for j in range(256)]
 
-private fn plus(f: List[int], g: List[int]) -> h: List[int]:
+fn plus(f: List[int], g: List[int]) -> h: List[int]:
     require len(f) == 256 and len(g) == 256
     ensure len(h) == 256
     return [(f[j] + g[j]) % prime for j in range(256)]
 
 # Bytes and numbers. Bits are counted from the lowest one of the first byte.
 
-private fn bit(s: Bytes, n: int) -> int:
+fn bit(s: Bytes, n: int) -> int:
     return s[n // 8] // power2(n % 8) % 2
 
-private fn power2(n: int) -> int:
+fn power2(n: int) -> int:
     decreases n
     return 1 if n <= 0 else 2 * power2(n - 1)
 
 # The number that the first d bits from d * i on make.
-private fn number(s: Bytes, d: int, i: int) -> int:
+fn number(s: Bytes, d: int, i: int) -> int:
     return sum(bit(s, d * i + b) * power2(b) for b in range(d))
 
-private fn numbers(s: Bytes, d: int) -> f: List[int]:
+fn numbers(s: Bytes, d: int) -> f: List[int]:
     require 1 <= d <= 12 and len(s) == 32 * d
     ensure len(f) == 256
     return [number(s, d, i) % prime for i in range(256)]
 
 # The other way round: d bits of each number.
-private fn written(f: List[int], d: int) -> Bytes:
+fn written(f: List[int], d: int) -> Bytes:
     require 1 <= d <= 12 and len(f) == 256
     return [sum(f[(8 * k + b) // d] // power2((8 * k + b) % d) % 2 * power2(b) for b in range(8)) for k in range(32 * d)]
 
 # What is left of the numbers when only d bits of each are sent, and about what
 # they were.
-private fn rounded(f: List[int], d: int) -> List[int]:
+fn rounded(f: List[int], d: int) -> List[int]:
     require 0 <= d
     return [(x * power2(d) + prime // 2) // prime % power2(d) for x in f]
 
-private fn restored(f: List[int], d: int) -> List[int]:
+fn restored(f: List[int], d: int) -> List[int]:
     require 1 <= d
     return [(x * prime + power2(d - 1)) // power2(d) for x in f]
 
@@ -151,7 +151,7 @@ private fn restored(f: List[int], d: int) -> List[int]:
 
 # The first 256 numbers below prime of 12 bits each that s has. There are zeros
 # in place of what is missing, which never happens: s has 840 bytes.
-private fn drawn(s: Bytes, n: int) -> List[int]:
+fn drawn(s: Bytes, n: int) -> List[int]:
     decreases n
     if n <= 0:
         return []
@@ -159,14 +159,14 @@ private fn drawn(s: Bytes, n: int) -> List[int]:
     x = number(s, 12, n - 1)
     return before + [x] if x < prime and len(before) < 256 else before
 
-private fn even(seed: Bytes, i: int, j: int) -> f: List[int]:
+fn even(seed: Bytes, i: int, j: int) -> f: List[int]:
     require 0 <= i < 4 and 0 <= j < 4
     ensure len(f) == 256
     got = drawn(sha3.shake128(seed + [j, i], 840), 560)
     return [got[k] if k < len(got) else 0 for k in range(256)]
 
 # Small numbers: two bits less two others.
-private fn small(seed: Bytes, n: int) -> f: List[int]:
+fn small(seed: Bytes, n: int) -> f: List[int]:
     require 0 <= n < 256
     ensure len(f) == 256
     s = sha3.shake256(seed + [n], 128)
@@ -174,16 +174,16 @@ private fn small(seed: Bytes, n: int) -> f: List[int]:
 
 # Keys. A key is count(k) polynomials, and i says which.
 
-private fn halves(k: Kind, seed: Bytes) -> Bytes:
+fn halves(k: Kind, seed: Bytes) -> Bytes:
     return sha3.sum512(seed + [count(k)])
 
-private fn secretAt(k: Kind, seed: Bytes, i: int) -> f: List[int]:
+fn secretAt(k: Kind, seed: Bytes, i: int) -> f: List[int]:
     require 0 <= i < 4
     return turned(small(halves(k, seed)[32:], i))
 
 # The sum of the first n products of row i of the table that the seed gives with
 # the secret, and of the same with column i.
-private fn acrossRow(k: Kind, seed: Bytes, i: int, n: int) -> f: List[int]:
+fn acrossRow(k: Kind, seed: Bytes, i: int, n: int) -> f: List[int]:
     decreases n
     require 0 <= i < 4 and n <= 4
     ensure len(f) == 256
@@ -191,27 +191,27 @@ private fn acrossRow(k: Kind, seed: Bytes, i: int, n: int) -> f: List[int]:
         return [0 for j in range(256)]
     return plus(acrossRow(k, seed, i, n - 1), product(even(halves(k, seed)[:32], i, n - 1), secretAt(k, seed, n - 1)))
 
-private fn publicAt(k: Kind, seed: Bytes, i: int) -> f: List[int]:
+fn publicAt(k: Kind, seed: Bytes, i: int) -> f: List[int]:
     require 0 <= i < 4
     return plus(acrossRow(k, seed, i, count(k)), turned(small(halves(k, seed)[32:], count(k) + i)))
 
-private fn publicOf(k: Kind, seed: Bytes) -> Bytes:
+fn publicOf(k: Kind, seed: Bytes) -> Bytes:
     return written(publicAt(k, seed, 0), 12) + written(publicAt(k, seed, 1), 12) + written(publicAt(k, seed, 2), 12)
         + (written(publicAt(k, seed, 3), 12) if k is Kem1024 else "") + halves(k, seed)[:32]
 
-private fn secretOf(k: Kind, seed: Bytes) -> Bytes:
+fn secretOf(k: Kind, seed: Bytes) -> Bytes:
     return written(secretAt(k, seed, 0), 12) + written(secretAt(k, seed, 1), 12) + written(secretAt(k, seed, 2), 12)
         + (written(secretAt(k, seed, 3), 12) if k is Kem1024 else "")
 
 # Messages
 
 # The polynomial i of those that s holds with d bits for each number.
-private fn polynomial(s: Bytes, d: int, i: int) -> f: List[int]:
+fn polynomial(s: Bytes, d: int, i: int) -> f: List[int]:
     require 1 <= d <= 12 and 0 <= i and 32 * d * (i + 1) <= len(s)
     ensure len(f) == 256
     return numbers(s[32 * d * i:32 * d * (i + 1)], d)
 
-private fn downColumn(public: Bytes, k: Kind, chance: Bytes, i: int, n: int) -> f: List[int]:
+fn downColumn(public: Bytes, k: Kind, chance: Bytes, i: int, n: int) -> f: List[int]:
     decreases n
     require 0 <= i < 4 and n <= 4
     ensure len(f) == 256
@@ -219,11 +219,11 @@ private fn downColumn(public: Bytes, k: Kind, chance: Bytes, i: int, n: int) -> 
         return [0 for j in range(256)]
     return plus(downColumn(public, k, chance, i, n - 1), product(even(public[384 * count(k):], n - 1, i), turned(small(chance, n - 1))))
 
-private fn firstPart(public: Bytes, k: Kind, chance: Bytes, i: int) -> Bytes:
+fn firstPart(public: Bytes, k: Kind, chance: Bytes, i: int) -> Bytes:
     require 0 <= i < 4
     return written(rounded(plus(back(downColumn(public, k, chance, i, count(k))), small(chance, count(k) + i)), wide(k)), wide(k))
 
-private fn withSecret(public: Bytes, chance: Bytes, n: int) -> f: List[int]:
+fn withSecret(public: Bytes, chance: Bytes, n: int) -> f: List[int]:
     decreases n
     require n <= 4 and 384 * n <= len(public)
     ensure len(f) == 256
@@ -231,13 +231,13 @@ private fn withSecret(public: Bytes, chance: Bytes, n: int) -> f: List[int]:
         return [0 for j in range(256)]
     return plus(withSecret(public, chance, n - 1), product(polynomial(public, 12, n - 1), turned(small(chance, n - 1))))
 
-private fn encrypted(k: Kind, public: Bytes, m: Bytes, chance: Bytes) -> Bytes:
+fn encrypted(k: Kind, public: Bytes, m: Bytes, chance: Bytes) -> Bytes:
     require len(public) == publicWidth(k) and len(m) == 32
     second = plus(plus(back(withSecret(public, chance, count(k))), small(chance, 2 * count(k))), restored(numbers(m, 1), 1))
     return firstPart(public, k, chance, 0) + firstPart(public, k, chance, 1) + firstPart(public, k, chance, 2)
         + (firstPart(public, k, chance, 3) if k is Kem1024 else "") + written(rounded(second, narrow(k)), narrow(k))
 
-private fn withKey(k: Kind, secret: Bytes, sent: Bytes, n: int) -> f: List[int]:
+fn withKey(k: Kind, secret: Bytes, sent: Bytes, n: int) -> f: List[int]:
     decreases n
     require n <= count(k) and 384 * count(k) <= len(secret) and len(sent) == sentWidth(k)
     ensure len(f) == 256
@@ -245,14 +245,14 @@ private fn withKey(k: Kind, secret: Bytes, sent: Bytes, n: int) -> f: List[int]:
         return [0 for j in range(256)]
     return plus(withKey(k, secret, sent, n - 1), product(polynomial(secret, 12, n - 1), turned(restored(polynomial(sent, wide(k), n - 1), wide(k)))))
 
-private fn opened(k: Kind, secret: Bytes, sent: Bytes) -> Bytes:
+fn opened(k: Kind, secret: Bytes, sent: Bytes) -> Bytes:
     require 384 * count(k) <= len(secret) and len(sent) == sentWidth(k)
     second = restored(numbers(sent[32 * wide(k) * count(k):], narrow(k)), narrow(k))
     hidden = back(withKey(k, secret, sent, count(k)))
     return written(rounded([(second[j] - hidden[j]) % prime for j in range(256)], 1), 1)
 
 # How long everything is.
-law shape(k: Kind, seed: Bytes, public: Bytes, chance: Bytes):
+pub law shape(k: Kind, seed: Bytes, public: Bytes, chance: Bytes):
     require len(seed) == 64 and len(chance) == 32
     ensure len(Key(k, seed).public()) == publicWidth(k)
     ensure send(k, public, chance) is None or len(send(k, public, chance).value.sent) == sentWidth(k) and len(send(k, public, chance).value.shared) == 32

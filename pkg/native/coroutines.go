@@ -33,7 +33,7 @@ func needs(v *ir.Value) int {
 		return 320
 	case ir.Call:
 		switch strings.TrimPrefix(v.Sym, "."+machine) {
-		case "part", "enter", "resume", "call":
+		case "enter", "resume", "call":
 			return unknown
 		case "leave":
 			return 8 * keptWords
@@ -124,13 +124,6 @@ func init() {
 		c.Mov(0, 1)
 		c.Br(16)
 	}
-	parts[machine+"part"] = func(c *Compiler) {
-		c.Mov(16, 0)
-		for r := Reg(0); r < 4; r++ {
-			c.Mov(r, r+1)
-		}
-		c.Br(16)
-	}
 	parts[machine+"enter"] = func(c *Compiler) {
 		c.away()
 		c.Addi(16, SP, 0)
@@ -184,7 +177,7 @@ func init() {
 
 // hireWorker starts a thread for the worker at x0.
 func (c *Compiler) hireWorker() {
-	c.Ldr(1, 28, heapCrew)
+	c.Ldr(1, 28, heapPool)
 	c.Load(2, threadPage)
 	c.StrIndex(1, 0, 2)
 	if !c.Linux {
@@ -242,9 +235,9 @@ func (c *Compiler) coroutines() {
 	}
 	c.Load(2, threadPage)
 	c.LdrIndex(1, 0, 2)
-	c.Str(1, 28, heapCrew)
+	c.Str(1, 28, heapPool)
 	// The state of the first thread lies behind what all share.
-	c.Addi(1, 1, 8*crewWords)
+	c.Addi(1, 1, 8*poolWords)
 	for i := range 2 {
 		c.Ldr(2, 1, heapSeed+i)
 		c.Str(2, 28, heapSeed+i)
@@ -278,8 +271,8 @@ func (c *Compiler) enlist() {
 // leaks adds up in x1 what is left in the heaps of all threads. One may have
 // freed what another one asked for.
 func (c *Compiler) leaks() {
-	c.Ldr(2, 28, heapCrew)
-	c.Addi(2, 2, 8*crewWords)
+	c.Ldr(2, 28, heapPool)
+	c.Addi(2, 2, 8*poolWords)
 	c.Load(1, 0)
 	c.Label("each heap")
 	c.Ldr(3, 2, heapLive)

@@ -22,12 +22,12 @@ fn run(n: int) -> int:
     return out
 
 impl run(n: int) -> int:
-    words: List[Bytes] = ["one".own(), "two".own(), "three".own(), "four".own()]
+    words: List[Bytes] = ["one".clone(), "two".clone(), "three".clone(), "four".clone()]
     mut some = first(words, n)
     if n == 4:
         assert some == words
         some.cut(4)
-    mut text = "0123456789".own()
+    mut text = "0123456789".clone()
     text.cut(n)
     text.push('x')
     assert text[n] == 'x'

@@ -23,7 +23,7 @@ func (c *checker) ghost(e *core.Expr, want *core.Type) *core.Expr {
 	return e
 }
 
-// raw checks an expression without going from a struct to what it stands for.
+// raw checks an expression without going from an impl to what it stands for.
 func (c *checker) raw(e *core.Expr) *core.Expr { return c.meaning(e, nil) }
 
 // abstract gives what a value stands for in specifications.
@@ -58,7 +58,7 @@ func (c *checker) within(name string, t *core.Type, run func(id string)) {
 }
 
 func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
-	for c.copies && e.Kind == core.Method && (e.Name == "own" || e.Name == "clone") && len(e.Args) == 1 {
+	for c.copies && e.Kind == core.Method && e.Name == "clone" && len(e.Args) == 1 {
 		e = e.Args[0]
 	}
 	c.named(e)
@@ -258,7 +258,7 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 			break
 		}
 		if m == nil || m.machine == nil {
-			core.Fail(e.Pos, "type", "%s is no struct", e.Args[0].Type)
+			core.Fail(e.Pos, "type", "%s has no fields", e.Args[0].Type)
 		}
 		if e.Kind == core.Holds {
 			e.Type = boolean
@@ -278,7 +278,7 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		}
 	case core.Field:
 		e.Args[0] = c.raw(e.Args[0])
-		// A type that only holds what a struct stores has the same fields.
+		// A type that only holds what an impl stores has the same fields.
 		if t := e.Args[0].Type; t.Kind == core.Named && c.made[t.Name].of != nil && !c.carries(t) {
 			if of := c.made[t.Name].of; c.owner != of.name || of.twins() || !slices.ContainsFunc(c.prog.Type(t.Name).Logic[0].Fields, func(f core.Param) bool { return f.Name == e.Name }) {
 				e.Args[0] = c.abstract(e.Args[0])
@@ -489,7 +489,7 @@ func (c *checker) ghostMethod(e *core.Expr) {
 	c.offered(e.Pos, t, e.Name)
 	name += "." + e.Name
 	if c.defs[name] == nil {
-		core.Fail(e.Pos, "unknown-name", "there is no fn named %s that promises and proofs can use", name)
+		core.Fail(e.Pos, "unknown-name", "there is no fn named %s that promises and proofs can use%s", name, former[name[strings.LastIndexByte(name, '.')+1:]])
 	}
 	e.Kind, e.Name = core.Call, name
 	// The name is full already, so it is looked up outside every module.

@@ -142,13 +142,12 @@ func (c *compiler) Fold(d, n, m reg) {
 	c.Eor(d, 16, 17)
 }
 
-func (a *asm) Blr(r reg)             { a.one(0xD63F0000, 0, r) }
-func (a *asm) Br(r reg)              { a.one(0xD61F0000, 0, r) }
-func (a *asm) claim(t, at reg)       { a.one(0xC85FFC00, t, at) }     // ldaxr
-func (a *asm) settle(ok, t, at reg)  { a.rrr(0xC800FC00, t, at, ok) } // stlxr
-func (a *asm) Release(t, at reg)     { a.one(0xC89FFC00, t, at) }     // stlr
-func (a *asm) Observe(t, at reg)     { a.one(0xC8DFFC00, t, at) }     // ldar
-func (a *asm) ObserveHalf(t, at reg) { a.one(0x88DFFC00, t, at) }
+func (a *asm) Blr(r reg)            { a.one(0xD63F0000, 0, r) }
+func (a *asm) Br(r reg)             { a.one(0xD61F0000, 0, r) }
+func (a *asm) claim(t, at reg)      { a.one(0xC85FFC00, t, at) }     // ldaxr
+func (a *asm) settle(ok, t, at reg) { a.rrr(0xC800FC00, t, at, ok) } // stlxr
+func (a *asm) Release(t, at reg)    { a.one(0xC89FFC00, t, at) }     // stlr
+func (a *asm) Observe(t, at reg)    { a.one(0xC8DFFC00, t, at) }     // ldar
 
 // Begin has nothing to do: every processor that the code runs on has all that
 // it uses.

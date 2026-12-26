@@ -10,10 +10,10 @@ const large = 65536  # how much is read at once of a request that does not come 
 # answer, and whether the connection goes on.
 type Served(length: int, answer: Response, keep: bool)
 
-impl serve[H: Handler](l: net.Listener, h: H):
+pub impl serve[H: Handler](l: net.Listener, h: H):
     serveWithin(l, h, Limits(60000, 30000, 30000))
 
-impl serveWithin[H: Handler](l: net.Listener, h: H, limits: Limits):
+pub impl serveWithin[H: Handler](l: net.Listener, h: H, limits: Limits):
     for c in l:
         invariant outside.areLeft(acts)
         spawn meet(c, l, h, limits)
@@ -118,7 +118,7 @@ fn converse[C: net.Stream, H: Handler](take given: C, client: net.Addr, l: net.L
         if used == len(input):
             input = []  # a connection that is only open has no memory for input
         elif used > 0:
-            input = input[used:].own()
+            input = input[used:].clone()
 
 opaque fn came(r: Result[int, errors.Problem]) -> int:
     ensure result == (r.value if r is Ok else 0)
@@ -131,9 +131,9 @@ opaque fn came(r: Result[int, errors.Problem]) -> int:
 # Answers the request that s begins with, if there is a whole one.
 fn answerFirst[H: Handler](h: H, mut out: Bytes, s: Bytes, at: int, client: net.Addr) -> Served:
     ensure 0 <= result.length <= len(s)
-    ensure not parse(s, at) is Got
-        or result.length == parse(s, at).length and result.keep == parse(s, at).keep
-    ensure not parse(s, at) is Got or h.right(parse(s, at).request, result.answer)
+    ensure parse(s, at) is Got
+        implies result.length == parse(s, at).length and result.keep == parse(s, at).keep
+    ensure parse(s, at) is Got implies h.right(parse(s, at).request, result.answer)
     ensure out == old(out) + said(s, at, result)
     ensure parse(s, at) is Got or result.length == 0
     ensure refusalTo(s, at) == "" or not result.keep
@@ -141,7 +141,7 @@ fn answerFirst[H: Handler](h: H, mut out: Bytes, s: Bytes, at: int, client: net.
         case More:
             return Served(0, Response(0, Plain, [], ""), true)
         case Bad(status):
-            why = Response(status, Plain, [], reason(status).own())
+            why = Response(status, Plain, [], reason(status).clone())
             appendResponse(mut out, why, false, false)
             return Served(0, why, false)
         case Got(r, length, keep):
@@ -156,17 +156,17 @@ fn answerFirst[H: Handler](h: H, mut out: Bytes, s: Bytes, at: int, client: net.
                 replyIs(parse(s, at), answer)
             return Served(length, answer, keep)
 
-proof replyIs(m: Message, answer: Response):
+lemma replyIs(m: Message, answer: Response):
     require m is Got
     ensure reply(m, answer) == write(answer, m.keep, m.request.method == "HEAD")
         and refusal(m) == ""
     pass
 
-proof oneMore[H: Handler](h: H, es: List[Exchange], s: Bytes, at: int, now: Served):
+lemma oneMore[H: Handler](h: H, es: List[Exchange], s: Bytes, at: int, now: Served):
     require isServed(h, es) and 0 <= now.length <= len(s)
     require parse(s, at) is Got or now.length == 0
-    require not parse(s, at) is Got
-        or now.length == parse(s, at).length and h.right(parse(s, at).request, now.answer)
+    require parse(s, at) is Got
+        implies now.length == parse(s, at).length and h.right(parse(s, at).request, now.answer)
     ensure isServed(h, grown(es, s, at, now))
     ensure inputOf(grown(es, s, at, now)) + s[now.length:] == inputOf(es) + s
     ensure outputOf(grown(es, s, at, now)) + refusalTo(s, at) == outputOf(es) + said(s, at, now)
@@ -180,7 +180,7 @@ proof oneMore[H: Handler](h: H, es: List[Exchange], s: Bytes, at: int, now: Serv
         addOne(h, es, e)
         assert e.asked + s[now.length:] == s
 
-proof addOne[H: Handler](h: H, es: List[Exchange], e: Exchange):
+lemma addOne[H: Handler](h: H, es: List[Exchange], e: Exchange):
     require isServed(h, es) and isAnswered(h, e)
     ensure isServed(h, es + [e])
     ensure inputOf(es + [e]) == inputOf(es) + e.asked
@@ -211,17 +211,17 @@ fn part[C: net.Stream](take given: C):
             return
         rest.clear()
 
-impl listenAndServe[H: Handler](address: Bytes, h: H) -> Result[Nothing, errors.Problem]:
+pub impl listenAndServe[H: Handler](address: Bytes, h: H) -> Result[Void, errors.Problem]:
     l = try net.listen(address)
     serve(l, h)
     return Ok
 
-impl serveSecure[H: Handler](l: net.Listener, by: Latest[Secure], h: H, limits: Limits):
+pub impl serveSecure[H: Handler](l: net.Listener, by: Latest[Secure], h: H, limits: Limits):
     for c in l:
         invariant outside.areLeft(acts)
         spawn greet(c, l, by, h, limits)
 
-impl secure(by: tls.Config) -> Secure:
+pub impl secure(by: tls.Config) -> Secure:
     mut config = by.clone()
     if len(config.protocols) == 0:
         config.protocols = ["h2", "http/1.1"]
@@ -229,7 +229,7 @@ impl secure(by: tls.Config) -> Secure:
         assert tls.isReady(config)
     return Secure(config)
 
-impl greeted(take c: net.Conn, by: Latest[Secure]) -> Result[net.SecureConn, errors.Problem]:
+pub impl greeted(take c: net.Conn, by: Latest[Secure]) -> Result[net.SecureConn, errors.Problem]:
     now = by.now()
     return net.secured(c, now.value.config)
 
@@ -247,7 +247,7 @@ fn greet[H: Handler](take given: net.Conn, l: net.Listener, by: Latest[Secure], 
         case Err(_):
             pass
 
-impl listenAndServeSecure[H: Handler](address: Bytes, by: tls.Config, h: H) -> Result[Nothing, errors.Problem]:
+pub impl listenAndServeSecure[H: Handler](address: Bytes, by: tls.Config, h: H) -> Result[Void, errors.Problem]:
     l = try net.listen(address)
     serveSecure(l, Latest(Share(secure(by))), h, Limits(60000, 30000, 30000))
     return Ok

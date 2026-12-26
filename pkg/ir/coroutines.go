@@ -26,7 +26,7 @@ const (
 )
 
 // scheduling lists the functions of the scheduler that the compiler calls.
-var scheduling = []string{"start", "wait", "spread", "begin", "thread", "aside", "back", "read", "write", "connect", "sleep", "sweep", "attend", "leftOver", "await", "stop", "hangUp", "ticks", "mourn"}
+var scheduling = []string{"start", "wait", "begin", "thread", "aside", "back", "read", "write", "connect", "sleep", "sweep", "attend", "leftOver", "await", "stop", "hangUp", "ticks", "mourn"}
 
 // gentle lists the functions of std/syscall that have another one in their place
 // in a program with coroutines, which lets other coroutines run while it waits.
@@ -254,7 +254,7 @@ func (l *lowering) bits(name string, in [][]*Value) *Value {
 }
 
 // failing lists the functions of the scheduler that need memory.
-var failing = []string{"channel", "spread"}
+var failing = []string{"channel"}
 
 // scheduler calls a function of the scheduler.
 func (l *lowering) scheduler(name string, area int64, args ...*Value) *Value {

@@ -15,9 +15,9 @@ import (
 const closing = `
 use std.syscall
 type Door(name: int, note: Bytes)
-struct Door:
-    private name: int
-    private note: Bytes
+impl Door:
+    name: int
+    note: Bytes
     fn new(name: int) -> Door:
         return Door(name, [name])
     fn look(self) -> int:
@@ -105,7 +105,7 @@ func TestDrops(t *testing.T) {
 }
 
 func TestWrongDrops(t *testing.T) {
-	const door = "type Door(n: int)\nstruct Door:\n    private n: int\n    fn new() -> Door:\n        return Door(1)\n    fn drop(self):\n        pass\n"
+	const door = "type Door(n: int)\nimpl Door:\n    n: int\n    fn new() -> Door:\n        return Door(1)\n    fn drop(self):\n        pass\n"
 	for name, c := range map[string]struct {
 		std        bool
 		code, kind string
@@ -114,8 +114,8 @@ func TestWrongDrops(t *testing.T) {
 		"a copy":                 {true, door + "fn f():\n    d = Door.new()\n    _ = d.clone()\n", "owner"},
 		"a comparison":           {true, door + "fn f(mut out: Bytes):\n    d = Door.new()\n    e = Door.new()\n    if d == e:\n        out.push(1)\n", "owner"},
 		"a use after it moved":   {true, door + "fn eat(take d: Door):\n    pass\nfn f():\n    d = Door.new()\n    eat(d)\n    eat(d)\n", "moved"},
-		"more to say":            {true, "type Door(n: int)\nstruct Door:\n    n: int\n    fn drop(self, m: int):\n        pass\n", "signature"},
-		"a result":               {true, "type Door(n: int)\nstruct Door:\n    n: int\n    fn drop(self) -> int:\n        return 1\n", "signature"},
+		"more to say":            {true, "type Door(n: int)\nimpl Door:\n    n: int\n    fn drop(self, m: int):\n        pass\n", "signature"},
+		"a result":               {true, "type Door(n: int)\nimpl Door:\n    n: int\n    fn drop(self) -> int:\n        return 1\n", "signature"},
 	} {
 		_, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": c.code, "spec.sa": ""}, Std: c.std}, std.Module)
 		if d == nil || !strings.Contains(d.Code, c.kind) {

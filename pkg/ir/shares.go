@@ -52,7 +52,7 @@ func (l *lowering) shares(t *core.Type, box *Value) {
 	switch of := t.Args[0]; {
 	case l.graph.published[of.String()]:
 		l.scheduler("join", 0, l.op(Add, box, l.num(l.owners(of))))
-	case l.graph.threads:
+	case l.graph.coroutines:
 		l.onWord("add", box, l.owners(of), l.num(1))
 	default:
 		l.onWord("count", box, l.owners(of), l.num(1))
@@ -66,7 +66,7 @@ func (l *lowering) unshares(t *core.Type, box *Value, h how) {
 	switch {
 	case l.graph.published[of.String()]:
 		last = l.emit(Result, 0, l.scheduler("part", 0, l.op(Add, box, l.num(l.owners(of)))))
-	case l.graph.threads:
+	case l.graph.coroutines:
 		last = l.onWord("add", box, l.owners(of), l.num(-1))
 	default:
 		last = l.onWord("get", box, l.owners(of))

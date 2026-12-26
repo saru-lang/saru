@@ -15,7 +15,7 @@ const (
 	sends        = "send"
 	receives     = "receive"
 	closes       = "close"
-	twins        = "twin"
+	twins        = "clone"
 
 	// errorsUse stands for the module that says why a message did not go out.
 	errorsUse  = "&errors"
@@ -148,7 +148,7 @@ func (c *checker) talk(e *core.Expr) {
 	}
 	switch {
 	case e.Name != map[core.TypeKind]string{core.Sender: sends, core.Receiver: receives}[t.Kind]:
-		core.Fail(e.Pos, "unknown-name", "a %s has no method %s; it has %s, twin and close", t, e.Name, map[core.TypeKind]string{core.Sender: sends, core.Receiver: receives}[t.Kind])
+		core.Fail(e.Pos, "unknown-name", "a %s has no method %s; it has %s, clone and close%s", t, e.Name, map[core.TypeKind]string{core.Sender: sends, core.Receiver: receives}[t.Kind], former[e.Name])
 	case len(e.Args) != args && len(e.Args) != args+1:
 		core.Fail(e.Pos, "type", "%s takes %s", e.Name, map[core.TypeKind]string{core.Sender: "a message, and at most how many milliseconds to wait", core.Receiver: "at most how many milliseconds to wait"}[t.Kind])
 	}
@@ -170,9 +170,9 @@ func (c *checker) talk(e *core.Expr) {
 	var out []*core.Expr
 	switch {
 	case t.Kind == core.Sender:
-		none := &core.Type{Kind: core.Named, Name: core.Nothing}
+		none := &core.Type{Kind: core.Named, Name: core.Void}
 		made.t = c.library(e.Pos, resultType, none, c.problem())
-		out = []*core.Expr{made.of("Ok", &core.Expr{Kind: core.Make, Pos: e.Pos, Type: none, Name: core.Nothing}), made.why("Closed")}
+		out = []*core.Expr{made.of("Ok", &core.Expr{Kind: core.Make, Pos: e.Pos, Type: none, Name: core.Void}), made.why("Closed")}
 	case timed:
 		made.t = c.library(e.Pos, resultType, t.Elem, c.problem())
 		out = []*core.Expr{made.of("Ok", got), made.why("Closed")}

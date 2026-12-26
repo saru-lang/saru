@@ -8,14 +8,14 @@ import (
 	"github.com/saru-lang/saru/pkg/core"
 )
 
-// These types belong to the language: Option, Result, Nothing for a Result that
+// These types belong to the language: Option, Result, Void for a Result that
 // tells no more than that all went well, and Share. With the first ones comes the
 // word try, which gives the value of one of them or hands its failure to the
 // caller.
 const (
 	outcomes = `type Option[T] = Some(value: T) | None
 type Result[T, E] = Ok(value: T) | Err(why: E)
-type Nothing = Nothing
+type Void = Void
 type Share[T](value: T)
 `
 	optionType = "Option"
@@ -23,7 +23,7 @@ type Share[T](value: T)
 )
 
 // owned are the names that mean the same in every module.
-var owned = map[string]bool{optionType: true, resultType: true, core.Nothing: true, "Some": true, "None": true, "Ok": true, "Err": true, shareType: true, latestType: true}
+var owned = map[string]bool{optionType: true, resultType: true, core.Void: true, "Some": true, "None": true, "Ok": true, "Err": true, shareType: true, latestType: true}
 
 // language is the module that declares them.
 func language() *module {
@@ -36,21 +36,24 @@ func language() *module {
 func (p *parser) fresh() token {
 	t := p.name()
 	p.out.declares(p.at - 1)
+	if t.text == "self" || t.text == selfType {
+		core.Fail(t.pos, "syntax", "%s is the value or the type that a method belongs to, so nothing else can have this name", t.text)
+	}
 	if owned[t.text] && !p.src.language {
 		core.Fail(t.pos, "reserved", "%s belongs to the language and means the same everywhere, so nothing else can have this name", t.text)
 	}
 	return t
 }
 
-// valued refuses the only value of Nothing, which nobody needs to write.
+// valued refuses the only value of Void, which nobody needs to write.
 func (p *parser) valued(t token) {
-	if t.text == core.Nothing && !p.src.language {
-		core.Fail(t.pos, "syntax", "Nothing is a type and no value: a Result[Nothing, E] that went well is Ok alone")
+	if t.text == core.Void && !p.src.language {
+		core.Fail(t.pos, "syntax", "Void is a type and no value: a Result[Void, E] that went well is Ok alone")
 	}
 }
 
-// isNothing says that t is the type Nothing.
-func isNothing(t *core.Type) bool { return t != nil && t.Kind == core.Named && t.Name == core.Nothing }
+// isVoid says that t is the type Void.
+func isVoid(t *core.Type) bool { return t != nil && t.Kind == core.Named && t.Name == core.Void }
 
 // bare gives an Ok without a value the one that is not written, where there is
 // nothing to tell.
@@ -58,16 +61,16 @@ func (c *checker) bare(e *core.Expr, want *core.Type) {
 	if e.Name != "Ok" || len(e.Args) > 0 {
 		return
 	}
-	if kind, _ := c.outcome(want); kind == resultType && !isNothing(c.made[want.Name].args[0]) {
+	if kind, _ := c.outcome(want); kind == resultType && !isVoid(c.made[want.Name].args[0]) {
 		core.Fail(e.Pos, "type", "this is a %s, so write Ok(...) with the %s", want, c.made[want.Name].args[0])
 	}
 	e.Args = []*core.Expr{node(core.Call, e.Pos)}
-	e.Args[0].Name = core.Nothing
+	e.Args[0].Name = core.Void
 }
 
 // bareCase does the same for case Ok, whose field has no name to give.
 func (c *checker) bareCase(t *core.Type, a *core.Arm) {
-	if kind, _ := c.outcome(t); a.Name != "Ok" || kind != resultType || !isNothing(c.made[t.Name].args[0]) {
+	if kind, _ := c.outcome(t); a.Name != "Ok" || kind != resultType || !isVoid(c.made[t.Name].args[0]) {
 		return
 	}
 	switch {
@@ -79,10 +82,10 @@ func (c *checker) bareCase(t *core.Type, a *core.Arm) {
 }
 
 // generalized says that the code at hand was written for any type, and is now
-// checked for Nothing.
+// checked for Void.
 func (c *checker) generalized() bool {
 	for _, t := range c.at.args {
-		if strings.Contains(t.String(), core.Nothing) {
+		if strings.Contains(t.String(), core.Void) {
 			return true
 		}
 	}
@@ -222,7 +225,7 @@ func (p *parser) lift(e *core.Expr, whole bool, found *[]*core.Stmt) *core.Expr 
 		return named(value)
 	case core.And, core.Or, core.Cond:
 		e.Args[0] = p.lift(e.Args[0], false, found)
-	case core.All, core.Any, core.Total, core.Each, core.Spread, core.Lambda:
+	case core.All, core.Any, core.Total, core.Each, core.Lambda:
 	default:
 		for i, a := range e.Args {
 			e.Args[i] = p.lift(a, false, found)

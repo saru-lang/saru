@@ -36,7 +36,7 @@ impl f(s: Bytes) -> Bytes:
                 out.append(p.pixels)
                 if 0 < p.width and p.width < 65536 and 0 < p.height and p.height < 65536:
                     again = jpeg.write(p, 90)
-                    out.append(binary.asBig(len(again), 4))
+                    out.append(binary.asBig64(len(again), 4))
                     out.append(again)
         at += 4 + n
     return out

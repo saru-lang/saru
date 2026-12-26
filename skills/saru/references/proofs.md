@@ -2,13 +2,13 @@
 
 A caller knows only what `require` and `ensure` say, not the body. If a function in another file than `spec.sa` has neither and does no more than compute a value, that value is known. After a loop, only its invariants and the negated condition are known about variables that it changed.
 
-- `assert FACT` proves a step and makes it known afterwards. There is no `implies`: write `not A or B`.
+- `assert FACT` proves a step and makes it known afterwards.
 - What has no variables in it is computed: `assert 14 ^ 13 == 3`, `assert sha256.sha256("abc")[0] == 0xba` and `assert all(table()[i] == entry(i) for i in range(256))` need no steps, and neither does `f(xs)` where `xs == [1, 2, 3]` is known. A proof never needs a lemma for one number.
 - A function that calls itself is otherwise unfolded a few times only. `assert total(xs[:i + 1]) == total(xs[:i]) + xs[i]` names the step that a proof needs.
 - `assert all(P(k) for k in range(n)):` proves the claim for any one `k` with the steps in the block below it. The whole claim is known afterwards.
-- `proof name(...):` with `require` and `ensure` is a lemma, which a call `name(...)` uses. It may call itself on a smaller case, with `decreases`, which is induction.
+- `lemma name(...):` with `require` and `ensure` is a claim that a call `name(...)` in another proof makes known. It may call itself on a smaller case, with `decreases`, which is induction.
 - `proof:` in code begins a block of steps for the proof, such as calls of lemmas and names for values, as `before = xs`. A `mut seen: List[int] = []` in it, changed by later blocks, follows a loop. Nothing of it is there when the program runs.
-- A parameter marked `proof`, as in `proof disk: List[int]`, exists only in promises and proofs.
+- A parameter marked `ghost`, as in `ghost disk: List[int]`, exists only in promises and proofs.
 - `old(p)` is the value a parameter came in with, and `result` is the returned value.
 
 ## When a claim fails

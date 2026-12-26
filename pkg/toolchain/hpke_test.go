@@ -36,7 +36,7 @@ fn part(s: Bytes, n: int) -> view Bytes from s:
 
 fn add(mut out: Bytes, x: Bytes):
     ensure true
-    out.append(binary.asBig(len(x), 4))
+    out.append(binary.asBig64(len(x), 4))
     out.append(x)
 
 fn suite(s: Bytes) -> hpke.Suite:

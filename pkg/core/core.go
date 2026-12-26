@@ -52,6 +52,9 @@ type Type struct {
 	Spec string
 	Elem *Type
 	Args []*Type
+	// Given says that this view stands where the program text has the name of a
+	// type parameter.
+	Given bool
 }
 
 func (t *Type) String() string {
@@ -230,7 +233,6 @@ const (
 	Total  // a sum over a range or a list; checking makes it a Call
 	Each   // a list made with for; checking makes it a Call in promises and proofs
 	Lambda // a function without a name: Arms[0] has its parameters and its body; checking makes it a Make
-	Spread // the results of the call Args[0] for each Name from 0 up to Args[1], made at the same time
 	// Start is the call Args[0] as a coroutine, which has no name if Index is
 	// NoName.
 	Start
@@ -377,8 +379,11 @@ type Param struct {
 	Name string
 	Type *Type
 	Mode Mode
-	// Private fields belong to the methods of their type.
+	// Private fields belong to the module of their type, or to its methods.
 	Private bool
+	// Wider is the type of a parameter that holds all that the promise admits,
+	// if this one does not.
+	Wider *Type
 	// Ghost says that the parameter or field exists only in proofs.
 	Ghost bool
 	// Boxed says that a field may hold a value of the type that it is part of.
@@ -998,9 +1003,9 @@ func Fail(pos Pos, code, format string, args ...any) {
 	panic(&Diagnostic{Pos: pos, Code: code, Message: Plain(fmt.Sprintf(format, args...))})
 }
 
-// Nothing names the type of the value in an Ok that has nothing to tell, and
+// Void names the type of the value in an Ok that has nothing to tell, and
 // that value, which no program writes.
-const Nothing = "Nothing"
+const Void = "Void"
 
 // Stored ends the internal name of a struct that has other fields than the
 // type it stores.

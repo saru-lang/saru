@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -73,7 +74,8 @@ func Sketch(file, src string) (o *Outline, diag *core.Diagnostic) {
 	for _, t := range toks {
 		o.Words = append(o.Words, Word{Text: t.raw, Kind: t.kind, Pos: t.pos})
 	}
-	m := &module{open: map[string]bool{}, consts: map[string]*core.Expr{}, uses: map[string]token{}}
+	m := &module{}
+	m.names()
 	p := &parser{toks: toks, src: m, spec: isSpec(file), out: o}
 	p.file()
 	o.Tree = m.tree()
@@ -220,6 +222,7 @@ func (m *module) tree() []string {
 	add("const", m.consts)
 	add("use", m.uses)
 	add("open", m.open)
+	add("pub", slices.Sorted(maps.Keys(m.pubs)))
 	slices.Sort(out)
 	return out
 }

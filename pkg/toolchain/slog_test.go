@@ -14,7 +14,7 @@ use std.errors
 use std.log.slog
 use std.os
 
-fn all_(path: Bytes, form: slog.Form) -> Result[Nothing, errors.Problem]:
+fn all_(path: Bytes, form: slog.Form) -> Result[Void, errors.Problem]:
     ensure true
     log = try slog.Logger.open(path, form, slog.Info)
     log.debug("nobody sees this")

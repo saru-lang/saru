@@ -193,9 +193,9 @@ impl f(s: Bytes) -> Bytes:
     mut out: Bytes = []
     if len(s) != 700:
         return out
-    a = aes.key(s[:16].own())
-    b = aes.key(s[:24].own())
-    c = aes.key(s[:32].own())
+    a = aes.key(s[:16].clone())
+    b = aes.key(s[:24].clone())
+    c = aes.key(s[:32].clone())
     for i in range(len(s)):
         out.append(a.encrypt(s[i % 80:i % 80 + 16]))
         out.append(cipher.seal(a, s[40:52], s[:i // 3], s[:i]))
@@ -253,14 +253,14 @@ use std.crypto.cipher
 fn pieces(key: view Bytes, start: view Bytes, s: Bytes, n: int) -> out: Bytes:
     require (len(key) == 16 or len(key) == 24 or len(key) == 32) and len(start) == 16 and n > 0
     ensure true
-    mut c = cipher.Crossing.new(key.own(), start.own())
+    mut c = cipher.Crossing.new(key.clone(), start.clone())
     mut done: Bytes = []
     mut i = 0
     while i < len(s):
         invariant 0 <= i <= len(s)
         decreases len(s) - i
         end = i + n if n < len(s) - i else len(s)
-        mut part = s[i:end].own()
+        mut part = s[i:end].clone()
         c.cross(mut part)
         done.append(part)
         i = end
@@ -269,11 +269,11 @@ fn pieces(key: view Bytes, start: view Bytes, s: Bytes, n: int) -> out: Bytes:
 fn both(key: view Bytes, s: Bytes, mut out: Bytes):
     require (len(key) == 16 or len(key) == 24 or len(key) == 32) and len(s) == 320
     ensure true
-    k = aes.key(key.own())
-    first = s[32:48].own()
+    k = aes.key(key.clone())
+    first = s[32:48].clone()
     for i in range(1, 60):
         out.append(pieces(key, s[304:], s, i))
-        data = cipher.padded(s[:i].own())
+        data = cipher.padded(s[:i].clone())
         hidden = cipher.chain(k, first, data)
         out.append(hidden)
         match cipher.unpadded(cipher.unchain(k, first, hidden)):
@@ -328,7 +328,7 @@ impl f(s: Bytes) -> Bytes:
     if len(s) != 300:
         return out
     for i in range(100):
-        key = ed25519.owner(s[i:i + 32].own())
+        key = ed25519.owner(s[i:i + 32].clone())
         mut code = ed25519.sign(key, s[:2 * i])
         out.append(key.public)
         out.append(code)
@@ -424,7 +424,7 @@ const enclosures = `use std.crypto.mlkem
 fn both(mut out: Bytes, k: mlkem.Kind, seed: Bytes, chance: Bytes):
     require len(seed) == 64 and len(chance) == 32
     ensure true
-    key = mlkem.key(k, seed.own())
+    key = mlkem.key(k, seed.clone())
     public = key.public()
     out.append(public)
     match mlkem.send(k, public, chance):

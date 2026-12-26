@@ -460,7 +460,7 @@ func (c *checker) kind(e *core.Expr, machine bool) *core.Type {
 	return t
 }
 
-// model gives what a struct stands for in specifications.
+// model gives what an impl stands for in specifications.
 func (c *checker) model(m made, pos core.Pos) *core.Expr {
 	if !m.of.nameless {
 		return duplicate(m.of.machine.Model)
@@ -517,7 +517,7 @@ func parts(e *core.Expr, local []string, read func(e *core.Expr, local []string)
 	out.Args, out.Arms = make([]*core.Expr, len(e.Args)), nil
 	bound := 0
 	switch e.Kind {
-	case core.All, core.Any, core.LetIn, core.Total, core.Each, core.Spread:
+	case core.All, core.Any, core.LetIn, core.Total, core.Each:
 		if bound = 1; e.Index == core.Filtered && (e.Kind == core.Total || e.Kind == core.Each) {
 			bound = 2
 		}
@@ -731,16 +731,14 @@ func (c *checker) holds(e *core.Expr, want *core.Type) {
 }
 
 // own makes a function that gives a part of what it looks at give a copy.
-func own(e *core.Expr, t *core.Type) *core.Expr {
+func own(e *core.Expr) *core.Expr {
 	switch e.Kind {
 	case core.Var, core.Field, core.Index, core.SliceOf:
 		copied := node(core.Method, e.Pos, e)
-		if copied.Name = "clone"; t.IsSeq() {
-			copied.Name = "own"
-		}
+		copied.Name = "clone"
 		return copied
 	case core.Cond:
-		e.Args[1], e.Args[2] = own(e.Args[1], t), own(e.Args[2], t)
+		e.Args[1], e.Args[2] = own(e.Args[1]), own(e.Args[2])
 	}
 	return e
 }

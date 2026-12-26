@@ -6,12 +6,13 @@ use std.io
 impl isSpace(c: int) -> bool:
     return c == ' ' or c == '\t' or c == '\n' or c == '\r'
 
-impl isBetween(c: int) -> bool:
+pub impl isBetween(c: int) -> bool:
     return c == ' ' or c == '\t' or c == '\n' or c == '\r'
         or c == ',' or c == ':' or c == '"' or c == '[' or c == ']' or c == '{' or c == '}'
 
-
 # Running forms of what spec.sa says of the start of a text.
+
+pub impl holdsBytes(t: Token) -> bool
 
 impl afterSpaces(s: Bytes, i: int) -> int:
     ensure i <= result and (i < 0 or i > len(s) or result <= len(s))
@@ -64,9 +65,9 @@ impl closing(s: Bytes, i: int) -> Option[int]:
 
 fn plainly(s: Bytes, i: int, end: int) -> Scan:
     require 0 <= i <= end <= len(s)
-    ensure not (plain(s, i, end) is Found) or result == plain(s, i, end)
+    ensure plain(s, i, end) is Found implies result == plain(s, i, end)
     ensure result is Found and result.end == end or result is Wrong
-    ensure not (result is Found) or result == plain(s, i, end)
+    ensure result is Found implies result == plain(s, i, end)
     match take json.read(s[i:end]):
         case Ok(v):
             match take v:
@@ -88,9 +89,9 @@ fn plainly(s: Bytes, i: int, end: int) -> Scan:
 # within it.
 fn lookAt(s: Bytes, i: int, ended: bool) -> Scan:
     require 0 <= i < len(s)
-    ensure not (tokenAt(s, i, ended) is Found) or result == tokenAt(s, i, ended)
-    ensure not (result is Found) or result == tokenAt(s, i, ended) and 0 <= result.end <= len(s)
-    ensure not (result is Over) and (not ended or not (result is Short))
+    ensure tokenAt(s, i, ended) is Found implies result == tokenAt(s, i, ended)
+    ensure result is Found implies result == tokenAt(s, i, ended) and 0 <= result.end <= len(s)
+    ensure not (result is Over) and (ended implies not (result is Short))
     if s[i] == '[':
         return Found(ArrayStart, i + 1)
     if s[i] == ']':
@@ -139,7 +140,7 @@ fn sepByte(place: Place) -> int:
         case Member:
             return ':'
 
-proof sepByteIs(place: Place):
+lemma sepByteIs(place: Place):
     ensure separator(place) == ("" if sepByte(place) == 0 else [sepByte(place)])
     pass
 
@@ -156,16 +157,16 @@ fn fitsShape(place: Place, t: Token) -> bool:
         case Member:
             return not (t is ArrayEnd or t is ObjectEnd)
 
-proof fitsShapeIs(place: Place, t: Token):
+lemma fitsShapeIs(place: Place, t: Token):
     ensure fits(place, t)
-        == ((not (t is Number) or isNumber(t.digits)) and fitsShape(place, t))
+        == ((t is Number implies isNumber(t.digits)) and fitsShape(place, t))
     pass
 
 fn look(s: Bytes, place: Place, ended: bool) -> Scan:
-    ensure not (scan(s, place, ended) is Found) or result == scan(s, place, ended)
-    ensure not (result is Found) or fits(place, result.token) and 0 <= result.end <= len(s)
-    ensure not (result is Over) or place == []
-    ensure not ended or not (result is Short)
+    ensure scan(s, place, ended) is Found implies result == scan(s, place, ended)
+    ensure result is Found implies fits(place, result.token) and 0 <= result.end <= len(s)
+    ensure result is Over implies place == []
+    ensure ended implies not (result is Short)
     i = afterSpaces(s, 0)
     if i >= len(s):
         if not ended:
@@ -221,7 +222,7 @@ fn look(s: Bytes, place: Place, ended: bool) -> Scan:
                 assert s[q] >= ' ' and s[q] < 256 and s[q] != '"' and s[q] != '\\'
             q += 1
         if q < len(s) and s[q] == '"':
-            content = s[j + 1:q].own()
+            content = s[j + 1:q].clone()
             token = Text(content)
             proof:
                 c = s[j + 1:q]
@@ -473,18 +474,18 @@ fn betweenAfter(s: Bytes, from: int) -> bool:
         i += 1
     return false
 
-struct Decoder[R: io.Reader]:
-    from: bufio.Reader[R]
-    most: int
-    passed: int
-    place: Place
+pub impl Decoder[R: io.Reader]:
+    pub from: bufio.Reader[R]
+    pub most: int
+    pub passed: int
+    pub place: Place
 
     invariant 0 <= self.most and 0 <= self.passed
 
-    impl new(take from: R, most: int) -> Decoder[R]:
+    pub impl new(take from: R, most: int) -> Decoder[R]:
         return Decoder(bufio.Reader.new(from), most, 0, [])
 
-    impl read(mut self) -> Result[Option[Token], Problem]:
+    pub impl read(mut self) -> Result[Option[Token], Problem]:
         mut r = look(self.from.peek(), self.place, false)
         if r is Short:
             r = try self.further()
@@ -532,8 +533,8 @@ struct Decoder[R: io.Reader]:
         ensure result is Err or not (result.value is Over) or self.place == []
         ensure result is Err or not (result.value is Found)
             or fits(self.place, result.value.token) and 0 <= result.value.end <= len(self.from.ahead)
-        ensure not (scan(old(self).from.ahead, old(self).place, false) is Found)
-            or result == Ok(scan(old(self).from.ahead, old(self).place, false))
+        ensure scan(old(self).from.ahead, old(self).place, false) is Found
+            implies result == Ok(scan(old(self).from.ahead, old(self).place, false))
         found = look(self.from.peek(), self.place, false)
         if found is Short:
             return self.further()
@@ -602,7 +603,7 @@ struct Decoder[R: io.Reader]:
                 return Ok(true)
             seen = now
 
-    impl more(mut self) -> Result[bool, Problem]:
+    pub impl more(mut self) -> Result[bool, Problem]:
         proof:
             start = self.from
             start.gaveNone()
@@ -642,7 +643,7 @@ struct Decoder[R: io.Reader]:
                 case Err(why):
                     return Err(Failed(why))
 
-    impl readValue(mut self) -> Result[Option[json.Value], Problem]:
+    pub impl readValue(mut self) -> Result[Option[json.Value], Problem]:
         match try self.read():
             case None:
                 return Ok(None)
@@ -757,7 +758,7 @@ struct Decoder[R: io.Reader]:
                             assert false
                             return Err(Syntax(self.passed))
 
-    impl skip(mut self) -> Result[bool, Problem]:
+    pub impl skip(mut self) -> Result[bool, Problem]:
         below = len(self.place)
         match try self.read():
             case None:
@@ -781,7 +782,7 @@ struct Decoder[R: io.Reader]:
                 return Ok(true)
 
 # What comes after a text of spaces only decides where its spaces end.
-proof spacesGoOn(s: Bytes, t: Bytes, i: int):
+lemma spacesGoOn(s: Bytes, t: Bytes, i: int):
     require 0 <= i <= len(s) <= len(t) and t[:len(s)] == s and afterSpaces(s, i) == len(s)
     ensure afterSpaces(t, i) == afterSpaces(t, len(s))
     decreases len(s) - i

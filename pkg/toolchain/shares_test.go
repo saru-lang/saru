@@ -169,7 +169,7 @@ fn f(place: Latest[Room]) -> int:
 }
 
 // What a place has is nothing that a function may depend on whose results promises
-// speak of, nor a parallel call.
+// speak of.
 func TestPlacesGiveNoSteadyAnswer(t *testing.T) {
 	const reads = `
 fn look(n: int) -> int:
@@ -179,10 +179,6 @@ fn look(n: int) -> int:
 	r := check(t, map[string]string{"spec.sa": "fn g(n: int) -> int:\n    ensure true\nlaw same(n: int):\n    ensure g(n) == g(n)\n", "a.sa": reads + "impl g(n: int) -> int:\n    return look(n)\nproof same(n: int):\n    pass\n"})
 	if len(r.Diagnostics) == 0 || r.Diagnostics[0].Code != "effect" {
 		t.Errorf("in a promise: %v", r.Diagnostics)
-	}
-	r = check(t, map[string]string{"a.sa": reads + "fn g() -> List[int]:\n    return [parallel look(i) for i in range(5)]\n"})
-	if len(r.Diagnostics) == 0 || r.Diagnostics[0].Code != "parallel" {
-		t.Errorf("in parallel: %v", r.Diagnostics)
 	}
 }
 
@@ -221,32 +217,6 @@ impl f(n: int) -> int:
 `, "fn f(n: int) -> int:\n    ensure true\n", "f")
 	if got, err := output(t, exe, "5"); err != nil || strings.TrimSpace(got) != "6" {
 		t.Errorf("got %s, %v", got, err)
-	}
-}
-
-// A program without coroutines has threads as well if calls run in parallel.
-func TestSharesInParallel(t *testing.T) {
-	exe := program(t, `
-type Room(names: List[Bytes], n: int)
-fn look(i: int, s: Share[Room]) -> int:
-    mut right = 1
-    for _ in range(20000):
-        t = s.clone()
-        if t.value.n != 1:
-            right = 0
-    return right
-impl crowd(n: int) -> int:
-    s = Share(Room(["a"], 1))
-    seen = [parallel look(i, s) for i in range(n)]
-    for i in range(len(seen)):
-        if seen[i] != 1:
-            return 0
-    return 6
-`, "fn crowd(n: int) -> int:\n    ensure true\n", "crowd")
-	for range 5 {
-		if got, err := output(t, exe, "100"); err != nil || strings.TrimSpace(got) != "6" {
-			t.Fatalf("got %s, %v", got, err)
-		}
 	}
 }
 

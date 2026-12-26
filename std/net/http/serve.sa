@@ -13,17 +13,17 @@ fn answer[S: Server](app: S, r: Request) -> Response:
 
 # Answers the request that s begins with, if there is a whole one. What it may
 # change is in the log before anybody hears of it.
-fn turn[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, s: Bytes, at: int, proof saved: Bytes, proof disk: List[int]) -> Turn:
+fn turn[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, s: Bytes, at: int, ghost saved: Bytes, ghost disk: List[int]) -> Turn:
     require 0 <= at < time and intact(disk + log) and app.after(saved, logged(disk + log))
     ensure intact(disk + log) and app.after(saved, logged(disk + log))
     ensure 0 <= result.length <= len(s) and (result.length > 0 or out == old(out) or not result.keep)
-    ensure not parse(s, at) is Got or out == old(out) + write(answer(old(app), parse(s, at).request), result.keep, parse(s, at).request.method == "HEAD")
+    ensure parse(s, at) is Got implies out == old(out) + write(answer(old(app), parse(s, at).request), result.keep, parse(s, at).request.method == "HEAD")
     ensure parse(s, at) is Got or app == old(app) and log == old(log)
     match parse(s, at):
         case More:
             return Turn(0, true)
         case Bad(status):
-            why = Response(status, Plain, [], reason(status).own())
+            why = Response(status, Plain, [], reason(status).clone())
             appendResponse(mut out, why, false, false)
             return Turn(0, false)
         case Got(r, length, keep):
@@ -55,13 +55,13 @@ fn headSize(s: Bytes) -> Option[int]:
 fn headLines(s: Bytes) -> List[Bytes]:
     return strings.split(s[:headSize(s).value - 3], '\n')
 
-proof parsed(s: Bytes, at: int):
-    ensure not parse(s, at) is Got or headSize(s) is Some and 4 <= headSize(s).value <= len(s) and headSize(s).value <= headLimit
-    ensure not parse(s, at) is Got or parse(s, at) == withBody(openingOf(s, headSize(s).value, headLines(s)[1:], strings.split(headLines(s)[0], ' '), at), s)
+lemma parsed(s: Bytes, at: int):
+    ensure parse(s, at) is Got implies headSize(s) is Some and 4 <= headSize(s).value <= len(s) and headSize(s).value <= headLimit
+    ensure parse(s, at) is Got implies parse(s, at) == withBody(openingOf(s, headSize(s).value, headLines(s)[1:], strings.split(headLines(s)[0], ' '), at), s)
     pass
 
 # The head says the same whatever follows it.
-proof openingSame(s: Bytes, n: int, end: int, lines: List[Bytes], first: List[Bytes], at: int):
+lemma openingSame(s: Bytes, n: int, end: int, lines: List[Bytes], first: List[Bytes], at: int):
     require 4 <= end <= n <= len(s)
     ensure openingOf(s[:n], end, lines, first, at) == openingOf(s, end, lines, first, at)
     if len(first) == 3:
@@ -69,7 +69,7 @@ proof openingSame(s: Bytes, n: int, end: int, lines: List[Bytes], first: List[By
         assert s[:n][start:end - 3] == s[start:end - 3]
 
 # A body that is whole is the same without what follows it.
-proof takenAlone(at: bodies.Stage, s: Bytes):
+lemma takenAlone(at: bodies.Stage, s: Bytes):
     require taken(at, s) is All
     ensure 0 <= taken(at, s).end <= len(s) and taken(at, s[:taken(at, s).end]) == taken(at, s)
     n = bodies.used(at, s)
@@ -85,7 +85,7 @@ proof takenAlone(at: bodies.Stage, s: Bytes):
     assert taken(at, s[:n]) == All(bodies.given(at, s), n)
     assert taken(at, s).end == n
 
-proof requestAlone(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], at: int):
+lemma requestAlone(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], at: int):
     require 4 <= end <= len(s) and withBody(openingOf(s, end, lines, first, at), s) is Got
     ensure end <= withBody(openingOf(s, end, lines, first, at), s).length <= len(s)
     ensure withBody(openingOf(s, end, lines, first, at), s).length <= end + bodyLimit
@@ -106,20 +106,20 @@ proof requestAlone(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], a
     openingSame(s, n, end, lines, first, at)
     assert withBody(o, s[:n]) == m
 
-proof messageBounds(s: Bytes, at: int):
+lemma messageBounds(s: Bytes, at: int):
     require parse(s, at) is Got
     ensure 0 < parse(s, at).length <= len(s) and parse(s, at).length <= headLimit + bodyLimit
     parsed(s, at)
     requestAlone(s, headSize(s).value, headLines(s)[1:], strings.split(headLines(s)[0], ' '), at)
 
-proof headLeast(s: Bytes, n: int):
+lemma headLeast(s: Bytes, n: int):
     require headEnd(s, n) is Some
     ensure headEnd(s, headEnd(s, n).value) == headEnd(s, n)
     decreases n
     if headEnd(s, n - 1) is Some:
         headLeast(s, n - 1)
 
-proof headOfStart(s: Bytes, m: int, n: int):
+lemma headOfStart(s: Bytes, m: int, n: int):
     require n <= m <= len(s)
     ensure headEnd(s[:m], n) == headEnd(s, n)
     decreases n
@@ -128,7 +128,7 @@ proof headOfStart(s: Bytes, m: int, n: int):
         assert s[:m][n - 4:n] == s[n - 4:n]
 
 # A request reads the same without what follows it.
-proof messageAlone(s: Bytes, at: int):
+lemma messageAlone(s: Bytes, at: int):
     require parse(s, at) is Got
     ensure parse(s[:parse(s, at).length], at) == parse(s, at)
     n = parse(s, at).length
@@ -149,7 +149,7 @@ proof messageAlone(s: Bytes, at: int):
     openingByLines(s[:n], least, end, headLines(s)[1:], headLines(s)[0], at)
 
 # Answers all whole requests in s and returns how much of s they were.
-fn takeTurns[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, s: Bytes, at: int, proof saved: Bytes, proof disk: List[int]) -> Turn:
+fn takeTurns[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, s: Bytes, at: int, ghost saved: Bytes, ghost disk: List[int]) -> Turn:
     require 0 <= at < time and intact(disk + log) and app.after(saved, logged(disk + log))
     ensure intact(disk + log) and app.after(saved, logged(disk + log)) and 0 <= result.length <= len(s)
     mut used = 0
@@ -165,9 +165,9 @@ fn takeTurns[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, s: Bytes, at
     return Turn(used, keep)
 
 # Records one after the other are the requests one after the other.
-proof logsJoin(a: Bytes, b: Bytes):
+lemma logsJoin(a: Bytes, b: Bytes):
     require intact(a)
-    ensure logged(a + b) == logged(a) + logged(b) and (not intact(b) or intact(a + b))
+    ensure logged(a + b) == logged(a) + logged(b) and (intact(b) implies intact(a + b))
     decreases len(a)
     if a == "":
         assert a + b == b
@@ -176,7 +176,7 @@ proof logsJoin(a: Bytes, b: Bytes):
         logsJoin(a[wholeRecord(a).value:], b)
 
 # Does again what the log says, from the state in saved, and returns how much of it is whole.
-fn replay[S: Server](mut app: S, log: view Bytes, proof saved: Bytes) -> int:
+fn replay[S: Server](mut app: S, log: view Bytes, ghost saved: Bytes) -> int:
     require app.after(saved, [])
     ensure 0 <= result <= len(log) and intact(log[:result])
     ensure app.after(saved, logged(log[:result])) and logged(log) == logged(log[:result])
@@ -212,7 +212,7 @@ fn replay[S: Server](mut app: S, log: view Bytes, proof saved: Bytes) -> int:
                     more = false
     return used
 
-proof oneRecord(log: Bytes, n: int):
+lemma oneRecord(log: Bytes, n: int):
     require wholeRecord(log) == Some(n) and parse(log[21:n], fromBytes(log[7:], 7)) is Got
     ensure intact(log[:n]) and logged(log[:n]) == [parse(log[21:n], fromBytes(log[7:], 7)).request]
     ensure logged(log) == logged(log[:n]) + logged(log[n:])
@@ -223,7 +223,7 @@ proof oneRecord(log: Bytes, n: int):
     assert intact(head)
     assert logged(head) == [parse(head[21:n], fromBytes(head[7:], 7)).request] + logged(head[n:])
 
-proof startOfRecord(log: Bytes, n: int):
+lemma startOfRecord(log: Bytes, n: int):
     require wholeRecord(log) == Some(n)
     ensure wholeRecord(log[:n]) == Some(n) and log[:n][21:n] == log[21:n] and fromBytes(log[:n][7:], 7) == fromBytes(log[7:], 7)
     head = log[:n]
@@ -240,20 +240,20 @@ proof startOfRecord(log: Bytes, n: int):
     assert fromBytes(log[14:], 7) == checksum(log[21:n], fromBytes(log[7:], 7), n - 21)
     recordHolds(head, n)
 
-proof recordSays(log: Bytes, n: int):
+lemma recordSays(log: Bytes, n: int):
     require wholeRecord(log) == Some(n)
     ensure fromBytes(log, 7) == n - 21 and fromBytes(log[14:], 7) == checksum(log[21:n], fromBytes(log[7:], 7), n - 21)
     size = fromBytes(log, 7)
     assert size == n - 21
     assert fromBytes(log[14:], 7) == checksum(log[21:21 + size], fromBytes(log[7:], 7), size)
 
-proof recordHolds(log: Bytes, n: int):
+lemma recordHolds(log: Bytes, n: int):
     require len(log) == n and n > 21 and fromBytes(log, 7) == n - 21
     require fromBytes(log[14:], 7) == checksum(log[21:n], fromBytes(log[7:], 7), n - 21)
     ensure wholeRecord(log) == Some(n)
     pass
 
-proof joinedParts(s: Bytes, k: int, n: int):
+lemma joinedParts(s: Bytes, k: int, n: int):
     require 0 <= k <= n <= len(s)
     ensure s[:n][k:] + s[n:] == s[k:]
     assert s[:n][k:] == s[k:n]
@@ -261,17 +261,17 @@ proof joinedParts(s: Bytes, k: int, n: int):
     assert rest[:n - k] == s[k:n] and rest[n - k:] == s[n:]
     twoHalves(rest, n - k)
 
-proof twoHalves(s: Bytes, n: int):
+lemma twoHalves(s: Bytes, n: int):
     require 0 <= n <= len(s)
     ensure s[:n] + s[n:] == s
     pass
 
-proof sameMost(s: Bytes, n: int):
+lemma sameMost(s: Bytes, n: int):
     require 0 <= n <= len(s)
     ensure (n if n < headLimit else headLimit) == (len(s[:n]) if len(s[:n]) < headLimit else headLimit)
     pass
 
-proof firstAndRest(xs: List[Bytes]):
+lemma firstAndRest(xs: List[Bytes]):
     require len(xs) > 0
     ensure xs == [xs[0]] + xs[1:]
     pass
@@ -280,14 +280,13 @@ proof firstAndRest(xs: List[Bytes]):
 # that nothing is answered before the disk has the log, and that the state is
 # always the one that the log leads to.
 
-
 # moved is when something last went to or fro.
 type Connection(input: Bytes, output: Bytes, sent: int, ends: bool, open: bool, moved: int)
 
 # What to send to a socket: out from here to where the next part starts.
 type Part(socket: int, from: int, ends: bool)
 
-fn save(file: int, log: Bytes) -> Result[Nothing, errors.Problem]:
+fn save(file: int, log: Bytes) -> Result[Void, errors.Problem]:
     try errors.done(syscall.put(file, log))
     return errors.done(syscall.sync(file))
 
@@ -301,7 +300,7 @@ fn begin(path: Bytes, saved: Bytes, at: int) -> Result[Option[int], errors.Probl
     require 0 < len(path) and path[len(path) - 1] == 0 and 0 < len(saved) and 0 <= at < time
     if len(saved) >= 0x100000000000000:
         return Ok(None)
-    mut aside = path[:len(path) - 1].own()
+    mut aside = path[:len(path) - 1].clone()
     aside.append(".new\0")
     file = syscall.openTo(aside, 1, 384)
     if file < 0:
@@ -317,7 +316,7 @@ fn begin(path: Bytes, saved: Bytes, at: int) -> Result[Option[int], errors.Probl
     slash = strings.lastIndex(path, "/")
     mut place: Bytes = ".\0"
     if slash is Some:
-        place = path[:slash.value + 1].own()
+        place = path[:slash.value + 1].clone()
         place.push(0)
     folder = try errors.given(syscall.openTo(place, 0, 0))
     failed = syscall.sync(folder)
@@ -391,7 +390,7 @@ fn deliver(queue: int, socket: int, mut c: Connection, data: view Bytes, ends: b
         hangUp(socket, mut c)
 
 # Reads what a socket has, answers it into out and remembers what to send.
-fn receive[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, mut parts: List[Part], mut inbox: Bytes, mut c: Connection, socket: int, at: int, proof saved: Bytes, proof disk: List[int]):
+fn receive[S: Server](mut app: S, mut log: Bytes, mut out: Bytes, mut parts: List[Part], mut inbox: Bytes, mut c: Connection, socket: int, at: int, ghost saved: Bytes, ghost disk: List[int]):
     require 0 <= at < time and intact(disk + log) and app.after(saved, logged(disk + log)) and fine(c)
     ensure intact(disk + log) and app.after(saved, logged(disk + log)) and fine(c)
     inbox.clear()
@@ -467,7 +466,7 @@ fn placeOf(s: Bytes) -> Option[Place]:
         return None
     return Some(Place(address, number))
 
-impl serveLogged[S: Server](place: Bytes, file: Bytes, take first: S) -> Result[Nothing, errors.Problem]:
+pub impl serveLogged[S: Server](place: Bytes, file: Bytes, take first: S) -> Result[Void, errors.Problem]:
     if len(file) == 0 or strings.index(file, "\0") is Some:
         return Err(errors.Invalid)
     mut path = file.clone()
@@ -475,7 +474,7 @@ impl serveLogged[S: Server](place: Bytes, file: Bytes, take first: S) -> Result[
     return work(place, path, first)
 
 # path ends with a zero.
-fn work[S: Server](place: Bytes, path: Bytes, take first: S) -> Result[Nothing, errors.Problem]:
+fn work[S: Server](place: Bytes, path: Bytes, take first: S) -> Result[Void, errors.Problem]:
     require len(path) > 0 and path[len(path) - 1] == 0 and first.after("", [])
     where = placeOf(place)
     if where is None:
@@ -493,7 +492,7 @@ fn work[S: Server](place: Bytes, path: Bytes, take first: S) -> Result[Nothing, 
         mut saved: Bytes = held[28:from] if from > 0 else ""
     mut app = first
     if from > 0:
-        match S.load(held[28:from].own()):
+        match S.load(held[28:from].clone()):
             case Some(before):
                 app = before
             case None:

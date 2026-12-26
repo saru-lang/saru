@@ -33,7 +33,7 @@ A directory with a file `main.sa` is a program, and any other is a library. The 
 use std.errors
 use std.os
 
-fn main(args: List[Bytes]) -> Result[Nothing, errors.Problem]:
+fn main(args: List[Bytes]) -> Result[Void, errors.Problem]:
     for i in range(len(args)):
         data = try os.read(args[i])
         try os.output().write(data)
@@ -88,10 +88,10 @@ A promise that covers reuse or repetition compares `acts` with what was there be
 
 ### Data that survives a loss of power
 
-What was done with files is a list of steps, `outside.steps(acts)`, and `std.outside.disk` says what a disk has after them. The disk is a `proof` parameter. As `acts` are in order, what holds after each first part of the steps holds whenever the power fails:
+What was done with files is a list of steps, `outside.steps(acts)`, and `std.outside.disk` says what a disk has after them. The disk is a `ghost` parameter. As `acts` are in order, what holds after each first part of the steps holds whenever the power fails:
 
 ```python
-fn add(mut log: Log, record: Bytes, proof before: disk.Disk) -> Result[Nothing, errors.Problem]:
+fn add(mut log: Log, record: Bytes, ghost before: disk.Disk) -> Result[Void, errors.Problem]:
     require isOpen(log, before) and not '\n' in record
     ensure disk.commits(log.file.id, record + "\n", result is Ok, outside.steps(acts))
     ensure result is Err or isOpen(log, disk.after(before, outside.steps(acts)))
@@ -110,7 +110,7 @@ A server starts a coroutine for each connection, and the coroutine is plain code
 impl echo() -> bool:
     return listen("127.0.0.1:8080") is Ok
 
-fn listen(address: Bytes) -> Result[Nothing, errors.Problem]:
+fn listen(address: Bytes) -> Result[Void, errors.Problem]:
     l = try net.listen(address)
     for c in l:
         spawn talk(c)
@@ -130,9 +130,9 @@ A coroutine without a name that runs out of memory [ends alone](coroutines.md#wh
 For HTTP, a type `implements http.Handler`:
 
 ```python
-type Hello(greeting: Bytes)
+type Hello(greeting: Bytes) implements http.Handler
 
-struct Hello implements http.Handler:
+impl Hello:
     greeting: Bytes
 
     fn right(self, r: http.Request, a: http.Response) -> bool:
@@ -147,7 +147,7 @@ impl hello() -> bool:
     return http.listenAndServe("127.0.0.1:8080", Hello("hello ")) is Ok
 ```
 
-`right` says which answers are right for a request, and `serve` is proved to give one. `client` is where the request came from, which `client.text()` writes. Many coroutines call `serve` at once and only read the handler. What changes is read from a `Share[Latest[T]]` in a field if it is [replaced as a whole](coroutines.md#the-latest-value), or else belongs to one coroutine that the handler asks through a `Sender` in a field, as [a server that answers](coroutines.md#the-usual-programs) does; a type with a `Sender` in a field is declared next to its `struct`, because `spec.sa` says nothing of channels. `examples/poll` shows this together with `http.serve`, which takes a listener that can be shut down. `http.serveWithin` also takes limits of time.
+`right` says which answers are right for a request, and `serve` is proved to give one. `client` is where the request came from, which `client.text()` writes. Many coroutines call `serve` at once and only read the handler. What changes is read from a `Share[Latest[T]]` in a field if it is [replaced as a whole](coroutines.md#the-latest-value), or else belongs to one coroutine that the handler asks through a `Sender` in a field, as [a server that answers](coroutines.md#the-usual-programs) does; a type with a `Sender` in a field is declared next to its `impl`, because `spec.sa` says nothing of channels. `examples/poll` shows this together with `http.serve`, which takes a listener that can be shut down. `http.serveWithin` also takes limits of time.
 
 An answer has a status, the kind of its body, more headers and the body. `http.isSafe` must hold for it, which the literal cases prove by themselves: names and values of headers are plain text, and the headers that say where a message ends are not among them. `http.header(r, name)` and `http.cookie(r, name)` read what came with a request.
 
@@ -184,6 +184,6 @@ type Online(shop: Shop) implements http.Server:
         return self.shop == act(was.shop, r).state
 ```
 
-Here `look(shop, request)` gives the answer to a `GET` or `HEAD`, which changes nothing, and `act(shop, request)` an `http.Step` with the next state and the answer to any other request. A `law` can then promise something of `after(log)` for every `log`, which holds however often the server starts again. The `struct` has `look` and `act`, which compute the answers, and the proof `goesOn`. `examples/shop` shows all of it.
+Here `look(shop, request)` gives the answer to a `GET` or `HEAD`, which changes nothing, and `act(shop, request)` an `http.Step` with the next state and the answer to any other request. A `law` can then promise something of `after(log)` for every `log`, which holds however often the server starts again. The `impl` has `look` and `act`, which compute the answers, and the proof `goesOn`. `examples/shop` shows all of it.
 
-The file grows for as long as the server runs, unless the struct can save its state. `save(self) -> Option[Bytes]` gives a text that stands for the state, and `load(saved: Bytes) -> Option[Self]` reads one. `after` then says which states a text and the requests behind it lead to, and now and then the file begins anew with such a text. A struct that gives `None` from both keeps all requests.
+The file grows for as long as the server runs, unless the `impl` can save its state. `save(self) -> Option[Bytes]` gives a text that stands for the state, and `load(saved: Bytes) -> Option[Self]` reads one. `after` then says which states a text and the requests behind it lead to, and now and then the file begins anew with such a text. An `impl` that gives `None` from both keeps all requests.

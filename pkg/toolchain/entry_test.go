@@ -32,7 +32,7 @@ func TestMainBegins(t *testing.T) {
 	const cat = `use std.errors
 use std.os
 
-fn main(args: List[Bytes]) -> Result[Nothing, errors.Problem]:
+fn main(args: List[Bytes]) -> Result[Void, errors.Problem]:
     for i in range(len(args)):
         data = try os.read(args[i])
         try os.output().write(data)
@@ -59,7 +59,7 @@ fn main(args: List[Bytes]):
 		{"no arguments", map[string]string{"main.sa": count}, "", "", 0},
 		{"a code", map[string]string{"main.sa": count}, "x y", "", 2},
 		{"no such code", map[string]string{"main.sa": count}, "x y z", "", 255},
-		{"nothing", map[string]string{"main.sa": greet, "entry/spec.sa": "fn greeting() -> Bytes:\n    return \"hello\"\n"}, "", "hello", 0},
+		{"nothing", map[string]string{"main.sa": greet, "entry/spec.sa": "fn greeting() -> Bytes:\n    return \"hello\"\n", "entry/entry.sa": "pub impl greeting() -> Bytes\n"}, "", "hello", 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -75,6 +75,7 @@ func TestMainUsesAPackageNextToIt(t *testing.T) {
 	t.Parallel()
 	dir := write(t, map[string]string{
 		"stock/spec.sa":   "fn left(had: int, sold: int) -> int:\n    require 0 <= sold <= had <= 100\n    return had - sold\n",
+		"stock/stock.sa":  "pub impl left(had: int, sold: int) -> int\n",
 		"server/saru.mod": "stock = ../stock\n",
 		"server/main.sa":  "use stock\n\nfn main(args: List[Bytes]) -> int:\n    return stock.left(10, 3)\n",
 		"admin/saru.mod":  "stock = ../stock\n",
@@ -103,7 +104,7 @@ func TestMainIsRefused(t *testing.T) {
 		{"in another file", "has the function that the program begins with", map[string]string{"main.sa": "const a = 1\n", "other.sa": good}},
 		{"without arguments", "takes the arguments", map[string]string{"main.sa": "fn main():\n    pass\n"}},
 		{"with numbers", "takes the arguments", map[string]string{"main.sa": "fn main(args: List[int]):\n    pass\n"}},
-		{"with a truth", "expected Result[Nothing, errors.Problem]", map[string]string{"main.sa": "fn main(args: List[Bytes]) -> bool:\n    return true\n"}},
+		{"with a truth", "expected Result[Void, errors.Problem]", map[string]string{"main.sa": "fn main(args: List[Bytes]) -> bool:\n    return true\n"}},
 		{"out of range", "cannot prove that the index is in range", map[string]string{"main.sa": "fn main(args: List[Bytes]) -> int:\n    return 0 if len(args[0]) == 0 else 1\n"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

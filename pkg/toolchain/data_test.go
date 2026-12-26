@@ -35,7 +35,7 @@ func parts(t *testing.T, code string, data []byte) [][]byte {
 	exe := program(t, code+`
 fn part(mut out: Bytes, s: Bytes):
     ensure true
-    out.append(binary.asBig(len(s), 4))
+    out.append(binary.asBig64(len(s), 4))
     out.append(s)
 `, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
 	text, err := output(t, exe, file)
@@ -242,8 +242,8 @@ impl f(s: Bytes) -> Bytes:
     if len(s) < 33 * 21 * 9 or len(s) >= 0x100000000:
         return out
     n = 33 * 21
-    deep = image.Deep.of(33, 21, s[:8 * n].own())
-    gray = image.Gray.of(33, 21, s[8 * n:9 * n].own())
+    deep = image.Deep.of(33, 21, s[:8 * n].clone())
+    gray = image.Gray.of(33, 21, s[8 * n:9 * n].clone())
     part(mut out, png.writeDeep(deep))
     part(mut out, png.writeGray(gray))
     part(mut out, jpeg.writeGray(gray, 90))

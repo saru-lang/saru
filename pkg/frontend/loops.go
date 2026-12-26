@@ -259,7 +259,7 @@ func (c *checker) goesOver(e *core.Expr, want *core.Type) *core.Expr {
 	})
 	if e.Kind == core.Each {
 		if t := e.Args[last].Type; c.prog.Views(t) {
-			core.Fail(e.Args[last].Pos, "type", "the new list would hold views; write a copy of each, as in [x.own() for x in xs]")
+			core.Fail(e.Args[last].Pos, "type", "the new list would hold views; write a copy of each, as in [x.clone() for x in xs]")
 		}
 		if t := means[len(means)-1].Type; !core.Same(e.Args[last].Type.Logic(), t) {
 			core.Fail(e.Pos, "type", "code makes such a list with a loop, because promises speak of %s by what it stands for", t)

@@ -22,11 +22,11 @@ fn number(s: Small) -> int:
 `
 
 const digits = `
-struct Small:
-    private tens: int
-    private ones: int
+impl Small:
+    tens: int
+    ones: int
 
-    self = Small(self.tens * 10 + self.ones)
+    represents Small(self.tens * 10 + self.ones)
     invariant 0 <= self.tens < 10
     invariant 0 <= self.ones < 10
 
@@ -99,11 +99,11 @@ fn asked(a: Option[Small]) -> int:
 `
 
 const carriedCode = `
-struct Small:
-    private tens: int
-    private ones: int
+impl Small:
+    tens: int
+    ones: int
 
-    self = Small(self.tens * 10 + self.ones)
+    represents Small(self.tens * 10 + self.ones)
     invariant 0 <= self.tens < 10
     invariant 0 <= self.ones < 10
 

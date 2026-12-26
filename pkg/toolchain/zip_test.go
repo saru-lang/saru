@@ -34,13 +34,13 @@ impl f(s: Bytes) -> Bytes:
                 out.append(m.header.comment)
                 out.push('\n')
         case Err(_):
-            return "broken".own()
+            return "broken".clone()
     opened = zip.open(io.Buffer.of(s))
     match opened:
         case Ok(tree):
             walk(tree, ".", 10, mut out)
         case Err(_):
-            return "not opened".own()
+            return "not opened".clone()
     return out
 
 fn walk(tree: zip.Archive[io.Buffer], path: Bytes, deep: int, mut out: Bytes):
@@ -82,15 +82,15 @@ impl f(s: Bytes) -> Bytes:
                 invariant all(zip.isSound(f.header) for f in files) and len(files) <= i
                 m = members[i].clone()
                 if m.at < 0 or m.packed < 0 or m.length < 0 or not zip.isSound(m.header):
-                    return "strange".own()
+                    return "strange".clone()
                 data = zip.dataOf(s, m, 0x1000000)
                 match take data:
                     case Ok(whole):
                         files.push(zip.Content(m.header.clone(), whole))
                     case Err(_):
-                        return "broken".own()
+                        return "broken".clone()
         case Err(_):
-            return "no archive".own()
+            return "no archive".clone()
     if len(files) >= 0x100000000:
         return []
     return zip.write(files)
@@ -196,7 +196,7 @@ impl f(s: Bytes) -> Bytes:
     done = to.add(zip.Header("two", zip.File, 0o600, 1700000000000, ""), s)
     done = to.finish()
     if done is Err:
-        return "not written".own()
+        return "not written".clone()
     mut out: Bytes = []
     _ = to.inner().readAt(mut out, 100000000, 0)
     return out

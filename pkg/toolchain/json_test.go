@@ -29,7 +29,7 @@ fn user(v: json.Value, deep: int) -> Option[User]:
     age = try json.asInt(json.member(v, "age"))
     height = try json.asFloat(json.member(v, "height"))
     admin = try json.asBool(json.member(v, "admin"))
-    return Some(User(name.own(), age, height, admin, friends))
+    return Some(User(name.clone(), age, height, admin, friends))
 
 fn show(mut out: Bytes, u: User, deep: int):
     ensure true

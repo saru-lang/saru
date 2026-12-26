@@ -69,7 +69,7 @@ impl f(asks: int, certificates: Bytes, key: Bytes, trusted: Bytes) -> int:
                         mut line = safe
                         mut got: Bytes = []
                         _ = line.read(mut got, 100)
-                        mut said: Bytes = "from ".own()
+                        mut said: Bytes = "from ".clone()
                         said.append(line.peer())
                         _ = line.write(said)
                         line.sayEnd()

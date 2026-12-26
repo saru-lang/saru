@@ -16,7 +16,7 @@ use std.os.signal
 use std.time
 
 fn tell(line: Bytes) -> bool:
-    c = exec.command("sh", ["-c", line.own()])
+    c = exec.command("sh", ["-c", line.clone()])
     out = exec.run(c, "")
     return out is Ok and out.value.end == exec.Code(0)
 
@@ -28,7 +28,7 @@ fn busy(n: int) -> int:
         sum = (sum * 31 + i) % 1000003
     return sum
 
-fn passOn(numbers: List[int], take out: Sender[int]) -> Result[Nothing, errors.Problem]:
+fn passOn(numbers: List[int], take out: Sender[int]) -> Result[Void, errors.Problem]:
     require all(signal.canWatch(n) for n in numbers)
     watcher = try signal.watch(numbers)
     for _ in range(3):

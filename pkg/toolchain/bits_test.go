@@ -56,7 +56,7 @@ impl mixed(xs: List[int]) -> List[int]:
         small[i] = small[i] ^ 0xa5a5a5a5 & small[0]
     for i in range(len(small)):
         out.push(small[i])
-    mut octets = "a loop over bytes that works on sixteen or more at a time".own()
+    mut octets = "a loop over bytes that works on sixteen or more at a time".clone()
     for i in range(len(octets)):
         octets[i] = octets[i] ^ 0x5c & 0x7f | 0x80
     for i in range(len(octets)):

@@ -440,7 +440,7 @@ use std.io
 
 impl f(s: Bytes) -> Bytes:
     if len(s) == 0:
-        return "".own()
+        return "".clone()
     rest = s[1:]
     if s[0] == 'g':
         return gzip.write(rest)
@@ -455,13 +455,13 @@ impl f(s: Bytes) -> Bytes:
             case Ok(data):
                 return data
             case Err(_):
-                return "failed".own()
+                return "failed".clone()
     match take zlib.read(rest, 1000000):
         case Ok(whole):
             mut out = whole
             return out.data.replace([])
         case Err(_):
-            return "failed".own()
+            return "failed".clone()
 
 # All of s in pieces of any length, and then the first of it again as a member of its
 # own.

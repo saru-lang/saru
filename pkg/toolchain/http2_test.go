@@ -56,9 +56,9 @@ type Whole(n: int) implements http.Handler:
             _ = time.sleep(deep(1000000000))
         if r.path == "/none":
             return http.Response(204, http.Plain, [], "")
-        return http.Response(200, http.Plain, [], r.body.own())
+        return http.Response(200, http.Plain, [], r.body.clone())
 type Pieces(n: int) implements stream.Handler:
-    fn serve(self, r: http.Request, client: net.Addr, mut talk: stream.Talk) -> Result[Nothing, errors.Problem]:
+    fn serve(self, r: http.Request, client: net.Addr, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
         try talk.begin(http.Response(200, http.Plain, [], ""))
         if r.path == "/deep":
             _ = time.sleep(deep(1000000000))
@@ -118,10 +118,10 @@ impl f(addresses: Bytes, trusted: Bytes, body: Bytes) -> Bytes:
         words = strings.split(lines[i], ' ')
         if len(words) != 2:
             break
-        mut sent = body.own()
-        mut method = "POST".own()
+        mut sent = body.clone()
+        mut method = "POST".clone()
         if words[0] != "POST":
-            method = "GET".own()
+            method = "GET".clone()
             sent = ""
         e = http.errand(method, words[1], "text/plain" if method == "POST" else "", sent)
         match e:

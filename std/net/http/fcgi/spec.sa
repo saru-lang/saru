@@ -12,23 +12,23 @@ use std.outside
 
 # What one record says of the request with a number. The number 0 is for what is
 # about the connection.
-type Record(kind: int, id: int, data: Bytes)
+pub type Record(kind: int, id: int, data: Bytes)
 
-private const begin = 1  # a request begins
-private const abort = 2  # the server does not want the answer any more
-private const end = 3  # a request is over
-private const params = 4  # a part of the variables, and "" after the last one
-private const input = 5  # the same for the body
-private const output = 6  # the same for the answer
-private const asks = 9  # which of some settings the program has
-private const tells = 10  # the answer to that
-private const unknown = 11  # the answer to a kind that nobody knows
+const begin = 1  # a request begins
+const abort = 2  # the server does not want the answer any more
+const end = 3  # a request is over
+const params = 4  # a part of the variables, and "" after the last one
+const input = 5  # the same for the body
+const output = 6  # the same for the answer
+const asks = 9  # which of some settings the program has
+const tells = 10  # the answer to that
+const unknown = 11  # the answer to a kind that nobody knows
 
 fn isRecord(r: Record) -> bool:
     return 0 <= r.kind < 256 and 0 <= r.id < 65536 and len(r.data) < 65536
 
 # How many bytes follow data so that the next record starts at a multiple of 8.
-private fn padding(n: int) -> p: int:
+fn padding(n: int) -> p: int:
     ensure 0 <= p < 8
     return (8 - n % 8) % 8
 
@@ -39,11 +39,11 @@ fn write(r: Record) -> Bytes:
 
 # What a text goes on with at a place: a record that ends before next, a part of
 # one, or something else.
-type Read = Whole(record: Record, next: int) | Partial | Wrong
+pub type Read = Whole(record: Record, next: int) | Partial | Wrong
 
 fn read(s: Bytes, at: int) -> r: Read:
     require 0 <= at <= len(s)
-    ensure r is not Whole or at + 8 <= r.next <= len(s) and len(r.record.data) < 65536
+    ensure r is Whole implies at + 8 <= r.next <= len(s) and len(r.record.data) < 65536
     if at >= len(s):
         return Partial
     if s[at] != 1:
@@ -56,21 +56,21 @@ fn read(s: Bytes, at: int) -> r: Read:
         return Partial
     return Whole(Record(s[at + 1], binary.big(s, at + 2, 2), s[at + 8:at + 8 + n]), next)
 
-law comesBack(r: Record, rest: Bytes):
+pub law comesBack(r: Record, rest: Bytes):
     require isRecord(r) and all(0 <= c < 256 for c in rest)
     ensure read(write(r) + rest, 0) == Whole(r, len(write(r)))
 
 # Variables
 
-type Pair(name: Bytes, value: Bytes)
+pub type Pair(name: Bytes, value: Bytes)
 
 # A length below 128 takes one byte, and any other one four, whose first bit is 1.
-private fn lengthWritten(n: int) -> Bytes:
+fn lengthWritten(n: int) -> Bytes:
     return [n] if n < 128 else [n // 16777216 + 128, n // 65536 % 256, n // 256 % 256, n % 256]
 
-private type Length(n: int, next: int)
+type Length(n: int, next: int)
 
-private fn lengthAt(s: Bytes, at: int) -> l: Option[Length]:
+fn lengthAt(s: Bytes, at: int) -> l: Option[Length]:
     ensure l is None or 0 <= at < l.value.next <= len(s) and 0 <= l.value.n < 0x80000000
     if at < 0 or at >= len(s):
         return None
@@ -79,7 +79,7 @@ private fn lengthAt(s: Bytes, at: int) -> l: Option[Length]:
     n = binary.big(s, at, 4) % 0x80000000 if at + 4 <= len(s) else -1
     return Some(Length(n, at + 4)) if n >= 0 else None
 
-private fn pairWritten(p: Pair) -> Bytes:
+fn pairWritten(p: Pair) -> Bytes:
     return lengthWritten(len(p.name)) + lengthWritten(len(p.value)) + p.name + p.value
 
 fn writePairs(ps: List[Pair], n: int) -> Bytes:
@@ -100,7 +100,7 @@ fn readPairs(s: Bytes, at: int) -> Option[List[Pair]]:
     rest = try readPairs(s, middle + value.n)
     return Some([Pair(s[value.next:middle], s[middle:middle + value.n])] + rest)
 
-law pairsComeBack(ps: List[Pair]):
+pub law pairsComeBack(ps: List[Pair]):
     require all(len(p.name) < 0x80000000 and len(p.value) < 0x80000000 for p in ps)
     ensure readPairs(writePairs(ps, len(ps)), 0) == Some(ps)
 
@@ -108,15 +108,15 @@ law pairsComeBack(ps: List[Pair]):
 
 # A request that is still coming. stays says that the connection goes on after its
 # answer, and told that all variables have come.
-type Coming(id: int, stays: bool, told: bool, variables: Bytes, body: Bytes)
+pub type Coming(id: int, stays: bool, told: bool, variables: Bytes, body: Bytes)
 
 # What a record leads to: the requests that are still coming, what the program
 # says right away, and a request that is whole now.
-type Step(coming: List[Coming], said: Bytes, whole: Option[Coming])
+pub type Step(coming: List[Coming], said: Bytes, whole: Option[Coming])
 
-private const most = 1048576  # how many bytes the variables and the body of a request may have
+const most = 1048576  # how many bytes the variables and the body of a request may have
 
-private fn place(cs: List[Coming], id: int, n: int) -> i: Option[int]:
+fn place(cs: List[Coming], id: int, n: int) -> i: Option[int]:
     decreases n
     require n <= len(cs)
     ensure i is None or 0 <= i.value < len(cs) and cs[i.value].id == id
@@ -124,17 +124,17 @@ private fn place(cs: List[Coming], id: int, n: int) -> i: Option[int]:
         return None
     return Some(n - 1) if cs[n - 1].id == id else place(cs, id, n - 1)
 
-private fn without(cs: List[Coming], i: int) -> List[Coming]:
+fn without(cs: List[Coming], i: int) -> List[Coming]:
     require 0 <= i < len(cs)
     return cs[:i] + cs[i + 1:]
 
 # How a request ends, for the server: 0 when it was answered, 2 when it is too
 # much, and 3 when the program is asked to be something else than one that answers.
-private fn ending(id: int, status: int) -> Bytes:
+fn ending(id: int, status: int) -> Bytes:
     require 0 <= id < 65536 and 0 <= status < 256
     return write(Record(end, id, [0, 0, 0, 0, status, 0, 0, 0]))
 
-private const settings = "\x0f\x01FCGI_MPXS_CONNS1"
+const settings = "\x0f\x01FCGI_MPXS_CONNS1"
 
 fn step(cs: List[Coming], r: Record) -> Step:
     require isRecord(r)
@@ -177,9 +177,9 @@ fn variablesOf(c: Coming) -> List[Bytes]:
 
 # Answers
 
-private const piece = 65528  # as much as a record takes without padding
+const piece = 65528  # as much as a record takes without padding
 
-private fn pieces(id: int, data: Bytes) -> Bytes:
+fn pieces(id: int, data: Bytes) -> Bytes:
     decreases len(data)
     require 0 <= id < 65536
     if len(data) == 0:

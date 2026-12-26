@@ -50,9 +50,9 @@ use std.errors
 use std.syscall
 use std.strconv
 type Door(name: int, note: Bytes)
-struct Door:
+impl Door:
     name: int
-    private note: Bytes
+    note: Bytes
     fn new(name: int) -> Door:
         note: Bytes = ['a' + name % 26]
         say(['A' + name % 26])
@@ -188,26 +188,6 @@ fn work(n: int) -> int:
     m = count(inbox)
     return m + u.wait()
 `,
-	"parallel": `
-type Pair(left: Bytes, right: List[Bytes])
-fn part(i: int) -> Pair:
-    a = strconv.intText(i)
-    b = strconv.intText(i + 1)
-    return Pair(a.clone(), [a, b])
-fn work(n: int) -> int:
-    _ = Door.new(3)
-    ds = [parallel part(i) for i in range(5)]
-    xs = [parallel strconv.intText(i) for i in range(9)]
-    return len(ds) + len(xs)
-`,
-	"parallel numbers": `
-fn part(i: int) -> int:
-    return len(strconv.intText(i)) + len(strconv.intText(i + 1))
-fn work(n: int) -> int:
-    _ = Door.new(3)
-    xs = [parallel part(i) for i in range(40)]
-    return len(xs)
-`,
 	"shares": `
 type Room(door: Door, names: List[Bytes])
 type Tree = Leaf | Node(left: Share[Tree], door: Share[Door], right: Share[Tree])
@@ -309,7 +289,7 @@ fn work(n: int) -> int:
 `,
 		"stack in place": `
 type Room(names: List[Bytes])
-struct Room:
+impl Room:
     names: List[Bytes]
     fn fill(mut self, n: int) -> int:
         ensure true
@@ -531,7 +511,7 @@ impl f(xs: List[int]) -> List[int]:
         t = spawn inner(xs)
         match t.result():
             case Ok(ys):
-                return ys.own()
+                return ys.clone()
             case Err(_):
                 pass
     return [987654321]

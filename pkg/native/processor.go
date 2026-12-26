@@ -245,7 +245,6 @@ type Runtime interface {
 
 	// The atomic steps, all of which every thread sees in one order.
 	Observe(d, at Reg)
-	ObserveHalf(d, at Reg) // 4 bytes
 	Release(x, at Reg)
 	// Advance adds n to a word. It gives what was there, and what is there now.
 	Advance(old, now, n, at Reg)
@@ -293,7 +292,6 @@ const (
 	SysAffinity
 	SysClone
 	SysLeave
-	SysFutex
 	SysTimer
 	SysAltStack
 	SysReturn

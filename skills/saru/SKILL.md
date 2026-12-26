@@ -17,23 +17,43 @@ A failed claim is settled in the code or the proof. When the promise itself is w
 | --- | --- |
 | A claim is not proved, or a proof needs a lemma | [proofs](references/proofs.md) |
 | A type needs methods, an invariant or another way of storing it, code is for any type, values of different types stand in one list, or a function takes a function, as sorting by a key does | [types](references/types.md) |
-| Code uses floats, unsigned numbers or bits, or makes one call for many numbers on all processors | [numbers](references/numbers.md) |
+| Code uses floats, unsigned numbers or bits | [numbers](references/numbers.md) |
 | Something runs beside the rest, waits without holding it up, splits its work among the processors, or sends messages to it; many own one large value, or it is replaced while they read it | [coroutines](references/coroutines.md) |
 | The result is a command, a program that uses files or the network, a server, or a package for others | [programs](references/programs.md) |
 
-What a module of the library offers is in its `spec.sa`, in `std/` of the repository of Saru, and `std/README.md` there lists the modules.
+`saru doc DIR` lists what a module offers to others, and `saru doc std.strings` does so for one of the library, whose modules `std/README.md` in the repository of Saru lists. [The grammar](references/grammar.md) has every form that a file can take.
 
 ## The words of a declaration
 
 | In `spec.sa` | In the other files |
 | --- | --- |
 | `fn` says what a function gives | `impl` with the same name computes it, and `fn` is a function that only this module knows |
-| `type` says what a value is | `struct` with the same name says how it is stored, and has the methods |
-| `law` states what holds for all inputs | `proof` with the same name proves it, and any other `proof` is a lemma |
+| `type` says what a value is | `impl` with the same name says how it is stored, and has the methods |
+| `law` states what holds for all inputs | `proof` with the same name proves it, and `lemma` is a claim that only other proofs use |
 
-`const`, `interface` and `type` may stand in every file. `impl`, `struct` and `proof` in `spec.sa` are errors.
+`const`, `interface` and `type` may stand in every file. `impl`, `proof` and `lemma` in `spec.sa` are errors.
 
-Other modules can use what `spec.sa` declares, and nothing else. `private` before a declaration there keeps the name within the module: a reader sees it, because promises rest on it, but nobody else can write it. What a caller has to know, which is the types of a function and its `require`, cannot be private. A module below a directory named `internal` is for its own package only.
+## What other modules can use
+
+A name belongs to its module. `pub` before a declaration gives it to others, and stands where they find what they use:
+
+| What | Where `pub` stands | Who can use it |
+| --- | --- | --- |
+| a function that code can call | `pub impl` | code, with the types of the `impl` and the `require` and `ensure` of the promise. Promises and proofs can use the `fn` if the promise says its answer |
+| an idea, which only promises and proofs speak of | `pub fn` in `spec.sa` | promises and proofs |
+| a type that is stored as it is declared, a constant, an interface, a law | before the declaration in `spec.sa` | all |
+| a type that is stored in another way | `pub impl` of the type | all |
+
+```python
+pub impl half(n: int) -> int
+```
+
+- A `pub impl` without a body runs what its promise says. It takes the place of the one line that would repeat it, and is refused where code cannot run the promise. An `fn` that only its own module uses runs without any `impl`.
+- A `pub impl` needs a promise in `spec.sa`. That one has no `pub` of its own, so there is one place to look for what code can call.
+- What is given to others speaks only of types that they can know, and its `require` of functions that they can know.
+- A reader of a promise sees the names of its module that have no `pub`, and a proof can unfold them, but nobody outside can write them.
+- The fields of a type that is stored as it is declared can be read by all who know the type. Those of an `impl` belong to the module, except where `pub` stands before one.
+- A module below a directory named `internal` is for its own package only.
 
 A promise can use only names that a `spec.sa` declares, so nothing that it says depends on the other files.
 
@@ -45,13 +65,13 @@ Every file has one order and one layout, so that a reader finds a declaration wi
 | --- | --- |
 | 1. `use`, by the alphabet | 1. `use`, by the alphabet |
 | 2. `const` | 2. `const` |
-| 3. `type` and `interface` | 3. `struct` and `type`: fields, invariants, public methods, then the methods only the module knows |
-| 4. each public `fn`, the most important first | 4. each `impl`, in the order of `spec.sa` |
+| 3. `type` and `interface` | 3. `type` and `impl` of a type: fields, invariants, the methods that `spec.sa` has, then the others |
+| 4. each `fn` that is no helper, the most important first | 4. each `impl`, in the order of `spec.sa` |
 
 The rest stands with what it belongs to:
 
 - A `law` stands below the last declaration that it mentions, so everything it speaks of has been read by then. This may be a type, which a law also mentions by a constructor. A `const` does not count, and a law that mentions nothing else of its file stands below the last function. Its `proof` stands below the code of that same declaration.
-- A helper, which is a `private fn` in `spec.sa` and a `fn` or a lemma elsewhere, stands below the first declaration that uses it, after the laws or proofs of that one. Several of them stand in the order in which they are mentioned, each with its own helpers below it. The first that uses a helper may be a law or a proof. What nothing in the file uses stands at the end.
+- A helper stands below the first declaration that uses it, after the laws or proofs of that one. In `spec.sa` it is an `fn` without `pub` and without an `impl` that another one uses, unless nothing in the module has `pub`; elsewhere it is an `fn` or a `lemma`. Several of them stand in the order in which they are mentioned, each with its own helpers below it. The first that uses a helper may be a law or a proof. What nothing in the file uses stands at the end.
 - A comment stands directly above what it explains, and moves with it. A comment with an empty line below it, as a heading has, moves with the next declaration. Those at the head of the file stay there.
 
 A line has up to 100 columns, not counting a comment at its end, and what fits on one line is on one line. A longer one is broken at its outermost operators, each of which begins a line, or inside its largest brackets:
@@ -111,7 +131,7 @@ Whatever a promise allows, some code will do, so it has to exclude each result t
 - In promises and proofs an `int` has no bounds.
 - A `const` may be computed from numbers and other constants, as in `const day = 24 * hour`.
 - A body is a series of `name = value`, `if` and [`match`](#cases). Every path ends in `return`. Loops are written as `sum`, `all`, `any` or a list with `for`, as in `[x * 2 for x in xs if x > 0]`, each with an optional `if`, over a list or `range(a, b)`. Anything else is recursion. A function that calls itself in such a loop, as one that adds up a tree does, has `decreases size(x)`.
-- Expressions: `+ - * // %`, the operations on bits `& | ^ << >>`, comparisons that may be chained, `and or not`, `x in xs`, `a if c else b`, `x is Card`, `x is not None`, `r.field`, `r.with(field = v)`, `xs[i]`, `xs[a:b]`, `xs + ys`, `[a, b]`, `len(xs)`, `set(xs, i, v)`, `"text"` and `'c'`.
+- Expressions: `+ - * // %`, the operations on bits `& | ^ << >>`, comparisons that may be chained, `and or not`, `p implies q`, `x in xs`, `a if c else b`, `x is Card`, `x is not None`, `r.field`, `r.with(field = v)`, `xs[i]`, `xs[a:b]`, `xs + ys`, `[a, b]`, `len(xs)`, `set(xs, i, v)`, `"text"` and `'c'`.
 - `f"order {id} costs {total}"` is a text with values in it, which are whole numbers and texts. It means the same in promises and in code. A `{` of the text itself is written `{{`. A float has no one way to be written, so `strconv` of the library offers several.
 - Numbers may be written as `1_000_000`, `0xff`, `0b101` or, to the base 8, `0o644`, and a byte in a text as `\xff`. As in Python, `&`, `^` and `|` bind less than a shift, a shift less than `+`, and all of them more than a comparison. They are defined for every integer, one below zero having ones without end at its left.
 - A name ends with the block that it is made in. A value that depends on a condition is `x = a if c else b`.
@@ -120,6 +140,7 @@ Whatever a promise allows, some code will do, so it has to exclude each result t
 - `decreases` gives one or more numbers, compared in order, that get smaller with each recursive call and are not negative. `size(x)` is larger than `size` of any part of `x`. A function of `spec.sa` has to end for every input, so `require` does not count there: a call with `xs[n - 1]` stands behind `if n <= 0 or n > len(xs)`, also when `require n <= len(xs)` is there.
 - A list read outside its range has no defined value, so no proof can rest on it. The bounds of a slice stop at the ends of the list.
 - Promises and proofs can speak of what a function gives by its name, for every input. Of one that says its answer they know this answer and what its `ensure` adds. Of one that only judges, they know what `ensure` says, and that it gives the same whenever it is given the same. So its `impl` cannot depend on anything else, such as the system or chance, and its parameters cannot be maps or other values that may be equal and yet be stored in different ways.
+- `p implies q` is `not p or q`. It binds less than `or`, and reads from the right, so `p implies q implies r` needs both `p` and `q` for `r`.
 - `require` says for which inputs the code has to work, and `ensure` what is true of the result for these, in whichever order they stand. A `require` that no input meets is an error. What is true for every input is a `law`.
 - `opaque fn` hides how a function says its answer: outside of its module it is known by its `ensure` lines and [its laws](references/types.md#laws-for-a-function) alone. The same word ahead of an `fn` in the other files hides its code from whatever calls it. This keeps proofs short where the way is long, as in a table or a faster variant, and what is true of the result is all that matters.
 
@@ -150,14 +171,14 @@ proof joiningAdds(a: List[Account], b: List[Account]):
     pass
 ```
 
-- An `impl` has the parameters of its `fn`, by the same names. It takes the `require` and `ensure` from there and cannot add a `require`. A `fn` that gives a new version of its input can have an `impl` that returns nothing and changes that parameter, marked `mut`.
+- An `impl` has the parameters of its `fn`, by the same names. It takes the `require` and `ensure` from there and has to work for all that they allow, so it cannot add a `require`, and where it stores a parameter as `u32`, the promise has a `require` that keeps the number in that range. A `fn` that gives a new version of its input can have an `impl` that returns nothing and changes that parameter, marked `mut`.
 - `name = value` names a value for good, and `mut name = value` makes a variable, which `=`, `+=`, `-=`, `*=`, `//=` and `%=` change. The other statements are `if`, `elif` and `else`, `while` with `decreases` and the loops with `for`, both with `invariant` lines ahead of what they do, `break`, `continue`, `match`, `return`, `pass` and calls.
 - `for i in range(a, b)` counts, `for x in xs` goes over the elements of a list, and `for i, x in xs` has the index too, which the invariants need: `invariant n == count(xs[:i])`. An element is seen in its place and not copied, so the list cannot change in the loop. One that changes it goes over the indexes.
 - `x in xs`, `all`, `any` and a list with `for` run as they are written, over a list or a range, and mean what they do in promises. `sum` and `+` for lists belong to promises and proofs: code adds in a loop, where it is seen that no sum gets too large, and joins with `append` or `f"{a}{b}"`.
 - A loop `while true:` needs no `decreases` if it waits in its turns for something outside of the program, another coroutine, or a type that is not known, because nobody can show that this comes. It ends by `break` or `return`. Its `invariant` lines hold as in any loop. `check` names each promised function that may wait in such a loop for ever, because what it promises may then never come. One that surely never returns has to promise `ensure false`.
 - An `int` is stored in 64 bits. Arithmetic must be proved to stay within them, and divisors to be above 0. `//` rounds down and `%` is never negative, so `-7 // 2` is -4 and `-7 % 2` is 1. A `Bytes` holds `u8`; the other stored sizes are in [numbers](references/numbers.md).
 - `==` compares values of any type, lists by their elements.
-- Lists have `push`, `append`, `pop`, `cut`, `clear` and `reserve`, and `xs.swap(i, j)`, which exchanges two elements of any type. `xs.append(ys)` copies the elements of `ys`, all at once where they hold no memory of their own, so it is faster than a loop that pushes them. They may be a part of `xs` itself, as in `xs.append(xs[a:b])`. `xs.cut(n)` leaves the first `n` elements. Any place has `clone()`, and `replace(x)`, which gives the old value and leaves `x`. `v.own()` gives a copy of what a view shows.
+- Lists have `push`, `append`, `pop`, `cut`, `clear` and `reserve`, and `xs.swap(i, j)`, which exchanges two elements of any type. `xs.append(ys)` copies the elements of `ys`, all at once where they hold no memory of their own, so it is faster than a loop that pushes them. They may be a part of `xs` itself, as in `xs.append(xs[a:b])`. `xs.cut(n)` leaves the first `n` elements. Any place has `clone()`, which copies what is there, also behind a view, and `replace(x)`, which gives the old value and leaves `x`.
 
 ## Cases
 
@@ -185,12 +206,12 @@ fn cost(p: Payment, day: Option[int]) -> int:
 
 ## Failures
 
-What may fail gives a `Result`, and what may not be there an `Option`. The language has both, and `Nothing` for a `Result` that has no value to give:
+What may fail gives a `Result`, and what may not be there an `Option`. The language has both, and `Void` for a `Result` that has no value to give:
 
 ```python
 type Option[T] = Some(value: T) | None
 type Result[T, E] = Ok(value: T) | Err(why: E)
-type Nothing
+type Void
 ```
 
 A module declares a type with a case for each way in which it can fail, and gives it for `E`. `try` gives the value of an `Ok` or a `Some`. Otherwise it returns the `Err` or the `None` from the function at hand:
@@ -221,8 +242,8 @@ fn shown(prices: List[int], id: int) -> int:
 - `try` hands on failures of one type only. Where the caller's type is another, or an `Option` meets a `Result`, `else` says what to return in place of the failure: `data = try find(id) else Err(Missing)`, or `try read(path) else why: Err(Unreadable(why))` where the failure itself is of use.
 - Everything that a statement tries runs before the rest of it, from left to right. `try` stands in the body of a `fn` or an `impl`, where it runs exactly once, so not on the right of `and` or `or`, in one side of an `if` within a statement, or in the condition of a loop.
 - `return` with `if` and `else` runs only the side that it gives, and `try` may stand in it.
-- The success of a `Result[Nothing, E]` is `Ok` alone, as in `return Ok`, `case Ok:` and `r == Ok`.
-- A call whose result is dropped is an error. `try f(x)` stands alone when it gives a `Result[Nothing, E]`.
+- The success of a `Result[Void, E]` is `Ok` alone, as in `return Ok`, `case Ok:` and `r == Ok`.
+- A call whose result is dropped is an error. `try f(x)` stands alone when it gives a `Result[Void, E]`.
 - What the system answers is an `errors.Problem` of `std.errors`, such as `NotFound` or `Refused`, for files and connections alike.
 
 A number such as -1 never stands for a failure or for nothing, because it can be mistaken for a value. A type of one's own is right where the cases are answers, such as that a parser needs more input. A `Result` and `try` cost what a `match` written by hand does.
@@ -260,6 +281,7 @@ fn shorter(a: Bytes, b: Bytes) -> view Bytes from a, b:
 | --- | --- |
 | `saru check DIR` | Proves the package. `--json` gives the goal, the known facts and a counterexample of each failure |
 | `saru check --only FUNCTION DIR` | Proves one function; `--quick` gives up early on claims that are hard |
+| `saru doc DIR [MODULE]` | Lists what others can use of the package, or of a module that a `use` line of it names: the types that code takes and gives, what is required and promised, the laws, and which functions may give something else each time |
 | `saru fmt DIR` | Gives the files their order and layout. `--check` changes nothing, and fails if something is out of place, as a repository's CI needs it |
 | `saru run DIR ARGUMENTS` | Proves the program, then runs it. Without a `main.sa`, a function of `spec.sa` is named after `DIR`, here and below |
 | `saru build -o FILE DIR` | Proves, then writes an executable |

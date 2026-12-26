@@ -86,7 +86,7 @@ const (
     require -1000 <= n <= 1000
     return 2 * n
 `
-	twiceImpl = `impl twice(n: int) -> int:
+	twiceImpl = `pub impl twice(n: int) -> int:
     return n + n
 `
 	useTwice = `use num
@@ -95,7 +95,7 @@ fn four(n: int) -> int:
     return num.twice(num.twice(n))
 `
 	useImpl = `use num
-impl four(n: int) -> int:
+pub impl four(n: int) -> int:
     return num.twice(num.twice(n))
 `
 )
@@ -175,9 +175,9 @@ func TestPackagesOfPackages(t *testing.T) {
 	base := func(n string) map[string]string {
 		return map[string]string{"spec.sa": `fn step() -> int:
     return ` + n + `
-type Mark(at: int)
+pub type Mark(at: int)
 `, "text/spec.sa": `fn mine() -> int:
-    return ` + n + "\n"}
+    return ` + n + "\n", "a.sa": "pub impl step() -> int\n", "text/a.sa": "pub impl mine() -> int\n"}
 	}
 	f.release("example.com/bob/base", "1.0.0", base("1"))
 	f.release("example.com/bob/base", "1.4.0", base("14"))
@@ -189,21 +189,24 @@ type Mark(at: int)
 use text
 use deep
 fn value() -> int:
-    return base.step() * 100 + text.own() + deep.value()
+    return base.step() * 100 + text.mine() + deep.value()
 fn mark() -> base.Mark:
     return base.Mark(1)
 `,
-			"text/spec.sa": `fn own() -> int:
+			"a.sa": "use base\n\npub impl value() -> int\npub impl mark() -> base.Mark\n",
+			"text/spec.sa": `fn mine() -> int:
     return 7
 `,
 			"deep/spec.sa": `use base.text
 fn value() -> int:
     return 1000000 * text.mine()
 `,
+			"text/a.sa": "pub impl mine() -> int\n",
+			"deep/a.sa": "pub impl value() -> int\n",
 		})
 		add(t, dir, "example.com/bob/base@"+version, "")
 		files := map[string]string{}
-		for _, n := range []string{"spec.sa", "text/spec.sa", "deep/spec.sa", packages.Manifest} {
+		for _, n := range []string{"spec.sa", "a.sa", "text/spec.sa", "text/a.sa", "deep/spec.sa", "deep/a.sa", packages.Manifest} {
 			b, err := os.ReadFile(filepath.Join(dir, n))
 			if err != nil {
 				t.Fatal(err)
@@ -315,7 +318,7 @@ func TestSums(t *testing.T) {
 	f.release("example.com/ann/base", "1.0.0", map[string]string{"spec.sa": twiceSpec, "num.sa": twiceImpl})
 	// What a needed package says of digests counts for nothing.
 	f.release("example.com/ann/num", "1.0.0", map[string]string{
-		"spec.sa": twiceSpec, "num.sa": "use base\nimpl twice(n: int) -> int:\n    return base.twice(n)\n",
+		"spec.sa": twiceSpec, "num.sa": "use base\npub impl twice(n: int) -> int:\n    return base.twice(n)\n",
 		packages.Manifest: "base = example.com/ann/base 1.0.0\n",
 		packages.Sums:     "example.com/ann/base 1.0.0 " + zero + "\nnot a line\n",
 	})
@@ -414,8 +417,9 @@ func TestBadPackagesAreRefused(t *testing.T) {
 func TestInternalModules(t *testing.T) {
 	f := newForge(t)
 	f.release("example.com/ann/num", "1.0.0", map[string]string{
-		"spec.sa": twiceSpec, "num.sa": "use internal.sums\nimpl twice(n: int) -> int:\n    return sums.both(n, n)\n",
+		"spec.sa": twiceSpec, "num.sa": "use internal.sums\npub impl twice(n: int) -> int:\n    return sums.both(n, n)\n",
 		"internal/sums/spec.sa": "fn both(a: int, b: int) -> int:\n    require -1000 <= a <= 1000 and -1000 <= b <= 1000\n    return a + b\n",
+		"internal/sums/a.sa":    "pub impl both(a: int, b: int) -> int\n",
 	})
 	dir := write(t, map[string]string{"spec.sa": useTwice, "a.sa": useImpl})
 	add(t, dir, "example.com/ann/num", "")

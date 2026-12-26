@@ -38,7 +38,7 @@ impl f(s: Bytes) -> Bytes:
             out.append(again)
             return out
         case Err(_):
-            return "bad".own()
+            return "bad".clone()
 `
 
 // xmlParts gives what a document says, with neighbouring texts as one.

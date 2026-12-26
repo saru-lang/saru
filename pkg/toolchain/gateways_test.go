@@ -57,9 +57,9 @@ use std.net.textproto
 use std.net.url
 use std.strings
 
-type Tells(own: Bytes)
+type Tells(own: Bytes) implements http.Handler
 
-struct Tells implements http.Handler:
+impl Tells:
     own: Bytes
 
     fn right(self, r: http.Request, a: http.Response) -> bool:
@@ -111,8 +111,8 @@ impl f(s: Bytes):
         variables.push("SARU_TEST_SCRIPT=1")
         mut args: List[Bytes] = []
         if len(parts) > 3:
-            args.push(parts[3].own())
-        _ = http.listenAndServe[cgi.Script](parts[1], cgi.Script(parts[2].own(), args, "/base", "", variables, false))
+            args.push(parts[3].clone())
+        _ = http.listenAndServe[cgi.Script](parts[1], cgi.Script(parts[2].clone(), args, "/base", "", variables, false))
         return
     if parts[0] == "fcgi":
         match net.listen(parts[1]):

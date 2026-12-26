@@ -147,7 +147,7 @@ fn columns(data: Bytes, left: view List[float], s: int) -> int:
         total += addUp(line)
     return total
 
-proof sameLine(data: Bytes, line: List[float], i: int, s: int, n: int):
+lemma sameLine(data: Bytes, line: List[float], i: int, s: int, n: int):
     require len(data) == 2 * size * size and 0 <= i < size and 0 <= s and s * wide + wide <= size
     require len(line) == wide and all(line[j] == part(data, i, s * wide + j, size) for j in range(wide))
     require 0 <= n <= wide
@@ -158,14 +158,14 @@ proof sameLine(data: Bytes, line: List[float], i: int, s: int, n: int):
         assert line[n - 1] == element(data, i, s * wide + (n - 1))
 
 # A row up to the end of a strip is the row up to its start and the strip.
-proof joined(data: Bytes, i: int, j: int, n: int):
+lemma joined(data: Bytes, i: int, j: int, n: int):
     require len(data) == 2 * size * size and 0 <= i < size and 0 <= j and 0 <= n and j + n <= size
     ensure some(data, i, 0, j + n) == some(data, i, 0, j) + some(data, i, j, n)
     decreases n
     if n > 0:
         joined(data, i, j, n - 1)
 
-proof allJoined(data: Bytes, j: int, n: int, rows: int):
+lemma allJoined(data: Bytes, j: int, n: int, rows: int):
     require len(data) == 2 * size * size and 0 <= j and 0 <= n and j + n <= size and 0 <= rows <= size
     ensure someOf(data, rows, 0, j + n) == someOf(data, rows, 0, j) + someOf(data, rows, j, n)
     decreases rows
@@ -173,21 +173,21 @@ proof allJoined(data: Bytes, j: int, n: int, rows: int):
         allJoined(data, j, n, rows - 1)
         joined(data, rows - 1, j, n)
 
-proof noColumns(data: Bytes, rows: int):
+lemma noColumns(data: Bytes, rows: int):
     require len(data) == 2 * size * size and 0 <= rows <= size
     ensure someOf(data, rows, 0, 0) == 0
     decreases rows
     if rows > 0:
         noColumns(data, rows - 1)
 
-proof wholeRow(data: Bytes, i: int, n: int):
+lemma wholeRow(data: Bytes, i: int, n: int):
     require len(data) == 2 * size * size and 0 <= i < size and 0 <= n <= size
     ensure some(data, i, 0, n) == sum(small(element(data, i, j)) for j in range(n))
     decreases n
     if n > 0:
         wholeRow(data, i, n - 1)
 
-proof allColumns(data: Bytes, rows: int):
+lemma allColumns(data: Bytes, rows: int):
     require len(data) == 2 * size * size and 0 <= rows <= size
     ensure someOf(data, rows, 0, size) == sum(row(data, i) for i in range(rows))
     decreases rows
@@ -213,16 +213,33 @@ impl product(data: Bytes) -> int:
 # The same on every processor.
 impl productByAll(data: Bytes) -> int:
     left = leftOf(data)
-    strips = [parallel columns(data, left, s) for s in range(size // wide)]
+    count = size // wide
+    # The first strip is the last one here, so that pop gives it first.
+    mut strips: List[Coroutine[int]] = []
+    for i in range(count):
+        invariant len(strips) == i
+        invariant all(
+            strips[k] == someOf(data, size, (count - 1 - k) * wide, wide)
+                and 0 <= strips[k] <= size * wide * 65536
+            for k in range(i)
+        )
+        strips.push(spawn columns(data, left, count - 1 - i))
     mut total = 0
     proof:
         noColumns(data, size)
-    for s in range(size // wide):
+    for s in range(count):
         invariant total == someOf(data, size, 0, s * wide)
         invariant 0 <= total <= s * size * wide * 65536
+        invariant len(strips) == count - s
+        invariant all(
+            strips[k] == someOf(data, size, (count - 1 - k) * wide, wide)
+                and 0 <= strips[k] <= size * wide * 65536
+            for k in range(len(strips))
+        )
         proof:
             allJoined(data, s * wide, wide, size)
-        total += strips[s]
+        part = strips.pop().wait()
+        total += part
     proof:
         allColumns(data, size)
     return total

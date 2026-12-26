@@ -50,13 +50,16 @@ func Module(files map[string]string) (out []*File, bad []*core.Diagnostic) {
 		}
 		return cmp.Compare(a, b)
 	})
-	by := &promises{}
+	by := &promises{made: map[string]bool{}}
 	for _, n := range names {
-		given := by
-		if isSpec(n) {
-			given = nil
+		if by.spec = isSpec(n); by.spec {
+			for _, code := range names {
+				if o, d := frontend.Sketch(code, files[code]); d == nil && !isSpec(code) {
+					newText(o).makes(by.made)
+				}
+			}
 		}
-		f, asks, d := file(n, files[n], given)
+		f, asks, d := file(n, files[n], by)
 		if d != nil {
 			bad = append(bad, d)
 			if isSpec(n) {
@@ -193,7 +196,8 @@ func (t *text) gap(at int) bool {
 }
 
 // apart says whether an empty line goes between two declarations. The author
-// groups lines of one kind, such as constants and fields, by empty lines.
+// groups lines of one kind, such as constants, fields and impls that run what
+// spec.sa says, by empty lines.
 func (t *text) apart(a, b *declaration) bool {
 	kind := func(d *declaration) int {
 		switch {
@@ -203,10 +207,12 @@ func (t *text) apart(a, b *declaration) bool {
 			return 2
 		case d.is("field"):
 			return 3
-		case d.is("self", "invariant"):
+		case d.is("represents", "invariant"):
 			return 4
 		case strings.Contains(d.name, ".") && !t.block(d):
 			return 5
+		case d.is("impl") && !t.block(d):
+			return 6
 		}
 		return 0
 	}
@@ -320,7 +326,7 @@ func moves(a, b *frontend.Outline) []Move {
 		t := newText(o)
 		add = func(ds []*declaration) {
 			for _, d := range ds {
-				if d.is("field", "self", "invariant") {
+				if d.is("field", "represents", "invariant") {
 					continue
 				}
 				count[d.shown()]++

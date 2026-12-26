@@ -164,7 +164,7 @@ law named(x: int):
     return w * h
 proof named(x: int):
     pass
-proof both(x: int, y: int):
+lemma both(x: int, y: int):
     ensure least(x, y) == least(b = x, a = y)
 type Pot(coins: int):
     fn holds(self, low: int, most: int) -> bool:
@@ -198,7 +198,7 @@ fn f() -> int:
 		"len(xs = [1])":              `expected ")"`,
 		"area(w = 1, h = 2)":         "area takes no w; it takes wide, high",
 	} {
-		r := check(t, map[string]string{"spec.sa": spec, "a.sa": code[:strings.Index(code, "proof both")] + "fn g() -> int:\n    return " + call + "\n"})
+		r := check(t, map[string]string{"spec.sa": spec, "a.sa": code[:strings.Index(code, "lemma both")] + "fn g() -> int:\n    return " + call + "\n"})
 		if len(r.Diagnostics) == 0 || !strings.Contains(r.Diagnostics[0].Message, want) {
 			t.Errorf("%s: %v, not %q", call, r.Diagnostics, want)
 		}
@@ -361,7 +361,66 @@ func TestModulesWithAnotherName(t *testing.T) {
 	accepted(t, map[string]string{
 		"spec.sa":         "use std.html.template as pages\nuse std.text.template\nuse a.tools\nuse b.tools as more\nfn f(x: int) -> int:\n    return tools.up(more.up(x)) + more.most\n",
 		"a/tools/spec.sa": "fn up(x: int) -> int:\n    return x\n",
-		"b/tools/spec.sa": "const most = 3\ntype T(x: int)\nfn up(x: int) -> int:\n    return 0 * x\n",
+		"b/tools/spec.sa": "pub const most = 3\npub type T(x: int)\nfn up(x: int) -> int:\n    return 0 * x\n",
+		"a/tools/a.sa":    "pub impl up(x: int) -> int\n",
+		"b/tools/a.sa":    "pub impl up(x: int) -> int\n",
 		"a.sa":            "use b.tools as more\nfn g() -> more.T:\n    return more.T(more.most)\n",
 	})
+}
+
+// Words that meant something once, or do in other languages, are refused with
+// what stands in their place.
+func TestOldWordsNameTheNewOnes(t *testing.T) {
+	const box = "type Box(n: int)\n"
+	for _, c := range []struct{ name, spec, code, says string }{
+		{"struct", box, "struct Box:\n    n: int\n", "write impl NAME:"},
+		{"what a type stands for", "type Box = List[int]\n", "impl Box:\n    items: List[int]\n    self = self.items\n", "write represents"},
+		{"private", "private fn f() -> int:\n    return 1\n", "", "a name without pub"},
+		{"parallel", "", "fn f(xs: List[int]) -> List[int]:\n    return [parallel x + 1 for x in xs]\n", "mapParallel"},
+		{"a proof of no law", "", "proof f():\n    ensure 1 == 1\n    pass\n", "write lemma f"},
+		{"a lemma of a law", "law f():\n    ensure 1 == 1\n", "lemma f():\n    pass\n", "write proof f"},
+		{"Nothing", "", "fn f() -> Option[Nothing]:\n    return None\n", "Void"},
+		{"Task", "", "fn f(t: Task[int]) -> int:\n    return 1\n", "write Coroutine"},
+		{"start", "", "fn g() -> int:\n    return 1\n\nfn f() -> int:\n    t = start g()\n    return t.wait()\n", "write spawn"},
+		{"own", "", "fn f(xs: view List[int]) -> List[int]:\n    return xs.own()\n", "clone gives"},
+		{"twin", "", "fn f(xs: List[int]) -> List[int]:\n    return xs.twin()\n", "clone gives"},
+		{"an interface of a type", "interface Sized:\n    fn sizeOf(self) -> int\n\ntype Box(n: int): Sized\n", "", "implements"},
+		{"a parameter named result", "", "fn f(result: int) -> int:\n    return result\n", "result is what f gives"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			files := map[string]string{"spec.sa": c.spec}
+			if c.code != "" {
+				files["a.sa"] = c.code
+			}
+			r := check(t, files)
+			if len(r.Diagnostics) == 0 || !strings.Contains(r.Diagnostics[0].Message, c.says) {
+				t.Errorf("got %v, which does not say %q", r.Diagnostics, c.says)
+			}
+		})
+	}
+}
+
+// Words that mean something in one place only are names everywhere else.
+func TestWordsThatCanBeNames(t *testing.T) {
+	r := check(t, map[string]string{"a.sa": `type Range(from: int, as: int, extern: int)
+
+fn total(sum: int, size: int, set: int, hash: int) -> int:
+    require all(0 <= x < 100 for x in [sum, size, set, hash])
+    ensure result == sum + size + set + hash
+    slow = sum + size
+    directly = set + hash
+    return slow + directly
+
+fn width(r: Range, as: int) -> int:
+    require 0 <= r.from <= r.as < 100 and 0 <= as < 100
+    from = r.from
+    return r.as - from + as
+
+fn push(mut result: List[int], x: int):
+    ensure result == old(result) + [x]
+    result.push(x)
+`})
+	if !r.OK {
+		t.Error(r.Diagnostics)
+	}
 }

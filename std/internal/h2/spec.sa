@@ -11,18 +11,18 @@ use std.net.textproto
 # What is sent goes in frames: 3 bytes with the length of the body, one each for the
 # kind and the flags, 4 for the number of the stream, and the body. A stream is a
 # request and its answer, and the number 0 stands for the connection.
-type Frame(kind: int, flags: int, stream: int, body: Bytes)
+pub type Frame(kind: int, flags: int, stream: int, body: Bytes)
 
 fn frame(f: Frame) -> Bytes:
     require len(f.body) < 0x1000000 and 0 <= f.kind < 256 and 0 <= f.flags < 256 and 0 <= f.stream < 0x80000000
     return binary.asBig(len(f.body), 3) + [f.kind, f.flags] + binary.asBig(f.stream, 4) + f.body
 
-type Cut = Whole(frame: Frame, next: int) | Part | TooLarge
+pub type Cut = Whole(frame: Frame, next: int) | Part | TooLarge
 
 # The frame that begins at a place. most is how long its body may be.
 fn frameAt(s: Bytes, at: int, most: int) -> c: Cut:
     require 0 <= at <= len(s)
-    ensure c is not Whole or at + 9 <= c.next <= len(s)
+    ensure c is Whole implies at + 9 <= c.next <= len(s)
     if at + 9 > len(s):
         return Part
     size = binary.big(s, at, 3)
@@ -32,13 +32,13 @@ fn frameAt(s: Bytes, at: int, most: int) -> c: Cut:
         return Part
     return Whole(Frame(s[at + 3], s[at + 4], binary.big(s, at + 5, 4) % 0x80000000, s[at + 9:at + 9 + size]), at + 9 + size)
 
-law frameComesBack(before: Bytes, f: Frame, after: Bytes, most: int):
+pub law frameComesBack(before: Bytes, f: Frame, after: Bytes, most: int):
     require len(f.body) < 0x1000000 and len(f.body) <= most
     require 0 <= f.kind < 256 and 0 <= f.flags < 256 and 0 <= f.stream < 0x80000000
     ensure frameAt(before + frame(f) + after, len(before), most) == Whole(f, len(before) + len(frame(f)))
 
 # The frames of s from a place on, if it ends where a frame does.
-fn framesFrom(s: Bytes, at: int, most: int) -> Option[List[Frame]]:
+pub fn framesFrom(s: Bytes, at: int, most: int) -> Option[List[Frame]]:
     decreases len(s) - at
     require 0 <= at <= len(s)
     if at >= len(s):
@@ -51,30 +51,30 @@ fn framesFrom(s: Bytes, at: int, most: int) -> Option[List[Frame]]:
 
 # How many bytes of bodies are in them, which is what the other side has to have
 # room for.
-fn dataIn(fs: List[Frame]) -> int:
+pub fn dataIn(fs: List[Frame]) -> int:
     return sum(len(f.body) for f in fs if f.kind == 0)
 
 # Whether s is whole frames that the other side has room for. now is what is left of
 # the room after them.
-fn fits(s: Bytes, largest: int, room: int, now: int) -> bool:
+pub fn fits(s: Bytes, largest: int, room: int, now: int) -> bool:
     fs = framesFrom(s, 0, largest)
     return fs is Some and dataIn(fs.value) == room - now and 0 <= now
 
 # The connection
 
-const greeting = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"  # what a client says first
+pub const greeting = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"  # what a client says first
 
 # What this side allows: requests at a time, bytes of the headers of a message, and
 # bytes of its body, or, if bodies come in pieces, bytes that wait for release. The whole
 # bodies that are still coming have no more than that together, so that one client cannot
 # fill the memory.
-type Limits(streams: int, head: int, body: int):
+pub type Limits(streams: int, head: int, body: int):
     invariant 0 < self.streams < 0x10000 and 0 < self.head < hpack.largest and 0 <= self.body < 0x40000000
 
 # What has happened. The headers of a request have small names, and are those that
 # every request must have, in this order and once each: ":method", ":scheme",
 # ":authority", which may be empty, and ":path"; and then the others.
-type Event = Asked(stream: int, headers: List[textproto.Header], body: Bytes)  # a whole request
+pub type Event = Asked(stream: int, headers: List[textproto.Header], body: Bytes)  # a whole request
     | Begun(stream: int, headers: List[textproto.Header])  # a request whose body comes in pieces
     | Replied(stream: int, status: int, headers: List[textproto.Header])  # an answer whose body comes in pieces
     | Piece(stream: int, data: Bytes)
@@ -94,7 +94,7 @@ fn areSendable(hs: List[textproto.Header]) -> bool:
 fn areShort(hs: List[textproto.Header]) -> bool:
     return all(len(h.name) < 0x100000 and len(h.value) < 0x100000 for h in hs)
 
-fn streamOf(e: Event) -> int:
+pub fn streamOf(e: Event) -> int:
     match e:
         case Asked(stream, _, _):
             return stream
@@ -113,8 +113,8 @@ fn streamOf(e: Event) -> int:
 
 # What a server is told, where asked is the number of the last request, and most how
 # long a body may be. The other methods take the stream of every such event.
-fn isAsked(e: Event, whole: bool, asked: int, most: int) -> bool:
-    ensure not result or 0 < streamOf(e) <= asked
+pub fn isAsked(e: Event, whole: bool, asked: int, most: int) -> bool:
+    ensure result implies 0 < streamOf(e) <= asked
     if not 0 < streamOf(e) <= asked:
         return false
     match e:
@@ -132,7 +132,7 @@ fn isAsked(e: Event, whole: bool, asked: int, most: int) -> bool:
             return false
 
 # What a client is told.
-fn isTold(e: Event, called: int, most: int) -> bool:
+pub fn isTold(e: Event, called: int, most: int) -> bool:
     if not 0 < streamOf(e) <= called:
         return false
     match e:
@@ -151,7 +151,7 @@ fn isTold(e: Event, called: int, most: int) -> bool:
 # request that it told of. room is how much the other side takes for all streams
 # together, of the bytes of bodies, and largest how long a frame may be. whole says that
 # requests are told when their bodies are there, and otherwise those come in pieces.
-type Machine(limits: Limits, whole: bool, proof sent: Bytes, room: int, largest: int, asked: int):
+type Machine(limits: Limits, whole: bool, ghost sent: Bytes, room: int, largest: int, asked: int):
     invariant 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000 and 0 <= self.asked
 
     # out gets what the server says first.
@@ -211,7 +211,7 @@ type Machine(limits: Limits, whole: bool, proof sent: Bytes, room: int, largest:
 
 # called is the number of the last call. The others are as in Machine, whose methods of
 # the same names do the same.
-type Caller(limits: Limits, proof sent: Bytes, room: int, largest: int, called: int, ready: bool):
+type Caller(limits: Limits, ghost sent: Bytes, room: int, largest: int, called: int, ready: bool):
     invariant 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000 and 0 <= self.called
 
     fn new(limits: Limits, mut out: Bytes) -> Caller:

@@ -5,7 +5,7 @@ A coroutine is a call that runs beside the code that started it. `spawn` starts 
 ```python
 impl order(xs: List[int]) -> List[int]:
     if len(xs) < 2:
-        return xs.own()
+        return xs.clone()
     middle = len(xs) // 2
     left = spawn order(xs[:middle])
     right = order(xs[middle:])
@@ -15,7 +15,7 @@ impl order(xs: List[int]) -> List[int]:
 
 Any function can be started, and none is written differently for it. A coroutine costs little: a million that are started and waited for take about 20 ms, and one that waits takes from a few hundred bytes. The program runs them on all processors. While a coroutine waits for a time, a connection, a message or another coroutine, its processor does something else.
 
-Promises say nothing of coroutines: `spawn` and `wait` belong to code. For the same call with many numbers, `parallel` in [numbers](numbers.md) is shorter.
+Promises say nothing of coroutines: `spawn` and `wait` belong to code. `slices.mapParallel(xs, f)` gives what `slices.map(xs, f)` does and computes it on all processors.
 
 ## What is known of a coroutine
 
@@ -62,7 +62,7 @@ Coroutines talk through channels. A channel has an end to send and an end to rec
 type Job(id: int, share: int):
     invariant 0 <= self.share <= 100
 
-fn work(todo: Receiver[Job], done: Sender[int]) -> Result[Nothing, errors.Problem]:
+fn work(todo: Receiver[Job], done: Sender[int]) -> Result[Void, errors.Problem]:
     for job in todo:
         try done.send(job.share * 2)
     return Ok
@@ -72,7 +72,7 @@ impl pool(n: int) -> int:
     done, results = channel[int](16)
     _ = spawn feed(out, n)
     out.close()
-    mut team: List[Coroutine[Result[Nothing, errors.Problem]]] = []
+    mut team: List[Coroutine[Result[Void, errors.Problem]]] = []
     for _ in range(4):
         team.push(spawn work(todo, done))
     done.close()
@@ -87,14 +87,14 @@ The number in `channel[T](n)` is how many messages may lie in it. With 0, a send
 | `inbox.receive()` | `Some(x)`, or `None` when the channel is empty and nobody can send any more |
 | `for x in inbox:` | receives until that `None` |
 | `out.send(x, ms)`, `inbox.receive(ms)` | a `Result` that waits so many milliseconds at most, and is `Err(TimedOut)` after that. With 0 it does not wait |
-| `out.twin()`, `inbox.twin()` | the same end for another owner, such as a value that outlives the call. That side is closed when all of them are given up |
+| `out.clone()`, `inbox.clone()` | the same end for another owner, such as a value that outlives the call. That side is closed when all of them are given up |
 | `out.close()`, `inbox.close()` | gives up an end that a variable owns |
 
 `Closed` and `TimedOut` are cases of `Problem` in `std.errors`.
 
 An end that is lent to a coroutine belongs to that coroutine as well until it is done. So the owner may close its end, or give it away with `take`, while coroutines still use theirs, and a side is closed when the last one that had it is done with it. Every scope gives up its ends before it waits for its coroutines. This is why `pool` closes `out` and `done` as soon as the coroutines have them: `count` would otherwise wait for messages that `pool` itself could still send.
 
-Messages move, and one that nobody receives is freed. A message can be any value that is no view, holds no coroutine and no `Receiver`. It can hold a `Sender`, for the answer, and a [share](#values-with-many-owners) of a large value, which stays where it is. A coroutine cannot give an end as its result. What holds an end cannot be cloned or compared, and `spec.sa` says nothing of channels.
+Messages move, and one that nobody receives is freed. A message can be any value that is no view, holds no coroutine and no `Receiver`. It can hold a `Sender`, for the answer, and a [share](#values-with-many-owners) of a large value, which stays where it is. A coroutine cannot give an end as its result. A value with an end in it cannot be cloned or compared, and `spec.sa` says nothing of channels.
 
 ### What is known of a message
 

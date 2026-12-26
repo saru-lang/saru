@@ -16,15 +16,15 @@ use std.errors
 use std.strconv
 use std.time
 
-type Fake(count: int, open: bool, left: int, proof said: List[driver.Step]):
+type Fake(count: int, open: bool, left: int, ghost said: List[driver.Step]) implements driver.Conn:
     fn steps(self) -> List[driver.Step]:
         return self.said
 
-struct Fake implements driver.Conn:
+impl Fake:
     count: int
     open: bool
     left: int
-    proof said: List[driver.Step]
+    ghost said: List[driver.Step]
 
     fn connect(address: Bytes, ms: int) -> Result[Fake, driver.Problem]:
         if address != "here":
@@ -34,7 +34,7 @@ struct Fake implements driver.Conn:
     fn query(mut self, command: Bytes, args: List[driver.Value]) -> Result[List[Bytes], driver.Problem]:
         self.left = len(args)
         mut names: List[Bytes] = []
-        names.push(command.own())
+        names.push(command.clone())
         proof:
             self.said = self.said + [driver.Queried(command, args, Ok(names))]
         return Ok(names)
@@ -71,19 +71,19 @@ struct Fake implements driver.Conn:
             self.count += 1
         return Ok(driver.Done(self.count, Some(1) if self.open else None))
 
-    fn begin(mut self, level: driver.Level, readOnly: bool) -> Result[Nothing, driver.Problem]:
+    fn begin(mut self, level: driver.Level, readOnly: bool) -> Result[Void, driver.Problem]:
         self.open = true
         proof:
             self.said = self.said + [driver.Began(level, readOnly, Ok)]
         return Ok
 
-    fn commit(mut self) -> Result[Nothing, driver.Problem]:
+    fn commit(mut self) -> Result[Void, driver.Problem]:
         self.open = false
         proof:
             self.said = self.said + [driver.Committed(Ok)]
         return Ok
 
-    fn rollback(mut self) -> Result[Nothing, driver.Problem]:
+    fn rollback(mut self) -> Result[Void, driver.Problem]:
         self.open = false
         proof:
             self.said = self.said + [driver.RolledBack(Ok)]
@@ -116,7 +116,7 @@ fn told(r: Result[driver.Done, driver.Problem]) -> Bytes:
                 case driver.Busy:
                     return "busy "
                 case driver.Rejected(code, _):
-                    mut out = code.own()
+                    mut out = code.clone()
                     out.push(' ')
                     return out
                 case driver.Lost(_):

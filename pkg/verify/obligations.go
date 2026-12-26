@@ -550,6 +550,7 @@ func (g *gen) function(f *core.Fn) {
 		}
 	}
 	g.entry = in
+	g.admits(f, in)
 	if g.canTell(f) {
 		st.env[core.ActsName] = kernel.Empty(sortOf(g.prog.Act))
 	}
@@ -564,6 +565,31 @@ func (g *gen) function(f *core.Fn) {
 	g.block(f.Body, st, func(st *state) { g.finish(st, f.Pos, nil) })
 	if !f.Proof && !g.prog.Sure(f) && !NeverReturns(f) {
 		g.doubt(f.Pos, "never-returns", f.Name+" never returns, so what it promises of its result says nothing; let it return, or promise ensure false", g.returns...)
+	}
+}
+
+// admits shows that a function takes all that its promise lets a caller give it,
+// where a parameter has less room than the promise.
+func (g *gen) admits(f *core.Fn, in env) {
+	if !slices.ContainsFunc(f.Params, func(p core.Param) bool { return p.Wider != nil }) {
+		return
+	}
+	st := &state{env: maps.Clone(in)}
+	for _, p := range f.Params {
+		if p.Wider != nil {
+			delete(st.env, p.Name) // what holds of its type is what is asked here
+			st.assume(g.fits(in[p.Name], p.Wider, 0)...)
+		} else if !p.Ghost {
+			st.assume(g.stored(in[p.Name], p.Type)...)
+		}
+	}
+	for _, c := range g.requires(f, in) {
+		st.assume(c.f)
+	}
+	for _, p := range f.Params {
+		if p.Wider != nil {
+			g.prove(st, f.Pos, fmt.Sprintf("%s fits in %s for all that the promise admits, which takes a require", p.Name, p.Type), kernel.And(g.fits(in[p.Name], p.Type, 0)...))
+		}
 	}
 }
 

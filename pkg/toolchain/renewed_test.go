@@ -33,7 +33,7 @@ type Site(by: Share[Latest[http.Secure]], next: Share[http.Secure]) implements h
     fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
         if r.path == "/renew":
             self.by.value.set(self.next.clone())
-        return http.Response(200, http.Plain, [], r.body.own())
+        return http.Response(200, http.Plain, [], r.body.clone())
 fn identity(certificates: Bytes, key: Bytes) -> Option[http.Secure]:
     id = try tls.identity(certificates, key)
     return Some(http.secure(tls.config([id], [])))

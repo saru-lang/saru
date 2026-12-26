@@ -27,7 +27,7 @@ func (g *gen) talk(st *state, e *core.Expr) *kernel.Term {
 		return nil
 	}
 	end := e.Args[0].Args[0]
-	if same := g.place(st, end).term; e.Name == "twin" {
+	if same := g.place(st, end).term; e.Name == "clone" {
 		return same
 	}
 	at := 1

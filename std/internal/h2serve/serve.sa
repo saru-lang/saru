@@ -123,17 +123,17 @@ fn takeWrite(mut rec: Stream) -> Option[Sender[Reply]]:
 fn endBody(mut rec: Stream):
     rec.ended = true
 
-struct Line:
+pub impl Line:
     stream: int
     toOwner: Sender[Ask]
 
-    self = Line(self.stream)
+    represents Line(self.stream)
 
     fn open(stream: int, take toOwner: Sender[Ask]) -> Line:
         require 0 < stream
         return Line(stream, toOwner)
 
-    impl read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+    pub impl read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
         back, wait = channel[Reply](1)
         sent = self.toOwner.send(Read(self.stream, most, back))
         match sent:
@@ -157,7 +157,7 @@ struct Line:
                     case LineAck:
                         return Err(errors.Closed)
 
-    impl answer(self, status: int, take headers: List[textproto.Header], take body: Bytes, ends: bool) -> Result[Nothing, errors.Problem]:
+    pub impl answer(self, status: int, take headers: List[textproto.Header], take body: Bytes, ends: bool) -> Result[Void, errors.Problem]:
         if ends:
             sent = self.toOwner.send(AnswerLast(self.stream, status, headers, body))
             match sent:
@@ -183,7 +183,7 @@ struct Line:
             case None:
                 return Err(errors.Closed)
 
-    impl add(self, take piece: Bytes, ends: bool) -> Result[Nothing, errors.Problem]:
+    pub impl add(self, take piece: Bytes, ends: bool) -> Result[Void, errors.Problem]:
         if ends:
             sent = self.toOwner.send(AddLast(self.stream, piece))
             match sent:
@@ -209,22 +209,22 @@ struct Line:
             case None:
                 return Err(errors.Closed)
 
-    impl giveUp(self):
+    pub impl giveUp(self):
         _ = self.toOwner.send(GiveUp(self.stream))
 
-    impl share(self) -> Line:
-        return Line(self.stream, self.toOwner.twin())
+    pub impl share(self) -> Line:
+        return Line(self.stream, self.toOwner.clone())
 
-struct Duty:
+pub impl Duty:
     line: Line
     isDone: bool
 
-    self = Duty(self.line.stream, self.isDone)
+    represents Duty(self.line.stream, self.isDone)
 
-    impl of(line: Line) -> Duty:
+    pub impl of(line: Line) -> Duty:
         return Duty(line.share(), false)
 
-    impl done(mut self):
+    pub impl done(mut self):
         self.isDone = true
 
     fn drop(self):
@@ -353,25 +353,25 @@ fn writeOut(mut line: net.SecureConn, mut outgoing: Bytes, ms: int) -> bool:
         case Err(_):
             return false
 
-proof dropLastKeepsAsked(xs: List[h2.Event], whole: bool, asked: int, most: int):
+lemma dropLastKeepsAsked(xs: List[h2.Event], whole: bool, asked: int, most: int):
     require len(xs) > 0 and all(h2.isAsked(e, whole, asked, most) for e in xs)
     ensure all(h2.isAsked(e, whole, asked, most) for e in xs[:len(xs) - 1])
     assert all(h2.isAsked(xs[k], whole, asked, most) for k in range(len(xs) - 1)):
         assert h2.isAsked(xs[k], whole, asked, most)
 
-proof dropLastKeepsPending(ps: List[Pending]):
+lemma dropLastKeepsPending(ps: List[Pending]):
     require len(ps) > 0 and all(0 < p.stream and h2.isRequest(p.headers) for p in ps)
     ensure all(0 < p.stream and h2.isRequest(p.headers) for p in ps[:len(ps) - 1])
     assert all(0 < ps[k].stream and h2.isRequest(ps[k].headers) for k in range(len(ps) - 1)):
         assert 0 < ps[k].stream and h2.isRequest(ps[k].headers)
 
-proof pendingAt(ps: List[Pending], i: int):
+lemma pendingAt(ps: List[Pending], i: int):
     require 0 <= i < len(ps)
     require all(0 < p.stream and h2.isRequest(p.headers) for p in ps)
     ensure 0 < ps[i].stream and h2.isRequest(ps[i].headers)
     assert 0 < ps[i].stream and h2.isRequest(ps[i].headers)
 
-proof swapKeepsAsked(xs: List[h2.Event], i: int, j: int, whole: bool, asked: int, most: int):
+lemma swapKeepsAsked(xs: List[h2.Event], i: int, j: int, whole: bool, asked: int, most: int):
     require 0 <= i < len(xs) and 0 <= j < len(xs)
     require all(h2.isAsked(e, whole, asked, most) for e in xs)
     ensure all(h2.isAsked(e, whole, asked, most) for e in set(set(xs, i, xs[j]), j, xs[i]))
@@ -701,7 +701,7 @@ fn handleAsk(
                 return Handled(false, [])
             return Handled(true, [])
 
-impl run[A: Answerer](take conn: net.SecureConn, whole: bool, limits: h2.Limits, idle: int, write: int, take a: A):
+pub impl run[A: Answerer](take conn: net.SecureConn, whole: bool, limits: h2.Limits, idle: int, write: int, take a: A):
     mut line = conn
     below = line.below()
     match take below:
@@ -726,7 +726,7 @@ fn runWith[A: Answerer](
         poll = 1000
     out, inbox = channel[Ask](1024)
     stop, stopIn = channel[bool](1)
-    readerSender = out.twin()
+    readerSender = out.clone()
     mut early: Bytes = []
     mut more = true
     match line.feed("", mut early):
@@ -781,7 +781,7 @@ fn ownWith[A: Answerer](
                     match take p:
                         case Pending(stream, headers, body):
                             if 0 < stream and h2.isRequest(headers):
-                                coroutineLine = Line.open(stream, out.twin())
+                                coroutineLine = Line.open(stream, out.clone())
                                 spawn serveOne(a, headers, body, coroutineLine)
                 if not handled.keep:
                     break

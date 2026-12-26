@@ -3,11 +3,9 @@ package frontend
 import (
 	"fmt"
 	"maps"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 
 	"github.com/saru-lang/saru/pkg/core"
 )
@@ -74,7 +72,7 @@ func (p *Package) find(use string, lib Library) (of *Package, path string, files
 func Load(root *Package, lib Library) (*core.Program, *core.Diagnostic) {
 	proofs := map[string]bool{}
 	for {
-		prog, trying, diag := load(root, lib, proofs, "")
+		prog, trying, diag := load(root, lib, proofs)
 		if diag == nil || trying == "" {
 			return prog, diag
 		}
@@ -82,51 +80,7 @@ func Load(root *Package, lib Library) (*core.Program, *core.Diagnostic) {
 	}
 }
 
-// Unmade lists the functions that others may name but not call when a program
-// runs: a spec says what they give in a way that no code can compute, and no
-// impl does it another way. They are those of a package that Load takes.
-func Unmade(root *Package, lib Library) []string {
-	m := &module{pkg: root}
-	var diag *core.Diagnostic
-	func() {
-		defer core.Catch(&diag)
-		m.parse(root.Module(""))
-	}()
-	if diag != nil {
-		return nil
-	}
-	var names []string
-	for _, s := range m.specs {
-		if s.plain && !s.Law && m.open[s.Name] {
-			names = append(names, s.Name)
-		}
-	}
-	// Whether code can compute something does not depend on the steps of proofs.
-	quick := *root
-	quick.Shown = true
-	made := make([]bool, len(names))
-	var all sync.WaitGroup
-	// Each load holds the whole package, so more at once cost memory and save no time.
-	free := make(chan bool, min(3, runtime.GOMAXPROCS(0)))
-	for i, n := range names {
-		all.Go(func() {
-			free <- true
-			_, _, diag := load(&quick, lib, map[string]bool{}, n)
-			made[i] = diag == nil
-			<-free
-		})
-	}
-	all.Wait()
-	var out []string
-	for i, n := range names {
-		if !made[i] {
-			out = append(out, n)
-		}
-	}
-	return out
-}
-
-func load(root *Package, lib Library, proofs map[string]bool, called string) (prog *core.Program, trying string, diag *core.Diagnostic) {
+func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Program, trying string, diag *core.Diagnostic) {
 	defer core.Catch(&diag)
 	c := &checker{
 		stdShown: root.Shown, prog: &core.Program{}, spokenOf: map[string]core.Pos{}, sought: map[string]bool{}, unmade: map[string]func(){}, leads: map[string][]string{}, anyOf: map[string]string{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
@@ -211,12 +165,6 @@ func load(root *Package, lib Library, proofs map[string]bool, called string) (pr
 		c.checkAll(m)
 	}
 	c.work()
-	if called != "" {
-		f := c.fns[first.full(called)]
-		c.at = context{mod: first}
-		c.fn(f, c.anyTypes(f.params, c.at))
-		c.work()
-	}
 	// What nothing uses is still worth a look.
 	for _, d := range first.defs {
 		if !d.lazy {
@@ -233,7 +181,7 @@ func load(root *Package, lib Library, proofs map[string]bool, called string) (pr
 			c.work()
 			continue
 		}
-		if f != nil && !proofs[n] && called == "" {
+		if f != nil && !proofs[n] {
 			trying = n
 			c.fn(f, any)
 			c.work()
@@ -268,9 +216,14 @@ func (c *checker) work() {
 	}
 }
 
-func (m *module) parse(files map[string]string) {
-	m.open = map[string]bool{}
+// names makes room for what the files of the module declare.
+func (m *module) names() {
+	m.open, m.runs, m.pubs, m.cases = map[string]bool{}, map[string]bool{}, map[string]core.Pos{}, map[string]string{}
 	m.consts, m.uses, m.seen = map[string]*core.Expr{}, map[string]token{}, map[string]*module{}
+}
+
+func (m *module) parse(files map[string]string) {
+	m.names()
 	var names []string
 	for n := range files {
 		names = append(names, n)
@@ -663,7 +616,7 @@ func (c *checker) specOnly(pos core.Pos, t *core.Type) {
 
 // lawsOfTypes makes the laws that a type of spec.sa promises, because it says
 // there which interface it implements, laws of all its values, and not only of
-// those that its struct can stand for: promises speak of the former.
+// those that its impl can stand for: promises speak of the former.
 func (c *checker) lawsOfTypes(m *module) {
 	c.at = context{mod: m}
 	for _, d := range m.machine {

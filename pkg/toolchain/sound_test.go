@@ -54,9 +54,9 @@ use std.sound
 fn why(r: Result[sound.Sound, sound.Problem]) -> Bytes:
     match r:
         case Ok(_):
-            return "ok".own()
+            return "ok".clone()
         case Err(w):
-            return "not main".own() if w is NotMain else "unreadable".own() if w is Unreadable else "no sound".own()
+            return "not main".clone() if w is NotMain else "unreadable".clone() if w is Unreadable else "no sound".clone()
 
 fn aside() -> Bytes:
     return why(sound.open(sound.wave([0.0], 8000)))

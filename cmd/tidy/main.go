@@ -22,9 +22,9 @@ import (
 )
 
 var (
-	starts = regexp.MustCompile(`^(\s*)(proof|fn|impl) (\w+)`)
-	owner  = regexp.MustCompile(`^struct (\w+)`)
-	lemma  = regexp.MustCompile(`^(?:proof|fn) (\w+)`)
+	starts = regexp.MustCompile(`^(\s*)(?:pub )?(proof|lemma|fn|impl) (\w+)`)
+	owner  = regexp.MustCompile(`^(?:pub )?impl ([A-Z]\w*)`)
+	lemma  = regexp.MustCompile(`^(?:lemma|fn) (\w+)`)
 	quoted = regexp.MustCompile(`"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'`)
 	slow   = regexp.MustCompile(`(?m)^slow: ([\d.]+)s`)
 )
@@ -115,6 +115,7 @@ func functions(file string, lines []string) (jobs []*job) {
 	for i := 0; i < len(lines); i++ {
 		if m := owner.FindStringSubmatch(lines[i]); m != nil {
 			in = m[1] + "."
+			continue
 		} else if lines[i] != "" && lines[i][0] != ' ' && lines[i][0] != '#' {
 			in = ""
 		}
@@ -126,7 +127,7 @@ func functions(file string, lines []string) (jobs []*job) {
 		for lines[end-1] == "" {
 			end--
 		}
-		jobs = append(jobs, &job{file: file, name: in + m[3], from: i, to: end, proof: m[2] == "proof", lines: slices.Clone(lines[i:end])})
+		jobs = append(jobs, &job{file: file, name: in + m[3], from: i, to: end, proof: m[2] == "proof" || m[2] == "lemma", lines: slices.Clone(lines[i:end])})
 		i = end - 1
 	}
 	return jobs

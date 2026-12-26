@@ -300,8 +300,8 @@ func (c *Compiler) starve() {
 	c.Ldr(16, 28, HeapStack)
 	c.Andi(16, 16, failsAlone)
 	c.Cbz(16, fed)
-	c.Ldr(16, 28, heapCrew)
-	c.Addi(16, 16, 8*crewFed)
+	c.Ldr(16, 28, heapPool)
+	c.Addi(16, 16, 8*poolFed)
 	c.Mov(17, 11) // which Advance may change
 	c.Load(3, 1)
 	c.Advance(1, 2, 3, 16)

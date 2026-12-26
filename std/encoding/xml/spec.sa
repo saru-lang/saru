@@ -7,45 +7,45 @@ use std.strconv
 use std.strings
 use std.unicode.utf8
 
-const deepest = 1000  # elements may nest this far
+pub const deepest = 1000  # elements may nest this far
 
 # Text is what it means, with "&lt;" decoded and what CDATA holds. Two texts
 # never follow each other. A name has its prefix, as in "svg:path".
-type Node = Element(name: Bytes, attributes: List[Attribute], children: List[Node])
+pub type Node = Element(name: Bytes, attributes: List[Attribute], children: List[Node])
     | Text(value: Bytes)
     | Comment(text: Bytes)
     | Instruction(target: Bytes, data: Bytes)  # such as <?xml version="1.0"?>
     | Directive(text: Bytes)  # what stands between "<!" and ">"
 
-type Attribute(name: Bytes, value: Bytes)
+pub type Attribute(name: Bytes, value: Bytes)
 
-type SyntaxError(at: int)  # at is where a text goes wrong
+pub type SyntaxError(at: int)  # at is where a text goes wrong
 
 # Characters
 
-private fn isSpace(c: int) -> bool:
+fn isSpace(c: int) -> bool:
     return c == ' ' or c == '\t' or c == '\n' or c == '\r'
 
-private fn afterSpaces(s: Bytes, at: int) -> end: int:
+fn afterSpaces(s: Bytes, at: int) -> end: int:
     decreases len(s) - at
     ensure end >= at
     return afterSpaces(s, at + 1) if 0 <= at < len(s) and isSpace(s[at]) else at
 
-private fn isChar(c: int) -> bool:
+fn isChar(c: int) -> bool:
     return c == '\t' or c == '\n' or c == '\r' or ' ' <= c < 0xd800 or 0xe000 <= c < 0xfffe or 0x10000 <= c < 0x110000
 
-private fn startsName(c: int) -> bool:
+fn startsName(c: int) -> bool:
     return c == ':' or c == '_' or 'a' <= c <= 'z' or 'A' <= c <= 'Z'
         or 0xc0 <= c <= 0x2ff and c != 0xd7 and c != 0xf7
         or 0x370 <= c <= 0x1fff and c != 0x37e
         or 0x200c <= c <= 0x200d or 0x2070 <= c <= 0x218f or 0x2c00 <= c <= 0x2fef
         or 0x3001 <= c <= 0xd7ff or 0xf900 <= c <= 0xfdcf or 0xfdf0 <= c <= 0xfffc or 0x10000 <= c <= 0xeffff
 
-private fn goesOnInName(c: int) -> bool:
+fn goesOnInName(c: int) -> bool:
     return startsName(c) or c == '-' or c == '.' or '0' <= c <= '9' or c == 0xb7 or 0x300 <= c <= 0x36f or 0x203f <= c <= 0x2040
 
 # The character at a place, or None at the end and for bytes that are none.
-private fn charAt(s: Bytes, at: int) -> c: Option[utf8.Char]:
+fn charAt(s: Bytes, at: int) -> c: Option[utf8.Char]:
     ensure c is None or 0 < c.value.size and 0 <= at and at + c.value.size <= len(s)
     if at < 0 or at >= len(s):
         return None
@@ -54,14 +54,14 @@ private fn charAt(s: Bytes, at: int) -> c: Option[utf8.Char]:
         return None
     return Some(c)
 
-private fn nameEnd(s: Bytes, at: int) -> end: int:
+fn nameEnd(s: Bytes, at: int) -> end: int:
     decreases len(s) - at
     ensure end >= at
     c = charAt(s, at)
     return nameEnd(s, at + c.value.size) if c is Some and goesOnInName(c.value.value) else at
 
 # Where the name at a place ends, if there is one.
-private fn afterName(s: Bytes, at: int) -> end: Result[int, SyntaxError]:
+fn afterName(s: Bytes, at: int) -> end: Result[int, SyntaxError]:
     ensure end is Err or end.value > at
     c = charAt(s, at)
     if c is None or not startsName(c.value.value):
@@ -73,14 +73,14 @@ fn isName(s: Bytes) -> bool:
 
 # Text
 
-private type Read(value: Bytes, end: int)
+type Read(value: Bytes, end: int)
 
-private fn numberOf(digits: Bytes) -> Option[int]:
+fn numberOf(digits: Bytes) -> Option[int]:
     if digits[:1] != "x":
         return Some(strconv.number(digits)) if 0 < len(digits) <= 10 and strconv.isNumber(digits) else None
     return hexadecimal(digits[1:]) if 1 < len(digits) <= 11 else None
 
-private fn hexadecimal(s: Bytes) -> Option[int]:
+fn hexadecimal(s: Bytes) -> Option[int]:
     decreases len(s)
     if len(s) == 0:
         return Some(0)
@@ -88,7 +88,7 @@ private fn hexadecimal(s: Bytes) -> Option[int]:
     return Some(16 * try hexadecimal(s[:n]) + try hex.value(s[n]))
 
 # What stands for a character between "&" and ";".
-private fn meaning(name: Bytes) -> Option[Bytes]:
+fn meaning(name: Bytes) -> Option[Bytes]:
     if name == "lt":
         return Some("<")
     if name == "gt":
@@ -105,7 +105,7 @@ private fn meaning(name: Bytes) -> Option[Bytes]:
     return Some(utf8.encode(c)) if isChar(c) else None
 
 # at is the place of "&".
-private fn reference(s: Bytes, at: int) -> r: Result[Read, SyntaxError]:
+fn reference(s: Bytes, at: int) -> r: Result[Read, SyntaxError]:
     require 0 <= at < len(s)
     ensure r is Err or r.value.end > at + 1
     cut = strings.indexAny(s[at + 1:at + 14], ";")
@@ -116,12 +116,12 @@ private fn reference(s: Bytes, at: int) -> r: Result[Read, SyntaxError]:
     return Ok(Read(text.value, end + 1)) if text is Some else Err(SyntaxError(at))
 
 # A line may end with "\r\n" or "\r", and either means "\n".
-private fn afterBreak(s: Bytes, at: int) -> end: int:
+fn afterBreak(s: Bytes, at: int) -> end: int:
     ensure end > at
     return at + 2 if s[at:at + 2] == "\r\n" else at + 1
 
 # The text from at on, up to a "<" or the end.
-private fn textFrom(s: Bytes, at: int, done: Bytes) -> r: Result[Read, SyntaxError]:
+fn textFrom(s: Bytes, at: int, done: Bytes) -> r: Result[Read, SyntaxError]:
     decreases len(s) - at
     ensure r is Err or r.value.end >= at
     if at >= len(s) or s[at] == '<':
@@ -140,7 +140,7 @@ private fn textFrom(s: Bytes, at: int, done: Bytes) -> r: Result[Read, SyntaxErr
 
 # What an attribute says, up to the quote that began it. A break of the line or a
 # tab in it is a space.
-private fn quotedFrom(s: Bytes, at: int, quote: int, done: Bytes) -> r: Result[Read, SyntaxError]:
+fn quotedFrom(s: Bytes, at: int, quote: int, done: Bytes) -> r: Result[Read, SyntaxError]:
     decreases len(s) - at
     ensure r is Err or r.value.end > at
     if at >= len(s) or s[at] == '<':
@@ -160,7 +160,7 @@ private fn quotedFrom(s: Bytes, at: int, quote: int, done: Bytes) -> r: Result[R
     return quotedFrom(s, at + c.value.size, quote, done + s[at:at + c.value.size])
 
 # What stands from at on up to the text end, as in a comment.
-private fn plainFrom(s: Bytes, at: int, end: Bytes, done: Bytes) -> r: Result[Read, SyntaxError]:
+fn plainFrom(s: Bytes, at: int, end: Bytes, done: Bytes) -> r: Result[Read, SyntaxError]:
     decreases len(s) - at
     ensure r is Err or r.value.end >= at + len(end)
     if s[at:at + len(end)] == end:
@@ -174,7 +174,7 @@ private fn plainFrom(s: Bytes, at: int, end: Bytes, done: Bytes) -> r: Result[Re
 
 # Where a directive ends. open is how many "<" in it are not closed, and quote the
 # one that is open, or 0.
-private fn directiveEnd(s: Bytes, at: int, open: int, quote: int) -> r: Result[int, SyntaxError]:
+fn directiveEnd(s: Bytes, at: int, open: int, quote: int) -> r: Result[int, SyntaxError]:
     decreases len(s) - at
     ensure r is Err or r.value >= at
     c = charAt(s, at)
@@ -191,9 +191,9 @@ private fn directiveEnd(s: Bytes, at: int, open: int, quote: int) -> r: Result[i
 
 # Nodes
 
-private type Tag(name: Bytes, attributes: List[Attribute], isEmpty: bool, end: int)
+type Tag(name: Bytes, attributes: List[Attribute], isEmpty: bool, end: int)
 
-private fn attributesFrom(s: Bytes, name: Bytes, at: int, done: List[Attribute]) -> t: Result[Tag, SyntaxError]:
+fn attributesFrom(s: Bytes, name: Bytes, at: int, done: List[Attribute]) -> t: Result[Tag, SyntaxError]:
     decreases len(s) - at
     ensure t is Err or t.value.end > at
     next = afterSpaces(s, at)
@@ -215,10 +215,10 @@ private fn attributesFrom(s: Bytes, name: Bytes, at: int, done: List[Attribute])
         return Err(SyntaxError(next))
     return attributesFrom(s, name, value.end, done + [Attribute(s[next:end], value.value)])
 
-private type Nodes(nodes: List[Node], end: int)
+type Nodes(nodes: List[Node], end: int)
 
 # Text after other text is one with it.
-private fn withText(done: List[Node], text: Bytes) -> List[Node]:
+fn withText(done: List[Node], text: Bytes) -> List[Node]:
     if text == "":
         return done
     if len(done) > 0 and done[len(done) - 1] is Text:
@@ -226,7 +226,7 @@ private fn withText(done: List[Node], text: Bytes) -> List[Node]:
     return done + [Text(text)]
 
 # What stands from at on, up to a tag that closes or the end.
-private fn nodesFrom(s: Bytes, at: int, depth: int, done: List[Node]) -> r: Result[Nodes, SyntaxError]:
+fn nodesFrom(s: Bytes, at: int, depth: int, done: List[Node]) -> r: Result[Nodes, SyntaxError]:
     decreases len(s) - at, 1
     ensure r is Err or r.value.end >= at
     if at >= len(s) or s[at:at + 2] == "</":
@@ -256,7 +256,7 @@ private fn nodesFrom(s: Bytes, at: int, depth: int, done: List[Node]) -> r: Resu
     one = try elementAt(s, at, depth)
     return nodesFrom(s, one.end, depth, done + one.nodes)
 
-private fn elementAt(s: Bytes, at: int, depth: int) -> r: Result[Nodes, SyntaxError]:
+fn elementAt(s: Bytes, at: int, depth: int) -> r: Result[Nodes, SyntaxError]:
     decreases len(s) - at, 0
     ensure r is Err or r.value.end > at
     if depth <= 0:
@@ -272,7 +272,7 @@ private fn elementAt(s: Bytes, at: int, depth: int) -> r: Result[Nodes, SyntaxEr
         return Err(SyntaxError(inside.end))
     return Ok(Nodes([Element(tag.name, tag.attributes, inside.nodes)], close + 1))
 
-private fn isBlank(n: Node) -> bool:
+fn isBlank(n: Node) -> bool:
     return n is Text and all(isSpace(c) for c in n.value)
 
 # A document: one element, and comments, instructions and directives around it.
@@ -302,7 +302,7 @@ fn attribute(n: Node, name: Bytes) -> Option[Bytes]:
         case _:
             return None
 
-private fn attributeFrom(attributes: List[Attribute], name: Bytes, i: int) -> Option[Bytes]:
+fn attributeFrom(attributes: List[Attribute], name: Bytes, i: int) -> Option[Bytes]:
     decreases len(attributes) - i
     if i < 0 or i >= len(attributes):
         return None
@@ -327,7 +327,7 @@ fn textOf(n: Node) -> Bytes:
         case _:
             return ""
 
-private fn textsOf(nodes: List[Node], n: int) -> Bytes:
+fn textsOf(nodes: List[Node], n: int) -> Bytes:
     decreases size(nodes), n
     if n <= 0 or n > len(nodes):
         return ""
@@ -335,7 +335,7 @@ private fn textsOf(nodes: List[Node], n: int) -> Bytes:
 
 # Writing, without any spaces that are not in the nodes
 
-private fn inText(c: int) -> Bytes:
+fn inText(c: int) -> Bytes:
     if c == '<':
         return "&lt;"
     if c == '>':
@@ -346,7 +346,7 @@ private fn inText(c: int) -> Bytes:
         return "&#13;"
     return [c]
 
-private fn inAttribute(c: int) -> Bytes:
+fn inAttribute(c: int) -> Bytes:
     if c == '"':
         return "&quot;"
     if c == '\n':
@@ -355,11 +355,11 @@ private fn inAttribute(c: int) -> Bytes:
         return "&#9;"
     return inText(c)
 
-private fn escaped(s: Bytes, n: int) -> Bytes:
+fn escaped(s: Bytes, n: int) -> Bytes:
     decreases n
     return escaped(s, n - 1) + inText(s[n - 1]) if n > 0 else ""
 
-private fn escapedInQuotes(s: Bytes, n: int) -> Bytes:
+fn escapedInQuotes(s: Bytes, n: int) -> Bytes:
     decreases n
     return escapedInQuotes(s, n - 1) + inAttribute(s[n - 1]) if n > 0 else ""
 
@@ -367,14 +367,14 @@ private fn escapedInQuotes(s: Bytes, n: int) -> Bytes:
 fn escape(s: Bytes) -> Bytes:
     return escapedInQuotes(s, len(s))
 
-private fn attributesWritten(attributes: List[Attribute], n: int) -> Bytes:
+fn attributesWritten(attributes: List[Attribute], n: int) -> Bytes:
     decreases n
     if n <= 0:
         return ""
     a = attributes[n - 1]
     return attributesWritten(attributes, n - 1) + " " + a.name + "=\"" + escapedInQuotes(a.value, len(a.value)) + "\""
 
-private fn written(n: Node) -> Bytes:
+fn written(n: Node) -> Bytes:
     decreases size(n), 0
     match n:
         case Element(name, attributes, inside):
@@ -389,7 +389,7 @@ private fn written(n: Node) -> Bytes:
         case Directive(text):
             return "<!" + text + ">"
 
-private fn allWritten(nodes: List[Node], n: int) -> Bytes:
+fn allWritten(nodes: List[Node], n: int) -> Bytes:
     decreases size(nodes), n
     if n <= 0 or n > len(nodes):
         return ""
@@ -398,7 +398,7 @@ private fn allWritten(nodes: List[Node], n: int) -> Bytes:
 fn write(nodes: List[Node]) -> Bytes:
     return allWritten(nodes, len(nodes))
 
-private fn isText(s: Bytes) -> bool:
+fn isText(s: Bytes) -> bool:
     return utf8.isValid(s) and all(isChar(c) for c in utf8.chars(s))
 
 # Whether XML can hold a node, with at most depth levels.
@@ -421,7 +421,7 @@ fn isSound(n: Node, depth: int) -> bool:
         case Directive(text):
             return directiveEnd(text + ">", 0, 0, 0) == Ok(len(text)) and text[:2] != "--" and text[:7] != "[CDATA["
 
-law comesBack(document: List[Node]):
+pub law comesBack(document: List[Node]):
     require isDocument(document) and all(isSound(n, deepest) for n in document) and len(write(document)) < 0x1000000000000
     ensure read(write(document)) == Ok(document)
 
@@ -429,10 +429,10 @@ law comesBack(document: List[Node]):
 
 # What prefixes stand for at a place in a document. Of two for the same prefix the
 # last one counts, and "" is for elements without a prefix.
-type Scope(spaces: List[Attribute])
+pub type Scope(spaces: List[Attribute])
 
 # A name together with the address that says whose it is, or "".
-type FullName(space: Bytes, name: Bytes)
+pub type FullName(space: Bytes, name: Bytes)
 
 # What holds around the whole document.
 fn outermost() -> Scope:
@@ -442,7 +442,7 @@ fn outermost() -> Scope:
 fn inner(s: Scope, attributes: List[Attribute]) -> Scope:
     return Scope(s.spaces + declared(attributes, len(attributes)))
 
-private fn declared(attributes: List[Attribute], n: int) -> List[Attribute]:
+fn declared(attributes: List[Attribute], n: int) -> List[Attribute]:
     decreases n
     require n <= len(attributes)
     if n <= 0:
@@ -454,7 +454,7 @@ private fn declared(attributes: List[Attribute], n: int) -> List[Attribute]:
         return declared(attributes, n - 1) + [Attribute(a.name[6:], a.value)]
     return declared(attributes, n - 1)
 
-private fn spaceOf(spaces: List[Attribute], prefix: Bytes, n: int) -> Option[Bytes]:
+fn spaceOf(spaces: List[Attribute], prefix: Bytes, n: int) -> Option[Bytes]:
     decreases n
     require n <= len(spaces)
     if n <= 0:
@@ -474,9 +474,9 @@ fn elementName(s: Scope, name: Bytes) -> Option[FullName]:
 fn attributeName(s: Scope, name: Bytes) -> Option[FullName]:
     return withPrefix(s, name) if strings.contains(name, ":") else Some(FullName("", name))
 
-private fn first(space: Option[Bytes]) -> Bytes:
+fn first(space: Option[Bytes]) -> Bytes:
     return space.value if space is Some else ""
 
-private fn withPrefix(s: Scope, name: Bytes) -> Option[FullName]:
+fn withPrefix(s: Scope, name: Bytes) -> Option[FullName]:
     c = try strings.cut(name, ":")
     return Some(FullName(try spaceOf(s.spaces, c.before, len(s.spaces)), c.after))

@@ -54,7 +54,7 @@ impl f(id: int) -> Bytes:
             out.push('\n')
             sayGroup(mut out, user.groupWithId(u.group))
         case Err(why):
-            return errors.text(why).own()
+            return errors.text(why).clone()
     say(mut out, user.withId(id))
     say(mut out, user.find("nobody of this name"))
     sayGroup(mut out, user.findGroup("daemon"))

@@ -260,8 +260,8 @@ fn turned(w: u64, n: int) -> u64:
     return w >> n | (w << 64 - n) % ` + randomWord + `
 fn keyIf(on: bool) -> Bytes:
     if on:
-        return "key".own()
-    return "desc".own()
+        return "key".clone()
+    return "desc".clone()
 fn half(n: int) -> int:
     return (n >> 7 | (n << 25) % 0x100000000) % 0x100000000
 `)
@@ -824,7 +824,7 @@ func (g *random) value(kind string, depth int) string {
 		if g.Intn(3) == 0 {
 			return "keyIf(" + g.truth(1) + ")"
 		}
-		return pickOf(g, `"a1 b,c".own()`, `"key".own()`, `"desc".own()`, `"".own()`, `"the quick brown fox, 0123456789 and ABC".own()`)
+		return pickOf(g, `"a1 b,c".clone()`, `"key".clone()`, `"desc".clone()`, `"".clone()`, `"the quick brown fox, 0123456789 and ABC".clone()`)
 	case "Point":
 		if ok {
 			return old.name

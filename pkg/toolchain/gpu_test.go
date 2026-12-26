@@ -28,7 +28,7 @@ fn show(mut out: Bytes, p: image.Image, x: int, y: int):
             out.push(' ')
         out.push(';')
 
-fn lines(mut out: Bytes, r: Result[Nothing, gpu.Problem]):
+fn lines(mut out: Bytes, r: Result[Void, gpu.Problem]):
     match r:
         case Ok:
             out.append("ok")
@@ -45,11 +45,11 @@ fn lines(mut out: Bytes, r: Result[Nothing, gpu.Problem]):
                     out.append(text)
     out.push('\n')
 
-fn wrong(g: gpu.Gpu, text: Bytes, vertex: Bytes) -> Result[Nothing, gpu.Problem]:
+fn wrong(g: gpu.Gpu, text: Bytes, vertex: Bytes) -> Result[Void, gpu.Problem]:
     _ = try g.shader(text, vertex, "paint")
     return Ok
 
-fn draws(mut out: Bytes) -> Result[Nothing, gpu.Problem]:
+fn draws(mut out: Bytes) -> Result[Void, gpu.Problem]:
     g = try gpu.open()
     s = try g.shader(source, "place", "paint")
     v = try g.vertices(gpu.floats([-0.5, -0.5, 0.5, -0.5, 0.0, 0.5, -1.0, -1.0, 1.0, -1.0, -1.0, 1.0]), 8)
@@ -117,7 +117,7 @@ fn onWindow() -> Result[bool, gpu.Problem]:
                         pass
             return Ok(shown)
 
-fn aside() -> Result[Nothing, gpu.Problem]:
+fn aside() -> Result[Void, gpu.Problem]:
     _ = try gpu.open()
     return Ok
 

@@ -22,7 +22,7 @@ impl isKey(words: List[Word], at: int, key: Bytes) -> bool:
 
 impl f(n: int) -> int:
     last = "asc" if n == 0 else "desc" if n == 1 else "x"
-    words = [Bare("key".own()), Bare("key".own()), Bare(last.own())]
+    words = [Bare("key".clone()), Bare("key".clone()), Bare(last.clone())]
     if isKey(words, 0, "KEY") and isKey(words, 1, "KEY"):
         down = isKey(words, 2, "DESC")
         if down or isKey(words, 2, "ASC"):

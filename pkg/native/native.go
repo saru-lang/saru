@@ -25,8 +25,6 @@ type Compiler struct {
 	texts map[string]string
 	order []string
 	names int // that Unique gave
-	// Crewed says that the program may have several threads.
-	Crewed bool
 	// HasCoroutines says that the program has coroutines, and room how much of
 	// the stack each function needs.
 	HasCoroutines bool
@@ -106,8 +104,6 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 	for _, sym := range []string{deep, ".fail", ".again"} {
 		c.harms[sym] = 0
 	}
-	// A channel brings the scheduler, and so its threads, even if nothing is started.
-	c.Crewed = c.HasCoroutines || hasCrew(funcs)
 	c.Processor = processor(c, funcs)
 	c.start()
 	funcs, inner := c.ordered(funcs)

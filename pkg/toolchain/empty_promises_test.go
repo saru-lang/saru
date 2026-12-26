@@ -14,7 +14,7 @@ fn new() -> Store:
 `
 
 const forgetful = `
-    self = Store(%s)
+    represents Store(%s)
 
     impl save(mut self, x: int):
         proof:
@@ -28,13 +28,13 @@ impl new() -> Store:
     return Store.start()
 `
 
-const inner = `type Inner(proof items: List[int])
+const inner = `type Inner(ghost items: List[int])
 
-struct Inner:
+impl Inner:
     used: int
-    proof items: List[int]
+    ghost items: List[int]
 
-    self = Inner(self.items)
+    represents Inner(self.items)
 
     fn start() -> Inner:
         ensure result == Inner([])
@@ -45,10 +45,10 @@ struct Inner:
         proof:
             self.items = self.items + [x]
 
-struct Store:
+impl Store:
     inner: Inner
 
-    self = Store(self.inner.items)
+    represents Store(self.inner.items)
 
     impl save(mut self, x: int):
         self.inner.note(x)
@@ -66,24 +66,24 @@ impl new() -> Store:
 func TestPromisesThatSayNothing(t *testing.T) {
 	spec := func(fields string) string { return strings.Replace(store, "%s", fields, 1) }
 	code := func(fields, means, first string) string {
-		return "struct Store:\n" + fields + strings.Replace(strings.Replace(forgetful, "%s", means, 1), "%s", first, 1)
+		return "impl Store:\n" + fields + strings.Replace(strings.Replace(forgetful, "%s", means, 1), "%s", first, 1)
 	}
 	sleeps := "use std.time\n\nimpl answer() -> int:\n    while true:\n        woke = time.sleep(1000)\n        if woke is Ok and woke is Err:\n            return 0\n"
 	for _, c := range []struct{ name, spec, code, refused string }{
 		{"a field that no code holds",
-			spec("items: List[int]"), code("    used: int\n    proof items: List[int]\n", "self.items", "0, []"), "proof-field"},
+			spec("items: List[int]"), code("    used: int\n    ghost items: List[int]\n", "self.items", "0, []"), "ghost-field"},
 		{"the same, and the type says so",
-			spec("proof items: List[int]"), code("    used: int\n    proof items: List[int]\n", "self.items", "0, []"), ""},
+			spec("ghost items: List[int]"), code("    used: int\n    ghost items: List[int]\n", "self.items", "0, []"), ""},
 		{"a field that no code holds, in a struct with the fields of its type",
-			spec("items: List[int]"), "struct Store:\n    proof items: List[int]\n" + strings.Replace(strings.Replace(forgetful, "    self = Store(%s)\n\n", "", 1), "%s", "[]", 1), "proof-field"},
+			spec("items: List[int]"), "impl Store:\n    ghost items: List[int]\n" + strings.Replace(strings.Replace(forgetful, "    represents Store(%s)\n\n", "", 1), "%s", "[]", 1), "ghost-field"},
 		{"a field that a type of the code hides",
-			spec("items: List[int]"), inner, "proof-field"},
+			spec("items: List[int]"), inner, "ghost-field"},
 		{"a field that a function of the code hides",
 			spec("items: List[int]"), "fn same(xs: List[int]) -> List[int]:\n    return xs\n\n" +
-				code("    used: int\n    proof items: List[int]\n", "same(self.items)", "0, []"), "proof-field"},
+				code("    used: int\n    ghost items: List[int]\n", "same(self.items)", "0, []"), "ghost-field"},
 		{"a list of values whose type says so",
 			"use std.crypto.sha256\n\ntype Pool(hashes: List[sha256.Hash], n: int)\n\nfn new() -> Pool:\n    ensure result == Pool([], 0)\n",
-			"use std.crypto.sha256\n\nstruct Pool:\n    kept: List[sha256.Hash]\n    many: int\n\n    self = Pool(self.kept, self.many)\n\n    fn start() -> Pool:\n        ensure result == Pool([], 0)\n        return Pool([], 0)\n\nimpl new() -> Pool:\n    return Pool.start()\n", ""},
+			"use std.crypto.sha256\n\nimpl Pool:\n    kept: List[sha256.Hash]\n    many: int\n\n    represents Pool(self.kept, self.many)\n\n    fn start() -> Pool:\n        ensure result == Pool([], 0)\n        return Pool([], 0)\n\nimpl new() -> Pool:\n    return Pool.start()\n", ""},
 		{"a function that sleeps for ever",
 			"fn answer() -> int:\n    ensure result == 42 and result == 43\n", sleeps, "never-returns"},
 		{"one that calls such a function",
@@ -96,7 +96,7 @@ func TestPromisesThatSayNothing(t *testing.T) {
 		{"a law about nothing",
 			"law odd(x: int):\n    require x > 5 and x < 3\n    ensure x == 100\n", "proof odd(x: int):\n    pass\n", "unmet-require"},
 		{"a lemma about what cannot be",
-			"fn one() -> int:\n    return 1\n", "proof odd(x: int):\n    require x > 5 and x < 3\n    ensure false\n    pass\n", ""},
+			"fn one() -> int:\n    return 1\n", "lemma odd(x: int):\n    require x > 5 and x < 3\n    ensure false\n    pass\n", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

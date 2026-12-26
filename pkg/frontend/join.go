@@ -8,7 +8,7 @@ import (
 	"github.com/saru-lang/saru/pkg/core"
 )
 
-// stored ends the internal name of a struct that has other fields than the
+// stored ends the internal name of an impl that has other fields than the
 // type it stores. No program text can spell it, and no message shows it.
 const stored = core.Stored
 
@@ -23,11 +23,63 @@ func cutLast(name string) (before, after string, ok bool) {
 }
 
 // join brings together what the files of a module say of one name: a type and
-// its struct, a fn and its impl, a law and its proof.
+// its impl, a fn and its impl, a law and its proof.
 func (m *module) join() {
+	m.export()
 	m.joinTypes()
 	m.joinFns()
 	m.clear()
+}
+
+// export settles which names other modules can use. The mark stands where the
+// thing is: before an impl, if there is one to use, or else in the file with the
+// promises.
+func (m *module) export() {
+	for name := range m.pubs {
+		m.open[name] = true
+	}
+	twice := func(name, thing string) {
+		if at, ok := m.pubs[name]; ok {
+			core.Fail(at, "syntax", "other modules use %s as its impl has it, so pub stands there: pub impl %s", thing, name)
+		}
+	}
+	for _, d := range m.machine {
+		_, declared := m.open[d.Name]
+		switch {
+		case !d.stores:
+		case d.public && !declared:
+			core.Fail(d.Pos, "unknown-type", "pub impl %s needs a promise: declare type %s in %s", d.Name, d.Name, specFile)
+		case d.public && d.bare:
+			core.Fail(d.Pos, "syntax", "%s is stored as it is declared, so pub stands there: pub type %s", d.Name, d.Name)
+		case d.public:
+			twice(d.Name, d.Name)
+			m.open[d.Name] = true
+		case !d.bare:
+			twice(d.Name, d.Name)
+		}
+	}
+	for _, f := range m.contracts {
+		twice(f.Name, "what "+f.Name+" does")
+	}
+	for _, f := range m.fns {
+		if _, ok := m.pubs[f.Name]; ok && f.Extern {
+			m.runs[f.Name] = true
+		}
+		if !f.public {
+			continue
+		}
+		if _, declared := m.open[f.Name]; !declared && !m.promised(f) {
+			core.Fail(f.Pos, "unknown-spec", "pub impl %s needs a promise: declare fn %s in %s", f.Name, f.Name, specFile)
+		}
+		twice(f.Name, f.Name)
+		if f.Self != "" && !m.open[f.Self] {
+			core.Fail(f.Pos, "private", "whoever uses %s has to know %s, so that needs pub as well", f.Name, f.Self)
+		}
+		m.open[f.Name], m.runs[f.Name] = true, true
+	}
+	for name, of := range m.cases {
+		m.open[name] = m.open[of]
+	}
 }
 
 // clear requires that those who call a function of the module can name all that
@@ -35,7 +87,7 @@ func (m *module) join() {
 func (m *module) clear() {
 	need := func(of string, pos core.Pos, name string) {
 		if public, ok := m.open[name]; ok && !public {
-			core.Fail(pos, "private", "whoever uses %s has to know %s, so that cannot be private", of, name)
+			core.Fail(pos, "private", "whoever uses %s has to know %s, so that needs pub as well", of, name)
 		}
 	}
 	var types func(of string, pos core.Pos, t *core.Type)
@@ -138,10 +190,10 @@ func (m *module) joinTypes() {
 		}
 		d := types[s.Name]
 		if d == nil {
-			core.Fail(s.Pos, "unknown-type", "struct %s says how a type is stored, but there is no type %s", s.Name, s.Name)
+			core.Fail(s.Pos, "unknown-type", "impl %s says how a type is stored, but there is no type %s", s.Name, s.Name)
 		}
 		if seen[s.Name] {
-			core.Fail(s.Pos, "duplicate", "struct %s is declared twice", s.Name)
+			core.Fail(s.Pos, "duplicate", "impl %s is declared twice", s.Name)
 		}
 		seen[s.Name] = true
 		switch {
@@ -149,10 +201,15 @@ func (m *module) joinTypes() {
 			gone[s] = true
 			d.implements, d.Always = append(d.implements, s.implements...), append(d.Always, s.Always...)
 		case s.Model != nil:
+			for _, f := range s.Machine[0].Fields {
+				if !f.Private {
+					core.Fail(s.Pos, "syntax", "%s stands for something else than it stores, so only its methods know its field %s, and that cannot have pub", s.Name, f.Name)
+				}
+			}
 			s.implements = append(slices.Clone(d.implements), s.implements...)
 			m.apart(s)
 			// What always holds of the values of the type holds of what the
-			// struct stands for.
+			// impl stands for.
 			for _, x := range d.Always {
 				s.Always = append(s.Always, inPlaceOfSelf(duplicate(x), s.Model))
 			}
@@ -166,7 +223,7 @@ func (m *module) joinTypes() {
 				}
 			}
 		case d.alias != nil:
-			core.Fail(s.Pos, "syntax", "struct %s needs a line self = ... that says which value it stands for", s.Name)
+			core.Fail(s.Pos, "syntax", "impl %s needs a line represents ... that says which value it stands for", s.Name)
 		default:
 			gone[d] = true
 			s.implements, s.Always = append(d.implements, s.implements...), append(d.Always, s.Always...)
@@ -184,24 +241,21 @@ func (m *module) joinTypes() {
 	}
 	for _, d := range m.logic {
 		if d.alias != nil && len(d.Always) > 0 {
-			core.Fail(d.Pos, "unknown-type", "%s needs a struct for which its invariant holds", d.Name)
+			core.Fail(d.Pos, "unknown-type", "%s needs an impl for which its invariant holds", d.Name)
 		}
 		if d.alias != nil && len(d.implements) > 0 && !seen[d.Name] {
-			core.Fail(d.Pos, "unknown-type", "%s needs a struct to implement %s", d.Name, d.implements[0].text)
+			core.Fail(d.Pos, "unknown-type", "%s needs an impl to implement %s", d.Name, d.implements[0].text)
 		}
 	}
 	m.machine = slices.DeleteFunc(m.machine, func(d *typeDecl) bool { return gone[d] })
 }
 
-// apart gives a struct with fields of its own a name of its own, because
+// apart gives an impl with fields of its own a name of its own, because
 // specifications take its type for something else.
 func (m *module) apart(s *typeDecl) {
 	old := s.Name
 	s.Name += stored
 	s.Machine[0].Name = s.Name
-	for i := range s.Machine[0].Fields {
-		s.Machine[0].Fields[i].Private = true
-	}
 	for _, f := range m.fns {
 		if f.Self != old || !f.stores {
 			continue
@@ -259,6 +313,12 @@ func (m *module) joinFns() {
 	for _, f := range m.fns {
 		s := specs[f.Name]
 		if f.Proof {
+			switch law := s != nil && s.Law; {
+			case law && f.lemma:
+				core.Fail(f.Pos, "syntax", "%s is a law, so what shows it is a proof: write proof %s", f.Name, f.Name)
+			case !law && !f.lemma && f.Self == "":
+				core.Fail(f.Pos, "syntax", "there is no law %s for this to prove; write lemma %s for what only other proofs use", f.Name, f.Name)
+			}
 			if s != nil && s.Law {
 				f.implements = &token{text: f.Name, pos: f.Pos}
 				shown[f.Name] = true
@@ -273,6 +333,9 @@ func (m *module) joinFns() {
 			of = fns[strings.Replace(f.Name, stored, "", 1)]
 		}
 		promise := contracts[strings.Replace(f.Name, stored, "", 1)]
+		if f.echoes {
+			f.echo(of)
+		}
 		switch {
 		case promise != nil:
 			f.carry(promise)
@@ -331,6 +394,18 @@ func (m *module) joinFns() {
 	m.fns = slices.DeleteFunc(m.fns, func(f *fnDecl) bool { return gone[f] })
 }
 
+// echo gives an impl without a body what the promise says as its code.
+func (f *fnDecl) echo(of *fnDecl) {
+	name := strings.ReplaceAll(f.Name, stored, "")
+	if of == nil || !of.spec || of.pure == nil {
+		core.Fail(f.Pos, "syntax", "impl %s needs a body, because no promise says what it gives", name)
+	}
+	if !f.public {
+		core.Fail(f.Pos, "syntax", "impl %s without a body is there for code of other modules, so it has pub; the module itself can call %s without it", name, name)
+	}
+	f.Body, f.Decreases = repeated(of.Body), duplicates(of.Decreases)
+}
+
 // adds refuses an impl that works for fewer inputs than its promise says.
 func (f *fnDecl) adds() {
 	if len(f.Requires) > 0 {
@@ -367,7 +442,7 @@ const (
 	asItIs          // just like it says
 )
 
-// storable finds how the values of each type without a struct are stored. If a
+// storable finds how the values of each type without an impl are stored. If a
 // part stands for something else, so does the whole: then the type gets a twin
 // for code that runs, which holds the parts as they are stored. There is no
 // storage at all if a value would contain itself, or lists of itself beside a
@@ -543,7 +618,7 @@ func (c *checker) storable(mods []*module) {
 			e.machine = nil
 			d.mod.machine = slices.DeleteFunc(d.mod.machine, func(x *typeDecl) bool { return x == d })
 			if len(d.implements)+len(d.Always) > 0 {
-				core.Fail(d.Pos, "unknown-type", "nothing says how %s is stored: it contains itself, directly or beside values that have a struct with other fields; so it needs a struct with fields of its own", d.Name)
+				core.Fail(d.Pos, "unknown-type", "nothing says how %s is stored: it contains itself, directly or beside values that have an impl with other fields; so it needs an impl with fields of its own", d.Name)
 			}
 		}
 	}
@@ -587,12 +662,12 @@ func (c *checker) standsFor(m made, d *core.TypeDecl, t *core.Type) *core.Expr {
 	}
 	out := c.piecewise(d, t, c.instance(d.Pos, of.twin, meant, false))
 	if out == nil {
-		// A part whose struct says what it stands for may keep an argument as
+		// A part whose impl says what it stands for may keep an argument as
 		// it is stored.
 		out = c.piecewise(d, t, c.instance(d.Pos, of.twin, kept, false))
 	}
 	if out == nil {
-		core.Fail(d.Pos, "unknown-type", "nothing says how %s is stored, so it needs a struct with fields of its own", d.Name)
+		core.Fail(d.Pos, "unknown-type", "nothing says how %s is stored, so it needs an impl with fields of its own", d.Name)
 	}
 	return out
 }
@@ -608,9 +683,9 @@ func (c *checker) methodOf(e *typeEntry, name string) *fnDecl {
 	return c.fns[e.machine.twin.name+"."+name]
 }
 
-// selves lets a struct with fields of its own implement an interface with what
+// selves lets an impl with fields of its own implement an interface with what
 // its type says in the promises: there a method speaks of the value that the
-// struct stands for. An interface knows values only as they are stored, so that
+// impl stands for. An interface knows values only as they are stored, so that
 // is what the parameters of its laws are.
 func (c *checker) selves(mods []*module) {
 	for _, m := range mods {
@@ -741,10 +816,10 @@ func (c *checker) definable(mods []*module) {
 	var plain func(m *module, e *core.Expr) bool
 	plain = func(m *module, e *core.Expr) bool {
 		switch e.Kind {
-		case core.Spread, core.Start, core.Channel:
+		case core.Start, core.Channel:
 			return false
 		case core.Call:
-			// A struct with fields of its own is made by code only.
+			// An impl with fields of its own is made by code only.
 			if v, made := c.variants[m.full(e.Name)+stored]; made && !v.of.twins() || !means(m, e.Name) {
 				return false
 			}

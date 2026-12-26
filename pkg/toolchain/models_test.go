@@ -25,10 +25,10 @@ func TestInvariantOfWhatATypeStandsFor(t *testing.T) {
 fn room(f: Few) -> int:
     ensure 0 <= result <= 3
 `
-	const code = `struct Few:
+	const code = `impl Few:
     items: List[int]
 
-    self = self.items
+    represents self.items
 
     impl new() -> Few:
         return Few([])
@@ -85,11 +85,11 @@ impl zeros(xs: List[int]) -> List[int]:
         out.push(0)
     return out
 
-proof oneMore[T](a: List[T], e: T, b: List[T]):
+lemma oneMore[T](a: List[T], e: T, b: List[T]):
     ensure [x for x in a + [e] if x in b] == [x for x in a if x in b] + ([e] if e in b else [])
 
 # The x of the nameless function is not the x of the list.
-proof apart(xs: List[int], ys: List[int]):
+lemma apart(xs: List[int], ys: List[int]):
     ensure slices.filter(xs, fn(y) = all(x != y for x in ys)) == [y for y in xs if all(z != y for z in ys)]
 `
 	if r := check(t, map[string]string{"spec.sa": spec, "a.sa": code}); !r.OK {
@@ -365,7 +365,7 @@ impl kept(s: Bytes) -> Bytes:
         begun = w
     match w.write(s):
         case Err(_):
-            return "x".own()
+            return "x".clone()
         case Ok:
             pass
     proof:
@@ -373,7 +373,7 @@ impl kept(s: Bytes) -> Bytes:
         before = acts
     match w.flush():
         case Err(_):
-            return "x".own()
+            return "x".clone()
         case Ok:
             pass
     proof:
@@ -394,7 +394,7 @@ impl kept(s: Bytes) -> Bytes:
                 assert got + "" == got
             return got
         case Err(_):
-            return "x".own()
+            return "x".clone()
 `
 	if r := check(t, map[string]string{"spec.sa": spec, "a.sa": code}); !r.OK {
 		t.Fatal(r.Diagnostics)
@@ -414,19 +414,19 @@ func TestTheTypeThatIsPromised(t *testing.T) {
 type Many = List[int]
 
 `
-	const code = `struct Few:
+	const code = `impl Few:
     items: List[int]
 
-    self = self.items
+    represents self.items
 
     fn new() -> Few:
         ensure result == [1]
         return Few([1])
 
-struct Many:
+impl Many:
     items: List[int]
 
-    self = self.items
+    represents self.items
 
     fn new() -> Many:
         ensure result == [1, 2, 3, 4, 5]

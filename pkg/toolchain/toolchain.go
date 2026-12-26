@@ -45,11 +45,6 @@ type Result struct {
 	// Reminder says that the files have not the layout or the order that Format
 	// gives them, which is no mistake.
 	Reminder string `json:"reminder,omitempty"`
-	// Unmade names the public functions that only promises and proofs can use,
-	// which is a mistake if programs are meant to call them. A package that is a
-	// program itself has none.
-	Unmade []string `json:"unmade,omitempty"`
-
 	// Waits names the promised functions of the package that may wait for ever
 	// in a loop of its own, so that what they promise may never come.
 	Waits []Wait `json:"waits,omitempty"`
@@ -189,9 +184,6 @@ func CheckWith(dir string, o Options) (*Result, error) {
 		r.Reminder = remind(root.Files)
 		r.Waits = unending(prog)
 		r.Unsaid = unsaid(prog)
-		if prog.Main == nil {
-			r.Unmade = frontend.Unmade(root, std.Module)
-		}
 	}
 	return r, nil
 }

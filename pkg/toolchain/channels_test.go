@@ -435,7 +435,7 @@ impl lonely(n: int) -> int:
     for i in range(n):
         reply, back = channel[List[int]](1)
         _ = reply.send([i, i, i], 0)
-        _ = out.send(Letter(reply, "never read".own()), 0)
+        _ = out.send(Letter(reply, "never read".clone()), 0)
         got = told(back)
         none = told(back)
         if 0 <= sum <= 1000000 and 0 <= got <= 3 and none == 0:
@@ -457,7 +457,7 @@ func TestChannelsWithoutCoroutines(t *testing.T) {
 // A channel is closed when all twins of an end are given up, and not before.
 func TestTwins(t *testing.T) {
 	const code = `
-fn told(r: Result[Nothing, errors.Problem]) -> int:
+fn told(r: Result[Void, errors.Problem]) -> int:
     return 1 if r is Ok else 2
 
 fn next(inbox: Receiver[int]) -> int:
@@ -469,16 +469,16 @@ fn next(inbox: Receiver[int]) -> int:
 
 impl twins(n: int) -> int:
     out, inbox = channel[int](4)
-    other = out.twin()
+    other = out.clone()
     out.close()
     a = told(other.send(n))
-    late = inbox.twin()
+    late = inbox.clone()
     inbox.close()
     b = next(late)
     other.close()
     c = next(late)
     more, last = channel[int](4)
-    copy = last.twin()
+    copy = last.clone()
     last.close()
     d = told(more.send(n))
     copy.close()

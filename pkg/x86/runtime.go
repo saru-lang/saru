@@ -197,9 +197,8 @@ func (c *compiler) Fold(d, n, m reg) {
 // All that a thread reads is in the order in which others wrote it, so Observe
 // is a load like any other. A store may wait until after the loads that follow
 // it, and Release must not, so it is an exchange.
-func (c *compiler) Observe(d, from reg)     { c.Ldr(d, from, 0) }
-func (c *compiler) ObserveHalf(d, from reg) { c.op(0, 0x8B, home(d), at(home(from), 0)) }
-func (c *compiler) Release(x, to reg)       { c.release(x, at(home(to), 0)) }
+func (c *compiler) Observe(d, from reg) { c.Ldr(d, from, 0) }
+func (c *compiler) Release(x, to reg)   { c.release(x, at(home(to), 0)) }
 
 func (c *compiler) release(x reg, to arg) {
 	if x == zero {

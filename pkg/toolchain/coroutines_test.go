@@ -147,16 +147,6 @@ fn f() -> int:
     ts.clear()
     xs.push(1)
     return len(xs)`,
-		"spawn is a name": `
-fn spawn(n: int) -> int:
-    ensure result == n
-    return n
-fn f(spawn: int) -> int:
-    ensure result == spawn
-    return spawn
-fn g() -> int:
-    t = spawn spawn(3)
-    return spawn(t.wait())`,
 		"a coroutine that may fail": `
 fn f() -> int:
     ensure result == 9 or result == 0
@@ -290,13 +280,13 @@ fn f():
     _ = spawn total(v)
     xs.clear() #!`, "lent", ""},
 		{"a field", `fn f():
-    mut n = Named("a".own(), 1)
+    mut n = Named("a".clone(), 1)
     _ = spawn sizeOf(n.name)
-    n.name = "b".own() #!
+    n.name = "b".clone() #!
 fn sizeOf(b: Bytes) -> int:
     return len(b)`, "lent", ""},
 		{"a record", `fn f():
-    mut n = Named("a".own(), 1)
+    mut n = Named("a".clone(), 1)
     _ = spawn sizeOf(n)
     n.n = 2 #!
 fn sizeOf(n: Named) -> int:
@@ -377,7 +367,7 @@ fn f():
 fn f(xs: List[int]):
     _ = spawn part(xs) #!`, "coroutine", "gives a view"},
 		{"no call", `fn f(x: int):
-    _ = spawn (x + 1)`, "unknown-name", ""},
+    _ = spawn x + 1`, "coroutine", "before a call"},
 		{"a wait that starts", `fn f():
     t = spawn square(1)
     _ = spawn t.wait() #!`, "coroutine", "before a call"},
@@ -449,7 +439,7 @@ fn answer(j: Job):
     _ = j.back.send(j.n)
 fn f(out: Sender[int]):
     for i in range(3):
-        spawn answer(Job(i, out.twin())) #!`, "coroutine", "name the coroutine"},
+        spawn answer(Job(i, out.clone())) #!`, "coroutine", "name the coroutine"},
 		{"one that sends after a loop that waits", `fn feed(out: Sender[int]):
     _ = out.send(1)
 fn f(inbox: Receiver[int], out: Sender[int]):
@@ -464,7 +454,7 @@ fn f(inbox: Receiver[int], out: Sender[int]):
 		{"a Result as if it was the value", `fn f() -> int:
     t = spawn square(2)
     return t.result()`, "type", ""},
-		{"in a proof", `proof f(x: int):
+		{"in a proof", `lemma f(x: int):
     ensure x == x
     assert spawn square(1) == 1`, "ghost", ""},
 	} {
@@ -545,7 +535,7 @@ type Real(n: int) implements Odd:
     fn go(self) -> int:
         return stops()
 type Same(n: int)
-struct Same:
+impl Same:
     n: int
     fn receive(self) -> Option[int]:
         return Some(1)
