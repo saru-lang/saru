@@ -1,4 +1,4 @@
-# What the method text of a Time and of a Duration gives is a string.
+# What is written of a moment and of a length of time is text.
 
 use std::strconv
 
@@ -15,11 +15,8 @@ lemma paddedIsText(n: int, width: int):
         assert '0' <= '0' + n % 10 <= '9'
     string.asciiIsText(padded(n, width))
 
-proof rfc3339IsText(m: Moment):
-    momentIsText(m)
-
 lemma momentIsText(m: Moment):
-    ensure string.isText(formatRfc3339(m))
+    ensure string.isText(rfc3339(m))
     paddedIsText(m.date.year, 4)
     paddedIsText(m.date.month, 2)
     paddedIsText(m.date.day, 2)
@@ -35,11 +32,7 @@ lemma momentIsText(m: Moment):
     joinTexts(a, b)
     joinTexts(a + b, fraction(m.nanos))
     joinTexts(a + b + fraction(m.nanos), offsetText(m.offset // minute))
-    assert formatRfc3339(m) == a + b + fraction(m.nanos) + offsetText(m.offset // minute)
-
-lemma timeIsText(t: Time):
-    ensure string.isText(formatTime(t))
-    momentIsText(moment(t, zero))
+    assert rfc3339(m) == a + b + fraction(m.nanos) + offsetText(m.offset // minute)
 
 lemma fractionIsText(nanos: int):
     ensure string.isText(fraction(nanos))
@@ -62,7 +55,7 @@ lemma offsetIsText(offset: int):
         string.asciiIsText(sign + padded(size // 60, 2) + ":" + padded(size % 60, 2))
 
 lemma durationIsText(d: Duration):
-    ensure string.isText(formatDuration(d))
+    ensure string.isText(durationText(d))
     lengthIsText(d.nanos)
     lengthIsText(-d.nanos)
     assert string.isText("-")
@@ -104,3 +97,189 @@ lemma zerosAreText(n: int, width: int):
     paddedIsText(n, width)
     if width > 1 and n % 10 == 0:
         zerosAreText(n // 10, width - 1)
+
+# A layout that is text gives text, because only bytes of ASCII begin a piece.
+lemma layoutIsText(m: Moment, layout: bytes, i: int):
+    require isMoment(m) and 0 <= i <= len(layout) and string.isText(layout[i:])
+    ensure string.isText(formatFrom(m, layout, i))
+    decreases len(layout) - i
+    if i == len(layout):
+        assert string.isText("")
+    elif layout[i] < 0x80:
+        piece = pieceAt(layout, i)
+        next = i + len(piece)
+        pieceIsAscii(layout, i)
+        string.asciiIsText(piece)
+        assert piece + layout[next:] == layout[i:]
+        string.joinedIsText(piece, layout[next:])
+        shownIsText(m, piece)
+        layoutIsText(m, layout, next)
+        joinTexts(shown(m, piece), formatFrom(m, layout, next))
+    else:
+        next = highEnd(layout, i)
+        rest = layout[i:]
+        assert next < len(layout) implies rest[next - i] == layout[next]
+        string.cutIsText(rest, next - i)
+        assert rest[:next - i] == layout[i:next] and rest[next - i:] == layout[next:]
+        highStays(m, layout, i, next)
+        layoutIsText(m, layout, next)
+        joinTexts(layout[i:next], formatFrom(m, layout, next))
+
+lemma pieceIsAscii(layout: bytes, i: int):
+    require 0 <= i < len(layout) and 0 <= layout[i] < 0x80
+    ensure all(0 <= c < 0x80 for c in pieceAt(layout, i))
+    longestIsAscii(layout, i, [layout[i]], len(pieces()))
+
+lemma longestIsAscii(layout: bytes, i: int, best: bytes, n: int):
+    require n <= len(pieces()) and all(0 <= c < 0x80 for c in best)
+    ensure all(0 <= c < 0x80 for c in longestPiece(layout, i, best, n))
+    decreases n
+    if n > 0:
+        assert all(all(0 <= c < 0x80 for c in pieces()[k]) for k in range(len(pieces())))
+        p = pieces()[n - 1]
+        longestIsAscii(layout, i, p if len(p) > len(best) and isAt(layout, i, p) else best, n - 1)
+
+# Where the bytes from i on end that are not of ASCII.
+fn highEnd(s: bytes, i: int) -> end: int:
+    require 0 <= i <= len(s)
+    ensure i <= end <= len(s) and all(s[k] >= 0x80 for k in range(i, end))
+    ensure end == len(s) or s[end] < 0x80
+    ensure i < len(s) and s[i] >= 0x80 implies i < end
+    decreases len(s) - i
+    return highEnd(s, i + 1) if i < len(s) and s[i] >= 0x80 else i
+
+lemma highStays(m: Moment, layout: bytes, i: int, end: int):
+    require isMoment(m) and 0 <= i <= end <= len(layout)
+    require all(layout[k] >= 0x80 for k in range(i, end))
+    ensure formatFrom(m, layout, i) == layout[i:end] + formatFrom(m, layout, end)
+    decreases end - i
+    if i < end:
+        assert all(0 <= pieces()[k][0] < 0x80 for k in range(len(pieces())))
+        noPieceAt(layout, i, len(pieces()))
+        assert all(q != [layout[i]] for q in pieces())
+        shownNotPiece(m, [layout[i]])
+        highStays(m, layout, i + 1, end)
+        assert layout[i:end] == [layout[i]] + layout[i + 1:end]
+
+lemma noPieceAt(layout: bytes, i: int, n: int):
+    require 0 <= i < len(layout) and layout[i] >= 0x80 and n <= len(pieces())
+    ensure longestPiece(layout, i, [layout[i]], n) == [layout[i]]
+    decreases n
+    if n > 0:
+        p = pieces()[n - 1]
+        assert all(len(pieces()[k]) > 0 and pieces()[k][0] < 0x80 for k in range(len(pieces())))
+        if isAt(layout, i, p):
+            assert layout[i:i + len(p)][0] == layout[i]
+        noPieceAt(layout, i, n - 1)
+
+lemma shownIsText(m: Moment, piece: bytes):
+    require isMoment(m) and string.isText(piece)
+    ensure string.isText(shown(m, piece))
+    offset = m.offset // minute
+    size = -offset if offset < 0 else offset
+    hour = (m.hour + 11) % 12 + 1
+    sign: bytes = "-" if offset < 0 else "+"
+    paddedIsText(m.date.year, 4)
+    paddedIsText(m.date.year % 100, 2)
+    paddedIsText(m.date.month, 2)
+    paddedIsText(m.date.day, 2)
+    paddedIsText(yearDay(m.date), 3)
+    paddedIsText(m.hour, 2)
+    paddedIsText(hour, 2)
+    paddedIsText(m.minute, 2)
+    paddedIsText(m.second, 2)
+    paddedIsText(m.nanos // 1000000, 3)
+    paddedIsText(m.nanos // 1000, 6)
+    paddedIsText(m.nanos, 9)
+    paddedIsText(size // 60, 2)
+    paddedIsText(size % 60, 2)
+    string.intIsText(m.date.month)
+    string.intIsText(m.date.day)
+    string.intIsText(hour)
+    string.intIsText(m.minute)
+    string.intIsText(m.second)
+    monthIsText(m.date.month)
+    weekdayIsText((dayNumber(m.date) + 4) % 7)
+    offsetIsText(offset)
+    assert string.isText(".") and string.isText(" ") and string.isText("") and string.isText(":")
+    assert string.isText("PM") and string.isText("AM") and string.isText("pm") and string.isText("am")
+    space: bytes = " " if m.date.day < 10 else ""
+    joinTexts(space, strconv.intText(m.date.day))
+    joinTexts(".", padded(m.nanos // 1000000, 3))
+    joinTexts(".", padded(m.nanos // 1000, 6))
+    joinTexts(".", padded(m.nanos, 9))
+    string.asciiIsText(sign)
+    joinTexts(sign, padded(size // 60, 2))
+    joinTexts(sign + padded(size // 60, 2), padded(size % 60, 2))
+    joinTexts(sign + padded(size // 60, 2), ":")
+    joinTexts(sign + padded(size // 60, 2) + ":", padded(size % 60, 2))
+    if piece == "2006":
+        assert string.isText(shown(m, piece))
+    if piece == "06":
+        assert string.isText(shown(m, piece))
+    if piece == "January":
+        assert string.isText(shown(m, piece))
+    if piece == "Jan":
+        assert string.isText(shown(m, piece))
+    if piece == "01":
+        assert string.isText(shown(m, piece))
+    if piece == "1":
+        assert string.isText(shown(m, piece))
+    if piece == "02":
+        assert string.isText(shown(m, piece))
+    if piece == "_2":
+        assert string.isText(shown(m, piece))
+    if piece == "2":
+        assert string.isText(shown(m, piece))
+    if piece == "002":
+        assert string.isText(shown(m, piece))
+    if piece == "Monday":
+        assert string.isText(shown(m, piece))
+    if piece == "Mon":
+        assert string.isText(shown(m, piece))
+    if piece == "15":
+        assert string.isText(shown(m, piece))
+    if piece == "03":
+        assert string.isText(shown(m, piece))
+    if piece == "3":
+        assert string.isText(shown(m, piece))
+    if piece == "04":
+        assert string.isText(shown(m, piece))
+    if piece == "4":
+        assert string.isText(shown(m, piece))
+    if piece == "05":
+        assert string.isText(shown(m, piece))
+    if piece == "5":
+        assert string.isText(shown(m, piece))
+    if piece == ".000":
+        assert string.isText(shown(m, piece))
+    if piece == ".000000":
+        assert string.isText(shown(m, piece))
+    if piece == ".000000000":
+        assert string.isText(shown(m, piece))
+    if piece == "PM":
+        assert string.isText(shown(m, piece))
+    if piece == "pm":
+        assert string.isText(shown(m, piece))
+    if piece == "Z07:00":
+        assert string.isText(shown(m, piece))
+    if piece == "-07:00":
+        assert string.isText(shown(m, piece))
+    if piece == "-0700":
+        assert string.isText(shown(m, piece))
+
+lemma monthIsText(month: int):
+    require 1 <= month <= 12
+    ensure string.isText(monthName(month).bytes) and string.isText(monthName(month).bytes[:3])
+    name = monthName(month).bytes
+    assert all(0 <= c < 0x80 for c in name)
+    string.asciiIsText(name)
+    string.asciiIsText(name[:3])
+
+lemma weekdayIsText(day: int):
+    require 0 <= day < 7
+    ensure string.isText(weekdayName(day).bytes) and string.isText(weekdayName(day).bytes[:3])
+    name = weekdayName(day).bytes
+    assert all(0 <= c < 0x80 for c in name)
+    string.asciiIsText(name)
+    string.asciiIsText(name[:3])
