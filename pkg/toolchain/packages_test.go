@@ -61,13 +61,17 @@ func put(t *testing.T, dir string, files map[string]string) {
 	}
 }
 
-func add(t *testing.T, dir, what, name string) *packages.Added {
+// add writes down what saru add would, without its check, and gives what it says.
+func add(t *testing.T, dir, what, name string) string {
 	t.Helper()
-	a, err := packages.Add(dir, what, name)
+	p, err := packages.Add(dir, what, name)
+	if err == nil {
+		err = p.Write()
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	return a
+	return p.String()
 }
 
 func accept(t *testing.T, dir string) *Result {
@@ -105,22 +109,22 @@ func TestPackages(t *testing.T) {
 	f := newForge(t)
 	f.release("example.com/ann/num", "1.0.0", map[string]string{"spec.sa": twiceSpec, "num.sa": twiceImpl})
 	dir := write(t, map[string]string{"spec.sa": useTwice, "a.sa": useImpl})
-	if a := add(t, dir, "example.com/ann/num", ""); a.Version != "1.0.0" || a.Old != "" {
-		t.Fatalf("%+v", a)
+	if a := add(t, dir, "example.com/ann/num", ""); a != `num = "example.com/ann/num 1.0.0"` {
+		t.Fatal(a)
 	}
 	accept(t, dir)
 
 	// New code under the old specs.
 	f.release("example.com/ann/num", "1.1.0", map[string]string{"num.sa": strings.Replace(twiceImpl, "n + n", "2 * n", 1)})
-	if a := add(t, dir, "example.com/ann/num", ""); a.Version != "1.1.0" || a.Old != "1.0.0" || !a.SameSpecs {
-		t.Fatalf("%+v", a)
+	if a := add(t, dir, "example.com/ann/num", ""); !strings.HasSuffix(a, "num 1.0.0 -> 1.1.0, with the same specs") {
+		t.Fatal(a)
 	}
 	accept(t, dir)
 
 	// Another spec.
 	f.release("example.com/ann/num", "1.2.0", map[string]string{"spec.sa": strings.Replace(twiceSpec, "2 * n", "n + n", 1)})
-	if a := add(t, dir, "example.com/ann/num@1.2.0", ""); a.SameSpecs {
-		t.Fatalf("%+v", a)
+	if a := add(t, dir, "example.com/ann/num@1.2.0", ""); !strings.HasSuffix(a, "num 1.1.0 -> 1.2.0, with other specs: spec.sa") {
+		t.Fatal(a)
 	}
 	accept(t, dir)
 
@@ -525,8 +529,8 @@ func TestAddedPackageGoesByItsOwnName(t *testing.T) {
 	}
 	release("example.com/ann/saru-numbers", "num")
 	dir := write(t, map[string]string{"spec.sa": useTwice, "a.sa": useImpl})
-	if a := add(t, dir, "example.com/ann/saru-numbers", ""); a.Name != "num" {
-		t.Errorf("it goes by %s", a.Name)
+	if a := add(t, dir, "example.com/ann/saru-numbers", ""); a != `num = "example.com/ann/saru-numbers 1.0.0"` {
+		t.Error(a)
 	}
 	accept(t, dir)
 	before := text(t, filepath.Join(dir, packages.Manifest))

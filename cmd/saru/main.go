@@ -34,14 +34,25 @@ const usage = `usage: saru COMMAND [FLAGS] DIR ...
           prove the program in DIR, then write an executable
   perf    [--json] DIR [ARGUMENTS]
           prove the program in DIR, then measure it and show its slowest lines
-  add     [--as NAME] DIR PACKAGE[@VERSION]
-          let the package in DIR use another one, such as github.com/owner/name
-          or ../name, or give it a newer version
+  add     [-C DIR] [--as NAME] PACKAGE[@VERSION]
+          let the package use another one, such as github.com/owner/name or
+          ../name, or give it the version
+  remove  [-C DIR] PACKAGE
+          undo that
+  update  [-C DIR] [PACKAGE[@VERSION]]
+          give one package or all in saru.toml their newest version; one that
+          only others need gets a line of its own
+  pkg deps [-C DIR] [PACKAGE]
+          show the tree of packages, or who needs this one, with the versions
+          that each asked for
   version say which saru this is
 
 A directory with a file main.sa is a program, which begins at its fn main. For
 any other, run, build and perf take the name of a function of its spec.sa after
 DIR.
+
+Where -C DIR can be given, the package is that in the current directory without
+it. add and update check the package first, and change nothing if that fails.
 
 --without leaves out optimizations, which are named with commas between them, or
 all of them. A program that is right only then shows a mistake of the compiler.
@@ -73,6 +84,12 @@ func run(args []string) error {
 		fmt.Println("saru", version())
 		return nil
 	}
+	if name == "pkg" {
+		if len(args) < 2 || args[1] != "deps" {
+			return errors.New("pkg takes the command deps\n" + usage)
+		}
+		name, args = "pkg deps", args[1:]
+	}
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	parse := func(least, most int) ([]string, error) {
@@ -90,7 +107,12 @@ func run(args []string) error {
 		return flags.String("without", "", "the optimizations to leave out: all, or some of "+strings.Join(ir.Passes, ","))
 	}
 	asJSON := new(bool)
-	if name != "run" && name != "add" && name != "fmt" {
+	place := new(string)
+	switch name {
+	case "add", "remove", "update", "pkg deps":
+		flags.StringVar(place, "C", ".", "the directory of the package")
+	case "run", "fmt":
+	default:
 		flags.BoolVar(asJSON, "json", false, "print the result as JSON")
 	}
 	switch name {
@@ -164,25 +186,76 @@ func run(args []string) error {
 		return showProfile(p, *asJSON)
 	case "add":
 		as := flags.String("as", "", "the name that use lines call the package by")
-		rest, err := parse(2, 2)
+		what, err := one(parse(1, 2))
 		if err != nil {
 			return err
 		}
-		a, err := packages.Add(rest[0], rest[1], *as)
+		p, err := packages.Add(*place, what, *as)
 		if err != nil {
 			return err
 		}
-		fmt.Println(a.Need)
-		switch {
-		case a.Old == "" || a.Old == a.Version:
-		case a.SameSpecs:
-			fmt.Printf("its specs are those of %s\n", a.Old)
-		default:
-			fmt.Printf("its specs differ from those of %s\n", a.Old)
+		return change(p)
+	case "update":
+		what, err := one(parse(0, 2))
+		if err != nil {
+			return err
 		}
+		p, err := packages.Update(*place, what)
+		if err != nil {
+			return err
+		}
+		return change(p)
+	case "remove":
+		what, err := one(parse(1, 2))
+		if err != nil {
+			return err
+		}
+		p, err := packages.Remove(*place, what)
+		if err != nil {
+			return err
+		}
+		if err := p.Write(); err != nil {
+			return err
+		}
+		fmt.Println(p)
 		return nil
+	case "pkg deps":
+		what, err := one(parse(0, 2))
+		if err != nil {
+			return err
+		}
+		tree, err := packages.Deps(*place, what)
+		fmt.Print(tree)
+		return err
 	}
 	return fmt.Errorf("there is no command %s\n%s", name, usage)
+}
+
+// one gives the package that a command is about, or "".
+func one(rest []string, err error) (string, error) {
+	if len(rest) == 2 {
+		return "", fmt.Errorf("this takes one package, and the directory stands after -C, as in -C %s", rest[0])
+	}
+	return strings.Join(rest, ""), err
+}
+
+// change proves the package with the packages that it is to have, and then
+// writes that down.
+func change(p *packages.Plan) error {
+	r, broken, err := toolchain.Change(p)
+	if err != nil {
+		return err
+	}
+	if r.OK {
+		fmt.Println(p)
+		return nil
+	}
+	err = show(os.Stdout, r, nil, false)
+	for _, b := range broken {
+		fmt.Println(b)
+	}
+	fmt.Println("nothing was changed")
+	return err
 }
 
 // version is that of the tag at the commit this was built from, or development
@@ -311,11 +384,7 @@ func show(w io.Writer, r *toolchain.Result, err error, asJSON bool) error {
 			fmt.Fprintf(w, "%d more claims wait until these are fixed\n", r.Untried)
 		}
 		for _, p := range r.Written {
-			name := p.Package
-			if name == "" {
-				name = "this package"
-			}
-			fmt.Fprintf(w, "%s was written for Saru %s, and this is Saru %s\n", name, p.Saru, version())
+			fmt.Fprintf(w, "%s was written for Saru %s, and this is Saru %s\n", packages.Called(p.Package), p.Saru, version())
 		}
 		if r.Reminder != "" {
 			fmt.Fprintln(w, r.Reminder)
@@ -325,6 +394,9 @@ func show(w io.Writer, r *toolchain.Result, err error, asJSON bool) error {
 		}
 		for _, u := range r.Unsaid {
 			fmt.Fprintf(w, "unsaid: %s promises nothing about %s\n", u.Function, strings.Join(u.About, " and "))
+		}
+		for _, n := range r.Idle {
+			fmt.Fprintf(w, "unused: %s names %s, which neither the code nor another package needs\n", packages.Manifest, n)
 		}
 		for _, t := range r.Slowest {
 			if t.Took > time.Second {

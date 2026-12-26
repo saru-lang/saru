@@ -13,8 +13,8 @@ import (
 )
 
 // Lock is the file that has the digest of every package from elsewhere that
-// the package at hand needs, directly or not. Only Add writes it. formerLock
-// did so before Saru 0.4.0.
+// the package at hand needs, directly or not. Only Plan.Write writes it. formerLock
+// was that file before Saru 0.4.0.
 const (
 	Lock       = "saru.lock"
 	formerLock = "saru.sum"

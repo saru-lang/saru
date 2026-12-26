@@ -34,6 +34,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -154,7 +155,12 @@ func Load(dir string) (*frontend.Package, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newGraph(dir, root, sums).load(root)
+	g := newGraph(dir, root, sums)
+	p, err := g.load(root)
+	if err == nil {
+		p.Idle = g.idle(root)
+	}
+	return p, err
 }
 
 // open reads the package at hand.
@@ -179,6 +185,14 @@ type graph struct {
 	seen    map[string]*source
 	best    map[string]Need // the newest version of those that go together
 	made    map[string]*frontend.Package
+	edges   []edge
+}
+
+// edge says which package has asked for which one, and what it gets.
+type edge struct {
+	from  string
+	asked Need
+	to    node
 }
 
 func newGraph(dir string, root *source, sums map[string]string) *graph {
@@ -295,6 +309,7 @@ func (g *graph) link(s *source, at node) (*frontend.Package, error) {
 			}
 		}
 		to := g.given(at, n)
+		g.edges = append(g.edges, edge{at.id, n, to})
 		q := g.made[to.id]
 		if q == nil {
 			var err error
@@ -307,109 +322,33 @@ func (g *graph) link(s *source, at node) (*frontend.Package, error) {
 	return p, nil
 }
 
-func changed(n Need, got *source) error {
-	return fmt.Errorf("%s is not what %s promises: it has the digest %s", n.Place(), Lock, got.digest())
+// uses tells whether code names a package in a use line.
+func uses(files map[string]string, name string) bool {
+	line := regexp.MustCompile(`(?m)^[ \t]*use[ \t]+` + name + `\b`)
+	for _, text := range files {
+		if line.MatchString(text) {
+			return true
+		}
+	}
+	return false
 }
 
-// Added tells what Add has done.
-type Added struct {
-	Need
-	Old string // the version that was there before
-	// SameSpecs says that the specs are those of the old version.
-	SameSpecs bool
-}
-
-// Add makes the package in dir need another one, given as SOURCE,
-// SOURCE@VERSION or ../PATH. A package that is there already gets the version
-// asked for, or else the newest. saru.lock then has a line for all that is
-// needed and no other. Nothing is written unless all of that can be had.
-func Add(dir, what, name string) (*Added, error) {
-	root, sums, err := open(dir)
-	if err != nil {
-		return nil, err
-	}
-	g := newGraph(dir, root, sums)
-	g.add = true
-	n, err := g.wanted(root, what, name)
-	if err != nil {
-		return nil, err
-	}
-	out := &Added{Need: n}
-	if e := root.find(needsTable, n.Name); e != nil {
-		old := root.needs[slices.IndexFunc(root.needs, func(o Need) bool { return o.Name == n.Name })]
-		if old.Source != n.Source {
-			return nil, fmt.Errorf("there is a package named %s already: give this one another name with --as", n.Name)
-		}
-		out.Old = old.Version
-	}
-	// What the new package needs has to be there as well.
-	next := &source{files: root.files, data: root.data, text: root.with(n)}
-	if err := next.parse(); err != nil {
-		return nil, err
-	}
-	if _, err := g.load(next); err != nil {
-		return nil, err
-	}
-	if got := g.seen[n.id()]; got != nil && out.Old != "" {
-		old := Need{Source: n.Source, Version: out.Old}
-		if digest, known := sums[old.id()]; known {
-			if before, err := fetch(old, digest); err == nil {
-				out.SameSpecs = maps.Equal(specs(before.files), specs(got.files))
-			}
+// idle lists what the manifest of the package at hand names and nothing needs.
+func (g *graph) idle(root *source) (out []string) {
+	for _, n := range root.needs {
+		to := g.given(node{local: true}, n)
+		if !uses(root.files, n.Name) && !slices.ContainsFunc(g.edges, func(e edge) bool { return e.from != "" && e.to == to }) {
+			out = append(out, n.Name)
 		}
 	}
-	if err := writeLock(dir, g.used); err != nil {
-		return nil, err
-	}
-	return out, os.WriteFile(filepath.Join(dir, Manifest), []byte(next.text), 0o644)
-}
-
-// wanted reads what is to be added. A package that is there already keeps its
-// name, and one that is not goes by the name that it gives itself, or else by
-// the last part of its source.
-func (g *graph) wanted(root *source, what, name string) (Need, error) {
-	n := Need{Name: name}
-	n.Source, n.Version, _ = strings.Cut(what, "@")
-	n.Version = strings.TrimPrefix(n.Version, "v")
-	if !n.local() && n.Version == "" {
-		if !sources.MatchString(n.Source) {
-			return n, n.checkPlace()
-		}
-		var err error
-		if n.Version, err = newest(n.Source); err != nil {
-			return n, err
-		}
-	}
-	if err := n.checkPlace(); err != nil {
-		return n, err
-	}
-	if n.Name == "" {
-		if at := slices.IndexFunc(root.needs, func(o Need) bool { return o.Source == n.Source }); at >= 0 {
-			n.Name = root.needs[at].Name
-		}
-	}
-	if n.Name == "" {
-		asked, at, err := g.asks(node{local: true}, n)
-		if err != nil {
-			return n, err
-		}
-		got, err := g.get(asked, at)
-		if err != nil {
-			return n, err
-		}
-		if n.Name = got.name; n.Name == "" {
-			n.Name = strings.ReplaceAll(strings.TrimPrefix(path.Base(n.Source), "saru-"), "-", "_")
-		}
-	}
-	return n, checkName(n.Name)
-}
-
-func specs(files map[string]string) map[string]string {
-	out := map[string]string{}
-	for n, s := range files {
-		if path.Base(n) == "spec.sa" {
-			out[n] = s
+	for _, source := range slices.Sorted(maps.Keys(g.replace)) {
+		if !slices.ContainsFunc(g.edges, func(e edge) bool { return e.asked.Source == source }) {
+			out = append(out, source)
 		}
 	}
 	return out
+}
+
+func changed(n Need, got *source) error {
+	return fmt.Errorf("%s is not what %s promises: it has the digest %s", n.Place(), Lock, got.digest())
 }
