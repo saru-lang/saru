@@ -3,19 +3,19 @@ package toolchain
 // crews makes values by coroutines that own memory, from threads that also use
 // and free memory of their own, over and over.
 const crews = `
-use std.slices
-type Item(name: Bytes, parts: List[List[int]], share: float, tag: u8)
+use std::slices
+type Item(name: bytes, parts: List[List[int]], share: f64, tag: u8)
 fn steep(n: int) -> int:
     decreases n
     if n <= 0:
         return 1
     m = steep(n - 1)
     return (m * 3 + n) % 100003
-fn wave(i: int, k: float) -> float:
-    return float.sqrt(float(i) * k) - 0.5
+fn wave(i: int, k: f64) -> f64:
+    return f64.sqrt(f64(i) * k) - 0.5
 fn mix(x: int, i: int, y: u8) -> u16:
     return (steep(i % 40) + i * 7 + y + x) % 65536
-fn made(xs: List[int], names: List[Bytes], i: int) -> Item:
+fn made(xs: List[int], names: List[bytes], i: int) -> Item:
     mut name = "item ".clone()
     if i < len(names):
         name.append(names[i])
@@ -35,8 +35,8 @@ fn made(xs: List[int], names: List[Bytes], i: int) -> Item:
         own.push(xs[i % len(xs)])
     own.push(n)
     parts.push(own)
-    return Item(name, parts, float(n) / 7.0, n % 256)
-fn several(xs: List[int], names: List[Bytes], n: int) -> List[Item]:
+    return Item(name, parts, f64(n) / 7.0, n % 256)
+fn several(xs: List[int], names: List[bytes], n: int) -> List[Item]:
     mut making: List[Coroutine[Item]] = []
     for i in range(n):
         making.push(spawn made(xs, names, n - 1 - i))
@@ -47,13 +47,13 @@ fn several(xs: List[int], names: List[Bytes], n: int) -> List[Item]:
     return items
 impl crews(xs: List[int]) -> List[int]:
     mut out: List[int] = []
-    mut names: List[Bytes] = []
+    mut names: List[bytes] = []
     mut kept: List[List[Item]] = []
     waves = slices.mapParallel([i for i in range(300)], fn(i) = wave(i, 1.5))
     mut sum = 0.0
     for i in range(len(waves)):
         sum = sum + waves[i]
-    out.push(float.trunc(sum * 1000.0))
+    out.push(f64.trunc(sum * 1000.0))
     for round in range(12):
         items = several(xs, names, round * len(xs))
         for i in range(len(items)):

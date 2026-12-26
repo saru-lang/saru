@@ -1,56 +1,56 @@
-use std.compress.gzip
-use std.crypto.tls
-use std.encoding.base64
-use std.errors
-use std.internal.bodies
-use std.internal.h2
-use std.io
-use std.mime
-use std.net
-use std.net.http.cookiejar
-use std.net.netip
-use std.net.textproto
-use std.net.url
-use std.outside
-use std.strconv
-use std.strings
-use std.time
+use std::compress::gzip
+use std::crypto::tls
+use std::encoding::base64
+use std::errors
+use std::internal::bodies
+use std::internal::h2
+use std::io
+use std::mime
+use std::net
+use std::net::http::cookiejar
+use std::net::netip
+use std::net::textproto
+use std::net::url
+use std::outside
+use std::strconv
+use std::strings
+use std::time
 
 # HTTP/1.1 for programs that answer requests, after RFC 9112.
 
 # path has the query behind it, such as "/notes?page=2". head holds the header lines,
 # and at is when the request came. parts are what a route of
-# std.net.http.routes has found in the path, and none before that.
-type Request(method: Bytes, path: Bytes, head: Bytes, body: Bytes, at: time.Time, parts: List[url.Field])
+# std::net::http::routes has found in the path, and none before that.
+type Request(method: bytes, path: bytes, head: bytes, body: bytes, at: time.Time, parts: List[url.Field])
 
 # What the part of the path is that a route calls so, or "" if it names none. Only a part
 # that stands for all the rest of a path can be "" otherwise.
-fn part(r: Request, name: Bytes) -> Bytes:
+fn part(r: Request, name: bytes) -> bytes:
     found = url.first(r.parts, name)
     return found.value if found is Some else ""
 
 # The path without the query, as it was sent, and the fields of the query.
-fn place(r: Request) -> Bytes:
+fn place(r: Request) -> bytes:
     return r.path[:url.find(r.path, '?', 0)]
 
 fn query(r: Request) -> List[url.Field]:
     return url.fields(r.path[url.find(r.path, '?', 0) + 1:])
 
 # What the body of an answer is. Other is a type as mime.typeOf gives it.
-pub type Kind = Plain | Json | Html | Other(name: Bytes)
+pub type Kind = Plain | Json | Html | Other(name: bytes)
 
 # headers are those that the server does not write itself, such as Location. An
 # answer with a status from 100 to 199, 204 or 304 has no body.
-pub type Response(status: int, kind: Kind, headers: List[textproto.Header], body: Bytes)
+pub type Response(status: int, kind: Kind, headers: List[textproto.Header], body: bytes)
 
 # Sends the client to another place, such as "/notes": with 303 after a form was taken, and
 # with 301 or 308 for good. isClean keeps out whatever could begin another line, so a place
 # that holds text from elsewhere needs url.encode for that.
-fn redirect(to: Bytes, status: int) -> Response:
+fn redirect(to: bytes, status: int) -> Response:
     require url.isClean(to) and status in [301, 302, 303, 307, 308]
     return Response(status, Plain, [textproto.Header("Location", to)], "")
 
-pub law redirectIsSafe(to: Bytes, status: int) for redirect:
+pub law redirectIsSafe(to: bytes, status: int) for redirect:
     require url.isClean(to) and status in [301, 302, 303, 307, 308]
     ensure isSafe(redirect(to, status))
 
@@ -65,7 +65,7 @@ const bodyLimit = 1048576  # the most bytes that a body may have, with the sizes
 pub type Message = Got(request: Request, length: int, keep: bool) | More | Bad(status: int)
 
 # A blank line ends the head: how many of the first n bytes that takes.
-fn headEnd(s: Bytes, n: int) -> e: Option[int]:
+fn headEnd(s: bytes, n: int) -> e: Option[int]:
     decreases n
     require 0 <= n <= len(s)
     ensure e is None or 4 <= e.value <= n
@@ -79,13 +79,13 @@ fn headEnd(s: Bytes, n: int) -> e: Option[int]:
 fn isBlank(c: int) -> bool:
     return c == ' ' or c == '\t'
 
-fn trimFront(s: Bytes) -> Bytes:
+fn trimFront(s: bytes) -> bytes:
     decreases len(s)
     if len(s) == 0:
         return s
     return trimFront(s[1:]) if isBlank(s[0]) else s
 
-fn trim(s: Bytes) -> Bytes:
+fn trim(s: bytes) -> bytes:
     decreases len(s)
     if len(s) == 0:
         return s
@@ -93,25 +93,25 @@ fn trim(s: Bytes) -> Bytes:
 
 # A header line is a name without blanks, a colon and a value. Its '\r' is
 # still there.
-fn isHeader(line: Bytes) -> bool:
+fn isHeader(line: bytes) -> bool:
     return len(line) > 0 and line[len(line) - 1] == '\r'
         and any(line[i] == ':' and all('!' <= c <= '~' and c != ':' for c in line[:i]) for i in range(1, len(line)))
 
-fn isNamed(line: Bytes, name: Bytes) -> bool:
+fn isNamed(line: bytes, name: bytes) -> bool:
     return len(name) < len(line) - 1 and line[len(name)] == ':' and strings.equalFold(line[:len(name)], name)
 
-fn value(line: Bytes, name: Bytes) -> Bytes:
+fn value(line: bytes, name: bytes) -> bytes:
     require isNamed(line, name)
     return trim(line[len(name) + 1:len(line) - 1])
 
 # The values that header lines give for a name.
-fn values(lines: List[Bytes], name: Bytes) -> List[Bytes]:
+fn values(lines: List[bytes], name: bytes) -> List[bytes]:
     return [value(line, name) for line in lines if isNamed(line, name)]
 
 # The body that s begins with, and how much of s that is.
-type Taken = All(body: Bytes, end: int) | Short | Wrong
+type Taken = All(body: bytes, end: int) | Short | Wrong
 
-fn taken(at: bodies.Stage, s: Bytes) -> Taken:
+fn taken(at: bodies.Stage, s: bytes) -> Taken:
     last = bodies.after(at, s)
     if last is bodies.Wrong:
         return Wrong
@@ -124,7 +124,7 @@ pub type Opening = Opened(request: Request, next: int, body: bodies.Stage, keep:
     | Incomplete
     | Refused(status: int)
 
-fn openingOf(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], at: time.Time) -> Opening:
+fn openingOf(s: bytes, end: int, lines: List[bytes], first: List[bytes], at: time.Time) -> Opening:
     if len(first) != 3 or first[0] == "" or first[1] == "":
         return Refused(400)
     if first[2] != "HTTP/1.1\r" and first[2] != "HTTP/1.0\r":
@@ -147,7 +147,7 @@ fn openingOf(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], at: tim
         return Refused(400)
     return Opened(r, end, bodies.sized(strconv.number(lengths[0]) if len(lengths) > 0 else 0), keep, new, waits)
 
-fn parseOpening(s: Bytes, at: time.Time) -> Opening:
+fn parseOpening(s: bytes, at: time.Time) -> Opening:
     head = headEnd(s, len(s) if len(s) < headLimit else headLimit)
     if head is None:
         return Incomplete if len(s) < headLimit else Refused(431)
@@ -162,7 +162,7 @@ fn isTooLong(body: bodies.Stage) -> bool:
         case _:
             return false
 
-fn withBody(o: Opening, s: Bytes) -> Message:
+fn withBody(o: Opening, s: bytes) -> Message:
     match o:
         case Incomplete:
             return More
@@ -179,15 +179,15 @@ fn withBody(o: Opening, s: Bytes) -> Message:
                 case Wrong:
                     return Bad(400)
 
-fn parse(s: Bytes, at: time.Time) -> Message:
+fn parse(s: bytes, at: time.Time) -> Message:
     return withBody(parseOpening(s, at), s)
 
-fn asksToWait(line: Bytes) -> bool:
+fn asksToWait(line: bytes) -> bool:
     return isNamed(line, "expect") and strings.equalFold(value(line, "expect"), "100-continue")
 
 # Whether s is the head of a request that waits for a word before it
 # sends its body. The server then says goOn.
-fn isWaiting(s: Bytes, at: time.Time) -> bool:
+fn isWaiting(s: bytes, at: time.Time) -> bool:
     o = parseOpening(s, at)
     return o is Opened and o.waits and len(s) == o.next and parse(s, at) is More
 
@@ -203,30 +203,30 @@ fn headers(r: Request) -> List[textproto.Header]:
 
 # The value of the first header line with a name, whose letters may be large or
 # small.
-fn header(r: Request, name: Bytes) -> Option[Bytes]:
+fn header(r: Request, name: bytes) -> Option[bytes]:
     found = values(strings.split(r.head, '\n'), name)
     return Some(found[0]) if len(found) > 0 else None
 
 # The value of a cookie that came with a request.
-fn cookie(r: Request, name: Bytes) -> Option[Bytes]:
+fn cookie(r: Request, name: bytes) -> Option[bytes]:
     return cookiejar.find(try header(r, "cookie"), name)
 
 # The fields of a form that a browser has sent as the body, in order. A form with files
-# comes in another way, which std.mime.multipart reads.
+# comes in another way, which std::mime::multipart reads.
 fn form(r: Request) -> List[url.Field]:
     kind = header(r, "content-type")
     media = mime.parse(kind.value) if kind is Some else None
     return url.fields(r.body) if media is Some and media.value.kind == "application/x-www-form-urlencoded" else []
 
 # The first field of the form with a name, or else that of the query.
-fn field(r: Request, name: Bytes) -> Option[Bytes]:
+fn field(r: Request, name: bytes) -> Option[bytes]:
     sent = url.first(form(r), name)
     return sent if sent is Some else url.first(query(r), name)
 
 # Who sends a request, by basic authentication after RFC 7617. A request without it is asked
 # for it with the status 401 and the header WWW-Authenticate, such as Basic realm="notes".
 # Everybody on the way can read it unless the connection has TLS.
-pub type Login(user: Bytes, password: Bytes)
+pub type Login(user: bytes, password: bytes)
 
 fn login(r: Request) -> Option[Login]:
     said = try header(r, "authorization")
@@ -245,11 +245,11 @@ fn hasLogin(r: Request, one: Login) -> bool:
 # mean. trusted are the other sites that may, such as "https://example.com". Browsers say it
 # with Sec-Fetch-Site or Origin. What says neither comes from no browser, and what only
 # looks changes nothing.
-fn isForged(r: Request, trusted: List[Bytes]) -> bool:
+fn isForged(r: Request, trusted: List[bytes]) -> bool:
     return not onlyLooks(r) and r.method != "OPTIONS" and isFromElsewhere(r, trusted)
 
 # The same for any request, also one that only looks.
-fn isFromElsewhere(r: Request, trusted: List[Bytes]) -> bool:
+fn isFromElsewhere(r: Request, trusted: List[bytes]) -> bool:
     origin = header(r, "origin")
     if origin is Some and origin.value in trusted:
         return false
@@ -258,12 +258,12 @@ fn isFromElsewhere(r: Request, trusted: List[Bytes]) -> bool:
         return site.value != "same-origin" and site.value != "none"
     return origin is Some and not isOwn(origin.value, header(r, "host"))
 
-fn isOwn(origin: Bytes, host: Option[Bytes]) -> bool:
+fn isOwn(origin: bytes, host: Option[bytes]) -> bool:
     parts = strings.cut(origin, "://")
     return parts is Some and host is Some and strings.equalFold(parts.value.after, host.value)
 
 # What a status means, in words.
-fn reason(status: int) -> Bytes:
+fn reason(status: int) -> bytes:
     if status == 200:
         return "OK"
     if status == 201:
@@ -335,7 +335,7 @@ fn reason(status: int) -> Bytes:
     return "Other"
 
 # What the header Content-Type says.
-fn kindText(k: Kind) -> Bytes:
+fn kindText(k: Kind) -> bytes:
     match k:
         case Plain:
             return "text/plain; charset=utf-8"
@@ -360,36 +360,36 @@ fn isSafe(r: Response) -> bool:
 fn hasNoBody(status: int) -> bool:
     return status < 200 or status == 204 or status == 304
 
-fn headerLines(hs: List[textproto.Header], n: int) -> Bytes:
+fn headerLines(hs: List[textproto.Header], n: int) -> bytes:
     decreases n
     if n <= 0:
         return ""
     return headerLines(hs, n - 1) + hs[n - 1].name + ": " + hs[n - 1].value + "\r\n"
 
-fn headText(r: Response, length: Bytes, keep: bool) -> Bytes:
+fn headText(r: Response, length: bytes, keep: bool) -> bytes:
     return "HTTP/1.1 " + strconv.intText(r.status) + " " + reason(r.status) + "\r\n"
         + ("" if hasNoBody(r.status) else "Content-Type: " + kindText(r.kind) + "\r\n" + length)
         + headerLines(r.headers, len(r.headers))
         + ("\r\n" if keep else "Connection: close\r\n\r\n")
 
 # An answer as it is sent. The answer to HEAD is bare: it leaves out the body.
-fn write(r: Response, keep: bool, bare: bool) -> Bytes:
+fn write(r: Response, keep: bool, bare: bool) -> bytes:
     return headText(r, "Content-Length: " + strconv.intText(len(r.body)) + "\r\n", keep)
         + ("" if bare or hasNoBody(r.status) else r.body)
 
 # The start of an answer whose body follows in chunks, or up to the end of the
 # connection if the client does not understand those. r.body is not looked at.
-fn writeStart(r: Response, keep: bool, chunks: bool) -> Bytes:
+fn writeStart(r: Response, keep: bool, chunks: bool) -> bytes:
     return headText(r, "Transfer-Encoding: chunked\r\n" if chunks else "", keep)
 
 # The same for a body of just so many bytes.
-fn writeSized(r: Response, length: int, keep: bool) -> Bytes:
+fn writeSized(r: Response, length: int, keep: bool) -> bytes:
     require 0 <= length
     return headText(r, "Content-Length: " + strconv.intText(length) + "\r\n", keep)
 
 # The answer to a request that asked for another protocol. What follows on the connection is
 # in that one.
-fn writeSwitch(protocol: Bytes, headers: List[textproto.Header]) -> Bytes:
+fn writeSwitch(protocol: bytes, headers: List[textproto.Header]) -> bytes:
     return "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + protocol + "\r\n"
         + headerLines(headers, len(headers)) + "\r\n"
 
@@ -401,19 +401,19 @@ fn onlyLooks(r: Request) -> bool:
 # time and a checksum as 7 bytes each, then the request as it was sent. A
 # record that is cut off or damaged ends the log.
 
-fn lowBytes(n: int, count: int) -> Bytes:
+fn lowBytes(n: int, count: int) -> bytes:
     decreases count
     if count <= 0:
         return []
     return [n % 256] + lowBytes(n // 256, count - 1)
 
-fn fromBytes(s: Bytes, count: int) -> int:
+fn fromBytes(s: bytes, count: int) -> int:
     decreases count
     if count <= 0:
         return 0
     return s[0] + 256 * fromBytes(s[1:], count - 1)
 
-fn checksum(s: Bytes, start: int, n: int) -> int:
+fn checksum(s: bytes, start: int, n: int) -> int:
     decreases n
     if n <= 0:
         return start % 2147483647
@@ -426,14 +426,14 @@ pub fn isStamp(at: time.Time) -> bool:
 pub fn stamp(n: int) -> time.Time:
     return time.ofUnix(n, time.millisecond)
 
-pub fn record(s: Bytes, at: time.Time) -> Bytes:
+pub fn record(s: bytes, at: time.Time) -> bytes:
     return recordOf(s, time.unix(at, time.millisecond))
 
-fn recordOf(s: Bytes, at: int) -> Bytes:
+fn recordOf(s: bytes, at: int) -> bytes:
     return lowBytes(len(s), 7) + lowBytes(at, 7) + lowBytes(checksum(s, at, len(s)), 7) + s
 
 # The size of the record that log begins with.
-fn wholeRecord(log: Bytes) -> size: Option[int]:
+fn wholeRecord(log: bytes) -> size: Option[int]:
     ensure size is None or 21 < size.value <= len(log)
     if len(log) < 21:
         return None
@@ -443,7 +443,7 @@ fn wholeRecord(log: Bytes) -> size: Option[int]:
     sumOk = fromBytes(log[14:], 7) == checksum(log[21:21 + n], fromBytes(log[7:], 7), n)
     return Some(21 + n) if sumOk else None
 
-fn logged(log: Bytes) -> List[Request]:
+fn logged(log: bytes) -> List[Request]:
     decreases len(log)
     record = wholeRecord(log)
     if record is None:
@@ -453,7 +453,7 @@ fn logged(log: Bytes) -> List[Request]:
     return [m.request] + logged(log[n:]) if m is Got else []
 
 # Whether log consists of whole records only.
-pub fn intact(log: Bytes) -> bool:
+pub fn intact(log: bytes) -> bool:
     decreases len(log)
     if log == "":
         return true
@@ -464,12 +464,12 @@ pub fn intact(log: Bytes) -> bool:
     return parse(log[21:n], stamp(fromBytes(log[7:], 7))) is Got and intact(log[n:])
 
 # Losing power while a record is written loses that record and nothing else.
-pub law cutRecordIsDropped(log: Bytes, s: Bytes, at: time.Time, cut: int):
+pub law cutRecordIsDropped(log: bytes, s: bytes, at: time.Time, cut: int):
     require intact(log) and isStamp(at) and len(s) <= headLimit + bodyLimit
     require 0 <= cut < len(record(s, at))
     ensure logged(log + record(s, at)[:cut]) == logged(log)
 
-pub law wholeRecordIsKept(log: Bytes, s: Bytes, at: time.Time):
+pub law wholeRecordIsKept(log: bytes, s: bytes, at: time.Time):
     require intact(log) and isStamp(at) and 0 < len(s) <= headLimit + bodyLimit
     require parse(s, at) is Got
     ensure intact(log + record(s, at))
@@ -481,27 +481,27 @@ pub law wholeRecordIsKept(log: Bytes, s: Bytes, at: time.Time):
 const savedMark = "saved:\n"
 
 # Where the log begins in a file. None if what was saved is damaged.
-fn logStart(file: Bytes) -> at: Option[int]:
+fn logStart(file: bytes) -> at: Option[int]:
     ensure at is None or at.value == 0 or 28 < at.value <= len(file)
     if file[:7] != savedMark:
         return Some(0)
     return Some(7 + try wholeRecord(file[7:]))
 
 # saved is "" if nothing was.
-pub type Stored(saved: Bytes, log: Bytes)
+pub type Stored(saved: bytes, log: bytes)
 
-pub fn storedIn(file: Bytes) -> Option[Stored]:
+pub fn storedIn(file: bytes) -> Option[Stored]:
     at = try logStart(file)
     return Some(Stored(file[28:at] if at > 0 else "", file[at:]))
 
-pub fn opening(saved: Bytes, at: time.Time) -> Bytes:
+pub fn opening(saved: bytes, at: time.Time) -> bytes:
     return savedMark + record(saved, at)
 
-pub law savedComesBack(saved: Bytes, at: time.Time, log: Bytes):
+pub law savedComesBack(saved: bytes, at: time.Time, log: bytes):
     require 0 < len(saved) < 0x100000000000000 and isStamp(at)
     ensure storedIn(opening(saved, at) + log) == Some(Stored(saved, log))
 
-pub law logIsNotSaved(s: Bytes, at: time.Time, log: Bytes):
+pub law logIsNotSaved(s: bytes, at: time.Time, log: bytes):
     require 0 < len(s) <= headLimit + bodyLimit and isStamp(at)
     ensure storedIn(record(s, at) + log) == Some(Stored("", record(s, at) + log))
 
@@ -536,7 +536,7 @@ fn serveWithin[H: Handler](l: net.Listener, h: H, limits: Limits):
     ensure outside.areLeft(acts)
 
 # The same for a new listener at an address, as net.listen takes it.
-fn listenAndServe[H: Handler](address: Bytes, h: H) -> Result[Void, errors.Problem]:
+fn listenAndServe[H: Handler](address: bytes, h: H) -> Result[Void, errors.Problem]:
     ensure (result is Ok or errors.possible(result.why)) and outside.areLeft(acts)
 
 # What a server says of itself over TLS.
@@ -565,21 +565,21 @@ fn greeted(c: net.Conn, by: Latest[Secure]) -> Result[net.SecureConn, errors.Pro
     ensure result.value.to == outside.secret(c.to.address, "", result.value.state.protocol) if result is Ok else errors.possible(result.why)
     ensure acts == outside.greeted(c.to.address, "", result is Err)
 
-fn listenAndServeSecure[H: Handler](address: Bytes, by: tls.Config, h: H) -> Result[Void, errors.Problem]:
+fn listenAndServeSecure[H: Handler](address: bytes, by: tls.Config, h: H) -> Result[Void, errors.Problem]:
     require tls.isReady(by)
     ensure (result is Ok or errors.possible(result.why)) and outside.areLeft(acts)
 
 # Requests and answers in HTTP/2, after RFC 9113.
 
 # The value of a cookie may come in parts.
-fn cookiesIn(hs: List[textproto.Header]) -> Bytes:
+fn cookiesIn(hs: List[textproto.Header]) -> bytes:
     return strings.join([h.value for h in hs if h.name == "cookie"], "; ")
 
-fn lineOf(h: textproto.Header) -> Bytes:
+fn lineOf(h: textproto.Header) -> bytes:
     return h.name + ": " + h.value + "\r"
 
 # The lines with the headers of a request, as Request has them.
-fn headOf(hs: List[textproto.Header]) -> Bytes:
+fn headOf(hs: List[textproto.Header]) -> bytes:
     require h2.isRequest(hs)
     others = [lineOf(h) for h in hs[4:] if h.name != "cookie"]
     host = [lineOf(textproto.Header("host", hs[2].value))] if hs[2].value != "" and not any(h.name == "host" for h in hs[4:]) else []
@@ -587,12 +587,12 @@ fn headOf(hs: List[textproto.Header]) -> Bytes:
     return strings.join(host + others + cookies, "\n")
 
 # The same request as one that came in lines. at is when it came.
-fn requestOf(hs: List[textproto.Header], head: Bytes, body: Bytes, at: time.Time) -> Request:
+fn requestOf(hs: List[textproto.Header], head: bytes, body: bytes, at: time.Time) -> Request:
     require h2.isRequest(hs) and head == headOf(hs)
     return Request(hs[0].value, hs[3].value, head, body, at, [])
 
 # These say something about a single connection, for which HTTP/2 has other ways.
-fn isAboutConnection(name: Bytes) -> bool:
+fn isAboutConnection(name: bytes) -> bool:
     return any(strings.equalFold(name, own) for own in ["keep-alive", "proxy-connection", "upgrade", "te"])
 
 # The headers of an answer. length is that of its body, or None if nobody knows it yet.
@@ -602,7 +602,7 @@ fn fieldsOf(r: Response, length: Option[int]) -> List[textproto.Header]:
     return kind + size + [textproto.Header(strings.toLower(h.name), h.value) for h in r.headers if not isAboutConnection(h.name)]
 
 # The headers of a call to a server of this scheme.
-fn callFields(c: Call, scheme: Bytes) -> List[textproto.Header]:
+fn callFields(c: Call, scheme: bytes) -> List[textproto.Header]:
     first = [textproto.Header(":method", c.method), textproto.Header(":scheme", scheme), textproto.Header(":authority", c.host), textproto.Header(":path", c.target)]
     size = [textproto.Header("content-length", strconv.intText(len(c.body)))] if c.body != "" or c.method == "POST" or c.method == "PUT" or c.method == "PATCH" else []
     return first + size + [textproto.Header(strings.toLower(h.name), h.value) for h in c.headers if not isAboutConnection(h.name)]
@@ -612,7 +612,7 @@ pub law fieldsAreRequest(c: Call):
     ensure h2.isRequest(callFields(c, "https"))
 
 # A request as it was sent, when it came, and its answer.
-pub type Exchange(asked: Bytes, at: time.Time, answer: Response)
+pub type Exchange(asked: bytes, at: time.Time, answer: Response)
 
 # Whether each of them is one whole request with an answer of the handler to it.
 pub fn isServed[H: Handler](h: H, es: List[Exchange]) -> bool:
@@ -622,34 +622,34 @@ fn isAnswered[H: Handler](h: H, e: Exchange) -> bool:
     m = parse(e.asked, e.at)
     return m is Got and m.length == len(e.asked) and h.right(m.request, e.answer)
 
-pub fn inputOf(es: List[Exchange]) -> Bytes:
+pub fn inputOf(es: List[Exchange]) -> bytes:
     decreases len(es)
     if len(es) == 0:
         return ""
     return inputOf(es[:len(es) - 1]) + es[len(es) - 1].asked
 
-pub fn outputOf(es: List[Exchange]) -> Bytes:
+pub fn outputOf(es: List[Exchange]) -> bytes:
     decreases len(es)
     if len(es) == 0:
         return ""
     return outputOf(es[:len(es) - 1]) + sentFor(es[len(es) - 1])
 
-fn sentFor(e: Exchange) -> Bytes:
+fn sentFor(e: Exchange) -> bytes:
     return reply(parse(e.asked, e.at), e.answer)
 
-fn reply(m: Message, answer: Response) -> Bytes:
+fn reply(m: Message, answer: Response) -> bytes:
     return write(answer, m.keep, m.request.method == "HEAD") if m is Got else ""
 
-pub fn refusalTo(s: Bytes, at: time.Time) -> Bytes:
+pub fn refusalTo(s: bytes, at: time.Time) -> bytes:
     return refusal(parse(s, at))
 
-fn refusal(m: Message) -> Bytes:
+fn refusal(m: Message) -> bytes:
     return write(Response(m.status, Plain, [], reason(m.status)), false, false) if m is Bad else ""
 
 # HTTP/1.1 for programs that ask others, after RFC 9112.
 
 # target is a path with its query, such as "/a?b=1".
-pub type Call(method: Bytes, host: Bytes, target: Bytes, headers: List[textproto.Header], body: Bytes)
+pub type Call(method: bytes, host: bytes, target: bytes, headers: List[textproto.Header], body: bytes)
 
 # Whether nothing in a call could end a line or a word too early.
 fn isSound(c: Call) -> bool:
@@ -657,29 +657,29 @@ fn isSound(c: Call) -> bool:
         and all(isFree(h) for h in c.headers)
 
 # keep says that the connection is to stay open.
-fn writeCall(c: Call, keep: bool) -> Bytes:
+fn writeCall(c: Call, keep: bool) -> bytes:
     require isSound(c)
     return c.method + " " + c.target + " HTTP/1.1\r\nHost: " + c.host + "\r\n"
         + ("" if keep else "Connection: close\r\n") + headerLines(c.headers, len(c.headers))
         + ("Content-Length: " + strconv.intText(len(c.body)) + "\r\n" if c.body != "" or c.method == "POST" or c.method == "PUT" or c.method == "PATCH" else "")
         + "\r\n" + c.body
 
-pub type Reply(status: int, headers: List[textproto.Header], body: Bytes)
+pub type Reply(status: int, headers: List[textproto.Header], body: bytes)
 
 const replyLimit = 262144  # the most bytes that the head of a reply may have
 
 # line has its '\r' and is one that isHeader accepts.
-fn headerIn(line: Bytes) -> textproto.Header:
+fn headerIn(line: bytes) -> textproto.Header:
     require isHeader(line)
     at = url.find(line, ':', 0)
     return textproto.Header(line[:at], trim(line[at + 1:len(line) - 1]))
 
-fn isStatus(line: Bytes) -> bool:
+fn isStatus(line: bytes) -> bool:
     return len(line) >= 13 and (line[:9] == "HTTP/1.1 " or line[:9] == "HTTP/1.0 ")
         and strconv.isNumber(line[9:12]) and line[9] != '0' and (line[12] == ' ' or line[12] == '\r')
 
 # The body that follows a head. Some replies never have one.
-fn bodyAfter(method: Bytes, status: int, lines: List[Bytes]) -> bodies.Stage:
+fn bodyAfter(method: bytes, status: int, lines: List[bytes]) -> bodies.Stage:
     if method == "HEAD" or hasNoBody(status):
         return bodies.Over
     codings = values(lines, "transfer-encoding")
@@ -699,7 +699,7 @@ pub type Start = Begun(status: int, headers: List[textproto.Header], next: int, 
 
 # method is that of the call. Replies with a status from 100 to 199 only say that
 # another one is to come, except 101.
-fn readStart(method: Bytes, s: Bytes) -> r: Start:
+fn readStart(method: bytes, s: bytes) -> r: Start:
     decreases len(s)
     ensure r is Begun implies 0 < r.next <= len(s)
     head = headEnd(s, len(s) if len(s) < replyLimit else replyLimit)
@@ -726,7 +726,7 @@ fn later(r: Start, by: int) -> Start:
 pub type Read = Whole(reply: Reply) | Partial | Broken
 
 # When ended, nothing more will come.
-fn readReply(method: Bytes, s: Bytes, ended: bool) -> Read:
+fn readReply(method: bytes, s: bytes, ended: bool) -> Read:
     match readStart(method, s):
         case Begun(status, headers, next, body, _):
             last = bodies.after(body, s[next:])
@@ -739,19 +739,19 @@ fn readReply(method: Bytes, s: Bytes, ended: bool) -> Read:
             return Broken
 
 # What to ask for, and where.
-pub type Errand(to: url.Url, method: Bytes, headers: List[textproto.Header], body: Bytes)
+pub type Errand(to: url.Url, method: bytes, headers: List[textproto.Header], body: bytes)
 
 fn isReady(e: Errand) -> bool:
     return url.isSound(e.to) and (e.to.scheme == "http" or e.to.scheme == "https")
         and textproto.isName(e.method) and all(isFree(h) for h in e.headers)
 
 # The call that asks for it. cookies is what goes into the header Cookie.
-fn callFor(e: Errand, cookies: Bytes) -> Call:
+fn callFor(e: Errand, cookies: bytes) -> Call:
     host = e.to.host + (":" + strconv.intText(e.to.port.value) if e.to.port is Some else "")
     target = e.to.path + ("?" + e.to.query if e.to.query != "" else "")
     return Call(e.method, host, target, e.headers + ([textproto.Header("Cookie", cookies)] if cookies != "" else []), e.body)
 
-pub law callsAreSound(e: Errand, cookies: Bytes):
+pub law callsAreSound(e: Errand, cookies: bytes):
     require isReady(e) and textproto.isText(cookies)
     ensure isSound(callFor(e, cookies))
 
@@ -760,7 +760,7 @@ pub law callsAreSound(e: Errand, cookies: Bytes):
 fn isTrusted(a: url.Url, b: url.Url) -> bool:
     return a.host == b.host and a.port == b.port and (a.scheme == b.scheme or b.scheme == "https")
 
-fn isOneOf(h: textproto.Header, names: List[Bytes]) -> bool:
+fn isOneOf(h: textproto.Header, names: List[bytes]) -> bool:
     return any(strings.equalFold(h.name, name) for name in names)
 
 # Where a reply sends the client to, after RFC 9110. A call that was to change
@@ -803,7 +803,7 @@ pub type Proxy = Direct  # none
 
 # What the variables say about an address: http and https name a server each, and none
 # the hosts that are asked directly.
-fn proxyFor(http: Bytes, https: Bytes, none: Bytes, to: url.Url) -> Option[url.Url]:
+fn proxyFor(http: bytes, https: bytes, none: bytes, to: url.Url) -> Option[url.Url]:
     named = https if to.scheme == "https" else http
     ip = netip.parse(bareHost(to.host))
     if named == "" or to.host == "localhost" or ip is Some and netip.isLoopback(ip.value):
@@ -813,7 +813,7 @@ fn proxyFor(http: Bytes, https: Bytes, none: Bytes, to: url.Url) -> Option[url.U
     server = try url.parse(named if strings.contains(named, "://") else "http://" + named)
     return Some(server) if server.scheme in ["http", "https", "socks5"] else None
 
-fn bareHost(host: Bytes) -> Bytes:
+fn bareHost(host: bytes) -> bytes:
     return strings.trimSuffix(strings.trimPrefix(host, "["), "]")
 
 fn portOf(u: url.Url) -> int:
@@ -821,7 +821,7 @@ fn portOf(u: url.Url) -> int:
 
 # "*" is all hosts, "10.0.0.0/8" and "::1" are addresses, "example.com" is that host and
 # all below it, and ".example.com" only those. A port may follow.
-fn isExempt(part: Bytes, to: url.Url) -> bool:
+fn isExempt(part: bytes, to: url.Url) -> bool:
     if part == "" or part == "*":
         return part == "*"
     host = bareHost(to.host)
@@ -843,7 +843,7 @@ fn isExempt(part: Bytes, to: url.Url) -> bool:
     return below != "" and (strings.hasSuffix(host, "." + below) or host == below and below == name)
 
 # What shows a proxy who asks.
-fn authority(user: Bytes) -> List[textproto.Header]:
+fn authority(user: bytes) -> List[textproto.Header]:
     return [textproto.Header("Proxy-Authorization", "Basic " + base64.encode(url.decode(user, false), base64.Standard, true))] if user != "" else []
 
 # The call as a proxy takes it that sees what is asked, which is one for http.
@@ -855,22 +855,22 @@ pub law throughIsSound(c: Call, proxy: url.Url):
     ensure isSound(callThrough(c, proxy))
 
 # What asks a proxy for a connection to a host, over which TLS goes then.
-fn tunnelTo(host: Bytes, port: int, proxy: url.Url) -> Bytes:
+fn tunnelTo(host: bytes, port: int, proxy: url.Url) -> bytes:
     require 0 <= port < 65536
     place = host + ":" + strconv.intText(port)
     return "CONNECT " + place + " HTTP/1.1\r\nHost: " + place + "\r\n" + headerLines(authority(proxy.user), len(authority(proxy.user))) + "\r\n"
 
 # A place that takes calls.
-pub type Site(scheme: Bytes, host: Bytes, port: int)
+pub type Site(scheme: bytes, host: bytes, port: int)
 
 pub fn siteOf(to: url.Url) -> Site:
     return Site(to.scheme, to.host, portOf(to))
 
 # Whether a call can go out twice without harm.
-fn changesNothing(method: Bytes) -> bool:
+fn changesNothing(method: bytes) -> bool:
     return method in ["GET", "HEAD", "OPTIONS", "TRACE"]
 
-fn addressOf(site: Site) -> Bytes:
+fn addressOf(site: Site) -> bytes:
     return site.host + ":" + strconv.intText(site.port)
 
 # Whether a connection goes to a site, and with TLS where its scheme asks for that.
@@ -944,14 +944,14 @@ pub fn isAskedTwice(acts: List[outside.Act]) -> bool:
     return len(acts) > 0 and (isAskedTwice(acts[:len(acts) - 1]) or asksSince(acts) > 1)
 
 # All that was sent without HTTP/2.
-pub fn asks(acts: List[outside.Act]) -> List[Bytes]:
+pub fn asks(acts: List[outside.Act]) -> List[bytes]:
     return [a.data for a in acts if a is outside.Sent and a.to.protocol != "h2"]
 
 pub law asksJoin(a: List[outside.Act], b: List[outside.Act]):
     ensure asks(a + b) == asks(a) + asks(b)
 
 # What came after the last that was sent without HTTP/2.
-pub fn answerIn(acts: List[outside.Act]) -> Bytes:
+pub fn answerIn(acts: List[outside.Act]) -> bytes:
     decreases len(acts)
     if len(acts) == 0:
         return ""
@@ -965,11 +965,11 @@ pub fn answerIn(acts: List[outside.Act]) -> Bytes:
 # put those of the reply into the jar.
 pub type Trip(e: Errand, jar: cookiejar.Jar, now: time.Time, kept: time.Time, open: List[Site], acts: List[outside.Act], reply: Result[Reply, errors.Problem])
 
-fn cookiesOf(t: Trip) -> Bytes:
+fn cookiesOf(t: Trip) -> bytes:
     return t.jar.header(t.e.to, t.now)
 
 # The values of the headers Set-Cookie.
-pub fn cookieLines(headers: List[textproto.Header]) -> List[Bytes]:
+pub fn cookieLines(headers: List[textproto.Header]) -> List[bytes]:
     return [h.value for h in headers if strings.equalFold(h.name, "set-cookie")]
 
 # What a jar has after a reply from to with these headers.
@@ -979,7 +979,7 @@ pub fn withCookies(jar: cookiejar.Jar, to: url.Url, headers: List[textproto.Head
 pub fn jarAfter(t: Trip) -> cookiejar.Jar:
     return t.jar if t.reply is Err else withCookies(t.jar, t.e.to, t.reply.value.headers, t.kept)
 
-fn isAsked(d: Bytes, c: Call) -> bool:
+fn isAsked(d: bytes, c: Call) -> bool:
     return isSound(c) and d == writeCall(c, true)
 
 # With no proxy and without HTTP/2, the call is all that goes out, and one that changes
@@ -1032,12 +1032,12 @@ pub fn isEnded(acts: List[outside.Act]) -> bool:
     return len(acts) > 0 and acts[len(acts) - 1] is outside.Ended
 
 # Whether a body that began as at is whole after it came, when ended says that no more comes.
-pub fn isComplete(at: bodies.Stage, came: Bytes, ended: bool) -> bool:
+pub fn isComplete(at: bodies.Stage, came: bytes, ended: bool) -> bool:
     return bodies.after(at, came) is bodies.Over or bodies.after(at, came) is bodies.Endless and ended
 
 # Whether the connection can take another call: the reply says so, and it came whole and
 # nothing else. more is what came after the trip. HTTP/2 is left out.
-pub fn isKept(t: Trip, more: Bytes) -> bool:
+pub fn isKept(t: Trip, more: bytes) -> bool:
     if isHeardOverH2(t.acts):
         return false
     match readStart(t.e.method, answerIn(t.acts)):
@@ -1133,7 +1133,7 @@ pub fn isWhole(t: Tour) -> bool:
 
 # Whether given is all of the body of the last reply, if there is one. What came over HTTP/2
 # is not looked at.
-fn isAllOf(t: Tour, given: Bytes) -> bool:
+fn isAllOf(t: Tour, given: bytes) -> bool:
     if len(t.trips) == 0:
         return given == ""
     last = t.trips[len(t.trips) - 1]
@@ -1147,7 +1147,7 @@ fn isAllOf(t: Tour, given: Bytes) -> bool:
 
 # Whether given is how the body of the last reply begins, if there is one. What came over
 # HTTP/2 is not looked at.
-pub fn isStartOf(t: Tour, given: Bytes) -> bool:
+pub fn isStartOf(t: Tour, given: bytes) -> bool:
     if len(t.trips) == 0:
         return given == ""
     last = t.trips[len(t.trips) - 1]
@@ -1171,10 +1171,10 @@ pub fn isStartOf(t: Tour, given: Bytes) -> bool:
 # open has the sites to which a connection waits, and none while an answer is read. tour is
 # what was done for the last errand, and given what read has given since open, or the body
 # that send has read, as it was sent.
-type Client(jar: cookiejar.Jar, hops: int, limit: time.Duration, most: int, proxy: Proxy, terms: net.Terms, ghost open: List[Site], ghost tour: Tour, ghost given: Bytes) implements io.Reader:
+type Client(jar: cookiejar.Jar, hops: int, limit: time.Duration, most: int, proxy: Proxy, terms: net.Terms, ghost open: List[Site], ghost tour: Tour, ghost given: bytes) implements io.Reader:
     invariant 0 <= self.hops and 0 <= self.most < 0x1000000000000 and net.areFit(self.terms)
 
-    pub fn gave(self, was: Client, did: List[outside.Act], got: Bytes) -> bool:
+    pub fn gave(self, was: Client, did: List[outside.Act], got: bytes) -> bool:
         return self.tour == was.tour.with(rest = was.tour.rest + did) and self.given == was.given + got
             and outside.dials(did) == 0 and asks(did) == []
 
@@ -1207,7 +1207,7 @@ type Client(jar: cookiejar.Jar, hops: int, limit: time.Duration, most: int, prox
         ensure isJarAfter(self.jar, self.tour.trips)
         ensure result == self.tour.trips[len(self.tour.trips) - 1].reply
 
-    fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+    fn read(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
         ensure outside.dials(acts) == 0 and asks(acts) == []
         ensure self == old(self).with(open = self.open, tour = self.tour, given = self.given)
         ensure self.tour == old(self).tour.with(rest = old(self).tour.rest + acts) and isStartOf(self.tour, self.given)
@@ -1236,7 +1236,7 @@ pub fn isOneCall(e: Errand, acts: List[outside.Act]) -> bool:
         and len(asks(acts)) <= (2 if changesNothing(e.method) else 1)
 
 # The reply that came with these acts.
-pub fn replyIn(method: Bytes, acts: List[outside.Act]) -> Read:
+pub fn replyIn(method: bytes, acts: List[outside.Act]) -> Read:
     return readReply(method, answerIn(acts), isEnded(acts))
 
 # Whether these acts show no reason to fail for who takes a body of at most most bytes: the
@@ -1277,20 +1277,20 @@ fn clientWith(hops: int, limit: time.Duration, most: int, proxy: Proxy, jar: coo
     ensure result == Client(jar, hops, limit, most, proxy, net.terms(["h2", "http/1.1"]), [], Tour([], [], []), "")
 
 # What an address gives. Fails with Invalid if it is none of the web.
-fn get(address: Bytes) -> Result[Reply, errors.Problem]:
+fn get(address: bytes) -> Result[Reply, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
     ensure errand("GET", address, "", "") is Some or result is Err and acts == []
     ensure result is Err or outside.hasHeard(acts)
 
 # The errand to send a body to an address, and to get what it gives.
-fn errand(method: Bytes, address: Bytes, kind: Bytes, body: Bytes) -> Option[Errand]:
+fn errand(method: bytes, address: bytes, kind: bytes, body: bytes) -> Option[Errand]:
     require textproto.isName(method) and textproto.isText(kind)
     to = try url.parse(address)
     if to.scheme != "http" and to.scheme != "https":
         return None
     return Some(Errand(to, method, [textproto.Header("Content-Type", kind)] if kind != "" else [], body))
 
-pub law errandIsReady(method: Bytes, address: Bytes, kind: Bytes, body: Bytes, e: Errand):
+pub law errandIsReady(method: bytes, address: bytes, kind: bytes, body: bytes, e: Errand):
     require textproto.isName(method) and textproto.isText(kind) and errand(method, address, kind, body) == Some(e)
     ensure isReady(e)
 
@@ -1298,19 +1298,19 @@ pub law errandIsReady(method: Bytes, address: Bytes, kind: Bytes, body: Bytes, e
 pub interface Server:
     # Whether this is the state after the requests in log, which are all that have
     # changed anything since the start, or since the state was the one in saved.
-    ghost fn after(self, saved: Bytes, log: List[Request]) -> bool
+    ghost fn after(self, saved: bytes, log: List[Request]) -> bool
     ghost fn shown(self, r: Request) -> Response
     ghost fn answers(self, r: Request) -> Response
     ghost fn follows(self, was: Self, r: Request) -> bool
 
-    law goesOn(self, was: Self, saved: Bytes, log: List[Request], r: Request):
+    law goesOn(self, was: Self, saved: bytes, log: List[Request], r: Request):
         require was.after(saved, log) and self.follows(was, r)
         ensure self.after(saved, log + [r])
 
     # The state in a form that load can read, or None if only the log can keep it.
-    fn save(self) -> Option[Bytes]:
+    fn save(self) -> Option[bytes]:
         ensure result is None or 0 < len(result.value) and self.after(result.value, [])
-    fn load(saved: Bytes) -> Option[Self]:
+    fn load(saved: bytes) -> Option[Self]:
         require len(saved) > 0
         ensure result is None or result.value.after(saved, [])
     fn look(self, r: Request) -> Response:
@@ -1324,6 +1324,6 @@ pub interface Server:
 # the file leads to, which is first when there is no file yet. It returns only when the system fails it. The file is Garbled when
 # load cannot read the state that it begins with. A connection that does nothing for a
 # minute is closed.
-fn serveLogged[S: Server](place: Bytes, file: Bytes, first: S) -> Result[Void, errors.Problem]:
+fn serveLogged[S: Server](place: bytes, file: bytes, first: S) -> Result[Void, errors.Problem]:
     require first.after("", [])
     ensure true

@@ -20,23 +20,23 @@ import (
 
 // letters answers records that end with a zero byte. The first byte of one says
 // what to do with the fields after it, which have a one between them.
-const letters = `use std.mime
-use std.mime.multipart
-use std.net.http.cookiejar
-use std.net.mail
-use std.net.textproto
-use std.net.url
-use std.strconv
-use std.strings
-use std.time
+const letters = `use std::mime
+use std::mime::multipart
+use std::net::http::cookiejar
+use std::net::mail
+use std::net::textproto
+use std::net::url
+use std::strconv
+use std::strings
+use std::time
 
-fn address(mut out: Bytes, a: mail.Address):
+fn address(mut out: bytes, a: mail.Address):
     ensure true
     out.append(a.name)
     out.push(1)
     out.append(a.at)
 
-fn part(mut out: Bytes, p: multipart.Part):
+fn part(mut out: bytes, p: multipart.Part):
     ensure true
     match multipart.nameOf(p):
         case Some(name):
@@ -53,7 +53,7 @@ fn part(mut out: Bytes, p: multipart.Part):
     out.append(p.data)
     out.push(1)
 
-fn one(mut out: Bytes, kind: int, a: Bytes, b: Bytes):
+fn one(mut out: bytes, kind: int, a: bytes, b: bytes):
     ensure true
     if kind == 'r':
         match url.parse(a):
@@ -129,8 +129,8 @@ fn one(mut out: Bytes, kind: int, a: Bytes, b: Bytes):
             case None:
                 out.append("-")
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     records = strings.split(s, 0)
     for i in range(len(records)):
         r = records[i]
@@ -312,13 +312,13 @@ func TestLettersAreThoseOfGo(t *testing.T) {
 
 // jar takes lines "address <tab> value of Set-Cookie", all at one time, and for
 // one without a value it says which cookies go there.
-const jar = `use std.net.http.cookiejar
-use std.net.url
-use std.strings
-use std.time
+const jar = `use std::net::http::cookiejar
+use std::net::url
+use std::strings
+use std::time
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     mut jar = cookiejar.new()
     now = time.ofUnix(1766577600, time.second)
     lines = strings.split(s, '\n')
@@ -331,7 +331,7 @@ impl f(s: Bytes) -> Bytes:
                             out.append(jar.header(u, now))
                             out.push('\n')
                         else:
-                            mut given: List[Bytes] = []
+                            mut given: List[bytes] = []
                             given.push(c.after.clone())
                             jar.add(u, given, now)
                     case None:

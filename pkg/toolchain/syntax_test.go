@@ -306,8 +306,8 @@ fn f(n: int, take xs: List[int]):
 // Code divides as promises do: it rounds down.
 func TestDivisionRoundsDown(t *testing.T) {
 	t.Parallel()
-	const code = `use std.strconv
-fn put(mut out: Bytes, n: int):
+	const code = `use std::strconv
+fn put(mut out: bytes, n: int):
     out.append(strconv.formatInt(n, 10))
     out.push(' ')
 fn by(n: int, d: int) -> int:
@@ -320,7 +320,7 @@ fn rest(n: int, d: int) -> int:
     return n % d
 fn least() -> int:
     return -9223372036854775807 - 1
-fn all_(mut out: Bytes, n: int):
+fn all_(mut out: bytes, n: int):
     put(mut out, n // 2)
     put(mut out, n % 2)
     put(mut out, n // 7)
@@ -328,8 +328,8 @@ fn all_(mut out: Bytes, n: int):
     put(mut out, n >> 3)
     put(mut out, by(n, 5))
     put(mut out, rest(n, 5))
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     for i in range(len(s)):
         all_(mut out, i - 14)
     all_(mut out, least())
@@ -363,14 +363,14 @@ impl f(s: Bytes) -> Bytes:
 
 func TestModulesWithAnotherName(t *testing.T) {
 	t.Parallel()
-	refusedFor(t, map[string]string{"a.sa": "use std.html.template\nuse std.text.template\n"}, "duplicate", "use std.text.template as other")
+	refusedFor(t, map[string]string{"a.sa": "use std::html::template\nuse std::text::template\n"}, "duplicate", "use std::text::template as other")
 	accepted(t, map[string]string{
-		"spec.sa":         "use std.html.template as pages\nuse std.text.template\nuse a.tools\nuse b.tools as more\nfn f(x: int) -> int:\n    return tools.up(more.up(x)) + more.most\n",
+		"spec.sa":         "use std::html::template as pages\nuse std::text::template\nuse a::tools\nuse b::tools as more\nfn f(x: int) -> int:\n    return tools.up(more.up(x)) + more.most\n",
 		"a/tools/spec.sa": "fn up(x: int) -> int:\n    return x\n",
 		"b/tools/spec.sa": "pub const most = 3\npub type T(x: int)\nfn up(x: int) -> int:\n    return 0 * x\n",
 		"a/tools/a.sa":    "pub impl up(x: int) -> int\n",
 		"b/tools/a.sa":    "pub impl up(x: int) -> int\n",
-		"a.sa":            "use b.tools as more\nfn g() -> more.T:\n    return more.T(more.most)\n",
+		"a.sa":            "use b::tools as more\nfn g() -> more.T:\n    return more.T(more.most)\n",
 	})
 }
 

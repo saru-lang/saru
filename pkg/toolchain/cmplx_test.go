@@ -21,18 +21,18 @@ var exactComplex string
 func TestComplexNumbers(t *testing.T) {
 	t.Parallel()
 	var code strings.Builder
-	code.WriteString(`use std.math.cmplx
-use std.strconv
-use std.strings
+	code.WriteString(`use std::math::cmplx
+use std::strconv
+use std::strings
 
-fn number(s: Bytes) -> float:
+fn number(s: bytes) -> f64:
     match strconv.parseFloat(s):
         case Ok(x):
             return x
         case Err(_):
             return 0.0
 
-fn call(name: Bytes, a: cmplx.Complex, b: cmplx.Complex) -> cmplx.Complex:
+fn call(name: bytes, a: cmplx.Complex, b: cmplx.Complex) -> cmplx.Complex:
     ensure true
 `)
 	for _, n := range []string{"sqrt", "exp", "log", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh"} {
@@ -44,8 +44,8 @@ fn call(name: Bytes, a: cmplx.Complex, b: cmplx.Complex) -> cmplx.Complex:
         return a / b
     return cmplx.pow(a, b)
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     lines = strings.split(s, '\n')
     for i in range(len(lines)):
         w = strings.fields(lines[i])
@@ -61,7 +61,7 @@ impl f(s: Bytes) -> Bytes:
 	if err := os.WriteFile(file, []byte(exactComplex), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, err := output(t, program(t, code.String(), "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f"), file)
+	out, err := output(t, program(t, code.String(), "fn f(s: bytes) -> bytes:\n    ensure true\n", "f"), file)
 	if err != nil {
 		t.Fatal(err)
 	}

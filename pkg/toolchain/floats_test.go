@@ -19,15 +19,15 @@ import (
 // floats uses every operation on floats, more of them at once than there are
 // registers, in memory, across calls and in recursion.
 const floats = `
-fn signed(x: float) -> int:
-    word = float.bits(x)
+fn signed(x: f64) -> int:
+    word = f64.bits(x)
     low: int = word % 0x8000000000000000
     return low if word < 0x8000000000000000 else low - 0x7fffffffffffffff - 1
-type Pair(x: float, tag: u8, y: float)
-type Shape = Dot | Line(length: float) | Box(w: float, h: float)
-fn less(a: float, b: float) -> bool:
+type Pair(x: f64, tag: u8, y: f64)
+type Shape = Dot | Line(length: f64) | Box(w: f64, h: f64)
+fn less(a: f64, b: f64) -> bool:
     return a < b
-fn area(s: Shape) -> float:
+fn area(s: Shape) -> f64:
     match s:
         case Dot:
             return 0.0
@@ -35,13 +35,13 @@ fn area(s: Shape) -> float:
             return -l
         case Box(w, h):
             return w * h
-fn deep(n: int, x: float) -> float:
+fn deep(n: int, x: f64) -> f64:
     decreases n
     if n <= 0:
         return x
     y = deep(n - 1, x * 0.75 + 1.0)
     return y / 3.0 + x
-fn many(s: float, t: float) -> float:
+fn many(s: f64, t: f64) -> f64:
     aa = s * 1.0 + t / 2.5
     bb = s * 2.0 + t / 3.5
     cc = s * 3.0 + t / 4.5
@@ -67,16 +67,16 @@ fn many(s: float, t: float) -> float:
         n = n * 0.5 + aa * bb + bb * cc + cc * dd + dd * ee + ee * ff + ff * gg + gg * hh + hh * ii + ii * jj + jj * kk + kk * ll + ll * mm + mm * nn + nn * oo + oo * pp + pp * qq + qq * rr + rr * ss + ss * tt - deep(i, n)
     return n + aa - bb - cc - dd - ee - ff - gg - hh - ii - jj - kk - ll - mm - nn - oo - pp - qq - rr - ss - tt
 
-fn across(xs: List[float], k: float) -> List[float]:
+fn across(xs: List[f64], k: f64) -> List[f64]:
     mut a = xs.clone()
-    mut b: List[float] = []
-    mut rows: List[List[float]] = []
+    mut b: List[f64] = []
+    mut rows: List[List[f64]] = []
     for i in range(len(xs)):
         b.push(xs[i] / 3.0 + k)
     for i in range(len(a)):
-        a[i] = a[i] * k + float.sqrt(float.abs(b[i])) - float.floor(xs[i] * b[0])
+        a[i] = a[i] * k + f64.sqrt(f64.abs(b[i])) - f64.floor(xs[i] * b[0])
     for i in range(1, len(a)):
-        a[i] = float.fma(xs[i - 1], -k, b[i]) / (a[i] + 2.0) + float.ceil(b[i])
+        a[i] = f64.fma(xs[i - 1], -k, b[i]) / (a[i] + 2.0) + f64.ceil(b[i])
     for i in range(len(a)):
         mut x = k - b[i]
         if a[i] < b[i] and not (b[i] <= k):
@@ -93,9 +93,9 @@ fn across(xs: List[float], k: float) -> List[float]:
     mut out = rows[0].clone()
     out.append(last)
     return out
-fn passes(xs: view List[float], wide: int) -> List[float]:
-    mut line: List[float] = []
-    mut most: List[float] = []
+fn passes(xs: view List[f64], wide: int) -> List[f64]:
+    mut line: List[f64] = []
+    mut most: List[f64] = []
     for _ in range(wide):
         line.push(0.0)
         most.push(1.0)
@@ -115,21 +115,21 @@ fn passes(xs: view List[float], wide: int) -> List[float]:
 impl floats(xs: List[int]) -> List[int]:
     mut out: List[int] = []
     mut pairs: List[Pair] = []
-    mut every: List[float] = []
+    mut every: List[f64] = []
     mut sum = 0.0
     mut low = 1.5e300
     mut nans = 0
     for i in range(len(xs)):
-        mut x = float(xs[i])
+        mut x = f64(xs[i])
         if xs[i] > 5000 or xs[i] < -5000:
-            x = float.ofBits(xs[i])
+            x = f64.ofBits(xs[i])
         y = ifSmall(x)
         every.push(x)
         pairs.push(Pair(x, 7, y))
         sum += x * 0.1
         if x < low:
             low = x
-        if float.isNan(x) or x <= 3.0:
+        if f64.isNan(x) or x <= 3.0:
             nans += 1
         mut shape = Dot
         if x > 0.0:
@@ -137,16 +137,16 @@ impl floats(xs: List[int]) -> List[int]:
         if x > 100.0:
             shape = Line(y)
         out.push(signed(area(shape)))
-        out.push(signed(float.sqrt(x)))
-        out.push(signed(float.floor(y)))
-        out.push(signed(float.ceil(y)))
-        out.push(signed(float.abs(-x)))
-        out.push(signed(float.fma(x, y, sum)))
-        out.push(float.trunc(x))
-        out.push(float.trunc(-y))
+        out.push(signed(f64.sqrt(x)))
+        out.push(signed(f64.floor(y)))
+        out.push(signed(f64.ceil(y)))
+        out.push(signed(f64.abs(-x)))
+        out.push(signed(f64.fma(x, y, sum)))
+        out.push(f64.trunc(x))
+        out.push(f64.trunc(-y))
         if less(y, x):
             out.push(1)
-        if not (y <= x) and not float.isNan(y - x):
+        if not (y <= x) and not f64.isNan(y - x):
             out.push(2)
         if x == y or x != low:
             out.push(3)
@@ -164,9 +164,9 @@ impl floats(xs: List[int]) -> List[int]:
         wide.append(passes(long, n))
     mut words: List[u64] = []
     for i in range(len(wide)):
-        words.push(float.bits(wide[i]))
+        words.push(f64.bits(wide[i]))
     for i in range(len(words)):
-        out.push(signed(float.ofBits(words[i])))
+        out.push(signed(f64.ofBits(words[i])))
     if every == other:
         out.push(4)
     out.push(nans)
@@ -175,7 +175,7 @@ impl floats(xs: List[int]) -> List[int]:
     out.push(signed(-0.0))
     out.push(signed(-31.0 + 0.1328125 - 1.0e-9))
     return out
-fn ifSmall(x: float) -> float:
+fn ifSmall(x: f64) -> f64:
     mut y = x / 7.0
     if y < 1.0:
         y = x + 0.3
@@ -185,12 +185,12 @@ fn ifSmall(x: float) -> float:
 // odds takes the bits of floats and gives those of what each operation makes of
 // them, alone, through a choice, a loop, a field and memory, and in vectors.
 const odds = `
-fn signed(x: float) -> int:
-    word = float.bits(x)
+fn signed(x: f64) -> int:
+    word = f64.bits(x)
     low: int = word % 0x8000000000000000
     return low if word < 0x8000000000000000 else low - 0x7fffffffffffffff - 1
-type Kept(x: float, y: float)
-fn chosen(a: float, b: float, c: float) -> float:
+type Kept(x: f64, y: f64)
+fn chosen(a: f64, b: f64, c: f64) -> f64:
     mut out = a * b
     if a < c:
         out = b
@@ -199,20 +199,20 @@ fn chosen(a: float, b: float, c: float) -> float:
     return out
 impl odds(xs: List[int]) -> List[int]:
     mut out: List[int] = []
-    mut fs: List[float] = []
+    mut fs: List[f64] = []
     for i in range(len(xs)):
-        fs.push(float.ofBits(xs[i]))
+        fs.push(f64.ofBits(xs[i]))
     for i in range(len(fs)):
         x = fs[i]
         out.push(signed(x))
         out.push(signed(-x))
-        out.push(signed(float.abs(x)))
-        out.push(signed(float.sqrt(x)))
-        out.push(signed(float.floor(x)))
-        out.push(signed(float.ceil(x)))
+        out.push(signed(f64.abs(x)))
+        out.push(signed(f64.sqrt(x)))
+        out.push(signed(f64.floor(x)))
+        out.push(signed(f64.ceil(x)))
         out.push(signed(-(x + 1.0)))
-        out.push(signed(float.abs(x * 0.5)))
-        out.push(float.trunc(x))
+        out.push(signed(f64.abs(x * 0.5)))
+        out.push(f64.trunc(x))
         mut run = x
         for j in range(len(fs)):
             y = fs[j]
@@ -220,8 +220,8 @@ impl odds(xs: List[int]) -> List[int]:
             out.push(signed(x - y))
             out.push(signed(x * y))
             out.push(signed(x / y))
-            out.push(signed(float.fma(x, y, fs[(i + j) % len(fs)])))
-            out.push(signed(float.fma(1.5, x, y)))
+            out.push(signed(f64.fma(x, y, fs[(i + j) % len(fs)])))
+            out.push(signed(f64.fma(1.5, x, y)))
             out.push(signed(chosen(x, y, 2.0)))
             out.push(signed(chosen(1.0, x, y)))
             mut kept = Kept(x, x - y)
@@ -229,14 +229,14 @@ impl odds(xs: List[int]) -> List[int]:
                 kept.x = y / x
             out.push(signed(kept.x))
             out.push(signed(kept.y))
-            out.push((1 if x < y else 0) + (2 if x <= y else 0) + (4 if x == y else 0) + (8 if float.isNan(x + y) else 0))
+            out.push((1 if x < y else 0) + (2 if x <= y else 0) + (4 if x == y else 0) + (8 if f64.isNan(x + y) else 0))
             if j % 3 == 1:
                 run = run + y
             elif j % 3 == 2:
                 run = -run
             out.push(signed(run))
     for shift in range(0 if len(fs) == 0 else len(fs)):
-        mut a: List[float] = []
+        mut a: List[f64] = []
         for i in range(len(fs)):
             a.push(fs[(i + shift) % len(fs)])
         mut b = a.clone()
@@ -251,18 +251,18 @@ impl odds(xs: List[int]) -> List[int]:
         for i in range(len(b)):
             out.push(signed(b[i]))
         for i in range(len(b)):
-            b[i] = float.fma(a[i], fs[i], b[i])
+            b[i] = f64.fma(a[i], fs[i], b[i])
         for i in range(len(b)):
             out.push(signed(b[i]))
         for i in range(len(b)):
             mut z = fs[i]
             if a[i] < fs[i]:
-                z = float.sqrt(a[i])
+                z = f64.sqrt(a[i])
             b[i] = z
         for i in range(len(b)):
             out.push(signed(b[i]))
         for i in range(len(b)):
-            b[i] = float.abs(float.floor(a[i] / 3.0))
+            b[i] = f64.abs(f64.floor(a[i] / 3.0))
         for i in range(len(b)):
             out.push(signed(b[i]))
     return out
@@ -352,30 +352,30 @@ func TestProofsAboutFloats(t *testing.T) {
 		claim string
 		holds bool
 	}{
-		{"float.bits(1.5) == 0x3ff8000000000000", true},
-		{"float.bits(1.5) == 0x3ff0000000000000", false},
-		{"float.bits(float.ofBits(n)) == n", true},
-		{"float.bits(float.ofBits(n)) < 0x8000000000000000", false},
-		{"worth(float.ofBits(n)) == n", true},
-		{"float.ofBits(float.bits(x)) == x", true},
-		{"float.bits(x) != float.bits(y) or x == y", true},
+		{"f64.bits(1.5) == 0x3ff8000000000000", true},
+		{"f64.bits(1.5) == 0x3ff0000000000000", false},
+		{"f64.bits(f64.ofBits(n)) == n", true},
+		{"f64.bits(f64.ofBits(n)) < 0x8000000000000000", false},
+		{"worth(f64.ofBits(n)) == n", true},
+		{"f64.ofBits(f64.bits(x)) == x", true},
+		{"f64.bits(x) != f64.bits(y) or x == y", true},
 		{"x == y or x < y or y < x", false}, // the two zeros, or a NaN
-		{"float.isNan(x) or float.isNan(y) or x <= y or y < x", true},
+		{"f64.isNan(x) or f64.isNan(y) or x <= y or y < x", true},
 		{"x <= y or y < x", false},
-		{"not float.isNan(float.ofBits(0x7ff0000000000000))", true},
-		{"float.isNan(float.ofBits(0x7ff0000000000001))", true},
-		{"float.isNan(float.ofBits(0xfff0000000000001))", true},
-		{"float.isNan(float.ofBits(0xfff0000000000000))", false},
-		{"float.ofBits(0x8000000000000000) <= 0.0 and 0.0 <= float.ofBits(0x8000000000000000)", true},
-		{"float.ofBits(0x8000000000000001) < 0.0 and 0.0 < float.ofBits(1)", true},
-		{"float.ofBits(0xbff0000000000000) < float.ofBits(0xbfe0000000000000)", true},
-		{"float.ofBits(0xbfe0000000000000) < float.ofBits(0xbff0000000000000)", false},
+		{"not f64.isNan(f64.ofBits(0x7ff0000000000000))", true},
+		{"f64.isNan(f64.ofBits(0x7ff0000000000001))", true},
+		{"f64.isNan(f64.ofBits(0xfff0000000000001))", true},
+		{"f64.isNan(f64.ofBits(0xfff0000000000000))", false},
+		{"f64.ofBits(0x8000000000000000) <= 0.0 and 0.0 <= f64.ofBits(0x8000000000000000)", true},
+		{"f64.ofBits(0x8000000000000001) < 0.0 and 0.0 < f64.ofBits(1)", true},
+		{"f64.ofBits(0xbff0000000000000) < f64.ofBits(0xbfe0000000000000)", true},
+		{"f64.ofBits(0xbfe0000000000000) < f64.ofBits(0xbff0000000000000)", false},
 		{"x + y == y + x", false},
 		{"1 == 2", false},
 	} {
 		r := check(t, map[string]string{
-			"spec.sa":  "fn worth(x: float) -> int:\n    return float.bits(x)\n\nlaw claimed(x: float, y: float, n: int):\n" + word + "    ensure " + c.claim + "\n",
-			"proof.sa": "proof claimed(x: float, y: float, n: int):\n    pass\n",
+			"spec.sa":  "fn worth(x: f64) -> int:\n    return f64.bits(x)\n\nlaw claimed(x: f64, y: f64, n: int):\n" + word + "    ensure " + c.claim + "\n",
+			"proof.sa": "proof claimed(x: f64, y: f64, n: int):\n    pass\n",
 		})
 		if r.OK != c.holds {
 			t.Errorf("%s: proved %v", c.claim, r.OK)

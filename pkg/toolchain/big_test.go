@@ -11,16 +11,16 @@ import (
 	"time"
 )
 
-const bigCode = `use std.math.big
-use std.strings
+const bigCode = `use std::math::big
+use std::strings
 
-fn say(mut out: Bytes, n: big.Int):
+fn say(mut out: bytes, n: big.Int):
     ensure true
     written = big.text(n, 10)
     out.append(written)
     out.push(' ')
 
-fn sums(mut out: Bytes, a: big.Int, b: big.Int):
+fn sums(mut out: bytes, a: big.Int, b: big.Int):
     ensure true
     mut sum = a.clone()
     sum.add(b)
@@ -43,7 +43,7 @@ fn sums(mut out: Bytes, a: big.Int, b: big.Int):
     say(mut out, c)
 
 # What needs a number to divide by, which m is.
-fn modulo(mut out: Bytes, a: big.Int, b: big.Int, m: big.Int):
+fn modulo(mut out: bytes, a: big.Int, b: big.Int, m: big.Int):
     ensure true
     if m.sign() <= 0 or b.sign() < 0:
         return
@@ -63,10 +63,10 @@ fn modulo(mut out: Bytes, a: big.Int, b: big.Int, m: big.Int):
     if big.isProbablyPrime(m, 20):
         out.append("prime ")
 
-impl f(s: Bytes) -> Bytes:
+impl f(s: bytes) -> bytes:
     if len(s) >= 0x10000000:
         return []
-    mut out: Bytes = []
+    mut out: bytes = []
     lines = strings.split(s, '\n')
     for i in range(len(lines)):
         words = strings.split(lines[i], ' ')
@@ -96,7 +96,7 @@ impl f(s: Bytes) -> Bytes:
 
 func TestBigNumbers(t *testing.T) {
 	t.Parallel()
-	exe := program(t, bigCode, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
+	exe := program(t, bigCode, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f")
 	r := rand.New(rand.NewSource(5))
 	number := func(words int) *big.Int {
 		n := new(big.Int)
@@ -180,7 +180,7 @@ func TestBigNumbers(t *testing.T) {
 // A goal about numbers that loops made is given up in a short time: putting
 // products in place of factors again and again once made sums without end.
 func TestProductsOfLoopsStaySmall(t *testing.T) {
-	code := `use std.math.big
+	code := `use std::math::big
 
 impl run(n: int) -> int:
     mut a = big.Int.of(1)

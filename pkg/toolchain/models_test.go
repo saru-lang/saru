@@ -60,7 +60,7 @@ impl room(f: Few) -> int:
 // function says which elements it has.
 func TestListsThatAreWrittenTwice(t *testing.T) {
 	t.Parallel()
-	const spec = `use std.map
+	const spec = `use std::map
 
 fn below(xs: List[int], n: int) -> List[int]:
     return [x for x in xs if x < n]
@@ -71,8 +71,8 @@ fn clean(mut m: map.Map[int, bool]):
 fn zeros(xs: List[int]) -> r: List[int]:
     ensure r == [0 for x in xs] and len([0 for x in xs]) == len(xs)
 `
-	const code = `use std.map
-use std.slices
+	const code = `use std::map
+use std::slices
 
 impl below(xs: List[int], n: int) -> List[int]:
     return slices.filter(xs, fn(y) = y < n)
@@ -101,12 +101,12 @@ lemma apart(xs: List[int], ys: List[int]):
 
 func TestSets(t *testing.T) {
 	t.Parallel()
-	const code = `use std.container.set
+	const code = `use std::container::set
 
-impl f(s: Bytes) -> Bytes:
+impl f(s: bytes) -> bytes:
     mut a = set.Set[int].new()
     mut b = set.Set[int].new()
-    mut out: Bytes = []
+    mut out: bytes = []
     for i in range(len(s)):
         c = s[i]
         if i % 2 == 0:
@@ -128,7 +128,7 @@ impl f(s: Bytes) -> Bytes:
     appendAll(mut out, a.values())
     return out
 
-fn appendAll(mut out: Bytes, xs: List[int]):
+fn appendAll(mut out: bytes, xs: List[int]):
     ensure true
     out.push(' ')
     for i in range(len(xs)):
@@ -194,17 +194,17 @@ fn appendAll(mut out: Bytes, xs: List[int]):
 // time, and nobody would free it.
 func TestMethodsOfWhatIsLent(t *testing.T) {
 	t.Parallel()
-	const code = `use std.io
+	const code = `use std::io
 
 type Outer(inner: io.Buffer, n: int)
 
 type Holder[T](held: T)
 
-impl f(s: Bytes) -> Bytes:
+impl f(s: bytes) -> bytes:
     p = Outer(io.Buffer.of(s), 1)
     h = Holder(io.Buffer.of(s))
     v = inner(p)
-    mut out: Bytes = []
+    mut out: bytes = []
     n = heldBy(h).len()
     if n > 1 and v.len() > 1:
         _ = heldBy(h).readAt(mut out, 1, 1)
@@ -224,12 +224,12 @@ fn heldBy[T](h: Holder[T]) -> view T:
 
 func TestTrees(t *testing.T) {
 	t.Parallel()
-	const code = `use std.container.tree
-use std.map
+	const code = `use std::container::tree
+use std::map
 
-impl f(s: Bytes) -> Bytes:
+impl f(s: bytes) -> bytes:
     mut t = tree.Tree[int, int].new()
-    mut out: Bytes = []
+    mut out: bytes = []
     mut i = 0
     while i + 2 < len(s):
         invariant 0 <= i
@@ -264,7 +264,7 @@ impl f(s: Bytes) -> Bytes:
         number(mut out, e.key)
     return out
 
-fn number(mut out: Bytes, n: int):
+fn number(mut out: bytes, n: int):
     ensure true
     out.push((n // 256) % 256)
     out.push(n % 256)
@@ -333,22 +333,22 @@ fn number(mut out: Bytes, n: int):
 // around another, where both are stored in another way than their promises say.
 func TestPromisesOfWhatIsAroundAnother(t *testing.T) {
 	t.Parallel()
-	const spec = `fn total(s: Bytes) -> int:
+	const spec = `fn total(s: bytes) -> int:
     require len(s) < 1000
     ensure result == -1 or result == len(s)
 
-fn head(s: Bytes) -> Bytes:
+fn head(s: bytes) -> bytes:
     require len(s) > 3
     ensure result == "" or result == s[:3]
 
-fn kept(s: Bytes) -> Bytes:
+fn kept(s: bytes) -> bytes:
     ensure result == s or result == "x"
 `
-	const code = `use std.bufio
-use std.compress.gzip
-use std.io
+	const code = `use std::bufio
+use std::compress::gzip
+use std::io
 
-impl total(s: Bytes) -> int:
+impl total(s: bytes) -> int:
     mut r = bufio.Reader.new(io.Buffer.of(s))
     match io.readAll(mut r, 1000):
         case Ok(got):
@@ -356,16 +356,16 @@ impl total(s: Bytes) -> int:
         case Err(_):
             return -1
 
-impl head(s: Bytes) -> Bytes:
+impl head(s: bytes) -> bytes:
     mut r = bufio.Reader.new(io.Buffer.of(s))
-    mut out: Bytes = []
+    mut out: bytes = []
     match r.readExactly(mut out, 3):
         case Ok:
             return out
         case Err(_):
             return []
 
-impl kept(s: Bytes) -> Bytes:
+impl kept(s: bytes) -> bytes:
     mut w = bufio.Writer.new(io.Buffer.new())
     proof:
         begun = w
@@ -391,7 +391,7 @@ impl kept(s: Bytes) -> Bytes:
         assert w.passed + w.held == w.passed
         assert w.passed == s
     mut b = w.to.clone()
-    mut out: Bytes = []
+    mut out: bytes = []
     if s == "":
         return out
     match io.readAll(mut b, 9223372036854775807):

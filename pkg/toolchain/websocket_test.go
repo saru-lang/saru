@@ -15,15 +15,15 @@ import (
 	"time"
 )
 
-const talkers = `use std.crypto.tls
-use std.errors
-use std.net
-use std.net.http
-use std.net.http.routes
-use std.net.http.stream
-use std.net.http.websocket
-use std.net.url
-use std.time
+const talkers = `use std::crypto::tls
+use std::errors
+use std::net
+use std::net::http
+use std::net::http::routes
+use std::net::http::stream
+use std::net::http::websocket
+use std::net::url
+use std::time
 
 type Echo() implements websocket.Handler
 
@@ -37,7 +37,7 @@ type Clock() implements websocket.Handler
 
 impl Clock:
     fn talk(self, r: http.Request, client: net.Addr, socket: websocket.Socket):
-        mut from: Bytes = "nobody"
+        mut from: bytes = "nobody"
         match take http.header(r, "origin"):
             case Some(origin):
                 from = origin
@@ -75,10 +75,10 @@ impl Deaf:
                 return
 
 # Asks another server, as a client.
-type Ask(told: Sender[Bytes]) implements websocket.Handler
+type Ask(told: Sender[bytes]) implements websocket.Handler
 
 impl Ask:
-    told: Sender[Bytes]
+    told: Sender[bytes]
 
     fn talk(self, r: http.Request, client: net.Addr, socket: websocket.Socket):
         _ = socket.send(websocket.Text("hello"))
@@ -93,8 +93,8 @@ impl Asks:
         return a.status == 200
 
     fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
-        told, heard = channel[Bytes](100)
-        mut all_: Bytes = []
+        told, heard = channel[bytes](100)
+        mut all_: bytes = []
         place = http.field(r, "to")
         if place is Some:
             to = url.parse(place.value)
@@ -118,7 +118,7 @@ fn site() -> routes.Table:
         routes.get("/ask", Asks())
     ])
 
-impl f(address: Bytes, certificate: Bytes, key: Bytes) -> int:
+impl f(address: bytes, certificate: bytes, key: bytes) -> int:
     match tls.identity(certificate, key):
         case Some(id):
             return 0 if stream.listenAndServeSecure(address, tls.config([id], []), site()) is Ok else 1
@@ -232,7 +232,7 @@ func shake(t *testing.T, dial func() (net.Conn, error), path, headers string) (l
 }
 
 func TestWebSocket(t *testing.T) {
-	exe := program(t, talkers, "fn f(address: Bytes, certificate: Bytes, key: Bytes) -> int:\n    ensure true\n", "f")
+	exe := program(t, talkers, "fn f(address: bytes, certificate: bytes, key: bytes) -> int:\n    ensure true\n", "f")
 	none := fileOf(t, nil)
 	certificate, key, pool := identityFiles(t)
 	address, safe := started(t, exe, none, none), started(t, exe, certificate, key)

@@ -10,20 +10,20 @@ import (
 // What cut leaves is the first part, and what it takes away is given back.
 func TestCuts(t *testing.T) {
 	t.Parallel()
-	dir := write(t, map[string]string{"spec.sa": `fn first(words: List[Bytes], n: int) -> List[Bytes]:
+	dir := write(t, map[string]string{"spec.sa": `fn first(words: List[bytes], n: int) -> List[bytes]:
     require 0 <= n <= len(words)
     return words[:n]
 
 fn run(n: int) -> int:
     require 0 <= n <= 4
     return n
-`, "run.sa": `impl first(words: List[Bytes], n: int) -> List[Bytes]:
+`, "run.sa": `impl first(words: List[bytes], n: int) -> List[bytes]:
     mut out = words.clone()
     out.cut(n)
     return out
 
 impl run(n: int) -> int:
-    words: List[Bytes] = ["one".clone(), "two".clone(), "three".clone(), "four".clone()]
+    words: List[bytes] = ["one".clone(), "two".clone(), "three".clone(), "four".clone()]
     mut some = first(words, n)
     if n == 4:
         assert some == words

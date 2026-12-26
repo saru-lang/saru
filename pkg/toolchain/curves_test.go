@@ -12,24 +12,24 @@ import (
 	"testing"
 )
 
-const curves = `use std.math
-use std.math.cmplx
-use std.strconv
-use std.strings
+const curves = `use std::math
+use std::math::cmplx
+use std::strconv
+use std::strings
 
-fn number(s: Bytes) -> float:
+fn number(s: bytes) -> f64:
     match strconv.parseFloat(s):
         case Ok(x):
             return x
         case Err(_):
             return 0.0
 
-fn put(mut out: Bytes, x: float):
+fn put(mut out: bytes, x: f64):
     out.append(strconv.formatFloat(x))
     out.push(' ')
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     lines = strings.split(s, '\n')
     for i in range(len(lines)):
         w = strings.fields(lines[i])
@@ -77,7 +77,7 @@ func TestCurvesAreThoseOfGo(t *testing.T) {
 	if err := os.WriteFile(file, []byte(in.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, err := output(t, program(t, curves, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f"), file)
+	out, err := output(t, program(t, curves, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f"), file)
 	if err != nil {
 		t.Fatal(err)
 	}

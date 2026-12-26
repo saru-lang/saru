@@ -13,11 +13,11 @@ func TestFunctionsWithoutABody(t *testing.T) {
 fn weight(c: int) -> int:
     ensure 0 <= result < 10
 
-fn total(s: Bytes, n: int) -> int:
+fn total(s: bytes, n: int) -> int:
     decreases n
     return 0 if n <= 0 or n > len(s) else total(s, n - 1) + weight(s[n - 1])
 
-law small(s: Bytes, n: int):
+law small(s: bytes, n: int):
     require 0 <= n and all(0 <= c < 256 for c in s)
     ensure 0 <= total(s, n) <= 10 * n
 `
@@ -27,7 +27,7 @@ fn weights() -> view List[int]:
     return [3, 1, 4, 1]
 impl weight(c: int) -> int:
     return weights()[0 if c < 0 else c % 4]
-impl total(s: Bytes, n: int) -> int:
+impl total(s: bytes, n: int) -> int:
     if n <= 0 or n > len(s):
         return 0
     mut sum = 0
@@ -37,7 +37,7 @@ impl total(s: Bytes, n: int) -> int:
             small(s, i + 1)
         sum += weight(s[i])
     return sum
-proof small(s: Bytes, n: int):
+proof small(s: bytes, n: int):
     decreases n
     if n > 0:
         small(s, n - 1)
@@ -108,32 +108,32 @@ proof wrong():
     assert odd(0x8000000000000000) == odd(0x8000000000000000)
 `, "unproved"},
 		{"a list", `
-fn first(s: Bytes) -> int:
+fn first(s: bytes) -> int:
     ensure result < 256
-law byte(s: Bytes):
+law byte(s: bytes):
     require all(0 <= c < 256 for c in s) and len(s) < 1000
     ensure first(s) < 256
 `, `
-impl first(s: Bytes) -> int:
+impl first(s: bytes) -> int:
     if len(s) > 0:
         return s[0]
     return 0
-proof byte(s: Bytes):
+proof byte(s: bytes):
     pass
 `, ""},
 		{"a list that code cannot have", `
-fn first(s: Bytes) -> int:
+fn first(s: bytes) -> int:
     ensure s == [] or s[0] < 256
 law wrong():
     ensure false
 `, `
-impl first(s: Bytes) -> int:
+impl first(s: bytes) -> int:
     return 0
 proof wrong():
     assert first([300]) == first([300])
 `, "unproved"},
 		{"a record with a list in it", `
-type Word(text: Bytes, at: int)
+type Word(text: bytes, at: int)
 fn weigh(w: Word) -> int:
     ensure 0 <= result < 100
 law light(a: Word, b: Word):
@@ -146,21 +146,21 @@ proof light(a: Word, b: Word):
     pass
 `, ""},
 		{"an f64", `
-use std.math
-fn wave(x: float) -> float:
+use std::math
+fn wave(x: f64) -> f64:
     ensure result == math.sin(x)
 `, `
-use std.math
-impl wave(x: float) -> float:
+use std::math
+impl wave(x: f64) -> f64:
     return math.sin(x)
 `, ""},
-		{"another float", `
-use std.math
-fn wave(x: float) -> float:
+		{"another f64", `
+use std::math
+fn wave(x: f64) -> f64:
     ensure result == math.sin(x)
 `, `
-use std.math
-impl wave(x: float) -> float:
+use std::math
+impl wave(x: f64) -> f64:
     return math.cos(x)
 `, "unproved"},
 		{"code for any type", `
@@ -187,26 +187,26 @@ proof same[T](xs: List[T], x: T):
     pass
 `, "type"},
 		{"a map", `
-use std.map
+use std::map
 fn some(m: map.Map[int, int]) -> int:
     ensure result >= 0
 law same(m: map.Map[int, int]):
     ensure some(m) == some(m)
 `, `
-use std.map
+use std::map
 impl some(m: map.Map[int, int]) -> int:
     return 0
 proof same(m: map.Map[int, int]):
     pass
 `, "type"},
 		{"chance", `
-use std.math.rand
+use std::math::rand
 fn odd(c: int) -> int:
     ensure result >= 0
 law same(c: int):
     ensure odd(c) == odd(c)
 `, `
-use std.math.rand
+use std::math::rand
 impl odd(c: int) -> int:
     mut r = rand.Rand.unknown()
     x = r.below(5)
@@ -215,11 +215,11 @@ proof same(c: int):
     pass
 `, "effect"},
 		{"chance that no promise speaks of", `
-use std.math.rand
+use std::math::rand
 fn odd(c: int) -> int:
     ensure result >= 0
 `, `
-use std.math.rand
+use std::math::rand
 impl odd(c: int) -> int:
     mut r = rand.Rand.unknown()
     x = r.below(5)

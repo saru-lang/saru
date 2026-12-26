@@ -12,12 +12,12 @@ import (
 	"unicode"
 )
 
-const patterns = `use std.encoding.hex
-use std.regexp
-use std.strconv
-use std.strings
+const patterns = `use std::encoding::hex
+use std::regexp
+use std::strconv
+use std::strings
 
-fn put(mut out: Bytes, m: regexp.Match):
+fn put(mut out: bytes, m: regexp.Match):
     for i in range(len(m.groups)):
         g = m.groups[i]
         match g:
@@ -30,8 +30,8 @@ fn put(mut out: Bytes, m: regexp.Match):
                 out.push(' ')
     out.push(';')
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     lines = strings.split(s, '\n')
     for i in range(len(lines)):
         words = strings.split(lines[i], ' ')
@@ -175,12 +175,12 @@ func TestExpressionsAreThoseOfGo(t *testing.T) {
 	alike(t, patterns, []byte(in.String()), []byte(strings.TrimSuffix(want.String(), "\n")))
 }
 
-const names = `use std.strconv
-use std.strings
-use std.unicode
+const names = `use std::strconv
+use std::strings
+use std::unicode
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     names = strings.split(s, '\n')
     for i in range(len(names)):
         spans = unicode.spansOf(names[i])

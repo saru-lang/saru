@@ -12,18 +12,18 @@ import (
 func TestMethodsOfListsAreNoneOfTexts(t *testing.T) {
 	t.Parallel()
 	const head = `interface Named:
-    fn name(self) -> Bytes
+    fn name(self) -> bytes
 
 interface Sized:
     fn count(self) -> int
 
-impl Bytes implements Named:
-    impl name(self) -> Bytes:
+impl bytes implements Named:
+    impl name(self) -> bytes:
         return "text"
 `
 	const list = `
 impl List[T] implements Named:
-    impl name(self) -> Bytes:
+    impl name(self) -> bytes:
         return "list"
 `
 	const refused = "a List[T] cannot have methods where T may be u8"
@@ -38,11 +38,11 @@ impl u8 implements Sized:
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			spec := "pub fn Bytes.name(self) -> Bytes:\n    return \"text\"\n\npub fn List.name[T](self) -> Bytes:\n    return \"list\"\n\npub fn int.count(self) -> int:\n    return 8\n"
+			spec := "pub fn bytes.name(self) -> bytes:\n    return \"text\"\n\npub fn List.name[T](self) -> bytes:\n    return \"list\"\n\npub fn int.count(self) -> int:\n    return 8\n"
 			if strings.Contains(c.code, "[T: Sized]") {
 				spec = strings.Replace(spec, "[T]", "[T: Sized]", 1)
 			}
-			i := strings.Index(head, "impl Bytes")
+			i := strings.Index(head, "impl bytes")
 			_, d := Load(&Package{Std: true, Path: "std/named", Files: map[string]string{"spec.sa": head[:i] + spec, "named.sa": head[i:] + c.code}}, std.Module)
 			if c.says == "" && d != nil || c.says != "" && (d == nil || !strings.Contains(d.Message, c.says)) {
 				t.Errorf("got %v, not %q", d, c.says)

@@ -2,7 +2,7 @@
 
 A common program, such as a network service or a command-line tool, should need little else than the standard library. It covers what Go's does, and this page compares it with that of Go 1.27, package by package. What has many good answers or changes quickly is for packages that anyone can publish: drivers for single databases, web frameworks, clients for single services, formats such as YAML and TOML. When such a package lacks something below it, the standard library gets that part.
 
-A module has the path of the package in Go that does the same. Code calls it by the last part of that path, as in `use std.encoding.json` and `json.read`, so no two modules share that part. Text is `Bytes`, which is both of Go's `string` and `[]byte`. Only the standard library can use `syscall` and what is in `internal`.
+A module has the path of the package in Go that does the same. Code calls it by the last part of that path, as in `use std::encoding::json` and `json.read`, so no two modules share that part. Text is `bytes`, which is both of Go's `string` and `[]byte`. Only the standard library can use `syscall` and what is in `internal`.
 
 ## What there is
 
@@ -123,7 +123,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `internal/entities` | The names that HTML has for characters |
 | `internal/padding` | The end of a message that is hashed |
 
-`sync`, `context`, the timers of `time` and Go's `io.Pipe` have no counterpart, because [coroutines and channels](../skills/saru/references/coroutines.md) do their work. Where Go guards data with a `Mutex`, one coroutine owns it and answers questions. A `WaitGroup` is the end of a scope, which waits for its coroutines. A `Context` that is cancelled is an end of a channel that is given up, a timer is a `receive` with a limit, and a pipe is a channel of `Bytes`.
+`sync`, `context`, the timers of `time` and Go's `io.Pipe` have no counterpart, because [coroutines and channels](../skills/saru/references/coroutines.md) do their work. Where Go guards data with a `Mutex`, one coroutine owns it and answers questions. A `WaitGroup` is the end of a scope, which waits for its coroutines. A `Context` that is cancelled is an end of a channel that is given up, a timer is a `receive` with a limit, and a pipe is a channel of `bytes`.
 
 ## Where the rest of Go's library went
 

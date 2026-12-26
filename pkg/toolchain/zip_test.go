@@ -13,13 +13,13 @@ import (
 	"time"
 )
 
-const zipReads = `use std.archive.zip
-use std.io
-use std.strconv
-use std.time
+const zipReads = `use std::archive::zip
+use std::io
+use std::strconv
+use std::time
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     if len(s) >= 0x1000000:
         return out
     match zip.read(s):
@@ -44,7 +44,7 @@ impl f(s: Bytes) -> Bytes:
             return "not opened".clone()
     return out
 
-fn walk(tree: zip.Archive[io.Buffer], path: Bytes, deep: int, mut out: Bytes):
+fn walk(tree: zip.Archive[io.Buffer], path: bytes, deep: int, mut out: bytes):
     require deep >= 0
     decreases deep
     match tree.read(path):
@@ -61,7 +61,7 @@ fn walk(tree: zip.Archive[io.Buffer], path: Bytes, deep: int, mut out: Bytes):
     match tree.list(path):
         case Ok(entries):
             for i in range(len(entries)):
-                mut inside: Bytes = []
+                mut inside: bytes = []
                 if path != ".":
                     inside.append(path)
                     inside.push('/')
@@ -71,9 +71,9 @@ fn walk(tree: zip.Archive[io.Buffer], path: Bytes, deep: int, mut out: Bytes):
             pass
 `
 
-const zipWrites = `use std.archive.zip
+const zipWrites = `use std::archive::zip
 
-impl f(s: Bytes) -> Bytes:
+impl f(s: bytes) -> bytes:
     if len(s) >= 0x1000000:
         return []
     mut files: List[zip.Content] = []
@@ -156,7 +156,7 @@ func TestZipReadsThoseOfGo(t *testing.T) {
 func TestZipWritesForGo(t *testing.T) {
 	t.Parallel()
 	files, data, changed := zipsOf(t)
-	exe := program(t, zipWrites, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
+	exe := program(t, zipWrites, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f")
 	in := filepath.Join(t.TempDir(), "in")
 	if err := os.WriteFile(in, data, 0o644); err != nil {
 		t.Fatal(err)
@@ -187,11 +187,11 @@ func TestZipWritesForGo(t *testing.T) {
 	}
 }
 
-const zipTwice = `use std.archive.zip
-use std.io
-use std.time
+const zipTwice = `use std::archive::zip
+use std::io
+use std::time
 
-impl f(s: Bytes) -> Bytes:
+impl f(s: bytes) -> bytes:
     if len(s) >= 0x1000000:
         return []
     mut to = zip.Packing.new(io.Buffer.new())
@@ -201,7 +201,7 @@ impl f(s: Bytes) -> Bytes:
     done = to.finish()
     if done is Err:
         return "not written".clone()
-    mut out: Bytes = []
+    mut out: bytes = []
     _ = to.inner().readAt(mut out, 100000000, 0)
     return out
 `

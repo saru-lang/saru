@@ -20,8 +20,8 @@ import (
 // take, make and free memory on other threads than those that asked for it,
 // recurse, and are left for the end of a scope to wait for.
 const crowds = `
-type Load(name: Bytes, parts: List[List[int]], share: float, tag: u8, wide: u32, on: bool)
-type Figure = Empty | Path(points: List[int], name: Bytes) | Count(count: int)
+type Load(name: bytes, parts: List[List[int]], share: f64, tag: u8, wide: u32, on: bool)
+type Figure = Empty | Path(points: List[int], name: bytes) | Count(count: int)
 fn turn(n: int, k: int) -> int:
     if n < 0 or n > 10000000 or k < 0 or k > 10000000:
         return 7
@@ -49,7 +49,7 @@ fn halves(take xs: List[int]) -> List[int]:
     mut out = b.wait()
     out.append(a.wait())
     return out
-fn made(xs: view List[int], name: Bytes, i: int, share: float, tag: u8) -> Load:
+fn made(xs: view List[int], name: bytes, i: int, share: f64, tag: u8) -> Load:
     mut parts: List[List[int]] = []
     for k in range(i % 7):
         mut part: List[int] = []
@@ -58,7 +58,7 @@ fn made(xs: view List[int], name: Bytes, i: int, share: float, tag: u8) -> Load:
         parts.push(part)
     mut own = name.clone()
     own.push(97 + i % 26)
-    return Load(own, parts, share * float(i), tag, i * 1000 % 4294967296, i % 3 == 0)
+    return Load(own, parts, share * f64(i), tag, i * 1000 % 4294967296, i % 3 == 0)
 fn seen(take l: Load) -> int:
     mut n = l.tag + l.wide + (1 if l.on else 0)
     for k in range(len(l.parts)):
@@ -98,7 +98,7 @@ fn wide(i: int, n: int) -> int:
         part = parts.pop().wait()
         sum = turn(sum, part)
     return sum
-fn half(x: float) -> float:
+fn half(x: f64) -> f64:
     return x / 2.0
 fn quiet(xs: view List[int]):
     pass
@@ -136,8 +136,8 @@ impl crowds(xs: List[int]) -> List[int]:
             s = sums.pop().wait()
             out.push(s)
             out.push(left(given, i))
-        h = spawn half(float(round))
-        out.push(float.trunc(h.wait() * 100.0))
+        h = spawn half(f64(round))
+        out.push(f64.trunc(h.wait() * 100.0))
     return out
 `
 

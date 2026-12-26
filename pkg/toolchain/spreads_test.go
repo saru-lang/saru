@@ -7,11 +7,11 @@ import (
 	"testing"
 )
 
-const spreads = `use std.math.rand
+const spreads = `use std::math::rand
 
-fn place(mut counts: List[int], x: float):
+fn place(mut counts: List[int], x: f64):
     mut at = 0
-    while at < 9 and x > -2.0 + 0.5 * float(at):
+    while at < 9 and x > -2.0 + 0.5 * f64(at):
         invariant 0 <= at <= 9
         decreases 9 - at
         at += 1

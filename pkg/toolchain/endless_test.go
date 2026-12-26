@@ -10,7 +10,7 @@ import (
 	"github.com/saru-lang/saru/std"
 )
 
-const sources = `use std.time
+const sources = `use std::time
 interface Source:
     fn next(mut self) -> Option[int]:
         ensure true

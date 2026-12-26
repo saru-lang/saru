@@ -11,16 +11,16 @@ import (
 // order, and nothing else is.
 func TestBytesStoredTogether(t *testing.T) {
 	t.Parallel()
-	exe := program(t, `impl f(n: int) -> Bytes:
+	exe := program(t, `impl f(n: int) -> bytes:
     x: u64 = n
     y: u64 = x * 0x9e3779b97f4a7c15 % 0x10000000000000000
-    mut out: Bytes = []
+    mut out: bytes = []
     out.append([y % 256, (y >> 8) % 256, (y >> 16) % 256, (y >> 24) % 256, (y >> 32) % 256, (y >> 40) % 256, (y >> 48) % 256, y >> 56])
     out.append([y >> 56, (y >> 48) % 256, (y >> 40) % 256, (y >> 32) % 256, (y >> 24) % 256, (y >> 16) % 256, (y >> 8) % 256, y % 256])
     out.append([(y >> 24) % 256, (y >> 32) % 256, (y >> 40) % 256, (y >> 48) % 256, (y >> 56) % 256])
     out.append([1, 2, 3, 4, 5, 6, 7, (y >> 40) % 256, (y >> 32) % 256])
     out.append([(y >> 8) % 256, y % 256, y % 256, (y >> 8) % 256, (y >> 16) % 128, (y >> 24) % 256])
-    mut a: Bytes = [9, 9, 9, 9, 9, 9, 9, 9]
+    mut a: bytes = [9, 9, 9, 9, 9, 9, 9, 9]
     a[1] = y % 256
     a[2] = (y >> 8) % 256
     b = a[1]
@@ -30,7 +30,7 @@ func TestBytesStoredTogether(t *testing.T) {
     a[3] = (y >> 40) % 256
     out.append(a)
     return out
-`, "fn f(n: int) -> Bytes:\n    require 0 <= n\n    ensure true\n", "f")
+`, "fn f(n: int) -> bytes:\n    require 0 <= n\n    ensure true\n", "f")
 	for _, n := range []uint64{0, 1, 2, 77, 1 << 40, 1<<62 + 12345} {
 		y := n * 0x9e3779b97f4a7c15
 		at := func(k int) byte { return byte(y >> k) }

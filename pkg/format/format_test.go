@@ -127,7 +127,7 @@ fn f(first: int, second: int, third: int) -> int:
 		"empty lines": {`
 
 
-use std.map
+use std::map
 const a = 1
 
 const b = 2
@@ -148,7 +148,7 @@ fn g(x: int) -> int:
 
 
 `, `
-use std.map
+use std::map
 
 const a = 1
 
@@ -174,7 +174,7 @@ fn g(x: int) -> int:
 func TestLayoutOfCode(t *testing.T) {
 	const spec = "type P = Bad | Why(why: Q)\ntype Q = Far\n"
 	const code = `
-use std.html.template   as   pages
+use std::html::template   as   pages
 const  mask=(1<<8)-1|0b1111_0000
 fn f(x: int) -> Result[int, P]:
     a = try small( x )   else   _ :Err(Bad)
@@ -198,7 +198,7 @@ fn f(x: int) -> Result[int, P]:
     return Ok(a+b+aLongNameForAValue)
 `
 	const want = `
-use std.html.template as pages
+use std::html::template as pages
 
 const mask = (1 << 8) - 1 | 0b1111_0000
 
@@ -267,13 +267,13 @@ fn unused(x: int) -> int:
 
 type Pair(a: int, b: int)
 const limit = 3
-use std.strings
-use std.map
+use std::strings
+use std::map
 `
 	expect(t, formatted(t, map[string]string{"spec.sa": src}, "spec.sa").Text, `# What this is.
 
-use std.map
-use std.strings
+use std::map
+use std::strings
 
 const limit = 3
 
@@ -430,7 +430,7 @@ func TestComments(t *testing.T) {
 	src := `# The head.
 #   as it is
 
-use std.map
+use std::map
 
 # A heading.
 
@@ -467,7 +467,7 @@ type T = A  # why A
 		return strings.Index(f.Text, s)
 	}
 	last := -1
-	for _, s := range []string{"# The head.\n#   as it is\n\n", "use std.map\n", "# Of a.\nconst a = 1  # end of a\n", "type T = A  # why A\n", "# above B\n", "| B  # why B\n",
+	for _, s := range []string{"# The head.\n#   as it is\n\n", "use std::map\n", "# Of a.\nconst a = 1  # end of a\n", "type T = A  # why A\n", "# above B\n", "| B  # why B\n",
 		"# A heading.\n\n# Of g.\nfn g(x: int) -> int:  # g\n    # first\n", "[  # open\n", "1,  # one\n", "        # above two\n        2  # two\n", "        # last\n    ]\n",
 		"        return 1\n        # still in the block\n", "    # before else\n    else:\n        return y[1]  # else\n", "# after all\n", "\n# At the end.\n"} {
 		if i := at(s); i <= last {

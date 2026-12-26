@@ -10,11 +10,11 @@ import (
 // A driver whose database is nothing but the number of commands that a
 // connection has had, so that the answers tell which connection was used.
 const fakeDriver = `
-use std.database.sql
-use std.database.sql.driver
-use std.errors
-use std.strconv
-use std.time
+use std::database::sql
+use std::database::sql::driver
+use std::errors
+use std::strconv
+use std::time
 
 type Fake(count: int, open: bool, left: int, ghost said: List[driver.Step]) implements driver.Conn:
     fn steps(self) -> List[driver.Step]:
@@ -26,14 +26,14 @@ impl Fake:
     left: int
     ghost said: List[driver.Step]
 
-    fn connect(address: Bytes, limit: time.Duration) -> Result[Fake, driver.Problem]:
+    fn connect(address: bytes, limit: time.Duration) -> Result[Fake, driver.Problem]:
         if address != "here":
             return Err(driver.Lost(errors.UnknownHost, None))
         return Ok(Fake(0, false, 0, []))
 
-    fn query(mut self, command: Bytes, args: List[driver.Value]) -> Result[List[Bytes], driver.Problem]:
+    fn query(mut self, command: bytes, args: List[driver.Value]) -> Result[List[bytes], driver.Problem]:
         self.left = len(args)
-        mut names: List[Bytes] = []
+        mut names: List[bytes] = []
         names.push(command.clone())
         proof:
             self.said = self.said + [driver.Queried(command, args, Ok(names))]
@@ -57,13 +57,13 @@ impl Fake:
             self.said = self.said + [driver.Finished(Ok)]
         return Ok
 
-    fn exec(mut self, command: Bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
+    fn exec(mut self, command: bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
         done = self.ran(command)
         proof:
             self.said = self.said + [driver.Executed(command, args, done)]
         return done
 
-    fn ran(mut self, command: Bytes) -> Result[driver.Done, driver.Problem]:
+    fn ran(mut self, command: bytes) -> Result[driver.Done, driver.Problem]:
         ensure (result is Ok or driver.possible(result.why)) and self.said == old(self).said
         if command == "break":
             return Err(driver.Lost(errors.Closed, None))
@@ -114,7 +114,7 @@ fn deep(n: int) -> int:
     r = deep(n - 1)
     return r + 1 if len(text) > 3 and r < 1000 else r
 
-fn told(r: Result[driver.Done, driver.Problem]) -> Bytes:
+fn told(r: Result[driver.Done, driver.Problem]) -> bytes:
     ensure true
     match r:
         case Ok(d):
@@ -134,7 +134,7 @@ fn told(r: Result[driver.Done, driver.Problem]) -> Bytes:
                 case driver.Lost(_, _):
                     return "lost "
 
-fn left(p: sql.Pool[Fake]) -> Bytes:
+fn left(p: sql.Pool[Fake]) -> bytes:
     ensure true
     match take p.session():
         case Ok(session):
@@ -145,7 +145,7 @@ fn left(p: sql.Pool[Fake]) -> Bytes:
         case Err(_):
             return "none "
 
-fn one(p: sql.Pool[Fake], command: Bytes) -> int:
+fn one(p: sql.Pool[Fake], command: bytes) -> int:
     ensure true
     match p.exec(command, []):
         case Ok(d):
@@ -153,9 +153,9 @@ fn one(p: sql.Pool[Fake], command: Bytes) -> int:
         case Err(_):
             return 0
 
-impl f(s: Bytes) -> Bytes:
+impl f(s: bytes) -> bytes:
     p: sql.Pool[Fake] = sql.Pool.new(s, sql.Limits(3, 300 * time.millisecond, 300 * time.millisecond, time.minute, time.minute))
-    mut out: Bytes = []
+    mut out: bytes = []
     out.append(told(p.exec("a", [])))
     out.append(told(p.exec("b", [])))
     out.append(told(p.exec("wrong", [])))
@@ -210,7 +210,7 @@ impl f(s: Bytes) -> Bytes:
 
 func TestDatabases(t *testing.T) {
 	t.Parallel()
-	exe := program(t, fakeDriver, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
+	exe := program(t, fakeDriver, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f")
 	for address, want := range map[string]string{
 		// Of the three connections one was there before the coroutines.
 		"here":  "1 2 42601 3 lost 1 2t 3 2 none 2/12 !!!!!!!1 busy ",
@@ -230,11 +230,11 @@ func TestDatabases(t *testing.T) {
 // say: it refuses a command after so many rows, closes the connection, or does not
 // commit.
 const wordyDriver = `
-use std.database.sql
-use std.database.sql.driver
-use std.errors
-use std.os
-use std.time
+use std::database::sql
+use std::database::sql::driver
+use std::errors
+use std::os
+use std::time
 
 type Wordy(rows: int, wrong: bool, gone: bool, open: bool, ghost said: List[driver.Step]) implements driver.Conn:
     fn steps(self) -> List[driver.Step]:
@@ -247,15 +247,15 @@ impl Wordy:
     open: bool
     ghost said: List[driver.Step]
 
-    fn connect(address: Bytes, limit: time.Duration) -> Result[Wordy, driver.Problem]:
+    fn connect(address: bytes, limit: time.Duration) -> Result[Wordy, driver.Problem]:
         say(f"connect({time.formatDuration(limit)})")
         return Ok(Wordy(0, false, false, false, []))
 
-    fn query(mut self, command: Bytes, args: List[driver.Value]) -> Result[List[Bytes], driver.Problem]:
+    fn query(mut self, command: bytes, args: List[driver.Value]) -> Result[List[bytes], driver.Problem]:
         say(command)
         self.rows = 2
         self.wrong = command == "refused"
-        r: Result[List[Bytes], driver.Problem] = Ok([])
+        r: Result[List[bytes], driver.Problem] = Ok([])
         proof:
             self.said = self.said + [driver.Queried(command, args, r)]
         return r
@@ -290,7 +290,7 @@ impl Wordy:
             self.said = self.said + [driver.Finished(r)]
         return r
 
-    fn exec(mut self, command: Bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
+    fn exec(mut self, command: bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
         say(command)
         self.gone = self.gone or command == "leave"
         r: Result[driver.Done, driver.Problem] = Ok(driver.Done(0, None))
@@ -332,10 +332,10 @@ impl Wordy:
     fn close(mut self):
         say("close")
 
-fn say(text: Bytes):
+fn say(text: bytes):
     _ = os.output().write(f"{text} ")
 
-fn code[T](r: Result[T, driver.Problem]) -> Bytes:
+fn code[T](r: Result[T, driver.Problem]) -> bytes:
     match r:
         case Ok(_):
             return "ok"
@@ -346,10 +346,10 @@ fn code[T](r: Result[T, driver.Problem]) -> Bytes:
         case Err(driver.Busy):
             return "busy"
 
-fn part(name: Bytes):
+fn part(name: bytes):
     say(f"\n{name}:")
 
-impl f(s: Bytes) -> Bytes:
+impl f(s: bytes) -> bytes:
     p: sql.Pool[Wordy] = sql.Pool.new(s, sql.Limits(1, 20 * time.millisecond, 7 * time.second, time.minute, time.minute))
     part("ok")
     say(code(p.first("good", [])))
@@ -407,7 +407,7 @@ fn transaction(p: sql.Pool[Wordy], keep: bool):
 // An answer counts as a success only if the database has said so at its end, a
 // connection is used again as long as it is good, and each one hears goodbye.
 func TestWhatADriverIsAsked(t *testing.T) {
-	exe := program(t, wordyDriver, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
+	exe := program(t, wordyDriver, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f")
 	file := filepath.Join(t.TempDir(), "in")
 	if err := os.WriteFile(file, nil, 0o644); err != nil {
 		t.Fatal(err)

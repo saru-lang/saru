@@ -13,11 +13,11 @@ import (
 // and of some only the lower half is asked for.
 func TestWordsThatOverlap(t *testing.T) {
 	t.Parallel()
-	dir := write(t, map[string]string{"spec.sa": `fn run(s: Bytes) -> int:
+	dir := write(t, map[string]string{"spec.sa": `fn run(s: bytes) -> int:
     ensure true
-`, "run.sa": `use std.encoding.binary
+`, "run.sa": `use std::encoding::binary
 
-impl run(s: Bytes) -> int:
+impl run(s: bytes) -> int:
     mut x: u64 = 1
     mut i = 0
     while i + 9 <= len(s):

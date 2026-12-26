@@ -14,11 +14,11 @@ import (
 	"time"
 )
 
-const lined = `use std.encoding.json
-use std.strings
+const lined = `use std::encoding::json
+use std::strings
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     for line in strings.split(s, '\n'):
         for indent in ["  ", "\t", ""]:
             match json.read(line):
@@ -73,16 +73,16 @@ func TestLinesOfJSONAreThoseOfGo(t *testing.T) {
 	alike(t, lined, []byte(strings.Join(in, "\n")), []byte(strings.TrimSuffix(strings.Join(want, ""), "\n")))
 }
 
-const changes = `use std.regexp
-use std.strings
+const changes = `use std::regexp
+use std::strings
 
-fn swapped(groups: List[Bytes]) -> Bytes:
+fn swapped(groups: List[bytes]) -> bytes:
     if len(groups) < 3:
         return "?"
     return f"{groups[2]}<{groups[0]}>{groups[1]}"
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     match regexp.compile("(a+)|(b)c*|x*"):
         case None:
             pass
@@ -113,12 +113,12 @@ func TestMatchesChangeAsInGo(t *testing.T) {
 	alike(t, changes, []byte(strings.Join(in, "\n")), []byte(strings.TrimSuffix(strings.Join(want, ""), "\n")))
 }
 
-const finely = `use std.strconv
-use std.strings
-use std.time
+const finely = `use std::strconv
+use std::strings
+use std::time
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     for line in strings.split(s, '\n'):
         match strconv.parseInt(line, 10):
             case Ok(n):
@@ -183,11 +183,11 @@ func TestNanosecondsAreThoseOfGo(t *testing.T) {
 	alike(t, finely, []byte(strings.Join(in, "\n")), []byte(strings.Join(want, "\n")))
 }
 
-const inside = `use std.errors
-use std.io.fs
-use std.os
+const inside = `use std::errors
+use std::io::fs
+use std::os
 
-fn said[T](mut out: Bytes, name: Bytes, r: Result[T, errors.Problem]):
+fn said[T](mut out: bytes, name: bytes, r: Result[T, errors.Problem]):
     ensure true
     out.append(name)
     out.append(": ")
@@ -198,7 +198,7 @@ fn said[T](mut out: Bytes, name: Bytes, r: Result[T, errors.Problem]):
             out.append(errors.text(why))
     out.push('\n')
 
-fn allOf(mut out: Bytes, dir: Bytes) -> Result[Void, errors.Problem]:
+fn allOf(mut out: bytes, dir: bytes) -> Result[Void, errors.Problem]:
     ensure true
     root = try os.root(dir)
     try root.makeDirectory("new")
@@ -251,8 +251,8 @@ fn allOf(mut out: Bytes, dir: Bytes) -> Result[Void, errors.Problem]:
         out.push('\n')
     return Ok
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     done = allOf(mut out, s)
     said(mut out, "all", done)
     return out
@@ -280,7 +280,7 @@ func TestRootLetsNobodyOut(t *testing.T) {
 	}
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("XDG_CACHE_HOME", "relative")
-	out, err := output(t, program(t, inside, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f"), in)
+	out, err := output(t, program(t, inside, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f"), in)
 	if err != nil {
 		t.Fatal(err, out)
 	}

@@ -27,12 +27,12 @@ import (
 
 // welcoming is a server that says to each client which certificate it has shown. It
 // changes its keys after the fourth client, and forgets the old ones after the sixth.
-const welcoming = `use std.crypto.tls
-use std.crypto.x509
-use std.net
-use std.strconv
-use std.syscall
-impl f(asks: int, certificates: Bytes, key: Bytes, trusted: Bytes) -> int:
+const welcoming = `use std::crypto::tls
+use std::crypto::x509
+use std::net
+use std::strconv
+use std::syscall
+impl f(asks: int, certificates: bytes, key: bytes, trusted: bytes) -> int:
     mut ids: List[tls.Identity] = []
     match tls.identity(certificates, key):
         case Some(id):
@@ -48,7 +48,7 @@ impl f(asks: int, certificates: Bytes, key: Bytes, trusted: Bytes) -> int:
     l = net.listen("127.0.0.1:0")
     match l:
         case Ok(open):
-            mut out: Bytes = []
+            mut out: bytes = []
             strconv.appendInt(mut out, open.addr().port)
             out.push('\n')
             _ = syscall.put(1, out)
@@ -67,9 +67,9 @@ impl f(asks: int, certificates: Bytes, key: Bytes, trusted: Bytes) -> int:
                 match net.secured(c, by):
                     case Ok(safe):
                         mut line = safe
-                        mut got: Bytes = []
+                        mut got: bytes = []
                         _ = line.read(mut got, 100)
-                        mut said: Bytes = "from ".clone()
+                        mut said: bytes = "from ".clone()
                         said.append(line.peer())
                         _ = line.write(said)
                         line.sayEnd()
@@ -81,17 +81,17 @@ impl f(asks: int, certificates: Bytes, key: Bytes, trusted: Bytes) -> int:
 `
 
 // visiting is a client that comes several times, with the ticket from the last time.
-const visiting = `use std.crypto.tls
-use std.crypto.x509
-use std.errors
-use std.net
-use std.time
-fn visit(address: Bytes, by: net.Terms, mut out: Bytes) -> Result[Option[tls.Ticket], errors.Problem]:
+const visiting = `use std::crypto::tls
+use std::crypto::x509
+use std::errors
+use std::net
+use std::time
+fn visit(address: bytes, by: net.Terms, mut out: bytes) -> Result[Option[tls.Ticket], errors.Problem]:
     require net.areFit(by)
     ensure true
     mut line = try net.dialSecureWith(address, by, 10 * time.second)
     _ = try line.write("hello")
-    mut got: Bytes = []
+    mut got: bytes = []
     for _ in range(1000):
         n = try line.read(mut got, 1000)
         if n == 0:
@@ -101,8 +101,8 @@ fn visit(address: Bytes, by: net.Terms, mut out: Bytes) -> Result[Option[tls.Tic
     out.push('\n')
     return Ok(line.ticket())
 
-impl f(address: Bytes, trusted: Bytes, certificates: Bytes, key: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(address: bytes, trusted: bytes, certificates: bytes, key: bytes) -> bytes:
+    mut out: bytes = []
     mut by = net.terms(["one"])
     by.trusted = Some(x509.readAll(trusted))
     by.id = tls.identity(certificates, key)
@@ -121,7 +121,7 @@ impl f(address: Bytes, trusted: Bytes, certificates: Bytes, key: Bytes) -> Bytes
 // known without that.
 func TestAcquainted(t *testing.T) {
 	t.Parallel()
-	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": welcoming, "spec.sa": "fn f(asks: int, certificates: Bytes, key: Bytes, trusted: Bytes) -> int:\n    ensure true\n"}, Std: true}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": welcoming, "spec.sa": "fn f(asks: int, certificates: bytes, key: bytes, trusted: bytes) -> int:\n    ensure true\n"}, Std: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}
@@ -133,7 +133,7 @@ func TestAcquainted(t *testing.T) {
 	if err := writeProgram(server, code); err != nil {
 		t.Fatal(err)
 	}
-	client := program(t, visiting, "fn f(address: Bytes, trusted: Bytes, certificates: Bytes, key: Bytes) -> Bytes:\n    ensure true\n", "f")
+	client := program(t, visiting, "fn f(address: bytes, trusted: bytes, certificates: bytes, key: bytes) -> bytes:\n    ensure true\n", "f")
 	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)

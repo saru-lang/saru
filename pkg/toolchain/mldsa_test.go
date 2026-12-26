@@ -9,9 +9,9 @@ import (
 	"testing"
 )
 
-const latticeSignatures = `use std.crypto.mldsa
+const latticeSignatures = `use std::crypto::mldsa
 
-fn one(mut out: Bytes, k: mldsa.Kind, seed: Bytes, data: Bytes, chance: Bytes):
+fn one(mut out: bytes, k: mldsa.Kind, seed: bytes, data: bytes, chance: bytes):
     require len(seed) == 32 and len(chance) == 32
     ensure true
     key = mldsa.key(k, seed)
@@ -32,11 +32,11 @@ fn one(mut out: Bytes, k: mldsa.Kind, seed: Bytes, data: Bytes, chance: Bytes):
         signature[at] = signature[at] ^ 1
         at = at + 41
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     if len(s) != 300:
         return out
-    mut none: Bytes = []
+    mut none: bytes = []
     while len(none) < 32:
         decreases 32 - len(none)
         none.push(0)
@@ -60,7 +60,7 @@ func TestLatticeSignaturesAreThoseOfGo(t *testing.T) {
 	if err := os.WriteFile(file, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	exe := program(t, latticeSignatures, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
+	exe := program(t, latticeSignatures, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f")
 	text, err := output(t, exe, file)
 	if err != nil {
 		t.Fatal(err)

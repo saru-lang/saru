@@ -1,37 +1,37 @@
-use std.cmp
-use std.errors
-use std.internal.h2
-use std.net
-use std.net.textproto
-use std.time
+use std::cmp
+use std::errors
+use std::internal::h2
+use std::net
+use std::net::textproto
+use std::time
 
 const belowPiece = 65536
 
 # What a Line gets back from the owner.
-type Reply = LineData(data: Bytes) | LineEnd | LineAck
+type Reply = LineData(data: bytes) | LineEnd | LineAck
 
 # What the owner of a connection hears.
-type Ask = Came(data: Bytes, raw: bool)
+type Ask = Came(data: bytes, raw: bool)
     | Quiet
     | Ended
     | Read(stream: int, most: int, back: Sender[Reply])
-    | Answer(stream: int, status: int, headers: List[textproto.Header], body: Bytes, back: Sender[Reply])
-    | AnswerLast(stream: int, status: int, headers: List[textproto.Header], body: Bytes)
-    | Add(stream: int, piece: Bytes, back: Sender[Reply])
-    | AddLast(stream: int, piece: Bytes)
+    | Answer(stream: int, status: int, headers: List[textproto.Header], body: bytes, back: Sender[Reply])
+    | AnswerLast(stream: int, status: int, headers: List[textproto.Header], body: bytes)
+    | Add(stream: int, piece: bytes, back: Sender[Reply])
+    | AddLast(stream: int, piece: bytes)
     | GiveUp(stream: int)
 
 type Wait = NoWait | WaitRead(most: int, back: Sender[Reply]) | WaitWrite(back: Sender[Reply])
 
 type ReadWait(most: int, back: Sender[Reply])
 
-type Stream(id: int, pieces: List[Bytes], head: int, off: int, ended: bool, wait: Wait)
+type Stream(id: int, pieces: List[bytes], head: int, off: int, ended: bool, wait: Wait)
 
 fn startStream(id: int) -> Stream:
     require 0 < id
     return Stream(id, [], 0, 0, false, NoWait)
 
-fn addPiece(mut rec: Stream, take data: Bytes):
+fn addPiece(mut rec: Stream, take data: bytes):
     require len(data) > 0
     if rec.head == len(rec.pieces):
         rec.pieces.clear()
@@ -39,7 +39,7 @@ fn addPiece(mut rec: Stream, take data: Bytes):
         rec.off = 0
     rec.pieces.push(data)
 
-fn readPiece(mut rec: Stream, most: int) -> Bytes:
+fn readPiece(mut rec: Stream, most: int) -> bytes:
     require 0 < most
     ensure 0 <= len(result) <= most
     mut h = rec.head
@@ -54,12 +54,12 @@ fn readPiece(mut rec: Stream, most: int) -> Bytes:
         o = 0
     proof:
         assert 0 <= h and h <= len(rec.pieces) and 0 <= o
-    mut out: Bytes = []
+    mut out: bytes = []
     while len(out) < most and h < len(rec.pieces):
         invariant 0 <= len(out) <= most
         invariant 0 <= h <= len(rec.pieces) and 0 <= o
         decreases most - len(out) + len(rec.pieces) - h
-        piece: view Bytes = rec.pieces[h]
+        piece: view bytes = rec.pieces[h]
         if o >= len(piece):
             h += 1
             o = 0
@@ -133,7 +133,7 @@ pub impl Line:
         require 0 < stream
         return Line(stream, toOwner)
 
-    pub impl read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+    pub impl read(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
         back, wait = channel[Reply](1)
         sent = self.toOwner.send(Read(self.stream, most, back))
         match sent:
@@ -157,7 +157,7 @@ pub impl Line:
                     case LineAck:
                         return Err(errors.Closed)
 
-    pub impl answer(self, status: int, take headers: List[textproto.Header], take body: Bytes, ends: bool) -> Result[Void, errors.Problem]:
+    pub impl answer(self, status: int, take headers: List[textproto.Header], take body: bytes, ends: bool) -> Result[Void, errors.Problem]:
         if ends:
             sent = self.toOwner.send(AnswerLast(self.stream, status, headers, body))
             match sent:
@@ -183,7 +183,7 @@ pub impl Line:
             case None:
                 return Err(errors.Closed)
 
-    pub impl add(self, take piece: Bytes, ends: bool) -> Result[Void, errors.Problem]:
+    pub impl add(self, take piece: bytes, ends: bool) -> Result[Void, errors.Problem]:
         if ends:
             sent = self.toOwner.send(AddLast(self.stream, piece))
             match sent:
@@ -237,7 +237,7 @@ fn readBelow(take c: net.Conn, sender: Sender[Ask], stop: Receiver[bool], poll: 
     mut last = time.ticks()
     while true:
         line.setTimeout(poll)
-        mut buf: Bytes = []
+        mut buf: bytes = []
         got = line.read(mut buf, belowPiece)
         match got:
             case Ok(n):
@@ -273,7 +273,7 @@ fn readBelow(take c: net.Conn, sender: Sender[Ask], stop: Receiver[bool], poll: 
                     _ = sender.send(Ended)
                     return
 
-fn serveOne[A: Answerer](a: A, take headers: List[textproto.Header], take body: Bytes, take line: Line):
+fn serveOne[A: Answerer](a: A, take headers: List[textproto.Header], take body: bytes, take line: Line):
     require h2.isRequest(headers)
     mut duty = Duty.of(line)
     a.begin(headers, body, line)
@@ -291,7 +291,7 @@ fn dropStream(mut xs: List[Stream], i: int):
     xs.swap(i, len(xs) - 1)
     _ = xs.pop()
 
-fn wakeRead(mut streams: List[Stream], i: int, sid: int, mut machine: h2.Machine, mut outgoing: Bytes, most: int):
+fn wakeRead(mut streams: List[Stream], i: int, sid: int, mut machine: h2.Machine, mut outgoing: bytes, most: int):
     require 0 <= i < len(streams) and 0 < sid <= machine.asked and 0 <= most and most <= machine.limits.body
     ensure machine.limits == old(machine).limits and machine.whole == old(machine).whole
     ensure machine.asked == old(machine).asked
@@ -337,7 +337,7 @@ fn flushWriters(mut streams: List[Stream], machine: h2.Machine):
                 pass
         i += 1
 
-fn writeOut(mut line: net.SecureConn, mut outgoing: Bytes, limit: time.Duration) -> bool:
+fn writeOut(mut line: net.SecureConn, mut outgoing: bytes, limit: time.Duration) -> bool:
     if len(outgoing) == 0:
         return true
     line.setTimeout(limit)
@@ -382,7 +382,7 @@ lemma swapKeepsAsked(xs: List[h2.Event], i: int, j: int, whole: bool, asked: int
         assert h2.isAsked(xs[i], whole, asked, most)
         assert h2.isAsked(xs[k], whole, asked, most)
 
-type Pending(stream: int, headers: List[textproto.Header], body: Bytes)
+type Pending(stream: int, headers: List[textproto.Header], body: bytes)
 
 type Handled(keep: bool, pending: List[Pending])
 
@@ -390,7 +390,7 @@ fn handleAsk(
     mut streams: List[Stream],
     mut machine: h2.Machine,
     mut last: int,
-    mut outgoing: Bytes,
+    mut outgoing: bytes,
     mut line: net.SecureConn,
     write: time.Duration,
     limits: h2.Limits,
@@ -402,7 +402,7 @@ fn handleAsk(
     match take m:
         case Came(data, raw):
             mut pending: List[Pending] = []
-            mut plain: Bytes = []
+            mut plain: bytes = []
             mut more = true
             if raw:
                 fed = line.feed(data, mut plain)
@@ -460,7 +460,7 @@ fn handleAsk(
                                 assert askedNow == machine.asked
                             if stream > last:
                                 last = stream
-                            mut none: Bytes = []
+                            mut none: bytes = []
                             pending.push(Pending(stream, headers, none))
                             streams.push(startStream(stream))
                         case h2.Piece(stream, chunk):
@@ -719,7 +719,7 @@ fn runWith[A: Answerer](
     out, inbox = channel[Ask](1024)
     stop, stopIn = channel[bool](1)
     readerSender = out.clone()
-    mut early: Bytes = []
+    mut early: bytes = []
     mut more = true
     match line.feed("", mut early):
         case Ok(m):
@@ -727,7 +727,7 @@ fn runWith[A: Answerer](
         case Err(_):
             line.sayEnd()
             return
-    mut outgoing: Bytes = []
+    mut outgoing: bytes = []
     mut machine = h2.Machine.new(limits, whole, mut outgoing)
     mut okWrite = writeOut(mut line, mut outgoing, write)
     if not okWrite:
@@ -748,7 +748,7 @@ fn runWith[A: Answerer](
 fn ownWith[A: Answerer](
     mut line: net.SecureConn,
     mut machine: h2.Machine,
-    mut outgoing: Bytes,
+    mut outgoing: bytes,
     take out: Sender[Ask],
     take inbox: Receiver[Ask],
     limits: h2.Limits,

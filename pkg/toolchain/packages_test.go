@@ -202,7 +202,7 @@ fn mark() -> base.Mark:
 			"text/spec.sa": `fn mine() -> int:
     return 7
 `,
-			"deep/spec.sa": `use base.text
+			"deep/spec.sa": `use base::text
 fn value() -> int:
     return 1000000 * text.mine()
 `,
@@ -227,7 +227,7 @@ fn value() -> int:
 		"spec.sa": `use far
 use mid
 use new
-use std.strconv
+use std::strconv
 law values():
     ensure far.value() == 14001407 and mid.value() == 14001407 and new.value() == 2000207 and far.mark() == mid.mark() and strconv.intText(7) == "7"
 `,
@@ -415,14 +415,14 @@ func TestBadPackagesAreRefused(t *testing.T) {
 func TestInternalModules(t *testing.T) {
 	f := newForge(t)
 	f.release("example.com/ann/num", "1.0.0", map[string]string{
-		"spec.sa": twiceSpec, "num.sa": "use internal.sums\npub impl twice(n: int) -> int:\n    return sums.both(n, n)\n",
+		"spec.sa": twiceSpec, "num.sa": "use internal::sums\npub impl twice(n: int) -> int:\n    return sums.both(n, n)\n",
 		"internal/sums/spec.sa": "fn both(a: int, b: int) -> int:\n    require -1000 <= a <= 1000 and -1000 <= b <= 1000\n    return a + b\n",
 		"internal/sums/a.sa":    "pub impl both(a: int, b: int) -> int\n",
 	})
 	dir := write(t, map[string]string{"spec.sa": useTwice, "a.sa": useImpl})
 	add(t, dir, "example.com/ann/num", "")
 	accept(t, dir)
-	put(t, dir, map[string]string{"b.sa": "use num.internal.sums\nfn three() -> int:\n    return sums.both(1, 2)\n"})
+	put(t, dir, map[string]string{"b.sa": "use num::internal::sums\nfn three() -> int:\n    return sums.both(1, 2)\n"})
 	if r, err := Check(dir); err != nil || r.OK || r.Diagnostics[0].Code != "internal" {
 		t.Errorf("another package uses an internal module: %v %+v", err, r)
 	}
@@ -431,15 +431,15 @@ func TestInternalModules(t *testing.T) {
 // Nobody but the toolchain gives a package the system.
 func TestOnlyTheToolchainHasStd(t *testing.T) {
 	t.Parallel()
-	steal := `use std.syscall
+	steal := `use std::syscall
 fn stop(code: int):
     _ = syscall.exit(code)
 `
 	for name, files := range map[string]map[string]string{
-		"a directory std":  {"a.sa": "use std.evil\n", "std/evil/e.sa": steal},
-		"its own syscall":  {"a.sa": "use std.syscall\n", "std/syscall/s.sa": "extern fn exit(code: int) -> int\n"},
+		"a directory std":  {"a.sa": "use std::evil\n", "std/evil/e.sa": steal},
+		"its own syscall":  {"a.sa": "use std::syscall\n", "std/syscall/s.sa": "extern fn exit(code: int) -> int\n"},
 		"a module syscall": {"a.sa": "use syscall\n", "syscall/s.sa": "extern fn exit(code: int) -> int\n"},
-		"what std keeps":   {"a.sa": "use std.internal.modular\n"},
+		"what std keeps":   {"a.sa": "use std::internal::modular\n"},
 	} {
 		if r := check(t, files); r.OK {
 			t.Errorf("%s is accepted", name)

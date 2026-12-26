@@ -10,10 +10,10 @@ import (
 	"testing"
 )
 
-const users = `use std.encoding.json
-use std.strconv
+const users = `use std::encoding::json
+use std::strconv
 
-type User(name: Bytes, age: int, height: float, admin: bool, friends: List[User])
+type User(name: bytes, age: int, height: f64, admin: bool, friends: List[User])
 
 fn user(v: json.Value, deep: int) -> Option[User]:
     ensure true
@@ -31,14 +31,14 @@ fn user(v: json.Value, deep: int) -> Option[User]:
     admin = try json.asBool(json.member(v, "admin"))
     return Some(User(name.clone(), age, height, admin, friends))
 
-fn show(mut out: Bytes, u: User, deep: int):
+fn show(mut out: bytes, u: User, deep: int):
     ensure true
     decreases deep
     out.append(u.name)
     out.push(' ')
     strconv.appendInt(mut out, u.age)
     out.push(' ')
-    strconv.appendInt(mut out, float.bits(u.height) // 2)
+    strconv.appendInt(mut out, f64.bits(u.height) // 2)
     out.push('+' if u.admin else '-')
     if deep > 0:
         for i in range(len(u.friends)):
@@ -46,8 +46,8 @@ fn show(mut out: Bytes, u: User, deep: int):
             show(mut out, u.friends[i], deep - 1)
             out.push(')')
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     if len(s) >= 0x100000000:
         return out
     match json.read(s):
@@ -85,7 +85,7 @@ func TestJSONAsATypeOfTheProgram(t *testing.T) {
 		}
 		return s
 	}
-	exe := program(t, users, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
+	exe := program(t, users, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f")
 	one := func(name, age, height, more string) string {
 		return fmt.Sprintf(`{"name": %s, "age": %s, "height": %s, "admin": true%s}`, name, age, height, more)
 	}

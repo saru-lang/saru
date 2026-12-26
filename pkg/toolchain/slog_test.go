@@ -9,12 +9,12 @@ import (
 	"testing"
 )
 
-const slogCode = `use std.encoding.json
-use std.errors
-use std.log.slog
-use std.os
+const slogCode = `use std::encoding::json
+use std::errors
+use std::log::slog
+use std::os
 
-fn all_(path: Bytes, form: slog.Form) -> Result[Void, errors.Problem]:
+fn all_(path: bytes, form: slog.Form) -> Result[Void, errors.Problem]:
     ensure true
     log = try slog.Logger.open(path, form, slog.Info)
     log.debug("nobody sees this")
@@ -24,7 +24,7 @@ fn all_(path: Bytes, form: slog.Form) -> Result[Void, errors.Problem]:
     mine.error("gone")
     return Ok
 
-impl f(s: Bytes) -> int:
+impl f(s: bytes) -> int:
     try_ = os.enter(s)
     if try_ is Err or all_("plain", slog.Plain) is Err or all_("json", slog.Json) is Err:
         return 1
@@ -36,7 +36,7 @@ func TestStructuredLog(t *testing.T) {
 	dir := t.TempDir()
 	in := filepath.Join(t.TempDir(), "in")
 	os.WriteFile(in, []byte(dir), 0o644)
-	if out, err := output(t, program(t, slogCode, "fn f(s: Bytes) -> int:\n    ensure true\n", "f"), in); err != nil || out != "0\n" {
+	if out, err := output(t, program(t, slogCode, "fn f(s: bytes) -> int:\n    ensure true\n", "f"), in); err != nil || out != "0\n" {
 		t.Fatalf("%q, %v", out, err)
 	}
 	got := regexp.MustCompile(`time=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z `).ReplaceAllString(text(t, filepath.Join(dir, "plain")), "")

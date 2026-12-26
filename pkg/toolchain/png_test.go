@@ -16,12 +16,12 @@ import (
 	"testing"
 )
 
-const pngs = `use std.image.png
-use std.encoding.binary
+const pngs = `use std::image::png
+use std::encoding::binary
 
 # Each file of the input is read and written again.
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     mut at = 0
     while at + 4 <= len(s):
         invariant 0 <= at <= len(s)
@@ -171,7 +171,7 @@ func TestPicturesAsFiles(t *testing.T) {
 	if err := os.WriteFile(file, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command(program(t, pngs, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f"), file).Output()
+	out, err := exec.Command(program(t, pngs, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f"), file).Output()
 	if err != nil {
 		t.Fatal(err)
 	}

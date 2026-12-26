@@ -45,13 +45,13 @@ func TestWordsOfTexts(t *testing.T) {
 			want.WriteByte('\n')
 		}
 	}
-	alike(t, `use std.index.suffixarray
-use std.slices
-use std.strconv
-use std.strings
+	alike(t, `use std::index::suffixarray
+use std::slices
+use std::strconv
+use std::strings
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     lines = strings.split(s, '\n')
     mut i = 0
     while i + 1 < len(lines):

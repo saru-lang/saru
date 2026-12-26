@@ -3,9 +3,9 @@
 # Values go to the database beside the command and never within its text, so
 # nothing in them can be taken for a command.
 
-use std.database.sql.driver
-use std.encoding
-use std.time
+use std::database::sql::driver
+use std::encoding
+use std::time
 
 # most is how many connections there may be at once, wait how long a
 # coroutine waits for a free one, and answer how long it waits for each answer of
@@ -22,9 +22,9 @@ fn usual() -> Limits:
 # database has closed while nobody used it is not given out. It can still close
 # one that is in use, and a command that then fails with Lost may have been done
 # or not, so nothing does it once more.
-type Pool[C: driver.Conn](address: Bytes, limits: Limits):
+type Pool[C: driver.Conn](address: bytes, limits: Limits):
     # Nothing is connected before it is needed.
-    fn new(address: Bytes, limits: Limits) -> Pool[C]:
+    fn new(address: bytes, limits: Limits) -> Pool[C]:
         ensure result == Pool[C](address, limits)
 
     # A connection for one coroutine alone. It goes back when the session is
@@ -35,15 +35,15 @@ type Pool[C: driver.Conn](address: Bytes, limits: Limits):
 
     # These do one thing in a session of its own.
 
-    fn exec(self, command: Bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
+    fn exec(self, command: bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
         ensure result is Ok or driver.possible(result.why)
 
     # What Session.first gives.
-    fn first(self, command: Bytes, args: List[driver.Value]) -> Result[Option[List[driver.Value]], driver.Problem]:
+    fn first(self, command: bytes, args: List[driver.Value]) -> Result[Option[List[driver.Value]], driver.Problem]:
         ensure result is Ok or driver.possible(result.why)
 
     # What Session.rows gives.
-    fn rows(self, command: Bytes, args: List[driver.Value], most: int) -> Result[List[List[driver.Value]], driver.Problem]:
+    fn rows(self, command: bytes, args: List[driver.Value], most: int) -> Result[List[List[driver.Value]], driver.Problem]:
         ensure result is Ok or driver.possible(result.why)
         ensure result is Err or len(result.value) <= most or len(result.value) == 0
 
@@ -54,7 +54,7 @@ type Session[C: driver.Conn](open: bool, ghost steps: List[driver.Step]):
     # Asks for rows. The result is the names of their columns, and next gives
     # the rows. The command has succeeded once next gives false or finish Ok, and
     # until then nobody knows. What is left of an earlier answer is given up.
-    fn query(mut self, command: Bytes, args: List[driver.Value]) -> Result[List[Bytes], driver.Problem]:
+    fn query(mut self, command: bytes, args: List[driver.Value]) -> Result[List[bytes], driver.Problem]:
         ensure self.open == old(self).open and (result is Ok or driver.possible(result.why))
         ensure self.steps == old(self).steps + [driver.Queried(command, args, result)]
 
@@ -71,21 +71,21 @@ type Session[C: driver.Conn](open: bool, ghost steps: List[driver.Step]):
     # The first row, or None if there is none. The answer is read to its end,
     # because only that says that the command has succeeded. So a command that
     # finds many rows should have a limit of its own.
-    fn first(mut self, command: Bytes, args: List[driver.Value]) -> Result[Option[List[driver.Value]], driver.Problem]:
+    fn first(mut self, command: bytes, args: List[driver.Value]) -> Result[Option[List[driver.Value]], driver.Problem]:
         ensure self.open == old(self).open and (result is Ok or driver.possible(result.why))
         ensure self.steps[:len(old(self).steps)] == old(self).steps
         ensure result is Err or driver.answers(self.steps[len(old(self).steps):], command, args, [] if result.value is None else [result.value.value])
 
     # The first rows, at most so many. The answer is read to its end, as first
     # does it. There are no others if these are fewer than most.
-    fn rows(mut self, command: Bytes, args: List[driver.Value], most: int) -> Result[List[List[driver.Value]], driver.Problem]:
+    fn rows(mut self, command: bytes, args: List[driver.Value], most: int) -> Result[List[List[driver.Value]], driver.Problem]:
         ensure self.open == old(self).open and (result is Ok or driver.possible(result.why))
         ensure self.steps[:len(old(self).steps)] == old(self).steps
         ensure result is Err or driver.answers(self.steps[len(old(self).steps):], command, args, result.value)
         ensure result is Err or len(result.value) <= most or len(result.value) == 0
         ensure result is Err or len(result.value) >= most or self.steps[len(self.steps) - 1] is driver.Stepped
 
-    fn exec(mut self, command: Bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
+    fn exec(mut self, command: bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
         ensure self.open == old(self).open and (result is Ok or driver.possible(result.why))
         ensure self.steps == old(self).steps + [driver.Executed(command, args, result)]
 
@@ -111,18 +111,18 @@ type Session[C: driver.Conn](open: bool, ghost steps: List[driver.Step]):
 # What a row has under the names of its columns.
 pub type Row(parts: List[encoding.Part[driver.Value]]):
     # Without the columns for which there is nothing.
-    fn ofRecord(names: List[Bytes], parts: List[Option[driver.Value]]) -> Row:
+    fn ofRecord(names: List[bytes], parts: List[Option[driver.Value]]) -> Row:
         require len(parts) == len(names)
         return Row(encoding.join(names, parts))
 
     fn isRecord(self) -> bool:
         return true
 
-    fn part(self, name: Bytes) -> Result[Option[driver.Value], encoding.Reason]:
+    fn part(self, name: bytes) -> Result[Option[driver.Value], encoding.Reason]:
         ensure result is Err or result.value is None or size(result.value.value) < size(self)
         return encoding.find(self.parts, name)
 
-pub law partsAreBack(names: List[Bytes], parts: List[Option[driver.Value]]) for Row.ofRecord:
+pub law partsAreBack(names: List[bytes], parts: List[Option[driver.Value]]) for Row.ofRecord:
     require encoding.areApart(names) and len(parts) == len(names)
     ensure all(Row.ofRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names)))
 
@@ -150,13 +150,13 @@ pub interface Cell by driver.Value:
         ensure Self.ofCell(self.toCell()) == Ok(self)
 
 # The first n columns with what a row has for them.
-fn columns(names: List[Bytes], cells: List[driver.Value], n: int) -> List[encoding.Part[driver.Value]]:
+fn columns(names: List[bytes], cells: List[driver.Value], n: int) -> List[encoding.Part[driver.Value]]:
     decreases n
     if n <= 0 or n > len(names) or n > len(cells):
         return []
     return columns(names, cells, n - 1) + [encoding.Part(names[n - 1], cells[n - 1])]
 
-fn record[T: Coded](names: List[Bytes], cells: List[driver.Value]) -> Result[T, encoding.Mismatch]:
+fn record[T: Coded](names: List[bytes], cells: List[driver.Value]) -> Result[T, encoding.Mismatch]:
     require len(names) == len(cells)
     return T.ofRow(Row(columns(names, cells, len(names))))
 
@@ -165,6 +165,6 @@ pub type Unread = Failed(why: driver.Problem) | Unfit(what: encoding.Mismatch)
 
 # The first rows as values of a type, at most so many. The answer is read to its end,
 # as Session.rows does it, because only that says that the command has succeeded.
-fn records[C: driver.Conn, T: Coded](mut s: Session[C], command: Bytes, args: List[driver.Value], most: int) -> Result[List[T], Unread]:
+fn records[C: driver.Conn, T: Coded](mut s: Session[C], command: bytes, args: List[driver.Value], most: int) -> Result[List[T], Unread]:
     ensure s.open == old(s).open and (result is Err and result.why is Failed implies driver.possible(result.why.why))
     ensure result is Err or len(result.value) <= most or len(result.value) == 0

@@ -12,13 +12,13 @@ import (
 	"testing"
 )
 
-const hpkes = `use std.crypto.ecdh
-use std.crypto.hpke
-use std.crypto.mlkem
-use std.encoding.binary
+const hpkes = `use std::crypto::ecdh
+use std::crypto::hpke
+use std::crypto::mlkem
+use std::encoding::binary
 
 # Part n of the input, each of which has its length ahead.
-fn part(s: Bytes, n: int) -> view Bytes from s:
+fn part(s: bytes, n: int) -> view bytes from s:
     ensure true
     mut at = 0
     mut left = n
@@ -34,12 +34,12 @@ fn part(s: Bytes, n: int) -> view Bytes from s:
         at += 4 + size
     return s[0:0]
 
-fn add(mut out: Bytes, x: Bytes):
+fn add(mut out: bytes, x: bytes):
     ensure true
     out.append(binary.asBig64(len(x), 4))
     out.append(x)
 
-fn suite(s: Bytes) -> hpke.Suite:
+fn suite(s: bytes) -> hpke.Suite:
     ensure true
     mut kind = hpke.Curve(ecdh.X25519)
     mut hashed = hpke.Sha256
@@ -71,7 +71,7 @@ fn suite(s: Bytes) -> hpke.Suite:
             cipher = hpke.ChaCha
     return hpke.Suite(kind, hashed, cipher)
 
-fn reads(mut r: hpke.Receiver, message: Bytes, mut out: Bytes):
+fn reads(mut r: hpke.Receiver, message: bytes, mut out: bytes):
     ensure true
     if len(message) < 1000000 and r.count < 100:
         match r.unseal("open", message):
@@ -80,8 +80,8 @@ fn reads(mut r: hpke.Receiver, message: Bytes, mut out: Bytes):
             case None:
                 add(mut out, "refused")
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     its = suite(part(s, 0))
     secret = part(s, 1)
     chance = part(s, 6)
@@ -121,7 +121,7 @@ impl f(s: Bytes) -> Bytes:
 // Go reads what Saru seals and the other way around, in each suite.
 func TestSealedForOwners(t *testing.T) {
 	t.Parallel()
-	exe := program(t, hpkes, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
+	exe := program(t, hpkes, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f")
 	must := func(err error) {
 		t.Helper()
 		if err != nil {

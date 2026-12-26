@@ -18,7 +18,7 @@ import (
 // waits has coroutines that wait for the system. The library calls it as these
 // do.
 const waits = `
-use std.syscall
+use std::syscall
 fn nap(i: int, ms: int) -> int:
     _ = syscall.sleep(ms * 1000000)
     return i % 7
@@ -38,11 +38,11 @@ fn echo(port: int, i: int, rounds: int) -> int:
         return file
     mut sum = 0
     for r in range(rounds):
-        mut data: Bytes = []
+        mut data: bytes = []
         for k in range(10 + i * 997 % 300000):
             data.push((i + k + r) % 251)
         sent = spawn sends(file, data)
-        mut got: Bytes = []
+        mut got: bytes = []
         got.reserve(len(data))
         for _ in range(1000000):
             if len(got) >= len(data):
@@ -55,7 +55,7 @@ fn echo(port: int, i: int, rounds: int) -> int:
         sum += len(got)
     _ = syscall.close(file)
     return sum
-fn sends(file: int, data: Bytes) -> int:
+fn sends(file: int, data: bytes) -> int:
     return syscall.put(file, data)
 fn echoes(port: int, n: int) -> int:
     mut ts: List[Coroutine[int]] = []
@@ -84,7 +84,7 @@ fn nested(n: int, k: int) -> int:
             sum += x
     return sum
 fn listen() -> int:
-    mut data: Bytes = []
+    mut data: bytes = []
     data.reserve(1)
     return syscall.read(0, mut data, syscall.most)
 fn listens(n: int) -> int:

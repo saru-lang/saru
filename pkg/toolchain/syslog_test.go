@@ -11,10 +11,10 @@ import (
 	"time"
 )
 
-const loggers = `use std.log.syslog
-use std.net
+const loggers = `use std::log::syslog
+use std::net
 
-fn sent(take w: Result[syslog.Writer, errors.Problem], text: Bytes) -> bool:
+fn sent(take w: Result[syslog.Writer, errors.Problem], text: bytes) -> bool:
     ensure true
     match take w:
         case Ok(given):
@@ -27,7 +27,7 @@ fn sent(take w: Result[syslog.Writer, errors.Problem], text: Bytes) -> bool:
 
 # The lines of s are an address for datagrams, one for a connection, and the path
 # of a socket.
-impl f(s: Bytes) -> Bytes:
+impl f(s: bytes) -> bytes:
     lines = strings.split(s, '\n')
     if len(lines) < 3:
         return "too little"
@@ -80,7 +80,7 @@ func TestSystemLog(t *testing.T) {
 			got <- lines.Text()
 		}
 	}()
-	exe := program(t, "use std.errors\nuse std.strings\n"+loggers, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
+	exe := program(t, "use std::errors\nuse std::strings\n"+loggers, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f")
 	if out, err := output(t, exe, in); err != nil || strings.TrimSpace(out) != "fine" {
 		t.Fatalf("%q, %v", out, err)
 	}

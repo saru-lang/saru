@@ -21,10 +21,10 @@ import (
 
 // postman sends two messages to the port in s, of which the server refuses the
 // first, and says what happened.
-const postman = `use std.net.smtp
-use std.time
+const postman = `use std::net::smtp
+use std::time
 
-fn note(mut out: Bytes, what: Bytes, r: Result[Void, smtp.Problem]):
+fn note(mut out: bytes, what: bytes, r: Result[Void, smtp.Problem]):
     ensure true
     out.append(what)
     out.append(" ")
@@ -35,7 +35,7 @@ fn note(mut out: Bytes, what: Bytes, r: Result[Void, smtp.Problem]):
             out.append(smtp.text(why))
     out.push('\n')
 
-fn talk(mut out: Bytes, take met: Result[smtp.Client, smtp.Problem]):
+fn talk(mut out: bytes, take met: Result[smtp.Client, smtp.Problem]):
     ensure true
     match take met:
         case Ok(client):
@@ -55,11 +55,11 @@ fn talk(mut out: Bytes, take met: Result[smtp.Client, smtp.Problem]):
         case Err(why):
             out.append(smtp.text(why))
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     if len(s) == 0:
         return out
-    mut at: Bytes = "localhost:"
+    mut at: bytes = "localhost:"
     at.append(s[1:])
     if s[0] == 's':
         talk(mut out, smtp.dialSecure(at, "me.example", 3 * time.second))

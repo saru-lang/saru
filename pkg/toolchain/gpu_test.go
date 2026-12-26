@@ -12,15 +12,15 @@ import (
 )
 
 const drawing = `
-use std.gpu
-use std.image
-use std.strconv
-use std.time
-use std.window
+use std::gpu
+use std::image
+use std::strconv
+use std::time
+use std::window
 
 const source = "#include <metal_stdlib>\nusing namespace metal;\nvertex float4 place(uint i [[vertex_id]], const device packed_float2 *at [[buffer(0)]], constant float4 *extra [[buffer(1)]]) { return float4(float2(at[i]) + extra[1].xy, 0, 1); }\nfragment float4 paint(constant float4 *extra [[buffer(1)]]) { return extra[0]; }\n"
 
-fn show(mut out: Bytes, p: image.Image, x: int, y: int):
+fn show(mut out: bytes, p: image.Image, x: int, y: int):
     if p.has(x, y):
         c = p.at(x, y)
         for n in range(4):
@@ -29,7 +29,7 @@ fn show(mut out: Bytes, p: image.Image, x: int, y: int):
             out.push(' ')
         out.push(';')
 
-fn lines(mut out: Bytes, r: Result[Void, gpu.Problem]):
+fn lines(mut out: bytes, r: Result[Void, gpu.Problem]):
     match r:
         case Ok:
             out.append("ok")
@@ -46,11 +46,11 @@ fn lines(mut out: Bytes, r: Result[Void, gpu.Problem]):
                     out.append(text)
     out.push('\n')
 
-fn wrong(g: gpu.Gpu, text: Bytes, vertex: Bytes) -> Result[Void, gpu.Problem]:
+fn wrong(g: gpu.Gpu, text: bytes, vertex: bytes) -> Result[Void, gpu.Problem]:
     _ = try g.shader(text, vertex, "paint")
     return Ok
 
-fn draws(mut out: Bytes) -> Result[Void, gpu.Problem]:
+fn draws(mut out: bytes) -> Result[Void, gpu.Problem]:
     g = try gpu.open()
     s = try g.shader(source, "place", "paint")
     v = try g.vertices(gpu.floats([-0.5, -0.5, 0.5, -0.5, 0.0, 0.5, -1.0, -1.0, 1.0, -1.0, -1.0, 1.0]), 8)
@@ -122,8 +122,8 @@ fn aside() -> Result[Void, gpu.Problem]:
     _ = try gpu.open()
     return Ok
 
-impl main(n: int) -> Bytes:
-    mut out: Bytes = []
+impl main(n: int) -> bytes:
+    mut out: bytes = []
     r = draws(mut out)
     lines(mut out, r)
     other = spawn aside()
@@ -140,7 +140,7 @@ impl main(n: int) -> Bytes:
 // a window takes several frames.
 func TestGraphics(t *testing.T) {
 	t.Parallel()
-	files := map[string]string{"a.sa": drawing, "spec.sa": "fn main(n: int) -> Bytes:\n    ensure true\n"}
+	files := map[string]string{"a.sa": drawing, "spec.sa": "fn main(n: int) -> bytes:\n    ensure true\n"}
 	prog, d := frontend.Load(&frontend.Package{Std: true, Path: "std/odd", Files: files}, std.Module)
 	if d != nil {
 		t.Fatal(d)
@@ -152,7 +152,7 @@ func TestGraphics(t *testing.T) {
 	// The program is made on every system, so that a pull request finds what is wrong
 	// in it: those are not tested on macOS.
 	if tested(t) != MacOS {
-		t.Skip("std.gpu knows macOS alone")
+		t.Skip("std::gpu knows macOS alone")
 	}
 	exe := filepath.Join(t.TempDir(), "main")
 	if err := writeProgram(exe, code); err != nil {

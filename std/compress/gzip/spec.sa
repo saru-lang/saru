@@ -1,31 +1,31 @@
 # Compressed files, after RFC 1952. A file is one or more members, each with some
 # words about it, compressed data and the sum of what that holds.
 
-use std.compress.flate
-use std.encoding.binary
-use std.errors
-use std.hash.crc32
-use std.io
-use std.outside
-use std.time
+use std::compress::flate
+use std::encoding::binary
+use std::errors
+use std::hash::crc32
+use std::io
+use std::outside
+use std::time
 
 # What a member says of itself. modified is kept in whole seconds, and is
 # time.epoch if it is not known.
-pub type Header(name: Bytes, comment: Bytes, modified: time.Time)
+pub type Header(name: bytes, comment: bytes, modified: time.Time)
 
-pub type Member(header: Header, data: Bytes, next: int)
+pub type Member(header: Header, data: bytes, next: int)
 
 pub type Problem = Cut  # the input ends too early
     | Bad  # it is not compressed data
     | TooLong  # there is more than most
     | Damaged  # the sum or the length is another one
 
-type Text(text: Bytes, next: int)
+type Text(text: bytes, next: int)
 
 type Opened(header: Header, next: int)
 
 # The member that begins at a place. most is how long its data may get.
-fn member(s: Bytes, at: int, most: int) -> Result[Member, Problem]:
+fn member(s: bytes, at: int, most: int) -> Result[Member, Problem]:
     require 0 <= at <= len(s) and len(s) < 0x1000000000000 and 0 <= most < 0x1000000000000
     head = try opened(s, at)
     match flate.read(s[head.next:], most):
@@ -40,7 +40,7 @@ fn member(s: Bytes, at: int, most: int) -> Result[Member, Problem]:
                 return Err(Damaged)
             return Ok(Member(head.header, whole.data, end + 8))
 
-fn opened(s: Bytes, at: int) -> Result[Opened, Problem]:
+fn opened(s: bytes, at: int) -> Result[Opened, Problem]:
     require 0 <= at <= len(s)
     if at + 10 > len(s):
         return Err(Cut)
@@ -63,11 +63,11 @@ fn opened(s: Bytes, at: int) -> Result[Opened, Problem]:
         return Err(Damaged)
     return Ok(Opened(header, comment.next + 2))
 
-fn textIf(there: bool, s: Bytes, at: int) -> Result[Text, Problem]:
+fn textIf(there: bool, s: bytes, at: int) -> Result[Text, Problem]:
     return textAt(s, at) if there else Ok(Text("", at))
 
 # The bytes from at on, up to one that is 0.
-fn textAt(s: Bytes, at: int) -> Result[Text, Problem]:
+fn textAt(s: bytes, at: int) -> Result[Text, Problem]:
     decreases len(s) - at
     if at < 0 or at >= len(s):
         return Err(Cut)
@@ -81,28 +81,28 @@ fn problem(why: flate.Problem) -> Problem:
 
 # The data of all members. most is how long it may get, so that a few bytes
 # cannot fill the memory.
-fn read(s: Bytes, most: int) -> Result[Bytes, Problem]:
+fn read(s: bytes, most: int) -> Result[bytes, Problem]:
     require len(s) < 0x1000000000000 and 0 <= most < 0x1000000000000
     return members(s, 0, "", most)
 
-fn members(s: Bytes, at: int, out: Bytes, most: int) -> Result[Bytes, Problem]:
+fn members(s: bytes, at: int, out: bytes, most: int) -> Result[bytes, Problem]:
     decreases len(s) - at
     one = try member(s, at, most - len(out))
     if one.next >= len(s):
         return Ok(out + one.data)
     return members(s, one.next, out + one.data, most) if one.next > at else Err(Bad)
 
-fn write(data: Bytes) -> s: Bytes:
+fn write(data: bytes) -> s: bytes:
     require len(data) < 0x1000000000000
     ensure len(s) >= 0x1000000000000 or read(s, len(data)) == Ok(data)
 
-fn writeWith(data: Bytes, effort: flate.Effort) -> s: Bytes:
+fn writeWith(data: bytes, effort: flate.Effort) -> s: bytes:
     require len(data) < 0x1000000000000
     ensure len(s) >= 0x1000000000000 or read(s, len(data)) == Ok(data)
 
 # A file whose only member has this header. time.floor(t, time.second) makes a time that it
 # can have.
-fn writeNamed(header: Header, data: Bytes) -> s: Bytes:
+fn writeNamed(header: Header, data: bytes) -> s: bytes:
     require len(data) < 0x1000000000000 and 0 <= header.modified.seconds < 0x100000000 and header.modified.nanos == 0
     require len(header.name) < 65536 and len(header.comment) < 65536
     require not 0 in header.name and not 0 in header.comment
@@ -110,8 +110,8 @@ fn writeNamed(header: Header, data: Bytes) -> s: Bytes:
 
 # Compresses all that is written to it, of which it holds no more than a piece at a
 # time. seen is what was written to it, and given what it has written in turn.
-type Packing[W: io.Writer](to: W, ghost seen: Bytes, ghost given: Bytes) implements io.Writer:
-    pub fn took(self, was: Packing[W], did: List[outside.Act], data: Bytes) -> bool:
+type Packing[W: io.Writer](to: W, ghost seen: bytes, ghost given: bytes) implements io.Writer:
+    pub fn took(self, was: Packing[W], did: List[outside.Act], data: bytes) -> bool:
         return self.seen == was.seen + data and self.passed(was, did)
 
     # Whether these acts gave just what given has grown by to the writer.
@@ -130,7 +130,7 @@ type Packing[W: io.Writer](to: W, ghost seen: Bytes, ghost given: Bytes) impleme
     fn inner(self) -> W:
         return self.to
 
-    fn write(mut self, data: Bytes) -> Result[Void, errors.Problem]:
+    fn write(mut self, data: bytes) -> Result[Void, errors.Problem]:
         ensure result is Err or self.seen == old(self).seen + data
 
     # Writes what is left and ends the file. More that is written afterwards becomes
@@ -147,8 +147,8 @@ type Packing[W: io.Writer](to: W, ghost seen: Bytes, ghost given: Bytes) impleme
 # errors.Garbled, as does a header of more than a MiB, and one that ends too early
 # errors.Cut. taken is all that it has read of the file, and given the data that it has
 # given of it.
-type Unpacking[R: io.Reader](from: R, ghost taken: Bytes, ghost given: Bytes) implements io.Reader:
-    pub fn gave(self, was: Unpacking[R], did: List[outside.Act], got: Bytes) -> bool:
+type Unpacking[R: io.Reader](from: R, ghost taken: bytes, ghost given: bytes) implements io.Reader:
+    pub fn gave(self, was: Unpacking[R], did: List[outside.Act], got: bytes) -> bool:
         return self.given == was.given + got and self.grew(was, did)
 
     # When the file has come to its end, all of its data has been given.

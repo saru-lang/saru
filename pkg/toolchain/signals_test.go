@@ -10,12 +10,12 @@ import (
 
 // signals sends signals to itself with the help of a shell. It gives 0, or the
 // number of the first check that fails, unless a signal ends it.
-const signals = `use std.errors
-use std.os.exec
-use std.os.signal
-use std.time
+const signals = `use std::errors
+use std::os::exec
+use std::os::signal
+use std::time
 
-fn tell(line: Bytes) -> bool:
+fn tell(line: bytes) -> bool:
     c = exec.command("sh", ["-c", line.clone()])
     out = exec.run(c, "")
     return out is Ok and out.value.end == exec.Code(0)

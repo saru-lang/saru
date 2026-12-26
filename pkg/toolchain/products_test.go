@@ -13,11 +13,11 @@ import (
 
 // Products with constants that are all ones in parts, as the words of primes
 // are, become shifts.
-const productsCode = `use std.encoding.binary
+const productsCode = `use std::encoding::binary
 
 const wide = 0x10000000000000000
 
-impl run(s: Bytes) -> int:
+impl run(s: bytes) -> int:
     mut sum: u64 = 7
     mut at = 0
     while at + 8 <= len(s):
@@ -37,7 +37,7 @@ impl run(s: Bytes) -> int:
 
 func TestProductsOfConstants(t *testing.T) {
 	t.Parallel()
-	dir := write(t, map[string]string{"spec.sa": "fn run(s: Bytes) -> int:\n    ensure true\n", "run.sa": productsCode})
+	dir := write(t, map[string]string{"spec.sa": "fn run(s: bytes) -> int:\n    ensure true\n", "run.sa": productsCode})
 	r := rand.New(rand.NewSource(5))
 	var s []byte
 	sum := uint64(7)

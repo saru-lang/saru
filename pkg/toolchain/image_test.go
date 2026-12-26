@@ -61,12 +61,12 @@ func TestPicturesOnPictures(t *testing.T) {
 	below, top := picture(w, h), picture(pw, ph)
 	red := []byte{200, 10, 60, 190}
 	var code strings.Builder
-	fmt.Fprintf(&code, `use std.image
-use std.image.color
-use std.image.draw
+	fmt.Fprintf(&code, `use std::image
+use std::image::color
+use std::image::draw
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     if len(s) != %d:
         return out
     below = image.Image.of(%d, %d, s[0:%d].clone())

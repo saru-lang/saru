@@ -37,7 +37,7 @@ fn runSafely(by: tls.Config) -> int:
     match net.listen("127.0.0.1:0"):
         case Ok(l):
             a = l.addr()
-            mut out: Bytes = []
+            mut out: bytes = []
             strconv.appendInt(mut out, a.port)
             out.push('\n')
             _ = syscall.put(1, out)
@@ -48,7 +48,7 @@ fn runSafely(by: tls.Config) -> int:
             return t.wait()
         case Err(_):
             return -1
-impl safely(certificates: Bytes, key: Bytes, others: Bytes, otherKey: Bytes) -> int:
+impl safely(certificates: bytes, key: bytes, others: bytes, otherKey: bytes) -> int:
     mut ids: List[tls.Identity] = []
     match tls.identity(certificates, key):
         case Some(id):
@@ -69,8 +69,8 @@ func TestHTTPSServer(t *testing.T) {
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "site")
 	files := map[string]string{
-		"a.sa":    strings.Replace(site, "use std.net\n", "use std.crypto.tls\nuse std.net\n", 1) + safeSite,
-		"spec.sa": siteSpec + "fn safely(certificates: Bytes, key: Bytes, others: Bytes, otherKey: Bytes) -> int:\n    ensure true\n",
+		"a.sa":    strings.Replace(site, "use std::net\n", "use std::crypto::tls\nuse std::net\n", 1) + safeSite,
+		"spec.sa": siteSpec + "fn safely(certificates: bytes, key: bytes, others: bytes, otherKey: bytes) -> int:\n    ensure true\n",
 	}
 	prog, d := frontend.Load(&frontend.Package{Files: files, Std: true}, std.Module)
 	if d != nil {

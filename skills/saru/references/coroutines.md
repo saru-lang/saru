@@ -90,7 +90,7 @@ The number in `channel[T](n)` is how many messages may lie in it. With 0, a send
 | `out.clone()`, `inbox.clone()` | the same end for another owner, such as a value that outlives the call. That side is closed when all of them are given up |
 | `out.close()`, `inbox.close()` | gives up an end that a variable owns |
 
-`Closed` and `TimedOut` are cases of `Problem` in `std.errors`.
+`Closed` and `TimedOut` are cases of `Problem` in `std::errors`.
 
 An end that is lent to a coroutine belongs to that coroutine as well until it is done. So the owner may close its end, or give it away with `take`, while coroutines still use theirs, and a side is closed when the last one that had it is done with it. Every scope gives up its ends before it waits for its coroutines. This is why `pool` closes `out` and `done` as soon as the coroutines have them: `count` would otherwise wait for messages that `pool` itself could still send.
 
@@ -102,7 +102,7 @@ The `invariant` of its type, which every sender had to prove. A message whose re
 
 ### The usual programs
 
-One channel can bring messages of several kinds, if its type is a choice such as `type Event = Line(text: Bytes) | Stop`. That is how a coroutine waits for several others at once.
+One channel can bring messages of several kinds, if its type is a choice such as `type Event = Line(text: bytes) | Stop`. That is how a coroutine waits for several others at once.
 
 - **Workers** share both ends, as `pool` shows. Many coroutines that send to one do the same with one channel.
 - **A pipeline** gives each stage the end that the one before it fills:
@@ -148,7 +148,7 @@ A program in which every coroutine waits for another, and no time, file or threa
 `Share(x)` moves `x` to where many can own it, and `s.clone()` makes one more owner, which costs the same however large the value is. The value is `s.value`, and it is freed with its last owner. A share can stand anywhere: in a field, in a list, in a message, or in what a coroutine takes with `take`.
 
 ```python
-type Settings(names: List[Bytes], most: int)
+type Settings(names: List[bytes], most: int)
 
 fn named():
     mut a = Share(Settings(["one"], 5))
@@ -206,7 +206,7 @@ A program that needs more memory or stack than there is ends with `no memory` or
 | The coroutine | What happens |
 | --- | --- |
 | `x = t.wait()` | whoever waits fails as well, up to the program |
-| `r = t.result()` | `r` is a `Result`, whose only `Err` is `Exhausted`, a case of `Problem` in `std.errors` |
+| `r = t.result()` | `r` is a `Result`, whose only `Err` is `Exhausted`, a case of `Problem` in `std::errors` |
 | has a name, and nobody waited for it | the end of its scope waits for it, as `wait` does |
 | has no name | it ends alone, and nobody is told |
 
@@ -221,4 +221,4 @@ A program that needs more memory or stack than there is ends with `no memory` or
 
 By the time that somebody learns of it, all that the coroutine owned is freed, its files and connections are closed, and its ends of channels are given up.
 
-To a receiver, a sender that failed looks like one that is done. So whoever takes what came for all there is has to wait for the sender too, and a coroutine without a name must not get an end to send. The exception is one that is started in a loop that waits for something, such as connections or messages, where each stands for itself. This is how the servers in `std.net.http` run each connection and each request over HTTP/2: a request that needs too much closes its connection, or its stream, and the others go on.
+To a receiver, a sender that failed looks like one that is done. So whoever takes what came for all there is has to wait for the sender too, and a coroutine without a name must not get an end to send. The exception is one that is started in a loop that waits for something, such as connections or messages, where each stands for itself. This is how the servers in `std::net::http` run each connection and each request over HTTP/2: a request that needs too much closes its connection, or its stream, and the others go on.

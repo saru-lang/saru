@@ -12,14 +12,14 @@ import (
 )
 
 const shareHead = `
-use std.os
-type Table(names: List[Bytes], n: int):
+use std::os
+type Table(names: List[bytes], n: int):
     invariant self.n >= 0
-type Room(names: List[Bytes], n: int)
+type Room(names: List[bytes], n: int)
 type Wrap(room: Share[Room], more: List[Share[Room]])
 type Tree = Leaf | Node(left: Share[Tree], n: int, right: Share[Tree])
 type Pack(file: os.File, n: int)
-fn change(mut names: List[Bytes], r: Share[Room]):
+fn change(mut names: List[bytes], r: Share[Room]):
     names.push("x")
 `
 
@@ -96,7 +96,7 @@ func TestWrongSharesAreRejected(t *testing.T) {
     assert a.value.n == b.value.n #!`, "unproved", ""},
 		{"a value that breaks its promise", `fn f(place: Latest[Table], n: int):
     place.set(Share(Table([], n))) #!`, "unproved", ""},
-		{"a view", `fn f(s: Share[view Bytes]): #!
+		{"a view", `fn f(s: Share[view bytes]): #!
     pass`, "share", "looks into memory"},
 		{"an end of a channel", `fn f(s: Share[Sender[int]]): #!
     pass`, "share", "end of a channel"},
@@ -226,15 +226,15 @@ impl f(n: int) -> int:
 }
 
 const randomShares = `
-type Room(names: List[Bytes], n: int, next: List[Share[Room]])
-fn text(n: int) -> Bytes:
-    mut out: Bytes = []
+type Room(names: List[bytes], n: int, next: List[Share[Room]])
+fn text(n: int) -> bytes:
+    mut out: bytes = []
     for i in range(n % 7 if n > 0 else 0):
         out.push('a' + i)
     return out
 fn room(n: int) -> Share[Room]:
     return Share(Room([text(n)], n, []))
-fn name(mut names: List[Bytes], from: Share[Room], n: int):
+fn name(mut names: List[bytes], from: Share[Room], n: int):
     names.push(text(from.value.n))
     names.push(text(n))
 fn hang(mut r: Room, take other: Share[Room]):

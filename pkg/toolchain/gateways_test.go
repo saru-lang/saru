@@ -47,21 +47,21 @@ func tells(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "%s %s %s %s %q %q %s", r.Method, r.URL.RequestURI(), r.Host, client, r.Header["X-Two"], r.Header["Cookie"], body)
 }
 
-const gateways = `use std.net
-use std.net.http
-use std.net.http.cgi
-use std.net.http.fcgi
-use std.net.http.httputil
-use std.net.netip
-use std.net.textproto
-use std.net.url
-use std.strings
-use std.time
+const gateways = `use std::net
+use std::net::http
+use std::net::http::cgi
+use std::net::http::fcgi
+use std::net::http::httputil
+use std::net::netip
+use std::net::textproto
+use std::net::url
+use std::strings
+use std::time
 
-type Tells(own: Bytes) implements http.Handler
+type Tells(own: bytes) implements http.Handler
 
 impl Tells:
-    own: Bytes
+    own: bytes
 
     fn right(self, r: http.Request, a: http.Response) -> bool:
         return true
@@ -70,7 +70,7 @@ impl Tells:
         mut hs: List[textproto.Header] = []
         hs.push(textproto.Header("X-Own", "a"))
         hs.push(textproto.Header("X-Own", "b"))
-        mut body: Bytes = []
+        mut body: bytes = []
         body.append(r.method)
         body.push(' ')
         body.append(r.path)
@@ -101,16 +101,16 @@ impl Tells:
 
 # "child" for a program of a web server, or the kind of server, its address, and
 # what it needs, each in a line.
-impl f(s: Bytes):
+impl f(s: bytes):
     parts = strings.split(s, '\n')
     if s == "child":
         _ = cgi.serve(Tells("own"))
     if len(parts) < 3:
         return
     if parts[0] == "cgi":
-        mut variables: List[Bytes] = []
+        mut variables: List[bytes] = []
         variables.push("SARU_TEST_SCRIPT=1")
-        mut args: List[Bytes] = []
+        mut args: List[bytes] = []
         if len(parts) > 3:
             args.push(parts[3].clone())
         _ = http.listenAndServe[cgi.Script](parts[1], cgi.Script(parts[2].clone(), args, "/base", "", variables, false))
@@ -188,7 +188,7 @@ func ask(t *testing.T, method, address string, body string, headers ...string) s
 // behind it, and answers the same.
 func TestGateways(t *testing.T) {
 	t.Parallel()
-	exe := program(t, gateways, "fn f(s: Bytes):\n    ensure true\n", "f")
+	exe := program(t, gateways, "fn f(s: bytes):\n    ensure true\n", "f")
 	t.Run("scripts", func(t *testing.T) { scripts(t, exe) })
 	t.Run("programs", func(t *testing.T) { programs(t, exe) })
 	t.Run("proxy", func(t *testing.T) { proxies(t, exe) })

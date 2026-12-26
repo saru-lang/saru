@@ -17,7 +17,7 @@ import (
 )
 
 const channelHead = `
-use std.time
+use std::time
 type Job(id: int, share: int):
     invariant 0 <= self.share <= 100
 type Ask(n: int, reply: Sender[int])
@@ -116,9 +116,9 @@ func TestWrongChannelsAreRejected(t *testing.T) {
 		{"no room", `fn f(n: int):
     _, _ = channel[int](n) #!`, "unproved", "the room for messages is not negative"},
 		{"a number as a limit", `fn f(inbox: Receiver[int], n: int):
-    _ = inbox.receive(n) #!`, "type", "a Duration of std.time such as 5 * time.second, found int"},
+    _ = inbox.receive(n) #!`, "type", "a Duration of std::time such as 5 * time.second, found int"},
 		{"a moment as a limit to send", `fn f(out: Sender[int]):
-    _ = out.send(1, time.now()) #!`, "type", "a Duration of std.time such as 5 * time.second, found time.Time"},
+    _ = out.send(1, time.now()) #!`, "type", "a Duration of std::time such as 5 * time.second, found time.Time"},
 		{"a view as a message", `fn f(out: Sender[view List[int]]): #!
     pass`, "channel", "looks into memory"},
 		{"a view in a message", `type Look(xs: view List[int])
@@ -223,7 +223,7 @@ func TestNoChannelsInPromises(t *testing.T) {
 // that waits for one may wait for ever, or hear that there is none.
 func TestChannelsProveNothing(t *testing.T) {
 	t.Parallel()
-	const head = `use std.time
+	const head = `use std::time
 
 extern fn stops() -> int:
     ensure 1 == 2
@@ -351,7 +351,7 @@ func TestChatter(t *testing.T) {
 }
 
 const silence = `
-use std.time
+use std::time
 fn sit(inbox: Receiver[int]) -> int:
     mut n = 0
     for x in inbox:
@@ -426,8 +426,8 @@ func TestSilence(t *testing.T) {
 }
 
 const lonely = `
-use std.time
-type Letter(back: Sender[List[int]], text: Bytes)
+use std::time
+type Letter(back: Sender[List[int]], text: bytes)
 
 fn told(inbox: Receiver[List[int]]) -> int:
     match inbox.receive(time.millisecond):
@@ -496,7 +496,7 @@ impl twins(n: int) -> int:
         return a * 10000 + b * 1000 + c * 100 + d * 10 + e
     return 0
 `
-	exe := program(t, "use std.errors\n"+code, "fn twins(n: int) -> int:\n    ensure true\n", "twins")
+	exe := program(t, "use std::errors\n"+code, "fn twins(n: int) -> int:\n    ensure true\n", "twins")
 	if got, err := output(t, exe, "7"); err != nil || got != "17312\n" {
 		t.Fatalf("got %q, %v", got, err)
 	}

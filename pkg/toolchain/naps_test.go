@@ -14,10 +14,10 @@ import (
 // that another coroutine starts to wait for, or that coroutine sleeps until
 // something else happens. There is only one connection, so nothing else does.
 func TestWaitsForATimeBesideAListener(t *testing.T) {
-	const code = `use std.net
-use std.time
+	const code = `use std::net
+use std::time
 
-impl f(address: Bytes) -> int:
+impl f(address: bytes) -> int:
     match take net.listen(address):
         case Ok(l):
             for c in l:
@@ -40,7 +40,7 @@ fn tell(take given: net.Conn):
             case Err(_):
                 return
 `
-	exe := program(t, code, "fn f(address: Bytes) -> int:\n    ensure true\n", "f")
+	exe := program(t, code, "fn f(address: bytes) -> int:\n    ensure true\n", "f")
 	address := "127.0.0.1:" + freePort(t)
 	file := filepath.Join(t.TempDir(), "address")
 	if err := os.WriteFile(file, []byte(address), 0o600); err != nil {

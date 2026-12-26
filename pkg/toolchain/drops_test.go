@@ -13,11 +13,11 @@ import (
 
 // closing has a type whose values say their letter when they are given up.
 const closing = `
-use std.syscall
-type Door(name: int, note: Bytes)
+use std::syscall
+type Door(name: int, note: bytes)
 impl Door:
     name: int
-    note: Bytes
+    note: bytes
     fn new(name: int) -> Door:
         return Door(name, [name])
     fn look(self) -> int:
@@ -27,7 +27,7 @@ impl Door:
 type Room(door: Door, other: Option[Door])
 fn keep(take d: Door):
     say(",")
-fn say(text: Bytes):
+fn say(text: bytes):
     _ = syscall.put(1, text)
 fn early(n: int) -> int:
     _ = Door.new('a')
@@ -114,7 +114,7 @@ func TestWrongDrops(t *testing.T) {
 	}{
 		"outside of the library": {false, door, "extern"},
 		"a copy":                 {true, door + "fn f():\n    d = Door.new()\n    _ = d.clone()\n", "owner"},
-		"a comparison":           {true, door + "fn f(mut out: Bytes):\n    d = Door.new()\n    e = Door.new()\n    if d == e:\n        out.push(1)\n", "owner"},
+		"a comparison":           {true, door + "fn f(mut out: bytes):\n    d = Door.new()\n    e = Door.new()\n    if d == e:\n        out.push(1)\n", "owner"},
 		"a use after it moved":   {true, door + "fn eat(take d: Door):\n    pass\nfn f():\n    d = Door.new()\n    eat(d)\n    eat(d)\n", "moved"},
 		"more to say":            {true, "type Door(n: int)\nimpl Door:\n    n: int\n    fn drop(self, m: int):\n        pass\n", "signature"},
 		"a result":               {true, "type Door(n: int)\nimpl Door:\n    n: int\n    fn drop(self) -> int:\n        return 1\n", "signature"},

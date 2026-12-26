@@ -7,7 +7,7 @@ import (
 
 // Small lists that a function keeps for itself are in its frame. Here some are
 // made in every round, some move out on one way only, and some grow.
-const homes = `use std.strconv
+const homes = `use std::strconv
 
 fn swapped(mut l: view List[int], n: int):
     require len(l) == 4 and 0 <= n < 4
@@ -40,8 +40,8 @@ fn far(n: int) -> int:
     swapped(mut l, 1)
     return l[1] & 0xffff
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     for i in range(100):
         out.append(strconv.intText(inner(i, i % 20)))
         out.push(' ')
@@ -80,9 +80,9 @@ func TestSmallListsInTheFrame(t *testing.T) {
 func TestHomeMadeAgainInALoop(t *testing.T) {
 	t.Parallel()
 	const code = `type Shape = Dot | Line(a: int, b: int)
-fn byteAt(xs: Bytes, i: int) -> int:
+fn byteAt(xs: bytes, i: int) -> int:
     return xs[i] if 0 <= i < len(xs) else -1
-fn second(v: Bytes) -> int:
+fn second(v: bytes) -> int:
     w = v.clone()
     return byteAt(w, 1)
 fn line() -> Shape:

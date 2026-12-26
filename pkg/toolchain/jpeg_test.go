@@ -14,13 +14,13 @@ import (
 	"testing"
 )
 
-const jpegs = `use std.encoding.binary
-use std.image
-use std.image.jpeg
+const jpegs = `use std::encoding::binary
+use std::image
+use std::image::jpeg
 
 # Each file of the input is read, and what it shows is written again.
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     mut at = 0
     while at + 4 <= len(s):
         invariant 0 <= at <= len(s)
@@ -87,7 +87,7 @@ func TestPhotographs(t *testing.T) {
 	if err := os.WriteFile(file, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command(program(t, jpegs, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f"), file).Output()
+	out, err := exec.Command(program(t, jpegs, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f"), file).Output()
 	if err != nil {
 		t.Fatal(err)
 	}

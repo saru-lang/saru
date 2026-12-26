@@ -85,7 +85,7 @@ lemma last(xs: List[int]):
     ensure [x for x in xs if x > 0] == [xs[i] for i in range(len(xs)) if xs[i] > 0]
 `, true},
 		"of floats": {`
-lemma last(xs: List[float], a: int):
+lemma last(xs: List[f64], a: int):
     require 0 <= a <= len(xs)
     ensure sum(x for x in xs[a:]) == sum(xs[a + i] for i in range(len(xs) - a))
 `, true},
@@ -238,7 +238,7 @@ fn go(n: int) -> int:
     ensure result == n
 `
 	const code = `
-use std.time
+use std::time
 impl Rep:
     data: List[int]
     n: int
@@ -296,7 +296,7 @@ impl go(n: int) -> int:
 		"an end of a channel":  {"lemma l(s: Sender[int]):\n    ensure s.clone() == s", "channel", "one owner"},
 		"what holds an end":    {"type Box[T](x: T)\nlemma l(s: List[Box[Receiver[int]]]):\n    ensure len(s.clone()) == len(s)", "channel", "one owner"},
 		"a Latest":             {"lemma l(s: Latest[C]):\n    ensure s.clone() == s", "unknown-name", "has no method clone"},
-		"a connection":         {"use std.net\nlemma l(s: net.Conn):\n    ensure s.clone() == s", "owner", "there is only one"},
+		"a connection":         {"use std::net\nlemma l(s: net.Conn):\n    ensure s.clone() == s", "owner", "there is only one"},
 		"another method":       {"lemma l(cs: List[C]):\n    ensure cs.pop() == cs[0]", "unknown-name", "no methods"},
 		"another value":        {"lemma l(cs: List[C], ds: List[C]):\n    ensure cs.clone() == ds", "unproved", ""},
 		"a clone of its own":   {"type Own(n: int)\nimpl Own:\n    n: int\n    fn clone(self) -> Own:\n        return Own(self.n + 1)", "duplicate", "by itself"},

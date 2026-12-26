@@ -3,16 +3,16 @@
 A type that says `implements json.Coded` has all that JSON needs. The compiler writes the functions from the declaration and proves that a value comes back as it was, so nobody writes a function for each field:
 
 ```python
-use std.encoding.json
+use std::encoding::json
 
-type Server(host: Bytes, port: int) implements json.Coded:
+type Server(host: bytes, port: int) implements json.Coded:
     invariant 0 < self.port < 65536
 
-type Login = Open | Password(user: Bytes, secretFile as "secret_file": Bytes) implements json.Coded
+type Login = Open | Password(user: bytes, secretFile as "secret_file": bytes) implements json.Coded
 
-type Config(servers: List[Server], login: Login, note: Option[Bytes]) implements json.Coded
+type Config(servers: List[Server], login: Login, note: Option[bytes]) implements json.Coded
 
-fn reread(text: Bytes) -> Result[Bytes, json.Problem]:
+fn reread(text: bytes) -> Result[bytes, json.Problem]:
     c = try json.decode[Config](text)
     return Ok(json.encode(c))
 ```
@@ -34,7 +34,7 @@ This text is a `Config`:
 
 ## Values that are no record
 
-`json.decode[List[Server]](text)` and `json.encode(servers)` work without a type for the whole, and so do `int`, `bool`, `float`, `Bytes`, `time.Time`, `time.Duration`, an `Option`, which is `null` if it is `None`, and lists of all these. They also stand for a type parameter, as in `Page[int]`.
+`json.decode[List[Server]](text)` and `json.encode(servers)` work without a type for the whole, and so do `int`, `bool`, `f64`, `bytes`, `time.Time`, `time.Duration`, an `Option`, which is `null` if it is `None`, and lists of all these. They also stand for a type parameter, as in `Page[int]`.
 
 - `u8`, `u16` and `u32`, and lists of the last two, have to be fields, as in `type Ports(all: List[u16]) implements json.Coded`.
 - A `map.Map` is not `Coded`. The members of an object whose names are not known come with a `json.Value`.
@@ -78,7 +78,7 @@ An interface with `by` and a type asks the compiler for its functions. The metho
 
 | Kind of field | Writes | Reads |
 | --- | --- | --- |
-| `int`, `bool`, `float`, `Bytes` | `ofInt(n)`, `ofBool(b)`, `ofFloat(x)`, `ofBytes(s)` | `asInt(self)`, … give an `Option` |
+| `int`, `bool`, `f64`, `bytes` | `ofInt(n)`, `ofBool(b)`, `ofFloat(x)`, `ofBytes(s)` | `asInt(self)`, … give an `Option` |
 | `time.Time` | `ofTime(t)` | `asTime(self)` |
 | `time.Duration` | `ofDuration(d)` | `asDuration(self)` |
 | `List` | `ofList(items)` | `asList(self)` |

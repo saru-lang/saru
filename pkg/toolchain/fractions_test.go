@@ -11,11 +11,11 @@ import (
 	"testing"
 )
 
-const fractions = `use std.math.big
-use std.strconv
-use std.strings
+const fractions = `use std::math::big
+use std::strconv
+use std::strings
 
-fn show(mut out: Bytes, a: big.Fraction):
+fn show(mut out: bytes, a: big.Fraction):
     ensure true
     out.append(a.text())
     out.push(' ')
@@ -26,7 +26,7 @@ fn show(mut out: Bytes, a: big.Fraction):
     out.append(big.text(a.floor(), 10))
     x = a.nearest()
     out.push(' ')
-    strconv.appendInt(mut out, float.bits(x) // 2)
+    strconv.appendInt(mut out, f64.bits(x) // 2)
     out.push(' ')
     match big.Fraction.ofFloat(x):
         case Some(b):
@@ -35,8 +35,8 @@ fn show(mut out: Bytes, a: big.Fraction):
             out.push('-')
     out.push('\n')
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     lines = strings.split(s, '\n')
     for i in range(len(lines)):
         words = strings.split(lines[i], ' ')

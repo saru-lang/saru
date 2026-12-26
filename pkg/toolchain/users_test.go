@@ -8,11 +8,11 @@ import (
 	"testing"
 )
 
-const usersCode = `use std.errors
-use std.os.user
-use std.strconv
+const usersCode = `use std::errors
+use std::os::user
+use std::strconv
 
-fn say(mut out: Bytes, found: Result[user.User, errors.Problem]):
+fn say(mut out: bytes, found: Result[user.User, errors.Problem]):
     match found:
         case Ok(u):
             out.append(u.name)
@@ -28,7 +28,7 @@ fn say(mut out: Bytes, found: Result[user.User, errors.Problem]):
             out.append(errors.text(why))
     out.push('\n')
 
-fn sayGroup(mut out: Bytes, found: Result[user.Group, errors.Problem]):
+fn sayGroup(mut out: bytes, found: Result[user.Group, errors.Problem]):
     match found:
         case Ok(g):
             out.append(g.name)
@@ -38,8 +38,8 @@ fn sayGroup(mut out: Bytes, found: Result[user.Group, errors.Problem]):
             out.append(errors.text(why))
     out.push('\n')
 
-impl f(id: int) -> Bytes:
-    mut out: Bytes = []
+impl f(id: int) -> bytes:
+    mut out: bytes = []
     me = user.current()
     match me:
         case Ok(u):
@@ -84,7 +84,7 @@ func TestUsersAreThoseOfGo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exe := program(t, usersCode, "fn f(id: int) -> Bytes:\n    ensure true\n", "f")
+	exe := program(t, usersCode, "fn f(id: int) -> bytes:\n    ensure true\n", "f")
 	out, err := output(t, exe, "0")
 	if err != nil {
 		t.Fatal(err)

@@ -30,22 +30,22 @@ func began(t *testing.T, dir string, args ...string) (string, int) {
 
 func TestMainBegins(t *testing.T) {
 	t.Parallel()
-	const cat = `use std.errors
-use std.os
+	const cat = `use std::errors
+use std::os
 
-fn main(args: List[Bytes]) -> Result[Void, errors.Problem]:
+fn main(args: List[bytes]) -> Result[Void, errors.Problem]:
     for i in range(len(args)):
         data = try os.read(args[i])
         try os.output().write(data)
     return Ok
 `
-	const count = `fn main(args: List[Bytes]) -> int:
+	const count = `fn main(args: List[bytes]) -> int:
     return len(args) if len(args) < 3 else 256
 `
 	const greet = `use entry
-use std.os
+use std::os
 
-fn main(args: List[Bytes]):
+fn main(args: List[bytes]):
     _ = os.output().write(entry.greeting())
 `
 	for _, c := range []struct {
@@ -60,7 +60,7 @@ fn main(args: List[Bytes]):
 		{"no arguments", map[string]string{"main.sa": count}, "", "", 0},
 		{"a code", map[string]string{"main.sa": count}, "x y", "", 2},
 		{"no such code", map[string]string{"main.sa": count}, "x y z", "", 255},
-		{"nothing", map[string]string{"main.sa": greet, "entry/spec.sa": "fn greeting() -> Bytes:\n    return \"hello\"\n", "entry/entry.sa": "pub impl greeting() -> Bytes\n"}, "", "hello", 0},
+		{"nothing", map[string]string{"main.sa": greet, "entry/spec.sa": "fn greeting() -> bytes:\n    return \"hello\"\n", "entry/entry.sa": "pub impl greeting() -> bytes\n"}, "", "hello", 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -78,9 +78,9 @@ func TestMainUsesAPackageNextToIt(t *testing.T) {
 		"stock/spec.sa":    "fn left(had: int, sold: int) -> int:\n    require 0 <= sold <= had <= 100\n    return had - sold\n",
 		"stock/stock.sa":   "pub impl left(had: int, sold: int) -> int\n",
 		"server/saru.toml": "[dependencies]\nstock = \"../stock\"\n",
-		"server/main.sa":   "use stock\n\nfn main(args: List[Bytes]) -> int:\n    return stock.left(10, 3)\n",
+		"server/main.sa":   "use stock\n\nfn main(args: List[bytes]) -> int:\n    return stock.left(10, 3)\n",
 		"admin/saru.toml":  "[dependencies]\nstock = \"../stock\"\n",
-		"admin/main.sa":    "use stock\n\nfn main(args: List[Bytes]) -> int:\n    return stock.left(10, len(args))\n",
+		"admin/main.sa":    "use stock\n\nfn main(args: List[bytes]) -> int:\n    return stock.left(10, len(args))\n",
 	})
 	if _, code := began(t, filepath.Join(dir, "server")); code != 7 {
 		t.Error("ended with", code)
@@ -97,17 +97,17 @@ func TestMainUsesAPackageNextToIt(t *testing.T) {
 
 func TestMainIsRefused(t *testing.T) {
 	t.Parallel()
-	const good = "fn main(args: List[Bytes]):\n    pass\n"
+	const good = "fn main(args: List[bytes]):\n    pass\n"
 	for _, c := range []struct {
 		name, want string
 		files      map[string]string
 	}{
-		{"in the spec", "no promise", map[string]string{"main.sa": good, "spec.sa": "fn main(args: List[Bytes]) -> int:\n    return 0\n"}},
+		{"in the spec", "no promise", map[string]string{"main.sa": good, "spec.sa": "fn main(args: List[bytes]) -> int:\n    return 0\n"}},
 		{"in another file", "has the function that the program begins with", map[string]string{"main.sa": "const a = 1\n", "other.sa": good}},
 		{"without arguments", "takes the arguments", map[string]string{"main.sa": "fn main():\n    pass\n"}},
 		{"with numbers", "takes the arguments", map[string]string{"main.sa": "fn main(args: List[int]):\n    pass\n"}},
-		{"with a truth", "expected Result[Void, errors.Problem]", map[string]string{"main.sa": "fn main(args: List[Bytes]) -> bool:\n    return true\n"}},
-		{"out of range", "cannot prove that the index is in range", map[string]string{"main.sa": "fn main(args: List[Bytes]) -> int:\n    return 0 if len(args[0]) == 0 else 1\n"}},
+		{"with a truth", "expected Result[Void, errors.Problem]", map[string]string{"main.sa": "fn main(args: List[bytes]) -> bool:\n    return true\n"}},
+		{"out of range", "cannot prove that the index is in range", map[string]string{"main.sa": "fn main(args: List[bytes]) -> int:\n    return 0 if len(args[0]) == 0 else 1\n"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -145,7 +145,7 @@ func TestCommandBegins(t *testing.T) {
 		t.Fatalf("%v: %s", err, out)
 	}
 	dir := write(t, map[string]string{
-		"seven/main.sa": "fn main(args: List[Bytes]) -> int:\n    return 7 if len(args) == 1 else 8\n",
+		"seven/main.sa": "fn main(args: List[bytes]) -> int:\n    return 7 if len(args) == 1 else 8\n",
 		"lib/spec.sa":   "fn twice(n: int) -> int:\n    require 0 <= n <= 100\n    return 2 * n\n",
 	})
 	for _, c := range []struct {

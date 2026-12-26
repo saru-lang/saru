@@ -23,7 +23,7 @@ impl mixed(xs: List[int]) -> List[int]:
     keys: view List[u32] = [0x428a2f98, 0xffffffff, side]
     mut wide = [-1, 0x7fffffffffffffff, 3]
     halves = [0.5, -2.25]
-    out.push(float.trunc(halves[1] * 4.0) + pick([9, 8, 7], 1) + keys[0] + keys[1])
+    out.push(f64.trunc(halves[1] * 4.0) + pick([9, 8, 7], 1) + keys[0] + keys[1])
     wide[1] += -5
     out.append(wide)
     for i in range(len(xs)):
@@ -131,7 +131,7 @@ impl longs(xs: List[int]) -> List[int]:
     return out
 `
 
-// The operators on bits do what the defs of std.math.bits say.
+// The operators on bits do what the defs of std::math::bits say.
 func TestBitsMeanWhatTheyAreSaidTo(t *testing.T) {
 	spec, err := os.ReadFile("../../std/math/bits/spec.sa")
 	if err != nil {

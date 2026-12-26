@@ -29,8 +29,8 @@ import (
 // something open, such as a table that others publish.
 
 // Each thousand of characters gives one number, and each hundred texts.
-const characters = `use std.unicode
-use std.unicode.utf8
+const characters = `use std::unicode
+use std::unicode::utf8
 
 fn bit(yes: bool) -> u64:
     ensure result <= 1
@@ -40,7 +40,7 @@ fn mixed(sum: u64, more: u64) -> u64:
     ensure true
     return (sum * 1099511628211 + more) % 0x10000000000000000
 
-fn textMixed(sum: u64, s: Bytes) -> u64:
+fn textMixed(sum: u64, s: bytes) -> u64:
     ensure true
     mut out = mixed(sum, len(s))
     for i in range(len(s)):
@@ -59,7 +59,7 @@ impl results() -> List[int]:
     mut out: List[int] = []
     for block in range(1115):
         mut h: u64 = 0
-        mut text: Bytes = []
+        mut text: bytes = []
         mut same = 0
         for c in range(block * 1000 - 1000, block * 1000):
             h = mixed(h, kinds(c))
@@ -135,10 +135,10 @@ func TestCharactersAreThoseOfGo(t *testing.T) {
 
 // Each line of the input gives the number of places and a text, and each line
 // of the output what Go writes for it with three functions.
-const floatTexts = `use std.strconv
+const floatTexts = `use std::strconv
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     mut start = 0
     while start < len(s):
         invariant 0 <= start <= len(s)
@@ -208,7 +208,7 @@ func TestFloatsAreThoseOfGo(t *testing.T) {
 	if err := os.WriteFile(file, []byte(in.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	exe := program(t, floatTexts, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
+	exe := program(t, floatTexts, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f")
 	out, err := output(t, exe, file)
 	if err != nil {
 		t.Fatal(err)
@@ -252,18 +252,18 @@ var exact string
 func TestMathIsThatOfGo(t *testing.T) {
 	t.Parallel()
 	var code strings.Builder
-	code.WriteString(`use std.math
-use std.strconv
+	code.WriteString(`use std::math
+use std::strconv
 
-fn number(s: Bytes) -> float:
+fn number(s: bytes) -> f64:
     match strconv.parseFloat(s):
         case Ok(x):
             return x
         case Err(_):
             return 0.0
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     mut start = 0
     mut x = 0.0e+00
     mut second = false
@@ -278,14 +278,14 @@ impl f(s: Bytes) -> Bytes:
             x = now
     return out
 
-fn put(mut out: Bytes, x: float):
-    bits = float.bits(x)
+fn put(mut out: bytes, x: f64):
+    bits = f64.bits(x)
     for i in range(16):
         digit = (bits >> 60 - 4 * i) % 16
         out.push('0' + digit if digit < 10 else 'a' + digit - 10)
     out.push(' ')
 
-fn each(mut out: Bytes, x: float, y: float):
+fn each(mut out: bytes, x: f64, y: f64):
 `)
 	for _, f := range functions {
 		if f.two == nil && !strings.Contains(" pow hypot atan2 ", " "+f.name+" ") {
@@ -332,7 +332,7 @@ fn each(mut out: Bytes, x: float, y: float):
 	if err := os.WriteFile(file, []byte(in.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	exe := program(t, code.String(), "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
+	exe := program(t, code.String(), "fn f(s: bytes) -> bytes:\n    ensure true\n", "f")
 	out, err := output(t, exe, file)
 	if err != nil {
 		t.Fatal(err)
@@ -372,18 +372,18 @@ fn each(mut out: Bytes, x: float, y: float):
 	}
 }
 
-const sums = `use std.hash.adler32
-use std.hash.crc32
-use std.hash.crc64
-use std.hash.fnv
-use std.strconv
+const sums = `use std::hash::adler32
+use std::hash::crc32
+use std::hash::crc64
+use std::hash::fnv
+use std::strconv
 
-fn put(mut out: Bytes, n: int):
+fn put(mut out: bytes, n: int):
     strconv.appendInt(mut out, n)
     out.push(' ')
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     mut size = 0
     while size <= len(s):
         invariant 0 <= size
@@ -417,7 +417,7 @@ func TestSumsAreThoseOfGo(t *testing.T) {
 	if err := os.WriteFile(file, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, err := output(t, program(t, sums, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f"), file)
+	out, err := output(t, program(t, sums, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f"), file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -438,12 +438,12 @@ func TestSumsAreThoseOfGo(t *testing.T) {
 }
 
 // The first byte of the input says what to do with the rest.
-const archives = `use std.compress.gzip
-use std.compress.zlib
-use std.io
-use std.time
+const archives = `use std::compress::gzip
+use std::compress::zlib
+use std::io
+use std::time
 
-impl f(s: Bytes) -> Bytes:
+impl f(s: bytes) -> bytes:
     if len(s) == 0:
         return "".clone()
     rest = s[1:]
@@ -470,7 +470,7 @@ impl f(s: Bytes) -> Bytes:
 
 # All of s in pieces of any length, and then the first of it again as a member of its
 # own.
-fn inPieces(s: Bytes) -> Bytes:
+fn inPieces(s: bytes) -> bytes:
     ensure true
     mut p = gzip.Packing[io.Buffer].new(io.Buffer.new())
     mut at = 0
@@ -486,7 +486,7 @@ fn inPieces(s: Bytes) -> Bytes:
     if len(s) > 5:
         _ = p.write(s[:5])
         _ = p.finish()
-    mut out: Bytes = []
+    mut out: bytes = []
     size = p.inner().len()
     if size > 0:
         _ = p.inner().readAt(mut out, size, 0)
@@ -495,7 +495,7 @@ fn inPieces(s: Bytes) -> Bytes:
 
 func TestArchivesAreThoseOfGo(t *testing.T) {
 	t.Parallel()
-	exe, dir := program(t, archives, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f"), t.TempDir()
+	exe, dir := program(t, archives, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f"), t.TempDir()
 	run := func(what byte, data []byte) []byte {
 		t.Helper()
 		file := filepath.Join(dir, "in")
@@ -582,18 +582,18 @@ var lengths = []string{"1h15m30.918s", "90m", "-1.5h", "0", "0s", "", "1", "1.5"
 // clocks of a zone and lengths of time.
 func TestTimesAreThoseOfGo(t *testing.T) {
 	t.Parallel()
-	code := `use std.strconv
-use std.time
+	code := `use std::strconv
+use std::time
 
-fn put(mut out: Bytes, n: int):
+fn put(mut out: bytes, n: int):
     strconv.appendInt(mut out, n)
     out.push(' ')
 
-impl f(s: Bytes) -> Bytes:
-    layouts: List[Bytes] = [LAYOUTS]
-    zones: List[Bytes] = [ZONES]
-    lengths: List[Bytes] = [LENGTHS]
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    layouts: List[bytes] = [LAYOUTS]
+    zones: List[bytes] = [ZONES]
+    lengths: List[bytes] = [LENGTHS]
+    mut out: bytes = []
     for i in range(6000):
         ms = i % 1000
         t = (i * 7919 * 1000003) % 7000000000 * 1000 + ms - 3000000000000
@@ -634,7 +634,7 @@ impl f(s: Bytes) -> Bytes:
 	if err := os.WriteFile(empty, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, err := output(t, program(t, code, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f"), empty)
+	out, err := output(t, program(t, code, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f"), empty)
 	if err != nil {
 		t.Fatal(err)
 	}

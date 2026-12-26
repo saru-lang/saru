@@ -14,11 +14,11 @@ import (
 	"text/template"
 )
 
-const templates = `use std.text.template
-use std.encoding.binary
-use std.encoding.json
+const templates = `use std::text::template
+use std::encoding::binary
+use std::encoding::json
 
-fn asked(s: Bytes, data: json.Value) -> Bytes:
+fn asked(s: bytes, data: json.Value) -> bytes:
     ensure true
     match template.read("main", s):
         case Err(_):
@@ -28,15 +28,15 @@ fn asked(s: Bytes, data: json.Value) -> Bytes:
                 case Err(_):
                     return "none"
                 case Ok(text):
-                    mut out: Bytes = []
+                    mut out: bytes = []
                     out.append("ok ")
                     out.append(text)
                     return out
 
 # The input is JSON, and then templates that are all filled with it. Each part has
 # its length ahead of it.
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     n = binary.big(s, 0, 4)
     if n < 0 or n > len(s) - 4:
         return out
@@ -162,7 +162,7 @@ func TestTemplates(t *testing.T) {
 	if err := os.WriteFile(file, in, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command(program(t, templates, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f"), file).Output()
+	out, err := exec.Command(program(t, templates, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f"), file).Output()
 	if err != nil {
 		t.Fatal(err)
 	}

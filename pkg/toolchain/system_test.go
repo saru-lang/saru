@@ -19,10 +19,10 @@ import (
 	"github.com/saru-lang/saru/std"
 )
 
-// calls uses each function of std.syscall and gives 0, or the number of the
+// calls uses each function of std::syscall and gives 0, or the number of the
 // first check that fails.
 const calls = `
-use std.syscall
+use std::syscall
 type Checks(n: int, failed: int)
 fn same(mut c: Checks, got: int, want: int):
     n = c.n + 1 if c.n < 1000 else 1000
@@ -31,7 +31,7 @@ fn same(mut c: Checks, got: int, want: int):
         c.failed = n * 1000000 + got % 1000000 if got >= 0 else 0 - n * 1000000 - (0 - got) % 1000000
 fn holds(mut c: Checks, ok: bool):
     same(mut c, 1 if ok else 0, 1)
-fn sizeOf(path: Bytes) -> int:
+fn sizeOf(path: bytes) -> int:
     require len(path) > 0 and path[len(path) - 1] == 0
     file = syscall.openTo(path, 0, 0)
     if file < 0:
@@ -52,7 +52,7 @@ fn files() -> int:
     same(mut c, syscall.mode(file), 33152)
     same(mut c, syscall.permit(file, 416), 0)
     same(mut c, syscall.mode(file), 33184)
-    mut got: Bytes = []
+    mut got: bytes = []
     got.reserve(100)
     r1 = syscall.read(file, mut got, syscall.most)
     same(mut c, r1, -9)
@@ -95,12 +95,12 @@ fn files() -> int:
     same(mut c, syscall.rename("d/new\0", "d/g\0"), -2)
     same(mut c, syscall.removeDirectory("d\0"), -66)
     same(mut c, sizeOf("d/f/f\0"), -20)
-    mut long: Bytes = []
+    mut long: bytes = []
     for _ in range(300):
         long.push(97)
     same(mut c, sizeOf(syscall.ended(long).value), -63)
     directory = syscall.openTo("d\0", 0, 0)
-    mut names: Bytes = []
+    mut names: bytes = []
     names.reserve(8192)
     mut count = 0
     for _ in range(10):
@@ -184,25 +184,25 @@ fn files() -> int:
     same(mut c, syscall.lock(second, 1, 0, 4), 0)
     same(mut c, syscall.lock(second, 2, 0, 4), 0)
     same(mut c, syscall.close(second), 0)
-    mut start: Bytes = "in "
+    mut start: bytes = "in "
     startDone = syscall.directory(mut start)
     same(mut c, startDone, 0)
     holds(mut c, start[:4] == "in /")
     same(mut c, syscall.enter("d\0"), 0)
     same(mut c, sizeOf("f\0"), 12)
-    mut inner: Bytes = "in "
+    mut inner: bytes = "in "
     innerDone = syscall.directory(mut inner)
     same(mut c, innerDone, 0)
     start.append("/d")
     holds(mut c, inner == start)
     same(mut c, syscall.enter("..\0"), 0)
     same(mut c, syscall.enter("none\0"), -2)
-    mut path: Bytes = []
+    mut path: bytes = []
     pathDone = syscall.programPath(mut path)
     same(mut c, pathDone, 0)
     path.push(0)
     holds(mut c, syscall.isProgram(path))
-    mut host: Bytes = []
+    mut host: bytes = []
     hostDone = syscall.hostName(mut host)
     same(mut c, hostDone, 0)
     holds(mut c, len(host) > 0)
@@ -266,7 +266,7 @@ fn connections(port: int, closed: int) -> int:
     same(mut c, syscall.watch(queue, far, 0), 0)
     r14 = syscall.wait(queue, mut events, 0)
     same(mut c, r14, 0)
-    mut got: Bytes = []
+    mut got: bytes = []
     got.reserve(10)
     r15 = syscall.read(far, mut got, syscall.most)
     same(mut c, r15, -35)
@@ -280,7 +280,7 @@ fn connections(port: int, closed: int) -> int:
     r18 = syscall.read(far, mut got, syscall.most)
     same(mut c, r18, 5)
     holds(mut c, got == "hello")
-    mut much: Bytes = []
+    mut much: bytes = []
     for i in range(1000000):
         much.push(i % 251)
     mut sent = 0
@@ -306,7 +306,7 @@ fn connections(port: int, closed: int) -> int:
     for _ in range(100000):
         if taken >= sent:
             break
-        mut part: Bytes = []
+        mut part: bytes = []
         part.reserve(65536)
         n = syscall.read(near, mut part, syscall.most)
         if n <= 0:
@@ -350,7 +350,7 @@ fn others() -> int:
     holds(mut c, 1700000000000000000 < syscall.now() and syscall.now() < 5000000000000000000)
     holds(mut c, syscall.random() != syscall.random())
     holds(mut c, not syscall.ready(-1, 0, 0))
-    mut out: Bytes = []
+    mut out: bytes = []
     found = syscall.resolve("localhost\0", mut out)
     if found == syscall.noLibrary:
         same(mut c, len(out), 0)
@@ -377,7 +377,7 @@ fn programs() -> int:
     same(mut c, second, 0)
     if len(ends) != 4:
         return c.failed
-    args: List[Bytes] = ["sh", "-c", "basename \"$(pwd)\"; echo $WORD $#; cat; exit 3", "", "a b"]
+    args: List[bytes] = ["sh", "-c", "basename \"$(pwd)\"; echo $WORD $#; cat; exit 3", "", "a b"]
     shell = syscall.start("/bin/sh\0", args, ["WORD=hello", "PATH=/usr/bin:/bin"], "in", [ends[0], ends[3], 2])
     holds(mut c, shell > 0)
     same(mut c, syscall.close(ends[0]), 0)
@@ -385,7 +385,7 @@ fn programs() -> int:
     same(mut c, syscall.endedProgram(shell, false), syscall.running)
     same(mut c, syscall.put(ends[1], "from here"), 0)
     same(mut c, syscall.close(ends[1]), 0)
-    mut got: Bytes = []
+    mut got: bytes = []
     got.reserve(100)
     read = syscall.readAll(ends[2], mut got)
     same(mut c, read, 0)
@@ -402,7 +402,7 @@ fn programs() -> int:
     same(mut c, syscall.start("/bin/sh\0", ["sh"], [], "none", [0, 1, 2]), -2)
     same(mut c, syscall.start("/bin/sh\0", ["sh"], [], "", [0, 1, 999]), -9)
     holds(mut c, syscall.program() > 1)
-    mut all1: Bytes = []
+    mut all1: bytes = []
     known = syscall.variables(mut all1)
     same(mut c, known, 0)
     holds(mut c, len(all1) > 10 and all1[len(all1) - 1] == 0)
@@ -518,20 +518,20 @@ func TestDeclarations(t *testing.T) {
 		"no number":           {"extern fn f() -> int:\n    linux-arm64 = true\n", "the number of a system call stands here"},
 		"no symbol":           {"extern fn f() -> int:\n    macos-arm64 = \"a b\"\n", "the number of a system call stands here"},
 		"a large number":      {"extern fn f() -> int:\n    linux-arm64 = 65536\n", "the number of a system call stands here"},
-		"too many values":     {"extern fn f(a: int, b: int, c: int, d: int, e: int, mut g: Bytes, h: int) -> int:\n    linux-arm64 = 3\n", "f passes 7 values"},
-		"a list of lists":     {"extern fn f(a: List[Bytes]) -> int:\n    linux-arm64 = 3\n", "the system cannot take a"},
+		"too many values":     {"extern fn f(a: int, b: int, c: int, d: int, e: int, mut g: bytes, h: int) -> int:\n    linux-arm64 = 3\n", "f passes 7 values"},
+		"a list of lists":     {"extern fn f(a: List[bytes]) -> int:\n    linux-arm64 = 3\n", "the system cannot take a"},
 		"a list to add to":    {"extern fn f(mut a: List[int]) -> int:\n    linux-arm64 = 3\n", "the system cannot take a"},
-		"two lists to add to": {"extern fn f(mut a: Bytes, n: int, mut b: Bytes, m: int) -> int:\n    linux-arm64 = 3\n", "the system cannot take b"},
-		"no number of bytes":  {"extern fn f(mut a: Bytes, b: Bytes) -> int:\n    linux-arm64 = 3\n", "after a stands an int"},
+		"two lists to add to": {"extern fn f(mut a: bytes, n: int, mut b: bytes, m: int) -> int:\n    linux-arm64 = 3\n", "the system cannot take b"},
+		"no number of bytes":  {"extern fn f(mut a: bytes, b: bytes) -> int:\n    linux-arm64 = 3\n", "after a stands an int"},
 		"a bool":              {"extern fn f(a: bool) -> int:\n    linux-arm64 = 3\n", "the system cannot take a"},
-		"a list as a result":  {"extern fn f() -> Bytes:\n    linux-arm64 = 3\n", "the result of f has to be an int"},
+		"a list as a result":  {"extern fn f() -> bytes:\n    linux-arm64 = 3\n", "the result of f has to be an int"},
 		"types":               {"extern fn f[T](a: int) -> int:\n    linux-arm64 = 3\n", "the system, which knows no types"},
 		"a library on Linux":  {"extern fn f() -> int:\n    linux-arm64 = \"f\" in \"/lib/f.so\"\n", "a program for linux-arm64 uses no dynamic library"},
 		"a short path":        {"extern fn f() -> int:\n    macos-arm64 = \"f\" in \"f.dylib\"\n", "after in stands the path"},
 		"no path":             {"extern fn f() -> int:\n    macos-arm64 = \"f\" in f\n", "after in stands the path"},
-		"nine numbers":        {"extern fn f(a: int, b: int, c: int, d: int, e: int, g: int, h: int, i: int, j: int, x: float):\n    macos-arm64 = \"f\" in \"/f\"\n", "passes 1 f64 and 9 other values"},
-		"a text of a library": {"extern fn f() -> Bytes:\n    macos-arm64 = \"f\" in \"/f\"\n", "f gives a number, an f64, a bool, a record of up to four f64 or nothing"},
-		"to add to a library": {"extern fn f(mut a: Bytes, n: int):\n    macos-arm64 = \"f\" in \"/f\"\n", "a library cannot take a"},
+		"nine numbers":        {"extern fn f(a: int, b: int, c: int, d: int, e: int, g: int, h: int, i: int, j: int, x: f64):\n    macos-arm64 = \"f\" in \"/f\"\n", "passes 1 f64 and 9 other values"},
+		"a text of a library": {"extern fn f() -> bytes:\n    macos-arm64 = \"f\" in \"/f\"\n", "f gives a number, an f64, a bool, a record of up to four f64 or nothing"},
+		"to add to a library": {"extern fn f(mut a: bytes, n: int):\n    macos-arm64 = \"f\" in \"/f\"\n", "a library cannot take a"},
 		"another constant":    {"extern const windows\n", "linux, x86, channels, guards, libraries are the only constants"},
 		"the constant twice":  {"extern const linux\nextern const linux\n", "linux, x86, channels, guards, libraries are the only constants"},
 	} {

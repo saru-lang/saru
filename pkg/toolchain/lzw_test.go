@@ -12,11 +12,11 @@ import (
 	"testing"
 )
 
-const lzwCode = `use std.compress.lzw
+const lzwCode = `use std::compress::lzw
 
 # Each case is the order, the width and the length of what follows.
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     mut at = 0
     while at + 5 <= len(s):
         invariant 0 <= at <= len(s)
@@ -41,16 +41,16 @@ impl f(s: Bytes) -> Bytes:
     return out
 `
 
-const lzwWrites = `use std.compress.lzw
+const lzwWrites = `use std::compress::lzw
 
-impl f(s: Bytes) -> Bytes:
+impl f(s: bytes) -> bytes:
     if len(s) < 1 or len(s) > 1000000 or s[0] >= 128 or not isData(s[1:]):
         return []
     if s[0] == 'L':
         return lzw.write(s[1:], lzw.Low, 7)
     return lzw.write(s[1:], lzw.High, 7)
 
-fn isData(s: Bytes) -> bool:
+fn isData(s: bytes) -> bool:
     ensure result == all(b < 128 for b in s)
     for i in range(len(s)):
         invariant all(b < 128 for b in s[:i])
@@ -61,7 +61,7 @@ fn isData(s: Bytes) -> bool:
 
 func TestLZWWrites(t *testing.T) {
 	t.Parallel()
-	exe := program(t, lzwWrites, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
+	exe := program(t, lzwWrites, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f")
 	r := rand.New(rand.NewSource(4))
 	data := make([]byte, 300000)
 	for i := range data {

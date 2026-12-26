@@ -1,18 +1,18 @@
-# Programs that answer the requests of a web server as those of std.net.http.cgi
+# Programs that answer the requests of a web server as those of std::net::http::cgi
 # do, but go on after each: FastCGI. The server connects to the program and sends
 # it requests in records.
 
-use std.encoding.binary
-use std.net
-use std.net.http
-use std.net.http.cgi
-use std.outside
+use std::encoding::binary
+use std::net
+use std::net::http
+use std::net::http::cgi
+use std::outside
 
 # Records
 
 # What one record says of the request with a number. The number 0 is for what is
 # about the connection.
-pub type Record(kind: int, id: int, data: Bytes)
+pub type Record(kind: int, id: int, data: bytes)
 
 const begin = 1  # a request begins
 const abort = 2  # the server does not want the answer any more
@@ -32,7 +32,7 @@ fn padding(n: int) -> p: int:
     ensure 0 <= p < 8
     return (8 - n % 8) % 8
 
-fn write(r: Record) -> Bytes:
+fn write(r: Record) -> bytes:
     require isRecord(r)
     n = len(r.data)
     return [1, r.kind, r.id // 256, r.id % 256, n // 256, n % 256, padding(n), 0] + r.data + [0 for i in range(padding(n))]
@@ -41,7 +41,7 @@ fn write(r: Record) -> Bytes:
 # one, or something else.
 pub type Read = Whole(record: Record, next: int) | Partial | Wrong
 
-fn read(s: Bytes, at: int) -> r: Read:
+fn read(s: bytes, at: int) -> r: Read:
     require 0 <= at <= len(s)
     ensure r is Whole implies at + 8 <= r.next <= len(s) and len(r.record.data) < 65536
     if at >= len(s):
@@ -56,21 +56,21 @@ fn read(s: Bytes, at: int) -> r: Read:
         return Partial
     return Whole(Record(s[at + 1], binary.big(s, at + 2, 2), s[at + 8:at + 8 + n]), next)
 
-pub law comesBack(r: Record, rest: Bytes):
+pub law comesBack(r: Record, rest: bytes):
     require isRecord(r) and all(0 <= c < 256 for c in rest)
     ensure read(write(r) + rest, 0) == Whole(r, len(write(r)))
 
 # Variables
 
-pub type Pair(name: Bytes, value: Bytes)
+pub type Pair(name: bytes, value: bytes)
 
 # A length below 128 takes one byte, and any other one four, whose first bit is 1.
-fn lengthWritten(n: int) -> Bytes:
+fn lengthWritten(n: int) -> bytes:
     return [n] if n < 128 else [n // 16777216 + 128, n // 65536 % 256, n // 256 % 256, n % 256]
 
 type Length(n: int, next: int)
 
-fn lengthAt(s: Bytes, at: int) -> l: Option[Length]:
+fn lengthAt(s: bytes, at: int) -> l: Option[Length]:
     ensure l is None or 0 <= at < l.value.next <= len(s) and 0 <= l.value.n < 0x80000000
     if at < 0 or at >= len(s):
         return None
@@ -79,16 +79,16 @@ fn lengthAt(s: Bytes, at: int) -> l: Option[Length]:
     n = binary.big(s, at, 4) % 0x80000000 if at + 4 <= len(s) else -1
     return Some(Length(n, at + 4)) if n >= 0 else None
 
-fn pairWritten(p: Pair) -> Bytes:
+fn pairWritten(p: Pair) -> bytes:
     return lengthWritten(len(p.name)) + lengthWritten(len(p.value)) + p.name + p.value
 
-fn writePairs(ps: List[Pair], n: int) -> Bytes:
+fn writePairs(ps: List[Pair], n: int) -> bytes:
     decreases n
     require n <= len(ps) and all(len(p.name) < 0x80000000 and len(p.value) < 0x80000000 for p in ps)
     return writePairs(ps, n - 1) + pairWritten(ps[n - 1]) if n > 0 else ""
 
 # The pairs from a place on. None if the text ends within one.
-fn readPairs(s: Bytes, at: int) -> Option[List[Pair]]:
+fn readPairs(s: bytes, at: int) -> Option[List[Pair]]:
     decreases len(s) - at
     if at < 0 or at >= len(s):
         return Some([])
@@ -108,11 +108,11 @@ pub law pairsComeBack(ps: List[Pair]):
 
 # A request that is still coming. stays says that the connection goes on after its
 # answer, and told that all variables have come.
-pub type Coming(id: int, stays: bool, told: bool, variables: Bytes, body: Bytes)
+pub type Coming(id: int, stays: bool, told: bool, variables: bytes, body: bytes)
 
 # What a record leads to: the requests that are still coming, what the program
 # says right away, and a request that is whole now.
-pub type Step(coming: List[Coming], said: Bytes, whole: Option[Coming])
+pub type Step(coming: List[Coming], said: bytes, whole: Option[Coming])
 
 const most = 1048576  # how many bytes the variables and the body of a request may have
 
@@ -130,7 +130,7 @@ fn without(cs: List[Coming], i: int) -> List[Coming]:
 
 # How a request ends, for the server: 0 when it was answered, 2 when it is too
 # much, and 3 when the program is asked to be something else than one that answers.
-fn ending(id: int, status: int) -> Bytes:
+fn ending(id: int, status: int) -> bytes:
     require 0 <= id < 65536 and 0 <= status < 256
     return write(Record(end, id, [0, 0, 0, 0, status, 0, 0, 0]))
 
@@ -168,7 +168,7 @@ fn step(cs: List[Coming], r: Record) -> Step:
             return Step(cs, "", None)
 
 # The variables of a request, such as "SERVER_PORT=80".
-fn variablesOf(c: Coming) -> List[Bytes]:
+fn variablesOf(c: Coming) -> List[bytes]:
     match readPairs(c.variables, 0):
         case Some(ps):
             return [p.name + "=" + p.value for p in ps]
@@ -179,7 +179,7 @@ fn variablesOf(c: Coming) -> List[Bytes]:
 
 const piece = 65528  # as much as a record takes without padding
 
-fn pieces(id: int, data: Bytes) -> Bytes:
+fn pieces(id: int, data: bytes) -> bytes:
     decreases len(data)
     require 0 <= id < 65536
     if len(data) == 0:
@@ -189,7 +189,7 @@ fn pieces(id: int, data: Bytes) -> Bytes:
     return write(Record(output, id, data[:piece])) + pieces(id, data[piece:])
 
 # An answer in records, up to the end of the request.
-fn answer(id: int, r: http.Response) -> Bytes:
+fn answer(id: int, r: http.Response) -> bytes:
     require 0 <= id < 65536
     return pieces(id, cgi.write(r)) + write(Record(output, id, "")) + ending(id, 0)
 

@@ -30,14 +30,14 @@ import (
 )
 
 // both is a server that gives back what it gets: whole, or piece by piece.
-const both = `use std.crypto.tls
-use std.errors
-use std.net
-use std.net.http
-use std.net.http.stream
-use std.strconv
-use std.syscall
-use std.time
+const both = `use std::crypto::tls
+use std::errors
+use std::net
+use std::net::http
+use std::net::http::stream
+use std::strconv
+use std::syscall
+use std::time
 fn deep(n: int) -> int:
     decreases n
     if n <= 0:
@@ -66,7 +66,7 @@ type Pieces(n: int) implements stream.Handler:
             try talk.write("half")
             return Err(errors.Invalid)
         while true:
-            mut piece: Bytes = []
+            mut piece: bytes = []
             n = try talk.read(mut piece, 5000)
             if n == 0:
                 return Ok
@@ -79,14 +79,14 @@ fn run(l: net.Listener, by: tls.Config, pieces: int):
         stream.serveSecure(l, place, Pieces(1), limits)
     else:
         http.serveSecure(l, place, Whole(1), limits)
-impl f(pieces: int, certificates: Bytes, key: Bytes) -> int:
+impl f(pieces: int, certificates: bytes, key: bytes) -> int:
     match tls.identity(certificates, key):
         case Some(id):
             by = tls.config([id], [])
             l = net.listen("127.0.0.1:0")
             match l:
                 case Ok(open):
-                    mut out: Bytes = []
+                    mut out: bytes = []
                     strconv.appendInt(mut out, open.addr().port)
                     out.push('\n')
                     _ = syscall.put(1, out)
@@ -100,13 +100,13 @@ impl f(pieces: int, certificates: Bytes, key: Bytes) -> int:
 
 // asker sends a call to each address of a file and says what came. It knows whom to
 // trust, and uses the proxy of the environment.
-const asker = `use std.crypto.x509
-use std.net
-use std.net.http
-use std.strconv
-use std.strings
-impl f(addresses: Bytes, trusted: Bytes, body: Bytes) -> Bytes:
-    mut out: Bytes = []
+const asker = `use std::crypto::x509
+use std::net
+use std::net::http
+use std::strconv
+use std::strings
+impl f(addresses: bytes, trusted: bytes, body: bytes) -> bytes:
+    mut out: bytes = []
     mut client = http.client()
     mut terms = net.terms(["h2", "http/1.1"])
     terms.trusted = Some(x509.readAll(trusted))
@@ -132,7 +132,7 @@ impl f(addresses: Bytes, trusted: Bytes, body: Bytes) -> Bytes:
                     match client.open(asked):
                         case Ok(reply):
                             strconv.appendInt(mut out, reply.status)
-                            mut some: Bytes = []
+                            mut some: bytes = []
                             _ = client.read(mut some, 3)
                             out.append(" ")
                             out.append(some)
@@ -189,7 +189,7 @@ func filesFor(t *testing.T) siteFiles {
 }
 
 func TestHTTP2ForGo(t *testing.T) {
-	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": both, "spec.sa": "fn f(pieces: int, certificates: Bytes, key: Bytes) -> int:\n    ensure true\n"}, Std: true}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": both, "spec.sa": "fn f(pieces: int, certificates: bytes, key: bytes) -> int:\n    ensure true\n"}, Std: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}
@@ -422,7 +422,7 @@ func through(t *testing.T, socks bool, count *int, lock *sync.Mutex) string {
 }
 
 func TestHTTP2FromGo(t *testing.T) {
-	exe := program(t, asker, "fn f(addresses: Bytes, trusted: Bytes, body: Bytes) -> Bytes:\n    ensure true\n", "f")
+	exe := program(t, asker, "fn f(addresses: bytes, trusted: bytes, body: bytes) -> bytes:\n    ensure true\n", "f")
 	by := filesFor(t)
 	var lock sync.Mutex
 	places := map[string]bool{}
