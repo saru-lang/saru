@@ -1,0 +1,696 @@
+use std.crypto.sha256
+use std.encoding.hex
+use std.errors
+use std.io.fs
+use std.mime
+use std.net
+use std.net.http
+use std.net.http.stream
+use std.net.textproto
+use std.net.url
+use std.os
+use std.outside
+use std.outside.disk
+use std.path
+use std.strconv
+use std.strings
+use std.time
+
+const piece = 65536  # how much of a file is in the memory at once
+
+pub impl Directory:
+    pub from: os.Root
+    pub fresh: int
+
+    pub impl serve(
+        self, r: http.Request, client: net.Addr, mut talk: stream.Talk
+    ) -> Result[Void, errors.Problem]:
+        if not http.onlyLooks(r):
+            return talk.answer(wrongMethod())
+        match wayTo(http.place(r)):
+            case None:
+                return talk.answer(plain(404))
+            case Some(way):
+                looked = self.from.info(way)
+                proof:
+                    place = fs.below(self.from.path, way)
+                    placeIsInside(self.from.path, way)
+                    if len(acts) > 0:
+                        assert len(acts) == 1 and acts[0] is Filed
+                        step = acts[0].step
+                        assert step is disk.Looked and step.asked == place
+                            or step is disk.Refused and step.what == place
+                        placeIsBelow(self.from.path, step, place, acts)
+                        assert areBelow(self.from.path, acts, acts)
+                match looked:
+                    case Err(why):
+                        return self.tell(failure(why), acts, mut talk)
+                    case Ok(info):
+                        if info.kind is Directory:
+                            return self.tell(onward(r), acts, mut talk)
+                        if info.kind is not File:
+                            return self.tell(plain(404), acts, mut talk)
+                        proof:
+                            seen = acts
+                        sent = self.send(r, way, seen, mut talk)
+                        proof:
+                            joinsBelow(self.from.path, seen, acts[len(seen):])
+                        return sent
+
+    # Gives a whole answer after some looks.
+    fn tell(
+        self, take r: http.Response, ghost seen: List[outside.Act], mut talk: stream.Talk
+    ) -> Result[Void, errors.Problem]:
+        require talk.state is Asked and http.isSafe(r) and areBelow(self.from.path, seen, seen)
+        ensure (result is Ok or errors.possible(result.why))
+            and areBelow(self.from.path, seen + acts, seen + acts)
+        told = talk.answer(r)
+        proof:
+            noneIsBelow(self.from.path, acts, seen + acts)
+            joinsBelow(self.from.path, seen, acts)
+        return told
+
+    # Sends a file that was looked at, as seen says.
+    fn send(
+        self, r: http.Request, way: Bytes, ghost seen: List[outside.Act], mut talk: stream.Talk
+    ) -> Result[Void, errors.Problem]:
+        require talk.state is Asked and isShown(way)
+        ensure result is Ok or errors.possible(result.why)
+        ensure areBelow(self.from.path, acts, seen + acts)
+        proof:
+            placeIsInside(self.from.path, way)
+        match self.from.open(way):
+            case Err(why):
+                proof:
+                    did = acts
+                    if did != []:
+                        assert did
+                            == [outside.Filed(disk.Refused(fs.below(self.from.path, way), why))]
+                    assert all(
+                        a is Filed
+                            implies a.step == disk.Refused(fs.below(self.from.path, way), why)
+                        for a in did
+                    )
+                told = talk.answer(failure(why))
+                proof:
+                    if did != []:
+                        placeIsBelow(
+                            self.from.path, did[0].step, fs.below(self.from.path, way), seen + acts
+                        )
+                    assert areBelow(self.from.path, did, seen + acts)
+                    noneIsBelow(self.from.path, acts[len(did):], seen + acts)
+                    bothBelow(self.from.path, did, acts[len(did):], seen + acts)
+                return told
+            case Ok(f):
+                proof:
+                    did = acts
+                sent = self.sendOpen(r, way, f, mut talk)
+                proof:
+                    openIsBelow(self.from.path, way, f.id, seen, did, acts[len(did):])
+                return sent
+
+    fn sendOpen(
+        self, r: http.Request, way: Bytes, f: os.File, mut talk: stream.Talk
+    ) -> Result[Void, errors.Problem]:
+        require talk.state is Asked
+        ensure (result is Ok or errors.possible(result.why)) and onlyReads(f.id, acts)
+        known = about(f, way)
+        proof:
+            before = acts
+        sent = self.sendKnown(r, known, f, mut talk)
+        proof:
+            readsJoin(f.id, before, acts[len(before):])
+        return sent
+
+    fn sendKnown(
+        self,
+        r: http.Request,
+        known: Result[About, errors.Problem],
+        f: os.File,
+        mut talk: stream.Talk
+    ) -> Result[Void, errors.Problem]:
+        require talk.state is Asked
+        ensure (result is Ok or errors.possible(result.why)) and onlyReads(f.id, acts)
+        match known:
+            case Err(why):
+                return talk.answer(failure(why))
+            case Ok(a):
+                c = choice(r, a)
+                match spanOf(c, a.length):
+                    case None:
+                        return talk.answer(answerFor(a, c, self.fresh))
+                    case Some(span):
+                        begun = talk.beginSized(answerFor(a, c, self.fresh), span.to - span.from)
+                        if begun is Err or r.method == "HEAD":
+                            return begun
+                        proof:
+                            before = acts
+                        sent = copied(f, span, mut talk)
+                        proof:
+                            readsJoin(f.id, before, acts[len(before):])
+                        return sent
+
+fn wrongMethod() -> http.Response:
+    ensure http.isSafe(result)
+    return http.Response(
+        405, http.Plain, [textproto.Header("Allow", "GET, HEAD")], "Method Not Allowed\n"
+    )
+
+fn plain(status: int) -> http.Response:
+    require 100 <= status < 1000
+    ensure http.isSafe(result)
+    mut body: Bytes = http.reason(status).clone()
+    body.push('\n')
+    return http.Response(status, http.Plain, [], body)
+
+lemma placeIsInside(root: Bytes, way: Bytes):
+    require isShown(way)
+    ensure isInside(root, fs.below(root, way)) and way != "."
+    if way == ".":
+        assert strings.split(way, '/') == ["."]
+        assert not isOpen(".")
+    if root != ".":
+        whole = root + "/" + way
+        assert whole[:len(root) + 1] == root + "/"
+        assert whole[len(root) + 1:] == way
+
+lemma placeIsBelow(root: Bytes, s: disk.Step, place: Bytes, done: List[outside.Act]):
+    require isInside(root, place)
+    require s is disk.Looked and s.asked == place or s is disk.Refused and s.what == place
+    ensure isBelow(root, s, done)
+    pass
+
+fn failure(why: errors.Problem) -> http.Response:
+    ensure http.isSafe(result)
+    match why:
+        case NotFound | NotDirectory | Denied | Invalid:
+            return plain(404)
+        # The path is longer than macOS or Linux takes it.
+        case Other(63 | 1036):
+            return plain(404)
+        # There is a link on the way.
+        case Other(62 | 1040):
+            return plain(404)
+        case _:
+            return plain(500)
+
+# What a request gets for a directory without the "/" at its end: the same with it, from
+# where the last name is.
+fn onward(r: http.Request) -> http.Response:
+    ensure http.isSafe(result)
+    place = http.place(r)
+    name = lastName(place)
+    to = f"./{name}/{r.path[len(place):]}"
+    if url.isClean(to):
+        return http.redirect(to, 308)
+    return plain(404)
+
+# What stands behind the last "/".
+fn lastName(place: Bytes) -> view Bytes:
+    mut from = len(place)
+    while from > 0 and place[from - 1] != '/':
+        invariant 0 <= from <= len(place)
+        decreases from
+        from -= 1
+    return place[from:]
+
+lemma joinsBelow(root: Bytes, a: List[outside.Act], b: List[outside.Act]):
+    require areBelow(root, a, a) and areBelow(root, b, a + b)
+    ensure staysBelow(root, a + b)
+    grows(root, a, a, b)
+    bothBelow(root, a, b, a + b)
+
+# What was done before stays done.
+lemma grows(root: Bytes, acts: List[outside.Act], done: List[outside.Act], more: List[outside.Act]):
+    require areBelow(root, acts, done)
+    ensure areBelow(root, acts, done + more)
+    assert all(
+        acts[k] is Filed implies isBelow(root, acts[k].step, done + more) for k in range(len(acts))
+    ):
+        if acts[k] is Filed:
+            stepStays(root, acts[k].step, done, more)
+
+lemma stepStays(root: Bytes, s: disk.Step, done: List[outside.Act], more: List[outside.Act]):
+    require isBelow(root, s, done)
+    ensure isBelow(root, s, done + more)
+    match s:
+        case GotAt(at, _, _, _):
+            openedStays(at, done, more)
+        case Measured(measured, _):
+            openedStays(measured, done, more)
+        case _:
+            pass
+
+lemma openedStays(file: int, done: List[outside.Act], more: List[outside.Act]):
+    require hasOpened(file, done)
+    ensure hasOpened(file, done + more)
+    assert any(
+        (done + more)[k] == done[k]
+            and done[k] is Filed
+            and done[k].step is disk.Opened
+            and done[k].step.file == file
+        for k in range(len(done))
+    )
+
+lemma noneIsBelow(root: Bytes, acts: List[outside.Act], done: List[outside.Act]):
+    require outside.areNoFiles(acts)
+    ensure areBelow(root, acts, done)
+    pass
+
+lemma bothBelow(root: Bytes, a: List[outside.Act], b: List[outside.Act], done: List[outside.Act]):
+    require areBelow(root, a, done) and areBelow(root, b, done)
+    ensure areBelow(root, a + b, done)
+    pass
+
+lemma openIsBelow(
+    root: Bytes,
+    way: Bytes,
+    file: int,
+    seen: List[outside.Act],
+    did: List[outside.Act],
+    more: List[outside.Act]
+):
+    require isShown(way) and onlyReads(file, more)
+    require did == [outside.Filed(disk.Opened(fs.below(root, way), disk.Reading, file))]
+    ensure areBelow(root, did + more, seen + (did + more))
+    done = seen + (did + more)
+    placeIsInside(root, way)
+    assert done[len(seen)] == did[0]
+    assert hasOpened(file, done)
+    readsAreBelow(root, file, more, done)
+    assert isBelow(root, did[0].step, done)
+    assert areBelow(root, did, done)
+    bothBelow(root, did, more, done)
+
+lemma readsAreBelow(root: Bytes, file: int, acts: List[outside.Act], done: List[outside.Act]):
+    require onlyReads(file, acts) and hasOpened(file, done)
+    ensure areBelow(root, acts, done)
+    assert all(
+        acts[k] is Filed implies isBelow(root, acts[k].step, done) for k in range(len(acts))
+    ):
+        if acts[k] is Filed:
+            readIsBelow(root, file, acts[k].step, done)
+
+lemma readIsBelow(root: Bytes, file: int, s: disk.Step, done: List[outside.Act]):
+    require isRead(file, s) and hasOpened(file, done)
+    ensure isBelow(root, s, done)
+    match s:
+        case GotAt(_, _, _, _):
+            pass
+        case Measured(_, _):
+            pass
+        case _:
+            pass
+
+fn isRead(file: int, s: disk.Step) -> bool:
+    match s:
+        case GotAt(at, _, _, _):
+            return at == file
+        case Measured(measured, _):
+            return measured == file
+        case Refused(what, _):
+            return what == ""
+        case _:
+            return false
+
+# Whether nothing was done with files but reading this one.
+fn onlyReads(file: int, acts: List[outside.Act]) -> bool:
+    return all(a is Filed implies isRead(file, a.step) for a in acts)
+
+# What is known of an open file. What is no file is not there.
+fn about(f: os.File, way: Bytes) -> Result[About, errors.Problem]:
+    ensure (result is Ok or errors.possible(result.why)) and onlyReads(f.id, acts)
+    info = try f.info()
+    if info.kind is not File:
+        return Err(errors.NotFound)
+    proof:
+        before = acts
+    mut start: Bytes = []
+    ending = path.ext(way)
+    if mime.typeOf(ending) is None:
+        got = f.readAt(mut start, 512, 0)
+        proof:
+            readsJoin(f.id, before, acts[len(before):])
+        if got is Err:
+            return Err(got.why)
+    proof:
+        kindIsText(way, start)
+    return Ok(About(kindOf(way, start), info.length, info.changed, dateTag(info)))
+
+lemma kindIsText(way: Bytes, start: Bytes):
+    ensure textproto.isText(kindOf(way, start))
+    mime.kindsArePlain(path.ext(way), start)
+    if mime.typeOf(path.ext(way)) is Some:
+        plainIsText(mime.typeOf(path.ext(way)).value)
+    else:
+        plainIsText(mime.guess(start))
+        plainIsText("text/plain; charset=utf-8")
+
+lemma plainIsText(s: Bytes):
+    require mime.isPlainText(s)
+    ensure textproto.isText(s)
+    pass
+
+fn dateTag(info: fs.Info) -> Bytes:
+    ensure textproto.isText(result)
+    mut tag: Bytes = "\""
+    strconv.appendInt(mut tag, info.changed)
+    tag.push('-')
+    strconv.appendInt(mut tag, info.length)
+    tag.push('"')
+    proof:
+        numberIsText(info.changed)
+        numberIsText(info.length)
+    return tag
+
+lemma numberIsText(n: int):
+    ensure textproto.isText(strconv.intText(n))
+    if n < 0:
+        digitsAreText(-n)
+    else:
+        digitsAreText(n)
+
+lemma digitsAreText(n: int):
+    require 0 <= n
+    ensure textproto.isText(strconv.digits(n))
+    decreases n
+    if n >= 10:
+        digitsAreText(n // 10)
+
+lemma readsJoin(file: int, a: List[outside.Act], b: List[outside.Act]):
+    ensure onlyReads(file, a) and (onlyReads(file, b) or outside.areNoFiles(b))
+        implies onlyReads(file, a + b)
+    pass
+
+# The bytes that go out, if any do.
+fn spanOf(c: Choice, length: int) -> Option[Span]:
+    require 0 <= length and (c is Part implies 0 <= c.from < c.to <= length)
+    match c:
+        case Whole:
+            return Some(Span(0, length))
+        case Part(from, to):
+            return Some(Span(from, to))
+        case _:
+            return None
+
+# The answer without its body.
+fn answerFor(a: About, c: Choice, fresh: int) -> http.Response:
+    require 0 <= fresh and (c is Part implies 0 <= c.from < c.to)
+    ensure http.isSafe(result) and result.body == ""
+    mut headers = headersFor(a, fresh)
+    proof:
+        headersAreFree(a, fresh)
+        numberIsText(a.length)
+        if c is Part:
+            numberIsText(c.from)
+            numberIsText(c.to - 1)
+    match c:
+        case Whole:
+            return http.Response(200, http.Other(a.kind.clone()), headers, "")
+        case Part(from, to):
+            proof:
+                some = "bytes " + strconv.intText(from) + "-" + strconv.intText(to - 1)
+                assert textproto.isText(some)
+                assert textproto.isText(some + "/" + strconv.intText(a.length))
+                isFreeWith("Content-Range", some + "/" + strconv.intText(a.length))
+            headers.push(textproto.Header("Content-Range", f"bytes {from}-{to - 1}/{a.length}"))
+            return http.Response(206, http.Other(a.kind.clone()), headers, "")
+        case Same:
+            return http.Response(304, http.Plain, headers, "")
+        case Failed:
+            return http.Response(412, http.Plain, [], "")
+        case Beyond:
+            return http.Response(
+                416, http.Plain, [textproto.Header("Content-Range", f"bytes */{a.length}")], ""
+            )
+
+lemma headersAreFree(a: About, fresh: int):
+    require 0 <= fresh and textproto.isText(a.tag)
+    ensure all(http.isFree(h) for h in headersFor(a, fresh))
+    numberIsText(fresh)
+    isFreeWith("ETag", a.tag)
+    assert textproto.isText("max-age=" + strconv.intText(fresh))
+        and textproto.isText(caching(fresh))
+    isFreeWith("Cache-Control", caching(fresh))
+    assert http.isFree(textproto.Header("Accept-Ranges", "bytes"))
+    assert http.isFree(textproto.Header("X-Content-Type-Options", "nosniff"))
+    if isDate(a.changed):
+        dateIsText(a.changed)
+        isFreeWith("Last-Modified", dateText(a.changed))
+    hs = headersFor(a, fresh)
+    assert hs[0] == textproto.Header("ETag", a.tag)
+        and hs[1] == textproto.Header("Accept-Ranges", "bytes")
+    assert hs[2] == textproto.Header("Cache-Control", caching(fresh))
+    assert hs[3] == textproto.Header("X-Content-Type-Options", "nosniff")
+    assert len(hs) == 4
+        or len(hs) == 5 and hs[4] == textproto.Header("Last-Modified", dateText(a.changed))
+    assert all(http.isFree(hs[k]) for k in range(len(hs))):
+        assert k == 0 or k == 1 or k == 2 or k == 3 or k == 4
+        x = hs[k]
+        if k == 0:
+            assert x == textproto.Header("ETag", a.tag)
+        elif k == 1:
+            assert x == textproto.Header("Accept-Ranges", "bytes")
+        elif k == 2:
+            assert x == textproto.Header("Cache-Control", caching(fresh))
+        elif k == 3:
+            assert x == textproto.Header("X-Content-Type-Options", "nosniff")
+        else:
+            assert x == textproto.Header("Last-Modified", dateText(a.changed))
+        assert http.isFree(x)
+
+lemma dateIsText(changed: int):
+    require isDate(changed)
+    ensure textproto.isText(dateText(changed))
+    time.httpDateIsPlain(time.moment(changed, 0))
+
+lemma isFreeWith(name: Bytes, value: Bytes):
+    require http.isFree(textproto.Header(name, "")) and textproto.isText(value)
+    ensure http.isFree(textproto.Header(name, value))
+    pass
+
+# A file that has become shorter fails with Cut, and the client learns that it has not got
+# all of it.
+fn copied(f: os.File, span: Span, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
+    ensure (result is Ok or errors.possible(result.why)) and onlyReads(f.id, acts)
+    mut buffer: Bytes = []
+    mut at = span.from
+    while at < span.to:
+        invariant 0 <= at <= span.to and onlyReads(f.id, acts)
+        decreases span.to - at
+        most = piece if span.to - at > piece else span.to - at
+        buffer.clear()
+        n = try f.readAt(mut buffer, most, at)
+        if n == 0:
+            return Err(errors.Cut)
+        try talk.write(buffer)
+        at += n
+    return Ok
+
+pub impl Tree:
+    pub from: fs.Tree
+    pub fresh: int
+
+    fn serve(
+        self, r: http.Request, client: net.Addr, mut talk: stream.Talk
+    ) -> Result[Void, errors.Problem]:
+        if not http.onlyLooks(r):
+            return talk.answer(wrongMethod())
+        match wayTo(http.place(r)):
+            case None:
+                return talk.answer(plain(404))
+            case Some(way):
+                match self.from.info(way):
+                    case Err(why):
+                        return talk.answer(failure(why))
+                    case Ok(info):
+                        if info.kind is Directory:
+                            return talk.answer(onward(r))
+                        if info.kind is not File:
+                            return talk.answer(plain(404))
+                        match self.from.read(way):
+                            case Err(why):
+                                return talk.answer(failure(why))
+                            case Ok(data):
+                                return self.send(r, way, info.changed, data, mut talk)
+
+    fn send(
+        self, r: http.Request, way: Bytes, changed: int, data: Bytes, mut talk: stream.Talk
+    ) -> Result[Void, errors.Problem]:
+        require talk.state is Asked
+        ensure result is Ok or errors.possible(result.why)
+        proof:
+            kindIsText(way, data)
+        a = About(kindOf(way, data), len(data), changed, digestTag(data))
+        c = choice(r, a)
+        match spanOf(c, a.length):
+            case None:
+                return talk.answer(answerFor(a, c, self.fresh))
+            case Some(span):
+                try talk.beginSized(answerFor(a, c, self.fresh), span.to - span.from)
+                mut at = span.from
+                while at < span.to and at < len(data):
+                    invariant 0 <= at
+                    decreases span.to - at
+                    end = at + piece if at + piece < span.to else span.to
+                    if end > len(data):
+                        return Err(errors.Cut)
+                    try talk.write(data[at:end])
+                    at = end
+                return Ok
+
+fn digestTag(data: Bytes) -> Bytes:
+    ensure textproto.isText(result)
+    digest = sha256.sha256(data)
+    mut tag: Bytes = "\""
+    for i in range(16):
+        invariant textproto.isText(tag)
+        tag.push(hex.digit(digest[i] // 16))
+        tag.push(hex.digit(digest[i] % 16))
+    tag.push('"')
+    return tag
+
+type Span(from: int, to: int):
+    invariant 0 <= self.from <= self.to
+
+pub impl directory(path: Bytes) -> Result[Directory, errors.Problem]:
+    return Ok(Directory(try os.root(path), 0))
+
+pub impl tree(take from: fs.Tree) -> Tree:
+    return Tree(from, 0)
+
+impl isShown(way: Bytes) -> bool:
+    if not fs.isPath(way):
+        return false
+    return all(isOpen(name) for name in strings.split(way, '/'))
+
+impl isOpen(name: Bytes) -> bool:
+    if len(name) > 255:
+        return false
+    return len(name) == 0 or name[0] != '.' or name == ".well-known"
+
+impl wayTo(place: Bytes) -> Option[Bytes]:
+    if len(place) == 0 or place[0] != '/':
+        return None
+    if strings.contains(place, "%2F") or strings.contains(place, "%2f"):
+        return None
+    mut way = url.decode(place[1:], false)
+    if len(way) == 0 or way[len(way) - 1] == '/':
+        way.append("index.html")
+    if not isShown(way):
+        return None
+    return Some(way)
+
+proof staysInTree(place: Bytes, way: Bytes):
+    if way == ".":
+        assert strings.split(way, '/') == ["."]
+        assert not isOpen(".")
+
+impl choice(r: http.Request, a: About) -> Choice:
+    wanted = http.header(r, "if-match")
+    if wanted is Some:
+        if not isAmong(a.tag, wanted.value):
+            return Failed
+    if isKnown(r, a):
+        return Same
+    asked = http.header(r, "range")
+    if asked is None:
+        return Whole
+    condition = http.header(r, "if-range")
+    if r.method != "GET" or not isStill(condition, a):
+        return Whole
+    return partIn(asked.value, a.length)
+
+impl isKnown(r: http.Request, a: About) -> bool:
+    tags = http.header(r, "if-none-match")
+    if tags is Some:
+        return isAmong(a.tag, tags.value)
+    since = http.header(r, "if-modified-since")
+    if since is Some:
+        return isNotAfter(a.changed, since.value)
+    return false
+
+impl isAmong(tag: Bytes, list: Bytes) -> bool:
+    if strings.trim(list, " \t") == "*":
+        return true
+    parts = strings.split(list, ',')
+    for i, part in parts:
+        invariant all(strings.trimPrefix(strings.trim(p, " \t"), "W/") != tag for p in parts[:i])
+        if strings.trimPrefix(strings.trim(part, " \t"), "W/") == tag:
+            return true
+    return false
+
+impl isNotAfter(changed: int, text: Bytes) -> bool:
+    if not isDate(changed):
+        return false
+    match time.parse(text, "Mon, 02 Jan 2006 15:04:05 GMT"):
+        case Some(at):
+            return changed - changed % 1000 <= time.unix(at)
+        case None:
+            return false
+
+impl isStill(condition: Option[Bytes], a: About) -> bool:
+    match condition:
+        case None:
+            return true
+        case Some(text):
+            if text == a.tag:
+                return true
+            if not isDate(a.changed):
+                return false
+            date = dateText(a.changed)
+            return text == date
+
+impl partIn(s: Bytes, length: int) -> Choice:
+    if not strings.hasPrefix(s, "bytes="):
+        return Whole
+    match strings.cut(s[6:], "-"):
+        case None:
+            return Whole
+        case Some(cut):
+            first = strings.trim(cut.before, " \t")
+            last = strings.trim(cut.after, " \t")
+            if len(first) == 0:
+                return lastBytes(last, length)
+            if not strconv.isNumber(first):
+                return Whole
+            from = strconv.number(first)
+            mut to = length
+            if len(last) > 0:
+                if not strconv.isNumber(last):
+                    return Whole
+                end = strconv.number(last)
+                if end < from:
+                    return Whole
+                if end < length:
+                    to = end + 1
+            if from >= length:
+                return Beyond
+            return Part(from, to)
+
+impl kindOf(way: Bytes, start: Bytes) -> Bytes:
+    ending = path.ext(way)
+    match mime.typeOf(ending):
+        case Some(named):
+            return named
+        case None:
+            pass
+    kind = mime.guess(start)
+    if strings.hasPrefix(kind, "text/"):
+        return "text/plain; charset=utf-8"
+    return kind
+
+impl headersFor(a: About, fresh: int) -> List[textproto.Header]:
+    mut out: List[textproto.Header] = []
+    out.push(textproto.Header("ETag", a.tag.clone()))
+    out.push(textproto.Header("Accept-Ranges", "bytes"))
+    out.push(textproto.Header("Cache-Control", caching(fresh)))
+    out.push(textproto.Header("X-Content-Type-Options", "nosniff"))
+    if isDate(a.changed):
+        out.push(textproto.Header("Last-Modified", dateText(a.changed)))
+    return out
+
+impl caching(fresh: int) -> Bytes:
+    if fresh > 0:
+        return f"max-age={fresh}"
+    return "no-cache"

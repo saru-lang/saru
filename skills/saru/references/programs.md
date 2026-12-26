@@ -170,6 +170,7 @@ fn pages(asks: Sender[Ask]) -> routes.Table:
         routes.get("/notes/{id}", OneNote(asks.clone())),
         routes.post("/notes", TakeForm(asks.clone())),
         routes.get("/about", routes.Page(about)),
+        routes.below("/static", static),
         routes.below("/api", api(asks)),
         routes.below("/admin", routes.Guarded("notes", logins, admin(asks)))
     ])
@@ -180,9 +181,10 @@ fn about(r: http.Request) -> http.Response:
 
 `stream.listenAndServe(address, pages(asks))` serves it. `examples/notes` is a whole application.
 
-- `http.part(r, "id")` is the text for `{id}`, without percent signs. `{rest...}` at the end of a path stands for all that follows, also nothing.
+- `http.part(r, "id")` is the text for `{id}`, without percent signs. It can be any text, also `..` or one with a `/`. `{rest...}` at the end of a path stands for all that follows, also nothing. Its value is safe as a path below a directory: a request with `..`, `%2F` or the like in there gets 404.
 - The order of routes means nothing: a text goes ahead of a name, and a name ahead of the rest. Two routes for the same requests, and paths that make no sense, fail as the `require` of `table`. A proof sees that routes are clear for about twenty in one table. More of them go into tables below a path, each made by a function of its own. Ask `if routes.areClear(list)` where a program computes them.
 - `routes.get`, `post`, `put`, `patch` and `delete` take an `http.Handler`, whose request has its whole body, up to 1 MiB. `routes.Route(method, path, h)` takes a `stream.Handler`, such as `routes.Whole(handler, most)` with another limit, or `routes.Within(ms, handler)`, which answers 503 after so long.
+- `static` above is `try files.directory("public")` of `std.net.http.files`, which serves what is below a directory, and `files.tree(t)` does so for an `fs.Tree`, such as `t = try tar.open(io.Buffer.of(embed("assets/")))`. A request for a directory gets its `index.html`. Files that begin with a dot, and links below the directory, are 404. Clients ask each time whether a file has changed; `files.Directory(path, seconds)` spares them that for so long. What needs a password lies in a directory of its own, not below one that is open to all.
 - `routes.Page(f)` answers with a function. A [function that is kept](types.md#functions-that-are-kept) cannot wait or ask anybody, so a handler that does is a type with what it asks in a field.
 - What runs ahead of a handler, or after it, is a type that holds a `stream.Handler` and calls it. As that may hold another one of these, its `serve` begins with `decreases size(self)`:
 

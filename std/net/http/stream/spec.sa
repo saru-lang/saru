@@ -49,20 +49,22 @@ type Talk(state: State, ghost overH2: bool, ghost chunks: bool, ghost bare: bool
             case Answering(status) | Answered(status):
                 return Some(status)
 
+    # None of these does anything with files.
+
     # Reads what comes next of the body of the request. A client that waits for it is told to
     # go on first.
     fn read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
         ensure self == old(self).with(came = self.came, given = self.given)
         # It fails only if the body does not come whole, or if the connection is gone.
         ensure result is Ok or self.overH2 or result.why is errors.Closed or not bodies.after(self.kind, self.came) is bodies.Over
-        ensure outside.dials(acts) == 0 and (outside.sent(acts) == [] or outside.sent(acts) == [http.goOn])
+        ensure outside.dials(acts) == 0 and (outside.sent(acts) == [] or outside.sent(acts) == [http.goOn]) and outside.areNoFiles(acts)
 
     # Sends a whole answer.
     fn answer(mut self, r: http.Response) -> Result[Void, errors.Problem]:
         require self.state is Asked and http.isSafe(r)
         ensure self == old(self).with(state = Answered(r.status)) and (result is Ok or errors.possible(result.why))
         ensure result is Err or self.overH2 or isWhole(outside.delivered(acts), r, self.bare)
-        ensure outside.dials(acts) == 0 and len(outside.sent(acts)) <= 1
+        ensure outside.dials(acts) == 0 and len(outside.sent(acts)) <= 1 and outside.areNoFiles(acts)
 
     # Begins an answer whose body follows with write. r.body is not looked at.
     fn begin(mut self, r: http.Response) -> Result[Void, errors.Problem]:
@@ -70,13 +72,24 @@ type Talk(state: State, ghost overH2: bool, ghost chunks: bool, ghost bare: bool
         ensure self == old(self).with(state = Answering(r.status), bare = old(self).bare or http.hasNoBody(r.status))
         ensure result is Ok or errors.possible(result.why)
         ensure result is Err or self.overH2 or isStart(outside.delivered(acts), r, self.chunks)
-        ensure outside.dials(acts) == 0 and len(outside.sent(acts)) <= 2
+        ensure outside.dials(acts) == 0 and len(outside.sent(acts)) <= 2 and outside.areNoFiles(acts)
+
+    # The same for a body of just so many bytes, so that the client can tell how much is still
+    # to come. The answer to HEAD says it too. If less has followed when the handler returns,
+    # the connection ends, or the request in HTTP/2, and the client knows that something is
+    # missing.
+    fn beginSized(mut self, r: http.Response, length: int) -> Result[Void, errors.Problem]:
+        require self.state is Asked and http.isSafe(r) and 0 <= length
+        ensure self == old(self).with(state = Answering(r.status), chunks = false, bare = old(self).bare or http.hasNoBody(r.status))
+        ensure result is Ok or errors.possible(result.why)
+        ensure result is Err or self.overH2 or isSizedStart(outside.delivered(acts), r, length)
+        ensure outside.dials(acts) == 0 and len(outside.sent(acts)) <= 1 and outside.areNoFiles(acts)
 
     # Sends a piece of the body at once. It fails with Invalid unless an answer has
-    # begun, and with TooLong if data has 4 GiB or more.
+    # begun, and with TooLong if data has 4 GiB or more, or more than beginSized has said.
     fn write(mut self, data: Bytes) -> Result[Void, errors.Problem]:
         ensure self == old(self)
-        ensure outside.dials(acts) == 0 and len(outside.sent(acts)) <= 1
+        ensure outside.dials(acts) == 0 and len(outside.sent(acts)) <= 1 and outside.areNoFiles(acts)
 
 # Whether sent is data as a part of the body of an answer.
 fn isCarried(sent: Bytes, data: Bytes, chunks: bool, bare: bool) -> bool:
@@ -95,6 +108,10 @@ fn isWhole(sent: Bytes, r: http.Response, bare: bool) -> bool:
 fn isStart(sent: Bytes, r: http.Response, chunks: bool) -> bool:
     return sent == http.writeStart(r, true, chunks) or sent == http.writeStart(r, false, chunks)
         or sent == http.goOn + http.writeStart(r, true, chunks) or sent == http.goOn + http.writeStart(r, false, chunks)
+
+fn isSizedStart(sent: Bytes, r: http.Response, length: int) -> bool:
+    require 0 <= length
+    return sent == http.writeSized(r, length, true) or sent == http.writeSized(r, length, false)
 
 # These are as in std.net.http, with TLS also in HTTP/2, where an Err ends only its own
 # request. limits.read and limits.write are for each piece of a body, and not for all of it.

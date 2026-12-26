@@ -1,7 +1,11 @@
+use std.archive.tar
 use std.errors
+use std.io
+use std.io.fs
 use std.log
 use std.net
 use std.net.http
+use std.net.http.files
 use std.net.http.routes
 use std.net.http.stream
 use std.time
@@ -24,20 +28,22 @@ type Logged(to: stream.Handler) implements stream.Handler:
 fn main(args: List[Bytes]) -> Result[Void, errors.Problem]:
     if len(args) != 1:
         return Err(errors.Invalid)
+    assets = try tar.open(io.Buffer.of(embed("assets/")))
     asks, inbox = channel[Ask](64)
     _ = spawn keep(inbox)
     inbox.close()
-    site = Logged(routes.OwnSite([], pages(asks)))
+    site = Logged(routes.OwnSite([], pages(asks, assets)))
     asks.close()
     return stream.listenAndServe(args[0], site)
 
-fn pages(asks: Sender[Ask]) -> routes.Table:
+fn pages(asks: Sender[Ask], take assets: fs.Tree) -> routes.Table:
     return routes.table(
         [
             routes.get("/", Board(asks.clone())),
             routes.get("/notes/{id}", OneNote(asks.clone())),
             routes.post("/notes", TakeForm(asks.clone())),
             routes.get("/about", routes.Page(about)),
+            routes.below("/static", files.tree(assets)),
             routes.below("/api", api(asks))
         ]
     )
