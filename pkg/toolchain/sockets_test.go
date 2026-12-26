@@ -494,7 +494,9 @@ func TestSockets(t *testing.T) {
 		r.ends(401)
 	})
 	t.Run("broken", func(t *testing.T) {
-		r := serving(t, exe, 0, "0", "1500", "0")
+		// On macOS some of the broken ones stand still for 5 seconds, whoever serves
+		// them. The others may be slow meanwhile, and are not to be closed for it.
+		r := serving(t, exe, 0, "0", "6000", "0")
 		var all sync.WaitGroup
 		for i := range 300 {
 			all.Go(func() {
