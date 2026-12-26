@@ -28,6 +28,7 @@ This text is a `Config`:
 - A field that is an `Option` may be missing or `null`, and is `None` then. Every other field has to be there. What no field has the name of is passed over.
 - A text that breaks an invariant is an error, and so is a number that is too large for a stored type such as `u16`, or a field that is there twice. `json.shown(why)` tells the place and the field: `at 40: servers[1].port is missing`.
 - A type of a field implements the same interface, and a type parameter has it for its bound: `type Page[T: json.Coded](items: List[T]) implements json.Coded`. A field of the type `json.Value` holds any JSON.
+- A `time.Time` is a text of RFC 3339, `"2026-12-23T19:04:05Z"`, and a `time.Duration` one such as `"1m30s"`. In a database the first is a time of its own kind, and the second a whole number of nanoseconds.
 - Private fields are written and read as well, because it is the module of the type that says `implements`.
 - `json.encode(x)` requires `x.hasJson()`. That needs no proof where no field is a float, a `json.Value` or of a type with methods of its own. Otherwise ask with `if x.hasJson()`, because a NaN is not JSON.
 
@@ -68,6 +69,8 @@ An interface with `by` and a type asks the compiler for its functions. The metho
 | Kind of field | Writes | Reads |
 | --- | --- | --- |
 | `int`, `bool`, `float`, `Bytes` | `ofInt(n)`, `ofBool(b)`, `ofFloat(x)`, `ofBytes(s)` | `asInt(self)`, … give an `Option` |
+| `time.Time` | `ofTime(t)` | `asTime(self)` |
+| `time.Duration` | `ofDuration(d)` | `asDuration(self)` |
 | `List` | `ofList(items)` | `asList(self)` |
 | `Option` that is an element of a list | `ofNone()` | `isNone(self)`, which also makes a field `None` |
 | record | `ofRecord(names, parts)`; a part is `None` for a field that is | `isRecord(self)`, `part(self, name)` |

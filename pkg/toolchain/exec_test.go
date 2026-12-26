@@ -84,16 +84,16 @@ fn talks() -> Result[int, errors.Problem]:
 # goes on, and one that takes no input.
 fn limits() -> bool:
     ensure true
-    quick = exec.runWithin(exec.command("cat", []), "some text", 10000)
+    quick = exec.runWithin(exec.command("cat", []), "some text", 10 * time.second)
     if not says(quick, 0, "some text", ""):
         return false
     for line in ["sleep 60", "exec >&- 2>&-; sleep 60", "while true; do echo; done"]:
         begun = time.ticks()
-        late = exec.runWithin(exec.command("sh", ["-c", line.clone()]), "text", 100)
+        late = exec.runWithin(exec.command("sh", ["-c", line.clone()]), "text", 100 * time.millisecond)
         took = time.ticks() - begun
-        if late is Ok or late.why is not TimedOut or not 90 <= took < 5000:
+        if late is Ok or late.why is not TimedOut or not 90 * time.millisecond <= took < 5 * time.second:
             return false
-    none = exec.runWithin(exec.command("sleep", ["60"]), "", 0)
+    none = exec.runWithin(exec.command("sleep", ["60"]), "", time.zero)
     return none is Err and none.why is TimedOut
 
 impl f(s: Bytes) -> int:

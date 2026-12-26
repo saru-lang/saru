@@ -28,6 +28,7 @@ const pages = `use std.net
 use std.net.http
 use std.net.http.cookiejar
 use std.net.textproto
+use std.time
 
 type Pages(name: Bytes) implements http.Handler
 
@@ -42,8 +43,9 @@ impl Pages:
         if r.path == "/empty":
             return http.Response(204, http.Plain, [], [])
         if r.path == "/new":
-            crumb = cookiejar.Cookie("crumb", self.name.clone(), "", "/", true, false, Some(1766577660000))
-            hs.push(textproto.Header("Set-Cookie", cookiejar.write(crumb, 1766577600000)))
+            now = time.ofUnix(1766577600, time.second)
+            crumb = cookiejar.Cookie("crumb", self.name.clone(), "", "/", true, false, Some(now + time.minute))
+            hs.push(textproto.Header("Set-Cookie", cookiejar.write(crumb, now)))
             hs.push(textproto.Header("X-Own", "one, two"))
             return http.Response(201, http.Other("image/x-own"), hs, "made")
         mut body: Bytes = []
@@ -167,7 +169,7 @@ impl f(s: Bytes) -> Bytes:
                     case None:
                         out.append("no address\n")
         else:
-            _ = time.sleep(100)
+            _ = time.sleep(100 * time.millisecond)
     return out
 `
 

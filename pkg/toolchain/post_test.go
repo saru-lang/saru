@@ -22,6 +22,7 @@ import (
 // postman sends two messages to the port in s, of which the server refuses the
 // first, and says what happened.
 const postman = `use std.net.smtp
+use std.time
 
 fn note(mut out: Bytes, what: Bytes, r: Result[Void, smtp.Problem]):
     ensure true
@@ -61,9 +62,9 @@ impl f(s: Bytes) -> Bytes:
     mut at: Bytes = "localhost:"
     at.append(s[1:])
     if s[0] == 's':
-        talk(mut out, smtp.dialSecure(at, "me.example", 3000))
+        talk(mut out, smtp.dialSecure(at, "me.example", 3 * time.second))
     else:
-        talk(mut out, smtp.dial(at, "me.example", 3000))
+        talk(mut out, smtp.dial(at, "me.example", 3 * time.second))
     return out
 `
 

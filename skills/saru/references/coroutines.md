@@ -86,7 +86,7 @@ The number in `channel[T](n)` is how many messages may lie in it. With 0, a send
 | `out.send(x)` | `Ok`, or `Err(Closed)` when nobody can receive any more |
 | `inbox.receive()` | `Some(x)`, or `None` when the channel is empty and nobody can send any more |
 | `for x in inbox:` | receives until that `None` |
-| `out.send(x, ms)`, `inbox.receive(ms)` | a `Result` that waits so many milliseconds at most, and is `Err(TimedOut)` after that. With 0 it does not wait |
+| `out.send(x, d)`, `inbox.receive(d)` | a `Result` that waits for the [`time.Duration`](programs.md#time) `d` at most, as in `inbox.receive(200 * time.millisecond)`, and is `Err(TimedOut)` after that. With `time.zero` or less it does not wait |
 | `out.clone()`, `inbox.clone()` | the same end for another owner, such as a value that outlives the call. That side is closed when all of them are given up |
 | `out.close()`, `inbox.close()` | gives up an end that a variable owns |
 
@@ -136,7 +136,7 @@ One channel can bring messages of several kinds, if its type is a choice such as
   fn previous(asks: Sender[Ask], id: int) -> Result[int, errors.Problem]:
       reply, back = channel[int](1)
       try asks.send(Ask(id, reply))
-      return back.receive(1000)
+      return back.receive(time.second)
   ```
 
 ### When every coroutine waits

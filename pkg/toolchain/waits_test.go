@@ -20,7 +20,7 @@ import (
 const waits = `
 use std.syscall
 fn nap(i: int, ms: int) -> int:
-    _ = syscall.sleep(ms)
+    _ = syscall.sleep(ms * 1000000)
     return i % 7
 fn naps(n: int, ms: int) -> int:
     begin = syscall.now()
@@ -31,7 +31,7 @@ fn naps(n: int, ms: int) -> int:
     for _ in range(n):
         x = ts.pop().wait()
         sum += x
-    return sum if syscall.now() - begin >= ms else -1
+    return sum if syscall.now() - begin >= ms * 1000000 else -1
 fn echo(port: int, i: int, rounds: int) -> int:
     file = syscall.connect([127, 0, 0, 1], port, 0, 20)
     if file < 0:

@@ -11,7 +11,7 @@ import (
 func TestLanguageExamples(t *testing.T) {
 	t.Parallel()
 	var text []byte
-	for _, name := range []string{"SKILL.md", "references/proofs.md", "references/types.md", "references/coroutines.md"} {
+	for _, name := range []string{"SKILL.md", "references/proofs.md", "references/types.md", "references/coroutines.md", "references/programs.md"} {
 		b, err := os.ReadFile("../../skills/saru/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -55,7 +55,8 @@ fn count(inbox: Receiver[int]) -> int:
 `,
 		},
 		{"a.sa": find("type Settings") + find("type Tree") + find("fn work(settings") + "type Job(id: int)\nfn run(job: Job, by: Settings):\n    pass\n"},
-		{"a.sa": "use std.errors\n" + strings.ReplaceAll(find("  type Ask"), "\n  ", "\n")[2:]},
+		{"a.sa": "use std.time\n" + find("type Entry(value") + "fn work(xs: List[int]):\n    pass\n"},
+		{"a.sa": "use std.errors\nuse std.time\n" + strings.ReplaceAll(find("  type Ask"), "\n  ", "\n")[2:]},
 	} {
 		for _, d := range check(t, files).Diagnostics {
 			t.Error(d)

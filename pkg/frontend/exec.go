@@ -639,7 +639,7 @@ func (c *checker) execMethod(e *core.Expr) {
 			f = c.fn(d, c.solve(e, d.decl, c.targs(e, true), d.Params, e.Args, d.Result, nil, true))
 		}
 		if f != nil {
-			c.offered(e.Pos, t, e.Name)
+			c.offered(e.Pos, t, e.Name, true)
 			if len(f.Params) == 0 || f.Params[0].Name != "self" {
 				core.Fail(e.Pos, "type", "%s has no self; call it as %s.%s(...)", f.Name, f.Self, e.Name)
 			}

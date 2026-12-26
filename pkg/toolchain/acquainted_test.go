@@ -85,10 +85,11 @@ const visiting = `use std.crypto.tls
 use std.crypto.x509
 use std.errors
 use std.net
+use std.time
 fn visit(address: Bytes, by: net.Terms, mut out: Bytes) -> Result[Option[tls.Ticket], errors.Problem]:
     require net.areFit(by)
     ensure true
-    mut line = try net.dialSecureWith(address, by, 10000)
+    mut line = try net.dialSecureWith(address, by, 10 * time.second)
     _ = try line.write("hello")
     mut got: Bytes = []
     for _ in range(1000):

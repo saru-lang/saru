@@ -47,6 +47,7 @@ use std.net
 use std.net.http
 use std.net.http.cookiejar
 use std.strconv
+use std.time
 impl f(port: int, ms: int, web: int) -> int:
     if ms <= 0 or ms > 60000:
         return -1
@@ -55,14 +56,14 @@ impl f(port: int, ms: int, web: int) -> int:
         address = "http://127.0.0.1:".clone()
     strconv.appendInt(mut address, port)
     if web == 0:
-        match net.dialWithin(address, ms):
+        match net.dialWithin(address, ms * time.millisecond):
             case Ok(_):
                 return 0
             case Err(why):
                 return 1 if why is TimedOut else 2
     match http.errand("GET", address, "", ""):
         case Some(e):
-            mut client = http.clientWith(3, ms, 1000, http.Direct, cookiejar.new())
+            mut client = http.clientWith(3, ms * time.millisecond, 1000, http.Direct, cookiejar.new())
             match client.send(e):
                 case Ok(reply):
                     return reply.status
@@ -102,11 +103,12 @@ func TestDialsFromAnAddress(t *testing.T) {
 	t.Parallel()
 	exe := program(t, `use std.net
 use std.strings
+use std.time
 impl f(s: Bytes) -> Bytes:
     lines = strings.split(s, '\n')
     if len(lines) != 2:
         return "?"
-    match net.dialFrom(lines[0], lines[1], 5000):
+    match net.dialFrom(lines[0], lines[1], 5 * time.second):
         case Ok(_):
             return "yes"
         case Err(_):

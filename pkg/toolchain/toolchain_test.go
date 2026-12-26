@@ -1485,7 +1485,7 @@ func TestEndlessModelIsRejected(t *testing.T) {
 // A function that gives nothing is a program that says nothing.
 func TestProgramWithoutAResult(t *testing.T) {
 	t.Parallel()
-	exe := program(t, "use std.time\n\nimpl f(n: int):\n    _ = time.sleep(n)\n", "fn f(n: int):\n    require n > 5\n    ensure true\n", "f")
+	exe := program(t, "use std.time\n\nimpl f(n: int):\n    _ = time.sleep(n * time.millisecond)\n", "fn f(n: int):\n    require n > 5\n    ensure true\n", "f")
 	if out, err := output(t, exe, "7"); out != "" || err != nil {
 		t.Errorf("%q, %v", out, err)
 	}

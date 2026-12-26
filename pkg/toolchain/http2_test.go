@@ -51,9 +51,9 @@ type Whole(n: int) implements http.Handler:
 
     fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
         if r.path == "/slow":
-            _ = time.sleep(500)
+            _ = time.sleep(500 * time.millisecond)
         if r.path == "/deep":
-            _ = time.sleep(deep(1000000000))
+            _ = time.sleep(deep(1000000000) * time.millisecond)
         if r.path == "/none":
             return http.Response(204, http.Plain, [], "")
         return http.Response(200, http.Plain, [], r.body.clone())
@@ -61,7 +61,7 @@ type Pieces(n: int) implements stream.Handler:
     fn serve(self, r: http.Request, client: net.Addr, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
         try talk.begin(http.Response(200, http.Plain, [], ""))
         if r.path == "/deep":
-            _ = time.sleep(deep(1000000000))
+            _ = time.sleep(deep(1000000000) * time.millisecond)
         if r.path == "/broken":
             try talk.write("half")
             return Err(errors.Invalid)
@@ -73,7 +73,7 @@ type Pieces(n: int) implements stream.Handler:
             try talk.write(piece)
 fn run(l: net.Listener, by: tls.Config, pieces: int):
     require tls.isReady(by)
-    limits = http.Limits(2000, 5000, 1000)
+    limits = http.Limits(2 * time.second, 5 * time.second, time.second)
     place = Latest(Share(http.secure(by)))
     if pieces == 1:
         stream.serveSecure(l, place, Pieces(1), limits)

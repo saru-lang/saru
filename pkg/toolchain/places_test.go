@@ -16,6 +16,7 @@ use std.io.fs
 use std.os
 use std.strconv
 use std.strings
+use std.time
 
 fn told(mut out: Bytes, why: errors.Problem):
     ensure true
@@ -49,7 +50,7 @@ fn tell(mut out: Bytes, tree: os.Folder) -> Result[Void, errors.Problem]:
                     out.push(' ')
                     out.append(strconv.intText(about.permissions))
                     out.push(' ')
-                    out.append(strconv.intText(about.changed))
+                    out.append(strconv.intText(time.unix(about.changed, time.microsecond)))
                     out.push(' ')
                     out.append(try tree.read(path))
                 out.push('\n')
@@ -88,7 +89,7 @@ fn change(mut out: Bytes) -> Result[Void, errors.Problem]:
     out.push('\n')
     try file.truncate(8)
     try os.setPermissions("new/places", 0o640)
-    try os.setChanged("new/places", 1234567890123)
+    try os.setChanged("new/places", time.ofUnix(1234567890123456, time.microsecond))
     try os.link("new/places", "new/second")
     try os.symlink("places", "new/link")
     out.append(try os.readLink("new/link"))
@@ -156,7 +157,7 @@ func TestPlaces(t *testing.T) {
 	os.Mkdir(filepath.Join(dir, "empty"), 0o755)
 	os.Symlink("../b", filepath.Join(dir, "a", "to b"))
 	os.Symlink("nowhere", filepath.Join(dir, "broken"))
-	when := time.UnixMilli(1700000000123)
+	when := time.UnixMicro(1700000000123456)
 	os.Chtimes(filepath.Join(dir, "z.txt"), when, when)
 	os.Chmod(filepath.Join(dir, "b", "z.txt"), 0o600)
 
@@ -178,7 +179,7 @@ func TestPlaces(t *testing.T) {
 		default:
 			i, _ := d.Info()
 			b, _ := os.ReadFile(p)
-			fmt.Fprintf(&want, "%s file %d %d %d %s\n", name, i.Size(), i.Mode().Perm(), i.ModTime().UnixMilli(), b)
+			fmt.Fprintf(&want, "%s file %d %d %d %s\n", name, i.Size(), i.Mode().Perm(), i.ModTime().UnixMicro(), b)
 		}
 		return nil
 	})
@@ -193,7 +194,7 @@ func TestPlaces(t *testing.T) {
 		t.Errorf("%v\n%s\nnot\n%s", err, out, want.String())
 	}
 	i, err := os.Stat(filepath.Join(dir, "new", "link"))
-	if err != nil || i.Size() != 8 || i.Mode() != 0o640 || i.ModTime().UnixMilli() != 1234567890123 {
+	if err != nil || i.Size() != 8 || i.Mode() != 0o640 || i.ModTime().UnixMicro() != 1234567890123456 {
 		t.Errorf("the new file is %v, %v", i, err)
 	}
 	if _, err := os.Lstat(filepath.Join(dir, "a")); !os.IsNotExist(err) {

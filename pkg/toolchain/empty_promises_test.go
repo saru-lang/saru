@@ -69,7 +69,7 @@ func TestPromisesThatSayNothing(t *testing.T) {
 	code := func(fields, means, first string) string {
 		return "impl Store:\n" + fields + strings.Replace(strings.Replace(forgetful, "%s", means, 1), "%s", first, 1)
 	}
-	sleeps := "use std.time\n\nimpl answer() -> int:\n    while true:\n        woke = time.sleep(1000)\n        if woke is Ok and woke is Err:\n            return 0\n"
+	sleeps := "use std.time\n\nimpl answer() -> int:\n    while true:\n        woke = time.sleep(time.second)\n        if woke is Ok and woke is Err:\n            return 0\n"
 	for _, c := range []struct{ name, spec, code, refused string }{
 		{"a field that no code holds",
 			spec("items: List[int]"), code("    used: int\n    ghost items: List[int]\n", "self.items", "0, []"), "ghost-field"},
@@ -89,7 +89,7 @@ func TestPromisesThatSayNothing(t *testing.T) {
 			"fn answer() -> int:\n    ensure result == 42 and result == 43\n", sleeps, "never-returns"},
 		{"one that calls such a function",
 			"fn answer() -> int:\n    ensure result == 42\n",
-			"use std.time\n\nimpl answer() -> int:\n    rest()\n    return 0\n\nfn rest():\n    ensure false\n    while true:\n        woke = time.sleep(1000)\n        if woke is Ok and woke is Err:\n            return\n", "never-returns"},
+			"use std.time\n\nimpl answer() -> int:\n    rest()\n    return 0\n\nfn rest():\n    ensure false\n    while true:\n        woke = time.sleep(time.second)\n        if woke is Ok and woke is Err:\n            return\n", "never-returns"},
 		{"one that says it",
 			"fn answer() -> int:\n    ensure false\n", sleeps, ""},
 		{"a require that nothing meets",
@@ -119,7 +119,7 @@ func TestWaitsArePointedOut(t *testing.T) {
 	t.Parallel()
 	r := check(t, map[string]string{
 		"spec.sa": "fn answer() -> int:\n    ensure result == 42\n\nfn other() -> int:\n    ensure result == 1\n",
-		"a.sa":    "use std.time\n\nimpl answer() -> int:\n    return slowly()\n\nfn slowly() -> int:\n    ensure result == 42\n    while true:\n        woke = time.sleep(1000)\n        if woke is Err:\n            return 42\n\nimpl other() -> int:\n    return 1\n",
+		"a.sa":    "use std.time\n\nimpl answer() -> int:\n    return slowly()\n\nfn slowly() -> int:\n    ensure result == 42\n    while true:\n        woke = time.sleep(time.second)\n        if woke is Err:\n            return 42\n\nimpl other() -> int:\n    return 1\n",
 	})
 	if !r.OK || len(r.Waits) != 1 || r.Waits[0].Function != "answer" || r.Waits[0].Loop.Line != 8 {
 		t.Error(r.Diagnostics, r.Waits)

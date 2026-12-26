@@ -56,6 +56,7 @@ use std.net.netip
 use std.net.textproto
 use std.net.url
 use std.strings
+use std.time
 
 type Tells(own: Bytes) implements http.Handler
 
@@ -124,7 +125,7 @@ impl f(s: Bytes):
     match url.parse(parts[2]):
         case Some(to):
             if httputil.isTarget(to):
-                _ = http.listenAndServe[httputil.Proxy](parts[1], httputil.proxyWith(to, parts[0] == "behind", false, 700, 3000000))
+                _ = http.listenAndServe[httputil.Proxy](parts[1], httputil.proxyWith(to, parts[0] == "behind", false, 700 * time.millisecond, 3000000))
         case None:
             pass
 `

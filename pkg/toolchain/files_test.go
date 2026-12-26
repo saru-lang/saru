@@ -28,6 +28,7 @@ use std.net.http.files
 use std.net.http.routes
 use std.net.http.stream
 use std.os
+use std.time
 
 # With a certificate it speaks HTTPS.
 impl f(address: Bytes, root: Bytes, certificate: Bytes, key: Bytes) -> int:
@@ -49,7 +50,7 @@ fn pages(root: Bytes) -> Result[routes.Table, errors.Problem]:
         routes.below("/t/private", routes.Guarded("private", [http.Login("ann", "b")], files.tree(os.Folder(f"{root}/private")))),
         routes.get("/rest/{path...}", routes.Page(rest)),
         routes.below("/rest/private", routes.Guarded("private", [], routes.whole(routes.Page(rest)))),
-        routes.below("/fresh", files.Directory(fresh, 3600))
+        routes.below("/fresh", files.Directory(fresh, time.hour))
     ]))
 
 fn rest(r: http.Request) -> http.Response:

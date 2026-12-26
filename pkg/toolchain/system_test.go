@@ -130,13 +130,13 @@ fn files() -> int:
     same(mut c, r7, -22)
     same(mut c, syscall.symlink("round\0", "d/round\0"), 0)
     same(mut c, sizeOf("d/round\0"), -62)
-    same(mut c, syscall.setTimes("d/f\0", 1000, 1234567890123), 0)
-    same(mut c, syscall.setTimes("none\0", 0, 0), -2)
+    same(mut c, syscall.setChanged("d/f\0", 1234567890, 123456789), 0)
+    same(mut c, syscall.setChanged("none\0", 0, 0), -2)
     about = syscall.about("d/f\0", false)
     same(mut c, about.error, 0)
     same(mut c, about.mode, 33184)
     same(mut c, about.length, 12)
-    holds(mut c, about.changed == 1234567890123)
+    holds(mut c, about.changed == 1234567890 and about.nanos == 123456789)
     same(mut c, syscall.about("none\0", true).error, -2)
     same(mut c, syscall.about("d/link\0", false).mode // 4096, 10)
     follows = syscall.about("d/link\0", true)
@@ -249,7 +249,7 @@ fn connections(port: int, closed: int) -> int:
         events.push(7)
     r11 = syscall.wait(queue, mut events, 0)
     same(mut c, r11, 0)
-    r12 = syscall.wait(queue, mut events, 30)
+    r12 = syscall.wait(queue, mut events, 30000000)
     same(mut c, r12, 0)
     near = syscall.connect([127, 0, 0, 1], port, 0, 1)
     holds(mut c, near > 2)
@@ -260,7 +260,7 @@ fn connections(port: int, closed: int) -> int:
     far = syscall.accept(listener)
     holds(mut c, far > 2)
     holds(mut c, not syscall.blocks(far) and not syscall.blocks(listener))
-    same(mut c, syscall.patience(near), 1000)
+    same(mut c, syscall.patience(near), 1000000000)
     same(mut c, syscall.patience(far), 0)
     same(mut c, syscall.outcome(near), 0)
     same(mut c, syscall.watch(queue, far, 0), 0)
@@ -273,7 +273,7 @@ fn connections(port: int, closed: int) -> int:
     r16 = syscall.read(near, mut got, syscall.most)
     same(mut c, r16, -35)
     same(mut c, syscall.write(near, "hello"), 5)
-    r17 = syscall.wait(queue, mut events, 10000)
+    r17 = syscall.wait(queue, mut events, 10000000000)
     same(mut c, r17, 1)
     same(mut c, events[0], far)
     same(mut c, events[1], 0)
@@ -313,14 +313,14 @@ fn connections(port: int, closed: int) -> int:
             break
         taken = taken + n if taken < 1000000000 else 0
     same(mut c, taken, sent)
-    r20 = syscall.wait(queue, mut events, 10000)
+    r20 = syscall.wait(queue, mut events, 10000000000)
     same(mut c, r20, 1)
     same(mut c, events[0], far)
     same(mut c, events[1], 1)
     r21 = syscall.wait(queue, mut events, 0)
     same(mut c, r21, 0)
     same(mut c, syscall.close(near), 0)
-    r22 = syscall.wait(queue, mut events, 10000)
+    r22 = syscall.wait(queue, mut events, 10000000000)
     same(mut c, r22, 1)
     r23 = syscall.read(far, mut got, syscall.most)
     same(mut c, r23, 0)
@@ -328,12 +328,12 @@ fn connections(port: int, closed: int) -> int:
         last = syscall.write(far, "more")
         if last < 0:
             break
-        _ = syscall.sleep(1)
+        _ = syscall.sleep(1000000)
     same(mut c, last, -32)
     same(mut c, syscall.close(far), 0)
     waiting = syscall.beginConnect([127, 0, 0, 1], closed, 0, 5)
     if waiting >= 0:
-        holds(mut c, syscall.ready(waiting, 1, 1000))
+        holds(mut c, syscall.ready(waiting, 1, 1000000000))
         same(mut c, syscall.outcome(waiting), -61)
         same(mut c, syscall.close(waiting), 0)
     else:
@@ -346,8 +346,8 @@ fn connections(port: int, closed: int) -> int:
     return c.failed
 fn others() -> int:
     mut c = Checks(0, 0)
-    same(mut c, syscall.sleep(20), 0)
-    holds(mut c, 1700000000000 < syscall.now() and syscall.now() < 5000000000000)
+    same(mut c, syscall.sleep(20000000), 0)
+    holds(mut c, 1700000000000000000 < syscall.now() and syscall.now() < 5000000000000000000)
     holds(mut c, syscall.random() != syscall.random())
     holds(mut c, not syscall.ready(-1, 0, 0))
     mut out: Bytes = []
@@ -494,7 +494,7 @@ func TestSystem(t *testing.T) {
 				}
 				if kind == 0 {
 					about, err := os.Stat(filepath.Join(dir, "d/f"))
-					if err != nil || !about.ModTime().Equal(time.UnixMilli(1234567890123)) {
+					if err != nil || !about.ModTime().Equal(time.Unix(1234567890, 123456789)) {
 						t.Errorf("the times of a file: %v, %v", about, err)
 					}
 				}

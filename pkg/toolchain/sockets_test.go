@@ -52,7 +52,7 @@ fn server(limit: int, rest: int) -> int:
         case Ok(l):
             sayPort(l)
             if rest > 0:
-                _ = time.sleep(rest)
+                _ = time.sleep(rest * time.millisecond)
             return serve(l, limit)
         case Err(why):
             say(errors.text(why))
@@ -73,7 +73,7 @@ fn closer(l: net.Listener, asked: Receiver[int]):
 fn talk(take given: net.Conn, limit: int, quit: Sender[int]):
     mut c = given
     if limit > 0:
-        c.setTimeout(limit)
+        c.setTimeout(limit * time.millisecond)
     for data in c:
         if data == "quit":
             _ = quit.send(1)
@@ -211,7 +211,7 @@ fn datagrams(address: Bytes) -> int:
                     if address == "0.0.0.0:0":
                         to = net.Addr([127, 0, 0, 1], to.port)
                     mut got: Bytes = []
-                    a.setReadDeadline(time.now() + 5000)
+                    a.setReadDeadline(time.now() + 5 * time.second)
                     match a.writeTo("hello", to):
                         case Ok:
                             pass
@@ -225,7 +225,7 @@ fn datagrams(address: Bytes) -> int:
                         case Err(why):
                             say(errors.text(why))
                             return -300002
-                    a.setReadDeadline(time.now() + 20)
+                    a.setReadDeadline(time.now() + 20 * time.millisecond)
                     late = a.readFrom(mut got)
                     return t.wait() if late is Err else -300003
                 case Err(_):
@@ -241,7 +241,7 @@ fn posts(address: Bytes) -> int:
             match net.dialPacket(to):
                 case Ok(given):
                     mut a = given
-                    a.setReadDeadline(time.now() + 5000)
+                    a.setReadDeadline(time.now() + 5 * time.second)
                     sent = a.write("hello")
                     mut got: Bytes = []
                     who = a.readFrom(mut got)
@@ -269,7 +269,7 @@ fn shutBetween(ms: int) -> int:
             for given in l:
                 l.shutdown()
                 mut c = given
-                c.setTimeout(ms)
+                c.setTimeout(ms * time.millisecond)
                 for data in c:
                     _ = c.write(data)
                     if n < 100:

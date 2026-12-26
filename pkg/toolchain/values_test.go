@@ -502,11 +502,11 @@ func TestPromisesOfGenericImpls(t *testing.T) {
 	const proof = "proof same(x: int):\n    pass\n"
 	for _, c := range []struct{ name, spec, impl, code, says string }{
 		{"another result each time", "fn pick[T](a: T, b: T) -> r: T:\n    ensure r == a or r == b\n",
-			"use std.time\nimpl pick[T](a: T, b: T) -> T:\n    return a.clone() if time.now() % 2 == 0 else b.clone()\n", "effect", "something else each time"},
+			"use std.time\nimpl pick[T](a: T, b: T) -> T:\n    return a.clone() if time.now().seconds % 2 == 0 else b.clone()\n", "effect", "something else each time"},
 		{"a promise that shows itself", "fn pick[T](a: T, b: T) -> r: int:\n    ensure r == r + 1\n",
 			"impl pick[T](a: T, b: T) -> int:\n    assert pick(1, 1) == pick(1, 1) + 1\n    return 1\n", "unproved", "the assertion"},
 		{"one that keeps a function", "fn pick(f: fn(int) -> int, x: int) -> r: int:\n    ensure r == f(x) or r == x\n",
-			"use std.time\nimpl pick(take f: fn(int) -> int, x: int) -> int:\n    return f(x) if time.now() % 2 == 0 else x\n", "effect", "something else each time"},
+			"use std.time\nimpl pick(take f: fn(int) -> int, x: int) -> int:\n    return f(x) if time.now().seconds % 2 == 0 else x\n", "effect", "something else each time"},
 	} {
 		spec := c.spec + law
 		if c.name == "one that keeps a function" {

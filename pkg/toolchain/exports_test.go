@@ -253,7 +253,7 @@ pub impl twice(n: u32) -> int:
     return 2 * n
 
 pub impl clock() -> int:
-    return time.now()
+    return time.now().seconds
 
 pub impl add(mut xs: List[int], x: int):
     xs.push(x)

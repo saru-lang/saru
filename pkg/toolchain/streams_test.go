@@ -37,7 +37,7 @@ type App(n: int) implements stream.Handler:
             try talk.begin(ok)
             for _ in range(4):
                 try talk.write("tick")
-                try time.sleep(100)
+                try time.sleep(100 * time.millisecond)
             return Ok
         if r.path == "/broken":
             try talk.begin(ok)

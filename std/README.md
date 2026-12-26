@@ -42,7 +42,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `net/smtp` | Sending mail |
 | `net/netip` | Addresses of version 4 and 6, and what their ranges are for |
 | `net/url` | URLs and percent encoding |
-| `time` | The clock, dates, time zones and lengths of time, and their text in any layout. Times count milliseconds, or microseconds where a name says `Micros`, which is what databases keep |
+| `time` | The clock, dates, time zones and lengths of time, and their text in any layout. A `Time` and a `Duration` are types of their own, exact to the nanosecond, which the rest of the library takes and gives |
 | `log` | Lines with a time for the standard error or a file |
 | `log/slog` | The same with fields and groups of them that other programs can read |
 | `log/syslog` | The same for the log of the system, or for a computer that collects lines |

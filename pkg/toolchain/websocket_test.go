@@ -55,8 +55,8 @@ impl Clock:
 
 fn tick(take to: websocket.Speaker) -> int:
     for i in range(3):
-        _ = time.sleep(50)
-        if to.sendWithin(websocket.Text(f"tick {i}"), 1000) is Err:
+        _ = time.sleep(50 * time.millisecond)
+        if to.sendWithin(websocket.Text(f"tick {i}"), time.second) is Err:
             return i
     return 3
 
@@ -65,7 +65,7 @@ type Deaf() implements websocket.Handler
 
 impl Deaf:
     fn talk(self, r: http.Request, client: net.Addr, socket: websocket.Socket):
-        _ = time.sleep(300)
+        _ = time.sleep(300 * time.millisecond)
         mut n = 0
         for _ in socket:
             if n < 1000000:
@@ -100,7 +100,7 @@ impl Asks:
             to = url.parse(place.value)
             if to is Some:
                 if url.isSound(to.value):
-                    done = websocket.visit(to.value, Ask(told), 5000)
+                    done = websocket.visit(to.value, Ask(told), 5 * time.second)
                     for text in heard:
                         all_.append(text)
                         all_.push(' ')
@@ -112,8 +112,8 @@ impl Asks:
 fn site() -> routes.Table:
     return routes.table([
         routes.Route("GET", "/echo", websocket.on(Echo())),
-        routes.Route("GET", "/small", websocket.Upgrade(Echo(), ["https://friend.example"], ["b", "a"], 1000, 1000)),
-        routes.Route("GET", "/clock/{name}", websocket.Upgrade(Clock(), ["https://friend.example"], ["b", "a"], 1000, 5000)),
+        routes.Route("GET", "/small", websocket.Upgrade(Echo(), ["https://friend.example"], ["b", "a"], 1000, time.second)),
+        routes.Route("GET", "/clock/{name}", websocket.Upgrade(Clock(), ["https://friend.example"], ["b", "a"], 1000, 5 * time.second)),
         routes.Route("GET", "/deaf", websocket.on(Deaf())),
         routes.get("/ask", Asks())
     ])

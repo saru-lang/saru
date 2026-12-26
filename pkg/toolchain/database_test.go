@@ -26,7 +26,7 @@ impl Fake:
     left: int
     ghost said: List[driver.Step]
 
-    fn connect(address: Bytes, ms: int) -> Result[Fake, driver.Problem]:
+    fn connect(address: Bytes, limit: time.Duration) -> Result[Fake, driver.Problem]:
         if address != "here":
             return Err(driver.Lost(errors.UnknownHost, None))
         return Ok(Fake(0, false, 0, []))
@@ -70,9 +70,9 @@ impl Fake:
         if command == "wrong":
             return Err(driver.Rejected("42601", "no such word"))
         if command == "deep":
-            _ = time.sleep(deep(1000000000))
+            _ = time.sleep(deep(1000000000) * time.millisecond)
         if command == "slow":
-            _ = time.sleep(20)
+            _ = time.sleep(20 * time.millisecond)
         if self.count < 1000000:
             self.count += 1
         return Ok(driver.Done(self.count, Some(1) if self.open else None))
@@ -154,7 +154,7 @@ fn one(p: sql.Pool[Fake], command: Bytes) -> int:
             return 0
 
 impl f(s: Bytes) -> Bytes:
-    p: sql.Pool[Fake] = sql.Pool.new(s, sql.Limits(3, 300, 300, 60000, 60000))
+    p: sql.Pool[Fake] = sql.Pool.new(s, sql.Limits(3, 300 * time.millisecond, 300 * time.millisecond, time.minute, time.minute))
     mut out: Bytes = []
     out.append(told(p.exec("a", [])))
     out.append(told(p.exec("b", [])))
@@ -234,6 +234,7 @@ use std.database.sql
 use std.database.sql.driver
 use std.errors
 use std.os
+use std.time
 
 type Wordy(rows: int, wrong: bool, gone: bool, open: bool, ghost said: List[driver.Step]) implements driver.Conn:
     fn steps(self) -> List[driver.Step]:
@@ -246,8 +247,8 @@ impl Wordy:
     open: bool
     ghost said: List[driver.Step]
 
-    fn connect(address: Bytes, ms: int) -> Result[Wordy, driver.Problem]:
-        say(f"connect({ms})")
+    fn connect(address: Bytes, limit: time.Duration) -> Result[Wordy, driver.Problem]:
+        say(f"connect({time.formatDuration(limit)})")
         return Ok(Wordy(0, false, false, false, []))
 
     fn query(mut self, command: Bytes, args: List[driver.Value]) -> Result[List[Bytes], driver.Problem]:
@@ -349,7 +350,7 @@ fn part(name: Bytes):
     say(f"\n{name}:")
 
 impl f(s: Bytes) -> Bytes:
-    p: sql.Pool[Wordy] = sql.Pool.new(s, sql.Limits(1, 20, 7000, 60000, 60000))
+    p: sql.Pool[Wordy] = sql.Pool.new(s, sql.Limits(1, 20 * time.millisecond, 7 * time.second, time.minute, time.minute))
     part("ok")
     say(code(p.first("good", [])))
     say(code(p.rows("good", [], 9)))
@@ -413,13 +414,13 @@ func TestWhatADriverIsAsked(t *testing.T) {
 	}
 	got, err := output(t, exe, file)
 	want := `
-ok: connect(7000) good finish reset ok alive? good reset ok
+ok: connect(7s) good finish reset ok alive? good reset ok
 refused: alive? refused finish reset 23503 alive? refused finish reset 23503 alive? refused finish reset 23503 alive? refused reset 23503 alive? refused finish reset 23503
 records: alive? refused finish 23503 reset
 commit: alive? commit 40001 reset
-gone: alive? leave reset ok alive? close connect(7000) again reset ok
+gone: alive? leave reset ok alive? close connect(7s) again reset ok
 rollback: alive? rollback reset close
-busy: connect(7000) busy ok
+busy: connect(7s) busy ok
 end: reset close`
 	if got = strings.TrimSpace(strings.ReplaceAll(got, " \n", "\n")); err != nil || got != strings.TrimSpace(want) {
 		t.Errorf("got %s\n%v", got, err)
