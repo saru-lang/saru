@@ -18,7 +18,7 @@ var (
 	float    = &core.Type{Kind: core.Float}
 	octet    = &core.Type{Kind: core.U8}
 	nothing  = &core.Type{Kind: core.Unit}
-	text     = &core.Type{Kind: core.List, Elem: integer}
+	text     = &core.Type{Kind: core.List, Elem: octet.Logic()}
 	ownBytes = &core.Type{Kind: core.Vec, Elem: octet}
 	peekText = &core.Type{Kind: core.Slice, Elem: octet}
 )
@@ -70,9 +70,10 @@ type checker struct {
 	standing   map[string]standing // the structs that say what they stand for
 	proofOnly  map[string]bool     // what interfaces promise for proofs alone
 	gathers    map[string]string
-	brief      map[string]bool   // the defs of nameless functions
-	spelled    int               // how many of their calls were spelled out
-	mixes      map[string]*mixed // the interfaces that are types of values
+	listing    map[parameter]bool // what lists found
+	brief      map[string]bool    // the defs of nameless functions
+	spelled    int                // how many of their calls were spelled out
+	mixes      map[string]*mixed  // the interfaces that are types of values
 	mixing     []*mixed
 	compared   []comparison
 	modelling  map[string]bool       // the structs whose meaning is being worked out
@@ -90,6 +91,8 @@ type checker struct {
 	at context
 	// here is the last place at which a name was looked up.
 	here core.Pos
+	// caller is the call that the type arguments at hand come from.
+	caller core.Pos
 	// owner is the type whose methods may see its private fields.
 	owner string
 	// inner takes note that the code at hand sees private fields.
@@ -192,6 +195,8 @@ func (c *checker) fnName(t *fnDecl, args []*core.Type) string {
 }
 
 func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
+	from := c.asking(t.Pos)
+	args = c.unmarked(t, t.mod, t.params, typesOf(t.Params, t.Result), args)
 	name := c.fnName(t, args)
 	if f := c.prog.Fn(name); f != nil {
 		return f
@@ -215,7 +220,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 		}
 	}
 	c.in(t.decl.context(args), func() {
-		c.bounds(t.Pos, t.params, args, c.at)
+		c.bounds(from, t.params, args, c.at)
 		c.signature(f, t)
 		if !t.Proof && !t.nameless {
 			for i, q := range c.asks(t) {
@@ -1686,6 +1691,7 @@ func (c *checker) constructor(e *core.Expr, want *core.Type, machine bool) bool 
 	args := c.wanted(e, v.of, want)
 	if args == nil {
 		args = c.solve(e, decl{mod: from.mod, params: v.of.params, pos: e.Pos}, c.targs(e, machine), fields, e.Args, self, want, machine)
+		c.caller = core.Pos{} // instance is given the place
 	}
 	for _, f := range fields {
 		c.visible(e, v.of, f)

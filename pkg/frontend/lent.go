@@ -16,10 +16,8 @@ import (
 // The methods are functions with the full name of the type ahead, as those of a
 // declared type are, so nothing after the checker knows of this.
 //
-// Promises know a list of whole numbers and a text as one type. So what a list is
-// given must never be used for one whose elements stand for whole numbers, or code
-// and promises could mean different methods by one name. Code is refused such a
-// list, and generic code one of any T, because T may be a whole number.
+// A claim of a List[T] is proved once for all T. So these methods must be those of
+// the list for every T that is ever given, and u8 cannot be one, as octets.go shows.
 
 const listWord = "List"
 
@@ -107,8 +105,8 @@ func (c *checker) lends(t *core.Type, want *interfaceDecl) (*typeDecl, []*core.T
 		if m := c.made[t.Name]; m.of != nil {
 			name, args = m.of.name, m.args
 		}
-	case t.IsSeq() || t.Kind == core.List:
-		if name = methodsOf(t, t.Kind != core.List); name == "" && !c.numbers(t.Elem) && !c.anyType(t.Elem) {
+	case t.IsSeq():
+		if name = methodsOf(t, t.Kind != core.List); name == "" {
 			name, args = listWord, []*core.Type{t.Elem}
 		}
 	default:
@@ -139,38 +137,12 @@ func (c *checker) lends(t *core.Type, want *interfaceDecl) (*typeDecl, []*core.T
 // ownerOf gives the name that a method of a type without a declaration goes by, and
 // the type arguments.
 func (c *checker) ownerOf(t *core.Type, method string, machine bool) (string, []*core.Type) {
-	if n := methodsOf(t, machine); n != "" || !t.IsSeq() && t.Kind != core.List {
+	if n := methodsOf(t, machine); n != "" || !t.IsSeq() {
 		return n, nil
 	}
-	full, mod := listWord+"."+method, (*module)(nil)
-	if f := c.fns[full]; f != nil {
-		mod = f.mod
-	} else if d := c.defs[full]; d != nil {
-		mod = d.mod
-	}
-	if mod == nil || c.numbers(t.Elem) || c.anyType(t.Elem) && mod != c.at.mod {
+	// A type that stands for another one is that one in promises.
+	if full := listWord + "." + method; c.fns[full] == nil && c.defs[full] == nil || !core.Same(c.stands(t), t.Logic()) {
 		return "", nil
 	}
 	return listWord, []*core.Type{t.Elem}
-}
-
-// numbers says that promises know a value of type t as a whole number.
-func (c *checker) numbers(t *core.Type) bool { return c.stands(t).Kind == core.Int }
-
-func (c *checker) anyType(t *core.Type) bool {
-	d := c.prog.Type(t.Name)
-	return t.Kind == core.Named && d != nil && d.Opaque && !d.Mixed
-}
-
-// unlikeText refuses a list of whole numbers where a type has to implement an
-// interface: what promises would say there is of a text.
-func unlikeText(pos core.Pos, t *core.Type) {
-	if t.IsSeq() && t.Elem.IsInt() && t.Elem.Kind != core.U8 {
-		core.Fail(pos, "type", "%s is the same as Bytes in promises, so it cannot implement an interface by itself; put it into a field of a type that does", t)
-	}
-	for _, a := range slices.Concat(t.Args, []*core.Type{t.Elem}) {
-		if a != nil {
-			unlikeText(pos, a)
-		}
-	}
 }

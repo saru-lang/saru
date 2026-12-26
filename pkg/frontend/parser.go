@@ -432,7 +432,7 @@ func meant(t *core.Type) *core.Type {
 	case t == nil:
 		return nil
 	case t.IsInt():
-		return integer
+		return t.Logic()
 	case t.Kind == core.Lent:
 		return meant(t.Elem)
 	case t.IsSeq():
@@ -1189,8 +1189,12 @@ func (p *parser) law() {
 			}
 		default:
 			n := p.fresh()
+			s := &core.Stmt{Pos: n.pos, Name: n.text}
+			if p.accept(":") {
+				s.Type = p.typ()
+			}
 			p.expect("=")
-			named = append(named, node(core.LetIn, n.pos, p.expr(), nil))
+			named = append(named, letting(s, p.expr(), nil))
 			named[len(named)-1].Name = n.text
 			p.know(n, false)
 		}
@@ -1411,7 +1415,7 @@ func pure(b []*core.Stmt) *core.Expr {
 			return s.Expr
 		}
 	case core.Let:
-		if s.Mut || s.Ghost || s.Type != nil {
+		if s.Mut || s.Ghost || s.Type != nil && !promising(s.Pos) {
 			return nil
 		}
 		if then := pure(rest); then != nil {
@@ -1457,6 +1461,9 @@ func pure(b []*core.Stmt) *core.Expr {
 func letting(s *core.Stmt, e, then *core.Expr) *core.Expr {
 	out := node(core.LetIn, s.Pos, e, then)
 	out.Name, out.Index = s.Name, s.Parts
+	if s.Type != nil {
+		out.Targs = []*core.Type{meant(s.Type)}
+	}
 	return out
 }
 

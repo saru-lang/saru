@@ -253,7 +253,10 @@ func (c *checker) goesOver(e *core.Expr, want *core.Type) *core.Expr {
 			elem = want.Elem
 		}
 		e.Args[last] = c.value(e.Args[last], elem)
-		e.Type = &core.Type{Kind: core.Vec, Elem: e.Args[last].Type}
+		if elem == nil || !elem.IsInt() { // a number has room in a wider one as it is
+			elem = e.Args[last].Type
+		}
+		e.Type = &core.Type{Kind: core.Vec, Elem: elem}
 	})
 	if e.Kind == core.Each {
 		if t := e.Args[last].Type; c.prog.Views(t) {

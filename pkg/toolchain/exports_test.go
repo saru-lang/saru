@@ -164,7 +164,8 @@ func TestImplAdmitsWhatIsPromised(t *testing.T) {
 		{"a list", "xs: List[int]", "", "xs: List[u16]", "unproved"},
 		{"a list that a require allows", "xs: List[int]", "    require all(0 <= x < 65536 for x in xs)\n", "xs: List[u16]", ""},
 		{"bytes", "xs: Bytes", "", "xs: Bytes", ""},
-		{"a list in a list", "xs: List[List[int]]", "", "xs: List[Bytes]", "unproved"},
+		{"a list in a list", "xs: List[List[int]]", "", "xs: List[List[u16]]", "unproved"},
+		{"a text for numbers", "xs: List[List[int]]", "", "xs: List[Bytes]", "signature"},
 		{"a case", "n: Option[int]", "", "n: Option[u8]", "signature"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

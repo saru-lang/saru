@@ -89,6 +89,12 @@ func (c *checker) functionsOf(pos core.Pos, args []*core.Type, means *mixed) *mi
 	}
 	of := calledBy(name, s, c.at.mod)
 	of.pos = pos
+	args = slices.Clone(args)
+	for i, a := range args {
+		if a.Octet { // the name says int, so the next one may have no mark
+			args[i] = integer
+		}
+	}
 	m := &mixed{of: of, t: &core.Type{Kind: core.Named, Name: name, Args: args}, means: means,
 		decl: &core.TypeDecl{Pos: pos, Name: name, Opaque: true, Owned: true, Mixed: true, Speaks: args}}
 	if means == nil {
