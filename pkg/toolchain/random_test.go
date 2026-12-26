@@ -313,6 +313,8 @@ fn keyIf(on: bool) -> Bytes:
     if on:
         return "key".clone()
     return "desc".clone()
+fn ints(take xs: List[int]) -> List[int]:
+    return xs
 fn half(n: int) -> int:
     return (n >> 7 | (n << 25) % 0x100000000) % 0x100000000
 `)
@@ -658,7 +660,7 @@ func (g *random) chosen(depth int) {
 		return g.value(v.kind, 1)
 	}
 	a := g.fresh()
-	g.line(depth, v.name+" = match "+s.name+":")
+	g.line(depth, v.name+": "+v.kind+" = match "+s.name+":")
 	g.line(depth+1, fmt.Sprintf("case Line(%d | %d, _): %s", g.Intn(3), 3+g.Intn(3), leaves()))
 	g.line(depth+1, "case Line("+a+", _) if "+a+pickOf(g, " < ", " == ")+fmt.Sprint(pickOf(g, randomLiterals...))+": "+leaves())
 	g.line(depth+1, "case Dot:")
@@ -950,7 +952,13 @@ func (g *random) value(kind string, depth int) string {
 		}
 	}
 	if kinds := partsOf(kind); kinds != nil {
-		return "(" + strings.Join(g.several(kinds), ", ") + ")"
+		of := g.several(kinds)
+		for i, k := range kinds {
+			if k == "List[int]" { // and not one of bytes, which its elements may be
+				of[i] = "ints(" + of[i] + ")"
+			}
+		}
+		return "(" + strings.Join(of, ", ") + ")"
 	}
 	old, ok := g.some(kind, false)
 	ok = ok && g.Intn(2) == 0

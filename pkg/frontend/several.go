@@ -160,7 +160,7 @@ func (p *parser) takeApart() []*core.Stmt {
 		}
 	}
 	p.expect("=")
-	if p.is(channelWord) && p.ahead(1).text == "[" {
+	if next := p.ahead(1).text; p.is(channelWord) && (next == "[" || next == "(") {
 		if len(to) != 2 || to[0].mut || to[1].mut {
 			core.Fail(from.pos, "syntax", "two names are for the ends of a channel, as in out, inbox = channel[int](16)")
 		}
