@@ -143,7 +143,7 @@ func (m *module) fnNamed(name string) (out *fnDecl) {
 // has says whether the program gives a type any of the functions itself.
 func (m *module) has(d *typeDecl, a *asked) bool {
 	for _, n := range []string{a.write, a.read, a.sure, a.held} {
-		if n != "" && m.fnNamed(d.Name+"."+n) != nil {
+		if f := m.fnNamed(d.Name + "." + n); n != "" && f != nil && f.Pos.Made == 0 {
 			return true
 		}
 	}

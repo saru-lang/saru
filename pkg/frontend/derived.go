@@ -39,11 +39,11 @@ func (w *deriver) fail(step, why string) string {
 }
 
 func (w *deriver) field(name string) string {
-	return fmt.Sprintf("%s.Field(%s)", w.enc(), quoted1(name))
+	return fmt.Sprintf("%s.Field(%s)", w.enc(), inQuotes(name))
 }
 
-// quoted1 writes a text as a program has it.
-func quoted1(s string) string {
+// inQuotes writes a text as a program has it.
+func inQuotes(s string) string {
 	var b strings.Builder
 	b.WriteByte('"')
 	for i := range len(s) {
@@ -595,10 +595,10 @@ func (w *deriver) whole() {
 			each(b, func(depth, i int, v kept, x func(keptField) string) {
 				made := w.record(part, i, v, records[i], x)
 				if choice {
-					made = fmt.Sprintf("%s.ofCase(%s%s)", F, quoted1(v.said), w.caseOf(made))
+					made = fmt.Sprintf("%s.ofCase(%s%s)", F, inQuotes(v.said), w.caseOf(made))
 				}
 				if w.a.read == "" && !choice && w.a.form.method("ofType") != nil {
-					made = fmt.Sprintf("%s.ofType(%s, %s)", F, quoted1(v.said), made)
+					made = fmt.Sprintf("%s.ofType(%s, %s)", F, inQuotes(v.said), made)
 				}
 				w.put(b, depth+1, "return %s", made)
 			})
@@ -719,7 +719,7 @@ func (w *deriver) fields(i int, v kept, of form) {
 	p := *w.partsOf(of)
 	var names []string
 	for _, f := range v.fields {
-		names = append(names, quoted1(f.said))
+		names = append(names, inQuotes(f.said))
 	}
 	w.put(spec, 0, "fn names%s'%d() -> List[Bytes]:", w.mark, i)
 	w.put(spec, 1, "return [%s]", strings.Join(names, ", "))
@@ -738,7 +738,7 @@ func (w *deriver) fields(i int, v kept, of form) {
 			b := &bs[part]
 			w.put(b, 0, "%s at%s'%d'%d%s(v': %s) -> Result[%s, %s.Mismatch]:", firsts[part], w.mark, i, j, w.params, w.form(of), w.typed(s, part), w.enc())
 			w.put(b, 1, "decreases size(v'), 0")
-			w.put(b, 1, "p' = try v'.part(%s) else why': Err(%s.Mismatch([%s], why'))", quoted1(f.said), w.enc(), step)
+			w.put(b, 1, "p' = try v'.part(%s) else why': Err(%s.Mismatch([%s], why'))", inQuotes(f.said), w.enc(), step)
 			if s.kind == maybeShape {
 				w.put(b, 1, "w' = try p' else Ok(None)")
 				if p.method("isNone") != nil {
@@ -786,7 +786,7 @@ func (w *deriver) readFields(b *strings.Builder, depth, i int, v kept, from, ste
 func (w *deriver) readCase(b *strings.Builder, part int, vs []kept, sound string) {
 	w.put(b, 2, "name'' = try %s.caseName() else %s", w.a.param, w.fail("", w.unlike("one of its cases")))
 	for i, v := range vs {
-		w.put(b, 2, "if name'' == %s:", quoted1(v.said))
+		w.put(b, 2, "if name'' == %s:", inQuotes(v.said))
 		if len(v.fields) == 0 {
 			w.put(b, 3, "return Ok(%s)", v.name)
 			continue
@@ -807,7 +807,7 @@ func (w *deriver) readCase(b *strings.Builder, part int, vs []kept, sound string
 // shown writes the proof that one variant comes back.
 func (w *deriver) shown(b *strings.Builder, depth, i int, v kept, of *form, x func(keptField) string) {
 	if !w.d.Struct {
-		w.put(b, depth, "assert v''.caseName() == Some(%s)", quoted1(v.said))
+		w.put(b, depth, "assert v''.caseName() == Some(%s)", inQuotes(v.said))
 	}
 	if of == nil {
 		return
@@ -864,7 +864,7 @@ func (w *deriver) found(i int, v kept, of form) {
 		w.put(b, 1, "apart%s'%d()", w.mark, i)
 		w.put(b, 1, "v' = %s.ofRecord(%s, parts')", w.form(of), names)
 		w.put(b, 1, "assert v'.part(%s[%d]) == Ok(parts'[%d])", names, j, j)
-		w.put(b, 1, "assert v'.part(%s) == Ok(%s)", quoted1(f.said), part)
+		w.put(b, 1, "assert v'.part(%s) == Ok(%s)", inQuotes(f.said), part)
 	}
 }
 
