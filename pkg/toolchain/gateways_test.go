@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -192,6 +193,44 @@ func TestGateways(t *testing.T) {
 	t.Run("scripts", func(t *testing.T) { scripts(t, exe) })
 	t.Run("programs", func(t *testing.T) { programs(t, exe) })
 	t.Run("proxy", func(t *testing.T) { proxies(t, exe) })
+	t.Run("closing", func(t *testing.T) { closings(t, exe) })
+}
+
+// closings opens connections and closes them in every way ahead of each request, whose
+// connection then gets the number that one of those had in the server. The server has
+// nobody to hand the request to, and says so.
+func closings(t *testing.T, exe string) {
+	address := gateway(t, exe, "front", "http://127.0.0.1:"+freePort(t))
+	var all sync.WaitGroup
+	for range 8 {
+		all.Go(func() {
+			for i := range 40 {
+				c, err := net.Dial("tcp", address)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				switch i % 4 {
+				case 1:
+					c.(*net.TCPConn).SetLinger(0) // so that it is reset
+				case 2:
+					io.WriteString(c, "GET / HTTP/1.1\r\nHo")
+				case 3:
+					io.WriteString(c, "GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+				}
+				c.Close()
+				a, err := (&http.Transport{DisableKeepAlives: true}).RoundTrip(httptest.NewRequest("GET", "http://"+address+"/", nil))
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if a.Body.Close(); a.StatusCode != 502 {
+					t.Error(a.Status)
+				}
+			}
+		})
+	}
+	all.Wait()
 }
 
 func scripts(t *testing.T, exe string) {

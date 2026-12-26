@@ -1,6 +1,7 @@
 package toolchain
 
 import (
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -8,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -435,14 +437,20 @@ var ports atomic.Int32
 
 func init() { ports.Store(int32(os.Getpid() % 12000)) }
 
-// freePort gives a port that no other test gets.
+// freePort gives a port that no other test gets. It never listens there itself: a
+// program that another test starts at that moment has a copy of the listener until
+// it runs, and for so long the system takes connections that nobody answers and
+// then resets them, as if the server under test had done so.
 func freePort(t *testing.T) string {
 	t.Helper()
 	for range 12000 {
 		port := strconv.Itoa(20000 + int(ports.Add(1))%12000)
-		if l, err := net.Listen("tcp", "127.0.0.1:"+port); err == nil {
-			l.Close()
+		c, err := net.Dial("tcp", "127.0.0.1:"+port)
+		if errors.Is(err, syscall.ECONNREFUSED) {
 			return port
+		}
+		if err == nil {
+			c.Close()
 		}
 	}
 	t.Fatal("no port is free")
