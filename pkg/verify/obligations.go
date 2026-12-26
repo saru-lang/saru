@@ -46,7 +46,7 @@ func claims(prog *core.Program, stdProved bool) ([]*Obligation, []*doubt) {
 	}
 	g.skip = false
 	rests := g.rests()
-	early, humble := g.early(), g.humble(rests)
+	early, humble := g.shielded(rests)
 	plain, blind := g.env, g.blind(rests)
 	told := map[bool]map[string]*kernel.Env{false: {}, true: {}}
 	for _, f := range prog.Fns {
@@ -120,19 +120,31 @@ func (g *gen) told(module string, may func(*core.Spec) bool) *kernel.Env {
 	return out
 }
 
-// early finds the proofs of such laws and all that they use. These cannot
+// shielded finds the proofs that some of what is known is kept away from.
+func (g *gen) shielded(rests map[string]bool) (early, humble map[core.Pos]bool) {
+	g.about(func(_ *core.Spec, f *core.Fn) { g.laws = append(g.laws, f.Pos) })
+	for _, f := range g.prog.Fns {
+		if f.Implements != nil && f.Implements.Steady {
+			g.carried = append(g.carried, f.Pos)
+		}
+	}
+	g.early, g.humble = g.proofsOfLaws(), g.carriers(rests)
+	return g.early, g.humble
+}
+
+// proofsOfLaws finds the proofs of such laws and all that they use. These cannot
 // rest on the laws.
-func (g *gen) early() map[core.Pos]bool {
+func (g *gen) proofsOfLaws() map[core.Pos]bool {
 	var by []*core.Fn
 	g.about(func(_ *core.Spec, f *core.Fn) { by = append(by, f) })
 	return g.used(by)
 }
 
-// humble finds what carries out the functions without a body and all that this uses.
+// carriers finds what carries out the functions without a body and all that this uses.
 // These cannot rest on what is promised of functions without a body, because that such
 // functions exist follows from them. Nor can the proofs of the laws that these
 // may use, which are those for a def that does not rest on functions without a body.
-func (g *gen) humble(rests map[string]bool) map[core.Pos]bool {
+func (g *gen) carriers(rests map[string]bool) map[core.Pos]bool {
 	if len(rests) == 0 {
 		return nil
 	}

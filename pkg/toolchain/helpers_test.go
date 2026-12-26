@@ -1,0 +1,170 @@
+package toolchain
+
+import (
+	"strings"
+	"testing"
+)
+
+// A claim that fails without them uses lemmas that no step calls.
+func TestLemmasAreFound(t *testing.T) {
+	t.Parallel()
+	for name, code := range map[string]string{
+		"twice": `
+lemma joined(a: List[int], b: List[int]):
+    ensure total(a + b) == total(a) + total(b)
+    decreases len(a)
+    if len(a) > 0:
+        assert (a + b)[1:] == a[1:] + b
+        joined(a[1:], b)
+
+lemma three(a: List[int], b: List[int], c: List[int]):
+    ensure total(a + b + c) == total(a) + total(b) + total(c)
+    pass
+`,
+		"with what it requires": `
+lemma grows(n: int, k: int):
+    require 0 <= n <= k
+    ensure power(n) <= power(k)
+    decreases k
+    pass
+
+lemma below(n: int, k: int):
+    require 0 <= n < k and power(k) < 100
+    ensure power(n + 1) < 100
+    pass
+`,
+		"inside an induction": `
+lemma joined(a: List[int], b: List[int]):
+    ensure total(a + b) == total(a) + total(b)
+    decreases len(a)
+    if len(a) > 0:
+        assert (a + b)[1:] == a[1:] + b
+        joined(a[1:], b)
+
+fn doubled(n: int, xs: List[int]) -> List[int]:
+    decreases n
+    return [] if n <= 0 else doubled(n - 1, xs) + (xs + xs)
+
+lemma sums(n: int, xs: List[int]):
+    require total(xs) >= 0
+    ensure total(doubled(n, xs)) >= 0
+    decreases n
+    pass
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			files := map[string]string{"spec.sa": counting, "a.sa": code}
+			for _, d := range check(t, files).Diagnostics {
+				t.Errorf("%s\n goal %s\n facts %s", d, d.Goal, strings.Join(d.Facts, "\n  "))
+			}
+			if again := check(t, files); again.Reused != again.Proved {
+				t.Errorf("another check proves %d claims anew", again.Proved-again.Reused)
+			}
+		})
+	}
+}
+
+// Each of these is false, and its lemmas prove each other if the order of them is
+// not kept. All of them say of a def what it takes an induction to refute.
+func TestLemmasThatWouldProveEachOther(t *testing.T) {
+	t.Parallel()
+	for name, code := range circles {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			files := map[string]string{"spec.sa": counting, "a.sa": code}
+			// Another check finds the proofs of the first one.
+			for range 2 {
+				r := check(t, files)
+				if len(r.Diagnostics) == 0 {
+					t.Fatal("it was proved")
+				}
+				for _, d := range r.Diagnostics {
+					if d.Code != "unproved" {
+						t.Errorf("another reason than the lemmas: %s", d)
+					}
+				}
+			}
+		})
+	}
+}
+
+// says gives a lemma that is false for each n.
+func says(name, body string) string {
+	return "\nlemma " + name + "(n: int):\n    ensure down(n) == 1\n    " + body + "\n"
+}
+
+var circles = map[string]string{
+	"one":                      says("a", "pass"),
+	"two":                      says("a", "pass") + says("b", "pass"),
+	"three":                    says("a", "pass") + says("b", "pass") + says("c", "pass"),
+	"a call of a later one":    says("a", "b(n)") + says("b", "pass"),
+	"a call of the first":      says("a", "pass") + says("b", "a(n)"),
+	"a call of the last":       says("a", "c(n)") + says("b", "pass") + says("c", "pass"),
+	"an induction":             says("a", "decreases n\n    pass") + says("b", "pass"),
+	"two inductions":           says("a", "decreases n\n    pass") + says("b", "decreases n\n    pass"),
+	"an induction with a call": says("a", "decreases n\n    b(n)") + says("b", "decreases n\n    pass"),
+	"two that call each other": says("a", "decreases n\n    if n > 0:\n        b(n - 1)") +
+		says("b", "decreases n\n    if n > 0:\n        a(n - 1)") + says("c", "pass"),
+	// b comes first by itself, and only that it calls a puts it behind a.
+	"a call for one type": says("b", "a(1, n)") + "\nlemma a[T](x: T, n: int):\n    ensure down(n) == 1\n    pass\n",
+	// a calls b on paper only, and b calls a.
+	"a call that is never made": says("a", "decreases 0, 0\n    if n != n:\n        b(n)") + says("b", "decreases 0, 1\n    a(n)"),
+}
+
+// What a law for a function says is known to every proof but those that it rests
+// on, and so is what is promised of a function without a body.
+func TestPromisesDoNotProveThemselves(t *testing.T) {
+	t.Parallel()
+	for name, files := range map[string]map[string]string{
+		"a law": {
+			"spec.sa": counting + "\nlaw one(n: int) for down:\n    ensure down(n) == 1\n",
+			"a.sa":    says("a", "pass") + "\nproof one(n: int):\n    pass\n",
+		},
+		"no body": {
+			"spec.sa": counting + "\nfn some(n: int) -> r: int:\n    require 0 <= n <= 100\n    ensure down(n) == 1\n\nfn uses(n: int) -> r: int:\n    require 0 <= n <= 100\n    ensure r == some(n)\n",
+			"a.sa":    "\nlemma a(n: int):\n    require 0 <= n <= 100\n    ensure down(n) == 1 or some(n) == some(n) + 1\n    pass\n\nimpl some(n: int) -> int:\n    return 0\n\nimpl uses(n: int) -> int:\n    return some(n)\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := check(t, files)
+			if len(r.Diagnostics) == 0 {
+				t.Fatal("it was proved")
+			}
+			for _, d := range r.Diagnostics {
+				if d.Code != "unproved" {
+					t.Errorf("another reason than the promise: %s", d)
+				}
+			}
+		})
+	}
+}
+
+// A proof that was kept rests on lemmas that may come later after an edit.
+func TestKeptProofsKeepToTheOrder(t *testing.T) {
+	t.Setenv("SARU_CACHE", t.TempDir())
+	const (
+		first  = "\nlemma first(n: int):\n    require n >= 0\n    ensure down(n) == 0\n    decreases n\n    if n > 0:\n        first(n - 1)\n"
+		second = "\nlemma second(n: int):\n    require n >= 0\n    ensure down(n) == 0\n    %s\n"
+	)
+	// Another lemma may always be used, so that the proof is looked at again.
+	const other = "\nlemma other(n: int):\n    ensure power(n) >= 1\n    decreases n\n    pass\n"
+	put := func(a, b string) map[string]string {
+		return map[string]string{"spec.sa": counting, "a.sa": other + a + b}
+	}
+	if r := check(t, put(first, strings.Replace(second, "%s", "pass", 1))); len(r.Diagnostics) > 0 {
+		t.Fatal(r.Diagnostics)
+	}
+	// Now the first one calls the second, whose proof was kept with the first.
+	calls := "\nlemma first(n: int):\n    require n >= 0\n    ensure down(n) == 0\n    second(n)\n"
+	r := check(t, put(calls, strings.Replace(second, "%s", "pass", 1)))
+	if len(r.Diagnostics) != 1 || r.Diagnostics[0].Function != "second" {
+		t.Errorf("the two prove each other: %v", r.Diagnostics)
+	}
+	// And here they stand the other way round.
+	r = check(t, put(strings.Replace(second, "%s", "pass", 1), "\nlemma first(n: int):\n    require n >= 0\n    ensure down(n) == 0\n    pass\n"))
+	if len(r.Diagnostics) == 0 {
+		t.Error("the two prove each other")
+	}
+}

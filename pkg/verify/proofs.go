@@ -76,7 +76,7 @@ func (l *library) want(todo []*Obligation, prints []print) {
 		if l.wanted[o.Fn] == nil {
 			l.wanted[o.Fn] = map[print]bool{}
 		}
-		l.wanted[o.Fn][prints[i]] = true
+		l.wanted[o.Fn][prints[i]], l.wanted[o.Fn][withHelp(prints[i])] = true, true
 	}
 	// What was read before may lack some of them.
 	for name, s := range l.shelves {
@@ -262,6 +262,15 @@ func (l *library) save() error {
 	return nil
 }
 
+// packers are used again, because each takes more memory than most shelves.
+var packers = sync.Pool{New: func() any {
+	w, err := flate.NewWriter(nil, flate.BestSpeed)
+	if err != nil {
+		panic(err) // only another level than this one could fail
+	}
+	return w
+}}
+
 // save adds to the file what it lacks and leaves out what nobody has used for
 // long. Other checks may read and write the same file: a reader sees it as it
 // was before or after, and writers take turns.
@@ -290,10 +299,9 @@ func (s *shelf) save(today uint32) error {
 		}
 	}
 	var b bytes.Buffer
-	w, err := flate.NewWriter(&b, flate.BestSpeed)
-	if err != nil {
-		return err
-	}
+	w := packers.Get().(*flate.Writer)
+	defer packers.Put(w)
+	w.Reset(&b)
 	for _, p := range slices.SortedFunc(maps.Keys(all), func(a, b print) int { return bytes.Compare(a[:], b[:]) }) {
 		k := all[p]
 		if k.used+uint32(cache.Unused/(24*time.Hour)) < today {

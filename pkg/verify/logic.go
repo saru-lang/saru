@@ -87,6 +87,11 @@ type gen struct {
 	doubts  []*doubt
 	// loops is there while the ranges of loops are looked for.
 	loops *loops
+	// early has the places of proofs that cannot rest on laws for defs, and humble
+	// of those that cannot rest on promises of functions without a body. laws has
+	// the places of the proofs of the former, and carried of what does the latter.
+	early, humble map[core.Pos]bool
+	laws, carried []core.Pos
 }
 
 func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {

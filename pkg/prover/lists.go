@@ -200,19 +200,33 @@ const mostJoined = 4
 // ownParts says that a list is joined from slices of itself, as xs is where
 // xs == [xs[0]] + xs[1:]. A read of it leads to one of the slice and that to one of
 // the list, at the same place under a longer name, and so on for ever.
-func (s *search) ownParts(list, t *kernel.Term, depth int) bool {
-	if t.Op != kernel.OpPush && t.Op != kernel.OpConcat || depth == mostJoined {
+func (s *search) ownParts(list *kernel.Term) bool {
+	if list.Op != kernel.OpPush && list.Op != kernel.OpConcat {
 		return false
 	}
-	for _, a := range t.Args {
-		if a.Sort != t.Sort {
-			continue // the element that is pushed
-		}
-		for _, m := range s.eq.group(s.eq.rootOf(a)) {
-			if m.Op == kernel.OpSlice && s.eq.find(m.Args[0]) == s.eq.find(list) || s.ownParts(list, m, depth+1) {
-				return true
+	var seen []int // few, so that a map would cost more
+	own, level := s.eq.find(list), []*kernel.Term{list}
+	for range mostJoined {
+		var next []*kernel.Term
+		for _, t := range level {
+			if t.Op != kernel.OpPush && t.Op != kernel.OpConcat {
+				continue
+			}
+			for _, a := range t.Args {
+				root := s.eq.rootOf(a)
+				if a.Sort != t.Sort || slices.Contains(seen, root.Key()) { // the element that is pushed, or a part again
+					continue
+				}
+				seen = append(seen, root.Key())
+				for _, m := range s.eq.group(root) {
+					if m.Op == kernel.OpSlice && s.eq.find(m.Args[0]) == own {
+						return true
+					}
+					next = append(next, m)
+				}
 			}
 		}
+		level = next
 	}
 	return false
 }

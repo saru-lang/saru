@@ -1,0 +1,174 @@
+package verify
+
+import (
+	"cmp"
+	"crypto/sha256"
+	"maps"
+	"slices"
+	"sync"
+
+	"github.com/saru-lang/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/kernel"
+	"github.com/saru-lang/saru/pkg/prover"
+)
+
+// A claim that fails may use lemmas of its module that no step calls. Two lemmas
+// that prove each other would show nothing, so all functions have one order, and
+// a lemma is used only for what comes later in it. The proof names each lemma
+// that it uses, and the kernel checks it, also one that was kept, against an
+// environment that has these lemmas and no others.
+
+// order numbers the places of functions. What the proof at a place rests on by
+// a call or a law has no higher number, and a lemma that nobody called has to
+// have a lower one. So in a circle of proofs that rest on each other all numbers
+// would be the same and all steps calls, and these are shown to end.
+//
+// Code for particular types is where the code for any types is that was proved.
+func (g *gen) order() map[core.Pos]int {
+	rests := map[core.Pos][]core.Pos{}
+	for _, f := range g.prog.Fns {
+		for _, n := range f.Calls {
+			if to := g.prog.Fn(n); to != nil {
+				rests[f.Pos] = append(rests[f.Pos], to.Pos)
+			}
+		}
+		// Any law may be known where it is not kept away, and so may the promise
+		// of a function without a body.
+		if !g.early[f.Pos] {
+			rests[f.Pos] = append(rests[f.Pos], g.laws...)
+		}
+		if !g.humble[f.Pos] {
+			rests[f.Pos] = append(rests[f.Pos], g.carried...)
+		}
+	}
+	fns := slices.Clone(g.prog.Fns)
+	slices.SortStableFunc(fns, func(a, b *core.Fn) int {
+		if a.Proof != b.Proof {
+			return map[bool]int{true: -1, false: 1}[a.Proof]
+		}
+		return cmp.Or(cmp.Compare(a.Pos.File, b.Pos.File), cmp.Compare(a.Pos.Line, b.Pos.Line), cmp.Compare(a.Pos.Col, b.Pos.Col))
+	})
+	number, seen := map[core.Pos]int{}, map[core.Pos]bool{}
+	var visit func(p core.Pos)
+	visit = func(p core.Pos) {
+		if seen[p] {
+			return
+		}
+		seen[p] = true
+		for _, on := range rests[p] {
+			visit(on)
+		}
+		number[p] = len(number) + 1
+	}
+	for _, f := range fns {
+		visit(f.Pos)
+	}
+	for again := true; again; {
+		again = false
+		for p, on := range rests {
+			for _, q := range on {
+				if number[q] > number[p] {
+					number[p], again = number[q], true
+				}
+			}
+		}
+	}
+	return number
+}
+
+// helpers has the lemmas that claims may use though no step calls them.
+type helpers struct {
+	lock   sync.Mutex
+	order  map[core.Pos]int
+	stated map[*core.Fn]*helper
+	of     map[*way]*help
+}
+
+// helper is a lemma, as a search and as the kernel know it.
+type helper struct {
+	search *prover.Helper
+	def    *kernel.Def
+}
+
+// help is what the claims of one function may use.
+type help struct {
+	env *kernel.Env
+	by  []*prover.Helper
+}
+
+// at gives the help for the claims of a function, or nil if there is none.
+func (h *helpers) at(from *way) *help {
+	if from == nil {
+		return nil
+	}
+	h.lock.Lock()
+	defer h.lock.Unlock()
+	if old, ok := h.of[from]; ok {
+		return old
+	}
+	g := *from.g
+	if g.env = from.env; h.order == nil {
+		h.order = g.order()
+	}
+	var out *help
+	for _, l := range g.prog.Fns {
+		if l.Module != from.fn.Module || h.order[l.Pos] >= h.order[from.fn.Pos] || !g.helps(l) {
+			continue
+		}
+		s, ok := h.stated[l]
+		if !ok {
+			s = g.helper(l)
+			h.stated[l] = s
+		}
+		if s == nil {
+			continue
+		}
+		if out == nil {
+			out = &help{env: &kernel.Env{Defs: maps.Clone(from.env.Defs), Data: from.env.Data, Opaque: from.env.Opaque, Computed: from.env.Computed}}
+		}
+		out.env.Defs[s.def.Name] = s.def
+		out.by = append(out.by, s.search)
+	}
+	h.of[from] = out
+	return out
+}
+
+// helps says whether f is a lemma that is proved and that a claim does not know
+// anyway, as it does a law for a def.
+func (g *gen) helps(f *core.Fn) bool {
+	return f.Proof && !f.Missing && !f.Extern && !f.Embeds && f.Result.Kind == core.Unit && (f.Implements == nil || f.Implements.About == "")
+}
+
+// helper states a lemma for any parameters, as a call of it would. Its proof
+// speaks of all values of their sorts.
+func (g *gen) helper(f *core.Fn) *helper {
+	in := env{}
+	k := &kernel.Lemma{}
+	for _, p := range f.Params {
+		in[p.Name] = kernel.Var(p.Name, sortOf(p.Type))
+		k.Params = append(k.Params, in[p.Name])
+	}
+	facts := func(cs []contract) (out []*kernel.Term) {
+		for _, c := range cs {
+			out = append(out, c.f)
+		}
+		return out
+	}
+	requires, ensures := facts(g.requires(f, in)), facts(g.ensures(f, in, in, nil, true))
+	k.Claim = kernel.Implies(kernel.And(requires...), kernel.And(ensures...))
+	name := "lemma " + f.Name // no def is called so
+	search := prover.NewHelper(name, k.Params, requires, ensures)
+	if search == nil {
+		return nil
+	}
+	for _, t := range slices.Concat(k.Params, requires, ensures) {
+		t.Settle()
+	}
+	k.Claim.Settle()
+	return &helper{search, &kernel.Def{Name: name, Sort: kernel.Int, Lemmas: []*kernel.Lemma{k}}}
+}
+
+// withHelp is the name for a proof of a claim with lemmas that no step calls. It
+// does not say with which, since the kernel finds out whether the proof holds
+// with those that may be used now.
+func withHelp(p print) print { return sha256.Sum256(append([]byte("helped "), p[:]...)) }
