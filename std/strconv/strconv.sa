@@ -1,3 +1,6 @@
+use std::string as texts
+use std::unicode::utf8
+
 impl bool implements Written:
     impl text(self) -> string:
         if self:
@@ -150,7 +153,7 @@ proof numberPositive(s: bytes, n: int):
     if n > 0:
         numberPositive(s, n - 1)
 
-pub impl formatBool(b: bool) -> bytes:
+pub impl formatBool(b: bool) -> string:
     if b:
         return "true"
     return "false"
@@ -201,28 +204,64 @@ lemma baseDigitsTen(n: int):
         assert digits(n) == digits(n // 10) + ['0' + n % 10]
 
 lemma formatTen(n: int):
-    ensure formatInt(n, 10) == intText(n)
+    ensure formatInt(n, 10).bytes == intText(n)
     if n >= 0:
         baseDigitsTen(n)
     else:
         baseDigitsTen(-n)
 
-pub impl formatInt(n: int, base: int) -> bytes:
-    if base == 10:
-        proof:
-            formatTen(n)
-        return intText(n)
+pub impl formatInt(n: int, base: int) -> string:
     mut out: bytes = []
+    if base == 10:
+        appendInt(mut out, n)
+        proof:
+            texts.intIsText(n)
+            formatTen(n)
+            assert out == intText(n)
+        return string.ofValid(out)
+    appendSigned(mut out, n, base)
+    proof:
+        formatIsText(n, base)
+        assert out == formatInt(n, base).bytes
+    return string.ofValid(out)
+
+lemma formatIsText(n: int, base: int):
+    require 2 <= base <= 36
+    ensure texts.isText(formatInt(n, base).bytes)
+    baseDigitsAscii(n if n >= 0 else -n, base)
+    texts.asciiIsText(formatInt(n, base).bytes)
+
+lemma baseDigitsAscii(n: int, base: int):
+    require n >= 0 and 2 <= base <= 36
+    ensure all(0 <= c < 0x80 for c in baseDigits(n, base))
+    decreases n
+    if n < base:
+        digitIsAscii(n)
+    else:
+        q = n // base
+        r = n % base
+        baseDigitsAscii(q, base)
+        digitIsAscii(r)
+        assert baseDigits(n, base) == baseDigits(q, base) + [digitChar(r)]
+
+lemma digitIsAscii(d: int):
+    require 0 <= d < 36
+    ensure '0' <= digitChar(d) <= 'z'
+    pass
+
+fn appendSigned(mut out: bytes, n: int, base: int):
+    require 2 <= base <= 36
+    ensure out == old(out) + formatInt(n, base).bytes
     if n >= 0:
         appendBase(mut out, n, base)
-        return out
+        return
     out.push('-')
     if n > -9223372036854775807:
         appendBase(mut out, -n, base)
-        return out
+        return
     if n == -9223372036854775807:
         appendBase(mut out, 9223372036854775807, base)
-        return out
+        return
     proof:
         big = 0x8000000000000000
     m = 9223372036854775807
@@ -236,7 +275,6 @@ pub impl formatInt(n: int, base: int) -> bytes:
         appendBase(mut out, q, base)
         out.push(digitChar(r))
         assert big // base == q and big % base == r
-    return out
 
 pub impl parseInt(s: bytes, base: int) -> Result[int, Problem]:
     if len(s) == 0:
@@ -327,22 +365,90 @@ fn pushQuoted(mut out: bytes, c: int):
     if c == '\t':
         out.append("\\t")
         return
-    if c < 0x20 or c == 0x7f:
+    if c < 0x20 or c >= 0x7f:
         out.append("\\x")
         out.push(digitChar(c // 16))
         out.push(digitChar(c % 16))
         return
     out.push(c)
 
-pub impl quote(s: bytes) -> bytes:
+pub impl quote(s: bytes) -> string:
     mut out: bytes = []
-    out.reserve(len(s))
+    out.reserve(len(s) + 2)
     out.push('"')
-    for i, c in s:
-        invariant out == "\"" + quotedFirst(s, i)
-        pushQuoted(mut out, c)
+    mut i = 0
+    while i < len(s):
+        invariant 0 <= i <= len(s) and out + quotedFrom(s, i) == "\"" + quotedFrom(s, 0)
+        decreases len(s) - i
+        if s[i] < 0x80:
+            assert utf8.charAt(s, i).size == 1
+            pushQuoted(mut out, s[i])
+            i += 1
+        else:
+            size = utf8.charAt(s, i).size
+            if size == 1:
+                pushQuoted(mut out, s[i])
+            else:
+                proof:
+                    longChar(s, i)
+                out.append(s[i:i + size])
+            i += size
     out.push('"')
-    return out
+    proof:
+        quotedIsText(s, 0)
+        texts.asciiIsText("\"")
+        texts.joinedIsText("\"", quotedFrom(s, 0))
+        texts.joinedIsText("\"" + quotedFrom(s, 0), "\"")
+        assert out == "\"" + quotedFrom(s, 0) + "\""
+    return string.ofValid(out)
+
+# A character of several bytes.
+lemma longChar(s: bytes, i: int):
+    require 0 <= i < len(s) and utf8.charAt(s, i).size > 1
+    ensure i + utf8.charAt(s, i).size <= len(s)
+    ensure all(s[k] >= 0x80 for k in range(i, i + utf8.charAt(s, i).size))
+    ensure s[i:i + utf8.charAt(s, i).size] == utf8.encoded(utf8.charAt(s, i).value)
+    c = utf8.charAt(s, i)
+    b = utf8.encoded(c.value)
+    v = c.value
+    if c.size == 2:
+        assert v // 64 == s[i] - 0xc0 and v % 64 == s[i + 1] - 0x80
+        assert b == [s[i], s[i + 1]]
+    elif c.size == 3:
+        assert v // 4096 == s[i] - 0xe0 and v // 64 % 64 == s[i + 1] - 0x80
+        assert v % 64 == s[i + 2] - 0x80
+        assert b == [s[i], s[i + 1], s[i + 2]]
+    else:
+        assert v // 262144 == s[i] - 0xf0 and v // 4096 % 64 == s[i + 1] - 0x80
+        assert v // 64 % 64 == s[i + 2] - 0x80 and v % 64 == s[i + 3] - 0x80
+        assert b == [s[i], s[i + 1], s[i + 2], s[i + 3]]
+
+lemma quotedByteIsText(c: int):
+    require 0 <= c < 256
+    ensure texts.isText(quotedByte(c))
+    b = quotedByte(c)
+    if c < 0x20 or c >= 0x7f:
+        digitIsAscii(c // 16)
+        digitIsAscii(c % 16)
+    assert all(0 <= x < 0x80 for x in b)
+    texts.asciiIsText(b)
+
+lemma quotedIsText(s: bytes, i: int):
+    require 0 <= i and all(0 <= c < 256 for c in s)
+    ensure texts.isText(quotedFrom(s, i))
+    decreases len(s) - i
+    if i >= len(s):
+        texts.asciiIsText("")
+    else:
+        c = utf8.charAt(s, i)
+        quotedIsText(s, i + c.size)
+        if c.size == 1:
+            quotedByteIsText(s[i])
+            texts.joinedIsText(quotedByte(s[i]), quotedFrom(s, i + 1))
+        else:
+            longChar(s, i)
+            texts.charIsText(c.value)
+            texts.joinedIsText(s[i:i + c.size], quotedFrom(s, i + c.size))
 
 pub impl unquote(s: bytes) -> Option[bytes]:
     if len(s) < 2 or s[0] != '"':
@@ -458,7 +564,7 @@ proof parseReadsFormat(n: int, base: int):
         baseDigitsLen(n, base)
         baseDigitsValid(n, base)
         baseDigitsValue(n, base)
-        assert formatInt(n, base) == s
+        assert formatInt(n, base).bytes == s
         assert s[0] != '-' and s[0] != '+'
     else:
         m = -n
@@ -482,7 +588,7 @@ lemma unquotedByte(t: bytes, i: int, done: bytes, c: int):
         pass
     elif c == '\t':
         pass
-    elif c < 0x20 or c == 0x7f:
+    elif c < 0x20 or c >= 0x7f:
         hi = c // 16
         lo = c % 16
         assert quotedByte(c) == "\\x" + [digitChar(hi), digitChar(lo)]
@@ -492,30 +598,60 @@ lemma unquotedByte(t: bytes, i: int, done: bytes, c: int):
         assert quotedByte(c) == [c]
         assert len(quotedByte(c)) == 1
 
-lemma unquotedPrefix(s: bytes, n: int, rest: bytes, done: bytes):
-    require 0 <= n and n <= len(s)
-    require all(0 <= c < 256 for c in s)
-    require len(rest) >= 1
-    ensure unquotedFrom("\"" + quotedFirst(s, n) + rest, 1, done)
-        == unquotedFrom("\"" + quotedFirst(s, n) + rest, 1 + len(quotedFirst(s, n)), done + s[:n])
+lemma unquotedChar(t: bytes, i: int, n: int, done: bytes):
+    require 1 <= i and 0 <= n and i + n < len(t) and all(t[k] >= 0x80 for k in range(i, i + n))
+    ensure unquotedFrom(t, i, done) == unquotedFrom(t, i + n, done + t[i:i + n])
     decreases n
-    t = "\"" + quotedFirst(s, n) + rest
-    if n > 0:
-        P = quotedFirst(s, n - 1)
-        B = quotedByte(s[n - 1])
-        c = s[n - 1]
-        t2 = "\"" + P + (B + rest)
-        assert t == t2
-        unquotedPrefix(s, n - 1, B + rest, done)
-        pos = 1 + len(P)
-        mid = done + s[:n - 1]
-        assert all(t[pos + k] == B[k] for k in range(len(B))):
-            pass
-        unquotedByte(t, pos, mid, c)
-        assert mid + [c] == done + s[:n]
-        assert 1 + len(quotedFirst(s, n)) == pos + len(B)
+    if n == 0:
+        assert done + t[i:i + n] == done
     else:
-        assert done + s[:n] == done
+        assert t[i] >= 0x80
+        unquotedChar(t, i + 1, n - 1, done + [t[i]])
+        assert done + [t[i]] + t[i + 1:i + n] == done + t[i:i + n]
+
+# From where the quoted form of what follows i begins.
+lemma unquotedRest(s: bytes, i: int, t: bytes, at: int):
+    require 0 <= i <= len(s) and all(0 <= c < 256 for c in s)
+    require 1 <= at <= len(t) and t[at:] == quotedFrom(s, i) + "\""
+    ensure unquotedFrom(t, at, s[:i]) == Some(s)
+    decreases len(s) - i
+    if i == len(s):
+        assert t[at:] == "\""
+        assert t[at] == t[at:][0]
+        assert s[:i] == s
+    else:
+        size = utf8.charAt(s, i).size
+        rest = quotedFrom(s, i + size)
+        if size == 1:
+            b = quotedByte(s[i])
+            assert t[at:] == b + (rest + "\"")
+            assert all(t[at + k] == b[k] for k in range(len(b))):
+                assert t[at + k] == t[at:][k]
+            unquotedByte(t, at, s[:i], s[i])
+            assert s[:i] + [s[i]] == s[:i + 1]
+            assert t[at + len(b):] == t[at:][len(b):]
+            tailOfJoin(b, rest + "\"")
+            unquotedRest(s, i + 1, t, at + len(b))
+        else:
+            longChar(s, i)
+            b = s[i:i + size]
+            assert t[at:] == b + (rest + "\"")
+            assert t[at:at + size] == t[at:][:size]
+            assert (b + (rest + "\""))[:size] == b
+            assert all(t[k] >= 0x80 for k in range(at, at + size)):
+                assert t[k] == b[k - at] and b[k - at] == s[i + k - at]
+            unquotedChar(t, at, size, s[:i])
+            assert s[:i] + b == s[:i + size]
+            assert t[at + size:] == t[at:][size:]
+            tailOfJoin(b, rest + "\"")
+            unquotedRest(s, i + size, t, at + size)
+
+lemma tailOfJoin(a: bytes, b: bytes):
+    ensure (a + b)[len(a):] == b
+    pass
 
 proof unquoteReadsQuote(s: bytes):
-    unquotedPrefix(s, len(s), "\"", "")
+    t = "\"" + quotedFrom(s, 0) + "\""
+    assert t[1:] == quotedFrom(s, 0) + "\""
+    unquotedRest(s, 0, t, 1)
+    assert s[:0] == ""

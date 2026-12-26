@@ -790,7 +790,9 @@ func (c *checker) unlike(m *module, t *core.Type) bool {
 	if e == nil {
 		return false
 	}
-	if c.types[e.name+stored] != nil || e.machine != nil && !e.machine.derived && e.logic != nil {
+	// An impl that says nothing of what it stands for has the fields of its type, so
+	// two values that are equal are stored alike, a number as u32 or as int.
+	if c.types[e.name+stored] != nil {
 		return true
 	}
 	if e.unlike == 0 {
