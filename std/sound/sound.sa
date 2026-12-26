@@ -1,0 +1,106 @@
+use std.internal.objc
+use std.syscall
+
+struct Sound:
+    private object: int
+
+    impl play(self):
+        tell(self.object, "play\0", 0)
+
+    impl pause(self):
+        tell(self.object, "pause\0", 0)
+
+    impl resume(self):
+        tell(self.object, "resume\0", 0)
+
+    impl stop(self):
+        tell(self.object, "stop\0", 0)
+
+    impl repeat(self, again: bool):
+        tell(self.object, "setLoops:\0", 1 if again else 0)
+
+    impl isPlaying(self) -> bool:
+        return objc.asks(self.object, "isPlaying\0", 0)
+
+    impl place(self) -> float:
+        return objc.measure(self.object, "currentTime\0")
+
+    fn of(object: int) -> Sound:
+        return Sound(object)
+
+    # The system keeps a sound that plays, so it is stopped first.
+    fn drop(self):
+        tell(self.object, "stop\0", 0)
+        tell(self.object, "release\0", 0)
+
+fn tell(to: int, message: Bytes, what: int):
+    require len(message) > 0 and message[len(message) - 1] == 0
+    done = objc.send(to, message, what, 0, 0, 0)
+
+impl open(file: Bytes) -> Result[Sound, Problem]:
+    if syscall.linux:
+        return Err(NoSound)
+    if onMain() == 0:
+        return Err(NotMain)
+    if not load():
+        return Err(NoSound)
+    room = objc.pool()
+    data = copied(objc.class("NSData\0"), objc.name("dataWithBytes:length:\0"), file, len(file))
+    empty = objc.send(objc.class("NSSound\0"), "alloc\0", 0, 0, 0, 0)
+    made = objc.send(empty, "initWithData:\0", data, 0, 0, 0)
+    objc.drain(room)
+    if made == 0:
+        return Err(Unreadable)
+    return Ok(Sound.of(made))
+
+extern fn onMain() -> u32:
+    macos-arm64 = "pthread_main_np" in "/usr/lib/libSystem.B.dylib"
+
+# This also has the program load the library with NSSound.
+extern fn load() -> bool:
+    macos-arm64 = "NSApplicationLoad" in "/System/Library/Frameworks/AppKit.framework/AppKit"
+
+extern fn copied(class: int, name: int, data: Bytes, length: int) -> int:
+    require length == len(data)
+    macos-arm64 = "objc_msgSend" in "/usr/lib/libobjc.A.dylib"
+
+impl wave(samples: List[float], rate: int) -> Bytes:
+    size = 2 * len(samples)
+    mut out: Bytes = []
+    out.reserve(header + size)
+    out.append("RIFF")
+    put(mut out, header - 8 + size, 4)
+    out.append("WAVEfmt ")
+    put(mut out, 16, 4)
+    put(mut out, 1, 2)  # plain numbers
+    put(mut out, 1, 2)  # one channel
+    put(mut out, rate, 4)
+    put(mut out, 2 * rate, 4)
+    put(mut out, 2, 2)
+    put(mut out, 16, 2)
+    out.append("data")
+    put(mut out, size, 4)
+    for i in range(len(samples)):
+        invariant len(out) == header + 2 * i
+        n = level(samples[i])
+        out.push(n & 255)
+        out.push(n >> 8)
+    return out
+
+fn put(mut out: Bytes, n: int, count: int):
+    require 0 <= n and 0 <= count <= 8 and len(out) <= 1000000000
+    ensure len(out) == len(old(out)) + count
+    before = len(out)
+    for k in range(count):
+        invariant len(out) == before + k
+        out.push((n >> (8 * k)) & 255)
+
+# The 16 bits of a sample, of which those below 0 come last. A NaN is silent.
+fn level(x: float) -> int:
+    ensure 0 <= result < 65536
+    if float.isNan(x):
+        return 0
+    n = 32767 if x >= 1.0 else -32767 if x <= -1.0 else float.trunc(x * 32767.0)
+    if n >= 0:
+        return n if n < 32768 else 32767
+    return n + 65536 if n > -32768 else 32769

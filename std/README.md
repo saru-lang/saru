@@ -95,12 +95,13 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `image/gif` | Pictures and short films with up to 256 colors each, as GIF files |
 | `window` | Windows on the screen, the keys and the mouse in them, and pictures shown there; on macOS. Go has nothing like it |
 | `gpu` | Drawing with the graphics processor, in a window or in memory, with shaders in the language of Metal; on macOS. Go has nothing like it |
+| `sound` | Playing sounds from files or from samples that a program computes; on macOS. Go has nothing like it |
 | `index/suffixarray` | Finding words in a long text that stays as it is |
 | `hash` | What all hashes have in common, so that code can take any of them |
 | `hash/crc32`, `hash/crc64`, `hash/adler32`, `hash/fnv` | Sums that show whether data has changed by accident |
 | `syscall` | System calls, which only the library uses |
 | `internal/tasks`, `internal/machine` | The scheduler of [tasks and channels](../skills/saru/references/tasks.md), and what the processor and the system do for it |
-| `internal/objc` | The objects of macOS and the messages that they take, below `window` and `gpu` |
+| `internal/objc` | The objects of macOS and the messages that they take, below `window`, `gpu` and `sound` |
 | `internal/entry` | What a program does when its `main` is over |
 | `internal/bodies` | Where the body of an HTTP message ends, whose size is said before or comes in chunks |
 | `internal/dns` | Questions and answers of name servers |
