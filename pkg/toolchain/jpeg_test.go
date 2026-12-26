@@ -55,6 +55,7 @@ func apart(a, b *pixels.NRGBA) (most int, mean float64) {
 // Photographs look as they do in Go, and Go reads those that are written, which
 // are as near to the picture as its own.
 func TestPhotographs(t *testing.T) {
+	t.Parallel()
 	flat := func(p pixels.Image) *pixels.NRGBA {
 		out := pixels.NewNRGBA(p.Bounds())
 		draw.Draw(out, out.Rect, p, p.Bounds().Min, draw.Src)

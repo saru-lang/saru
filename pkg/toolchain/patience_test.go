@@ -9,6 +9,7 @@ import (
 // A value may hold a truth that takes more steps to compute than a search has.
 // Then the search does without it.
 func TestTruthsTooFarToCompute(t *testing.T) {
+	t.Parallel()
 	r := check(t, map[string]string{"spec.sa": `
 type Box(on: bool, n: int)
 
@@ -57,6 +58,7 @@ impl long_() -> int:
 // What is told of a claim that failed has no more of a long list than one can
 // read.
 func TestLongListsAreShownInPart(t *testing.T) {
+	t.Parallel()
 	for code, part := range map[string]string{
 		"fn f() -> view List[int]:\n    ensure result[0] == 7\n    return [" + strings.Repeat("500, ", 1000) + "9]\n":                     "500, ..., 500, 500, 500, 9]",
 		"fn f(b: Bytes):\n    require b == \"" + strings.Repeat("a", 300) + "\"\n    assert b == \"" + strings.Repeat("a", 299) + "b\"\n": `aaa"..."aaab"`,

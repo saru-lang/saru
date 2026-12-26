@@ -39,6 +39,7 @@ impl f(n: int) -> List[int]:
 
 // The numbers fall where the formulas of the three spreads say.
 func TestSpreads(t *testing.T) {
+	t.Parallel()
 	const n = 1_000_000
 	exe := program(t, spreads, "fn f(n: int) -> List[int]:\n    ensure true\n", "f")
 	out, err := output(t, exe, strconv.Itoa(n))

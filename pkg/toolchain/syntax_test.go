@@ -27,6 +27,7 @@ func accepted(t *testing.T, files map[string]string) {
 }
 
 func TestNamesThatNothingReads(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct{ code, says string }{
 		"a misspelled name": {`fn f() -> int:
     mut total = 0
@@ -73,6 +74,7 @@ fn f(x: Option[int]) -> int:
 }
 
 func TestNamesEndWithTheirBlock(t *testing.T) {
+	t.Parallel()
 	const body = ":\n    if n > 0:\n        x = 1\n    else:\n        x = 2\n    return x\n"
 	refusedFor(t, map[string]string{"spec.sa": "fn f(n: int) -> int" + body}, "unread", "nothing reads x")
 	const other = ":\n    if n > 0:\n        x = 1\n        if x > n:\n            return x\n    return x\n"
@@ -83,6 +85,7 @@ func TestNamesEndWithTheirBlock(t *testing.T) {
 }
 
 func TestTryWithAnotherFailure(t *testing.T) {
+	t.Parallel()
 	const spec = problems + `
 type Wrong = Nowhere | Because(why: Problem)
 
@@ -146,6 +149,7 @@ func texts(r *Result) (out []string) {
 }
 
 func TestArgumentsWithNames(t *testing.T) {
+	t.Parallel()
 	const spec = `type Order(customer: int, items: int, paid: bool)
 type Shape = Dot | Box(wide: int, high: int)
 
@@ -206,6 +210,7 @@ fn f() -> int:
 }
 
 func TestSmallThings(t *testing.T) {
+	t.Parallel()
 	const spec = `const kilo = 1_000
 const mega = kilo * kilo
 const mask = (1 << 8) - 1 | 0b1_0000_0000
@@ -301,6 +306,7 @@ fn f(n: int, take xs: List[int]):
 
 // Code divides as promises do: it rounds down.
 func TestDivisionRoundsDown(t *testing.T) {
+	t.Parallel()
 	const code = `use std.strconv
 fn put(mut out: Bytes, n: int):
     out.append(strconv.formatInt(n, 10))
@@ -357,6 +363,7 @@ impl f(s: Bytes) -> Bytes:
 }
 
 func TestModulesWithAnotherName(t *testing.T) {
+	t.Parallel()
 	refusedFor(t, map[string]string{"a.sa": "use std.html.template\nuse std.text.template\n"}, "duplicate", "use std.text.template as other")
 	accepted(t, map[string]string{
 		"spec.sa":         "use std.html.template as pages\nuse std.text.template\nuse a.tools\nuse b.tools as more\nfn f(x: int) -> int:\n    return tools.up(more.up(x)) + more.most\n",
@@ -371,6 +378,7 @@ func TestModulesWithAnotherName(t *testing.T) {
 // Words that meant something once, or do in other languages, are refused with
 // what stands in their place.
 func TestOldWordsNameTheNewOnes(t *testing.T) {
+	t.Parallel()
 	const box = "type Box(n: int)\n"
 	for _, c := range []struct{ name, spec, code, says string }{
 		{"struct", box, "struct Box:\n    n: int\n", "write impl NAME:"},
@@ -402,6 +410,7 @@ func TestOldWordsNameTheNewOnes(t *testing.T) {
 
 // Words that mean something in one place only are names everywhere else.
 func TestWordsThatCanBeNames(t *testing.T) {
+	t.Parallel()
 	r := check(t, map[string]string{"a.sa": `type Range(from: int, as: int, extern: int)
 
 fn total(sum: int, size: int, set: int, hash: int) -> int:

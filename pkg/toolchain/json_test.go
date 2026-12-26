@@ -65,6 +65,7 @@ impl f(s: Bytes) -> Bytes:
 // A type of the program is made of a value as Go's Unmarshal makes one, except
 // that nothing is left out in silence.
 func TestJSONAsATypeOfTheProgram(t *testing.T) {
+	t.Parallel()
 	type user struct {
 		Name    string
 		Age     int

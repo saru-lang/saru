@@ -51,6 +51,7 @@ impl f(s: Bytes) -> Bytes:
 
 // A text falls into the tokens that Go sees.
 func TestScanner(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewPCG(15, 16))
 	words := []string{"a", "_b9", "été", "中文", "x1", " ", "\n", "\t", "  ", "0", "7", "42", "1_000", "1__0", "08", "0o17", "0b101", "0b12", "0x1F", "0x", "0x_1",
 		"1.5", ".5", "5.", "1e9", "1e", "1e+7", "1E-", "0x1p4", "0x1.8p-2", "0x1.8", "08.5", "1_", "\"q\"", "\"a\\\"b\"", "\"\\\\\"", "'c'", "'\\''", "`r\nw`",

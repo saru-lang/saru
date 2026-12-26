@@ -9,6 +9,7 @@ import (
 
 // What cut leaves is the first part, and what it takes away is given back.
 func TestCuts(t *testing.T) {
+	t.Parallel()
 	dir := write(t, map[string]string{"spec.sa": `fn first(words: List[Bytes], n: int) -> List[Bytes]:
     require 0 <= n <= len(words)
     return words[:n]

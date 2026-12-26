@@ -29,6 +29,7 @@ func began(t *testing.T, dir string, args ...string) (string, int) {
 }
 
 func TestMainBegins(t *testing.T) {
+	t.Parallel()
 	const cat = `use std.errors
 use std.os
 
@@ -95,6 +96,7 @@ func TestMainUsesAPackageNextToIt(t *testing.T) {
 }
 
 func TestMainIsRefused(t *testing.T) {
+	t.Parallel()
 	const good = "fn main(args: List[Bytes]):\n    pass\n"
 	for _, c := range []struct {
 		name, want string

@@ -45,6 +45,7 @@ func laid(below, top []byte) {
 // Pictures land on each other as they do when it is done pixel by pixel, also
 // where they hang over an edge.
 func TestPicturesOnPictures(t *testing.T) {
+	t.Parallel()
 	const w, h, pw, ph = 61, 43, 24, 19
 	r := rand.New(rand.NewPCG(5, 6))
 	picture := func(w, h int) raster {

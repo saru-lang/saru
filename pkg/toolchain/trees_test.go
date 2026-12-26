@@ -8,6 +8,7 @@ import (
 // Parts of a type's own kind are copied, compared, moved, changed and freed
 // with the value, and equal values are one key.
 func TestTreesInMemory(t *testing.T) {
+	t.Parallel()
 	files := load(t, "testdata/trees")
 	exe := program(t, files["trees.sa"], files["spec.sa"], "f")
 	for n, want := range map[string]string{
@@ -22,6 +23,7 @@ func TestTreesInMemory(t *testing.T) {
 // A value finds what was stored under an equal one, whatever its case and
 // whatever lies in its parts.
 func TestKeysWithCases(t *testing.T) {
+	t.Parallel()
 	exe := program(t, `use std.map
 use std.strconv
 
@@ -62,6 +64,7 @@ fn f(n: int) -> int:
 }
 
 func TestTypesWithoutValues(t *testing.T) {
+	t.Parallel()
 	for _, types := range []string{"type A(of: A)", "type A = B(x: A) | C(y: A, n: int)", "type A(b: B)\n\ntype B(a: A)"} {
 		r := check(t, map[string]string{"spec.sa": types + "\n\nfn f(n: int) -> int:\n    ensure true\n", "a.sa": "impl f(n: int) -> int:\n    return n\n"})
 		if r.OK {

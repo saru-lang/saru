@@ -55,6 +55,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestSmallListsInTheFrame(t *testing.T) {
+	t.Parallel()
 	var want []byte
 	var inner func(n, depth int) int
 	inner = func(n, depth int) int {
@@ -77,6 +78,7 @@ func TestSmallListsInTheFrame(t *testing.T) {
 //
 // [spec: building/optimizations-keep-the-meaning]
 func TestHomeMadeAgainInALoop(t *testing.T) {
+	t.Parallel()
 	const code = `type Shape = Dot | Line(a: int, b: int)
 fn byteAt(xs: Bytes, i: int) -> int:
     return xs[i] if 0 <= i < len(xs) else -1

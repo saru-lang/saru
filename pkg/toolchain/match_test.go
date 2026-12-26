@@ -43,6 +43,7 @@ func refusals(t *testing.T, list []refusal) {
 }
 
 func TestLoopsOverLists(t *testing.T) {
+	t.Parallel()
 	const spec = `type Item(name: Bytes, n: int)
 fn count(xs: List[int], x: int) -> int:
     return sum(1 for y in xs if y == x)
@@ -156,6 +157,7 @@ fn f(xs: List[P]):
 }
 
 func TestTextsWithValues(t *testing.T) {
+	t.Parallel()
 	refusals(t, []refusal{
 		{`a.sa:2:15: type: a float can be written in several ways; choose one, as in {strconv.formatFixed(x, 2)}`, `fn f(x: float) -> Bytes:
     return f"{x}"
@@ -183,6 +185,7 @@ func TestTextsWithValues(t *testing.T) {
 }
 
 func TestPatterns(t *testing.T) {
+	t.Parallel()
 	const spec = `type Shape = Dot | Line(size: int) | Pair(a: Option[int], b: Result[Bytes, int])
 
 fn word(n: int) -> Bytes:
@@ -341,7 +344,7 @@ fn f(take p: P):
             pass
         case _: pass
 `},
-		{`a.sa:6:27: moved: t is borrowed, so it cannot be moved; use clone or own`, `fn eat(take p: Bytes):
+		{`a.sa:6:27: moved: t is borrowed, so it cannot be moved; use clone`, `fn eat(take p: Bytes):
     pass
 fn f(p: Option[Bytes]):
     match p:

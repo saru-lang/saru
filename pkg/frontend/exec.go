@@ -194,7 +194,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 			}
 			b := c.byID(e.Name)
 			if b.mode != core.Own || b.bound {
-				core.Fail(e.Pos, "moved", "%s is borrowed, so it cannot be moved; use clone or own", plain(e.Name))
+				core.Fail(e.Pos, "moved", "%s is borrowed, so it cannot be moved; use clone", plain(e.Name))
 			}
 			if b.frozen {
 				core.Fail(e.Pos, "borrowed", "%s cannot move while a match looks inside it", plain(e.Name))

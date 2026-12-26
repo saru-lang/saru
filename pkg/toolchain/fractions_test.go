@@ -71,6 +71,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestFractionsAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewSource(13))
 	digits := func(most int) string {
 		s := ""

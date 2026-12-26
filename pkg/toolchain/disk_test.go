@@ -18,6 +18,7 @@ import (
 // files have at the end is what the model says. Nothing here compares what is
 // left after a loss of power, which the model takes for granted.
 func TestDiskIsThatOfTheSystem(t *testing.T) {
+	t.Parallel()
 	const runs, steps = 300, 16
 	spec, code, told := "use std.errors\nuse std.outside.disk\n", "", []string{}
 	claim := func(format string, args ...any) {
@@ -62,6 +63,7 @@ func TestDiskIsThatOfTheSystem(t *testing.T) {
 // TestDiskMayLoseWhatWasNotSynced says after which steps the model lets a file with
 // "x" go. The model is not to expect more of a disk than this.
 func TestDiskMayLoseWhatWasNotSynced(t *testing.T) {
+	t.Parallel()
 	const write, dir, sync = `disk.Opened(%q, disk.Anew, 3), disk.Put(3, "x")`, `disk.Opened(%q, disk.Reading, 4)`, `disk.Synced(%d)`
 	file := func(name string) string { return fmt.Sprintf(write, name) + ", " + fmt.Sprintf(sync, 3) }
 	synced := func(name string) string { return fmt.Sprintf(dir, name) + ", " + fmt.Sprintf(sync, 4) }
@@ -255,6 +257,7 @@ func (w *world) step() {
 
 // TestLogKeepsWhatItAccepted refuses logs that would lose a record with the power.
 func TestLogKeepsWhatItAccepted(t *testing.T) {
+	t.Parallel()
 	good := load(t, "../../examples/log")
 	for _, c := range []struct{ name, old, new string }{
 		{"it is as it stands", "", ""},

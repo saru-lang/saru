@@ -94,6 +94,7 @@ fn elsewhere(out: Sender[int]) -> int:
 // thread, and what the caller keeps in registers is still there afterwards. The
 // thread that began the program belongs to main alone.
 func TestLibraries(t *testing.T) {
+	t.Parallel()
 	if tested(t) != MacOS {
 		t.Skip("only programs for macOS use dynamic libraries")
 	}

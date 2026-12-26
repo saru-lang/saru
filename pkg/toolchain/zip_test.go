@@ -139,6 +139,7 @@ func zipsOf(t *testing.T) ([]zipped, []byte, time.Time) {
 }
 
 func TestZipReadsThoseOfGo(t *testing.T) {
+	t.Parallel()
 	files, data, changed := zipsOf(t)
 	var want bytes.Buffer
 	for _, f := range files {
@@ -152,6 +153,7 @@ func TestZipReadsThoseOfGo(t *testing.T) {
 }
 
 func TestZipWritesForGo(t *testing.T) {
+	t.Parallel()
 	files, data, changed := zipsOf(t)
 	exe := program(t, zipWrites, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
 	in := filepath.Join(t.TempDir(), "in")
@@ -204,6 +206,7 @@ impl f(s: Bytes) -> Bytes:
 
 // A file that is added after the directory needs another directory, which has both.
 func TestZipGoesOnAfterItsDirectory(t *testing.T) {
+	t.Parallel()
 	exe := program(t, zipTwice, bytesToBytes, "f")
 	name := filepath.Join(t.TempDir(), "in")
 	want := []byte("some text, some text, some text")

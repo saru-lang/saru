@@ -271,6 +271,7 @@ law same(n: int):
 
 // A program in a directory of the library that it uses names the one above it.
 func TestProgramWithinItsLibrary(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	put(t, home, map[string]string{
 		"spec.sa": twiceSpec, "num.sa": twiceImpl,
@@ -432,6 +433,7 @@ func TestInternalModules(t *testing.T) {
 
 // Nobody but the toolchain gives a package the system.
 func TestOnlyTheToolchainHasStd(t *testing.T) {
+	t.Parallel()
 	steal := `use std.syscall
 fn stop(code: int):
     _ = syscall.exit(code)

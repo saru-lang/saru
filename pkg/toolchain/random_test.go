@@ -31,6 +31,7 @@ import (
 //
 // [spec: building/optimizations-keep-the-meaning]
 func TestRandomPrograms(t *testing.T) {
+	t.Parallel()
 	target := tested(t)
 	count, first := 40, 1
 	if n, err := strconv.Atoi(os.Getenv("PROGRAMS")); err == nil {

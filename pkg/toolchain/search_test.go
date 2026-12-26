@@ -45,6 +45,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestSearchesAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewSource(7))
 	var data, want bytes.Buffer
 	add := func(text, part string) {

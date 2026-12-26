@@ -120,6 +120,7 @@ impl f(s: Bytes) -> Bytes:
 
 // Go reads what Saru seals and the other way around, in each suite.
 func TestSealedForOwners(t *testing.T) {
+	t.Parallel()
 	exe := program(t, hpkes, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
 	must := func(err error) {
 		t.Helper()

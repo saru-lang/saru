@@ -167,6 +167,11 @@ func TestWriteKeepsPermissions(t *testing.T) {
 
 func TestTasks(t *testing.T) {
 	t.Parallel()
+	tasks(t)
+}
+
+func tasks(t *testing.T) {
+	t.Helper()
 	exe, dir := tool(t, "../../examples/tasks"), t.TempDir()
 	for _, c := range []struct {
 		args, out string

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -428,17 +429,28 @@ impl calls(kind: int, port: int, closed: int) -> int:
     return a if a != 0 else b if b != 0 else c
 `
 
-// freePort gives a port that nobody uses.
+// ports has the next one to try. Systems give those above 32767 to whoever asks for any,
+// and two runs at a time begin at different places.
+var ports atomic.Int32
+
+func init() { ports.Store(int32(os.Getpid() % 12000)) }
+
+// freePort gives a port that no other test gets.
 func freePort(t *testing.T) string {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	t.Helper()
+	for range 12000 {
+		port := strconv.Itoa(20000 + int(ports.Add(1))%12000)
+		if l, err := net.Listen("tcp", "127.0.0.1:"+port); err == nil {
+			l.Close()
+			return port
+		}
 	}
-	defer l.Close()
-	return strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+	t.Fatal("no port is free")
+	return ""
 }
 
 func TestSystem(t *testing.T) {
+	t.Parallel()
 	target := tested(t)
 	// Without coroutines and with them, where some functions have another in
 	// their place.
@@ -452,7 +464,7 @@ func TestSystem(t *testing.T) {
 			if d != nil {
 				t.Fatal(d)
 			}
-			for _, each := range Targets {
+			for _, each := range targets(t) {
 				code, err := executable(prog, prog.Fn("calls"), native.Options{CheckMemory: true, Target: each})
 				if err != nil {
 					t.Fatal(err)
@@ -493,6 +505,7 @@ func TestSystem(t *testing.T) {
 
 // A declaration says how each target is reached, in one form.
 func TestDeclarations(t *testing.T) {
+	t.Parallel()
 	load := func(source string) (*core.Program, *core.Diagnostic) {
 		files := map[string]string{"a.sa": source, "spec.sa": "fn main(n: int) -> int:\n    ensure true\n"}
 		return frontend.Load(&frontend.Package{Std: true, Path: "std/odd", Files: files}, std.Module)

@@ -4,9 +4,13 @@ This repository holds the language Saru: its compiler and prover in Go, and its 
 
 ## Which checks to run
 
-`go test ./...` and `go run ./cmd/provestd` are the gate. The first tests the compiler and the prover, and the second proves the standard library, which `saru` carries inside and does not prove again for those who use it. [The cache](README.md#the-cache) makes that short: a proof is kept under a digest of the claim and of all that it rests on. Whatever a change affects is proved anew, and everything else is found there and checked by the kernel again.
+CI is the gate, and a pull request is merged when all of it has passed. On your machine, run what your change can break: `go vet ./...`, the tests of the packages that you changed, those tests of `pkg/toolchain` that have to do with it, by `-run`, and `go run ./cmd/provestd` with the names of the modules. All of `go test ./pkg/toolchain` takes minutes and most of the processors, and CI repeats it anyway, on every system. Three things run only there: `TestMutants`, which changes programs and expects a refusal, making the programs of the tests for systems other than the one at hand, and the tests on macOS, which follow the merge. After a change to how code is made for a processor, `CI=1` in front of a test makes its programs for all systems.
 
-Leave `SARU_CACHE` unset, also for a last check before a commit. With an empty cache, a check takes the processors from everything else on the machine for minutes and shows nothing that the usual cache would hide, with one exception. After a change to how `pkg/prover` searches, a kept proof can hide that the prover no longer finds it. CI covers that case: it starts without proofs when `pkg/prover`, `pkg/kernel` or `pkg/verify` have changed. To measure the prover on your machine, use an empty cache for the single modules that you compare.
+A test of `pkg/toolchain` begins with `t.Parallel()`, unless it sets the environment or a variable of a package, such as `interp.Budget` and `arm64.Reach`, or fails when something takes too long.
+
+`go run ./cmd/provestd` proves the standard library, which `saru` carries inside and does not prove again for those who use it. [The cache](README.md#the-cache) makes that short: a proof is kept under a digest of the claim and of all that it rests on. Whatever a change affects is proved anew, and everything else is found there and checked by the kernel again.
+
+Leave `SARU_CACHE` unset. With an empty cache, a check takes the processors from everything else on the machine for minutes and shows nothing that the usual cache would hide, with one exception. After a change to how `pkg/prover` searches, a kept proof can hide that the prover no longer finds it. CI covers that case: it starts without proofs when `pkg/prover`, `pkg/kernel` or `pkg/verify` have changed. To measure the prover on your machine, use an empty cache for the single modules that you compare.
 
 ## Values that give something back
 

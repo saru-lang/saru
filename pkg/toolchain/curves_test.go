@@ -54,6 +54,7 @@ impl f(s: Bytes) -> Bytes:
 // These are near to what Go gives. The Bessel functions cross 0 where only their
 // first digits are right, so there the distance itself has to be small.
 func TestCurvesAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewSource(1))
 	type point struct {
 		n    int

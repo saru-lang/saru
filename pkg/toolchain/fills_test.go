@@ -78,6 +78,7 @@ fn mixLongs(h: int, a: List[u64]) -> int:
 `
 
 func TestFillsWriteNoMore(t *testing.T) {
+	t.Parallel()
 	dir := write(t, map[string]string{"spec.sa": "fn run(s: Bytes) -> int:\n    ensure true\n", "run.sa": fillsCode})
 	const p = 1000000007
 	mix := func(h uint64, xs []uint64) uint64 {

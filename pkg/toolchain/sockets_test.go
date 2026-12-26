@@ -340,7 +340,7 @@ func socketed(t *testing.T) string {
 	target := tested(t)
 	files := map[string]string{"a.sa": sockets, "spec.sa": socketsSpec}
 	exe := filepath.Join(t.TempDir(), "sockets")
-	for _, each := range Targets {
+	for _, each := range targets(t) {
 		prog, d := frontend.Load(&frontend.Package{Files: files, Std: true}, std.Module)
 		if d != nil {
 			t.Fatal(d)

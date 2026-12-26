@@ -26,6 +26,7 @@ impl main(s: Bytes) -> Bytes:
 `
 
 func TestKeychains(t *testing.T) {
+	t.Parallel()
 	// Only the library itself can use the module.
 	files := map[string]string{"a.sa": keychains, "spec.sa": "fn main(s: Bytes) -> Bytes:\n    ensure true\n"}
 	prog, d := frontend.Load(&frontend.Package{Std: true, Path: "std/odd", Files: files}, std.Module)

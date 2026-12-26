@@ -60,6 +60,7 @@ fn isData(s: Bytes) -> bool:
 `
 
 func TestLZWWrites(t *testing.T) {
+	t.Parallel()
 	exe := program(t, lzwWrites, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
 	r := rand.New(rand.NewSource(4))
 	data := make([]byte, 300000)
@@ -85,6 +86,7 @@ func TestLZWWrites(t *testing.T) {
 }
 
 func TestLZW(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewSource(3))
 	var in, want bytes.Buffer
 	put := func(order lzw.Order, width int, data []byte) {

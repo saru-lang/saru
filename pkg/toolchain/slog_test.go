@@ -32,6 +32,7 @@ impl f(s: Bytes) -> int:
 `
 
 func TestStructuredLog(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	in := filepath.Join(t.TempDir(), "in")
 	os.WriteFile(in, []byte(dir), 0o644)

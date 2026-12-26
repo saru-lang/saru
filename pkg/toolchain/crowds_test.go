@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math/rand"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -155,9 +156,16 @@ func compiled(t *testing.T, code, spec, fn, target string) (exe []byte) {
 
 // output runs a program that has to end soon.
 func output(t *testing.T, exe string, args ...string) (string, error) {
+	return outputWith(t, nil, exe, args...)
+}
+
+// outputWith does so with more variables in its environment.
+func outputWith(t *testing.T, more []string, exe string, args ...string) (string, error) {
 	ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
 	defer stop()
-	out, err := exec.CommandContext(ctx, exe, args...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Env = append(os.Environ(), more...)
+	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
 
@@ -169,7 +177,7 @@ fn crowds(xs: List[int]) -> out: List[int]:
 // Races show seldom, so the same program runs many times.
 func TestCrowds(t *testing.T) {
 	target := tested(t)
-	for _, each := range Targets {
+	for _, each := range targets(t) {
 		if each != target {
 			compiled(t, crowds, crowdsSpec, "crowds", each)
 		}
@@ -221,6 +229,7 @@ impl depths(kind: int, n: int) -> int:
 // A coroutine that calls too deep ends the program as any other code does, and
 // coroutines that wait for each other need no more than memory.
 func TestDepths(t *testing.T) {
+	t.Parallel()
 	target := tested(t)
 	exe := filepath.Join(t.TempDir(), "depths")
 	code := compiled(t, depths, "fn depths(kind: int, n: int) -> int:\n    ensure true\n", "depths", target)

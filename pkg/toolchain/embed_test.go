@@ -35,6 +35,7 @@ impl pack() -> Bytes:
 )
 
 func TestEmbed(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	put(t, dir, map[string]string{
 		"spec.sa": shown, "a.sa": shownImpl, "logo.txt": "a\x00\xff\"\n",
@@ -78,6 +79,7 @@ func TestEmbed(t *testing.T) {
 }
 
 func TestEmbedIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ spec, code, want string }{
 		{shown, strings.Replace(shownImpl, "logo.txt", "none.txt", 1), "there is no none.txt in the package"},
 		{shown, strings.Replace(shownImpl, "logo.txt", "../logo.txt", 1), "there is no ../logo.txt in the package"},

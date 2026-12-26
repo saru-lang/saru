@@ -28,6 +28,7 @@ fn nap():
 
 // What coroutines can do.
 func TestRightCoroutinesAreProved(t *testing.T) {
+	t.Parallel()
 	for name, code := range map[string]string{
 		"a coroutine is its result": `
 fn f(x: int) -> int:
@@ -231,6 +232,7 @@ fn g() -> List[int]:
 
 // What they cannot do, with the line of the mistake.
 func TestWrongCoroutinesAreRejected(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ name, code, kind, says string }{
 		{"another result", `fn f() -> int:
     ensure result == 5
@@ -482,6 +484,7 @@ fn f(inbox: Receiver[int], out: Sender[int]):
 
 // Promises say nothing of coroutines.
 func TestNoCoroutinesInPromises(t *testing.T) {
+	t.Parallel()
 	for name, spec := range map[string]string{
 		"a parameter": "fn f(take t: Coroutine[int]):\n    ensure t == t",
 		"a type":      "type Box(t: Coroutine[int])",
@@ -497,6 +500,7 @@ func TestNoCoroutinesInPromises(t *testing.T) {
 // waited for. The extern functions in here promise what is never true, so all
 // that is learned too early shows.
 func TestEndlessCoroutinesProveNothing(t *testing.T) {
+	t.Parallel()
 	const head = `
 type Never(n: int):
     invariant 1 == 2

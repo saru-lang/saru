@@ -47,6 +47,7 @@ fn first(inbox: Receiver[int]) -> int:
 
 // What channels can do, and what a receiver knows of the messages.
 func TestRightChannelsAreProved(t *testing.T) {
+	t.Parallel()
 	for name, code := range map[string]string{
 		"a promise of the type": `
 fn f(inbox: Receiver[Job]) -> int:
@@ -105,6 +106,7 @@ fn f():
 }
 
 func TestWrongChannelsAreRejected(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ name, code, kind, says string }{
 		{"a message that breaks the promise", `fn f(out: Sender[Job], n: int):
     _ = out.send(Job(1, n)) #!`, "unproved", ""},
@@ -206,6 +208,7 @@ fn f(inbox: Receiver[int]) -> int:
 
 // Promises say nothing of channels.
 func TestNoChannelsInPromises(t *testing.T) {
+	t.Parallel()
 	for name, spec := range map[string]string{
 		"a parameter": "fn f(out: Sender[int]):\n    ensure true",
 		"a type":      "type Box(r: Receiver[int])",
@@ -219,6 +222,7 @@ func TestNoChannelsInPromises(t *testing.T) {
 // Nobody can make a Never, so whoever has one may conclude anything. But all
 // that waits for one may wait for ever, or hear that there is none.
 func TestChannelsProveNothing(t *testing.T) {
+	t.Parallel()
 	const head = `
 extern fn stops() -> int:
     ensure 1 == 2
@@ -315,7 +319,7 @@ func program(t *testing.T, code, spec, fn string) string {
 	t.Helper()
 	target := tested(t)
 	exe := filepath.Join(t.TempDir(), fn)
-	for _, each := range Targets {
+	for _, each := range targets(t) {
 		if made := compiled(t, code, spec, fn, each); each == target {
 			if err := writeProgram(exe, made); err != nil {
 				t.Fatal(err)
@@ -327,6 +331,7 @@ func program(t *testing.T, code, spec, fn string) string {
 
 // Races show seldom, so the same program runs many times.
 func TestChatter(t *testing.T) {
+	t.Parallel()
 	exe := program(t, chatter, chatterSpec, "talks")
 	for _, c := range []struct{ kind, n, want string }{
 		{"0", "20", "140"}, {"1", "20", "140"}, {"2", "101", "707"},
@@ -446,6 +451,7 @@ impl lonely(n: int) -> int:
 // A channel in a program that starts no coroutine. Waiting with a limit may
 // still bring in another thread, and what nobody receives is freed.
 func TestChannelsWithoutCoroutines(t *testing.T) {
+	t.Parallel()
 	exe := program(t, lonely, "fn lonely(n: int) -> int:\n    ensure true\n", "lonely")
 	for range 100 {
 		if got, err := output(t, exe, "20"); err != nil || got != "60\n" {
@@ -456,6 +462,7 @@ func TestChannelsWithoutCoroutines(t *testing.T) {
 
 // A channel is closed when all twins of an end are given up, and not before.
 func TestTwins(t *testing.T) {
+	t.Parallel()
 	const code = `
 fn told(r: Result[Void, errors.Problem]) -> int:
     return 1 if r is Ok else 2
@@ -495,10 +502,11 @@ impl twins(n: int) -> int:
 
 // Only a program that makes a channel has any of their code.
 func TestNoChannelNoCode(t *testing.T) {
+	t.Parallel()
 	const quiet = "fn half(n: int) -> int:\n    return n // 2\nimpl run(n: int) -> int:\n    t = spawn half(n)\n    return t.wait()\n"
 	const loud = quiet + "fn unused():\n    out, _ = channel[int](1)\n    _ = out.send(1)\n"
 	const spec = "fn run(n: int) -> int:\n    ensure true\n"
-	for _, each := range Targets {
+	for _, each := range targets(t) {
 		if string(compiled(t, quiet, spec, "run", each)) != string(compiled(t, loud, spec, "run", each)) {
 			t.Errorf("a channel that nobody makes is in the program for %s", each)
 		}
@@ -507,6 +515,7 @@ func TestNoChannelNoCode(t *testing.T) {
 
 // Which worker finds a weak key first changes from run to run, and nothing else.
 func TestKeys(t *testing.T) {
+	t.Parallel()
 	prog, d := frontend.Load(&frontend.Package{Files: load(t, "../../examples/keys")}, std.Module)
 	if d != nil {
 		t.Fatal(d)

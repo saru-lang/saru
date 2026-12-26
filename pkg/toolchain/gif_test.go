@@ -73,6 +73,7 @@ func seenOf(g *gif.GIF) (out []*pixels.NRGBA) {
 
 // Films from Go are seen as Go sees them, and it reads what is written.
 func TestFilms(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewPCG(9, 10))
 	var data []byte
 	var films []*gif.GIF

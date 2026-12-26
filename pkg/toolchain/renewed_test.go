@@ -64,6 +64,7 @@ impl f(chain: Bytes, key: Bytes, chain2: Bytes, key2: Bytes) -> int:
 // A server shows another certificate to those who come later, and goes on with
 // the connections that are open.
 func TestCertificatesAreReplaced(t *testing.T) {
+	t.Parallel()
 	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": renewed, "spec.sa": "fn f(chain: Bytes, key: Bytes, chain2: Bytes, key2: Bytes) -> int:\n    ensure true\n"}, Std: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)

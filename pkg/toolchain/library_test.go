@@ -84,6 +84,7 @@ impl results() -> List[int]:
 `
 
 func TestCharactersAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	got := numbered(t, characters)
 	mix := func(h, more uint64) uint64 { return h*1099511628211 + more }
 	var want []string
@@ -166,6 +167,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestFloatsAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewSource(1))
 	texts := []string{"0", "-0", "5e-324", "2e-324", "3e-324", "1.7976931348623157e308", "1.7976931348623159e308", "1e400", "1e-400",
 		"2.2250738585072014e-308", "2.2250738585072011e-308", "9007199254740993", "9007199254740993.00000000000000000000000001",
@@ -248,6 +250,7 @@ var exact string
 // Two numbers stand on each line of the input. Each gives a line with the bits
 // of all results.
 func TestMathIsThatOfGo(t *testing.T) {
+	t.Parallel()
 	var code strings.Builder
 	code.WriteString(`use std.math
 use std.strconv
@@ -406,6 +409,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestSumsAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	data := make([]byte, 100000)
 	rand.New(rand.NewSource(1)).Read(data)
 	copy(data[20000:40000], bytes.Repeat([]byte{0xff}, 20000)) // the largest sums
@@ -489,6 +493,7 @@ fn inPieces(s: Bytes) -> Bytes:
 `
 
 func TestArchivesAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	exe, dir := program(t, archives, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f"), t.TempDir()
 	run := func(what byte, data []byte) []byte {
 		t.Helper()
@@ -575,6 +580,7 @@ var lengths = []string{"1h15m30.918s", "90m", "-1.5h", "0", "0s", "", "1", "1.5"
 // Each line of the output is about one time and one layout, then come the
 // clocks of a zone and lengths of time.
 func TestTimesAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	code := `use std.strconv
 use std.time
 

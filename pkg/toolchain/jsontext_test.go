@@ -132,6 +132,7 @@ func retold(s []byte) []byte {
 }
 
 func TestJSONTokens(t *testing.T) {
+	t.Parallel()
 	texts := []string{
 		"", " ", "null", "true false\n1", `[]`, `{}`, `[[],{}]`, ` { "a" : [ 1 , -2.5e+3 , "x\n\u00e9\ud83d\ude00" ] , "b" : { } } `,
 		"[1,]", "[,1]", "[1 2]", `{"a" 1}`, `{"a":1,}`, `{a:1}`, `{1:2}`, `{"a"}`, `{"a":}`, "[1", "[", `{"a":1`, `"abc`, `"a\`, `"a\"`, "]", "}", "[}", "{]",

@@ -33,6 +33,7 @@ func content(t *testing.T, dir, name string) string {
 }
 
 func TestFormatWritesFilesOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
 	dir := written(t, map[string]string{"spec.sa": mixedSpec, "code.sa": mixedCode})
 	r, err := Format(dir, true)
 	if err != nil || len(r.Files) != 2 || len(r.Diagnostics) != 0 {
@@ -62,6 +63,7 @@ func TestFormatWritesFilesOnlyWhenAsked(t *testing.T) {
 }
 
 func TestFormatLeavesFilesWithErrorsAlone(t *testing.T) {
+	t.Parallel()
 	bad := "impl plain(x: int)->int:\n    return x +\n"
 	dir := written(t, map[string]string{"spec.sa": mixedSpec, "code.sa": bad})
 	r, err := Format(dir, false)
@@ -74,6 +76,7 @@ func TestFormatLeavesFilesWithErrorsAlone(t *testing.T) {
 }
 
 func TestCheckRemindsOfTheOrder(t *testing.T) {
+	t.Parallel()
 	r, err := Check(written(t, map[string]string{"spec.sa": mixedSpec, "code.sa": mixedCode}))
 	if err != nil {
 		t.Fatal(err)

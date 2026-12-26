@@ -73,6 +73,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestEffortsGiveTheSameData(t *testing.T) {
+	t.Parallel()
 	r := mathrand.New(mathrand.NewSource(1))
 	var b strings.Builder
 	for b.Len() < 300000 {
@@ -123,6 +124,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestChaCha8IsThatOfGo(t *testing.T) {
+	t.Parallel()
 	seed := [32]byte([]byte("a seed that has thirty-two bytes"))
 	r := rand.NewChaCha8(seed)
 	var want []byte
@@ -187,6 +189,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestWideFloatsAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	r := mathrand.New(mathrand.NewSource(5))
 	var in, want strings.Builder
 	for range 1500 {
@@ -256,6 +259,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestDeepAndGrayPictures(t *testing.T) {
+	t.Parallel()
 	const wide, high = 33, 21
 	r := mathrand.New(mathrand.NewSource(6))
 	raw := make([]byte, wide*high*9)
@@ -322,6 +326,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestFloatsHaveOneOrder(t *testing.T) {
+	t.Parallel()
 	r := mathrand.New(mathrand.NewSource(7))
 	all := []float64{0, math.Copysign(0, -1), math.Inf(1), math.Inf(-1), 5e-324, -5e-324, 1, 1}
 	for range 500 {
@@ -357,6 +362,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestShortFloatsAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	all := []float64{0, math.Inf(1), math.MaxFloat64, 5e-324, math.MaxFloat32, 1, 0.1}
 	add := func(x float64) { // and its neighbors
 		all = append(all, x, math.Nextafter(x, math.Inf(1)), math.Nextafter(x, 0))

@@ -53,6 +53,7 @@ impl f(s: Bytes) -> Bytes:
 // Go signs the same way without chance, verifies what was signed with it, and
 // refuses the same signatures that were changed in one place.
 func TestLatticeSignaturesAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	data := make([]byte, 300)
 	rand.New(rand.NewSource(6)).Read(data)
 	file := filepath.Join(t.TempDir(), "in")

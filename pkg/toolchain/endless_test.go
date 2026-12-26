@@ -45,6 +45,7 @@ fn total[S: Source](mut from: S, most: int) -> int:
 // A loop that waits for what is outside of the program has no line about its
 // end, and no other loop goes without one.
 func TestLoopsThatWait(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ name, code, kind string }{
 		{"for a type that is not known", "", ""},
 		{"for a channel", `fn f(inbox: Receiver[int]) -> int:
@@ -114,6 +115,7 @@ fn f(inbox: Receiver[int]):
 
 // A method that leaves its value alone carries out one that may change it.
 func TestMethodsThatChangeLess(t *testing.T) {
+	t.Parallel()
 	got := numbered(t, sources+`impl results() -> List[int]:
     mut three = Three(3)
     mut same = Same(7)
@@ -166,6 +168,7 @@ func numbered(t *testing.T, code string) []string {
 // A type that says in spec.sa which interface it implements need not say again
 // what that promises.
 func TestPromisesOfAnInterface(t *testing.T) {
+	t.Parallel()
 	const spec = `interface Store:
     fn put(mut self, x: int) -> bool:
         require 0 < x

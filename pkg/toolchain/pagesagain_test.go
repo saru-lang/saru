@@ -13,6 +13,7 @@ import (
 // ever be another's. A program that checks its memory keeps none, so this one
 // does not.
 func TestPagesAreUsedAgain(t *testing.T) {
+	t.Parallel()
 	dir := write(t, map[string]string{"run.sa": `fn filled(n: int, k: int) -> List[int]:
     require 0 <= n <= 1000000 and 0 <= k <= 1000
     ensure len(result) == n

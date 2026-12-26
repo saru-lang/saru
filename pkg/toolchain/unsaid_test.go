@@ -8,6 +8,7 @@ import (
 // Promises and proofs can speak of what a fn gives that has only ensure lines,
 // though nothing says what that is. Its impl must not make use of that.
 func TestFunctionsWithoutABody(t *testing.T) {
+	t.Parallel()
 	const spec = `
 fn weight(c: int) -> int:
     ensure 0 <= result < 10
@@ -242,6 +243,7 @@ impl odd(c: int) -> int:
 // An ensure only adds to what is known of a function, and opaque hides how it says
 // its answer.
 func TestEnsureHidesNothing(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ name, before, ensure, code string }{
 		{"no ensure", "fn", "", ""},
 		{"an ensure", "fn", "    ensure result > 0\n", ""},
@@ -266,6 +268,7 @@ fn f() -> int:
 
 // What a helper is said to give is shown whether code, a proof or nothing uses it.
 func TestWrongEnsureOfAHelper(t *testing.T) {
+	t.Parallel()
 	for _, use := range []string{"", "lemma wrong():\n    ensure g(7) < 5\n    pass\n", "fn f() -> int:\n    return g(7)\n"} {
 		r := check(t, map[string]string{"a.sa": `fn g(n: int) -> int:
     require 0 <= n <= 1000
@@ -281,6 +284,7 @@ func TestWrongEnsureOfAHelper(t *testing.T) {
 
 // Whether require or ensure stands first changes nothing.
 func TestRequireAndEnsureInAnyOrder(t *testing.T) {
+	t.Parallel()
 	const require, ensure = "    require 0 < n\n", "    ensure result >= 1\n"
 	for _, lines := range []string{require + ensure, ensure + require} {
 		spec := "fn g(n: int) -> int:\n" + lines + "    return n\nlaw all_(n: int):\n    ensure g(n) >= 1\n"
@@ -292,6 +296,7 @@ func TestRequireAndEnsureInAnyOrder(t *testing.T) {
 }
 
 func TestOpaqueNeedsABody(t *testing.T) {
+	t.Parallel()
 	r := check(t, map[string]string{"spec.sa": "opaque fn g(n: int) -> int:\n    ensure result == n\n"})
 	if len(r.Diagnostics) == 0 || r.Diagnostics[0].Code != "syntax" {
 		t.Error(r.Diagnostics)

@@ -64,6 +64,7 @@ impl safely(certificates: Bytes, key: Bytes, others: Bytes, otherKey: Bytes) -> 
 `
 
 func TestHTTPSServer(t *testing.T) {
+	t.Parallel()
 	target := tested(t)
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "site")

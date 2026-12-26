@@ -346,6 +346,7 @@ func TestOldProcessor(t *testing.T) {
 // What a proof knows of the bits and the order of floats is so, and no more than
 // that, also behind a function.
 func TestProofsAboutFloats(t *testing.T) {
+	t.Parallel()
 	const word = "    require 0 <= n < 0x10000000000000000\n"
 	for _, c := range []struct {
 		claim string

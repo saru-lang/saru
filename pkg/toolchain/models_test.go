@@ -12,6 +12,7 @@ import (
 // What a type says always holds of the value that it stands for has to be
 // proved of the struct that stores it, and code that has such a value may use it.
 func TestInvariantOfWhatATypeStandsFor(t *testing.T) {
+	t.Parallel()
 	const spec = `type Few = List[int]:
     invariant len(self) <= 3
 
@@ -58,6 +59,7 @@ impl room(f: Few) -> int:
 // A list made with for is the same wherever it is written, also if a nameless
 // function says which elements it has.
 func TestListsThatAreWrittenTwice(t *testing.T) {
+	t.Parallel()
 	const spec = `use std.map
 
 fn below(xs: List[int], n: int) -> List[int]:
@@ -98,6 +100,7 @@ lemma apart(xs: List[int], ys: List[int]):
 }
 
 func TestSets(t *testing.T) {
+	t.Parallel()
 	const code = `use std.container.set
 
 impl f(s: Bytes) -> Bytes:
@@ -190,6 +193,7 @@ fn appendAll(mut out: Bytes, xs: List[int]):
 // A method of a value that is only lent reads it where it is. A copy would take
 // time, and nobody would free it.
 func TestMethodsOfWhatIsLent(t *testing.T) {
+	t.Parallel()
 	const code = `use std.io
 
 type Outer(inner: io.Buffer, n: int)
@@ -219,6 +223,7 @@ fn heldBy[T](h: Holder[T]) -> view T:
 }
 
 func TestTrees(t *testing.T) {
+	t.Parallel()
 	const code = `use std.container.tree
 use std.map
 
@@ -327,6 +332,7 @@ fn number(mut out: Bytes, n: int):
 // What a reader or a writer of the library promises has to reach those who put one
 // around another, where both are stored in another way than their promises say.
 func TestPromisesOfWhatIsAroundAnother(t *testing.T) {
+	t.Parallel()
 	const spec = `fn total(s: Bytes) -> int:
     require len(s) < 1000
     ensure result == -1 or result == len(s)
@@ -408,6 +414,7 @@ impl kept(s: Bytes) -> Bytes:
 // What always holds of a type is promised with its name, so code has to give that
 // type and not another one that stands for the same.
 func TestTheTypeThatIsPromised(t *testing.T) {
+	t.Parallel()
 	const spec = `type Few = List[int]:
     invariant len(self) <= 3
 

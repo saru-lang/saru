@@ -12,6 +12,7 @@ import (
 // Words that are read at places next to each other share most of their bytes,
 // and of some only the lower half is asked for.
 func TestWordsThatOverlap(t *testing.T) {
+	t.Parallel()
 	dir := write(t, map[string]string{"spec.sa": `fn run(s: Bytes) -> int:
     ensure true
 `, "run.sa": `use std.encoding.binary

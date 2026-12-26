@@ -36,6 +36,7 @@ impl run(s: Bytes) -> int:
 `
 
 func TestProductsOfConstants(t *testing.T) {
+	t.Parallel()
 	dir := write(t, map[string]string{"spec.sa": "fn run(s: Bytes) -> int:\n    ensure true\n", "run.sa": productsCode})
 	r := rand.New(rand.NewSource(5))
 	var s []byte
@@ -63,6 +64,7 @@ func TestProductsOfConstants(t *testing.T) {
 // The upper half of a product is also what a function without a promise of its
 // own gives, whose code then stands for its promise.
 func TestUpperHalfWithoutAPromise(t *testing.T) {
+	t.Parallel()
 	const code = `fn word(n: int) -> u64:
     require 0 <= n < 1000
     return n + 1

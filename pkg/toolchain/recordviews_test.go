@@ -120,6 +120,7 @@ impl f(s: Bytes) -> Bytes:
 
 // A view of a value of a declared type copies nothing and frees nothing.
 func TestViewsOfRecords(t *testing.T) {
+	t.Parallel()
 	exe := program(t, recordViews, recordViewSpec, "f")
 	in := filepath.Join(t.TempDir(), "in")
 	if err := os.WriteFile(in, []byte("hello"), 0o644); err != nil {
@@ -131,6 +132,7 @@ func TestViewsOfRecords(t *testing.T) {
 }
 
 func TestViewsOfRecordsEnd(t *testing.T) {
+	t.Parallel()
 	head := recordViews[:strings.Index(recordViews, "impl f(")]
 	for _, x := range []struct{ code, says string }{
 		{"mut ts: List[Tree] = [Leaf(1)]\n    kid: view Tree = ts[0]\n    ts.push(Leaf(2))\n    if kid is Leaf:\n        return []", "was changed"},

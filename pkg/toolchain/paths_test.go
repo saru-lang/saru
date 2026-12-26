@@ -28,6 +28,7 @@ func choices(n int, promise, rest string) map[string]string {
 // must lose nothing that is true, and take nothing for true that is wrong in
 // a single way.
 func TestManyWays(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, promise, rest string
 		right               bool

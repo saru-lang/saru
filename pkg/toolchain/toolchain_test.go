@@ -2,12 +2,14 @@ package toolchain
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"maps"
 	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,6 +33,14 @@ import (
 // library take too long for that.
 func TestMain(m *testing.M) {
 	ir.Careful = true
+	flag.Parse()
+	// A check uses several processors by itself, and where somebody works, the tests
+	// leave some.
+	if at := flag.Lookup("test.parallel"); at.Value.String() == at.DefValue && os.Getenv("CI") == "" {
+		if err := at.Value.Set(strconv.Itoa(max(2, runtime.GOMAXPROCS(0)/2))); err != nil {
+			panic(err)
+		}
+	}
 	os.Exit(func() int {
 		usual, err := cache.Dir()
 		if err != nil {
@@ -94,6 +104,7 @@ func check(t *testing.T, files map[string]string) *Result {
 }
 
 func TestExamplesAreProved(t *testing.T) {
+	t.Parallel()
 	for _, p := range append(examples(t), "testdata/shapes", "testdata/order", "testdata/coroutines") {
 		t.Run(filepath.Base(p), func(t *testing.T) {
 			t.Parallel()
@@ -109,6 +120,7 @@ func TestExamplesAreProved(t *testing.T) {
 }
 
 func TestWrongCodeIsRejected(t *testing.T) {
+	t.Parallel()
 	const spec = `
 fn total(xs: List[int], n: int) -> int:
     decreases n
@@ -450,6 +462,7 @@ impl nothing(x: int) -> int:
 }
 
 func TestInterfacesInSpecs(t *testing.T) {
+	t.Parallel()
 	const ordered = `use std.cmp
 type Size(n: int) implements cmp.Ordered:
     fn before(self, b: Size) -> bool:
@@ -544,6 +557,7 @@ impl size(xs: List[int]) -> int:
 // Code may give a type of its own to generic functions of others, whose promises
 // then speak of its methods. The promises of the package itself cannot.
 func TestTypeOfCodeForAPromise(t *testing.T) {
+	t.Parallel()
 	const version = `use std.cmp
 use std.slices
 type Version(n: int) implements cmp.Ordered
@@ -588,6 +602,7 @@ impl top(xs: List[int]) -> int:
 
 // A function for one type takes the place of the generic one.
 func TestFittedFunction(t *testing.T) {
+	t.Parallel()
 	r := check(t, map[string]string{"spec.sa": `fn count[T](xs: List[T], x: T) -> int:
     return len([y for y in xs if y == x])
 
@@ -622,6 +637,7 @@ impl zeros(xs: List[int]) -> int:
 
 // A name that stands for no function would otherwise look like one that is fine.
 func TestOnlyOneFunction(t *testing.T) {
+	t.Parallel()
 	dir := write(t, map[string]string{"a.sa": `type Pair[T](a: T):
     fn first(self) -> int:
         return 9223372036854775807 + 1
@@ -651,6 +667,7 @@ const sizedType = `interface Sized:
 
 // Code that uses what the language has to offer and is right.
 func TestRightCodeIsProved(t *testing.T) {
+	t.Parallel()
 	for name, impl := range map[string]string{
 		"equal lists written out": `
 fn same(a: int, b: int, c: int, d: int) -> bool:
@@ -970,6 +987,7 @@ fn f(xs: List[int]) -> int:
 
 // What is given for a parameter that is a function.
 func TestFunctionsAsParameters(t *testing.T) {
+	t.Parallel()
 	const head = "use std.slices\ntype Person(name: Bytes, age: int)\n"
 	for _, c := range []struct{ name, spec, impl, code, says string }{
 		{"a function", `fn ages(ps: List[Person]) -> List[int]:
@@ -1047,6 +1065,7 @@ fn deep(t: Tree) -> List[int]:
 
 // An interface as the type of a value.
 func TestInterfacesAsTypes(t *testing.T) {
+	t.Parallel()
 	const shape = "interface Shape:\n    fn area(self) -> int\n"
 	const square = "type Square(n: int) implements Shape:\n    fn area(self) -> int:\n        return self.n\n"
 	const bad = "interface Bad:\n    fn f(self) -> int\n    law up(self):\n        ensure self.f() > 0\n    law down(self):\n        ensure self.f() < 0\n"
@@ -1229,6 +1248,7 @@ impl go(n: int) -> int:
 // What a method requires holds for the impl of it in a struct as well, and the
 // impl cannot require more.
 func TestImplHasTheRequireOfItsMethod(t *testing.T) {
+	t.Parallel()
 	const spec = "type Order(price: int, xs: List[int]):\n    fn half(self) -> int:\n        require self.price >= 0\n        return self.price // 2\n"
 	const impl = "impl Order:\n    impl half(self) -> int:\n"
 	if ds := check(t, map[string]string{"spec.sa": spec, "a.sa": impl + "        return self.price // 2\n"}).Diagnostics; len(ds) > 0 {
@@ -1241,6 +1261,7 @@ func TestImplHasTheRequireOfItsMethod(t *testing.T) {
 }
 
 func TestBadDefIsRejected(t *testing.T) {
+	t.Parallel()
 	for name, spec := range map[string]string{
 		"endless": `fn bad(n: int) -> int:
     decreases n
@@ -1302,6 +1323,7 @@ func TestSameProgramIsKeptOnce(t *testing.T) {
 }
 
 func TestUnmetLawIsTried(t *testing.T) {
+	t.Parallel()
 	r := check(t, map[string]string{"spec.sa": `law grows(x: int):
     ensure x * x > x
 `})
@@ -1341,6 +1363,7 @@ func TestPerfFindsTheSlowLine(t *testing.T) {
 }
 
 func TestPrivateNames(t *testing.T) {
+	t.Parallel()
 	inner := map[string]string{
 		"own/spec.sa": `pub const three = 3
 
@@ -1443,6 +1466,7 @@ pub impl thirds(n: int) -> int:
 // What a struct stands for cannot be said with values that stand for something
 // only when that is known.
 func TestEndlessModelIsRejected(t *testing.T) {
+	t.Parallel()
 	spec := "type Node(value: int, next: Option[Node])\n\nfn node(v: int) -> Node:\n    return Node(v, None)\n"
 	for _, fields := range []string{
 		"    v: int\n    rest: Option[Node]\n    represents Node(self.v, self.rest)\n\nimpl node(v: int) -> Node:\n    return Node(v, None)\n",
@@ -1460,6 +1484,7 @@ func TestEndlessModelIsRejected(t *testing.T) {
 
 // A function that gives nothing is a program that says nothing.
 func TestProgramWithoutAResult(t *testing.T) {
+	t.Parallel()
 	exe := program(t, "use std.time\n\nimpl f(n: int):\n    _ = time.sleep(n)\n", "fn f(n: int):\n    require n > 5\n    ensure true\n", "f")
 	if out, err := output(t, exe, "7"); out != "" || err != nil {
 		t.Errorf("%q, %v", out, err)
@@ -1470,6 +1495,7 @@ func TestProgramWithoutAResult(t *testing.T) {
 }
 
 func TestUnmetSpecIsRejected(t *testing.T) {
+	t.Parallel()
 	r := check(t, map[string]string{"spec.sa": `law sum(x: int):
     ensure x + x == 2 * x
 `})
@@ -1480,6 +1506,7 @@ func TestUnmetSpecIsRejected(t *testing.T) {
 
 // A law without a proof is a mistake by itself, and none of those who use it.
 func TestLawsWithoutAProof(t *testing.T) {
+	t.Parallel()
 	spec := "fn twice(x: int) -> int:\n    return x + x\nlaw even(x: int)%s:\n    ensure twice(x) %% 2 == 0\nlaw both(x: int, y: int):\n    ensure twice(x) %% 2 == 0 and twice(y) %% 2 == 0\n"
 	code := "proof both(x: int, y: int):\n    even(x)\n    even(y)\n"
 	for _, about := range []string{"", " for twice"} {
@@ -1492,11 +1519,15 @@ func TestLawsWithoutAProof(t *testing.T) {
 
 // Small changes to the code of the examples must be refused, or must leave a
 // program that still meets its spec on every input tried. MUTANTS sets
-// how many changes are tried for each package.
+// how many changes are tried for each package. Without it, only CI does this, because
+// each change is a check of a whole package.
 func TestMutants(t *testing.T) {
+	t.Parallel()
 	sample := 10
 	if n, err := strconv.Atoi(os.Getenv("MUTANTS")); err == nil {
 		sample = n
+	} else if os.Getenv("CI") == "" {
+		t.Skip("MUTANTS=10 runs it")
 	}
 	swaps := [][2]string{
 		{" < ", " <= "}, {" <= ", " < "}, {" > ", " >= "}, {" + 1", " + 2"}, {" + 1", ""}, {" - 1", ""}, {" + ", " - "},
@@ -1571,6 +1602,7 @@ func TestMutants(t *testing.T) {
 }
 
 func TestKernelRefusesAlteredProofs(t *testing.T) {
+	t.Parallel()
 	prog, d := frontend.Load(&frontend.Package{Files: load(t, samples[0])}, std.Module)
 	if d != nil {
 		t.Fatal(d)
@@ -1870,6 +1902,7 @@ func compare(t *testing.T, r *rand.Rand, prog *core.Program, f *core.Fn, exe []b
 // Programs that read and write bytes, run as machine code on inputs pieced
 // together from the literals of their specs.
 func TestProgramsAgreeWithSpecs(t *testing.T) {
+	t.Parallel()
 	target := tested(t)
 	for dir, name := range map[string]string{"ledger": "ledger", "json": "compact", "words": "words", "rooms": "rooms", "shop": "shop"} {
 		t.Run(dir, func(t *testing.T) {
@@ -1916,6 +1949,7 @@ func TestProgramsAgreeWithSpecs(t *testing.T) {
 }
 
 func TestStackEndsCleanly(t *testing.T) {
+	t.Parallel()
 	target := tested(t)
 	dir := write(t, map[string]string{
 		"spec.sa": `fn same(n: int) -> int:
@@ -1945,6 +1979,7 @@ func TestStackEndsCleanly(t *testing.T) {
 // Which case of a statement about all numbers is of use shows where it reads a
 // list, also in steps of more than one and from the end.
 func TestStatementsAboutPlacesInSteps(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		all, one string
 		right    bool
@@ -1970,6 +2005,7 @@ func TestStatementsAboutPlacesInSteps(t *testing.T) {
 // TestFunctionCalledMain runs a function with the name that others give to the
 // begin of a program.
 func TestFunctionCalledMain(t *testing.T) {
+	t.Parallel()
 	exe := program(t, "impl main() -> int:\n    return 7\n", "fn main() -> int:\n    return 7\n", "main")
 	if out, err := output(t, exe); out != "7\n" || err != nil {
 		t.Fatalf("%q, %v", out, err)

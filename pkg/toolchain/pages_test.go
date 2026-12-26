@@ -65,6 +65,7 @@ impl f(s: Bytes) -> Bytes:
 
 // A value in a page is what Go makes of it there, and what Go refuses is refused.
 func TestPagesOfTemplates(t *testing.T) {
+	t.Parallel()
 	values := []string{"plain", "", "<b>x</b>", "</script><script>alert(1)</script>", `" onclick="alert(1)`, "' onclick='x", "a&amp;b", "-->", "]]>",
 		"javascript:alert(1)", "JaVaScRiPt:alert(1)", " javascript:alert(1)", "java\tscript:alert(1)", "&#106;avascript:1", "data:text/html,x", "vbscript:x", ":x", "x:y",
 		"http://a.example/b?c=d&e=f", "https://a.example/", "mailto:a@b.example", "/way/to", "a/b:c", "?q=1", "#part", "//host/x", "é ü", "100%", "%41", "`x`", "\\", "\u2028", "{{.}}"}

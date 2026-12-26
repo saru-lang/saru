@@ -9,6 +9,7 @@ import (
 
 // The lists are those of Go, and the nearest color is the one that it finds.
 func TestPalettes(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewPCG(11, 12))
 	var data, want []byte
 	for _, p := range []color.Palette{palette.WebSafe, palette.Plan9} {

@@ -20,6 +20,7 @@ fn head(xs: List[int]) -> Option[int]:
 
 // Ways to use a Result, an Option and try.
 func TestErrorsAreProved(t *testing.T) {
+	t.Parallel()
 	for name, code := range map[string]string{
 		"a value and both failures": `
 fn sum(xs: List[int]) -> r: Result[int, Problem]:
@@ -240,6 +241,7 @@ fn chosen1(n: int) -> r: Option[int]:
 
 // What nobody can write, or what would prove something false.
 func TestWrongErrorsAreRefused(t *testing.T) {
+	t.Parallel()
 	const law = "law wrong(n: int):\n    ensure n == n + 1\n"
 	for _, c := range []struct{ name, spec, code, id, says string }{
 		{"another error", "", `fn f(x: int) -> Result[int, Other]:
@@ -468,6 +470,7 @@ impl failures(xs: List[int]) -> List[int]:
 // A Result, an Option and try become the code that types of one's own and
 // match written out become.
 func TestErrorsCostVoid(t *testing.T) {
+	t.Parallel()
 	const loop = `impl run(xs: List[int]) -> int:
     mut n = 0
     for i in range(len(xs)):
