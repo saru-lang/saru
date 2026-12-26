@@ -17,9 +17,9 @@ import (
 	"github.com/saru-lang/saru/std"
 )
 
-// guarded makes a program. If it starves, the first allocation of its
-// tasks fails, then the second one after that, and so on, so a program that tries
-// again until all is well has seen each one fail.
+// guarded makes a program. If it starves, the first allocation of its coroutines
+// fails, then the second one after that, and so on, so a program that tries again
+// until all is well has seen each one fail.
 func guarded(t *testing.T, code string, starves bool) string {
 	t.Helper()
 	return guardedProgram(t, guardedStart+code, starves)
@@ -151,7 +151,7 @@ fn work(n: int) -> int:
     x = both()
     return sum
 `,
-	"tasks": `
+	"coroutines": `
 fn part(i: int) -> Door:
     d = Door.new(i)
     e = Door.new(i + 1)
@@ -160,7 +160,7 @@ fn quiet(take d: Door):
     text = strconv.intText(d.name)
 fn work(n: int) -> int:
     keep = Door.new(12)
-    mut ts: List[Task[Door]] = []
+    mut ts: List[Coroutine[Door]] = []
     for i in range(3):
         ts.push(spawn part(i))
     spawn quiet(Door.new(13))
@@ -236,7 +236,7 @@ fn work(n: int) -> int:
     u = spawn takes(many.value)
     return t.wait()
 `,
-	"tasks that may fail in one that may": `
+	"coroutines that may fail in one that may": `
 fn part(i: int) -> Door:
     d = Door.new(i)
     return Door.new(i + 1)
@@ -283,7 +283,7 @@ func balanced(out string) bool {
 	return true
 }
 
-// TestGuardedLimits has tasks that need more than there is.
+// TestGuardedLimits has coroutines that need more than there is.
 func TestGuardedLimits(t *testing.T) {
 	for name, code := range map[string]string{
 		"stack": `
@@ -414,8 +414,8 @@ impl run(kind: int) -> int:
     return sum
 `
 
-// A failure reaches who waits for the task, up to the program, which then ends as
-// if it had failed itself, and nobody else.
+// A failure reaches who waits for the coroutine, up to the program, which then
+// ends as if it had failed itself, and nobody else.
 func TestFailuresReachWhoWaits(t *testing.T) {
 	exe := guardedProgram(t, failures, false)
 	for kind, want := range []struct {
@@ -453,7 +453,7 @@ func TestRandomGuarded(t *testing.T) {
 }
 
 // unlike says what is wrong with a program that has an impl of f, if it does
-// nothing that a proof would have ruled out. With tries, a task runs it
+// nothing that a proof would have ruled out. With tries, a coroutine runs it
 // until one gets to the end. Of one that did not run, it says why.
 func unlike(t *testing.T, exe, code string, xs []int64, tries bool, opts native.Options) (wrong string, ran bool) {
 	files := map[string]string{"a.sa": code, "spec.sa": randomSpec}

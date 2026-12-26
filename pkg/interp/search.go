@@ -277,7 +277,7 @@ func (g *Sampler) value(t *core.Type, size int) *Value {
 		return IntValue(int64(g.r.Intn(2*size+3) - size - 1))
 	case core.Unit:
 		return &Value{}
-	case core.Task, core.Lent:
+	case core.Coroutine, core.Lent:
 		return g.value(t.Elem, size)
 	case core.Sender, core.Receiver, core.Latest:
 		return IntValue(int64(g.r.Intn(2*size + 3)))
@@ -348,7 +348,7 @@ func (g *Sampler) height(v core.Variant) int {
 	h := 0
 	for _, f := range v.Fields {
 		t := f.Type
-		for t.Kind == core.Task || t.Kind == core.Lent {
+		for t.Kind == core.Coroutine || t.Kind == core.Lent {
 			t = t.Elem
 		}
 		if t.Kind != core.Named {

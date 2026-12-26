@@ -461,7 +461,7 @@ func (p *parser) primary() *core.Expr {
 	targs := p.typeArgs(t.text)
 	if p.is("(") && !p.peek().newline {
 		if t.text == latestType {
-			p.src.uses[tasksUse] = token{text: tasksPath, pos: t.pos}
+			p.src.uses[coroutinesUse] = token{text: coroutinesPath, pos: t.pos}
 		}
 		e := named(core.Call, t.text, p.args()...)
 		e.Targs = targs

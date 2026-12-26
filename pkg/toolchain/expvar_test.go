@@ -31,11 +31,12 @@ impl f(s: Bytes) -> Bytes:
 
 fn many(vars: expvar.Vars):
     ensure true
+    mut team: List[Coroutine] = []
     for i in range(20):
-        spawn count(vars, 1000)
+        team.push(spawn count(vars, 1000))
 `
 
-// Nothing is lost when many tasks count at once.
+// Nothing is lost when many coroutines count at once.
 func TestCounters(t *testing.T) {
 	exe := program(t, counters, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
 	in := filepath.Join(t.TempDir(), "in")

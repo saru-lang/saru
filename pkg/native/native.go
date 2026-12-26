@@ -27,17 +27,17 @@ type Compiler struct {
 	names int // that Unique gave
 	// Crewed says that the program may have several threads.
 	Crewed bool
-	// Tasked says that the program has tasks, and room how much of the stack
-	// each function needs.
-	Tasked   bool
-	room     map[string]int
-	profiled bool
-	heeds    bool // it watches signals
-	guarded  bool // it has tasks that may fail alone
-	starves  bool // it may be told to have no memory
-	ledger   ledger
-	Needs    []macho.Need // the functions of libraries that the code calls
-	marks    []Mark
+	// HasCoroutines says that the program has coroutines, and room how much of
+	// the stack each function needs.
+	HasCoroutines bool
+	room          map[string]int
+	profiled      bool
+	heeds         bool // it watches signals
+	guarded       bool // it has coroutines that may fail alone
+	starves       bool // it may be told to have no memory
+	ledger        ledger
+	Needs         []macho.Need // the functions of libraries that the code calls
+	marks         []Mark
 
 	*allocation
 	frame int // bytes in the frame ahead of the saved registers
@@ -52,7 +52,7 @@ type Options struct {
 	Profile     bool     // write down where the program is, a thousand times a second
 	Target      string   // the system and the processor
 	Without     []string // the ir.Passes to leave out
-	Starve      bool     // have an allocation of guarded tasks fail, the next time after one more, and so on
+	Starve      bool     // have an allocation of coroutines fail, the next time after one more, and so on
 }
 
 // Image is a program before it becomes a file.
@@ -101,23 +101,23 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 		c.funcs[f.Name] = f
 	}
 	c.heeds = c.uses(setSignals)
-	c.Tasked = c.funcs["~tasks.begin"] != nil
+	c.HasCoroutines = c.funcs["~coroutines.begin"] != nil
 	c.guarded, c.starves = c.funcs[mourns] != nil, o.Starve
 	for _, sym := range []string{deep, ".fail", ".again"} {
 		c.harms[sym] = 0
 	}
 	// A channel brings the scheduler, and so its threads, even if nothing is started.
-	c.Crewed = c.Tasked || hasCrew(funcs)
+	c.Crewed = c.HasCoroutines || hasCrew(funcs)
 	c.Processor = processor(c, funcs)
 	c.start()
 	funcs, inner := c.ordered(funcs)
 	for i, f := range funcs {
-		if c.Tasked && i == inner {
+		if c.HasCoroutines && i == inner {
 			c.Label(firstOf)
 		}
 		c.function(f)
 	}
-	if c.Tasked {
+	if c.HasCoroutines {
 		c.Label(endOf)
 	}
 	size := runtimeSize
@@ -243,10 +243,10 @@ func (c *Compiler) function(f *ir.Func) {
 	c.frame = int(area) + 8*c.slots
 	c.where = "fn " + f.Name
 	c.Align()
-	if c.Tasked {
+	if c.HasCoroutines {
 		need := c.need(f)
 		c.room[f.Name] = need
-		if f.Task {
+		if f.Coroutine {
 			if c.Tidy && need != unknown {
 				need += 16 // for the mark that guard leaves
 			}

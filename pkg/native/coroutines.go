@@ -7,16 +7,17 @@ import (
 	"github.com/saru-lang/saru/pkg/ir"
 )
 
-// What the scheduler of tasks, std/internal/tasks, needs from the processor and
-// the system. A task that leaves its stack keeps there what a function keeps for
-// its caller, and where its stack ends. The word HeapLoop says where the loop of
-// the thread keeps the same while a task runs, and is 0 while the loop itself
-// runs. As that loop is on the stack that the system made, a call of the
-// system's library uses it too, whatever the size of the stack of the task.
+// What the scheduler of coroutines, std/internal/coroutines, needs from the
+// processor and the system. A coroutine that leaves its stack keeps there what a
+// function keeps for its caller, and where its stack ends. The word HeapLoop
+// says where the loop of the thread keeps the same while a coroutine runs, and
+// is 0 while the loop itself runs. As that loop is on the stack that the system
+// made, a call of the system's library uses it too, whatever the size of the
+// stack of the coroutine.
 const (
-	machine     = "~machine."
-	enterThread = "fn ~tasks.thread"
-	beginTasks  = "fn ~tasks.begin"
+	machine         = "~machine."
+	enterThread     = "fn ~coroutines.thread"
+	beginCoroutines = "fn ~coroutines.begin"
 
 	keptWords  = 12          // x19 to x27, x29, x30 and the end of the stack
 	threadPage = 1<<16/8 - 1 // the last word of the page of a worker
@@ -231,8 +232,8 @@ func (c *Compiler) hireWorker() {
 	}
 }
 
-// tasks writes where a new thread and the program itself begin.
-func (c *Compiler) tasks() {
+// coroutines writes where a new thread and the program itself begin.
+func (c *Compiler) coroutines() {
 	c.Label("worker")
 	c.Subi(SP, SP, 8*c.heapWords())
 	c.Addi(28, SP, 0)
@@ -288,7 +289,7 @@ func (c *Compiler) leaks() {
 }
 
 // aside gives the thread another stack for what handles signals, since that of
-// a task may have no room for it. It changes x0 to x5.
+// a coroutine may have no room for it. It changes x0 to x5.
 func (c *Compiler) aside() {
 	const size = 1 << 16
 	c.Load(1, size)

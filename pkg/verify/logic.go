@@ -39,7 +39,8 @@ type Obligation struct {
 type state struct {
 	env  env
 	hyps []*kernel.Term
-	// due has, for a variable with a task, what is known once it was waited for.
+	// due has, for a variable with a coroutine, what is known once it was waited
+	// for.
 	due map[string][]*kernel.Term
 	// splits is how many other ways through the function lead here, each with a
 	// state of its own.
@@ -271,7 +272,7 @@ func (g *gen) held(v *kernel.Term, t *core.Type) []*kernel.Term {
 		return []*kernel.Term{kernel.Le(kernel.Len(v), kernel.Num(maxLen))}
 	case core.Lent:
 		return g.held(v, t.Elem)
-	case core.Task:
+	case core.Coroutine:
 		return g.plain(v, t.Elem)
 	case core.Sender, core.Receiver, core.Latest:
 		return nil

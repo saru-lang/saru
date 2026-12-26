@@ -10,7 +10,7 @@ import (
 	"github.com/saru-lang/saru/std"
 )
 
-const taskHead = `
+const coroutineHead = `
 type Pair(a: int, b: int)
 type Named(name: Bytes, n: int)
 fn square(x: int) -> int:
@@ -26,10 +26,10 @@ fn nap():
     pass
 `
 
-// What tasks can do.
-func TestRightTasksAreProved(t *testing.T) {
+// What coroutines can do.
+func TestRightCoroutinesAreProved(t *testing.T) {
 	for name, code := range map[string]string{
-		"a task is its result": `
+		"a coroutine is its result": `
 fn f(x: int) -> int:
     require 0 <= x <= 1000
     ensure result == 2 * x * x
@@ -37,11 +37,11 @@ fn f(x: int) -> int:
     y = square(x)
     assert t == y
     return t.wait() + y`,
-		"a list of tasks is a list of results": `
+		"a list of coroutines is a list of results": `
 fn f(n: int) -> List[int]:
     require 0 <= n <= 1000
     ensure len(result) == n and all(result[i] == (n - 1 - i) * (n - 1 - i) for i in range(n))
-    mut ts: List[Task[int]] = []
+    mut ts: List[Coroutine[int]] = []
     for i in range(n):
         invariant len(ts) == i and all(ts[k] == k * k for k in range(i))
         ts.push(spawn square(i))
@@ -57,11 +57,11 @@ fn f(n: int) -> List[int]:
 fn f():
     t = spawn nap()
     t.wait()
-    mut ts: List[Task] = [spawn nap(), spawn nap()]
+    mut ts: List[Coroutine] = [spawn nap(), spawn nap()]
     ts.pop().wait()
     u = spawn nap()
     ts.push(u)`,
-		"tasks without names": `
+		"coroutines without names": `
 fn f(n: int, xs: List[int]) -> int:
     ensure result == n
     for i in range(n):
@@ -122,8 +122,8 @@ fn f() -> int:
     xs = [1, 2, 3]
     t = spawn eat(xs)
     return t.wait()`,
-		"a task goes to another function": `
-fn both(take a: Task[int], take rest: List[Task[int]]) -> int:
+		"a coroutine goes to another function": `
+fn both(take a: Coroutine[int], take rest: List[Coroutine[int]]) -> int:
     require a == 0 and len(rest) == 0
     ensure result == 0
     return a.wait()
@@ -132,7 +132,7 @@ fn f(xs: List[int]) -> int:
     t = spawn total(xs)
     u = spawn both(t, [])
     return u.wait()`,
-		"another task in its place": `
+		"another coroutine in its place": `
 fn f(xs: List[int]) -> int:
     ensure result == 4
     mut t = spawn square(1)
@@ -157,7 +157,7 @@ fn f(spawn: int) -> int:
 fn g() -> int:
     t = spawn spawn(3)
     return spawn(t.wait())`,
-		"a task that may fail": `
+		"a coroutine that may fail": `
 fn f() -> int:
     ensure result == 9 or result == 0
     t = spawn square(3)
@@ -167,7 +167,7 @@ fn f() -> int:
         case Err(why):
             assert why is Exhausted
             return 0`,
-		"a task of a list that may fail": `
+		"a coroutine of a list that may fail": `
 fn f() -> int:
     ensure result == 9 or result == 0
     mut ts = [spawn square(3)]
@@ -179,7 +179,7 @@ fn f(n: int) -> Result[int, errors.Problem]:
     ensure result is Err or result.value == n * n
     t = spawn square(n)
     return t.result()`,
-		"a task that gives nothing": `
+		"a coroutine that gives nothing": `
 fn quiet(n: int):
     pass
 fn f():
@@ -187,18 +187,18 @@ fn f():
     t = spawn quiet(2)
     r = t.result()
     assert r is Ok or r.why is Exhausted`,
-		"a type named Task": `
-type Task(n: int)
-fn f(t: Task) -> int:
+		"a type named Coroutine": `
+type Coroutine(n: int)
+fn f(t: Coroutine) -> int:
     ensure result == t.n
     return t.n`,
-		"a task without a name that receives": `
+		"a coroutine without a name that receives": `
 fn hears(inbox: Receiver[int]):
     r = inbox.receive()
 fn f():
     out, inbox = channel[int](1)
     spawn hears(inbox)`,
-		"a task without a name for each message": `
+		"a coroutine without a name for each message": `
 fn answer(n: int, out: Sender[int]):
     r = out.send(n)
 fn f(asked: Receiver[int], out: Sender[int]):
@@ -228,8 +228,8 @@ fn g() -> List[int]:
     return f([1, 2])`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			head := taskHead
-			if strings.Contains(code, "type Task") {
+			head := coroutineHead
+			if strings.Contains(code, "type Coroutine") {
 				head = ""
 			}
 			for _, d := range check(t, map[string]string{"a.sa": head + code}).Diagnostics {
@@ -240,7 +240,7 @@ fn g() -> List[int]:
 }
 
 // What they cannot do, with the line of the mistake.
-func TestWrongTasksAreRejected(t *testing.T) {
+func TestWrongCoroutinesAreRejected(t *testing.T) {
 	for _, c := range []struct{ name, code, kind, says string }{
 		{"another result", `fn f() -> int:
     ensure result == 5
@@ -260,7 +260,7 @@ func TestWrongTasksAreRejected(t *testing.T) {
     mut xs = [1]
     t = spawn total(xs)
     xs.push(2) #!
-    return t.wait()`, "lent", "xs was changed while a task in t may still read it"},
+    return t.wait()`, "lent", "xs was changed while a coroutine in t may still read it"},
 		{"an element", `fn f() -> int:
     mut xs = [1]
     t = spawn total(xs)
@@ -306,26 +306,26 @@ fn sizeOf(n: Named) -> int:
     xs.push(1) #!`, "lent", ""},
 		{"in one branch", `fn f(b: bool):
     mut xs = [1]
-    mut ts: List[Task[int]] = []
+    mut ts: List[Coroutine[int]] = []
     if b:
         ts.push(spawn total(xs))
-    xs.push(1) #!`, "lent", "a task in ts"},
+    xs.push(1) #!`, "lent", "a coroutine in ts"},
 		{"in the next round", `fn f(n: int):
     mut xs = [1]
-    mut ts: List[Task[int]] = []
+    mut ts: List[Coroutine[int]] = []
     for i in range(n):
         xs.push(1) #!
         ts.push(spawn total(xs))`, "lent", ""},
 		{"after a break", `fn f(n: int):
     mut xs = [1]
-    mut ts: List[Task[int]] = []
+    mut ts: List[Coroutine[int]] = []
     for i in range(n):
         ts.push(spawn total(xs))
         if i == 3:
             break
     xs.push(1) #!`, "lent", ""},
 		{"what ends before it", `fn f(n: int):
-    mut ts: List[Task[int]] = []
+    mut ts: List[Coroutine[int]] = []
     for i in range(n): #!
         xs = [i]
         ts.push(spawn total(xs))`, "lent", "was freed"},
@@ -333,25 +333,25 @@ fn sizeOf(n: Named) -> int:
     t = spawn total([size1(1)]) #!
 fn size1(n: int) -> int:
     return n`, "lent", "give it a name"},
-		{"through a task that moved", `fn f():
+		{"through a coroutine that moved", `fn f():
     mut xs = [1]
     t = spawn total(xs)
     u = t
     xs.push(1) #!
-    ts = [u]`, "lent", "a task in u"},
-		{"through a task that has it", `fn give(take t: Task[int]) -> int:
+    ts = [u]`, "lent", "a coroutine in u"},
+		{"through a coroutine that has it", `fn give(take t: Coroutine[int]) -> int:
     return t.wait()
 fn f():
     mut xs = [1]
     t = spawn total(xs)
     u = spawn give(t)
     xs.push(1) #!`, "lent", ""},
-		{"in one statement", `fn give(take t: Task[int], take xs: List[int]) -> int:
+		{"in one statement", `fn give(take t: Coroutine[int], take xs: List[int]) -> int:
     return t.wait()
 fn f() -> int:
     xs = [1]
     return give(spawn total(xs), xs) #!`, "lent", ""},
-		{"a change and a task in one call", `fn give(take t: Task[int], mut xs: List[int]):
+		{"a change and a coroutine in one call", `fn give(take t: Coroutine[int], mut xs: List[int]):
     xs.push(1)
 fn f():
     mut xs = [1]
@@ -359,7 +359,7 @@ fn f():
     give(t, mut xs) #!`, "aliasing", ""},
 		{"an element that stays", `fn f() -> int:
     mut ts = [spawn square(1)]
-    return ts[0].wait() #!`, "task", "out of its list first"},
+    return ts[0].wait() #!`, "coroutine", "out of its list first"},
 		{"twice", `fn f() -> int:
     t = spawn square(1)
     return t.wait() + t.wait() #!`, "moved", ""},
@@ -367,73 +367,73 @@ fn f():
     t = spawn square(1)
     for i in range(3):
         x = t.wait()`, "moved", ""},
-		{"a change by the task", `fn grow(mut xs: List[int]):
+		{"a change by the coroutine", `fn grow(mut xs: List[int]):
     xs.push(1)
 fn f():
     mut xs = [1]
-    t = spawn grow(mut xs) #!`, "task", "shares nothing that changes"},
+    t = spawn grow(mut xs) #!`, "coroutine", "shares nothing that changes"},
 		{"a view", `fn part(xs: List[int]) -> view List[int]:
     return xs[0:0]
 fn f(xs: List[int]):
-    t = spawn part(xs) #!`, "task", "gives a view"},
+    t = spawn part(xs) #!`, "coroutine", "gives a view"},
 		{"no call", `fn f(x: int):
     t = spawn (x + 1)`, "unknown-name", ""},
 		{"a wait that starts", `fn f():
     t = spawn square(1)
-    u = spawn t.wait() #!`, "task", "before a call"},
-		{"a result", `fn f() -> Task[int]: #!
-    return spawn square(1)`, "task", "cannot return a task"},
-		{"a list as a result", `fn f() -> List[Task[int]]: #!
-    return [spawn square(1)]`, "task", "cannot return a task"},
-		{"a field", `type Box(t: Task[int]) #!`, "task", "nowhere else"},
+    u = spawn t.wait() #!`, "coroutine", "before a call"},
+		{"a result", `fn f() -> Coroutine[int]: #!
+    return spawn square(1)`, "coroutine", "cannot return a coroutine"},
+		{"a list as a result", `fn f() -> List[Coroutine[int]]: #!
+    return [spawn square(1)]`, "coroutine", "cannot return a coroutine"},
+		{"a field", `type Box(t: Coroutine[int]) #!`, "coroutine", "nowhere else"},
 		{"a type parameter", `type Box[T](t: T)
 fn f():
-    b = Box(spawn square(1)) #!`, "task", "nowhere else"},
+    b = Box(spawn square(1)) #!`, "coroutine", "nowhere else"},
 		{"generic code", `fn len1[T](xs: List[T]) -> int:
     return len(xs)
 fn f() -> int:
     ts = [spawn square(1)]
-    return len1(ts) #!`, "task", "nowhere else"},
-		{"a parameter that is lent", `fn f(t: Task[int]): #!
-    pass`, "task", "write take"},
-		{"a list that is lent", `fn f(ts: List[Task[int]]): #!
-    pass`, "task", "write take"},
-		{"a list that changes", `fn f(mut ts: List[Task[int]]): #!
-    pass`, "task", "write take"},
+    return len1(ts) #!`, "coroutine", "nowhere else"},
+		{"a parameter that is lent", `fn f(t: Coroutine[int]): #!
+    pass`, "coroutine", "write take"},
+		{"a list that is lent", `fn f(ts: List[Coroutine[int]]): #!
+    pass`, "coroutine", "write take"},
+		{"a list that changes", `fn f(mut ts: List[Coroutine[int]]): #!
+    pass`, "coroutine", "write take"},
 		{"compared", `fn f() -> bool:
     t = spawn square(1)
-    return t == t #!`, "task", "only be waited for"},
+    return t == t #!`, "coroutine", "only be waited for"},
 		{"lists compared", `fn f() -> bool:
     ts = [spawn square(1)]
-    return ts == ts #!`, "task", "only be waited for"},
+    return ts == ts #!`, "coroutine", "only be waited for"},
 		{"cloned", `fn f():
     t = spawn square(1)
-    u = t.clone() #!`, "task", "no method clone"},
+    u = t.clone() #!`, "coroutine", "no method clone"},
 		{"a list cloned", `fn f():
     ts = [spawn square(1)]
-    us = ts.clone() #!`, "task", "only be waited for"},
+    us = ts.clone() #!`, "coroutine", "only be waited for"},
 		{"hashed", `fn f() -> int:
     t = spawn square(1)
-    return hash(t) #!`, "task", "only be waited for"},
+    return hash(t) #!`, "coroutine", "only be waited for"},
 		{"read", `fn f() -> int:
     t = spawn square(1)
     return t + 1 #!`, "type", ""},
-		{"a view of tasks", `fn f():
+		{"a view of coroutines", `fn f():
     ts = [spawn square(1)]
-    v = ts[0:1] #!`, "task", "only be waited for"},
+    v = ts[0:1] #!`, "coroutine", "only be waited for"},
 		{"read by a nameless function", `use std.slices
 fn f(xs: List[int]) -> List[int]:
     ts = [spawn square(1)]
-    return slices.map(xs, fn(x) = len(ts)) #!`, "task", "nowhere else"},
+    return slices.map(xs, fn(x) = len(ts)) #!`, "coroutine", "nowhere else"},
 		{"no name", `fn f():
     spawn square(1) #!`, "unused-result", ""},
-		{"a change after a task without a name", `fn look(xs: List[int]):
+		{"a change after a coroutine without a name", `fn look(xs: List[int]):
     pass
 fn f():
     mut xs = [1]
     spawn look(xs)
     xs.push(2) #!`, "lent", ""},
-		{"what ends before a task without a name", `fn look(xs: List[int]):
+		{"what ends before a coroutine without a name", `fn look(xs: List[int]):
     pass
 fn f():
     for i in range(3): #!
@@ -443,20 +443,20 @@ fn f():
     r = out.send(1)
 fn f():
     out, inbox = channel[int](1)
-    spawn feed(out) #!`, "task", "name the task"},
+    spawn feed(out) #!`, "coroutine", "name the coroutine"},
 		{"one without a name that has an end to send in a value", `type Job(n: int, back: Sender[int])
 fn answer(j: Job):
     r = j.back.send(j.n)
 fn f(out: Sender[int]):
     for i in range(3):
-        spawn answer(Job(i, out.twin())) #!`, "task", "name the task"},
+        spawn answer(Job(i, out.twin())) #!`, "coroutine", "name the coroutine"},
 		{"one that sends after a loop that waits", `fn feed(out: Sender[int]):
     r = out.send(1)
 fn f(inbox: Receiver[int], out: Sender[int]):
     for x in inbox:
         pass
-    spawn feed(out) #!`, "task", "name the task"},
-		{"a task that is sure to end well", `fn f() -> int:
+    spawn feed(out) #!`, "coroutine", "name the coroutine"},
+		{"a coroutine that is sure to end well", `fn f() -> int:
     ensure result == 4
     t = spawn square(2)
     r = t.result()
@@ -469,9 +469,9 @@ fn f(inbox: Receiver[int], out: Sender[int]):
     assert spawn square(1) == 1`, "ghost", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			code := taskHead + c.code
+			code := coroutineHead + c.code
 			if use, rest, ok := strings.Cut(c.code, "\n"); ok && strings.HasPrefix(use, "use ") {
-				code = use + "\n" + taskHead + rest
+				code = use + "\n" + coroutineHead + rest
 			}
 			ds := check(t, map[string]string{"a.sa": code}).Diagnostics
 			if len(ds) == 0 {
@@ -490,11 +490,11 @@ fn f(inbox: Receiver[int], out: Sender[int]):
 	}
 }
 
-// Promises say nothing of tasks.
-func TestNoTasksInPromises(t *testing.T) {
+// Promises say nothing of coroutines.
+func TestNoCoroutinesInPromises(t *testing.T) {
 	for name, spec := range map[string]string{
-		"a parameter": "fn f(take t: Task[int]):\n    ensure t == t",
-		"a type":      "type Box(t: Task[int])",
+		"a parameter": "fn f(take t: Coroutine[int]):\n    ensure t == t",
+		"a type":      "type Box(t: Coroutine[int])",
 		"a start":     "fn f(x: int) -> int:\n    return spawn g(x)\nfn g(x: int) -> int:\n    return x",
 	} {
 		if check(t, map[string]string{"spec.sa": spec + "\n"}).OK {
@@ -503,10 +503,10 @@ func TestNoTasksInPromises(t *testing.T) {
 	}
 }
 
-// Nothing may be learned from a task that may never end before it was waited
-// for. The extern functions in here promise what is never true, so all that is
-// learned too early shows.
-func TestEndlessTasksProveNothing(t *testing.T) {
+// Nothing may be learned from a coroutine that may never end before it was
+// waited for. The extern functions in here promise what is never true, so all
+// that is learned too early shows.
+func TestEndlessCoroutinesProveNothing(t *testing.T) {
 	const head = `
 type Never(n: int):
     invariant 1 == 2
@@ -534,7 +534,7 @@ fn waits() -> int:
     ensure 1 == 2
     t = spawn stops()
     return t.wait()
-fn takes(take t: Task[Never]) -> int:
+fn takes(take t: Coroutine[Never]) -> int:
     ensure 1 == 2
     n = t.wait()
     return 0

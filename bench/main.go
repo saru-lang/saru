@@ -186,8 +186,8 @@ func compiler(p program, language int, cpu, exe string) []string {
 	case rust:
 		return []string{"rustc", "--edition=2021", "-Copt-level=3", "-Ctarget-cpu=" + cpu, "-Cpanic=abort", "-Ccodegen-units=1", "-o", exe, source + "rust/main.rs"}
 	case golang:
-		if p.tasks {
-			return []string{"go", "build", "-o", exe, "./bench/tasks/go"}
+		if p.coroutines {
+			return []string{"go", "build", "-o", exe, "./bench/coroutines/go"}
 		}
 		return []string{"go", "build", "-o", exe, "./" + source + "go"}
 	}

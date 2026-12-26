@@ -95,7 +95,8 @@ func TestDrops(t *testing.T) {
 	}
 	out, err := output(t, exe, "1")
 	said, last, _ := strings.Cut(out, "t ")
-	// The task that has no name ends while the function gives up what it has.
+	// The coroutine that has no name ends while the function gives up what it
+	// has.
 	end := strings.Split(strings.TrimSuffix(last, "50\n"), "")
 	slices.Sort(end)
 	if err != nil || said != "a ab c ,d x 1/0 pq [m ," || strings.Join(end, "") != ",2gmru" {

@@ -7,7 +7,7 @@ import (
 )
 
 // An end of a channel is the address of the channel, which counts how many have
-// each end: the owner, and the tasks that borrow it. The functions of the
+// each end: the owner, and the coroutines that borrow it. The functions of the
 // scheduler for it are part of a program only if that makes a channel.
 
 // talking lists those that the compiler calls.
@@ -51,8 +51,8 @@ func (l *lowering) bounded(n *Value) {
 	l.begin(enough)
 }
 
-// talk sends or receives. The message lies in the note that a task leaves when
-// it has to wait, and each arm of e has what one answer means.
+// talk sends or receives. The message lies in the note that a coroutine leaves
+// when it has to wait, and each arm of e has what one answer means.
 func (l *lowering) talk(e *core.Expr) []*Value {
 	t := e.Args[0].Type
 	end := l.value(e.Args[0])[0]
@@ -152,11 +152,11 @@ func (l *lowering) remains(t *core.Type, channel *Value) {
 }
 
 // giveUpIn gives up the ends in a value of type t, but not those that its own
-// drop needs. With lent it is a value that a task borrowed, and the ends are all
-// that it looks at.
+// drop needs. With lent it is a value that a coroutine borrowed, and the ends
+// are all that it looks at.
 func (l *lowering) giveUpIn(t *core.Type, v []*Value, h how) {
 	switch {
-	case t.Kind == core.Task || !l.prog.Ends(t):
+	case t.Kind == core.Coroutine || !l.prog.Ends(t):
 	case !h.lent && (t.IsView() || l.closes(t, h)):
 	case t.Kind == core.Lent:
 		l.giveUpIn(t.Elem, v, h)
@@ -194,7 +194,7 @@ func (l *lowering) giveUpInFields(t *core.Type, variant int, v []*Value, h how) 
 	}
 }
 
-// lent does something to each end that a task borrows.
+// lent does something to each end that a coroutine borrows.
 func (l *lowering) lent(what string, f *core.Fn, given func(i int) []*Value, do func(l *lowering, t *core.Type, end *Value)) {
 	for i, p := range f.Params {
 		if p.Mode == core.Ref && l.prog.Ends(p.Type) {
@@ -213,7 +213,7 @@ func (l *lowering) ends(what string, t *core.Type, v []*Value, do func(l *loweri
 		}
 	}
 	switch {
-	case t.Kind == core.Task || !l.prog.Ends(t):
+	case t.Kind == core.Coroutine || !l.prog.Ends(t):
 	case t.Kind == core.Lent:
 		l.ends(what, t.Elem, v, do)
 	case t.IsEnd():
@@ -231,18 +231,18 @@ func (l *lowering) ends(what string, t *core.Type, v []*Value, do func(l *loweri
 	}
 }
 
-// lend counts a task among those who have an end.
+// lend counts a coroutine among those who have an end.
 func (l *lowering) lend(t *core.Type, end *Value) {
 	l.scheduler("lend", 0, end, l.side(t))
 }
 
-// apart frees the values of variables of which some are tasks and others hold
-// ends of channels. A task may wait for a message that never comes while such
-// an end is still there, so all ends go first. What holds them stays until the
-// tasks that may read it are done.
+// apart frees the values of variables of which some are coroutines and others
+// hold ends of channels. A coroutine may wait for a message that never comes
+// while such an end is still there, so all ends go first. What holds them stays
+// until the coroutines that may read it are done.
 func (l *lowering) apart(names []string) bool {
 	of := func(n string) *core.Type { return l.fn.Locals[n].Type }
-	if !slices.ContainsFunc(names, func(n string) bool { return of(n).Tasks() }) ||
+	if !slices.ContainsFunc(names, func(n string) bool { return of(n).Coroutines() }) ||
 		!slices.ContainsFunc(names, func(n string) bool { return l.prog.Ends(of(n)) }) {
 		return false
 	}

@@ -56,7 +56,7 @@ func (p *parser) drops(f *fnDecl) {
 	}
 }
 
-// slow marks calls that may take long, during which other tasks go on.
+// slow marks calls that may take long, during which other coroutines go on.
 const slow = "slow"
 
 // system requires that a declaration belongs to the standard library.
@@ -66,11 +66,11 @@ func (p *parser) system(pos core.Pos) {
 	}
 }
 
-// condition reads "extern const linux" or "extern const x86", which are true on
-// that system and on that processor alone, or "extern const channels", "extern
-// const guards" or "extern const libraries", which are true in a program that has
-// a channel, has a task that may fail alone, or calls another library than the system's.
-// What tests them is proved for both answers.
+// condition reads "extern const linux" or "extern const x86", which are true on that
+// system and on that processor alone, or "extern const channels", "extern const guards"
+// or "extern const libraries", which are true in a program that has a channel, has a
+// coroutine that may fail alone, or calls another library than the system's. What tests
+// them is proved for both answers.
 func (p *parser) condition() {
 	p.system(p.next().pos)
 	p.next()

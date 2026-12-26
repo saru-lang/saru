@@ -16,7 +16,7 @@
 | [tasks](../examples/tasks) | A to-do list in a file, as a command-line program; what it writes has every task that it read |
 | [matrix](../examples/matrix) | Multiplying matrices of floats, on one processor and on all of them; both give the same bits as the promise |
 | [keys](../examples/keys) | Looking for weak keys with a pool of workers and two channels; no key is called weak without a factor that shows it |
-| [poll](../examples/poll) | A poll on the web, where every connection is a task and one task owns the votes; every answer is a count or "not found", and `POST /close` ends the program with the result. That no vote is lost is tested, not proved |
+| [poll](../examples/poll) | A poll on the web, where every connection is a coroutine and one coroutine owns the votes; every answer is a count or "not found", and `POST /close` ends the program with the result. That no vote is lost is tested, not proved |
 | [fetch](../examples/fetch) | A command that prints what an address of the web gives, over HTTP or HTTPS. It is a `main` alone, without promises of its own |
 | [triangle](../examples/triangle) | A window on macOS with a triangle that the graphics processor turns. No promise tells what a picture shows |
 | [birthday](../examples/birthday) | Snow, a tree and a cake for Christmas and a birthday, with music that the program composes; on macOS. Beside bounds and overflow nothing is promised |

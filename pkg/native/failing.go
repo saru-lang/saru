@@ -8,18 +8,18 @@ import (
 	"github.com/saru-lang/saru/pkg/ir"
 )
 
-// A task that has no memory or no room on the stack ends alone. Its
-// thread writes down the registers and goes back to the loop of its worker, which
-// has another task mourn it: std/internal/tasks/mourn.sa looks at the frames on
-// its stack, one after another, and finds in a table what each function held.
-// The table says so by the place that a call returns to.
+// A coroutine that has no memory or no room on the stack ends alone. Its thread
+// writes down the registers and goes back to the loop of its worker, which has
+// another coroutine mourn it: std/internal/coroutines/mourn.sa looks at the
+// frames on its stack, one after another, and finds in a table what each function
+// held. The table says so by the place that a call returns to.
 const (
-	mourns = "~tasks.mourn"
+	mourns = "~coroutines.mourn"
 	deep   = ".deep" // looks whether there is room on the stack
-	failed = 2       // what the loop gets from a task that failed
+	failed = 2       // what the loop gets from a coroutine that failed
 
-	// What the end of a stack says besides, see tasks.sa.
-	guardedBit = 2
+	// What the end of a stack says besides, see coroutines.sa.
+	failsAlone = 2
 	mourning   = 8
 
 	growsSome = "some grown"
@@ -67,7 +67,7 @@ func (c *Compiler) enters(f *ir.Func) {
 		return
 	}
 	kind := uint64(0)
-	if f.Task {
+	if f.Coroutine {
 		kind = 1
 	} else if f.Name == mourns {
 		kind = 2
@@ -184,7 +184,7 @@ func (c *Compiler) site(v *ir.Value) {
 	c.ledger.sites = append(c.ledger.sites, entry{c.Here(), c.ledger.describe(info, calls)})
 }
 
-// deep ends the task if there is no room on the stack.
+// deep ends the coroutine if there is no room on the stack.
 func (c *Compiler) deep(v *ir.Value) {
 	low := c.Unique("low")
 	c.StackLow(low)
@@ -290,7 +290,7 @@ func (c *Compiler) refused() {
 	c.B("starved")
 }
 
-// starve has the first allocation fail that a task asks for, then the
+// starve has the first allocation fail that a coroutine asks for, then the
 // second one after that, then the third, and so on.
 func (c *Compiler) starve() {
 	if !c.starves || !c.guarded {
@@ -298,7 +298,7 @@ func (c *Compiler) starve() {
 	}
 	fed := c.Unique("fed")
 	c.Ldr(16, 28, HeapStack)
-	c.Andi(16, 16, guardedBit)
+	c.Andi(16, 16, failsAlone)
 	c.Cbz(16, fed)
 	c.Ldr(16, 28, heapCrew)
 	c.Addi(16, 16, 8*crewFed)
@@ -317,15 +317,15 @@ func (c *Compiler) starve() {
 	c.Label(fed)
 }
 
-// fail ends the task at hand, or the program if that is not in a task. All is as
-// when the program called the runtime, or began a function. A task that fails with
-// the one it waited for has the size in the record of that one in x0, which says
-// what was missing.
+// fail ends the coroutine at hand, or the program if that is not in a coroutine.
+// All is as when the program called the runtime, or began a function. A coroutine
+// that fails with the one it waited for has the size in the record of that one in
+// x0, which says what was missing.
 func (c *Compiler) fail() {
 	c.Label("no room")
 	c.Load(16, ExitNoStack)
 	c.B("fails")
-	c.Label("again") // a task that mourns goes on
+	c.Label("again") // a coroutine that mourns goes on
 	c.Ldr(16, 28, HeapStack)
 	c.Andi(16, 16, mourning)
 	c.Cbz(16, "fail")
@@ -339,10 +339,10 @@ func (c *Compiler) fail() {
 	c.Load(16, ExitNoMemory)
 	c.Label("fails")
 	c.Ldr(17, 28, HeapStack)
-	c.Andi(17, 17, guardedBit)
-	c.Cbz(17, "unguarded")
+	c.Andi(17, 17, failsAlone)
+	c.Cbz(17, "ends all")
 	c.Ldr(17, 28, HeapLoop)
-	c.Cbz(17, "unguarded")
+	c.Cbz(17, "ends all")
 	c.Ldr(17, 28, HeapSelf)
 	c.Str(16, 17, cutAt+17) // why
 	for _, r := range slices.Concat(c.Quick, c.Kept) {
@@ -363,7 +363,7 @@ func (c *Compiler) fail() {
 	c.Str(16, 17, cutAt+int(SP))
 	c.Load(0, failed)
 	c.B("back to the loop")
-	c.Label("unguarded")
+	c.Label("ends all")
 	c.Mov(0, 16)
 	c.System(SysExit)
 }

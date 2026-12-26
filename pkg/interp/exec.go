@@ -75,12 +75,12 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 		if e.Name == "wait" {
 			return m.run(e.Args[0], at)
 		}
-		if t := e.Args[0].Type; t != nil && t.Kind == core.Task && e.Name == "result" {
+		if t := e.Args[0].Type; t != nil && t.Kind == core.Coroutine && e.Name == "result" {
 			at[core.Got] = m.run(e.Args[0], at)
 			return m.run(e.Arms[0].Result, at)
 		}
 		if e.Args[0].Type != nil && e.Args[0].Type.IsEnd() && e.Name != "replace" {
-			panic(errPromised) // what comes through a channel is up to other tasks
+			panic(errPromised) // what comes through a channel is up to other coroutines
 		}
 		if t := e.Args[0].Type; t != nil && t.Kind == core.Latest && e.Name != "replace" {
 			panic(errPromised)
@@ -88,7 +88,7 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 		return m.builtin(e, at)
 	case core.Channel, core.Publish:
 		panic(errPromised)
-	case core.Start: // when a task runs makes no difference to what it gives
+	case core.Start: // when a coroutine runs makes no difference to what it gives
 		return m.run(e.Args[0], at)
 	case core.Call:
 		f := m.prog.Fn(e.Name)

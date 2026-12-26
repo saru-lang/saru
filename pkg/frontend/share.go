@@ -8,7 +8,7 @@ import (
 // change it: a share whose value changes gets a copy first, unless it is the
 // only one. So proofs take a share for a struct with one field, and know no more.
 //
-// A Latest is a place for one share after another. Any task that has it at hand
+// A Latest is a place for one share after another. Any coroutine that has it at hand
 // may take a share of what is there now, or put another one there. Nothing is
 // known of what comes out but what always holds of its type.
 
@@ -45,7 +45,7 @@ func (c *checker) latest(pos core.Pos, t *core.Type, machine bool) *core.Type {
 
 // latestOf gives the type of a place for values of type t.
 func (c *checker) latestOf(pos core.Pos, t *core.Type, machine bool) *core.Type {
-	noTasks(pos, []*core.Type{t})
+	noCoroutines(pos, []*core.Type{t})
 	out := &core.Type{Kind: core.Latest, Elem: t}
 	if machine {
 		c.shared(pos, out.Elem)

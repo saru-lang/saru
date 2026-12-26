@@ -6,9 +6,9 @@ import (
 	"github.com/saru-lang/saru/pkg/core"
 )
 
-// A task that runs out of memory or stack ends alone. Everything that
-// its functions own at that moment is then given up, by a task that looks at the
-// stack it leaves. For this each call that may not come back says what the
+// A coroutine that runs out of memory or stack ends alone. Everything that its
+// functions own at that moment is then given up, by a coroutine that looks at
+// the stack it leaves. For this each call that may not come back says what the
 // function holds meanwhile. That is written into a table, which nobody reads
 // until something fails, so the code of the program is the same with it.
 
@@ -38,10 +38,10 @@ const (
 	Mark
 )
 
-// Act is one step. All ends of channels are given up before any task is waited
-// for, and all tasks have ended before what they may read is freed. So there are
-// three phases, and Phase is that of a Release or a Discard. The other two are
-// done in each.
+// Act is one step. All ends of channels are given up before any coroutine is
+// waited for, and all coroutines have ended before what they may read is freed.
+// So there are three phases, and Phase is that of a Release or a Discard. The
+// other two are done in each.
 type Act struct {
 	Kind  ActKind
 	Phase uint8
@@ -104,7 +104,7 @@ const (
 	lends  = "lends"  // a parameter that a call changes
 	gives  = "gives"  // what this function was lent itself
 	memory = "memory" // of a sequence whose elements are not there: the address and the room
-	marks  = "marks"  // the word to store if the task fails, behind its address
+	marks  = "marks"  // the word to store if the coroutine fails, behind its address
 	ends   = "ends"   // those that a value has or looks at, with nothing else of it
 	all    = "all"    // the elements of a sequence: the address and their number
 	rest   = "rest"   // those behind one that has a number, which comes last
@@ -124,7 +124,7 @@ type how struct {
 	broken bool
 	// bare says that its own drop has run.
 	bare bool
-	// lent says that the ends are those that a task borrows.
+	// lent says that the ends are those that a coroutine borrows.
 	lent bool
 }
 
@@ -348,7 +348,7 @@ func (l *lowering) partingAll(acts []Act, which string, t *core.Type, words []Wo
 }
 
 func (l *lowering) phase(t *core.Type) uint8 {
-	if t.Tasks() {
+	if t.Coroutines() {
 		return Waiting
 	}
 	return Freeing
@@ -356,7 +356,7 @@ func (l *lowering) phase(t *core.Type) uint8 {
 
 // separate says that a value has ends to give up ahead of the rest.
 func (l *lowering) separate(t *core.Type, h how) bool {
-	return l.prog.Ends(t) && !h.given && !l.closes(t, h) && t.Kind != core.Task
+	return l.prog.Ends(t) && !h.given && !l.closes(t, h) && t.Kind != core.Coroutine
 }
 
 // closes says that t is a struct whose own method runs at its end, which may
@@ -561,7 +561,7 @@ func fieldsOf(e *core.Expr, found map[string]bool) {
 
 // lawful says that a value of type t holds one that has invariants.
 func lawful(prog *core.Program, t *core.Type, seen map[string]bool) bool {
-	if t.IsEnd() || t.Kind == core.Task || t.Kind == core.Latest {
+	if t.IsEnd() || t.Kind == core.Coroutine || t.Kind == core.Latest {
 		return false // what is in there is whole
 	}
 	if t.Elem != nil {

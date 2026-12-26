@@ -9,9 +9,9 @@ import (
 // known says which of the truths that the toolchain sets hold.
 type known map[string]bool
 
-// decided gives the program for one target: code that only runs elsewhere is
-// gone, and with it the calls that this target may not have. So is what only a
-// program with a channel or a task that may fail alone needs, if entry leads to none.
+// decided gives the program for one target: code that only runs elsewhere is gone,
+// and with it the calls that this target may not have. So is what only a program with
+// a channel or a coroutine that may fail alone needs, if entry leads to none.
 func decided(prog *core.Program, entry *core.Fn, target string) *core.Program {
 	libraries := func(e *core.Expr) bool { return e.Kind == core.Call && prog.Fn(e.Name).On[target].Library != "" }
 	k := known{
@@ -114,11 +114,11 @@ func (k known) value(e *core.Expr) *core.Expr {
 
 func channels(e *core.Expr) bool { return e.Kind == core.Channel }
 
-// guards says that a task may fail and leave the rest of the program running: one
-// that has no name, or one that is asked whether it failed.
+// guards says that a coroutine may fail and leave the rest of the program
+// running: one that has no name, or one that is asked whether it failed.
 func guards(e *core.Expr) bool {
 	return e.Kind == core.Start && e.Index == core.NoName ||
-		e.Kind == core.Builtin && e.Name == "result" && e.Args[0].Type.Kind == core.Task
+		e.Kind == core.Builtin && e.Name == "result" && e.Args[0].Type.Kind == core.Coroutine
 }
 
 // leads says whether a function, or what runs when a value is given up, may come

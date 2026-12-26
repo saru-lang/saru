@@ -82,7 +82,7 @@ fn talk(take given: net.Conn, limit: int, quit: Sender[int]):
                 pass
             case Err(why):
                 return
-# A server without tasks.
+# A server without coroutines.
 fn plain(n: int) -> int:
     match net.listen("127.0.0.1:0"):
         case Ok(l):
@@ -289,7 +289,7 @@ fn crowd(n: int, rounds: int) -> int:
         case Ok(l):
             address = textOf(l.addr())
             t = spawn serve(l, 0)
-            mut ts: List[Task[int]] = []
+            mut ts: List[Coroutine[int]] = []
             for i in range(n):
                 ts.push(spawn asks(address, i, rounds))
             mut sum = 0
@@ -607,7 +607,7 @@ func TestSockets(t *testing.T) {
 		}
 		r.ends(51)
 	})
-	t.Run("without tasks", func(t *testing.T) {
+	t.Run("without coroutines", func(t *testing.T) {
 		r := serving(t, exe, 0, "1", "3", "0")
 		for range 3 {
 			c := r.dial()

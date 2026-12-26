@@ -11,17 +11,17 @@ import (
 	"github.com/saru-lang/saru/std"
 )
 
-// fair has tasks that compute for long, more than there are processors, and one
-// that wants to go on at a time all along.
+// fair has coroutines that compute for long, more than there are processors,
+// and one that wants to go on at a time all along.
 const fair = `use std.time
 
-impl fair(tasks: int, rounds: int) -> List[int]:
-    mut ts: List[Task[int]] = []
+impl fair(coroutines: int, rounds: int) -> List[int]:
+    mut ts: List[Coroutine[int]] = []
     ticks = spawn late(200)
-    for i in range(tasks):
+    for i in range(coroutines):
         ts.push(spawn mixed(i % 3, rounds))
     mut out = [ticks.wait()]
-    for i in range(tasks):
+    for i in range(coroutines):
         x = ts[i].replace(spawn same(0)).wait()
         out.push(x)
     return out
@@ -67,17 +67,17 @@ fn mixed(kind: int, rounds: int) -> int:
     return out
 `
 
-const fairSpec = `fn fair(tasks: int, rounds: int) -> List[int]:
+const fairSpec = `fn fair(coroutines: int, rounds: int) -> List[int]:
     ensure true
 `
 
 // fairly makes the program with a scheduler that looks every so many
-// microseconds whether a task has to let others run.
+// microseconds whether a coroutine has to let others run.
 func fairly(t *testing.T, target, watch string) []byte {
 	const usual = "const watch = 2000 "
 	module := func(name string) map[string]string {
 		files := std.Module(name)
-		if name == "std/internal/tasks" {
+		if name == "std/internal/coroutines" {
 			found := false
 			for name, text := range files {
 				found = found || strings.Contains(text, usual)
@@ -100,9 +100,9 @@ func fairly(t *testing.T, target, watch string) []byte {
 	return code
 }
 
-// Tasks that compute share the processors with the others, and what they compute
-// does not suffer from that, however often they are cut.
-func TestTasksThatComputeLetOthersRun(t *testing.T) {
+// Coroutines that compute share the processors with the others, and what they
+// compute does not suffer from that, however often they are cut.
+func TestCoroutinesThatComputeLetOthersRun(t *testing.T) {
 	target := tested(t)
 	for _, each := range Targets {
 		if each != target {
@@ -126,14 +126,14 @@ func TestTasksThatComputeLetOthersRun(t *testing.T) {
 			if len(got) != 49 {
 				t.Fatal(out)
 			}
-			// Without this a nap takes as long as a task computes, which is some
-			// hundred milliseconds. The machine may have other work too.
+			// Without this a nap takes as long as a coroutine computes, which is
+			// some hundred milliseconds. The machine may have other work too.
 			if late, _ := strconv.Atoi(got[0]); late > 100 {
 				t.Errorf("a nap of a millisecond took %d", late)
 			}
 			for i, x := range got[1:] {
 				if x != got[1+i%3] {
-					t.Errorf("task %d gives %s, not %s", i, x, got[1+i%3])
+					t.Errorf("coroutine %d gives %s, not %s", i, x, got[1+i%3])
 				}
 			}
 		}

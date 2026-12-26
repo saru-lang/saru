@@ -387,13 +387,13 @@ func (c *compiler) reach(what macho.Need) {
 		n = len(c.Needs)
 		c.Needs = append(c.Needs, what)
 	}
-	if !c.Tasked {
+	if !c.HasCoroutines {
 		c.Adr(16, "imports")
 		c.Ldr(16, 16, n)
 		c.Blr(16)
 		return
 	}
-	// It may need more of the stack than a task has.
+	// It may need more of the stack than a coroutine has.
 	same := c.Unique("same")
 	c.Addi(17, sp, 0)
 	c.Ldr(16, 28, native.HeapLoop)

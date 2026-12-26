@@ -15,9 +15,9 @@ import (
 	"github.com/saru-lang/saru/std"
 )
 
-// crowds has tasks of every shape: they start others and wait for them, take,
-// make and free memory on other threads than those that asked for it, recurse,
-// run parallel calls, and are left for the end of a scope to wait for.
+// crowds has coroutines of every shape: they start others and wait for them,
+// take, make and free memory on other threads than those that asked for it,
+// recurse, run parallel calls, and are left for the end of a scope to wait for.
 const crowds = `
 type Load(name: Bytes, parts: List[List[int]], share: float, tag: u8, wide: u32, on: bool)
 type Figure = Empty | Path(points: List[int], name: Bytes) | Count(count: int)
@@ -82,7 +82,7 @@ fn sized(take s: Figure) -> int:
             return n
         case Path(points, name):
             return len(points) * 100 + len(name)
-fn relay(take t: Task[int], n: int) -> int:
+fn relay(take t: Coroutine[int], n: int) -> int:
     u = spawn turn(n, 1)
     return turn(t.wait(), u.wait())
 fn inside(i: int, n: int) -> int:
@@ -113,9 +113,9 @@ impl crowds(xs: List[int]) -> List[int]:
     mut given = xs.clone()
     given.push(5)
     for round in range(6):
-        mut loads: List[Task[Load]] = []
-        mut shapes: List[Task[Figure]] = []
-        mut sums: List[Task[int]] = []
+        mut loads: List[Coroutine[Load]] = []
+        mut shapes: List[Coroutine[Figure]] = []
+        mut sums: List[Coroutine[int]] = []
         for i in range(20 + round):
             loads.push(spawn made(given, "load ", i, 1.5, i % 256))
             shapes.push(spawn shaped(given, i))
@@ -137,8 +137,8 @@ impl crowds(xs: List[int]) -> List[int]:
     return out
 `
 
-// tasked makes the program of a function for a system, without a proof.
-func tasked(t *testing.T, code, spec, fn, target string) (exe []byte) {
+// compiled makes the program of a function for a system, without a proof.
+func compiled(t *testing.T, code, spec, fn, target string) (exe []byte) {
 	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": code, "spec.sa": spec}}, std.Module)
 	if d != nil {
 		t.Fatal(d)
@@ -168,14 +168,14 @@ func TestCrowds(t *testing.T) {
 	target := tested(t)
 	for _, each := range Targets {
 		if each != target {
-			tasked(t, crowds, crowdsSpec, "crowds", each)
+			compiled(t, crowds, crowdsSpec, "crowds", each)
 		}
 	}
 	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": crowds, "spec.sa": crowdsSpec}}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}
-	code := tasked(t, crowds, crowdsSpec, "crowds", target)
+	code := compiled(t, crowds, crowdsSpec, "crowds", target)
 	defer func(n int) { interp.Budget = n }(interp.Budget)
 	interp.Budget *= 100
 	compare(t, rand.New(rand.NewSource(7)), prog, prog.Fn("crowds"), code)
@@ -215,12 +215,12 @@ impl depths(kind: int, n: int) -> int:
     return t.wait()
 `
 
-// A task that calls too deep ends the program as any other code does, and tasks
-// that wait for each other need no more than memory.
+// A coroutine that calls too deep ends the program as any other code does, and
+// coroutines that wait for each other need no more than memory.
 func TestDepths(t *testing.T) {
 	target := tested(t)
 	exe := filepath.Join(t.TempDir(), "depths")
-	code := tasked(t, depths, "fn depths(kind: int, n: int) -> int:\n    ensure true\n", "depths", target)
+	code := compiled(t, depths, "fn depths(kind: int, n: int) -> int:\n    ensure true\n", "depths", target)
 	if err := writeProgram(exe, code); err != nil {
 		t.Fatal(err)
 	}

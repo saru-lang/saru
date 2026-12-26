@@ -106,8 +106,8 @@ func TestLibraries(t *testing.T) {
             good = i
     return good
 `,
-		"tasks": `
-    mut ts: List[Task[int]] = []
+		"coroutines": `
+    mut ts: List[Coroutine[int]] = []
     for i in range(200):
         ts.push(spawn calls(i))
     mut good = 7

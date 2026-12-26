@@ -10,7 +10,7 @@ import (
 // The programs in skills/saru are proved as they stand there.
 func TestLanguageExamples(t *testing.T) {
 	var text []byte
-	for _, name := range []string{"SKILL.md", "references/types.md", "references/tasks.md"} {
+	for _, name := range []string{"SKILL.md", "references/types.md", "references/coroutines.md"} {
 		b, err := os.ReadFile("../../skills/saru/" + name)
 		if err != nil {
 			t.Fatal(err)

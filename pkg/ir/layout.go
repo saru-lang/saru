@@ -47,7 +47,7 @@ func (l *layouts) shape(t *core.Type) *shape {
 		s.sizes = []int{8, 8, 8}
 	case core.Lent:
 		*s = *l.shape(t.Elem)
-	case core.Task, core.Sender, core.Receiver, core.Latest:
+	case core.Coroutine, core.Sender, core.Receiver, core.Latest:
 		s.sizes = []int{8}
 	case core.Named:
 		d := l.prog.Type(t.Name)
@@ -113,16 +113,16 @@ func scalar(t *core.Type) bool { return t.IsInt() || t.Kind == core.Bool || t.Ki
 
 // recursive says whether f can run while it is running.
 type callGraph struct {
-	prog    *core.Program
-	calls   map[string][]string
-	sizes   map[string]int
-	sites   map[string]int
-	writes  map[string]map[string]*core.Type
-	circles map[string]bool
-	inside  map[string]bool
-	passes  map[string]int // words that a call gives and takes back
-	tasks   bool           // whether any call runs as a task, or a channel or a Latest is made
-	threads bool           // whether it runs on more than one thread
+	prog       *core.Program
+	calls      map[string][]string
+	sizes      map[string]int
+	sites      map[string]int
+	writes     map[string]map[string]*core.Type
+	circles    map[string]bool
+	inside     map[string]bool
+	passes     map[string]int // words that a call gives and takes back
+	coroutines bool           // whether any call runs as a coroutine, or a channel or a Latest is made
+	threads    bool           // whether it runs on more than one thread
 	// published has the types of the values that a Latest may have.
 	published map[string]bool
 }
@@ -156,8 +156,8 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 			}
 		}, func(e *core.Expr) {
 			size++
-			g.tasks = g.tasks || e.Kind == core.Start || e.Kind == core.Channel || e.Kind == core.Publish
-			g.threads = g.threads || g.tasks || e.Kind == core.Spread
+			g.coroutines = g.coroutines || e.Kind == core.Start || e.Kind == core.Channel || e.Kind == core.Publish
+			g.threads = g.threads || g.coroutines || e.Kind == core.Spread
 			if e.Kind == core.Publish {
 				g.published[e.Type.Elem.String()] = true
 			}
@@ -197,19 +197,19 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 			visit(f)
 		}
 	}
-	if g.tasks {
+	if g.coroutines {
 		for _, n := range scheduling {
-			visit(prog.Fn(prog.Tasks + n))
+			visit(prog.Fn(prog.Coroutines + n))
 		}
 	}
 	if talks {
 		for _, n := range talking {
-			visit(prog.Fn(prog.Tasks + n))
+			visit(prog.Fn(prog.Coroutines + n))
 		}
 	}
 	if len(g.published) > 0 {
 		for _, n := range publishing {
-			visit(prog.Fn(prog.Tasks + n))
+			visit(prog.Fn(prog.Coroutines + n))
 		}
 	}
 	for changed := true; changed; {

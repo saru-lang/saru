@@ -4,8 +4,8 @@ import "github.com/saru-lang/saru/pkg/ir"
 
 // A program that watches signals has a page for that, where its handler, which
 // may run on any thread, finds the pipe that it writes the numbers to. Each
-// thread has another stack for the handler, since that of a task may have no
-// room for it.
+// thread has another stack for the handler, since that of a coroutine may have
+// no room for it.
 const (
 	heardAt   = 0x200100000000 // an address that nothing else takes
 	heardSize = 1 << 14
@@ -36,7 +36,7 @@ func (c *Compiler) uses(sym string) bool {
 }
 
 // handles says whether signals come to the program.
-func (c *Compiler) handles() bool { return c.profiled || c.heeds || c.Tasked }
+func (c *Compiler) handles() bool { return c.profiled || c.heeds || c.HasCoroutines }
 
 // listen makes the page.
 func (c *Compiler) listen() {

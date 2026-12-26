@@ -122,8 +122,8 @@ func TestWrongChannelsAreRejected(t *testing.T) {
 		{"a view in a message", `type Look(xs: view List[int])
 fn f(out: Sender[Look]): #!
     pass`, "channel", "looks into memory"},
-		{"a task as a message", `fn f(out: Sender[Task[int]]): #!
-    pass`, "channel", "a task cannot be sent"},
+		{"a coroutine as a message", `fn f(out: Sender[Coroutine[int]]): #!
+    pass`, "channel", "a coroutine cannot be sent"},
 		{"a receiver as a message", `fn f(out: Sender[Receiver[int]]): #!
     pass`, "channel", "a Receiver cannot be sent"},
 		{"a receiver in a message", `type Box(r: Receiver[int])
@@ -171,7 +171,7 @@ fn f(out: Sender[Option[Box]]): #!
     out, inbox = channel[int](1)
     return inbox
 fn f():
-    t = spawn made() #!`, "task", "make the channel here and pass an end"},
+    t = spawn made() #!`, "coroutine", "make the channel here and pass an end"},
 		{"a function without a name", `fn apply(g: fn(int) -> int) -> int:
     return g(1)
 fn f(inbox: Receiver[int]) -> int:
@@ -286,14 +286,14 @@ fn hear(inbox: Receiver[Never]) -> int:
 			t.Errorf("this is proved:\n%s", body)
 		}
 	}
-	// hang is proved, for its loop is one that ends. A task for it says so only
-	// when it was waited for.
+	// hang is proved, for its loop is one that ends. A coroutine for it says so
+	// only when it was waited for.
 	for _, body := range []string{
 		opened + "t = spawn hang(inbox)\nassert 1 == 2",
 		opened + "mut ts = [spawn hang(inbox)]\nassert len(ts) == 1 and 1 == 2",
 	} {
 		if prove(body) {
-			t.Errorf("a task that talks tells this before it ends:\n%s", body)
+			t.Errorf("a coroutine that talks tells this before it ends:\n%s", body)
 		}
 	}
 	if !prove("out, inbox = channel[Fine](1)\nmatch inbox.receive():\n    case Some(x):\n        assert x.n > 0\n    case None:\n        pass") {
@@ -316,7 +316,7 @@ func program(t *testing.T, code, spec, fn string) string {
 	target := tested(t)
 	exe := filepath.Join(t.TempDir(), fn)
 	for _, each := range Targets {
-		if made := tasked(t, code, spec, fn, each); each == target {
+		if made := compiled(t, code, spec, fn, each); each == target {
 			if err := writeProgram(exe, made); err != nil {
 				t.Fatal(err)
 			}
@@ -401,7 +401,7 @@ impl silence(kind: int) -> int:
     return 7 + t.wait()
 `
 
-// A program in which every task waits says so and ends. One that a time, a
+// A program in which every coroutine waits says so and ends. One that a time, a
 // thread or a computation will go on with does not.
 func TestSilence(t *testing.T) {
 	exe := program(t, silence, "fn silence(kind: int) -> int:\n    ensure true\n", "silence")
@@ -409,7 +409,7 @@ func TestSilence(t *testing.T) {
 		for range 40 {
 			got, err := output(t, exe, strconv.Itoa(kind))
 			if kind < 4 {
-				if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 7 || got != "every task waits, and nothing can wake one\n" {
+				if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 7 || got != "every coroutine waits, and nothing can wake one\n" {
 					t.Fatalf("%d gives %q, %v", kind, got, err)
 				}
 			} else if err != nil || got != "7\n" {
@@ -443,9 +443,9 @@ impl lonely(n: int) -> int:
     return sum
 `
 
-// A channel in a program that starts no task. Waiting with a limit may still
-// bring in another thread, and what nobody receives is freed.
-func TestChannelsWithoutTasks(t *testing.T) {
+// A channel in a program that starts no coroutine. Waiting with a limit may
+// still bring in another thread, and what nobody receives is freed.
+func TestChannelsWithoutCoroutines(t *testing.T) {
 	exe := program(t, lonely, "fn lonely(n: int) -> int:\n    ensure true\n", "lonely")
 	for range 100 {
 		if got, err := output(t, exe, "20"); err != nil || got != "60\n" {
@@ -499,7 +499,7 @@ func TestNoChannelNoCode(t *testing.T) {
 	const loud = quiet + "fn unused():\n    out, inbox = channel[int](1)\n    r = out.send(1)\n"
 	const spec = "fn run(n: int) -> int:\n    ensure true\n"
 	for _, each := range Targets {
-		if string(tasked(t, quiet, spec, "run", each)) != string(tasked(t, loud, spec, "run", each)) {
+		if string(compiled(t, quiet, spec, "run", each)) != string(compiled(t, loud, spec, "run", each)) {
 			t.Errorf("a channel that nobody makes is in the program for %s", each)
 		}
 	}

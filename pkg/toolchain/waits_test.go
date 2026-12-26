@@ -15,7 +15,8 @@ import (
 	"github.com/saru-lang/saru/std"
 )
 
-// waits has tasks that wait for the system. The library calls it as these do.
+// waits has coroutines that wait for the system. The library calls it as these
+// do.
 const waits = `
 use std.syscall
 fn nap(i: int, ms: int) -> int:
@@ -23,7 +24,7 @@ fn nap(i: int, ms: int) -> int:
     return i % 7
 fn naps(n: int, ms: int) -> int:
     begin = syscall.now()
-    mut ts: List[Task[int]] = []
+    mut ts: List[Coroutine[int]] = []
     for i in range(n):
         ts.push(spawn nap(i, ms + i % 10))
     mut sum = 0
@@ -57,7 +58,7 @@ fn echo(port: int, i: int, rounds: int) -> int:
 fn sends(file: int, data: Bytes) -> int:
     return syscall.put(file, data)
 fn echoes(port: int, n: int) -> int:
-    mut ts: List[Task[int]] = []
+    mut ts: List[Coroutine[int]] = []
     for i in range(n):
         ts.push(spawn echo(port, i, 3))
     mut sum = 0
@@ -75,7 +76,7 @@ fn own(i: int) -> int:
 fn nested(n: int, k: int) -> int:
     mut sum = 0
     for round in range(k):
-        mut ts: List[Task[int]] = []
+        mut ts: List[Coroutine[int]] = []
         for i in range(n):
             ts.push(spawn own(i))
         for i in range(n):
@@ -87,7 +88,7 @@ fn listen() -> int:
     data.reserve(1)
     return syscall.read(0, mut data, syscall.most)
 fn listens(n: int) -> int:
-    mut ts: List[Task[int]] = []
+    mut ts: List[Coroutine[int]] = []
     for i in range(n):
         ts.push(spawn listen())
     mut sum = naps(100, 1)
@@ -165,7 +166,7 @@ func TestWaits(t *testing.T) {
 		}
 	})
 
-	// Several tasks read the same input, while others go on.
+	// Several coroutines read the same input, while others go on.
 	t.Run("input", func(t *testing.T) {
 		cmd := exec.CommandContext(t.Context(), exe, "3", "4", "0")
 		in, _ := cmd.StdinPipe()

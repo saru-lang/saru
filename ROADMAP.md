@@ -11,7 +11,7 @@ In this order:
 
 To be placed in that order when their turn comes:
 
-- a limit for the memory of a whole program, as a container sets one, at which a guarded task fails before the system ends the program; this takes a heap that gives small blocks back
+- a limit for the memory of a whole program, as a container sets one, at which a coroutine fails before the system ends the program; this takes a heap that gives small blocks back
 - a promise about the messages of a channel that depends on a value at hand, such as that all jobs are less than the length of a list which the workers share
 - functions kept in variables, fields and lists
 - interfaces whose methods call themselves on the values inside, as a group of shapes does
@@ -24,7 +24,7 @@ To be placed in that order when their turn comes:
 The compiler is written in Go for as long as the language still changes, because each change to the language would otherwise have to be made in the compiler's own source too. The move starts when these hold:
 
 - The syntax has settled.
-- The standard library has what a compiler needs: files, text, tables, and tasks to prove on all processors.
+- The standard library has what a compiler needs: files, text, tables, and coroutines to prove on all processors.
 
 It then goes part by part, each compared with its Go counterpart on every package in this repository:
 
@@ -51,9 +51,9 @@ It covers what Go's does, as [std/README.md](std/README.md) shows package by pac
 
 - **Inheritance.** Interfaces and composition do its work, and a proof can rest on them.
 - **Exceptions and panics.** A mistake in the program is ruled out by proof, and a failure from outside is a value.
-- **`async` and `await`.** A function is the same whether or not a task runs it.
+- **`async` and `await`.** A function is the same whether or not a coroutine runs it.
 - **A garbage collector.**
 - **Calling C libraries.** Code that no proof covers could break every promise of a program, and would bring a C compiler into its build. Protocols, formats and databases are written in Saru, and what only a system or a vendor can offer comes through the standard library.
-- **Locks.** Tasks share nothing that can change. A task that owns a value, a channel that holds it, or a `Latest` that has it replaced as a whole does the work of a lock and cannot deadlock on one.
+- **Locks.** Coroutines share nothing that can change. A coroutine that owns a value, a channel that holds it, or a `Latest` that has it replaced as a whole does the work of a lock and cannot deadlock on one.
 - **A test command.** A `law` says more than a test, and it is proved.
 - **Approval of promises by the compiler.** The repository decides who may change `spec.sa`.

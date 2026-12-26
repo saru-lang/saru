@@ -328,7 +328,7 @@ func TestOldProcessor(t *testing.T) {
 		t.Skip("programs for ARM64 run on all of them")
 	}
 	exe := filepath.Join(t.TempDir(), "same")
-	code := tasked(t, "impl same(n: int) -> int:\n    return n\n", "fn same(n: int) -> int:\n    return n\n", "same", LinuxX86)
+	code := compiled(t, "impl same(n: int) -> int:\n    return n\n", "fn same(n: int) -> int:\n    return n\n", "same", LinuxX86)
 	if err := writeProgram(exe, code); err != nil {
 		t.Fatal(err)
 	}

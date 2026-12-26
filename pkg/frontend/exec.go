@@ -566,7 +566,7 @@ func (c *checker) execMethod(e *core.Expr) {
 	}
 	e.Args[0] = r
 	t := r.Type
-	if t.Kind == core.Task && e.Name != "replace" {
+	if t.Kind == core.Coroutine && e.Name != "replace" {
 		c.wait(e)
 		return
 	}
@@ -781,7 +781,7 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 		e.Type = t.Elem
 		return
 	}
-	if e.Name == results && t.Kind == core.Task {
+	if e.Name == results && t.Kind == core.Coroutine {
 		c.asked(e, t.Elem)
 		return
 	}

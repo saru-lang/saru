@@ -120,7 +120,7 @@ impl f(s: Bytes) -> int:
         case Ok(n):
             if n > 0:
                 return 10 + n
-    mut jobs: List[Task[int]] = []
+    mut jobs: List[Coroutine[int]] = []
     for i in range(30):
         jobs.push(spawn many())
     while len(jobs) > 0:

@@ -10,17 +10,17 @@ import (
 	"github.com/saru-lang/saru/pkg/core"
 )
 
-// A task is the address of its record, a block that whoever waits for it frees.
-// The record has words for the scheduler, which is std/internal/tasks, and after
-// them the arguments, whose place the results take. A stub that is made for each
-// spawn calls the function.
+// A coroutine is the address of its record, a block that whoever waits for it
+// frees. The record has words for the scheduler, which is
+// std/internal/coroutines, and after them the arguments, whose place the results
+// take. A stub that is made for each spawn calls the function.
 const (
 	recordCode = 4
 	recordSize = 5
 	recordArgs = 6
 
-	// The size is a multiple of 8. What it has below that says that the task
-	// failed, and that it was the stack that had no room.
+	// The size is a multiple of 8. What it has below that says that the
+	// coroutine failed, and that it was the stack that had no room.
 	hasFailed = 1
 	marksSize = 7
 )
@@ -29,7 +29,7 @@ const (
 var scheduling = []string{"start", "wait", "spread", "begin", "thread", "aside", "back", "read", "write", "connect", "sleep", "sweep", "attend", "leftOver", "await", "stop", "hangUp", "ticks", "mourn"}
 
 // gentle lists the functions of std/syscall that have another one in their place
-// in a program with tasks, which lets other tasks run while it waits.
+// in a program with coroutines, which lets other coroutines run while it waits.
 var gentle = map[string]bool{
 	"read": true, "write": true, "connect": true, "sleep": true,
 	"attend": true, "leftOver": true, "await": true, "stop": true, "hangUp": true, "ticks": true,
@@ -40,16 +40,16 @@ var gentle = map[string]bool{
 func (l *lowering) instead(f *core.Fn) *core.Fn {
 	name := f.Name[strings.LastIndexByte(f.Name, '.')+1:]
 	inside := l.frame.fn != nil && strings.HasPrefix(l.frame.fn.Name, inner)
-	if !l.graph.tasks || f.Module != "std/syscall" || !gentle[name] || inside {
+	if !l.graph.coroutines || f.Module != "std/syscall" || !gentle[name] || inside {
 		return nil
 	}
-	return l.prog.Fn(l.prog.Tasks + name)
+	return l.prog.Fn(l.prog.Coroutines + name)
 }
 
 // asks calls the code of f. The scheduler is told of a call of the system that
 // may take long.
 func (l *lowering) asks(f *core.Fn, in [][]*Value) (result []*Value, changed [][]*Value) {
-	if !l.graph.tasks || !f.Slow {
+	if !l.graph.coroutines || !f.Slow {
 		return l.invoke(f, in)
 	}
 	l.scheduler("aside", 0)
@@ -171,7 +171,7 @@ const (
 
 // Schedules says whether a function belongs to the scheduler.
 func Schedules(name string) bool {
-	return strings.HasPrefix(name, inner+"tasks.") || strings.HasPrefix(name, machine)
+	return strings.HasPrefix(name, inner+"coroutines.") || strings.HasPrefix(name, machine)
 }
 
 // direct lists the functions of the machine that are single instructions, or
@@ -258,7 +258,7 @@ var failing = []string{"channel", "spread"}
 
 // scheduler calls a function of the scheduler.
 func (l *lowering) scheduler(name string, area int64, args ...*Value) *Value {
-	f := l.prog.Fn(l.prog.Tasks + name)
+	f := l.prog.Fn(l.prog.Coroutines + name)
 	l.function(f)
 	if slices.Contains(failing, name) {
 		return l.risky(area, f.Name, args...)
@@ -279,8 +279,8 @@ func (l *lowering) touched(call *Value, f *core.Fn, more ...*core.Type) {
 	}
 }
 
-// task starts a call as a task and gives its record.
-func (l *lowering) task(e *core.Expr) *Value {
+// coroutine starts a call as a coroutine and gives its record.
+func (l *lowering) coroutine(e *core.Expr) *Value {
 	call := e.Args[0]
 	f := l.prog.Fn(call.Name)
 	var words []*Value
@@ -311,13 +311,13 @@ func (l *lowering) task(e *core.Expr) *Value {
 	return record
 }
 
-// stub makes the function that carries out the task of a spawn, given its record
-// of so many bytes. If the task fails, it says so in the record, unless nobody
-// asks because the task has no name.
+// stub makes the function that carries out the coroutine of a spawn, given its
+// record of so many bytes. If the coroutine fails, it says so in the record,
+// unless nobody asks because the coroutine has no name.
 func (c *compiler) stub(name string, f *core.Fn, start *core.Expr, bytes int64) {
 	call := start.Args[0]
 	l, in := c.start(name, 1)
-	l.Task = true
+	l.Coroutine = true
 	l.here = &Place{f.Name, call.Pos}
 	given := l.emit(Start, 0)
 	given.State = true
@@ -364,9 +364,10 @@ func (c *compiler) stub(name string, f *core.Fn, start *core.Expr, bytes int64) 
 	l.cur.Out = nil
 }
 
-// swept makes room in a full list of tasks that have no names, where nobody
-// knows a place by its number: those that are done are freed. If most still
-// run, the list gets longer, so that a task costs the same however many run.
+// swept makes room in a full list of coroutines that have no names, where
+// nobody knows a place by its number: those that are done are freed. If most
+// still run, the list gets longer, so that a coroutine costs the same however
+// many run.
 func (l *lowering) swept(p place, v []*Value, t *core.Type) []*Value {
 	n, room := l.fresh(1)[0], l.fresh(2)
 	full, longer, end := l.block(), l.block(), l.block()
@@ -390,10 +391,10 @@ func (l *lowering) swept(p place, v []*Value, t *core.Type) []*Value {
 	return []*Value{l.read(room[0]), l.read(n), l.read(room[1])}
 }
 
-// join waits for a task and gives its result, or drops that. All memory that the
-// task changed is reached through addresses that are read only now. If the task
-// failed, so does who waits for it, unless that one has failed itself and only
-// drops what it had.
+// join waits for a coroutine and gives its result, or drops that. All memory
+// that the coroutine changed is reached through addresses that are read only
+// now. If the coroutine failed, so does who waits for it, unless that one has
+// failed itself and only drops what it had.
 func (l *lowering) join(record *Value, t *core.Type, drops bool) []*Value {
 	call := l.scheduler("wait", 0, record)
 	size := l.emit(Result, 0, call)
@@ -425,7 +426,7 @@ func (l *lowering) join(record *Value, t *core.Type, drops bool) []*Value {
 	return out
 }
 
-// taken reads what a task that is done left in its record.
+// taken reads what a coroutine that is done left in its record.
 func (l *lowering) taken(record *Value, t *core.Type, done *Value) []*Value {
 	out := make([]*Value, l.words(t))
 	for k, size := range l.shape(t).sizes {
@@ -435,7 +436,8 @@ func (l *lowering) taken(record *Value, t *core.Type, done *Value) []*Value {
 	return out
 }
 
-// tried waits for a task and gives a Result, whose Err says that it failed.
+// tried waits for a coroutine and gives a Result, whose Err says that it
+// failed.
 func (l *lowering) tried(e *core.Expr) []*Value {
 	t := e.Args[0].Type.Elem
 	record := l.value(e.Args[0])[0]

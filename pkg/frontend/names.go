@@ -196,8 +196,8 @@ func (c *checker) resolve(pos core.Pos, t *core.Type, machine bool) *core.Type {
 	if of := c.interfaces[name]; e == nil && of != nil {
 		return c.mixed(pos, of)
 	}
-	if e == nil && t.Name == "Task" {
-		return c.task(pos, t, machine)
+	if e == nil && t.Name == "Coroutine" {
+		return c.coroutine(pos, t, machine)
 	}
 	if e == nil && (t.Name == senderType || t.Name == receiverType) {
 		return c.end(pos, t, machine)
@@ -294,7 +294,7 @@ func (c *checker) instance(pos core.Pos, e *typeEntry, args []*core.Type, machin
 	if len(args) != len(e.params) {
 		core.Fail(pos, "type", "%s takes %d type arguments, found %d", e.name, len(e.params), len(args))
 	}
-	noTasks(pos, args)
+	noCoroutines(pos, args)
 	if machine && e.machine == nil {
 		core.Fail(pos, "unknown-type", "nothing says how %s is stored: it contains itself, or a type that has a struct with other fields; so it needs a struct of its own", e.name)
 	}
@@ -401,7 +401,7 @@ func (c *checker) fields(d *typeDecl, vs []core.Variant, machine bool) []core.Va
 			if f.Ghost {
 				f.Type = f.Type.Logic()
 			}
-			noTasks(d.Pos, []*core.Type{f.Type})
+			noCoroutines(d.Pos, []*core.Type{f.Type})
 			if e := c.types[d.Name]; machine && e != nil && e.nameless {
 				// It holds no values of its own, but looks at those of others.
 				if f.Type.Kind == core.Named {

@@ -61,8 +61,8 @@ fn watched() -> int:
     other = exec.run(c, "")
     if other is Err or other.value.end != exec.Signal(15):
         return 7
-    # Many signals come while tasks work on small stacks.
-    mut work: List[Task[int]] = []
+    # Many signals come while coroutines work on small stacks.
+    mut work: List[Coroutine[int]] = []
     for i in range(60):
         work.push(spawn busy(i))
     blows = spawn storm(0)
