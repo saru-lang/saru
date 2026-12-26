@@ -6,15 +6,14 @@ Saru is meant for every kind of software, so what it cannot do is work to be don
 
 In this order:
 
-1. **Calling C libraries**, declared in the same way as system calls, which opens the way to the interfaces of each system, databases and graphics.
-2. **Direct access to memory and devices**, for drivers, kernels and data structures that a single owner cannot express.
+1. **Tasks that cannot harm each other.** A task that runs out of memory or stack ends alone, without the program, and one that computes for long lets others have a turn.
+2. **Large values that tasks share.** Many tasks read one value while another task puts a new one in its place, as a server does with its settings and certificates.
+3. **Windows, graphics, sound and cameras**, as modules of the standard library. Systems and vendors offer these only as dynamic libraries, so the library calls those, and a program sees a module with promises like any other. This takes a task that runs on the main thread, as windows on macOS need.
+4. **Direct access to memory and devices**, for drivers, kernels and data structures that a single owner cannot express.
 
 To be placed in that order when their turn comes:
 
 - a promise about the messages of a channel that depends on a value at hand, such as that all jobs are less than the length of a list which the workers share
-- a task that computes for long lets others have a turn
-- a task that runs on the main thread, as windows on macOS need
-- a task that runs out of memory or stack ends alone, without the program
 - functions kept in variables, fields and lists
 - interfaces whose methods call themselves on the values inside, as a group of shapes does
 - signed numbers of 8, 16 and 32 bits, and `f32`
@@ -42,7 +41,7 @@ Programs run on macOS with ARM64, and on Linux with ARM64 and x86-64. Windows, p
 
 ## The standard library
 
-It covers what Go's does, as [std/README.md](std/README.md) shows package by package. `bench/library` measures each module against Go's, and every one is to be faster. Signing with P-521 still checks its signature with `verify`, until a certificate shows that the order of the curve is prime. After that come windows, drawing and input.
+It covers what Go's does, as [std/README.md](std/README.md) shows package by package. `bench/library` measures each module against Go's, and every one is to be faster. Signing with P-521 still checks its signature with `verify`, until a certificate shows that the order of the curve is prime.
 
 ## The toolchain
 
@@ -55,5 +54,7 @@ It covers what Go's does, as [std/README.md](std/README.md) shows package by pac
 - **Exceptions and panics.** A mistake in the program is ruled out by proof, and a failure from outside is a value.
 - **`async` and `await`.** A function is the same whether or not a task runs it.
 - **A garbage collector.**
+- **Calling C libraries.** Code that no proof covers could break every promise of a program, and would bring a C compiler into its build. Protocols, formats and databases are written in Saru, and what only a system or a vendor can offer comes through the standard library.
+- **Locks.** Tasks share nothing that can change. A task that owns a value, or a channel that holds it, does the work of a lock and cannot deadlock on one.
 - **A test command.** A `law` says more than a test, and it is proved.
 - **Approval of promises by the compiler.** The repository decides who may change `spec.sa`.
