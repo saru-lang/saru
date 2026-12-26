@@ -100,14 +100,14 @@ func (e *writer) show(t *kernel.Term) string {
 	case kernel.OpApp:
 		name, args := untyped(t.Name), t.Args
 		if e.exact {
-			name = core.Plain(t.Name)
+			name = core.PlainName(t.Name)
 		}
 		if f, ok := strings.CutSuffix(name, ".call"); ok && strings.HasPrefix(name, "fn") {
 			name, args = "("+f+")", args[1:]
 		}
 		return name + "(" + join(args, ", ") + ")"
 	case kernel.OpVar:
-		return core.Plain(untyped(t.Name))
+		return untyped(t.Name)
 	case kernel.OpLe:
 		if a, ok := less(t.Args[0]); ok {
 			return e.show(a) + " < " + s(1)
@@ -173,7 +173,7 @@ func untyped(name string) string {
 		at = len(name)
 	}
 	if strings.HasPrefix(name, "[") || !strings.HasSuffix(name[:at], "]") {
-		return core.Plain(name)
+		return core.PlainName(name)
 	}
 	depth := 0
 	for i := at - 1; i > 0; i-- {
@@ -182,11 +182,11 @@ func untyped(name string) string {
 			depth++
 		case '[':
 			if depth--; depth == 0 {
-				return core.Plain(name[:i] + name[at:])
+				return core.PlainName(name[:i] + name[at:])
 			}
 		}
 	}
-	return core.Plain(name)
+	return core.PlainName(name)
 }
 
 // less finds the a in a + 1.

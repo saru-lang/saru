@@ -1078,6 +1078,10 @@ const Several = "Results'"
 // Plain gives a text with names as programs write them.
 func Plain(text string) string { return bracketed(plain.Replace(text)) }
 
+// PlainName does this for the name of a type or a function, in which the compiler
+// has words of its own for types of the language.
+func PlainName(name string) string { return shown.Replace(Plain(name)) }
+
 // bracketed writes several values and their types in round brackets, and nothing
 // ahead of these.
 func bracketed(text string) string {
@@ -1115,7 +1119,7 @@ const Dot = "·"
 var plain = strings.NewReplacer(Stored, "", Dot, ".", meantText, "bytes", "u8'", "int", "vec[", "List[", "list[", "List[")
 
 // Shown writes a type as programs write it, whether it is stored or meant.
-func (t *Type) Shown() string { return shown.Replace(Plain(t.String())) }
+func (t *Type) Shown() string { return PlainName(t.String()) }
 
 // shown has the words that programs write for those of the compiler.
 var shown = words{regexp.MustCompile(`\b(i64|float)\b`), map[string]string{"i64": "int", "float": "f64"}}
@@ -1151,7 +1155,7 @@ func (t *Type) beside(others []*Type) string {
 // withImpls writes a type with the word impl ahead of each name that stands
 // for how an impl stores it.
 func (t *Type) withImpls() string {
-	return shown.Replace(Plain(impls.ReplaceAllString(t.String(), "impl $1")))
+	return PlainName(impls.ReplaceAllString(t.String(), "impl $1"))
 }
 
 var impls = regexp.MustCompile(`([\pL\pN_.']+)` + Stored)

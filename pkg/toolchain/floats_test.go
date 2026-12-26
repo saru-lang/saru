@@ -387,3 +387,20 @@ func TestProofsAboutFloats(t *testing.T) {
 		}
 	}
 }
+
+// The kernel has names of its own for the types of the language. A goal has those of
+// programs.
+func TestGoalsAboutFloats(t *testing.T) {
+	t.Parallel()
+	ds := check(t, map[string]string{"a.sa": `fn floaty[T](x: T) -> int:
+    ensure result == 3
+    return 3
+
+fn f(x: f64) -> int:
+    assert f64.bits(x) == floaty(Some(x))
+    return 0
+`}).Diagnostics
+	if want := "f64.bits(x) == floaty(Some(x))"; len(ds) != 1 || ds[0].Goal != want {
+		t.Errorf("got %v, want one with the goal %s", ds, want)
+	}
+}
