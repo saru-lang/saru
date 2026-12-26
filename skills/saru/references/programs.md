@@ -23,7 +23,7 @@ After a change to a `saru.mod` by hand, `saru add` brings `saru.sum` up to date.
 
 - Versions with the same first number promise to be compatible, and below 1.0.0 those with the same second number. When several packages need versions of one package that are compatible, all get the newest of these. Versions that are not compatible exist side by side, with types of their own.
 - To publish a version, push a tag such as `v1.2.0`. A package that others fetch cannot need a `../` path.
-- A package cannot use `std.syscall`, so one that has to do with the outside, such as a database client, describes the conversation: from its state and the bytes that came, it computes the next state and the bytes to send. The program that uses it does the sending through `std.os`.
+- A package uses the network, files and other programs through `std.net`, `std.os` and the rest of the library, as a program does. A driver for a database holds a `net.Stream`, for example. Only `std.syscall` and what is in `std.internal` are closed to it. What it sends can be promised with `std.outside`.
 
 ## Programs
 

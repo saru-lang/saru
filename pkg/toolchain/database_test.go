@@ -28,7 +28,7 @@ impl Fake:
 
     fn connect(address: Bytes, ms: int) -> Result[Fake, driver.Problem]:
         if address != "here":
-            return Err(driver.Lost(errors.UnknownHost))
+            return Err(driver.Lost(errors.UnknownHost, None))
         return Ok(Fake(0, false, 0, []))
 
     fn query(mut self, command: Bytes, args: List[driver.Value]) -> Result[List[Bytes], driver.Problem]:
@@ -51,6 +51,12 @@ impl Fake:
             self.said = self.said + [driver.Stepped(row, Ok(true))]
         return Ok(true)
 
+    fn finish(mut self) -> Result[Void, driver.Problem]:
+        self.left = 0
+        proof:
+            self.said = self.said + [driver.Finished(Ok)]
+        return Ok
+
     fn exec(mut self, command: Bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
         done = self.ran(command)
         proof:
@@ -60,7 +66,7 @@ impl Fake:
     fn ran(mut self, command: Bytes) -> Result[driver.Done, driver.Problem]:
         ensure (result is Ok or driver.possible(result.why)) and self.said == old(self).said
         if command == "break":
-            return Err(driver.Lost(errors.Closed))
+            return Err(driver.Lost(errors.Closed, None))
         if command == "wrong":
             return Err(driver.Rejected("42601", "no such word"))
         if command == "deep":
@@ -93,6 +99,12 @@ impl Fake:
         self.left = 0
         return true
 
+    fn isAlive(mut self) -> bool:
+        return true
+
+    fn close(mut self):
+        self.left = 0
+
 fn deep(n: int) -> int:
     ensure 0 <= result <= 1000000
     decreases n
@@ -119,7 +131,7 @@ fn told(r: Result[driver.Done, driver.Problem]) -> Bytes:
                     mut out = code.clone()
                     out.push(' ')
                     return out
-                case driver.Lost(_):
+                case driver.Lost(_, _):
                     return "lost "
 
 fn left(p: sql.Pool[Fake]) -> Bytes:
@@ -142,7 +154,7 @@ fn one(p: sql.Pool[Fake], command: Bytes) -> int:
             return 0
 
 impl f(s: Bytes) -> Bytes:
-    p: sql.Pool[Fake] = sql.Pool.new(s, sql.Limits(3, 300, 60000, 60000))
+    p: sql.Pool[Fake] = sql.Pool.new(s, sql.Limits(3, 300, 300, 60000, 60000))
     mut out: Bytes = []
     out.append(told(p.exec("a", [])))
     out.append(told(p.exec("b", [])))
@@ -210,5 +222,205 @@ func TestDatabases(t *testing.T) {
 		if got, err := output(t, exe, file); err != nil || strings.TrimSuffix(got, "\n") != want {
 			t.Errorf("%s: got %q, %v", address, got, err)
 		}
+	}
+}
+
+// A driver that writes what it is asked, whose database does what the commands
+// say: it refuses a command after so many rows, closes the connection, or does not
+// commit.
+const wordyDriver = `
+use std.database.sql
+use std.database.sql.driver
+use std.errors
+use std.os
+
+type Wordy(rows: int, wrong: bool, gone: bool, open: bool, ghost said: List[driver.Step]) implements driver.Conn:
+    fn steps(self) -> List[driver.Step]:
+        return self.said
+
+impl Wordy:
+    rows: int
+    wrong: bool
+    gone: bool
+    open: bool
+    ghost said: List[driver.Step]
+
+    fn connect(address: Bytes, ms: int) -> Result[Wordy, driver.Problem]:
+        say(f"connect({ms})")
+        return Ok(Wordy(0, false, false, false, []))
+
+    fn query(mut self, command: Bytes, args: List[driver.Value]) -> Result[List[Bytes], driver.Problem]:
+        say(command)
+        self.rows = 2
+        self.wrong = command == "refused"
+        r: Result[List[Bytes], driver.Problem] = Ok([])
+        proof:
+            self.said = self.said + [driver.Queried(command, args, r)]
+        return r
+
+    fn next(mut self, mut row: List[driver.Value]) -> Result[bool, driver.Problem]:
+        row.clear()
+        r = self.following()
+        proof:
+            self.said = self.said + [driver.Stepped(row, r)]
+        return r
+
+    fn following(mut self) -> Result[bool, driver.Problem]:
+        ensure (result is Ok or driver.possible(result.why)) and self.said == old(self).said
+        if self.rows > 0:
+            self.rows -= 1
+            return Ok(true)
+        try self.ended()
+        return Ok(false)
+
+    fn ended(mut self) -> Result[Void, driver.Problem]:
+        ensure (result is Ok or driver.possible(result.why)) and self.said == old(self).said
+        self.rows = 0
+        if self.wrong:
+            self.wrong = false
+            return Err(driver.Rejected("23503", "no such row"))
+        return Ok
+
+    fn finish(mut self) -> Result[Void, driver.Problem]:
+        say("finish")
+        r = self.ended()
+        proof:
+            self.said = self.said + [driver.Finished(r)]
+        return r
+
+    fn exec(mut self, command: Bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
+        say(command)
+        self.gone = self.gone or command == "leave"
+        r: Result[driver.Done, driver.Problem] = Ok(driver.Done(0, None))
+        proof:
+            self.said = self.said + [driver.Executed(command, args, r)]
+        return r
+
+    fn begin(mut self, level: driver.Level, readOnly: bool) -> Result[Void, driver.Problem]:
+        self.open = true
+        r: Result[Void, driver.Problem] = Ok
+        proof:
+            self.said = self.said + [driver.Began(level, readOnly, r)]
+        return r
+
+    fn commit(mut self) -> Result[Void, driver.Problem]:
+        say("commit")
+        self.open = false
+        r: Result[Void, driver.Problem] = Err(driver.Rejected("40001", "try again"))
+        proof:
+            self.said = self.said + [driver.Committed(r)]
+        return r
+
+    # The first one leaves the transaction open.
+    fn rollback(mut self) -> Result[Void, driver.Problem]:
+        say("rollback")
+        r: Result[Void, driver.Problem] = Err(driver.Rejected("XX000", "not now"))
+        proof:
+            self.said = self.said + [driver.RolledBack(r)]
+        return r
+
+    fn reset(mut self) -> bool:
+        say("reset")
+        return not self.open
+
+    fn isAlive(mut self) -> bool:
+        say("alive?")
+        return not self.gone
+
+    fn close(mut self):
+        say("close")
+
+fn say(text: Bytes):
+    _ = os.output().write(f"{text} ")
+
+fn code[T](r: Result[T, driver.Problem]) -> Bytes:
+    match r:
+        case Ok(_):
+            return "ok"
+        case Err(driver.Rejected(code, _)):
+            return code.clone()
+        case Err(driver.Lost(_, _)):
+            return "lost"
+        case Err(driver.Busy):
+            return "busy"
+
+fn part(name: Bytes):
+    say(f"\n{name}:")
+
+impl f(s: Bytes) -> Bytes:
+    p: sql.Pool[Wordy] = sql.Pool.new(s, sql.Limits(1, 20, 7000, 60000, 60000))
+    part("ok")
+    say(code(p.first("good", [])))
+    say(code(p.rows("good", [], 9)))
+    part("refused")
+    say(code(p.first("refused", [])))
+    say(code(p.rows("refused", [], 1)))
+    say(code(p.rows("refused", [], 2)))
+    say(code(p.rows("refused", [], 3)))
+    say(code(p.rows("refused", [], 0)))
+    part("records")
+    records(p)
+    part("commit")
+    transaction(p, true)
+    part("gone")
+    say(code(p.exec("leave", [])))
+    say(code(p.exec("again", [])))
+    part("rollback")
+    transaction(p, false)
+    part("busy")
+    held = p.session()
+    say(code(p.exec("never", [])))
+    say(code(held))
+    part("end")
+    return ""
+
+type One(n: int) implements sql.Coded
+
+fn records(p: sql.Pool[Wordy]):
+    match take p.session():
+        case Ok(session):
+            mut s = session
+            found = sql.records[Wordy, One](mut s, "refused", [], 0)
+            match found:
+                case Err(sql.Failed(driver.Rejected(code, _))):
+                    say(code)
+                case _:
+                    say("another answer")
+        case Err(_):
+            say("no session")
+
+fn transaction(p: sql.Pool[Wordy], keep: bool):
+    match take p.session():
+        case Ok(session):
+            mut s = session
+            _ = s.begin(driver.Usual, false)
+            if keep:
+                done = s.commit()
+                say(code(done))
+        case Err(why):
+            r: Result[Void, driver.Problem] = Err(why)
+            say(code(r))
+`
+
+// An answer counts as a success only if the database has said so at its end, a
+// connection is used again as long as it is good, and each one hears goodbye.
+func TestWhatADriverIsAsked(t *testing.T) {
+	exe := program(t, wordyDriver, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
+	file := filepath.Join(t.TempDir(), "in")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := output(t, exe, file)
+	want := `
+ok: connect(7000) good finish reset ok alive? good reset ok
+refused: alive? refused finish reset 23503 alive? refused finish reset 23503 alive? refused finish reset 23503 alive? refused reset 23503 alive? refused finish reset 23503
+records: alive? refused finish 23503 reset
+commit: alive? commit 40001 reset
+gone: alive? leave reset ok alive? close connect(7000) again reset ok
+rollback: alive? rollback reset close
+busy: connect(7000) busy ok
+end: reset close`
+	if got = strings.TrimSpace(strings.ReplaceAll(got, " \n", "\n")); err != nil || got != strings.TrimSpace(want) {
+		t.Errorf("got %s\n%v", got, err)
 	}
 }

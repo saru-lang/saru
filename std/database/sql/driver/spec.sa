@@ -3,10 +3,12 @@
 use std.errors
 
 # What a database holds in a place of a table. A number that is neither, such as
-# one with a fixed number of decimals, comes as Text. at is a time as time.now
-# gives it.
+# one with a fixed number of decimals, comes as Text. micros is a time as
+# time.nowMicros gives it, in microseconds since 1970, which is as fine as
+# databases commonly keep times. So one that was read is found again by
+# "where at = ...". A time that is finer or too far away comes as Text.
 pub type Value = Null | Bool(value: bool) | Integer(value: int) | Real(value: float)
-    | Text(value: Bytes) | Blob(value: Bytes) | Time(at: int):
+    | Text(value: Bytes) | Blob(value: Bytes) | Time(micros: int):
     # How it holds what a field of a type has, as sql.Coded asks for it.
 
     fn ofInt(n: int) -> Value:
@@ -66,7 +68,11 @@ pub type Level = Usual | ReadCommitted | RepeatableRead | Serializable
 
 pub type Problem = Busy  # all connections are in use for too long
     | Rejected(code: Bytes, text: Bytes)  # what the database says is wrong, and the connection is still good
-    | Lost(why: errors.Problem)  # the connection is of no more use
+    | Lost(why: errors.Problem, said: Option[Said])  # the connection is of no more use
+
+# What a database says before it closes a connection, such as that it is shut
+# down.
+pub type Said(code: Bytes, text: Bytes)
 
 fn possible(p: Problem) -> bool:
     return p is Lost implies errors.possible(p.why)
@@ -74,14 +80,52 @@ fn possible(p: Problem) -> bool:
 # A call of a connection, with what it was given and what came of it.
 pub type Step = Queried(command: Bytes, args: List[Value], names: Result[List[Bytes], Problem])
     | Stepped(row: List[Value], there: Result[bool, Problem])
+    | Finished(went: Result[Void, Problem])
     | Executed(command: Bytes, args: List[Value], done: Result[Done, Problem])
     | Began(level: Level, readOnly: bool, went: Result[Void, Problem])
     | Committed(went: Result[Void, Problem])
     | RolledBack(went: Result[Void, Problem])
 
-# A connection to a database, which does one thing after the other. A driver may
-# keep what it learnt of a command, so that the same text is faster next time.
-# steps has all calls so far but those of reset, in order.
+# Whether these steps ask once, get just these rows, and then hear from the
+# database that the command has succeeded.
+pub fn answers(did: List[Step], command: Bytes, args: List[Value], rows: List[List[Value]]) -> bool:
+    return len(did) == len(rows) + 2
+        and asks(did[0], command, args)
+        and all(did[i + 1] == Stepped(rows[i], Ok(true)) for i in range(len(rows)))
+        and saysSuccess(did[len(did) - 1])
+
+fn asks(s: Step, command: Bytes, args: List[Value]) -> bool:
+    match s:
+        case Queried(asked, given, names):
+            return asked == command and given == args and names is Ok
+        case _:
+            return false
+
+fn saysSuccess(s: Step) -> bool:
+    match s:
+        case Stepped(_, Ok(there)):
+            return not there
+        case Finished(went):
+            return went is Ok
+        case _:
+            return false
+
+# A connection to a database, which does one thing after the other. steps has
+# all calls so far but those that ask nothing of the database for the program,
+# in order.
+#
+# Only the end of an answer says whether its command has succeeded. A database
+# can send rows and then refuse the command, for example because of a constraint
+# that it looks at last, and nothing of what the command did is kept. So next
+# gives false, and finish Ok, only after the database has said that all went
+# well, and both give what it said otherwise. When neither was called up to the
+# end, another command, reset or close gives up what is left: the driver reads it
+# or has the database stop, never takes a row or a failure in it for part of the
+# next answer, and nobody learns how the earlier command went.
+#
+# A driver that has the database prepare commands keeps them by their text, for
+# as many texts as it finds right. So a command that is used often is fast each
+# time and on each connection, and no value stands for a prepared one.
 pub interface Conn:
     ghost fn steps(self) -> List[Step]
 
@@ -91,16 +135,24 @@ pub interface Conn:
         ensure result.value.steps() == [] if result is Ok else possible(result.why)
 
     # Asks for rows. The result is the names of their columns, and next gives
-    # the rows. What is left of an earlier answer is given up.
+    # the rows.
     fn query(mut self, command: Bytes, args: List[Value]) -> Result[List[Bytes], Problem]:
         ensure result is Ok or possible(result.why)
         ensure self.steps() == old(self).steps() + [Queried(command, args, result)]
 
-    # Puts the next row in row. The result is false when there is none.
+    # Puts the next row in row. The result is false when there is none, and the
+    # command has succeeded.
     fn next(mut self, mut row: List[Value]) -> Result[bool, Problem]:
         ensure result is Ok or possible(result.why)
         ensure self.steps() == old(self).steps() + [Stepped(row, result)]
 
+    # Goes to the end of an answer whose other rows nobody wants. The result says
+    # how the command went.
+    fn finish(mut self) -> Result[Void, Problem]:
+        ensure result is Ok or possible(result.why)
+        ensure self.steps() == old(self).steps() + [Finished(result)]
+
+    # Runs a command up to its end.
     fn exec(mut self, command: Bytes, args: List[Value]) -> Result[Done, Problem]:
         ensure result is Ok or possible(result.why)
         ensure self.steps() == old(self).steps() + [Executed(command, args, result)]
@@ -109,6 +161,7 @@ pub interface Conn:
         ensure result is Ok or possible(result.why)
         ensure self.steps() == old(self).steps() + [Began(level, readOnly, result)]
 
+    # Either way the transaction is over, or reset gives false.
     fn commit(mut self) -> Result[Void, Problem]:
         ensure result is Ok or possible(result.why)
         ensure self.steps() == old(self).steps() + [Committed(result)]
@@ -118,6 +171,17 @@ pub interface Conn:
         ensure self.steps() == old(self).steps() + [RolledBack(result)]
 
     # Gives up what is left of an answer. The result says whether the connection
-    # can serve somebody else.
+    # can serve somebody else, which it cannot while a transaction is open.
     fn reset(mut self) -> bool:
+        ensure self.steps() == old(self).steps()
+
+    # Whether a connection that nobody has used for a while is still good, as far
+    # as this side can tell without asking the database or waiting. It is not if
+    # the database has closed it.
+    fn isAlive(mut self) -> bool:
+        ensure self.steps() == old(self).steps()
+
+    # Tells the database that no more comes, if the connection is still good. It
+    # is the last call, and waits for no answer.
+    fn close(mut self):
         ensure self.steps() == old(self).steps()

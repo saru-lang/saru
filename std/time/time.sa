@@ -6,6 +6,9 @@ use std.syscall
 pub impl now() -> int:
     return syscall.now()
 
+pub impl nowMicros() -> int:
+    return syscall.nowMicros()
+
 pub impl sleep(ms: int) -> Result[Void, errors.Problem]:
     return errors.done(syscall.sleep(ms))
 
@@ -521,6 +524,208 @@ pub impl parseRfc3339(s: Bytes) -> Option[Moment]:
     if not isMoment(m):
         return None
     return Some(m)
+
+pub impl formatRfc3339Micros(t: int, offset: int) -> Bytes:
+    m = moment(t // 1000, offset)
+    if t % 1000 == 0:
+        return formatRfc3339(m)
+    proof:
+        formatLength(m)
+    whole = formatRfc3339(m)
+    mut out = whole[:19].clone()
+    out.push('.')
+    appendPadded(mut out, m.ms, 3)
+    appendPadded(mut out, t % 1000, 3)
+    zone = offsetText(offset)
+    out.append(zone)
+    return out
+
+pub impl parseRfc3339Micros(s: Bytes) -> Option[int]:
+    m = try parseRfc3339(s)
+    proof:
+        isNear(m)
+        isPart(s)
+    return Some(unix(m) * 1000 + afterMillis(s))
+
+lemma isPart(s: Bytes):
+    ensure 0 <= afterMillis(s) < 1000
+    if len(s) >= 20 and s[19] == '.':
+        digitsAhead(s, 20)
+        threeAfter(s[20:digitsEnd(s, 20)])
+
+lemma threeAfter(digits: Bytes):
+    require isDigits(digits)
+    ensure strconv.isNumber((digits + "000000")[3:6])
+    ensure 0 <= strconv.number((digits + "000000")[3:6]) < 1000
+    zeros: Bytes = "000000"
+    filled = digits + zeros
+    isDigitsJoin(digits, zeros)
+    assert filled == filled[:3] + filled[3:6] + filled[6:]
+    isDigitsJoin(filled[:3] + filled[3:6], filled[6:])
+    isDigitsJoin(filled[:3], filled[3:6])
+    threeDigits(filled[3:6])
+
+# No year of four digits is so far away that its microseconds need more than 64 bits.
+lemma isNear(m: Moment):
+    require isMoment(m)
+    ensure -1000000000000000 < unix(m) < 1000000000000000
+    dayNumberFits(m.date)
+
+impl afterMillis(s: Bytes) -> int:
+    if len(s) < 20 or s[19] != '.':
+        return 0
+    mut digits = s[20:digitsEnd(s, 20)].clone()
+    proof:
+        digitsAhead(s, 20)
+        threeAfter(s[20:digitsEnd(s, 20)])
+    digits.append("000000")
+    return strconv.number(digits[3:6])
+
+lemma digitsAhead(s: Bytes, i: int):
+    require 0 <= i <= len(s)
+    ensure isDigits(s[i:digitsEnd(s, i)])
+    decreases len(s) - i
+    if i < len(s) and '0' <= s[i] <= '9':
+        digitsAhead(s, i + 1)
+        isDigitsJoin(s[i:i + 1], s[i + 1:digitsEnd(s, i + 1)])
+        assert s[i:digitsEnd(s, i)] == s[i:i + 1] + s[i + 1:digitsEnd(s, i + 1)]
+
+lemma threeDigits(s: Bytes):
+    require len(s) == 3 and isDigits(s)
+    ensure 0 <= strconv.number(s) < 1000
+    assert s == [s[0], s[1], s[2]]
+    numberAppend([s[0], s[1]], s[2])
+    numberAppend([s[0]], s[1])
+    numberAppend([], s[0])
+
+proof parseReadsMicros(t: int, offset: int):
+    m = moment(t // 1000, offset)
+    f = formatRfc3339(m)
+    parseReadsFormat(m)
+    formatLength(m)
+    if t % 1000 == 0:
+        endsInMillis(m)
+    else:
+        a = padded(m.ms, 3)
+        b = padded(t % 1000, 3)
+        s = f[:19] + "." + a + b + offsetText(offset)
+        assert s == formatRfc3339Micros(t, offset)
+        withMicros(m, t % 1000)
+        assert unix(m) == t // 1000
+
+# Three digits, or none, leave no microseconds.
+lemma endsInMillis(m: Moment):
+    require isMoment(m)
+    ensure afterMillis(formatRfc3339(m)) == 0
+    s = formatRfc3339(m)
+    formatLength(m)
+    formatMsOk(m)
+    formatSecond(m)
+    offsetTextNotDigit(m.offset)
+    offsetTextLen(m.offset)
+    headSuffix(s, 19)
+    if m.ms != 0:
+        assert s[19] == '.'
+        assert digitsEnd(s, 20) == 23
+        assert (s[20:23] + "000000")[3:6] == "000"
+    else:
+        assert s[19] != '.'
+
+fn sixDigits(m: Moment, n: int) -> Bytes:
+    require isMoment(m) and 0 <= n < 1000
+    return formatRfc3339(m)[:19] + "." + padded(m.ms, 3) + padded(n, 3) + offsetText(m.offset)
+
+lemma withMicros(m: Moment, n: int):
+    require isMoment(m) and 0 <= n < 1000
+    ensure parseRfc3339(sixDigits(m, n)) == Some(m) and afterMillis(sixDigits(m, n)) == n
+    s = sixDigits(m, n)
+    f = formatRfc3339(m)
+    a = padded(m.ms, 3)
+    b = padded(n, 3)
+    zone = offsetText(m.offset)
+    formatLength(m)
+    formatDigitsOk(m)
+    formatFields(m)
+    paddedLen(m.ms, 3)
+    paddedLen(n, 3)
+    paddedNumber(m.ms, 3)
+    paddedNumber(n, 3)
+    offsetTextLen(m.offset)
+    offsetTextRoundtrip(m.offset)
+    offsetTextNotDigit(m.offset)
+    head = f[:19]
+    assert s[:19] == head
+    assert s[19] == '.'
+    assert s == head + "." + (a + b) + zone
+    sliceMid(s, head + ".", a + b, zone)
+    assert len(head + ".") == 20 and len(a + b) == 6
+    assert s[20:26] == a + b
+    sliceMid(s, head + "." + a + b, zone, "")
+    assert len(s) == 26 + len(zone)
+    assert s[26:] == zone
+    headSuffix(s, 26)
+    paddedDigits(m.ms, 3)
+    paddedDigits(n, 3)
+    isDigitsJoin(a, b)
+    paddedIndexDigits(m.ms, 3)
+    paddedIndexDigits(n, 3)
+    allDigits(s, 20, 26)
+    digitsEndStep(s, 20)
+    digitsEndStep(s, 21)
+    digitsEndStep(s, 22)
+    digitsEndStep(s, 23)
+    digitsEndStep(s, 24)
+    digitsEndStep(s, 25)
+    assert digitsEnd(s, 26) == 26
+    assert digitsEnd(s, 20) == 26
+    sameWithin(s, f, 0, 4)
+    sameWithin(s, f, 5, 7)
+    sameWithin(s, f, 8, 10)
+    sameWithin(s, f, 11, 13)
+    sameWithin(s, f, 14, 16)
+    sameWithin(s, f, 17, 19)
+    sameByte(s, f, 4)
+    sameByte(s, f, 7)
+    sameByte(s, f, 10)
+    sameByte(s, f, 13)
+    sameByte(s, f, 16)
+    inThrees(a, b)
+    assert [s[4], s[7], s[10], s[13], s[16]] == "--T::"
+    assert strconv.number((s[20:26] + "000")[:3]) == m.ms
+    assert offsetOf(s[26:]) == Some(m.offset)
+    assert (digitsEnd(s, 20) if s[19] == '.' else 19) == 26
+    assert Moment(Date(strconv.number(s[:4]), strconv.number(s[5:7]), strconv.number(s[8:10])), strconv.number(s[11:13]), strconv.number(s[14:16]), strconv.number(s[17:19]), strconv.number((s[20:26] + "000")[:3]), offsetOf(s[26:]).value) == m
+    assert strconv.number((s[20:26] + "000000")[3:6]) == n
+    assert afterMillis(s) == n
+    assert parseRfc3339(s) == Some(m)
+
+lemma inThrees(a: Bytes, b: Bytes):
+    require len(a) == 3 and len(b) == 3
+    ensure (a + b + "000")[:3] == a and (a + b + "000000")[3:6] == b
+    short: Bytes = "000"
+    long: Bytes = "000000"
+    assert a + b + short == a + (b + short)
+    sliceMid(a + b + short, "", a, b + short)
+    sliceMid(a + b + long, a, b, long)
+
+lemma sameWithin(s: Bytes, f: Bytes, i: int, j: int):
+    require 0 <= i <= j <= 19 and len(s) >= 19 and len(f) >= 19 and s[:19] == f[:19]
+    ensure s[i:j] == f[i:j]
+    assert s[:19][i:j] == s[i:j]
+    assert f[:19][i:j] == f[i:j]
+
+# Digits stay digits where they stand in a longer text.
+lemma allDigits(s: Bytes, i: int, j: int):
+    require 0 <= i <= j <= len(s) and isDigits(s[i:j])
+    ensure all('0' <= s[k] <= '9' for k in range(i, j))
+    assert all('0' <= s[k] <= '9' for k in range(i, j)):
+        assert s[i:j][k - i] == s[k]
+
+lemma sameByte(s: Bytes, f: Bytes, i: int):
+    require 0 <= i < 19 and len(s) >= 19 and len(f) >= 19 and s[:19] == f[:19]
+    ensure s[i] == f[i]
+    assert s[:19][i] == s[i]
+    assert f[:19][i] == f[i]
 
 fn pow10(n: int) -> int:
     decreases n

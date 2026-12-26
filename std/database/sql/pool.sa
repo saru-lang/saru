@@ -1,8 +1,17 @@
 use std.database.sql.driver
 use std.time
 
+# A connection that says goodbye to its database wherever it is given up.
+type Kept[C: driver.Conn](conn: C)
+
+impl Kept[C: driver.Conn]:
+    conn: C
+
+    fn drop(mut self):
+        self.conn.close()
+
 # A connection that nobody uses, or the place of one that is gone.
-type Place[C: driver.Conn] = Free(conn: C, made: int, since: int) | Gone
+type Place[C: driver.Conn] = Free(kept: Kept[C], made: int, since: int) | Gone
 
 # What has to give a place back, with a connection or, at its end, without one.
 type Seat[C: driver.Conn](back: Sender[Place[C]], left: bool)
@@ -56,15 +65,18 @@ pub impl Pool[C: driver.Conn]:
                 return Err(driver.Busy)
 
     # A session with the connection at a place, or with a new one if that is too
-    # old.
+    # old or no longer good.
     fn fitted(self, take place: Place[C], take seat: Seat[C]) -> Result[Session[C], driver.Problem]:
         ensure result is Ok or driver.possible(result.why)
         ensure result is Err or not result.value.open and result.value.steps == []
         match take place:
-            case Free(conn, made, since):
+            case Free(waiting, made, since):
                 now = time.now()
                 if now - self.limits.age <= made and now - self.limits.idle <= since:
-                    return Ok(Session.of(conn, made, seat))
+                    mut kept = waiting
+                    alive = kept.conn.isAlive()
+                    if alive:
+                        return Ok(Session.of(kept, made, seat))
             case Gone:
                 pass
         return self.connected(seat)
@@ -72,9 +84,9 @@ pub impl Pool[C: driver.Conn]:
     fn connected(self, take seat: Seat[C]) -> Result[Session[C], driver.Problem]:
         ensure result is Ok or driver.possible(result.why)
         ensure result is Err or not result.value.open and result.value.steps == []
-        match take C.connect(self.address, self.limits.wait):
+        match take C.connect(self.address, self.limits.answer):
             case Ok(conn):
-                return Ok(Session.of(conn, time.now(), seat))
+                return Ok(Session.of(Kept(conn), time.now(), seat))
             case Err(why):
                 return Err(why)
 
@@ -84,31 +96,16 @@ pub impl Pool[C: driver.Conn]:
 
     pub impl first(self, command: Bytes, args: List[driver.Value]) -> Result[Option[List[driver.Value]], driver.Problem]:
         mut s = try self.session()
-        _ = try s.query(command, args)
-        mut row: List[driver.Value] = []
-        there = try s.next(mut row)
-        if not there:
-            return Ok(None)
-        return Ok(Some(row))
+        return s.first(command, args)
 
     pub impl rows(self, command: Bytes, args: List[driver.Value], most: int) -> Result[List[List[driver.Value]], driver.Problem]:
         mut s = try self.session()
-        _ = try s.query(command, args)
-        mut out: List[List[driver.Value]] = []
-        while len(out) < most:
-            invariant len(out) <= most or len(out) == 0
-            decreases most - len(out)
-            mut row: List[driver.Value] = []
-            there = try s.next(mut row)
-            if not there:
-                return Ok(out)
-            out.push(row)
-        return Ok(out)
+        return s.rows(command, args, most)
 
 # The connection is in a list so that the end can take it out. good says that it
 # still works. before has the steps of earlier sessions.
 pub impl Session[C: driver.Conn]:
-    conn: List[C]
+    kept: List[Kept[C]]
     made: int
     open: bool
     good: bool
@@ -117,10 +114,10 @@ pub impl Session[C: driver.Conn]:
     ghost steps: List[driver.Step]
 
     represents Session[C](self.open, self.steps)
-    invariant len(self.conn) == 1 and self.conn[0].steps() == self.before + self.steps
+    invariant len(self.kept) == 1 and self.kept[0].conn.steps() == self.before + self.steps
 
     pub impl query(mut self, command: Bytes, args: List[driver.Value]) -> Result[List[Bytes], driver.Problem]:
-        r = self.conn[0].query(command, args)
+        r = self.kept[0].conn.query(command, args)
         proof:
             step = driver.Queried(command, args, r)
             assert self.before + self.steps + [step] == self.before + (self.steps + [step])
@@ -129,7 +126,7 @@ pub impl Session[C: driver.Conn]:
         return r
 
     pub impl next(mut self, mut row: List[driver.Value]) -> Result[bool, driver.Problem]:
-        r = self.conn[0].next(mut row)
+        r = self.kept[0].conn.next(mut row)
         proof:
             step = driver.Stepped(row, r)
             assert self.before + self.steps + [step] == self.before + (self.steps + [step])
@@ -137,8 +134,47 @@ pub impl Session[C: driver.Conn]:
         self.good = self.good and not lost(r)
         return r
 
+    pub impl finish(mut self) -> Result[Void, driver.Problem]:
+        r = self.kept[0].conn.finish()
+        proof:
+            step = driver.Finished(r)
+            assert self.before + self.steps + [step] == self.before + (self.steps + [step])
+            self.steps = self.steps + [step]
+        self.good = self.good and not lost(r)
+        return r
+
+    pub impl first(mut self, command: Bytes, args: List[driver.Value]) -> Result[Option[List[driver.Value]], driver.Problem]:
+        _ = try self.query(command, args)
+        mut row: List[driver.Value] = []
+        there = try self.next(mut row)
+        if not there:
+            return Ok(None)
+        try self.finish()
+        return Ok(Some(row))
+
+    pub impl rows(mut self, command: Bytes, args: List[driver.Value], most: int) -> Result[List[List[driver.Value]], driver.Problem]:
+        names = self.query(command, args)
+        proof:
+            before = old(self).steps
+            asked = driver.Queried(command, args, names)
+        _ = try names
+        mut out: List[List[driver.Value]] = []
+        while len(out) < most:
+            invariant len(out) <= most or len(out) == 0
+            invariant self.open == old(self).open and names is Ok and len(self.kept) == 1
+            invariant self.kept[0].conn.steps() == self.before + self.steps
+            invariant self.steps == before + [asked] + [driver.Stepped(r, Ok(true)) for r in out]
+            decreases most - len(out)
+            mut row: List[driver.Value] = []
+            there = try self.next(mut row)
+            if not there:
+                return Ok(out)
+            out.push(row)
+        try self.finish()
+        return Ok(out)
+
     pub impl exec(mut self, command: Bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
-        r = self.conn[0].exec(command, args)
+        r = self.kept[0].conn.exec(command, args)
         proof:
             step = driver.Executed(command, args, r)
             assert self.before + self.steps + [step] == self.before + (self.steps + [step])
@@ -147,7 +183,7 @@ pub impl Session[C: driver.Conn]:
         return r
 
     pub impl begin(mut self, level: driver.Level, readOnly: bool) -> Result[Void, driver.Problem]:
-        r = self.conn[0].begin(level, readOnly)
+        r = self.kept[0].conn.begin(level, readOnly)
         proof:
             step = driver.Began(level, readOnly, r)
             assert self.before + self.steps + [step] == self.before + (self.steps + [step])
@@ -157,44 +193,44 @@ pub impl Session[C: driver.Conn]:
         return r
 
     pub impl commit(mut self) -> Result[Void, driver.Problem]:
-        r = self.conn[0].commit()
+        r = self.kept[0].conn.commit()
         proof:
             step = driver.Committed(r)
             assert self.before + self.steps + [step] == self.before + (self.steps + [step])
             self.steps = self.steps + [step]
-        # Nobody knows what goes on in a connection whose transaction did not end.
-        self.good = self.good and r is Ok
+        self.good = self.good and not lost(r)
         self.open = false
         return r
 
     pub impl rollback(mut self) -> Result[Void, driver.Problem]:
-        r = self.conn[0].rollback()
+        r = self.kept[0].conn.rollback()
         proof:
             step = driver.RolledBack(r)
             assert self.before + self.steps + [step] == self.before + (self.steps + [step])
             self.steps = self.steps + [step]
-        self.good = self.good and r is Ok
+        self.good = self.good and not lost(r)
         self.open = false
         return r
 
-    fn of(take conn: C, made: int, take seat: Seat[C]) -> Session[C]:
+    fn of(take kept: Kept[C], made: int, take seat: Seat[C]) -> Session[C]:
         ensure not result.open and result.steps == []
         proof:
-            before = conn.steps()
+            before = kept.conn.steps()
             assert before + [] == before
-        return Session([conn], made, false, true, seat, before, [])
+        return Session([kept], made, false, true, seat, before, [])
 
+    # What did not end is undone, and reset says whether that has gone well.
     fn drop(mut self):
-        mut conn = self.conn.pop()
+        mut kept = self.kept.pop()
         mut good = self.good
         if good and self.open:
-            r = conn.rollback()
-            good = r is Ok
+            r = kept.conn.rollback()
+            good = not lost(r)
         if good:
-            good = conn.reset()
+            good = kept.conn.reset()
         if good:
             now = time.now()
-            self.seat.leave(Free(conn, self.made, now))
+            self.seat.leave(Free(kept, self.made, now))
 
 # Whether the connection is of no more use.
 fn lost[T](r: Result[T, driver.Problem]) -> bool:
