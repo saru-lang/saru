@@ -129,7 +129,7 @@ func Unmade(root *Package, lib Library) []string {
 func load(root *Package, lib Library, proofs map[string]bool, called string) (prog *core.Program, trying string, diag *core.Diagnostic) {
 	defer core.Catch(&diag)
 	c := &checker{
-		stdShown: root.Shown, prog: &core.Program{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
+		stdShown: root.Shown, prog: &core.Program{}, spokenOf: map[string]core.Pos{}, sought: map[string]bool{}, unmade: map[string]func(){}, leads: map[string][]string{}, anyOf: map[string]string{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
 		made: map[string]made{}, opaque: map[string]*interfaceDecl{}, interfaces: map[string]*interfaceDecl{},
 		defs: map[string]*defDecl{}, specs: map[string]*specDecl{}, fns: map[string]*fnDecl{},
 		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{}, brief: map[string]bool{}, mixes: map[string]*mixed{}, lambdas: map[string]*typeEntry{}, over: map[string]string{}, modelling: map[string]bool{}, elements: map[string]string{},
@@ -225,7 +225,12 @@ func load(root *Package, lib Library, proofs map[string]bool, called string) (pr
 		c.at = context{mod: first}
 		any, f := c.anyTypes(d.params, c.at), c.fns[first.full(d.Name)]
 		n := instanceName(first.full(d.Name), any)
-		if c.prog.Def(n) != nil || f != nil && c.prog.Fn(c.fnName(f, any)) != nil {
+		if f != nil && c.prog.Fn(c.fnName(f, any)) != nil {
+			continue
+		}
+		if c.prog.Def(n) != nil {
+			c.seek(n)
+			c.work()
 			continue
 		}
 		if f != nil && !proofs[n] && called == "" {
@@ -236,6 +241,8 @@ func load(root *Package, lib Library, proofs map[string]bool, called string) (pr
 			continue
 		}
 		c.def(d, any)
+		c.seek(n)
+		c.work()
 	}
 	c.mix()
 	c.layouts()
@@ -333,7 +340,7 @@ func (c *checker) declareAll(m *module) {
 		c.defs[n] = d
 	}
 	for _, d := range m.defs {
-		d.Checks = where(d.requires, d.Checks, d.free)
+		d.Checks = where(d.requires, d.Checks)
 		define(d)
 	}
 	for _, s := range m.specs {
@@ -346,18 +353,11 @@ func (c *checker) declareAll(m *module) {
 		// specs can speak of it.
 		if s.Returns != nil && (c.defs[n] == nil || len(s.promised) > 0) {
 			// What is checked of the answer needs to hold only where the spec does.
-			checks := where(s.Requires, s.promised, s.free)
+			checks := where(s.Requires, s.promised)
 			define(&defDecl{decl: s.decl, Def: &core.Def{
 				Pos: s.Pos, Name: s.Name, Params: s.Params, Result: s.Result.Type, ResultName: s.Result.Name,
-				Decreases: s.Decreases, Checks: checks, Body: s.Returns,
+				Decreases: s.Decreases, Checks: checks, Body: s.Returns, Opaque: s.opaque,
 			}})
-		}
-	}
-	for _, s := range m.specs {
-		if s.steady {
-			d := &core.Def{Pos: s.Pos, Name: s.Name, Params: s.Params, Result: s.Result.Type, ResultName: s.Result.Name, Steady: true}
-			d.Checks = where(s.Requires, s.Checks, 0)
-			define(&defDecl{decl: s.decl, Def: d})
 		}
 	}
 	for _, f := range m.fns {
@@ -369,11 +369,9 @@ func (c *checker) declareAll(m *module) {
 	}
 }
 
-// where makes facts, but for the first ones that are free, say that they hold
-// where some others do.
-func where(requires, facts []*core.Expr, free int) []*core.Expr {
-	out := slices.Clone(facts[:min(free, len(facts))])
-	for _, e := range facts[len(out):] {
+// where makes facts say that they hold where some others do.
+func where(requires, facts []*core.Expr) (out []*core.Expr) {
+	for _, e := range facts {
 		for _, r := range requires {
 			e = node(core.Or, e.Pos, node(core.Not, e.Pos, duplicate(r)), e)
 		}
@@ -409,7 +407,7 @@ func (c *checker) checkAll(m *module) {
 		}
 	}
 	for _, s := range m.specs {
-		if s.Returns != nil || s.steady {
+		if s.Returns != nil {
 			c.def(c.defs[m.full(s.Name)], c.anyTypes(s.params, c.at))
 		}
 		if !s.plain {
@@ -481,9 +479,9 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 	if d := c.prog.Def(name); d != nil {
 		return d
 	}
-	d := &core.Def{Pos: t.Pos, Name: name, Module: t.mod.path, Ghost: t.Ghost, Steady: t.Steady, ResultName: t.ResultName, Instance: !t.nameless && !c.general(args), Asked: t.lazy || t.nameless}
+	d := &core.Def{Pos: t.Pos, Name: name, Module: t.mod.path, Ghost: t.Ghost, Steady: t.Steady, Opaque: t.Opaque, ResultName: t.ResultName, Instance: !t.nameless && !c.general(args), Asked: t.lazy || t.nameless}
 	if t.lazy && d.Instance {
-		c.def(t, c.anyTypes(t.params, context{mod: t.mod}))
+		c.anyOf[name] = c.def(t, c.anyTypes(t.params, context{mod: t.mod})).Name
 	}
 	c.origin(name, t, d.Instance)
 	c.in(t.decl.context(args), func() {
@@ -496,6 +494,18 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 			}
 		}
 		c.prog.AddDef(d)
+		check := func() {
+			c.begin(append(append([]core.Param{}, d.Params...), core.Param{Name: d.ResultName, Type: d.Result}), d.Pos)
+			c.judged = !d.Ghost && !t.nameless
+			for _, e := range t.Checks {
+				d.Checks = append(d.Checks, c.ghost(duplicate(e), boolean))
+			}
+			c.calls[d.Name] = append(c.calls[d.Name], c.called...)
+			c.promised[d.Name] = append(c.promised[d.Name], c.called...)
+		}
+		if at := c.at; t.repeats && !c.sought[name] {
+			c.unmade[name] = func() { c.in(at, func() { c.later(check) }) }
+		}
 		run := c.later
 		if t.nameless {
 			run, c.brief[name] = c.aside, true
@@ -512,21 +522,47 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 			c.measure(d.Decreases)
 			c.judged = !d.Ghost && !t.nameless
 			if t.Body != nil {
+				c.making = d.Name
 				d.Body = c.ghost(duplicate(t.Body), d.Result)
+				c.making = ""
 			}
 			c.calls[d.Name] = c.called
-			c.begin(append(append([]core.Param{}, d.Params...), core.Param{Name: d.ResultName, Type: d.Result}), d.Pos)
-			c.judged = !d.Ghost && !t.nameless
-			for _, e := range t.Checks {
-				d.Checks = append(d.Checks, c.ghost(duplicate(e), boolean))
-			}
-			c.calls[d.Name] = append(c.calls[d.Name], c.called...)
-			c.promised[d.Name] = c.called
 			c.adoptDef(d, t, args)
 			c.lawsFor(t, args)
+			if c.unmade[d.Name] == nil {
+				check()
+			}
 		})
 	})
 	return d
+}
+
+// speaks takes note that a proof, a promise or the def at hand speaks of d. If
+// one does that is not code, what d is said to give has to be shown of it.
+func (c *checker) speaks(d *core.Def) {
+	if c.making != "" {
+		if c.leads[c.making] = append(c.leads[c.making], d.Name); !c.sought[c.making] {
+			return
+		}
+	}
+	c.seek(d.Name)
+}
+
+func (c *checker) seek(name string) {
+	if c.sought[name] {
+		return
+	}
+	c.sought[name] = true
+	if check := c.unmade[name]; check != nil {
+		delete(c.unmade, name)
+		check()
+	}
+	if any := c.anyOf[name]; any != "" {
+		c.seek(any)
+	}
+	for _, n := range c.leads[name] {
+		c.seek(n)
+	}
 }
 
 func (c *checker) spec(t *specDecl, args []*core.Type) *core.Spec {
@@ -534,7 +570,7 @@ func (c *checker) spec(t *specDecl, args []*core.Type) *core.Spec {
 	if s := c.prog.Spec(name); s != nil {
 		return s
 	}
-	s := &core.Spec{Pos: t.Pos, Name: name, Law: t.Law, Steady: t.steady}
+	s := &core.Spec{Pos: t.Pos, Name: name, Law: t.Law}
 	s.Instance = name != instanceName(t.mod.full(t.Name), c.anyTypes(t.params, context{t.mod, nil}))
 	c.prog.Specs = append(c.prog.Specs, s)
 	c.in(t.decl.context(args), func() {

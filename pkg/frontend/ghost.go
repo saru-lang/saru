@@ -226,6 +226,9 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		} else {
 			d = c.defined(e, want)
 		}
+		if !e.Echo {
+			c.speaks(d)
+		}
 		if c.judged && d.Ghost && !c.ofCode(d) {
 			core.Fail(e.Pos, "weakened-spec", "a promise cannot use %s, which another file defines", d.Name)
 		}
@@ -422,7 +425,7 @@ func (c *checker) defined(e *core.Expr, want *core.Type) *core.Def {
 	if t == nil {
 		switch {
 		case c.specs[full] != nil:
-			core.Fail(e.Pos, "unknown-name", "%s says what is true of its results and not what they are, so it has no value to use here", e.Name)
+			return c.unsaid(e, c.specs[full], want)
 		case c.fns[full] != nil:
 			core.Fail(e.Pos, "unknown-name", "%s does more than compute a value from names, if, match and return, so promises and proofs cannot use it", e.Name)
 		}

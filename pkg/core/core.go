@@ -304,7 +304,9 @@ type Expr struct {
 	Apart bool
 	// Wraps says that a number counts only up to a multiple of 2^64, or that
 	// this remainder is taken here, or the quotient.
-	Wraps   bool
+	Wraps bool
+	// Echo says that this call only says what the code with its name gives.
+	Echo    bool
 	Pos     Pos
 	Type    *Type
 	Name    string
@@ -435,6 +437,8 @@ type Def struct {
 	// Sense computes it where a program is tried and not proved. Proofs do not
 	// know it.
 	Sense *Expr
+	// Opaque says that other modules go by its checks and the laws for it.
+	Opaque bool
 	// Steady says that the def stands for what a function gives.
 	Steady bool
 	Group  int

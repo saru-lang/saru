@@ -102,7 +102,15 @@ func (g *gen) told(module string, may func(*core.Spec) bool) *kernel.Env {
 			k.Claim = kernel.Implies(kernel.And(g.meanings(s.Requires, at)...), k.Claim)
 		}
 		out = admit(out, s.About, k)
-		out.Defs[s.About].Shut = g.prog.Def(s.About).Module != module
+	}
+	for _, d := range g.prog.Defs {
+		if of := out.Defs[d.Name]; d.Opaque && d.Module != module && of != nil {
+			if out == g.env {
+				out = &kernel.Env{Defs: maps.Clone(out.Defs), Data: out.Data, Opaque: out.Opaque, Computed: out.Computed}
+			}
+			shut := *of
+			shut.Shut, out.Defs[d.Name] = true, &shut
+		}
 	}
 	return out
 }
@@ -115,10 +123,10 @@ func (g *gen) early() map[core.Pos]bool {
 	return g.used(by)
 }
 
-// humble finds what carries out the pure functions and all that this uses.
-// These cannot rest on what is promised of pure functions, because that such
+// humble finds what carries out the functions without a body and all that this uses.
+// These cannot rest on what is promised of functions without a body, because that such
 // functions exist follows from them. Nor can the proofs of the laws that these
-// may use, which are those for a def that does not rest on pure functions.
+// may use, which are those for a def that does not rest on functions without a body.
 func (g *gen) humble(rests map[string]bool) map[core.Pos]bool {
 	if len(rests) == 0 {
 		return nil
@@ -155,7 +163,7 @@ func (g *gen) used(by []*core.Fn) map[core.Pos]bool {
 	return out
 }
 
-// rests names the pure functions and all defs that speak of them.
+// rests names the functions without a body and all defs that speak of them.
 func (g *gen) rests() map[string]bool {
 	out := map[string]bool{}
 	for _, s := range g.prog.Specs {
@@ -320,8 +328,8 @@ func (g *gen) sound(d *core.Def, at env, known *kernel.Env) (out []*kernel.Term)
 	return out
 }
 
-// fit says that the parameters of a pure function are such as code can give it.
-// Of others its impl shows nothing.
+// fit says that the parameters of a function without a body are such as code can
+// give it. Of others its impl shows nothing.
 func (g *gen) fit(d *core.Def) (out []*kernel.Term) {
 	params := d.Params
 	for _, f := range g.prog.Fns {
@@ -329,22 +337,42 @@ func (g *gen) fit(d *core.Def) (out []*kernel.Term) {
 			params = f.Params
 		}
 	}
-	fits := func(v *kernel.Term, t *core.Type) []*kernel.Term {
-		if t.Kind == core.Int {
-			return []*kernel.Term{machineInt(v)}
+	for i, p := range params {
+		out = append(out, g.fits(kernel.Var(d.Params[i].Name, sortOf(p.Type)), p.Type, 0)...)
+	}
+	return out
+}
+
+// fits says that memory can hold v, with all that is in it.
+func (g *gen) fits(v *kernel.Term, t *core.Type, depth int) []*kernel.Term {
+	switch {
+	case t.Kind == core.Int:
+		return []*kernel.Term{machineInt(v)}
+	case t.IsSeq():
+		out := []*kernel.Term{kernel.Le(kernel.Len(v), kernel.Num(maxLen))}
+		each := kernel.Var(fmt.Sprintf("#each%d", depth), kernel.Int)
+		for _, f := range g.fits(kernel.At(v, each), t.Elem, depth+1) {
+			out = append(out, kernel.Forall(each, kernel.Or(kernel.Not(inRange(v, each)), f)))
 		}
+		return out
+	case t.Kind == core.Lent:
+		return g.fits(v, t.Elem, depth)
+	case t.Kind != core.Named:
 		return g.held(v, t)
 	}
-	for i, p := range params {
-		v := kernel.Var(d.Params[i].Name, sortOf(p.Type))
-		if !p.Type.IsSeq() {
-			out = append(out, fits(v, p.Type)...)
-			continue
-		}
-		each := kernel.Var("#each", kernel.Int)
-		out = append(out, kernel.Le(kernel.Len(v), kernel.Num(maxLen)))
-		for _, f := range fits(kernel.At(v, each), p.Type.Elem) {
-			out = append(out, kernel.Forall(each, kernel.Or(kernel.Not(inRange(v, each)), f)))
+	out := g.always(v, t)
+	shape := g.prog.Type(t.Name).Machine
+	if shape == nil {
+		shape = g.prog.Type(t.Name).Logic
+	}
+	for i, w := range shape {
+		for k, f := range w.Fields {
+			for _, x := range g.fits(field(v, i, k, sortOf(f.Type)), f.Type, depth) {
+				if len(shape) > 1 {
+					x = kernel.Implies(hasTag(v, i), x)
+				}
+				out = append(out, x)
+			}
 		}
 	}
 	return out
@@ -497,7 +525,7 @@ func (g *gen) ensures(f *core.Fn, in, final env, result *kernel.Term, caller boo
 			args[i] = at[p.Name]
 		}
 		answer := kernel.App(s.Name, sortOf(s.Result.Type), args...)
-		out = append(out, contract{s.Pos, s.Name + " is pure", same(result, answer)})
+		out = append(out, contract{s.Pos, s.Name + " gives the same each time", same(result, answer)})
 	}
 	for _, e := range s.Checks {
 		out = append(out, contract{e.Pos, "a check of spec " + s.Name, g.meaning(e, at)})

@@ -180,7 +180,7 @@ impl first(xs: List[int]) -> int:
 impl double(x: int) -> int:
     _ = [parallel same(i) for i in range(x)]
     return 2 * x`, "unproved", "a negative number of calls"},
-		{"more than parallel calls promise", `fn some(i: int) -> int:
+		{"more than parallel calls promise", `opaque fn some(i: int) -> int:
     ensure result >= 0
     return 0
 impl first(xs: List[int]) -> int:

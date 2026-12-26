@@ -663,6 +663,40 @@ func (f *fnDecl) stored() bool {
 	return is(f.Result) || f.Result.Kind == core.Slice || slices.ContainsFunc(f.Params, func(q core.Param) bool { return is(q.Type) })
 }
 
+// unlike says whether a value of type t is stored in another way than promises
+// see it, or holds one that is.
+func (c *checker) unlike(m *module, t *core.Type) bool {
+	if t.Elem != nil {
+		return c.unlike(m, t.Elem)
+	}
+	if t.Kind != core.Named || builtinTypes[t.Name] != nil {
+		return false
+	}
+	if slices.ContainsFunc(t.Args, func(a *core.Type) bool { return c.unlike(m, a) }) {
+		return true
+	}
+	name := t.Name
+	if short, rest, ok := strings.Cut(name, "."); ok && m.seen[short] != nil {
+		m, name = m.seen[short], rest
+	}
+	e := c.types[m.full(name)]
+	if e == nil {
+		return false
+	}
+	if c.types[e.name+stored] != nil || e.machine != nil && !e.machine.derived && e.logic != nil {
+		return true
+	}
+	if e.unlike == 0 {
+		e.unlike = 1
+		if d := e.machine; d != nil && slices.ContainsFunc(d.Machine, func(v core.Variant) bool {
+			return slices.ContainsFunc(v.Fields, func(f core.Param) bool { return c.unlike(d.mod, f.Type) })
+		}) {
+			e.unlike = 2
+		}
+	}
+	return e.unlike == 2
+}
+
 // definable finds the functions that promises and proofs can use because they
 // do no more than compute a value from others that they can use.
 func (c *checker) definable(mods []*module) {
@@ -764,14 +798,21 @@ func (c *checker) definable(mods []*module) {
 				continue
 			}
 			d := f.def()
-			d.Ghost, d.Checks = !f.spec, where(d.requires, d.Checks, d.free)
-			d.lazy = !f.spec
-			// Its code is made when other code calls it, and then known by what
-			// it ensures, if it says so, or else by its whole value.
+			d.Ghost, d.lazy = !f.spec, !f.spec
+			// Its code is made when other code calls it, and then known by its
+			// whole value and by what it ensures. An opaque one is known by the
+			// latter alone, and so is one of which promises could not speak.
 			f.lazy = f.lazy || !f.stored() && (f.Self == "" || len(f.Ensures) == 0)
-			if len(f.Ensures) == 0 || f.spec {
+			switch {
+			case len(f.Ensures) == 0 || f.spec:
 				f.Ensures = []*core.Expr{f.equals()}
+			case !f.opaque && !slices.ContainsFunc(append([]core.Param{{Type: f.Result}}, f.Params...), func(q core.Param) bool { return c.unlike(m, q.Type) }):
+				// The code shows what it ensures, so the def has to do so only
+				// if a proof asks for that.
+				f.Ensures = append([]*core.Expr{f.equals()}, f.Ensures...)
+				d.repeats = true
 			}
+			d.Checks = where(d.requires, d.Checks)
 			n := m.full(f.Name)
 			if c.defs[n] != nil {
 				core.Fail(f.Pos, "duplicate", "%s is declared twice", f.Name)

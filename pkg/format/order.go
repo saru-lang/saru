@@ -57,7 +57,7 @@ func (t *text) within(s span, depth int) []*declaration {
 				at++
 			}
 			d.word = word()
-		} else if d.word == "pure" {
+		} else if d.word == "opaque" {
 			at++
 			d.word = word()
 		}

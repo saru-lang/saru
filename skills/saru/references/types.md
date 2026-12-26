@@ -221,4 +221,4 @@ A list of numbers written out, as in `keys: view List[u32] = [0x428a2f98, 0x7137
 
 ## Laws for a function
 
-A law can be for a function: `law twiceGrows(n: int) for twice:` has the parameters of `twice` and says something of `twice(n)`. Proofs then use it wherever they meet a call of `twice`. Outside of its module such a function is known by these laws only and is not unfolded, which keeps proofs short. If the function is for any type, as `max[T: cmp.Ordered]` is, the law has the same type parameters.
+A law can be for a function: `law twiceGrows(n: int) for twice:` has the parameters of `twice` and says something of `twice(n)`. Proofs then use it wherever they meet a call of `twice`, also those of modules to which an `opaque fn twice` does not show how it says its answer. If the function is for any type, as `max[T: cmp.Ordered]` is, the law has the same type parameters.

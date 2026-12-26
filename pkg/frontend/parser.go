@@ -94,23 +94,24 @@ type defDecl struct {
 	decl
 	*core.Def
 	requires []*core.Expr // where the checks hold
-	free     int          // how many of the first checks hold everywhere
 	lazy     bool         // whether it is made only when a proof speaks of it
 	nameless bool
+	repeats  bool   // whether its checks are those of code with the same value
 	owner    string // of a nameless one: the type whose private fields it reads
 	promised bool   // whether it says of a stored value what a promise says of what that stands for
 }
 
 type specDecl struct {
 	promised []*core.Expr // checks of an answer that the spec computes
-	free     int          // how many of them hold even where the spec does not
 	decl
 	*core.Spec
 	about *token // the def that a law is for
 	// plain says that no other code computes it.
 	plain bool
-	// steady says that it gives the same whenever it is asked the same.
-	steady bool
+	// opaque says that others do not go by its body.
+	opaque bool
+	// def stands for what it gives, where nothing says what that is.
+	def *defDecl
 }
 
 type fnDecl struct {
@@ -121,9 +122,8 @@ type fnDecl struct {
 	carries bool
 	// pure is the body as one expression, if it is no more than that.
 	pure *core.Expr
-	// free counts the ensure lines before the first require. They hold for all
-	// inputs, and the others only for those that require admits.
-	free int
+	// opaque says that others do not go by its body.
+	opaque bool
 	// contract is what the file with the promises says of a function that
 	// changes something.
 	contract *fnDecl
@@ -178,7 +178,7 @@ func Reserved(word string) bool { return reserved[word] }
 
 func init() {
 	for _, w := range strings.Fields(`
-		fn impl law type struct interface proof mut take view private if elif else while for in range
+		fn impl law type struct interface proof opaque mut take view private if elif else while for in range
 		return break continue pass require ensure invariant decreases implements assert and or not
 		all any old len int bool float u8 u16 u32 u64 List Bytes true false result match case is const use extern parallel try`) {
 		reserved[w] = true
@@ -570,6 +570,10 @@ func (p *parser) private() bool {
 	return true
 }
 
+// opaque marks a function that others know by its ensure lines and the laws for
+// it, and not by its body.
+const opaque = "opaque"
+
 // specFile is the name of the file with the promises of a module.
 const specFile = "spec.sa"
 
@@ -587,7 +591,7 @@ func (p *parser) file() {
 			if at++; p.toks[min(p.at+1, len(p.toks)-1)].text == slow {
 				at++
 			}
-		} else if t.text == steady && p.ahead(1).text == "fn" {
+		} else if t.text == opaque {
 			at++
 		}
 		name := p.toks[min(at, len(p.toks)-1)].text
@@ -608,15 +612,7 @@ func (p *parser) file() {
 			p.interfaces()
 		case "law":
 			p.law()
-		case steady:
-			p.next()
-			if !p.spec || !p.is("fn") {
-				core.Fail(t.pos, "syntax", "pure stands before a fn of %s, and says that its result depends on nothing but its parameters", specFile)
-			}
-			p.toks[p.at].col = t.col
-			p.promise()
-			p.steady(t.pos)
-		case "fn":
+		case "fn", opaque:
 			if p.spec {
 				p.promise()
 			} else {
@@ -765,11 +761,11 @@ func (p *parser) structure() {
 // member reads a line in the body of a type: a method, what always holds, or
 // how a struct stores its values.
 func (p *parser) member(d *typeDecl, stores bool) {
-	private := p.is("private") && p.ahead(1).text == "fn" && p.private()
+	private := p.is("private") && (p.ahead(1).text == "fn" || p.ahead(1).text == opaque) && p.private()
 	t, after := p.peek(), p.ahead(1).text
 	switch {
-	case p.is("fn") || p.is("impl") || p.is("proof") && (p.spec || p.ahead(2).text != ":"):
-		if p.spec && t.text != "fn" {
+	case p.is("fn") || p.is(opaque) || p.is("impl") || p.is("proof") && (p.spec || p.ahead(2).text != ":"):
+		if p.spec && t.text != "fn" && t.text != opaque {
 			core.Fail(t.pos, "syntax", "%s says what is true; how it is done, and why it is right, is for the other files", specFile)
 		}
 		p.brief = p.spec && len(d.implements) > 0
@@ -891,9 +887,9 @@ const selfType = "Self"
 
 // def gives a function the form that specifications and proofs use.
 func (f *fnDecl) def() *defDecl {
-	d := &defDecl{decl: f.decl, requires: f.Requires, free: f.free, Def: &core.Def{
+	d := &defDecl{decl: f.decl, requires: f.Requires, Def: &core.Def{
 		Pos: f.Pos, Name: f.Name, Params: meanings(f.Params), Result: meant(f.Result), ResultName: "result",
-		Decreases: f.Decreases, Body: f.pure, Checks: f.Ensures,
+		Decreases: f.Decreases, Body: f.pure, Checks: f.Ensures, Opaque: f.opaque,
 	}}
 	return d
 }
@@ -920,6 +916,7 @@ func (f *fnDecl) equals() *core.Expr {
 			}
 		}
 	}
+	call.Echo = true
 	return node(core.Eq, f.Pos, answer, call)
 }
 
@@ -947,7 +944,7 @@ func (p *parser) promise() {
 	s := &specDecl{decl: f.decl, Spec: &core.Spec{Pos: f.Pos, Name: f.Name, Params: meanings(f.Params), Requires: f.Requires, Decreases: f.Decreases}}
 	s.Result = core.Param{Name: "result", Type: meant(f.Result)}
 	if f.pure != nil {
-		s.Returns, s.promised, s.free = f.pure, f.Ensures, f.free
+		s.Returns, s.promised, s.opaque = f.pure, f.Ensures, f.opaque
 	} else if s.Checks = f.Ensures; len(s.Checks) == 0 {
 		core.Fail(f.Pos, "syntax", "%s says nothing of its result", f.Name)
 	}
@@ -1025,6 +1022,10 @@ func (p *parser) function() *fnDecl {
 	case p.accept("proof"):
 		proof = true
 	default:
+		if col := p.peek().col; p.accept(opaque) {
+			f.opaque = true
+			p.toks[p.at].col = col // the block that follows is indented from the mark
+		}
 		p.expect("fn")
 	}
 	defer func(loose bool) { p.loose = loose }(p.loose)
@@ -1099,9 +1100,6 @@ func (p *parser) function() *fnDecl {
 				e = renamed(e, answer, "result")
 			}
 			f.Ensures = append(f.Ensures, e)
-			if len(f.Requires) == 0 {
-				f.free++
-			}
 		case p.spec && f.Body != nil && p.accept("ensure"):
 			// It speaks of the names before it.
 			e := p.expr()
@@ -1138,8 +1136,8 @@ func (p *parser) function() *fnDecl {
 	if !proof && !slices.ContainsFunc(f.Params, func(q core.Param) bool { return q.Ghost || q.Mode != unsettled }) {
 		f.pure = pure(f.Body)
 	}
-	if f.pure == nil && f.free > 0 && len(f.Requires) > 0 {
-		core.Fail(f.Ensures[0].Pos, "syntax", "an ensure before require says what holds for all inputs, which takes a body of names, if, match and return only; put this one after require")
+	if f.opaque && f.pure == nil {
+		core.Fail(f.Pos, "syntax", "opaque hides what a function gives from others, and nobody knows %s by its body anyway", f.Name)
 	}
 	if p.spec && f.pure == nil && len(f.Body) > 0 {
 		core.Fail(f.Pos, "syntax", "%s says what a function gives with names, if, match and return; put other code in an impl", specFile)
