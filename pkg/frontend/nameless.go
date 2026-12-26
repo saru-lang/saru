@@ -27,15 +27,6 @@ func (s *signature) String() string {
 	return "fn(" + strings.Join(names, ", ") + ") -> " + s.gives.String()
 }
 
-// serves says that a function with this signature does where another one is
-// wanted. One of them may have the types of specifications.
-func (s *signature) serves(want *signature) bool {
-	same := func(a, b *core.Type) bool {
-		return core.Same(a, b) || core.Same(a.Logic(), b) || core.Same(a, b.Logic())
-	}
-	return slices.EqualFunc(s.takes, want.takes, same) && same(s.gives, want.gives)
-}
-
 // apply is the name of that one method.
 const apply = "call"
 
@@ -121,6 +112,9 @@ func (c *checker) means(s *signature, at context, machine bool) *signature {
 
 // function gives the signature of a type whose values are functions, or nil.
 func (c *checker) function(t *core.Type) *signature {
+	if t != nil && t.Kind == core.Lent {
+		t = t.Elem
+	}
 	if t == nil || t.Kind != core.Named {
 		return nil
 	}
@@ -140,19 +134,24 @@ func (c *checker) anyFunction(p typeParam, at context) *core.Type {
 	s := c.means(p.sig, at, true)
 	name := strings.TrimPrefix(p.name, hidden("")) + ": " + s.String()
 	if c.prog.Type(name) == nil {
-		of := &interfaceDecl{decl: decl{mod: at.mod, with: map[string]*core.Type{giving: s.gives}}, name: name, sig: s}
-		f := &fnDecl{decl: of.decl, Fn: &core.Fn{Name: apply, Result: named(giving), Params: []core.Param{{Name: "self", Type: named(selfType), Mode: unsettled}}}}
-		for i, t := range s.takes {
-			of.with[taking(i)] = t
-			f.Params = append(f.Params, core.Param{Name: taking(i), Type: named(taking(i)), Mode: unsettled})
-		}
-		of.defs = []*defDecl{f.def()}
-		f.Ensures = []*core.Expr{f.equals()}
-		of.fns = []*fnDecl{f}
 		c.prog.AddType(&core.TypeDecl{Name: name, Opaque: true, Speaks: append(slices.Clone(s.takes), s.gives)})
-		c.opaque[name] = of
+		c.opaque[name] = calledBy(name, s, at.mod)
 	}
 	return named(name)
+}
+
+// calledBy is the interface that functions with a signature have.
+func calledBy(name string, s *signature, mod *module) *interfaceDecl {
+	of := &interfaceDecl{decl: decl{mod: mod, with: map[string]*core.Type{giving: s.gives}}, name: name, sig: s}
+	f := &fnDecl{decl: of.decl, Fn: &core.Fn{Name: apply, Result: named(giving), Params: []core.Param{{Name: "self", Type: named(selfType), Mode: unsettled}}}}
+	for i, t := range s.takes {
+		of.with[taking(i)] = t
+		f.Params = append(f.Params, core.Param{Name: taking(i), Type: named(taking(i)), Mode: unsettled})
+	}
+	of.defs = []*defDecl{f.def()}
+	f.Ensures = []*core.Expr{f.equals()}
+	of.fns = []*fnDecl{f}
+	return of
 }
 
 // applied turns key(x), where key is a variable that holds a function, into a
@@ -217,7 +216,7 @@ func (c *checker) functions(e *core.Expr, d decl, ps []core.Param, args []*core.
 			gives = nothing
 		}
 		s := c.means(&signature{q.sig.takes, gives}, in, machine)
-		t := c.nameless(x, s, machine)
+		t := c.nameless(x, s, machine, false)
 		solved[q.name] = t
 		c.unify(at, q.sig.gives, c.function(t).gives, solved)
 	}
@@ -240,7 +239,7 @@ func speaks(t *core.Type, name string) bool {
 
 // comparable refuses to compare functions.
 func (c *checker) comparable(e *core.Expr) {
-	if c.function(e.Args[0].Type) != nil {
+	if t := e.Args[0].Type; c.function(t) != nil && c.mixes[t.Name] == nil {
 		core.Fail(e.Pos, "type", "functions cannot be compared")
 	}
 }
@@ -285,16 +284,22 @@ type reading struct {
 	module bool
 	types  []string
 	key    strings.Builder
+	// kept says that the function owns what it reads. A number is a value of its
+	// own wherever it stands, and of anything else it takes the whole variable.
+	kept bool
 }
 
 // nameless gives the type of the function that e writes, which takes what s
 // says and gives it, or anything if s gives nothing.
-func (c *checker) nameless(e *core.Expr, s *signature, machine bool) *core.Type {
+//
+// One that is kept owns what it reads, and has a declaration of its own for code
+// that runs.
+func (c *checker) nameless(e *core.Expr, s *signature, machine, kept bool) *core.Type {
 	arm := e.Arms[0]
 	if len(arm.Binds) != len(s.takes) {
 		core.Fail(e.Pos, "type", "this function takes %d parameters, and %d are wanted", len(arm.Binds), len(s.takes))
 	}
-	r := &reading{c: c, binds: arm.Binds}
+	r := &reading{c: c, binds: arm.Binds, kept: kept}
 	var gives *core.Type
 	var meaning, code *core.Expr
 	inner := false
@@ -302,7 +307,9 @@ func (c *checker) nameless(e *core.Expr, s *signature, machine bool) *core.Type 
 		// It is checked where it stands, with what can be seen from there.
 		c.inner = &inner
 		c.bindAll(e, s.takes, machine)
-		gives = c.kind(arm.Result, machine)
+		if gives = s.gives; c.function(gives) == nil { // else the body may be one more function
+			gives = c.kind(arm.Result, machine)
+		}
 		meaning = r.meaning(arm.Result, nil)
 		code = r.code(arm.Result, nil)
 	})
@@ -336,6 +343,9 @@ func (c *checker) nameless(e *core.Expr, s *signature, machine bool) *core.Type 
 		if t.Kind == core.Slice {
 			t = &core.Type{Kind: core.Vec, Elem: t.Elem}
 		}
+		if kept && machine && c.function(t) != nil && c.mixes[t.Name] == nil {
+			core.Fail(v.Pos, "type", "%s is a function that is only lent here, so another one cannot keep it; write take before the parameter", way(v)[strings.IndexByte(way(v), ' ')+1:])
+		}
 		args = append(args, t)
 	}
 	d := &nameless{decl: decl{mod: c.at.mod, pos: e.Pos}, name: strings.ReplaceAll(e.Name, ".", core.Dot), takes: len(s.takes)}
@@ -366,9 +376,13 @@ func (c *checker) nameless(e *core.Expr, s *signature, machine bool) *core.Type 
 		r.key.Reset()
 		r.text(code)
 		key += " as " + r.key.String() + " in " + c.at.mod.path
+		if kept {
+			key += " kept"
+		}
 		means := of
 		if of = c.lambdas[key]; of == nil {
 			of = c.runsOf(d, means, code)
+			of.kept = kept
 			c.lambdas[key] = of
 		}
 	}
@@ -501,6 +515,11 @@ func (r *reading) held(e *core.Expr, local []string) *core.Expr {
 	}
 	if root.Kind != core.Var && root.Kind != core.Old || !r.around(root.Name, local) {
 		return nil
+	}
+	if r.kept && e.Kind == core.Field {
+		if k := r.c.kind(e, false).Kind; k != core.Int && k != core.Bool && k != core.Float {
+			return nil
+		}
 	}
 	key := way(e)
 	i := slices.Index(r.keys, key)
@@ -714,14 +733,22 @@ func way(e *core.Expr) string {
 }
 
 // holds turns a nameless function into the record of what it holds.
-func (c *checker) holds(e *core.Expr, want *core.Type) {
+func (c *checker) holds(e *core.Expr, want *core.Type, machine bool) {
+	known := e.Kind == core.Var && (e.Name == "result" && c.result != nil || c.actsHere(e.Name))
+	kept := c.functional(want)
+	if kept && !known {
+		s := c.function(want)
+		if c.eta(e, len(s.takes)); e.Kind == core.Lambda {
+			want = c.nameless(e, s, machine, true)
+		}
+	}
 	if e.Kind != core.Lambda {
 		return
 	}
 	if want == nil || c.made[want.Name].of == nil || !c.made[want.Name].of.nameless {
-		core.Fail(e.Pos, "type", "a nameless function is an argument for a parameter that is a function; it is no value to keep")
+		core.Fail(e.Pos, "type", "the type of this function is not known here; give it a name with its type, as in f: fn(int) -> int = fn(x) = x + 1")
 	}
-	r := &reading{c: c, binds: e.Arms[0].Binds}
+	r := &reading{c: c, binds: e.Arms[0].Binds, kept: kept}
 	c.shadow(func() {
 		c.bindAll(e, c.function(want).takes, c.made[want.Name].of.machine != nil)
 		r.meaning(e.Arms[0].Result, nil)

@@ -20,7 +20,8 @@ type typeEntry struct {
 	nameless bool
 	takes    int
 	means    *typeEntry
-	unlike   int // what the checker found of it: 1 no, or not yet, and 2 yes
+	kept     bool // whether it owns what it reads
+	unlike   int  // what the checker found of it: 1 no, or not yet, and 2 yes
 }
 
 // made says which declaration and arguments an instance of a type came from.
@@ -199,6 +200,9 @@ func (c *checker) resolve(pos core.Pos, t *core.Type, machine bool) *core.Type {
 			a = &core.Type{Kind: core.Slice, Elem: a.Elem, Given: true}
 		}
 		return a
+	}
+	if t.Name == functionWord {
+		return c.functionType(pos, t, machine)
 	}
 	c.here = pos
 	name := c.absolute(t.Name)
@@ -415,7 +419,7 @@ func (c *checker) fields(d *typeDecl, vs []core.Variant, machine bool) []core.Va
 				f.Type = f.Type.Logic()
 			}
 			noCoroutines(d.Pos, []*core.Type{f.Type})
-			if e := c.types[d.Name]; machine && e != nil && e.nameless {
+			if e := c.types[d.Name]; machine && e != nil && e.nameless && !e.kept {
 				// It holds no values of its own, but looks at those of others.
 				if f.Type.Kind == core.Named {
 					f.Mode = core.Ref
@@ -457,7 +461,7 @@ func (c *checker) bounds(pos core.Pos, params []typeParam, args []*core.Type, at
 		if p.sig != nil {
 			in := context{at.mod, bindings(params[:i], args[:i])}
 			s, want := c.function(args[i]), c.means(p.sig, in, true)
-			if s == nil || !s.serves(want) {
+			if s == nil || !c.serves(s, want) {
 				core.Fail(pos, "type", "expected %s, found %s", want, args[i])
 			}
 			continue
@@ -556,6 +560,10 @@ func (c *checker) unify(at context, t, found *core.Type, solved map[string]*core
 		}
 		if found.Kind == core.Lent {
 			found = found.Elem
+		}
+		if s := c.function(found); t.Name == functionWord && s != nil {
+			c.alike(at, signatureOf(t.Args), s, solved)
+			return
 		}
 		m := c.made[found.Name]
 		if found.Kind == core.Named && len(t.Args) == len(m.args) {

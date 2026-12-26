@@ -225,7 +225,7 @@ type routine struct {
 	mutate bool // its first parameter is one that it changes
 }
 
-var randomKinds = []string{"int", "int", "int", "bool", "List[int]", "Bytes", "Bytes", "Shape", "Shape", "Point"}
+var randomKinds = []string{"int", "int", "int", "bool", "List[int]", "Bytes", "Bytes", "Shape", "Shape", "Point", "Turn", "Scene"}
 
 type random struct {
 	*rand.Rand
@@ -245,6 +245,19 @@ func randomProgram(r *rand.Rand) string {
 	g := &random{Rand: r}
 	g.WriteString(`type Point(x: int, y: int, on: bool)
 type Shape = Dot | Line(a: int, b: int) | Box(p: Point, n: int) | Many(of: List[int])
+type Turn = fn(int) -> int
+interface Scene:
+    fn seen(self, n: int) -> int
+type Leaf(n: int) implements Scene:
+    fn seen(self, n: int) -> int:
+        return (self.n - n) % 1001
+type Lit(run: Turn, keys: List[int]) implements Scene:
+    fn seen(self, n: int) -> int:
+        return self.run(at(self.keys, n))
+type Group(of: List[Scene], last: Turn) implements Scene:
+    fn seen(self, n: int) -> int:
+        decreases size(self)
+        return self.last(seenIn(self.of, len(self.of), n))
 
 fn at(xs: List[int], i: int) -> int:
     if i < 0 or i >= len(xs):
@@ -252,6 +265,22 @@ fn at(xs: List[int], i: int) -> int:
     return xs[i]
 fn byteAt(xs: Bytes, i: int) -> int:
     return xs[i] if 0 <= i < len(xs) else -1
+fn seenIn(ss: List[Scene], k: int, n: int) -> int:
+    decreases size(ss), k
+    if k <= 0 or k > len(ss):
+        return 0
+    return (seenIn(ss, k - 1, n) * 3 + ss[k - 1].seen(n)) % 1001
+fn seenLast(ss: List[Scene], n: int) -> int:
+    mut out = 0
+    for s in ss:
+        out = s.seen(out - n)
+    return out
+fn bump(n: int) -> int:
+    return (n + 1) % 1001
+fn reader(take xs: List[int], take s: Bytes, k: int) -> Turn:
+    return fn(n) = (at(xs, n % 8) + byteAt(s, n) * k) % 1001
+fn then(take f: Turn, take g: Turn) -> Turn:
+    return fn(n) = g(f(n))
 fn small(w: u64) -> int:
     return w % 1001
 fn word(n: int) -> u64:
@@ -266,7 +295,7 @@ fn half(n: int) -> int:
     return (n >> 7 | (n << 25) % 0x100000000) % 0x100000000
 `)
 	for i := range 2 + g.Intn(4) {
-		f := routine{name: fmt.Sprintf("g%d", i), gives: pickOf(g, "int", "bool", "bool", "List[int]", "Shape", "Point"), mutate: g.Intn(5) == 0}
+		f := routine{name: fmt.Sprintf("g%d", i), gives: pickOf(g, "int", "bool", "bool", "List[int]", "Shape", "Point", "Turn", "Scene"), mutate: g.Intn(5) == 0}
 		if f.mutate = f.mutate && i > 0; f.mutate {
 			f.takes, f.gives = []string{"List[int]"}, ""
 		}
@@ -280,7 +309,7 @@ fn half(n: int) -> int:
 		g.vars = nil
 		var params []string
 		for k, kind := range f.takes {
-			v := variable{name: g.fresh(), kind: kind, low: -randomMost, high: randomMost}
+			v := variable{name: g.named(kind), kind: kind, low: -randomMost, high: randomMost}
 			change := ""
 			if v.mutable = f.mutate && k == 0; v.mutable {
 				change = "mut "
@@ -311,7 +340,7 @@ fn half(n: int) -> int:
 	g.vars = []variable{{name: "xs", kind: "List[int]"}}
 	g.gives, g.budget = "", 6+g.Intn(14)
 	g.line(1, "mut out: List[int] = []")
-	for _, kind := range []string{"Shape", "Shape", "Bytes", "Point"} {
+	for _, kind := range []string{"Shape", "Shape", "Bytes", "Point", "Turn", "Scene"} {
 		g.declare(1, kind)
 	}
 	for i := range 3 {
@@ -346,10 +375,21 @@ func readAll(code string) string {
 			// Each side of a | has the name.
 			lines[at] = line[:col] + regexp.MustCompile(`\b`+name+`\b`).ReplaceAllString(line[col:], "_")
 		} else {
-			lines = slices.Insert(lines, at+1, line[:len(line)-len(start)]+"_ = "+name+" == "+name)
+			lines = slices.Insert(lines, at+1, line[:len(line)-len(start)]+"_ = "+readOf(name))
 		}
 		code = strings.Join(lines, "\n")
 	}
+}
+
+// readOf reads a variable. Values with functions in them cannot be compared.
+func readOf(name string) string {
+	switch name[0] {
+	case 't':
+		return name + "(1)"
+	case 's':
+		return name + ".seen(1)"
+	}
+	return name + " == " + name
 }
 
 // brief writes the start of a function that is short enough to become a part of
@@ -419,6 +459,18 @@ func pickOf[T any](g interface{ Intn(int) int }, xs ...T) T { return xs[g.Intn(l
 
 func (g *random) fresh() string { g.names++; return fmt.Sprintf("v%d", g.names) }
 
+// named gives a new name that tells the kinds apart which readOf does.
+func (g *random) named(kind string) string {
+	switch name := g.fresh(); kind {
+	case "Turn":
+		return "t" + name[1:]
+	case "Scene":
+		return "s" + name[1:]
+	default:
+		return name
+	}
+}
+
 func (g *random) line(depth int, s string) {
 	g.WriteString(strings.Repeat("    ", depth) + s + "\n")
 }
@@ -438,6 +490,13 @@ func (g *random) show(depth int, v variable) {
 		i := g.fresh()
 		g.line(depth, "for "+i+" in range(len("+v.name+")):")
 		g.line(depth+1, "out.push("+v.name+"["+i+"])")
+	case "Turn":
+		g.line(depth, "out.push("+v.name+"("+fmt.Sprint(g.Intn(9))+"))")
+	case "Scene":
+		g.line(depth, "out.push("+v.name+".seen("+fmt.Sprint(g.Intn(9))+"))")
+		all := g.fresh()
+		g.line(depth, all+": List[Scene] = ["+v.name+".clone(), "+g.value("Scene", 1)+"]")
+		g.line(depth, "out.push(seenLast("+all+", "+fmt.Sprint(g.Intn(9))+"))")
 	case "Point":
 		g.line(depth, "out.push("+v.name+".x - "+v.name+".y)")
 		g.line(depth, "out.push(1 if "+v.name+".on else 0)")
@@ -574,7 +633,8 @@ func (g *random) ask(depth int) {
 }
 
 func (g *random) declare(depth int, kinds ...string) {
-	v := variable{name: g.fresh(), kind: pickOf(g, kinds...), mutable: g.Intn(3) > 0, low: -randomMost, high: randomMost}
+	v := variable{kind: pickOf(g, kinds...), mutable: g.Intn(3) > 0, low: -randomMost, high: randomMost}
+	v.name = g.named(v.kind)
 	of := g.value(v.kind, 3)
 	if v.kind == "int" && g.Intn(3) == 0 {
 		n := g.number(3)
@@ -834,6 +894,35 @@ func (g *random) value(kind string, depth int) string {
 	if ok {
 		return old.name + ".clone()"
 	}
+	switch kind {
+	case "Turn":
+		switch g.Intn(5) {
+		case 0:
+			return "bump"
+		case 1:
+			return "reader(" + g.value("List[int]", 0) + ", " + g.value("Bytes", 0) + ", " + g.value("int", 0) + ")"
+		case 2:
+			if depth > 0 {
+				return "then(" + g.value(kind, depth-1) + ", " + g.value(kind, depth-1) + ")"
+			}
+		}
+		return g.function()
+	case "Scene":
+		switch g.Intn(4) {
+		case 0:
+			return "Leaf(" + g.value("int", 0) + ")"
+		case 1:
+			return "Lit(" + g.value("Turn", 0) + ", " + g.value("List[int]", 0) + ")"
+		}
+		if depth <= 0 {
+			return "Group([], " + g.value("Turn", 0) + ")"
+		}
+		var of []string
+		for range 1 + g.Intn(3) {
+			of = append(of, g.value(kind, depth-1))
+		}
+		return "Group([" + strings.Join(of, ", ") + "], " + g.value("Turn", 0) + ")"
+	}
 	switch g.Intn(4) {
 	case 0:
 		return "Line(" + strings.Join(g.several([]string{"int", "int"}), ", ") + ")"
@@ -843,6 +932,24 @@ func (g *random) value(kind string, depth int) string {
 		return "Many(" + g.value("List[int]", 0) + ")"
 	}
 	return "Dot"
+}
+
+// function writes a nameless function, which keeps copies of numbers from around
+// it.
+func (g *random) function() string {
+	vars, routines := g.vars, g.routines
+	defer func() { g.vars, g.routines = vars, routines }()
+	g.vars, g.routines = nil, nil
+	for _, v := range vars {
+		if v.kind == "int" || v.kind == "bool" || v.kind == "u64" || v.kind == "Point" {
+			v.in = ""
+			g.vars = append(g.vars, v)
+		}
+	}
+	x := variable{name: g.fresh(), kind: "int", low: -randomMost, high: randomMost}
+	g.vars = append(g.vars, x)
+	n := g.number(2)
+	return "fn(" + x.name + ") = " + g.within(number{"(" + x.name + " + " + n.text + ")", x.low + n.low, x.high + n.high}, -randomMost, randomMost)
 }
 
 // within brings a number between two others.
@@ -934,6 +1041,13 @@ func (g *random) number(depth int) number {
 			return number{"half(" + x.text + ")", 0, 1<<32 - 1}
 		}
 	case 16:
+		if v, ok := g.some(pickOf(g, "Turn", "Scene"), false); ok {
+			at := g.within(y, -randomMost, randomMost)
+			if v.kind == "Turn" {
+				return number{v.name + "(" + at + ")", -randomMost, randomMost}
+			}
+			return number{v.name + ".seen(" + at + ")", -randomMost, randomMost}
+		}
 		if s := g.call("int"); s != "" {
 			return number{s, -randomMost, randomMost}
 		}

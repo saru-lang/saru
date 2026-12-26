@@ -140,7 +140,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 	}
 	c.named(e)
 	c.applied(e)
-	c.holds(e, want)
+	c.holds(e, want, true)
 	if e.Kind == core.Method {
 		// In x = ts.pop().wait(), the pop is as good as a statement of its own.
 		c.top = top && awaits(e) && len(e.Args) == 1
@@ -579,8 +579,15 @@ func (c *checker) execMethod(e *core.Expr) {
 	} else if r = c.value(r, nil); r.Type.Kind != core.Slice {
 		r = behind(c.hoist(r))
 	}
-	e.Args[0] = r
 	t := r.Type
+	if c.functionField(t, e.Name, true) {
+		f := node(core.Field, e.Pos, r)
+		f.Name, e.Name = e.Name, applies
+		c.field(f, true)
+		r, t = f, f.Type
+	}
+	c.calledHere(e, t)
+	e.Args[0] = r
 	if t.Kind == core.Coroutine || t.IsEnd() || t.Kind == core.Latest {
 		unnamed(e)
 	}
@@ -738,6 +745,11 @@ func (c *checker) lend(a *core.Expr, want *core.Type) *core.Expr {
 			return c.value(&core.Expr{Kind: core.Var, Pos: a.Pos, Name: a.Name}, want)
 		}
 		return c.fit(a, want)
+	}
+	if a.Type == nil && c.functional(want) {
+		if c.eta(a, len(c.function(want).takes)); a.Kind == core.Lambda {
+			a = c.hoist(c.value(a, want))
+		}
 	}
 	a = c.lookAs(a, want)
 	if m := c.mixes[want.Name]; want.Kind == core.Named && m != nil && c.fulfils(a.Type, m.of) {

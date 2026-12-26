@@ -48,8 +48,7 @@ function   = ( [ "opaque" ] "fn" | "impl" | "proof" | "lemma" ) NAME [ generics 
 answer     = [ NAME ":" ] type [ "from" NAME { "," NAME } ]
 
 generics   = "[" LIST( NAME [ ":" path ] ) "]"
-params     = "(" LIST( [ "mut" | "take" | "ghost" ] ( "self" | NAME ":" ( type | signature ) ) ) ")"
-signature  = "fn" "(" LIST( type ) ")" "->" type
+params     = "(" LIST( [ "mut" | "take" | "ghost" ] ( "self" | NAME ":" type ) ) ")"
 fields     = "(" LIST( [ "ghost" ] NAME ":" type ) ")"
 cases      = NAME [ fields ] { "|" NAME [ fields ] }
 implements = "implements" path { "," path }
@@ -64,7 +63,7 @@ asked      = [ "ghost" ] "fn" NAME params [ "->" answer ] [ BLOCK(claim) ]
 claim      = "require" expr | "ensure" expr | "decreases" expr { "," expr } | NAME "=" expr
 path       = NAME [ "." NAME ]
 type       = "int" | "u8" | "u16" | "u32" | "u64" | "bool" | "float" | "Bytes" | "List" "[" type "]"
-           | "view" type | "Self" | path [ "[" LIST( type ) "]" ]
+           | "view" type | "Self" | path [ "[" LIST( type ) "]" ] | "fn" "(" LIST( type ) ")" "->" type
 ```
 
 An `impl` is that of a function if a bracket `(` follows its name and generics, and that of a type otherwise. Only an `impl` and a function that an interface asks for or already promises may end without a block. `spec.sa` has no `impl`, `proof` or `lemma`, and no `take`, `view`, `from` or size of a number. The standard library also has functions that the system does, which begin with `extern`, and an `impl` of `int` and the like, which gives them what an interface asks for.
@@ -111,7 +110,7 @@ From what binds least to what binds most:
 | `a + b`, `a - b` | |
 | `a * b`, `a // b`, `a / b`, `a % b` | |
 | `-a`, `mut a`, `try a`, `spawn f(x)` | |
-| `a.name`, `a.name(x)`, `a.with(name = x)`, `a[i]`, `a[i:j]`, `f(x)` | |
+| `a.name`, `a.name(x)`, `a.with(name = x)`, `a[i]`, `a[i:j]`, `f(x)`, `a[i](x)`, `f(x)(y)` | |
 
 ```
 primary    = NUMBER | FLOAT | TEXT | FORMAT | BYTE | "true" | "false" | "(" expr ")"

@@ -483,6 +483,8 @@ type Spec struct {
 	// Decreases is for a spec that computes its answer by recursion.
 	Decreases []*Expr
 	Instance  bool
+	// Met says that an impl for particular types does for all.
+	Met bool
 	// Steady says that a def without a body stands for what it gives.
 	Steady bool
 	// About names the def of which a law is known wherever a proof meets it.
@@ -967,6 +969,11 @@ func (p *Program) within(t *Type, is func(*Type) bool, seen map[string]bool) boo
 		}
 	}
 	return false
+}
+
+// Holds says whether a value of type t has a part of some type.
+func (p *Program) Holds(t *Type, is func(*Type) bool) bool {
+	return p.within(t, is, map[string]bool{})
 }
 
 // Root returns the variable a place starts from, or nil when e is no place.

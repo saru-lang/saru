@@ -63,7 +63,7 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 	}
 	c.named(e)
 	c.applied(e)
-	c.holds(e, want)
+	c.holds(e, want, false)
 	if e.Kind == core.Method {
 		c.ghostMethod(e)
 	}
@@ -464,6 +464,12 @@ func (c *checker) ghostMethod(e *core.Expr) {
 		return
 	}
 	t := c.raw(duplicate(e.Args[0])).Type
+	if c.functionField(c.stands(t), e.Name, false) && (c.functionField(t, e.Name, false) || c.prog.Meaning(t) != nil) {
+		f := node(core.Field, e.Pos, e.Args[0])
+		f.Name, e.Args[0], e.Name = e.Name, f, applies
+		t = c.raw(duplicate(f)).Type
+	}
+	c.calledHere(e, t)
 	if x := c.said(e, t); x != nil {
 		*e = *x
 		return
