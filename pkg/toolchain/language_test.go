@@ -50,6 +50,7 @@ fn count(inbox: Receiver[int]) -> int:
     return last
 `,
 		},
+		{"a.sa": find("type Settings") + find("type Tree") + find("fn work(settings") + "type Job(id: int)\nfn run(job: Job, by: Settings):\n    pass\n"},
 		{"a.sa": "use std.errors\n" + strings.ReplaceAll(find("  type Ask"), "\n  ", "\n")[2:]},
 	} {
 		for _, d := range check(t, files).Diagnostics {

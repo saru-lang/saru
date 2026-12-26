@@ -194,6 +194,42 @@ fn work(n: int) -> int:
     xs = [parallel strconv.intText(i) for i in range(9)]
     return len(ds) + len(xs)
 `,
+	"shares": `
+type Room(door: Door, names: List[Bytes])
+type Tree = Leaf | Node(left: Share[Tree], door: Share[Door], right: Share[Tree])
+fn tree(n: int) -> Share[Tree]:
+    decreases n
+    if n <= 0:
+        return Share(Leaf)
+    return Share(Node(tree(n - 1), Share(Door.new(n)), tree(n - 2)))
+fn work(n: int) -> int:
+    a = Share(Room(Door.new(0), [strconv.intText(3)]))
+    b = [a.clone(), a.clone()]
+    t = tree(3)
+    u = t.clone()
+    mut names = Share([strconv.intText(1), strconv.intText(2)])
+    kept = names.clone()
+    names.value.push(strconv.intText(4))
+    names.value[0].append("and more than there was room for")
+    return len(names.value) + len(b)
+`,
+	"places": `
+fn takes(place: Latest[Door]) -> int:
+    a = place.now()
+    b = strconv.intText(a.value.name)
+    c = place.now()
+    return len(b)
+fn work(n: int) -> int:
+    place = Latest(Share(Door.new(1)))
+    t = start takes(place)
+    many = Share(Latest(Share(Door.new(2))))
+    place.set(Share(Door.new(3)))
+    was = place.now()
+    many.value.set(was.clone())
+    place.set(Share(Door.new(4)))
+    u = start takes(many.value)
+    return t.wait()
+`,
 	"guarded in guarded": `
 fn part(i: int) -> Door:
     d = Door.new(i)
@@ -329,6 +365,44 @@ func TestRandomGuarded(t *testing.T) {
 	}
 }
 
+// unlike says what is wrong with a program that has an impl of f, if it does
+// nothing that a proof would have ruled out. With tries, a guarded task runs it
+// until one gets to the end. Of one that did not run, it says why.
+func unlike(t *testing.T, exe, code string, xs []int64, tries bool, opts native.Options) (wrong string, ran bool) {
+	files := map[string]string{"a.sa": code, "spec.sa": randomSpec}
+	inner := "f"
+	if tries {
+		inner, files["a.sa"] = "inner", strings.Replace(code, "impl f(", "fn inner(", 1)+failing
+	}
+	prog, d := frontend.Load(&frontend.Package{Files: files}, std.Module)
+	if d != nil {
+		return d.Error(), false
+	}
+	value, err := interp.Run(prog, prog.Fn(inner), []*interp.Value{interp.ListValue(xs...)})
+	if err != nil {
+		return err.Error(), false
+	}
+	made, err := executable(prog, prog.Fn("f"), opts)
+	if err != nil {
+		return err.Error(), true
+	}
+	if err := install(exe, made); err != nil {
+		t.Fatal(err)
+	}
+	var parts, args []string
+	for _, p := range value.Parts {
+		parts = append(parts, p.String())
+	}
+	for _, x := range xs {
+		args = append(args, fmt.Sprint(x))
+	}
+	out, err := output(t, exe, args...)
+	if want := strings.Join(parts, " "); err != nil || strings.TrimSpace(out) != want {
+		return fmt.Sprintf("got %q, %v and not %q", out, err, want), true
+	}
+	return "", true
+}
+
 func failRandom(t *testing.T, seed int64) {
 	r := rand.New(rand.NewSource(seed))
 	var without []string
@@ -338,39 +412,14 @@ func failRandom(t *testing.T, seed int64) {
 		}
 	}
 	var xs []int64
-	var args []string
 	for range r.Intn(30) {
 		xs = append(xs, r.Int63n(40)-9)
-		args = append(args, fmt.Sprint(xs[len(xs)-1]))
 	}
 	exe := filepath.Join(t.TempDir(), "f")
-	target := tested(t)
-	// wrong says what is wrong with a program, if it does nothing that a proof
-	// would have ruled out.
+	opts := native.Options{CheckMemory: true, Starve: true, Target: tested(t), Without: without}
 	wrong := func(code string) string {
-		files := map[string]string{"a.sa": strings.Replace(code, "impl f(", "fn inner(", 1) + failing, "spec.sa": randomSpec}
-		prog, d := frontend.Load(&frontend.Package{Files: files}, std.Module)
-		if d != nil {
-			return ""
-		}
-		value, err := interp.Run(prog, prog.Fn("inner"), []*interp.Value{interp.ListValue(xs...)})
-		if err != nil {
-			return ""
-		}
-		made, err := executable(prog, prog.Fn("f"), native.Options{CheckMemory: true, Starve: true, Target: target, Without: without})
-		if err != nil {
-			return err.Error()
-		}
-		if err := install(exe, made); err != nil {
-			t.Fatal(err)
-		}
-		var parts []string
-		for _, p := range value.Parts {
-			parts = append(parts, p.String())
-		}
-		out, err := output(t, exe, args...)
-		if want := strings.Join(parts, " "); err != nil || strings.TrimSpace(out) != want {
-			return fmt.Sprintf("got %q, %v and not %q", out, err, want)
+		if says, ran := unlike(t, exe, code, xs, true, opts); ran {
+			return says
 		}
 		return ""
 	}

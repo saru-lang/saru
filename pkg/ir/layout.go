@@ -47,7 +47,7 @@ func (l *layouts) shape(t *core.Type) *shape {
 		s.sizes = []int{8, 8, 8}
 	case core.Lent:
 		*s = *l.shape(t.Elem)
-	case core.Task, core.Sender, core.Receiver:
+	case core.Task, core.Sender, core.Receiver, core.Latest:
 		s.sizes = []int{8}
 	case core.Named:
 		d := l.prog.Type(t.Name)
@@ -121,12 +121,15 @@ type callGraph struct {
 	circles map[string]bool
 	inside  map[string]bool
 	passes  map[string]int // words that a call gives and takes back
-	tasks   bool           // whether any call runs as a task, or a channel is made
+	tasks   bool           // whether any call runs as a task, or a channel or a Latest is made
+	threads bool           // whether it runs on more than one thread
+	// published has the types of the values that a Latest may have.
+	published map[string]bool
 }
 
 // graph looks at everything that entry can call.
 func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
-	g := &callGraph{prog, map[string][]string{}, map[string]int{}, map[string]int{}, map[string]map[string]*core.Type{}, map[string]bool{}, map[string]bool{}, map[string]int{}, false}
+	g := &callGraph{prog, map[string][]string{}, map[string]int{}, map[string]int{}, map[string]map[string]*core.Type{}, map[string]bool{}, map[string]bool{}, map[string]int{}, false, false, map[string]bool{}}
 	talks := false
 	shapes := &layouts{prog, map[string]*shape{}, map[string]*spread{}}
 	var visit func(f *core.Fn)
@@ -153,7 +156,11 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 			}
 		}, func(e *core.Expr) {
 			size++
-			g.tasks = g.tasks || e.Kind == core.Start || e.Kind == core.Channel
+			g.tasks = g.tasks || e.Kind == core.Start || e.Kind == core.Channel || e.Kind == core.Publish
+			g.threads = g.threads || g.tasks || e.Kind == core.Spread
+			if e.Kind == core.Publish {
+				g.published[e.Type.Elem.String()] = true
+			}
 			talks = talks || e.Kind == core.Channel
 			switch {
 			case e.Kind == core.Call:
@@ -197,6 +204,11 @@ func graph(prog *core.Program, entry *core.Fn, target string) *callGraph {
 	}
 	if talks {
 		for _, n := range talking {
+			visit(prog.Fn(prog.Tasks + n))
+		}
+	}
+	if len(g.published) > 0 {
+		for _, n := range publishing {
 			visit(prog.Fn(prog.Tasks + n))
 		}
 	}
@@ -276,6 +288,9 @@ const (
 func (g *callGraph) changes(f *core.Fn, e *core.Expr) {
 	for e.Kind == core.Field {
 		if in := g.prog.Type(e.Args[0].Type.Name); in.Machine[e.Variant].Fields[e.Index].Boxed {
+			if e.Apart { // the share may get another address
+				g.changes(f, e.Args[0])
+			}
 			break
 		}
 		e = e.Args[0]

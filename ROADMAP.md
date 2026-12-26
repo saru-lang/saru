@@ -6,9 +6,8 @@ Saru is meant for every kind of software, so what it cannot do is work to be don
 
 In this order:
 
-1. **Large values that tasks share.** Many tasks read one value while another task puts a new one in its place, as a server does with its settings and certificates.
-2. **Windows, graphics, sound and cameras**, as modules of the standard library. Systems and vendors offer these only as dynamic libraries, so the library calls those, and a program sees a module with promises like any other. This takes a task that runs on the main thread, as windows on macOS need.
-3. **Direct access to memory and devices**, for drivers, kernels and data structures that a single owner cannot express.
+1. **Windows, graphics, sound and cameras**, as modules of the standard library. Systems and vendors offer these only as dynamic libraries, so the library calls those, and a program sees a module with promises like any other. This takes a task that runs on the main thread, as windows on macOS need.
+2. **Direct access to memory and devices**, for drivers, kernels and data structures that a single owner cannot express.
 
 To be placed in that order when their turn comes:
 
@@ -55,6 +54,6 @@ It covers what Go's does, as [std/README.md](std/README.md) shows package by pac
 - **`async` and `await`.** A function is the same whether or not a task runs it.
 - **A garbage collector.**
 - **Calling C libraries.** Code that no proof covers could break every promise of a program, and would bring a C compiler into its build. Protocols, formats and databases are written in Saru, and what only a system or a vendor can offer comes through the standard library.
-- **Locks.** Tasks share nothing that can change. A task that owns a value, or a channel that holds it, does the work of a lock and cannot deadlock on one.
+- **Locks.** Tasks share nothing that can change. A task that owns a value, a channel that holds it, or a `Latest` that has it replaced as a whole does the work of a lock and cannot deadlock on one.
 - **A test command.** A `law` says more than a test, and it is proved.
 - **Approval of promises by the compiler.** The repository decides who may change `spec.sa`.

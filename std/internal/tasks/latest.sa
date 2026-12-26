@@ -1,0 +1,143 @@
+use std.internal.machine
+
+# What a Latest has. The compiler calls this for programs that make one.
+#
+# A value that several owners share has a word that counts them. When tasks on all
+# processors take shares of the same value, this word would go from one processor
+# to the next each time. So each worker counts for itself the shares that were
+# taken and given up on it, in a mark: the address of that word and a number, which
+# may be below 0.
+#
+# How that is safe:
+#
+# - While a value is in a place, its word has many more than there are owners. So
+#   nobody finds that it was the last one before the value is out of all places.
+# - Who takes a value out of a place then goes through all workers, takes their
+#   marks away and adds them to the word. After that the word has what it had for
+#   the place taken off, and tells the truth.
+# - A worker makes a mark with the number 0 and then looks whether the value is
+#   still in the place. If it is, whoever takes it out later finds the mark. If
+#   not, the mark goes away again, and the value was not touched.
+# - Only the worker itself makes a mark. All other changes are one step for one
+#   mark, which fails if the mark is another one by then.
+
+# What the word of a value has for each place that the value is in.
+const many = 1099511627776
+
+# The words of a worker for its marks, one more for a value whose mark has no
+# room, the next one of all workers that ever made a mark, and whether it is one.
+const marksAt = 256
+const marks = 8
+const spareAt = 264
+const mateAt = 265
+const knownAt = 266
+
+# The word that all workers share with the first one of those.
+const matesAt = 44
+
+# A mark has the address without its last 3 bits, which are 0, and then the number
+# in 18 bits, added to none, so that it is never negative.
+const none = 131072
+const most = 262143
+
+# What the mark for a value has besides the number. A mark less this is from 0 to
+# most if it is for the value, and for any other value it is not.
+fn base(at: int) -> int:
+    ensure 0 <= result <= machine.limit - 32768
+    return at * 32768 if 0 <= at < 140737488355328 else 0
+
+fn markOf(at: int) -> int:
+    ensure marksAt <= result < marksAt + marks
+    return marksAt + ((at & 511) >> 6)
+
+impl newest(place: int) -> int:
+    worker = machine.self()
+    while true:
+        at = machine.observe(place, 0)
+        i = markOf(at)
+        mark = machine.get(worker, i)
+        if 0 <= mark - base(at) < most:
+            if machine.exchange(worker, i, mark, mark + 1) == mark:
+                return at
+        elif mark == 0 or mark & most == none:
+            if claims(place, worker, i, mark, at):
+                return at
+        elif claims(place, worker, spareAt, 0, at):
+            before = machine.add(at, 0, 1)
+            mine = base(at) + none + 1
+            if machine.exchange(worker, spareAt, mine, 0) != mine:
+                # Who took the value out has counted it as well.
+                extra = machine.add(at, 0, -1)
+            return at
+
+# Makes a mark for a share of what a place has, unless that is not there any more.
+fn claims(place: int, worker: int, i: int, before: int, at: int) -> bool:
+    require 0 <= i < 512
+    if machine.get(worker, knownAt) == 0:
+        machine.put(worker, knownAt, 1)
+        shared = machine.get(worker, allAt)
+        hold(shared)
+        machine.put(worker, mateAt, machine.get(shared, matesAt))
+        machine.release(shared, matesAt, worker)
+        release(shared)
+    mark = base(at) + none
+    if machine.exchange(worker, i, before, mark) != before:
+        return false
+    if machine.observe(place, 0) == at and machine.exchange(worker, i, mark, mark + 1) == mark:
+        return true
+    left = machine.exchange(worker, i, mark, 0)
+    return false
+
+impl join(at: int):
+    worker = machine.self()
+    i = markOf(at)
+    mark = machine.get(worker, i)
+    if 0 <= mark - base(at) < most:
+        if machine.exchange(worker, i, mark, mark + 1) == mark:
+            return
+    before = machine.add(at, 0, 1)
+
+impl part(at: int) -> int:
+    worker = machine.self()
+    i = markOf(at)
+    mark = machine.get(worker, i)
+    if 0 < mark - base(at) <= most:
+        if machine.exchange(worker, i, mark, mark - 1) == mark:
+            return 0
+    return 1 if machine.add(at, 0, -1) == 1 else 0
+
+impl publish(at: int):
+    before = machine.add(at, 0, many - 1)
+
+impl supplant(place: int, at: int) -> int:
+    return orphaned(machine.swap(place, 0, at))
+
+impl withdraw(place: int) -> int:
+    return orphaned(machine.get(place, 0))
+
+# Counts the owners of a value that is no longer in a place. The result is the
+# value if there are none, and else 0.
+fn orphaned(at: int) -> int:
+    require -machine.limit < at < machine.limit
+    ensure -machine.limit < result < machine.limit
+    shared = machine.get(machine.self(), allAt)
+    mut worker = machine.observe(shared, matesAt)
+    while true:
+        if worker == 0:
+            break
+        recount(worker, markOf(at), at)
+        recount(worker, spareAt, at)
+        worker = machine.get(worker, mateAt)
+    return at if machine.add(at, 0, -many) == many else 0
+
+# Moves what a mark for a value counts to the word of the value.
+fn recount(worker: int, i: int, at: int):
+    require 0 <= i < 512
+    while true:
+        mark = machine.observe(worker, i)
+        n = mark - base(at)
+        if n < 0 or n > most:
+            return
+        if machine.exchange(worker, i, mark, 0) == mark:
+            before = machine.add(at, 0, n - none)
+            return

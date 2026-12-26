@@ -368,10 +368,21 @@ func (l *lowering) place(e *core.Expr) place {
 		p.t = e.Type
 		return p
 	case core.Field:
-		return l.field(l.place(e.Args[0]), e.Args[0].Type, e.Variant, e.Index)
-	case core.Index:
 		p := l.place(e.Args[0])
-		i := l.value(e.Args[1])[0]
+		if e.Apart {
+			l.alone(p, e.Args[0].Type)
+		}
+		return l.field(p, e.Args[0].Type, e.Variant, e.Index)
+	case core.Index:
+		var p place
+		var i *Value
+		if parts(e) { // the number may come from what takes another share
+			i = l.value(e.Args[1])[0]
+			p = l.place(e.Args[0])
+		} else {
+			p = l.place(e.Args[0])
+			i = l.value(e.Args[1])[0]
+		}
 		t := e.Args[0].Type.Elem
 		return l.behind(p, l.element(l.getWord(p, 0), i, t), t)
 	}
@@ -509,7 +520,9 @@ func (l *lowering) value(e *core.Expr) []*Value {
 		for i, a := range e.Args {
 			vs := l.value(a)
 			f := l.prog.Type(e.Type.Name).Machine[e.Variant].Fields[i]
-			if f.Boxed {
+			if l.isShare(e.Type) {
+				vs = []*Value{l.shared(f.Type, vs)}
+			} else if f.Boxed {
 				id := l.keep(f.Type, vs)
 				box := l.emit(Alloc, 0, l.num(l.spread(f.Type).stride))
 				l.let(id)
@@ -556,6 +569,8 @@ func (l *lowering) value(e *core.Expr) []*Value {
 		return one(l.task(e))
 	case core.Channel:
 		return one(l.opened(e))
+	case core.Publish:
+		return one(l.published(e))
 	}
 	panic("value has no machine code at " + e.Pos.String())
 }
@@ -1058,13 +1073,22 @@ func (l *lowering) call(e *core.Expr, yes, no *Block) []*Value {
 	for i, p := range f.Params {
 		a := e.Args[i]
 		if p.Mode == core.MutRef {
-			at := l.place(a.Args[0])
-			out[i], changes = &at, true
+			if changes = true; !parts(a.Args[0]) {
+				at := l.place(a.Args[0])
+				out[i] = &at
+			}
 			continue
 		}
 		in[i] = l.value(a)[:l.words(p.Type)]
 		if p.Mode == core.Own {
 			held = append(held, l.keep(p.Type, in[i]))
+		}
+	}
+	for i, p := range f.Params {
+		// After all that may take another share of the same value.
+		if p.Mode == core.MutRef && out[i] == nil {
+			at := l.place(e.Args[i].Args[0])
+			out[i] = &at
 		}
 	}
 	// From here on the function that is called has what it takes.
@@ -1508,6 +1532,8 @@ func (l *lowering) builtin(e *core.Expr) []*Value {
 		return []*Value{end}
 	} else if t.IsEnd() && e.Name != "replace" {
 		return l.talk(e)
+	} else if t.Kind == core.Latest && e.Name != "replace" {
+		return l.publish(e)
 	}
 	if e.Name == "clone" {
 		a := e.Args[0].Args[0]
@@ -1783,6 +1809,10 @@ func (l *lowering) dropped(t *core.Type, v []*Value, h how) {
 		if !h.given {
 			l.giveUp(t, v[0])
 		}
+	case t.Kind == core.Latest:
+		l.use(l.dropper(t, how{}), 0, v...)
+	case l.isShare(t):
+		l.unshares(t, v[0], h)
 	case t.Kind == core.Vec:
 		id := l.hold(hold{what: memory, t: t.Elem, vals: []*Value{v[0], v[2]}})
 		l.dropAll(t.Elem, v, h)
@@ -1862,6 +1892,9 @@ func (l *lowering) clone(t *core.Type, v []*Value, own bool) []*Value {
 		}, v[0], n, bytes)[0]
 		return []*Value{ptr, n, n}
 	case !l.prog.Owns(t):
+		return v
+	case l.isShare(t):
+		l.shares(t, v[0])
 		return v
 	case l.prog.Type(t.Name).Struct:
 		return l.cloneFields(t, 0, v)
@@ -1950,6 +1983,11 @@ func (l *lowering) equal(t, u *core.Type, v, w []*Value, yes, no *Block) {
 			}
 			l.jump(yes)
 			l.begin(l.block())
+		}
+		if d.Shared {
+			differ := l.block()
+			l.branch(l.op(Eq, v[0], w[0]), yes, differ)
+			l.begin(differ)
 		}
 		if d.Struct {
 			fields(0)

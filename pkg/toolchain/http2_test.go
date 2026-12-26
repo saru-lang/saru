@@ -74,10 +74,11 @@ type Pieces(n: int) implements stream.Handler:
 fn run(l: net.Listener, by: tls.Config, pieces: int):
     require tls.isReady(by)
     limits = http.Limits(2000, 5000, 1000)
+    place = Latest(Share(http.secure(by)))
     if pieces == 1:
-        stream.serveSecure(l, by, Pieces(1), limits)
+        stream.serveSecure(l, place, Pieces(1), limits)
     else:
-        http.serveSecure(l, by, Whole(1), limits)
+        http.serveSecure(l, place, Whole(1), limits)
 impl f(pieces: int, certificates: Bytes, key: Bytes) -> int:
     match tls.identity(certificates, key):
         case Some(id):

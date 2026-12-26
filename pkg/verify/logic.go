@@ -21,7 +21,7 @@ func sortOf(t *core.Type) kernel.Sort {
 		return real
 	case core.List:
 		return kernel.ListOf(sortOf(t.Elem))
-	case core.Unit, core.Sender, core.Receiver: // nothing is known of them
+	case core.Unit, core.Sender, core.Receiver, core.Latest: // nothing is known of them
 		return kernel.Int
 	}
 	return kernel.Sort(t.Name)
@@ -273,7 +273,7 @@ func (g *gen) held(v *kernel.Term, t *core.Type) []*kernel.Term {
 		return g.held(v, t.Elem)
 	case core.Task:
 		return g.plain(v, t.Elem)
-	case core.Sender, core.Receiver:
+	case core.Sender, core.Receiver, core.Latest:
 		return nil
 	case core.Named:
 		d := g.prog.Type(t.Name)

@@ -8,20 +8,22 @@ import (
 	"github.com/saru-lang/saru/pkg/core"
 )
 
-// Three types belong to the language: Option, Result, and Nothing for a Result
-// that tells no more than that all went well. With them comes the word try,
-// which gives the value of one of them or hands its failure to the caller.
+// These types belong to the language: Option, Result, Nothing for a Result that
+// tells no more than that all went well, and Share. With the first ones comes the
+// word try, which gives the value of one of them or hands its failure to the
+// caller.
 const (
 	outcomes = `type Option[T] = Some(value: T) | None
 type Result[T, E] = Ok(value: T) | Err(why: E)
 type Nothing = Nothing
+type Share[T](value: T)
 `
 	optionType = "Option"
 	resultType = "Result"
 )
 
 // owned are the names that mean the same in every module.
-var owned = map[string]bool{optionType: true, resultType: true, core.Nothing: true, "Some": true, "None": true, "Ok": true, "Err": true}
+var owned = map[string]bool{optionType: true, resultType: true, core.Nothing: true, "Some": true, "None": true, "Ok": true, "Err": true, shareType: true, latestType: true}
 
 // language is the module that declares them.
 func language() *module {

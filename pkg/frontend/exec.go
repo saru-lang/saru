@@ -151,6 +151,10 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 	if want != nil && want.Kind == core.Lent {
 		of = want.Elem
 	}
+	if e.Kind == core.Call && e.Name == latestType {
+		c.publishes(e, of)
+		return c.fit(e, want)
+	}
 	c.constructor(e, of, true)
 	// numbers checks two operands and gives the type they share.
 	numbers := func() *core.Type {
@@ -568,6 +572,10 @@ func (c *checker) execMethod(e *core.Expr) {
 	}
 	if t.IsEnd() && e.Name != "replace" {
 		c.talk(e)
+		return
+	}
+	if t.Kind == core.Latest && e.Name != "replace" {
+		c.publish(e)
 		return
 	}
 	if of := methodsOf(t, true); t.Kind == core.Named || c.fns[of+"."+e.Name] != nil {

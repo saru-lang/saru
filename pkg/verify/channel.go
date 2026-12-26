@@ -53,3 +53,15 @@ func (g *gen) talk(st *state, e *core.Expr) *kernel.Term {
 	st.assume(kernel.Or(ways...))
 	return out
 }
+
+// publish gives what a Latest has at the moment. Another task may have put it
+// there, so all that is known is what always holds of its type.
+func (g *gen) publish(st *state, e *core.Expr) *kernel.Term {
+	if e.Name == "set" {
+		g.run(st, e.Args[1])
+		return nil
+	}
+	out := g.fresh(e.Name, sortOf(e.Type))
+	st.assume(g.stored(out, e.Type)...)
+	return out
+}

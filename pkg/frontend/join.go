@@ -717,7 +717,7 @@ func (c *checker) definable(mods []*module) {
 				if !means(m, of.Name+"."+e.Name) {
 					return false
 				}
-			} else if builtins[e.Name] || opaque[e.Name] || asked[e.Name] || talks[e.Name] && !given[e.Name] || of.Kind == core.Var && !means(m, of.Name+"."+e.Name) {
+			} else if builtins[e.Name] || opaque[e.Name] || asked[e.Name] || (talks[e.Name] || newest[e.Name]) && !given[e.Name] || of.Kind == core.Var && !means(m, of.Name+"."+e.Name) {
 				return false
 			}
 		}

@@ -34,7 +34,7 @@ A function that may never end, because it waits for the system or for a message,
 
 ## What a task may use
 
-Tasks share nothing that can change, so there are no locks and no races. They hand values to each other through [channels](#channels).
+Tasks share nothing that can change, so there are no locks and no races. They hand values to each other through [channels](#channels), and [own large ones together](#values-with-many-owners).
 
 | Argument | What happens |
 | --- | --- |
@@ -92,7 +92,7 @@ The number in `channel[T](n)` is how many messages may lie in it. With 0, a send
 
 An end that is lent to a task belongs to that task as well until it is done. So the owner may close its end, or give it away with `take`, while tasks still use theirs, and a side is closed when the last one that had it is done with it. Every scope gives up its ends before it waits for its tasks. This is why `pool` closes `out` and `done` as soon as the tasks have them: `count` would otherwise wait for messages that `pool` itself could still send.
 
-Messages move, and one that nobody receives is freed. A message can be any value that is no view, holds no task and no `Receiver`. It can hold a `Sender`, for the answer. A task cannot give an end as its result. What holds an end cannot be cloned or compared, and `spec.sa` says nothing of channels.
+Messages move, and one that nobody receives is freed. A message can be any value that is no view, holds no task and no `Receiver`. It can hold a `Sender`, for the answer, and a [share](#values-with-many-owners) of a large value, which stays where it is. A task cannot give an end as its result. What holds an end cannot be cloned or compared, and `spec.sa` says nothing of channels.
 
 ### What is known of a message
 
@@ -140,6 +140,58 @@ One channel can bring messages of several kinds, if its type is a choice such as
 ### When every task waits
 
 A program in which every task waits for another, and no time, file or thread can wake one, says so and exits with 7. The usual cause is an end that its owner still has while it waits: close it first.
+
+## Values with many owners
+
+`Share(x)` moves `x` to where many can own it, and `s.clone()` makes one more owner, which costs the same however large the value is. The value is `s.value`, and it is freed with its last owner. A share can stand anywhere: in a field, in a list, in a message, or in what a task takes with `take`.
+
+```python
+type Settings(names: List[Bytes], most: int)
+
+fn named():
+    mut a = Share(Settings(["one"], 5))
+    b = a.clone()
+    a.value.names.push("two")
+    assert len(a.value.names) == 2 and len(b.value.names) == 1
+```
+
+An owner that changes its value gets a copy of its own first, unless it is the only one. So no owner ever sees a change of another, and proofs know a share as nothing but its value. The copy is as deep as the fields go and ends at the shares in them. A large table that changes while others read it is therefore a tree with shares between its parts: a change copies the parts on the way to it, and both trees have the rest in common.
+
+```python
+type Tree = Leaf | Node(left: Share[Tree], n: int, right: Share[Tree])
+
+fn with(t: Share[Tree], n: int) -> Share[Tree]:
+    decreases size(t)
+    match t.value:
+        case Leaf:
+            return Share(Node(Share(Leaf), n, Share(Leaf)))
+        case Node(left, m, right):
+            if n < m:
+                return Share(Node(with(left, n), m, right.clone()))
+            return Share(Node(left.clone(), m, with(right, n)))
+```
+
+What is shared holds no view, no task and no end of a channel.
+
+### The latest value
+
+`Latest(share)` makes a place whose value tasks replace while others read it, such as the settings of a server:
+
+```python
+fn work(settings: Latest[Settings], todo: Receiver[Job]):
+    for job in todo:
+        now = settings.now()
+        run(job, now.value)
+
+fn begin(todo: Receiver[Job]):
+    settings = Latest(Share(Settings(["one"], 5)))
+    t = start work(settings, todo)
+    settings.set(Share(Settings(["one", "two"], 8)))
+```
+
+`now()` gives a share of what is there at that moment, and who has it keeps that value while others put new ones there. `set(share)` replaces it at once. Neither waits, and reading is as fast from all processors at once as from one. What is known of the value is the `invariant` of its type, and nothing says that two looks give the same.
+
+A place is lent to tasks like any other value. For owners that outlive each other it is a `Share[Latest[T]]`, read with `s.value.now()`. When a new value depends on the one before, only one task sets it, or else what another one has just put there is lost. Unlike an end of a channel, a `Latest[T]` can be a parameter or a field in `spec.sa`.
 
 ## A thread of its own
 
