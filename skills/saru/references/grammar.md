@@ -60,7 +60,7 @@ member     = [ "pub" ] function
 asked      = [ "ghost" ] "fn" NAME params [ "->" answer ] [ BLOCK(claim) ]
            | "law" NAME params BLOCK(claim)
 
-claim      = "require" expr | "ensure" expr | "decreases" expr { "," expr } | NAME "=" expr
+claim      = "require" expr | "ensure" expr | "decreases" expr { "," expr } | NAME [ ":" type ] "=" expr
 path       = NAME [ "." NAME ]
 type       = "int" | "u8" | "u16" | "u32" | "u64" | "bool" | "float" | "Bytes" | "List" "[" type "]"
            | "view" type | "Self" | path [ "[" LIST( type ) "]" ] | "fn" "(" LIST( type ) ")" "->" gives

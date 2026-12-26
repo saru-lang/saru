@@ -462,6 +462,10 @@ fn again[T: json.Coded](mut out: Bytes, text: Bytes):
         case Err(why): out.append(json.shown(why))
     out.push('\n')
 
+fn whole[T: json.Coded](mut out: Bytes, xs: List[T]):
+    if xs.hasJson():
+        out.append(json.encode(xs))
+
 impl run(n: int) -> Bytes:
     mut out: Bytes = []
     again[List[Server]](mut out, "[{\"port\": 80, \"host\": \"a\"}, {\"host\": \"b\", \"port\": 81}]")
@@ -481,6 +485,12 @@ impl run(n: int) -> Bytes:
     again[time.Duration](mut out, "\"soon\"")
     again[Page[int]](mut out, "{\"items\": [1, 2]}")
     again[List[Page[Bytes]]](mut out, "[{\"items\": [\"a\"], \"next\": \"b\"}]")
+    again[List[int]](mut out, "[1, 2]")
+    again[List[int]](mut out, "\"ab\"")
+    again[Bytes](mut out, "[1, 2]")
+    again[Option[List[List[int]]]](mut out, "[[1], []]")
+    whole[int](mut out, [97, 98])
+    whole[Bytes](mut out, ["ab"])
     out.append(json.encode([Server("c", n)]))
     odd = [0.5, 0.0 / 0.0]
     out.append("bad" if odd.hasJson() else " no JSON")
@@ -502,12 +512,16 @@ null
 at 0: it is not a length of time such as 1m30s
 {"items":[1,2]}
 [{"items":["a"],"next":"b"}]
-[{"host":"c","port":7}] no JSON`)
+[1,2]
+at 0: it is not a list
+at 0: it is not a text
+[[1],[]]
+[97,98]["ab"][{"host":"c","port":7}] no JSON`)
 }
 
 func TestListsAndNumbersComeBackFromJSON(t *testing.T) {
 	t.Parallel()
-	for _, of := range []string{"List[Server]", "List[Bytes]", "int", "bool", "float", "Bytes", "Option[int]", "time.Time", "time.Duration", "List[Option[Page[int]]]"} {
+	for _, of := range []string{"List[Server]", "List[Bytes]", "int", "bool", "float", "Bytes", "Option[int]", "List[int]", "Option[List[List[int]]]", "time.Time", "time.Duration", "List[Option[Page[int]]]"} {
 		t.Run(of, func(t *testing.T) {
 			t.Parallel()
 			head := "use std.encoding.json\n"
@@ -530,23 +544,212 @@ law keeps(x: ` + of + `):
 	}
 }
 
-// Promises know a list of whole numbers as a text. If one were Coded by itself, a
-// promise would speak of a text and the code would write a list.
-func TestListsThatPromisesTakeForTexts(t *testing.T) {
+// The kernel has one sort for a Bytes and a List[int]. A method of a List[T] that
+// were used for a Bytes would be another one than code runs.
+func TestListsThatHaveNoMethodsOfTheirOwn(t *testing.T) {
 	t.Parallel()
 	const use = "use std.encoding.json\n\n"
 	runs := func(of string) string {
 		return use + "type Other(n: int)\n\nfn f(s: Bytes) -> bool:\n    mut n = false\n    match json.decode[" + of + "](s):\n        case Ok(_): n = true\n        case Err(_): n = false\n    return n\n"
 	}
 	refusals(t, []refusal{
-		{"List[int] is the same as Bytes in promises", runs("List[int]")},
-		{"List[u16] is the same as Bytes in promises", runs("Option[List[u16]]")},
+		{"a.sa:7:15: type: u16 does not implement Coded", runs("Option[List[u16]]")},
+		{"u8 does not implement Coded", runs("u8")},
 		{"u16 does not implement Coded", runs("u16")},
-		{"Other does not implement Coded", runs("List[Other]")},
-		{"List[int] is the same as Bytes in promises", use + "lemma f(s: Bytes):\n    ensure json.decode[List[int]](s) is Ok\n    pass\n"},
-		{"List[T: json.Coded] does not implement Coded", use + "fn f[T: json.Coded](xs: List[T]) -> bool:\n    return json.encode(xs) == \"\"\n"},
-		{"List[T: json.Coded] has no methods", use + "lemma f[T: json.Coded](xs: List[T]):\n    ensure xs.toJson() is json.Array\n    pass\n"},
-		{"List[T: json.Coded] does not implement Coded", use + "lemma f[T: json.Coded](x: Option[List[T]]):\n    ensure x.toJson() is not json.Text\n    pass\n"},
+		{"a.sa:7:15: type: Other does not implement Coded", runs("List[Other]")},
 		{"only the standard library gives List methods", "interface Named:\n    fn name(self) -> Bytes\n\nimpl List[T] implements Named:\n    impl name(self) -> Bytes:\n        return \"\"\n"},
 	})
+}
+
+// What is proved of a List[T] for every T must not come to be said of a Bytes, in
+// whichever way it gets there.
+func TestAClaimOfAnyListIsNoneOfAText(t *testing.T) {
+	t.Parallel()
+	const head = `use std.encoding.json
+
+type Raw = Bytes
+
+type Numbers = List[int]
+
+type Box[T: json.Coded](items: List[T])
+
+type Pair[T](left: List[T], right: Option[List[T]])
+
+`
+	proof := func(params, body string) string {
+		return head + "lemma wrong(" + params + "):\n    ensure true\n    " + body + `
+
+lemma isArray[T: json.Coded](xs: List[T]):
+    ensure xs.toJson() is json.Array
+    pass
+
+lemma isBox[T: json.Coded](box: Box[T]):
+    ensure box.items.toJson() is json.Array
+    pass
+
+lemma areArrays[T: json.Coded](xs: List[List[T]]):
+    ensure all(x.toJson() is json.Array for x in xs)
+    pass
+
+lemma mayBeArray[T: json.Coded](x: Option[List[T]]):
+    ensure x is None or x.value.toJson() is json.Array
+    pass
+
+lemma isPair[T: json.Coded](x: Pair[T]):
+    ensure x.left.toJson() is json.Array
+    pass
+`
+	}
+	const elements = "a Bytes stands for a list here, and its elements do not implement Coded"
+	for name, c := range map[string]struct{ params, body, says string }{
+		"a text":           {"s: Bytes", "isArray(s)", elements},
+		"another name":     {"s: Raw", "isArray(s)", elements},
+		"a part":           {"s: Bytes", "isArray(s[1:])", elements},
+		"its elements":     {"s: Bytes", "isArray([c for c in s])", elements},
+		"in a list":        {"s: List[Bytes]", "areArrays(s)", elements},
+		"in an Option":     {"s: Option[Bytes]", "mayBeArray(s)", elements},
+		"in a record":      {"s: Bytes", "isBox(Box(s))", "the type T of isBox is not known here"},
+		"in another one":   {"s: Bytes", "isPair(Pair(s, None))", elements},
+		"with the type":    {"s: Bytes", "isArray[int](s)", "expected List[int], found Bytes"},
+		"a typed name":     {"s: Raw", "xs: Numbers = s\n    isArray(xs)", "expected List[int], found Bytes"},
+		"in a typed field": {"s: Bytes", "isBox[int](Box(s))", "expected"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if d := check(t, map[string]string{"a.sa": proof(c.params, c.body)}).Diagnostics; len(d) == 0 || !strings.Contains(d[0].Error(), c.says) {
+				t.Errorf("%v", d)
+			}
+		})
+	}
+	t.Run("numbers", func(t *testing.T) {
+		t.Parallel()
+		accepted(t, map[string]string{"a.sa": proof("s: Bytes, xs: Numbers, ys: List[Numbers]", `isArray(xs)
+    areArrays(ys)
+    isBox(Box(xs))
+    isPair(Pair(xs, Some(xs)))
+    isArray([1, 2])
+    same: List[int] = [c for c in s]
+    isArray(same)
+    back: Bytes = [x for x in same]
+    assert back == s and same.toJson() is json.Array and s.toJson() is json.Text`)})
+	})
+}
+
+func TestPromisesTellTextsFromListsOfNumbers(t *testing.T) {
+	t.Parallel()
+	const mixed = "[x for x in ...] makes one of the other"
+	refusals(t, []refusal{
+		{"a.sa:2:17: type: expected Bytes, found List[int]; " + mixed, "lemma f(s: Bytes, xs: List[int]):\n    ensure s == xs\n    pass\n"},
+		{"expected List[int], found Bytes; " + mixed, "lemma f(s: Bytes, xs: List[int]):\n    ensure len(xs + s) >= 0\n    pass\n"},
+		{"expected List[int], found Bytes; " + mixed, "fn g(xs: List[int]) -> int:\n    return len(xs)\n\nlemma f(s: Bytes):\n    ensure g(s) == 0\n    pass\n"},
+		{"expected Option[Bytes], found Option[List[int]]", "lemma f(s: Option[Bytes], xs: Option[List[int]]):\n    ensure s == xs\n    pass\n"},
+	})
+	for name, says := range map[string]string{
+		"xs: List[int]) -> int:\n    return len(xs)|xs: Bytes) -> int:\n    return len(xs)":    "parameter xs stands for Bytes, its spec says List[int]",
+		"xs: Bytes) -> List[int]:\n    return []|xs: Bytes) -> Bytes:\n    return xs.clone()":  "f gives Bytes, its spec says List[int]",
+		"xs: List[int]) -> int:\n    return len(xs)|xs: List[u8]) -> int:\n    return len(xs)": "parameter xs stands for Bytes, its spec says List[int]",
+	} {
+		promise, code, _ := strings.Cut(name, "|")
+		refusedFor(t, map[string]string{"spec.sa": "fn f(" + promise + "\n", "a.sa": "impl f(" + code + "\n"}, "signature", says)
+	}
+	accepted(t, map[string]string{
+		"spec.sa": `fn numbers(s: Bytes) -> List[int]:
+    return [c for c in s]
+
+fn framed(s: Bytes) -> Bytes:
+    head: Bytes = [1, 2]
+    return head + s + [len(s) % 256]
+
+fn first[T](xs: List[T], n: int) -> List[T]:
+    return xs[:n]
+
+law partsAreTexts(s: Bytes, xs: List[int]):
+    ensure first(s, 2) + "a" == s[:2] + "a" and first(xs, 1) + [1000] == xs[:1] + [1000]
+    ensure [0] + s == "\0" + s and ([1] if len(s) == 0 else s) != []
+    ensure numbers(s) == [c for c in s] and [c for c in numbers(s)] == s
+
+law boundsOfAText(s: Bytes):
+    head: Bytes = [0]
+    ensure len(head + s) == len(s) + 1
+`,
+		"a.sa": `impl numbers(s: Bytes) -> List[u16]:
+    return [c for c in s]
+
+impl framed(s: Bytes) -> Bytes:
+    mut out: Bytes = [1, 2]
+    out.append(s)
+    out.push(len(s) % 256)
+    return out
+
+proof partsAreTexts(s: Bytes, xs: List[int]):
+    pass
+
+proof boundsOfAText(s: Bytes):
+    pass
+`,
+	})
+}
+
+// The list that takes the numbers of a text stores each with more room.
+func TestATextAsNumbersRuns(t *testing.T) {
+	t.Parallel()
+	runsAlike(t, codedRun, `fn wide(s: Bytes) -> List[int]:
+    ensure result == [c for c in s]
+    return [c for c in s]
+
+fn half(s: Bytes) -> List[u16]:
+    ensure len(result) <= len(s)
+    return [c for c in s if c != 'b']
+
+impl run(n: int) -> Bytes:
+    mut out: Bytes = []
+    for x in wide("a\xffb"):
+        out.append(f"{x} ")
+    for x in half("abc"):
+        out.append(f"{x} ")
+    return out
+`, "97 255 98 97 99")
+}
+
+// A type parameter that is u8 makes a list of it a text, also within other types,
+// while an Option of one is an Option[int] as ever.
+func TestTypesOfTheElementsOfAText(t *testing.T) {
+	t.Parallel()
+	runsAlike(t, `type Box[T](items: List[T], last: Option[T])
+
+type Crate[T](box: Box[T])
+
+fn head(s: Bytes) -> Option[int]:
+    return Some(s[0]) if len(s) > 0 else None
+
+fn boxed(s: Bytes) -> Box[int]:
+    ensure true
+
+fn count[T](b: Crate[T]) -> int:
+    return len(b.box.items)
+
+fn run(n: int) -> Bytes:
+    ensure true
+`, `impl head(s: Bytes) -> Option[u8]:
+    if len(s) > 0:
+        return Some(s[0])
+    return None
+
+impl boxed(s: Bytes) -> Box[int]:
+    mut xs: List[int] = []
+    for c in s:
+        xs.push(c)
+    return Box(xs, None)
+
+fn kept(s: Bytes) -> Crate[u8]:
+    ensure result.box.items == s and count(result) == len(s)
+    ensure result.box.last == head(s)
+    return Crate(Box(s.clone(), head(s)))
+
+impl run(n: int) -> Bytes:
+    k = kept("abc")
+    if count(k) == 3 and k.box.items == "abc":
+        return "yes"
+    return "no"
+`, "yes")
 }

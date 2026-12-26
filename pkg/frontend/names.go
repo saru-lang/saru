@@ -309,7 +309,9 @@ func instanceName(base string, args []*core.Type) string {
 	}
 	names := make([]string, len(args))
 	for i, a := range args {
-		names[i] = a.String()
+		if names[i] = a.String(); a.Octet {
+			names[i] = octetName
+		}
 	}
 	return base + "[" + strings.Join(names, ", ") + "]"
 }
@@ -320,6 +322,7 @@ func (c *checker) instance(pos core.Pos, e *typeEntry, args []*core.Type, machin
 		core.Fail(pos, "type", "%s takes %d type arguments, found %d", e.name, len(e.params), len(args))
 	}
 	noCoroutines(pos, args)
+	args = c.unmarkedOf(e, args)
 	if machine && e.machine == nil {
 		core.Fail(pos, "unknown-type", "nothing says how %s is stored: it contains itself, or a type that has an impl with other fields; so it needs an impl of its own", e.name)
 	}
@@ -328,6 +331,7 @@ func (c *checker) instance(pos core.Pos, e *typeEntry, args []*core.Type, machin
 	for i, a := range args {
 		logic[i] = a.Logic()
 	}
+	logic = c.unmarkedOf(e, logic)
 	if spec := instanceName(e.name, logic); spec != t.Name {
 		t.Spec = spec
 		c.instance(pos, e, logic, false)
@@ -488,15 +492,18 @@ func (c *checker) bounds(pos core.Pos, params []typeParam, args []*core.Type, at
 			continue
 		}
 		c.in(at, func() {
-			want := c.interfaceOf(p.bound)
+			want, arg := c.interfaceOf(p.bound), args[i]
+			if arg.Octet {
+				arg = octet // or a list of it would have the methods of a list
+			}
 			if want.open() {
 				core.Fail(p.bound.pos, "type", "%s leaves types open, so nothing is known of a %s by it; declare an interface with the method that is needed, as fn plus(self, b: Self) -> Self", want.name, p.name)
 			}
-			if d := c.prog.Type(args[i].Name); args[i].Kind == core.Named && d != nil && d.Opaque {
-				if c.opaque[args[i].Name] == want {
+			if d := c.prog.Type(arg.Name); arg.Kind == core.Named && d != nil && d.Opaque {
+				if c.opaque[arg.Name] == want {
 					return
 				}
-			} else if e := c.entry(args[i]); e != nil && e.machine != nil {
+			} else if e := c.entry(arg); e != nil && e.machine != nil {
 				for _, n := range e.machine.implements {
 					ok := false
 					c.in(context{e.machine.mod, nil}, func() { ok = c.interfaceOf(&n) == want })
@@ -505,13 +512,15 @@ func (c *checker) bounds(pos core.Pos, params []typeParam, args []*core.Type, at
 					}
 				}
 			}
-			if d, inner := c.lends(args[i], want); d != nil {
+			if d, inner := c.lends(arg, want); d != nil {
 				c.bounds(pos, d.params, inner, context{d.mod, nil})
 				return
 			}
-			if !c.speaksOf(args[i], want) {
-				unlikeText(pos, args[i])
-				core.Fail(pos, "type", "%s does not implement %s", args[i], want.name)
+			if !c.speaksOf(arg, want) {
+				if args[i].Octet {
+					core.Fail(pos, "type", "a Bytes stands for a list here, and its elements do not implement %s", want.name)
+				}
+				core.Fail(pos, "type", "%s does not implement %s", arg, want.name)
 			}
 		})
 	}
@@ -609,7 +618,7 @@ func (c *checker) unify(at context, t, found *core.Type, solved map[string]*core
 		return
 	}
 	if t.Elem != nil && found.Elem != nil {
-		c.unify(at, t.Elem, found.Elem, solved)
+		c.unifyElement(t, found, solved, func() { c.unify(at, t.Elem, found.Elem, solved) })
 	}
 }
 
@@ -628,11 +637,9 @@ func (c *checker) solve(e *core.Expr, d decl, given []*core.Type, ps []core.Para
 		if i == len(d.params) {
 			core.Fail(e.Pos, "type", "%s takes %d type arguments", e.Name, len(d.params))
 		}
-		if q := d.params[i]; !machine && q.bound != nil && len(given) == len(e.Targs) {
-			unlikeText(e.Pos, e.Targs[i])
-		}
 		solved[d.params[i].name] = t
 	}
+	written := maps.Clone(solved)
 	open := func() bool { return slices.Contains(slices.Collect(maps.Values(solved)), nil) }
 	// What implements an interface is the impl, not what it stands for.
 	bound := func(q typeParam) bool { return q.bound != nil }
@@ -659,13 +666,16 @@ func (c *checker) solve(e *core.Expr, d decl, given []*core.Type, ps []core.Para
 			if args[i].Kind == core.Lambda {
 				continue
 			}
-			if (args[i].Kind == core.Num || args[i].Kind == core.Text) == literals {
+			if (args[i].Kind == core.Num || args[i].Kind == core.Text || !machine && handmade(args[i])) == literals {
 				c.unify(at, p.Type, guess(i), solved)
 			}
 		}
 		if open() && want != nil && result != nil {
 			c.unify(at, result, want, solved)
 		}
+	}
+	for i := range given { // no list changes what the text says
+		solved[d.params[i].name] = written[d.params[i].name]
 	}
 	c.functions(e, d, ps, args, solved, machine)
 	out := make([]*core.Type, len(d.params))
@@ -687,7 +697,18 @@ func (c *checker) solve(e *core.Expr, d decl, given []*core.Type, ps []core.Para
 			core.Fail(e.Pos, "type", "the type %s of %s is not known here; write it in brackets", p.name, e.Name)
 		}
 	}
+	c.caller = e.Pos
 	return out
+}
+
+// asking gives the call that type arguments come from, for what is wrong with them, or
+// at if there is none.
+func (c *checker) asking(at core.Pos) core.Pos {
+	pos := c.caller
+	if c.caller = (core.Pos{}); pos == c.caller {
+		return at
+	}
+	return pos
 }
 
 // guess gives the type an argument would have, or nil when it depends on what

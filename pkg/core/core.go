@@ -60,6 +60,9 @@ type Type struct {
 	// Given says that this view stands where the program text has the name of a
 	// type parameter.
 	Given bool
+	// Octet marks the int that promises have for an element of a text. It is an int
+	// as any other, but a list of them is a Bytes and no List[int].
+	Octet bool
 }
 
 func (t *Type) String() string {
@@ -74,6 +77,9 @@ func (t *Type) String() string {
 		}
 		return "vec[" + t.Elem.String() + "]"
 	case List:
+		if t.Elem.Octet {
+			return meantText
+		}
 		return "list[" + t.Elem.String() + "]"
 	case Named:
 		return t.Name
@@ -159,11 +165,16 @@ func (t *Type) IsEnd() bool { return t.Kind == Sender || t.Kind == Receiver }
 func (t *Type) IsView() bool { return t.Kind == Slice || t.Kind == Lent }
 func (t *Type) IsSeq() bool  { return t.Kind == List || t.Kind == Slice || t.Kind == Vec }
 
+// meantText is the name of a Bytes in promises.
+const meantText = "list[u8']"
+
 // Logic returns the type's mathematical counterpart, which proofs reason about.
 func (t *Type) Logic() *Type {
 	switch {
+	case t.Kind == Int:
+		return t
 	case t.IsInt():
-		return &Type{Kind: Int}
+		return &Type{Kind: Int, Octet: t.Kind == U8}
 	case t.IsSeq():
 		return &Type{Kind: List, Elem: t.Elem.Logic()}
 	case t.Kind == Coroutine || t.Kind == Lent:
@@ -1101,7 +1112,7 @@ func bracketed(text string) string {
 // Dot stands for a dot in the name of a nameless function, which is its text.
 const Dot = "·"
 
-var plain = strings.NewReplacer(Stored, "", Dot, ".", "vec[", "List[", "list[", "List[")
+var plain = strings.NewReplacer(Stored, "", Dot, ".", meantText, "Bytes", "u8'", "int", "vec[", "List[", "list[", "List[")
 
 // Shown writes a type as programs write it, whether it is stored or meant.
 func (t *Type) Shown() string { return shown.Replace(Plain(t.String())) }

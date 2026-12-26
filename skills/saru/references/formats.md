@@ -34,10 +34,9 @@ This text is a `Config`:
 
 ## Values that are no record
 
-`json.decode[List[Server]](text)` and `json.encode(servers)` work without a type for the whole, and so do `int`, `bool`, `float`, `Bytes`, `time.Time`, `time.Duration`, an `Option`, which is `null` if it is `None`, and lists of all these, except `List[int]`. They also stand for a type parameter, as in `Page[int]`.
+`json.decode[List[Server]](text)` and `json.encode(servers)` work without a type for the whole, and so do `int`, `bool`, `float`, `Bytes`, `time.Time`, `time.Duration`, an `Option`, which is `null` if it is `None`, and lists of all these. They also stand for a type parameter, as in `Page[int]`.
 
-- A list of whole numbers has to be a field, as in `type Counts(all: List[int]) implements json.Coded`. In promises `List[int]` is the same type as `Bytes`, so `json.decode[List[int]]` would mean a text there. Code for any `T` puts its `List[T]` into a field for the same reason: `T` may be `int`.
-- `u8`, `u16` and `u32` have to be fields too.
+- `u8`, `u16` and `u32`, and lists of the last two, have to be fields, as in `type Ports(all: List[u16]) implements json.Coded`.
 - A `map.Map` is not `Coded`. The members of an object whose names are not known come with a `json.Value`.
 - The other formats hold types that a program declares. The rows, options and elements that they consist of need the names of fields.
 

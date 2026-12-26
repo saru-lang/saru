@@ -61,6 +61,9 @@ func (c *checker) gather(e *core.Expr, want *core.Type) *core.Expr {
 	elem := integer
 	if len(of) == 1 {
 		list := c.ghost(of[0], nil)
+		if want != nil && cond == nil && body.Kind == core.Var && body.Name == e.Name && numbers(want) && numbers(list.Type) && !core.Same(want, list.Type) {
+			return taken(list, want)
+		}
 		if !list.Type.IsSeq() {
 			core.Fail(list.Pos, "type", "expected a list, found %s", list.Type)
 		}
@@ -101,7 +104,10 @@ func (c *checker) gather(e *core.Expr, want *core.Type) *core.Expr {
 			core.Fail(body.Pos, "type", "a sum adds up numbers, found %s", out)
 		}
 	} else {
-		out = &core.Type{Kind: core.List, Elem: body.Type}
+		if item == nil {
+			item = body.Type
+		}
+		out = &core.Type{Kind: core.List, Elem: item}
 	}
 	body = g.lift(c.spelledOut(body), nil)
 	if cond != nil {

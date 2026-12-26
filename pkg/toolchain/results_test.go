@@ -460,7 +460,7 @@ proof weights(m: int, k: int):
         case None: 2
     return x
 `},
-		{`a.sa:4:27: type: expected int, found List[int]`, `fn f(o: Option[int]) -> int:
+		{`a.sa:4:27: type: expected int, found Bytes`, `fn f(o: Option[int]) -> int:
     x = match o:
         case Some(n): n
         case None: return "a"

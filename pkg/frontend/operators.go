@@ -99,10 +99,8 @@ func headOf(t *core.Type) string {
 		return headOf(t.Elem)
 	case t.IsInt():
 		return "int"
-	case t.IsSeq() && t.Elem.IsInt() && meant(t.Elem) == integer:
-		if t.Elem.Kind == core.U8 {
-			return "Bytes"
-		}
+	case core.Same(t.Logic(), text):
+		return "Bytes"
 	case t.Kind == core.Named:
 		if strings.HasPrefix(t.Name, functionWord) && (t.Name == functionWord || t.Name[len(functionWord)] == ' ') {
 			return functionWord
@@ -383,6 +381,9 @@ func ordering(was, e *core.Expr) *core.Expr {
 func (c *checker) operatesIn(e *core.Expr, want *core.Type) (out *core.Expr, both bool) {
 	if want != nil && !want.IsSeq() {
 		want = nil
+	}
+	if want == nil && e.Kind == core.Add {
+		want = c.beside(e.Args[0], e.Args[1])
 	}
 	e.Args[0] = c.meaning(e.Args[0], want)
 	is := func(x *core.Expr) *core.Type {

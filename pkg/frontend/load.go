@@ -86,7 +86,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 		stdShown: root.Shown, prog: &core.Program{}, spokenOf: map[string]core.Pos{}, declares: map[*core.Spec]*specDecl{}, sought: map[string]bool{}, unmade: map[string]func(){}, leads: map[string][]string{}, anyOf: map[string]string{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
 		made: map[string]made{}, opaque: map[string]*interfaceDecl{}, interfaces: map[string]*interfaceDecl{},
 		defs: map[string]*defDecl{}, specs: map[string]*specDecl{}, fns: map[string]*fnDecl{},
-		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{}, brief: map[string]bool{}, mixes: map[string]*mixed{}, lambdas: map[string]*typeEntry{}, over: map[string]string{}, modelling: map[string]bool{}, again: map[string]bool{}, elements: map[string]string{},
+		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{}, listing: map[parameter]bool{}, brief: map[string]bool{}, mixes: map[string]*mixed{}, lambdas: map[string]*typeEntry{}, over: map[string]string{}, modelling: map[string]bool{}, again: map[string]bool{}, elements: map[string]string{},
 		source: map[string]any{}, sides: map[string][]string{}, standing: map[string]standing{}, proofOnly: map[string]bool{}, generic: map[any]string{},
 	}
 	c.prog.Index()
@@ -368,6 +368,7 @@ func (c *checker) checkAll(m *module) {
 		}
 	}
 	for _, d := range m.extended {
+		c.apartFromTexts(d)
 		for _, n := range d.implements {
 			c.delivers(d, c.interfaceOf(&n))
 		}
@@ -446,6 +447,8 @@ func (c *checker) settle(pos core.Pos, ps []core.Param) []core.Param {
 }
 
 func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
+	from := c.asking(t.Pos)
+	args = c.unmarked(t, t.mod, t.params, typesOf(t.Params, t.Result), args)
 	name := instanceName(t.mod.full(t.Name), args)
 	if d := c.prog.Def(name); d != nil {
 		return d
@@ -456,7 +459,7 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 	}
 	c.origin(name, t, d.Instance)
 	c.in(t.decl.context(args), func() {
-		c.bounds(t.Pos, t.params, args, c.at)
+		c.bounds(from, t.params, args, c.at)
 		d.Params = c.params(t.decl, c.valued(t.mod, t.Name, t.Params), false)
 		d.Result = c.resolve(t.Pos, t.Result, false)
 		if ofFunctions := t.with[giving] != nil; !d.Ghost && !d.Instance && !t.nameless && !ofFunctions {
@@ -539,6 +542,13 @@ func (c *checker) seek(name string) {
 }
 
 func (c *checker) spec(t *specDecl, args []*core.Type) *core.Spec {
+	types := typesOf(t.Params, t.Result.Type)
+	if t.about != nil { // the two are for the same types
+		if d := c.defs[t.mod.full(t.about.text)]; d != nil {
+			types = append(types, d.Result)
+		}
+	}
+	args = c.unmarked(t, t.mod, t.params, types, args)
 	name := instanceName(t.mod.full(t.Name), args)
 	if s := c.prog.Spec(name); s != nil {
 		return s

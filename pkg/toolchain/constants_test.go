@@ -193,7 +193,7 @@ fn f() -> int:
 fn f() -> int:
     return a
 `}},
-		{`a.sa:1:16: type: expected int, found List[int]`, map[string]string{"a.sa": `const a: int = "x"
+		{`a.sa:1:16: type: expected int, found Bytes`, map[string]string{"a.sa": `const a: int = "x"
 `}},
 		{`a.sa:1:11: duplicate: a is declared twice, as a constant and as a function`, map[string]string{"a.sa": `const a = [1]
 fn a() -> int:
@@ -377,7 +377,7 @@ func TestDefaultValuesThatAreRefused(t *testing.T) {
 		{`a.sa:1:17: syntax: a call changes a, so each call has to give one`, map[string]string{"a.sa": `fn f(mut a: int = 1):
     a = 2
 `}},
-		{`a.sa:1:15: type: expected int, found List[int]`, map[string]string{"a.sa": `fn f(a: int = "x") -> int:
+		{`a.sa:1:15: type: expected int, found Bytes`, map[string]string{"a.sa": `fn f(a: int = "x") -> int:
     return a
 `}},
 		{`a.sa:1:14: unproved: cannot prove that the value fits in u8`, map[string]string{"a.sa": `fn f(a: u8 = 256) -> int:

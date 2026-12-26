@@ -22,6 +22,7 @@ func (c *checker) becomes(e *core.Expr, want *core.Type) *core.Expr {
 		e = c.abstract(e)
 	}
 	if want != nil && !core.Same(e.Type, want) {
+		mistaken(e.Pos, want, e.Type)
 		core.Fail(e.Pos, "type", "expected %s, found %s", want, e.Type)
 	}
 	return e
@@ -153,13 +154,14 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		e.Type = result
 		return e
 	}
-	seq := func(i int) *core.Type {
-		sub(i, nil)
+	list := func(i int, want *core.Type) *core.Type {
+		sub(i, want)
 		if !e.Args[i].Type.IsSeq() {
 			core.Fail(e.Args[i].Pos, "type", "expected a list, found %s", e.Args[i].Type)
 		}
 		return e.Args[i].Type
 	}
+	seq := func(i int) *core.Type { return list(i, nil) }
 	if _, method := operator(e); method != "" {
 		out, both := c.operatesIn(e, want)
 		if out != nil {
@@ -254,7 +256,7 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		if e.Args[0].Kind == core.ListOf && len(e.Args[0].Args) == 0 || undecided(e.Args[0]) {
 			e.Args[0], e.Args[1] = e.Args[1], e.Args[0]
 		}
-		sub(0, nil)
+		sub(0, c.beside(e.Args[0], e.Args[1]))
 		c.comparable(e)
 		if c.carries(e.Args[0].Type) {
 			if t, bad := c.attempt(duplicate(e.Args[1]), false); bad == nil && !core.Same(t, e.Args[0].Type) {
@@ -267,6 +269,9 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		return both(boolean, boolean)
 	case core.Cond:
 		sub(0, boolean)
+		if want == nil {
+			want = c.beside(e.Args[1], e.Args[2])
+		}
 		sub(1, want)
 		sub(2, e.Args[1].Type)
 		e.Type = e.Args[1].Type
@@ -275,7 +280,11 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		sub(1, integer)
 		e.Type = t.Elem
 	case core.SliceOf:
-		e.Type = seq(0)
+		var of *core.Type
+		if handmade(e.Args[0]) && want != nil && numbers(want) {
+			of = want
+		}
+		e.Type = list(0, of)
 		sub(1, integer)
 		sub(2, integer)
 	case core.Len:
@@ -308,7 +317,9 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		}
 		for i := range e.Args {
 			sub(i, elem)
-			elem = e.Args[i].Type
+			if elem == nil { // a number has no mark that the place asks for
+				elem = e.Args[i].Type
+			}
 		}
 		e.Type = &core.Type{Kind: core.List, Elem: elem}
 	case core.Call:
@@ -375,7 +386,11 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		sub(0, nil)
 		c.test(e)
 	case core.LetIn:
-		e.Args[0] = c.raw(e.Args[0])
+		if len(e.Targs) > 0 {
+			e.Args[0], e.Targs = c.ghost(e.Args[0], c.resolve(e.Pos, e.Targs[0], false)), nil
+		} else {
+			e.Args[0] = c.raw(e.Args[0])
+		}
 		severally(e.Args[0], e.Index)
 		c.within(e.Name, e.Args[0].Type, func(id string) {
 			e.Name = id
@@ -581,7 +596,7 @@ func (c *checker) ghostMethod(e *core.Expr) {
 	}
 	name, _ := c.ownerOf(t, e.Name, false)
 	if t.Kind != core.Named && name == "" {
-		core.Fail(e.Pos, "unknown-name", "%s has no methods in promises and proofs", t)
+		core.Fail(e.Pos, "unknown-name", "%s has no methods in promises and proofs%s", t, former[e.Name])
 	}
 	if t.Kind == core.Named && c.prog.Type(t.Name).Opaque {
 		p := c.promisedDef(t, e.Name)

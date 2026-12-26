@@ -443,7 +443,7 @@ fn f(n: int) -> int:
         case Some(x) if x: return 1
         case _: return 2
 `},
-		{`a.sa:4:17: type: expected int, found List[int]`, `fn f(n: int) -> int:
+		{`a.sa:4:17: type: expected int, found Bytes`, `fn f(n: int) -> int:
     x = match n:
         case 0: 1
         case _: "a"

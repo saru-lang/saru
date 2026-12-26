@@ -209,6 +209,8 @@ func keeping(t *core.Type) *core.Type {
 	switch {
 	case t.Kind == core.Int:
 		return word64
+	case core.Same(t, text):
+		return ownBytes
 	case t.Kind == core.List:
 		return &core.Type{Kind: core.Vec, Elem: keeping(t.Elem)}
 	}
