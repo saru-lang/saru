@@ -216,7 +216,8 @@ func (c *checker) joined(e *core.Expr, whole bool) *core.Expr {
 }
 
 // written makes the text, ahead of the statement that uses it.
-func (c *checker) written(e *core.Expr, asBytes bool) *core.Expr {
+func (c *checker) written(e *core.Expr, want *core.Type) *core.Expr {
+	asBytes := isBytes(want)
 	of, empty := ownBytes, node(core.ListOf, e.Pos)
 	if empty.Type = ownBytes; !asBytes {
 		of = c.textType(e.Pos, stringType, true)
@@ -253,6 +254,9 @@ func (c *checker) written(e *core.Expr, asBytes bool) *core.Expr {
 		s := &core.Stmt{Kind: core.Do, Pos: a.Pos, Expr: add}
 		c.stmt(s)
 		c.hoisted = append(c.hoisted, s)
+	}
+	if want != nil && want.Kind == core.Lent { // it stays where it is, to be freed there
+		of = c.lent(of, true)
 	}
 	return c.value(name(core.Var), of)
 }

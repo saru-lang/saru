@@ -226,7 +226,13 @@ type routine struct {
 	mutate bool // its first parameter is one that it changes
 }
 
-var randomKinds = []string{"int", "int", "int", "bool", "List[int]", "bytes", "bytes", "Shape", "Shape", "Point", "Turn", "Scene"}
+// randomTexts and randomLetters have characters of 1 to 4 bytes.
+var (
+	randomTexts   = []string{`""`, `"a"`, `"desc"`, `"é"`, `"漢é"`, `"a😀b,漢"`, `"\x7f\xc2\x80"`}
+	randomLetters = []string{`'a'`, `','`, `'é'`, `'漢'`, `'😀'`}
+)
+
+var randomKinds = []string{"int", "int", "int", "bool", "List[int]", "bytes", "bytes", "string", "string", "Shape", "Shape", "Point", "Turn", "Scene"}
 
 type random struct {
 	*rand.Rand
@@ -323,11 +329,13 @@ fn keyIf(on: bool) -> bytes:
     return "desc".clone()
 fn ints(take xs: List[int]) -> List[int]:
     return xs
+fn raw(take s: bytes) -> bytes:
+    return s
 fn half(n: int) -> int:
     return (n >> 7 | (n << 25) % 0x100000000) % 0x100000000
 `)
 	for i := range 2 + g.Intn(4) {
-		f := routine{name: fmt.Sprintf("g%d", i), gives: pickOf(g, "int", "bool", "bool", "List[int]", "Shape", "Point", "Turn", "Scene", "(int, List[int])", "(bytes, bool)", "(Shape, int, bytes)"), mutate: g.Intn(5) == 0}
+		f := routine{name: fmt.Sprintf("g%d", i), gives: pickOf(g, "int", "bool", "bool", "List[int]", "Shape", "Point", "Turn", "Scene", "(int, List[int])", "string", "(bytes, bool)", "(Shape, int, bytes)"), mutate: g.Intn(5) == 0}
 		if f.mutate = f.mutate && i > 0; f.mutate {
 			f.takes, f.gives = []string{"List[int]"}, ""
 		}
@@ -372,7 +380,7 @@ fn half(n: int) -> int:
 	g.vars = []variable{{name: "xs", kind: "List[int]"}}
 	g.gives, g.budget = "", 6+g.Intn(14)
 	g.line(1, "mut out: List[int] = []")
-	for _, kind := range []string{"Shape", "Shape", "bytes", "Point", "Turn", "Scene"} {
+	for _, kind := range []string{"Shape", "Shape", "bytes", "string", "Point", "Turn", "Scene"} {
 		g.declare(1, kind)
 	}
 	for i := range 3 {
@@ -522,6 +530,11 @@ func (g *random) show(depth int, v variable) {
 		i := g.fresh()
 		g.line(depth, "for "+i+" in range(len("+v.name+")):")
 		g.line(depth+1, "out.push("+v.name+"["+i+"])")
+	case "string":
+		c := g.fresh()
+		g.line(depth, "for "+c+" in "+v.name+":")
+		g.line(depth+1, "out.push("+c+".code)")
+		g.line(depth, "out.push("+v.name+".countBytes())")
 	case "Turn":
 		g.line(depth, "out.push("+v.name+"("+fmt.Sprint(g.Intn(9))+"))")
 	case "Scene":
@@ -801,6 +814,18 @@ func (g *random) change(depth int) {
 		}
 		return
 	}
+	if v.kind == "string" && g.Intn(4) > 0 {
+		g.line(depth, "if "+v.name+".countBytes() < 120:")
+		switch g.Intn(3) {
+		case 0:
+			g.line(depth+1, v.name+".append("+pickOf(g, randomTexts...)+")")
+		case 1:
+			g.line(depth+1, v.name+".push("+pickOf(g, randomLetters...)+")")
+		default:
+			g.line(depth+1, v.name+".appendInt("+g.value("int", 1)+")")
+		}
+		return
+	}
 	if v.kind == "Point" && g.Intn(2) == 0 {
 		g.line(depth, v.name+"."+pickOf(g, "x", "y")+" = "+g.value("int", 2))
 		return
@@ -828,6 +853,31 @@ func (g *random) loop(depth int) {
 		g.line(depth+1, fmt.Sprintf("decreases %d - %s", v.high, i))
 		g.line(depth+1, fmt.Sprintf("%s += %s", i, pickOf(g, "1", "1", "2", "3")))
 		v.high += 3
+	case 2:
+		if text, ok := g.some("string", false); ok {
+			// The string cannot change while a loop goes over it.
+			vars := g.vars
+			defer func() { g.vars = vars }()
+			g.vars = nil
+			for _, w := range vars {
+				w.mutable = w.mutable && w.name != text.name
+				g.vars = append(g.vars, w)
+			}
+			c, n := g.fresh(), variable{name: g.fresh(), kind: "int", low: 0, high: 0x10ffff}
+			if g.Intn(2) == 0 {
+				g.line(depth, "for "+i+", "+c+" in "+text.name+":")
+			} else {
+				g.line(depth, "for "+c+" in "+text.name+":")
+				v.name = c + ".countBytes()"
+			}
+			g.line(depth+1, n.name+" = "+c+".code")
+			g.line(depth+1, "if "+c+pickOf(g, " == ", " < ")+pickOf(g, randomLetters...)+":")
+			g.line(depth+2, pickOf(g, "break", "continue", "pass"))
+			g.vars = append(g.vars, n)
+			known++
+			break
+		}
+		fallthrough
 	default:
 		list, ok := g.some(pickOf(g, "List[int]", "bytes"), false)
 		if !ok {
@@ -922,8 +972,10 @@ func (g *random) arguments(kinds []string, except string) (out []string) {
 		switch v, ok := g.some(k, false); {
 		case k == "int" || k == "bool":
 			out = append(out, g.value(k, 0))
-		case ok && (k != "bytes" || g.Intn(4) > 0):
+		case ok && (k != "bytes" && k != "string" || g.Intn(4) > 0):
 			out = append(out, v.name)
+		case k == "string":
+			out = append(out, pickOf(g, randomTexts...))
 		case k == "bytes":
 			out = append(out, pickOf(g, `"key"`, `"desc"`))
 		default:
@@ -964,6 +1016,9 @@ func (g *random) value(kind string, depth int) string {
 		for i, k := range kinds {
 			if k == "List[int]" { // and not one of bytes, which its elements may be
 				of[i] = "ints(" + of[i] + ")"
+			}
+			if k == "bytes" { // and no string, which a text is by itself
+				of[i] = "raw(" + of[i] + ")"
 			}
 		}
 		return "(" + strings.Join(of, ", ") + ")"
@@ -1008,6 +1063,14 @@ func (g *random) value(kind string, depth int) string {
 			return "keyIf(" + g.truth(1) + ")"
 		}
 		return pickOf(g, `"a1 b,c".clone()`, `"key".clone()`, `"desc".clone()`, `"".clone()`, `"the quick brown fox, 0123456789 and ABC".clone()`)
+	case "string":
+		if ok && g.Intn(3) > 0 {
+			return old.name + ".clone()"
+		}
+		if ok && depth > 0 && g.loops == 0 {
+			return pickOf(g, old.name+" + "+pickOf(g, randomTexts...), "f\"{"+old.name+"}{"+g.value("int", 0)+"}é\"")
+		}
+		return pickOf(g, randomTexts...) + ".clone()"
 	case "Point":
 		if ok {
 			return old.name
@@ -1150,6 +1213,9 @@ func (g *random) number(depth int) number {
 			return number{"byteAt(" + l.name + ", " + x.text + ")", -1, 255}
 		}
 	case 14:
+		if l, ok := g.some("string", false); ok && g.Intn(3) == 0 {
+			return number{pickOf(g, l.name+".countBytes()", l.name+".countChars()", "byteAt("+l.name+", 1)"), -1, 1 << 40}
+		}
 		if p, ok := g.some("Point", false); ok {
 			return number{p.name + pickOf(g, ".x", ".y"), -randomMost, randomMost}
 		}
@@ -1255,14 +1321,18 @@ func (g *random) truth(depth int) string {
 			return "(" + g.size(x, y) + pickOf(g, " < ", " <= ", " > ", " >= ", " == ") + g.size(z, y) + ")"
 		}
 	case 6, 7:
-		kind := pickOf(g, "List[int]", "bytes", "bytes", "Shape", "Point")
+		kind := pickOf(g, "List[int]", "bytes", "bytes", "string", "Shape", "Point")
 		x, _ := g.some(kind, false)
-		if y, ok := g.some(kind, false); ok && (x.name != y.name || kind == "bytes") {
+		if y, ok := g.some(kind, false); ok && (x.name != y.name || kind == "bytes" || kind == "string") {
 			other := y.name
 			if x.name == y.name {
 				other = pickOf(g, `"key"`, `"desc"`)
 			}
-			return "(" + x.name + pickOf(g, " == ", " != ") + other + ")"
+			signs := []string{" == ", " != "}
+			if kind == "string" {
+				signs = append(signs, " < ", " >= ")
+			}
+			return "(" + x.name + pickOf(g, signs...) + other + ")"
 		}
 	}
 	return g.compare(depth - 1)

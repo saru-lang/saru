@@ -113,6 +113,9 @@ impl run(n: int) -> bytes:
         line.push(c)
         line.append("|")
     line.appendInt(-n)
+    line.append(f"{n}")
+    if line.countBytes() > 0 and 'é' > 'a':
+        line.append(f"{x}" + "")
     out.append(f"\n{line}\n")
     joined = "ab" + "é"
     if first("é1") == Some('é') and first("") is None and 'a' < 'é' and "a" < "é" and joined == "abé" and x != "a":
@@ -124,7 +127,7 @@ impl run(n: int) -> bytes:
         out.append("checked\n")
     return out
 `
-	runsAlike(t, spec, code, "2 12 6 6 true false\nhéllo Zoë 7\né漢 21310 14 3\n:é\n<a|é|漢|-7\nalike\nchecked\n")
+	runsAlike(t, spec, code, "2 12 6 6 true false\nhéllo Zoë 7\né漢 21310 14 3\n:é\n<a|é|漢|-77a,é,漢😀\nalike\nchecked\n")
 }
 
 // There is no way to a string whose bytes are not valid, or to take a string and

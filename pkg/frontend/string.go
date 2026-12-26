@@ -382,3 +382,8 @@ func (c *checker) beheld(t *core.Type) *core.Type {
 	}
 	return c.lent(t, true)
 }
+
+// joins says that a call makes the text that e is, or a side of it.
+func joins(e *core.Expr) bool {
+	return e.Kind == core.Add || e.Kind == core.Method || e.Kind == core.Cond && slices.ContainsFunc(e.Args[1:], joins)
+}

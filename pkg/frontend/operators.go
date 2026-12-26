@@ -366,6 +366,9 @@ func (c *checker) inPlace(a *core.Expr, want *core.Type) *core.Expr {
 	if a.Kind == core.ListOf || a.Kind == core.Lambda || undecided(a) {
 		return a
 	}
+	if character(a) && isChar(want) {
+		a = c.value(a, want)
+	}
 	if a = c.look(a); !c.fleeting(a) || !core.Same(a.Type, want) {
 		return a
 	}

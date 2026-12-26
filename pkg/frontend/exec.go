@@ -422,7 +422,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 	case core.Total:
 		core.Fail(e.Pos, "ghost", "sum adds numbers without bound, so it belongs in promises and proofs; code adds them in a loop, where each step has to fit")
 	case core.Format:
-		return c.fit(c.written(e, isBytes(want)), want)
+		return c.fit(c.written(e, want), want)
 	case core.Start:
 		c.start(e)
 	case core.Channel:
@@ -583,7 +583,7 @@ func (c *checker) lookAs(e *core.Expr, want *core.Type) *core.Expr {
 	case core.Shown:
 		return e // it was found to be a place already
 	}
-	if isString(want) && c.wording(e, true) { // a view does, so nothing is copied
+	if isString(want) && c.wording(e, true) && !joins(e) { // a view does, so nothing is copied
 		want = c.beheld(want)
 	}
 	c.looks = true
