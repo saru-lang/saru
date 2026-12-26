@@ -77,17 +77,8 @@ func (s *search) lemmaRound() (bool, *result) {
 			return true, r
 		}
 	}
-	for _, id := range s.alls[:len(s.alls):len(s.alls)] {
-		f := s.scope[id]
-		for _, c := range s.candidates(f, terms) {
-			if s.deep(c.gen) {
-				continue
-			}
-			name := fmt.Sprintf("all:%d:%d", f.Key(), c.t.Key())
-			if r := try(name, c.gen+1, &kernel.Step{Rule: kernel.Inst, Hyps: []int{id}, Terms: []*kernel.Term{c.t}}); r != nil {
-				return true, r
-			}
-		}
+	if r := s.instances(terms, s.candidates, try); r != nil {
+		return true, r
 	}
 	if added {
 		return true, nil
@@ -106,7 +97,29 @@ func (s *search) lemmaRound() (bool, *result) {
 	if r := s.products(try); r != nil || added {
 		return true, r
 	}
+	if s.thorough {
+		if r := s.instances(terms, s.replaced, try); r != nil || added {
+			return true, r
+		}
+	}
 	return false, nil
+}
+
+// instances says what is known of all for those that find names.
+func (s *search) instances(terms []known, find func(all *kernel.Term, terms []known) []known, try maker) *result {
+	for _, id := range s.alls[:len(s.alls):len(s.alls)] {
+		f := s.scope[id]
+		for _, c := range find(f, terms) {
+			if s.deep(c.gen) {
+				continue
+			}
+			name := fmt.Sprintf("all:%d:%d", f.Key(), c.t.Key())
+			if r := try(name, c.gen+1, &kernel.Step{Rule: kernel.Inst, Hyps: []int{id}, Terms: []*kernel.Term{c.t}}); r != nil {
+				return r
+			}
+		}
+	}
+	return nil
 }
 
 // guess offers that terms are equal if their arguments are. Each offer makes
@@ -537,7 +550,9 @@ func (s *search) candidates(all *kernel.Term, terms []known) []known {
 				offer(s.match(p, k.t, bound), k.gen)
 			}
 			if s.thorough && p.Op == kernel.OpAt && p.Args[0].Closed() {
-				s.elements(p.Args[0], terms, func(at *kernel.Term, gen int) { offer(s.solve(p.Args[1], at, bound), gen) })
+				see := func(at *kernel.Term, gen int) { offer(s.solve(p.Args[1], at, bound), gen) }
+				s.elements(p.Args[0], terms, see)
+				s.places(p.Args[0], terms, see)
 			}
 		}
 		for _, a := range p.Args {
@@ -548,49 +563,83 @@ func (s *search) candidates(all *kernel.Term, terms []known) []known {
 	return out
 }
 
-// elements names places in a list that is made from others: where an element was
-// added or replaced, and where the elements in play of the lists that it is made
-// from are in it. l[i] is l[a:b][i - a], so a claim about the elements of a part
-// that has a name meets one that is said of the whole list.
+// places names those places in a part of a list where elements in play of the
+// whole list are: l[i] is l[a:b][i - a]. A claim about the elements of a part is
+// said of the whole list where the part is written out, and of the part where it
+// has a name, so that both forms meet.
+func (s *search) places(list *kernel.Term, terms []known, see func(at *kernel.Term, gen int)) {
+	for _, m := range s.eq.group(s.eq.rootOf(list)) {
+		if m.Op != kernel.OpSlice || s.whole(m) {
+			continue
+		}
+		s.looks += len(terms)
+		for _, k := range terms {
+			if k.t.Op == kernel.OpAt && s.eq.find(k.t.Args[0]) == s.eq.find(m.Args[0]) {
+				see(simplify(kernel.Sub(k.t.Args[1], m.Args[1])), k.gen)
+			}
+		}
+	}
+}
+
+// elements names places in a joined list: its last element, and where the
+// elements in play of its two parts are.
 func (s *search) elements(list *kernel.Term, terms []known, see func(at *kernel.Term, gen int)) {
 	for _, m := range s.eq.group(s.eq.rootOf(list)) {
-		switch m.Op {
-		case kernel.OpPush:
-			see(kernel.Len(m.Args[0]), 0)
-			s.inPlay(m.Args[0], terms, see)
-		case kernel.OpConcat:
-			s.inPlay(m.Args[0], terms, see)
-			s.inPlay(m.Args[1], terms, func(at *kernel.Term, gen int) {
-				see(simplify(kernel.Add(kernel.Len(m.Args[0]), at)), gen)
-			})
-		case kernel.OpSlice:
-			if s.whole(m) {
+		if m.Op != kernel.OpPush && m.Op != kernel.OpConcat {
+			continue
+		}
+		size := kernel.Len(m.Args[0])
+		if m.Op == kernel.OpPush {
+			see(size, 0)
+		}
+		for _, k := range terms {
+			if k.t.Op != kernel.OpAt {
 				continue
 			}
-			moved := func(at *kernel.Term, gen int) { see(simplify(kernel.Sub(at, m.Args[1])), gen) }
-			s.inPlay(m.Args[0], terms, moved)
-			s.replaced(m.Args[0], terms, moved)
+			if s.eq.find(k.t.Args[0]) == s.eq.find(m.Args[0]) {
+				see(k.t.Args[1], k.gen)
+			}
+			if m.Op == kernel.OpConcat && s.eq.find(k.t.Args[0]) == s.eq.find(m.Args[1]) {
+				see(simplify(kernel.Add(size, k.t.Args[1])), k.gen)
+			}
 		}
 	}
-	s.replaced(list, terms, see)
 }
 
-// replaced names the places in a list of which one element was replaced.
-func (s *search) replaced(list *kernel.Term, terms []known, see func(at *kernel.Term, gen int)) {
+// replaced names the places in a list of which an element was replaced: that one,
+// and where elements in play of the list before are. The list can be a part of one
+// that was changed so. In long functions lists are changed many times, so this
+// leads away from other proofs and is for when nothing else is left.
+func (s *search) replaced(all *kernel.Term, terms []known) []known {
+	bound := all.Args[0].Name
+	var out []known
+	for _, p := range readsOf(all.Args[1], bound, nil) {
+		see := func(at *kernel.Term, gen int) {
+			if w := s.solve(p.Args[1], at, bound); w != nil {
+				out = append(out, known{w, gen})
+			}
+		}
+		s.changes(p.Args[0], terms, see)
+		for _, m := range s.eq.group(s.eq.rootOf(p.Args[0])) {
+			if m.Op == kernel.OpSlice && !s.whole(m) {
+				s.changes(m.Args[0], terms, func(at *kernel.Term, gen int) { see(simplify(kernel.Sub(at, m.Args[1])), gen) })
+			}
+		}
+	}
+	return out
+}
+
+func (s *search) changes(list *kernel.Term, terms []known, see func(at *kernel.Term, gen int)) {
 	for _, m := range s.eq.group(s.eq.rootOf(list)) {
-		if m.Op == kernel.OpSet {
-			see(m.Args[1], 0)
-			s.inPlay(m.Args[0], terms, see)
+		if m.Op != kernel.OpSet {
+			continue
 		}
-	}
-}
-
-// inPlay names the places of the elements of a list that are in play.
-func (s *search) inPlay(list *kernel.Term, terms []known, see func(at *kernel.Term, gen int)) {
-	s.looks += len(terms)
-	for _, k := range terms {
-		if k.t.Op == kernel.OpAt && s.eq.find(k.t.Args[0]) == s.eq.find(list) {
-			see(k.t.Args[1], k.gen)
+		see(m.Args[1], 0)
+		s.looks += len(terms)
+		for _, k := range terms {
+			if k.t.Op == kernel.OpAt && s.eq.find(k.t.Args[0]) == s.eq.find(m.Args[0]) {
+				see(k.t.Args[1], k.gen)
+			}
 		}
 	}
 }
