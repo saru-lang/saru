@@ -255,7 +255,7 @@ func (p *parser) not() *core.Expr {
 			signs = append(signs, p.at)
 			p.next()
 			some := node(core.Any, t.pos)
-			some.Name = "each'0"
+			some.Name = member
 			if t.text == "not" {
 				p.next()
 			}
@@ -520,6 +520,8 @@ func (p *parser) primary() *core.Expr {
 			}
 		})
 		return e
+	case "{":
+		return p.braces(t)
 	case "true", "false":
 		return named(core.Truth, map[string]string{"true": "True", "false": "False"}[t.text])
 	case "fn":
@@ -562,6 +564,7 @@ func (p *parser) primary() *core.Expr {
 	}
 	p.inCode(t)
 	p.valued(t)
+	p.needsTable(t)
 	targs := p.typeArgs(t.text)
 	if p.is("(") && !p.peek().newline {
 		if t.text == latestType {

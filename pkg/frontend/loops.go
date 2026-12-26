@@ -3,20 +3,21 @@ package frontend
 import (
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/saru-lang/saru/pkg/core"
 )
 
-// over reads "for x in xs" and "for i, x in xs". What xs is, a list or the end
-// of a channel, is known when it is checked.
+// over reads "for x in xs", "for i, x in xs" and "for i, k, v in xs". What xs is, a
+// list, a Map, a Set or the end of a channel, is known when it is checked.
 func (p *parser) over(s *core.Stmt, of int, names ...token) []*core.Stmt {
 	s.Kind, s.Expr = core.For, p.expr()
 	a := &core.Arm{Pos: names[0].pos}
 	for _, n := range names {
+		if n.text != unwanted && slices.Contains(a.Binds, n.text) {
+			core.Fail(n.pos, "duplicate", "%s is already in scope", n.text)
+		}
 		a.Binds = append(a.Binds, n.text)
-	}
-	if len(names) == 2 && names[0].text == names[1].text && names[0].text != unwanted {
-		core.Fail(names[1].pos, "duplicate", "%s is already in scope", names[1].text)
 	}
 	p.loop(s, of, names...)
 	if s.Decreases != nil {
@@ -56,7 +57,13 @@ func (c *checker) loopOver(s *core.Stmt) {
 		panic(bad)
 	}
 	of := seenAs(t)
+	table, _ := c.table(of)
+	if table != mapType {
+		noTable(s.Arms[0])
+	}
 	switch {
+	case table != "":
+		c.overTable(s, table)
 	case of.IsSeq():
 		c.overList(s, of)
 	case isString(of):
@@ -64,7 +71,7 @@ func (c *checker) loopOver(s *core.Stmt) {
 	case of.Kind == core.Receiver, of.Kind == core.Named && c.made[of.Name].of != nil && c.methodOf(c.made[of.Name].of, receives) != nil:
 		c.overChannel(s)
 	default:
-		core.Fail(s.Expr.Pos, "type", "for goes over range(...), a list, a string or what a Receiver gives, and this is %s", t)
+		core.Fail(s.Expr.Pos, "type", "for goes over range(...), a list, a Map, a Set, a string or what a Receiver gives, and this is %s", t)
 	}
 }
 
@@ -140,21 +147,29 @@ func (c *checker) overList(s *core.Stmt, t *core.Type) {
 		show.Shows = true
 		s.Then = append([]*core.Stmt{show}, s.Then...)
 	}
-	s.Then = stepped(s.Then, func() *core.Stmt {
-		return &core.Stmt{Kind: core.Assign, Pos: x.Pos, Place: v(i), Expr: node(core.Add, x.Pos, v(i), number(x.Pos, 1))}
-	})
 	loop := *s
 	*s = core.Stmt{Kind: core.Block, Pos: s.Pos}
-	loop.Kind, loop.Arms = core.While, nil
-	loop.Expr = node(core.Lt, pos, v(i), v(end))
-	loop.Invariants = append([]*core.Expr{
-		node(core.Le, pos, number(pos, 0), v(i)), node(core.Le, pos, v(i), v(end)),
-	}, loop.Invariants...)
-	loop.Decreases = []*core.Expr{node(core.Sub, pos, v(end), v(i))}
+	c.places(&loop, i, end)
 	word := kind(core.I64)
 	out = append(out, over, let(i, true, word, number(pos, 0)), let(end, false, word, node(core.Len, pos, v(list))), &loop)
 	s.Then = out
 	c.stmt(s)
+}
+
+// places makes s, a loop over what has places, a while in which the variable i goes
+// from 0 up to end.
+func (c *checker) places(s *core.Stmt, i, end string) {
+	pos, at := s.Expr.Pos, s.Arms[0].Pos
+	v := func(name string) *core.Expr { return variableAt(pos, name) }
+	s.Then = stepped(s.Then, func() *core.Stmt {
+		return &core.Stmt{Kind: core.Assign, Pos: at, Place: v(i), Expr: node(core.Add, at, v(i), number(at, 1))}
+	})
+	s.Kind, s.Arms = core.While, nil
+	s.Expr = node(core.Lt, pos, v(i), v(end))
+	s.Invariants = append([]*core.Expr{
+		node(core.Le, pos, number(pos, 0), v(i)), node(core.Le, pos, v(i), v(end)),
+	}, s.Invariants...)
+	s.Decreases = []*core.Expr{node(core.Sub, pos, v(end), v(i))}
 }
 
 // shows gives an element of a list if it is a number or a truth, and otherwise

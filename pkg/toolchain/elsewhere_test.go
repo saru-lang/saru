@@ -138,7 +138,7 @@ use std::bufio
 use std::compress::gzip
 use std::container::heap
 use std::container::list
-use std::container::set
+use std::set
 use std::container::tree
 use std::encoding::json::jsontext
 use std::errors
@@ -215,13 +215,13 @@ fn queues():
     assert r.n == 3
 
 fn maps():
-    mut m: map.Map[bytes, things.Rank] = map.Map[bytes, things.Rank].new()
+    mut m: Map[bytes, things.Rank] = Map[bytes, things.Rank].new()
     m.put("x", things.Rank.of(3))
     assert len(m) == 1
 
 fn mapsOfMaps():
-    mut mm: map.Map[int, map.Map[int, things.Rank]] = map.Map[int, map.Map[int, things.Rank]].new()
-    mm.put(2, map.Map[int, things.Rank].new())
+    mut mm: Map[int, Map[int, things.Rank]] = Map[int, Map[int, things.Rank]].new()
+    mm.put(2, Map[int, things.Rank].new())
     assert len(mm) == 1
 
 fn single() -> int:

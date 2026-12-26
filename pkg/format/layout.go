@@ -81,7 +81,7 @@ func number(s string) string {
 func spaced(a, b frontend.Word) bool {
 	sign := func(w frontend.Word, any string) bool { return w.Kind == 's' && strings.Contains(any, w.Text) }
 	switch {
-	case b.Tight || sign(a, "([.") || sign(b, ")],:."):
+	case b.Tight || sign(a, "([{.") || sign(b, ")]},:."):
 		return false
 	case sign(b, "(["):
 		return b.Apart

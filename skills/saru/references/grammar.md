@@ -70,6 +70,8 @@ type       = "int" | "u8" | "u16" | "u32" | "u64" | "bool" | "f64" | "bytes" | "
 gives      = type | "(" gives { "," gives } ")"
 ```
 
+`Map` and `Set` are types too, and no other name can be one of these.
+
 Behind an arrow, the types that `Option` and `Result` have in brackets are `gives` too.
 
 An `impl` is that of a function if a bracket `(` follows its name and generics, and that of a type otherwise. Only an `impl` and a function that an interface asks for or already promises may end without a block. `spec.sa` has no `impl`, `proof` or `lemma`, and no `take`, `view`, `from` or size of a number. The standard library also has functions that the system does, which begin with `extern`, and an `impl` of `int`, `List[T: NAME]` and the like, or of a type of another module, which gives them what an interface asks for.
@@ -84,7 +86,7 @@ statement  = [ "mut" ] NAME [ ":" type ] "=" expr
            | "if" expr BLOCK(statement) { "elif" expr BLOCK(statement) } [ "else" BLOCK(statement) ]
            | "match" [ "take" ] expr BLOCK(case)
            | "while" expr BLOCK(loop)
-           | "for" NAME [ "," NAME ] "in" ( expr | "range" "(" expr [ "," expr ] ")" ) BLOCK(loop)
+           | "for" NAME [ "," NAME [ "," NAME ] ] "in" ( expr | "range" "(" expr [ "," expr ] ")" ) BLOCK(loop)
            | "return" [ expr ] | "break" | "continue" | "pass"
            | "assert" expr [ BLOCK(statement) ]
            | "proof" BLOCK(statement)
@@ -96,7 +98,7 @@ shape      = NAME | "_" | path [ "(" LIST( pattern ) ")" ] | "(" pattern { "," p
 place      = expr that ends in a name, a field or an index
 ```
 
-Behind `=` and `return` a `match` may stand in the place of `expr`, where each case has one `expr` that it gives. Behind `=`, a case may have `"return" [ expr ]` instead.
+Three names behind `for` are the place, the key and the value of a `Map`. Behind `=` and `return` a `match` may stand in the place of `expr`, where each case has one `expr` that it gives. Behind `=`, a case may have `"return" [ expr ]` instead.
 
 ## Expressions
 
@@ -123,6 +125,7 @@ From what binds least to what binds most:
 primary    = NUMBER | FLOAT | TEXT | FORMAT | CHAR | "true" | "false" | "(" expr { "," expr } ")"
            | path [ types ] [ arguments ]
            | "[" LIST( expr ) "]" | "[" expr each "]"
+           | "{" expr ":" expr { "," expr ":" expr } [ "," ] "}" | "{" expr { "," expr } [ "," ] "}"
            | ( "all" | "any" | "sum" ) "(" expr each ")"
            | "len" "(" expr ")" | "old" "(" NAME ")" | "f64" [ "." NAME ] "(" LIST( expr ) ")"
            | "fn" "(" LIST( NAME ) ")" "=" expr
@@ -132,4 +135,4 @@ arguments  = "(" LIST( [ NAME "=" ] expr ) ")"
 try        = "try" expr [ "else" [ NAME ":" ] expr ]
 ```
 
-`all(p(n) for n in int)` speaks of every whole number, so only promises and proofs can say it.
+Braces with a colon are a `Map`, and those without one a `Set`. `all(p(n) for n in int)` speaks of every whole number, so only promises and proofs can say it.

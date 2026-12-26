@@ -20,9 +20,17 @@ func TestRenewed(t *testing.T) {
 			`x = f"float {{Bytes}} \{ {g(f"{float.trunc(y)}", "Bytes")} {'"'}{z}"` + "\n",
 			`x = f"float {{Bytes}} \{ {g(f"{f64.trunc(y)}", "Bytes")} {'"'}{z}"` + "\n",
 		},
+		"tables": {
+			"use std::map\nuse std.container.set\nfn f(a: map.Map[int, set.Set[int]]) -> bytes:\n    return f\"{len(map.Map[int, int].new())} map.Map\"\n",
+			"use std::map\nuse std::set\nfn f(a: Map[int, Set[int]]) -> bytes:\n    return f\"{len(Map[int, int].new())} map.Map\"\n",
+		},
+		"tables by other names": {
+			"use std::map as tables\nuse std::container::set as sets\nuse my::set\nx = tables.Map[int, sets.Set[int]].new() + set.Set.new() + tables.found\n",
+			"use std::map as tables\nuse std::set as sets\nuse my::set\nx = Map[int, Set[int]].new() + set.Set.new() + tables.found\n",
+		},
 		"what only looks like it": {
-			"# a float\nx = \"Bytes\" + s.floatOf + strings.trim(floats)\nused.a.b\n",
-			"# a float\nx = \"Bytes\" + s.floatOf + strings.trim(floats)\nused.a.b\n",
+			"# a float\nx = \"Bytes\" + s.floatOf + strings.trim(floats) + a.map.Map + map.Mapped\nused.a.b\n",
+			"# a float\nx = \"Bytes\" + s.floatOf + strings.trim(floats) + a.map.Map + map.Mapped\nused.a.b\n",
 		},
 		"new forms":                  {"use std::a\nx: f64 = y[1:]\n", "use std::a\nx: f64 = y[1:]\n"},
 		"words that nobody can read": {"use std.a\nx = \"\n", "use std.a\nx = \"\n"},
@@ -47,6 +55,7 @@ func TestOldFormsAreRefused(t *testing.T) {
 	for src, want := range map[string]string{
 		"use std.strings\n":                                            "write use std::strings; saru fmt",
 		"use std.html.template as pages\n":                             "write use std::html::template as pages; saru fmt",
+		"use std::container::set\n":                                    "the module std::container::set is std::set now; saru fmt",
 		"use std::net.http\n":                                          "write use std::net::http; saru fmt",
 		"fn f(x: float) -> int:\n    return 1\n":                       `found "float"; write f64`,
 		"fn f(x: Bytes) -> int:\n    return 1\n":                       `found "Bytes"; write bytes`,

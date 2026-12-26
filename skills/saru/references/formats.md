@@ -38,7 +38,7 @@ This text is a `Config`:
 `json.decode[List[Server]](text)` and `json.encode(servers)` work without a type for the whole, and so do `int`, `bool`, `f64`, `string`, `bytes`, `time.Time`, `time.Duration`, an `Option`, which is `null` if it is `None`, and lists of all these. They also stand for a type parameter, as in `Page[int]`.
 
 - `u8`, `u16` and `u32`, and lists of the last two, have to be fields, as in `type Ports(all: List[u16]) implements json.Coded`.
-- A `map.Map` is not `Coded`. The members of an object whose names are not known come with a `json.Value`.
+- A `Map` is not `Coded`. The members of an object whose names are not known come with a `json.Value`.
 - The other formats hold types that a program declares. The rows, options and elements that they consist of need the names of fields.
 
 ## What no format can hold

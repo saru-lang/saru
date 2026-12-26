@@ -41,7 +41,7 @@ func (p *parser) fresh() token {
 	if t.text == "self" || t.text == selfType {
 		core.Fail(t.pos, "syntax", "%s is the value or the type that a method belongs to, so nothing else can have this name", t.text)
 	}
-	if owned[t.text] && !p.src.language {
+	if owned[t.text] && !p.src.language || !p.src.mayDeclare(t.text) {
 		core.Fail(t.pos, "reserved", "%s belongs to the language and means the same everywhere, so nothing else can have this name", t.text)
 	}
 	return t

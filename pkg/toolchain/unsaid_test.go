@@ -220,15 +220,15 @@ proof light(a: Mark):
 `, "type"},
 		{"a map", `
 use std::map
-fn some(m: map.Map[int, int]) -> int:
+fn some(m: Map[int, int]) -> int:
     ensure result >= 0
-law same(m: map.Map[int, int]):
+law same(m: Map[int, int]):
     ensure some(m) == some(m)
 `, `
 use std::map
-impl some(m: map.Map[int, int]) -> int:
+impl some(m: Map[int, int]) -> int:
     return 0
-proof same(m: map.Map[int, int]):
+proof same(m: Map[int, int]):
     pass
 `, "type"},
 		{"chance", `

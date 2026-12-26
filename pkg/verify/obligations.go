@@ -328,10 +328,11 @@ func (g *gen) defs(ds []*core.Def) {
 }
 
 // sound says that what always holds of the types of the parameters does. A check
-// may count on that, except on what is said with defs that come later.
+// may count on that, except on what is said with defs that come later. For a
+// parameter of any type it does not, because it was proved without knowing the type.
 func (g *gen) sound(d *core.Def, at env, known *kernel.Env) (out []*kernel.Term) {
 	for _, p := range d.Params {
-		if p.Type.Kind != core.Named || len(g.prog.Type(p.Type.Name).Always) == 0 {
+		if p.Free || p.Type.Kind != core.Named || len(g.prog.Type(p.Type.Name).Always) == 0 {
 			continue
 		}
 		for _, f := range g.always(at[p.Name], p.Type) {
@@ -466,11 +467,15 @@ type contract struct {
 func (g *gen) requires(f *core.Fn, in env) []contract {
 	var out []contract
 	es, at := f.Requires, in
+	what := "the precondition of " + f.Name
+	if f.Asks != "" {
+		what = f.Asks
+	}
 	if f.Implements != nil {
 		es, at = f.Implements.Requires, g.specInputs(f, in)
 	}
 	for _, e := range es {
-		out = append(out, contract{e.Pos, "the precondition of " + f.Name, g.meaning(e, at)})
+		out = append(out, contract{e.Pos, what, g.meaning(e, at)})
 	}
 	return out
 }

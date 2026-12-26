@@ -54,6 +54,7 @@ func (c *checker) spot(e *core.Expr) *core.Expr {
 		e.Args[0] = c.place(c.bytesOf(e.Args[0]))
 		if !e.Args[0].Type.IsSeq() {
 			noPositions(e.Pos, e.Args[0].Type, "positions")
+			c.noElements(e.Pos, e.Args[0].Type)
 			core.Fail(e.Pos, "type", "%s has no elements", e.Args[0].Type)
 		}
 		e.Args[1] = c.value(e.Args[1], word64)
@@ -217,6 +218,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		e.Args[0] = c.place(c.bytesOf(e.Args[0]))
 		if !e.Args[0].Type.IsSeq() {
 			noPositions(e.Pos, e.Args[0].Type, "positions")
+			c.noElements(e.Pos, e.Args[0].Type)
 			core.Fail(e.Pos, "type", "%s has no elements", e.Args[0].Type)
 		}
 		still(e.Pos, e.Args[0].Type)
@@ -362,6 +364,10 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 	case core.Len:
 		arity(e, 1)
 		e.Args[0] = c.look(c.bytesOf(e.Args[0]))
+		if name, _ := c.table(e.Args[0].Type); name != "" {
+			e.Kind, e.Name = core.Method, "len"
+			return c.fit(c.value(e, nil), want)
+		}
 		if !e.Args[0].Type.IsSeq() {
 			noPositions(e.Pos, e.Args[0].Type, "len")
 			core.Fail(e.Pos, "type", "%s has no length", e.Args[0].Type)
@@ -417,7 +423,12 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		c.call(e, want, top)
 	case core.Builtin:
 		c.builtin(e, top)
+	case core.Table:
+		return c.fit(c.writtenTable(e, of, true), want)
 	case core.All, core.Any, core.Each:
+		if x := c.hasIn(e); x != nil {
+			return c.fit(c.value(x, nil), want)
+		}
 		e = c.goesOver(e, want)
 	case core.Total:
 		core.Fail(e.Pos, "ghost", "sum adds numbers without bound, so it belongs in promises and proofs; code adds them in a loop, where each step has to fit")

@@ -41,7 +41,7 @@ fn key(n: int) -> Key:
     return Nested(Several([Nested(Number(k))]))
 
 impl f(n: int) -> int:
-    mut seen = map.Map[Key, int].new()
+    mut seen = Map[Key, int].new()
     for i in range(1000):
         invariant true
         seen.put(key(i), i)

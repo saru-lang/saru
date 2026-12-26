@@ -85,7 +85,7 @@ func (m *module) full(name string) string {
 	if other := m.seen[of]; other != nil && rest != "" {
 		return other.full(rest) // a method that this module gives a type of that one
 	}
-	if m.path == "" || of == listWord || builtinTypes[of] != nil || owned[of] || textTypes[of] || strings.HasPrefix(name, "fn(") || strings.HasPrefix(name, hidden("")) {
+	if m.path == "" || of == listWord || builtinTypes[of] != nil || owned[of] || textTypes[of] || tableOf(of) != "" || strings.HasPrefix(name, "fn(") || strings.HasPrefix(name, hidden("")) {
 		return name
 	}
 	return m.prefix + "." + name
@@ -96,6 +96,7 @@ func (m *module) full(name string) string {
 func (c *checker) absolute(name string) string {
 	if of, rest, ok := strings.Cut(name, "."); ok {
 		if m, ok := c.at.mod.seen[of]; ok {
+			c.oldTable(m, rest)
 			c.shown(m, rest)
 			return m.full(rest)
 		}
@@ -103,6 +104,12 @@ func (c *checker) absolute(name string) string {
 	if of, rest, ok := strings.Cut(name, "."); ok && textTypes[of] {
 		if m := c.mods[stringPath]; m != nil && !m.open[name] {
 			c.shown(m, rest)
+		}
+		return name
+	}
+	if path := tables[tableOf(name)]; path != "" {
+		if m := c.mods[path]; m != nil && strings.Contains(name, ".") {
+			c.shown(m, name)
 		}
 		return name
 	}
@@ -598,7 +605,7 @@ func (c *checker) unify(at context, t, found *core.Type, solved map[string]*core
 			}
 			return
 		}
-		if u := c.unnamed(at, t); u != t {
+		if u := c.unnamed(at, t); u != t && !c.storesAs(at, t, seenAs(found)) {
 			c.unify(at, u, found, solved)
 			return
 		}
@@ -627,6 +634,14 @@ func (c *checker) unify(at context, t, found *core.Type, solved map[string]*core
 	if t.Elem != nil && found.Elem != nil {
 		c.unifyElement(t, found, solved, func() { c.unify(at, t.Elem, found.Elem, solved) })
 	}
+}
+
+// storesAs says that found is how a value of type t, which is another name, is stored.
+func (c *checker) storesAs(at context, t, found *core.Type) (is bool) {
+	if m := c.made[found.Name]; found.Kind == core.Named && m.of != nil {
+		c.in(at, func() { is = m.of.name == c.absolute(t.Name)+stored })
+	}
+	return is
 }
 
 // solve finds the type arguments of a call: those written, then what the

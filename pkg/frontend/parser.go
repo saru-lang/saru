@@ -190,6 +190,7 @@ type module struct {
 	seen       map[string]*module    // what uses names
 	embedded   map[string]bool       // the paths whose files the module has
 	hasText    bool                  // whether it declares string and char, as far as its form tells
+	form       bool                  // whether only its form is looked at
 	language   bool                  // whether it declares what belongs to the language
 }
 
@@ -334,6 +335,7 @@ func (p *parser) path() token {
 	if t.text == latestType {
 		p.src.uses[coroutinesUse] = token{text: coroutinesPath, pos: t.pos}
 	}
+	p.needsTable(t)
 	if p.is(".") {
 		p.next()
 		t.text += "." + p.name().text
@@ -683,6 +685,9 @@ func (p *parser) use() {
 		as = " as " + short
 	} else if t.text == stringPath {
 		core.Fail(t.pos, "syntax", "string is a type, so its module needs another name here: use std::string as texts")
+	}
+	if now := moved[t.text]; now != "" {
+		core.Fail(t.pos, "syntax", "the module %s is %s now; saru fmt changes it by itself", usePath(t.text), usePath(now))
 	}
 	if dotted {
 		core.Fail(t.pos, "syntax", "write use %s%s; saru fmt does it by itself", usePath(t.text), as)
@@ -1836,10 +1841,16 @@ func (p *parser) loop(s *core.Stmt, of int, known ...token) {
 // counted rewrites a for loop over numbers as a while loop that knows its own bounds.
 func (p *parser) counted(s *core.Stmt, of int) []*core.Stmt {
 	i := p.fresh()
-	if p.accept(",") {
-		x := p.fresh()
+	if p.is(",") {
+		names := []token{i}
+		for p.accept(",") {
+			names = append(names, p.fresh())
+		}
+		if len(names) > 3 {
+			core.Fail(names[3].pos, "syntax", "for gives three names at most: the place, the key and the value in a Map")
+		}
 		p.expect("in")
-		return p.over(s, of, i, x)
+		return p.over(s, of, names...)
 	}
 	p.expect("in")
 	if !p.accept("range") {

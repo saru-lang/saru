@@ -132,9 +132,9 @@ impl Line:
 interface Lined by Line:
     fn line(self) -> Line
 
-type Set(on: bool) implements Lined
+type Lamp(on: bool) implements Lined
 
-fn on(s: Set) -> bool:
+fn on(s: Lamp) -> bool:
     ensure true
     return s.line().text == "+"`,
 	} {

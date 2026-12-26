@@ -169,6 +169,33 @@ fn parsed(line: bytes) -> Option[string]:       # what comes from outside is byt
 - `s.split(", ")`, `string.join(parts, ", ")`, `s.cut(":")` with what is `before` and `after`, `s.replace(a, b)`, `s.trim()`, `trimPrefix`, `trimSuffix`, `toLower` and `toUpper` give strings, so nothing is left to show. Questions such as `strings.contains(s, "x")` are those of `std::strings`, which take a string as `bytes`. `strconv.quote(b)` shows any `bytes` as text, with `\xff` for what is none.
 - Promises know a string by `s.bytes`. That these are valid is known wherever code has the string. With `use std::string as texts`, `texts.isText(b)` says it of any `bytes`, and where that is proved, `string.ofValid(b)` makes a string without a test, as `char.ofValid(n)` does where `utf8.isChar(n)` is. A `law` for all strings that needs it says `require texts.isText(s.bytes)`. The laws about it, such as `texts.joinedIsText(a, b)`, are in that module.
 
+## Maps and sets
+
+`Map[K, V]` and `Set[T]` need no `use` line:
+
+```python
+fn ageOf(ages: Map[string, int], name: string) -> int:
+    ensure result == (ages.get(name, 0) if name in ages else -1)
+
+impl listed(ages: Map[string, int]) -> string:
+    mut out: string = ""
+    for name, age in ages:
+        out.append(f"{name}: {age}\n")
+    return out
+
+ages = {"ann": 30, "bob": 25}
+seen = {1, 2, 3}
+mut counts: Map[bytes, int] = Map.new()
+```
+
+- `{}` could be either, so the empty ones are `Map.new()` and `Set.new()`. Their types come from the place, or stand in brackets: `Set[int].new()`.
+- No key can be there twice in braces. Where a key is no literal, that has to be proved, as `a != b` for `{a: 1, b: 2}`. Where it cannot be known, use `put`. A key or a value is moved in, as into a list, so one that is only lent needs `clone()`.
+- `k in m`, `x in s` and `len(m)` work in code and in promises. There is no `m[k]`, because `k` may be missing: `m.get(k, missing)` says what it gives then, and `m.find(k)` gives an `Option` of its place.
+- `m.put(k, v)` and `m.remove(k)` change a `mut` map. In promises they give the map as it is then: `ensure m == old(m).put(k, v)`. `s.add(x)` and `s.remove(x)` say whether something changed. `saru doc DIR std::map` has the rest.
+- A loop goes in the order in which the keys were first put, but `remove` puts the last one in the place of the one that goes. `for i, k, v in m` and `for i, x in s` have the place too, which invariants need, as in `invariant all(e.value <= most for e in m[:i])`. The map cannot change in the loop.
+- To promises, a `Map` is the list of its entries, each with `key` and `value`, and a `Set` the list of its values. `==` asks for the same order too, and `m.isSame(b)` compares the entries alone.
+- `use std::map` and `use std::set` are only for laws and for names such as `map.Entry` and `map.unique`.
+
 ## Code
 
 ```python
@@ -196,7 +223,7 @@ proof joiningAdds(a: List[Account], b: List[Account]):
 
 - An `impl` has the parameters of its `fn`, by the same names. It takes the `require` and `ensure` from there and has to work for all that they allow, so it cannot add a `require`, and where it stores a parameter as `u32`, the promise has a `require` that keeps the number in that range. A `fn` that gives a new version of its input can have an `impl` that returns nothing and changes that parameter, marked `mut`.
 - `name = value` names a value for good, and `mut name = value` makes a variable, which `=`, `+=`, `-=`, `*=`, `//=` and `%=` change. The other statements are `if`, `elif` and `else`, `while` with `decreases` and the loops with `for`, both with `invariant` lines ahead of what they do, `break`, `continue`, `match`, `return`, `pass` and calls.
-- `for i in range(a, b)` counts, `for x in xs` goes over the elements of a list, and `for i, x in xs` has the index too, which the invariants need: `invariant n == count(xs[:i])`. An element is seen in its place and not copied, so the list cannot change in the loop. One that changes it goes over the indexes.
+- `for i in range(a, b)` counts, `for x in xs` goes over the elements of a list, [and of a map or a set](#maps-and-sets), and `for i, x in xs` has the index too, which the invariants need: `invariant n == count(xs[:i])`. An element is seen in its place and not copied, so the list cannot change in the loop. One that changes it goes over the indexes.
 - `x in xs`, `all`, `any` and a list with `for` run as they are written, over a list or a range, and mean what they do in promises. `sum` and `+` for lists belong to promises and proofs: code adds in a loop, where [limits of the parts and of their number](references/proofs.md#ranges-in-loops) show that no sum gets too large, and joins with `append` or `f"{a}{b}"`. Strings have `+` in both.
 - A loop `while true:` needs no `decreases` if it waits in its turns for something outside of the program, another coroutine, or a type that is not known, because nobody can show that this comes. It ends by `break` or `return`. Its `invariant` lines hold as in any loop. `check` names each promised function that may wait in such a loop for ever, because what it promises may then never come. One that surely never returns has to promise `ensure false`.
 - An `int` is stored in 64 bits. Arithmetic must be proved to stay within them, and divisors to be above 0. `//` rounds down and `%` is never negative, so `-7 // 2` is -4 and `-7 % 2` is 1. `bytes` hold `u8`; the other stored sizes are in [numbers](references/numbers.md).

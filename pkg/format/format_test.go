@@ -53,6 +53,13 @@ fn f( x:int,y : int )->int :
 fn f(x: int, y: int) -> int:
     return x + y * -2
 `},
+		"maps and sets": {`
+fn f(k: int) -> bool:
+    return k in { 1,2, } and {"a" : k ,"b":2}.get( "a",0 ) == len( { k:{1} } )
+`, `
+fn f(k: int) -> bool:
+    return k in {1, 2} and {"a": k, "b": 2}.get("a", 0) == len({k: {1}})
+`},
 		"numbers, a trailing comma and a bar at the start": {`
 type T =
     | A
