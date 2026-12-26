@@ -1,0 +1,182 @@
+use std.errors
+use std.os
+use std.outside
+use std.outside.disk
+
+impl add(mut log: Log, record: Bytes, proof before: disk.Disk) -> Result[Nothing, errors.Problem]:
+    mut line: Bytes = []
+    line.reserve(len(record) + 1)
+    line.append(record)
+    line.push('\n')
+    proof:
+        assert line == record + "\n"
+    written = log.file.write(line)
+    if written is Err:
+        log.good = false
+        return written
+    synced = log.file.sync()
+    if synced is Err:
+        log.good = false
+        proof:
+            both(disk.Put(log.file.id, line), disk.Broke(log.file.id))
+        return synced
+    proof:
+        both(disk.Put(log.file.id, line), disk.Synced(log.file.id))
+        disk.logGrows(before, name, log.file.id, line, outside.steps(acts))
+        oneMore(disk.holds(before, name).value, record)
+    return Ok
+
+proof both(a: disk.Step, b: disk.Step):
+    ensure outside.steps([outside.Filed(a), outside.Filed(b)]) == [a, b]
+    outside.stepsJoined([outside.Filed(a)], [outside.Filed(b)])
+    outside.filedOne(a)
+    outside.filedOne(b)
+
+proof oneMore(data: Bytes, record: Bytes):
+    require split(data).rest == "" and not '\n' in record
+    ensure split(data + record + "\n") == Split(split(data).lines + [record], "")
+    restGrows(data, record)
+    all_ = data + record + "\n"
+    assert all_[:len(all_) - 1] == data + record and all_[len(all_) - 1] == '\n'
+
+proof restGrows(data: Bytes, more: Bytes):
+    require not '\n' in more
+    ensure split(data + more) == split(data).with(rest = split(data).rest + more)
+    decreases len(more)
+    n = len(more) - 1
+    if n < 0:
+        assert data + more == data
+    else:
+        restGrows(data, more[:n])
+        all_ = data + more
+        assert all_[:len(all_) - 1] == data + more[:n]
+        assert len(all_) - 1 == len(data) + n
+        assert more[n] in more and all_[len(all_) - 1] == more[n]
+        assert more == more[:n] + [more[n]]
+
+proof survives(
+    log: Log,
+    record: Bytes,
+    before: disk.Disk,
+    done: bool,
+    steps: List[disk.Step],
+    n: int,
+    left: Option[Bytes]
+):
+    id = log.file.id
+    line = record + "\n"
+    old_ = disk.holds(before, name).value
+    disk.keptStays(before, name, None)
+    disk.logKeeps(before, name, id, line, done, steps, n, left)
+    assert left.value == old_ + left.value[len(old_):]
+    linesStay(old_, left.value[len(old_):])
+    if done and n >= len(steps):
+        assert steps[:n] == steps
+        disk.logGrows(before, name, id, line, steps)
+        disk.keptStays(disk.after(before, steps), name, left)
+        oneMore(old_, record)
+        assert old_ + line == old_ + record + "\n"
+
+# More data takes no line away.
+proof linesStay(data: Bytes, more: Bytes):
+    ensure records(data + more)[:len(records(data))] == records(data)
+    ensure len(records(data)) <= len(records(data + more))
+    decreases len(more)
+    n = len(more) - 1
+    if n < 0:
+        assert data + more == data
+    else:
+        linesStay(data, more[:n])
+        all_ = data + more
+        assert all_[:len(all_) - 1] == data + more[:n]
+
+impl start(proof now: disk.Disk) -> Result[Started, errors.Problem]:
+    data = try os.read(name)
+    proof:
+        first = outside.steps(acts)
+        half = acts
+        if disk.explains(now, first):
+            disk.readsHeld(now, name, Ok(data), first)
+            assert disk.holds(now, name) == Some(data)
+        disk.readsKeep(now, name, Ok(data), first)
+        disk.keptStays(now, name, None)
+        mid = disk.after(now, first)
+    file = try os.openEnd(name)
+    proof:
+        opening: disk.Step = disk.Opened(name, disk.AtEnd, file.id)
+        outside.filedOne(opening)
+        outside.stepsJoined(half, [outside.Filed(opening)])
+        disk.logOpens(mid, name, file.id)
+        disk.afterBoth(now, first, [opening])
+        disk.afterMore(now, first, opening)
+        disk.wholeStays(mid, opening)
+        then = acts
+        assert outside.steps(then) == first + [opening]
+        open_ = disk.after(now, outside.steps(then))
+        assert open_ == disk.did(mid, opening) and open_ == disk.after(mid, [opening])
+        assert disk.isWhole(open_) and disk.isLog(open_, name, file.id)
+        assert disk.holds(open_, name) == disk.holds(now, name)
+        assert disk.explains(now, first) or not disk.explains(now, outside.steps(then))
+    mut end = 0
+    mut found: List[Bytes] = []
+    for i in range(len(data)):
+        invariant 0 <= end <= i and acts == then
+        invariant split(data[:i]) == Split(found, data[end:i])
+        proof:
+            assert data[end:i] + [data[i]] == data[end:i + 1]
+            splitMore(data, i)
+        if data[i] == '\n':
+            found.push(data[end:i].own())
+            end = i + 1
+    proof:
+        assert data[:len(data)] == data and split(data) == Split(found, data[end:])
+    if end < len(data):
+        # The power failed before all of the last record was there.
+        try file.truncate(end)
+        try file.sync()
+        proof:
+            both(disk.Resized(file.id, end), disk.Synced(file.id))
+            both_ = [outside.Filed(disk.Resized(file.id, end)), outside.Filed(disk.Synced(file.id))]
+            assert acts == then + both_
+            last = outside.steps(both_)
+            outside.stepsJoined(then, both_)
+            disk.afterBoth(now, outside.steps(then), last)
+            assert outside.steps(acts) == outside.steps(then) + last
+            assert disk.after(now, outside.steps(acts)) == disk.after(open_, last)
+            if disk.explains(now, outside.steps(acts)):
+                assert disk.explains(now, outside.steps(then)) and disk.explains(now, first)
+                assert disk.holds(open_, name) == Some(data)
+                disk.logCut(open_, name, file.id, end)
+                cutLines(data)
+                assert len(split(data).rest) == len(data) - end
+                assert last == [disk.Resized(file.id, end), disk.Synced(file.id)]
+                assert disk.holds(disk.after(open_, last), name) == Some(data[:end])
+                assert split(data[:end]) == Split(found, "")
+                assert isOpen(Log(file, true), disk.after(open_, last))
+    return Ok(Started(Log(file, true), found))
+
+proof splitMore(data: Bytes, i: int):
+    require 0 <= i < len(data)
+    ensure split(data[:i + 1])
+        == (
+            Split(split(data[:i]).lines + [split(data[:i]).rest], "")
+                if data[i] == '\n'
+                else split(data[:i]).with(rest = split(data[:i]).rest + [data[i]])
+        )
+    more = data[:i + 1]
+    assert len(more) == i + 1 and more[:i] == data[:i] and more[i] == data[i]
+
+# Without its last line, which has no end, data has the same records.
+proof cutLines(data: Bytes):
+    ensure split(data[:len(data) - len(split(data).rest)]) == Split(records(data), "")
+    ensure len(split(data).rest) <= len(data)
+    decreases len(data)
+    n = len(data) - 1
+    if n >= 0:
+        cutLines(data[:n])
+        if data[n] == '\n':
+            assert data[:len(data) - 0] == data
+        else:
+            k = len(split(data[:n]).rest)
+            assert len(split(data).rest) == k + 1
+            assert data[:n][:n - k] == data[:n - k]

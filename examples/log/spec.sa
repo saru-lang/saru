@@ -1,0 +1,81 @@
+# A log in a file. A record that was accepted is there from then on, also after a loss
+# of power, whenever that comes.
+#
+# The disk that these promises speak of exists only in proofs, and
+# std/outside/disk/spec.sa says what it takes for granted.
+
+use std.errors
+use std.os
+use std.outside
+use std.outside.disk
+
+const name = "log"
+
+# A log that is open. Once a record could not be added, good is false, and the log has to
+# be opened again.
+type Log(file: os.File, good: bool)
+
+type Split(lines: List[Bytes], rest: Bytes)
+
+type Started(log: Log, records: List[Bytes])
+
+# Adds a record, which is one line. When this gives Ok, the disk has it.
+fn add(mut log: Log, record: Bytes, proof before: disk.Disk) -> Result[Nothing, errors.Problem]:
+    require isOpen(log, before) and not '\n' in record
+    ensure result is Ok or errors.possible(result.why)
+    ensure outside.areFiled(acts)
+        and disk.commits(log.file.id, record + "\n", result is Ok, outside.steps(acts))
+    ensure result is Err or isOpen(log, disk.after(before, outside.steps(acts)))
+
+# Whether a disk has all of the log, and what is written next begins a line there.
+fn isOpen(log: Log, now: disk.Disk) -> bool:
+    return log.good
+        and disk.isWhole(now)
+        and disk.isLog(now, name, log.file.id)
+        and split(disk.holds(now, name).value).rest == ""
+
+# The records in what a file has. What stands behind the last end of a line is none.
+fn records(data: Bytes) -> List[Bytes]:
+    return split(data).lines
+
+# Whatever the power leaves of the log, during add with these steps or after it, has all
+# earlier records, and this one too once add has given Ok.
+law survives(
+    log: Log,
+    record: Bytes,
+    before: disk.Disk,
+    done: bool,
+    steps: List[disk.Step],
+    n: int,
+    left: Option[Bytes]
+):
+    require isOpen(log, before) and not '\n' in record and 0 <= n
+    require disk.commits(log.file.id, record + "\n", done, steps)
+    require disk.mayLeave(disk.after(before, steps[:n]), name, left)
+    ensure left is Some
+        and records(left.value)[:len(records(disk.holds(before, name).value))]
+            == records(disk.holds(before, name).value)
+    ensure not done
+        or n < len(steps)
+        or records(left.value) == records(disk.holds(before, name).value) + [record]
+
+fn split(data: Bytes) -> Split:
+    decreases len(data)
+    if len(data) == 0:
+        return Split([], "")
+    before = split(data[:len(data) - 1])
+    if data[len(data) - 1] == '\n':
+        return Split(before.lines + [before.rest], "")
+    return before.with(rest = before.rest + [data[len(data) - 1]])
+
+# Opens the log, whatever the power has left of it, and gives its records. They are those
+# that the disk has, unless something else changes the file meanwhile.
+fn start(proof now: disk.Disk) -> Result[Started, errors.Problem]:
+    require disk.isWhole(now) and disk.isKept(now, name)
+    ensure result is Ok or errors.possible(result.why)
+    ensure result is Err
+        or not disk.explains(now, outside.steps(acts))
+        or result.value.records == records(disk.holds(now, name).value)
+            and isOpen(result.value.log, disk.after(now, outside.steps(acts)))
+            and records(disk.holds(disk.after(now, outside.steps(acts)), name).value)
+                == result.value.records

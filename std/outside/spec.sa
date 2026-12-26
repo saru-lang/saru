@@ -6,8 +6,11 @@
 #
 # Only the standard library adds to the list, next to the call of the system that
 # does it. So nobody can leave out what was done or say more than that. For now, the
-# list tells of connections and nothing else: files, programs, the clock and what
-# is given to the log do not show up.
+# list tells of connections, and of files as far as std.os has done it. It leaves out other
+# programs and what they are told, signals, the clock, what is given to the log, and what
+# the library reads of the system for itself, such as the certificates that it trusts.
+
+use std.outside.disk
 
 # A connection. address is what it was opened with, such as "example.com:443", and ""
 # for one that somebody else has opened. safe says that all is encrypted with TLS on the
@@ -32,6 +35,8 @@ type Act = Dialed(place: Line)  # Tried to open a connection. To look its host u
     | Began
     # Anything else with the network, such as to listen, or to send a datagram.
     | Other
+    # Did something with a file, or asked for it.
+    | Filed(step: disk.Step)
 
 fn plain(address: Bytes) -> Line:
     return Line(address, false, "", "")
@@ -162,3 +167,81 @@ fn greeted(address: Bytes, host: Bytes, failed: bool) -> List[Act]:
 # What it takes to open a connection.
 fn dialed(place: Line, failed: bool) -> List[Act]:
     return [Dialed(place)] + ([Failed(place)] if failed else [])
+
+# All that was done with files, in order. std.outside.disk tells what a disk has of it.
+fn steps(acts: List[Act]) -> List[disk.Step]:
+    return [a.step for a in acts if a is Filed]
+
+law filedOne(s: disk.Step):
+    ensure steps([Filed(s)]) == [s]
+
+fn filed(steps: List[disk.Step]) -> List[Act]:
+    return [Filed(s) for s in steps]
+
+# Whether nothing was done but with files.
+fn areFiled(acts: List[Act]) -> bool:
+    return all(a is Filed for a in acts)
+
+law onlyFiled(acts: List[Act]):
+    ensure not areFiled(acts) or filed(steps(acts)) == acts
+
+law stepsJoined(a: List[Act], b: List[Act]):
+    ensure steps(a + b) == steps(a) + steps(b) and areFiled(a + b) == (areFiled(a) and areFiled(b))
+
+law aboutFiled(done: List[disk.Step]):
+    ensure steps(filed(done)) == done and areFiled(filed(done))
+    ensure dials(filed(done)) == 0 and not hasLost(filed(done)) and not hasSent(filed(done))
+    ensure sent(filed(done)) == [] and isSecret(filed(done))
+
+# What was read from an open file, one after the other, if nothing else was done.
+fn read(file: int, acts: List[Act]) -> Option[Bytes]:
+    decreases len(acts)
+    if len(acts) == 0:
+        return Some("")
+    before = read(file, acts[:len(acts) - 1])
+    last = cameFrom(file, acts[len(acts) - 1])
+    return None if before is None or last is None else Some(before.value + last.value)
+
+law readJoined(file: int, a: List[Act], b: List[Act]):
+    ensure read(file, a) is None
+        or read(file, b) is None
+        or read(file, a + b) == Some(read(file, a).value + read(file, b).value)
+
+private fn cameFrom(file: int, a: Act) -> Option[Bytes]:
+    if not a is Filed:
+        return None
+    match a.step:
+        case Got(by, came, _):
+            return Some(came) if by == file else None
+        case _:
+            return None
+
+# What was written to it, in the same way.
+fn written(file: int, acts: List[Act]) -> Option[Bytes]:
+    decreases len(acts)
+    if len(acts) == 0:
+        return Some("")
+    before = written(file, acts[:len(acts) - 1])
+    last = wentTo(file, acts[len(acts) - 1])
+    return None if before is None or last is None else Some(before.value + last.value)
+
+law writtenJoined(file: int, a: List[Act], b: List[Act]):
+    ensure written(file, a) is None
+        or written(file, b) is None
+        or written(file, a + b) == Some(written(file, a).value + written(file, b).value)
+
+private fn wentTo(file: int, a: Act) -> Option[Bytes]:
+    if not a is Filed:
+        return None
+    match a.step:
+        case Put(to, data):
+            return Some(data) if to == file else None
+        case _:
+            return None
+
+# Whether the end of a file has come.
+fn hasRead(acts: List[Act]) -> bool:
+    return any(a is Filed and a.step is disk.Got and a.step.ended for a in acts)
+
+law hasReadJoined(a: List[Act], b: List[Act]):
+    ensure hasRead(a + b) == (hasRead(a) or hasRead(b))

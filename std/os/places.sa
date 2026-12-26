@@ -1,45 +1,42 @@
 use std.errors
 use std.io.fs
+use std.outside
+use std.outside.disk
 use std.path
 use std.slices
 use std.strings
 use std.syscall
+use std.time
 
 struct Folder:
     impl info(self, path: Bytes) -> Result[fs.Info, errors.Problem]:
-        return infoFrom(try aboutAt(try placeIn(self.path, path), true))
+        return info(try placed(self.path, path))
 
     impl read(self, path: Bytes) -> Result[Bytes, errors.Problem]:
-        return read(try placeIn(self.path, path))
+        return read(try placed(self.path, path))
 
     impl list(self, path: Bytes) -> Result[List[fs.Entry], errors.Problem]:
-        mut entries = try entriesOf(try placeIn(self.path, path))
+        place = try placed(self.path, path)
+        listed = entriesOf(place)
+        if listed is Err:
+            proof:
+                acts += [outside.Filed(disk.Refused(place, listed.why))]
+            return Err(listed.why)
+        mut entries = try listed
         proof:
             before = entries
         slices.sortBy(mut entries, fn(e) = e.name)
         proof:
             assert all(fs.isName(e.name) for e in entries):
                 slices.sortByHas(before, fn(x) = x.name, e)
+            acts += [outside.Filed(disk.Listed(place, [e.name for e in entries]))]
         return Ok(entries)
 
-fn infoFrom(found: syscall.About) -> Result[fs.Info, errors.Problem]:
-    ensure result is Ok and 0 <= result.value.length
-    kind = kindOf(found.mode // 4096)
-    return Ok(fs.Info(kind, found.length, found.changed, found.mode % 4096))
-
-fn aboutAt(path: Bytes, follows: bool) -> Result[syscall.About, errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
-    return known(syscall.about(try named(path), follows))
-
-# What the system tells of a thing, if it could.
-fn known(found: syscall.About) -> Result[syscall.About, errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
-    try errors.done(found.error)
-    return Ok(found)
-
 # The path of a place in the tree below a directory.
-fn placeIn(directory: Bytes, path: Bytes) -> Result[Bytes, errors.Problem]:
-    ensure fs.isPath(path) if result is Ok else errors.possible(result.why)
+fn placed(directory: Bytes, path: Bytes) -> Result[Bytes, errors.Problem]:
+    ensure isPlace(directory, path) and result.value == placeIn(directory, path)
+        if result is Ok
+        else errors.possible(result.why) and not isPlace(directory, path)
     if not fs.isPath(path):
         return Err(errors.Invalid)
     if len(directory) == 0:
@@ -52,30 +49,103 @@ fn placeIn(directory: Bytes, path: Bytes) -> Result[Bytes, errors.Problem]:
 type Doomed(path: Bytes, kind: fs.Kind, emptied: bool)
 
 impl info(path: Bytes) -> Result[fs.Info, errors.Problem]:
-    return infoFrom(try aboutAt(path, true))
+    return Ok(infoOf(try looked(path, true)))
+
+fn infoOf(found: syscall.About) -> fs.Info:
+    return fs.Info(kindOf(found.mode // 4096), found.length, found.changed, found.mode % 4096)
+
+# Asks what a path leads to, or what a link itself is.
+fn looked(path: Bytes, follows: bool) -> Result[syscall.About, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    ensure acts
+        == did(
+            disk.Looked(
+                path, follows, infoOf(result.value), result.value.device, result.value.number
+            )
+                if result is Ok
+                else disk.Marked(path),
+            path,
+            problemOf(result)
+        )
+    found = aboutAt(path, follows)
+    proof:
+        step: disk.Step = disk.Looked(
+            path, follows, infoOf(found.value), found.value.device, found.value.number
+        )
+            if found is Ok
+            else disk.Marked(path)
+        acts += did(step, path, problemOf(found))
+    return found
+
+fn aboutAt(path: Bytes, follows: bool) -> Result[syscall.About, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    return known(syscall.about(try named(path), follows))
+
+# What the system tells of a thing, if it could.
+fn known(found: syscall.About) -> Result[syscall.About, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    try errors.done(found.error)
+    return Ok(found)
 
 impl infoOfLink(path: Bytes) -> Result[fs.Info, errors.Problem]:
-    return infoFrom(try aboutAt(path, false))
+    return Ok(infoOf(try looked(path, false)))
 
 impl isSame(a: Bytes, b: Bytes) -> Result[bool, errors.Problem]:
-    first = try aboutAt(a, true)
-    second = try aboutAt(b, true)
+    first = try looked(a, true)
+    second = try looked(b, true)
     return Ok(first.device == second.device and first.number == second.number)
 
 impl setPermissions(path: Bytes, permissions: int) -> Result[Nothing, errors.Problem]:
+    done = permitted(path, permissions)
+    proof:
+        acts += did(disk.Marked(path), path, problemOf(done))
+    return done
+
+fn permitted(path: Bytes, permissions: int) -> Result[Nothing, errors.Problem]:
+    require 0 <= permissions < 4096
+    ensure result is Ok or errors.possible(result.why)
     return errors.done(syscall.permitAt(try named(path), permissions))
 
 # The time of the last reading becomes now.
 impl setChanged(path: Bytes, ms: int) -> Result[Nothing, errors.Problem]:
+    done = dated(path, ms)
+    proof:
+        acts += did(disk.Marked(path), path, problemOf(done))
+    return done
+
+fn dated(path: Bytes, ms: int) -> Result[Nothing, errors.Problem]:
+    require 0 <= ms < time.endOfTime
+    ensure result is Ok or errors.possible(result.why)
     return errors.done(syscall.setTimes(try named(path), syscall.now(), ms))
 
 impl link(path: Bytes, to: Bytes) -> Result[Nothing, errors.Problem]:
+    done = linked(path, to)
+    proof:
+        acts += did(disk.Linked(path, to), "", problemOf(done))
+    return done
+
+fn linked(path: Bytes, to: Bytes) -> Result[Nothing, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
     return errors.done(syscall.link(try named(path), try named(to)))
 
 impl symlink(to: Bytes, path: Bytes) -> Result[Nothing, errors.Problem]:
+    done = pointed(to, path)
+    proof:
+        acts += did(disk.Pointed(path, to), path, problemOf(done))
+    return done
+
+fn pointed(to: Bytes, path: Bytes) -> Result[Nothing, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
     return errors.done(syscall.symlink(try named(to), try named(path)))
 
 impl readLink(path: Bytes) -> Result[Bytes, errors.Problem]:
+    to = ledTo(path)
+    proof:
+        acts += did(disk.Led(path, to.value if to is Ok else ""), path, problemOf(to))
+    return to
+
+fn ledTo(path: Bytes) -> Result[Bytes, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
     name = try named(path)
     mut out: Bytes = []
     out.reserve(4096)
@@ -85,16 +155,19 @@ impl readLink(path: Bytes) -> Result[Bytes, errors.Problem]:
 
 impl makeDirectories(path: Bytes) -> Result[Nothing, errors.Problem]:
     for i in range(1, len(path)):
+        invariant all(a is outside.Filed and onlyMakes(path, a.step) for a in acts)
         if path[i] == '/':
             try haveDirectory(path[:i])
     return haveDirectory(path)
 
 fn haveDirectory(path: Bytes) -> Result[Nothing, errors.Problem]:
     ensure result is Ok or errors.possible(result.why)
+    ensure all(a is outside.Filed and isMaking(path, a.step) for a in acts)
+    ensure result is Err or len(acts) > 0 and hasMade(path, acts[len(acts) - 1])
     made = makeDirectory(path)
     if made is Ok:
         return made
-    match aboutAt(path, true):
+    match looked(path, true):
         case Ok(found):
             if found.mode // 4096 == 4:
                 return Ok
@@ -102,43 +175,91 @@ fn haveDirectory(path: Bytes) -> Result[Nothing, errors.Problem]:
         case Err(_):
             return made
 
+fn isMaking(path: Bytes, s: disk.Step) -> bool:
+    return s is disk.Looked or s is disk.Refused or s == disk.MadeDirectory(path)
+
 # A directory is listed, and comes again when what was in it is gone.
 impl removeAll(path: Bytes) -> Result[Nothing, errors.Problem]:
-    found = syscall.about(try named(path), false)
-    if found.error == -2:
-        return Ok
-    try errors.done(found.error)
-    mut doomed = [Doomed(path.clone(), kindOf(found.mode // 4096), false)]
+    found = looked(path, false)
+    if found is Err:
+        return Ok if found.why is NotFound else Err(found.why)
+    mut doomed = [Doomed(path.clone(), kindOf(found.value.mode // 4096), false)]
     while true:
+        invariant all(a is outside.Filed and onlyRemoves(path, a.step) for a in acts)
+        invariant all(isWithin(path, d.path) for d in doomed)
+        invariant len(acts) > 0
+        invariant doomed[0].path == path
+            if len(doomed) > 0
+            else isWithout(path, acts[len(acts) - 1])
         if len(doomed) == 0:
             return Ok
         next = doomed.pop()
         if next.kind is Directory and not next.emptied:
-            inside = try entriesOf(next.path)
+            inside = try entriesIn(next.path)
             doomed.push(Doomed(next.path.clone(), next.kind, true))
             for i in range(len(inside)):
+                invariant all(isWithin(path, d.path) for d in doomed)
+                invariant len(doomed) > 0 and doomed[0].path == path
                 below = fs.below(next.path, inside[i].name)
+                proof:
+                    belowWithin(path, next.path, inside[i].name)
                 doomed.push(Doomed(below, inside[i].kind, false))
         else:
-            name = try named(next.path)
-            code = syscall.removeDirectory(name) if next.emptied else syscall.remove(name)
+            done = withdrawn(next.path, next.emptied)
             # Somebody else may have been first.
-            if code != -2:
-                try errors.done(code)
+            if done is Err:
+                if not done.why is NotFound:
+                    return done
+
+# What a directory has, as entriesOf tells it.
+fn entriesIn(path: Bytes) -> Result[List[fs.Entry], errors.Problem]:
+    ensure all(fs.isName(e.name) for e in result.value)
+        if result is Ok
+        else errors.possible(result.why)
+    ensure acts
+        == did(
+            disk.Listed(path, [e.name for e in result.value] if result is Ok else []),
+            path,
+            problemOf(result)
+        )
+    entries = entriesOf(path)
+    proof:
+        names: List[Bytes] = [e.name for e in entries.value] if entries is Ok else []
+        acts += did(disk.Listed(path, names), path, problemOf(entries))
+    return entries
+
+proof belowWithin(path: Bytes, directory: Bytes, name: Bytes):
+    require isWithin(path, directory)
+    ensure isWithin(path, fs.below(directory, name))
+    pass
+
+# Removes a file, or a directory that is empty.
+fn withdrawn(path: Bytes, isDirectory: bool) -> Result[Nothing, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    ensure acts == did(disk.Removed(path), path, problemOf(result))
+    done = emptied(path) if isDirectory else removed(path)
+    proof:
+        acts += did(disk.Removed(path), path, problemOf(done))
+    return done
+
+fn emptied(path: Bytes) -> Result[Nothing, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    return errors.done(syscall.removeDirectory(try named(path)))
 
 impl createTemporary(prefix: Bytes) -> Result[Named, errors.Problem]:
     for attempt in range(100):
+        invariant all(a is outside.Filed and a.step is disk.Refused for a in acts)
         name = try freshName(prefix)
-        id = syscall.openTo(try named(name), 3, 0o600)
-        if id >= 0:
-            return Ok(Named(name, File(id)))
-        if id != -17:
-            try errors.done(id)
+        made = madePrivate(name)
+        if made is Ok:
+            return Ok(Named(name, File(made.value)))
+        if not made.why is Exists:
+            return Err(made.why)
     return Err(errors.Exists)
 
 # A path in the temporary directory that nobody can foresee.
 fn freshName(prefix: Bytes) -> Result[Bytes, errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
+    ensure isTemporary(prefix, result.value) if result is Ok else errors.possible(result.why)
     for i in range(len(prefix)):
         if prefix[i] == '/' or prefix[i] == 0:
             return Err(errors.Invalid)
@@ -146,22 +267,49 @@ fn freshName(prefix: Bytes) -> Result[Bytes, errors.Problem]:
     name.push('/')
     name.append(prefix)
     mut number = syscall.random()
+    proof:
+        start = name
+        assert start[len(start) - len(prefix) - 1] == '/'
+        assert start[len(start) - len(prefix):] == prefix
     for i in range(12):
-        invariant 0 <= number
+        invariant 0 <= number and len(name) == len(start) + i and name[:len(start)] == start
         name.push('a' + number % 16)
         number = number // 16
+    proof:
+        n = len(name) - 12 - len(prefix)
+        assert n == len(start) - len(prefix)
+        assert name[n - 1] == start[n - 1]
+        assert name[n:n + len(prefix)] == start[n:]
     return Ok(name)
+
+# Makes a new file that only this user may use.
+fn madePrivate(path: Bytes) -> Result[int, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    ensure acts
+        == did(
+            disk.Opened(path, disk.Fresh, result.value if result is Ok else 0),
+            path,
+            problemOf(result)
+        )
+    id = openedPrivate(path)
+    proof:
+        acts += did(disk.Opened(path, disk.Fresh, id.value if id is Ok else 0), path, problemOf(id))
+    return id
+
+fn openedPrivate(path: Bytes) -> Result[int, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
+    return errors.given(syscall.openTo(try named(path), 3, 0o600))
 
 impl makeTemporary(prefix: Bytes) -> Result[Bytes, errors.Problem]:
     for attempt in range(100):
+        invariant all(a is outside.Filed and a.step is disk.Refused for a in acts)
         name = try freshName(prefix)
-        ended = try named(name)
-        code = syscall.makeDirectory(ended)
-        if code >= 0:
-            try errors.done(syscall.permitAt(ended, 0o700))
+        made = makeDirectory(name)
+        if made is Ok:
+            try setPermissions(name, 0o700)
             return Ok(name)
-        if code != -17:
-            try errors.done(code)
+        if not made.why is Exists:
+            return Err(made.why)
     return Err(errors.Exists)
 
 impl temporaryDirectory() -> Bytes:
@@ -183,6 +331,13 @@ impl currentDirectory() -> Result[Bytes, errors.Problem]:
     return Ok(out)
 
 impl enter(path: Bytes) -> Result[Nothing, errors.Problem]:
+    done = entered(path)
+    proof:
+        acts += did(disk.Entered(path), path, problemOf(done))
+    return done
+
+fn entered(path: Bytes) -> Result[Nothing, errors.Problem]:
+    ensure result is Ok or errors.possible(result.why)
     return errors.done(syscall.enter(try named(path)))
 
 impl absolute(place: Bytes) -> Result[Bytes, errors.Problem]:

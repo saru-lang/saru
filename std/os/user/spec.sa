@@ -1,6 +1,8 @@
 # The users and groups that this computer knows.
 
 use std.errors
+use std.outside
+use std.outside.disk
 use std.strconv
 use std.strings
 
@@ -20,23 +22,37 @@ fn current() -> Result[User, errors.Problem]:
 fn find(name: Bytes) -> Result[User, errors.Problem]:
     ensure result is Err or result.value.name == name
     ensure result is Ok or errors.possible(result.why)
+    ensure onlyReads("/etc/passwd", acts)
+
+# Some systems have a library that answers, and with the others the file is read.
+private fn onlyReads(path: Bytes, acts: List[outside.Act]) -> bool:
+    return all(a is outside.Filed and isReading(path, a.step) for a in acts)
+
+private fn isReading(path: Bytes, s: disk.Step) -> bool:
+    return s is disk.Got
+        or s is disk.Refused
+        or s is disk.Opened and s.path == path and s.how is disk.Reading
 
 fn withId(id: int) -> Result[User, errors.Problem]:
     ensure result is Err or result.value.id == id
     ensure result is Ok or errors.possible(result.why)
+    ensure onlyReads("/etc/passwd", acts)
 
 fn findGroup(name: Bytes) -> Result[Group, errors.Problem]:
     ensure result is Err or result.value.name == name
     ensure result is Ok or errors.possible(result.why)
+    ensure onlyReads("/etc/group", acts)
 
 fn groupWithId(id: int) -> Result[Group, errors.Problem]:
     ensure result is Err or result.value.id == id
     ensure result is Ok or errors.possible(result.why)
+    ensure onlyReads("/etc/group", acts)
 
 # The numbers of all groups that a user is in, the first one ahead.
 fn groupsOf(u: User) -> Result[List[int], errors.Problem]:
     ensure result is Err or len(result.value) > 0 and result.value[0] == u.group
     ensure result is Ok or errors.possible(result.why)
+    ensure onlyReads("/etc/group", acts)
 
 # What a line of /etc/passwd says: seven texts with ":" between them.
 fn userIn(line: Bytes) -> Option[User]:
@@ -45,14 +61,29 @@ fn userIn(line: Bytes) -> Option[User]:
         return None
     # A room and phone numbers may follow the name after commas.
     named = strings.split(parts[4], ',')
-    return Some(User(parts[0], strconv.number(parts[2]), strconv.number(parts[3]), named[0], parts[5], parts[6]))
+    return Some(
+        User(
+            parts[0],
+            strconv.number(parts[2]),
+            strconv.number(parts[3]),
+            named[0],
+            parts[5],
+            parts[6]
+        )
+    )
+
+private fn isId(s: Bytes) -> bool:
+    return len(s) <= 10 and strconv.isNumber(s)
 
 # What a line of /etc/group says.
 fn groupIn(line: Bytes) -> Option[Group]:
     parts = strings.split(line, ':')
     if len(parts) != 4 or parts[0] == "" or not isId(parts[2]):
         return None
-    return Some(Group(parts[0], strconv.number(parts[2]), [] if parts[3] == "" else strings.split(parts[3], ',')))
-
-private fn isId(s: Bytes) -> bool:
-    return len(s) <= 10 and strconv.isNumber(s)
+    return Some(
+        Group(
+            parts[0],
+            strconv.number(parts[2]),
+            [] if parts[3] == "" else strings.split(parts[3], ',')
+        )
+    )
