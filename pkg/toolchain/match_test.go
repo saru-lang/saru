@@ -192,7 +192,7 @@ func TestTextsWithValuesOfOtherTypes(t *testing.T) {
 use std::time
 
 type Money(cents: int) implements strconv.Written:
-    fn text(self) -> bytes:
+    fn text(self) -> string:
         return f"{self.cents // 100}.{self.cents % 100 // 10}{self.cents % 10}"
 
 fn line(d: time.Duration, t: time.Time, late: bool, m: Money) -> bytes:
@@ -207,7 +207,7 @@ law saysWhatTheTypeSays(d: time.Duration, late: bool):
 use std::time
 
 impl Money:
-    impl text(self) -> bytes:
+    impl text(self) -> string:
         return f"{self.cents // 100}.{self.cents % 100 // 10}{self.cents % 10}"
 
 impl line(d: time.Duration, t: time.Time, late: bool, m: Money) -> bytes:

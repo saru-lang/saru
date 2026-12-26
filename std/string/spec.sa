@@ -7,10 +7,11 @@
 use std::cmp
 use std::ops
 use std::strconv
+use std::strings
 use std::unicode::utf8
 
 # One character of Unicode, which is a number below 0x110000 that is no surrogate.
-type char(code: int) implements cmp.Ordered:
+type char(code: int) implements cmp.Ordered, strconv.Written:
     invariant utf8.isChar(self.code)
 
     fn before(self, b: char) -> bool:
@@ -24,11 +25,16 @@ type char(code: int) implements cmp.Ordered:
         ensure 1 <= n <= 4
         return len(utf8.encoded(self.code))
 
+    fn text(self) -> string:
+        return string(self.encoded())
+
     # The character with a number, if there is one.
     fn of(code: int) -> Option[char]:
         return Some(char(code)) if utf8.isChar(code) else None
 
-pub type string(bytes: bytes) implements cmp.Ordered, ops.Plus:
+pub type Cut(before: string, after: string)
+
+pub type string(bytes: bytes) implements cmp.Ordered, ops.Plus, strconv.Written:
     invariant isText(self.bytes)
 
     # In the order of the bytes, which is also that of the characters.
@@ -38,12 +44,20 @@ pub type string(bytes: bytes) implements cmp.Ordered, ops.Plus:
     fn plus(self, b: string) -> string:
         return string(self.bytes + b.bytes)
 
+    fn text(self) -> string:
+        return self
+
     fn empty() -> string:
         return string("")
 
     # The bytes as text, if they are valid.
     fn of(b: bytes) -> Option[string]:
         return Some(string(b)) if isText(b) else None
+
+    # The same where it is known that they are.
+    fn ofValid(b: bytes) -> string:
+        require isText(b)
+        return string(b)
 
     # The bytes, which the caller owns from then on.
     fn intoBytes(self) -> bytes:
@@ -63,6 +77,52 @@ pub type string(bytes: bytes) implements cmp.Ordered, ops.Plus:
 
     fn append(mut self, b: string):
         ensure self.bytes == old(self).bytes + b.bytes
+
+    # The first place where by stands. What is around it is text too, because no
+    # character begins within another one.
+    fn cut(self, by: string) -> Option[Cut]:
+        require len(by.bytes) > 0
+        at = try strings.index(self.bytes, by.bytes)
+        return Some(Cut(string(self.bytes[:at]), string(self.bytes[at + len(by.bytes):])))
+
+    # At least one part: "".split(",") is [""].
+    fn split(self, by: string) -> List[string]:
+        require len(by.bytes) > 0
+        decreases len(self.bytes)
+        if len(by.bytes) == 0:
+            return [self]
+        match self.cut(by):
+            case None: return [self]
+            case Some(c): return [c.before] + c.after.split(by)
+
+    # The parts with by between each two of them.
+    fn join(parts: List[string], by: string) -> string:
+        return joinFirst(parts, by, len(parts))
+
+    # With new in the place of each part. Looking goes on after a part, so "aaa" has
+    # "aa" once.
+    fn replace(self, part: string, new: string) -> string:
+        require len(part.bytes) > 0
+        return string.join(self.split(part), new)
+
+    # Without the white space at both ends.
+    fn trim(self) -> string:
+        return string(strings.trimSpace(self.bytes))
+
+    # What is left without part at the start or at the end, and all of it if it is
+    # not there.
+    fn trimPrefix(self, part: string) -> string:
+        return string(strings.trimPrefix(self.bytes, part.bytes))
+
+    fn trimSuffix(self, part: string) -> string:
+        return string(strings.trimSuffix(self.bytes, part.bytes))
+
+    # Letters are those of ASCII, as in std::strings.
+    fn toLower(self) -> string:
+        return string(strings.toLower(self.bytes))
+
+    fn toUpper(self) -> string:
+        return string(strings.toUpper(self.bytes))
 
     fn push(mut self, c: char):
         ensure self.bytes == old(self).bytes + c.encoded()
@@ -107,3 +167,19 @@ pub fn charsFrom(s: bytes, i: int) -> List[char]:
         return []
     c = utf8.charAt(s, i)
     return [char(c.value)] + charsFrom(s, i + c.size)
+
+pub fn joinFirst(parts: List[string], by: string, n: int) -> string:
+    decreases n
+    if n <= 0 or n > len(parts):
+        return string("")
+    if n == 1:
+        return parts[0]
+    return joinFirst(parts, by, n - 1) + by + parts[n - 1]
+
+pub law splitComesBack(s: string, by: string):
+    require len(by.bytes) > 0
+    ensure string.join(s.split(by), by) == s
+
+pub law asciiIsText(s: bytes):
+    require all(0 <= c < 0x80 for c in s)
+    ensure isText(s)

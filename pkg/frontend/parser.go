@@ -325,7 +325,7 @@ func (t token) names() bool {
 // path parses a name that may start with the name of a module or a type.
 func (p *parser) path() token {
 	t := p.peek()
-	if (builtinTypes[t.text] != nil && newWord[t.text] == "" || t.text == listWord) && p.ahead(1).text == "." {
+	if (builtinTypes[t.text] != nil && newWord[t.text] == "" || t.text == listWord || textTypes[t.text]) && p.ahead(1).text == "." {
 		p.next()
 	} else {
 		t = p.name()
@@ -1315,6 +1315,10 @@ func (p *parser) function() *fnDecl {
 		}
 	} else if of, rest, ok := strings.Cut(f.Name, "."); ok {
 		b := builtinTypes[of]
+		if textTypes[of] {
+			p.needsText(f.Pos)
+			b = named(of)
+		}
 		if b == nil || !p.src.std() || !p.spec || self != nil {
 			core.Fail(f.Pos, "syntax", "a method belongs in the block of its type")
 		}

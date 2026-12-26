@@ -100,6 +100,12 @@ func (c *checker) absolute(name string) string {
 			return m.full(rest)
 		}
 	}
+	if of, rest, ok := strings.Cut(name, "."); ok && textTypes[of] {
+		if m := c.mods[stringPath]; m != nil && !m.open[name] {
+			c.shown(m, rest)
+		}
+		return name
+	}
 	c.promise(name)
 	return c.at.mod.full(name)
 }

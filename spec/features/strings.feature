@@ -17,3 +17,15 @@ Feature: Strings and characters
     Given a program that puts bytes where a string is wanted, or the other way around within another type
     When it is checked
     Then the check refuses it and says what was expected
+
+  @strings/operations-give-strings
+  Scenario: What is made of strings is a string
+    Given a program that splits, joins, trims and replaces strings
+    When it is checked and runs
+    Then nothing is left to prove about the text, and no character is cut
+
+  @strings/in-the-formats
+  Scenario: A string of a declared type goes to a format and back
+    Given a type with fields that are strings
+    When a value is written as JSON and read again
+    Then the same value comes back, and a text that is not valid UTF-8 is refused with its place
