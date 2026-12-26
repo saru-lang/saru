@@ -20,10 +20,16 @@ import (
 	"time"
 )
 
-func locked(t *testing.T) string {
-	syscall.ForkLock.RLock()
-	defer syscall.ForkLock.RUnlock()
-	return freePort(t)
+// asked gives a port where nobody answers, and never listens there itself.
+func asked(t *testing.T) string {
+	for {
+		port := strconv.Itoa(20000 + int(ports.Add(1))%12000)
+		c, err := net.Dial("tcp", "127.0.0.1:"+port)
+		if err != nil {
+			return port
+		}
+		c.Close()
+	}
 }
 
 type pressing struct {
@@ -96,7 +102,7 @@ func TestPressServer(t *testing.T) {
 		go func() {
 			defer all.Done()
 			for time.Now().Before(until) {
-				r := begins(t, exe, locked(t))
+				r := begins(t, exe, asked(t))
 				for {
 					if time.Since(r.began) > 10*time.Second {
 						fails("no server", r, nil)
@@ -122,7 +128,7 @@ func TestPressServer(t *testing.T) {
 	all.Wait()
 	t.Logf("%d fresh servers, the first took a connection after %v", starts.Load(), least)
 	// One server, whose connections close in all ways ahead of requests.
-	r := begins(t, exe, locked(t))
+	r := begins(t, exe, asked(t))
 	defer r.stop()
 	for c, err := net.Dial("tcp", r.address); ; c, err = net.Dial("tcp", r.address) {
 		if time.Since(r.began) > 10*time.Second {
@@ -174,7 +180,7 @@ func TestPressServer(t *testing.T) {
 // others start programs. No server is there at all.
 func TestPressPorts(t *testing.T) {
 	self, _ := os.Executable()
-	for name, port := range map[string]func(*testing.T) string{"now": freePort, "locked": locked} {
+	for name, port := range map[string]func(*testing.T) string{"now": freePort, "asked": asked} {
 		until := time.Now().Add(span() / 2)
 		var tried, taken, twice, reset atomic.Int64
 		var some atomic.Value
