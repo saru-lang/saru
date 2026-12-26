@@ -65,7 +65,7 @@ func TestListsThatAreWrittenTwice(t *testing.T) {
 fn below(xs: List[int], n: int) -> List[int]:
     return [x for x in xs if x < n]
 
-fn clean(mut m: map.Map[int, bool]):
+fn clean(mut m: Map[int, bool]):
     ensure m == [e for e in old(m) if not e.value]
 
 fn zeros(xs: List[int]) -> r: List[int]:
@@ -77,7 +77,7 @@ use std::slices
 impl below(xs: List[int], n: int) -> List[int]:
     return slices.filter(xs, fn(y) = y < n)
 
-impl clean(mut m: map.Map[int, bool]):
+impl clean(mut m: Map[int, bool]):
     m.removeWhere(fn(e) = e.value)
 
 impl zeros(xs: List[int]) -> List[int]:
@@ -101,11 +101,11 @@ lemma apart(xs: List[int], ys: List[int]):
 
 func TestSets(t *testing.T) {
 	t.Parallel()
-	const code = `use std::container::set
+	const code = `use std::set
 
 impl f(s: bytes) -> bytes:
-    mut a = set.Set[int].new()
-    mut b = set.Set[int].new()
+    mut a = Set[int].new()
+    mut b = Set[int].new()
     mut out: bytes = []
     for i in range(len(s)):
         c = s[i]

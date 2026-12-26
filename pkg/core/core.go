@@ -260,6 +260,7 @@ const (
 	Try     // the value in Args[0]; reading a function makes it a match
 	Format  // a text made of the texts and numbers in Args; checking joins them
 	Leave   // in the place of a value of a case: the function returns, with Args[0] if it gives a value; checking makes it a statement
+	Table   // a Map or a Set, as Name says, that is written out: Args are its keys, each before its value, or its values; checking makes it a Call
 )
 
 // Got is the message in what receiving one gives.

@@ -67,8 +67,8 @@ lemma stillOn(items: List[stock.Item], more: List[stock.Item], slips: List[Slip]
 type Store = Shop
 
 impl Store:
-    money: map.Map[int, int]
-    shelves: map.Map[int, stock.Product]
+    money: Map[int, int]
+    shelves: Map[int, stock.Product]
     orders: Book
     till: int
 
@@ -77,14 +77,14 @@ impl Store:
 
     fn new() -> Store:
         ensure result == Shop([], [], [], 0)
-        return Store(map.Map[int, int].new(), map.Map[int, stock.Product].new(), Book.new(), 0)
+        return Store(Map[int, int].new(), Map[int, stock.Product].new(), Book.new(), 0)
 
     fn addCustomer(mut self, id: int, money: int) -> Result[Answer, Problem]:
         require 0 <= money <= limit
         ensure Outcome(self, result) == addCustomer(old(self), id, money)
         proof:
             fairAfterCustomer(self, id, money)
-        if self.money.find(id) is Some:
+        if id in self.money:
             return Err(CustomerExists)
         if self.money.len() >= limit:
             return Err(TooManyCustomers)
@@ -96,7 +96,7 @@ impl Store:
         ensure Outcome(self, result) == addProduct(old(self), id, price, count)
         proof:
             fairAfterProduct(self, id, price, count)
-        if self.shelves.find(id) is Some:
+        if id in self.shelves:
             return Err(ProductExists)
         self.shelves.add(id, stock.Product(price, count, 0))
         return Ok(Stocked)
@@ -122,7 +122,7 @@ impl Store:
                 orderWithoutStock(before, customer, items)
             return Err(TooFew)
         total = sold.value
-        assert held == map.get(before.money, customer, 0)
+        assert held == before.money.get(customer, 0)
         proof:
             orderWithStock(before, customer, items, total)
         if total > held:
@@ -165,7 +165,7 @@ impl Store:
 
     # The money that a customer has.
     fn moneyOf(self, id: int) -> Option[int]:
-        ensure result == (Some(map.get(self.money, id, 0)) if map.has(self.money, id) else None)
+        ensure result == (Some(self.money.get(id, 0)) if id in self.money else None)
         ensure result is None or result.value >= 0
         at = try self.money.find(id)
         assert self.money[at].value >= 0
@@ -174,11 +174,7 @@ impl Store:
     # The units of a product that can be bought.
     fn leftOf(self, id: int) -> Option[int]:
         ensure result
-            == (
-                Some(stock.left(stock.product(self.shelves, id)))
-                    if map.has(self.shelves, id)
-                    else None
-            )
+            == (Some(stock.left(stock.product(self.shelves, id))) if id in self.shelves else None)
         ensure result is None or result.value >= 0
         at = try self.shelves.find(id)
         assert 0 <= self.shelves[at].value.sold <= self.shelves[at].value.supplied
@@ -202,9 +198,7 @@ lemma fairAfterCustomer(shop: Shop, id: int, money: int):
         fairWithCustomer(shop, map.Entry(id, money), addCustomer(shop, id, money).shop)
 
 lemma fairWithCustomer(shop: Shop, e: map.Entry[int, int], after: Shop):
-    require fair(shop)
-        and not map.has(shop.money, e.key)
-        and after == shop.with(money = shop.money + [e])
+    require fair(shop) and e.key not in shop.money and after == shop.with(money = shop.money + [e])
     require 0 <= e.value <= limit and len(shop.money) < limit
     ensure fair(after)
     assert all(fits(after, shop.orders[k]) for k in range(len(shop.orders))):
@@ -215,7 +209,7 @@ lemma fairWithCustomer(shop: Shop, e: map.Entry[int, int], after: Shop):
 lemma fairAfterProduct(shop: Shop, id: int, price: int, count: int):
     require fair(shop) and 0 <= price <= limit and 0 <= count <= limit
     ensure fair(addProduct(shop, id, price, count).shop)
-    if not map.has(shop.shelves, id):
+    if id not in shop.shelves:
         fairWithProduct(
             shop,
             map.Entry(id, stock.Product(price, count, 0)),
@@ -224,7 +218,7 @@ lemma fairAfterProduct(shop: Shop, id: int, price: int, count: int):
 
 lemma fairWithProduct(shop: Shop, e: map.Entry[int, stock.Product], after: Shop):
     require fair(shop)
-        and not map.has(shop.shelves, e.key)
+        and e.key not in shop.shelves
         and after == shop.with(shelves = shop.shelves + [e])
     require 0 <= e.value.price <= limit and 0 <= e.value.supplied <= limit and e.value.sold == 0
     ensure fair(after)
@@ -238,7 +232,7 @@ lemma fairWithProduct(shop: Shop, e: map.Entry[int, stock.Product], after: Shop)
 # No order holds a product that there is not.
 lemma notOrdered(shop: Shop, id: int, n: int):
     require all(fits(shop, o) for o in shop.orders)
-        and not map.has(shop.shelves, id)
+        and id not in shop.shelves
         and 0 <= n <= len(shop.orders)
     ensure ordered(shop.orders[:n], id) == 0
     decreases n
@@ -261,7 +255,7 @@ lemma fairWithOrder(shop: Shop, o: Order, after: Shop):
         and fits(shop, o)
         and not o.refunded
         and stock.available(shop.shelves, o.items)
-    require o.total <= map.get(shop.money, o.customer, 0)
+    require o.total <= shop.money.get(o.customer, 0)
     require after
         == Shop(
             pay(shop.money, o.customer, -o.total),
@@ -288,15 +282,15 @@ lemma fairWithOrder(shop: Shop, o: Order, after: Shop):
     assert sound(after)
 
 # Paying keeps the customers and, if enough is there, keeps them out of debt.
-lemma fairAfterPaying(money: map.Map[int, int], customer: int, amount: int):
-    require map.unique(money) and all(0 <= e.value for e in money) and map.has(money, customer)
-    require 0 <= map.get(money, customer, 0) + amount
+lemma fairAfterPaying(money: Map[int, int], customer: int, amount: int):
+    require map.unique(money) and all(0 <= e.value for e in money) and customer in money
+    require 0 <= money.get(customer, 0) + amount
     ensure map.unique(pay(money, customer, amount))
         and all(0 <= e.value for e in pay(money, customer, amount))
     ensure sameCustomers(money, pay(money, customer, amount))
     pass
 
-fn sameCustomers(a: map.Map[int, int], b: map.Map[int, int]) -> bool:
+fn sameCustomers(a: Map[int, int], b: Map[int, int]) -> bool:
     return len(a) == len(b) and all(a[i].key == b[i].key for i in range(len(a)))
 
 lemma stillFits(before: Shop, after: Shop, o: Order):
@@ -307,25 +301,25 @@ lemma stillFits(before: Shop, after: Shop, o: Order):
     stock.stillKnown(before.shelves, after.shelves, o.items)
 
 lemma orderOfUnknown(shop: Shop, customer: int, items: List[stock.Item]):
-    require map.has(shop.money, customer) and not stock.known(shop.shelves, items)
+    require customer in shop.money and not stock.known(shop.shelves, items)
     ensure order(shop, customer, items) == refuse(shop, UnknownProduct)
-    assert not all(map.has(shop.shelves, i.product) for i in items)
+    assert not all(i.product in shop.shelves for i in items)
 
 lemma orderWithoutStock(shop: Shop, customer: int, items: List[stock.Item]):
-    require map.has(shop.money, customer)
+    require customer in shop.money
         and stock.known(shop.shelves, items)
         and not stock.available(shop.shelves, items)
     ensure order(shop, customer, items) == refuse(shop, TooFew)
-    assert all(map.has(shop.shelves, i.product) for i in items)
+    assert all(i.product in shop.shelves for i in items)
 
 lemma orderWithStock(shop: Shop, customer: int, items: List[stock.Item], total: int):
-    require map.has(shop.money, customer)
+    require customer in shop.money
         and stock.known(shop.shelves, items)
         and stock.available(shop.shelves, items)
     require total == stock.cost(shop.shelves, items)
-    ensure total <= map.get(shop.money, customer, 0)
+    ensure total <= shop.money.get(customer, 0)
         or order(shop, customer, items) == refuse(shop, TooPoor)
-    ensure total > map.get(shop.money, customer, 0)
+    ensure total > shop.money.get(customer, 0)
         or order(shop, customer, items)
             == Outcome(
                 Shop(
@@ -350,7 +344,7 @@ lemma bounded(shop: Shop, at: int):
     share(shop.money, at, len(shop.money))
 
 # One account holds no more than all together.
-lemma share(money: map.Map[int, int], at: int, n: int):
+lemma share(money: Map[int, int], at: int, n: int):
     require all(0 <= e.value for e in money) and 0 <= n <= len(money)
     ensure 0 <= sum(e.value for e in money[:n])
     ensure 0 <= at < n implies money[at].value <= sum(e.value for e in money[:n])
@@ -359,13 +353,13 @@ lemma share(money: map.Map[int, int], at: int, n: int):
         share(money, at, n - 1)
 
 # Paying changes one account.
-lemma paid(money: map.Map[int, int], customer: int, amount: int):
-    require map.has(money, customer)
+lemma paid(money: Map[int, int], customer: int, amount: int):
+    require customer in money
     ensure pay(money, customer, amount)
         == set(
             money,
             map.find(money, customer, len(money)).value,
-            map.Entry(customer, map.get(money, customer, 0) + amount)
+            map.Entry(customer, money.get(customer, 0) + amount)
         )
     ensure sum(e.value for e in pay(money, customer, amount))
         == sum(e.value for e in money) + amount
@@ -414,7 +408,7 @@ fn fits(shop: Shop, o: Order) -> bool:
     return 0 <= o.total
         and stock.small(o.items)
         and stock.known(shop.shelves, o.items)
-        and map.has(shop.money, o.customer)
+        and o.customer in shop.money
 
 # One order costs no more and holds no more units than all together.
 lemma part(orders: List[Order], product: int, at: int, n: int):
@@ -438,11 +432,10 @@ proof refundUndoesOrder(shop: Shop, customer: int, items: List[stock.Item]):
     got(shop.money, customer, -total)
     got(pay(shop.money, customer, -total), customer, total)
 
-lemma got(money: map.Map[int, int], customer: int, amount: int):
-    require map.has(money, customer)
-    ensure map.get(pay(money, customer, amount), customer, 0)
-        == map.get(money, customer, 0) + amount
-    ensure map.has(pay(money, customer, amount), customer)
+lemma got(money: Map[int, int], customer: int, amount: int):
+    require customer in money
+    ensure pay(money, customer, amount).get(customer, 0) == money.get(customer, 0) + amount
+    ensure customer in pay(money, customer, amount)
     pass
 
 impl shop(input: bytes) -> bytes:
@@ -675,10 +668,10 @@ proof moneyIsKept(shop: Shop, r: Request):
         case NewProduct(_, _, _):
             pass
 
-lemma paidAnyone(money: map.Map[int, int], customer: int, amount: int):
+lemma paidAnyone(money: Map[int, int], customer: int, amount: int):
     ensure sum(e.value for e in pay(money, customer, amount))
         == sum(e.value for e in money) + amount
-    if map.has(money, customer):
+    if customer in money:
         paid(money, customer, amount)
 
 proof booksAlwaysAgree(input: bytes):

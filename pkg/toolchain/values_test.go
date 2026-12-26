@@ -413,7 +413,7 @@ type Reply(text: bytes, code: int)
 type Route(path: bytes, run: Handler)
 type Rule = Always | When(test: fn(int) -> bool, then: List[Rule])
 type Cell[T](get: fn() -> T, turn: fn(T) -> T)
-type Table(names: map.Map[int, int], find: fn(map.Map[int, int]) -> int)
+type Table(names: Map[int, int], find: fn(Map[int, int]) -> int)
 fn inc(x: int) -> int:
     return x + 1
 fn adder(n: int) -> fn(int) -> int:
@@ -462,8 +462,8 @@ impl results() -> List[int]:
 		{"handlers", "    tag = \"!\"\n    r = Route(\"/a\", logged(logged(hello, tag.clone()), \"??\"))\n    a = r.run(Request(\"/a\", 40))\n    out.push(a.code)\n    out.push(len(a.text))\n    mut rs = [Route(\"/b\", hello)]\n    rs.push(r)\n    b = rs[1].run(Request(\"/bcd\", 1))\n    out.push(b.code + len(b.text))\n", "42 11 16"},
 		{"cases", "    n = 5\n    r = When(fn(x) = x > n, [Always, When(fn(x) = x % 2 == 0, [Always]), Always])\n    out.push(fires(r, 8))\n    out.push(fires(r, 7))\n    out.push(fires(r, 1))\n", "3 2 0"},
 		{"a type that takes types", "    c: Cell[bytes] = Cell(fn() = \"abc\", fn(t) = f\"{t}{t}\")\n    out.push(len(c.turn(c.get())))\n    d: Cell[bool] = Cell(fn() = true, fn(b) = not b)\n    out.push(1 if d.turn(d.get()) else 0)\n", "6 0"},
-		{"values that are stored in another way", "    mut m: map.Map[int, int] = map.Map[int, int].new()\n    m.put(3, 4)\n    t = Table(m, fn(m) = m.len())\n    out.push(t.find(t.names))\n", "1"},
-		{"an option and a map", "    a: Option[fn(int) -> int] = Some(adder(4))\n    match a:\n        case Some(g):\n            out.push(g(1))\n        case None:\n            out.push(0)\n    mut m: map.Map[int, fn(int) -> int] = map.Map[int, fn(int) -> int].new()\n    m.put(1, inc)\n    m.put(2, adder(9))\n    m.put(1, adder(8))\n    out.push(m.get(1, inc)(1))\n    d = adder(0)\n    g = m.get(2, d)\n    out.push(g(1) + m.get(3, d)(5))\n", "5 9 15"},
+		{"values that are stored in another way", "    mut m: Map[int, int] = Map[int, int].new()\n    m.put(3, 4)\n    t = Table(m, fn(m) = m.len())\n    out.push(t.find(t.names))\n", "1"},
+		{"an option and a map", "    a: Option[fn(int) -> int] = Some(adder(4))\n    match a:\n        case Some(g):\n            out.push(g(1))\n        case None:\n            out.push(0)\n    mut m: Map[int, fn(int) -> int] = Map[int, fn(int) -> int].new()\n    m.put(1, inc)\n    m.put(2, adder(9))\n    m.put(1, adder(8))\n    out.push(m.get(1, inc)(1))\n    d = adder(0)\n    g = m.get(2, d)\n    out.push(g(1) + m.get(3, d)(5))\n", "5 9 15"},
 		{"a share", "    s = Share([1, 2, 3])\n    t = s.clone()\n    g: fn(int) -> int = fn(x) = s.value[x % 3]\n    h = Share(g)\n    k = h.clone()\n    out.push(h.value(4) + k.value(5) + len(t.value))\n", "8"},
 		{"a coroutine", "    g = adder(7)\n    t = spawn twice(g, 1)\n    out.push(t.wait())\n", "15"},
 		{"shapes in shapes", "    n = 5\n    s: Shape = Group([Square(1), Group([Square(2), Group([]), Square(3)]), Square(4)])\n    out.push(s.area())\n    out.push(s.seen(fn(x) = x * n))\n    out.push(s.seen(adder(1)))\n", "10 50 14"},

@@ -51,7 +51,7 @@ impl run(n: int) -> bytes:
     out.append(f"{string.join(["a", "é"], "漢")} {len("".split(","))} {len(",".split(","))}\n")
     c: char = 'é'
     out.append(f"{Money(5)} {c} {true} {3 * time.second} {both(c, 'x')} {both("a", "b")}\n")
-    mut counts = map.Map[string, int].new()
+    mut counts = Map[string, int].new()
     for word in "é a é 漢 a é".split(" "):
         counts.put(word.clone(), word.countBytes())
     out.append(f"{counts.len()} {counts.get("é", 0)} {counts.get("漢", 0)} {counts.get("b", -1)}\n")

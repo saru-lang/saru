@@ -5,105 +5,105 @@ import (
 	"testing"
 )
 
-const tableLaws = `use std::container::set
+const tableLaws = `use std::set
 use std::map
 
-law same(m: map.Map[int, int], k: int, v: int):
+law same(m: Map[int, int], k: int, v: int):
     require map.unique(m)
     ensure map.get(map.put(m, k, v), k, 0) == v
 
-law other(m: map.Map[int, int], k: int, v: int, j: int):
+law other(m: Map[int, int], k: int, v: int, j: int):
     require map.unique(m) and j != k
     ensure map.get(map.put(m, k, v), j, 0) == map.get(m, j, 0)
 
-law hasSame(m: map.Map[int, int], k: int, v: int):
+law hasSame(m: Map[int, int], k: int, v: int):
     ensure map.has(map.put(m, k, v), k)
 
-law hasOther(m: map.Map[int, int], k: int, v: int, j: int):
+law hasOther(m: Map[int, int], k: int, v: int, j: int):
     require j != k
     ensure map.has(map.put(m, k, v), j) == map.has(m, j)
 
-law gone(m: map.Map[int, int], k: int):
+law gone(m: Map[int, int], k: int):
     require map.unique(m)
     ensure not map.has(map.remove(m, k), k)
 
-law goneOther(m: map.Map[int, int], k: int, j: int):
+law goneOther(m: Map[int, int], k: int, j: int):
     require j != k
     ensure map.has(map.remove(m, k), j) == map.has(m, j)
 
-law goneMissing(m: map.Map[int, int], k: int):
+law goneMissing(m: Map[int, int], k: int):
     require map.unique(m)
     ensure map.get(map.remove(m, k), k, 7) == 7
 
-law kept(m: map.Map[int, int], k: int, j: int):
+law kept(m: Map[int, int], k: int, j: int):
     require map.unique(m)
     require j != k
     ensure map.get(map.remove(m, k), j, 0) == map.get(m, j, 0)
 
-law added(s: set.Set[int], x: int):
+law added(s: Set[int], x: int):
     ensure x in set.withValue(s, x)
 
-law addedOther(s: set.Set[int], x: int, y: int):
+law addedOther(s: Set[int], x: int, y: int):
     require x != y
     ensure (y in set.withValue(s, x)) == (y in s)
 
-law removed(s: set.Set[int], x: int):
+law removed(s: Set[int], x: int):
     require set.isUnique(s)
     ensure not (x in set.without(s, x, len(s)))
 
-law removedOther(s: set.Set[int], x: int, y: int):
+law removedOther(s: Set[int], x: int, y: int):
     require x != y
     ensure (y in set.without(s, x, len(s))) == (y in s)
 
-law stillUnique(m: map.Map[int, int], k: int, v: int):
+law stillUnique(m: Map[int, int], k: int, v: int):
     require map.unique(m)
     ensure map.unique(map.put(m, k, v))
 
-law stillUniqueRemoved(m: map.Map[int, int], k: int):
+law stillUniqueRemoved(m: Map[int, int], k: int):
     require map.unique(m)
     ensure map.unique(map.remove(m, k))
 `
 
-const tableProofs = `proof same(m: map.Map[int, int], k: int, v: int):
+const tableProofs = `proof same(m: Map[int, int], k: int, v: int):
     pass
 
-proof other(m: map.Map[int, int], k: int, v: int, j: int):
+proof other(m: Map[int, int], k: int, v: int, j: int):
     pass
 
-proof hasSame(m: map.Map[int, int], k: int, v: int):
+proof hasSame(m: Map[int, int], k: int, v: int):
     pass
 
-proof hasOther(m: map.Map[int, int], k: int, v: int, j: int):
+proof hasOther(m: Map[int, int], k: int, v: int, j: int):
     pass
 
-proof gone(m: map.Map[int, int], k: int):
+proof gone(m: Map[int, int], k: int):
     pass
 
-proof goneOther(m: map.Map[int, int], k: int, j: int):
+proof goneOther(m: Map[int, int], k: int, j: int):
     pass
 
-proof goneMissing(m: map.Map[int, int], k: int):
+proof goneMissing(m: Map[int, int], k: int):
     pass
 
-proof kept(m: map.Map[int, int], k: int, j: int):
+proof kept(m: Map[int, int], k: int, j: int):
     pass
 
-proof added(s: set.Set[int], x: int):
+proof added(s: Set[int], x: int):
     pass
 
-proof addedOther(s: set.Set[int], x: int, y: int):
+proof addedOther(s: Set[int], x: int, y: int):
     pass
 
-proof removed(s: set.Set[int], x: int):
+proof removed(s: Set[int], x: int):
     pass
 
-proof removedOther(s: set.Set[int], x: int, y: int):
+proof removedOther(s: Set[int], x: int, y: int):
     pass
 
-proof stillUnique(m: map.Map[int, int], k: int, v: int):
+proof stillUnique(m: Map[int, int], k: int, v: int):
     pass
 
-proof stillUniqueRemoved(m: map.Map[int, int], k: int):
+proof stillUniqueRemoved(m: Map[int, int], k: int):
     pass
 `
 
@@ -158,11 +158,11 @@ fn countOf(xs: List[int], id: int) -> int:
 fn twice(xs: List[int]) -> bool:
     ensure result == any(xs[k] in xs[:k] for k in range(len(xs)))
 `
-	const code = `use std::container::set
+	const code = `use std::set
 use std::map
 
-impl places(xs: List[int], skipped: List[int]) -> map.Map[int, int]:
-    mut at = map.Map[int, int].new()
+impl places(xs: List[int], skipped: List[int]) -> Map[int, int]:
+    mut at = Map[int, int].new()
     for i, x in xs:
         invariant all(map.has(at, y) for y in xs[:i])
         invariant all(0 <= map.get(at, y, -1) < i for y in xs[:i])
@@ -175,7 +175,7 @@ impl places(xs: List[int], skipped: List[int]) -> map.Map[int, int]:
     return at
 
 impl countOf(xs: List[int], id: int) -> int:
-    mut seen = map.Map[int, int].new()
+    mut seen = Map[int, int].new()
     for i, x in xs:
         invariant map.get(seen, id, 0) == count(xs, id, i)
         invariant all(0 <= e.value <= i for e in seen)
@@ -183,7 +183,7 @@ impl countOf(xs: List[int], id: int) -> int:
     return seen.get(id, 0)
 
 impl twice(xs: List[int]) -> bool:
-    mut seen = set.Set[int].new()
+    mut seen = Set[int].new()
     for i, x in xs:
         invariant all(y in seen for y in xs[:i]) and all(y in xs[:i] for y in seen)
         invariant all(not (xs[k] in xs[:k]) for k in range(i))

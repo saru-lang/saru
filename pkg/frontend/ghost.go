@@ -429,6 +429,8 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 			})
 		}
 		e.Type = want
+	case core.Table:
+		return c.writtenTable(e, want, false)
 	case core.Total, core.Each:
 		return c.gather(e, want)
 	case core.All, core.Any:
@@ -439,7 +441,11 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 				core.Fail(e.Pos, "not-executable", "a promise quantifies over a range or a list, so it can run")
 			}
 		case 2:
-			elem = seq(0).Elem
+			if elem = seq(0).Elem; e.Kind == core.Any {
+				if x := c.hasMeans(e); x != nil {
+					return x
+				}
+			}
 		case 3:
 			sub(0, integer)
 			sub(1, integer)
@@ -606,6 +612,9 @@ func (c *checker) ghostMethod(e *core.Expr) {
 		t = c.raw(duplicate(f)).Type
 	}
 	c.calledHere(e, t)
+	if c.meansOfTable(e, t) {
+		return
+	}
 	if x := c.said(e, t); x != nil {
 		*e = *x
 		return
