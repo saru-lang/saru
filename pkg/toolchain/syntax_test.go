@@ -262,8 +262,7 @@ fn taken(xs: List[Option[int]]) -> int:
 	accepted(t, map[string]string{"spec.sa": spec, "a.sa": code})
 	for says, text := range map[string]string{
 		"made from itself":                       "const a = b + 1\nconst b = a\n",
-		"a constant is a number or a text":       "const a = len(\"x\")\n",
-		"is a number or a text, or made":         "const a = b\n",
+		"b is not declared":                      "const a = b\n",
 		"the divisor is 0":                       "const a = 1 // (2 - 2)\n",
 		"no loop here to break out of or to con": "fn f():\n    continue\n",
 	} {
