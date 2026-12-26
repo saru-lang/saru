@@ -143,7 +143,7 @@ private fn withBody(o: Opening, s: Bytes) -> Message:
             return More
         case Refused(status):
             return Bad(status)
-        case Opened(r, next, body, keep, chunks, waits):
+        case Opened(r, next, body, keep, _, _):
             if isTooLong(body):
                 return Bad(413)
             match taken(body, s[next:]):
@@ -173,7 +173,7 @@ fn headers(r: Request) -> List[textproto.Header]:
     match textproto.read(r.head + "\n\r\n" if r.head != "" else "\r\n", 0):
         case Ok(head):
             return head.headers
-        case Err(why):
+        case Err(_):
             return []
 
 # The value of the first header line with a name, whose letters may be large or
@@ -605,7 +605,7 @@ type Start = Begun(status: int, headers: List[textproto.Header], next: int, body
 # another one is to come, except 101.
 fn readStart(method: Bytes, s: Bytes) -> r: Start:
     decreases len(s)
-    ensure not r is Begun or 0 < r.next <= len(s)
+    ensure r is not Begun or 0 < r.next <= len(s)
     head = headEnd(s, len(s) if len(s) < replyLimit else replyLimit)
     if head is None:
         return Unfinished if len(s) < replyLimit else NoReply
@@ -619,7 +619,7 @@ fn readStart(method: Bytes, s: Bytes) -> r: Start:
     body = bodyAfter(method, status, lines[1:])
     if body is bodies.Wrong:
         return NoReply
-    keep = lines[0][:9] == "HTTP/1.1 " and status != 101 and not body is bodies.Endless
+    keep = lines[0][:9] == "HTTP/1.1 " and status != 101 and body is not bodies.Endless
         and not any(strings.equalFold(v, "close") for v in values(lines[1:], "connection"))
     return Begun(status, [headerIn(line) for line in lines[1:]], end, body, keep)
 
@@ -632,7 +632,7 @@ type Read = Whole(reply: Reply) | Partial | Broken
 # When ended, nothing more will come.
 fn readReply(method: Bytes, s: Bytes, ended: bool) -> Read:
     match readStart(method, s):
-        case Begun(status, headers, next, body, keep):
+        case Begun(status, headers, next, body, _):
             last = bodies.after(body, s[next:])
             if last is bodies.Over or last is bodies.Endless and ended:
                 return Whole(Reply(status, headers, bodies.given(body, s[next:])))
@@ -787,9 +787,9 @@ private fn isAt(site: Site, a: outside.Act) -> bool:
             return place == outside.plain(addressOf(site))
         case Greeted(address, host):
             return address == addressOf(site) and host == site.host
-        case Sent(to, data):
+        case Sent(to, _):
             return isTo(to, site)
-        case Came(by, reply):
+        case Came(by, _):
             return isTo(by, site)
         case Ended(line):
             return isTo(line, site)
@@ -901,7 +901,7 @@ fn isHead(t: Trip, r: Reply) -> bool:
     if isHeardOverH2(t.acts):
         return true
     match readStart(t.e.method, answerIn(t.acts)):
-        case Begun(status, headers, next, body, keep):
+        case Begun(status, headers, _, _, _):
             return status == r.status and headers == r.headers
         case _:
             return false
@@ -909,7 +909,7 @@ fn isHead(t: Trip, r: Reply) -> bool:
 # Whether a call cannot go out at all: the server set a cookie that is no text, the proxy is
 # of no use for it, or its headers are too long for HTTP/2.
 fn isUnfit(proxy: Proxy, t: Trip, why: errors.Problem) -> bool:
-    return why is errors.Invalid and (not proxy is Direct or not textproto.isText(cookiesOf(t)))
+    return why is errors.Invalid and (proxy is not Direct or not textproto.isText(cookiesOf(t)))
         or why is errors.TooLong and not h2.areShort(callFields(callFor(t.e, cookiesOf(t)), "https"))
 
 # Whether a try that gave no reply had a cause: the call could not go out, or a connection was
@@ -931,7 +931,7 @@ fn isFair(proxy: Proxy, t: Trip) -> bool:
     return outside.dials(t.acts) <= (2 if isHeardOverH2(t.acts) else 1)
         and (not isHasty(t.acts) if siteOf(t.e.to) in t.open else t.acts == [] or t.acts[0] is outside.Dialed)
         and (changesNothing(t.e.method) or not isRepeated(t.acts))
-        and (not proxy is Direct or isExact(t) and areAt(siteOf(t.e.to), t.acts))
+        and (proxy is not Direct or isExact(t) and areAt(siteOf(t.e.to), t.acts))
         and (outside.hasHeard(t.acts) and isHead(t, t.reply.value) if t.reply is Ok else isExcused(proxy, t, t.reply.why))
 
 fn isEnded(acts: List[outside.Act]) -> bool:
@@ -947,7 +947,7 @@ fn isKept(t: Trip, more: Bytes) -> bool:
     if isHeardOverH2(t.acts):
         return false
     match readStart(t.e.method, answerIn(t.acts)):
-        case Begun(status, headers, next, body, keep):
+        case Begun(_, _, next, body, keep):
             came = answerIn(t.acts)[next:] + more
             return keep and bodies.after(body, came) is bodies.Over and bodies.used(body, came) == len(came)
         case _:
@@ -997,7 +997,7 @@ fn isTour(t: Tour, e: Errand, jar: cookiejar.Jar, open: List[Site], proxy: Proxy
         and (open == [] or t.before == [] and t.trips[0].open == open)
         and outside.dials(t.before) == 0 and asks(t.before) == []
         and outside.dials(t.rest) == 0 and asks(t.rest) == []
-        and (not proxy is Direct or areAt(siteOf(t.trips[len(t.trips) - 1].e.to), t.rest))
+        and (proxy is not Direct or areAt(siteOf(t.trips[len(t.trips) - 1].e.to), t.rest))
 
 private fn isCoded(e: Errand) -> bool:
     return any(isOneOf(h, ["accept-encoding", "range"]) for h in e.headers)
@@ -1015,7 +1015,7 @@ fn isAnswer(t: Trip, rest: List[outside.Act], coded: bool, most: int, gave: Resu
     if isHeardOverH2(t.acts):
         return true
     match readStart(t.e.method, answerIn(t.acts)):
-        case Begun(status, headers, next, body, keep):
+        case Begun(status, headers, next, body, _):
             came = answerIn(t.acts)[next:] + answerIn(rest)
             whole = Reply(status, headers, bodies.given(body, came))
             if not isComplete(body, came, isEnded(rest)) or len(whole.body) > most:
@@ -1032,7 +1032,7 @@ fn isWhole(t: Tour) -> bool:
     if last.reply is Err or isHeardOverH2(last.acts):
         return false
     match readStart(last.e.method, answerIn(last.acts)):
-        case Begun(status, headers, next, body, keep):
+        case Begun(_, _, next, body, _):
             return isComplete(body, answerIn(last.acts)[next:] + answerIn(t.rest), isEnded(t.rest))
         case _:
             return false
@@ -1046,7 +1046,7 @@ private fn isAllOf(t: Tour, given: Bytes) -> bool:
     if last.reply is Err or isHeardOverH2(last.acts):
         return true
     match readStart(last.e.method, answerIn(last.acts)):
-        case Begun(status, headers, next, body, keep):
+        case Begun(_, _, next, body, _):
             return isWhole(t) and given == bodies.given(body, answerIn(last.acts)[next:] + answerIn(t.rest))
         case _:
             return false
@@ -1060,7 +1060,7 @@ fn isStartOf(t: Tour, given: Bytes) -> bool:
     if last.reply is Err or isHeardOverH2(last.acts):
         return true
     match readStart(last.e.method, answerIn(last.acts)):
-        case Begun(status, headers, next, body, keep):
+        case Begun(_, _, next, body, _):
             return bodies.given(body, answerIn(last.acts)[next:] + answerIn(t.rest))[:len(given)] == given
         case _:
             return false
@@ -1179,7 +1179,7 @@ fn client() -> Client:
 
 fn clientWith(hops: int, ms: int, most: int, proxy: Proxy, jar: cookiejar.Jar) -> Client:
     require 0 <= hops and 0 < ms and 0 <= most < 0x1000000000000
-    require not proxy is Through or url.isSound(proxy.to) and proxy.to.scheme in ["http", "https", "socks5"]
+    require proxy is not Through or url.isSound(proxy.to) and proxy.to.scheme in ["http", "https", "socks5"]
     ensure result == Client(jar, hops, ms, most, proxy, net.terms(["h2", "http/1.1"]), [], Tour([], [], []), "")
 
 # What an address gives. Fails with Invalid if it is none of the web.

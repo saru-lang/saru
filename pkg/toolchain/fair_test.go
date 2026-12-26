@@ -32,9 +32,9 @@ fn same(x: int) -> int:
 # By how many milliseconds the worst of so many naps was too long.
 fn late(naps: int) -> int:
     mut worst = 0
-    for i in range(naps):
+    for _ in range(naps):
         begin = time.ticks()
-        over = time.sleep(1)
+        _ = time.sleep(1)
         took = time.ticks() - begin
         worst = took if took > worst else worst
     return worst
@@ -43,7 +43,7 @@ fn late(naps: int) -> int:
 fn mixed(kind: int, rounds: int) -> int:
     if kind == 0:
         mut x = 12345
-        for i in range(rounds):
+        for _ in range(rounds):
             x = (x * 1103515245 + 12345) % 2147483648
         return x
     if kind == 1:
@@ -51,7 +51,7 @@ fn mixed(kind: int, rounds: int) -> int:
         for i in range(1000):
             xs.push(float(i) / 7.0)
         mut sum = 0.0
-        for k in range(rounds // 1000):
+        for _ in range(rounds // 1000):
             for j in range(1000):
                 sum = sum * 0.999 + xs[j] * xs[j]
         return float.trunc(sum)

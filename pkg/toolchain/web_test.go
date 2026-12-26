@@ -59,7 +59,7 @@ struct Pages implements http.Handler:
 impl f(s: Bytes) -> Bytes:
     mut at: Bytes = "127.0.0.1:"
     at.append(s)
-    done = http.listenAndServe(at, Pages("baked"))
+    _ = http.listenAndServe(at, Pages("baked"))
     return []
 `
 
@@ -167,7 +167,7 @@ impl f(s: Bytes) -> Bytes:
                     case None:
                         out.append("no address\n")
         else:
-            slept = time.sleep(100)
+            _ = time.sleep(100)
     return out
 `
 

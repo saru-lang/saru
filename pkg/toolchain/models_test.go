@@ -203,8 +203,8 @@ impl f(s: Bytes) -> Bytes:
     mut out: Bytes = []
     n = heldBy(h).len()
     if n > 1 and v.len() > 1:
-        a = heldBy(h).readAt(mut out, 1, 1)
-        b = v.readAt(mut out, 1, 0)
+        _ = heldBy(h).readAt(mut out, 1, 1)
+        _ = v.readAt(mut out, 1, 0)
     return out
 
 fn inner(p: Outer) -> view io.Buffer:
@@ -347,7 +347,7 @@ impl total(s: Bytes) -> int:
     match io.readAll(mut r, 1000):
         case Ok(got):
             return len(got)
-        case Err(why):
+        case Err(_):
             return -1
 
 impl head(s: Bytes) -> Bytes:
@@ -356,7 +356,7 @@ impl head(s: Bytes) -> Bytes:
     match r.readExactly(mut out, 3):
         case Ok:
             return out
-        case Err(why):
+        case Err(_):
             return []
 
 impl kept(s: Bytes) -> Bytes:
@@ -364,7 +364,7 @@ impl kept(s: Bytes) -> Bytes:
     proof:
         begun = w
     match w.write(s):
-        case Err(why):
+        case Err(_):
             return "x".own()
         case Ok:
             pass
@@ -372,7 +372,7 @@ impl kept(s: Bytes) -> Bytes:
         middle = w
         before = acts
     match w.flush():
-        case Err(why):
+        case Err(_):
             return "x".own()
         case Ok:
             pass
@@ -393,7 +393,7 @@ impl kept(s: Bytes) -> Bytes:
             proof:
                 assert got + "" == got
             return got
-        case Err(why):
+        case Err(_):
             return "x".own()
 `
 	if r := check(t, map[string]string{"spec.sa": spec, "a.sa": code}); !r.OK {

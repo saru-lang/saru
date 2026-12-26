@@ -21,30 +21,30 @@ impl run(s: Bytes) -> int:
         a.reserve(n + 1)
         mut b: Bytes = []
         b.reserve(n + 1)
-        for i in range(n + 1):
+        for _ in range(n + 1):
             b.push(3)
         a.push(5)
-        for i in range(n):
+        for _ in range(n):
             a.push(200)
         h = mixBytes(mixBytes(h, a), b)
         mut c: List[u32] = []
         c.reserve(n + 1)
         mut d: List[u32] = []
         d.reserve(n + 1)
-        for i in range(n + 1):
+        for _ in range(n + 1):
             d.push(0x01020304)
         c.push(5)
-        for i in range(n):
+        for _ in range(n):
             c.push(0xdeadbeef)
         h = mixWords(mixWords(h, c), d)
         mut e: List[u64] = []
         e.reserve(n + 1)
         mut f: List[u64] = []
         f.reserve(n + 1)
-        for i in range(n + 1):
+        for _ in range(n + 1):
             f.push(0x0102030405060708)
         e.push(5)
-        for i in range(n):
+        for _ in range(n):
             e.push(0xfedcba9876543210)
         h = mixLongs(mixLongs(h, e), f)
     return h

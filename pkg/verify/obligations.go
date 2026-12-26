@@ -631,7 +631,9 @@ func (g *gen) block(b []*core.Stmt, st *state, then func(*state)) {
 	case core.Match:
 		g.split(st, func(end func(*state)) { g.match(s, st, end) }, rest)
 	case core.Break:
-		g.breaks[len(g.breaks)-1](st)
+		g.rounds[len(g.rounds)-1].end(st)
+	case core.Continue:
+		g.rounds[len(g.rounds)-1].next(st)
 	case core.Return:
 		var r *kernel.Term
 		if s.Expr != nil {
@@ -685,6 +687,9 @@ func (g *gen) match(s *core.Stmt, st *state, rest func(*state)) {
 	}
 }
 
+// round says what follows a round of a loop, and what follows the loop.
+type round struct{ next, end func(*state) }
+
 func (g *gen) loop(s *core.Stmt, st *state, rest func(*state)) {
 	hold := func(st *state, when string) {
 		for _, e := range s.Invariants {
@@ -715,15 +720,16 @@ func (g *gen) loop(s *core.Stmt, st *state, rest func(*state)) {
 	after.assume(kernel.Not(c))
 	rank := g.meanings(s.Decreases, body.env)
 	g.split(st, func(end func(*state)) {
-		g.breaks = append(g.breaks, end)
-		g.block(s.Then, body, func(st *state) {
+		next := func(st *state) {
 			hold(st, "after an iteration")
 			if s.Hears {
 				return // what follows is proved of the case that it ends
 			}
 			g.prove(st, s.Decreases[0].Pos, "the loop ends", smaller(g.meanings(s.Decreases, st.env), rank))
-		})
-		g.breaks = g.breaks[:len(g.breaks)-1]
+		}
+		g.rounds = append(g.rounds, round{next, end})
+		g.block(s.Then, body, next)
+		g.rounds = g.rounds[:len(g.rounds)-1]
 		if !s.Expr.Endless() {
 			end(after)
 		}

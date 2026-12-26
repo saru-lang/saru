@@ -93,6 +93,8 @@ func (c *checker) generalized() bool {
 const (
 	passes = "try"
 	fails  = "else"
+	// replaces is for a failure that the function hands on as another one.
+	replaces = "else:"
 
 	triedValue = ".try" // begins the name of what a try gives
 )
@@ -147,6 +149,45 @@ func (p *parser) tried(b []*core.Stmt) []*core.Stmt {
 	return b
 }
 
+// try reads "try f(x)", and "try f(x) else y", which gives y back to the caller
+// where f(x) fails, or "try f(x) else why: y", where y can speak of the reason.
+func (p *parser) try(at token) *core.Expr {
+	from := p.at - 1
+	e := node(core.Try, at.pos, p.unary())
+	t := p.peek()
+	if p.choosing || !p.is("else") || t.newline && t.col <= p.col {
+		return e
+	}
+	other := p.at
+	p.next()
+	a := &core.Arm{Pos: t.pos, Name: fails}
+	p.enter()
+	if n := p.peek(); n.kind == 'n' && p.ahead(1).text == ":" && p.ahead(1).kind == 's' {
+		p.know(p.fresh(), false)
+		p.next()
+		a.Binds = []string{n.text}
+	}
+	a.Result = p.expr()
+	p.leave()
+	e.Arms = []*core.Arm{a}
+	p.out.joined(from, p.at, []int{other})
+	return e
+}
+
+// asked reads the condition of a chosen value, whose else is not for a try.
+func (p *parser) asked() *core.Expr {
+	defer func(was bool) { p.choosing = was }(p.choosing)
+	p.choosing = true
+	return p.or()
+}
+
+// within reads what stands in brackets, where an else is for the try before it.
+func (p *parser) within(read func() *core.Expr) *core.Expr {
+	defer func(was bool) { p.choosing = was }(p.choosing)
+	p.choosing = false
+	return read()
+}
+
 // lift takes the tries out of an expression, which then speaks of what they
 // gave. It leaves those that may not run, or run more than once.
 func (p *parser) lift(e *core.Expr, whole bool, found *[]*core.Stmt) *core.Expr {
@@ -163,9 +204,13 @@ func (p *parser) lift(e *core.Expr, whole bool, found *[]*core.Stmt) *core.Expr 
 			v.Name = name
 			return v
 		}
+		no := &core.Arm{Pos: e.Pos, Name: fails, Binds: []string{why}, Body: []*core.Stmt{{Kind: core.Return, Pos: e.Pos, Expr: named(why)}}}
+		if len(e.Arms) > 0 {
+			other := e.Arms[0]
+			no = &core.Arm{Pos: other.Pos, Name: replaces, Binds: other.Binds, Body: p.tried([]*core.Stmt{{Kind: core.Return, Pos: other.Result.Pos, Expr: other.Result}})}
+		}
 		*found = append(*found, &core.Stmt{Kind: core.Match, Pos: e.Pos, Try: true, Within: !whole, Expr: of, Arms: []*core.Arm{
-			{Pos: e.Pos, Name: passes, Binds: []string{value}},
-			{Pos: e.Pos, Name: fails, Binds: []string{why}, Body: []*core.Stmt{{Kind: core.Return, Pos: e.Pos, Expr: named(why)}}},
+			{Pos: e.Pos, Name: passes, Binds: []string{value}}, no,
 		}})
 		return named(value)
 	case core.And, core.Or, core.Cond:
@@ -216,8 +261,11 @@ func (c *checker) settleTry(pos core.Pos, t *core.Type, arms []*core.Arm) {
 	switch {
 	case kind == "":
 		core.Fail(pos, "try", "try takes a Result or an Option, found %s", t)
-	case back == "" && c.returns == nil:
+	case c.returns == nil:
 		misplacedTry(pos)
+	case arms[1].Name == replaces:
+		c.settleElse(kind, arms)
+		return
 	case back == "":
 		gives := "returns " + c.returns.Shown()
 		if c.returns.Kind == core.Unit {
@@ -246,6 +294,18 @@ func (c *checker) settleTry(pos core.Pos, t *core.Type, arms []*core.Arm) {
 	}
 	if yes.Name, no.Name = "Ok", "Err"; kind == optionType {
 		yes.Name, no.Name, no.Binds = "Some", "None", nil
+	}
+}
+
+// settleElse does it for a try that says itself what the function gives back.
+func (c *checker) settleElse(kind string, arms []*core.Arm) {
+	yes, no := arms[0], arms[1]
+	if yes.Name, no.Name = "Ok", "Err"; kind == optionType {
+		if yes.Name, no.Name = "Some", "None"; len(no.Binds) > 0 {
+			core.Fail(no.Pos, "try", "this gives an Option, which does not say why it fails; write else without %s", no.Binds[0])
+		}
+	} else if len(no.Binds) == 0 {
+		no.Binds = []string{unwanted}
 	}
 }
 

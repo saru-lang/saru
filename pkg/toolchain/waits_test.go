@@ -20,7 +20,7 @@ import (
 const waits = `
 use std.syscall
 fn nap(i: int, ms: int) -> int:
-    over = syscall.sleep(ms)
+    _ = syscall.sleep(ms)
     return i % 7
 fn naps(n: int, ms: int) -> int:
     begin = syscall.now()
@@ -28,7 +28,7 @@ fn naps(n: int, ms: int) -> int:
     for i in range(n):
         ts.push(spawn nap(i, ms + i % 10))
     mut sum = 0
-    for i in range(n):
+    for _ in range(n):
         x = ts.pop().wait()
         sum += x
     return sum if syscall.now() - begin >= ms else -1
@@ -44,7 +44,7 @@ fn echo(port: int, i: int, rounds: int) -> int:
         sent = spawn sends(file, data)
         mut got: Bytes = []
         got.reserve(len(data))
-        for k in range(1000000):
+        for _ in range(1000000):
             if len(got) >= len(data):
                 break
             n = syscall.read(file, mut got, syscall.most)
@@ -53,7 +53,7 @@ fn echo(port: int, i: int, rounds: int) -> int:
         if sent.wait() != 0 or got != data:
             return -20000
         sum += len(got)
-    gone = syscall.close(file)
+    _ = syscall.close(file)
     return sum
 fn sends(file: int, data: Bytes) -> int:
     return syscall.put(file, data)
@@ -62,7 +62,7 @@ fn echoes(port: int, n: int) -> int:
     for i in range(n):
         ts.push(spawn echo(port, i, 3))
     mut sum = 0
-    for i in range(n):
+    for _ in range(n):
         x = ts.pop().wait()
         if x < 0:
             return x
@@ -75,11 +75,11 @@ fn own(i: int) -> int:
     return a.wait() + b.wait() + c.wait()
 fn nested(n: int, k: int) -> int:
     mut sum = 0
-    for round in range(k):
+    for _ in range(k):
         mut ts: List[Coroutine[int]] = []
         for i in range(n):
             ts.push(spawn own(i))
-        for i in range(n):
+        for _ in range(n):
             x = ts.pop().wait()
             sum += x
     return sum
@@ -89,11 +89,11 @@ fn listen() -> int:
     return syscall.read(0, mut data, syscall.most)
 fn listens(n: int) -> int:
     mut ts: List[Coroutine[int]] = []
-    for i in range(n):
+    for _ in range(n):
         ts.push(spawn listen())
     mut sum = naps(100, 1)
-    ready = syscall.put(1, "ready\n")
-    for i in range(n):
+    _ = syscall.put(1, "ready\n")
+    for _ in range(n):
         x = ts.pop().wait()
         sum += 1000 if x > 0 else 0
     return sum

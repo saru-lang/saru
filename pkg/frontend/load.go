@@ -181,7 +181,7 @@ func load(root *Package, lib Library, proofs map[string]bool, called string) (pr
 				m.prefix = "syscall"
 			} else if path == coroutinesPath || path == machinePath || path == entryPath {
 				m.prefix = inner + path[strings.LastIndexByte(path, '/')+1:]
-			} else if name := strings.TrimPrefix(short, coroutinesUse); names[name] == 0 {
+			} else if name := u.text[strings.LastIndexByte(u.text, '/')+1:]; names[name] == 0 {
 				names[name], m.prefix = 1, name
 			} else {
 				names[name]++
@@ -192,6 +192,7 @@ func load(root *Package, lib Library, proofs map[string]bool, called string) (pr
 			order = append(order, m)
 		}
 	}
+	constants(order)
 	for _, m := range order {
 		c.declareAll(m)
 	}

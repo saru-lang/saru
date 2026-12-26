@@ -88,7 +88,7 @@ fn line() -> Shape:
 impl f(xs: List[int]) -> List[int]:
     mut out: List[int] = []
     mut s: Shape = line()
-    for i in range(len(xs)):
+    for _ in range(len(xs)):
         s = line()
     match s:
         case Dot:

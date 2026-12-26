@@ -56,7 +56,7 @@ impl f(port: int, ms: int, web: int) -> int:
     strconv.appendInt(mut address, port)
     if web == 0:
         match net.dialWithin(address, ms):
-            case Ok(c):
+            case Ok(_):
                 return 0
             case Err(why):
                 return 1 if why is TimedOut else 2
@@ -106,7 +106,7 @@ impl f(s: Bytes) -> Bytes:
     if len(lines) != 2:
         return "?"
     match net.dialFrom(lines[0], lines[1], 5000):
-        case Ok(c):
+        case Ok(_):
             return "yes"
         case Err(_):
             return "no"

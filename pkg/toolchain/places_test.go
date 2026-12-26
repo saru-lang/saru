@@ -79,11 +79,11 @@ fn change(mut out: Bytes) -> Result[Nothing, errors.Problem]:
     try file.seek(6)
     try file.write("X")
     mut part: Bytes = []
-    n = try file.readAt(mut part, 4, 2)
+    _ = try file.readAt(mut part, 4, 2)
     out.append(part)
     out.push('\n')
     part.clear()
-    m = try file.read(mut part, 100)
+    _ = try file.read(mut part, 100)
     out.append(part)
     out.push('\n')
     try file.truncate(8)

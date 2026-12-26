@@ -70,10 +70,10 @@ fn work(todo: Receiver[Job], done: Sender[int]) -> Result[Nothing, errors.Proble
 impl pool(n: int) -> int:
     out, todo = channel[Job](16)
     done, results = channel[int](16)
-    feeder = spawn feed(out, n)
+    _ = spawn feed(out, n)
     out.close()
     mut team: List[Coroutine[Result[Nothing, errors.Problem]]] = []
-    for i in range(4):
+    for _ in range(4):
         team.push(spawn work(todo, done))
     done.close()
     return count(results)
@@ -130,7 +130,7 @@ One channel can bring messages of several kinds, if its type is a choice such as
   fn answer(asks: Receiver[Ask]):
       mut last = 0
       for ask in asks:
-          sent = ask.reply.send(last)
+          _ = ask.reply.send(last)
           last = ask.id
 
   fn previous(asks: Sender[Ask], id: int) -> Result[int, errors.Problem]:
@@ -187,7 +187,7 @@ fn work(settings: Latest[Settings], todo: Receiver[Job]):
 
 fn begin(todo: Receiver[Job]):
     settings = Latest(Share(Settings(["one"], 5)))
-    t = spawn work(settings, todo)
+    _ = spawn work(settings, todo)
     settings.set(Share(Settings(["one", "two"], 8)))
 ```
 

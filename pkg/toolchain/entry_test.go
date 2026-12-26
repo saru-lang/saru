@@ -45,7 +45,7 @@ fn main(args: List[Bytes]) -> Result[Nothing, errors.Problem]:
 use std.os
 
 fn main(args: List[Bytes]):
-    told = os.output().write(entry.greeting())
+    _ = os.output().write(entry.greeting())
 `
 	for _, c := range []struct {
 		name  string

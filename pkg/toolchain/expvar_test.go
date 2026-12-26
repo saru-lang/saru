@@ -12,7 +12,7 @@ use std.expvar
 
 fn count(vars: expvar.Vars, n: int):
     ensure true
-    for i in range(n):
+    for _ in range(n):
         vars.add("asked", 2)
         vars.add("left", -1)
 
@@ -32,7 +32,7 @@ impl f(s: Bytes) -> Bytes:
 fn many(vars: expvar.Vars):
     ensure true
     mut team: List[Coroutine] = []
-    for i in range(20):
+    for _ in range(20):
         team.push(spawn count(vars, 1000))
 `
 

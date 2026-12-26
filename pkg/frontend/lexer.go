@@ -27,7 +27,7 @@ type Comment struct {
 	Alone  bool
 }
 
-var symbols = []string{"+=", "-=", "*=", "->", "=>", "==", "!=", "<=", ">=", "//", "<<", ">>", "/", "(", ")", "[", "]", "{", "}", ",", ":", ";", "=", "<", ">", "+", "-", "*", "%", "&", ".", "|", "^"}
+var symbols = []string{"+=", "-=", "*=", "//=", "%=", "->", "=>", "==", "!=", "<=", ">=", "//", "<<", ">>", "/", "(", ")", "[", "]", "{", "}", ",", ":", ";", "=", "<", ">", "+", "-", "*", "%", "&", ".", "|", "^"}
 
 // spare holds the lists of the words of files that were read, for the next ones.
 var spare sync.Pool
@@ -73,24 +73,26 @@ func scan(file, src string, comment func(Comment)) []token {
 			}
 		case c >= '0' && c <= '9':
 			kind = 'd'
-			digits := func(at int) int {
-				for at < len(src) && src[at] >= '0' && src[at] <= '9' {
-					at++
+			run := func(at int, known string) int {
+				for from := at; at < len(src); at++ {
+					if between := src[at] == '_' && at > from && at+1 < len(src) && strings.IndexByte(known, src[at+1]) >= 0; !between && strings.IndexByte(known, src[at]) < 0 {
+						break
+					}
 				}
 				return at
 			}
+			digits := func(at int) int { return run(at, "0123456789") }
 			known := ""
 			switch {
 			case strings.HasPrefix(src[j:], "0x"):
 				known = "0123456789abcdefABCDEF"
 			case strings.HasPrefix(src[j:], "0o"):
 				known = "01234567"
+			case strings.HasPrefix(src[j:], "0b"):
+				known = "01"
 			}
 			if known != "" {
-				for j += 2; j < len(src) && strings.IndexByte(known, src[j]) >= 0; {
-					j++
-				}
-				if j == i+2 {
+				if j = run(j+2, known); j == i+2 {
 					core.Fail(pos, "syntax", "%s needs digits", src[i:j])
 				}
 				break
@@ -133,7 +135,11 @@ func scan(file, src string, comment func(Comment)) []token {
 				core.Fail(pos, "syntax", "unexpected character %q%s", c, hint)
 			}
 		}
-		out = append(out, token{src[i:j], kind, pos, newline, pos.Col, src[i:j]})
+		text := src[i:j]
+		if kind == 'd' || kind == 'f' {
+			text = strings.ReplaceAll(text, "_", "")
+		}
+		out = append(out, token{text, kind, pos, newline, pos.Col, src[i:j]})
 		newline = false
 		i = j
 	}

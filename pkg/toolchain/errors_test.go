@@ -180,7 +180,7 @@ proof small9(x: int):
     match small(x):
         case Ok(y):
             assert y == x
-        case Err(why):
+        case Err(_):
             pass
 proof whole(r: Result[int, Problem]):
     require r is Ok
@@ -274,7 +274,8 @@ fn f(x: int) -> Result[int, Problem]:
     return Ok(x)`, "try", ""},
 		{"a proof", "", `proof f(x: int):
     ensure x == x
-    y = try small(x)`, "try", ""},
+    y = try small(x)
+    assert y == y`, "try", ""},
 		{"a nameless function", "", `use std.slices
 fn f(xs: List[int]) -> Option[List[int]]:
     return Some(slices.map(xs, fn(x) = try small(x)))`, "try", ""},
@@ -364,10 +365,10 @@ fn f(x: int) -> Result[int, Problem]:
     try = x
     return x`, "syntax", ""},
 		{"a type that nothing says", "", `fn f(x: int) -> int:
-    a = None
+    _ = None
     return x`, "type", "x: Option[int] = None"},
 		{"half a type that nothing says", "", `fn f(x: int) -> int:
-    a = Ok(x)
+    _ = Ok(x)
     return x`, "type", ""},
 		{"a view that ends with the function", "", `fn f(x: int) -> Option[view List[int]]:
     xs = [x]
@@ -438,7 +439,7 @@ fn crew(xs: List[int]) -> Result[int, Trouble]:
     a = spawn doubled(xs)
     b = spawn doubled(xs[:len(xs) // 2])
     ys = try a.wait()
-    zs = try b.wait()
+    _ = try b.wait()
     return Ok(len(ys))
 
 impl failures(xs: List[int]) -> List[int]:

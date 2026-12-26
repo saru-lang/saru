@@ -36,7 +36,7 @@ fn sizeOf(path: Bytes) -> int:
     if file < 0:
         return file
     n = syscall.length(file)
-    gone = syscall.close(file)
+    _ = syscall.close(file)
     return n
 fn files() -> int:
     mut c = Checks(0, 0)
@@ -95,20 +95,20 @@ fn files() -> int:
     same(mut c, syscall.removeDirectory("d\0"), -66)
     same(mut c, sizeOf("d/f/f\0"), -20)
     mut long: Bytes = []
-    for i in range(300):
+    for _ in range(300):
         long.push(97)
     same(mut c, sizeOf(syscall.ended(long).value), -63)
     directory = syscall.openTo("d\0", 0, 0)
     mut names: Bytes = []
     names.reserve(8192)
     mut count = 0
-    for round in range(10):
+    for _ in range(10):
         n = syscall.entries(directory, mut names)
         if n <= 0:
             same(mut c, n, 0)
             break
     mut at = 0
-    for i in range(100):
+    for _ in range(100):
         invariant 0 <= at
         if at + 24 > len(names):
             break
@@ -153,7 +153,7 @@ fn files() -> int:
     same(mut c, syscall.writeAt(both, "XY", 2), 2)
     same(mut c, syscall.seek(both, 1), 1)
     got.clear()
-    took = syscall.read(both, mut got, 4)
+    _ = syscall.read(both, mut got, 4)
     holds(mut c, got == "bXYe")
     same(mut c, syscall.aboutOpen(both).length, 6)
     same(mut c, syscall.close(both), 0)
@@ -161,7 +161,7 @@ fn files() -> int:
     changing = syscall.openTo("d/both\0", 4, 384)
     same(mut c, syscall.write(changing, "Z"), 1)
     got.clear()
-    tookAll = syscall.readAt(changing, mut got, 100, 0)
+    _ = syscall.readAt(changing, mut got, 100, 0)
     holds(mut c, got == "ZbXYef")
     same(mut c, syscall.close(changing), 0)
     same(mut c, syscall.remove("d/both\0"), 0)
@@ -244,7 +244,7 @@ fn connections(port: int, closed: int) -> int:
     same(mut c, syscall.watch(queue, listener, 0), 0)
     same(mut c, syscall.watch(queue, 99, 0), -9)
     mut events: List[int] = []
-    for i in range(64):
+    for _ in range(64):
         events.push(7)
     r11 = syscall.wait(queue, mut events, 0)
     same(mut c, r11, 0)
@@ -286,7 +286,7 @@ fn connections(port: int, closed: int) -> int:
     mut last = 0
     mut refused = 0
     # The system still moves what it took to the other side, which makes room.
-    for i in range(1000):
+    for _ in range(1000):
         last = syscall.write(far, much)
         if last >= 0:
             sent = sent + last if sent < 1000000000 else 0
@@ -295,14 +295,14 @@ fn connections(port: int, closed: int) -> int:
             refused = refused + 1 if refused < 20 else 20
             if refused == 20:
                 break
-            nap = syscall.sleep(5)
+            _ = syscall.sleep(5)
     same(mut c, last, -35)
     holds(mut c, not syscall.ready(far, 1, 0))
     same(mut c, syscall.watch(queue, far, 1), 0)
     r19 = syscall.wait(queue, mut events, 0)
     same(mut c, r19, 0)
     mut taken = 0
-    for i in range(100000):
+    for _ in range(100000):
         if taken >= sent:
             break
         mut part: Bytes = []
@@ -323,11 +323,11 @@ fn connections(port: int, closed: int) -> int:
     same(mut c, r22, 1)
     r23 = syscall.read(far, mut got, syscall.most)
     same(mut c, r23, 0)
-    for i in range(100):
+    for _ in range(100):
         last = syscall.write(far, "more")
         if last < 0:
             break
-        nap = syscall.sleep(1)
+        _ = syscall.sleep(1)
     same(mut c, last, -32)
     same(mut c, syscall.close(far), 0)
     waiting = syscall.beginConnect([127, 0, 0, 1], closed, 0, 5)

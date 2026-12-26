@@ -208,7 +208,7 @@ impl f(s: Bytes) -> Bytes:
             case None:
                 out.push(1)
         match cipher.unseal(c, s[41:53], s[:i], z):
-            case Some(d):
+            case Some(_):
                 out.push(2)
             case None:
                 out.push(3)

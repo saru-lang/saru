@@ -124,7 +124,7 @@ func TestFieldsOfProofs(t *testing.T) {
 			"    self = Total(self.seen)\n", "", "            self.seen = self.seen + [x]\n", "            pass\n",
 			"            assert self.seen[:len(self.seen) - 1] == old(self).seen\n", "", "        ensure result == Total([])\n", "",
 			"    invariant self.now == add(self.seen)\n", "", "    invariant self.many == len(self.seen)\n", "",
-			"        invariant len(t.seen) == i\n", "").Replace(totalCode)
+			"for i in range(n):\n        invariant len(t.seen) == i\n", "for _ in range(n):\n").Replace(totalCode)
 		spec := strings.NewReplacer("Total(proof seen: List[int])", "Total(now: int, many: int)", "return add(self.seen)", "return self.now",
 			" and len(self.seen) < 1000", "", "self.seen == old(self).seen + [x]", "self.many == old(self).many + 1",
 			"result.seen == []", "result.many == 0").Replace(totalSpec)

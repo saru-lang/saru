@@ -64,9 +64,9 @@ struct Fake implements driver.Conn:
         if command == "wrong":
             return Err(driver.Rejected("42601", "no such word"))
         if command == "deep":
-            slept = time.sleep(deep(1000000000))
+            _ = time.sleep(deep(1000000000))
         if command == "slow":
-            slept = time.sleep(20)
+            _ = time.sleep(20)
         if self.count < 1000000:
             self.count += 1
         return Ok(driver.Done(self.count, Some(1) if self.open else None))
@@ -127,7 +127,7 @@ fn left(p: sql.Pool[Fake]) -> Bytes:
     match take p.session():
         case Ok(session):
             mut s = session
-            begun = s.begin(driver.Serializable, false)
+            _ = s.begin(driver.Serializable, false)
             r = s.exec("in", [])
             return told(r)
         case Err(_):
@@ -164,7 +164,7 @@ impl f(s: Bytes) -> Bytes:
             pass
     # 12 coroutines share 3 connections.
     mut ts: List[Coroutine[int]] = []
-    for i in range(12):
+    for _ in range(12):
         ts.push(spawn one(p, "slow"))
     mut fresh = 0
     mut done = 0
@@ -181,7 +181,7 @@ impl f(s: Bytes) -> Bytes:
     out.push(' ')
     # Coroutines that fail in the middle of a command leave their places to
     # others.
-    for i in range(7):
+    for _ in range(7):
         t = spawn one(p, "deep")
         match t.result():
             case Ok(_):
@@ -189,9 +189,9 @@ impl f(s: Bytes) -> Bytes:
             case Err(_):
                 out.push('!')
     out.append(told(p.exec("y", [])))
-    a = p.session()
-    b = p.session()
-    c = p.session()
+    _ = p.session()
+    _ = p.session()
+    _ = p.session()
     out.append(told(p.exec("x", [])))
     return out
 `

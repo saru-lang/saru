@@ -73,6 +73,11 @@ type tracker struct {
 type breakPoint struct {
 	*tracker
 	reached bool
+	next    *breakPoint // joins the ways to the next round that a continue takes
+}
+
+func newBreakPoint(t *tracker) *breakPoint {
+	return &breakPoint{tracker: &tracker{views: map[string]sources{}, base: maps.Clone(t.base), coroutines: map[string]sources{}, ended: map[string]string{}}}
 }
 
 func borrows(prog *core.Program, calls map[string][]string) {
@@ -577,8 +582,11 @@ func (t *tracker) stmt(s *core.Stmt, inner map[string]bool) bool {
 		return t.match(s, inner)
 	case core.Break:
 		free()
-		t.breaks[len(t.breaks)-1].reached = true
-		t.breaks[len(t.breaks)-1].join(t)
+		t.breaks[len(t.breaks)-1].leads(t)
+		return false
+	case core.Continue:
+		free()
+		t.breaks[len(t.breaks)-1].next.leads(t)
 		return false
 	case core.Return:
 		if s.Expr != nil {
@@ -593,8 +601,14 @@ func (t *tracker) stmt(s *core.Stmt, inner map[string]bool) bool {
 	return true
 }
 
+func (b *breakPoint) leads(t *tracker) {
+	b.reached = true
+	b.join(t)
+}
+
 func (t *tracker) loop(s *core.Stmt, inner map[string]bool) bool {
-	after := &breakPoint{tracker: &tracker{views: map[string]sources{}, base: maps.Clone(t.base), coroutines: map[string]sources{}, ended: map[string]string{}}}
+	after := newBreakPoint(t)
+	after.next = newBreakPoint(t)
 	t.breaks = append(t.breaks, after)
 	for {
 		delete(t.coroutines, starting)
@@ -602,7 +616,12 @@ func (t *tracker) loop(s *core.Stmt, inner map[string]bool) bool {
 		body := t.fork()
 		ends := body.block(s.Then, inner)
 		delete(body.coroutines, starting)
-		if !ends || !t.join(body) {
+		more := ends && t.join(body)
+		if after.next.reached {
+			delete(after.next.coroutines, starting)
+			more = t.join(after.next.tracker) || more
+		}
+		if !more {
 			break
 		}
 	}

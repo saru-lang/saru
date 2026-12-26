@@ -44,12 +44,12 @@ struct Site implements http.Handler:
     fn right(self, r: http.Request, a: http.Response) -> bool:
         return a.status == 200
     fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
-        sent = self.seen.send(2 if r.path == "/quit" else 1)
+        _ = self.seen.send(2 if r.path == "/quit" else 1)
         if r.path == "/slow":
-            slept = time.sleep(400)
+            _ = time.sleep(400)
         mut body: Bytes = []
         if r.path == "/large":
-            for i in range(1000000):
+            for _ in range(1000000):
                 body.push('x')
         if r.path == "/deep":
             strconv.appendInt(mut body, deep(1000000000))
@@ -71,7 +71,7 @@ fn total(seen: Receiver[int], l: net.Listener) -> int:
     return n
 fn nextFile() -> int:
     file = syscall.openTo("/dev/null\0", 0, 0)
-    done = syscall.close(file)
+    _ = syscall.close(file)
     return file
 fn run(idle: int, read: int, write: int) -> int:
     require idle > 0 and read > 0 and write > 0
@@ -81,13 +81,13 @@ fn run(idle: int, read: int, write: int) -> int:
             mut out: Bytes = []
             strconv.appendInt(mut out, a.port)
             out.push('\n')
-            done = syscall.put(1, out)
+            _ = syscall.put(1, out)
             seen, all_ = channel[int](100)
             t = spawn total(all_, l)
             all_.close()
             http.serveWithin(l, Site(seen), http.Limits(idle, read, write))
             return t.wait()
-        case Err(why):
+        case Err(_):
             return -1
 impl site(idle: int, read: int, write: int, path: Bytes) -> int:
     first = nextFile()

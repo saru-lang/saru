@@ -49,7 +49,7 @@ struct Queue:
 - Without a line `self = ...` the struct has the fields of its type. `private` before a field keeps it to the methods.
 - `proof` before a field keeps it to the proofs, as in `proof seen: Bytes`. See below.
 - A method without `self` is called on the type, as in `Queue.new()`, or `T.start()` for a type parameter.
-- A method that the type in `spec.sa` does not list is a `fn` of the struct, and other modules cannot call it.
+- A method that the type in `spec.sa` does list is not a `fn` of the struct, and other modules cannot call it.
 
 ## Fields that only proofs use
 

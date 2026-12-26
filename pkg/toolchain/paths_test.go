@@ -20,7 +20,7 @@ func choices(n int, promise, rest string) map[string]string {
 	for i := range n {
 		fmt.Fprintf(&b, "    if len(xs) > %d and xs[%d] > %d:\n        sum += 1\n        big = true\n        out.push(sum)\n", i, i, i)
 	}
-	b.WriteString(rest)
+	b.WriteString("    assert len(out) >= 0 and (big or not big)\n" + rest)
 	return map[string]string{"a.sa": b.String()}
 }
 

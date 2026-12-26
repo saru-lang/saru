@@ -38,10 +38,13 @@ func (p *parser) channel() []*core.Stmt {
 	var names []token
 	name := func() {
 		n := p.fresh()
-		if known, _ := p.bound(n.text); known {
+		if p.bound(n.text) != nil {
 			core.Fail(n.pos, "duplicate", "%s is already in scope", n.text)
 		}
-		p.names[len(p.names)-1][n.text] = false
+		p.know(n, false)
+		if n.text == unwanted {
+			n.text = p.aside()
+		}
 		names = append(names, n)
 	}
 	name()
@@ -82,7 +85,7 @@ func (p *parser) heard(s *core.Stmt, of int, x token) []*core.Stmt {
 	}
 	s.Kind, s.Hears, s.Expr = core.While, true, node(core.Truth, s.Pos)
 	s.Expr.Name = "True"
-	p.loop(s, of, x.text)
+	p.loop(s, of, nil, x)
 	if s.Decreases != nil {
 		core.Fail(s.Pos, "syntax", "this loop ends when the channel is closed, which no decreases line can show")
 	}

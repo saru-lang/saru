@@ -259,7 +259,7 @@ func TestLogKeepsWhatItAccepted(t *testing.T) {
 	for _, c := range []struct{ name, old, new string }{
 		{"it is as it stands", "", ""},
 		{"it does not sync", "    synced = log.file.sync()\n", "    synced = written\n"},
-		{"it syncs ahead of the write", "    written = log.file.write(line)\n", "    early = log.file.sync()\n    written = log.file.write(line)\n"},
+		{"it syncs ahead of the write", "    written = log.file.write(line)\n", "    _ = log.file.sync()\n    written = log.file.write(line)\n"},
 		{"it accepts what could not be synced", "        return synced\n", "        return Ok\n"},
 		{"it tries to sync again, and takes that for good", "    if synced is Err:\n        log.good = false\n", "    if synced is Err:\n        if log.file.sync() is Ok:\n            return Ok\n        log.good = false\n"},
 		{"it goes on after a write that failed", "    if written is Err:\n        log.good = false\n        return written\n", "    if written is Err:\n        again = log.file.write(line)\n        if again is Err:\n            return again\n"},

@@ -62,7 +62,7 @@ func (c *compiler) Constant(v *ir.Value, at int) bool {
 		return fits && (at == 1 || v.Args[1].Op != ir.Const)
 	case ir.And:
 		return at == 1 && (fits || n == int64(uint32(n)))
-	case ir.Shl, ir.Shr:
+	case ir.Shl, ir.Shr, ir.Asr:
 		return at == 1
 	case ir.Store:
 		return at == 0 && fits
@@ -123,7 +123,7 @@ func (c *compiler) Beside(v *ir.Value) []*ir.Value {
 	switch v.Op {
 	case ir.Add, ir.Mul, ir.And, ir.Or, ir.Xor, ir.MulAdd, ir.AddWith:
 		return v.Args[:2]
-	case ir.Sub, ir.Shl, ir.Shr, ir.Neg, ir.Rev, ir.Flip, ir.Plain, ir.AddUlt, ir.SubWith:
+	case ir.Sub, ir.Shl, ir.Shr, ir.Asr, ir.Neg, ir.Rev, ir.Flip, ir.Plain, ir.AddUlt, ir.SubWith:
 		return v.Args[:1]
 	case ir.Select:
 		return v.Args[1:]

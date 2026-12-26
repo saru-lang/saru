@@ -415,6 +415,7 @@ const (
 	cutX   = t0F38 | 0xF5 | vW // the lowest n bits of m
 	shlX   = v66 | t0F38 | 0xF7 | vW
 	shrX   = vF2 | t0F38 | 0xF7 | vW
+	sarX   = vF3 | t0F38 | 0xF7 | vW
 	rorX   = vF2 | t0F3A | 0xF0
 	mulX   = vF2 | t0F38 | 0xF6 | vW // rdx * m, with the upper half in d and the lower in n
 )

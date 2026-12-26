@@ -51,9 +51,9 @@ type Whole(n: int) implements http.Handler:
 
     fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
         if r.path == "/slow":
-            slept = time.sleep(500)
+            _ = time.sleep(500)
         if r.path == "/deep":
-            slept = time.sleep(deep(1000000000))
+            _ = time.sleep(deep(1000000000))
         if r.path == "/none":
             return http.Response(204, http.Plain, [], "")
         return http.Response(200, http.Plain, [], r.body.own())
@@ -61,7 +61,7 @@ type Pieces(n: int) implements stream.Handler:
     fn serve(self, r: http.Request, client: net.Addr, mut talk: stream.Talk) -> Result[Nothing, errors.Problem]:
         try talk.begin(http.Response(200, http.Plain, [], ""))
         if r.path == "/deep":
-            slept = time.sleep(deep(1000000000))
+            _ = time.sleep(deep(1000000000))
         if r.path == "/broken":
             try talk.write("half")
             return Err(errors.Invalid)
@@ -89,7 +89,7 @@ impl f(pieces: int, certificates: Bytes, key: Bytes) -> int:
                     mut out: Bytes = []
                     strconv.appendInt(mut out, open.addr().port)
                     out.push('\n')
-                    done = syscall.put(1, out)
+                    _ = syscall.put(1, out)
                     run(open, by, pieces)
                 case Err(_):
                     return 1
@@ -133,7 +133,7 @@ impl f(addresses: Bytes, trusted: Bytes, body: Bytes) -> Bytes:
                         case Ok(reply):
                             strconv.appendInt(mut out, reply.status)
                             mut some: Bytes = []
-                            got = client.read(mut some, 3)
+                            _ = client.read(mut some, 3)
                             out.append(" ")
                             out.append(some)
                         case Err(_):
@@ -272,6 +272,7 @@ func TestHTTP2ForGo(t *testing.T) {
 			}()
 			writer.Write(large[:100000])
 			cancel()
+			writer.CloseWithError(context.Canceled) // net/http waits for the body if an answer has begun
 			if err := <-gone; err == nil {
 				t.Error("what was given up came to an end")
 			}

@@ -23,35 +23,35 @@ struct Door:
     fn look(self) -> int:
         return self.name
     fn drop(self):
-        done = syscall.put(1, self.note)
+        _ = syscall.put(1, self.note)
 type Room(door: Door, other: Option[Door])
 fn keep(take d: Door):
     say(",")
 fn say(text: Bytes):
-    done = syscall.put(1, text)
+    _ = syscall.put(1, text)
 fn early(n: int) -> int:
-    a = Door.new('a')
+    _ = Door.new('a')
     if n > 0:
         return 1
-    b = Door.new('b')
+    _ = Door.new('b')
     return 2
 fn give(name: int) -> Door:
     d = Door.new(name)
-    e = Door.new('x')
+    _ = Door.new('x')
     return d
 fn maybe(n: int) -> Option[Door]:
     return Some(Door.new('m')) if n > 0 else None
 impl doors(n: int) -> int:
-    x = early(1)
+    _ = early(1)
     say(" ")
-    y = early(0)
+    _ = early(0)
     say(" ")
     mut c = Door.new('c')
     c = Door.new('d')
     say(" ")
     keep(c)
     say(" ")
-    g = give('g')
+    _ = give('g')
     say(" ")
     mut row: List[Door] = []
     for i in range(3):
@@ -62,11 +62,11 @@ impl doors(n: int) -> int:
     row.clear()
     say(" ")
     for i in range(2):
-        e = Door.new('p' + i)
+        _ = Door.new('p' + i)
     say(" ")
-    room = Room(Door.new('r'), maybe(1))
+    _ = Room(Door.new('r'), maybe(1))
     match maybe(1):
-        case Some(d):
+        case Some(_):
             say("[")
         case None:
             pass
@@ -111,7 +111,7 @@ func TestWrongDrops(t *testing.T) {
 		code, kind string
 	}{
 		"outside of the library": {false, door, "extern"},
-		"a copy":                 {true, door + "fn f():\n    d = Door.new()\n    e = d.clone()\n", "owner"},
+		"a copy":                 {true, door + "fn f():\n    d = Door.new()\n    _ = d.clone()\n", "owner"},
 		"a comparison":           {true, door + "fn f(mut out: Bytes):\n    d = Door.new()\n    e = Door.new()\n    if d == e:\n        out.push(1)\n", "owner"},
 		"a use after it moved":   {true, door + "fn eat(take d: Door):\n    pass\nfn f():\n    d = Door.new()\n    eat(d)\n    eat(d)\n", "moved"},
 		"more to say":            {true, "type Door(n: int)\nstruct Door:\n    n: int\n    fn drop(self, m: int):\n        pass\n", "signature"},

@@ -53,7 +53,7 @@ use std.sound
 
 fn why(r: Result[sound.Sound, sound.Problem]) -> Bytes:
     match r:
-        case Ok(s):
+        case Ok(_):
             return "ok".own()
         case Err(w):
             return "not main".own() if w is NotMain else "unreadable".own() if w is Unreadable else "no sound".own()

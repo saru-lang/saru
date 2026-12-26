@@ -36,6 +36,7 @@ const (
 	Xor
 	Shl
 	Shr
+	Asr // Args[0] moved to the right, where copies of its sign come in
 	Neg
 	Ror     // Args[0] turned Imm places to the right: a word if Size is 8, else the lower half, which is all of it
 	Without // Args[0] without the bits of Args[1]
@@ -104,7 +105,7 @@ const (
 	Round // in a Lane, how many rounds were before
 )
 
-var names = [...]string{"none", "const", "param", "phi", "add", "sub", "mul", "high", "div", "mod", "and", "or", "xor", "shl", "shr", "neg",
+var names = [...]string{"none", "const", "param", "phi", "add", "sub", "mul", "high", "div", "mod", "and", "or", "xor", "shl", "shr", "asr", "neg",
 	"ror", "without", "xorror", "rev", "addshl", "muladd", "mulsub", "addult", "addwith", "subwith", "over", "eq", "ne", "lt", "le", "ult", "ule", "in", "select", "load", "store", "data", "seed", "slot", "code", "call", "result", "alloc",
 	"free", "grow", "copy", "same", "digest", "scan", "map", "fill", "fold", "decimal", "repunit", "mask", "low", "clear", "ones", "flip", "udiv", "umod", "start", "machine",
 	"fadd", "fsub", "fmul", "fdiv", "fneg", "fabs", "fsqrt", "ffloor", "fceil", "fma", "fof", "flt", "fle", "fnan", "trunc", "plain", "round"}
@@ -497,6 +498,8 @@ func compute(op Op, x, y int64) (int64, bool) {
 		return x << uint(y), true
 	case Shr:
 		return int64(uint64(x) >> uint(y)), true
+	case Asr:
+		return x >> uint(y), true
 	case Eq:
 		return truth(x == y), true
 	case Ne:
@@ -635,6 +638,10 @@ func (b *builder) op(op Op, x, y *Value) *Value {
 			return q
 		}
 		return b.emit(MulSub, 0, q, y, x)
+	case Asr:
+		if isConst(y, 0) {
+			return x
+		}
 	case Shl, Shr:
 		if isConst(y, 0) {
 			return x

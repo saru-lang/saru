@@ -23,7 +23,7 @@ fn shell(line: Bytes, input: Bytes) -> Result[exec.Output, errors.Problem]:
 
 fn code(out: Result[exec.Output, errors.Problem]) -> int:
     match out:
-        case Err(why):
+        case Err(_):
             return -1
         case Ok(o):
             match o.end:
@@ -72,7 +72,7 @@ fn talks() -> Result[int, errors.Problem]:
     file = try os.create("out")
     writerCommand = exec.command("echo", ["hello"])
     mut writer = try exec.start(writerCommand, exec.Nowhere, exec.To(file.id), exec.Same)
-    done = try writer.wait()
+    _ = try writer.wait()
     mut back = try os.open("out")
     told = try io.readAll(mut back, 100)
     if told != "hello\n":
@@ -115,13 +115,13 @@ impl f(s: Bytes) -> int:
     if known is None or directory is Some or nameless is Some:
         return 9
     match talks():
-        case Err(why):
+        case Err(_):
             return 10
         case Ok(n):
             if n > 0:
                 return 10 + n
     mut jobs: List[Coroutine[int]] = []
-    for i in range(30):
+    for _ in range(30):
         jobs.push(spawn many())
     while len(jobs) > 0:
         decreases len(jobs)
@@ -129,7 +129,7 @@ impl f(s: Bytes) -> int:
         if n != 3:
             return 20
     # Each program and each end of a pipe was given back.
-    for i in range(400):
+    for _ in range(400):
         if many() != 3:
             return 21
     return 0

@@ -30,7 +30,7 @@ impl f(s: Bytes) -> Bytes:
         if n < 0 or n > len(s) - at - 4 or len(s) >= 0x1000000000000:
             return out
         match png.read(s[at + 4:at + 4 + n], 10000000):
-            case Err(why):
+            case Err(_):
                 out.append("bad ")
             case Ok(p):
                 if p.width <= 0 or p.height <= 0 or p.width >= 5000 or p.height >= 5000:

@@ -141,7 +141,7 @@ impl twice(k: int) -> int:
                 case Ok(y):
                     n = y.number()
                     return n if k < 50 else 0
-                case Err(e):
+                case Err(_):
                     return 2 * k if k < 50 else 0
         case None:
             return 0

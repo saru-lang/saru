@@ -173,12 +173,12 @@ fn composite() -> bool:
     require 0 <= i < len(xs)
     return xs[i]
 impl first(xs: List[int]) -> int:
-    ys = [parallel at(xs, i) for i in range(len(xs) + 1)]
+    _ = [parallel at(xs, i) for i in range(len(xs) + 1)]
     return xs[0]`, "unproved", ""},
 		{"less than no calls", `fn same(i: int) -> int:
     return i
 impl double(x: int) -> int:
-    ys = [parallel same(i) for i in range(x)]
+    _ = [parallel same(i) for i in range(x)]
     return 2 * x`, "unproved", "a negative number of calls"},
 		{"more than parallel calls promise", `fn some(i: int) -> int:
     ensure result >= 0
@@ -192,29 +192,29 @@ impl first(xs: List[int]) -> int:
     return i
 impl first(xs: List[int]) -> int:
     mut a = xs.own()
-    ys = [parallel add(mut a, i) for i in range(5)]
+    _ = [parallel add(mut a, i) for i in range(5)]
     return xs[0]`, "nested-call", ""},
 		{"parallel move", `fn eat(take xs: List[int], i: int) -> int:
     return i
 impl first(xs: List[int]) -> int:
     a = xs.own()
-    ys = [parallel eat(a, i) for i in range(5)]
+    _ = [parallel eat(a, i) for i in range(5)]
     return xs[0]`, "parallel", ""},
 		{"parallel views", `fn cut(xs: List[int], i: int) -> view List[int] from xs:
     return xs
 impl first(xs: List[int]) -> int:
-    ys = [parallel cut(xs, i) for i in range(5)]
+    _ = [parallel cut(xs, i) for i in range(5)]
     return xs[0]`, "parallel", ""},
 		{"parallel argument that varies", `fn same(i: int) -> int:
     return i
 impl first(xs: List[int]) -> int:
-    ys = [parallel same(i + 1) for i in range(5)]
+    _ = [parallel same(i + 1) for i in range(5)]
     return xs[0]`, "parallel", ""},
 		{"parallel recursion", `fn again(i: int) -> int:
     decreases i
     if i <= 0:
         return 0
-    ys = [parallel again(k) for k in range(i)]
+    _ = [parallel again(k) for k in range(i)]
     return 1`, "parallel", ""},
 		{"does nothing", `impl clear(mut xs: view List[int]):
     pass`, "unproved", "clear("},
@@ -298,31 +298,31 @@ impl clear(mut xs: view List[int]):
     return x`, "syntax", ""},
 		{"used after a move", `impl double(x: int) -> int:
     a = [x]
-    b = a
+    _ = a
     return a[0]`, "moved", ""},
 		{"moved in a loop", `fn eat(take a: List[int]):
     pass
 impl double(x: int) -> int:
     a: List[int] = []
-    for i in range(2):
+    for _ in range(2):
         eat(a)
     return 2 * x`, "moved", ""},
 		{"changed while matched", `type E = A(xs: List[int]) | B
 fn f(mut e: E):
     match e:
-        case A(xs):
+        case A(_):
             e = B
         case B:
             pass`, "borrowed", ""},
 		{"used after match take", `type E = A(xs: List[int]) | B
 fn f(take e: E) -> int:
     match take e:
-        case A(xs):
+        case A(_):
             pass
         case B:
             pass
     match e:
-        case A(xs):
+        case A(_):
             return 1
         case B:
             return 0`, "moved", ""},
@@ -355,7 +355,7 @@ impl clear(mut xs: view List[int]):
 		{"view changed in a loop", `fn f(n: int) -> int:
     mut a = [1, 2]
     mut v = a[0:1]
-    for i in range(n):
+    for _ in range(n):
         invariant len(v) == 1 and len(a) >= 2
         x = v[0]
         a.push(5)
@@ -465,7 +465,7 @@ type S(n: int) implements Lies:
             break
         j += 1
     out = found
-    for k in range(3):
+    for _ in range(3):
         pass
     return out`, "unproved", "f([2])"},
 		{"hash known", `fn f(x: int) -> int:
@@ -1093,7 +1093,7 @@ impl sorted(xs: List[int]) -> List[int]:
     ensure len(r) == len(ps) and all(x == one.name for x in r)`, `impl names(ps: List[Person], one: Person) -> List[Bytes]:
     return slices.map(ps, fn(p) = one.name)`, "", ""},
 		{"a function to keep", `fn f(x: int) -> int:
-    g = fn(y) = y
+    _ = fn(y) = y
     return x`, "", "type", "no value to keep"},
 		{"a function in a type", `type F(f: fn(int) -> int)`, "", "syntax", "a function can be a parameter"},
 		{"two functions compared", `fn f(g: fn(int) -> int, h: fn(int) -> int) -> bool:
@@ -1411,7 +1411,7 @@ func TestPerfFindsTheSlowLine(t *testing.T) {
     for i in range(4096):
         invariant len(xs) == i
         xs.push(1.5)
-    for round in range(n * 100):
+    for _ in range(n * 100):
         invariant len(xs) == 4096
         for i in range(len(xs)):
             invariant len(xs) == 4096
@@ -1547,7 +1547,7 @@ func TestEndlessModelIsRejected(t *testing.T) {
 
 // A function that gives nothing is a program that says nothing.
 func TestProgramWithoutAResult(t *testing.T) {
-	exe := program(t, "use std.time\n\nimpl f(n: int):\n    slept = time.sleep(n)\n", "fn f(n: int):\n    require n > 5\n    ensure true\n", "f")
+	exe := program(t, "use std.time\n\nimpl f(n: int):\n    _ = time.sleep(n)\n", "fn f(n: int):\n    require n > 5\n    ensure true\n", "f")
 	if out, err := output(t, exe, "7"); out != "" || err != nil {
 		t.Errorf("%q, %v", out, err)
 	}

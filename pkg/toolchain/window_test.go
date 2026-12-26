@@ -31,7 +31,7 @@ fn app() -> int:
     return objc.send(objc.class("NSApplication\0"), "sharedApplication\0", 0, 0, 0, 0)
 
 fn post(e: int):
-    done = objc.send(app(), "postEvent:atStart:\0", e, 0, 0, 0)
+    _ = objc.send(app(), "postEvent:atStart:\0", e, 0, 0, 0)
 
 fn press(key: int, flags: int):
     for i in range(2):
@@ -63,7 +63,7 @@ fn tell(mut out: Bytes, e: window.Event, first: int):
             say(mut out, "closing", 0, 0)
         case Resized(width, height):
             say(mut out, "size", width, height)
-        case KeyDown(key, held, again):
+        case KeyDown(key, held, _):
             say(mut out, "down", codeOf(key), 1 if held.shift else 0)
         case KeyUp(key, held):
             say(mut out, "up", codeOf(key), 1 if held.shift else 0)
@@ -71,11 +71,11 @@ fn tell(mut out: Bytes, e: window.Event, first: int):
             say(mut out, text, 0, 0)
         case Moved(x, y):
             say(mut out, "moved", whole(x), whole(y))
-        case ButtonDown(button, x, y, held):
+        case ButtonDown(_, x, y, _):
             say(mut out, "press", whole(x), whole(y))
-        case ButtonUp(button, x, y, held):
+        case ButtonUp(_, x, y, _):
             say(mut out, "let go", whole(x), whole(y))
-        case Scrolled(right, down):
+        case Scrolled(_, _):
             say(mut out, "scrolled", 0, 0)
 
 fn codeOf(k: window.Key) -> int:
@@ -120,14 +120,14 @@ impl main(n: int) -> Bytes:
             point(id, 1, 10.0, 150.0)
             point(id, 2, 11.0, 150.0)
             point(id, 5, 20.0, 0.0 - 5.0)
-            for i in range(200):
+            for _ in range(200):
                 e = screen.next(100)
                 if e is None:
                     break
                 tell(mut out, e.value, again.id() if e.value.what is KeyDown or e.value.what is KeyUp or e.value.what is Typed else id)
-            resized = objc.sendFloats(o, "setContentSize:\0", 0, 0, 0, 400.0, 250.0, 0.0, 0.0)
-            clicked = objc.send(objc.send(o, "standardWindowButton:\0", 0, 0, 0, 0), "performClick:\0", 0, 0, 0, 0)
-            for i in range(200):
+            _ = objc.sendFloats(o, "setContentSize:\0", 0, 0, 0, 400.0, 250.0, 0.0, 0.0)
+            _ = objc.send(objc.send(o, "standardWindowButton:\0", 0, 0, 0, 0), "performClick:\0", 0, 0, 0, 0)
+            for _ in range(200):
                 e = screen.next(100)
                 if e is None:
                     break
@@ -137,7 +137,7 @@ impl main(n: int) -> Bytes:
 
 fn begins() -> int:
     match window.begin():
-        case Ok(screen):
+        case Ok(_):
             return 1
         case Err(why):
             return 2 if why is NotMain or why is NoScreen else 3

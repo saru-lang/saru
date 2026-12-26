@@ -171,6 +171,46 @@ fn g(x: int) -> int:
 	}
 }
 
+func TestLayoutOfCode(t *testing.T) {
+	const spec = "type P = Bad | Why(why: Q)\ntype Q = Far\n"
+	const code = `
+use std.html.template   as   pages
+const  mask=(1<<8)-1|0b1111_0000
+fn f(x: int) -> Result[int, P]:
+    a = try small( x )   else   _ :Err(Bad)
+    b = try small( x )   else   Err(Bad)
+    aLongNameForAValue = try small(x + 1111111 - 1111111 + 222222 - 222222) else whyItFailed: Err(Why(whyItFailed))
+    mut n=1_000_000
+    for _ in range( 3 ):
+        if n is   not  None :
+            continue
+        n//=2
+        n %=  500
+    _=area( high=3 , wide = 4 )
+    return Ok(a+b+aLongNameForAValue)
+`
+	const want = `
+use std.html.template as pages
+
+const mask = (1 << 8) - 1 | 0b1111_0000
+
+fn f(x: int) -> Result[int, P]:
+    a = try small(x) else _: Err(Bad)
+    b = try small(x) else Err(Bad)
+    aLongNameForAValue = try small(x + 1111111 - 1111111 + 222222 - 222222)
+        else whyItFailed: Err(Why(whyItFailed))
+    mut n = 1_000_000
+    for _ in range(3):
+        if n is not None:
+            continue
+        n //= 2
+        n %= 500
+    _ = area(high = 3, wide = 4)
+    return Ok(a + b + aLongNameForAValue)
+`
+	expect(t, formatted(t, map[string]string{"spec.sa": spec, "a.sa": code}, "a.sa").Text, want)
+}
+
 func TestTablesOfNumbers(t *testing.T) {
 	src := "fn f() -> List[int]:\n    return [" + strings.Repeat("0x6a09e667, ", 63) + "0x5be0cd19]\n"
 	row := "        " + strings.Repeat("0x6a09e667, ", 3)
@@ -389,7 +429,7 @@ fn g(x: int) -> int:  # g
         # still in the block
     # before else
     else:
-        return 2  # else
+        return y[1]  # else
 
     # after all
 
@@ -410,7 +450,7 @@ type T = A  # why A
 	last := -1
 	for _, s := range []string{"# The head.\n#   as it is\n\n", "use std.map\n", "# Of a.\nconst a = 1  # end of a\n", "type T = A  # why A\n", "# above B\n", "| B  # why B\n",
 		"# A heading.\n\n# Of g.\nfn g(x: int) -> int:  # g\n    # first\n", "[  # open\n", "1,  # one\n", "        # above two\n        2  # two\n", "        # last\n    ]\n",
-		"        return 1\n        # still in the block\n", "    # before else\n    else:\n        return 2  # else\n", "# after all\n", "\n# At the end.\n"} {
+		"        return 1\n        # still in the block\n", "    # before else\n    else:\n        return y[1]  # else\n", "# after all\n", "\n# At the end.\n"} {
 		if i := at(s); i <= last {
 			t.Errorf("%q stands too early in\n%s", s, f.Text)
 		} else {

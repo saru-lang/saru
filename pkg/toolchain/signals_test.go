@@ -31,7 +31,7 @@ fn busy(n: int) -> int:
 fn passOn(numbers: List[int], take out: Sender[int]) -> Result[Nothing, errors.Problem]:
     require all(signal.canWatch(n) for n in numbers)
     watcher = try signal.watch(numbers)
-    for i in range(3):
+    for _ in range(3):
         n = watcher.receive()
         if n is Some:
             try out.send(n.value)
@@ -47,7 +47,7 @@ fn watched() -> int:
     more = signal.watch([signal.quit])
     if more is Ok or more.why != errors.InUse:
         return 2
-    for i in range(20):
+    for _ in range(20):
         if not tell("kill -TERM $PPID"):
             return 3
         if held.value.receive() != Some(signal.terminate):
@@ -67,7 +67,7 @@ fn watched() -> int:
         work.push(spawn busy(i))
     blows = spawn storm(0)
     begun = time.ticks()
-    for i in range(5):
+    for _ in range(5):
         slept = time.sleep(100)
         if slept is Err:
             return 8
@@ -90,7 +90,7 @@ impl f(n: int) -> int:
     out, inbox = channel[int](4)
     wanted = [signal.terminate, signal.userTwo()]
     passing = spawn passOn(wanted, out)
-    slept = time.sleep(50)
+    _ = time.sleep(50)
     if not tell("kill -TERM $PPID; sleep 0.1; kill -USR2 $PPID; sleep 0.1; kill -TERM $PPID"):
         return 12
     mut sum = 0
@@ -99,9 +99,9 @@ impl f(n: int) -> int:
             sum += x
     if sum != 30 + signal.userTwo():
         return 13
-    done = passing.wait()
+    _ = passing.wait()
     if n > 0:
-        told = tell("kill -USR1 $PPID; sleep 5")
+        _ = tell("kill -USR1 $PPID; sleep 5")
         return 14
     return 0
 `

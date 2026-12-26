@@ -1,0 +1,367 @@
+package toolchain
+
+import (
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// refusedFor expects one message about files, with a code and a part of its text.
+func refusedFor(t *testing.T, files map[string]string, code, says string) {
+	t.Helper()
+	r := check(t, files)
+	if len(r.Diagnostics) == 0 {
+		t.Fatal("accepted")
+	}
+	if d := r.Diagnostics[0]; d.Code != code || !strings.Contains(d.Message, says) {
+		t.Fatalf("got %s, not %s: %s", d, code, says)
+	}
+}
+
+// accepted expects that all is proved.
+func accepted(t *testing.T, files map[string]string) {
+	t.Helper()
+	for _, d := range check(t, files).Diagnostics {
+		t.Errorf("%s\n%s", d, d.Goal)
+	}
+}
+
+func TestNamesThatNothingReads(t *testing.T) {
+	for name, c := range map[string]struct{ code, says string }{
+		"a misspelled name": {`fn f() -> int:
+    mut total = 0
+    for i in range(3):
+        totl = total + i
+    return total`, "a.sa:4:9: unread: nothing reads totl"},
+		"only written":        {"fn f():\n    mut n = 0\n    n = 5", "a.sa:2:9: unread: nothing reads n"},
+		"only added to":       {"fn f():\n    mut n = 0\n    n += 5", "nothing reads n"},
+		"a name of a pattern": {"fn f(x: Option[int]) -> int:\n    match x:\n        case Some(n):\n            return 1\n        case None:\n            return 0", "nothing reads n"},
+		"a name of a loop":    {"fn f():\n    for i in range(3):\n        pass", "nothing reads i"},
+		"within a proof":      {"fn f():\n    proof:\n        x = 3", "nothing reads x"},
+		"the first of two":    {"fn f():\n    a = 1\n    b = 2", "nothing reads a"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if d := check(t, map[string]string{"a.sa": c.code + "\n"}).Diagnostics; len(d) != 1 || !strings.Contains(d[0].Error(), c.says) {
+				t.Errorf("%v, not %q", d, c.says)
+			}
+		})
+	}
+	refusedFor(t, map[string]string{"spec.sa": "fn f(x: int) -> int:\n    y = x\n    return x\n"}, "unread", "nothing reads y")
+	refusedFor(t, map[string]string{"spec.sa": "law f(x: int):\n    y = x\n    ensure x == x\n"}, "unread", "nothing reads y")
+	accepted(t, map[string]string{"a.sa": `fn made(n: int) -> List[int]:
+    ensure len(result) == 3
+    mut out: List[int] = []
+    for i in range(3):
+        invariant len(out) == i
+        before = len(out)
+        proof:
+            assert before == i
+        for _ in range(2):
+            for _ in range(2):
+                pass
+        out.push(n)
+    return out
+fn f(x: Option[int]) -> int:
+    _ = made(1)
+    _: List[int] = []
+    match x:
+        case Some(_):
+            return 1
+        case None:
+            return 0
+`})
+}
+
+func TestNamesEndWithTheirBlock(t *testing.T) {
+	const body = ":\n    if n > 0:\n        x = 1\n    else:\n        x = 2\n    return x\n"
+	refusedFor(t, map[string]string{"spec.sa": "fn f(n: int) -> int" + body}, "unread", "nothing reads x")
+	const other = ":\n    if n > 0:\n        x = 1\n        if x > n:\n            return x\n    return x\n"
+	refusedFor(t, map[string]string{"spec.sa": "fn f(n: int) -> int" + other}, "unknown-name", "ends with it")
+	refusedFor(t, map[string]string{"a.sa": "fn f(n: int) -> int" + other}, "unknown-name", "ends with it")
+	const chosen = ":\n    x = 1 if n > 0 else 2\n    if n > 3:\n        y = x + 1\n        if y > n:\n            return y\n    y = 7\n    return x + y\n"
+	accepted(t, map[string]string{"spec.sa": "fn f(n: int) -> int" + chosen, "a.sa": "fn g(n: int) -> int" + chosen})
+}
+
+func TestTryWithAnotherFailure(t *testing.T) {
+	const spec = problems + `
+type Wrong = Nowhere | Because(why: Problem)
+
+fn both(xs: List[int]) -> Result[int, Wrong]:
+    x = try head(xs) else Err(Nowhere)
+    y = try small(x) else why: Err(Because(why))
+    return Ok(y)
+
+fn asked(x: int) -> Option[int]:
+    return Some(try small(x) else None)
+
+fn plain(xs: List[int]) -> int:
+    ensure result == (xs[0] if len(xs) > 0 else -1)
+
+fn chosen(x: int) -> Result[int, Problem]:
+    return Ok(x) if x > 0 else small(try small(x) else Err(Missing))
+
+law tells(xs: List[int]):
+    require len(xs) > 0 and xs[0] == 12
+    ensure both(xs) == Err(Because(TooBig(3))) and both([]) == Err(Nowhere) and asked(12) == None and asked(3) == Some(3)
+`
+	const code = `
+impl both(xs: List[int]) -> Result[int, Wrong]:
+    x = try head(xs) else Err(Nowhere)
+    return Ok(
+        try small(x)
+            else why: Err(Because(why))
+    )
+
+impl plain(xs: List[int]) -> int:
+    return try head(xs) else -1
+
+proof tells(xs: List[int]):
+    pass
+
+fn over(xs: List[int]) -> int:
+    ensure result == (0 if len(xs) == 0 else 1 if xs[0] > 9 or xs[0] < -99 else xs[0])
+    x = try head(xs) else 0
+    if x > 9:
+        return 1
+    return (try small(try head(xs) else 0) else _: 1) if len(xs) > 0 else 0
+`
+	accepted(t, map[string]string{"spec.sa": spec, "a.sa": code})
+	for says, body := range map[string]string{
+		"which does not say why it fails": "x = try head([1]) else why: Err(Because(why))\n    return Ok(x)",
+		"expected":                        "x = try head([1]) else Some(1)\n    return Ok(x)",
+		"nothing reads why":               "x = try small(1) else why: Err(Nowhere)\n    return Ok(x)",
+	} {
+		r := check(t, map[string]string{"spec.sa": spec, "a.sa": code + "fn f() -> Result[int, Wrong]:\n    " + body + "\n"})
+		if len(r.Diagnostics) == 0 || !strings.Contains(strings.Join(texts(r), " "), says) {
+			t.Errorf("%v, not %q", r.Diagnostics, says)
+		}
+	}
+}
+
+func texts(r *Result) (out []string) {
+	for _, d := range r.Diagnostics {
+		out = append(out, d.Error())
+	}
+	return out
+}
+
+func TestArgumentsWithNames(t *testing.T) {
+	const spec = `type Order(customer: int, items: int, paid: bool)
+type Shape = Dot | Box(wide: int, high: int)
+
+fn area(wide: int, high: int) -> int:
+    require 0 <= wide < 1000 and 0 <= high < 1000
+    ensure result == wide * high
+
+fn least(a: int, b: int) -> int:
+    return a if a < b else b
+
+law named(x: int):
+    ensure least(b = 3, a = x) == least(x, 3)
+    ensure Order(1, paid = true, items = x) == Order(1, x, true)
+`
+	const code = `impl area(w: int, h: int) -> int:
+    return w * h
+proof named(x: int):
+    pass
+proof both(x: int, y: int):
+    ensure least(x, y) == least(b = x, a = y)
+type Pot(coins: int):
+    fn holds(self, low: int, most: int) -> bool:
+        ensure result == (low <= self.coins <= most)
+        return low <= self.coins and self.coins <= most
+fn within(p: Pot) -> bool:
+    ensure result == (1 <= p.coins <= 5)
+    return p.holds(most = 5, low = 1)
+fn first[T](x: T, other: List[T]) -> int:
+    ensure result == len(other)
+    _ = x.clone()
+    return len(other)
+fn f() -> int:
+    ensure result == 12
+    proof:
+        both(y = 2, x = 1)
+    o = Order(1, 2, paid = false)
+    b = Box(high = 3, wide = 2)
+    n = first(other = [1, 2], x = 5)
+    if not o.paid and b is Box and n == 2:
+        return area(high = 6, wide = o.items)
+    return area(3, high = 4)
+`
+	accepted(t, map[string]string{"spec.sa": spec, "a.sa": code})
+	for call, want := range map[string]string{
+		"least(1, c = 2)":            "least takes no c; it takes a, b",
+		"least(1, a = 2)":            "a is given twice",
+		"least(b = 2)":               "a is not given",
+		"least(a = 1, 2)":            "comes before those with one",
+		"least(a = 1, b = 2, a = 3)": "a is given twice",
+		"len(xs = [1])":              `expected ")"`,
+		"area(w = 1, h = 2)":         "area takes no w; it takes wide, high",
+	} {
+		r := check(t, map[string]string{"spec.sa": spec, "a.sa": code[:strings.Index(code, "proof both")] + "fn g() -> int:\n    return " + call + "\n"})
+		if len(r.Diagnostics) == 0 || !strings.Contains(r.Diagnostics[0].Message, want) {
+			t.Errorf("%s: %v, not %q", call, r.Diagnostics, want)
+		}
+	}
+}
+
+func TestSmallThings(t *testing.T) {
+	const spec = `const kilo = 1_000
+const mega = kilo * kilo
+const mask = (1 << 8) - 1 | 0b1_0000_0000
+const least = -kilo // 3
+const half = 1.0 / 2.0
+const quarter = -half * half
+
+law values():
+    ensure mega == 1000000 and mask == 511 and least == -334 and quarter == -0.25 and 0x1_f == 31
+
+fn odds(n: int) -> int:
+    require 0 <= n < 1000
+    ensure 0 <= result <= n
+`
+	const code = `proof values():
+    pass
+
+impl odds(n: int) -> int:
+    mut seen = 0
+    for i in range(n):
+        invariant 0 <= seen <= i
+        if i % 2 == 0:
+            continue
+        seen += 1
+    return seen
+
+fn cut(n: int) -> int:
+    ensure result == n // 10 % 7
+    mut k = n
+    k //= 10
+    k %= 7
+    return k
+
+fn taken(xs: List[Option[int]]) -> int:
+    ensure 0 <= result <= len(xs)
+    mut n = 0
+    mut i = 0
+    while i < len(xs):
+        invariant 0 <= n <= i <= len(xs)
+        decreases len(xs) - i
+        i += 1
+        words = [i, i]
+        if xs[i - 1] is not None:
+            n += len(words) // 2
+            continue
+        n += 0
+    return n
+`
+	accepted(t, map[string]string{"spec.sa": spec, "a.sa": code})
+	for says, text := range map[string]string{
+		"made from itself":                       "const a = b + 1\nconst b = a\n",
+		"a constant is a number or a text":       "const a = len(\"x\")\n",
+		"is a number or a text, or made":         "const a = b\n",
+		"the divisor is 0":                       "const a = 1 // (2 - 2)\n",
+		"no loop here to break out of or to con": "fn f():\n    continue\n",
+	} {
+		if r := check(t, map[string]string{"a.sa": text}); len(r.Diagnostics) == 0 || !strings.Contains(r.Diagnostics[0].Message, says) {
+			t.Errorf("%v, not %q", r.Diagnostics, says)
+		}
+	}
+	// A continue has to keep what stays true, and to come closer to the end.
+	refusedFor(t, map[string]string{"a.sa": `fn f(n: int) -> int:
+    require 0 <= n < 9
+    mut i = 0
+    while i < n:
+        decreases n - i
+        if i == 5:
+            continue
+        i += 1
+    return i
+`}, "unproved", "the loop ends")
+	refusedFor(t, map[string]string{"a.sa": `fn f(n: int) -> int:
+    require 0 <= n < 9
+    mut k = 0
+    for i in range(n):
+        invariant k == i
+        if i == 5:
+            continue
+        k += 1
+    return k
+`}, "unproved", "the invariant holds after an iteration")
+	refusedFor(t, map[string]string{"a.sa": `fn eat(take xs: List[int]):
+    pass
+fn f(n: int, take xs: List[int]):
+    for i in range(n):
+        if i == 5:
+            eat(xs)
+            continue
+        if i == 6:
+            return
+`}, "moved", "the code of the next round may need it")
+}
+
+// Code divides as promises do: it rounds down.
+func TestDivisionRoundsDown(t *testing.T) {
+	const code = `use std.strconv
+fn put(mut out: Bytes, n: int):
+    out.append(strconv.formatInt(n, 10))
+    out.push(' ')
+fn by(n: int, d: int) -> int:
+    require d > 0
+    ensure result == n // d
+    return n // d
+fn rest(n: int, d: int) -> int:
+    require d > 0
+    ensure result == n % d and 0 <= result < d
+    return n % d
+fn least() -> int:
+    return -9223372036854775807 - 1
+fn all_(mut out: Bytes, n: int):
+    put(mut out, n // 2)
+    put(mut out, n % 2)
+    put(mut out, n // 7)
+    put(mut out, n % 7)
+    put(mut out, n >> 3)
+    put(mut out, by(n, 5))
+    put(mut out, rest(n, 5))
+impl f(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    for i in range(len(s)):
+        all_(mut out, i - 14)
+    all_(mut out, least())
+    put(mut out, least() // 1)
+    return out
+`
+	numbers := []int64{}
+	for i := range int64(16) {
+		numbers = append(numbers, i-14)
+	}
+	var want strings.Builder
+	put := func(n int64) { want.WriteString(strconv.FormatInt(n, 10) + " ") }
+	floor := func(n, d int64) (int64, int64) {
+		q, r := n/d, n%d
+		if r < 0 {
+			q, r = q-1, r+d
+		}
+		return q, r
+	}
+	for _, n := range append(numbers, -1<<63) {
+		for _, d := range []int64{2, 7, 8, 5} {
+			q, r := floor(n, d)
+			if put(q); d != 8 {
+				put(r)
+			}
+		}
+	}
+	put(-1 << 63)
+	alike(t, code, []byte("0123456789abcdef"), []byte(want.String()))
+}
+
+func TestModulesWithAnotherName(t *testing.T) {
+	refusedFor(t, map[string]string{"a.sa": "use std.html.template\nuse std.text.template\n"}, "duplicate", "use std.text.template as other")
+	accepted(t, map[string]string{
+		"spec.sa":         "use std.html.template as pages\nuse std.text.template\nuse a.tools\nuse b.tools as more\nfn f(x: int) -> int:\n    return tools.up(more.up(x)) + more.most\n",
+		"a/tools/spec.sa": "fn up(x: int) -> int:\n    return x\n",
+		"b/tools/spec.sa": "const most = 3\ntype T(x: int)\nfn up(x: int) -> int:\n    return 0 * x\n",
+		"a.sa":            "use b.tools as more\nfn g() -> more.T:\n    return more.T(more.most)\n",
+	})
+}

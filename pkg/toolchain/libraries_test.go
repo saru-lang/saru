@@ -86,7 +86,7 @@ fn calls(n: int) -> int:
 const elsewhere = `
 fn elsewhere(out: Sender[int]) -> int:
     for i in range(100):
-        r = out.send(7 if mainThread() == 0 and calls(i) == 7 else 12)
+        _ = out.send(7 if mainThread() == 0 and calls(i) == 7 else 12)
     return 1
 `
 
@@ -111,7 +111,7 @@ func TestLibraries(t *testing.T) {
     for i in range(200):
         ts.push(spawn calls(i))
     mut good = 7
-    for i in range(len(ts)):
+    for _ in range(len(ts)):
         r = ts.pop().wait()
         if r != 7:
             good = r
@@ -128,8 +128,8 @@ func TestLibraries(t *testing.T) {
     for x in inbox:
         if x != 7 or mainThread() != 1:
             good = x + 100
-    a = first.wait()
-    b = second.wait()
+    _ = first.wait()
+    _ = second.wait()
     return good
 `,
 	} {
