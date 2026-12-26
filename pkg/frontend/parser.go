@@ -190,6 +190,7 @@ type module struct {
 	seen       map[string]*module    // what uses names
 	embedded   map[string]bool       // the paths whose files the module has
 	hasText    bool                  // whether it declares string and char, as far as its form tells
+	form       bool                  // whether only its form is looked at
 	language   bool                  // whether it declares what belongs to the language
 }
 

@@ -11,7 +11,8 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `cmp` | Which of two values comes first |
 | `ops` | What `+`, `-`, `*`, `/`, `//` and `%` mean for a type of one's own, which Go has no counterpart for |
 | `slices` | Finding, changing and sorting lists of any type |
-| `map` | Hash table, which in Go is part of the language, with what `maps` does |
+| `map` | What `Map`, which is part of the language, does, with what `maps` does, and its laws |
+| `set` | The same for `Set`, whose values are there once each |
 | `string` | The types `string` and `char`, which need no `use` line |
 | `strings` | Text; also Go's `bytes` |
 | `strconv` | Numbers in text |
@@ -88,7 +89,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `unicode/utf8` | Characters in bytes |
 | `unicode/utf16` | Characters in units of 16 bits |
 | `uuid` | Names that nobody else gives to anything |
-| `container/heap`, `container/list`, `container/set`, `container/tree` | The smallest value first; a queue with two ends; values of which none is there twice; a table in the order of its keys |
+| `container/heap`, `container/list`, `container/tree` | The smallest value first; a queue with two ends; a table in the order of its keys |
 | `compress/flate`, `compress/gzip`, `compress/zlib` | Compressing and its reverse, and the files that hold such data |
 | `archive/tar` | Archives of files, read and written a piece at a time, or read as a tree |
 | `archive/zip` | Archives of files, read whole or as a tree, and written |

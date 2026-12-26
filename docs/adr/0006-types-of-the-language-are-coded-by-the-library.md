@@ -6,4 +6,4 @@ The kernel has one sort for a `List[int]` and `bytes`, because an element of `by
 
 A generic claim is proved once for every `T`, so what it says of the methods of a `List[T]` must hold for each `T` that is ever given. For `u8` it would not, because `List[u8]` is `bytes`. So an `impl` of `List[T: Coded]` is refused if `u8` is `Coded`, and `bytes` are refused where a `List[T: Coded]` is asked for. `u16`, `u32` and `u64` are not `Coded` by themselves, because promises have one type, `int`, for all of them. A type that stands for another one gives a list of it no methods, because promises would use those of the other.
 
-A `map.Map` is left out. The law of `Coded` compares values as they are stored, and two maps with the same entries can be stored in different ways, so it does not hold for them.
+A `Map` is left out. The law of `Coded` compares values as they are stored, and two maps with the same entries can be stored in different ways, so it does not hold for them.

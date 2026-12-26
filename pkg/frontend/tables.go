@@ -416,5 +416,5 @@ func (c *checker) oldTable(m *module, name string) {
 // mayDeclare says whether a module may give a name to a type of its own. The names of
 // the two are for std::map and std::set, and for whoever only looks at the form.
 func (m *module) mayDeclare(name string) bool {
-	return m.hasText || tables[name] == "" || m.is(tables[name])
+	return m.form || tables[name] == "" || m.is(tables[name])
 }
