@@ -28,7 +28,7 @@ impl run(n: int) -> int:
     if n == 4:
         assert some == words
         some.cut(4)
-    mut text = "0123456789".clone()
+    mut text: bytes = "0123456789".clone()
     text.cut(n)
     text.push('x')
     assert text[n] == 'x'

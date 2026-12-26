@@ -32,7 +32,7 @@ impl Echo:
     name: bytes
 
     fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
-        mut said = f"{self.name} {r.method} {r.path}"
+        mut said: bytes = f"{self.name} {r.method} {r.path}"
         for p in r.parts:
             said = f"{said} {p.name}={p.value}"
         x = http.field(r, "x")

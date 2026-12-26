@@ -123,8 +123,8 @@ func scan(file, src string, made bool, comment func(Comment)) []token {
 			kind = 't'
 			if c == '\'' {
 				kind = 'c'
-				if len(text) != 1 {
-					core.Fail(pos, "syntax", "a character literal holds one byte")
+				if !aCharacter(text) {
+					core.Fail(pos, "syntax", "a character literal holds one character")
 				}
 			}
 			out = append(out, token{text, kind, pos, newline, pos.Col, src[i:end]})

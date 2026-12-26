@@ -1,0 +1,172 @@
+use std::strconv
+use std::unicode::utf8
+
+pub impl char:
+    pub code: u32
+
+    pub impl before(self, b: char) -> bool:
+        return self.code < b.code
+
+    pub impl encoded(self) -> bytes
+
+    pub impl countBytes(self) -> int:
+        if self.code < 0x80:
+            return 1
+        if self.code < 0x800:
+            return 2
+        return 3 if self.code < 0x10000 else 4
+
+    pub impl of(code: int) -> Option[char]
+
+    proof oneWay(self, b: char):
+        pass
+
+    proof leadsOn(self, b: char, c: char):
+        pass
+
+    proof decides(self, b: char):
+        pass
+
+impl string:
+    pub impl before(self, b: string) -> bool:
+        return self.bytes.before(b.bytes)
+
+    pub impl plus(self, b: string) -> string:
+        mut out: bytes = []
+        out.reserve(len(self.bytes) + len(b.bytes))
+        out.append(self.bytes)
+        out.append(b.bytes)
+        proof:
+            joinTexts(self.bytes, b.bytes)
+            assert out == self.bytes + b.bytes
+        return string(out)
+
+    pub impl empty() -> string
+
+    pub impl of(take b: bytes) -> Option[string]:
+        if isText(b):
+            return Some(string(b))
+        return None
+
+    pub impl intoBytes(take self) -> bytes:
+        match take self:
+            case string(b): return b
+
+    pub impl countBytes(self) -> int
+
+    pub impl countChars(self) -> int:
+        mut n = 0
+        for i, _ in self:
+            invariant n == i
+            n += 1
+        return n
+
+    pub impl chars(self) -> List[char]:
+        mut out: List[char] = []
+        for i, c in self:
+            invariant out == self.chars()[:i]
+            out.push(c)
+        return out
+
+    pub impl append(mut self, b: string):
+        proof:
+            joinTexts(self.bytes, b.bytes)
+        self.bytes.append(b.bytes)
+
+    pub impl push(mut self, c: char):
+        proof:
+            charIsText(c.code)
+            joinTexts(self.bytes, utf8.encoded(c.code))
+        if c.code < 0x80:
+            proof:
+                before = self.bytes
+                assert utf8.encoded(c.code) == [c.code]
+            self.bytes.push(c.code)
+            assert self.bytes == before + utf8.encoded(c.code)
+        else:
+            self.bytes.append(utf8.encoded(c.code))
+
+    pub impl appendInt(mut self, n: int):
+        proof:
+            intIsText(n)
+            joinTexts(self.bytes, strconv.intText(n))
+        strconv.appendInt(mut self.bytes, n)
+
+    pub impl charFrom(self, at: int, ghost nth: int) -> char:
+        proof:
+            placeGoesOn(self, at, nth)
+        first = self.bytes[at]
+        if first < 0x80:
+            return char(first)
+        return char(utf8.charAt(self.bytes, at).value)
+
+    proof oneWay(self, b: string):
+        self.bytes.oneWay(b.bytes)
+
+    proof leadsOn(self, b: string, c: string):
+        self.bytes.leadsOn(b.bytes, c.bytes)
+
+    proof decides(self, b: string):
+        self.bytes.decides(b.bytes)
+
+lemma joinTexts(a: bytes, b: bytes):
+    require isText(a) and isText(b)
+    ensure isText(a + b)
+    joinedIsText(a, b)
+
+lemma charIsText(c: int):
+    require utf8.isChar(c)
+    ensure isText(utf8.encoded(c))
+    b = utf8.encoded(c)
+    utf8.decodeReadsEncode(c, "")
+    assert b + "" == b
+    assert utf8.charAt(b, 0) == utf8.Char(c, len(b))
+    assert utf8.isValidFrom(b, len(b))
+    assert utf8.isValidFrom(b, 0)
+
+lemma placeGoesOn(s: string, at: int, nth: int):
+    require at < len(s.bytes) and isPlace(s, at, nth)
+    ensure nth < len(s.chars()) and s.chars()[nth] == char(utf8.charAt(s.bytes, at).value)
+    ensure utf8.charAt(s.bytes, at).size == len(utf8.encoded(utf8.charAt(s.bytes, at).value))
+    ensure at + utf8.charAt(s.bytes, at).size <= len(s.bytes)
+    ensure isPlace(s, at + utf8.charAt(s.bytes, at).size, nth + 1)
+    c = utf8.charAt(s.bytes, at)
+    cs = s.chars()
+    rest = charsFrom(s.bytes, at + c.size)
+    assert charsFrom(s.bytes, at) == [char(c.value)] + rest
+    assert cs[nth:] == [char(c.value)] + rest
+    assert len(cs[nth:]) > 0
+    assert cs[nth:][0] == cs[nth]
+    assert cs[nth + 1:] == cs[nth:][1:]
+    sizeOfValid(s.bytes, at)
+
+lemma sizeOfValid(s: bytes, at: int):
+    require 0 <= at < len(s) and utf8.isValidFrom(s, at)
+    ensure utf8.charAt(s, at).size == len(utf8.encoded(utf8.charAt(s, at).value))
+    ensure at + utf8.charAt(s, at).size <= len(s)
+    ensure utf8.isValidFrom(s, at + utf8.charAt(s, at).size)
+    pass
+
+pub impl isText(s: bytes) -> bool
+
+proof joinedIsText(a: bytes, b: bytes):
+    utf8.validJoins(a, b)
+
+proof intIsText(n: int):
+    if n < 0:
+        digitsAreText(-n)
+        assert isText("-")
+        joinedIsText("-", strconv.digits(-n))
+    else:
+        digitsAreText(n)
+
+lemma digitsAreText(n: int):
+    require n >= 0
+    ensure isText(strconv.digits(n))
+    decreases n
+    if n >= 10:
+        digitsAreText(n // 10)
+        joinedIsText(strconv.digits(n // 10), ['0' + n % 10])
+
+proof placesGoOn(s: string, at: int, nth: int):
+    pass

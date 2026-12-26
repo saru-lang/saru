@@ -12,7 +12,7 @@ NUMBER  = digits | "0x" hex digits | "0o" octal digits | "0b" binary digits, wit
 FLOAT   = digits "." digits [ "e" [ "+" | "-" ] digits ] | digits "e" [ "+" | "-" ] digits
 TEXT    = '"' characters '"'
 FORMAT  = 'f"' characters and { expr } '"', where {{ is one {
-BYTE    = "'" one character "'"
+CHAR    = "'" one character "'"
 COMMENT = "#" up to the end of the line
 ```
 
@@ -22,13 +22,13 @@ The names of types and constructors begin with a capital letter, and all others 
 as code   fn type interface implements use pub const impl
           if elif else match case for in while break continue return pass
           mut take view and or not is try spawn true false self Self
-          len int bool f64 u8 u16 u32 u64 List bytes range
+          len int bool f64 u8 u16 u32 u64 List bytes string char range
 as proof  law proof lemma ghost opaque represents
           require ensure invariant decreases assert implies all any old
-as neither  string char i8 i16 i32 f32 float Bytes
+as neither  i8 i16 i32 f32 float Bytes
 ```
 
-The first six in the last line are for types that a later version has, and the other two are what `f64` and `bytes` were called before version 0.4.0.
+The first four in the last line are for types that a later version has, and the other two are what `f64` and `bytes` were called before version 0.4.0.
 
 These have a meaning in one place and are names everywhere else: `as`, `by`, `from`, `with`, `extern` and `slow`, `result` in an `ensure`, and `sum`, `size`, `set`, `hash`, `embed` and `channel` ahead of a bracket.
 
@@ -65,7 +65,7 @@ asked      = [ "ghost" ] "fn" NAME params [ "->" answer ] [ BLOCK(claim) ]
 
 claim      = "require" expr | "ensure" expr | "decreases" expr { "," expr } | NAME [ ":" type ] "=" expr
 path       = NAME [ "." NAME ]
-type       = "int" | "u8" | "u16" | "u32" | "u64" | "bool" | "f64" | "bytes" | "List" "[" type "]"
+type       = "int" | "u8" | "u16" | "u32" | "u64" | "bool" | "f64" | "bytes" | "string" | "char" | "List" "[" type "]"
            | "view" type | "Self" | path [ "[" LIST( type ) "]" ] | "fn" "(" LIST( type ) ")" "->" gives
 gives      = type | "(" gives { "," gives } ")"
 ```
@@ -92,7 +92,7 @@ statement  = [ "mut" ] NAME [ ":" type ] "=" expr
 loop       = "invariant" expr | "decreases" expr { "," expr } | statement
 case       = "case" pattern [ "if" expr ] ( BLOCK(statement) | ":" statement )
 pattern    = shape { "|" shape }
-shape      = NAME | "_" | path [ "(" LIST( pattern ) ")" ] | "(" pattern { "," pattern } ")" | [ "-" ] NUMBER | TEXT | BYTE | "true" | "false"
+shape      = NAME | "_" | path [ "(" LIST( pattern ) ")" ] | "(" pattern { "," pattern } ")" | [ "-" ] NUMBER | TEXT | CHAR | "true" | "false"
 place      = expr that ends in a name, a field or an index
 ```
 
@@ -120,7 +120,7 @@ From what binds least to what binds most:
 | `a.name`, `a.name(x)`, `a.with(name = x)`, `a[i]`, `a[i:j]`, `f(x)`, `a[i](x)`, `f(x)(y)` | |
 
 ```
-primary    = NUMBER | FLOAT | TEXT | FORMAT | BYTE | "true" | "false" | "(" expr { "," expr } ")"
+primary    = NUMBER | FLOAT | TEXT | FORMAT | CHAR | "true" | "false" | "(" expr { "," expr } ")"
            | path [ types ] [ arguments ]
            | "[" LIST( expr ) "]" | "[" expr each "]"
            | ( "all" | "any" | "sum" ) "(" expr each ")"

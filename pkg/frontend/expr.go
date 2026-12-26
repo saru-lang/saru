@@ -495,8 +495,10 @@ func (p *parser) primary() *core.Expr {
 		e.Num = new(big.Int).SetUint64(math.Float64bits(f))
 		return e
 	case 'c':
-		return number(t.pos, int64(t.text[0]))
+		p.needsText(t.pos)
+		return characterOf(t)
 	case 't':
+		p.needsText(t.pos)
 		return named(core.Text, t.text)
 	case 'w':
 		return p.format(t)
@@ -553,7 +555,9 @@ func (p *parser) primary() *core.Expr {
 		}
 		return node(map[string]core.Kind{"size": core.Size, "set": core.Set, "hash": core.Hash}[t.text], t.pos, p.args()...)
 	}
-	if !t.names() {
+	if textTypes[t.text] && (p.is(".") || p.src.declaresText()) {
+		p.needsText(t.pos)
+	} else if !t.names() {
 		core.Fail(t.pos, "syntax", "expected an expression, found %q%s", t.text, foreign[t.text])
 	}
 	p.inCode(t)
@@ -583,7 +587,7 @@ func (p *parser) typeNext(n int) bool {
 		n += 2
 	}
 	t := p.ahead(n)
-	return t.kind == 'n' && (capital(t.text) || t.text == "view" || t.text == "fn" || builtinTypes[t.text] != nil)
+	return t.kind == 'n' && (capital(t.text) || t.text == "view" || t.text == "fn" || builtinTypes[t.text] != nil || textTypes[t.text])
 }
 
 // typeArgs parses type arguments where they are given: before a call, or

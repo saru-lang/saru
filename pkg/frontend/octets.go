@@ -201,8 +201,22 @@ func numbers(t *core.Type) bool { return t.IsSeq() && t.Elem.Kind == core.Int }
 // beside gives the type that a list written out on one side of an operator has
 // because of the other side, or nil.
 func (c *checker) beside(e, other *core.Expr) *core.Type {
+	if t := c.follows(e, other, false); t != nil {
+		return t
+	}
 	if !handmade(e) || handmade(other) {
 		return nil
+	}
+	if c.wording(other, false) {
+		if t := c.guess(e, false); t != nil && numbers(t) {
+			return text // [c] == "a"
+		}
+		return nil
+	}
+	if made := e.Args; (e.Kind == core.Each || e.Kind == core.ListOf) && len(made) > 0 && (c.wording(made[len(made)-1], false) || character(made[len(made)-1])) {
+		if t := c.guess(other, false); t != nil && t.IsSeq() && (isBytes(t.Elem) || isString(t.Elem) || isChar(t.Elem)) {
+			return t // [".." for ...] + names
+		}
 	}
 	if t, bad := c.attempt(duplicate(other), false); bad == nil && numbers(t) {
 		return t

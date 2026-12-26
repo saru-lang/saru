@@ -42,6 +42,10 @@ func (f *folder) constant(m *module, name string) *core.Expr {
 		m.made[name] = &constant{mod: m, name: name, is: e, typed: t}
 		return nil
 	}
+	if out.Kind == core.Text && m.typed[name] != nil {
+		is := *out // the declaration says what it is, and no place does
+		is.Index, out = byteText, &is
+	}
 	f.done[out], m.consts[name] = true, out
 	return out
 }

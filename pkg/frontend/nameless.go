@@ -321,7 +321,8 @@ func (c *checker) nameless(e *core.Expr, s *signature, machine, kept bool) *core
 		// It is checked where it stands, with what can be seen from there.
 		c.inner = &inner
 		c.bindAll(e, s.takes, machine)
-		if gives = s.gives; c.function(gives) == nil { // else the body may be one more function
+		if gives = s.gives; c.function(gives) == nil && !(isBytes(gives) && c.wording(arm.Result, machine)) {
+			// Else the body may be one more function, or a text that is what is wanted.
 			gives = c.kind(arm.Result, machine)
 		}
 		meaning = r.meaning(arm.Result, nil)

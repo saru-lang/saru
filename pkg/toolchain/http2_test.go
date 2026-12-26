@@ -119,7 +119,7 @@ impl f(addresses: bytes, trusted: bytes, body: bytes) -> bytes:
         if len(words) != 2:
             break
         mut sent = body.clone()
-        mut method = "POST".clone()
+        mut method: bytes = "POST".clone()
         if words[0] != "POST":
             method = "GET".clone()
             sent = ""

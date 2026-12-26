@@ -174,7 +174,7 @@ fn f():
 fn f():
     a[0] = 3
 `}},
-		{`a.sa:5:9: type: expected List[bytes], found view List[bytes]`, map[string]string{"a.sa": `const a = ["x"]
+		{`a.sa:5:9: type: expected List[bytes], found view List[string]`, map[string]string{"a.sa": `const a = ["x"]
 fn eat(take x: List[bytes]):
     pass
 fn f():
@@ -193,7 +193,7 @@ fn f() -> int:
 fn f() -> int:
     return a
 `}},
-		{`a.sa:1:16: type: expected int, found bytes`, map[string]string{"a.sa": `const a: int = "x"
+		{`a.sa:1:16: type: expected int, found string`, map[string]string{"a.sa": `const a: int = "x"
 `}},
 		{`a.sa:1:11: duplicate: a is declared twice, as a constant and as a function`, map[string]string{"a.sa": `const a = [1]
 fn a() -> int:
@@ -309,7 +309,7 @@ fn add(n: int, k: int = own()) -> int:
     require 0 <= n < 100 and 0 <= k < 100
     return n + k
 `, "net/spec.sa": `pub const usual = 5432
-pub const plain = ["x", "y"]
+pub const plain: List[bytes] = ["x", "y"]
 
 pub type Limits(most: int, names: List[bytes])
 
@@ -377,7 +377,7 @@ func TestDefaultValuesThatAreRefused(t *testing.T) {
 		{`a.sa:1:17: syntax: a call changes a, so each call has to give one`, map[string]string{"a.sa": `fn f(mut a: int = 1):
     a = 2
 `}},
-		{`a.sa:1:15: type: expected int, found bytes`, map[string]string{"a.sa": `fn f(a: int = "x") -> int:
+		{`a.sa:1:15: type: expected int, found string`, map[string]string{"a.sa": `fn f(a: int = "x") -> int:
     return a
 `}},
 		{`a.sa:1:14: unproved: cannot prove that the value fits in u8`, map[string]string{"a.sa": `fn f(a: u8 = 256) -> int:

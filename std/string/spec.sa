@@ -1,0 +1,109 @@
+# The types string and char, whose names mean the same in every module. Nobody needs
+# a line "use" for them.
+#
+# A string is text: its bytes are always valid UTF-8. A character takes 1 to 4 of
+# these, so a string has no positions. Where bytes are wanted, a string can be given.
+
+use std::cmp
+use std::ops
+use std::strconv
+use std::unicode::utf8
+
+# One character of Unicode, which is a number below 0x110000 that is no surrogate.
+type char(code: int) implements cmp.Ordered:
+    invariant utf8.isChar(self.code)
+
+    fn before(self, b: char) -> bool:
+        return self.code < b.code
+
+    # The bytes that it is in a string, and how many these are.
+    fn encoded(self) -> bytes:
+        return utf8.encoded(self.code)
+
+    fn countBytes(self) -> n: int:
+        ensure 1 <= n <= 4
+        return len(utf8.encoded(self.code))
+
+    # The character with a number, if there is one.
+    fn of(code: int) -> Option[char]:
+        return Some(char(code)) if utf8.isChar(code) else None
+
+pub type string(bytes: bytes) implements cmp.Ordered, ops.Plus:
+    invariant isText(self.bytes)
+
+    # In the order of the bytes, which is also that of the characters.
+    fn before(self, b: string) -> bool:
+        return self.bytes.before(b.bytes)
+
+    fn plus(self, b: string) -> string:
+        return string(self.bytes + b.bytes)
+
+    fn empty() -> string:
+        return string("")
+
+    # The bytes as text, if they are valid.
+    fn of(b: bytes) -> Option[string]:
+        return Some(string(b)) if isText(b) else None
+
+    # The bytes, which the caller owns from then on.
+    fn intoBytes(self) -> bytes:
+        return self.bytes
+
+    # The two lengths.
+    fn countBytes(self) -> n: int:
+        ensure n >= 0
+        return len(self.bytes)
+
+    fn countChars(self) -> int:
+        ensure result == len(self.chars())
+
+    # The characters, which "for c in s" goes over without a list of them.
+    fn chars(self) -> List[char]:
+        return charsFrom(self.bytes, 0)
+
+    fn append(mut self, b: string):
+        ensure self.bytes == old(self).bytes + b.bytes
+
+    fn push(mut self, c: char):
+        ensure self.bytes == old(self).bytes + c.encoded()
+
+    fn appendInt(mut self, n: int):
+        ensure self.bytes == old(self).bytes + strconv.intText(n)
+
+    # The character at a place, for a loop over all of them.
+    fn charFrom(self, at: int, ghost nth: int) -> char:
+        require at < len(self.bytes) and isPlace(self, at, nth)
+        ensure nth < len(self.chars()) and result == self.chars()[nth]
+        ensure at + result.countBytes() <= len(self.bytes)
+        ensure isPlace(self, at + result.countBytes(), nth + 1)
+
+# Whether bytes are text. How UTF-8 is written stays within this module, and the laws
+# say what else has to be known of it.
+opaque fn isText(s: bytes) -> bool:
+    return utf8.isValid(s)
+
+pub law joinedIsText(a: bytes, b: bytes):
+    require isText(a)
+    ensure isText(a + b) == isText(b)
+
+pub law intIsText(n: int):
+    ensure isText(strconv.intText(n))
+
+# Whether the character number nth begins at the byte at, or the string ends there.
+pub opaque fn isPlace(s: string, at: int, nth: int) -> bool:
+    return 0 <= at <= len(s.bytes)
+        and 0 <= nth <= len(s.chars())
+        and s.chars()[nth:] == charsFrom(s.bytes, at)
+        and utf8.isValidFrom(s.bytes, at)
+
+pub law placesGoOn(s: string, at: int, nth: int) for isPlace:
+    ensure isText(s.bytes) and at == 0 and nth == 0 implies isPlace(s, at, nth)
+    ensure isPlace(s, at, nth) implies 0 <= at <= len(s.bytes) and 0 <= nth <= len(s.chars())
+    ensure isPlace(s, at, nth) implies (at == len(s.bytes)) == (nth == len(s.chars()))
+
+pub fn charsFrom(s: bytes, i: int) -> List[char]:
+    decreases len(s) - i
+    if i < 0 or i >= len(s):
+        return []
+    c = utf8.charAt(s, i)
+    return [char(c.value)] + charsFrom(s, i + c.size)
