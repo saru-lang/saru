@@ -564,6 +564,13 @@ func (c *checker) test(e *core.Expr) {
 // builtins are the methods that values have by themselves.
 var builtins = map[string]bool{"push": true, "pop": true, "append": true, "clear": true, "cut": true, "reserve": true, "clone": true, "replace": true, "swap": true}
 
+// everyValue has the methods that values of all types have, and how many
+// arguments these take, the value itself among them.
+var everyValue = map[string]int{"clone": 1, "replace": 2}
+
+// commonly says that e is a call of one of these.
+func commonly(e *core.Expr) bool { return everyValue[e.Name] == len(e.Args) }
+
 // unknown says that the code at hand has a type parameter in the place of t.
 func (c *checker) unknown(t *core.Type) bool {
 	return t.Given && slices.ContainsFunc(slices.Collect(maps.Values(c.at.args)), func(a *core.Type) bool { return core.Same(a, t) })
@@ -594,7 +601,7 @@ func (c *checker) execMethod(e *core.Expr) {
 		r = behind(c.hoist(r))
 	}
 	t := r.Type
-	if c.functionField(t, e.Name, true) {
+	if !commonly(e) && c.functionField(t, e.Name, true) {
 		f := node(core.Field, e.Pos, r)
 		f.Name, e.Name = e.Name, applies
 		c.field(f, true)

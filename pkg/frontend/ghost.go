@@ -80,10 +80,58 @@ func (c *checker) met(e *core.Expr, t *core.Type) bool {
 	return bad == nil && core.Same(u, c.stands(t))
 }
 
-func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
-	for c.copies && e.Kind == core.Method && e.Name == "clone" && len(e.Args) == 1 {
-		e = e.Args[0]
+// copied gives the value itself for a clone() of it. Promises and proofs own
+// nothing, and what the compiled code makes is equal to what it copies, in each
+// of its parts. No type can say otherwise, as everyValue shows. So this only has to
+// refuse what code cannot copy.
+func (c *checker) copied(e *core.Expr) *core.Expr {
+	for e.Kind == core.Method && e.Name == "clone" && len(e.Args) == 1 {
+		r := e.Args[0]
+		if _, _, static := c.method(e); static || r.Kind == core.Var && c.scope[r.Name] == nil {
+			break // a module or a type has it, and not a value
+		}
+		t := c.raw(duplicate(r)).Type
+		if t.Kind == core.Latest {
+			notOfLatest(e, t)
+		}
+		// Code gets the same end for another owner, and what it gives has a name in
+		// proofs when a function does no more than that.
+		if !t.IsEnd() || c.making == "" || c.judged {
+			c.copyable(e.Pos, t, map[string]bool{})
+		}
+		e = r
 	}
+	return e
+}
+
+// copyable refuses what single and still refuse for code. A type of promises has
+// no fields that are stored, so this looks at those that it has there as well.
+func (c *checker) copyable(pos core.Pos, t *core.Type, seen map[string]bool) {
+	still(pos, t)
+	c.single(pos, t, "copied")
+	if t.IsSeq() {
+		c.copyable(pos, t.Elem, seen)
+	}
+	if t.Kind != core.Named || seen[t.Name] || c.prog.Type(t.Name).Shared {
+		return
+	}
+	seen[t.Name] = true
+	if of := c.made[t.Name].of; of != nil {
+		if way := c.types[of.name+stored]; way != nil && c.methodOf(way, dropping) != nil {
+			core.Fail(pos, "owner", "a %s is closed when its owner gives it up, so there is only one, and nothing that holds one can be copied", t)
+		}
+	}
+	for _, v := range c.prog.Type(t.Name).Logic {
+		for _, f := range v.Fields {
+			if !f.Ghost {
+				c.copyable(pos, f.Type, seen)
+			}
+		}
+	}
+}
+
+func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
+	e = c.copied(e)
 	c.named(e)
 	c.applied(e)
 	c.holds(e, want, false)
@@ -517,7 +565,7 @@ func (c *checker) ghostMethod(e *core.Expr) {
 		return
 	}
 	t := c.raw(duplicate(e.Args[0])).Type
-	if c.functionField(c.stands(t), e.Name, false) && (c.functionField(t, e.Name, false) || c.prog.Meaning(t) != nil) {
+	if !commonly(e) && c.functionField(c.stands(t), e.Name, false) && (c.functionField(t, e.Name, false) || c.prog.Meaning(t) != nil) {
 		f := node(core.Field, e.Pos, e.Args[0])
 		f.Name, e.Args[0], e.Name = e.Name, f, applies
 		t = c.raw(duplicate(f)).Type

@@ -18,6 +18,7 @@ type notes struct {
 	follows map[premise][]*kernel.Term
 	loops   map[string]bool // which defs call themselves
 	counts  map[int]bool
+	rounds  map[string]*rounds // how defs count, or nil for one that does not
 }
 
 // premise is all that a step of some rules depends on.
@@ -30,7 +31,7 @@ type premise struct {
 func newNotes() *notes {
 	return &notes{
 		bounds: map[*kernel.Term]*kernel.Bound{}, parts: map[*kernel.Term][]*kernel.Term{}, nots: map[*kernel.Term]*kernel.Term{}, plains: map[*kernel.Term]bool{},
-		follows: map[premise][]*kernel.Term{}, loops: map[string]bool{}, counts: map[int]bool{},
+		follows: map[premise][]*kernel.Term{}, loops: map[string]bool{}, counts: map[int]bool{}, rounds: map[string]*rounds{},
 	}
 }
 

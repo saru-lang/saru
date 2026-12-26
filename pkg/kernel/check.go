@@ -101,6 +101,7 @@ const (
 	SliceEnds
 	PushesMatch
 	Lucas
+	Least
 )
 
 type Coef struct {
@@ -251,13 +252,14 @@ func Apply(env *Env, scope map[int]*Term, s *Step) ([][]*Term, error) {
 		if h == nil || h.Op != OpNot || h.Args[0].Op != OpForall || t == nil || t.Op != OpVar || t.Sort != h.Args[0].Args[0].Sort {
 			return refuse("a negated universal fact and a variable of its sort")
 		}
-		for _, f := range scope {
-			if f.Free()[t.Name] {
-				return nil, fmt.Errorf("witness %s is not fresh", t.Name)
-			}
+		if err := fresh(scope, t); err != nil {
+			return nil, err
 		}
 		all := h.Args[0]
 		return one(Not(all.Args[1].Subst(map[string]*Term{all.Args[0].Name: t})))
+
+	case Least:
+		return least(scope, s)
 
 	case Chain:
 		if len(s.Terms) != 3 || h == nil || hyp(1) == nil ||
@@ -364,6 +366,37 @@ func Apply(env *Env, scope map[int]*Term, s *Step) ([][]*Term, error) {
 		return refuse("a term")
 	}
 	return define(env, s.Rule, t)
+}
+
+// fresh says that no fact in scope speaks of the variable w.
+func fresh(scope map[int]*Term, w *Term) error {
+	for _, f := range scope {
+		if f.Free()[w.Name] {
+			return fmt.Errorf("witness %s is not fresh", w.Name)
+		}
+	}
+	return nil
+}
+
+// least is induction: a claim holds for each number from 0 on, or there is a
+// least one of these for which it does not. The terms are the claim about all
+// numbers and a variable that stands for the least one.
+func least(scope map[int]*Term, s *Step) ([][]*Term, error) {
+	if len(s.Terms) != 2 || s.Terms[0].Op != OpForall || s.Terms[0].Args[0].Sort != Int || s.Terms[1].Op != OpVar || s.Terms[1].Sort != Int {
+		return refuse("a claim about all numbers and a variable for one")
+	}
+	all, w := s.Terms[0], s.Terms[1]
+	if err := fresh(scope, w); err != nil {
+		return nil, err
+	}
+	if all.Free()[w.Name] {
+		return nil, fmt.Errorf("the claim speaks of %s", w.Name)
+	}
+	k, claim := all.Args[0], all.Args[1]
+	return [][]*Term{
+		{Forall(k, Or(Lt(k, Num(0)), claim))},
+		{Le(Num(0), w), Not(claim.Subst(map[string]*Term{k.Name: w})), Forall(k, Or(Lt(k, Num(0)), Le(w, k), claim))},
+	}, nil
 }
 
 // Parts lists the pieces a list is joined from, in order: single elements as

@@ -884,6 +884,7 @@ func (p *parser) member(d *typeDecl, stores bool) {
 		if f.Name == dropping && stores {
 			p.drops(f)
 		}
+		common(f)
 		f.Self, f.Name, f.stores = d.Name, d.Name+"."+f.Name, stores
 		if public != nil {
 			p.exportable(t, f.Name)
@@ -918,6 +919,18 @@ func (p *parser) member(d *typeDecl, stores bool) {
 		d.Machine[0].Fields = append(d.Machine[0].Fields, q)
 	default:
 		core.Fail(t.pos, "syntax", "expected fn or invariant, found %q%s", t.text, foreign[t.text])
+	}
+}
+
+// common refuses a method that would take the place of one that every value has.
+// Generic code is proved for any type, so there x.clone() is a copy of x, and it
+// has to be one for each type that the code is made for.
+func common(f *fnDecl) {
+	if len(f.Params) == 0 || f.Params[0].Name != "self" {
+		return
+	}
+	if n, ok := everyValue[f.Name]; ok && len(f.Params) == n {
+		core.Fail(f.Pos, "duplicate", "every value has %s by itself, so a method of a type needs another name", f.Name)
 	}
 }
 
@@ -973,6 +986,7 @@ func (p *parser) interfaces() {
 			}
 			proof := p.is("ghost")
 			f := p.function()
+			common(f)
 			changes := f.Result.Kind == core.Unit || slices.ContainsFunc(f.Params, func(p core.Param) bool { return p.Mode == core.MutRef })
 			if !proof && (changes || len(f.Requires)+len(f.Ensures) > 0) {
 				d.fns = append(d.fns, f)

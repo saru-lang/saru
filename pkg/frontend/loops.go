@@ -205,7 +205,6 @@ func (c *checker) goesOver(e *core.Expr, want *core.Type) *core.Expr {
 	}
 	logic := duplicate(e)
 	var means []*core.Expr
-	c.copies = true
 	if n == 1 {
 		list := c.ghost(duplicate(e.Args[0]), nil)
 		if !list.Type.IsSeq() {
@@ -217,7 +216,6 @@ func (c *checker) goesOver(e *core.Expr, want *core.Type) *core.Expr {
 		c.within(e.Name, integer, func(id string) { means = append(means, c.eachMeans(logic, id, bodies)...) })
 	}
 	whole := c.ghost(logic, nil)
-	c.copies = false
 	of := word64
 	if n == 1 {
 		if a := e.Args[0]; a.Kind == core.ListOf {

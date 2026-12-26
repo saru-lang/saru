@@ -158,6 +158,81 @@ func (r maker) truth(depth int) *Term {
 	return Le(r.number(depth-1), r.number(depth-1))
 }
 
+// Of random claims about a number, what Least yields has to be true: the first
+// branch is true, or the second is for one number in the place of its variable,
+// and never for two.
+func TestLeastIsTrue(t *testing.T) {
+	const rounds = 400
+	r := maker{rand.New(rand.NewSource(2))}
+	k, w := Var("#1", Int), Var("w", Int)
+	all := func(facts []*Term, n int64) bool {
+		for _, f := range facts {
+			if !value(f.Subst(map[string]*Term{"w": Num(n)})).(bool) {
+				return false
+			}
+		}
+		return true
+	}
+	whole, some := 0, 0
+	for range rounds {
+		number := func() *Term { return Add(Mul(Num(int64(r.Intn(5)-2)), k), r.number(1)) }
+		claims := []*Term{Le(number(), number()), Not(Eq(number(), number())), Le(r.number(1), At(r.list(3), number())), Le(k, r.number(2))}
+		claim := claims[r.Intn(len(claims))]
+		for range r.Intn(3) {
+			claim = []*Term{Or(claim, claims[r.Intn(len(claims))]), And(claim, claims[r.Intn(len(claims))]), Not(claim)}[r.Intn(3)]
+		}
+		branches, err := Apply(&Env{}, map[int]*Term{}, &Step{Rule: Least, Terms: []*Term{Forall(k, claim), w}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := 0
+		for n := int64(-5); n <= 40; n++ {
+			if all(branches[1], n) {
+				found++
+			}
+		}
+		holds := all(branches[0], 0)
+		if holds == (found > 0) || found > 1 {
+			t.Fatalf("of %s, the first branch is %v and the second is true of %d numbers", claim, holds, found)
+		}
+		if holds {
+			whole++
+		} else {
+			some++
+		}
+	}
+	if whole < rounds/20 || some < rounds/20 {
+		t.Errorf("Least was tried on %d claims that hold and %d that do not", whole, some)
+	}
+}
+
+// The variable for the least number has to be new, and the claim about numbers.
+func TestLeastRefuses(t *testing.T) {
+	k, w, x := Var("#1", Int), Var("w", Int), Var("x", ListOf(Int))
+	claim := Forall(k, Le(k, Num(3)))
+	for name, c := range map[string]struct {
+		known *Term
+		terms []*Term
+	}{
+		"a variable that is known":         {Le(w, Num(3)), []*Term{claim, w}},
+		"a variable in the claim":          {True(), []*Term{Forall(k, Le(k, w)), w}},
+		"a number in place of a variable":  {True(), []*Term{claim, Num(3)}},
+		"a variable for a list":            {True(), []*Term{claim, x}},
+		"a claim about lists":              {True(), []*Term{Forall(Var("#1", ListOf(Int)), Le(Num(0), Num(3))), w}},
+		"a claim that is about no numbers": {True(), []*Term{Le(Num(0), Num(3)), w}},
+		"no variable":                      {True(), []*Term{claim}},
+	} {
+		if _, err := Apply(&Env{}, map[int]*Term{0: c.known}, &Step{Rule: Least, Terms: c.terms}); err == nil {
+			t.Errorf("Least takes %s", name)
+		}
+	}
+	// Each branch needs a proof: that one of them is closed shows nothing.
+	proof := &Step{Rule: Least, Terms: []*Term{claim, w}, Out: 1, Next: []*Step{{Rule: Contradiction, Hyps: []int{0}}}}
+	if Check(&Env{}, Sequent{Goal: False()}, proof) == nil {
+		t.Error("Least is taken with one branch")
+	}
+}
+
 // Whatever a rule says about a term must be true of its value.
 func TestRulesAreTrue(t *testing.T) {
 	r := maker{rand.New(rand.NewSource(1))}
