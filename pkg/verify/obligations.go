@@ -567,6 +567,9 @@ func (g *gen) function(f *core.Fn) {
 		g.doubt(at.Pos, "unmet-require", "no input meets what "+f.Name+" requires, so its promise says nothing", st)
 	}
 	g.rank = g.meanings(f.Decreases, st.env)
+	if g.loops != nil && g.alone(f) {
+		g.induct(f, st)
+	}
 	g.block(f.Body, st, func(st *state) { g.finish(st, f.Pos, nil) })
 	if !f.Proof && !g.prog.Sure(f) && !NeverReturns(f) {
 		g.doubt(f.Pos, "never-returns", f.Name+" never returns, so what it promises of its result says nothing; let it return, or promise ensure false", g.returns...)
