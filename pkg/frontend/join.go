@@ -14,6 +14,10 @@ const stored = core.Stored
 
 func isSpec(file string) bool { return path.Base(file) == specFile }
 
+// promising says whether what stands at a place is part of the promises. Code
+// that the compiler made for a type has the place of this type.
+func promising(at core.Pos) bool { return at.Made >= 0 && isSpec(at.File) }
+
 func cutLast(name string) (before, after string, ok bool) {
 	i := strings.LastIndexByte(name, '.')
 	if i < 0 {

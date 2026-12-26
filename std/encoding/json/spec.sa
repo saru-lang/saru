@@ -4,14 +4,155 @@
 # A number keeps the characters it is written with, so none loses a digit.
 # Members of an object keep their order, and all of those with one name are kept.
 
+use std.encoding
 use std.encoding.hex
 use std.strconv
 
 pub const deepest = 1000  # arrays and objects may nest this far
 
 type Value = Null | Bool(value: bool) | Number(digits: Bytes) | Text(value: Bytes)
-    | Array(items: List[Value]) | Object(members: List[Member])
+    | Array(items: List[Value]) | Object(members: List[Member]) implements Coded:
+    # What follows makes values of the types that a program declares, as Coded has
+    # them, and takes them apart.
+
+    fn ofBool(b: bool) -> Value:
+        return Bool(b)
+
+    fn asBool(self) -> Option[bool]:
+        return asBool(self)
+
+    fn ofInt(n: int) -> Value:
+        return Number(strconv.formatInt(n, 10))
+
+    fn asInt(self) -> Option[int]:
+        return asInt(self)
+
+    # Of a NaN and of what is infinite, this is no number of JSON.
+    fn ofFloat(x: float) -> Value:
+        return Number(strconv.formatFloat(x))
+
+    fn asFloat(self) -> Option[float]:
+        match self:
+            case Number(digits):
+                x = strconv.parseFloat(digits)
+                return Some(x.value) if x is Ok else None
+            case _: return None
+
+    # Whether JSON has a number for x, from which x comes again.
+    fn hasFloat(x: float) -> bool:
+        return isSound(Value.ofFloat(x), 0) and Value.ofFloat(x).asFloat() == Some(x)
+
+    fn ofBytes(s: Bytes) -> Value:
+        return Text(s)
+
+    fn asBytes(self) -> Option[Bytes]:
+        return asText(self)
+
+    fn ofNone() -> Value:
+        return Null
+
+    fn isNone(self) -> bool:
+        return self is Null
+
+    fn ofList(items: List[Value]) -> Value:
+        return Array(items)
+
+    fn asList(self) -> Option[List[Value]]:
+        ensure result is None or size(result.value) < size(self)
+        return asList(self)
+
+    # An object with a member for each part that is there.
+    fn ofRecord(names: List[Bytes], parts: List[Option[Value]]) -> Value:
+        require len(parts) == len(names)
+        return Object(joined(names, parts, len(names)))
+
+    fn isRecord(self) -> bool:
+        return self is Object
+
+    fn part(self, name: Bytes) -> Result[Option[Value], encoding.Reason]:
+        ensure result is Err or result.value is None or size(result.value.value) < size(self)
+        match self:
+            case Object(members): return named(members, name, len(members))
+            case _: return Ok(None)
+
+    # A text with the name of the case, or if that has fields an object with this
+    # name for its only member.
+    fn ofCase(name: Bytes, fields: Option[Value]) -> Value:
+        return Text(name) if fields is None else Object([Member(name, fields.value)])
+
+    fn caseName(self) -> Option[Bytes]:
+        match self:
+            case Text(name): return Some(name)
+            case Object(members): return Some(members[0].name) if len(members) == 1 else None
+            case _: return None
+
+    fn caseFields(self) -> Option[Value]:
+        ensure result is None or size(result.value) < size(self)
+        match self:
+            case Object(members): return Some(members[0].value) if len(members) == 1 else None
+            case _: return None
+
+    # A value stands for itself, so a field can hold any JSON.
+
+    fn toJson(self) -> Value:
+        return self
+
+    fn ofJson(v: Value) -> Result[Value, encoding.Mismatch]:
+        return Ok(v)
+
+    fn hasJson(self) -> bool:
+        return isSound(self, deepest)
+
+    fn keepsJson(self) -> bool:
+        return true
+
 pub type Member(name: Bytes, value: Value)
+
+# For a type with "implements json.Coded" the compiler writes all of this, and
+# proves the law. A record is an object, and a choice is what ofCase says. A field
+# that is an Option may be missing or null, and is None then. A member that no field
+# has the name of is passed over.
+pub interface Coded by Value:
+    fn toJson(self) -> Value
+    fn ofJson(v: Value) -> Result[Self, encoding.Mismatch]
+
+    # Whether JSON has all that self holds. It has no NaN and nothing infinite.
+    fn hasJson(self) -> bool
+
+    # What code that runs can hold and JSON can say.
+    ghost fn keepsJson(self) -> bool
+
+    law jsonComesBack(self):
+        require self.keepsJson()
+        ensure Self.ofJson(self.toJson()) == Ok(self)
+
+# Why a text gives no value of a type. at is the place in the text, and what says
+# at which field that is.
+pub type Problem = Malformed(at: int) | Unfit(at: int, what: encoding.Mismatch)
+
+fn encode[T: Coded](x: T) -> Bytes:
+    require x.hasJson()
+    return write(x.toJson())
+
+fn decode[T: Coded](s: Bytes) -> Result[T, Problem]:
+    v = try read(s) else why: Err(Malformed(why.at))
+    x = try T.ofJson(v) else what: Err(Unfit(placeOf(s, what.path), what))
+    return Ok(x)
+
+pub law isDecoded[T: Coded](x: T):
+    require x.keepsJson() and isSound(x.toJson(), deepest)
+    ensure decode[T](write(x.toJson())) == Ok(x)
+
+# Where in a text the value begins to which a path leads, or if there is none, the
+# last one on the way to it.
+fn placeOf(s: Bytes, path: List[encoding.Step]) -> at: int:
+    ensure 0 <= at <= len(s)
+
+# For people, such as "at 41: servers[2].port is missing".
+fn shown(p: Problem) -> Bytes:
+    match p:
+        case Malformed(at): return f"at {at}: this is no JSON"
+        case Unfit(at, what): return f"at {at}: {encoding.shown(what)}"
 
 pub type SyntaxError(at: int)  # at is where a text goes wrong
 
@@ -238,11 +379,8 @@ fn member(v: Value, name: Bytes) -> Value:
         case _:
             return Null
 
-# What a value says to a program that expects a certain kind, or None. A type of
-# the program is made of its members one by one:
-#
-#     fn user(v: json.Value) -> Option[User]:
-#         return Some(User(try json.asText(json.member(v, "name")), try json.asInt(json.member(v, "age"))))
+# What a value says to a program that expects a certain kind, or None. For a type of
+# the program there is decode.
 
 fn asBool(v: Value) -> Option[bool]:
     match v:
@@ -398,3 +536,31 @@ fn isNumberChar(c: int) -> bool:
 pub law numberChars(digits: Bytes):
     require read(digits) == Ok(Number(digits))
     ensure len(digits) > 0 and all(isNumberChar(c) for c in digits)
+
+# The first n parts of a record, but for those that are None.
+fn joined(names: List[Bytes], parts: List[Option[Value]], n: int) -> List[Member]:
+    decreases n
+    if n <= 0 or n > len(names) or n > len(parts):
+        return []
+    match parts[n - 1]:
+        case Some(v): return joined(names, parts, n - 1) + [Member(names[n - 1], v)]
+        case None: return joined(names, parts, n - 1)
+
+# What the first n members have under a name.
+fn named(members: List[Member], name: Bytes, n: int) -> Result[Option[Value], encoding.Reason]:
+    decreases n
+    ensure result is Err or result.value is None or size(result.value.value) < size(members)
+    if n <= 0 or n > len(members):
+        return Ok(None)
+    before = try named(members, name, n - 1)
+    if members[n - 1].name != name:
+        return Ok(before)
+    return Ok(Some(members[n - 1].value)) if before is None else Err(encoding.Twice)
+
+pub law intIsBack(n: int) for Value.ofInt:
+    require encoding.inWord(n)
+    ensure Value.ofInt(n).asInt() == Some(n)
+
+pub law partsAreBack(names: List[Bytes], parts: List[Option[Value]]) for Value.ofRecord:
+    require encoding.areApart(names) and len(parts) == len(names)
+    ensure all(Value.ofRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names)))

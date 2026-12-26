@@ -1,6 +1,6 @@
 # Examples
 
-`tasks`, `fetch`, `shop`, `triangle` and `birthday` are programs, which `bin/saru run examples/tasks add buy milk` runs. Of the others, `saru run` takes a function, as in `bin/saru run examples/basics sort 3 1 2`.
+`tasks`, `servers`, `fetch`, `shop`, `triangle` and `birthday` are programs, which `bin/saru run examples/tasks add buy milk` runs. Of the others, `saru run` takes a function, as in `bin/saru run examples/basics sort 3 1 2`.
 
 | Example | What is proved |
 | --- | --- |
@@ -14,6 +14,7 @@
 | [shop](../examples/shop) | Customers, stock, orders and refunds; nobody goes into debt, nothing is oversold, and the till always agrees with the open orders. It is served over HTTP, and its state after a restart is that of the requests in its log |
 | [log](../examples/log) | A log in a file; a record that was accepted is there after a loss of power, whenever that comes |
 | [tasks](../examples/tasks) | A to-do list in a file, as a command-line program; what it writes has every task that it read |
+| [servers](../examples/servers) | Settings read from JSON and written as JSON, as XML or for people, with options, by the declarations of their types alone; none is lost on the way through JSON |
 | [matrix](../examples/matrix) | Multiplying matrices of floats, on one processor and on all of them; both give the same bits as the promise |
 | [keys](../examples/keys) | Looking for weak keys with a pool of workers and two channels; no key is called weak without a factor that shows it |
 | [poll](../examples/poll) | A poll on the web, where every connection is a coroutine and one coroutine owns the votes; every answer is a count or "not found", and `POST /close` ends the program with the result. That no vote is lost is tested, not proved |

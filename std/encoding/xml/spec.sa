@@ -2,6 +2,7 @@
 # cannot make a program fetch anything or grow beyond what stands in it. The text
 # is UTF-8.
 
+use std.encoding
 use std.encoding.hex
 use std.strconv
 use std.strings
@@ -480,3 +481,183 @@ fn first(space: Option[Bytes]) -> Bytes:
 fn withPrefix(s: Scope, name: Bytes) -> Option[FullName]:
     c = try strings.cut(name, ":")
     return Some(FullName(try spaceOf(s.spaces, c.before, len(s.spaces)), c.after))
+
+# Elements as values of a type
+
+# What an element has, seen as a value: its text, its attributes and the elements in
+# it by their names, and apart from these the elements named "item", which make a
+# list. Comments and the like are left out.
+pub type Content(text: Bytes, fields: List[encoding.Part[Content]], items: List[Content]):
+    fn ofInt(n: int) -> Content:
+        return Content(strconv.formatInt(n, 10), [], [])
+
+    fn asInt(self) -> Option[int]:
+        n = strconv.parseInt(try self.asBytes(), 10)
+        return Some(n.value) if n is Ok else None
+
+    fn ofBool(b: bool) -> Content:
+        return Content("true" if b else "false", [], [])
+
+    fn asBool(self) -> Option[bool]:
+        s = try self.asBytes()
+        return Some(s == "true") if s == "true" or s == "false" else None
+
+    fn ofFloat(x: float) -> Content:
+        return Content(strconv.formatFloat(x), [], [])
+
+    fn asFloat(self) -> Option[float]:
+        x = strconv.parseFloat(try self.asBytes())
+        return Some(x.value) if x is Ok else None
+
+    fn hasFloat(x: float) -> bool:
+        return Content.ofFloat(x).asFloat() == Some(x)
+
+    fn ofBytes(s: Bytes) -> Content:
+        return Content(s, [], [])
+
+    fn asBytes(self) -> Option[Bytes]:
+        return Some(self.text) if len(self.fields) == 0 and len(self.items) == 0 else None
+
+    # Each is an element named "item".
+    fn ofList(items: List[Content]) -> Content:
+        return Content("", [], items)
+
+    fn asList(self) -> Option[List[Content]]:
+        ensure result is None or size(result.value) < size(self)
+        return Some(self.items) if len(self.fields) == 0 and isSpaces(self.text) else None
+
+    # An element for each part that is there.
+    fn ofRecord(names: List[Bytes], parts: List[Option[Content]]) -> Content:
+        require len(parts) == len(names)
+        return Content("", encoding.join(names, parts), [])
+
+    fn isRecord(self) -> bool:
+        return isSpaces(self.text)
+
+    fn part(self, name: Bytes) -> Result[Option[Content], encoding.Reason]:
+        ensure result is Err or result.value is None or size(result.value.value) < size(self)
+        return encoding.find(self.fields, name)
+
+    # The name of the case as text, or if that has fields an element with this name.
+    fn ofCase(name: Bytes, record: Option[Content]) -> Content:
+        return Content(name, [], []) if record is None else Content("", [encoding.Part(name, record.value)], [])
+
+    fn caseName(self) -> Option[Bytes]:
+        if len(self.fields) == 0:
+            return Some(self.text)
+        return Some(self.fields[0].name) if len(self.fields) == 1 else None
+
+    fn caseFields(self) -> Option[Content]:
+        ensure result is None or size(result.value) < size(self)
+        return Some(self.fields[0].value) if len(self.fields) == 1 else None
+
+fn isSpaces(s: Bytes) -> bool:
+    return all(isSpace(c) for c in s)
+
+pub law intIsBack(n: int) for Content.ofInt:
+    require encoding.inWord(n)
+    ensure Content.ofInt(n).asInt() == Some(n)
+
+pub law partsAreBack(names: List[Bytes], parts: List[Option[Content]]) for Content.ofRecord:
+    require encoding.areApart(names) and len(parts) == len(names)
+    ensure all(Content.ofRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names)))
+
+# For a type with "implements xml.Coded" the compiler writes all of this, and proves
+# the law. A record has an element for each field, and a choice is what ofCase says.
+# A field that is an Option may be missing, and is None then. What no field has the
+# name of is passed over.
+pub interface Coded by Content:
+    fn toXml(self) -> Content
+    fn ofXml(v: Content) -> Result[Self, encoding.Mismatch]
+    ghost fn keepsXml(self) -> bool
+
+    law xmlComesBack(self):
+        require self.keepsXml()
+        ensure Self.ofXml(self.toXml()) == Ok(self)
+
+fn nodesOf(c: Content) -> List[Node]:
+    decreases size(c)
+    return ([] if c.text == "" else [Text(c.text)])
+        + [Element(p.name, [], nodesOf(p.value)) for p in c.fields]
+        + [Element("item", [], nodesOf(x)) for x in c.items]
+
+fn textIn(nodes: List[Node], n: int) -> Bytes:
+    decreases n
+    if n <= 0 or n > len(nodes):
+        return ""
+    match nodes[n - 1]:
+        case Text(value): return textIn(nodes, n - 1) + value
+        case _: return textIn(nodes, n - 1)
+
+fn fieldsIn(nodes: List[Node], n: int) -> List[encoding.Part[Content]]:
+    decreases size(nodes), n
+    if n <= 0 or n > len(nodes):
+        return []
+    match nodes[n - 1]:
+        case Element(name, attributes, inside):
+            if name == "item":
+                return fieldsIn(nodes, n - 1)
+            return fieldsIn(nodes, n - 1) + [encoding.Part(name, contentOf(attributes, inside))]
+        case _: return fieldsIn(nodes, n - 1)
+
+fn itemsIn(nodes: List[Node], n: int) -> List[Content]:
+    decreases size(nodes), n
+    if n <= 0 or n > len(nodes):
+        return []
+    match nodes[n - 1]:
+        case Element(name, attributes, inside):
+            if name != "item":
+                return itemsIn(nodes, n - 1)
+            return itemsIn(nodes, n - 1) + [contentOf(attributes, inside)]
+        case _: return itemsIn(nodes, n - 1)
+
+# What an element with these attributes and nodes has.
+fn contentOf(attributes: List[Attribute], inside: List[Node]) -> Content:
+    decreases size(inside), len(inside) + 1
+    given = [encoding.Part(a.name, Content(a.value, [], [])) for a in attributes]
+    return Content(textIn(inside, len(inside)), given + fieldsIn(inside, len(inside)), itemsIn(inside, len(inside)))
+
+# What the first element from i on has.
+fn contentFrom(document: List[Node], i: int) -> Content:
+    decreases len(document) - i
+    if i < 0 or i >= len(document):
+        return Content("", [], [])
+    match document[i]:
+        case Element(_, attributes, inside): return contentOf(attributes, inside)
+        case _: return contentFrom(document, i + 1)
+
+# Why a text gives no value of a type. at is the place in the text, and what says at
+# which field that is.
+pub type Problem = Malformed(at: int) | Unfit(at: int, what: encoding.Mismatch)
+
+fn decode[T: Coded](s: Bytes) -> Result[T, Problem]:
+    require len(s) < 0x1000000000000
+    document = try read(s) else why: Err(Malformed(why.at))
+    x = try T.ofXml(contentFrom(document, 0)) else what: Err(Unfit(placeOf(s, what.path), what))
+    return Ok(x)
+
+# A document whose element has this name. None if XML cannot hold it, as with a text
+# that is not UTF-8, or a name of a field that cannot be that of an element.
+fn encode[T: Coded](x: T, name: Bytes) -> Option[Bytes]:
+    node = Element(name, [], nodesOf(x.toXml()))
+    return Some(write([node])) if isSound(node, deepest) else None
+
+# XML has no way to tell a field named "item" from the item of a list. For all else
+# that types have, contentOf gives again what nodesOf wrote.
+pub law isDecoded[T: Coded](x: T, name: Bytes):
+    require x.keepsXml() and contentOf([], nodesOf(x.toXml())) == x.toXml()
+    require isSound(Element(name, [], nodesOf(x.toXml())), deepest)
+    require len(write([Element(name, [], nodesOf(x.toXml()))])) < 0x1000000000000
+    ensure encode(x, name) is Some and decode[T](encode(x, name).value) == Ok(x)
+
+# Where in a text the element begins to which a path leads, or if there is none, the
+# last one on the way to it.
+fn placeOf(s: Bytes, path: List[encoding.Step]) -> at: int:
+    require len(s) < 0x1000000000000
+    ensure 0 <= at <= len(s)
+
+# For people, such as "at 41: servers[2].port is missing".
+fn shown(p: Problem) -> Bytes:
+    match p:
+        case Malformed(at): return f"at {at}: this is no XML"
+        case Unfit(at, what): return f"at {at}: {encoding.shown(what)}"

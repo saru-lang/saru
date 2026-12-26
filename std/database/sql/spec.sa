@@ -4,6 +4,7 @@
 # nothing in them can be taken for a command.
 
 use std.database.sql.driver
+use std.encoding
 
 # most is how many connections there may be at once, and wait how many
 # milliseconds a coroutine waits for one, and for each answer. One that was
@@ -76,3 +77,65 @@ type Session[C: driver.Conn](open: bool, ghost steps: List[driver.Step]):
         require self.open
         ensure not self.open and (result is Ok or driver.possible(result.why))
         ensure self.steps == old(self).steps + [driver.RolledBack(result)]
+
+# Rows as values of a type
+
+# What a row has under the names of its columns.
+pub type Row(parts: List[encoding.Part[driver.Value]]):
+    # Without the columns for which there is nothing.
+    fn ofRecord(names: List[Bytes], parts: List[Option[driver.Value]]) -> Row:
+        require len(parts) == len(names)
+        return Row(encoding.join(names, parts))
+
+    fn isRecord(self) -> bool:
+        return true
+
+    fn part(self, name: Bytes) -> Result[Option[driver.Value], encoding.Reason]:
+        ensure result is Err or result.value is None or size(result.value.value) < size(self)
+        return encoding.find(self.parts, name)
+
+pub law partsAreBack(names: List[Bytes], parts: List[Option[driver.Value]]) for Row.ofRecord:
+    require encoding.areApart(names) and len(parts) == len(names)
+    ensure all(Row.ofRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names)))
+
+# For a type with "implements sql.Coded" the compiler writes all of this, and proves
+# the law. Each field is what the column with its name has, and a field that is an
+# Option is None where that is NULL or is not there. A row has no other record in it.
+pub interface Coded by Row:
+    fn toRow(self) -> Row
+    fn ofRow(v: Row) -> Result[Self, encoding.Mismatch]
+    ghost fn keepsRow(self) -> bool
+
+    law rowComesBack(self):
+        require self.keepsRow()
+        ensure Self.ofRow(self.toRow()) == Ok(self)
+
+# The same for a type that a single place of a table can hold, such as a choice whose
+# cases have no fields. A type of a field needs it.
+pub interface Cell by driver.Value:
+    fn toCell(self) -> driver.Value
+    fn ofCell(v: driver.Value) -> Result[Self, encoding.Mismatch]
+    ghost fn keepsCell(self) -> bool
+
+    law cellComesBack(self):
+        require self.keepsCell()
+        ensure Self.ofCell(self.toCell()) == Ok(self)
+
+# The first n columns with what a row has for them.
+fn columns(names: List[Bytes], cells: List[driver.Value], n: int) -> List[encoding.Part[driver.Value]]:
+    decreases n
+    if n <= 0 or n > len(names) or n > len(cells):
+        return []
+    return columns(names, cells, n - 1) + [encoding.Part(names[n - 1], cells[n - 1])]
+
+fn record[T: Coded](names: List[Bytes], cells: List[driver.Value]) -> Result[T, encoding.Mismatch]:
+    require len(names) == len(cells)
+    return T.ofRow(Row(columns(names, cells, len(names))))
+
+# Unfit says which row, counted from 0, and which of its columns the type cannot have.
+pub type Unread = Failed(why: driver.Problem) | Unfit(what: encoding.Mismatch)
+
+# The first rows as values of a type, at most so many.
+fn records[C: driver.Conn, T: Coded](mut s: Session[C], command: Bytes, args: List[driver.Value], most: int) -> Result[List[T], Unread]:
+    ensure s.open == old(s).open and (result is Err and result.why is Failed implies driver.possible(result.why.why))
+    ensure result is Err or len(result.value) <= most or len(result.value) == 0

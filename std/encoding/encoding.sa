@@ -1,0 +1,91 @@
+use std.strconv
+
+pub impl within(take step: Step, take m: Mismatch) -> Mismatch:
+    mut path: List[Step] = [step]
+    for i in range(len(m.path)):
+        invariant path == [step] + m.path[:i]
+        path.push(m.path[i].clone())
+    return Mismatch(path, m.why.clone())
+
+impl way(path: List[Step], n: int) -> Bytes:
+    mut out: Bytes = []
+    if n > len(path):
+        return out
+    for i in range(n):
+        invariant out == way(path, i)
+        match path[i]:
+            case Field(name):
+                if i > 0:
+                    out.push('.')
+                out.append(name)
+            case Item(at):
+                place = strconv.formatInt(at, 10)
+                out.push('[')
+                out.append(place)
+                out.push(']')
+    return out
+
+pub impl shown(m: Mismatch) -> Bytes:
+    mut where: Bytes = "it"
+    if len(m.path) > 0:
+        where = way(m.path, len(m.path))
+    match m.why:
+        case Missing: return f"{where} is missing"
+        case Twice: return f"{where} is there more than once"
+        case Unlike(wanted): return f"{where} is not {wanted}"
+        case Unknown(name): return f"{where} has no case {name}"
+        case Refused: return f"{where} breaks an invariant of its type"
+
+pub impl join[P](names: List[Bytes], take parts: List[Option[P]]) -> List[Part[P]]:
+    proof:
+        given = parts
+    mut left = parts
+    mut out: List[Part[P]] = []
+    for i in range(len(names)):
+        invariant len(left) == len(given) and all(left[k] == given[k] for k in range(i, len(given)))
+        invariant out == joined(names, given, i)
+        match take left[i].replace(None):
+            case Some(v): out.push(Part(names[i].clone(), v))
+            case None: pass
+    return out
+
+pub impl find[P](parts: List[Part[P]], name: Bytes) -> Result[Option[view P], Reason] from parts:
+    mut found: Option[view P] = None
+    for i in range(len(parts)):
+        invariant named(parts, name, i) == Ok(found)
+        if parts[i].name == name:
+            if found is Some:
+                proof:
+                    staysTwice(parts, name, i + 1, len(parts))
+                return Err(Twice)
+            found = Some(parts[i].value)
+    return Ok(found)
+
+lemma staysTwice[P](held: List[Part[P]], name: Bytes, n: int, more: int):
+    require 0 <= n <= more <= len(held) and named(held, name, n) is Err
+    ensure named(held, name, more) == named(held, name, n)
+    decreases more
+    if more > n:
+        staysTwice(held, name, n, more - 1)
+
+lemma namedOfMore[P](held: List[Part[P]], m: Part[P], name: Bytes, n: int):
+    require n <= len(held)
+    ensure named(held + [m], name, n) == named(held, name, n)
+    decreases n
+    if n > 0:
+        namedOfMore(held, m, name, n - 1)
+
+lemma namedOfJoined[P](names: List[Bytes], parts: List[Option[P]], i: int, n: int):
+    require areApart(names) and len(parts) == len(names) and 0 <= i < len(names) and 0 <= n <= len(names)
+    ensure named(joined(names, parts, n), names[i], len(joined(names, parts, n))) == Ok(parts[i] if i < n else None)
+    decreases n
+    if n > 0:
+        namedOfJoined(names, parts, i, n - 1)
+        before = joined(names, parts, n - 1)
+        if parts[n - 1] is Some:
+            namedOfMore(before, Part(names[n - 1], parts[n - 1].value), names[i], len(before))
+
+proof isFound[P](names: List[Bytes], parts: List[Option[P]]):
+    assert all(find(join(names, parts), names[i]) == Ok(parts[i]) for i in range(len(names))):
+        namedOfJoined(names, parts, i, len(names))
+

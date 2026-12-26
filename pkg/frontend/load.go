@@ -91,7 +91,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 	}
 	c.prog.Index()
 	first := &module{pkg: root}
-	first.parse(root.Module(""))
+	first.read(root.Module(""))
 	if root.Program() {
 		first.entry()
 	}
@@ -141,9 +141,15 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 				names[name]++
 				m.prefix = fmt.Sprintf("%s'%d", name, names[name])
 			}
-			m.parse(found)
+			m.read(found)
 			c.mods[path], order[i].seen[short] = m, m
 			order = append(order, m)
+		}
+	}
+	c.derive(order)
+	for _, m := range order {
+		if !m.language { // it was joined when it was made
+			m.join()
 		}
 	}
 	constants(order)
@@ -224,6 +230,11 @@ func (m *module) names() {
 }
 
 func (m *module) parse(files map[string]string) {
+	m.read(files)
+	m.join()
+}
+
+func (m *module) read(files map[string]string) {
 	m.names()
 	var names []string
 	for n := range files {
@@ -235,7 +246,6 @@ func (m *module) parse(files map[string]string) {
 		p.file()
 		spare.Put(p.toks)
 	}
-	m.join()
 }
 
 // declareAll records what a module declares under its full name.
@@ -451,9 +461,11 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 		check := func() {
 			c.begin(append(append([]core.Param{}, d.Params...), core.Param{Name: d.ResultName, Type: d.Result}), d.Pos)
 			c.judged = !d.Ghost && !t.nameless
+			c.told = true
 			for _, e := range t.Checks {
 				d.Checks = append(d.Checks, c.ghost(duplicate(e), boolean))
 			}
+			c.told = false
 			c.calls[d.Name] = append(c.calls[d.Name], c.called...)
 			c.promised[d.Name] = append(c.promised[d.Name], c.called...)
 		}

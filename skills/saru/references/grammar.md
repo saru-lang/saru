@@ -27,7 +27,7 @@ as proof  law proof lemma ghost opaque represents
           require ensure invariant decreases assert implies all any old
 ```
 
-These have a meaning in one place and are names everywhere else: `as`, `from`, `with`, `extern` and `slow`, `result` in an `ensure`, and `sum`, `size`, `set`, `hash`, `embed` and `channel` ahead of a bracket.
+These have a meaning in one place and are names everywhere else: `as`, `by`, `from`, `with`, `extern` and `slow`, `result` in an `ensure`, and `sum`, `size`, `set`, `hash`, `embed` and `channel` ahead of a bracket.
 
 A line ends a declaration, a member or a statement. It goes on within brackets, and where the next line stands further to the right and cannot begin anything of its own, as one that begins with an operator. A `BLOCK(x)` is a colon and then lines of `x`, each indented by four spaces more than the line with the colon. Tabs indent nothing.
 
@@ -39,7 +39,7 @@ file       = { [ "pub" ] declaration }
 declaration = "use" NAME { "." NAME } [ "as" NAME ]
             | "const" NAME "=" expr
             | "type" NAME [ generics ] ( fields | "=" cases | "=" type ) [ implements ] [ BLOCK(member) ]
-            | "interface" NAME [ generics ] BLOCK(asked)
+            | "interface" NAME [ generics ] [ "by" path ] BLOCK(asked)
             | "law" NAME [ generics ] params [ "for" path ] BLOCK(claim)
             | function
             | "impl" NAME [ generics ] [ "=" cases ] BLOCK(member)
@@ -49,8 +49,8 @@ answer     = [ NAME ":" ] type [ "from" NAME { "," NAME } ]
 
 generics   = "[" LIST( NAME [ ":" path ] ) "]"
 params     = "(" LIST( [ "mut" | "take" | "ghost" ] ( "self" | NAME ":" type ) ) ")"
-fields     = "(" LIST( [ "ghost" ] NAME ":" type ) ")"
-cases      = NAME [ fields ] { "|" NAME [ fields ] }
+fields     = "(" LIST( [ "ghost" ] NAME [ "as" TEXT ] ":" type ) ")"
+cases      = NAME [ "as" TEXT ] [ fields ] { "|" NAME [ "as" TEXT ] [ fields ] }
 implements = "implements" path { "," path }
 
 member     = [ "pub" ] function

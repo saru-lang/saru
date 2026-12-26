@@ -70,7 +70,7 @@ type Chain struct {
 func Sketch(file, src string) (o *Outline, diag *core.Diagnostic) {
 	defer core.Catch(&diag)
 	o = &Outline{Lines: map[int]int{}, Brackets: map[int]*Bracket{}, Chains: map[[2]int]*Chain{}, Beside: map[int]bool{}}
-	toks := scan(file, src, func(c Comment) { o.Comments = append(o.Comments, c) })
+	toks := scan(file, src, false, func(c Comment) { o.Comments = append(o.Comments, c) })
 	for _, t := range toks {
 		o.Words = append(o.Words, Word{Text: t.raw, Kind: t.kind, Pos: t.pos})
 	}

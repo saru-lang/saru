@@ -1,0 +1,91 @@
+# Values of a type in JSON and other formats
+
+A type that says `implements json.Coded` has all that JSON needs. The compiler writes the functions from the declaration and proves that a value comes back as it was, so nobody writes a function for each field:
+
+```python
+use std.encoding.json
+
+type Server(host: Bytes, port: int) implements json.Coded:
+    invariant 0 < self.port < 65536
+
+type Login = Open | Password(user: Bytes, secretFile as "secret_file": Bytes) implements json.Coded
+
+type Config(servers: List[Server], login: Login, note: Option[Bytes]) implements json.Coded
+
+fn reread(text: Bytes) -> Result[Bytes, json.Problem]:
+    c = try json.decode[Config](text)
+    return Ok(json.encode(c))
+```
+
+This text is a `Config`:
+
+```json
+{"servers": [{"host": "a", "port": 80}], "login": {"Password": {"user": "u", "secret_file": "k"}}}
+```
+
+- A field has the name in the text that `as` gives it, or else its own. So has a case.
+- A case without fields is its name, as in `"login": "Open"`, and one with fields an object with that name for its only member.
+- A field that is an `Option` may be missing or `null`, and is `None` then. Every other field has to be there. What no field has the name of is passed over.
+- A text that breaks an invariant is an error, and so is a number that is too large for a stored type such as `u16`, or a field that is there twice. `json.shown(why)` tells the place and the field: `at 40: servers[1].port is missing`.
+- A type of a field implements the same interface, and a type parameter has it for its bound: `type Page[T: json.Coded](items: List[T]) implements json.Coded`. A field of the type `json.Value` holds any JSON.
+- Private fields are written and read as well, because it is the module of the type that says `implements`.
+- `json.encode(x)` requires `x.hasJson()`. That needs no proof where no field is a float, a `json.Value` or of a type with methods of its own. Otherwise ask with `if x.hasJson()`, because a NaN is not JSON.
+
+`saru check` refuses a type with a field that the format cannot hold, and names the field. An `Option` of an `Option`, a `u64`, a ghost field, an invariant that uses `self` other than for its fields, an `impl` with `represents`, and a type that contains itself by way of a type parameter, as `Page[Node]` in `Node`, are such cases for all formats. The type can then have methods of its own: all that the interface asks for, and a `proof` of its law.
+
+## What is proved
+
+The law `jsonComesBack` of the interface says that `T.ofJson(x.toJson()) == Ok(x)` for every `x` with `x.keepsJson()`, which every value has whose numbers fit in 64 bits, whose texts are bytes and whose floats JSON can write. A program that promises this of a text uses `json.isDecoded`:
+
+```python
+law keeps(c: Config):
+    require c.keepsJson() and json.isSound(c.toJson(), json.deepest)
+    ensure json.decode[Config](json.encode(c)) == Ok(c)
+
+proof keeps(c: Config):
+    json.isDecoded(c)
+```
+
+`isSound` limits how deep a value may nest, because `read` refuses what is deeper.
+
+## The other formats
+
+| Write | For | Then use |
+| --- | --- | --- |
+| `implements xml.Coded` | an element for each field, and one named `item` for each element of a list; an attribute is read like an element | `xml.decode[T](text)`, `xml.encode(x, name)` |
+| `implements sql.Coded` | a row, with a column for each field; `NULL` is `None` | `sql.records[C, T](mut session, command, args, most)`, `sql.record[T](names, cells)` |
+| `implements sql.Cell` | a single place of a table, such as a choice without fields | as the type of a field |
+| `implements flag.Coded` | the options of a command, where a `bool` is a switch | `flag.typed(usual, args)`, `flag.help(usual, about)` |
+| `implements flag.Word` | a single option, such as a choice without fields | as the type of a field |
+| `implements fmt.Shown` | people, as in `Server(host: "a", port: 80)` | `fmt.show(x)` |
+
+A type can implement several of them.
+
+## A format of a package
+
+An interface with `by` and a type asks the compiler for its functions. The methods of that type say how the format holds each kind of value, and the compiler calls them by these names:
+
+| Kind of field | Writes | Reads |
+| --- | --- | --- |
+| `int`, `bool`, `float`, `Bytes` | `ofInt(n)`, `ofBool(b)`, `ofFloat(x)`, `ofBytes(s)` | `asInt(self)`, … give an `Option` |
+| `List` | `ofList(items)` | `asList(self)` |
+| `Option` that is an element of a list | `ofNone()` | `isNone(self)`, which also makes a field `None` |
+| record | `ofRecord(names, parts)`; a part is `None` for a field that is | `isRecord(self)`, `part(self, name)` |
+| choice | `ofCase(name, fields)`, or `ofCase(name)` if cases cannot have fields | `caseName(self)`, `caseFields(self)` |
+
+```python
+pub interface Coded by Value:
+    fn toYaml(self) -> Value
+    fn ofYaml(v: Value) -> Result[Self, encoding.Mismatch]
+    ghost fn keepsYaml(self) -> bool
+
+    law yamlComesBack(self):
+        require self.keepsYaml()
+        ensure Self.ofYaml(self.toYaml()) == Ok(self)
+```
+
+- A kind without its methods is refused in the types that implement the interface.
+- The interface asks for as much as the format can do. `fmt.Shown` only writes. The compiler knows a function by its types, so the names are free, and an `fn(self) -> bool` without `ghost` is whether the format has all that `self` holds.
+- `hasFloat(x)` and the like say for which values the format has something. Without them it is all.
+- The types of the parts may be others than that of the whole. A row of a table has cells, and they have no `ofRecord`, so a record within a record is refused there.
+- The proofs use what the methods promise. A `law … for Value.ofInt` that `asInt` gives the number back, and one `for Value.ofRecord` that `part` gives each part back, are what they need. `encoding.join` and `encoding.find` keep the parts of a record and have this law. `asList`, `part` and `caseFields` have an `ensure` that what they give is of a smaller `size` than `self`, so that types can contain themselves.

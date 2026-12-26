@@ -1,0 +1,444 @@
+package toolchain
+
+import (
+	"testing"
+)
+
+// Types that say no more than that they implement json.Coded. The law that they come
+// back is one of the claims.
+func TestTypesGoToJSONAndBack(t *testing.T) {
+	const use = "use std.encoding.json\n\n"
+	for name, code := range map[string]string{
+		"record":    `type R(a: int, b: bool, c: float, d: Bytes, e as "an e": Bytes) implements json.Coded`,
+		"choice":    `type C = Cash | Card(number: int, holder as "card_holder": Bytes) | Both(a: C, b: Option[C]) implements json.Coded`,
+		"empty":     `type E() implements json.Coded`,
+		"narrow":    `type N(a: u8, b: u16, c: List[u32], d: Option[u8]) implements json.Coded`,
+		"lists":     `type L(a: List[List[int]], b: List[Option[int]], c: Option[List[bool]], d: List[json.Value]) implements json.Coded`,
+		"tree":      `type T(label: Bytes, below: List[T]) implements json.Coded`,
+		"two trees": "type A(items: List[B]) implements json.Coded\n\ntype B = Word(s: Bytes) | Inner(a: A) | Maybe(a: Option[A]) implements json.Coded",
+		"generic": `type Page[T: json.Coded](items: List[T], next: Option[T], one: T, more: List[Option[T]]) implements json.Coded
+
+type Item(n: int) implements json.Coded
+
+type All(page: Page[Item]) implements json.Coded`,
+		"invariant": `type I(xs: List[int], most: int) implements json.Coded:
+    invariant all(self.xs[i] < self.xs[i + 1] for i in range(len(self.xs) - 1))
+    invariant len(self.xs) < self.most`,
+		"names of its own": `type P(x: int, v: int, items: List[int], why: Bytes, name: Option[int]) implements json.Coded
+
+type Q = One(v: int, c: int, name: Bytes, why: int, parts: List[int]) | Two(name: Option[int]) implements json.Coded
+
+fn items(v: int) -> int:
+    return v`,
+		"methods of its own": `use std.encoding
+
+type Port(n: int) implements json.Coded:
+    fn toJson(self) -> json.Value:
+        return json.Value.ofList([json.Value.ofInt(self.n)])
+
+    fn ofJson(v: json.Value) -> Result[Port, encoding.Mismatch]:
+        items = try v.asList() else Err(encoding.Mismatch([], encoding.Unlike("a port")))
+        if len(items) != 1:
+            return Err(encoding.Mismatch([], encoding.Unlike("a port")))
+        n = try items[0].asInt() else Err(encoding.Mismatch([], encoding.Unlike("a port")))
+        return Ok(Port(n))
+
+    fn hasJson(self) -> bool:
+        return true
+
+    fn keepsJson(self) -> bool:
+        return encoding.inWord(self.n)
+
+    proof jsonComesBack(self):
+        assert json.Value.ofInt(self.n).asInt() == Some(self.n)
+
+type Server(port: Port, other: Option[Port]) implements json.Coded`,
+	} {
+		t.Run(name, func(t *testing.T) { accepted(t, map[string]string{"a.sa": use + code + "\n"}) })
+	}
+	t.Run("stored in another way", func(t *testing.T) {
+		accepted(t, map[string]string{
+			"spec.sa": use + `type Config(port: int, back: List[int], other: Option[int], server: Server) implements json.Coded:
+    invariant self.port > 0
+
+type Server(host: Bytes) implements json.Coded
+`,
+			"a.sa": `impl Config:
+    port: u16
+    back: List[u16]
+    other: Option[u8]
+    server: Server
+`,
+		})
+	})
+	t.Run("law", func(t *testing.T) {
+		accepted(t, map[string]string{
+			"spec.sa": use + `type Config(host: Bytes, port: int) implements json.Coded
+
+law keeps(c: Config):
+    require c.keepsJson() and json.isSound(c.toJson(), json.deepest)
+    ensure json.decode[Config](json.encode(c)) == Ok(c)
+`,
+			"a.sa": use + "proof keeps(c: Config):\n    json.isDecoded(c)\n",
+		})
+	})
+}
+
+func TestOtherFormatsUseTheSame(t *testing.T) {
+	for name, code := range map[string]string{
+		"xml": `use std.encoding.xml
+
+type A(n: int, xs: List[A], c: C, o: Option[float]) implements xml.Coded
+
+type C = Red | Mixed(r: u8, name: Bytes) implements xml.Coded`,
+		"rows": `use std.database.sql
+
+type Color = Red | Green as "green" implements sql.Cell
+
+type User(id: int, mail as "e_mail": Option[Bytes], color: Color, other: Option[Color], score: float, on: bool) implements sql.Coded`,
+		"options": `use std.flag
+
+type Level = Low | High implements flag.Word
+
+type Options(count: u16, name as "for": Option[Bytes], quiet: bool, level: Level, rate: float) implements flag.Coded`,
+		"all at once": `use std.database.sql
+use std.encoding.json
+use std.encoding.xml
+use std.flag
+use std.fmt
+
+type A(n: int, s: Option[Bytes]) implements json.Coded, xml.Coded, sql.Coded, flag.Coded, fmt.Shown`,
+		"a format of a package": `type Line(text: Bytes):
+    fn ofBool(b: bool) -> Line:
+        return Line("+") if b else Line("-")
+
+    fn ofRecord(names: List[Bytes], parts: List[Option[Line]]) -> Line:
+        return Line("") if len(parts) == 0 or parts[0] is None else parts[0].value
+
+impl Line:
+    impl ofBool(b: bool) -> Line:
+        if b:
+            return Line("+")
+        return Line("-")
+
+    impl ofRecord(names: List[Bytes], parts: List[Option[Line]]) -> Line:
+        if len(parts) > 0:
+            match parts[0]:
+                case Some(first): return Line(first.text.clone())
+                case None: pass
+        return Line("")
+
+interface Lined by Line:
+    fn line(self) -> Line
+
+type Set(on: bool) implements Lined
+
+fn on(s: Set) -> bool:
+    ensure true
+    return s.line().text == "+"`,
+	} {
+		t.Run(name, func(t *testing.T) { accepted(t, map[string]string{"a.sa": code + "\n"}) })
+	}
+}
+
+func TestTypesThatAFormatCannotHold(t *testing.T) {
+	const use = "use std.encoding.json\n\n"
+	refusals(t, []refusal{
+		{"its field x is a u64", use + "type A(x: u64) implements json.Coded\n"},
+		{"its field x is an Option of an Option", use + "type A(x: Option[Option[int]]) implements json.Coded\n"},
+		{`its fields x and y have the same name "x" outside of the program`, use + "type A(x: int, y as \"x\": int) implements json.Coded\n"},
+		{`its cases X and Y have the same name "X" outside of the program`, use + "type A = X | Y as \"X\" implements json.Coded\n"},
+		{"its field x is of any type, so write T: json.Coded", use + "type A[T](x: T) implements json.Coded\n"},
+		{"its field b is a B, which does not implement json.Coded", use + "type A(b: B) implements json.Coded\n\ntype B(n: int)\n"},
+		{"its field at is a time.Date, which does not implement json.Coded", "use std.encoding.json\nuse std.time\n\ntype A(at: time.Date) implements json.Coded\n"},
+		{"its invariant speaks of more than the fields of self", use + "type A(n: int) implements json.Coded:\n    invariant self.good()\n\n    fn good(self) -> bool:\n        return self.n > 0\n"},
+		{"Port implements Coded, so it needs fn ofJson", use + "type Port(n: int) implements json.Coded:\n    fn toJson(self) -> json.Value:\n        return json.Value.ofInt(self.n)\n"},
+		{"its field tags has a list, and Value cannot hold those, because it has no ofList", "use std.database.sql\n\ntype A(tags: List[int]) implements sql.Coded\n"},
+		{"its field b is a B, which does not implement sql.Cell", "use std.database.sql\n\ntype A(b: B) implements sql.Coded\n\ntype B(x: int) implements sql.Coded\n"},
+		{"its case Y has fields, and Setting can hold only cases without them", "use std.flag\n\ntype A = X | Y(n: int) implements flag.Word\n"},
+	})
+}
+
+const codedRun = "fn run(n: int) -> Bytes:\n    ensure true\n"
+
+// The compiler knows a format only by its methods, so that of a package is as good as
+// one of the library. In this one the parts of a record are no records.
+func TestAFormatOfAPackage(t *testing.T) {
+	files := map[string]string{
+		"rows/spec.sa": `use std.encoding
+
+pub type Cell = Blank | Whole(n: int) | Words(s: Bytes):
+    fn ofInt(n: int) -> Cell:
+        return Whole(n)
+
+    fn asInt(self) -> Option[int]:
+        return Some(self.n) if self is Whole else None
+
+    fn ofBytes(s: Bytes) -> Cell:
+        return Words(s)
+
+    fn asBytes(self) -> Option[Bytes]:
+        return Some(self.s) if self is Words else None
+
+    fn isNone(self) -> bool:
+        return self is Blank
+
+pub type Row(parts: List[encoding.Part[Cell]]):
+    fn ofRecord(names: List[Bytes], parts: List[Option[Cell]]) -> Row:
+        require len(parts) == len(names)
+        return Row(encoding.join(names, parts))
+
+    fn isRecord(self) -> bool:
+        return true
+
+    fn part(self, name: Bytes) -> Result[Option[Cell], encoding.Reason]:
+        ensure result is Err or result.value is None or size(result.value.value) < size(self)
+        return encoding.find(self.parts, name)
+
+pub law partsAreBack(names: List[Bytes], parts: List[Option[Cell]]) for Row.ofRecord:
+    require encoding.areApart(names) and len(parts) == len(names)
+    ensure all(Row.ofRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names)))
+
+pub interface Coded by Row:
+    fn toRow(self) -> Row
+    fn ofRow(v: Row) -> Result[Self, encoding.Mismatch]
+    ghost fn keepsRow(self) -> bool
+
+    law rowComesBack(self):
+        require self.keepsRow()
+        ensure Self.ofRow(self.toRow()) == Ok(self)
+`,
+		"rows/rows.sa": `use std.encoding
+
+impl Cell:
+    pub impl ofInt(n: int) -> Cell:
+        return Whole(n)
+
+    pub impl asInt(self) -> Option[int]:
+        match self:
+            case Whole(n): return Some(n)
+            case _: return None
+
+    pub impl ofBytes(take s: Bytes) -> Cell:
+        return Words(s)
+
+    pub impl asBytes(self) -> Option[view Bytes]:
+        match self:
+            case Words(s): return Some(s)
+            case _: return None
+
+    pub impl isNone(self) -> bool:
+        return self is Blank
+
+impl Row:
+    pub impl ofRecord(names: List[Bytes], take parts: List[Option[Cell]]) -> Row:
+        return Row(encoding.join(names, parts))
+
+    pub impl isRecord(self) -> bool:
+        return true
+
+    pub impl part(self, name: Bytes) -> Result[Option[view Cell], encoding.Reason] from self:
+        return encoding.find(self.parts, name)
+
+proof partsAreBack(names: List[Bytes], parts: List[Option[Cell]]):
+    encoding.isFound(names, parts)
+    assert all(Row.ofRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names))):
+        assert encoding.find(encoding.join(names, parts), names[i]) == Ok(parts[i])
+`,
+		"a.sa": "use rows\n\ntype User(id: int, mail: Option[Bytes], age: u8) implements rows.Coded\n",
+	}
+	accepted(t, files)
+	for field, says := range map[string]string{
+		"on: bool":    "its field on has truths, and Cell cannot hold those, because it has no ofBool",
+		"other: User": "its field other is a User, and Row can hold only simple values there",
+	} {
+		files["a.sa"] = "use rows\n\ntype User(" + field + ") implements rows.Coded\n"
+		refusedFor(t, files, "derive", says)
+	}
+}
+
+// What comes of a text, and at which place of it the fault is that is told.
+func TestJSONOfATypeRuns(t *testing.T) {
+	runsAlike(t, codedRun, `use std.encoding.json
+
+type Server(host: Bytes, port: int) implements json.Coded:
+    invariant 0 < self.port < 65536
+
+type Mode = Plain | Secure(cert as "cert_file": Bytes, strict: Option[bool]) implements json.Coded
+
+type Config(servers: List[Server], most as "max_size": u16, note: Option[Bytes], mode: Mode, extra: Option[json.Value], load: float) implements json.Coded
+
+impl run(n: int) -> Bytes:
+    mut out: Bytes = []
+    for text in [
+            "{\"servers\": [{\"host\": \"a\", \"port\": 80}], \"max_size\": 7, \"mode\": \"Plain\", \"other\": [1], \"load\": 0.1, \"note\": null}",
+            "{\"servers\": [], \"max_size\": 7, \"mode\": {\"Secure\": {\"cert_file\": \"\\u00e9\", \"strict\": true}}, \"extra\": {\"a\": [1, 2.50]}, \"note\": \"hi\", \"load\": 1e3}",
+            "{\"servers\": [{\"host\": \"a\", \"port\": 80}, {\"host\": \"b\"}]}",
+            "{\"servers\": [{\"host\": \"a\", \"port\": 0}]}",
+            "{\"servers\": [], \"max_size\": 70000}",
+            "{\"servers\": [], \"max_size\": 7, \"mode\": {\"Secure\": {\"strict\": 1, \"cert_file\": \"x\"}}}",
+            "{\"servers\": [], \"max_size\": 7, \"mode\": \"Other\"}",
+            "{\"servers\": [], \"max_size\": 7, \"max_size\": 8}",
+            "{\"servers\": [}",
+            "[1]",
+        ]:
+        match json.decode[Config](text):
+            case Ok(c):
+                if c.hasJson():
+                    out.append(json.encode(c))
+            case Err(why): out.append(json.shown(why))
+        out.push('\n')
+    odd = Config([], 1, None, Plain, Some(json.Null), 0.0 / 0.0)
+    out.append("bad" if odd.hasJson() else "no JSON")
+    return out
+`, `{"servers":[{"host":"a","port":80}],"max_size":7,"mode":"Plain","load":0.1}
+{"servers":[],"max_size":7,"note":"hi","mode":{"Secure":{"cert_file":"é","strict":true}},"extra":{"a":[1,2.50]},"load":1000}
+at 40: servers[1].port is missing
+at 13: servers[0] breaks an invariant of its type
+at 28: max_size is not a whole number from 0 to 65535
+at 61: mode.Secure.strict is not true or false
+at 39: mode has no case Other
+at 43: max_size is there more than once
+at 13: this is no JSON
+at 0: it is not a record
+no JSON`)
+}
+
+func TestXMLOfATypeRuns(t *testing.T) {
+	runsAlike(t, codedRun, `use std.encoding.xml
+
+type Server(host: Bytes, port: u16) implements xml.Coded:
+    invariant 0 < self.port
+
+type Mode = Plain | Secure(cert: Bytes) implements xml.Coded
+
+type Config(servers: List[Server], note: Option[Bytes], mode: Mode, load: float) implements xml.Coded
+
+impl run(n: int) -> Bytes:
+    mut out: Bytes = []
+    for text in [
+            "<?xml version=\"1.0\"?><c><servers><item host=\"a\" port=\"80\"/>\n <item><host>b</host><port>1</port></item></servers><mode>Plain</mode><load>1.5</load></c>",
+            "<c><servers><item host=\"a\" port=\"80\"/>\n <item><host>b</host><port>x</port></item></servers></c>",
+            "<c><servers/><mode><Secure><cert>&lt;</cert></Secure></mode><note/><load>1.5</load></c>",
+            "<c><servers/><mode><Secure><cart/></Secure></mode></c>",
+            "<c><servers></c>",
+        ]:
+        match xml.decode[Config](text):
+            case Ok(c):
+                match xml.encode(c, "c"):
+                    case Some(s): out.append(s)
+                    case None: out.append("no XML")
+            case Err(why): out.append(xml.shown(why))
+        out.push('\n')
+    odd = Config([], Some("\x01"), Plain, 1.0)
+    out.append("bad" if xml.encode(odd, "c") is Some else "no XML")
+    return out
+`, `<c><servers><item><host>a</host><port>80</port></item><item><host>b</host><port>1</port></item></servers><mode>Plain</mode><load>1.5</load></c>
+at 60: servers[1].port is not a whole number from 0 to 65535
+<c><servers/><note/><mode><Secure><cert>&lt;</cert></Secure></mode><load>1.5</load></c>
+at 19: mode.Secure.cert is missing
+at 12: this is no XML
+no XML`)
+}
+
+func TestOptionsOfATypeRun(t *testing.T) {
+	runsAlike(t, codedRun, `use std.flag
+use std.fmt
+
+type Level = Low | High as "high" implements flag.Word, fmt.Shown
+
+type Options(count: int, name as "for": Option[Bytes], quiet: bool, level: Level) implements flag.Coded, fmt.Shown
+
+impl run(n: int) -> Bytes:
+    mut out: Bytes = []
+    usual = Options(3, None, false, Low)
+    lines: List[List[Bytes]] = [
+        [],
+        ["-count=5", "--for", "x", "-quiet", "rest", "-count=6"],
+        ["-count=x"],
+        ["-level=low"],
+        ["-foo"],
+        ["-count"],
+    ]
+    for args in lines:
+        match flag.typed(usual, args):
+            case Ok(o): out.append(f"{fmt.show(o.value)} {len(o.rest)}\n")
+            case Err(why): out.append(f"{flag.shown(why)}\n")
+    about: List[Bytes] = ["how often", "for whom", "say less", "how loud"]
+    out.append(flag.help(usual, about))
+    return out
+`, `Options(count: 3, for: None, quiet: false, level: Low) 0
+Options(count: 5, for: "x", quiet: true, level: Low) 2
+-count is not a whole number
+-level has no case low
+there is no option -foo
+-count needs a value
+  -count VALUE  how often (3)
+  -for VALUE    for whom
+  -quiet        say less
+  -level VALUE  how loud (Low)`)
+}
+
+func TestRowsOfATypeRun(t *testing.T) {
+	runsAlike(t, codedRun, `use std.database.sql
+use std.database.sql.driver
+use std.encoding
+use std.fmt
+
+type Color = Red | Green as "green" implements sql.Cell, fmt.Shown
+
+type User(id: int, mail as "e_mail": Option[Bytes], color: Color, on: bool) implements sql.Coded, fmt.Shown
+
+impl run(n: int) -> Bytes:
+    mut out: Bytes = []
+    names: List[Bytes] = ["on", "id", "color", "e_mail", "more"]
+    for row in [
+            [driver.Integer(1), driver.Integer(5), driver.Text("green"), driver.Null, driver.Null],
+            [driver.Bool(false), driver.Integer(6), driver.Text("Red"), driver.Text("x"), driver.Null],
+            [driver.Bool(false), driver.Null, driver.Text("Red"), driver.Text("x"), driver.Null],
+            [driver.Bool(false), driver.Integer(7), driver.Text("Blue"), driver.Text("x"), driver.Null],
+        ]:
+        if len(row) == len(names):
+            match sql.record[User](names, row):
+                case Ok(u): out.append(f"{fmt.show(u)}\n")
+                case Err(why): out.append(f"{encoding.shown(why)}\n")
+    return out
+`, `User(id: 5, e_mail: None, color: green, on: true)
+User(id: 6, e_mail: "x", color: Red, on: false)
+id is not a whole number
+color has no case Blue`)
+}
+
+// The answer of the database has a column with the name of the command, and as many rows
+// as the command has values.
+func TestRecordsComeFromADatabase(t *testing.T) {
+	runsAlike(t, codedRun+"\nfn f(s: Bytes) -> Bytes:\n    ensure true\n", fakeDriver+`
+use std.encoding
+
+type One(n: int) implements sql.Coded
+
+fn said(mut s: sql.Session[Fake], command: Bytes, most: int) -> Bytes:
+    ensure true
+    match sql.records[Fake, One](mut s, command, [driver.Null, driver.Null, driver.Null], most):
+        case Ok(found):
+            mut out: Bytes = []
+            for x in found:
+                out.append(f"{x.n} ")
+            return out
+        case Err(why):
+            match why:
+                case sql.Failed(_): return "failed "
+                case sql.Unfit(what): return encoding.shown(what)
+
+impl run(n: int) -> Bytes:
+    p = sql.Pool[Fake].new("here", sql.usual())
+    match take p.session():
+        case Err(_): return "no session"
+        case Ok(session):
+            mut s = session
+            a = said(mut s, "n", 10)
+            b = said(mut s, "n", 2)
+            c = said(mut s, "m", 2)
+            return f"{a}/ {b}/ {c}"
+`, "3 2 1 / 3 2 / [0].n is missing")
+}

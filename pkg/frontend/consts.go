@@ -49,7 +49,7 @@ func (f *folder) fold(m *module, e *core.Expr) *core.Expr {
 		if m.consts[e.Name] == nil {
 			bad()
 		}
-		if isSpec(e.Pos.File) && !isSpec(m.consts[e.Name].Pos.File) {
+		if promising(e.Pos) && !promising(m.consts[e.Name].Pos) {
 			core.Fail(e.Pos, "weakened-spec", "a promise cannot use %s, which another file than %s declares", e.Name, specFile)
 		}
 		return f.constant(m, e.Name)
