@@ -1,0 +1,50 @@
+use std.encoding.json
+use std.net
+use std.net.http
+
+# What programs get.
+
+type Draft(text: Bytes) implements json.Coded
+
+type Listing(notes: List[Note]) implements json.Coded
+
+type ListAll(asks: Sender[Ask]) implements http.Handler
+
+impl ListAll:
+    asks: Sender[Ask]
+
+    fn right(self, r: http.Request, a: http.Response) -> bool:
+        return a.status == 200 or a.status == 503
+
+    fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
+        match all_(self.asks):
+            case Ok(notes):
+                return http.Response(200, http.Json, [], json.encode(Listing(notes)))
+            case Err(_):
+                return problem(503, "try again later")
+
+fn problem(status: int, why: Bytes) -> http.Response:
+    require 400 <= status < 600
+    ensure result.status == status and http.isSafe(result)
+    return http.Response(status, http.Json, [], json.encode(Problem(why.clone())))
+
+type TakeJson(asks: Sender[Ask]) implements http.Handler
+
+impl TakeJson:
+    asks: Sender[Ask]
+
+    fn right(self, r: http.Request, a: http.Response) -> bool:
+        return a.status == 201 or a.status == 400 or a.status == 422
+
+    fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
+        match json.decode[Draft](r.body):
+            case Err(why):
+                return problem(400, json.shown(why))
+            case Ok(draft):
+                match add(self.asks, draft.text):
+                    case Ok(note):
+                        return http.Response(201, http.Json, [], json.encode(note))
+                    case Err(_):
+                        return problem(422, "this note does not fit")
+
+type Problem(problem: Bytes) implements json.Coded

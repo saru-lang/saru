@@ -1,0 +1,452 @@
+use std.errors
+use std.net
+use std.net.http
+use std.net.http.stream
+use std.net.textproto
+use std.net.url
+use std.strings
+
+const piece = 65536  # how much of a body is read at once
+
+pub impl Table:
+    pub routes: List[Route]
+    pub ways: List[List[Step]]
+
+    pub impl find(self, method: Bytes, path: Bytes) -> Found:
+        texts = textsOf(path)
+        proof:
+            rs = self.routes
+        mut best: Option[int] = None
+        mut allow: List[Bytes] = []
+        for i in range(len(self.routes)):
+            invariant allow == methodsFor(self.routes, texts, i)
+            invariant isBest(self.routes, method, texts, i, best)
+            invariant (allow == [])
+                == (not any(fits(wayOf(r.path), texts, 0) for r in self.routes[:i]))
+            way: view List[Step] = self.ways[i]
+            assert way == wayOf(self.routes[i].path)
+            if fits(way, texts, 0):
+                addMethod(mut allow, self.routes[i].method)
+                if isMethod(self.routes[i].method, method):
+                    match best.clone():
+                        case None:
+                            best = Some(i)
+                        case Some(b):
+                            proof:
+                                oneIsAhead(rs, method, texts, i, b)
+                                staysAhead(rs, method, texts, i, b)
+                            if goesAhead(
+                                way,
+                                self.routes[i].method,
+                                self.ways[b],
+                                self.routes[b].method,
+                                method
+                            ):
+                                best = Some(i)
+        match best:
+            case Some(i):
+                return Way(i, partsOf(self.ways[i], texts, 0))
+            case None:
+                if len(allow) == 0:
+                    return Nowhere
+                return WrongMethod(allow)
+
+    fn serve(
+        self, r: http.Request, client: net.Addr, mut talk: stream.Talk
+    ) -> Result[Void, errors.Problem]:
+        decreases size(self)
+        match self.find(r.method, http.place(r)):
+            case Way(i, parts):
+                mut all_ = r.parts.clone()
+                all_.append(parts)
+                asked = http.Request(r.method, r.path, r.head, r.body.clone(), r.at, all_)
+                return self.routes[i].to.serve(asked, client, mut talk)
+            case WrongMethod(allow):
+                proof:
+                    methodsAreText(self.routes, textsOf(http.place(r)), len(self.routes))
+                return talk.answer(wrongMethod(allow))
+            case Nowhere:
+                return talk.answer(plain(404))
+
+fn isBest(rs: List[Route], method: Bytes, texts: List[Bytes], n: int, best: Option[int]) -> bool:
+    if best is None:
+        return not any(takes(rs[j], method, texts) for j in range(n))
+    b = best.value
+    return 0 <= b < n
+        and takes(rs[b], method, texts)
+        and all(
+            j == b or not takes(rs[j], method, texts) or isAhead(rs[b], rs[j], method)
+            for j in range(n)
+        )
+
+fn addMethod(mut allow: List[Bytes], method: Bytes):
+    ensure allow
+        == (
+            old(allow)
+                if method in old(allow)
+                else old(allow)
+                    + (
+                        ["GET", "HEAD"]
+                            if method == "GET" and not "HEAD" in old(allow)
+                            else [method]
+                    )
+        )
+    if method in allow:
+        return
+    both = method == "GET" and not "HEAD" in allow
+    allow.push(method.clone())
+    if both:
+        allow.push("HEAD")
+
+lemma oneIsAhead(rs: List[Route], method: Bytes, texts: List[Bytes], i: int, j: int):
+    require areClear(rs) and 0 <= i < len(rs) and 0 <= j < len(rs) and i != j
+    require takes(rs[i], method, texts) and takes(rs[j], method, texts)
+    ensure isAhead(rs[i], rs[j], method) or isAhead(rs[j], rs[i], method)
+    if not isAhead(rs[i], rs[j], method) and not isAhead(rs[j], rs[i], method):
+        noneIsSooner(wayOf(rs[i].path), wayOf(rs[j].path), texts, 0)
+        assert rs[i].method == rs[j].method
+        assert isClash(rs[i].method, rs[i].path, rs[j].method, rs[j].path)
+        assert isClash(rs[j].method, rs[j].path, rs[i].method, rs[i].path)
+
+# Two ways along the same texts, of which none comes first, differ only in names.
+lemma noneIsSooner(a: List[Step], b: List[Step], texts: List[Bytes], i: int):
+    require 0 <= i <= len(a) and i <= len(b) and fits(a, texts, i) and fits(b, texts, i)
+    require not isSooner(a, b, i) and not isSooner(b, a, i)
+    ensure len(a) == len(b)
+    ensure all(
+        rank(a[k]) == rank(b[k]) and (a[k] is not Exactly or a[k] == b[k]) for k in range(i, len(a))
+    )
+    decreases len(a) - i
+    if i < len(a) and i < len(b):
+        if a[i] is not Rest:
+            noneIsSooner(a, b, texts, i + 1)
+
+lemma staysAhead(rs: List[Route], method: Bytes, texts: List[Bytes], i: int, b: int):
+    require 0 <= b < i < len(rs) and isBest(rs, method, texts, i, Some(b))
+    ensure isAhead(rs[i], rs[b], method)
+        implies all(
+            j == i or not takes(rs[j], method, texts) or isAhead(rs[i], rs[j], method)
+            for j in range(i + 1)
+        )
+    if isAhead(rs[i], rs[b], method):
+        assert all(
+            j == i or not takes(rs[j], method, texts) or isAhead(rs[i], rs[j], method)
+            for j in range(i + 1)
+        ):
+            if j < i and j != b and takes(rs[j], method, texts):
+                aheadLeadsOn(rs[i], rs[b], rs[j], method)
+
+lemma aheadLeadsOn(a: Route, b: Route, c: Route, method: Bytes):
+    require isAhead(a, b, method) and isAhead(b, c, method)
+    ensure isAhead(a, c, method)
+    x = wayOf(a.path)
+    y = wayOf(b.path)
+    z = wayOf(c.path)
+    soonerLeadsOn(x, y, z, 0)
+    soonerOneWay(x, y, 0)
+    soonerOneWay(y, z, 0)
+
+lemma soonerLeadsOn(a: List[Step], b: List[Step], c: List[Step], i: int):
+    require 0 <= i <= len(a) and i <= len(b) and i <= len(c)
+    ensure isSooner(a, b, i) and not isSooner(c, b, i) implies isSooner(a, c, i)
+    ensure not isSooner(b, a, i) and isSooner(b, c, i) implies isSooner(a, c, i)
+    ensure not isSooner(b, a, i) and not isSooner(c, b, i) implies not isSooner(c, a, i)
+    decreases len(a) - i
+    if i < len(a) and i < len(b) and i < len(c):
+        soonerLeadsOn(a, b, c, i + 1)
+        soonerOneWay(a, b, i)
+        soonerOneWay(b, c, i)
+
+# The order of ways, in which the end of one comes first.
+
+lemma soonerOneWay(a: List[Step], b: List[Step], i: int):
+    require 0 <= i
+    ensure not isSooner(a, b, i) or not isSooner(b, a, i)
+    decreases len(a) - i
+    if i < len(a) and i < len(b):
+        soonerOneWay(a, b, i + 1)
+
+lemma methodsAreText(rs: List[Route], texts: List[Bytes], n: int):
+    require areClear(rs)
+    ensure all(textproto.isText(m) for m in methodsFor(rs, texts, n))
+    decreases n
+    if 0 < n <= len(rs):
+        methodsAreText(rs, texts, n - 1)
+        assert isRoute(rs[n - 1].method, rs[n - 1].path)
+        assert textproto.isText(rs[n - 1].method)
+
+fn wrongMethod(allow: List[Bytes]) -> http.Response:
+    require all(textproto.isText(m) for m in allow)
+    ensure http.isSafe(result) and result.status == 405
+    mut names: Bytes = []
+    for i, m in allow:
+        invariant textproto.isText(names)
+        if i > 0:
+            names.append(", ")
+        names.append(m)
+    return http.Response(
+        405, http.Plain, [textproto.Header("Allow", names)], "Method Not Allowed\n"
+    )
+
+pub impl Below:
+    pub steps: int
+    pub to: stream.Handler
+
+    fn serve(
+        self, r: http.Request, client: net.Addr, mut talk: stream.Talk
+    ) -> Result[Void, errors.Problem]:
+        decreases size(self)
+        place = http.place(r)
+        rest = r.path[len(place):]
+        match afterSteps(place, self.steps):
+            case Some(path):
+                inner = f"{path}{rest}"
+                asked = http.Request(r.method, inner, r.head, r.body.clone(), r.at, r.parts.clone())
+                return self.to.serve(asked, client, mut talk)
+            case None:
+                pass
+        whole_ = f"{place}/{rest}"
+        if http.onlyLooks(r) and url.isClean(whole_):
+            return talk.answer(http.redirect(whole_, 308))
+        inner = f"/{rest}"
+        asked = http.Request(r.method, inner, r.head, r.body.clone(), r.at, r.parts.clone())
+        return self.to.serve(asked, client, mut talk)
+
+pub impl Page:
+    pub answer: fn(http.Request) -> http.Response
+
+    fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
+        a = self.answer(r)
+        if http.isSafe(a):
+            return a
+        return plain(500)
+
+pub impl Whole:
+    pub to: http.Handler
+    pub most: int
+
+    fn serve(
+        self, r: http.Request, client: net.Addr, mut talk: stream.Talk
+    ) -> Result[Void, errors.Problem]:
+        decreases size(self)
+        body = readBody(mut talk, self.most)
+        match take body:
+            case Ok(data):
+                asked = http.Request(r.method, r.path, r.head, data, r.at, r.parts.clone())
+                return talk.answer(self.to.serve(asked, client))
+            case Err(why):
+                if why is errors.TooLong:
+                    return talk.answer(plain(413))
+                return Err(why)
+
+# The whole body of a request, unless that has more than most bytes.
+fn readBody(mut talk: stream.Talk, most: int) -> Result[Bytes, errors.Problem]:
+    require 0 <= most
+    ensure talk.state == old(talk).state and (result is Ok or errors.possible(result.why))
+    mut data: Bytes = []
+    while true:
+        invariant talk.state == old(talk).state
+        n = try talk.read(mut data, piece)
+        if n == 0:
+            return Ok(data)
+        if len(data) > most:
+            return Err(errors.TooLong)
+
+pub impl Within:
+    pub ms: int
+    pub to: http.Handler
+
+    fn serve(
+        self, r: http.Request, client: net.Addr, mut talk: stream.Talk
+    ) -> Result[Void, errors.Problem]:
+        decreases size(self)
+        body = readBody(mut talk, 1048576)
+        match take body:
+            case Ok(data):
+                asked = http.Request(r.method, r.path, r.head, data, r.at, r.parts.clone())
+                out, back = channel[http.Response](1)
+                t = spawn tell(self.to, asked, client, out)
+                out.close()
+                mut answer = plain(503)
+                match take back.receive(self.ms):
+                    case Ok(a):
+                        answer = a
+                    case Err(why):
+                        if why is errors.Closed:
+                            answer = plain(500)
+                if not http.isSafe(answer):
+                    answer = plain(500)
+                sent = talk.answer(answer)
+                _ = t.result()
+                return sent
+            case Err(why):
+                if why is errors.TooLong:
+                    return talk.answer(plain(413))
+                return Err(why)
+
+fn tell(to: http.Handler, r: http.Request, client: net.Addr, out: Sender[http.Response]):
+    _ = out.send(to.serve(r, client))
+
+pub impl Guarded:
+    pub realm: Bytes
+    pub logins: List[http.Login]
+    pub to: stream.Handler
+
+    fn serve(
+        self, r: http.Request, client: net.Addr, mut talk: stream.Talk
+    ) -> Result[Void, errors.Problem]:
+        decreases size(self)
+        mut known = false
+        for one in self.logins:
+            if http.hasLogin(r, one):
+                known = true
+        if known:
+            return self.to.serve(r, client, mut talk)
+        asks = textproto.Header(
+            "WWW-Authenticate", f"Basic realm=\"{self.realm}\", charset=\"UTF-8\""
+        )
+        proof:
+            start = "Basic realm=\""
+            end = "\", charset=\"UTF-8\""
+            assert asks.value == start + self.realm + end
+            assert textproto.isText(start)
+                and textproto.isText(self.realm)
+                and textproto.isText(end)
+            assert textproto.isText(start + self.realm) and textproto.isText(asks.value)
+            assert textproto.isName(asks.name) and http.isFree(asks)
+        return talk.answer(http.Response(401, http.Plain, [asks], "Unauthorized\n"))
+
+pub impl OwnSite:
+    pub trusted: List[Bytes]
+    pub to: stream.Handler
+
+    fn serve(
+        self, r: http.Request, client: net.Addr, mut talk: stream.Talk
+    ) -> Result[Void, errors.Problem]:
+        decreases size(self)
+        if http.isForged(r, self.trusted):
+            return talk.answer(plain(403))
+        return self.to.serve(r, client, mut talk)
+
+pub impl table(take routes: List[Route]) -> Table:
+    mut ways: List[List[Step]] = []
+    for i, r in routes:
+        invariant ways == [wayOf(x.path) for x in routes[:i]]
+        ways.push(wayOf(r.path))
+    return Table(routes, ways)
+
+impl stepOf(text: Bytes) -> Step:
+    n = len(text)
+    if n < 2:
+        return Exactly(text.clone())
+    if text[0] != '{' or text[n - 1] != '}':
+        return Exactly(text.clone())
+    if n >= 5:
+        if text[n - 4:] == "...}":
+            return Rest(text[1:n - 4].clone())
+    return Named(text[1:n - 1].clone())
+
+impl wayOf(path: Bytes) -> List[Step]:
+    if len(path) == 0:
+        proof:
+            assert strings.split(path[1:], '/') == [""]
+        return [Exactly("")]
+    return [stepOf(text) for text in strings.split(path[1:], '/')]
+
+pub impl isPath(path: Bytes) -> bool:
+    if len(path) == 0 or path[0] != '/':
+        return false
+    way = wayOf(path)
+    return all(isStep(way[i], i == len(way) - 1) for i in range(len(way)))
+
+impl textsOf(path: Bytes) -> List[Bytes]:
+    if len(path) == 0 or path[0] != '/':
+        return []
+    return [url.decode(text, false) for text in strings.split(path[1:], '/')]
+
+impl partsOf(way: List[Step], texts: List[Bytes], i: int) -> List[url.Field]:
+    mut out: List[url.Field] = []
+    mut k = i
+    while 0 <= k and k < len(way):
+        invariant out + partsOf(way, texts, k) == partsOf(way, texts, i)
+            and i <= k
+            and fits(way, texts, k)
+        decreases len(way) - k
+        match way[k]:
+            case Exactly(_):
+                pass
+            case Named(name):
+                out.push(url.Field(name.clone(), texts[k].clone()))
+            case Rest(name):
+                if name != "":
+                    out.push(url.Field(name.clone(), joined(texts[k:])))
+                return out
+        k += 1
+    return out
+
+fn joined(parts: List[Bytes]) -> Bytes:
+    ensure result == strings.join(parts, "/")
+    mut seen: List[view Bytes] = []
+    for i, part in parts:
+        invariant seen == parts[:i]
+        seen.push(part)
+    return strings.join(seen, "/")
+
+impl isClash(of: Bytes, path: Bytes, to: Bytes, other: Bytes) -> bool:
+    if of != to:
+        return false
+    x = wayOf(path)
+    y = wayOf(other)
+    return isAlike(x, y)
+
+pub impl areClear(rs: List[Route]) -> bool
+
+proof orderMeansNothing(
+    a: List[Route], b: List[Route], method: Bytes, texts: List[Bytes], i: int, j: int
+):
+    x = a[i]
+    y = b[j]
+    assert x in b and y in a
+    if x != y:
+        assert any(b[k] == x for k in range(len(b)))
+        assert isAhead(y, x, method)
+        assert any(a[k] == y for k in range(len(a)))
+        assert isAhead(x, y, method)
+        soonerOneWay(wayOf(x.path), wayOf(y.path), 0)
+
+pub impl get(path: Bytes, take to: http.Handler) -> Route:
+    return Route("GET", path.clone(), whole(to))
+
+pub impl post(path: Bytes, take to: http.Handler) -> Route:
+    return Route("POST", path.clone(), whole(to))
+
+pub impl put(path: Bytes, take to: http.Handler) -> Route:
+    return Route("PUT", path.clone(), whole(to))
+
+pub impl patch(path: Bytes, take to: http.Handler) -> Route:
+    return Route("PATCH", path.clone(), whole(to))
+
+pub impl delete(path: Bytes, take to: http.Handler) -> Route:
+    return Route("DELETE", path.clone(), whole(to))
+
+pub impl below(path: Bytes, take to: stream.Handler) -> Route:
+    return Route("", f"{path}/{{...}}", Below(len(strings.split(path, '/')), to))
+
+impl afterSteps(path: Bytes, n: int) -> Option[view Bytes]:
+    decreases len(path)
+    at = url.findByte(path, '/', 0)
+    if at == len(path):
+        return None
+    if n <= 1:
+        return Some(path[at:])
+    return afterSteps(path[at + 1:], n - 1)
+
+pub impl whole(take to: http.Handler) -> Whole:
+    return Whole(to, 1048576)
+
+pub impl isRealm(s: Bytes) -> bool
+
+pub impl plain(status: int) -> http.Response:
+    mut body: Bytes = http.reason(status).clone()
+    body.push('\n')
+    return http.Response(status, http.Plain, [], body)

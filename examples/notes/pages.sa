@@ -1,0 +1,74 @@
+use std.html
+use std.net
+use std.net.http
+use std.strconv
+
+# What a browser gets.
+
+type Board(asks: Sender[Ask]) implements http.Handler
+
+impl Board:
+    asks: Sender[Ask]
+
+    fn right(self, r: http.Request, a: http.Response) -> bool:
+        return a.status == 200 or a.status == 503
+
+    fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
+        match all_(self.asks):
+            case Ok(notes):
+                return http.Response(200, http.Html, [], page("Notes", listed(notes)))
+            case Err(_):
+                return http.Response(503, http.Html, [], page("Notes", "<p>Try again later."))
+
+fn page(title: Bytes, body: Bytes) -> Bytes:
+    return f"<!doctype html>\n<title>{title}</title>\n<h1>{title}</h1>\n{body}\n<p><a href=\"/\">All notes</a>\n"
+
+fn listed(notes: List[Note]) -> Bytes:
+    mut out: Bytes = "<ul id=\"notes\">\n"
+    for note in notes:
+        out.append(f"<li><a href=\"/notes/{note.id}\">{note.id}</a> {html.escape(note.text)}\n")
+    out.append(
+        "</ul>\n<form method=\"post\" action=\"/notes\"><input name=\"text\" required><button>Add</button></form>"
+    )
+    return out
+
+type OneNote(asks: Sender[Ask]) implements http.Handler
+
+impl OneNote:
+    asks: Sender[Ask]
+
+    fn right(self, r: http.Request, a: http.Response) -> bool:
+        return a.status == 200 or a.status == 404
+
+    fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
+        id = strconv.parseInt(http.part(r, "id"), 10)
+        if id is Ok:
+            note = one(self.asks, id.value)
+            if note is Some:
+                return http.Response(
+                    200,
+                    http.Html,
+                    [],
+                    page(f"Note {note.value.id}", f"<p>{html.escape(note.value.text)}")
+                )
+        return http.Response(404, http.Html, [], page("No such note", ""))
+
+type TakeForm(asks: Sender[Ask]) implements http.Handler
+
+impl TakeForm:
+    asks: Sender[Ask]
+
+    fn right(self, r: http.Request, a: http.Response) -> bool:
+        return a.status == 303 or a.status == 422
+
+    fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
+        text = http.field(r, "text")
+        if text is Some:
+            if add(self.asks, text.value) is Ok:
+                return http.redirect("/", 303)
+        return http.Response(422, http.Html, [], page("This note does not fit", ""))
+
+fn about(r: http.Request) -> http.Response:
+    return http.Response(
+        200, http.Html, [], page("About", "<p>A board that forgets all notes when it ends.")
+    )

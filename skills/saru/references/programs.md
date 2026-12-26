@@ -151,11 +151,55 @@ impl hello() -> bool:
 
 An answer has a status, the kind of its body, more headers and the body. `http.isSafe` must hold for it, which the literal cases prove by themselves: names and values of headers are plain text, and the headers that say where a message ends are not among them. `http.header(r, name)` and `http.cookie(r, name)` read what came with a request.
 
+Several pages and more than whole answers are a [web application](#web-applications).
+
 To ask other servers, `http.get(address)` gives the reply to a single request. `http.client()` makes a client that keeps cookies and connections between requests and uses the proxy that the environment names, and `http.clientWith(hops, ms, most, proxy, jar)` one with limits, a proxy and cookies of your own; `c.send(e)` takes an `http.Errand`, which `http.errand(method, address, kind, body)` makes, and `c.open(e)` leaves the body to be read piece by piece with `c.read`. Forms with files are in `std.mime.multipart`, cookies in `std.net.http.cookiejar`.
 
 For HTTPS, `tls.identity` makes an identity from the bytes of a file with certificates and one with their key, both in PEM. `http.listenAndServeSecure(address, tls.config([id], []), h)` then serves with it, and `http.serveSecure` takes a listener and a `Latest[http.Secure]`, which `Latest(Share(http.secure(config)))` makes. When certificates are renewed, `by.set(Share(http.secure(next)))` shows the new ones to all who come from then on, and open connections stay as they are. Clients that know HTTP/2 use it, unless the second argument of `tls.config` names protocols without `h2`. With several identities, a client is shown the one for the host that it asks for. `clients` in a `tls.Config` says which clients have to show a certificate, and with `keys` a client that comes back is known by a ticket. A client that shows a certificate, trusts others than the system does, or comes back with a ticket gives `net.Terms` to `net.dialSecureWith`, or to `secureBy` of an `http.Client`.
 
 When the state must survive a restart, or laws are to speak of it, the choice is a server [that keeps its state](#servers-that-keep-their-state), which answers one request after the other.
+
+## Web applications
+
+`std.net.http.routes` chooses a handler by method and path. A table of routes is a handler itself, for `std.net.http.stream`:
+
+```python
+fn pages(asks: Sender[Ask]) -> routes.Table:
+    return routes.table([
+        routes.get("/", Board(asks.clone())),
+        routes.get("/notes/{id}", OneNote(asks.clone())),
+        routes.post("/notes", TakeForm(asks.clone())),
+        routes.get("/about", routes.Page(about)),
+        routes.below("/api", api(asks)),
+        routes.below("/admin", routes.Guarded("notes", logins, admin(asks)))
+    ])
+
+fn about(r: http.Request) -> http.Response:
+    return http.Response(200, http.Html, [], "<p>A board of notes")
+```
+
+`stream.listenAndServe(address, pages(asks))` serves it. `examples/notes` is a whole application.
+
+- `http.part(r, "id")` is the text for `{id}`, without percent signs. `{rest...}` at the end of a path stands for all that follows, also nothing.
+- The order of routes means nothing: a text goes ahead of a name, and a name ahead of the rest. Two routes for the same requests, and paths that make no sense, fail as the `require` of `table`. A proof sees that routes are clear for about twenty in one table. More of them go into tables below a path, each made by a function of its own. Ask `if routes.areClear(list)` where a program computes them.
+- `routes.get`, `post`, `put`, `patch` and `delete` take an `http.Handler`, whose request has its whole body, up to 1 MiB. `routes.Route(method, path, h)` takes a `stream.Handler`, such as `routes.Whole(handler, most)` with another limit, or `routes.Within(ms, handler)`, which answers 503 after so long.
+- `routes.Page(f)` answers with a function. A [function that is kept](types.md#functions-that-are-kept) cannot wait or ask anybody, so a handler that does is a type with what it asks in a field.
+- What runs ahead of a handler, or after it, is a type that holds a `stream.Handler` and calls it. As that may hold another one of these, its `serve` begins with `decreases size(self)`:
+
+  ```python
+  type Logged(to: stream.Handler) implements stream.Handler:
+      fn serve(self, r: http.Request, client: net.Addr, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
+          decreases size(self)
+          served = self.to.serve(r, client, mut talk)
+          status = talk.status()
+          log.print(f"{r.method} {r.path} {status.value if status is Some else 0}")
+          return served
+  ```
+
+- `http.field(r, "text")` is a field of a form or of the query, `http.form(r)` and `http.query(r)` give all, and `http.login(r)` the name and password of basic authentication. Compare that with `http.hasLogin(r, login)`, which tells nobody by its time how much was right.
+- `http.redirect("/notes", 303)` sends the browser on. It requires a place without blanks and line breaks, so text from a request goes through `url.encode` first.
+- Put `routes.OwnSite([], h)` around an application that knows its users by cookies or a password. It refuses what a page of another site makes a browser send.
+- What a browser shows as HTML needs `html.escape` for every text that comes from others, or a template of `std.html.template`.
 
 ## Servers that keep their state
 

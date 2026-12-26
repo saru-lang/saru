@@ -52,6 +52,80 @@ fn mediumOf(e: Bytes) -> Option[Bytes]:
         case ".webm": return Some("video/webm")
         case _: return None
 
+# The kind of data by its first bytes, for a file whose name says nothing and a body that came
+# without a kind. It knows what browsers know after the WHATWG standard "MIME Sniffing". What
+# looks like text is "text/plain; charset=utf-8", and all else "application/octet-stream".
+# Whoever serves what others have sent must not take "text/html" from here, because
+# then their scripts run.
+fn guess(data: Bytes) -> Bytes:
+    start = data[:512]
+    text = strings.trimLeft(start, " \t\n\r\x0c")
+    if isPage(text):
+        return "text/html; charset=utf-8"
+    if strings.hasPrefix(text, "<?xml"):
+        return "text/xml; charset=utf-8"
+    known = marked(data, marks(), len(marks()))
+    if known is Some:
+        return known.value
+    inside = contained(data)
+    if inside is Some:
+        return inside.value
+    return "application/octet-stream" if any(isControl(c) for c in start) else "text/plain; charset=utf-8"
+
+fn isPage(text: Bytes) -> bool:
+    return any(isTag(text, tag) for tag in tags())
+
+# Formats that say behind a length what they are.
+fn contained(data: Bytes) -> Option[Bytes]:
+    if len(data) < 12:
+        return None
+    if data[:4] == "RIFF":
+        return Some("image/webp") if data[8:12] == "WEBP" else Some("audio/wav") if data[8:12] == "WAVE" else None
+    if data[4:8] == "ftyp":
+        return Some("image/avif") if data[8:12] == "avif" else Some("video/mp4")
+    return None
+
+fn tags() -> List[Bytes]:
+    return ["<!doctype html", "<html", "<head", "<script", "<iframe", "<h1", "<div", "<font", "<table", "<a", "<style", "<title", "<b", "<body", "<br", "<p"]
+
+fn isTag(text: Bytes, tag: Bytes) -> bool:
+    n = len(tag)
+    return n < len(text) and strings.equalFold(text[:n], tag) and (text[n] == ' ' or text[n] == '>') or text[:4] == "<!--"
+
+type Mark(start: Bytes, kind: Bytes)
+
+fn marks() -> List[Mark]:
+    return [
+        Mark("%PDF-", "application/pdf"),
+        Mark("\x89PNG\r\n\x1a\n", "image/png"),
+        Mark("\xff\xd8\xff", "image/jpeg"),
+        Mark("GIF87a", "image/gif"),
+        Mark("GIF89a", "image/gif"),
+        Mark("\0\0\x01\0", "image/x-icon"),
+        Mark("PK\x03\x04", "application/zip"),
+        Mark("\x1f\x8b\x08", "application/gzip"),
+        Mark("\0asm", "application/wasm"),
+        Mark("wOFF", "font/woff"),
+        Mark("wOF2", "font/woff2"),
+        Mark("OTTO", "font/otf"),
+        Mark("\0\x01\0\0", "font/ttf"),
+        Mark("ID3", "audio/mpeg"),
+        Mark("OggS\0", "application/ogg"),
+        Mark("\x1aE\xdf\xa3", "video/webm"),
+        Mark("\xef\xbb\xbf", "text/plain; charset=utf-8")
+    ]
+
+# What the last of the first n marks says that data begins with.
+fn marked(data: Bytes, ms: List[Mark], n: int) -> Option[Bytes]:
+    decreases n
+    if n <= 0 or n > len(ms):
+        return None
+    return Some(ms[n - 1].kind) if strings.hasPrefix(data, ms[n - 1].start) else marked(data, ms, n - 1)
+
+# Whether text never has this byte.
+fn isControl(c: int) -> bool:
+    return c < 9 or c == 11 or 14 <= c <= 26 or 28 <= c < 32
+
 # Whether c can be in a word that needs no quotes.
 fn isPlain(c: int) -> bool:
     return 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c in "!#$%&'*+-.^_`|~"

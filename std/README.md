@@ -28,7 +28,8 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `outside` | What promises say of all that a call did over the network and with files, such as how many connections it opened and what it sent; `net`, the client of `net/http` and `os` promise it |
 | `outside/disk` | What a disk has of files after what a program did to them, and what a loss of power may leave of that. It exists only in proofs |
 | `net/dns` | Asking name servers for addresses, names, mail servers, services and texts. In Go it is a part of `net` |
-| `net/http` | HTTP/1.1, and HTTP/2 over TLS: a server, and a client that follows redirects, keeps cookies and connections, takes compressed bodies and goes through proxies (HTTP, HTTPS, SOCKS5) |
+| `net/http` | HTTP/1.1, and HTTP/2 over TLS: a server, and a client that follows redirects, keeps cookies and connections, takes compressed bodies and goes through proxies (HTTP, HTTPS, SOCKS5). Also the fields of a query and a form, basic authentication, redirects, and telling what a page of another site has made a browser send |
+| `net/http/routes` | Which handler answers a request, by its method and path with named parts, as `ServeMux` does in Go; and handlers around others: a password, a limit of time, a limit for the body, only the pages of this site. The order of routes means nothing, and two for the same requests are refused by `saru check` |
 | `net/http/stream` | A server whose bodies come and go piece by piece: large files, and answers that go on for long |
 | `net/http/httputil` | A server that passes requests on to another one |
 | `net/http/cgi`, `net/http/fcgi` | Programs that a web server starts for each request, or that go on and answer many (FastCGI); for the first, also the server |
@@ -68,7 +69,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `io` | What can be read from and written to, as interfaces, also from any place in it, and what joins, cuts and copies such streams |
 | `io/fs` | Trees of files, wherever they are, and walking through them |
 | `bufio` | Reading and writing with few calls of the system: lines, exact numbers of bytes; lines from pieces of input |
-| `mime` | Which type a file has by its name, types with parameters as headers hold them, and words of any language in headers |
+| `mime` | Which type a file has by its name or data by its first bytes, types with parameters as headers hold them, and words of any language in headers |
 | `mime/quotedprintable` | Text for mail, with short lines and only ASCII |
 | `mime/multipart` | Forms with files, and other bodies of several parts |
 | `flag` | Arguments of a command, also as values of a type |

@@ -5,6 +5,7 @@ use std.errors
 use std.internal.bodies
 use std.internal.h2
 use std.io
+use std.mime
 use std.net
 use std.net.http.cookiejar
 use std.net.netip
@@ -17,9 +18,23 @@ use std.time
 
 # HTTP/1.1 for programs that answer requests, after RFC 9112.
 
-# head holds the header lines, and at is when the request came, in milliseconds
-# since 1970.
-type Request(method: Bytes, path: Bytes, head: Bytes, body: Bytes, at: int)
+# path has the query behind it, such as "/notes?page=2". head holds the header lines,
+# and at is when the request came, in milliseconds since 1970. parts are what a route of
+# std.net.http.routes has found in the path, and none before that.
+type Request(method: Bytes, path: Bytes, head: Bytes, body: Bytes, at: int, parts: List[url.Field])
+
+# What the part of the path is that a route calls so, or "" if it names none. Only a part
+# that stands for all the rest of a path can be "" otherwise.
+fn part(r: Request, name: Bytes) -> Bytes:
+    found = url.first(r.parts, name)
+    return found.value if found is Some else ""
+
+# The path without the query, as it was sent, and the fields of the query.
+fn place(r: Request) -> Bytes:
+    return r.path[:url.find(r.path, '?', 0)]
+
+fn query(r: Request) -> List[url.Field]:
+    return url.fields(r.path[url.find(r.path, '?', 0) + 1:])
 
 # What the body of an answer is. Other is a type as mime.typeOf gives it.
 pub type Kind = Plain | Json | Html | Other(name: Bytes)
@@ -27,6 +42,17 @@ pub type Kind = Plain | Json | Html | Other(name: Bytes)
 # headers are those that the server does not write itself, such as Location. An
 # answer with a status from 100 to 199, 204 or 304 has no body.
 pub type Response(status: int, kind: Kind, headers: List[textproto.Header], body: Bytes)
+
+# Sends the client to another place, such as "/notes": with 303 after a form was taken, and
+# with 301 or 308 for good. isClean keeps out whatever could begin another line, so a place
+# that holds text from elsewhere needs url.encode for that.
+fn redirect(to: Bytes, status: int) -> Response:
+    require url.isClean(to) and status in [301, 302, 303, 307, 308]
+    return Response(status, Plain, [textproto.Header("Location", to)], "")
+
+pub law redirectIsSafe(to: Bytes, status: int) for redirect:
+    require url.isClean(to) and status in [301, 302, 303, 307, 308]
+    ensure isSafe(redirect(to, status))
 
 # What a request does to the state of a program, and what it is told.
 pub type Step[S](state: S, answer: Response)
@@ -112,7 +138,7 @@ fn openingOf(s: Bytes, end: int, lines: List[Bytes], first: List[Bytes], at: int
     keep = new and not any(strings.equalFold(v, "close") for v in values(lines, "connection"))
     waits = any(asksToWait(line) for line in lines)
     start = len(first[0]) + len(first[1]) + len(first[2]) + 3
-    r = Request(first[0], first[1], s[start:end - 3], "", at)
+    r = Request(first[0], first[1], s[start:end - 3], "", at, [])
     if len(codings) > 0:
         # Two answers to how long a body is would let one request hide another.
         if len(codings) > 1 or len(lengths) > 0 or not new:
@@ -185,6 +211,57 @@ fn header(r: Request, name: Bytes) -> Option[Bytes]:
 # The value of a cookie that came with a request.
 fn cookie(r: Request, name: Bytes) -> Option[Bytes]:
     return cookiejar.find(try header(r, "cookie"), name)
+
+# The fields of a form that a browser has sent as the body, in order. A form with files
+# comes in another way, which std.mime.multipart reads.
+fn form(r: Request) -> List[url.Field]:
+    kind = header(r, "content-type")
+    media = mime.parse(kind.value) if kind is Some else None
+    return url.fields(r.body) if media is Some and media.value.kind == "application/x-www-form-urlencoded" else []
+
+# The first field of the form with a name, or else that of the query.
+fn field(r: Request, name: Bytes) -> Option[Bytes]:
+    sent = url.first(form(r), name)
+    return sent if sent is Some else url.first(query(r), name)
+
+# Who sends a request, by basic authentication after RFC 7617. A request without it is asked
+# for it with the status 401 and the header WWW-Authenticate, such as Basic realm="notes".
+# Everybody on the way can read it unless the connection has TLS.
+pub type Login(user: Bytes, password: Bytes)
+
+fn login(r: Request) -> Option[Login]:
+    said = try header(r, "authorization")
+    if not strings.equalFold(said[:6], "basic "):
+        return None
+    pair = try strings.cut(try base64.decode(trim(said[6:]), base64.Standard), ":")
+    return Some(Login(pair.before, pair.after))
+
+# Whether a request comes with this one. The time that it takes tells nobody how much of a
+# wrong one was right.
+fn hasLogin(r: Request, one: Login) -> bool:
+    return login(r) == Some(one)
+
+# Whether a page of another site has made a browser send this, with all the cookies that
+# the browser has for this one, so that it may change something that the user did not
+# mean. trusted are the other sites that may, such as "https://example.com". Browsers say it
+# with Sec-Fetch-Site or Origin. What says neither comes from no browser, and what only
+# looks changes nothing.
+fn isForged(r: Request, trusted: List[Bytes]) -> bool:
+    return not onlyLooks(r) and r.method != "OPTIONS" and isFromElsewhere(r, trusted)
+
+# The same for any request, also one that only looks.
+fn isFromElsewhere(r: Request, trusted: List[Bytes]) -> bool:
+    origin = header(r, "origin")
+    if origin is Some and origin.value in trusted:
+        return false
+    site = header(r, "sec-fetch-site")
+    if site is Some and site.value != "":
+        return site.value != "same-origin" and site.value != "none"
+    return origin is Some and not isOwn(origin.value, header(r, "host"))
+
+fn isOwn(origin: Bytes, host: Option[Bytes]) -> bool:
+    parts = strings.cut(origin, "://")
+    return parts is Some and host is Some and strings.equalFold(parts.value.after, host.value)
 
 # What a status means, in words.
 fn reason(status: int) -> Bytes:
@@ -278,7 +355,7 @@ fn isFree(h: textproto.Header) -> bool:
         and not any(strings.equalFold(h.name, own) for own in ["host", "connection", "content-length", "transfer-encoding"])
 
 # Whether nothing in an answer can be taken for the end of its head.
-pub fn isSafe(r: Response) -> bool:
+fn isSafe(r: Response) -> bool:
     return 100 <= r.status < 1000 and textproto.isText(kindText(r.kind)) and all(isFree(h) for h in r.headers)
 
 fn hasNoBody(status: int) -> bool:
@@ -493,7 +570,7 @@ fn headOf(hs: List[textproto.Header]) -> Bytes:
 # The same request as one that came in lines. at is when it came.
 fn requestOf(hs: List[textproto.Header], head: Bytes, body: Bytes, at: int) -> Request:
     require h2.isRequest(hs) and head == headOf(hs)
-    return Request(hs[0].value, hs[3].value, head, body, at)
+    return Request(hs[0].value, hs[3].value, head, body, at, [])
 
 # These say something about a single connection, for which HTTP/2 has other ways.
 fn isAboutConnection(name: Bytes) -> bool:
