@@ -698,7 +698,7 @@ func (l *lanes) launch(op Op, t *Value, more []*Value, body *Lane) *Value {
 
 // root gives where the memory that an address points into comes from.
 func root(v *Value, seen map[*Value]bool) {
-	if seen[v] {
+	if v = find(v); seen[v] {
 		return
 	}
 	seen[v] = true
@@ -737,7 +737,7 @@ func separate(p, q *Value) bool {
 			}
 			// Two sequences that are elements of others may be the same one,
 			// unless they are different parts of one element.
-			if x.Op == Load && y.Op == Load && (x.Args[0] != y.Args[0] || x.Imm == y.Imm) && !separate(x.Args[0], y.Args[0]) {
+			if x.Op == Load && y.Op == Load && (find(x.Args[0]) != find(y.Args[0]) || x.Imm == y.Imm) && !separate(x.Args[0], y.Args[0]) {
 				return false
 			}
 		}

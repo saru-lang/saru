@@ -21,15 +21,13 @@ jobs:
       fail-fast: false
       matrix:
         system: [ubuntu-24.04, ubuntu-24.04-arm]
+        part: [0, 1, 2, 3]
     runs-on: ${{ matrix.system }}
     timeout-minutes: 45
-    permissions:
-      contents: read
-      issues: write
     env:
-      PROGRAMS: ${{ github.event_name == 'pull_request' && 2000 || 20000 }}
-      # Every night tries other programs.
-      SEED: ${{ github.run_number }}00000
+      PROGRAMS: ${{ github.event_name == 'pull_request' && 500 || 5000 }}
+      # Every night and every part tries other programs.
+      SEED: ${{ github.run_number }}${{ matrix.part }}0000
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -44,16 +42,41 @@ jobs:
       - name: What went wrong
         if: failure()
         run: |
-          # Behind a panic of the compiler, the programs at hand are the last that began.
-          { grep -E 'seed [0-9]+[:,]|^panic|^fatal' log | head -100; grep -vE '^=== (RUN|PAUSE|CONT|NAME)|^ *--- PASS' log | head -1000; } | tee wrong
+          # Behind a panic of the compiler, or when the time is over, the programs at
+          # hand are the last that began.
+          { echo "${{ matrix.system }}, part ${{ matrix.part }}: $(grep -cE '^ +--- PASS: .*/[0-9]+ ' log) of $PROGRAMS programs were right"
+            grep -E 'seed [0-9]+[:,]|^panic|^fatal' log | head -100; grep -vE '^=== (RUN|PAUSE|CONT|NAME)|^ *--- PASS' log | head -1000; } | tee wrong
           grep '^=== CONT' log | tail -8
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: wrong ${{ matrix.system }} ${{ matrix.part }}
+          path: wrong
+
+  # Also when a part did not come to its end.
+  tell:
+    needs: random
+    if: always() && needs.random.result != 'success' && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: parts
       - name: Open an issue
-        if: failure() && github.event_name == 'schedule'
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          title="Random programs give a wrong result on ${{ matrix.system }}"
+          title="The nightly random programs found a mistake or did not come to their end"
           if [ -z "$(gh issue list --search "in:title \"$title\"" --json number --jq '.[].number')" ]; then
-            { echo "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"; echo '```'; head -c 20000 wrong; echo '```'; } > body
+            { echo "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+              echo "A part that is not listed here was ended from outside."
+              for f in parts/*/wrong; do
+                if [ -f "$f" ]; then echo '```'; head -c 6000 "$f"; echo; echo '```'; fi
+              done; } > body
             gh issue create --title "$title" --body-file body
           fi
