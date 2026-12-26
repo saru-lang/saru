@@ -170,11 +170,6 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 		}
 		claim(fmt.Sprintf("the shift is by 0 to %d bits", most), between(0, most, args[1]))
 	}
-	divided := func() {
-		if e.Type.Kind == core.I64 {
-			claim("the dividend is not negative", kernel.Le(kernel.Num(0), args[0]))
-		}
-	}
 	switch e.Kind {
 	case core.Math:
 		if e.Type.IsInt() {
@@ -189,7 +184,6 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 		within()
 	case core.Shr:
 		shift()
-		divided()
 	case core.Add, core.Sub, core.Mul:
 		within()
 	case core.Neg:
@@ -205,7 +199,6 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 			st.assume(ranged(out, e.Type))
 			break
 		}
-		divided()
 		if n := e.Args[1]; n.Kind != core.Num || n.Num.Sign() == 0 {
 			claim("the divisor is positive", kernel.Lt(kernel.Num(0), args[1]))
 		}

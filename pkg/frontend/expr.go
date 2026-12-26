@@ -3,6 +3,7 @@ package frontend
 import (
 	"math"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -19,6 +20,83 @@ func (p *parser) args() []*core.Expr {
 	var out []*core.Expr
 	p.list("(", ")", func() { out = append(out, p.expr()) })
 	return out
+}
+
+// given reads the arguments of a call. Those with a name come last.
+func (p *parser) given(e *core.Expr) {
+	p.list("(", ")", func() {
+		if p.peek().kind == 'n' && p.ahead(1).kind == 's' && p.ahead(1).text == "=" {
+			e.Arms = append(e.Arms, p.field())
+			return
+		}
+		if at := p.peek(); len(e.Arms) > 0 {
+			core.Fail(at.pos, "syntax", "an argument without a name comes before those with one")
+		}
+		e.Args = append(e.Args, p.expr())
+	})
+}
+
+// field reads name = value.
+func (p *parser) field() *core.Arm {
+	n := p.name()
+	p.expect("=")
+	return &core.Arm{Pos: n.pos, Name: n.text, Result: p.expr()}
+}
+
+// ordered puts the arguments that a call gives by name in their places, once
+// it is known what is called.
+func ordered(e *core.Expr, params []core.Param) {
+	if len(e.Arms) == 0 {
+		return
+	}
+	out := make([]*core.Expr, len(params))
+	if copy(out, e.Args); len(e.Args) > len(params) {
+		core.Fail(e.Pos, "type", "expected %d arguments, found %d", len(params), len(e.Args)+len(e.Arms))
+	}
+	for _, a := range e.Arms {
+		i := slices.IndexFunc(params, func(q core.Param) bool { return q.Name == a.Name })
+		if i < 0 {
+			var names []string
+			for _, q := range params {
+				if q.Name != "self" {
+					names = append(names, q.Name)
+				}
+			}
+			core.Fail(a.Pos, "unknown-name", "%s takes no %s; it takes %s", e.Name, a.Name, strings.Join(names, ", "))
+		}
+		if out[i] != nil {
+			core.Fail(a.Pos, "duplicate", "%s is given twice", a.Name)
+		}
+		out[i] = a.Result
+	}
+	for i, x := range out {
+		if x == nil {
+			core.Fail(e.Pos, "type", "%s is not given", params[i].Name)
+		}
+	}
+	e.Args, e.Arms = out, nil
+}
+
+// asks gives the parameters of a function as its promise names them.
+func (c *checker) asks(t *fnDecl) []core.Param {
+	if t.contract != nil {
+		return t.contract.Params
+	}
+	var of *specDecl
+	if t.implements != nil {
+		c.in(context{mod: t.mod}, func() { of = c.specs[t.mod.full(t.implements.text)] })
+	}
+	if of != nil {
+		return of.Params
+	}
+	return t.Params
+}
+
+// unnamed refuses names for the arguments of what has none for them.
+func unnamed(e *core.Expr) {
+	if len(e.Arms) > 0 {
+		core.Fail(e.Arms[0].Pos, "syntax", "the arguments of %s have no names", e.Name)
+	}
 }
 
 func node(k core.Kind, pos core.Pos, args ...*core.Expr) *core.Expr {
@@ -85,7 +163,7 @@ func (p *parser) expr() *core.Expr {
 	if t := p.peek(); p.is("if") && (!t.newline || t.col > p.col) {
 		cond := p.at
 		p.next()
-		c := p.or()
+		c := p.asked()
 		other := p.at
 		p.expect("else")
 		e = node(core.Cond, t.pos, c, e, p.expr())
@@ -135,10 +213,13 @@ func (p *parser) not() *core.Expr {
 		switch t.text {
 		case "is":
 			p.next()
+			other := p.accept("not")
 			e := node(core.Is, t.pos, left)
 			of := p.path()
 			p.valued(of)
-			e.Name = of.text
+			if e.Name = of.text; other {
+				return node(core.Not, t.pos, e)
+			}
 			return e
 		case "in", "not":
 			// x in xs says that some element of xs is x.
@@ -297,7 +378,7 @@ func (p *parser) unary() *core.Expr {
 		return e
 	}
 	if p.accept("try") {
-		return node(core.Try, t.pos, p.unary())
+		return p.try(t)
 	}
 	if n := p.ahead(1); t.text == spawnWord && t.kind == 'n' && n.kind == 'n' && !n.newline && !reserved[n.text] {
 		return p.start()
@@ -338,14 +419,11 @@ func (p *parser) unary() *core.Expr {
 			}
 			if n.text == "with" {
 				e = node(core.With, t.pos, e)
-				p.list("(", ")", func() {
-					f := p.name()
-					p.expect("=")
-					e.Arms = append(e.Arms, &core.Arm{Pos: f.pos, Name: f.text, Result: p.expr()})
-				})
+				p.list("(", ")", func() { e.Arms = append(e.Arms, p.field()) })
 				break
 			}
-			e = node(core.Method, t.pos, append([]*core.Expr{e}, p.args()...)...)
+			e = node(core.Method, t.pos, e)
+			p.given(e)
 			if e.Name, e.Targs = n.text, targs; n.text == results {
 				p.src.uses[errorsUse] = token{text: errorsPath, pos: n.pos}
 			}
@@ -369,6 +447,8 @@ func (p *parser) primary() *core.Expr {
 			e.Num, _ = new(big.Int).SetString(hex, 16)
 		} else if octal, ok := strings.CutPrefix(t.text, "0o"); ok {
 			e.Num, _ = new(big.Int).SetString(octal, 8)
+		} else if binary, ok := strings.CutPrefix(t.text, "0b"); ok {
+			e.Num, _ = new(big.Int).SetString(binary, 2)
 		} else {
 			e.Num, _ = new(big.Int).SetString(t.text, 10)
 		}
@@ -392,7 +472,7 @@ func (p *parser) primary() *core.Expr {
 	case "(":
 		p.out.apart(p.at - 1)
 		p.out.open(p.at - 1)
-		e := p.expr()
+		e := p.within(p.expr)
 		p.expect(")")
 		p.out.close(p.at - 1)
 		return e
@@ -428,6 +508,7 @@ func (p *parser) primary() *core.Expr {
 		p.expect("(")
 		n := p.name().text
 		p.expect(")")
+		p.reads(n)
 		return named(core.Old, n)
 	case "len":
 		return node(core.Len, t.pos, p.args()...)
@@ -463,10 +544,13 @@ func (p *parser) primary() *core.Expr {
 		if t.text == latestType {
 			p.src.uses[coroutinesUse] = token{text: coroutinesPath, pos: t.pos}
 		}
-		e := named(core.Call, t.text, p.args()...)
+		p.reads(t.text)
+		e := named(core.Call, t.text)
+		p.given(e)
 		e.Targs = targs
 		return e
 	}
+	p.reads(t.text)
 	e := named(core.Var, t.text)
 	e.Targs = targs
 	return e

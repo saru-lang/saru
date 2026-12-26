@@ -114,7 +114,7 @@ impl f(s: Bytes) -> Bytes:
     if len(s) != 32:
         return out
     mut r = rand.ChaCha8.new(s)
-    for i in range(1000):
+    for _ in range(1000):
         x = r.next()
         for j in range(8):
             b: u8 = (x >> 8 * j) & 0xff

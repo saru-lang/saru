@@ -101,7 +101,7 @@ fn one(mut out: Bytes, kind: int, a: Bytes, b: Bytes):
                     out.push(1)
                     out.append(head.headers[i].value)
                     out.push(1)
-            case Err(why):
+            case Err(_):
                 out.append("-")
     elif kind == 'p':
         if multipart.isMark(a):
@@ -120,7 +120,7 @@ fn one(mut out: Bytes, kind: int, a: Bytes, b: Bytes):
             out.append(multipart.write(ps, "marked"))
     elif kind == 'k':
         match mime.parse(a):
-            case Some(m):
+            case Some(_):
                 match multipart.markOf(a):
                     case Some(mark):
                         out.append(mark)

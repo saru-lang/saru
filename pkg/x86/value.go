@@ -205,15 +205,15 @@ func (c *compiler) Value(v *ir.Value) {
 		})
 	case ir.Div, ir.Mod, ir.Udiv, ir.Umod:
 		c.out(v, func(d hw) { c.divide(v, d) })
-	case ir.Shl, ir.Shr:
+	case ir.Shl, ir.Shr, ir.Asr:
 		c.out(v, func(d hw) {
 			x, y := v.Args[0], v.Args[1]
 			if y.Op == ir.Const {
 				c.move(d, c.operand(x, d))
-				c.op(wide, 0xC1, map[ir.Op]hw{ir.Shl: 4, ir.Shr: 5}[v.Op], in(d), byte(y.Imm))
+				c.op(wide, 0xC1, map[ir.Op]hw{ir.Shl: 4, ir.Shr: 5, ir.Asr: 7}[v.Op], in(d), byte(y.Imm))
 				return
 			}
-			c.vex(map[ir.Op]vop{ir.Shl: shlX, ir.Shr: shrX}[v.Op], d, c.word(y, rcx), c.operand(x, r11))
+			c.vex(map[ir.Op]vop{ir.Shl: shlX, ir.Shr: shrX, ir.Asr: sarX}[v.Op], d, c.word(y, rcx), c.operand(x, r11))
 		})
 	case ir.Neg:
 		c.out(v, func(d hw) {

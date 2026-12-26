@@ -103,7 +103,7 @@ struct Tells implements http.Handler:
 impl f(s: Bytes):
     parts = strings.split(s, '\n')
     if s == "child":
-        done = cgi.serve(Tells("own"))
+        _ = cgi.serve(Tells("own"))
     if len(parts) < 3:
         return
     if parts[0] == "cgi":
@@ -112,19 +112,19 @@ impl f(s: Bytes):
         mut args: List[Bytes] = []
         if len(parts) > 3:
             args.push(parts[3].own())
-        done = http.listenAndServe[cgi.Script](parts[1], cgi.Script(parts[2].own(), args, "/base", "", variables, false))
+        _ = http.listenAndServe[cgi.Script](parts[1], cgi.Script(parts[2].own(), args, "/base", "", variables, false))
         return
     if parts[0] == "fcgi":
         match net.listen(parts[1]):
             case Ok(l):
                 fcgi.serve[Tells](l, Tells("own"))
-            case Err(why):
+            case Err(_):
                 pass
         return
     match url.parse(parts[2]):
         case Some(to):
             if httputil.isTarget(to):
-                done = http.listenAndServe[httputil.Proxy](parts[1], httputil.proxyWith(to, parts[0] == "behind", false, 700, 3000000))
+                _ = http.listenAndServe[httputil.Proxy](parts[1], httputil.proxyWith(to, parts[0] == "behind", false, 700, 3000000))
         case None:
             pass
 `

@@ -17,6 +17,9 @@ type Pos struct {
 
 func (p Pos) String() string { return fmt.Sprintf("%s:%d:%d", p.File, p.Line, p.Col) }
 
+// Before says that a place of the same file comes first.
+func (p Pos) Before(q Pos) bool { return p.Line < q.Line || p.Line == q.Line && p.Col < q.Col }
+
 type TypeKind uint8
 
 const (
@@ -456,6 +459,7 @@ const (
 	Assert
 	Return
 	Break
+	Continue
 	Free
 )
 
@@ -483,8 +487,8 @@ type Stmt struct {
 	Arms       []*Arm
 	Invariants []*Expr
 	Decreases  []*Expr
-	// Drops names the variables whose memory is freed: by Return and Break
-	// before they leave, by Free in place.
+	// Drops names the variables whose memory is freed: by Return, Break and
+	// Continue before they leave, by Free in place.
 	Drops []string
 }
 

@@ -430,7 +430,7 @@ func TestInternalModules(t *testing.T) {
 func TestOnlyTheToolchainHasStd(t *testing.T) {
 	steal := `use std.syscall
 fn stop(code: int):
-    gone = syscall.exit(code)
+    _ = syscall.exit(code)
 `
 	for name, files := range map[string]map[string]string{
 		"a directory std":  {"a.sa": "use std.evil\n", "std/evil/e.sa": steal},

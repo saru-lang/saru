@@ -21,7 +21,7 @@ fn number(s: Bytes) -> float:
     match strconv.parseFloat(s):
         case Ok(x):
             return x
-        case Err(why):
+        case Err(_):
             return 0.0
 
 fn put(mut out: Bytes, x: float):

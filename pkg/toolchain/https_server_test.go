@@ -40,13 +40,13 @@ fn runSafely(by: tls.Config) -> int:
             mut out: Bytes = []
             strconv.appendInt(mut out, a.port)
             out.push('\n')
-            done = syscall.put(1, out)
+            _ = syscall.put(1, out)
             seen, all_ = channel[int](100)
             t = spawn total(all_, l)
             all_.close()
             http.serveSecure(l, Latest(Share(http.secure(by))), Site(seen), http.Limits(2000, 2000, 2000))
             return t.wait()
-        case Err(why):
+        case Err(_):
             return -1
 impl safely(certificates: Bytes, key: Bytes, others: Bytes, otherKey: Bytes) -> int:
     mut ids: List[tls.Identity] = []

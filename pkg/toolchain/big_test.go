@@ -183,10 +183,10 @@ func TestProductsOfLoopsStaySmall(t *testing.T) {
 
 impl run(n: int) -> int:
     mut a = big.Int.of(1)
-    for i in range(n):
+    for _ in range(n):
         a.scale(1000003, 7)
     mut b = big.Int.of(1)
-    for i in range(n // 2 + 1):
+    for _ in range(n // 2 + 1):
         b.scale(999983, 5)
     p = big.product(a, b)
     d = big.divide(p, b)

@@ -9,7 +9,7 @@ A program in Saru says what must be true and how to compute it. `saru check` pro
 
 A directory is a module. Its file `spec.sa` holds the promises. All its other files hold the code that keeps them and the proofs that it does, in any number and under any names, so a file that grows is split by subject, and a module that grows becomes several directories. A directory with a file `main.sa` is a [program](references/programs.md#programs), which begins at the `main` of that file.
 
-`use stock` makes the names of `stock/` available as `stock.NAME`, `use std.strings` does the same for the standard library, and `use toml` for a package named in `saru.mod`.
+`use stock` makes the names of `stock/` available as `stock.NAME`, `use std.strings` does the same for the standard library, and `use toml` for a package named in `saru.mod`. `use std.html.template as pages` gives a module another name, which it needs where two end alike.
 
 A failed claim is settled in the code or the proof. When the promise itself is wrong or cannot be kept, say so to the person it belongs to, because a weaker promise is proved more easily and says less.
 
@@ -109,9 +109,13 @@ Whatever a promise allows, some code will do, so it has to exclude each result t
 
 - Types are `int`, `float`, `bool`, `List[T]`, `Bytes` (a list of bytes, which is also text) and declared types. A type may contain itself, in a list or directly as in `Neg(of: Term)`, and such a part lies in memory of its own.
 - In promises and proofs an `int` has no bounds.
+- A `const` may be computed from numbers and other constants, as in `const day = 24 * hour`.
 - A body is a series of `name = value`, `if` and `match value:` with a `case` for each constructor, where a last `case _` stands for all that are left. Every path ends in `return`. Loops are written as `sum`, `all`, `any` or a list with `for`, each with an optional `if`, over a list or `range(a, b)`. Anything else is recursion. A function that calls itself in such a loop, as one that adds up a tree does, has `decreases size(x)`.
-- Expressions: `+ - * // %`, the operations on bits `& | ^ << >>`, comparisons that may be chained, `and or not`, `x in xs`, `a if c else b`, `x is Card`, `r.field`, `r.with(field = v)`, `xs[i]`, `xs[a:b]`, `xs + ys`, `[a, b]`, `len(xs)`, `set(xs, i, v)`, `"text"` and `'c'`.
-- Numbers may be written as `0xff` or, to the base 8, `0o644`, and a byte in a text as `\xff`. As in Python, `&`, `^` and `|` bind less than a shift, a shift less than `+`, and all of them more than a comparison. They are defined for every integer, one below zero having ones without end at its left.
+- Expressions: `+ - * // %`, the operations on bits `& | ^ << >>`, comparisons that may be chained, `and or not`, `x in xs`, `a if c else b`, `x is Card`, `x is not None`, `r.field`, `r.with(field = v)`, `xs[i]`, `xs[a:b]`, `xs + ys`, `[a, b]`, `len(xs)`, `set(xs, i, v)`, `"text"` and `'c'`.
+- Numbers may be written as `1_000_000`, `0xff`, `0b101` or, to the base 8, `0o644`, and a byte in a text as `\xff`. As in Python, `&`, `^` and `|` bind less than a shift, a shift less than `+`, and all of them more than a comparison. They are defined for every integer, one below zero having ones without end at its left.
+- A name ends with the block that it is made in. A value that depends on a condition is `x = a if c else b`.
+- A name that nothing reads is an error, in code too, because it is often a misspelled one. `_` stands for a value that is not wanted: `_ = f(x)`, `for _ in range(n)`, `case Some(_)`.
+- Arguments can be named after those without a name, in any order: `area(3, high = 4)`, `Order(id = 1, paid = true)`. The names are those of the promise.
 - `decreases` gives one or more numbers, compared in order, that get smaller with each recursive call and are not negative. `size(x)` is larger than `size` of any part of `x`. A function of `spec.sa` has to end for every input, so `require` does not count there: a call with `xs[n - 1]` stands behind `if n <= 0 or n > len(xs)`, also when `require n <= len(xs)` is there.
 - A list read outside its range has no defined value, so no proof can rest on it. The bounds of a slice stop at the ends of the list.
 - A function that says its answer can be used by its name in other promises and in proofs, for every input. One that judges, which has only `ensure`, cannot, because it may have more than one answer. With `pure` ahead, as in `pure fn toLower(c: int) -> int:`, it says that it gives one, which depends on nothing but its parameters. These are numbers, truths and lists of them. Of its results the others know what `ensure` says, for parameters that code can hold.
@@ -145,9 +149,9 @@ proof joiningAdds(a: List[Account], b: List[Account]):
 ```
 
 - An `impl` has the parameters of its `fn`, by the same names. It takes the `require` and `ensure` from there and cannot add a `require`. A `fn` that gives a new version of its input can have an `impl` that returns nothing and changes that parameter, marked `mut`.
-- `name = value` names a value for good, and `mut name = value` makes a variable, which `=`, `+=` and `-=` change. The other statements are `if`, `elif` and `else`, `while` with `decreases`, `for i in range(a, b)`, both with `invariant` lines ahead of what they do, `break`, `match`, `return`, `pass` and calls.
+- `name = value` names a value for good, and `mut name = value` makes a variable, which `=`, `+=`, `-=`, `*=`, `//=` and `%=` change. The other statements are `if`, `elif` and `else`, `while` with `decreases`, `for i in range(a, b)`, both with `invariant` lines ahead of what they do, `break`, `continue`, `match`, `return`, `pass` and calls.
 - A loop `while true:` needs no `decreases` if it waits in its turns for something outside of the program, another coroutine, or a type that is not known, because nobody can show that this comes. It ends by `break` or `return`. Its `invariant` lines hold as in any loop. `check` names each promised function that may wait in such a loop for ever, because what it promises may then never come. One that surely never returns has to promise `ensure false`.
-- An `int` is stored in 64 bits. Arithmetic must be proved to stay within them, dividends to be at least 0 and divisors above 0. A `Bytes` holds `u8`; the other stored sizes are in [numbers](references/numbers.md).
+- An `int` is stored in 64 bits. Arithmetic must be proved to stay within them, and divisors to be above 0. `//` rounds down and `%` is never negative, so `-7 // 2` is -4 and `-7 % 2` is 1. A `Bytes` holds `u8`; the other stored sizes are in [numbers](references/numbers.md).
 - `==` compares values of any type, lists by their elements.
 - Lists have `push`, `append`, `pop`, `cut`, `clear` and `reserve`, and `xs.swap(i, j)`, which exchanges two elements of any type. `xs.append(ys)` copies the elements of `ys`, all at once where they hold no memory of their own, so it is faster than a loop that pushes them. They may be a part of `xs` itself, as in `xs.append(xs[a:b])`. `xs.cut(n)` leaves the first `n` elements. Any place has `clone()`, and `replace(x)`, which gives the old value and leaves `x`. `v.own()` gives a copy of what a view shows.
 - `all`, `any`, `sum`, `in` and lists with `for` belong to promises and proofs. Code that runs uses loops and `parallel`.
@@ -188,7 +192,7 @@ fn shown(prices: List[int], id: int) -> int:
 ```
 
 - `x.value` and `x.why` can be read where it is known which case `x` is, as after `if x is None: return`. This holds for the fields of every choice.
-- `try` hands on failures of one type only. Where the caller's type is another, or an `Option` meets a `Result`, a `match` says what the failure means there.
+- `try` hands on failures of one type only. Where the caller's type is another, or an `Option` meets a `Result`, `else` says what to return in place of the failure: `data = try find(id) else Err(Missing)`, or `try read(path) else why: Err(Unreadable(why))` where the failure itself is of use.
 - Everything that a statement tries runs before the rest of it, from left to right. `try` stands in the body of a `fn` or an `impl`, where it runs exactly once, so not on the right of `and` or `or`, in one side of an `if` within a statement, or in the condition of a loop.
 - `return` with `if` and `else` runs only the side that it gives, and `try` may stand in it.
 - The success of a `Result[Nothing, E]` is `Ok` alone, as in `return Ok`, `case Ok:` and `r == Ok`.

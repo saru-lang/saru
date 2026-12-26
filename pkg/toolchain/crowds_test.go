@@ -120,7 +120,7 @@ impl crowds(xs: List[int]) -> List[int]:
             loads.push(spawn made(given, "load ", i, 1.5, i % 256))
             shapes.push(spawn shaped(given, i))
             sums.push(spawn wide(i, round))
-        for i in range(10):
+        for _ in range(10):
             l = loads.pop().wait()
             r = spawn seen(l)
             out.push(r.wait())

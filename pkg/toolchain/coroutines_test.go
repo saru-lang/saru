@@ -73,7 +73,7 @@ fn rest(xs: List[int], i: int):
     spawn nap()`,
 		"the last thing in a loop": `
 fn f(xs: List[int]):
-    for i in range(3):
+    for _ in range(3):
         spawn look(xs)
 fn look(xs: List[int]):
     pass`,
@@ -93,7 +93,7 @@ fn f(n: int) -> int:
     for i in range(n):
         invariant 0 <= sum <= i
         mut xs = [i]
-        t = spawn total(xs)
+        _ = spawn total(xs)
         if i == 7:
             break
         sum += len(xs)
@@ -101,7 +101,7 @@ fn f(n: int) -> int:
             return sum
     mut ys = [1]
     if n > 3:
-        t = spawn total(ys)
+        _ = spawn total(ys)
     ys.push(2)
     return sum`,
 		"numbers and records without memory are copied": `
@@ -194,17 +194,17 @@ fn f(t: Coroutine) -> int:
     return t.n`,
 		"a coroutine without a name that receives": `
 fn hears(inbox: Receiver[int]):
-    r = inbox.receive()
+    _ = inbox.receive()
 fn f():
-    out, inbox = channel[int](1)
+    _, inbox = channel[int](1)
     spawn hears(inbox)`,
 		"a coroutine without a name for each message": `
 fn answer(n: int, out: Sender[int]):
-    r = out.send(n)
+    _ = out.send(n)
 fn f(asked: Receiver[int], out: Sender[int]):
     for n in asked:
         if n > 3:
-            for i in range(2):
+            for _ in range(2):
                 spawn answer(n, out)`,
 		"calls of itself": `
 fn count(n: int) -> int:
@@ -247,14 +247,14 @@ func TestWrongCoroutinesAreRejected(t *testing.T) {
     t = spawn square(2)
     return t.wait()`, "unproved", ""},
 		{"a require", `fn f(x: int) -> int:
-    t = spawn square(x)
+    _ = spawn square(x)
     return 0`, "unproved", "precondition"},
 		{"a circle", `fn f(n: int) -> int:
     t = spawn f(n)
     return t.wait()`, "termination", ""},
 		{"a circle that goes on", `fn f(n: int) -> int:
     decreases n
-    t = spawn f(n)
+    _ = spawn f(n)
     return 0`, "unproved", "ends"},
 		{"a change while it reads", `fn f() -> int:
     mut xs = [1]
@@ -263,46 +263,46 @@ func TestWrongCoroutinesAreRejected(t *testing.T) {
     return t.wait()`, "lent", "xs was changed while a coroutine in t may still read it"},
 		{"an element", `fn f() -> int:
     mut xs = [1]
-    t = spawn total(xs)
+    _ = spawn total(xs)
     xs[0] = 2 #!
     return 0`, "lent", ""},
 		{"another value", `fn f():
     mut xs = [1]
-    t = spawn total(xs)
+    _ = spawn total(xs)
     xs = [2] #!`, "lent", ""},
 		{"a move", `fn f() -> int:
     xs = [1]
-    t = spawn total(xs)
+    _ = spawn total(xs)
     return eat(xs) #!`, "lent", "was moved"},
 		{"a move in a return", `fn f() -> List[int]:
     xs = [1]
-    t = spawn total(xs)
+    _ = spawn total(xs)
     return xs #!`, "lent", ""},
 		{"a call that changes it", `fn grow(mut xs: List[int]):
     xs.push(1)
 fn f():
     mut xs = [1]
-    t = spawn total(xs)
+    _ = spawn total(xs)
     grow(mut xs) #!`, "lent", ""},
 		{"through a view", `fn f():
     mut xs = [1, 2]
     v = xs[0:1]
-    t = spawn total(v)
+    _ = spawn total(v)
     xs.clear() #!`, "lent", ""},
 		{"a field", `fn f():
     mut n = Named("a".own(), 1)
-    t = spawn sizeOf(n.name)
+    _ = spawn sizeOf(n.name)
     n.name = "b".own() #!
 fn sizeOf(b: Bytes) -> int:
     return len(b)`, "lent", ""},
 		{"a record", `fn f():
     mut n = Named("a".own(), 1)
-    t = spawn sizeOf(n)
+    _ = spawn sizeOf(n)
     n.n = 2 #!
 fn sizeOf(n: Named) -> int:
     return n.n`, "lent", ""},
 		{"what the caller owns", `fn f(mut xs: List[int]):
-    t = spawn total(xs)
+    _ = spawn total(xs)
     xs.push(1) #!`, "lent", ""},
 		{"in one branch", `fn f(b: bool):
     mut xs = [1]
@@ -313,7 +313,7 @@ fn sizeOf(n: Named) -> int:
 		{"in the next round", `fn f(n: int):
     mut xs = [1]
     mut ts: List[Coroutine[int]] = []
-    for i in range(n):
+    for _ in range(n):
         xs.push(1) #!
         ts.push(spawn total(xs))`, "lent", ""},
 		{"after a break", `fn f(n: int):
@@ -330,7 +330,7 @@ fn sizeOf(n: Named) -> int:
         xs = [i]
         ts.push(spawn total(xs))`, "lent", "was freed"},
 		{"a value without a name", `fn f():
-    t = spawn total([size1(1)]) #!
+    _ = spawn total([size1(1)]) #!
 fn size1(n: int) -> int:
     return n`, "lent", "give it a name"},
 		{"through a coroutine that moved", `fn f():
@@ -338,13 +338,13 @@ fn size1(n: int) -> int:
     t = spawn total(xs)
     u = t
     xs.push(1) #!
-    ts = [u]`, "lent", "a coroutine in u"},
+    _ = [u]`, "lent", "a coroutine in u"},
 		{"through a coroutine that has it", `fn give(take t: Coroutine[int]) -> int:
     return t.wait()
 fn f():
     mut xs = [1]
     t = spawn total(xs)
-    u = spawn give(t)
+    _ = spawn give(t)
     xs.push(1) #!`, "lent", ""},
 		{"in one statement", `fn give(take t: Coroutine[int], take xs: List[int]) -> int:
     return t.wait()
@@ -365,22 +365,22 @@ fn f():
     return t.wait() + t.wait() #!`, "moved", ""},
 		{"once in a loop", `fn f():
     t = spawn square(1)
-    for i in range(3):
-        x = t.wait()`, "moved", ""},
+    for _ in range(3):
+        _ = t.wait()`, "moved", ""},
 		{"a change by the coroutine", `fn grow(mut xs: List[int]):
     xs.push(1)
 fn f():
     mut xs = [1]
-    t = spawn grow(mut xs) #!`, "coroutine", "shares nothing that changes"},
+    _ = spawn grow(mut xs) #!`, "coroutine", "shares nothing that changes"},
 		{"a view", `fn part(xs: List[int]) -> view List[int]:
     return xs[0:0]
 fn f(xs: List[int]):
-    t = spawn part(xs) #!`, "coroutine", "gives a view"},
+    _ = spawn part(xs) #!`, "coroutine", "gives a view"},
 		{"no call", `fn f(x: int):
-    t = spawn (x + 1)`, "unknown-name", ""},
+    _ = spawn (x + 1)`, "unknown-name", ""},
 		{"a wait that starts", `fn f():
     t = spawn square(1)
-    u = spawn t.wait() #!`, "coroutine", "before a call"},
+    _ = spawn t.wait() #!`, "coroutine", "before a call"},
 		{"a result", `fn f() -> Coroutine[int]: #!
     return spawn square(1)`, "coroutine", "cannot return a coroutine"},
 		{"a list as a result", `fn f() -> List[Coroutine[int]]: #!
@@ -388,7 +388,7 @@ fn f(xs: List[int]):
 		{"a field", `type Box(t: Coroutine[int]) #!`, "coroutine", "nowhere else"},
 		{"a type parameter", `type Box[T](t: T)
 fn f():
-    b = Box(spawn square(1)) #!`, "coroutine", "nowhere else"},
+    _ = Box(spawn square(1)) #!`, "coroutine", "nowhere else"},
 		{"generic code", `fn len1[T](xs: List[T]) -> int:
     return len(xs)
 fn f() -> int:
@@ -408,10 +408,10 @@ fn f() -> int:
     return ts == ts #!`, "coroutine", "only be waited for"},
 		{"cloned", `fn f():
     t = spawn square(1)
-    u = t.clone() #!`, "coroutine", "no method clone"},
+    _ = t.clone() #!`, "coroutine", "no method clone"},
 		{"a list cloned", `fn f():
     ts = [spawn square(1)]
-    us = ts.clone() #!`, "coroutine", "only be waited for"},
+    _ = ts.clone() #!`, "coroutine", "only be waited for"},
 		{"hashed", `fn f() -> int:
     t = spawn square(1)
     return hash(t) #!`, "coroutine", "only be waited for"},
@@ -420,7 +420,7 @@ fn f() -> int:
     return t + 1 #!`, "type", ""},
 		{"a view of coroutines", `fn f():
     ts = [spawn square(1)]
-    v = ts[0:1] #!`, "coroutine", "only be waited for"},
+    _ = ts[0:1] #!`, "coroutine", "only be waited for"},
 		{"read by a nameless function", `use std.slices
 fn f(xs: List[int]) -> List[int]:
     ts = [spawn square(1)]
@@ -440,20 +440,20 @@ fn f():
         xs = [i]
         spawn look(xs)`, "lent", ""},
 		{"one without a name that sends", `fn feed(out: Sender[int]):
-    r = out.send(1)
+    _ = out.send(1)
 fn f():
-    out, inbox = channel[int](1)
+    out, _ = channel[int](1)
     spawn feed(out) #!`, "coroutine", "name the coroutine"},
 		{"one without a name that has an end to send in a value", `type Job(n: int, back: Sender[int])
 fn answer(j: Job):
-    r = j.back.send(j.n)
+    _ = j.back.send(j.n)
 fn f(out: Sender[int]):
     for i in range(3):
         spawn answer(Job(i, out.twin())) #!`, "coroutine", "name the coroutine"},
 		{"one that sends after a loop that waits", `fn feed(out: Sender[int]):
-    r = out.send(1)
+    _ = out.send(1)
 fn f(inbox: Receiver[int], out: Sender[int]):
-    for x in inbox:
+    for _ in inbox:
         pass
     spawn feed(out) #!`, "coroutine", "name the coroutine"},
 		{"a coroutine that is sure to end well", `fn f() -> int:
@@ -536,7 +536,7 @@ fn waits() -> int:
     return t.wait()
 fn takes(take t: Coroutine[Never]) -> int:
     ensure 1 == 2
-    n = t.wait()
+    _ = t.wait()
     return 0
 interface Odd:
     fn go(self) -> int:
@@ -552,7 +552,7 @@ struct Same:
 fn listens() -> int:
     ensure 1 == 2
     s = Same(1)
-    for x in s:
+    for _ in s:
         pass
     return 1
 `
@@ -570,42 +570,42 @@ fn listens() -> int:
 		return true
 	}
 	for _, body := range []string{
-		"t = spawn stops()\nassert 1 == 2",
-		"t = spawn rests()\nassert 1 == 2",
-		"t = spawn never()\nassert 1 == 2",
+		"_ = spawn stops()\nassert 1 == 2",
+		"_ = spawn rests()\nassert 1 == 2",
+		"_ = spawn never()\nassert 1 == 2",
 		"t = spawn never()\nassert t.n == t.n and 1 == 2",
-		"t = spawn deep()\nassert 1 == 2",
-		"t = spawn deeper(3)\nassert 1 == 2",
-		"t = spawn waits()\nassert 1 == 2",
-		"t = spawn stops()\nr = t.result()\nassert 1 == 2",
-		"t = spawn rests()\nr = t.result()\nassert 1 == 2",
-		"t = spawn never()\nr = t.result()\nassert 1 == 2",
+		"_ = spawn deep()\nassert 1 == 2",
+		"_ = spawn deeper(3)\nassert 1 == 2",
+		"_ = spawn waits()\nassert 1 == 2",
+		"t = spawn stops()\n_ = t.result()\nassert 1 == 2",
+		"t = spawn rests()\n_ = t.result()\nassert 1 == 2",
+		"t = spawn never()\n_ = t.result()\nassert 1 == 2",
 		"t = spawn stops()\nr = t.result()\nassert r is Ok",
-		"t = spawn listens()\nassert 1 == 2",
-		"u = spawn takes(spawn never())\nassert 1 == 2",
-		"t = spawn Real(1).go()\nassert 1 == 2",
-		"r: Odd = Real(1)\nt = spawn r.go()\nassert 1 == 2",
-		"t = spawn stops()\nu = t\nassert 1 == 2",
+		"_ = spawn listens()\nassert 1 == 2",
+		"_ = spawn takes(spawn never())\nassert 1 == 2",
+		"_ = spawn Real(1).go()\nassert 1 == 2",
+		"r: Odd = Real(1)\n_ = spawn r.go()\nassert 1 == 2",
+		"t = spawn stops()\n_ = t\nassert 1 == 2",
 		"ts = [spawn never()]\nassert ts[0].n == ts[0].n and 1 == 2",
-		"mut ts = [spawn never()]\nt = ts.pop()\nassert 1 == 2",
+		"mut ts = [spawn never()]\n_ = ts.pop()\nassert 1 == 2",
 		"mut ts = [spawn never()]\nassert len(ts) == 1\nts.push(spawn never())\nassert 1 == 2",
-		"mut t = spawn stops()\nfor i in range(3):\n    t = spawn stops()\nassert 1 == 2",
-		"mut t = spawn never()\nfor i in range(3):\n    t = spawn never()\nassert 1 == 2",
-		"t = spawn takes(spawn never())\nassert 1 == 2",
-		"mut t = spawn stops()\nu = t.replace(spawn Real(1).go())\nassert 1 == 2",
-		"t = spawn stops()\nif b:\n    x = t.wait()\n    assert 1 == 2\nelse:\n    assert 1 == 2",
+		"mut t = spawn stops()\nfor _ in range(3):\n    t = spawn stops()\nassert 1 == 2\n_ = t.wait()",
+		"mut t = spawn never()\nfor _ in range(3):\n    t = spawn never()\nassert 1 == 2\n_ = t.wait()",
+		"_ = spawn takes(spawn never())\nassert 1 == 2",
+		"mut t = spawn stops()\n_ = t.replace(spawn Real(1).go())\nassert 1 == 2",
+		"t = spawn stops()\nif b:\n    _ = t.wait()\n    assert 1 == 2\nelse:\n    assert 1 == 2",
 	} {
 		if prove(body) {
 			t.Errorf("this proves that 1 == 2:\n%s", body)
 		}
 	}
 	for _, body := range []string{
-		"t = spawn stops()\nx = t.wait()\nassert 1 == 2",
+		"t = spawn stops()\n_ = t.wait()\nassert 1 == 2",
 		"t = spawn rests()\nt.wait()\nassert 1 == 2",
-		"t = spawn never()\nx = t.wait()\nassert 1 == 2",
-		"t = spawn stops()\nu = t\nx = u.wait()\nassert 1 == 2",
-		"mut ts = [spawn never()]\nx = ts.pop().wait()\nassert 1 == 2",
-		"t = spawn stops()\nmatch t.result():\n    case Ok(n):\n        assert 1 == 2\n    case Err(why):\n        pass",
+		"t = spawn never()\n_ = t.wait()\nassert 1 == 2",
+		"t = spawn stops()\nu = t\n_ = u.wait()\nassert 1 == 2",
+		"mut ts = [spawn never()]\n_ = ts.pop().wait()\nassert 1 == 2",
+		"t = spawn stops()\nmatch t.result():\n    case Ok(_):\n        assert 1 == 2\n    case Err(_):\n        pass",
 		"t = spawn never()\nr = t.result()\nassert r is Err",
 	} {
 		if !prove(body) {

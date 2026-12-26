@@ -85,7 +85,7 @@ func (c *compiler) Constant(v *ir.Value, at int) bool {
 	case ir.Add, ir.Eq, ir.Ne, ir.Lt, ir.Le, ir.Ult, ir.Ule:
 		return at == 1 && (small || v.Op == ir.Add && n > 0 && n&4095 == 0 && n>>12 < 4096) ||
 			at == 0 && n == 0
-	case ir.Shl, ir.Shr:
+	case ir.Shl, ir.Shr, ir.Asr:
 		return at == 1
 	case ir.And, ir.Or, ir.Xor:
 		_, ok := bitmask(uint64(n))

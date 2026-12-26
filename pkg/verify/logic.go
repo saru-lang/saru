@@ -73,8 +73,8 @@ type gen struct {
 	stdProved bool
 	// skip says that the claims at hand were shown for all types at once.
 	skip bool
-	// breaks holds what follows each loop around the statement at hand.
-	breaks []func(*state)
+	// rounds is for the loops around the statement at hand.
+	rounds []round
 	// ranges has, for a claim that was written out case by case, the same claim
 	// about any number of the range.
 	ranges map[int]*kernel.Term

@@ -58,17 +58,17 @@ struct Door:
         say(['A' + name % 26])
         return Door(name, note)
     fn drop(self):
-        done = syscall.put(1, self.note)
+        _ = syscall.put(1, self.note)
 fn say(text: Bytes):
-    done = syscall.put(1, text)
+    _ = syscall.put(1, text)
 impl run(n: int) -> int:
-    for i in range(n):
+    for _ in range(n):
         t = spawn work(n)
         match t.result():
             case Ok(x):
                 say(" fine")
                 return x
-            case Err(why):
+            case Err(_):
                 say(" gone\n")
     return 0
 `
@@ -91,12 +91,12 @@ fn work(n: int) -> int:
     for i in range(6):
         out.push(Door.new(i))
     out.cut(5)
-    x = out.pop()
+    _ = out.pop()
     out.clear()
     out.push(Door.new(20))
     mut more = [Door.new(7), Door.new(8), Door.new(9)]
     more[1] = Door.new(11)
-    swapped = more[0].replace(Door.new(12))
+    _ = more[0].replace(Door.new(12))
     return len(out) + len(more)
 `,
 	"changes": `
@@ -128,10 +128,10 @@ fn made(i: int) -> Thing:
 fn eat(take t: Thing) -> int:
     match t:
         case One(d):
-            e = Door.new(20)
+            _ = Door.new(20)
             return d.name
-        case Two(left, right):
-            e = Door.new(21)
+        case Two(left, _):
+            _ = Door.new(21)
             return left.name
         case Nought:
             return len(strconv.intText(12))
@@ -148,18 +148,18 @@ fn work(n: int) -> int:
     mut sum = 0
     for i in range(4):
         sum += eat(made(i))
-    x = both()
+    _ = both()
     return sum
 `,
 	"coroutines": `
 fn part(i: int) -> Door:
-    d = Door.new(i)
+    _ = Door.new(i)
     e = Door.new(i + 1)
     return e
 fn quiet(take d: Door):
-    text = strconv.intText(d.name)
+    _ = strconv.intText(d.name)
 fn work(n: int) -> int:
-    keep = Door.new(12)
+    _ = Door.new(12)
     mut ts: List[Coroutine[Door]] = []
     for i in range(3):
         ts.push(spawn part(i))
@@ -182,7 +182,7 @@ fn count(inbox: Receiver[Door]) -> int:
     return n
 fn work(n: int) -> int:
     out, inbox = channel[Door](2)
-    t = spawn feed(out, 5)
+    _ = spawn feed(out, 5)
     out.close()
     u = spawn count(inbox)
     m = count(inbox)
@@ -195,7 +195,7 @@ fn part(i: int) -> Pair:
     b = strconv.intText(i + 1)
     return Pair(a.clone(), [a, b])
 fn work(n: int) -> int:
-    d = Door.new(3)
+    _ = Door.new(3)
     ds = [parallel part(i) for i in range(5)]
     xs = [parallel strconv.intText(i) for i in range(9)]
     return len(ds) + len(xs)
@@ -204,7 +204,7 @@ fn work(n: int) -> int:
 fn part(i: int) -> int:
     return len(strconv.intText(i)) + len(strconv.intText(i + 1))
 fn work(n: int) -> int:
-    d = Door.new(3)
+    _ = Door.new(3)
     xs = [parallel part(i) for i in range(40)]
     return len(xs)
 `,
@@ -220,9 +220,9 @@ fn work(n: int) -> int:
     a = Share(Room(Door.new(0), [strconv.intText(3)]))
     b = [a.clone(), a.clone()]
     t = tree(3)
-    u = t.clone()
+    _ = t.clone()
     mut names = Share([strconv.intText(1), strconv.intText(2)])
-    kept = names.clone()
+    _ = names.clone()
     names.value.push(strconv.intText(4))
     names.value[0].append("and more than there was room for")
     return len(names.value) + len(b)
@@ -231,7 +231,7 @@ fn work(n: int) -> int:
 fn takes(place: Latest[Door]) -> int:
     a = place.now()
     b = strconv.intText(a.value.name)
-    c = place.now()
+    _ = place.now()
     return len(b)
 fn work(n: int) -> int:
     place = Latest(Share(Door.new(1)))
@@ -241,19 +241,19 @@ fn work(n: int) -> int:
     was = place.now()
     many.value.set(was.clone())
     place.set(Share(Door.new(4)))
-    u = spawn takes(many.value)
+    _ = spawn takes(many.value)
     return t.wait()
 `,
 	"coroutines that may fail in one that may": `
 fn part(i: int) -> Door:
-    d = Door.new(i)
+    _ = Door.new(i)
     return Door.new(i + 1)
 fn work(n: int) -> int:
-    a = Door.new(10)
+    _ = Door.new(10)
     t = spawn part(1)
     u = spawn part(3)
-    x = t.result()
-    b = Door.new(12)
+    _ = t.result()
+    _ = Door.new(12)
     y = spawn part(5)
     return u.wait().name + y.wait().name
 `,
@@ -304,7 +304,7 @@ fn deep(n: int) -> int:
     r = deep(n - 1)
     return r + len(text) if r < 1000 else r
 fn work(n: int) -> int:
-    d = Door.new(3)
+    _ = Door.new(3)
     return deep(100000000)
 `,
 		"stack in place": `
@@ -320,35 +320,35 @@ struct Room:
         r = self.fill(n - 1)
         return len(self.names) if r < 1000 else r
 fn work(n: int) -> int:
-    d = Door.new(3)
+    _ = Door.new(3)
     mut r = Room([])
     return r.fill(100000000)
 `,
 		"memory": `
 fn work(n: int) -> int:
-    d = Door.new(3)
+    _ = Door.new(3)
     mut xs: Bytes = []
-    e = Door.new(4)
+    _ = Door.new(4)
     xs.reserve(1 << 55)
     return len(xs)
 `,
 		"memory of a list": `
 fn work(n: int) -> int:
-    d = Door.new(3)
+    _ = Door.new(3)
     mut xs: List[Bytes] = [strconv.intText(5)]
-    e = Door.new(5)
+    _ = Door.new(5)
     xs.reserve(1 << 50)
     return len(xs)
 `,
 		"stack of what it gives up": `
 type Chain = End | More(text: Bytes, next: List[Chain])
 fn work(n: int) -> int:
-    d = Door.new(3)
+    _ = Door.new(3)
     mut c: Chain = End
     for i in range(1000000):
         before = c.replace(End)
         c = More(strconv.intText(i), [before])
-    e = Door.new(5)
+    _ = Door.new(5)
     return 1
 `,
 	} {
@@ -377,17 +377,17 @@ fn large() -> int:
     xs.reserve(1 << 55)
     return len(xs)
 fn quiet():
-    x = deep(100000000)
+    _ = deep(100000000)
 fn within(kind: int) -> int:
     t = spawn deep(100000000)
     u = spawn large()
     return t.wait() if kind == 0 else u.wait()
 fn left():
-    t = spawn deep(100000000)
+    _ = spawn deep(100000000)
 fn feed(out: Sender[int], n: int):
-    r = out.send(1)
-    x = deep(n)
-    s = out.send(2)
+    _ = out.send(1)
+    _ = deep(n)
+    _ = out.send(2)
 impl run(kind: int) -> int:
     if kind == 0:
         spawn quiet()
@@ -414,7 +414,7 @@ impl run(kind: int) -> int:
         left()
         return 0
     out, inbox = channel[int](4)
-    t = spawn feed(out, 100000000)
+    _ = spawn feed(out, 100000000)
     out.close()
     mut sum = 0
     for x in inbox:
@@ -527,12 +527,12 @@ func failRandom(t *testing.T, seed int64) {
 
 const failing = `
 impl f(xs: List[int]) -> List[int]:
-    for i in range(100000):
+    for _ in range(100000):
         t = spawn inner(xs)
         match t.result():
             case Ok(ys):
                 return ys.own()
-            case Err(why):
+            case Err(_):
                 pass
     return [987654321]
 `

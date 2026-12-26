@@ -35,7 +35,7 @@ type App(n: int) implements stream.Handler:
                 try talk.write(piece)
         if r.path == "/ticks":
             try talk.begin(ok)
-            for i in range(4):
+            for _ in range(4):
                 try talk.write("tick")
                 try time.sleep(100)
             return Ok
@@ -51,7 +51,7 @@ impl f(address: Bytes) -> int:
     match stream.listenAndServe(address, App(1)):
         case Ok:
             return 0
-        case Err(why):
+        case Err(_):
             return 1
 `
 

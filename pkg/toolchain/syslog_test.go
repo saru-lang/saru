@@ -22,7 +22,7 @@ fn sent(take w: Result[syslog.Writer, errors.Problem], text: Bytes) -> bool:
             first = to.write(syslog.Notice, text)
             second = to.write(syslog.Error, "2")
             return first is Ok and second is Ok
-        case Err(why):
+        case Err(_):
             return false
 
 # The lines of s are an address for datagrams, one for a connection, and the path
@@ -38,7 +38,7 @@ impl f(s: Bytes) -> Bytes:
     match net.dialUnixPacket(lines[2]):
         case Ok(c):
             return "fine" if c.write("to a file") is Ok else "not written"
-        case Err(why):
+        case Err(_):
             return "no file"
 `
 

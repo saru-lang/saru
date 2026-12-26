@@ -20,7 +20,7 @@ use std.strconv
 impl f(s: Bytes) -> Bytes:
     mut out: Bytes = []
     mut from = tar.Unpacking.new(io.Buffer.of(s))
-    for round in range(1000):
+    for _ in range(1000):
         found = from.next()
         match take found:
             case Ok(entry):
@@ -69,7 +69,7 @@ use std.io
 impl f(s: Bytes) -> Bytes:
     mut to = tar.Packing.new(io.Buffer.new())
     mut from = tar.Unpacking.new(io.Buffer.of(s))
-    for round in range(1000):
+    for _ in range(1000):
         found = from.next()
         match take found:
             case Ok(entry):
@@ -83,7 +83,7 @@ impl f(s: Bytes) -> Bytes:
                         if begun is Err:
                             return "not begun".own()
                         mut data: Bytes = []
-                        for piece in range(1000):
+                        for _ in range(1000):
                             got = from.read(mut data, 100000)
                             if got is Err or got.value == 0:
                                 break
@@ -94,9 +94,9 @@ impl f(s: Bytes) -> Bytes:
                         break
             case Err(_):
                 return "broken".own()
-    done = to.finish()
+    _ = to.finish()
     mut out: Bytes = []
-    n = to.to.readAt(mut out, 100000000, 0)
+    _ = to.to.readAt(mut out, 100000000, 0)
     return out
 `
 

@@ -242,18 +242,14 @@ func (c *compiler) Value(v *ir.Value) {
 			break
 		}
 		three(map[ir.Op]func(d, n, m reg){ir.And: c.And, ir.Or: c.Orr, ir.Xor: c.Eor}[v.Op])
-	case ir.Shl, ir.Shr:
+	case ir.Shl, ir.Shr, ir.Asr:
 		if v.Args[1].Op == ir.Const {
 			c.Out(v, func(d reg) {
-				if v.Op == ir.Shl {
-					c.Lsli(d, c.In(v.Args[0], 16), int(v.Args[1].Imm))
-				} else {
-					c.Lsri(d, c.In(v.Args[0], 16), int(v.Args[1].Imm))
-				}
+				map[ir.Op]func(d, n reg, by int){ir.Shl: c.Lsli, ir.Shr: c.Lsri, ir.Asr: c.asri}[v.Op](d, c.In(v.Args[0], 16), int(v.Args[1].Imm))
 			})
 			break
 		}
-		three(map[ir.Op]func(d, n, m reg){ir.Shl: c.Lsl, ir.Shr: c.Lsr}[v.Op])
+		three(map[ir.Op]func(d, n, m reg){ir.Shl: c.Lsl, ir.Shr: c.Lsr, ir.Asr: c.asr}[v.Op])
 	case ir.Neg:
 		c.Out(v, func(d reg) { c.Sub(d, zr, c.In(v.Args[0], 16)) })
 	case ir.Repunit:

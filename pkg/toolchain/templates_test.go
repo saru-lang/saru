@@ -21,11 +21,11 @@ use std.encoding.json
 fn asked(s: Bytes, data: json.Value) -> Bytes:
     ensure true
     match template.read("main", s):
-        case Err(why):
+        case Err(_):
             return "bad"
         case Ok(ts):
             match template.run(ts, "main", data):
-                case Err(why):
+                case Err(_):
                     return "none"
                 case Ok(text):
                     mut out: Bytes = []
@@ -41,7 +41,7 @@ impl f(s: Bytes) -> Bytes:
     if n < 0 or n > len(s) - 4:
         return out
     match json.read(s[4:4 + n]):
-        case Err(why):
+        case Err(_):
             return out
         case Ok(data):
             mut at = 4 + n

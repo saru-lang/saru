@@ -162,6 +162,7 @@ func (c *checker) applied(e *core.Expr) {
 		return
 	}
 	if b := c.scope[e.Name]; b != nil && c.function(b.typ) != nil {
+		unnamed(e)
 		if s := c.function(b.typ); len(s.takes) != len(e.Args) {
 			core.Fail(e.Pos, "type", "%s takes %d arguments, found %d", e.Name, len(s.takes), len(e.Args))
 		}

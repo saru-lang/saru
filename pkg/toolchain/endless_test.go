@@ -69,7 +69,7 @@ fn f(inbox: Receiver[int]):
         i = (i + 1) % 100
 `, "termination"},
 		{"for what it did before", `fn f(inbox: Receiver[int]) -> int:
-    x = inbox.receive()
+    _ = inbox.receive()
     mut i = 0
     while true:
         i = (i + 1) % 100
@@ -84,13 +84,13 @@ fn f(inbox: Receiver[int]):
 		{"with a condition", `fn f(inbox: Receiver[int]):
     mut i = 0
     while i < 10:
-        x = inbox.receive()
+        _ = inbox.receive()
 `, "termination"},
 		{"and what is promised holds in each turn", `fn f(inbox: Receiver[int]):
     mut i = 0
     while true:
         invariant i < 2
-        x = inbox.receive(10)
+        _ = inbox.receive(10)
         i = 5
 `, "invariant"},
 	} {
@@ -125,7 +125,7 @@ func TestMethodsThatChangeLess(t *testing.T) {
     mut both: List[Source] = [Three(9), Same(5)]
     for i in range(2):
         invariant len(both) == 2
-        for k in range(2):
+        for _ in range(2):
             invariant len(both) == 2
             match both[i].next():
                 case Some(x):
@@ -204,7 +204,7 @@ struct Row:
 fn twice[S: Store](mut s: S, x: int) -> bool:
     require 0 < x
     ensure result == (x < 100)
-    a = s.put(x)
+    _ = s.put(x)
     return s.put(x)
 impl stored(x: int) -> int:
     if x < 1:

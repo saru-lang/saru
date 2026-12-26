@@ -116,7 +116,7 @@ var loops = []struct {
     while i + 1 < len(s):
         decreases len(s) - i
         v = s[i + 1]
-        for j in range(s[i]):
+        for _ in range(s[i]):
             out.push(v)
         i += 2`, func(s []byte) string {
 		var out []byte
@@ -127,7 +127,7 @@ var loops = []struct {
 	}},
 	{"numbers", "fill", `
     mut ns: List[int] = []
-    for i in range(len(s)):
+    for _ in range(len(s)):
         ns.push(1234567)
     mut sum = 0
     for i in range(len(ns)):
@@ -341,7 +341,7 @@ var loops = []struct {
     for i in range(41):
         ys.push(float((len(s) + i * i) % 17))
     mut xs: List[float] = []
-    for i in range(8 * 32):
+    for _ in range(8 * 32):
         xs.push(1.0)
     for i in range(8):
         for k in range(9):

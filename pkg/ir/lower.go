@@ -37,6 +37,7 @@ type compiler struct {
 	sites   int // of parallel calls
 	tidy    bool
 	target  string
+	signs   map[*core.Fn]*signs
 	// guards says that a coroutine may fail alone, and fragile whose drop needs
 	// what its invariants say.
 	guards  bool
@@ -63,7 +64,7 @@ type frame struct {
 	fn     *core.Fn
 	vars   map[string][]int
 	frozen map[string]*Block
-	loops  []*Block
+	loops  []*round
 	// A function lowered in place leaves its result in the variables out and
 	// goes to done, or it goes to yes or no by its result.
 	out           []int
@@ -92,7 +93,7 @@ func Compile(prog *core.Program, entry *core.Fn, tidy bool, target string, made 
 	entry = prog.Fn(entry.Name)
 	c := &compiler{
 		layouts: &layouts{prog, map[string]*shape{}, map[string]*spread{}},
-		graph:   graph(prog, entry, target), target: target, queued: map[string]bool{}, classes: map[string]int{}, tidy: tidy, guards: guarded, fragile: breaks,
+		graph:   graph(prog, entry, target), target: target, queued: map[string]bool{}, classes: map[string]int{}, signs: map[*core.Fn]*signs{}, tidy: tidy, guards: guarded, fragile: breaks,
 	}
 	told := 0
 	tell := func() {
@@ -488,9 +489,15 @@ func (l *lowering) value(e *core.Expr) []*Value {
 		if e.Type.Kind == core.Float {
 			return one(l.emit(map[core.Kind]Op{core.Add: FAdd, core.Sub: FSub, core.Mul: FMul, core.Div: FDiv}[e.Kind], 0, x, y))
 		}
-		return one(l.op(map[core.Kind]Op{core.Add: Add, core.Sub: Sub, core.Mul: Mul, core.Div: Div, core.Mod: Mod}[e.Kind], x, y))
+		if e.Kind == core.Div || e.Kind == core.Mod {
+			return one(l.divided(map[core.Kind]Op{core.Div: Div, core.Mod: Mod}[e.Kind], e, x, y))
+		}
+		return one(l.op(map[core.Kind]Op{core.Add: Add, core.Sub: Sub, core.Mul: Mul}[e.Kind], x, y))
 	case core.BitAnd, core.BitOr, core.BitXor, core.Shl, core.Shr:
 		x, y := l.value(e.Args[0])[0], l.value(e.Args[1])[0]
+		if e.Kind == core.Shr && !l.signsOf(l.fn).natural(e.Args[0]) {
+			return one(l.op(Asr, x, y))
+		}
 		return one(l.op(map[core.Kind]Op{core.BitAnd: And, core.BitOr: Or, core.BitXor: Xor, core.Shl: Shl, core.Shr: Shr}[e.Kind], x, y))
 	case core.Len:
 		return l.value(e.Args[0])[1:2]
@@ -867,7 +874,15 @@ func (l *lowering) stmt(s *core.Stmt) {
 		l.drops(s.Drops)
 	case core.Break:
 		l.drops(s.Drops)
-		l.jump(l.loops[len(l.loops)-1])
+		l.jump(l.loops[len(l.loops)-1].end)
+		l.begin(l.block())
+	case core.Continue:
+		l.drops(s.Drops)
+		r := l.loops[len(l.loops)-1]
+		if r.next == nil {
+			r.next = l.block()
+		}
+		l.jump(r.next)
 		l.begin(l.block())
 	case core.Return:
 		l.finish(s)
@@ -982,6 +997,10 @@ func (l *lowering) finish(s *core.Stmt) {
 	}
 }
 
+// round is a loop whose body is lowered. Its next block, which comes before the
+// next round, is only there when a continue leads to it.
+type round struct{ next, end *Block }
+
 // while tests its condition before the loop and again at the end of each
 // round, so that a round takes one jump.
 func (l *lowering) while(s *core.Stmt) {
@@ -998,9 +1017,15 @@ func (l *lowering) while(s *core.Stmt) {
 	l.begin(before)
 	l.jump(body)
 	l.cur = body
-	l.loops = append(l.loops, end)
+	r := &round{end: end}
+	l.loops = append(l.loops, r)
 	l.lower(s.Then)
 	l.loops = l.loops[:len(l.loops)-1]
+	if r.next != nil {
+		l.jump(r.next)
+		l.held = held
+		l.begin(r.next)
+	}
 	back := l.block()
 	again(back)
 	l.begin(back)

@@ -46,7 +46,7 @@ fn lines(mut out: Bytes, r: Result[Nothing, gpu.Problem]):
     out.push('\n')
 
 fn wrong(g: gpu.Gpu, text: Bytes, vertex: Bytes) -> Result[Nothing, gpu.Problem]:
-    s = try g.shader(text, vertex, "paint")
+    _ = try g.shader(text, vertex, "paint")
     return Ok
 
 fn draws(mut out: Bytes) -> Result[Nothing, gpu.Problem]:
@@ -87,7 +87,7 @@ fn draws(mut out: Bytes) -> Result[Nothing, gpu.Problem]:
             pass
     show(mut out, canvas.read(), 32, 24)
     # One that is given up changes nothing.
-    left = canvas.frame(gpu.Color(0.0, 0.0, 0.0, 1.0))
+    _ = canvas.frame(gpu.Color(0.0, 0.0, 0.0, 1.0))
     lines(mut out, wrong(g, source, "nowhere"))
     lines(mut out, wrong(g, "vertex oops", "place"))
     return Ok
@@ -97,15 +97,15 @@ fn onWindow() -> Result[bool, gpu.Problem]:
     s = try g.shader(source, "place", "paint")
     v = try g.vertices(gpu.floats([-0.5, -0.5, 0.5, -0.5, 0.0, 0.5]), 8)
     match take window.begin():
-        case Err(why):
+        case Err(_):
             return Ok(true)
         case Ok(got):
             mut screen = got
             w = screen.open("Triangle", 200, 200)
             t = try g.surface(w)
             mut shown = false
-            for i in range(5):
-                e = screen.next(1)
+            for _ in range(5):
+                _ = screen.next(1)
                 match take t.frame(gpu.Color(0.0, 0.0, 0.0, 1.0)):
                     case Some(first):
                         mut f = first
@@ -118,7 +118,7 @@ fn onWindow() -> Result[bool, gpu.Problem]:
             return Ok(shown)
 
 fn aside() -> Result[Nothing, gpu.Problem]:
-    g = try gpu.open()
+    _ = try gpu.open()
     return Ok
 
 impl main(n: int) -> Bytes:
@@ -130,7 +130,7 @@ impl main(n: int) -> Bytes:
     match onWindow():
         case Ok(shown):
             out.append("shown" if shown else "not shown")
-        case Err(why):
+        case Err(_):
             out.append("failed")
     return out
 `

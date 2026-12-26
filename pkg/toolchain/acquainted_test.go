@@ -51,7 +51,7 @@ impl f(asks: int, certificates: Bytes, key: Bytes, trusted: Bytes) -> int:
             mut out: Bytes = []
             strconv.appendInt(mut out, open.addr().port)
             out.push('\n')
-            done = syscall.put(1, out)
+            _ = syscall.put(1, out)
             mut n = 0
             for c in open:
                 n += 1
@@ -61,22 +61,22 @@ impl f(asks: int, certificates: Bytes, key: Bytes, trusted: Bytes) -> int:
                     by.keys.push(other)
                     by.keys.swap(0, 1)
                 if n == 7:
-                    done2 = by.keys.pop()
+                    _ = by.keys.pop()
                 if not tls.isReady(by):
                     return -3
                 match net.secured(c, by):
                     case Ok(safe):
                         mut line = safe
                         mut got: Bytes = []
-                        some = line.read(mut got, 100)
+                        _ = line.read(mut got, 100)
                         mut said: Bytes = "from ".own()
                         said.append(line.peer())
-                        sent = line.write(said)
+                        _ = line.write(said)
                         line.sayEnd()
-                    case Err(why):
+                    case Err(_):
                         pass
             return n
-        case Err(why):
+        case Err(_):
             return -1
 `
 
@@ -89,9 +89,9 @@ fn visit(address: Bytes, by: net.Terms, mut out: Bytes) -> Result[Option[tls.Tic
     require net.areFit(by)
     ensure true
     mut line = try net.dialSecureWith(address, by, 10000)
-    done = try line.write("hello")
+    _ = try line.write("hello")
     mut got: Bytes = []
-    for i in range(1000):
+    for _ in range(1000):
         n = try line.read(mut got, 1000)
         if n == 0:
             break
@@ -105,13 +105,13 @@ impl f(address: Bytes, trusted: Bytes, certificates: Bytes, key: Bytes) -> Bytes
     mut by = net.terms(["one"])
     by.trusted = Some(x509.readAll(trusted))
     by.id = tls.identity(certificates, key)
-    for i in range(4):
+    for _ in range(4):
         if not net.areFit(by):
             return "unfit"
         match visit(address, by, mut out):
             case Ok(ticket):
                 by.ticket = ticket
-            case Err(why):
+            case Err(_):
                 out.append("failed\n")
     return out
 `

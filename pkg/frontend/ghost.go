@@ -230,6 +230,7 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		if c.fnc == nil {
 			c.called = append(c.called, d.Name)
 		}
+		ordered(e, d.Params)
 		arity(e, len(d.Params))
 		for i, p := range d.Params {
 			sub(i, p.Type)
@@ -391,12 +392,14 @@ func (c *checker) proofOf(s *core.Stmt, e *core.Expr, t *fnDecl, given []*core.T
 	for i := range given {
 		given[i] = c.resolve(e.Pos, given[i], false)
 	}
+	ordered(e, c.asks(t))
 	c.proves(e, c.fn(t, c.solve(e, t.decl, given, t.Params, e.Args, nil, nil, false)))
 }
 
 func (c *checker) proves(e *core.Expr, f *core.Fn) {
 	e.Kind, e.Name = core.Call, f.Name
 	c.called = append(c.called, f.Name)
+	ordered(e, f.Params)
 	arity(e, len(f.Params))
 	for i, p := range f.Params {
 		e.Args[i] = c.ghost(e.Args[i], p.Type)
@@ -417,6 +420,7 @@ func (c *checker) defined(e *core.Expr, want *core.Type) *core.Def {
 		}
 		core.Fail(e.Pos, "unknown-name", "there is no fn named %s", e.Name)
 	}
+	ordered(e, t.Params)
 	return c.def(t, c.solve(e, t.decl, c.targs(e, false), t.Params, e.Args, t.Result, want, false))
 }
 
@@ -485,6 +489,7 @@ func (c *checker) ghostMethod(e *core.Expr) {
 		e.Name, e.Index = c.def(d, m.args).Name, resolved
 		return
 	}
+	ordered(e, d.Params)
 	e.Name = c.def(d, c.solve(e, d.decl, c.targs(e, false), d.Params, e.Args, d.Result, nil, false)).Name
 	e.Index = resolved
 }

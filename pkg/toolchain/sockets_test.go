@@ -35,7 +35,7 @@ use std.strconv
 use std.syscall
 use std.time
 fn say(text: Bytes):
-    done = syscall.put(1, text)
+    _ = syscall.put(1, text)
 fn sayPort(l: net.Listener):
     a = l.addr()
     mut out: Bytes = []
@@ -45,14 +45,14 @@ fn sayPort(l: net.Listener):
 # The number that the next file gets.
 fn nextFile() -> int:
     file = syscall.openTo("/dev/null\0", 0, 0)
-    done = syscall.close(file)
+    _ = syscall.close(file)
     return file
 fn server(limit: int, rest: int) -> int:
     match net.listen("127.0.0.1:0"):
         case Ok(l):
             sayPort(l)
             if rest > 0:
-                slept = time.sleep(rest)
+                _ = time.sleep(rest)
             return serve(l, limit)
         case Err(why):
             say(errors.text(why))
@@ -68,7 +68,7 @@ fn serve(l: net.Listener, limit: int) -> int:
     quit.close()
     return n
 fn closer(l: net.Listener, asked: Receiver[int]):
-    for n in asked:
+    for _ in asked:
         l.shutdown()
 fn talk(take given: net.Conn, limit: int, quit: Sender[int]):
     mut c = given
@@ -76,28 +76,28 @@ fn talk(take given: net.Conn, limit: int, quit: Sender[int]):
         c.setTimeout(limit)
     for data in c:
         if data == "quit":
-            sent = quit.send(1)
+            _ = quit.send(1)
         match c.write(data):
             case Ok:
                 pass
-            case Err(why):
+            case Err(_):
                 return
 # A server without coroutines.
 fn plain(n: int) -> int:
     match net.listen("127.0.0.1:0"):
         case Ok(l):
             sayPort(l)
-            for i in range(n):
+            for _ in range(n):
                 match l.accept():
                     case Ok(c):
                         for data in c:
-                            sent = c.write(data)
-                    case Err(why):
+                            _ = c.write(data)
+                    case Err(_):
                         return -2
             l.shutdown()
             again = l.accept()
             return n if again is Err else -3
-        case Err(why):
+        case Err(_):
             return -1
 # Sends and receives at once over one connection.
 fn both(address: Bytes, size: int) -> int:
@@ -121,12 +121,12 @@ fn pour(c: net.Conn, size: int) -> int:
     match c.write(data):
         case Ok:
             pass
-        case Err(why):
+        case Err(_):
             return -1
     match c.closeWrite():
         case Ok:
             return 0
-        case Err(why):
+        case Err(_):
             return -2
 fn textOf(a: net.Addr) -> Bytes:
     return a.text()
@@ -142,7 +142,7 @@ fn kinds(path: Bytes) -> int:
                 to = textOf(l.addr())
                 n += both(to, 100000)
                 n += t.wait()
-            case Err(why):
+            case Err(_):
                 return -10
     match net.listen(":0"):
         case Ok(l):
@@ -157,26 +157,26 @@ fn kinds(path: Bytes) -> int:
             strconv.appendInt(mut six, port)
             n += both(six, 5)
             n += u.wait()
-        case Err(why):
+        case Err(_):
             return -11
     match net.listenUnix(path):
         case Ok(l):
             t = spawn serveOne(l)
             match net.dialUnix(path):
                 case Ok(c):
-                    sent = c.write("abc")
+                    _ = c.write("abc")
                     match c.receive():
                         case Some(data):
                             n += len(data)
                         case None:
                             return -12
-                case Err(why):
+                case Err(_):
                     return -13
             n += t.wait()
-        case Err(why):
+        case Err(_):
             return -14
     match net.dialUnix(path):
-        case Ok(c):
+        case Ok(_):
             return -15
         case Err(why):
             if not why is NotFound:
@@ -198,7 +198,7 @@ fn serveOne(l: net.Listener) -> int:
                         say(errors.text(why))
                         return -500000
             return 1
-        case Err(why):
+        case Err(_):
             return -200000
 fn datagrams(address: Bytes) -> int:
     match net.listenPacket(address):
@@ -228,9 +228,9 @@ fn datagrams(address: Bytes) -> int:
                     a.setReadDeadline(time.now() + 20)
                     late = a.readFrom(mut got)
                     return t.wait() if late is Err else -300003
-                case Err(why):
+                case Err(_):
                     return -300004
-        case Err(why):
+        case Err(_):
             return -300005
 # Datagrams to one address, which answers.
 fn posts(address: Bytes) -> int:
@@ -249,15 +249,15 @@ fn posts(address: Bytes) -> int:
                 case Err(why):
                     say(errors.text(why))
                     return -600001
-        case Err(why):
+        case Err(_):
             return -600002
 fn back(b: net.PacketConn) -> int:
     mut data: Bytes = []
     match b.readFrom(mut data):
         case Ok(who):
-            sent = b.writeTo(data, who)
+            _ = b.writeTo(data, who)
             return 1
-        case Err(why):
+        case Err(_):
             return -400000
 # Shuts a listener down that just gave a connection and was not asked again.
 fn shutBetween(ms: int) -> int:
@@ -271,20 +271,20 @@ fn shutBetween(ms: int) -> int:
                 mut c = given
                 c.setTimeout(ms)
                 for data in c:
-                    sent = c.write(data)
+                    _ = c.write(data)
                     if n < 100:
                         n += 1
-            asked = t.wait()
+            _ = t.wait()
             match l.accept():
-                case Ok(c):
+                case Ok(_):
                     return -1
                 case Err(why):
                     return n if why is Closed else -2
-        case Err(why):
+        case Err(_):
             return -3
 # Many clients that this program has itself.
 fn crowd(n: int, rounds: int) -> int:
-    first = nextFile()
+    _ = nextFile()
     match net.listen("127.0.0.1:0"):
         case Ok(l):
             address = textOf(l.addr())
@@ -293,13 +293,13 @@ fn crowd(n: int, rounds: int) -> int:
             for i in range(n):
                 ts.push(spawn asks(address, i, rounds))
             mut sum = 0
-            for i in range(n):
+            for _ in range(n):
                 x = ts.pop().wait()
                 sum += x
             l.shutdown()
             served = t.wait()
             return sum + served
-        case Err(why):
+        case Err(_):
             return -1
 fn asks(address: Bytes, i: int, rounds: int) -> int:
     match net.dial(address):
@@ -308,7 +308,7 @@ fn asks(address: Bytes, i: int, rounds: int) -> int:
             for r in range(rounds):
                 mut data: Bytes = []
                 strconv.appendInt(mut data, i * 1000 + r)
-                sent = c.write(data)
+                _ = c.write(data)
                 match c.receive():
                     case Some(got):
                         if got == data:

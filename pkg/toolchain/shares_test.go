@@ -56,7 +56,7 @@ fn f(t: Share[Tree]) -> int:
     match t.value:
         case Leaf:
             return 0
-        case Node(l, n, r):
+        case Node(l, _, _):
             return f(l)`,
 		"what a place has": `
 fn f(place: Latest[Table]) -> int:
@@ -69,7 +69,7 @@ fn f(places: Share[Latest[Table]]) -> int:
     return places.value.now().value.n`,
 		"a place in a message": `
 fn f(out: Sender[Share[Latest[Table]]], t: Share[Latest[Table]]):
-    r = out.send(t.clone())`,
+    _ = out.send(t.clone())`,
 		"a file for many": `
 fn f(p: Share[Pack]) -> Share[Pack]:
     return p.clone()`,
@@ -112,12 +112,12 @@ fn f(h: Has) -> Has:
     return h.clone() #!`, "share", "one owner"},
 		{"places compared", `type Has(place: Latest[Room])
 fn f(a: Has, b: Has) -> bool:
-    x = a.place.now()
+    _ = a.place.now()
     return a == b #!`, "share", "compared"},
 		{"a value without a share", `fn f(place: Latest[int]):
     place.set(3) #!`, "type", ""},
 		{"a place of a value", `fn f():
-    p = Latest(3) #!`, "type", "takes a Share"},
+    _ = Latest(3) #!`, "type", "takes a Share"},
 		{"moved out", `fn f(take s: Share[Room]) -> Room:
     return s.value #!`, "moved", ""},
 		{"a change while a part is in view", `fn f() -> int:
@@ -230,7 +230,7 @@ func TestSharesInParallel(t *testing.T) {
 type Room(names: List[Bytes], n: int)
 fn look(i: int, s: Share[Room]) -> int:
     mut right = 1
-    for k in range(20000):
+    for _ in range(20000):
         t = s.clone()
         if t.value.n != 1:
             right = 0

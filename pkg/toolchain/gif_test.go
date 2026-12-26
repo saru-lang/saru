@@ -30,7 +30,7 @@ impl f(s: Bytes) -> Bytes:
         if n < 0 or n > len(s) - at - 4:
             return out
         match gif.read(s[at + 4:at + 4 + n], 10000000):
-            case Err(why):
+            case Err(_):
                 out.append("bad")
             case Ok(film):
                 out.append("ok ")

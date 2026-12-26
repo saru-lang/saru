@@ -96,7 +96,7 @@ fn across(xs: List[float], k: float) -> List[float]:
 fn passes(xs: view List[float], wide: int) -> List[float]:
     mut line: List[float] = []
     mut most: List[float] = []
-    for j in range(wide):
+    for _ in range(wide):
         line.push(0.0)
         most.push(1.0)
     high = len(xs) // wide

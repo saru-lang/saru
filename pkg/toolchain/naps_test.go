@@ -23,21 +23,21 @@ impl f(address: Bytes) -> int:
             for c in l:
                 spawn tell(c)
             return 0
-        case Err(why):
+        case Err(_):
             return 1
 
 fn tell(take given: net.Conn):
     c = given
-    for i in range(5):
+    for _ in range(5):
         match c.write("tick"):
             case Ok:
                 pass
-            case Err(why):
+            case Err(_):
                 return
         match time.sleep(20):
             case Ok:
                 pass
-            case Err(why):
+            case Err(_):
                 return
 `
 	exe := program(t, code, "fn f(address: Bytes) -> int:\n    ensure true\n", "f")

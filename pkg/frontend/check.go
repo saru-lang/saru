@@ -926,7 +926,7 @@ func apart(s *core.Stmt) {
 func (c *checker) stmt(s *core.Stmt) {
 	if s.Ghost && !c.proof {
 		switch s.Kind {
-		case core.If, core.Match, core.While, core.Return, core.Break:
+		case core.If, core.Match, core.While, core.Return, core.Break, core.Continue:
 			c.proof = true
 			defer func() { c.proof = false }()
 		}
@@ -937,7 +937,7 @@ func (c *checker) stmt(s *core.Stmt) {
 	if c.proof && (s.Kind == core.Let || s.Kind == core.Do) {
 		s.Ghost = true
 	}
-	if c.proof && (s.Kind == core.While || s.Kind == core.Block || s.Kind == core.Assign && !s.Ghost || s.Kind == core.Break) {
+	if c.proof && (s.Kind == core.While || s.Kind == core.Block || s.Kind == core.Assign && !s.Ghost || s.Kind == core.Break || s.Kind == core.Continue) {
 		core.Fail(s.Pos, "ghost", "a proof holds only names for values, calls of proofs, assert, if and match")
 	}
 	switch s.Kind {
@@ -1024,14 +1024,18 @@ func (c *checker) stmt(s *core.Stmt) {
 		c.while(s)
 	case core.Match:
 		c.match(s)
-	case core.Break:
+	case core.Break, core.Continue:
+		after := "after the loop"
+		if s.Kind == core.Continue {
+			after = "of the next round"
+		}
 		if len(c.loops) == 0 {
-			core.Fail(s.Pos, "syntax", "there is no loop to break out of")
+			core.Fail(s.Pos, "syntax", "there is no loop here to break out of or to continue")
 		}
 		l := c.loops[len(c.loops)-1]
 		for _, n := range slices.Sorted(maps.Keys(l.start)) {
 			if !c.live[n] {
-				core.Fail(s.Pos, "moved", "%s was moved, and the code after the loop may need it", n)
+				core.Fail(s.Pos, "moved", "%s was moved, and the code %s may need it", n, after)
 			}
 		}
 		for _, n := range slices.Sorted(maps.Keys(c.live)) {
@@ -1040,7 +1044,7 @@ func (c *checker) stmt(s *core.Stmt) {
 			}
 		}
 		c.waitFirst(s.Drops)
-		l.broken, c.done = true, true
+		l.broken, c.done = l.broken || s.Kind == core.Break, true
 	case core.Return:
 		if c.proof && !c.fnc.Proof {
 			core.Fail(s.Pos, "ghost", "a proof within code cannot return")
@@ -1482,6 +1486,7 @@ func (c *checker) constructor(e *core.Expr, want *core.Type, machine bool) bool 
 	for _, q := range v.of.params {
 		self.Args = append(self.Args, &core.Type{Kind: core.Named, Name: q.name})
 	}
+	ordered(e, fields)
 	c.bare(e, want)
 	args := c.wanted(e, v.of, want)
 	if args == nil {

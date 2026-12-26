@@ -73,7 +73,7 @@ func leaves(b []*core.Stmt) bool {
 		return false
 	}
 	last := b[len(b)-1]
-	return last.Kind == core.Return || last.Kind == core.Break || last.Kind == core.If && leaves(last.Then) && leaves(last.Else)
+	return last.Kind == core.Return || last.Kind == core.Break || last.Kind == core.Continue || last.Kind == core.If && leaves(last.Then) && leaves(last.Else)
 }
 
 // value copies an expression without the parts that never run.

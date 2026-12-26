@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -326,7 +327,28 @@ fn half(n: int) -> int:
 		g.show(1, v)
 	}
 	g.line(1, "return out")
-	return g.String()
+	return readAll(g.String())
+}
+
+// readAll lets something read every name, as the language asks for.
+func readAll(code string) string {
+	for {
+		_, bad := frontend.Sketch("a.sa", code)
+		if bad == nil || bad.Code != "unread" {
+			return code
+		}
+		lines := strings.Split(code, "\n")
+		at, col := bad.Pos.Line-1, bad.Pos.Col-1
+		line := lines[at]
+		name := regexp.MustCompile(`^\w+`).FindString(line[col:])
+		start := strings.TrimLeft(line, " ")
+		if strings.HasPrefix(start, "for ") || strings.HasPrefix(start, "case ") || strings.HasSuffix(line, ".pop()") {
+			lines[at] = line[:col] + "_" + line[col+len(name):]
+		} else {
+			lines = slices.Insert(lines, at+1, line[:len(line)-len(start)]+"_ = "+name+" == "+name)
+		}
+		code = strings.Join(lines, "\n")
+	}
 }
 
 // brief writes the start of a function that is short enough to become a part of
@@ -489,7 +511,7 @@ func (g *random) statement(depth int) {
 		g.declare(depth, append([]string{"u64"}, randomKinds...)...)
 	case k == 18 && depth > 1 && g.loops > 0:
 		g.line(depth, "if "+g.truth(1)+":")
-		g.line(depth+1, "break")
+		g.line(depth+1, pickOf(g, "break", "continue"))
 	case k == 19 && depth > 1 && g.gives != "":
 		g.line(depth, "if "+g.truth(1)+":")
 		g.line(depth+1, "return "+g.value(g.gives, 1))
@@ -830,16 +852,14 @@ func (g *random) number(depth int) number {
 			return number{"(" + x.text + " * " + y.text + ")", -a * b, a * b}
 		}
 	case 5, 6:
-		if x.low >= 0 {
-			by := pickOf[int64](g, 2, 3, 5, 7, 8, 10, 64, 100, 1000)
-			if g.Intn(2) == 0 {
-				return number{fmt.Sprintf("(%s // %d)", x.text, by), 0, x.high / by}
-			}
-			return number{fmt.Sprintf("(%s %% %d)", x.text, by), 0, by - 1}
+		by := pickOf[int64](g, 2, 3, 5, 7, 8, 10, 64, 100, 1000)
+		if g.Intn(2) == 0 {
+			return number{fmt.Sprintf("(%s // %d)", x.text, by), min(x.low, 0), max(x.high, 0)}
 		}
+		return number{fmt.Sprintf("(%s %% %d)", x.text, by), 0, by - 1}
 	case 7:
-		if x.low >= 0 && y.low >= 0 && y.high < most {
-			return number{"(" + x.text + pickOf(g, " // ", " % ") + "(" + y.text + " + 1))", 0, max(x.high, y.high)}
+		if y.low >= 0 && y.high < most {
+			return number{"(" + x.text + pickOf(g, " // ", " % ") + "(" + y.text + " + 1))", min(x.low, 0), max(x.high, y.high)}
 		}
 	case 8:
 		if x.low >= 0 && y.low >= 0 {
@@ -850,11 +870,11 @@ func (g *random) number(depth int) number {
 			return number{"(" + x.text + pickOf(g, " & ", " | ", " ^ ") + y.text + ")", 0, high}
 		}
 	case 9:
-		if by := g.Intn(12); x.low >= 0 && x.high < 1<<40 {
+		if by := g.Intn(12); x.low > -1<<40 && x.high < 1<<40 {
 			if g.Intn(2) == 0 {
-				return number{fmt.Sprintf("(%s << %d)", x.text, by), 0, x.high << by}
+				return number{fmt.Sprintf("(%s << %d)", x.text, by), x.low << by, x.high << by}
 			}
-			return number{fmt.Sprintf("(%s >> %d)", x.text, by), 0, x.high >> by}
+			return number{fmt.Sprintf("(%s >> %d)", x.text, by), x.low >> by, x.high >> by}
 		}
 	case 10, 11:
 		return number{"(" + x.text + " if " + g.truth(depth-1) + " else " + y.text + ")", min(x.low, y.low), max(x.high, y.high)}

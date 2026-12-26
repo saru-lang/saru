@@ -130,9 +130,6 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 		}
 		return args[0]
 	}
-	if (e.Kind == core.Div || e.Kind == core.Mod || e.Kind == core.Shr) && !e.Wraps && args[0].Kind == core.Int && args[0].I.Sign() < 0 {
-		fail(e.Pos, "negative dividend")
-	}
 	v := pure(e, args)
 	if v.Kind == core.Int && !e.Wraps && !e.Type.Has(v.I) {
 		fail(e.Pos, "%s overflow", e.Type.Shown())
@@ -212,6 +209,7 @@ type flow uint8
 const (
 	onward flow = iota
 	stopped
+	again
 	returned
 )
 
@@ -275,6 +273,8 @@ func (m *machine) block(b []*core.Stmt, at scope) (*Value, flow) {
 			return m.run(s.Expr, at), returned
 		case core.Break:
 			return nil, stopped
+		case core.Continue:
+			return nil, again
 		}
 	}
 	return &Value{}, onward

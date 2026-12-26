@@ -33,13 +33,13 @@ impl f(s: Bytes) -> Bytes:
                 out.push(' ')
                 out.append(m.header.comment)
                 out.push('\n')
-        case Err(why):
+        case Err(_):
             return "broken".own()
     opened = zip.open(io.Buffer.of(s))
     match opened:
         case Ok(tree):
             walk(tree, ".", 10, mut out)
-        case Err(why):
+        case Err(_):
             return "not opened".own()
     return out
 
@@ -198,7 +198,7 @@ impl f(s: Bytes) -> Bytes:
     if done is Err:
         return "not written".own()
     mut out: Bytes = []
-    got = to.inner().readAt(mut out, 100000000, 0)
+    _ = to.inner().readAt(mut out, 100000000, 0)
     return out
 `
 

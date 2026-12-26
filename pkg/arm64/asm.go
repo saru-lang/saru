@@ -242,6 +242,10 @@ func (a *asm) Lsli(d, n reg, by int) {
 func (a *asm) Lsri(d, n reg, by int) {
 	a.emit(0xD340FC00 | uint32(by)<<16 | field(n)<<5 | field(d))
 }
+func (a *asm) asr(d, n, m reg) { a.rrr(0x9AC02800, d, n, m) }
+func (a *asm) asri(d, n reg, by int) {
+	a.emit(0x9340FC00 | uint32(by)<<16 | field(n)<<5 | field(d))
+}
 func (a *asm) umulh(d, n, m reg)            { a.rrr(0x9BC07C00, d, n, m) }
 func (a *asm) Madd(d, n, m, s reg)          { a.rrr(0x9B000000|field(s)<<10, d, n, m) }
 func (a *asm) AddShift(d, n, m reg, by int) { a.rrr(0x8B000000|uint32(by)<<10, d, n, m) }

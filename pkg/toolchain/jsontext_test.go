@@ -90,9 +90,9 @@ fn copy(s: Bytes, most: int, whole: bool) -> Bytes:
                     going = false
     if not good:
         return "!\n".own()
-    done = to.flush()
+    _ = to.flush()
     mut out: Bytes = []
-    r = to.to.read(mut out, 100000)
+    _ = to.to.read(mut out, 100000)
     return out
 
 impl f(s: Bytes) -> Bytes:

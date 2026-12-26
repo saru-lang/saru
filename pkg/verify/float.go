@@ -72,6 +72,11 @@ func float(e *core.Expr, args []*kernel.Term) *kernel.Term {
 		}
 		return kernel.App("float."+e.Name, sortOf(e.Type), args...)
 	}
+	if e.Kind == core.Neg {
+		if f, ok := literal(args[0]); ok {
+			return kernel.App("float", real, kernel.BigNum(new(big.Int).SetUint64(math.Float64bits(-f))))
+		}
+	}
 	if op := operations[e.Kind]; op != "" {
 		return kernel.App("float "+op, real, args...)
 	}

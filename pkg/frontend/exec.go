@@ -566,6 +566,9 @@ func (c *checker) execMethod(e *core.Expr) {
 	}
 	e.Args[0] = r
 	t := r.Type
+	if t.Kind == core.Coroutine || t.IsEnd() || t.Kind == core.Latest {
+		unnamed(e)
+	}
 	if t.Kind == core.Coroutine && e.Name != "replace" {
 		c.wait(e)
 		return
@@ -589,6 +592,7 @@ func (c *checker) execMethod(e *core.Expr) {
 				core.Fail(e.Pos, "ghost", "%s is a law, so only proof can use it", e.Name)
 			}
 		} else if d := c.methodOf(c.made[t.Name].of, e.Name); d != nil && !d.Proof {
+			ordered(e, c.asks(d))
 			f = c.fn(d, c.solve(e, d.decl, c.targs(e, true), d.Params, e.Args, d.Result, nil, true))
 		}
 		if f != nil {
@@ -606,6 +610,7 @@ func (c *checker) execMethod(e *core.Expr) {
 	if !builtins[e.Name] {
 		core.Fail(e.Pos, "unknown-name", "%s has no method %s", t, e.Name)
 	}
+	unnamed(e)
 	e.Kind = core.Builtin
 }
 
@@ -642,6 +647,7 @@ func (c *checker) runs(e *core.Expr, want *core.Type) *core.Fn {
 		}
 		core.Fail(e.Pos, "unknown-name", "there is no fn named %s", e.Name)
 	}
+	ordered(e, c.asks(t))
 	return c.fn(t, c.solve(e, t.decl, c.targs(e, true), t.Params, e.Args, t.Result, want, true))
 }
 
@@ -652,6 +658,7 @@ func (c *checker) call(e *core.Expr, want *core.Type, top bool) {
 	}
 	e.Name = f.Name
 	c.called = append(c.called, f.Name)
+	ordered(e, f.Params)
 	arity(e, len(f.Params))
 	for i, p := range f.Params {
 		a := e.Args[i]

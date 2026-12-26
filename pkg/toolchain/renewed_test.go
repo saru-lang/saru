@@ -43,11 +43,11 @@ fn begin(first: http.Secure, next: http.Secure) -> int:
             mut out: Bytes = []
             strconv.appendInt(mut out, l.addr().port)
             out.push('\n')
-            done = syscall.put(1, out)
+            _ = syscall.put(1, out)
             by = Share(Latest(Share(first.clone())))
             http.serveSecure(l, by.value, Site(by.clone(), Share(next.clone())), http.Limits(5000, 5000, 5000))
             return 0
-        case Err(why):
+        case Err(_):
             return 1
 impl f(chain: Bytes, key: Bytes, chain2: Bytes, key2: Bytes) -> int:
     match identity(chain, key):

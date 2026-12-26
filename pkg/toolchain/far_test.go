@@ -29,7 +29,7 @@ func TestLongFunctionIsReached(t *testing.T) {
 	arm64.Reach = 1 << 7
 	defer func() { arm64.Reach = whole }()
 	var code strings.Builder
-	code.WriteString("impl f(n: int) -> int:\n    mut x = n\n    for i in range(n):\n")
+	code.WriteString("impl f(n: int) -> int:\n    mut x = n\n    for _ in range(n):\n")
 	for range 300 {
 		code.WriteString("        x = (x * 3 + 1) % 1000003\n")
 	}

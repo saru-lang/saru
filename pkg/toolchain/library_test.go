@@ -158,7 +158,7 @@ impl f(s: Bytes) -> Bytes:
                     out.push(' ')
                     exponent = strconv.formatExponent(x, places)
                     out.append(exponent)
-                case Err(why):
+                case Err(_):
                     out.push('!')
         out.push('\n')
         start = end + 1 if end < len(s) else end
@@ -256,7 +256,7 @@ fn number(s: Bytes) -> float:
     match strconv.parseFloat(s):
         case Ok(x):
             return x
-        case Err(why):
+        case Err(_):
             return 0.0
 
 impl f(s: Bytes) -> Bytes:
@@ -454,13 +454,13 @@ impl f(s: Bytes) -> Bytes:
         match take gzip.read(rest, 1000000):
             case Ok(data):
                 return data
-            case Err(why):
+            case Err(_):
                 return "failed".own()
     match take zlib.read(rest, 1000000):
         case Ok(whole):
             mut out = whole
             return out.data.replace([])
-        case Err(why):
+        case Err(_):
             return "failed".own()
 
 # All of s in pieces of any length, and then the first of it again as a member of its
@@ -474,17 +474,17 @@ fn inPieces(s: Bytes) -> Bytes:
         invariant 0 <= at <= len(s) and 0 < n < 10000000
         decreases len(s) - at
         end = at + n if n < len(s) - at else len(s)
-        done = p.write(s[at:end])
+        _ = p.write(s[at:end])
         at = end
         n = n * 7 % 1500007 + 1
-    done = p.finish()
+    _ = p.finish()
     if len(s) > 5:
-        again = p.write(s[:5])
-        ended = p.finish()
+        _ = p.write(s[:5])
+        _ = p.finish()
     mut out: Bytes = []
     size = p.inner().len()
     if size > 0:
-        got = p.inner().readAt(mut out, size, 0)
+        _ = p.inner().readAt(mut out, size, 0)
     return out
 `
 
@@ -605,7 +605,7 @@ impl f(s: Bytes) -> Bytes:
         out.push('\n')
     for k in range(len(zones)):
         match time.zone(zones[k]):
-            case Err(why):
+            case Err(_):
                 out.append("no zone")
             case Ok(z):
                 for i in range(400):

@@ -101,6 +101,7 @@ var encodings = []struct {
 	{"bzhi rdi, rcx, rdi", func(a *asm) { a.vex(cutX, rdi, rdi, in(rcx)) }},
 	{"shlx r8, rdi, r11", func(a *asm) { a.vex(shlX, r8, r11, in(rdi)) }},
 	{"shrx rdi, qword ptr [rsp + 8], rcx", func(a *asm) { a.vex(shrX, rdi, rcx, at(rsp, 8)) }},
+	{"sarx rdi, qword ptr [rsp + 8], rcx", func(a *asm) { a.vex(sarX, rdi, rcx, at(rsp, 8)) }},
 	{"rorx r10d, edi, 7", func(a *asm) { a.vex(rorX, r10, nothing, in(rdi), 7) }},
 	{"rorx rdi, r10, 41", func(a *asm) { a.vex(rorX|vW, rdi, nothing, in(r10), 41) }},
 	{"mulx rdx, r11, r8", func(a *asm) { a.vex(mulX, rdx, r11, in(r8)) }},

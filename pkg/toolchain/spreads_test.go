@@ -24,7 +24,7 @@ impl f(n: int) -> List[int]:
     mut b = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     mut c = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     words = rand.Zipf.new(1.5, 2.0, 9)
-    for i in range(n):
+    for _ in range(n):
         x = r.normal()
         place(mut a, x)
         y = r.exponential()

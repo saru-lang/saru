@@ -77,7 +77,7 @@ fn ask(place: Bytes, data: Bytes) -> bool:
     ]
 ```
 
-The list has everything, so what a promise does not allow is refused: a second connection, data sent twice, or a failure without a try. Only the standard library adds to it. Code and proofs can read `acts` too, in an `assert` or an `invariant`. A loop that does something outside needs an invariant about it.
+The list has everything, so what a promise does allow is not refused: a second connection, data sent twice, or a failure without a try. Only the standard library adds to it. Code and proofs can read `acts` too, in an `assert` or an `invariant`. A loop that does something outside needs an invariant about it.
 
 - A function that promises nothing about `acts` may have done anything, so a caller can promise nothing of its own.
 - A coroutine that a function starts is one act, `Began`, and what the coroutine does is not in the list.

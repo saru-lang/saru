@@ -88,8 +88,8 @@ fn basic() -> Result[int, errors.Problem]:
     return Ok(0)
 
 fn release(take f: os.File, ms: int) -> int:
-    slept = time.sleep(ms)
-    done = f.unlock(0, 10)
+    _ = time.sleep(ms)
+    _ = f.unlock(0, 10)
     return 0
 
 fn handoff() -> Result[int, errors.Problem]:
@@ -101,7 +101,7 @@ fn handoff() -> Result[int, errors.Problem]:
     started = time.ticks()
     r = b.lock(0, 10, os.Exclusive, 1000)
     elapsed = time.ticks() - started
-    n = t.wait()
+    _ = t.wait()
     if r is Err:
         return Ok(2)
     if elapsed < 20 or elapsed >= 1000:
