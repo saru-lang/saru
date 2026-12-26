@@ -10,10 +10,13 @@ import (
 // A text such as f"order {id} costs {total}" holds values where it is written.
 // It means what is joined from its parts, in promises and in code.
 
-// formatUse stands for the module that writes numbers.
+// formatUse stands for the module that writes numbers. Its interface writtenType
+// is for the types whose values can stand in a text, and textOf is their method.
 const (
-	formatUse  = "\""
-	formatPath = "std/strconv"
+	formatUse   = "\""
+	formatPath  = "std/strconv"
+	writtenType = "Written"
+	textOf      = "text"
 )
 
 // formatted finds the end of a text with values that begins at i with a quote.
@@ -140,30 +143,46 @@ func writes(name string, pos core.Pos, args ...*core.Expr) *core.Expr {
 	return e
 }
 
-// numbered says that a value in a text is a number, and refuses what is no text
-// either.
-func (c *checker) numbered(e *core.Expr, machine bool) bool {
+// asText gives a value in a text as the text or the number that is written there.
+func (c *checker) asText(e *core.Expr, machine bool) (x *core.Expr, number bool) {
+	if e.Kind == core.Text {
+		return e, false
+	}
 	t, bad := c.attempt(duplicate(e), machine)
 	if bad != nil {
 		panic(bad)
 	}
 	switch t = seenAs(t); {
 	case t.IsInt():
-		return true
+		return e, true
 	case t.IsSeq() && t.Elem.IsInt():
-		return false
+		return e, false
+	case c.isWritten(t):
+		x = node(core.Method, e.Pos, e)
+		x.Name = textOf
+		return x, false
 	case t.Kind == core.Float:
 		core.Fail(e.Pos, "type", "a float can be written in several ways; choose one, as in {strconv.formatFixed(x, 2)}")
 	}
-	core.Fail(e.Pos, "type", "a text takes numbers and texts, and this is %s", t)
-	return false
+	core.Fail(e.Pos, "type", "a text takes numbers, texts and what implements strconv.Written, and this is %s", t)
+	return nil, false
+}
+
+func (c *checker) isWritten(t *core.Type) (ok bool) {
+	want := c.interfaces[c.mods[formatPath].full(writtenType)]
+	if of := c.opaque[t.Name]; of != nil {
+		return of == want
+	}
+	c.promisesOfAll(c.entry(t), func(of *interfaceDecl) { ok = ok || of == want })
+	return ok
 }
 
 // joined says what a text with values means.
 func (c *checker) joined(e *core.Expr) *core.Expr {
 	out := node(core.Text, e.Pos)
 	for i, a := range e.Args {
-		if a.Kind != core.Text && c.numbered(a, false) {
+		a, number := c.asText(a, false)
+		if number {
 			a = writes("intText", a.Pos, a)
 		}
 		if i == 0 {
@@ -195,7 +214,7 @@ func (c *checker) written(e *core.Expr) *core.Expr {
 	}
 	for _, a := range e.Args {
 		var add *core.Expr
-		if a.Kind != core.Text && c.numbered(a, true) {
+		if a, number := c.asText(a, true); number {
 			add = writes("appendInt", a.Pos, name(core.Borrow), a)
 		} else {
 			add = node(core.Method, a.Pos, name(core.Var), a)

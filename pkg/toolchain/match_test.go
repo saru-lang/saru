@@ -162,7 +162,7 @@ func TestTextsWithValues(t *testing.T) {
 		{`a.sa:2:15: type: a float can be written in several ways; choose one, as in {strconv.formatFixed(x, 2)}`, `fn f(x: float) -> Bytes:
     return f"{x}"
 `},
-		{`a.sa:2:15: type: a text takes numbers and texts, and this is bool`, `fn f(x: bool) -> Bytes:
+		{`a.sa:2:15: type: a text takes numbers, texts and what implements strconv.Written, and this is Option[int]`, `fn f(x: Option[int]) -> Bytes:
     return f"{x}"
 `},
 		{`a.sa:2:15: syntax: there is no value between the brackets; write {{ for a bracket`, `fn f() -> Bytes:
@@ -182,6 +182,51 @@ func TestTextsWithValues(t *testing.T) {
     return f"b{x}"
 `},
 	})
+}
+
+// What a type says by strconv.Written stands in a text, in promises as in code.
+func TestTextsWithValuesOfOtherTypes(t *testing.T) {
+	t.Parallel()
+	runsAlike(t, `use std.strconv
+use std.time
+
+type Money(cents: int) implements strconv.Written:
+    fn text(self) -> Bytes:
+        return f"{self.cents // 100}.{self.cents % 100 // 10}{self.cents % 10}"
+
+fn line(d: time.Duration, t: time.Time, late: bool, m: Money) -> Bytes:
+    return f"took {d} at {t}, {late}: {m}"
+
+fn run(n: int) -> Bytes:
+    ensure true
+
+law saysWhatTheTypeSays(d: time.Duration, late: bool):
+    ensure f"{d}{late}" == time.formatDuration(d) + ("true" if late else "false")
+`, `use std.strconv
+use std.time
+
+impl Money:
+    impl text(self) -> Bytes:
+        return f"{self.cents // 100}.{self.cents % 100 // 10}{self.cents % 10}"
+
+impl line(d: time.Duration, t: time.Time, late: bool, m: Money) -> Bytes:
+    return f"took {d} at {t}, {late}: {m}"
+
+proof saysWhatTheTypeSays(d: time.Duration, late: bool):
+    pass
+
+fn marked[T: strconv.Written](x: T) -> Bytes:
+    return f"<{x}>"
+
+impl run(n: int) -> Bytes:
+    mut out = line(90 * time.second, time.epoch, n > 5, Money(1234))
+    prices = [Money(5), Money(n)]
+    for p in prices:
+        out.append(f" {p}")
+    out.append(marked(n > 9))
+    out.append(marked(time.millisecond))
+    return out
+`, "took 1m30s at 1970-01-01T00:00:00Z, true: 12.34 0.05 0.07<false><1ms>")
 }
 
 func TestPatterns(t *testing.T) {
