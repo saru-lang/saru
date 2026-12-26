@@ -1238,13 +1238,15 @@ func (c *compiler) part(name string, f *core.Fn, call *core.Expr, number string)
 	}
 	t := f.Result
 	l.deep()
-	if l.guards && l.prog.Owns(t) {
+	if l.guards {
 		give, make, end := l.block(), l.block(), l.block()
 		give.Cold = true
 		l.branch(l.op(Lt, in[1], l.num(0)), give, make)
 		l.begin(give)
-		from := l.op(Xor, in[1], l.num(-1))
-		l.dropAll(t, []*Value{l.element(in[3], from, t), l.op(Sub, in[2], from)}, how{})
+		if l.prog.Owns(t) {
+			from := l.op(Xor, in[1], l.num(-1))
+			l.dropAll(t, []*Value{l.element(in[3], from, t), l.op(Sub, in[2], from)}, how{})
+		}
 		l.jump(end)
 		defer func() {
 			l.jump(end)

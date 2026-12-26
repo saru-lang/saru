@@ -200,6 +200,14 @@ fn work(n: int) -> int:
     xs = [parallel strconv.intText(i) for i in range(9)]
     return len(ds) + len(xs)
 `,
+	"parallel numbers": `
+fn part(i: int) -> int:
+    return len(strconv.intText(i)) + len(strconv.intText(i + 1))
+fn work(n: int) -> int:
+    d = Door.new(3)
+    xs = [parallel part(i) for i in range(40)]
+    return len(xs)
+`,
 	"shares": `
 type Room(door: Door, names: List[Bytes])
 type Tree = Leaf | Node(left: Share[Tree], door: Share[Door], right: Share[Tree])
