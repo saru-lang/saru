@@ -1,6 +1,7 @@
 package toolchain
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -441,4 +442,111 @@ impl run(n: int) -> Bytes:
             c = said(mut s, "m", 2)
             return f"{a}/ {b}/ {c}"
 `, "3 2 1 / 3 2 / [0].n is missing")
+}
+
+// What is no field, but the whole, has a type of the language or of std.time.
+func TestListsAndNumbersAreJSONByThemselves(t *testing.T) {
+	t.Parallel()
+	runsAlike(t, codedRun, `use std.encoding.json
+use std.time
+
+type Server(host: Bytes, port: int) implements json.Coded
+
+type Page[T: json.Coded](items: List[T], next: Option[T]) implements json.Coded
+
+fn again[T: json.Coded](mut out: Bytes, text: Bytes):
+    match json.decode[T](text):
+        case Ok(x):
+            if x.hasJson():
+                out.append(json.encode(x))
+        case Err(why): out.append(json.shown(why))
+    out.push('\n')
+
+impl run(n: int) -> Bytes:
+    mut out: Bytes = []
+    again[List[Server]](mut out, "[{\"port\": 80, \"host\": \"a\"}, {\"host\": \"b\", \"port\": 81}]")
+    again[List[Server]](mut out, "[{\"port\": 80, \"host\": \"a\"}, {\"host\": \"b\"}]")
+    again[List[Server]](mut out, "[]")
+    again[List[Server]](mut out, "{}")
+    again[List[List[Bytes]]](mut out, "[[\"x\"], [], [\"y\", 1]]")
+    again[int](mut out, " 42 ")
+    again[int](mut out, "9223372036854775808")
+    again[bool](mut out, "true")
+    again[float](mut out, "2.5e0")
+    again[Bytes](mut out, "\"\\u00e9\"")
+    again[List[Option[bool]]](mut out, "[null, false]")
+    again[Option[int]](mut out, "null")
+    again[time.Time](mut out, "\"2026-12-23T19:04:05Z\"")
+    again[time.Duration](mut out, "\"90s\"")
+    again[time.Duration](mut out, "\"soon\"")
+    again[Page[int]](mut out, "{\"items\": [1, 2]}")
+    again[List[Page[Bytes]]](mut out, "[{\"items\": [\"a\"], \"next\": \"b\"}]")
+    out.append(json.encode([Server("c", n)]))
+    odd = [0.5, 0.0 / 0.0]
+    out.append("bad" if odd.hasJson() else " no JSON")
+    return out
+`, `[{"host":"a","port":80},{"host":"b","port":81}]
+at 28: [1].port is missing
+[]
+at 0: it is not a list
+at 18: [2][1] is not a text
+42
+at 0: it is not a whole number
+true
+2.5
+"é"
+[null,false]
+null
+"2026-12-23T19:04:05Z"
+"1m30s"
+at 0: it is not a length of time such as 1m30s
+{"items":[1,2]}
+[{"items":["a"],"next":"b"}]
+[{"host":"c","port":7}] no JSON`)
+}
+
+func TestListsAndNumbersComeBackFromJSON(t *testing.T) {
+	t.Parallel()
+	for _, of := range []string{"List[Server]", "List[Bytes]", "int", "bool", "float", "Bytes", "Option[int]", "time.Time", "time.Duration", "List[Option[Page[int]]]"} {
+		t.Run(of, func(t *testing.T) {
+			t.Parallel()
+			head := "use std.encoding.json\n"
+			if strings.Contains(of, "time.") {
+				head += "use std.time\n"
+			}
+			accepted(t, map[string]string{
+				"spec.sa": head + `
+type Server(host: Bytes, port: int) implements json.Coded
+
+type Page[T: json.Coded](items: List[T]) implements json.Coded
+
+law keeps(x: ` + of + `):
+    require x.keepsJson() and json.isSound(x.toJson(), json.deepest)
+    ensure json.decode[` + of + `](json.encode(x)) == Ok(x)
+`,
+				"a.sa": head + "\nproof keeps(x: " + of + "):\n    json.isDecoded(x)\n",
+			})
+		})
+	}
+}
+
+// Promises know a list of whole numbers as a text. If one were Coded by itself, a
+// promise would speak of a text and the code would write a list.
+func TestListsThatPromisesTakeForTexts(t *testing.T) {
+	t.Parallel()
+	const use = "use std.encoding.json\n\n"
+	runs := func(of string) string {
+		return use + "type Other(n: int)\n\nfn f(s: Bytes) -> bool:\n    mut n = false\n    match json.decode[" + of + "](s):\n        case Ok(_): n = true\n        case Err(_): n = false\n    return n\n"
+	}
+	refusals(t, []refusal{
+		{"List[int] is the same as Bytes in promises", runs("List[int]")},
+		{"List[u16] is the same as Bytes in promises", runs("Option[List[u16]]")},
+		{"u16 does not implement Coded", runs("u16")},
+		{"Other does not implement Coded", runs("List[Other]")},
+		{"List[int] is the same as Bytes in promises", use + "lemma f(s: Bytes):\n    ensure json.decode[List[int]](s) is Ok\n    pass\n"},
+		{"List[T: json.Coded] does not implement Coded", use + "fn f[T: json.Coded](xs: List[T]) -> bool:\n    return json.encode(xs) == \"\"\n"},
+		{"List[T: json.Coded] has no methods", use + "lemma f[T: json.Coded](xs: List[T]):\n    ensure xs.toJson() is json.Array\n    pass\n"},
+		{"List[T: json.Coded] does not implement Coded", use + "lemma f[T: json.Coded](x: Option[List[T]]):\n    ensure x.toJson() is not json.Text\n    pass\n"},
+		{"only the standard library gives List methods", "interface Named:\n    fn name(self) -> Bytes\n\nimpl List[T] implements Named:\n    impl name(self) -> Bytes:\n        return \"\"\n"},
+	})
 }

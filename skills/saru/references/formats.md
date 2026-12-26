@@ -32,6 +32,17 @@ This text is a `Config`:
 - Private fields are written and read as well, because it is the module of the type that says `implements`.
 - `json.encode(x)` requires `x.hasJson()`. That needs no proof where no field is a float, a `json.Value` or of a type with methods of its own. Otherwise ask with `if x.hasJson()`, because a NaN is not JSON.
 
+## Values that are no record
+
+`json.decode[List[Server]](text)` and `json.encode(servers)` work without a type for the whole, and so do `int`, `bool`, `float`, `Bytes`, `time.Time`, `time.Duration`, an `Option`, which is `null` if it is `None`, and lists of all these, except `List[int]`. They also stand for a type parameter, as in `Page[int]`.
+
+- A list of whole numbers has to be a field, as in `type Counts(all: List[int]) implements json.Coded`. In promises `List[int]` is the same type as `Bytes`, so `json.decode[List[int]]` would mean a text there. Code for any `T` puts its `List[T]` into a field for the same reason: `T` may be `int`.
+- `u8`, `u16` and `u32` have to be fields too.
+- A `map.Map` is not `Coded`. The members of an object whose names are not known come with a `json.Value`.
+- The other formats hold types that a program declares. The rows, options and elements that they consist of need the names of fields.
+
+## What no format can hold
+
 `saru check` refuses a type with a field that the format cannot hold, and names the field. An `Option` of an `Option`, a `u64`, a ghost field, an invariant that uses `self` other than for its fields, an `impl` with `represents`, and a type that contains itself by way of a type parameter, as `Page[Node]` in `Node`, are such cases for all formats. The type can then have methods of its own: all that the interface asks for, and a `proof` of its law.
 
 ## What is proved

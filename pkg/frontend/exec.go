@@ -624,11 +624,11 @@ func (c *checker) execMethod(e *core.Expr) {
 		c.publish(e)
 		return
 	}
-	if of := methodsOf(t, true); t.Kind == core.Named || c.fns[of+"."+e.Name] != nil {
+	if of, args := c.ownerOf(t, e.Name, true); t.Kind == core.Named || c.fns[of+"."+e.Name] != nil {
 		var f *core.Fn
 		if t.Kind != core.Named {
 			if d := c.fns[of+"."+e.Name]; !d.Proof {
-				f = c.fn(d, nil)
+				f = c.fn(d, args)
 			}
 		} else if c.prog.Type(t.Name).Opaque {
 			if f = c.promisedFn(t, e.Name); f != nil && f.Proof {
@@ -667,6 +667,8 @@ func (c *checker) ofType(e *core.Expr, t *core.Type) {
 		if d := c.methodOf(m.of, e.Name); d != nil {
 			f = c.fn(d, m.args)
 		}
+	} else if of, args := c.ownerOf(t, e.Name, true); c.fns[of+"."+e.Name] != nil {
+		f = c.fn(c.fns[of+"."+e.Name], args)
 	}
 	if f == nil || f.Proof || len(f.Params) > 0 && f.Params[0].Name == "self" {
 		core.Fail(e.Pos, "unknown-name", "%s has no fn %s to call without a value", e.Args[0].Name, e.Name)

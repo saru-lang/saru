@@ -14,6 +14,8 @@ type typeEntry struct {
 	params  []typeParam
 	logic   *typeDecl
 	machine *typeDecl
+	// also has what modules of the library say beside the declaration.
+	also []*typeDecl
 	// nameless says that this is the record of a nameless function. Its first
 	// type parameters are those that it takes, and then the one that it gives.
 	// means is, for code that runs, the one that specifications have.
@@ -78,8 +80,11 @@ func (c *checker) entry(t *core.Type) *typeEntry {
 func (m *module) std() bool { return m.pkg == nil || m.pkg.Std }
 
 func (m *module) full(name string) string {
-	of, _, _ := strings.Cut(name, ".")
-	if m.path == "" || builtinTypes[of] != nil || owned[of] || strings.HasPrefix(name, "fn(") || strings.HasPrefix(name, hidden("")) {
+	of, rest, _ := strings.Cut(name, ".")
+	if other := m.seen[of]; other != nil && rest != "" {
+		return other.full(rest) // a method that this module gives a type of that one
+	}
+	if m.path == "" || of == listWord || builtinTypes[of] != nil || owned[of] || strings.HasPrefix(name, "fn(") || strings.HasPrefix(name, hidden("")) {
 		return name
 	}
 	return m.prefix + "." + name
@@ -126,7 +131,7 @@ func (c *checker) offered(pos core.Pos, t *core.Type, method string, code bool) 
 		return
 	}
 	asked := false
-	c.promises(e, func(of *interfaceDecl) {
+	c.promisesOfAll(e, func(of *interfaceDecl) {
 		asked = asked || slices.ContainsFunc(of.fns, func(f *fnDecl) bool { return f.Name == plainName(method) }) ||
 			slices.ContainsFunc(of.defs, func(d *defDecl) bool { return d.Name == method })
 	})
@@ -500,7 +505,12 @@ func (c *checker) bounds(pos core.Pos, params []typeParam, args []*core.Type, at
 					}
 				}
 			}
+			if d, inner := c.lends(args[i], want); d != nil {
+				c.bounds(pos, d.params, inner, context{d.mod, nil})
+				return
+			}
 			if !c.speaksOf(args[i], want) {
+				unlikeText(pos, args[i])
 				core.Fail(pos, "type", "%s does not implement %s", args[i], want.name)
 			}
 		})
@@ -617,6 +627,9 @@ func (c *checker) solve(e *core.Expr, d decl, given []*core.Type, ps []core.Para
 	for i, t := range given {
 		if i == len(d.params) {
 			core.Fail(e.Pos, "type", "%s takes %d type arguments", e.Name, len(d.params))
+		}
+		if q := d.params[i]; !machine && q.bound != nil && len(given) == len(e.Targs) {
+			unlikeText(e.Pos, e.Targs[i])
 		}
 		solved[d.params[i].name] = t
 	}

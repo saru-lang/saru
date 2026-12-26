@@ -69,7 +69,7 @@ gives      = type | "(" gives { "," gives } ")"
 
 Behind an arrow, the types that `Option` and `Result` have in brackets are `gives` too.
 
-An `impl` is that of a function if a bracket `(` follows its name and generics, and that of a type otherwise. Only an `impl` and a function that an interface asks for or already promises may end without a block. `spec.sa` has no `impl`, `proof` or `lemma`, and no `take`, `view`, `from` or size of a number. The standard library also has functions that the system does, which begin with `extern`, and an `impl` of `int` and the like, which gives them what an interface asks for.
+An `impl` is that of a function if a bracket `(` follows its name and generics, and that of a type otherwise. Only an `impl` and a function that an interface asks for or already promises may end without a block. `spec.sa` has no `impl`, `proof` or `lemma`, and no `take`, `view`, `from` or size of a number. The standard library also has functions that the system does, which begin with `extern`, and an `impl` of `int`, `List[T: NAME]` and the like, or of a type of another module, which gives them what an interface asks for.
 
 ## Statements
 

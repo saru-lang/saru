@@ -293,7 +293,7 @@ func (t token) names() bool {
 // path parses a name that may start with the name of a module or a type.
 func (p *parser) path() token {
 	t := p.peek()
-	if builtinTypes[t.text] != nil && p.ahead(1).text == "." {
+	if (builtinTypes[t.text] != nil || t.text == listWord) && p.ahead(1).text == "." {
 		p.next()
 	} else {
 		t = p.name()
@@ -851,6 +851,9 @@ func (p *parser) declareType() {
 // storing says that an impl is that of a type and not of a function.
 func (p *parser) storing() bool {
 	at := p.at + 2
+	if p.toks[min(at, len(p.toks)-1)].text == "." {
+		at += 2
+	}
 	if at < len(p.toks) && p.toks[at].text == "[" {
 		for depth := 0; at < len(p.toks); at++ {
 			if t := p.toks[at]; t.kind != 's' {
@@ -872,6 +875,10 @@ func (p *parser) storing() bool {
 // structure reads how the values of a type are stored and what its methods do.
 func (p *parser) structure(public bool) {
 	at := p.next()
+	if p.lends() {
+		p.lend(at)
+		return
+	}
 	var names []token
 	for first := true; first || p.accept(","); first = false {
 		if t := p.peek(); builtinTypes[t.text] != nil {
@@ -1238,13 +1245,18 @@ func (p *parser) function() *fnDecl {
 	if p.self != nil && p.accept("len") {
 		f.Name = "len" // x.len() cannot be mistaken for len(x)
 	} else {
-		if f.Name = p.peek().text; owned[f.Name] {
+		if f.Name = p.peek().text; owned[f.Name] && !(f.Name == optionType && p.ahead(1).text == ".") {
 			p.fresh()
 		}
 		f.Name = p.path().text
 		callable(f.Pos, f.Name)
 	}
-	if of, rest, ok := strings.Cut(f.Name, "."); ok {
+	lent := p.src.std() && p.spec && self == nil && (p.is(".") || strings.HasPrefix(f.Name, listWord+".") || strings.HasPrefix(f.Name, optionType+"."))
+	if lent {
+		if p.accept(".") {
+			f.Name += "." + p.name().text
+		}
+	} else if of, rest, ok := strings.Cut(f.Name, "."); ok {
 		b := builtinTypes[of]
 		if b == nil || !p.src.std() || !p.spec || self != nil {
 			core.Fail(f.Pos, "syntax", "a method belongs in the block of its type")
@@ -1255,6 +1267,10 @@ func (p *parser) function() *fnDecl {
 		}
 	}
 	f.params = p.typeParams()
+	if lent {
+		of, _, _ := cutLast(f.Name)
+		p.self = lentSelf(of, f.params)
+	}
 	outward := p.owner
 	p.owner = f.params
 	if of := &f.params; p.promises {
