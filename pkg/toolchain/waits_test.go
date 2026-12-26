@@ -111,7 +111,7 @@ func TestWaits(t *testing.T) {
 	target := tested(t)
 	exe := filepath.Join(t.TempDir(), "waits")
 	files := map[string]string{"a.sa": waits, "spec.sa": "fn waits(kind: int, a: int, b: int) -> int:\n    ensure true\n"}
-	for _, each := range Targets {
+	for _, each := range targets(t) {
 		prog, d := frontend.Load(&frontend.Package{Files: files, Std: true}, std.Module)
 		if d != nil {
 			t.Fatal(d)

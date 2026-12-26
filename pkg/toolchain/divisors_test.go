@@ -4,6 +4,7 @@ import "testing"
 
 // What holds for every number that something is divided by is known of one.
 func TestEveryDivisor(t *testing.T) {
+	t.Parallel()
 	spec := `law one(n: int, d: int):
     require 2 <= d < n and all(n % e != 0 for e in range(2, n))
     ensure n % d != 0

@@ -197,6 +197,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestDatabases(t *testing.T) {
+	t.Parallel()
 	exe := program(t, fakeDriver, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
 	for address, want := range map[string]string{
 		// Of the three connections one was there before the coroutines.

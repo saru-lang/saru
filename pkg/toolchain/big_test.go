@@ -95,6 +95,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestBigNumbers(t *testing.T) {
+	t.Parallel()
 	exe := program(t, bigCode, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
 	r := rand.New(rand.NewSource(5))
 	number := func(words int) *big.Int {

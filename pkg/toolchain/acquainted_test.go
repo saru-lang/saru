@@ -119,6 +119,7 @@ impl f(address: Bytes, trusted: Bytes, certificates: Bytes, key: Bytes) -> Bytes
 // A side shows its certificate when it is asked, and who comes back with a ticket is
 // known without that.
 func TestAcquainted(t *testing.T) {
+	t.Parallel()
 	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": welcoming, "spec.sa": "fn f(asks: int, certificates: Bytes, key: Bytes, trusted: Bytes) -> int:\n    ensure true\n"}, Std: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)

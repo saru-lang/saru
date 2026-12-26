@@ -99,6 +99,7 @@ impl f(port: int, ms: int, web: int) -> int:
 }
 
 func TestDialsFromAnAddress(t *testing.T) {
+	t.Parallel()
 	exe := program(t, `use std.net
 use std.strings
 impl f(s: Bytes) -> Bytes:

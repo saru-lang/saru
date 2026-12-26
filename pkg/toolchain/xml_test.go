@@ -88,6 +88,7 @@ func xmlParts(s string) (out []string, err error) {
 }
 
 func TestXML(t *testing.T) {
+	t.Parallel()
 	exe := program(t, xmlCode, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
 	run := func(s string) string {
 		t.Helper()
@@ -189,6 +190,7 @@ impl f(s: Bytes) -> Bytes:
 // Go gives the prefix of a name whose address nobody says, and gives "xmlns" a
 // short address of its own.
 func TestXMLSpaces(t *testing.T) {
+	t.Parallel()
 	exe := program(t, xmlSpaces, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
 	r := rand.New(rand.NewSource(12))
 	pick := func(of ...string) string { return of[r.Intn(len(of))] }

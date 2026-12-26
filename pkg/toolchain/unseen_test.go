@@ -73,6 +73,7 @@ impl run(n: int) -> int:
 `
 
 func TestFieldsOfProofs(t *testing.T) {
+	t.Parallel()
 	check := func(t *testing.T, code string) string {
 		dir := t.TempDir()
 		for name, text := range map[string]string{"spec.sa": totalSpec, "total.sa": code} {
@@ -144,6 +145,7 @@ func TestFieldsOfProofs(t *testing.T) {
 // Promises speak of any value of a type, and its struct may stand for only a
 // few of them.
 func TestLawsHoldForAllThatIsPromised(t *testing.T) {
+	t.Parallel()
 	spec := `interface Sized:
     ghost fn count(self) -> int
 
@@ -219,6 +221,7 @@ impl run(x: int) -> int:
 
 // A type holds values that stand for others without a struct of its own.
 func TestPartsThatStandForOthers(t *testing.T) {
+	t.Parallel()
 	spec := `type Tally(ghost seen: List[int]):
     fn new() -> Tally:
         ensure result.seen == []
@@ -365,6 +368,7 @@ impl run(n: int) -> int:
 }
 
 func TestListsOfValuesThatStandForOthers(t *testing.T) {
+	t.Parallel()
 	spec := `type Tally(ghost seen: List[int]):
     fn new() -> Tally:
         ensure result.seen == []
@@ -468,6 +472,7 @@ impl run(n: int) -> int:
 }
 
 func TestOldIsForTheEnd(t *testing.T) {
+	t.Parallel()
 	ds := check(t, map[string]string{
 		"spec.sa": "fn cut(mut xs: List[int], n: int):\n    require n <= len(old(xs))\n    ensure len(xs) == 0\n",
 		"a.sa":    "impl cut(mut xs: List[int], n: int):\n    xs.clear()\n",
@@ -480,6 +485,7 @@ func TestOldIsForTheEnd(t *testing.T) {
 // A list of fixed numbers is part of the program, so it may be compared where
 // it is not known whether that happens.
 func TestComparedWithFixedNumbers(t *testing.T) {
+	t.Parallel()
 	spec := `const first = 3
 
 fn has(s: Bytes) -> bool:
@@ -511,6 +517,7 @@ impl run(n: int) -> int:
 // An element that takes long to describe has a def of its own, unless that would
 // be part of a circle.
 func TestLargeElementsOfLists(t *testing.T) {
+	t.Parallel()
 	spec := `type Tree = Leaf(n: int) | Node(kids: List[Tree])
 
 fn depths(t: Tree) -> List[int]:
@@ -538,6 +545,7 @@ law shape(xs: List[int], d: int, x: int):
 
 // A slice that is known element by element tells of the list it is cut from.
 func TestSlicesThatAreSpelledOut(t *testing.T) {
+	t.Parallel()
 	spec := `law one(s: Bytes, at: int, c: int):
     require 0 <= at < len(s) and s[at:at + 1] == [c]
     ensure s[at] == c
@@ -559,6 +567,7 @@ proof two(s: Bytes, at: int):
 
 // Code that calls a function that no code can compute is told what is missing.
 func TestMissingImplIsNamed(t *testing.T) {
+	t.Parallel()
 	spec := `fn twice(xs: List[int]) -> List[int]:
     return xs + xs
 

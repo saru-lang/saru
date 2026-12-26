@@ -35,6 +35,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestEitherValue(t *testing.T) {
+	t.Parallel()
 	alike(t, eitherValue, []byte("abcdef"), []byte("low,1high,2low,3highabcdef4low,1"))
 	for _, c := range []struct{ code, want string }{
 		{"    mut a: Bytes = []\n    a.append(s)\n    b = a if len(s) > 2 else a\n    return b.clone()\n", "values that can be copied"},

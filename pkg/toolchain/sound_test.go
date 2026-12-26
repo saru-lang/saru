@@ -26,6 +26,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestWaves(t *testing.T) {
+	t.Parallel()
 	samples := []float64{0, 1, -1, 0.5, -0.5, 2, -2, 1e300, math.Inf(-1), math.NaN(), 1e-9, -1e-9, 0.99999, -0.99999}
 	levels := []int16{0, 32767, -32767, 16383, -16383, 32767, -32767, 32767, -32767, 0, 0, 0, 32766, -32766}
 	var data []byte
@@ -87,6 +88,7 @@ impl main(n: int) -> Bytes:
 
 // Whether it can be heard, no test says, and a machine of CI may have no speakers.
 func TestSounds(t *testing.T) {
+	t.Parallel()
 	if tested(t) != MacOS {
 		t.Skip("std.sound knows macOS alone")
 	}

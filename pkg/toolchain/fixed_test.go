@@ -32,6 +32,7 @@ impl f(n: int) -> int:
 // A value that is written out in full can be compared where it may not be
 // needed.
 func TestFixedValuesNeedNoName(t *testing.T) {
+	t.Parallel()
 	exe := program(t, fixedValues, "fn f(n: int) -> int:\n    require 0 <= n < 1000\n    ensure true\n", "f")
 	if out, err := output(t, exe, "19"); err != nil || strings.TrimSpace(out) != "917" {
 		t.Fatal(out, err)

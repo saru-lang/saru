@@ -38,6 +38,7 @@ fn many(vars: expvar.Vars):
 
 // Nothing is lost when many coroutines count at once.
 func TestCounters(t *testing.T) {
+	t.Parallel()
 	exe := program(t, counters, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
 	in := filepath.Join(t.TempDir(), "in")
 	if err := os.WriteFile(in, nil, 0o644); err != nil {

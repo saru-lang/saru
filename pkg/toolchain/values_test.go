@@ -53,6 +53,7 @@ const shapesImpl = `impl Group:
 // What proofs know of functions that are kept, and of methods that call
 // themselves on parts.
 func TestFunctionsKeptAreProved(t *testing.T) {
+	t.Parallel()
 	const makers = `fn adder(n: int) -> fn(int) -> int:
     return fn(x) = x % 1000 + n % 1000
 type Route(path: int, run: fn(int) -> int)
@@ -102,6 +103,7 @@ func settles(t *testing.T, files map[string]string, code, says string) {
 // A call that never ends would prove anything, and functions that are values can
 // make one without any recursion that shows. No such call is accepted.
 func TestNoEndlessCallsThroughValues(t *testing.T) {
+	t.Parallel()
 	const wrong = "law wrong(n: int):\n    ensure n == n + 1\n"
 	const shape = "interface Shape:\n    fn area(self) -> int\n"
 	for _, c := range []struct{ name, code, kind string }{
@@ -322,6 +324,7 @@ fn go() -> int:
 }
 
 func TestFunctionsKeptAreRefused(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ name, code, kind, says string }{
 		{"no type", "fn f() -> int:\n    g = fn(x) = x\n    return g(1)", "type", "the type of this function is not known here"},
 		{"compared", "fn f(take a: fn(int) -> int, take b: fn(int) -> int) -> bool:\n    return a == b", "type", "cannot be compared"},
@@ -377,6 +380,7 @@ func bothWays(t *testing.T, code string) string {
 }
 
 func TestFunctionsKeptRun(t *testing.T) {
+	t.Parallel()
 	const all = `use std.map
 use std.slices
 interface Shape:
@@ -473,6 +477,7 @@ impl results() -> List[int]:
 
 // The interpreter does not run what goes through channels.
 func TestFunctionsAreSent(t *testing.T) {
+	t.Parallel()
 	got := numbered(t, `impl results() -> List[int]:
     send, inbox = channel[fn(int) -> int](2)
     xs = [5, 6]
@@ -492,6 +497,7 @@ func TestFunctionsAreSent(t *testing.T) {
 // Promises speak of a function for some types, and one impl is for all of them.
 // It has to give the same each time, and it cannot rest on what is promised of it.
 func TestPromisesOfGenericImpls(t *testing.T) {
+	t.Parallel()
 	const law = "law same(x: int):\n    ensure pick(x, 0) == pick(x, 0)\n"
 	const proof = "proof same(x: int):\n    pass\n"
 	for _, c := range []struct{ name, spec, impl, code, says string }{

@@ -141,6 +141,7 @@ func tarsOf(t *testing.T, format tar.Format) ([]packed, []byte) {
 }
 
 func TestTarReadsThoseOfGo(t *testing.T) {
+	t.Parallel()
 	for _, format := range []tar.Format{tar.FormatPAX, tar.FormatGNU} {
 		files, data := tarsOf(t, format)
 		var want bytes.Buffer
@@ -160,6 +161,7 @@ func TestTarReadsThoseOfGo(t *testing.T) {
 }
 
 func TestTarWritesForGo(t *testing.T) {
+	t.Parallel()
 	files, data := tarsOf(t, tar.FormatPAX)
 	exe := program(t, tarWrites, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
 	in := filepath.Join(t.TempDir(), "in")

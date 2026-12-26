@@ -21,6 +21,7 @@ fn ask(place: Bytes, data: Bytes) -> bool:
 // What a function says that it does outside of the program is what its code
 // does, in this order and no more.
 func TestActs(t *testing.T) {
+	t.Parallel()
 	const good = `use std.net
 
 impl ask(place: Bytes, data: Bytes) -> bool:
@@ -83,6 +84,7 @@ impl ask(place: Bytes, data: Bytes) -> bool:
 // Every way from a promised function of the standard library to a call of the
 // system for connections or files goes through one that adds to acts.
 func TestStdTellsOfWhatItDoes(t *testing.T) {
+	t.Parallel()
 	connections := []string{"connect", "beginConnect", "listen", "accept", "serveAt", "dialAt", "next", "receive", "send", "receiveFrom", "sendTo", "endSending", "stop", "resolve"}
 	files := []string{"open", "openTo", "read", "readAt", "readAll", "write", "writeAt", "put", "seek", "length", "truncate", "sync", "order", "lock", "rename", "remove", "makeDirectory", "removeDirectory", "link", "symlink", "readLink", "permit", "permitAt", "setTimes", "entries", "mode", "about", "aboutOpen", "enter"}
 	// std/outside/spec.sa says that acts leave these out: what is given to the log,

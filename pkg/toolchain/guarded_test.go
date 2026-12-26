@@ -240,6 +240,7 @@ fn work(n: int) -> int:
 }
 
 func TestGuarded(t *testing.T) {
+	t.Parallel()
 	for name, code := range guardedCode {
 		t.Run(name, func(t *testing.T) {
 			exe := guarded(t, code, true)
@@ -273,6 +274,7 @@ func balanced(out string) bool {
 
 // TestGuardedLimits has coroutines that need more than there is.
 func TestGuardedLimits(t *testing.T) {
+	t.Parallel()
 	for name, code := range map[string]string{
 		"stack": `
 fn deep(n: int) -> int:
@@ -405,6 +407,7 @@ impl run(kind: int) -> int:
 // A failure reaches who waits for the coroutine, up to the program, which then
 // ends as if it had failed itself, and nobody else.
 func TestFailuresReachWhoWaits(t *testing.T) {
+	t.Parallel()
 	exe := guardedProgram(t, failures, false)
 	for kind, want := range []struct {
 		code int
@@ -425,6 +428,7 @@ func TestFailuresReachWhoWaits(t *testing.T) {
 // up all that they have, whichever allocation fails. PROGRAMS and SEED are as for
 // TestRandomPrograms.
 func TestRandomGuarded(t *testing.T) {
+	t.Parallel()
 	count, first := 40, 1
 	if n, err := strconv.Atoi(os.Getenv("PROGRAMS")); err == nil {
 		count = n

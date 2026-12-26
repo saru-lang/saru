@@ -79,6 +79,7 @@ impl doors(n: int) -> int:
 `
 
 func TestDrops(t *testing.T) {
+	t.Parallel()
 	target := tested(t)
 	files := map[string]string{"a.sa": closing, "spec.sa": "fn doors(n: int) -> int:\n    ensure true\n"}
 	prog, d := frontend.Load(&frontend.Package{Files: files, Std: true}, std.Module)
@@ -105,6 +106,7 @@ func TestDrops(t *testing.T) {
 }
 
 func TestWrongDrops(t *testing.T) {
+	t.Parallel()
 	const door = "type Door(n: int)\nimpl Door:\n    n: int\n    fn new() -> Door:\n        return Door(1)\n    fn drop(self):\n        pass\n"
 	for name, c := range map[string]struct {
 		std        bool

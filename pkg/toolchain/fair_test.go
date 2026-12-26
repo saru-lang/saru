@@ -104,7 +104,7 @@ func fairly(t *testing.T, target, watch string) []byte {
 // compute does not suffer from that, however often they are cut.
 func TestCoroutinesThatComputeLetOthersRun(t *testing.T) {
 	target := tested(t)
-	for _, each := range Targets {
+	for _, each := range targets(t) {
 		if each != target {
 			fairly(t, each, "2000")
 		}

@@ -63,6 +63,7 @@ impl f(id: int) -> Bytes:
 `
 
 func TestUsersAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	line := func(u *user.User, err error) string {
 		if err != nil {
 			return "not found"

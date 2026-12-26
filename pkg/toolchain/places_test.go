@@ -144,6 +144,7 @@ impl f(s: Bytes) -> Bytes:
 
 // A program sees a tree of files as Go does, and leaves the one that it should.
 func TestPlaces(t *testing.T) {
+	t.Parallel()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

@@ -18,8 +18,8 @@ func TestFarPlacesAreReached(t *testing.T) {
 	whole := arm64.Reach
 	arm64.Reach = 1 << 7
 	defer func() { arm64.Reach = whole }()
-	t.Run("texts", TestSealsAreThoseOfGo)
-	t.Run("tasks", TestTasks)
+	t.Run("texts", seal)
+	t.Run("tasks", tasks)
 	t.Run("profile", TestPerfFindsTheSlowLine)
 }
 

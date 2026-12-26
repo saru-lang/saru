@@ -119,6 +119,7 @@ func someWay(r *rand.Rand, deep int) expression {
 }
 
 func TestExpressionsAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	var in, want strings.Builder
 	put := func(m []int) {
 		for i := 0; i < len(m); i += 2 {
@@ -192,6 +193,7 @@ impl f(s: Bytes) -> Bytes:
 
 // Names of scripts and categories stand for the same characters as in Go.
 func TestNamesAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	all := []string{"Any", "ASCII", "Assigned", "assigned", "uppercase letter", "GREEK", "old-italic", "", "Greek_", "Nothing", "Gre", "Lu,"}
 	for _, m := range []map[string]*unicode.RangeTable{unicode.Categories, unicode.Scripts} {
 		for n := range m {

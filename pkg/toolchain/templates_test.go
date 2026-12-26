@@ -120,6 +120,7 @@ func (r phrases) text(depth int, inRange bool) string {
 // What a template gives is what Go gives, and what Go refuses is refused. Go shows
 // null and lists in a way of its own, so none are shown here.
 func TestTemplates(t *testing.T) {
+	t.Parallel()
 	const data = `{"name":"Ada & Bob","plain":"a/b","n":5,"zero":0,"yes":true,"no":false,"empty":"","list":["p","q","r"],"at":{"x":1,"y":"<z>"},
 "rows":[{"name":"one","n":1,"zero":0,"yes":true,"no":false,"empty":"","plain":"p","list":["u","v"],"rows":[],"at":{"x":4,"y":"w"}},
 {"name":"three","n":7,"zero":0,"yes":false,"no":true,"empty":"","plain":"q","list":["s","t"],"rows":[],"at":{"x":5,"y":"k"}}]}`

@@ -25,6 +25,7 @@ fn change(mut names: List[Bytes], r: Share[Room]):
 
 // What proofs know of shares and places.
 func TestRightSharesAreProved(t *testing.T) {
+	t.Parallel()
 	for name, code := range map[string]string{
 		"a share is its value": `
 fn f(n: int) -> Share[Room]:
@@ -83,6 +84,7 @@ fn f(p: Share[Pack]) -> Share[Pack]:
 }
 
 func TestWrongSharesAreRejected(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ name, code, kind, says string }{
 		{"a place keeps nothing", `fn f(place: Latest[Room]):
     place.set(Share(Room([], 3)))
@@ -171,6 +173,7 @@ fn f(place: Latest[Room]) -> int:
 // What a place has is nothing that a function may depend on whose results promises
 // speak of.
 func TestPlacesGiveNoSteadyAnswer(t *testing.T) {
+	t.Parallel()
 	const reads = `
 fn look(n: int) -> int:
     place = Latest(Share(n))
@@ -191,6 +194,7 @@ var placesCode string
 
 // Races show seldom, so the same program runs many times.
 func TestLatest(t *testing.T) {
+	t.Parallel()
 	exe := program(t, placesCode, "fn places(kind: int, n: int) -> int:\n    ensure true\n", "places")
 	for kind := range 6 {
 		for _, n := range []string{"40", "2000"} {
@@ -207,6 +211,7 @@ func TestLatest(t *testing.T) {
 
 // Neither a type nor a coroutine has to say that a program makes a place.
 func TestPlaceAlone(t *testing.T) {
+	t.Parallel()
 	exe := program(t, `
 impl f(n: int) -> int:
     place = Latest(Share(n))
@@ -249,6 +254,7 @@ fn show(r: Share[Room], mut out: List[int], deep: int):
 // Whatever is done to shares, each keeps its own value, all are freed, and a
 // coroutine that runs out of memory on the way frees them as well.
 func TestRandomShares(t *testing.T) {
+	t.Parallel()
 	target := tested(t)
 	for seed := range 60 {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {

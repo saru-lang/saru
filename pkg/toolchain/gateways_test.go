@@ -186,6 +186,7 @@ func ask(t *testing.T, method, address string, body string, headers ...string) s
 // Each server stands where one of Go's could, with the same programs or servers
 // behind it, and answers the same.
 func TestGateways(t *testing.T) {
+	t.Parallel()
 	exe := program(t, gateways, "fn f(s: Bytes):\n    ensure true\n", "f")
 	t.Run("scripts", func(t *testing.T) { scripts(t, exe) })
 	t.Run("programs", func(t *testing.T) { programs(t, exe) })

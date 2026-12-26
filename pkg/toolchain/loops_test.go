@@ -366,6 +366,7 @@ var loops = []struct {
 }
 
 func TestWideLoops(t *testing.T) {
+	t.Parallel()
 	target := tested(t)
 	impl, spec := "use std.strconv\n", ""
 	for _, l := range loops {

@@ -32,6 +32,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestPagesAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	root, err := exec.Command("go", "env", "GOROOT").Output()
 	if err != nil {
 		t.Fatal(err)

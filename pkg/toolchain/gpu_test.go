@@ -138,6 +138,7 @@ impl main(n: int) -> Bytes:
 // A canvas has the triangles that were drawn, a shader that is wrong says why, and
 // a window takes several frames.
 func TestGraphics(t *testing.T) {
+	t.Parallel()
 	if tested(t) != MacOS {
 		t.Skip("std.gpu knows macOS alone")
 	}

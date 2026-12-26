@@ -93,6 +93,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestHashesAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	data := make([]byte, 300)
 	rand.New(rand.NewSource(1)).Read(data)
 	var want []byte
@@ -170,10 +171,11 @@ func alike(t *testing.T, code string, data, want []byte) {
 	}
 	exe := program(t, code, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
 	for _, processor := range []string{"", "Haswell-noTSX", "Haswell-noTSX,-aes,-pclmulqdq"} {
+		var more []string
 		if processor != "" {
-			t.Setenv("QEMU_CPU", processor)
+			more = []string{"QEMU_CPU=" + processor}
 		}
-		out, err := output(t, exe, file)
+		out, err := outputWith(t, more, exe, file)
 		if got := bytes.TrimSuffix([]byte(out), []byte("\n")); err != nil || !bytes.Equal(got, want) {
 			n := 0
 			for n < min(len(got), len(want)) && got[n] == want[n] {
@@ -216,6 +218,12 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestSealsAreThoseOfGo(t *testing.T) {
+	t.Parallel()
+	seal(t)
+}
+
+func seal(t *testing.T) {
+	t.Helper()
 	data := make([]byte, 700)
 	rand.New(rand.NewSource(2)).Read(data)
 	var want []byte
@@ -294,6 +302,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestModesAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	data := make([]byte, 320)
 	rand.New(rand.NewSource(3)).Read(data)
 	for i := 306; i < 319; i++ {
@@ -342,6 +351,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestSignaturesAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	data := make([]byte, 300)
 	rand.New(rand.NewSource(3)).Read(data)
 	var want []byte
@@ -390,6 +400,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestAgreementsAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	data := make([]byte, 300)
 	rand.New(rand.NewSource(4)).Read(data)
 	var want []byte
@@ -465,6 +476,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestEnclosuresAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	data := make([]byte, 300)
 	rand.New(rand.NewSource(5)).Read(data)
 	var want []byte

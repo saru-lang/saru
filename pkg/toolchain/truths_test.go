@@ -8,6 +8,7 @@ import (
 // A function gives the same for truths that are the same, however they are
 // written and wherever that is known from.
 func TestTruthsAsArguments(t *testing.T) {
+	t.Parallel()
 	r := check(t, map[string]string{"spec.sa": `fn f(n: int, b: bool, c: bool) -> int:
     decreases n
     return 0 if n <= 0 else (f(n - 1, c, b) + 1 if b else f(n - 1, b, c) * 2)
@@ -53,6 +54,7 @@ law wrong(i: int, a: bool, c: bool):
 
 // What is written with not becomes a comparison with two sides, and yet has one.
 func TestNotWithinARange(t *testing.T) {
+	t.Parallel()
 	exe := program(t, `impl f(x: int, n: int) -> int:
     if 0 <= x and not (n <= x):
         return 1

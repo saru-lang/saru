@@ -94,6 +94,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestNotationsAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	var in, want strings.Builder
 	ask := func(kind string, a, b []byte) { fmt.Fprintf(&in, "%s %x %x\n", kind, a, b) }
 	is := func(b []byte, err error) {

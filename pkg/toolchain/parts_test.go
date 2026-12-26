@@ -4,6 +4,7 @@ import "testing"
 
 // The bounds of a part of a list stop at its ends.
 func TestPartsBeyondTheEnds(t *testing.T) {
+	t.Parallel()
 	spec := `law beyond(s: Bytes, i: int, j: int):
     require len(s) <= i <= j
     ensure len(s[i:j]) == 0

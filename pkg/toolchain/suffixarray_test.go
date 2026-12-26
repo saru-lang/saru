@@ -12,6 +12,7 @@ import (
 
 // The index finds each word where that of Go does.
 func TestWordsOfTexts(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewPCG(7, 8))
 	var data []byte
 	var want strings.Builder

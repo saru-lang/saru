@@ -137,6 +137,7 @@ func laced(p *pixels.NRGBA) []byte {
 
 // Pictures from Go are read as they are, and it reads what is written.
 func TestPicturesAsFiles(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewPCG(11, 12))
 	var data []byte
 	var wants [][]byte

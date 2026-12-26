@@ -72,6 +72,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestFilesOfGzipInPieces(t *testing.T) {
+	t.Parallel()
 	exe := program(t, unpacker, bytesToBytes, "f")
 	r := rand.New(rand.NewPCG(9, 10))
 	text := func(n int) []byte {

@@ -5,6 +5,7 @@ import "testing"
 // What a method of spec.sa ensures may count on the invariants of its type, and
 // whoever uses that has to have a value for which they hold.
 func TestPromisesCountOnInvariants(t *testing.T) {
+	t.Parallel()
 	const kind = `type T(n: int, xs: Bytes):
     invariant 0 <= self.n
     invariant len(self.xs) == self.n

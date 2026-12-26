@@ -19,6 +19,7 @@ var exactComplex string
 // The results are near to the exact ones, measured in units in the last place
 // of the larger part.
 func TestComplexNumbers(t *testing.T) {
+	t.Parallel()
 	var code strings.Builder
 	code.WriteString(`use std.math.cmplx
 use std.strconv

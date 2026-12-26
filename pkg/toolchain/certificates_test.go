@@ -90,6 +90,7 @@ impl f(s: Bytes) -> Bytes:
 // Go takes the certificates that are made, for the hosts that they name and no
 // other, and talks to a server with them.
 func TestCertificatesForGo(t *testing.T) {
+	t.Parallel()
 	exe := program(t, certificates, bytesToBytes, "f")
 	r := rand.New(rand.NewSource(14))
 	in := filepath.Join(t.TempDir(), "in")

@@ -160,6 +160,7 @@ func answers(t *testing.T, exe string, records []string) []string {
 }
 
 func TestLettersAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	exe := program(t, letters, bytesToBytes, "f")
 	var records, want []string
 	ask := func(record, answer string) {
@@ -347,6 +348,7 @@ func (lastLabels) PublicSuffix(domain string) string {
 func (lastLabels) String() string { return "last labels" }
 
 func TestCookiesAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	exe := program(t, jar, bytesToBytes, "f")
 	places := []string{"http://ex.com/", "https://ex.com/a/b/c", "http://www.ex.com/a", "http://a.www.ex.com/a/b", "http://org.com/", "http://127.0.0.1/", "http://ex.com/ab", "https://other.net/x/"}
 	pick := func(r *rand.Rand, from ...string) string { return from[r.Intn(len(from))] }

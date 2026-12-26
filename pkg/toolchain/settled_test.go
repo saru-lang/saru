@@ -12,6 +12,7 @@ import (
 // A program takes the proofs of the standard library at their word. Only those
 // for particular types are looked at, as these may come with proofs of their own.
 func TestProofsOfTheLibraryAreTakenAtTheirWord(t *testing.T) {
+	t.Parallel()
 	files := load(t, "../../examples/ledger")
 	steps := func(shown bool) (settled, special, own int) {
 		prog, d := frontend.Load(&frontend.Package{Files: files, Shown: shown}, std.Module)

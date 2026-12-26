@@ -43,6 +43,7 @@ fn f(n: int) -> int:
 `
 
 func TestChoicesThatLookAlike(t *testing.T) {
+	t.Parallel()
 	exe := program(t, meetings, meetingsSpec, "f")
 	for n, want := range map[string]string{"0": "1", "1": "1", "2": "0"} {
 		if got, err := output(t, exe, n); err != nil || strings.TrimSpace(got) != want {
@@ -55,6 +56,7 @@ func TestChoicesThatLookAlike(t *testing.T) {
 // program needs so many registers and loops that two choices by one condition
 // get to both sides of a call.
 func TestChoicesAroundACall(t *testing.T) {
+	t.Parallel()
 	code, err := os.ReadFile("testdata/around_a_call.sa")
 	if err != nil {
 		t.Fatal(err)

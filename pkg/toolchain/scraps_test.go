@@ -73,6 +73,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestScrapsAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	var in, want strings.Builder
 	for _, s := range []string{
 		"0.0.0.0", "255.255.255.255", "127.0.0.1", "127.255.255.255", "128.0.0.0", "10.1.255.255", "172.15.0.0",

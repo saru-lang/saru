@@ -71,6 +71,7 @@ proof soundAdds(shop: Shop, x: int):
 
 // What code, promises and proofs of another module can do with it.
 func TestExports(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ name, code, refused, says string }{
 		{"an impl", "fn f(take xs: List[int]) -> int:\n    return stock.eat(xs)\n", "", ""},
 		{"an impl without a body", "fn f() -> bool:\n    ensure result\n    return stock.isSpace(' ')\n", "", ""},
@@ -110,6 +111,7 @@ func wants(t *testing.T, r *Result, code, says string) {
 
 // Where pub stands, and what it asks for.
 func TestWhereExportsStand(t *testing.T) {
+	t.Parallel()
 	const f = "fn f(n: int) -> int:\n    return n\n"
 	for _, c := range []struct{ name, spec, code, refused, says string }{
 		{"private", "private " + f, "", "syntax", "a name without pub is known to its module only"},
@@ -152,6 +154,7 @@ func TestWhereExportsStand(t *testing.T) {
 
 // An impl takes all that its promise lets a caller give it.
 func TestImplAdmitsWhatIsPromised(t *testing.T) {
+	t.Parallel()
 	const body = "    return 0\n"
 	for _, c := range []struct{ name, params, require, impl, refused string }{
 		{"the same type", "n: int", "", "n: int", ""},
@@ -181,6 +184,7 @@ func TestImplAdmitsWhatIsPromised(t *testing.T) {
 
 // The fields of an impl belong to its module, unless they have pub.
 func TestFieldsOfAnImpl(t *testing.T) {
+	t.Parallel()
 	files := map[string]string{
 		"lib/spec.sa": "type Pair(a: int, b: int)\n\nfn pair() -> Pair:\n    return Pair(1, 2)\n",
 		"lib/lib.sa":  "pub impl Pair:\n    pub a: int\n    b: int\n\npub impl pair() -> Pair:\n    return Pair(1, 2)\n\nfn sum(p: Pair) -> int:\n    require p.a == 1 and p.b == 2\n    return p.a + p.b\n",
@@ -192,6 +196,7 @@ func TestFieldsOfAnImpl(t *testing.T) {
 }
 
 func TestDocListsExports(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	for name, text := range map[string]string{
 		"spec.sa": "use lib\n\npub fn both() -> int:\n    return lib.twice(1)\n",

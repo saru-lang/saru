@@ -11,6 +11,7 @@ import (
 
 // [spec: building/leaves-out-optimizations]
 func TestBuildWithoutOptimizations(t *testing.T) {
+	t.Parallel()
 	target := tested(t)
 	dir := write(t, load(t, "../../examples/basics"))
 	exe := filepath.Join(t.TempDir(), "sort")
@@ -46,6 +47,7 @@ func TestBuildWithoutOptimizations(t *testing.T) {
 //
 // [spec: building/optimizations-keep-the-meaning]
 func TestConstantsJoinedWithoutRenumber(t *testing.T) {
+	t.Parallel()
 	const code = `type Point(x: int, y: int, on: bool)
 type Shape = Dot | Line(a: int, b: int) | Box(p: Point, n: int) | Many(of: List[int])
 fn at(xs: List[int], i: int) -> int:

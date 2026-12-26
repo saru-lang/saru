@@ -64,6 +64,7 @@ impl new() -> Store:
 // A promise that is proved and says nothing is refused, and one that says so in
 // spec.sa where people read it is not.
 func TestPromisesThatSayNothing(t *testing.T) {
+	t.Parallel()
 	spec := func(fields string) string { return strings.Replace(store, "%s", fields, 1) }
 	code := func(fields, means, first string) string {
 		return "impl Store:\n" + fields + strings.Replace(strings.Replace(forgetful, "%s", means, 1), "%s", first, 1)
@@ -115,6 +116,7 @@ func TestPromisesThatSayNothing(t *testing.T) {
 // A function that may return, but waits in a loop that nothing shows to end, is
 // right and is pointed out.
 func TestWaitsArePointedOut(t *testing.T) {
+	t.Parallel()
 	r := check(t, map[string]string{
 		"spec.sa": "fn answer() -> int:\n    ensure result == 42\n\nfn other() -> int:\n    ensure result == 1\n",
 		"a.sa":    "use std.time\n\nimpl answer() -> int:\n    return slowly()\n\nfn slowly() -> int:\n    ensure result == 42\n    while true:\n        woke = time.sleep(1000)\n        if woke is Err:\n            return 42\n\nimpl other() -> int:\n    return 1\n",

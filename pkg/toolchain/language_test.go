@@ -9,6 +9,7 @@ import (
 
 // The programs in skills/saru are proved as they stand there.
 func TestLanguageExamples(t *testing.T) {
+	t.Parallel()
 	var text []byte
 	for _, name := range []string{"SKILL.md", "references/types.md", "references/coroutines.md"} {
 		b, err := os.ReadFile("../../skills/saru/" + name)
@@ -65,6 +66,7 @@ fn count(inbox: Receiver[int]) -> int:
 // speak of whole numbers without bound and of functions that never run, so the
 // program could not even be built if they were part of it.
 func TestCasesOfAProof(t *testing.T) {
+	t.Parallel()
 	const spec = `
 const big = 0xffffffffffffffffffffffff
 
@@ -123,6 +125,7 @@ impl wrong(k: int) -> int:
 // TestMeaningForAnInterface has a type that is stored in another way than its
 // promises describe, and that tells an interface what its values mean.
 func TestMeaningForAnInterface(t *testing.T) {
+	t.Parallel()
 	const spec = `
 interface Number:
     ghost fn value(self) -> int
@@ -247,6 +250,7 @@ impl fine() -> bool:
 
 // Part of a constant text is used where it stands.
 func TestPartsOfConstants(t *testing.T) {
+	t.Parallel()
 	exe := program(t, `use std.strings
 
 impl part(i: int) -> Bytes:

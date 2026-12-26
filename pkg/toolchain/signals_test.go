@@ -107,6 +107,7 @@ impl f(n: int) -> int:
 `
 
 func TestSignals(t *testing.T) {
+	t.Parallel()
 	exe := program(t, signals, "fn f(n: int) -> int:\n    ensure true\n", "f")
 	if out, err := output(t, exe, "0"); err != nil || strings.TrimSpace(out) != "0" {
 		t.Fatalf("check %s fails, %v", out, err)

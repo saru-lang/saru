@@ -146,6 +146,7 @@ fn begins() -> int:
 // A window tells of the keys, the mouse, its size and the button that closes it,
 // and only main can have one.
 func TestWindows(t *testing.T) {
+	t.Parallel()
 	if tested(t) != MacOS {
 		t.Skip("there are windows on macOS alone")
 	}

@@ -10,6 +10,7 @@ import (
 // Bytes of a number that lie side by side are stored in one go, in either
 // order, and nothing else is.
 func TestBytesStoredTogether(t *testing.T) {
+	t.Parallel()
 	exe := program(t, `impl f(n: int) -> Bytes:
     x: u64 = n
     y: u64 = x * 0x9e3779b97f4a7c15 % 0x10000000000000000

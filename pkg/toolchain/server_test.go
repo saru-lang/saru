@@ -352,6 +352,7 @@ func TestServer(t *testing.T) {
 
 // The example counts every vote of many clients once.
 func TestPoll(t *testing.T) {
+	t.Parallel()
 	prog, d := frontend.Load(&frontend.Package{Files: load(t, "../../examples/poll")}, std.Module)
 	if d != nil {
 		t.Fatal(d)

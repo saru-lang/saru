@@ -22,6 +22,17 @@ func tested(t *testing.T) string {
 	return Host()
 }
 
+// targets lists the systems that a test makes programs for. Most of the time of these
+// tests goes into that, so on a machine where somebody waits it is only the one whose
+// programs run there. CI makes them for all.
+func targets(t *testing.T) []string {
+	t.Helper()
+	if os.Getenv("CI") != "" {
+		return Targets
+	}
+	return []string{tested(t)}
+}
+
 // hosted skips a test where no target is the machine at hand.
 func hosted(t *testing.T) {
 	t.Helper()

@@ -125,6 +125,7 @@ impl run(s: Bytes) -> int:
 // Numbers of several words, whose carries the compiler leaves to the processor
 // where it can.
 func TestCarriesOfWords(t *testing.T) {
+	t.Parallel()
 	dir := write(t, map[string]string{"spec.sa": "fn run(s: Bytes) -> int:\n    ensure true\n", "run.sa": carriesCode})
 	r := rand.New(rand.NewSource(3))
 	var s []byte

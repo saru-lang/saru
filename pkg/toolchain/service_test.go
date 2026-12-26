@@ -254,7 +254,6 @@ func TestServiceSpeaksHTTP(t *testing.T) {
 // A server that is killed at any moment, and whose log may end in half a
 // record, has after a restart all that it ever answered.
 func TestServiceSurvivesCrashes(t *testing.T) {
-	t.Parallel()
 	s := serveShop(t)
 	r := rand.New(rand.NewSource(3))
 	money, left := 1000000, 1000000

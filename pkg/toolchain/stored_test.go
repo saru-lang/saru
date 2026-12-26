@@ -56,6 +56,7 @@ impl number(s: Small) -> int:
 // What a type in spec.sa says always holds is proved of what the struct stands
 // for, whatever its fields are.
 func TestAlwaysHoldsHoweverItIsStored(t *testing.T) {
+	t.Parallel()
 	for _, d := range check(t, map[string]string{"spec.sa": small, "x.sa": digits}).Diagnostics {
 		t.Errorf("%s\n goal %s", d, d.Goal)
 	}
@@ -157,6 +158,7 @@ impl asked(a: Option[Small]) -> int:
 // A promise can speak of an Option, a Result or the like that holds such a
 // value, and then speaks of what the value stands for.
 func TestStoredValuesInOthers(t *testing.T) {
+	t.Parallel()
 	for _, d := range check(t, map[string]string{"spec.sa": carried, "x.sa": carriedCode}).Diagnostics {
 		t.Errorf("%s\n goal %s", d, d.Goal)
 	}

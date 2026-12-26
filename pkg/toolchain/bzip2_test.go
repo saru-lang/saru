@@ -35,6 +35,7 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestBzip2(t *testing.T) {
+	t.Parallel()
 	tool, err := exec.LookPath("bzip2")
 	if err != nil {
 		t.Skip("there is no bzip2 to make files with")
