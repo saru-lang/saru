@@ -693,7 +693,7 @@ func (c *checker) delivers(d *typeDecl, of *interfaceDecl) {
 	}
 	for _, f := range of.defs {
 		owner := d.Name
-		if b := builtinTypes[owner]; b != nil && owner != listWord {
+		if b := builtinTypes[owner]; b != nil {
 			owner = methodsOf(b.Logic(), false)
 		}
 		if c.defs[d.mod.full(owner+"."+f.Name)] == nil {

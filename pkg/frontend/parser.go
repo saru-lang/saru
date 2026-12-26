@@ -1251,7 +1251,7 @@ func (p *parser) function() *fnDecl {
 		f.Name = p.path().text
 		callable(f.Pos, f.Name)
 	}
-	lent := p.src.std() && p.spec && self == nil && f.Name != "" && (p.is(".") || strings.HasPrefix(f.Name, listWord+".") || strings.HasPrefix(f.Name, optionType+"."))
+	lent := p.src.std() && p.spec && self == nil && (p.is(".") || strings.HasPrefix(f.Name, listWord+".") || strings.HasPrefix(f.Name, optionType+"."))
 	if lent {
 		if p.accept(".") {
 			f.Name += "." + p.name().text
