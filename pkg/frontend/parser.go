@@ -33,9 +33,8 @@ type parser struct {
 	// brief lets a method of a type in spec.sa be its first line alone, for an
 	// interface that the type implements promises the rest.
 	brief bool
-	// steps holds, for each loop around the statement at hand, what makes the
-	// last statement of a round, if there is one that a continue has to run.
-	steps []func() *core.Stmt
+	// beside lets the block at hand stand behind its colon, on the same line.
+	beside bool
 	// tries counts the tries that were read in a function.
 	tries int
 	// col is where the lines of the block at hand start.
@@ -288,6 +287,18 @@ const indent = 4
 func (p *parser) block(of int, item func()) {
 	p.expect(":")
 	first := p.peek()
+	if !first.newline && p.beside {
+		p.beside = false
+		if t := first.text; first.kind == 'n' && slices.Contains([]string{"if", "match", "while", "for"}, t) {
+			core.Fail(first.pos, "syntax", "%s has a block of its own, so it starts on a line of its own", t)
+		}
+		p.out.line(p.at, of/indent+1)
+		p.out.short(p.at)
+		item()
+		p.ends()
+		return
+	}
+	p.beside = false
 	if !first.newline {
 		core.Fail(first.pos, "syntax", "what follows a colon starts on a line of its own")
 	}
@@ -1151,6 +1162,9 @@ func renamed(e *core.Expr, from, to string) *core.Expr {
 		if a.Result != nil {
 			renamed(a.Result, from, to)
 		}
+		if a.Guard != nil {
+			renamed(a.Guard, from, to)
+		}
 	}
 	return e
 }
@@ -1203,7 +1217,7 @@ func pure(b []*core.Stmt) *core.Expr {
 			if r == nil {
 				return nil
 			}
-			e.Arms = append(e.Arms, &core.Arm{Pos: a.Pos, Name: a.Name, Binds: a.Binds, Result: r})
+			e.Arms = append(e.Arms, &core.Arm{Pos: a.Pos, Name: a.Name, Binds: a.Binds, Result: r, Pattern: a.Pattern, Guard: a.Guard})
 		}
 		return e
 	}
@@ -1238,7 +1252,7 @@ func spoken(b []*core.Stmt, name string) *core.Expr {
 			return at
 		}
 		for _, a := range s.Arms {
-			if at := spoken(a.Body, name); at != nil && !slices.Contains(a.Binds, name) {
+			if at := cmp.Or(mention(a.Guard, name), spoken(a.Body, name)); at != nil && !slices.Contains(a.Binds, name) {
 				return at
 			}
 		}
@@ -1268,7 +1282,7 @@ func mention(e *core.Expr, name string) *core.Expr {
 		}
 	}
 	for _, a := range e.Arms {
-		if at := mention(a.Result, name); at != nil && !slices.Contains(a.Binds, name) {
+		if at := cmp.Or(mention(a.Guard, name), mention(a.Result, name)); at != nil && !slices.Contains(a.Binds, name) {
 			return at
 		}
 	}
@@ -1290,20 +1304,6 @@ func ends(b []*core.Stmt) bool {
 		return !slices.ContainsFunc(s.Arms, func(a *core.Arm) bool { return !ends(a.Body) })
 	}
 	return false
-}
-
-func (p *parser) pattern() (a *core.Arm, names []token) {
-	n := p.path()
-	p.valued(n)
-	a = &core.Arm{Pos: n.pos, Name: n.text}
-	if p.is("(") {
-		p.list("(", ")", func() {
-			n := p.fresh()
-			names = append(names, n)
-			a.Binds = append(a.Binds, n.text)
-		})
-	}
-	return a, names
 }
 
 // scope reads statements whose names are gone after them.
@@ -1367,13 +1367,10 @@ func (p *parser) stmt() []*core.Stmt {
 		s.Kind = core.Break
 	case p.accept("continue"):
 		s.Kind = core.Continue
-		if n := len(p.steps); n > 0 && p.steps[n-1] != nil {
-			one = []*core.Stmt{p.steps[n-1](), s}
-		}
 	case p.accept("return"):
 		s.Kind = core.Return
 		if !p.peek().newline {
-			s.Expr = p.expr()
+			s.Expr = p.chosen(t.col)
 		}
 	case p.accept("if") || p.accept("elif"):
 		s.Kind, s.Expr = core.If, p.expr()
@@ -1388,15 +1385,10 @@ func (p *parser) stmt() []*core.Stmt {
 		}
 	case p.accept("match"):
 		s.Kind, s.Take, s.Expr = core.Match, p.accept("take"), p.expr()
-		p.block(t.col, func() {
-			at := p.expect("case")
-			a, names := p.pattern()
-			a.Body = p.scope(at.col, names...)
-			s.Arms = append(s.Arms, a)
-		})
+		p.arms(t.col, func(a *core.Arm, of int) { a.Body = p.scope(of) }, &s.Arms)
 	case p.accept("while"):
 		s.Kind, s.Expr = core.While, p.expr()
-		p.loop(s, t.col, nil)
+		p.loop(s, t.col)
 	case p.accept("for"):
 		return p.counted(s, t.col)
 	default:
@@ -1423,7 +1415,7 @@ func (p *parser) stmt() []*core.Stmt {
 			if !p.accept(text) {
 				continue
 			}
-			s.Kind, s.Place, s.Expr = core.Assign, e, p.expr()
+			s.Kind, s.Place, s.Expr = core.Assign, e, p.chosen(t.col)
 			if text != "=" {
 				s.Expr = node(k, op.pos, duplicate(e), s.Expr)
 				// To add to a variable is not to look at it.
@@ -1444,6 +1436,7 @@ func (p *parser) stmt() []*core.Stmt {
 // binding reads "name = value", which gives a variable a new value if the name
 // was declared with mut, and names the value otherwise.
 func (p *parser) binding(s *core.Stmt) {
+	at := p.peek()
 	mut := p.accept("mut")
 	n := p.fresh()
 	known := p.bound(n.text)
@@ -1460,9 +1453,9 @@ func (p *parser) binding(s *core.Stmt) {
 		if mut || p.ghost {
 			core.Fail(n.pos, "syntax", "%s stands for a value of code that nothing reads", unwanted)
 		}
-		s.Kind, s.Name, s.Type, s.Expr = core.Let, p.aside(), t, p.expr()
+		s.Kind, s.Name, s.Type, s.Expr = core.Let, p.aside(), t, p.chosen(at.col)
 	case known == nil:
-		s.Kind, s.Mut, s.Name, s.Type, s.Expr = core.Let, mut, n.text, t, p.expr()
+		s.Kind, s.Mut, s.Name, s.Type, s.Expr = core.Let, mut, n.text, t, p.chosen(at.col)
 		p.know(n, mut)
 	case mut || t != nil:
 		core.Fail(n.pos, "duplicate", "%s is already in scope", n.text)
@@ -1471,19 +1464,17 @@ func (p *parser) binding(s *core.Stmt) {
 	default:
 		s.Kind, s.Place = core.Assign, node(core.Var, n.pos)
 		s.Place.Name = n.text
-		s.Expr = p.expr()
+		s.Expr = p.chosen(at.col)
 	}
 }
 
-// loop reads the block of a loop, which starts with what stays true. The step,
-// if there is one, is what every round ends with, also when it ends early.
-func (p *parser) loop(s *core.Stmt, of int, step func() *core.Stmt, known ...token) {
+// loop reads the block of a loop, which starts with what stays true.
+func (p *parser) loop(s *core.Stmt, of int, known ...token) {
 	p.enter()
 	for _, n := range known {
 		p.know(n, false)
 	}
 	s.Then = []*core.Stmt{}
-	p.steps = append(p.steps, step)
 	p.block(of, func() {
 		switch t := p.peek(); {
 		case p.accept("invariant") || p.accept("decreases"):
@@ -1499,7 +1490,6 @@ func (p *parser) loop(s *core.Stmt, of int, step func() *core.Stmt, known ...tok
 			s.Then = append(s.Then, p.stmt()...)
 		}
 	})
-	p.steps = p.steps[:len(p.steps)-1]
 	s.Then = p.tried(s.Then)
 	p.leave()
 }
@@ -1507,9 +1497,14 @@ func (p *parser) loop(s *core.Stmt, of int, step func() *core.Stmt, known ...tok
 // counted rewrites a for loop over numbers as a while loop that knows its own bounds.
 func (p *parser) counted(s *core.Stmt, of int) []*core.Stmt {
 	i := p.fresh()
+	if p.accept(",") {
+		x := p.fresh()
+		p.expect("in")
+		return p.over(s, of, i, x)
+	}
 	p.expect("in")
 	if !p.accept("range") {
-		return p.heard(s, of, i)
+		return p.over(s, of, i)
 	}
 	known := i
 	if i.text == unwanted {
@@ -1539,12 +1534,12 @@ func (p *parser) counted(s *core.Stmt, of int) []*core.Stmt {
 		return &core.Stmt{Kind: core.Assign, Pos: i.pos, Place: v(i.text),
 			Expr: node(core.Add, i.pos, v(i.text), number(i.pos, 1))}
 	}
-	p.loop(s, of, step, known)
+	p.loop(s, of, known)
 	if s.Decreases != nil {
 		core.Fail(s.Pos, "syntax", "a for loop always ends, so it takes no decreases line")
 	}
 	s.Decreases = []*core.Expr{node(core.Sub, i.pos, v(end), v(i.text))}
-	s.Then = append(s.Then, step())
+	s.Then = stepped(s.Then, step)
 	let := func(name string, mut bool, e *core.Expr) *core.Stmt {
 		return &core.Stmt{Kind: core.Let, Pos: i.pos, Name: name, Mut: mut, Type: kind(core.I64), Expr: e}
 	}

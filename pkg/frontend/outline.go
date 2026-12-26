@@ -24,6 +24,9 @@ type Outline struct {
 	// Chains has what operators join, by the first word and the one after the
 	// last.
 	Chains map[[2]int]*Chain
+	// Beside has the words that begin a block of one line, which may stand
+	// behind the colon.
+	Beside map[int]bool
 	// Tree tells what the file means, whatever the order of its declarations.
 	Tree []string
 
@@ -34,7 +37,7 @@ type Outline struct {
 // Word is a word or a sign of a file.
 type Word struct {
 	Text string // as it is written
-	Kind byte   // 'n' name, 'd' number, 'f' float, 's' symbol, 't' text, 'c' character, 'e' end
+	Kind byte   // 'n' name, 'd' number, 'f' float, 's' symbol, 't' text, 'w' text with values, 'c' character, 'e' end
 	Pos  core.Pos
 	// Tight says that no space goes ahead of it, and Apart that an opening
 	// bracket begins an expression, and calls and picks nothing.
@@ -65,7 +68,7 @@ type Chain struct {
 // Sketch reads a file for its outline. It only looks at the grammar.
 func Sketch(file, src string) (o *Outline, diag *core.Diagnostic) {
 	defer core.Catch(&diag)
-	o = &Outline{Lines: map[int]int{}, Brackets: map[int]*Bracket{}, Chains: map[[2]int]*Chain{}}
+	o = &Outline{Lines: map[int]int{}, Brackets: map[int]*Bracket{}, Chains: map[[2]int]*Chain{}, Beside: map[int]bool{}}
 	toks := scan(file, src, func(c Comment) { o.Comments = append(o.Comments, c) })
 	for _, t := range toks {
 		o.Words = append(o.Words, Word{Text: t.raw, Kind: t.kind, Pos: t.pos})
@@ -82,6 +85,12 @@ func Sketch(file, src string) (o *Outline, diag *core.Diagnostic) {
 func (o *Outline) line(at, depth int) {
 	if o != nil {
 		o.Lines[at] = depth
+	}
+}
+
+func (o *Outline) short(at int) {
+	if o != nil {
+		o.Beside[at] = true
 	}
 }
 

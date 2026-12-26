@@ -31,6 +31,17 @@ func (c *compiler) Label(name string) {
 	c.asm.Label(name)
 }
 
+// Bl and Blr run code that compares for itself.
+func (c *compiler) Bl(name string) {
+	c.tested = nil
+	c.asm.Bl(name)
+}
+
+func (c *compiler) Blr(r reg) {
+	c.tested = nil
+	c.asm.Blr(r)
+}
+
 // v13 to v15 hold floats that have no register while they are used, and those
 // from firstPin on may be taken by constants.
 const firstPin = 16

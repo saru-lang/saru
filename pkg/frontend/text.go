@@ -1,0 +1,209 @@
+package frontend
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/saru-lang/saru/pkg/core"
+)
+
+// A text such as f"order {id} costs {total}" holds values where it is written.
+// It means what is joined from its parts, in promises and in code.
+
+// formatUse stands for the module that writes numbers.
+const (
+	formatUse  = "\""
+	formatPath = "std/strconv"
+)
+
+// formatted finds the end of a text with values that begins at i with a quote.
+// Within a value there can be texts and brackets.
+func formatted(pos core.Pos, src string, i int) int {
+	depth := 0
+	for i++; i < len(src) && src[i] != '\n'; i++ {
+		switch c := src[i]; {
+		case depth == 0 && c == '"':
+			return i + 1
+		case depth == 0 && c == '\\':
+			i++
+		case depth == 0 && (c == '{' || c == '}') && i+1 < len(src) && src[i+1] == c:
+			i++
+		case c == '{':
+			depth++
+		case c == '}' && depth > 0:
+			depth--
+		case depth > 0 && (c == '"' || c == '\''):
+			_, end := quoted(pos, src, i)
+			i = end - 1
+		}
+	}
+	core.Fail(pos, "syntax", "the text is not closed")
+	return 0
+}
+
+// format reads the parts of a text with values.
+func (p *parser) format(t token) *core.Expr {
+	p.src.uses[formatUse] = token{text: formatPath, pos: t.pos}
+	e, s := node(core.Format, t.pos), t.text
+	for from := 0; from < len(s); {
+		at := from
+		var plain strings.Builder
+		for ; at < len(s); at++ {
+			c := s[at]
+			if c == '{' || c == '}' {
+				if at+1 < len(s) && s[at+1] == c {
+					at++
+				} else if c == '{' {
+					break
+				} else {
+					core.Fail(p.inText(t, at), "syntax", "write }} for a bracket that ends no value")
+				}
+			}
+			if plain.WriteByte(s[at]); c == '\\' {
+				at++
+				plain.WriteByte(s[at])
+			}
+		}
+		if plain.Len() > 0 {
+			x := node(core.Text, t.pos)
+			x.Name, _ = quoted(t.pos, "\""+plain.String()+"\"", 0)
+			e.Args = append(e.Args, x)
+		}
+		if at == len(s) {
+			break
+		}
+		end := closing(t.pos, s, at)
+		e.Args = append(e.Args, p.valueIn(p.inText(t, at+1), s[at+1:end]))
+		from = end + 1
+	}
+	return e
+}
+
+// inText gives the place of a byte of a text.
+func (p *parser) inText(t token, at int) core.Pos {
+	pos := t.pos
+	pos.Col += len("f\"") + at
+	return pos
+}
+
+// closing finds the bracket that ends the value which begins at i.
+func closing(pos core.Pos, s string, i int) int {
+	depth := 0
+	for ; i < len(s); i++ {
+		switch s[i] {
+		case '{':
+			depth++
+		case '}':
+			if depth--; depth == 0 {
+				return i
+			}
+		case '"', '\'':
+			_, end := quoted(pos, s, i)
+			i = end - 1
+		}
+	}
+	core.Fail(pos, "syntax", "a value in the text is not closed")
+	return 0
+}
+
+// valueIn reads an expression that stands within a text.
+func (p *parser) valueIn(pos core.Pos, src string) *core.Expr {
+	toks := lex(pos.File, src)
+	for i := range toks {
+		if toks[i].pos.Line > 1 {
+			core.Fail(pos, "syntax", "a value in a text stands on one line")
+		}
+		toks[i].pos.Line = pos.Line
+		toks[i].pos.Col += pos.Col - 1
+		toks[i].newline = false
+	}
+	defer func(toks []token, at int, out *Outline, choosing bool) {
+		p.toks, p.at, p.out, p.choosing = toks, at, out, choosing
+	}(p.toks, p.at, p.out, p.choosing)
+	p.toks, p.at, p.out, p.choosing = toks, 0, nil, false
+	if p.peek().kind == 'e' {
+		core.Fail(pos, "syntax", "there is no value between the brackets; write {{ for a bracket")
+	}
+	e := p.expr()
+	if t := p.peek(); t.kind != 'e' {
+		core.Fail(t.pos, "syntax", "expected the end of the value, found %q", t.text)
+	}
+	return e
+}
+
+// writes gives a call of a function of std.strconv.
+func writes(name string, pos core.Pos, args ...*core.Expr) *core.Expr {
+	of := node(core.Var, pos)
+	of.Name = formatUse
+	e := node(core.Method, pos, append([]*core.Expr{of}, args...)...)
+	e.Name = name
+	return e
+}
+
+// numbered says that a value in a text is a number, and refuses what is no text
+// either.
+func (c *checker) numbered(e *core.Expr, machine bool) bool {
+	t, bad := c.attempt(duplicate(e), machine)
+	if bad != nil {
+		panic(bad)
+	}
+	switch t = seenAs(t); {
+	case t.IsInt():
+		return true
+	case t.IsSeq() && t.Elem.IsInt():
+		return false
+	case t.Kind == core.Float:
+		core.Fail(e.Pos, "type", "a float can be written in several ways; choose one, as in {strconv.formatFixed(x, 2)}")
+	}
+	core.Fail(e.Pos, "type", "a text takes numbers and texts, and this is %s", t)
+	return false
+}
+
+// joined says what a text with values means.
+func (c *checker) joined(e *core.Expr) *core.Expr {
+	out := node(core.Text, e.Pos)
+	for i, a := range e.Args {
+		if a.Kind != core.Text && c.numbered(a, false) {
+			a = writes("intText", a.Pos, a)
+		}
+		if i == 0 {
+			out = a
+			continue
+		}
+		out = node(core.Add, e.Pos, out, a)
+	}
+	return out
+}
+
+// written makes the text, ahead of the statement that uses it.
+func (c *checker) written(e *core.Expr) *core.Expr {
+	empty := node(core.ListOf, e.Pos)
+	empty.Type = ownBytes
+	made := c.byID(c.hoist(empty).Name)
+	kept := fmt.Sprintf(".held%d", c.taken[".held"])
+	made.mut = true
+	defer func() { made.mut = false }()
+	name := func(k core.Kind) *core.Expr {
+		v := node(core.Var, e.Pos)
+		v.Name = kept
+		if k == core.Var {
+			return v
+		}
+		b := node(core.Borrow, e.Pos, v)
+		b.Mut = true
+		return b
+	}
+	for _, a := range e.Args {
+		var add *core.Expr
+		if a.Kind != core.Text && c.numbered(a, true) {
+			add = writes("appendInt", a.Pos, name(core.Borrow), a)
+		} else {
+			add = node(core.Method, a.Pos, name(core.Var), a)
+			add.Name = "append"
+		}
+		s := &core.Stmt{Kind: core.Do, Pos: a.Pos, Expr: add}
+		c.stmt(s)
+		c.hoisted = append(c.hoisted, s)
+	}
+	return c.value(name(core.Var), ownBytes)
+}

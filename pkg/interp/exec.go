@@ -105,6 +105,10 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 		}
 		return m.call(f, args)
 	}
+	switch e.Kind {
+	case core.All, core.Any, core.Each:
+		return m.goesOver(e, at)
+	}
 	if e.Kind == core.Spread {
 		out := &Value{Kind: core.List}
 		n := m.run(e.Args[1], at).I
@@ -135,6 +139,41 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 		fail(e.Pos, "%s overflow", e.Type.Shown())
 	}
 	return v
+}
+
+// goesOver runs all, any and a list made with for.
+func (m *machine) goesOver(e *core.Expr, at scope) *Value {
+	out := &Value{Kind: core.List}
+	last := e.Args[len(e.Args)-1]
+	// round says whether to stop.
+	round := func(x *Value) bool {
+		m.tick()
+		at[e.Name] = x
+		if e.Kind != core.Each {
+			return m.run(last, at).B == (e.Kind == core.Any)
+		}
+		if !e.Filters() || m.run(e.Args[len(e.Args)-2], at).B {
+			out.Parts = append(out.Parts, m.run(last, at))
+		}
+		return false
+	}
+	stopped := false
+	if e.Args[0].Type.IsSeq() {
+		for _, x := range m.run(e.Args[0], at).Parts {
+			if stopped = round(x); stopped {
+				break
+			}
+		}
+	} else {
+		to := m.run(e.Args[1], at).I
+		for i := m.run(e.Args[0], at).I; i.Cmp(to) < 0 && !stopped; i = new(big.Int).Add(i, big.NewInt(1)) {
+			stopped = round(number(i))
+		}
+	}
+	if e.Kind == core.Each {
+		return out
+	}
+	return BoolValue(stopped == (e.Kind == core.Any))
 }
 
 func (m *machine) builtin(e *core.Expr, at scope) *Value {
@@ -221,7 +260,10 @@ func (m *machine) block(b []*core.Stmt, at scope) (*Value, flow) {
 		}
 		switch s.Kind {
 		case core.Let:
-			v := *m.run(s.Expr, at)
+			v := Value{}
+			if !s.Later {
+				v = *m.run(s.Expr, at)
+			}
 			at[s.Name] = &v
 		case core.Assign:
 			v := *m.run(s.Expr, at)

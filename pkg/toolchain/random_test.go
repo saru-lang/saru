@@ -343,7 +343,8 @@ func readAll(code string) string {
 		name := regexp.MustCompile(`^\w+`).FindString(line[col:])
 		start := strings.TrimLeft(line, " ")
 		if strings.HasPrefix(start, "for ") || strings.HasPrefix(start, "case ") || strings.HasSuffix(line, ".pop()") {
-			lines[at] = line[:col] + "_" + line[col+len(name):]
+			// Each side of a | has the name.
+			lines[at] = line[:col] + regexp.MustCompile(`\b`+name+`\b`).ReplaceAllString(line[col:], "_")
 		} else {
 			lines = slices.Insert(lines, at+1, line[:len(line)-len(start)]+"_ = "+name+" == "+name)
 		}
@@ -677,7 +678,25 @@ func (g *random) loop(depth int) {
 			break
 		}
 		v.in = list.name
-		g.line(depth, "for "+i+" in range(len("+list.name+")):")
+		if g.Intn(2) == 0 {
+			g.line(depth, "for "+i+" in range(len("+list.name+")):")
+			break
+		}
+		// The list cannot change while a loop goes over it.
+		vars := g.vars
+		defer func() { g.vars = vars }()
+		g.vars = nil
+		for _, w := range vars {
+			w.mutable = w.mutable && w.name != list.name
+			g.vars = append(g.vars, w)
+		}
+		x := variable{name: g.fresh(), kind: "int", low: -randomMost, high: randomMost}
+		if list.kind == "Bytes" {
+			x.low, x.high = 0, 255
+		}
+		g.vars = append(g.vars, x)
+		known++
+		g.line(depth, "for "+i+", "+x.name+" in "+list.name+":")
 	}
 	g.vars = append(g.vars, v)
 	g.budget++
@@ -693,14 +712,23 @@ func (g *random) match(depth int, s variable) {
 	g.line(depth, "match "+s.name+":")
 	// What is matched cannot change while its parts have names.
 	vars := g.vars
-	for _, c := range []struct {
+	type one struct {
 		head string
 		has  []variable
-	}{
+	}
+	list := []one{
 		{"Dot", nil},
-		{"Line(" + a + ", " + b + ")", []variable{number(a), number(b)}},
-		{"Box(" + a + ", " + b + ")", []variable{{name: a, kind: "Point"}, number(b)}},
-	} {
+		{fmt.Sprintf("Line(%d | %d, _)", g.Intn(3), 3+g.Intn(3)), nil},
+		{"Line(" + a + ", " + b + ") if " + a + " < " + b, []variable{number(a), number(b)}},
+		{"Box(Point(" + a + ", _, true), " + b + ")", []variable{number(a), number(b)}},
+	}
+	if g.Intn(2) == 0 {
+		list = append(list, one{"Line(_, " + a + ") | Box(_, " + a + ")", []variable{number(a)}})
+	} else {
+		list = append(list, one{"Line(" + a + ", " + b + ")", []variable{number(a), number(b)}},
+			one{"Box(" + a + ", " + b + ")", []variable{{name: a, kind: "Point"}, number(b)}})
+	}
+	for _, c := range list {
 		if g.Intn(4) == 0 {
 			continue
 		}

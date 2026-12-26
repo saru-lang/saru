@@ -34,6 +34,8 @@ type binding struct {
 	frozen bool
 	// owned says that a slice parameter was declared as a sequence.
 	owned bool
+	// later is the statement that names a value which a match after it gives.
+	later *core.Stmt
 }
 
 // declared is the type the program text gives a variable.
@@ -95,6 +97,9 @@ type checker struct {
 	called []string
 	// judged says that the expression is part of a specification.
 	judged bool
+	// copies says that the expression is one of code, where a copy means what it
+	// is a copy of.
+	copies bool
 	// before says that the expression speaks of the start of a call.
 	before bool
 	// proof says that the statements being checked are steps of a proof.
@@ -771,7 +776,11 @@ func (c *checker) block(b []*core.Stmt) []*core.Stmt {
 	held := c.hoisted
 	var pos core.Pos
 	var out []*core.Stmt
-	for _, s := range b {
+	for i := 0; i < len(b); i++ {
+		if !c.proof && chooses(b[i]) {
+			b = slices.Concat(b[:i], split(b[i]), b[i+1:])
+		}
+		s := b[i]
 		if c.done {
 			core.Fail(s.Pos, "unreachable", "this statement can never run")
 		}
@@ -937,11 +946,23 @@ func (c *checker) stmt(s *core.Stmt) {
 	if c.proof && (s.Kind == core.Let || s.Kind == core.Do) {
 		s.Ghost = true
 	}
-	if c.proof && (s.Kind == core.While || s.Kind == core.Block || s.Kind == core.Assign && !s.Ghost || s.Kind == core.Break || s.Kind == core.Continue) {
+	if c.proof && (s.Kind == core.While || s.Kind == core.For || s.Kind == core.Block || s.Kind == core.Assign && !s.Ghost || s.Kind == core.Break || s.Kind == core.Continue) {
 		core.Fail(s.Pos, "ghost", "a proof holds only names for values, calls of proofs, assert, if and match")
+	}
+	if s.Kind == core.Let && s.Alias {
+		c.aliased(s)
+		return
+	}
+	if s.Kind == core.Match && intricate(s.Arms) {
+		c.unfold(s)
+		return
 	}
 	switch s.Kind {
 	case core.Let:
+		if s.Later {
+			c.unsettled(s)
+			return
+		}
 		if s.Ghost {
 			if s.Type != nil {
 				s.Type = c.resolve(s.Pos, s.Type, false)
@@ -957,7 +978,9 @@ func (c *checker) stmt(s *core.Stmt) {
 			if s.Type != nil {
 				s.Type = c.resolve(s.Pos, s.Type, true)
 			}
-			if s.Within {
+			if s.Shows {
+				s.Expr = c.shows(s.Expr)
+			} else if s.Within {
 				s.Expr = c.value(s.Expr, s.Type)
 			} else {
 				s.Expr = c.outermost(s.Expr, s.Type)
@@ -1022,6 +1045,8 @@ func (c *checker) stmt(s *core.Stmt) {
 		})
 	case core.While:
 		c.while(s)
+	case core.For:
+		c.loopOver(s)
 	case core.Match:
 		c.match(s)
 	case core.Break, core.Continue:
@@ -1035,7 +1060,7 @@ func (c *checker) stmt(s *core.Stmt) {
 		l := c.loops[len(c.loops)-1]
 		for _, n := range slices.Sorted(maps.Keys(l.start)) {
 			if !c.live[n] {
-				core.Fail(s.Pos, "moved", "%s was moved, and the code %s may need it", n, after)
+				core.Fail(s.Pos, "moved", "%s was moved, and the code %s may need it", plain(n), after)
 			}
 		}
 		for _, n := range slices.Sorted(maps.Keys(c.live)) {
@@ -1125,7 +1150,7 @@ func (c *checker) while(s *core.Stmt) {
 		s.Then = append(s.Then, c.release(s.Pos, extra)...)
 		for n := range start {
 			if !c.live[n] {
-				core.Fail(s.Pos, "moved", "%s is moved inside the loop, so the next iteration would not have it", n)
+				core.Fail(s.Pos, "moved", "%s is moved inside the loop, so the next iteration would not have it", plain(n))
 			}
 		}
 	}
@@ -1311,6 +1336,10 @@ func (c *checker) arms(pos core.Pos, t *core.Type, list *[]*core.Arm) *core.Type
 func (c *checker) assign(s *core.Stmt) {
 	if s.Place.Kind == core.Var {
 		b := c.lookup(s.Place)
+		if s.First {
+			c.first(s, b)
+			return
+		}
 		c.writable(s.Place, b)
 		s.Place.Name, s.Place.Type = b.id, b.typ
 		if b.typ.Kind == core.Slice && b.mode == core.MutRef {
@@ -1336,7 +1365,7 @@ func (c *checker) assign(s *core.Stmt) {
 func (c *checker) alive(e *core.Expr) {
 	if e.Kind == core.Var {
 		if b := c.byID(e.Name); b != nil && b.mode == core.Own && c.prog.Owns(b.typ) && !c.live[b.id] {
-			core.Fail(e.Pos, "moved", "%s is moved by the same statement", e.Name)
+			core.Fail(e.Pos, "moved", "%s is moved by the same statement", plain(e.Name))
 		}
 	}
 	for _, a := range e.Args {

@@ -129,7 +129,7 @@ func repeated(b []*core.Stmt) []*core.Stmt {
 		for _, a := range s.Arms {
 			arm := *a
 			arm.Binds = append([]string{}, a.Binds...)
-			arm.Body = repeated(a.Body)
+			arm.Body, arm.Guard = repeated(a.Body), duplicate(a.Guard)
 			c.Arms = append(c.Arms, &arm)
 		}
 		out[i] = &c
@@ -149,7 +149,7 @@ func duplicate(e *core.Expr) *core.Expr {
 	for i, a := range e.Arms {
 		arm := *a
 		arm.Binds = append([]string{}, a.Binds...)
-		arm.Result = duplicate(a.Result)
+		arm.Result, arm.Guard = duplicate(a.Result), duplicate(a.Guard)
 		c.Arms[i] = &arm
 	}
 	return &c
@@ -465,6 +465,8 @@ func (p *parser) primary() *core.Expr {
 		return number(t.pos, int64(t.text[0]))
 	case 't':
 		return named(core.Text, t.text)
+	case 'w':
+		return p.format(t)
 	case 'e':
 		core.Fail(t.pos, "syntax", "expected an expression, found the end of the file")
 	}
@@ -483,7 +485,7 @@ func (p *parser) primary() *core.Expr {
 			e := p.rounds(core.Spread, t.pos, p.expr())
 			p.expect("]")
 			p.out.close(p.at - 1)
-			if len(e.Args) != 3 || e.Index == filtered || e.Args[0].Kind != core.Num || e.Args[0].Num.Sign() != 0 {
+			if len(e.Args) != 3 || e.Index == core.Filtered || e.Args[0].Kind != core.Num || e.Args[0].Num.Sign() != 0 {
 				core.Fail(t.pos, "syntax", "write [parallel f(x, i) for i in range(n)]")
 			}
 			e.Args = []*core.Expr{e.Args[2], e.Args[1]}
@@ -626,7 +628,7 @@ func (p *parser) rounds(k core.Kind, pos core.Pos, body *core.Expr) *core.Expr {
 		case core.Any:
 			body = node(core.And, pos, c, body)
 		default:
-			e.Args, e.Index = append(e.Args, c), filtered
+			e.Args, e.Index = append(e.Args, c), core.Filtered
 		}
 	}
 	e.Args = append(e.Args, body)

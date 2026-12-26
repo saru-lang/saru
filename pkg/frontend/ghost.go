@@ -58,6 +58,9 @@ func (c *checker) within(name string, t *core.Type, run func(id string)) {
 }
 
 func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
+	for c.copies && e.Kind == core.Method && (e.Name == "own" || e.Name == "clone") && len(e.Args) == 1 {
+		e = e.Args[0]
+	}
 	c.named(e)
 	c.applied(e)
 	c.holds(e, want)
@@ -292,6 +295,9 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		})
 		e.Type = e.Args[1].Type
 	case core.Case:
+		if e.Move || intricate(e.Arms) {
+			return c.ghost(c.unfolded(e), want)
+		}
 		sub(0, nil)
 		decl := c.arms(e.Pos, e.Args[0].Type, &e.Arms)
 		for _, a := range e.Arms {
@@ -321,6 +327,8 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 			sub(len(e.Args)-1, boolean)
 		})
 		e.Type = boolean
+	case core.Format:
+		return c.meaning(c.joined(e), want)
 	case core.Try:
 		misplacedTry(e.Pos)
 	default:

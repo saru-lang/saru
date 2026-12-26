@@ -62,6 +62,9 @@ type tracker struct {
 	// that a match lets a variable stand for.
 	views map[string]sources
 	base  map[string]sources
+	// around has, for the lists that loops go over, the memory that the elements
+	// are in, as far as these do not look into it themselves.
+	around map[string]sources
 	// coroutines says what is lent to the coroutines in a variable.
 	coroutines map[string]sources
 	// ended says why a variable can no longer be used.
@@ -87,7 +90,7 @@ func borrows(prog *core.Program, calls map[string][]string) {
 		if f.Proof || f.Extern {
 			continue
 		}
-		t := &tracker{prog: prog, calls: calls, fn: f, views: map[string]sources{}, base: map[string]sources{}, coroutines: map[string]sources{}, ended: map[string]string{}}
+		t := &tracker{prog: prog, calls: calls, fn: f, views: map[string]sources{}, base: map[string]sources{}, coroutines: map[string]sources{}, ended: map[string]string{}, around: map[string]sources{}}
 		for _, p := range f.Params {
 			switch {
 			case p.Ghost:
@@ -244,6 +247,12 @@ func (t *tracker) held(e *core.Expr) sources {
 			out = maps.Clone(out)
 			delete(out, source{n, ""})
 		}
+		if around := t.around[n]; e.Kind != core.Var && len(around) > 0 {
+			out = maps.Clone(out)
+			for x := range around {
+				delete(out, x)
+			}
+		}
 		return out
 	case core.SliceOf, core.Borrow:
 		in := e.Args[0]
@@ -321,7 +330,17 @@ func (t *tracker) end(s sources, pos core.Pos, why string) {
 	}
 }
 
-func plain(name string) string { return strings.TrimLeft(strings.Split(name, "'")[0], "^") }
+// plain gives a variable the name that the program text has for it.
+func plain(name string) string {
+	name = strings.TrimLeft(strings.Split(name, "'")[0], "^")
+	if of, called, ok := strings.Cut(name, " "); ok && strings.HasPrefix(of, ".part") {
+		if called == unwanted {
+			return "this part"
+		}
+		return called
+	}
+	return name
+}
 
 func shown(s sources) string {
 	var names []string
@@ -335,6 +354,9 @@ func shown(s sources) string {
 func (t *tracker) walk(e *core.Expr) {
 	if e.Kind == core.Var {
 		if why, ok := t.ended[e.Name]; ok {
+			if strings.HasPrefix(e.Name, listed) {
+				core.Fail(e.Pos, "ended-view", "this loop goes over a list that %s; go over the indexes with range(len(...)) to change it meanwhile", why)
+			}
 			core.Fail(e.Pos, "ended-view", "%s looks into memory that %s", plain(e.Name), why)
 		}
 	}
@@ -538,8 +560,22 @@ func (t *tracker) stmt(s *core.Stmt, inner map[string]bool) bool {
 	delete(t.coroutines, starting)
 	switch s.Kind {
 	case core.Let:
-		t.walk(s.Expr)
-		t.views[s.Name] = t.held(s.Expr)
+		t.views[s.Name] = nil
+		if !s.Later {
+			t.walk(s.Expr)
+			t.views[s.Name] = t.held(s.Expr)
+		}
+		if e := s.Expr; strings.HasPrefix(s.Name, listed) && e.Kind == core.Var {
+			t.around[s.Name] = sources{{e.Name, ""}: true} // as for the elements of a parameter
+		} else if strings.HasPrefix(s.Name, listed) && (e.Kind == core.Borrow || e.Kind == core.SliceOf) {
+			in, around := t.held(e.Args[0]), sources{}
+			for x := range t.storage(e.Args[0]) {
+				if !in[x] {
+					around[x] = true
+				}
+			}
+			t.around[s.Name] = around
+		}
 		t.hold(s.Name)
 		delete(t.base, s.Name)
 		delete(t.ended, s.Name)
