@@ -59,6 +59,8 @@ func pressed(address string) error {
 	tr := &http.Transport{DisableKeepAlives: true}
 	defer tr.CloseIdleConnections()
 	c := http.Client{Transport: tr, Timeout: 20 * time.Second}
+	seen := time.AfterFunc(6*time.Second, func() { look(address) })
+	defer seen.Stop()
 	a, err := c.Get("http://" + address + "/a%20b?c=d&e")
 	if err != nil {
 		return err
@@ -69,6 +71,19 @@ func pressed(address string) error {
 		err = fmt.Errorf("%d %.100q", a.StatusCode, b)
 	}
 	return err
+}
+
+var looks atomic.Int64
+
+// look shows what a server is at that has not answered for long.
+func look(address string) {
+	if looks.Add(1) > 12 {
+		return
+	}
+	port := address[strings.Index(address, ":")+1:]
+	out, _ := exec.Command("bash", "-c", `echo "LOOK `+port+` at $(date +%T.%N) load $(cat /proc/loadavg)"; ss -tanoi "sport = :`+port+` or dport = :`+port+`" | grep -v TIME-WAIT | head -40
+for p in $(pgrep -f press`+port+`); do echo "process $p"; for t in /proc/$p/task/*; do echo "$(basename $t) $(grep State $t/status) $(cat $t/wchan) | $(cat $t/syscall) | $(grep ctxt $t/status | tr '\n' ' ')"; done; ls -l /proc/$p/fd | tail -n +2 | awk '{print $9,$10,$11}' | head -30 | tr '\n' ';'; for f in /proc/$p/fdinfo/*; do grep -H tfd $f; done | head -30; grep -m3 -E 'r-xp|rw-p' /proc/$p/maps; done`).CombinedOutput()
+	fmt.Printf("%s\n", out)
 }
 
 func span() time.Duration {
