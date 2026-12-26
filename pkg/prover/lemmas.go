@@ -86,11 +86,6 @@ func (s *search) lemmaRound() (bool, *result) {
 			if r := try(name, c.gen+1, &kernel.Step{Rule: kernel.Inst, Hyps: []int{id}, Terms: []*kernel.Term{c.t}}); r != nil {
 				return true, r
 			}
-			for _, at := range c.reads {
-				if r := try(fmt.Sprintf("%d:%d", kernel.ListRead, at.Key()), c.gen, &kernel.Step{Rule: kernel.ListRead, Terms: []*kernel.Term{at}}); r != nil {
-					return true, r
-				}
-			}
 		}
 	}
 	if added {
@@ -515,21 +510,14 @@ func (s *search) sameNumbers(a, b *kernel.Term) bool {
 	return true
 }
 
-// candidate is a term that a fact about all is of use for, and the reads which lead
-// from there to what is known.
-type candidate struct {
-	known
-	reads []*kernel.Term
-}
-
-func (s *search) candidates(all *kernel.Term, terms []known) []candidate {
+func (s *search) candidates(all *kernel.Term, terms []known) []known {
 	bound := all.Args[0].Name
-	var out []candidate
+	var out []known
 	seen := map[int]bool{}
-	offer := func(w *kernel.Term, gen int, reads ...*kernel.Term) {
+	offer := func(w *kernel.Term, gen int) {
 		if w != nil && !seen[w.Key()] {
 			seen[w.Key()] = true
-			out = append(out, candidate{known{w, gen}, reads})
+			out = append(out, known{w, gen})
 		}
 	}
 	var visit func(p *kernel.Term)
@@ -544,9 +532,9 @@ func (s *search) candidates(all *kernel.Term, terms []known) []candidate {
 				offer(s.match(p, k.t, bound), k.gen)
 			}
 			if s.thorough && p.Op == kernel.OpAt && p.Args[0].Closed() {
-				s.within(p.Args[0], terms, func(at *kernel.Term, gen int, reads []*kernel.Term) {
-					offer(s.solve(p.Args[1], at, bound), gen, reads...)
-				})
+				see := func(at *kernel.Term, gen int) { offer(s.solve(p.Args[1], at, bound), gen) }
+				s.elements(p.Args[0], terms, see)
+				s.places(p.Args[0], terms, see)
 			}
 		}
 		for _, a := range p.Args {
@@ -555,6 +543,49 @@ func (s *search) candidates(all *kernel.Term, terms []known) []candidate {
 	}
 	visit(all.Args[1])
 	return out
+}
+
+// places names those places in a part of a list where elements in play of the
+// whole list are: l[i] is l[a:b][i - a]. A claim about the elements of a part is
+// said of the whole list where the part is written out, and of the part where it
+// has a name, so that both forms meet.
+func (s *search) places(list *kernel.Term, terms []known, see func(at *kernel.Term, gen int)) {
+	for _, m := range s.eq.group(s.eq.rootOf(list)) {
+		if m.Op != kernel.OpSlice || s.whole(m) {
+			continue
+		}
+		s.looks += len(terms)
+		for _, k := range terms {
+			if k.t.Op == kernel.OpAt && s.eq.find(k.t.Args[0]) == s.eq.find(m.Args[0]) {
+				see(simplify(kernel.Sub(k.t.Args[1], m.Args[1])), k.gen)
+			}
+		}
+	}
+}
+
+// elements names places in a joined list: its last element, and where the
+// elements in play of its two parts are.
+func (s *search) elements(list *kernel.Term, terms []known, see func(at *kernel.Term, gen int)) {
+	for _, m := range s.eq.group(s.eq.rootOf(list)) {
+		if m.Op != kernel.OpPush && m.Op != kernel.OpConcat {
+			continue
+		}
+		size := kernel.Len(m.Args[0])
+		if m.Op == kernel.OpPush {
+			see(size, 0)
+		}
+		for _, k := range terms {
+			if k.t.Op != kernel.OpAt {
+				continue
+			}
+			if s.eq.find(k.t.Args[0]) == s.eq.find(m.Args[0]) {
+				see(k.t.Args[1], k.gen)
+			}
+			if m.Op == kernel.OpConcat && s.eq.find(k.t.Args[0]) == s.eq.find(m.Args[1]) {
+				see(simplify(kernel.Add(size, k.t.Args[1])), k.gen)
+			}
+		}
+	}
 }
 
 func (s *search) match(p, t *kernel.Term, bound string) *kernel.Term {

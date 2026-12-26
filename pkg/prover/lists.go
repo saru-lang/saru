@@ -272,9 +272,60 @@ type part struct {
 	up         *part
 }
 
+// inParts says what is known of all elements of a list for those that are known as
+// elements of its parts. Each branch could be led far from its claim by this, so it
+// is for one that has nothing else left to do.
+func (s *search) inParts() (added bool, end *result) {
+	terms := s.terms[:len(s.terms):len(s.terms)]
+	give := func(gen int, step *kernel.Step, a, b int) *result {
+		if !s.once(fmt.Sprintf("%d:%d:%d", step.Rule, a, b)) {
+			return nil
+		}
+		added = true
+		return s.take(step, gen)
+	}
+	for _, id := range s.alls[:len(s.alls):len(s.alls)] {
+		f := s.scope[id]
+		bound := f.Args[0].Name
+		for _, p := range readsOf(f.Args[1], bound, nil) {
+			s.within(p.Args[0], terms, func(at *kernel.Term, gen int, way []*kernel.Term) {
+				w := s.solve(p.Args[1], at, bound)
+				if w == nil || end != nil || s.deep(gen) || s.lemmas[fmt.Sprintf("all:%d:%d", f.Key(), w.Key())] {
+					return
+				}
+				end = give(gen+1, &kernel.Step{Rule: kernel.Inst, Hyps: []int{id}, Terms: []*kernel.Term{w}}, f.Key(), w.Key())
+				for _, r := range way {
+					if end == nil {
+						end = give(gen, &kernel.Step{Rule: kernel.ListRead, Terms: []*kernel.Term{r}}, r.Key(), 0)
+					}
+				}
+			})
+			if end != nil {
+				return true, end
+			}
+		}
+	}
+	return added, nil
+}
+
+// readsOf adds to out the reads in t of a list at a place that bound tells.
+func readsOf(t *kernel.Term, bound string, out []*kernel.Term) []*kernel.Term {
+	if !t.Free()[bound] {
+		return out
+	}
+	if t.Op == kernel.OpAt && t.Args[0].Closed() && !slices.ContainsFunc(out, func(o *kernel.Term) bool { return o.Key() == t.Key() }) {
+		out = append(out, t)
+	}
+	for _, a := range t.Args {
+		out = readsOf(a, bound, out)
+	}
+	return out
+}
+
 // within names the places in a list of the elements in play that are known by
 // other names: those of the lists that it is joined from, however deep, those of
-// the slices taken from it, and those of the list that it is a slice of. It looks
+// the slices of it that are joined from others, and those of the list that it is a
+// slice of. It looks
 // at each list once, so it ends however the lists are put together. The reads say
 // for each list on the way that it has the element.
 func (s *search) within(list *kernel.Term, terms []known, see func(at *kernel.Term, gen int, reads []*kernel.Term)) {
@@ -296,6 +347,9 @@ func (s *search) within(list *kernel.Term, terms []known, see func(at *kernel.Te
 		for _, m := range s.eq.group(s.eq.rootOf(p.t)) {
 			switch m.Op {
 			case kernel.OpPush:
+				if p.m != nil && p.m.Op == kernel.OpPush {
+					continue // of elements written one after the other, the last one will do
+				}
 				last = append(last, &part{t: m, from: simplify(kernel.Add(p.from, kernel.Len(m.Args[0]))), up: p})
 				also(p, m.Args[0], kernel.Num(0), m)
 			case kernel.OpConcat:
@@ -307,7 +361,7 @@ func (s *search) within(list *kernel.Term, terms []known, see func(at *kernel.Te
 		}
 		s.looks += len(terms)
 		for _, k := range terms {
-			if k.t.Op == kernel.OpSlice && s.eq.find(k.t.Args[0]) == s.eq.find(p.t) {
+			if k.t.Op == kernel.OpSlice && s.eq.find(k.t.Args[0]) == s.eq.find(p.t) && s.joined(k.t) != nil {
 				also(p, k.t, k.t.Args[1], k.t)
 			}
 		}
