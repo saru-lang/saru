@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -16,12 +17,17 @@ import (
 	"github.com/saru-lang/saru/std"
 )
 
-// guarded makes a program. If it starves, the first allocation of its guarded
+// guarded makes a program. If it starves, the first allocation of its
 // tasks fails, then the second one after that, and so on, so a program that tries
 // again until all is well has seen each one fail.
 func guarded(t *testing.T, code string, starves bool) string {
 	t.Helper()
-	files := map[string]string{"a.sa": guardedStart + code, "spec.sa": "fn run(n: int) -> int:\n    ensure true\n"}
+	return guardedProgram(t, guardedStart+code, starves)
+}
+
+func guardedProgram(t *testing.T, code string, starves bool) string {
+	t.Helper()
+	files := map[string]string{"a.sa": code, "spec.sa": "fn run(n: int) -> int:\n    ensure true\n"}
 	prog, d := frontend.Load(&frontend.Package{Files: files, Std: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)
@@ -57,8 +63,8 @@ fn say(text: Bytes):
     done = syscall.put(1, text)
 impl run(n: int) -> int:
     for i in range(n):
-        t = start guarded work(n)
-        match t.wait():
+        t = spawn work(n)
+        match t.result():
             case Ok(x):
                 say(" fine")
                 return x
@@ -156,9 +162,9 @@ fn work(n: int) -> int:
     keep = Door.new(12)
     mut ts: List[Task[Door]] = []
     for i in range(3):
-        ts.push(start part(i))
-    start quiet(Door.new(13))
-    t = start part(5)
+        ts.push(spawn part(i))
+    spawn quiet(Door.new(13))
+    t = spawn part(5)
     a = t.wait()
     b = ts.pop().wait()
     return a.name + b.name
@@ -176,9 +182,9 @@ fn count(inbox: Receiver[Door]) -> int:
     return n
 fn work(n: int) -> int:
     out, inbox = channel[Door](2)
-    t = start feed(out, 5)
+    t = spawn feed(out, 5)
     out.close()
-    u = start count(inbox)
+    u = spawn count(inbox)
     m = count(inbox)
     return m + u.wait()
 `,
@@ -221,25 +227,27 @@ fn takes(place: Latest[Door]) -> int:
     return len(b)
 fn work(n: int) -> int:
     place = Latest(Share(Door.new(1)))
-    t = start takes(place)
+    t = spawn takes(place)
     many = Share(Latest(Share(Door.new(2))))
     place.set(Share(Door.new(3)))
     was = place.now()
     many.value.set(was.clone())
     place.set(Share(Door.new(4)))
-    u = start takes(many.value)
+    u = spawn takes(many.value)
     return t.wait()
 `,
-	"guarded in guarded": `
+	"tasks that may fail in one that may": `
 fn part(i: int) -> Door:
     d = Door.new(i)
     return Door.new(i + 1)
 fn work(n: int) -> int:
     a = Door.new(10)
-    t = start guarded part(1)
-    u = start guarded part(3)
-    x = t.wait()
-    return 1
+    t = spawn part(1)
+    u = spawn part(3)
+    x = t.result()
+    b = Door.new(12)
+    y = spawn part(5)
+    return u.wait().name + y.wait().name
 `,
 }
 
@@ -346,6 +354,85 @@ fn work(n: int) -> int:
 	}
 }
 
+const failures = `
+use std.strconv
+fn deep(n: int) -> int:
+    ensure true
+    decreases n
+    if n <= 0:
+        return 0
+    text = strconv.intText(n)
+    r = deep(n - 1)
+    return r + len(text) if r < 1000 else r
+fn large() -> int:
+    mut xs: Bytes = []
+    xs.reserve(1 << 55)
+    return len(xs)
+fn quiet():
+    x = deep(100000000)
+fn within(kind: int) -> int:
+    t = spawn deep(100000000)
+    u = spawn large()
+    return t.wait() if kind == 0 else u.wait()
+fn left():
+    t = spawn deep(100000000)
+fn feed(out: Sender[int], n: int):
+    r = out.send(1)
+    x = deep(n)
+    s = out.send(2)
+impl run(kind: int) -> int:
+    if kind == 0:
+        spawn quiet()
+        return 1
+    if kind == 1:
+        a = spawn deep(100000000)
+        b = spawn large()
+        c = spawn within(0)
+        d = spawn within(1)
+        x = 1 if a.result() is Err else 0
+        y = 1 if b.result() is Err else 0
+        z = 1 if c.result() is Err else 0
+        return x + y + z + (1 if d.result() is Err else 0)
+    if kind == 2:
+        t = spawn deep(100000000)
+        return t.wait()
+    if kind == 3:
+        t = spawn large()
+        return t.wait()
+    if kind == 4:
+        t = spawn within(0)
+        return t.wait()
+    if kind == 5:
+        left()
+        return 0
+    out, inbox = channel[int](4)
+    t = spawn feed(out, 100000000)
+    out.close()
+    mut sum = 0
+    for x in inbox:
+        sum = x
+    return sum
+`
+
+// A failure reaches who waits for the task, up to the program, which then ends as
+// if it had failed itself, and nobody else.
+func TestFailuresReachWhoWaits(t *testing.T) {
+	exe := guardedProgram(t, failures, false)
+	for kind, want := range []struct {
+		code int
+		out  string
+	}{{0, "1\n"}, {0, "4\n"}, {native.ExitNoStack, ""}, {native.ExitNoMemory, ""}, {native.ExitNoStack, ""}, {native.ExitNoStack, ""}, {native.ExitNoStack, ""}} {
+		out, err := output(t, exe, strconv.Itoa(kind))
+		code := 0
+		if e, ok := err.(*exec.ExitError); ok {
+			code = e.ExitCode()
+		}
+		if code != want.code || code == 0 && out != want.out {
+			t.Errorf("%d: %q, %v", kind, out, err)
+		}
+	}
+}
+
 // Programs that nobody thought of give what the interpreter gives, or else give
 // up all that they have, whichever allocation fails. PROGRAMS and SEED are as for
 // TestRandomPrograms.
@@ -366,7 +453,7 @@ func TestRandomGuarded(t *testing.T) {
 }
 
 // unlike says what is wrong with a program that has an impl of f, if it does
-// nothing that a proof would have ruled out. With tries, a guarded task runs it
+// nothing that a proof would have ruled out. With tries, a task runs it
 // until one gets to the end. Of one that did not run, it says why.
 func unlike(t *testing.T, exe, code string, xs []int64, tries bool, opts native.Options) (wrong string, ran bool) {
 	files := map[string]string{"a.sa": code, "spec.sa": randomSpec}
@@ -433,8 +520,8 @@ func failRandom(t *testing.T, seed int64) {
 const failing = `
 impl f(xs: List[int]) -> List[int]:
     for i in range(100000):
-        t = start guarded inner(xs)
-        match t.wait():
+        t = spawn inner(xs)
+        match t.result():
             case Ok(ys):
                 return ys.own()
             case Err(why):

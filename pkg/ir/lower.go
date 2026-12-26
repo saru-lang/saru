@@ -1523,6 +1523,9 @@ func (l *lowering) builtin(e *core.Expr) []*Value {
 	if e.Name == "wait" {
 		return l.join(l.value(e.Args[0])[0], e.Args[0].Type.Elem, false)
 	}
+	if e.Args[0].Type.Kind == core.Task && e.Name == "result" {
+		return l.tried(e)
+	}
 	if t := e.Args[0].Type; t.IsEnd() && e.Name == "close" {
 		l.giveUp(t, l.value(e.Args[0])[0])
 		return nil

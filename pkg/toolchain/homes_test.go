@@ -48,7 +48,7 @@ impl f(s: Bytes) -> Bytes:
         l = kept(i)
         out.append(strconv.intText(len(l)))
         out.push(' ')
-        t = start far(i)
+        t = spawn far(i)
         out.append(strconv.intText(t.wait()))
         out.push('\n')
     return out

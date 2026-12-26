@@ -59,12 +59,12 @@ fn server(limit: int, rest: int) -> int:
             return -1
 fn serve(l: net.Listener, limit: int) -> int:
     quit, asked = channel[int](1)
-    start closer(l, asked)
+    spawn closer(l, asked)
     asked.close()
     mut n = 0
     for c in l:
         n += 1
-        start talk(c, limit, quit)
+        spawn talk(c, limit, quit)
     quit.close()
     return n
 fn closer(l: net.Listener, asked: Receiver[int]):
@@ -103,7 +103,7 @@ fn plain(n: int) -> int:
 fn both(address: Bytes, size: int) -> int:
     match net.dial(address):
         case Ok(c):
-            t = start pour(c, size)
+            t = spawn pour(c, size)
             mut n = 0
             for data in c:
                 for i in range(len(data)):
@@ -138,7 +138,7 @@ fn kinds(path: Bytes) -> int:
     for i in range(3):
         match net.listen(hosts[i]):
             case Ok(l):
-                t = start serveOne(l)
+                t = spawn serveOne(l)
                 to = textOf(l.addr())
                 n += both(to, 100000)
                 n += t.wait()
@@ -147,12 +147,12 @@ fn kinds(path: Bytes) -> int:
     match net.listen(":0"):
         case Ok(l):
             port = l.addr().port
-            t = start serveOne(l)
+            t = spawn serveOne(l)
             mut to: Bytes = "127.0.0.1:"
             strconv.appendInt(mut to, port)
             n += both(to, 5)
             n += t.wait()
-            u = start serveOne(l)
+            u = spawn serveOne(l)
             mut six: Bytes = "[::1]:"
             strconv.appendInt(mut six, port)
             n += both(six, 5)
@@ -161,7 +161,7 @@ fn kinds(path: Bytes) -> int:
             return -11
     match net.listenUnix(path):
         case Ok(l):
-            t = start serveOne(l)
+            t = spawn serveOne(l)
             match net.dialUnix(path):
                 case Ok(c):
                     sent = c.write("abc")
@@ -206,7 +206,7 @@ fn datagrams(address: Bytes) -> int:
             mut a = given
             match net.listenPacket(address):
                 case Ok(b):
-                    t = start back(b)
+                    t = spawn back(b)
                     mut to = b.localAddr()
                     if address == "0.0.0.0:0":
                         to = net.Addr([127, 0, 0, 1], to.port)
@@ -237,7 +237,7 @@ fn posts(address: Bytes) -> int:
     match net.listenPacket(address):
         case Ok(b):
             to = textOf(b.localAddr())
-            t = start back(b)
+            t = spawn back(b)
             match net.dialPacket(to):
                 case Ok(given):
                     mut a = given
@@ -264,7 +264,7 @@ fn shutBetween(ms: int) -> int:
     match net.listen("127.0.0.1:0"):
         case Ok(l):
             address = textOf(l.addr())
-            t = start asks(address, 1, 1)
+            t = spawn asks(address, 1, 1)
             mut n = 0
             for given in l:
                 l.shutdown()
@@ -288,10 +288,10 @@ fn crowd(n: int, rounds: int) -> int:
     match net.listen("127.0.0.1:0"):
         case Ok(l):
             address = textOf(l.addr())
-            t = start serve(l, 0)
+            t = spawn serve(l, 0)
             mut ts: List[Task[int]] = []
             for i in range(n):
-                ts.push(start asks(address, i, rounds))
+                ts.push(spawn asks(address, i, rounds))
             mut sum = 0
             for i in range(n):
                 x = ts.pop().wait()

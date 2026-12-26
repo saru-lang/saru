@@ -21,7 +21,7 @@ impl f(address: Bytes) -> int:
     match take net.listen(address):
         case Ok(l):
             for c in l:
-                start tell(c)
+                spawn tell(c)
             return 0
         case Err(why):
             return 1

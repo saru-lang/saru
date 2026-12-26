@@ -153,8 +153,8 @@ fn lastOf(xs: List[int]) -> r: Option[int]:
 		"tasks": `
 fn pair(x: int, y: int) -> r: Result[int, Problem]:
     ensure x > 9 or y > 9 or x < -99 or y < -99 or r == Ok(x + y)
-    a = start small(x)
-    b = start small(y)
+    a = spawn small(x)
+    b = spawn small(y)
     return Ok(try a.wait() + try b.wait())`,
 		"what is changed by the call": `
 fn pop(mut xs: List[int]) -> r: Option[int]:
@@ -376,7 +376,7 @@ fn f(x: int) -> Result[int, Problem]:
     return head(xs)
 fn f(x: int) -> Option[int]:
     mut xs = [x]
-    t = start long(xs)
+    t = spawn long(xs)
     xs.push(1)
     return Some(try t.wait())`, "lent", "wait for the task first"},
 		{"moved twice", "", `fn f(take r: Result[List[int], Problem]) -> Result[List[List[int]], Problem]:
@@ -435,8 +435,8 @@ fn namedOnes(xs: List[int]) -> List[Option[List[int]]]:
     return [named(xs), None, named(xs[len(xs) // 2:])]
 
 fn crew(xs: List[int]) -> Result[int, Trouble]:
-    a = start doubled(xs)
-    b = start doubled(xs[:len(xs) // 2])
+    a = spawn doubled(xs)
+    b = spawn doubled(xs[:len(xs) // 2])
     ys = try a.wait()
     zs = try b.wait()
     return Ok(len(ys))

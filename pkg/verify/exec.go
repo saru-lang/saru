@@ -233,6 +233,9 @@ func (g *gen) builtin(st *state, e *core.Expr) *kernel.Term {
 	if e.Name == "wait" {
 		return g.wait(st, e)
 	}
+	if e.Args[0].Type.Kind == core.Task && e.Name == "result" {
+		return g.result(st, e)
+	}
 	if t := e.Args[0].Type; t.IsEnd() && e.Name != "replace" {
 		return g.talk(st, e)
 	} else if t.Kind == core.Latest && e.Name != "replace" {

@@ -25,7 +25,7 @@ fn naps(n: int, ms: int) -> int:
     begin = syscall.now()
     mut ts: List[Task[int]] = []
     for i in range(n):
-        ts.push(start nap(i, ms + i % 10))
+        ts.push(spawn nap(i, ms + i % 10))
     mut sum = 0
     for i in range(n):
         x = ts.pop().wait()
@@ -40,7 +40,7 @@ fn echo(port: int, i: int, rounds: int) -> int:
         mut data: Bytes = []
         for k in range(10 + i * 997 % 300000):
             data.push((i + k + r) % 251)
-        sent = start sends(file, data)
+        sent = spawn sends(file, data)
         mut got: Bytes = []
         got.reserve(len(data))
         for k in range(1000000):
@@ -59,10 +59,7 @@ fn sends(file: int, data: Bytes) -> int:
 fn echoes(port: int, n: int) -> int:
     mut ts: List[Task[int]] = []
     for i in range(n):
-        if i % 10 == 9:
-            ts.push(start alone echo(port, i, 3))
-        else:
-            ts.push(start echo(port, i, 3))
+        ts.push(spawn echo(port, i, 3))
     mut sum = 0
     for i in range(n):
         x = ts.pop().wait()
@@ -71,16 +68,16 @@ fn echoes(port: int, n: int) -> int:
         sum += x
     return sum
 fn own(i: int) -> int:
-    a = start nap(i, 0)
-    b = start nap(i, 1)
-    c = start alone nap(i + 1, 1)
+    a = spawn nap(i, 0)
+    b = spawn nap(i, 1)
+    c = spawn nap(i + 1, 1)
     return a.wait() + b.wait() + c.wait()
-fn alones(n: int, k: int) -> int:
+fn nested(n: int, k: int) -> int:
     mut sum = 0
     for round in range(k):
         mut ts: List[Task[int]] = []
         for i in range(n):
-            ts.push(start alone own(i))
+            ts.push(spawn own(i))
         for i in range(n):
             x = ts.pop().wait()
             sum += x
@@ -92,7 +89,7 @@ fn listen() -> int:
 fn listens(n: int) -> int:
     mut ts: List[Task[int]] = []
     for i in range(n):
-        ts.push(start listen())
+        ts.push(spawn listen())
     mut sum = naps(100, 1)
     ready = syscall.put(1, "ready\n")
     for i in range(n):
@@ -105,7 +102,7 @@ impl waits(kind: int, a: int, b: int) -> int:
     if kind == 1:
         return echoes(a, b)
     if kind == 2:
-        return alones(a, b)
+        return nested(a, b)
     return listens(a)
 `
 

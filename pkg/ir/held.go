@@ -6,7 +6,7 @@ import (
 	"github.com/saru-lang/saru/pkg/core"
 )
 
-// A guarded task that runs out of memory or stack ends alone. Everything that
+// A task that runs out of memory or stack ends alone. Everything that
 // its functions own at that moment is then given up, by a task that looks at the
 // stack it leaves. For this each call that may not come back says what the
 // function holds meanwhile. That is written into a table, which nobody reads
@@ -34,6 +34,8 @@ const (
 	// Give has Words[0] take the place of what the function would have given as
 	// its word N.
 	Give
+	// Mark stores Words[1] at N bytes from Words[0], with what was missing.
+	Mark
 )
 
 // Act is one step. All ends of channels are given up before any task is waited
@@ -102,7 +104,7 @@ const (
 	lends  = "lends"  // a parameter that a call changes
 	gives  = "gives"  // what this function was lent itself
 	memory = "memory" // of a sequence whose elements are not there: the address and the room
-	marks  = "marks"  // words to store if the task fails, behind the address of the first
+	marks  = "marks"  // the word to store if the task fails, behind its address
 	ends   = "ends"   // those that a value has or looks at, with nothing else of it
 	all    = "all"    // the elements of a sequence: the address and their number
 	rest   = "rest"   // those behind one that has a number, which comes last
@@ -289,9 +291,7 @@ func (l *lowering) record() (acts []Act, operands []*Value) {
 				}
 			}
 		case marks:
-			for i, w := range words[1:] {
-				acts = append(acts, Act{Kind: Put, Size: 8, N: int64(h.param + 8*i), Words: []Word{words[0], w}})
-			}
+			acts = append(acts, Act{Kind: Mark, N: int64(h.param), Words: words})
 		case memory:
 			acts = append(acts, Act{Kind: Discard, Phase: Freeing, N: l.spread(h.t).stride, Words: words})
 		case "":

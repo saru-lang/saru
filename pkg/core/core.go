@@ -246,11 +246,8 @@ const Got = ".got"
 // Loose is the list of the tasks that a function started without a name.
 const Loose = ".loose"
 
-// Alone marks a task with a thread of its own.
-const Alone = "alone"
-
-// Guarded marks a task that ends by itself when it runs out of memory or stack.
-const Guarded = "guarded"
+// NoName is the Index of a Start whose task has no name.
+const NoName = 1
 
 // Fixed gives the number, or the bits of the float, that e is in every run,
 // or nil. Checking leaves no names of constants.
@@ -588,7 +585,7 @@ type Entry struct {
 }
 
 // The names of truths that depend on the target, and on whether the program has
-// a channel or a guarded task, or calls another library than the system's. A proof knows nothing of them, so what is proved holds either way.
+// a channel or a task that may fail alone, or calls another library than the system's. A proof knows nothing of them, so what is proved holds either way.
 const (
 	OnLinux       = "linux"
 	OnX86         = "x86"
@@ -814,6 +811,11 @@ func (t *Type) Tasks() bool {
 // Of a type of which nothing is known it says no.
 func (p *Program) Ends(t *Type) bool {
 	return p.within(t, (*Type).IsEnd, map[string]bool{})
+}
+
+// Sends says whether a value of type t is or holds an end that sends.
+func (p *Program) Sends(t *Type) bool {
+	return p.within(t, func(t *Type) bool { return t.Kind == Sender }, map[string]bool{})
 }
 
 // Generic says whether some of these types have a part that stands for any type.

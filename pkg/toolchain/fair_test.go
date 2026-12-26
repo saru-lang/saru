@@ -17,12 +17,12 @@ const fair = `use std.time
 
 impl fair(tasks: int, rounds: int) -> List[int]:
     mut ts: List[Task[int]] = []
-    ticks = start late(200)
+    ticks = spawn late(200)
     for i in range(tasks):
-        ts.push(start mixed(i % 3, rounds))
+        ts.push(spawn mixed(i % 3, rounds))
     mut out = [ticks.wait()]
     for i in range(tasks):
-        x = ts[i].replace(start same(0)).wait()
+        x = ts[i].replace(spawn same(0)).wait()
         out.push(x)
     return out
 

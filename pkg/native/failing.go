@@ -8,7 +8,7 @@ import (
 	"github.com/saru-lang/saru/pkg/ir"
 )
 
-// A guarded task that has no memory or no room on the stack ends alone. Its
+// A task that has no memory or no room on the stack ends alone. Its
 // thread writes down the registers and goes back to the loop of its worker, which
 // has another task mourn it: std/internal/tasks/mourn.sa looks at the frames on
 // its stack, one after another, and finds in a table what each function held.
@@ -287,10 +287,10 @@ func (c *Compiler) refused() {
 		}
 		c.Label(next)
 	}
-	c.B("fail")
+	c.B("starved")
 }
 
-// starve has the first allocation fail that a guarded task asks for, then the
+// starve has the first allocation fail that a task asks for, then the
 // second one after that, then the third, and so on.
 func (c *Compiler) starve() {
 	if !c.starves || !c.guarded {
@@ -317,8 +317,10 @@ func (c *Compiler) starve() {
 	c.Label(fed)
 }
 
-// fail ends the task at hand, or the program if that is not a guarded one. All
-// is as when the program called the runtime, or began a function.
+// fail ends the task at hand, or the program if that is not in a task. All is as
+// when the program called the runtime, or began a function. A task that fails with
+// the one it waited for has the size in the record of that one in x0, which says
+// what was missing.
 func (c *Compiler) fail() {
 	c.Label("no room")
 	c.Load(16, ExitNoStack)
@@ -329,6 +331,11 @@ func (c *Compiler) fail() {
 	c.Cbz(16, "fail")
 	c.Ret()
 	c.Label("fail")
+	c.Lsri(16, 0, 1)
+	c.Andi(16, 16, 1)
+	c.Addi(16, 16, ExitNoMemory)
+	c.B("fails")
+	c.Label("starved")
 	c.Load(16, ExitNoMemory)
 	c.Label("fails")
 	c.Ldr(17, 28, HeapStack)
@@ -337,6 +344,7 @@ func (c *Compiler) fail() {
 	c.Ldr(17, 28, HeapLoop)
 	c.Cbz(17, "unguarded")
 	c.Ldr(17, 28, HeapSelf)
+	c.Str(16, 17, cutAt+17) // why
 	for _, r := range slices.Concat(c.Quick, c.Kept) {
 		c.Str(r, 17, cutAt+int(r))
 	}

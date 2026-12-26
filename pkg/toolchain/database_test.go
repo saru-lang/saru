@@ -165,7 +165,7 @@ impl f(s: Bytes) -> Bytes:
     # 12 tasks share 3 connections.
     mut ts: List[Task[int]] = []
     for i in range(12):
-        ts.push(start one(p, "slow"))
+        ts.push(spawn one(p, "slow"))
     mut fresh = 0
     mut done = 0
     while len(ts) > 0:
@@ -181,8 +181,8 @@ impl f(s: Bytes) -> Bytes:
     out.push(' ')
     # Tasks that fail in the middle of a command leave their places to others.
     for i in range(7):
-        t = start guarded one(p, "deep")
-        match t.wait():
+        t = spawn one(p, "deep")
+        match t.result():
             case Ok(_):
                 out.push('?')
             case Err(_):

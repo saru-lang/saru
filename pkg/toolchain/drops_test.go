@@ -71,10 +71,10 @@ impl doors(n: int) -> int:
         case None:
             pass
     say(" ")
-    t = start keep(Door.new('t'))
+    t = spawn keep(Door.new('t'))
     t.wait()
     say(" ")
-    start keep(Door.new('u'))
+    spawn keep(Door.new('u'))
     return last.look()
 `
 

@@ -485,7 +485,7 @@ func (c *Compiler) grow() {
 	c.Label("not grown")
 	c.loadAll()
 	if c.guarded {
-		c.B("fail")
+		c.B("starved")
 	} else {
 		c.B("no memory")
 	}

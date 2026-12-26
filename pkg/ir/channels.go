@@ -43,7 +43,7 @@ func (l *lowering) bounded(n *Value) {
 	l.branch(l.op(Le, n, l.num(1<<40)), enough, over)
 	l.begin(over)
 	if l.guards {
-		l.risky(0, ".fail")
+		l.risky(0, ".fail", l.num(0))
 	} else {
 		l.runtime("exit", 0, l.num(ExitNoMemory))
 	}

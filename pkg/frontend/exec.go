@@ -143,7 +143,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 	c.holds(e, want)
 	if e.Kind == core.Method {
 		// In x = ts.pop().wait(), the pop is as good as a statement of its own.
-		c.top = top && e.Name == waits && len(e.Args) == 1
+		c.top = top && awaits(e) && len(e.Args) == 1
 		c.execMethod(e)
 		c.top = false
 	}
@@ -779,6 +779,10 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 	t := r.Type
 	if e.Name == waits {
 		e.Type = t.Elem
+		return
+	}
+	if e.Name == results && t.Kind == core.Task {
+		c.asked(e, t.Elem)
 		return
 	}
 	if e.Type != nil {

@@ -120,6 +120,7 @@ type checker struct {
 type loop struct {
 	start  map[string]bool
 	broken bool
+	hears  bool // it waits for what comes from elsewhere
 }
 
 func (c *checker) begin(ps []core.Param, pos core.Pos) {
@@ -1105,7 +1106,7 @@ func (c *checker) while(s *core.Stmt) {
 	}
 	c.fnc.Hears = c.fnc.Hears || s.Hears
 	c.measure(s.Decreases)
-	l := &loop{start: start}
+	l := &loop{start: start, hears: s.Hears}
 	c.loops = append(c.loops, l)
 	s.Then = c.block(s.Then)
 	c.loops = c.loops[:len(c.loops)-1]

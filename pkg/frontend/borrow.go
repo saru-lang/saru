@@ -273,7 +273,7 @@ func (t *tracker) held(e *core.Expr) sources {
 		}
 		return out
 	case core.Builtin:
-		if e.Name == waits {
+		if awaits(e) {
 			return t.held(e.Args[0])
 		}
 		return t.held(e.Args[0].Args[0])

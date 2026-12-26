@@ -7,7 +7,7 @@ impl order(xs: List[int]) -> List[int]:
     if len(xs) < 2:
         return xs.own()
     middle = len(xs) // 2
-    left = start order(xs[:middle])
+    left = spawn order(xs[:middle])
     right = order(xs[middle:])
     first = left.wait()
     return merged(first, right)
@@ -19,13 +19,13 @@ Promises say nothing of tasks: `start` and `wait` belong to code. For the same c
 
 ## What is known of a task
 
-In invariants and proofs a task is its result. `t = start square(x)` tells of `t` what `square(x)` promises, and its `require` must hold at `start`. A list of tasks is a list of results:
+In invariants and proofs a task is its result. `t = spawn square(x)` tells of `t` what `square(x)` promises, and its `require` must hold at `start`. A list of tasks is a list of results:
 
 ```python
     mut ts: List[Task[int]] = []
     for i in range(n):
         invariant len(ts) == i and all(ts[k] == k * k for k in range(i))
-        ts.push(start square(i))
+        ts.push(spawn square(i))
 ```
 
 A function that starts itself has `decreases`, as for a call.
@@ -48,9 +48,9 @@ The result cannot be a view.
 
 A task ends within the function that started it. One that nobody has waited for is waited for at the end of its scope, on every path, and when another value takes its place. So what it reads outlives it.
 
-`start f(x)` on a line of its own starts a task that has no name, for an `f` that gives nothing. The function waits for it at its end, not at that of a loop around it, and its memory is free as soon as it is done. A [server](programs.md#servers) starts one for each connection.
+`spawn f(x)` on a line of its own starts a task that has no name, for an `f` that gives nothing. The function waits for it at its end, not at that of a loop around it, and its memory is free as soon as it is done. A [server](programs.md#servers) starts one for each connection.
 
-`Task[T]` is the type of a task, and `Task` that of one that gives nothing. A task stands in a variable, in a list that is a variable, or in a `take` parameter. It can be moved and waited for once, and nothing else can be done with it. It comes out of a list by `x = ts.pop().wait()` or `t = ts[i].replace(start f(x))`.
+`Task[T]` is the type of a task, and `Task` that of one that gives nothing. A task stands in a variable, in a list that is a variable, or in a `take` parameter. It can be moved and waited for once, and nothing else can be done with it. It comes out of a list by `x = ts.pop().wait()` or `t = ts[i].replace(spawn f(x))`.
 
 ## Channels
 
@@ -68,11 +68,11 @@ fn work(todo: Receiver[Job], done: Sender[int]) -> Result[Nothing, errors.Proble
 impl pool(n: int) -> int:
     out, todo = channel[Job](16)
     done, results = channel[int](16)
-    feeder = start feed(out, n)
+    feeder = spawn feed(out, n)
     out.close()
     mut team: List[Task[Result[Nothing, errors.Problem]]] = []
     for i in range(4):
-        team.push(start work(todo, done))
+        team.push(spawn work(todo, done))
     done.close()
     return count(results)
 ```
@@ -108,7 +108,7 @@ One channel can bring messages of several kinds, if its type is a choice such as
   ```python
       for i in range(stages):
           out, next = channel[Job](0)
-          ts.push(start stage(from, out))
+          ts.push(spawn stage(from, out))
           from = next
   ```
 
@@ -185,7 +185,7 @@ fn work(settings: Latest[Settings], todo: Receiver[Job]):
 
 fn begin(todo: Receiver[Job]):
     settings = Latest(Share(Settings(["one"], 5)))
-    t = start work(settings, todo)
+    t = spawn work(settings, todo)
     settings.set(Share(Settings(["one", "two"], 8)))
 ```
 
@@ -195,7 +195,7 @@ A place is lent to tasks like any other value. For owners that outlive each othe
 
 ## A thread of its own
 
-`t = start alone f(x)` gives the task a thread of the system for itself. All that `f` calls and waits for happens on that thread. Tasks that `f` starts are ordinary ones.
+`t = spawn f(x)` gives the task a thread of the system for itself. All that `f` calls and waits for happens on that thread. Tasks that `f` starts are ordinary ones.
 
 Tasks that compute for long share the processors with the others: when a connection or a timer waits, one of them makes room within a few milliseconds. `alone` is for what must not wait even that long, such as sound.
 
@@ -206,7 +206,7 @@ The compiler knows how much stack a task needs, and gives it exactly that. For a
 A program that needs more memory or stack than there is ends with `no memory` or `no stack`. A guarded task ends alone instead:
 
 ```python
-    t = start guarded parsed(text)
+    t = spawn parsed(text)
     match t.wait():
         case Ok(tree):
             return shown(tree)
@@ -216,4 +216,4 @@ A program that needs more memory or stack than there is ends with `no memory` or
 
 `wait` then gives a `Result`, whose only `Err` is `Exhausted`, a case of `Problem` in `std.errors`. By that time all that the task owned is freed, its files and connections are closed, and its ends of channels are given up. A task that a guarded one started, and that is not guarded itself, passes its own failure on to the one that waits for it.
 
-For an `f` that gives nothing, `start guarded f(x)` can stand on a line of its own, and nobody is told of a failure. This is how the servers in `std.net.http` run each connection and each request over HTTP/2, so a request that needs too much closes its connection, or its stream, and the others go on.
+For an `f` that gives nothing, `spawn f(x)` can stand on a line of its own, and nobody is told of a failure. This is how the servers in `std.net.http` run each connection and each request over HTTP/2, so a request that needs too much closes its connection, or its stream, and the others go on.

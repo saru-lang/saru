@@ -64,8 +64,8 @@ fn watched() -> int:
     # Many signals come while tasks work on small stacks.
     mut work: List[Task[int]] = []
     for i in range(60):
-        work.push(start busy(i))
-    blows = start storm(0)
+        work.push(spawn busy(i))
+    blows = spawn storm(0)
     begun = time.ticks()
     for i in range(5):
         slept = time.sleep(100)
@@ -89,7 +89,7 @@ impl f(n: int) -> int:
     # The signals that nobody has looked at are gone with the first watcher.
     out, inbox = channel[int](4)
     wanted = [signal.terminate, signal.userTwo()]
-    passing = start passOn(wanted, out)
+    passing = spawn passOn(wanted, out)
     slept = time.sleep(50)
     if not tell("kill -TERM $PPID; sleep 0.1; kill -USR2 $PPID; sleep 0.1; kill -TERM $PPID"):
         return 12

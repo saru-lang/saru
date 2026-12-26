@@ -34,11 +34,10 @@ const homeAt = 3
 const codeAt = 4  # 0 for a task that has left its stack
 const sizeAt = 5  # a multiple of 8, and these
 
-# What the size says besides, in a program with guarded tasks: that the task
-# failed, that who started it belongs to a guarded one, and that it is one itself.
+# What the size says besides, in a program where tasks fail alone: that the task
+# failed, and that it was the stack that had no room.
 const hasFailed = 1
-const isWithin = 2
-const isGuarded = 4
+const noRoom = 2
 
 const queued = 0
 const begun = 1
@@ -174,19 +173,11 @@ fn oldest(worker: int) -> int:
     return t
 
 impl start(task: int):
-    within(task)
     worker = machine.self()
     shared = machine.get(worker, allAt)
     machine.put(task, stateAt, queued)
     push(machine.get(shared, sharedAt) if machine.get(worker, aloneAt) != 0 else worker, task)
     call(shared)
-
-# A task that a guarded one starts does not end the program either. Whoever waits
-# for it fails with it.
-fn within(task: int):
-    if guards:
-        if machine.end() & inGuarded != 0 and machine.get(task, sizeAt) & isWithin == 0:
-            machine.count(task, sizeAt, isWithin)
 
 # Wakes a worker if there is one for whom there may be work. If all are awake, the
 # guard sees to it that none keeps others waiting.
@@ -254,8 +245,8 @@ impl wait(task: int) -> int:
                 alone(task)
                 leave(task, 0)
                 break
-            # A guarded one has a stack of its own, which says so.
-            if fits(task) and not (guards and machine.get(task, sizeAt) & isGuarded != 0):
+            # The stack of main does not say that what fails there fails alone.
+            if fits(task) and not (guards and machine.end() & inGuarded == 0):
                 machine.run(machine.get(task, codeAt), task)
             else:
                 leave(task, task)
@@ -267,12 +258,8 @@ impl sweep(at: int, n: int) -> int:
     for i in range(n):
         invariant 0 <= left and left <= i
         task = machine.get(at, i)
-        # One that failed stays for who waits for it.
-        size = machine.get(task, sizeAt) if machine.observe(task, stateAt) == done else hasFailed
-        if not guards and size != hasFailed:
-            machine.free(task, size)
-        elif guards and size & hasFailed == 0:
-            machine.free(task, size - (size & 7))
+        if machine.observe(task, stateAt) == done:
+            machine.free(task, machine.get(task, sizeAt))
         else:
             machine.put(at, left, task)
             left += 1
@@ -409,9 +396,8 @@ fn knock(worker: int):
     if machine.swap(worker, asleepAt, 0) == 1:
         machine.wake(worker, asleepAt)
 
-# Starts a task that has a thread of its own.
-impl alone(task: int):
-    within(task)
+# Starts a task on a thread that nobody else uses meanwhile.
+fn alone(task: int):
     shared = machine.get(machine.self(), allAt)
     machine.put(task, stateAt, begun)
     if channels:
@@ -517,7 +503,8 @@ fn postpone(shared: int, worker: int, record: int) -> int:
 fn launch(shared: int, worker: int, t: int) -> int:
     main = machine.get(t, codeAt)
     need = machine.get(main, -1)
-    also = inGuarded if guards and machine.get(t, sizeAt) & (isWithin | isGuarded) != 0 else 0
+    # Only the program itself has no size.
+    also = inGuarded if guards and machine.get(t, sizeAt) != 0 else 0
     if need <= 0 or need > stackSpare:
         block = large(shared, worker)
         return enter(worker, t, main, block, 0, block + stackSize - recordSize, block + stackSpare + also)

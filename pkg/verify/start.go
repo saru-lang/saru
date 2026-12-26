@@ -5,7 +5,7 @@ import (
 	"github.com/saru-lang/saru/pkg/kernel"
 )
 
-// The code after start runs even if the task never ends, and then nobody has
+// The code after spawn runs even if the task never ends, and then nobody has
 // shown that there is a value like the one that the call promises. So what is
 // promised holds from the start on only for a function that is sure to end, and
 // for any other one once the task was waited for.
@@ -31,24 +31,10 @@ func (g *gen) start(st *state, e *core.Expr) (out *kernel.Term, due []*kernel.Te
 	for _, c := range g.ensures(f, in, final, result, true) {
 		due = append(due, c.f)
 	}
-	if len(e.Arms) > 0 {
-		out, due = g.guarded(e, out, due)
-	}
 	if g.prog.Sure(f) {
 		st.assume(due...)
 	}
 	return out, due
-}
-
-// guarded gives the result of a task that may end early, when that is what the
-// call gives.
-func (g *gen) guarded(e *core.Expr, given *kernel.Term, due []*kernel.Term) (*kernel.Term, []*kernel.Term) {
-	out := g.fresh("guarded", sortOf(e.Type.Elem))
-	well := kernel.Eq(out, g.meaning(e.Arms[0].Result, env{core.Got: given}))
-	return out, []*kernel.Term{kernel.Or(
-		kernel.And(append([]*kernel.Term{well}, due...)...),
-		kernel.Eq(out, g.meaning(e.Arms[1].Result, nil)),
-	)}
 }
 
 // give puts a value in a variable, with what waiting for it will tell.
@@ -70,6 +56,24 @@ func (g *gen) give(st *state, name string, e *core.Expr) {
 		}
 		st.due[name] = due
 	}
+}
+
+// result gives what a task gave, or that it failed. Only the first says that the
+// call ended.
+func (g *gen) result(st *state, e *core.Expr) *kernel.Term {
+	task := e.Args[0]
+	given := st.env[task.Name]
+	due := append([]*kernel.Term{}, st.due[task.Name]...)
+	if of := task.Type.Elem; of.Kind != core.Unit {
+		due = append(due, g.stored(given, of)...)
+	}
+	out := g.fresh("result", sortOf(e.Type))
+	well := kernel.Eq(out, g.meaning(e.Arms[0].Result, env{core.Got: given}))
+	st.assume(kernel.Or(
+		kernel.And(append([]*kernel.Term{well}, due...)...),
+		kernel.Eq(out, g.meaning(e.Arms[1].Result, nil)),
+	))
+	return out
 }
 
 // wait gives the result of a task. That it is there says that the call ended.

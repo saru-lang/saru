@@ -29,7 +29,7 @@ fn bits(n: int) -> int:
     decreases n
     if n < 2:
         return 1
-    a = start bits(n - 1)
+    a = spawn bits(n - 1)
     b = bits(n - 2)
     return turn(a.wait(), b)
 fn halves(take xs: List[int]) -> List[int]:
@@ -43,8 +43,8 @@ fn halves(take xs: List[int]) -> List[int]:
             left.push(xs[i])
         else:
             right.push(xs[i])
-    a = start halves(left)
-    b = start halves(right)
+    a = spawn halves(left)
+    b = spawn halves(right)
     mut out = b.wait()
     out.append(a.wait())
     return out
@@ -83,10 +83,10 @@ fn sized(take s: Figure) -> int:
         case Path(points, name):
             return len(points) * 100 + len(name)
 fn relay(take t: Task[int], n: int) -> int:
-    u = start turn(n, 1)
+    u = spawn turn(n, 1)
     return turn(t.wait(), u.wait())
 fn inside(i: int, n: int) -> int:
-    ts = [start turn(i, n), start turn(n, i)]
+    ts = [spawn turn(i, n), spawn turn(n, i)]
     return turn(bits(i % 9), len(ts))
 fn wide(i: int, n: int) -> int:
     parts = [parallel inside(k, n) for k in range(i % 40)]
@@ -99,8 +99,8 @@ fn half(x: float) -> float:
 fn quiet(xs: view List[int]):
     pass
 fn left(xs: List[int], n: int) -> int:
-    t = start quiet(xs)
-    u = start halves(xs.clone())
+    t = spawn quiet(xs)
+    u = spawn halves(xs.clone())
     if n % 2 == 0:
         return n
     t.wait()
@@ -117,22 +117,22 @@ impl crowds(xs: List[int]) -> List[int]:
         mut shapes: List[Task[Figure]] = []
         mut sums: List[Task[int]] = []
         for i in range(20 + round):
-            loads.push(start made(given, "load ", i, 1.5, i % 256))
-            shapes.push(start shaped(given, i))
-            sums.push(start wide(i, round))
+            loads.push(spawn made(given, "load ", i, 1.5, i % 256))
+            shapes.push(spawn shaped(given, i))
+            sums.push(spawn wide(i, round))
         for i in range(10):
             l = loads.pop().wait()
-            r = start seen(l)
+            r = spawn seen(l)
             out.push(r.wait())
             f = shapes.pop().wait()
             out.push(sized(f))
         for i in range(15):
-            t = start turn(i, round)
+            t = spawn turn(i, round)
             out.push(relay(t, i))
             s = sums.pop().wait()
             out.push(s)
             out.push(left(given, i))
-        h = start half(float(round))
+        h = spawn half(float(round))
         out.push(float.trunc(h.wait() * 100.0))
     return out
 `
@@ -204,14 +204,14 @@ fn nested(n: int) -> int:
     decreases n
     if n <= 0:
         return 0
-    t = start nested(n - 1)
+    t = spawn nested(n - 1)
     return (t.wait() + 1) % 1000000007
 impl depths(kind: int, n: int) -> int:
     if kind == 0:
-        a = start down(n)
-        b = start down(n)
+        a = spawn down(n)
+        b = spawn down(n)
         return a.wait() + b.wait()
-    t = start nested(n)
+    t = spawn nested(n)
     return t.wait()
 `
 

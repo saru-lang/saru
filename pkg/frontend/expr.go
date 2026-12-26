@@ -299,7 +299,7 @@ func (p *parser) unary() *core.Expr {
 	if p.accept("try") {
 		return node(core.Try, t.pos, p.unary())
 	}
-	if n := p.ahead(1); t.text == "start" && t.kind == 'n' && n.kind == 'n' && !n.newline && !reserved[n.text] {
+	if n := p.ahead(1); t.text == spawnWord && t.kind == 'n' && n.kind == 'n' && !n.newline && !reserved[n.text] {
 		return p.start()
 	}
 	e := p.primary()
@@ -346,7 +346,9 @@ func (p *parser) unary() *core.Expr {
 				break
 			}
 			e = node(core.Method, t.pos, append([]*core.Expr{e}, p.args()...)...)
-			e.Name, e.Targs = n.text, targs
+			if e.Name, e.Targs = n.text, targs; n.text == results {
+				p.src.uses[errorsUse] = token{text: errorsPath, pos: n.pos}
+			}
 		default:
 			return e
 		}

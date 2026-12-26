@@ -32,7 +32,7 @@ impl f(s: Bytes) -> Bytes:
 fn many(vars: expvar.Vars):
     ensure true
     for i in range(20):
-        start count(vars, 1000)
+        spawn count(vars, 1000)
 `
 
 // Nothing is lost when many tasks count at once.

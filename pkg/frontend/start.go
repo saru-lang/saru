@@ -15,8 +15,18 @@ import (
 // variable has yet.
 const starting = "."
 
-// waits is the name of the method that gives the result of a task.
-const waits = "wait"
+// waits is the name of the method that gives the result of a task, and results
+// that of the one that gives a Result, which says so if the task failed.
+const (
+	waits   = "wait"
+	results = "result"
+)
+
+// awaits says whether e takes a task and waits for it.
+func awaits(e *core.Expr) bool { return e.Name == waits || e.Name == results }
+
+// spawnWord starts a task where the name of a function follows it.
+const spawnWord = "spawn"
 
 // tasksUse stands for the module that every program with tasks needs, which
 // reaches the processor through another.
@@ -28,34 +38,25 @@ const (
 	inner = "~"
 )
 
-// start parses start f(x), start alone f(x) and start guarded f(x).
+// start parses spawn f(x).
 func (p *parser) start() *core.Expr {
 	e := node(core.Start, p.next().pos)
 	p.src.uses[tasksUse] = token{text: tasksPath, pos: e.Pos}
-	if n := p.ahead(1); (p.is(core.Alone) || p.is(core.Guarded)) && n.kind == 'n' && !n.newline && !reserved[n.text] {
-		e.Name = p.next().text
-	}
-	if e.Name == core.Guarded {
-		p.src.uses[errorsUse] = token{text: errorsPath, pos: e.Pos}
-	}
 	e.Args = []*core.Expr{p.unary()}
 	return e
 }
 
-// left gives what start f(x) means when it stands alone: the task belongs to
+// left gives what spawn f(x) means when it stands alone: the task belongs to
 // the function at hand, which waits for it before it returns. All such tasks
 // are in one list, from which those that are done are taken when it is full.
 func left(e *core.Expr) *core.Expr {
-	e.Index = noName
+	e.Index = core.NoName
 	all := node(core.Var, e.Pos)
 	all.Name = core.Loose
 	add := node(core.Method, e.Pos, all, e)
 	add.Name = "push"
 	return add
 }
-
-// noName marks a start whose task has no name.
-const noName = 1
 
 // crew makes the list for them.
 func crew(pos core.Pos) *core.Stmt {
@@ -68,7 +69,7 @@ func (c *checker) start(e *core.Expr) {
 	c.top = true // what is wrong with a change is said below
 	call := c.value(e.Args[0], nil)
 	if e.Args[0] = call; call.Kind != core.Call {
-		core.Fail(e.Pos, "task", "start stands before a call of a fn")
+		core.Fail(e.Pos, "task", "spawn stands before a call of a fn")
 	}
 	f := c.prog.Fn(call.Name)
 	for _, p := range f.Params {
@@ -82,38 +83,51 @@ func (c *checker) start(e *core.Expr) {
 	if c.prog.Ends(f.Result) {
 		core.Fail(e.Pos, "task", "%s gives an end of a channel, and nobody could give that up before the task was waited for; make the channel here and pass an end", f.Name)
 	}
-	if e.Index == noName && f.Result.Kind != core.Unit {
-		core.Fail(e.Pos, "unused-result", "%s gives a result, which nobody would get; name the task, as in t = start %s(...), and wait for it", f.Name, f.Name)
+	if e.Index == core.NoName {
+		c.ownless(e.Pos, f)
 	}
 	e.Type = &core.Type{Kind: core.Task, Elem: f.Result}
-	if e.Name == core.Guarded && e.Index != noName {
-		c.ends(e)
+}
+
+// ownless requires that nobody misses what a task without a name does if it
+// fails, as nobody learns of that. Who receives what it sends would take the
+// part that came for all there is. In a loop over what comes from elsewhere,
+// each task stands for itself.
+func (c *checker) ownless(pos core.Pos, f *core.Fn) {
+	if f.Result.Kind != core.Unit {
+		core.Fail(pos, "unused-result", "%s gives a result, which nobody would get; name the task, as in t = spawn %s(...), and wait for it", f.Name, f.Name)
+	}
+	if slices.ContainsFunc(c.loops, func(l *loop) bool { return l.hears }) {
+		return
+	}
+	for _, p := range f.Params {
+		if c.prog.Sends(p.Type) {
+			core.Fail(pos, "task", "%s sends through %s, and if it ran out of memory halfway, nobody would learn that something is missing; name the task, as in t = spawn %s(...), and wait for it", f.Name, p.Name, f.Name)
+		}
 	}
 }
 
-// ends makes the result of a guarded task a Result, which is an Err if the
-// task had to end early.
-func (c *checker) ends(e *core.Expr) {
-	of := e.Type.Elem
+// asked makes what a task gives a Result, which is an Err if the task failed.
+func (c *checker) asked(e *core.Expr, of *core.Type) {
 	got := &core.Expr{Kind: core.Var, Pos: e.Pos, Name: core.Got, Type: of}
 	if of.Kind == core.Unit {
 		of = &core.Type{Kind: core.Named, Name: core.Nothing}
 		got = &core.Expr{Kind: core.Make, Pos: e.Pos, Type: of, Name: core.Nothing}
 	}
-	e.Type.Elem = c.library(e.Pos, resultType, of, c.problem())
-	made := &maker{c, e.Pos, e.Type.Elem}
+	e.Type = c.library(e.Pos, resultType, of, c.problem())
+	made := &maker{c, e.Pos, e.Type}
 	e.Arms = []*core.Arm{{Pos: e.Pos, Result: made.of("Ok", got)}, {Pos: e.Pos, Result: made.why("Exhausted")}}
 }
 
-// wait checks a call of the only method that a task has.
+// wait checks a call of one of the two methods that a task has.
 func (c *checker) wait(e *core.Expr) {
 	r := e.Args[0]
-	if e.Name != waits {
-		core.Fail(e.Pos, "task", "a task has no method %s; wait gives its result", e.Name)
+	if !awaits(e) {
+		core.Fail(e.Pos, "task", "a task has no method %s; wait gives what it gives, and result a Result that says whether it failed", e.Name)
 	}
 	arity(e, 1)
 	if r.Kind != core.Var {
-		core.Fail(e.Pos, "task", "wait ends a task, so take it out of its list first, as in t = ts.pop()")
+		core.Fail(e.Pos, "task", "%s ends a task, so take it out of its list first, as in t = ts.pop()", e.Name)
 	}
 	r.Move = true
 	delete(c.live, r.Name)

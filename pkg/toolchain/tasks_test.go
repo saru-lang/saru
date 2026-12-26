@@ -33,7 +33,7 @@ func TestRightTasksAreProved(t *testing.T) {
 fn f(x: int) -> int:
     require 0 <= x <= 1000
     ensure result == 2 * x * x
-    t = start square(x)
+    t = spawn square(x)
     y = square(x)
     assert t == y
     return t.wait() + y`,
@@ -44,7 +44,7 @@ fn f(n: int) -> List[int]:
     mut ts: List[Task[int]] = []
     for i in range(n):
         invariant len(ts) == i and all(ts[k] == k * k for k in range(i))
-        ts.push(start square(i))
+        ts.push(spawn square(i))
     mut out: List[int] = []
     for i in range(n):
         invariant len(ts) == n - i and all(ts[k] == k * k for k in range(n - i))
@@ -55,34 +55,34 @@ fn f(n: int) -> List[int]:
     return out`,
 		"nothing to give": `
 fn f():
-    t = start nap()
+    t = spawn nap()
     t.wait()
-    mut ts: List[Task] = [start nap(), start nap()]
+    mut ts: List[Task] = [spawn nap(), spawn nap()]
     ts.pop().wait()
-    u = start nap()
+    u = spawn nap()
     ts.push(u)`,
 		"tasks without names": `
 fn f(n: int, xs: List[int]) -> int:
     ensure result == n
     for i in range(n):
-        start rest(xs, i)
+        spawn rest(xs, i)
         if i == 7:
-            start nap()
+            spawn nap()
     return n
 fn rest(xs: List[int], i: int):
-    start nap()`,
+    spawn nap()`,
 		"the last thing in a loop": `
 fn f(xs: List[int]):
     for i in range(3):
-        start look(xs)
+        spawn look(xs)
 fn look(xs: List[int]):
     pass`,
 		"what is lent comes back": `
 fn f() -> int:
     ensure result == 3
     mut xs = [1, 2]
-    a = start total(xs)
-    b = start total(xs)
+    a = spawn total(xs)
+    b = spawn total(xs)
     n = a.wait() + b.wait()
     xs.push(n)
     return len(xs)`,
@@ -93,7 +93,7 @@ fn f(n: int) -> int:
     for i in range(n):
         invariant 0 <= sum <= i
         mut xs = [i]
-        t = start total(xs)
+        t = spawn total(xs)
         if i == 7:
             break
         sum += len(xs)
@@ -101,7 +101,7 @@ fn f(n: int) -> int:
             return sum
     mut ys = [1]
     if n > 3:
-        t = start total(ys)
+        t = spawn total(ys)
     ys.push(2)
     return sum`,
 		"numbers and records without memory are copied": `
@@ -112,15 +112,15 @@ fn f(n: int) -> int:
     require 0 <= n < 100
     mut p = Pair(n, 1)
     mut k = n
-    t = start sumOf(p)
-    u = start square(k)
+    t = spawn sumOf(p)
+    u = spawn square(k)
     p.a = 5
     k = 7
     return t.wait() + u.wait() + k + p.a`,
 		"what it takes moves": `
 fn f() -> int:
     xs = [1, 2, 3]
-    t = start eat(xs)
+    t = spawn eat(xs)
     return t.wait()`,
 		"a task goes to another function": `
 fn both(take a: Task[int], take rest: List[Task[int]]) -> int:
@@ -129,67 +129,83 @@ fn both(take a: Task[int], take rest: List[Task[int]]) -> int:
     return a.wait()
 fn f(xs: List[int]) -> int:
     ensure result == 0
-    t = start total(xs)
-    u = start both(t, [])
+    t = spawn total(xs)
+    u = spawn both(t, [])
     return u.wait()`,
 		"another task in its place": `
 fn f(xs: List[int]) -> int:
     ensure result == 4
-    mut t = start square(1)
-    t = start square(2)
-    was = t.replace(start square(3))
+    mut t = spawn square(1)
+    t = spawn square(2)
+    was = t.replace(spawn square(3))
     return was.wait()`,
 		"a list that is empty again": `
 fn f() -> int:
     ensure result == 2
     mut xs = [1]
-    mut ts = [start total(xs)]
+    mut ts = [spawn total(xs)]
     ts.clear()
     xs.push(1)
     return len(xs)`,
-		"a thread of its own": `
-fn f() -> int:
-    ensure result == 9
-    t = start alone square(3)
-    return t.wait()`,
-		"start, alone and guarded are names": `
-fn start(alone: int) -> int:
-    ensure result == alone
-    return alone
-fn f(start: int, guarded: int) -> int:
-    ensure result == start + guarded
-    require 0 <= start < 9 and 0 <= guarded < 9
-    alone = start
-    return alone + guarded`,
-		"a guarded task": `
+		"spawn is a name": `
+fn spawn(n: int) -> int:
+    ensure result == n
+    return n
+fn f(spawn: int) -> int:
+    ensure result == spawn
+    return spawn
+fn g() -> int:
+    t = spawn spawn(3)
+    return spawn(t.wait())`,
+		"a task that may fail": `
 fn f() -> int:
     ensure result == 9 or result == 0
-    t = start guarded square(3)
-    match t.wait():
+    t = spawn square(3)
+    match t.result():
         case Ok(n):
             return n
         case Err(why):
             assert why is Exhausted
             return 0`,
-		"guarded tasks in a list": `
-fn f(n: int):
-    mut ts: List[Task[Result[int, errors.Problem]]] = []
-    for i in range(n):
-        invariant all(t is Err or t.value == 9 for t in ts)
-        ts.push(start guarded square(3))`,
-		"a guarded task that gives nothing": `
+		"a task of a list that may fail": `
+fn f() -> int:
+    ensure result == 9 or result == 0
+    mut ts = [spawn square(3)]
+    r = ts.pop().result()
+    return r.value if r is Ok else 0`,
+		"a result that nobody has shown to be there": `
+fn f(n: int) -> Result[int, errors.Problem]:
+    require 0 <= n <= 9
+    ensure result is Err or result.value == n * n
+    t = spawn square(n)
+    return t.result()`,
+		"a task that gives nothing": `
 fn quiet(n: int):
     pass
 fn f():
-    start guarded quiet(1)
-    t = start guarded quiet(2)
-    r = t.wait()
+    spawn quiet(1)
+    t = spawn quiet(2)
+    r = t.result()
     assert r is Ok or r.why is Exhausted`,
 		"a type named Task": `
 type Task(n: int)
 fn f(t: Task) -> int:
     ensure result == t.n
     return t.n`,
+		"a task without a name that receives": `
+fn hears(inbox: Receiver[int]):
+    r = inbox.receive()
+fn f():
+    out, inbox = channel[int](1)
+    spawn hears(inbox)`,
+		"a task without a name for each message": `
+fn answer(n: int, out: Sender[int]):
+    r = out.send(n)
+fn f(asked: Receiver[int], out: Sender[int]):
+    for n in asked:
+        if n > 3:
+            for i in range(2):
+                spawn answer(n, out)`,
 		"calls of itself": `
 fn count(n: int) -> int:
     require 0 <= n <= 30
@@ -197,7 +213,7 @@ fn count(n: int) -> int:
     decreases n
     if n == 0:
         return 0
-    t = start count(n - 1)
+    t = spawn count(n - 1)
     return t.wait() + 1`,
 		"generic code": `
 fn same[T](take x: T) -> T:
@@ -205,7 +221,7 @@ fn same[T](take x: T) -> T:
     return x
 fn f[T](take x: T) -> T:
     ensure result == x
-    t = start same(x)
+    t = spawn same(x)
     return t.wait()
 fn g() -> List[int]:
     ensure result == [1, 2]
@@ -228,83 +244,83 @@ func TestWrongTasksAreRejected(t *testing.T) {
 	for _, c := range []struct{ name, code, kind, says string }{
 		{"another result", `fn f() -> int:
     ensure result == 5
-    t = start square(2)
+    t = spawn square(2)
     return t.wait()`, "unproved", ""},
 		{"a require", `fn f(x: int) -> int:
-    t = start square(x)
+    t = spawn square(x)
     return 0`, "unproved", "precondition"},
 		{"a circle", `fn f(n: int) -> int:
-    t = start f(n)
+    t = spawn f(n)
     return t.wait()`, "termination", ""},
 		{"a circle that goes on", `fn f(n: int) -> int:
     decreases n
-    t = start f(n)
+    t = spawn f(n)
     return 0`, "unproved", "ends"},
 		{"a change while it reads", `fn f() -> int:
     mut xs = [1]
-    t = start total(xs)
+    t = spawn total(xs)
     xs.push(2) #!
     return t.wait()`, "lent", "xs was changed while a task in t may still read it"},
 		{"an element", `fn f() -> int:
     mut xs = [1]
-    t = start total(xs)
+    t = spawn total(xs)
     xs[0] = 2 #!
     return 0`, "lent", ""},
 		{"another value", `fn f():
     mut xs = [1]
-    t = start total(xs)
+    t = spawn total(xs)
     xs = [2] #!`, "lent", ""},
 		{"a move", `fn f() -> int:
     xs = [1]
-    t = start total(xs)
+    t = spawn total(xs)
     return eat(xs) #!`, "lent", "was moved"},
 		{"a move in a return", `fn f() -> List[int]:
     xs = [1]
-    t = start total(xs)
+    t = spawn total(xs)
     return xs #!`, "lent", ""},
 		{"a call that changes it", `fn grow(mut xs: List[int]):
     xs.push(1)
 fn f():
     mut xs = [1]
-    t = start total(xs)
+    t = spawn total(xs)
     grow(mut xs) #!`, "lent", ""},
 		{"through a view", `fn f():
     mut xs = [1, 2]
     v = xs[0:1]
-    t = start total(v)
+    t = spawn total(v)
     xs.clear() #!`, "lent", ""},
 		{"a field", `fn f():
     mut n = Named("a".own(), 1)
-    t = start sizeOf(n.name)
+    t = spawn sizeOf(n.name)
     n.name = "b".own() #!
 fn sizeOf(b: Bytes) -> int:
     return len(b)`, "lent", ""},
 		{"a record", `fn f():
     mut n = Named("a".own(), 1)
-    t = start sizeOf(n)
+    t = spawn sizeOf(n)
     n.n = 2 #!
 fn sizeOf(n: Named) -> int:
     return n.n`, "lent", ""},
 		{"what the caller owns", `fn f(mut xs: List[int]):
-    t = start total(xs)
+    t = spawn total(xs)
     xs.push(1) #!`, "lent", ""},
 		{"in one branch", `fn f(b: bool):
     mut xs = [1]
     mut ts: List[Task[int]] = []
     if b:
-        ts.push(start total(xs))
+        ts.push(spawn total(xs))
     xs.push(1) #!`, "lent", "a task in ts"},
 		{"in the next round", `fn f(n: int):
     mut xs = [1]
     mut ts: List[Task[int]] = []
     for i in range(n):
         xs.push(1) #!
-        ts.push(start total(xs))`, "lent", ""},
+        ts.push(spawn total(xs))`, "lent", ""},
 		{"after a break", `fn f(n: int):
     mut xs = [1]
     mut ts: List[Task[int]] = []
     for i in range(n):
-        ts.push(start total(xs))
+        ts.push(spawn total(xs))
         if i == 3:
             break
     xs.push(1) #!`, "lent", ""},
@@ -312,14 +328,14 @@ fn sizeOf(n: Named) -> int:
     mut ts: List[Task[int]] = []
     for i in range(n): #!
         xs = [i]
-        ts.push(start total(xs))`, "lent", "was freed"},
+        ts.push(spawn total(xs))`, "lent", "was freed"},
 		{"a value without a name", `fn f():
-    t = start total([size1(1)]) #!
+    t = spawn total([size1(1)]) #!
 fn size1(n: int) -> int:
     return n`, "lent", "give it a name"},
 		{"through a task that moved", `fn f():
     mut xs = [1]
-    t = start total(xs)
+    t = spawn total(xs)
     u = t
     xs.push(1) #!
     ts = [u]`, "lent", "a task in u"},
@@ -327,56 +343,56 @@ fn size1(n: int) -> int:
     return t.wait()
 fn f():
     mut xs = [1]
-    t = start total(xs)
-    u = start give(t)
+    t = spawn total(xs)
+    u = spawn give(t)
     xs.push(1) #!`, "lent", ""},
 		{"in one statement", `fn give(take t: Task[int], take xs: List[int]) -> int:
     return t.wait()
 fn f() -> int:
     xs = [1]
-    return give(start total(xs), xs) #!`, "lent", ""},
+    return give(spawn total(xs), xs) #!`, "lent", ""},
 		{"a change and a task in one call", `fn give(take t: Task[int], mut xs: List[int]):
     xs.push(1)
 fn f():
     mut xs = [1]
-    t = start total(xs)
+    t = spawn total(xs)
     give(t, mut xs) #!`, "aliasing", ""},
 		{"an element that stays", `fn f() -> int:
-    mut ts = [start square(1)]
+    mut ts = [spawn square(1)]
     return ts[0].wait() #!`, "task", "out of its list first"},
 		{"twice", `fn f() -> int:
-    t = start square(1)
+    t = spawn square(1)
     return t.wait() + t.wait() #!`, "moved", ""},
 		{"once in a loop", `fn f():
-    t = start square(1)
+    t = spawn square(1)
     for i in range(3):
         x = t.wait()`, "moved", ""},
 		{"a change by the task", `fn grow(mut xs: List[int]):
     xs.push(1)
 fn f():
     mut xs = [1]
-    t = start grow(mut xs) #!`, "task", "shares nothing that changes"},
+    t = spawn grow(mut xs) #!`, "task", "shares nothing that changes"},
 		{"a view", `fn part(xs: List[int]) -> view List[int]:
     return xs[0:0]
 fn f(xs: List[int]):
-    t = start part(xs) #!`, "task", "gives a view"},
+    t = spawn part(xs) #!`, "task", "gives a view"},
 		{"no call", `fn f(x: int):
-    t = start (x + 1)`, "unknown-name", ""},
+    t = spawn (x + 1)`, "unknown-name", ""},
 		{"a wait that starts", `fn f():
-    t = start square(1)
-    u = start t.wait() #!`, "task", "before a call"},
+    t = spawn square(1)
+    u = spawn t.wait() #!`, "task", "before a call"},
 		{"a result", `fn f() -> Task[int]: #!
-    return start square(1)`, "task", "cannot return a task"},
+    return spawn square(1)`, "task", "cannot return a task"},
 		{"a list as a result", `fn f() -> List[Task[int]]: #!
-    return [start square(1)]`, "task", "cannot return a task"},
+    return [spawn square(1)]`, "task", "cannot return a task"},
 		{"a field", `type Box(t: Task[int]) #!`, "task", "nowhere else"},
 		{"a type parameter", `type Box[T](t: T)
 fn f():
-    b = Box(start square(1)) #!`, "task", "nowhere else"},
+    b = Box(spawn square(1)) #!`, "task", "nowhere else"},
 		{"generic code", `fn len1[T](xs: List[T]) -> int:
     return len(xs)
 fn f() -> int:
-    ts = [start square(1)]
+    ts = [spawn square(1)]
     return len1(ts) #!`, "task", "nowhere else"},
 		{"a parameter that is lent", `fn f(t: Task[int]): #!
     pass`, "task", "write take"},
@@ -385,61 +401,72 @@ fn f() -> int:
 		{"a list that changes", `fn f(mut ts: List[Task[int]]): #!
     pass`, "task", "write take"},
 		{"compared", `fn f() -> bool:
-    t = start square(1)
+    t = spawn square(1)
     return t == t #!`, "task", "only be waited for"},
 		{"lists compared", `fn f() -> bool:
-    ts = [start square(1)]
+    ts = [spawn square(1)]
     return ts == ts #!`, "task", "only be waited for"},
 		{"cloned", `fn f():
-    t = start square(1)
+    t = spawn square(1)
     u = t.clone() #!`, "task", "no method clone"},
 		{"a list cloned", `fn f():
-    ts = [start square(1)]
+    ts = [spawn square(1)]
     us = ts.clone() #!`, "task", "only be waited for"},
 		{"hashed", `fn f() -> int:
-    t = start square(1)
+    t = spawn square(1)
     return hash(t) #!`, "task", "only be waited for"},
 		{"read", `fn f() -> int:
-    t = start square(1)
+    t = spawn square(1)
     return t + 1 #!`, "type", ""},
 		{"a view of tasks", `fn f():
-    ts = [start square(1)]
+    ts = [spawn square(1)]
     v = ts[0:1] #!`, "task", "only be waited for"},
 		{"read by a nameless function", `use std.slices
 fn f(xs: List[int]) -> List[int]:
-    ts = [start square(1)]
+    ts = [spawn square(1)]
     return slices.map(xs, fn(x) = len(ts)) #!`, "task", "nowhere else"},
 		{"no name", `fn f():
-    start square(1) #!`, "unused-result", ""},
+    spawn square(1) #!`, "unused-result", ""},
 		{"a change after a task without a name", `fn look(xs: List[int]):
     pass
 fn f():
     mut xs = [1]
-    start look(xs)
+    spawn look(xs)
     xs.push(2) #!`, "lent", ""},
 		{"what ends before a task without a name", `fn look(xs: List[int]):
     pass
 fn f():
     for i in range(3): #!
         xs = [i]
-        start look(xs)`, "lent", ""},
-		{"a guarded task that is sure to end well", `fn f() -> int:
+        spawn look(xs)`, "lent", ""},
+		{"one without a name that sends", `fn feed(out: Sender[int]):
+    r = out.send(1)
+fn f():
+    out, inbox = channel[int](1)
+    spawn feed(out) #!`, "task", "name the task"},
+		{"one without a name that has an end to send in a value", `type Job(n: int, back: Sender[int])
+fn answer(j: Job):
+    r = j.back.send(j.n)
+fn f(out: Sender[int]):
+    for i in range(3):
+        spawn answer(Job(i, out.twin())) #!`, "task", "name the task"},
+		{"one that sends after a loop that waits", `fn feed(out: Sender[int]):
+    r = out.send(1)
+fn f(inbox: Receiver[int], out: Sender[int]):
+    for x in inbox:
+        pass
+    spawn feed(out) #!`, "task", "name the task"},
+		{"a task that is sure to end well", `fn f() -> int:
     ensure result == 4
-    t = start guarded square(2)
-    r = t.wait()
+    t = spawn square(2)
+    r = t.result()
     return r.value if r is Ok else 0`, "unproved", ""},
-		{"a guarded task as if it gave the result", `fn f() -> int:
-    t = start guarded square(2)
-    return t.wait()`, "type", ""},
-		{"a change while a guarded task reads", `fn f():
-    mut xs = [1]
-    t = start guarded total(xs)
-    xs.push(2) #!`, "lent", ""},
-		{"a result of a guarded task that nobody gets", `fn f():
-    start guarded square(2) #!`, "unused-result", ""},
+		{"a Result as if it was the value", `fn f() -> int:
+    t = spawn square(2)
+    return t.result()`, "type", ""},
 		{"in a proof", `proof f(x: int):
     ensure x == x
-    assert start square(1) == 1`, "ghost", ""},
+    assert spawn square(1) == 1`, "ghost", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			code := taskHead + c.code
@@ -468,7 +495,7 @@ func TestNoTasksInPromises(t *testing.T) {
 	for name, spec := range map[string]string{
 		"a parameter": "fn f(take t: Task[int]):\n    ensure t == t",
 		"a type":      "type Box(t: Task[int])",
-		"a start":     "fn f(x: int) -> int:\n    return start g(x)\nfn g(x: int) -> int:\n    return x",
+		"a start":     "fn f(x: int) -> int:\n    return spawn g(x)\nfn g(x: int) -> int:\n    return x",
 	} {
 		if check(t, map[string]string{"spec.sa": spec + "\n"}).OK {
 			t.Errorf("%s: accepted", name)
@@ -505,7 +532,7 @@ fn holds() -> List[Never]:
     return [never()]
 fn waits() -> int:
     ensure 1 == 2
-    t = start stops()
+    t = spawn stops()
     return t.wait()
 fn takes(take t: Task[Never]) -> int:
     ensure 1 == 2
@@ -543,38 +570,43 @@ fn listens() -> int:
 		return true
 	}
 	for _, body := range []string{
-		"t = start stops()\nassert 1 == 2",
-		"t = start rests()\nassert 1 == 2",
-		"t = start never()\nassert 1 == 2",
-		"t = start never()\nassert t.n == t.n and 1 == 2",
-		"t = start deep()\nassert 1 == 2",
-		"t = start deeper(3)\nassert 1 == 2",
-		"t = start waits()\nassert 1 == 2",
-		"t = start alone stops()\nassert 1 == 2",
-		"t = start listens()\nassert 1 == 2",
-		"u = start takes(start never())\nassert 1 == 2",
-		"t = start Real(1).go()\nassert 1 == 2",
-		"r: Odd = Real(1)\nt = start r.go()\nassert 1 == 2",
-		"t = start stops()\nu = t\nassert 1 == 2",
-		"ts = [start never()]\nassert ts[0].n == ts[0].n and 1 == 2",
-		"mut ts = [start never()]\nt = ts.pop()\nassert 1 == 2",
-		"mut ts = [start never()]\nassert len(ts) == 1\nts.push(start never())\nassert 1 == 2",
-		"mut t = start stops()\nfor i in range(3):\n    t = start stops()\nassert 1 == 2",
-		"mut t = start never()\nfor i in range(3):\n    t = start never()\nassert 1 == 2",
-		"t = start takes(start never())\nassert 1 == 2",
-		"mut t = start stops()\nu = t.replace(start Real(1).go())\nassert 1 == 2",
-		"t = start stops()\nif b:\n    x = t.wait()\n    assert 1 == 2\nelse:\n    assert 1 == 2",
+		"t = spawn stops()\nassert 1 == 2",
+		"t = spawn rests()\nassert 1 == 2",
+		"t = spawn never()\nassert 1 == 2",
+		"t = spawn never()\nassert t.n == t.n and 1 == 2",
+		"t = spawn deep()\nassert 1 == 2",
+		"t = spawn deeper(3)\nassert 1 == 2",
+		"t = spawn waits()\nassert 1 == 2",
+		"t = spawn stops()\nr = t.result()\nassert 1 == 2",
+		"t = spawn rests()\nr = t.result()\nassert 1 == 2",
+		"t = spawn never()\nr = t.result()\nassert 1 == 2",
+		"t = spawn stops()\nr = t.result()\nassert r is Ok",
+		"t = spawn listens()\nassert 1 == 2",
+		"u = spawn takes(spawn never())\nassert 1 == 2",
+		"t = spawn Real(1).go()\nassert 1 == 2",
+		"r: Odd = Real(1)\nt = spawn r.go()\nassert 1 == 2",
+		"t = spawn stops()\nu = t\nassert 1 == 2",
+		"ts = [spawn never()]\nassert ts[0].n == ts[0].n and 1 == 2",
+		"mut ts = [spawn never()]\nt = ts.pop()\nassert 1 == 2",
+		"mut ts = [spawn never()]\nassert len(ts) == 1\nts.push(spawn never())\nassert 1 == 2",
+		"mut t = spawn stops()\nfor i in range(3):\n    t = spawn stops()\nassert 1 == 2",
+		"mut t = spawn never()\nfor i in range(3):\n    t = spawn never()\nassert 1 == 2",
+		"t = spawn takes(spawn never())\nassert 1 == 2",
+		"mut t = spawn stops()\nu = t.replace(spawn Real(1).go())\nassert 1 == 2",
+		"t = spawn stops()\nif b:\n    x = t.wait()\n    assert 1 == 2\nelse:\n    assert 1 == 2",
 	} {
 		if prove(body) {
 			t.Errorf("this proves that 1 == 2:\n%s", body)
 		}
 	}
 	for _, body := range []string{
-		"t = start stops()\nx = t.wait()\nassert 1 == 2",
-		"t = start rests()\nt.wait()\nassert 1 == 2",
-		"t = start never()\nx = t.wait()\nassert 1 == 2",
-		"t = start stops()\nu = t\nx = u.wait()\nassert 1 == 2",
-		"mut ts = [start never()]\nx = ts.pop().wait()\nassert 1 == 2",
+		"t = spawn stops()\nx = t.wait()\nassert 1 == 2",
+		"t = spawn rests()\nt.wait()\nassert 1 == 2",
+		"t = spawn never()\nx = t.wait()\nassert 1 == 2",
+		"t = spawn stops()\nu = t\nx = u.wait()\nassert 1 == 2",
+		"mut ts = [spawn never()]\nx = ts.pop().wait()\nassert 1 == 2",
+		"t = spawn stops()\nmatch t.result():\n    case Ok(n):\n        assert 1 == 2\n    case Err(why):\n        pass",
+		"t = spawn never()\nr = t.result()\nassert r is Err",
 	} {
 		if !prove(body) {
 			t.Errorf("waiting tells nothing here:\n%s", body)

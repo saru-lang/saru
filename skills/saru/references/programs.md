@@ -113,7 +113,7 @@ impl echo() -> bool:
 fn listen(address: Bytes) -> Result[Nothing, errors.Problem]:
     l = try net.listen(address)
     for c in l:
-        start guarded talk(c)
+        spawn talk(c)
     return Ok
 
 fn talk(take given: net.Conn):

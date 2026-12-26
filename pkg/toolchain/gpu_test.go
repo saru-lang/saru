@@ -125,7 +125,7 @@ impl main(n: int) -> Bytes:
     mut out: Bytes = []
     r = draws(mut out)
     lines(mut out, r)
-    other = start aside()
+    other = spawn aside()
     lines(mut out, other.wait())
     match onWindow():
         case Ok(shown):
