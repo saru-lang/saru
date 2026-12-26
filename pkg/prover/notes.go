@@ -19,6 +19,7 @@ type notes struct {
 	loops   map[string]bool // which defs call themselves
 	counts  map[int]bool
 	rounds  map[string]*rounds // how defs count, or nil for one that does not
+	near    []int              // the facts nearest to the goal, from the goal on
 }
 
 // premise is all that a step of some rules depends on.

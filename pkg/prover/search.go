@@ -72,6 +72,9 @@ type search struct {
 	budget int
 	looks  int
 	given  map[[3]int]bool
+	// reads has the first read of each list at each place, by the list and the
+	// place as known writes it.
+	reads  map[[2]int]*kernel.Term
 	solved map[solving]*kernel.Term
 	cuts   int
 	// apart counts how often two calls that count were not shown to agree.
@@ -91,18 +94,28 @@ type try struct {
 	mode   mode
 	limit  int
 	effort int
+	// near is how many facts it looks at, those nearest to the goal, or 0 for all.
+	near int
 }
 
 // No way fits all claims. These orders cost least on fifteen hundred claims of
-// the standard library and the examples, each of which was searched in every
-// way. The first two tries find 99 of 100 proofs.
+// the standard library and the examples, and on five hundred of a program with
+// long functions, each of which was searched in every way. The first two tries find
+// 99 of 100 proofs. Those that look at the nearest facts alone find most others at a
+// tenth of the cost, where hundreds of facts are known.
 var (
-	glance  = []try{{folded, 1, 6000}, {usual, 2, 25000}}
-	quick   = []try{{folded, 1, 12000}, {usual, 2, 25000}, {usual, 1, 80000}, {folded, 3, 25000}}
-	steady  = []try{{plainOnly, 1, effortLimit}, {folded, 2, 80000}, {usual, 2, effortLimit}, {thorough, 1, 80000}, {thorough, 3, effortLimit}}
+	glance = []try{{folded, 1, 6000, 0}, {usual, 2, 25000, 0}}
+	quick  = []try{
+		{folded, 1, 12000, 0}, {usual, 2, 25000, 0}, {folded, 1, 12000, 8}, {folded, 1, 25000, 16},
+		{thorough, 2, 12000, 8}, {thorough, 2, 25000, 28}, {usual, 1, 80000, 0}, {folded, 3, 25000, 0},
+	}
+	steady = []try{
+		{plainOnly, 1, effortLimit, 0}, {folded, 2, 80000, 40}, {folded, 2, effortLimit / 3, 0}, {usual, 2, effortLimit, 0},
+		{thorough, 1, 80000, 0}, {thorough, 3, effortLimit, 0},
+	}
 	patient = []try{
-		{usual, 1, effortLimit}, {usual, 3, effortLimit}, {thorough, 1, effortLimit}, {thorough, 2, effortLimit}, {thorough, 4, effortLimit},
-		{usual, 4, effortLimit}, {sealed, 2, 80000},
+		{usual, 1, effortLimit, 0}, {usual, 3, effortLimit, 0}, {thorough, 1, effortLimit, 0}, {thorough, 2, effortLimit, 0}, {thorough, 4, effortLimit, 0},
+		{usual, 4, effortLimit, 0}, {sealed, 2, 80000, 0},
 	}
 )
 
@@ -128,14 +141,14 @@ func schedule(env *kernel.Env, sq kernel.Sequent, tries []try) *kernel.Step {
 		ended[plainOnly] = 0
 	}
 	for _, t := range tries {
-		if limit, ok := ended[t.mode]; ok && t.limit >= limit {
+		if limit, ok := ended[t.mode]; ok && t.limit >= limit || t.near*worthChoosing > len(sq.Hyps) {
 			continue
 		}
-		p, more := attempt(env, sq, n, t.limit, t.mode, t.effort)
+		p, more := attempt(env, sq, n, t)
 		if p != nil {
 			return p
 		}
-		if !more {
+		if !more && t.near == 0 {
 			ended[t.mode] = t.limit
 		}
 	}
@@ -173,11 +186,12 @@ func (n *notes) plain(t *kernel.Term) bool {
 
 // attempt also says whether a higher limit or more effort could make a
 // difference.
-func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, limit int, m mode, effort int) (*kernel.Step, bool) {
+func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, t try) (*kernel.Step, bool) {
+	limit, m, effort := t.limit, t.mode, t.effort
 	s := &search{
 		env: env, notes: n, scope: map[int]*kernel.Term{}, gens: map[int]int{}, byKey: map[int]int{},
 		termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
-		arith: newSimplex(), eq: newClasses(), out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, patient: effort >= effortLimit/3, limit: limit, budget: effort, given: map[[3]int]bool{}, solved: map[solving]*kernel.Term{}, apart: map[[2]int]int{}, thorough: m == thorough, folded: m == folded || m == sealed,
+		arith: newSimplex(), eq: newClasses(), out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, patient: effort >= effortLimit/3, limit: limit, budget: effort, given: map[[3]int]bool{}, reads: map[[2]int]*kernel.Term{}, solved: map[solving]*kernel.Term{}, apart: map[[2]int]int{}, thorough: m == thorough, folded: m == folded || m == sealed,
 	}
 	if m == folded {
 		s.goal = map[int]bool{sq.Goal.Key(): true}
@@ -187,8 +201,10 @@ func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, limit int, m mode, ef
 	}
 	as := sq.Assumptions()
 	s.next = len(as)
+	order := n.order(as, t.near)
 	var end *result
-	for i, h := range as {
+	for _, i := range order {
+		h := as[i]
 		if m == plainOnly && !n.plain(h) {
 			continue
 		}

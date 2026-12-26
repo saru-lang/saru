@@ -1,0 +1,149 @@
+package prover
+
+import (
+	"fmt"
+	"testing"
+
+	. "github.com/saru-lang/saru/pkg/kernel"
+)
+
+// member says that x is an element of l.
+func member(x, l *Term) *Term {
+	k := Var("#k", Int)
+	return Not(Forall(k, Or(Lt(k, Num(0)), Le(Len(l), k), Not(Eq(At(l, k), x)))))
+}
+
+// among gives facts such as a long function knows, of which a claim about xs and ys
+// needs none: more lists that are joined, cut and changed, what holds for their
+// elements, and choices that are still open.
+func among(n int) (out []*Term) {
+	k, list := Var("#k", Int), ListOf(Int)
+	xs, ys, p := Var("xs", list), Var("ys", list), Var("p", Int)
+	before := Var("l0", list)
+	for i := range n {
+		l, x, at := Var(fmt.Sprintf("l%d", i+1), list), Var(fmt.Sprintf("x%d", i), Int), Var(fmt.Sprintf("i%d", i), Int)
+		out = append(out,
+			Le(Num(0), at), Lt(at, Len(before)),
+			Eq(l, Concat(Push(Slice(before, Num(0), at), x), Concat(xs, Slice(before, at, Len(before))))),
+			Forall(k, Or(Lt(k, Num(0)), Le(Len(ys), k), member(At(ys, k), l), Le(x, At(ys, k)))),
+			Or(member(x, before), member(x, xs), member(p, Slice(l, at, Len(l)))),
+		)
+		before = l
+	}
+	return out
+}
+
+func TestFactsNearTheGoalComeFirst(t *testing.T) {
+	env, list := &Env{Defs: map[string]*Def{}, Data: map[Sort]*Data{}}, ListOf(Int)
+	xs, ys, x := Var("xs", list), Var("ys", list), Var("p", Int)
+	joined := []*Term{member(x, Concat(xs, ys))}
+	for name, c := range map[string]Sequent{
+		"in one of two lists":  sq(append(joined, among(24)...), Or(member(x, xs), member(x, ys))),
+		"wherever the fact is": sq(append(among(24), joined...), Or(member(x, xs), member(x, ys))),
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := Quick(env, c)
+			if p == nil {
+				t.Fatal("not proved")
+			}
+			if err := Check(env, c, p); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	if Quick(env, sq(append(among(24), joined...), member(x, xs))) != nil {
+		t.Error("an element of either list is said to be one of the first")
+	}
+}
+
+func TestNearestLeavesOutWhatTellsNothing(t *testing.T) {
+	a, b, c, d := Var("a", Int), Var("b", Int), Var("c", Int), Var("d", Int)
+	facts := []*Term{Le(d, d), Eq(a, a), Le(c, d), Le(b, c), Le(a, b), Le(a, b), Not(Le(a, c))}
+	if got, want := fmt.Sprint(nearest(facts, 4)), "[6 3 5 2]"; got != want && got != "[6 5 3 2]" {
+		t.Errorf("the nearest are %s, want %s in some order of the middle two", got, want)
+	}
+}
+
+// xs == [xs[0]] + xs[1:] is true, and says of a place in xs that it is the one before
+// it in xs[1:], which is that place in xs again.
+func TestListsMadeOfTheirOwnPartsEnd(t *testing.T) {
+	env, list := &Env{Defs: map[string]*Def{}, Data: map[Sort]*Data{}}, ListOf(Int)
+	xs, x := Var("xs", list), Var("x", Int)
+	first, rest := At(xs, Num(0)), Slice(xs, Num(1), Len(xs))
+	again := []*Term{Lt(Num(0), Len(xs)), Eq(xs, Concat(Push(Empty(list), first), rest))}
+	c := sq(append(again, Not(Eq(x, first)), member(x, xs)), member(x, rest))
+	p := Quick(env, c)
+	if p == nil {
+		t.Fatal("what is in a list and is not its first element is not found in the rest")
+	}
+	if err := Check(env, c, p); err != nil {
+		t.Fatal(err)
+	}
+	if p, more := attempt(env, sq(again, Eq(first, x)), newNotes(), try{usual, 2, effortLimit, 0}); p != nil || more {
+		t.Error("the search for a proof of what is not true does not end")
+	}
+}
+
+// What a call reads of a list may be known although some of its elements hold
+// something that has no value, such as a function that is kept.
+func TestListsArePutTogetherFromKnownParts(t *testing.T) {
+	route, handler := Sort("Route"), Sort("Handler")
+	routes, rs, n := ListOf(route), Var("rs", ListOf(route)), Var("n", Int)
+	path := func(at *Term) *Term { return Field(at, 0, 0, Int) }
+	i, j := Var("#1", Int), Var("#2", Int)
+	clear := Forall(i, Or(Lt(i, Num(0)), Le(Len(rs), i), Forall(j, Or(Lt(j, Num(0)), Le(i, j), Not(Eq(path(At(rs, i)), path(At(rs, j))))))))
+	env := &Env{
+		Defs: map[string]*Def{
+			"clear": {Name: "clear", Params: []*Term{rs}, Sort: Bool, Body: clear},
+			"route": {Name: "route", Params: []*Term{n, Var("h", handler)}, Sort: route, Body: Con(route, 0, Mul(n, n), Var("h", handler))},
+			"serve": {Name: "serve", Params: []*Term{n}, Sort: handler},
+		},
+		Data:   map[Sort]*Data{route: {Name: "Route", Variants: []Variant{{Name: "Route", Fields: []Sort{Int, handler}}}}},
+		Opaque: map[Sort]bool{handler: true},
+	}
+	table := func(paths int, twice bool) Sequent {
+		var facts []*Term
+		all := Empty(routes)
+		for k := range paths {
+			h, r := Var(fmt.Sprintf("h%d", k), handler), Var(fmt.Sprintf("r%d", k), route)
+			at := k
+			if twice && k == paths-1 {
+				at = 0
+			}
+			facts = append(facts, Eq(h, App("serve", handler, Num(int64(k)))), Eq(r, App("route", route, Num(int64(at)), h)))
+			all = Push(all, r)
+		}
+		return sq(facts, App("clear", Bool, all))
+	}
+	good := table(40, false)
+	p := Steady(env, good)
+	if p == nil {
+		t.Fatal("forty routes are not shown to be clear")
+	}
+	if err := Check(env, good, p); err != nil {
+		t.Fatal(err)
+	}
+	if Steady(env, table(40, true)) != nil {
+		t.Error("two routes for one path are said to be clear")
+	}
+}
+
+// A call can have a truth for an argument, which has no class of equal terms.
+func TestTruthsAsArguments(t *testing.T) {
+	x, b, n := Var("x", Int), Var("b", Bool), Var("n", Int)
+	env := &Env{Data: map[Sort]*Data{}, Defs: map[string]*Def{
+		"small":  {Name: "small", Params: []*Term{n}, Sort: Bool, Body: Lt(n, Num(10))},
+		"either": {Name: "either", Params: []*Term{b, n}, Sort: Int, Body: Ite(b, n, Num(0))},
+	}}
+	c := sq([]*Term{Eq(x, Num(2))}, Eq(App("either", Int, App("small", Bool, x), Num(7)), Num(7)))
+	for _, m := range []mode{folded, usual, thorough} {
+		p, _ := attempt(env, c, newNotes(), try{m, 2, 25000, 0})
+		if p == nil && m != folded {
+			t.Errorf("mode %d does not work out the call", m)
+		} else if p != nil {
+			if err := Check(env, c, p); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+}

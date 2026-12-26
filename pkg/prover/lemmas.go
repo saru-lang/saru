@@ -286,7 +286,7 @@ func (s *search) define(k known, try maker) *result {
 		}
 		return try(fmt.Sprintf("%d:%d", rule, t.Key()), gen, &kernel.Step{Rule: rule, Terms: []*kernel.Term{t}})
 	}
-	if t.Op == kernel.OpAt || t.Op == kernel.OpApp && (s.thorough || s.recurs(t.Name)) {
+	if t.Op == kernel.OpAt || t.Op == kernel.OpApp && (s.thorough || s.goal[t.Key()] || s.recurs(t.Name)) {
 		if known, r := s.concrete(k, try); known || r != nil {
 			return r
 		}
@@ -371,9 +371,20 @@ func (s *search) define(k known, try maker) *result {
 		for _, l := range s.eq.group(s.eq.rootOf(t.Args[0])) {
 			switch l.Op {
 			case kernel.OpSet, kernel.OpPush, kernel.OpConcat, kernel.OpSlice:
-				if l.Op != kernel.OpSet && s.whole(l) || !s.first(-1, l.Key(), t.Args[1].Key()) {
+				if l.Op != kernel.OpSet && s.whole(l) {
 					continue
 				}
+				at := t.Args[1].Key()
+				if s.ownParts(l, l, 0) {
+					at = s.known(t.Args[1]).Key()
+				}
+				if old := s.reads[[2]int{l.Key(), at}]; old != nil {
+					if r := s.sameRead(old, t, k.gen, try); r != nil {
+						return r
+					}
+					continue
+				}
+				s.read(l, at, t)
 				if r := give(kernel.ListRead, kernel.At(l, t.Args[1]), k.gen); r != nil {
 					return r
 				}

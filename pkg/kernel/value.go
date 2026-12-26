@@ -26,6 +26,21 @@ type record struct {
 	fields  []any
 }
 
+// hidden stands for a field of a record or an argument of a call whose value the
+// rules leave open, such as a function that is kept. What never looks at it does not
+// depend on it, and what does is refused: that is where a variable or a field is
+// read, two values are compared, and a value is written as a term.
+type hidden struct{}
+
+// part computes a field or an argument, which may be hidden.
+func (m *machine) part(t *Term, at *frame) (any, error) {
+	v, err := m.value(t, at)
+	if err == errOpen {
+		return hidden{}, nil
+	}
+	return v, err
+}
+
 // machine computes terms by the definitions of what they are made of. A value
 // is a *big.Int, a bool, a []any or a record.
 type machine struct {
@@ -54,10 +69,14 @@ func Value(env *Env, t *Term, steps int) (*Term, int, error) {
 		}
 		return Not(t), took, nil
 	}
-	return Eq(t, env.literal(v, t.Sort)), took, nil
+	is := env.literal(v, t.Sort)
+	if is == nil {
+		return nil, took, errOpen
+	}
+	return Eq(t, is), took, nil
 }
 
-// literal writes a value as a term.
+// literal writes a value as a term, or gives nil if a part of it is hidden.
 func (e *Env) literal(v any, s Sort) *Term {
 	switch v := v.(type) {
 	case *big.Int:
@@ -70,14 +89,22 @@ func (e *Env) literal(v any, s Sort) *Term {
 	case []any:
 		list := Empty(s)
 		for _, x := range v {
-			list = Push(list, e.literal(x, s.Elem()))
+			is := e.literal(x, s.Elem())
+			if is == nil {
+				return nil
+			}
+			list = Push(list, is)
 		}
 		return list
+	case hidden:
+		return nil
 	}
 	r := v.(record)
 	args := make([]*Term, len(r.fields))
 	for i, f := range r.fields {
-		args[i] = e.literal(f, e.Data[s].Variants[r.variant].Fields[i])
+		if args[i] = e.literal(f, e.Data[s].Variants[r.variant].Fields[i]); args[i] == nil {
+			return nil
+		}
 	}
 	return Con(s, r.variant, args...)
 }
@@ -159,7 +186,7 @@ func (m *machine) work(t *Term, at *frame) (any, error) {
 	}
 	switch t.Op {
 	case OpVar:
-		if v, ok := at.vars[t.Name]; ok {
+		if v, ok := at.vars[t.Name]; ok && v != (hidden{}) {
 			return v, nil
 		}
 	case OpNum:
@@ -223,13 +250,13 @@ func (m *machine) work(t *Term, at *frame) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if r := x.(record); r.variant == t.Variant {
+		if r := x.(record); r.variant == t.Variant && r.fields[t.Index] != (hidden{}) {
 			return r.fields[t.Index], nil
 		}
 	case OpCon:
 		r := record{t.Variant, make([]any, len(t.Args))}
 		for i, a := range t.Args {
-			x, err := m.value(a, at)
+			x, err := m.part(a, at)
 			if err != nil {
 				return nil, err
 			}
@@ -276,7 +303,7 @@ func (m *machine) call(t *Term, at *frame) (any, error) {
 	}
 	in := make(map[string]any, len(t.Args))
 	for i, a := range t.Args {
-		x, err := m.value(a, at)
+		x, err := m.part(a, at)
 		if err != nil {
 			return nil, err
 		}
@@ -358,6 +385,9 @@ func (m *machine) lists(t *Term, at *frame) (any, error) {
 func (m *machine) alike(x, y any) (bool, error) {
 	if err := m.spend(1); err != nil {
 		return false, err
+	}
+	if x == (hidden{}) || y == (hidden{}) {
+		return false, errOpen
 	}
 	var a, b []any
 	switch x := x.(type) {
