@@ -85,7 +85,7 @@ func (m *module) full(name string) string {
 	if other := m.seen[of]; other != nil && rest != "" {
 		return other.full(rest) // a method that this module gives a type of that one
 	}
-	if m.path == "" || of == listWord || builtinTypes[of] != nil || owned[of] || strings.HasPrefix(name, "fn(") || strings.HasPrefix(name, hidden("")) {
+	if m.path == "" || of == listWord || builtinTypes[of] != nil || owned[of] || textTypes[of] || strings.HasPrefix(name, "fn(") || strings.HasPrefix(name, hidden("")) {
 		return name
 	}
 	return m.prefix + "." + name
@@ -649,6 +649,9 @@ func (c *checker) solve(e *core.Expr, d decl, given []*core.Type, ps []core.Para
 		return t != nil && (slices.ContainsFunc(d.params, func(q typeParam) bool { return bound(q) && q.name == t.Name }) || speaks(t.Elem) || slices.ContainsFunc(t.Args, speaks))
 	}
 	guess := func(i int) *core.Type {
+		if ps[i].Type.IsSeq() && c.wording(args[i], machine) {
+			return c.listedText(args[i], nil, machine)
+		}
 		t := c.guess(args[i], machine)
 		if t == nil || machine || ps[i].Name == "self" {
 			return t
@@ -667,7 +670,7 @@ func (c *checker) solve(e *core.Expr, d decl, given []*core.Type, ps []core.Para
 			if args[i].Kind == core.Lambda {
 				continue
 			}
-			if (args[i].Kind == core.Num || args[i].Kind == core.Text || !machine && handmade(args[i])) == literals {
+			if (args[i].Kind == core.Num || c.wording(args[i], machine) || !machine && handmade(args[i])) == literals {
 				c.unify(at, p.Type, guess(i), solved)
 			}
 		}
@@ -754,7 +757,7 @@ func (c *checker) typeOf(x *core.Expr, machine bool) *core.Type {
 		return c.spot(x.Args[0]).Type
 	}
 	if x.Kind == core.Text {
-		return ownBytes
+		return c.textType(x.Pos, stringType, true)
 	}
 	x = c.look(x)
 	if b := c.byID(x.Name); x.Kind == core.Var && b != nil {

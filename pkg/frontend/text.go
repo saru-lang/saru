@@ -144,7 +144,7 @@ func writes(name string, pos core.Pos, args ...*core.Expr) *core.Expr {
 }
 
 // asText gives a value in a text as the text or the number that is written there.
-func (c *checker) asText(e *core.Expr, machine bool) (x *core.Expr, number bool) {
+func (c *checker) asText(e *core.Expr, machine, whole bool) (x *core.Expr, number bool) {
 	if e.Kind == core.Text {
 		return e, false
 	}
@@ -156,6 +156,11 @@ func (c *checker) asText(e *core.Expr, machine bool) (x *core.Expr, number bool)
 	case t.IsInt():
 		return e, true
 	case t.IsSeq() && t.Elem.IsInt():
+		if whole {
+			core.Fail(e.Pos, "type", "this is bytes, which may be no text; string.of gives a string if they are, and with bytes for its place the whole may have them, as in x: bytes = f\"...\"")
+		}
+		return e, false
+	case isString(t):
 		return e, false
 	case c.isWritten(t):
 		x = node(core.Method, e.Pos, e)
@@ -177,11 +182,24 @@ func (c *checker) isWritten(t *core.Type) (ok bool) {
 	return ok
 }
 
-// joined says what a text with values means.
-func (c *checker) joined(e *core.Expr) *core.Expr {
+// joinedAs says what a text with values means: bytes where these are wanted, and
+// else the string that has them. Each part of that one is a string, so it is valid.
+func (c *checker) joinedAs(e *core.Expr, want *core.Type) *core.Expr {
+	if isBytes(want) {
+		return c.meaning(c.joined(e, false), text)
+	}
+	return makes(stringType, c.textType(e.Pos, stringType, false), c.ghost(c.joined(e, true), text))
+}
+
+// joined gives the bytes of such a text. If whole, bytes are refused in it.
+func (c *checker) joined(e *core.Expr, whole bool) *core.Expr {
 	out := node(core.Text, e.Pos)
 	for i, a := range e.Args {
-		a, number := c.asText(a, false)
+		a, number := c.asText(a, false, whole)
+		if !number && isString(c.guess(a, false)) {
+			a = node(core.Field, a.Pos, a)
+			a.Name = "bytes"
+		}
 		if number {
 			a = writes("intText", a.Pos, a)
 		}
@@ -195,9 +213,15 @@ func (c *checker) joined(e *core.Expr) *core.Expr {
 }
 
 // written makes the text, ahead of the statement that uses it.
-func (c *checker) written(e *core.Expr) *core.Expr {
-	empty := node(core.ListOf, e.Pos)
-	empty.Type = ownBytes
+func (c *checker) written(e *core.Expr, asBytes bool) *core.Expr {
+	of, empty := ownBytes, node(core.ListOf, e.Pos)
+	if empty.Type = ownBytes; !asBytes {
+		of = c.textType(e.Pos, stringType, true)
+		empty = node(core.Call, e.Pos)
+		empty.Name = c.fn(c.fns[stringType+".empty"], nil).Name
+		c.called = append(c.called, empty.Name)
+		empty.Type = of
+	}
 	made := c.byID(c.hoist(empty).Name)
 	kept := fmt.Sprintf(".held%d", c.taken[".held"])
 	made.mut = true
@@ -214,7 +238,10 @@ func (c *checker) written(e *core.Expr) *core.Expr {
 	}
 	for _, a := range e.Args {
 		var add *core.Expr
-		if a, number := c.asText(a, true); number {
+		if a, number := c.asText(a, true, !asBytes); number && !asBytes {
+			add = node(core.Method, a.Pos, name(core.Var), a)
+			add.Name = "appendInt"
+		} else if number {
 			add = writes("appendInt", a.Pos, name(core.Borrow), a)
 		} else {
 			add = node(core.Method, a.Pos, name(core.Var), a)
@@ -224,5 +251,5 @@ func (c *checker) written(e *core.Expr) *core.Expr {
 		c.stmt(s)
 		c.hoisted = append(c.hoisted, s)
 	}
-	return c.value(name(core.Var), ownBytes)
+	return c.value(name(core.Var), of)
 }

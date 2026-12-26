@@ -35,7 +35,7 @@ func (c *checker) spot(e *core.Expr) *core.Expr {
 		return e
 	}
 	if c.named(e, true); e.Kind == core.Text { // a constant text
-		return c.hoist(c.value(e, peekText))
+		return c.hoist(c.value(e, nil))
 	}
 	switch e.Kind {
 	case core.Var:
@@ -51,8 +51,9 @@ func (c *checker) spot(e *core.Expr) *core.Expr {
 		e.Args[0] = c.place(e.Args[0])
 		c.field(e, true)
 	case core.Index:
-		e.Args[0] = c.place(e.Args[0])
+		e.Args[0] = c.place(c.bytesOf(e.Args[0]))
 		if !e.Args[0].Type.IsSeq() {
+			noPositions(e.Pos, e.Args[0].Type, "positions")
 			core.Fail(e.Pos, "type", "%s has no elements", e.Args[0].Type)
 		}
 		e.Args[1] = c.value(e.Args[1], word64)
@@ -174,19 +175,26 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 	}
 	switch e.Kind {
 	case core.Num:
+		if character(e) {
+			if x := c.literalChar(e, of, true); x != nil {
+				return c.fit(x, want)
+			}
+		}
 		e.Type = literal(e)
 	case core.Truth:
 		e.Type = boolean
 	case core.Text:
-		e.Type = ownBytes
-		if want == nil || want.Kind == core.Slice {
-			e.Type = peekText
+		if e = c.literalText(e, want, true); isString(e.Type) {
+			return c.fit(e, want)
 		}
 	case core.Var, core.Field, core.Index:
 		c.passing(e)
 		e = c.place(e)
 		if v := peeked(e, want); v != e {
 			return c.fit(v, want)
+		}
+		if want != nil && want.Kind == core.Slice && isString(e.Type) {
+			return c.fit(e, want)
 		}
 		if c.prog.Owns(e.Type) {
 			if e.Kind == core.Shown {
@@ -206,8 +214,9 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 			delete(c.live, b.id)
 		}
 	case core.SliceOf:
-		e.Args[0] = c.place(e.Args[0])
+		e.Args[0] = c.place(c.bytesOf(e.Args[0]))
 		if !e.Args[0].Type.IsSeq() {
+			noPositions(e.Pos, e.Args[0].Type, "positions")
 			core.Fail(e.Pos, "type", "%s has no elements", e.Args[0].Type)
 		}
 		still(e.Pos, e.Args[0].Type)
@@ -280,6 +289,9 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		if k := e.Args[0].Kind; k == core.ListOf || k == core.Num || k == core.Real || undecided(e.Args[0]) {
 			e.Args[0], e.Args[1] = e.Args[1], e.Args[0]
 		}
+		if t := c.follows(e.Args[0], e.Args[1], true); t != nil {
+			e.Args[0] = c.value(e.Args[0], c.lent(t, true))
+		}
 		e.Args[0] = c.look(e.Args[0])
 		t := e.Args[0].Type
 		still(e.Pos, t)
@@ -298,8 +310,16 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 			}
 			if a := e.Args[1]; t.IsSeq() && a.Kind == core.ListOf {
 				e.Args[1] = c.lend(a, &core.Type{Kind: core.Slice, Elem: t.Elem})
+			} else if (isBytes(t) || isString(t)) && c.wording(a, true) || isChar(t) && character(a) {
+				e.Args[1] = behind(c.value(a, c.lent(t, true)))
 			} else {
 				e.Args[1] = c.look(a)
+			}
+			if a := e.Args[1].Type; isString(t) && isBytes(a) {
+				e.Args[0] = bytesIn(e.Args[0], true)
+				t = e.Args[0].Type
+			} else if isBytes(t) && isString(a) {
+				e.Args[1] = bytesIn(e.Args[1], true)
 			}
 			if !core.Same(t.Logic(), e.Args[1].Type.Logic()) {
 				core.Fail(e.Pos, "type", "cannot compare %s with %s", t, e.Args[1].Type)
@@ -316,6 +336,12 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		e.Type = boolean
 	case core.Cond:
 		e.Args[0] = c.value(e.Args[0], boolean)
+		if want == nil {
+			if want = c.follows(e.Args[1], e.Args[2], true); want == nil {
+				want = c.follows(e.Args[2], e.Args[1], true)
+			}
+			want = lentText(want)
+		}
 		c.steady(e.Pos, func() {
 			e.Args[1] = c.value(e.Args[1], want)
 			if t := e.Args[1].Type; c.prog.Owns(t) {
@@ -335,8 +361,9 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		}
 	case core.Len:
 		arity(e, 1)
-		e.Args[0] = c.look(e.Args[0])
+		e.Args[0] = c.look(c.bytesOf(e.Args[0]))
 		if !e.Args[0].Type.IsSeq() {
+			noPositions(e.Pos, e.Args[0].Type, "len")
 			core.Fail(e.Pos, "type", "%s has no length", e.Args[0].Type)
 		}
 		e.Type = word64
@@ -366,7 +393,11 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		}
 	case core.ListOf:
 		if want == nil && len(e.Args) > 0 {
-			e.Args[0] = c.value(e.Args[0], nil)
+			of := c.followsAll(e.Args, true)
+			if of == nil && c.wording(e.Args[0], true) {
+				of = c.textType(e.Pos, stringType, true)
+			}
+			e.Args[0] = c.value(e.Args[0], of)
 			want = &core.Type{Kind: core.Vec, Elem: e.Args[0].Type}
 		}
 		if want == nil {
@@ -391,7 +422,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 	case core.Total:
 		core.Fail(e.Pos, "ghost", "sum adds numbers without bound, so it belongs in promises and proofs; code adds them in a loop, where each step has to fit")
 	case core.Format:
-		return c.fit(c.written(e), want)
+		return c.fit(c.written(e, isBytes(want)), want)
 	case core.Start:
 		c.start(e)
 	case core.Channel:
@@ -438,6 +469,9 @@ func (c *checker) fit(e *core.Expr, want *core.Type) *core.Expr {
 		return e
 	}
 	if x := c.given(e, want, true); x != nil {
+		return x
+	}
+	if x := c.asBytes(e, want, true); x != nil {
 		return x
 	}
 	if want.IsInt() && e.Type.IsInt() {
@@ -766,7 +800,13 @@ func (c *checker) lend(a *core.Expr, want *core.Type) *core.Expr {
 		if a.Kind == core.Var || a.Kind == core.Field || a.Kind == core.Index || a.Kind == core.Text {
 			return c.value(a, want)
 		}
-		if a = c.value(a, nil); a.Type.Kind == core.Vec {
+		var as *core.Type
+		if isBytes(want) && c.wording(a, true) {
+			if as = ownBytes; !formats(a) {
+				as = want
+			}
+		}
+		if a = c.value(a, as); a.Type.Kind == core.Vec {
 			a = c.hoist(a)
 			return c.value(&core.Expr{Kind: core.Var, Pos: a.Pos, Name: a.Name}, want)
 		}

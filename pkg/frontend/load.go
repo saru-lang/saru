@@ -88,7 +88,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 		stdShown: root.Shown, prog: &core.Program{}, spokenOf: map[string]core.Pos{}, declares: map[*core.Spec]*specDecl{}, sought: map[string]bool{}, unmade: map[string]func(){}, leads: map[string][]string{}, anyOf: map[string]string{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
 		made: map[string]made{}, opaque: map[string]*interfaceDecl{}, interfaces: map[string]*interfaceDecl{},
 		defs: map[string]*defDecl{}, specs: map[string]*specDecl{}, fns: map[string]*fnDecl{},
-		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{}, listing: map[parameter]bool{}, brief: map[string]bool{}, mixes: map[string]*mixed{}, lambdas: map[string]*typeEntry{}, over: map[string]string{}, modelling: map[string]bool{}, again: map[string]bool{}, elements: map[string]string{},
+		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{}, listing: map[parameter]bool{}, texts: map[string]*constant{}, brief: map[string]bool{}, mixes: map[string]*mixed{}, lambdas: map[string]*typeEntry{}, over: map[string]string{}, modelling: map[string]bool{}, again: map[string]bool{}, elements: map[string]string{},
 		source: map[string]any{}, sides: map[string][]string{}, standing: map[string]standing{}, proofOnly: map[string]bool{}, generic: map[any]string{},
 	}
 	c.prog.Index()
@@ -110,7 +110,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 	if root.Path == coroutinesPath {
 		c.prog.Coroutines = ""
 	}
-	names := map[string]int{"bits": 1, "syscall": 1}
+	names := map[string]int{"bits": 1, "syscall": 1, stringType: 1}
 	for i := 0; i < len(order); i++ {
 		for _, short := range slices.Sorted(maps.Keys(order[i].uses)) {
 			u := order[i].uses[short]
@@ -135,6 +135,8 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 				m.prefix = "bits"
 			} else if path == "std/syscall" {
 				m.prefix = "syscall"
+			} else if path == stringPath {
+				m.prefix = stringType
 			} else if path == coroutinesPath || path == machinePath || path == entryPath {
 				m.prefix = inner + path[strings.LastIndexByte(path, '/')+1:]
 			} else if name := u.text[strings.LastIndexByte(u.text, '/')+1:]; names[name] == 0 {
@@ -277,7 +279,7 @@ func (c *checker) declareAll(m *module) {
 	}
 	for i, d := range append(m.logic[:len(m.logic):len(m.logic)], m.machine...) {
 		n := m.full(d.Name)
-		if !capital(d.Name) {
+		if !capital(d.Name) && !textTypes[d.Name] {
 			core.Fail(d.Pos, "syntax", "the name of a type starts with a capital letter")
 		}
 		e := c.types[n]

@@ -319,6 +319,11 @@ func signOf(e *core.Expr) string {
 // operates checks an operation in code, whose left side it only looks at. It
 // gives the call that it is, or nil if it is one of the language.
 func (c *checker) operates(e *core.Expr) *core.Expr {
+	if len(e.Args) > 1 {
+		if t := c.follows(e.Args[0], e.Args[1], true); isString(t) || isChar(t) {
+			e.Args[0] = c.value(e.Args[0], c.lent(t, true))
+		}
+	}
 	e.Args[0] = c.look(e.Args[0])
 	t := e.Args[0].Type
 	if t.IsSeq() && e.Kind == core.Add {
@@ -382,8 +387,10 @@ func (c *checker) operatesIn(e *core.Expr, want *core.Type) (out *core.Expr, bot
 	if want != nil && !want.IsSeq() {
 		want = nil
 	}
-	if want == nil && e.Kind == core.Add {
-		want = c.beside(e.Args[0], e.Args[1])
+	if want == nil && len(e.Args) > 1 {
+		if want = c.follows(e.Args[0], e.Args[1], false); want == nil && e.Kind == core.Add {
+			want = c.beside(e.Args[0], e.Args[1])
+		}
 	}
 	e.Args[0] = c.meaning(e.Args[0], want)
 	is := func(x *core.Expr) *core.Type {

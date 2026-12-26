@@ -18,6 +18,9 @@ func (c *checker) becomes(e *core.Expr, want *core.Type) *core.Expr {
 	if x := c.given(e, want, false); x != nil {
 		return x
 	}
+	if x := c.asBytes(e, want, false); x != nil {
+		return x
+	}
 	if want == nil && !c.carries(e.Type) || want != nil && !core.Same(e.Type, want) {
 		e = c.abstract(e)
 	}
@@ -157,11 +160,12 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 	list := func(i int, want *core.Type) *core.Type {
 		sub(i, want)
 		if !e.Args[i].Type.IsSeq() {
+			noPositions(e.Args[i].Pos, e.Args[i].Type, "positions")
 			core.Fail(e.Args[i].Pos, "type", "expected a list, found %s", e.Args[i].Type)
 		}
 		return e.Args[i].Type
 	}
-	seq := func(i int) *core.Type { return list(i, nil) }
+	seq := func(i int) *core.Type { return list(i, c.listedText(e.Args[i], nil, false)) }
 	if _, method := operator(e); method != "" {
 		out, both := c.operatesIn(e, want)
 		if out != nil {
@@ -173,11 +177,16 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 	}
 	switch e.Kind {
 	case core.Num:
+		if character(e) {
+			if x := c.literalChar(e, want, false); x != nil {
+				return x
+			}
+		}
 		e.Type = integer
 	case core.Truth:
 		e.Type = boolean
 	case core.Text:
-		e.Type = text
+		return c.literalText(e, want, false)
 	case core.Var:
 		b := c.lookup(e)
 		e.Name, e.Type = b.id, b.typ.Logic()
@@ -257,6 +266,11 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 			e.Args[0], e.Args[1] = e.Args[1], e.Args[0]
 		}
 		sub(0, c.beside(e.Args[0], e.Args[1]))
+		if isString(e.Args[0].Type) && !c.wording(e.Args[1], false) {
+			if t, bad := c.attempt(duplicate(e.Args[1]), false); bad == nil && isBytes(t) {
+				e.Args[0] = bytesIn(e.Args[0], false) // one side is bytes, so both are
+			}
+		}
 		c.comparable(e)
 		if c.carries(e.Args[0].Type) {
 			if t, bad := c.attempt(duplicate(e.Args[1]), false); bad == nil && !core.Same(t, e.Args[0].Type) {
@@ -283,6 +297,8 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		var of *core.Type
 		if handmade(e.Args[0]) && want != nil && numbers(want) {
 			of = want
+		} else {
+			of = c.listedText(e.Args[0], nil, false)
 		}
 		e.Type = list(0, of)
 		sub(1, integer)
@@ -314,6 +330,9 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		}
 		if elem == nil && len(e.Args) == 0 {
 			core.Fail(e.Pos, "type", "the element type of [] is not known here")
+		}
+		if elem == nil {
+			elem = c.followsAll(e.Args, false)
 		}
 		for i := range e.Args {
 			sub(i, elem)
@@ -431,7 +450,7 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		})
 		e.Type = boolean
 	case core.Format:
-		return c.meaning(c.joined(e), want)
+		return c.joinedAs(e, want)
 	case core.Try:
 		misplacedTry(e.Pos)
 	default:

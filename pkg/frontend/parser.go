@@ -274,7 +274,7 @@ var foreign = map[string]string{
 	"i64": "; write int", "list": "; write List[T]", "float": "; write f64", "Bytes": "; write bytes", "{": "; blocks are indented after a colon",
 	"null": "; there is no null: write None, which is an Option[T]",
 	"try":  "; try stands before a call and hands its failure to the caller, so nothing can have this name", "except": "; write match, with case Err(why)", "raise": "; write return Err(...)",
-	"string": later, "char": later, "i8": later, "i16": later, "i32": later, "f32": later,
+	"i8": later, "i16": later, "i32": later, "f32": later,
 }
 
 // later is said of the words that are kept for types to come.
@@ -285,9 +285,12 @@ var newWord = map[string]string{"float": "f64", "Bytes": "bytes"}
 
 func (p *parser) name() token {
 	t := p.next()
+	if (textTypes[t.text] || t.text == "bytes") && p.src.declaresText() {
+		return t
+	}
 	if !t.names() {
 		hint := foreign[t.text]
-		if hint == "" && t.kind == 'n' && builtinTypes[t.text] != nil {
+		if hint == "" && t.kind == 'n' && (builtinTypes[t.text] != nil || textTypes[t.text]) {
 			hint = "; it is a type, so nothing else can have this name"
 		}
 		core.Fail(t.pos, "syntax", "expected a name, found %q%s", t.text, hint)
@@ -439,6 +442,9 @@ func (p *parser) typ() *core.Type {
 		return builtinTypes[t.text]
 	case t.text == selfType && p.self != nil:
 		return p.self
+	case textTypes[t.text]:
+		p.needsText(t.pos)
+		return named(t.text)
 	case !reserved[t.text]:
 		p.at--
 		out := &core.Type{Kind: core.Named, Name: p.path().text}
@@ -451,7 +457,7 @@ func (p *parser) typ() *core.Type {
 		}
 		return out
 	}
-	core.Fail(t.pos, "syntax", "expected a type, such as int, bool, f64, bytes, List[int] or a declared one, found %q%s", t.text, foreign[t.text])
+	core.Fail(t.pos, "syntax", "expected a type, such as int, bool, f64, string, char, bytes, List[int] or a declared one, found %q%s", t.text, foreign[t.text])
 	return nil
 }
 
@@ -1455,7 +1461,7 @@ func pure(b []*core.Stmt) *core.Expr {
 			return s.Expr
 		}
 	case core.Let:
-		if s.Mut || s.Ghost || s.Type != nil && !promising(s.Pos) {
+		if s.Mut || s.Ghost || s.Type != nil && !promising(s.Pos) && !isBytes(s.Type) {
 			return nil
 		}
 		if then := pure(rest); then != nil {
