@@ -270,7 +270,7 @@ type Size(n: int, m: int) implements cmp.Ordered, ops.Minus, ops.Negative, ops.P
 type Shape = Dot | Line(a: int, b: int) | Box(p: Point, n: int) | Many(of: List[int])
 type Turn = fn(int) -> int
 const table = [3, 1, 4, 1, 5, 926, 535, -8]
-const words = ["key", "", "desc", "a constant that is a little longer than the others"]
+const words: List[bytes] = ["key", "", "desc", "a constant that is a little longer than the others"]
 const shapes = [Box(Point(1, 2, true), 3), Many(table), Line(7, -7), Dot, Many([])]
 const turns: List[Turn] = [bump, fn(n) = (n * 3) % 1001]
 const scenes: List[Scene] = [Leaf(4), Group([Leaf(2), Lit(bump, table)], bump)]
