@@ -26,7 +26,9 @@ const (
 	crewPool
 	crewAreas = crewPool + classes
 	crewNames = crewAreas + maxCrew // what the system calls each thread
-	crewWords = crewNames + maxCrew
+	crewFed   = crewNames + maxCrew // how often guarded tasks asked for memory since it last failed for a test
+	crewLast  = crewFed + 1         // and when it is to fail
+	crewWords = crewLast + 1
 
 	maxCrew   = 16
 	areaSize  = 8 << 20

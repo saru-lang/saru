@@ -31,10 +31,24 @@ func (g *gen) start(st *state, e *core.Expr) (out *kernel.Term, due []*kernel.Te
 	for _, c := range g.ensures(f, in, final, result, true) {
 		due = append(due, c.f)
 	}
+	if len(e.Arms) > 0 {
+		out, due = g.guarded(e, out, due)
+	}
 	if g.prog.Sure(f) {
 		st.assume(due...)
 	}
 	return out, due
+}
+
+// guarded gives the result of a task that may end early, when that is what the
+// call gives.
+func (g *gen) guarded(e *core.Expr, given *kernel.Term, due []*kernel.Term) (*kernel.Term, []*kernel.Term) {
+	out := g.fresh("guarded", sortOf(e.Type.Elem))
+	well := kernel.Eq(out, g.meaning(e.Arms[0].Result, env{core.Got: given}))
+	return out, []*kernel.Term{kernel.Or(
+		kernel.And(append([]*kernel.Term{well}, due...)...),
+		kernel.Eq(out, g.meaning(e.Arms[1].Result, nil)),
+	)}
 }
 
 // give puts a value in a variable, with what waiting for it will tell.

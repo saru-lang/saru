@@ -9,27 +9,57 @@ const countAt = 2
 const outAt = 3
 const stepAt = 4  # how many calls make a part
 const freeAt = 5  # the first call that nobody has taken
-const callSize = 48
+const madeAt = 6  # 1 once all of them are done
+const doneAt = 7  # a word for each part, 1 once it is done
 const partsEach = 16
+
+# The words of a call. If one of the tasks fails, the results of the parts that are
+# done belong to nobody, and go with this.
+type Parts(at: int, size: int)
+
+struct Parts:
+    at: int
+    size: int
+
+    fn drop(self):
+        if guards and self.at != 0 and machine.get(self.at, madeAt) == 0:
+            step = machine.get(self.at, stepAt)
+            count = machine.get(self.at, countAt)
+            for i in range(machine.limit):
+                begin = clip(step * i) if 0 < step < 2147483648 and i < 2147483648 else count
+                if begin >= count:
+                    break
+                if machine.observe(self.at, doneAt + i) == 1:
+                    machine.part(machine.get(self.at, partAt), machine.get(self.at, givenAt), -1 - begin, last(begin, step, count), machine.get(self.at, outAt))
+        machine.free(self.at, self.size)
 
 impl spread(code: int, given: int, count: int, out: int):
     crew = machine.get(machine.get(machine.self(), allAt), crewAt)
     if crew <= 1 or count <= 1:
         machine.part(code, given, 0, count, out)
         return
-    call = machine.alloc(callSize)
-    machine.put(call, partAt, code)
-    machine.put(call, givenAt, given)
-    machine.put(call, countAt, count)
-    machine.put(call, outAt, out)
-    machine.put(call, stepAt, count // partsEach // crew + 1)
-    machine.put(call, freeAt, 0)
+    step = count // partsEach // crew + 1
+    parts = few(count // step) + 1
+    size = 8 * (doneAt + parts)
+    call = Parts(machine.alloc(size), size)
+    machine.put(call.at, partAt, code)
+    machine.put(call.at, givenAt, given)
+    machine.put(call.at, countAt, count)
+    machine.put(call.at, outAt, out)
+    machine.put(call.at, stepAt, step)
+    machine.put(call.at, freeAt, 0)
+    for i in range(parts + 1):
+        machine.put(call.at, madeAt + i, 0)
     mut helpers: List[Task] = []
     for k in range((crew if crew < count else count) - 1):
-        helpers.push(start share(call))
-    share(call)
+        helpers.push(start share(call.at))
+    share(call.at)
     helpers.clear()
-    machine.free(call, callSize)
+    machine.put(call.at, madeAt, 1)
+
+fn few(n: int) -> int:
+    ensure 0 <= result < 2147483648
+    return n if 0 <= n < 2147483648 else 0
 
 fn share(call: int):
     count = machine.get(call, countAt)
@@ -38,5 +68,10 @@ fn share(call: int):
         begin = machine.add(call, freeAt, step)
         if begin >= count:
             return
-        stop = begin + step if begin + step < count else count
-        machine.part(machine.get(call, partAt), machine.get(call, givenAt), begin, stop, machine.get(call, outAt))
+        machine.part(machine.get(call, partAt), machine.get(call, givenAt), begin, last(begin, step, count), machine.get(call, outAt))
+        if guards and step > 0 and begin >= 0:
+            machine.release(call, doneAt + begin // step, 1)
+
+fn last(begin: int, step: int, count: int) -> int:
+    require -machine.limit < begin < machine.limit and -machine.limit < step < machine.limit
+    return begin + step if begin + step < count else count

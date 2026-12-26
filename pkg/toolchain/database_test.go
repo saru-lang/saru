@@ -63,6 +63,8 @@ struct Fake implements driver.Conn:
             return Err(driver.Lost(errors.Closed))
         if command == "wrong":
             return Err(driver.Rejected("42601", "no such word"))
+        if command == "deep":
+            slept = time.sleep(deep(1000000000))
         if command == "slow":
             slept = time.sleep(20)
         if self.count < 1000000:
@@ -90,6 +92,15 @@ struct Fake implements driver.Conn:
     fn reset(mut self) -> bool:
         self.left = 0
         return true
+
+fn deep(n: int) -> int:
+    ensure 0 <= result <= 1000000
+    decreases n
+    if n <= 0:
+        return 0
+    text = strconv.formatInt(n, 10)
+    r = deep(n - 1)
+    return r + 1 if len(text) > 3 and r < 1000 else r
 
 fn told(r: Result[driver.Done, driver.Problem]) -> Bytes:
     ensure true
@@ -122,9 +133,9 @@ fn left(p: sql.Pool[Fake]) -> Bytes:
         case Err(_):
             return "none "
 
-fn one(p: sql.Pool[Fake]) -> int:
+fn one(p: sql.Pool[Fake], command: Bytes) -> int:
     ensure true
-    match p.exec("slow", []):
+    match p.exec(command, []):
         case Ok(d):
             return d.rows
         case Err(_):
@@ -154,7 +165,7 @@ impl f(s: Bytes) -> Bytes:
     # 12 tasks share 3 connections.
     mut ts: List[Task[int]] = []
     for i in range(12):
-        ts.push(start one(p))
+        ts.push(start one(p, "slow"))
     mut fresh = 0
     mut done = 0
     while len(ts) > 0:
@@ -168,6 +179,15 @@ impl f(s: Bytes) -> Bytes:
     out.push('/')
     out.append(strconv.formatInt(done, 10))
     out.push(' ')
+    # Tasks that fail in the middle of a command leave their places to others.
+    for i in range(7):
+        t = start guarded one(p, "deep")
+        match t.wait():
+            case Ok(_):
+                out.push('?')
+            case Err(_):
+                out.push('!')
+    out.append(told(p.exec("y", [])))
     a = p.session()
     b = p.session()
     c = p.session()
@@ -179,8 +199,8 @@ func TestDatabases(t *testing.T) {
 	exe := program(t, fakeDriver, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
 	for address, want := range map[string]string{
 		// Of the three connections one was there before the tasks.
-		"here":  "1 2 42601 3 lost 1 2t 3 2 none 2/12 busy ",
-		"there": "lost lost lost lost lost lost none lost 0/0 lost ",
+		"here":  "1 2 42601 3 lost 1 2t 3 2 none 2/12 !!!!!!!1 busy ",
+		"there": "lost lost lost lost lost lost none lost 0/0 ???????lost lost ",
 	} {
 		file := filepath.Join(t.TempDir(), "in")
 		if err := os.WriteFile(file, []byte(address), 0o644); err != nil {

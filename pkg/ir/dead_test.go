@@ -5,7 +5,7 @@ import "testing"
 // Code after a return leads nowhere, so a variable after the join keeps the
 // value from the way that can run, without a phi.
 func TestNothingLeadsOnFromAReturn(t *testing.T) {
-	l := &lowering{builder: &builder{Func: &Func{}}}
+	l := &lowering{compiler: &compiler{}, builder: &builder{Func: &Func{}}}
 	l.begin(l.block())
 	x := l.emit(Param, 0)
 	l.write(0, x)
@@ -28,7 +28,7 @@ func TestNothingLeadsOnFromAReturn(t *testing.T) {
 // A loop after a return has no way in, and nothing in it gives a variable a
 // value, not even the loop itself.
 func TestALoopAfterAReturn(t *testing.T) {
-	l := &lowering{builder: &builder{Func: &Func{}}}
+	l := &lowering{compiler: &compiler{}, builder: &builder{Func: &Func{}}}
 	l.begin(l.block())
 	l.cur.Out = []*Value{l.emit(Param, 0)}
 	l.cur = nil

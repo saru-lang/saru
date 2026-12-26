@@ -95,9 +95,19 @@ func (a *allocation) constant(v *ir.Value, at int) bool {
 func (a *allocation) placed(v *ir.Value) bool { return !v.State && v.Op != ir.Start && !a.fused[v] }
 
 // reads lists the values that must be in place for v to run.
-func (a *allocation) reads(v *ir.Value, visit func(*ir.Value)) {
-	for i, x := range v.Args {
-		if v.Op == ir.Result || a.constant(v, i) {
+func (a *allocation) reads(v *ir.Value, visit func(*ir.Value)) { a.some(v, 0, len(v.Args), visit) }
+
+// lasting says that a value can be made again from what is in the code or where
+// the stack is, so what is held of it needs no register.
+func lasting(v *ir.Value) bool {
+	return v.Op == ir.Const || v.Op == ir.Slot || v.Op == ir.Data || v.Op == ir.Code
+}
+
+// some is reads for the operands from one up to another.
+func (a *allocation) some(v *ir.Value, from, to int, visit func(*ir.Value)) {
+	for i := from; i < to; i++ {
+		x := v.Args[i]
+		if v.Op == ir.Result || a.constant(v, i) || v.Held != nil && i >= v.Held.From && lasting(x) {
 			continue
 		}
 		if a.fused[x] {
@@ -136,7 +146,7 @@ func (a *allocation) ends(b *ir.Block, visit func(*ir.Value)) {
 // harm gives the registers that an instruction may change on its way.
 func (a *allocation) harm(v *ir.Value, known func(string) Regs) Regs {
 	if v.Op == ir.Call {
-		return known(v.Sym) | First(len(v.Args))
+		return known(v.Sym) | First(len(v.Given()))
 	}
 	return a.proc.Harm(v)
 }
@@ -286,7 +296,16 @@ func allocate(f *ir.Func, known func(string) Regs, proc Processor, traits *Trait
 				}
 			}
 			close(v, at+1)
-			a.reads(v, func(x *ir.Value) { use(x, at) })
+			// What is held is needed until the call is over, and nothing reads it
+			// before that.
+			given := len(v.Given())
+			a.some(v, given, len(v.Args), func(x *ir.Value) {
+				if until[x.ID] != int32(i+1) {
+					set(x, at+1)
+				}
+				need(x)
+			})
+			a.some(v, 0, given, func(x *ir.Value) { use(x, at) })
 		}
 		for _, p := range b.Phis {
 			close(p, starts[i])
@@ -352,7 +371,7 @@ func (a *allocation) classify() {
 				}
 			}
 			for _, v := range b.Values {
-				for i, x := range v.Args {
+				for i, x := range v.Given() {
 					switch {
 					case v.TakesFloats() || v.Op == ir.Select && i > 0 && a.floats[v]:
 						wanted[x] = true
@@ -482,7 +501,7 @@ func (a *allocation) hint() {
 			}
 			switch v.Op {
 			case ir.Call, ir.Alloc, ir.Free, ir.Same, ir.Digest, ir.Grow, ir.Copy, ir.Scan, ir.Map, ir.Fill, ir.Fold, ir.Decimal, ir.Mask:
-				for i, x := range v.Args {
+				for i, x := range v.Given() {
 					near(x, i)
 				}
 			}

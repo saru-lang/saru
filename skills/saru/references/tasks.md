@@ -149,4 +149,19 @@ Tasks that compute for long share the processors with the others: when a connect
 
 ## Memory
 
-The compiler knows how much stack a task needs, and gives it exactly that. For a function that calls itself it cannot know, so such a task gets 8 MB of addresses, of which only the pages that were used take memory. A task that needs more ends the program with `no stack`.
+The compiler knows how much stack a task needs, and gives it exactly that. For a function that calls itself it cannot know, so such a task gets 8 MB of addresses, of which only the pages that were used take memory.
+
+A program that needs more memory or stack than there is ends with `no memory` or `no stack`. A guarded task ends alone instead:
+
+```python
+    t = start guarded parsed(text)
+    match t.wait():
+        case Ok(tree):
+            return shown(tree)
+        case Err(why):
+            return "too deep"
+```
+
+`wait` then gives a `Result`, whose only `Err` is `Exhausted`, a case of `Problem` in `std.errors`. By that time all that the task owned is freed, its files and connections are closed, and its ends of channels are given up. A task that a guarded one started, and that is not guarded itself, passes its own failure on to the one that waits for it.
+
+For an `f` that gives nothing, `start guarded f(x)` can stand on a line of its own, and nobody is told of a failure. This is how the servers in `std.net.http` run each connection and each request over HTTP/2, so a request that needs too much closes its connection, or its stream, and the others go on.

@@ -22,6 +22,7 @@ import (
 )
 
 // site has a server whose handler gives back what it gets, or takes its time.
+// For some paths it needs more stack or memory than there is.
 // It gives how many requests its handler answered, or -1000 if it left a file
 // open.
 const site = `
@@ -30,6 +31,13 @@ use std.net.http
 use std.strconv
 use std.syscall
 use std.time
+fn deep(n: int) -> int:
+    decreases n
+    if n <= 0:
+        return 0
+    text = strconv.intText(n)
+    r = deep(n - 1)
+    return r + len(text) if r < 1000 else r
 type Site(seen: Sender[int])
 struct Site implements http.Handler:
     seen: Sender[int]
@@ -43,6 +51,10 @@ struct Site implements http.Handler:
         if r.path == "/large":
             for i in range(1000000):
                 body.push('x')
+        if r.path == "/deep":
+            strconv.appendInt(mut body, deep(1000000000))
+        if r.path == "/huge":
+            body.reserve(1 << 55)
         body.append(r.method)
         body.push(' ')
         body.append(r.path)
@@ -150,6 +162,25 @@ func TestServer(t *testing.T) {
 		client.CloseIdleConnections()
 		r.says("GET /quit HTTP/1.0\r\n\r\n")
 		r.ends(1001)
+	})
+	t.Run("those that need too much", func(t *testing.T) {
+		r := serving(t, exe, 0, "60000", "30000", "30000")
+		var all sync.WaitGroup
+		for i := range 40 {
+			all.Go(func() {
+				path := []string{"/deep", "/a", "/huge", "/b"}[i%4]
+				want := ""
+				if i%2 == 1 {
+					want = ok("GET "+path+" ", "Connection: close\r\n")
+				}
+				if got := r.says("GET " + path + " HTTP/1.0\r\n\r\n"); got != want {
+					t.Errorf("%s gives %q", path, got)
+				}
+			})
+		}
+		all.Wait()
+		r.says("GET /quit HTTP/1.0\r\n\r\n")
+		r.ends(41)
 	})
 	t.Run("words", func(t *testing.T) {
 		r := serving(t, exe, 0, "60000", "30000", "30000")

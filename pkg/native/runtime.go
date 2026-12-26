@@ -165,6 +165,9 @@ func (c *Compiler) runtime() {
 	}
 	c.quit("no stack", ExitNoStack)
 	c.quit("no memory", ExitNoMemory)
+	if c.guarded {
+		c.fail()
+	}
 	c.quit("bad arguments", ExitBadArguments)
 	c.Label("leaks")
 	c.Ldr(1, 28, heapLive)
@@ -220,6 +223,7 @@ func (c *Compiler) count(size Reg, sign int) {
 func (c *Compiler) alloc() {
 	c.Label("alloc")
 	c.Cbz(0, "allocated")
+	c.starve()
 	c.Mov(1, 0)
 	c.class(1, "alloc pages")
 	c.count(1, 1)
@@ -251,7 +255,7 @@ func (c *Compiler) alloc() {
 	c.saveAll()
 	c.Mov(19, 1)
 	c.Load(1, chunkSize)
-	c.mmap("no memory")
+	c.mmap("no chunk")
 	c.Load(5, chunkSize)
 	c.Add(4, 0, 5)
 	c.Str(4, 28, heapEnd)
@@ -264,13 +268,22 @@ func (c *Compiler) alloc() {
 	c.Label("alloc pages")
 	c.saveAll()
 	c.pages(1)
+	c.Mov(19, 1)
 	c.Bl("new pages")
+	c.Cbz(0, "no pages")
 	c.Mov(1, 0)
 	c.loadAll()
 	c.Mov(0, 1)
 	c.Ret()
 
-	// x1 bytes, which are whole pages.
+	c.Label("no chunk")
+	c.count(19, -1)
+	c.Label("no pages")
+	c.loadAll()
+	c.refused()
+
+	// x1 bytes, which are whole pages, and so many are in x19 too. It gives 0 if
+	// there are none.
 	c.Label("new pages")
 	c.count(1, 1)
 	for i := range keptPages {
@@ -283,7 +296,11 @@ func (c *Compiler) alloc() {
 		c.Ret()
 		c.Label(next)
 	}
-	c.mmap("no memory")
+	c.mmap("no new pages")
+	c.Ret()
+	c.Label("no new pages")
+	c.count(19, -1)
+	c.Load(0, 0)
 	c.Ret()
 }
 
@@ -409,6 +426,7 @@ func (c *Compiler) grow() {
 	c.Str(3, SP, 1)
 	c.Mul(0, 3, 4)
 	c.Bl("alloc")
+	c.Label(growsSome)
 	c.Ldr(Link, SP, 0)
 	c.Ldr(1, SP, 1)
 	c.Addi(SP, SP, 16)
@@ -436,6 +454,7 @@ func (c *Compiler) grow() {
 	c.Label("grow new")
 	c.Mov(0, 19)
 	c.Bl("alloc")
+	c.Label(growsAll)
 	c.B("grown")
 	c.Label("grow far")
 	c.Lsli(5, 19, 4)
@@ -445,6 +464,7 @@ func (c *Compiler) grow() {
 	c.pages(1)
 	c.Mov(19, 1)
 	c.Bl("new pages")
+	c.Cbz(0, "not grown")
 	c.Label("grown")
 	// Move what is there, and give the old memory back.
 	c.Mov(19, 0)
@@ -462,6 +482,13 @@ func (c *Compiler) grow() {
 	c.Mov(1, 20)
 	c.loadAll()
 	c.Ret()
+	c.Label("not grown")
+	c.loadAll()
+	if c.guarded {
+		c.B("fail")
+	} else {
+		c.B("no memory")
+	}
 }
 
 func (c *Compiler) copy() { c.Label("copy"); c.Copy() }

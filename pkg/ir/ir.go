@@ -142,6 +142,9 @@ type Value struct {
 	// one state give one value, wherever they are.
 	Mem   *Value
 	Block *Block
+	// Held is what the function holds during a Call, an Alloc or a Grow that may
+	// fail.
+	Held *Held
 	// Lane is what a Scan, Map or Fold does with sixteen bytes at once.
 	Lane *Lane
 	// Place is the statement that the value was made for, or nil.
@@ -159,12 +162,15 @@ func (v *Value) String() string {
 	if v.Sym != "" {
 		fmt.Fprintf(&b, " %q", v.Sym)
 	}
-	for _, a := range v.Args {
+	name := func(a *Value) {
 		if a.Op == Const {
 			fmt.Fprintf(&b, " %d", a.Imm)
 		} else {
 			fmt.Fprintf(&b, " v%d", a.ID)
 		}
+	}
+	for _, a := range v.Given() {
+		name(a)
 	}
 	if v.Imm != 0 || v.Op == Const {
 		fmt.Fprintf(&b, " #%d", v.Imm)
@@ -174,6 +180,27 @@ func (v *Value) String() string {
 	}
 	if v.Mem != nil {
 		fmt.Fprintf(&b, " in v%d", v.Mem.ID)
+	}
+	if v.Held == nil {
+		return b.String()
+	}
+	b.WriteString(", or")
+	for _, a := range v.Held.Acts {
+		fmt.Fprintf(&b, "\n      %d: %s %q #%d", a.Phase, [...]string{"release", "discard", "put", "give"}[a.Kind], a.Sym, a.N)
+		for _, w := range a.Words {
+			switch w.From {
+			case Literal:
+				fmt.Fprintf(&b, " %d", w.N)
+			case Operand:
+				name(v.Args[v.Held.From+w.Of])
+			case Behind:
+				b.WriteString(" at")
+				name(v.Args[v.Held.From+w.Of])
+				fmt.Fprintf(&b, "+%d", w.N)
+			case Given:
+				fmt.Fprintf(&b, " given %d", w.N)
+			}
+		}
 	}
 	return b.String()
 }

@@ -25,12 +25,44 @@ func (b *builder) homes() {
 			}
 		}
 	}
+	// If a task fails, functions may give back what they are given then, and the
+	// frame is not theirs to give back.
+	passed := map[*Value]bool{}
+	var pass func(v *Value)
+	pass = func(v *Value) {
+		if v = find(v); passed[v] {
+			return
+		}
+		passed[v] = true
+		if v.Op == Phi || v.Op == Select {
+			for _, x := range v.Args {
+				pass(x)
+			}
+		}
+	}
+	for _, x := range b.Blocks {
+		for _, v := range x.Values {
+			if v.Held == nil {
+				continue
+			}
+			for _, a := range v.Held.Acts {
+				for i, w := range a.Words {
+					if w.From != Operand || a.Kind == Put && i == 0 {
+						continue
+					}
+					if of := v.Args[v.Held.From+w.Of]; a.Kind != Discard || find(of).Op != Alloc {
+						pass(of)
+					}
+				}
+			}
+		}
+	}
 	area := (b.Area + 15) &^ 15
 	first := area
 	gone := map[*Value]bool{}
 	for _, x := range b.Blocks {
 		for i, v := range x.Values {
-			if v.Op != Alloc {
+			if v.Op != Alloc || passed[v] {
 				continue
 			}
 			size := find(v.Args[0])
@@ -48,7 +80,7 @@ func (b *builder) homes() {
 					}
 				}
 			}
-			v.Op, v.Imm, v.Args = Slot, area, nil
+			v.Op, v.Imm, v.Args, v.Held = Slot, area, nil, nil
 			area += room
 		}
 	}
@@ -58,6 +90,13 @@ func (b *builder) homes() {
 	b.Area = area
 	for _, x := range b.Blocks {
 		x.Values = slices.DeleteFunc(x.Values, func(v *Value) bool { return gone[v] })
+		for _, v := range x.Values {
+			if v.Held != nil {
+				v.Held = &Held{v.Held.From, slices.DeleteFunc(slices.Clone(v.Held.Acts), func(a Act) bool {
+					return a.Kind == Discard && a.Words[0].From == Operand && find(v.Args[v.Held.From+a.Words[0].Of]).Op == Slot
+				})}
+			}
+		}
 	}
 }
 

@@ -1,0 +1,394 @@
+package toolchain
+
+import (
+	"fmt"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/saru-lang/saru/pkg/frontend"
+	"github.com/saru-lang/saru/pkg/interp"
+	"github.com/saru-lang/saru/pkg/ir"
+	"github.com/saru-lang/saru/pkg/native"
+	"github.com/saru-lang/saru/std"
+)
+
+// guarded makes a program. If it starves, the first allocation of its guarded
+// tasks fails, then the second one after that, and so on, so a program that tries
+// again until all is well has seen each one fail.
+func guarded(t *testing.T, code string, starves bool) string {
+	t.Helper()
+	files := map[string]string{"a.sa": guardedStart + code, "spec.sa": "fn run(n: int) -> int:\n    ensure true\n"}
+	prog, d := frontend.Load(&frontend.Package{Files: files, Std: true}, std.Module)
+	if d != nil {
+		t.Fatal(d)
+	}
+	made, err := executable(prog, prog.Fn("run"), native.Options{CheckMemory: true, Starve: starves, Target: tested(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(t.TempDir(), "run")
+	if err := writeProgram(exe, made); err != nil {
+		t.Fatal(err)
+	}
+	return exe
+}
+
+// guardedStart is what the programs of TestGuarded begin with. A Door says its
+// letter when it is made, and the small one when it is given up.
+const guardedStart = `
+use std.errors
+use std.syscall
+use std.strconv
+type Door(name: int, note: Bytes)
+struct Door:
+    name: int
+    private note: Bytes
+    fn new(name: int) -> Door:
+        note: Bytes = ['a' + name % 26]
+        say(['A' + name % 26])
+        return Door(name, note)
+    fn drop(self):
+        done = syscall.put(1, self.note)
+fn say(text: Bytes):
+    done = syscall.put(1, text)
+impl run(n: int) -> int:
+    for i in range(n):
+        t = start guarded work(n)
+        match t.wait():
+            case Ok(x):
+                say(" fine")
+                return x
+            case Err(why):
+                say(" gone\n")
+    return 0
+`
+
+var guardedCode = map[string]string{
+	"lists": `
+fn work(n: int) -> int:
+    a = Door.new(0)
+    mut out: List[Bytes] = []
+    for i in range(5):
+        mut line = strconv.intText(i)
+        line.append(" and more")
+        out.push(line)
+    b = Door.new(1)
+    return len(out) + a.name + b.name
+`,
+	"doors in a list": `
+fn work(n: int) -> int:
+    mut out: List[Door] = []
+    for i in range(6):
+        out.push(Door.new(i))
+    out.cut(5)
+    x = out.pop()
+    out.clear()
+    out.push(Door.new(20))
+    mut more = [Door.new(7), Door.new(8), Door.new(9)]
+    more[1] = Door.new(11)
+    swapped = more[0].replace(Door.new(12))
+    return len(out) + len(more)
+`,
+	"changes": `
+type Room(doors: List[Door], names: List[Bytes])
+fn fill(mut room: Room, n: int):
+    for i in range(n):
+        room.doors.push(Door.new(i))
+        room.names.push(strconv.intText(i))
+fn more(mut text: Bytes, mut doors: List[Door]):
+    text.append("0123456789 0123456789")
+    doors.push(Door.new(15))
+    text.append(strconv.intText(123))
+fn work(n: int) -> int:
+    mut room = Room([], [])
+    fill(mut room, 3)
+    mut text: Bytes = []
+    more(mut text, mut room.doors)
+    more(mut room.names[0], mut room.doors)
+    return len(room.doors)
+`,
+	"choices": `
+type Thing = One(door: Door) | Two(left: Door, right: Option[Door]) | Nought
+fn made(i: int) -> Thing:
+    if i % 3 == 0:
+        return One(Door.new(i))
+    if i % 3 == 1:
+        return Two(Door.new(i), Some(Door.new(i + 10)))
+    return Nought
+fn eat(take t: Thing) -> int:
+    match t:
+        case One(d):
+            e = Door.new(20)
+            return d.name
+        case Two(left, right):
+            e = Door.new(21)
+            return left.name
+        case Nought:
+            return len(strconv.intText(12))
+fn tried(i: int) -> Result[Door, errors.Problem]:
+    d = Door.new(i)
+    if i > 3:
+        return Err(errors.Exhausted)
+    return Ok(d)
+fn both() -> Result[int, errors.Problem]:
+    a = try tried(1)
+    b = try tried(4)
+    return Ok(a.name + b.name)
+fn work(n: int) -> int:
+    mut sum = 0
+    for i in range(4):
+        sum += eat(made(i))
+    x = both()
+    return sum
+`,
+	"tasks": `
+fn part(i: int) -> Door:
+    d = Door.new(i)
+    e = Door.new(i + 1)
+    return e
+fn quiet(take d: Door):
+    text = strconv.intText(d.name)
+fn work(n: int) -> int:
+    keep = Door.new(12)
+    mut ts: List[Task[Door]] = []
+    for i in range(3):
+        ts.push(start part(i))
+    start quiet(Door.new(13))
+    t = start part(5)
+    a = t.wait()
+    b = ts.pop().wait()
+    return a.name + b.name
+`,
+	"channels": `
+fn feed(out: Sender[Door], n: int):
+    for i in range(n):
+        if out.send(Door.new(i)) is Err:
+            return
+fn count(inbox: Receiver[Door]) -> int:
+    mut n = 0
+    for d in inbox:
+        x = strconv.intText(d.name)
+        n += len(x)
+    return n
+fn work(n: int) -> int:
+    out, inbox = channel[Door](2)
+    t = start feed(out, 5)
+    out.close()
+    u = start count(inbox)
+    m = count(inbox)
+    return m + u.wait()
+`,
+	"parallel": `
+type Pair(left: Bytes, right: List[Bytes])
+fn part(i: int) -> Pair:
+    a = strconv.intText(i)
+    b = strconv.intText(i + 1)
+    return Pair(a.clone(), [a, b])
+fn work(n: int) -> int:
+    d = Door.new(3)
+    ds = [parallel part(i) for i in range(5)]
+    xs = [parallel strconv.intText(i) for i in range(9)]
+    return len(ds) + len(xs)
+`,
+	"guarded in guarded": `
+fn part(i: int) -> Door:
+    d = Door.new(i)
+    return Door.new(i + 1)
+fn work(n: int) -> int:
+    a = Door.new(10)
+    t = start guarded part(1)
+    u = start guarded part(3)
+    x = t.wait()
+    return 1
+`,
+}
+
+func TestGuarded(t *testing.T) {
+	for name, code := range guardedCode {
+		t.Run(name, func(t *testing.T) {
+			exe := guarded(t, code, true)
+			out, err := output(t, exe, "1000")
+			tries := strings.SplitAfter(out, " gone\n")
+			if err != nil || !strings.Contains(tries[len(tries)-1], " fine") {
+				t.Fatalf("%q, %v", out, err)
+			}
+			for i, try := range tries {
+				if !balanced(try) {
+					t.Errorf("%d: %q", i, try)
+				}
+			}
+			if len(tries) < 4 {
+				t.Errorf("only %d allocations failed", len(tries)-1)
+			}
+		})
+	}
+}
+
+// balanced says that each door that was made was given up once.
+func balanced(out string) bool {
+	out = strings.NewReplacer(" fine", "", " gone\n", "").Replace(out)
+	for c := 'a'; c <= 'z'; c++ {
+		if strings.Count(out, string(c)) != strings.Count(out, string(c-'a'+'A')) {
+			return false
+		}
+	}
+	return true
+}
+
+// TestGuardedLimits has tasks that need more than there is.
+func TestGuardedLimits(t *testing.T) {
+	for name, code := range map[string]string{
+		"stack": `
+fn deep(n: int) -> int:
+    ensure true
+    decreases n
+    if n <= 0:
+        return 0
+    text = strconv.intText(n)
+    r = deep(n - 1)
+    return r + len(text) if r < 1000 else r
+fn work(n: int) -> int:
+    d = Door.new(3)
+    return deep(100000000)
+`,
+		"stack in place": `
+type Room(names: List[Bytes])
+struct Room:
+    names: List[Bytes]
+    fn fill(mut self, n: int) -> int:
+        ensure true
+        decreases n
+        if n <= 0:
+            return 0
+        self.names.push(strconv.intText(n))
+        r = self.fill(n - 1)
+        return len(self.names) if r < 1000 else r
+fn work(n: int) -> int:
+    d = Door.new(3)
+    mut r = Room([])
+    return r.fill(100000000)
+`,
+		"memory": `
+fn work(n: int) -> int:
+    d = Door.new(3)
+    mut xs: Bytes = []
+    e = Door.new(4)
+    xs.reserve(1 << 55)
+    return len(xs)
+`,
+		"memory of a list": `
+fn work(n: int) -> int:
+    d = Door.new(3)
+    mut xs: List[Bytes] = [strconv.intText(5)]
+    e = Door.new(5)
+    xs.reserve(1 << 50)
+    return len(xs)
+`,
+		"stack of what it gives up": `
+type Chain = End | More(text: Bytes, next: List[Chain])
+fn work(n: int) -> int:
+    d = Door.new(3)
+    mut c: Chain = End
+    for i in range(1000000):
+        before = c.replace(End)
+        c = More(strconv.intText(i), [before])
+    e = Door.new(5)
+    return 1
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			exe := guarded(t, code, false)
+			out, err := output(t, exe, "2")
+			if err != nil || !balanced(out) || strings.Count(out, " gone\n") != 2 {
+				t.Errorf("%q, %v", out, err)
+			}
+		})
+	}
+}
+
+// Programs that nobody thought of give what the interpreter gives, or else give
+// up all that they have, whichever allocation fails. PROGRAMS and SEED are as for
+// TestRandomPrograms.
+func TestRandomGuarded(t *testing.T) {
+	count, first := 40, 1
+	if n, err := strconv.Atoi(os.Getenv("PROGRAMS")); err == nil {
+		count = n
+	}
+	if n, err := strconv.Atoi(os.Getenv("SEED")); err == nil {
+		first = n
+	}
+	for i := range count {
+		t.Run(strconv.Itoa(first+i), func(t *testing.T) {
+			t.Parallel()
+			failRandom(t, int64(first+i))
+		})
+	}
+}
+
+func failRandom(t *testing.T, seed int64) {
+	r := rand.New(rand.NewSource(seed))
+	var without []string
+	for _, p := range ir.Passes {
+		if r.Intn(4) == 0 {
+			without = append(without, p)
+		}
+	}
+	var xs []int64
+	var args []string
+	for range r.Intn(30) {
+		xs = append(xs, r.Int63n(40)-9)
+		args = append(args, fmt.Sprint(xs[len(xs)-1]))
+	}
+	exe := filepath.Join(t.TempDir(), "f")
+	target := tested(t)
+	// wrong says what is wrong with a program, if it does nothing that a proof
+	// would have ruled out.
+	wrong := func(code string) string {
+		files := map[string]string{"a.sa": strings.Replace(code, "impl f(", "fn inner(", 1) + failing, "spec.sa": randomSpec}
+		prog, d := frontend.Load(&frontend.Package{Files: files}, std.Module)
+		if d != nil {
+			return ""
+		}
+		value, err := interp.Run(prog, prog.Fn("inner"), []*interp.Value{interp.ListValue(xs...)})
+		if err != nil {
+			return ""
+		}
+		made, err := executable(prog, prog.Fn("f"), native.Options{CheckMemory: true, Starve: true, Target: target, Without: without})
+		if err != nil {
+			return err.Error()
+		}
+		if err := install(exe, made); err != nil {
+			t.Fatal(err)
+		}
+		var parts []string
+		for _, p := range value.Parts {
+			parts = append(parts, p.String())
+		}
+		out, err := output(t, exe, args...)
+		if want := strings.Join(parts, " "); err != nil || strings.TrimSpace(out) != want {
+			return fmt.Sprintf("got %q, %v and not %q", out, err, want)
+		}
+		return ""
+	}
+	code := randomProgram(r)
+	if wrong(code) != "" {
+		code = shorter(code, func(code string) bool { return wrong(code) != "" })
+		t.Errorf("seed %d, without %v: %s\nf(%v)\n%s", seed, without, wrong(code), xs, code)
+	}
+}
+
+const failing = `
+impl f(xs: List[int]) -> List[int]:
+    for i in range(100000):
+        t = start guarded inner(xs)
+        match t.wait():
+            case Ok(ys):
+                return ys.own()
+            case Err(why):
+                pass
+    return [987654321]
+`

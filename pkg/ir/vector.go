@@ -936,6 +936,12 @@ func (n *induction) fill() bool {
 	if body == nil || len(l.checks) > 0 || stride < 8 && !l.fits(body, 2) || !same && stride == 8 && !l.roomy(body) || !n.evenly(state) {
 		return false
 	}
+	if grow.Held != nil && slices.ContainsFunc(grow.Args[grow.Held.From:], func(v *Value) bool {
+		_, even := n.step(v)
+		return !even && v != ptr && v != room
+	}) {
+		return false
+	}
 	t := n.rounds(count)
 	// Make room for all rounds at once, and for a map writing a little too
 	// much. A fill writes no more than its rounds.
@@ -945,13 +951,30 @@ func (n *induction) fill() bool {
 	if !same {
 		all = n.op(Add, all, n.num(int64(n.limits.Reach)/min(stride, 8)))
 	}
+	p0, r0 := n.first(ptr), n.first(room)
+	given := []*Value{p0, first, r0, all}
+	if grow.Held != nil {
+		// What the function held in the loop is as it was ahead of the first round.
+		for _, v := range grow.Args[grow.Held.From:] {
+			switch {
+			case v == ptr:
+				v = p0
+			case v == room:
+				v = r0
+			case !n.outside(v):
+				v = n.start(v)
+			}
+			given = append(given, v)
+		}
+		n.cur = n.before
+	}
 	x, more, y := n.before, n.block(), n.block()
 	more.sealed, y.sealed, more.Cold = true, true, true
 	x.Succs = nil
-	p0, r0 := n.first(ptr), n.first(room)
 	n.branch(n.op(Le, all, r0), y, more)
 	n.cur = more
-	g := n.emit(Grow, stride, p0, first, r0, all)
+	g := n.emit(Grow, stride, given...)
+	g.Held = grow.Held
 	p1, r1 := n.emit(Result, 0, g), n.emit(Result, 1, g)
 	n.jump(y)
 	n.cur = y
