@@ -273,9 +273,13 @@ type part struct {
 }
 
 // inParts says what is known of all elements of a list for those that are known as
-// elements of its parts. Each branch could be led far from its claim by this, so it
-// is for one that has nothing else left to do.
+// elements of its parts. It leads away from other proofs, so it is for a branch that
+// has nothing else left to do, and once is enough there. In the long tries, which
+// come last, it would cost much and find nothing more.
 func (s *search) inParts() (added bool, end *result) {
+	if s.patient || !s.once("parts") {
+		return false, nil
+	}
 	terms := s.terms[:len(s.terms):len(s.terms)]
 	give := func(gen int, step *kernel.Step, a, b int) *result {
 		if !s.once(fmt.Sprintf("%d:%d:%d", step.Rule, a, b)) {
@@ -342,6 +346,7 @@ func (s *search) within(list *kernel.Term, terms []known, see func(at *kernel.Te
 	}
 	also(nil, list, nil, nil)
 	var last []*part
+	joined := false
 	for i := 0; i < len(parts); i++ {
 		p := parts[i]
 		for _, m := range s.eq.group(s.eq.rootOf(p.t)) {
@@ -353,6 +358,7 @@ func (s *search) within(list *kernel.Term, terms []known, see func(at *kernel.Te
 				last = append(last, &part{t: m, from: simplify(kernel.Add(p.from, kernel.Len(m.Args[0]))), up: p})
 				also(p, m.Args[0], kernel.Num(0), m)
 			case kernel.OpConcat:
+				joined = true
 				also(p, m.Args[0], kernel.Num(0), m)
 				also(p, m.Args[1], kernel.Len(m.Args[0]), m)
 			case kernel.OpSlice:
@@ -369,8 +375,8 @@ func (s *search) within(list *kernel.Term, terms []known, see func(at *kernel.Te
 	for _, p := range last {
 		see(p.from, 0, s.way(p.up, p.from, p.t))
 	}
-	if len(parts) == 1 {
-		return
+	if !joined && len(last) == 0 {
+		return // what is known of a slice is known of the list as well
 	}
 	s.looks += len(terms)
 	for _, k := range terms {
