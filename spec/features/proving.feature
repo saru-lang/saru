@@ -19,6 +19,14 @@ Feature: Proving a package
     When the package is checked
     Then the check refuses it with a goal whose two sides differ
 
+  @proving/tables-are-known
+  Scenario: What tables and sets do needs no steps
+    Given promises of what a table gives after a key was put or removed, for that key and for another
+    And loops that put, remove and look up keys in tables and sets
+    When the package is checked
+    Then all of it is proved without any steps
+    And such a promise that leaves out a condition it needs is refused
+
   @proving/texts-in-steps
   Scenario: A text put together in steps is the one written at once
     Given a promise of a text with whole numbers in it

@@ -77,17 +77,8 @@ func (s *search) lemmaRound() (bool, *result) {
 			return true, r
 		}
 	}
-	for _, id := range s.alls[:len(s.alls):len(s.alls)] {
-		f := s.scope[id]
-		for _, c := range s.candidates(f, terms) {
-			if s.deep(c.gen) {
-				continue
-			}
-			name := fmt.Sprintf("all:%d:%d", f.Key(), c.t.Key())
-			if r := try(name, c.gen+1, &kernel.Step{Rule: kernel.Inst, Hyps: []int{id}, Terms: []*kernel.Term{c.t}}); r != nil {
-				return true, r
-			}
-		}
+	if r := s.instances(terms, s.candidates, try); r != nil {
+		return true, r
 	}
 	if added {
 		return true, nil
@@ -106,7 +97,29 @@ func (s *search) lemmaRound() (bool, *result) {
 	if r := s.products(try); r != nil || added {
 		return true, r
 	}
+	if s.thorough {
+		if r := s.instances(terms, s.replaced, try); r != nil || added {
+			return true, r
+		}
+	}
 	return false, nil
+}
+
+// instances says what is known of all for those that find names.
+func (s *search) instances(terms []known, find func(all *kernel.Term, terms []known) []known, try maker) *result {
+	for _, id := range s.alls[:len(s.alls):len(s.alls)] {
+		f := s.scope[id]
+		for _, c := range find(f, terms) {
+			if s.deep(c.gen) {
+				continue
+			}
+			name := fmt.Sprintf("all:%d:%d", f.Key(), c.t.Key())
+			if r := try(name, c.gen+1, &kernel.Step{Rule: kernel.Inst, Hyps: []int{id}, Terms: []*kernel.Term{c.t}}); r != nil {
+				return r
+			}
+		}
+	}
+	return nil
 }
 
 // guess offers that terms are equal if their arguments are. Each offer makes
@@ -588,6 +601,44 @@ func (s *search) elements(list *kernel.Term, terms []known, see func(at *kernel.
 			}
 			if m.Op == kernel.OpConcat && s.eq.find(k.t.Args[0]) == s.eq.find(m.Args[1]) {
 				see(simplify(kernel.Add(size, k.t.Args[1])), k.gen)
+			}
+		}
+	}
+}
+
+// replaced names the places in a list of which an element was replaced: that one,
+// and where elements in play of the list before are. The list can be a part of one
+// that was changed so. In long functions lists are changed many times, so this
+// leads away from other proofs and is for when nothing else is left.
+func (s *search) replaced(all *kernel.Term, terms []known) []known {
+	bound := all.Args[0].Name
+	var out []known
+	for _, p := range readsOf(all.Args[1], bound, nil) {
+		see := func(at *kernel.Term, gen int) {
+			if w := s.solve(p.Args[1], at, bound); w != nil {
+				out = append(out, known{w, gen})
+			}
+		}
+		s.changes(p.Args[0], terms, see)
+		for _, m := range s.eq.group(s.eq.rootOf(p.Args[0])) {
+			if m.Op == kernel.OpSlice && !s.whole(m) {
+				s.changes(m.Args[0], terms, func(at *kernel.Term, gen int) { see(simplify(kernel.Sub(at, m.Args[1])), gen) })
+			}
+		}
+	}
+	return out
+}
+
+func (s *search) changes(list *kernel.Term, terms []known, see func(at *kernel.Term, gen int)) {
+	for _, m := range s.eq.group(s.eq.rootOf(list)) {
+		if m.Op != kernel.OpSet {
+			continue
+		}
+		see(m.Args[1], 0)
+		s.looks += len(terms)
+		for _, k := range terms {
+			if k.t.Op == kernel.OpAt && s.eq.find(k.t.Args[0]) == s.eq.find(m.Args[0]) {
+				see(k.t.Args[1], k.gen)
 			}
 		}
 	}
