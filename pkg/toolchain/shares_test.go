@@ -209,6 +209,21 @@ func TestLatest(t *testing.T) {
 	}
 }
 
+// Neither a type nor a task has to say that a program makes a place.
+func TestPlaceAlone(t *testing.T) {
+	exe := program(t, `
+impl f(n: int) -> int:
+    place = Latest(Share(n))
+    first = place.now()
+    place.set(Share(7))
+    second = place.now()
+    return 6 if first.value == n and second.value == 7 else 0
+`, "fn f(n: int) -> int:\n    ensure true\n", "f")
+	if got, err := output(t, exe, "5"); err != nil || strings.TrimSpace(got) != "6" {
+		t.Errorf("got %s, %v", got, err)
+	}
+}
+
 // A program without tasks has threads as well if calls run in parallel.
 func TestSharesInParallel(t *testing.T) {
 	exe := program(t, `
