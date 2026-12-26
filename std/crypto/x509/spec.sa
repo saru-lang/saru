@@ -13,6 +13,7 @@ use std.encoding.pem
 use std.net.url
 use std.strconv
 use std.strings
+use std.time
 
 pub type Key = Rsa(key: rsa.Key) | Ec(kind: ecdsa.Kind, point: Bytes) | Ed(point: Bytes) | Other
 
@@ -21,13 +22,13 @@ pub type Key = Rsa(key: rsa.Key) | Ec(kind: ecdsa.Kind, point: Bytes) | Ed(point
 pub type Signing = ByRsa(digest: int) | ByEc(digest: int) | ByEd | ByOther
 
 # signed is the part that the signature is for. The names of the issuer and the
-# subject are compared but not read. Times are in seconds since 1970. depth is
+# subject are compared but not read. depth is
 # how many authorities may stand between this one and the last certificate, if
 # that is limited. number is how the issuer tells it from others, id names its key
 # and issuerId that of the issuer, where "" says that the certificate does not tell.
 # mayServe and mayAsk are for the two sides of a connection, and mayRevoke for lists
 # of certificates that count no more.
-pub type Cert(signed: Bytes, signing: Signing, signature: Bytes, issuer: Bytes, subject: Bytes, since: int, until: int, key: Key, hosts: List[Bytes], isAuthority: bool, depth: Option[int], mayCertify: bool, maySign: bool, mayServe: bool, hasUnknown: bool, number: Bytes, id: Bytes, issuerId: Bytes, mayAsk: bool, mayRevoke: bool)
+pub type Cert(signed: Bytes, signing: Signing, signature: Bytes, issuer: Bytes, subject: Bytes, since: time.Time, until: time.Time, key: Key, hosts: List[Bytes], isAuthority: bool, depth: Option[int], mayCertify: bool, maySign: bool, mayServe: bool, hasUnknown: bool, number: Bytes, id: Bytes, issuerId: Bytes, mayAsk: bool, mayRevoke: bool)
 
 # The items within an item of this kind, or none if it is no such item.
 fn parts(s: Bytes, kind: int) -> List[asn1.Item]:
@@ -66,6 +67,9 @@ fn seconds(t: asn1.Item) -> Option[int]:
     if pair(s, at + 4) > 23 or pair(s, at + 6) > 59 or pair(s, at + 8) > 59:
         return None
     return Some(86400 * days(year, month, day) + 3600 * pair(s, at + 4) + 60 * pair(s, at + 6) + pair(s, at + 8))
+
+fn momentOf(t: asn1.Item) -> Option[time.Time]:
+    return Some(time.ofUnix(try seconds(t), time.second))
 
 # Names of algorithms and curves.
 const rsaKey = "\x2a\x86\x48\x86\xf7\x0d\x01\x01"  # ends with 1 for a key
@@ -217,7 +221,7 @@ fn extensionItems(fields: List[asn1.Item]) -> List[asn1.Item]:
     outer = parts(last.whole, 0xa3)
     return parts(outer[0].whole, asn1.rowKind) if len(outer) == 1 else []
 
-fn certOf(outer: List[asn1.Item], fields: List[asn1.Item], at: int, since: int, until: int) -> Cert:
+fn certOf(outer: List[asn1.Item], fields: List[asn1.Item], at: int, since: time.Time, until: time.Time) -> Cert:
     require len(outer) == 3
     require len(outer[2].body) >= 1
     require 0 <= at and len(fields) >= at + 6
@@ -246,8 +250,8 @@ fn read(s: Bytes) -> Option[Cert]:
     times = parts(fields[at + 3].whole, asn1.rowKind)
     if len(times) != 2:
         return None
-    since = try seconds(times[0])
-    until = try seconds(times[1])
+    since = try momentOf(times[0])
+    until = try momentOf(times[1])
     if not all(isExtension(e.whole) for e in extensionItems(fields)):
         return None
     return Some(certOf(outer, fields, at, since, until))
@@ -305,7 +309,7 @@ fn isSignedAs(data: Bytes, signing: Signing, signature: Bytes, key: Key) -> bool
         case Other:
             return false
 
-fn isValid(c: Cert, now: int) -> bool:
+fn isValid(c: Cert, now: time.Time) -> bool:
     return c.since <= now <= c.until
 
 # Which side shows the certificates.
@@ -315,12 +319,12 @@ fn isMeantFor(c: Cert, role: Role) -> bool:
     return c.mayServe if role is Serving else c.mayAsk
 
 # Whether c may be the issuer of a certificate below which there are more others.
-fn mayIssue(c: Cert, more: int, role: Role, now: int) -> bool:
+fn mayIssue(c: Cert, more: int, role: Role, now: time.Time) -> bool:
     return c.isAuthority and c.mayCertify and isMeantFor(c, role) and not c.hasUnknown and isValid(c, now) and (c.depth is None or more <= c.depth.value)
 
 # Whether certificate i was issued by one that is trusted, or by the next one
 # in the list, for which the same is true.
-fn isBacked(certs: List[Cert], i: int, trusted: List[Cert], role: Role, now: int) -> bool:
+fn isBacked(certs: List[Cert], i: int, trusted: List[Cert], role: Role, now: time.Time) -> bool:
     decreases len(certs) - i
     require 0 <= i and i <= len(certs)
     if i < 0 or i >= len(certs):
@@ -346,7 +350,7 @@ pub type Problem = Unreadable
 # Whether the certificates that a server sent, its own first, show that it is
 # the host, whose name is in small letters. If so, its key is given. An
 # address in place of a name is never found.
-fn judge(host: Bytes, sent: List[Bytes], trusted: List[Cert], now: int) -> Result[Key, Problem]:
+fn judge(host: Bytes, sent: List[Bytes], trusted: List[Cert], now: time.Time) -> Result[Key, Problem]:
     certs = good(sent, len(sent))
     if not 1 <= len(sent) <= 10 or len(certs) < len(sent):
         return Err(Unreadable)
@@ -354,7 +358,7 @@ fn judge(host: Bytes, sent: List[Bytes], trusted: List[Cert], now: int) -> Resul
         return Err(WrongHost)
     return judged(certs, trusted, Serving, now)
 
-fn judged(certs: List[Cert], trusted: List[Cert], role: Role, now: int) -> Result[Key, Problem]:
+fn judged(certs: List[Cert], trusted: List[Cert], role: Role, now: time.Time) -> Result[Key, Problem]:
     require len(certs) > 0
     own = certs[0]
     if not isValid(own, now):
@@ -365,7 +369,7 @@ fn judged(certs: List[Cert], trusted: List[Cert], role: Role, now: int) -> Resul
 
 # The same for the certificates that a client sent. Who the client is, its own
 # certificate says.
-fn judgeClient(sent: List[Bytes], trusted: List[Cert], now: int) -> Result[Key, Problem]:
+fn judgeClient(sent: List[Bytes], trusted: List[Cert], now: time.Time) -> Result[Key, Problem]:
     certs = good(sent, len(sent))
     if not 1 <= len(sent) <= 10 or len(certs) < len(sent):
         return Err(Unreadable)
@@ -466,15 +470,15 @@ fn sign(key: Private, data: Bytes, chance: Bytes) -> Option[Bytes]:
 # sake of those who take nothing else.
 
 # What a certificate is to say. name is for people, and hosts are what a server is
-# called, such as "example.org" or "*.example.org". Times are in seconds since
-# 1970. An authority can issue others.
-pub type Wanted(name: Bytes, hosts: List[Bytes], since: int, until: int, isAuthority: bool)
+# called, such as "example.org" or "*.example.org". A certificate has times in
+# whole seconds, and what is below one is left out. An authority can issue others.
+pub type Wanted(name: Bytes, hosts: List[Bytes], since: time.Time, until: time.Time, isAuthority: bool)
 
 fn isWritable(host: Bytes) -> bool:
     return 0 < len(host) < 256 and all(' ' < c < 127 for c in host)
 
 fn isPossible(w: Wanted) -> bool:
-    return len(w.name) < 0x10000 and len(w.hosts) < 0x10000 and all(isWritable(h) for h in w.hosts) and 0 <= w.since <= w.until < 253402300800
+    return len(w.name) < 0x10000 and len(w.hosts) < 0x10000 and all(isWritable(h) for h in w.hosts) and time.epoch <= w.since and w.since <= w.until
 
 const commonName = "\x55\x04\x03"
 
@@ -529,7 +533,7 @@ fn canSign(by: Issuer) -> bool:
 
 # Whether c says what is wanted for this key, and was issued by this issuer.
 fn isMade(c: Cert, w: Wanted, key: Key, by: Issuer) -> bool:
-    return c.since == w.since and c.until == w.until and c.key == key
+    return c.since == time.floor(w.since, time.second) and c.until == time.floor(w.until, time.second) and c.key == key
         and c.subject == nameOf(w.name) and c.hosts == [strings.toLower(h) for h in w.hosts]
         and c.isAuthority == w.isAuthority and c.mayCertify == w.isAuthority and c.maySign and c.mayServe and c.mayAsk
         and c.mayRevoke == w.isAuthority and c.id == idOf(key) and c.issuerId == by.id
@@ -606,13 +610,14 @@ pub law keyComesBack(k: Private):
 
 # Lists of certificates that count no more, which their issuers publish.
 
-# A certificate by its number, and since when it counts no more.
-pub type Revoked(number: Bytes, at: int)
+# A certificate by its number, and since when it counts no more, which a list says in whole
+# seconds.
+pub type Revoked(number: Bytes, at: time.Time)
 
 # The names are as in Cert. until is when a newer list is to be there. hasUnknown says
 # that the list is of a kind that must not be used without understanding it, such as
 # one that has only what is new.
-pub type Revocations(signed: Bytes, signing: Signing, signature: Bytes, issuer: Bytes, since: int, until: Option[int], revoked: List[Revoked], hasUnknown: bool)
+pub type Revocations(signed: Bytes, signing: Signing, signature: Bytes, issuer: Bytes, since: time.Time, until: Option[time.Time], revoked: List[Revoked], hasUnknown: bool)
 
 fn revokedIn(items: List[asn1.Item], n: int) -> Option[List[Revoked]]:
     decreases n
@@ -622,7 +627,7 @@ fn revokedIn(items: List[asn1.Item], n: int) -> Option[List[Revoked]]:
     p = parts(items[n - 1].whole, asn1.rowKind)
     if len(p) < 2 or p[0].kind != asn1.numberKind:
         return None
-    return Some(before + [Revoked(p[0].body, try seconds(p[1]))])
+    return Some(before + [Revoked(p[0].body, try momentOf(p[1]))])
 
 # Reads a list as it is published, which is a block "X509 CRL" in PEM or the bytes in
 # one.
@@ -634,7 +639,7 @@ fn readRevocations(s: Bytes) -> Option[Revocations]:
     at = 1 if len(fields) > 0 and fields[0].kind == asn1.numberKind else 0
     if len(fields) < at + 3 or fields[at].whole != outer[1].whole:
         return None
-    since = try seconds(fields[at + 2])
+    since = try momentOf(fields[at + 2])
     hasUntil = len(fields) > at + 3 and (fields[at + 3].kind == 0x17 or fields[at + 3].kind == 0x18)
     next = at + 4 if hasUntil else at + 3
     hasItems = len(fields) > next and fields[next].kind == asn1.rowKind
@@ -647,7 +652,7 @@ fn readRevocations(s: Bytes) -> Option[Revocations]:
     signing = signingOf(outer[1].whole)
     if not hasUntil:
         return Some(Revocations(outer[0].whole, signing, outer[2].body[1:], fields[at + 1].whole, since, None, revoked, hasUnknown))
-    until = try seconds(fields[at + 3])
+    until = try momentOf(fields[at + 3])
     return Some(Revocations(outer[0].whole, signing, outer[2].body[1:], fields[at + 1].whole, since, Some(until), revoked, hasUnknown))
 
 # Whether the owner of a certificate made this list and may do so.
@@ -658,15 +663,16 @@ fn isListOf(l: Revocations, by: Cert) -> bool:
 fn isRevoked(c: Cert, l: Revocations) -> bool:
     return c.issuer == l.issuer and any(r.number == c.number for r in l.revoked)
 
-fn isTime(at: int) -> bool:
-    return 0 <= at < 253402300800
+fn isTime(at: time.Time) -> bool:
+    return time.epoch <= at
 
 # A list to publish. number is one more than that of the last list.
-fn makeRevocations(revoked: List[Revoked], by: Issuer, since: int, until: int, number: int, chance: Bytes) -> Option[Bytes]:
+fn makeRevocations(revoked: List[Revoked], by: Issuer, since: time.Time, until: time.Time, number: int, chance: Bytes) -> Option[Bytes]:
     require canSign(by) and len(chance) == 32 and isTime(since) and isTime(until) and 0 <= number < 0x8000000000000000
     require len(revoked) < 0x100000 and all(0 < len(r.number) <= 20 and isTime(r.at) and numberText(r.number) == r.number for r in revoked)
     ensure result is None or readRevocations(result.value) is Some and isPublished(readRevocations(result.value).value, revoked, by, since, until)
 
-fn isPublished(l: Revocations, revoked: List[Revoked], by: Issuer, since: int, until: int) -> bool:
-    return l.revoked == revoked and l.since == since and l.until == Some(until) and l.issuer == by.name and not l.hasUnknown
+fn isPublished(l: Revocations, revoked: List[Revoked], by: Issuer, since: time.Time, until: time.Time) -> bool:
+    return l.revoked == [Revoked(r.number, time.floor(r.at, time.second)) for r in revoked]
+        and l.since == time.floor(since, time.second) and l.until == Some(time.floor(until, time.second)) and l.issuer == by.name and not l.hasUnknown
         and isSignedAs(l.signed, l.signing, l.signature, public(by.owner))

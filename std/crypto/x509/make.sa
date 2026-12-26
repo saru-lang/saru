@@ -139,7 +139,7 @@ pub impl isPossible(w: Wanted) -> bool:
     if len(w.name) >= 0x10000 or len(w.hosts) >= 0x10000:
         assert not isPossible(w)
         return false
-    if w.since < 0 or w.until < w.since or w.until >= 253402300800:
+    if w.since < time.epoch or w.until < w.since:
         assert not isPossible(w)
         return false
     for i, host in w.hosts:
@@ -163,7 +163,7 @@ pub impl isMade(c: Cert, w: Wanted, key: Key, by: Issuer) -> bool:
     issued = isIssued(c, by.name, signer)
     ident = idOf(key)
     assert ident == idOf(key)
-    ok = c.since == w.since and c.until == w.until and c.key == key and c.subject == name and c.hosts == names
+    ok = c.since == time.floor(w.since, time.second) and c.until == time.floor(w.until, time.second) and c.key == key and c.subject == name and c.hosts == names
         and c.isAuthority == w.isAuthority and c.mayCertify == w.isAuthority and c.maySign and c.mayServe and c.mayAsk
         and c.mayRevoke == w.isAuthority and c.id == ident and c.issuerId == by.id
         and c.depth is None and not c.hasUnknown and issued
@@ -316,10 +316,10 @@ fn pushTwo(mut out: Bytes, n: int):
     out.push('0' + n % 10)
 
 # UTCTime up to 2049 and GeneralizedTime from 2050 on, as RFC 5280 asks.
-fn timeItem(t: int) -> Option[Bytes]:
-    require 0 <= t < 253402300800
-    day = t // 86400
-    rest = t % 86400
+fn timeItem(t: time.Time) -> Option[Bytes]:
+    require time.epoch <= t
+    day = t.seconds // 86400
+    rest = t.seconds % 86400
     assert 0 <= day <= 2932896
     date = time.dateOf(day)
     assert time.isDate(date)
@@ -609,7 +609,7 @@ fn revokedItems(rs: List[Revoked], n: int) -> Option[Bytes]:
     out.append(e)
     return Some(out)
 
-pub impl makeRevocations(revoked: List[Revoked], by: Issuer, since: int, until: int, number: int, chance: Bytes) -> Option[Bytes]:
+pub impl makeRevocations(revoked: List[Revoked], by: Issuer, since: time.Time, until: time.Time, number: int, chance: Bytes) -> Option[Bytes]:
     algorithm = try algorithmOf(by.owner)
     mut fields: Bytes = []
     fields.append(asn1.write(asn1.numberKind, [1]))
@@ -665,7 +665,7 @@ impl revokedIn(items: List[asn1.Item], n: int) -> Option[List[Revoked]]:
     p = parts(items[n - 1].whole, asn1.rowKind)
     if len(p) < 2 or p[0].kind != asn1.numberKind:
         return None
-    sec = try seconds(p[1])
+    sec = try momentOf(p[1])
     mut out = before.clone()
     out.push(Revoked(p[0].body.clone(), sec))
     return Some(out)
@@ -680,7 +680,7 @@ pub impl readRevocations(s: Bytes) -> Option[Revocations]:
         at = 1
     if len(fields) < at + 3 or fields[at].whole != outer[1].whole:
         return None
-    since = try seconds(fields[at + 2])
+    since = try momentOf(fields[at + 2])
     hasUntil = len(fields) > at + 3 and (fields[at + 3].kind == 0x17 or fields[at + 3].kind == 0x18)
     mut next = at + 3
     if hasUntil:
@@ -698,11 +698,11 @@ pub impl readRevocations(s: Bytes) -> Option[Revocations]:
     signing = signingOf(outer[1].whole)
     if not hasUntil:
         return Some(Revocations(outer[0].whole.clone(), signing, outer[2].body[1:].clone(), fields[at + 1].whole.clone(), since, None, revoked, hasUnknown))
-    until = try seconds(fields[at + 3])
+    until = try momentOf(fields[at + 3])
     return Some(Revocations(outer[0].whole.clone(), signing, outer[2].body[1:].clone(), fields[at + 1].whole.clone(), since, Some(until), revoked, hasUnknown))
 
-pub impl isTime(at: int) -> bool:
-    ok = 0 <= at and at < 253402300800
+pub impl isTime(at: time.Time) -> bool:
+    ok = time.epoch <= at
     assert ok == isTime(at)
     return ok
 
@@ -740,7 +740,7 @@ pub impl isRevoked(c: Cert, l: Revocations) -> bool:
     assert not isRevoked(c, l)
     return false
 
-pub impl isPublished(l: Revocations, revoked: List[Revoked], by: Issuer, since: int, until: int) -> bool:
+pub impl isPublished(l: Revocations, revoked: List[Revoked], by: Issuer, since: time.Time, until: time.Time) -> bool:
     ownerPub = public(by.owner)
     signed = l.signed.clone()
     signing = l.signing
@@ -748,9 +748,13 @@ pub impl isPublished(l: Revocations, revoked: List[Revoked], by: Issuer, since: 
     issuer = l.issuer.clone()
     byName = by.name.clone()
     assert ownerPub == public(by.owner) and signed == l.signed and signature == l.signature and issuer == l.issuer and byName == by.name
-    a = l.revoked == revoked
-    b = l.since == since
-    c = l.until == Some(until)
+    mut whole: List[Revoked] = []
+    for i, r in revoked:
+        invariant whole == [Revoked(x.number, time.floor(x.at, time.second)) for x in revoked[:i]]
+        whole.push(Revoked(r.number.clone(), time.floor(r.at, time.second)))
+    a = l.revoked == whole
+    b = l.since == time.floor(since, time.second)
+    c = l.until == Some(time.floor(until, time.second))
     d = issuer == byName
     e = not l.hasUnknown
     f = isSignedAs(signed, signing, signature, ownerPub)

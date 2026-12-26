@@ -1,13 +1,14 @@
 use std.crypto.ecdsa
+use std.crypto.ed25519
 use std.crypto.rsa
 use std.crypto.sha256
 use std.crypto.sha512
-use std.crypto.ed25519
 use std.encoding.asn1
 use std.encoding.pem
 use std.net.url
 use std.strconv
 use std.strings
+use std.time
 
 impl days(year: int, month: int, day: int) -> int:
     ensure -1000000000 <= result and result <= 1000000000
@@ -56,6 +57,10 @@ impl seconds(t: asn1.Item) -> Option[int]:
         assert seconds(t) is None
         return None
     return Some(86400 * days(year, month, day) + 3600 * hour + 60 * minute + second)
+
+impl momentOf(t: asn1.Item) -> Option[time.Time]:
+    n = try seconds(t)
+    return Some(time.ofUnix(n, time.second))
 
 impl bare(s: Bytes) -> view Bytes:
     if len(s) > 1 and s[0] == 0:
@@ -396,7 +401,7 @@ lemma anySame(a: List[Extension], b: List[Extension]):
     ensure any(isUnknown(e) for e in a) == any(isUnknown(e) for e in b)
     pass
 
-pub impl certOf(outer: List[asn1.Item], fields: List[asn1.Item], at: int, since: int, until: int) -> Cert:
+pub impl certOf(outer: List[asn1.Item], fields: List[asn1.Item], at: int, since: time.Time, until: time.Time) -> Cert:
     es = extensionsOf(fields)
     assert es == [extension(e.whole) for e in extensionItems(fields)]
     limits = listed(es, authorityName)
@@ -475,9 +480,9 @@ pub impl read(s: Bytes) -> Option[Cert]:
     if len(times) != 2:
         assert read(s) is None
         return None
-    since = try seconds(times[0])
-    until = try seconds(times[1])
-    assert seconds(times[0]) == Some(since) and seconds(times[1]) == Some(until)
+    since = try momentOf(times[0])
+    until = try momentOf(times[1])
+    assert momentOf(times[0]) == Some(since) and momentOf(times[1]) == Some(until)
     assert len(fields) > 0
     items = extensionItems(fields)
     assert items == extensionItems(fields)
@@ -605,7 +610,7 @@ impl isSignedAs(data: Bytes, signing: Signing, signature: Bytes, key: Key) -> bo
             assert not isSignedAs(data, signing, signature, key)
             return false
 
-pub impl isValid(c: Cert, now: int) -> bool:
+pub impl isValid(c: Cert, now: time.Time) -> bool:
     ok = c.since <= now and now <= c.until
     assert ok == isValid(c, now)
     return ok
@@ -615,7 +620,7 @@ impl isMeantFor(c: Cert, role: Role) -> bool:
     assert ok == isMeantFor(c, role)
     return ok
 
-impl mayIssue(c: Cert, more: int, role: Role, now: int) -> bool:
+impl mayIssue(c: Cert, more: int, role: Role, now: time.Time) -> bool:
     valid = isValid(c, now)
     assert valid == isValid(c, now)
     meant = isMeantFor(c, role)
@@ -624,7 +629,7 @@ impl mayIssue(c: Cert, more: int, role: Role, now: int) -> bool:
     assert ok == mayIssue(c, more, role, now)
     return ok
 
-fn trustedIssues(c: Cert, trusted: List[Cert], now: int) -> bool:
+fn trustedIssues(c: Cert, trusted: List[Cert], now: time.Time) -> bool:
     ensure result == any(isValid(t, now) and isIssued(c, t.subject, t.key) for t in trusted)
     mut k = 0
     while k < len(trusted):
@@ -645,7 +650,7 @@ fn trustedIssues(c: Cert, trusted: List[Cert], now: int) -> bool:
     assert not any(isValid(t, now) and isIssued(c, t.subject, t.key) for t in trusted)
     return false
 
-impl isBacked(certs: List[Cert], i: int, trusted: List[Cert], role: Role, now: int) -> bool:
+impl isBacked(certs: List[Cert], i: int, trusted: List[Cert], role: Role, now: time.Time) -> bool:
     mut j = i
     while j < len(certs):
         invariant i <= j and j <= len(certs)
@@ -693,7 +698,7 @@ fn hostMatches(hosts: List[Bytes], host: Bytes) -> bool:
     assert not any(isHost(name, host) for name in hosts)
     return false
 
-impl judged(certs: List[Cert], trusted: List[Cert], role: Role, now: int) -> Result[Key, Problem]:
+impl judged(certs: List[Cert], trusted: List[Cert], role: Role, now: time.Time) -> Result[Key, Problem]:
     own = certs[0].clone()
     assert own == certs[0]
     valid = isValid(own, now)
@@ -716,7 +721,7 @@ impl judged(certs: List[Cert], trusted: List[Cert], role: Role, now: int) -> Res
     assert judged(certs, trusted, role, now) == Err(Unknown)
     return Err(Unknown)
 
-pub impl judge(host: Bytes, sent: List[Bytes], trusted: List[Cert], now: int) -> Result[Key, Problem]:
+pub impl judge(host: Bytes, sent: List[Bytes], trusted: List[Cert], now: time.Time) -> Result[Key, Problem]:
     if not (1 <= len(sent) and len(sent) <= 10):
         assert judge(host, sent, trusted, now) == Err(Unreadable)
         return Err(Unreadable)
@@ -736,7 +741,7 @@ pub impl judge(host: Bytes, sent: List[Bytes], trusted: List[Cert], now: int) ->
     assert judge(host, sent, trusted, now) == r
     return r
 
-pub impl judgeClient(sent: List[Bytes], trusted: List[Cert], now: int) -> Result[Key, Problem]:
+pub impl judgeClient(sent: List[Bytes], trusted: List[Cert], now: time.Time) -> Result[Key, Problem]:
     if not (1 <= len(sent) and len(sent) <= 10):
         assert judgeClient(sent, trusted, now) == Err(Unreadable)
         return Err(Unreadable)

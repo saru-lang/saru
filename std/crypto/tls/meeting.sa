@@ -1,8 +1,9 @@
 use std.crypto.x509
 use std.encoding.binary
-use std.math.bits
 use std.internal.groups
 use std.internal.suites
+use std.math.bits
+use std.time
 
 # What a server answers.
 
@@ -139,7 +140,7 @@ impl welcome(by: Choice, clients: Clients, m: Bytes, c: Common, rest: Bytes, cha
     if c.past is None and clients is not Anyone:
         stage = Guest(clients is Named)
     mut peer: Bytes = ""
-    mut until = 0
+    mut until = time.epoch
     if c.past is Some:
         peer = c.past.value.peer.clone()
         until = c.past.value.until
@@ -148,13 +149,13 @@ impl welcome(by: Choice, clients: Clients, m: Bytes, c: Common, rest: Bytes, cha
         assert base == (firstSecret(s) if c.past is None else knownSecret(s, c.past.value.secret))
         assert stage == (Confirm if (c.past is Some or clients is Anyone) else Guest(clients is Named))
         assert peer == (c.past.value.peer if c.past is Some else "")
-        assert until == (c.past.value.until if c.past is Some else 0)
+        assert until == (c.past.value.until if c.past is Some else time.epoch)
         assert ours.secret == secretFor(s, before, "s hs traffic", m + first)
         assert whole == (protocolText(by.protocol) if c.past is Some else shown(by, clients is not Anyone) + proofText(by.id.key, signature)) + finish(s, ours.secret, m + first + (protocolText(by.protocol) if c.past is Some else shown(by, clients is not Anyone) + proofText(by.id.key, signature)))
     state = Tls(stage, "", [], by.protocol.clone(), seen, next, x509.Other, data, theirs, rest.clone(), "", after, peer, until, host, None, None)
     return Received(state, reply, "")
 
-pub impl meet(by: Config, before: Option[Retry], s: Bytes, chance: Bytes, secret: Bytes, salt: Bytes, now: int) -> Meeting:
+pub impl meet(by: Config, before: Option[Retry], s: Bytes, chance: Bytes, secret: Bytes, salt: Bytes, now: time.Time) -> Meeting:
     proof:
         firstShape(s, 0, "")
     match firstOf(s, 0, ""):
@@ -165,7 +166,7 @@ pub impl meet(by: Config, before: Option[Retry], s: Bytes, chance: Bytes, secret
         case Whole(message, end):
             return replyTo(by, before, message, s[end:], chance, secret, salt, now)
 
-fn replyTo(by: Config, before: Option[Retry], message: Bytes, rest: Bytes, chance: Bytes, secret: Bytes, salt: Bytes, now: int) -> Meeting:
+fn replyTo(by: Config, before: Option[Retry], message: Bytes, rest: Bytes, chance: Bytes, secret: Bytes, salt: Bytes, now: time.Time) -> Meeting:
     require isReady(by) and 4 <= len(message) < longest and len(rest) < 65540 and (before is None or len(before.value.said) <= 300)
     require len(chance) == 32 and len(secret) == 64 and len(salt) == 32
     ensure result is Met implies isSound(result.first.state)
@@ -229,7 +230,7 @@ fn replyTo(by: Config, before: Option[Retry], message: Bytes, rest: Bytes, chanc
                                         fitsReply(by, before, rest, message, chance, secret, now, o, choice, common, Met(welcome(choice, by.clients, said, common, rest, chance, signature)))
                                     return Met(welcome(choice, by.clients.clone(), said, common, rest, chance, signature))
 
-lemma fitsReply(by: Config, before: Option[Retry], rest: Bytes, message: Bytes, chance: Bytes, secret: Bytes, now: int, o: Offer, choice: Choice, common: Common, m: Meeting):
+lemma fitsReply(by: Config, before: Option[Retry], rest: Bytes, message: Bytes, chance: Bytes, secret: Bytes, now: time.Time, o: Offer, choice: Choice, common: Common, m: Meeting):
     require isReady(by) and 4 <= len(message) < longest and len(chance) == 32 and len(secret) == 64
     require reading(message) == Offered(o) and dealOf(by, o) == Agreed(choice)
     require before is None or before.value.suite == o.suite and before.value.group == o.group
@@ -238,7 +239,7 @@ lemma fitsReply(by: Config, before: Option[Retry], rest: Bytes, message: Bytes, 
     ensure isReply(by, before, rest, Whole(message, 0), chance, secret, now, m)
     assert rest[0:] == rest
 
-impl pastOf(by: Config, o: Offer, said: Bytes, m: Bytes, now: int) -> Option[Past]:
+impl pastOf(by: Config, o: Offer, said: Bytes, m: Bytes, now: time.Time) -> Option[Past]:
     visit = o.visit.clone()
     v = try visit
     p = try openedPast(by.keys, v.ticket, len(by.keys))
@@ -258,7 +259,7 @@ pub impl isTicket(t: Ticket) -> bool:
     width = suites.width(suite)
     other = x509.Other
     ok = 0 < len(t.host) and len(t.host) <= 253 and len(t.secret) == width and 0 < len(t.ticket) and len(t.ticket) <= mostTicket
-        and 0 <= t.more and t.more < 0x100000000 and 0 <= t.at and t.at <= t.until and t.until < 0x2000000000000 and key != other
+        and 0 <= t.more and t.more < 0x100000000 and t.at <= t.until and key != other
     proof:
         assert suite == t.suite and width == suites.width(t.suite) and key == t.key
     assert ok == isTicket(t)
@@ -278,18 +279,20 @@ fn allIn(s: Bytes) -> bool:
 pub impl isPast(p: Past) -> bool:
     suite = p.suite.clone()
     width = suites.width(suite)
-    ok = len(p.secret) == width and 0 <= p.at and p.at < 0x1000000000000
-        and 0 <= p.until and p.until < 0x2000000000000 and len(p.host) <= 253 and len(p.peer) <= 0x20000
+    ok = len(p.secret) == width and isWhole(p.at) and isWhole(p.until) and len(p.host) <= 253 and len(p.peer) <= 0x20000
         and allIn(p.secret) and allIn(p.host) and allIn(p.peer)
     proof:
         assert suite == p.suite and width == suites.width(p.suite)
     assert ok == isPast(p)
     return ok
 
+impl isWhole(t: time.Time) -> bool:
+    return 0 <= t.seconds and t.nanos == 0 and time.isTime(t)
+
 impl pastText(p: Past) -> Bytes:
     mut out = binary.asBig64(suites.number(p.suite), 2)
-    out.append(binary.asBig64(p.at, 8))
-    out.append(binary.asBig64(p.until, 8))
+    out.append(binary.asBig64(p.at.seconds, 8))
+    out.append(binary.asBig64(p.until.seconds, 8))
     out.push(len(p.secret))
     out.append(p.secret)
     out.push(len(p.host))
@@ -323,8 +326,7 @@ impl pastFrom(s: Bytes) -> Option[Past]:
             else:
                 assert b10 != 0
                 bigLeading(s, 10, 8)
-                assert binary.big(s, 10, 8) >= 0x2000000000000
-            assert not isPast(Past(suite, s[19:19 + s[18]], binary.big(s, 2, 8), binary.big(s, 10, 8), s[20 + s[18]:20 + s[18] + s[19 + s[18]]], s[20 + s[18] + s[19 + s[18]]:]))
+                assert binary.big(s, 10, 8) >= 0x100000000000000
         return None
     at = 19 + s[18]
     if s[18] != suites.width(suite):
@@ -333,7 +335,7 @@ impl pastFrom(s: Bytes) -> Option[Past]:
         return None
     if at + 1 + s[at] > len(s):
         return None
-    p = Past(suite, s[19:at].clone(), binary.big(s, 4, 6), binary.big(s, 11, 7), s[at + 1:at + 1 + s[at]].clone(), s[at + 1 + s[at]:].clone())
+    p = Past(suite, s[19:at].clone(), time.ofUnix(binary.big(s, 4, 6), time.second), time.ofUnix(binary.big(s, 11, 7), time.second), s[at + 1:at + 1 + s[at]].clone(), s[at + 1 + s[at]:].clone())
     proof:
         bigPeel(s, 2, 8)
         bigPeel(s, 2, 7)
@@ -365,10 +367,10 @@ proof pastComesBack(p: Past):
             assert suites.number(p.suite) == 0x1303
     assert binary.big(s, 0, 2) == suites.number(p.suite)
     assert suites.numbered(suites.number(p.suite)) == Some(p.suite)
-    binary.comesBack(p.at, 8)
-    binary.comesBack(p.until, 8)
-    a = binary.asBig(p.at, 8)
-    b = binary.asBig(p.until, 8)
+    binary.comesBack(p.at.seconds, 8)
+    binary.comesBack(p.until.seconds, 8)
+    a = binary.asBig(p.at.seconds, 8)
+    b = binary.asBig(p.until.seconds, 8)
     rest = [len(p.secret)] + p.secret + [len(p.host)] + p.host + p.peer
     kind = binary.asBig(suites.number(p.suite), 2)
     assert s == kind + a + b + rest
@@ -376,8 +378,8 @@ proof pastComesBack(p: Past):
     assert all(s[10 + i] == b[i] for i in range(8))
     binary.bigSame(s, 2, a, 0, 8)
     binary.bigSame(s, 10, b, 0, 8)
-    assert binary.big(s, 2, 8) == p.at
-    assert binary.big(s, 10, 8) == p.until
+    assert binary.big(s, 2, 8) == p.at.seconds
+    assert binary.big(s, 10, 8) == p.until.seconds
     front = kind + a + b + [len(p.secret)]
     after = [len(p.host)] + p.host + p.peer
     assert len(front) == 19
@@ -406,7 +408,7 @@ lemma middle(a: Bytes, b: Bytes, c: Bytes):
 # What pastFrom makes of a text whose parts are known.
 lemma fromParts(s: Bytes, p: Past):
     require isPast(p) and len(s) >= 20 and suites.numbered(binary.big(s, 0, 2)) == Some(p.suite)
-    require binary.big(s, 2, 8) == p.at and binary.big(s, 10, 8) == p.until and s[18] == len(p.secret)
+    require binary.big(s, 2, 8) == p.at.seconds and binary.big(s, 10, 8) == p.until.seconds and s[18] == len(p.secret)
     require 20 + len(p.secret) + len(p.host) <= len(s) and s[19 + len(p.secret)] == len(p.host)
     require s[19:19 + len(p.secret)] == p.secret and s[20 + len(p.secret):20 + len(p.secret) + len(p.host)] == p.host
     require s[20 + len(p.secret) + len(p.host):] == p.peer
@@ -415,6 +417,9 @@ lemma fromParts(s: Bytes, p: Past):
     assert at == 19 + len(p.secret)
     assert s[at] == len(p.host)
     assert s[19:at] == p.secret
+    time.unixKeeps(p.at, time.second)
+    time.unixKeeps(p.until, time.second)
+    assert time.unix(p.at, time.second) == p.at.seconds and time.unix(p.until, time.second) == p.until.seconds
     assert s[at + 1:at + 1 + s[at]] == p.host
     assert s[at + 1 + s[at]:] == p.peer
 
