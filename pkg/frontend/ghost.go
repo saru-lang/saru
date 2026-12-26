@@ -376,6 +376,7 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		c.test(e)
 	case core.LetIn:
 		e.Args[0] = c.raw(e.Args[0])
+		severally(e.Args[0], e.Index)
 		c.within(e.Name, e.Args[0].Type, func(id string) {
 			e.Name = id
 			sub(1, want)

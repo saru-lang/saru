@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/saru-lang/saru/pkg/core"
@@ -35,6 +36,8 @@ type parser struct {
 	brief bool
 	// beside lets the block at hand stand behind its colon, on the same line.
 	beside bool
+	// answers lets several types stand in brackets, for what a function gives.
+	answers bool
 	// tries counts the tries that were read in a function.
 	tries int
 	// col is where the lines of the block at hand start.
@@ -309,6 +312,9 @@ func (p *parser) ends() {
 		if t.text == ";" {
 			core.Fail(t.pos, "syntax", "a line ends without a semicolon")
 		}
+		if t.text == "," {
+			core.Fail(t.pos, "syntax", "several values stand in brackets, as in return (low, high)")
+		}
 		core.Fail(t.pos, "syntax", "expected the end of the line, found %q%s", t.text, p.hint())
 	}
 }
@@ -357,6 +363,18 @@ func kind(k core.TypeKind) *core.Type { return &core.Type{Kind: k} }
 // typ parses a type as code that runs has it. Names in it are not resolved yet.
 func (p *parser) typ() *core.Type {
 	t := p.next()
+	several := p.answers
+	defer func() { p.answers = several }()
+	if p.answers = false; t.text == "(" && t.kind == 's' {
+		if !several {
+			core.Fail(t.pos, "syntax", "several types in brackets are for what a function gives; what is kept together gets a type with named fields")
+		}
+		p.at--
+		p.out.apart(p.at)
+		out := &core.Type{Kind: core.Named}
+		p.list("(", ")", func() { out.Args = append(out.Args, p.gives()) })
+		return p.together(t, out)
+	}
 	switch {
 	case t.kind != 'n':
 	case t.text == "fn":
@@ -394,6 +412,7 @@ func (p *parser) typ() *core.Type {
 		p.at--
 		out := &core.Type{Kind: core.Named, Name: p.path().text}
 		if p.is("[") && !p.peek().newline {
+			p.answers = several && (out.Name == optionType || out.Name == resultType)
 			p.list("[", "]", func() { out.Args = append(out.Args, p.typ()) })
 		}
 		if out.Name == senderType || out.Name == receiverType {
@@ -534,6 +553,12 @@ func (p *parser) params(types *[]typeParam) []core.Param {
 		}
 		if q.Ghost {
 			q.Type = meant(q.Type)
+		}
+		if q.Name == unwanted {
+			// Each gets a name of its own, which the text cannot spell.
+			if q.Name = unwanted + "'"; len(out) > 0 {
+				q.Name += "'" + strconv.Itoa(len(out)+1)
+			}
 		}
 		if p.spec && !p.promises && q.Mode == core.Own && !q.Ghost {
 			core.Fail(n.pos, "syntax", "take is about memory, so it belongs in the impl")
@@ -1130,14 +1155,18 @@ func (p *parser) law() {
 			e := p.expr()
 			for i := len(named) - 1; i >= 0; i-- {
 				in := duplicate(named[i])
-				in.Args = append(in.Args, e)
+				in.Args[1] = e
 				e = in
 			}
 			s.Checks = append(s.Checks, e)
+		case p.takesApart():
+			for _, part := range p.takeApart() {
+				named = append(named, letting(part, part.Expr, nil))
+			}
 		default:
 			n := p.fresh()
 			p.expect("=")
-			named = append(named, node(core.LetIn, n.pos, p.expr()))
+			named = append(named, node(core.LetIn, n.pos, p.expr(), nil))
 			named[len(named)-1].Name = n.text
 			p.know(n, false)
 		}
@@ -1220,13 +1249,9 @@ func (p *parser) function() *fnDecl {
 	for _, q := range f.Params {
 		p.names[0][q.Name] = &local{mut: q.Mode == core.MutRef, read: true}
 	}
-	answer := "result"
+	var answer map[string]*core.Expr
 	if p.accept("->") {
-		if p.ahead(1).text == ":" && !p.ahead(2).newline {
-			answer = p.name().text
-			p.expect(":")
-		}
-		f.Result = p.typ()
+		f.Result, answer = p.answer()
 		if p.is("from") {
 			p.next()
 			f.From = append(f.From, p.name().text)
@@ -1238,6 +1263,9 @@ func (p *parser) function() *fnDecl {
 	for _, q := range f.Params {
 		if q.Name == "result" && f.Result.Kind != core.Unit {
 			core.Fail(at.pos, "syntax", "result is what %s gives, so no parameter of it can have this name", f.Name)
+		}
+		if answer[q.Name] != nil {
+			core.Fail(answer[q.Name].Pos, "duplicate", "%s is a parameter, so what %s gives needs another name", q.Name, f.Name)
 		}
 	}
 	bare := p.promises || f.Extern
@@ -1263,24 +1291,20 @@ func (p *parser) function() *fnDecl {
 		case f.Body == nil && p.accept("require"):
 			f.Requires = append(f.Requires, p.expr())
 		case f.Body == nil && p.accept("ensure"):
-			e := p.expr()
-			if answer != "result" {
-				e = renamed(e, answer, "result")
-			}
-			f.Ensures = append(f.Ensures, e)
+			f.Ensures = append(f.Ensures, naming(p.expr(), answer))
 		case p.spec && f.Body != nil && p.accept("ensure"):
 			// It speaks of the names before it.
 			e := p.expr()
 			for i := len(f.Body) - 1; i >= 0; i-- {
-				e = node(core.LetIn, f.Body[i].Pos, duplicate(f.Body[i].Expr), e)
-				if e.Name = f.Body[i].Name; f.Body[i].Kind != core.Let {
+				if f.Body[i].Kind != core.Let {
 					core.Fail(t.pos, "syntax", "ensure comes before what a function does")
 				}
+				e = letting(f.Body[i], duplicate(f.Body[i].Expr), e)
 				if e.Name == "result" {
 					core.Fail(f.Body[i].Pos, "syntax", "result is what %s gives, so nothing else that its ensure lines speak of can have this name", f.Name)
 				}
 			}
-			f.Ensures = append(f.Ensures, renamed(e, answer, "result"))
+			f.Ensures = append(f.Ensures, naming(e, answer))
 		case f.Extern && t.kind == 'n' && !reserved[t.text]:
 			p.entry(f)
 		case f.Body == nil && p.accept("decreases"):
@@ -1354,9 +1378,7 @@ func pure(b []*core.Stmt) *core.Expr {
 			return nil
 		}
 		if then := pure(rest); then != nil {
-			e := node(core.LetIn, s.Pos, s.Expr, then)
-			e.Name = s.Name
-			return e
+			return after(s, rest, then)
 		}
 	case core.If:
 		gone(s.Then, rest)
@@ -1380,6 +1402,7 @@ func pure(b []*core.Stmt) *core.Expr {
 			body := a.Body
 			gone(body, rest)
 			if !ends(body) {
+				unshadowed(a, rest)
 				body = append(slices.Clone(body), rest...)
 			}
 			r := pure(body)
@@ -1391,6 +1414,47 @@ func pure(b []*core.Stmt) *core.Expr {
 		return e
 	}
 	return nil
+}
+
+// letting gives then where the name of s has the value e.
+func letting(s *core.Stmt, e, then *core.Expr) *core.Expr {
+	out := node(core.LetIn, s.Pos, e, then)
+	out.Name, out.Index = s.Name, s.Parts
+	return out
+}
+
+// after gives then, which is what the statements in rest give, for the value that s
+// names. A case that leaves the function gives its own value instead.
+func after(s *core.Stmt, rest []*core.Stmt, then *core.Expr) *core.Expr {
+	if !leaves(s.Expr) {
+		return letting(s, s.Expr, then)
+	}
+	out := *s.Expr
+	out.Arms = nil
+	for _, a := range s.Expr.Arms {
+		arm := *a
+		switch {
+		case a.Result.Kind != core.Leave:
+			unshadowed(a, rest)
+			arm.Result = letting(s, a.Result, duplicate(then))
+		case len(a.Result.Args) == 0:
+			return nil
+		default:
+			arm.Result = a.Result.Args[0]
+		}
+		out.Arms = append(out.Arms, &arm)
+	}
+	return &out
+}
+
+// unshadowed refuses a name of a case that what comes after the match gives to
+// something else.
+func unshadowed(a *core.Arm, rest []*core.Stmt) {
+	for _, n := range a.Binds {
+		if at := spoken(rest, n); at != nil {
+			core.Fail(a.Pos, "duplicate", "%s is already in scope", n)
+		}
+	}
 }
 
 // gone refuses a name of a block in what comes after the block.
@@ -1493,8 +1557,8 @@ func (p *parser) stmt() []*core.Stmt {
 	one := []*core.Stmt{s}
 	after := p.ahead(1).text
 	switch {
-	case p.opens():
-		return p.channel()
+	case p.takesApart():
+		return p.takeApart()
 	case p.ghost && p.is(core.ActsName) && after == "+=":
 		p.system(t.pos)
 		s.Kind, s.Ghost, s.Place = core.Assign, true, p.expr()
@@ -1539,7 +1603,7 @@ func (p *parser) stmt() []*core.Stmt {
 	case p.accept("return"):
 		s.Kind = core.Return
 		if !p.peek().newline {
-			s.Expr = p.chosen(t.col)
+			s.Expr = p.chosen(t.col, true)
 		}
 	case p.accept("if") || p.accept("elif"):
 		s.Kind, s.Expr = core.If, p.expr()
@@ -1584,7 +1648,7 @@ func (p *parser) stmt() []*core.Stmt {
 			if !p.accept(text) {
 				continue
 			}
-			s.Kind, s.Place, s.Expr = core.Assign, e, p.chosen(t.col)
+			s.Kind, s.Place, s.Expr = core.Assign, e, p.chosen(t.col, false)
 			if text != "=" {
 				s.Expr = node(k, op.pos, duplicate(e), s.Expr)
 				// To add to a variable is not to look at it.
@@ -1627,9 +1691,9 @@ func (p *parser) binding(s *core.Stmt) {
 		if mut || p.ghost {
 			core.Fail(n.pos, "syntax", "%s stands for a value of code that nothing reads", unwanted)
 		}
-		s.Kind, s.Name, s.Type, s.Expr = core.Let, p.aside(), t, p.chosen(at.col)
+		s.Kind, s.Name, s.Type, s.Expr = core.Let, p.aside(), t, p.chosen(at.col, false)
 	case known == nil:
-		s.Kind, s.Mut, s.Name, s.Type, s.Expr = core.Let, mut, n.text, t, p.chosen(at.col)
+		s.Kind, s.Mut, s.Name, s.Type, s.Expr = core.Let, mut, n.text, t, p.chosen(at.col, false)
 		p.know(n, mut)
 	case mut || t != nil:
 		core.Fail(n.pos, "duplicate", "%s is already in scope", n.text)
@@ -1638,7 +1702,7 @@ func (p *parser) binding(s *core.Stmt) {
 	default:
 		s.Kind, s.Place = core.Assign, node(core.Var, n.pos)
 		s.Place.Name = n.text
-		s.Expr = p.chosen(at.col)
+		s.Expr = p.chosen(at.col, false)
 	}
 }
 

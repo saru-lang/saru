@@ -2166,7 +2166,7 @@ func (c *compiler) main(f *core.Fn) {
 		})
 		l.text(run, "\n")
 	default:
-		unsupported("a program cannot print a %s", t)
+		unsupported("a program cannot print a %s", t.Shown())
 	}
 	if c.tidy {
 		for _, v := range owned {

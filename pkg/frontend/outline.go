@@ -142,7 +142,7 @@ func (o *Outline) whole(from, to int) {
 	if o == nil || o.frozen > 0 || !o.Words[from].Apart || o.Words[from].Text != "(" {
 		return
 	}
-	if o.Brackets[from].Close == to-1 {
+	if b := o.Brackets[from]; b.Close == to-1 && len(b.Breaks) == 0 { // and not several values
 		o.Words[from].Needless, o.Words[to-1].Needless = true, true
 	}
 }

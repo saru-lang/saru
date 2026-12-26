@@ -155,11 +155,53 @@ func (d *exports) shown(p *part, owner string) []string {
 	}
 	head := p.within(impl, impl.head)
 	last := len(head) - 1
-	head[last] = strings.TrimSuffix(head[last], ":")
+	head[last] = answers(p.head[len(p.head)-1], strings.TrimSuffix(head[last], ":"))
 	if len(said)+len(more) > 0 {
 		head[last] += ":"
 	}
 	return slices.Concat(out, head, said, more)
+}
+
+// answers gives the types behind the arrow of an impl the names that the promise has
+// for them, because its ensure lines speak of these.
+func answers(promise, impl string) string {
+	const arrow = "-> "
+	// each gives what stands behind an arrow, one text for each value, and what
+	// is ahead of them and behind.
+	each := func(line string) (before string, of []string, after string) {
+		i := strings.LastIndex(line, " "+arrow)
+		if i < 0 {
+			return line, nil, ""
+		}
+		i += 1 + len(arrow)
+		if line[i:] == "" || line[i] != '(' {
+			return line[:i], []string{line[i:]}, ""
+		}
+		depth, from := 0, i+1
+		for k := i; k < len(line); k++ {
+			switch line[k] {
+			case '(', '[':
+				depth++
+			case ')', ']':
+				if depth--; depth == 0 {
+					return line[:i+1], append(of, line[from:k]), line[k:]
+				}
+			case ',':
+				if depth == 1 {
+					of, from = append(of, line[from:k]), k+2
+				}
+			}
+		}
+		return line, nil, ""
+	}
+	_, said, _ := each(promise)
+	before, of, after := each(impl)
+	for i := range of {
+		if name, _, ok := strings.Cut(said[min(i, len(said)-1)], ": "); ok && len(said) == len(of) && !strings.Contains(of[i], ": ") {
+			of[i] = name + ": " + of[i]
+		}
+	}
+	return before + strings.Join(of, ", ") + after
 }
 
 // fields gives the fields of the impl of a type that other modules can read.

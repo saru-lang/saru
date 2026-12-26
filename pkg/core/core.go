@@ -247,6 +247,7 @@ const (
 	Publish // makes a Latest with the Share in Args[0]
 	Try     // the value in Args[0]; reading a function makes it a match
 	Format  // a text made of the texts and numbers in Args; checking joins them
+	Leave   // in the place of a value of a case: the function returns, with Args[0] if it gives a value; checking makes it a statement
 )
 
 // Got is the message in what receiving one gives.
@@ -527,6 +528,9 @@ type Stmt struct {
 	Within bool
 	// DropOld says that an assignment replaces a live value that owns memory.
 	DropOld bool
+	// Parts says how many values the one of a Let is taken apart into, by the
+	// statements after it, or 0.
+	Parts int
 	// Later says that a Let has no value yet: each case of the match after it
 	// gives one, with an Assign that is First.
 	Later, First bool
@@ -1033,8 +1037,43 @@ const Void = "Void"
 // type it stores.
 const Stored = "~"
 
+// Several begins the names of the records that the language has for several values
+// that a function gives. The number of these ends it.
+const Several = "Results'"
+
 // Plain gives a text with names as programs write them.
-func Plain(text string) string { return plain.Replace(text) }
+func Plain(text string) string { return bracketed(plain.Replace(text)) }
+
+// bracketed writes several values and their types in round brackets, and nothing
+// ahead of these.
+func bracketed(text string) string {
+	for {
+		at := strings.Index(text, Several)
+		if at < 0 {
+			return text
+		}
+		before, rest := text[:at], text[min(at+len(Several)+1, len(text)):]
+		if !strings.HasPrefix(rest, "[") {
+			text = before + rest
+			continue
+		}
+		depth, end := 0, 0
+		for i := range len(rest) {
+			if rest[i] == '[' {
+				depth++
+			} else if rest[i] == ']' {
+				if depth--; depth == 0 {
+					end = i
+					break
+				}
+			}
+		}
+		if end == 0 {
+			return before + rest // the text was cut off
+		}
+		text = before + "(" + rest[1:end] + ")" + rest[end+1:]
+	}
+}
 
 // Dot stands for a dot in the name of a nameless function, which is its text.
 const Dot = "·"

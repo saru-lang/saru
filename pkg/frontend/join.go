@@ -179,6 +179,18 @@ func (m *module) aliases() {
 	})
 }
 
+// head writes the name of a type with its type parameters.
+func (d *typeDecl) head() string {
+	if len(d.params) == 0 {
+		return d.Name
+	}
+	var names []string
+	for _, q := range d.params {
+		names = append(names, q.name)
+	}
+	return d.Name + "[" + strings.Join(names, ", ") + "]"
+}
+
 func (m *module) joinTypes() {
 	m.aliases()
 	types := map[string]*typeDecl{}
@@ -199,6 +211,9 @@ func (m *module) joinTypes() {
 		}
 		if seen[s.Name] {
 			core.Fail(s.Pos, "duplicate", "impl %s is declared twice", s.Name)
+		}
+		if len(s.params) != len(d.params) {
+			core.Fail(s.Pos, "type", "an impl has the type parameters of its type: write impl %s", d.head())
 		}
 		seen[s.Name] = true
 		switch {

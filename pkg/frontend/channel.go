@@ -25,34 +25,19 @@ const (
 // talks are the methods that the ends of a channel have.
 var talks = map[string]bool{sends: true, receives: true, closes: true, twins: true}
 
-// opens says that "out, inbox = channel[T](n)" comes next.
-func (p *parser) opens() bool {
-	return p.peek().kind == 'n' && !reserved[p.peek().text] && p.ahead(1).text == "," && p.ahead(1).kind == 's' && p.ahead(2).kind == 'n' && p.ahead(3).text == "="
-}
-
-// channel reads the only statement that names two values: the ends of a channel.
-func (p *parser) channel() []*core.Stmt {
+// channel reads what makes a channel, behind the names for its two ends.
+func (p *parser) channel(names ...token) []*core.Stmt {
 	if p.ghost {
-		core.Fail(p.peek().pos, "ghost", "a channel is for code that runs")
+		core.Fail(names[0].pos, "ghost", "a channel is for code that runs")
 	}
-	var names []token
-	name := func() {
-		n := p.fresh()
+	for i, n := range names {
 		if p.bound(n.text) != nil {
 			core.Fail(n.pos, "duplicate", "%s is already in scope", n.text)
 		}
 		p.know(n, false)
 		if n.text == unwanted {
-			n.text = p.aside()
+			names[i].text = p.aside()
 		}
-		names = append(names, n)
-	}
-	name()
-	p.expect(",")
-	name()
-	p.expect("=")
-	if !p.is(channelWord) {
-		core.Fail(p.peek().pos, "syntax", "two names are for the ends of a channel, as in out, inbox = channel[int](16)")
 	}
 	at := p.next()
 	p.src.uses[coroutinesUse] = token{text: coroutinesPath, pos: at.pos}
