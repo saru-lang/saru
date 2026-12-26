@@ -163,10 +163,10 @@ func libraryNames(t *testing.T) map[string]bool {
 	t.Helper()
 	out := map[string]bool{}
 	for _, m := range std.Modules() {
-		if strings.HasPrefix(m, "std.internal.") || m == "std.syscall" {
+		if strings.HasPrefix(m, "std::internal::") || m == "std::syscall" {
 			continue
 		}
-		dir := filepath.Join("../../std", filepath.FromSlash(strings.ReplaceAll(strings.TrimPrefix(m, "std."), ".", "/")))
+		dir := filepath.Join("../../std", filepath.FromSlash(strings.ReplaceAll(strings.TrimPrefix(m, "std::"), "::", "/")))
 		files, err := filepath.Glob(filepath.Join(dir, "*.sa"))
 		if err != nil {
 			t.Fatal(err)
@@ -192,7 +192,7 @@ func libraryNames(t *testing.T) map[string]bool {
 				end = places[i+1][0]
 			}
 			if name := spec[at[4]:at[5]]; at[2] >= 0 || written[name] {
-				full := strings.TrimPrefix(m, "std.") + "." + name
+				full := strings.ReplaceAll(strings.TrimPrefix(m, "std::"), "::", ".") + "." + name
 				out[full] = true
 				for _, f := range method.FindAllStringSubmatch(spec[at[0]:end], -1) {
 					out[full+"."+f[1]] = true

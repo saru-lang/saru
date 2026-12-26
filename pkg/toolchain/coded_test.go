@@ -544,8 +544,8 @@ law keeps(x: ` + of + `):
 	}
 }
 
-// The kernel has one sort for a Bytes and a List[int]. A method of a List[T] that
-// were used for a Bytes would be another one than code runs.
+// The kernel has one sort for bytes and a List[int]. A method of a List[T] that
+// were used for bytes would be another one than code runs.
 func TestListsThatHaveNoMethodsOfTheirOwn(t *testing.T) {
 	t.Parallel()
 	const use = "use std.encoding.json\n\n"
@@ -561,7 +561,7 @@ func TestListsThatHaveNoMethodsOfTheirOwn(t *testing.T) {
 	})
 }
 
-// What is proved of a List[T] for every T must not come to be said of a Bytes, in
+// What is proved of a List[T] for every T must not come to be said of bytes, in
 // whichever way it gets there.
 func TestAClaimOfAnyListIsNoneOfAText(t *testing.T) {
 	t.Parallel()

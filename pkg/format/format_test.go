@@ -480,6 +480,7 @@ type T = A  # why A
 
 // Forms that an older version took are written anew, and lines that get longer or
 // shorter by that are broken where they have to be.
+// [spec: formatting/writes-old-forms-anew]
 func TestOldFormsGetTheNewOnes(t *testing.T) {
 	t.Parallel()
 	f := formatted(t, map[string]string{"spec.sa": `use std.strings
@@ -507,6 +508,7 @@ fn long(x: f64, s: bytes) -> List[bytes]:
 }
 
 // Only a person can give another name to what is called as a type is now.
+// [spec: formatting/leaves-names-to-people]
 func TestNamesThatAreTypesNowAreLeft(t *testing.T) {
 	t.Parallel()
 	out, bad := Module(map[string]string{"spec.sa": "fn f(bytes: Bytes) -> int:\n    return len(bytes)\n"})

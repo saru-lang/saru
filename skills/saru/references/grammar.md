@@ -22,10 +22,13 @@ The names of types and constructors begin with a capital letter, and all others 
 as code   fn type interface implements use pub const impl
           if elif else match case for in while break continue return pass
           mut take view and or not is try spawn true false self Self
-          len int bool float u8 u16 u32 u64 List Bytes range
+          len int bool f64 u8 u16 u32 u64 List bytes range
 as proof  law proof lemma ghost opaque represents
           require ensure invariant decreases assert implies all any old
+as neither  string char i8 i16 i32 f32 float Bytes
 ```
+
+The first six in the last line are for types that a later version has, and the other two are what `f64` and `bytes` were called before version 0.4.0.
 
 These have a meaning in one place and are names everywhere else: `as`, `by`, `from`, `with`, `extern` and `slow`, `result` in an `ensure`, and `sum`, `size`, `set`, `hash`, `embed` and `channel` ahead of a bracket.
 
@@ -36,7 +39,7 @@ A line ends a declaration, a member or a statement. It goes on within brackets, 
 ```
 file       = { [ "pub" ] declaration }
 
-declaration = "use" NAME { "." NAME } [ "as" NAME ]
+declaration = "use" NAME { "::" NAME } [ "as" NAME ]
             | "const" NAME [ ":" type ] "=" expr
             | "type" NAME [ generics ] ( fields | "=" cases | "=" type ) [ implements ] [ BLOCK(member) ]
             | "interface" NAME [ generics ] [ "by" path ] BLOCK(asked)
@@ -62,7 +65,7 @@ asked      = [ "ghost" ] "fn" NAME params [ "->" answer ] [ BLOCK(claim) ]
 
 claim      = "require" expr | "ensure" expr | "decreases" expr { "," expr } | NAME [ ":" type ] "=" expr
 path       = NAME [ "." NAME ]
-type       = "int" | "u8" | "u16" | "u32" | "u64" | "bool" | "float" | "Bytes" | "List" "[" type "]"
+type       = "int" | "u8" | "u16" | "u32" | "u64" | "bool" | "f64" | "bytes" | "List" "[" type "]"
            | "view" type | "Self" | path [ "[" LIST( type ) "]" ] | "fn" "(" LIST( type ) ")" "->" gives
 gives      = type | "(" gives { "," gives } ")"
 ```
@@ -121,7 +124,7 @@ primary    = NUMBER | FLOAT | TEXT | FORMAT | BYTE | "true" | "false" | "(" expr
            | path [ types ] [ arguments ]
            | "[" LIST( expr ) "]" | "[" expr each "]"
            | ( "all" | "any" | "sum" ) "(" expr each ")"
-           | "len" "(" expr ")" | "old" "(" NAME ")" | "float" [ "." NAME ] "(" LIST( expr ) ")"
+           | "len" "(" expr ")" | "old" "(" NAME ")" | "f64" [ "." NAME ] "(" LIST( expr ) ")"
            | "fn" "(" LIST( NAME ) ")" "=" expr
 each       = "for" NAME "in" ( expr | "range" "(" expr [ "," expr ] ")" | "int" ) [ "if" expr ]
 types      = "[" LIST( type ) "]"

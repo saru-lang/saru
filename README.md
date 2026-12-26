@@ -58,9 +58,9 @@ The [releases](https://github.com/saru-lang/saru/releases) have the same for a d
 ```sh
 mkdir hello
 cat > hello/main.sa <<'END'
-use std.os
+use std::os
 
-fn main(args: List[Bytes]) -> int:
+fn main(args: List[bytes]) -> int:
     return 0 if os.output().write("Hello from Saru\n") is Ok else 1
 END
 saru run hello

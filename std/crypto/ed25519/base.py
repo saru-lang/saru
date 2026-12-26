@@ -51,8 +51,8 @@ HEAD = """# The base point's multiples for signed radix-16 counting: row r holds
 # at_3_4 is the entry 4 of row 3 as a point, and entry_3_4 the same as the code
 # holds it. entryIs_3_4 shows what it is by an addition of two entries before it.
 
-use std.internal.field25519
-use std.math.bits
+use std::internal::field25519
+use std::math::bits
 """
 
 HELPERS = """# p is the base point n times, in the only way to write it that has z == 1.

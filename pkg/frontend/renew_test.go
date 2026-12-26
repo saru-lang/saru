@@ -41,6 +41,7 @@ func TestRenewed(t *testing.T) {
 }
 
 // What an older version took is refused with a message that says what to write.
+// [spec: formatting/writes-old-forms-anew]
 func TestOldFormsAreRefused(t *testing.T) {
 	t.Parallel()
 	for src, want := range map[string]string{

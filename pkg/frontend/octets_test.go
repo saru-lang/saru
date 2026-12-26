@@ -8,7 +8,7 @@ import (
 )
 
 // The library can give a List[T] methods only for a T that is never u8: List[u8] is
-// Bytes, which has its own.
+// bytes, which have their own.
 func TestMethodsOfListsAreNoneOfTexts(t *testing.T) {
 	t.Parallel()
 	const head = `interface Named:

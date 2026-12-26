@@ -222,8 +222,8 @@ fn slow(n: int) -> int:
 `}},
 		{`a.sa:1:14: type: the element type of [] is not known here`, map[string]string{"a.sa": `const none = []
 `}},
-		{`a.sa:2:18: type: expected float, found int`, map[string]string{"a.sa": `const a = 1 if true else 2
-const b: float = 1
+		{`a.sa:2:16: type: expected f64, found int`, map[string]string{"a.sa": `const a = 1 if true else 2
+const b: f64 = 1
 fn f(n: int) -> int:
     return a
 `}},

@@ -450,11 +450,11 @@ fn stop(code: int):
 // A module of the standard library is checked by its name, and may use what the
 // library keeps to itself.
 func TestStdByName(t *testing.T) {
-	r, err := Check("std.time")
+	r, err := Check("std::time")
 	if err != nil || !r.OK {
 		t.Fatal(r, err)
 	}
-	if _, err := Check("std.nothing"); err == nil {
+	if _, err := Check("std::nothing"); err == nil {
 		t.Error("found a module that does not exist")
 	}
 	dir := t.TempDir()
@@ -468,7 +468,7 @@ func TestStdByName(t *testing.T) {
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if r, err := Check("std.time"); err != nil || r.OK {
+	if r, err := Check("std::time"); err != nil || r.OK {
 		t.Error("the library in SARU_STD is not the one that is checked", err)
 	}
 }
@@ -604,5 +604,22 @@ func TestWrittenForAnotherSaru(t *testing.T) {
 	put(t, home, map[string]string{"num/num.sa": twiceImpl})
 	if r := accept(t, app); r.Written != nil {
 		t.Errorf("%v although nothing is wrong", r.Written)
+	}
+}
+
+// A command names a module as a use line does.
+// [spec: formatting/writes-old-forms-anew]
+func TestOldFormsOfModules(t *testing.T) {
+	t.Parallel()
+	for old, want := range map[string]string{"std.time": "std::time", "std.net.url": "std::net::url", "std::net.url": "std::net::url"} {
+		if _, err := Check(old); err == nil || !strings.Contains(err.Error(), "is written "+want+",") {
+			t.Errorf("%s: %v", old, err)
+		}
+		if _, err := Doc(old, ""); err == nil || !strings.Contains(err.Error(), "is written "+want+",") {
+			t.Errorf("%s: %v", old, err)
+		}
+		if _, err := Doc("std::time", old); err == nil || !strings.Contains(err.Error(), "is written "+want+",") {
+			t.Errorf("%s: %v", old, err)
+		}
 	}
 }

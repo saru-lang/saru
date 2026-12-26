@@ -116,7 +116,7 @@ func TestStdTellsOfWhatItDoes(t *testing.T) {
 					if name, ok := strings.CutPrefix(n, "syscall."); ok {
 						in := f.Module
 						if in == "" {
-							in = strings.ReplaceAll(m, ".", "/")
+							in = strings.ReplaceAll(m, "::", "/")
 						}
 						if slices.Contains(connections, name) || slices.Contains(files, name) && !slices.Contains(apart, in) {
 							return f.Name + " calls " + n
