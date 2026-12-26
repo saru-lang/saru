@@ -229,6 +229,40 @@ impl run(n: int) -> Bytes:
 `, "took 1m30s at 1970-01-01T00:00:00Z, true: 12.34 0.05 0.07<false><1ms>")
 }
 
+// [spec: proving/texts-in-steps]
+func TestTextsPutTogetherInSteps(t *testing.T) {
+	const spec = `fn line(d: int, t: int) -> Bytes:
+    return f"took {d} at {t}, {d}: {t}"
+`
+	const code = `impl line(d: int, t: int) -> Bytes:
+    mut out = f"took {d}"
+    out.append(f" at {t}, {d}: ")
+    out.append(f"{t}")
+    return out
+`
+	t.Run("the same text", func(t *testing.T) {
+		settles(t, map[string]string{"spec.sa": spec, "a.sa": code}, "", "")
+	})
+	t.Run("numbers in another order", func(t *testing.T) {
+		settles(t, map[string]string{"spec.sa": spec, "a.sa": strings.Replace(code, `f"{t}"`, `f"{d}"`, 1)}, "unproved", "the result equals spec line")
+	})
+}
+
+// [spec: proving/tells-apart-what-reads-alike]
+func TestGoalsTellTypesApart(t *testing.T) {
+	t.Parallel()
+	ds := check(t, map[string]string{"a.sa": `use std.encoding.json
+
+fn f() -> int:
+    xs: List[int] = [104, 105]
+    assert json.encode(xs) == json.encode("hi")
+    return 0
+`}).Diagnostics
+	if want := "json.encode[List[int]]([104, 105]) == json.encode[Bytes]([104, 105])"; len(ds) != 1 || ds[0].Goal != want {
+		t.Errorf("got %v, want one with the goal %s", ds, want)
+	}
+}
+
 func TestPatterns(t *testing.T) {
 	t.Parallel()
 	const spec = `type Shape = Dot | Line(size: int) | Pair(a: Option[int], b: Result[Bytes, int])

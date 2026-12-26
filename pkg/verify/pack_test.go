@@ -72,6 +72,32 @@ func TestDamagedProofsAreRefused(t *testing.T) {
 	}
 }
 
+// A text and a list of numbers have one sort in the kernel.
+func TestSidesThatReadAlikeAreToldApart(t *testing.T) {
+	env, list := &kernel.Env{}, kernel.ListOf(kernel.Int)
+	text := func(s string) *kernel.Term {
+		out := kernel.Empty(list)
+		for _, c := range s {
+			out = kernel.Push(out, kernel.Num(int64(c)))
+		}
+		return out
+	}
+	of := func(kind, s string) *kernel.Term { return kernel.App("encode["+kind+"]", list, text(s)) }
+	a, b := of("list[int]", "hi"), of("list[u8']", "hi")
+	for _, c := range []struct {
+		goal *kernel.Term
+		want string
+	}{
+		{kernel.Eq(a, b), "encode[List[int]]([104, 105]) == encode[Bytes]([104, 105])"},
+		{kernel.Not(kernel.Eq(a, b)), "encode[List[int]]([104, 105]) != encode[Bytes]([104, 105])"},
+		{kernel.Eq(of("list[u8']", "ha"), b), `encode("ha") == encode("hi")`},
+	} {
+		if got := show(env, c.goal); got != c.want {
+			t.Errorf("got %s, want %s", got, c.want)
+		}
+	}
+}
+
 func TestLongFormulasAreCut(t *testing.T) {
 	env := &kernel.Env{}
 	text := show(env, kernel.Le(kernel.Len(updated(60)), kernel.Num(3)))
