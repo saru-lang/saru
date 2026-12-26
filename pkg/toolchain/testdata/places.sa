@@ -1,0 +1,222 @@
+use std.strconv
+
+type Table(names: List[Bytes], n: int):
+    invariant self.n >= 0
+
+type Tree = Leaf | Node(left: Share[Tree], n: int, right: Share[Tree])
+
+impl places(kind: int, n: int) -> int:
+    if n < 1 or n > 100000:
+        return -1
+    if kind == 0:
+        return replaced(n)
+    if kind == 1:
+        return twoPlaces(n)
+    if kind == 2:
+        return handed(n)
+    if kind == 3:
+        return manyPlaces(n)
+    if kind == 4:
+        return apart(n)
+    return grown(n)
+
+fn made(i: int) -> Table:
+    require i >= 0
+    ensure len(result.names) == 2
+    return Table([strconv.intText(i), strconv.intText(i)], i)
+
+# Whether all parts of a table belong together.
+fn whole(t: Table) -> bool:
+    if len(t.names) != 2:
+        return false
+    text = strconv.intText(t.n)
+    return t.names[0] == text and t.names[1] == text
+
+# One task puts new values there, which others read and never see go back.
+fn replaced(n: int) -> int:
+    require 0 < n <= 100000
+    place = Latest(Share(made(0)))
+    mut readers: List[Task[int]] = []
+    for i in range(6):
+        invariant len(readers) == i
+        readers.push(start follows(place, n))
+    for i in range(n):
+        invariant len(readers) == 6
+        place.set(Share(made(i)))
+    return all6(readers)
+
+fn all6(take ts: List[Task[int]]) -> int:
+    mut good = 0
+    mut left = ts
+    for i in range(len(left)):
+        invariant len(left) == len(ts) - i and 0 <= good <= i
+        x = left.pop().wait()
+        if x == 1:
+            good += 1
+    return good
+
+fn follows(place: Latest[Table], n: int) -> int:
+    mut last = 0
+    mut kept: List[Share[Table]] = []
+    for i in range(n if n > 0 else 0):
+        t = place.now()
+        if t.value.n < last or not whole(t.value):
+            return 0
+        last = t.value.n
+        if i % 16 == 0:
+            kept.push(t.clone())
+        if i % 256 == 255:
+            for k in range(len(kept)):
+                if not whole(kept[k].value):
+                    return 0
+            kept.clear()
+    return 1
+
+# The same value is in two places, and tasks move it between them.
+fn twoPlaces(n: int) -> int:
+    require 0 < n <= 100000
+    first = Share(made(1))
+    a = Latest(first.clone())
+    b = Latest(first)
+    mut ts: List[Task[int]] = []
+    for i in range(6):
+        invariant len(ts) == i
+        ts.push(start moves(a, b, n, i))
+    return all6(ts)
+
+fn moves(a: Latest[Table], b: Latest[Table], n: int, own: int) -> int:
+    require 0 <= own < 6
+    for i in range(n if n > 0 else 0):
+        x = a.now()
+        if not whole(x.value):
+            return 0
+        b.set(x.clone())
+        y = b.now()
+        a.set(y)
+        if i % 8 == own:
+            a.set(Share(made(i)))
+        if not whole(x.value):
+            return 0
+    return 1
+
+# Shares are given up by other tasks than those that took them.
+fn handed(n: int) -> int:
+    require 0 < n <= 100000
+    place = Latest(Share(made(0)))
+    out, inbox = channel[Share[Table]](32)
+    mut takers: List[Task[int]] = []
+    mut users: List[Task[int]] = []
+    for i in range(6):
+        invariant len(users) == i
+        takers.push(start sends(place, out, n))
+        users.push(start uses(inbox))
+    out.close()
+    for i in range(n):
+        invariant len(users) == 6
+        place.set(Share(made(i)))
+    return all6(users)
+
+fn sends(place: Latest[Table], out: Sender[Share[Table]], n: int) -> int:
+    for i in range(n if n > 0 else 0):
+        t = place.now()
+        r = out.send(t.clone())
+        s = out.send(t)
+    return 1
+
+fn uses(inbox: Receiver[Share[Table]]) -> int:
+    mut good = 1
+    for t in inbox:
+        more = t.clone()
+        if not whole(more.value):
+            good = 0
+    return good
+
+# More places than a worker has marks for.
+fn manyPlaces(n: int) -> int:
+    require 0 < n <= 100000
+    mut places: List[Latest[Table]] = []
+    for i in range(40):
+        invariant len(places) == i
+        places.push(Latest(Share(made(i))))
+    mut ts: List[Task[int]] = []
+    for i in range(6):
+        invariant len(ts) == i and len(places) == 40
+        ts.push(start wanders(places, n, i))
+    return all6(ts)
+
+fn wanders(places: List[Latest[Table]], n: int, own: int) -> int:
+    require len(places) == 40 and 0 <= own < 6
+    mut kept: List[Share[Table]] = []
+    for i in range(n if n > 0 else 0):
+        k = (i * 7 + own if i < 1000000 else 0) % 40
+        t = places[k].now()
+        if not whole(t.value):
+            return 0
+        kept.push(t)
+        if len(kept) > 30:
+            kept.clear()
+        if i % 5 == own:
+            places[(k + 1) % 40].set(Share(made(i)))
+    return 1
+
+# Each task changes what it shares with the others, and nobody sees it.
+fn apart(n: int) -> int:
+    require 0 < n <= 100000
+    first = Share(made(5))
+    mut ts: List[Task[int]] = []
+    for i in range(6):
+        invariant len(ts) == i and first.value.n == 5
+        ts.push(start changes(first.clone(), n))
+    return all6(ts)
+
+fn changes(take given: Share[Table], n: int) -> int:
+    for i in range(n if n > 0 else 0):
+        mut t = given.clone()
+        t.value = made(i)
+        if not whole(given.value) or not whole(t.value) or given.value.n != 5:
+            return 0
+    return 1
+
+# Trees of which each has most parts in common with the one before, while others
+# read them.
+fn grown(n: int) -> int:
+    require 0 < n <= 100000
+    place = Latest(Share(Leaf))
+    mut ts: List[Task[int]] = []
+    for i in range(6):
+        invariant len(ts) == i
+        ts.push(start walks(place, n))
+    for i in range(n):
+        invariant len(ts) == 6
+        place.set(with(place.now(), i * 7919 % 1009))
+    return all6(ts)
+
+fn with(t: Share[Tree], n: int) -> Share[Tree]:
+    decreases size(t)
+    match t.value:
+        case Leaf:
+            return Share(Node(Share(Leaf), n, Share(Leaf)))
+        case Node(l, m, r):
+            if n < m:
+                return Share(Node(with(l, n), m, r.clone()))
+            return Share(Node(l.clone(), m, with(r, n)))
+
+fn walks(place: Latest[Tree], n: int) -> int:
+    mut last = 0
+    for i in range(n if n < 200 else 200):
+        t = place.now()
+        found = nodes(t)
+        if found < last:
+            return 0
+        last = found
+    return 1
+
+fn nodes(t: Share[Tree]) -> int:
+    decreases size(t)
+    match t.value:
+        case Leaf:
+            return 0
+        case Node(l, n, r):
+            a = nodes(l)
+            b = nodes(r)
+            return a + b + 1 if 0 <= a < 1000000 and 0 <= b < 1000000 else 0

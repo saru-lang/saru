@@ -1198,7 +1198,7 @@ func (c *checker) match(s *core.Stmt) {
 				continue
 			}
 			b := &binding{typ: fields[k].Type, ghost: c.proof, bound: !s.Take}
-			if !s.Take && !c.proof && (b.typ.Kind == core.Named || b.typ.Kind == core.Vec || b.typ.IsEnd()) {
+			if !s.Take && !c.proof && (b.typ.Kind == core.Named || b.typ.Kind == core.Vec || b.typ.IsEnd() || b.typ.Kind == core.Latest) {
 				b.mode = core.Ref
 			}
 			c.declare(a.Pos, n, b)
@@ -1398,6 +1398,7 @@ func (c *checker) changes(e *core.Expr) {
 	c.writable(root, c.byID(root.Name))
 	for at := e; at != root; at = at.Args[0] {
 		in := at.Args[0]
+		c.parted(at)
 		if at.Kind == core.Shown {
 			core.Fail(e.Pos, "immutable", "a view is only for reading")
 		}

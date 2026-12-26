@@ -279,7 +279,7 @@ func (g *Sampler) value(t *core.Type, size int) *Value {
 		return &Value{}
 	case core.Task, core.Lent:
 		return g.value(t.Elem, size)
-	case core.Sender, core.Receiver:
+	case core.Sender, core.Receiver, core.Latest:
 		return IntValue(int64(g.r.Intn(2*size + 3)))
 	case core.Slice, core.Vec, core.List:
 		if t.Elem.Kind == core.U8 || t.Elem.Kind == core.Int && g.r.Intn(2) == 0 {

@@ -203,6 +203,26 @@ func (t *tracker) cell(e *core.Expr) sources {
 	return t.storage(e)
 }
 
+// changed gives the memory that a change of a place reaches. One that goes through
+// a share may give that another value, and the one before may be gone then.
+func (t *tracker) changed(e *core.Expr) sources {
+	if s := through(e); s != nil {
+		return t.storage(s)
+	}
+	return t.cell(e)
+}
+
+// through gives the value of the first share on the way to a place that changes,
+// or nil.
+func through(e *core.Expr) (out *core.Expr) {
+	for ; e.Kind == core.Field || e.Kind == core.Index || e.Kind == core.Shown; e = e.Args[0] {
+		if e.Apart {
+			out = e
+		}
+	}
+	return out
+}
+
 // held gives where the views look that a value contains.
 func (t *tracker) held(e *core.Expr) sources {
 	if !t.prog.Views(e.Type) {
@@ -337,9 +357,9 @@ func (t *tracker) walk(e *core.Expr) {
 		t.changes(e, t.prog.Fn(e.Name))
 	case e.Kind == core.Builtin && e.Args[0].Mut:
 		place := e.Args[0].Args[0]
-		s := t.cell(place)
+		s := t.changed(place)
 		for _, a := range e.Args[1:] {
-			if s.overlap(t.held(a)) && !e.Repeats() {
+			if s.overlap(t.held(a)) && !(e.Repeats() && through(place) == nil) {
 				core.Fail(a.Pos, "aliasing", "%s is read and changed by one call", shown(s))
 			}
 		}
@@ -362,6 +382,8 @@ func (t *tracker) asks(name string, seen map[string]bool) string {
 		return name
 	} else if f.Talks {
 		return "a channel in " + name
+	} else if f.Varies {
+		return "a Latest in " + name
 	}
 	seen[name] = true
 	for _, n := range t.calls["fn "+name] {
@@ -405,16 +427,17 @@ func (t *tracker) changes(e *core.Expr, f *core.Fn) {
 			continue
 		}
 		place := e.Args[i].Args[0]
-		s := t.cell(place)
-		for k := range e.Args {
-			if k != i && s.overlap(reads[k]) {
+		s, all := t.cell(place), t.changed(place)
+		for k, a := range e.Args {
+			// Two that change find the same value of a share.
+			if k != i && (s.overlap(reads[k]) || !a.Mut && all.overlap(reads[k])) {
 				core.Fail(e.Args[k].Pos, "aliasing", "%s is read and changed by one call", shown(s))
 			}
 		}
 	}
 	for i, p := range f.Params {
 		if p.Mode == core.MutRef {
-			t.end(t.cell(e.Args[i].Args[0]), e.Pos, "was changed")
+			t.end(t.changed(e.Args[i].Args[0]), e.Pos, "was changed")
 		}
 	}
 	for i, p := range f.Params {
@@ -521,7 +544,7 @@ func (t *tracker) stmt(s *core.Stmt, inner map[string]bool) bool {
 		if s.Place.Kind != core.Var {
 			t.walk(s.Place)
 		}
-		t.end(t.cell(s.Place), s.Pos, "was changed")
+		t.end(t.changed(s.Place), s.Pos, "was changed")
 		if n := s.Place.Name; s.Place.Kind == core.Var && t.local(n).Mode == core.Own {
 			t.views[n] = h
 			t.hold(n)

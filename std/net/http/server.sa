@@ -213,28 +213,29 @@ impl listenAndServe[H: Handler](address: Bytes, h: H) -> Result[Nothing, errors.
     serve(l, h)
     return Ok
 
-impl serveSecure[H: Handler](l: net.Listener, by: tls.Config, h: H, limits: Limits):
-    config = serverConfig(by)
+impl serveSecure[H: Handler](l: net.Listener, by: Latest[Secure], h: H, limits: Limits):
     for c in l:
         invariant outside.areLeft(acts)
-        start guarded greet(c, l, config, h, limits)
+        start guarded greet(c, l, by, h, limits)
 
-# The configuration with the protocols that this server offers when it names none.
-impl serverConfig(by: tls.Config) -> tls.Config:
+impl secure(by: tls.Config) -> Secure:
     mut config = by.clone()
     if len(config.protocols) == 0:
         config.protocols = ["h2", "http/1.1"]
     proof:
         assert tls.isReady(config)
-    return config
+    return Secure(config)
+
+impl greeted(take c: net.Conn, by: Latest[Secure]) -> Result[net.SecureConn, errors.Problem]:
+    now = by.now()
+    return net.secured(c, now.value.config)
 
 # Agrees on keys with a client and then answers it.
-fn greet[H: Handler](take given: net.Conn, l: net.Listener, by: tls.Config, h: H, limits: Limits):
-    require tls.isReady(by)
+fn greet[H: Handler](take given: net.Conn, l: net.Listener, by: Latest[Secure], h: H, limits: Limits):
     mut c = given
     client = c.remoteAddr()
     c.setTimeout(limits.read)
-    match net.secured(c, by):
+    match greeted(c, by):
         case Ok(safe):
             if safe.protocol() == "h2":
                 serveH2(safe, client, h, limits)
@@ -245,5 +246,5 @@ fn greet[H: Handler](take given: net.Conn, l: net.Listener, by: tls.Config, h: H
 
 impl listenAndServeSecure[H: Handler](address: Bytes, by: tls.Config, h: H) -> Result[Nothing, errors.Problem]:
     l = try net.listen(address)
-    serveSecure(l, by, h, Limits(60000, 30000, 30000))
+    serveSecure(l, Latest(Share(secure(by))), h, Limits(60000, 30000, 30000))
     return Ok

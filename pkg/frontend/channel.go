@@ -247,7 +247,13 @@ func (c *checker) single(pos core.Pos, t *core.Type, why string) {
 	if c.prog.Ends(t) {
 		core.Fail(pos, "channel", "an end of a channel has one owner and stands for no value, so nothing that holds one can be %s", why)
 	}
-	if c.prog.Closes(t) {
+	if c.prog.Latest(t) && (why == "compared" || why == "hashed") {
+		core.Fail(pos, "share", "what a %s has changes from one moment to the next, so nothing that holds one can be %s", latestType, why)
+	}
+	if c.prog.Single(t) && c.prog.Latest(t) {
+		core.Fail(pos, "share", "a %s has one owner, so nothing that holds one can be %s; several owners have it as a %s[%s[T]]", latestType, why, shareType, latestType)
+	}
+	if c.prog.Single(t) || c.prog.Closes(t) && (why == "compared" || why == "hashed") {
 		core.Fail(pos, "owner", "a %s is closed when its owner gives it up, so there is only one, and nothing that holds one can be %s", t, why)
 	}
 }

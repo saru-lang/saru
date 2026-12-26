@@ -37,7 +37,8 @@ const (
 	// The two ends of a channel, whose messages are values of the type Elem.
 	Sender
 	Receiver
-	Lent // a value of the declared type Elem that someone else owns
+	Latest // a place that has one Share of the type Elem after another, which tasks read and replace
+	Lent   // a value of the declared type Elem that someone else owns
 )
 
 // Type is a type of either language. A Named type with Args is an instance of
@@ -74,6 +75,8 @@ func (t *Type) String() string {
 		return Stored + "Sender[" + t.Elem.String() + "]"
 	case Receiver:
 		return Stored + "Receiver[" + t.Elem.String() + "]"
+	case Latest:
+		return Stored + "Latest[" + t.Elem.String() + "]"
 	}
 	return [...]string{"nothing", "int", "i64", "u8", "u16", "u32", "u64", "bool", "float"}[t.Kind]
 }
@@ -154,7 +157,7 @@ func (t *Type) Logic() *Type {
 		return &Type{Kind: List, Elem: t.Elem.Logic()}
 	case t.Kind == Task || t.Kind == Lent:
 		return t.Elem.Logic()
-	case t.IsEnd():
+	case t.IsEnd() || t.Kind == Latest:
 		return &Type{Kind: t.Kind, Elem: t.Elem.Logic()}
 	case t.Kind == Named && t.Spec != "":
 		args := make([]*Type, len(t.Args))
@@ -233,7 +236,8 @@ const (
 	// to send, or gives the other end of the one in the variable Args[0], if
 	// Index is 1.
 	Channel
-	Try // the value in Args[0]; reading a function makes it a match
+	Publish // makes a Latest with the Share in Args[0]
+	Try     // the value in Args[0]; reading a function makes it a match
 )
 
 // Got is the message in what receiving one gives.
@@ -295,6 +299,9 @@ type Expr struct {
 	Kind Kind
 	Mut  bool
 	Move bool
+	// Apart says that what the Share in Args[0] has changes here, so that it needs
+	// a value that no other one has.
+	Apart bool
 	// Wraps says that a number counts only up to a multiple of 2^64, or that
 	// this remainder is taken here, or the quotient.
 	Wraps   bool
@@ -369,6 +376,9 @@ type TypeDecl struct {
 	Speaks []*Type
 	// Owned says that a value looks into no memory but its own.
 	Owned bool
+	// Shared says that this is Share: many owners may have the same value, which
+	// is freed with the last one.
+	Shared bool
 	// Always holds of every value that code outside the type's methods can
 	// see. Model is what specifications take a value for. Both speak of self.
 	Always []*Expr
@@ -524,6 +534,9 @@ type Fn struct {
 	// Talks says that the function itself sends or receives, so that it may
 	// wait for ever.
 	Talks bool
+	// Varies says that it reads or replaces what a Latest has, so that it may give
+	// something else each time.
+	Varies bool
 	// Hears says that it has a loop over what comes, which nobody showed to end.
 	Hears bool
 	// Asked says that this code was made because other code calls it, so the
@@ -708,6 +721,20 @@ func (p *Program) sure(f *Fn, seen map[string]bool) bool {
 	return true
 }
 
+// Varies says that a call of f may read or replace what other tasks replace.
+func (p *Program) Varies(f *Fn) bool { return p.varies(f, map[string]bool{}) }
+
+func (p *Program) varies(f *Fn, seen map[string]bool) bool {
+	if f.Varies {
+		return true
+	}
+	seen[f.Name] = true
+	return slices.ContainsFunc(f.Calls, func(n string) bool {
+		next := p.Fn(n)
+		return next != nil && !next.Proof && !seen[n] && p.varies(next, seen)
+	})
+}
+
 func (p *Program) Spec(name string) *Spec {
 	for _, s := range p.Specs {
 		if s.Name == name {
@@ -724,7 +751,7 @@ func (p *Program) Owns(t *Type) bool { return p.owns(t, map[string]bool{}) }
 // owns keeps in within the types that it has met, and whether it is still
 // inside them. A type inside itself has parts in memory of their own.
 func (p *Program) owns(t *Type, within map[string]bool) bool {
-	if t.Kind == Vec || t.Kind == Task || t.IsEnd() {
+	if t.Kind == Vec || t.Kind == Task || t.IsEnd() || t.Kind == Latest {
 		return true
 	}
 	if t.Kind != Named {
@@ -735,7 +762,7 @@ func (p *Program) owns(t *Type, within map[string]bool) bool {
 	}
 	within[t.Name] = true
 	defer func() { within[t.Name] = false }()
-	if d := p.types[t.Name]; d.Opaque || d.Drop != "" {
+	if d := p.types[t.Name]; d.Opaque || d.Shared || d.Drop != "" {
 		return true
 	}
 	for _, v := range p.types[t.Name].Machine {
@@ -801,6 +828,37 @@ func (p *Program) Generic(types ...*Type) bool {
 // it is given up, or holds some.
 func (p *Program) Closes(t *Type) bool {
 	return p.within(t, func(t *Type) bool { return t.Kind == Named && p.types[t.Name].Drop != "" }, map[string]bool{})
+}
+
+// Single says whether a copy of a value of type t would need another one of
+// something of which there is only one. A copy of a Share is one more owner.
+func (p *Program) Single(t *Type) bool {
+	var single func(t *Type, seen map[string]bool) bool
+	single = func(t *Type, seen map[string]bool) bool {
+		if t.Kind == Named && p.types[t.Name].Shared {
+			return false
+		}
+		if t.Kind == Latest || t.Kind == Named && p.types[t.Name].Drop != "" {
+			return true
+		}
+		if t.IsSeq() || t.Kind == Task || t.Kind == Lent {
+			return single(t.Elem, seen)
+		}
+		if t.Kind != Named || seen[t.Name] {
+			return false
+		}
+		seen[t.Name] = true
+		return slices.ContainsFunc(p.types[t.Name].Machine, func(v Variant) bool {
+			return slices.ContainsFunc(v.Fields, func(f Param) bool { return !f.Ghost && single(f.Type, seen) })
+		})
+	}
+	return single(t, map[string]bool{})
+}
+
+// Latest says whether a value of type t is or holds a place that tasks replace
+// the value of.
+func (p *Program) Latest(t *Type) bool {
+	return p.within(t, func(t *Type) bool { return t.Kind == Latest }, map[string]bool{})
 }
 
 // Receives says whether a value of type t is or holds an end that receives.

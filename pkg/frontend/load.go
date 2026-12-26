@@ -460,7 +460,7 @@ func (c *checker) settle(pos core.Pos, ps []core.Param) []core.Param {
 		case p.Mode == unsettled && k == core.Vec:
 			p.Mode, p.Type = core.Ref, &core.Type{Kind: core.Slice, Elem: p.Type.Elem}
 			p.Private = true // the parameter was declared as a sequence, not as a view
-		case (k == core.Slice || k == core.Lent) && p.Mode != core.MutRef, p.Mode == unsettled && (k == core.Named || p.Type.IsEnd()):
+		case (k == core.Slice || k == core.Lent) && p.Mode != core.MutRef, p.Mode == unsettled && (k == core.Named || k == core.Latest || p.Type.IsEnd()):
 			p.Mode = core.Ref
 		case p.Mode == unsettled:
 			p.Mode = core.Own
@@ -800,6 +800,11 @@ func (c *checker) layouts() {
 			}
 		}
 	}
+	for _, d := range c.prog.Types {
+		if d.Shared && d.Machine != nil {
+			d.Machine[0].Fields[0].Boxed = true
+		}
+	}
 	// Types without arguments come first, so that Option[T] stays as it is.
 	for _, plain := range []bool{true, false} {
 		for _, d := range c.prog.Types {
@@ -821,7 +826,7 @@ func (c *checker) layouts() {
 					parts(from, func(f *core.Param, of *core.TypeDecl) { found = found || !f.Boxed && leads(of) })
 					return found
 				}
-				f.Boxed = leads(of)
+				f.Boxed = f.Boxed || leads(of)
 			})
 		}
 	}

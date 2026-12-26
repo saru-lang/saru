@@ -106,6 +106,7 @@ const (
 	ends   = "ends"   // those that a value has or looks at, with nothing else of it
 	all    = "all"    // the elements of a sequence: the address and their number
 	rest   = "rest"   // those behind one that has a number, which comes last
+	orphan = "orphan" // a value that nobody shares any more: its address
 	left   = "left"   // what is still in a channel that nobody receives from
 
 	allEnds  = "all ends" // the ends in the elements
@@ -298,6 +299,8 @@ func (l *lowering) record() (acts []Act, operands []*Value) {
 			acts = l.parting(acts, h.t, words, h.how)
 		case ends:
 			acts = append(acts, Act{Kind: Release, Phase: Closing, Sym: l.closer(h.t, h.how), Words: words})
+		case orphan:
+			acts = append(acts, Act{Kind: Release, Phase: l.phase(h.t), Sym: l.freer(h.t, h.how), Words: words})
 		case left:
 			acts = append(acts, Act{Kind: Release, Phase: Closing, Sym: l.drainer(h.t), Words: words})
 		case allEnds:
@@ -391,6 +394,8 @@ func (l *lowering) dropper(t *core.Type, h how) string {
 		switch {
 		case t.Kind == core.Receiver:
 			l.leaves(t, in[0])
+		case t.Kind == core.Latest:
+			l.closed(t, in[0])
 		case l.isEnum(t):
 			l.variants(t, in[0], func(k int) { l.dropFields(t, k, in, h) })
 		default:
@@ -556,7 +561,7 @@ func fieldsOf(e *core.Expr, found map[string]bool) {
 
 // lawful says that a value of type t holds one that has invariants.
 func lawful(prog *core.Program, t *core.Type, seen map[string]bool) bool {
-	if t.IsEnd() || t.Kind == core.Task {
+	if t.IsEnd() || t.Kind == core.Task || t.Kind == core.Latest {
 		return false // what is in there is whole
 	}
 	if t.Elem != nil {

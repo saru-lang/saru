@@ -48,8 +48,8 @@ func (c *checker) steadies() {
 			}
 		}
 		for _, f := range c.prog.Fns {
-			if f.Implements == s && !c.prog.Sure(f) {
-				core.Fail(s.Pos, "effect", "%s is pure, but its impl uses the system or a channel, which may give something else each time", s.Name)
+			if f.Implements == s && (!c.prog.Sure(f) || c.prog.Varies(f)) {
+				core.Fail(s.Pos, "effect", "%s is pure, but its impl uses the system, a channel or a Latest, which may give something else each time", s.Name)
 			}
 		}
 	}

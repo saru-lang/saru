@@ -329,6 +329,9 @@ func (c *checker) nameless(e *core.Expr, s *signature, machine bool) *core.Type 
 		if t.IsEnd() {
 			core.Fail(v.Pos, "channel", "a nameless function cannot use an end of a channel")
 		}
+		if t.Kind == core.Latest {
+			core.Fail(v.Pos, "share", "a nameless function cannot use a Latest; take a share of what it has first")
+		}
 		if t.Kind == core.Slice {
 			t = &core.Type{Kind: core.Vec, Elem: t.Elem}
 		}

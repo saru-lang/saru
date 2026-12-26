@@ -134,6 +134,9 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 		return g.call(st, e)
 	case core.Builtin:
 		return g.builtin(st, e)
+	case core.Publish:
+		g.run(st, e.Args[0])
+		return g.fresh("latest", kernel.Int)
 	case core.Channel:
 		return g.channel(st, e)
 	case core.Spread:
@@ -232,6 +235,8 @@ func (g *gen) builtin(st *state, e *core.Expr) *kernel.Term {
 	}
 	if t := e.Args[0].Type; t.IsEnd() && e.Name != "replace" {
 		return g.talk(st, e)
+	} else if t.Kind == core.Latest && e.Name != "replace" {
+		return g.publish(st, e)
 	}
 	var v *kernel.Term
 	if len(e.Args) > 1 {

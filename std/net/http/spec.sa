@@ -442,19 +442,31 @@ fn serveWithin[H: Handler](l: net.Listener, h: H, limits: Limits):
 fn listenAndServe[H: Handler](address: Bytes, h: H) -> Result[Nothing, errors.Problem]:
     ensure (result is Ok or errors.possible(result.why)) and outside.areLeft(acts)
 
-# The same with TLS. by holds what tls.identity makes of the files with the certificate
-# and its key. A client that can talk HTTP/2 does so, unless by.protocols names
-# protocols and "h2" is not among them. Then many requests of a client go over one
-# connection at a time, each of them a task: the handler gets requestOf what came, and
-# what it answers is sent as fieldsOf and the body, which is left out for a HEAD.
-fn serveSecure[H: Handler](l: net.Listener, by: tls.Config, h: H, limits: Limits):
+# What a server says of itself over TLS.
+type Secure(config: tls.Config):
+    invariant tls.isReady(self.config)
+
+# by holds what tls.identity makes of the files with the certificate and its key. If it
+# names no protocols, the server offers HTTP/2 and HTTP/1.1.
+fn secure(by: tls.Config) -> Secure:
     require tls.isReady(by)
+    return Secure(tls.Config(by.identities, by.protocols if len(by.protocols) > 0 else ["h2", "http/1.1"], by.clients, by.keys))
+
+# The same with TLS. Each new connection takes what by has at that time, so another
+# certificate put there with by.set(Share(secure(config))) is shown from then on, and the
+# connections that are open stay so.
+#
+# A client that can talk HTTP/2 does so, unless "h2" is not among the protocols. Then
+# many requests of a client go over one connection at a time, each of them a task: the
+# handler gets requestOf what came, and what it answers is sent as fieldsOf and the
+# body, which is left out for a HEAD.
+fn serveSecure[H: Handler](l: net.Listener, by: Latest[Secure], h: H, limits: Limits):
     ensure outside.areLeft(acts)
 
-# The same configuration, with the protocols that the server offers when it names none.
-fn serverConfig(by: tls.Config) -> tls.Config:
-    require tls.isReady(by)
-    ensure tls.isReady(result)
+# Agrees on keys with a client that has just come, by what a server says of itself now.
+fn greeted(c: net.Conn, by: Latest[Secure]) -> Result[net.SecureConn, errors.Problem]:
+    ensure result.value.to == outside.secret(c.to.address, "", result.value.state.protocol) if result is Ok else errors.possible(result.why)
+    ensure acts == outside.greeted(c.to.address, "", result is Err)
 
 fn listenAndServeSecure[H: Handler](address: Bytes, by: tls.Config, h: H) -> Result[Nothing, errors.Problem]:
     require tls.isReady(by)
