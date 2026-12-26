@@ -6,10 +6,13 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/csv"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -191,6 +194,16 @@ impl f(s: Bytes) -> Bytes:
 `
 
 func TestGroupsHearWhatIsSentToThem(t *testing.T) {
+	// A machine of CI may have no way to any group, for Go as little as for Saru.
+	c, err := net.ListenPacket("udp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.WriteTo([]byte("to all"), &net.UDPAddr{IP: net.IPv4(239, 1, 2, 3), Port: 9})
+	c.Close()
+	if errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) {
+		t.Skip("no network reaches a group: ", err)
+	}
 	in := filepath.Join(t.TempDir(), "in")
 	os.WriteFile(in, nil, 0o644)
 	out, err := output(t, program(t, groups, bytesToBytes, "f"), in)

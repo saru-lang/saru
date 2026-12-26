@@ -16,6 +16,7 @@ use std.image
 use std.image.color
 use std.internal.objc
 use std.strconv
+use std.time
 use std.window
 
 extern fn pressed(source: int, key: int, down: bool) -> int:
@@ -121,14 +122,14 @@ impl main(n: int) -> Bytes:
             point(id, 2, 11.0, 150.0)
             point(id, 5, 20.0, 0.0 - 5.0)
             for _ in range(200):
-                e = screen.next(100)
+                e = screen.next(100 * time.millisecond)
                 if e is None:
                     break
                 tell(mut out, e.value, again.id() if e.value.what is KeyDown or e.value.what is KeyUp or e.value.what is Typed else id)
             _ = objc.sendFloats(o, "setContentSize:\0", 0, 0, 0, 400.0, 250.0, 0.0, 0.0)
             _ = objc.send(objc.send(o, "standardWindowButton:\0", 0, 0, 0, 0), "performClick:\0", 0, 0, 0, 0)
             for _ in range(200):
-                e = screen.next(100)
+                e = screen.next(100 * time.millisecond)
                 if e is None:
                     break
                 if not (e.value.what is Moved):
@@ -147,9 +148,6 @@ fn begins() -> int:
 // and only main can have one.
 func TestWindows(t *testing.T) {
 	t.Parallel()
-	if tested(t) != MacOS {
-		t.Skip("there are windows on macOS alone")
-	}
 	files := map[string]string{"a.sa": windows, "spec.sa": "fn main(n: int) -> Bytes:\n    ensure true\n"}
 	prog, d := frontend.Load(&frontend.Package{Std: true, Path: "std/odd", Files: files}, std.Module)
 	if d != nil {
@@ -158,6 +156,11 @@ func TestWindows(t *testing.T) {
 	code, err := executable(prog, prog.Fn("main"), native.Options{CheckMemory: true, Target: core.MacOS})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The program is made on every system, so that a pull request finds what is wrong
+	// in it: those are not tested on macOS.
+	if tested(t) != MacOS {
+		t.Skip("there are windows on macOS alone")
 	}
 	exe := filepath.Join(t.TempDir(), "main")
 	if err := writeProgram(exe, code); err != nil {
