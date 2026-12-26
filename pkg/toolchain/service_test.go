@@ -304,11 +304,11 @@ func TestServiceSurvivesCrashes(t *testing.T) {
 	}
 }
 
-const notesSpec = `use std.encoding.binary
-use std.net.http
-use std.strconv
+const notesSpec = `use std::encoding::binary
+use std::net::http
+use std::strconv
 
-type Notes(count: int, last: Bytes)
+type Notes(count: int, last: bytes)
 
 fn look(n: Notes, r: http.Request) -> http.Response:
     return http.Response(200, http.Plain, [], strconv.intText(n.count) + ":" + n.last)
@@ -316,7 +316,7 @@ fn look(n: Notes, r: http.Request) -> http.Response:
 fn act(n: Notes, r: http.Request) -> http.Step[Notes]:
     return http.Step(Notes(n.count + 1 if n.count < 1000000 else 0, r.body), http.Response(200, http.Plain, [], "noted"))
 
-fn loaded(saved: Bytes) -> Option[Notes]:
+fn loaded(saved: bytes) -> Option[Notes]:
     if len(saved) < 4 or not 0 <= binary.big(saved, 0, 4) <= 1000000:
         return None
     return Some(Notes(binary.big(saved, 0, 4), saved[4:]))
@@ -328,7 +328,7 @@ fn after(first: Notes, log: List[http.Request]) -> Notes:
     return act(after(first, log[:len(log) - 1]), log[len(log) - 1]).state
 
 type Notebook(notes: Notes) implements http.Server:
-    fn after(self, saved: Bytes, log: List[http.Request]) -> bool:
+    fn after(self, saved: bytes, log: List[http.Request]) -> bool:
         return self.notes == after(Notes(0, ""), log)
             if saved == ""
             else loaded(saved) is Some and self.notes == after(loaded(saved).value, log)
@@ -345,7 +345,7 @@ type Notebook(notes: Notes) implements http.Server:
 
 const notesCode = `impl Notebook:
     count: int
-    last: Bytes
+    last: bytes
 
     represents Notebook(Notes(self.count, self.last))
     invariant 0 <= self.count <= 1000000
@@ -354,11 +354,11 @@ const notesCode = `impl Notebook:
         ensure result.after("", [])
         return Notebook(0, [])
 
-    proof goesOn(self, was: Notebook, saved: Bytes, log: List[http.Request], r: http.Request):
+    proof goesOn(self, was: Notebook, saved: bytes, log: List[http.Request], r: http.Request):
         assert (log + [r])[:len(log)] == log
 
     fn look(self, r: http.Request) -> http.Response:
-        mut body: Bytes = []
+        mut body: bytes = []
         strconv.appendInt(mut body, self.count)
         body.append(":")
         body.append(self.last)
@@ -369,7 +369,7 @@ const notesCode = `impl Notebook:
         self.last = r.body.clone()
         return http.Response(200, http.Plain, [], "noted")
 
-    fn save(self) -> Option[Bytes]:
+    fn save(self) -> Option[bytes]:
         mut out = binary.asBig64(self.count, 4)
         proof:
             number = out
@@ -379,7 +379,7 @@ const notesCode = `impl Notebook:
         out.append(self.last)
         return Some(out)
 
-    fn load(saved: Bytes) -> Option[Notebook]:
+    fn load(saved: bytes) -> Option[Notebook]:
         if len(saved) < 4:
             return None
         n = binary.big(saved, 0, 4)
@@ -388,10 +388,10 @@ const notesCode = `impl Notebook:
         return Some(Notebook(n, saved[4:].clone()))
 `
 
-const notesMain = `use std.errors
-use std.net.http
+const notesMain = `use std::errors
+use std::net::http
 
-fn main(args: List[Bytes]) -> Result[Void, errors.Problem]:
+fn main(args: List[bytes]) -> Result[Void, errors.Problem]:
     if len(args) != 2:
         return Err(errors.Invalid)
     return http.serveLogged(args[0], args[1], Notebook.empty())

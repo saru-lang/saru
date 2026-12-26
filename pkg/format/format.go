@@ -35,10 +35,12 @@ type Move struct {
 
 // Module gives the files of a directory the layout and the order that they
 // should have. A file that cannot be read stays as it is, with a diagnostic.
+// What older versions wrote in another way, as use std.strings, gets its new form.
 func Module(files map[string]string) (out []*File, bad []*core.Diagnostic) {
 	var names []string
-	for n := range files {
-		names = append(names, n)
+	renewed := map[string]string{}
+	for n, src := range files {
+		names, renewed[n] = append(names, n), frontend.Renewed(n, src)
 	}
 	isSpec := func(n string) bool { return path.Base(n) == "spec.sa" }
 	slices.SortFunc(names, func(a, b string) int {
@@ -54,12 +56,12 @@ func Module(files map[string]string) (out []*File, bad []*core.Diagnostic) {
 	for _, n := range names {
 		if by.spec = isSpec(n); by.spec {
 			for _, code := range names {
-				if o, d := frontend.Sketch(code, files[code]); d == nil && !isSpec(code) {
+				if o, d := frontend.Sketch(code, renewed[code]); d == nil && !isSpec(code) {
 					newText(o).makes(by.made)
 				}
 			}
 		}
-		f, asks, d := file(n, files[n], by)
+		f, asks, d := file(n, files[n], renewed[n], by)
 		if d != nil {
 			bad = append(bad, d)
 			if isSpec(n) {
@@ -79,8 +81,9 @@ func Module(files map[string]string) (out []*File, bad []*core.Diagnostic) {
 // unless comments stand where no line can begin.
 const rounds = 5
 
-func file(name, src string, by *promises) (*File, *promises, *core.Diagnostic) {
-	first, d := frontend.Sketch(name, src)
+// file writes the file src, whose text with new forms is renewed.
+func file(name, src, renewed string, by *promises) (*File, *promises, *core.Diagnostic) {
+	first, d := frontend.Sketch(name, renewed)
 	if d != nil {
 		return nil, nil, d
 	}
@@ -88,7 +91,7 @@ func file(name, src string, by *promises) (*File, *promises, *core.Diagnostic) {
 		return nil, nil, &core.Diagnostic{Pos: core.Pos{File: name, Line: line, Col: 1}, Code: "internal",
 			Message: "this is a mistake of saru fmt and not of the file, which stays as it is: " + what}
 	}
-	at, last := src, first
+	at, last := renewed, first
 	var asks *promises
 	for i := 0; ; i++ {
 		var next string

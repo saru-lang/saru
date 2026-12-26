@@ -30,19 +30,19 @@ func TestLanguageExamples(t *testing.T) {
 	}
 	for _, files := range []map[string]string{
 		{"spec.sa": find("const limit"), "a.sa": find("impl sumAll")},
-		{"spec.sa": find("use std.cmp"), "a.sa": "use std.cmp\n" + find("impl Version")},
+		{"spec.sa": find("use std::cmp"), "a.sa": "use std::cmp\n" + find("impl Version")},
 		{"spec.sa": find("interface Ordered")},
 		{"spec.sa": find("interface Discount"), "a.sa": find("fn offer(") + "fn lent(lent: Minus) -> int:\n    d: Discount = lent.clone()\n    return d.apply(60)\n"},
 		{"spec.sa": find("interface Shape")},
 		{"spec.sa": "fn go(n: int) -> r: int:\n    ensure r >= 0\n", "a.sa": find("type Request") + "impl go(n: int) -> int:\n    rs = routes()\n    return len(answer(rs, Request(\"/\", \"\"))) + n % 2\n"},
-		{"spec.sa": find("use std.slices"), "a.sa": "impl countIf[T](xs: List[T], wanted: fn(T) -> bool) -> int:\n    mut n = 0\n    for i in range(len(xs)):\n        invariant n == countIf(xs[:i], wanted) and 0 <= n <= i\n        n += 1 if wanted(xs[i]) else 0\n    return n\n"},
+		{"spec.sa": find("use std::slices"), "a.sa": "impl countIf[T](xs: List[T], wanted: fn(T) -> bool) -> int:\n    mut n = 0\n    for i in range(len(xs)):\n        invariant n == countIf(xs[:i], wanted) and 0 <= n <= i\n        n += 1 if wanted(xs[i]) else 0\n    return n\n"},
 		{"a.sa": find("fn shorter")},
-		{"spec.sa": find("const day"), "a.sa": "impl connect(host: Bytes, port: int, limits: Limits) -> int:\n    return squares[limits.most % 256] % 10 + len(host) % 2 + port % 2\n"},
+		{"spec.sa": find("const day"), "a.sa": "impl connect(host: bytes, port: int, limits: Limits) -> int:\n    return squares[limits.most % 256] % 10 + len(host) % 2 + port % 2\n"},
 		{"spec.sa": find("type Problem")},
 		{"spec.sa": find("type Queue"), "a.sa": find("pub impl Queue")},
 		{
 			"spec.sa": "fn pool(n: int) -> int:\n    ensure true\n",
-			"a.sa": "use std.errors\n" + find("type Job") + `
+			"a.sa": "use std::errors\n" + find("type Job") + `
 fn feed(out: Sender[Job], n: int) -> Result[Void, errors.Problem]:
     for i in range(n):
         try out.send(Job(i, i % 101))
@@ -55,8 +55,8 @@ fn count(inbox: Receiver[int]) -> int:
 `,
 		},
 		{"a.sa": find("type Settings") + find("type Tree") + find("fn work(settings") + "type Job(id: int)\nfn run(job: Job, by: Settings):\n    pass\n"},
-		{"a.sa": "use std.time\n" + find("type Entry(value") + "fn work(xs: List[int]):\n    pass\n"},
-		{"a.sa": "use std.errors\nuse std.time\n" + strings.ReplaceAll(find("  type Ask"), "\n  ", "\n")[2:]},
+		{"a.sa": "use std::time\n" + find("type Entry(value") + "fn work(xs: List[int]):\n    pass\n"},
+		{"a.sa": "use std::errors\nuse std::time\n" + strings.ReplaceAll(find("  type Ask"), "\n  ", "\n")[2:]},
 	} {
 		for _, d := range check(t, files).Diagnostics {
 			t.Error(d)
@@ -253,15 +253,15 @@ impl fine() -> bool:
 // Part of a constant text is used where it stands.
 func TestPartsOfConstants(t *testing.T) {
 	t.Parallel()
-	exe := program(t, `use std.strings
+	exe := program(t, `use std::strings
 
-impl part(i: int) -> Bytes:
+impl part(i: int) -> bytes:
     if greeting[i] == ' ' and strings.hasPrefix(greeting[i:], " w"):
         return greeting[:i].clone()
     return greeting[i:i + 1].clone()
 `, `const greeting = "hello world"
 
-fn part(i: int) -> Bytes:
+fn part(i: int) -> bytes:
     require 0 <= i < 11
     ensure result == (greeting[:5] if i == 5 else greeting[i:i + 1])
 `, "part")

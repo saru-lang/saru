@@ -10,20 +10,20 @@ import (
 	"time"
 )
 
-const places = `use std.errors
-use std.io
-use std.io.fs
-use std.os
-use std.strconv
-use std.strings
-use std.time
+const places = `use std::errors
+use std::io
+use std::io::fs
+use std::os
+use std::strconv
+use std::strings
+use std::time
 
-fn told(mut out: Bytes, why: errors.Problem):
+fn told(mut out: bytes, why: errors.Problem):
     ensure true
     out.append(errors.text(why))
     out.push('\n')
 
-fn show(mut out: Bytes, path: Bytes, kind: fs.Kind):
+fn show(mut out: bytes, path: bytes, kind: fs.Kind):
     ensure true
     out.append(path)
     match kind:
@@ -36,7 +36,7 @@ fn show(mut out: Bytes, path: Bytes, kind: fs.Kind):
         case Special:
             out.append(" special")
 
-fn tell(mut out: Bytes, tree: os.Folder) -> Result[Void, errors.Problem]:
+fn tell(mut out: bytes, tree: os.Folder) -> Result[Void, errors.Problem]:
     ensure true
     mut all_ = fs.walk(os.Folder(tree.path.clone()), ".")
     for step in all_:
@@ -66,7 +66,7 @@ fn tell(mut out: Bytes, tree: os.Folder) -> Result[Void, errors.Problem]:
         out.push('\n')
     return Ok
 
-fn change(mut out: Bytes) -> Result[Void, errors.Problem]:
+fn change(mut out: bytes) -> Result[Void, errors.Problem]:
     ensure true
     try os.makeDirectories("new/deep/er")
     try os.makeDirectories("new/deep")
@@ -79,7 +79,7 @@ fn change(mut out: Bytes) -> Result[Void, errors.Problem]:
     try file.writeAt("ab", 3)
     try file.seek(6)
     try file.write("X")
-    mut part: Bytes = []
+    mut part: bytes = []
     _ = try file.readAt(mut part, 4, 2)
     out.append(part)
     out.push('\n')
@@ -126,15 +126,15 @@ fn change(mut out: Bytes) -> Result[Void, errors.Problem]:
     out.push('\n')
     return Ok
 
-fn all_(mut out: Bytes, dir: Bytes) -> Result[Void, errors.Problem]:
+fn all_(mut out: bytes, dir: bytes) -> Result[Void, errors.Problem]:
     ensure true
     try os.enter(dir)
     try tell(mut out, os.Folder("."))
     try change(mut out)
     return Ok
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     match all_(mut out, s):
         case Ok:
             pass
@@ -189,7 +189,7 @@ func TestPlaces(t *testing.T) {
 
 	file := filepath.Join(t.TempDir(), "in")
 	os.WriteFile(file, []byte(dir), 0o644)
-	out, err := output(t, program(t, places, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f"), file)
+	out, err := output(t, program(t, places, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f"), file)
 	if err != nil || out != want.String() {
 		t.Errorf("%v\n%s\nnot\n%s", err, out, want.String())
 	}

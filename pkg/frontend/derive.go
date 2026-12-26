@@ -59,7 +59,7 @@ const (
 	truthShape
 	floatShape
 	bytesShape
-	timeShape   // a Time of std.time
+	timeShape   // a Time of std::time
 	lengthShape // a Duration of it
 	listShape
 	maybeShape
@@ -443,9 +443,9 @@ func (w *deriver) typed(s *shape, part int) string {
 	case truthShape:
 		return "bool"
 	case floatShape:
-		return "float"
+		return "f64"
 	case bytesShape:
-		return "Bytes"
+		return "bytes"
 	case listShape:
 		return "List[" + w.typed(s.elem, part) + "]"
 	case maybeShape:

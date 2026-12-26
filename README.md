@@ -33,7 +33,7 @@ Someone who reviews the module reads `spec.sa` only. If the code were wrong for 
 A promise can also be about several functions at once. This `law` is from [examples/rle](examples/rle), which packs runs of equal bytes:
 
 ```python
-law decodeUndoesEncode(xs: Bytes):
+law decodeUndoesEncode(xs: bytes):
     ensure decode(encode(xs)) == xs
 ```
 
@@ -58,9 +58,9 @@ The [releases](https://github.com/saru-lang/saru/releases) have the same for a d
 ```sh
 mkdir hello
 cat > hello/main.sa <<'END'
-use std.os
+use std::os
 
-fn main(args: List[Bytes]) -> int:
+fn main(args: List[bytes]) -> int:
     return 0 if os.output().write("Hello from Saru\n") is Ok else 1
 END
 saru run hello
@@ -71,7 +71,7 @@ saru run hello
 | Command | What it does |
 | --- | --- |
 | `saru check DIR` | Proves a package |
-| `saru doc DIR [MODULE]` | Lists what others can use of it, or of a module such as `std.strings` |
+| `saru doc DIR [MODULE]` | Lists what others can use of it, or of a module such as `std::strings` |
 | `saru fmt DIR` | Gives its files the one order and layout that all Saru code has |
 | `saru run DIR [ARGUMENTS]` | Proves a program, then runs it |
 | `saru build -o FILE DIR` | Proves it, then writes an executable |
@@ -119,7 +119,7 @@ These are the checks of a change:
 go vet ./... && go test ./... && go run ./cmd/provestd
 ```
 
-`go test` tests the compiler and the prover, and `cmd/provestd` proves the standard library as a step of building `saru`. The compiler contains the standard library. `SARU_STD=std bin/saru check std.net.url` checks a module as it is on disk, without a new build. It takes the other modules by their promises, and a build proves the code of all that it uses.
+`go test` tests the compiler and the prover, and `cmd/provestd` proves the standard library as a step of building `saru`. The compiler contains the standard library. `SARU_STD=std bin/saru check std::net::url` checks a module as it is on disk, without a new build. It takes the other modules by their promises, and a build proves the code of all that it uses.
 
 `SARU_TEST_TARGET=linux-x86-64 go test ./pkg/toolchain` tests programs for another target, on a machine where an emulator runs them. An emulator hides races and says nothing about speed, so `sh bench/hardware.sh` checks both on a Linux machine with an x86-64 processor.
 

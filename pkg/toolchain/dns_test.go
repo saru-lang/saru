@@ -11,15 +11,15 @@ import (
 	"time"
 )
 
-const asksServers = `use std.errors
-use std.net
-use std.net.dns
-use std.net.netip
-use std.strconv
-use std.strings
-use std.time
+const asksServers = `use std::errors
+use std::net
+use std::net::dns
+use std::net::netip
+use std::strconv
+use std::strings
+use std::time
 
-fn show(mut out: Bytes, r: dns.Record):
+fn show(mut out: bytes, r: dns.Record):
     ensure true
     match r:
         case dns.Address(ip):
@@ -33,8 +33,8 @@ fn show(mut out: Bytes, r: dns.Record):
         case dns.Text(value):
             out.append(value)
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     port = strconv.parseInt(s, 10)
     if port is Err or not 0 < port.value < 65536:
         return out
@@ -191,7 +191,7 @@ a..b: ERR
 b.a.9.8.7.6.5.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa`
 	in := filepath.Join(t.TempDir(), "in")
 	os.WriteFile(in, []byte(port), 0o644)
-	out, err := output(t, program(t, asksServers, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f"), in)
+	out, err := output(t, program(t, asksServers, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f"), in)
 	if err != nil {
 		t.Fatal(err, out)
 	}

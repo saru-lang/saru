@@ -12,14 +12,14 @@ import (
 	"time"
 )
 
-const tarReads = `use std.archive.tar
-use std.errors
-use std.io
-use std.strconv
-use std.time
+const tarReads = `use std::archive::tar
+use std::errors
+use std::io
+use std::strconv
+use std::time
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     mut from = tar.Unpacking.new(io.Buffer.of(s))
     for _ in range(1000):
         found = from.next()
@@ -51,7 +51,7 @@ impl f(s: Bytes) -> Bytes:
                 return out
     match tar.open(io.Buffer.of(s)):
         case Ok(tree):
-            paths: List[Bytes] = ["short", "again", "dir/name"]
+            paths: List[bytes] = ["short", "again", "dir/name"]
             for i in range(len(paths)):
                 match tree.read(paths[i]):
                     case Ok(data):
@@ -64,10 +64,10 @@ impl f(s: Bytes) -> Bytes:
     return out
 `
 
-const tarWrites = `use std.archive.tar
-use std.io
+const tarWrites = `use std::archive::tar
+use std::io
 
-impl f(s: Bytes) -> Bytes:
+impl f(s: bytes) -> bytes:
     mut to = tar.Packing.new(io.Buffer.new())
     mut from = tar.Unpacking.new(io.Buffer.of(s))
     for _ in range(1000):
@@ -83,7 +83,7 @@ impl f(s: Bytes) -> Bytes:
                         begun = to.start(one.header, one.length)
                         if begun is Err:
                             return "not begun".clone()
-                        mut data: Bytes = []
+                        mut data: bytes = []
                         for _ in range(1000):
                             got = from.read(mut data, 100000)
                             if got is Err or got.value == 0:
@@ -96,7 +96,7 @@ impl f(s: Bytes) -> Bytes:
             case Err(_):
                 return "broken".clone()
     _ = to.finish()
-    mut out: Bytes = []
+    mut out: bytes = []
     _ = to.to.readAt(mut out, 100000000, 0)
     return out
 `
@@ -164,7 +164,7 @@ func TestTarReadsThoseOfGo(t *testing.T) {
 func TestTarWritesForGo(t *testing.T) {
 	t.Parallel()
 	files, data := tarsOf(t, tar.FormatPAX)
-	exe := program(t, tarWrites, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
+	exe := program(t, tarWrites, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f")
 	in := filepath.Join(t.TempDir(), "in")
 	if err := os.WriteFile(in, data, 0o644); err != nil {
 		t.Fatal(err)

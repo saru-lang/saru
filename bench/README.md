@@ -94,7 +94,7 @@ A program is a directory in [programs](programs) with one directory for each lan
 
 ## Servers against those of Go
 
-`go run ./bench/net` compares servers that have a coroutine for each connection with [those of Go](net/go/main.go), which have a goroutine for each: one that sends back 64 bytes, and one that answers a small HTTP request, with `std.net.http` and `net/http`. The clients keep every connection busy with one request after another. These are the best of 3 runs with Go 1.27 on an Apple M4 that was also doing other work.
+`go run ./bench/net` compares servers that have a coroutine for each connection with [those of Go](net/go/main.go), which have a goroutine for each: one that sends back 64 bytes, and one that answers a small HTTP request, with `std::net::http` and `net/http`. The clients keep every connection busy with one request after another. These are the best of 3 runs with Go 1.27 on an Apple M4 that was also doing other work.
 
 | Server | Connections | Saru | Go | Processor time in Saru | Go | Memory in Saru | Go |
 | --- | --- | --- | --- | --- | --- | --- | --- |

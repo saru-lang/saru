@@ -24,7 +24,7 @@ fn bounds(xs: List[int]) -> (low: int, high: int):
     ensure low in xs and high in xs
     ensure all(low <= x <= high for x in xs)
 
-fn cut(s: Bytes, at: int) -> (Bytes, Bytes):
+fn cut(s: bytes, at: int) -> (bytes, bytes):
     require 0 <= at <= len(s)
     return (s[:at], s[at:])
 
@@ -41,7 +41,7 @@ law whole(n: int):
     a, b = halves(n)
     ensure 2 * a + b == n and halves(n).first == a
 
-fn run(n: int) -> Bytes:
+fn run(n: int) -> bytes:
     ensure true
 `, `impl bounds(xs: List[int]) -> (int, int):
     mut low = xs[0]
@@ -52,7 +52,7 @@ fn run(n: int) -> Bytes:
         low, high = (x if x < low else low, x if x > high else high)
     return (low, high)
 
-impl cut(s: Bytes, at: int) -> (view Bytes, view Bytes):
+impl cut(s: bytes, at: int) -> (view bytes, view bytes):
     return (s[:at], s[at:])
 
 impl safe(xs: List[int]) -> Result[(int, int), Problem]:
@@ -64,8 +64,8 @@ proof whole(n: int):
     a, b = halves(n)
     assert 2 * a + b == n
 
-impl run(n: int) -> Bytes:
-    mut out: Bytes = []
+impl run(n: int) -> bytes:
+    mut out: bytes = []
     out.append(tell([3, 9, -4]))
     out.append(tell([]))
     a, b = cut("hello world", 5)
@@ -107,20 +107,20 @@ impl Counter:
         self.n += 1
         return (self.n - 1, self.n)
 
-fn apply(f: fn(int) -> (int, int), n: int) -> Bytes:
+fn apply(f: fn(int) -> (int, int), n: int) -> bytes:
     a, b = f(n)
     return f"{a} {b}"
 
-fn three(take a: Bytes) -> (Bytes, Bytes, List[int]):
+fn three(take a: bytes) -> (bytes, bytes, List[int]):
     b = a.clone()
     return (a, b, [1, 2])
 
-fn tell(xs: List[int]) -> Bytes:
+fn tell(xs: List[int]) -> bytes:
     match said(xs):
         case Ok(t): return t.clone()
         case Err(_): return "empty "
 
-fn said(xs: List[int]) -> Result[Bytes, Problem]:
+fn said(xs: List[int]) -> Result[bytes, Problem]:
     low, high = try safe(xs)
     return Ok(f"{low}..{high} ")
 `, `-4..9 empty hello| worldxx 21 1 1seven 41y 3444 2`)
@@ -135,11 +135,11 @@ fn exchanged[A, B](a: A, b: B) -> (B, A):
     return (b, a)
 
 fn split(
-    name: Bytes, separator: int, more: List[int], limit: int
-) -> (before: List[Bytes], behind: List[Bytes], count: int):
+    name: bytes, separator: int, more: List[int], limit: int
+) -> (before: List[bytes], behind: List[bytes], count: int):
     ensure count == len(before) + len(behind)
 
-fn run(n: int) -> Bytes:
+fn run(n: int) -> bytes:
     ensure true
 `, `impl Count:
     impl next(mut self) -> (int, int):
@@ -152,12 +152,12 @@ pub impl exchanged[A, B](take a: A, take b: B) -> (B, A):
     return (b, a)
 
 pub impl split(
-    name: Bytes, separator: int, more: List[int], limit: int
-) -> (List[Bytes], List[Bytes], int):
+    name: bytes, separator: int, more: List[int], limit: int
+) -> (List[bytes], List[bytes], int):
     one = [name.clone()]
     return (one, [], 1)
 
-impl run(n: int) -> Bytes:
+impl run(n: int) -> bytes:
     a, b = exchanged(n, "b")
     w = spawn both(n)
     t, m = w.wait()
@@ -172,7 +172,7 @@ impl run(n: int) -> Bytes:
     )
     return f"{a}{b}{t}{m}{drain(Count(9))}{i}{j}{len(x)}{len(y)}{z}"
 
-fn both(n: int) -> (Bytes, int):
+fn both(n: int) -> (bytes, int):
     return (f"{n}", n)
 
 fn drain[T: Source](take s: T) -> int:
@@ -282,14 +282,14 @@ fn g(p: P) -> int:
 		{`a.sa:1:22: syntax: several types in brackets are for what a function gives; what is kept together gets a type with named fields`, `fn g(n: int) -> List[(int, int)]:
     return []
 `},
-		{`a.sa:3:5: ended-view: this returns a view of a, whose memory is freed here; return a copy made with clone()`, `fn g(x: Bytes) -> (view Bytes, int):
+		{`a.sa:3:5: ended-view: this returns a view of a, whose memory is freed here; return a copy made with clone()`, `fn g(x: bytes) -> (view bytes, int):
     a = x.clone()
     return (a[:1], 1)
 `},
-		{`a.sa:2:16: moved: x was moved`, `fn g(take x: Bytes) -> (Bytes, Bytes):
+		{`a.sa:2:16: moved: x was moved`, `fn g(take x: bytes) -> (bytes, bytes):
     return (x, x)
 `},
-		{`a.sa:6:16: moved: a was moved`, `fn h(take x: Bytes) -> (Bytes, int):
+		{`a.sa:6:16: moved: a was moved`, `fn h(take x: bytes) -> (bytes, int):
     return (x, 1)
 fn g(n: int) -> int:
     a, _ = h("a")
@@ -328,16 +328,16 @@ fn h(n: int) -> (int, int):
 // beside the types of its impl.
 func TestDocNamesResults(t *testing.T) {
 	t.Parallel()
-	dir := write(t, map[string]string{"spec.sa": `fn cut(s: Bytes, at: int) -> (before: Bytes, behind: Bytes):
+	dir := write(t, map[string]string{"spec.sa": `fn cut(s: bytes, at: int) -> (before: bytes, behind: bytes):
     require 0 <= at <= len(s)
     ensure before + behind == s and len(before) == at
 
-fn first(s: Bytes) -> start: Bytes:
+fn first(s: bytes) -> start: bytes:
     ensure len(start) <= 1
-`, "a.sa": `pub impl cut(s: Bytes, at: int) -> (view Bytes, view Bytes):
+`, "a.sa": `pub impl cut(s: bytes, at: int) -> (view bytes, view bytes):
     return (s[:at], s[at:])
 
-pub impl first(s: Bytes) -> view Bytes:
+pub impl first(s: bytes) -> view bytes:
     return s[:1 if len(s) > 0 else 0]
 `})
 	r, err := Doc(dir, "")
@@ -345,7 +345,7 @@ pub impl first(s: Bytes) -> view Bytes:
 		t.Fatal(err, r)
 	}
 	out := r.Exports[0].Text + r.Exports[1].Text
-	for _, want := range []string{"-> (before: view Bytes, behind: view Bytes):", "-> start: view Bytes:"} {
+	for _, want := range []string{"-> (before: view bytes, behind: view bytes):", "-> start: view bytes:"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("%s is missing in\n%s", want, out)
 		}
@@ -357,7 +357,7 @@ pub impl first(s: Bytes) -> view Bytes:
 // [spec: results/leaves-from-a-case]
 func TestReturnInACase(t *testing.T) {
 	t.Parallel()
-	runsAlike(t, `type Shape = Dot | Line(n: int) | Pair(a: Option[int], b: Bytes)
+	runsAlike(t, `type Shape = Dot | Line(n: int) | Pair(a: Option[int], b: bytes)
 
 fn weight(s: Shape, k: int) -> int:
     n = match s:
@@ -370,14 +370,14 @@ fn weight(s: Shape, k: int) -> int:
         case _: 7
     return n + 1
 
-fn run(n: int) -> Bytes:
+fn run(n: int) -> bytes:
     ensure true
 
 law weights(m: int, k: int):
     ensure weight(Dot, k) == 0 and weight(Line(m), k) == (100 if m > 100 else m + 1)
     ensure weight(Pair(Some(m), "b"), k) == m // 2 + 1 and weight(Pair(None, "b"), k) == k and weight(Pair(Some(m), ""), k) == 8
-`, `impl run(n: int) -> Bytes:
-    mut out: Bytes = []
+`, `impl run(n: int) -> bytes:
+    mut out: bytes = []
     for s in [Dot, Line(n), Line(500), Pair(Some(3), "a"), Pair(Some(3), "c"), Pair(None, "a")]:
         out.append(f"{small(s)} ")
     out.append(first(Some("some"), "x"))
@@ -390,7 +390,7 @@ law weights(m: int, k: int):
     act(mut out, None)
     return out
 
-fn first(take o: Option[Bytes], take other: Bytes) -> Bytes:
+fn first(take o: Option[bytes], take other: bytes) -> bytes:
     text = match take o:
         case Some(t): t
         case None: return other
@@ -398,7 +398,7 @@ fn first(take o: Option[Bytes], take other: Bytes) -> Bytes:
     out.append("!")
     return out
 
-fn show(o: Option[int]) -> Bytes:
+fn show(o: Option[int]) -> bytes:
     return match o:
         case Some(n): f"{n}"
         case None: "none"
@@ -410,7 +410,7 @@ fn tried(o: Option[int], p: Option[int]) -> Option[int]:
         case None: return None
     return Some(n // 2)
 
-fn act(mut out: Bytes, o: Option[int]):
+fn act(mut out: bytes, o: Option[int]):
     n = match o:
         case Some(m): m
         case None: return
@@ -460,13 +460,13 @@ proof weights(m: int, k: int):
         case None: 2
     return x
 `},
-		{`a.sa:4:27: type: expected int, found Bytes`, `fn f(o: Option[int]) -> int:
+		{`a.sa:4:27: type: expected int, found bytes`, `fn f(o: Option[int]) -> int:
     x = match o:
         case Some(n): n
         case None: return "a"
     return x
 `},
-		{`a.sa:6:21: moved: a was moved`, `fn f(o: Option[int], take a: Bytes) -> Bytes:
+		{`a.sa:6:21: moved: a was moved`, `fn f(o: Option[int], take a: bytes) -> bytes:
     x = match o:
         case Some(n): n
         case None: return a
@@ -487,46 +487,46 @@ proof weights(m: int, k: int):
 // What takes a function in its promise can keep it.
 func TestImplKeepsAFunction(t *testing.T) {
 	t.Parallel()
-	const spec = `pub type Request(path: Bytes)
+	const spec = `pub type Request(path: bytes)
 
 pub interface Handler:
-    fn call(self, r: Request) -> Bytes
+    fn call(self, r: Request) -> bytes
 
-pub type Page(run: fn(Request) -> Bytes) implements Handler:
-    fn call(self, r: Request) -> Bytes:
+pub type Page(run: fn(Request) -> bytes) implements Handler:
+    fn call(self, r: Request) -> bytes:
         return self.run(r)
 
-fn page(f: fn(Request) -> Bytes) -> Handler:
+fn page(f: fn(Request) -> bytes) -> Handler:
     return Page(f)
 
-fn plain(f: fn(Request) -> Bytes) -> Page:
+fn plain(f: fn(Request) -> bytes) -> Page:
     return Page(f)
 
-fn both(f: fn(Request) -> Bytes, n: int) -> Page:
+fn both(f: fn(Request) -> bytes, n: int) -> Page:
     ensure n > 3 implies result.run == f
 
-law same(f: fn(Request) -> Bytes, r: Request):
+law same(f: fn(Request) -> bytes, r: Request):
     ensure plain(f).run(r) == f(r)
 
-fn run(n: int) -> Bytes:
+fn run(n: int) -> bytes:
     ensure true
 `
-	const code = `pub impl plain(take f: fn(Request) -> Bytes) -> Page:
+	const code = `pub impl plain(take f: fn(Request) -> bytes) -> Page:
     return Page(f)
 
-proof same(f: fn(Request) -> Bytes, r: Request):
+proof same(f: fn(Request) -> bytes, r: Request):
     pass
 
-pub impl both(take f: fn(Request) -> Bytes, n: int) -> Page:
+pub impl both(take f: fn(Request) -> bytes, n: int) -> Page:
     return Page(f)
 
-pub impl page(take f: fn(Request) -> Bytes) -> Handler:
+pub impl page(take f: fn(Request) -> bytes) -> Handler:
     return Page(f)
 
-fn about(r: Request) -> Bytes:
+fn about(r: Request) -> bytes:
     return f"about {r.path}"
 
-impl run(n: int) -> Bytes:
+impl run(n: int) -> bytes:
     h = page(about)
     return h.call(Request("x"))
 `
@@ -538,7 +538,7 @@ impl run(n: int) -> Bytes:
 
 func TestParametersWithoutAName(t *testing.T) {
 	t.Parallel()
-	runsAlike(t, "fn run(n: int) -> int:\n    ensure result == n\n", `use std.time
+	runsAlike(t, "fn run(n: int) -> int:\n    ensure result == n\n", `use std::time
 
 impl run(n: int) -> int:
     return third(1, 2, n)

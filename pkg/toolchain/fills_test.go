@@ -13,13 +13,13 @@ import (
 // the fill writes nothing past it: not into the list made after it either.
 const fillsCode = `const p = 1000000007
 
-impl run(s: Bytes) -> int:
+impl run(s: bytes) -> int:
     mut h = 7
     for n in range(80):
         invariant 0 <= h < p
-        mut a: Bytes = []
+        mut a: bytes = []
         a.reserve(n + 1)
-        mut b: Bytes = []
+        mut b: bytes = []
         b.reserve(n + 1)
         for _ in range(n + 1):
             b.push(3)
@@ -49,7 +49,7 @@ impl run(s: Bytes) -> int:
         h = mixLongs(mixLongs(h, e), f)
     return h
 
-fn mixBytes(h: int, a: Bytes) -> int:
+fn mixBytes(h: int, a: bytes) -> int:
     require 0 <= h < p
     ensure 0 <= result < p
     mut x = (h * 31 + len(a)) % p
@@ -79,7 +79,7 @@ fn mixLongs(h: int, a: List[u64]) -> int:
 
 func TestFillsWriteNoMore(t *testing.T) {
 	t.Parallel()
-	dir := write(t, map[string]string{"spec.sa": "fn run(s: Bytes) -> int:\n    ensure true\n", "run.sa": fillsCode})
+	dir := write(t, map[string]string{"spec.sa": "fn run(s: bytes) -> int:\n    ensure true\n", "run.sa": fillsCode})
 	const p = 1000000007
 	mix := func(h uint64, xs []uint64) uint64 {
 		x := (h*31 + uint64(len(xs))) % p

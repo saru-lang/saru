@@ -1,26 +1,26 @@
 # CTR, CBC and the padding of PKCS #7.
 
-use std.crypto.aes
-use std.encoding.binary
-use std.math.bits
+use std::crypto::aes
+use std::encoding::binary
+use std::math::bits
 
 # A Crossing keeps its key stretched, the counter of the block that it is in, how many
 # bytes of that block are used, and what the counter gives if some are.
 pub impl Crossing:
     ready: aes.Key
-    start: Bytes
-    counter: Bytes
+    start: bytes
+    counter: bytes
     pos: int
-    pad: Bytes
+    pad: bytes
     ghost used: int
 
-    represents Crossing(self.ready.bytes, self.start, self.used)
+    represents Crossing(self.ready.raw, self.start, self.used)
     invariant len(self.start) == 16 and 0 <= self.used
     invariant len(self.counter) == 16 and self.counter == counted(self.start, self.used // 16)
     invariant 0 <= self.pos and self.pos < 16 and self.pos == self.used % 16
-    invariant self.pos == 0 or self.pad == aes.block(self.ready.bytes, self.counter)
+    invariant self.pos == 0 or self.pad == aes.block(self.ready.raw, self.counter)
 
-    pub impl new(key: Bytes, start: Bytes) -> Crossing:
+    pub impl new(key: bytes, start: bytes) -> Crossing:
         k = aes.key(key.clone())
         counter = start.clone()
         proof:
@@ -28,7 +28,7 @@ pub impl Crossing:
             assert counter == counted(start, 0)
         return Crossing(k, start.clone(), counter, 0, "", 0)
 
-    pub impl cross(mut self, mut data: Bytes):
+    pub impl cross(mut self, mut data: bytes):
         n = len(data)
         mut i = 0
         proof:
@@ -38,11 +38,11 @@ pub impl Crossing:
             invariant 0 <= i and i <= n and len(data) == n
             invariant self.used == u and self.start == old(self).start
             invariant self.ready == old(self).ready
-            invariant all(data[j] == before[j] ^ stepByte(self.ready.bytes, self.start, u + j) for j in range(i))
+            invariant all(data[j] == before[j] ^ stepByte(self.ready.raw, self.start, u + j) for j in range(i))
             invariant all(data[j] == before[j] for j in range(i, n))
             invariant len(self.counter) == 16 and self.counter == counted(self.start, (u + i) // 16)
             invariant 0 <= self.pos and self.pos < 16 and self.pos == (u + i) % 16
-            invariant self.pos == 0 or self.pad == aes.block(self.ready.bytes, self.counter)
+            invariant self.pos == 0 or self.pad == aes.block(self.ready.raw, self.counter)
             decreases n - i
             count = binary.big32(self.counter, 12)
             if self.pos == 0 and i == 0 and n >= 16 and n // 16 <= 0xffffffff - count:
@@ -55,13 +55,13 @@ pub impl Crossing:
                     bits.divided(n, 16, blocks, n % 16)
                 whole = self.ready.crossed(self.counter[:12], count, data)
                 proof:
-                    chunkKeys(self.ready.bytes, self.start, at, self.counter, count, was)
+                    chunkKeys(self.ready.raw, self.start, at, self.counter, count, was)
                 data = whole
                 self.counter = advanced(self.counter, blocks)
                 self.pos = n % 16
                 proof:
                     advancedCounted(self.start, at, blocks)
-                    assert all(data[j] == before[j] ^ stepByte(self.ready.bytes, self.start, u + j) for j in range(n)):
+                    assert all(data[j] == before[j] ^ stepByte(self.ready.raw, self.start, u + j) for j in range(n)):
                         assert u + j == 16 * at + j
                     bits.divided(u + n, 16, at + blocks, n % 16)
                 if self.pos != 0:
@@ -79,12 +79,12 @@ pub impl Crossing:
                 chunk = self.ready.crossed(self.counter[:12], count, data[i:i + 16 * blocks])
                 proof:
                     assert len(chunk) == 16 * blocks
-                    chunkKeys(self.ready.bytes, self.start, at, self.counter, count, was[i:i + 16 * blocks])
+                    chunkKeys(self.ready.raw, self.start, at, self.counter, count, was[i:i + 16 * blocks])
                 paste(mut data, i, chunk)
                 self.counter = advanced(self.counter, blocks)
                 proof:
                     advancedCounted(self.start, at, blocks)
-                    assert all(data[j] == before[j] ^ stepByte(self.ready.bytes, self.start, u + j) for j in range(i + 16 * blocks)):
+                    assert all(data[j] == before[j] ^ stepByte(self.ready.raw, self.start, u + j) for j in range(i + 16 * blocks)):
                         if j >= i:
                             assert data[j] == chunk[j - i]
                             assert was[i:i + 16 * blocks][j - i] == before[j]
@@ -105,7 +105,7 @@ pub impl Crossing:
                     assert u + i == 16 * at + p
                 xorFrom(mut data, i, self.pad, self.pos, span)
                 proof:
-                    assert all(data[j] == before[j] ^ stepByte(self.ready.bytes, self.start, u + j) for j in range(i + span)):
+                    assert all(data[j] == before[j] ^ stepByte(self.ready.raw, self.start, u + j) for j in range(i + span)):
                         if j >= i:
                             assert data[j] == was[j] ^ self.pad[p + j - i]
                             bits.divided(u + j, 16, at, p + j - i)
@@ -123,15 +123,15 @@ pub impl Crossing:
                         bits.divided(u + i, 16, at, p + span)
         proof:
             self.used = u + n
-            assert all(data[j] == crossed(self.ready.bytes, self.start, u, before)[j] for j in range(n))
-            assert data == crossed(self.ready.bytes, self.start, u, before)
+            assert all(data[j] == crossed(self.ready.raw, self.start, u, before)[j] for j in range(n))
+            assert data == crossed(self.ready.raw, self.start, u, before)
 
 # The byte that the byte at the place n of the whole is crossed with.
-fn stepByte(key: Bytes, start: Bytes, n: int) -> int:
+fn stepByte(key: bytes, start: bytes, n: int) -> int:
     return aes.block(key, counted(start, n // 16))[n % 16]
 
 # The counter k blocks further on.
-fn advanced(c: Bytes, k: int) -> out: Bytes:
+fn advanced(c: bytes, k: int) -> out: bytes:
     require len(c) == 16 and 0 <= k and k <= 0x100000000
     ensure len(out) == 16
     ensure out == binary.asBig(number(c, 16) + k, 16)
@@ -163,7 +163,7 @@ fn advanced(c: Bytes, k: int) -> out: Bytes:
         assert r[0:] == r
     return r
 
-fn paste(mut data: Bytes, at: int, chunk: Bytes):
+fn paste(mut data: bytes, at: int, chunk: bytes):
     require 0 <= at and at + len(chunk) <= len(data)
     ensure len(data) == len(old(data))
     ensure all(data[j] == chunk[j - at] for j in range(at, at + len(chunk)))
@@ -176,7 +176,7 @@ fn paste(mut data: Bytes, at: int, chunk: Bytes):
         invariant all(data[j] == old(data)[j] for j in range(at + k, len(data)))
         data[at + k] = chunk[k]
 
-fn xorFrom(mut data: Bytes, at: int, pad: Bytes, from: int, n: int):
+fn xorFrom(mut data: bytes, at: int, pad: bytes, from: int, n: int):
     require 0 <= at and 0 <= from and 0 <= n and at + n <= len(data) and from + n <= len(pad)
     ensure len(data) == len(old(data))
     ensure all(data[j] == old(data)[j] ^ pad[from + j - at] for j in range(at, at + n))
@@ -190,25 +190,25 @@ fn xorFrom(mut data: Bytes, at: int, pad: Bytes, from: int, n: int):
         data[at + k] = data[at + k] ^ pad[from + k]
 
 # The bytes of s from the first on as one number.
-fn number(s: Bytes, n: int) -> int:
+fn number(s: bytes, n: int) -> int:
     decreases n
     if n <= 0:
         return 0
     return 256 * number(s, n - 1) + s[n - 1]
 
-lemma numberNatural(s: Bytes, n: int):
+lemma numberNatural(s: bytes, n: int):
     require 0 <= n and n <= len(s) and all(0 <= b < 256 for b in s)
     ensure number(s, n) >= 0
     decreases n
     pass
 
-lemma numberIsBig(s: Bytes, n: int):
+lemma numberIsBig(s: bytes, n: int):
     require 0 <= n and n <= len(s)
     ensure binary.big(s, 0, n) == number(s, n)
     decreases n
     pass
 
-lemma numberFits(s: Bytes, n: int):
+lemma numberFits(s: bytes, n: int):
     require 0 <= n and n <= len(s) and all(0 <= b < 256 for b in s)
     ensure 0 <= number(s, n) and number(s, n) < bits.two(8 * n)
     ensure binary.asBig(number(s, n), n) == s[:n]
@@ -251,7 +251,7 @@ lemma numberOfAsBig(x: int, n: int):
     else:
         assert bits.two(0) == 1
 
-lemma numberPrefix(s: Bytes, t: Bytes, n: int):
+lemma numberPrefix(s: bytes, t: bytes, n: int):
     require 0 <= n and n <= len(t) and n <= len(s) and all(s[i] == t[i] for i in range(n))
     ensure number(s, n) == number(t, n)
     decreases n
@@ -261,7 +261,7 @@ lemma whole128():
     ensure bits.two(8 * 16) == 0x100000000000000000000000000000000
 
 # counted without taking the rest of the division.
-lemma countedPlain(start: Bytes, n: int):
+lemma countedPlain(start: bytes, n: int):
     require len(start) == 16 and 0 <= n
     require all(0 <= b < 256 for b in start)
     ensure counted(start, n) == binary.asBig(number(start, 16) + n, 16)
@@ -273,7 +273,7 @@ lemma countedPlain(start: Bytes, n: int):
     around(x % w, x // w, 16)
     assert x == x % w + (x // w) * w
 
-lemma atStart(start: Bytes):
+lemma atStart(start: bytes):
     require len(start) == 16
     require all(0 <= b < 256 for b in start)
     ensure counted(start, 0) == start
@@ -281,7 +281,7 @@ lemma atStart(start: Bytes):
     numberFits(start, 16)
     assert start[:16] == start
 
-lemma advancedCounted(start: Bytes, n: int, k: int):
+lemma advancedCounted(start: bytes, n: int, k: int):
     require len(start) == 16 and 0 <= n and 0 <= k
     require all(0 <= b < 256 for b in start)
     ensure binary.asBig(number(counted(start, n), 16) + k, 16) == counted(start, n + k)
@@ -322,7 +322,7 @@ lemma lastWord(y: int):
     assert binary.asBig(c, 13) == binary.asBig(d, 12) + [c % 256]
 
 # The blocks that Key.crossed takes from a counter are those of the counters that follow.
-lemma chunkKeys(key: Bytes, start: Bytes, at: int, counter: Bytes, count: int, part: Bytes):
+lemma chunkKeys(key: bytes, start: bytes, at: int, counter: bytes, count: int, part: bytes):
     require len(start) == 16 and 0 <= at and counter == counted(start, at) and len(counter) == 16
     require count == binary.big(counter, 12, 4) and count + len(part) // 16 < 0x100000000
     require all(0 <= b < 256 for b in start)
@@ -368,7 +368,7 @@ lemma chunkKeys(key: Bytes, start: Bytes, at: int, counter: Bytes, count: int, p
         assert counted(start, at + k)
             == nonce + [c // 0x1000000 % 256, c // 0x10000 % 256, c // 0x100 % 256, c % 256]
 
-lemma fourBytes(s: Bytes, x: int):
+lemma fourBytes(s: bytes, x: int):
     require len(s) == 16 and 0 <= x
     require s[12] == x // 0x1000000 % 256 and s[13] == x // 0x10000 % 256
     require s[14] == x // 0x100 % 256 and s[15] == x % 256
@@ -405,16 +405,16 @@ lemma sameLow(y: int, c: int, q: int):
     bits.divided(0x1000000 * q + d, 256, 0x10000 * q + d // 256, d % 256)
     bits.divided(y, 256, 0x1000000 * q + d, c % 256)
 
-pub impl chain(key: aes.Key, first: Bytes, data: Bytes) -> Bytes:
+pub impl chain(key: aes.Key, first: bytes, data: bytes) -> bytes:
     n = len(data) // 16
-    mut out: Bytes = []
+    mut out: bytes = []
     out.reserve(len(data))
     mut last = first.clone()
     for b in range(n):
         invariant len(last) == 16 and len(out) == 16 * b
-        invariant out == chained(key.bytes, first, data, b)
+        invariant out == chained(key.raw, first, data, b)
         invariant last == (out[len(out) - 16:] if b > 0 else first)
-        mut x: Bytes = []
+        mut x: bytes = []
         x.reserve(16)
         for i in range(16):
             invariant len(x) == i
@@ -422,17 +422,17 @@ pub impl chain(key: aes.Key, first: Bytes, data: Bytes) -> Bytes:
             x.push(data[16 * b + i] ^ last[i])
         e = key.encrypt(x)
         proof:
-            chainStep(key.bytes, first, data, b, last, x)
+            chainStep(key.raw, first, data, b, last, x)
             was = out
         out.append(e)
         last = e.clone()
         proof:
             assert out == was + e
-            assert out == chained(key.bytes, first, data, b + 1)
+            assert out == chained(key.raw, first, data, b + 1)
             assert out[len(out) - 16:] == e
     return out
 
-pub impl unchain(key: aes.Key, first: Bytes, hidden: Bytes) -> Bytes:
+pub impl unchain(key: aes.Key, first: bytes, hidden: bytes) -> bytes:
     mut out = key.decryptAll(hidden)
     n = len(out)
     if n == 0:
@@ -449,12 +449,12 @@ pub impl unchain(key: aes.Key, first: Bytes, hidden: Bytes) -> Bytes:
     proof:
         assert all(out[j] == opened[j] ^ first[j] for j in range(16))
         assert all(out[j] == opened[j] ^ hidden[j - 16] for j in range(16, n))
-        chainOpened(key.bytes, first, hidden, opened, out, n // 16)
+        chainOpened(key.raw, first, hidden, opened, out, n // 16)
         assert hidden[:16 * (n // 16)] == hidden
     return out
 
 # Crosses n bytes of out, from at on, with those of by.
-fn crossOver(mut out: view Bytes, at: int, by: view Bytes, n: int):
+fn crossOver(mut out: view bytes, at: int, by: view bytes, n: int):
     require 0 <= at and 0 <= n <= len(by) and at + n <= len(out)
     ensure len(out) == len(old(out))
     ensure all(out[j] == old(out)[j] for j in range(at))
@@ -467,7 +467,7 @@ fn crossOver(mut out: view Bytes, at: int, by: view Bytes, n: int):
         invariant all(out[j] == old(out)[j] for j in range(at + i, len(out)))
         out[at + i] = out[at + i] ^ by[i]
 
-lemma chainOpened(key: Bytes, first: Bytes, hidden: Bytes, opened: Bytes, out: Bytes, b: int):
+lemma chainOpened(key: bytes, first: bytes, hidden: bytes, opened: bytes, out: bytes, b: int):
     require len(first) == 16 and len(opened) == len(hidden) and len(out) == len(hidden)
     require 0 <= b <= len(hidden) // 16
     require all(0 <= x for x in first) and all(0 <= x for x in hidden) and all(0 <= x for x in opened)
@@ -480,7 +480,7 @@ lemma chainOpened(key: Bytes, first: Bytes, hidden: Bytes, opened: Bytes, out: B
         c = b - 1
         chainOpened(key, first, hidden, opened, out, c)
         last = hidden[:16 * c][16 * c - 16:] if c > 0 else first
-        x: Bytes = [out[16 * c + i] ^ last[i] for i in range(16)]
+        x: bytes = [out[16 * c + i] ^ last[i] for i in range(16)]
         assert all(out[j] == opened[j] ^ first[j] for j in range(16))
         assert all(x[i] == opened[16 * c + i] for i in range(16)):
             if c > 0:
@@ -495,7 +495,7 @@ lemma chainOpened(key: Bytes, first: Bytes, hidden: Bytes, opened: Bytes, out: B
         assert hidden[:16 * c] + hidden[16 * c:16 * c + 16] == hidden[:16 * c + 16]
 
 # One more block of the chain.
-lemma chainStep(key: Bytes, first: Bytes, data: Bytes, b: int, last: Bytes, x: Bytes):
+lemma chainStep(key: bytes, first: bytes, data: bytes, b: int, last: bytes, x: bytes):
     require 0 <= b and 16 * (b + 1) <= len(data) and len(first) == 16
     require len(chained(key, first, data, b)) == 16 * b
     require last == (chained(key, first, data, b)[16 * b - 16:] if b > 0 else first)
@@ -505,14 +505,14 @@ lemma chainStep(key: Bytes, first: Bytes, data: Bytes, b: int, last: Bytes, x: B
     n = b + 1
     l = before[len(before) - 16:] if n > 1 else first
     assert l == last
-    y: Bytes = [data[16 * (n - 1) + i] ^ l[i] for i in range(16)]
+    y: bytes = [data[16 * (n - 1) + i] ^ l[i] for i in range(16)]
     assert all(y[i] == x[i] for i in range(16))
     assert y == x
     assert chained(key, first, data, n) == chained(key, first, data, n - 1) + aes.block(key, y)
 
-pub impl padded(data: Bytes) -> Bytes:
+pub impl padded(data: bytes) -> bytes:
     n = 16 - len(data) % 16
-    mut out: Bytes = []
+    mut out: bytes = []
     out.reserve(len(data) + n)
     out.append(data)
     for i in range(n):
@@ -521,7 +521,7 @@ pub impl padded(data: Bytes) -> Bytes:
         out.push(n)
     return out
 
-pub impl unpadded(data: Bytes) -> Option[Bytes]:
+pub impl unpadded(data: bytes) -> Option[bytes]:
     size = len(data)
     if size == 0 or size % 16 != 0:
         return None
@@ -539,12 +539,12 @@ pub impl unpadded(data: Bytes) -> Option[Bytes]:
         assert data[size - n:size] == data[size - n:]
     if wrong:
         return None
-    mut out: Bytes = []
+    mut out: bytes = []
     out.reserve(size - n)
     out.append(data[:size - n])
     return Some(out)
 
-proof paddingComesOff(data: Bytes):
+proof paddingComesOff(data: bytes):
     n = 16 - len(data) % 16
     p = padded(data)
     assert p == data + [n for i in range(n)]

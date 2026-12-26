@@ -16,11 +16,11 @@ import (
 	"testing"
 )
 
-const rowByRow = `use std.encoding.csv
+const rowByRow = `use std::encoding::csv
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
-    mut left: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
+    mut left: bytes = []
     mut at = 0
     mut size = 1
     while at < len(s):
@@ -59,12 +59,12 @@ func TestTablesInPieces(t *testing.T) {
 	alike(t, rowByRow, in.Bytes(), bytes.TrimSuffix(want.Bytes(), []byte("\n")))
 }
 
-const hidden = `use std.crypto.rand
-use std.crypto.rsa
-use std.encoding.hex
-use std.strings
+const hidden = `use std::crypto::rand
+use std::crypto::rsa
+use std::encoding::hex
+use std::strings
 
-fn some(word: Bytes) -> Bytes:
+fn some(word: bytes) -> bytes:
     ensure true
     match hex.decode(word):
         case Some(b):
@@ -72,8 +72,8 @@ fn some(word: Bytes) -> Bytes:
         case None:
             return []
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     w = strings.fields(s)
     if len(w) < 7:
         return out
@@ -155,11 +155,11 @@ func TestMessagesHiddenWithRSA(t *testing.T) {
 	}
 }
 
-const groups = `use std.errors
-use std.net
-use std.time
+const groups = `use std::errors
+use std::net
+use std::time
 
-fn heard(address: Bytes, group: Bytes, to: Bytes) -> Result[Bytes, errors.Problem]:
+fn heard(address: bytes, group: bytes, to: bytes) -> Result[bytes, errors.Problem]:
     require len(group) == 4 or len(group) == 16
     ensure true
     mut l = try net.listenPacket(address)
@@ -168,7 +168,7 @@ fn heard(address: Bytes, group: Bytes, to: Bytes) -> Result[Bytes, errors.Proble
     from = try net.listenPacket(to)
     try from.writeTo("to all", net.Addr(group.clone(), port))
     l.setReadDeadline(time.now() + 2 * time.second)
-    mut into: Bytes = []
+    mut into: bytes = []
     into.reserve(100)
     _ = try l.readFrom(mut into)
     try l.leave(group)
@@ -177,8 +177,8 @@ fn heard(address: Bytes, group: Bytes, to: Bytes) -> Result[Bytes, errors.Proble
         into.append(", and it left twice")
     return Ok(into)
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     match heard("0.0.0.0:0", [239, 1, 2, 3], "0.0.0.0:0"):
         case Ok(got):
             out.append(got)

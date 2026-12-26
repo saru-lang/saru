@@ -21,12 +21,12 @@ import (
 
 // renewed is a server whose handler puts another certificate in place when a
 // client asks for that.
-const renewed = `use std.crypto.tls
-use std.net
-use std.net.http
-use std.strconv
-use std.syscall
-use std.time
+const renewed = `use std::crypto::tls
+use std::net
+use std::net::http
+use std::strconv
+use std::syscall
+use std::time
 type Site(by: Share[Latest[http.Secure]], next: Share[http.Secure]) implements http.Handler:
     fn right(self, r: http.Request, a: http.Response) -> bool:
         return true
@@ -35,13 +35,13 @@ type Site(by: Share[Latest[http.Secure]], next: Share[http.Secure]) implements h
         if r.path == "/renew":
             self.by.value.set(self.next.clone())
         return http.Response(200, http.Plain, [], r.body.clone())
-fn identity(certificates: Bytes, key: Bytes) -> Option[http.Secure]:
+fn identity(certificates: bytes, key: bytes) -> Option[http.Secure]:
     id = try tls.identity(certificates, key)
     return Some(http.secure(tls.config([id], [])))
 fn begin(first: http.Secure, next: http.Secure) -> int:
     match net.listen("127.0.0.1:0"):
         case Ok(l):
-            mut out: Bytes = []
+            mut out: bytes = []
             strconv.appendInt(mut out, l.addr().port)
             out.push('\n')
             _ = syscall.put(1, out)
@@ -50,7 +50,7 @@ fn begin(first: http.Secure, next: http.Secure) -> int:
             return 0
         case Err(_):
             return 1
-impl f(chain: Bytes, key: Bytes, chain2: Bytes, key2: Bytes) -> int:
+impl f(chain: bytes, key: bytes, chain2: bytes, key2: bytes) -> int:
     match identity(chain, key):
         case Some(first):
             match identity(chain2, key2):
@@ -66,7 +66,7 @@ impl f(chain: Bytes, key: Bytes, chain2: Bytes, key2: Bytes) -> int:
 // the connections that are open.
 func TestCertificatesAreReplaced(t *testing.T) {
 	t.Parallel()
-	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": renewed, "spec.sa": "fn f(chain: Bytes, key: Bytes, chain2: Bytes, key2: Bytes) -> int:\n    ensure true\n"}, Std: true}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": renewed, "spec.sa": "fn f(chain: bytes, key: bytes, chain2: bytes, key2: bytes) -> int:\n    ensure true\n"}, Std: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}

@@ -115,19 +115,19 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 		for _, short := range slices.Sorted(maps.Keys(order[i].uses)) {
 			u := order[i].uses[short]
 			if outside := order[i].pkg != nil && !order[i].pkg.Std; outside && u.text == "std/syscall" {
-				core.Fail(u.pos, "effect", "only the standard library reaches the operating system; files are in std.os and connections in std.net")
+				core.Fail(u.pos, "effect", "only the standard library reaches the operating system; files are in std::os and connections in std::net")
 			}
 			pkg, path, found := order[i].pkg.find(u.text, lib)
 			mine := pkg == order[i].pkg || order[i].std() && (pkg == nil || pkg.Std)
 			if !mine && !strings.HasPrefix(short, coroutinesUse) && slices.Contains(strings.Split(u.text, "/"), "internal") {
-				core.Fail(u.pos, "internal", "%s is only for the package that it belongs to", strings.ReplaceAll(u.text, "/", "."))
+				core.Fail(u.pos, "internal", "%s is only for the package that it belongs to", usePath(u.text))
 			}
 			if m := c.mods[path]; m != nil {
 				order[i].seen[short] = m
 				continue
 			}
 			if found == nil {
-				core.Fail(u.pos, "unknown-module", "there is no module named %s", strings.ReplaceAll(u.text, "/", "."))
+				core.Fail(u.pos, "unknown-module", "there is no module named %s", usePath(u.text))
 			}
 			// Modules of several packages may have one short name.
 			m := &module{pkg: pkg, path: path, prefix: short}

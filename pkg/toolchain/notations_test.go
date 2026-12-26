@@ -15,16 +15,16 @@ import (
 	"uuid"
 )
 
-const notations = `use std.encoding.ascii85
-use std.encoding.hex
-use std.mime.quotedprintable
-use std.path
-use std.strconv
-use std.strings
-use std.unicode.utf16
-use std.uuid
+const notations = `use std::encoding::ascii85
+use std::encoding::hex
+use std::mime::quotedprintable
+use std::path
+use std::strconv
+use std::strings
+use std::unicode::utf16
+use std::uuid
 
-fn put(mut out: Bytes, data: Option[Bytes]):
+fn put(mut out: bytes, data: Option[bytes]):
     match data:
         case None:
             out.append("none")
@@ -32,29 +32,29 @@ fn put(mut out: Bytes, data: Option[Bytes]):
             out.append(hex.encode(s))
     out.push('\n')
 
-fn units(s: Bytes) -> List[int]:
+fn units(s: bytes) -> List[int]:
     mut out: List[int] = []
     for i in range(len(s) // 2):
         invariant len(out) == i
         out.push(s[2 * i] * 256 + s[2 * i + 1])
     return out
 
-fn chars(s: Bytes) -> List[int]:
+fn chars(s: bytes) -> List[int]:
     mut out: List[int] = []
     for i in range(len(s) // 3):
         invariant len(out) == i
         out.push(s[3 * i] * 65536 + s[3 * i + 1] * 256 + s[3 * i + 2])
     return out
 
-fn numbers(xs: List[int]) -> Bytes:
-    mut out: Bytes = []
+fn numbers(xs: List[int]) -> bytes:
+    mut out: bytes = []
     for i in range(len(xs)):
         out.append(strconv.intText(xs[i]))
         out.push(' ')
     return out
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     lines = strings.split(s, '\n')
     for i in range(len(lines)):
         words = strings.split(lines[i], ' ')

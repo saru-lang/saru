@@ -74,8 +74,8 @@ fn call(r: Route, x: int) -> int:
 		{"nothing of what others are", makers + "law zero(r: Route):\n    ensure r.run(0) == 0\n", "fn f() -> Route:\n    return Route(1, fn(y) = y % 7)\nproof zero(r: Route):\n    pass\n", "unproved", ""},
 		{"only functions that are made from others", "fn then(f: fn(int) -> int, g: fn(int) -> int) -> fn(int) -> int:\n    return fn(x) = g(f(x))\n", "impl then(take f: fn(int) -> int, take g: fn(int) -> int) -> fn(int) -> int:\n    return fn(x) = g(f(x))\n", "", ""},
 		{"what one gives that reads a part", "type R(xs: List[int], n: int)\nfn go(r: R) -> out: int:\n    ensure out == len(r.xs) + r.n % 5\n", "type H(f: fn(int) -> int)\nimpl go(r: R) -> int:\n    q = r.clone()\n    n = q.n\n    h = H(fn(x) = len(q.xs) + x % 5)\n    return h.f(n)\n", "", ""},
-		{"a named function that both sides call", "fn tagged(f: fn(Bytes) -> Bytes, tag: Bytes) -> fn(Bytes) -> Bytes:\n    return fn(s) = joined(f(s), tag)\nfn joined(s: Bytes, tag: Bytes) -> Bytes:\n    return s + tag\n", "impl tagged(take f: fn(Bytes) -> Bytes, take tag: Bytes) -> fn(Bytes) -> Bytes:\n    return fn(s) = joined(f(s), tag)\nimpl joined(s: Bytes, tag: Bytes) -> Bytes:\n    return f\"{s}{tag}\"\n", "", ""},
-		{"a wrong claim where no function is the first", "type H = fn(Bytes) -> Bytes\nfn go(h: H, hs: List[H], x: int) -> r: int:\n    ensure r == x\n", "fn twice(take h: H) -> H:\n    return fn(s) = h(h(s))\nimpl go(h: H, hs: List[H], x: int) -> int:\n    k = twice(h.clone())\n    return x + len(k(\"\")) % 2 + len(hs) % 2\n", "unproved", ""},
+		{"a named function that both sides call", "fn tagged(f: fn(bytes) -> bytes, tag: bytes) -> fn(bytes) -> bytes:\n    return fn(s) = joined(f(s), tag)\nfn joined(s: bytes, tag: bytes) -> bytes:\n    return s + tag\n", "impl tagged(take f: fn(bytes) -> bytes, take tag: bytes) -> fn(bytes) -> bytes:\n    return fn(s) = joined(f(s), tag)\nimpl joined(s: bytes, tag: bytes) -> bytes:\n    return f\"{s}{tag}\"\n", "", ""},
+		{"a wrong claim where no function is the first", "type H = fn(bytes) -> bytes\nfn go(h: H, hs: List[H], x: int) -> r: int:\n    ensure r == x\n", "fn twice(take h: H) -> H:\n    return fn(s) = h(h(s))\nimpl go(h: H, hs: List[H], x: int) -> int:\n    k = twice(h.clone())\n    return x + len(k(\"\")) % 2 + len(hs) % 2\n", "unproved", ""},
 		{"a chain", "fn chain(f: fn(int) -> int, n: int) -> fn(int) -> int:\n    return fn(x) = f(x % 9) if n > 0 else f(x)\n", "", "", ""},
 		{"a sum that may not fit", "fn go(n: int) -> r: int:\n    ensure true\n", "impl go(n: int) -> int:\n    f: fn(int) -> int = fn(x) = x + n\n    return f(1)\n", "unproved", "fits in int"},
 		{"a function that requires something", "fn half(x: int) -> int:\n    require x >= 0\n    return x // 2\nfn go(n: int) -> r: int:\n    ensure true\n", "impl go(n: int) -> int:\n    f: fn(int) -> int = half\n    return f(-1)\n", "unproved", "precondition"},
@@ -345,9 +345,9 @@ func TestFunctionsKeptAreRefused(t *testing.T) {
 		{"another function type", "fn f(take g: fn(bool) -> int) -> fn(int) -> int:\n    return g", "type", "expected"},
 		{"what gives something else each time", "fn now(p: Latest[int]) -> int:\n    return p.now().value\nfn f(take p: Latest[int]) -> fn(int) -> int:\n    return fn(x) = now(p)", "share", "Latest"},
 		{"what waits", "fn wait(p: Receiver[int]) -> int:\n    _ = p.receive()\n    return 1\nfn f(take p: Receiver[int]) -> fn(int) -> int:\n    return fn(x) = wait(p)", "channel", "end of a channel"},
-		{"what does something outside", "use std.os\nfn say(x: int) -> int:\n    _ = os.problems().write(\"x\")\n    return x\nfn f() -> fn(int) -> int:\n    return say", "unknown-name", "say"},
+		{"what does something outside", "use std::os\nfn say(x: int) -> int:\n    _ = os.problems().write(\"x\")\n    return x\nfn f() -> fn(int) -> int:\n    return say", "unknown-name", "say"},
 		{"an end of a channel in a record", "type R(out: Sender[int], n: int)\nfn f(take r: R) -> fn(int) -> int:\n    return fn(x) = g(r)\nfn g(r: R) -> int:\n    return r.n", "type", "end of a channel"},
-		{"a value that is closed", "use std.os\ntype R(file: os.File, n: int)\nfn g(r: R) -> int:\n    return r.n\nfn f(take r: R) -> fn(int) -> int:\n    return fn(x) = g(r)", "type", "closed"},
+		{"a value that is closed", "use std::os\ntype R(file: os.File, n: int)\nfn g(r: R) -> int:\n    return r.n\nfn f(take r: R) -> fn(int) -> int:\n    return fn(x) = g(r)", "type", "closed"},
 		{"a view as the result", "fn f() -> fn(List[int]) -> view List[int]:\n    return fn(x) = x\nimpl go() -> int:\n    return len(f()([1]))", "reference", "view"},
 		{"lent to a method of an interface", "interface I:\n    fn n(self, f: fn(int) -> int) -> int", "syntax", "write take before the parameter"},
 	} {
@@ -383,8 +383,8 @@ func bothWays(t *testing.T, code string) string {
 
 func TestFunctionsKeptRun(t *testing.T) {
 	t.Parallel()
-	const all = `use std.map
-use std.slices
+	const all = `use std::map
+use std::slices
 interface Shape:
     fn area(self) -> int
     fn seen(self, take f: fn(int) -> int) -> int:
@@ -408,9 +408,9 @@ fn total(ps: List[Shape], n: int) -> int:
     decreases size(ps), n
     return 0 if n <= 0 or n > len(ps) else total(ps, n - 1) + ps[n - 1].area()
 type Handler = fn(Request) -> Reply
-type Request(path: Bytes, n: int)
-type Reply(text: Bytes, code: int)
-type Route(path: Bytes, run: Handler)
+type Request(path: bytes, n: int)
+type Reply(text: bytes, code: int)
+type Route(path: bytes, run: Handler)
 type Rule = Always | When(test: fn(int) -> bool, then: List[Rule])
 type Cell[T](get: fn() -> T, turn: fn(T) -> T)
 type Table(names: map.Map[int, int], find: fn(map.Map[int, int]) -> int)
@@ -422,9 +422,9 @@ fn curried(a: int) -> fn(int) -> fn(int) -> int:
     return fn(b) = fn(c) = a * 100 + b * 10 + c
 fn then(take f: fn(int) -> int, take g: fn(int) -> int) -> fn(int) -> int:
     return fn(x) = g(f(x))
-fn logged(take next: Handler, take tag: Bytes) -> Handler:
+fn logged(take next: Handler, take tag: bytes) -> Handler:
     return fn(r) = marked(next(r), tag)
-fn marked(r: Reply, tag: Bytes) -> Reply:
+fn marked(r: Reply, tag: bytes) -> Reply:
     return Reply(f"{r.text}{tag}", r.code + 1)
 fn hello(r: Request) -> Reply:
     return Reply(f"hello {r.path}", r.n)
@@ -461,7 +461,7 @@ impl results() -> List[int]:
 		{"one name in two loops", "    for x in range(2):\n        g = adder(x)\n        out.push(twice(g, 1) + applied(g, 1))\n    for x in range(2):\n        g = adder(x)\n        out.push(applied(g, 7))\n", "2 5 7 8"},
 		{"handlers", "    tag = \"!\"\n    r = Route(\"/a\", logged(logged(hello, tag.clone()), \"??\"))\n    a = r.run(Request(\"/a\", 40))\n    out.push(a.code)\n    out.push(len(a.text))\n    mut rs = [Route(\"/b\", hello)]\n    rs.push(r)\n    b = rs[1].run(Request(\"/bcd\", 1))\n    out.push(b.code + len(b.text))\n", "42 11 16"},
 		{"cases", "    n = 5\n    r = When(fn(x) = x > n, [Always, When(fn(x) = x % 2 == 0, [Always]), Always])\n    out.push(fires(r, 8))\n    out.push(fires(r, 7))\n    out.push(fires(r, 1))\n", "3 2 0"},
-		{"a type that takes types", "    c: Cell[Bytes] = Cell(fn() = \"abc\", fn(t) = f\"{t}{t}\")\n    out.push(len(c.turn(c.get())))\n    d: Cell[bool] = Cell(fn() = true, fn(b) = not b)\n    out.push(1 if d.turn(d.get()) else 0)\n", "6 0"},
+		{"a type that takes types", "    c: Cell[bytes] = Cell(fn() = \"abc\", fn(t) = f\"{t}{t}\")\n    out.push(len(c.turn(c.get())))\n    d: Cell[bool] = Cell(fn() = true, fn(b) = not b)\n    out.push(1 if d.turn(d.get()) else 0)\n", "6 0"},
 		{"values that are stored in another way", "    mut m: map.Map[int, int] = map.Map[int, int].new()\n    m.put(3, 4)\n    t = Table(m, fn(m) = m.len())\n    out.push(t.find(t.names))\n", "1"},
 		{"an option and a map", "    a: Option[fn(int) -> int] = Some(adder(4))\n    match a:\n        case Some(g):\n            out.push(g(1))\n        case None:\n            out.push(0)\n    mut m: map.Map[int, fn(int) -> int] = map.Map[int, fn(int) -> int].new()\n    m.put(1, inc)\n    m.put(2, adder(9))\n    m.put(1, adder(8))\n    out.push(m.get(1, inc)(1))\n    d = adder(0)\n    g = m.get(2, d)\n    out.push(g(1) + m.get(3, d)(5))\n", "5 9 15"},
 		{"a share", "    s = Share([1, 2, 3])\n    t = s.clone()\n    g: fn(int) -> int = fn(x) = s.value[x % 3]\n    h = Share(g)\n    k = h.clone()\n    out.push(h.value(4) + k.value(5) + len(t.value))\n", "8"},
@@ -504,11 +504,11 @@ func TestPromisesOfGenericImpls(t *testing.T) {
 	const proof = "proof same(x: int):\n    pass\n"
 	for _, c := range []struct{ name, spec, impl, code, says string }{
 		{"another result each time", "fn pick[T](a: T, b: T) -> r: T:\n    ensure r == a or r == b\n",
-			"use std.time\nimpl pick[T](a: T, b: T) -> T:\n    return a.clone() if time.now().seconds % 2 == 0 else b.clone()\n", "effect", "something else each time"},
+			"use std::time\nimpl pick[T](a: T, b: T) -> T:\n    return a.clone() if time.now().seconds % 2 == 0 else b.clone()\n", "effect", "something else each time"},
 		{"a promise that shows itself", "fn pick[T](a: T, b: T) -> r: int:\n    ensure r == r + 1\n",
 			"impl pick[T](a: T, b: T) -> int:\n    assert pick(1, 1) == pick(1, 1) + 1\n    return 1\n", "unproved", "the assertion"},
 		{"one that keeps a function", "fn pick(f: fn(int) -> int, x: int) -> r: int:\n    ensure r == f(x) or r == x\n",
-			"use std.time\nimpl pick(take f: fn(int) -> int, x: int) -> int:\n    return f(x) if time.now().seconds % 2 == 0 else x\n", "effect", "something else each time"},
+			"use std::time\nimpl pick(take f: fn(int) -> int, x: int) -> int:\n    return f(x) if time.now().seconds % 2 == 0 else x\n", "effect", "something else each time"},
 	} {
 		spec := c.spec + law
 		if c.name == "one that keeps a function" {
@@ -523,14 +523,14 @@ func TestPromisesOfGenericImpls(t *testing.T) {
 // The search for a type that implements an interface goes over those of the language
 // itself too, which are no data types: the kernel then refused every proof.
 func TestInterfaceOfALibraryAsAField(t *testing.T) {
-	r := check(t, map[string]string{"spec.sa": `use std.io.fs
-use std.os
+	r := check(t, map[string]string{"spec.sa": `use std::io::fs
+use std::os
 
 type Site(files: fs.Tree)
 
 type Kind = One | Two(n: int) | Three
 
-fn folder(path: Bytes) -> os.Folder:
+fn folder(path: bytes) -> os.Folder:
     return os.Folder(path)
 
 law onlyOne(k: Kind):

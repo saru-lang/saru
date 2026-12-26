@@ -7,13 +7,13 @@ import (
 	"testing"
 )
 
-const recordViewSpec = `type Tree = Leaf(n: int) | Fork(name: Bytes, kids: List[Tree])
-type Pair[T](key: Bytes, value: T)
+const recordViewSpec = `type Tree = Leaf(n: int) | Fork(name: bytes, kids: List[Tree])
+type Pair[T](key: bytes, value: T)
 
-fn f(s: Bytes) -> Bytes:
+fn f(s: bytes) -> bytes:
     ensure true
 
-fn named(t: Tree, name: Bytes) -> Option[Tree]:
+fn named(t: Tree, name: bytes) -> Option[Tree]:
     ensure result is None or (t is Fork and result.value in t.kids)
 
 fn first(t: Tree) -> Tree:
@@ -22,11 +22,11 @@ fn first(t: Tree) -> Tree:
 fn depth(t: Tree) -> int:
     ensure result >= 0
 
-fn found[T](ps: List[Pair[T]], key: Bytes) -> Option[T]:
+fn found[T](ps: List[Pair[T]], key: bytes) -> Option[T]:
     ensure result is None or any(p.key == key and p.value == result.value for p in ps)
 `
 
-const recordViews = `impl named(t: Tree, name: Bytes) -> Option[view Tree] from t:
+const recordViews = `impl named(t: Tree, name: bytes) -> Option[view Tree] from t:
     match t:
         case Fork(_, kids):
             for i in range(len(kids)):
@@ -55,13 +55,13 @@ impl depth(t: Tree) -> int:
         return 1
     return 2
 
-impl found[T](ps: List[Pair[T]], key: Bytes) -> Option[view T] from ps:
+impl found[T](ps: List[Pair[T]], key: bytes) -> Option[view T] from ps:
     for i in range(len(ps)):
         if ps[i].key == key:
             return Some(ps[i].value)
     return None
 
-fn shown(mut out: Bytes, t: Tree):
+fn shown(mut out: bytes, t: Tree):
     ensure true
     match t:
         case Fork(name, _):
@@ -70,8 +70,8 @@ fn shown(mut out: Bytes, t: Tree):
             if 0 <= n <= 9:
                 out.push('0' + n)
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     t = Fork("top", [Leaf(3), Fork(s.clone(), [Leaf(1)]), Fork("c", [])])
     match named(t, s):
         case Some(kid):
@@ -141,12 +141,12 @@ func TestViewsOfRecordsEnd(t *testing.T) {
 		{"t = Fork(\"x\", [Leaf(1)])\n    mut kid = first(t)\n    kid = Fork(\"y\", [])\n    if kid is Leaf:\n        return []", "expected view"},
 		{"mut t = Box(\"x\", 1)\n    mut b: view Box = t\n    b.n = 5\n    if b.n == 5:\n        return []", "only for reading"},
 	} {
-		r := check(t, map[string]string{"spec.sa": recordViewSpec + "\ntype Box(key: Bytes, n: int)\n", "a.sa": head + "impl f(s: Bytes) -> Bytes:\n    " + x.code + "\n    return []\n"})
+		r := check(t, map[string]string{"spec.sa": recordViewSpec + "\ntype Box(key: bytes, n: int)\n", "a.sa": head + "impl f(s: bytes) -> bytes:\n    " + x.code + "\n    return []\n"})
 		if len(r.Diagnostics) == 0 || !strings.Contains(r.Diagnostics[0].Message, x.says) {
 			t.Errorf("%s\ngives %v", x.code, r.Diagnostics)
 		}
 	}
-	r := check(t, map[string]string{"spec.sa": "type Box(key: Bytes, n: int)\n\nfn g(s: Bytes) -> Box:\n    ensure true\n", "a.sa": "impl g(s: Bytes) -> view Box from s:\n    b = Box(s.clone(), 1)\n    return b\n"})
+	r := check(t, map[string]string{"spec.sa": "type Box(key: bytes, n: int)\n\nfn g(s: bytes) -> Box:\n    ensure true\n", "a.sa": "impl g(s: bytes) -> view Box from s:\n    b = Box(s.clone(), 1)\n    return b\n"})
 	if len(r.Diagnostics) == 0 || !strings.Contains(r.Diagnostics[0].Message, "freed here") {
 		t.Error(r.Diagnostics)
 	}

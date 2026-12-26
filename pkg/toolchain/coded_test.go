@@ -8,15 +8,15 @@ import (
 // Types that say no more than that they implement json.Coded. The law that they come
 // back is one of the claims.
 func TestTypesGoToJSONAndBack(t *testing.T) {
-	const use = "use std.encoding.json\n\n"
+	const use = "use std::encoding::json\n\n"
 	for name, code := range map[string]string{
-		"record":    `type R(a: int, b: bool, c: float, d: Bytes, e as "an e": Bytes) implements json.Coded`,
-		"choice":    `type C = Cash | Card(number: int, holder as "card_holder": Bytes) | Both(a: C, b: Option[C]) implements json.Coded`,
+		"record":    `type R(a: int, b: bool, c: f64, d: bytes, e as "an e": bytes) implements json.Coded`,
+		"choice":    `type C = Cash | Card(number: int, holder as "card_holder": bytes) | Both(a: C, b: Option[C]) implements json.Coded`,
 		"empty":     `type E() implements json.Coded`,
 		"narrow":    `type N(a: u8, b: u16, c: List[u32], d: Option[u8]) implements json.Coded`,
 		"lists":     `type L(a: List[List[int]], b: List[Option[int]], c: Option[List[bool]], d: List[json.Value]) implements json.Coded`,
-		"tree":      `type T(label: Bytes, below: List[T]) implements json.Coded`,
-		"two trees": "type A(items: List[B]) implements json.Coded\n\ntype B = Word(s: Bytes) | Inner(a: A) | Maybe(a: Option[A]) implements json.Coded",
+		"tree":      `type T(label: bytes, below: List[T]) implements json.Coded`,
+		"two trees": "type A(items: List[B]) implements json.Coded\n\ntype B = Word(s: bytes) | Inner(a: A) | Maybe(a: Option[A]) implements json.Coded",
 		"generic": `type Page[T: json.Coded](items: List[T], next: Option[T], one: T, more: List[Option[T]]) implements json.Coded
 
 type Item(n: int) implements json.Coded
@@ -25,13 +25,13 @@ type All(page: Page[Item]) implements json.Coded`,
 		"invariant": `type I(xs: List[int], most: int) implements json.Coded:
     invariant all(self.xs[i] < self.xs[i + 1] for i in range(len(self.xs) - 1))
     invariant len(self.xs) < self.most`,
-		"names of its own": `type P(x: int, v: int, items: List[int], why: Bytes, name: Option[int]) implements json.Coded
+		"names of its own": `type P(x: int, v: int, items: List[int], why: bytes, name: Option[int]) implements json.Coded
 
-type Q = One(v: int, c: int, name: Bytes, why: int, parts: List[int]) | Two(name: Option[int]) implements json.Coded
+type Q = One(v: int, c: int, name: bytes, why: int, parts: List[int]) | Two(name: Option[int]) implements json.Coded
 
 fn items(v: int) -> int:
     return v`,
-		"methods of its own": `use std.encoding
+		"methods of its own": `use std::encoding
 
 type Port(n: int) implements json.Coded:
     fn toJson(self) -> json.Value:
@@ -62,7 +62,7 @@ type Server(port: Port, other: Option[Port]) implements json.Coded`,
 			"spec.sa": use + `type Config(port: int, back: List[int], other: Option[int], server: Server) implements json.Coded:
     invariant self.port > 0
 
-type Server(host: Bytes) implements json.Coded
+type Server(host: bytes) implements json.Coded
 `,
 			"a.sa": `impl Config:
     port: u16
@@ -74,7 +74,7 @@ type Server(host: Bytes) implements json.Coded
 	})
 	t.Run("law", func(t *testing.T) {
 		accepted(t, map[string]string{
-			"spec.sa": use + `type Config(host: Bytes, port: int) implements json.Coded
+			"spec.sa": use + `type Config(host: bytes, port: int) implements json.Coded
 
 law keeps(c: Config):
     require c.keepsJson() and json.isSound(c.toJson(), json.deepest)
@@ -87,33 +87,33 @@ law keeps(c: Config):
 
 func TestOtherFormatsUseTheSame(t *testing.T) {
 	for name, code := range map[string]string{
-		"xml": `use std.encoding.xml
+		"xml": `use std::encoding::xml
 
-type A(n: int, xs: List[A], c: C, o: Option[float]) implements xml.Coded
+type A(n: int, xs: List[A], c: C, o: Option[f64]) implements xml.Coded
 
-type C = Red | Mixed(r: u8, name: Bytes) implements xml.Coded`,
-		"rows": `use std.database.sql
+type C = Red | Mixed(r: u8, name: bytes) implements xml.Coded`,
+		"rows": `use std::database::sql
 
 type Color = Red | Green as "green" implements sql.Cell
 
-type User(id: int, mail as "e_mail": Option[Bytes], color: Color, other: Option[Color], score: float, on: bool) implements sql.Coded`,
-		"options": `use std.flag
+type User(id: int, mail as "e_mail": Option[bytes], color: Color, other: Option[Color], score: f64, on: bool) implements sql.Coded`,
+		"options": `use std::flag
 
 type Level = Low | High implements flag.Word
 
-type Options(count: u16, name as "for": Option[Bytes], quiet: bool, level: Level, rate: float) implements flag.Coded`,
-		"all at once": `use std.database.sql
-use std.encoding.json
-use std.encoding.xml
-use std.flag
-use std.fmt
+type Options(count: u16, name as "for": Option[bytes], quiet: bool, level: Level, rate: f64) implements flag.Coded`,
+		"all at once": `use std::database::sql
+use std::encoding::json
+use std::encoding::xml
+use std::flag
+use std::fmt
 
-type A(n: int, s: Option[Bytes]) implements json.Coded, xml.Coded, sql.Coded, flag.Coded, fmt.Shown`,
-		"a format of a package": `type Line(text: Bytes):
+type A(n: int, s: Option[bytes]) implements json.Coded, xml.Coded, sql.Coded, flag.Coded, fmt.Shown`,
+		"a format of a package": `type Line(text: bytes):
     fn ofBool(b: bool) -> Line:
         return Line("+") if b else Line("-")
 
-    fn ofRecord(names: List[Bytes], parts: List[Option[Line]]) -> Line:
+    fn ofRecord(names: List[bytes], parts: List[Option[Line]]) -> Line:
         return Line("") if len(parts) == 0 or parts[0] is None else parts[0].value
 
 impl Line:
@@ -122,7 +122,7 @@ impl Line:
             return Line("+")
         return Line("-")
 
-    impl ofRecord(names: List[Bytes], parts: List[Option[Line]]) -> Line:
+    impl ofRecord(names: List[bytes], parts: List[Option[Line]]) -> Line:
         if len(parts) > 0:
             match parts[0]:
                 case Some(first): return Line(first.text.clone())
@@ -143,7 +143,7 @@ fn on(s: Set) -> bool:
 }
 
 func TestTypesThatAFormatCannotHold(t *testing.T) {
-	const use = "use std.encoding.json\n\n"
+	const use = "use std::encoding::json\n\n"
 	refusals(t, []refusal{
 		{"its field x is a u64", use + "type A(x: u64) implements json.Coded\n"},
 		{"its field x is an Option of an Option", use + "type A(x: Option[Option[int]]) implements json.Coded\n"},
@@ -151,52 +151,52 @@ func TestTypesThatAFormatCannotHold(t *testing.T) {
 		{`its cases X and Y have the same name "X" outside of the program`, use + "type A = X | Y as \"X\" implements json.Coded\n"},
 		{"its field x is of any type, so write T: json.Coded", use + "type A[T](x: T) implements json.Coded\n"},
 		{"its field b is a B, which does not implement json.Coded", use + "type A(b: B) implements json.Coded\n\ntype B(n: int)\n"},
-		{"its field at is a time.Date, which does not implement json.Coded", "use std.encoding.json\nuse std.time\n\ntype A(at: time.Date) implements json.Coded\n"},
+		{"its field at is a time.Date, which does not implement json.Coded", "use std::encoding::json\nuse std::time\n\ntype A(at: time.Date) implements json.Coded\n"},
 		{"its invariant speaks of more than the fields of self", use + "type A(n: int) implements json.Coded:\n    invariant self.good()\n\n    fn good(self) -> bool:\n        return self.n > 0\n"},
 		{"Port implements Coded, so it needs fn ofJson", use + "type Port(n: int) implements json.Coded:\n    fn toJson(self) -> json.Value:\n        return json.Value.ofInt(self.n)\n"},
-		{"its field tags has a list, and Value cannot hold those, because it has no ofList", "use std.database.sql\n\ntype A(tags: List[int]) implements sql.Coded\n"},
-		{"its field b is a B, which does not implement sql.Cell", "use std.database.sql\n\ntype A(b: B) implements sql.Coded\n\ntype B(x: int) implements sql.Coded\n"},
-		{"its case Y has fields, and Setting can hold only cases without them", "use std.flag\n\ntype A = X | Y(n: int) implements flag.Word\n"},
+		{"its field tags has a list, and Value cannot hold those, because it has no ofList", "use std::database::sql\n\ntype A(tags: List[int]) implements sql.Coded\n"},
+		{"its field b is a B, which does not implement sql.Cell", "use std::database::sql\n\ntype A(b: B) implements sql.Coded\n\ntype B(x: int) implements sql.Coded\n"},
+		{"its case Y has fields, and Setting can hold only cases without them", "use std::flag\n\ntype A = X | Y(n: int) implements flag.Word\n"},
 	})
 }
 
-const codedRun = "fn run(n: int) -> Bytes:\n    ensure true\n"
+const codedRun = "fn run(n: int) -> bytes:\n    ensure true\n"
 
 // The compiler knows a format only by its methods, so that of a package is as good as
 // one of the library. In this one the parts of a record are no records.
 func TestAFormatOfAPackage(t *testing.T) {
 	files := map[string]string{
-		"rows/spec.sa": `use std.encoding
+		"rows/spec.sa": `use std::encoding
 
-pub type Cell = Blank | Whole(n: int) | Words(s: Bytes):
+pub type Cell = Blank | Whole(n: int) | Words(s: bytes):
     fn ofInt(n: int) -> Cell:
         return Whole(n)
 
     fn asInt(self) -> Option[int]:
         return Some(self.n) if self is Whole else None
 
-    fn ofBytes(s: Bytes) -> Cell:
+    fn ofBytes(s: bytes) -> Cell:
         return Words(s)
 
-    fn asBytes(self) -> Option[Bytes]:
+    fn asBytes(self) -> Option[bytes]:
         return Some(self.s) if self is Words else None
 
     fn isNone(self) -> bool:
         return self is Blank
 
 pub type Row(parts: List[encoding.Part[Cell]]):
-    fn ofRecord(names: List[Bytes], parts: List[Option[Cell]]) -> Row:
+    fn ofRecord(names: List[bytes], parts: List[Option[Cell]]) -> Row:
         require len(parts) == len(names)
         return Row(encoding.join(names, parts))
 
     fn isRecord(self) -> bool:
         return true
 
-    fn part(self, name: Bytes) -> Result[Option[Cell], encoding.Reason]:
+    fn part(self, name: bytes) -> Result[Option[Cell], encoding.Reason]:
         ensure result is Err or result.value is None or size(result.value.value) < size(self)
         return encoding.find(self.parts, name)
 
-pub law partsAreBack(names: List[Bytes], parts: List[Option[Cell]]) for Row.ofRecord:
+pub law partsAreBack(names: List[bytes], parts: List[Option[Cell]]) for Row.ofRecord:
     require encoding.areApart(names) and len(parts) == len(names)
     ensure all(Row.ofRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names)))
 
@@ -209,7 +209,7 @@ pub interface Coded by Row:
         require self.keepsRow()
         ensure Self.ofRow(self.toRow()) == Ok(self)
 `,
-		"rows/rows.sa": `use std.encoding
+		"rows/rows.sa": `use std::encoding
 
 impl Cell:
     pub impl ofInt(n: int) -> Cell:
@@ -220,10 +220,10 @@ impl Cell:
             case Whole(n): return Some(n)
             case _: return None
 
-    pub impl ofBytes(take s: Bytes) -> Cell:
+    pub impl ofBytes(take s: bytes) -> Cell:
         return Words(s)
 
-    pub impl asBytes(self) -> Option[view Bytes]:
+    pub impl asBytes(self) -> Option[view bytes]:
         match self:
             case Words(s): return Some(s)
             case _: return None
@@ -232,21 +232,21 @@ impl Cell:
         return self is Blank
 
 impl Row:
-    pub impl ofRecord(names: List[Bytes], take parts: List[Option[Cell]]) -> Row:
+    pub impl ofRecord(names: List[bytes], take parts: List[Option[Cell]]) -> Row:
         return Row(encoding.join(names, parts))
 
     pub impl isRecord(self) -> bool:
         return true
 
-    pub impl part(self, name: Bytes) -> Result[Option[view Cell], encoding.Reason] from self:
+    pub impl part(self, name: bytes) -> Result[Option[view Cell], encoding.Reason] from self:
         return encoding.find(self.parts, name)
 
-proof partsAreBack(names: List[Bytes], parts: List[Option[Cell]]):
+proof partsAreBack(names: List[bytes], parts: List[Option[Cell]]):
     encoding.isFound(names, parts)
     assert all(Row.ofRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names))):
         assert encoding.find(encoding.join(names, parts), names[i]) == Ok(parts[i])
 `,
-		"a.sa": "use rows\n\ntype User(id: int, mail: Option[Bytes], age: u8) implements rows.Coded\n",
+		"a.sa": "use rows\n\ntype User(id: int, mail: Option[bytes], age: u8) implements rows.Coded\n",
 	}
 	accepted(t, files)
 	for field, says := range map[string]string{
@@ -260,17 +260,17 @@ proof partsAreBack(names: List[Bytes], parts: List[Option[Cell]]):
 
 // What comes of a text, and at which place of it the fault is that is told.
 func TestJSONOfATypeRuns(t *testing.T) {
-	runsAlike(t, codedRun, `use std.encoding.json
+	runsAlike(t, codedRun, `use std::encoding::json
 
-type Server(host: Bytes, port: int) implements json.Coded:
+type Server(host: bytes, port: int) implements json.Coded:
     invariant 0 < self.port < 65536
 
-type Mode = Plain | Secure(cert as "cert_file": Bytes, strict: Option[bool]) implements json.Coded
+type Mode = Plain | Secure(cert as "cert_file": bytes, strict: Option[bool]) implements json.Coded
 
-type Config(servers: List[Server], most as "max_size": u16, note: Option[Bytes], mode: Mode, extra: Option[json.Value], load: float) implements json.Coded
+type Config(servers: List[Server], most as "max_size": u16, note: Option[bytes], mode: Mode, extra: Option[json.Value], load: f64) implements json.Coded
 
-impl run(n: int) -> Bytes:
-    mut out: Bytes = []
+impl run(n: int) -> bytes:
+    mut out: bytes = []
     for text in [
             "{\"servers\": [{\"host\": \"a\", \"port\": 80}], \"max_size\": 7, \"mode\": \"Plain\", \"other\": [1], \"load\": 0.1, \"note\": null}",
             "{\"servers\": [], \"max_size\": 7, \"mode\": {\"Secure\": {\"cert_file\": \"\\u00e9\", \"strict\": true}}, \"extra\": {\"a\": [1, 2.50]}, \"note\": \"hi\", \"load\": 1e3}",
@@ -306,17 +306,17 @@ no JSON`)
 }
 
 func TestXMLOfATypeRuns(t *testing.T) {
-	runsAlike(t, codedRun, `use std.encoding.xml
+	runsAlike(t, codedRun, `use std::encoding::xml
 
-type Server(host: Bytes, port: u16) implements xml.Coded:
+type Server(host: bytes, port: u16) implements xml.Coded:
     invariant 0 < self.port
 
-type Mode = Plain | Secure(cert: Bytes) implements xml.Coded
+type Mode = Plain | Secure(cert: bytes) implements xml.Coded
 
-type Config(servers: List[Server], note: Option[Bytes], mode: Mode, load: float) implements xml.Coded
+type Config(servers: List[Server], note: Option[bytes], mode: Mode, load: f64) implements xml.Coded
 
-impl run(n: int) -> Bytes:
-    mut out: Bytes = []
+impl run(n: int) -> bytes:
+    mut out: bytes = []
     for text in [
             "<?xml version=\"1.0\"?><c><servers><item host=\"a\" port=\"80\"/>\n <item><host>b</host><port>1</port></item></servers><mode>Plain</mode><load>1.5</load></c>",
             "<c><servers><item host=\"a\" port=\"80\"/>\n <item><host>b</host><port>x</port></item></servers></c>",
@@ -343,17 +343,17 @@ no XML`)
 }
 
 func TestOptionsOfATypeRun(t *testing.T) {
-	runsAlike(t, codedRun, `use std.flag
-use std.fmt
+	runsAlike(t, codedRun, `use std::flag
+use std::fmt
 
 type Level = Low | High as "high" implements flag.Word, fmt.Shown
 
-type Options(count: int, name as "for": Option[Bytes], quiet: bool, level: Level) implements flag.Coded, fmt.Shown
+type Options(count: int, name as "for": Option[bytes], quiet: bool, level: Level) implements flag.Coded, fmt.Shown
 
-impl run(n: int) -> Bytes:
-    mut out: Bytes = []
+impl run(n: int) -> bytes:
+    mut out: bytes = []
     usual = Options(3, None, false, Low)
-    lines: List[List[Bytes]] = [
+    lines: List[List[bytes]] = [
         [],
         ["-count=5", "--for", "x", "-quiet", "rest", "-count=6"],
         ["-count=x"],
@@ -365,7 +365,7 @@ impl run(n: int) -> Bytes:
         match flag.typed(usual, args):
             case Ok(o): out.append(f"{fmt.show(o.value)} {len(o.rest)}\n")
             case Err(why): out.append(f"{flag.shown(why)}\n")
-    about: List[Bytes] = ["how often", "for whom", "say less", "how loud"]
+    about: List[bytes] = ["how often", "for whom", "say less", "how loud"]
     out.append(flag.help(usual, about))
     return out
 `, `Options(count: 3, for: None, quiet: false, level: Low) 0
@@ -381,18 +381,18 @@ there is no option -foo
 }
 
 func TestRowsOfATypeRun(t *testing.T) {
-	runsAlike(t, codedRun, `use std.database.sql
-use std.database.sql.driver
-use std.encoding
-use std.fmt
+	runsAlike(t, codedRun, `use std::database::sql
+use std::database::sql::driver
+use std::encoding
+use std::fmt
 
 type Color = Red | Green as "green" implements sql.Cell, fmt.Shown
 
-type User(id: int, mail as "e_mail": Option[Bytes], color: Color, on: bool) implements sql.Coded, fmt.Shown
+type User(id: int, mail as "e_mail": Option[bytes], color: Color, on: bool) implements sql.Coded, fmt.Shown
 
-impl run(n: int) -> Bytes:
-    mut out: Bytes = []
-    names: List[Bytes] = ["on", "id", "color", "e_mail", "more"]
+impl run(n: int) -> bytes:
+    mut out: bytes = []
+    names: List[bytes] = ["on", "id", "color", "e_mail", "more"]
     for row in [
             [driver.Integer(1), driver.Integer(5), driver.Text("green"), driver.Null, driver.Null],
             [driver.Bool(false), driver.Integer(6), driver.Text("Red"), driver.Text("x"), driver.Null],
@@ -413,16 +413,16 @@ color has no case Blue`)
 // The answer of the database has a column with the name of the command, and as many rows
 // as the command has values.
 func TestRecordsComeFromADatabase(t *testing.T) {
-	runsAlike(t, codedRun+"\nfn f(s: Bytes) -> Bytes:\n    ensure true\n", fakeDriver+`
-use std.encoding
+	runsAlike(t, codedRun+"\nfn f(s: bytes) -> bytes:\n    ensure true\n", fakeDriver+`
+use std::encoding
 
 type One(n: int) implements sql.Coded
 
-fn said(mut s: sql.Session[Fake], command: Bytes, most: int) -> Bytes:
+fn said(mut s: sql.Session[Fake], command: bytes, most: int) -> bytes:
     ensure true
     match sql.records[Fake, One](mut s, command, [driver.Null, driver.Null, driver.Null], most):
         case Ok(found):
-            mut out: Bytes = []
+            mut out: bytes = []
             for x in found:
                 out.append(f"{x.n} ")
             return out
@@ -431,7 +431,7 @@ fn said(mut s: sql.Session[Fake], command: Bytes, most: int) -> Bytes:
                 case sql.Failed(_): return "failed "
                 case sql.Unfit(what): return encoding.shown(what)
 
-impl run(n: int) -> Bytes:
+impl run(n: int) -> bytes:
     p = sql.Pool[Fake].new("here", sql.usual())
     match take p.session():
         case Err(_): return "no session"
@@ -444,17 +444,17 @@ impl run(n: int) -> Bytes:
 `, "3 2 1 / 3 2 / [0].n is missing")
 }
 
-// What is no field, but the whole, has a type of the language or of std.time.
+// What is no field, but the whole, has a type of the language or of std::time.
 func TestListsAndNumbersAreJSONByThemselves(t *testing.T) {
 	t.Parallel()
-	runsAlike(t, codedRun, `use std.encoding.json
-use std.time
+	runsAlike(t, codedRun, `use std::encoding::json
+use std::time
 
-type Server(host: Bytes, port: int) implements json.Coded
+type Server(host: bytes, port: int) implements json.Coded
 
 type Page[T: json.Coded](items: List[T], next: Option[T]) implements json.Coded
 
-fn again[T: json.Coded](mut out: Bytes, text: Bytes):
+fn again[T: json.Coded](mut out: bytes, text: bytes):
     match json.decode[T](text):
         case Ok(x):
             if x.hasJson():
@@ -462,35 +462,35 @@ fn again[T: json.Coded](mut out: Bytes, text: Bytes):
         case Err(why): out.append(json.shown(why))
     out.push('\n')
 
-fn whole[T: json.Coded](mut out: Bytes, xs: List[T]):
+fn whole[T: json.Coded](mut out: bytes, xs: List[T]):
     if xs.hasJson():
         out.append(json.encode(xs))
 
-impl run(n: int) -> Bytes:
-    mut out: Bytes = []
+impl run(n: int) -> bytes:
+    mut out: bytes = []
     again[List[Server]](mut out, "[{\"port\": 80, \"host\": \"a\"}, {\"host\": \"b\", \"port\": 81}]")
     again[List[Server]](mut out, "[{\"port\": 80, \"host\": \"a\"}, {\"host\": \"b\"}]")
     again[List[Server]](mut out, "[]")
     again[List[Server]](mut out, "{}")
-    again[List[List[Bytes]]](mut out, "[[\"x\"], [], [\"y\", 1]]")
+    again[List[List[bytes]]](mut out, "[[\"x\"], [], [\"y\", 1]]")
     again[int](mut out, " 42 ")
     again[int](mut out, "9223372036854775808")
     again[bool](mut out, "true")
-    again[float](mut out, "2.5e0")
-    again[Bytes](mut out, "\"\\u00e9\"")
+    again[f64](mut out, "2.5e0")
+    again[bytes](mut out, "\"\\u00e9\"")
     again[List[Option[bool]]](mut out, "[null, false]")
     again[Option[int]](mut out, "null")
     again[time.Time](mut out, "\"2026-12-23T19:04:05Z\"")
     again[time.Duration](mut out, "\"90s\"")
     again[time.Duration](mut out, "\"soon\"")
     again[Page[int]](mut out, "{\"items\": [1, 2]}")
-    again[List[Page[Bytes]]](mut out, "[{\"items\": [\"a\"], \"next\": \"b\"}]")
+    again[List[Page[bytes]]](mut out, "[{\"items\": [\"a\"], \"next\": \"b\"}]")
     again[List[int]](mut out, "[1, 2]")
     again[List[int]](mut out, "\"ab\"")
-    again[Bytes](mut out, "[1, 2]")
+    again[bytes](mut out, "[1, 2]")
     again[Option[List[List[int]]]](mut out, "[[1], []]")
     whole[int](mut out, [97, 98])
-    whole[Bytes](mut out, ["ab"])
+    whole[bytes](mut out, ["ab"])
     out.append(json.encode([Server("c", n)]))
     odd = [0.5, 0.0 / 0.0]
     out.append("bad" if odd.hasJson() else " no JSON")
@@ -521,16 +521,16 @@ at 0: it is not a text
 
 func TestListsAndNumbersComeBackFromJSON(t *testing.T) {
 	t.Parallel()
-	for _, of := range []string{"List[Server]", "List[Bytes]", "int", "bool", "float", "Bytes", "Option[int]", "List[int]", "Option[List[List[int]]]", "time.Time", "time.Duration", "List[Option[Page[int]]]"} {
+	for _, of := range []string{"List[Server]", "List[bytes]", "int", "bool", "f64", "bytes", "Option[int]", "List[int]", "Option[List[List[int]]]", "time.Time", "time.Duration", "List[Option[Page[int]]]"} {
 		t.Run(of, func(t *testing.T) {
 			t.Parallel()
-			head := "use std.encoding.json\n"
+			head := "use std::encoding::json\n"
 			if strings.Contains(of, "time.") {
-				head += "use std.time\n"
+				head += "use std::time\n"
 			}
 			accepted(t, map[string]string{
 				"spec.sa": head + `
-type Server(host: Bytes, port: int) implements json.Coded
+type Server(host: bytes, port: int) implements json.Coded
 
 type Page[T: json.Coded](items: List[T]) implements json.Coded
 
@@ -544,30 +544,30 @@ law keeps(x: ` + of + `):
 	}
 }
 
-// The kernel has one sort for a Bytes and a List[int]. A method of a List[T] that
-// were used for a Bytes would be another one than code runs.
+// The kernel has one sort for bytes and a List[int]. A method of a List[T] that
+// were used for bytes would be another one than code runs.
 func TestListsThatHaveNoMethodsOfTheirOwn(t *testing.T) {
 	t.Parallel()
-	const use = "use std.encoding.json\n\n"
+	const use = "use std::encoding::json\n\n"
 	runs := func(of string) string {
-		return use + "type Other(n: int)\n\nfn f(s: Bytes) -> bool:\n    mut n = false\n    match json.decode[" + of + "](s):\n        case Ok(_): n = true\n        case Err(_): n = false\n    return n\n"
+		return use + "type Other(n: int)\n\nfn f(s: bytes) -> bool:\n    mut n = false\n    match json.decode[" + of + "](s):\n        case Ok(_): n = true\n        case Err(_): n = false\n    return n\n"
 	}
 	refusals(t, []refusal{
 		{"a.sa:7:15: type: u16 does not implement Coded", runs("Option[List[u16]]")},
 		{"u8 does not implement Coded", runs("u8")},
 		{"u16 does not implement Coded", runs("u16")},
 		{"a.sa:7:15: type: Other does not implement Coded", runs("List[Other]")},
-		{"only the standard library gives List methods", "interface Named:\n    fn name(self) -> Bytes\n\nimpl List[T] implements Named:\n    impl name(self) -> Bytes:\n        return \"\"\n"},
+		{"only the standard library gives List methods", "interface Named:\n    fn name(self) -> bytes\n\nimpl List[T] implements Named:\n    impl name(self) -> bytes:\n        return \"\"\n"},
 	})
 }
 
-// What is proved of a List[T] for every T must not come to be said of a Bytes, in
+// What is proved of a List[T] for every T must not come to be said of bytes, in
 // whichever way it gets there.
 func TestAClaimOfAnyListIsNoneOfAText(t *testing.T) {
 	t.Parallel()
-	const head = `use std.encoding.json
+	const head = `use std::encoding::json
 
-type Raw = Bytes
+type Raw = bytes
 
 type Numbers = List[int]
 
@@ -600,19 +600,19 @@ lemma isPair[T: json.Coded](x: Pair[T]):
     pass
 `
 	}
-	const elements = "a Bytes stands for a list here, and its elements do not implement Coded"
+	const elements = "bytes stand for a list here, and their elements do not implement Coded"
 	for name, c := range map[string]struct{ params, body, says string }{
-		"a text":           {"s: Bytes", "isArray(s)", elements},
+		"a text":           {"s: bytes", "isArray(s)", elements},
 		"another name":     {"s: Raw", "isArray(s)", elements},
-		"a part":           {"s: Bytes", "isArray(s[1:])", elements},
-		"its elements":     {"s: Bytes", "isArray([c for c in s])", elements},
-		"in a list":        {"s: List[Bytes]", "areArrays(s)", elements},
-		"in an Option":     {"s: Option[Bytes]", "mayBeArray(s)", elements},
-		"in a record":      {"s: Bytes", "isBox(Box(s))", "the type T of isBox is not known here"},
-		"in another one":   {"s: Bytes", "isPair(Pair(s, None))", elements},
-		"with the type":    {"s: Bytes", "isArray[int](s)", "expected List[int], found Bytes"},
-		"a typed name":     {"s: Raw", "xs: Numbers = s\n    isArray(xs)", "expected List[int], found Bytes"},
-		"in a typed field": {"s: Bytes", "isBox[int](Box(s))", "expected"},
+		"a part":           {"s: bytes", "isArray(s[1:])", elements},
+		"its elements":     {"s: bytes", "isArray([c for c in s])", elements},
+		"in a list":        {"s: List[bytes]", "areArrays(s)", elements},
+		"in an Option":     {"s: Option[bytes]", "mayBeArray(s)", elements},
+		"in a record":      {"s: bytes", "isBox(Box(s))", "the type T of isBox is not known here"},
+		"in another one":   {"s: bytes", "isPair(Pair(s, None))", elements},
+		"with the type":    {"s: bytes", "isArray[int](s)", "expected List[int], found bytes"},
+		"a typed name":     {"s: Raw", "xs: Numbers = s\n    isArray(xs)", "expected List[int], found bytes"},
+		"in a typed field": {"s: bytes", "isBox[int](Box(s))", "expected"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -623,14 +623,14 @@ lemma isPair[T: json.Coded](x: Pair[T]):
 	}
 	t.Run("numbers", func(t *testing.T) {
 		t.Parallel()
-		accepted(t, map[string]string{"a.sa": proof("s: Bytes, xs: Numbers, ys: List[Numbers]", `isArray(xs)
+		accepted(t, map[string]string{"a.sa": proof("s: bytes, xs: Numbers, ys: List[Numbers]", `isArray(xs)
     areArrays(ys)
     isBox(Box(xs))
     isPair(Pair(xs, Some(xs)))
     isArray([1, 2])
     same: List[int] = [c for c in s]
     isArray(same)
-    back: Bytes = [x for x in same]
+    back: bytes = [x for x in same]
     assert back == s and same.toJson() is json.Array and s.toJson() is json.Text`)})
 	})
 }
@@ -639,52 +639,52 @@ func TestPromisesTellTextsFromListsOfNumbers(t *testing.T) {
 	t.Parallel()
 	const mixed = "[x for x in ...] makes one of the other"
 	refusals(t, []refusal{
-		{"a.sa:2:17: type: expected Bytes, found List[int]; " + mixed, "lemma f(s: Bytes, xs: List[int]):\n    ensure s == xs\n    pass\n"},
-		{"expected List[int], found Bytes; " + mixed, "lemma f(s: Bytes, xs: List[int]):\n    ensure len(xs + s) >= 0\n    pass\n"},
-		{"expected List[int], found Bytes; " + mixed, "fn g(xs: List[int]) -> int:\n    return len(xs)\n\nlemma f(s: Bytes):\n    ensure g(s) == 0\n    pass\n"},
-		{"expected Option[Bytes], found Option[List[int]]", "lemma f(s: Option[Bytes], xs: Option[List[int]]):\n    ensure s == xs\n    pass\n"},
+		{"a.sa:2:17: type: expected bytes, found List[int]; " + mixed, "lemma f(s: bytes, xs: List[int]):\n    ensure s == xs\n    pass\n"},
+		{"expected List[int], found bytes; " + mixed, "lemma f(s: bytes, xs: List[int]):\n    ensure len(xs + s) >= 0\n    pass\n"},
+		{"expected List[int], found bytes; " + mixed, "fn g(xs: List[int]) -> int:\n    return len(xs)\n\nlemma f(s: bytes):\n    ensure g(s) == 0\n    pass\n"},
+		{"expected Option[bytes], found Option[List[int]]", "lemma f(s: Option[bytes], xs: Option[List[int]]):\n    ensure s == xs\n    pass\n"},
 	})
 	for name, says := range map[string]string{
-		"xs: List[int]) -> int:\n    return len(xs)|xs: Bytes) -> int:\n    return len(xs)":    "parameter xs stands for Bytes, its spec says List[int]",
-		"xs: Bytes) -> List[int]:\n    return []|xs: Bytes) -> Bytes:\n    return xs.clone()":  "f gives Bytes, its spec says List[int]",
-		"xs: List[int]) -> int:\n    return len(xs)|xs: List[u8]) -> int:\n    return len(xs)": "parameter xs stands for Bytes, its spec says List[int]",
+		"xs: List[int]) -> int:\n    return len(xs)|xs: bytes) -> int:\n    return len(xs)":    "parameter xs stands for bytes, its spec says List[int]",
+		"xs: bytes) -> List[int]:\n    return []|xs: bytes) -> bytes:\n    return xs.clone()":  "f gives bytes, its spec says List[int]",
+		"xs: List[int]) -> int:\n    return len(xs)|xs: List[u8]) -> int:\n    return len(xs)": "parameter xs stands for bytes, its spec says List[int]",
 	} {
 		promise, code, _ := strings.Cut(name, "|")
 		refusedFor(t, map[string]string{"spec.sa": "fn f(" + promise + "\n", "a.sa": "impl f(" + code + "\n"}, "signature", says)
 	}
 	accepted(t, map[string]string{
-		"spec.sa": `fn numbers(s: Bytes) -> List[int]:
+		"spec.sa": `fn numbers(s: bytes) -> List[int]:
     return [c for c in s]
 
-fn framed(s: Bytes) -> Bytes:
-    head: Bytes = [1, 2]
+fn framed(s: bytes) -> bytes:
+    head: bytes = [1, 2]
     return head + s + [len(s) % 256]
 
 fn first[T](xs: List[T], n: int) -> List[T]:
     return xs[:n]
 
-law partsAreTexts(s: Bytes, xs: List[int]):
+law partsAreTexts(s: bytes, xs: List[int]):
     ensure first(s, 2) + "a" == s[:2] + "a" and first(xs, 1) + [1000] == xs[:1] + [1000]
     ensure [0] + s == "\0" + s and ([1] if len(s) == 0 else s) != []
     ensure numbers(s) == [c for c in s] and [c for c in numbers(s)] == s
 
-law boundsOfAText(s: Bytes):
-    head: Bytes = [0]
+law boundsOfAText(s: bytes):
+    head: bytes = [0]
     ensure len(head + s) == len(s) + 1
 `,
-		"a.sa": `impl numbers(s: Bytes) -> List[u16]:
+		"a.sa": `impl numbers(s: bytes) -> List[u16]:
     return [c for c in s]
 
-impl framed(s: Bytes) -> Bytes:
-    mut out: Bytes = [1, 2]
+impl framed(s: bytes) -> bytes:
+    mut out: bytes = [1, 2]
     out.append(s)
     out.push(len(s) % 256)
     return out
 
-proof partsAreTexts(s: Bytes, xs: List[int]):
+proof partsAreTexts(s: bytes, xs: List[int]):
     pass
 
-proof boundsOfAText(s: Bytes):
+proof boundsOfAText(s: bytes):
     pass
 `,
 	})
@@ -693,16 +693,16 @@ proof boundsOfAText(s: Bytes):
 // The list that takes the numbers of a text stores each with more room.
 func TestATextAsNumbersRuns(t *testing.T) {
 	t.Parallel()
-	runsAlike(t, codedRun, `fn wide(s: Bytes) -> List[int]:
+	runsAlike(t, codedRun, `fn wide(s: bytes) -> List[int]:
     ensure result == [c for c in s]
     return [c for c in s]
 
-fn half(s: Bytes) -> List[u16]:
+fn half(s: bytes) -> List[u16]:
     ensure len(result) <= len(s)
     return [c for c in s if c != 'b']
 
-impl run(n: int) -> Bytes:
-    mut out: Bytes = []
+impl run(n: int) -> bytes:
+    mut out: bytes = []
     for x in wide("a\xffb"):
         out.append(f"{x} ")
     for x in half("abc"):
@@ -719,34 +719,34 @@ func TestTypesOfTheElementsOfAText(t *testing.T) {
 
 type Crate[T](box: Box[T])
 
-fn head(s: Bytes) -> Option[int]:
+fn head(s: bytes) -> Option[int]:
     return Some(s[0]) if len(s) > 0 else None
 
-fn boxed(s: Bytes) -> Box[int]:
+fn boxed(s: bytes) -> Box[int]:
     ensure true
 
 fn count[T](b: Crate[T]) -> int:
     return len(b.box.items)
 
-fn run(n: int) -> Bytes:
+fn run(n: int) -> bytes:
     ensure true
-`, `impl head(s: Bytes) -> Option[u8]:
+`, `impl head(s: bytes) -> Option[u8]:
     if len(s) > 0:
         return Some(s[0])
     return None
 
-impl boxed(s: Bytes) -> Box[int]:
+impl boxed(s: bytes) -> Box[int]:
     mut xs: List[int] = []
     for c in s:
         xs.push(c)
     return Box(xs, None)
 
-fn kept(s: Bytes) -> Crate[u8]:
+fn kept(s: bytes) -> Crate[u8]:
     ensure result.box.items == s and count(result) == len(s)
     ensure result.box.last == head(s)
     return Crate(Box(s.clone(), head(s)))
 
-impl run(n: int) -> Bytes:
+impl run(n: int) -> bytes:
     k = kept("abc")
     if count(k) == 3 and k.box.items == "abc":
         return "yes"

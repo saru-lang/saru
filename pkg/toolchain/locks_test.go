@@ -7,11 +7,11 @@ import (
 )
 
 // Locks of parts of files, between two Files of one program and against SQLite.
-const locks = `use std.errors
-use std.os
-use std.os.exec
-use std.strings
-use std.time
+const locks = `use std::errors
+use std::os
+use std::os::exec
+use std::strings
+use std::time
 
 fn code(r: Result[int, errors.Problem]) -> int:
     match r:
@@ -108,7 +108,7 @@ fn handoff() -> Result[int, errors.Problem]:
         return Ok(3)
     return Ok(0)
 
-fn lockAndLeave(path: Bytes, start: int, count: int) -> Result[Void, errors.Problem]:
+fn lockAndLeave(path: bytes, start: int, count: int) -> Result[Void, errors.Problem]:
     f = try os.edit(path)
     return f.lock(start, count, os.Exclusive, time.zero)
 
@@ -137,7 +137,7 @@ fn failed(out: exec.Output) -> bool:
         case Signal(_):
             return true
 
-fn says(out: exec.Output, text: Bytes) -> bool:
+fn says(out: exec.Output, text: bytes) -> bool:
     return strings.contains(out.data, text) or strings.contains(out.problems, text)
 
 fn writerBlocks() -> Result[int, errors.Problem]:
@@ -170,7 +170,7 @@ fn sqliteBlocks() -> Result[int, errors.Problem]:
     if p.input is None or p.output is None:
         return Ok(1)
     try p.input.value.write("BEGIN EXCLUSIVE;\nSELECT 1;\n")
-    mut answer: Bytes = []
+    mut answer: bytes = []
     n = try p.output.value.read(mut answer, 100)
     if n <= 0 or not strings.contains(answer, "1"):
         return Ok(2)

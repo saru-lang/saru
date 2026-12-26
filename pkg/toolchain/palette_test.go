@@ -23,10 +23,10 @@ func TestPalettes(t *testing.T) {
 		data = append(data, c.R, c.G, c.B)
 		want = append(want, byte(color.Palette(palette.Plan9).Index(c)))
 	}
-	alike(t, `use std.image.color
-use std.image.color.palette
+	alike(t, `use std::image::color
+use std::image::color::palette
 
-fn add(mut out: Bytes, colors: List[color.Color]):
+fn add(mut out: bytes, colors: List[color.Color]):
     ensure true
     for i in range(len(colors)):
         out.push(colors[i].red & 255)
@@ -34,8 +34,8 @@ fn add(mut out: Bytes, colors: List[color.Color]):
         out.push(colors[i].blue & 255)
         out.push(colors[i].a & 255)
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     add(mut out, palette.webSafe())
     colors = palette.plan9()
     add(mut out, colors)

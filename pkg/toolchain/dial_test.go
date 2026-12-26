@@ -42,16 +42,16 @@ func fullListener(t *testing.T) int {
 
 // Who does not answer costs no more time than was given.
 func TestDialsWithin(t *testing.T) {
-	exe := program(t, `use std.errors
-use std.net
-use std.net.http
-use std.net.http.cookiejar
-use std.strconv
-use std.time
+	exe := program(t, `use std::errors
+use std::net
+use std::net::http
+use std::net::http::cookiejar
+use std::strconv
+use std::time
 impl f(port: int, ms: int, web: int) -> int:
     if ms <= 0 or ms > 60000:
         return -1
-    mut address: Bytes = "127.0.0.1:".clone()
+    mut address: bytes = "127.0.0.1:".clone()
     if web == 1:
         address = "http://127.0.0.1:".clone()
     strconv.appendInt(mut address, port)
@@ -101,10 +101,10 @@ impl f(port: int, ms: int, web: int) -> int:
 
 func TestDialsFromAnAddress(t *testing.T) {
 	t.Parallel()
-	exe := program(t, `use std.net
-use std.strings
-use std.time
-impl f(s: Bytes) -> Bytes:
+	exe := program(t, `use std::net
+use std::strings
+use std::time
+impl f(s: bytes) -> bytes:
     lines = strings.split(s, '\n')
     if len(lines) != 2:
         return "?"

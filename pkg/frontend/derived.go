@@ -725,7 +725,7 @@ func (w *deriver) fields(i int, v kept, of form) {
 	for _, f := range v.fields {
 		names = append(names, inQuotes(f.said))
 	}
-	w.put(spec, 0, "fn names%s'%d() -> List[Bytes]:", w.mark, i)
+	w.put(spec, 0, "fn names%s'%d() -> List[bytes]:", w.mark, i)
 	w.put(spec, 1, "return [%s]", strings.Join(names, ", "))
 	for j, f := range v.fields {
 		s, step := f.shape, w.field(f.said)

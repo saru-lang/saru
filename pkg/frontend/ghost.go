@@ -714,12 +714,12 @@ func numeric(e *core.Expr, whole *core.Type) *core.Type {
 	switch {
 	case t.Kind == core.Float:
 		if e.Kind == core.Mod || e.Kind == core.Div && e.Name != "/" {
-			core.Fail(e.Pos, "type", "floats have no // or %%; write / and float.floor")
+			core.Fail(e.Pos, "type", "an f64 has no // or %%; write / and f64.floor")
 		}
 	case !t.IsInt():
 		core.Fail(e.Args[0].Pos, "type", "expected a number, found %s", t)
 	case e.Name == "/":
-		core.Fail(e.Pos, "type", "/ divides floats; write // for whole numbers")
+		core.Fail(e.Pos, "type", "/ divides f64; write // for whole numbers")
 	default:
 		return whole
 	}

@@ -61,7 +61,7 @@ type Type struct {
 	// type parameter.
 	Given bool
 	// Octet marks the int that promises have for an element of a text. It is an int
-	// as any other, but a list of them is a Bytes and no List[int].
+	// as any other, but a list of them is bytes and no List[int].
 	Octet bool
 }
 
@@ -165,7 +165,7 @@ func (t *Type) IsEnd() bool { return t.Kind == Sender || t.Kind == Receiver }
 func (t *Type) IsView() bool { return t.Kind == Slice || t.Kind == Lent }
 func (t *Type) IsSeq() bool  { return t.Kind == List || t.Kind == Slice || t.Kind == Vec }
 
-// meantText is the name of a Bytes in promises.
+// meantText is the name of bytes in promises.
 const meantText = "list[u8']"
 
 // Logic returns the type's mathematical counterpart, which proofs reason about.
@@ -715,7 +715,7 @@ type Program struct {
 	Act *Type
 	// Main is what the system calls, if this is a program.
 	Main *Fn
-	// Bits is ahead of the names of the defs of std.math.bits, which say what
+	// Bits is ahead of the names of the defs of std::math::bits, which say what
 	// the operations on bits mean.
 	Bits string
 	// Coroutines is ahead of the names of the functions of the scheduler.
@@ -1078,6 +1078,10 @@ const Several = "Results'"
 // Plain gives a text with names as programs write them.
 func Plain(text string) string { return bracketed(plain.Replace(text)) }
 
+// PlainName does this for the name of a type or a function, in which the compiler
+// has words of its own for types of the language.
+func PlainName(name string) string { return shown.Replace(Plain(name)) }
+
 // bracketed writes several values and their types in round brackets, and nothing
 // ahead of these.
 func bracketed(text string) string {
@@ -1112,12 +1116,22 @@ func bracketed(text string) string {
 // Dot stands for a dot in the name of a nameless function, which is its text.
 const Dot = "·"
 
-var plain = strings.NewReplacer(Stored, "", Dot, ".", meantText, "Bytes", "u8'", "int", "vec[", "List[", "list[", "List[")
+var plain = strings.NewReplacer(Stored, "", Dot, ".", meantText, "bytes", "u8'", "int", "vec[", "List[", "list[", "List[")
 
 // Shown writes a type as programs write it, whether it is stored or meant.
-func (t *Type) Shown() string { return shown.Replace(Plain(t.String())) }
+func (t *Type) Shown() string { return PlainName(t.String()) }
 
-var shown = strings.NewReplacer("i64", "int", "bytes", "Bytes")
+// shown has the words that programs write for those of the compiler.
+var shown = words{regexp.MustCompile(`\b(i64|float)\b`), map[string]string{"i64": "int", "float": "f64"}}
+
+type words struct {
+	any *regexp.Regexp
+	by  map[string]string
+}
+
+func (w words) Replace(text string) string {
+	return w.any.ReplaceAllStringFunc(text, func(old string) string { return w.by[old] })
+}
 
 // beside writes a type in a message that has others too. One that a program
 // writes in the same way, and which is another one because a value is stored in
@@ -1141,7 +1155,7 @@ func (t *Type) beside(others []*Type) string {
 // withImpls writes a type with the word impl ahead of each name that stands
 // for how an impl stores it.
 func (t *Type) withImpls() string {
-	return shown.Replace(Plain(impls.ReplaceAllString(t.String(), "impl $1")))
+	return PlainName(impls.ReplaceAllString(t.String(), "impl $1"))
 }
 
 var impls = regexp.MustCompile(`([\pL\pN_.']+)` + Stored)

@@ -21,17 +21,17 @@ import (
 	"time"
 )
 
-const filer = `use std.crypto.tls
-use std.errors
-use std.net.http
-use std.net.http.files
-use std.net.http.routes
-use std.net.http.stream
-use std.os
-use std.time
+const filer = `use std::crypto::tls
+use std::errors
+use std::net::http
+use std::net::http::files
+use std::net::http::routes
+use std::net::http::stream
+use std::os
+use std::time
 
 # With a certificate it speaks HTTPS.
-impl f(address: Bytes, root: Bytes, certificate: Bytes, key: Bytes) -> int:
+impl f(address: bytes, root: bytes, certificate: bytes, key: bytes) -> int:
     match take pages(root):
         case Ok(site):
             return served(address, site, certificate, key)
@@ -39,7 +39,7 @@ impl f(address: Bytes, root: Bytes, certificate: Bytes, key: Bytes) -> int:
             return 2
 
 # A guard stands ahead of a part of what the rest of the table gives to all.
-fn pages(root: Bytes) -> Result[routes.Table, errors.Problem]:
+fn pages(root: bytes) -> Result[routes.Table, errors.Problem]:
     open = try files.directory(root)
     held = try files.directory(f"{root}/private")
     fresh = try os.root(root)
@@ -56,7 +56,7 @@ fn pages(root: Bytes) -> Result[routes.Table, errors.Problem]:
 fn rest(r: http.Request) -> http.Response:
     return http.Response(200, http.Plain, [], http.part(r, "path"))
 
-fn served(address: Bytes, take site: routes.Table, certificate: Bytes, key: Bytes) -> int:
+fn served(address: bytes, take site: routes.Table, certificate: bytes, key: bytes) -> int:
     match tls.identity(certificate, key):
         case Some(id):
             return 0 if stream.listenAndServeSecure(address, tls.config([id], []), site) is Ok else 1
@@ -64,7 +64,7 @@ fn served(address: Bytes, take site: routes.Table, certificate: Bytes, key: Byte
             return 0 if stream.listenAndServe(address, site) is Ok else 1
 `
 
-const filerSpec = "fn f(address: Bytes, root: Bytes, certificate: Bytes, key: Bytes) -> int:\n    ensure true\n"
+const filerSpec = "fn f(address: bytes, root: bytes, certificate: bytes, key: bytes) -> int:\n    ensure true\n"
 
 // fileOf writes a file for a test and gives its name.
 func fileOf(t *testing.T, data []byte) string {

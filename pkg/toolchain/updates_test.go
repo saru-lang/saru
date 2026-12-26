@@ -34,7 +34,7 @@ const pairs = `    n = len(ps)
 func TestManyUpdatesOfTwoElements(t *testing.T) {
 	t.Parallel()
 	for name, files := range map[string]map[string]string{
-		"in a loop":       updates("float", pairs, "ps[i]", "ps[j]", "+=", "len(ps) == n"),
+		"in a loop":       updates("f64", pairs, "ps[i]", "ps[j]", "+=", "len(ps) == n"),
 		"at given places": updates("int", "", "ps[0]", "ps[1]", "=", "ps[0].f3 == ps[1].f3"),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -55,7 +55,7 @@ func TestManyUpdatesOfTwoElements(t *testing.T) {
 // [spec: proving/names-the-claim-that-fails]
 func TestFailureAfterManyUpdates(t *testing.T) {
 	t.Parallel()
-	r := check(t, updates("float", pairs, "ps[i]", "ps[j]", "+=", "len(ps) == 3"))
+	r := check(t, updates("f64", pairs, "ps[i]", "ps[j]", "+=", "len(ps) == 3"))
 	if len(r.Diagnostics) != 1 {
 		t.Fatalf("%d claims failed: %v", len(r.Diagnostics), r.Diagnostics)
 	}

@@ -1,15 +1,15 @@
-use std.crypto.tls
-use std.encoding.hex
-use std.errors
-use std.internal.bodies
-use std.internal.h2
-use std.internal.h2serve
-use std.net
-use std.net.http
-use std.net.textproto
-use std.outside
-use std.syscall
-use std.time
+use std::crypto::tls
+use std::encoding::hex
+use std::errors
+use std::internal::bodies
+use std::internal::h2
+use std::internal::h2serve
+use std::net
+use std::net::http
+use std::net::textproto
+use std::outside
+use std::syscall
+use std::time
 
 const large = 65536  # how much is read from a connection at once
 const skipped = 262144  # how much of a body that nobody has read is thrown away
@@ -21,7 +21,7 @@ type Origin = Wire(conn: net.Stream) | Remote(line: h2serve.Line)
 # chunks, keep, bare and waits are about the request at hand.
 pub impl Talk:
     origin: Option[Origin]
-    input: Bytes
+    input: bytes
     used: int
     body: bodies.Body
     state: State
@@ -29,14 +29,14 @@ pub impl Talk:
     keep: bool  # whether the connection may serve for another request
     bare: bool  # whether no body is sent: the request is HEAD, or the status has none
     waits: bool  # whether the client still waits for goOn
-    frame: Bytes  # where a chunk is put together
+    frame: bytes  # where a chunk is put together
     limits: http.Limits
     left: Option[int]  # how much of the body is still to be written, if beginSized has said it
     ghost overH2: bool
     ghost kind: bodies.Stage
-    ghost came: Bytes
-    ghost taken: Bytes  # what of came was used
-    ghost given: Bytes
+    ghost came: bytes
+    ghost taken: bytes  # what of came was used
+    ghost given: bytes
 
     represents Talk(self.state, self.overH2, self.chunks, self.bare, self.kind, self.came, self.given)
     invariant 0 <= self.used <= len(self.input)
@@ -50,7 +50,7 @@ pub impl Talk:
             case Answering(status) | Answered(status):
                 return Some(status)
 
-    pub impl read(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+    pub impl read(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
         proof:
             given = self.given
         held = self.origin.replace(None)
@@ -174,7 +174,7 @@ pub impl Talk:
                         self.origin = Some(Wire(c))
                         return got
 
-    pub impl switch(mut self, protocol: Bytes, headers: List[textproto.Header]) -> Result[Switched, errors.Problem]:
+    pub impl switch(mut self, protocol: bytes, headers: List[textproto.Header]) -> Result[Switched, errors.Problem]:
         held = self.origin.replace(None)
         match take held:
             case None:
@@ -198,7 +198,7 @@ pub impl Talk:
             case Some(left): return left > 0 and not self.bare
             case None: return false
 
-    pub impl write(mut self, data: Bytes) -> Result[Void, errors.Problem]:
+    pub impl write(mut self, data: bytes) -> Result[Void, errors.Problem]:
         held = self.origin.replace(None)
         match take held:
             case None:
@@ -236,7 +236,7 @@ pub impl Talk:
     proof gaveNone(self):
         assert self.came + "" == self.came and self.given + "" == self.given
 
-    proof gaveMore(self, was: Talk, now: Talk, a: List[outside.Act], x: Bytes, b: List[outside.Act], y: Bytes):
+    proof gaveMore(self, was: Talk, now: Talk, a: List[outside.Act], x: bytes, b: List[outside.Act], y: bytes):
         outside.joined(a, b)
         outside.joinedBytes(a, b)
         assert was.given + x + y == was.given + (x + y)
@@ -248,7 +248,7 @@ pub impl Talk:
     proof tookNone(self):
         pass
 
-    proof tookMore(self, was: Talk, now: Talk, a: List[outside.Act], x: Bytes, b: List[outside.Act], y: Bytes):
+    proof tookMore(self, was: Talk, now: Talk, a: List[outside.Act], x: bytes, b: List[outside.Act], y: bytes):
         outside.joined(a, b)
         outside.joinedBytes(a, b)
         bodies.pieces(bodies.chunked(), outside.delivered(a), outside.delivered(b))
@@ -289,7 +289,7 @@ pub impl Talk:
             assert h2.areSendable([])
         return l.answer(500, [], [], false)
 
-    fn writeH2(mut self, mut l: h2serve.Line, data: Bytes) -> Result[Void, errors.Problem]:
+    fn writeH2(mut self, mut l: h2serve.Line, data: bytes) -> Result[Void, errors.Problem]:
         ensure self.state == old(self).state and self.chunks == old(self).chunks and self.bare == old(self).bare and self.overH2 == old(self).overH2 and self.kind == old(self).kind and self.came == old(self).came and self.taken == old(self).taken and self.given == old(self).given
         ensure self.used == old(self).used and self.input == old(self).input and self.body == old(self).body and (result is Ok or errors.possible(result.why)) and outside.areNoFiles(acts)
         if self.state is not Answering:
@@ -382,14 +382,14 @@ pub impl Talk:
         return came(some) > 0
 
     # Gives away the input, which begins with the next request.
-    fn takeInput(mut self) -> Bytes:
+    fn takeInput(mut self) -> bytes:
         self.used = 0
         proof:
             self.came = self.taken
             assert self.taken + "" == self.taken
         return self.input.replace([])
 
-    fn putBack(mut self, head: Bytes):
+    fn putBack(mut self, head: bytes):
         self.used = 0
         self.input.clear()
         self.input.append(head)
@@ -432,7 +432,7 @@ pub impl Talk:
     # Sets up what a request has said. rest is what came after its head.
     fn expect(
         mut self,
-        rest: Bytes,
+        rest: bytes,
         stage: bodies.Stage,
         keep: bool,
         chunks: bool,
@@ -501,7 +501,7 @@ pub impl Talk:
                         return false
         if served is Err or not self.keep:
             return false
-        mut thrown: Bytes = []
+        mut thrown: bytes = []
         mut total = 0
         while total <= skipped and not isOver(self.body):
             invariant self.overH2 == old(self).overH2 and (self.origin is None or (self.origin.value is Remote) == self.overH2)
@@ -564,7 +564,7 @@ pub impl Talk:
         ensure self.overH2 == old(self).overH2
         _ = c.closeWrite()
         c.setTimeout(500 * time.millisecond)
-        mut rest: Bytes = []
+        mut rest: bytes = []
         for _ in range(256):
             invariant 0 <= self.used <= len(self.input)
             some = c.read(mut rest, large)
@@ -573,7 +573,7 @@ pub impl Talk:
             rest.clear()
 
     # As read, and says also where the input stands, which finish needs.
-    fn pull(mut self, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+    fn pull(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
         require 0 < most
         held = self.origin.replace(None)
         match take held:
@@ -589,7 +589,7 @@ pub impl Talk:
                         got = self.pullOn(mut c, mut into, most)
                         self.origin = Some(Wire(c))
                         return got
-    fn pullOn(mut self, mut c: net.Stream, mut into: Bytes, most: int) -> Result[int, errors.Problem]:
+    fn pullOn(mut self, mut c: net.Stream, mut into: bytes, most: int) -> Result[int, errors.Problem]:
         require 0 < most
         ensure 0 <= self.used <= len(self.input) and self.state == old(self).state and self.chunks == old(self).chunks and self.bare == old(self).bare
         ensure self.overH2 == old(self).overH2 and self.kind == old(self).kind and self.given == old(self).given + into[len(old(into)):]
@@ -725,17 +725,17 @@ fn isWrong(b: bodies.Body) -> bool:
     return b == other
 
 # Whether a body that began as kind is at stage now, after taken, which held given.
-fn isAlong(kind: bodies.Stage, taken: Bytes, stage: bodies.Stage, given: Bytes) -> bool:
+fn isAlong(kind: bodies.Stage, taken: bytes, stage: bodies.Stage, given: bytes) -> bool:
     return stage == bodies.after(kind, taken) and given == bodies.given(kind, taken)
 
-lemma goesAlong(kind: bodies.Stage, taken: Bytes, stage: bodies.Stage, given: Bytes, s: Bytes):
+lemma goesAlong(kind: bodies.Stage, taken: bytes, stage: bodies.Stage, given: bytes, s: bytes):
     require isAlong(kind, taken, stage, given)
     ensure isAlong(kind, taken + s[:bodies.used(stage, s)], bodies.after(stage, s), given + bodies.given(stage, s))
     bodies.endsThere(stage, s)
     bodies.pieces(kind, taken, s[:bodies.used(stage, s)])
 
 # What follows the end of a body, or what is none, has no part in it.
-lemma endsWell(kind: bodies.Stage, taken: Bytes, stage: bodies.Stage, given: Bytes, rest: Bytes):
+lemma endsWell(kind: bodies.Stage, taken: bytes, stage: bodies.Stage, given: bytes, rest: bytes):
     ensure isAlong(kind, taken, stage, given) implies not bodies.isDone(stage)
         or bodies.after(kind, taken + rest) == stage and bodies.given(kind, taken + rest) == given
     ensure isAlong(kind, taken, stage, given) implies rest != "" or bodies.after(kind, taken + rest) == stage
@@ -748,7 +748,7 @@ lemma endsWell(kind: bodies.Stage, taken: Bytes, stage: bodies.Stage, given: Byt
             assert taken + rest == taken
 
 # No part of a body is longer than what it came in.
-lemma givenShort(at: bodies.Stage, s: Bytes):
+lemma givenShort(at: bodies.Stage, s: bytes):
     ensure len(bodies.given(at, s)) <= len(s)
     decreases len(s)
     pass
@@ -798,7 +798,7 @@ fn converse[H: Handler](
                     talk.end()
                     return
 
-pub impl listenAndServe[H: Handler](address: Bytes, h: H) -> Result[Void, errors.Problem]:
+pub impl listenAndServe[H: Handler](address: bytes, h: H) -> Result[Void, errors.Problem]:
     l = try net.listen(address)
     serve(l, h)
     return Ok
@@ -825,7 +825,7 @@ fn greet[H: Handler](
             pass
 
 pub impl listenAndServeSecure[H: Handler](
-    address: Bytes, by: tls.Config, h: H
+    address: bytes, by: tls.Config, h: H
 ) -> Result[Void, errors.Problem]:
     l = try net.listen(address)
     serveSecure(l, Latest(Share(http.secure(by))), h, http.Limits(time.minute, 30 * time.second, 30 * time.second))

@@ -264,15 +264,15 @@ var loops = []struct {
 		return fmt.Sprint(h)
 	}},
 	{"cells", "map", `
-    mut xs: List[float] = []
+    mut xs: List[f64] = []
     for i in range(len(s)):
-        xs.push(float(s[i]))
+        xs.push(f64(s[i]))
     for j in range(5):
         for i in range(len(xs)):
-            xs[i] = xs[i] + 1.0 / float((i + j) * (i + j + 1) // 2 + i + 1)
+            xs[i] = xs[i] + 1.0 / f64((i + j) * (i + j + 1) // 2 + i + 1)
     mut h: u64 = 0
     for i in range(len(xs)):
-        h = (h * 31 + float.bits(xs[i])) % 0x10000000000000000
+        h = (h * 31 + f64.bits(xs[i])) % 0x10000000000000000
     strconv.appendInt(mut out, h >> 1)`, func(s []byte) string {
 		var h uint64
 		for i, c := range s {
@@ -337,19 +337,19 @@ var loops = []struct {
 		return out
 	}},
 	{"tiles", "map", `
-    mut ys: List[float] = []
+    mut ys: List[f64] = []
     for i in range(41):
-        ys.push(float((len(s) + i * i) % 17))
-    mut xs: List[float] = []
+        ys.push(f64((len(s) + i * i) % 17))
+    mut xs: List[f64] = []
     for _ in range(8 * 32):
         xs.push(1.0)
     for i in range(8):
         for k in range(9):
             for j in range(32):
-                xs[i * 32 + j] = xs[i * 32 + j] / 3.0 + float(i + k) * ys[k + j]
+                xs[i * 32 + j] = xs[i * 32 + j] / 3.0 + f64(i + k) * ys[k + j]
     mut h: u64 = 0
     for i in range(len(xs)):
-        h = (h * 31 + float.bits(xs[i])) % 0x10000000000000000
+        h = (h * 31 + f64.bits(xs[i])) % 0x10000000000000000
     strconv.appendInt(mut out, h >> 1)`, func(s []byte) string {
 		var h uint64
 		for i := range 8 {
@@ -368,10 +368,10 @@ var loops = []struct {
 func TestWideLoops(t *testing.T) {
 	t.Parallel()
 	target := tested(t)
-	impl, spec := "use std.strconv\n", ""
+	impl, spec := "use std::strconv\n", ""
 	for _, l := range loops {
-		impl += "impl " + l.name + "(s: Bytes) -> Bytes:\n    mut out: Bytes = []" + l.code + "\n    return out\n"
-		spec += "fn " + l.name + "(s: Bytes) -> Bytes:\n    return s\n"
+		impl += "impl " + l.name + "(s: bytes) -> bytes:\n    mut out: bytes = []" + l.code + "\n    return out\n"
+		spec += "fn " + l.name + "(s: bytes) -> bytes:\n    return s\n"
 	}
 	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"loops.sa": impl, "spec.sa": spec}}, std.Module)
 	if d != nil {

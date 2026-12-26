@@ -67,9 +67,9 @@ stride = 2 * n
 curve = "curves.%s()" % name
 
 w = []
-w.append("use std.internal.curves")
-w.append("use std.internal.modular")
-w.append("use std.math.bits")
+w.append("use std::internal::curves")
+w.append("use std::internal::modular")
+w.append("use std::math::bits")
 w.append("")
 w.append("# Entry 16 * i + j is tooth(j, %d) * 2 ** (i * %d) times the base point," % (s, q))
 w.append("# and entry 16 * i the base point. std/internal/curves/comb.py writes this file.")

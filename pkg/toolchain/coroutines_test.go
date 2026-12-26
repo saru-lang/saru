@@ -12,7 +12,7 @@ import (
 
 const coroutineHead = `
 type Pair(a: int, b: int)
-type Named(name: Bytes, n: int)
+type Named(name: bytes, n: int)
 fn square(x: int) -> int:
     require 0 <= x <= 1000
     ensure result == x * x
@@ -285,7 +285,7 @@ fn f():
     mut n = Named("a".clone(), 1)
     _ = spawn sizeOf(n.name)
     n.name = "b".clone() #!
-fn sizeOf(b: Bytes) -> int:
+fn sizeOf(b: bytes) -> int:
     return len(b)`, "lent", ""},
 		{"a record", `fn f():
     mut n = Named("a".clone(), 1)
@@ -413,7 +413,7 @@ fn f() -> int:
 		{"a view of coroutines", `fn f():
     ts = [spawn square(1)]
     _ = ts[0:1] #!`, "coroutine", "only be waited for"},
-		{"read by a nameless function", `use std.slices
+		{"read by a nameless function", `use std::slices
 fn f(xs: List[int]) -> List[int]:
     ts = [spawn square(1)]
     return slices.map(xs, fn(x) = len(ts)) #!`, "coroutine", "nowhere else"},

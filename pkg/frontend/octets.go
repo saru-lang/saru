@@ -7,9 +7,9 @@ import (
 	"github.com/saru-lang/saru/pkg/core"
 )
 
-// Promises have one kind of whole number, and the kernel one sort for a Bytes and
+// Promises have one kind of whole number, and the kernel one sort for bytes and
 // a List[int]. The checker still tells these two apart, as code does: an element
-// of a Bytes is an int with the mark Octet, and a list of those is a Bytes.
+// of bytes is an int with the mark Octet, and a list of those is bytes.
 //
 // So a type parameter can stand for an int with the mark. That matters only where
 // the declaration has a list of the parameter, and anywhere else the mark goes, or
@@ -136,7 +136,7 @@ func typesOf(ps []core.Param, result *core.Type) (out []*core.Type) {
 }
 
 // apartFromTexts refuses methods for a List[T] that a list of u8 would have too. That
-// is a Bytes, whose methods are others, and a claim that is proved for every T would
+// is bytes, whose methods are others, and a claim that is proved for every T would
 // speak of one and the code run the other.
 func (c *checker) apartFromTexts(d *typeDecl) {
 	if d.Name != listWord {
@@ -153,7 +153,7 @@ func (c *checker) apartFromTexts(d *typeDecl) {
 			return
 		}
 	}
-	core.Fail(d.Pos, "type", "a List[%s] cannot have methods where %s may be u8, because List[u8] is Bytes, which has its own", q.name, q.name)
+	core.Fail(d.Pos, "type", "a List[%s] cannot have methods where %s may be u8, because List[u8] is bytes, which have their own", q.name, q.name)
 }
 
 // inText and inList are the numbers that a type parameter stands for because of a

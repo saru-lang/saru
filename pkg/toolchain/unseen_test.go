@@ -488,19 +488,19 @@ func TestComparedWithFixedNumbers(t *testing.T) {
 	t.Parallel()
 	spec := `const first = 3
 
-fn has(s: Bytes) -> bool:
+fn has(s: bytes) -> bool:
     return len(s) >= 3 and s[:2] == [first, 4] or s == [9]
 
 fn run(n: int) -> int:
     require 0 <= n < 65536
     ensure result >= 0
 `
-	code := `impl has(s: Bytes) -> bool:
+	code := `impl has(s: bytes) -> bool:
     return len(s) >= 3 and s[:2] == [first, 4] or s == [9]
 
 impl run(n: int) -> int:
-    long: Bytes = [n // 256, n % 256, 7]
-    short: Bytes = [n % 256]
+    long: bytes = [n // 256, n % 256, 7]
+    short: bytes = [n % 256]
     return (2 if has(long) else 0) + (1 if has(short) else 0)
 `
 	exe := program(t, code, spec, "run")
@@ -546,18 +546,18 @@ law shape(xs: List[int], d: int, x: int):
 // A slice that is known element by element tells of the list it is cut from.
 func TestSlicesThatAreSpelledOut(t *testing.T) {
 	t.Parallel()
-	spec := `law one(s: Bytes, at: int, c: int):
+	spec := `law one(s: bytes, at: int, c: int):
     require 0 <= at < len(s) and s[at:at + 1] == [c]
     ensure s[at] == c
 
-law two(s: Bytes, at: int):
+law two(s: bytes, at: int):
     require 0 <= at <= len(s) - 2 and s[at:at + 2] == "=?"
     ensure s[at] == '=' and s[at + 1] == '?'
 `
-	code := `proof one(s: Bytes, at: int, c: int):
+	code := `proof one(s: bytes, at: int, c: int):
     pass
 
-proof two(s: Bytes, at: int):
+proof two(s: bytes, at: int):
     pass
 `
 	for _, d := range check(t, map[string]string{"spec.sa": spec, "a.sa": code}).Diagnostics {

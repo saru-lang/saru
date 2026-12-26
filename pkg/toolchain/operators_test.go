@@ -13,8 +13,8 @@ import (
 	"github.com/saru-lang/saru/std"
 )
 
-const moments = `use std.cmp
-use std.ops
+const moments = `use std::cmp
+use std::ops
 
 const most = 0x7fffffffffffffff
 const million = 1000000
@@ -209,15 +209,15 @@ impl go(n: int) -> int:
 // Values that own memory are lent to an operator, and what it gives is freed.
 func TestOperatorsOfLargeValues(t *testing.T) {
 	t.Parallel()
-	const spec = `use std.math.big
+	const spec = `use std::math::big
 
-fn go(n: int) -> Bytes:
+fn go(n: int) -> bytes:
     require 0 <= n <= 100
     ensure result == big.text(((n + 1) * 7 - n) // 3, 10)
 `
-	const code = `use std.math.big
+	const code = `use std::math::big
 
-impl go(n: int) -> Bytes:
+impl go(n: int) -> bytes:
     one = big.Int.of(1)
     a = big.Int.of(n)
     mut b = a + one
@@ -238,7 +238,7 @@ impl go(n: int) -> Bytes:
 // [spec: operators/refused-with-the-reason]
 func TestOperatorsThatAreRefused(t *testing.T) {
 	t.Parallel()
-	const uses = "use std.cmp\nuse std.ops\n"
+	const uses = "use std::cmp\nuse std::ops\n"
 	const odd = uses + `type Odd = int implements ops.Plus:
     fn plus(self, b: Odd) -> Odd:
         ensure result == self - b
@@ -256,7 +256,7 @@ func TestOperatorsThatAreRefused(t *testing.T) {
 		{"two times in a promise", moments + "law go(a: Time, b: Time):\n    ensure a + b == b\n", momentsImpl, "type", "to the right of Time, + takes Length"},
 		{"none of several", moments, momentsImpl + "fn go(a: Time) -> Time:\n    return a - 1\n", "type", "found int; to the right of Time, - takes Time or Length"},
 		{"a number on the left of -", moments, momentsImpl + "fn go(a: Length) -> Length:\n    return 1 - a\n", "type", "expected int, found Length"},
-		{"a number for which there is none", moments, momentsImpl + "fn go(a: Time) -> Time:\n    return 2 * a\n", "type", "Time has no *; its type gets one with implements ops.Times, of std.ops, and fn times(self, b: ...) -> ..."},
+		{"a number for which there is none", moments, momentsImpl + "fn go(a: Time) -> Time:\n    return 2 * a\n", "type", "Time has no *; its type gets one with implements ops.Times, of std::ops, and fn times(self, b: ...) -> ..."},
 		{"a type without an order", moments, momentsImpl + "fn go(a: Time, b: Time) -> bool:\n    return a <= b\n", "type", "Time has no order for <=; its type gets one with implements cmp.Ordered"},
 		{"a method alone", "type P(n: int):\n    fn plus(self, b: P) -> P:\n        return b\n", "fn go(a: P) -> P:\n    return a + a\n", "type", "P has no +"},
 		{"what it requires", moments, momentsImpl + "fn go(a: Time, d: Length) -> Time:\n    return a + d\n", "unproved", "precondition"},
@@ -279,7 +279,7 @@ func TestOperatorsThatAreRefused(t *testing.T) {
 		{"the order of any type", uses, "fn go[T: cmp.Ordered](a: T, b: T) -> bool:\n    return a < b\n", "type", "write a.before(b)"},
 		{"a number ahead of any type", "interface Sized:\n    fn times(self, n: int) -> Self\n", "fn go[T: Sized](a: T) -> T:\n    return 2 * a\n", "type", "a number stands to the right of a T"},
 		{"a law where types are open", "interface Odd[B]:\n    law same(self):\n        ensure true\n", "", "syntax", "leaves types open"},
-		{"one that uses the system", uses + "type P(n: int) implements ops.Plus:\n    fn plus(self, b: P) -> P:\n        return b\n", "use std.log\nimpl P:\n    impl plus(self, b: P) -> P:\n        log.print(\"added\")\n        return b\n", "effect", "it only computes"},
+		{"one that uses the system", uses + "type P(n: int) implements ops.Plus:\n    fn plus(self, b: P) -> P:\n        return b\n", "use std::log\nimpl P:\n    impl plus(self, b: P) -> P:\n        log.print(\"added\")\n        return b\n", "effect", "it only computes"},
 		{"an operator on bits", moments, momentsImpl + "fn go(a: Length) -> Length:\n    return a & a\n", "type", "expected int, found Length"},
 	} {
 		t.Run(c.name, func(t *testing.T) { settles(t, map[string]string{"spec.sa": c.spec, "a.sa": c.impl}, c.code, c.says) })

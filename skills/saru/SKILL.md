@@ -9,7 +9,7 @@ A program in Saru says what must be true and how to compute it. `saru check` pro
 
 A directory is a module. Its file `spec.sa` holds the promises. All its other files hold the code that keeps them and the proofs that it does, in any number and under any names, so a file that grows is split by subject, and a module that grows becomes several directories. A directory with a file `main.sa` is a [program](references/programs.md#programs), which begins at the `main` of that file.
 
-`use stock` makes the names of `stock/` available as `stock.NAME`, `use std.strings` does the same for the standard library, and `use toml` for a package named in `saru.toml`. `use std.html.template as pages` gives a module another name, which it needs where two end alike.
+`use stock` makes the names of `stock/` available as `stock.NAME`, `use std::strings` does the same for the standard library, and `use toml` for a package named in `saru.toml`. `use std::html::template as pages` gives a module another name, which it needs where two end alike. `::` stands in `use` lines and where a command takes a module. Code writes a dot: `strings.trim(s)`.
 
 A failed claim is settled in the code or the proof. When the promise itself is wrong or cannot be kept, say so to the person it belongs to, because a weaker promise is proved more easily and says less.
 
@@ -22,7 +22,7 @@ A failed claim is settled in the code or the proof. When the promise itself is w
 | Something runs beside the rest, waits without holding it up, splits its work among the processors, or sends messages to it; many own one large value, or it is replaced while they read it | [coroutines](references/coroutines.md) |
 | The result is a command, a program that uses files or the network, a server, or a package for others | [programs](references/programs.md) |
 
-`saru doc DIR` lists what a module offers to others, and `saru doc std.strings` does so for one of the library, whose modules `std/README.md` in the repository of Saru lists. [The grammar](references/grammar.md) has every form that a file can take.
+`saru doc DIR` lists what a module offers to others, and `saru doc std::strings` does so for one of the library, whose modules `std/README.md` in the repository of Saru lists. [The grammar](references/grammar.md) has every form that a file can take.
 
 ## The words of a declaration
 
@@ -128,9 +128,9 @@ law joiningAdds(a: List[Account], b: List[Account]):   # true for all inputs
 
 Whatever a promise allows, some code will do, so it has to exclude each result that would be wrong. The same goes for what a function does outside of the program: [acts](references/programs.md#what-a-call-did-outside) tells how often a connection was opened and what was sent.
 
-- Types are `int`, `float`, `bool`, `List[T]`, `Bytes` (a list of bytes, which is also text) and declared types. A type may contain itself, in a list or directly as in `Neg(of: Term)`, and such a part lies in memory of its own.
+- Types are `int`, `f64`, `bool`, `List[T]`, `bytes` (a list of bytes, which is also text) and declared types. A type may contain itself, in a list or directly as in `Neg(of: Term)`, and such a part lies in memory of its own.
 - In promises and proofs an `int` has no bounds.
-- `Bytes` and `List[int]` are two types, in promises as in code, though an element of a `Bytes` is an `int` in promises. `"a"` is a `Bytes`, and `[1, 2]` is what its place asks for, which a name says with its type: `head: Bytes = [1, 2]`. Where one is meant as the other, write `[c for c in s]`.
+- `bytes` and `List[int]` are two types, in promises as in code, though an element of `bytes` is an `int` in promises. `"a"` is `bytes`, and `[1, 2]` is what its place asks for, which a name says with its type: `head: bytes = [1, 2]`. Where one is meant as the other, write `[c for c in s]`.
 - A body is a series of `name = value`, `if` and [`match`](#cases). Every path ends in `return`. Loops are written as `sum`, `all`, `any` or a list with `for`, as in `[x * 2 for x in xs if x > 0]`, each with an optional `if`, over a list or `range(a, b)`. Anything else is recursion. A function that calls itself in such a loop, as one that adds up a tree does, has `decreases size(x)`.
 - Expressions: `+ - * // %`, the operations on bits `& | ^ << >>`, comparisons that may be chained, `and or not`, `p implies q`, `x in xs`, `a if c else b`, `x is Card`, `x is not None`, `r.field`, `r.with(field = v)`, `xs[i]`, `xs[a:b]`, `xs + ys`, `[a, b]`, `len(xs)`, `set(xs, i, v)`, `"text"` and `'c'`. `x.clone()` is `x` itself there, so a function whose code needs the copy can still be used in promises and proofs. What code cannot copy, such as an end of a channel, has no `clone()` there either.
 - An operator between values of declared types is a call of a method, in promises and code alike. `a + b` is `plus` of the type of `a`, or of `b` where `a` is a number, and `a < b` is `before`. [The table](references/types.md#operators) has all of them, and `saru doc` shows which ones a type has.
@@ -179,7 +179,7 @@ proof joiningAdds(a: List[Account], b: List[Account]):
 - `for i in range(a, b)` counts, `for x in xs` goes over the elements of a list, and `for i, x in xs` has the index too, which the invariants need: `invariant n == count(xs[:i])`. An element is seen in its place and not copied, so the list cannot change in the loop. One that changes it goes over the indexes.
 - `x in xs`, `all`, `any` and a list with `for` run as they are written, over a list or a range, and mean what they do in promises. `sum` and `+` for lists belong to promises and proofs: code adds in a loop, where [limits of the parts and of their number](references/proofs.md#ranges-in-loops) show that no sum gets too large, and joins with `append` or `f"{a}{b}"`.
 - A loop `while true:` needs no `decreases` if it waits in its turns for something outside of the program, another coroutine, or a type that is not known, because nobody can show that this comes. It ends by `break` or `return`. Its `invariant` lines hold as in any loop. `check` names each promised function that may wait in such a loop for ever, because what it promises may then never come. One that surely never returns has to promise `ensure false`.
-- An `int` is stored in 64 bits. Arithmetic must be proved to stay within them, and divisors to be above 0. `//` rounds down and `%` is never negative, so `-7 // 2` is -4 and `-7 % 2` is 1. A `Bytes` holds `u8`; the other stored sizes are in [numbers](references/numbers.md).
+- An `int` is stored in 64 bits. Arithmetic must be proved to stay within them, and divisors to be above 0. `//` rounds down and `%` is never negative, so `-7 // 2` is -4 and `-7 % 2` is 1. `bytes` hold `u8`; the other stored sizes are in [numbers](references/numbers.md).
 - `==` compares values of any type, lists by their elements.
 - Lists have `push`, `append`, `pop`, `cut`, `clear` and `reserve`, and `xs.swap(i, j)`, which exchanges two elements of any type. `xs.append(ys)` copies the elements of `ys`, all at once where they hold no memory of their own, so it is faster than a loop that pushes them. They may be a part of `xs` itself, as in `xs.append(xs[a:b])`. `xs.cut(n)` leaves the first `n` elements. Any place has `clone()`, which copies what is there, also behind a view, and `replace(x)`, which gives the old value and leaves `x`. They mean this for every type, so no type can have a method `clone(self)` or `replace(self, x)` of its own.
 
@@ -219,7 +219,7 @@ fn spread(xs: List[int]) -> int:
     low, high = bounds(xs)
     return high - low
 
-fn halves(s: Bytes) -> (Bytes, Bytes):
+fn halves(s: bytes) -> (bytes, bytes):
     ensure result.first + result.second == s
     return (s[:len(s) // 2], s[len(s) // 2:])
 ```
@@ -239,11 +239,11 @@ const usual = Limits(10, 30 * day)
 
 type Limits(most: int, seconds: int)
 
-fn connect(host: Bytes, port: int = 5432, limits: Limits = usual) -> int:
+fn connect(host: bytes, port: int = 5432, limits: Limits = usual) -> int:
     require 0 < port < 65536
     ensure 0 <= result < 100
 
-fn both(host: Bytes) -> int:
+fn both(host: bytes) -> int:
     return connect(host) + connect(host, limits = Limits(1, day))
 ```
 
@@ -292,7 +292,7 @@ fn shown(prices: List[int], id: int) -> int:
 - `return` with `if` and `else` runs only the side that it gives, and `try` may stand in it.
 - The success of a `Result[Void, E]` is `Ok` alone, as in `return Ok`, `case Ok:` and `r == Ok`.
 - A call whose result is dropped is an error. `try f(x)` stands alone when it gives a `Result[Void, E]`.
-- What the system answers is an `errors.Problem` of `std.errors`, such as `NotFound` or `Refused`, for files and connections alike.
+- What the system answers is an `errors.Problem` of `std::errors`, such as `NotFound` or `Refused`, for files and connections alike.
 
 A number such as -1 never stands for a failure or for nothing, because it can be mistaken for a value. A type of one's own is right where the cases are answers, such as that a parser needs more input. A `Result` and `try` cost what a `match` written by hand does.
 
@@ -311,7 +311,7 @@ A parameter is lent for reading unless it says otherwise. The caller writes `mut
 `take` is about memory, so an `impl` says it and the promise does not.
 
 ```python
-fn shorter(a: Bytes, b: Bytes) -> view Bytes from a, b:
+fn shorter(a: bytes, b: bytes) -> view bytes from a, b:
     ensure len(result) <= len(a) and len(result) <= len(b)
     if len(a) < len(b):
         return a
@@ -330,7 +330,7 @@ fn shorter(a: Bytes, b: Bytes) -> view Bytes from a, b:
 | `saru check DIR` | Proves the package. `--json` gives the goal, the known facts and a counterexample of each failure |
 | `saru check --only FUNCTION DIR` | Proves one function; `--quick` gives up early on claims that are hard |
 | `saru doc DIR [MODULE]` | Lists what others can use of the package, or of a module that a `use` line of it names: the types that code takes and gives, what is required and promised, the laws, and which functions may give something else each time |
-| `saru fmt DIR` | Gives the files their order and layout. `--check` changes nothing, and fails if something is out of place, as a repository's CI needs it |
+| `saru fmt DIR` | Gives the files their order and layout, and writes what older versions of Saru wrote in another way as it is written now. `--check` changes nothing, and fails if something is out of place, as a repository's CI needs it |
 | `saru run DIR ARGUMENTS` | Proves the program, then runs it. Without a `main.sa`, a function of `spec.sa` is named after `DIR`, here and below |
 | `saru build -o FILE DIR` | Proves, then writes an executable |
 | `saru run --without all DIR ARGUMENTS` | Runs without optimizations. A result that is wrong only without this flag shows a mistake of the compiler, to be reported. `build` takes the flag too |

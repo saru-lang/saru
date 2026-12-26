@@ -6,10 +6,10 @@ import "github.com/saru-lang/saru/pkg/core"
 // and not what that is. Promises and proofs can speak of what it gives all the
 // same, if it gives the same whenever it is given the same:
 //
-//	fn sin(x: float) -> float:
+//	fn sin(x: f64) -> f64:
 //	    ensure ...
 //
-//	law wave(x: float):
+//	law wave(x: f64):
 //	    ensure abs(sin(x)) <= 1.0
 //
 // They know a function of which nothing is known but the ensure lines. That

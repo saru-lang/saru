@@ -15,10 +15,10 @@ import (
 	"github.com/saru-lang/saru/std"
 )
 
-const keychains = `use std.internal.keychain
+const keychains = `use std::internal::keychain
 
-impl main(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl main(s: bytes) -> bytes:
+    mut out: bytes = []
     found = keychain.certificates(s)
     for i in range(len(found)):
         out.append(found[i])
@@ -28,7 +28,7 @@ impl main(s: Bytes) -> Bytes:
 func TestKeychains(t *testing.T) {
 	t.Parallel()
 	// Only the library itself can use the module.
-	files := map[string]string{"a.sa": keychains, "spec.sa": "fn main(s: Bytes) -> Bytes:\n    ensure true\n"}
+	files := map[string]string{"a.sa": keychains, "spec.sa": "fn main(s: bytes) -> bytes:\n    ensure true\n"}
 	prog, d := frontend.Load(&frontend.Package{Std: true, Path: "std/odd", Files: files}, std.Module)
 	if d != nil {
 		t.Fatal(d)

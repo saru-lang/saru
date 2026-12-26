@@ -19,7 +19,7 @@ shapes = "../shapes"                        # on this machine
 
 - `name` is what `saru add` calls the package where nobody chooses another name.
 - `saru` is the version of Saru that the package was written for. An older one refuses the package. Any other tries, and names that version if something in the package is wrong.
-- `[dependencies]` has what the package itself needs, by the name that `use` lines begin with. `use toml` gives the names of the package's main directory as `toml.NAME`, and `use toml.dates` those of its directory `dates/`.
+- `[dependencies]` has what the package itself needs, by the name that `use` lines begin with. `use toml` gives the names of the package's main directory as `toml.NAME`, and `use toml::dates` those of its directory `dates/`.
 - `[replace]` puts a directory or `"SOURCE VERSION"` in the place of a package wherever it is needed, also by other packages, such as a repaired copy. It counts only in the package at hand.
 
 All of it can be left out, and a package that needs no other can do without the file. It takes these keys and no others, with texts in double quotes.
@@ -48,17 +48,17 @@ After a change to a `saru.toml` by hand, `saru add` brings `saru.lock` up to dat
 
 - Versions with the same first number promise to be compatible, and below 1.0.0 those with the same second number. When several packages need versions of one package that are compatible, all get the newest of these. Versions that are not compatible exist side by side, with types of their own.
 - To publish a version, push a tag such as `v1.2.0`. A package that others fetch cannot need a `../` path.
-- A package uses the network, files and other programs through `std.net`, `std.os` and the rest of the library, as a program does. A driver for a database holds a `net.Stream`, for example. Only `std.syscall` and what is in `std.internal` are closed to it. What it sends can be promised with `std.outside`.
+- A package uses the network, files and other programs through `std::net`, `std::os` and the rest of the library, as a program does. A driver for a database holds a `net.Stream`, for example. Only `std::syscall` and what is in `std::internal` are closed to it. What it sends can be promised with `std::outside`.
 
 ## Programs
 
 A directory with a file `main.sa` is a program, and any other is a library. The program begins at the function `main` of that file:
 
 ```python
-use std.errors
-use std.os
+use std::errors
+use std::os
 
-fn main(args: List[Bytes]) -> Result[Void, errors.Problem]:
+fn main(args: List[bytes]) -> Result[Void, errors.Problem]:
     for i in range(len(args)):
         data = try os.read(args[i])
         try os.output().write(data)
@@ -75,13 +75,13 @@ Several programs that share code are directories next to each other, whose `saru
 
 ## Files in a program
 
-`embed("logo.png")` in code is what a file of the package holds, as a `view Bytes`. The path is written out and starts at the directory of the file that names it. `embed("assets/")`, with `/` at its end, is a tar archive of all files below a directory, except those whose names, or the names of whose directories, begin with a dot. The bytes are part of the program, so nothing is read when it runs, and of a package that others fetch they come along. `tar.open(io.Buffer.of(embed("assets/")))` from `std.archive.tar` makes a tree of such a directory, where `read` and `list` find its files.
+`embed("logo.png")` in code is what a file of the package holds, as `view bytes`. The path is written out and starts at the directory of the file that names it. `embed("assets/")`, with `/` at its end, is a tar archive of all files below a directory, except those whose names, or the names of whose directories, begin with a dot. The bytes are part of the program, so nothing is read when it runs, and of a package that others fetch they come along. `tar.open(io.Buffer.of(embed("assets/")))` from `std::archive::tar` makes a tree of such a directory, where `read` and `list` find its files.
 
 A proof knows how many bytes there are, but not which. `spec.sa` cannot name such a file.
 
 ## Functions as programs
 
-In a directory without `main.sa`, `run`, `build` and `perf` take the name of a function that `spec.sa` declares after `DIR`. An `int` parameter is read from an argument, a `Bytes` parameter from the file its argument names (`-` is standard input), and a last `List[int]` parameter from all remaining arguments. The result is printed.
+In a directory without `main.sa`, `run`, `build` and `perf` take the name of a function that `spec.sa` declares after `DIR`. An `int` parameter is read from an argument, a `bytes` parameter from the file its argument names (`-` is standard input), and a last `List[int]` parameter from all remaining arguments. The result is printed.
 
 A `require` is checked when the program starts, so it may use only comparisons of numbers and lengths.
 
@@ -92,10 +92,10 @@ A program exits with 2 when its arguments cannot be read, 3 when they break its 
 In an `ensure`, `acts` is the list of all that the call did over the network and with files, in order. `std/outside/spec.sa` has the type of an act and functions that count them:
 
 ```python
-use std.net
-use std.outside
+use std::net
+use std::outside
 
-fn ask(place: Bytes, data: Bytes) -> bool:
+fn ask(place: bytes, data: bytes) -> bool:
     ensure outside.dials(acts) == 1
     ensure not result or acts == [
         outside.Dialed(outside.plain(place)), outside.Sent(outside.plain(place), data)
@@ -113,10 +113,10 @@ A promise that covers reuse or repetition compares `acts` with what was there be
 
 ### Data that survives a loss of power
 
-What was done with files is a list of steps, `outside.steps(acts)`, and `std.outside.disk` says what a disk has after them. The disk is a `ghost` parameter. As `acts` are in order, what holds after each first part of the steps holds whenever the power fails:
+What was done with files is a list of steps, `outside.steps(acts)`, and `std::outside::disk` says what a disk has after them. The disk is a `ghost` parameter. As `acts` are in order, what holds after each first part of the steps holds whenever the power fails:
 
 ```python
-fn add(mut log: Log, record: Bytes, ghost before: disk.Disk) -> Result[Void, errors.Problem]:
+fn add(mut log: Log, record: bytes, ghost before: disk.Disk) -> Result[Void, errors.Problem]:
     require isOpen(log, before) and not '\n' in record
     ensure disk.commits(log.file.id, record + "\n", result is Ok, outside.steps(acts))
     ensure result is Err or isOpen(log, disk.after(before, outside.steps(acts)))
@@ -129,20 +129,20 @@ fn add(mut log: Log, record: Bytes, ghost before: disk.Disk) -> Result[Void, err
 
 ## Time
 
-`std.time` has a type for a moment, `time.Time`, and one for a length of time, `time.Duration`. The whole library takes and gives these two, and a number is neither of them:
+`std::time` has a type for a moment, `time.Time`, and one for a length of time, `time.Duration`. The whole library takes and gives these two, and a number is neither of them:
 
 ```python
-type Entry(value: Bytes, until: time.Time)
+type Entry(value: bytes, until: time.Time)
 
 const patience = 30 * time.second
 
-fn kept(take value: Bytes) -> Entry:
+fn kept(take value: bytes) -> Entry:
     return Entry(value, time.now() + 5 * time.minute)
 
 fn isFresh(e: Entry) -> bool:
     return time.now() < e.until
 
-fn measured(xs: List[int]) -> Bytes:
+fn measured(xs: List[int]) -> bytes:
     began = time.ticks()
     work(xs)
     return time.formatDuration(time.ticks() - began)
@@ -163,7 +163,7 @@ A server starts a coroutine for each connection, and the coroutine is plain code
 impl echo() -> bool:
     return listen("127.0.0.1:8080") is Ok
 
-fn listen(address: Bytes) -> Result[Void, errors.Problem]:
+fn listen(address: bytes) -> Result[Void, errors.Problem]:
     l = try net.listen(address)
     for c in l:
         spawn talk(c)
@@ -183,10 +183,10 @@ A coroutine without a name that runs out of memory [ends alone](coroutines.md#wh
 For HTTP, a type `implements http.Handler`:
 
 ```python
-type Hello(greeting: Bytes) implements http.Handler
+type Hello(greeting: bytes) implements http.Handler
 
 impl Hello:
-    greeting: Bytes
+    greeting: bytes
 
     fn right(self, r: http.Request, a: http.Response) -> bool:
         return a.status == 200
@@ -206,7 +206,7 @@ An answer has a status, the kind of its body, more headers and the body. `http.i
 
 Several pages and more than whole answers are a [web application](#web-applications).
 
-To ask other servers, `http.get(address)` gives the reply to a single request. `http.client()` makes a client that keeps cookies and connections between requests and uses the proxy that the environment names, and `http.clientWith(hops, limit, most, proxy, jar)` one with limits, a proxy and cookies of your own; `c.send(e)` takes an `http.Errand`, which `http.errand(method, address, kind, body)` makes, and `c.open(e)` leaves the body to be read piece by piece with `c.read`. Forms with files are in `std.mime.multipart`, cookies in `std.net.http.cookiejar`.
+To ask other servers, `http.get(address)` gives the reply to a single request. `http.client()` makes a client that keeps cookies and connections between requests and uses the proxy that the environment names, and `http.clientWith(hops, limit, most, proxy, jar)` one with limits, a proxy and cookies of your own; `c.send(e)` takes an `http.Errand`, which `http.errand(method, address, kind, body)` makes, and `c.open(e)` leaves the body to be read piece by piece with `c.read`. Forms with files are in `std::mime::multipart`, cookies in `std::net::http::cookiejar`.
 
 For HTTPS, `tls.identity` makes an identity from the bytes of a file with certificates and one with their key, both in PEM. `http.listenAndServeSecure(address, tls.config([id], []), h)` then serves with it, and `http.serveSecure` takes a listener and a `Latest[http.Secure]`, which `Latest(Share(http.secure(config)))` makes. When certificates are renewed, `by.set(Share(http.secure(next)))` shows the new ones to all who come from then on, and open connections stay as they are. Clients that know HTTP/2 use it, unless the second argument of `tls.config` names protocols without `h2`. With several identities, a client is shown the one for the host that it asks for. `clients` in a `tls.Config` says which clients have to show a certificate, and with `keys` a client that comes back is known by a ticket. A client that shows a certificate, trusts others than the system does, or comes back with a ticket gives `net.Terms` to `net.dialSecureWith`, or to `secureBy` of an `http.Client`.
 
@@ -214,7 +214,7 @@ When the state must survive a restart, or laws are to speak of it, the choice is
 
 ## Web applications
 
-`std.net.http.routes` chooses a handler by method and path. A table of routes is a handler itself, for `std.net.http.stream`:
+`std::net::http::routes` chooses a handler by method and path. A table of routes is a handler itself, for `std::net::http::stream`:
 
 ```python
 fn pages(asks: Sender[Ask]) -> routes.Table:
@@ -238,7 +238,7 @@ fn about(r: http.Request) -> http.Response:
 - `http.part(r, "id")` is the text for `{id}`, without percent signs. It can be any text, also `..` or one with a `/`. `{rest...}` at the end of a path stands for all that follows, also nothing. Its value is safe as a path below a directory: a request with `..`, `%2F` or the like in there gets 404.
 - The order of routes means nothing: a text goes ahead of a name, and a name ahead of the rest. Two routes for the same requests, and paths that make no sense, fail as the `require` of `table`. A proof sees that routes are clear for about eighty in one table. More of them go into tables below a path, each made by a function of its own. Ask `if routes.areClear(list)` where a program computes them.
 - `routes.get`, `post`, `put`, `patch` and `delete` take an `http.Handler`, whose request has its whole body, up to 1 MiB. `routes.Route(method, path, h)` takes a `stream.Handler`, such as `routes.Whole(handler, most)` with another limit, or `routes.Within(limit, handler)`, which answers 503 after so long.
-- `static` above is `try files.directory("public")` of `std.net.http.files`, which serves what is below a directory, and `files.tree(t)` does so for an `fs.Tree`, such as `t = try tar.open(io.Buffer.of(embed("assets/")))`. A request for a directory gets its `index.html`. Files that begin with a dot, and links below the directory, are 404. Clients ask each time whether a file has changed; `files.Directory(path, time.hour)` spares them that for an hour. What needs a password lies in a directory of its own, not below one that is open to all.
+- `static` above is `try files.directory("public")` of `std::net::http::files`, which serves what is below a directory, and `files.tree(t)` does so for an `fs.Tree`, such as `t = try tar.open(io.Buffer.of(embed("assets/")))`. A request for a directory gets its `index.html`. Files that begin with a dot, and links below the directory, are 404. Clients ask each time whether a file has changed; `files.Directory(path, time.hour)` spares them that for an hour. What needs a password lies in a directory of its own, not below one that is open to all.
 - `routes.Page(f)` answers with a function. A [function that is kept](types.md#functions-that-are-kept) cannot wait or ask anybody, so a handler that does is a type with what it asks in a field.
 - What runs ahead of a handler, or after it, is a type that holds a `stream.Handler` and calls it. As that may hold another one of these, its `serve` begins with `decreases size(self)`:
 
@@ -255,11 +255,11 @@ fn about(r: http.Request) -> http.Response:
 - `http.field(r, "text")` is a field of a form or of the query, `http.form(r)` and `http.query(r)` give all, and `http.login(r)` the name and password of basic authentication. Compare that with `http.hasLogin(r, login)`, which tells nobody by its time how much was right.
 - `http.redirect("/notes", 303)` sends the browser on. It requires a place without blanks and line breaks, so text from a request goes through `url.encode` first.
 - Put `routes.OwnSite([], h)` around an application that knows its users by cookies or a password. It refuses what a page of another site makes a browser send.
-- What a browser shows as HTML needs `html.escape` for every text that comes from others, or a template of `std.html.template`.
+- What a browser shows as HTML needs `html.escape` for every text that comes from others, or a template of `std::html::template`.
 
 ### WebSocket
 
-A type that `implements websocket.Handler` of `std.net.http.websocket` talks over a connection, which ends when `talk` returns:
+A type that `implements websocket.Handler` of `std::net::http::websocket` talks over a connection, which ends when `talk` returns:
 
 ```python
 impl Live:
@@ -295,7 +295,7 @@ fn after(log: List[http.Request]) -> Shop:
     return act(after(log[:len(log) - 1]), log[len(log) - 1]).state
 
 type Online(shop: Shop) implements http.Server:
-    fn after(self, saved: Bytes, log: List[http.Request]) -> bool:
+    fn after(self, saved: bytes, log: List[http.Request]) -> bool:
         return saved == "" and self.shop == after(log)
 
     fn shown(self, r: http.Request) -> http.Response:
@@ -310,4 +310,4 @@ type Online(shop: Shop) implements http.Server:
 
 Here `look(shop, request)` gives the answer to a `GET` or `HEAD`, which changes nothing, and `act(shop, request)` an `http.Step` with the next state and the answer to any other request. A `law` can then promise something of `after(log)` for every `log`, which holds however often the server starts again. The `impl` has `look` and `act`, which compute the answers, and the proof `goesOn`. `examples/shop` shows all of it.
 
-The file grows for as long as the server runs, unless the `impl` can save its state. `save(self) -> Option[Bytes]` gives a text that stands for the state, and `load(saved: Bytes) -> Option[Self]` reads one. `after` then says which states a text and the requests behind it lead to, and now and then the file begins anew with such a text. An `impl` that gives `None` from both keeps all requests.
+The file grows for as long as the server runs, unless the `impl` can save its state. `save(self) -> Option[bytes]` gives a text that stands for the state, and `load(saved: bytes) -> Option[Self]` reads one. `after` then says which states a text and the requests behind it lead to, and now and then the file begins anew with such a text. An `impl` that gives `None` from both keeps all requests.

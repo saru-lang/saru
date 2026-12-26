@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-const counters = `use std.encoding.json
-use std.expvar
+const counters = `use std::encoding::json
+use std::expvar
 
 fn count(vars: expvar.Vars, n: int):
     ensure true
@@ -16,7 +16,7 @@ fn count(vars: expvar.Vars, n: int):
         vars.add("asked", 2)
         vars.add("left", -1)
 
-impl f(s: Bytes) -> Bytes:
+impl f(s: bytes) -> bytes:
     vars = expvar.Vars.new()
     vars.put("version", json.Text("1.2"))
     vars.put("left", json.Bool(true))
@@ -39,7 +39,7 @@ fn many(vars: expvar.Vars):
 // Nothing is lost when many coroutines count at once.
 func TestCounters(t *testing.T) {
 	t.Parallel()
-	exe := program(t, counters, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
+	exe := program(t, counters, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f")
 	in := filepath.Join(t.TempDir(), "in")
 	if err := os.WriteFile(in, nil, 0o644); err != nil {
 		t.Fatal(err)

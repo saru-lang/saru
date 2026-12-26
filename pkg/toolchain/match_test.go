@@ -44,12 +44,12 @@ func refusals(t *testing.T, list []refusal) {
 
 func TestLoopsOverLists(t *testing.T) {
 	t.Parallel()
-	const spec = `type Item(name: Bytes, n: int)
+	const spec = `type Item(name: bytes, n: int)
 fn count(xs: List[int], x: int) -> int:
     return sum(1 for y in xs if y == x)
-fn run(n: int) -> Bytes:
+fn run(n: int) -> bytes:
     ensure true
-fn label(id: int, name: Bytes) -> Bytes:
+fn label(id: int, name: bytes) -> bytes:
     require -1000 < id < 1000
     return f"order {id} of {name}: {{{id * 2}}}\n"
 fn small(xs: List[int]) -> bool:
@@ -69,19 +69,19 @@ impl count(xs: List[int], x: int) -> int:
         if y == x:
             n += 1
     return n
-impl label(id: int, name: Bytes) -> Bytes:
+impl label(id: int, name: bytes) -> bytes:
     return f"order {id} of {name}: {{{id * 2}}}\n"
-fn names(items: List[Item]) -> List[Bytes]:
+fn names(items: List[Item]) -> List[bytes]:
     ensure result == [x.name for x in items if x.n > 1]
     return [x.name.clone() for x in items if x.n > 1]
-fn has(xs: List[Bytes], s: Bytes) -> bool:
+fn has(xs: List[bytes], s: bytes) -> bool:
     ensure result == (s in xs)
     return s in xs
 fn below(xs: List[int], n: int) -> bool:
     require 0 <= n <= len(xs)
     ensure result == all(xs[i] < 0 for i in range(n))
     return all(xs[i] < 0 for i in range(n))
-impl run(n: int) -> Bytes:
+impl run(n: int) -> bytes:
     xs = [3, 1, 4, 1, 5, -9]
     items = [Item("a".clone(), 1), Item("bc".clone(), 2), Item("def".clone(), 3)]
     mut out = f"{count(xs, 1)} {len(xs)} {xs[5] // 2}\n"
@@ -95,7 +95,7 @@ impl run(n: int) -> Bytes:
         if s in ["def", "x"]:
             out.append(s)
         out.push('.')
-    ab: List[Bytes] = ["a".clone(), "b".clone()]
+    ab: List[bytes] = ["a".clone(), "b".clone()]
     if has(ab, "b") and not has(ab, "c") and 4 in xs and not 7 in xs:
         out.append("yes")
     low = [-1, -2, 3]
@@ -123,7 +123,7 @@ xyz<2><4><8>______
     for x in xs:
         x = 3
 `},
-		{`a.sa:6:13: moved: this is a view, so it cannot be moved; use own`, `type P(name: Bytes)
+		{`a.sa:6:13: moved: this is a view, so it cannot be moved; use own`, `type P(name: bytes)
 fn eat(take p: P):
     pass
 fn f(xs: List[P]):
@@ -159,25 +159,25 @@ fn f(xs: List[P]):
 func TestTextsWithValues(t *testing.T) {
 	t.Parallel()
 	refusals(t, []refusal{
-		{`a.sa:2:15: type: a float can be written in several ways; choose one, as in {strconv.formatFixed(x, 2)}`, `fn f(x: float) -> Bytes:
+		{`a.sa:2:15: type: an f64 can be written in several ways; choose one, as in {strconv.formatFixed(x, 2)}`, `fn f(x: f64) -> bytes:
     return f"{x}"
 `},
-		{`a.sa:2:15: type: a text takes numbers, texts and what implements strconv.Written, and this is Option[int]`, `fn f(x: Option[int]) -> Bytes:
+		{`a.sa:2:15: type: a text takes numbers, texts and what implements strconv.Written, and this is Option[int]`, `fn f(x: Option[int]) -> bytes:
     return f"{x}"
 `},
-		{`a.sa:2:15: syntax: there is no value between the brackets; write {{ for a bracket`, `fn f() -> Bytes:
+		{`a.sa:2:15: syntax: there is no value between the brackets; write {{ for a bracket`, `fn f() -> bytes:
     return f"{}"
 `},
-		{`a.sa:2:12: syntax: the literal is not closed`, `fn f(x: int) -> Bytes:
+		{`a.sa:2:12: syntax: the literal is not closed`, `fn f(x: int) -> bytes:
     return f"{x"
 `},
-		{`a.sa:2:14: syntax: write }} for a bracket that ends no value`, `fn f() -> Bytes:
+		{`a.sa:2:14: syntax: write }} for a bracket that ends no value`, `fn f() -> bytes:
     return f"}"
 `},
-		{`a.sa:2:15: unknown-name: x is not declared`, `fn f() -> Bytes:
+		{`a.sa:2:15: unknown-name: x is not declared`, `fn f() -> bytes:
     return f"{x}"
 `},
-		{`a.sa:3:5: unproved: cannot prove that a promise of f (a.sa:2:19)`, `fn f(x: int) -> Bytes:
+		{`a.sa:3:5: unproved: cannot prove that a promise of f (a.sa:2:19)`, `fn f(x: int) -> bytes:
     ensure result == f"a{x}"
     return f"b{x}"
 `},
@@ -187,38 +187,38 @@ func TestTextsWithValues(t *testing.T) {
 // What a type says by strconv.Written stands in a text, in promises as in code.
 func TestTextsWithValuesOfOtherTypes(t *testing.T) {
 	t.Parallel()
-	runsAlike(t, `use std.strconv
-use std.time
+	runsAlike(t, `use std::strconv
+use std::time
 
 type Money(cents: int) implements strconv.Written:
-    fn text(self) -> Bytes:
+    fn text(self) -> bytes:
         return f"{self.cents // 100}.{self.cents % 100 // 10}{self.cents % 10}"
 
-fn line(d: time.Duration, t: time.Time, late: bool, m: Money) -> Bytes:
+fn line(d: time.Duration, t: time.Time, late: bool, m: Money) -> bytes:
     return f"took {d} at {t}, {late}: {m}"
 
-fn run(n: int) -> Bytes:
+fn run(n: int) -> bytes:
     ensure true
 
 law saysWhatTheTypeSays(d: time.Duration, late: bool):
     ensure f"{d}{late}" == time.formatDuration(d) + ("true" if late else "false")
-`, `use std.strconv
-use std.time
+`, `use std::strconv
+use std::time
 
 impl Money:
-    impl text(self) -> Bytes:
+    impl text(self) -> bytes:
         return f"{self.cents // 100}.{self.cents % 100 // 10}{self.cents % 10}"
 
-impl line(d: time.Duration, t: time.Time, late: bool, m: Money) -> Bytes:
+impl line(d: time.Duration, t: time.Time, late: bool, m: Money) -> bytes:
     return f"took {d} at {t}, {late}: {m}"
 
 proof saysWhatTheTypeSays(d: time.Duration, late: bool):
     pass
 
-fn marked[T: strconv.Written](x: T) -> Bytes:
+fn marked[T: strconv.Written](x: T) -> bytes:
     return f"<{x}>"
 
-impl run(n: int) -> Bytes:
+impl run(n: int) -> bytes:
     mut out = line(90 * time.second, time.epoch, n > 5, Money(1234))
     prices = [Money(5), Money(n)]
     for p in prices:
@@ -231,10 +231,10 @@ impl run(n: int) -> Bytes:
 
 // [spec: proving/texts-in-steps]
 func TestTextsPutTogetherInSteps(t *testing.T) {
-	const spec = `fn line(d: int, t: int) -> Bytes:
+	const spec = `fn line(d: int, t: int) -> bytes:
     return f"took {d} at {t}, {d}: {t}"
 `
-	const code = `impl line(d: int, t: int) -> Bytes:
+	const code = `impl line(d: int, t: int) -> bytes:
     mut out = f"took {d}"
     out.append(f" at {t}, {d}: ")
     out.append(f"{t}")
@@ -251,23 +251,23 @@ func TestTextsPutTogetherInSteps(t *testing.T) {
 // [spec: proving/tells-apart-what-reads-alike]
 func TestGoalsTellTypesApart(t *testing.T) {
 	t.Parallel()
-	ds := check(t, map[string]string{"a.sa": `use std.encoding.json
+	ds := check(t, map[string]string{"a.sa": `use std::encoding::json
 
 fn f() -> int:
     xs: List[int] = [104, 105]
     assert json.encode(xs) == json.encode("hi")
     return 0
 `}).Diagnostics
-	if want := "json.encode[List[int]]([104, 105]) == json.encode[Bytes]([104, 105])"; len(ds) != 1 || ds[0].Goal != want {
+	if want := "json.encode[List[int]]([104, 105]) == json.encode[bytes]([104, 105])"; len(ds) != 1 || ds[0].Goal != want {
 		t.Errorf("got %v, want one with the goal %s", ds, want)
 	}
 }
 
 func TestPatterns(t *testing.T) {
 	t.Parallel()
-	const spec = `type Shape = Dot | Line(size: int) | Pair(a: Option[int], b: Result[Bytes, int])
+	const spec = `type Shape = Dot | Line(size: int) | Pair(a: Option[int], b: Result[bytes, int])
 
-fn word(n: int) -> Bytes:
+fn word(n: int) -> bytes:
     return match n:
         case 0: "zero"
         case 1 | 2: "few"
@@ -285,10 +285,10 @@ fn weigh(s: Shape) -> int:
 law weighs(s: Shape):
     ensure 0 <= weigh(s) <= 100
 
-fn run(n: int) -> Bytes:
+fn run(n: int) -> bytes:
     ensure true
 `
-	const code = `impl word(n: int) -> Bytes:
+	const code = `impl word(n: int) -> bytes:
     return match n:
         case 0: "zero".clone()
         case 1 | 2: "few".clone()
@@ -305,7 +305,7 @@ proof weighs(s: Shape):
                 case _: 2
             assert y > 0
 
-impl run(n: int) -> Bytes:
+impl run(n: int) -> bytes:
     mut out = f"{described(Dot)} {described(Line(1))} {described(Line(500))} {described(Line(50))}\n"
     out.append(
         f"{described(Pair(None, Ok("yes".clone())))} {described(Pair(Some(4), Err(4)))} {described(Pair(None, Err(6)))} {described(Pair(None, Ok("no".clone())))}\n"
@@ -329,19 +329,19 @@ impl run(n: int) -> Bytes:
     )
     return out
 
-fn grab(take p: Shape) -> Bytes:
+fn grab(take p: Shape) -> bytes:
     match take p:
         case Pair(Some(3), Ok(text)): return text
         case Pair(_, Ok(text)) if len(text) == 2: return text
         case Pair(None, other): return show(other)
         case _: return "none".clone()
 
-fn show(take r: Result[Bytes, int]) -> Bytes:
+fn show(take r: Result[bytes, int]) -> bytes:
     match take r:
         case Err(5): return "five".clone()
         case other: return back(other)
 
-fn back(take r: Result[Bytes, int]) -> Bytes:
+fn back(take r: Result[bytes, int]) -> bytes:
     match take r:
         case Ok(t): return t
         case Err(_): return "err".clone()
@@ -356,7 +356,7 @@ fn both(n: int) -> Result[int, int]:
         case t: len(t)
     return Ok(size)
 
-fn pick(n: int) -> Result[Bytes, int]:
+fn pick(n: int) -> Result[bytes, int]:
     if n > 3:
         return Err(n)
     return Ok(word(n))
@@ -403,7 +403,7 @@ less zero few few many many threeababcfiveerrnone 40 41! 4 bad 4 4
         case 0 | 1: return 1
         case _: return 2
 `},
-		{`a.sa:7:21: moved: the parts of o have moved here, so this condition cannot look at it; match without take`, `type P = A(t: Bytes) | B
+		{`a.sa:7:21: moved: the parts of o have moved here, so this condition cannot look at it; match without take`, `type P = A(t: bytes) | B
 fn eat(take p: P):
     pass
 fn f(take p: P):
@@ -423,9 +423,9 @@ fn f(take p: P):
             pass
         case _: pass
 `},
-		{`a.sa:6:27: moved: t is borrowed, so it cannot be moved; use clone`, `fn eat(take p: Bytes):
+		{`a.sa:6:27: moved: t is borrowed, so it cannot be moved; use clone`, `fn eat(take p: bytes):
     pass
-fn f(p: Option[Bytes]):
+fn f(p: Option[bytes]):
     match p:
         case Some("a"): pass
         case Some(t): eat(t)
@@ -477,7 +477,7 @@ fn f(n: int) -> int:
         case Some(x) if x: return 1
         case _: return 2
 `},
-		{`a.sa:4:17: type: expected int, found Bytes`, `fn f(n: int) -> int:
+		{`a.sa:4:17: type: expected int, found bytes`, `fn f(n: int) -> int:
     x = match n:
         case 0: 1
         case _: "a"

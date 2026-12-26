@@ -15,18 +15,18 @@ import (
 	"time"
 )
 
-const streamer = `use std.errors
-use std.net
-use std.net.http
-use std.net.http.stream
-use std.time
+const streamer = `use std::errors
+use std::net
+use std::net::http
+use std::net::http::stream
+use std::time
 
 type App(n: int) implements stream.Handler:
     fn serve(self, r: http.Request, client: net.Addr, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
         ok = http.Response(200, http.Plain, [], "")
         if r.path == "/echo":
             try talk.begin(ok)
-            mut piece: Bytes = []
+            mut piece: bytes = []
             while true:
                 piece.clear()
                 n = try talk.read(mut piece, 50000)
@@ -47,7 +47,7 @@ type App(n: int) implements stream.Handler:
             return Ok
         return talk.answer(http.Response(200, http.Plain, [], "whole"))
 
-impl f(address: Bytes) -> int:
+impl f(address: bytes) -> int:
     match stream.listenAndServe(address, App(1)):
         case Ok:
             return 0
@@ -56,7 +56,7 @@ impl f(address: Bytes) -> int:
 `
 
 func TestServerInPieces(t *testing.T) {
-	exe := program(t, streamer, "fn f(address: Bytes) -> int:\n    ensure true\n", "f")
+	exe := program(t, streamer, "fn f(address: bytes) -> int:\n    ensure true\n", "f")
 	address := "127.0.0.1:" + freePort(t)
 	file := filepath.Join(t.TempDir(), "address")
 	if err := os.WriteFile(file, []byte(address), 0o600); err != nil {

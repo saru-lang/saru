@@ -99,7 +99,7 @@ func (f *folder) fold(m *module, e *core.Expr) *core.Expr {
 		out.Num.Mul(x, y)
 	case core.Div, core.Mod:
 		if e.Name == "/" {
-			core.Fail(e.Pos, "type", "/ divides floats; write // for whole numbers")
+			core.Fail(e.Pos, "type", "/ divides f64; write // for whole numbers")
 		}
 		if y.Sign() <= 0 {
 			core.Fail(e.Pos, "constant", "the divisor is %s, and has to be above 0", y)
@@ -142,11 +142,11 @@ func folded(e *core.Expr, args []*core.Expr) *core.Expr {
 		x *= y
 	case core.Div:
 		if e.Name != "/" {
-			core.Fail(e.Pos, "type", "floats have no //; write / and float.floor")
+			core.Fail(e.Pos, "type", "an f64 has no //; write / and f64.floor")
 		}
 		x /= y
 	default:
-		core.Fail(e.Pos, "type", "a float has no such operation")
+		core.Fail(e.Pos, "type", "an f64 has no such operation")
 	}
 	if math.IsInf(x, 0) || math.IsNaN(x) {
 		core.Fail(e.Pos, "constant", "this gives no number")

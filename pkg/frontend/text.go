@@ -134,7 +134,7 @@ func (p *parser) valueIn(pos core.Pos, src string) *core.Expr {
 	return e
 }
 
-// writes gives a call of a function of std.strconv.
+// writes gives a call of a function of std::strconv.
 func writes(name string, pos core.Pos, args ...*core.Expr) *core.Expr {
 	of := node(core.Var, pos)
 	of.Name = formatUse
@@ -162,7 +162,7 @@ func (c *checker) asText(e *core.Expr, machine bool) (x *core.Expr, number bool)
 		x.Name = textOf
 		return x, false
 	case t.Kind == core.Float:
-		core.Fail(e.Pos, "type", "a float can be written in several ways; choose one, as in {strconv.formatFixed(x, 2)}")
+		core.Fail(e.Pos, "type", "an f64 can be written in several ways; choose one, as in {strconv.formatFixed(x, 2)}")
 	}
 	core.Fail(e.Pos, "type", "a text takes numbers, texts and what implements strconv.Written, and this is %s", t)
 	return nil, false

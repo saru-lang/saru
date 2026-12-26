@@ -8,14 +8,14 @@ import (
 // A driver for a database and a number, which are stored in another way than
 // their types say.
 const (
-	fakeSpec = `use std.database.sql.driver
+	fakeSpec = `use std::database::sql::driver
 
 type Fake(ghost said: List[driver.Step]) implements driver.Conn:
     pub fn steps(self) -> List[driver.Step]:
         return self.said
 `
-	fakeImpl = `use std.database.sql.driver
-use std.time
+	fakeImpl = `use std::database::sql::driver
+use std::time
 
 pub impl Fake:
     left: int
@@ -23,11 +23,11 @@ pub impl Fake:
 
     represents Fake(self.said)
 
-    pub impl connect(address: Bytes, limit: time.Duration) -> Result[Fake, driver.Problem]:
+    pub impl connect(address: bytes, limit: time.Duration) -> Result[Fake, driver.Problem]:
         return Ok(Fake(0, []))
 
-    pub impl query(mut self, command: Bytes, args: List[driver.Value]) -> Result[List[Bytes], driver.Problem]:
-        r: Result[List[Bytes], driver.Problem] = Ok([])
+    pub impl query(mut self, command: bytes, args: List[driver.Value]) -> Result[List[bytes], driver.Problem]:
+        r: Result[List[bytes], driver.Problem] = Ok([])
         proof:
             self.said = self.said + [driver.Queried(command, args, r)]
         return r
@@ -45,7 +45,7 @@ pub impl Fake:
             self.said = self.said + [driver.Finished(r)]
         return r
 
-    pub impl exec(mut self, command: Bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
+    pub impl exec(mut self, command: bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
         r: Result[driver.Done, driver.Problem] = Ok(driver.Done(1, None))
         proof:
             self.said = self.said + [driver.Executed(command, args, r)]
@@ -78,7 +78,7 @@ pub impl Fake:
     pub impl close(mut self):
         self.left = 1
 `
-	rankSpec = `use std.cmp
+	rankSpec = `use std::cmp
 
 # Stands for a number, and is stored as two.
 type Rank(n: int) implements cmp.Ordered:
@@ -122,9 +122,9 @@ type Rank(n: int) implements cmp.Ordered:
 )
 
 const usesFake = `use fake
-use std.database.sql
+use std::database::sql
 
-fn main(args: List[Bytes]) -> int:
+fn main(args: List[bytes]) -> int:
     db = sql.Pool[fake.Fake].new("x", sql.usual())
     r = db.exec("a", [])
     return 0 if r is Ok else 1
@@ -132,30 +132,30 @@ fn main(args: List[Bytes]) -> int:
 
 // Every type of the library that takes one of another package. Whatever is
 // stored in another way than its type says can stand in all of them.
-const usesRanks = `use std.archive.tar
-use std.archive.zip
-use std.bufio
-use std.compress.gzip
-use std.container.heap
-use std.container.list
-use std.container.set
-use std.container.tree
-use std.encoding.json.jsontext
-use std.errors
-use std.io
-use std.io.fs
-use std.map
-use std.slices
+const usesRanks = `use std::archive::tar
+use std::archive::zip
+use std::bufio
+use std::compress::gzip
+use std::container::heap
+use std::container::list
+use std::container::set
+use std::container::tree
+use std::encoding::json::jsontext
+use std::errors
+use std::io
+use std::io::fs
+use std::map
+use std::slices
 use things
 
 type Box[T](one: T, more: Option[List[T]])
 
-fn main(args: List[Bytes]) -> int:
+fn main(args: List[bytes]) -> int:
     return len(args)
 
 fn readers():
     mut a = bufio.Reader.new(io.Buffer.of("x"))
-    mut line: Bytes = []
+    mut line: bytes = []
     _ = a.readLine(mut line, 10)
     mut b = gzip.Unpacking.new(io.Buffer.of("x"))
     _ = b.read(mut line, 10)
@@ -215,7 +215,7 @@ fn queues():
     assert r.n == 3
 
 fn maps():
-    mut m: map.Map[Bytes, things.Rank] = map.Map[Bytes, things.Rank].new()
+    mut m: map.Map[bytes, things.Rank] = map.Map[bytes, things.Rank].new()
     m.put("x", things.Rank.of(3))
     assert len(m) == 1
 

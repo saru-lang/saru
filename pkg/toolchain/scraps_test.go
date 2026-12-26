@@ -12,14 +12,14 @@ import (
 	"testing"
 )
 
-const scraps = `use std.encoding.hex
-use std.encoding.pem
-use std.net.netip
-use std.net.url
-use std.path
-use std.strings
+const scraps = `use std::encoding::hex
+use std::encoding::pem
+use std::net::netip
+use std::net::url
+use std::path
+use std::strings
 
-fn put(mut out: Bytes, kind: Bytes, data: Option[Bytes]):
+fn put(mut out: bytes, kind: bytes, data: Option[bytes]):
     out.append(kind)
     match data:
         case None:
@@ -28,7 +28,7 @@ fn put(mut out: Bytes, kind: Bytes, data: Option[Bytes]):
             out.append(s)
     out.push('\n')
 
-fn address(mut out: Bytes, s: Bytes):
+fn address(mut out: bytes, s: bytes):
     a = netip.parse(s)
     if a is None:
         out.append("no address\n")
@@ -51,8 +51,8 @@ fn address(mut out: Bytes, s: Bytes):
     out.push('1' if netip.isUnspecified(a.value) else '0')
     out.push('\n')
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     lines = strings.split(s, '\n')
     for i in range(len(lines)):
         words = strings.split(lines[i], ' ')

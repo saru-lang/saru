@@ -47,7 +47,7 @@ pub impl Queue:
 - `represents` says what the value stands for. Callers reason about that and never about the fields, which only the methods can use. Every type that holds such values, as `Option[Queue]`, `List[Queue]` or `type State = Idle | Busy(work: Queue)`, stands for one that holds what they stand for; it needs no `impl` for that, unless it also contains itself.
 - `invariant` states what is true of every value outside its methods. It is proved for each method that makes or changes a value, and may be used wherever code has one. A `law` speaks of every value that can be written down, so it says in `require` what it needs of this. On a type in `spec.sa` it speaks of what the value stands for, and on an `impl` with a line `represents` of the fields.
 - Without a line `represents` the `impl` has the fields of its type, which it may store in other sizes. The module can use them all, and [other modules](../SKILL.md#what-other-modules-can-use) those with `pub`. What is true in every state of a value belongs into an `invariant`, which every function of the module has to keep.
-- `ghost` before a field keeps it to the proofs, as in `ghost seen: Bytes`. See below.
+- `ghost` before a field keeps it to the proofs, as in `ghost seen: bytes`. See below.
 - A method without `self` is called on the type, as in `Queue.new()`, or `T.start()` for a type parameter.
 - A method that `spec.sa` does not have is an `fn` of the `impl`, for its module only.
 
@@ -92,8 +92,8 @@ impl Total:
 ## Any type that keeps some laws
 
 ```python
-use std.cmp
-use std.slices
+use std::cmp
+use std::slices
 
 type Version(major: int, minor: int) implements cmp.Ordered:
     fn before(self, b: Version) -> bool:        # a method: v.before(w)
@@ -114,7 +114,7 @@ interface Ordered:
         ensure not (self.before(b) and b.before(self))
 ```
 
-A type keeps them if its declaration says `implements` and its `impl` has a proof of each law. `int`, `bool` and `Bytes` implement `cmp.Ordered` already.
+A type keeps them if its declaration says `implements` and its `impl` has a proof of each law. `int`, `bool` and `bytes` implement `cmp.Ordered` already.
 
 ```python
 impl Version:
@@ -134,7 +134,7 @@ impl Version:
 type Zeros(left: int) implements io.Reader:        # so many bytes that are 0
     invariant 0 <= self.left
 
-    fn gave(self, was: Zeros, did: List[outside.Act], got: Bytes) -> bool:
+    fn gave(self, was: Zeros, did: List[outside.Act], got: bytes) -> bool:
         return self.left == was.left - len(got) and all(c == 0 for c in got)
 
     fn isOver(self, did: List[outside.Act]) -> bool:
@@ -146,8 +146,8 @@ An interface can also have functions with `ensure`, which only code calls, and a
 ## Operators
 
 ```python
-use std.cmp
-use std.ops
+use std::cmp
+use std::ops
 
 const most = 0x7fffffffffffffff
 
@@ -173,7 +173,7 @@ type Time(nanos: int) implements ops.Minus, ops.Plus:
         return Length(self.nanos - b.nanos)
 ```
 
-Now `now + 5 * second` is a `Time`, and `now - began > 30 * second` compares two lengths. Adding two times is refused, because `Time` has no `plus` that takes one. `Time` and `Duration` of [`std.time`](programs.md#time) are made this way, with sums that stop at the ends in place of the `require`.
+Now `now + 5 * second` is a `Time`, and `now - began > 30 * second` compares two lengths. Adding two times is refused, because `Time` has no `plus` that takes one. `Time` and `Duration` of [`std::time`](programs.md#time) are made this way, with sums that stop at the ends in place of the `require`.
 
 | Written | Runs | Which the type has with |
 | --- | --- | --- |
@@ -191,17 +191,17 @@ Now `now + 5 * second` is a `Time`, and `now - began > 30 * second` compares two
 - A type can have one method for each type on the right, as `minus` above, and each says what it needs with `require`. `==` compares all of two values and cannot be given another meaning.
 - `a += b` is `a = a + b`. For a value that holds much memory, a method that changes it in place, such as `add` of `big.Int`, is the cheaper way.
 - An operator says with `return` what it gives. It only reads both sides, and cannot use the system or wait. A type that stands for a number or a list has the operators of these in promises, so its methods have to give just that, as `ensure result == self + b`.
-- Code for any type gets an operator from an interface of its own that asks for the method, such as `fn plus(self, b: Self) -> Self`, and can state laws about it. Those of `std.ops` leave open what stands on the right, so nothing is known of a `T` by them. The order of a `T` is written `a.before(b)`, because `<` between floats is another one.
+- Code for any type gets an operator from an interface of its own that asks for the method, such as `fn plus(self, b: Self) -> Self`, and can state laws about it. Those of `std::ops` leave open what stands on the right, so nothing is known of a `T` by them. The order of a `T` is written `a.before(b)`, because `<` between floats is another one.
 
 ## Values in a text
 
 `f"paid {m}"` writes what the type of `m` gives with the method `text` of `strconv.Written`, in promises and code alike:
 
 ```python
-use std.strconv
+use std::strconv
 
 type Money(cents: int) implements strconv.Written:
-    fn text(self) -> Bytes:
+    fn text(self) -> bytes:
         return f"{self.cents // 100}.{self.cents % 100 // 10}{self.cents % 10}"
 ```
 
@@ -278,11 +278,11 @@ Such a method begins its `decreases` line with `size(self)`, and so does the `im
 ## Functions as parameters
 
 ```python
-use std.slices
+use std::slices
 
-type Person(name: Bytes, age: int)
+type Person(name: bytes, age: int)
 
-fn adults(people: List[Person], least: int) -> List[Bytes]:
+fn adults(people: List[Person], least: int) -> List[bytes]:
     grown = slices.filter(people, fn(p) = p.age >= least)
     return slices.map(slices.sortBy(grown, fn(p) = p.age), fn(p) = p.name)
 
@@ -307,25 +307,25 @@ Each function that is given gets code of its own, so a call costs what it would 
 `fn(int) -> int` is also a type of values, for a variable, a field, a list, a case, a result, or a parameter with `take`:
 
 ```python
-type Request(path: Bytes, user: Bytes)
+type Request(path: bytes, user: bytes)
 
-type Handler = fn(Request) -> Bytes
+type Handler = fn(Request) -> bytes
 
-type Route(path: Bytes, run: Handler)
+type Route(path: bytes, run: Handler)
 
-fn greet(r: Request) -> Bytes:
+fn greet(r: Request) -> bytes:
     return f"hello {r.user}"
 
-fn tagged(take next: Handler, take tag: Bytes) -> Handler:
+fn tagged(take next: Handler, take tag: bytes) -> Handler:
     return fn(r) = join(next(r), tag)
 
-fn join(text: Bytes, tag: Bytes) -> Bytes:
+fn join(text: bytes, tag: bytes) -> bytes:
     return f"{text} {tag}"
 
 fn routes() -> List[Route]:
     return [Route("/", greet), Route("/news", tagged(greet, "today"))]
 
-fn answer(rs: List[Route], r: Request) -> Bytes:
+fn answer(rs: List[Route], r: Request) -> bytes:
     for route in rs:
         if route.path == r.path:
             return route.run(r)

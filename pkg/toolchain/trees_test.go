@@ -24,8 +24,8 @@ func TestTreesInMemory(t *testing.T) {
 // whatever lies in its parts.
 func TestKeysWithCases(t *testing.T) {
 	t.Parallel()
-	exe := program(t, `use std.map
-use std.strconv
+	exe := program(t, `use std::map
+use std::strconv
 
 fn key(n: int) -> Key:
     ensure true
@@ -53,7 +53,7 @@ impl f(n: int) -> int:
     if seen.len() != 1000:
         return -1
     return good
-`, `type Key = Number(n: int) | Name(s: Bytes) | Pair(a: Bytes, b: Bytes) | Several(parts: List[Key]) | Nested(of: Key)
+`, `type Key = Number(n: int) | Name(s: bytes) | Pair(a: bytes, b: bytes) | Several(parts: List[Key]) | Nested(of: Key)
 
 fn f(n: int) -> int:
     ensure true

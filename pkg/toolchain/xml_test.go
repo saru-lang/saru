@@ -11,16 +11,16 @@ import (
 	"testing"
 )
 
-const xmlCode = `use std.encoding.xml
+const xmlCode = `use std::encoding::xml
 
 # The text of all <name> right in the root, and then the document once more.
-impl f(s: Bytes) -> Bytes:
+impl f(s: bytes) -> bytes:
     if len(s) >= 0x100000000:
         return []
     document = xml.read(s)
     match document:
         case Ok(nodes):
-            mut out: Bytes = []
+            mut out: bytes = []
             if not xml.isDocument(nodes):
                 return out
             root = xml.root(nodes)
@@ -89,7 +89,7 @@ func xmlParts(s string) (out []string, err error) {
 
 func TestXML(t *testing.T) {
 	t.Parallel()
-	exe := program(t, xmlCode, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
+	exe := program(t, xmlCode, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f")
 	run := func(s string) string {
 		t.Helper()
 		in := filepath.Join(t.TempDir(), "in")
@@ -146,9 +146,9 @@ func TestXML(t *testing.T) {
 	}
 }
 
-const xmlSpaces = `use std.encoding.xml
+const xmlSpaces = `use std::encoding::xml
 
-fn say(mut out: Bytes, name: Option[xml.FullName]):
+fn say(mut out: bytes, name: Option[xml.FullName]):
     ensure true
     match name:
         case Some(full):
@@ -159,7 +159,7 @@ fn say(mut out: Bytes, name: Option[xml.FullName]):
             out.push('?')
     out.push('\n')
 
-fn walk(mut out: Bytes, s: xml.Scope, n: xml.Node, deep: int):
+fn walk(mut out: bytes, s: xml.Scope, n: xml.Node, deep: int):
     ensure true
     decreases deep
     match n:
@@ -174,8 +174,8 @@ fn walk(mut out: Bytes, s: xml.Scope, n: xml.Node, deep: int):
         case _:
             pass
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     if len(s) >= 0x100000000:
         return out
     match xml.read(s):
@@ -191,7 +191,7 @@ impl f(s: Bytes) -> Bytes:
 // short address of its own.
 func TestXMLSpaces(t *testing.T) {
 	t.Parallel()
-	exe := program(t, xmlSpaces, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
+	exe := program(t, xmlSpaces, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f")
 	r := rand.New(rand.NewSource(12))
 	pick := func(of ...string) string { return of[r.Intn(len(of))] }
 	var element func(deep int) string

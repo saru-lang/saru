@@ -2,7 +2,7 @@
 // which carries the library inside and does not prove it again for those who
 // use it. With no arguments it proves every module, and otherwise those named.
 //
-//	go run ./cmd/provestd [std.MODULE ...]
+//	go run ./cmd/provestd [std::MODULE ...]
 package main
 
 import (

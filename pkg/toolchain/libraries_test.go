@@ -12,36 +12,36 @@ import (
 )
 
 const libraries = `
-type Rect(x: float, y: float, width: float, height: float)
-type Point(x: float, y: float)
+type Rect(x: f64, y: f64, width: f64, height: f64)
+type Point(x: f64, y: f64)
 
-extern fn grown(x: float, y: float, w: float, h: float, dx: float, dy: float) -> Rect:
+extern fn grown(x: f64, y: f64, w: f64, h: f64, dx: f64, dy: f64) -> Rect:
     macos-arm64 = "CGRectInset" in "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
-extern fn turned(x: float, y: float, by: view List[float]) -> Point:
+extern fn turned(x: f64, y: f64, by: view List[f64]) -> Point:
     macos-arm64 = "CGPointApplyAffineTransform" in "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
 extern fn mainThread() -> u32:
     macos-arm64 = "pthread_main_np" in "/usr/lib/libSystem.B.dylib"
-extern fn power(x: float, y: float) -> float:
+extern fn power(x: f64, y: f64) -> f64:
     macos-arm64 = "pow" in "/usr/lib/libSystem.B.dylib"
-extern fn scaled(x: float, n: int) -> float:
+extern fn scaled(x: f64, n: int) -> f64:
     macos-arm64 = "ldexp" in "/usr/lib/libSystem.B.dylib"
 extern fn sevens(mut to: view List[u32], n: int, by: int):
     macos-arm64 = "memset" in "/usr/lib/libSystem.B.dylib"
 extern fn swapped(n: int) -> u32:
     macos-arm64 = "htonl" in "/usr/lib/libSystem.B.dylib"
-extern fn meet(x: float, y: float, w: float, h: float, x2: float, y2: float, w2: float, h2: float) -> bool:
+extern fn meet(x: f64, y: f64, w: f64, h: f64, x2: f64, y2: f64, w2: f64, h2: f64) -> bool:
     macos-arm64 = "CGRectIntersectsRect" in "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
-extern fn right(x: float, y: float, w: float, h: float) -> float:
+extern fn right(x: f64, y: f64, w: f64, h: f64) -> f64:
     macos-arm64 = "CGRectGetMaxX" in "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
-extern fn class(name: Bytes) -> int:
+extern fn class(name: bytes) -> int:
     macos-arm64 = "objc_getClass" in "/usr/lib/libobjc.A.dylib"
-extern fn method(name: Bytes) -> int:
+extern fn method(name: bytes) -> int:
     macos-arm64 = "sel_registerName" in "/usr/lib/libobjc.A.dylib"
-extern fn sendText(to: int, name: int, text: Bytes) -> int:
+extern fn sendText(to: int, name: int, text: bytes) -> int:
     macos-arm64 = "objc_msgSend" in "/usr/lib/libobjc.A.dylib"
-extern fn sendFloat(to: int, name: int, x: float) -> int:
+extern fn sendFloat(to: int, name: int, x: f64) -> int:
     macos-arm64 = "objc_msgSend" in "/usr/lib/libobjc.A.dylib"
-extern fn givesFloat(to: int, name: int) -> float:
+extern fn givesFloat(to: int, name: int) -> f64:
     macos-arm64 = "objc_msgSend" in "/usr/lib/libobjc.A.dylib"
 extern fn send(to: int, name: int) -> int:
     macos-arm64 = "objc_msgSend" in "/usr/lib/libobjc.A.dylib"
@@ -53,7 +53,7 @@ extern fn drain(pool: int):
 fn calls(n: int) -> int:
     if n < 0 or n > 1000:
         return 0
-    k = float(n)
+    k = f64(n)
     if power(k, 2.0) != k * k or scaled(k, 3) != k * 8.0:
         return 1
     mut words: List[u32] = [1, 2, 3]
@@ -102,8 +102,8 @@ func TestLibraries(t *testing.T) {
 		"alone": `
     mut good = 7
     for i in range(200):
-        x = float(i) * 1.5
-        if calls(i) != 7 or x != float(i) * 1.5:
+        x = f64(i) * 1.5
+        if calls(i) != 7 or x != f64(i) * 1.5:
             good = i
     return good
 `,

@@ -13,12 +13,12 @@ import (
 	"testing"
 )
 
-const markup = `use std.encoding.hex
-use std.html
-use std.strings
+const markup = `use std::encoding::hex
+use std::html
+use std::strings
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     lines = strings.split(s, '\n')
     for i in range(len(lines)):
         a = hex.decode(lines[i])

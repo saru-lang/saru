@@ -8,10 +8,10 @@ import (
 	"testing"
 )
 
-const searchCode = `use std.strconv
-use std.strings
+const searchCode = `use std::strconv
+use std::strings
 
-fn say(mut out: Bytes, found: Option[int]):
+fn say(mut out: bytes, found: Option[int]):
     match found:
         case Some(at):
             strconv.appendInt(mut out, at)
@@ -20,8 +20,8 @@ fn say(mut out: Bytes, found: Option[int]):
     out.push(' ')
 
 # Each case is the lengths of a part and of a text, 3 bytes each, and then both.
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     mut at = 0
     while at + 6 <= len(s):
         invariant 0 <= at <= len(s)

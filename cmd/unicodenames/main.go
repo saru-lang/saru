@@ -1,4 +1,4 @@
-// Command unicodenames writes the tables of std.unicode.spansOf from Go's
+// Command unicodenames writes the tables of std::unicode.spansOf from Go's
 // package unicode: every name that regexp/syntax knows, and its characters.
 //
 //	go run ./cmd/unicodenames > std/unicode/names.sa
@@ -138,7 +138,7 @@ func main() {
 	fmt.Printf("\nconst rangePage = %d\n", page)
 
 	// The names, in lines that saru fmt leaves as they are.
-	fmt.Printf("\nfn nameKeys() -> view Bytes:\n    return \"%s\"\n", text)
+	fmt.Printf("\nfn nameKeys() -> view bytes:\n    return \"%s\"\n", text)
 	printWords("nameEntries", entries)
 	count := (len(words) + page - 1) / page
 	fmt.Printf("\nfn rangeWords(n: int) -> view List[u64]:\n")

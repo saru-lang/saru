@@ -29,16 +29,16 @@ import (
 // what comes, and stops taking connections when a client sends "quit". It gives
 // how many connections it had, or -1000 if it left a file open.
 const sockets = `
-use std.errors
-use std.net
-use std.strconv
-use std.syscall
-use std.time
-fn say(text: Bytes):
+use std::errors
+use std::net
+use std::strconv
+use std::syscall
+use std::time
+fn say(text: bytes):
     _ = syscall.put(1, text)
 fn sayPort(l: net.Listener):
     a = l.addr()
-    mut out: Bytes = []
+    mut out: bytes = []
     strconv.appendInt(mut out, a.port)
     out.push('\n')
     say(out)
@@ -100,7 +100,7 @@ fn plain(n: int) -> int:
         case Err(_):
             return -1
 # Sends and receives at once over one connection.
-fn both(address: Bytes, size: int) -> int:
+fn both(address: bytes, size: int) -> int:
     match net.dial(address):
         case Ok(c):
             t = spawn pour(c, size)
@@ -115,7 +115,7 @@ fn both(address: Bytes, size: int) -> int:
             say(errors.text(why))
             return -4
 fn pour(c: net.Conn, size: int) -> int:
-    mut data: Bytes = []
+    mut data: bytes = []
     for i in range(size):
         data.push(i % 251)
     match c.write(data):
@@ -128,13 +128,13 @@ fn pour(c: net.Conn, size: int) -> int:
             return 0
         case Err(_):
             return -2
-fn textOf(a: net.Addr) -> Bytes:
+fn textOf(a: net.Addr) -> bytes:
     return a.text()
 # All kinds of address, with a server and a client in one program.
-fn kinds(path: Bytes) -> int:
+fn kinds(path: bytes) -> int:
     first = nextFile()
     mut n = 0
-    hosts: List[Bytes] = ["127.0.0.1:0", "[::1]:0", "localhost:0"]
+    hosts: List[bytes] = ["127.0.0.1:0", "[::1]:0", "localhost:0"]
     for i in range(3):
         match net.listen(hosts[i]):
             case Ok(l):
@@ -148,12 +148,12 @@ fn kinds(path: Bytes) -> int:
         case Ok(l):
             port = l.addr().port
             t = spawn serveOne(l)
-            mut to: Bytes = "127.0.0.1:"
+            mut to: bytes = "127.0.0.1:"
             strconv.appendInt(mut to, port)
             n += both(to, 5)
             n += t.wait()
             u = spawn serveOne(l)
-            mut six: Bytes = "[::1]:"
+            mut six: bytes = "[::1]:"
             strconv.appendInt(mut six, port)
             n += both(six, 5)
             n += u.wait()
@@ -200,7 +200,7 @@ fn serveOne(l: net.Listener) -> int:
             return 1
         case Err(_):
             return -200000
-fn datagrams(address: Bytes) -> int:
+fn datagrams(address: bytes) -> int:
     match net.listenPacket(address):
         case Ok(given):
             mut a = given
@@ -210,7 +210,7 @@ fn datagrams(address: Bytes) -> int:
                     mut to = b.localAddr()
                     if address == "0.0.0.0:0":
                         to = net.Addr([127, 0, 0, 1], to.port)
-                    mut got: Bytes = []
+                    mut got: bytes = []
                     a.setReadDeadline(time.now() + 5 * time.second)
                     match a.writeTo("hello", to):
                         case Ok:
@@ -233,7 +233,7 @@ fn datagrams(address: Bytes) -> int:
         case Err(_):
             return -300005
 # Datagrams to one address, which answers.
-fn posts(address: Bytes) -> int:
+fn posts(address: bytes) -> int:
     match net.listenPacket(address):
         case Ok(b):
             to = textOf(b.localAddr())
@@ -243,7 +243,7 @@ fn posts(address: Bytes) -> int:
                     mut a = given
                     a.setReadDeadline(time.now() + 5 * time.second)
                     sent = a.write("hello")
-                    mut got: Bytes = []
+                    mut got: bytes = []
                     who = a.readFrom(mut got)
                     return t.wait() if sent is Ok and who is Ok and got == "hello" else -600000
                 case Err(why):
@@ -252,7 +252,7 @@ fn posts(address: Bytes) -> int:
         case Err(_):
             return -600002
 fn back(b: net.PacketConn) -> int:
-    mut data: Bytes = []
+    mut data: bytes = []
     match b.readFrom(mut data):
         case Ok(who):
             _ = b.writeTo(data, who)
@@ -301,12 +301,12 @@ fn crowd(n: int, rounds: int) -> int:
             return sum + served
         case Err(_):
             return -1
-fn asks(address: Bytes, i: int, rounds: int) -> int:
+fn asks(address: bytes, i: int, rounds: int) -> int:
     match net.dial(address):
         case Ok(c):
             mut sum = 0
             for r in range(rounds):
-                mut data: Bytes = []
+                mut data: bytes = []
                 strconv.appendInt(mut data, i * 1000 + r)
                 _ = c.write(data)
                 match c.receive():
@@ -319,7 +319,7 @@ fn asks(address: Bytes, i: int, rounds: int) -> int:
         case Err(why):
             say(errors.text(why))
             return -1
-impl sockets(kind: int, a: int, b: int, path: Bytes) -> int:
+impl sockets(kind: int, a: int, b: int, path: bytes) -> int:
     if kind == 0:
         first = nextFile()
         n = server(a, b)
@@ -333,7 +333,7 @@ impl sockets(kind: int, a: int, b: int, path: Bytes) -> int:
     return crowd(a, b)
 `
 
-const socketsSpec = "fn sockets(kind: int, a: int, b: int, path: Bytes) -> int:\n    ensure true\n"
+const socketsSpec = "fn sockets(kind: int, a: int, b: int, path: bytes) -> int:\n    ensure true\n"
 
 // socketed makes the program, which also looks for memory that is left.
 func socketed(t *testing.T) string {

@@ -220,7 +220,7 @@ func (l *lowering) instruct(f *core.Fn, in [][]*Value) ([]*Value, bool) {
 	return []*Value{v}, true
 }
 
-// bits gives what a function of std.math.bits does, if the processor has an
+// bits gives what a function of std::math::bits does, if the processor has an
 // instruction for it. The module says the same in the language.
 func (l *lowering) bits(name string, in [][]*Value) *Value {
 	x := in[0][0]

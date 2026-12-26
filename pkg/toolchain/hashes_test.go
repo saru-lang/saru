@@ -23,22 +23,22 @@ import (
 )
 
 // The hashes of every beginning of the input.
-const hashes = `use std.crypto.hkdf
-use std.crypto.hmac
-use std.crypto.pbkdf2
-use std.crypto.sha1
-use std.crypto.sha256
-use std.crypto.sha3
-use std.crypto.sha512
-use std.hash
-use std.strings
+const hashes = `use std::crypto::hkdf
+use std::crypto::hmac
+use std::crypto::pbkdf2
+use std::crypto::sha1
+use std::crypto::sha256
+use std::crypto::sha3
+use std::crypto::sha512
+use std::hash
+use std::strings
 
 # What the kind of hash gives for data in pieces that grow by one, and after it
 # for the same once more.
-fn pieces[H: hash.Hash](kind: H, s: Bytes) -> Bytes:
+fn pieces[H: hash.Hash](kind: H, s: bytes) -> bytes:
     mut whole = kind.fresh()
     mut at = 0
-    mut out: Bytes = []
+    mut out: bytes = []
     for i in range(len(s)):
         invariant 0 <= at <= len(s)
         to = at + i if at + i <= len(s) else len(s)
@@ -49,8 +49,8 @@ fn pieces[H: hash.Hash](kind: H, s: Bytes) -> Bytes:
     out.append(whole.sum())
     return out
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     if len(s) != 300:
         return out
     for i in range(len(s) + 1):
@@ -169,7 +169,7 @@ func alike(t *testing.T, code string, data, want []byte) {
 	if err := os.WriteFile(file, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	exe := program(t, code, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
+	exe := program(t, code, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f")
 	for _, processor := range []string{"", "Haswell-noTSX", "Haswell-noTSX,-aes,-pclmulqdq"} {
 		var more []string
 		if processor != "" {
@@ -188,11 +188,11 @@ func alike(t *testing.T, code string, data, want []byte) {
 	}
 }
 
-const seals = `use std.crypto.aes
-use std.crypto.cipher
+const seals = `use std::crypto::aes
+use std::crypto::cipher
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     if len(s) != 700:
         return out
     a = aes.key(s[:16].clone())
@@ -254,15 +254,15 @@ func seal(t *testing.T) {
 	alike(t, seals, data, want)
 }
 
-const modes = `use std.crypto.aes
-use std.crypto.cipher
+const modes = `use std::crypto::aes
+use std::crypto::cipher
 
 # Crosses s in pieces of n bytes.
-fn pieces(key: view Bytes, start: view Bytes, s: Bytes, n: int) -> out: Bytes:
+fn pieces(key: view bytes, start: view bytes, s: bytes, n: int) -> out: bytes:
     require (len(key) == 16 or len(key) == 24 or len(key) == 32) and len(start) == 16 and n > 0
     ensure true
     mut c = cipher.Crossing.new(key.clone(), start.clone())
-    mut done: Bytes = []
+    mut done: bytes = []
     mut i = 0
     while i < len(s):
         invariant 0 <= i <= len(s)
@@ -274,7 +274,7 @@ fn pieces(key: view Bytes, start: view Bytes, s: Bytes, n: int) -> out: Bytes:
         i = end
     return done
 
-fn both(key: view Bytes, s: Bytes, mut out: Bytes):
+fn both(key: view bytes, s: bytes, mut out: bytes):
     require (len(key) == 16 or len(key) == 24 or len(key) == 32) and len(s) == 320
     ensure true
     k = aes.key(key.clone())
@@ -291,8 +291,8 @@ fn both(key: view Bytes, s: Bytes, mut out: Bytes):
                 out.push(1)
     out.append(cipher.unchain(k, first, s))
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     if len(s) != 320:
         return out
     both(s[:16], s, mut out)
@@ -330,10 +330,10 @@ func TestModesAreThoseOfGo(t *testing.T) {
 	alike(t, modes, data, want)
 }
 
-const signatures = `use std.crypto.ed25519
+const signatures = `use std::crypto::ed25519
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     if len(s) != 300:
         return out
     for i in range(100):
@@ -363,9 +363,9 @@ func TestSignaturesAreThoseOfGo(t *testing.T) {
 	alike(t, signatures, data, want)
 }
 
-const agreements = `use std.crypto.ecdh
+const agreements = `use std::crypto::ecdh
 
-fn both(mut out: Bytes, k: ecdh.Kind, one: Bytes, other: Bytes):
+fn both(mut out: bytes, k: ecdh.Kind, one: bytes, other: bytes):
     require len(one) == ecdh.width(k) and len(other) == ecdh.width(k)
     ensure true
     a = ecdh.publicKey(k, one)
@@ -382,15 +382,15 @@ fn both(mut out: Bytes, k: ecdh.Kind, one: Bytes, other: Bytes):
             wrong[40] = wrong[40] ^ 1
         out.push(1 if ecdh.shared(k, one, wrong) is None else 0)
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     if len(s) != 300:
         return out
     for i in range(20):
         both(mut out, ecdh.X25519, s[i:i + 32], s[i + 50:i + 82])
         both(mut out, ecdh.P256, s[i:i + 32], s[i + 50:i + 82])
         both(mut out, ecdh.P384, s[i:i + 48], s[i + 50:i + 98])
-    mut zeros: Bytes = []
+    mut zeros: bytes = []
     for i in range(32):
         invariant len(zeros) == i
         zeros.push(0)
@@ -430,9 +430,9 @@ func TestAgreementsAreThoseOfGo(t *testing.T) {
 	alike(t, agreements, data, append(want, 1, 1))
 }
 
-const enclosures = `use std.crypto.mlkem
+const enclosures = `use std::crypto::mlkem
 
-fn both(mut out: Bytes, k: mlkem.Kind, seed: Bytes, chance: Bytes):
+fn both(mut out: bytes, k: mlkem.Kind, seed: bytes, chance: bytes):
     require len(seed) == 64 and len(chance) == 32
     ensure true
     key = mlkem.key(k, seed.clone())
@@ -465,8 +465,8 @@ fn both(mut out: Bytes, k: mlkem.Kind, seed: Bytes, chance: Bytes):
     out.push(1 if mlkem.send(k, wrong, chance) is None else 0)
     out.push(1 if mlkem.send(k, public[1:], chance) is None else 0)
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     if len(s) != 300:
         return out
     for i in range(10):

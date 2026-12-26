@@ -226,7 +226,7 @@ type routine struct {
 	mutate bool // its first parameter is one that it changes
 }
 
-var randomKinds = []string{"int", "int", "int", "bool", "List[int]", "Bytes", "Bytes", "Shape", "Shape", "Point", "Turn", "Scene"}
+var randomKinds = []string{"int", "int", "int", "bool", "List[int]", "bytes", "bytes", "Shape", "Shape", "Point", "Turn", "Scene"}
 
 type random struct {
 	*rand.Rand
@@ -245,8 +245,8 @@ type random struct {
 // matches, loops over lists and bytes, loops of a few rounds, and words.
 func randomProgram(r *rand.Rand) string {
 	g := &random{Rand: r}
-	g.WriteString(`use std.cmp
-use std.ops
+	g.WriteString(`use std::cmp
+use std::ops
 type Point(x: int, y: int, on: bool)
 type Size(n: int, m: int) implements cmp.Ordered, ops.Minus, ops.Negative, ops.Plus, ops.Times:
     fn plus(self, b: Size) -> Size:
@@ -293,7 +293,7 @@ fn at(xs: List[int], i: int) -> int:
     if i < 0 or i >= len(xs):
         return 0
     return xs[i]
-fn byteAt(xs: Bytes, i: int) -> int:
+fn byteAt(xs: bytes, i: int) -> int:
     return xs[i] if 0 <= i < len(xs) else -1
 fn seenIn(ss: List[Scene], k: int, n: int) -> int:
     decreases size(ss), k
@@ -307,7 +307,7 @@ fn seenLast(ss: List[Scene], n: int) -> int:
     return out
 fn bump(n: int) -> int:
     return (n + 1) % 1001
-fn reader(take xs: List[int], take s: Bytes, k: int) -> Turn:
+fn reader(take xs: List[int], take s: bytes, k: int) -> Turn:
     return fn(n) = (at(xs, n % 8) + byteAt(s, n) * k) % 1001
 fn then(take f: Turn, take g: Turn) -> Turn:
     return fn(n) = g(f(n))
@@ -317,7 +317,7 @@ fn word(n: int) -> u64:
     return n + 1000
 fn turned(w: u64, n: int) -> u64:
     return w >> n | (w << 64 - n) % ` + randomWord + `
-fn keyIf(on: bool) -> Bytes:
+fn keyIf(on: bool) -> bytes:
     if on:
         return "key".clone()
     return "desc".clone()
@@ -327,7 +327,7 @@ fn half(n: int) -> int:
     return (n >> 7 | (n << 25) % 0x100000000) % 0x100000000
 `)
 	for i := range 2 + g.Intn(4) {
-		f := routine{name: fmt.Sprintf("g%d", i), gives: pickOf(g, "int", "bool", "bool", "List[int]", "Shape", "Point", "Turn", "Scene", "(int, List[int])", "(Bytes, bool)", "(Shape, int, Bytes)"), mutate: g.Intn(5) == 0}
+		f := routine{name: fmt.Sprintf("g%d", i), gives: pickOf(g, "int", "bool", "bool", "List[int]", "Shape", "Point", "Turn", "Scene", "(int, List[int])", "(bytes, bool)", "(Shape, int, bytes)"), mutate: g.Intn(5) == 0}
 		if f.mutate = f.mutate && i > 0; f.mutate {
 			f.takes, f.gives = []string{"List[int]"}, ""
 		}
@@ -336,7 +336,7 @@ fn half(n: int) -> int:
 		}
 		if i == 0 {
 			f.gives = "bool"
-			f.takes = append(f.takes, "Bytes", "Bytes")
+			f.takes = append(f.takes, "bytes", "bytes")
 		}
 		g.vars = nil
 		var params []string
@@ -372,7 +372,7 @@ fn half(n: int) -> int:
 	g.vars = []variable{{name: "xs", kind: "List[int]"}}
 	g.gives, g.budget = "", 6+g.Intn(14)
 	g.line(1, "mut out: List[int] = []")
-	for _, kind := range []string{"Shape", "Shape", "Bytes", "Point", "Turn", "Scene"} {
+	for _, kind := range []string{"Shape", "Shape", "bytes", "Point", "Turn", "Scene"} {
 		g.declare(1, kind)
 	}
 	for i := range 3 {
@@ -463,19 +463,19 @@ func (g *random) plain() string {
 // answer returns a value, often after it has made a text that has to be freed
 // between the choice of the value and the end of the function.
 func (g *random) answer(depth int) {
-	from, ok := g.some("Bytes", false)
+	from, ok := g.some("bytes", false)
 	if !ok || g.Intn(3) == 0 {
 		g.line(depth, "return "+g.value(g.gives, 2))
 		return
 	}
 	known := len(g.vars)
-	v := variable{name: g.fresh(), kind: "Bytes"}
+	v := variable{name: g.fresh(), kind: "bytes"}
 	g.line(depth, v.name+" = "+from.name+".clone()")
 	g.vars = append(g.vars, v)
 	if g.gives == "bool" {
 		others := []string{`"key"`}
 		for _, w := range g.vars {
-			if w.kind == "Bytes" && w.name != v.name && w.name != from.name {
+			if w.kind == "bytes" && w.name != v.name && w.name != from.name {
 				others = append(others, w.name)
 			}
 		}
@@ -518,7 +518,7 @@ func (g *random) show(depth int, v variable) {
 		g.line(depth, "out.push(small("+v.name+"))")
 	case "List[int]":
 		g.line(depth, "out.append("+v.name+")")
-	case "Bytes":
+	case "bytes":
 		i := g.fresh()
 		g.line(depth, "for "+i+" in range(len("+v.name+")):")
 		g.line(depth+1, "out.push("+v.name+"["+i+"])")
@@ -627,7 +627,7 @@ func partsOf(kind string) []string {
 // apart names each of several values that a function gives, or that stand together
 // for no more than that. Some go to variables that are there.
 func (g *random) apart(depth int) {
-	kind := pickOf(g, "(int, List[int])", "(Bytes, bool)", "(Shape, int, Bytes)", "(int, int)")
+	kind := pickOf(g, "(int, List[int])", "(bytes, bool)", "(Shape, int, bytes)", "(int, int)")
 	value := g.value(kind, 2)
 	var to []string
 	var made []variable
@@ -660,7 +660,7 @@ func (g *random) chosen(depth int) {
 		g.change(depth)
 		return
 	}
-	v := variable{name: g.fresh(), kind: pickOf(g, "int", "bool", "List[int]", "Bytes"), low: -randomMost, high: randomMost}
+	v := variable{name: g.fresh(), kind: pickOf(g, "int", "bool", "List[int]", "bytes"), low: -randomMost, high: randomMost}
 	leaves := func() string {
 		if g.gives != "" && g.Intn(2) == 0 {
 			return "return " + g.value(g.gives, 1)
@@ -702,10 +702,10 @@ func (g *random) ask(depth int) {
 	join := func() string { return call() + pickOf(g, " and ", " or ") + call() }
 	// What it is asked depends on the input.
 	all := g.vars
-	if slices.Contains(f.takes, "Bytes") {
-		g.vars = slices.DeleteFunc(slices.Clone(all), func(v variable) bool { return v.kind == "Bytes" })
+	if slices.Contains(f.takes, "bytes") {
+		g.vars = slices.DeleteFunc(slices.Clone(all), func(v variable) bool { return v.kind == "bytes" })
 		for range 3 {
-			v := variable{name: g.fresh(), kind: "Bytes"}
+			v := variable{name: g.fresh(), kind: "bytes"}
 			g.line(depth, v.name+" = keyIf("+g.compare(0)+")")
 			g.vars = append(g.vars, v)
 		}
@@ -758,9 +758,9 @@ func (g *random) change(depth int) {
 		return
 	}
 	v := pickOf(g, fit...)
-	if v.kind == "List[int]" || v.kind == "Bytes" {
+	if v.kind == "List[int]" || v.kind == "bytes" {
 		kind, room := "int", "120"
-		if v.kind == "Bytes" {
+		if v.kind == "bytes" {
 			kind = "u8"
 		}
 		for _, f := range g.routines {
@@ -829,7 +829,7 @@ func (g *random) loop(depth int) {
 		g.line(depth+1, fmt.Sprintf("%s += %s", i, pickOf(g, "1", "1", "2", "3")))
 		v.high += 3
 	default:
-		list, ok := g.some(pickOf(g, "List[int]", "Bytes"), false)
+		list, ok := g.some(pickOf(g, "List[int]", "bytes"), false)
 		if !ok {
 			v.high = 17
 			g.line(depth, "for "+i+" in range(17):")
@@ -849,7 +849,7 @@ func (g *random) loop(depth int) {
 			g.vars = append(g.vars, w)
 		}
 		x := variable{name: g.fresh(), kind: "int", low: -randomMost, high: randomMost}
-		if list.kind == "Bytes" {
+		if list.kind == "bytes" {
 			x.low, x.high = 0, 255
 		}
 		g.vars = append(g.vars, x)
@@ -922,9 +922,9 @@ func (g *random) arguments(kinds []string, except string) (out []string) {
 		switch v, ok := g.some(k, false); {
 		case k == "int" || k == "bool":
 			out = append(out, g.value(k, 0))
-		case ok && (k != "Bytes" || g.Intn(4) > 0):
+		case ok && (k != "bytes" || g.Intn(4) > 0):
 			out = append(out, v.name)
-		case k == "Bytes":
+		case k == "bytes":
 			out = append(out, pickOf(g, `"key"`, `"desc"`))
 		default:
 			return nil
@@ -974,7 +974,7 @@ func (g *random) value(kind string, depth int) string {
 			return pickOf(g, "moved("+g.value(kind, 0)+")", "moved("+g.value(kind, 0)+", s = shapes[1])", fmt.Sprintf("table[%d]", g.Intn(8)))
 		case "List[int]":
 			return "table.clone()"
-		case "Bytes":
+		case "bytes":
 			return fmt.Sprintf("words[%d].clone()", g.Intn(4))
 		case "Shape":
 			return fmt.Sprintf("shapes[%d].clone()", g.Intn(5))
@@ -1000,7 +1000,7 @@ func (g *random) value(kind string, depth int) string {
 			return old.name + ".clone()"
 		}
 		return "[" + strings.Join(g.several(slices.Repeat([]string{"int"}, 1+g.Intn(4))), ", ") + "]"
-	case "Bytes":
+	case "bytes":
 		if ok {
 			return old.name + ".clone()"
 		}
@@ -1023,7 +1023,7 @@ func (g *random) value(kind string, depth int) string {
 		case 0:
 			return "bump"
 		case 1:
-			return "reader(" + g.value("List[int]", 0) + ", " + g.value("Bytes", 0) + ", " + g.value("int", 0) + ")"
+			return "reader(" + g.value("List[int]", 0) + ", " + g.value("bytes", 0) + ", " + g.value("int", 0) + ")"
 		case 2:
 			if depth > 0 {
 				return "then(" + g.value(kind, depth-1) + ", " + g.value(kind, depth-1) + ")"
@@ -1146,14 +1146,14 @@ func (g *random) number(depth int) number {
 		if l, ok := g.some("List[int]", false); ok {
 			return number{"at(" + l.name + ", " + x.text + ")", -randomMost, randomMost}
 		}
-		if l, ok := g.some("Bytes", false); ok {
+		if l, ok := g.some("bytes", false); ok {
 			return number{"byteAt(" + l.name + ", " + x.text + ")", -1, 255}
 		}
 	case 14:
 		if p, ok := g.some("Point", false); ok {
 			return number{p.name + pickOf(g, ".x", ".y"), -randomMost, randomMost}
 		}
-		if l, ok := g.some(pickOf(g, "List[int]", "Bytes"), false); ok {
+		if l, ok := g.some(pickOf(g, "List[int]", "bytes"), false); ok {
 			return number{"len(" + l.name + ")", 0, 200}
 		}
 	case 17:
@@ -1255,9 +1255,9 @@ func (g *random) truth(depth int) string {
 			return "(" + g.size(x, y) + pickOf(g, " < ", " <= ", " > ", " >= ", " == ") + g.size(z, y) + ")"
 		}
 	case 6, 7:
-		kind := pickOf(g, "List[int]", "Bytes", "Bytes", "Shape", "Point")
+		kind := pickOf(g, "List[int]", "bytes", "bytes", "Shape", "Point")
 		x, _ := g.some(kind, false)
-		if y, ok := g.some(kind, false); ok && (x.name != y.name || kind == "Bytes") {
+		if y, ok := g.some(kind, false); ok && (x.name != y.name || kind == "bytes") {
 			other := y.name
 			if x.name == y.name {
 				other = pickOf(g, `"key"`, `"desc"`)

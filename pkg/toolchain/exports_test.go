@@ -163,9 +163,9 @@ func TestImplAdmitsWhatIsPromised(t *testing.T) {
 		{"one without numbers below 0", "n: int", "    require n > -5\n", "n: u64", "unproved"},
 		{"a list", "xs: List[int]", "", "xs: List[u16]", "unproved"},
 		{"a list that a require allows", "xs: List[int]", "    require all(0 <= x < 65536 for x in xs)\n", "xs: List[u16]", ""},
-		{"bytes", "xs: Bytes", "", "xs: Bytes", ""},
+		{"bytes", "xs: bytes", "", "xs: bytes", ""},
 		{"a list in a list", "xs: List[List[int]]", "", "xs: List[List[u16]]", "unproved"},
-		{"a text for numbers", "xs: List[List[int]]", "", "xs: List[Bytes]", "signature"},
+		{"a text for numbers", "xs: List[List[int]]", "", "xs: List[bytes]", "signature"},
 		{"a case", "n: Option[int]", "", "n: Option[u8]", "signature"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -201,7 +201,7 @@ func TestDocListsExports(t *testing.T) {
 	dir := t.TempDir()
 	for name, text := range map[string]string{
 		"spec.sa": "use lib\n\npub fn both() -> int:\n    return lib.twice(1)\n",
-		"lib/spec.sa": `use std.time
+		"lib/spec.sa": `use std::time
 
 const hidden = 3
 
@@ -240,7 +240,7 @@ fn add(mut xs: List[int], x: int):
 pub law even(n: int):
     ensure twice(n) % 2 == 0
 `,
-		"lib/lib.sa": `use std.time
+		"lib/lib.sa": `use std::time
 
 pub impl Pair:
     pub a: u32
@@ -302,8 +302,8 @@ pub impl Pair:
 	if r, err = Doc(dir, ""); err != nil || len(r.Exports) != 1 || r.Exports[0].Name != "both" {
 		t.Errorf("the package itself: %v %v", r, err)
 	}
-	if r, err = Doc("std.strings", ""); err != nil || len(r.Exports) < 20 {
-		t.Errorf("std.strings: %v %v", r, err)
+	if r, err = Doc("std::strings", ""); err != nil || len(r.Exports) < 20 {
+		t.Errorf("std::strings: %v %v", r, err)
 	}
 	if r, err = Doc(dir, "nothing"); err != nil || len(r.Diagnostics) != 1 || r.Diagnostics[0].Code != "unknown-module" {
 		t.Errorf("no such module: %v %v", r, err)

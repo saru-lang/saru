@@ -9,11 +9,11 @@ import (
 	"testing"
 )
 
-const bzip2Code = `use std.compress.bzip2
+const bzip2Code = `use std::compress::bzip2
 
 # Each case is the length of what follows.
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     mut at = 0
     while at + 3 <= len(s):
         invariant 0 <= at <= len(s)

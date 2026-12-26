@@ -45,9 +45,10 @@ type context struct {
 }
 
 // builtinTypes are the types that the language has by itself. Their methods
-// have the same name in every module.
+// have the same name in every module. The compiler calls an f64 float, and an int
+// that is stored i64, as proofs that were kept do.
 var builtinTypes = map[string]*core.Type{
-	"int": integer, "bool": boolean, "float": float, "bytes": ownBytes, "Bytes": ownBytes,
+	"int": integer, "bool": boolean, "f64": float, "float": float, "bytes": ownBytes,
 	"i64": word64, "u64": long, "u8": octet, "u16": {Kind: core.U16}, "u32": {Kind: core.U32},
 }
 
@@ -518,7 +519,7 @@ func (c *checker) bounds(pos core.Pos, params []typeParam, args []*core.Type, at
 			}
 			if !c.speaksOf(arg, want) {
 				if args[i].Octet {
-					core.Fail(pos, "type", "a Bytes stands for a list here, and its elements do not implement %s", want.name)
+					core.Fail(pos, "type", "bytes stand for a list here, and their elements do not implement %s", want.name)
 				}
 				core.Fail(pos, "type", "%s does not implement %s", arg, want.name)
 			}

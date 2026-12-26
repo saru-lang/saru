@@ -10,12 +10,12 @@ import (
 	"testing"
 )
 
-const keyMaker = `use std.crypto.rand
-use std.crypto.rsa
-use std.encoding.binary
+const keyMaker = `use std::crypto::rand
+use std::crypto::rsa
+use std::encoding::binary
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     if len(s) != 32:
         return out
     k = rsa.make(3072 if s[0] % 2 == 1 else 2048)
@@ -34,7 +34,7 @@ impl f(s: Bytes) -> Bytes:
     part(mut out, k.inverse)
     return out
 
-fn part(mut out: Bytes, x: Bytes):
+fn part(mut out: bytes, x: bytes):
     ensure true
     out.push(len(x) // 256 % 256)
     out.push(len(x) % 256)

@@ -3,12 +3,12 @@
 # A text is any number of values, one after the other. Of an object it gives
 # each name as a Text and then the value. All members with one name are kept.
 
-use std.bufio
-use std.encoding.json
-use std.errors
-use std.io
+use std::bufio
+use std::encoding::json
+use std::errors
+use std::io
 
-pub type Token = Null | Bool(value: bool) | Number(digits: Bytes) | Text(value: Bytes)
+pub type Token = Null | Bool(value: bool) | Number(digits: bytes) | Text(value: bytes)
     | ArrayStart | ArrayEnd | ObjectStart | ObjectEnd
 
 # What comes next in an array or an object that is open: an item, a name, or the
@@ -23,7 +23,7 @@ pub const deepest = 1000  # arrays and objects may nest this far
 fn isEnd(t: Token) -> bool:
     return t is ArrayEnd or t is ObjectEnd
 
-fn isNumber(digits: Bytes) -> bool:
+fn isNumber(digits: bytes) -> bool:
     return json.read(digits) == Ok(json.Number(digits))
 
 # Whether t may come at a place.
@@ -69,7 +69,7 @@ pub fn after(place: Place, t: Token) -> Place:
             return past(place)
 
 # What stands before the next item, member or value, unless the end comes.
-fn separator(place: Place) -> Bytes:
+fn separator(place: Place) -> bytes:
     if len(place) == 0:
         return ""
     match place[len(place) - 1]:
@@ -82,7 +82,7 @@ fn separator(place: Place) -> Bytes:
 
 # Writing
 
-pub fn spelled(t: Token) -> Bytes:
+pub fn spelled(t: Token) -> bytes:
     match t:
         case Null:
             return "null"
@@ -101,12 +101,12 @@ pub fn spelled(t: Token) -> Bytes:
         case ObjectEnd:
             return "}"
 
-fn before(place: Place, t: Token) -> Bytes:
+fn before(place: Place, t: Token) -> bytes:
     return "" if isEnd(t) else separator(place)
 
 # What t adds to a text at a place. A line feed ends each of the values that
 # stand in nothing else.
-pub fn written(place: Place, t: Token) -> Bytes:
+pub fn written(place: Place, t: Token) -> bytes:
     return before(place, t) + spelled(t) + ("\n" if after(place, t) == [] else "")
 
 pub type Problem = Syntax(at: int) | Misplaced | Failed(why: errors.Problem)
@@ -122,7 +122,7 @@ fn possible(p: Problem) -> bool:
 
 # Gathers what is written and passes it on in large parts. What is held when it
 # is given up is lost, so flush comes last.
-type Encoder[W: io.Writer](to: W, held: Bytes, place: Place):
+type Encoder[W: io.Writer](to: W, held: bytes, place: Place):
     fn new(to: W) -> Encoder[W]:
         ensure result == Encoder(to, "", [])
 
@@ -149,7 +149,7 @@ type Encoder[W: io.Writer](to: W, held: Bytes, place: Place):
 fn isSpace(c: int) -> bool:
     return c == ' ' or c == '\t' or c == '\n' or c == '\r'
 
-fn afterSpaces(s: Bytes, i: int) -> end: int:
+fn afterSpaces(s: bytes, i: int) -> end: int:
     decreases len(s) - i
     ensure i <= end and (i < 0 or i > len(s) or end <= len(s))
     return afterSpaces(s, i + 1) if 0 <= i < len(s) and isSpace(s[i]) else i
@@ -158,13 +158,13 @@ fn afterSpaces(s: Bytes, i: int) -> end: int:
 fn isBetween(c: int) -> bool:
     return isSpace(c) or c == ',' or c == ':' or c == '"' or c == '[' or c == ']' or c == '{' or c == '}'
 
-fn wordEnd(s: Bytes, i: int) -> end: int:
+fn wordEnd(s: bytes, i: int) -> end: int:
     decreases len(s) - i
     ensure i <= end and (i < 0 or i > len(s) or end <= len(s))
     return wordEnd(s, i + 1) if 0 <= i < len(s) and not isBetween(s[i]) else i
 
 # Where the quote is that ends a string which goes on at i.
-fn closing(s: Bytes, i: int) -> end: Option[int]:
+fn closing(s: bytes, i: int) -> end: Option[int]:
     decreases len(s) - i
     ensure end is None or i <= end.value < len(s)
     if i < 0 or i >= len(s):
@@ -178,7 +178,7 @@ fn closing(s: Bytes, i: int) -> end: Option[int]:
 pub type Scan = Found(token: Token, end: int) | Over | Short | Wrong(at: int)
 
 # The token that is s[i:end], a word, a number or a string.
-fn plain(s: Bytes, i: int, end: int) -> r: Scan:
+fn plain(s: bytes, i: int, end: int) -> r: Scan:
     ensure r is Wrong or r is Found
     match json.read(s[i:end]):
         case Ok(v):
@@ -197,7 +197,7 @@ fn plain(s: Bytes, i: int, end: int) -> r: Scan:
             return Wrong(i + why.at)
 
 # The token at i, which is no space. ended says that nothing comes after s.
-fn tokenAt(s: Bytes, i: int, ended: bool) -> Scan:
+fn tokenAt(s: bytes, i: int, ended: bool) -> Scan:
     require 0 <= i < len(s)
     if s[i] == '[':
         return Found(ArrayStart, i + 1)
@@ -219,7 +219,7 @@ fn tokenAt(s: Bytes, i: int, ended: bool) -> Scan:
     return Short if e == len(s) and not ended else plain(s, i, e)
 
 # The next token of a text that goes on with s at a place.
-pub fn scan(s: Bytes, place: Place, ended: bool) -> Scan:
+pub fn scan(s: bytes, place: Place, ended: bool) -> Scan:
     i = afterSpaces(s, 0)
     if i >= len(s):
         return Short if not ended else Over if place == [] else Wrong(i)
@@ -238,7 +238,7 @@ pub fn scan(s: Bytes, place: Place, ended: bool) -> Scan:
             return r
 
 # Whether s has something after spaces that is not the end of an array or an object.
-fn goesOn(s: Bytes) -> bool:
+fn goesOn(s: bytes) -> bool:
     i = afterSpaces(s, 0)
     return i < len(s) and s[i] != ']' and s[i] != '}'
 
@@ -319,7 +319,7 @@ fn ofMembers(members: List[json.Member], n: int) -> List[Token]:
     return ofMembers(members, n - 1) + [Text(m.name)] + tokens(m.value)
 
 # What tokens add to a text, one after the other.
-pub fn allWritten(place: Place, ts: List[Token]) -> Bytes:
+pub fn allWritten(place: Place, ts: List[Token]) -> bytes:
     decreases len(ts)
     if len(ts) == 0:
         return ""
@@ -337,7 +337,7 @@ fn holdsBytes(t: Token) -> bool:
             return true
 
 # What is written is read again.
-pub law comesBack(place: Place, t: Token, rest: Bytes):
+pub law comesBack(place: Place, t: Token, rest: bytes):
     require fits(place, t) and holdsBytes(t)
     require len(place) > 0 and (len(rest) == 0 or isBetween(rest[0]))
     ensure scan(written(place, t) + rest, place, true) == Found(t, len(before(place, t)) + len(spelled(t)))

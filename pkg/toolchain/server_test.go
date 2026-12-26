@@ -26,11 +26,11 @@ import (
 // It gives how many requests its handler answered, or -1000 if it left a file
 // open.
 const site = `
-use std.net
-use std.net.http
-use std.strconv
-use std.syscall
-use std.time
+use std::net
+use std::net::http
+use std::strconv
+use std::syscall
+use std::time
 fn deep(n: int) -> int:
     decreases n
     if n <= 0:
@@ -47,7 +47,7 @@ impl Site:
         _ = self.seen.send(2 if r.path == "/quit" else 1)
         if r.path == "/slow":
             _ = time.sleep(400 * time.millisecond)
-        mut body: Bytes = []
+        mut body: bytes = []
         if r.path == "/large":
             for _ in range(1000000):
                 body.push('x')
@@ -78,7 +78,7 @@ fn run(idle: int, read: int, write: int) -> int:
     match net.listen("127.0.0.1:0"):
         case Ok(l):
             a = l.addr()
-            mut out: Bytes = []
+            mut out: bytes = []
             strconv.appendInt(mut out, a.port)
             out.push('\n')
             _ = syscall.put(1, out)
@@ -89,13 +89,13 @@ fn run(idle: int, read: int, write: int) -> int:
             return t.wait()
         case Err(_):
             return -1
-impl site(idle: int, read: int, write: int, path: Bytes) -> int:
+impl site(idle: int, read: int, write: int, path: bytes) -> int:
     first = nextFile()
     n = run(idle, read, write)
     return n if nextFile() <= first + 3 else -1000
 `
 
-const siteSpec = "fn site(idle: int, read: int, write: int, path: Bytes) -> int:\n    require idle > 0 and read > 0 and write > 0\n    ensure true\n"
+const siteSpec = "fn site(idle: int, read: int, write: int, path: bytes) -> int:\n    require idle > 0 and read > 0 and write > 0\n    ensure true\n"
 
 // says sends text over a new connection and gives all that comes back.
 func (r *running) says(text string) string {

@@ -1,15 +1,15 @@
 # RSA signatures and encryption, after RFC 8017.
 
-use std.crypto.sha256
-use std.encoding.binary
-use std.internal.modular
+use std::crypto::sha256
+use std::encoding::binary
+use std::internal::modular
 
 # n is a product of two primes, and e the public exponent.
-pub type Key(n: Bytes, e: Bytes)
+pub type Key(n: bytes, e: bytes)
 
 # What the owner of a key knows: the two primes p and q, d % (p - 1) and
 # d % (q - 1), where d undoes e, and the inverse of q modulo p.
-pub type Private(key: Key, p: Bytes, q: Bytes, dp: Bytes, dq: Bytes, inverse: Bytes)
+pub type Private(key: Key, p: bytes, q: bytes, dp: bytes, dq: bytes, inverse: bytes)
 
 fn isKey(k: Key) -> bool:
     return 128 <= len(k.n) <= 1024
@@ -18,13 +18,13 @@ fn isKey(k: Key) -> bool:
         and k.n[len(k.n) - 1] % 2 == 1
 
 # A signature is a number below n in as many bytes.
-pub fn isSound(k: Key, signature: Bytes) -> bool:
+pub fn isSound(k: Key, signature: bytes) -> bool:
     return isKey(k)
         and len(signature) == len(k.n)
         and modular.number(signature) < modular.number(k.n)
 
 # The older form, which certificates use.
-fn verify(k: Key, digest: Bytes, signature: Bytes) -> bool:
+fn verify(k: Key, digest: bytes, signature: bytes) -> bool:
     require len(digest) == 32 or len(digest) == 48 or len(digest) == 64
     if not isSound(k, signature):
         return false
@@ -33,7 +33,7 @@ fn verify(k: Key, digest: Bytes, signature: Bytes) -> bool:
     return opened(k, signature) == [0, 1] + [255 for i in range(filling)] + [0] + end
 
 # What comes before a digest of SHA-256, SHA-384 or SHA-512 and says which it is.
-fn kind(sizeOf: int) -> Bytes:
+fn kind(sizeOf: int) -> bytes:
     if sizeOf == 32:
         return [
             0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86,
@@ -53,7 +53,7 @@ fn kind(sizeOf: int) -> Bytes:
     ]
 
 # What was signed, as far as the key can tell: signature ** e % n.
-fn opened(k: Key, signature: Bytes) -> Bytes:
+fn opened(k: Key, signature: bytes) -> bytes:
     return binary.asBig(
         modular.power(modular.number(signature), modular.number(k.e), modular.number(k.n)), len(k.n)
     )
@@ -61,7 +61,7 @@ fn opened(k: Key, signature: Bytes) -> Bytes:
 # The newer form, which TLS uses, with SHA-256 and a salt of 32 bytes. The
 # opened signature is a hidden block, a digest and 0xbc. The block is zeros, a
 # 1 and the salt. As n begins with a one bit, the first bit is not used.
-fn verifyPss(k: Key, digest: Bytes, signature: Bytes) -> bool:
+fn verifyPss(k: Key, digest: bytes, signature: bytes) -> bool:
     require len(digest) == 32
     if not isSound(k, signature):
         return false
@@ -77,12 +77,12 @@ fn verifyPss(k: Key, digest: Bytes, signature: Bytes) -> bool:
         and block[sizeOf - 33] == 1
         and code == sha256.sha256([0, 0, 0, 0, 0, 0, 0, 0] + digest + salt)
 
-fn mixed(a: Bytes, b: Bytes) -> m: Bytes:
+fn mixed(a: bytes, b: bytes) -> m: bytes:
     ensure len(m) == len(a)
     return [a[i] ^ b[i] for i in range(len(a))]
 
 # Bytes that hide others: the digests of seed with 0, 1, 2 and so on after it.
-fn mask(seed: Bytes, n: int) -> m: Bytes:
+fn mask(seed: bytes, n: int) -> m: bytes:
     decreases n
     ensure n < 0 or len(m) == 32 * n
     if n <= 0:
@@ -94,39 +94,39 @@ fn mask(seed: Bytes, n: int) -> m: Bytes:
 # signature that is wrong in one of the primes gives both away, so none leaves
 # that has not been checked. What the code does, and how long that takes, must
 # not depend on the primes.
-fn signPss(k: Private, digest: Bytes, salt: Bytes) -> Option[Bytes]:
+fn signPss(k: Private, digest: bytes, salt: bytes) -> Option[bytes]:
     require len(digest) == 32 and len(salt) == 32
     ensure result is None or verifyPss(k.key, digest, result.value)
 
 # A signature as verify takes it, with the same care.
-fn sign(k: Private, digest: Bytes) -> Option[Bytes]:
+fn sign(k: Private, digest: bytes) -> Option[bytes]:
     require len(digest) == 32 or len(digest) == 48 or len(digest) == 64
     ensure result is None or verify(k.key, digest, result.value)
 
 # Hides a message for the owner of the key (OAEP with SHA-256). It has room for
 # len(k.n) - 66 bytes, and the result is None if there are more. So it hides a key,
-# and that key hides the rest, as std.crypto.hpke does it all at once. Both sides
+# and that key hides the rest, as std::crypto::hpke does it all at once. Both sides
 # have the label, which says what the message is for and may be "". seed is 32 bytes
 # that nobody can foresee.
-fn encrypt(k: Key, message: Bytes, label: Bytes, seed: Bytes) -> Option[Bytes]:
+fn encrypt(k: Key, message: bytes, label: bytes, seed: bytes) -> Option[bytes]:
     require len(seed) == 32
     if not isKey(k) or len(message) > len(k.n) - 66:
         return None
     whole = block(len(k.n), message, label, seed)
     return Some(opened(k, whole)) if isSound(k, whole) else None
 
-fn block(size: int, message: Bytes, label: Bytes, seed: Bytes) -> Bytes:
+fn block(size: int, message: bytes, label: bytes, seed: bytes) -> bytes:
     require 66 <= size and len(message) <= size - 66 and len(seed) == 32
     data = sha256.sha256(label) + [0 for i in range(size - 66 - len(message))] + [1] + message
     masked = mixed(data, mask(seed, (size - 2) // 32))
     return [0] + mixed(seed, mask(masked, 1)) + masked
 
 # A message that was hidden, and the seed that hid it.
-pub type Plain(message: Bytes, seed: Bytes)
+pub type Plain(message: bytes, seed: bytes)
 
 # Finds the message again, or gives None if it was hidden for another key, with
 # another label, or changed on the way. Nothing says which of these it is.
-fn decrypt(k: Private, hidden: Bytes, label: Bytes) -> Option[Plain]:
+fn decrypt(k: Private, hidden: bytes, label: bytes) -> Option[Plain]:
     ensure result is None
         or len(result.value.seed) == 32
             and encrypt(k.key, result.value.message, label, result.value.seed) == Some(hidden)
@@ -154,7 +154,7 @@ fn make(bits: int) -> Private:
     ensure len(result.p) == bits // 16 and len(result.q) == bits // 16
 
 # The number d that undoes e, as files with keys have it.
-fn undoing(k: Private) -> Bytes:
+fn undoing(k: Private) -> bytes:
     require isMatched(k)
     e = modular.number(k.key.e)
     x = modular.number(k.dp)

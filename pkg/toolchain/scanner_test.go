@@ -8,11 +8,11 @@ import (
 	"text/scanner"
 )
 
-const scans = `use std.text.scanner
-use std.strconv
+const scans = `use std::text::scanner
+use std::strconv
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     ts = scanner.tokens(s, true)
     for i in range(len(ts)):
         t = ts[i]

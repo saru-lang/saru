@@ -8,9 +8,9 @@ import (
 // word about how large a number may be.
 func TestEverydayTimes(t *testing.T) {
 	t.Parallel()
-	const spec = `use std.time
+	const spec = `use std::time
 
-type Entry(value: Bytes, until: time.Time)
+type Entry(value: bytes, until: time.Time)
 
 const patience = 1500 * time.millisecond
 
@@ -38,9 +38,9 @@ law texts(t: time.Time, d: time.Duration):
     ensure time.parseTime(time.formatTime(t)) == Some(t)
     ensure time.parseDuration(time.formatDuration(d)) == Some(d)
 `
-	const code = `use std.cmp
-use std.errors
-use std.time
+	const code = `use std::cmp
+use std::errors
+use std::time
 
 proof later(t: time.Time):
     time.laterByMore(t, patience)
@@ -58,7 +58,7 @@ proof texts(t: time.Time, d: time.Duration):
     time.timeComesBack(t)
     time.durationComesBack(d)
 
-fn kept(take value: Bytes) -> Entry:
+fn kept(take value: bytes) -> Entry:
     return Entry(value, time.now() + 5 * time.second)
 
 fn age(since: time.Time) -> int:
@@ -103,17 +103,17 @@ func TestTimesAndLengthsAreApart(t *testing.T) {
 		{"a length as a number", "fn f() -> int:\n    return time.second\n", "expected int, found time.Duration"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			settles(t, map[string]string{"a.sa": "use std.net\nuse std.time\n" + c.code}, "type", c.says)
+			settles(t, map[string]string{"a.sa": "use std::net\nuse std::time\n" + c.code}, "type", c.says)
 		})
 	}
 }
 
 // Sums and products stop at the ends, on every way to run a program.
 func TestTimesAtTheirEnds(t *testing.T) {
-	runsAlike(t, codedRun, `use std.time
+	runsAlike(t, codedRun, `use std::time
 
-impl run(n: int) -> Bytes:
-    mut out: Bytes = []
+impl run(n: int) -> bytes:
+    mut out: bytes = []
     long = n * time.longest
     for d in [long + time.second, -long - time.second, 3 * long, long - long, -long + long, long // 2, 7 * time.second // 2]:
         out.append(time.formatDuration(d))
@@ -140,14 +140,14 @@ impl run(n: int) -> Bytes:
 
 // The formats of the library know both types.
 func TestTimesInFormats(t *testing.T) {
-	runsAlike(t, codedRun, `use std.encoding.json
-use std.encoding.xml
-use std.fmt
-use std.time
+	runsAlike(t, codedRun, `use std::encoding::json
+use std::encoding::xml
+use std::fmt
+use std::time
 
 type Visit(at: time.Time, took: time.Duration, until: Option[time.Time], pauses: List[time.Duration]) implements json.Coded, xml.Coded, fmt.Shown
 
-impl run(n: int) -> Bytes:
+impl run(n: int) -> bytes:
     at = time.ofUnix(1790000000123456, time.microsecond) + 789 * time.nanosecond
     v = Visit(at, 1500 * time.millisecond, None, [time.minute, n * time.microsecond])
     mut out = json.encode(v)

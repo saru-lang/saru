@@ -1,9 +1,9 @@
-use std.compress.flate
-use std.encoding.binary
-use std.errors
-use std.hash.crc32
-use std.io
-use std.time
+use std::compress::flate
+use std::encoding::binary
+use std::errors
+use std::hash::crc32
+use std::io
+use std::time
 
 # The largest number that two and four bytes hold, which says that the number
 # stands elsewhere.
@@ -15,13 +15,13 @@ const utf8 = 0x800
 
 pub impl Packing[W: io.Writer]:
     to: W
-    directory: Bytes
+    directory: bytes
     count: int
     written: int
     ghost files: List[Content]
-    ghost given: Bytes
+    ghost given: bytes
     ghost packs: List[Packed]
-    ghost bodies: List[Bytes]
+    ghost bodies: List[bytes]
 
     represents Packing(self.to, self.files, self.given)
     invariant self.written == len(self.given) and self.count == len(self.files)
@@ -34,7 +34,7 @@ pub impl Packing[W: io.Writer]:
     pub impl inner(self) -> view W:
         return self.to
 
-    pub impl add(mut self, header: Header, data: Bytes) -> Result[Void, errors.Problem]:
+    pub impl add(mut self, header: Header, data: bytes) -> Result[Void, errors.Problem]:
         if self.written >= limit or self.count >= limit:
             return Err(errors.TooLong)
         packed = flate.write(data)
@@ -51,7 +51,7 @@ pub impl Packing[W: io.Writer]:
             dosClock(header.changed.seconds),
             dosDay(header.changed.seconds)
         )
-        mut head: Bytes = []
+        mut head: bytes = []
         putLocal(mut head, header, p)
         proof:
             body = packed if smaller else data
@@ -86,7 +86,7 @@ pub impl Packing[W: io.Writer]:
     pub impl finish(mut self) -> Result[Void, errors.Problem]:
         if self.written >= limit or self.count >= limit or len(self.directory) >= limit:
             return Err(errors.TooLong)
-        mut end: Bytes = []
+        mut end: bytes = []
         putEnd(mut end, self.count, len(self.directory), self.written)
         try self.to.write(self.directory)
         proof:
@@ -107,7 +107,7 @@ pub impl Packing[W: io.Writer]:
         return Ok
 
 # Whether the head and the data of each file stand in out.
-fn areKept(out: Bytes, files: List[Content], packs: List[Packed], bodies: List[Bytes]) -> bool:
+fn areKept(out: bytes, files: List[Content], packs: List[Packed], bodies: List[bytes]) -> bool:
     return len(packs) == len(files)
         and len(bodies) == len(files)
         and all(isSound(f.header) and len(f.data) < 0x1000000000000 for f in files)
@@ -115,25 +115,25 @@ fn areKept(out: Bytes, files: List[Content], packs: List[Packed], bodies: List[B
         and all(kept(out, packs[k], files[k].header, bodies[k], files[k].data) for k in range(len(files)))
 
 # The entries of the first n of the files.
-fn dirOf(files: List[Content], packs: List[Packed], n: int) -> Bytes:
+fn dirOf(files: List[Content], packs: List[Packed], n: int) -> bytes:
     require 0 <= n <= len(files) == len(packs)
     require all(isSound(f.header) for f in files) and all(isSmallPacked(p) for p in packs)
     return dirFrom([f.header for f in files], packs, 0, n)
 
-lemma stillKept(before: Bytes, more: Bytes, files: List[Content], packs: List[Packed], bodies: List[Bytes]):
+lemma stillKept(before: bytes, more: bytes, files: List[Content], packs: List[Packed], bodies: List[bytes]):
     require areKept(before, files, packs, bodies)
     ensure areKept(before + more, files, packs, bodies)
     assert all(kept(before + more, packs[k], files[k].header, bodies[k], files[k].data) for k in range(len(files))):
         keptStays(before, more, packs[k], files[k].header, bodies[k], files[k].data)
 
 lemma onceMore(
-    before: Bytes,
+    before: bytes,
     files: List[Content],
     packs: List[Packed],
-    bodies: List[Bytes],
+    bodies: List[bytes],
     p: Packed,
     file: Content,
-    body: Bytes
+    body: bytes
 ):
     require areKept(before, files, packs, bodies)
     require isSound(file.header) and len(file.data) < 0x1000000000000
@@ -177,7 +177,7 @@ fn dosDay(changed: int) -> int:
     return (date.year - 1980) % 128 * 512 + date.month % 16 * 32 + date.day % 32
 
 # The head that stands ahead of the data.
-fn putLocal(mut out: Bytes, h: Header, p: Packed):
+fn putLocal(mut out: bytes, h: Header, p: Packed):
     require isSound(h) and isFit(p)
     ensure out == old(out) + localBytes(h, p)
     large = p.packed >= wide or p.length >= wide
@@ -206,13 +206,13 @@ fn isFit(p: Packed) -> bool:
         and 0 <= p.day < 0x10000
 
 # What putLocal writes.
-fn localBytes(h: Header, p: Packed) -> Bytes:
+fn localBytes(h: Header, p: Packed) -> bytes:
     require isSound(h) and isFit(p)
     large = p.packed >= wide or p.length >= wide
     return localStart(h, p) + h.name + (wideLocal(p) if large else "") + timeBytes(h.changed.seconds)
 
 # The 30 bytes ahead of the name.
-fn localStart(h: Header, p: Packed) -> Bytes:
+fn localStart(h: Header, p: Packed) -> bytes:
     require isSound(h) and isFit(p)
     large = p.packed >= wide or p.length >= wide
     return binary.asLittle(0x04034b50, 4)
@@ -224,7 +224,7 @@ fn localStart(h: Header, p: Packed) -> Bytes:
         + binary.asLittle(29 if large else 9, 2)
 
 # What both heads tell alike.
-fn commonBytes(p: Packed) -> Bytes:
+fn commonBytes(p: Packed) -> bytes:
     require isFit(p)
     return binary.asLittle(utf8, 2)
         + binary.asLittle(p.method, 2)
@@ -232,14 +232,14 @@ fn commonBytes(p: Packed) -> Bytes:
         + binary.asLittle(p.day, 2)
         + binary.asLittle(p.sum, 4)
 
-fn wideLocal(p: Packed) -> Bytes:
+fn wideLocal(p: Packed) -> bytes:
     require isFit(p)
     return binary.asLittle(1, 2)
         + binary.asLittle(16, 2)
         + binary.asLittle(p.length, 8)
         + binary.asLittle(p.packed, 8)
 
-fn timeBytes(changed: int) -> Bytes:
+fn timeBytes(changed: int) -> bytes:
     require 0 <= changed < 0x80000000
     return binary.asLittle(0x5455, 2)
         + binary.asLittle(5, 2)
@@ -247,7 +247,7 @@ fn timeBytes(changed: int) -> Bytes:
         + binary.asLittle(changed, 4)
 
 # What both heads of a member begin with after their versions.
-fn putCommon(mut out: Bytes, h: Header, p: Packed):
+fn putCommon(mut out: bytes, h: Header, p: Packed):
     require isSound(h) and isFit(p)
     ensure out == old(out) + commonBytes(p)
     binary.putLittle16(mut out, utf8)
@@ -257,7 +257,7 @@ fn putCommon(mut out: Bytes, h: Header, p: Packed):
     binary.putLittle32(mut out, p.sum)
 
 # The extra data that holds the time of Unix.
-fn putTime(mut out: Bytes, changed: int):
+fn putTime(mut out: bytes, changed: int):
     require 0 <= changed < 0x80000000
     ensure out == old(out) + timeBytes(changed)
     binary.putLittle16(mut out, 0x5455)
@@ -266,7 +266,7 @@ fn putTime(mut out: Bytes, changed: int):
     binary.putLittle32(mut out, changed)
 
 # What the directory says of a member.
-fn putEntry(mut out: Bytes, h: Header, p: Packed):
+fn putEntry(mut out: bytes, h: Header, p: Packed):
     require isSound(h) and isFit(p)
     ensure out == old(out) + entryBytes(h, p)
     putEntryStart(mut out, h, p)
@@ -279,11 +279,11 @@ fn putEntry(mut out: Bytes, h: Header, p: Packed):
 
 # What putEntry writes: 46 bytes, the name, the numbers that need more than 32
 # bits, the time and the comment.
-fn entryBytes(h: Header, p: Packed) -> Bytes:
+fn entryBytes(h: Header, p: Packed) -> bytes:
     require isSound(h) and isFit(p)
     return entryStart(h, p) + h.name + entryMore(h, p) + h.comment
 
-fn entryStart(h: Header, p: Packed) -> Bytes:
+fn entryStart(h: Header, p: Packed) -> bytes:
     require isSound(h) and isFit(p)
     more = wideBytes(p)
     return binary.asLittle(0x02014b50, 4)
@@ -320,11 +320,11 @@ fn modeOf(h: Header) -> int:
         case Special:
             return 0o010000 + h.permissions
 
-fn entryMore(h: Header, p: Packed) -> Bytes:
+fn entryMore(h: Header, p: Packed) -> bytes:
     require isSound(h) and isFit(p)
     return (wideEntry(p) if wideBytes(p) > 0 else "") + timeBytes(h.changed.seconds)
 
-fn wideEntry(p: Packed) -> Bytes:
+fn wideEntry(p: Packed) -> bytes:
     require isFit(p)
     return binary.asLittle(1, 2)
         + binary.asLittle(wideBytes(p), 2)
@@ -332,7 +332,7 @@ fn wideEntry(p: Packed) -> Bytes:
         + (binary.asLittle(p.packed, 8) if p.packed >= wide else "")
         + (binary.asLittle(p.at, 8) if p.at >= wide else "")
 
-fn putEntryStart(mut out: Bytes, h: Header, p: Packed):
+fn putEntryStart(mut out: bytes, h: Header, p: Packed):
     require isSound(h) and isFit(p)
     ensure out == old(out) + entryStart(h, p)
     more = wideBytes(p)
@@ -355,7 +355,7 @@ fn wideBytes(p: Packed) -> int:
         + (8 if p.packed >= wide else 0)
         + (8 if p.at >= wide else 0)
 
-fn putWide(mut out: Bytes, p: Packed):
+fn putWide(mut out: bytes, p: Packed):
     require isFit(p)
     ensure out == old(out) + wideEntry(p)
     more = wideBytes(p)
@@ -369,7 +369,7 @@ fn putWide(mut out: Bytes, p: Packed):
         binary.putLittle64(mut out, p.at)
 
 # The end of a directory of count members in length bytes from start on.
-fn putEnd(mut out: Bytes, count: int, length: int, start: int):
+fn putEnd(mut out: bytes, count: int, length: int, start: int):
     require 0 <= count < limit and 0 <= length < limit and 0 <= start < limit
     ensure out == old(out) + endBytes(count, length, start)
     if count >= many or length >= wide or start >= wide:
@@ -395,11 +395,11 @@ fn putEnd(mut out: Bytes, count: int, length: int, start: int):
     binary.putLittle16(mut out, 0)
 
 # What putEnd writes: the larger form, where it is needed, and the usual one.
-fn endBytes(count: int, length: int, start: int) -> Bytes:
+fn endBytes(count: int, length: int, start: int) -> bytes:
     require 0 <= count and 0 <= length and 0 <= start
     return largeBytes(count, length, start) + shortBytes(count, length, start)
 
-fn largeBytes(count: int, length: int, start: int) -> Bytes:
+fn largeBytes(count: int, length: int, start: int) -> bytes:
     require 0 <= count and 0 <= length and 0 <= start
     if not (count >= many or length >= wide or start >= wide):
         return ""
@@ -417,7 +417,7 @@ fn largeBytes(count: int, length: int, start: int) -> Bytes:
         + binary.asLittle(start + length, 8)
         + binary.asLittle(1, 4)
 
-fn shortBytes(count: int, length: int, start: int) -> Bytes:
+fn shortBytes(count: int, length: int, start: int) -> bytes:
     require 0 <= count and 0 <= length and 0 <= start
     return binary.asLittle(0x06054b50, 4)
         + binary.asLittle(0, 4)
@@ -430,8 +430,8 @@ fn shortBytes(count: int, length: int, start: int) -> Bytes:
 # What the two heads of a member tell of it, besides its header.
 type Packed(method: int, sum: int, packed: int, length: int, at: int, clock: int, day: int)
 
-pub impl write(files: List[Content]) -> Bytes:
-    mut out: Bytes = []
+pub impl write(files: List[Content]) -> bytes:
+    mut out: bytes = []
     mut room = 0
     for file in files:
         invariant 0 <= room <= 0x1000000000000
@@ -441,11 +441,11 @@ pub impl write(files: List[Content]) -> Bytes:
             if room > 0x1000000000000:
                 room = 0x1000000000000
     out.reserve(room)
-    mut directory: Bytes = []
+    mut directory: bytes = []
     proof:
         mut hs: List[Header] = []
         mut ps: List[Packed] = []
-        mut bodies: List[Bytes] = []
+        mut bodies: List[bytes] = []
     for i, y in files:
         invariant len(out) < 0x1000000000000 and len(directory) < 0x1000000000000
         invariant len(hs) == i and len(ps) == i and len(bodies) == i
@@ -455,7 +455,7 @@ pub impl write(files: List[Content]) -> Bytes:
         invariant all(kept(out, ps[k], hs[k], bodies[k], files[k].data) for k in range(i))
         proof:
             before = out
-            mut body: Bytes = []
+            mut body: bytes = []
         size = len(y.data)
         clock = dosClock(y.header.changed.seconds)
         day = dosDay(y.header.changed.seconds)

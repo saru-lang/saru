@@ -11,14 +11,14 @@ import (
 
 // others starts programs that each Unix has. It gives 0, or the number of the
 // first check that fails.
-const others = `use std.errors
-use std.io
-use std.os
-use std.os.exec
-use std.strings
-use std.time
+const others = `use std::errors
+use std::io
+use std::os
+use std::os::exec
+use std::strings
+use std::time
 
-fn shell(line: Bytes, input: Bytes) -> Result[exec.Output, errors.Problem]:
+fn shell(line: bytes, input: bytes) -> Result[exec.Output, errors.Problem]:
     c = exec.command("sh", ["-c", line.clone(), "sh", "two words", ""])
     return exec.run(c, input)
 
@@ -33,7 +33,7 @@ fn code(out: Result[exec.Output, errors.Problem]) -> int:
                 case Signal(n):
                     return 1000 + n
 
-fn says(out: Result[exec.Output, errors.Problem], end: int, data: Bytes, problems: Bytes) -> bool:
+fn says(out: Result[exec.Output, errors.Problem], end: int, data: bytes, problems: bytes) -> bool:
     if out is Err:
         return false
     return code(out) == end and out.value.data == data and out.value.problems == problems
@@ -96,7 +96,7 @@ fn limits() -> bool:
     none = exec.runWithin(exec.command("sleep", ["60"]), "", time.zero)
     return none is Err and none.why is TimedOut
 
-impl f(s: Bytes) -> int:
+impl f(s: bytes) -> int:
     cat = exec.command("cat", [])
     whole = exec.run(cat, s)
     if not says(whole, 0, s, ""):
@@ -157,7 +157,7 @@ impl f(s: Bytes) -> int:
 func TestOtherPrograms(t *testing.T) {
 	data := make([]byte, 3_000_000)
 	rand.New(rand.NewSource(1)).Read(data)
-	exe := program(t, others, "fn f(s: Bytes) -> int:\n    ensure true\n", "f")
+	exe := program(t, others, "fn f(s: bytes) -> int:\n    ensure true\n", "f")
 	t.Chdir(t.TempDir())
 	t.Setenv("SARU_WORD", "given")
 	for _, given := range [][]byte{bytes.Repeat([]byte("x"), 10), data} {

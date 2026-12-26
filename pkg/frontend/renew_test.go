@@ -1,0 +1,83 @@
+package frontend
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestRenewed(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string][2]string{
+		"use lines": {
+			"use std.strings  # not std.maps\nuse std . html.template as pages\nuse toml\n",
+			"use std::strings  # not std.maps\nuse std :: html::template as pages\nuse toml\n",
+		},
+		"types": {
+			"fn f(xs: List[Bytes],  x: float) -> view Bytes:\n    return g(float.trunc(x), float(3), Map[Bytes, float].new())\n",
+			"fn f(xs: List[bytes],  x: f64) -> view bytes:\n    return g(f64.trunc(x), f64(3), Map[bytes, f64].new())\n",
+		},
+		"values in a text": {
+			`x = f"float {{Bytes}} \{ {g(f"{float.trunc(y)}", "Bytes")} {'"'}{z}"` + "\n",
+			`x = f"float {{Bytes}} \{ {g(f"{f64.trunc(y)}", "Bytes")} {'"'}{z}"` + "\n",
+		},
+		"what only looks like it": {
+			"# a float\nx = \"Bytes\" + s.floatOf + strings.trim(floats)\nused.a.b\n",
+			"# a float\nx = \"Bytes\" + s.floatOf + strings.trim(floats)\nused.a.b\n",
+		},
+		"new forms":                  {"use std::a\nx: f64 = y[1:]\n", "use std::a\nx: f64 = y[1:]\n"},
+		"words that nobody can read": {"use std.a\nx = \"\n", "use std.a\nx = \"\n"},
+		"nothing":                    {"", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if got := Renewed("a.sa", c[0]); got != c[1] {
+				t.Errorf("got:\n%s\nwant:\n%s", got, c[1])
+			}
+			if got := Renewed("a.sa", c[1]); got != c[1] {
+				t.Errorf("it changes again:\n%s", got)
+			}
+		})
+	}
+}
+
+// What an older version took is refused with a message that says what to write.
+// [spec: formatting/writes-old-forms-anew]
+func TestOldFormsAreRefused(t *testing.T) {
+	t.Parallel()
+	for src, want := range map[string]string{
+		"use std.strings\n":                                            "write use std::strings; saru fmt",
+		"use std.html.template as pages\n":                             "write use std::html::template as pages; saru fmt",
+		"use std::net.http\n":                                          "write use std::net::http; saru fmt",
+		"fn f(x: float) -> int:\n    return 1\n":                       `found "float"; write f64`,
+		"fn f(x: Bytes) -> int:\n    return 1\n":                       `found "Bytes"; write bytes`,
+		"fn f(x: int) -> f64:\n    return float(x)\n":                  `found "float"; write f64`,
+		"fn f(x: f64) -> int:\n    return float.trunc(x)\n":            `found "float"; write f64`,
+		"type A = Bytes\n":                                             `found "Bytes"; write bytes`,
+		"fn float.f(x: int) -> int:\n    return 1\n":                   `found "float"; write f64`,
+		"impl Bytes implements A:\n    pass\n":                         `found "Bytes"; write bytes`,
+		"fn f(s: bytes) -> bytes:\n    return strings::trim(s)\n":      "write strings.trim; :: stands in use lines alone",
+		"fn f(s: bytes) -> bytes:\n    return std::strings::trim(s)\n": "write strings.trim below a line use std::strings; ::",
+		"fn f(s: std::net::url::URL) -> int:\n    return 1\n":          "write url.URL below a line use std::net::url; ::",
+		"fn f(bytes: int) -> int:\n    return 1\n":                     `found "bytes"; it is a type, so nothing else can have this name`,
+		"fn f(s: string) -> int:\n    return 1\n":                      `found "string"; this word is for a type that a later version has`,
+		"fn f(char: int) -> int:\n    return 1\n":                      `found "char"; this word is for a type that a later version has`,
+		"fn f(x: int) -> int:\n    return f32(x)\n":                    `found "f32"; this word is for a type that a later version has`,
+	} {
+		file := "spec.sa"
+		if strings.HasPrefix(src, "impl") {
+			file = "code.sa"
+		}
+		_, d := Sketch(file, src)
+		if d == nil || d.Code != "syntax" || !strings.Contains(d.Message, want) {
+			t.Errorf("%q gives %v, not %q", src, d, want)
+		}
+	}
+	for _, src := range []string{
+		"use std::html::template as pages\nuse a\n",
+		"fn f(x: f64, s: bytes) -> int:\n    return f64.trunc(x) + len(s[0:1])\n",
+	} {
+		if _, d := Sketch("spec.sa", src); d != nil {
+			t.Errorf("%q gives %v", src, d)
+		}
+	}
+}

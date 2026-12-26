@@ -125,7 +125,7 @@ fn passed(x: int) -> r: Result[Void, Problem]:
     done = try check(x)
     return Ok(first(check(x), done))`,
 		"in lists and records": `
-type Row(name: Option[Bytes], ages: List[Option[int]])
+type Row(name: Option[bytes], ages: List[Option[int]])
 fn row(n: int) -> r: Row:
     ensure len(r.ages) == 3 and r.name is None and r.ages[1] == Some(n)
     mut ages: List[Option[int]] = [None, Some(n)]
@@ -278,7 +278,7 @@ fn f(x: int) -> Result[int, Problem]:
     ensure x == x
     y = try small(x)
     assert y == y`, "try", ""},
-		{"a nameless function", "", `use std.slices
+		{"a nameless function", "", `use std::slices
 fn f(xs: List[int]) -> Option[List[int]]:
     return Some(slices.map(xs, fn(x) = try small(x)))`, "try", ""},
 		{"a value of an Err", "", `fn f(x: int) -> int:

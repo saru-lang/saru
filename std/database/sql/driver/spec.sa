@@ -1,15 +1,15 @@
 # What a module gives that knows how to talk to a kind of database.
 
-use std.errors
-use std.time
+use std::errors
+use std::time
 
 # What a database holds in a place of a table. A number that is neither, such as
 # one with a fixed number of decimals, comes as Text. A Time comes just as the database
 # has it, so one that was read is found again by "where at = ...". Most databases keep
 # microseconds, and time.floor(t, time.microsecond) is what such a one makes of t. A
 # time that is too far away comes as Text.
-pub type Value = Null | Bool(value: bool) | Integer(value: int) | Real(value: float)
-    | Text(value: Bytes) | Blob(value: Bytes) | Time(at: time.Time):
+pub type Value = Null | Bool(value: bool) | Integer(value: int) | Real(value: f64)
+    | Text(value: bytes) | Blob(value: bytes) | Time(at: time.Time):
     # How it holds what a field of a type has, as sql.Coded asks for it.
 
     fn ofInt(n: int) -> Value:
@@ -30,18 +30,18 @@ pub type Value = Null | Bool(value: bool) | Integer(value: int) | Real(value: fl
             case Integer(value): return Some(value == 1) if 0 <= value <= 1 else None
             case _: return None
 
-    fn ofFloat(x: float) -> Value:
+    fn ofFloat(x: f64) -> Value:
         return Real(x)
 
-    fn asFloat(self) -> Option[float]:
+    fn asFloat(self) -> Option[f64]:
         match self:
             case Real(value): return Some(value)
             case _: return None
 
-    fn ofBytes(s: Bytes) -> Value:
+    fn ofBytes(s: bytes) -> Value:
         return Text(s)
 
-    fn asBytes(self) -> Option[Bytes]:
+    fn asBytes(self) -> Option[bytes]:
         match self:
             case Text(value): return Some(value)
             case Blob(value): return Some(value)
@@ -72,10 +72,10 @@ pub type Value = Null | Bool(value: bool) | Integer(value: int) | Real(value: fl
         return self is Null
 
     # A choice whose cases have no fields is the name of the case.
-    fn ofCase(name: Bytes) -> Value:
+    fn ofCase(name: bytes) -> Value:
         return Text(name)
 
-    fn caseName(self) -> Option[Bytes]:
+    fn caseName(self) -> Option[bytes]:
         return self.asBytes()
 
 # How many rows a command changed, and the key that the database made for the
@@ -86,34 +86,34 @@ pub type Done(rows: int, key: Option[int])
 pub type Level = Usual | ReadCommitted | RepeatableRead | Serializable
 
 pub type Problem = Busy  # all connections are in use for too long
-    | Rejected(code: Bytes, text: Bytes)  # what the database says is wrong, and the connection is still good
+    | Rejected(code: bytes, text: bytes)  # what the database says is wrong, and the connection is still good
     | Lost(why: errors.Problem, said: Option[Said])  # the connection is of no more use
 
 # What a database says before it closes a connection, such as that it is shut
 # down.
-pub type Said(code: Bytes, text: Bytes)
+pub type Said(code: bytes, text: bytes)
 
 fn possible(p: Problem) -> bool:
     return p is Lost implies errors.possible(p.why)
 
 # A call of a connection, with what it was given and what came of it.
-pub type Step = Queried(command: Bytes, args: List[Value], names: Result[List[Bytes], Problem])
+pub type Step = Queried(command: bytes, args: List[Value], names: Result[List[bytes], Problem])
     | Stepped(row: List[Value], there: Result[bool, Problem])
     | Finished(went: Result[Void, Problem])
-    | Executed(command: Bytes, args: List[Value], done: Result[Done, Problem])
+    | Executed(command: bytes, args: List[Value], done: Result[Done, Problem])
     | Began(level: Level, readOnly: bool, went: Result[Void, Problem])
     | Committed(went: Result[Void, Problem])
     | RolledBack(went: Result[Void, Problem])
 
 # Whether these steps ask once, get just these rows, and then hear from the
 # database that the command has succeeded.
-pub fn answers(did: List[Step], command: Bytes, args: List[Value], rows: List[List[Value]]) -> bool:
+pub fn answers(did: List[Step], command: bytes, args: List[Value], rows: List[List[Value]]) -> bool:
     return len(did) == len(rows) + 2
         and asks(did[0], command, args)
         and all(did[i + 1] == Stepped(rows[i], Ok(true)) for i in range(len(rows)))
         and saysSuccess(did[len(did) - 1])
 
-fn asks(s: Step, command: Bytes, args: List[Value]) -> bool:
+fn asks(s: Step, command: bytes, args: List[Value]) -> bool:
     match s:
         case Queried(asked, given, names):
             return asked == command and given == args and names is Ok
@@ -149,12 +149,12 @@ pub interface Conn:
     ghost fn steps(self) -> List[Step]
 
     # limit is how long each answer may take, that of the connecting included.
-    fn connect(address: Bytes, limit: time.Duration) -> Result[Self, Problem]:
+    fn connect(address: bytes, limit: time.Duration) -> Result[Self, Problem]:
         ensure result.value.steps() == [] if result is Ok else possible(result.why)
 
     # Asks for rows. The result is the names of their columns, and next gives
     # the rows.
-    fn query(mut self, command: Bytes, args: List[Value]) -> Result[List[Bytes], Problem]:
+    fn query(mut self, command: bytes, args: List[Value]) -> Result[List[bytes], Problem]:
         ensure result is Ok or possible(result.why)
         ensure self.steps() == old(self).steps() + [Queried(command, args, result)]
 
@@ -171,7 +171,7 @@ pub interface Conn:
         ensure self.steps() == old(self).steps() + [Finished(result)]
 
     # Runs a command up to its end.
-    fn exec(mut self, command: Bytes, args: List[Value]) -> Result[Done, Problem]:
+    fn exec(mut self, command: bytes, args: List[Value]) -> Result[Done, Problem]:
         ensure result is Ok or possible(result.why)
         ensure self.steps() == old(self).steps() + [Executed(command, args, result)]
 

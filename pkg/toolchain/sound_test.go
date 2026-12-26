@@ -12,14 +12,14 @@ import (
 	"github.com/saru-lang/saru/std"
 )
 
-const waves = `use std.encoding.binary
-use std.sound
+const waves = `use std::encoding::binary
+use std::sound
 
-impl f(s: Bytes) -> Bytes:
-    mut xs: List[float] = []
+impl f(s: bytes) -> bytes:
+    mut xs: List[f64] = []
     for i in range(len(s) // 8):
         invariant len(xs) == i
-        xs.push(float.ofBits(binary.little64(s, 8 * i)))
+        xs.push(f64.ofBits(binary.little64(s, 8 * i)))
     if len(xs) > 1000:
         return []
     return sound.wave(xs, 44100)
@@ -50,21 +50,21 @@ func TestWaves(t *testing.T) {
 }
 
 const sounds = `
-use std.sound
+use std::sound
 
-fn why(r: Result[sound.Sound, sound.Problem]) -> Bytes:
+fn why(r: Result[sound.Sound, sound.Problem]) -> bytes:
     match r:
         case Ok(_):
             return "ok".clone()
         case Err(w):
             return "not main".clone() if w is NotMain else "unreadable".clone() if w is Unreadable else "no sound".clone()
 
-fn aside() -> Bytes:
+fn aside() -> bytes:
     return why(sound.open(sound.wave([0.0], 8000)))
 
-impl main(n: int) -> Bytes:
-    mut out: Bytes = []
-    mut quiet: List[float] = []
+impl main(n: int) -> bytes:
+    mut out: bytes = []
+    mut quiet: List[f64] = []
     for i in range(8000):
         invariant len(quiet) == i
         quiet.push(0.0)
@@ -89,7 +89,7 @@ impl main(n: int) -> Bytes:
 // Whether it can be heard, no test says, and a machine of CI may have no speakers.
 func TestSounds(t *testing.T) {
 	t.Parallel()
-	files := map[string]string{"a.sa": sounds, "spec.sa": "fn main(n: int) -> Bytes:\n    ensure true\n"}
+	files := map[string]string{"a.sa": sounds, "spec.sa": "fn main(n: int) -> bytes:\n    ensure true\n"}
 	prog, d := frontend.Load(&frontend.Package{Std: true, Path: "std/odd", Files: files}, std.Module)
 	if d != nil {
 		t.Fatal(d)
@@ -101,7 +101,7 @@ func TestSounds(t *testing.T) {
 	// The program is made on every system, so that a pull request finds what is wrong
 	// in it: those are not tested on macOS.
 	if tested(t) != MacOS {
-		t.Skip("std.sound knows macOS alone")
+		t.Skip("std::sound knows macOS alone")
 	}
 	exe := filepath.Join(t.TempDir(), "main")
 	if err := writeProgram(exe, code); err != nil {

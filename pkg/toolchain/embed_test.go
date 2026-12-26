@@ -19,7 +19,7 @@ fn byte(i: int) -> int:
     require 0 <= i < 5
     ensure 0 <= result < 256
 
-fn pack() -> Bytes:
+fn pack() -> bytes:
     ensure len(result) > 0
 `
 	shownImpl = `impl logo() -> int:
@@ -29,7 +29,7 @@ impl byte(i: int) -> int:
     logo = embed("logo.txt")
     return logo[i]
 
-impl pack() -> Bytes:
+impl pack() -> bytes:
     return embed("assets/").clone()
 `
 )

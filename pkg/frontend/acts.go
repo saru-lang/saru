@@ -24,7 +24,7 @@ func (c *checker) actsType(pos core.Pos) *core.Type {
 	if c.prog.Act == nil {
 		m := c.mods[outsidePath]
 		if m == nil {
-			core.Fail(pos, "unknown-name", "acts is a list of what std.outside describes, so this needs a line use std.outside")
+			core.Fail(pos, "unknown-name", "acts is a list of what std::outside describes, so this needs a line use std::outside")
 		}
 		c.in(context{mod: m}, func() {
 			c.prog.Act = c.resolve(pos, &core.Type{Kind: core.List, Elem: named("Act")}, false)

@@ -12,7 +12,7 @@ import (
 	"github.com/saru-lang/saru/pkg/native"
 )
 
-const carriesCode = `use std.encoding.binary
+const carriesCode = `use std::encoding::binary
 
 const wide = 0x10000000000000000
 
@@ -57,7 +57,7 @@ fn mixed(before: u64, w: List[u64]) -> u64:
         sum = (sum * 0x100000001b3) % wide ^ w[i]
     return sum
 
-impl run(s: Bytes) -> int:
+impl run(s: bytes) -> int:
     mut sum: u64 = 7
     mut at = 0
     while at + 64 <= len(s):
@@ -126,7 +126,7 @@ impl run(s: Bytes) -> int:
 // where it can.
 func TestCarriesOfWords(t *testing.T) {
 	t.Parallel()
-	dir := write(t, map[string]string{"spec.sa": "fn run(s: Bytes) -> int:\n    ensure true\n", "run.sa": carriesCode})
+	dir := write(t, map[string]string{"spec.sa": "fn run(s: bytes) -> int:\n    ensure true\n", "run.sa": carriesCode})
 	r := rand.New(rand.NewSource(3))
 	var s []byte
 	for range 3000 {

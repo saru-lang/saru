@@ -30,7 +30,7 @@ func refusedPackages(t *testing.T, list []refusedPackage) {
 // [spec: constants/of-any-type]
 func TestConstantsOfAnyType(t *testing.T) {
 	t.Parallel()
-	runsAlike(t, `use std.ops
+	runsAlike(t, `use std::ops
 
 const weekdays = ["mon", "tue", "wed"]
 const primes = [2, 3, 5, 7, 11]
@@ -40,7 +40,7 @@ const shape = Named("one", [1])
 const most = 1000
 const limits = [most, most * 2]
 const nothing: List[int] = []
-const maybe: Option[Bytes] = None
+const maybe: Option[bytes] = None
 const second = Length(1000)
 const minute = second * 60
 const squares = [x * x for x in range(20)]
@@ -50,29 +50,29 @@ const mean = 1.5
 const halves = [mean, 0.5]
 
 type Point(x: int, y: int)
-type Shape = Dot | Line(a: Point, b: Point) | Named(name: Bytes, sizes: List[int]) | Tree(left: Shape, n: int)
+type Shape = Dot | Line(a: Point, b: Point) | Named(name: bytes, sizes: List[int]) | Tree(left: Shape, n: int)
 type Length(n: int) implements ops.Times:
     fn times(self, k: int) -> Length:
         require 0 <= self.n * k <= 1000000
         return Length(self.n * k)
 
     invariant 0 <= self.n
-type Route(path: Bytes, run: fn(int) -> int)
+type Route(path: bytes, run: fn(int) -> int)
 
-fn day(n: int) -> Bytes:
+fn day(n: int) -> bytes:
     require 0 <= n < 3
     return weekdays[n]
 
 law known(n: int):
     ensure len(weekdays) == 3 and minute.n == 60000 and primes[2] == 5 and count == 5 and squares[7] == 49
 
-fn run(n: int) -> Bytes:
+fn run(n: int) -> bytes:
     ensure true
 `, `const table: List[u32] = [1, 2, 0xffffffff]
 const routes = [Route("/", bump), Route("/x", fn(n) = n // 2)]
 const same = weekdays
 
-impl day(n: int) -> view Bytes:
+impl day(n: int) -> view bytes:
     return weekdays[n]
 
 proof known(n: int):
@@ -81,8 +81,8 @@ proof known(n: int):
 fn bump(n: int) -> int:
     return n % 100 + 1
 
-impl run(n: int) -> Bytes:
-    mut out: Bytes = []
+impl run(n: int) -> bytes:
+    mut out: bytes = []
     for d in weekdays:
         out.append(d)
     for i, p in primes:
@@ -100,17 +100,17 @@ impl run(n: int) -> Bytes:
     own.push("new")
     out.append(f" {len(own)} {len(both)} {both[1][0]}")
     if halves[0] == mean:
-        out.append(" float")
+        out.append(" f64")
     return out
 
-fn show(s: Shape) -> Bytes:
+fn show(s: Shape) -> bytes:
     decreases size(s)
     match s:
         case Dot: return " ."
         case Line(a, b): return f" {a.y}-{b.y}"
         case Named(name, sizes): return f" {name}{len(sizes)}"
         case Tree(l, k): return f" ({show(l)}{k})"
-`, `montuewed 02 13 25 37 411tue 0-3 60000 5 0 20 361 4294967295 2000 . -3-2 a shape2 ( tue09) one1 /8 /x3 yes 4 2 x float`)
+`, `montuewed 02 13 25 37 411tue 0-3 60000 5 0 20 361 4294967295 2000 . -3-2 a shape2 ( tue09) one1 /8 /x3 yes 4 2 x f64`)
 }
 
 // Programs for each system find the texts and lists within a constant.
@@ -119,7 +119,7 @@ func TestConstantsOnEverySystem(t *testing.T) {
 	const spec = `const words = [Word("one", ["a", "bc"]), Word("two", [])]
 const tables = [[1, 2], [3], [40, 50, 60]]
 
-type Word(text: Bytes, parts: List[Bytes])
+type Word(text: bytes, parts: List[bytes])
 
 fn go(n: int) -> int:
     require 0 <= n < 2
@@ -174,8 +174,8 @@ fn f():
 fn f():
     a[0] = 3
 `}},
-		{`a.sa:5:9: type: expected List[Bytes], found view List[Bytes]`, map[string]string{"a.sa": `const a = ["x"]
-fn eat(take x: List[Bytes]):
+		{`a.sa:5:9: type: expected List[bytes], found view List[bytes]`, map[string]string{"a.sa": `const a = ["x"]
+fn eat(take x: List[bytes]):
     pass
 fn f():
     eat(a)
@@ -193,7 +193,7 @@ fn f() -> int:
 fn f() -> int:
     return a
 `}},
-		{`a.sa:1:16: type: expected int, found Bytes`, map[string]string{"a.sa": `const a: int = "x"
+		{`a.sa:1:16: type: expected int, found bytes`, map[string]string{"a.sa": `const a: int = "x"
 `}},
 		{`a.sa:1:11: duplicate: a is declared twice, as a constant and as a function`, map[string]string{"a.sa": `const a = [1]
 fn a() -> int:
@@ -222,8 +222,8 @@ fn slow(n: int) -> int:
 `}},
 		{`a.sa:1:14: type: the element type of [] is not known here`, map[string]string{"a.sa": `const none = []
 `}},
-		{`a.sa:2:18: type: expected float, found int`, map[string]string{"a.sa": `const a = 1 if true else 2
-const b: float = 1
+		{`a.sa:2:16: type: expected f64, found int`, map[string]string{"a.sa": `const a = 1 if true else 2
+const b: f64 = 1
 fn f(n: int) -> int:
     return a
 `}},
@@ -274,7 +274,7 @@ func TestDefaultValues(t *testing.T) {
 	t.Parallel()
 	dir := write(t, map[string]string{"spec.sa": `use net
 
-fn run(n: int) -> Bytes:
+fn run(n: int) -> bytes:
     ensure true
 
 law sums(n: int):
@@ -283,9 +283,9 @@ law sums(n: int):
     ensure net.first([n]) == Some(n)
 `, "a.sa": `use net
 
-impl run(n: int) -> Bytes:
+impl run(n: int) -> bytes:
     s: net.Store = net.Fixed(1)
-    mut out: Bytes = []
+    mut out: bytes = []
     out.append(net.connect("a"))
     out.append(net.connect("b", user = Some("me")))
     out.append(net.connect("c", 1, net.Limits(1, []), None))
@@ -296,7 +296,7 @@ impl run(n: int) -> Bytes:
     )
     return out
 
-fn own(n: int = 7, words: List[Bytes] = ["a", "b"]) -> int:
+fn own(n: int = 7, words: List[bytes] = ["a", "b"]) -> int:
     return len(words) + (n if 0 <= n < 100 else 0) if len(words) < 10 else 0
 
 proof sums(n: int):
@@ -311,18 +311,18 @@ fn add(n: int, k: int = own()) -> int:
 `, "net/spec.sa": `pub const usual = 5432
 pub const plain = ["x", "y"]
 
-pub type Limits(most: int, names: List[Bytes])
+pub type Limits(most: int, names: List[bytes])
 
 pub interface Store:
-    fn put(self, key: Bytes, seconds: int = 60 * 60) -> int
+    fn put(self, key: bytes, seconds: int = 60 * 60) -> int
 
 pub type Fixed(n: int) implements Store:
-    fn put(self, key: Bytes, seconds: int) -> int:
+    fn put(self, key: bytes, seconds: int) -> int:
         return len(key) + (seconds if 0 <= seconds < 10000 else 0)
 
 fn connect(
-    host: Bytes, port: int = usual, limits: Limits = Limits(3, plain), user: Option[Bytes] = None
-) -> Bytes:
+    host: bytes, port: int = usual, limits: Limits = Limits(3, plain), user: Option[bytes] = None
+) -> bytes:
     require 0 < port < 65536 and 0 <= limits.most < 100
     ensure host == "" implies result == ""
 
@@ -332,7 +332,7 @@ fn total(a: int, b: int = 2, c: int = -3) -> int:
 
 pub fn first[T](xs: List[T], otherwise: Option[T] = None) -> Option[T]:
     return Some(xs[0]) if len(xs) > 0 else otherwise
-`, "net/a.sa": `pub impl connect(host: Bytes, port: int, limits: Limits, user: Option[Bytes]) -> Bytes:
+`, "net/a.sa": `pub impl connect(host: bytes, port: int, limits: Limits, user: Option[bytes]) -> bytes:
     if host == "":
         return "".clone()
     who = match user:
@@ -360,7 +360,7 @@ pub impl total(a: int, b: int, c: int) -> int
 	for _, e := range r.Exports {
 		all += e.Text + "\n"
 	}
-	for _, want := range []string{"port: int = usual, limits: Limits = Limits(3, plain), user: Option[Bytes] = None", "c: int = -3", "seconds: int = 60 * 60"} {
+	for _, want := range []string{"port: int = usual, limits: Limits = Limits(3, plain), user: Option[bytes] = None", "c: int = -3", "seconds: int = 60 * 60"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("%s is missing in\n%s", want, all)
 		}
@@ -377,7 +377,7 @@ func TestDefaultValuesThatAreRefused(t *testing.T) {
 		{`a.sa:1:17: syntax: a call changes a, so each call has to give one`, map[string]string{"a.sa": `fn f(mut a: int = 1):
     a = 2
 `}},
-		{`a.sa:1:15: type: expected int, found Bytes`, map[string]string{"a.sa": `fn f(a: int = "x") -> int:
+		{`a.sa:1:15: type: expected int, found bytes`, map[string]string{"a.sa": `fn f(a: int = "x") -> int:
     return a
 `}},
 		{`a.sa:1:14: unproved: cannot prove that the value fits in u8`, map[string]string{"a.sa": `fn f(a: u8 = 256) -> int:

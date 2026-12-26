@@ -41,7 +41,7 @@ func TestLongTextsAreCheckedAtOnce(t *testing.T) {
 fn long_() -> int:
     ensure result == 50000
 `, "a.sa": `
-fn long() -> view Bytes:
+fn long() -> view bytes:
     return "` + text + `"
 
 impl long_() -> int:
@@ -61,7 +61,7 @@ func TestLongListsAreShownInPart(t *testing.T) {
 	t.Parallel()
 	for code, part := range map[string]string{
 		"fn f() -> view List[int]:\n    ensure result[0] == 7\n    return [" + strings.Repeat("500, ", 1000) + "9]\n":                     "500, ..., 500, 500, 500, 9]",
-		"fn f(b: Bytes):\n    require b == \"" + strings.Repeat("a", 300) + "\"\n    assert b == \"" + strings.Repeat("a", 299) + "b\"\n": `aaa"..."aaab"`,
+		"fn f(b: bytes):\n    require b == \"" + strings.Repeat("a", 300) + "\"\n    assert b == \"" + strings.Repeat("a", 299) + "b\"\n": `aaa"..."aaab"`,
 	} {
 		r := check(t, map[string]string{"a.sa": code})
 		if len(r.Diagnostics) != 1 {

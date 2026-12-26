@@ -33,11 +33,11 @@ func parts(t *testing.T, code string, data []byte) [][]byte {
 		t.Fatal(err)
 	}
 	exe := program(t, code+`
-fn part(mut out: Bytes, s: Bytes):
+fn part(mut out: bytes, s: bytes):
     ensure true
     out.append(binary.asBig64(len(s), 4))
     out.append(s)
-`, "fn f(s: Bytes) -> Bytes:\n    ensure true\n", "f")
+`, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f")
 	text, err := output(t, exe, file)
 	if err != nil {
 		t.Fatal(err, text)
@@ -55,13 +55,13 @@ fn part(mut out: Bytes, s: Bytes):
 	return all
 }
 
-const efforts = `use std.compress.flate
-use std.compress.gzip
-use std.compress.zlib
-use std.encoding.binary
+const efforts = `use std::compress::flate
+use std::compress::gzip
+use std::compress::zlib
+use std::encoding::binary
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     if len(s) >= 0x1000000:
         return out
     part(mut out, flate.writeWith(s, flate.Fast))
@@ -107,11 +107,11 @@ func TestEffortsGiveTheSameData(t *testing.T) {
 	}
 }
 
-const unforeseen = `use std.encoding.binary
-use std.math.rand
+const unforeseen = `use std::encoding::binary
+use std::math::rand
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     if len(s) != 32:
         return out
     mut r = rand.ChaCha8.new(s)
@@ -134,11 +134,11 @@ func TestChaCha8IsThatOfGo(t *testing.T) {
 	alike(t, unforeseen, seed[:], want)
 }
 
-const wideFloats = `use std.math.big
-use std.strconv
-use std.strings
+const wideFloats = `use std::math::big
+use std::strconv
+use std::strings
 
-fn show(mut out: Bytes, x: big.Float):
+fn show(mut out: bytes, x: big.Float):
     ensure true
     match x.text(40):
         case Some(s):
@@ -147,7 +147,7 @@ fn show(mut out: Bytes, x: big.Float):
             out.append("large")
     out.push(' ')
 
-fn sums(mut out: Bytes, a: view Bytes, b: view Bytes, bits: int):
+fn sums(mut out: bytes, a: view bytes, b: view bytes, bits: int):
     require 1 < bits < 5000
     ensure true
     x = big.parseFloat(a, bits)
@@ -176,8 +176,8 @@ fn sums(mut out: Bytes, a: view Bytes, b: view Bytes, bits: int):
         show(mut out, r)
     out.push('\n')
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     lines = strings.split(s, '\n')
     for i in range(len(lines)):
         words = strings.split(lines[i], ' ')
@@ -235,13 +235,13 @@ func TestWideFloatsAreThoseOfGo(t *testing.T) {
 	alike(t, wideFloats, []byte(in.String()), []byte(strings.TrimSuffix(want.String(), "\n")))
 }
 
-const pictures = `use std.encoding.binary
-use std.image
-use std.image.jpeg
-use std.image.png
+const pictures = `use std::encoding::binary
+use std::image
+use std::image::jpeg
+use std::image::png
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     if len(s) < 33 * 21 * 9 or len(s) >= 0x100000000:
         return out
     n = 33 * 21
@@ -308,17 +308,17 @@ func TestDeepAndGrayPictures(t *testing.T) {
 	}
 }
 
-const sortedFloats = `use std.encoding.binary
-use std.slices
+const sortedFloats = `use std::encoding::binary
+use std::slices
 
-impl f(s: Bytes) -> Bytes:
-    mut xs: List[float] = []
+impl f(s: bytes) -> bytes:
+    mut xs: List[f64] = []
     for i in range(len(s) // 8):
-        xs.push(float.ofBits(binary.little64(s, 8 * i)))
+        xs.push(f64.ofBits(binary.little64(s, 8 * i)))
     slices.sort(mut xs)
-    mut out: Bytes = []
+    mut out: bytes = []
     for i in range(len(xs)):
-        n = float.bits(xs[i])
+        n = f64.bits(xs[i])
         for k in range(8):
             b: u8 = (n >> 8 * k) & 0xff
             out.push(b)
@@ -348,13 +348,13 @@ func TestFloatsHaveOneOrder(t *testing.T) {
 	alike(t, sortedFloats, data, bits(append(all, math.NaN())))
 }
 
-const shortFloats = `use std.encoding.binary
-use std.math
+const shortFloats = `use std::encoding::binary
+use std::math
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     for i in range(len(s) // 8):
-        n = math.float32bits(float.ofBits(binary.little64(s, 8 * i)))
+        n = math.float32bits(f64.ofBits(binary.little64(s, 8 * i)))
         for k in range(4):
             b: u8 = (n >> 8 * k) & 0xff
             out.push(b)

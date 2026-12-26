@@ -13,7 +13,7 @@ import (
 
 // fair has coroutines that compute for long, more than there are processors,
 // and one that wants to go on at a time all along.
-const fair = `use std.time
+const fair = `use std::time
 
 impl fair(coroutines: int, rounds: int) -> List[int]:
     mut ts: List[Coroutine[int]] = []
@@ -47,14 +47,14 @@ fn mixed(kind: int, rounds: int) -> int:
             x = (x * 1103515245 + 12345) % 2147483648
         return x
     if kind == 1:
-        mut xs: List[float] = []
+        mut xs: List[f64] = []
         for i in range(1000):
-            xs.push(float(i) / 7.0)
+            xs.push(f64(i) / 7.0)
         mut sum = 0.0
         for _ in range(rounds // 1000):
             for j in range(1000):
                 sum = sum * 0.999 + xs[j] * xs[j]
-        return float.trunc(sum)
+        return f64.trunc(sum)
     mut out = 7
     for k in range(rounds // 100):
         mut xs: List[int] = []

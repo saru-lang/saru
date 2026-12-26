@@ -100,7 +100,7 @@ func headOf(t *core.Type) string {
 	case t.IsInt():
 		return "int"
 	case core.Same(t.Logic(), text):
-		return "Bytes"
+		return "bytes"
 	case t.Kind == core.Named:
 		if strings.HasPrefix(t.Name, functionWord) && (t.Name == functionWord || t.Name[len(functionWord)] == ' ') {
 			return functionWord
@@ -114,7 +114,7 @@ func headOf(t *core.Type) string {
 }
 
 // open says that an interface leaves types open, which each method that a type
-// has for it settles. So do those of std.ops.
+// has for it settles. So do those of std::ops.
 func (d *interfaceDecl) open() bool { return len(d.params) > 0 }
 
 // operates says that an interface asks for the method of an operator. One that
@@ -190,7 +190,7 @@ func (c *checker) sidesOf(e *core.Expr, t *core.Type, machine bool) (out []side)
 	if c.prog.Type(t.Name).Opaque {
 		of := c.opaque[t.Name]
 		if method == comes && of != nil && of.operates(comes) {
-			core.Fail(e.Pos, "type", "%s can be any type that has an order, and for some, such as float, %s is another one; write a.before(b)", strings.Split(t.Name, ":")[0], sign)
+			core.Fail(e.Pos, "type", "%s can be any type that has an order, and for some, such as f64, %s is another one; write a.before(b)", strings.Split(t.Name, ":")[0], sign)
 		}
 		if of == nil || !of.operates(method) {
 			return nil
@@ -276,7 +276,7 @@ func (c *checker) noOperator(e *core.Expr, t *core.Type) {
 	if method == "negative" {
 		params = "self"
 	}
-	core.Fail(e.Pos, "type", "%s has no %s; its type gets one with implements ops.%s, of std.ops, and fn %s(%s) -> ...", t.Shown(), sign, of, method, params)
+	core.Fail(e.Pos, "type", "%s has no %s; its type gets one with implements ops.%s, of std::ops, and fn %s(%s) -> ...", t.Shown(), sign, of, method, params)
 }
 
 // explained adds to a mistake about what stands on the right what may stand

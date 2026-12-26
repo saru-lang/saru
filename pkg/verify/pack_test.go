@@ -88,8 +88,8 @@ func TestSidesThatReadAlikeAreToldApart(t *testing.T) {
 		goal *kernel.Term
 		want string
 	}{
-		{kernel.Eq(a, b), "encode[List[int]]([104, 105]) == encode[Bytes]([104, 105])"},
-		{kernel.Not(kernel.Eq(a, b)), "encode[List[int]]([104, 105]) != encode[Bytes]([104, 105])"},
+		{kernel.Eq(a, b), "encode[List[int]]([104, 105]) == encode[bytes]([104, 105])"},
+		{kernel.Not(kernel.Eq(a, b)), "encode[List[int]]([104, 105]) != encode[bytes]([104, 105])"},
 		{kernel.Eq(of("list[u8']", "ha"), b), `encode("ha") == encode("hi")`},
 	} {
 		if got := show(env, c.goal); got != c.want {

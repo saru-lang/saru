@@ -24,16 +24,16 @@ import (
 )
 
 // pages serves at the port in s.
-const pages = `use std.net
-use std.net.http
-use std.net.http.cookiejar
-use std.net.textproto
-use std.time
+const pages = `use std::net
+use std::net::http
+use std::net::http::cookiejar
+use std::net::textproto
+use std::time
 
-type Pages(name: Bytes) implements http.Handler
+type Pages(name: bytes) implements http.Handler
 
 impl Pages:
-    name: Bytes
+    name: bytes
 
     fn right(self, r: http.Request, a: http.Response) -> bool:
         return true
@@ -48,7 +48,7 @@ impl Pages:
             hs.push(textproto.Header("Set-Cookie", cookiejar.write(crumb, now)))
             hs.push(textproto.Header("X-Own", "one, two"))
             return http.Response(201, http.Other("image/x-own"), hs, "made")
-        mut body: Bytes = []
+        mut body: bytes = []
         match http.cookie(r, "crumb"):
             case Some(value):
                 body.append(value)
@@ -58,14 +58,14 @@ impl Pages:
         body.append(r.body)
         return http.Response(200, http.Html, [], body)
 
-impl f(s: Bytes) -> Bytes:
-    mut at: Bytes = "127.0.0.1:"
+impl f(s: bytes) -> bytes:
+    mut at: bytes = "127.0.0.1:"
     at.append(s)
     _ = http.listenAndServe(at, Pages("baked"))
     return []
 `
 
-const bytesToBytes = "fn f(s: Bytes) -> Bytes:\n    ensure true\n"
+const bytesToBytes = "fn f(s: bytes) -> bytes:\n    ensure true\n"
 
 func TestAnswersOfAServer(t *testing.T) {
 	exe, port := program(t, pages, bytesToBytes, "f"), freePort(t)
@@ -127,14 +127,14 @@ func TestAnswersOfAServer(t *testing.T) {
 
 // walker asks for what each line of s says, "METHOD ADDRESS BODY", with one
 // client, and shows the replies.
-const walker = `use std.errors
-use std.net.http
-use std.net.textproto
-use std.strconv
-use std.strings
-use std.time
+const walker = `use std::errors
+use std::net::http
+use std::net::textproto
+use std::strconv
+use std::strings
+use std::time
 
-fn note(mut out: Bytes, r: Result[http.Reply, errors.Problem]):
+fn note(mut out: bytes, r: Result[http.Reply, errors.Problem]):
     ensure true
     match r:
         case Ok(reply):
@@ -154,8 +154,8 @@ fn note(mut out: Bytes, r: Result[http.Reply, errors.Problem]):
             out.append(errors.text(why))
     out.push('\n')
 
-impl f(s: Bytes) -> Bytes:
-    mut out: Bytes = []
+impl f(s: bytes) -> bytes:
+    mut out: bytes = []
     mut c = http.client()
     lines = strings.split(s, '\n')
     for i in range(len(lines)):

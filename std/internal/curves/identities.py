@@ -23,7 +23,7 @@ HEAD = """# What addition of points on a curve comes down to, as identities betw
 # different x, D for a point that is taken twice, N for two points on opposite
 # sides of the axis, whose sum is Nowhere, and O where one of the two is Nowhere.
 
-use std.internal.modular
+use std::internal::modular
 
 """
 

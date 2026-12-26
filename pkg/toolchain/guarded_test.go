@@ -46,20 +46,20 @@ func guardedProgram(t *testing.T, code string, starves bool) string {
 // guardedStart is what the programs of TestGuarded begin with. A Door says its
 // letter when it is made, and the small one when it is given up.
 const guardedStart = `
-use std.errors
-use std.syscall
-use std.strconv
-type Door(name: int, note: Bytes)
+use std::errors
+use std::syscall
+use std::strconv
+type Door(name: int, note: bytes)
 impl Door:
     name: int
-    note: Bytes
+    note: bytes
     fn new(name: int) -> Door:
-        note: Bytes = ['a' + name % 26]
+        note: bytes = ['a' + name % 26]
         say(['A' + name % 26])
         return Door(name, note)
     fn drop(self):
         _ = syscall.put(1, self.note)
-fn say(text: Bytes):
+fn say(text: bytes):
     _ = syscall.put(1, text)
 impl run(n: int) -> int:
     for _ in range(n):
@@ -77,7 +77,7 @@ var guardedCode = map[string]string{
 	"lists": `
 fn work(n: int) -> int:
     a = Door.new(0)
-    mut out: List[Bytes] = []
+    mut out: List[bytes] = []
     for i in range(5):
         mut line = strconv.intText(i)
         line.append(" and more")
@@ -100,19 +100,19 @@ fn work(n: int) -> int:
     return len(out) + len(more)
 `,
 	"changes": `
-type Room(doors: List[Door], names: List[Bytes])
+type Room(doors: List[Door], names: List[bytes])
 fn fill(mut room: Room, n: int):
     for i in range(n):
         room.doors.push(Door.new(i))
         room.names.push(strconv.intText(i))
-fn more(mut text: Bytes, mut doors: List[Door]):
+fn more(mut text: bytes, mut doors: List[Door]):
     text.append("0123456789 0123456789")
     doors.push(Door.new(15))
     text.append(strconv.intText(123))
 fn work(n: int) -> int:
     mut room = Room([], [])
     fill(mut room, 3)
-    mut text: Bytes = []
+    mut text: bytes = []
     more(mut text, mut room.doors)
     more(mut room.names[0], mut room.doors)
     return len(room.doors)
@@ -189,7 +189,7 @@ fn work(n: int) -> int:
     return m + u.wait()
 `,
 	"shares": `
-type Room(door: Door, names: List[Bytes])
+type Room(door: Door, names: List[bytes])
 type Tree = Leaf | Node(left: Share[Tree], door: Share[Door], right: Share[Tree])
 fn tree(n: int) -> Share[Tree]:
     decreases n
@@ -290,9 +290,9 @@ fn work(n: int) -> int:
     return deep(100000000)
 `,
 		"stack in place": `
-type Room(names: List[Bytes])
+type Room(names: List[bytes])
 impl Room:
-    names: List[Bytes]
+    names: List[bytes]
     fn fill(mut self, n: int) -> int:
         ensure true
         decreases n
@@ -309,7 +309,7 @@ fn work(n: int) -> int:
 		"memory": `
 fn work(n: int) -> int:
     _ = Door.new(3)
-    mut xs: Bytes = []
+    mut xs: bytes = []
     _ = Door.new(4)
     xs.reserve(1 << 55)
     return len(xs)
@@ -317,13 +317,13 @@ fn work(n: int) -> int:
 		"memory of a list": `
 fn work(n: int) -> int:
     _ = Door.new(3)
-    mut xs: List[Bytes] = [strconv.intText(5)]
+    mut xs: List[bytes] = [strconv.intText(5)]
     _ = Door.new(5)
     xs.reserve(1 << 50)
     return len(xs)
 `,
 		"stack of what it gives up": `
-type Chain = End | More(text: Bytes, next: List[Chain])
+type Chain = End | More(text: bytes, next: List[Chain])
 fn work(n: int) -> int:
     _ = Door.new(3)
     mut c: Chain = End
@@ -345,7 +345,7 @@ fn work(n: int) -> int:
 }
 
 const failures = `
-use std.strconv
+use std::strconv
 fn deep(n: int) -> int:
     ensure true
     decreases n
@@ -355,7 +355,7 @@ fn deep(n: int) -> int:
     r = deep(n - 1)
     return r + len(text) if r < 1000 else r
 fn large() -> int:
-    mut xs: Bytes = []
+    mut xs: bytes = []
     xs.reserve(1 << 55)
     return len(xs)
 fn quiet():

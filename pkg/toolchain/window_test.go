@@ -12,12 +12,12 @@ import (
 )
 
 const windows = `
-use std.image
-use std.image.color
-use std.internal.objc
-use std.strconv
-use std.time
-use std.window
+use std::image
+use std::image::color
+use std::internal::objc
+use std::strconv
+use std::time
+use std::window
 
 extern fn pressed(source: int, key: int, down: bool) -> int:
     macos-arm64 = "CGEventCreateKeyboardEvent" in "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
@@ -25,7 +25,7 @@ extern fn hold(event: int, flags: int):
     macos-arm64 = "CGEventSetFlags" in "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
 extern fn release(object: int):
     macos-arm64 = "CFRelease" in "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
-extern fn mouse(class: int, name: int, kind: int, flags: int, window: int, context: int, number: int, clicks: int, x: float, y: float, time: float, pressure: float) -> int:
+extern fn mouse(class: int, name: int, kind: int, flags: int, window: int, context: int, number: int, clicks: int, x: f64, y: f64, time: f64, pressure: f64) -> int:
     macos-arm64 = "objc_msgSend" in "/usr/lib/libobjc.A.dylib"
 
 fn app() -> int:
@@ -41,10 +41,10 @@ fn press(key: int, flags: int):
         post(objc.send(objc.class("NSEvent\0"), "eventWithCGEvent:\0", e, 0, 0, 0))
         release(e)
 
-fn point(window: int, kind: int, x: float, y: float):
+fn point(window: int, kind: int, x: f64, y: f64):
     post(mouse(objc.class("NSEvent\0"), objc.name("mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:\0"), kind, 0x20000, window, 0, 0, 1, x, y, 0.0, 0.0))
 
-fn say(mut out: Bytes, what: Bytes, a: int, b: int):
+fn say(mut out: bytes, what: bytes, a: int, b: int):
     out.append(what)
     out.push(' ')
     out.append(strconv.intText(a))
@@ -52,11 +52,11 @@ fn say(mut out: Bytes, what: Bytes, a: int, b: int):
     out.append(strconv.intText(b))
     out.push(';')
 
-fn whole(x: float) -> int:
-    n = float.trunc(x)
+fn whole(x: f64) -> int:
+    n = f64.trunc(x)
     return n if 0 - 100000 < n and n < 100000 else 0
 
-fn tell(mut out: Bytes, e: window.Event, first: int):
+fn tell(mut out: bytes, e: window.Event, first: int):
     if e.window != first:
         out.append("other ")
     match e.what:
@@ -92,8 +92,8 @@ fn codeOf(k: window.Key) -> int:
         case _:
             return 0
 
-impl main(n: int) -> Bytes:
-    mut out: Bytes = []
+impl main(n: int) -> bytes:
+    mut out: bytes = []
     other = spawn begins()
     r = other.wait()
     if r != 2:
@@ -148,7 +148,7 @@ fn begins() -> int:
 // and only main can have one.
 func TestWindows(t *testing.T) {
 	t.Parallel()
-	files := map[string]string{"a.sa": windows, "spec.sa": "fn main(n: int) -> Bytes:\n    ensure true\n"}
+	files := map[string]string{"a.sa": windows, "spec.sa": "fn main(n: int) -> bytes:\n    ensure true\n"}
 	prog, d := frontend.Load(&frontend.Package{Std: true, Path: "std/odd", Files: files}, std.Module)
 	if d != nil {
 		t.Fatal(d)

@@ -14,22 +14,22 @@ import (
 	"time"
 )
 
-const router = `use std.errors
-use std.mime
-use std.net
-use std.net.http
-use std.net.http.routes
-use std.net.http.stream
-use std.net.url
-use std.time
+const router = `use std::errors
+use std::mime
+use std::net
+use std::net::http
+use std::net::http::routes
+use std::net::http::stream
+use std::net::url
+use std::time
 
 # Says who it is and what it was asked for.
-type Echo(name: Bytes) implements http.Handler:
+type Echo(name: bytes) implements http.Handler:
     fn right(self, r: http.Request, a: http.Response) -> bool:
         return a.status == 200
 
 impl Echo:
-    name: Bytes
+    name: bytes
 
     fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
         mut said = f"{self.name} {r.method} {r.path}"
@@ -77,7 +77,7 @@ fn page(r: http.Request) -> http.Response:
 fn broken(r: http.Request) -> http.Response:
     return http.Response(99, http.Html, [], "")
 
-fn echo(name: Bytes) -> Echo:
+fn echo(name: bytes) -> Echo:
     return Echo(name.clone())
 
 fn admin() -> routes.Table:
@@ -103,7 +103,7 @@ fn site() -> routes.Table:
         routes.below("/own", routes.OwnSite(["https://friend.example"], routes.whole(echo("own"))))
     ])
 
-impl f(address: Bytes) -> int:
+impl f(address: bytes) -> int:
     return 0 if stream.listenAndServe(address, site()) is Ok else 1
 `
 
@@ -140,7 +140,7 @@ func runs(t *testing.T, address, exe string, args ...string) {
 }
 
 func TestRoutes(t *testing.T) {
-	address := started(t, program(t, router, "fn f(address: Bytes) -> int:\n    ensure true\n", "f"))
+	address := started(t, program(t, router, "fn f(address: bytes) -> int:\n    ensure true\n", "f"))
 	c, err := net.Dial("tcp", address)
 	if err != nil {
 		t.Fatal(err)
@@ -222,7 +222,7 @@ func TestRoutes(t *testing.T) {
 // What a check refuses: routes for the same requests, paths that make no sense, and a
 // redirect that could begin another header.
 func TestRoutesRefused(t *testing.T) {
-	const head = "use std.net.http\nuse std.net.http.routes\n\nfn page(r: http.Request) -> http.Response:\n    return http.redirect(%s, 303)\n\nfn main(args: List[Bytes]) -> int:\n    t = routes.table([routes.get(\"/a/{id}\", routes.Page(page)), routes.%s])\n    return len(args) + len(t.routes)\n"
+	const head = "use std::net::http\nuse std::net::http::routes\n\nfn page(r: http.Request) -> http.Response:\n    return http.redirect(%s, 303)\n\nfn main(args: List[bytes]) -> int:\n    t = routes.table([routes.get(\"/a/{id}\", routes.Page(page)), routes.%s])\n    return len(args) + len(t.routes)\n"
 	for _, x := range []struct {
 		to, route string
 		ok        bool

@@ -14,14 +14,14 @@ import (
 	"time"
 )
 
-const certificates = `use std.crypto.ecdsa
-use std.crypto.ed25519
-use std.crypto.rsa
-use std.crypto.x509
-use std.encoding.pem
-use std.time
+const certificates = `use std::crypto::ecdsa
+use std::crypto::ed25519
+use std::crypto::rsa
+use std::crypto::x509
+use std::encoding::pem
+use std::time
 
-fn owner(kind: int, secret: Bytes) -> Option[x509.Private]:
+fn owner(kind: int, secret: bytes) -> Option[x509.Private]:
     require len(secret) == 66
     ensure true
     if kind == 0:
@@ -36,7 +36,7 @@ fn owner(kind: int, secret: Bytes) -> Option[x509.Private]:
         return Some(x509.EcOwner(try ecdsa.owner(ecdsa.P521, own)))
     return Some(x509.RsaOwner(rsa.make(2048)))
 
-fn made(s: Bytes) -> Option[Bytes]:
+fn made(s: bytes) -> Option[bytes]:
     require len(s) == 199
     ensure true
     root = try owner(s[0], s[3:69])
@@ -44,11 +44,11 @@ fn made(s: Bytes) -> Option[Bytes]:
     number = s[135:151].clone()
     since = time.ofUnix(1700000000, time.second)
     until = time.ofUnix(4200000000 if s[2] % 2 == 1 else 2000000000, time.second)
-    mut hosts: List[Bytes] = []
+    mut hosts: List[bytes] = []
     hosts.push("Example.org")
     hosts.push("*.example.org")
     top = x509.Wanted("A root 根", [], since, until, true)
-    mut title: Bytes = []
+    mut title: bytes = []
     if s[2] >= 2:
         title.append("site")
     own = x509.Wanted(title, hosts, since, until, false)
@@ -78,7 +78,7 @@ fn made(s: Bytes) -> Option[Bytes]:
     out.append("good" if fits else "bad")
     return Some(out)
 
-impl f(s: Bytes) -> Bytes:
+impl f(s: bytes) -> bytes:
     if len(s) != 199:
         return []
     match take made(s):

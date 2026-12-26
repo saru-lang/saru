@@ -189,7 +189,7 @@ fn composite() -> bool:
 		{"wrong sum", `lemma lie(xs: List[int], x: int):
     ensure sum(v for v in xs + [x]) == sum(v for v in xs)
     pass`, "unproved", ""},
-		{"bytes in a proof", `type Pack(data: Bytes)
+		{"bytes in a proof", `type Pack(data: bytes)
 lemma lie(p: Pack):
     ensure all(0 <= b < 256 for b in p.data)
     pass`, "unproved", ""},
@@ -200,7 +200,7 @@ lemma lie(p: Pack):
 fn weight(t: Tree) -> int:
     decreases size(t)
     return 1 + sum(weight(t) for k in t.kids)`, "unproved", ""},
-		{"clock", `use std.syscall`, "effect", ""},
+		{"clock", `use std::syscall`, "effect", ""},
 		{"rest that is wrong", `type Shade = Red | Green | Blue(depth: int)
 fn depth(s: Shade) -> int:
     ensure result == 0 or s is Blue
@@ -228,7 +228,7 @@ impl double(x: int) -> int:
     return head([], 1)`, "unproved", ""},
 		{"holds a view", `interface Kept:
     fn new() -> Self
-type Look(of: view Bytes) implements Kept:
+type Look(of: view bytes) implements Kept:
     fn new() -> Look:
         return Look("x")`, "reference", ""},
 		{"circular lemma", `lemma lie(x: int):
@@ -463,7 +463,7 @@ impl nothing(x: int) -> int:
 
 func TestInterfacesInSpecs(t *testing.T) {
 	t.Parallel()
-	const ordered = `use std.cmp
+	const ordered = `use std::cmp
 type Size(n: int) implements cmp.Ordered:
     fn before(self, b: Size) -> bool:
         return self.n <= b.n
@@ -471,7 +471,7 @@ type Size(n: int) implements cmp.Ordered:
 	for name, c := range map[string]struct {
 		spec, impl, code string
 	}{
-		"a law that does not hold": {ordered, `use std.cmp
+		"a law that does not hold": {ordered, `use std::cmp
 impl Size:
     proof oneWay(self, b: Size):
         pass
@@ -479,10 +479,10 @@ impl Size:
         pass
     proof decides(self, b: Size):
         pass`, "unproved"},
-		"a law without a proof": {ordered, `use std.cmp
+		"a law without a proof": {ordered, `use std::cmp
 impl Size:
     n: int`, "missing-method"},
-		"a type without an order": {`use std.slices
+		"a type without an order": {`use std::slices
 type Size(n: int)
 fn least(xs: List[Size]) -> Size:
     require len(xs) > 0
@@ -558,8 +558,8 @@ impl size(xs: List[int]) -> int:
 // then speak of its methods. The promises of the package itself cannot.
 func TestTypeOfCodeForAPromise(t *testing.T) {
 	t.Parallel()
-	const version = `use std.cmp
-use std.slices
+	const version = `use std::cmp
+use std::slices
 type Version(n: int) implements cmp.Ordered
 impl Version:
     n: int
@@ -581,7 +581,7 @@ impl top(xs: List[int]) -> int:
 	if ds := check(t, map[string]string{"spec.sa": top, "a.sa": version}).Diagnostics; len(ds) > 0 {
 		t.Error(ds)
 	}
-	const known = "use std.cmp\nuse std.slices\ntype Version(n: int) implements cmp.Ordered\n" + top
+	const known = "use std::cmp\nuse std::slices\ntype Version(n: int) implements cmp.Ordered\n" + top
 	hidden := strings.Replace(version, "type Version(n: int) implements cmp.Ordered\n", "", 1)
 	for name, more := range map[string]string{
 		"its type":              "",
@@ -591,7 +591,7 @@ impl top(xs: List[int]) -> int:
 	} {
 		spec, impl := known+more, hidden
 		if more == "" {
-			impl, spec = version, "use std.slices\n"+top+"fn most(vs: List[Version]) -> int:\n    return len(vs)\n"
+			impl, spec = version, "use std::slices\n"+top+"fn most(vs: List[Version]) -> int:\n    return len(vs)\n"
 		}
 		ds := check(t, map[string]string{"spec.sa": spec, "a.sa": impl}).Diagnostics
 		if len(ds) == 0 || ds[0].Code != "weakened-spec" {
@@ -700,7 +700,7 @@ fn mersenne() -> bool:
     return true
 `,
 		"operations on bits": `
-use std.math.bits
+use std::math::bits
 fn turned(x: int, n: int) -> int:
     return (x >> n | x << 32 - n) % 0x100000000
 fn turn(x: u32, n: int) -> u32:
@@ -726,10 +726,10 @@ fn swap(mut a: int, mut b: int):
         bits.differTurned(x, y)
         bits.differTwice(y, x)`,
 		"a claim about a few places holds for a place that is not given": `
-lemma alike(x: Bytes, y: Bytes):
+lemma alike(x: bytes, y: bytes):
     require len(x) == 16 and len(y) == 16 and all(x[i] == y[i] for i in range(16))
     ensure x == y
-lemma one(x: Bytes, y: Bytes, z: Bytes, k: int):
+lemma one(x: bytes, y: bytes, z: bytes, k: int):
     require len(x) == 16 and all(x[i] == y[i] ^ z[i] for i in range(16)) and 3 <= k < len(x)
     ensure x[k] == y[k] ^ z[k]`,
 		"words without a sign": `
@@ -757,7 +757,7 @@ fn sum(xs: view List[u64]) -> u64:
         s = (s + xs[i]) % whole
     return s`,
 		"the rest of a match": `
-type Shade = Red | Green | Blue(depth: int) | Named(name: Bytes)
+type Shade = Red | Green | Blue(depth: int) | Named(name: bytes)
 fn isPlain(s: Shade) -> bool:
     match s:
         case Blue(depth):
@@ -772,20 +772,20 @@ fn plain(take s: Shade) -> bool:
         case _:
             return true`,
 		"views": `
-type Words(text: Bytes, parts: List[view Bytes])
-fn shorter(a: Bytes, b: Bytes) -> view Bytes from a, b:
+type Words(text: bytes, parts: List[view bytes])
+fn shorter(a: bytes, b: bytes) -> view bytes from a, b:
     ensure len(result) <= len(a) and len(result) <= len(b)
     if len(a) < len(b):
         return a
     return b
-fn first(parts: List[view Bytes]) -> view Bytes:
+fn first(parts: List[view bytes]) -> view bytes:
     require len(parts) > 0
     ensure result == parts[0]
     return parts[0]
 fn f() -> int:
     ensure result == 1
     mut text = "ab".clone()
-    mut parts: List[view Bytes] = []
+    mut parts: List[view bytes] = []
     parts.push(text[0:1])
     v = first(parts)
     parts.clear()
@@ -988,7 +988,7 @@ fn f(xs: List[int]) -> int:
 // What is given for a parameter that is a function.
 func TestFunctionsAsParameters(t *testing.T) {
 	t.Parallel()
-	const head = "use std.slices\ntype Person(name: Bytes, age: int)\n"
+	const head = "use std::slices\ntype Person(name: bytes, age: int)\n"
 	for _, c := range []struct{ name, spec, impl, code, says string }{
 		{"a function", `fn ages(ps: List[Person]) -> List[int]:
     return slices.map(ps, fn(p) = p.age)`, `impl ages(ps: List[Person]) -> List[int]:
@@ -1026,8 +1026,8 @@ impl sorted(xs: List[int]) -> List[int]:
     mut b = Box(xs.clone(), Person([], 1))
     slices.sortBy(mut b.ks, fn(x) = same(b, x))
     return b.ks.clone()`, "aliasing", "b is read and changed by one call"},
-		{"a part of what a function holds", `fn names(ps: List[Person], one: Person) -> r: List[Bytes]:
-    ensure len(r) == len(ps) and all(x == one.name for x in r)`, `impl names(ps: List[Person], one: Person) -> List[Bytes]:
+		{"a part of what a function holds", `fn names(ps: List[Person], one: Person) -> r: List[bytes]:
+    ensure len(r) == len(ps) and all(x == one.name for x in r)`, `impl names(ps: List[Person], one: Person) -> List[bytes]:
     return slices.map(ps, fn(p) = one.name)`, "", ""},
 		{"a function to keep", `fn f(x: int) -> int:
     _ = fn(y) = y
@@ -1047,7 +1047,7 @@ fn deep(t: Tree) -> List[int]:
 		t.Run(c.name, func(t *testing.T) {
 			files := map[string]string{"spec.sa": head + c.spec + "\n"}
 			if c.impl != "" {
-				files["a.sa"] = "use std.slices\n" + c.impl + "\n"
+				files["a.sa"] = "use std::slices\n" + c.impl + "\n"
 			}
 			ds := check(t, files).Diagnostics
 			if c.code == "" {
@@ -1185,7 +1185,7 @@ proof wrong(n: int):
 ` + single, `impl go(n: int) -> int:
     s: Shape = Group([Square(n)])
     return s.area()`, "termination", "can lead to itself"},
-		{"two values of one type", "use std.cmp\nfn go(xs: List[cmp.Ordered]) -> int:\n    return len(xs)\n", "", "type", "write a type parameter"},
+		{"two values of one type", "use std::cmp\nfn go(xs: List[cmp.Ordered]) -> int:\n    return len(xs)\n", "", "type", "write a type parameter"},
 		{"a type that does not implement it", shape + square + single, `impl go(n: int) -> int:
     s: Shape = n
     return s.area()`, "type", "expected Shape, found int"},
@@ -1342,7 +1342,7 @@ func TestPerfFindsTheSlowLine(t *testing.T) {
     ensure r == 0
 `,
 		"a.sa": `impl work(n: int) -> int:
-    mut xs: List[float] = []
+    mut xs: List[f64] = []
     for i in range(4096):
         invariant len(xs) == i
         xs.push(1.5)
@@ -1485,7 +1485,7 @@ func TestEndlessModelIsRejected(t *testing.T) {
 // A function that gives nothing is a program that says nothing.
 func TestProgramWithoutAResult(t *testing.T) {
 	t.Parallel()
-	exe := program(t, "use std.time\n\nimpl f(n: int):\n    _ = time.sleep(n * time.millisecond)\n", "fn f(n: int):\n    require n > 5\n    ensure true\n", "f")
+	exe := program(t, "use std::time\n\nimpl f(n: int):\n    _ = time.sleep(n * time.millisecond)\n", "fn f(n: int):\n    require n > 5\n    ensure true\n", "f")
 	if out, err := output(t, exe, "7"); out != "" || err != nil {
 		t.Errorf("%q, %v", out, err)
 	}
@@ -1673,7 +1673,7 @@ impl rows(xs: List[int]) -> List[int]:
 
 // counted calls what the processor has instructions for, on words of every
 // length. The interpreter runs the code of the library in their place.
-const counted = `use std.math.bits
+const counted = `use std::math::bits
 
 fn put(mut out: List[int], x: u64):
     ensure true
@@ -1707,7 +1707,7 @@ impl counted(xs: List[int]) -> List[int]:
         word: u64 = x if x >= 0 else -(x + 1)
         note(mut out, word, x)
         put(mut out, word ^ (0x8000000000000000 if x > 0 else 0))
-        put(mut out, float.bits(float.ofBits(word) * 0.5))
+        put(mut out, f64.bits(f64.ofBits(word) * 0.5))
         for places in range(1, 5):
             note(mut out, (word << 13 * places) % 0x10000000000000000 ^ word, -places)
             note(mut out, word >> 15 * places, places * 17)
