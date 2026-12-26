@@ -78,7 +78,8 @@ impl f(s: bytes) -> bytes:
         if kind == "uuid":
             put(mut out, uuid.parse(a.value))
         if kind == "id" and len(a.value) == 16:
-            put(mut out, Some(uuid.format(a.value)))
+            id: bytes = uuid.format(a.value)
+            put(mut out, Some(id))
         if kind == "units" and len(a.value) < 1000:
             put(mut out, Some(numbers(utf16.encode(chars(a.value)))))
         if kind == "chars":

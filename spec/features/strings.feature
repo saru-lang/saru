@@ -29,3 +29,9 @@ Feature: Strings and characters
     Given a type with fields that are strings
     When a value is written as JSON and read again
     Then the same value comes back, and a text that is not valid UTF-8 is refused with its place
+
+  @strings/written-for-people
+  Scenario: What the library writes for people is text
+    Given a program that writes times, columns, options and HTML with letters outside of ASCII
+    When it runs
+    Then all of it is a string, and bytes that are not text stand in it in quotes

@@ -624,7 +624,7 @@ func TestArchivesAreThoseOfGo(t *testing.T) {
 	}
 }
 
-var layouts = []string{"2006-01-02 15:04:05.000 -07:00", "Mon Jan _2 03:04:05PM 2006 -0700", "Monday, 2 January 2006, 3:4:5 pm", "02.01.06 15h04 Z07:00", "2006-002 15h04 Z07:00", "20060102150405.000", "Jan 1 it is"}
+var layouts = []string{"2006-01-02 15:04:05.000 -07:00", "Mon Jan _2 03:04:05PM 2006 -0700", "Monday, 2 January 2006, 3:4:5 pm", "02.01.06 15h04 Z07:00", "2006-002 15h04 Z07:00", "20060102150405.000", "Jan 1 it is", "é2006漢Jan 😀2 à 15h"}
 var zones = []string{"Europe/Berlin", "America/New_York", "Asia/Kolkata", "Australia/Lord_Howe", "UTC", "Asia/Shanghai"}
 var lengths = []string{"1h15m30.918s", "90m", "-1.5h", "0", "0s", "", "1", "1.5", ".5s", "1.s", "1h-2m", "3ms4h", "+5s", "1d", "s", "-", "1.0009s", "007m"}
 
@@ -640,7 +640,7 @@ fn put(mut out: bytes, n: int):
     out.push(' ')
 
 impl f(s: bytes) -> bytes:
-    layouts: List[bytes] = [LAYOUTS]
+    layouts: List[string] = [LAYOUTS]
     zones: List[bytes] = [ZONES]
     lengths: List[bytes] = [LENGTHS]
     mut out: bytes = []

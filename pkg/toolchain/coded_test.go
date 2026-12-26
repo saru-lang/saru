@@ -364,8 +364,8 @@ impl run(n: int) -> bytes:
     for args in lines:
         match flag.typed(usual, args):
             case Ok(o): out.append(f"{fmt.show(o.value)} {len(o.rest)}\n")
-            case Err(why): out.append(f"{flag.shown(why)}\n")
-    about: List[bytes] = ["how often", "for whom", "say less", "how loud"]
+            case Err(why): out.append(f"{flag.text(why)}\n")
+    about: List[string] = ["how often", "for whom", "say less", "how loud"]
     out.append(flag.help(usual, about))
     return out
 `, `Options(count: 3, for: None, quiet: false, level: Low) 0
