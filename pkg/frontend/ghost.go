@@ -39,6 +39,15 @@ func (c *checker) abstract(e *core.Expr) *core.Expr {
 		}
 		return out
 	}
+	if means := c.prog.Type(e.Type.Name).Model; means != nil && means.Kind == core.Call && means.Index == resolved {
+		if _, open := c.again[means.Name]; open {
+			c.again[means.Name] = true
+		}
+		if c.fnc == nil {
+			c.called = append(c.called, means.Name)
+		}
+		return replaced(means, map[string]*core.Expr{"self": e})
+	}
 	out := node(core.Model, e.Pos, e)
 	out.Type = t
 	return out
@@ -55,6 +64,16 @@ func (c *checker) within(name string, t *core.Type, run func(id string)) {
 	c.scope[name] = &binding{id: id, typ: t, ghost: true}
 	run(id)
 	c.scope = outer
+}
+
+// met says whether e, which is wanted as a t, is what a t stands for. What it is
+// put together with then has to be given up for that too.
+func (c *checker) met(e *core.Expr, t *core.Type) bool {
+	if !c.carries(t) {
+		return false
+	}
+	u, bad := c.attempt(duplicate(e), false)
+	return bad == nil && core.Same(u, c.stands(t))
 }
 
 func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
@@ -120,11 +139,9 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 		sub(0, want)
 		if t := e.Args[0].Type; t.IsSeq() {
 			e.Kind = core.Concat
-			if c.carries(t) {
-				if u, bad := c.attempt(duplicate(e.Args[1]), false); bad == nil && core.Same(u, c.stands(t)) {
-					e.Args[0] = c.abstract(e.Args[0])
-					t = e.Args[0].Type
-				}
+			if c.met(e.Args[1], t) {
+				e.Args[0] = c.abstract(e.Args[0])
+				t = e.Args[0].Type
 			}
 			sub(1, t)
 			e.Type = t
@@ -204,6 +221,10 @@ func (c *checker) meaning(e *core.Expr, want *core.Type) *core.Expr {
 	case core.Set:
 		arity(e, 3)
 		e.Type = seq(0)
+		if c.met(e.Args[2], e.Type.Elem) {
+			e.Args[0] = c.abstract(e.Args[0])
+			e.Type = e.Args[0].Type
+		}
 		sub(1, integer)
 		sub(2, e.Type.Elem)
 	case core.ListOf:

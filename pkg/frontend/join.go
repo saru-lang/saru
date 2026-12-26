@@ -654,7 +654,7 @@ func (c *checker) twin(e *typeEntry) {
 func (c *checker) standsFor(m made, d *core.TypeDecl, t *core.Type) *core.Expr {
 	of := m.of.machine
 	if of.twin == nil {
-		means := c.ghost(c.model(m, d.Pos), nil)
+		means := c.abstract(c.ghost(c.model(m, d.Pos), nil))
 		if !m.of.nameless && c.general(m.args) {
 			c.standing[d.Name] = standing{means, d}
 		}
