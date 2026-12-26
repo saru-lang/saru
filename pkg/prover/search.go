@@ -621,6 +621,11 @@ func (s *search) run() *result {
 				continue
 			}
 			if best = s.signs(); best < 0 {
+				if added, end := s.inParts(); end != nil {
+					return s.wrap(mark, end)
+				} else if added {
+					continue
+				}
 				return nil
 			}
 		}

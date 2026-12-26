@@ -1,0 +1,66 @@
+package prover
+
+import (
+	"testing"
+
+	. "github.com/saru-lang/saru/pkg/kernel"
+)
+
+func TestElementsOfPartsAreElements(t *testing.T) {
+	env, list := &Env{Defs: map[string]*Def{}, Data: map[Sort]*Data{}}, ListOf(Int)
+	a, b, c, d, xs := Var("a", list), Var("b", list), Var("c", list), Var("d", list), Var("xs", list)
+	x, y, i := Var("x", Int), Var("y", Int), Var("i", Int)
+	k := Var("#k", Int)
+	one := func(e *Term) *Term { return Push(Empty(list), e) }
+	rest := Slice(xs, Num(1), Len(xs))
+	restOf := func(x *Term) *Term { // x is in xs, and not only as the first
+		return Not(Forall(k, Or(Lt(k, Num(1)), Le(Len(xs), k), Not(Eq(At(xs, k), x)))))
+	}
+	below := func(l *Term) *Term { return Forall(k, Or(Lt(k, Num(0)), Le(Len(l), k), Le(At(l, k), y))) }
+	for _, q := range []struct {
+		name string
+		s    Sequent
+		want bool
+	}{
+		{"in the middle of three", sq([]*Term{member(x, b)}, member(x, Concat(Concat(a, b), c))), true},
+		{"in the middle of three, joined from behind", sq([]*Term{member(x, b)}, member(x, Concat(a, Concat(b, c)))), true},
+		{"in one of four", sq([]*Term{member(x, c)}, member(x, Concat(Concat(a, Concat(b, c)), d))), true},
+		{"a single element in the middle", sq(nil, member(x, Concat(Concat(a, one(x)), c))), true},
+		{"in a list with a name", sq([]*Term{Eq(d, Concat(a, b)), Eq(xs, Concat(d, c)), member(x, b)}, member(x, xs)), true},
+		{"in a part of what follows the first", sq([]*Term{Lt(Num(0), Len(xs)), Eq(rest, Concat(a, b)), member(x, b)}, restOf(x)), true},
+		{"in the list of a slice", sq([]*Term{Le(Num(0), i), Le(i, Len(xs)), Eq(a, Slice(xs, i, Len(xs))), member(x, a)}, member(x, Concat(b, xs))), true},
+		{"what holds for all holds for those of a part", sq([]*Term{below(Concat(Concat(a, b), c))}, below(b)), true},
+		{"in another list", sq([]*Term{member(x, d)}, member(x, Concat(Concat(a, b), c))), false},
+		{"another element", sq([]*Term{member(x, b)}, member(y, Concat(Concat(a, b), c))), false},
+		{"in a part of a slice that may not be there", sq([]*Term{Eq(a, Slice(xs, i, Len(xs))), member(x, xs)}, member(x, a)), false},
+	} {
+		t.Run(q.name, func(t *testing.T) {
+			p := Quick(env, q.s)
+			if p == nil {
+				p = Steady(env, q.s)
+			}
+			if (p != nil) != q.want {
+				t.Fatalf("proved = %v, want %v", p != nil, q.want)
+			}
+			if p != nil {
+				if err := Check(env, q.s, p); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// Lists that are parts of each other lead back to themselves.
+func TestLookingThroughPartsEnds(t *testing.T) {
+	env, list := &Env{Defs: map[string]*Def{}, Data: map[Sort]*Data{}}, ListOf(Int)
+	xs, ys, x := Var("xs", list), Var("ys", list), Var("x", Int)
+	first, rest := At(xs, Num(0)), Slice(xs, Num(1), Len(xs))
+	c := sq([]*Term{
+		Lt(Num(0), Len(xs)), Eq(xs, Concat(Push(Empty(list), first), rest)),
+		Eq(ys, Concat(rest, Slice(ys, Len(rest), Len(ys)))), member(x, ys),
+	}, member(x, xs))
+	if p, more := attempt(env, c, newNotes(), try{thorough, 2, effortLimit, 0}); p != nil || more {
+		t.Errorf("proved = %v, and more could be tried = %v", p != nil, more)
+	}
+}
