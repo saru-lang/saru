@@ -93,10 +93,10 @@ func (c *checker) derive(order []*module) {
 					continue
 				}
 				a := c.asksOf(of)
-				if !d.spec && !d.derived && m.holdsMap(d) {
-					m.promise(d)
-				}
 				if !m.has(d, a) {
+					if !d.spec && !d.derived && m.holdsMap(d) {
+						m.promise(d)
+					}
 					c.write(m, d, n, a)
 				}
 			}

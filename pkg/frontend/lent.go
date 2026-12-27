@@ -25,7 +25,27 @@ const listWord = "List"
 // that may have type parameters.
 func (p *parser) lends() bool {
 	t := p.peek().text
-	return textTypes[t] && !p.src.declaresText() || !p.src.mayDeclare(t) || t == listWord || t == optionType || p.ahead(1).text == "."
+	return textTypes[t] && !p.src.declaresText() || !p.src.mayDeclare(t) || t == listWord || t == optionType || p.ahead(1).text == "." ||
+		p.src.form && tables[t] != "" && p.saysImplements()
+}
+
+// saysImplements says that "implements" stands behind the type parameters of an impl.
+// Who only looks at the form of a file does not know which module it is of.
+func (p *parser) saysImplements() bool {
+	depth := 0
+	for _, t := range p.toks[p.at:] {
+		switch {
+		case t.kind == 's' && t.text == "[":
+			depth++
+		case t.kind == 's' && t.text == "]":
+			depth--
+		case depth == 0 && t.text == "implements":
+			return true
+		case depth == 0 && (t.kind == 's' || t.newline):
+			return false
+		}
+	}
+	return false
 }
 
 func (p *parser) lend(at token) {

@@ -28,7 +28,8 @@ func TestMapsInARecordComeBackFromJSON(t *testing.T) {
 		"in a type within another": `type A(b: B, bs: List[B], m: Map[string, B], n: Option[B]) implements json.Coded
 
 type B(m: Map[string, int]) implements json.Coded`,
-		"in a choice": "type A = One(m: Map[string, int]) | Two(m: Map[string, string], a: List[int]) | Three implements json.Coded",
+		"with another name": "type Env = Map[string, string]\n\ntype A(e: Env, more: List[Env]) implements json.Coded",
+		"in a choice":       "type A = One(m: Map[string, int]) | Two(m: Map[string, string], a: List[int]) | Three implements json.Coded",
 		"with a parameter": `type Box[T: json.Coded](m: Map[string, T], one: Option[T], more: List[T]) implements json.Coded
 
 type A(a: Box[int], b: Box[Map[string, bool]], c: List[Box[List[string]]]) implements json.Coded`,
@@ -42,6 +43,13 @@ type A(a: Box[int], b: Box[Map[string, bool]], c: List[Box[List[string]]]) imple
 			})
 		}
 	}
+	t.Run("in a type of another module", func(t *testing.T) {
+		t.Parallel()
+		accepted(t, map[string]string{
+			"env/spec.sa": use + "pub type Env(of: Map[string, string]) implements json.Coded\n\npub type Names = Map[string, int]\n",
+			"a.sa":        "use env\n" + use + "type A(e: env.Env, more: List[env.Env], n: env.Names) implements json.Coded\n",
+		})
+	})
 	t.Run("numbers with less room", func(t *testing.T) {
 		t.Parallel()
 		accepted(t, map[string]string{"a.sa": use + "type A(m: Map[string, u16], n: Map[string, List[u32]]) implements json.Coded\n"})
