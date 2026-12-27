@@ -46,7 +46,7 @@ impl run(n: int) -> bytes:
         match x.cut(",é"):
             case Some(c): out.append(f"{c.before}|{c.after}\n")
             case None: pass
-    out.append(f"{x.replace(",", "é")} {x.replace("漢", "")} {x.toUpper()} {x.toLower()}\n")
+    out.append(f"{x.replace(",", "é")} {x.replace("漢", "")} {x.toUpperAscii()} {x.toLowerAscii()}\n")
     out.append(f"{x.trimPrefix("Añ")} {x.trimSuffix("😀")} {x.trimPrefix("b")}\n")
     out.append(f"{string.join(["a", "é"], "漢")} {len("".split(","))} {len(",".split(","))}\n")
     c: char = 'é'

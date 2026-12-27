@@ -12,7 +12,6 @@ import (
 )
 
 const bigCode = `use std::math::big
-use std::strings
 
 fn say(mut out: bytes, n: big.Int):
     ensure true
@@ -67,9 +66,9 @@ impl f(s: bytes) -> bytes:
     if len(s) >= 0x10000000:
         return []
     mut out: bytes = []
-    lines = strings.split(s, '\n')
+    lines = s.split('\n')
     for i in range(len(lines)):
-        words = strings.split(lines[i], ' ')
+        words = lines[i].split(' ')
         if len(words) == 3:
             x = big.parse(words[0], 10)
             y = big.parse(words[1], 10)

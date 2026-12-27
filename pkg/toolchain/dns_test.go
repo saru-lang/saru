@@ -16,7 +16,6 @@ use std::net
 use std::net::dns
 use std::net::ip
 use std::strconv
-use std::strings
 use std::time
 
 fn show(mut out: bytes, r: dns.Record):

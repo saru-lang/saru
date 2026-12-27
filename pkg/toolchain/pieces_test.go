@@ -62,7 +62,6 @@ func TestTablesInPieces(t *testing.T) {
 const hidden = `use std::crypto::rand
 use std::crypto::rsa
 use std::encoding::hex
-use std::strings
 
 fn some(word: bytes) -> bytes:
     ensure true
@@ -74,7 +73,7 @@ fn some(word: bytes) -> bytes:
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    w = strings.fields(s)
+    w = s.words()
     if len(w) < 7:
         return out
     k = rsa.PrivateKey(rsa.PublicKey(some(w[0]), some(w[1])), some(w[2]), some(w[3]), some(w[4]), some(w[5]), some(w[6]))

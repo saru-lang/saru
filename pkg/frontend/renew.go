@@ -166,7 +166,7 @@ func atItsHome(toks []token, i int, module string, text func(from, to int) strin
 			switch t := toks[k]; {
 			case t.opens():
 				k = behindClosing(toks, k) - 1
-			case t.kind == 'd', t.kind == 's' && t.text != ".", t.kind == 'n' && reserved[t.text] && t.text != "self" && t.text != "old" && t.text != "len" && !textTypes[t.text]:
+			case t.kind == 'd', t.kind == 's' && t.text != ".", t.kind == 'n' && reserved[t.text] && !toks[k-1].is(".") && t.text != "self" && t.text != "old" && t.text != "len" && !textTypes[t.text]:
 				return "(" + s + ")"
 			}
 		}

@@ -1,5 +1,4 @@
 use std::strconv
-use std::strings
 use std::unicode::utf8
 
 pub impl char:
@@ -88,9 +87,9 @@ impl string:
         self.bytes.append(b.bytes)
 
     pub impl cut(self, by: string) -> Option[Cut]:
-        at = try strings.index(self.bytes, by.bytes)
+        at = try self.bytes.find(by.bytes)
         proof:
-            strings.indexAt(self.bytes, by.bytes)
+            bytes.findAt(self.bytes, by.bytes)
             aroundIsText(self.bytes, by.bytes, at)
         return Some(Cut(string(self.bytes[:at].clone()), string(self.bytes[at + len(by.bytes):].clone())))
 
@@ -103,10 +102,10 @@ impl string:
             invariant 0 <= from <= len(self.bytes) and rest.bytes == self.bytes[from:]
             invariant isText(rest.bytes) and out + rest.split(by) == self.split(by)
             decreases len(self.bytes) - from
-            match strings.index(self.bytes[from:], by.bytes):
+            match self.bytes[from:].find(by.bytes):
                 case Some(at):
                     proof:
-                        strings.indexAt(rest.bytes, by.bytes)
+                        bytes.findAt(rest.bytes, by.bytes)
                         aroundIsText(rest.bytes, by.bytes, at)
                         after = string(rest.bytes[at + len(by.bytes):])
                         assert rest.split(by) == [string(rest.bytes[:at])] + after.split(by)
@@ -135,33 +134,74 @@ impl string:
         return string.join(self.split(part), new)
 
     pub impl trim(self) -> string:
-        t = strings.trimSpace(self.bytes)
+        t = self.bytes.trim()
         proof:
             trimmedIsText(self.bytes)
         return string(t.clone())
 
     pub impl trimPrefix(self, part: string) -> string:
         proof:
-            if strings.hasPrefix(self.bytes, part.bytes):
+            if self.bytes.startsWith(part.bytes):
                 assert self.bytes == part.bytes + self.bytes[len(part.bytes):]
                 joinedIsText(part.bytes, self.bytes[len(part.bytes):])
-        return string(strings.trimPrefix(self.bytes, part.bytes).clone())
+        return string(self.bytes.trimPrefix(part.bytes).clone())
 
     pub impl trimSuffix(self, part: string) -> string:
         proof:
-            if strings.hasSuffix(self.bytes, part.bytes) and len(part.bytes) > 0:
+            if self.bytes.endsWith(part.bytes) and len(part.bytes) > 0:
                 aroundIsText(self.bytes, part.bytes, len(self.bytes) - len(part.bytes))
-        return string(strings.trimSuffix(self.bytes, part.bytes).clone())
+        return string(self.bytes.trimSuffix(part.bytes).clone())
 
-    pub impl toLower(self) -> string:
+    pub impl toLowerAscii(self) -> string:
         proof:
             casesAreText(self.bytes)
-        return string(strings.toLower(self.bytes))
+        return string(self.bytes.toLowerAscii())
 
-    pub impl toUpper(self) -> string:
+    pub impl toUpperAscii(self) -> string:
         proof:
             casesAreText(self.bytes)
-        return string(strings.toUpper(self.bytes))
+        return string(self.bytes.toUpperAscii())
+
+    pub impl isSameIgnoringAsciiCase(self, b: string) -> bool:
+        return self.bytes.isSameIgnoringAsciiCase(b.bytes)
+
+    pub impl contains(self, part: string) -> bool:
+        return self.bytes.contains(part.bytes)
+
+    pub impl startsWith(self, part: string) -> bool:
+        return self.bytes.startsWith(part.bytes)
+
+    pub impl endsWith(self, part: string) -> bool:
+        return self.bytes.endsWith(part.bytes)
+
+    pub impl countOf(self, part: string) -> int:
+        return self.bytes.countOf(part.bytes)
+
+    pub impl words(self) -> List[string]:
+        mut out: List[string] = []
+        parts = self.bytes.words()
+        proof:
+            wordsAreText(self.bytes, len(self.bytes))
+        for i, word in parts:
+            invariant out == [string(w) for w in self.bytes.words()[:i]]
+            assert word == self.bytes.words()[i]
+            assert isText(word)
+            out.push(string(word.clone()))
+        return out
+
+    pub impl lines(self) -> List[string]:
+        mut out: List[string] = []
+        parts = self.bytes.linesWithEnds()
+        proof:
+            linesAreText(self.bytes, len(self.bytes))
+        for i, line in parts:
+            invariant out == [string(withoutEnd(x)) for x in self.bytes.linesWithEnds()[:i]]
+            assert line == self.bytes.linesWithEnds()[i]
+            assert isText(line)
+            proof:
+                endIsText(line)
+            out.push(string(withoutEnd(line).clone()))
+        return out
 
     pub impl push(mut self, c: char):
         proof:
@@ -268,7 +308,7 @@ lemma splitJoins(s: string, by: string):
     decreases len(s.bytes)
     match s.cut(by):
         case Some(c):
-            strings.indexAt(s.bytes, by.bytes)
+            bytes.findAt(s.bytes, by.bytes)
             splitJoins(c.after, by)
             rest = c.after.split(by)
             joinMore(c.before, rest, by, len(rest))
@@ -372,7 +412,7 @@ lemma bytesFrom(s: bytes, i: int):
         bytesFrom(s, i + z)
 
 lemma aroundIsText(s: bytes, part: bytes, at: int):
-    require isText(s) and isText(part) and len(part) > 0 and strings.isAt(s, part, at)
+    require isText(s) and isText(part) and len(part) > 0 and s.hasAt(part, at)
     ensure isText(s[:at]) and isText(s[at + len(part):])
     assert s[at:at + len(part)][0] == s[at]
     sizeOfValid(part, 0)
@@ -393,15 +433,15 @@ proof swappedIsText(ahead: bytes, part: bytes, behind: bytes, new: bytes):
 
 lemma trimmedIsText(s: bytes):
     require isText(s)
-    ensure isText(strings.trimSpace(s))
+    ensure isText(s.trim())
     these: bytes = " \t\n\x0b\x0c\r"
-    n = strings.right(s, these, len(s))
+    n = s.endNotIn(these, len(s))
     rightIsText(s, these, len(s))
     leftIsText(s[:n], these, 0)
 
 lemma rightIsText(s: bytes, these: bytes, n: int):
     require 0 <= n <= len(s) and isText(s[:n]) and all(0 <= c < 0x80 for c in these)
-    ensure isText(s[:strings.right(s, these, n)])
+    ensure isText(s[:s.endNotIn(these, n)])
     decreases n
     if n > 0 and s[n - 1] in these:
         assert s[:n][n - 1] == s[n - 1]
@@ -412,7 +452,7 @@ lemma rightIsText(s: bytes, these: bytes, n: int):
 
 lemma leftIsText(s: bytes, these: bytes, i: int):
     require 0 <= i <= len(s) and isText(s[i:]) and all(0 <= c < 0x80 for c in these)
-    ensure isText(s[strings.left(s, these, i):])
+    ensure isText(s[s.firstNotIn(these, i):])
     decreases len(s) - i
     if i < len(s) and s[i] in these:
         assert 0 <= s[i] < 0x80
@@ -421,13 +461,138 @@ lemma leftIsText(s: bytes, these: bytes, i: int):
         joinedIsText([s[i]], s[i + 1:])
         leftIsText(s, these, i + 1)
 
+# The words of the first n bytes. The last one may go on behind these, and is a text only
+# together with what follows.
+lemma wordsAreText(s: bytes, n: int):
+    require isText(s) and 0 <= n <= len(s)
+    ensure n == 0 or bytes.isSpace(s[n - 1])
+        implies isText(s[n:]) and all(isText(word) for word in s.wordsFirst(n))
+    ensure n > 0 and not bytes.isSpace(s[n - 1])
+        implies len(s.wordsFirst(n)) > 0 and goesOn(s.wordsFirst(n), s[n:])
+    ensure n == len(s) implies all(isText(word) for word in s.wordsFirst(n))
+    decreases n
+    if n > 0:
+        wordsAreText(s, n - 1)
+        before = s.wordsFirst(n - 1)
+        starts = n == 1 or bytes.isSpace(s[n - 2])
+        if not bytes.isSpace(s[n - 1]):
+            assert s.wordsFirst(n) == withByte(before, s[n - 1], starts)
+            byteMore(s, before, n, starts)
+        else:
+            assert s.wordsFirst(n) == before
+            assert s[n - 1:][0] == s[n - 1]
+            assert s[n - 1:][1:] == s[n:]
+            if starts:
+                asciiCutsText(s[n - 1:], 0)
+            else:
+                last = before[len(before) - 1]
+                t = last + s[n - 1:]
+                assert t[len(last)] == s[n - 1]
+                asciiCutsText(t, len(last))
+                assert t[:len(last)] == last and t[len(last) + 1:] == s[n:]
+                assert all(isText(before[k]) for k in range(len(before)))
+    else:
+        assert s[0:] == s
+    if n == len(s) and n > 0 and not bytes.isSpace(s[n - 1]):
+        assert s[n:] == ""
+        lastEnds(s.wordsFirst(n))
+
+lemma linesAreText(s: bytes, n: int):
+    require isText(s) and 0 <= n <= len(s)
+    ensure n == 0 or s[n - 1] == '\n'
+        implies isText(s[n:]) and all(isText(line) for line in s.linesFirst(n))
+    ensure n > 0 and s[n - 1] != '\n'
+        implies len(s.linesFirst(n)) > 0 and goesOn(s.linesFirst(n), s[n:])
+    ensure n == len(s) implies all(isText(line) for line in s.linesFirst(n))
+    decreases n
+    if n > 0:
+        linesAreText(s, n - 1)
+        before = s.linesFirst(n - 1)
+        grown = withByte(before, s[n - 1], n == 1 or s[n - 2] == '\n')
+        assert s.linesFirst(n) == grown
+        byteMore(s, before, n, n == 1 or s[n - 2] == '\n')
+        if s[n - 1] == '\n':
+            lastCut(grown, s, n)
+    else:
+        assert s[0:] == s
+    if n == len(s) and n > 0 and s[n - 1] != '\n':
+        assert s[n:] == ""
+        lastEnds(s.linesFirst(n))
+
+# All parts are texts, the last one together with the rest.
+fn goesOn(parts: List[bytes], rest: bytes) -> bool:
+    return len(parts) > 0
+        and isText(parts[len(parts) - 1] + rest)
+        and all(isText(parts[k]) for k in range(len(parts) - 1))
+
+fn withByte(parts: List[bytes], c: int, starts: bool) -> List[bytes]:
+    return parts + [[c]]
+        if starts or len(parts) == 0
+        else set(parts, len(parts) - 1, parts[len(parts) - 1] + [c])
+
+lemma lastEnds(parts: List[bytes]):
+    require goesOn(parts, "")
+    ensure all(isText(part) for part in parts)
+    last = parts[len(parts) - 1]
+    assert last + "" == last
+    assert all(isText(parts[k]) for k in range(len(parts)))
+
+# One byte more, which begins a part or goes to the last one.
+lemma byteMore(s: bytes, before: List[bytes], n: int, starts: bool):
+    require 0 < n <= len(s) and (starts or len(before) > 0)
+    require starts implies isText(s[n - 1:]) and all(isText(part) for part in before)
+    require not starts implies goesOn(before, s[n - 1:])
+    ensure goesOn(withByte(before, s[n - 1], starts), s[n:])
+    now = withByte(before, s[n - 1], starts)
+    assert [s[n - 1]] + s[n:] == s[n - 1:]
+    if starts:
+        assert now[len(now) - 1] + s[n:] == s[n - 1:]
+        assert all(isText(now[k]) for k in range(len(before))):
+            assert now[k] == before[k]
+    else:
+        last = before[len(before) - 1]
+        assert last + [s[n - 1]] + s[n:] == last + s[n - 1:]
+
+# A part that ends with a sign of ASCII is a text, and so is what follows.
+lemma lastCut(parts: List[bytes], s: bytes, n: int):
+    require 0 < n <= len(s) and 0 <= s[n - 1] < 0x80 and goesOn(parts, s[n:])
+    require len(parts[len(parts) - 1]) > 0
+        and parts[len(parts) - 1][len(parts[len(parts) - 1]) - 1] == s[n - 1]
+    ensure isText(s[n:]) and all(isText(part) for part in parts)
+    last = parts[len(parts) - 1]
+    t = last + s[n:]
+    at = len(last) - 1
+    assert t[at] == s[n - 1]
+    asciiCutsText(t, at)
+    assert t[at + 1:] == s[n:]
+    asciiIsText([s[n - 1]])
+    joinTexts(t[:at], [s[n - 1]])
+    assert t[:at] + [s[n - 1]] == last
+    assert all(isText(parts[k]) for k in range(len(parts)))
+
+impl withoutEnd(line: bytes) -> view bytes from line:
+    if line.endsWith("\n"):
+        return line.trimSuffix("\n").trimSuffix("\r")
+    return line
+
+lemma endIsText(line: bytes):
+    require isText(line)
+    ensure isText(withoutEnd(line))
+    if line.endsWith("\n"):
+        aroundIsText(line, "\n", len(line) - 1)
+        rest = line.trimSuffix("\n")
+        assert rest == line[:len(line) - 1]
+        if rest.endsWith("\r"):
+            aroundIsText(rest, "\r", len(rest) - 1)
+            assert rest.trimSuffix("\r") == rest[:len(rest) - 1]
+
 lemma casesAreText(s: bytes):
     require isText(s)
-    ensure isText(strings.toLower(s)) and isText(strings.toUpper(s))
-    assert all(isLike(strings.toLower(s)[k], s[k]) for k in range(len(s)))
-    assert all(isLike(strings.toUpper(s)[k], s[k]) for k in range(len(s)))
-    alikeIsText(s, strings.toLower(s), 0)
-    alikeIsText(s, strings.toUpper(s), 0)
+    ensure isText(s.toLowerAscii()) and isText(s.toUpperAscii())
+    assert all(isLike(s.toLowerAscii()[k], s[k]) for k in range(len(s)))
+    assert all(isLike(s.toUpperAscii()[k], s[k]) for k in range(len(s)))
+    alikeIsText(s, s.toLowerAscii(), 0)
+    alikeIsText(s, s.toUpperAscii(), 0)
 
 fn isLike(a: int, b: int) -> bool:
     return a == b or 0 <= a < 0x80 and 0 <= b < 0x80
@@ -451,3 +616,4 @@ lemma alikeIsText(s: bytes, t: bytes, i: int):
             assert z > 1
             assert utf8.charAt(t, i) == utf8.charAt(s, i)
         alikeIsText(s, t, i + z)
+

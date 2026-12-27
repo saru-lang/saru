@@ -19,7 +19,7 @@ fn run(n: int) -> int:
     return n
 `, "run.sa": `impl first(words: List[bytes], n: int) -> List[bytes]:
     mut out = words.clone()
-    out.cut(n)
+    out.truncate(n)
     return out
 
 impl run(n: int) -> int:
@@ -27,9 +27,9 @@ impl run(n: int) -> int:
     mut some = first(words, n)
     if n == 4:
         assert some == words
-        some.cut(4)
+        some.truncate(4)
     mut text: bytes = "0123456789".clone()
-    text.cut(n)
+    text.truncate(n)
     text.push('x')
     assert text[n] == 'x'
     return len(some) if len(text) == n + 1 else 0

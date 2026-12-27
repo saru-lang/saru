@@ -9,14 +9,13 @@ import (
 // The answers of isKey for three words meet in three places that look alike: 1
 // from one way and 0 from the other. What is known of one says nothing of the
 // others.
-const meetings = `use std::strings
-
+const meetings = `
 impl isKey(words: List[Word], at: int, key: bytes) -> bool:
     if at < 0 or at >= len(words):
         return false
     match words[at]:
         case Bare(text):
-            return strings.toUpper(text) == key
+            return text.toUpperAscii() == key
         case _:
             return false
 
@@ -31,12 +30,11 @@ impl f(n: int) -> int:
     return 2
 `
 
-const meetingsSpec = `use std::strings
-
+const meetingsSpec = `
 type Word = Bare(text: bytes) | Other
 
 fn isKey(words: List[Word], at: int, key: bytes) -> bool:
-    return 0 <= at < len(words) and words[at] is Bare and strings.toUpper(words[at].text) == key
+    return 0 <= at < len(words) and words[at] is Bare and words[at].text.toUpperAscii() == key
 
 fn f(n: int) -> int:
     ensure true

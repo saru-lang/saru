@@ -17,7 +17,6 @@ use std::encoding::pem
 use std::net::ip
 use std::net::url
 use std::path
-use std::strings
 
 fn put(mut out: bytes, kind: bytes, data: Option[bytes]):
     out.append(kind)
@@ -53,16 +52,16 @@ fn address(mut out: bytes, s: bytes):
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    lines = strings.split(s, '\n')
+    lines = s.split('\n')
     for i in range(len(lines)):
-        words = strings.split(lines[i], ' ')
+        words = lines[i].split(' ')
         if len(words) == 2 and words[0] == "ip":
             address(mut out, words[1])
         if len(words) == 3 and words[0] == "rel":
             put(mut out, "rel ", path.relative(words[1], words[2]))
         if len(words) == 3 and words[0] == "url":
             u = url.parse(words[1])
-            if u is Some and url.isClean(words[2]) and not strings.contains(words[2], "?") and not strings.contains(words[2], "#"):
+            if u is Some and url.isClean(words[2]) and not words[2].contains("?") and not words[2].contains("#"):
                 below = u.value.join(words[2])
                 put(mut out, "url ", Some(below.text()))
     for i in range(140):

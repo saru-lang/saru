@@ -10,13 +10,12 @@ use std::net::header
 use std::net::url
 use std::strconv
 use std::string as texts
-use std::strings
 
 # For the program
 
 # The value that variables such as "SERVER_PORT=80" have for a name, or "".
 fn get(variables: List[bytes], name: bytes) -> bytes:
-    found = [v[len(name) + 1:] for v in variables if strings.hasPrefix(v, name + "=")]
+    found = [v[len(name) + 1:] for v in variables if v.startsWith(name + "=")]
     return found[0] if len(found) > 0 else ""
 
 fn dashed(name: bytes) -> bytes:
@@ -24,8 +23,8 @@ fn dashed(name: bytes) -> bytes:
 
 # "HTTP_USER_AGENT=x" stands for the header "USER-AGENT: x".
 fn headerOf(variable: bytes) -> Option[header.Header]:
-    at = try strings.index(variable, "=")
-    if not strings.hasPrefix(variable, "HTTP_") or at < 5:
+    at = try variable.find("=")
+    if not variable.startsWith("HTTP_") or at < 5:
         return None
     name = dashed(variable[5:at])
     value = variable[at + 1:]
@@ -122,7 +121,7 @@ type Script(path: bytes, args: List[bytes], root: string, directory: bytes, vari
             "QUERY_STRING=" + (r.target.bytes[len(path) + 1:] if len(path) < len(r.target.bytes) else ""),
             "SCRIPT_NAME=" + self.root.bytes,
             "SCRIPT_FILENAME=" + self.path,
-            "PATH_INFO=" + (path[len(self.root.bytes):] if strings.hasPrefix(path, self.root) else path),
+            "PATH_INFO=" + (path[len(self.root.bytes):] if path.startsWith(self.root) else path),
             "SERVER_NAME=" + hostOf(host),
             "SERVER_PORT=" + portOf(host, self.isSecure),
             "REMOTE_ADDR=" + from,
@@ -147,12 +146,12 @@ fn shouted(name: bytes) -> bytes:
 fn variableOf(hs: List[header.Header], i: int) -> Option[bytes]:
     require 0 <= i < len(hs)
     name = shouted(hs[i].name)
-    if name in ["PROXY", "CONTENT_LENGTH", "CONTENT_TYPE"] or any(strings.equalFold(hs[k].name, hs[i].name) for k in range(i)):
+    if name in ["PROXY", "CONTENT_LENGTH", "CONTENT_TYPE"] or any(hs[k].name.isSameIgnoringAsciiCase(hs[i].name) for k in range(i)):
         return None
     return Some("HTTP_" + name + "=" + joined(header.getAll(hs, hs[i].name), "; " if name == "COOKIE" else ", "))
 
 fn joined(values: List[bytes], between: bytes) -> bytes:
-    return strings.join(values, between)
+    return bytes.join(values, between)
 
 fn variablesOf(hs: List[header.Header], n: int) -> List[bytes]:
     decreases n
@@ -166,21 +165,21 @@ fn variablesOf(hs: List[header.Header], n: int) -> List[bytes]:
             return variablesOf(hs, n - 1)
 
 fn hostOf(host: bytes) -> bytes:
-    match strings.lastIndex(host, ":"):
+    match host.findLast(":"):
         case Some(at):
             return host[:at] if strconv.isNumber(host[at + 1:]) else host
         case None:
             return host
 
 fn portOf(host: bytes, secure: bool) -> bytes:
-    match strings.lastIndex(host, ":"):
+    match host.findLast(":"):
         case Some(at):
             return host[at + 1:] if strconv.isNumber(host[at + 1:]) else "443" if secure else "80"
         case None:
             return "443" if secure else "80"
 
 fn before(s: bytes, sign: bytes) -> bytes:
-    match strings.index(s, sign):
+    match s.find(sign):
         case Some(at):
             return s[:at]
         case None:
@@ -205,7 +204,7 @@ fn decodeResponse(output: bytes) -> Option[http.Response]:
                 return None
             if kind is Some and (not header.isText(kind.value) or string.of(kind.value) is None):
                 return None
-            others = [h for h in head.headers if http.isAllowedHeader(h) and not strings.equalFold(h.name, "status") and not strings.equalFold(h.name, "content-type")]
+            others = [h for h in head.headers if http.isAllowedHeader(h) and not h.name.isSameIgnoringAsciiCase("status") and not h.name.isSameIgnoringAsciiCase("content-type")]
             return Some(http.Response(status, http.Other(string.ofValid(kind.value)) if kind is Some else http.Plain, others, output[head.next:]))
         case Err(_):
             return None
@@ -218,5 +217,5 @@ pub law answerIsSafe(output: bytes, r: http.Response):
 pub law comesBack(r: http.Response):
     require texts.isText(r.kind.text())
     require r.isSafe() and r.status >= 200 and header.areValid(r.headers) and header.isValue(r.kind.text())
-    require not any(strings.equalFold(h.name, "status") or strings.equalFold(h.name, "content-type") for h in r.headers)
+    require not any(h.name.isSameIgnoringAsciiCase("status") or h.name.isSameIgnoringAsciiCase("content-type") for h in r.headers)
     ensure decodeResponse(encodeResponse(r)) == Some(r.with(kind = http.Other(r.kind.text())))

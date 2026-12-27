@@ -31,7 +31,6 @@ use std::crypto::sha256
 use std::crypto::sha3
 use std::crypto::sha512
 use std::hash
-use std::strings
 
 # What the kind of hash gives for data in pieces that grow by one, and after it
 # for the same once more.
@@ -55,7 +54,7 @@ impl f(s: bytes) -> bytes:
         return out
     for i in range(len(s) + 1):
         part = s[:i]
-        out.append(strings.toLower(part))
+        out.append(part.toLowerAscii())
         out.append(sha256.sha256(part))
         out.append(sha1.sha1(part))
         out.append(sha512.sha512(part))

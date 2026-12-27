@@ -1636,6 +1636,13 @@ func (c *checker) named(e *core.Expr, machine bool) {
 	switch {
 	case e.Kind == core.Field && e.Args[0].Kind == core.Var && c.scope[e.Args[0].Name] == nil:
 		of := e.Args[0].Name
+		if m := c.homeWith(of, e.Name); m != nil {
+			c.shown(m, e.Name)
+			if m.consts[e.Name] != nil {
+				c.puts(e, m, e.Name, machine)
+			}
+			return
+		}
 		if _, ok := c.at.mod.uses[of]; !ok {
 			return
 		}

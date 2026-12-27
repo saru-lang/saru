@@ -203,9 +203,9 @@ func (m *machine) builtin(e *core.Expr, at scope) *Value {
 	case "clear":
 		p.Parts = nil
 		return &Value{}
-	case "cut":
+	case "truncate":
 		if v.I.Sign() < 0 || v.I.Cmp(big.NewInt(int64(len(p.Parts)))) > 0 {
-			fail(e.Pos, "cut to more elements than there are")
+			fail(e.Pos, "truncated to more elements than there are")
 		}
 		n := v.I.Int64()
 		p.Parts = p.Parts[:n:n]

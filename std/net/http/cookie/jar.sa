@@ -4,7 +4,6 @@ use std::net::ip
 use std::net::url
 use std::strconv
 use std::string as texts
-use std::strings
 use std::time
 
 const bucketCount = 1024
@@ -48,7 +47,7 @@ pub impl Jar:
         return out
 
 impl isRule(line: bytes) -> bool:
-    return len(line) > 0 and not strings.hasPrefix(line, "//")
+    return len(line) > 0 and not line.startsWith("//")
 
 impl permitted(c: Option[Cookie], host: string, shared: Suffixes) -> Option[Cookie]:
     match c:
@@ -60,7 +59,7 @@ impl permitted(c: Option[Cookie], host: string, shared: Suffixes) -> Option[Cook
             return Some(Cookie(one.name.clone(), one.value.clone(), one.domain.clone(), one.path.clone(), true, one.isSecure, one.expires.clone())) if one.domain == host else None
 
 impl isShared(s: Suffixes, domain: bytes) -> bool:
-    at = strings.index(domain, ".")
+    at = domain.find(".")
     if at is None:
         return true
     mut star: bytes = "*"
@@ -85,16 +84,16 @@ pub impl Suffixes:
     invariant all(r in self.buckets[fnv.sum32(r) % bucketCount] for r in self.rules)
 
     pub impl parse(file: bytes) -> Suffixes:
-        lines = strings.split(file, '\n')
+        lines = file.split('\n')
         mut rules: List[bytes] = []
         for i, x in lines:
-            invariant rules == [strings.toLower(trimmed(line)) for line in lines[:i] if isRule(trimmed(line))]
+            invariant rules == [trimmed(line).toLowerAscii() for line in lines[:i] if isRule(trimmed(line))]
             t = trimmed(x)
             if isRule(t):
-                rules.push(strings.toLower(t))
+                rules.push(t.toLowerAscii())
         proof:
-            assert rules == [strings.toLower(trimmed(line)) for line in lines if isRule(trimmed(line))]
-            assert rules == [strings.toLower(trimmed(line)) for line in strings.split(file, '\n') if isRule(trimmed(line))]
+            assert rules == [trimmed(line).toLowerAscii() for line in lines if isRule(trimmed(line))]
+            assert rules == [trimmed(line).toLowerAscii() for line in file.split('\n') if isRule(trimmed(line))]
         mut buckets = emptyBuckets()
         for i, rule in rules:
             invariant len(buckets) == bucketCount
@@ -170,10 +169,10 @@ fn emptyBuckets() -> r: List[List[bytes]]:
     return r
 
 impl trimmed(s: bytes) -> bytes:
-    return strings.trim(s, " \t").clone()
+    return s.trim(" \t").clone()
 
 impl pair(s: bytes) -> Pair:
-    c = strings.cut(s, "=")
+    c = s.cut("=")
     if c is Some:
         return Pair(trimmed(c.value.before), trimmed(c.value.after))
     return Pair(trimmed(s), "")
@@ -182,7 +181,7 @@ impl attribute(parts: List[Pair], name: bytes) -> Option[bytes]:
     decreases len(parts)
     if len(parts) == 0:
         return None
-    if strings.equalFold(parts[len(parts) - 1].name, name):
+    if parts[len(parts) - 1].name.isSameIgnoringAsciiCase(name):
         return Some(parts[len(parts) - 1].value.clone())
     return attribute(parts[:len(parts) - 1], name)
 
@@ -195,13 +194,13 @@ pub impl isWithin(host: bytes, domain: bytes) -> bool:
     dotDomain.push('.')
     dotDomain.append(domain)
     assert dotDomain == "." + domain
-    return strings.hasSuffix(host, dotDomain)
+    return host.endsWith(dotDomain)
 
 pub impl isBelow(path: bytes, top: bytes) -> bool:
-    return path == top or strings.hasPrefix(path, top) and (strings.hasSuffix(top, "/") or path[len(top):len(top) + 1] == "/")
+    return path == top or path.startsWith(top) and (top.endsWith("/") or path[len(top):len(top) + 1] == "/")
 
 impl folder(path: bytes) -> bytes:
-    last = strings.lastIndex(path, "/")
+    last = path.findLast("/")
     if last is Some and last.value > 0:
         return path[:last.value].clone()
     return "/"
@@ -216,7 +215,7 @@ impl monthOf(word: bytes, month: int) -> Option[int]:
     if len(word) >= 3:
         whole = time.monthName(month)
         name: view bytes = whole
-        if strings.equalFold(word[:3], name[:3]):
+        if word[:3].isSameIgnoringAsciiCase(name[:3]):
             return Some(month)
     return monthOf(word, month + 1)
 
@@ -232,14 +231,14 @@ impl hasColon(word: bytes) -> bool:
     return false
 
 impl dateOf(s: bytes) -> Option[time.Time]:
-    words = strings.fieldsBy(s, isGap)
+    words = s.wordsBy(isGap)
     mut numbers: List[int] = []
     mut months: List[int] = []
     mut clocks: List[List[view bytes]] = []
     for i, word in words:
         invariant numbers == [strconv.number(w) for w in words[:i] if strconv.isNumber(w)]
         invariant months == [monthOf(w, 1).value for w in words[:i] if monthOf(w, 1) is Some]
-        invariant clocks == [strings.split(w, ':') for w in words[:i] if hasColon(w)]
+        invariant clocks == [w.split(':') for w in words[:i] if hasColon(w)]
         w = word
         if strconv.isNumber(w):
             numbers.push(strconv.number(w))
@@ -247,8 +246,8 @@ impl dateOf(s: bytes) -> Option[time.Time]:
         if m is Some:
             months.push(m.value)
         if hasColon(w):
-            clocks.push(strings.split(w, ':'))
-    assert clocks == [strings.split(w, ':') for w in words if hasColon(w)]
+            clocks.push(w.split(':'))
+    assert clocks == [w.split(':') for w in words if hasColon(w)]
     assert numbers == [strconv.number(w) for w in words if strconv.isNumber(w)]
     assert months == [monthOf(w, 1).value for w in words if monthOf(w, 1) is Some]
     if len(numbers) < 2 or len(months) == 0 or len(clocks) == 0:
@@ -281,22 +280,22 @@ impl isPlain(s: bytes) -> bool:
     return true
 
 pub impl decode(line: bytes, u: url.Url, at: time.Time) -> Option[Cookie]:
-    raw = strings.split(line, ';')
+    raw = line.split(';')
     mut parts: List[Pair] = []
     for i, x in raw:
         invariant parts == [pair(part) for part in raw[:i]]
         parts.push(pair(x))
-    assert parts == [pair(part) for part in strings.split(line, ';')]
+    assert parts == [pair(part) for part in line.split(';')]
     assert len(parts) > 0
     first = parts[0].clone()
-    if first.name == "" or not url.isClean(first.name) or not isPlain(first.value) or not strings.contains(line, "="):
+    if first.name == "" or not url.isClean(first.name) or not isPlain(first.value) or not line.contains("="):
         return None
     given = attribute(parts[1:], "domain")
     mut named: bytes = ""
     if given is Some:
-        named = strings.toLower(strings.trimPrefix(given.value, "."))
-    alone = named == "" or named == u.host.bytes and not strings.contains(named, ".")
-    if not alone and not (strings.contains(named, ".") and isWithin(u.host, named)):
+        named = given.value.trimPrefix(".").toLowerAscii()
+    alone = named == "" or named == u.host.bytes and not named.contains(".")
+    if not alone and not (named.contains(".") and isWithin(u.host, named)):
         return None
     wanted = attribute(parts[1:], "path")
     mut place: bytes = folder(u.path)
@@ -306,7 +305,7 @@ pub impl decode(line: bytes, u: url.Url, at: time.Time) -> Option[Cookie]:
     path = try string.of(place)
     if alone:
         named = u.host.bytes.clone()
-    assert named == (u.host.bytes if alone else strings.toLower(strings.trimPrefix(given.value, ".")) if given is Some else "")
+    assert named == (u.host.bytes if alone else given.value.trimPrefix(".").toLowerAscii() if given is Some else "")
     domain = try string.of(named)
     secure = attribute(parts[1:], "secure") is Some
     if secure and u.scheme != "https":
@@ -333,7 +332,7 @@ fn place(mut cs: List[Cookie], c: Cookie, at: time.Time):
             if not isSame(cs[i], c):
                 cs.swap(kept, i)
                 kept += 1
-        cs.cut(kept)
+        cs.truncate(kept)
     else:
         mut found = false
         mut i = 0
@@ -354,7 +353,7 @@ proof staysHome(c: Cookie, u: url.Url, v: url.Url, line: bytes, at: time.Time):
     pass
 
 pub impl get(header: bytes, name: bytes) -> Option[bytes]:
-    parts = strings.split(header, ';')
+    parts = header.split(';')
     for i, x in parts:
         invariant len([pair(part).value for part in parts[:i] if pair(part).name == name]) == 0
         p = pair(x)
@@ -382,7 +381,7 @@ lemma chosenStays(parts: List[bytes], name: bytes, i: int, n: int):
 
 fn isBare(s: bytes) -> bool:
     ensure result == (isPlain(s) and trimmed(s) == s)
-    return isPlain(s) and strings.trim(s, " \t") == s
+    return isPlain(s) and s.trim(" \t") == s
 
 fn hasEquals(s: bytes) -> bool:
     ensure result == ('=' in s)
@@ -393,7 +392,7 @@ fn hasEquals(s: bytes) -> bool:
     return false
 
 lemma byteAt(s: bytes, c: int, at: int):
-    require strings.isAt(s, [c], at)
+    require s.hasAt([c], at)
     ensure s[at] == c
     assert s[at:at + 1] == [c]
 
@@ -401,13 +400,13 @@ lemma pairOf(a: bytes, b: bytes):
     require not ('=' in a)
     ensure pair(a + "=" + b) == Pair(trimmed(a), trimmed(b))
     s = a + "=" + b
-    strings.indexIsFirst(s, "=")
+    bytes.findIsFirst(s, "=")
     n = len(a)
     assert s[n:n + 1] == "="
-    assert strings.isAt(s, "=", n)
-    assert strings.contains(s, "=")
-    at = strings.index(s, "=").value
-    assert strings.isAt(s, "=", at)
+    assert s.hasAt("=", n)
+    assert s.contains("=")
+    at = s.find("=").value
+    assert s.hasAt("=", at)
     byteAt(s, '=', at)
     if at < n:
         assert a[at] == '='
@@ -415,11 +414,11 @@ lemma pairOf(a: bytes, b: bytes):
 
 lemma partOf(a: bytes, rest: bytes):
     require all(c != ';' for c in a)
-    ensure strings.split(a + ";" + rest, ';') == [a] + strings.split(rest, ';')
-    ensure strings.split(a, ';') == [a]
+    ensure (a + ";" + rest).split(';') == [a] + rest.split(';')
+    ensure a.split(';') == [a]
     s = a + ";" + rest
-    strings.splitAt(s, ';', len(a))
-    strings.splitAt(a, ';', len(a))
+    bytes.splitAt(s, ';', len(a))
+    bytes.splitAt(a, ';', len(a))
     assert s[:len(a)] == a and s[len(a) + 1:] == rest
 
 # The parts that encode joins with "; ", from a value on.
@@ -436,7 +435,7 @@ fn tens(k: int) -> int:
 lemma digitsArePlain(n: int, k: int):
     require 0 <= n < tens(k) and 1 <= k <= 18
     ensure len(strconv.digits(n)) <= k and strconv.isNumber(strconv.digits(n)) and strconv.number(strconv.digits(n)) == n
-    ensure isPlain(strconv.digits(n)) and strings.isBare(strconv.digits(n), " \t")
+    ensure isPlain(strconv.digits(n)) and strconv.digits(n).isTrimmed(" \t")
     decreases k
     if n >= 10:
         digitsArePlain(n // 10, k - 1)
@@ -450,10 +449,10 @@ lemma startStays(a: bytes, b: bytes, n: int):
     pass
 
 lemma bareStays(s: bytes):
-    require strings.isBare(s, " \t")
+    require s.isTrimmed(" \t")
     ensure trimmed(s) == s and trimmed(" " + s) == s
-    strings.trimTakesOnlyThese("", s, "", " \t")
-    strings.trimTakesOnlyThese(" ", s, "", " \t")
+    bytes.trimTakesOnlyThese("", s, "", " \t")
+    bytes.trimTakesOnlyThese(" ", s, "", " \t")
     assert "" + s + "" == s and " " + s + "" == " " + s
 
 # The attributes that encode gives a cookie.
@@ -461,7 +460,7 @@ fn attributes(path: bytes, secure: bool, age: Option[bytes]) -> List[Pair]:
     return [Pair("Path", path)] + ([Pair("Secure", "")] if secure else []) + ([Pair("Max-Age", age.value)] if age is Some else [])
 
 lemma oneMore(ps: List[Pair], p: Pair, name: bytes):
-    ensure attribute(ps + [p], name) == (Some(p.value) if strings.equalFold(p.name, name) else attribute(ps, name))
+    ensure attribute(ps + [p], name) == (Some(p.value) if p.name.isSameIgnoringAsciiCase(name) else attribute(ps, name))
     assert (ps + [p])[:len(ps)] == ps
 
 lemma attributesSay(path: bytes, secure: bool, age: Option[bytes]):
@@ -504,14 +503,14 @@ lemma nameIsPlain(name: bytes):
     require url.isClean(name) and not (';' in name)
     ensure isPlain(name) and trimmed(name) == name and all(c != ';' for c in name)
     if name != "":
-        assert strings.isBare(name, " \t")
+        assert name.isTrimmed(" \t")
         bareStays(name)
 
 lemma parsed(line: bytes, u: url.Url, at: time.Time, ps: List[Pair], c: Cookie):
     require texts.isText(c.path.bytes) and texts.isText(u.host.bytes)
     require c.isValid() and c.isHostOnly and c.domain == u.host
     require u.scheme == "https" or not c.isSecure
-    require ps == [pair(part) for part in strings.split(line, ';')] and strings.contains(line, "=") and len(ps) > 0
+    require ps == [pair(part) for part in line.split(';')] and line.contains("=") and len(ps) > 0
     require ps[0] == Pair(c.name, c.value) and attribute(ps[1:], "domain") is None and attribute(ps[1:], "path") == Some(c.path)
     require (attribute(ps[1:], "secure") is Some) == c.isSecure and end(ps[1:], at) == c.expires
     ensure decode(line, u, at) == Some(c)
@@ -525,7 +524,7 @@ lemma cookieOf(c: Cookie, u: url.Url, at: time.Time, line: bytes, parts: List[by
     require texts.isText(c.path.bytes) and texts.isText(u.host.bytes)
     require c.isValid() and c.isHostOnly and c.domain == u.host
     require u.scheme == "https" or not c.isSecure
-    require strings.split(line, ';') == parts and strings.contains(line, "=")
+    require line.split(';') == parts and line.contains("=")
     require [pair(part) for part in parts] == [Pair(c.name, c.value)] + attributes(c.path, c.isSecure, age)
     require c.expires is None and age is None
         or c.expires is Some and age is Some and strconv.isNumber(age.value) and strconv.number(age.value) * time.second <= longest
@@ -562,7 +561,7 @@ proof writtenComesBack(c: Cookie, u: url.Url, at: time.Time):
     assert first == c.name.bytes + ("=" + c.value)
     pairOf(" Path", c.path)
     bareStays("Path")
-    assert strings.isAt(line, "=", len(c.name.bytes))
+    assert line.hasAt("=", len(c.name.bytes))
     if c.expires is None:
         if c.isSecure:
             assert line == first + ";" + (path + ";" + " Secure")

@@ -6,7 +6,6 @@
 
 use std::encoding::base64
 use std::encoding::hex
-use std::strings
 use std::unicode::utf8
 
 # A value in quotes can have any bytes, so nothing promises that it is text.
@@ -22,7 +21,7 @@ pub type Media(kind: string, parameters: List[Parameter]):
 
 # The kind of a file by what its name ends with, which path.extension gives.
 fn typeByEnding(ending: bytes) -> Option[string]:
-    match strings.toLower(ending):
+    match ending.toLowerAscii():
         case ".html" | ".htm": return Some("text/html; charset=utf-8")
         case ".css": return Some("text/css; charset=utf-8")
         case ".js" | ".mjs": return Some("text/javascript; charset=utf-8")
@@ -67,10 +66,10 @@ fn mediumOf(e: bytes) -> Option[string]:
 # then their scripts run.
 fn guessType(data: bytes) -> string:
     start = data[:512]
-    text = strings.trimLeft(start, " \t\n\r\x0c")
+    text = start.trimStart(" \t\n\r\x0c")
     if isPage(text):
         return "text/html; charset=utf-8"
-    if strings.hasPrefix(text, "<?xml"):
+    if text.startsWith("<?xml"):
         return "text/xml; charset=utf-8"
     known = marked(data, marks(), len(marks()))
     if known is Some:
@@ -106,7 +105,7 @@ fn tags() -> List[bytes]:
 
 fn isTag(text: bytes, tag: bytes) -> bool:
     n = len(tag)
-    return n < len(text) and strings.equalFold(text[:n], tag) and (text[n] == ' ' or text[n] == '>') or text[:4] == "<!--"
+    return n < len(text) and text[:n].isSameIgnoringAsciiCase(tag) and (text[n] == ' ' or text[n] == '>') or text[:4] == "<!--"
 
 type Mark(start: bytes, kind: string)
 
@@ -136,7 +135,7 @@ fn marked(data: bytes, ms: List[Mark], n: int) -> Option[string]:
     decreases n
     if n <= 0 or n > len(ms):
         return None
-    return Some(ms[n - 1].kind) if strings.hasPrefix(data, ms[n - 1].start) else marked(data, ms, n - 1)
+    return Some(ms[n - 1].kind) if data.startsWith(ms[n - 1].start) else marked(data, ms, n - 1)
 
 # Whether text never has this byte.
 fn isControl(c: int) -> bool:
@@ -189,7 +188,7 @@ fn parameterAt(s: bytes, i: int) -> f: Option[Found]:
     if e == i or e >= len(s) or s[e] != '=':
         return None
     v = try valueAt(s, e + 1)
-    return Some(Found(Parameter(string.ofValid(strings.toLower(s[i:e])), v.text), v.end))
+    return Some(Found(Parameter(string.ofValid(s[i:e].toLowerAscii()), v.text), v.end))
 
 # What follows the kind. No name may come twice.
 fn parametersFrom(s: bytes, i: int) -> Option[List[Parameter]]:
@@ -214,11 +213,11 @@ fn parse(s: bytes) -> Option[Media]:
     if first == start:
         return None
     if first >= len(s) or s[first] != '/':
-        return Some(Media(string.ofValid(strings.toLower(s[start:first])), try parametersFrom(s, first)))
+        return Some(Media(string.ofValid(s[start:first].toLowerAscii()), try parametersFrom(s, first)))
     second = wordEnd(s, first + 1)
     if second == first + 1:
         return None
-    return Some(Media(string.ofValid(strings.toLower(s[start:second])), try parametersFrom(s, second)))
+    return Some(Media(string.ofValid(s[start:second].toLowerAscii()), try parametersFrom(s, second)))
 
 fn escaped(s: bytes) -> bytes:
     decreases len(s)
@@ -238,7 +237,7 @@ fn written(ps: List[Parameter], n: int) -> bytes:
     return written(ps, n - 1) + parameterText(ps[n - 1])
 
 fn isSmallWord(s: bytes) -> bool:
-    return isWord(s) and strings.toLower(s) == s
+    return isWord(s) and s.toLowerAscii() == s
 
 fn isKind(s: bytes) -> bool:
     return isSmallWord(s) or any(s[i] == '/' and isSmallWord(s[:i]) and isSmallWord(s[i + 1:]) for i in range(len(s)))
@@ -251,7 +250,7 @@ pub law comesBack(m: Media):
 # them after RFC 2047: "Zoë" is "=?utf-8?q?Zo=C3=AB?=".
 
 fn needsNone(s: bytes) -> bool:
-    return all(' ' <= c <= '~' for c in s) and not strings.contains(s, "=?")
+    return all(' ' <= c <= '~' for c in s) and not s.contains("=?")
 
 fn coded(s: bytes) -> bytes:
     decreases len(s)
@@ -301,9 +300,9 @@ fn latin(s: bytes) -> bytes:
 fn inUtf8(charset: bytes, s: bytes) -> Option[bytes]:
     if len(s) > 0x1000000000000:
         return None
-    if strings.equalFold(charset, "utf-8") or strings.equalFold(charset, "us-ascii"):
+    if charset.isSameIgnoringAsciiCase("utf-8") or charset.isSameIgnoringAsciiCase("us-ascii"):
         return Some(utf8.toValid(s))
-    return Some(latin(s)) if strings.equalFold(charset, "iso-8859-1") else None
+    return Some(latin(s)) if charset.isSameIgnoringAsciiCase("iso-8859-1") else None
 
 type Word(text: bytes, end: int)
 
@@ -327,9 +326,9 @@ fn wordAt(s: bytes, i: int) -> w: Option[Word]:
         return None
     code = s[b + 1:c]
     kind = s[a + 1:b]
-    if strings.equalFold(kind, "q"):
+    if kind.isSameIgnoringAsciiCase("q"):
         return Some(Word(try inUtf8(s[i + 2:a], try uncoded(code, 0)), c + 2))
-    if strings.equalFold(kind, "b"):
+    if kind.isSameIgnoringAsciiCase("b"):
         return Some(Word(try inUtf8(s[i + 2:a], try base64.decode(code, base64.Standard)), c + 2))
     return None
 
@@ -360,4 +359,4 @@ pub law writtenIsValue(m: Media):
     require m.isValid()
     require all(all(c >= ' ' and c != 127 or c == '\t' for c in p.value) for p in m.parameters)
     ensure all(c >= ' ' and c != 127 or c == '\t' for c in m.toBytes())
-    ensure strings.trim(m.toBytes(), " \t") == m.toBytes()
+    ensure m.toBytes().trim(" \t") == m.toBytes()

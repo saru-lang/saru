@@ -1,6 +1,6 @@
 # What a type of the language can do is in its home
 
-`xs.sort()` needs no `use` line. A module of the library, the home of the type, has the function `sort`, and a function there that takes a list first is a method of `List`. Anything else the home has goes by the name of the type, such as the law `List.sortHas(xs, y)`. `std/builtin/` has a directory for each type, and [renamed.txt](../../std/renamed.txt) has every name of the old modules with its new form. `List` has moved. The others are in the last part of that file, and follow it.
+`xs.sort()` needs no `use` line. A module of the library, the home of the type, has the function `sort`, and a function there that takes a list first is a method of `List`. Anything else the home has goes by the name of the type, such as the law `List.sortHas(xs, y)`. `std/builtin/` has a directory for each type, and [renamed.txt](../../std/renamed.txt) has every name of the old modules with its new form. `List` and `bytes` have moved. The others are in the last part of that file, and follow them.
 
 Both forms are calls of a function with one full name, which only the frontend knows. `pkg/kernel` and `pkg/verify` are unchanged. The other way was a block of methods in a declaration of `List`, as `string` has one. Its methods would have to share the bounds of `T`, and every law and helper would need a second place. As functions, each says what it asks: `sort[T: cmp.Ordered]` is there for a `T` with an order, and a list of anything else is refused with the name of what is missing.
 
@@ -24,7 +24,7 @@ A value has the methods of its own type.
 
 ## What it costs
 
-A home is loaded if the program has one of its names behind a dot, and then only what is used is checked, because the library was proved as a whole. A home can have parts. `mapParallel` is one of its own, because it brings the coroutines and the system with it. On an M-series Mac with a warm cache, `saru check` takes:
+A home is loaded if the program has one of its names behind a dot, and then only what is used is checked, because the library was proved as a whole. A home has types and constants as well, such as `bytes.Cut`. It can have parts. `mapParallel` is one of its own, because it brings the coroutines and the system with it. On an M-series Mac with a warm cache, `saru check` takes:
 
 | Program | Before | Now |
 | --- | --- | --- |
@@ -44,14 +44,14 @@ Executables have the same size.
 4. `std::strconv` goes to `int`, `f64` and `bool`. The compiler calls some of it for a text with values, which goes to `std::internal`.
 5. `std::map` and `std::set` go last. Their types have the methods already, and only ideas and laws get the name of the type.
 
-What stays a module is what a program has to name: the interfaces of `std::cmp` and `std::ops`, and the tables by the name of a script in `std::unicode`.
+6. `std::cmp` and `std::ops` go too. What makes the operators work for a type of one's own belongs to the language, so it is `type Money(cents: int) implements Plus, Ordered`, without a `use` line. A name of the program wins over these.
 
-## Open
+What stays a module is what only some programs name, such as the tables by the name of a script in `std::unicode`.
 
-The owner decides these, because programs look different by them. Until then `renamed.txt` has the first form.
+## Names that programs show
 
-1. `s.startsWith("a")` or `s.hasPrefix("a")`? The first, and `endsWith` with it. Python, Rust and JavaScript have it, though a `bool` begins with `is`, `has`, `can` or `are` by the rules for names.
-2. Does `"É".toLower()` give `"é"`, or only the letters of ASCII change? All letters, as everywhere else, and `toLowerAscii()` for protocols. Today it is `unicode.lowerText`.
-3. `implements cmp.Ordered` with `use std::cmp`, or `implements Ordered` without? The first, as a type names an interface once. `strconv.Written` becomes `fmt.Written`, because `std::strconv` goes.
-4. May code write `people.filter(f).sortBy(g).map(h)`, as promises do? Yes: a method that changes a list gives it back if nobody owns it yet. Today `sortBy` stands alone, on a variable.
-5. `xs.index(x)` for an element and `s.find("ab")` for a part, or one word for both? Two, because `bytes` have both. The rules for names have `find` alone.
+- `s.startsWith("a")` and `endsWith`, as in Python, Rust and JavaScript, though the name of a `bool` begins with `is`, `has`, `can` or `are` otherwise. Everybody looks for these two.
+- `xs.index(x)` finds an element, and `b.find("ab")` a part. `bytes` have both, and one word for two questions would be a name with two methods.
+- `"É".toLower()` gives `"é"`, as people expect. `toLowerAscii`, `toUpperAscii` and `isSameIgnoringAsciiCase` leave every other letter as it is. Protocols and formats need those: to them, a name of a header or a host that differs in another letter is another name, and `"K"` as the sign for kelvin must not pass for a `k`. `string` and `bytes` have the three under one name, and `bytes` have only these. So whoever changes a parameter from `bytes` to `string` does not change what a check means.
+- In code, a method that changes a value gives it back if nobody owns it yet, so `people.filter(f).sortBy(g).map(h)` can be written as promises have it. On a variable it stands alone.
+- `strconv.Written`, which a type implements to stand in `f"{x}"`, becomes `fmt.Written`.

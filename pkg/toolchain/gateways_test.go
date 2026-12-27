@@ -56,7 +56,6 @@ use std::net::http::proxy
 use std::net::ip
 use std::net::header
 use std::net::url
-use std::strings
 use std::time
 
 type Tells(own: bytes) implements http.Handler
@@ -103,7 +102,7 @@ impl Tells:
 # "child" for a program of a web server, or the kind of server, its address, and
 # what it needs, each in a line.
 impl f(s: bytes):
-    parts = strings.split(s, '\n')
+    parts = s.split('\n')
     if s == "child":
         _ = cgi.serve(Tells("own"))
     if len(parts) < 3:

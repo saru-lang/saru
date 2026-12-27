@@ -15,7 +15,6 @@ import (
 const curves = `use std::math
 use std::math::complex
 use std::strconv
-use std::strings
 
 fn number(s: bytes) -> f64:
     match strconv.parseFloat(s):
@@ -30,9 +29,9 @@ fn put(mut out: bytes, x: f64):
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    lines = strings.split(s, '\n')
+    lines = s.split('\n')
     for i in range(len(lines)):
-        w = strings.fields(lines[i])
+        w = lines[i].words()
         if len(w) >= 3:
             n = strconv.parseInt(w[0], 10)
             x = number(w[1])

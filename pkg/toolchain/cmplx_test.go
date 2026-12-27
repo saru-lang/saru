@@ -23,7 +23,6 @@ func TestComplexNumbers(t *testing.T) {
 	var code strings.Builder
 	code.WriteString(`use std::math::complex
 use std::strconv
-use std::strings
 
 fn number(s: bytes) -> f64:
     match strconv.parseFloat(s):
@@ -46,9 +45,9 @@ fn call(name: bytes, a: complex.Complex, b: complex.Complex) -> complex.Complex:
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    lines = strings.split(s, '\n')
+    lines = s.split('\n')
     for i in range(len(lines)):
-        w = strings.fields(lines[i])
+        w = lines[i].words()
         if len(w) >= 5:
             r = call(w[0], complex.Complex(number(w[1]), number(w[2])), complex.Complex(number(w[3]), number(w[4])))
             out.append(strconv.formatFloat(r.re))

@@ -13,7 +13,6 @@ import (
 
 const fractions = `use std::math::big
 use std::strconv
-use std::strings
 
 fn show(mut out: bytes, a: big.Fraction):
     ensure true
@@ -37,9 +36,9 @@ fn show(mut out: bytes, a: big.Fraction):
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    lines = strings.split(s, '\n')
+    lines = s.split('\n')
     for i in range(len(lines)):
-        words = strings.split(lines[i], ' ')
+        words = lines[i].split(' ')
         if len(words) != 2:
             return out
         a = big.parseFraction(words[0])

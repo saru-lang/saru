@@ -861,12 +861,16 @@ func (c *checker) definable(mods []*module) {
 		return out
 	}
 	// A string has methods that say what they give and have the name of one that changes
-	// a list, as cut. That one gives nothing, so it is no part of an expression.
+	// a list, as append. That one gives nothing, so it is no part of an expression.
 	ofString := func(e *core.Expr) bool { return !commonly(e) && c.defs[stringType+"."+e.Name] != nil }
 	// Many types may have a method of a name. Where the declarations tell which type this
 	// one belongs to, the others do not count.
 	known := func(m *module, in receivers, e *core.Expr) bool {
-		of := c.simple(c.typeAhead(m, in, e.Args[0]))
+		t := c.typeAhead(m, in, e.Args[0])
+		if d := c.homeAhead(t.typ, e.Name); d != nil {
+			return true
+		}
+		of := c.simple(t)
 		if of == nil {
 			return false
 		}

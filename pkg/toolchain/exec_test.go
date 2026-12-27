@@ -15,7 +15,6 @@ const others = `use std::errors
 use std::io
 use std::os
 use std::os::exec
-use std::strings
 use std::time
 
 fn shell(line: bytes, input: bytes) -> Result[exec.Output, errors.Problem]:

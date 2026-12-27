@@ -6,7 +6,6 @@ use std::net::ip
 use std::net::url
 use std::strconv
 use std::string as texts
-use std::strings
 use std::time
 
 # domain and path say where it goes: to that host alone if isHostOnly is true, and
@@ -32,11 +31,11 @@ pub type Cookie(name: string, value: bytes, domain: string, path: string, isHost
 type Pair(name: bytes, value: bytes)
 
 fn trimmed(s: bytes) -> bytes:
-    return strings.trim(s, " \t")
+    return s.trim(" \t")
 
 # "name=value". What has no '=' is a name.
 fn pair(s: bytes) -> Pair:
-    c = strings.cut(s, "=")
+    c = s.cut("=")
     return Pair(trimmed(c.value.before), trimmed(c.value.after)) if c is Some else Pair(trimmed(s), "")
 
 # The attributes of a cookie. Of two with the same name the last one counts.
@@ -45,18 +44,18 @@ fn attribute(parts: List[Pair], name: bytes) -> Option[bytes]:
     if len(parts) == 0:
         return None
     last = parts[len(parts) - 1]
-    return Some(last.value) if strings.equalFold(last.name, name) else attribute(parts[:len(parts) - 1], name)
+    return Some(last.value) if last.name.isSameIgnoringAsciiCase(name) else attribute(parts[:len(parts) - 1], name)
 
 fn isWithin(host: bytes, domain: bytes) -> bool:
-    return host == domain or ip.parse(host) is None and strings.hasSuffix(host, "." + domain)
+    return host == domain or ip.parse(host) is None and host.endsWith("." + domain)
 
 # Whether the path of a call is at or below that of a cookie.
 fn isBelow(path: bytes, top: bytes) -> bool:
-    return path == top or strings.hasPrefix(path, top) and (strings.hasSuffix(top, "/") or path[len(top):len(top) + 1] == "/")
+    return path == top or path.startsWith(top) and (top.endsWith("/") or path[len(top):len(top) + 1] == "/")
 
 # The path of a cookie that names none: that of the address without its last part.
 fn folder(path: bytes) -> bytes:
-    last = strings.lastIndex(path, "/")
+    last = path.findLast("/")
     return path[:last.value] if last is Some and last.value > 0 else "/"
 
 # Dates come in many forms, such as "Sun, 06 Nov 1994 08:49:37 GMT" and
@@ -68,7 +67,7 @@ fn isGap(c: int) -> bool:
 
 fn isMonth(word: bytes, month: int) -> bool:
     require 1 <= month <= 12
-    return strings.equalFold(word[:3], time.monthName(month).bytes[:3])
+    return word[:3].isSameIgnoringAsciiCase(time.monthName(month).bytes[:3])
 
 # The first month, from one on, that a word begins as.
 fn monthOf(word: bytes, month: int) -> Option[int]:
@@ -85,10 +84,10 @@ fn hasColon(word: bytes) -> bool:
     return ':' in word
 
 fn dateOf(s: bytes) -> Option[time.Time]:
-    words = strings.fieldsBy(s, isGap)
+    words = s.wordsBy(isGap)
     numbers = [strconv.number(w) for w in words if strconv.isNumber(w)]
     months = [monthOf(w, 1).value for w in words if monthOf(w, 1) is Some]
-    clocks = [strings.split(w, ':') for w in words if hasColon(w)]
+    clocks = [w.split(':') for w in words if hasColon(w)]
     if len(numbers) < 2 or len(months) == 0 or len(clocks) == 0:
         return None
     clock = clocks[0]
@@ -119,14 +118,14 @@ fn isPlain(s: bytes) -> bool:
 # under a name without a dot, such as "com". Its name has only visible signs of ASCII, and
 # its path is text, since no address has another one.
 fn decode(line: bytes, u: url.Url, at: time.Time) -> Option[Cookie]:
-    parts = [pair(part) for part in strings.split(line, ';')]
+    parts = [pair(part) for part in line.split(';')]
     first = parts[0]
-    if first.name == "" or not url.isClean(first.name) or not isPlain(first.value) or not strings.contains(line, "="):
+    if first.name == "" or not url.isClean(first.name) or not isPlain(first.value) or not line.contains("="):
         return None
     given = attribute(parts[1:], "domain")
-    named = strings.toLower(strings.trimPrefix(given.value, ".")) if given is Some else ""
-    alone = named == "" or named == u.host.bytes and not strings.contains(named, ".")
-    if not alone and not (strings.contains(named, ".") and isWithin(u.host, named)):
+    named = given.value.trimPrefix(".").toLowerAscii() if given is Some else ""
+    alone = named == "" or named == u.host.bytes and not named.contains(".")
+    if not alone and not (named.contains(".") and isWithin(u.host, named)):
         return None
     wanted = attribute(parts[1:], "path")
     path = try string.of(wanted.value if wanted is Some and wanted.value[:1] == "/" else folder(u.path))
@@ -175,7 +174,7 @@ type Suffixes(rules: List[bytes]):
     # program brings the one that it wants. What the file writes in other letters than
     # those of ASCII is compared as it stands there.
     fn parse(file: bytes) -> Suffixes:
-        ensure result.rules == [strings.toLower(trimmed(line)) for line in strings.split(file, '\n') if isRule(trimmed(line))]
+        ensure result.rules == [trimmed(line).toLowerAscii() for line in file.split('\n') if isRule(trimmed(line))]
 
     # Only names without a dot, such as "com".
     fn topLevel() -> Suffixes:
@@ -185,10 +184,10 @@ type Suffixes(rules: List[bytes]):
         ensure result == isShared(self, domain)
 
 fn isRule(line: bytes) -> bool:
-    return line != "" and not strings.hasPrefix(line, "//")
+    return line != "" and not line.startsWith("//")
 
 fn isShared(s: Suffixes, domain: bytes) -> bool:
-    at = strings.index(domain, ".")
+    at = domain.find(".")
     if at is None:
         return true
     return (domain in s.rules or "*" + domain[at.value:] in s.rules) and not ("!" + domain in s.rules)
@@ -214,7 +213,7 @@ type Jar(cookies: List[Cookie], suffixes: Suffixes):
 # The value of the first cookie with a name in a header Cookie, as a server gets
 # it.
 fn get(header: bytes, name: bytes) -> Option[bytes]:
-    found = [pair(part).value for part in strings.split(header, ';') if pair(part).name == name]
+    found = [pair(part).value for part in header.split(';') if pair(part).name == name]
     return Some(found[0]) if len(found) > 0 else None
 
 pub law writtenComesBack(c: Cookie, u: url.Url, at: time.Time):

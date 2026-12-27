@@ -82,7 +82,7 @@ Programs run on macOS on ARM64, and on Linux on ARM64 and x86-64 (x86-64-v3, whi
 ## If you are an agent
 
 - Read [skills/saru/SKILL.md](skills/saru/SKILL.md) before you write a line, at the version of `saru` that you have. What you know of Python will mislead you.
-- `saru doc std::strings` shows what a module of the library offers, as it is in your version. [std/README.md](std/README.md) lists the modules.
+- `saru doc std::net::http` shows what a module of the library offers, and `saru doc bytes` what a type of the language can do, as it is in your version. [std/README.md](std/README.md) lists the modules.
 - `spec.sa` belongs to the person. If a promise is wrong or cannot be kept, say so, and leave it as it is.
 - To work on Saru itself, begin with [AGENTS.md](AGENTS.md).
 

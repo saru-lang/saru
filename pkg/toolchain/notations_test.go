@@ -20,7 +20,6 @@ use std::encoding::hex
 use std::mime::quotedprintable
 use std::path
 use std::strconv
-use std::strings
 use std::unicode::utf16
 use std::uuid
 
@@ -55,9 +54,9 @@ fn numbers(xs: List[int]) -> bytes:
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    lines = strings.split(s, '\n')
+    lines = s.split('\n')
     for i in range(len(lines)):
-        words = strings.split(lines[i], ' ')
+        words = lines[i].split(' ')
         if len(words) != 3:
             break
         kind = words[0]

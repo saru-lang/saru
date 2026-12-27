@@ -90,7 +90,7 @@ impl run(n: int) -> bytes:
     match header.decode("X-Own: \xff\r\n\r\n", 0):
         case Ok(head):
             for h in head.headers:
-                out.append(f"{h.name} {h.name.toLower()} {strconv.quote(h.value)}\n")
+                out.append(f"{h.name} {h.name.toLowerAscii()} {strconv.quote(h.value)}\n")
         case Err(_):
             pass
     said: bytes = "no \xff\r\nbox"

@@ -9,7 +9,6 @@ import (
 )
 
 const searchCode = `use std::strconv
-use std::strings
 
 fn say(mut out: bytes, found: Option[int]):
     match found:
@@ -33,10 +32,10 @@ impl f(s: bytes) -> bytes:
             break
         part = s[start:start + m]
         text = s[start + m:start + m + n]
-        say(mut out, strings.index(text, part))
-        say(mut out, strings.lastIndex(text, part))
-        strconv.appendInt(mut out, strings.count(text, part))
-        new = strings.replace(text, part, "<>")
+        say(mut out, text.find(part))
+        say(mut out, text.findLast(part))
+        strconv.appendInt(mut out, text.countOf(part))
+        new = text.replace(part, "<>")
         out.push(' ')
         strconv.appendInt(mut out, len(new))
         out.push('\n')

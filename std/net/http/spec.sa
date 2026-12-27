@@ -13,7 +13,6 @@ use std::net::header
 use std::net::url
 use std::outside
 use std::strconv
-use std::strings
 use std::time
 
 # HTTP/1.1 for programs that answer requests, after RFC 9112.
@@ -47,7 +46,7 @@ type Request(method: string, target: string, head: bytes, body: bytes, at: time.
     # The value of the first header line with a name, whose letters may be large or
     # small.
     fn header(self, name: bytes) -> Option[bytes]:
-        found = values(strings.split(self.head, '\n'), name)
+        found = values(self.head.split('\n'), name)
         return Some(found[0]) if len(found) > 0 else None
 
     # The value of a cookie that came with a request.
@@ -68,9 +67,9 @@ type Request(method: string, target: string, head: bytes, body: bytes, at: time.
 
     fn login(self) -> Option[Login]:
         said = try self.header("authorization")
-        if not strings.equalFold(said[:6], "basic "):
+        if not said[:6].isSameIgnoringAsciiCase("basic "):
             return None
-        pair = try strings.cut(try base64.decode(trim(said[6:]), base64.Standard), ":")
+        pair = try (try base64.decode(trim(said[6:]), base64.Standard)).cut(":")
         return Some(Login(pair.before, pair.after))
 
     # Whether a request comes with this one. The time that it takes tells nobody how much of a
@@ -140,7 +139,7 @@ pub type Response(status: int, kind: Kind, headers: List[header.Header], body: b
     fn toHeaders(self, length: Option[int]) -> List[header.Header]:
         kind = [header.Header("content-type", self.kind.text())] if not hasNoBody(self.status) else []
         size = [header.Header("content-length", strconv.intText(length.value))] if length is Some and not hasNoBody(self.status) else []
-        return kind + size + [header.Header(h.name.toLower(), h.value) for h in self.headers if not isAboutConnection(h.name)]
+        return kind + size + [header.Header(h.name.toLowerAscii(), h.value) for h in self.headers if not isAboutConnection(h.name)]
 
 # Sends the client to another place, such as "/notes": with 303 after a form was taken, and
 # with 301 or 308 for good. isClean keeps out whatever could begin another line, so a place
@@ -197,7 +196,7 @@ fn isHeader(line: bytes) -> bool:
         and any(line[i] == ':' and all('!' <= c <= '~' and c != ':' for c in line[:i]) for i in range(1, len(line)))
 
 fn isNamed(line: bytes, name: bytes) -> bool:
-    return len(name) < len(line) - 1 and line[len(name)] == ':' and strings.equalFold(line[:len(name)], name)
+    return len(name) < len(line) - 1 and line[len(name)] == ':' and line[:len(name)].isSameIgnoringAsciiCase(name)
 
 fn value(line: bytes, name: bytes) -> bytes:
     require isNamed(line, name)
@@ -233,7 +232,7 @@ fn openingOf(s: bytes, end: int, lines: List[bytes], first: List[bytes], at: tim
     codings = values(lines, "transfer-encoding")
     lengths = values(lines, "content-length")
     new = first[2] == "HTTP/1.1\r"
-    keep = new and not any(strings.equalFold(v, "close") for v in values(lines, "connection"))
+    keep = new and not any(v.isSameIgnoringAsciiCase("close") for v in values(lines, "connection"))
     waits = any(asksToWait(line) for line in lines)
     start = len(first[0]) + len(first[1]) + len(first[2]) + 3
     r = Request(string.ofValid(first[0]), string.ofValid(first[1]), s[start:end - 3], "", at, [])
@@ -241,7 +240,7 @@ fn openingOf(s: bytes, end: int, lines: List[bytes], first: List[bytes], at: tim
         # Two answers to how long a body is would let one request hide another.
         if len(codings) > 1 or len(lengths) > 0 or not new:
             return Refused(400)
-        return Opened(r, end, bodies.chunked(), keep, new, waits) if strings.equalFold(codings[0], "chunked") else Refused(501)
+        return Opened(r, end, bodies.chunked(), keep, new, waits) if codings[0].isSameIgnoringAsciiCase("chunked") else Refused(501)
     if len(lengths) > 1 or not all(strconv.isNumber(v) for v in lengths):
         return Refused(400)
     return Opened(r, end, bodies.sized(strconv.number(lengths[0]) if len(lengths) > 0 else 0), keep, new, waits)
@@ -251,8 +250,8 @@ fn decodeRequestStart(s: bytes, at: time.Time) -> RequestStart:
     if head is None:
         return Incomplete if len(s) < headLimit else Refused(431)
     end = head.value
-    lines = strings.split(s[:end - 3], '\n')
-    return openingOf(s, end, lines[1:], strings.split(lines[0], ' '), at)
+    lines = s[:end - 3].split('\n')
+    return openingOf(s, end, lines[1:], lines[0].split(' '), at)
 
 fn isTooLong(body: bodies.Stage) -> bool:
     match body:
@@ -282,7 +281,7 @@ fn decodeRequest(s: bytes, at: time.Time) -> Message:
     return withBody(decodeRequestStart(s, at), s)
 
 fn asksToWait(line: bytes) -> bool:
-    return isNamed(line, "expect") and strings.equalFold(value(line, "expect"), "100-continue")
+    return isNamed(line, "expect") and value(line, "expect").isSameIgnoringAsciiCase("100-continue")
 
 # Whether s is the head of a request that waits for a word before it
 # sends its body. The server then says continueReply.
@@ -298,8 +297,8 @@ pub const continueReply = "HTTP/1.1 100 Continue\r\n\r\n"
 pub type Login(user: bytes, password: bytes)
 
 fn isOwn(origin: bytes, host: Option[bytes]) -> bool:
-    parts = strings.cut(origin, "://")
-    return parts is Some and host is Some and strings.equalFold(parts.value.after, host.value)
+    parts = origin.cut("://")
+    return parts is Some and host is Some and parts.value.after.isSameIgnoringAsciiCase(host.value)
 
 # What a status means, in words.
 fn statusText(status: int) -> string:
@@ -389,7 +388,7 @@ pub law dateIsPlain(t: time.Time):
 # another.
 fn isAllowedHeader(h: header.Header) -> bool:
     return header.isName(h.name) and header.isText(h.value)
-        and not any(strings.equalFold(h.name, own) for own in ["host", "connection", "content-length", "transfer-encoding"])
+        and not any(h.name.isSameIgnoringAsciiCase(own) for own in ["host", "connection", "content-length", "transfer-encoding"])
 
 fn hasNoBody(status: int) -> bool:
     return status < 200 or status == 204 or status == 304
@@ -589,7 +588,7 @@ fn serveSecureAt[H: Handler](address: bytes, by: tls.Config, h: H) -> Result[Voi
 
 # The value of a cookie may come in parts.
 fn cookiesIn(hs: List[header.Header]) -> bytes:
-    return strings.join([h.value for h in hs if h.name == "cookie"], "; ")
+    return bytes.join([h.value for h in hs if h.name == "cookie"], "; ")
 
 fn lineOf(h: header.Header) -> bytes:
     return h.name.bytes + ": " + h.value + "\r"
@@ -600,7 +599,7 @@ fn encodeHead(hs: List[header.Header]) -> bytes:
     others = [lineOf(h) for h in hs[4:] if h.name != "cookie"]
     host = [lineOf(header.Header("host", hs[2].value))] if hs[2].value != "" and not any(h.name == "host" for h in hs[4:]) else []
     cookies = [lineOf(header.Header("cookie", cookiesIn(hs[4:])))] if any(h.name == "cookie" for h in hs[4:]) else []
-    return strings.join(host + others + cookies, "\n")
+    return bytes.join(host + others + cookies, "\n")
 
 # The same request as one that came in lines. at is when it came.
 fn requestFromHeaders(hs: List[header.Header], head: bytes, body: bytes, at: time.Time) -> Request:
@@ -609,7 +608,7 @@ fn requestFromHeaders(hs: List[header.Header], head: bytes, body: bytes, at: tim
 
 # These say something about a single connection, for which HTTP/2 has other ways.
 fn isAboutConnection(name: bytes) -> bool:
-    return any(strings.equalFold(name, own) for own in ["keep-alive", "proxy-connection", "upgrade", "te"])
+    return any(name.isSameIgnoringAsciiCase(own) for own in ["keep-alive", "proxy-connection", "upgrade", "te"])
 
 pub law fieldsAreRequest(c: Call):
     require c.isValid()
@@ -658,7 +657,7 @@ pub type Call(method: string, host: string, target: string, headers: List[header
     fn toHeaders(self, scheme: string) -> List[header.Header]:
         first = [header.Header(":method", self.method), header.Header(":scheme", scheme), header.Header(":authority", self.host), header.Header(":path", self.target)]
         size = [header.Header("content-length", strconv.intText(len(self.body)))] if self.body != "" or self.method == "POST" or self.method == "PUT" or self.method == "PATCH" else []
-        return first + size + [header.Header(h.name.toLower(), h.value) for h in self.headers if not isAboutConnection(h.name)]
+        return first + size + [header.Header(h.name.toLowerAscii(), h.value) for h in self.headers if not isAboutConnection(h.name)]
 
     # Whether nothing in a call could end a line or a word too early.
     fn isValid(self) -> bool:
@@ -683,7 +682,7 @@ pub type Reply(status: int, headers: List[header.Header], body: bytes):
     fn decompress(self, most: int) -> Result[Reply, errors.Problem]:
         require 0 <= most < 0x1000000000000 and len(self.body) < 0x1000000000000
         coding = header.get(self.headers, "content-encoding")
-        if coding is None or not strings.equalFold(coding.value, "gzip") or self.body == "":
+        if coding is None or not coding.value.isSameIgnoringAsciiCase("gzip") or self.body == "":
             return Ok(self)
         match gzip.decompress(self.body, most):
             case Ok(body):
@@ -709,7 +708,7 @@ fn bodyAfter(method: bytes, status: int, lines: List[bytes]) -> bodies.Stage:
         return bodies.Over
     codings = values(lines, "transfer-encoding")
     if len(codings) > 0:
-        return bodies.chunked() if len(codings) == 1 and strings.equalFold(codings[0], "chunked") else bodies.Wrong
+        return bodies.chunked() if len(codings) == 1 and codings[0].isSameIgnoringAsciiCase("chunked") else bodies.Wrong
     lengths = values(lines, "content-length")
     if len(lengths) == 0:
         return bodies.Endless
@@ -731,7 +730,7 @@ fn decodeReplyStart(method: bytes, s: bytes) -> r: ReplyStart:
     if head is None:
         return Unfinished if len(s) < replyLimit else NoReply
     end = head.value
-    lines = strings.split(s[:end - 3], '\n')
+    lines = s[:end - 3].split('\n')
     if not isStatus(lines[0]) or not all(isHeader(line) for line in lines[1:]):
         return NoReply
     status = strconv.number(lines[0][9:12])
@@ -741,7 +740,7 @@ fn decodeReplyStart(method: bytes, s: bytes) -> r: ReplyStart:
     if body is bodies.Wrong:
         return NoReply
     keep = lines[0][:9] == "HTTP/1.1 " and status != 101 and body is not bodies.Endless
-        and not any(strings.equalFold(v, "close") for v in values(lines[1:], "connection"))
+        and not any(v.isSameIgnoringAsciiCase("close") for v in values(lines[1:], "connection"))
     return Begun(status, [headerIn(line) for line in lines[1:]], end, body, keep)
 
 fn later(r: ReplyStart, by: int) -> ReplyStart:
@@ -799,7 +798,7 @@ fn isTrusted(a: url.Url, b: url.Url) -> bool:
     return a.host == b.host and a.port == b.port and (a.scheme == b.scheme or b.scheme == "https")
 
 fn isOneOf(h: header.Header, names: List[bytes]) -> bool:
-    return any(strings.equalFold(h.name, name) for name in names)
+    return any(h.name.bytes.isSameIgnoringAsciiCase(name) for name in names)
 
 pub law nextIsReady(e: ClientRequest, r: Reply, then: ClientRequest):
     require e.isValid() and e.followReply(r) == Some(then)
@@ -819,13 +818,13 @@ fn findProxy(http: bytes, https: bytes, none: bytes, to: url.Url) -> Option[url.
     literal = ip.parse(bareHost(to.host))
     if named == "" or to.host == "localhost" or literal is Some and ip.isLoopback(literal.value):
         return None
-    if any(isExempt(strings.toLower(strings.trim(part, " \t")), to) for part in strings.split(none, ',')):
+    if any(isExempt(part.trim(" \t").toLowerAscii(), to) for part in none.split(',')):
         return None
-    server = try url.parse(named if strings.contains(named, "://") else "http://" + named)
+    server = try url.parse(named if named.contains("://") else "http://" + named)
     return Some(server) if server.scheme in ["http", "https", "socks5"] else None
 
 fn bareHost(host: bytes) -> bytes:
-    return strings.trimSuffix(strings.trimPrefix(host, "["), "]")
+    return host.trimPrefix("[").trimSuffix("]")
 
 fn effectivePort(u: url.Url) -> int:
     return u.port.value if u.port is Some else 443 if u.scheme == "https" else 1080 if u.scheme == "socks5" else 80
@@ -837,21 +836,21 @@ fn isExempt(part: bytes, to: url.Url) -> bool:
         return part == "*"
     host = bareHost(to.host)
     literal = ip.parse(host)
-    slash = strings.cut(part, "/")
+    slash = part.cut("/")
     if slash is Some:
         net = ip.parse(slash.value.before)
         return net is Some and literal is Some and len(net.value) == len(literal.value) and strconv.isNumber(slash.value.after)
             and strconv.number(slash.value.after) <= 8 * len(net.value) and ip.isInNetwork(literal.value, net.value, strconv.number(slash.value.after))
     if ip.parse(bareHost(part)) is Some:
         return literal == ip.parse(bareHost(part))
-    colon = strings.lastIndex(part, ":")
+    colon = part.findLast(":")
     name = part[:colon.value] if colon is Some else part
     if colon is Some and (strconv.isNumber(part[colon.value + 1:]) implies strconv.number(part[colon.value + 1:]) != effectivePort(to)):
         return false
     if literal is Some:
         return ip.parse(bareHost(name)) == literal
-    below = strings.trimPrefix(strings.trimPrefix(name, "*"), ".")
-    return below != "" and (strings.hasSuffix(host, "." + below) or host == below and below == name)
+    below = name.trimPrefix("*").trimPrefix(".")
+    return below != "" and (host.endsWith("." + below) or host == below and below == name)
 
 # What shows a proxy who asks.
 fn authority(user: bytes) -> List[header.Header]:
@@ -977,7 +976,7 @@ fn cookiesOf(t: Trip) -> bytes:
 
 # The values of the headers Set-Cookie.
 pub fn cookieLines(headers: List[header.Header]) -> List[bytes]:
-    return [h.value for h in headers if strings.equalFold(h.name, "set-cookie")]
+    return [h.value for h in headers if h.name.isSameIgnoringAsciiCase("set-cookie")]
 
 # What a jar has after a reply from to with these headers.
 pub fn withCookies(jar: cookie.Jar, to: url.Url, headers: List[header.Header], at: time.Time) -> cookie.Jar:

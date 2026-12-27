@@ -90,7 +90,7 @@ fn work(n: int) -> int:
     mut out: List[Door] = []
     for i in range(6):
         out.push(Door.new(i))
-    out.cut(5)
+    out.truncate(5)
     _ = out.pop()
     out.clear()
     out.push(Door.new(20))

@@ -312,7 +312,7 @@ impl clear(mut xs: view List[int]):
     a.push(3)
     return v[0]`, "ended-view", ""},
 		{"cut beyond the end", `fn f(mut xs: List[int]):
-    xs.cut(len(xs) + 1)`, "unproved", "more elements than there are"},
+    xs.truncate(len(xs) + 1)`, "unproved", "more elements than there are"},
 		{"view of a local", `fn f() -> view List[int]:
     a = [1, 2]
     return a[0:1]`, "ended-view", ""},

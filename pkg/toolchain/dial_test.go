@@ -102,10 +102,9 @@ impl f(port: int, ms: int, web: int) -> int:
 func TestDialsFromAnAddress(t *testing.T) {
 	t.Parallel()
 	exe := program(t, `use std::net
-use std::strings
 use std::time
 impl f(s: bytes) -> bytes:
-    lines = strings.split(s, '\n')
+    lines = s.split('\n')
     if len(lines) != 2:
         return "?"
     match net.connectFrom(lines[0], lines[1], 5 * time.second):

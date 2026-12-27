@@ -9,8 +9,8 @@ func TestRenewed(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string][2]string{
 		"use lines": {
-			"use std.strings  # not std.maps\nuse std . html.template as pages\nuse toml\n",
-			"use std::strings  # not std.maps\nuse std :: html::template as pages\nuse toml\n",
+			"use std.errors  # not std.maps\nuse std . html.template as pages\nuse toml\n",
+			"use std::errors  # not std.maps\nuse std :: html::template as pages\nuse toml\n",
 		},
 		"types": {
 			"fn f(xs: List[Bytes],  x: float) -> view Bytes:\n    return g(float.trunc(x), float(3), Map[Bytes, float].new())\n",
@@ -29,12 +29,16 @@ func TestRenewed(t *testing.T) {
 			"use std::map as tables\nuse std::set as sets\nuse my::set\nx = Map[int, Set[int]].new() + set.Set.new() + tables.found\n",
 		},
 		"what only looks like it": {
-			"# a float\nx = \"Bytes\" + s.floatOf + strings.trim(floats) + a.map.Map + map.Mapped\nused.a.b\n",
-			"# a float\nx = \"Bytes\" + s.floatOf + strings.trim(floats) + a.map.Map + map.Mapped\nused.a.b\n",
+			"# a float\nx = \"Bytes\" + s.floatOf + errors.trim(floats) + a.map.Map + map.Mapped\nused.a.b\n",
+			"# a float\nx = \"Bytes\" + s.floatOf + errors.trim(floats) + a.map.Map + map.Mapped\nused.a.b\n",
 		},
 		"methods of lists": {
 			"use std::cmp\nuse std::slices  # for lists\n\nimpl f(mut xs: List[int]):\n    slices.sort(mut xs)\n    ys = slices.map[int, int](a + b, fn(x) = slices.max([x, 1]))\n    if slices.contains(f(xs, 1), y) and slices.count(-x, 2) == slices.min(\n        xs):\n        slices.sortHas(xs, y)\n    z = f\"{slices.index(xs.ys, ',')}\"\n",
 			"use std::cmp\n\nimpl f(mut xs: List[int]):\n    xs.sort()\n    ys = (a + b).map[int, int](fn(x) = [x, 1].max())\n    if (y in f(xs, 1)) and (-x).count(2) == xs.min():\n        List.sortHas(xs, y)\n    z = f\"{xs.ys.index(',')}\"\n",
+		},
+		"methods of bytes": {
+			"use std::strings\n\nimpl f(s: bytes) -> bytes:\n    if strings.hasPrefix(s, \"a\") or strings.isSpace(s[0]):\n        return strings.trimSpace(self.bytes)\n    strings.indexAt(s, \"b\")\n    return strings.join(strings.split(s[1:], ','), \";\")\n",
+			"\nimpl f(s: bytes) -> bytes:\n    if s.startsWith(\"a\") or bytes.isSpace(s[0]):\n        return self.bytes.trim()\n    bytes.findAt(s, \"b\")\n    return bytes.join(s[1:].split(','), \";\")\n",
 		},
 		"another module of that name": {
 			"use my::slices\nx = slices.sort(xs) + a.slices.sort(xs)\n",
@@ -62,23 +66,23 @@ func TestRenewed(t *testing.T) {
 func TestOldFormsAreRefused(t *testing.T) {
 	t.Parallel()
 	for src, want := range map[string]string{
-		"use std.strings\n":                                            "write use std::strings; saru fmt",
-		"use std.html.template as pages\n":                             "write use std::html::template as pages; saru fmt",
-		"use std::container::set\n":                                    "the module std::container::set is std::set now; saru fmt",
-		"use std::net.http\n":                                          "write use std::net::http; saru fmt",
-		"fn f(x: float) -> int:\n    return 1\n":                       `found "float"; write f64`,
-		"fn f(x: Bytes) -> int:\n    return 1\n":                       `found "Bytes"; write bytes`,
-		"fn f(x: int) -> f64:\n    return float(x)\n":                  `found "float"; write f64`,
-		"fn f(x: f64) -> int:\n    return float.trunc(x)\n":            `found "float"; write f64`,
-		"type A = Bytes\n":                                             `found "Bytes"; write bytes`,
-		"fn float.f(x: int) -> int:\n    return 1\n":                   `found "float"; write f64`,
-		"impl Bytes implements A:\n    pass\n":                         `found "Bytes"; write bytes`,
-		"fn f(s: bytes) -> bytes:\n    return strings::trim(s)\n":      "write strings.trim; :: stands in use lines alone",
-		"fn f(s: bytes) -> bytes:\n    return std::strings::trim(s)\n": "write strings.trim below a line use std::strings; ::",
-		"fn f(s: std::net::url::URL) -> int:\n    return 1\n":          "write url.URL below a line use std::net::url; ::",
-		"fn f(bytes: int) -> int:\n    return 1\n":                     `found "bytes"; it is a type, so nothing else can have this name`,
-		"fn f(char: int) -> int:\n    return 1\n":                      `found "char"; it is a type, so nothing else can have this name`,
-		"fn f(x: int) -> int:\n    return f32(x)\n":                    `found "f32"; this word is for a type that a later version has`,
+		"use std.errors\n":                                            "write use std::errors; saru fmt",
+		"use std.html.template as pages\n":                            "write use std::html::template as pages; saru fmt",
+		"use std::container::set\n":                                   "the module std::container::set is std::set now; saru fmt",
+		"use std::net.http\n":                                         "write use std::net::http; saru fmt",
+		"fn f(x: float) -> int:\n    return 1\n":                      `found "float"; write f64`,
+		"fn f(x: Bytes) -> int:\n    return 1\n":                      `found "Bytes"; write bytes`,
+		"fn f(x: int) -> f64:\n    return float(x)\n":                 `found "float"; write f64`,
+		"fn f(x: f64) -> int:\n    return float.trunc(x)\n":           `found "float"; write f64`,
+		"type A = Bytes\n":                                            `found "Bytes"; write bytes`,
+		"fn float.f(x: int) -> int:\n    return 1\n":                  `found "float"; write f64`,
+		"impl Bytes implements A:\n    pass\n":                        `found "Bytes"; write bytes`,
+		"fn f(s: bytes) -> bytes:\n    return errors::trim(s)\n":      "write errors.trim; :: stands in use lines alone",
+		"fn f(s: bytes) -> bytes:\n    return std::errors::trim(s)\n": "write errors.trim below a line use std::errors; ::",
+		"fn f(s: std::net::url::URL) -> int:\n    return 1\n":         "write url.URL below a line use std::net::url; ::",
+		"fn f(bytes: int) -> int:\n    return 1\n":                    `found "bytes"; it is a type, so nothing else can have this name`,
+		"fn f(char: int) -> int:\n    return 1\n":                     `found "char"; it is a type, so nothing else can have this name`,
+		"fn f(x: int) -> int:\n    return f32(x)\n":                   `found "f32"; this word is for a type that a later version has`,
 	} {
 		file := "spec.sa"
 		if strings.HasPrefix(src, "impl") {

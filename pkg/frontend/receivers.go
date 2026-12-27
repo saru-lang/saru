@@ -67,8 +67,18 @@ func (c *checker) typeAhead(m *module, in receivers, e *core.Expr) receiver {
 	switch e.Kind {
 	case core.Var:
 		return in[e.Name]
+	case core.SliceOf, core.ListOf, core.Each:
+		return receiver{m, anyList}
+	case core.Add:
+		return c.typeAhead(m, in, e.Args[0])
+	case core.Cond:
+		return c.typeAhead(m, in, e.Args[1])
 	case core.Field:
-		of := c.simple(c.typeAhead(m, in, e.Args[0]))
+		t := c.typeAhead(m, in, e.Args[0])
+		if isString(t.typ) && e.Name == "bytes" {
+			return receiver{m, anyList}
+		}
+		of := c.simple(t)
 		if of == nil || of.logic == nil || len(of.params) > 0 || len(of.logic.Logic) != 1 {
 			return receiver{}
 		}
@@ -81,6 +91,9 @@ func (c *checker) typeAhead(m *module, in receivers, e *core.Expr) receiver {
 			return c.resultOf(m.full(e.Name))
 		}
 	case core.Method:
+		if d := c.homeAhead(c.typeAhead(m, in, e.Args[0]).typ, e.Name); d != nil {
+			return receiver{m, d.Result}
+		}
 		if of := c.simple(c.typeAhead(m, in, e.Args[0])); of != nil {
 			return c.resultOf(of.name + "." + e.Name)
 		}
@@ -94,4 +107,27 @@ func (c *checker) resultOf(full string) receiver {
 		return receiver{f.mod, f.Result}
 	}
 	return receiver{}
+}
+
+// anyList stands for a list of which the elements do not matter here.
+var anyList = &core.Type{Kind: core.List, Elem: &core.Type{Kind: core.Int, Octet: true}}
+
+// homeAhead finds what promises know of a method that a list or a string has.
+func (c *checker) homeAhead(t *core.Type, name string) *core.Def {
+	word := ""
+	switch {
+	case t == nil:
+	case isString(t):
+		word = stringType + "." + name
+	case t.IsSeq():
+		for _, of := range []string{bytesWord, listWord} {
+			if m, o := c.atHomeOf(of, name); o != nil && word == "" {
+				word = m.full(name)
+			}
+		}
+	}
+	if d := c.defs[word]; d != nil {
+		return d.Def
+	}
+	return nil
 }

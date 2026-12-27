@@ -4,7 +4,6 @@ use std::internal::bodies
 use std::net::header
 use std::net::url
 use std::strconv
-use std::strings
 
 impl values(lines: List[bytes], name: bytes) -> List[bytes]:
     mut out: List[bytes] = []
@@ -18,10 +17,10 @@ pub impl isAllowedHeader(h: header.Header) -> bool:
     if not header.isName(h.name) or not header.isText(h.value):
         return false
     return not (
-        strings.equalFold(h.name, "host")
-            or strings.equalFold(h.name, "connection")
-            or strings.equalFold(h.name, "content-length")
-            or strings.equalFold(h.name, "transfer-encoding")
+        h.name.isSameIgnoringAsciiCase("host")
+            or h.name.isSameIgnoringAsciiCase("connection")
+            or h.name.isSameIgnoringAsciiCase("content-length")
+            or h.name.isSameIgnoringAsciiCase("transfer-encoding")
     )
 
 pub impl hasNoBody(status: int) -> bool
@@ -42,12 +41,12 @@ pub impl decodeReplyStart(method: bytes, s: bytes) -> ReplyStart:
             return Unfinished
         return NoReply
     end = head.value
-    parts = strings.split(s[:end - 3], '\n')
+    parts = s[:end - 3].split('\n')
     mut lines: List[bytes] = []
     for i, part in parts:
         invariant lines == [parts[k] for k in range(i)]
         lines.push(part.clone())
-    assert lines == strings.split(s[:end - 3], '\n')
+    assert lines == s[:end - 3].split('\n')
     if not isStatus(lines[0]):
         return NoReply
     for i in range(1, len(lines)):
@@ -81,8 +80,8 @@ pub impl decodeReplyStart(method: bytes, s: bytes) -> ReplyStart:
     conns = values(lines[1:], "connection")
     mut closes = false
     for i, conn in conns:
-        invariant closes == any(strings.equalFold(v, "close") for v in conns[:i])
-        if strings.equalFold(conn, "close"):
+        invariant closes == any(v.isSameIgnoringAsciiCase("close") for v in conns[:i])
+        if conn.isSameIgnoringAsciiCase("close"):
             closes = true
     assert conns[:len(conns)] == conns
     keep = lines[0][:9] == "HTTP/1.1 "
@@ -108,7 +107,7 @@ impl bodyAfter(method: bytes, status: int, lines: List[bytes]) -> bodies.Stage:
         return bodies.Over
     codings = values(lines, "transfer-encoding")
     if len(codings) > 0:
-        if len(codings) == 1 and strings.equalFold(codings[0], "chunked"):
+        if len(codings) == 1 and codings[0].isSameIgnoringAsciiCase("chunked"):
             return bodies.chunked()
         return bodies.Wrong
     lengths = values(lines, "content-length")
@@ -229,10 +228,10 @@ proof callsAreSound(e: ClientRequest, cookies: bytes):
     assert all(isAllowedHeader(h) for h in e.headers)
     if cookies != "":
         assert header.isName("Cookie") and header.isText(cookies)
-        assert not strings.equalFold("Cookie", "host")
-            and not strings.equalFold("Cookie", "connection")
-        assert not strings.equalFold("Cookie", "content-length")
-            and not strings.equalFold("Cookie", "transfer-encoding")
+        assert not "Cookie".bytes.isSameIgnoringAsciiCase("host")
+            and not "Cookie".bytes.isSameIgnoringAsciiCase("connection")
+        assert not "Cookie".bytes.isSameIgnoringAsciiCase("content-length")
+            and not "Cookie".bytes.isSameIgnoringAsciiCase("transfer-encoding")
         assert isAllowedHeader(header.Header("Cookie", cookies))
         freeAppended(e.headers, header.Header("Cookie", cookies))
         assert all(isAllowedHeader(h) for h in e.headers + [header.Header("Cookie", cookies)])
@@ -375,8 +374,8 @@ lemma otherFree(hs: List[header.Header], n: int):
 impl isOneOf(h: header.Header, names: List[bytes]) -> bool:
     mut found = false
     for i, x in names:
-        invariant found == any(strings.equalFold(h.name, names[j]) for j in range(i))
-        if strings.equalFold(h.name, x):
+        invariant found == any(h.name.bytes.isSameIgnoringAsciiCase(names[j]) for j in range(i))
+        if h.name.bytes.isSameIgnoringAsciiCase(x):
             found = true
     return found
 
@@ -399,10 +398,10 @@ proof errandIsReady(method: string, address: bytes, kind: string, body: bytes, e
                 url.partsAreClean(address, to)
                 if kind != "":
                     assert header.isName("Content-Type") and header.isText(kind)
-                    assert not strings.equalFold("Content-Type", "host")
-                        and not strings.equalFold("Content-Type", "connection")
-                    assert not strings.equalFold("Content-Type", "content-length")
-                    assert not strings.equalFold("Content-Type", "transfer-encoding")
+                    assert not "Content-Type".bytes.isSameIgnoringAsciiCase("host")
+                        and not "Content-Type".bytes.isSameIgnoringAsciiCase("connection")
+                    assert not "Content-Type".bytes.isSameIgnoringAsciiCase("content-length")
+                    assert not "Content-Type".bytes.isSameIgnoringAsciiCase("transfer-encoding")
                     assert isAllowedHeader(header.Header("Content-Type", kind))
                     assert all(isAllowedHeader(h) for h in [header.Header("Content-Type", kind)])
                     assert newClientRequest(method, address, kind, body)
@@ -488,14 +487,14 @@ impl Call:
         mut rest: List[header.Header] = []
         for i, field in self.headers:
             invariant rest == [
-                header.Header(h.name.toLower(), h.value)
+                header.Header(h.name.toLowerAscii(), h.value)
                 for h in self.headers[:i]
                 if not isAboutConnection(h.name)
             ]
             if not isAboutConnection(field.name):
-                rest.push(header.Header(field.name.toLower(), field.value.clone()))
+                rest.push(header.Header(field.name.toLowerAscii(), field.value.clone()))
         assert rest == [
-            header.Header(h.name.toLower(), h.value)
+            header.Header(h.name.toLowerAscii(), h.value)
             for h in self.headers
             if not isAboutConnection(h.name)
         ]
@@ -616,7 +615,7 @@ impl ClientRequest:
 impl Reply:
     pub impl decompress(self, most: int) -> Result[Reply, errors.Problem]:
         coding = header.get(self.headers, "content-encoding")
-        if coding is None or not strings.equalFold(coding.value, "gzip") or self.body == "":
+        if coding is None or not coding.value.isSameIgnoringAsciiCase("gzip") or self.body == "":
             return Ok(self.clone())
         match gzip.decompress(self.body, most):
             case Ok(body):
