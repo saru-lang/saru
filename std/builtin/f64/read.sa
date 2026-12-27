@@ -1,0 +1,281 @@
+use std::math::big
+use std::math::bits
+
+const farPower = 100000000000000000
+
+pub impl parse(s: bytes) -> Result[f64, int.Problem]:
+    if not canParse(s):
+        return Err(int.NotNumber)
+    isBelow = len(s) > 0 and s[0] == '-'
+    plain = s[1:] if isBelow or len(s) > 0 and s[0] == '+' else s[0:]
+    proof:
+        assert plain == withoutSign(s)
+    sign: u64 = negative if isBelow else 0
+    if namesInfinity(plain):
+        return Ok(f64.ofBits(infinite + sign))
+    if namesNan(plain):
+        return Ok(f64.ofBits(0x7ff8000000000001))
+    proof:
+        plainIsDecimal(s)
+    size = sizeOf(plain)
+    if size == infinite:
+        return Err(int.TooLarge)
+    return Ok(f64.ofBits(size + sign))
+
+lemma plainIsDecimal(s: bytes):
+    require isDecimal(s)
+    ensure withoutSign(withoutSign(s)) == withoutSign(s) and isDecimal(withoutSign(s))
+    plain = withoutSign(s)
+    if len(plain) > 0 and plain[0] in "+-":
+        assert digitsEnd(plain, 0) == 0
+        assert not canParse(s)
+
+impl partEnd(plain: bytes, whole: int) -> int:
+    if whole < len(plain) and plain[whole] == '.':
+        return digitsEnd(plain, whole + 1)
+    return whole
+
+fn sizeOf(plain: bytes) -> u64:
+    require canParse(plain) and isDecimal(plain) and withoutSign(plain) == plain
+    ensure result == nearestTo(decimalOf(plain)) and result <= infinite
+    whole = digitsEnd(plain, 0)
+    part = partEnd(plain, whole)
+    places = part - whole - 1 if part > whole else 0
+    written = readPower(plain[part + 1:]) if part < len(plain) else 0
+    power = written - places
+    proof:
+        digits = writtenDigits(plain, whole, part)
+        truePower = decimalOf(plain).power
+        digitsAreWritten(plain, whole, part)
+        digitsAreBounded(digits, len(digits))
+        tensGrow(len(digits), len(plain))
+    read = readDigits(plain, whole, part)
+    match read:
+        case Some(n):
+            if n == 0:
+                proof:
+                    nothingIsNear(truePower)
+                return 0
+        case None:
+            pass
+    if power > 400:
+        proof:
+            isFarAbove(decimalOf(plain))
+        return infinite
+    if power < -len(plain) - 400:
+        proof:
+            isFarBelow(decimalOf(plain), len(plain))
+        return 0
+    assert power == truePower
+    match read:
+        case Some(n):
+            return sizeOfDigits(n, power)
+        case None:
+            return sizeOfNumber(readLong(plain, whole, part), power)
+
+fn readPower(s: bytes) -> int:
+    require isExponent(s)
+    ensure result == powerOf(s) or farPower <= result <= powerOf(s) or powerOf(s) <= result <= -farPower
+    ensure -10 * farPower <= result <= 10 * farPower
+    isBelow = s[0] == '-'
+    plain = s[1:] if isBelow or s[0] == '+' else s[0:]
+    proof:
+        assert plain == withoutSign(s)
+        digitsAreDigitsUntil(plain, 0)
+        assert all(bytes.isDigit(c) for c in plain)
+    mut n = 0
+    for i, c in plain:
+        invariant 0 <= n < 10 * farPower
+        invariant n == int.numberFirst(plain, i) or farPower <= n <= int.numberFirst(plain, i)
+        if n < farPower:
+            n = n * 10 + (c - '0')
+    return -n if isBelow else n
+
+fn readDigits(plain: bytes, whole: int, part: int) -> Option[int]:
+    require 0 <= whole <= part and whole <= len(plain) and (part == whole or part <= len(plain))
+    require all(bytes.isDigit(c) for c in writtenDigits(plain, whole, part))
+    ensure result is None
+        or 0 <= result.value
+            and result.value
+                == int.numberFirst(writtenDigits(plain, whole, part), len(writtenDigits(plain, whole, part)))
+    ensure result is Some
+        or 0 < int.numberFirst(writtenDigits(plain, whole, part), len(writtenDigits(plain, whole, part)))
+    proof:
+        digits = writtenDigits(plain, whole, part)
+    mut n = 0
+    for i in range(whole):
+        invariant 0 <= n and n == int.numberFirst(digits, i)
+        if n > 900000000000000000:
+            proof:
+                numberGrows(digits, i, len(digits))
+            return None
+        proof:
+            assert digits[i] == plain[i]
+        n = n * 10 + (plain[i] - '0')
+    for i in range(whole + 1, part):
+        invariant 0 <= n and n == int.numberFirst(digits, i - 1)
+        if n > 900000000000000000:
+            proof:
+                numberGrows(digits, i - 1, len(digits))
+            return None
+        proof:
+            assert digits[i - 1] == plain[i]
+        n = n * 10 + (plain[i] - '0')
+    return Some(n)
+
+fn readLong(plain: bytes, whole: int, part: int) -> big.Int:
+    require 0 <= whole <= part and whole <= len(plain) and (part == whole or part <= len(plain))
+    require all(bytes.isDigit(c) for c in writtenDigits(plain, whole, part))
+    require len(writtenDigits(plain, whole, part)) > 0
+    ensure result
+        == int.numberFirst(writtenDigits(plain, whole, part), len(writtenDigits(plain, whole, part)))
+    mut digits: bytes = []
+    digits.append(plain[:whole])
+    if part > whole:
+        digits.append(plain[whole + 1:part])
+    proof:
+        assert digits == writtenDigits(plain, whole, part)
+        bigReadsDigits(digits, len(digits))
+        assert digits[:1][0] == digits[0]
+    match big.parse(digits, 10):
+        case Some(n):
+            return n
+        case None:
+            return big.Int.from(0)
+
+fn sizeOfDigits(digits: int, power: int) -> u64:
+    require 0 <= digits and -0x4000000000000000 <= power
+    ensure result == nearestTo(Decimal(digits, power)) and result <= infinite
+    if -19 <= power < 0:
+        bottom = tenTo(-power)
+        proof:
+            assert nearestTo(Decimal(digits, power)) == big.nearestBits(digits, bottom)
+        return f64.bits(big.nearestFloat(digits, bottom))
+    if 0 <= power <= 18:
+        ten = tenTo(power)
+        if digits <= 0x7fffffffffffffff // ten:
+            proof:
+                assert nearestTo(Decimal(digits, power)) == big.nearestBits(digits * ten, 1)
+            return f64.bits(big.nearestFloat(digits * ten, 1))
+    return sizeOfNumber(big.Int.from(digits), power)
+
+fn sizeOfNumber(digits: big.Int, power: int) -> u64:
+    require 0 <= digits and -0x4000000000000000 <= power
+    ensure result == nearestTo(Decimal(digits, power)) and result <= infinite
+    ten = big.Int.from(10)
+    if power < 0:
+        return f64.bits(digits.nearestFloat(big.power(ten, -power)))
+    return f64.bits((digits * big.power(ten, power)).nearestFloat(big.Int.from(1)))
+
+fn tenTo(power: int) -> u64:
+    require 0 <= power < 20
+    ensure result == big.raised(10, power)
+    powers = tens()
+    proof:
+        tensAreRaised(powers, power)
+    return powers[power]
+
+fn tens() -> view List[u64]:
+    ensure len(result) == 20 and result[0] == 1 and all(result[i] == 10 * result[i - 1] for i in range(1, 20))
+    return [
+        1, 10, 100, 1000,
+        10000, 100000, 1000000, 10000000,
+        100000000, 1000000000, 10000000000, 100000000000,
+        1000000000000, 10000000000000, 100000000000000, 1000000000000000,
+        10000000000000000, 100000000000000000, 1000000000000000000, 10000000000000000000
+    ]
+
+lemma tensAreRaised(powers: List[u64], n: int):
+    require len(powers) == 20 and powers[0] == 1
+    require all(powers[i] == 10 * powers[i - 1] for i in range(1, 20)) and 0 <= n < 20
+    ensure powers[n] == big.raised(10, n)
+    decreases n
+    if n > 0:
+        tensAreRaised(powers, n - 1)
+
+lemma digitsAreDigitsUntil(s: bytes, i: int):
+    require 0 <= i
+    ensure all(bytes.isDigit(s[k]) for k in range(i, digitsEnd(s, i)))
+    decreases len(s) - i
+    if i < len(s) and bytes.isDigit(s[i]):
+        digitsAreDigitsUntil(s, i + 1)
+
+lemma digitsAreWritten(plain: bytes, whole: int, part: int):
+    require whole == digitsEnd(plain, 0) and part == partEnd(plain, whole)
+    ensure all(bytes.isDigit(c) for c in writtenDigits(plain, whole, part))
+    ensure len(writtenDigits(plain, whole, part)) <= len(plain)
+    digitsAreDigitsUntil(plain, 0)
+    digitsAreDigitsUntil(plain, whole + 1)
+
+lemma digitsAreBounded(s: bytes, n: int):
+    require 0 <= n <= len(s) and all(bytes.isDigit(c) for c in s)
+    ensure 0 <= int.numberFirst(s, n) < big.raised(10, n)
+    decreases n
+    if n > 0:
+        digitsAreBounded(s, n - 1)
+        assert bytes.isDigit(s[n - 1])
+
+lemma numberGrows(s: bytes, first: int, n: int):
+    require 0 <= first <= n <= len(s) and all(bytes.isDigit(c) for c in s)
+    ensure 0 <= int.numberFirst(s, first) <= int.numberFirst(s, n)
+    decreases n
+    if first < n:
+        numberGrows(s, first, n - 1)
+        assert bytes.isDigit(s[n - 1])
+    else:
+        digitsAreBounded(s, n)
+
+lemma tensGrow(a: int, b: int):
+    require 0 <= a <= b
+    ensure big.raised(10, a) <= big.raised(10, b)
+    tensMultiply(a, b - a)
+    assert big.raised(10, a) * (big.raised(10, b - a) - 1) >= 0
+
+lemma bigReadsDigits(s: bytes, n: int):
+    require 0 < n <= len(s) and all(bytes.isDigit(c) for c in s)
+    ensure big.numberFrom(s, 10, n) == Some(int.numberFirst(s, n))
+    decreases n
+    assert bytes.isDigit(s[n - 1])
+    if n > 1:
+        bigReadsDigits(s, n - 1)
+
+lemma nothingIsNear(power: int):
+    ensure nearestTo(Decimal(0, power)) == 0
+    pass
+
+lemma tenIsLarge(n: int):
+    require 0 <= n
+    ensure big.raised(10, n) >= 1 << 3 * n
+    decreases n
+    if n > 0:
+        tenIsLarge(n - 1)
+        bits.twoAdds(3, 3 * (n - 1))
+        assert bits.two(3) == 8
+
+lemma tensMultiply(a: int, b: int):
+    require 0 <= a and 0 <= b
+    ensure big.raised(10, a + b) == big.raised(10, a) * big.raised(10, b)
+    decreases a
+    if a > 0:
+        tensMultiply(a - 1, b)
+
+lemma isFarAbove(decimal: Decimal):
+    require 0 < decimal.digits and 400 <= decimal.power
+    ensure nearestTo(decimal) == infinite
+    ten = big.raised(10, decimal.power)
+    tenIsLarge(decimal.power)
+    bits.twoGrows(1024, 3 * decimal.power)
+    assert (decimal.digits - 1) * ten >= 0
+    big.nearestIsBeyond(decimal.digits * ten, 1)
+
+lemma isFarBelow(decimal: Decimal, size: int):
+    require 0 <= size and 0 <= decimal.digits < big.raised(10, size) and decimal.power <= -size - 400
+    ensure nearestTo(decimal) == 0
+    rest = -decimal.power - size
+    tensMultiply(size, rest)
+    tenIsLarge(rest)
+    bits.twoGrows(1075, 3 * rest)
+    least = big.raised(10, rest)
+    assert (big.raised(10, size) - decimal.digits) * least >= 0
+    assert decimal.digits * (least - bits.two(1075)) >= 0
+    big.nearestIsNothing(decimal.digits, big.raised(10, -decimal.power))

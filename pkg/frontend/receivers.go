@@ -41,8 +41,67 @@ func (s receivers) within(c *checker, m *module, e *core.Expr, i int) receivers 
 	in := s.without(e.Name)
 	if e.Kind == core.LetIn && e.Index == 0 {
 		in[e.Name] = c.typeAhead(m, s, e.Args[0])
+	} else if e.Kind != core.LetIn && len(e.Args) == bound+1 { // it goes over a list
+		in[e.Name] = c.typeAhead(m, s, e.Args[0]).element()
 	}
 	return in
+}
+
+// inArm gives the names that hold in an arm of e. Those of a case have the types of its fields.
+func (s receivers) inArm(c *checker, m *module, e *core.Expr, a *core.Arm) receivers {
+	if a.Pattern != nil {
+		return nil
+	}
+	in := s.without(a.Binds...)
+	if e.Kind != core.Case {
+		return in
+	}
+	of := c.typeAhead(m, s, e.Args[0])
+	for i, name := range a.Binds {
+		in[name] = c.partAhead(of, a.Name, i)
+	}
+	return in
+}
+
+// partAhead gives the type of the nth field that a value of a type has in a case.
+func (c *checker) partAhead(of receiver, name string, n int) receiver {
+	if part := of.outcome(name); part != nil {
+		return receiver{of.mod, part}
+	}
+	e := c.simple(of)
+	if e == nil || e.logic == nil || len(e.params) > 0 {
+		return receiver{}
+	}
+	for _, v := range e.logic.Logic {
+		if v.Name == name[strings.LastIndexByte(name, '.')+1:] && n < len(v.Fields) {
+			return receiver{e.logic.mod, v.Fields[n].Type}
+		}
+	}
+	return receiver{}
+}
+
+// outcome gives the type of what an Option or a Result has in a case or in a field.
+func (s receiver) outcome(name string) *core.Type {
+	if s.typ == nil || s.typ.Kind != core.Named || !owned[s.typ.Name] {
+		return nil
+	}
+	switch args := s.typ.Args; {
+	case s.typ.Name == optionType && len(args) == 1 && slices.Contains([]string{"Some", passes, "value"}, name):
+		return args[0]
+	case s.typ.Name == resultType && len(args) == 2 && slices.Contains([]string{"Ok", passes, "value"}, name):
+		return args[0]
+	case s.typ.Name == resultType && len(args) == 2 && slices.Contains([]string{"Err", replaces, fails, "why"}, name):
+		return args[1]
+	}
+	return nil
+}
+
+// element is the type of what a list holds.
+func (s receiver) element() receiver {
+	if s.typ == nil || s.typ == anyList || !s.typ.IsSeq() {
+		return receiver{}
+	}
+	return receiver{s.mod, s.typ.Elem}
 }
 
 func (s receivers) without(names ...string) receivers {
@@ -69,6 +128,8 @@ func (c *checker) typeAhead(m *module, in receivers, e *core.Expr) receiver {
 		return in[e.Name]
 	case core.SliceOf, core.ListOf, core.Each:
 		return receiver{m, anyList}
+	case core.Index:
+		return c.typeAhead(m, in, e.Args[0]).element()
 	case core.Add:
 		return c.typeAhead(m, in, e.Args[0])
 	case core.Cond:
@@ -77,6 +138,9 @@ func (c *checker) typeAhead(m *module, in receivers, e *core.Expr) receiver {
 		t := c.typeAhead(m, in, e.Args[0])
 		if isString(t.typ) && e.Name == "bytes" {
 			return receiver{m, anyList}
+		}
+		if part := t.outcome(e.Name); part != nil {
+			return receiver{t.mod, part}
 		}
 		of := c.simple(t)
 		if of == nil || of.logic == nil || len(of.params) > 0 || len(of.logic.Logic) != 1 {
@@ -143,4 +207,22 @@ func (c *checker) homeAhead(t *core.Type, name string) *core.Def {
 		return d.Def
 	}
 	return nil
+}
+
+// meets gives the modules whose types a value in m can have. What a type of the language
+// can do speaks of no type of the modules that its home uses, so nobody meets those by it.
+// Only the effects are files too.
+func (m *module) meets() map[*module]bool {
+	out := map[*module]bool{m: true}
+	for next := []*module{m}; len(next) > 0; next = next[1:] {
+		if of := next[0]; of == m || of.path == effectsPath || TypeAt(of.path) == "" {
+			for _, used := range of.seen {
+				if !out[used] {
+					out[used] = true
+					next = append(next, used)
+				}
+			}
+		}
+	}
+	return out
 }

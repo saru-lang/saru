@@ -1,14 +1,19 @@
 # Floats in a text: x.text(), x.formatFixed(2), f64.parse(s).
 
+use std::math::big
+
 fn canParse(s: bytes) -> bool:
     plain = withoutSign(s)
     if namesInfinity(plain) or namesNan(plain):
         return true
     whole = digitsEnd(plain, 0)
-    part = digitsEnd(plain, whole + 1) if whole < len(plain) and plain[whole] == '.' else whole
+    part = partEnd(plain, whole)
     if whole == 0 and part <= 1:
         return false
     return part == len(plain) or plain[part] in "eE" and isExponent(plain[part + 1:])
+
+fn isDecimal(s: bytes) -> bool:
+    return canParse(s) and not namesInfinity(withoutSign(s)) and not namesNan(withoutSign(s))
 
 fn withoutSign(s: bytes) -> bytes:
     return s[1:] if len(s) > 0 and s[0] in "+-" else s
@@ -32,33 +37,77 @@ fn digitsEnd(s: bytes, i: int) -> end: int:
         return i
     return digitsEnd(s, i + 1)
 
-# Not promised yet: a number becomes the float nearest to it, of two that are as near the one
-# whose last bit is 0, and int.TooLarge says that no float is near.
+pub type Decimal(digits: int, power: int)
+
+pub fn decimalOf(plain: bytes) -> Decimal:
+    whole = digitsEnd(plain, 0)
+    part = partEnd(plain, whole)
+    digits = writtenDigits(plain, whole, part)
+    places = part - whole - 1 if part > whole else 0
+    power = powerOf(plain[part + 1:]) if part < len(plain) else 0
+    return Decimal(int.numberFirst(digits, len(digits)), power - places)
+
+fn partEnd(plain: bytes, whole: int) -> end: int:
+    require 0 <= whole
+    ensure whole <= end and (end == whole or end <= len(plain))
+    return digitsEnd(plain, whole + 1) if whole < len(plain) and plain[whole] == '.' else whole
+
+pub fn writtenDigits(plain: bytes, whole: int, part: int) -> bytes:
+    require 0 <= whole
+    return plain[:whole] + plain[whole + 1:part] if part > whole else plain[:whole]
+
+pub fn powerOf(s: bytes) -> int:
+    plain = withoutSign(s)
+    n = int.numberFirst(plain, len(plain))
+    return -n if len(s) > 0 and s[0] == '-' else n
+
+pub fn nearestTo(decimal: Decimal) -> int:
+    require 0 <= decimal.digits
+    if decimal.power >= 0:
+        return big.nearestBits(decimal.digits * big.raised(10, decimal.power), 1)
+    return big.nearestBits(decimal.digits, big.raised(10, -decimal.power))
+
+const infinite = 0x7ff0000000000000
+
+const negative = 0x8000000000000000
+
 fn parse(s: bytes) -> Result[f64, int.Problem]:
-    ensure (result is Err and result.why is int.NotNumber) == (not canParse(s))
-    ensure namesInfinity(withoutSign(s))
-        implies result is Ok
-            and f64.bits(result.value)
-                == (0xfff0000000000000 if s[0] == '-' else 0x7ff0000000000000)
-    ensure namesNan(withoutSign(s)) implies result is Ok and f64.isNan(result.value)
+    if not canParse(s):
+        return Err(int.NotNumber)
+    plain = withoutSign(s)
+    sign = negative if s[0] == '-' else 0
+    if namesInfinity(plain):
+        return Ok(f64.ofBits(infinite + sign))
+    if namesNan(plain):
+        return Ok(f64.ofBits(0x7ff8000000000001))
+    size = nearestTo(decimalOf(plain))
+    return Err(int.TooLarge) if size == infinite else Ok(f64.ofBits(size + sign))
 
-# The shortest text from which f64.parse gives x again, and of several the one
-# nearest to x. It has a power of ten if x is less than 0.000001 or at least
-# 1e21, as in "1e+21".
+# Not promised yet: no shorter text comes back as x, of several that are as short this is the
+# one nearest to x, and it has a power of ten only below 0.000001 and from 1e21 on.
 fn text(x: f64) -> string:
-    ensure canParse(result)
+    ensure isReadAs(result, x)
 
-# With so many digits after the point, rounded from the exact value of x.
+pub law textComesBack(x: f64):
+    require not f64.isNan(x)
+    ensure parse(x.text()) == Ok(x)
+
+# Not promised yet: it has so many digits after the point, rounded from the exact value of x.
 fn formatFixed(x: f64, places: int) -> string:
     require 0 <= places <= 1000
     ensure canParse(result)
 
-# One digit ahead of the point, so many after it, and a power of ten, as in
-# "1.50e+03".
+# Not promised yet: it has one digit ahead of the point, so many after it, rounded in the same
+# way, and a power of ten, as in "1.50e+03".
 fn formatExponent(x: f64, places: int) -> string:
     require 0 <= places <= 1000
     ensure canParse(result)
 
 fn appendTo(mut out: bytes, x: f64):
     ensure len(out) >= len(old(out)) and out[:len(old(out))] == old(out)
-    ensure canParse(out[len(old(out)):])
+    ensure isReadAs(out[len(old(out)):], x)
+
+pub fn isReadAs(s: bytes, x: f64) -> bool:
+    if not canParse(s) or parse(s) is Err:
+        return false
+    return f64.isNan(parse(s).value) if f64.isNan(x) else f64.bits(parse(s).value) == f64.bits(x)

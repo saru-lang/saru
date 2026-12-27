@@ -843,8 +843,8 @@ func (c *checker) definable(mods []*module) {
 		f := c.fns[n]
 		return f == nil || c.defs[n] != nil || is[f]
 	}
-	var opaque map[string]bool // methods of some type that only code can call
-	var asked map[string]bool  // the same of the interfaces that a function names
+	var opaque map[string][]*module // whose types have a method of the name that only code can call
+	var asked map[string]bool       // the same of the interfaces that a function names
 	asks := func(m *module, f *fnDecl) map[string]bool {
 		out := map[string]bool{}
 		for _, p := range f.params {
@@ -877,6 +877,13 @@ func (c *checker) definable(mods []*module) {
 		f := c.fns[of.name+"."+e.Name]
 		return f != nil && (is[f] || c.defs[of.name+"."+e.Name] != nil)
 	}
+	met := map[*module]map[*module]bool{}
+	meets := func(m *module, name string) bool {
+		if len(opaque[name]) > 0 && met[m] == nil {
+			met[m] = m.meets()
+		}
+		return slices.ContainsFunc(opaque[name], func(of *module) bool { return met[m][of] })
+	}
 	var plain func(m *module, in receivers, e *core.Expr) bool
 	plain = func(m *module, in receivers, e *core.Expr) bool {
 		switch e.Kind {
@@ -904,7 +911,7 @@ func (c *checker) definable(mods []*module) {
 				}
 			} else if e.Name == "clone" && len(e.Args) == 1 && !(of.Kind == core.Var && capital(of.Name)) {
 				break // promises take it for the value itself
-			} else if builtins[e.Name] && !ofString(e) || opaque[e.Name] && !known(m, in, e) || asked[e.Name] || (talks[e.Name] || newest[e.Name]) && !given[e.Name] || of.Kind == core.Var && !means(m, of.Name+"."+e.Name) {
+			} else if builtins[e.Name] && !ofString(e) || meets(m, e.Name) && !known(m, in, e) || asked[e.Name] || (talks[e.Name] || newest[e.Name]) && !given[e.Name] || of.Kind == core.Var && !means(m, of.Name+"."+e.Name) {
 				return false
 			}
 		}
@@ -914,20 +921,18 @@ func (c *checker) definable(mods []*module) {
 			}
 		}
 		return !slices.ContainsFunc(e.Arms, func(a *core.Arm) bool {
-			in := in.without(a.Binds...)
-			if a.Pattern != nil {
-				in = nil
-			}
+			in := in.inArm(c, m, e, a)
 			return a.Result != nil && !plain(m, in, a.Result) || a.Guard != nil && !plain(m, in, a.Guard)
 		})
 	}
 	for again := true; again; {
 		again = false
-		opaque = map[string]bool{}
+		opaque = map[string][]*module{}
 		for _, m := range mods {
 			for _, f := range m.fns {
 				if f.Self != "" && !is[f] && !f.Proof && c.defs[m.full(f.Name)] == nil {
-					opaque[f.Name[strings.LastIndexByte(f.Name, '.')+1:]] = true
+					name := f.Name[strings.LastIndexByte(f.Name, '.')+1:]
+					opaque[name] = append(opaque[name], m)
 				}
 			}
 		}
