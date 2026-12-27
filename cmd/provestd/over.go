@@ -63,12 +63,13 @@ func (l *list) of(module string) map[string]int {
 const tooHigh = 2
 
 // compare says which entries of a module are not needed as they are, now that took is
-// known. With less, it changes them instead.
-func (l *list) compare(module string, took map[string]int, less bool) (out []string) {
+// known. With less, it changes them instead. It says nothing of a function of which a proof
+// was recalled, since only a search from nothing shows what it needs.
+func (l *list) compare(module string, took map[string]int, recalled map[string]bool, less bool) (out []string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.entries = slices.DeleteFunc(l.entries, func(e entry) bool {
-		if e.module != module || took[e.fn] > 0 {
+		if e.module != module || took[e.fn] > 0 || recalled[e.fn] {
 			return false
 		}
 		if !less {
@@ -80,7 +81,7 @@ func (l *list) compare(module string, took map[string]int, less bool) (out []str
 	})
 	for i, e := range l.entries {
 		n := took[e.fn]
-		if e.module != module || n == 0 || n*tooHigh > e.most {
+		if e.module != module || n == 0 || recalled[e.fn] || n*tooHigh > e.most {
 			continue
 		}
 		if less {

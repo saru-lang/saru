@@ -33,6 +33,9 @@ type Report struct {
 	// Over has the functions that needed more than FunctionLimit, or a claim of
 	// theirs more than its limit, and how much they took.
 	Over map[string]int
+	// Recalled has the functions of which some proof was kept. What was spent in vain
+	// before it was found is not known, so Over may lack them.
+	Recalled map[string]bool
 	// Steps is what the search for all proofs took, also of those that were kept.
 	Steps int
 	// Costliest has the functions that took the most of it.
@@ -131,12 +134,15 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &Report{Empty: empty, Over: map[string]int{}}
+	r := &Report{Empty: empty, Over: map[string]int{}, Recalled: map[string]bool{}}
 	for _, j := range jobs {
 		r.Proved, r.Reused, r.Untried, r.Steps = r.Proved+j.proved, r.Reused+j.reused, r.Untried+j.untried, r.Steps+j.spent
 		r.Failures = append(r.Failures, j.failures...)
 		if j.over && len(j.failures) == 0 {
 			r.Over[j.fn] = j.spent
+		}
+		if slices.ContainsFunc(j.claims, func(c *claim) bool { return c.reused || c.noted != nil }) {
+			r.Recalled[j.fn] = true
 		}
 		r.Costliest = append(r.Costliest, Cost{j.pos, j.fn, j.spent})
 	}
