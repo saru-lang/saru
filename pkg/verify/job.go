@@ -289,6 +289,8 @@ func (j *job) within(most int) error {
 	}
 	stages := []func() error{
 		func() error { return j.with(byNote) },
+		func() error { return j.try(atOnce, len(j.claims)) },
+		func() error { return j.try(fromGoal, len(j.claims)) },
 		func() error { return j.try(soon, len(j.claims)) },
 		func() error { return j.with(bySmaller) },
 		func() error { return j.try(helpedSoon, patience) },
@@ -305,6 +307,8 @@ func (j *job) within(most int) error {
 		)
 	}
 	stages = append(stages,
+		func() error { return j.try(knowing(atOnce), patience) },
+		func() error { return j.try(knowing(fromGoal), patience) },
 		func() error { return j.try(knowing(soon), patience) },
 		func() error { return j.try(knowing(helpedSoon), patience) },
 		func() error { return j.try(knowing(ofLists), patience) },
@@ -372,6 +376,9 @@ func (j *job) end(tooMuch bool) error {
 		if c.effort.Left <= 0 || tooMuch {
 			f.Message += within
 			f.Note = c.wentInto()
+		}
+		if measure, note := c.takesInduction(); note != "" {
+			f.Measure, f.Note = measure, note
 		}
 		if j.loops != nil {
 			f.Message += j.loops.missing(c.Obligation)
@@ -488,6 +495,8 @@ var (
 	briefly          = search{alone: prover.Briefly}
 	ofLists          = search{alone: prover.Joined, joins: true}
 	helpedOfLists    = search{with: prover.HelpedJoined, joins: true}
+	atOnce           = search{alone: prover.AtOnce}
+	fromGoal         = search{alone: prover.FromGoal, joins: true}
 	soon             = search{alone: prover.Soon}
 	rest             = search{alone: prover.Rest}
 	helpedSoon       = search{with: prover.HelpedSoon}
@@ -649,9 +658,9 @@ func (j *job) with(what widening) error {
 // widened proves what was found and then the claims with it. It says no if what was
 // found does not hold, or if it is not enough although it was before.
 func (j *job) widened(what widening, found, wider []*claim) (held bool, err error) {
-	ways := []search{soon, helpedSoon, ofLists, helpedOfLists, knowing(briefly)}
+	ways := []search{atOnce, fromGoal, soon, helpedSoon, ofLists, helpedOfLists, knowing(briefly)}
 	if what == bySmaller {
-		ways = append(ways, rest, helped, knowing(soon), knowing(helpedSoon), knowing(ofLists), knowing(helpedOfLists), knowing(rest), knowing(helped))
+		ways = append(ways, rest, helped, knowing(atOnce), knowing(fromGoal), knowing(soon), knowing(helpedSoon), knowing(ofLists), knowing(helpedOfLists), knowing(rest), knowing(helped))
 	}
 	prove := func(cs []*claim, most int) error {
 		for _, how := range ways {

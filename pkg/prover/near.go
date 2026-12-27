@@ -20,7 +20,7 @@ func (n *notes) order(env *kernel.Env, facts []*kernel.Term, near int) []int {
 	if n.moot == nil {
 		n.moot = moot(env, facts)
 	}
-	if near == 0 || near >= len(facts)-len(n.moot) {
+	if near == 0 || near+n.plainly >= len(facts)-len(n.moot) {
 		all := make([]int, 0, len(facts))
 		for i := range facts {
 			if !n.moot[i] {
@@ -31,8 +31,96 @@ func (n *notes) order(env *kernel.Env, facts []*kernel.Term, near int) []int {
 	}
 	if n.near == nil {
 		n.near = nearest(facts, n.moot, mostNear)
+		if n.joins {
+			n.near, n.plainly = ofTheSame(facts, n.moot, n.near)
+		}
 	}
-	return n.near[:min(near, len(n.near))]
+	return n.near[:min(near+n.plainly, len(n.near))]
+}
+
+const (
+	// mostPlain is how many facts about the variables of the goal alone come with it.
+	mostPlain = 6
+	// mostSame is how many facts about calls of what the goal calls come before the nearest.
+	mostSame = 3
+)
+
+// ofTheSame puts two kinds of facts right after the goal, the latest first. What conditions say of
+// its variables alone takes next to nothing, so it counts for nothing. And what a lemma says of
+// another call of the function that the goal is about may only be written differently.
+func ofTheSame(facts []*kernel.Term, without map[int]bool, near []int) (all []int, plain int) {
+	goal := facts[len(facts)-1]
+	out := near[:1:1]
+	pick := func(most int, fits func(f *kernel.Term) bool) {
+		for i := len(facts) - 2; i >= 0 && most > 0; i-- {
+			if !without[i] && !slices.Contains(out, i) && fits(facts[i]) {
+				out, most = append(out, i), most-1
+			}
+		}
+	}
+	free := goal.Free()
+	var ofThem func(f *kernel.Term) bool
+	ofThem = func(f *kernel.Term) bool {
+		if f.Op == kernel.OpAnd {
+			return slices.ContainsFunc(f.Args, ofThem)
+		}
+		for v := range f.Free() {
+			if !free[v] {
+				return false
+			}
+		}
+		return len(f.Free()) > 0 && callsNothing(f)
+	}
+	pick(mostPlain, ofThem)
+	plain = len(out) - 1
+	if name := called(goal); name != "" {
+		pick(mostSame, func(f *kernel.Term) bool { return called(f) == name })
+	}
+	for _, i := range near[1:] {
+		if !slices.Contains(out, i) {
+			out = append(out, i)
+		}
+	}
+	return out, plain
+}
+
+// callsNothing says that t is about variables and numbers, without calls and lists.
+func callsNothing(t *kernel.Term) bool {
+	return !has(t, func(t *kernel.Term) bool {
+		return t.Op == kernel.OpApp || t.Op == kernel.OpForall || t.Op == kernel.OpIte || t.Sort.Elem() != ""
+	})
+}
+
+// has says whether is holds of t or of a part of it. It looks at each part once.
+func has(t *kernel.Term, is func(*kernel.Term) bool) bool {
+	been := map[*kernel.Term]bool{}
+	var in func(t *kernel.Term) bool
+	in = func(t *kernel.Term) bool {
+		if been[t] {
+			return false
+		}
+		been[t] = true
+		return is(t) || slices.ContainsFunc(t.Args, in)
+	}
+	return in(t)
+}
+
+// called names the function that f says something of a call of, or none.
+func called(f *kernel.Term) string {
+	if f.Op == kernel.OpNot {
+		f = f.Args[0]
+	}
+	if f.Op == kernel.OpEq {
+		if f.Args[0].Op != kernel.OpApp {
+			f = f.Args[1]
+		} else {
+			f = f.Args[0]
+		}
+	}
+	if f.Op != kernel.OpApp {
+		return ""
+	}
+	return f.Name
 }
 
 // nearest gives the facts that have most to do with the last one. In a long

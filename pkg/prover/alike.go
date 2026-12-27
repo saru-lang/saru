@@ -279,16 +279,44 @@ func (s *search) composed(t *kernel.Term) bool {
 	})
 }
 
-// showEqual shows it of two lists by their elements.
+// byTag finds values that are known to be of a variant without fields, and shows that they are
+// that one, since what a call gives for it is only known of its name.
+func (s *search) byTag() (added bool, end *result) {
+	if s.bare || s.lone {
+		return false, nil
+	}
+	for _, k := range s.terms[:len(s.terms):len(s.terms)] {
+		if k.t.Op != kernel.OpTag || s.env.Data[k.t.Args[0].Sort] == nil {
+			continue
+		}
+		x, tag := k.t.Args[0], kernel.Constant(s.known(k.t))
+		if tag == nil || slices.ContainsFunc(s.eq.group(s.eq.rootOf(x)), func(m *kernel.Term) bool { return m.Op == kernel.OpCon }) {
+			continue
+		}
+		variants := s.env.Data[x.Sort].Variants
+		if !tag.IsInt64() || tag.Int64() < 0 || tag.Int64() >= int64(len(variants)) || len(variants[tag.Int64()].Fields) > 0 {
+			continue
+		}
+		if !s.once(fmt.Sprintf("tag:%d", x.Key())) {
+			continue
+		}
+		if ok, end := s.showEqual(x, kernel.Con(x.Sort, int(tag.Int64())), k.gen); ok || end != nil {
+			return true, end
+		}
+	}
+	return false, nil
+}
+
+// showEqual shows it of two values by their elements or fields.
 func (s *search) showEqual(a, b *kernel.Term, gen int) (bool, *result) {
 	return s.show(kernel.Eq(a, b), gen, func(first int, not *kernel.Term) *result {
 		left := s.budget
 		s.budget = min(left, alikeEffort)
 		left -= s.budget
 		was := *s
-		s.folded, s.goal, s.alls, s.ors, s.helping, s.thorough, s.bare = true, nil, nil, nil, false, false, true
+		s.folded, s.outward, s.goal, s.alls, s.ors, s.helping, s.thorough, s.bare = true, false, nil, nil, nil, false, false, true
 		other := s.branch(func() *result { return s.add(first+1, not, 0) })
-		s.folded, s.goal, s.alls, s.ors, s.helping, s.thorough, s.bare = was.folded, was.goal, was.alls, was.ors, was.helping, was.thorough, was.bare
+		s.folded, s.outward, s.goal, s.alls, s.ors, s.helping, s.thorough, s.bare = was.folded, was.outward, was.goal, was.alls, was.ors, was.helping, was.thorough, was.bare
 		s.budget += left
 		return other
 	})
@@ -297,7 +325,7 @@ func (s *search) showEqual(a, b *kernel.Term, gen int) (bool, *result) {
 // show proves a claim on the way and goes on with it, or is nothing if by finds no proof. That
 // begins with the facts from first on, of which the second is that the claim is wrong.
 func (s *search) show(claim *kernel.Term, gen int, by func(first int, not *kernel.Term) *result) (bool, *result) {
-	k, w := kernel.Var("#alike", kernel.Int), kernel.Var(fmt.Sprintf("alike!%d", s.next), kernel.Int)
+	k, w := kernel.Var("#alike", kernel.Int), kernel.Var(s.unused("alike"), kernel.Int)
 	step := &kernel.Step{Rule: kernel.Least, Terms: []*kernel.Term{kernel.Forall(k, claim), w}}
 	branches, err := kernel.Apply(s.env, s.scope, step)
 	if err != nil {
@@ -349,6 +377,15 @@ func (s *search) showAlone(claim *kernel.Term, gen int) (bool, *result) {
 		s.next += most + 1
 		return &result{p, map[int]bool{}}
 	})
+}
+
+// unused names a value that nothing known speaks of. A proof that is made alone becomes a part of
+// another one, whose values have names too.
+func (s *search) unused(kind string) string {
+	if s.lone {
+		kind = "lone " + kind
+	}
+	return fmt.Sprintf("%s!%d", kind, s.next)
 }
 
 // renumbered gives a proof with other numbers for its facts.

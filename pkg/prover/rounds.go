@@ -157,7 +157,7 @@ func (s *search) agree(a, b known) (bool, *result) {
 	}
 	gen := max(a.gen, b.gen)
 	n := simplify(kernel.Sub(a.t.Args[0], p.begins(a.t)))
-	k, w := kernel.Var("#round", kernel.Int), kernel.Var(fmt.Sprintf("round!%d", s.next), kernel.Int)
+	k, w := kernel.Var("#round", kernel.Int), kernel.Var(s.unused("round"), kernel.Int)
 	same := func(at *kernel.Term) *kernel.Term { return kernel.Eq(p.after(a.t, at), q.after(b.t, at)) }
 	step := &kernel.Step{Rule: kernel.Least, Terms: []*kernel.Term{kernel.Forall(k, kernel.Or(kernel.Lt(n, k), same(k))), w}}
 	branches, err := kernel.Apply(s.env, s.scope, step)

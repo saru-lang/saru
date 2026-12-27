@@ -1,6 +1,7 @@
 package toolchain
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -311,5 +312,107 @@ func TestFunctionsThatCallEachOther(t *testing.T) {
 	r := check(t, map[string]string{"a.sa": wrong})
 	if len(r.Diagnostics) != 1 || !strings.Contains(r.Diagnostics[0].Note, "most of the steps went into what ") {
 		t.Errorf("it does not say what took the steps: %v", r.Diagnostics)
+	}
+}
+
+// Each of these claims follows from two or three things, and dozens are known where it stands.
+func TestSmallClaimsAmongManyFacts(t *testing.T) {
+	t.Parallel()
+	source := reader + `lemma spaceIsSkipped(s: bytes, at: int, levels: int):
+    require 0 <= at < len(s) and 0 <= levels and s[at] == ' '
+    ensure readFactor(s, at, levels) == readFactor(s, at + 1, levels)
+    pass
+
+lemma productGoesOn(s: bytes, left: Part, right: Part, operator: Operator, at: int, levels: int):
+    require 0 <= levels and 0 <= left.next <= len(s) and at == afterSpaces(s, left.next) and at < len(s)
+    require operator is Times and s[at] == '*' or operator is Over and s[at] == '/'
+    require readFactor(s, at + 1, levels) == Ok(right)
+    ensure moreOfProduct(s, left, levels)
+        == moreOfProduct(s, Part(Binary(operator, left.expression, right.expression), right.next), levels)
+    pass
+
+lemma readsProduct(before: bytes, operator: Operator, left: Expression, right: Expression, after: bytes, levels: int):
+    require isWritable(left) and isWritable(right) and (operator is Times or operator is Over)
+    require 2 * max(depth(left), depth(right)) + 2 <= levels
+    require readFactor(before + "(" + write(left) + ") " + sign(operator) + " (" + write(right) + ")" + after, len(before), levels)
+        == Ok(Part(left, len(before) + 2 + write(left).countBytes()))
+    require readFactor(
+        (before + "(" + write(left) + ") " + sign(operator) + " ") + "(" + write(right) + ")" + after,
+        len(before + "(" + write(left) + ") " + sign(operator) + " "),
+        levels
+    ) == Ok(Part(right, len(before + "(" + write(left) + ") " + sign(operator) + " ") + 2 + write(right).countBytes()))
+    depthIsNotNegative(left)
+    depthIsNotNegative(right)
+    text = before + "(" + write(left) + ") " + sign(operator) + " (" + write(right) + ")" + after
+    whole = Binary(operator, left, right)
+    middle = len(before) + 2 + write(left).countBytes()
+    end = middle + 5 + write(right).countBytes()
+    assert before + write(whole).bytes + after == text
+    assert len(before) + write(whole).countBytes() == end
+    assert readFactor(text, middle + 3, levels) == Ok(Part(right, end))
+    assert text[middle + 2] == ' '
+    spaceIsSkipped(text, middle + 2, levels)
+    assert text[end:] == after
+    assert sign(operator).countBytes() == 1
+    assert afterSpaces(text, middle) == middle + 1
+    assert text[middle + 1] == sign(operator).bytes[0]
+    productGoesOn(text, Part(left, middle), Part(right, end), operator, middle + 1, levels)
+    assert readProduct(text, len(before), levels) == moreOfProduct(text, Part(whole, end), levels)
+`
+	if r := check(t, map[string]string{"a.sa": source}); !r.OK {
+		t.Errorf("%v", r.Diagnostics)
+	}
+	for right, wrong := range map[string]string{
+		"assert text[middle + 1] == sign(operator).bytes[0]": "assert text[middle + 1] == sign(operator).bytes[1]",
+		"assert afterSpaces(text, middle) == middle + 1":     "assert afterSpaces(text, middle) == middle",
+		"operator is Over and s[at] == '/'":                  "operator is Minus and s[at] == '/'",
+	} {
+		if r := check(t, map[string]string{"a.sa": strings.Replace(source, right, wrong, 1)}); r.OK {
+			t.Errorf("it proves %s", wrong)
+		}
+	}
+}
+
+// What a def says of all elements but the last is shown by itself, and has names for values as
+// the proof around it does. How many facts are known decides which numbers these have, so one
+// program alone would soon not show any more that they stay apart.
+func TestValuesOfAProofWithinAnother(t *testing.T) {
+	t.Parallel()
+	const slots = `type Slot(from: int, to: int)
+
+fn isBusy(busy: List[Slot], minute: int) -> bool:
+    return any(slot.from <= minute < slot.to for slot in busy)
+
+fn isFree(busy: List[Slot], minute: int) -> bool:
+    return all(minute < slot.from or slot.to <= minute for slot in busy)
+
+`
+	for name, code := range map[string]string{
+		"a loop": `fn copied(xs: List[Slot]PARAMS) -> List[Slot]:
+REQUIRES    ensure all(isBusy(result, m) == isBusy(xs, m) for m in range(1440))
+    mut out: List[Slot] = []
+    for i, x in xs:
+        invariant all(isBusy(out, m) == isBusy(xs[:i], m) for m in range(1440))
+        out.push(x)
+    return out
+`,
+		"a lemma": `lemma appends(out: List[Slot], xs: List[Slot], i: intPARAMS):
+REQUIRES    require 0 <= i < len(xs) and all(isFree(out, m) == isFree(xs[:i], m) for m in range(1440))
+    ensure all(isFree(out + [xs[i]], m) == isFree(xs[:i + 1], m) for m in range(1440))
+    pass
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var params, requires strings.Builder
+			for i := range 30 {
+				source := slots + strings.NewReplacer("PARAMS", params.String(), "REQUIRES", requires.String()).Replace(code)
+				if r := check(t, map[string]string{"a.sa": source}); !r.OK {
+					t.Fatalf("with %d more facts: %v", i, r.Diagnostics)
+				}
+				fmt.Fprintf(&params, ", n%d: int", i)
+				fmt.Fprintf(&requires, "    require n%d >= %d\n", i, i)
+			}
+		})
 	}
 }

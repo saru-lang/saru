@@ -324,6 +324,19 @@ func (s *search) recurs(name string) bool {
 	return is
 }
 
+// short says that a def is but a name for what its body is made of, so that to take it leads no
+// further.
+func (s *search) short(name string) bool {
+	is, known := s.names[name]
+	if !known {
+		is = !has(s.env.Defs[name].Body, func(t *kernel.Term) bool {
+			return t.Op == kernel.OpApp || t.Op == kernel.OpIte || t.Op == kernel.OpForall
+		})
+		s.names[name] = is
+	}
+	return is
+}
+
 // repeats says whether a call of name is in t.
 func repeats(t *kernel.Term, name string) bool {
 	if t.Op == kernel.OpApp && t.Name == name {
