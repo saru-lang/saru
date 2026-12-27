@@ -2,8 +2,10 @@
 // the same, so that one of them can go.
 //
 //	go run ./cmd/alike std [std/hash/crc32]
+//	go run ./cmd/alike -helpers std
 //
-// With a second directory it lists only what has a part in there.
+// With a second directory it lists only what has a part in there. With -helpers it lists
+// the private helpers that several modules have, which could have one home.
 package main
 
 import (
@@ -24,6 +26,7 @@ const (
 
 type item struct {
 	name, dir string
+	head      string // its first line
 	lines     int
 	words     []string
 	runs      map[string]int
@@ -54,7 +57,7 @@ func read(root string) (items []*item) {
 		var at *item
 		for i, line := range strings.Split(string(text), "\n") {
 			if m := starts.FindStringSubmatch(line); m != nil {
-				at = &item{name: fmt.Sprintf("%s:%d %s", path, i+1, m[1]), dir: filepath.Dir(path)}
+				at = &item{name: fmt.Sprintf("%s:%d %s", path, i+1, m[1]), dir: filepath.Dir(path), head: line}
 				items = append(items, at)
 				line = strings.Replace(line, m[1], "", 1)
 			} else if line != "" && !strings.ContainsAny(line[:1], " #") {
@@ -78,7 +81,6 @@ func read(root string) (items []*item) {
 // measure takes the runs of words of an item, in which names and numbers count
 // as such only.
 func (it *item) measure() {
-	it.runs = map[string]int{}
 	words := make([]string, len(it.words))
 	for i, w := range it.words {
 		switch {
@@ -90,8 +92,14 @@ func (it *item) measure() {
 			words[i] = "x"
 		}
 	}
-	for i := 0; i+run <= len(words); i++ {
-		it.runs[strings.Join(words[i:i+run], " ")]++
+	it.words = words
+	it.count()
+}
+
+func (it *item) count() {
+	it.runs = map[string]int{}
+	for i := 0; i+run <= len(it.words); i++ {
+		it.runs[strings.Join(it.words[i:i+run], " ")]++
 	}
 }
 
@@ -104,8 +112,12 @@ func alike(a, b *item) float64 {
 }
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "-helpers" {
+		helpers(os.Args[2])
+		return
+	}
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: alike LIBRARY [DIR]")
+		fmt.Fprintln(os.Stderr, "usage: alike LIBRARY [DIR], or alike -helpers LIBRARY")
 		os.Exit(2)
 	}
 	var items []*item
