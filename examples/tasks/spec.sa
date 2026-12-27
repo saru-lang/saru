@@ -1,95 +1,48 @@
-# A list of tasks in the file tasks.txt of the current directory.
+# A list of tasks, which the file tasks.json of the current directory keeps.
 #
-#   tasks               shows the list
-#   tasks add WORDS     adds a task
-#   tasks done NUMBER   marks a task as done
+#     $ saru run examples/tasks add buy milk
+#     $ saru run examples/tasks add write code
+#     $ saru run examples/tasks done 1
+#     $ saru run examples/tasks
+#     1 x buy milk
+#     2 - write code
 
-type Task(text: bytes, done: bool)
+use std::encoding::json
 
-# What the arguments ask for.
-type Command = Show | Add(text: bytes) | Finish(number: int) | Unclear
+type Task(text: string, done: bool) implements json.Coded
 
-# What the program does once it has read the file.
-type Answer = Print(text: bytes) | Save(data: bytes) | Refuse(why: bytes)
+# What the file has is read again as the same tasks.
+law fileKeepsAll(tasks: List[Task]):
+    require tasks.isKeptInJson() and tasks.toJson().isValid(json.deepest)
+    ensure json.decode[List[Task]](json.encode(tasks)) == Ok(tasks)
 
-# The file has a line for each task: "x " and its text when it is done, and
-# "- " and its text when it is not. A line that starts in another way is a task
-# as well, so nothing that somebody wrote by hand is lost.
+type Command = Show | Add(text: string) | Finish(number: int)
 
-fn line(t: Task) -> bytes:
-    return ("x " if t.done else "- ") + t.text
-
-fn write(tasks: List[Task], n: int) -> bytes:
-    decreases n
-    if n <= 0:
-        return ""
-    return write(tasks, n - 1) + line(tasks[n - 1]) + "\n"
-
-fn task(line: bytes) -> Task:
-    if line[:2] == "x ":
-        return Task(line[2:], true)
-    if line[:2] == "- ":
-        return Task(line[2:], false)
-    return Task(line, false)
-
-fn read(data: bytes) -> List[Task]:
-    return [task(line) for line in data.split('\n') if line != ""]
-
-# What is written is read again as the same tasks.
-law comesBack(tasks: List[Task]):
-    require all(not '\n' in t.text for t in tasks)
-    ensure read(write(tasks, len(tasks))) == tasks
-
-fn joined(words: List[bytes], n: int) -> bytes:
-    decreases n
-    if n <= 0:
-        return ""
-    if n == 1:
-        return words[0]
-    return joined(words, n - 1) + " " + words[n - 1]
-
-fn command(args: List[bytes]) -> Command:
+# What the arguments ask for, if they make sense.
+fn command(args: List[string]) -> Option[Command]:
     if len(args) == 0:
-        return Show
-    words = joined(args[1:], len(args) - 1)
-    if args[0] == "add" and words != "" and not '\n' in words:
-        return Add(words)
-    if args[0] == "done" and int.areDigits(words):
-        return Finish(int.fromDigits(words))
-    return Unclear
+        return Some(Show)
+    rest = string.join(args[1:], " ")
+    if args[0] == "add" and rest != "":
+        return Some(Add(rest))
+    if args[0] == "done":
+        number = int.parse(rest)
+        return Some(Finish(number.value)) if number is Ok else None
+    return None
 
-fn show(tasks: List[Task], n: int) -> bytes:
-    decreases n
-    if n <= 0:
-        return ""
-    return show(tasks, n - 1) + n.decimal() + " " + line(tasks[n - 1]) + "\n"
-
-fn saved(tasks: List[Task]) -> Answer:
-    return Save(write(tasks, len(tasks)))
-
-fn perform(c: Command, tasks: List[Task]) -> Answer:
-    match c:
-        case Show:
-            return Print(show(tasks, len(tasks)))
-        case Add(text):
-            return saved(tasks + [Task(text, false)])
+# The tasks after a command, or None if no task has the number.
+fn after(tasks: List[Task], command: Command) -> Option[List[Task]]:
+    match command:
+        case Show: return Some(tasks)
+        case Add(text): return Some(tasks + [Task(text, false)])
         case Finish(number):
-            if number < 1 or number > len(tasks):
-                return Refuse("there is no task with this number\n")
-            return saved(set(tasks, number - 1, tasks[number - 1].with(done = true)))
-        case Unclear:
-            return Refuse("usage: tasks [add WORDS | done NUMBER]\n")
+            if not 1 <= number <= len(tasks):
+                return None
+            return Some(set(tasks, number - 1, tasks[number - 1].with(done = true)))
 
-# data is what the file has, and nothing if there is none.
-fn answer(args: List[bytes], data: bytes) -> Answer:
-    return perform(command(args), read(data))
-
-# Whatever the arguments are and whatever the file has, a new file has every
-# task of the old one.
-law noTaskIsLost(args: List[bytes], data: bytes):
-    given = answer(args, data)
-    before = read(data)
-    after = read(given.data)
-    ensure given is Save
-        implies len(before) <= len(after)
-            and all(after[i].text == before[i].text for i in range(len(before)))
+# No command takes a task away or changes its text.
+law noTaskIsLost(tasks: List[Task], command: Command):
+    now = after(tasks, command)
+    ensure now is None
+        or len(tasks) <= len(now.value)
+            and all(now.value[i].text == tasks[i].text for i in range(len(tasks)))

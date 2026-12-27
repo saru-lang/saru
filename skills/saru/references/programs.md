@@ -70,7 +70,7 @@ fn main(args: List[bytes]) -> Result[Void, errors.Problem]:
 
 `log.print("listening", [log.field("port", 8080)])` of `std::log` writes a line with the time and a level to the standard error. A `log.Logger` writes to a file, leaves out the levels below one, or writes `log.Pairs` or `log.Json` for other programs.
 
-`main` promises nothing, because nobody calls it, so `spec.sa` cannot declare it, and a directory that has no other promises needs no `spec.sa`. It is proved like all code: it has to meet the `require` of whatever it calls. Keep it to reading, calling and writing, and put what matters into functions with promises, as `examples/tasks` does. Its `answer` says what the new file has, and a `law` that no coroutine is lost.
+`main` promises nothing, because nobody calls it, so `spec.sa` cannot declare it, and a directory that has no other promises needs no `spec.sa`. It is proved like all code: it has to meet the `require` of whatever it calls. Keep it to reading, calling and writing, and put what matters into functions with promises, as `examples/tasks` does. Its `after` says what tasks there are after a command, and a `law` that none is lost.
 
 `saru run DIR ARGUMENTS` proves and runs it, and `saru build DIR` writes an executable. `saru perf` with the arguments of `run` shows which lines take the time. Time spent in the runtime, such as copying or growing a sequence, counts for the line that caused it. An input that keeps the program busy for 50 ms or more gives the clearest picture.
 
@@ -211,7 +211,7 @@ impl hello() -> bool:
     return http.serveAt("127.0.0.1:8080", Hello("hello ")) is Ok
 ```
 
-`isRight` says which answers are right for a request, and `serve` is proved to give one. `client` is where the request came from, which `client.text()` writes. Many coroutines call `serve` at once and only read the handler. What changes is read from a `Share[Latest[T]]` in a field if it is [replaced as a whole](coroutines.md#the-latest-value), or else belongs to one coroutine that the handler asks through a `Sender` in a field, as [a server that answers](coroutines.md#the-usual-programs) does; a type with a `Sender` in a field is declared next to its `impl`, because `spec.sa` says nothing of channels. `examples/poll` shows this together with `http.serve`, which takes a listener that can be shut down. `http.serveWith` also takes limits of time.
+`isRight` says which answers are right for a request, and `serve` is proved to give one. `client` is where the request came from, which `client.text()` writes. Many coroutines call `serve` at once and only read the handler. What changes is read from a `Share[Latest[T]]` in a field if it is [replaced as a whole](coroutines.md#the-latest-value), or else belongs to one coroutine that the handler asks through a `Sender` in a field, as [a server that answers](coroutines.md#the-usual-programs) does; a type with a `Sender` in a field is declared next to its `impl`, because `spec.sa` says nothing of channels. `examples/poll` shows this. `http.serve` takes a listener that can be shut down. `http.serveWith` also takes limits of time.
 
 An answer has a status, the kind of its body, more headers and the body. `isSafe` must hold for it, which the literal cases prove by themselves: names and values of headers are plain text, and the headers that say where a message ends are not among them. `r.header(name)` and `r.cookie(name)` read what came with a request.
 
