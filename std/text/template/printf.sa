@@ -1,6 +1,7 @@
 use std::encoding::json
 use std::math::big
 use std::strconv
+use std::string as texts
 use std::unicode::utf8
 
 impl holeAt(s: bytes, at: int) -> Option[Hole]:
@@ -60,17 +61,21 @@ fn printfValue(args: List[Got]) -> r: Option[json.Value]:
             mut out: bytes = []
             mut i = 0
             mut used = 0
+            assert out + f[0:] == f
             while i < len(f):
                 invariant 0 <= i <= len(f) and 0 <= used <= len(rest)
                 invariant formatted(f, rest, 0, 0) == ahead(out, formatted(f, rest, i, used))
+                invariant texts.isText(out + f[i:])
                 decreases len(f) - i
                 proof:
                     left = formatted(f, rest, i, used)
+                    had = out
                 if f[i] != '%':
                     assert left == ahead([f[i]], formatted(f, rest, i + 1, used))
                     proof:
                         aheadTwice(out, [f[i]], formatted(f, rest, i + 1, used))
                     out.push(f[i])
+                    assert out + f[i + 1:] == had + f[i:]
                     i += 1
                 elif i + 1 < len(f) and f[i + 1] == '%':
                     assert f[i:i + 2] == "%%"
@@ -78,6 +83,8 @@ fn printfValue(args: List[Got]) -> r: Option[json.Value]:
                     proof:
                         aheadTwice(out, "%", formatted(f, rest, i + 2, used))
                     out.push('%')
+                    proof:
+                        placeFilled(had, f, i, i + 2, "%")
                     i += 2
                 else:
                     assert f[i:i + 2] != "%%"
@@ -99,6 +106,8 @@ fn printfValue(args: List[Got]) -> r: Option[json.Value]:
                                 piece = padded(h, rest[used]).value
                                 assert left == ahead(piece, after)
                                 aheadTwice(before, piece, after)
+                                holeIsAscii(f, i + 1)
+                                placeFilled(before, f, i, h.next, piece)
                             i = h.next
                             used += 1
                         case None:
@@ -108,9 +117,8 @@ fn printfValue(args: List[Got]) -> r: Option[json.Value]:
                 return None
             proof:
                 assert formatted(f, rest, 0, 0) == Some(out + "")
-                assert out + "" == out
-                assert called("printf", vs) == textValue(out)
-            return textValue(out)
+                assert out + "" == out and out + f[len(f):] == out
+            return Some(json.Text(string.ofValid(out)))
         case _:
             assert json.asText(vs[0]) is None
             return None
@@ -123,7 +131,7 @@ lemma calledPrintf(vs: List[json.Value], f: string):
 fn asValue(text: Option[bytes]) -> Option[json.Value]:
     match text:
         case Some(t):
-            return textValue(t)
+            return Some(json.Text(string.ofValid(t)))
         case None:
             return None
 
@@ -143,11 +151,38 @@ lemma aheadTwice(out: bytes, piece: bytes, left: Option[bytes]):
         case None:
             pass
 
+# A place is of ASCII if a value can stand there.
+lemma holeIsAscii(s: bytes, at: int):
+    require 0 <= at and holeAt(s, at) is Some and 0 <= holeAt(s, at).value.way < 0x80
+    ensure all(0 <= s[k] < 0x80 for k in range(at, holeAt(s, at).value.next))
+    start = at if holeAt(s, at).value.flag == 0 else at + 1
+    dot = afterDigits(s, start)
+    assert s[at:at + 1] == [s[at]] and s[dot:dot + 1] == [s[dot]]
+    digitsAreAscii(s, start)
+    digitsAreAscii(s, dot + 1)
+
+lemma digitsAreAscii(s: bytes, i: int):
+    require 0 <= i
+    ensure all(0 <= s[k] < 0x80 for k in range(i, afterDigits(s, i)))
+    decreases len(s) - i
+    if i < len(s) and strconv.isDigit(s[i]):
+        digitsAreAscii(s, i + 1)
+
+# Another text in the place of the signs from a to b, with what is written ahead.
+lemma placeFilled(done: bytes, f: bytes, a: int, b: int, piece: bytes):
+    require 0 <= a < b <= len(f) and all(0 <= f[k] < 0x80 for k in range(a, b))
+    require texts.isText(done + f[a:]) and texts.isText(piece)
+    ensure texts.isText(done + piece + f[b:])
+    texts.asciiIsText(f[a:b])
+    assert done + f[a:b] + f[b:] == done + f[a:]
+    texts.swappedIsText(done, f[a:b], f[b:], piece)
+
 # Writes the value as its place asks, or says that it cannot stand there.
 fn appendPadded(mut out: bytes, h: Hole, v: json.Value) -> ok: bool:
     require 0 <= h.width < 1000 and (h.places is None or 0 <= h.places.value < 1000)
     ensure ok == (padded(h, v) is Some)
-    ensure ok implies out == old(out) + padded(h, v).value
+    ensure ok implies out == old(out) + padded(h, v).value and texts.isText(padded(h, v).value)
+    ensure ok implies 0 <= h.way < 0x80
     if h.way == 'v' or h.way == 's':
         if h.places is Some:
             return false
@@ -190,7 +225,10 @@ fn appendPadded(mut out: bytes, h: Hole, v: json.Value) -> ok: bool:
 
 fn appendFilled(mut out: bytes, h: Hole, body: bytes):
     require 0 <= h.width < 1000
-    ensure out == old(out) + filledTo(h, body)
+    require texts.isText(body)
+    ensure out == old(out) + filledTo(h, body) and texts.isText(filledTo(h, body))
+    proof:
+        filledIsText(h, body)
     if h.width == 0:
         out.append(body)
         return
@@ -230,6 +268,27 @@ fn filledTo(h: Hole, body: bytes) -> bytes:
         return [' ' for i in range(gap)] + body
     sign: bytes = "-" if body[:1] == "-" else ""
     return sign + ['0' for i in range(gap)] + body[len(sign):]
+
+lemma filledIsText(h: Hole, body: bytes):
+    require texts.isText(body)
+    ensure texts.isText(filledTo(h, body))
+    gap = h.width - utf8.count(body)
+    if gap > 0:
+        blanks: bytes = [' ' for i in range(gap)]
+        zeros: bytes = ['0' for i in range(gap)]
+        texts.asciiIsText(blanks)
+        texts.asciiIsText(zeros)
+        texts.asciiIsText("-")
+        texts.joinedIsText(body, blanks)
+        texts.joinedIsText(blanks, body)
+        texts.joinedIsText(zeros, body)
+        if body[:1] == "-":
+            assert "-" + body[1:] == body
+            texts.joinedIsText("-", body[1:])
+            texts.joinedIsText("-", zeros)
+            texts.joinedIsText("-" + zeros, body[1:])
+        else:
+            assert "" + zeros + body[0:] == zeros + body
 
 fn appendRepeated(mut out: bytes, c: int, n: int):
     require 0 <= c < 256 and 0 <= n < 1000

@@ -1,5 +1,6 @@
 use std::encoding::json
 use std::errors
+use std::string as texts
 use std::syscall
 use std::time
 
@@ -118,7 +119,7 @@ pub impl group(name: string, take fields: List[json.Member]) -> json.Member:
 
 pub impl line(
     form: Form, at: time.Moment, level: Level, message: string, fields: List[json.Member]
-) -> bytes:
+) -> string:
     stamp = time.formatRfc3339(at)
     if form is Json:
         mut object: bytes = []
@@ -145,7 +146,13 @@ pub impl line(
             json.insideOfBoth(head, fields)
             json.objectWritten(head + fields)
             assert object == "{" + json.inside(head + fields) + "}" + "\n"
-        return object
+            members = json.inside(head)
+            headIsText(stamp, nameOf(level), message)
+            comma: bytes = "," if len(fields) > 0 else ""
+            threeTexts("{", members, comma)
+            threeTexts("{" + members + comma, json.inside(fields), "}\n")
+            assert object == "{" + members + comma + json.inside(fields) + "}\n"
+        return string.ofValid(object)
     mut out: bytes = []
     out.append("time=")
     out.append(stamp)
@@ -155,7 +162,32 @@ pub impl line(
     appendQuoted(mut out, message)
     appendMembers(mut out, "", fields)
     out.push('\n')
-    return out
+    proof:
+        start = "time=" + stamp.bytes + " level="
+        threeTexts("time=", stamp, " level=")
+        threeTexts(start, nameOf(level), " msg=")
+        next = start + nameOf(level).bytes + " msg="
+        threeTexts(next, quotedIfNeeded(message), plainFirst("", fields, len(fields)))
+        texts.joinedIsText(next + quotedIfNeeded(message) + plainFirst("", fields, len(fields)), "\n")
+    return string.ofValid(out)
+
+lemma threeTexts(a: bytes, b: bytes, c: bytes):
+    require texts.isText(a) and texts.isText(b) and texts.isText(c)
+    ensure texts.isText(a + b + c)
+    texts.joinedIsText(a, b)
+    texts.joinedIsText(a + b, c)
+
+lemma headIsText(stamp: string, level: string, message: string):
+    require texts.isText(json.quotes(stamp)) and texts.isText(json.quotes(level))
+    require texts.isText(json.quotes(message))
+    ensure texts.isText(
+        json.inside([text("time", stamp), text("level", level), text("msg", message)])
+    )
+    headInside(stamp, level, message)
+    first = "\"time\":" + json.quotes(stamp) + ",\"level\":"
+    threeTexts("\"time\":", json.quotes(stamp), ",\"level\":")
+    threeTexts(first, json.quotes(level), ",\"msg\":")
+    texts.joinedIsText(first + json.quotes(level) + ",\"msg\":", json.quotes(message))
 
 lemma headInside(stamp: string, level: string, message: string):
     ensure json.inside([text("time", stamp), text("level", level), text("msg", message)])
@@ -177,7 +209,7 @@ lemma headInside(stamp: string, level: string, message: string):
     assert [a, b] + [c] == [a, b, c]
 
 fn appendQuoted(mut out: bytes, s: string):
-    ensure out == old(out) + quotedIfNeeded(s)
+    ensure out == old(out) + quotedIfNeeded(s) and texts.isText(quotedIfNeeded(s))
     if isBare(s):
         out.append(s)
     else:
@@ -198,24 +230,31 @@ fn isBare(s: bytes) -> bool:
 fn appendMembers(mut out: bytes, ahead: string, members: List[json.Member]):
     decreases size(members), 0
     ensure out == old(out) + plainFirst(ahead, members, len(members))
+    ensure texts.isText(plainFirst(ahead, members, len(members)))
     for i, member in members:
         invariant out == old(out) + plainFirst(ahead, members, i)
+        invariant texts.isText(plainFirst(ahead, members, i))
         mut name = ahead.clone()
         name.append(member.name)
         appendPlain(mut out, name, member.value)
         proof:
             assert plainFirst(ahead, members, i + 1)
                 == plainFirst(ahead, members, i) + plain(ahead + members[i].name, members[i].value)
+            texts.joinedIsText(
+                plainFirst(ahead, members, i), plain(ahead + members[i].name, members[i].value)
+            )
 
 fn appendPlain(mut out: bytes, name: string, v: json.Value):
     decreases size(v), 0
-    ensure out == old(out) + plain(name, v)
+    ensure out == old(out) + plain(name, v) and texts.isText(plain(name, v))
     match v:
         case Text(value):
             out.push(' ')
             appendQuoted(mut out, name)
             out.push('=')
             appendQuoted(mut out, value)
+            proof:
+                fieldIsText(quotedIfNeeded(name), quotedIfNeeded(value))
         case Object(members):
             mut ahead = name.clone()
             ahead.append(".")
@@ -226,3 +265,11 @@ fn appendPlain(mut out: bytes, name: string, v: json.Value):
             appendQuoted(mut out, name)
             out.push('=')
             appendQuoted(mut out, json.write(v))
+            proof:
+                fieldIsText(quotedIfNeeded(name), quotedIfNeeded(json.write(v)))
+
+lemma fieldIsText(name: bytes, value: bytes):
+    require texts.isText(name) and texts.isText(value)
+    ensure texts.isText(" " + name + "=" + value)
+    threeTexts(" ", name, "=")
+    texts.joinedIsText(" " + name + "=", value)
