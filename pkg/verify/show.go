@@ -200,14 +200,18 @@ func less(t *kernel.Term) (*kernel.Term, bool) {
 func (e *writer) sum(t *kernel.Term) string {
 	var b strings.Builder
 	for i, a := range t.Args {
-		text, minus := e.show(a), false
-		if a.Op == kernel.OpAdd {
+		// Each part is written once. A second time at each level would double the work.
+		var text string
+		minus := false
+		switch {
+		case a.Op == kernel.OpAdd:
 			text = e.sum(a)
-		}
-		if a.Op == kernel.OpMul && a.Args[0].Op == kernel.OpNum && a.Args[0].Num.Cmp(big.NewInt(-1)) == 0 {
+		case a.Op == kernel.OpMul && a.Args[0].Op == kernel.OpNum && a.Args[0].Num.Cmp(big.NewInt(-1)) == 0:
 			text, minus = e.show(a.Args[1]), true
-		} else if a.Op == kernel.OpNum && a.Num.Sign() < 0 {
-			text, minus = text[1:], true
+		case a.Op == kernel.OpNum && a.Num.Sign() < 0:
+			text, minus = e.show(a)[1:], true
+		default:
+			text = e.show(a)
 		}
 		switch {
 		case minus && i > 0:

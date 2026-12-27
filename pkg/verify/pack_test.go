@@ -108,3 +108,15 @@ func TestLongFormulasAreCut(t *testing.T) {
 		t.Errorf("a formula of moderate length is cut: %s", text)
 	}
 }
+
+// A sum within a sum within a sum takes as long as it has parts, and not twice as long for
+// each of them: this one would never end.
+func TestDeepSumsAreWrittenOnce(t *testing.T) {
+	sum, want := kernel.Var("n", kernel.Int), "n"
+	for range 200 {
+		sum, want = kernel.Add(sum, kernel.Mul(kernel.Num(-1), kernel.Var("k", kernel.Int))), want+" - k"
+	}
+	if text := show(&kernel.Env{}, sum); text != "("+want+")" {
+		t.Errorf("the sum is shown as %s", text)
+	}
+}
