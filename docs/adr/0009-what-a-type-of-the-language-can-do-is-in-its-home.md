@@ -1,0 +1,57 @@
+# What a type of the language can do is in its home
+
+`xs.sort()` needs no `use` line. A module of the library, the home of the type, has the function `sort`, and a function there that takes a list first is a method of `List`. Anything else the home has goes by the name of the type, such as the law `List.sortHas(xs, y)`. `std/builtin/` has a directory for each type, and [renamed.txt](../../std/renamed.txt) has every name of the old modules with its new form. `List` has moved. The others are in the last part of that file, and follow it.
+
+Both forms are calls of a function with one full name, which only the frontend knows. `pkg/kernel` and `pkg/verify` are unchanged. The other way was a block of methods in a declaration of `List`, as `string` has one. Its methods would have to share the bounds of `T`, and every law and helper would need a second place. As functions, each says what it asks: `sort[T: cmp.Ordered]` is there for a `T` with an order, and a list of anything else is refused with the name of what is missing.
+
+## One name, one method
+
+A claim about any `List[T]` is proved once. The checker then finds the methods in the code anew for each `T`, and what it finds there is not proved again. With `u8` for `T`, the list is `bytes`. If both had a `find`, the claim would be about one and the program would run the other. The same holds for a list of `map.Entry`, which is a `Map` in promises.
+
+So `bytes` can do all that a list can and more, and no name is a method of both. The checker refuses a library that has such a name, unless the bound of `T` keeps `u8` out, which is the rule of [0006](0006-types-of-the-language-are-coded-by-the-library.md). This is why the place of an element is `index` and that of a part is `find`, and why a range goes with `removeRange`, for `remove` is one of a `Map`.
+
+Many methods made another gap wider. In promises, a type was taken for one that implements an interface if it had methods with the names. What the interface promises of them was then believed, and `1 == 2` was proved with `int`. A type now has to say that it implements the interface.
+
+## Which method is meant
+
+A value has the methods of its own type.
+
+- A `string` has none of `bytes`, although it can stand where these are wanted. Otherwise `s.reverse()` would turn round the bytes of its characters. Its bytes are a step away, as in `s.bytes.sort()`, and the message says so.
+- A literal is a `string` unless its place says otherwise, so `"a,b".split(",")` gives strings.
+- A type that stands for a list has its own methods in code. To promises its value is the list, with the methods of one. Where the type has a method of that name which promises cannot use, the call is refused.
+- What a method does to its value is in the first parameter of its `impl`: it reads it, changes it with `mut`, or takes it. One that changes a list gives the new list in promises, as `put` of a `Map` does.
+- A method is only written on a value, and `List.sort(xs)` is refused, so that there is one way. A law speaks of several values alike, so it goes by the type.
+
+## What it costs
+
+A home is loaded if the program has one of its names behind a dot, and then only what is used is checked, because the library was proved as a whole. A home can have parts. `mapParallel` is one of its own, because it brings the coroutines and the system with it. On an M-series Mac with a warm cache, `saru check` takes:
+
+| Program | Before | Now |
+| --- | --- | --- |
+| Five lines without a method | 12 ms | 16 ms |
+| A type of its own with a method `count` | 9 ms | 19 ms |
+| One line that sorts a list | 152 ms | 20 ms |
+
+Executables have the same size.
+
+## The way there
+
+`saru fmt` writes the old names anew from `renamed.txt`, for users as for the library, and the compiler tells the new form of a name whose module is gone. A module counts as gone when its directory is, so each type goes in by itself and everything is whole in between:
+
+1. `xs.cut(n)` of the language becomes `xs.truncate(n)`, so that `cut` is free for texts.
+2. `std::strings` goes to `bytes`. `string` gets the questions that it lacks, such as `contains`, in the same step, because the text of a program does not tell which of the two a value is.
+3. `std::string`, `std::unicode::utf8` and `std::unicode` go to `string` and `char`. The tables of Unicode are a part of their own.
+4. `std::strconv` goes to `int`, `f64` and `bool`. The compiler calls some of it for a text with values, which goes to `std::internal`.
+5. `std::map` and `std::set` go last. Their types have the methods already, and only ideas and laws get the name of the type.
+
+What stays a module is what a program has to name: the interfaces of `std::cmp` and `std::ops`, and the tables by the name of a script in `std::unicode`.
+
+## Open
+
+The owner decides these, because programs look different by them. Until then `renamed.txt` has the first form.
+
+1. `s.startsWith("a")` or `s.hasPrefix("a")`? The first, and `endsWith` with it. Python, Rust and JavaScript have it, though a `bool` begins with `is`, `has`, `can` or `are` by the rules for names.
+2. Does `"É".toLower()` give `"é"`, or only the letters of ASCII change? All letters, as everywhere else, and `toLowerAscii()` for protocols. Today it is `unicode.lowerText`.
+3. `implements cmp.Ordered` with `use std::cmp`, or `implements Ordered` without? The first, as a type names an interface once. `strconv.Written` becomes `fmt.Written`, because `std::strconv` goes.
+4. May code write `people.filter(f).sortBy(g).map(h)`, as promises do? Yes: a method that changes a list gives it back if nobody owns it yet. Today `sortBy` stands alone, on a variable.
+5. `xs.index(x)` for an element and `s.find("ab")` for a part, or one word for both? Two, because `bytes` have both. The rules for names have `find` alone.
