@@ -563,7 +563,11 @@ type Stmt struct {
 	Shows bool
 	// Hears says that this is the loop over what a channel gives, which nobody
 	// shows to end.
-	Hears      bool
+	Hears bool
+	// Counts says that this goes on to the next element of a for loop, at the end of
+	// a round or ahead of a Continue. No program text has it, so where a round
+	// never comes there, it is left out.
+	Counts     bool
 	Pos        Pos
 	Name       string
 	Type       *Type

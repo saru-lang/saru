@@ -162,7 +162,7 @@ func (c *checker) places(s *core.Stmt, i, end string) {
 	pos, at := s.Expr.Pos, s.Arms[0].Pos
 	v := func(name string) *core.Expr { return variableAt(pos, name) }
 	s.Then = stepped(s.Then, func() *core.Stmt {
-		return &core.Stmt{Kind: core.Assign, Pos: at, Place: v(i), Expr: node(core.Add, at, v(i), number(at, 1))}
+		return &core.Stmt{Kind: core.Assign, Counts: true, Pos: at, Place: v(i), Expr: node(core.Add, at, v(i), number(at, 1))}
 	})
 	s.Kind, s.Arms = core.While, nil
 	s.Expr = node(core.Lt, pos, v(i), v(end))

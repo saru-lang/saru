@@ -318,7 +318,7 @@ func (c *checker) overString(s *core.Stmt) {
 		return &core.Stmt{Kind: core.Let, Pos: x.Pos, Name: name, Mut: mut, Type: t, Expr: e}
 	}
 	step := func(name string, by *core.Expr) *core.Stmt {
-		return &core.Stmt{Kind: core.Assign, Pos: x.Pos, Place: v(name), Expr: node(core.Add, x.Pos, v(name), by)}
+		return &core.Stmt{Kind: core.Assign, Counts: true, Pos: x.Pos, Place: v(name), Expr: node(core.Add, x.Pos, v(name), by)}
 	}
 	var out []*core.Stmt
 	from := s.Expr

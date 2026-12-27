@@ -942,6 +942,9 @@ func (c *checker) block(b []*core.Stmt) []*core.Stmt {
 			b = slices.Concat(b[:i], split(b[i]), b[i+1:])
 		}
 		s := b[i]
+		if c.done && s.Counts {
+			continue
+		}
 		if c.done {
 			core.Fail(s.Pos, "unreachable", "this statement can never run")
 		}
