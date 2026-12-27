@@ -863,8 +863,18 @@ func (c *checker) definable(mods []*module) {
 	// A string has methods that say what they give and have the name of one that changes
 	// a list, as cut. That one gives nothing, so it is no part of an expression.
 	ofString := func(e *core.Expr) bool { return !commonly(e) && c.defs[stringType+"."+e.Name] != nil }
-	var plain func(m *module, e *core.Expr) bool
-	plain = func(m *module, e *core.Expr) bool {
+	// Many types may have a method of a name. Where the declarations tell which type this
+	// one belongs to, the others do not count.
+	known := func(m *module, in receivers, e *core.Expr) bool {
+		of := c.simple(c.typeAhead(m, in, e.Args[0]))
+		if of == nil {
+			return false
+		}
+		f := c.fns[of.name+"."+e.Name]
+		return f != nil && (is[f] || c.defs[of.name+"."+e.Name] != nil)
+	}
+	var plain func(m *module, in receivers, e *core.Expr) bool
+	plain = func(m *module, in receivers, e *core.Expr) bool {
 		switch e.Kind {
 		case core.Start, core.Channel:
 			return false
@@ -886,14 +896,22 @@ func (c *checker) definable(mods []*module) {
 				}
 			} else if e.Name == "clone" && len(e.Args) == 1 && !(of.Kind == core.Var && capital(of.Name)) {
 				break // promises take it for the value itself
-			} else if builtins[e.Name] && !ofString(e) || opaque[e.Name] || asked[e.Name] || (talks[e.Name] || newest[e.Name]) && !given[e.Name] || of.Kind == core.Var && !means(m, of.Name+"."+e.Name) {
+			} else if builtins[e.Name] && !ofString(e) || opaque[e.Name] && !known(m, in, e) || asked[e.Name] || (talks[e.Name] || newest[e.Name]) && !given[e.Name] || of.Kind == core.Var && !means(m, of.Name+"."+e.Name) {
 				return false
 			}
 		}
-		return !slices.ContainsFunc(e.Args, func(a *core.Expr) bool { return !plain(m, a) }) &&
-			!slices.ContainsFunc(e.Arms, func(a *core.Arm) bool {
-				return a.Result != nil && !plain(m, a.Result) || a.Guard != nil && !plain(m, a.Guard)
-			})
+		for i, a := range e.Args {
+			if !plain(m, in.within(c, m, e, i), a) {
+				return false
+			}
+		}
+		return !slices.ContainsFunc(e.Arms, func(a *core.Arm) bool {
+			in := in.without(a.Binds...)
+			if a.Pattern != nil {
+				in = nil
+			}
+			return a.Result != nil && !plain(m, in, a.Result) || a.Guard != nil && !plain(m, in, a.Guard)
+		})
 	}
 	for again := true; again; {
 		again = false
@@ -917,7 +935,7 @@ func (c *checker) definable(mods []*module) {
 				if !is[f] || f.spec {
 					continue
 				}
-				if asked = asks(m, f); !plain(m, f.pure) {
+				if asked = asks(m, f); !plain(m, receiversOf(m, f), f.pure) {
 					is[f], again = false, true
 				}
 			}

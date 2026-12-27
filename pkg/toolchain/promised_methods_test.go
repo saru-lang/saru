@@ -69,3 +69,42 @@ func TestMethodsGiveWhatTheyPromise(t *testing.T) {
 		t.Error(r.Diagnostics)
 	}
 }
+
+// Promises can use a private function that calls a method, whatever another type has under
+// the name of that method, where the declarations say which type it is called for.
+func TestMethodsWithTheNameOfAnother(t *testing.T) {
+	t.Parallel()
+	const spec = `pub type Page(number: int):
+    fn title(self) -> int:
+        return self.number % 10
+
+pub type Book(first: Page):
+    fn last(self) -> Page:
+        return Page(self.first.number)
+
+type Shelf(n: int):
+    fn title(mut self) -> int:
+        ensure self.n == 0
+
+fn f(b: Book) -> bool:
+    ensure result == (b.first.number % 10 == 7)
+`
+	code := func(is string) map[string]string {
+		return map[string]string{"spec.sa": spec, "a.sa": "impl Page:\n    pub impl title(self) -> int\n\nimpl Book:\n    pub impl last(self) -> Page\n\npub impl Shelf:\n    n: int\n\n    pub impl title(mut self) -> int:\n        self.n = 0\n        return 0\n\n" + is + `
+fn g(b: Book) -> bool:
+    ensure result == isA(b)
+    return isA(b)
+
+impl f(b: Book) -> bool:
+    return g(b)
+`}
+	}
+	for name, is := range map[string]string{
+		"of a parameter": "fn isA(b: Book) -> bool:\n    return isNamed(b.first)\n\nfn isNamed(p: Page) -> bool:\n    return p.title() == 7\n",
+		"of a field":     "fn isA(b: Book) -> bool:\n    return b.first.title() == 7\n",
+		"of a name":      "fn isA(b: Book) -> bool:\n    p = b.first\n    return p.title() == 7\n",
+		"of an answer":   "fn isA(b: Book) -> bool:\n    return b.last().title() == 7\n",
+	} {
+		t.Run(name, func(t *testing.T) { t.Parallel(); accepted(t, code(is)) })
+	}
+}
