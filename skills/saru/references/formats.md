@@ -69,7 +69,7 @@ proof keeps(c: Config):
 | Write | For | Then use |
 | --- | --- | --- |
 | `implements xml.Coded` | an element for each field, and one named `item` for each element of a list; an attribute is read like an element | `xml.decode[T](text)`, `xml.encode(x, name)` |
-| `implements sql.Coded` | a row, with a column for each field; `NULL` is `None` | `session.records[T](command, args, most)`, `sql.decodeRow[T](names, cells)` |
+| `implements sql.Coded` | a row, with a column for each field; `NULL` is `None` | `pool.records[T](command, most, args)`, and the same of a session, `sql.decodeRow[T](names, cells)` |
 | `implements sql.Cell` | a single place of a table, such as a choice without fields | as the type of a field |
 | `implements cli.Coded` | [the options of a command](programs.md#options), where a `bool` is a switch | `cli.parseAs(usual, args)`, `cli.help(program, usual, about)` |
 | `implements cli.Word` | a single option, such as a choice without fields | as the type of a field |

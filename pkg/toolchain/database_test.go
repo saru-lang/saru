@@ -118,13 +118,13 @@ fn told(r: Result[driver.Changes, driver.Problem]) -> bytes:
     match r:
         case Ok(d):
             mut out = d.rows.format(10)
-            if d.key is Some:
+            if d.lastInsertId is Some:
                 out.push('t')
             out.push(' ')
             return out
         case Err(why):
             match why:
-                case driver.Busy:
+                case driver.PoolExhausted:
                     return "busy "
                 case driver.Rejected(code, _):
                     mut out = code.clone()
@@ -138,7 +138,7 @@ fn left(p: sql.Pool[Fake]) -> bytes:
     match move p.session():
         case Ok(session):
             mut s = session
-            _ = s.begin(driver.Serializable, false)
+            _ = s.begin(driver.Serializable)
             r = s.exec("in", [])
             return told(r)
         case Err(_):
@@ -163,7 +163,7 @@ impl f(s: bytes) -> bytes:
     out.append(told(p.exec("d", [])))
     out.append(left(p))
     out.append(told(p.exec("e", [])))
-    match p.rows("q", [driver.Null, driver.Null, driver.Null], 2):
+    match p.rows("q", 2, [driver.Null, driver.Null, driver.Null]):
         case Ok(rows):
             out.append(len(rows).format(10))
         case Err(_):
@@ -342,7 +342,7 @@ fn code[T](r: Result[T, driver.Problem]) -> bytes:
             return code.clone()
         case Err(driver.Lost(_, _)):
             return "lost"
-        case Err(driver.Busy):
+        case Err(driver.PoolExhausted):
             return "busy"
 
 fn part(name: bytes):
@@ -352,13 +352,13 @@ impl f(s: bytes) -> bytes:
     p: sql.Pool[Wordy] = sql.Pool.new(s, sql.Limits(1, 20 * time.millisecond, 7 * time.second, time.minute, time.minute))
     part("ok")
     say(code(p.firstRow("good", [])))
-    say(code(p.rows("good", [], 9)))
+    say(code(p.rows("good", 9)))
     part("refused")
     say(code(p.firstRow("refused", [])))
-    say(code(p.rows("refused", [], 1)))
-    say(code(p.rows("refused", [], 2)))
-    say(code(p.rows("refused", [], 3)))
-    say(code(p.rows("refused", [], 0)))
+    say(code(p.rows("refused", 1)))
+    say(code(p.rows("refused", 2)))
+    say(code(p.rows("refused", 3)))
+    say(code(p.rows("refused", 0)))
     part("records")
     records(p)
     part("commit")
@@ -381,7 +381,7 @@ fn records(p: sql.Pool[Wordy]):
     match move p.session():
         case Ok(session):
             mut s = session
-            found = s.records[Wordy, One]("refused", [], 0)
+            found = s.records[Wordy, One]("refused", 0)
             match found:
                 case Err(sql.Failed(driver.Rejected(code, _))):
                     say(code)
@@ -394,7 +394,7 @@ fn transaction(p: sql.Pool[Wordy], keep: bool):
     match move p.session():
         case Ok(session):
             mut s = session
-            _ = s.begin(driver.Default, false)
+            _ = s.begin()
             if keep:
                 done = s.commit()
                 say(code(done))

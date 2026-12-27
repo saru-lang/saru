@@ -22,7 +22,7 @@ fn all_(path: bytes, form: log.Form) -> Result[Void, errors.Problem]:
     to.info("a \"new\" user\n")
     to.print("slow", [log.field("ms", -12), log.field("path", "/a b"), log.group("in", [log.field("x", 1), log.group("deep", [log.field("ok", true)])])], log.Warn)
     to.print("two\n2026-12-24T07:30:05Z ERROR lines", [log.field("a\nb", "c\nd"), json.Member("n", json.Number("1\n2"))])
-    mine = try to.withFields([log.field("request", "17")])
+    mine = to.withFields([log.field("request", "17")])
     mine.error("gone")
     return Ok
 
