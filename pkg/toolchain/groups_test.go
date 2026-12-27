@@ -11,13 +11,15 @@ import (
 	"testing"
 )
 
-// The tests are in three groups, so that a pull request runs those that can fail by it:
+// The tests are in four groups, so that a pull request runs those that can fail by it:
 //
 //   - language: what the checker, the prover and the compiler do. A test that nobody
 //     has put into another group is here
 //   - library: whether modules of std do what those of Go do, and serve, ask and keep
 //     as the system expects. What they promise is proved elsewhere
 //   - slow: programs that are written by chance
+//   - mutants: programs with a small mistake. Jobs of their own run it, by night and where
+//     a pull request changes what refuses them
 //
 // TESTS names the groups to run, and all run without it. PART=0/4 takes every fourth of
 // them. CHANGED has the paths of changed files, and then a test of the library runs only
@@ -31,6 +33,7 @@ var ofLibrary = strings.Fields(`acquainted big bzip2 certificates cmplx curves d
 
 var groupOfTest = map[string]string{
 	"TestFetch":          "library",
+	"TestMutants":        "mutants",
 	"TestRandomPrograms": "slow",
 	"TestRandomStrings":  "slow",
 	"TestRandomTables":   "slow",
@@ -115,13 +118,13 @@ func TestGroups(t *testing.T) {
 		}
 		return got
 	}
-	all := names("language,library,slow", "", "")
+	all := names("language,library,slow,mutants", "", "")
 	for name := range groupOfTest {
 		if !slices.Contains(all, name) {
 			t.Errorf("there is no test %s", name)
 		}
 	}
-	split := slices.Concat(names("language", "0/3", ""), names("language", "1/3", ""), names("language", "2/3", ""), names("library", "", ""), names("slow", "", ""))
+	split := slices.Concat(names("language", "0/3", ""), names("language", "1/3", ""), names("language", "2/3", ""), names("library", "", ""), names("slow", "", ""), names("mutants", "", ""))
 	slices.Sort(all)
 	slices.Sort(split)
 	if !slices.Equal(all, split) {
