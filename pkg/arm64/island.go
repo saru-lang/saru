@@ -85,10 +85,9 @@ func (c *compiler) island(last bool) {
 			at := c.Here()
 			d := c.code[f.at] & 31
 			c.code[f.at] = 0x14000000 | uint32(at-f.at)&(1<<26-1)
-			taken = append(taken, fixup{at, f.label, 'd'})
-			c.emit(0x10000000 | d)
-			c.emit(d<<5 | d)
-			c.emit(d<<5 | d)
+			taken = append(taken, fixup{at, f.label, 'p'})
+			c.emit(0x90000000 | d)
+			c.emit(0x91000000 | d<<5 | d)
 			c.emit(0x14000000 | uint32(f.at+1-c.Here())&(1<<26-1))
 			continue
 		}
@@ -108,18 +107,4 @@ func (c *compiler) island(last bool) {
 	}
 	c.fixups = slices.Concat(c.fixups[:c.settled], kept, taken)
 	c.settled = len(c.fixups)
-}
-
-// distant writes the address of a label into the steps that an island has for it.
-func (a *asm) distant(at, to int) error {
-	off, op := 4*(to-at), uint32(0x91000000)
-	if off < 0 {
-		off, op = -off, 0xD1000000
-	}
-	if off >= 1<<24 {
-		return fmt.Errorf("a program of more than 16 megabytes")
-	}
-	a.code[at+1] |= op | 1<<22 | uint32(off>>12)<<10
-	a.code[at+2] |= op | uint32(off&4095)<<10
-	return nil
 }
