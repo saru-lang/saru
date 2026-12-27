@@ -267,10 +267,17 @@ func (l *lowering) writes(vars []int, vs []*Value) {
 func (l *lowering) reads(vars []int) []*Value {
 	out := make([]*Value, len(vars))
 	for i, n := range vars {
+		if n == always1 {
+			out[i] = l.num(1)
+			continue
+		}
 		out[i] = l.read(n)
 	}
 	return out
 }
+
+// always1 stands among the variables of a value for the number 1.
+const always1 = 0
 
 func pick[T any](xs []T, at []int) []T {
 	out := make([]T, len(at))
@@ -448,8 +455,12 @@ func (l *lowering) value(e *core.Expr) []*Value {
 		}
 		return out
 	case core.Var, core.Field, core.Index, core.Shown:
-		out := l.get(l.place(e))
-		if e.Move {
+		p := l.place(e)
+		out := l.get(p)
+		switch {
+		case e.Move && e.Kind == core.Field:
+			l.movedPart(e, p)
+		case e.Move:
 			l.moved(l.frame.vars[core.Root(e).Name])
 		}
 		return out
@@ -842,6 +853,7 @@ func (l *lowering) stmt(s *core.Stmt) {
 		vs := l.value(s.Expr)
 		id := l.keep(s.Place.Type, vs)
 		p := l.place(s.Place)
+		l.drops(s.Drops)
 		l.let(id)
 		var old []*Value
 		if s.DropOld {
@@ -860,9 +872,8 @@ func (l *lowering) stmt(s *core.Stmt) {
 		l.lower(s.Then)
 	case core.If:
 		if e := pushes([]*core.Stmt{s}); e != nil {
-			vars, held := l.fresh(1), l.held
+			vars := l.fresh(1)
 			l.pushed([]*core.Stmt{s}, vars)
-			l.held = held
 			l.apply(e, l.reads(vars))
 			return
 		}
@@ -959,13 +970,14 @@ func (l *lowering) pushed(b []*core.Stmt, vars []int) {
 	}
 	yes, no, end := l.block(), l.block(), l.block()
 	l.cond(s.Expr, yes, no)
+	w := &ways{first: l.held}
 	l.begin(yes)
 	l.pushed(s.Then, vars)
-	l.jump(end)
+	l.leads(w, end)
 	l.begin(no)
 	l.pushed(s.Else, vars)
-	l.jump(end)
-	l.begin(end)
+	l.leads(w, end)
+	l.meet(w, end)
 }
 
 func (l *lowering) bind(name string, t *core.Type, vs []*Value) {
@@ -979,9 +991,10 @@ func (l *lowering) drops(names []string) {
 		return
 	}
 	for _, n := range names {
-		vs := l.reads(l.frame.vars[n])
-		l.moved(l.frame.vars[n])
-		l.drop(l.fn.Locals[n].Type, vs)
+		t, vars := l.owner(n)
+		vs := l.reads(vars)
+		l.moved(vars)
+		l.drop(t, vs)
 	}
 }
 

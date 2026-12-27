@@ -36,6 +36,16 @@ func (c *checker) spot(e *core.Expr) *core.Expr {
 	if e.Type != nil {
 		return e
 	}
+	e = c.found(e)
+	c.entire(e, "was moved")
+	return e
+}
+
+// found is spot for a place of which a part may have moved away.
+func (c *checker) found(e *core.Expr) *core.Expr {
+	if e.Type != nil {
+		return e
+	}
 	if c.named(e, true); e.Kind == core.Text { // a constant text
 		return c.hoist(c.value(e, nil))
 	}
@@ -45,12 +55,9 @@ func (c *checker) spot(e *core.Expr) *core.Expr {
 		if b.ghost {
 			core.Fail(e.Pos, "ghost", "%s exists only in proofs", e.Name)
 		}
-		if b.mode == core.Own && c.prog.Owns(b.typ) && !c.live[b.id] {
-			core.Fail(e.Pos, "moved", "%s was moved", e.Name)
-		}
 		e.Name, e.Type = b.id, b.typ
 	case core.Field:
-		e.Args[0] = c.place(e.Args[0])
+		e.Args[0] = behind(c.found(e.Args[0]))
 		c.field(e, true)
 	case core.Index:
 		e.Args[0] = c.place(c.bytesOf(e.Args[0]))
@@ -61,7 +68,7 @@ func (c *checker) spot(e *core.Expr) *core.Expr {
 		}
 		e.Args[1] = c.value(e.Args[1], word64)
 		e.Type = e.Args[0].Type.Elem
-	case core.Call, core.Method, core.SliceOf:
+	case core.Call, core.Method, core.SliceOf, core.With:
 		return c.hoist(c.value(e, nil))
 	default:
 		if _, method := operator(e); method != "" {
@@ -317,9 +324,9 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		e.Type = boolean
 	case core.And, core.Or:
 		e.Args[0] = c.value(e.Args[0], boolean)
-		before := len(c.live)
+		before := maps.Clone(c.live)
 		c.steady(e.Pos, func() { e.Args[1] = c.value(e.Args[1], boolean) })
-		if len(c.live) != before {
+		if !maps.Equal(c.live, before) {
 			core.Fail(e.Pos, "moved", "the right side of and/or may not run, so it cannot move a value")
 		}
 		e.Type = boolean
@@ -410,6 +417,8 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 		c.call(e, want, top)
 	case core.Builtin:
 		c.builtin(e, top)
+	case core.With:
+		return c.fit(c.renewed(e), want)
 	case core.Table:
 		return c.fit(c.writtenTable(e, of, true), want)
 	case core.All, core.Any, core.Each:
@@ -448,7 +457,8 @@ func (c *checker) moves(e *core.Expr) {
 		core.Fail(e.Pos, "moved", "this is a view, so it cannot be moved; write .clone() behind it to copy the value")
 	}
 	if e.Kind != core.Var {
-		core.Fail(e.Pos, "moved", "a part cannot be moved out of its owner; use replace, pop or clone")
+		c.movesPart(e)
+		return
 	}
 	b := c.byID(e.Name)
 	if b.mode != core.Own || b.bound {

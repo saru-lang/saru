@@ -684,7 +684,11 @@ func (g *random) some(kind string, mutable bool) (variable, bool) {
 }
 
 func (g *random) statement(depth int) {
-	switch k := g.Intn(31); {
+	switch k := g.Intn(34); {
+	case k == 33 && depth < 5:
+		g.beside(depth)
+	case k >= 31:
+		g.leaves(depth)
 	case k >= 28 && g.loops < 2 && depth < 5:
 		g.records(depth)
 	case k >= 25 && depth < 5:
@@ -729,6 +733,68 @@ func (g *random) statement(depth int) {
 	default:
 		g.change(depth)
 	}
+}
+
+// leaves takes a record apart: some of its fields move to variables, one after the
+// other, or into a record that is like it.
+func (g *random) leaves(depth int) {
+	of := variable{name: g.fresh(), kind: pickOf(g, "Item", "Cell"), mutable: true}
+	g.line(depth, "mut "+of.name+": "+of.kind+" = "+g.value(of.kind, 1))
+	g.touch(depth, partsAt(of.name, of.kind, true))
+	fields := randomRecords[of.kind]
+	if g.Intn(2) == 0 {
+		f := pickOf(g, fields...)
+		like := variable{name: g.fresh(), kind: of.kind}
+		g.line(depth, like.name+" = "+of.name+".with("+f.name+" = "+g.value(f.kind, 1)+")")
+		g.vars = append(g.vars, partsAt(like.name, like.kind, false)...)
+		return
+	}
+	all := g.vars
+	for _, i := range g.Perm(len(fields))[:1+g.Intn(len(fields))] {
+		f := fields[i]
+		v := variable{name: g.fresh(), kind: f.kind, mutable: g.Intn(2) == 0, low: -randomMost, high: randomMost}
+		change := ""
+		if v.mutable {
+			change = "mut "
+		}
+		g.line(depth, change+v.name+": "+v.kind+" = "+of.name+"."+f.name)
+		all = append(all, v)
+	}
+	g.vars = all
+}
+
+// beside matches two values that stand beside each other.
+func (g *random) beside(depth int) {
+	s, ok := g.some("Shape", false)
+	t, more := g.some("Option[int]", false)
+	if !ok || !more {
+		g.change(depth)
+		return
+	}
+	vars := g.vars
+	defer func() { g.vars = vars }()
+	a, b := g.fresh(), g.fresh()
+	one := func(head string, names ...string) {
+		if g.Intn(4) == 0 && head != "_" {
+			return
+		}
+		g.vars = nil
+		for _, v := range vars {
+			v.mutable = v.mutable && v.name != s.name && v.name != t.name
+			g.vars = append(g.vars, v)
+		}
+		for _, n := range names {
+			g.vars = append(g.vars, variable{name: n, kind: "int", low: -randomMost, high: randomMost})
+		}
+		g.line(depth+1, "case "+head+":")
+		g.block(depth + 2)
+	}
+	g.line(depth, "match ("+s.name+", "+t.name+"):")
+	one("(Line("+a+", _), Some("+b+"))", a, b)
+	one("(Many(_), None) | (Dot, Some(3))")
+	one("(Box(Point("+a+", _, _), _), "+pickOf(g, "None", "_")+")", a)
+	one("(_, Some("+b+")) if "+b+" > "+fmt.Sprint(g.Intn(9)), b)
+	one("_")
 }
 
 // partsOf gives the kinds of several values that stand together, or nil.

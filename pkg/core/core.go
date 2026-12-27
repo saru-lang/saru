@@ -608,7 +608,8 @@ type Stmt struct {
 	Invariants []*Expr
 	Decreases  []*Expr
 	// Drops names the variables whose memory is freed: by Return, Break and
-	// Continue before they leave, by Free in place.
+	// Continue before they leave, by Free in place, and by Assign before the
+	// variable gets its new value. "p/a" is what is left of p in its field a.
 	Drops []string
 }
 
@@ -1063,6 +1064,22 @@ func (p *Program) Holds(t *Type, is func(*Type) bool) bool {
 }
 
 // Root returns the variable a place starts from, or nil when e is no place.
+// PartOf stands between a variable and its field in the name of a part.
+const PartOf = "/"
+
+// Part finds the variable that something in Drops belongs to, which fields lead
+// to it from there, and its type.
+func (p *Program) Part(f *Fn, name string) (root string, fields []int, t *Type) {
+	path := strings.Split(name, PartOf)
+	t = f.Locals[path[0]].Type
+	for _, n := range path[1:] {
+		of := p.Type(t.Name).Machine[0].Fields
+		i := slices.IndexFunc(of, func(q Param) bool { return q.Name == n })
+		fields, t = append(fields, i), of[i].Type
+	}
+	return path[0], fields, t
+}
+
 func Root(e *Expr) *Expr {
 	for e.Kind == Field || e.Kind == Index || e.Kind == Shown {
 		e = e.Args[0]

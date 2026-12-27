@@ -50,7 +50,7 @@ type Pair(one: Held)
     ensure true
     return h.into()
 `},
-		{"moved: a part cannot be moved out of its owner; use replace, pop or clone", held + `fn f(p: Pair) -> bytes:
+		{"moved: a part cannot be moved out of p, which is only lent here; clone it", held + `fn f(p: Pair) -> bytes:
     ensure true
     return p.one.into()
 `},

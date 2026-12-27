@@ -187,7 +187,7 @@ func (c *checker) coroutines(f *core.Fn) {
 // are freed together.
 func (c *checker) waitFirst(names []string) {
 	rank := func(n string) int {
-		if c.fnc.Locals[n].Type.Coroutines() {
+		if _, _, t := c.prog.Part(c.fnc, n); t.Coroutines() {
 			return 0
 		}
 		return 1
