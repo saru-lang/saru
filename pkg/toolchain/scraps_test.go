@@ -93,7 +93,7 @@ func TestScrapsAreThoseOfGo(t *testing.T) {
 				fmt.Fprintln(&want, b.name, "none")
 			}
 		}
-		for _, is := range []bool{a.IsLoopback(), a.IsPrivate(), a.IsLinkLocalUnicast(), a.IsMulticast(), a.IsUnspecified()} {
+		for _, is := range []bool{a.IsLoopback(), a.IsPrivate(), a.IsLinkLocalUnicast(), a.IsMulticast(), a.Unmap().IsUnspecified()} {
 			fmt.Fprint(&want, map[bool]int{true: 1}[is])
 		}
 		fmt.Fprintln(&want)
