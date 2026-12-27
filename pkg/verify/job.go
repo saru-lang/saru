@@ -239,6 +239,9 @@ func (j *job) within(most int) error {
 		func() error { return j.try(rest, patience) },
 		func() error { return j.try(helped, patience) },
 	}
+	if j.opt.Quick {
+		stages = stages[:len(stages)-2]
+	}
 	for _, stage := range stages {
 		if j.spent > most || len(j.open()) == 0 {
 			break

@@ -40,6 +40,8 @@ type Report struct {
 	Steps int
 	// Costliest has the functions that took the most of it.
 	Costliest []Cost
+	// Took has all functions.
+	Took []Cost
 }
 
 // Cost is how many steps the proofs of a function took.
@@ -61,6 +63,10 @@ type Options struct {
 	// Allowed has what some functions may take together, also for one claim, where
 	// that is more than the limits. Nobody but the library has such functions.
 	Allowed map[string]int
+	// Among says which functions to look at by their place, or is nil for all.
+	Among func(core.Pos) bool
+	// Quick leaves out the ways to search that few claims need.
+	Quick bool
 	// StdProved says that the claims of the standard library were proved before.
 	StdProved bool
 	// Wrong gives an input that shows that a function is wrong, or "". It is asked
@@ -108,10 +114,19 @@ func Named(full, name string) bool {
 // Verify proves every obligation. The kernel checks each proof whatever its
 // origin.
 func Verify(prog *core.Program, opt Options) (*Report, error) {
-	todo, doubts := claims(prog, opt.StdProved, opt.Allowed)
+	todo, doubts := claims(prog, opt.StdProved, opt.Allowed, opt.Among)
 	if opt.Only != "" {
 		todo = slices.DeleteFunc(todo, func(o *Obligation) bool { return !Named(o.Fn, opt.Only) })
 		doubts = slices.DeleteFunc(doubts, func(d *doubt) bool { return !Named(d.fn, opt.Only) })
+	}
+	if opt.Among != nil {
+		doubts = nil
+		todo = slices.DeleteFunc(todo, func(o *Obligation) bool {
+			if o.from != nil {
+				return !opt.Among(o.from.fn.Pos)
+			}
+			return !opt.Among(o.Pos)
+		})
 	}
 	for _, d := range doubts {
 		for _, way := range d.ways {
@@ -146,6 +161,7 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 		}
 		r.Costliest = append(r.Costliest, Cost{j.pos, j.fn, j.spent})
 	}
+	r.Took = slices.Clone(r.Costliest)
 	sort.SliceStable(r.Costliest, func(i, k int) bool { return r.Costliest[i].Steps > r.Costliest[k].Steps })
 	r.Costliest = r.Costliest[:min(len(r.Costliest), 5)]
 	return r, nil

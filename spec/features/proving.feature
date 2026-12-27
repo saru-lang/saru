@@ -98,3 +98,11 @@ Feature: Proving a package
     When a claim of the package follows from the law
     Then it is proved without a call of the law
     And what the package itself says proves nothing in the module
+
+  @proving/lines-that-help
+  Scenario: A check that fails shows the lines that make it pass
+    Given a package that lacks an invariant, a decreases, a require or a proof
+    When it is checked
+    Then lines are proposed that were tried
+    And the package passes with them
+    And no line is proposed where the code is wrong or a promise is too weak

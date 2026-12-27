@@ -14,12 +14,13 @@ import (
 // Obligations lists everything that must hold for the program to be correct.
 // It leaves out the standard library when that was proved before.
 func Obligations(prog *core.Program, stdProved bool) []*Obligation {
-	out, _ := claims(prog, stdProved, nil)
+	out, _ := claims(prog, stdProved, nil, nil)
 	return out
 }
 
-// claims gives the obligations, and the doubts whether they say anything.
-func claims(prog *core.Program, stdProved bool, allowed map[string]int) ([]*Obligation, []*doubt) {
+// claims gives the obligations of the functions that among names by their place, or of all,
+// and the doubts whether they say anything.
+func claims(prog *core.Program, stdProved bool, allowed map[string]int, among func(core.Pos) bool) ([]*Obligation, []*doubt) {
 	g := &gen{prog: prog, most: FunctionLimit, ways: manyWays, stdProved: stdProved, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: floats(), Data: map[kernel.Sort]*kernel.Data{}, Opaque: map[kernel.Sort]bool{real: true}, Computed: &sync.Map{}}}
 	for _, t := range prog.Types {
 		if t.Opaque {
@@ -50,6 +51,9 @@ func claims(prog *core.Program, stdProved bool, allowed map[string]int) ([]*Obli
 	plain, blind := g.env, g.blind(rests)
 	told := map[bool]map[string]*kernel.Env{false: {}, true: {}}
 	for _, f := range prog.Fns {
+		if among != nil && !among(f.Pos) {
+			continue
+		}
 		if !f.Instance && !f.Extern && !f.Embeds && !f.Missing && (f.Asked || !g.shown(f.Pos)) {
 			low, base := humble[f.Pos], plain
 			if low {

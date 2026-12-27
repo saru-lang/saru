@@ -319,28 +319,22 @@ impl largest(xs: List[int]) -> int:
 ```text
 largest.sa:6:5: unproved: cannot prove that a check of spec largest (spec.sa:3:25)
   goal: all((#1 < 0 or len(xs) <= #1 or xs[#1] <= most@2) for #1)
+with these lines it passes:
+  in place of largest.sa:3
+        for i, x in xs:
+  ahead of largest.sa:4
+            invariant most in xs
+  ahead of largest.sa:4
+            invariant all(x <= most for x in xs[:i])
 ```
 
-1. With a `counterexample`, the code is wrong for that input. Repair the code.
-2. `too weak` shows an answer that a function may give by its promise and that makes the claim false. No proof helps then: its `ensure` has to say more. If that stands in `spec.sa`, tell whoever writes it.
-3. `nothing implements NAME` asks for the `impl` of a function or the `proof` of a law. Begin a proof with `pass`.
-4. `fits in int` asks for a limit, in a `require` or in an `invariant` of the type that holds the number.
-5. Otherwise the proof lacks a step. In the goal, `most@2` is `most` after the loop, and `#1` is any index. What is not known of a variable of a loop is an invariant:
-
-   <!-- largest.sa
-   impl largest(xs: List[int]) -> int:
-       mut most = xs[0]
-       ...
-       return most
-   -->
-   ```python largest.sa
-   for i, x in xs:
-       invariant all(y <= most for y in xs[:i]) and most in xs
-       if x > most:
-           most = x
-   ```
-
-6. Write `assert FACT` for each step that you would write on paper, and see which one fails first. `check --only largest DIR` proves one function, and `check --json DIR` lists what is known at each failure. `saru doc guide proofs` has the rest.
+1. `with these lines it passes` shows lines that `check` has tried. The numbers are those of the files as they are, before any of them. In `check --json` they are the `edits` of each problem, and `enough` says that the package passes with all of them. Read a `require` among them: whoever calls the function has to show it.
+2. With a `counterexample`, the code is wrong for that input. Repair the code.
+3. `too weak` shows an answer that a function may give by its promise and that makes the claim false. No proof helps then: its `ensure` has to say more. If that stands in `spec.sa`, tell whoever writes it.
+4. `nothing implements NAME` shows how the `impl` of a function or the `proof` of a law begins. Begin a proof with `pass`.
+5. `fits in int` asks for a limit, in a `require` or in an `invariant` of the type that holds the number.
+6. Otherwise the proof lacks a step. In the goal, `most@2` is `most` after the loop, and `#1` is any index. What is not known of a variable of a loop is an invariant.
+7. Write `assert FACT` for each step that you would write on paper, and see which one fails first. `check --only largest DIR` proves one function, and `check --json DIR` lists what is known at each failure. `saru doc guide proofs` has the rest.
 
 ## Names and length
 

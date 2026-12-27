@@ -78,7 +78,7 @@ func (c *checker) bareCase(t *core.Type, a *core.Arm) {
 	switch {
 	case len(a.Binds) == 0:
 		a.Binds = []string{"_"}
-	case !strings.HasPrefix(a.Binds[0], triedValue) && !c.generalized():
+	case !strings.HasPrefix(a.Binds[0], triedValue) && !(a.Drawn && a.Binds[0] == unwanted) && !c.generalized():
 		core.Fail(a.Pos, "type", "this Ok has nothing to tell, so write case Ok")
 	}
 }
