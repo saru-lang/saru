@@ -147,6 +147,9 @@ type gen struct {
 	stdProved bool
 	// skip says that the claims at hand were shown for all types at once.
 	skip bool
+	// making says that a nameless function is looked at where it is made, for the calls in
+	// it alone.
+	making bool
 	// rounds is for the loops around the statement at hand.
 	rounds []round
 	// ranges has, for a claim that was written out case by case, the same claim
@@ -181,7 +184,7 @@ const factsPerClaim = 40
 type tooMany struct{}
 
 func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {
-	if g.skip {
+	if g.skip || g.making {
 		return
 	}
 	// Each part of a claim is shown apart, with those before it as facts.
@@ -439,7 +442,8 @@ func (e env) with(name string, t *kernel.Term) env {
 	return out
 }
 
-// seen is told of each call with the conditions under which it is evaluated.
+// seen is told of each call, and of each value that is made, with the conditions under
+// which it is evaluated.
 type seen func(e *core.Expr, guard, args []*kernel.Term)
 
 // term gives a specification expression its meaning.
@@ -480,7 +484,7 @@ func (g *gen) term(e *core.Expr, in env, guard []*kernel.Term, visit seen) *kern
 	for i, a := range e.Args {
 		args[i] = under(a, in)
 	}
-	if e.Kind == core.Call && visit != nil {
+	if (e.Kind == core.Call || e.Kind == core.Make) && visit != nil {
 		visit(e, guard, args)
 	}
 	if e.Kind == core.Model { // what a value stands for may take calls as well

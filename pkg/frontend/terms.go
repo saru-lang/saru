@@ -96,7 +96,7 @@ func (r *rung) measured() bool {
 }
 
 // smallerDefs and smallerFns do this for what proofs know and for code.
-func (c *checker) smallerDefs(group map[string]int) {
+func (c *checker) smallerDefs(in circles) {
 	cases := map[string][]string{}
 	for _, m := range c.mixing {
 		for _, d := range m.defs {
@@ -111,7 +111,7 @@ func (c *checker) smallerDefs(group map[string]int) {
 	for _, d := range c.prog.Defs {
 		all = append(all, &rung{d.Pos, d.Name, d.Params, &d.Decreases, c.brief[d.Name], cases[d.Name]})
 	}
-	c.bySize(all, group, c.calls)
+	c.bySize(all, in.group, in.calls)
 }
 
 func (c *checker) smallerFns(group map[string]int, calls map[string][]string) {
@@ -130,7 +130,7 @@ func (c *checker) smallerFns(group map[string]int, calls map[string][]string) {
 	}
 	var all []*rung
 	for _, f := range c.prog.Fns {
-		t, _ := c.source[f.Name].(*fnDecl)
+		t, _ := c.source[ofCode+f.Name].(*fnDecl)
 		all = append(all, &rung{f.Pos, f.Name, f.Params, &f.Decreases, t != nil && t.nameless, cases[f.Name]})
 	}
 	c.bySize(all, group, calls)

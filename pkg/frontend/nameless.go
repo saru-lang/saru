@@ -73,17 +73,29 @@ func (p *parser) nameless(at token) *core.Expr {
 	return e
 }
 
-// written gives the text of an expression back, for messages.
+// longName is how much of the text of a nameless function is its name.
+const longName = 200
+
+// written gives the text of an expression back, for messages. Of a long one it gives the
+// beginning, and closes the brackets there.
 func written(toks []token) string {
 	var b strings.Builder
-	last := ""
+	last, open := "", ""
 	for _, t := range toks {
+		if b.Len() > longName {
+			return b.String() + " ..." + open
+		}
+		if at := strings.Index("([{", t.text); t.kind != 't' && len(t.text) == 1 && at >= 0 {
+			open = ")]}"[at:at+1] + open
+		} else if t.kind != 't' && open != "" && t.text == open[:1] {
+			open = open[1:]
+		}
 		text := t.text
 		if t.kind == 't' {
 			text = fmt.Sprintf("%q", text)
 		}
-		tight := last == "" || last == "(" || last == "[" || last == "." || strings.Contains(")],.:[", text) ||
-			text == "(" && !strings.Contains(" and or not if else in is = , ", " "+last+" ") && !strings.ContainsAny(last, "+-*/%<>=&|^")
+		tight := last == "" || last == "(" || last == "[" || last == "." || strings.Contains(")],.:", text) ||
+			(text == "(" || text == "[") && !strings.Contains(" and or not if else in is = , ", " "+last+" ") && !strings.ContainsAny(last, "+-*/%<>=&|^")
 		if !tight {
 			b.WriteByte(' ')
 		}
@@ -791,6 +803,7 @@ func (c *checker) holds(e *core.Expr, want *core.Type, machine bool) {
 		r.meaning(e.Arms[0].Result, nil)
 		r.code(e.Arms[0].Result, nil)
 	})
+	c.called = append(c.called, making+want.Name)
 	*e = core.Expr{Kind: core.Make, Pos: e.Pos, Type: want, Name: c.made[want.Name].of.name, Args: duplicates(r.values)}
 }
 

@@ -465,10 +465,11 @@ func (c *checker) together(group map[string]int) (some bool) {
 // argument. The sum over a list is measured by the size of that list, then by
 // the rounds to go, and it stops at once if asked for more rounds than the
 // list has elements.
-func (c *checker) nested(group map[string]int) {
+func (c *checker) nested(in circles) {
+	group := in.group
 	most := map[int]int{}
 	for name := range c.over {
-		for _, n := range c.calls[name] {
+		for _, n := range in.calls[name] {
 			if g, ok := group[n]; ok && n != name && g == group[name] {
 				most[g] = 0
 			}
@@ -477,14 +478,14 @@ func (c *checker) nested(group map[string]int) {
 	if len(most) == 0 {
 		return
 	}
-	in := func(d *core.Def) bool { _, ok := most[group[d.Name]]; return ok }
+	circular := func(d *core.Def) bool { _, ok := most[group[d.Name]]; return ok }
 	for _, d := range c.prog.Defs {
-		if in(d) && c.over[d.Name] == "" {
+		if circular(d) && c.over[d.Name] == "" {
 			most[group[d.Name]] = max(most[group[d.Name]], len(d.Decreases))
 		}
 	}
 	for _, d := range c.prog.Defs {
-		if !in(d) {
+		if !circular(d) {
 			continue
 		}
 		like := &core.Expr{Pos: d.Pos}
@@ -549,6 +550,8 @@ func callees(e *core.Expr) (out []string) {
 	visit(e, func(x *core.Expr) {
 		if x.Kind == core.Call {
 			out = append(out, x.Name)
+		} else if x.Kind == core.Make && isNameless(x.Type) {
+			out = append(out, making+x.Type.Name)
 		}
 	})
 	return out

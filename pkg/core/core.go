@@ -461,6 +461,9 @@ type TypeDecl struct {
 	// Drop names the method that runs when a value is given up, such as one that
 	// closes a connection. Such a value has one owner, like memory.
 	Drop string
+	// Lends names, for nameless functions that are only lent, the one that computes them,
+	// if it is Lent.
+	Lends string
 }
 
 // Def is a total function of the specification language. Checks hold for each
@@ -496,6 +499,9 @@ type Def struct {
 	// Asked says that it was made because a proof speaks of it, so the module it
 	// belongs to was proved without it.
 	Asked bool
+	// Lent says that it is a nameless function in a circle of calls. That those within it
+	// get smaller is shown wherever one is made.
+	Lent bool
 	// Constant says that it is the value of a constant.
 	Constant bool
 	Lemmas   []*Lemma
@@ -615,6 +621,7 @@ type Fn struct {
 	Decreases  []*Expr
 	Body       []*Stmt
 	Group      int
+	Lent       bool // as that of a Def
 	Module     string
 	Calls      []string // functions and proofs that it uses
 	// Locals holds every variable that exists at run time. A match binds an
