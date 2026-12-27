@@ -124,14 +124,14 @@ impl f(s: bytes) -> bytes:
         match strconv.parseInt(line, 10):
             case Ok(n):
                 d = n * time.nanosecond
-                text = time.formatDuration(d)
+                text = d.text()
                 out.append(text)
                 if time.parseDuration(text) != Some(d):
                     out.append(" does not come back")
                 t = time.epoch + d
                 out.push(' ')
-                out.append(time.formatRfc3339(time.moment(t, 90 * time.minute)))
-                if time.parseTime(time.formatTime(t)) != Some(t):
+                out.append(time.moment(t, 90 * time.minute).format(time.rfc3339))
+                if time.parseTime(t.text()) != Some(t):
                     out.append(" does not come back")
             case Err(_):
                 match time.parseDuration(line):

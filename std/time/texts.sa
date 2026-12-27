@@ -16,7 +16,7 @@ lemma paddedIsText(n: int, width: int):
     string.asciiIsText(padded(n, width))
 
 lemma momentIsText(m: Moment):
-    ensure string.isText(rfc3339(m))
+    ensure string.isText(rfcText(m))
     paddedIsText(m.date.year, 4)
     paddedIsText(m.date.month, 2)
     paddedIsText(m.date.day, 2)
@@ -32,7 +32,7 @@ lemma momentIsText(m: Moment):
     joinTexts(a, b)
     joinTexts(a + b, fraction(m.nanos))
     joinTexts(a + b + fraction(m.nanos), offsetText(m.offset // minute))
-    assert rfc3339(m) == a + b + fraction(m.nanos) + offsetText(m.offset // minute)
+    assert rfcText(m) == a + b + fraction(m.nanos) + offsetText(m.offset // minute)
 
 lemma fractionIsText(nanos: int):
     ensure string.isText(fraction(nanos))
@@ -98,9 +98,42 @@ lemma zerosAreText(n: int, width: int):
     if width > 1 and n % 10 == 0:
         zerosAreText(n // 10, width - 1)
 
+# The direct way to write a moment writes what the layout says.
+lemma rfcIsLayout(m: Moment):
+    require isMoment(m)
+    ensure isLayout(rfc3339) and formatFrom(m, rfc3339, 0) == rfcText(m)
+    l: bytes = rfc3339
+    assert formatFrom(m, l, 23) == ""
+    assert pieceAt(l, 20) == "%:Z" and shown(m, "%:Z") == offsetText(m.offset // minute)
+    assert formatFrom(m, l, 20) == offsetText(m.offset // minute) + formatFrom(m, l, 23)
+    assert pieceAt(l, 17) == "%.f" and shown(m, "%.f") == fraction(m.nanos)
+    assert formatFrom(m, l, 17) == fraction(m.nanos) + formatFrom(m, l, 20)
+    assert pieceAt(l, 15) == "%S" and shown(m, "%S") == padded(m.second, 2)
+    assert formatFrom(m, l, 15) == padded(m.second, 2) + formatFrom(m, l, 17)
+    assert pieceAt(l, 14) == ":" and shown(m, ":") == ":"
+    assert formatFrom(m, l, 14) == ":" + formatFrom(m, l, 15)
+    assert pieceAt(l, 12) == "%M" and shown(m, "%M") == padded(m.minute, 2)
+    assert formatFrom(m, l, 12) == padded(m.minute, 2) + formatFrom(m, l, 14)
+    assert pieceAt(l, 11) == ":" and shown(m, ":") == ":"
+    assert formatFrom(m, l, 11) == ":" + formatFrom(m, l, 12)
+    assert pieceAt(l, 9) == "%H" and shown(m, "%H") == padded(m.hour, 2)
+    assert formatFrom(m, l, 9) == padded(m.hour, 2) + formatFrom(m, l, 11)
+    assert pieceAt(l, 8) == "T" and shown(m, "T") == "T"
+    assert formatFrom(m, l, 8) == "T" + formatFrom(m, l, 9)
+    assert pieceAt(l, 6) == "%d" and shown(m, "%d") == padded(m.date.day, 2)
+    assert formatFrom(m, l, 6) == padded(m.date.day, 2) + formatFrom(m, l, 8)
+    assert pieceAt(l, 5) == "-" and shown(m, "-") == "-"
+    assert formatFrom(m, l, 5) == "-" + formatFrom(m, l, 6)
+    assert pieceAt(l, 3) == "%m" and shown(m, "%m") == padded(m.date.month, 2)
+    assert formatFrom(m, l, 3) == padded(m.date.month, 2) + formatFrom(m, l, 5)
+    assert pieceAt(l, 2) == "-" and shown(m, "-") == "-"
+    assert formatFrom(m, l, 2) == "-" + formatFrom(m, l, 3)
+    assert pieceAt(l, 0) == "%Y" and shown(m, "%Y") == padded(m.date.year, 4)
+    assert formatFrom(m, l, 0) == padded(m.date.year, 4) + formatFrom(m, l, 2)
+
 # A layout that is text gives text. done is what is written ahead of the rest of it.
 lemma layoutIsText(m: Moment, layout: bytes, i: int, done: bytes):
-    require isMoment(m) and 0 <= i <= len(layout) and string.isText(done + layout[i:])
+    require isMoment(m) and 0 <= i <= len(layout) and string.isText(done + layout[i:]) and isWhole(layout, i)
     ensure string.isText(done + formatFrom(m, layout, i))
     decreases len(layout) - i
     if i < len(layout):
@@ -108,154 +141,223 @@ lemma layoutIsText(m: Moment, layout: bytes, i: int, done: bytes):
         next = i + len(piece)
         new = shown(m, piece)
         assert done + piece + layout[next:] == done + layout[i:]
-        if 0 <= layout[i] < 0x80:
-            pieceIsAscii(layout, i)
+        if layout[i] == '%':
+            shownIsPlain(m, piece)
+            assert all(isPlain(p) for p in pieces())
             string.asciiIsText(piece)
-            shownIsText(m, piece)
+            string.asciiIsText(new)
             string.swappedIsText(done, piece, layout[next:], new)
         else:
-            noPieceAt(layout, i, len(pieces()))
-            assert all(0 <= pieces()[k][0] < 0x80 for k in range(len(pieces())))
-            assert all(q != [layout[i]] for q in pieces())
-            shownNotPiece(m, piece)
+            notPieceShown(m, layout, i)
         layoutIsText(m, layout, next, done + new)
         assert done + new + formatFrom(m, layout, next) == done + formatFrom(m, layout, i)
     else:
         assert formatFrom(m, layout, i) == layout[i:]
 
-lemma pieceIsAscii(layout: bytes, i: int):
-    require 0 <= i < len(layout) and 0 <= layout[i] < 0x80
-    ensure all(0 <= c < 0x80 for c in pieceAt(layout, i))
-    longestIsAscii(layout, i, [layout[i]], len(pieces()))
+proof plainStays(m: Moment, layout: string):
+    plainFrom(m, layout, 0)
+    string.asciiIsText(formatFrom(m, layout, 0))
 
-lemma longestIsAscii(layout: bytes, i: int, best: bytes, n: int):
-    require n <= len(pieces()) and all(0 <= c < 0x80 for c in best)
-    ensure all(0 <= c < 0x80 for c in longestPiece(layout, i, best, n))
-    decreases n
-    if n > 0:
-        assert all(all(0 <= c < 0x80 for c in pieces()[k]) for k in range(len(pieces())))
-        p = pieces()[n - 1]
-        longestIsAscii(layout, i, p if len(p) > len(best) and isAt(layout, i, p) else best, n - 1)
+lemma plainFrom(m: Moment, layout: bytes, i: int):
+    require isMoment(m) and 0 <= i and isPlain(layout) and isWhole(layout, i)
+    ensure isPlain(formatFrom(m, layout, i))
+    decreases len(layout) - i
+    if i < len(layout):
+        if layout[i] == '%':
+            shownIsPlain(m, pieceAt(layout, i))
+        else:
+            notPieceShown(m, layout, i)
+        plainFrom(m, layout, i + len(pieceAt(layout, i)))
+        plainJoins(shown(m, pieceAt(layout, i)), formatFrom(m, layout, i + len(pieceAt(layout, i))))
 
-lemma noPieceAt(layout: bytes, i: int, n: int):
-    require 0 <= i < len(layout) and not 0 <= layout[i] < 0x80 and n <= len(pieces())
-    ensure longestPiece(layout, i, [layout[i]], n) == [layout[i]]
-    decreases n
-    if n > 0:
-        p = pieces()[n - 1]
-        assert all(len(pieces()[k]) > 0 and 0 <= pieces()[k][0] < 0x80 for k in range(len(pieces())))
-        if isAt(layout, i, p):
-            assert layout[i:i + len(p)][0] == layout[i]
-        noPieceAt(layout, i, n - 1)
+lemma plainJoins(a: bytes, b: bytes):
+    require isPlain(a) and isPlain(b)
+    ensure isPlain(a + b)
+    pass
 
-lemma shownIsText(m: Moment, piece: bytes):
-    require isMoment(m) and string.isText(piece)
-    ensure string.isText(shown(m, piece))
+lemma shownIsPlain(m: Moment, piece: bytes):
+    require isMoment(m) and piece in pieces()
+    ensure isPlain(shown(m, piece))
+    datesArePlain(m)
+    namesArePlain(m)
+    clocksArePlain(m)
+    restIsPlain(m)
+    offsetsArePlain(m)
+    if piece == "%Y":
+        assert isPlain(shown(m, piece))
+    if piece == "%y":
+        assert isPlain(shown(m, piece))
+    if piece == "%B":
+        assert isPlain(shown(m, piece))
+    if piece == "%b":
+        assert isPlain(shown(m, piece))
+    if piece == "%m":
+        assert isPlain(shown(m, piece))
+    if piece == "%-m":
+        assert isPlain(shown(m, piece))
+    if piece == "%d":
+        assert isPlain(shown(m, piece))
+    if piece == "%e":
+        assert isPlain(shown(m, piece))
+    if piece == "%-d":
+        assert isPlain(shown(m, piece))
+    if piece == "%j":
+        assert isPlain(shown(m, piece))
+    if piece == "%A":
+        assert isPlain(shown(m, piece))
+    if piece == "%a":
+        assert isPlain(shown(m, piece))
+    if piece == "%H":
+        assert isPlain(shown(m, piece))
+    if piece == "%I":
+        assert isPlain(shown(m, piece))
+    if piece == "%-I":
+        assert isPlain(shown(m, piece))
+    if piece == "%M":
+        assert isPlain(shown(m, piece))
+    if piece == "%-M":
+        assert isPlain(shown(m, piece))
+    if piece == "%S":
+        assert isPlain(shown(m, piece))
+    if piece == "%-S":
+        assert isPlain(shown(m, piece))
+    if piece == "%3f":
+        assert isPlain(shown(m, piece))
+    if piece == "%p":
+        assert isPlain(shown(m, piece))
+    if piece == "%P":
+        assert isPlain(shown(m, piece))
+    if piece == "%:Z":
+        assert isPlain(shown(m, piece))
+    if piece == "%:z":
+        assert isPlain(shown(m, piece))
+    if piece == "%z":
+        assert isPlain(shown(m, piece))
+    if piece == "%6f":
+        assert isPlain(shown(m, piece))
+    if piece == "%9f":
+        assert isPlain(shown(m, piece))
+    if piece == "%.f":
+        assert isPlain(shown(m, piece))
+    if piece == "%-H":
+        assert isPlain(shown(m, piece))
+    if piece == "%%":
+        assert isPlain(shown(m, piece))
+    assert all(isPlain(p) for p in pieces())
+    assert isPlain(piece)
+
+lemma datesArePlain(m: Moment):
+    require isMoment(m)
+    ensure isPlain(shown(m, "%Y"))
+    ensure isPlain(shown(m, "%y"))
+    ensure isPlain(shown(m, "%m"))
+    ensure isPlain(shown(m, "%-m"))
+    ensure isPlain(shown(m, "%d"))
+    ensure isPlain(shown(m, "%e"))
+    ensure isPlain(shown(m, "%-d"))
+    ensure isPlain(shown(m, "%j"))
+    paddedIsPlain(m.date.year, 4)
+    paddedIsPlain(m.date.year % 100, 2)
+    paddedIsPlain(m.date.month, 2)
+    paddedIsPlain(m.date.day, 2)
+    paddedIsPlain(yearDay(m.date), 3)
+    intIsPlain(m.date.month)
+    intIsPlain(m.date.day)
+    space: bytes = " " if m.date.day < 10 else ""
+    plainJoins(space, strconv.intText(m.date.day))
+
+lemma namesArePlain(m: Moment):
+    require isMoment(m)
+    ensure isPlain(shown(m, "%B"))
+    ensure isPlain(shown(m, "%b"))
+    ensure isPlain(shown(m, "%A"))
+    ensure isPlain(shown(m, "%a"))
+    monthIsPlain(m.date.month)
+    weekdayIsPlain((dayNumber(m.date) + 4) % 7)
+
+lemma clocksArePlain(m: Moment):
+    require isMoment(m)
+    ensure isPlain(shown(m, "%H"))
+    ensure isPlain(shown(m, "%-H"))
+    ensure isPlain(shown(m, "%I"))
+    ensure isPlain(shown(m, "%-I"))
+    ensure isPlain(shown(m, "%M"))
+    ensure isPlain(shown(m, "%-M"))
+    ensure isPlain(shown(m, "%S"))
+    ensure isPlain(shown(m, "%-S"))
+    hour = (m.hour + 11) % 12 + 1
+    paddedIsPlain(m.hour, 2)
+    paddedIsPlain(hour, 2)
+    paddedIsPlain(m.minute, 2)
+    paddedIsPlain(m.second, 2)
+    intIsPlain(m.hour)
+    intIsPlain(hour)
+    intIsPlain(m.minute)
+    intIsPlain(m.second)
+
+lemma restIsPlain(m: Moment):
+    require isMoment(m)
+    ensure isPlain(shown(m, "%3f"))
+    ensure isPlain(shown(m, "%6f"))
+    ensure isPlain(shown(m, "%9f"))
+    ensure isPlain(shown(m, "%.f"))
+    ensure isPlain(shown(m, "%p"))
+    ensure isPlain(shown(m, "%P"))
+    ensure isPlain(shown(m, "%%"))
+    paddedIsPlain(m.nanos // 1000000, 3)
+    paddedIsPlain(m.nanos // 1000, 6)
+    paddedIsPlain(m.nanos, 9)
+    fractionIsPlain(m.nanos)
+
+lemma offsetsArePlain(m: Moment):
+    require isMoment(m)
+    ensure isPlain(shown(m, "%:Z"))
+    ensure isPlain(shown(m, "%:z"))
+    ensure isPlain(shown(m, "%z"))
     offset = m.offset // minute
     size = -offset if offset < 0 else offset
-    hour = (m.hour + 11) % 12 + 1
     sign: bytes = "-" if offset < 0 else "+"
-    paddedIsText(m.date.year, 4)
-    paddedIsText(m.date.year % 100, 2)
-    paddedIsText(m.date.month, 2)
-    paddedIsText(m.date.day, 2)
-    paddedIsText(yearDay(m.date), 3)
-    paddedIsText(m.hour, 2)
-    paddedIsText(hour, 2)
-    paddedIsText(m.minute, 2)
-    paddedIsText(m.second, 2)
-    paddedIsText(m.nanos // 1000000, 3)
-    paddedIsText(m.nanos // 1000, 6)
-    paddedIsText(m.nanos, 9)
-    paddedIsText(size // 60, 2)
-    paddedIsText(size % 60, 2)
-    string.intIsText(m.date.month)
-    string.intIsText(m.date.day)
-    string.intIsText(hour)
-    string.intIsText(m.minute)
-    string.intIsText(m.second)
-    monthIsText(m.date.month)
-    weekdayIsText((dayNumber(m.date) + 4) % 7)
-    offsetIsText(offset)
-    assert string.isText(".") and string.isText(" ") and string.isText("") and string.isText(":")
-    assert string.isText("PM") and string.isText("AM") and string.isText("pm") and string.isText("am")
-    space: bytes = " " if m.date.day < 10 else ""
-    joinTexts(space, strconv.intText(m.date.day))
-    joinTexts(".", padded(m.nanos // 1000000, 3))
-    joinTexts(".", padded(m.nanos // 1000, 6))
-    joinTexts(".", padded(m.nanos, 9))
-    string.asciiIsText(sign)
-    joinTexts(sign, padded(size // 60, 2))
-    joinTexts(sign + padded(size // 60, 2), padded(size % 60, 2))
-    joinTexts(sign + padded(size // 60, 2), ":")
-    joinTexts(sign + padded(size // 60, 2) + ":", padded(size % 60, 2))
-    if piece == "2006":
-        assert string.isText(shown(m, piece))
-    if piece == "06":
-        assert string.isText(shown(m, piece))
-    if piece == "January":
-        assert string.isText(shown(m, piece))
-    if piece == "Jan":
-        assert string.isText(shown(m, piece))
-    if piece == "01":
-        assert string.isText(shown(m, piece))
-    if piece == "1":
-        assert string.isText(shown(m, piece))
-    if piece == "02":
-        assert string.isText(shown(m, piece))
-    if piece == "_2":
-        assert string.isText(shown(m, piece))
-    if piece == "2":
-        assert string.isText(shown(m, piece))
-    if piece == "002":
-        assert string.isText(shown(m, piece))
-    if piece == "Monday":
-        assert string.isText(shown(m, piece))
-    if piece == "Mon":
-        assert string.isText(shown(m, piece))
-    if piece == "15":
-        assert string.isText(shown(m, piece))
-    if piece == "03":
-        assert string.isText(shown(m, piece))
-    if piece == "3":
-        assert string.isText(shown(m, piece))
-    if piece == "04":
-        assert string.isText(shown(m, piece))
-    if piece == "4":
-        assert string.isText(shown(m, piece))
-    if piece == "05":
-        assert string.isText(shown(m, piece))
-    if piece == "5":
-        assert string.isText(shown(m, piece))
-    if piece == ".000":
-        assert string.isText(shown(m, piece))
-    if piece == ".000000":
-        assert string.isText(shown(m, piece))
-    if piece == ".000000000":
-        assert string.isText(shown(m, piece))
-    if piece == "PM":
-        assert string.isText(shown(m, piece))
-    if piece == "pm":
-        assert string.isText(shown(m, piece))
-    if piece == "Z07:00":
-        assert string.isText(shown(m, piece))
-    if piece == "-07:00":
-        assert string.isText(shown(m, piece))
-    if piece == "-0700":
-        assert string.isText(shown(m, piece))
+    wholeMinutes(m.offset)
+    offsetIsPlain(offset)
+    paddedIsPlain(size // 60, 2)
+    paddedIsPlain(size % 60, 2)
+    plainJoins(sign, padded(size // 60, 2))
+    plainJoins(sign + padded(size // 60, 2), padded(size % 60, 2))
+    plainJoins(sign + padded(size // 60, 2), ":")
+    plainJoins(sign + padded(size // 60, 2) + ":", padded(size % 60, 2))
 
-lemma monthIsText(month: int):
+lemma fractionIsPlain(nanos: int):
+    require 0 <= nanos < giga
+    ensure isPlain(fraction(nanos))
+    paddedIsPlain(nanos // 1000000, 3)
+    paddedIsPlain(nanos // 1000, 6)
+    paddedIsPlain(nanos, 9)
+
+lemma offsetIsPlain(offset: int):
+    require -1440 < offset < 1440
+    ensure isPlain(offsetText(offset))
+    size = -offset if offset < 0 else offset
+    paddedIsPlain(size // 60, 2)
+    paddedIsPlain(size % 60, 2)
+
+lemma intIsPlain(n: int):
+    require 0 <= n
+    ensure isPlain(strconv.intText(n))
+    digitsArePlain(n)
+
+lemma digitsArePlain(n: int):
+    require 0 <= n
+    ensure isPlain(strconv.digits(n))
+    decreases n
+    if n >= 10:
+        digitsArePlain(n // 10)
+
+lemma monthIsPlain(month: int):
     require 1 <= month <= 12
-    ensure string.isText(monthName(month).bytes) and string.isText(monthName(month).bytes[:3])
-    name = monthName(month).bytes
-    assert all(0 <= c < 0x80 for c in name)
-    string.asciiIsText(name)
-    string.asciiIsText(name[:3])
+    ensure isPlain(monthName(month).bytes) and isPlain(monthName(month).bytes[:3])
+    assert all(' ' <= c <= '~' for c in monthName(month).bytes)
 
-lemma weekdayIsText(day: int):
+lemma weekdayIsPlain(day: int):
     require 0 <= day < 7
-    ensure string.isText(weekdayName(day).bytes) and string.isText(weekdayName(day).bytes[:3])
-    name = weekdayName(day).bytes
-    assert all(0 <= c < 0x80 for c in name)
-    string.asciiIsText(name)
-    string.asciiIsText(name[:3])
+    ensure isPlain(weekdayName(day).bytes) and isPlain(weekdayName(day).bytes[:3])
+    assert all(' ' <= c <= '~' for c in weekdayName(day).bytes)

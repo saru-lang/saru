@@ -248,7 +248,7 @@ impl Wordy:
     ghost said: List[driver.Step]
 
     fn connect(address: bytes, limit: time.Duration) -> Result[Wordy, driver.Problem]:
-        say(f"connect({time.formatDuration(limit)})")
+        say(f"connect({limit.text()})")
         return Ok(Wordy(0, false, false, false, []))
 
     fn query(mut self, command: string, args: List[driver.Value]) -> Result[List[bytes], driver.Problem]:

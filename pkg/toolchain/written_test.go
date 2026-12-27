@@ -37,7 +37,7 @@ impl run(n: int) -> bytes:
     out.append(tabwriter.write(rows, 1))
     out.append(f"{regexp.quote("é.漢")} {html.escape("é<漢")} {html.unescape("&eacute;é&#28450;&lt")}\n")
     m = time.moment(time.epoch, time.zero)
-    out.append(f"{time.format(m, "é2006漢Jan 😀2")} {time.monthName(5)} {time.weekdayName(0)}\n")
+    out.append(f"{m.format("é%Y漢%b 😀%-d")} {time.monthName(5)} {time.weekdayName(0)}\n")
     bad: bytes = "\xff"
     flags = [flag.Flag("name", bad, false, "wér"), flag.Flag(bad, "", true, "")]
     out.append(flag.usage(flags))

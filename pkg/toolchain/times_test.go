@@ -35,8 +35,8 @@ law sizes():
 
 law texts(t: time.Time, d: time.Duration):
     require time.isTime(t) and time.isDuration(d)
-    ensure time.parseTime(time.formatTime(t)) == Some(t)
-    ensure time.parseDuration(time.formatDuration(d)) == Some(d)
+    ensure time.parseTime(t.text()) == Some(t)
+    ensure time.parseDuration(d.text()) == Some(d)
 `
 	const code = `use std::cmp
 use std::errors
@@ -116,12 +116,12 @@ impl run(n: int) -> bytes:
     mut out: bytes = []
     long = n * time.longest
     for d in [long + time.second, -long - time.second, 3 * long, long - long, -long + long, long // 2, 7 * time.second // 2]:
-        out.append(time.formatDuration(d))
+        out.append(d.text())
         out.push('\n')
     for t in [time.last + time.nanosecond, time.first - time.nanosecond, time.epoch + long, time.epoch - time.nanosecond]:
-        out.append(time.formatTime(t))
+        out.append(t.text())
         out.push('\n')
-    out.append(time.formatDuration(time.last - time.first))
+    out.append((time.last - time.first).text())
     out.append(f" {time.unix(time.epoch - time.nanosecond, time.second)} {-1 * time.millisecond // time.second}")
     return out
 `, `2562047h47m16.854775807s

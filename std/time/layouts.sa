@@ -1,775 +1,206 @@
 use std::strconv
 
+# Which of the pieces is a % with this byte behind it, or -1 if none is.
+const shortKinds: List[int] = [
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, 29, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, 10, 2, -1, -1, -1, -1, -1, 12, 13, -1, -1, -1, 15, -1, -1,
+    21, -1, -1, 17, -1, -1, -1, -1, -1, 0, -1, -1, -1, -1, -1, -1,
+    -1, 11, 3, -1, 6, 7, -1, -1, -1, -1, 9, -1, -1, 4, -1, -1,
+    20, -1, -1, -1, -1, -1, -1, -1, -1, 1, 24, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
+]
+
 type Scan(value: int, next: int)
 
-pub impl format(m: Moment, layout: string) -> string:
-    out = written(m, layout)
-    proof:
-        nothing: bytes = ""
-        assert nothing + layout.bytes[0:] == layout.bytes
-        layoutIsText(m, layout, 0, nothing)
-        assert nothing + formatFrom(m, layout, 0) == formatFrom(m, layout, 0)
-    return string.ofValid(out)
+impl Moment:
+    pub impl format(self, layout: string) -> string:
+        if layout == rfc3339:
+            return rfcString(self)
+        out = written(self, layout)
+        proof:
+            nothing: bytes = ""
+            assert nothing + layout.bytes[0:] == layout.bytes
+            layoutIsText(self, layout, 0, nothing)
+            assert nothing + formatFrom(self, layout, 0) == formatFrom(self, layout, 0)
+        return string.ofValid(out)
 
 fn written(m: Moment, layout: bytes) -> bytes:
-    require isMoment(m)
+    require isMoment(m) and isWhole(layout, 0)
     ensure result == formatFrom(m, layout, 0)
     lengths = kindLengths()
-    proof:
-        assert len(lengths) == len(pieces())
-        assert all(len(pieces()[k]) == lengths[k] for k in range(len(pieces())))
     mut out: bytes = []
     out.reserve(len(layout) * 3 + 8)
     mut i = 0
     while i < len(layout):
-        invariant 0 <= i and i <= len(layout)
+        invariant 0 <= i <= len(layout) and isWhole(layout, i)
         invariant out + formatFrom(m, layout, i) == formatFrom(m, layout, 0)
         decreases len(layout) - i
-        kind = kindAt(layout, i)
-        if kind < 0:
+        if layout[i] != '%':
             proof:
-                assert all(q != [layout[i]] for q in pieces())
-                assert pieceAt(layout, i) == [layout[i]]
-                assert len(pieceAt(layout, i)) == 1
-                assert isAt(layout, i, [layout[i]])
-                assert i + 1 <= len(layout)
-                assert formatFrom(m, layout, i)
-                    == shown(m, [layout[i]]) + formatFrom(m, layout, i + 1)
-                shownNotPiece(m, [layout[i]])
-                assert shown(m, [layout[i]]) == [layout[i]]
+                notPieceShown(m, layout, i)
                 before = out
             out.push(layout[i])
             proof:
-                assert out == before + [layout[i]]
-                assert out + formatFrom(m, layout, i + 1) == formatFrom(m, layout, 0)
+                assert out == before + shown(m, pieceAt(layout, i))
             i += 1
         else:
-            step = lengths[kind]
+            kind = kindAt(layout, i)
             proof:
-                assert step == len(pieces()[kind])
-                assert pieceAt(layout, i) == pieces()[kind]
-                assert isAt(layout, i, pieces()[kind])
-                assert len(pieces()[kind]) > 0
-                assert i + len(pieces()[kind]) <= len(layout)
-                assert formatFrom(m, layout, i)
-                    == shown(m, pieces()[kind]) + formatFrom(m, layout, i + len(pieces()[kind]))
                 before = out
             putShown(mut out, m, kind)
             proof:
-                assert out == before + shown(m, pieces()[kind])
-                assert out + formatFrom(m, layout, i + step) == formatFrom(m, layout, 0)
-            i += step
-    proof:
-        assert i == len(layout)
-        assert formatFrom(m, layout, i) == ""
+                assert out == before + shown(m, pieceAt(layout, i))
+            i += lengths[kind]
     return out
+
+lemma notPieceShown(m: Moment, layout: bytes, i: int):
+    require isMoment(m) and 0 <= i < len(layout) and layout[i] != '%'
+    ensure pieceAt(layout, i) == [layout[i]] and shown(m, pieceAt(layout, i)) == [layout[i]]
+    c: bytes = [layout[i]]
+    assert c[0] != '%'
 
 fn kindLengths() -> view List[int]:
     ensure len(result) == len(pieces())
     ensure all(len(pieces()[k]) == result[k] for k in range(len(pieces())))
-    return [4, 2, 7, 3, 2, 1, 2, 2, 1, 3, 6, 3, 2, 2, 1, 2, 1, 2, 1, 4, 2, 2, 6, 6, 5, 7, 10]
+    return [2, 2, 2, 2, 2, 3, 2, 2, 3, 2, 2, 2, 2, 2, 3, 2, 3, 2, 3, 3, 2, 2, 3, 3, 2, 3, 3, 3, 3, 2]
 
+# Which piece begins at i, or -1 if none does.
 fn kindAt(layout: bytes, i: int) -> int:
-    require 0 <= i and i < len(layout)
-    ensure result >= 0 and result < len(pieces()) and pieceAt(layout, i) == pieces()[result]
-        or result < 0
-            and all(q != [layout[i]] for q in pieces())
-            and pieceAt(layout, i) == [layout[i]]
-    c = layout[i]
+    require 0 <= i < len(layout) and layout[i] == '%'
+    ensure -1 <= result < len(pieces())
+    ensure result >= 0 implies pieceAt(layout, i) == pieces()[result]
+    ensure result < 0 implies not (pieceAt(layout, i) in pieces())
+    if i + 1 >= len(layout):
+        proof:
+            assert len(pieceAt(layout, i)) == 1
+            assert all(len(pieces()[k]) > 1 for k in range(len(pieces())))
+        return -1
+    c = layout[i + 1]
+    if not isMark(c):
+        proof:
+            shortKind(pieceAt(layout, i), shortKinds[c])
+        return shortKinds[c]
+    if i + 2 >= len(layout):
+        proof:
+            assert len(pieceAt(layout, i)) == 2
+            shortKind(pieceAt(layout, i), shortKinds[c])
+            assert all(not isMark(c) or shortKinds[c] < 0 for c in range(256))
+        return -1
     proof:
-        assert all(startTable()[pieces()[k][0]] != 0 for k in range(len(pieces())))
-        assert all(
-            startTable()[q] == 0
-                or q == '0'
-                or q == '1'
-                or q == '2'
-                or q == '3'
-                or q == '4'
-                or q == '5'
-                or q == 'J'
-                or q == 'M'
-                or q == '_'
-                or q == '.'
-                or q == 'P'
-                or q == 'p'
-                or q == 'Z'
-                or q == '-'
-            for q in range(256)
-        )
-    if startTable()[c] == 0:
-        proof:
-            assert startTable()[layout[i]] == 0
-            notPieceAt(layout, i)
-            assert all(q != [layout[i]] for q in pieces())
-            assert pieceAt(layout, i) == [layout[i]]
-        return -1
-    if c == '2':
-        if i + 4 <= len(layout) and layout[i:i + 4] == "2006":
-            proof:
-                assert "2006" in pieces()
-                assert "2006"[0] == c
-                assert all(q[0] != '2' or len(q) <= 4 for q in pieces())
-                noLonger0(layout, i, "2006", c)
-                pieceIs(layout, i, "2006")
-                assert pieces()[0] == "2006"
-                assert pieceAt(layout, i) == pieces()[0]
-            return 0
-        proof:
-            assert not isAt(layout, i, "2006")
-            assert all(q[0] != '2' or len(q) <= 1 or q == "2006" for q in pieces())
-            noLonger1(layout, i, [c], c, "2006")
-            pieceIs(layout, i, [c])
-            assert pieces()[8] == "2"
-            assert [c] == "2"
-            assert pieceAt(layout, i) == pieces()[8]
-        return 8
-    if c == '0':
-        if i + 3 <= len(layout) and layout[i:i + 3] == "002":
-            proof:
-                assert "002" in pieces()
-                assert "002"[0] == c
-                assert all(q[0] != '0' or len(q) <= 3 for q in pieces())
-                noLonger0(layout, i, "002", c)
-                pieceIs(layout, i, "002")
-                assert pieces()[9] == "002"
-                assert pieceAt(layout, i) == pieces()[9]
-            return 9
-        if i + 2 <= len(layout) and layout[i:i + 2] == "06":
-            proof:
-                assert "06" in pieces()
-                assert "06"[0] == c
-                assert not isAt(layout, i, "002")
-                assert all(q[0] != '0' or len(q) <= 2 or q == "002" for q in pieces())
-                noLonger1(layout, i, "06", c, "002")
-                pieceIs(layout, i, "06")
-                assert pieces()[1] == "06"
-                assert pieceAt(layout, i) == pieces()[1]
-            return 1
-        if i + 2 <= len(layout) and layout[i:i + 2] == "01":
-            proof:
-                assert "01" in pieces()
-                assert "01"[0] == c
-                assert not isAt(layout, i, "002")
-                assert all(q[0] != '0' or len(q) <= 2 or q == "002" for q in pieces())
-                noLonger1(layout, i, "01", c, "002")
-                pieceIs(layout, i, "01")
-                assert pieces()[4] == "01"
-                assert pieceAt(layout, i) == pieces()[4]
-            return 4
-        if i + 2 <= len(layout) and layout[i:i + 2] == "02":
-            proof:
-                assert "02" in pieces()
-                assert "02"[0] == c
-                assert not isAt(layout, i, "002")
-                assert all(q[0] != '0' or len(q) <= 2 or q == "002" for q in pieces())
-                noLonger1(layout, i, "02", c, "002")
-                pieceIs(layout, i, "02")
-                assert pieces()[6] == "02"
-                assert pieceAt(layout, i) == pieces()[6]
-            return 6
-        if i + 2 <= len(layout) and layout[i:i + 2] == "03":
-            proof:
-                assert "03" in pieces()
-                assert "03"[0] == c
-                assert not isAt(layout, i, "002")
-                assert all(q[0] != '0' or len(q) <= 2 or q == "002" for q in pieces())
-                noLonger1(layout, i, "03", c, "002")
-                pieceIs(layout, i, "03")
-                assert pieces()[13] == "03"
-                assert pieceAt(layout, i) == pieces()[13]
-            return 13
-        if i + 2 <= len(layout) and layout[i:i + 2] == "04":
-            proof:
-                assert "04" in pieces()
-                assert "04"[0] == c
-                assert not isAt(layout, i, "002")
-                assert all(q[0] != '0' or len(q) <= 2 or q == "002" for q in pieces())
-                noLonger1(layout, i, "04", c, "002")
-                pieceIs(layout, i, "04")
-                assert pieces()[15] == "04"
-                assert pieceAt(layout, i) == pieces()[15]
-            return 15
-        if i + 2 <= len(layout) and layout[i:i + 2] == "05":
-            proof:
-                assert "05" in pieces()
-                assert "05"[0] == c
-                assert not isAt(layout, i, "002")
-                assert all(q[0] != '0' or len(q) <= 2 or q == "002" for q in pieces())
-                noLonger1(layout, i, "05", c, "002")
-                pieceIs(layout, i, "05")
-                assert pieces()[17] == "05"
-                assert pieceAt(layout, i) == pieces()[17]
-            return 17
-        proof:
-            assert not isAt(layout, i, "002")
-            assert not isAt(layout, i, "06")
-                and not isAt(layout, i, "01")
-                and not isAt(layout, i, "02")
-            assert not isAt(layout, i, "03")
-                and not isAt(layout, i, "04")
-                and not isAt(layout, i, "05")
-            assert all(q[0] != '0' or len(q) <= 1 or longZero(q) for q in pieces())
-            noLonger7(layout, i, [c], c, "002", "06", "01", "02", "03", "04", "05")
-            pieceIs(layout, i, [c])
-            assert all(q != [layout[i]] for q in pieces())
-            assert pieceAt(layout, i) == [layout[i]]
-        return -1
-    if c == '1':
-        if i + 2 <= len(layout) and layout[i:i + 2] == "15":
-            proof:
-                assert "15" in pieces()
-                assert "15"[0] == c
-                assert all(q[0] != '1' or len(q) <= 2 for q in pieces())
-                noLonger0(layout, i, "15", c)
-                pieceIs(layout, i, "15")
-                assert pieces()[12] == "15"
-                assert pieceAt(layout, i) == pieces()[12]
-            return 12
-        proof:
-            assert not isAt(layout, i, "15")
-            assert all(q[0] != '1' or len(q) <= 1 or q == "15" for q in pieces())
-            noLonger1(layout, i, [c], c, "15")
-            pieceIs(layout, i, [c])
-            assert pieces()[5] == "1"
-            assert [c] == "1"
-            assert pieceAt(layout, i) == pieces()[5]
-        return 5
+        assert pieceAt(layout, i) == ['%', c, layout[i + 2]]
+        longKind(pieceAt(layout, i), longKindOf(c, layout[i + 2]))
+    return longKindOf(c, layout[i + 2])
+
+lemma shortKind(piece: bytes, k: int):
+    require len(piece) == 2 and piece[0] == '%' and 0 <= piece[1] < 256 and k == shortKinds[piece[1]]
+    ensure -1 <= k < len(pieces()) and (pieces()[k] == piece if k >= 0 else not (piece in pieces()))
+    assert all(shortKinds[c] == -1 or 0 <= shortKinds[c] < len(pieces()) and pieces()[shortKinds[c]] == ['%', c] for c in range(256))
+    assert all(len(pieces()[k]) == 3 or shortKinds[pieces()[k][1]] == k for k in range(len(pieces())))
+    assert piece == ['%', piece[1]]
+
+fn longKindOf(c: int, d: int) -> int:
+    if d == 'f':
+        return 27 if c == '.' else 19 if c == '3' else 25 if c == '6' else 26 if c == '9' else -1
     if c == '-':
-        if i + 6 <= len(layout) and layout[i:i + 6] == "-07:00":
-            proof:
-                assert "-07:00" in pieces()
-                assert "-07:00"[0] == c
-                assert all(q[0] != '-' or len(q) <= 6 for q in pieces())
-                noLonger0(layout, i, "-07:00", c)
-                pieceIs(layout, i, "-07:00")
-                assert pieces()[23] == "-07:00"
-                assert pieceAt(layout, i) == pieces()[23]
-            return 23
-        if i + 5 <= len(layout) and layout[i:i + 5] == "-0700":
-            proof:
-                assert "-0700" in pieces()
-                assert "-0700"[0] == c
-                assert not isAt(layout, i, "-07:00")
-                assert all(q[0] != '-' or len(q) <= 5 or q == "-07:00" for q in pieces())
-                noLonger1(layout, i, "-0700", c, "-07:00")
-                pieceIs(layout, i, "-0700")
-                assert pieces()[24] == "-0700"
-                assert pieceAt(layout, i) == pieces()[24]
-            return 24
-        proof:
-            assert not isAt(layout, i, "-07:00") and not isAt(layout, i, "-0700")
-            assert all(
-                q[0] != '-' or len(q) <= 1 or q == "-07:00" or q == "-0700" for q in pieces()
-            )
-            noLonger2(layout, i, [c], c, "-07:00", "-0700")
-            pieceIs(layout, i, [c])
-            assert all(q != [layout[i]] for q in pieces())
-            assert pieceAt(layout, i) == [layout[i]]
-        return -1
-    if c == 'Z':
-        if i + 6 <= len(layout) and layout[i:i + 6] == "Z07:00":
-            proof:
-                assert "Z07:00" in pieces()
-                assert "Z07:00"[0] == c
-                assert all(q[0] != 'Z' or len(q) <= 6 for q in pieces())
-                noLonger0(layout, i, "Z07:00", c)
-                pieceIs(layout, i, "Z07:00")
-                assert pieces()[22] == "Z07:00"
-                assert pieceAt(layout, i) == pieces()[22]
-            return 22
-        proof:
-            assert not isAt(layout, i, "Z07:00")
-            assert all(q[0] != 'Z' or len(q) <= 1 or q == "Z07:00" for q in pieces())
-            noLonger1(layout, i, [c], c, "Z07:00")
-            pieceIs(layout, i, [c])
-            assert all(q != [layout[i]] for q in pieces())
-            assert pieceAt(layout, i) == [layout[i]]
-        return -1
-    if c == '.':
-        if i + 10 <= len(layout) and layout[i:i + 10] == ".000000000":
-            proof:
-                assert ".000000000" in pieces()
-                assert ".000000000"[0] == c
-                assert all(q[0] != '.' or len(q) <= 10 for q in pieces())
-                noLonger0(layout, i, ".000000000", c)
-                pieceIs(layout, i, ".000000000")
-                assert pieces()[26] == ".000000000"
-                assert pieceAt(layout, i) == pieces()[26]
-            return 26
-        if i + 7 <= len(layout) and layout[i:i + 7] == ".000000":
-            proof:
-                assert ".000000" in pieces()
-                assert ".000000"[0] == c
-                assert not isAt(layout, i, ".000000000")
-                assert all(q[0] != '.' or len(q) <= 7 or q == ".000000000" for q in pieces())
-                noLonger1(layout, i, ".000000", c, ".000000000")
-                pieceIs(layout, i, ".000000")
-                assert pieces()[25] == ".000000"
-                assert pieceAt(layout, i) == pieces()[25]
-            return 25
-        if i + 4 <= len(layout) and layout[i:i + 4] == ".000":
-            proof:
-                assert ".000" in pieces()
-                assert ".000"[0] == c
-                assert not isAt(layout, i, ".000000000") and not isAt(layout, i, ".000000")
-                assert all(
-                    q[0] != '.' or len(q) <= 4 or q == ".000000000" or q == ".000000" for q in pieces()
-                )
-                noLonger2(layout, i, ".000", c, ".000000000", ".000000")
-                pieceIs(layout, i, ".000")
-                assert pieces()[19] == ".000"
-                assert pieceAt(layout, i) == pieces()[19]
-            return 19
-        proof:
-            assert not isAt(layout, i, ".000")
-            assert all(q[0] != '.' or len(q) <= 1 or 4 <= len(q) and q[:4] == ".000" for q in pieces())
-            noPoint(layout, i, c)
-            pieceIs(layout, i, [c])
-            assert all(q != [layout[i]] for q in pieces())
-            assert pieceAt(layout, i) == [layout[i]]
-        return -1
-    if c == '3':
-        proof:
-            assert all(pieces()[k][0] != '3' or len(pieces()[k]) <= 1 for k in range(len(pieces())))
-            assert all(q[0] != c or len(q) <= 1 for q in pieces())
-            noLonger0(layout, i, [c], c)
-            pieceIs(layout, i, [c])
-            assert pieces()[14] == "3"
-            assert [c] == "3"
-            assert pieceAt(layout, i) == pieces()[14]
-        return 14
-    if c == '4':
-        proof:
-            assert all(pieces()[k][0] != '4' or len(pieces()[k]) <= 1 for k in range(len(pieces())))
-            assert all(q[0] != c or len(q) <= 1 for q in pieces())
-            noLonger0(layout, i, [c], c)
-            pieceIs(layout, i, [c])
-            assert pieces()[16] == "4"
-            assert [c] == "4"
-            assert pieceAt(layout, i) == pieces()[16]
-        return 16
-    if c == '5':
-        proof:
-            assert all(pieces()[k][0] != '5' or len(pieces()[k]) <= 1 for k in range(len(pieces())))
-            assert all(q[0] != c or len(q) <= 1 for q in pieces())
-            noLonger0(layout, i, [c], c)
-            pieceIs(layout, i, [c])
-            assert pieces()[18] == "5"
-            assert [c] == "5"
-            assert pieceAt(layout, i) == pieces()[18]
-        return 18
-    if c == 'J':
-        if i + 7 <= len(layout) and layout[i:i + 7] == "January":
-            proof:
-                assert "January" in pieces()
-                assert "January"[0] == c
-                assert all(q[0] != 'J' or len(q) <= 7 for q in pieces())
-                noLonger0(layout, i, "January", c)
-                pieceIs(layout, i, "January")
-                assert pieces()[2] == "January"
-                assert pieceAt(layout, i) == pieces()[2]
-            return 2
-        if i + 3 <= len(layout) and layout[i:i + 3] == "Jan":
-            proof:
-                assert "Jan" in pieces()
-                assert "Jan"[0] == c
-                assert not isAt(layout, i, "January")
-                assert all(q[0] != 'J' or len(q) <= 3 or q == "January" for q in pieces())
-                noLonger1(layout, i, "Jan", c, "January")
-                pieceIs(layout, i, "Jan")
-                assert pieces()[3] == "Jan"
-                assert pieceAt(layout, i) == pieces()[3]
-            return 3
-        proof:
-            assert not isAt(layout, i, "January") and not isAt(layout, i, "Jan")
-            assert all(q[0] != 'J' or len(q) <= 1 or q == "January" or q == "Jan" for q in pieces())
-            noLonger2(layout, i, [c], c, "January", "Jan")
-            pieceIs(layout, i, [c])
-            assert all(q != [layout[i]] for q in pieces())
-            assert pieceAt(layout, i) == [layout[i]]
-        return -1
-    if c == 'M':
-        if i + 6 <= len(layout) and layout[i:i + 6] == "Monday":
-            proof:
-                assert "Monday" in pieces()
-                assert "Monday"[0] == c
-                assert all(q[0] != 'M' or len(q) <= 6 for q in pieces())
-                noLonger0(layout, i, "Monday", c)
-                pieceIs(layout, i, "Monday")
-                assert pieces()[10] == "Monday"
-                assert pieceAt(layout, i) == pieces()[10]
-            return 10
-        if i + 3 <= len(layout) and layout[i:i + 3] == "Mon":
-            proof:
-                assert "Mon" in pieces()
-                assert "Mon"[0] == c
-                assert not isAt(layout, i, "Monday")
-                assert all(q[0] != 'M' or len(q) <= 3 or q == "Monday" for q in pieces())
-                noLonger1(layout, i, "Mon", c, "Monday")
-                pieceIs(layout, i, "Mon")
-                assert pieces()[11] == "Mon"
-                assert pieceAt(layout, i) == pieces()[11]
-            return 11
-        proof:
-            assert not isAt(layout, i, "Monday") and not isAt(layout, i, "Mon")
-            assert all(q[0] != 'M' or len(q) <= 1 or q == "Monday" or q == "Mon" for q in pieces())
-            noLonger2(layout, i, [c], c, "Monday", "Mon")
-            pieceIs(layout, i, [c])
-            assert all(q != [layout[i]] for q in pieces())
-            assert pieceAt(layout, i) == [layout[i]]
-        return -1
-    if c == '_':
-        if i + 2 <= len(layout) and layout[i:i + 2] == "_2":
-            proof:
-                assert "_2" in pieces()
-                assert "_2"[0] == c
-                assert all(q[0] != '_' or len(q) <= 2 for q in pieces())
-                noLonger0(layout, i, "_2", c)
-                pieceIs(layout, i, "_2")
-                assert pieces()[7] == "_2"
-                assert pieceAt(layout, i) == pieces()[7]
-            return 7
-        proof:
-            assert not isAt(layout, i, "_2")
-            assert all(q[0] != '_' or len(q) <= 1 or q == "_2" for q in pieces())
-            noLonger1(layout, i, [c], c, "_2")
-            pieceIs(layout, i, [c])
-            assert all(q != [layout[i]] for q in pieces())
-            assert pieceAt(layout, i) == [layout[i]]
-        return -1
-    if c == 'P':
-        if i + 2 <= len(layout) and layout[i:i + 2] == "PM":
-            proof:
-                assert "PM" in pieces()
-                assert "PM"[0] == c
-                assert all(q[0] != 'P' or len(q) <= 2 for q in pieces())
-                noLonger0(layout, i, "PM", c)
-                pieceIs(layout, i, "PM")
-                assert pieces()[20] == "PM"
-                assert pieceAt(layout, i) == pieces()[20]
-            return 20
-        proof:
-            assert not isAt(layout, i, "PM")
-            assert all(q[0] != 'P' or len(q) <= 1 or q == "PM" for q in pieces())
-            noLonger1(layout, i, [c], c, "PM")
-            pieceIs(layout, i, [c])
-            assert all(q != [layout[i]] for q in pieces())
-            assert pieceAt(layout, i) == [layout[i]]
-        return -1
-    if c == 'p':
-        if i + 2 <= len(layout) and layout[i:i + 2] == "pm":
-            proof:
-                assert "pm" in pieces()
-                assert "pm"[0] == c
-                assert all(q[0] != 'p' or len(q) <= 2 for q in pieces())
-                noLonger0(layout, i, "pm", c)
-                pieceIs(layout, i, "pm")
-                assert pieces()[21] == "pm"
-                assert pieceAt(layout, i) == pieces()[21]
-            return 21
-        proof:
-            assert not isAt(layout, i, "pm")
-            assert all(q[0] != 'p' or len(q) <= 1 or q == "pm" for q in pieces())
-            noLonger1(layout, i, [c], c, "pm")
-            pieceIs(layout, i, [c])
-            assert all(q != [layout[i]] for q in pieces())
-            assert pieceAt(layout, i) == [layout[i]]
-        return -1
-    proof:
-        assert startTable()[c] != 0
-        assert c == '0'
-            or c == '1'
-            or c == '2'
-            or c == '3'
-            or c == '4'
-            or c == '5'
-            or c == 'J'
-            or c == 'M'
-            or c == '_'
-            or c == '.'
-            or c == 'P'
-            or c == 'p'
-            or c == 'Z'
-            or c == '-'
-        assert false
+        return 5 if d == 'm' else 8 if d == 'd' else 28 if d == 'H' else 14 if d == 'I' else 16 if d == 'M' else 18 if d == 'S' else -1
+    if c == ':':
+        return 22 if d == 'Z' else 23 if d == 'z' else -1
     return -1
 
-fn startTable() -> view List[int]:
-    return [
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0,
-        1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0,
-        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-    ]
+lemma longKind(piece: bytes, k: int):
+    require len(piece) == 3 and piece[0] == '%' and k == longKindOf(piece[1], piece[2])
+    ensure -1 <= k < len(pieces()) and (pieces()[k] == piece if k >= 0 else not (piece in pieces()))
+    assert all(len(pieces()[k]) == 2 or longKindOf(pieces()[k][1], pieces()[k][2]) == k for k in range(len(pieces())))
+    assert piece == ['%', piece[1], piece[2]]
 
-lemma notPieceAt(layout: bytes, i: int):
-    require 0 <= i and i < len(layout)
-    require startTable()[layout[i]] == 0
-    require all(startTable()[pieces()[k][0]] != 0 for k in range(len(pieces())))
-    ensure pieceAt(layout, i) == [layout[i]]
-    ensure all(q != [layout[i]] for q in pieces())
-    assert all(pieces()[k][0] != layout[i] for k in range(len(pieces())))
-    assert all(q[0] != layout[i] for q in pieces())
-    assert all(q != [layout[i]] for q in pieces())
-    noLonger0(layout, i, [layout[i]], layout[i])
-    pieceIs(layout, i, [layout[i]])
+impl pieceAt(layout: bytes, i: int) -> view bytes:
+    if layout[i] != '%':
+        return layout[i:i + 1]
+    end = i + (3 if i + 1 < len(layout) and isMark(layout[i + 1]) else 2)
+    return layout[i:end if end <= len(layout) else len(layout)]
 
-lemma noLonger0(layout: bytes, i: int, p: bytes, c: int):
-    require 0 <= i and i < len(layout)
-    require len(p) > 0 and isAt(layout, i, p) and p[0] == c
-    require all(q[0] != c or len(q) <= len(p) for q in pieces())
-    ensure all(isAt(layout, i, q) implies len(q) <= len(p) for q in pieces())
-    assert all(isAt(layout, i, q) implies len(q) <= len(p) for q in pieces()):
-        if isAt(layout, i, q):
-            atStarts(layout, i, q)
-            atStarts(layout, i, p)
-            assert q[0] == c
-            assert q[0] != c or len(q) <= len(p)
+impl shown(m: Moment, piece: bytes) -> bytes:
+    if len(piece) > 0 and piece[0] == '%':
+        kind = kindAt(piece, 0)
+        lengths = kindLengths()
+        if kind >= 0 and lengths[kind] == len(piece):
+            mut out: bytes = []
+            putShown(mut out, m, kind)
+            proof:
+                assert pieceAt(piece, 0) == piece and piece == pieces()[kind]
+                shownAlike(m, piece, pieces()[kind])
+            return out
+    proof:
+        assert all(pieceAt(p, 0) == p and p[0] == '%' for p in pieces())
+        shownNotPiece(m, piece)
+    return piece.clone()
 
-lemma atStarts(layout: bytes, i: int, piece: bytes):
-    require isAt(layout, i, piece)
-    ensure piece[0] == layout[i]
+lemma shownAlike(m: Moment, a: bytes, b: bytes):
+    require isMoment(m) and a == b
+    ensure shown(m, a) == shown(m, b)
     pass
 
-lemma pieceIs(layout: bytes, i: int, p: bytes):
-    require 0 <= i and i < len(layout)
-    require len(p) > 0 and isAt(layout, i, p)
-    require p == [layout[i]] or p in pieces()
-    require all(isAt(layout, i, q) implies len(q) <= len(p) for q in pieces())
-    ensure pieceAt(layout, i) == p
-    longestIs(layout, i, p)
-    assert longestPiece(layout, i, [layout[i]], len(pieces())) == p
-    assert pieceAt(layout, i) == p
+lemma shownNotPiece(m: Moment, piece: bytes):
+    require isMoment(m) and not (piece in pieces())
+    ensure shown(m, piece) == piece
+    assert pieces()[0] == "%Y" and piece != "%Y"
+    assert pieces()[1] == "%y" and piece != "%y"
+    assert pieces()[2] == "%B" and piece != "%B"
+    assert pieces()[3] == "%b" and piece != "%b"
+    assert pieces()[4] == "%m" and piece != "%m"
+    assert pieces()[5] == "%-m" and piece != "%-m"
+    assert pieces()[6] == "%d" and piece != "%d"
+    assert pieces()[7] == "%e" and piece != "%e"
+    assert pieces()[8] == "%-d" and piece != "%-d"
+    assert pieces()[9] == "%j" and piece != "%j"
+    assert pieces()[10] == "%A" and piece != "%A"
+    assert pieces()[11] == "%a" and piece != "%a"
+    assert pieces()[12] == "%H" and piece != "%H"
+    assert pieces()[13] == "%I" and piece != "%I"
+    assert pieces()[14] == "%-I" and piece != "%-I"
+    assert pieces()[15] == "%M" and piece != "%M"
+    assert pieces()[16] == "%-M" and piece != "%-M"
+    assert pieces()[17] == "%S" and piece != "%S"
+    assert pieces()[18] == "%-S" and piece != "%-S"
+    assert pieces()[19] == "%3f" and piece != "%3f"
+    assert pieces()[20] == "%p" and piece != "%p"
+    assert pieces()[21] == "%P" and piece != "%P"
+    assert pieces()[22] == "%:Z" and piece != "%:Z"
+    assert pieces()[23] == "%:z" and piece != "%:z"
+    assert pieces()[24] == "%z" and piece != "%z"
+    assert pieces()[25] == "%6f" and piece != "%6f"
+    assert pieces()[26] == "%9f" and piece != "%9f"
+    assert pieces()[27] == "%.f" and piece != "%.f"
+    assert pieces()[28] == "%-H" and piece != "%-H"
+    assert pieces()[29] == "%%" and piece != "%%"
 
-lemma longestIs(layout: bytes, i: int, p: bytes):
-    require 0 <= i and i < len(layout)
-    require len(p) > 0 and isAt(layout, i, p)
-    require p == [layout[i]] or p in pieces()
-    require all(isAt(layout, i, q) implies len(q) <= len(p) for q in pieces())
-    ensure longestPiece(layout, i, [layout[i]], len(pieces())) == p
-    assert isAt(layout, i, [layout[i]])
-    longestAt(layout, i, [layout[i]], len(pieces()))
-    r = longestPiece(layout, i, [layout[i]], len(pieces()))
-    assert isAt(layout, i, r)
-    if r == [layout[i]]:
-        assert len(r) <= len(p)
-    else:
-        assert r in pieces()
-        assert len(r) <= len(p)
-    assert len(r) == len(p)
-    sameAt(layout, i, r, p)
-
-lemma longestAt(layout: bytes, i: int, best: bytes, n: int):
-    require 0 <= n and n <= len(pieces())
-    require 0 <= i and i < len(layout)
-    require len(best) > 0 and isAt(layout, i, best)
-    decreases n
-    ensure isAt(layout, i, longestPiece(layout, i, best, n))
-    ensure len(longestPiece(layout, i, best, n)) >= len(best)
-    ensure longestPiece(layout, i, best, n) == best or longestPiece(layout, i, best, n) in pieces()
-    ensure all(
-        isAt(layout, i, q) implies len(q) <= len(longestPiece(layout, i, best, n)) for q in pieces()[:n]
-    )
-    pass
-
-lemma sameAt(layout: bytes, i: int, a: bytes, b: bytes):
-    require isAt(layout, i, a) and isAt(layout, i, b) and len(a) == len(b)
-    ensure a == b
-    pass
-
-lemma noLonger1(layout: bytes, i: int, p: bytes, c: int, x: bytes):
-    require 0 <= i and i < len(layout)
-    require len(p) > 0 and isAt(layout, i, p) and p[0] == c
-    require all(q[0] != c or len(q) <= len(p) or q == x for q in pieces())
-    require not isAt(layout, i, x)
-    ensure all(isAt(layout, i, q) implies len(q) <= len(p) for q in pieces())
-    assert all(isAt(layout, i, q) implies len(q) <= len(p) for q in pieces()):
-        if isAt(layout, i, q):
-            atStarts(layout, i, q)
-            atStarts(layout, i, p)
-            assert q[0] == c
-            assert q[0] != c or len(q) <= len(p) or q == x
-            if len(q) > len(p):
-                assert q == x
-                assert false
-
-fn longZero(q: bytes) -> bool:
-    return q == "002" or q == "06" or q == "01" or q == "02" or q == "03" or q == "04" or q == "05"
-
-lemma noLonger7(
-    layout: bytes,
-    i: int,
-    p: bytes,
-    c: int,
-    x1: bytes,
-    x2: bytes,
-    x3: bytes,
-    x4: bytes,
-    x5: bytes,
-    x6: bytes,
-    x7: bytes
-):
-    require 0 <= i and i < len(layout)
-    require len(p) > 0 and isAt(layout, i, p) and p[0] == c
-    require all(
-        q[0] != c
-            or len(q) <= len(p)
-            or q == x1
-            or q == x2
-            or q == x3
-            or q == x4
-            or q == x5
-            or q == x6
-            or q == x7
-        for q in pieces()
-    )
-    require not isAt(layout, i, x1) and not isAt(layout, i, x2) and not isAt(layout, i, x3)
-    require not isAt(layout, i, x4)
-        and not isAt(layout, i, x5)
-        and not isAt(layout, i, x6)
-        and not isAt(layout, i, x7)
-    ensure all(isAt(layout, i, q) implies len(q) <= len(p) for q in pieces())
-    assert all(isAt(layout, i, q) implies len(q) <= len(p) for q in pieces()):
-        if isAt(layout, i, q):
-            atStarts(layout, i, q)
-            atStarts(layout, i, p)
-            assert q[0] == c
-            assert q[0] != c
-                or len(q) <= len(p)
-                or q == x1
-                or q == x2
-                or q == x3
-                or q == x4
-                or q == x5
-                or q == x6
-                or q == x7
-            if len(q) > len(p):
-                assert q == x1 or q == x2 or q == x3 or q == x4 or q == x5 or q == x6 or q == x7
-                if q == x1:
-                    assert false
-                elif q == x2:
-                    assert false
-                elif q == x3:
-                    assert false
-                elif q == x4:
-                    assert false
-                elif q == x5:
-                    assert false
-                elif q == x6:
-                    assert false
-                else:
-                    assert q == x7
-                    assert false
-
-lemma noLonger2(layout: bytes, i: int, p: bytes, c: int, x: bytes, y: bytes):
-    require 0 <= i and i < len(layout)
-    require len(p) > 0 and isAt(layout, i, p) and p[0] == c
-    require all(q[0] != c or len(q) <= len(p) or q == x or q == y for q in pieces())
-    require not isAt(layout, i, x) and not isAt(layout, i, y)
-    ensure all(isAt(layout, i, q) implies len(q) <= len(p) for q in pieces())
-    assert all(isAt(layout, i, q) implies len(q) <= len(p) for q in pieces()):
-        if isAt(layout, i, q):
-            atStarts(layout, i, q)
-            atStarts(layout, i, p)
-            assert q[0] == c
-            assert q[0] != c or len(q) <= len(p) or q == x or q == y
-            if len(q) > len(p):
-                assert q == x or q == y
-                if q == x:
-                    assert isAt(layout, i, x)
-                    assert false
-                else:
-                    assert q == y
-                    assert isAt(layout, i, y)
-                    assert false
-
-lemma notAt(layout: bytes, i: int, q: bytes):
-    require 0 <= i < len(layout) and 4 <= len(q) and q[:4] == ".000" and not isAt(layout, i, ".000")
-    ensure not isAt(layout, i, q)
-    if layout[i:i + len(q)] == q:
-        assert layout[i:i + 4] == layout[i:i + len(q)][:4]
-
-lemma noPoint(layout: bytes, i: int, c: int):
-    require 0 <= i < len(layout) and layout[i] == c == '.' and not isAt(layout, i, ".000")
-    require all(q[0] != '.' or len(q) <= 1 or 4 <= len(q) and q[:4] == ".000" for q in pieces())
-    ensure all(isAt(layout, i, q) implies len(q) <= 1 for q in pieces())
-    assert all(isAt(layout, i, q) implies len(q) <= 1 for q in pieces()):
-        if isAt(layout, i, q):
-            atStarts(layout, i, q)
-            if len(q) > 1:
-                notAt(layout, i, q)
-
-lemma shownNotPiece(m: Moment, p: bytes):
-    require isMoment(m)
-    require all(q != p for q in pieces())
-    ensure shown(m, p) == p
-    assert pieces()[0] == "2006"
-    assert p != "2006"
-    assert pieces()[1] == "06"
-    assert p != "06"
-    assert pieces()[2] == "January"
-    assert p != "January"
-    assert pieces()[3] == "Jan"
-    assert p != "Jan"
-    assert pieces()[4] == "01"
-    assert p != "01"
-    assert pieces()[5] == "1"
-    assert p != "1"
-    assert pieces()[6] == "02"
-    assert p != "02"
-    assert pieces()[7] == "_2"
-    assert p != "_2"
-    assert pieces()[8] == "2"
-    assert p != "2"
-    assert pieces()[9] == "002"
-    assert p != "002"
-    assert pieces()[10] == "Monday"
-    assert p != "Monday"
-    assert pieces()[11] == "Mon"
-    assert p != "Mon"
-    assert pieces()[12] == "15"
-    assert p != "15"
-    assert pieces()[13] == "03"
-    assert p != "03"
-    assert pieces()[14] == "3"
-    assert p != "3"
-    assert pieces()[15] == "04"
-    assert p != "04"
-    assert pieces()[16] == "4"
-    assert p != "4"
-    assert pieces()[17] == "05"
-    assert p != "05"
-    assert pieces()[18] == "5"
-    assert p != "5"
-    assert pieces()[19] == ".000"
-    assert p != ".000"
-    assert pieces()[20] == "PM"
-    assert p != "PM"
-    assert pieces()[21] == "pm"
-    assert p != "pm"
-    assert pieces()[22] == "Z07:00"
-    assert p != "Z07:00"
-    assert pieces()[23] == "-07:00"
-    assert p != "-07:00"
-    assert pieces()[24] == "-0700"
-    assert p != "-0700"
-    assert pieces()[25] == ".000000"
-    assert p != ".000000"
-    assert pieces()[26] == ".000000000"
-    assert p != ".000000000"
-    assert shown(m, p) == p
+pub impl isLayout(layout: bytes) -> bool:
+    lengths = kindLengths()
+    mut seen = false
+    mut i = 0
+    while i < len(layout):
+        invariant 0 <= i <= len(layout) and isWhole(layout, i) == isWhole(layout, 0)
+        invariant hasPiece(layout, 0) == (seen or hasPiece(layout, i))
+        decreases len(layout) - i
+        if layout[i] == '%':
+            seen = true
+            kind = kindAt(layout, i)
+            if kind < 0:
+                return false
+            i += lengths[kind]
+        else:
+            i += 1
+    return seen
 
 fn putShown(mut out: bytes, m: Moment, kind: int):
     require isMoment(m) and 0 <= kind and kind < len(pieces())
@@ -777,59 +208,56 @@ fn putShown(mut out: bytes, m: Moment, kind: int):
     if kind == 0:
         append4(mut out, m.date.year)
         proof:
-            assert pieces()[0] == "2006"
+            assert pieces()[0] == "%Y"
             assert shown(m, pieces()[0]) == padded(m.date.year, 4)
         return
     if kind == 4:
         append2(mut out, m.date.month)
         proof:
-            assert pieces()[4] == "01"
+            assert pieces()[4] == "%m"
             assert shown(m, pieces()[4]) == padded(m.date.month, 2)
         return
     if kind == 6:
         append2(mut out, m.date.day)
         proof:
-            assert pieces()[6] == "02"
+            assert pieces()[6] == "%d"
             assert shown(m, pieces()[6]) == padded(m.date.day, 2)
         return
     if kind == 12:
         append2(mut out, m.hour)
         proof:
-            assert pieces()[12] == "15"
+            assert pieces()[12] == "%H"
             assert shown(m, pieces()[12]) == padded(m.hour, 2)
         return
     if kind == 15:
         append2(mut out, m.minute)
         proof:
-            assert pieces()[15] == "04"
+            assert pieces()[15] == "%M"
             assert shown(m, pieces()[15]) == padded(m.minute, 2)
         return
     if kind == 17:
         append2(mut out, m.second)
         proof:
-            assert pieces()[17] == "05"
+            assert pieces()[17] == "%S"
             assert shown(m, pieces()[17]) == padded(m.second, 2)
         return
     if kind == 19:
-        out.push('.')
         append3(mut out, m.nanos // 1000000)
         proof:
-            assert pieces()[19] == ".000"
-            assert shown(m, pieces()[19]) == "." + padded(m.nanos // 1000000, 3)
+            assert pieces()[19] == "%3f"
+            assert shown(m, pieces()[19]) == padded(m.nanos // 1000000, 3)
         return
     if kind == 25:
-        out.push('.')
         appendPadded(mut out, m.nanos // 1000, 6)
         proof:
-            assert pieces()[25] == ".000000"
-            assert shown(m, pieces()[25]) == "." + padded(m.nanos // 1000, 6)
+            assert pieces()[25] == "%6f"
+            assert shown(m, pieces()[25]) == padded(m.nanos // 1000, 6)
         return
     if kind == 26:
-        out.push('.')
         appendPadded(mut out, m.nanos, 9)
         proof:
-            assert pieces()[26] == ".000000000"
-            assert shown(m, pieces()[26]) == "." + padded(m.nanos, 9)
+            assert pieces()[26] == "%9f"
+            assert shown(m, pieces()[26]) == padded(m.nanos, 9)
         return
     offset = m.offset // minute
     if kind == 22:
@@ -840,7 +268,7 @@ fn putShown(mut out: bytes, m: Moment, kind: int):
         if offset == 0:
             out.push('Z')
             proof:
-                assert pieces()[22] == "Z07:00"
+                assert pieces()[22] == "%:Z"
                 assert shown(m, pieces()[22]) == offsetText(offset)
                 assert offsetText(offset) == "Z"
             return
@@ -849,7 +277,7 @@ fn putShown(mut out: bytes, m: Moment, kind: int):
         out.push(':')
         append2(mut out, size % 60)
         proof:
-            assert pieces()[22] == "Z07:00"
+            assert pieces()[22] == "%:Z"
             assert shown(m, pieces()[22]) == offsetText(offset)
             assert offsetText(offset) == sign + padded(size // 60, 2) + ":" + padded(size % 60, 2)
         return
@@ -863,34 +291,34 @@ fn putShown(mut out: bytes, m: Moment, kind: int):
         out.push(':')
         append2(mut out, size % 60)
         proof:
-            assert pieces()[23] == "-07:00"
+            assert pieces()[23] == "%:z"
             assert shown(m, pieces()[23])
                 == sign + padded(size // 60, 2) + ":" + padded(size % 60, 2)
         return
     if kind == 1:
         append2(mut out, m.date.year % 100)
         proof:
-            assert pieces()[1] == "06"
+            assert pieces()[1] == "%y"
             assert shown(m, pieces()[1]) == padded(m.date.year % 100, 2)
         return
     if kind == 2:
         out.append(monthView(m.date.month))
         proof:
-            assert pieces()[2] == "January"
+            assert pieces()[2] == "%B"
             assert monthView(m.date.month) == monthName(m.date.month)
             assert shown(m, pieces()[2]) == monthName(m.date.month)
         return
     if kind == 3:
         out.append(monthView(m.date.month)[:3])
         proof:
-            assert pieces()[3] == "Jan"
+            assert pieces()[3] == "%b"
             assert monthView(m.date.month) == monthName(m.date.month)
             assert shown(m, pieces()[3]) == monthName(m.date.month).bytes[:3]
         return
     if kind == 5:
         strconv.appendInt(mut out, m.date.month)
         proof:
-            assert pieces()[5] == "1"
+            assert pieces()[5] == "%-m"
             assert shown(m, pieces()[5]) == strconv.intText(m.date.month)
         return
     if kind == 7:
@@ -898,14 +326,14 @@ fn putShown(mut out: bytes, m: Moment, kind: int):
             out.push(' ')
         strconv.appendInt(mut out, m.date.day)
         proof:
-            assert pieces()[7] == "_2"
+            assert pieces()[7] == "%e"
             assert shown(m, pieces()[7])
                 == (" " if m.date.day < 10 else "") + strconv.intText(m.date.day)
         return
     if kind == 8:
         strconv.appendInt(mut out, m.date.day)
         proof:
-            assert pieces()[8] == "2"
+            assert pieces()[8] == "%-d"
             assert shown(m, pieces()[8]) == strconv.intText(m.date.day)
         return
     if kind == 9:
@@ -913,7 +341,7 @@ fn putShown(mut out: bytes, m: Moment, kind: int):
             yearDayBounds(m.date)
         append3(mut out, yearDay(m.date))
         proof:
-            assert pieces()[9] == "002"
+            assert pieces()[9] == "%j"
             assert shown(m, pieces()[9]) == padded(yearDay(m.date), 3)
         return
     if kind == 10:
@@ -924,7 +352,7 @@ fn putShown(mut out: bytes, m: Moment, kind: int):
             assert w == (dayNumber(m.date) + 4) % 7
         out.append(weekdayView(w))
         proof:
-            assert pieces()[10] == "Monday"
+            assert pieces()[10] == "%A"
             assert weekdayView(w) == weekdayName(w)
             assert shown(m, pieces()[10]) == weekdayName((dayNumber(m.date) + 4) % 7)
         return
@@ -936,7 +364,7 @@ fn putShown(mut out: bytes, m: Moment, kind: int):
             assert w == (dayNumber(m.date) + 4) % 7
         out.append(weekdayView(w)[:3])
         proof:
-            assert pieces()[11] == "Mon"
+            assert pieces()[11] == "%a"
             assert weekdayView(w) == weekdayName(w)
             assert shown(m, pieces()[11]) == weekdayName((dayNumber(m.date) + 4) % 7).bytes[:3]
         return
@@ -944,26 +372,26 @@ fn putShown(mut out: bytes, m: Moment, kind: int):
         hour = (m.hour + 11) % 12 + 1
         append2(mut out, hour)
         proof:
-            assert pieces()[13] == "03"
+            assert pieces()[13] == "%I"
             assert shown(m, pieces()[13]) == padded(hour, 2)
         return
     if kind == 14:
         hour = (m.hour + 11) % 12 + 1
         strconv.appendInt(mut out, hour)
         proof:
-            assert pieces()[14] == "3"
+            assert pieces()[14] == "%-I"
             assert shown(m, pieces()[14]) == strconv.intText(hour)
         return
     if kind == 16:
         strconv.appendInt(mut out, m.minute)
         proof:
-            assert pieces()[16] == "4"
+            assert pieces()[16] == "%-M"
             assert shown(m, pieces()[16]) == strconv.intText(m.minute)
         return
     if kind == 18:
         strconv.appendInt(mut out, m.second)
         proof:
-            assert pieces()[18] == "5"
+            assert pieces()[18] == "%-S"
             assert shown(m, pieces()[18]) == strconv.intText(m.second)
         return
     if kind == 20:
@@ -972,7 +400,7 @@ fn putShown(mut out: bytes, m: Moment, kind: int):
         else:
             out.append("AM")
         proof:
-            assert pieces()[20] == "PM"
+            assert pieces()[20] == "%p"
             assert shown(m, pieces()[20]) == ("PM" if m.hour >= 12 else "AM")
         return
     if kind == 21:
@@ -981,8 +409,26 @@ fn putShown(mut out: bytes, m: Moment, kind: int):
         else:
             out.append("am")
         proof:
-            assert pieces()[21] == "pm"
+            assert pieces()[21] == "%P"
             assert shown(m, pieces()[21]) == ("pm" if m.hour >= 12 else "am")
+        return
+    if kind == 27:
+        appendFraction(mut out, m.nanos)
+        proof:
+            assert pieces()[27] == "%.f"
+            assert shown(m, pieces()[27]) == fraction(m.nanos)
+        return
+    if kind == 28:
+        strconv.appendInt(mut out, m.hour)
+        proof:
+            assert pieces()[28] == "%-H"
+            assert shown(m, pieces()[28]) == strconv.intText(m.hour)
+        return
+    if kind == 29:
+        out.push('%')
+        proof:
+            assert pieces()[29] == "%%"
+            assert shown(m, pieces()[29]) == "%"
         return
     proof:
         assert kind == 24
@@ -994,7 +440,7 @@ fn putShown(mut out: bytes, m: Moment, kind: int):
     append2(mut out, size // 60)
     append2(mut out, size % 60)
     proof:
-        assert pieces()[24] == "-0700"
+        assert pieces()[24] == "%z"
         assert shown(m, pieces()[24]) == sign + padded(size // 60, 2) + padded(size % 60, 2)
 
 fn append4(mut out: bytes, n: int):
@@ -1096,163 +542,22 @@ fn weekdayView(day: int) -> view bytes:
     else:
         return "Saturday"
 
-impl pieceAt(layout: bytes, i: int) -> bytes:
-    k = kindAt(layout, i)
-    if k >= 0:
-        proof:
-            assert pieceAt(layout, i) == pieces()[k]
-        return pieces()[k].clone()
-    proof:
-        assert pieceAt(layout, i) == [layout[i]]
-    return [layout[i]]
-
-impl shown(m: Moment, piece: bytes) -> bytes:
-    hour = (m.hour + 11) % 12 + 1
-    offset = m.offset // minute
-    size = -offset if offset < 0 else offset
-    if piece == "2006":
-        return padded(m.date.year, 4)
-    if piece == "06":
-        return padded(m.date.year % 100, 2)
-    if piece == "January":
-        return monthView(m.date.month).clone()
-    if piece == "Jan":
-        return monthView(m.date.month)[:3].clone()
-    if piece == "01":
-        return padded(m.date.month, 2)
-    if piece == "1":
-        mut out: bytes = []
-        strconv.appendInt(mut out, m.date.month)
-        proof:
-            assert out == strconv.intText(m.date.month)
-        return out
-    if piece == "02":
-        return padded(m.date.day, 2)
-    if piece == "_2":
-        mut out: bytes = []
-        if m.date.day < 10:
-            out.push(' ')
-        strconv.appendInt(mut out, m.date.day)
-        proof:
-            assert out == (" " if m.date.day < 10 else "") + strconv.intText(m.date.day)
-        return out
-    if piece == "2":
-        mut out: bytes = []
-        strconv.appendInt(mut out, m.date.day)
-        proof:
-            assert out == strconv.intText(m.date.day)
-        return out
-    if piece == "002":
-        return padded(yearDay(m.date), 3)
-    if piece == "Monday":
-        proof:
-            dayNumberFits(m.date)
-        w = weekday(dayNumber(m.date))
-        assert w == (dayNumber(m.date) + 4) % 7
-        return weekdayView(w).clone()
-    if piece == "Mon":
-        proof:
-            dayNumberFits(m.date)
-        w = weekday(dayNumber(m.date))
-        assert w == (dayNumber(m.date) + 4) % 7
-        return weekdayView(w)[:3].clone()
-    if piece == "15":
-        return padded(m.hour, 2)
-    if piece == "03":
-        return padded(hour, 2)
-    if piece == "3":
-        mut out: bytes = []
-        strconv.appendInt(mut out, hour)
-        proof:
-            assert out == strconv.intText(hour)
-        return out
-    if piece == "04":
-        return padded(m.minute, 2)
-    if piece == "4":
-        mut out: bytes = []
-        strconv.appendInt(mut out, m.minute)
-        proof:
-            assert out == strconv.intText(m.minute)
-        return out
-    if piece == "05":
-        return padded(m.second, 2)
-    if piece == "5":
-        mut out: bytes = []
-        strconv.appendInt(mut out, m.second)
-        proof:
-            assert out == strconv.intText(m.second)
-        return out
-    if piece == ".000":
-        mut out: bytes = []
-        out.push('.')
-        out.append(padded(m.nanos // 1000000, 3))
-        proof:
-            assert out == "." + padded(m.nanos // 1000000, 3)
-        return out
-    if piece == ".000000":
-        mut out: bytes = []
-        out.push('.')
-        appendPadded(mut out, m.nanos // 1000, 6)
-        return out
-    if piece == ".000000000":
-        mut out: bytes = []
-        out.push('.')
-        appendPadded(mut out, m.nanos, 9)
-        return out
-    if piece == "PM":
-        return "PM" if m.hour >= 12 else "AM"
-    if piece == "pm":
-        return "pm" if m.hour >= 12 else "am"
-    if piece == "Z07:00":
-        return offsetText(offset)
-    if piece == "-07:00":
-        mut out: bytes = []
-        out.push('-' if offset < 0 else '+')
-        out.append(padded(size // 60, 2))
-        out.push(':')
-        out.append(padded(size % 60, 2))
-        proof:
-            assert out
-                == ("-" if offset < 0 else "+")
-                    + padded(size // 60, 2)
-                    + ":"
-                    + padded(size % 60, 2)
-        return out
-    if piece == "-0700":
-        mut out: bytes = []
-        out.push('-' if offset < 0 else '+')
-        out.append(padded(size // 60, 2))
-        out.append(padded(size % 60, 2))
-        proof:
-            assert out
-                == ("-" if offset < 0 else "+") + padded(size // 60, 2) + padded(size % 60, 2)
-        return out
-    return piece.clone()
-
 pub impl parse(s: bytes, layout: string) -> Option[Moment]:
-    return parsed(s, layout)
+    if layout == rfc3339:
+        return rfcMoment(s)
+    m = try parsed(s, layout)
+    if written(m, layout) == s:
+        return Some(m)
+    if isFree(layout, 0) and isShown(m, layout, 0, s, 0):
+        return Some(m)
+    return None
 
+# The only moment that s can show, which it does not always.
 fn parsed(s: bytes, layout: bytes) -> Option[Moment]:
-    ensure result is None or isMoment(result.value) and formatFrom(result.value, layout, 0) == s
+    require isWhole(layout, 0)
+    ensure result is None or isMoment(result.value)
     lengths = kindLengths()
     fields = kindFields()
-    proof:
-        assert len(lengths) == len(pieces())
-        assert all(len(pieces()[k]) == lengths[k] for k in range(len(pieces())))
-        assert len(fields) == len(pieces())
-        assert all((fields[k] == 0) == (k == 0) for k in range(len(pieces())))
-        assert all((fields[k] == 1) == (k == 1) for k in range(len(pieces())))
-        assert all((fields[k] == 2) == (k >= 2 and k <= 5) for k in range(len(pieces())))
-        assert all((fields[k] == 3) == (k >= 6 and k <= 8) for k in range(len(pieces())))
-        assert all((fields[k] == 4) == (k == 9) for k in range(len(pieces())))
-        assert all((fields[k] == 5) == (k >= 10 and k <= 11) for k in range(len(pieces())))
-        assert all((fields[k] == 6) == (k >= 12 and k <= 14) for k in range(len(pieces())))
-        assert all((fields[k] == 7) == (k >= 15 and k <= 16) for k in range(len(pieces())))
-        assert all((fields[k] == 8) == (k >= 17 and k <= 18) for k in range(len(pieces())))
-        assert all((fields[k] == 9) == (k == 19 or k >= 25) for k in range(len(pieces())))
-        assert all((fields[k] == 10) == (k >= 20 and k <= 21) for k in range(len(pieces())))
-        assert all((fields[k] == 11) == (k >= 22 and k <= 24) for k in range(len(pieces())))
-        assert all(startTable()[pieces()[k][0]] != 0 for k in range(len(pieces())))
     mut year = 1970
     mut month = 1
     mut day = 1
@@ -1269,7 +574,7 @@ fn parsed(s: bytes, layout: bytes) -> Option[Moment]:
     mut i = 0
     mut j = 0
     while i < len(layout):
-        invariant 0 <= i and i <= len(layout)
+        invariant 0 <= i <= len(layout) and isWhole(layout, i)
         invariant 0 <= j and j <= len(s)
         invariant 0 <= year and year <= 9999
         invariant 0 <= month and month <= 99
@@ -1281,25 +586,13 @@ fn parsed(s: bytes, layout: bytes) -> Option[Moment]:
         invariant 0 <= nanos and nanos <= 999999999
         invariant -1440 <= offset and offset <= 1440
         decreases len(layout) - i
-        kind = kindAt(layout, i)
-        if kind < 0:
-            proof:
-                assert all(q != [layout[i]] for q in pieces())
-                assert pieceAt(layout, i) == [layout[i]]
-                assert len(pieceAt(layout, i)) == 1
-                assert i + 1 <= len(layout)
+        if layout[i] != '%':
             if j >= len(s) or s[j] != layout[i]:
                 return None
             j += 1
             i += 1
         else:
-            step = lengths[kind]
-            proof:
-                assert step == len(pieces()[kind])
-                assert pieceAt(layout, i) == pieces()[kind]
-                assert isAt(layout, i, pieces()[kind])
-                assert len(pieces()[kind]) > 0
-                assert i + step <= len(layout)
+            kind = kindAt(layout, i)
             scan = try readAt(kind, s, j)
             v = scan.value
             j = scan.next
@@ -1341,9 +634,9 @@ fn parsed(s: bytes, layout: bytes) -> Option[Moment]:
                         else:
                             isPm = false
                         hasAmPm = true
-                    else:
+                    elif field == 11:
                         offset = v
-            i += step
+            i += lengths[kind]
     if j != len(s):
         return None
     if hasYday and not hasMonth:
@@ -1378,8 +671,6 @@ fn parsed(s: bytes, layout: bytes) -> Option[Moment]:
     m = Moment(Date(year, month, day), hour, minute, second, nanos, Duration(offset * 60000000000))
     if not isMoment(m):
         return None
-    if written(m, layout) != s:
-        return None
     return Some(m)
 
 fn kindFields() -> view List[int]:
@@ -1390,13 +681,14 @@ fn kindFields() -> view List[int]:
     ensure all((result[k] == 3) == (k >= 6 and k <= 8) for k in range(len(pieces())))
     ensure all((result[k] == 4) == (k == 9) for k in range(len(pieces())))
     ensure all((result[k] == 5) == (k >= 10 and k <= 11) for k in range(len(pieces())))
-    ensure all((result[k] == 6) == (k >= 12 and k <= 14) for k in range(len(pieces())))
+    ensure all((result[k] == 6) == (12 <= k <= 14 or k == 28) for k in range(len(pieces())))
     ensure all((result[k] == 7) == (k >= 15 and k <= 16) for k in range(len(pieces())))
     ensure all((result[k] == 8) == (k >= 17 and k <= 18) for k in range(len(pieces())))
-    ensure all((result[k] == 9) == (k == 19 or k >= 25) for k in range(len(pieces())))
+    ensure all((result[k] == 9) == (k == 19 or 25 <= k <= 27) for k in range(len(pieces())))
     ensure all((result[k] == 10) == (k >= 20 and k <= 21) for k in range(len(pieces())))
     ensure all((result[k] == 11) == (k >= 22 and k <= 24) for k in range(len(pieces())))
-    return [0, 1, 2, 2, 2, 2, 3, 3, 3, 4, 5, 5, 6, 6, 6, 7, 7, 8, 8, 9, 10, 10, 11, 11, 11, 9, 9]
+    ensure all((result[k] == 12) == (k == 29) for k in range(len(pieces())))
+    return [0, 1, 2, 2, 2, 2, 3, 3, 3, 4, 5, 5, 6, 6, 6, 7, 7, 8, 8, 9, 10, 10, 11, 11, 11, 9, 9, 9, 6, 12]
 
 fn readAt(kind: int, s: bytes, j: int) -> Option[Scan]:
     require 0 <= kind and kind < len(pieces())
@@ -1410,7 +702,7 @@ fn readAt(kind: int, s: bytes, j: int) -> Option[Scan]:
         or kind != 9
         or 0 <= result.value.value and result.value.value < 1000
     ensure result is None
-        or not (kind == 19 or kind >= 25)
+        or not (kind == 19 or 25 <= kind <= 27)
         or 0 <= result.value.value and result.value.value < giga
     ensure result is None
         or not (
@@ -1427,6 +719,7 @@ fn readAt(kind: int, s: bytes, j: int) -> Option[Scan]:
                 or kind == 16
                 or kind == 17
                 or kind == 18
+                or kind == 28
         )
         or 0 <= result.value.value and result.value.value < 100
     ensure result is None
@@ -1446,7 +739,11 @@ fn readAt(kind: int, s: bytes, j: int) -> Option[Scan]:
         return readFraction(s, j, 6)
     if kind == 26:
         return readFraction(s, j, 9)
-    if kind >= 22:
+    if kind == 27:
+        return readFree(s, j)
+    if kind == 29:
+        return Some(Scan(0, j + 1)) if j < len(s) and s[j] == '%' else None
+    if 22 <= kind <= 24:
         if kind == 22:
             return readColonOffset(s, j, true)
         if kind == 23:
@@ -1468,7 +765,7 @@ fn readAt(kind: int, s: bytes, j: int) -> Option[Scan]:
         return read2(s, j)
     if kind == 9:
         return read3(s, j)
-    if kind == 5 or kind == 8 or kind == 14 or kind == 16 or kind == 18:
+    if kind == 5 or kind == 8 or kind == 14 or kind == 16 or kind == 18 or kind == 28:
         return readOneOrTwo(s, j)
     if kind == 2:
         return readMonthFull(s, j)
@@ -1501,11 +798,11 @@ fn readAt(kind: int, s: bytes, j: int) -> Option[Scan]:
         return None
     return None
 
-# A point and so many digits after it, as nanoseconds.
+# So many digits after a point, as nanoseconds.
 fn readFraction(s: bytes, j: int, width: int) -> Option[Scan]:
     require 0 <= j <= len(s) and 0 <= width <= 9
     ensure result is None or 0 <= result.value.next <= len(s) and 0 <= result.value.value < giga
-    if j + width >= len(s) or s[j] != '.':
+    if j + width > len(s):
         return None
     mut n = 0
     for k in range(9):
@@ -1515,12 +812,67 @@ fn readFraction(s: bytes, j: int, width: int) -> Option[Scan]:
             pow10Step(k)
         n = n * 10
         if k < width:
-            c = s[j + 1 + k]
+            c = s[j + k]
             if not strconv.isDigit(c):
                 return None
             n += c - '0'
     assert pow10(9) == 1000000000
-    return Some(Scan(n, j + 1 + width))
+    return Some(Scan(n, j + width))
+
+# Any number of digits with their point, or nothing.
+fn readFree(s: bytes, j: int) -> Option[Scan]:
+    require 0 <= j <= len(s)
+    ensure result is None or 0 <= result.value.next <= len(s) and 0 <= result.value.value < giga
+    if j == len(s) or s[j] != '.':
+        return Some(Scan(0, j))
+    end = digitsEnd(s, j + 1)
+    if end == j + 1:
+        return None
+    n = try readFraction(s, j + 1, end - j - 1 if end - j - 1 < 9 else 9)
+    return Some(Scan(n.value, end))
+
+impl isFree(layout: bytes, i: int) -> bool:
+    mut at = i
+    while 0 <= at < len(layout):
+        invariant isFree(layout, at) == isFree(layout, i)
+        decreases len(layout) - at
+        piece = pieceAt(layout, at)
+        if piece == "%.f" or piece == "%:Z":
+            return true
+        at += len(piece)
+    return false
+
+impl isShown(m: Moment, layout: bytes, i: int, s: bytes, j: int) -> bool:
+    mut at = i
+    mut place = j
+    while 0 <= at < len(layout):
+        invariant isShown(m, layout, at, s, place) == isShown(m, layout, i, s, j)
+        decreases len(layout) - at
+        piece = pieceAt(layout, at)
+        match shownEnd(m, piece, s, place):
+            case Some(end):
+                place = end
+            case None:
+                return false
+        at += len(piece)
+    return place == len(s)
+
+impl shownEnd(m: Moment, piece: bytes, s: bytes, j: int) -> Option[int]:
+    if j < 0 or j > len(s):
+        return None
+    if piece == "%.f" and j < len(s) and s[j] == '.':
+        end = digitsEnd(s, j + 1)
+        if end == j + 1:
+            return None
+        proof:
+            digitsAhead(s, j + 1)
+        return Some(end) if nanosOf(s[j + 1:end]) == m.nanos else None
+    if piece == "%:Z" and j + 6 <= len(s) and offsetOf(s[j:j + 6]) == Some(m.offset // minute):
+        return Some(j + 6)
+    text = shown(m, piece)
+    if j + len(text) > len(s):
+        return None
+    return Some(j + len(text)) if s[j:j + len(text)] == text else None
 
 fn read4(s: bytes, j: int) -> Option[Scan]:
     require 0 <= j and j <= len(s)
@@ -1705,23 +1057,3 @@ fn readWeekdayShort(s: bytes, j: int) -> Option[Scan]:
         if j + 3 <= len(s) and s[j:j + 3] == name:
             return Some(Scan(k, j + 3))
     return None
-
-fn startsPiece(c: int) -> bool:
-    if c == '2' or c == '0' or c == '1' or c == 'J' or c == 'M':
-        return true
-    if c == '_' or c == '.' or c == 'P' or c == 'p' or c == 'Z' or c == '-':
-        return true
-    return false
-
-lemma notAtIn(layout: bytes, i: int, xs: List[bytes], q: bytes):
-    require all(not isAt(layout, i, x) for x in xs) and q in xs
-    ensure not isAt(layout, i, q)
-    pass
-
-fn append1(mut out: bytes, n: int):
-    require 0 <= n and n < 10
-    ensure out == old(out) + padded(n, 1)
-    out.push('0' + n)
-    proof:
-        assert padded(n, 1) == ['0' + n]
-        assert out == old(out) + padded(n, 1)

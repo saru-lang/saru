@@ -31,3 +31,23 @@ Feature: Times and lengths of time
     When it runs
     Then the text has "1m30s" and "2026-12-23T19:04:05Z"
     And a promise about that text says the same
+
+  @time/layouts
+  Scenario: A layout says how a moment looks as text
+    Given a layout with pieces such as "%Y", "%-d" and "%.f"
+    When a program writes a moment in it and reads that text
+    Then each piece is what C, Python and Rust write for it, and all else stands for itself
+    And the moment comes back as far as the layout tells it
+
+  @time/rfc3339
+  Scenario: Times that other programs write are read
+    Given texts by RFC 3339 with any number of digits after the second, and with "+00:00" or "Z"
+    When a program reads them with the layout "time.rfc3339"
+    Then it gets the moments that they show, and nothing for a text that shows none
+
+  @time/wrong-layout
+  Scenario: A layout that is wrong is refused where it stands
+    Given a program with the layout "%Q" or "2006-01-02"
+    When the package is checked
+    Then the check refuses it without a proof from the author of the program
+    And the message has the layout and says how one is written
