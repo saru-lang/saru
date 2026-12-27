@@ -449,7 +449,7 @@ func (c *checker) moves(e *core.Expr) {
 		return
 	}
 	if e.Kind == core.Shown {
-		core.Fail(e.Pos, "moved", "this is a view, so it cannot be moved; use own")
+		core.Fail(e.Pos, "moved", "this is a view, so it cannot be moved; write .clone() behind it to copy the value")
 	}
 	if e.Kind != core.Var {
 		core.Fail(e.Pos, "moved", "a part cannot be moved out of its owner; use replace, pop or clone")
@@ -503,7 +503,7 @@ func (c *checker) fit(e *core.Expr, want *core.Type) *core.Expr {
 		return &core.Expr{Kind: core.Fit, Pos: e.Pos, Type: want, Args: []*core.Expr{e}}
 	}
 	if e.Type.Kind == core.Lent && core.Same(e.Type.Elem, want) {
-		core.Fail(e.Pos, "type", "expected %s, found a view of one; use own to copy it", want)
+		core.Fail(e.Pos, "type", "expected %s, found a view of one; write .clone() behind it to copy the value", want)
 	}
 	core.Fail(e.Pos, "type", "expected %s, found %s", want, e.Type)
 	return nil

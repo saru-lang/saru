@@ -682,7 +682,7 @@ func (w *road) steps(s *core.Stmt) []*core.Stmt {
 	}
 	m := &core.Stmt{Kind: core.Match, Ghost: s.Ghost, Move: s.Move, Pos: s.Pos, Expr: variableAt(s.Expr.Pos, w.on)}
 	for _, ch := range w.of {
-		m.Arms = append(m.Arms, &core.Arm{Pos: ch.pos, Name: ch.name, Binds: slices.Clone(ch.binds), Body: ch.then.steps(s)})
+		m.Arms = append(m.Arms, &core.Arm{Drawn: true, Pos: ch.pos, Name: ch.name, Binds: slices.Clone(ch.binds), Body: ch.then.steps(s)})
 	}
 	return []*core.Stmt{m}
 }
@@ -735,7 +735,7 @@ func (w *road) value(pos core.Pos) *core.Expr {
 	}
 	e := node(core.Case, pos, variableAt(pos, w.on))
 	for _, ch := range w.of {
-		e.Arms = append(e.Arms, &core.Arm{Pos: ch.pos, Name: ch.name, Binds: slices.Clone(ch.binds), Result: ch.then.value(pos)})
+		e.Arms = append(e.Arms, &core.Arm{Drawn: true, Pos: ch.pos, Name: ch.name, Binds: slices.Clone(ch.binds), Result: ch.then.value(pos)})
 	}
 	return e
 }

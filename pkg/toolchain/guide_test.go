@@ -164,6 +164,14 @@ func TestGuideExamples(t *testing.T) {
 				for _, d := range r.Diagnostics {
 					fmt.Fprintf(&said, "%v\n  goal: %s\n  note: %s\n  counterexample: %s\n  too weak: %s\n", d, d.Goal, d.Note, d.Counterexample, d.Weak)
 				}
+				if r.Enough {
+					said.WriteString("with these lines it passes:\n")
+				}
+				for _, d := range r.Diagnostics {
+					for _, e := range d.Edits {
+						fmt.Fprintf(&said, "  %s %s:%d\n%s\n", map[bool]string{true: "in place of", false: "ahead of"}[e.Instead], e.File, e.Line, e.Text)
+					}
+				}
 				for _, u := range r.Unsaid {
 					fmt.Fprintf(&said, "unsaid: %s promises nothing about %s\n", u.Function, strings.Join(u.About, " and "))
 				}

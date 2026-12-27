@@ -30,17 +30,20 @@ import (
 )
 
 // packages are the sample: programs as agents write them, and modules of the
-// library that need nothing which only the library may do.
+// library that need nothing which only the library may do. std::collections::heap is none of
+// them, because it needs more than the limits, so it never passes as a package of its own.
 var packages = strings.Fields(`examples/basics examples/rle examples/words examples/search examples/log
 	examples/tasks examples/keys bench/programs/sort/saru bench/programs/trees/saru bench/programs/checksum/saru
 	bench/programs/fannkuch/saru bench/programs/paths/saru bench/programs/spectral/saru bench/programs/ledger/saru
-	bench/programs/matrix/saru std/collections/heap std/hash/adler32 std/text/columns std/encoding/utf16 std/crypto/hmac`)
+	bench/programs/matrix/saru std/hash/adler32 std/text/columns std/encoding/utf16 std/crypto/hmac`)
 
 // edit is a text to put ahead of a line, as check --json proposes it.
 type edit struct {
 	File string `json:"file"`
 	Line int    `json:"line"`
 	Text string `json:"text"`
+	// Instead says that the line goes.
+	Instead bool `json:"instead"`
 }
 
 // answer is what check says, as far as it counts here.
@@ -138,8 +141,7 @@ func apply(files map[string]string, edits []edit) map[string]string {
 			once = append(once, e)
 		}
 	}
-	slices.SortStableFunc(once, func(a, b edit) int { return b.Line - a.Line })
-	slices.Reverse(once) // those for one line keep their order
+	slices.SortStableFunc(once, func(a, b edit) int { return a.Line - b.Line }) // those for one line keep their order
 	added := map[string]int{}
 	for _, e := range once {
 		lines := strings.Split(strings.TrimSuffix(out[e.File], "\n"), "\n")
@@ -148,7 +150,11 @@ func apply(files map[string]string, edits []edit) map[string]string {
 		}
 		more := strings.Split(strings.TrimSuffix(e.Text, "\n"), "\n")
 		at := min(max(e.Line-1+added[e.File], 0), len(lines))
-		out[e.File] = strings.Join(slices.Insert(lines, at, more...), "\n") + "\n"
+		gone := at
+		if e.Instead {
+			gone, added[e.File] = at+1, added[e.File]-1
+		}
+		out[e.File] = strings.Join(slices.Replace(lines, at, gone, more...), "\n") + "\n"
 		added[e.File] += len(more)
 	}
 	return out

@@ -430,6 +430,7 @@ func sum(w io.Writer, r *toolchain.Result) error {
 	if r.Untried > 0 {
 		fmt.Fprintf(w, "%d more claims wait until these are fixed\n", r.Untried)
 	}
+	proposed(w, r)
 	for _, p := range r.Written {
 		fmt.Fprintf(w, "%s was written for Saru %s, and this is Saru %s\n", packages.Called(p.Package), p.Saru, version())
 	}

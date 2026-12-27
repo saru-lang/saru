@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/saru-lang/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/toolchain"
 )
 
 // watcher prints what a check finds as soon as it is known. On a terminal it says
@@ -77,7 +79,42 @@ func tell(w io.Writer, d *core.Diagnostic) {
 	if d.Counterexample != "" {
 		fmt.Fprintln(w, "  counterexample:", d.Counterexample)
 	}
+	if d.Write != "" {
+		fmt.Fprintln(w, "  write:")
+		indented(w, d.Write)
+	}
 	if d.Weak != "" {
 		fmt.Fprintln(w, "  too weak:", d.Weak)
+	}
+}
+
+// indented prints lines of code.
+func indented(w io.Writer, code string) {
+	for line := range strings.SplitSeq(strings.Trim(code, "\n"), "\n") {
+		fmt.Fprintln(w, "    "+line)
+	}
+}
+
+// proposed prints the lines that check tried and that help.
+func proposed(w io.Writer, r *toolchain.Result) {
+	var edits []core.Edit
+	for _, d := range r.Diagnostics {
+		edits = append(edits, d.Edits...)
+	}
+	if len(edits) == 0 {
+		return
+	}
+	if r.Enough {
+		fmt.Fprintln(w, "with these lines it passes:")
+	} else {
+		fmt.Fprintln(w, "these lines repair a part of it:")
+	}
+	for _, e := range edits {
+		where := "ahead of"
+		if e.Instead {
+			where = "in place of"
+		}
+		fmt.Fprintf(w, "  %s %s:%d\n", where, e.File, e.Line)
+		indented(w, e.Text)
 	}
 }
