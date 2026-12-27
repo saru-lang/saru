@@ -17,8 +17,8 @@ use std::time
 
 fn tell(line: bytes) -> bool:
     c = process.command("sh", ["-c", line.clone()])
-    out = c.run("")
-    return out is Ok and out.value.end == process.Code(0)
+    out = c.run()
+    return out is Ok and out.value.status == process.Code(0)
 
 fn busy(n: int) -> int:
     require 0 <= n < 1000
@@ -58,8 +58,8 @@ fn watched() -> int:
             return 6
     # Other programs do not get what is asked for here.
     c = process.command("sh", ["-c", "kill -TERM $$"])
-    other = c.run("")
-    if other is Err or other.value.end != process.Signal(15):
+    other = c.run()
+    if other is Err or other.value.status != process.Signal(15):
         return 7
     # Many signals come while coroutines work on small stacks.
     mut work: List[Coroutine[int]] = []

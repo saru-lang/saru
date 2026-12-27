@@ -332,7 +332,7 @@ impl Wordy:
         say("close")
 
 fn say(text: bytes):
-    _ = os.output().write(f"{text} ")
+    _ = os.stdout().write(f"{text} ")
 
 fn code[T](r: Result[T, driver.Problem]) -> bytes:
     match r:

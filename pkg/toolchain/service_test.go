@@ -425,7 +425,7 @@ fn main(args: List[bytes]) -> int:
         case Ok:
             return 0
         case Err(why):
-            _ = os.errorOutput().write(f"{why.text()}\n")
+            _ = os.stderr().write(f"{why.text()}\n")
             return 1
 `
 

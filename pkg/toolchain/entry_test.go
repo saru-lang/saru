@@ -37,7 +37,7 @@ use std::os
 fn main(args: List[bytes]) -> Result[Void, errors.Problem]:
     for i in range(len(args)):
         data = try fs.read(args[i])
-        try os.output().write(data)
+        try os.stdout().write(data)
     return Ok
 `
 	const count = `fn main(args: List[bytes]) -> int:
@@ -47,7 +47,7 @@ fn main(args: List[bytes]) -> Result[Void, errors.Problem]:
 use std::os
 
 fn main(args: List[bytes]):
-    _ = os.output().write(entry.greeting())
+    _ = os.stdout().write(entry.greeting())
 `
 	for _, c := range []struct {
 		name  string

@@ -243,7 +243,7 @@ fn allOf(mut out: bytes, dir: bytes) -> Result[Void, errors.Problem]:
     said(mut out, "none", none)
     nowhere = fs.openRoot("no such directory")
     said(mut out, "nowhere", nowhere)
-    for place in [os.cacheDirectory(), os.settingsDirectory()]:
+    for place in [os.cacheDirectory(), os.configDirectory()]:
         match place:
             case Some(path):
                 out.append(path)
