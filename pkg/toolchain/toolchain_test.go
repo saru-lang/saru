@@ -1527,7 +1527,7 @@ func TestLawsWithoutAProof(t *testing.T) {
 // program that still meets its spec on every input tried. MUTANTS sets
 // how many changes are tried for each package. Without it, only CI does this, because
 // each change is a check of a whole package. MUTANTS_PART=0/2 takes every second one of
-// the packages.
+// these changes.
 func TestMutants(t *testing.T) {
 	t.Parallel()
 	sample := 10
@@ -1536,24 +1536,13 @@ func TestMutants(t *testing.T) {
 	} else if os.Getenv("CI") == "" {
 		t.Skip("MUTANTS=10 runs it")
 	}
-	swaps := [][2]string{
-		{" < ", " <= "}, {" <= ", " < "}, {" > ", " >= "}, {" + 1", " + 2"}, {" + 1", ""}, {" - 1", ""}, {" + ", " - "},
-		{" == ", " != "}, {"= 0\n", "= 1\n"}, {"= 1\n", "= 0\n"}, {" and ", " or "}, {" or ", " and "}, {"i - 1", "i"}, {"return None", "return Some(0)"},
-		{" is None", " is Some"}, {" is Some", " is None"}, {" is Ok", " is Err"}, {" is Err", " is Ok"}, {"Some(", "Some(1 + "}, {"Ok(", "Ok(1 + "},
-		{"return true", "return false"}, {"', ", "' or "}, {"not ", ""}, {"[]", "[0]"},
-	}
 	// A check uses all processors by itself, and many at once fill the memory.
 	turns := make(chan bool, 3)
-	part, parts := 0, 1
-	if s := os.Getenv("MUTANTS_PART"); s != "" {
-		if _, err := fmt.Sscanf(s, "%d/%d", &part, &parts); err != nil || parts < 1 {
-			t.Fatalf("MUTANTS_PART is %q: %v", s, err)
-		}
+	of, parts, err := partOf(os.Getenv("MUTANTS_PART"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for i, dir := range append(examples(t), "../../std/builtin/bytes", "../../std/builtin/int", "../../std/builtin/map", "../../std/net/url", "testdata/functions", "testdata/mixed", "testdata/coroutines") {
-		if i%parts != part {
-			continue
-		}
+	for i, dir := range changedByMutants(t) {
 		t.Run(filepath.Base(dir), func(t *testing.T) {
 			t.Parallel()
 			turns <- true
@@ -1573,31 +1562,11 @@ func TestMutants(t *testing.T) {
 			if _, d := frontend.Load(changed(files), std.Module); d != nil {
 				t.Fatal(d) // then the mutants would be refused for nothing
 			}
-			var mutants []map[string]string
-			var where []string
-			for name, src := range files {
-				if !strings.HasSuffix(name, ".sa") || filepath.Base(name) == "spec.sa" {
-					continue
-				}
-				for _, s := range swaps {
-					for at := strings.Index(src, s[0]); at >= 0; {
-						m := maps.Clone(files)
-						m[name] = src[:at] + s[1] + src[at+len(s[0]):]
-						mutants = append(mutants, m)
-						where = append(where, fmt.Sprintf("%q to %q on line %d", s[0], s[1], 1+strings.Count(src[:at], "\n")))
-						next := strings.Index(src[at+1:], s[0])
-						if next < 0 {
-							break
-						}
-						at += 1 + next
-					}
-				}
-			}
-			order := rand.New(rand.NewSource(1)).Perm(len(mutants))
-			order = order[:min(sample, len(order))]
+			all := mutantsOf(files)
+			chosen := shareOfMutants(all, sample, i, of, parts)
 			refused := 0
-			for _, i := range order {
-				r, err := checkPackage(changed(mutants[i]), false, Options{First: true})
+			for _, m := range chosen {
+				r, err := checkPackage(changed(m.files), false, Options{First: true})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1610,13 +1579,97 @@ func TestMutants(t *testing.T) {
 						continue
 					}
 					if bad, _ := interp.Counterexample(r.program, f); bad != "" {
-						t.Errorf("proved a wrong program: %s (%s)", bad, where[i])
+						t.Errorf("proved a wrong program: %s (%s)", bad, m.where)
 					}
 				}
-				t.Logf("still right: %s", where[i])
+				t.Logf("still right: %s", m.where)
 			}
-			t.Logf("%d refused, %d proved and still right, of %d", refused, len(order)-refused, len(mutants))
+			t.Logf("%d refused, %d proved and still right, of %d", refused, len(chosen)-refused, len(all))
 		})
+	}
+}
+
+// changedByMutants gives the directories of the packages that TestMutants changes.
+func changedByMutants(t *testing.T) []string {
+	return append(examples(t), "../../std/builtin/bytes", "../../std/builtin/int", "../../std/builtin/f64", "../../std/builtin/map", "../../std/net/url", "testdata/functions", "testdata/mixed", "testdata/coroutines")
+}
+
+// mutant is a package with one small change.
+type mutant struct {
+	files map[string]string
+	where string
+}
+
+// mutantsOf gives all small changes, in the same order each time, because the parts of
+// TestMutants run in processes of their own.
+func mutantsOf(files map[string]string) []mutant {
+	swaps := [][2]string{
+		{" < ", " <= "}, {" <= ", " < "}, {" > ", " >= "}, {" + 1", " + 2"}, {" + 1", ""}, {" - 1", ""}, {" + ", " - "},
+		{" == ", " != "}, {"= 0\n", "= 1\n"}, {"= 1\n", "= 0\n"}, {" and ", " or "}, {" or ", " and "}, {"i - 1", "i"}, {"return None", "return Some(0)"},
+		{" is None", " is Some"}, {" is Some", " is None"}, {" is Ok", " is Err"}, {" is Err", " is Ok"}, {"Some(", "Some(1 + "}, {"Ok(", "Ok(1 + "},
+		{"return true", "return false"}, {"', ", "' or "}, {"not ", ""}, {"[]", "[0]"},
+	}
+	var out []mutant
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		src := files[name]
+		if !strings.HasSuffix(name, ".sa") || filepath.Base(name) == "spec.sa" {
+			continue
+		}
+		for _, s := range swaps {
+			for at := strings.Index(src, s[0]); at >= 0; {
+				m := maps.Clone(files)
+				m[name] = src[:at] + s[1] + src[at+len(s[0]):]
+				out = append(out, mutant{m, fmt.Sprintf("%q to %q on line %d of %s", s[0], s[1], 1+strings.Count(src[:at], "\n"), name)})
+				next := strings.Index(src[at+1:], s[0])
+				if next < 0 {
+					break
+				}
+				at += 1 + next
+			}
+		}
+	}
+	return out
+}
+
+// shareOfMutants chooses a sample of the mutants of a package, and of that what falls to a
+// part. The place of the package decides which part begins, so that none always has one more.
+func shareOfMutants(all []mutant, sample, place, of, parts int) []mutant {
+	var out []mutant
+	order := rand.New(rand.NewSource(1)).Perm(len(all))
+	for k, i := range order[:min(sample, len(order))] {
+		if (place+k)%parts == of {
+			out = append(out, all[i])
+		}
+	}
+	return out
+}
+
+// The parts of TestMutants together try each change of the sample once. They read the
+// packages on their own, as processes do.
+func TestPartsOfMutants(t *testing.T) {
+	t.Parallel()
+	for place, dir := range changedByMutants(t) {
+		read := func() []mutant {
+			root, err := packages.Load(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return mutantsOf(root.Files)
+		}
+		tried := func(sample, parts int) map[string]int {
+			out := map[string]int{}
+			for of := range parts {
+				for _, m := range shareOfMutants(read(), sample, place, of, parts) {
+					out[fmt.Sprint(m.files)]++
+				}
+			}
+			return out
+		}
+		for _, c := range []struct{ sample, parts int }{{10, 2}, {30, 4}} {
+			if whole := tried(c.sample, 1); len(whole) == 0 || !maps.Equal(whole, tried(c.sample, c.parts)) {
+				t.Errorf("%s: %d parts do not try each of the %d changes once", dir, c.parts, len(whole))
+			}
+		}
 	}
 }
 
