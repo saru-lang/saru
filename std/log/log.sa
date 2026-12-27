@@ -1,34 +1,399 @@
+use std::encoding::json
 use std::errors
 use std::internal::syscall
 use std::time
 
-pub impl print(text: string):
-    at = current()
-    _ = syscall.put(2, formatLine(at, "", text))
+impl Level:
+    pub impl name(self) -> string:
+        match self:
+            case Debug:
+                return "DEBUG"
+            case Info:
+                return "INFO"
+            case Warn:
+                return "WARN"
+            case Error:
+                return "ERROR"
 
-pub impl formatLine(at: time.Moment, prefix: string, text: string) -> string:
-    mut out: bytes = []
-    out.append(at.format(time.rfc3339))
-    out.push(' ')
-    out.append(prefix)
-    out.append(text)
-    proof:
-        stamp = at.format(time.rfc3339).bytes
-        full = out
-        assert string.isText(" ") and string.isText("\n")
-        string.joinedIsText(stamp, " ")
-        string.joinedIsText(stamp + " ", prefix)
-        string.joinedIsText(stamp + " " + prefix, text)
-        assert full == stamp + " " + prefix + text
-        string.joinedIsText(full, "\n")
-    if not text.endsWith("\n"):
+impl Form:
+    pub impl formatLine(
+        self, at: time.Moment, level: Level, message: string, fields: List[json.Member]
+    ) -> string:
+        stamp = at.format(time.rfc3339)
+        if self is Json:
+            mut object: bytes = []
+            object.push('{')
+            object.append("\"time\":")
+            json.appendQuoted(mut object, stamp)
+            object.append(",\"level\":")
+            json.appendQuoted(mut object, level.name())
+            object.append(",\"msg\":")
+            json.appendQuoted(mut object, message)
+            proof:
+                head = [
+                    json.Member("time", json.Text(stamp)),
+                    field("level", level.name()),
+                    field("msg", message)
+                ]
+                headInside(stamp, level.name(), message)
+                assert object == "{" + json.inside(head)
+            if len(fields) > 0:
+                object.push(',')
+            if all(m.value.hasValidNumbers() for m in fields):
+                proof:
+                    fittedStays(fields)
+                json.appendFields(mut object, fields)
+            else:
+                json.appendFields(mut object, fitted(fields))
+            object.append("}\n")
+            proof:
+                fine = fitted(fields)
+                json.insideOfBoth(head, fine)
+                json.objectWritten(head + fine)
+                assert object == "{" + json.inside(head + fine) + "}" + "\n"
+                members = json.inside(head)
+                headIsText(stamp, level.name(), message)
+                comma: bytes = "," if len(fields) > 0 else ""
+                threeTexts("{", members, comma)
+                threeTexts("{" + members + comma, json.inside(fine), "}\n")
+                assert object == "{" + members + comma + json.inside(fine) + "}\n"
+            return string.fromValid(object)
+        if self is Plain:
+            return plainLine(stamp, level.name(), message, fields)
+        mut out: bytes = []
+        out.append("time=")
+        out.append(stamp)
+        out.append(" level=")
+        out.append(level.name())
+        out.append(" msg=")
+        appendQuoted(mut out, message)
+        appendMembers(mut out, "", fields)
         out.push('\n')
-        assert out == full + "\n"
+        proof:
+            start = "time=" + stamp.bytes + " level="
+            threeTexts("time=", stamp, " level=")
+            threeTexts(start, level.name(), " msg=")
+            next = start + level.name().bytes + " msg="
+            threeTexts(next, quotedIfNeeded(message), pairsFirst("", fields, len(fields)))
+            whole = next + quotedIfNeeded(message) + pairsFirst("", fields, len(fields))
+            string.joinedIsText(whole, "\n")
+        return string.fromValid(out)
+
+proof isOneLine(
+    form: Form, at: time.Moment, level: Level, message: string, fields: List[json.Member]
+):
+    stamp = at.format(time.rfc3339)
+    line = form.formatLine(at, level, message, fields).bytes
+    time.plainStays(at, time.rfc3339)
+    if form is Json:
+        head = [field("time", stamp), field("level", level.name()), field("msg", message)]
+        whole = head + fitted(fields)
+        assert all(whole[i].value.hasValidNumbers() for i in range(len(whole))):
+            if i >= 3:
+                fittingIsValid(fields[i - 3].value)
+        json.writtenStaysOnTheLine(json.Object(whole))
+        assert line == json.written(json.Object(whole)) + "\n"
+    else:
+        stays(message)
+        pairsStay("", fields, len(fields))
+        name = level.name().bytes
+        assert all(c != '\n' for c in name)
+        start = "time=" + stamp.bytes + " level=" + name + " msg=" + quotedIfNeeded(message)
+        joinedStays("time=" + stamp.bytes, " level=" + name)
+        joinedStays("time=" + stamp.bytes + " level=" + name, " msg=" + quotedIfNeeded(message))
+        assert all(c != '\n' for c in start)
+        whole = start + pairsFirst("", fields, len(fields))
+        assert all(c != '\n' for c in whole)
+        assert line == whole + "\n"
+
+lemma fittingIsValid(v: json.Value):
+    ensure fitting(v).hasValidNumbers()
+    decreases size(v)
+    match v:
+        case Array(items):
+            assert all(fitting(items[i]).hasValidNumbers() for i in range(len(items))):
+                fittingIsValid(items[i])
+        case Object(members):
+            assert all(fitting(members[i].value).hasValidNumbers() for i in range(len(members))):
+                fittingIsValid(members[i].value)
+        case _:
+            pass
+
+lemma stays(s: bytes):
+    ensure all(c != '\n' for c in quotedIfNeeded(s))
+    json.quotesStayOnTheLine(s)
+
+lemma pairsStay(ahead: string, members: List[json.Member], n: int):
+    require n <= len(members)
+    ensure all(c != '\n' for c in pairsFirst(ahead, members, n))
+    decreases size(members), n
+    if n > 0:
+        pairsStay(ahead, members, n - 1)
+        pairStays(ahead + members[n - 1].name, members[n - 1].value)
+
+lemma pairStays(name: string, v: json.Value):
+    ensure all(c != '\n' for c in pairs(name, v))
+    decreases size(v), 0
+    stays(name)
+    match v:
+        case Text(value):
+            stays(value)
+        case Object(members):
+            pairsStay(name + ".", members, len(members))
+        case _:
+            stays(v.text())
+
+lemma joinedStays(a: bytes, b: bytes):
+    require all(c != '\n' for c in a) and all(c != '\n' for c in b)
+    ensure all(c != '\n' for c in a + b)
+    pass
+
+lemma headInside(stamp: string, level: string, message: string):
+    ensure json.inside([field("time", stamp), field("level", level), field("msg", message)])
+        == "\"time\":"
+            + json.quotes(stamp)
+            + ",\"level\":"
+            + json.quotes(level)
+            + ",\"msg\":"
+            + json.quotes(message)
+    a = field("time", stamp)
+    b = field("level", level)
+    c = field("msg", message)
+    json.insideOfOne(a)
+    json.insideOfOne(b)
+    json.insideOfOne(c)
+    json.insideOfBoth([a], [b])
+    json.insideOfBoth([a, b], [c])
+    assert [a] + [b] == [a, b]
+    assert [a, b] + [c] == [a, b, c]
+
+lemma fittedStays(fields: List[json.Member]):
+    require all(m.value.hasValidNumbers() for m in fields)
+    ensure fitted(fields) == fields
+    assert all(fitted(fields)[i] == fields[i] for i in range(len(fields))):
+        fittingStays(fields[i].value)
+
+lemma fittingStays(v: json.Value):
+    require v.hasValidNumbers()
+    ensure fitting(v) == v
+    decreases size(v)
+    match v:
+        case Array(items):
+            ys = [fitting(x) for x in items]
+            assert all(ys[i] == items[i] for i in range(len(items))):
+                fittingStays(items[i])
+            assert ys == items
+        case Object(members):
+            ms = [json.Member(m.name, fitting(m.value)) for m in members]
+            assert all(ms[i] == members[i] for i in range(len(members))):
+                fittingStays(members[i].value)
+            assert ms == members
+        case _:
+            pass
+
+lemma headIsText(stamp: string, level: string, message: string):
+    require string.isText(json.quotes(stamp)) and string.isText(json.quotes(level))
+    require string.isText(json.quotes(message))
+    ensure string.isText(
+        json.inside([field("time", stamp), field("level", level), field("msg", message)])
+    )
+    headInside(stamp, level, message)
+    first = "\"time\":" + json.quotes(stamp) + ",\"level\":"
+    threeTexts("\"time\":", json.quotes(stamp), ",\"level\":")
+    threeTexts(first, json.quotes(level), ",\"msg\":")
+    string.joinedIsText(first + json.quotes(level) + ",\"msg\":", json.quotes(message))
+
+lemma threeTexts(a: bytes, b: bytes, c: bytes):
+    require string.isText(a) and string.isText(b) and string.isText(c)
+    ensure string.isText(a + b + c)
+    string.joinedIsText(a, b)
+    string.joinedIsText(a + b, c)
+
+fn plainLine(stamp: string, level: string, message: string, fields: List[json.Member]) -> string:
+    ensure result.bytes
+        == stamp.bytes
+            + " "
+            + level.bytes
+            + " "
+            + indented(message.trimSuffix("\n"))
+            + pairsFirst("", fields, len(fields))
+            + "\n"
+    mut out: bytes = []
+    out.append(stamp)
+    out.push(' ')
+    out.append(level)
+    out.push(' ')
+    s = message.trimSuffix("\n")
+    appendIndented(mut out, s)
+    appendMembers(mut out, "", fields)
+    out.push('\n')
+    proof:
+        threeTexts(stamp, " ", level)
+        start = stamp.bytes + " " + level.bytes
+        string.joinedIsText(start, " ")
+        indentedIsText(s, len(s.bytes))
+        assert indentedFirst(s, len(s.bytes)) + s.bytes[len(s.bytes):] == indented(s)
+        threeTexts(start + " ", indented(s), pairsFirst("", fields, len(fields)))
+        whole = start + " " + indented(s) + pairsFirst("", fields, len(fields))
+        string.joinedIsText(whole, "\n")
+        assert out == whole + "\n"
     return string.fromValid(out)
 
-fn current() -> time.Moment:
-    ensure result.isValid()
-    return time.now().floor(time.millisecond).toMoment(time.zero)
+fn appendIndented(mut out: bytes, s: bytes):
+    ensure out == old(out) + indented(s)
+    mut done = 0  # up to here it is written
+    for i in range(len(s)):
+        invariant 0 <= done <= i
+        invariant out + s[done:i] == old(out) + indentedFirst(s, i)
+        proof:
+            assert s[done:i + 1] == s[done:i] + [s[i]]
+            assert out + s[done:i + 1] == out + s[done:i] + [s[i]]
+            assert out + s[done:i + 1] == old(out) + (indentedFirst(s, i) + [s[i]])
+        if s[i] == '\n':
+            assert indentedFirst(s, i + 1) == indentedFirst(s, i) + "\n  "
+            out.append(s[done:i + 1])
+            out.append("  ")
+            assert out == old(out) + (indentedFirst(s, i) + "\n") + "  "
+            assert s[i + 1:i + 1] == ""
+            done = i + 1
+        else:
+            assert indentedFirst(s, i + 1) == indentedFirst(s, i) + [s[i]]
+    out.append(s[done:])
+
+# What is written after n bytes, with those that are left behind it, is text.
+lemma indentedIsText(s: bytes, n: int):
+    require 0 <= n <= len(s) and string.isText(s)
+    ensure string.isText(indentedFirst(s, n) + s[n:])
+    decreases n
+    if n == 0:
+        assert indentedFirst(s, 0) + s[0:] == s
+    else:
+        indentedIsText(s, n - 1)
+        ahead = indentedFirst(s, n - 1)
+        assert ahead + [s[n - 1]] + s[n:] == ahead + s[n - 1:]
+        if s[n - 1] == '\n':
+            string.swappedIsText(ahead, "\n", s[n:], "\n  ")
+            assert indentedFirst(s, n) == ahead + "\n  "
+        else:
+            assert indentedFirst(s, n) == ahead + [s[n - 1]]
+
+fn appendQuoted(mut out: bytes, s: string):
+    ensure out == old(out) + quotedIfNeeded(s) and string.isText(quotedIfNeeded(s))
+    if isBare(s):
+        out.append(s)
+    else:
+        json.appendQuoted(mut out, s)
+
+# Whether a text can stand without quotes.
+fn isBare(s: bytes) -> bool:
+    ensure result == (s != "" and all(c > ' ' and c != '"' and c != '=' and c != 127 for c in s))
+    if len(s) == 0:
+        return false
+    for i, x in s:
+        invariant all(c > ' ' and c != '"' and c != '=' and c != 127 for c in s[:i])
+        c = x
+        if c <= ' ' or c == '"' or c == '=' or c == 127:
+            return false
+    return true
+
+fn appendMembers(mut out: bytes, ahead: string, members: List[json.Member]):
+    decreases size(members), 0
+    ensure out == old(out) + pairsFirst(ahead, members, len(members))
+    ensure string.isText(pairsFirst(ahead, members, len(members)))
+    for i, member in members:
+        invariant out == old(out) + pairsFirst(ahead, members, i)
+        invariant string.isText(pairsFirst(ahead, members, i))
+        mut name = ahead.clone()
+        name.append(member.name)
+        appendPairs(mut out, name, member.value)
+        proof:
+            assert pairsFirst(ahead, members, i + 1)
+                == pairsFirst(ahead, members, i) + pairs(ahead + members[i].name, members[i].value)
+            string.joinedIsText(
+                pairsFirst(ahead, members, i), pairs(ahead + members[i].name, members[i].value)
+            )
+
+fn appendPairs(mut out: bytes, name: string, v: json.Value):
+    decreases size(v), 0
+    ensure out == old(out) + pairs(name, v) and string.isText(pairs(name, v))
+    match v:
+        case Text(value):
+            out.push(' ')
+            appendQuoted(mut out, name)
+            out.push('=')
+            appendQuoted(mut out, value)
+            proof:
+                fieldIsText(quotedIfNeeded(name), quotedIfNeeded(value))
+        case Object(members):
+            mut ahead = name.clone()
+            ahead.append(".")
+            assert ahead == name + "."
+            appendMembers(mut out, ahead, members)
+        case _:
+            out.push(' ')
+            appendQuoted(mut out, name)
+            out.push('=')
+            appendQuoted(mut out, v.text())
+            proof:
+                fieldIsText(quotedIfNeeded(name), quotedIfNeeded(v.text()))
+
+lemma fieldIsText(name: bytes, value: bytes):
+    require string.isText(name) and string.isText(value)
+    ensure string.isText(" " + name + "=" + value)
+    threeTexts(" ", name, "=")
+    string.joinedIsText(" " + name + "=", value)
+
+pub impl Logger:
+    pub file: int
+    pub form: Form
+    pub least: Level
+    pub fields: List[json.Member]
+
+    pub impl new(take form: Form, take least: Level) -> Logger:
+        return Logger(2, form, least, [])
+
+    pub impl open(
+        path: bytes, take form: Form, take least: Level
+    ) -> Result[Logger, errors.Problem]:
+        name = try named(path)
+        file = try errors.toResult(syscall.openTo(name, 2, 0o644))
+        return Ok(Logger(file, form, least, []))
+
+    pub impl withFields(self, fields: List[json.Member]) -> Result[Logger, errors.Problem]:
+        mut all_ = joined(self.fields, fields)
+        form = sameForm(self.form)
+        least = sameLevel(self.least)
+        mut file = 2
+        if self.file != 2:
+            file = try errors.toResult(syscall.duplicate(self.file))
+        return Ok(Logger(file, form, least, all_))
+
+    pub impl canPrint(self, level: Level) -> bool
+
+    pub impl print(self, message: string, fields: List[json.Member], level: Level):
+        if self.canPrint(level):
+            at = current()
+            if len(self.fields) == 0:
+                _ = syscall.put(self.file, self.form.formatLine(at, level, message, fields))
+            else:
+                all_ = joined(self.fields, fields)
+                _ = syscall.put(self.file, self.form.formatLine(at, level, message, all_))
+
+    pub impl debug(self, message: string, fields: List[json.Member]):
+        self.print(message, fields, Debug)
+
+    pub impl info(self, message: string, fields: List[json.Member]):
+        self.print(message, fields, Info)
+
+    pub impl warn(self, message: string, fields: List[json.Member]):
+        self.print(message, fields, Warn)
+
+    pub impl error(self, message: string, fields: List[json.Member]):
+        self.print(message, fields, Error)
+
+    fn drop(self):
+        if self.file != 2:
+            _ = syscall.close(self.file)
 
 fn named(path: bytes) -> Result[bytes, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
@@ -39,23 +404,105 @@ fn named(path: bytes) -> Result[bytes, errors.Problem]:
         case None:
             return Err(errors.Invalid)
 
-pub impl Logger:
-    pub file: int
-    pub prefix: string
+fn joined(a: List[json.Member], b: List[json.Member]) -> List[json.Member]:
+    ensure result == a + b
+    mut out = a.clone()
+    for i, x in b:
+        invariant out == a + b[:i]
+        out.push(x.clone())
+    return out
 
-    pub impl new(prefix: string) -> Logger:
-        return Logger(2, prefix.clone())
+fn sameForm(form: Form) -> Form:
+    ensure result == form
+    match form:
+        case Plain:
+            return Plain
+        case Pairs:
+            return Pairs
+        case Json:
+            return Json
 
-    pub impl open(path: bytes, prefix: string) -> Result[Logger, errors.Problem]:
-        name = try named(path)
-        ahead = prefix.clone()
-        file = try errors.toResult(syscall.openTo(name, 2, 0o644))
-        return Ok(Logger(file, ahead))
+fn sameLevel(level: Level) -> Level:
+    ensure result == level
+    match level:
+        case Debug:
+            return Debug
+        case Info:
+            return Info
+        case Warn:
+            return Warn
+        case Error:
+            return Error
 
-    pub impl print(self, text: string):
-        at = current()
-        _ = syscall.put(self.file, formatLine(at, self.prefix, text))
+fn current() -> time.Moment:
+    ensure result.isValid()
+    return time.now().floor(time.millisecond).toMoment(time.zero)
 
-    fn drop(self):
-        if self.file != 2:
-            _ = syscall.close(self.file)
+proof goesOnIndented(at: time.Moment, level: Level, message: string, fields: List[json.Member]):
+    time.plainStays(at, time.rfc3339)
+    s = message.trimSuffix("\n")
+    indentedIs(s, len(s.bytes))
+    pairsStay("", fields, len(fields))
+    ahead = at.format(time.rfc3339).bytes + " " + level.name().bytes + " "
+    joinedIndented(ahead, indented(s))
+    joinedIndented(ahead + indented(s), pairsFirst("", fields, len(fields)))
+
+lemma indentedIs(s: bytes, n: int):
+    require 0 <= n <= len(s)
+    ensure isIndented(indentedFirst(s, n))
+    decreases n
+    if n > 0:
+        indentedIs(s, n - 1)
+        joinedIndented(indentedFirst(s, n - 1), "\n  " if s[n - 1] == '\n' else [s[n - 1]])
+
+lemma joinedIndented(a: bytes, b: bytes):
+    require isIndented(a) and isIndented(b)
+    ensure isIndented(a + b)
+    c = a + b
+    assert all(c[i] != '\n' or c[i + 1:i + 3] == "  " for i in range(len(c))):
+        if i < len(a):
+            assert c[i] == a[i]
+            if a[i] == '\n':
+                assert len(a[i + 1:i + 3]) == 2
+                assert c[i + 1:i + 3] == a[i + 1:i + 3]
+        else:
+            assert c[i] == b[i - len(a)]
+            assert c[i + 1:i + 3] == b[i - len(a) + 1:i - len(a) + 3]
+
+impl fitted(fields: List[json.Member]) -> List[json.Member]:
+    mut out: List[json.Member] = []
+    for i, m in fields:
+        invariant out == fitted(fields[:i])
+        out.push(json.Member(m.name.clone(), fitting(m.value)))
+        assert fields[:i + 1] == fields[:i] + [m]
+    return out
+
+impl fitting(v: json.Value) -> json.Value:
+    decreases size(v)
+    match v:
+        case Number(digits):
+            return v.clone() if v.isValid(0) else json.Text(digits.clone())
+        case Array(items):
+            mut out: List[json.Value] = []
+            for i, x in items:
+                invariant out == [fitting(y) for y in items[:i]]
+                out.push(fitting(x))
+            return json.Array(out)
+        case Object(members):
+            mut out: List[json.Member] = []
+            for i, m in members:
+                invariant out == [json.Member(y.name, fitting(y.value)) for y in members[:i]]
+                out.push(json.Member(m.name.clone(), fitting(m.value)))
+            return json.Object(out)
+        case _:
+            return v.clone()
+
+pub impl print(message: string, fields: List[json.Member]):
+    at = current()
+    _ = syscall.put(2, Plain.formatLine(at, Info, message, fields))
+
+pub impl field[T: json.Coded](take name: string, value: T) -> json.Member:
+    return json.Member(name, value.toJson())
+
+pub impl group(name: string, take fields: List[json.Member]) -> json.Member:
+    return json.Member(name.clone(), json.Object(fields))

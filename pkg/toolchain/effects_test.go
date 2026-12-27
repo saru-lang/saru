@@ -133,7 +133,7 @@ func TestStdTellsOfWhatItDoes(t *testing.T) {
 	// std/builtin/effects/spec.sa says that effects leave these out: what is given to the log,
 	// other programs and signals, the rules of time zones, what the network reads of
 	// the system, such as the keys that it trusts, and what a program shows at its end.
-	apart := []string{"std/log", "std/log/slog", "std/os/process", "std/os/signal", "std/time", "std/net", "std/internal/entry"}
+	apart := []string{"std/log", "std/os/process", "std/os/signal", "std/time", "std/net", "std/internal/entry"}
 	for _, m := range std.Modules() {
 		if m == "std::internal::syscall" || strings.HasPrefix(m, "std::internal::coroutines") {
 			continue

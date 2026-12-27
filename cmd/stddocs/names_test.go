@@ -173,7 +173,7 @@ func TestRenamed(t *testing.T) {
 				t.Errorf("renamed.txt says that %s of %s is %s now, but there is none", r.Old, r.Module, r.New)
 			}
 		case home[strings.TrimSuffix(r.New, "()")], there[r.New]:
-		case there[at+"."+r.Old] && !reused[r.Module+"."+r.Old]:
+		case at == r.Module && there[at+"."+r.Old] && !reused[r.Module+"."+r.Old]:
 			t.Errorf("renamed.txt says that %s of %s is %s now, but it is still there", r.Old, r.Module, r.New)
 		case !there[at+"."+r.New] && !elsewhere[r.New]:
 			t.Errorf("renamed.txt says that %s of %s is %s now, but there is none", r.Old, r.Module, r.New)

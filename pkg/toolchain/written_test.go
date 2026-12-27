@@ -111,7 +111,7 @@ impl run(n: int) -> bytes:
 // [spec: strings/in-the-library]
 func TestTemplatesAndSearchesGiveText(t *testing.T) {
 	t.Parallel()
-	const spec = `use std::log::slog
+	const spec = `use std::log
 use std::time
 
 fn run(n: int) -> bytes:
@@ -120,7 +120,7 @@ fn run(n: int) -> bytes:
 
 fn told(at: time.Moment, name: string) -> string:
     require at.isValid()
-    return slog.Plain.formatLine(at, slog.Info, name, [slog.text(name.clone(), name.clone())])
+    return log.Pairs.formatLine(at, log.Info, name, [log.field(name.clone(), name.clone())])
 `
 	const code = `use std::encoding::json
 use std::regex

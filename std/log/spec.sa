@@ -1,36 +1,172 @@
 # Lines about what a program does, with the time ahead of each, as in
 #
-#   2026-12-24T07:30:05.123Z listening at port 8080
+#   2026-12-24T07:30:05.123Z INFO listening port=8080
 #
-# Each line is written at once, so those of several coroutines do not mix. That a
-# line cannot be written stops nobody and is not told.
+# Each line is written at once, so those of several coroutines do not mix. That a line cannot
+# be written stops nobody and is not told.
 
+use std::encoding::json
 use std::errors
 use std::time
 
-# Writes to the standard error. Bytes from outside, such as the path of a request, stand
-# in a text as b.quote() writes them.
-fn print(text: string):
-    ensure true
+pub type Level = Debug | Info | Warn | Error:
+    fn name(self) -> string:
+        match self:
+            case Debug: return "DEBUG"
+            case Info: return "INFO"
+            case Warn: return "WARN"
+            case Error: return "ERROR"
 
-# Writes to a file, or puts words ahead of each text. Several coroutines can
-# share one by lending it.
-type Logger(file: int, prefix: string):
+# How a line looks. Plain is for people. Its message stands as it is, and what follows a line
+# feed in it begins with two spaces, so that it cannot pass for a line of its own.
+# Pairs, which others call logfmt, and Json are for programs that take lines apart:
+#
+#   2026-12-24T07:30:05.123Z WARN slow answer ms=120
+#   time=2026-12-24T07:30:05.123Z level=WARN msg="slow answer" ms=120
+#   {"time":"2026-12-24T07:30:05.123Z","level":"WARN","msg":"slow answer","ms":120}
+pub type Form = Plain | Pairs | Json:
+    # What is written, with the fields in their order. In Plain, a line feed at the end of the
+    # message is left out. In Json, a number that JSON does not have, such as a NaN, is a text.
+    fn formatLine(
+        self, at: time.Moment, level: Level, message: string, fields: List[json.Member]
+    ) -> string:
+        require at.isValid()
+        stamp = at.format(time.rfc3339)
+        if self is Json:
+            head = [field("time", stamp), field("level", level.name()), field("msg", message)]
+            return string.fromValid(json.written(json.Object(head + fitted(fields))) + "\n")
+        start = stamp.bytes + " " + level.name().bytes + " " + indented(message.trimSuffix("\n"))
+            if self is Plain
+            else "time="
+                + stamp.bytes
+                + " level="
+                + level.name().bytes
+                + " msg="
+                + quotedIfNeeded(message)
+        return string.fromValid(start + pairsFirst("", fields, len(fields)) + "\n")
+
+# Whatever the message and the fields hold, a line of these two forms is exactly one.
+pub law isOneLine(
+    form: Form, at: time.Moment, level: Level, message: string, fields: List[json.Member]
+):
+    require at.isValid() and form is not Plain
+    line = form.formatLine(at, level, message, fields).bytes
+    ensure len(line) > 0 and line[len(line) - 1] == '\n'
+    ensure all(c != '\n' for c in line[:len(line) - 1])
+
+fn indented(s: bytes) -> bytes:
+    return indentedFirst(s, len(s))
+
+fn indentedFirst(s: bytes, n: int) -> bytes:
+    decreases n
+    if n <= 0 or n > len(s):
+        return ""
+    return indentedFirst(s, n - 1) + ("\n  " if s[n - 1] == '\n' else [s[n - 1]])
+
+# A text that has nothing in it which could end it stands without quotes.
+fn quotedIfNeeded(s: bytes) -> bytes:
+    return s
+        if s != "" and all(c > ' ' and c != '"' and c != '=' and c != 127 for c in s)
+        else json.quotes(s)
+
+fn pairsFirst(ahead: string, members: List[json.Member], n: int) -> bytes:
+    decreases size(members), n
+    if n <= 0 or n > len(members):
+        return ""
+    m = members[n - 1]
+    return pairsFirst(ahead, members, n - 1) + pairs(ahead + m.name, m.value)
+
+# The members of an object come one by one, with the names of both and "." between them.
+# Arrays are texts of JSON.
+fn pairs(name: string, v: json.Value) -> bytes:
+    decreases size(v), 0
+    match v:
+        case Text(value): return " " + quotedIfNeeded(name) + "=" + quotedIfNeeded(value)
+        case Object(members): return pairsFirst(name + ".", members, len(members))
+        case _: return " " + quotedIfNeeded(name) + "=" + quotedIfNeeded(v.text())
+
+# Writes lines of a level and those above it, each with some fields ahead of its own. Several
+# coroutines can share one by lending it.
+type Logger(file: int, form: Form, least: Level, fields: List[json.Member]):
     # For the standard error.
-    fn new(prefix: string) -> Logger:
-        ensure result.prefix == prefix
+    fn new(form: Form = Plain, least: Level = Info) -> Logger:
+        ensure result.form == form and result.least == least and result.fields == []
 
-    # Adds to the end of a file, which is made if there is none and closed with
-    # the logger.
-    fn open(path: bytes, prefix: string) -> Result[Logger, errors.Problem]:
-        ensure result is Err or result.value.prefix == prefix
+    # Adds to the end of a file, which is made if there is none and closed with the logger.
+    fn open(path: bytes, form: Form = Plain, least: Level = Info) -> Result[Logger, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
+        ensure result is Err
+            or result.value.form == form
+                and result.value.least == least
+                and result.value.fields == []
 
-    fn print(self, text: string):
+    # One for the same place with more fields, such as the number of a request.
+    fn withFields(self, fields: List[json.Member]) -> Result[Logger, errors.Problem]:
+        ensure result is Ok or result.why.isPossible()
+        ensure result is Err
+            or result.value.form == self.form
+                and result.value.least == self.least
+                and result.value.fields == self.fields + fields
+
+    # Whether lines of a level are written, for whoever has work with one.
+    fn canPrint(self, level: Level) -> bool:
+        return rank(level) >= rank(self.least)
+
+    fn print(self, message: string, fields: List[json.Member] = [], level: Level = Info):
         ensure true
 
-# What is written for a text. A line feed at its end is not doubled.
-fn formatLine(at: time.Moment, prefix: string, text: string) -> string:
+    # The same for one level each.
+    fn debug(self, message: string, fields: List[json.Member] = []):
+        ensure true
+
+    fn info(self, message: string, fields: List[json.Member] = []):
+        ensure true
+
+    fn warn(self, message: string, fields: List[json.Member] = []):
+        ensure true
+
+    fn error(self, message: string, fields: List[json.Member] = []):
+        ensure true
+
+fn rank(level: Level) -> int:
+    match level:
+        case Debug: return 0
+        case Info: return 1
+        case Warn: return 2
+        case Error: return 3
+
+# Whether two spaces follow each line feed.
+pub fn isIndented(s: bytes) -> bool:
+    return all(s[i] != '\n' or s[i + 1:i + 3] == "  " for i in range(len(s)))
+
+# One of Plain can go on, and each further line begins with two spaces.
+pub law goesOnIndented(at: time.Moment, level: Level, message: string, fields: List[json.Member]):
     require at.isValid()
-    end: string = "" if text.endsWith("\n") else "\n"
-    return at.format(time.rfc3339) + " " + prefix + text + end
+    line = Plain.formatLine(at, level, message, fields).bytes
+    ensure len(line) > 0 and line[len(line) - 1] == '\n' and isIndented(line[:len(line) - 1])
+
+fn fitted(fields: List[json.Member]) -> List[json.Member]:
+    return [json.Member(m.name, fitting(m.value)) for m in fields]
+
+fn fitting(v: json.Value) -> json.Value:
+    decreases size(v)
+    match v:
+        case Number(digits): return v if v.isValid(0) else json.Text(digits)
+        case Array(items): return json.Array([fitting(x) for x in items])
+        case Object(members):
+            return json.Object([json.Member(m.name, fitting(m.value)) for m in members])
+        case _: return v
+
+# Writes a line to the standard error, as Logger.new() does. Bytes from outside, such as the
+# path of a request, stand in a text as b.quote() writes them.
+fn print(message: string, fields: List[json.Member] = []):
+    ensure true
+
+# A field with any value that JSON has: log.field("port", 8080), log.field("took", d).
+fn field[T: json.Coded](name: string, value: T) -> json.Member:
+    return json.Member(name, value.toJson())
+
+# Fields that belong together. Json writes an object with the name, and the others
+# request.method=GET request.path=/. A group can be within another one.
+fn group(name: string, fields: List[json.Member]) -> json.Member:
+    return json.Member(name, json.Object(fields))
