@@ -200,7 +200,7 @@ fn heaps():
     assert r.n == 3
 
 fn inOrder():
-    mut t: sorted.Table[things.Rank, things.Rank] = sorted.Table[things.Rank, things.Rank].new()
+    mut t: sorted.Map[things.Rank, things.Rank] = sorted.Map[things.Rank, things.Rank].new()
     t.put(things.Rank.of(3), things.Rank.of(4))
     assert len(t) == 1
 

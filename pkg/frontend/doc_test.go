@@ -33,7 +33,7 @@ func TestExportsOfLibrary(t *testing.T) {
 		}
 	}
 	for of, method := range map[string]string{
-		"std/builtin/map Map":       "pub impl get(self, key: K, missing: V) -> view V from self, missing:",
+		"std/builtin/map Map":       "pub impl getOr(self, key: K, missing: V) -> view V from self, missing:",
 		"std/builtin/set Set":       "pub impl add(mut self, x: T) -> bool:",
 		"std/builtin/string string": "pub impl from(move b: bytes) -> Option[string]:",
 		"std/builtin/string char":   "pub impl countBytes(self) -> n: int:",

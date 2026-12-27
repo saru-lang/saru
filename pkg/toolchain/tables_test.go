@@ -8,11 +8,11 @@ import (
 const tableLaws = `
 law same(m: Map[int, int], k: int, v: int):
     require Map.isUnique(m)
-    ensure m.put(k, v).get(k, 0) == v
+    ensure m.put(k, v).getOr(k, 0) == v
 
 law other(m: Map[int, int], k: int, v: int, j: int):
     require Map.isUnique(m) and j != k
-    ensure m.put(k, v).get(j, 0) == m.get(j, 0)
+    ensure m.put(k, v).getOr(j, 0) == m.getOr(j, 0)
 
 law hasSame(m: Map[int, int], k: int, v: int):
     ensure m.put(k, v).has(k)
@@ -31,12 +31,12 @@ law goneOther(m: Map[int, int], k: int, j: int):
 
 law goneMissing(m: Map[int, int], k: int):
     require Map.isUnique(m)
-    ensure m.remove(k).get(k, 7) == 7
+    ensure m.remove(k).getOr(k, 7) == 7
 
 law kept(m: Map[int, int], k: int, j: int):
     require Map.isUnique(m)
     require j != k
-    ensure m.remove(k).get(j, 0) == m.get(j, 0)
+    ensure m.remove(k).getOr(j, 0) == m.getOr(j, 0)
 
 law added(s: Set[int], x: int):
     ensure x in Set.withValue(s, x)
@@ -144,7 +144,7 @@ type Even(n: int):
 fn places(xs: List[KEY], skipped: List[KEY]) -> List[Map.Entry[KEY, int]]:
     ensure all(x in skipped or result.has(x) for x in xs)
     ensure all(not result.has(x) for x in skipped)
-    ensure all(x in skipped or 0 <= result.get(x, -1) < len(xs) for x in xs)
+    ensure all(x in skipped or 0 <= result.getOr(x, -1) < len(xs) for x in xs)
 
 # How often id is in xs[:n].
 fn count(xs: List[KEY], id: KEY, n: int) -> int:
@@ -176,22 +176,22 @@ impl places(xs: List[KEY], skipped: List[KEY]) -> Map[KEY, int]:
     mut at = Map[KEY, int].new()
     for i, x in xs:
         invariant all(at.has(y) for y in xs[:i])
-        invariant all(0 <= at.get(y, -1) < i for y in xs[:i])
+        invariant all(0 <= at.getOr(y, -1) < i for y in xs[:i])
         at.put(x, i)
     for i, x in skipped:
         invariant all(y in skipped[:i] or at.has(y) for y in xs)
         invariant all(not at.has(y) for y in skipped[:i])
-        invariant all(y in skipped[:i] or 0 <= at.get(y, -1) < len(xs) for y in xs)
+        invariant all(y in skipped[:i] or 0 <= at.getOr(y, -1) < len(xs) for y in xs)
         _ = at.remove(x)
     return at
 
 impl countOf(xs: List[KEY], id: KEY) -> int:
     mut seen = Map[KEY, int].new()
     for i, x in xs:
-        invariant seen.get(id, 0) == count(xs, id, i)
+        invariant seen.getOr(id, 0) == count(xs, id, i)
         invariant all(0 <= e.value <= i for e in seen)
-        seen.put(x, seen.get(x, 0) + 1)
-    return seen.get(id, 0)
+        seen.put(x, seen.getOr(x, 0) + 1)
+    return seen.getOr(id, 0)
 
 impl twice(xs: List[KEY]) -> bool:
     mut seen = Set[KEY].new()

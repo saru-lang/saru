@@ -131,7 +131,7 @@ fn f(xs: List[P]):
     for p in xs:
         eat(p)
 `},
-		{`a.sa:2:14: type: for goes over range(...), a list, a Map, a Set, a string or what a Receiver gives, and this is int`, `fn f(n: int):
+		{`a.sa:2:14: type: for goes over range(...), a list, a Map, a Set, a Deque, a string or what a Receiver gives, and this is int`, `fn f(n: int):
     for x in n:
         _ = x
 `},

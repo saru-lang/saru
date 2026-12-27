@@ -85,6 +85,9 @@ func (m *module) full(name string) string {
 	if other := m.seen[of]; other != nil && rest != "" {
 		return other.full(rest) // a method that this module gives a type of that one
 	}
+	if plain := strings.TrimSuffix(of, stored); m.hasOwn(plain) {
+		return "sorted." + name // so that it is another name than that of the language in this module too
+	}
 	if m.path == operatorsPath && builtinTypes[of] == nil && !owned[of] && !textTypes[of] {
 		return inner + name
 	}
@@ -131,7 +134,7 @@ func (c *checker) absolute(name string) string {
 			return m.full(rest)
 		}
 	}
-	if path := tables[tableOf(name)]; path != "" {
+	if path := tables[tableOf(name)]; path != "" && !c.at.mod.hasOwn(tableOf(name)) {
 		if m := c.mods[path]; m != nil && strings.Contains(name, ".") {
 			_, rest, _ := strings.Cut(name, ".")
 			if _, own := m.open[name]; !own && m.open[rest] {

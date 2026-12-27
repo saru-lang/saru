@@ -57,8 +57,8 @@ func (c *checker) loopOver(s *core.Stmt) {
 		panic(bad)
 	}
 	of := seenAs(t)
-	table, _ := c.table(of)
-	if table != mapType {
+	table := c.goesOverAll(of)
+	if table != mapType && table != sortedType {
 		noTable(s.Arms[0])
 	}
 	switch {
@@ -71,7 +71,7 @@ func (c *checker) loopOver(s *core.Stmt) {
 	case of.Kind == core.Receiver, of.Kind == core.Named && c.made[of.Name].of != nil && c.methodOf(c.made[of.Name].of, receives) != nil:
 		c.overChannel(s)
 	default:
-		core.Fail(s.Expr.Pos, "type", "for goes over range(...), a list, a Map, a Set, a string or what a Receiver gives, and this is %s", t)
+		core.Fail(s.Expr.Pos, "type", "for goes over range(...), a list, a Map, a Set, a Deque, a string or what a Receiver gives, and this is %s", t)
 	}
 }
 

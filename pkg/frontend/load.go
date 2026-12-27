@@ -78,7 +78,7 @@ func (p *Package) find(use string, lib Library) (of *Package, path string, files
 func Load(root *Package, lib Library) (*core.Program, *core.Diagnostic) {
 	proofs := map[string]bool{}
 	for {
-		prog, trying, diag := load(root, lib, proofs)
+		prog, trying, diag := load(root, lib, proofs, nil)
 		if diag == nil || trying == "" {
 			return prog, diag
 		}
@@ -86,9 +86,11 @@ func Load(root *Package, lib Library) (*core.Program, *core.Diagnostic) {
 	}
 }
 
-func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Program, trying string, diag *core.Diagnostic) {
+// load does it. Who gives tell is told of each method that is called by its name of before.
+func load(root *Package, lib Library, proofs map[string]bool, tell func(Former)) (prog *core.Program, trying string, diag *core.Diagnostic) {
 	defer core.Catch(&diag)
 	c := &checker{
+		tell: tell,
 		prog: &core.Program{}, spokenOf: map[string]core.Pos{}, declares: map[*core.Spec]*specDecl{}, sought: map[string]bool{}, unmade: map[string]func(){}, leads: map[string][]string{}, anyOf: map[string]string{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
 		made: map[string]made{}, opaque: map[string]*interfaceDecl{}, interfaces: map[string]*interfaceDecl{},
 		defs: map[string]*defDecl{}, specs: map[string]*specDecl{}, fns: map[string]*fnDecl{},
@@ -114,7 +116,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 	if root.Path == coroutinesPath {
 		c.prog.Coroutines = ""
 	}
-	names := map[string]int{"bits": 1, "syscall": 1, "map": 1, "set": 1}
+	names := map[string]int{"bits": 1, "syscall": 1, "map": 1, "set": 1, "sorted": 1}
 	for word := range homes {
 		names[word] = 1 // for the module of that type, whatever others are called
 	}
@@ -151,6 +153,8 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 				m.prefix = word
 			} else if word := TypeAt(path); tables[word] != "" {
 				m.prefix = word + core.AtHome
+			} else if path == sortedPath {
+				m.prefix = "sorted"
 			} else if path == coroutinesPath || path == machinePath || path == entryPath {
 				m.prefix = inner + path[strings.LastIndexByte(path, '/')+1:]
 			} else if name := u.text[strings.LastIndexByte(u.text, '/')+1:]; names[name] == 0 {

@@ -1,108 +1,142 @@
-# A table whose keys stand in order. It finds, puts and removes an entry in a
-# number of steps that grows only as fast as the length of its number, and knows
-# which entry comes at which place.
+# Not promised, because Saru cannot say it yet: finding, putting and removing an entry take a
+# number of steps in proportion to the logarithm of len.
 
-# A Table stands for the list of its entries, the one with the smallest key first.
-type Table[K: Ordered, V] = List[Map.Entry[K, V]]:
+pub type Entry[K, V](key: K, value: V)
+
+type Map[K: Ordered, V] = List[Entry[K, V]]:
     invariant isInOrder(self)
 
-    fn new() -> Table[K, V]:
+    fn new() -> Map[K, V]:
         ensure result == []
 
-    # From entries whose keys go up.
-    fn from(entries: List[Map.Entry[K, V]]) -> Table[K, V]:
+    fn from(entries: List[Entry[K, V]]) -> Map[K, V]:
         require isInOrder(entries)
         ensure result == entries
 
     fn len(self) -> int:
         ensure result == len(self)
 
-    fn at(self, i: int) -> Map.Entry[K, V]:
+    fn at(self, i: int) -> Entry[K, V]:
         require 0 <= i < len(self)
         ensure result == self[i]
 
-    # The entries at the places from i up to j.
-    fn slice(self, i: int, j: int) -> List[Map.Entry[K, V]]:
+    fn entries(self) -> List[Entry[K, V]]:
+        ensure result == self
+
+    fn keys(self) -> List[K]:
+        ensure result == [e.key for e in self]
+
+    fn values(self) -> List[V]:
+        ensure result == [e.value for e in self]
+
+    fn slice(self, i: int, j: int) -> List[Entry[K, V]]:
         require 0 <= i <= j <= len(self)
         ensure result == self[i:j]
 
-    # How many entries have a key before this one, which is the place of the entry with
-    # this key or of the next one.
     fn search(self, key: K) -> int:
         ensure result == place(self, key, len(self))
         ensure 0 <= result <= len(self)
 
-    # Where the entry of key is.
-    fn find(self, key: K) -> Option[int]:
-        ensure result == find(self, key)
+    fn index(self, key: K) -> Option[int]:
+        ensure result == index(self, key)
         ensure result is None or 0 <= result.value < len(self)
 
-    fn get(self, key: K, missing: V) -> V:
-        ensure result == get(self, key, missing)
+    fn has(self, key: K) -> bool:
+        ensure result == has(self, key)
+
+    fn get(self, key: K) -> Option[V]:
+        ensure result == get(self, key)
+
+    fn getOr(self, key: K, missing: V) -> V:
+        ensure result == getOr(self, key, missing)
 
     fn put(mut self, key: K, value: V):
         ensure self == put(old(self), key, value)
 
-    # Changes the value of the entry at a place.
     fn setValue(mut self, i: int, value: V):
         require 0 <= i < len(self)
-        ensure self == set(old(self), i, Map.Entry(old(self)[i].key, value))
+        ensure self == set(old(self), i, Entry(old(self)[i].key, value))
 
     fn remove(mut self, key: K) -> bool:
         ensure self == remove(old(self), key)
-        ensure result == (find(old(self), key) is Some)
+        ensure result == has(old(self), key)
 
-    fn removeAt(mut self, i: int) -> Map.Entry[K, V]:
+    fn removeAt(mut self, i: int) -> Entry[K, V]:
         require 0 <= i < len(self)
         ensure result == old(self)[i]
         ensure self == old(self)[:i] + old(self)[i + 1:]
 
+    fn removeWhere(mut self, unwanted: fn(Entry[K, V]) -> bool):
+        ensure self == [e for e in old(self) if not unwanted(e)]
+
+    fn putAll(mut self, more: Map[K, V]):
+        ensure self == putFirst(old(self), more, len(more))
+
     fn clear(mut self):
         ensure self == []
 
-pub fn isInOrder[K: Ordered, V](t: List[Map.Entry[K, V]]) -> bool:
+    fn isSame(self, other: Map[K, V]) -> bool:
+        ensure result == (self == other)
+
+pub fn isInOrder[K: Ordered, V](t: List[Entry[K, V]]) -> bool:
     return all(t[i - 1].key.before(t[i].key) for i in range(1, len(t)))
 
-# Behind the last of the first n entries whose key comes before this one.
-pub fn place[K: Ordered, V](t: List[Map.Entry[K, V]], key: K, n: int) -> at: int:
+pub fn place[K: Ordered, V](t: List[Entry[K, V]], key: K, n: int) -> at: int:
     decreases n
     ensure 0 <= at and (n < 0 or at <= n)
     if n <= 0:
         return 0
     return n if t[n - 1].key.before(key) else place(t, key, n - 1)
 
-pub fn find[K: Ordered, V](t: List[Map.Entry[K, V]], key: K) -> at: Option[int]:
+pub fn index[K: Ordered, V](t: List[Entry[K, V]], key: K) -> at: Option[int]:
     ensure at is None or 0 <= at.value < len(t) and t[at.value].key == key
     at = place(t, key, len(t))
     return Some(at) if at < len(t) and t[at].key == key else None
 
-pub fn get[K: Ordered, V](t: List[Map.Entry[K, V]], key: K, missing: V) -> V:
-    at = find(t, key)
+pub fn has[K: Ordered, V](t: List[Entry[K, V]], key: K) -> bool:
+    return index(t, key) is Some
+
+pub fn get[K: Ordered, V](t: List[Entry[K, V]], key: K) -> found: Option[V]:
+    ensure (found is Some) == has(t, key)
+    at = index(t, key)
+    return None if at is None else Some(t[at.value].value)
+
+pub fn getOr[K: Ordered, V](t: List[Entry[K, V]], key: K, missing: V) -> V:
+    at = index(t, key)
     return missing if at is None else t[at.value].value
 
-pub fn put[K: Ordered, V](t: List[Map.Entry[K, V]], key: K, value: V) -> List[Map.Entry[K, V]]:
+pub fn put[K: Ordered, V](t: List[Entry[K, V]], key: K, value: V) -> List[Entry[K, V]]:
     at = place(t, key, len(t))
-    return t[:at] + [Map.Entry(key, value)] + t[at if find(t, key) is None else at + 1:]
+    return t[:at] + [Entry(key, value)] + t[at if index(t, key) is None else at + 1:]
 
-pub fn remove[K: Ordered, V](t: List[Map.Entry[K, V]], key: K) -> List[Map.Entry[K, V]]:
-    at = find(t, key)
+pub fn remove[K: Ordered, V](t: List[Entry[K, V]], key: K) -> List[Entry[K, V]]:
+    at = index(t, key)
     return t if at is None else t[:at.value] + t[at.value + 1:]
 
-# Every key that is there is found.
-pub law finds[K: Ordered, V](t: List[Map.Entry[K, V]], i: int):
-    require isInOrder(t) and 0 <= i < len(t)
-    ensure find(t, t[i].key) == Some(i)
+pub fn putFirst[K: Ordered, V](
+    t: List[Entry[K, V]], more: List[Entry[K, V]], n: int
+) -> List[Entry[K, V]]:
+    decreases n
+    if n <= 0:
+        return t
+    return put(putFirst(t, more, n - 1), more[n - 1].key, more[n - 1].value)
 
-pub law putGives[K: Ordered, V](t: List[Map.Entry[K, V]], key: K, value: V, other: K, missing: V):
+pub law finds[K: Ordered, V](t: List[Entry[K, V]], i: int):
+    require isInOrder(t) and 0 <= i < len(t)
+    ensure index(t, t[i].key) == Some(i)
+
+pub law putGives[K: Ordered, V](t: List[Entry[K, V]], key: K, value: V, other: K, missing: V):
     require isInOrder(t)
     ensure isInOrder(put(t, key, value))
-    ensure get(put(t, key, value), other, missing) == (value if other == key else get(t, other, missing))
+    ensure getOr(put(t, key, value), other, missing)
+        == (value if other == key else getOr(t, other, missing))
 
-pub law removeGives[K: Ordered, V](t: List[Map.Entry[K, V]], key: K, other: K, missing: V):
+pub law removeGives[K: Ordered, V](t: List[Entry[K, V]], key: K, other: K, missing: V):
     require isInOrder(t)
     ensure isInOrder(remove(t, key))
-    ensure get(remove(t, key), other, missing) == (missing if other == key else get(t, other, missing))
+    ensure getOr(remove(t, key), other, missing)
+        == (missing if other == key else getOr(t, other, missing))
 
-pub law sliceInOrder[K: Ordered, V](t: List[Map.Entry[K, V]], i: int, j: int):
+pub law sliceInOrder[K: Ordered, V](t: List[Entry[K, V]], i: int, j: int):
     require isInOrder(t) and 0 <= i <= j <= len(t)
     ensure isInOrder(t[i:j])

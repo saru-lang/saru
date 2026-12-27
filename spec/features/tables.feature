@@ -14,10 +14,16 @@ Feature: Maps and sets
 
   @tables/promises-read-as-code
   Scenario: Promises ask a map as code does
-    Given promises with "k in m", "m.get(k, 0)" and "m.put(k, v)"
+    Given promises with "k in m", "m.getOr(k, 0)" and "m.put(k, v)"
     And loops over maps and sets whose invariants speak of the part that is done
     When the package is checked
     Then all of it is proved without any steps
+
+  @tables/collections-read-as-the-language
+  Scenario: A sorted map and a deque read as a map and a list do
+    Given a map of std::collections::sorted and a deque of std::collections::deque
+    When a program goes over them, counts them and asks "k in m"
+    Then code and promises mean the same by it, and a loop over the map goes by the order of its keys
 
   @tables/refused-with-what-to-write
   Scenario: What has no meaning is refused with what to write

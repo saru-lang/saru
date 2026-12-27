@@ -14,7 +14,7 @@ import (
 //   - the names of the two mean the same in every module,
 //   - {k: v} and {x} make one,
 //   - "k in m", "len(m)" and "for k, v in m" are for them what they are for lists,
-//   - a method such as m.get(k, 0) reads the same in promises, where it is found by
+//   - a method such as m.getOr(k, 0) reads the same in promises, where it is found by
 //     the type of the entries.
 
 const (
@@ -22,9 +22,19 @@ const (
 	setType = "Set"
 	mapPath = "std/builtin/map"
 	setPath = "std/builtin/set"
+	// The module with a Map in the order of its keys, whose name has the module ahead of
+	// it, and that with a Deque.
+	sortedPath = "std/collections/sorted"
+	sortedType = "sorted.Map"
+	dequePath  = "std/collections/deque"
+	dequeType  = "deque.Deque"
 	// tableUse stands, with the name of a type behind it, for its module.
 	tableUse = "{"
 )
+
+// mapPaths has the modules with a Map. What a method of theirs is in promises is found by the
+// type of the entries.
+var mapPaths = []string{mapPath, sortedPath}
 
 // tables has the modules that declare the two types.
 var tables = map[string]string{mapType: mapPath, setType: setPath}
@@ -45,7 +55,7 @@ func (m *module) is(path string) bool {
 }
 
 func (p *parser) needsTable(t token) {
-	if path := tables[t.text]; path != "" {
+	if path := tables[t.text]; path != "" && !p.src.hasOwn(t.text) {
 		p.src.uses[tableUse+t.text] = token{text: path, pos: t.pos}
 	}
 }
@@ -97,10 +107,31 @@ func (c *checker) table(t *core.Type) (string, []*core.Type) {
 	return tableOf(m.of.name), m.args
 }
 
+// goesOverAll gives the name of what a loop goes over, len counts and in looks into beside a
+// list: one of the two, or a Map or a Deque of std::collections.
+func (c *checker) goesOverAll(t *core.Type) string {
+	if name, _ := c.table(t); name != "" || t == nil {
+		return name
+	}
+	if t = seenAs(t); t.Kind != core.Named {
+		return ""
+	}
+	for name, path := range map[string]string{sortedType: sortedPath, dequeType: dequePath} {
+		_, short, _ := strings.Cut(name, ".")
+		if m := c.mods[path]; m != nil && c.made[t.Name].of != nil && c.made[t.Name].of == c.types[m.full(short)+stored] {
+			return name
+		}
+	}
+	return ""
+}
+
 // entriesOf gives the types of the keys and the values if t is a list of the entries
 // of a Map, which is what a Map is in promises.
-func (c *checker) entriesOf(t *core.Type) []*core.Type {
-	mod := c.mods[mapPath]
+func (c *checker) entriesOf(t *core.Type) []*core.Type { return c.entriesIn(mapPath, t) }
+
+// entriesIn does it for the Map of the module at a path.
+func (c *checker) entriesIn(path string, t *core.Type) []*core.Type {
+	mod := c.mods[path]
 	if mod == nil || t == nil || !t.IsSeq() || t.Elem.Kind != core.Named {
 		return nil
 	}
@@ -108,6 +139,16 @@ func (c *checker) entriesOf(t *core.Type) []*core.Type {
 		return m.args
 	}
 	return nil
+}
+
+// entriesOfAny does it for every Map, and gives the module that says what promises know of it.
+func (c *checker) entriesOfAny(t *core.Type) (*module, []*core.Type) {
+	for _, path := range mapPaths {
+		if args := c.entriesIn(path, t); args != nil {
+			return c.mods[path], args
+		}
+	}
+	return nil, nil
 }
 
 // mapOf gives the type that a Map is in promises.
@@ -160,11 +201,12 @@ func (c *checker) writtenTable(e *core.Expr, want *core.Type, machine bool) *cor
 		return c.ghost(items, &core.Type{Kind: core.List, Elem: elem})
 	}
 	out := node(core.Call, e.Pos, items)
-	of := c.fn(c.methodOf(c.types[e.Name+stored], "from"), args)
-	of.Asks = "the values of this Set are all different"
+	from, asks := "fromUnique", "the values of this Set are all different"
 	if e.Name == mapType {
-		of.Asks = "the keys of this Map are all different"
+		from, asks = "from", "the keys of this Map are all different"
 	}
+	of := c.fn(c.methodOf(c.types[e.Name+stored], from), args)
+	of.Asks = asks
 	out.Name, out.Index = of.Name, resolved
 	return c.value(out, nil)
 }
@@ -256,7 +298,7 @@ const member = "each'0"
 // hasIn gives the call that "k in m" is in code, or nil if m is no Map or Set that
 // has a place of its own.
 func (c *checker) hasIn(e *core.Expr) *core.Expr {
-	if e.Kind != core.Any || e.Name != member || c.mods[mapPath] == nil {
+	if e.Kind != core.Any || e.Name != member || c.mods[mapPath] == nil && c.mods[sortedPath] == nil {
 		return nil
 	}
 	if of := e.Args[0]; of.Kind == core.Table && of.Name == setType {
@@ -265,7 +307,7 @@ func (c *checker) hasIn(e *core.Expr) *core.Expr {
 		return nil
 	}
 	t, _ := c.attempt(duplicate(e.Args[0]), true)
-	if name, _ := c.table(t); name == "" {
+	if name := c.goesOverAll(t); name == "" || name == dequeType {
 		return nil
 	}
 	out := node(core.Method, e.Pos, e.Args[0], e.Args[1].Args[1])
@@ -279,7 +321,7 @@ func (c *checker) hasMeans(e *core.Expr) *core.Expr {
 	if e.Name != member {
 		return nil
 	}
-	args := c.entriesOf(e.Args[0].Type)
+	mod, args := c.entriesOfAny(e.Args[0].Type)
 	if args == nil {
 		return nil
 	}
@@ -287,7 +329,7 @@ func (c *checker) hasMeans(e *core.Expr) *core.Expr {
 	if t, bad := c.attempt(duplicate(key), false); bad == nil && core.Same(c.stands(t), e.Args[0].Type.Elem) {
 		return nil
 	}
-	d := c.def(c.defs[c.mods[mapPath].full("has")], args)
+	d := c.def(c.defs[mod.full("has")], args)
 	c.spoken(e, d)
 	out := built(core.Call, e, boolean, e.Args[0], c.ghost(key, d.Params[1].Type))
 	out.Name, out.Index = d.Name, resolved
@@ -295,12 +337,12 @@ func (c *checker) hasMeans(e *core.Expr) *core.Expr {
 }
 
 // tableMeans has the methods of a Map that promises know.
-var tableMeans = map[string]bool{"get": true, "has": true, "put": true, "remove": true}
+var tableMeans = map[string]bool{"get": true, "getOr": true, "has": true, "put": true, "remove": true}
 
 // meansOfTable gives the call that a method of a Map is in promises: the function of
 // its home with its name, which takes the Map and gives what it is then.
 func (c *checker) meansOfTable(e *core.Expr, t *core.Type) bool {
-	args := c.entriesOf(c.stands(t))
+	mod, args := c.entriesOfAny(c.stands(t))
 	if args == nil {
 		return false
 	}
@@ -308,7 +350,7 @@ func (c *checker) meansOfTable(e *core.Expr, t *core.Type) bool {
 		return false
 	}
 	c.here = e.Pos
-	d := c.defs[c.mods[mapPath].full(e.Name)]
+	d := c.defs[mod.full(e.Name)]
 	ordered(e, d.Params)
 	e.Kind, e.Name, e.Index = core.Call, c.def(d, args).Name, resolved
 	return true
@@ -324,7 +366,8 @@ func (c *checker) meansOfTable(e *core.Expr, t *core.Type) bool {
 //	    k = entry.key                   x = s.at(i)
 //	    v = entry.value                 ...
 //
-// where i may be left out.
+// where i may be left out. One of std::collections is gone over like a Set, and an entry
+// of its Map gives the key and the value.
 func (c *checker) overTable(s *core.Stmt, name string) {
 	c.taken[listed]++
 	n := strconv.Itoa(c.taken[listed])
@@ -347,7 +390,7 @@ func (c *checker) overTable(s *core.Stmt, name string) {
 		from = v(".made" + n)
 	}
 	parts := 1
-	if name == mapType {
+	if name == mapType || name == sortedType {
 		parts = 2
 	}
 	if len(x.Binds) < parts {
@@ -360,8 +403,9 @@ func (c *checker) overTable(s *core.Stmt, name string) {
 	binds := x.Binds[len(x.Binds)-parts:]
 	loop := *s
 	*s = core.Stmt{Kind: core.Block, Pos: s.Pos}
-	if name == mapType {
-		entry := ".entry" + n
+	entry := binds[0]
+	if parts == 2 {
+		entry = ".entry" + n
 		var first []*core.Stmt
 		for i, field := range []string{"key", "value"} {
 			if binds[i] == unwanted {
@@ -376,7 +420,10 @@ func (c *checker) overTable(s *core.Stmt, name string) {
 		if len(first) == 0 {
 			entry = unwanted
 		}
-		loop.Expr, loop.Then = call("entries", from), append(first, loop.Then...)
+		loop.Then = append(first, loop.Then...)
+	}
+	if name == mapType {
+		loop.Expr = call("entries", from)
 		loop.Arms = []*core.Arm{{Pos: x.Pos, Binds: []string{at, entry}}}
 		s.Then = append(out, &loop)
 		c.stmt(s)
@@ -388,8 +435,8 @@ func (c *checker) overTable(s *core.Stmt, name string) {
 	}
 	over := let(set, false, nil, from)
 	over.Shows = true
-	if binds[0] != unwanted {
-		loop.Then = append([]*core.Stmt{let(binds[0], false, nil, call("at", v(set), v(at)))}, loop.Then...)
+	if entry != unwanted {
+		loop.Then = append([]*core.Stmt{let(entry, false, nil, call("at", v(set), v(at)))}, loop.Then...)
 	}
 	c.places(&loop, at, end)
 	word := kind(core.I64)
@@ -409,7 +456,7 @@ func noTable(x *core.Arm) {
 func (c *checker) noElements(pos core.Pos, t *core.Type) {
 	switch name, _ := c.table(t); name {
 	case mapType:
-		core.Fail(pos, "type", "a Map has no m[k], because k may be missing: write m.get(k, missing), or k in m to know whether it is there")
+		core.Fail(pos, "type", "a Map has no m[k], because k may be missing: write m.get(k), which gives an Option, or m.getOr(k, missing)")
 	case setType:
 		core.Fail(pos, "type", "a Set has no s[i]: write s.at(i), or for i, x in s to go over all")
 	}
@@ -425,5 +472,9 @@ func (c *checker) oldTable(m *module, name string) {
 // mayDeclare says whether a module may give a name to a type of its own. The names of
 // the two are for their own modules, and for whoever only looks at the form.
 func (m *module) mayDeclare(name string) bool {
-	return m.form || tables[name] == "" || m.is(tables[name])
+	return m.form || tables[name] == "" || m.is(tables[name]) || m.hasOwn(name)
 }
+
+// hasOwn says that the module has a type of its own under a name that is one of the
+// language elsewhere, as std::collections::sorted has a Map.
+func (m *module) hasOwn(name string) bool { return name == mapType && m.is(sortedPath) }

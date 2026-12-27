@@ -1,6 +1,3 @@
-# A table from keys to values, seen as the list of its entries in the order
-# their keys were first put. No key appears twice.
-
 pub type Entry[K, V](key: K, value: V)
 
 type Map[K, V] = List[Entry[K, V]]:
@@ -9,7 +6,6 @@ type Map[K, V] = List[Entry[K, V]]:
     fn new() -> Map[K, V]:
         ensure result == []
 
-    # The table with these entries, which {key: value} makes.
     fn from(items: List[Entry[K, V]]) -> Map[K, V]:
         require isUnique(items)
         ensure result == items
@@ -17,7 +13,6 @@ type Map[K, V] = List[Entry[K, V]]:
     fn len(self) -> int:
         ensure result == len(self)
 
-    # The entries in the order their keys were first put.
     fn entries(self) -> List[Entry[K, V]]:
         ensure result == self
 
@@ -27,27 +22,26 @@ type Map[K, V] = List[Entry[K, V]]:
     fn values(self) -> List[V]:
         ensure result == [e.value for e in self]
 
-    # Where the entry of key is.
-    fn find(self, key: K) -> Option[int]:
+    fn index(self, key: K) -> Option[int]:
         ensure result == findFirst(self, key, len(self))
         ensure result is None or 0 <= result.value < len(self)
 
-    # This is what "key in m" is in code.
     fn has(self, key: K) -> bool:
         ensure result == has(self, key)
 
-    fn get(self, key: K, missing: V) -> V:
-        ensure result == get(self, key, missing)
+    fn get(self, key: K) -> Option[V]:
+        ensure result == get(self, key)
+
+    fn getOr(self, key: K, missing: V) -> V:
+        ensure result == getOr(self, key, missing)
 
     fn put(mut self, key: K, value: V):
         ensure self == put(old(self), key, value)
 
-    # Changes the value of the entry at a place that find gave.
     fn setValue(mut self, at: int, value: V):
         require 0 <= at < len(self)
         ensure self == set(old(self), at, Entry(old(self)[at].key, value))
 
-    # Adds an entry for a key that has none.
     fn add(mut self, key: K, value: V):
         require findFirst(self, key, len(self)) is None
         ensure self == old(self) + [Entry(key, value)]
@@ -56,11 +50,9 @@ type Map[K, V] = List[Entry[K, V]]:
         ensure self == remove(old(self), key)
         ensure result == has(old(self), key)
 
-    # The other entries keep their order.
     fn removeWhere(mut self, unwanted: fn(Entry[K, V]) -> bool):
         ensure self == [e for e in old(self) if not unwanted(e)]
 
-    # Puts every entry of more.
     fn putAll(mut self, more: Map[K, V]):
         ensure self == putFirst(old(self), more, len(more))
 
@@ -88,7 +80,13 @@ pub law findByKeys[K, V](a: List[Entry[K, V]], b: List[Entry[K, V]], key: K, n: 
     require n <= len(a) and n <= len(b) and all(a[i].key == b[i].key for i in range(n))
     ensure findFirst(a, key, n) == findFirst(b, key, n)
 
-pub fn get[K, V](m: Map[K, V], key: K, missing: V) -> V:
+pub fn get[K, V](m: Map[K, V], key: K) -> found: Option[V]:
+    ensure (found is Some) == has(m, key)
+    ensure found is None or found.value == m[findFirst(m, key, len(m)).value].value
+    at = findFirst(m, key, len(m))
+    return None if at is None else Some(m[at.value].value)
+
+pub fn getOr[K, V](m: Map[K, V], key: K, missing: V) -> V:
     ensure result == (m[findFirst(m, key, len(m)).value].value if has(m, key) else missing)
     at = findFirst(m, key, len(m))
     return missing if at is None else m[at.value].value
@@ -103,8 +101,8 @@ pub opaque fn has[K, V](m: Map[K, V], key: K) -> bool:
     return findFirst(m, key, len(m)) is Some
 
 pub law putGives[K, V](m: Map[K, V], key: K, value: V, other: K, missing: V):
-    ensure get(put(m, key, value), other, missing)
-        == (value if other == key else get(m, other, missing))
+    ensure getOr(put(m, key, value), other, missing)
+        == (value if other == key else getOr(m, other, missing))
     ensure has(put(m, key, value), other) == (other == key or has(m, other))
 
 pub law hasWithMore[K, V](a: List[Entry[K, V]], e: Entry[K, V], key: K):
@@ -147,9 +145,8 @@ pub law removeRemoves[K, V](m: Map[K, V], key: K, other: K):
 
 pub law removeKeeps[K, V](m: Map[K, V], key: K, other: K, missing: V):
     require isUnique(m) and other != key
-    ensure get(remove(m, key), other, missing) == get(m, other, missing)
+    ensure getOr(remove(m, key), other, missing) == getOr(m, other, missing)
 
-# With the first n entries of more put one after the other.
 pub fn putFirst[K, V](m: Map[K, V], more: Map[K, V], n: int) -> Map[K, V]:
     decreases n
     if n <= 0:
@@ -158,7 +155,7 @@ pub fn putFirst[K, V](m: Map[K, V], more: Map[K, V], n: int) -> Map[K, V]:
 
 pub law putAllGives[K, V](m: Map[K, V], more: Map[K, V], key: K, missing: V):
     require isUnique(m) and isUnique(more)
-    ensure get(putFirst(m, more, len(more)), key, missing) == get(more, key, get(m, key, missing))
+    ensure getOr(putFirst(m, more, len(more)), key, missing) == getOr(more, key, getOr(m, key, missing))
 
 # Whether two tables give the same value for every key.
 pub fn areSame[K, V](a: Map[K, V], b: Map[K, V]) -> bool:
@@ -169,7 +166,7 @@ pub fn areSame[K, V](a: Map[K, V], b: Map[K, V]) -> bool:
 # entries, and they stay the same when the same is done to both.
 pub law sameGives[K, V](a: Map[K, V], b: Map[K, V], key: K, missing: V):
     require isUnique(a) and isUnique(b) and areSame(a, b)
-    ensure has(a, key) == has(b, key) and get(a, key, missing) == get(b, key, missing)
+    ensure has(a, key) == has(b, key) and getOr(a, key, missing) == getOr(b, key, missing)
 
 pub law sameBothWays[K, V](a: Map[K, V], b: Map[K, V]):
     require isUnique(a) and isUnique(b) and areSame(a, b)

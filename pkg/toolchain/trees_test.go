@@ -46,7 +46,7 @@ impl f(n: int) -> int:
     mut good = 0
     for i in range(1000):
         invariant 0 <= good <= i
-        if seen.get(key(i), -1) == i:
+        if seen.getOr(key(i), -1) == i:
             good += 1
     if seen.len() != 1000:
         return -1

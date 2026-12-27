@@ -83,7 +83,7 @@ func TestRenewed(t *testing.T) {
 		},
 		"by another module": {
 			"use my::regex\nuse std::container::tree\nuse std::html::template\nuse std::io::fs\nuse std::regexp\nx = regexp.quote(s) + template.read(p, tree.Tree(fs.File))\n",
-			"use my::regex\nuse std::collections::sorted\nuse std::template::pages\nuse std::fs::tree as fs\nuse std::regex as regexp\nx = regexp.escape(s) + pages.parse(p, sorted.Table(fs.File))\n",
+			"use my::regex\nuse std::collections::sorted\nuse std::template::pages\nuse std::fs::tree as fs\nuse std::regex as regexp\nx = regexp.escape(s) + pages.parse(p, sorted.Map(fs.File))\n",
 		},
 		"a module that became two": {
 			"use std::io::fs\nuse std::os  # both\n\nfn f(a: os.Folder, b: fs.Tree) -> string:\n    return f\"{os.read(os.variable(\"x\"))} {fs.below(a, b)}\"\n",

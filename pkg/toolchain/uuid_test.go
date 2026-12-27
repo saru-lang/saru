@@ -49,7 +49,7 @@ fn kept(a: uuid.Id, b: uuid.Id) -> string:
     mut out: string = ""
     mut seen: Map[uuid.Id, string] = {a: "a"}
     seen.put(b, "b")
-    out.append(f"{seen.get(b, "none")} {a < b} {b < a} {min(a, b) == b}\n")
+    out.append(f"{seen.getOr(b, "none")} {a < b} {b < a} {min(a, b) == b}\n")
     text = json.encode(Order(a, None))
     out.append(f"{text}\n")
     match json.decode[Order](text):

@@ -49,14 +49,14 @@ fn run(n: int) -> bytes:
     ensure true
 fn ageOf(name: string) -> int:
     ensure name == "ann" implies result == 30
-    ensure result == {"ann": 30, "bob": 25}.get(name, -1)
+    ensure result == {"ann": 30, "bob": 25}.getOr(name, -1)
 fn small(n: int) -> bool:
     ensure result == (n == 1 or n == 2 or n == 3)
 `
 	const code = `const names = ["x", "y"]
 impl ageOf(name: string) -> int:
     ages = {"ann": 30, "bob": 25}
-    return ages.get(name, -1)
+    return ages.getOr(name, -1)
 impl small(n: int) -> bool:
     return n in {1, 2, 3}
 fn known[K](m: Map[K, int], k: K) -> bool:
@@ -127,12 +127,12 @@ func TestPromisesOfTables(t *testing.T) {
 	const spec = `type Ages = Map[string, int]
 
 fn grown(ages: Ages, name: string) -> Ages:
-    ensure result == ages.put(name, 1) and name in result and result.get(name, 0) == 1
+    ensure result == ages.put(name, 1) and name in result and result.getOr(name, 0) == 1
 fn half(mut m: Map[int, int], k: int):
-    ensure m == (old(m).put(k, old(m).get(k, 0) // 2) if k in old(m) else old(m))
+    ensure m == (old(m).put(k, old(m).getOr(k, 0) // 2) if k in old(m) else old(m))
 fn most(m: Map[int, int]) -> int:
     ensure all(e.value <= result for e in m)
-    ensure all(m.get(e.key, 0) <= result for e in m)
+    ensure all(m.getOr(e.key, 0) <= result for e in m)
 fn keysOf(m: Map[int, int]) -> Set[int]:
     ensure all(e.key in result for e in m)
     ensure all(k in m for k in result)
@@ -146,12 +146,12 @@ fn pair(a: string, b: string) -> Map[string, int]:
 
 law kept(m: Map[int, int], k: int, v: int, j: int):
     require j != k
-    ensure k in m.put(k, v) and m.put(k, v).get(k, 0) == v
-    ensure m.put(k, v).get(j, 0) == m.get(j, 0) and (j in m.put(k, v)) == (j in m)
+    ensure k in m.put(k, v) and m.put(k, v).getOr(k, 0) == v
+    ensure m.put(k, v).getOr(j, 0) == m.getOr(j, 0) and (j in m.put(k, v)) == (j in m)
     ensure (j in m.remove(k)) == (j in m)
 law written(k: int):
     ensure (k in {5: 1, 6: 2}) == (k == 5 or k == 6) and k in {k: 1} and k in {7, k}
-    ensure {5: 1, 6: 2}.get(6, 0) == 2 and {5: 1, 6: 2} != {6: 2, 5: 1}
+    ensure {5: 1, 6: 2}.getOr(6, 0) == 2 and {5: 1, 6: 2} != {6: 2, 5: 1}
 `
 	const code = `proof kept(m: Map[int, int], k: int, v: int, j: int):
     pass
@@ -163,12 +163,12 @@ impl grown(ages: Ages, name: string) -> Ages:
     return out
 impl half(mut m: Map[int, int], k: int):
     if k in m:
-        m.put(k, m.get(k, 0) // 2)
+        m.put(k, m.getOr(k, 0) // 2)
 impl most(m: Map[int, int]) -> int:
     mut n = 0
     for i, _, v in m:
         invariant all(e.value <= n for e in m[:i])
-        invariant all(m.get(e.key, 0) <= n for e in m[:i])
+        invariant all(m.getOr(e.key, 0) <= n for e in m[:i])
         if v > n:
             n = v
     return n
@@ -199,6 +199,69 @@ impl pair(a: string, b: string) -> Map[string, int]:
 	}
 }
 
+// [spec: tables/collections-read-as-the-language]
+func TestCollectionsInTheLanguage(t *testing.T) {
+	t.Parallel()
+	const spec = `use std::collections::deque
+use std::collections::sorted
+
+fn run(n: int) -> bytes:
+    require n == 7
+    ensure true
+
+fn largest(ages: sorted.Map[string, int]) -> int:
+    require len(ages) > 0
+    ensure all(e.value <= result for e in ages)
+
+fn agree(ages: sorted.Map[string, int], name: string) -> bool:
+    ensure result
+        == ((name in ages) == (ages.get(name) is Some)
+            and ages.put(name, 1).getOr(name, 0) == 1
+            and not (name in ages.remove(name)))
+    ensure result
+`
+	const code = `impl largest(ages: sorted.Map[string, int]) -> int:
+    mut most = ages.at(0).value
+    for i, _, age in ages:
+        invariant all(e.value <= most for e in ages[:i])
+        if age > most:
+            most = age
+    return most
+
+impl agree(ages: sorted.Map[string, int], name: string) -> bool:
+    proof:
+        sorted.putGives(ages, name, 1, name, 0)
+        sorted.removeGives(ages, name, name, 0)
+        at = sorted.place(ages, name, len(ages))
+        sorted.finds(ages.put(name, 1), at)
+        if name in ages.remove(name):
+            v = ages.remove(name).get(name).value
+            sorted.removeGives(ages, name, name, v + 1)
+    return true
+
+impl run(n: int) -> bytes:
+    mut out: bytes = []
+    mut ages: sorted.Map[string, int] = sorted.Map.new()
+    ages.put("bob", 25)
+    ages.put("ann", n)
+    for name, age in ages:
+        out.append(f"{name} {age} ")
+    out.append(f"{len(ages)} {"ann" in ages} {"cid" in ages} {largest(ages)}")
+    mut line = deque.Deque[int].from([1, 2, 3])
+    back = line.popBack()
+    line.pushFront(back)
+    for i, x in line:
+        out.append(f" {i}:{x}")
+    for x in line:
+        if x == 1:
+            continue
+        out.append(f" {x}")
+    out.append(f" {len(line)}\n")
+    return out
+`
+	runsEverywhere(t, spec, code, "ann 7 bob 25 2 true false 25 0:3 1:1 2:2 3 2 3\n")
+}
+
 // [spec: tables/refused-with-what-to-write]
 func TestTablesRefused(t *testing.T) {
 	t.Parallel()
@@ -216,7 +279,7 @@ func TestTablesRefused(t *testing.T) {
 		"    return len({1, 2: 3})\n":                                                 "a Map has a colon between each key and its value",
 		"    return len({1: 3, 2})\n":                                                 "a Map has a colon between each key and its value",
 		"    return len({x for x in [n]})\n":                                          "made in a loop with put or add",
-		"    m = {1: 2}\n    return m[n]\n":                                           "write m.get(k, missing)",
+		"    m = {1: 2}\n    return m[n]\n":                                           "or m.getOr(k, missing)",
 		"    s = {1}\n    return s[0]\n":                                              "write s.at(i)",
 		"    for k in {1: 2}:\n        return k\n    return n\n":                      "as in for k, v in m",
 		"    for i, k, v in {1}:\n        return i + k + v\n    return n\n":           "three names are for a Map",
@@ -332,7 +395,7 @@ func TestRandomTables(t *testing.T) {
 				line("out.append(f\"{%s in %s} \")", spell(k), m.name)
 				fmt.Fprintf(&want, "%v ", at >= 0)
 				if !m.isSet {
-					line("out.append(f\"{%s.get(%s, -1)} \")", m.name, spell(k))
+					line("out.append(f\"{%s.getOr(%s, -1)} \")", m.name, spell(k))
 					if v = -1; at >= 0 {
 						v = m.entries[at].value
 					}

@@ -53,6 +53,7 @@ type waiting struct {
 }
 
 type checker struct {
+	tell       func(Former)
 	prog       *core.Program
 	mods       map[string]*module
 	types      map[string]*typeEntry
@@ -1147,7 +1148,7 @@ func (c *checker) stmt(s *core.Stmt) {
 				s.Expr = c.outermost(s.Expr, s.Type)
 			}
 			if s.Type = s.Expr.Type; s.Type.Kind == core.Unit {
-				core.Fail(s.Pos, "type", "this call gives no value")
+				core.Fail(s.Pos, "type", "this call gives no value%s", c.noValue(s.Expr))
 			}
 			severally(s.Expr, s.Parts)
 			c.declare(s.Pos, s.Name, &binding{typ: s.Type, mut: s.Mut})

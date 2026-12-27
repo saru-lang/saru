@@ -50,7 +50,7 @@ impl run(n: int) -> bytes:
     mut counts = Map[string, int].new()
     for word in "é a é 漢 a é".split(" "):
         counts.put(word.clone(), word.countBytes())
-    out.append(f"{counts.len()} {counts.get("é", 0)} {counts.get("漢", 0)} {counts.get("b", -1)}\n")
+    out.append(f"{counts.len()} {counts.getOr("é", 0)} {counts.getOr("漢", 0)} {counts.getOr("b", -1)}\n")
     return out
 `
 	runsAlike(t, spec, code, "0<Añb>1<é>2<漢>3<>4<😀>\n"+

@@ -8,14 +8,25 @@ import (
 	"github.com/saru-lang/saru/std"
 )
 
-// now ends a message about a name that a module of the standard library does not have
-// with what it is called now, if it had that name before. A name with a dot belongs to a
-// type.
+// renameOf finds what a name that a module of the standard library does not have is called
+// now, if it had that name before. A name with a dot belongs to a type.
+func (m *module) renameOf(name string) (std.Renamed, bool) {
+	if !m.std() {
+		return std.Renamed{}, false
+	}
+	return std.Now(usePath(m.path), strings.ReplaceAll(name, stored, ""))
+}
+
+// now ends a message about such a name with the new one.
 func (m *module) now(name string) string {
-	r, ok := std.Now(usePath(m.path), strings.ReplaceAll(name, stored, ""))
-	if !ok || !m.std() {
+	r, ok := m.renameOf(name)
+	if !ok {
 		return ""
 	}
+	return m.leadsTo(r)
+}
+
+func (m *module) leadsTo(r std.Renamed) string {
 	if in, name, ok := r.Elsewhere(); ok {
 		return fmt.Sprintf("; it is %s.%s of %s now, and saru fmt changes it by itself", lastOf(in), name, in)
 	}
@@ -41,33 +52,45 @@ func (m *module) hasSelf(name string) bool {
 
 // nowOf does this for a method or a field of the type t.
 func (c *checker) nowOf(t *core.Type, name string) string {
+	m, r, ok := c.renameOf(t, name)
+	if !ok {
+		return ""
+	}
+	return m.leadsTo(r)
+}
+
+// renameOf finds it, with the module that has the name.
+func (c *checker) renameOf(t *core.Type, name string) (m *module, r std.Renamed, ok bool) {
+	in := func(of *module, name string) {
+		if !ok {
+			m = of
+			r, ok = of.renameOf(name)
+		}
+	}
 	if t.Kind == core.Named {
 		if of := c.opaque[t.Name]; of != nil && of.mod != nil {
-			return of.mod.now(of.name + "." + name)
+			in(of.mod, of.name+"."+name)
+			return m, r, ok
 		}
 	}
 	e := c.entry(t)
 	if e == nil {
-		return ""
+		return nil, r, false
 	}
 	d := e.logic
 	if d == nil {
 		d = e.machine
 	}
 	if d == nil {
-		return ""
+		return nil, r, false
 	}
 	short := strings.TrimSuffix(d.Name, stored)
-	out := d.mod.now(short + "." + name)
-	if r, ok := std.Before(usePath(d.mod.path), short); ok && out == "" {
-		out = d.mod.now(r.Old + "." + name) // the list has the name with that of the type before
+	in(d.mod, short+"."+name)
+	if of, renamed := std.Before(usePath(d.mod.path), short); renamed {
+		in(d.mod, of.Old+"."+name) // the list has the name with that of the type before
 	}
-	c.promisesOfAll(e, func(of *interfaceDecl) {
-		if out == "" {
-			out = of.mod.now(of.name + "." + name)
-		}
-	})
-	return out
+	c.promisesOfAll(e, func(of *interfaceDecl) { in(of.mod, of.name+"."+name) })
+	return m, r, ok
 }
 
 // calledBefore names the method of a type that has what an interface asks for under the name
