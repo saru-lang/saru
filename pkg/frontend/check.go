@@ -236,6 +236,9 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 		if t.contract != nil {
 			c.agrees(f, t.contract)
 		}
+		if t.defined != nil {
+			c.agrees(f, t.defined)
+		}
 		if t.Extern {
 			c.passable(f)
 			c.later(func() { c.contract(f, t) })
@@ -444,7 +447,15 @@ func (c *checker) agrees(f *core.Fn, of *fnDecl) {
 			f.Params[i].Wider = c.wider(c.at, f, p, of.Params[i].Type)
 		}
 	}
-	same(f.Result, of.Result, "the result")
+	gives := f.Result
+	if gives.Kind == core.Unit && of.Result.Kind != core.Unit { // it changes a parameter to what the promise gives
+		for _, p := range f.Params {
+			if p.Mode == core.MutRef {
+				gives = p.Type
+			}
+		}
+	}
+	same(gives, of.Result, "the result")
 }
 
 // wider gives the type of a parameter that has room for all that the promise

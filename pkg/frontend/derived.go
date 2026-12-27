@@ -17,6 +17,7 @@ import (
 //	to', of'   write and read a list, a Map or an Option
 //	from'      reads a list or a Map from some element on
 //	held', sure'  say of a list, a Map or an Option what keepsJson and hasJson of json.Coded do
+//	put', suits'  do what to' and sure' do for numbers with less room than those promise
 //	back', next'  prove that a list, a Map or an Option comes back
 //	sound'     has the invariants of the type
 
@@ -118,10 +119,32 @@ func narrow(s *shape) bool { return s != nil && (s.most > 0 || narrow(s.elem)) }
 // to begins the name of what writes a list or an Option. The code of a promise
 // takes all that this admits, so code for narrow numbers has a name of its own.
 func (w *deriver) to(part int, s *shape) string {
-	if part == inCode && w.d.spec && narrow(s) {
+	if part == inCode && narrow(s) {
 		return "put"
 	}
 	return "to"
+}
+
+// sure begins the name of what says whether the format has a list, a Map or an Option,
+// in the same way.
+func (w *deriver) sure(part int, s *shape) string {
+	if part == inCode && narrow(s) {
+		return "suits"
+	}
+	return "sure"
+}
+
+// asker writes the first lines of the code of that.
+func (w *deriver) asker(b *strings.Builder, s *shape, n, param string, rank int) {
+	name, first := w.sure(inCode, s), firsts[inCode]
+	if name != "sure" {
+		first = "fn"
+	}
+	w.put(b, 0, "%s %s%s%s(%s: %s) -> bool:", first, name, n, w.params, param, w.typed(s, inCode))
+	if name != "sure" {
+		w.put(b, 1, "ensure result == sure%s(%s)", n, param)
+	}
+	w.put(b, 1, "decreases size(%s), %d", param, rank)
 }
 
 // writer writes the first lines of what writes a list or an Option.
@@ -221,7 +244,7 @@ func (w *deriver) also(f form, s *shape, x, out string) string {
 }
 
 // fits says whether the format has something for x.
-func (w *deriver) fits(f form, s *shape, x string) string {
+func (w *deriver) fits(part int, f form, s *shape, x string) string {
 	if !w.frail(f, s, map[string]bool{}) {
 		return "true"
 	}
@@ -229,7 +252,7 @@ func (w *deriver) fits(f form, s *shape, x string) string {
 	case wholeShape, truthShape, floatShape, bytesShape, stringShape, timeShape, lengthShape:
 		return w.also(f, s, x, "")
 	case listShape, tableShape, maybeShape:
-		return "sure" + w.helper(f, s) + "(" + x + ")"
+		return w.sure(part, s) + w.helper(f, s) + "(" + x + ")"
 	}
 	return x + "." + w.asks(f, s).sure + "()"
 }
@@ -299,6 +322,17 @@ func (w *deriver) holdsMap(s *shape) bool {
 	return false
 }
 
+// meant gives the name that promises within the code for a list xs' have for it.
+func (w *deriver) meant(b *strings.Builder, s *shape, t string) string {
+	if !w.holdsMap(s.elem) {
+		return "xs'"
+	}
+	// They have each element in another way than code.
+	w.put(b, 1, "proof:")
+	w.put(b, 2, "all': %s = xs'", t)
+	return "all'"
+}
+
 func (w *deriver) list(f form, s *shape, n string) {
 	w.needs(f, s, "a list", "ofList", "asList")
 	in := w.itemsOf(f)
@@ -317,12 +351,7 @@ func (w *deriver) list(f form, s *shape, n string) {
 		spec.WriteString(b.String())
 		b.Reset()
 		w.writer(&b, inCode, s, n, "xs'", F, 2)
-		all := "xs'"
-		if w.holdsMap(s.elem) { // promises have each element in another way than code
-			all = "all'"
-			w.put(&b, 1, "proof:")
-			w.put(&b, 2, "%s: %s = xs'", all, T[inSpec])
-		}
+		all := w.meant(&b, s, T[inSpec])
 		w.put(&b, 1, "mut out': List[%s] = []", P)
 		w.put(&b, 1, "for i' in range(len(xs')):")
 		w.put(&b, 2, "invariant out' == "+each, all+"[:i']")
@@ -368,9 +397,21 @@ func (w *deriver) list(f form, s *shape, n string) {
 	if w.a.sure != "" && w.frail(f, s, map[string]bool{}) {
 		w.put(&b, 0, "fn sure%s%s(xs': %s) -> bool:", n, w.params, T[inSpec])
 		w.put(&b, 1, "decreases size(xs'), 2")
-		w.put(&b, 1, "return all(%s for x' in xs')", w.fits(*in, s.elem, "x'"))
+		fits := w.fits(inSpec, *in, s.elem, "x'")
+		w.put(&b, 1, "return all(%s for x' in xs')", fits)
 		spec.WriteString(b.String())
 		b.Reset()
+		if narrow(s) {
+			w.asker(&b, s, n, "xs'", 2)
+			all := w.meant(&b, s, T[inSpec])
+			w.put(&b, 1, "for i' in range(len(xs')):")
+			w.put(&b, 2, "invariant all(%s for x' in %s[:i'])", fits, all)
+			w.put(&b, 2, "if not %s:", w.fits(inCode, *in, s.elem, "xs'[i']"))
+			w.put(&b, 3, "return false")
+			w.put(&b, 1, "return true")
+			code.WriteString(b.String())
+			b.Reset()
+		}
 	}
 	if w.a.back != "" {
 		w.put(&b, 0, "lemma back%s%s(xs': %s):", n, w.params, T[inSpec])
@@ -453,13 +494,12 @@ func (w *deriver) table(f form, s *shape, n string) {
 		says(spec, "held", maps+".unique(xs')", fmt.Sprintf("all(%s for x' in xs')", w.holds(*in, s.elem, "x'.value")))
 	}
 	if w.a.sure != "" && w.frail(f, s, map[string]bool{}) {
-		fits := w.fits(*in, s.elem, "x'.value")
+		fits := w.fits(inSpec, *in, s.elem, "x'.value")
 		says(spec, "sure", fmt.Sprintf("all(%s for x' in xs')", fits))
-		w.put(code, 0, "impl sure%s%s(xs': %s) -> bool:", n, w.params, T[inCode])
-		w.put(code, 1, "decreases size(xs'), 2")
+		w.asker(code, s, n, "xs'", 2)
 		w.put(code, 1, "for i', _, y' in xs':")
 		w.put(code, 2, "invariant all(%s for x' in xs'[:i'])", fits)
-		w.put(code, 2, "if not %s:", w.fits(*in, s.elem, "y'"))
+		w.put(code, 2, "if not %s:", w.fits(inCode, *in, s.elem, "y'"))
 		w.put(code, 3, "return false")
 		w.put(code, 1, "return true")
 	}
@@ -545,13 +585,18 @@ func (w *deriver) maybe(f form, s *shape, n string) {
 // the format has it. What is in it must not look like None.
 func (w *deriver) says(f form, s *shape, n string) {
 	doubt := f.method("isNone") != nil && w.empty(f, s.elem)
-	write := func(name, holds string) {
+	write := func(name string, says func(part int) string) {
 		for part, b := range []*strings.Builder{&w.others[inSpec], &w.others[inCode]} {
-			if part == inCode && (name == "held" || !doubt) {
+			if part == inCode && (name == "held" || !doubt && !narrow(s)) {
 				break // code that runs can do what the promise says
 			}
-			w.put(b, 0, "%s %s%s%s(x': %s) -> bool:", firsts[part], name, n, w.params, w.typed(s, part))
-			w.put(b, 1, "decreases size(x'), 3")
+			holds := says(part)
+			if part == inCode {
+				w.asker(b, s, n, "x'", 3)
+			} else {
+				w.put(b, 0, "fn %s%s%s(x': %s) -> bool:", name, n, w.params, w.typed(s, part))
+				w.put(b, 1, "decreases size(x'), 3")
+			}
 			w.put(b, 1, "match x':")
 			w.put(b, 2, "case Some(y'):")
 			if doubt {
@@ -564,10 +609,10 @@ func (w *deriver) says(f form, s *shape, n string) {
 		}
 	}
 	if w.a.held != "" {
-		write("held", w.holds(f, s.elem, "y'"))
+		write("held", func(int) string { return w.holds(f, s.elem, "y'") })
 	}
 	if w.a.sure != "" && w.frail(f, s, map[string]bool{}) {
-		write("sure", w.fits(f, s.elem, "y'"))
+		write("sure", func(part int) string { return w.fits(part, f, s.elem, "y'") })
 	}
 }
 
@@ -789,15 +834,16 @@ func (w *deriver) whole() {
 			}
 		}
 	}
-	says := func(name string, parts func(v kept, x func(keptField) string) []string) {
-		w.put(spec, 1, "fn %s(self) -> bool:", name)
-		w.put(spec, 2, "decreases size(self), 1")
-		each(spec, func(depth, i int, v kept, x func(keptField) string) {
-			w.put(spec, depth+1, "return %s", all(parts(v, x)))
+	says := func(part int, name string, parts func(v kept, x func(keptField) string) []string) {
+		b := &w.methods[part]
+		w.put(b, 1, "%s %s(self) -> bool:", w.first(part), name)
+		w.put(b, 2, "decreases size(self), 1")
+		each(b, func(depth, i int, v kept, x func(keptField) string) {
+			w.put(b, depth+1, "return %s", all(parts(v, x)))
 		})
 	}
 	if w.a.held != "" {
-		says(w.a.held, func(v kept, x func(keptField) string) (out []string) {
+		says(inSpec, w.a.held, func(v kept, x func(keptField) string) (out []string) {
 			for _, f := range v.fields {
 				out = append(out, w.fieldSays(w.holds, "held", f, x(f)))
 			}
@@ -813,12 +859,18 @@ func (w *deriver) whole() {
 			self.args = append(self.args, &shape{kind: anyShape, name: p.name})
 		}
 		if w.frail(w.a.form, self, map[string]bool{}) {
-			says(w.a.sure, func(v kept, x func(keptField) string) (out []string) {
-				for _, f := range v.fields {
-					out = append(out, w.fieldSays(w.fits, "sure", f, x(f)))
+			for part := range w.methods {
+				if part == inCode && !w.asksNarrow(vs) {
+					break // code that runs can do what the promise says
 				}
-				return out
-			})
+				says(part, w.a.sure, func(v kept, x func(keptField) string) (out []string) {
+					for _, f := range v.fields {
+						fits := func(p form, s *shape, x string) string { return w.fits(part, p, s, x) }
+						out = append(out, w.fieldSays(fits, w.sure(part, f.shape), f, x(f)))
+					}
+					return out
+				})
+			}
 		} else {
 			w.put(spec, 1, "fn %s(self) -> bool:", w.a.sure)
 			w.put(spec, 2, "return true")
@@ -869,10 +921,21 @@ func (w *deriver) fieldSays(of func(form, *shape, string) string, name string, f
 	if f.shape.kind != maybeShape {
 		return of(p, f.shape, x)
 	}
-	if name == "sure" && !w.frail(p, f.shape, map[string]bool{}) {
+	if name != "held" && !w.frail(p, f.shape, map[string]bool{}) {
 		return "true"
 	}
 	return name + w.part(p, f.shape) + "(" + x + ")"
+}
+
+// asksNarrow says that a field has numbers with less room in a list, a Map or an Option,
+// and that the format may not have all of them.
+func (w *deriver) asksNarrow(vs []kept) bool {
+	p := *w.fieldForm(w.a.form, w.d.Struct)
+	return slices.ContainsFunc(vs, func(v kept) bool {
+		return slices.ContainsFunc(v.fields, func(f keptField) bool {
+			return narrow(f.shape.elem) && w.frail(p, f.shape, map[string]bool{})
+		})
+	})
 }
 
 // fieldForm is the form that a field of a type has whose own form is of.
