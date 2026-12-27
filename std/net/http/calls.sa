@@ -1,107 +1,151 @@
 use std::compress::gzip
 use std::errors
 use std::internal::bodies
+use std::internal::h2
 use std::net::header
 use std::net::url
 
-impl values(lines: List[bytes], name: bytes) -> List[bytes]:
-    mut out: List[bytes] = []
-    for i, x in lines:
-        invariant out == [value(line, name) for line in lines[:i] if isNamed(line, name)]
-        if isNamed(x, name):
-            out.push(value(x, name).clone())
-    return out
+impl Call:
+    pub impl toHeaders(self, scheme: string) -> List[header.Header]:
+        mut headers = [
+            header.Header(":method", self.method.bytes.clone()),
+            header.Header(":scheme", scheme.bytes.clone()),
+            header.Header(":authority", self.host.bytes.clone()),
+            header.Header(":path", self.target.bytes.clone())
+        ]
+        if self.hasLength():
+            headers.push(header.Header("content-length", len(self.body).decimal()))
+        fields = lowerFields(self.headers)
+        headers.append(fields)
+        return headers
 
-pub impl isAllowedHeader(h: header.Header) -> bool:
-    if not header.isName(h.name) or not header.isText(h.value):
-        return false
-    return not (
-        h.name.isSameIgnoringAsciiCase("host")
-            or h.name.isSameIgnoringAsciiCase("connection")
-            or h.name.isSameIgnoringAsciiCase("content-length")
-            or h.name.isSameIgnoringAsciiCase("transfer-encoding")
-    )
+    pub impl isValid(self) -> bool:
+        return header.isName(self.method)
+            and self.host != ""
+            and url.isClean(self.host)
+            and self.target != ""
+            and url.isClean(self.target)
+            and all(isAllowedHeader(field) for field in self.headers)
+
+    pub impl encode(self, keepsOpen: bool) -> bytes:
+        mut encoded: bytes = f"{self.method} {self.target} HTTP/1.1\r\nHost: {self.host}\r\n"
+        if not keepsOpen:
+            encoded.append("Connection: close\r\n")
+        appendHeaderLines(mut encoded, self.headers, len(self.headers))
+        if self.hasLength():
+            encoded.append("Content-Length: ")
+            int.appendTo(mut encoded, len(self.body))
+            encoded.append("\r\n")
+        encoded.append("\r\n")
+        encoded.append(self.body)
+        return encoded
+
+    pub impl through(self, proxy: url.Url) -> Call:
+        mut call = self.clone()
+        call.target = f"http://{self.host}{self.target}"
+        authorization = authorizationFor(proxy.user)
+        call.headers.append(authorization)
+        return call
+
+impl Reply:
+    pub impl decompress(self, largestBody: int) -> Result[Reply, errors.Problem]:
+        coding = header.get(self.headers, "content-encoding")
+        if coding is None or not coding.value.isSameIgnoringAsciiCase("gzip") or self.body == "":
+            return Ok(self.clone())
+        match gzip.decompress(self.body, largestBody):
+            case Ok(body):
+                return Ok(
+                    Reply(self.status, withoutHeaders(self.headers, compressionHeaders), body)
+                )
+            case Err(gzip.TooLong):
+                return Err(errors.TooLong)
+            case Err(_):
+                return Err(errors.Malformed)
+
+impl ClientRequest:
+    pub impl isValid(self) -> bool:
+        return self.url.isValid()
+            and (self.url.scheme == "http" or self.url.scheme == "https")
+            and header.isName(self.method)
+            and all(isAllowedHeader(field) for field in self.headers)
+
+    pub impl toCall(self, cookies: bytes) -> Call:
+        mut host = self.url.host.clone()
+        if self.url.port is Some:
+            host.append(f":{self.url.port.value}")
+        mut target = self.url.path.clone()
+        if self.url.query != "":
+            target.append(f"?{self.url.query}")
+        mut headers = self.headers.clone()
+        if cookies != "":
+            headers.push(header.Header("Cookie", cookies.clone()))
+        return Call(self.method.clone(), host, target, headers, self.body.clone())
+
+    pub impl followReply(self, reply: Reply) -> Option[ClientRequest]:
+        if not (301 <= reply.status <= 303 or reply.status == 307 or reply.status == 308):
+            return None
+        location = try header.get(reply.headers, "location")
+        next = try self.url.resolve(location)
+        if next.scheme != "http" and next.scheme != "https":
+            return None
+        mut headers = self.headers.clone()
+        if not isTrusted(self.url, next):
+            headers = withoutHeaders(headers, secretHeaders)
+        if reply.status >= 307 or self.method == "GET" or self.method == "HEAD":
+            return Some(ClientRequest(next, self.method.clone(), headers, self.body.clone()))
+        return Some(ClientRequest(next, "GET", withoutHeaders(headers, bodyHeaders), ""))
+
+impl values(lines: List[view bytes], name: bytes) -> List[bytes]:
+    return [value(line, name).clone() for line in lines if isNamed(line, name)]
+
+# The requests of a client, and reading what comes for them.
+
+pub impl isAllowedHeader(field: header.Header) -> bool:
+    return header.isName(field.name)
+        and header.isText(field.value)
+        and not field.name.isSameIgnoringAsciiCase("host")
+        and not field.name.isSameIgnoringAsciiCase("connection")
+        and not field.name.isSameIgnoringAsciiCase("content-length")
+        and not field.name.isSameIgnoringAsciiCase("transfer-encoding")
 
 pub impl hasNoBody(status: int) -> bool
 
-fn isCleanText(s: bytes) -> bool:
-    ensure result == url.isClean(s)
-    for i, x in s:
-        invariant all('!' <= c <= '~' for c in s[:i])
-        if not ('!' <= x <= '~'):
-            return false
-    return true
+pub impl isSafeMethod(method: bytes) -> bool
 
-pub impl decodeReplyStart(method: bytes, s: bytes) -> ReplyStart:
-    decreases len(s)
-    head = headEnd(s, len(s) if len(s) < replyLimit else replyLimit)
-    if head is None:
-        if len(s) < replyLimit:
-            return Unfinished
-        return NoReply
-    end = head.value
-    parts = s[:end - 3].split('\n')
-    mut lines: List[bytes] = []
-    for i, part in parts:
-        invariant lines == [parts[k] for k in range(i)]
-        lines.push(part.clone())
-    assert lines == s[:end - 3].split('\n')
-    if not isStatus(lines[0]):
-        return NoReply
-    for i in range(1, len(lines)):
-        invariant 1 <= i <= len(lines) and all(isHeader(lines[k]) for k in range(1, i))
-        if not isHeader(lines[i]):
-            assert lines[1:][i - 1] == lines[i]
-            return NoReply
-    assert all(isHeader(lines[1:][k]) for k in range(len(lines) - 1)):
-        assert lines[1:][k] == lines[k + 1]
-    assert all(isHeader(line) for line in lines[1:])
-    status = int.fromDigits(lines[0][9:12])
-    if status < 200 and status != 101:
-        r = decodeReplyStart(method, s[end:])
-        assert decodeReplyStart(method, s) == later(decodeReplyStart(method, s[end:]), end)
-        match move r:
-            case Begun(st, hs, next, body, keep):
-                proof:
-                    found = decodeReplyStart(method, s[end:])
-                    assert found is Begun
-                    assert found == Begun(st, hs, next, body, keep)
-                    assert later(found, end) == Begun(st, hs, next + end, body, keep)
-                    assert decodeReplyStart(method, s) == later(found, end)
-                return Begun(st, hs, next + end, body, keep)
-            case Unfinished:
-                return Unfinished
-            case NoReply:
-                return NoReply
-    body = bodyAfter(method, status, lines[1:])
-    if body is bodies.Wrong:
-        return NoReply
-    conns = values(lines[1:], "connection")
-    mut closes = false
-    for i, conn in conns:
-        invariant closes == any(v.isSameIgnoringAsciiCase("close") for v in conns[:i])
-        if conn.isSameIgnoringAsciiCase("close"):
-            closes = true
-    assert conns[:len(conns)] == conns
-    keep = lines[0][:9] == "HTTP/1.1 "
-        and status != 101
-        and body is not bodies.Endless
-        and not closes
-    mut hs: List[header.Header] = []
-    for i in range(1, len(lines)):
-        invariant hs == [headerIn(lines[k]) for k in range(1, i)]
-        hs.push(headerIn(lines[i]))
-    assert hs == [headerIn(line) for line in lines[1:]]
-    return Begun(status, hs, end, body, keep)
+pub impl isTrusted(current: url.Url, next: url.Url) -> bool
 
-impl isStatus(line: bytes) -> bool:
-    return len(line) >= 13
-        and (line[:9] == "HTTP/1.1 " or line[:9] == "HTTP/1.0 ")
-        and int.areDigits(line[9:12])
-        and line[9] != '0'
-        and (line[12] == ' ' or line[12] == '\r')
+impl withoutHeaders(headers: List[header.Header], names: List[bytes]) -> List[header.Header]:
+    return [field.clone() for field in headers if not isOneOf(field, names)]
 
-impl bodyAfter(method: bytes, status: int, lines: List[bytes]) -> bodies.Stage:
+impl headerIn(line: bytes) -> header.Header:
+    proof:
+        colonIsWithin(line)
+    colon = url.findByte(line, ':', 0)
+    proof:
+        header.nameIsText(line[:colon])
+    return header.Header(
+        string.fromValid(line[:colon].clone()), trim(line[colon + 1:len(line) - 1]).clone()
+    )
+
+# The first colon of a header line stands before its '\r'.
+lemma colonIsWithin(line: bytes):
+    require isHeader(line)
+    ensure url.find(line, ':', 0) < len(line) - 1
+    if url.find(line, ':', 0) >= len(line) - 1:
+        assert all(
+            not (line[i] == ':' and all('!' <= sign <= '~' and sign != ':' for sign in line[:i]))
+            for i in range(1, len(line))
+        ):
+            if line[i] == ':':
+                findStops(line, ':', 0, i)
+
+lemma findStops(text: bytes, wanted: int, i: int, place: int):
+    require 0 <= i <= place < len(text) and text[place] == wanted
+    ensure url.find(text, wanted, i) <= place
+    decreases place - i
+    pass
+
+impl bodyAfter(method: bytes, status: int, lines: List[view bytes]) -> bodies.Stage:
     if method == "HEAD" or hasNoBody(status):
         return bodies.Over
     codings = values(lines, "transfer-encoding")
@@ -112,529 +156,169 @@ impl bodyAfter(method: bytes, status: int, lines: List[bytes]) -> bodies.Stage:
     lengths = values(lines, "content-length")
     if len(lengths) == 0:
         return bodies.Endless
-    mut same = true
-    for i, x in lengths:
-        invariant same == all(int.areDigits(v) and v == lengths[0] for v in lengths[:i])
-        if not (int.areDigits(x) and x == lengths[0]):
-            same = false
-    if same:
-        return bodies.sized(int.fromDigits(lengths[0]))
-    return bodies.Wrong
+    if not all(int.areDigits(length) and length == lengths[0] for length in lengths):
+        return bodies.Wrong
+    return bodies.sized(int.fromDigits(lengths[0]))
 
-impl headerIn(line: bytes) -> header.Header:
-    proof:
-        headerColon(line)
-    at = url.findByte(line, ':', 0)
-    proof:
-        header.nameIsText(line[:at])
-    return header.Header(string.fromValid(line[:at].clone()), trim(line[at + 1:len(line) - 1]).clone())
+pub impl decodeReplyStart(method: bytes, received: bytes) -> ReplyStart:
+    decreases len(received)
+    head = headEnd(received, len(received) if len(received) < replyLimit else replyLimit)
+    if head is None:
+        return Unfinished if len(received) < replyLimit else NoReply
+    end = head.value
+    lines = received[:end - 3].split('\n')
+    if not isStatus(lines[0]) or not all(isHeader(line) for line in lines[1:]):
+        return NoReply
+    status = int.fromDigits(lines[0][9:12])
+    if status < 200 and status != 101:
+        later = decodeReplyStart(method, received[end:])
+        return movedBy(end, later)
+    body = bodyAfter(method, status, lines[1:])
+    if body is bodies.Wrong:
+        return NoReply
+    options = values(lines[1:], "connection")
+    isReusable = lines[0][:9] == "HTTP/1.1 "
+        and status != 101
+        and body is not bodies.Endless
+        and not any(option.isSameIgnoringAsciiCase("close") for option in options)
+    return Begun(status, [headerIn(line) for line in lines[1:]], end, body, isReusable)
 
-# The first colon of a header line is before its '\r'.
-lemma headerColon(line: bytes):
-    require isHeader(line)
-    ensure url.find(line, ':', 0) < len(line) - 1
-    if url.find(line, ':', 0) >= len(line) - 1:
-        assert all(
-            not (line[i] == ':' and all('!' <= c <= '~' and c != ':' for c in line[:i]))
-            for i in range(1, len(line))
-        ):
-            if line[i] == ':':
-                findStops(line, ':', 0, i)
-        assert false
-
-lemma findStops(s: bytes, c: int, j: int, i: int):
-    require 0 <= j <= i < len(s) and s[i] == c
-    ensure url.find(s, c, j) <= i
-    decreases i - j
-    pass
-
-pub impl decodeReply(method: bytes, s: bytes, ended: bool) -> Read:
-    start = decodeReplyStart(method, s)
+impl movedBy(length: int, move start: ReplyStart) -> ReplyStart:
     match move start:
-        case Begun(status, headers, next, body, _):
-            mut b = bodies.body(body.clone())
-            mut out: bytes = []
-            _ = b.feed(s[next:], mut out)
-            proof:
-                assert b.stage == bodies.after(body, s[next:])
-                assert out == bodies.given(body, s[next:])
-            if isAtOver(b) or (ended and isAtEndless(b)):
-                return Whole(Reply(status, headers, out))
-            if ended or isAtWrong(b):
-                return Malformed
-            return Partial
+        case Begun(status, headers, bodyStart, body, isReusable):
+            return Begun(status, headers, bodyStart + length, body, isReusable)
         case Unfinished:
-            return Malformed if ended else Partial
+            return Unfinished
+        case NoReply:
+            return NoReply
+
+pub impl decodeReply(method: bytes, received: bytes, hasEnded: bool) -> DecodedReply:
+    match move decodeReplyStart(method, received):
+        case Begun(status, headers, bodyStart, stage, _):
+            mut decoder = bodies.body(stage)
+            mut body: bytes = []
+            _ = decoder.feed(received[bodyStart:], mut body)
+            if decoder.isOver() or hasEnded and decoder.isEndless():
+                return Whole(Reply(status, headers, body))
+            return Malformed if hasEnded or decoder.isWrong() else Partial
+        case Unfinished:
+            return Malformed if hasEnded else Partial
         case NoReply:
             return Malformed
 
-fn isAtOver(b: bodies.Body) -> bool:
-    ensure result == (b.stage is bodies.Over)
-    other = bodies.body(bodies.Over)
-    proof:
-        bodyEq(b)
-        if b == other:
-            bodyStage(b, bodies.Over)
-    return b == other
-
-fn isAtEndless(b: bodies.Body) -> bool:
-    ensure result == (b.stage is bodies.Endless)
-    other = bodies.body(bodies.Endless)
-    proof:
-        bodyEq(b)
-        if b == other:
-            bodyStage(b, bodies.Endless)
-    return b == other
-
-fn isAtWrong(b: bodies.Body) -> bool:
-    ensure result == (b.stage is bodies.Wrong)
-    other = bodies.body(bodies.Wrong)
-    proof:
-        bodyEq(b)
-        if b == other:
-            bodyStage(b, bodies.Wrong)
-    return b == other
-
-proof callsAreSound(e: ClientRequest, cookies: bytes):
-    assert e.to.isValid()
-        and (e.to.scheme == "http" or e.to.scheme == "https")
-        and header.isName(e.method)
-        and all(isAllowedHeader(h) for h in e.headers)
-    name = e.to.host.bytes
-    path = e.to.path.bytes
-    query = e.to.query.bytes
-    assert url.isClean(name) and len(name) > 0
-    assert url.isClean(path) and len(path) > 0
-    assert url.isClean(query)
-    mut host = name
-    if e.to.port is Some:
-        assert 0 <= e.to.port.value < 65536
-        digitsClean(e.to.port.value)
-        assert e.to.port.value.decimal() == e.to.port.value.digits()
-        cleanJoined(":", e.to.port.value.digits())
-        cleanJoined(name, ":" + e.to.port.value.digits())
-        host = name + ":" + e.to.port.value.digits()
-        assert host == name + (":" + e.to.port.value.decimal())
-    assert len(host) > 0 and url.isClean(host)
-    mut target = path
-    if query != "":
-        cleanJoined("?", query)
-        cleanJoined(path, "?" + query)
-        target = path + "?" + query
-    assert len(target) > 0 and url.isClean(target)
-    assert target == path + ("?" + query if query != "" else "")
-    assert host == name + (":" + e.to.port.value.decimal() if e.to.port is Some else "")
-    assert all(isAllowedHeader(h) for h in e.headers)
-    if cookies != "":
-        assert header.isName("Cookie") and header.isText(cookies)
-        assert not "Cookie".bytes.isSameIgnoringAsciiCase("host")
-            and not "Cookie".bytes.isSameIgnoringAsciiCase("connection")
-        assert not "Cookie".bytes.isSameIgnoringAsciiCase("content-length")
-            and not "Cookie".bytes.isSameIgnoringAsciiCase("transfer-encoding")
-        assert isAllowedHeader(header.Header("Cookie", cookies))
-        freeAppended(e.headers, header.Header("Cookie", cookies))
-        assert all(isAllowedHeader(h) for h in e.headers + [header.Header("Cookie", cookies)])
-    assert e.toCall(cookies).isValid()
-
-lemma digitsClean(n: int):
-    require 0 <= n
-    ensure url.isClean(n.digits())
-    decreases n
-    pass
-
-lemma cleanJoined(a: bytes, b: bytes):
-    ensure url.isClean(a) and url.isClean(b) implies url.isClean(a + b)
-    pass
-
-lemma freeAppended(hs: List[header.Header], h: header.Header):
-    require all(isAllowedHeader(x) for x in hs) and isAllowedHeader(h)
-    ensure all(isAllowedHeader(x) for x in hs + [h])
-    pass
-
-pub impl isTrusted(a: url.Url, b: url.Url) -> bool:
-    return a.host == b.host and a.port == b.port and (a.scheme == b.scheme or b.scheme == "https")
-
-proof nextIsReady(e: ClientRequest, r: Reply, then: ClientRequest):
-    assert e.to.isValid()
-        and (e.to.scheme == "http" or e.to.scheme == "https")
-        and header.isName(e.method)
-        and all(isAllowedHeader(h) for h in e.headers)
-    if not (301 <= r.status <= 303 or r.status == 307 or r.status == 308):
-        assert e.followReply(r) == None
-        assert false
-    match header.get(r.headers, "location"):
-        case None:
-            assert e.followReply(r) == None
-            assert false
-        case Some(loc):
-            match e.to.resolve(loc):
-                case None:
-                    assert e.followReply(r) == None
-                    assert false
-                case Some(to):
-                    if to.scheme == "http" or to.scheme == "https":
-                        url.resolvedIsSound(e.to, loc, to)
-                        headers = [
-                            h
-                            for h in e.headers
-                            if isTrusted(e.to, to)
-                                or not isOneOf(
-                                    h, ["authorization", "cookie", "proxy-authorization"]
-                                )
-                        ]
-                        trustedFree(e.headers, e.to, to, len(e.headers))
-                        assert e.headers[:len(e.headers)] == e.headers
-                        assert all(isAllowedHeader(h) for h in headers)
-                        if r.status >= 307 or e.method == "GET" or e.method == "HEAD":
-                            assert e.followReply(r) == Some(ClientRequest(to, e.method, headers, e.body))
-                            assert then == ClientRequest(to, e.method, headers, e.body)
-                            assert ClientRequest(to, e.method, headers, e.body).isValid()
-                            assert then.isValid()
-                        else:
-                            assert header.isName("GET")
-                            second = [
-                                h
-                                for h in headers
-                                if not isOneOf(
-                                    h,
-                                    [
-                                        "content-type",
-                                        "content-encoding",
-                                        "content-language",
-                                        "content-location"
-                                    ]
-                                )
-                            ]
-                            otherFree(headers, len(headers))
-                            assert headers[:len(headers)] == headers
-                            assert all(isAllowedHeader(h) for h in second)
-                            assert e.followReply(r) == Some(ClientRequest(to, "GET", second, ""))
-                            assert then == ClientRequest(to, "GET", second, "")
-                            assert ClientRequest(to, "GET", second, "").isValid()
-                            assert then.isValid()
-                    else:
-                        assert e.followReply(r) == None
-                        assert false
-
-# What is left of free headers is free.
-lemma trustedFree(hs: List[header.Header], a: url.Url, b: url.Url, n: int):
-    require all(isAllowedHeader(h) for h in hs) and 0 <= n <= len(hs)
-    ensure all(
-        isAllowedHeader(h)
-        for h in [
-            h
-            for h in hs[:n]
-            if isTrusted(a, b) or not isOneOf(h, ["authorization", "cookie", "proxy-authorization"])
-        ]
-    )
-    decreases n
-    if n > 0:
-        trustedFree(hs, a, b, n - 1)
-        assert hs[:n] == hs[:n - 1] + [hs[n - 1]]
-        assert isAllowedHeader(hs[n - 1])
-        kept = [
-            h
-            for h in hs[:n - 1]
-            if isTrusted(a, b) or not isOneOf(h, ["authorization", "cookie", "proxy-authorization"])
-        ]
-        if isTrusted(a, b)
-                or not isOneOf(hs[n - 1], ["authorization", "cookie", "proxy-authorization"]):
-            freeAppended(kept, hs[n - 1])
-
-lemma otherFree(hs: List[header.Header], n: int):
-    require all(isAllowedHeader(h) for h in hs) and 0 <= n <= len(hs)
-    ensure all(
-        isAllowedHeader(h)
-        for h in [
-            h
-            for h in hs[:n]
-            if not isOneOf(
-                h, ["content-type", "content-encoding", "content-language", "content-location"]
-            )
-        ]
-    )
-    decreases n
-    if n > 0:
-        otherFree(hs, n - 1)
-        assert hs[:n] == hs[:n - 1] + [hs[n - 1]]
-        assert isAllowedHeader(hs[n - 1])
-        kept = [
-            h
-            for h in hs[:n - 1]
-            if not isOneOf(
-                h, ["content-type", "content-encoding", "content-language", "content-location"]
-            )
-        ]
-        if not isOneOf(
-            hs[n - 1], ["content-type", "content-encoding", "content-language", "content-location"]
-        ):
-            freeAppended(kept, hs[n - 1])
-
-impl isOneOf(h: header.Header, names: List[bytes]) -> bool:
-    mut found = false
-    for i, x in names:
-        invariant found == any(h.name.bytes.isSameIgnoringAsciiCase(names[j]) for j in range(i))
-        if h.name.bytes.isSameIgnoringAsciiCase(x):
-            found = true
-    return found
-
-pub impl newClientRequest(method: string, address: bytes, kind: string, body: bytes) -> Option[ClientRequest]:
+pub impl newClientRequest(
+    method: string, address: bytes, contentType: string, body: bytes
+) -> Option[ClientRequest]:
     to = try url.parse(address)
     if to.scheme != "http" and to.scheme != "https":
         return None
-    mut hs: List[header.Header] = []
-    if kind != "":
-        hs.push(header.Header("Content-Type", kind.clone()))
-    return Some(ClientRequest(to, method.clone(), hs, body.clone()))
+    mut headers: List[header.Header] = []
+    if contentType != "":
+        headers.push(header.Header("Content-Type", contentType.clone()))
+    return Some(ClientRequest(to, method.clone(), headers, body.clone()))
 
-proof errandIsReady(method: string, address: bytes, kind: string, body: bytes, e: ClientRequest):
-    match url.parse(address):
+proof fieldsAreRequest(call: Call):
+    header.nameIsText(call.method)
+    decimalIsText(len(call.body))
+    lowerIsSendable(call.headers)
+    first = [
+        header.Header(":method", call.method),
+        header.Header(":scheme", "https"),
+        header.Header(":authority", call.host),
+        header.Header(":path", call.target)
+    ]
+    length = [header.Header("content-length", len(call.body).decimal())] if call.hasLength() else []
+    rest = length + lowerFields(call.headers)
+    assert header.isText(":method") and header.isText(":scheme") and header.isText(":authority")
+    assert header.isText(":path") and header.isText("https") and header.isName("content-length")
+    assert all(header.isText(field.value) for field in first)
+    joinsSendable(length, lowerFields(call.headers))
+    fields = call.toHeaders("https")
+    assert fields == first + rest and fields[4:] == rest
+    joinsTexts(first, rest)
+    assert all(header.isText(field.value) for field in fields)
+    assert all(header.isName(field.name) for field in fields[4:])
+    assert header.isName(call.method) and call.target.bytes != "" and url.isClean(call.target)
+
+lemma decimalIsText(n: int):
+    require n >= 0
+    ensure header.isText(n.decimal()) and url.isClean(n.decimal())
+    digitsAreClean(n)
+
+lemma digitsAreClean(n: int):
+    require n >= 0
+    ensure header.isText(n.digits()) and url.isClean(n.digits())
+    decreases n
+    pass
+
+lemma lowerIsSendable(headers: List[header.Header]):
+    require all(isAllowedHeader(field) for field in headers)
+    ensure areSendable(lowerFields(headers))
+    decreases len(headers)
+    if len(headers) > 0:
+        before = headers[:len(headers) - 1]
+        last = headers[len(headers) - 1]
+        assert headers == before + [last]
+        lowerIsSendable(before)
+        lowerName(last.name)
+
+# Whether headers can go over HTTP/2.
+fn areSendable(headers: List[header.Header]) -> bool:
+    return all(header.isName(field.name) and header.isText(field.value) for field in headers)
+
+lemma lowerName(name: bytes):
+    require header.isName(name)
+    ensure header.isName(name.toLowerAscii())
+    assert all(
+        '!' <= bytes.lowerAscii(sign) <= '~' and bytes.lowerAscii(sign) != ':' for sign in name
+    )
+
+lemma joinsSendable(first: List[header.Header], second: List[header.Header]):
+    require areSendable(first) and areSendable(second)
+    ensure areSendable(first + second)
+
+lemma joinsTexts(first: List[header.Header], second: List[header.Header]):
+    require all(header.isText(field.value) for field in first)
+        and all(header.isText(field.value) for field in second)
+    ensure all(header.isText(field.value) for field in first + second)
+
+proof callIsValid(request: ClientRequest, cookies: bytes):
+    if request.url.port is Some:
+        decimalIsText(request.url.port.value)
+    call = request.toCall(cookies)
+    assert url.isClean(call.host) and url.isClean(call.target)
+    assert header.isName("Cookie")
+    assert cookies == "" or isAllowedHeader(header.Header("Cookie", cookies))
+
+proof nextIsValid(request: ClientRequest, reply: Reply, next: ClientRequest):
+    match request.url.resolve(header.get(reply.headers, "location").value):
+        case Some(address):
+            url.resolvedIsSound(request.url, header.get(reply.headers, "location").value, address)
+            remainAllowed(request.headers, secretHeaders)
+            remainAllowed(request.headers, bodyHeaders)
+            remainAllowed(withoutHeaders(request.headers, secretHeaders), bodyHeaders)
+            assert header.isName("GET")
+            assert next.url == address and next.url.isValid()
+            assert all(isAllowedHeader(field) for field in next.headers)
         case None:
-            assert newClientRequest(method, address, kind, body) == None
-            assert false
+            pass
+
+lemma remainAllowed(headers: List[header.Header], names: List[bytes]):
+    require all(isAllowedHeader(field) for field in headers)
+    ensure all(isAllowedHeader(field) for field in withoutHeaders(headers, names))
+    decreases len(headers)
+    if len(headers) > 0:
+        before = headers[:len(headers) - 1]
+        assert headers == before + [headers[len(headers) - 1]]
+        remainAllowed(before, names)
+
+proof clientRequestIsValid(
+    method: string, address: bytes, contentType: string, body: bytes, request: ClientRequest
+):
+    match url.parse(address):
         case Some(to):
-            if to.scheme == "http" or to.scheme == "https":
-                url.partsAreClean(address, to)
-                if kind != "":
-                    assert header.isName("Content-Type") and header.isText(kind)
-                    assert not "Content-Type".bytes.isSameIgnoringAsciiCase("host")
-                        and not "Content-Type".bytes.isSameIgnoringAsciiCase("connection")
-                    assert not "Content-Type".bytes.isSameIgnoringAsciiCase("content-length")
-                    assert not "Content-Type".bytes.isSameIgnoringAsciiCase("transfer-encoding")
-                    assert isAllowedHeader(header.Header("Content-Type", kind))
-                    assert all(isAllowedHeader(h) for h in [header.Header("Content-Type", kind)])
-                    assert newClientRequest(method, address, kind, body)
-                        == Some(ClientRequest(to, method, [header.Header("Content-Type", kind)], body))
-                    assert e == ClientRequest(to, method, [header.Header("Content-Type", kind)], body)
-                    assert e.isValid()
-                else:
-                    empty: List[header.Header] = []
-                    assert all(isAllowedHeader(h) for h in empty)
-                    assert newClientRequest(method, address, kind, body)
-                        == Some(ClientRequest(to, method, empty, body))
-                    assert e == ClientRequest(to, method, empty, body)
-                    assert e.isValid()
-            else:
-                assert newClientRequest(method, address, kind, body) == None
-                assert false
-
-impl Call:
-    pub impl isValid(self) -> bool:
-        if not header.isName(self.method)
-                or self.host == ""
-                or not isCleanText(self.host)
-                or self.target == ""
-                or not isCleanText(self.target):
-            return false
-        for i, field in self.headers:
-            invariant all(isAllowedHeader(h) for h in self.headers[:i])
-            if not isAllowedHeader(field):
-                return false
-        return true
-
-    pub impl encode(self, keep: bool) -> bytes:
-        mut out: bytes = []
-        out.append(self.method)
-        out.push(' ')
-        out.append(self.target)
-        out.append(" HTTP/1.1\r\nHost: ")
-        out.append(self.host)
-        out.append("\r\n")
-        if not keep:
-            out.append("Connection: close\r\n")
-        for i, field in self.headers:
-            invariant out
-                == self.method.bytes
-                    + " "
-                    + self.target.bytes
-                    + " HTTP/1.1\r\nHost: "
-                    + self.host.bytes
-                    + "\r\n"
-                    + ("" if keep else "Connection: close\r\n")
-                    + headerLines(self.headers, i)
-            out.append(field.name)
-            out.append(": ")
-            out.append(field.value)
-            out.append("\r\n")
-            assert out
-                == self.method.bytes
-                    + " "
-                    + self.target.bytes
-                    + " HTTP/1.1\r\nHost: "
-                    + self.host.bytes
-                    + "\r\n"
-                    + ("" if keep else "Connection: close\r\n")
-                    + headerLines(self.headers, i + 1)
-        if self.body != "" or self.method == "POST" or self.method == "PUT" or self.method == "PATCH":
-            out.append("Content-Length: ")
-            int.appendTo(mut out, len(self.body))
-            out.append("\r\n")
-        out.append("\r\n")
-        out.append(self.body)
-        return out
-
-    pub impl toHeaders(self, scheme: string) -> List[header.Header]:
-        first = [
-            header.Header(":method", self.method.bytes.clone()),
-            header.Header(":scheme", scheme.bytes.clone()),
-            header.Header(":authority", self.host.bytes.clone()),
-            header.Header(":path", self.target.bytes.clone())
-        ]
-        mut size: List[header.Header] = []
-        if self.body != "" or self.method == "POST" or self.method == "PUT" or self.method == "PATCH":
-            size = [header.Header("content-length", len(self.body).decimal())]
-        mut rest: List[header.Header] = []
-        for i, field in self.headers:
-            invariant rest == [
-                header.Header(h.name.toLowerAscii(), h.value)
-                for h in self.headers[:i]
-                if not isAboutConnection(h.name)
-            ]
-            if not isAboutConnection(field.name):
-                rest.push(header.Header(field.name.toLowerAscii(), field.value.clone()))
-        assert rest == [
-            header.Header(h.name.toLowerAscii(), h.value)
-            for h in self.headers
-            if not isAboutConnection(h.name)
-        ]
-        mut out: List[header.Header] = []
-        out.append(first)
-        out.append(size)
-        out.append(rest)
-        return out
-
-    pub impl through(self, proxy: url.Url) -> Call:
-        mut target: string = "http://"
-        target.append(self.host)
-        target.append(self.target)
-        mut hs: List[header.Header] = []
-        hs.append(self.headers)
-        hs.append(authority(proxy.user))
-        assert target == "http://" + self.host + self.target
-        assert hs == self.headers + authority(proxy.user)
-        made = Call(self.method.clone(), self.host.clone(), target.clone(), hs.clone(), self.body.clone())
-        proof:
-            assert made == self.with(target = "http://" + self.host + self.target, headers = self.headers + authority(proxy.user))
-        return made
-
-impl ClientRequest:
-    pub impl isValid(self) -> bool:
-        if self.to.host == ""
-                or not isCleanText(self.to.host)
-                or self.to.path == ""
-                or not isCleanText(self.to.path)
-                or not isCleanText(self.to.query):
-            return false
-        if self.to.port is Some:
-            if not 0 <= self.to.port.value < 65536:
-                return false
-        if self.to.scheme != "http" and self.to.scheme != "https":
-            return false
-        if not header.isName(self.method):
-            return false
-        for i, field in self.headers:
-            invariant all(isAllowedHeader(h) for h in self.headers[:i])
-            if not isAllowedHeader(field):
-                return false
-        return true
-
-    pub impl toCall(self, cookies: bytes) -> Call:
-        mut host = self.to.host.clone()
-        if self.to.port is Some:
-            host.append(f":{self.to.port.value}")
-        mut target = self.to.path.clone()
-        if self.to.query != "":
-            target.append(f"?{self.to.query}")
-        mut hs: List[header.Header] = []
-        for i, field in self.headers:
-            invariant hs == [header.Header(h.name, h.value) for h in self.headers[:i]]
-            hs.push(header.Header(field.name.clone(), field.value.clone()))
-        if cookies != "":
-            hs.push(header.Header("Cookie", cookies.clone()))
-        return Call(self.method.clone(), host, target, hs, self.body.clone())
-
-    pub impl followReply(self, r: Reply) -> Option[ClientRequest]:
-        if not (301 <= r.status <= 303 or r.status == 307 or r.status == 308):
-            return None
-        loc = try header.get(r.headers, "location")
-        to = try self.to.resolve(loc)
-        if to.scheme != "http" and to.scheme != "https":
-            return None
-        base = self.to.clone()
-        secret: List[bytes] = ["authorization", "cookie", "proxy-authorization"]
-        mut headers: List[header.Header] = []
-        for i, field in self.headers:
-            invariant headers
-                == [
-                    h
-                    for h in self.headers[:i]
-                    if isTrusted(self.to, to)
-                        or not isOneOf(h, ["authorization", "cookie", "proxy-authorization"])
-                ]
-            assert self.headers[:i + 1] == self.headers[:i] + [self.headers[i]]
-            if isTrusted(base, to) or not isOneOf(field, secret):
-                headers.push(field.clone())
-        assert self.headers[:len(self.headers)] == self.headers
-        assert headers
-            == [
-                h
-                for h in self.headers
-                if isTrusted(self.to, to)
-                    or not isOneOf(h, ["authorization", "cookie", "proxy-authorization"])
-            ]
-        if r.status >= 307 or self.method == "GET" or self.method == "HEAD":
-            return Some(ClientRequest(to, self.method.clone(), headers, self.body.clone()))
-        entity: List[bytes] = [
-            "content-type", "content-encoding", "content-language", "content-location"
-        ]
-        mut kept: List[header.Header] = []
-        for i, x in headers:
-            invariant kept
-                == [
-                    h
-                    for h in headers[:i]
-                    if not isOneOf(
-                        h, ["content-type", "content-encoding", "content-language", "content-location"]
-                    )
-                ]
-            assert headers[:i + 1] == headers[:i] + [headers[i]]
-            if not isOneOf(x, entity):
-                kept.push(x.clone())
-        assert headers[:len(headers)] == headers
-        assert kept
-            == [
-                h
-                for h in headers
-                if not isOneOf(
-                    h, ["content-type", "content-encoding", "content-language", "content-location"]
-                )
-            ]
-        return Some(ClientRequest(to, "GET", kept, ""))
-
-impl Reply:
-    pub impl decompress(self, most: int) -> Result[Reply, errors.Problem]:
-        coding = header.get(self.headers, "content-encoding")
-        if coding is None or not coding.value.isSameIgnoringAsciiCase("gzip") or self.body == "":
-            return Ok(self.clone())
-        match gzip.decompress(self.body, most):
-            case Ok(body):
-                drop: List[bytes] = ["content-encoding", "content-length"]
-                mut hs: List[header.Header] = []
-                for i, field in self.headers:
-                    invariant hs
-                        == [
-                            h
-                            for h in self.headers[:i]
-                            if not isOneOf(h, ["content-encoding", "content-length"])
-                        ]
-                    assert self.headers[:i + 1] == self.headers[:i] + [self.headers[i]]
-                    if not isOneOf(field, drop):
-                        hs.push(field.clone())
-                assert self.headers[:len(self.headers)] == self.headers
-                assert hs
-                    == [h for h in self.headers if not isOneOf(h, ["content-encoding", "content-length"])]
-                return Ok(Reply(self.status, hs, body))
-            case Err(why):
-                if why is gzip.TooLong:
-                    return Err(errors.TooLong)
-                return Err(errors.Malformed)
+            url.partsAreClean(address, to)
+            assert header.isName("Content-Type")
+            assert contentType == "" or isAllowedHeader(header.Header("Content-Type", contentType))
+        case None:
+            pass

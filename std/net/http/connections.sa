@@ -1,0 +1,692 @@
+use std::errors
+use std::internal::h2
+use std::net
+use std::net::url
+use std::os
+use std::time
+
+const mostIdle = 8  # how many connections stay open for another call
+
+# A connection to a site, which it may reach through a proxy. http2 has the state of that
+# protocol if both sides have agreed on it. hasWaited says that it was there before the call at
+# hand, so the server may have closed it. line is what effects call the connection.
+type SiteConnection(
+    site: Site, link: Link, http2: Option[h2.Caller], hasWaited: bool, ghost line: effects.Line
+):
+    invariant isLinked(self.link, self.line)
+        and (self.http2 is Some) == (self.line.protocol == "h2")
+
+# Whether a link is the one that effects call line.
+fn isLinked(link: Link, line: effects.Line) -> bool:
+    match link:
+        case Closed:
+            return true
+        case Unsecured(stream):
+            return stream.to == line
+        case Secured(stream):
+            return stream.to == line
+
+# None has never been open, or is not any more.
+type Link = Closed | Unsecured(stream: net.Connection) | Secured(stream: net.SecureConnection)
+
+impl SiteConnection:
+    fn none() -> SiteConnection:
+        ensure not result.isOpen() and result.line == effects.plain("")
+        return SiteConnection(Site("", "", 0), Closed, None, false, effects.plain(""))
+
+    fn isOpen(self) -> bool:
+        return self.link is not Closed
+
+    fn isHttp2(self) -> bool:
+        return self.http2 is Some
+
+    # Whether a call can begin now, as far as this side knows.
+    fn isUsable(self) -> bool:
+        return self.http2 is Some implies self.http2.value.ready
+
+    # The same for code, which has to ask the state of HTTP/2.
+    fn canTakeCall(self) -> bool:
+        ensure result == self.isUsable()
+        match self.http2:
+            case Some(caller):
+                return caller.isReady()
+            case None:
+                return true
+
+    # Whether it goes to its site itself, as every one does without a proxy.
+    fn isDirect(self) -> bool:
+        return isTo(self.line, self.site)
+
+    fn isSame(self, other: SiteConnection) -> bool:
+        return self.site == other.site
+            and self.line == other.line
+            and self.isHttp2() == other.isHttp2()
+            and self.hasWaited == other.hasWaited
+
+    # Whether this is what became of a connection by these effects, which asked for nothing
+    # but over HTTP/2.
+    fn isAfter(self, before: SiteConnection, done: List[effects.Effect]) -> bool:
+        return self.isSame(before)
+            and done.isOn(self.line)
+            and done.connects() == 0
+            and callsIn(done) == []
+            and (before.isOpen() or done == [] and not self.isOpen())
+
+    # Lets it wait for another call.
+    fn wait(mut self):
+        ensure self == old(self).with(hasWaited = true) and effects == []
+        self.hasWaited = true
+
+    fn close(mut self):
+        ensure not self.isOpen()
+            and self.isSame(old(self))
+            and self.http2 == old(self).http2
+            and effects == []
+        self.link = Closed
+
+    # Adds what comes next to into, at most so many bytes, and gives how much came. After a
+    # failure, and at the end, where it gives 0, the connection is closed.
+    fn read(
+        mut self, timeout: time.Duration, mut into: bytes, most: int
+    ) -> Result[int, errors.Problem]:
+        require 0 < most
+        ensure into[:len(old(into))] == old(into) and (result is Ok or result.why.isPossible())
+        ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
+        ensure result is Err or 0 <= result.value <= most
+        ensure self.isSame(old(self)) and self.http2 == old(self).http2
+        ensure self.isOpen() == (result is Ok and result.value > 0)
+        ensure effects == effects.heard(self.line, into[len(old(into)):], result is Err)
+            if old(self).isOpen()
+            else effects == [] and result is Err
+        match move self.link.replace(Closed):
+            case Closed:
+                return Err(errors.Closed)
+            case Unsecured(stream):
+                mut open = stream
+                open.setTimeout(timeout)
+                n = try open.read(mut into, most)
+                if n > 0:
+                    self.link = Unsecured(open)
+                return Ok(n)
+            case Secured(stream):
+                mut open = stream
+                open.setTimeout(timeout)
+                n = try open.read(mut into, most)
+                if n > 0:
+                    self.link = Secured(open)
+                return Ok(n)
+
+    # Writes all of data. After a failure the connection is closed.
+    fn write(mut self, timeout: time.Duration, data: bytes) -> Result[Void, errors.Problem]:
+        ensure result is Ok or result.why.isPossible()
+        ensure self.isSame(old(self))
+            and self.http2 == old(self).http2
+            and self.isOpen() == (result is Ok)
+        ensure effects == effects.said(self.line, data, result is Err)
+            if old(self).isOpen()
+            else effects == [] and result is Err
+        match move self.link.replace(Closed):
+            case Closed:
+                return Err(errors.Closed)
+            case Unsecured(stream):
+                mut open = stream
+                open.setTimeout(timeout)
+                try open.write(data)
+                self.link = Unsecured(open)
+                return Ok
+            case Secured(stream):
+                mut open = stream
+                open.setTimeout(timeout)
+                try open.write(data)
+                self.link = Secured(open)
+                return Ok
+
+    # Adds what has come already, without waiting.
+    fn readAvailable(mut self, mut into: bytes):
+        ensure self.isSame(old(self))
+            and self.http2 == old(self).http2
+            and (self.isOpen() implies old(self).isOpen())
+        ensure effects.connects() == 0 and not effects.hasSent() and effects.isOn(self.line)
+        ensure effects == [] and into == old(into) and self.isOpen() == old(self).isOpen()
+            or hasFoundStale(effects)
+        ensure into == old(into) or effects.hasHeard()
+        match move self.link.replace(Closed):
+            case Closed:
+                pass
+            case Unsecured(stream):
+                stays = stream.readAvailable(mut into)
+                if stays:
+                    self.link = Unsecured(stream)
+                proof:
+                    speaksUnasked(effects)
+            case Secured(stream):
+                mut open = stream
+                stays = open.readAvailable(mut into)
+                if stays:
+                    self.link = Secured(open)
+                proof:
+                    speaksUnasked(effects)
+
+    # Begins a call and gives the number of its stream, or 0 if the server takes none at the moment.
+    fn beginHttp2(mut self, headers: List[header.Header], body: bytes, mut frames: bytes) -> int:
+        require self.isHttp2() and h2.isRequest(headers) and h2.areShort(headers)
+        ensure self.isSame(old(self)) and self.isOpen() == old(self).isOpen() and effects == []
+        ensure result > 0 if old(self).isUsable() else result == 0
+        match move self.http2.replace(None):
+            case Some(state):
+                mut caller = state
+                stream = caller.call(headers, body, true, mut frames)
+                self.http2 = Some(caller)
+                match stream:
+                    case Some(number):
+                        return number
+                    case None:
+                        return 0
+            case None:
+                return 0
+
+    # Gives what came over a connection to its side of HTTP/2, takes what that tells of a reply,
+    # and adds to answer what the protocol has to say to it.
+    fn takeFrames(mut self, received: bytes, mut reply: Http2Reply, mut answer: bytes):
+        ensure self.isSame(old(self)) and self.isOpen() == old(self).isOpen()
+        ensure reply.stream == old(reply).stream and effects == []
+        match move self.http2.replace(None):
+            case Some(state):
+                mut caller = state
+                mut events: List[h2.Event] = []
+                caller.receive(received, mut events, mut answer)
+                self.http2 = Some(caller)
+                reply.add(events)
+            case None:
+                pass
+
+    # Waits for what comes next, which reply takes if it is for that one. The result is how much
+    # came, and 0 at the end of the connection.
+    fn receiveFrames(
+        mut self, timeout: time.Duration, mut reply: Http2Reply, mut answer: bytes
+    ) -> Result[int, errors.Problem]:
+        require self.isHttp2()
+        ensure 0 <= result.value if result is Ok else result.why.isPossible()
+        ensure self.isAfter(old(self), effects) and reply.stream == old(reply).stream
+        ensure self.isOpen() == (result is Ok and result.value > 0)
+        ensure hasHeardHttp2(effects)
+            if self.isOpen()
+            else effects.hasLost() or not old(self).isOpen()
+        mut received: bytes = []
+        got = self.read(timeout, mut received, http2Piece)
+        proof:
+            aboutReading(self.line, received[0:], got is Err)
+            assert effects.isOn(self.line) and callsIn(effects) == [] and effects.connects() == 0
+        n = try got
+        if n > 0:
+            self.takeFrames(received, mut reply, mut answer)
+        assert self.isSame(old(self))
+        return Ok(n)
+
+    # Writes what HTTP/2 has to say, if there is something. After a failure the connection is
+    # closed.
+    fn writeFrames(mut self, timeout: time.Duration, frames: bytes) -> Result[Void, errors.Problem]:
+        require self.isHttp2()
+        ensure result is Ok
+            or result.why.isPossible() and (effects.hasLost() or not old(self).isOpen())
+        ensure self.isAfter(old(self), effects)
+            and self.http2 == old(self).http2
+            and not effects.hasHeard()
+        ensure self.isOpen() == (old(self).isOpen() and result is Ok)
+        if frames == "":
+            return Ok
+        proof:
+            aboutWriting(self.line, frames, false)
+            aboutWriting(self.line, frames, true)
+        wrote = self.write(timeout, frames)
+        assert effects.isOn(self.line) and callsIn(effects) == [] and effects.connects() == 0
+        return wrote
+
+    # Tells the server that n more bytes of a reply may come. False if the connection is closed.
+    fn makeRoom(mut self, timeout: time.Duration, stream: int, n: int) -> bool:
+        require 0 < n <= http2Room and self.isHttp2()
+        ensure self.isAfter(old(self), effects) and result == self.isOpen()
+        mut frames: bytes = []
+        match move self.http2.replace(None):
+            case Some(state):
+                mut caller = state
+                if caller.permits(stream, n):
+                    caller.release(stream, n, mut frames)
+                self.http2 = Some(caller)
+            case None:
+                pass
+        _ = self.writeFrames(timeout, frames)
+        return self.isOpen()
+
+    # Gives up a reply, and closes the connection if no other call can begin on it.
+    fn finishHttp2(mut self, timeout: time.Duration, reply: Http2Reply):
+        require self.isHttp2()
+        ensure self.isAfter(old(self), effects)
+        mut frames: bytes = []
+        mut isOver = false
+        match move self.http2.replace(None):
+            case Some(state):
+                mut caller = state
+                hasMore = not (reply.hasEnded or reply.isGivenUp or reply.isUntouched)
+                if hasMore and caller.permits(reply.stream, 0):
+                    caller.giveUp(reply.stream, mut frames)
+                isOver = caller.isOver()
+                self.http2 = Some(caller)
+            case None:
+                pass
+        _ = self.writeFrames(timeout, frames)
+        if isOver:
+            self.close()
+
+lemma speaksUnasked(done: List[effects.Effect]):
+    require all(
+        effect is effects.Came or effect is effects.Ended or effect is effects.Failed
+        for effect in done
+    )
+    ensure done == [] or hasFoundStale(done)
+    if done != []:
+        assert done[0] is effects.Came or done[0] is effects.Ended or done[0] is effects.Failed
+
+# What the program has set of a client, as Client in spec.sa has it.
+type Settings(
+    mostRedirects: int, timeout: time.Duration, largestBody: int, proxy: Proxy, tls: net.ClientTls
+):
+    invariant 0 <= self.mostRedirects
+        and 0 <= self.largestBody < 0x1000000000000
+        and self.tls.isValid()
+
+# The connections that wait for another call, and what others are opened with.
+type Pool(settings: Settings, idle: List[SiteConnection]):
+    invariant self.isSound()
+
+impl Pool:
+    fn isSound(self) -> bool:
+        return all(connection.isOpen() for connection in self.idle)
+            and (
+                self.settings.proxy is Direct
+                    implies all(connection.isDirect() for connection in self.idle)
+            )
+
+    # Uses TLS in another way from now on, for which no connection waits.
+    fn connectWith(mut self, move tls: net.ClientTls):
+        require tls.isValid()
+        ensure self == Pool(old(self).settings.with(tls = tls), []) and effects == []
+        set = self.settings.clone()
+        self.settings = Settings(
+            set.mostRedirects, set.timeout, set.largestBody, set.proxy.clone(), tls
+        )
+        self.idle.clear()
+
+    # The sites to which a connection waits that can take a call.
+    fn sites(self) -> List[Site]:
+        return sitesOf(self.idle)
+
+    # Keeps a connection for another call. The one that has waited longest makes room.
+    fn keep(mut self, move connection: SiteConnection):
+        require connection.isOpen()
+            and (self.settings.proxy is Direct implies connection.isDirect())
+        ensure self.settings == old(self).settings and effects == []
+        ensure connection.isUsable() implies connection.site in self.sites()
+        if len(self.idle) >= mostIdle:
+            _ = removeAt(mut self.idle, 0)
+        mut waiting = connection
+        waiting.wait()
+        proof:
+            before = self.idle
+            sitesGrow(before, waiting)
+        self.idle.push(waiting)
+
+    # Takes out a connection to a site that can take a call, the newest first. The result is
+    # closed if there is none, and those that are of no use any more go.
+    fn reuse(mut self, site: Site) -> SiteConnection:
+        ensure self.settings == old(self).settings
+            and (self.settings.proxy is Direct implies areAt(site, effects))
+        ensure result.isOpen()
+            implies result.site == site
+                and result.isUsable()
+                and (self.settings.proxy is Direct implies result.isDirect())
+        ensure effects.connects() == 0
+            and (effects.hasSent() implies effects.hasHeard())
+            and callsIn(effects) == []
+        ensure site in old(self).sites() or effects == [] and not result.isOpen()
+        ensure result.isOpen() or hasFoundStale(effects) or not site in old(self).sites()
+        proof:
+            sitesHave(self.idle, site)
+        mut i = len(self.idle)
+        while i > 0:
+            invariant 0 <= i <= len(self.idle)
+                and self.settings == old(self).settings
+                and self.isSound()
+            invariant effects.connects() == 0
+                and (effects.hasSent() implies effects.hasHeard())
+                and callsIn(effects) == []
+            invariant self.settings.proxy is Direct implies areAt(site, effects)
+            invariant site in old(self).sites() or effects == []
+            invariant hasFoundStale(effects)
+                or i <= len(old(self).idle)
+                    and self.idle[:i] == old(self).idle[:i]
+                    and not hasSite(old(self).idle[i:], site)
+                    and effects == []
+            decreases i
+            i -= 1
+            proof:
+                before = effects
+                if not hasFoundStale(effects):
+                    searchesOn(old(self).idle, i, site)
+                    assert self.idle[i] == old(self).idle[i] and self.idle[:i] == old(self).idle[:i]
+            if self.idle[i].site != site:
+                continue
+            proof:
+                waiting = self.idle
+            mut connection = removeAt(mut self.idle, i)
+            proof:
+                staySound(waiting, i)
+            if connection.canTakeCall():
+                checkIdle(mut connection, self.settings.timeout)
+                proof:
+                    more = effects[len(before):]
+                    assert effects == before + more
+                    effectsJoin(before, more)
+                    sitesJoin(site, before, more)
+                    if self.settings.proxy is Direct:
+                        lineIsAt(connection.line, site, more)
+                if connection.isOpen():
+                    return connection
+        return SiteConnection.none()
+
+    # Asks a site for something. A connection that has waited is used, and another one if that
+    # turns out to be of no use.
+    fn ask(
+        mut self, mut reply: OpenReply, address: url.Url, call: Call
+    ) -> Result[Reply, errors.Problem]:
+        require address.isValid() and address.scheme in ["http", "https"] and call.isValid()
+        ensure self.settings == old(self).settings
+        ensure isDone(
+            self.settings.proxy,
+            call,
+            siteOf(address),
+            siteOf(address) in old(self).sites(),
+            effects,
+            result
+        )
+        ensure self.hasReply(reply, siteOf(address), call.method, effects, result.value)
+            if result is Ok
+            else reply.isEmpty()
+        first = self.tryOnce(mut reply, address, call, true)
+        proof:
+            before = effects
+            hasWaiting = siteOf(address) in old(self).sites()
+            if first is not Retry:
+                triesOnce(self.settings.proxy, call, siteOf(address), hasWaiting, before, first)
+        match move first:
+            case Answered(answer):
+                return Ok(answer)
+            case Failed(why):
+                return Err(why)
+            case Retry:
+                pass
+        outcome = self.tryOnce(mut reply, address, call, false)
+        proof:
+            triesTwice(
+                self.settings.proxy,
+                call,
+                siteOf(address),
+                hasWaiting,
+                before,
+                effects[len(before):],
+                outcome
+            )
+        match move outcome:
+            case Answered(answer):
+                return Ok(answer)
+            case Failed(why):
+                return Err(why)
+            case Retry:
+                return Err(errors.Closed)
+
+    # The same with one connection. Without mayReuse it is a new one.
+    fn tryOnce(
+        mut self, mut reply: OpenReply, address: url.Url, call: Call, mayReuse: bool
+    ) -> Attempt:
+        require address.isValid() and address.scheme in ["http", "https"] and call.isValid()
+        ensure self.settings == old(self).settings
+        ensure isTry(
+            self.settings.proxy,
+            call,
+            siteOf(address),
+            mayReuse,
+            siteOf(address) in old(self).sites(),
+            effects,
+            result
+        )
+        ensure self.hasReply(reply, siteOf(address), call.method, effects, result.reply)
+            if result is Answered
+            else reply.isEmpty()
+        reply = OpenReply.none()
+        connected = self.connect(address, mayReuse)
+        proof:
+            ready = effects
+            made = connected
+            hasWaiting = siteOf(address) in old(self).sites()
+        match move connected:
+            case Ok(connection):
+                reply = OpenReply.new(connection)
+            case Err(why):
+                proof:
+                    failsToConnect(
+                        self.settings.proxy, call, siteOf(address), mayReuse, hasWaiting, ready, why
+                    )
+                return Failed(why)
+        proxy = self.proxyFor(address)
+        outcome = reply.ask(self.settings.timeout, call, proxy)
+        proof:
+            called = callsIn(effects[len(ready):])
+            assert hasCalled(made.value, call, proxy is Some, called)
+            assert hasCalled(made.value, call, self.settings.proxy is not Direct, called)
+            asksOver(
+                self.settings.proxy,
+                call,
+                made.value,
+                mayReuse,
+                hasWaiting,
+                ready,
+                effects[len(ready):],
+                outcome
+            )
+            if outcome is Answered:
+                assert reply.connection.isHttp2() == made.value.isHttp2()
+                assert reply.connection.site == siteOf(address)
+                assert self.settings.proxy is Direct implies reply.connection.isDirect()
+                assert reply.isReadable()
+                if reply.connection.isHttp2():
+                    assert hasHeardHttp2(effects)
+                else:
+                    assert not reply.http2.isActive()
+                    assert reply.hasBegun(
+                        call.method, answerIn(effects[len(ready):]), outcome.reply
+                    )
+                    assert answerIn(effects) == answerIn(effects[len(ready):])
+                assert self.hasReply(reply, siteOf(address), call.method, effects, outcome.reply)
+        if outcome is not Answered:
+            reply = OpenReply.none()
+        return outcome
+
+    # Gives a connection to the site of an address that can take a call: one that has waited,
+    # if mayReuse says so and one is there that is still of use, or else a new one.
+    fn connect(
+        mut self, address: url.Url, mayReuse: bool
+    ) -> Result[SiteConnection, errors.Problem]:
+        require address.isValid() and address.scheme in ["http", "https"]
+        ensure self.settings == old(self).settings
+        ensure isConnecting(
+            self.settings.proxy,
+            siteOf(address),
+            mayReuse,
+            siteOf(address) in old(self).sites(),
+            effects,
+            result
+        )
+        site = siteOf(address)
+        if mayReuse:
+            waiting = self.reuse(site)
+            proof:
+                opensNone(effects)
+            if waiting.isOpen():
+                return Ok(waiting)
+        proof:
+            looked = effects
+            assert address.port is None or 0 <= address.port.value < 65536
+        proxy = self.proxyFor(address)
+        opened = openConnection(site, proxy, self.settings.tls, self.settings.timeout)
+        proof:
+            dialed = effects[len(looked):]
+            opensNone(looked)
+            effectsJoin(looked, dialed)
+            opensAnother(looked, dialed)
+            sitesJoin(site, looked, dialed)
+            if looked == []:
+                assert looked + dialed == dialed
+            assert opensAtMostOne(effects, mayReuse and site in old(self).sites())
+            assert self.settings.proxy is Direct
+                implies areAt(site, effects)
+                    and callsIn(effects) == []
+                    and (mayReuse or not effects.hasHeard())
+            if opened is Ok:
+                assert isReady(self.settings.proxy, site, mayReuse, effects, opened.value)
+            else:
+                assert isUnreachable(self.settings.proxy, effects, opened.why)
+        return opened
+
+    # Whether the head of a reply is there, and what comes of its body is read next.
+    fn hasReply(
+        self, reply: OpenReply, site: Site, method: bytes, done: List[effects.Effect], head: Reply
+    ) -> bool:
+        return reply.connection.isOpen()
+            and reply.isReadable()
+            and reply.connection.site == site
+            and (self.settings.proxy is Direct implies reply.connection.isDirect())
+            and (reply.http2.isActive() implies hasHeardHttp2(done))
+            and (hasHeardHttp2(done) or reply.hasBegun(method, answerIn(done), head))
+
+    # Which proxy serves an address.
+    fn proxyFor(self, address: url.Url) -> Option[url.Url]:
+        ensure self.settings.proxy is Direct implies result is None
+        match self.settings.proxy:
+            case Direct:
+                return None
+            case Environment:
+                return findProxy(
+                    variable("HTTP_PROXY"), variable("HTTPS_PROXY"), variable("NO_PROXY"), address
+                )
+            case Through(server):
+                return Some(server.clone())
+
+# The sites of the connections that can take a call.
+fn sitesOf(idle: List[SiteConnection]) -> List[Site]:
+    return [connection.site for connection in idle if connection.isUsable()]
+
+# Takes one out and leaves the others in their order.
+fn removeAt(mut idle: List[SiteConnection], i: int) -> SiteConnection:
+    require 0 <= i < len(idle)
+    ensure result == old(idle)[i]
+    ensure idle == old(idle)[:i] + old(idle)[i + 1:]
+    for j in range(i, len(idle) - 1):
+        invariant idle
+            == old(idle)[:i] + old(idle)[i + 1:j + 1] + [old(idle)[i]] + old(idle)[j + 1:]
+        idle.swap(j, j + 1)
+    return idle.pop()
+
+lemma sitesGrow(idle: List[SiteConnection], last: SiteConnection):
+    ensure sitesOf(idle + [last]) == sitesOf(idle) + ([last.site] if last.isUsable() else [])
+    ensure last.isUsable() implies last.site in sitesOf(idle + [last])
+    sites = sitesOf(idle + [last])
+    assert last.isUsable() implies sites[len(sites) - 1] == last.site
+
+lemma sitesHave(idle: List[SiteConnection], site: Site):
+    ensure (site in sitesOf(idle)) == hasSite(idle, site)
+    decreases len(idle)
+    if len(idle) > 0:
+        before = idle[:len(idle) - 1]
+        sitesHave(before, site)
+        sitesGrow(before, idle[len(idle) - 1])
+        assert idle == before + [idle[len(idle) - 1]]
+
+# Whether a connection to a site can take a call.
+fn hasSite(idle: List[SiteConnection], site: Site) -> bool:
+    return any(connection.site == site and connection.isUsable() for connection in idle)
+
+# Looking for a site from the end of the list, one connection after the other.
+lemma searchesOn(idle: List[SiteConnection], i: int, site: Site):
+    require 0 <= i < len(idle)
+    ensure hasSite(idle[i:], site)
+        == (idle[i].site == site and idle[i].isUsable() or hasSite(idle[i + 1:], site))
+    ensure hasSite(idle[i:], site) implies hasSite(idle, site)
+
+# What holds of all of them holds without one, and of that one.
+lemma staySound(idle: List[SiteConnection], i: int):
+    require 0 <= i < len(idle)
+    ensure all(connection.isOpen() for connection in idle)
+        implies idle[i].isOpen()
+            and all(connection.isOpen() for connection in idle[:i] + idle[i + 1:])
+    ensure all(connection.isDirect() for connection in idle)
+        implies idle[i].isDirect()
+            and all(connection.isDirect() for connection in idle[:i] + idle[i + 1:])
+
+# Closes a connection that has waited if it is of no use any more: the server has closed it, or
+# has said over HTTP/1.1 what nobody asked for.
+fn checkIdle(mut connection: SiteConnection, timeout: time.Duration):
+    require connection.isOpen() and connection.isUsable()
+    ensure connection.isAfter(old(connection), effects)
+        and (effects.hasSent() implies effects.hasHeard())
+    ensure (effects == [] and connection.isOpen() or hasFoundStale(effects))
+        and (connection.isOpen() implies connection.isUsable())
+    mut received: bytes = []
+    connection.readAvailable(mut received)
+    proof:
+        callsNeedSending(effects)
+    if received == "":
+        return
+    if not connection.isHttp2():
+        connection.close()
+        return
+    mut reply = Http2Reply.none()
+    mut answer: bytes = []
+    connection.takeFrames(received, mut reply, mut answer)
+    proof:
+        before = effects
+    _ = connection.writeFrames(timeout, answer)
+    proof:
+        effectsJoin(before, effects[len(before):])
+        effects.joinedOn(connection.line, before, effects[len(before):])
+    if not connection.canTakeCall():
+        connection.close()
+
+# What a variable of the environment says, or the one with its name in small letters, or "".
+fn variable(name: bytes) -> bytes:
+    match os.variable(name):
+        case Some(text):
+            return text
+        case None:
+            pass
+    match os.variable(name.toLowerAscii()):
+        case Some(text):
+            return text
+        case None:
+            return ""
+
+pub impl siteOf(address: url.Url) -> Site:
+    return Site(address.scheme.clone(), address.host.clone(), effectivePort(address))
+
+# What a connection does one after the other.
+lemma goesOn(
+    start: SiteConnection,
+    middle: SiteConnection,
+    end: SiteConnection,
+    first: List[effects.Effect],
+    second: List[effects.Effect]
+):
+    require middle.isAfter(start, first) and end.isAfter(middle, second)
+    ensure end.isAfter(start, first + second)
+    effectsJoin(first, second)
+    effects.joinedOn(end.line, first, second)
+    assert end.isSame(start)

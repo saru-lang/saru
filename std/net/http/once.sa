@@ -1,160 +1,158 @@
 use std::internal::bodies
 use std::internal::h2
-use std::net::http::cookie
 use std::net::header
+use std::net::http::cookie
 
 # What a client does that asks a server once and goes nowhere else.
 
-proof asksOnce(t: Tour, e: ClientRequest, jar: cookie.Jar, open: List[Site]):
-    trip = t.trips[0]
-    site = siteOf(e.to)
-    onlyTrip(t, e, jar, open)
-    quiet(t.before)
-    quiet(t.rest)
-    inPlace(site, trip.effects)
-    placedBoth(site, t.before, trip.effects)
-    placedBoth(site, t.before + trip.effects, t.rest)
-    noCookies(jar, e, trip.now)
-    assert isFair(Direct, trip) and isExact(trip)
-    assert isPlaced(site, effectsOf(t))
-    call = e.toCall("")
-    assert cookiesOf(trip) == "" and trip.request.toCall(cookiesOf(trip)) == call
-    effects = effectsOf(t)
-    assert asks(effects) == asks(trip.effects)
-    assert all(isAsked(d, call) for d in asks(trip.effects))
-    assert all(d == call.encode(true) for d in asks(effects))
-    assert len(asks(effects)) <= (2 if isSafeMethod(e.method) else 1)
-    assert effects.connects() <= (2 if isHeardOverH2(effects) else 1)
+proof asksOnce(history: History, request: ClientRequest, jar: cookie.Jar, openSites: List[Site]):
+    trip = history.trips[0]
+    site = siteOf(request.url)
+    hasOneTrip(history, request, jar, openSites)
+    isPlacedQuietly(site, history.before)
+    placesJoin(site, history.before + trip.effects, history.reading)
+    sendsNoCookies(jar, request, trip.askedAt)
+    call = request.toCall("")
+    assert trip.isExact() and trip.cookies() == "" and trip.call() == call
+    done = history.allEffects()
+    assert isPlaced(site, done)
+    assert all(sent == call.encode(true) for sent in callsIn(done))
+    assert done.connects() <= (2 if hasHeardHttp2(done) else 1)
 
-fn isPlaced(site: Site, did: List[effects.Effect]) -> bool:
-    return all(a.place == effects.plain(addressOf(site)) for a in did if a is effects.Connected)
-        and all(isTo(a.to, site) for a in did if a is effects.Sent and a.to.protocol != "h2")
+# What goes ahead of the only round trip and after it asks for nothing.
+lemma hasOneTrip(history: History, request: ClientRequest, jar: cookie.Jar, openSites: List[Site]):
+    require history.isSingle(request, jar, openSites)
+    ensure len(history.trips) == 1
+        and history.trips[0].request == request
+        and history.trips[0].jar == jar
+        and history.trips[0].isFair(Direct)
+    ensure history.allEffects() == history.before + history.trips[0].effects + history.reading
+    ensure callsIn(history.allEffects()) == callsIn(history.trips[0].effects)
+    ensure history.allEffects().connects() == history.trips[0].effects.connects()
+    ensure hasHeardHttp2(history.allEffects())
+        == (
+            hasHeardHttp2(history.before)
+                or hasHeardHttp2(history.trips[0].effects)
+                or hasHeardHttp2(history.reading)
+        )
+    ensure callsIn(history.trips[0].effects) == []
+        or answerIn(history.allEffects())
+            == answerIn(history.trips[0].effects) + answerIn(history.reading)
+    asked = history.trips[0].effects
+    none: List[effects.Effect] = []
+    assert history.trips[:0] == []
+    assert effectsOf(history.trips[:0]) == none and none + asked == asked
+    assert effectsOf(history.trips) == asked
+    effectsJoin(history.before, asked)
+    effectsJoin(history.before + asked, history.reading)
+    answersJoin(history.before + asked, history.reading)
+    if callsIn(asked) != []:
+        answersAnew(history.before, asked)
 
-lemma placedBoth(site: Site, a: List[effects.Effect], b: List[effects.Effect]):
-    require isPlaced(site, a) and isPlaced(site, b)
-    ensure isPlaced(site, a + b)
-
-lemma inPlace(site: Site, did: List[effects.Effect]):
-    require areAt(site, did)
-    ensure isPlaced(site, did)
-
-lemma quiet(did: List[effects.Effect]):
-    require did.connects() == 0 and asks(did) == []
-    ensure all(a is not effects.Connected and not (a is effects.Sent and a.to.protocol != "h2") for a in did)
-    decreases len(did)
-    if len(did) > 0:
-        before = did[:len(did) - 1]
-        last = did[len(did) - 1]
-        assert did == before + [last]
+lemma isPlacedQuietly(site: Site, done: List[effects.Effect]):
+    require done.connects() == 0 and callsIn(done) == []
+    ensure isPlaced(site, done)
+    decreases len(done)
+    if len(done) > 0:
+        before = done[:len(done) - 1]
+        last = done[len(done) - 1]
+        assert done == before + [last]
         effects.joined(before, [last])
         effects.connectsOne(last)
-        asksOn(before, [last])
-        asksOne(last)
-        quiet(before)
+        callsJoined(before, [last])
+        callsOf(last)
+        isPlacedQuietly(site, before)
 
-lemma noCookies(jar: cookie.Jar, e: ClientRequest, at: time.Time):
+lemma placesJoin(site: Site, first: List[effects.Effect], second: List[effects.Effect]):
+    require isPlaced(site, first) and (isPlaced(site, second) or areAt(site, second))
+    ensure isPlaced(site, first + second)
+
+lemma sendsNoCookies(jar: cookie.Jar, request: ClientRequest, at: time.Time):
     require jar.cookies == []
-    ensure jar.header(e.to, at) == ""
+    ensure jar.header(request.url, at) == ""
 
-# The tour has a single trip, and what goes ahead and after it asks for nothing.
-lemma onlyTrip(t: Tour, e: ClientRequest, jar: cookie.Jar, open: List[Site]):
-    require isOnce(t, e, jar, open)
-    ensure len(t.trips) == 1 and t.trips[0].request == e and t.trips[0].jar == jar and isFair(Direct, t.trips[0])
-    ensure effectsOf(t) == t.before + t.trips[0].effects + t.rest
-    ensure asks(effectsOf(t)) == asks(t.trips[0].effects) and effectsOf(t).connects() == t.trips[0].effects.connects()
-    ensure isHeardOverH2(effectsOf(t)) == (isHeardOverH2(t.before) or isHeardOverH2(t.trips[0].effects) or isHeardOverH2(t.rest))
-    ensure asks(t.trips[0].effects) == [] or answerIn(effectsOf(t)) == answerIn(t.trips[0].effects) + answerIn(t.rest)
-    b = t.trips[0].effects
-    none: List[effects.Effect] = []
-    assert t.trips[:0] == []
-    assert doneIn(t.trips[:0]) == none and none + b == b
-    assert doneIn(t.trips) == b
-    effects.joined(t.before, b)
-    effects.joined(t.before + b, t.rest)
-    asksOn(t.before, b)
-    asksOn(t.before + b, t.rest)
-    staysHeard(t.before, b)
-    staysHeard(t.before + b, t.rest)
-    answersJoin(t.before + b, t.rest)
-    if asks(b) != []:
-        answersAnew(t.before, b)
+# Whether connections were opened to a site only, and calls without HTTP/2 went there.
+fn isPlaced(site: Site, done: List[effects.Effect]) -> bool:
+    return all(
+        effect.place == effects.plain(site.address())
+        for effect in done
+        if effect is effects.Connected
+    )
+        and all(
+            isTo(effect.to, site)
+            for effect in done
+            if effect is effects.Sent and effect.to.protocol != "h2"
+        )
+
+proof hearsReply(client: Client, request: ClientRequest, jar: cookie.Jar, openSites: List[Site]):
+    history = client.history
+    trip = history.trips[0]
+    hasOneTrip(history, request, jar, openSites)
+    start = trip.start()
+    head = answerIn(trip.effects)
+    whole = head + answerIn(history.reading)
+    assert lastOf(history.trips) == trip and trip.isExact() and callsIn(trip.effects) != []
+    assert trip.hasHead(trip.reply.value) and start is Begun
+    startStays(request.method, head, answerIn(history.reading))
+    assert answerIn(history.allEffects()) == whole
+        and decodeReplyStart(request.method, whole) == start
+    assert whole[start.bodyStart:] == history.received()
+    assert history.hasBody(client.bodyRead) and history.isWhole()
+    assert isComplete(start.body, history.received(), isEnded(history.reading))
+    last = bodies.after(start.body, history.received())
+    assert last is bodies.Over or last is bodies.Endless and isEnded(history.allEffects())
+    assert decodeReply(request.method, whole, isEnded(history.allEffects()))
+        == Whole(Reply(start.status, start.headers, bodies.given(start.body, history.received())))
 
 # What comes later does not change the head of a reply.
-lemma startStays(method: bytes, s: bytes, more: bytes):
-    require decodeReplyStart(method, s) is Begun
-    ensure decodeReplyStart(method, s + more) == decodeReplyStart(method, s)
-    decreases len(s)
-    whole = s + more
-    n = len(s) if len(s) < replyLimit else replyLimit
-    m = len(whole) if len(whole) < replyLimit else replyLimit
-    sameHead(s, more, n)
-    headStays(whole, n, m)
-    end = headEnd(s, n).value
-    assert headEnd(whole, m) == Some(end)
-    assert whole[:end - 3] == s[:end - 3]
-    assert whole[end:] == s[end:] + more
-    lines = s[:end - 3].split('\n')
-    status = int.fromDigits(lines[0][9:12])
+lemma startStays(method: bytes, received: bytes, more: bytes):
+    require decodeReplyStart(method, received) is Begun
+    ensure decodeReplyStart(method, received + more) == decodeReplyStart(method, received)
+    decreases len(received)
+    whole = received + more
+    n = len(received) if len(received) < replyLimit else replyLimit
+    most = len(whole) if len(whole) < replyLimit else replyLimit
+    sameHead(received, more, n)
+    headStays(whole, n, most)
+    end = headEnd(received, n).value
+    assert headEnd(whole, most) == Some(end)
+    assert whole[:end - 3] == received[:end - 3]
+    assert whole[end:] == received[end:] + more
+    status = int.fromDigits(received[:end - 3].split('\n')[0][9:12])
     if status < 200 and status != 101:
-        startStays(method, s[end:], more)
+        startStays(method, received[end:], more)
 
-lemma sameHead(s: bytes, more: bytes, n: int):
-    require 0 <= n <= len(s)
-    ensure headEnd(s + more, n) == headEnd(s, n)
+lemma sameHead(received: bytes, more: bytes, n: int):
+    require 0 <= n <= len(received)
+    ensure headEnd(received + more, n) == headEnd(received, n)
     decreases n
     pass
 
-proof hearsReply(c: Client, e: ClientRequest, jar: cookie.Jar, open: List[Site]):
-    t = c.tour
-    trip = t.trips[0]
-    onlyTrip(t, e, jar, open)
-    start = decodeReplyStart(e.method, answerIn(trip.effects))
-    assert isExact(trip) and asks(trip.effects) != []
-    assert isHead(trip, trip.reply.value) and start is Begun
-    startStays(e.method, answerIn(trip.effects), answerIn(t.rest))
-    head = answerIn(trip.effects)
-    whole = head + answerIn(t.rest)
-    assert answerIn(effectsOf(t)) == whole
-    assert whole[start.next:] == head[start.next:] + answerIn(t.rest)
-    assert isAllOf(t, c.given) and isWhole(t)
-    came = whole[start.next:]
-    assert c.given == bodies.given(start.body, came) and isComplete(start.body, came, isEnded(t.rest))
-    if isEnded(t.rest):
-        endsAs(t.before + trip.effects, t.rest)
-        assert isEnded(effectsOf(t))
-    assert decodeReplyStart(e.method, whole) == start
-    r = trip.reply.value
-    assert start.status == r.status and start.headers == r.headers
-    assert decodeReply(e.method, whole, isEnded(effectsOf(t))) == Whole(Reply(start.status, start.headers, bodies.given(start.body, came)))
-
-proof failsForReason(c: Client, e: ClientRequest, jar: cookie.Jar, open: List[Site], most: int):
-    t = c.tour
-    trip = t.trips[0]
-    onlyTrip(t, e, jar, open)
-    noCookies(jar, e, trip.now)
-    if asks(trip.effects) != []:
+proof failsForReason(
+    client: Client, request: ClientRequest, jar: cookie.Jar, openSites: List[Site], largestBody: int
+):
+    history = client.history
+    trip = history.trips[0]
+    hasOneTrip(history, request, jar, openSites)
+    sendsNoCookies(jar, request, trip.askedAt)
+    assert lastOf(history.trips) == trip
+    if callsIn(trip.effects) != []:
         head = answerIn(trip.effects)
-        start = decodeReplyStart(e.method, head)
-        assert answerIn(effectsOf(t)) == head + answerIn(t.rest)
-        if trip.reply is Err and t.rest == []:
-            assert answerIn(t.rest) == "" and head + "" == head
-            assert isExcused(Direct, trip, trip.reply.why)
-            assert header.isText("")
-            assert answerIn(effectsOf(t)) == head
-            assert cookiesOf(trip) == ""
-            assert isUnfit(Direct, trip, trip.reply.why) implies not h2.areShort(e.toCall("").toHeaders("https"))
-            assert isUnfit(Direct, trip, trip.reply.why) or start is not Begun
-            assert start is Begun or not decodeReply(e.method, head, false) is Whole
+        start = trip.start()
+        whole = head + answerIn(history.reading)
+        assert answerIn(history.allEffects()) == whole
+        if trip.reply is Err:
+            assert whole == head and trip.hasCause(Direct, trip.reply.why) and header.isText("")
+            assert trip.isUnsendable(Direct, trip.reply.why) or start is not Begun
+            assert start is Begun or not decodeReply(request.method, head, false) is Whole
         else:
-            assert isHead(trip, trip.reply.value) and start is Begun
-            startStays(e.method, head, answerIn(t.rest))
-            whole = head + answerIn(t.rest)
-            assert whole[start.next:] == head[start.next:] + answerIn(t.rest)
-            came = whole[start.next:]
-            assert decodeReplyStart(e.method, whole) == start
-            if bodies.after(start.body, came) is bodies.Over:
-                assert isWhole(t)
-                assert bodies.given(start.body, came)[:len(c.given)] == c.given
-                assert len(bodies.given(start.body, came)) >= len(c.given)
+            assert trip.hasHead(trip.reply.value) and start is Begun
+            startStays(request.method, head, answerIn(history.reading))
+            assert decodeReplyStart(request.method, whole) == start
+                and whole[start.bodyStart:] == history.received()
+            if bodies.after(start.body, history.received()) is bodies.Over:
+                assert history.isWhole()
+                assert bodies.given(start.body, history.received())[:len(client.bodyRead)]
+                    == client.bodyRead
             else:
-                assert not decodeReply(e.method, whole, false) is Whole
+                assert not decodeReply(request.method, whole, false) is Whole

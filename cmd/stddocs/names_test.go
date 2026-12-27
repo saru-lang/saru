@@ -204,5 +204,11 @@ var elsewhere = map[string]bool{
 	"Moment.format(time.rfc3339)": true,
 	"parse(s, time.rfc3339)":      true,
 	"Key.raw":                     true, // a field that only promises read
+	"Client.mostRedirects":        true, // the same, and so are those below
+	"Client.timeout":              true,
+	"Client.largestBody":          true,
+	"Client.tls":                  true,
+	"Client.history":              true,
+	"Client.bodyRead":             true,
 	"Varint.size":                 true, // a field of a case
 }
