@@ -8,35 +8,6 @@ pub impl digit(n: int) -> u8:
         return '0' + n
     return 'a' + n - 10
 
-pub impl value(c: int) -> Option[int]:
-    if '0' <= c and c <= '9':
-        return Some(c - '0')
-    if 'a' <= c and c <= 'f':
-        return Some(c - 'a' + 10)
-    if 'A' <= c and c <= 'F':
-        return Some(c - 'A' + 10)
-    return None
-
-pub impl number(s: bytes, n: int) -> int:
-    ensure 0 <= result < bits.two(4 * n)
-    mut x = 0
-    for i in range(n):
-        invariant i <= n and x == number(s, i) and 0 <= x < bits.two(4 * i)
-        proof:
-            bits.twoAdds(4 * i, 4)
-        x = 16 * x + value(s[i]).value
-    return x
-
-fn hexCheck(text: bytes) -> bool:
-    ensure result == isHex(text)
-    if len(text) % 2 != 0:
-        return false
-    for i, c in text:
-        invariant all(value(text[k]) is Some for k in range(i))
-        if value(c) is None:
-            return false
-    return true
-
 pub impl encode(data: bytes) -> string:
     mut out: bytes = []
     out.reserve(2 * len(data) + 4)
@@ -48,7 +19,8 @@ pub impl encode(data: bytes) -> string:
         proof:
             digitTable(b // 16)
             digitTable(b % 16)
-            assert encodeFirst(data, i + 1) == encodeFirst(data, i) + [digit(b // 16), digit(b % 16)]
+            assert encodeFirst(data, i + 1)
+                == encodeFirst(data, i) + [digit(b // 16), digit(b % 16)]
         out.append([hi, lo])
         proof:
             assert out == encodeFirst(data, i) + [hi, lo]
@@ -57,6 +29,47 @@ pub impl encode(data: bytes) -> string:
         hexIsText(out)
     return string.fromValid(out)
 
+proof encodesEach(data: bytes, i: int):
+    encodeFirstDigit(data, len(data), i)
+
+lemma encodeFirstDigit(data: bytes, n: int, k: int):
+    require 0 <= k < n <= len(data)
+    ensure encodeFirst(data, n)[2 * k] == digit(data[k] // 16)
+    ensure encodeFirst(data, n)[2 * k + 1] == digit(data[k] % 16)
+    decreases n
+    if k == n - 1:
+        encodeFirstLen(data, n - 1)
+    else:
+        encodeFirstDigit(data, n - 1, k)
+        encodeFirstLen(data, n - 1)
+
+lemma encodeFirstLen(data: bytes, n: int):
+    require 0 <= n <= len(data)
+    ensure len(encodeFirst(data, n)) == 2 * n
+    decreases n
+    pass
+
+lemma digitTable(n: int):
+    require 0 <= n and n < 16
+    ensure hexDigits[n] == digit(n)
+    assert all(hexDigits[k] == digit(k) for k in range(16))
+
+lemma encodeFirstHex(data: bytes, n: int):
+    require 0 <= n <= len(data)
+    require all(0 <= b < 256 for b in data)
+    ensure all(value(c) is Some for c in encodeFirst(data, n))
+    decreases n
+    if n > 0:
+        encodeFirstHex(data, n - 1)
+        b = data[n - 1]
+        valueDigit(b // 16)
+        valueDigit(b % 16)
+
+lemma valueDigit(n: int):
+    require 0 <= n < 16
+    ensure value(digit(n)) == Some(n)
+    pass
+
 lemma hexIsText(s: bytes):
     require all(value(c) is Some for c in s)
     ensure string.isText(s)
@@ -64,48 +77,28 @@ lemma hexIsText(s: bytes):
         assert value(s[k]) is Some
     string.asciiIsText(s)
 
-lemma digitTable(n: int):
-    require 0 <= n and n < 16
-    ensure hexDigits[n] == digit(n)
-    assert all(hexDigits[k] == digit(k) for k in range(16))
+pub impl value(c: int) -> Option[int]:
+    if '0' <= c and c <= '9':
+        return Some(c - '0')
+    if 'a' <= c and c <= 'f':
+        return Some(c - 'a' + 10)
+    if 'A' <= c and c <= 'F':
+        return Some(c - 'A' + 10)
+    return None
 
-lemma unhexValue(c: int):
-    require 0 <= c and c < 256
-    ensure (unhex[c] == 0xff) == (value(c) is None)
-    ensure value(c) is Some and value(c).value == unhex[c] and 0 <= unhex[c] and unhex[c] < 16
-        or value(c) is None and unhex[c] == 0xff
-    assert all(
-        (unhex[k] == 0xff) == (value(k) is None)
-            and (
-                value(k) is Some and value(k).value == unhex[k] and 0 <= unhex[k] and unhex[k] < 16
-                    or value(k) is None and unhex[k] == 0xff
-            )
-        for k in range(256)
-    )
+proof encodesPlainly(data: bytes):
+    encodeFirstLen(data, len(data))
+    encodeFirstHex(data, len(data))
 
-lemma setPrefix(xs: bytes, i: int, v: int):
-    require 0 <= i and i < len(xs)
-    ensure set(xs, i, v)[:i + 1] == xs[:i] + [v]
-    pass
-
-lemma appendSame(a: bytes, x: bytes, y: bytes):
-    require x == y
-    ensure a + x == a + y
-    pass
-
-lemma allValueAt(xs: bytes, i: int):
-    require 0 <= i and i < len(xs)
-    require all(value(c) is Some for c in xs)
-    ensure value(xs[i]) is Some
-    pass
-
-lemma notAllBad(xs: bytes, i: int):
-    require 0 <= i and i < len(xs)
-    require value(xs[i]) is None
-    ensure not all(value(c) is Some for c in xs)
-    if all(value(c) is Some for c in xs):
-        allValueAt(xs, i)
-        assert 0 == 1
+pub impl number(s: bytes, n: int) -> int:
+    ensure 0 <= result < bits.two(4 * n)
+    mut x = 0
+    for i in range(n):
+        invariant i <= n and x == number(s, i) and 0 <= x < bits.two(4 * i)
+        proof:
+            bits.twoAdds(4 * i, 4)
+        x = 16 * x + value(s[i]).value
+    return x
 
 pub impl decode(text: bytes) -> Option[bytes]:
     if len(text) % 2 != 0:
@@ -153,7 +146,8 @@ pub impl decode(text: bytes) -> Option[bytes]:
             assert (i + 1) - 1 == i
             assert 2 * (i + 1) - 2 == 2 * i and 2 * (i + 1) - 1 == 2 * i + 1
             assert decodeFirst(text, i + 1)
-                == decodeFirst(text, i) + [value(text[2 * i]).value * 16 + value(text[2 * i + 1]).value]
+                == decodeFirst(text, i)
+                    + [value(text[2 * i]).value * 16 + value(text[2 * i + 1]).value]
             assert [value(text[2 * i]).value * 16 + value(text[2 * i + 1]).value] == [hi * 16 + lo]
             appendSame(
                 decodeFirst(text, i),
@@ -178,127 +172,12 @@ pub impl decode(text: bytes) -> Option[bytes]:
         assert out == decodeFirst(text, len(text) // 2)
     return Some(out)
 
-fn putDigits(mut out: bytes, x: int, n: int):
-    require 0 <= x and 0 <= n <= 8
-    ensure out == old(out) + digits(x, n)
-    decreases n
-    if n > 0:
-        putDigits(mut out, x // 16, n - 1)
-        out.push(digit(x % 16))
-
-fn putRow(mut out: bytes, data: bytes, at: int):
-    require 0 <= at < len(data)
-    ensure out == old(out) + row(data, at)
-    putDigits(mut out, at, 8)
-    out.append("  ")
-    proof:
-        head = out
-    for n in range(16):
-        invariant out == head + cells(data, at, n)
-        i = at + n
-        if i < len(data):
-            putDigits(mut out, data[i], 2)
-            out.push(' ')
-        else:
-            out.append("   ")
-        if n == 7 or n == 15:
-            out.push(' ')
-        proof:
-            assert (n + 1) % 8 == 0 and (n == 7 or n == 15) or (n + 1) % 8 != 0 and n != 7 and n != 15
-    out.push('|')
-    proof:
-        mid = out
-    mut end = len(data)
-    if at + 16 < end:
-        end = at + 16
-    proof:
-        assert data[at:at + 16] == data[at:end]
-    for k in range(at, end):
-        invariant out == mid + [c if ' ' <= c <= '~' else '.' for c in data[at:k]]
-        c = data[k]
-        out.push(c if ' ' <= c and c <= '~' else '.')
-        proof:
-            assert data[at:k + 1] == data[at:k] + [data[k]]
-    out.append("|\n")
-
-pub impl dump(data: bytes) -> string:
-    lines = (len(data) + 15) // 16
-    mut out: bytes = []
-    out.reserve(79 * lines)
-    for i in range(lines):
-        invariant out == rows(data, i)
-        putRow(mut out, data, 16 * i)
-    proof:
-        rowsAreAscii(data, lines)
-        string.asciiIsText(out)
-    return string.fromValid(out)
-
-fn isAscii(s: bytes) -> bool:
-    return all(0 <= c < 0x80 for c in s)
-
-lemma digitsAreAscii(x: int, n: int):
-    require 0 <= x
-    ensure isAscii(digits(x, n))
-    decreases n
-    pass
-
-lemma cellsAreAscii(data: bytes, at: int, n: int):
-    require 0 <= at and all(0 <= b < 256 for b in data)
-    ensure isAscii(cells(data, at, n))
-    decreases n
-    if n > 0:
-        cellsAreAscii(data, at, n - 1)
-        if at + n - 1 < len(data):
-            digitsAreAscii(data[at + n - 1], 2)
-
-lemma rowsAreAscii(data: bytes, n: int):
-    require all(0 <= b < 256 for b in data)
-    ensure isAscii(rows(data, n))
-    decreases n
-    if n > 0:
-        rowsAreAscii(data, n - 1)
-        at = 16 * (n - 1)
-        digitsAreAscii(at, 8)
-        cellsAreAscii(data, at, 16)
-        part = data[at:at + 16]
-        shown: bytes = [c if ' ' <= c <= '~' else '.' for c in part]
-        assert all(0 <= shown[k] < 0x80 for k in range(len(shown))):
-            assert shown[k] == (part[k] if ' ' <= part[k] <= '~' else '.')
-        assert isAscii(digits(at, 8) + "  " + cells(data, at, 16) + "|")
-        assert isAscii(row(data, at))
-
-lemma valueDigit(n: int):
-    require 0 <= n < 16
-    ensure value(digit(n)) == Some(n)
-    pass
-
-lemma encodeFirstLen(data: bytes, n: int):
-    require 0 <= n <= len(data)
-    ensure len(encodeFirst(data, n)) == 2 * n
-    decreases n
-    pass
-
-lemma encodeFirstHex(data: bytes, n: int):
-    require 0 <= n <= len(data)
-    require all(0 <= b < 256 for b in data)
-    ensure all(value(c) is Some for c in encodeFirst(data, n))
-    decreases n
-    if n > 0:
-        encodeFirstHex(data, n - 1)
-        b = data[n - 1]
-        valueDigit(b // 16)
-        valueDigit(b % 16)
-
-lemma encodeFirstDigit(data: bytes, n: int, k: int):
-    require 0 <= k < n <= len(data)
-    ensure encodeFirst(data, n)[2 * k] == digit(data[k] // 16)
-    ensure encodeFirst(data, n)[2 * k + 1] == digit(data[k] % 16)
-    decreases n
-    if k == n - 1:
-        encodeFirstLen(data, n - 1)
-    else:
-        encodeFirstDigit(data, n - 1, k)
-        encodeFirstLen(data, n - 1)
+proof comesBack(data: bytes):
+    encodeFirstLen(data, len(data))
+    encodeFirstHex(data, len(data))
+    assert len(encodeFirst(data, len(data))) // 2 == len(data)
+    assert isHex(encodeFirst(data, len(data)))
+    decodeFirstEncode(data, len(data), len(data))
 
 lemma decodeFirstEncode(data: bytes, n: int, m: int):
     require 0 <= m <= n <= len(data)
@@ -311,20 +190,6 @@ lemma decodeFirstEncode(data: bytes, n: int, m: int):
         b = data[m - 1]
         valueDigit(b // 16)
         valueDigit(b % 16)
-
-proof comesBack(data: bytes):
-    encodeFirstLen(data, len(data))
-    encodeFirstHex(data, len(data))
-    assert len(encodeFirst(data, len(data))) // 2 == len(data)
-    assert isHex(encodeFirst(data, len(data)))
-    decodeFirstEncode(data, len(data), len(data))
-
-proof encodesPlainly(data: bytes):
-    encodeFirstLen(data, len(data))
-    encodeFirstHex(data, len(data))
-
-proof encodesEach(data: bytes, i: int):
-    encodeFirstDigit(data, len(data), i)
 
 proof decodesEach(text: bytes, i: int):
     decodeFirstAt(text, len(text) // 2, i)
@@ -346,5 +211,143 @@ lemma decodeFirstLen(text: bytes, n: int):
     decreases n
     pass
 
+lemma allValueAt(xs: bytes, i: int):
+    require 0 <= i and i < len(xs)
+    require all(value(c) is Some for c in xs)
+    ensure value(xs[i]) is Some
+    pass
+
 proof decodesDigits(text: bytes):
     pass
+
+lemma unhexValue(c: int):
+    require 0 <= c and c < 256
+    ensure (unhex[c] == 0xff) == (value(c) is None)
+    ensure value(c) is Some and value(c).value == unhex[c] and 0 <= unhex[c] and unhex[c] < 16
+        or value(c) is None and unhex[c] == 0xff
+    assert all(
+        (unhex[k] == 0xff) == (value(k) is None)
+            and (
+                value(k) is Some and value(k).value == unhex[k] and 0 <= unhex[k] and unhex[k] < 16
+                    or value(k) is None and unhex[k] == 0xff
+            )
+        for k in range(256)
+    )
+
+lemma notAllBad(xs: bytes, i: int):
+    require 0 <= i and i < len(xs)
+    require value(xs[i]) is None
+    ensure not all(value(c) is Some for c in xs)
+    if all(value(c) is Some for c in xs):
+        allValueAt(xs, i)
+        assert 0 == 1
+
+lemma setPrefix(xs: bytes, i: int, v: int):
+    require 0 <= i and i < len(xs)
+    ensure set(xs, i, v)[:i + 1] == xs[:i] + [v]
+    pass
+
+lemma appendSame(a: bytes, x: bytes, y: bytes):
+    require x == y
+    ensure a + x == a + y
+    pass
+
+pub impl dump(data: bytes) -> string:
+    lines = (len(data) + 15) // 16
+    mut out: bytes = []
+    out.reserve(79 * lines)
+    for i in range(lines):
+        invariant out == rows(data, i)
+        putRow(mut out, data, 16 * i)
+    proof:
+        rowsAreAscii(data, lines)
+        string.asciiIsText(out)
+    return string.fromValid(out)
+
+fn putRow(mut out: bytes, data: bytes, at: int):
+    require 0 <= at < len(data)
+    ensure out == old(out) + row(data, at)
+    putDigits(mut out, at, 8)
+    out.append("  ")
+    proof:
+        head = out
+    for n in range(16):
+        invariant out == head + cells(data, at, n)
+        i = at + n
+        if i < len(data):
+            putDigits(mut out, data[i], 2)
+            out.push(' ')
+        else:
+            out.append("   ")
+        if n == 7 or n == 15:
+            out.push(' ')
+        proof:
+            assert (n + 1) % 8 == 0 and (n == 7 or n == 15)
+                or (n + 1) % 8 != 0 and n != 7 and n != 15
+    out.push('|')
+    proof:
+        mid = out
+    mut end = len(data)
+    if at + 16 < end:
+        end = at + 16
+    proof:
+        assert data[at:at + 16] == data[at:end]
+    for k in range(at, end):
+        invariant out == mid + [c if ' ' <= c <= '~' else '.' for c in data[at:k]]
+        c = data[k]
+        out.push(c if ' ' <= c and c <= '~' else '.')
+        proof:
+            assert data[at:k + 1] == data[at:k] + [data[k]]
+    out.append("|\n")
+
+fn putDigits(mut out: bytes, x: int, n: int):
+    require 0 <= x and 0 <= n <= 8
+    ensure out == old(out) + digits(x, n)
+    decreases n
+    if n > 0:
+        putDigits(mut out, x // 16, n - 1)
+        out.push(digit(x % 16))
+
+lemma rowsAreAscii(data: bytes, n: int):
+    require all(0 <= b < 256 for b in data)
+    ensure isAscii(rows(data, n))
+    decreases n
+    if n > 0:
+        rowsAreAscii(data, n - 1)
+        at = 16 * (n - 1)
+        digitsAreAscii(at, 8)
+        cellsAreAscii(data, at, 16)
+        part = data[at:at + 16]
+        shown: bytes = [c if ' ' <= c <= '~' else '.' for c in part]
+        assert all(0 <= shown[k] < 0x80 for k in range(len(shown))):
+            assert shown[k] == (part[k] if ' ' <= part[k] <= '~' else '.')
+        assert isAscii(digits(at, 8) + "  " + cells(data, at, 16) + "|")
+        assert isAscii(row(data, at))
+
+fn isAscii(s: bytes) -> bool:
+    return all(0 <= c < 0x80 for c in s)
+
+lemma digitsAreAscii(x: int, n: int):
+    require 0 <= x
+    ensure isAscii(digits(x, n))
+    decreases n
+    pass
+
+lemma cellsAreAscii(data: bytes, at: int, n: int):
+    require 0 <= at and all(0 <= b < 256 for b in data)
+    ensure isAscii(cells(data, at, n))
+    decreases n
+    if n > 0:
+        cellsAreAscii(data, at, n - 1)
+        if at + n - 1 < len(data):
+            digitsAreAscii(data[at + n - 1], 2)
+
+fn hexCheck(text: bytes) -> bool:
+    ensure result == isHex(text)
+    if len(text) % 2 != 0:
+        return false
+    for i, c in text:
+        invariant all(value(text[k]) is Some for k in range(i))
+        if value(c) is None:
+            return false
+    return true

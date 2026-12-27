@@ -8,6 +8,13 @@
 
 const whiteSpace: bytes = " \t\n\x0b\x0c\r"
 
+# What is ahead of the first by and what is after it.
+type Cut(before: bytes, after: bytes)
+
+# Several changes in one pass. Where more than one part begins, the first in
+# the list counts, and what is put in is not looked at again.
+type Change(part: bytes, new: bytes)
+
 fn isSpace(c: int) -> bool:
     return c == ' ' or 9 <= c <= 13
 
@@ -47,14 +54,6 @@ fn endsWith(s: bytes, part: bytes) -> bool:
 fn contains(s: bytes, part: bytes) -> bool:
     return any(hasAt(s, part, i) for i in range(len(s) + 1))
 
-# The first place from i on where part begins.
-fn findFrom(s: bytes, part: bytes, i: int) -> at: Option[int]:
-    decreases len(s) - i
-    ensure at is None or i <= at.value <= len(s) and hasAt(s, part, at.value)
-    if i < 0 or i + len(part) > len(s):
-        return None
-    return Some(i) if hasAt(s, part, i) else findFrom(s, part, i + 1)
-
 opaque fn find(s: bytes, part: bytes) -> Option[int]:
     return findFrom(s, part, 0)
 
@@ -65,6 +64,22 @@ pub law findIsFirst(s: bytes, part: bytes) for find:
 pub law findAt(s: bytes, part: bytes):
     ensure find(s, part) is None or hasAt(s, part, find(s, part).value)
 
+# The first place from i on where part begins.
+fn findFrom(s: bytes, part: bytes, i: int) -> at: Option[int]:
+    decreases len(s) - i
+    ensure at is None or i <= at.value <= len(s) and hasAt(s, part, at.value)
+    if i < 0 or i + len(part) > len(s):
+        return None
+    return Some(i) if hasAt(s, part, i) else findFrom(s, part, i + 1)
+
+fn findLast(s: bytes, part: bytes) -> Option[int]:
+    return findLastTo(s, part, len(s) - len(part))
+
+pub law findLastIsLast(s: bytes, by: int):
+    ensure findLast(s, [by]) is Some or not by in s
+    ensure findLast(s, [by]) is None
+        or all(s[k] != by for k in range(findLast(s, [by]).value + 1, len(s)))
+
 # The last place up to i where part begins.
 fn findLastTo(s: bytes, part: bytes, i: int) -> at: Option[int]:
     decreases i
@@ -73,8 +88,12 @@ fn findLastTo(s: bytes, part: bytes, i: int) -> at: Option[int]:
         return None
     return Some(i) if hasAt(s, part, i) else findLastTo(s, part, i - 1)
 
-fn findLast(s: bytes, part: bytes) -> Option[int]:
-    return findLastTo(s, part, len(s) - len(part))
+fn findAny(s: bytes, these: bytes) -> Option[int]:
+    return anyFrom(s, these, 0)
+
+pub law findAnyIsFirst(s: bytes, these: bytes, k: int):
+    require 0 <= k < len(s) and s[k] in these and all(not s[j] in these for j in range(k))
+    ensure findAny(s, these) == Some(k)
 
 # The first place of any of the bytes in these.
 fn anyFrom(s: bytes, these: bytes, i: int) -> at: Option[int]:
@@ -84,16 +103,16 @@ fn anyFrom(s: bytes, these: bytes, i: int) -> at: Option[int]:
         return None
     return Some(i) if s[i] in these else anyFrom(s, these, i + 1)
 
-fn findAny(s: bytes, these: bytes) -> Option[int]:
-    return anyFrom(s, these, 0)
-
-pub law findAnyIsFirst(s: bytes, these: bytes, k: int):
-    require 0 <= k < len(s) and s[k] in these and all(not s[j] in these for j in range(k))
-    ensure findAny(s, these) == Some(k)
-
 # The last place of any of the bytes in these.
 opaque fn findLastAny(s: bytes, these: bytes) -> Option[int]:
     return lastAny(s, these, len(s))
+
+pub law findLastAnyFinds(s: bytes, these: bytes) for findLastAny:
+    ensure findLastAny(s, these) is Some or all(not c in these for c in s)
+    ensure findLastAny(s, these) is None
+        or 0 <= findLastAny(s, these).value < len(s) and s[findLastAny(s, these).value] in these
+    ensure findLastAny(s, these) is None
+        or all(not s[k] in these for k in range(findLastAny(s, these).value + 1, len(s)))
 
 fn lastAny(s: bytes, these: bytes, n: int) -> at: Option[int]:
     decreases n
@@ -102,6 +121,11 @@ fn lastAny(s: bytes, these: bytes, n: int) -> at: Option[int]:
         return None
     return Some(n - 1) if s[n - 1] in these else lastAny(s, these, n - 1)
 
+fn countOf(s: bytes, part: bytes) -> n: int:
+    require len(part) > 0
+    ensure 0 <= n <= len(s)
+    return countFrom(s, part, 0)
+
 # How often part is in s, where one ends before the next begins.
 fn countFrom(s: bytes, part: bytes, i: int) -> n: int:
     decreases len(s) - i
@@ -109,11 +133,6 @@ fn countFrom(s: bytes, part: bytes, i: int) -> n: int:
     if i < 0 or i >= len(s) or part == "":
         return 0
     return 1 + countFrom(s, part, i + len(part)) if hasAt(s, part, i) else countFrom(s, part, i + 1)
-
-fn countOf(s: bytes, part: bytes) -> n: int:
-    require len(part) > 0
-    ensure 0 <= n <= len(s)
-    return countFrom(s, part, 0)
 
 # Splitting and joining
 
@@ -127,6 +146,9 @@ pub fn splitFirst(s: bytes, by: int, n: int) -> List[bytes]:
     last = len(before) - 1
     return set(before, last, before[last] + [s[n - 1]])
 
+pub law somePart(s: bytes, by: int, n: int):
+    ensure len(splitFirst(s, by, n)) >= 1
+
 opaque fn split(s: bytes, by: bytes) -> parts: List[bytes]:
     require len(by) > 0
     ensure len(parts) >= 1
@@ -139,18 +161,20 @@ pub law splitTakesOutBy(s: bytes, by: bytes):
 pub law splitByOne(s: bytes, by: bytes) for split:
     ensure len(by) == 1 implies split(s, by) == splitFirst(s, by[0], len(s))
 
+pub law splitAt(s: bytes, by: int, end: int):
+    require 0 <= end <= len(s) and all(s[k] != by for k in range(end))
+    require end == len(s) or s[end] == by
+    ensure split(s, [by]) == [s[:end]] + (split(s[end + 1:], [by]) if end < len(s) else [])
+
+# A part goes on at least as far as nothing in it ends it.
+pub law partGoesOn(s: bytes, by: int, n: int):
+    require 0 <= n < len(s) and all(s[k] != by for k in range(n + 1))
+    ensure len(split(s, [by])) >= 1 and len(split(s, [by])[0]) > n and split(s, [by])[0][n] == s[n]
+
 fn splitAfter(s: bytes, by: bytes) -> List[bytes]:
     require len(by) > 0
     parts = split(s, by)
     return [parts[i] + (by if i < len(parts) - 1 else "") for i in range(len(parts))]
-
-fn joinFirst(parts: List[bytes], by: bytes, n: int) -> bytes:
-    decreases n
-    if n <= 0:
-        return ""
-    if n == 1:
-        return parts[0]
-    return joinFirst(parts, by, n - 1) + by + parts[n - 1]
 
 # The parts with by between each two of them.
 fn join(parts: List[bytes], by: bytes) -> bytes:
@@ -163,6 +187,14 @@ pub law splitComesBack(s: bytes, by: bytes):
 pub law splitAfterComesBack(s: bytes, by: bytes):
     require len(by) > 0
     ensure join(splitAfter(s, by), "") == s
+
+fn joinFirst(parts: List[bytes], by: bytes, n: int) -> bytes:
+    decreases n
+    if n <= 0:
+        return ""
+    if n == 1:
+        return parts[0]
+    return joinFirst(parts, by, n - 1) + by + parts[n - 1]
 
 # The words of s, which have white space between them. No word is empty.
 pub fn wordsFirst(s: bytes, n: int) -> List[bytes]:
@@ -209,9 +241,6 @@ pub fn linesFirst(s: bytes, n: int) -> List[bytes]:
 
 fn linesWithEnds(s: bytes) -> List[bytes]:
     return linesFirst(s, len(s))
-
-# What is ahead of the first by and what is after it.
-type Cut(before: bytes, after: bytes)
 
 fn cut(s: bytes, by: bytes) -> Option[Cut]:
     at = try find(s, by)
@@ -341,18 +370,8 @@ fn replaceAtMostFrom(s: bytes, part: bytes, new: bytes, n: int, i: int) -> bytes
         return new + replaceAtMostFrom(s, part, new, n - 1, i + len(part))
     return [s[i]] + replaceAtMostFrom(s, part, new, n, i + 1)
 
-# Several changes in one pass. Where more than one part begins, the first in
-# the list counts, and what is put in is not looked at again.
-type Change(part: bytes, new: bytes)
-
-fn fitting(s: bytes, i: int, changes: List[Change], k: int) -> at: Option[int]:
-    decreases len(changes) - k
-    ensure at is None or k <= at.value < len(changes) and changes[at.value].part != "" and hasAt(s, changes[at.value].part, i)
-    if k < 0 or k >= len(changes):
-        return None
-    if changes[k].part != "" and hasAt(s, changes[k].part, i):
-        return Some(k)
-    return fitting(s, i, changes, k + 1)
+fn replaceEach(s: bytes, changes: List[Change]) -> bytes:
+    return changed(s, changes, 0)
 
 fn changed(s: bytes, changes: List[Change], i: int) -> bytes:
     decreases len(s) - i
@@ -364,8 +383,17 @@ fn changed(s: bytes, changes: List[Change], i: int) -> bytes:
         case None:
             return [s[i]] + changed(s, changes, i + 1)
 
-fn replaceEach(s: bytes, changes: List[Change]) -> bytes:
-    return changed(s, changes, 0)
+fn fitting(s: bytes, i: int, changes: List[Change], k: int) -> at: Option[int]:
+    decreases len(changes) - k
+    ensure at is None
+        or k <= at.value < len(changes)
+            and changes[at.value].part != ""
+            and hasAt(s, changes[at.value].part, i)
+    if k < 0 or k >= len(changes):
+        return None
+    if changes[k].part != "" and hasAt(s, changes[k].part, i):
+        return Some(k)
+    return fitting(s, i, changes, k + 1)
 
 # Where the first part of split(s, by) ends. The rest follows after that byte,
 # so that a loop can go through the parts without a list of them.
@@ -373,25 +401,3 @@ fn partEnd(s: bytes, by: int) -> int:
     require 0 <= by < 256
     ensure 0 <= result <= len(s) and (result == len(s) or s[result] == by)
     ensure split(s, [by]) == [s[:result]] + (split(s[result + 1:], [by]) if result < len(s) else [])
-
-pub law splitAt(s: bytes, by: int, end: int):
-    require 0 <= end <= len(s) and all(s[k] != by for k in range(end))
-    require end == len(s) or s[end] == by
-    ensure split(s, [by]) == [s[:end]] + (split(s[end + 1:], [by]) if end < len(s) else [])
-
-pub law somePart(s: bytes, by: int, n: int):
-    ensure len(splitFirst(s, by, n)) >= 1
-
-# A part goes on at least as far as nothing in it ends it.
-pub law partGoesOn(s: bytes, by: int, n: int):
-    require 0 <= n < len(s) and all(s[k] != by for k in range(n + 1))
-    ensure len(split(s, [by])) >= 1 and len(split(s, [by])[0]) > n and split(s, [by])[0][n] == s[n]
-
-pub law findLastAnyFinds(s: bytes, these: bytes) for findLastAny:
-    ensure findLastAny(s, these) is Some or all(not c in these for c in s)
-    ensure findLastAny(s, these) is None or 0 <= findLastAny(s, these).value < len(s) and s[findLastAny(s, these).value] in these
-    ensure findLastAny(s, these) is None or all(not s[k] in these for k in range(findLastAny(s, these).value + 1, len(s)))
-
-pub law findLastIsLast(s: bytes, by: int):
-    ensure findLast(s, [by]) is Some or not by in s
-    ensure findLast(s, [by]) is None or all(s[k] != by for k in range(findLast(s, [by]).value + 1, len(s)))

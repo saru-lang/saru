@@ -15,899 +15,20 @@ fn whole(data: bytes, block: int, mark: int, n: int) -> bytes:
     absorbed(mut l, data, 0, count, block, data, 0)
     return ended(mut l, data[count * block:], block, mark, n, data)
 
-# The end of a hash: l is the state after the whole blocks of data, and left the
-# bytes after them.
-fn ended(mut l: view List[u64], left: view bytes, block: int, mark: int, n: int, ghost data: bytes) -> bytes:
-    require block == 72 or block == 104 or block == 136 or block == 144 or block == 168
-    require (mark == 0x06 or mark == 0x1f) and n >= 0
-    require len(l) == 25 and l == taken(data, block, len(data) // block)
-        and left == data[len(data) // block * block:]
-    ensure result == sponge(data, block, mark, n) and len(result) == n
-    closed(mut l, left, block, mark, data)
-    proof:
-        p = filled(data, block, mark)
-        assert sponge(data, block, mark, n)
-            == given(taken(p, block, len(p) // block), block, n // block + 1)[:n]
-    return squeezed(mut l, block, n)
-
-# The state after all blocks of data and its padding: l is the one after the
-# whole blocks, and left the bytes after them.
-fn closed(mut l: view List[u64], left: view bytes, block: int, mark: int, ghost data: bytes):
-    require block == 72 or block == 104 or block == 136 or block == 144 or block == 168
-    require mark == 0x06 or mark == 0x1f
-    require len(l) == 25 and l == taken(data, block, len(data) // block)
-        and left == data[len(data) // block * block:]
-    ensure len(l) == 25
-    ensure l == taken(filled(data, block, mark), block, len(filled(data, block, mark)) // block)
-    proof:
-        p = filled(data, block, mark)
-        whole = len(data) // block
-        filledLen(data, block, mark)
-        filledTailSlice(data, block, mark)
-        assert p[:block * whole] == data[:block * whole]
-        takenSame(data, p, block, whole)
-        assert p[block * whole:block * (whole + 1)] == filled(left, block, mark)
-        bits.divided(len(p), block, whole + 1, 0)
-        beforeL = l
-    xorTail(mut l, left, block, mark)
-    proof:
-        assert all(
-            l[j] == beforeL[j]
-                ^ (binary.readLittle(filled(left, block, mark), 8 * j, 8) if 8 * j < block else 0)
-            for j in range(25)
-        )
-        assert all(
-            l[j] == beforeL[j]
-                ^ (binary.readLittle(p, block * whole + 8 * j, 8) if 8 * j < block else 0)
-            for j in range(25)
-        ):
-            if 8 * j < block:
-                assert p[block * whole + 8 * j:block * whole + 8 * j + 8]
-                    == filled(left, block, mark)[8 * j:8 * j + 8]
-                littleSlice(p, block * whole + 8 * j, 8)
-                littleSame(
-                    p[block * whole + 8 * j:block * whole + 8 * j + 8],
-                    filled(left, block, mark)[8 * j:8 * j + 8],
-                    8
-                )
-                assert binary.readLittle(p, block * whole + 8 * j, 8)
-                    == binary.readLittle(filled(left, block, mark), 8 * j, 8)
-            else:
-                assert binary.readLittle(p, block * whole + 8 * j, 8)
-                    == binary.readLittle(filled(left, block, mark), 8 * j, 8) or true
-        assert l
-            == [
-                taken(p, block, whole)[j]
-                    ^ (binary.readLittle(p, block * whole + 8 * j, 8) if 8 * j < block else 0)
-                for j in range(25)
-            ] or l == [
-                taken(p, block, whole)[j]
-                    ^ (binary.readLittle(p, block * whole + 8 * j, 8) if 8 * j < block else 0)
-                for j in range(25)
-            ]
-        assert beforeL == taken(p, block, whole)
-        listEq25(
-            l,
-            [
-                taken(p, block, whole)[j]
-                    ^ (binary.readLittle(p, block * whole + 8 * j, 8) if 8 * j < block else 0)
-                for j in range(25)
-            ]
-        )
-        takenNext(p, block, whole)
-        beforeX = l
-    turn24(mut l)
-    proof:
-        assert l == rounds(beforeX, 24)
-        assert l == taken(p, block, whole + 1)
-
-lemma prefixLittle(a: bytes, b: bytes, at: int, n: int):
-    require 0 <= at and 0 <= n and n <= 8 and at + n <= len(a)
-    ensure binary.readLittle(a + b, at, n) == binary.readLittle(a, at, n)
-    decreases n
-    pass
-
-lemma littleSplit(s: bytes, at: int, n: int, m: int):
-    require 0 <= at and 0 <= n and n <= 8 and 0 <= m and m <= 8 and at + n + m <= len(s)
-    ensure binary.readLittle(s, at, n + m)
-        == binary.readLittle(s, at, n) + bits.two(8 * n) * binary.readLittle(s, at + n, m)
-    decreases n
-    if n == 0:
-        assert binary.readLittle(s, at, 0) == 0
-        assert bits.two(0) == 1
-        assert binary.readLittle(s, at, m) == 0 + 1 * binary.readLittle(s, at, m)
-    else:
-        binary.littleFront(s, at, n + m)
-        binary.littleFront(s, at, n)
-        littleSplit(s, at + 1, n - 1, m)
-        bits.twoAdds(8, 8 * (n - 1))
-        assert bits.two(8 * n) == 256 * bits.two(8 * (n - 1))
-        assert binary.readLittle(s, at, n + m)
-            == s[at] + 256 * binary.readLittle(s, at + 1, n + m - 1)
-        assert binary.readLittle(s, at, n) == s[at] + 256 * binary.readLittle(s, at + 1, n - 1)
-
-lemma littleZeros(z: bytes, at: int, n: int):
-    require 0 <= at and 0 <= n and n <= 8 and at + n <= len(z)
-    require all(z[at + i] == 0 for i in range(n))
-    ensure binary.readLittle(z, at, n) == 0
-    decreases n
-    pass
-
-lemma xorZeroAny(x: int):
-    ensure (x ^ 0) == x
-    decreases (x if x >= 0 else -x)
-    pass
-
-lemma mulBoth(a: int, b: int, c: int):
-    require a == b
-    ensure a * c == b * c
-    pass
-
-lemma mulComm(a: int, b: int):
-    ensure a * b == b * a
-    pass
-
-lemma markHigh(mark: int):
-    require mark == 0x06 or mark == 0x1f
-    ensure (mark ^ 0x80) == mark + 0x80
-    if mark == 0x06:
-        assert (mark ^ 0x80) == mark + 0x80
-    else:
-        assert mark == 0x1f
-        assert (mark ^ 0x80) == mark + 0x80
-
-lemma mulDist(a: int, b: int, c: int):
-    ensure a * (b + c) == a * b + a * c
-    pass
-
-lemma addBoth(a: int, b: int, c: int):
-    require a == b
-    ensure a + c == b + c
-    pass
-
-lemma modBoth(a: int, b: int):
-    require a == b
-    ensure a % wordRange == b % wordRange
-    pass
-
-lemma mulNonneg(a: int, b: int):
-    require 0 <= a and 0 <= b
-    ensure 0 <= a * b
-    pass
-
-lemma allBytesAppend(a: bytes, b: bytes):
-    require all(0 <= x < 256 for x in a) and all(0 <= x < 256 for x in b)
-    ensure all(0 <= x < 256 for x in a + b)
-    decreases len(b)
-    pass
-
-lemma littleFits(s: view bytes, at: int, n: int):
-    require 0 <= at and 0 <= n and n <= 7 and at + n <= len(s)
-    require all(0 <= b < 256 for b in s)
-    ensure 0 <= binary.readLittle(s, at, n) and binary.readLittle(s, at, n) < bits.two(8 * n)
-    decreases n
-    if n == 0:
-        assert binary.readLittle(s, at, 0) == 0
-        assert bits.two(0) == 1
-    else:
-        littleFits(s, at, n - 1)
-        assert at + n - 1 < len(s)
-        assert 0 <= s[at + n - 1] and s[at + n - 1] < 256
-        assert binary.readLittle(s, at, n)
-            == binary.readLittle(s, at, n - 1) + s[at + n - 1] * bits.two(8 * (n - 1))
-        assert bits.two(8 * (n - 1)) >= 1
-        assert binary.readLittle(s, at, n) < 256 * bits.two(8 * (n - 1))
-        bits.twoAdds(8 * (n - 1), 8)
-        assert bits.two(8 * n) == 256 * bits.two(8 * (n - 1))
-
-lemma filledRange(rest: bytes, block: int, mark: int):
-    require 8 <= block <= 168
-    require mark == 0x06 or mark == 0x1f
-    require all(0 <= b < 256 for b in rest)
-    ensure all(0 <= b < 256 for b in filled(rest, block, mark))
-    free = block - len(rest) % block
-    if free == 1:
-        v = mark ^ 0x80
-        assert 0 <= v and v < 256
-        assert all(0 <= b < 256 for b in [v])
-        allBytesAppend(rest, [v])
-        assert filled(rest, block, mark) == rest + [v]
-    else:
-        s: bytes = [mark] + [0 for i in range(free - 2)] + [0x80]
-        assert 0 <= mark and mark < 256
-        assert all(0 <= b < 256 for b in s)
-        allBytesAppend(rest, s)
-        assert filled(rest, block, mark) == rest + s
-
-fn lowWord(s: view bytes, at: int, n: int) -> u64:
-    require 0 <= at and 0 <= n and n <= 7 and at + n <= len(s)
-    ensure result == binary.readLittle(s, at, n)
-    mut w: u64 = 0
-    proof:
-        assert all(0 <= b < 256 for b in s)
-        assert binary.readLittle(s, at, 0) == 0
-        assert w == binary.readLittle(s, at, 0)
-    for i in range(n):
-        invariant 0 <= i and i <= n and w == binary.readLittle(s, at, i)
-        proof:
-            assert at + i < len(s)
-            assert 0 <= s[at + i] and s[at + i] < 256
-            assert 1 << (8 * i) == bits.two(8 * i)
-            littleFits(s, at, i + 1)
-            assert w + s[at + i] * (1 << (8 * i)) == binary.readLittle(s, at, i + 1)
-            assert 0 <= w + s[at + i] * (1 << (8 * i))
-            bits.twoGrows(8 * (i + 1), 56)
-            assert bits.two(56) == 0x100000000000000
-            assert w + s[at + i] * (1 << (8 * i)) < 0x100000000000000
-            assert w + s[at + i] * (1 << (8 * i)) < wordRange
-        w = (w + s[at + i] * (1 << (8 * i))) % wordRange
-        proof:
-            assert binary.readLittle(s, at, i + 1)
-                == binary.readLittle(s, at, i) + s[at + i] * bits.two(8 * i)
-            assert w == binary.readLittle(s, at, i + 1)
-    return w
-
-fn xorTail(mut l: view List[u64], rest: view bytes, block: int, mark: int):
-    require len(l) == 25
-    require block == 72 or block == 104 or block == 136 or block == 144 or block == 168
-    require len(rest) < block
-    require mark == 0x06 or mark == 0x1f
-    ensure len(l) == 25
-    ensure all(
-        l[j] == old(l)[j]
-            ^ (binary.readLittle(filled(rest, block, mark), 8 * j, 8) if 8 * j < block else 0)
-        for j in range(25)
-    )
-    rem = len(rest)
-    q = rem // 8
-    r = rem % 8
-    W = block // 8
-    free = block - rem
-    proof:
-        assert block % 8 == 0
-        assert rem == 8 * q + r
-        assert 0 <= r and r < 8
-        assert block == 8 * W
-        assert 0 <= q and q < W
-        assert q < 25
-        assert W <= 21
-        assert free == 8 * (W - q) - r
-        assert 1 <= free
-        bits.divided(len(rest), block, 0, len(rest))
-        assert len(rest) % block == len(rest)
-        suffix: bytes = [mark ^ 0x80] if free == 1 else [mark] + [0 for i in range(free - 2)] + [0x80]
-        assert len(suffix) == free
-        assert filled(rest, block, mark) == rest + suffix
-        beforeAll = old(l)
-    xorWords(mut l, rest, 0, q)
-    proof:
-        afterWords = l
-        assert all(
-            afterWords[j] == beforeAll[j] ^ (binary.readLittle(rest, 8 * j, 8) if j < q else 0)
-            for j in range(25)
-        )
-    low = lowWord(rest, 8 * q, r)
-    proof:
-        binary.fits(rest, 8 * q, r)
-        assert 0 <= low and low < bits.two(8 * r)
-        assert 0 <= mark
-        assert 0 <= mark << (8 * r)
-    base = (low + (mark << (8 * r))) % wordRange
-    high = 0x8000000000000000
-    valQ = (base + (high if q == W - 1 else 0)) % wordRange
-    valW = 0 if q == W - 1 else high
-    proof:
-        assert low == binary.readLittle(rest, 8 * q, r)
-        assert all(0 <= b < 256 for b in rest)
-        filledRange(rest, block, mark)
-        binary.fits(filled(rest, block, mark), 8 * q, 8)
-        binary.fits(rest, 8 * q, r)
-        assert 0 <= low and low < bits.two(8 * r)
-        assert mark == 6 or mark == 31
-        assert mark << (8 * r) == mark * bits.two(8 * r)
-        assert 0 <= mark and 1 <= bits.two(8 * r)
-        mulNonneg(mark, bits.two(8 * r))
-        assert 0 <= low + mark * bits.two(8 * r)
-        prefixLittle(rest, suffix, 8 * q, r)
-        assert binary.readLittle(filled(rest, block, mark), 8 * q, r) == low
-        concatSlice(rest, suffix, 0, 8 - r)
-        assert filled(rest, block, mark)[8 * q + r:8 * q + 8] == suffix[0:8 - r]
-        littleSlice(filled(rest, block, mark), 8 * q + r, 8 - r)
-        littleSlice(suffix, 0, 8 - r)
-        littleSame(
-            filled(rest, block, mark)[8 * q + r:8 * q + 8],
-            suffix[0:8 - r],
-            8 - r
-        )
-        assert binary.readLittle(filled(rest, block, mark), 8 * q + r, 8 - r)
-            == binary.readLittle(suffix[0:8 - r], 0, 8 - r)
-        assert binary.readLittle(suffix, 0, 8 - r)
-            == binary.readLittle(suffix[0:8 - r], 0, 8 - r)
-        assert binary.readLittle(filled(rest, block, mark), 8 * q + r, 8 - r)
-            == binary.readLittle(suffix, 0, 8 - r)
-        littleSplit(filled(rest, block, mark), 8 * q, r, 8 - r)
-        assert binary.readLittle(filled(rest, block, mark), 8 * q, 8)
-            == low + bits.two(8 * r) * binary.readLittle(suffix, 0, 8 - r)
-        if q == W - 1:
-            assert free == 8 - r
-            if r == 7:
-                assert free == 1
-                assert suffix == [mark ^ 0x80]
-                assert 8 - r == 1
-                binary.littleFront(suffix, 0, 1)
-                assert binary.readLittle(suffix, 1, 0) == 0
-                assert binary.readLittle(suffix, 0, 1) == suffix[0]
-                assert suffix[0] == mark ^ 0x80
-                markHigh(mark)
-                assert (mark ^ 0x80) == mark + 0x80
-                assert binary.readLittle(suffix, 0, 8 - r)
-                    == mark + bits.two(8 * (7 - r)) * 0x80
-            else:
-                assert r <= 6
-                assert 8 - r >= 2
-                binary.littleFront(suffix, 0, 8 - r)
-                littleSplit(suffix, 1, 8 - r - 2, 1)
-                littleZeros(suffix, 1, 8 - r - 2)
-                assert binary.readLittle(suffix, 1, 8 - r - 2) == 0
-                binary.littleFront(suffix, 8 - r - 1, 1)
-                assert binary.readLittle(suffix, 8 - r - 1, 0) == 0
-                assert suffix[8 - r - 1] == suffix[free - 1]
-                assert binary.readLittle(suffix, 8 - r - 1, 1) == suffix[8 - r - 1]
-                assert binary.readLittle(suffix, 8 - r - 1, 1) == 0x80
-                assert binary.readLittle(suffix, 1, 8 - r - 1)
-                    == binary.readLittle(suffix, 1, 8 - r - 2)
-                        + bits.two(8 * (8 - r - 2)) * binary.readLittle(suffix, 8 - r - 1, 1)
-                mulBoth(
-                    binary.readLittle(suffix, 8 - r - 1, 1),
-                    0x80,
-                    bits.two(8 * (8 - r - 2))
-                )
-                assert binary.readLittle(suffix, 1, 8 - r - 1)
-                    == bits.two(8 * (8 - r - 2)) * 0x80
-                assert binary.readLittle(suffix, 0, 8 - r)
-                    == mark + 256 * (bits.two(8 * (8 - r - 2)) * 0x80)
-                assert 8 * (8 - r - 2) + 8 == 8 * (7 - r)
-                bits.twoAdds(8 * (8 - r - 2), 8)
-                assert bits.two(8 * (8 - r - 2) + 8)
-                    == bits.two(8 * (8 - r - 2)) * bits.two(8)
-                assert bits.two(8 * (8 - r - 2) + 8) == bits.two(8 * (7 - r))
-                assert bits.two(8) == 256
-                mulBoth(bits.two(8), 256, bits.two(8 * (8 - r - 2)))
-                assert bits.two(8 * (8 - r - 2)) * bits.two(8)
-                    == bits.two(8 * (8 - r - 2)) * 256
-                assert bits.two(8 * (8 - r - 2)) * 256 == bits.two(8 * (7 - r))
-                assert 256 * (bits.two(8 * (8 - r - 2)) * 0x80)
-                    == bits.two(8 * (7 - r)) * 0x80
-                assert binary.readLittle(suffix, 0, 8 - r)
-                    == mark + bits.two(8 * (7 - r)) * 0x80
-            assert 8 * r + 8 * (7 - r) == 56
-            bits.twoAdds(8 * r, 8 * (7 - r))
-            assert bits.two(8 * r) * bits.two(8 * (7 - r)) == bits.two(56)
-            mulDist(bits.two(8 * r), mark, bits.two(8 * (7 - r)) * 0x80)
-            assert bits.two(8 * r) * (mark + bits.two(8 * (7 - r)) * 0x80)
-                == mark * bits.two(8 * r)
-                    + bits.two(8 * r) * bits.two(8 * (7 - r)) * 0x80
-            assert bits.two(8 * r) * (mark + bits.two(8 * (7 - r)) * 0x80)
-                == mark * bits.two(8 * r) + 0x80 * bits.two(56)
-            mulBoth(
-                binary.readLittle(suffix, 0, 8 - r),
-                mark + bits.two(8 * (7 - r)) * 0x80,
-                bits.two(8 * r)
-            )
-            assert binary.readLittle(filled(rest, block, mark), 8 * q, 8)
-                == low + bits.two(8 * r) * (mark + bits.two(8 * (7 - r)) * 0x80)
-            assert binary.readLittle(filled(rest, block, mark), 8 * q, 8)
-                == low + mark * bits.two(8 * r) + 0x80 * bits.two(56)
-            assert 0x80 * bits.two(56) == high
-            assert 0 <= high
-            assert low + mark * bits.two(8 * r)
-                <= binary.readLittle(filled(rest, block, mark), 8 * q, 8)
-            assert low + mark * bits.two(8 * r) < wordRange
-            modSelf(low + mark * bits.two(8 * r))
-            assert base == low + mark * bits.two(8 * r)
-            assert base + high == binary.readLittle(filled(rest, block, mark), 8 * q, 8)
-            assert 0 <= base + high and base + high < wordRange
-            modSelf(base + high)
-            assert (high if q == W - 1 else 0) == high
-            addBoth(high if q == W - 1 else 0, high, base)
-            assert base + (high if q == W - 1 else 0) == base + high
-            modBoth(base + (high if q == W - 1 else 0), base + high)
-            assert valQ == (base + high) % wordRange
-            assert valQ == base + high
-            assert valQ == binary.readLittle(filled(rest, block, mark), 8 * q, 8)
-            assert valW == 0
-        else:
-            assert free >= 16 - r
-            binary.littleFront(suffix, 0, 8 - r)
-            littleZeros(suffix, 1, 8 - r - 1)
-            assert binary.readLittle(suffix, 1, 8 - r - 1) == 0
-            assert binary.readLittle(suffix, 0, 8 - r) == mark
-            assert binary.readLittle(filled(rest, block, mark), 8 * q, 8)
-                == low + bits.two(8 * r) * mark
-            mulComm(bits.two(8 * r), mark)
-            assert binary.readLittle(filled(rest, block, mark), 8 * q, 8)
-                == low + mark * bits.two(8 * r)
-            assert low + mark * bits.two(8 * r)
-                <= binary.readLittle(filled(rest, block, mark), 8 * q, 8)
-            assert low + mark * bits.two(8 * r) < wordRange
-            modSelf(low + mark * bits.two(8 * r))
-            assert base == low + mark * bits.two(8 * r)
-            assert valQ == binary.readLittle(filled(rest, block, mark), 8 * q, 8)
-            assert 8 * (W - 1) < block
-            assert 8 * (W - 1) + 8 == block
-            concatSlice(rest, suffix, free - 8, 8)
-            assert filled(rest, block, mark)[8 * (W - 1):8 * (W - 1) + 8]
-                == suffix[free - 8:free]
-            littleSlice(filled(rest, block, mark), 8 * (W - 1), 8)
-            littleSame(
-                filled(rest, block, mark)[8 * (W - 1):8 * (W - 1) + 8],
-                suffix[free - 8:free],
-                8
-            )
-            assert binary.readLittle(filled(rest, block, mark), 8 * (W - 1), 8)
-                == binary.readLittle(suffix[free - 8:free], 0, 8)
-            assert all(suffix[free - 8 + i] == 0 for i in range(7))
-            littleZeros(suffix[free - 8:free], 0, 7)
-            littleSplit(suffix[free - 8:free], 0, 7, 1)
-            assert suffix[free - 1] == 0x80
-            binary.littleFront(suffix[free - 8:free], 7, 1)
-            assert binary.readLittle(suffix[free - 8:free], 8, 0) == 0
-            assert binary.readLittle(suffix[free - 8:free], 7, 1)
-                == suffix[free - 8:free][7]
-            assert suffix[free - 8:free][7] == suffix[free - 1]
-            assert binary.readLittle(suffix[free - 8:free], 7, 1) == 0x80
-            assert binary.readLittle(suffix[free - 8:free], 0, 8)
-                == bits.two(56) * 0x80
-            assert bits.two(56) * 0x80 == high
-            assert binary.readLittle(filled(rest, block, mark), 8 * (W - 1), 8)
-                == high
-            assert valW == high
-        assert valQ == binary.readLittle(filled(rest, block, mark), 8 * q, 8)
-        if q == W - 1:
-            assert valW == 0
-        else:
-            assert valW == binary.readLittle(filled(rest, block, mark), 8 * (W - 1), 8)
-    proof:
-        beforeQ = l
-        assert beforeQ == afterWords
-    l[q] = l[q] ^ valQ
-    proof:
-        beforeW = l
-        assert beforeW == set(afterWords, q, afterWords[q] ^ valQ)
-    l[W - 1] = l[W - 1] ^ valW
-    proof:
-        assert l == set(beforeW, W - 1, beforeW[W - 1] ^ valW)
-        assert all(
-            l[j] == beforeAll[j]
-                ^ (binary.readLittle(filled(rest, block, mark), 8 * j, 8) if 8 * j < block else 0)
-            for j in range(25)
-        ):
-            if j == W - 1:
-                setSame(beforeW, W - 1, beforeW[W - 1] ^ valW, j)
-                assert l[j] == beforeW[j] ^ valW
-            else:
-                setOther(beforeW, W - 1, beforeW[W - 1] ^ valW, j)
-                assert l[j] == beforeW[j]
-            if j == q:
-                setSame(afterWords, q, afterWords[q] ^ valQ, j)
-                assert beforeW[j] == afterWords[j] ^ valQ
-            else:
-                setOther(afterWords, q, afterWords[q] ^ valQ, j)
-                assert beforeW[j] == afterWords[j]
-            if j < q:
-                assert j != q and j != W - 1
-                assert 8 * j < block
-                assert l[j] == afterWords[j]
-                prefixLittle(rest, suffix, 8 * j, 8)
-                assert binary.readLittle(filled(rest, block, mark), 8 * j, 8)
-                    == binary.readLittle(rest, 8 * j, 8)
-                assert afterWords[j] == beforeAll[j] ^ binary.readLittle(rest, 8 * j, 8)
-                assert l[j]
-                    == beforeAll[j] ^ binary.readLittle(filled(rest, block, mark), 8 * j, 8)
-            elif j == q:
-                assert 8 * j < block
-                xorZeroAny(beforeAll[j])
-                assert afterWords[j] == beforeAll[j]
-                if j == W - 1:
-                    assert valW == 0
-                    xorZeroAny(afterWords[j] ^ valQ)
-                    assert l[j] == afterWords[j] ^ valQ
-                else:
-                    assert l[j] == afterWords[j] ^ valQ
-                assert j == q
-                assert 8 * j == 8 * q
-                assert binary.readLittle(filled(rest, block, mark), 8 * j, 8)
-                    == binary.readLittle(filled(rest, block, mark), 8 * q, 8)
-                assert valQ == binary.readLittle(filled(rest, block, mark), 8 * q, 8)
-                assert valQ == binary.readLittle(filled(rest, block, mark), 8 * j, 8)
-                assert l[j] == beforeAll[j] ^ binary.readLittle(filled(rest, block, mark), 8 * j, 8)
-            elif j == W - 1:
-                assert 8 * j < block
-                assert q != j
-                assert l[j] == afterWords[j] ^ valW
-                xorZeroAny(beforeAll[j])
-                assert afterWords[j] == beforeAll[j]
-                assert valW == binary.readLittle(filled(rest, block, mark), 8 * j, 8)
-                assert l[j] == beforeAll[j] ^ binary.readLittle(filled(rest, block, mark), 8 * j, 8)
-            elif j < W:
-                assert 8 * j < block
-                assert j != q and j != W - 1
-                assert l[j] == afterWords[j]
-                xorZeroAny(beforeAll[j])
-                assert afterWords[j] == beforeAll[j]
-                offset = 8 * j - len(rest)
-                concatSlice(rest, suffix, offset, 8)
-                assert filled(rest, block, mark)[8 * j:8 * j + 8]
-                    == suffix[offset:offset + 8]
-                littleSlice(filled(rest, block, mark), 8 * j, 8)
-                littleSame(
-                    filled(rest, block, mark)[8 * j:8 * j + 8],
-                    suffix[offset:offset + 8],
-                    8
-                )
-                assert binary.readLittle(filled(rest, block, mark), 8 * j, 8)
-                    == binary.readLittle(suffix[offset:offset + 8], 0, 8)
-                assert all(suffix[offset + i] == 0 for i in range(8)):
-                    assert 1 <= offset + i and offset + i < free - 1
-                littleZeros(suffix[offset:offset + 8], 0, 8)
-                assert binary.readLittle(filled(rest, block, mark), 8 * j, 8) == 0
-                assert l[j] == beforeAll[j]
-            else:
-                assert 8 * j >= block
-                assert j != q and j != W - 1
-                assert l[j] == afterWords[j]
-                xorZeroAny(beforeAll[j])
-                assert afterWords[j] == beforeAll[j]
-                assert l[j] == beforeAll[j]
-
-lemma filledLen(data: bytes, block: int, mark: int):
-    require 8 <= block <= 168
-    ensure len(filled(data, block, mark)) == (len(data) // block + 1) * block
-    pass
-
-lemma filledTailSlice(data: bytes, block: int, mark: int):
-    require 8 <= block <= 168
-    ensure filled(data, block, mark)[len(data) // block * block:(len(data) // block + 1) * block]
-        == filled(data[len(data) // block * block:], block, mark)
-    k = len(data) // block * block
-    rest = data[k:]
-    free = block - len(data) % block
-    assert len(rest) == len(data) % block
-    assert free == block - len(rest) % block
-    if free == 1:
-        assert filled(data, block, mark) == data + [mark ^ 0x80]
-        assert filled(rest, block, mark) == rest + [mark ^ 0x80]
-        sliceJoin(data, k)
-        catAssoc(data[:k], rest, [mark ^ 0x80])
-        assert data + [mark ^ 0x80] == data[:k] + (rest + [mark ^ 0x80])
-        assert len(rest) + 1 == block
-        concatSlice(data[:k], rest + [mark ^ 0x80], 0, len(rest) + 1)
-    else:
-        s: bytes = [mark] + [0 for i in range(free - 2)] + [0x80]
-        assert filled(data, block, mark) == data + s
-        assert filled(rest, block, mark) == rest + s
-        sliceJoin(data, k)
-        catAssoc(data[:k], rest, s)
-        assert data + s == data[:k] + (rest + s)
-        assert len(rest) + free == block
-        assert free >= 2
-        rangeLen(free - 2)
-        assert len(s) == free
-        concatSlice(data[:k], rest + s, 0, len(rest + s))
-
-lemma sliceJoin(a: bytes, k: int):
-    require 0 <= k <= len(a)
-    ensure a == a[:k] + a[k:]
-    pass
-
-lemma catAssoc(a: bytes, b: bytes, c: bytes):
-    ensure (a + b) + c == a + (b + c)
-    pass
-
-lemma catPrefix(a: bytes, b: bytes, m: int):
-    require 0 <= m and m <= len(b)
-    ensure (a + b)[:len(a) + m] == a + b[:m]
-    pass
-
-lemma concatSlice(a: bytes, b: bytes, at: int, n: int):
-    require 0 <= at and at + n <= len(b)
-    ensure (a + b)[len(a) + at:len(a) + at + n] == b[at:at + n]
-    pass
-
-lemma rangeLen(n: int):
-    require n >= 0
-    ensure len([0 for i in range(n)]) == n
-    pass
-
-lemma takenSame(a: bytes, b: bytes, block: int, n: int):
-    require 8 <= block <= 168 and block % 8 == 0
-    require 0 <= n
-        and block * n <= len(a)
-        and block * n <= len(b)
-        and a[:block * n] == b[:block * n]
-    ensure taken(a, block, n) == taken(b, block, n)
-    decreases n
-    if n > 0:
-        at = block * (n - 1)
-        assert a[:at] == a[:block * n][:at]
-        assert b[:at] == b[:block * n][:at]
-        takenSame(a, b, block, n - 1)
-        assert a[at:at + block] == a[:block * n][at:at + block]
-        assert b[at:at + block] == b[:block * n][at:at + block]
-        sameWords(a, b, at, at, block)
-        absorbSame(a, b, at, at, block, taken(a, block, n - 1))
-        takenNext(a, block, n - 1)
-        takenNext(b, block, n - 1)
-
-lemma sameWords(a: bytes, b: bytes, atA: int, atB: int, block: int):
-    require block % 8 == 0
-        and 0 <= block
-        and 0 <= atA
-        and atA + block <= len(a)
-        and 0 <= atB
-        and atB + block <= len(b)
-    require a[atA:atA + block] == b[atB:atB + block]
-    ensure all(
-        binary.readLittle(b, atB + 8 * j, 8) == binary.readLittle(a, atA + 8 * j, 8)
-        for j in range(block // 8)
-    )
-    assert all(
-        binary.readLittle(b, atB + 8 * j, 8) == binary.readLittle(a, atA + 8 * j, 8)
-        for j in range(block // 8)
-    ):
-        littleSlice(a, atA + 8 * j, 8)
-        littleSlice(b, atB + 8 * j, 8)
-        assert a[atA:atA + block][8 * j:8 * j + 8] == a[atA + 8 * j:atA + 8 * j + 8]
-        assert b[atB:atB + block][8 * j:8 * j + 8] == b[atB + 8 * j:atB + 8 * j + 8]
-
-lemma littleSlice(s: bytes, at: int, n: int):
-    require 0 <= at and n >= 0 and at + n <= len(s)
-    ensure binary.readLittle(s, at, n) == binary.readLittle(s[at:at + n], 0, n)
-    decreases n
-    pass
-
-lemma littleSame(a: bytes, b: bytes, n: int):
-    require 0 <= n and n <= len(a) and n <= len(b)
-    require all(a[i] == b[i] for i in range(n))
-    ensure binary.readLittle(a, 0, n) == binary.readLittle(b, 0, n)
-    decreases n
-    pass
-
-lemma absorbSame(data: bytes, p: bytes, atD: int, atP: int, block: int, a: List[int]):
-    require len(a) == 25 and 8 <= block <= 168 and block % 8 == 0
-    require 0 <= atD and atD + block <= len(data)
-    require 0 <= atP and atP + block <= len(p)
-    require all(
-        binary.readLittle(p, atP + 8 * j, 8) == binary.readLittle(data, atD + 8 * j, 8)
-        for j in range(block // 8)
-    )
-    ensure [a[j] ^ (binary.readLittle(p, atP + 8 * j, 8) if 8 * j < block else 0) for j in range(25)]
-        == [a[j] ^ (binary.readLittle(data, atD + 8 * j, 8) if 8 * j < block else 0) for j in range(25)]
-    assert all(
-        (a[j] ^ (binary.readLittle(p, atP + 8 * j, 8) if 8 * j < block else 0))
-            == (a[j] ^ (binary.readLittle(data, atD + 8 * j, 8) if 8 * j < block else 0))
-        for j in range(25)
-    )
-    assert [a[j] ^ (binary.readLittle(p, atP + 8 * j, 8) if 8 * j < block else 0) for j in range(25)]
-        == [a[j] ^ (binary.readLittle(data, atD + 8 * j, 8) if 8 * j < block else 0) for j in range(25)]
-
-lemma takenNext(data: bytes, block: int, n: int):
-    require 8 <= block <= 168 and n >= 0 and block * n + block <= len(data)
-    ensure taken(data, block, n + 1)
-        == rounds(
-            [
-                taken(data, block, n)[j]
-                    ^ (binary.readLittle(data, block * n + 8 * j, 8) if 8 * j < block else 0)
-                for j in range(25)
-            ],
-            24
-        )
-    a = taken(data, block, n)
-    at = block * n
-    w = [a[j] ^ (binary.readLittle(data, at + 8 * j, 8) if 8 * j < block else 0) for j in range(25)]
-    assert len(w) == 25
-    assert taken(data, block, n + 1) == rounds(w, 24)
-    assert w
-        == [
-            taken(data, block, n)[j]
-                ^ (binary.readLittle(data, block * n + 8 * j, 8) if 8 * j < block else 0)
-            for j in range(25)
-        ]
-    assert rounds(w, 24)
-        == rounds(
-            [
-                taken(data, block, n)[j]
-                    ^ (binary.readLittle(data, block * n + 8 * j, 8) if 8 * j < block else 0)
-                for j in range(25)
-            ],
-            24
-        )
-
-# The first n bytes that a state gives.
-fn squeezed(mut l: view List[u64], block: int, n: int) -> bytes:
-    require len(l) == 25
-    require (block == 72 or block == 104 or block == 136 or block == 144 or block == 168) and n >= 0
-    ensure result == given(old(l), block, n // block + 1)[:n] and len(result) == n
-    proof:
-        start = old(l)
-        manyZero(start)
-        givenLen(start, block, n // block)
-        givenLen(start, block, n // block + 1)
-    full = n // block
-    rem = n % block
-    proof:
-        assert n == block * full + rem
-        assert block % 8 == 0
-        assert l == start
-    mut out: bytes = []
-    out.reserve(n)
-    if full > 0:
-        for j in range(full - 1):
-            invariant len(l) == 25 and l == many(start, j) and out == given(start, block, j)
-            appendWords(mut out, l, block // 8)
-            proof:
-                givenStep(start, block, j)
-                manyNext(start, j)
-                assert out == given(start, block, j + 1)
-                beforeL = l
-            turn24(mut l)
-            proof:
-                assert l == rounds(beforeL, 24)
-                assert l == many(start, j + 1)
-        proof:
-            givenStep(start, block, full - 1)
-        appendWords(mut out, l, block // 8)
-        proof:
-            assert out == given(start, block, full)
-        if rem > 0:
-            proof:
-                manyNext(start, full - 1)
-                beforeL = l
-            turn24(mut l)
-            proof:
-                assert l == rounds(beforeL, 24)
-                assert l == many(start, full)
-                givenStep(start, block, full)
-            part = (rem + 7) // 8
-            proof:
-                assert 1 <= part and part <= block // 8
-                assert rem <= 8 * part
-            appendWords(mut out, l, part)
-            proof:
-                assert out
-                    == given(start, block, full) + wordBytes(many(start, full), part)
-                assert len(given(start, block, full)) == block * full
-                assert n == block * full + rem
-                wordBytesPrefix(many(start, full), part, block // 8)
-                assert wordBytes(many(start, full), block // 8)[:8 * part]
-                    == wordBytes(many(start, full), part)
-                assert wordBytes(many(start, full), block // 8)[:rem]
-                    == wordBytes(many(start, full), part)[:rem]
-                catPrefix(given(start, block, full), wordBytes(many(start, full), part), rem)
-                assert out[:n]
-                    == given(start, block, full) + wordBytes(many(start, full), part)[:rem]
-                assert out[:n]
-                    == given(start, block, full) + wordBytes(many(start, full), block // 8)[:rem]
-                assert given(start, block, full + 1)
-                    == given(start, block, full) + wordBytes(many(start, full), block // 8)
-                catPrefix(
-                    given(start, block, full),
-                    wordBytes(many(start, full), block // 8),
-                    rem
-                )
-                assert out[:n] == given(start, block, full + 1)[:n]
-            out.truncate(n)
-            proof:
-                assert out == given(start, block, full + 1)[:n]
-    elif rem > 0:
-        part = (rem + 7) // 8
-        proof:
-            givenStep(start, block, 0)
-            assert l == many(start, 0)
-            assert given(start, block, 0) == ""
-            assert given(start, block, 1) == wordBytes(l, block // 8)
-            assert 1 <= part and part <= block // 8
-            assert rem <= 8 * part
-        appendWords(mut out, l, part)
-        proof:
-            assert out == wordBytes(l, part)
-            wordBytesLen(l, part)
-            assert len(out) == 8 * part
-            wordBytesPrefix(l, part, block // 8)
-            assert wordBytes(l, block // 8)[:8 * part] == wordBytes(l, part)
-            assert wordBytes(l, block // 8)[:rem] == wordBytes(l, part)[:rem]
-            assert out[:n] == wordBytes(l, part)[:n]
-            assert out[:n] == wordBytes(l, block // 8)[:n]
-            assert out[:n] == given(start, block, 1)[:n]
-        out.truncate(n)
-        proof:
-            assert out == given(start, block, 1)[:n]
-    proof:
-        if rem == 0:
-            if full > 0:
-                givenStep(start, block, full)
-                assert out == given(start, block, full)
-                assert given(start, block, full + 1)
-                    == given(start, block, full) + wordBytes(many(start, full), block // 8)
-                assert given(start, block, full + 1)[:n] == given(start, block, full)
-            else:
-                assert n == 0
-                assert out == ""
-                assert given(start, block, 0) == ""
-                assert given(start, block, 1)[:0] == ""
-    return out
-
-lemma givenLen(a: List[int], block: int, k: int):
-    require len(a) == 25 and 8 <= block <= 168 and block % 8 == 0 and k >= 0
-    ensure len(given(a, block, k)) == block * k
-    decreases k
-    pass
-
-lemma wordBytesLen(a: List[int], n: int):
-    require 0 <= n and n <= len(a)
-    ensure len(wordBytes(a, n)) == 8 * n
-    decreases n
-    pass
-
-lemma wordBytesStep(a: List[int], n: int):
-    require 1 <= n and n <= len(a)
-    ensure wordBytes(a, n) == wordBytes(a, n - 1) + binary.toLittle(a[n - 1], 8)
-    pass
-
-lemma wordBytesPrefix(a: List[int], n: int, m: int):
-    require 0 <= n and n <= m and m <= len(a)
-    ensure wordBytes(a, m)[:8 * n] == wordBytes(a, n)
-    decreases m - n
-    pass
-
-# Adds the first n words of l to out, as bytes, lowest first.
-fn appendWords(mut out: bytes, l: view List[u64], n: int):
-    require len(l) == 25 and 0 <= n and n <= 25
-    ensure out == old(out) + wordBytes(l, n)
-    for i in range(n):
-        invariant out == old(out) + wordBytes(l, i)
-        proof:
-            wordBytesStep(l, i + 1)
-        binary.appendLittle64(mut out, l[i])
-        proof:
-            assert out == old(out) + wordBytes(l, i) + binary.toLittle(l[i], 8)
-            assert wordBytes(l, i + 1) == wordBytes(l, i) + binary.toLittle(l[i], 8)
-            assert out == old(out) + wordBytes(l, i + 1)
-
-lemma givenStep(a: List[int], block: int, k: int):
-    require len(a) == 25 and 8 <= block <= 168 and block % 8 == 0 and k >= 0
-    ensure given(a, block, k + 1) == given(a, block, k) + wordBytes(many(a, k), block // 8)
-    decreases k
-    if k == 0:
-        manyZero(a)
-        assert given(a, block, 1) == wordBytes(a, block // 8) + given(rounds(a, 24), block, 0)
-        assert given(rounds(a, 24), block, 0) == ""
-        assert given(a, block, 0) == ""
-        assert wordBytes(a, block // 8) + "" == wordBytes(a, block // 8)
-        assert "" + wordBytes(a, block // 8) == wordBytes(a, block // 8)
-    else:
-        givenStep(rounds(a, 24), block, k - 1)
-        manyShift(a, k)
-        assert given(a, block, k + 1) == wordBytes(a, block // 8) + given(rounds(a, 24), block, k)
-        assert given(a, block, k) == wordBytes(a, block // 8) + given(rounds(a, 24), block, k - 1)
-        assert given(rounds(a, 24), block, k)
-            == given(rounds(a, 24), block, k - 1) + wordBytes(many(a, k), block // 8)
-        catAssoc(
-            wordBytes(a, block // 8),
-            given(rounds(a, 24), block, k - 1),
-            wordBytes(many(a, k), block // 8)
-        )
-
-lemma manyShift(a: List[int], k: int):
-    require len(a) == 25 and k >= 1
-    ensure many(rounds(a, 24), k - 1) == many(a, k)
-    decreases k
-    pass
+fn empty() -> List[u64]:
+    ensure result == [0 for i in range(25)]
+    return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 
 # Takes count blocks of data from at on into a state, which is the one after the
 # first before blocks of full.
 fn absorbed(
-    mut l: view List[u64], data: view bytes, at: int, count: int, block: int, ghost full: bytes, ghost before: int
+    mut l: view List[u64],
+    data: view bytes,
+    at: int,
+    count: int,
+    block: int,
+    ghost full: bytes,
+    ghost before: int
 ):
     require block == 72 or block == 104 or block == 136 or block == 144 or block == 168
     require 0 <= at and 0 <= count and at + block * count <= len(data)
@@ -945,7 +66,8 @@ fn absorbed(
             was = taken(full, block, before + i)
             from = block * (before + i)
             assert all(
-                l[j] == (was[j] ^ (binary.readLittle(full, from + 8 * j, 8) if 8 * j < block else 0))
+                l[j]
+                    == (was[j] ^ (binary.readLittle(full, from + 8 * j, 8) if 8 * j < block else 0))
                 for j in range(25)
             ):
                 if 8 * j < block:
@@ -979,11 +101,99 @@ fn absorbed(
             assert l == rounds(beforeX, 24)
             assert l == taken(full, block, before + i + 1)
 
+lemma sameWords(a: bytes, b: bytes, atA: int, atB: int, block: int):
+    require block % 8 == 0
+        and 0 <= block
+        and 0 <= atA
+        and atA + block <= len(a)
+        and 0 <= atB
+        and atB + block <= len(b)
+    require a[atA:atA + block] == b[atB:atB + block]
+    ensure all(
+        binary.readLittle(b, atB + 8 * j, 8) == binary.readLittle(a, atA + 8 * j, 8)
+        for j in range(block // 8)
+    )
+    assert all(
+        binary.readLittle(b, atB + 8 * j, 8) == binary.readLittle(a, atA + 8 * j, 8)
+        for j in range(block // 8)
+    ):
+        littleSlice(a, atA + 8 * j, 8)
+        littleSlice(b, atB + 8 * j, 8)
+        assert a[atA:atA + block][8 * j:8 * j + 8] == a[atA + 8 * j:atA + 8 * j + 8]
+        assert b[atB:atB + block][8 * j:8 * j + 8] == b[atB + 8 * j:atB + 8 * j + 8]
+
+lemma littleSlice(s: bytes, at: int, n: int):
+    require 0 <= at and n >= 0 and at + n <= len(s)
+    ensure binary.readLittle(s, at, n) == binary.readLittle(s[at:at + n], 0, n)
+    decreases n
+    pass
+
+lemma absorbSame(data: bytes, p: bytes, atD: int, atP: int, block: int, a: List[int]):
+    require len(a) == 25 and 8 <= block <= 168 and block % 8 == 0
+    require 0 <= atD and atD + block <= len(data)
+    require 0 <= atP and atP + block <= len(p)
+    require all(
+        binary.readLittle(p, atP + 8 * j, 8) == binary.readLittle(data, atD + 8 * j, 8)
+        for j in range(block // 8)
+    )
+    ensure [
+        a[j] ^ (binary.readLittle(p, atP + 8 * j, 8) if 8 * j < block else 0) for j in range(25)
+    ]
+        == [
+            a[j] ^ (binary.readLittle(data, atD + 8 * j, 8) if 8 * j < block else 0)
+            for j in range(25)
+        ]
+    assert all(
+        (a[j] ^ (binary.readLittle(p, atP + 8 * j, 8) if 8 * j < block else 0))
+            == (a[j] ^ (binary.readLittle(data, atD + 8 * j, 8) if 8 * j < block else 0))
+        for j in range(25)
+    )
+    assert [
+        a[j] ^ (binary.readLittle(p, atP + 8 * j, 8) if 8 * j < block else 0) for j in range(25)
+    ]
+        == [
+            a[j] ^ (binary.readLittle(data, atD + 8 * j, 8) if 8 * j < block else 0)
+            for j in range(25)
+        ]
+
+lemma takenNext(data: bytes, block: int, n: int):
+    require 8 <= block <= 168 and n >= 0 and block * n + block <= len(data)
+    ensure taken(data, block, n + 1)
+        == rounds(
+            [
+                taken(data, block, n)[j]
+                    ^ (binary.readLittle(data, block * n + 8 * j, 8) if 8 * j < block else 0)
+                for j in range(25)
+            ],
+            24
+        )
+    a = taken(data, block, n)
+    at = block * n
+    w = [a[j] ^ (binary.readLittle(data, at + 8 * j, 8) if 8 * j < block else 0) for j in range(25)]
+    assert len(w) == 25
+    assert taken(data, block, n + 1) == rounds(w, 24)
+    assert w
+        == [
+            taken(data, block, n)[j]
+                ^ (binary.readLittle(data, block * n + 8 * j, 8) if 8 * j < block else 0)
+            for j in range(25)
+        ]
+    assert rounds(w, 24)
+        == rounds(
+            [
+                taken(data, block, n)[j]
+                    ^ (binary.readLittle(data, block * n + 8 * j, 8) if 8 * j < block else 0)
+                for j in range(25)
+            ],
+            24
+        )
+
 fn xorWords(mut l: view List[u64], data: view bytes, at: int, n: int):
     require len(l) == 25 and 0 <= n and n <= 25 and 0 <= at and at + 8 * n <= len(data)
     ensure len(l) == 25
     ensure all(
-        l[j] == old(l)[j] ^ (binary.readLittle(data, at + 8 * j, 8) if j < n else 0) for j in range(25)
+        l[j] == old(l)[j] ^ (binary.readLittle(data, at + 8 * j, 8) if j < n else 0)
+        for j in range(25)
     )
     proof:
         assert all(old(l)[t] ^ 0 == old(l)[t] for t in range(25)):
@@ -1058,23 +268,805 @@ lemma little64Eq(s: bytes, at: int):
     ensure binary.readLittle64(s, at) == binary.readLittle(s, at, 8)
     pass
 
-fn blockBytes(l: view List[u64], block: int) -> bytes:
+# The end of a hash: l is the state after the whole blocks of data, and left the
+# bytes after them.
+fn ended(
+    mut l: view List[u64], left: view bytes, block: int, mark: int, n: int, ghost data: bytes
+) -> bytes:
+    require block == 72 or block == 104 or block == 136 or block == 144 or block == 168
+    require (mark == 0x06 or mark == 0x1f) and n >= 0
+    require len(l) == 25
+        and l == taken(data, block, len(data) // block)
+        and left == data[len(data) // block * block:]
+    ensure result == sponge(data, block, mark, n) and len(result) == n
+    closed(mut l, left, block, mark, data)
+    proof:
+        p = filled(data, block, mark)
+        assert sponge(data, block, mark, n)
+            == given(taken(p, block, len(p) // block), block, n // block + 1)[:n]
+    return squeezed(mut l, block, n)
+
+# The state after all blocks of data and its padding: l is the one after the
+# whole blocks, and left the bytes after them.
+fn closed(mut l: view List[u64], left: view bytes, block: int, mark: int, ghost data: bytes):
+    require block == 72 or block == 104 or block == 136 or block == 144 or block == 168
+    require mark == 0x06 or mark == 0x1f
+    require len(l) == 25
+        and l == taken(data, block, len(data) // block)
+        and left == data[len(data) // block * block:]
+    ensure len(l) == 25
+    ensure l == taken(filled(data, block, mark), block, len(filled(data, block, mark)) // block)
+    proof:
+        p = filled(data, block, mark)
+        whole = len(data) // block
+        filledLen(data, block, mark)
+        filledTailSlice(data, block, mark)
+        assert p[:block * whole] == data[:block * whole]
+        takenSame(data, p, block, whole)
+        assert p[block * whole:block * (whole + 1)] == filled(left, block, mark)
+        bits.divided(len(p), block, whole + 1, 0)
+        beforeL = l
+    xorTail(mut l, left, block, mark)
+    proof:
+        assert all(
+            l[j]
+                == beforeL[j]
+                    ^ (
+                        binary.readLittle(filled(left, block, mark), 8 * j, 8)
+                            if 8 * j < block
+                            else 0
+                    )
+            for j in range(25)
+        )
+        assert all(
+            l[j]
+                == beforeL[j]
+                    ^ (binary.readLittle(p, block * whole + 8 * j, 8) if 8 * j < block else 0)
+            for j in range(25)
+        ):
+            if 8 * j < block:
+                assert p[block * whole + 8 * j:block * whole + 8 * j + 8]
+                    == filled(left, block, mark)[8 * j:8 * j + 8]
+                littleSlice(p, block * whole + 8 * j, 8)
+                littleSame(
+                    p[block * whole + 8 * j:block * whole + 8 * j + 8],
+                    filled(left, block, mark)[8 * j:8 * j + 8],
+                    8
+                )
+                assert binary.readLittle(p, block * whole + 8 * j, 8)
+                    == binary.readLittle(filled(left, block, mark), 8 * j, 8)
+            else:
+                assert binary.readLittle(p, block * whole + 8 * j, 8)
+                        == binary.readLittle(filled(left, block, mark), 8 * j, 8)
+                    or true
+        assert l
+                == [
+                    taken(p, block, whole)[j]
+                        ^ (binary.readLittle(p, block * whole + 8 * j, 8) if 8 * j < block else 0)
+                    for j in range(25)
+                ]
+            or l
+                == [
+                    taken(p, block, whole)[j]
+                        ^ (binary.readLittle(p, block * whole + 8 * j, 8) if 8 * j < block else 0)
+                    for j in range(25)
+                ]
+        assert beforeL == taken(p, block, whole)
+        listEq25(
+            l,
+            [
+                taken(p, block, whole)[j]
+                    ^ (binary.readLittle(p, block * whole + 8 * j, 8) if 8 * j < block else 0)
+                for j in range(25)
+            ]
+        )
+        takenNext(p, block, whole)
+        beforeX = l
+    turn24(mut l)
+    proof:
+        assert l == rounds(beforeX, 24)
+        assert l == taken(p, block, whole + 1)
+
+lemma filledLen(data: bytes, block: int, mark: int):
+    require 8 <= block <= 168
+    ensure len(filled(data, block, mark)) == (len(data) // block + 1) * block
+    pass
+
+lemma filledTailSlice(data: bytes, block: int, mark: int):
+    require 8 <= block <= 168
+    ensure filled(data, block, mark)[len(data) // block * block:(len(data) // block + 1) * block]
+        == filled(data[len(data) // block * block:], block, mark)
+    k = len(data) // block * block
+    rest = data[k:]
+    free = block - len(data) % block
+    assert len(rest) == len(data) % block
+    assert free == block - len(rest) % block
+    if free == 1:
+        assert filled(data, block, mark) == data + [mark ^ 0x80]
+        assert filled(rest, block, mark) == rest + [mark ^ 0x80]
+        sliceJoin(data, k)
+        catAssoc(data[:k], rest, [mark ^ 0x80])
+        assert data + [mark ^ 0x80] == data[:k] + (rest + [mark ^ 0x80])
+        assert len(rest) + 1 == block
+        concatSlice(data[:k], rest + [mark ^ 0x80], 0, len(rest) + 1)
+    else:
+        s: bytes = [mark] + [0 for i in range(free - 2)] + [0x80]
+        assert filled(data, block, mark) == data + s
+        assert filled(rest, block, mark) == rest + s
+        sliceJoin(data, k)
+        catAssoc(data[:k], rest, s)
+        assert data + s == data[:k] + (rest + s)
+        assert len(rest) + free == block
+        assert free >= 2
+        rangeLen(free - 2)
+        assert len(s) == free
+        concatSlice(data[:k], rest + s, 0, len(rest + s))
+
+lemma sliceJoin(a: bytes, k: int):
+    require 0 <= k <= len(a)
+    ensure a == a[:k] + a[k:]
+    pass
+
+lemma catAssoc(a: bytes, b: bytes, c: bytes):
+    ensure (a + b) + c == a + (b + c)
+    pass
+
+lemma concatSlice(a: bytes, b: bytes, at: int, n: int):
+    require 0 <= at and at + n <= len(b)
+    ensure (a + b)[len(a) + at:len(a) + at + n] == b[at:at + n]
+    pass
+
+lemma rangeLen(n: int):
+    require n >= 0
+    ensure len([0 for i in range(n)]) == n
+    pass
+
+lemma takenSame(a: bytes, b: bytes, block: int, n: int):
+    require 8 <= block <= 168 and block % 8 == 0
+    require 0 <= n
+        and block * n <= len(a)
+        and block * n <= len(b)
+        and a[:block * n] == b[:block * n]
+    ensure taken(a, block, n) == taken(b, block, n)
+    decreases n
+    if n > 0:
+        at = block * (n - 1)
+        assert a[:at] == a[:block * n][:at]
+        assert b[:at] == b[:block * n][:at]
+        takenSame(a, b, block, n - 1)
+        assert a[at:at + block] == a[:block * n][at:at + block]
+        assert b[at:at + block] == b[:block * n][at:at + block]
+        sameWords(a, b, at, at, block)
+        absorbSame(a, b, at, at, block, taken(a, block, n - 1))
+        takenNext(a, block, n - 1)
+        takenNext(b, block, n - 1)
+
+fn xorTail(mut l: view List[u64], rest: view bytes, block: int, mark: int):
     require len(l) == 25
     require block == 72 or block == 104 or block == 136 or block == 144 or block == 168
-    ensure result == wordBytes(l, block // 8)
-    ensure len(result) == block
-    mut out: bytes = []
-    out.reserve(block)
-    appendWords(mut out, l, block // 8)
+    require len(rest) < block
+    require mark == 0x06 or mark == 0x1f
+    ensure len(l) == 25
+    ensure all(
+        l[j]
+            == old(l)[j]
+                ^ (binary.readLittle(filled(rest, block, mark), 8 * j, 8) if 8 * j < block else 0)
+        for j in range(25)
+    )
+    rem = len(rest)
+    q = rem // 8
+    r = rem % 8
+    W = block // 8
+    free = block - rem
     proof:
-        assert out == wordBytes(l, block // 8)
-        wordBytesLen(l, block // 8)
-        assert 8 * (block // 8) == block
+        assert block % 8 == 0
+        assert rem == 8 * q + r
+        assert 0 <= r and r < 8
+        assert block == 8 * W
+        assert 0 <= q and q < W
+        assert q < 25
+        assert W <= 21
+        assert free == 8 * (W - q) - r
+        assert 1 <= free
+        bits.divided(len(rest), block, 0, len(rest))
+        assert len(rest) % block == len(rest)
+        suffix: bytes = [mark ^ 0x80]
+            if free == 1
+            else [mark] + [0 for i in range(free - 2)] + [0x80]
+        assert len(suffix) == free
+        assert filled(rest, block, mark) == rest + suffix
+        beforeAll = old(l)
+    xorWords(mut l, rest, 0, q)
+    proof:
+        afterWords = l
+        assert all(
+            afterWords[j] == beforeAll[j] ^ (binary.readLittle(rest, 8 * j, 8) if j < q else 0)
+            for j in range(25)
+        )
+    low = lowWord(rest, 8 * q, r)
+    proof:
+        binary.fits(rest, 8 * q, r)
+        assert 0 <= low and low < bits.two(8 * r)
+        assert 0 <= mark
+        assert 0 <= mark << (8 * r)
+    base = (low + (mark << (8 * r))) % wordRange
+    high = 0x8000000000000000
+    valQ = (base + (high if q == W - 1 else 0)) % wordRange
+    valW = 0 if q == W - 1 else high
+    proof:
+        assert low == binary.readLittle(rest, 8 * q, r)
+        assert all(0 <= b < 256 for b in rest)
+        filledRange(rest, block, mark)
+        binary.fits(filled(rest, block, mark), 8 * q, 8)
+        binary.fits(rest, 8 * q, r)
+        assert 0 <= low and low < bits.two(8 * r)
+        assert mark == 6 or mark == 31
+        assert mark << (8 * r) == mark * bits.two(8 * r)
+        assert 0 <= mark and 1 <= bits.two(8 * r)
+        mulNonneg(mark, bits.two(8 * r))
+        assert 0 <= low + mark * bits.two(8 * r)
+        prefixLittle(rest, suffix, 8 * q, r)
+        assert binary.readLittle(filled(rest, block, mark), 8 * q, r) == low
+        concatSlice(rest, suffix, 0, 8 - r)
+        assert filled(rest, block, mark)[8 * q + r:8 * q + 8] == suffix[0:8 - r]
+        littleSlice(filled(rest, block, mark), 8 * q + r, 8 - r)
+        littleSlice(suffix, 0, 8 - r)
+        littleSame(filled(rest, block, mark)[8 * q + r:8 * q + 8], suffix[0:8 - r], 8 - r)
+        assert binary.readLittle(filled(rest, block, mark), 8 * q + r, 8 - r)
+            == binary.readLittle(suffix[0:8 - r], 0, 8 - r)
+        assert binary.readLittle(suffix, 0, 8 - r) == binary.readLittle(suffix[0:8 - r], 0, 8 - r)
+        assert binary.readLittle(filled(rest, block, mark), 8 * q + r, 8 - r)
+            == binary.readLittle(suffix, 0, 8 - r)
+        littleSplit(filled(rest, block, mark), 8 * q, r, 8 - r)
+        assert binary.readLittle(filled(rest, block, mark), 8 * q, 8)
+            == low + bits.two(8 * r) * binary.readLittle(suffix, 0, 8 - r)
+        if q == W - 1:
+            assert free == 8 - r
+            if r == 7:
+                assert free == 1
+                assert suffix == [mark ^ 0x80]
+                assert 8 - r == 1
+                binary.littleFront(suffix, 0, 1)
+                assert binary.readLittle(suffix, 1, 0) == 0
+                assert binary.readLittle(suffix, 0, 1) == suffix[0]
+                assert suffix[0] == mark ^ 0x80
+                markHigh(mark)
+                assert (mark ^ 0x80) == mark + 0x80
+                assert binary.readLittle(suffix, 0, 8 - r) == mark + bits.two(8 * (7 - r)) * 0x80
+            else:
+                assert r <= 6
+                assert 8 - r >= 2
+                binary.littleFront(suffix, 0, 8 - r)
+                littleSplit(suffix, 1, 8 - r - 2, 1)
+                littleZeros(suffix, 1, 8 - r - 2)
+                assert binary.readLittle(suffix, 1, 8 - r - 2) == 0
+                binary.littleFront(suffix, 8 - r - 1, 1)
+                assert binary.readLittle(suffix, 8 - r - 1, 0) == 0
+                assert suffix[8 - r - 1] == suffix[free - 1]
+                assert binary.readLittle(suffix, 8 - r - 1, 1) == suffix[8 - r - 1]
+                assert binary.readLittle(suffix, 8 - r - 1, 1) == 0x80
+                assert binary.readLittle(suffix, 1, 8 - r - 1)
+                    == binary.readLittle(suffix, 1, 8 - r - 2)
+                        + bits.two(8 * (8 - r - 2)) * binary.readLittle(suffix, 8 - r - 1, 1)
+                mulBoth(binary.readLittle(suffix, 8 - r - 1, 1), 0x80, bits.two(8 * (8 - r - 2)))
+                assert binary.readLittle(suffix, 1, 8 - r - 1) == bits.two(8 * (8 - r - 2)) * 0x80
+                assert binary.readLittle(suffix, 0, 8 - r)
+                    == mark + 256 * (bits.two(8 * (8 - r - 2)) * 0x80)
+                assert 8 * (8 - r - 2) + 8 == 8 * (7 - r)
+                bits.twoAdds(8 * (8 - r - 2), 8)
+                assert bits.two(8 * (8 - r - 2) + 8) == bits.two(8 * (8 - r - 2)) * bits.two(8)
+                assert bits.two(8 * (8 - r - 2) + 8) == bits.two(8 * (7 - r))
+                assert bits.two(8) == 256
+                mulBoth(bits.two(8), 256, bits.two(8 * (8 - r - 2)))
+                assert bits.two(8 * (8 - r - 2)) * bits.two(8) == bits.two(8 * (8 - r - 2)) * 256
+                assert bits.two(8 * (8 - r - 2)) * 256 == bits.two(8 * (7 - r))
+                assert 256 * (bits.two(8 * (8 - r - 2)) * 0x80) == bits.two(8 * (7 - r)) * 0x80
+                assert binary.readLittle(suffix, 0, 8 - r) == mark + bits.two(8 * (7 - r)) * 0x80
+            assert 8 * r + 8 * (7 - r) == 56
+            bits.twoAdds(8 * r, 8 * (7 - r))
+            assert bits.two(8 * r) * bits.two(8 * (7 - r)) == bits.two(56)
+            mulDist(bits.two(8 * r), mark, bits.two(8 * (7 - r)) * 0x80)
+            assert bits.two(8 * r) * (mark + bits.two(8 * (7 - r)) * 0x80)
+                == mark * bits.two(8 * r) + bits.two(8 * r) * bits.two(8 * (7 - r)) * 0x80
+            assert bits.two(8 * r) * (mark + bits.two(8 * (7 - r)) * 0x80)
+                == mark * bits.two(8 * r) + 0x80 * bits.two(56)
+            mulBoth(
+                binary.readLittle(suffix, 0, 8 - r),
+                mark + bits.two(8 * (7 - r)) * 0x80,
+                bits.two(8 * r)
+            )
+            assert binary.readLittle(filled(rest, block, mark), 8 * q, 8)
+                == low + bits.two(8 * r) * (mark + bits.two(8 * (7 - r)) * 0x80)
+            assert binary.readLittle(filled(rest, block, mark), 8 * q, 8)
+                == low + mark * bits.two(8 * r) + 0x80 * bits.two(56)
+            assert 0x80 * bits.two(56) == high
+            assert 0 <= high
+            assert low + mark * bits.two(8 * r)
+                <= binary.readLittle(filled(rest, block, mark), 8 * q, 8)
+            assert low + mark * bits.two(8 * r) < wordRange
+            modSelf(low + mark * bits.two(8 * r))
+            assert base == low + mark * bits.two(8 * r)
+            assert base + high == binary.readLittle(filled(rest, block, mark), 8 * q, 8)
+            assert 0 <= base + high and base + high < wordRange
+            modSelf(base + high)
+            assert (high if q == W - 1 else 0) == high
+            addBoth(high if q == W - 1 else 0, high, base)
+            assert base + (high if q == W - 1 else 0) == base + high
+            modBoth(base + (high if q == W - 1 else 0), base + high)
+            assert valQ == (base + high) % wordRange
+            assert valQ == base + high
+            assert valQ == binary.readLittle(filled(rest, block, mark), 8 * q, 8)
+            assert valW == 0
+        else:
+            assert free >= 16 - r
+            binary.littleFront(suffix, 0, 8 - r)
+            littleZeros(suffix, 1, 8 - r - 1)
+            assert binary.readLittle(suffix, 1, 8 - r - 1) == 0
+            assert binary.readLittle(suffix, 0, 8 - r) == mark
+            assert binary.readLittle(filled(rest, block, mark), 8 * q, 8)
+                == low + bits.two(8 * r) * mark
+            mulComm(bits.two(8 * r), mark)
+            assert binary.readLittle(filled(rest, block, mark), 8 * q, 8)
+                == low + mark * bits.two(8 * r)
+            assert low + mark * bits.two(8 * r)
+                <= binary.readLittle(filled(rest, block, mark), 8 * q, 8)
+            assert low + mark * bits.two(8 * r) < wordRange
+            modSelf(low + mark * bits.two(8 * r))
+            assert base == low + mark * bits.two(8 * r)
+            assert valQ == binary.readLittle(filled(rest, block, mark), 8 * q, 8)
+            assert 8 * (W - 1) < block
+            assert 8 * (W - 1) + 8 == block
+            concatSlice(rest, suffix, free - 8, 8)
+            assert filled(rest, block, mark)[8 * (W - 1):8 * (W - 1) + 8] == suffix[free - 8:free]
+            littleSlice(filled(rest, block, mark), 8 * (W - 1), 8)
+            littleSame(
+                filled(rest, block, mark)[8 * (W - 1):8 * (W - 1) + 8], suffix[free - 8:free], 8
+            )
+            assert binary.readLittle(filled(rest, block, mark), 8 * (W - 1), 8)
+                == binary.readLittle(suffix[free - 8:free], 0, 8)
+            assert all(suffix[free - 8 + i] == 0 for i in range(7))
+            littleZeros(suffix[free - 8:free], 0, 7)
+            littleSplit(suffix[free - 8:free], 0, 7, 1)
+            assert suffix[free - 1] == 0x80
+            binary.littleFront(suffix[free - 8:free], 7, 1)
+            assert binary.readLittle(suffix[free - 8:free], 8, 0) == 0
+            assert binary.readLittle(suffix[free - 8:free], 7, 1) == suffix[free - 8:free][7]
+            assert suffix[free - 8:free][7] == suffix[free - 1]
+            assert binary.readLittle(suffix[free - 8:free], 7, 1) == 0x80
+            assert binary.readLittle(suffix[free - 8:free], 0, 8) == bits.two(56) * 0x80
+            assert bits.two(56) * 0x80 == high
+            assert binary.readLittle(filled(rest, block, mark), 8 * (W - 1), 8) == high
+            assert valW == high
+        assert valQ == binary.readLittle(filled(rest, block, mark), 8 * q, 8)
+        if q == W - 1:
+            assert valW == 0
+        else:
+            assert valW == binary.readLittle(filled(rest, block, mark), 8 * (W - 1), 8)
+    proof:
+        beforeQ = l
+        assert beforeQ == afterWords
+    l[q] = l[q] ^ valQ
+    proof:
+        beforeW = l
+        assert beforeW == set(afterWords, q, afterWords[q] ^ valQ)
+    l[W - 1] = l[W - 1] ^ valW
+    proof:
+        assert l == set(beforeW, W - 1, beforeW[W - 1] ^ valW)
+        assert all(
+            l[j]
+                == beforeAll[j]
+                    ^ (
+                        binary.readLittle(filled(rest, block, mark), 8 * j, 8)
+                            if 8 * j < block
+                            else 0
+                    )
+            for j in range(25)
+        ):
+            if j == W - 1:
+                setSame(beforeW, W - 1, beforeW[W - 1] ^ valW, j)
+                assert l[j] == beforeW[j] ^ valW
+            else:
+                setOther(beforeW, W - 1, beforeW[W - 1] ^ valW, j)
+                assert l[j] == beforeW[j]
+            if j == q:
+                setSame(afterWords, q, afterWords[q] ^ valQ, j)
+                assert beforeW[j] == afterWords[j] ^ valQ
+            else:
+                setOther(afterWords, q, afterWords[q] ^ valQ, j)
+                assert beforeW[j] == afterWords[j]
+            if j < q:
+                assert j != q and j != W - 1
+                assert 8 * j < block
+                assert l[j] == afterWords[j]
+                prefixLittle(rest, suffix, 8 * j, 8)
+                assert binary.readLittle(filled(rest, block, mark), 8 * j, 8)
+                    == binary.readLittle(rest, 8 * j, 8)
+                assert afterWords[j] == beforeAll[j] ^ binary.readLittle(rest, 8 * j, 8)
+                assert l[j] == beforeAll[j] ^ binary.readLittle(filled(rest, block, mark), 8 * j, 8)
+            elif j == q:
+                assert 8 * j < block
+                xorZeroAny(beforeAll[j])
+                assert afterWords[j] == beforeAll[j]
+                if j == W - 1:
+                    assert valW == 0
+                    xorZeroAny(afterWords[j] ^ valQ)
+                    assert l[j] == afterWords[j] ^ valQ
+                else:
+                    assert l[j] == afterWords[j] ^ valQ
+                assert j == q
+                assert 8 * j == 8 * q
+                assert binary.readLittle(filled(rest, block, mark), 8 * j, 8)
+                    == binary.readLittle(filled(rest, block, mark), 8 * q, 8)
+                assert valQ == binary.readLittle(filled(rest, block, mark), 8 * q, 8)
+                assert valQ == binary.readLittle(filled(rest, block, mark), 8 * j, 8)
+                assert l[j] == beforeAll[j] ^ binary.readLittle(filled(rest, block, mark), 8 * j, 8)
+            elif j == W - 1:
+                assert 8 * j < block
+                assert q != j
+                assert l[j] == afterWords[j] ^ valW
+                xorZeroAny(beforeAll[j])
+                assert afterWords[j] == beforeAll[j]
+                assert valW == binary.readLittle(filled(rest, block, mark), 8 * j, 8)
+                assert l[j] == beforeAll[j] ^ binary.readLittle(filled(rest, block, mark), 8 * j, 8)
+            elif j < W:
+                assert 8 * j < block
+                assert j != q and j != W - 1
+                assert l[j] == afterWords[j]
+                xorZeroAny(beforeAll[j])
+                assert afterWords[j] == beforeAll[j]
+                offset = 8 * j - len(rest)
+                concatSlice(rest, suffix, offset, 8)
+                assert filled(rest, block, mark)[8 * j:8 * j + 8] == suffix[offset:offset + 8]
+                littleSlice(filled(rest, block, mark), 8 * j, 8)
+                littleSame(filled(rest, block, mark)[8 * j:8 * j + 8], suffix[offset:offset + 8], 8)
+                assert binary.readLittle(filled(rest, block, mark), 8 * j, 8)
+                    == binary.readLittle(suffix[offset:offset + 8], 0, 8)
+                assert all(suffix[offset + i] == 0 for i in range(8)):
+                    assert 1 <= offset + i and offset + i < free - 1
+                littleZeros(suffix[offset:offset + 8], 0, 8)
+                assert binary.readLittle(filled(rest, block, mark), 8 * j, 8) == 0
+                assert l[j] == beforeAll[j]
+            else:
+                assert 8 * j >= block
+                assert j != q and j != W - 1
+                assert l[j] == afterWords[j]
+                xorZeroAny(beforeAll[j])
+                assert afterWords[j] == beforeAll[j]
+                assert l[j] == beforeAll[j]
+
+fn lowWord(s: view bytes, at: int, n: int) -> u64:
+    require 0 <= at and 0 <= n and n <= 7 and at + n <= len(s)
+    ensure result == binary.readLittle(s, at, n)
+    mut w: u64 = 0
+    proof:
+        assert all(0 <= b < 256 for b in s)
+        assert binary.readLittle(s, at, 0) == 0
+        assert w == binary.readLittle(s, at, 0)
+    for i in range(n):
+        invariant 0 <= i and i <= n and w == binary.readLittle(s, at, i)
+        proof:
+            assert at + i < len(s)
+            assert 0 <= s[at + i] and s[at + i] < 256
+            assert 1 << (8 * i) == bits.two(8 * i)
+            littleFits(s, at, i + 1)
+            assert w + s[at + i] * (1 << (8 * i)) == binary.readLittle(s, at, i + 1)
+            assert 0 <= w + s[at + i] * (1 << (8 * i))
+            bits.twoGrows(8 * (i + 1), 56)
+            assert bits.two(56) == 0x100000000000000
+            assert w + s[at + i] * (1 << (8 * i)) < 0x100000000000000
+            assert w + s[at + i] * (1 << (8 * i)) < wordRange
+        w = (w + s[at + i] * (1 << (8 * i))) % wordRange
+        proof:
+            assert binary.readLittle(s, at, i + 1)
+                == binary.readLittle(s, at, i) + s[at + i] * bits.two(8 * i)
+            assert w == binary.readLittle(s, at, i + 1)
+    return w
+
+lemma littleFits(s: view bytes, at: int, n: int):
+    require 0 <= at and 0 <= n and n <= 7 and at + n <= len(s)
+    require all(0 <= b < 256 for b in s)
+    ensure 0 <= binary.readLittle(s, at, n) and binary.readLittle(s, at, n) < bits.two(8 * n)
+    decreases n
+    if n == 0:
+        assert binary.readLittle(s, at, 0) == 0
+        assert bits.two(0) == 1
+    else:
+        littleFits(s, at, n - 1)
+        assert at + n - 1 < len(s)
+        assert 0 <= s[at + n - 1] and s[at + n - 1] < 256
+        assert binary.readLittle(s, at, n)
+            == binary.readLittle(s, at, n - 1) + s[at + n - 1] * bits.two(8 * (n - 1))
+        assert bits.two(8 * (n - 1)) >= 1
+        assert binary.readLittle(s, at, n) < 256 * bits.two(8 * (n - 1))
+        bits.twoAdds(8 * (n - 1), 8)
+        assert bits.two(8 * n) == 256 * bits.two(8 * (n - 1))
+
+lemma filledRange(rest: bytes, block: int, mark: int):
+    require 8 <= block <= 168
+    require mark == 0x06 or mark == 0x1f
+    require all(0 <= b < 256 for b in rest)
+    ensure all(0 <= b < 256 for b in filled(rest, block, mark))
+    free = block - len(rest) % block
+    if free == 1:
+        v = mark ^ 0x80
+        assert 0 <= v and v < 256
+        assert all(0 <= b < 256 for b in [v])
+        allBytesAppend(rest, [v])
+        assert filled(rest, block, mark) == rest + [v]
+    else:
+        s: bytes = [mark] + [0 for i in range(free - 2)] + [0x80]
+        assert 0 <= mark and mark < 256
+        assert all(0 <= b < 256 for b in s)
+        allBytesAppend(rest, s)
+        assert filled(rest, block, mark) == rest + s
+
+lemma allBytesAppend(a: bytes, b: bytes):
+    require all(0 <= x < 256 for x in a) and all(0 <= x < 256 for x in b)
+    ensure all(0 <= x < 256 for x in a + b)
+    decreases len(b)
+    pass
+
+lemma mulNonneg(a: int, b: int):
+    require 0 <= a and 0 <= b
+    ensure 0 <= a * b
+    pass
+
+lemma prefixLittle(a: bytes, b: bytes, at: int, n: int):
+    require 0 <= at and 0 <= n and n <= 8 and at + n <= len(a)
+    ensure binary.readLittle(a + b, at, n) == binary.readLittle(a, at, n)
+    decreases n
+    pass
+
+lemma littleSplit(s: bytes, at: int, n: int, m: int):
+    require 0 <= at and 0 <= n and n <= 8 and 0 <= m and m <= 8 and at + n + m <= len(s)
+    ensure binary.readLittle(s, at, n + m)
+        == binary.readLittle(s, at, n) + bits.two(8 * n) * binary.readLittle(s, at + n, m)
+    decreases n
+    if n == 0:
+        assert binary.readLittle(s, at, 0) == 0
+        assert bits.two(0) == 1
+        assert binary.readLittle(s, at, m) == 0 + 1 * binary.readLittle(s, at, m)
+    else:
+        binary.littleFront(s, at, n + m)
+        binary.littleFront(s, at, n)
+        littleSplit(s, at + 1, n - 1, m)
+        bits.twoAdds(8, 8 * (n - 1))
+        assert bits.two(8 * n) == 256 * bits.two(8 * (n - 1))
+        assert binary.readLittle(s, at, n + m)
+            == s[at] + 256 * binary.readLittle(s, at + 1, n + m - 1)
+        assert binary.readLittle(s, at, n) == s[at] + 256 * binary.readLittle(s, at + 1, n - 1)
+
+lemma markHigh(mark: int):
+    require mark == 0x06 or mark == 0x1f
+    ensure (mark ^ 0x80) == mark + 0x80
+    if mark == 0x06:
+        assert (mark ^ 0x80) == mark + 0x80
+    else:
+        assert mark == 0x1f
+        assert (mark ^ 0x80) == mark + 0x80
+
+lemma littleZeros(z: bytes, at: int, n: int):
+    require 0 <= at and 0 <= n and n <= 8 and at + n <= len(z)
+    require all(z[at + i] == 0 for i in range(n))
+    ensure binary.readLittle(z, at, n) == 0
+    decreases n
+    pass
+
+lemma mulBoth(a: int, b: int, c: int):
+    require a == b
+    ensure a * c == b * c
+    pass
+
+lemma mulDist(a: int, b: int, c: int):
+    ensure a * (b + c) == a * b + a * c
+    pass
+
+lemma addBoth(a: int, b: int, c: int):
+    require a == b
+    ensure a + c == b + c
+    pass
+
+lemma modBoth(a: int, b: int):
+    require a == b
+    ensure a % wordRange == b % wordRange
+    pass
+
+lemma mulComm(a: int, b: int):
+    ensure a * b == b * a
+    pass
+
+lemma xorZeroAny(x: int):
+    ensure (x ^ 0) == x
+    decreases x if x >= 0 else -x
+    pass
+
+lemma littleSame(a: bytes, b: bytes, n: int):
+    require 0 <= n and n <= len(a) and n <= len(b)
+    require all(a[i] == b[i] for i in range(n))
+    ensure binary.readLittle(a, 0, n) == binary.readLittle(b, 0, n)
+    decreases n
+    pass
+
+# The first n bytes that a state gives.
+fn squeezed(mut l: view List[u64], block: int, n: int) -> bytes:
+    require len(l) == 25
+    require (block == 72 or block == 104 or block == 136 or block == 144 or block == 168) and n >= 0
+    ensure result == given(old(l), block, n // block + 1)[:n] and len(result) == n
+    proof:
+        start = old(l)
+        manyZero(start)
+        givenLen(start, block, n // block)
+        givenLen(start, block, n // block + 1)
+    full = n // block
+    rem = n % block
+    proof:
+        assert n == block * full + rem
+        assert block % 8 == 0
+        assert l == start
+    mut out: bytes = []
+    out.reserve(n)
+    if full > 0:
+        for j in range(full - 1):
+            invariant len(l) == 25 and l == many(start, j) and out == given(start, block, j)
+            appendWords(mut out, l, block // 8)
+            proof:
+                givenStep(start, block, j)
+                manyNext(start, j)
+                assert out == given(start, block, j + 1)
+                beforeL = l
+            turn24(mut l)
+            proof:
+                assert l == rounds(beforeL, 24)
+                assert l == many(start, j + 1)
+        proof:
+            givenStep(start, block, full - 1)
+        appendWords(mut out, l, block // 8)
+        proof:
+            assert out == given(start, block, full)
+        if rem > 0:
+            proof:
+                manyNext(start, full - 1)
+                beforeL = l
+            turn24(mut l)
+            proof:
+                assert l == rounds(beforeL, 24)
+                assert l == many(start, full)
+                givenStep(start, block, full)
+            part = (rem + 7) // 8
+            proof:
+                assert 1 <= part and part <= block // 8
+                assert rem <= 8 * part
+            appendWords(mut out, l, part)
+            proof:
+                assert out == given(start, block, full) + wordBytes(many(start, full), part)
+                assert len(given(start, block, full)) == block * full
+                assert n == block * full + rem
+                wordBytesPrefix(many(start, full), part, block // 8)
+                assert wordBytes(many(start, full), block // 8)[:8 * part]
+                    == wordBytes(many(start, full), part)
+                assert wordBytes(many(start, full), block // 8)[:rem]
+                    == wordBytes(many(start, full), part)[:rem]
+                catPrefix(given(start, block, full), wordBytes(many(start, full), part), rem)
+                assert out[:n]
+                    == given(start, block, full) + wordBytes(many(start, full), part)[:rem]
+                assert out[:n]
+                    == given(start, block, full) + wordBytes(many(start, full), block // 8)[:rem]
+                assert given(start, block, full + 1)
+                    == given(start, block, full) + wordBytes(many(start, full), block // 8)
+                catPrefix(given(start, block, full), wordBytes(many(start, full), block // 8), rem)
+                assert out[:n] == given(start, block, full + 1)[:n]
+            out.truncate(n)
+            proof:
+                assert out == given(start, block, full + 1)[:n]
+    elif rem > 0:
+        part = (rem + 7) // 8
+        proof:
+            givenStep(start, block, 0)
+            assert l == many(start, 0)
+            assert given(start, block, 0) == ""
+            assert given(start, block, 1) == wordBytes(l, block // 8)
+            assert 1 <= part and part <= block // 8
+            assert rem <= 8 * part
+        appendWords(mut out, l, part)
+        proof:
+            assert out == wordBytes(l, part)
+            wordBytesLen(l, part)
+            assert len(out) == 8 * part
+            wordBytesPrefix(l, part, block // 8)
+            assert wordBytes(l, block // 8)[:8 * part] == wordBytes(l, part)
+            assert wordBytes(l, block // 8)[:rem] == wordBytes(l, part)[:rem]
+            assert out[:n] == wordBytes(l, part)[:n]
+            assert out[:n] == wordBytes(l, block // 8)[:n]
+            assert out[:n] == given(start, block, 1)[:n]
+        out.truncate(n)
+        proof:
+            assert out == given(start, block, 1)[:n]
+    proof:
+        if rem == 0:
+            if full > 0:
+                givenStep(start, block, full)
+                assert out == given(start, block, full)
+                assert given(start, block, full + 1)
+                    == given(start, block, full) + wordBytes(many(start, full), block // 8)
+                assert given(start, block, full + 1)[:n] == given(start, block, full)
+            else:
+                assert n == 0
+                assert out == ""
+                assert given(start, block, 0) == ""
+                assert given(start, block, 1)[:0] == ""
     return out
 
-fn empty() -> List[u64]:
-    ensure result == [0 for i in range(25)]
-    return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+lemma givenLen(a: List[int], block: int, k: int):
+    require len(a) == 25 and 8 <= block <= 168 and block % 8 == 0 and k >= 0
+    ensure len(given(a, block, k)) == block * k
+    decreases k
+    pass
+
+# Adds the first n words of l to out, as bytes, lowest first.
+fn appendWords(mut out: bytes, l: view List[u64], n: int):
+    require len(l) == 25 and 0 <= n and n <= 25
+    ensure out == old(out) + wordBytes(l, n)
+    for i in range(n):
+        invariant out == old(out) + wordBytes(l, i)
+        proof:
+            wordBytesStep(l, i + 1)
+        binary.appendLittle64(mut out, l[i])
+        proof:
+            assert out == old(out) + wordBytes(l, i) + binary.toLittle(l[i], 8)
+            assert wordBytes(l, i + 1) == wordBytes(l, i) + binary.toLittle(l[i], 8)
+            assert out == old(out) + wordBytes(l, i + 1)
+
+lemma wordBytesStep(a: List[int], n: int):
+    require 1 <= n and n <= len(a)
+    ensure wordBytes(a, n) == wordBytes(a, n - 1) + binary.toLittle(a[n - 1], 8)
+    pass
+
+lemma givenStep(a: List[int], block: int, k: int):
+    require len(a) == 25 and 8 <= block <= 168 and block % 8 == 0 and k >= 0
+    ensure given(a, block, k + 1) == given(a, block, k) + wordBytes(many(a, k), block // 8)
+    decreases k
+    if k == 0:
+        manyZero(a)
+        assert given(a, block, 1) == wordBytes(a, block // 8) + given(rounds(a, 24), block, 0)
+        assert given(rounds(a, 24), block, 0) == ""
+        assert given(a, block, 0) == ""
+        assert wordBytes(a, block // 8) + "" == wordBytes(a, block // 8)
+        assert "" + wordBytes(a, block // 8) == wordBytes(a, block // 8)
+    else:
+        givenStep(rounds(a, 24), block, k - 1)
+        manyShift(a, k)
+        assert given(a, block, k + 1) == wordBytes(a, block // 8) + given(rounds(a, 24), block, k)
+        assert given(a, block, k) == wordBytes(a, block // 8) + given(rounds(a, 24), block, k - 1)
+        assert given(rounds(a, 24), block, k)
+            == given(rounds(a, 24), block, k - 1) + wordBytes(many(a, k), block // 8)
+        catAssoc(
+            wordBytes(a, block // 8),
+            given(rounds(a, 24), block, k - 1),
+            wordBytes(many(a, k), block // 8)
+        )
+
+lemma manyShift(a: List[int], k: int):
+    require len(a) == 25 and k >= 1
+    ensure many(rounds(a, 24), k - 1) == many(a, k)
+    decreases k
+    pass
+
+lemma wordBytesPrefix(a: List[int], n: int, m: int):
+    require 0 <= n and n <= m and m <= len(a)
+    ensure wordBytes(a, m)[:8 * n] == wordBytes(a, n)
+    decreases m - n
+    pass
+
+lemma catPrefix(a: bytes, b: bytes, m: int):
+    require 0 <= m and m <= len(b)
+    ensure (a + b)[:len(a) + m] == a + b[:m]
+    pass
+
+lemma wordBytesLen(a: List[int], n: int):
+    require 0 <= n and n <= len(a)
+    ensure len(wordBytes(a, n)) == 8 * n
+    decreases n
+    pass
 
 pub impl sum256(data: bytes) -> bytes:
     return whole(data, 136, 0x06, 32)
@@ -1090,3 +1082,17 @@ pub impl shake128(data: bytes, n: int) -> bytes:
 
 pub impl shake256(data: bytes, n: int) -> bytes:
     return whole(data, 136, 0x1f, n)
+
+fn blockBytes(l: view List[u64], block: int) -> bytes:
+    require len(l) == 25
+    require block == 72 or block == 104 or block == 136 or block == 144 or block == 168
+    ensure result == wordBytes(l, block // 8)
+    ensure len(result) == block
+    mut out: bytes = []
+    out.reserve(block)
+    appendWords(mut out, l, block // 8)
+    proof:
+        assert out == wordBytes(l, block // 8)
+        wordBytesLen(l, block // 8)
+        assert 8 * (block // 8) == block
+    return out

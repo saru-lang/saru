@@ -4,6 +4,125 @@ use std::internal::groups
 use std::internal::suites
 use std::time
 
+proof staysSound(t: Session, more: bytes, trusted: List[x509.Certificate], now: time.Time):
+    recordsSound(Received(t.with(input = ""), "", ""), t.input + more, 0, trusted, now)
+
+lemma recordsSound(r: Received, s: bytes, at: int, trusted: List[x509.Certificate], now: time.Time):
+    require isSound(r.state) and 0 <= at <= len(s) and all(0 <= b < 256 for b in s)
+    ensure isSound(records(r, s, at, trusted, now).state)
+    decreases len(s) - at
+    if not r.state.isOver() and at + 5 <= len(s):
+        binary.fits(s, at + 3, 2)
+        end = at + 5 + binary.readBig(s, at + 3, 2)
+        if end <= len(s):
+            recordSound(r, s[at:end], trusted, now)
+            recordsSound(record(r, s[at:end], trusted, now), s, end, trusted, now)
+
+lemma recordSound(r: Received, whole: bytes, trusted: List[x509.Certificate], now: time.Time):
+    require isSound(r.state) and 5 <= len(whole) < 65541
+    ensure isSound(record(r, whole, trusted, now).state)
+    t = r.state
+    if t.stage is Hello or t.stage is Repeat:
+        contentSound(r, whole[0], whole[5:], trusted, now)
+    elif t.theirs.count < limit:
+        match unwrapped(t.theirs, whole):
+            case None:
+                pass
+            case Some(found):
+                contentSound(
+                    r.with(state = t.with(theirs = used(t.theirs))),
+                    found.kind,
+                    found.data,
+                    trusted,
+                    now
+                )
+
+lemma contentSound(
+    r: Received, kind: int, data: bytes, trusted: List[x509.Certificate], now: time.Time
+):
+    require isSound(r.state)
+    ensure isSound(content(r, kind, data, trusted, now).state)
+    assert isSide(r.state.theirs.with(isClosed = true))
+    assert isSound(r.state.with(theirs = r.state.theirs.with(isClosed = true)))
+    if kind == greetingKind and data != "":
+        answersSound(
+            r.with(state = r.state.with(message = "")), r.state.message + data, 0, trusted, now
+        )
+
+lemma answersSound(r: Received, s: bytes, at: int, trusted: List[x509.Certificate], now: time.Time):
+    require isSound(r.state) and 0 <= at <= len(s)
+    ensure isSound(answers(r, s, at, trusted, now).state)
+    decreases len(s) - at
+    if r.state.stage is not Broken and at + 4 <= len(s):
+        end = at + 4 + binary.readBig(s, at + 1, 3)
+        if at + 4 <= end < at + longest and end <= len(s):
+            answerSound(r, s[at:end], end == len(s), trusted, now)
+            answersSound(answer(r, s[at:end], end == len(s), trusted, now), s, end, trusted, now)
+
+lemma answerSound(
+    r: Received, m: bytes, isLast: bool, trusted: List[x509.Certificate], now: time.Time
+):
+    require isSound(r.state) and 4 <= len(m) < longest
+    ensure isSound(answer(r, m, isLast, trusted, now).state)
+    match r.state.stage:
+        case Hello:
+            answeredSound(r, m)
+        case Repeat(_, _):
+            answeredSound(r, m)
+        case Extensions:
+            extendedSound(r, m)
+        case Certificates:
+            if m[0] == 13 and r.state.asks is None:
+                assert isSound(requested(r, m).state)
+            else:
+                judgedSound(r, m, trusted, now)
+        case Guest(must):
+            assert isSound(guest(r, m, must, trusted, now).state)
+        case Proof:
+            provedSound(r, m)
+        case GuestProof:
+            provedSound(r, m)
+        case Finish:
+            if isLast:
+                finishedSound(r, m)
+            else:
+                assert isSound(broken(r, Wrong).state)
+        case Confirm:
+            if isLast:
+                confirmedSound(r, m)
+            else:
+                assert isSound(broken(r, Wrong).state)
+        case Open:
+            if m[0] == 4:
+                invitationSound(r, m, now)
+            elif m[0] == 24 and isLast:
+                updatedSound(r, m)
+            else:
+                assert isSound(broken(r, Wrong).state)
+        case _:
+            pass
+
+lemma answeredSound(r: Received, m: bytes):
+    require isSound(r.state)
+        and len(m) < longest
+        and (r.state.stage is Hello or r.state.stage is Repeat)
+    ensure isSound(answered(r, m).state)
+    match suiteOf(m):
+        case None:
+            pass
+        case Some(s):
+            match r.state.stage:
+                case Repeat(suite, group):
+                    if s == suite and m[6:38] != retry:
+                        encryptedSound(r, m, s, group)
+                    else:
+                        assert isSound(broken(r, Wrong).state)
+                case _:
+                    if m[6:38] != retry:
+                        encryptedSound(r, m, s, None)
+                    else:
+                        retriedSound(r, m, s)
+
 # Whatever comes, the state stays as it must be.
 
 lemma encryptedSound(r: Received, m: bytes, s: suites.Suite, group: Option[groups.Group]):
@@ -14,7 +133,12 @@ lemma encryptedSound(r: Received, m: bytes, s: suites.Suite, group: Option[group
             pass
         case Some(shared):
             taken = valueOf(m[44:], 41, 0)
-            if taken is Some and (taken.value != [0, 0] or r.state.ticket is None or r.state.ticket.value.suite != s):
+            if taken is Some
+                    and (
+                        taken.value != [0, 0]
+                            or r.state.ticket is None
+                            or r.state.ticket.value.suite != s
+                    ):
                 pass
             else:
                 seen = r.state.seen + m
@@ -33,25 +157,6 @@ lemma retriedSound(r: Received, m: bytes, s: suites.Suite):
     ensure isSound(retried(r, m, s).state)
     assert isSound(broken(r, Wrong).state)
 
-lemma answeredSound(r: Received, m: bytes):
-    require isSound(r.state) and len(m) < longest and (r.state.stage is Hello or r.state.stage is Repeat)
-    ensure isSound(answered(r, m).state)
-    match suiteOf(m):
-        case None:
-            pass
-        case Some(s):
-            match r.state.stage:
-                case Repeat(suite, group):
-                    if s == suite and m[6:38] != retry:
-                        encryptedSound(r, m, s, group)
-                    else:
-                        assert isSound(broken(r, Wrong).state)
-                case _:
-                    if m[6:38] != retry:
-                        encryptedSound(r, m, s, None)
-                    else:
-                        retriedSound(r, m, s)
-
 lemma extendedSound(r: Received, m: bytes):
     require isSound(r.state) and r.state.stage is Extensions and 4 <= len(m) < longest
     ensure isSound(extended(r, m).state)
@@ -62,6 +167,15 @@ lemma judgedSound(r: Received, m: bytes, trusted: List[x509.Certificate], now: t
     ensure isSound(judged(r, m, trusted, now).state)
     pass
 
+lemma provedSound(r: Received, m: bytes):
+    require isSound(r.state) and (r.state.stage is Proof or r.state.stage is GuestProof)
+    ensure isSound(proved(r, m).state)
+    if r.state.stage is Proof:
+        provedOne(r, m)
+    else:
+        assert r.state.stage is GuestProof
+        provedGuest(r, m)
+
 lemma provedOne(r: Received, m: bytes):
     require isSound(r.state) and r.state.stage is Proof
     ensure isSound(proved(r, m).state)
@@ -70,7 +184,9 @@ lemma provedOne(r: Received, m: bytes):
     assert isSound(broken(r, Forged).state)
     if len(m) < 8 or m[0] != 15 or binary.readBig(m, 6, 2) != len(m) - 8:
         assert proved(r, m).state == broken(r, Wrong).state
-    elif t.key is Other or binary.readBig(m, 4, 2) != kindOf(t.key) or not t.key.verify(claim(serverWords, t.ours.key.suite, t.seen), m[8:]):
+    elif t.key is Other
+            or binary.readBig(m, 4, 2) != kindOf(t.key)
+            or not t.key.verify(claim(serverWords, t.ours.key.suite, t.seen), m[8:]):
         assert proved(r, m).state == broken(r, Forged).state
     else:
         assert proved(r, m).state == t.with(stage = Finish, seen = t.seen + m)
@@ -84,20 +200,13 @@ lemma provedGuest(r: Received, m: bytes):
     assert isSound(broken(r, Forged).state)
     if len(m) < 8 or m[0] != 15 or binary.readBig(m, 6, 2) != len(m) - 8:
         assert proved(r, m).state == broken(r, Wrong).state
-    elif t.key is Other or binary.readBig(m, 4, 2) != kindOf(t.key) or not t.key.verify(claim(clientWords, t.ours.key.suite, t.seen), m[8:]):
+    elif t.key is Other
+            or binary.readBig(m, 4, 2) != kindOf(t.key)
+            or not t.key.verify(claim(clientWords, t.ours.key.suite, t.seen), m[8:]):
         assert proved(r, m).state == broken(r, Forged).state
     else:
         assert proved(r, m).state == t.with(stage = Confirm, seen = t.seen + m)
         assert isSound(t.with(stage = Confirm, seen = t.seen + m))
-
-lemma provedSound(r: Received, m: bytes):
-    require isSound(r.state) and (r.state.stage is Proof or r.state.stage is GuestProof)
-    ensure isSound(proved(r, m).state)
-    if r.state.stage is Proof:
-        provedOne(r, m)
-    else:
-        assert r.state.stage is GuestProof
-        provedGuest(r, m)
 
 lemma finishedSound(r: Received, m: bytes):
     require isSound(r.state) and r.state.stage is Finish
@@ -141,89 +250,3 @@ lemma updatedSound(r: Received, m: bytes):
     ensure isSound(updated(r, m).state)
     renewedShape(r.state.theirs)
     renewedShape(r.state.ours)
-
-lemma answerSound(r: Received, m: bytes, isLast: bool, trusted: List[x509.Certificate], now: time.Time):
-    require isSound(r.state) and 4 <= len(m) < longest
-    ensure isSound(answer(r, m, isLast, trusted, now).state)
-    match r.state.stage:
-        case Hello:
-            answeredSound(r, m)
-        case Repeat(_, _):
-            answeredSound(r, m)
-        case Extensions:
-            extendedSound(r, m)
-        case Certificates:
-            if m[0] == 13 and r.state.asks is None:
-                assert isSound(requested(r, m).state)
-            else:
-                judgedSound(r, m, trusted, now)
-        case Guest(must):
-            assert isSound(guest(r, m, must, trusted, now).state)
-        case Proof:
-            provedSound(r, m)
-        case GuestProof:
-            provedSound(r, m)
-        case Finish:
-            if isLast:
-                finishedSound(r, m)
-            else:
-                assert isSound(broken(r, Wrong).state)
-        case Confirm:
-            if isLast:
-                confirmedSound(r, m)
-            else:
-                assert isSound(broken(r, Wrong).state)
-        case Open:
-            if m[0] == 4:
-                invitationSound(r, m, now)
-            elif m[0] == 24 and isLast:
-                updatedSound(r, m)
-            else:
-                assert isSound(broken(r, Wrong).state)
-        case _:
-            pass
-
-lemma answersSound(r: Received, s: bytes, at: int, trusted: List[x509.Certificate], now: time.Time):
-    require isSound(r.state) and 0 <= at <= len(s)
-    ensure isSound(answers(r, s, at, trusted, now).state)
-    decreases len(s) - at
-    if r.state.stage is not Broken and at + 4 <= len(s):
-        end = at + 4 + binary.readBig(s, at + 1, 3)
-        if at + 4 <= end < at + longest and end <= len(s):
-            answerSound(r, s[at:end], end == len(s), trusted, now)
-            answersSound(answer(r, s[at:end], end == len(s), trusted, now), s, end, trusted, now)
-
-lemma contentSound(r: Received, kind: int, data: bytes, trusted: List[x509.Certificate], now: time.Time):
-    require isSound(r.state)
-    ensure isSound(content(r, kind, data, trusted, now).state)
-    assert isSide(r.state.theirs.with(isClosed = true))
-    assert isSound(r.state.with(theirs = r.state.theirs.with(isClosed = true)))
-    if kind == greetingKind and data != "":
-        answersSound(r.with(state = r.state.with(message = "")), r.state.message + data, 0, trusted, now)
-
-lemma recordSound(r: Received, whole: bytes, trusted: List[x509.Certificate], now: time.Time):
-    require isSound(r.state) and 5 <= len(whole) < 65541
-    ensure isSound(record(r, whole, trusted, now).state)
-    t = r.state
-    if t.stage is Hello or t.stage is Repeat:
-        contentSound(r, whole[0], whole[5:], trusted, now)
-    elif t.theirs.count < limit:
-        match unwrapped(t.theirs, whole):
-            case None:
-                pass
-            case Some(found):
-                contentSound(r.with(state = t.with(theirs = used(t.theirs))), found.kind, found.data, trusted, now)
-
-lemma recordsSound(r: Received, s: bytes, at: int, trusted: List[x509.Certificate], now: time.Time):
-    require isSound(r.state) and 0 <= at <= len(s) and all(0 <= b < 256 for b in s)
-    ensure isSound(records(r, s, at, trusted, now).state)
-    decreases len(s) - at
-    if not r.state.isOver() and at + 5 <= len(s):
-        binary.fits(s, at + 3, 2)
-        end = at + 5 + binary.readBig(s, at + 3, 2)
-        if end <= len(s):
-            recordSound(r, s[at:end], trusted, now)
-            recordsSound(record(r, s[at:end], trusted, now), s, end, trusted, now)
-
-proof staysSound(t: Session, more: bytes, trusted: List[x509.Certificate], now: time.Time):
-    recordsSound(Received(t.with(input = ""), "", ""), t.input + more, 0, trusted, now)

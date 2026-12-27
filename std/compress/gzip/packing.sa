@@ -207,7 +207,15 @@ pub impl Writer[W: io.Writer]:
         self.to.tookNone()
         assert self.given[len(self.given):] == ""
 
-    proof tookMore(self, was: Writer[W], now: Writer[W], a: List[effects.Effect], x: bytes, b: List[effects.Effect], y: bytes):
+    proof tookMore(
+        self,
+        was: Writer[W],
+        now: Writer[W],
+        a: List[effects.Effect],
+        x: bytes,
+        b: List[effects.Effect],
+        y: bytes
+    ):
         if now.hasTaken(was, a, x) and self.hasTaken(now, b, y):
             passedOn(was, now, self, a, b)
 
@@ -265,7 +273,9 @@ pub impl Writer[W: io.Writer]:
         try self.to.write(part)
         proof:
             if not started:
-                self.to.tookMore(old(self).to, middle, before, header(), effects[len(before):], part)
+                self.to.tookMore(
+                    old(self).to, middle, before, header(), effects[len(before):], part
+                )
         return Ok
 
 fn dataFrom(members: List[Finished], i: int) -> bytes:
@@ -308,6 +318,21 @@ fn sound(
         and 0 <= crc < 0x100000000
         and length == len(bodyData) % 0x100000000
 
+lemma passedOn[W: io.Writer](
+    was: Writer[W],
+    now: Writer[W],
+    last: Writer[W],
+    a: List[effects.Effect],
+    b: List[effects.Effect]
+):
+    require now.passed(was, a) and last.passed(now, b)
+    ensure last.passed(was, a + b)
+    p = now.given[len(was.given):]
+    q = last.given[len(now.given):]
+    last.to.tookMore(was.to, now.to, a, p, b, q)
+    assert last.given[:len(was.given)] == last.given[:len(now.given)][:len(was.given)]
+    assert last.given[len(was.given):] == p + q
+
 # What stands after its parts.
 fn trailed(data: bytes) -> bytes:
     return "\x03\x00"
@@ -346,7 +371,8 @@ lemma readsAll(s: bytes, finished: List[Finished], i: int, out: bytes, most: int
         assert len(trailed(m.data)) == 10
         next = at + len(one)
         memberAt(s, at, m, after, most - len(out))
-        assert decompressMember(s, at, most - len(out)) == Ok(Member(Header("", "", time.epoch), m.data, next))
+        assert decompressMember(s, at, most - len(out))
+            == Ok(Member(Header("", "", time.epoch), m.data, next))
         assert next == len(s) - len(after)
         if next >= len(s):
             assert len(after) == 0
@@ -375,7 +401,11 @@ lemma memberAt(s: bytes, at: int, m: Finished, after: bytes, most: int):
     require flate.isPart(m.body, m.data) and len(m.data) <= most
     require s[at:] == header() + m.body + trailed(m.data) + after
     ensure decompressMember(s, at, most)
-        == Ok(Member(Header("", "", time.epoch), m.data, at + len(header() + m.body + trailed(m.data))))
+        == Ok(
+            Member(
+                Header("", "", time.epoch), m.data, at + len(header() + m.body + trailed(m.data))
+            )
+        )
     start = at + 10
     end2: bytes = "\x03\x00"
     crcB = binary.toLittle(crc32.sum(m.data), 4)
@@ -436,8 +466,10 @@ lemma memberHere(s: bytes, at: int, data: bytes, used: int, most: int):
     require flate.decompress(s[at + 10:], most) == Ok(flate.Decompressed(data, used))
     require binary.readLittle(s, at + 10 + used, 4) == crc32.sum(data)
     require binary.readLittle(s, at + 10 + used + 4, 4) == len(data) % 0x100000000
-    ensure decompressMember(s, at, most) == Ok(Member(Header("", "", time.epoch), data, at + 10 + used + 8))
-    assert decompressMember(s, at, most) == Ok(Member(Header("", "", time.epoch), data, at + 10 + used + 8))
+    ensure decompressMember(s, at, most)
+        == Ok(Member(Header("", "", time.epoch), data, at + 10 + used + 8))
+    assert decompressMember(s, at, most)
+        == Ok(Member(Header("", "", time.epoch), data, at + 10 + used + 8))
 
 lemma longer(finished: List[Finished], i: int):
     require 0 <= i < len(finished)
@@ -462,18 +494,3 @@ lemma modAdd(a: int, b: int):
 
 # A member that is complete: its parts, and what they hold.
 type Finished(body: bytes, data: bytes)
-
-lemma passedOn[W: io.Writer](
-    was: Writer[W],
-    now: Writer[W],
-    last: Writer[W],
-    a: List[effects.Effect],
-    b: List[effects.Effect]
-):
-    require now.passed(was, a) and last.passed(now, b)
-    ensure last.passed(was, a + b)
-    p = now.given[len(was.given):]
-    q = last.given[len(now.given):]
-    last.to.tookMore(was.to, now.to, a, p, b, q)
-    assert last.given[:len(was.given)] == last.given[:len(now.given)][:len(was.given)]
-    assert last.given[len(was.given):] == p + q

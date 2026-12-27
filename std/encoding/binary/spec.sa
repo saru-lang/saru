@@ -3,6 +3,10 @@
 
 use std::math::bits
 
+# Incomplete: s ends before the number does. Malformed: 64 bits cannot hold it, or it is
+# longer than it has to be. Found tells how many bytes were read.
+type Varint = Found(x: int, size: int) | Incomplete | Malformed
+
 # The number that n bytes from at on give.
 fn readBig(s: bytes, at: int, n: int) -> int:
     decreases n
@@ -11,11 +15,43 @@ fn readBig(s: bytes, at: int, n: int) -> int:
         return 0
     return 256 * readBig(s, at, n - 1) + s[at + n - 1]
 
+# A number depends on nothing but the bytes it is made of.
+pub law bigSame(s: bytes, at: int, t: bytes, from: int, n: int):
+    require all(s[at + i] == t[from + i] for i in range(n))
+    ensure readBig(s, at, n) == readBig(t, from, n)
+
+# What becomes of a number when one of its bytes is replaced.
+pub law bigSet(s: bytes, i: int, x: int, n: int):
+    require 0 <= i < len(s) and 0 <= n <= len(s)
+    ensure n > i or readBig(set(s, i, x), 0, n) == readBig(s, 0, n)
+    ensure n <= i
+        or readBig(set(s, i, x), 0, n) == readBig(s, 0, n) + (x - s[i]) * bits.two(8 * (n - 1 - i))
+
 pub fn readLittle(s: bytes, at: int, n: int) -> int:
     decreases n
     if n <= 0:
         return 0
     return readLittle(s, at, n - 1) + s[at + n - 1] * bits.two(8 * (n - 1))
+
+pub law fits(s: bytes, at: int, n: int):
+    require 0 <= at and 0 <= n and at + n <= len(s) and all(0 <= b < 256 for b in s)
+    ensure 0 <= readBig(s, at, n) < bits.two(8 * n) and 0 <= readLittle(s, at, n) < bits.two(8 * n)
+
+# The first byte is the smallest place, and all others count 256 times as much.
+pub law littleFront(s: bytes, at: int, n: int):
+    require n >= 1
+    ensure readLittle(s, at, n) == s[at] + 256 * readLittle(s, at + 1, n - 1)
+
+pub law littleSet(s: bytes, i: int, x: int, n: int):
+    require 0 <= i < len(s) and 0 <= n <= len(s)
+    ensure n > i or readLittle(set(s, i, x), 0, n) == readLittle(s, 0, n)
+    ensure n <= i
+        or readLittle(set(s, i, x), 0, n) == readLittle(s, 0, n) + (x - s[i]) * bits.two(8 * i)
+
+# Turning the bytes around changes one kind of number into the other.
+pub law turnedAround(s: bytes, at: int, t: bytes, n: int):
+    require all(t[i] == s[at + n - 1 - i] for i in range(n))
+    ensure readBig(t, 0, n) == readLittle(s, at, n)
 
 # The last n bytes of x.
 pub fn toBig(x: int, n: int) -> b: bytes:
@@ -33,6 +69,15 @@ pub fn toLittle(x: int, n: int) -> b: bytes:
     if n <= 0:
         return ""
     return [x % 256] + toLittle(x // 256, n - 1)
+
+pub law comesBack(x: int, n: int):
+    require n >= 0 and 0 <= x < bits.two(8 * n)
+    ensure readBig(toBig(x, n), 0, n) == x and readLittle(toLittle(x, n), 0, n) == x
+
+pub law goesBack(s: bytes):
+    require all(0 <= b < 256 for b in s)
+    ensure toBig(readBig(s, 0, len(s)), len(s)) == s
+        and toLittle(readLittle(s, 0, len(s)), len(s)) == s
 
 # Reading what stands at a place in s.
 fn readBig16(s: bytes, at: int) -> int:
@@ -105,9 +150,12 @@ fn appendVarint(out: bytes, x: int) -> bytes:
     require 0 <= x < 0x10000000000000000
     return out + toVarint(x)
 
-# Incomplete: s ends before the number does. Malformed: 64 bits cannot hold it, or it is
-# longer than it has to be. Found tells how many bytes were read.
-type Varint = Found(x: int, size: int) | Incomplete | Malformed
+fn readVarint(s: bytes) -> Varint:
+    return varintAt(s, 0, 0, 1)
+
+pub law varintComesBack(x: int, rest: bytes):
+    require 0 <= x < 0x10000000000000000
+    ensure readVarint(toVarint(x) + rest) == Found(x, len(toVarint(x)))
 
 fn varintAt(s: bytes, n: int, low: int, place: int) -> Varint:
     decreases 10 - n
@@ -121,48 +169,3 @@ fn varintAt(s: bytes, n: int, low: int, place: int) -> Varint:
     if s[n] >= 128:
         return varintAt(s, n + 1, x, 128 * place)
     return Malformed if n > 0 and s[n] == 0 else Found(x, n + 1)
-
-fn readVarint(s: bytes) -> Varint:
-    return varintAt(s, 0, 0, 1)
-
-pub law comesBack(x: int, n: int):
-    require n >= 0 and 0 <= x < bits.two(8 * n)
-    ensure readBig(toBig(x, n), 0, n) == x and readLittle(toLittle(x, n), 0, n) == x
-
-pub law goesBack(s: bytes):
-    require all(0 <= b < 256 for b in s)
-    ensure toBig(readBig(s, 0, len(s)), len(s)) == s and toLittle(readLittle(s, 0, len(s)), len(s)) == s
-
-pub law fits(s: bytes, at: int, n: int):
-    require 0 <= at and 0 <= n and at + n <= len(s) and all(0 <= b < 256 for b in s)
-    ensure 0 <= readBig(s, at, n) < bits.two(8 * n) and 0 <= readLittle(s, at, n) < bits.two(8 * n)
-
-pub law varintComesBack(x: int, rest: bytes):
-    require 0 <= x < 0x10000000000000000
-    ensure readVarint(toVarint(x) + rest) == Found(x, len(toVarint(x)))
-
-# A number depends on nothing but the bytes it is made of.
-pub law bigSame(s: bytes, at: int, t: bytes, from: int, n: int):
-    require all(s[at + i] == t[from + i] for i in range(n))
-    ensure readBig(s, at, n) == readBig(t, from, n)
-
-# The first byte is the smallest place, and all others count 256 times as much.
-pub law littleFront(s: bytes, at: int, n: int):
-    require n >= 1
-    ensure readLittle(s, at, n) == s[at] + 256 * readLittle(s, at + 1, n - 1)
-
-# What becomes of a number when one of its bytes is replaced.
-pub law bigSet(s: bytes, i: int, x: int, n: int):
-    require 0 <= i < len(s) and 0 <= n <= len(s)
-    ensure n > i or readBig(set(s, i, x), 0, n) == readBig(s, 0, n)
-    ensure n <= i or readBig(set(s, i, x), 0, n) == readBig(s, 0, n) + (x - s[i]) * bits.two(8 * (n - 1 - i))
-
-pub law littleSet(s: bytes, i: int, x: int, n: int):
-    require 0 <= i < len(s) and 0 <= n <= len(s)
-    ensure n > i or readLittle(set(s, i, x), 0, n) == readLittle(s, 0, n)
-    ensure n <= i or readLittle(set(s, i, x), 0, n) == readLittle(s, 0, n) + (x - s[i]) * bits.two(8 * i)
-
-# Turning the bytes around changes one kind of number into the other.
-pub law turnedAround(s: bytes, at: int, t: bytes, n: int):
-    require all(t[i] == s[at + n - 1 - i] for i in range(n))
-    ensure readBig(t, 0, n) == readLittle(s, at, n)

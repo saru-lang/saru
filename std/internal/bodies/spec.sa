@@ -10,6 +10,9 @@
 use std::encoding::hex
 use std::internal::httptext
 
+const lineLimit = 4096  # the most bytes that a line may have
+pub const last = "0\r\n\r\n"
+
 # What comes next. Lines are what came of them so far.
 pub type Stage = Size(line: bytes)
     | Chunk(left: int)  # so many bytes of a chunk
@@ -20,7 +23,23 @@ pub type Stage = Size(line: bytes)
     | Over  # what follows the body
     | Wrong  # it was no body
 
-const lineLimit = 4096  # the most bytes that a line may have
+type Body(stage: Stage):
+    # Takes what came, up to the end of the body, and adds the part of the body in
+    # it to into. The result is how much it took.
+    fn feed(mut self, s: bytes, mut into: bytes) -> int:
+        ensure self.stage == after(old(self).stage, s)
+        ensure into == old(into) + given(old(self).stage, s)
+        ensure result == used(old(self).stage, s)
+
+    fn isOver(self) -> bool:
+        ensure result == (self.stage is Over)
+
+    fn isWrong(self) -> bool:
+        ensure result == (self.stage is Wrong)
+
+    # Whether the body goes on until the connection ends.
+    fn isEndless(self) -> bool:
+        ensure result == (self.stage is Endless)
 
 fn chunked() -> Stage:
     return Size("")
@@ -28,6 +47,13 @@ fn chunked() -> Stage:
 fn sized(n: int) -> Stage:
     require 0 <= n
     return Over if n == 0 else Rest(n)
+
+fn begun(line: bytes) -> Stage:
+    n = digits(line, 0)
+    if n == 0 or n > 8 or not isExtension(line[n:]):
+        return Wrong
+    size = hex.number(line, n)
+    return Extra("") if size <= 0 else Chunk(size)
 
 # How many digits s has from i on.
 fn digits(s: bytes, i: int) -> n: int:
@@ -37,21 +63,18 @@ fn digits(s: bytes, i: int) -> n: int:
         return 0
     return 1 + digits(s, i + 1)
 
-fn begun(line: bytes) -> Stage:
-    n = digits(line, 0)
-    if n == 0 or n > 8 or not isExtension(line[n:]):
-        return Wrong
-    size = hex.number(line, n)
-    return Extra("") if size <= 0 else Chunk(size)
-
 fn isExtension(s: bytes) -> bool:
     return s == "" or s.trimStart(" \t")[:1] == ";" and all(httptext.isValueChar(c) for c in s)
 
-fn endsLine(line: bytes, c: int) -> bool:
-    return c == '\n' and len(line) > 0 and line[len(line) - 1] == '\r'
+pub fn isDone(at: Stage) -> bool:
+    return at is Over or at is Wrong
 
-fn longer(line: bytes, c: int) -> bytes:
-    return line + [c]
+# What comes after s.
+pub fn after(at: Stage, s: bytes) -> Stage:
+    decreases len(s)
+    if len(s) == 0 or isDone(at):
+        return at
+    return after(step(at, s[0]), s[1:])
 
 # What comes after the byte c.
 fn step(at: Stage, c: int) -> Stage:
@@ -81,18 +104,11 @@ fn step(at: Stage, c: int) -> Stage:
         case Wrong:
             return Wrong
 
-fn isData(at: Stage) -> bool:
-    return at is Chunk or at is Rest or at is Endless
+fn endsLine(line: bytes, c: int) -> bool:
+    return c == '\n' and len(line) > 0 and line[len(line) - 1] == '\r'
 
-pub fn isDone(at: Stage) -> bool:
-    return at is Over or at is Wrong
-
-# What comes after s.
-pub fn after(at: Stage, s: bytes) -> Stage:
-    decreases len(s)
-    if len(s) == 0 or isDone(at):
-        return at
-    return after(step(at, s[0]), s[1:])
+fn longer(line: bytes, c: int) -> bytes:
+    return line + [c]
 
 # The part of the body that s holds.
 pub fn given(at: Stage, s: bytes) -> bytes:
@@ -100,6 +116,9 @@ pub fn given(at: Stage, s: bytes) -> bytes:
     if len(s) == 0 or isDone(at):
         return ""
     return ([s[0]] if isData(at) else "") + given(step(at, s[0]), s[1:])
+
+fn isData(at: Stage) -> bool:
+    return at is Chunk or at is Rest or at is Endless
 
 # How much of s belongs to the body.
 pub fn used(at: Stage, s: bytes) -> n: int:
@@ -120,26 +139,21 @@ pub law endsThere(at: Stage, s: bytes):
     ensure after(at, s[:used(at, s)]) == after(at, s) and given(at, s[:used(at, s)]) == given(at, s)
     ensure used(at, s) == len(s) or isDone(after(at, s))
 
-type Body(stage: Stage):
-    # Takes what came, up to the end of the body, and adds the part of the body in
-    # it to into. The result is how much it took.
-    fn feed(mut self, s: bytes, mut into: bytes) -> int:
-        ensure self.stage == after(old(self).stage, s)
-        ensure into == old(into) + given(old(self).stage, s)
-        ensure result == used(old(self).stage, s)
-
-    fn isOver(self) -> bool:
-        ensure result == (self.stage is Over)
-
-    fn isWrong(self) -> bool:
-        ensure result == (self.stage is Wrong)
-
-    # Whether the body goes on until the connection ends.
-    fn isEndless(self) -> bool:
-        ensure result == (self.stage is Endless)
+pub law lastEnds():
+    ensure after(chunked(), last) == Over
+        and given(chunked(), last) == ""
+        and used(chunked(), last) == len(last)
 
 fn body(stage: Stage) -> Body:
     return Body(stage)
+
+# An empty piece is nothing, because an empty chunk would be the last.
+pub fn chunk(data: bytes) -> bytes:
+    return sizeText(len(data)) + "\r\n" + data + "\r\n" if data != "" else ""
+
+pub law comesBack(data: bytes):
+    require len(data) < 0x100000000
+    ensure given(chunked(), chunk(data)) == data and after(chunked(), chunk(data)) == chunked()
 
 # Writing a body in chunks: each piece of it, and then the last chunk.
 
@@ -149,19 +163,6 @@ fn sizeText(n: int) -> bytes:
         return [hex.digit(n)] if 0 <= n else ""
     return sizeText(n // 16) + [hex.digit(n % 16)]
 
-# An empty piece is nothing, because an empty chunk would be the last.
-pub fn chunk(data: bytes) -> bytes:
-    return sizeText(len(data)) + "\r\n" + data + "\r\n" if data != "" else ""
-
 # The same, added to out without a copy in between.
 fn putChunk(mut out: bytes, data: bytes):
     ensure out == old(out) + chunk(data)
-
-pub const last = "0\r\n\r\n"
-
-pub law comesBack(data: bytes):
-    require len(data) < 0x100000000
-    ensure given(chunked(), chunk(data)) == data and after(chunked(), chunk(data)) == chunked()
-
-pub law lastEnds():
-    ensure after(chunked(), last) == Over and given(chunked(), last) == "" and used(chunked(), last) == len(last)

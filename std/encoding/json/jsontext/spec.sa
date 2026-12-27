@@ -8,8 +8,16 @@ use std::errors
 use std::io
 use std::io::buffered
 
-pub type Token = Null | Bool(value: bool) | Number(digits: string) | String(value: string)
-    | ArrayStart | ArrayEnd | ObjectStart | ObjectEnd:
+pub const deepest = 1000  # arrays and objects may nest this far
+
+pub type Token = Null
+        | Bool(value: bool)
+        | Number(digits: string)
+        | String(value: string)
+        | ArrayStart
+        | ArrayEnd
+        | ObjectStart
+        | ObjectEnd:
     fn isEnd(self) -> bool:
         return self is ArrayEnd or self is ObjectEnd
 
@@ -27,7 +35,148 @@ pub type Level = Item(begun: bool) | Name(begun: bool) | Member
 # All that is open, with the innermost last.
 pub type Place = List[Level]
 
-pub const deepest = 1000  # arrays and objects may nest this far
+pub type Problem = Malformed(at: int) | Misplaced | Failed(why: errors.Problem):
+    fn isPossible(self) -> bool:
+        match self:
+            case Malformed(at):
+                return at >= 0
+            case Misplaced:
+                return true
+            case Failed(why):
+                return why.isPossible()
+
+# Gathers what is written and passes it on in large parts. What is held when it
+# is given up is lost, so flush comes last.
+type Encoder[W: io.Writer](to: W, held: bytes, place: Place):
+    fn new(to: W) -> Encoder[W]:
+        ensure result == Encoder(to, "", [])
+
+    # Fails with Misplaced, and writes nothing, if t does not fit.
+    fn write(mut self, t: Token) -> Result[Void, Problem]:
+        ensure result is Ok or result.why.isPossible()
+        ensure (result == Err(Misplaced)) == (not isAllowed(old(self).place, t))
+        ensure result is Ok or not (result.why is Misplaced) or self == old(self)
+        ensure result is Err or self.place == after(old(self).place, t)
+        ensure result is Err
+            or self.held == ""
+            or self.held == old(self).held + written(old(self).place, t)
+
+    # Writes a whole value. Fails with Misplaced, and writes nothing, where only
+    # a name fits, or if the value holds something that JSON cannot.
+    fn writeValue(mut self, v: json.Value) -> Result[Void, Problem]:
+        ensure result is Ok or result.why.isPossible()
+        ensure result is Err or self.place == past(old(self).place)
+
+    fn flush(mut self) -> Result[Void, errors.Problem]:
+        ensure result is Ok or result.why.isPossible()
+        ensure self.place == old(self).place and (result is Err or self.held == "")
+
+pub type Scan = Found(token: Token, end: int) | End | Incomplete | Unexpected(at: int)
+
+type Decoder[R: io.Reader](from: buffered.Reader[R], most: int, passed: int, place: Place):
+    invariant 0 <= self.most and 0 <= self.passed
+
+    fn new(from: R, most: int) -> Decoder[R]:
+        require 0 <= most
+        ensure result == Decoder(buffered.Reader(from, "", ""), most, 0, [])
+
+    # The next token, or None at the end of the text.
+    fn read(mut self) -> Result[Option[Token], Problem]:
+        ensure result is Ok or result.why.isPossible() and not (result.why is Misplaced)
+        ensure self.most == old(self).most and self.passed >= old(self).passed
+        ensure result is Err or result.value is Some or old(self).place == [] and self.place == []
+        ensure result is Err
+            or result.value is None
+            or isAllowed(old(self).place, result.value.value)
+                and self.place == after(old(self).place, result.value.value)
+        ensure result is Err
+            or result.value is None
+            or isToken(
+                givenSince(self.from, old(self).from),
+                old(self).place,
+                result.value.value,
+                self.most
+            )
+        ensure result is Err
+            or self.from.hasGiven(old(self).from, effects, givenSince(self.from, old(self).from))
+        ensure result is Err
+            or self.passed == old(self).passed + len(givenSince(self.from, old(self).from))
+            or self.passed == 0x7fffffffffffffff
+        ensure result is Err
+            or result.value is Some
+            or afterSpaces(self.from.ahead, 0) == len(self.from.ahead)
+                and self.from.from.isOver(effects)
+        ensure result is Err and result.why is Malformed
+            implies not (scan(self.from.ahead, old(self).place, false) is Found)
+        ensure scan(old(self).from.ahead, old(self).place, false) is Found
+            implies result
+                == (
+                    Ok(Some(scan(old(self).from.ahead, old(self).place, false).token))
+                        if isWithin(
+                            old(self).from.ahead,
+                            old(self).place,
+                            scan(old(self).from.ahead, old(self).place, false).end,
+                            self.most
+                        )
+                        else Err(Failed(errors.TooLong))
+                )
+
+    # Whether another item, member or value comes before the end of what is open. It
+    # looks for that at what comes after the spaces, and passes nothing over.
+    fn hasMore(mut self) -> Result[bool, Problem]:
+        ensure result is Ok or result.why.isPossible() and not (result.why is Misplaced)
+        ensure self.most == old(self).most
+            and self.place == old(self).place
+            and self.passed == old(self).passed
+        ensure self.from.ahead[:len(old(self).from.ahead)] == old(self).from.ahead
+        ensure result is Err or self.from.hasGiven(old(self).from, effects, "")
+        ensure result is Err or result.value == goesOn(self.from.ahead)
+        ensure result is Err or afterSpaces(self.from.ahead, 0) <= self.most
+        ensure result is Err
+            or afterSpaces(self.from.ahead, 0) < len(self.from.ahead)
+            or self.place == [] and self.from.from.isOver(effects)
+
+    fn readValue(mut self) -> Result[Option[json.Value], Problem]:
+        ensure result is Ok or result.why.isPossible() and not (result.why is Misplaced)
+        ensure self.most == old(self).most and self.passed >= old(self).passed
+        ensure result is Err
+            or self.place == (past(old(self).place) if result.value is Some else [])
+        ensure result is Err or result.value is None or result.value.value.hasValidNumbers()
+        ensure scan(old(self).from.ahead, old(self).place, false) is Found
+            implies result is Err
+                or result.value is Some
+                    and beginsWith(
+                        tokens(result.value.value),
+                        scan(old(self).from.ahead, old(self).place, false).token
+                    )
+
+    # Goes past the next whole value, without keeping it. The result is false at
+    # the end of the text.
+    fn skip(mut self) -> Result[bool, Problem]:
+        ensure result is Ok or result.why.isPossible() and not (result.why is Misplaced)
+        ensure self.most == old(self).most and self.passed >= old(self).passed
+        ensure result is Err or self.place == (past(old(self).place) if result.value else [])
+
+fn isToken(s: bytes, place: Place, t: Token, most: int) -> bool:
+    return scan(s, place, true) == Found(t, len(s)) and isWithin(s, place, len(s), most)
+
+fn givenSince[R: io.Reader](now: buffered.Reader[R], was: buffered.Reader[R]) -> bytes:
+    given = was.ahead + now.taken[len(was.taken):]
+    return given[:len(given) - len(now.ahead)]
+
+fn isWithin(s: bytes, place: Place, end: int, most: int) -> bool:
+    require 0 <= end <= len(s)
+    spaces = afterSpaces(s, 0)
+    start = tokenStart(s, place)
+    return spaces <= most and start - spaces - 1 <= most and end - start <= most
+
+# Whether s has something after spaces that is not the end of an array or an object.
+fn goesOn(s: bytes) -> bool:
+    i = afterSpaces(s, 0)
+    return i < len(s) and s[i] != ']' and s[i] != '}'
+
+fn beginsWith(ts: List[Token], t: Token) -> bool:
+    return len(ts) > 0 and ts[0] == t
 
 fn isNumber(digits: string) -> bool:
     return json.parse(digits) == Ok(json.Number(digits))
@@ -115,40 +264,6 @@ fn before(place: Place, t: Token) -> bytes:
 pub fn written(place: Place, t: Token) -> bytes:
     return before(place, t) + spelled(t) + ("\n" if after(place, t) == [] else "")
 
-pub type Problem = Malformed(at: int) | Misplaced | Failed(why: errors.Problem):
-    fn isPossible(self) -> bool:
-        match self:
-            case Malformed(at):
-                return at >= 0
-            case Misplaced:
-                return true
-            case Failed(why):
-                return why.isPossible()
-
-# Gathers what is written and passes it on in large parts. What is held when it
-# is given up is lost, so flush comes last.
-type Encoder[W: io.Writer](to: W, held: bytes, place: Place):
-    fn new(to: W) -> Encoder[W]:
-        ensure result == Encoder(to, "", [])
-
-    # Fails with Misplaced, and writes nothing, if t does not fit.
-    fn write(mut self, t: Token) -> Result[Void, Problem]:
-        ensure result is Ok or result.why.isPossible()
-        ensure (result == Err(Misplaced)) == (not isAllowed(old(self).place, t))
-        ensure result is Ok or not (result.why is Misplaced) or self == old(self)
-        ensure result is Err or self.place == after(old(self).place, t)
-        ensure result is Err or self.held == "" or self.held == old(self).held + written(old(self).place, t)
-
-    # Writes a whole value. Fails with Misplaced, and writes nothing, where only
-    # a name fits, or if the value holds something that JSON cannot.
-    fn writeValue(mut self, v: json.Value) -> Result[Void, Problem]:
-        ensure result is Ok or result.why.isPossible()
-        ensure result is Err or self.place == past(old(self).place)
-
-    fn flush(mut self) -> Result[Void, errors.Problem]:
-        ensure result is Ok or result.why.isPossible()
-        ensure self.place == old(self).place and (result is Err or self.held == "")
-
 # Reading
 
 fn isSpace(c: int) -> bool:
@@ -161,7 +276,14 @@ fn afterSpaces(s: bytes, i: int) -> end: int:
 
 # Whether c ends a number or a word.
 fn isDelimiter(c: int) -> bool:
-    return isSpace(c) or c == ',' or c == ':' or c == '"' or c == '[' or c == ']' or c == '{' or c == '}'
+    return isSpace(c)
+        or c == ','
+        or c == ':'
+        or c == '"'
+        or c == '['
+        or c == ']'
+        or c == '{'
+        or c == '}'
 
 fn wordEnd(s: bytes, i: int) -> end: int:
     decreases len(s) - i
@@ -178,26 +300,31 @@ fn closing(s: bytes, i: int) -> end: Option[int]:
         return Some(i)
     return closing(s, i + 2 if s[i] == '\\' else i + 1)
 
-pub type Scan = Found(token: Token, end: int) | End | Incomplete | Unexpected(at: int)
+# The next token of a text that goes on with s at a place.
+pub fn scan(s: bytes, place: Place, ended: bool) -> Scan:
+    i = afterSpaces(s, 0)
+    if i >= len(s):
+        return Incomplete if not ended else End if place == [] else Unexpected(i)
+    # Without the separator, only the end of what is open may come.
+    apart = separator(place)
+    here = apart == [s[i]]
+    j = afterSpaces(s, i + 1) if here else i
+    if j >= len(s):
+        return Unexpected(j) if ended else Incomplete
+    r = tokenAt(s, j, ended)
+    match r:
+        case Found(token, _):
+            fine = isAllowed(place, token) and (apart == "" or here != token.isEnd())
+            return r if fine else Unexpected(j)
+        case _:
+            return r
 
-# The token that is s[i:end], a word, a number or a string.
-fn plain(s: bytes, i: int, end: int) -> r: Scan:
-    ensure r is Unexpected or r is Found
-    match json.parse(s[i:end]):
-        case Ok(v):
-            match v:
-                case json.Null:
-                    return Found(Null, end)
-                case json.Bool(value):
-                    return Found(Bool(value), end)
-                case json.Number(digits):
-                    return Found(Number(digits), end)
-                case json.String(value):
-                    return Found(String(value), end)
-                case _:
-                    return Unexpected(i)
-        case Err(why):
-            return Unexpected(i + why.at)
+# What is written is read again.
+pub law comesBack(place: Place, t: Token, rest: bytes):
+    require isAllowed(place, t) and t.hasText()
+    require len(place) > 0 and (len(rest) == 0 or isDelimiter(rest[0]))
+    ensure scan(written(place, t) + rest, place, true)
+        == Found(t, len(before(place, t)) + len(spelled(t)))
 
 # The token at i, which is no space. ended says that nothing comes after s.
 fn tokenAt(s: bytes, i: int, ended: bool) -> Scan:
@@ -221,112 +348,29 @@ fn tokenAt(s: bytes, i: int, ended: bool) -> Scan:
         return Unexpected(i)
     return Incomplete if e == len(s) and not ended else plain(s, i, e)
 
-# The next token of a text that goes on with s at a place.
-pub fn scan(s: bytes, place: Place, ended: bool) -> Scan:
-    i = afterSpaces(s, 0)
-    if i >= len(s):
-        return Incomplete if not ended else End if place == [] else Unexpected(i)
-    # Without the separator, only the end of what is open may come.
-    apart = separator(place)
-    here = apart == [s[i]]
-    j = afterSpaces(s, i + 1) if here else i
-    if j >= len(s):
-        return Unexpected(j) if ended else Incomplete
-    r = tokenAt(s, j, ended)
-    match r:
-        case Found(token, _):
-            fine = isAllowed(place, token) and (apart == "" or here != token.isEnd())
-            return r if fine else Unexpected(j)
-        case _:
-            return r
-
-# Whether s has something after spaces that is not the end of an array or an object.
-fn goesOn(s: bytes) -> bool:
-    i = afterSpaces(s, 0)
-    return i < len(s) and s[i] != ']' and s[i] != '}'
+# The token that is s[i:end], a word, a number or a string.
+fn plain(s: bytes, i: int, end: int) -> r: Scan:
+    ensure r is Unexpected or r is Found
+    match json.parse(s[i:end]):
+        case Ok(v):
+            match v:
+                case json.Null:
+                    return Found(Null, end)
+                case json.Bool(value):
+                    return Found(Bool(value), end)
+                case json.Number(digits):
+                    return Found(Number(digits), end)
+                case json.String(value):
+                    return Found(String(value), end)
+                case _:
+                    return Unexpected(i)
+        case Err(why):
+            return Unexpected(i + why.at)
 
 fn tokenStart(s: bytes, place: Place) -> start: int:
     ensure 0 <= start <= len(s)
     i = afterSpaces(s, 0)
     return afterSpaces(s, i + 1) if i < len(s) and separator(place) == [s[i]] else i
-
-fn isWithin(s: bytes, place: Place, end: int, most: int) -> bool:
-    require 0 <= end <= len(s)
-    spaces = afterSpaces(s, 0)
-    start = tokenStart(s, place)
-    return spaces <= most and start - spaces - 1 <= most and end - start <= most
-
-fn givenSince[R: io.Reader](now: buffered.Reader[R], was: buffered.Reader[R]) -> bytes:
-    given = was.ahead + now.taken[len(was.taken):]
-    return given[:len(given) - len(now.ahead)]
-
-fn isToken(s: bytes, place: Place, t: Token, most: int) -> bool:
-    return scan(s, place, true) == Found(t, len(s)) and isWithin(s, place, len(s), most)
-
-type Decoder[R: io.Reader](from: buffered.Reader[R], most: int, passed: int, place: Place):
-    invariant 0 <= self.most and 0 <= self.passed
-
-    fn new(from: R, most: int) -> Decoder[R]:
-        require 0 <= most
-        ensure result == Decoder(buffered.Reader(from, "", ""), most, 0, [])
-
-    # The next token, or None at the end of the text.
-    fn read(mut self) -> Result[Option[Token], Problem]:
-        ensure result is Ok or result.why.isPossible() and not (result.why is Misplaced)
-        ensure self.most == old(self).most and self.passed >= old(self).passed
-        ensure result is Err or result.value is Some or old(self).place == [] and self.place == []
-        ensure result is Err or result.value is None
-            or isAllowed(old(self).place, result.value.value)
-                and self.place == after(old(self).place, result.value.value)
-        ensure result is Err or result.value is None
-            or isToken(givenSince(self.from, old(self).from), old(self).place, result.value.value, self.most)
-        ensure result is Err or self.from.hasGiven(old(self).from, effects, givenSince(self.from, old(self).from))
-        ensure result is Err
-            or self.passed == old(self).passed + len(givenSince(self.from, old(self).from))
-            or self.passed == 0x7fffffffffffffff
-        ensure result is Err or result.value is Some
-            or afterSpaces(self.from.ahead, 0) == len(self.from.ahead) and self.from.from.isOver(effects)
-        ensure result is Err and result.why is Malformed
-            implies not (scan(self.from.ahead, old(self).place, false) is Found)
-        ensure scan(old(self).from.ahead, old(self).place, false) is Found
-            implies result
-                == (Ok(Some(scan(old(self).from.ahead, old(self).place, false).token))
-                    if isWithin(
-                        old(self).from.ahead, old(self).place, scan(old(self).from.ahead, old(self).place, false).end, self.most
-                    )
-                    else Err(Failed(errors.TooLong)))
-
-    # Whether another item, member or value comes before the end of what is open. It
-    # looks for that at what comes after the spaces, and passes nothing over.
-    fn hasMore(mut self) -> Result[bool, Problem]:
-        ensure result is Ok or result.why.isPossible() and not (result.why is Misplaced)
-        ensure self.most == old(self).most and self.place == old(self).place and self.passed == old(self).passed
-        ensure self.from.ahead[:len(old(self).from.ahead)] == old(self).from.ahead
-        ensure result is Err or self.from.hasGiven(old(self).from, effects, "")
-        ensure result is Err or result.value == goesOn(self.from.ahead)
-        ensure result is Err or afterSpaces(self.from.ahead, 0) <= self.most
-        ensure result is Err or afterSpaces(self.from.ahead, 0) < len(self.from.ahead)
-            or self.place == [] and self.from.from.isOver(effects)
-
-    fn readValue(mut self) -> Result[Option[json.Value], Problem]:
-        ensure result is Ok or result.why.isPossible() and not (result.why is Misplaced)
-        ensure self.most == old(self).most and self.passed >= old(self).passed
-        ensure result is Err or self.place == (past(old(self).place) if result.value is Some else [])
-        ensure result is Err or result.value is None or result.value.value.hasValidNumbers()
-        ensure scan(old(self).from.ahead, old(self).place, false) is Found
-            implies result is Err
-                or result.value is Some
-                    and beginsWith(tokens(result.value.value), scan(old(self).from.ahead, old(self).place, false).token)
-
-    # Goes past the next whole value, without keeping it. The result is false at
-    # the end of the text.
-    fn skip(mut self) -> Result[bool, Problem]:
-        ensure result is Ok or result.why.isPossible() and not (result.why is Misplaced)
-        ensure self.most == old(self).most and self.passed >= old(self).passed
-        ensure result is Err or self.place == (past(old(self).place) if result.value else [])
-
-fn beginsWith(ts: List[Token], t: Token) -> bool:
-    return len(ts) > 0 and ts[0] == t
 
 # All that a value is written as, one token after the other.
 pub fn tokens(v: json.Value) -> List[Token]:
@@ -368,9 +412,3 @@ pub fn allWritten(place: Place, ts: List[Token]) -> bytes:
 # The pieces make the same text as the whole.
 pub law likeTheWhole(v: json.Value):
     ensure allWritten([], tokens(v)) == json.written(v) + "\n"
-
-# What is written is read again.
-pub law comesBack(place: Place, t: Token, rest: bytes):
-    require isAllowed(place, t) and t.hasText()
-    require len(place) > 0 and (len(rest) == 0 or isDelimiter(rest[0]))
-    ensure scan(written(place, t) + rest, place, true) == Found(t, len(before(place, t)) + len(spelled(t)))

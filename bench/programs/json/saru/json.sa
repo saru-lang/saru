@@ -63,7 +63,14 @@ impl afterNumber(s: bytes, at: int) -> Option[int]:
     return afterExponent(s, try afterFraction(s, whole))
 
 impl isEscaped(c: int) -> bool:
-    return c == '"' or c == '\\' or c == '/' or c == 'b' or c == 'f' or c == 'n' or c == 'r' or c == 't'
+    return c == '"'
+        or c == '\\'
+        or c == '/'
+        or c == 'b'
+        or c == 'f'
+        or c == 'n'
+        or c == 'r'
+        or c == 't'
 
 impl isUnicode(s: bytes, at: int) -> bool:
     if at + 4 > len(s):
@@ -102,33 +109,22 @@ impl afterString(s: bytes, at: int) -> Option[int]:
                 return None
             i += 6
 
-# Whether r was written after what out had, and ends where end says. Of what
-# is no value anything may have been written.
-fn wrote(r: Option[Found], end: Option[int], before: bytes, out: bytes) -> bool:
-    match r:
-        case Some(found):
-            return end == Some(found.end) and out == before + show(found.value)
+impl compact(input: bytes) -> bytes:
+    mut out: bytes = []
+    match copyValue(mut out, input, 0, deepest):
+        case Some(end):
+            if afterSpaces(input, end) < len(input):
+                return "not JSON\n"
+            out.push('\n')
+            return out
         case None:
-            return end is None
-
-fn copyWord(mut out: bytes, s: bytes, at: int, word: bytes) -> Option[int]:
-    require 0 <= at <= len(s) and 0 < len(word) <= 10
-    ensure result == (Some(at + len(word)) if s[at:at + len(word)] == word else None)
-    ensure result is None or out == old(out) + word and result.value <= len(s)
-    if len(s) - at < len(word) or s[at:at + len(word)] != word:
-        return None
-    out.append(word)
-    return Some(at + len(word))
-
-lemma quoted(s: bytes, from: int, to: int):
-    require 0 <= from and from + 2 <= to <= len(s) and s[from] == '"' and s[to - 1] == '"'
-    ensure s[from:to] == "\"" + s[from + 1:to - 1] + "\""
-    assert s[from:to - 1] == "\"" + s[from + 1:to - 1]
+            return "not JSON\n"
 
 # Reads a value and writes it at the end of out without spaces, in one pass.
 fn copyValue(mut out: bytes, s: bytes, start: int, depth: int) -> Option[int]:
     require 0 <= start <= len(s) and 0 <= depth
-    ensure wrote(readValue(s, start, depth), result, old(out), out) and (result is None or result.value <= len(s))
+    ensure wrote(readValue(s, start, depth), result, old(out), out)
+        and (result is None or result.value <= len(s))
     decreases len(s) - start, 1
     at = afterSpaces(s, start)
     c = try byteAt(s, at)
@@ -170,28 +166,33 @@ fn copyValue(mut out: bytes, s: bytes, start: int, depth: int) -> Option[int]:
     out.append(s[at:end])
     return Some(end)
 
-# Appending to a list changes nothing of how its start is written.
-lemma sameItems(a: List[Json], v: Json, n: int):
-    require n <= len(a)
-    ensure showItems(a + [v], n) == showItems(a, n)
-    decreases n
-    if n > 0:
-        sameItems(a, v, n - 1)
+# Whether r was written after what out had, and ends where end says. Of what
+# is no value anything may have been written.
+fn wrote(r: Option[Found], end: Option[int], before: bytes, out: bytes) -> bool:
+    match r:
+        case Some(found):
+            return end == Some(found.end) and out == before + show(found.value)
+        case None:
+            return end is None
 
-lemma sameMembers(a: List[Member], m: Member, n: int):
-    require n <= len(a)
-    ensure showMembers(a + [m], n) == showMembers(a, n)
-    decreases n
-    if n > 0:
-        sameMembers(a, m, n - 1)
+fn copyWord(mut out: bytes, s: bytes, at: int, word: bytes) -> Option[int]:
+    require 0 <= at <= len(s) and 0 < len(word) <= 10
+    ensure result == (Some(at + len(word)) if s[at:at + len(word)] == word else None)
+    ensure result is None or out == old(out) + word and result.value <= len(s)
+    if len(s) - at < len(word) or s[at:at + len(word)] != word:
+        return None
+    out.append(word)
+    return Some(at + len(word))
 
-lemma lastMember(a: List[Member], m: Member):
-    ensure showMembers(a + [m], len(a) + 1) == showMembers(a, len(a)) + ("," if len(a) > 0 else "") + "\"" + m.key + "\":" + show(m.value)
-    sameMembers(a, m, len(a))
+lemma quoted(s: bytes, from: int, to: int):
+    require 0 <= from and from + 2 <= to <= len(s) and s[from] == '"' and s[to - 1] == '"'
+    ensure s[from:to] == "\"" + s[from + 1:to - 1] + "\""
+    assert s[from:to - 1] == "\"" + s[from + 1:to - 1]
 
 fn copyItems(mut out: bytes, s: bytes, start: int, depth: int) -> Option[int]:
     require 0 <= start <= len(s) and 0 <= depth
-    ensure wrote(readItems(s, start, depth, []), result, old(out), out) and (result is None or result.value <= len(s))
+    ensure wrote(readItems(s, start, depth, []), result, old(out), out)
+        and (result is None or result.value <= len(s))
     decreases len(s) - start, 2
     out.push('[')
     proof:
@@ -200,7 +201,8 @@ fn copyItems(mut out: bytes, s: bytes, start: int, depth: int) -> Option[int]:
     while true:
         invariant start <= at <= len(s)
         invariant readItems(s, at, depth, done) == readItems(s, start, depth, [])
-        invariant out == old(out) + "[" + showItems(done, len(done)) + ("," if len(done) > 0 else "")
+        invariant out
+            == old(out) + "[" + showItems(done, len(done)) + ("," if len(done) > 0 else "")
         decreases len(s) - at
         end = try copyValue(mut out, s, at, depth)
         proof:
@@ -218,23 +220,18 @@ fn copyItems(mut out: bytes, s: bytes, start: int, depth: int) -> Option[int]:
         out.push(',')
         at = next + 1
 
-# What reading members comes to once the first of them was read.
-lemma oneMember(s: bytes, from: int, depth: int, done: List[Member], at: int, quote: int, colon: int, value: Json, end: int):
-    require at == afterSpaces(s, from) and byteAt(s, at) == Some('"')
-    require afterString(s, at + 1) == Some(quote)
-    require colon == afterSpaces(s, quote) and byteAt(s, colon) == Some(':')
-    require readValue(s, colon + 1, depth) == Some(Found(value, end))
-    ensure readMembers(s, from, depth, done) == moreMembers(s, afterSpaces(s, end), depth, done + [Member(s[at + 1:quote - 1], value)])
-    pass
-
-fn moreMembers(s: bytes, next: int, depth: int, done: List[Member]) -> Option[Found]:
-    if byteAt(s, next) == Some(','):
-        return readMembers(s, next + 1, depth, done)
-    return Some(Found(Object(done), next + 1)) if byteAt(s, next) == Some('}') else None
+# Appending to a list changes nothing of how its start is written.
+lemma sameItems(a: List[Json], v: Json, n: int):
+    require n <= len(a)
+    ensure showItems(a + [v], n) == showItems(a, n)
+    decreases n
+    if n > 0:
+        sameItems(a, v, n - 1)
 
 fn copyMembers(mut out: bytes, s: bytes, start: int, depth: int) -> Option[int]:
     require 0 <= start <= len(s) and 0 <= depth
-    ensure wrote(readMembers(s, start, depth, []), result, old(out), out) and (result is None or result.value <= len(s))
+    ensure wrote(readMembers(s, start, depth, []), result, old(out), out)
+        and (result is None or result.value <= len(s))
     decreases len(s) - start, 2
     out.push('{')
     proof:
@@ -243,7 +240,8 @@ fn copyMembers(mut out: bytes, s: bytes, start: int, depth: int) -> Option[int]:
     while true:
         invariant start <= from <= len(s)
         invariant readMembers(s, from, depth, done) == readMembers(s, start, depth, [])
-        invariant out == old(out) + "{" + showMembers(done, len(done)) + ("," if len(done) > 0 else "")
+        invariant out
+            == old(out) + "{" + showMembers(done, len(done)) + ("," if len(done) > 0 else "")
         decreases len(s) - from
         at = afterSpaces(s, from)
         if byteAt(s, at) != Some('"'):
@@ -275,13 +273,44 @@ fn copyMembers(mut out: bytes, s: bytes, start: int, depth: int) -> Option[int]:
         out.push(',')
         from = next + 1
 
-impl compact(input: bytes) -> bytes:
-    mut out: bytes = []
-    match copyValue(mut out, input, 0, deepest):
-        case Some(end):
-            if afterSpaces(input, end) < len(input):
-                return "not JSON\n"
-            out.push('\n')
-            return out
-        case None:
-            return "not JSON\n"
+# What reading members comes to once the first of them was read.
+lemma oneMember(
+    s: bytes,
+    from: int,
+    depth: int,
+    done: List[Member],
+    at: int,
+    quote: int,
+    colon: int,
+    value: Json,
+    end: int
+):
+    require at == afterSpaces(s, from) and byteAt(s, at) == Some('"')
+    require afterString(s, at + 1) == Some(quote)
+    require colon == afterSpaces(s, quote) and byteAt(s, colon) == Some(':')
+    require readValue(s, colon + 1, depth) == Some(Found(value, end))
+    ensure readMembers(s, from, depth, done)
+        == moreMembers(s, afterSpaces(s, end), depth, done + [Member(s[at + 1:quote - 1], value)])
+    pass
+
+fn moreMembers(s: bytes, next: int, depth: int, done: List[Member]) -> Option[Found]:
+    if byteAt(s, next) == Some(','):
+        return readMembers(s, next + 1, depth, done)
+    return Some(Found(Object(done), next + 1)) if byteAt(s, next) == Some('}') else None
+
+lemma lastMember(a: List[Member], m: Member):
+    ensure showMembers(a + [m], len(a) + 1)
+        == showMembers(a, len(a))
+            + ("," if len(a) > 0 else "")
+            + "\""
+            + m.key
+            + "\":"
+            + show(m.value)
+    sameMembers(a, m, len(a))
+
+lemma sameMembers(a: List[Member], m: Member, n: int):
+    require n <= len(a)
+    ensure showMembers(a + [m], n) == showMembers(a, n)
+    decreases n
+    if n > 0:
+        sameMembers(a, m, n - 1)

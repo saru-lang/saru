@@ -5,19 +5,39 @@ use std::net::ip
 use std::net::url
 use std::time
 
+pub const longest = 400 * time.day  # how long a server can ask a cookie to last
+
 pub type SameSite = Strict | Lax | CrossSite
 
 # isFor leaves sameSite out, as a program has no site that its requests come from.
-pub type Cookie(name: string, value: bytes, domain: string, path: string, isHostOnly: bool, isSecure: bool, isHttpOnly: bool, sameSite: Option[SameSite], expires: Option[time.Time]):
+pub type Cookie(
+    name: string,
+    value: bytes,
+    domain: string,
+    path: string,
+    isHostOnly: bool,
+    isSecure: bool,
+    isHttpOnly: bool,
+    sameSite: Option[SameSite],
+    expires: Option[time.Time]
+):
     fn isFor(self, address: url.Url, at: time.Time) -> bool:
-        return (address.host == self.domain if self.isHostOnly else isWithin(address.host, self.domain))
+        return (
+            address.host == self.domain if self.isHostOnly else isWithin(address.host, self.domain)
+        )
             and isBelow(address.path, self.path)
             and (address.scheme == "https" or not self.isSecure)
             and (self.expires is None or at < self.expires.value)
 
     fn isValid(self) -> bool:
-        return self.name != "" and url.isClean(self.name) and not ('=' in self.name.bytes) and not (';' in self.name.bytes)
-            and all(isPlain(s) and trimmed(s) == s for s in [self.value, self.domain.bytes, self.path.bytes])
+        return self.name != ""
+            and url.isClean(self.name)
+            and not ('=' in self.name.bytes)
+            and not (';' in self.name.bytes)
+            and all(
+                isPlain(s) and trimmed(s) == s
+                for s in [self.value, self.domain.bytes, self.path.bytes]
+            )
             and self.path.bytes[:1] == "/"
             and (self.sameSite == Some(CrossSite) implies self.isSecure)
 
@@ -25,13 +45,61 @@ pub type Cookie(name: string, value: bytes, domain: string, path: string, isHost
         require self.isValid()
         return self.name.bytes + "=" + self.value + attributesText(attributesOf(self, at))
 
+type Pair(name: bytes, value: bytes)
+
+# Names under which anyone can have a domain, such as "co.uk", so that a cookie for all
+# hosts below one would go to strangers. A rule is such a name, "*.ck" for all names
+# directly below "ck", or "!www.ck" for one that is none in spite of that.
+type Suffixes(rules: List[bytes]):
+    # From the file public_suffix_list.dat of publicsuffix.org. It changes often, so a
+    # program brings the one that it wants. What the file writes in other letters than
+    # those of ASCII is compared as it stands there.
+    fn parse(file: bytes) -> Suffixes:
+        ensure result.rules
+            == [trimmed(line).toLowerAscii() for line in file.split("\n") if isRule(trimmed(line))]
+
+    # Only names without a dot, such as "com".
+    fn topLevel() -> Suffixes:
+        ensure result == Suffixes([])
+
+    fn has(self, domain: bytes) -> bool:
+        ensure result == isShared(self, domain)
+
+type Jar(cookies: List[Cookie], suffixes: Suffixes):
+    fn add(mut self, address: url.Url, lines: List[bytes], at: time.Time):
+        ensure self
+            == old(self).with(
+                cookies = added(old(self).cookies, old(self).suffixes, address, lines, at)
+            )
+
+    fn header(self, address: url.Url, at: time.Time) -> bytes:
+        chosenCookies = [c for c in self.cookies if c.isFor(address, at)].sortBy(rank)
+        return joined(chosenCookies, len(chosenCookies))
+
+fn joined(cookies: List[Cookie], n: int) -> bytes:
+    decreases n
+    require n <= len(cookies)
+    if n <= 0:
+        return ""
+    return joined(cookies, n - 1)
+        + ("; " if n > 1 else "")
+        + cookies[n - 1].name.bytes
+        + "="
+        + cookies[n - 1].value
+
 fn attributesOf(cookie: Cookie, at: time.Time) -> List[Pair]:
-    age = (cookie.expires.value - at) // time.second if cookie.expires is Some and cookie.expires.value > at else 0
+    age = (cookie.expires.value - at) // time.second
+        if cookie.expires is Some and cookie.expires.value > at
+        else 0
     return [Pair("Path", cookie.path.bytes)]
         + ([] if cookie.isHostOnly else [Pair("Domain", cookie.domain.bytes)])
         + ([Pair("Secure", "")] if cookie.isSecure else [])
         + ([Pair("HttpOnly", "")] if cookie.isHttpOnly else [])
-        + ([] if cookie.sameSite is None else [Pair("SameSite", sameSiteText(cookie.sameSite.value))])
+        + (
+            []
+                if cookie.sameSite is None
+                else [Pair("SameSite", sameSiteText(cookie.sameSite.value))]
+        )
         + ([] if cookie.expires is None else [Pair("Max-Age", age.decimal())])
 
 fn sameSiteText(sameSite: SameSite) -> bytes:
@@ -40,19 +108,11 @@ fn sameSiteText(sameSite: SameSite) -> bytes:
         case Lax: return "Lax"
         case CrossSite: return "None"
 
-fn sameSiteOf(written: bytes) -> Option[SameSite]:
-    if written.isSameIgnoringAsciiCase("strict"):
-        return Some(Strict)
-    if written.isSameIgnoringAsciiCase("lax"):
-        return Some(Lax)
-    return Some(CrossSite) if written.isSameIgnoringAsciiCase("none") else None
-
-fn sameSiteIn(attributes: List[Pair]) -> Option[SameSite]:
-    return sameSiteOf(try attribute(attributes, "samesite"))
-
 fn attributesText(attributes: List[Pair]) -> bytes:
     decreases len(attributes)
-    return "" if len(attributes) == 0 else "; " + attributeText(attributes[0]) + attributesText(attributes[1:])
+    return ""
+        if len(attributes) == 0
+        else "; " + attributeText(attributes[0]) + attributesText(attributes[1:])
 
 fn attributeText(attribute: Pair) -> bytes:
     return attribute.name if attribute.value == "" else attribute.name + "=" + attribute.value
@@ -60,15 +120,15 @@ fn attributeText(attribute: Pair) -> bytes:
 fn newCookie(name: string, value: bytes) -> Cookie:
     return Cookie(name, value, "", "/", true, true, true, Some(Lax), None)
 
-type Pair(name: bytes, value: bytes)
-
 fn trimmed(s: bytes) -> bytes:
     return s.trim(" \t")
 
 # "name=value". What has no '=' is a name.
 fn pair(s: bytes) -> Pair:
     c = s.cut("=")
-    return Pair(trimmed(c.value.before), trimmed(c.value.after)) if c is Some else Pair(trimmed(s), "")
+    return Pair(trimmed(c.value.before), trimmed(c.value.after))
+        if c is Some
+        else Pair(trimmed(s), "")
 
 # The attributes of a cookie. Of two with the same name the last one counts.
 fn attribute(parts: List[Pair], name: bytes) -> Option[bytes]:
@@ -76,14 +136,17 @@ fn attribute(parts: List[Pair], name: bytes) -> Option[bytes]:
     if len(parts) == 0:
         return None
     last = parts[len(parts) - 1]
-    return Some(last.value) if last.name.isSameIgnoringAsciiCase(name) else attribute(parts[:len(parts) - 1], name)
+    return Some(last.value)
+        if last.name.isSameIgnoringAsciiCase(name)
+        else attribute(parts[:len(parts) - 1], name)
 
 fn isWithin(host: bytes, domain: bytes) -> bool:
     return host == domain or ip.parse(host) is None and host.endsWith("." + domain)
 
 # Whether the path of a call is at or below that of a cookie.
 fn isBelow(path: bytes, top: bytes) -> bool:
-    return path == top or path.startsWith(top) and (top.endsWith("/") or path[len(top):len(top) + 1] == "/")
+    return path == top
+        or path.startsWith(top) and (top.endsWith("/") or path[len(top):len(top) + 1] == "/")
 
 # The path of a cookie that names none: that of the address without its last part.
 fn folder(path: bytes) -> bytes:
@@ -95,11 +158,11 @@ fn folder(path: bytes) -> bytes:
 # the first two numbers and the first word that begins as a month does.
 
 fn isGap(byte: int) -> bool:
-    return byte == '\t' or ' ' <= byte <= '/' or ';' <= byte <= '@' or '[' <= byte <= '`' or '{' <= byte <= '~'
-
-fn isMonth(word: bytes, month: int) -> bool:
-    require 1 <= month <= 12
-    return word[:3].isSameIgnoringAsciiCase(time.monthName(month).bytes[:3])
+    return byte == '\t'
+        or ' ' <= byte <= '/'
+        or ';' <= byte <= '@'
+        or '[' <= byte <= '`'
+        or '{' <= byte <= '~'
 
 # The first month, from one on, that a word begins as.
 fn monthOf(word: bytes, month: int) -> Option[int]:
@@ -108,6 +171,10 @@ fn monthOf(word: bytes, month: int) -> Option[int]:
     if month > 12:
         return None
     return Some(month) if isMonth(word, month) else monthOf(word, month + 1)
+
+fn isMonth(word: bytes, month: int) -> bool:
+    require 1 <= month <= 12
+    return word[:3].isSameIgnoringAsciiCase(time.monthName(month).bytes[:3])
 
 fn yearOf(n: int) -> int:
     return n + 2000 if n < 70 else n + 1900 if n < 100 else n
@@ -125,11 +192,15 @@ fn dateOf(s: bytes) -> Option[time.Time]:
     clock = clocks[0]
     if len(clock) != 3 or not all(int.areDigits(w) for w in clock):
         return None
-    m = time.Moment(time.Date(yearOf(numbers[1]), months[0], numbers[0]),
-        int.fromDigits(clock[0]), int.fromDigits(clock[1]), int.fromDigits(clock[2]), 0, time.zero)
+    m = time.Moment(
+        time.Date(yearOf(numbers[1]), months[0], numbers[0]),
+        int.fromDigits(clock[0]),
+        int.fromDigits(clock[1]),
+        int.fromDigits(clock[2]),
+        0,
+        time.zero
+    )
     return Some(m.toTime()) if m.isValid() else None
-
-pub const longest = 400 * time.day  # how long a server can ask a cookie to last
 
 # Until when it is good. None is until the program ends.
 fn end(parts: List[Pair], at: time.Time) -> Option[time.Time]:
@@ -148,7 +219,10 @@ fn isPlain(s: bytes) -> bool:
 fn decode(line: bytes, address: url.Url, at: time.Time) -> Option[Cookie]:
     parts = [pair(part) for part in line.split(";")]
     first = parts[0]
-    if first.name == "" or not url.isClean(first.name) or not isPlain(first.value) or not line.contains("="):
+    if first.name == ""
+            or not url.isClean(first.name)
+            or not isPlain(first.value)
+            or not line.contains("="):
         return None
     given = attribute(parts[1:], "domain")
     named = given.value.trimPrefix(".").toLowerAscii() if given is Some else ""
@@ -156,28 +230,74 @@ fn decode(line: bytes, address: url.Url, at: time.Time) -> Option[Cookie]:
     if not alone and not (named.contains(".") and isWithin(address.host, named)):
         return None
     wanted = attribute(parts[1:], "path")
-    path = try string.from(wanted.value if wanted is Some and wanted.value[:1] == "/" else folder(address.path))
+    path = try string.from(
+        wanted.value if wanted is Some and wanted.value[:1] == "/" else folder(address.path)
+    )
     domain = try string.from(address.host.bytes if alone else named)
     if hasAttribute(parts[1:], "secure") and address.scheme != "https":
         return None
     return Some(cookieWith(first, domain, path, alone, parts[1:], at))
 
+pub law writtenComesBack(cookie: Cookie, address: url.Url, at: time.Time):
+    require string.isText(cookie.path.bytes) and string.isText(address.host.bytes)
+    require cookie.isValid() and cookie.isHostOnly and cookie.domain == address.host
+    require address.scheme == "https" or not cookie.isSecure
+    require at.isValid()
+        and (cookie.expires is None or cookie.expires.value.isValid() and at < cookie.expires.value)
+    require cookie.expires is None
+        or cookie.expires.value - at <= longest
+            and (cookie.expires.value - at) % time.second == time.zero
+    ensure decode(cookie.encode(at), address, at) == Some(cookie)
+
+pub law staysHome(cookie: Cookie, setBy: url.Url, askedFor: url.Url, line: bytes, at: time.Time):
+    require decode(line, setBy, at) == Some(cookie)
+        and cookie.isHostOnly
+        and cookie.isFor(askedFor, at)
+    ensure askedFor.host == setBy.host
+
 fn hasAttribute(attributes: List[Pair], name: bytes) -> bool:
     return attribute(attributes, name) is Some
 
-fn cookieWith(first: Pair, domain: string, path: string, isHostOnly: bool, attributes: List[Pair], at: time.Time) -> Cookie:
+fn cookieWith(
+    first: Pair,
+    domain: string,
+    path: string,
+    isHostOnly: bool,
+    attributes: List[Pair],
+    at: time.Time
+) -> Cookie:
     require url.isClean(first.name)
-    return Cookie(string.fromValid(first.name), first.value, domain, path, isHostOnly, hasAttribute(attributes, "secure"), hasAttribute(attributes, "httponly"), sameSiteIn(attributes), end(attributes, at))
+    return Cookie(
+        string.fromValid(first.name),
+        first.value,
+        domain,
+        path,
+        isHostOnly,
+        hasAttribute(attributes, "secure"),
+        hasAttribute(attributes, "httponly"),
+        sameSiteIn(attributes),
+        end(attributes, at)
+    )
+
+fn sameSiteIn(attributes: List[Pair]) -> Option[SameSite]:
+    return sameSiteOf(try attribute(attributes, "samesite"))
+
+fn sameSiteOf(written: bytes) -> Option[SameSite]:
+    if written.isSameIgnoringAsciiCase("strict"):
+        return Some(Strict)
+    if written.isSameIgnoringAsciiCase("lax"):
+        return Some(Lax)
+    return Some(CrossSite) if written.isSameIgnoringAsciiCase("none") else None
 
 fn isSame(one: Cookie, other: Cookie) -> bool:
-    return one.name == other.name and one.domain == other.domain and one.path == other.path and one.isHostOnly == other.isHostOnly
+    return one.name == other.name
+        and one.domain == other.domain
+        and one.path == other.path
+        and one.isHostOnly == other.isHostOnly
 
-fn put(cookies: List[Cookie], cookie: Cookie, at: time.Time) -> List[Cookie]:
-    if cookie.expires is Some and cookie.expires.value <= at:
-        return [x for x in cookies if not isSame(x, cookie)]
-    return [cookie if isSame(x, cookie) else x for x in cookies] if any(isSame(x, cookie) for x in cookies) else cookies + [cookie]
-
-pub fn added(cookies: List[Cookie], shared: Suffixes, address: url.Url, lines: List[bytes], at: time.Time) -> List[Cookie]:
+pub fn added(
+    cookies: List[Cookie], shared: Suffixes, address: url.Url, lines: List[bytes], at: time.Time
+) -> List[Cookie]:
     decreases len(lines)
     if len(lines) == 0:
         return cookies
@@ -185,32 +305,15 @@ pub fn added(cookies: List[Cookie], shared: Suffixes, address: url.Url, lines: L
     cookie = permitted(decode(lines[len(lines) - 1], address, at), address.host, shared)
     return put(before, cookie.value, at) if cookie is Some else before
 
+fn put(cookies: List[Cookie], cookie: Cookie, at: time.Time) -> List[Cookie]:
+    if cookie.expires is Some and cookie.expires.value <= at:
+        return [x for x in cookies if not isSame(x, cookie)]
+    return [cookie if isSame(x, cookie) else x for x in cookies]
+        if any(isSame(x, cookie) for x in cookies)
+        else cookies + [cookie]
+
 fn rank(cookie: Cookie) -> int:
     return -len(cookie.path.bytes)
-
-fn joined(cookies: List[Cookie], n: int) -> bytes:
-    decreases n
-    require n <= len(cookies)
-    if n <= 0:
-        return ""
-    return joined(cookies, n - 1) + ("; " if n > 1 else "") + cookies[n - 1].name.bytes + "=" + cookies[n - 1].value
-
-# Names under which anyone can have a domain, such as "co.uk", so that a cookie for all
-# hosts below one would go to strangers. A rule is such a name, "*.ck" for all names
-# directly below "ck", or "!www.ck" for one that is none in spite of that.
-type Suffixes(rules: List[bytes]):
-    # From the file public_suffix_list.dat of publicsuffix.org. It changes often, so a
-    # program brings the one that it wants. What the file writes in other letters than
-    # those of ASCII is compared as it stands there.
-    fn parse(file: bytes) -> Suffixes:
-        ensure result.rules == [trimmed(line).toLowerAscii() for line in file.split("\n") if isRule(trimmed(line))]
-
-    # Only names without a dot, such as "com".
-    fn topLevel() -> Suffixes:
-        ensure result == Suffixes([])
-
-    fn has(self, domain: bytes) -> bool:
-        ensure result == isShared(self, domain)
 
 fn isRule(line: bytes) -> bool:
     return line != "" and not line.startsWith("//")
@@ -219,7 +322,8 @@ fn isShared(suffixes: Suffixes, domain: bytes) -> bool:
     at = domain.find(".")
     if at is None:
         return true
-    return (domain in suffixes.rules or "*" + domain[at.value:] in suffixes.rules) and not ("!" + domain in suffixes.rules)
+    return (domain in suffixes.rules or "*" + domain[at.value:] in suffixes.rules)
+        and not ("!" + domain in suffixes.rules)
 
 fn permitted(cookie: Option[Cookie], host: string, shared: Suffixes) -> Option[Cookie]:
     one = try cookie
@@ -227,34 +331,14 @@ fn permitted(cookie: Option[Cookie], host: string, shared: Suffixes) -> Option[C
         return Some(one)
     return Some(one.with(isHostOnly = true)) if one.domain == host else None
 
-type Jar(cookies: List[Cookie], suffixes: Suffixes):
-    fn add(mut self, address: url.Url, lines: List[bytes], at: time.Time):
-        ensure self == old(self).with(cookies = added(old(self).cookies, old(self).suffixes, address, lines, at))
-
-    fn header(self, address: url.Url, at: time.Time) -> bytes:
-        chosenCookies = [c for c in self.cookies if c.isFor(address, at)].sortBy(rank)
-        return joined(chosenCookies, len(chosenCookies))
-
 # The value of the first cookie with a name in a header Cookie, as a server gets
 # it.
 fn get(header: bytes, name: bytes) -> Option[bytes]:
     found = [pair(part).value for part in header.split(";") if pair(part).name == name]
     return Some(found[0]) if len(found) > 0 else None
 
-pub law writtenComesBack(cookie: Cookie, address: url.Url, at: time.Time):
-    require string.isText(cookie.path.bytes) and string.isText(address.host.bytes)
-    require cookie.isValid() and cookie.isHostOnly and cookie.domain == address.host
-    require address.scheme == "https" or not cookie.isSecure
-    require at.isValid() and (cookie.expires is None or cookie.expires.value.isValid() and at < cookie.expires.value)
-    require cookie.expires is None or cookie.expires.value - at <= longest and (cookie.expires.value - at) % time.second == time.zero
-    ensure decode(cookie.encode(at), address, at) == Some(cookie)
-
 fn newJar() -> Jar:
     ensure result == Jar([], Suffixes([]))
 
 fn newJarWith(shared: Suffixes) -> Jar:
     ensure result == Jar([], shared)
-
-pub law staysHome(cookie: Cookie, setBy: url.Url, askedFor: url.Url, line: bytes, at: time.Time):
-    require decode(line, setBy, at) == Some(cookie) and cookie.isHostOnly and cookie.isFor(askedFor, at)
-    ensure askedFor.host == setBy.host

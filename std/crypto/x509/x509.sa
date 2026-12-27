@@ -8,13 +8,29 @@ use std::encoding::pem
 use std::net::url
 use std::time
 
+impl parts(s: bytes, kind: int) -> List[asn1.Item]:
+    got = asn1.decodeWithin(s, kind)
+    match move got:
+        case Some(items):
+            assert parts(s, kind) == items
+            return items
+        case None:
+            assert parts(s, kind) == []
+            return []
+
 impl days(year: int, month: int, day: int) -> int:
     ensure -1000000000 <= result and result <= 1000000000
     mut y = year
     if month <= 2:
         y = year - 1
     assert y == (year - 1 if month <= 2 else year)
-    return 365 * y + y // 4 - y // 100 + y // 400 + (153 * ((month + 9) % 12) + 2) // 5 + day - 719469
+    return 365 * y
+        + y // 4
+        - y // 100
+        + y // 400
+        + (153 * ((month + 9) % 12) + 2) // 5
+        + day
+        - 719469
 
 impl pair(s: bytes, at: int) -> int:
     ensure -1000 <= result and result <= 3000
@@ -26,7 +42,10 @@ impl seconds(t: asn1.Item) -> Option[int]:
     if t.kind == 0x17:
         at = 2
     assert at == (2 if t.kind == 0x17 else 4)
-    if t.kind != 0x17 and t.kind != 0x18 or len(s) != at + 11 or s[at + 10] != 'Z' or not int.areDigits(s[:at + 10]):
+    if t.kind != 0x17 and t.kind != 0x18
+            or len(s) != at + 11
+            or s[at + 10] != 'Z'
+            or not int.areDigits(s[:at + 10]):
         assert seconds(t) is None
         return None
     assert int.areDigits(s[:at + 10])
@@ -42,7 +61,12 @@ impl seconds(t: asn1.Item) -> Option[int]:
             base = 1900
         assert base == (1900 if pair(s, 0) >= 50 else 2000)
         year = y2 + base
-    assert year == (pair(s, 0) * 100 + pair(s, 2) if at == 4 else pair(s, 0) + (1900 if pair(s, 0) >= 50 else 2000))
+    assert year
+        == (
+            pair(s, 0) * 100 + pair(s, 2)
+                if at == 4
+                else pair(s, 0) + (1900 if pair(s, 0) >= 50 else 2000)
+        )
     month = pair(s, at)
     day = pair(s, at + 2)
     if year < 1970 or month < 1 or month > 12 or day < 1 or day > 31:
@@ -59,165 +83,6 @@ impl seconds(t: asn1.Item) -> Option[int]:
 impl momentOf(t: asn1.Item) -> Option[time.Time]:
     n = try seconds(t)
     return Some(time.fromUnix(n, time.second))
-
-impl bare(s: bytes) -> view bytes:
-    if len(s) > 1 and s[0] == 0:
-        assert bare(s) == s[1:]
-        return s[1:]
-    assert bare(s) == s
-    return s
-
-impl parts(s: bytes, kind: int) -> List[asn1.Item]:
-    got = asn1.decodeWithin(s, kind)
-    match move got:
-        case Some(items):
-            assert parts(s, kind) == items
-            return items
-        case None:
-            assert parts(s, kind) == []
-            return []
-
-impl valueOf(listOf: List[Extension], name: bytes, i: int) -> Option[view bytes] from listOf:
-    if i < 0 or i >= len(listOf):
-        assert valueOf(listOf, name, i) is None
-        return None
-    mut j = i
-    while j < len(listOf):
-        invariant i <= j and j <= len(listOf)
-        invariant valueOf(listOf, name, i) == valueOf(listOf, name, j)
-        decreases len(listOf) - j
-        if listOf[j].name == name:
-            assert valueOf(listOf, name, j) == Some(listOf[j].value)
-            return Some(listOf[j].value)
-        assert valueOf(listOf, name, j) == valueOf(listOf, name, j + 1)
-        j += 1
-    assert j == len(listOf)
-    assert valueOf(listOf, name, j) is None
-    assert valueOf(listOf, name, i) is None
-    return None
-
-impl allows(es: List[Extension], useOf: int) -> bool:
-    match valueOf(es, usageName, 0):
-        case None:
-            return true
-        case Some(usage):
-            match asn1.decode(usage):
-                case None:
-                    return false
-                case Some(p):
-                    return len(p) == 1 and p[0].kind == asn1.bitsKind and len(p[0].body) >= 2 and p[0].body[1] & useOf != 0
-
-impl allowsPurpose(es: List[Extension], purpose: bytes) -> bool:
-    match valueOf(es, purposesName, 0):
-        case None:
-            assert allowsPurpose(es, purpose)
-            return true
-        case Some(purposes):
-            ps = parts(purposes, asn1.rowKind)
-            for k, x in ps:
-                invariant not any(p.kind == asn1.nameKind and (p.body == purpose or p.body == "\x55\x1d\x25\x00") for p in ps[:k])
-                if x.kind == asn1.nameKind and (x.body == purpose or x.body == "\x55\x1d\x25\x00"):
-                    assert any(p.kind == asn1.nameKind and (p.body == purpose or p.body == "\x55\x1d\x25\x00") for p in ps)
-                    assert allowsPurpose(es, purpose)
-                    return true
-            assert not any(p.kind == asn1.nameKind and (p.body == purpose or p.body == "\x55\x1d\x25\x00") for p in ps)
-            assert not allowsPurpose(es, purpose)
-            return false
-
-impl idIn(es: List[Extension]) -> bytes:
-    match valueOf(es, idName, 0):
-        case None:
-            assert idIn(es) == ""
-            return ""
-        case Some(value):
-            match asn1.decode(value):
-                case Some(p):
-                    if len(p) == 1 and p[0].kind == asn1.bytesKind:
-                        out = p[0].body.clone()
-                        assert out == p[0].body
-                        assert idIn(es) == out
-                        return out
-                    assert idIn(es) == ""
-                    return ""
-                case None:
-                    assert idIn(es) == ""
-                    return ""
-
-impl issuerIdIn(es: List[Extension]) -> bytes:
-    p = listed(es, issuerIdName)
-    if len(p) > 0 and p[0].kind == 0x80:
-        out = p[0].body.clone()
-        assert out == p[0].body
-        assert issuerIdIn(es) == out
-        return out
-    assert issuerIdIn(es) == ""
-    return ""
-
-impl listed(es: List[Extension], name: bytes) -> List[asn1.Item] from es:
-    match valueOf(es, name, 0):
-        case None:
-            return []
-        case Some(value):
-            return parts(value, asn1.rowKind)
-
-impl isUnknown(e: Extension) -> bool:
-    return e.name == limitsName or e.critical
-        and not (e.name == usageName or e.name == hostsName or e.name == authorityName or e.name == policiesName or e.name == purposesName)
-
-impl isFlag(p: List[asn1.Item]) -> bool:
-    if len(p) == 0:
-        assert not isFlag(p)
-        return false
-    if p[0].kind != 0x01:
-        assert not isFlag(p)
-        return false
-    if len(p[0].body) != 1:
-        assert not isFlag(p)
-        return false
-    if p[0].body[0] == 0:
-        assert not isFlag(p)
-        return false
-    assert isFlag(p)
-    return true
-
-fn tailHasDot(name: bytes) -> bool:
-    require len(name) >= 2
-    ensure result == ('.' in name[2:])
-    mut k = 2
-    while k < len(name):
-        invariant 2 <= k <= len(name)
-        invariant not ('.' in name[2:k])
-        decreases len(name) - k
-        if name[k] == '.':
-            assert '.' in name[2:]
-            return true
-        k += 1
-    assert k == len(name)
-    assert name[2:k] == name[2:]
-    assert not ('.' in name[2:])
-    return false
-
-pub impl isHost(name: bytes, host: bytes) -> bool:
-    mut first = name
-    if len(name) >= 2:
-        first = name[:2]
-    assert first == name[:2]
-    if first != "*.":
-        assert isHost(name, host) == (name == host and host != "")
-        return name == host and host != ""
-    assert len(name) >= 2
-    dot = url.findByte(host, '.', 0)
-    assert dot == url.find(host, '.', 0)
-    hasDot = tailHasDot(name)
-    assert hasDot == ('.' in name[2:])
-    ok = 0 < dot and dot < len(host) and host[dot + 1:] == name[2:] and hasDot
-    assert ok == (0 < dot and dot < len(host) and host[dot + 1:] == name[2:] and '.' in name[2:])
-    assert isHost(name, host) == (0 < dot and dot < len(host) and host[dot + 1:] == name[2:] and '.' in name[2:])
-    if ok:
-        assert isHost(name, host)
-        return true
-    assert not isHost(name, host)
-    return false
 
 impl signingOf(algorithm: bytes) -> Signing:
     p = parts(algorithm, asn1.rowKind)
@@ -248,6 +113,13 @@ impl signingOf(algorithm: bytes) -> Signing:
     assert signingOf(algorithm) == ByOther
     return ByOther
 
+impl bare(s: bytes) -> view bytes:
+    if len(s) > 1 and s[0] == 0:
+        assert bare(s) == s[1:]
+        return s[1:]
+    assert bare(s) == s
+    return s
+
 impl keyOf(info: bytes) -> PublicKey:
     p = parts(info, asn1.rowKind)
     if len(p) != 2 or p[1].kind != asn1.bitsKind or len(p[1].body) == 0 or p[1].body[0] != 0:
@@ -275,7 +147,8 @@ impl keyOf(info: bytes) -> PublicKey:
         assert rk == rsa.PublicKey(bare(k[0].body), bare(k[1].body))
         assert keyOf(info) == Rsa(rk)
         return Rsa(rk)
-    if kind[0].body == "\x2a\x86\x48\xce\x3d\x02\x01" and kind[1].body == "\x2a\x86\x48\xce\x3d\x03\x01\x07":
+    if kind[0].body == "\x2a\x86\x48\xce\x3d\x02\x01"
+            and kind[1].body == "\x2a\x86\x48\xce\x3d\x03\x01\x07":
         point = p[1].body[1:].clone()
         assert point == p[1].body[1:]
         assert keyOf(info) == Ec(ecdsa.P256, point)
@@ -324,6 +197,129 @@ impl extension(s: bytes) -> Extension:
     assert ext == extension(s)
     return ext
 
+impl valueOf(listOf: List[Extension], name: bytes, i: int) -> Option[view bytes] from listOf:
+    if i < 0 or i >= len(listOf):
+        assert valueOf(listOf, name, i) is None
+        return None
+    mut j = i
+    while j < len(listOf):
+        invariant i <= j and j <= len(listOf)
+        invariant valueOf(listOf, name, i) == valueOf(listOf, name, j)
+        decreases len(listOf) - j
+        if listOf[j].name == name:
+            assert valueOf(listOf, name, j) == Some(listOf[j].value)
+            return Some(listOf[j].value)
+        assert valueOf(listOf, name, j) == valueOf(listOf, name, j + 1)
+        j += 1
+    assert j == len(listOf)
+    assert valueOf(listOf, name, j) is None
+    assert valueOf(listOf, name, i) is None
+    return None
+
+impl allows(es: List[Extension], useOf: int) -> bool:
+    match valueOf(es, usageName, 0):
+        case None:
+            return true
+        case Some(usage):
+            match asn1.decode(usage):
+                case None:
+                    return false
+                case Some(p):
+                    return len(p) == 1
+                        and p[0].kind == asn1.bitsKind
+                        and len(p[0].body) >= 2
+                        and p[0].body[1] & useOf != 0
+
+impl allowsPurpose(es: List[Extension], purpose: bytes) -> bool:
+    match valueOf(es, purposesName, 0):
+        case None:
+            assert allowsPurpose(es, purpose)
+            return true
+        case Some(purposes):
+            ps = parts(purposes, asn1.rowKind)
+            for k, x in ps:
+                invariant not any(
+                    p.kind == asn1.nameKind and (p.body == purpose or p.body == "\x55\x1d\x25\x00")
+                    for p in ps[:k]
+                )
+                if x.kind == asn1.nameKind and (x.body == purpose or x.body == "\x55\x1d\x25\x00"):
+                    assert any(
+                        p.kind == asn1.nameKind
+                            and (p.body == purpose or p.body == "\x55\x1d\x25\x00")
+                        for p in ps
+                    )
+                    assert allowsPurpose(es, purpose)
+                    return true
+            assert not any(
+                p.kind == asn1.nameKind and (p.body == purpose or p.body == "\x55\x1d\x25\x00")
+                for p in ps
+            )
+            assert not allowsPurpose(es, purpose)
+            return false
+
+impl listed(es: List[Extension], name: bytes) -> List[asn1.Item] from es:
+    match valueOf(es, name, 0):
+        case None:
+            return []
+        case Some(value):
+            return parts(value, asn1.rowKind)
+
+impl idIn(es: List[Extension]) -> bytes:
+    match valueOf(es, idName, 0):
+        case None:
+            assert idIn(es) == ""
+            return ""
+        case Some(value):
+            match asn1.decode(value):
+                case Some(p):
+                    if len(p) == 1 and p[0].kind == asn1.bytesKind:
+                        out = p[0].body.clone()
+                        assert out == p[0].body
+                        assert idIn(es) == out
+                        return out
+                    assert idIn(es) == ""
+                    return ""
+                case None:
+                    assert idIn(es) == ""
+                    return ""
+
+impl issuerIdIn(es: List[Extension]) -> bytes:
+    p = listed(es, issuerIdName)
+    if len(p) > 0 and p[0].kind == 0x80:
+        out = p[0].body.clone()
+        assert out == p[0].body
+        assert issuerIdIn(es) == out
+        return out
+    assert issuerIdIn(es) == ""
+    return ""
+
+impl isUnknown(e: Extension) -> bool:
+    return e.name == limitsName
+        or e.critical
+            and not (
+                e.name == usageName
+                    or e.name == hostsName
+                    or e.name == authorityName
+                    or e.name == policiesName
+                    or e.name == purposesName
+            )
+
+impl isFlag(p: List[asn1.Item]) -> bool:
+    if len(p) == 0:
+        assert not isFlag(p)
+        return false
+    if p[0].kind != 0x01:
+        assert not isFlag(p)
+        return false
+    if len(p[0].body) != 1:
+        assert not isFlag(p)
+        return false
+    if p[0].body[0] == 0:
+        assert not isFlag(p)
+        return false
+    assert isFlag(p)
+    return true
+
 pub impl extensionItems(fields: List[asn1.Item]) -> List[asn1.Item]:
     outer = parts(fields[len(fields) - 1].whole, 0xa3)
     assert outer == parts(fields[len(fields) - 1].whole, 0xa3)
@@ -335,15 +331,103 @@ pub impl extensionItems(fields: List[asn1.Item]) -> List[asn1.Item]:
     assert res == extensionItems(fields)
     return res
 
-fn extensionsOk(items: List[asn1.Item]) -> bool:
-    ensure result == all(isExtension(e.whole) for e in items)
-    for i, item in items:
-        invariant all(isExtension(e.whole) for e in items[:i])
-        if not isExtension(item.whole):
-            assert not all(isExtension(e.whole) for e in items)
-            return false
-    assert all(isExtension(e.whole) for e in items)
-    return true
+pub impl certificateOf(
+    outer: List[asn1.Item], fields: List[asn1.Item], at: int, since: time.Time, until: time.Time
+) -> Certificate:
+    es = extensionsOf(fields)
+    assert es == [extension(e.whole) for e in extensionItems(fields)]
+    limits = listed(es, authorityName)
+    assert limits == listed(es, authorityName)
+    mut depth: Option[int] = None
+    if len(limits) == 2 and limits[1].kind == asn1.numberKind and len(limits[1].body) == 1:
+        depth = Some(limits[1].body[0])
+    assert depth
+        == (
+            Some(limits[1].body[0])
+                if len(limits) == 2
+                    and limits[1].kind == asn1.numberKind
+                    and len(limits[1].body) == 1
+                else None
+        )
+    hosts = hostList(es)
+    assert hosts == [h.body.toLowerAscii() for h in listed(es, hostsName) if h.kind == 0x82]
+    signed = outer[0].whole.clone()
+    signature = outer[2].body[1:].clone()
+    issuer = fields[at + 2].whole.clone()
+    subject = fields[at + 4].whole.clone()
+    assert signed == outer[0].whole
+    assert signature == outer[2].body[1:]
+    assert issuer == fields[at + 2].whole
+    assert subject == fields[at + 4].whole
+    signing = signingOf(outer[1].whole)
+    assert signing == signingOf(outer[1].whole)
+    key = keyOf(fields[at + 5].whole)
+    assert key == keyOf(fields[at + 5].whole)
+    authority = isFlag(limits)
+    assert authority == isFlag(limits)
+    certify = allows(es, 0x04)
+    assert certify == allows(es, 0x04)
+    sign = allows(es, 0x80)
+    assert sign == allows(es, 0x80)
+    serve = allowsPurpose(es, serving)
+    assert serve == allowsPurpose(es, serving)
+    ask = allowsPurpose(es, asking)
+    assert ask == allowsPurpose(es, asking)
+    revoke = allows(es, 0x02)
+    assert revoke == allows(es, 0x02)
+    number = fields[at].body.clone()
+    assert number == fields[at].body
+    ident = idIn(es)
+    assert ident == idIn(es)
+    issuerIdent = issuerIdIn(es)
+    assert issuerIdent == issuerIdIn(es)
+    unknown = anyUnknown(es)
+    assert unknown == any(isUnknown(e) for e in es)
+    proof:
+        anySame(es, [extension(e.whole) for e in extensionItems(fields)])
+        assert any(isUnknown(e) for e in es)
+            == any(isUnknown(e) for e in [extension(e.whole) for e in extensionItems(fields)])
+        whole = certificateOf(outer, fields, at, since, until)
+    assert whole.hosts == hosts
+    assert whole.depth == depth and whole.isAuthority == authority
+    assert whole.hasUnknown == unknown
+    assert whole.signed == signed and whole.signing == signing and whole.signature == signature
+    assert whole.issuer == issuer
+        and whole.subject == subject
+        and whole.since == since
+        and whole.until == until
+    assert whole.key == key
+        and whole.hosts == hosts
+        and whole.isAuthority == authority
+        and whole.depth == depth
+    assert whole.canCertify == certify and whole.canSign == sign and whole.canServe == serve
+    assert whole.number == number and whole.id == ident and whole.issuerId == issuerIdent
+    assert whole.canAsk == ask and whole.canRevoke == revoke
+    cert = Certificate(
+        signed,
+        signing,
+        signature,
+        issuer,
+        subject,
+        since,
+        until,
+        key,
+        hosts,
+        authority,
+        depth,
+        certify,
+        sign,
+        serve,
+        unknown,
+        number,
+        ident,
+        issuerIdent,
+        ask,
+        revoke
+    )
+    assert cert == whole
+    assert cert == certificateOf(outer, fields, at, since, until)
+    return cert
 
 fn extensionsOf(fields: List[asn1.Item]) -> List[Extension]:
     require len(fields) > 0
@@ -399,71 +483,12 @@ lemma anySame(a: List[Extension], b: List[Extension]):
     ensure any(isUnknown(e) for e in a) == any(isUnknown(e) for e in b)
     pass
 
-pub impl certificateOf(outer: List[asn1.Item], fields: List[asn1.Item], at: int, since: time.Time, until: time.Time) -> Certificate:
-    es = extensionsOf(fields)
-    assert es == [extension(e.whole) for e in extensionItems(fields)]
-    limits = listed(es, authorityName)
-    assert limits == listed(es, authorityName)
-    mut depth: Option[int] = None
-    if len(limits) == 2 and limits[1].kind == asn1.numberKind and len(limits[1].body) == 1:
-        depth = Some(limits[1].body[0])
-    assert depth == (Some(limits[1].body[0]) if len(limits) == 2 and limits[1].kind == asn1.numberKind and len(limits[1].body) == 1 else None)
-    hosts = hostList(es)
-    assert hosts == [h.body.toLowerAscii() for h in listed(es, hostsName) if h.kind == 0x82]
-    signed = outer[0].whole.clone()
-    signature = outer[2].body[1:].clone()
-    issuer = fields[at + 2].whole.clone()
-    subject = fields[at + 4].whole.clone()
-    assert signed == outer[0].whole
-    assert signature == outer[2].body[1:]
-    assert issuer == fields[at + 2].whole
-    assert subject == fields[at + 4].whole
-    signing = signingOf(outer[1].whole)
-    assert signing == signingOf(outer[1].whole)
-    key = keyOf(fields[at + 5].whole)
-    assert key == keyOf(fields[at + 5].whole)
-    authority = isFlag(limits)
-    assert authority == isFlag(limits)
-    certify = allows(es, 0x04)
-    assert certify == allows(es, 0x04)
-    sign = allows(es, 0x80)
-    assert sign == allows(es, 0x80)
-    serve = allowsPurpose(es, serving)
-    assert serve == allowsPurpose(es, serving)
-    ask = allowsPurpose(es, asking)
-    assert ask == allowsPurpose(es, asking)
-    revoke = allows(es, 0x02)
-    assert revoke == allows(es, 0x02)
-    number = fields[at].body.clone()
-    assert number == fields[at].body
-    ident = idIn(es)
-    assert ident == idIn(es)
-    issuerIdent = issuerIdIn(es)
-    assert issuerIdent == issuerIdIn(es)
-    unknown = anyUnknown(es)
-    assert unknown == any(isUnknown(e) for e in es)
-    proof:
-        anySame(es, [extension(e.whole) for e in extensionItems(fields)])
-        assert any(isUnknown(e) for e in es) == any(isUnknown(e) for e in [extension(e.whole) for e in extensionItems(fields)])
-        whole = certificateOf(outer, fields, at, since, until)
-    assert whole.hosts == hosts
-    assert whole.depth == depth and whole.isAuthority == authority
-    assert whole.hasUnknown == unknown
-    assert whole.signed == signed and whole.signing == signing and whole.signature == signature
-    assert whole.issuer == issuer and whole.subject == subject and whole.since == since and whole.until == until
-    assert whole.key == key and whole.hosts == hosts and whole.isAuthority == authority and whole.depth == depth
-    assert whole.canCertify == certify and whole.canSign == sign and whole.canServe == serve
-    assert whole.number == number and whole.id == ident and whole.issuerId == issuerIdent
-    assert whole.canAsk == ask and whole.canRevoke == revoke
-    cert = Certificate(signed, signing, signature, issuer, subject, since, until, key, hosts,
-        authority, depth, certify, sign, serve, unknown, number, ident, issuerIdent, ask, revoke)
-    assert cert == whole
-    assert cert == certificateOf(outer, fields, at, since, until)
-    return cert
-
 pub impl decode(s: bytes) -> Option[Certificate]:
     outer = parts(s, asn1.rowKind)
-    if len(outer) != 3 or outer[2].kind != asn1.bitsKind or len(outer[2].body) == 0 or outer[2].body[0] != 0:
+    if len(outer) != 3
+            or outer[2].kind != asn1.bitsKind
+            or len(outer[2].body) == 0
+            or outer[2].body[0] != 0:
         assert decode(s) is None
         return None
     fields = parts(outer[0].whole, asn1.rowKind)
@@ -496,6 +521,16 @@ pub impl decode(s: bytes) -> Option[Certificate]:
     assert decode(s) == Some(cert)
     return Some(cert)
 
+fn extensionsOk(items: List[asn1.Item]) -> bool:
+    ensure result == all(isExtension(e.whole) for e in items)
+    for i, item in items:
+        invariant all(isExtension(e.whole) for e in items[:i])
+        if not isExtension(item.whole):
+            assert not all(isExtension(e.whole) for e in items)
+            return false
+    assert all(isExtension(e.whole) for e in items)
+    return true
+
 pub impl decodeFirst(certs: List[bytes], n: int) -> List[Certificate]:
     mut out: List[Certificate] = []
     mut i = 0
@@ -524,7 +559,8 @@ pub impl decodeAll(file: bytes) -> List[Certificate]:
     assert blocks == pem.decode(file, "CERTIFICATE")
     res = decodeFirst(blocks, len(blocks))
     assert res == decodeFirst(blocks, len(blocks))
-    assert decodeFirst(pem.decode(file, "CERTIFICATE"), len(pem.decode(file, "CERTIFICATE"))) == decodeFirst(blocks, len(blocks))
+    assert decodeFirst(pem.decode(file, "CERTIFICATE"), len(pem.decode(file, "CERTIFICATE")))
+        == decodeFirst(blocks, len(blocks))
     assert decodeAll(file) == res
     return res
 
@@ -613,12 +649,17 @@ impl isMeantFor(c: Certificate, role: Role) -> bool:
     assert ok == isMeantFor(c, role)
     return ok
 
-impl isBacked(certs: List[Certificate], trusted: List[Certificate], role: Role, now: time.Time) -> bool:
+impl isBacked(
+    certs: List[Certificate], trusted: List[Certificate], role: Role, now: time.Time
+) -> bool:
     if not (certs[0].isValid(now) and not certs[0].hasUnknown and isMeantFor(certs[0], role)):
         proof:
             assert certs[:1][0] == certs[0]
             assert not isPath(certs[:1], role, now)
-            assert all(all(not isPath(certs[:n] + [t], role, now) for t in trusted) for n in range(1, len(certs) + 1)):
+            assert all(
+                all(not isPath(certs[:n] + [t], role, now) for t in trusted)
+                for n in range(1, len(certs) + 1)
+            ):
                 assert all(not isPath(certs[:n] + [t], role, now) for t in trusted):
                     assert (certs[:n] + [t])[0] == certs[0]
         return false
@@ -628,7 +669,9 @@ impl isBacked(certs: List[Certificate], trusted: List[Certificate], role: Role, 
     mut j = 0
     while true:
         invariant 0 <= j < len(certs) and isPath(certs[:j + 1], role, now)
-        invariant all(all(not isPath(certs[:n] + [t], role, now) for t in trusted) for n in range(1, j + 1))
+        invariant all(
+            all(not isPath(certs[:n] + [t], role, now) for t in trusted) for n in range(1, j + 1)
+        )
         decreases len(certs) - j
         for i, t in trusted:
             invariant all(not isPath(certs[:j + 1] + [x], role, now) for x in trusted[:i])
@@ -647,7 +690,10 @@ impl isBacked(certs: List[Certificate], trusted: List[Certificate], role: Role, 
         if not (mayIssue(next, j, role, now) and isIssued(certs[j], next.subject, next.key)):
             proof:
                 assert not isPath(certs[:j + 2], role, now)
-                assert all(all(not isPath(certs[:n] + [t], role, now) for t in trusted) for n in range(j + 2, len(certs) + 1)):
+                assert all(
+                    all(not isPath(certs[:n] + [t], role, now) for t in trusted)
+                    for n in range(j + 2, len(certs) + 1)
+                ):
                     assert all(not isPath(certs[:n] + [t], role, now) for t in trusted):
                         assert (certs[:n] + [t])[:j + 2] == certs[:j + 2]
                         if isPath(certs[:n] + [t], role, now):
@@ -655,13 +701,13 @@ impl isBacked(certs: List[Certificate], trusted: List[Certificate], role: Role, 
             return false
         j += 1
 
-fn mayIssue(c: Certificate, more: int, role: Role, now: time.Time) -> bool:
-    ensure result == (c.isAuthority and c.canCertify and isMeantFor(c, role) and not c.hasUnknown and c.isValid(now) and (c.depth is None or more <= c.depth.value))
-    return c.isAuthority and c.canCertify and isMeantFor(c, role) and not c.hasUnknown and c.isValid(now) and (c.depth is None or more <= c.depth.value)
-
 lemma pathGrows(path: List[Certificate], c: Certificate, role: Role, now: time.Time):
     require len(path) > 0 and isPath(path, role, now)
-    ensure isPath(path + [c], role, now) == (mayIssue(c, len(path) - 1, role, now) and isIssued(path[len(path) - 1], c.subject, c.key))
+    ensure isPath(path + [c], role, now)
+        == (
+            mayIssue(c, len(path) - 1, role, now)
+                and isIssued(path[len(path) - 1], c.subject, c.key)
+        )
     n = len(path)
     longer = path + [c]
     assert longer[n] == c and all(longer[k] == path[k] for k in range(n))
@@ -672,16 +718,102 @@ lemma pathGrows(path: List[Certificate], c: Certificate, role: Role, now: time.T
         assert all(isIssued(longer[k], longer[k + 1].subject, longer[k + 1].key) for k in range(n)):
             if k < n - 1:
                 assert isIssued(path[k], path[k + 1].subject, path[k + 1].key)
-        assert all(longer[k].isAuthority and longer[k].canCertify and (longer[k].depth is None or k - 1 <= longer[k].depth.value) for k in range(1, n + 1)):
+        assert all(
+            longer[k].isAuthority
+                and longer[k].canCertify
+                and (longer[k].depth is None or k - 1 <= longer[k].depth.value)
+            for k in range(1, n + 1)
+        ):
             if k < n:
-                assert path[k].isAuthority and path[k].canCertify and (path[k].depth is None or k - 1 <= path[k].depth.value)
+                assert path[k].isAuthority
+                    and path[k].canCertify
+                    and (path[k].depth is None or k - 1 <= path[k].depth.value)
         assert all(x.isValid(now) and not x.hasUnknown and isMeantFor(x, role) for x in longer)
         assert len(longer) - 1 == n and isPath(longer, role, now)
+
+fn mayIssue(c: Certificate, more: int, role: Role, now: time.Time) -> bool:
+    ensure result
+        == (
+            c.isAuthority
+                and c.canCertify
+                and isMeantFor(c, role)
+                and not c.hasUnknown
+                and c.isValid(now)
+                and (c.depth is None or more <= c.depth.value)
+        )
+    return c.isAuthority
+        and c.canCertify
+        and isMeantFor(c, role)
+        and not c.hasUnknown
+        and c.isValid(now)
+        and (c.depth is None or more <= c.depth.value)
 
 lemma pathBegins(path: List[Certificate], n: int, role: Role, now: time.Time):
     require 0 < n <= len(path) and isPath(path, role, now)
     ensure isPath(path[:n], role, now)
     pass
+
+pub impl isHost(name: bytes, host: bytes) -> bool:
+    mut first = name
+    if len(name) >= 2:
+        first = name[:2]
+    assert first == name[:2]
+    if first != "*.":
+        assert isHost(name, host) == (name == host and host != "")
+        return name == host and host != ""
+    assert len(name) >= 2
+    dot = url.findByte(host, '.', 0)
+    assert dot == url.find(host, '.', 0)
+    hasDot = tailHasDot(name)
+    assert hasDot == ('.' in name[2:])
+    ok = 0 < dot and dot < len(host) and host[dot + 1:] == name[2:] and hasDot
+    assert ok == (0 < dot and dot < len(host) and host[dot + 1:] == name[2:] and '.' in name[2:])
+    assert isHost(name, host)
+        == (0 < dot and dot < len(host) and host[dot + 1:] == name[2:] and '.' in name[2:])
+    if ok:
+        assert isHost(name, host)
+        return true
+    assert not isHost(name, host)
+    return false
+
+fn tailHasDot(name: bytes) -> bool:
+    require len(name) >= 2
+    ensure result == ('.' in name[2:])
+    mut k = 2
+    while k < len(name):
+        invariant 2 <= k <= len(name)
+        invariant not ('.' in name[2:k])
+        decreases len(name) - k
+        if name[k] == '.':
+            assert '.' in name[2:]
+            return true
+        k += 1
+    assert k == len(name)
+    assert name[2:k] == name[2:]
+    assert not ('.' in name[2:])
+    return false
+
+pub impl verifyServer(
+    host: bytes, sent: List[bytes], trusted: List[Certificate], now: time.Time
+) -> Result[PublicKey, Problem]:
+    if not (1 <= len(sent) and len(sent) <= 10):
+        assert verifyServer(host, sent, trusted, now) == Err(Unreadable)
+        return Err(Unreadable)
+    certs = decodeFirst(sent, len(sent))
+    assert certs == decodeFirst(sent, len(sent))
+    if len(certs) < len(sent):
+        assert verifyServer(host, sent, trusted, now) == Err(Unreadable)
+        return Err(Unreadable)
+    assert len(certs) >= 1
+    matches = hostMatches(certs[0].hosts, host)
+    assert matches == any(isHost(name, host) for name in certs[0].hosts)
+    if not matches:
+        assert verifyServer(host, sent, trusted, now) == Err(WrongHost)
+        return Err(WrongHost)
+    r = judged(certs, trusted, Serving, now)
+    assert r == judged(certs, trusted, Serving, now)
+    assert verifyServer(host, sent, trusted, now) == r
+    return r
 
 fn hostMatches(hosts: List[bytes], host: bytes) -> bool:
     ensure result == any(isHost(name, host) for name in hosts)
@@ -698,7 +830,9 @@ fn hostMatches(hosts: List[bytes], host: bytes) -> bool:
     assert not any(isHost(name, host) for name in hosts)
     return false
 
-impl judged(certs: List[Certificate], trusted: List[Certificate], role: Role, now: time.Time) -> Result[PublicKey, Problem]:
+impl judged(
+    certs: List[Certificate], trusted: List[Certificate], role: Role, now: time.Time
+) -> Result[PublicKey, Problem]:
     own = certs[0].clone()
     assert own == certs[0]
     valid = own.isValid(now)
@@ -721,27 +855,9 @@ impl judged(certs: List[Certificate], trusted: List[Certificate], role: Role, no
     assert judged(certs, trusted, role, now) == Err(Unknown)
     return Err(Unknown)
 
-pub impl verifyServer(host: bytes, sent: List[bytes], trusted: List[Certificate], now: time.Time) -> Result[PublicKey, Problem]:
-    if not (1 <= len(sent) and len(sent) <= 10):
-        assert verifyServer(host, sent, trusted, now) == Err(Unreadable)
-        return Err(Unreadable)
-    certs = decodeFirst(sent, len(sent))
-    assert certs == decodeFirst(sent, len(sent))
-    if len(certs) < len(sent):
-        assert verifyServer(host, sent, trusted, now) == Err(Unreadable)
-        return Err(Unreadable)
-    assert len(certs) >= 1
-    matches = hostMatches(certs[0].hosts, host)
-    assert matches == any(isHost(name, host) for name in certs[0].hosts)
-    if not matches:
-        assert verifyServer(host, sent, trusted, now) == Err(WrongHost)
-        return Err(WrongHost)
-    r = judged(certs, trusted, Serving, now)
-    assert r == judged(certs, trusted, Serving, now)
-    assert verifyServer(host, sent, trusted, now) == r
-    return r
-
-pub impl verifyClient(sent: List[bytes], trusted: List[Certificate], now: time.Time) -> Result[PublicKey, Problem]:
+pub impl verifyClient(
+    sent: List[bytes], trusted: List[Certificate], now: time.Time
+) -> Result[PublicKey, Problem]:
     if not (1 <= len(sent) and len(sent) <= 10):
         assert verifyClient(sent, trusted, now) == Err(Unreadable)
         return Err(Unreadable)

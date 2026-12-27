@@ -2,9 +2,188 @@ use std::mime
 use std::net::header
 use std::time
 
+impl Message:
+    pub impl encode(self) -> bytes:
+        mut out = header.encode(self.headers)
+        out.append(self.body)
+        return out
+
+    pub impl header(self, name: bytes) -> Option[bytes]:
+        match header.get(self.headers, name):
+            case None:
+                return None
+            case Some(value):
+                return Some(mime.decodeWords(value))
+
+impl Address:
+    pub impl text(self) -> string:
+        mut out = nameText(self.name)
+        out.push('<')
+        out.append(bareText(self.email))
+        out.push('>')
+        proof:
+            bareIsText(self.email)
+            string.asciiIsText("<")
+            string.asciiIsText(">")
+            string.joinedIsText(nameText(self.name), "<")
+            string.joinedIsText(nameText(self.name) + "<", bareText(self.email))
+            string.joinedIsText(nameText(self.name) + "<" + bareText(self.email), ">")
+        return string.fromValid(out)
+
+lemma bareIsText(at: bytes):
+    require string.isText(at)
+    ensure string.isText(bareText(at))
+    cut = at.findLast("@")
+    if cut is None:
+        return
+    k = cut.value
+    assert at.hasAt("@", k)
+    assert at[k:k + 1] == "@"
+    first = at[:k]
+    rest = at[k + 1:]
+    assert first + ("@" + rest) == at
+    assert at[k:] == "@" + rest
+    if isDotted(first) and all(isPlain(c) for c in first):
+        return
+    escapedIsText(first, "@" + rest, k)
+    assert first[:k] == first and first[k:] == ""
+    assert escaped(first[:k]) + first[k:] + ("@" + rest) == escaped(first) + "@" + rest
+    string.asciiIsText("@")
+    string.asciiIsText("\"@")
+    string.swappedIsText(escaped(first), "@", rest, "\"@")
+    string.asciiIsText("\"")
+    string.joinedIsText("\"", escaped(first) + "\"@" + rest)
+    assert "\"" + (escaped(first) + "\"@" + rest) == "\"" + escaped(first) + "\"" + at[k:]
+
+# A text stays one while its signs get a '\' ahead of them, one after the other.
+lemma escapedIsText(s: bytes, rest: bytes, n: int):
+    require string.isText(s + rest) and 0 <= n <= len(s)
+    ensure string.isText(escaped(s[:n]) + s[n:] + rest)
+    decreases n
+    if n == 0:
+        assert escaped(s[:0]) + s[0:] + rest == s + rest
+        return
+    escapedIsText(s, rest, n - 1)
+    c = s[n - 1]
+    done = escaped(s[:n - 1])
+    behind = s[n:] + rest
+    assert s[:n][:n - 1] == s[:n - 1]
+    assert s[n - 1:] == [c] + s[n:]
+    assert done + s[n - 1:] + rest == done + [c] + behind
+    if c == '"' or c == '\\':
+        string.asciiIsText([c])
+        string.asciiIsText(['\\', c])
+        string.swappedIsText(done, [c], behind, ['\\', c])
+        assert escaped(s[:n]) == done + ['\\', c]
+    else:
+        assert escaped(s[:n]) == done + [c]
+    assert escaped(s[:n]) + behind == escaped(s[:n]) + s[n:] + rest
+
+pub impl decodeMessage(s: bytes) -> Result[Message, header.Problem]:
+    mut head = try header.decode(s, 0)
+    next = head.next
+    headers = head.headers.replace([])
+    return Ok(Message(headers, s[next:].clone()))
+
 proof messageComesBack(m: Message):
     header.comesBack(m.headers, m.body)
     assert decodeMessage(m.encode()) == Ok(m)
+
+impl isPlain(c: int) -> bool:
+    proof:
+        marks: view bytes = "!#$%&'*+-/=?^_`{|}~."
+        if c in marks:
+            assert all(
+                marks[k] == '!'
+                    or marks[k] == '#'
+                    or marks[k] == '$'
+                    or marks[k] == '%'
+                    or marks[k] == '&'
+                    or marks[k] == '\''
+                    or marks[k] == '*'
+                    or marks[k] == '+'
+                    or marks[k] == '-'
+                    or marks[k] == '/'
+                    or marks[k] == '='
+                    or marks[k] == '?'
+                    or marks[k] == '^'
+                    or marks[k] == '_'
+                    or marks[k] == '`'
+                    or marks[k] == '{'
+                    or marks[k] == '|'
+                    or marks[k] == '}'
+                    or marks[k] == '~'
+                    or marks[k] == '.'
+                for k in range(len(marks))
+            )
+        if c == '!':
+            assert marks[0] == c
+        if c == '#':
+            assert marks[1] == c
+        if c == '$':
+            assert marks[2] == c
+        if c == '%':
+            assert marks[3] == c
+        if c == '&':
+            assert marks[4] == c
+        if c == '\'':
+            assert marks[5] == c
+        if c == '*':
+            assert marks[6] == c
+        if c == '+':
+            assert marks[7] == c
+        if c == '-':
+            assert marks[8] == c
+        if c == '/':
+            assert marks[9] == c
+        if c == '=':
+            assert marks[10] == c
+        if c == '?':
+            assert marks[11] == c
+        if c == '^':
+            assert marks[12] == c
+        if c == '_':
+            assert marks[13] == c
+        if c == '`':
+            assert marks[14] == c
+        if c == '{':
+            assert marks[15] == c
+        if c == '|':
+            assert marks[16] == c
+        if c == '}':
+            assert marks[17] == c
+        if c == '~':
+            assert marks[18] == c
+        if c == '.':
+            assert marks[19] == c
+
+    return 'a' <= c and c <= 'z'
+        or 'A' <= c and c <= 'Z'
+        or '0' <= c and c <= '9'
+        or c >= 128
+        or c == '!'
+        or c == '#'
+        or c == '$'
+        or c == '%'
+        or c == '&'
+        or c == '\''
+        or c == '*'
+        or c == '+'
+        or c == '-'
+        or c == '/'
+        or c == '='
+        or c == '?'
+        or c == '^'
+        or c == '_'
+        or c == '`'
+        or c == '{'
+        or c == '|'
+        or c == '}'
+        or c == '~'
+        or c == '.'
+
+impl isBlank(c: int) -> bool:
+    return c == ' ' or c == '\t' or c == '\r' or c == '\n'
 
 impl commentEnd(s: bytes, i: int, depth: int) -> Option[int]:
     if i < 0 or i > len(s):
@@ -78,6 +257,19 @@ impl skipped(s: bytes, i: int) -> Option[int]:
             assert skipped(s, k) == Some(k)
             return Some(k)
 
+impl wordEnd(s: bytes, i: int) -> int:
+    if not (0 <= i < len(s)):
+        return i
+    mut j = i
+    while j < len(s) and isPlain(s[j]):
+        invariant i <= j <= len(s)
+        invariant wordEnd(s, j) == wordEnd(s, i)
+        decreases len(s) - j
+        assert wordEnd(s, j) == wordEnd(s, j + 1)
+        j += 1
+    assert wordEnd(s, j) == j
+    return j
+
 impl quoted(s: bytes, i: int) -> Option[Piece]:
     if i < 0 or i >= len(s):
         return None
@@ -107,226 +299,23 @@ impl quoted(s: bytes, i: int) -> Option[Piece]:
         proof:
             prevK = k
             prevOut = out
-        assert quoted(s, prevK) == (
-            None
-                if quoted(s, at + 1) is None
-                else Some(Piece([c] + quoted(s, at + 1).value.text, quoted(s, at + 1).value.end))
-        )
+        assert quoted(s, prevK)
+            == (
+                None
+                    if quoted(s, at + 1) is None
+                    else Some(
+                        Piece([c] + quoted(s, at + 1).value.text, quoted(s, at + 1).value.end)
+                    )
+            )
         out.push(c)
         k = at + 1
         proof:
             if quoted(s, k) is Some:
                 assert quoted(s, prevK)
                     == Some(Piece([c] + quoted(s, k).value.text, quoted(s, k).value.end))
-                assert prevOut + ([c] + quoted(s, k).value.text)
-                    == out + quoted(s, k).value.text
+                assert prevOut + ([c] + quoted(s, k).value.text) == out + quoted(s, k).value.text
             else:
                 assert quoted(s, prevK) is None
-
-impl nameAt(s: bytes, i: int) -> Option[Piece]:
-    if i < 0 or i > len(s):
-        return None
-    mut k = i
-    mut out: bytes = []
-    mut trail = 0
-    mut started = false
-    while true:
-        invariant 0 <= k <= len(s)
-        invariant 0 <= trail <= len(out)
-        invariant started or (out == "" and trail == 0)
-        invariant (nameAt(s, k) is None and nameAt(s, i) is None)
-            or (
-                nameAt(s, k) is Some
-                    and (
-                        not started and nameAt(s, i) == Some(nameAt(s, k).value)
-                        or started and nameAt(s, k).value.text == ""
-                            and nameAt(s, i)
-                                == Some(Piece(out[:len(out) - trail], nameAt(s, k).value.end))
-                        or started and nameAt(s, k).value.text != ""
-                            and nameAt(s, i)
-                                == Some(
-                                    Piece(
-                                        out + " " + nameAt(s, k).value.text,
-                                        nameAt(s, k).value.end
-                                    )
-                                )
-                    )
-            )
-        decreases len(s) - k
-        word = wordAt(s, k)
-        match word:
-            case None:
-                assert nameAt(s, k) is None
-                return None
-            case Some(w):
-                if w.end == k:
-                    assert w.text == ""
-                    assert nameAt(s, k) == Some(w)
-                    proof:
-                        if started:
-                            assert nameAt(s, i)
-                                == Some(Piece(out[:len(out) - trail], w.end))
-                        else:
-                            assert out == "" and trail == 0
-                            assert nameAt(s, i) == Some(w)
-                    return Some(Piece(out[:len(out) - trail].clone(), k))
-                match skipped(s, w.end):
-                    case None:
-                        assert nameAt(s, k) is None
-                        return None
-                    case Some(restPos):
-                        proof:
-                            prevStarted = started
-                            prevOut = out
-                            prevTrail = trail
-                            prevK = k
-                        if started:
-                            out.push(' ')
-                            if w.text == "":
-                                trail += 1
-                            else:
-                                trail = 0
-                            out.append(w.text)
-                        else:
-                            out.append(w.text)
-                            started = true
-                        k = restPos
-                        proof:
-                            assert out
-                                == (
-                                    (prevOut + " " + w.text)
-                                        if prevStarted
-                                        else w.text
-                                )
-                            if prevStarted and w.text == "":
-                                assert trail == prevTrail + 1
-                            else:
-                                assert trail == 0
-                            if nameAt(s, restPos) is None:
-                                assert nameAt(s, prevK) is None
-                            else:
-                                rest = nameAt(s, restPos).value
-                                assert nameAt(s, prevK)
-                                    == Some(
-                                        Piece(
-                                            w.text + (" " if rest.text != "" else "") + rest.text,
-                                            rest.end
-                                        )
-                                    )
-                                if rest.text == "":
-                                    assert nameAt(s, prevK).value.text == w.text
-                                    if prevStarted:
-                                        if w.text == "":
-                                            assert out[:len(out) - trail]
-                                                == prevOut[:len(prevOut) - prevTrail]
-                                        else:
-                                            assert out[:len(out) - trail]
-                                                == prevOut + " " + w.text
-                                    else:
-                                        assert out[:len(out) - trail] == w.text
-                                else:
-                                    assert out + " " + rest.text
-                                        == (
-                                            (prevOut + " " + w.text + " " + rest.text)
-                                                if prevStarted
-                                                else (w.text + " " + rest.text)
-                                        )
-
-impl wordAt(s: bytes, i: int) -> Option[Piece]:
-    if 0 <= i < len(s) and s[i] == '"':
-        return quoted(s, i + 1)
-    end = wordEnd(s, i)
-    return Some(Piece(s[i:end].clone(), end))
-
-impl isPlain(c: int) -> bool:
-    proof:
-        marks: view bytes = "!#$%&'*+-/=?^_`{|}~."
-        if c in marks:
-            assert all(
-                marks[k] == '!' or marks[k] == '#' or marks[k] == '$' or marks[k] == '%' or marks[k] == '&' or marks[k] == '\'' or marks[k] == '*' or marks[k] == '+' or marks[k] == '-' or marks[k] == '/' or marks[k] == '=' or marks[k] == '?' or marks[k] == '^' or marks[k] == '_' or marks[k] == '`' or marks[k] == '{' or marks[k] == '|' or marks[k] == '}' or marks[k] == '~' or marks[k] == '.'
-                for k in range(len(marks))
-            )
-        if c == '!':
-            assert marks[0] == c
-        if c == '#':
-            assert marks[1] == c
-        if c == '$':
-            assert marks[2] == c
-        if c == '%':
-            assert marks[3] == c
-        if c == '&':
-            assert marks[4] == c
-        if c == '\'':
-            assert marks[5] == c
-        if c == '*':
-            assert marks[6] == c
-        if c == '+':
-            assert marks[7] == c
-        if c == '-':
-            assert marks[8] == c
-        if c == '/':
-            assert marks[9] == c
-        if c == '=':
-            assert marks[10] == c
-        if c == '?':
-            assert marks[11] == c
-        if c == '^':
-            assert marks[12] == c
-        if c == '_':
-            assert marks[13] == c
-        if c == '`':
-            assert marks[14] == c
-        if c == '{':
-            assert marks[15] == c
-        if c == '|':
-            assert marks[16] == c
-        if c == '}':
-            assert marks[17] == c
-        if c == '~':
-            assert marks[18] == c
-        if c == '.':
-            assert marks[19] == c
-
-    return 'a' <= c and c <= 'z'
-        or 'A' <= c and c <= 'Z'
-        or '0' <= c and c <= '9'
-        or c >= 128
-        or c == '!'
-        or c == '#'
-        or c == '$'
-        or c == '%'
-        or c == '&'
-        or c == '\''
-        or c == '*'
-        or c == '+'
-        or c == '-'
-        or c == '/'
-        or c == '='
-        or c == '?'
-        or c == '^'
-        or c == '_'
-        or c == '`'
-        or c == '{'
-        or c == '|'
-        or c == '}'
-        or c == '~'
-        or c == '.'
-
-impl isBlank(c: int) -> bool:
-    return c == ' ' or c == '\t' or c == '\r' or c == '\n'
-
-impl wordEnd(s: bytes, i: int) -> int:
-    if not (0 <= i < len(s)):
-        return i
-    mut j = i
-    while j < len(s) and isPlain(s[j]):
-        invariant i <= j <= len(s)
-        invariant wordEnd(s, j) == wordEnd(s, i)
-        decreases len(s) - j
-        assert wordEnd(s, j) == wordEnd(s, j + 1)
-        j += 1
-    assert wordEnd(s, j) == j
-    return j
 
 impl isDotted(s: bytes) -> bool:
     if s == "":
@@ -383,6 +372,116 @@ impl bareAt(s: bytes, i: int) -> Option[Piece]:
     out.append(host.text)
     return Some(Piece(out, host.end))
 
+impl wordAt(s: bytes, i: int) -> Option[Piece]:
+    if 0 <= i < len(s) and s[i] == '"':
+        return quoted(s, i + 1)
+    end = wordEnd(s, i)
+    return Some(Piece(s[i:end].clone(), end))
+
+impl nameAt(s: bytes, i: int) -> Option[Piece]:
+    if i < 0 or i > len(s):
+        return None
+    mut k = i
+    mut out: bytes = []
+    mut trail = 0
+    mut started = false
+    while true:
+        invariant 0 <= k <= len(s)
+        invariant 0 <= trail <= len(out)
+        invariant started or (out == "" and trail == 0)
+        invariant (nameAt(s, k) is None and nameAt(s, i) is None)
+            or (
+                nameAt(s, k) is Some
+                    and (
+                        not started and nameAt(s, i) == Some(nameAt(s, k).value)
+                            or started
+                                and nameAt(s, k).value.text == ""
+                                and nameAt(s, i)
+                                    == Some(Piece(out[:len(out) - trail], nameAt(s, k).value.end))
+                            or started
+                                and nameAt(s, k).value.text != ""
+                                and nameAt(s, i)
+                                    == Some(
+                                        Piece(
+                                            out + " " + nameAt(s, k).value.text,
+                                            nameAt(s, k).value.end
+                                        )
+                                    )
+                    )
+            )
+        decreases len(s) - k
+        word = wordAt(s, k)
+        match word:
+            case None:
+                assert nameAt(s, k) is None
+                return None
+            case Some(w):
+                if w.end == k:
+                    assert w.text == ""
+                    assert nameAt(s, k) == Some(w)
+                    proof:
+                        if started:
+                            assert nameAt(s, i) == Some(Piece(out[:len(out) - trail], w.end))
+                        else:
+                            assert out == "" and trail == 0
+                            assert nameAt(s, i) == Some(w)
+                    return Some(Piece(out[:len(out) - trail].clone(), k))
+                match skipped(s, w.end):
+                    case None:
+                        assert nameAt(s, k) is None
+                        return None
+                    case Some(restPos):
+                        proof:
+                            prevStarted = started
+                            prevOut = out
+                            prevTrail = trail
+                            prevK = k
+                        if started:
+                            out.push(' ')
+                            if w.text == "":
+                                trail += 1
+                            else:
+                                trail = 0
+                            out.append(w.text)
+                        else:
+                            out.append(w.text)
+                            started = true
+                        k = restPos
+                        proof:
+                            assert out == ((prevOut + " " + w.text) if prevStarted else w.text)
+                            if prevStarted and w.text == "":
+                                assert trail == prevTrail + 1
+                            else:
+                                assert trail == 0
+                            if nameAt(s, restPos) is None:
+                                assert nameAt(s, prevK) is None
+                            else:
+                                rest = nameAt(s, restPos).value
+                                assert nameAt(s, prevK)
+                                    == Some(
+                                        Piece(
+                                            w.text + (" " if rest.text != "" else "") + rest.text,
+                                            rest.end
+                                        )
+                                    )
+                                if rest.text == "":
+                                    assert nameAt(s, prevK).value.text == w.text
+                                    if prevStarted:
+                                        if w.text == "":
+                                            assert out[:len(out) - trail]
+                                                == prevOut[:len(prevOut) - prevTrail]
+                                        else:
+                                            assert out[:len(out) - trail] == prevOut + " " + w.text
+                                    else:
+                                        assert out[:len(out) - trail] == w.text
+                                else:
+                                    assert out + " " + rest.text
+                                        == (
+                                            (prevOut + " " + w.text + " " + rest.text)
+                                                if prevStarted
+                                                else w.text + " " + rest.text
+                                        )
+
 impl nameOf(s: bytes, i: int, p: Piece) -> bytes:
     part = s[i:p.end]
     mut has = false
@@ -425,170 +524,16 @@ pub impl parseAddress(s: bytes) -> Option[Address]:
     f = try addressAt(s, start)
     return Some(f.address.clone()) if f.end == len(s) else None
 
-fn allPlain(s: bytes) -> bool:
-    ensure result == all(isPlain(c) for c in s)
-    mut i = 0
-    while i < len(s):
-        invariant 0 <= i <= len(s)
-        invariant all(isPlain(c) for c in s[:i])
-        decreases len(s) - i
-        if not isPlain(s[i]):
-            assert not all(isPlain(c) for c in s)
-            return false
-        i += 1
-    assert all(isPlain(c) for c in s)
-    return true
-
-impl escaped(s: bytes) -> bytes:
-    mut out: bytes = []
-    out.reserve(len(s))
-    for i, x in s:
-        invariant out == escaped(s[:i])
-        c = x
-        if c == '"' or c == '\\':
-            out.push('\\')
-        out.push(c)
-    return out
-
-impl bareText(at: bytes) -> bytes:
-    cut = at.findLast("@")
-    if cut is None:
-        return at.clone()
-    first = at[:cut.value]
-    mut out: bytes = []
-    if isDotted(first) and allPlain(first):
-        out.append(first)
-    else:
-        out.push('"')
-        out.append(escaped(first))
-        out.push('"')
-    out.append(at[cut.value:])
-    assert out
-        == (
-            (first if isDotted(first) and all(isPlain(c) for c in first) else "\"" + escaped(first) + "\"")
-                + at[cut.value:]
-        )
-    return out
-
-fn allPrintable(s: bytes) -> bool:
-    ensure result == all(' ' <= c <= '~' for c in s)
-    mut i = 0
-    while i < len(s):
-        invariant 0 <= i <= len(s)
-        invariant all(' ' <= c <= '~' for c in s[:i])
-        decreases len(s) - i
-        if not (' ' <= s[i] <= '~'):
-            assert not all(' ' <= c <= '~' for c in s)
-            return false
-        i += 1
-    assert all(' ' <= c <= '~' for c in s)
-    return true
-
-impl nameText(name: bytes) -> bytes:
-    ensure string.isText(result)
-    mut out: bytes = []
-    if name == "":
-        proof:
-            string.asciiIsText("")
-        return out
-    if allPrintable(name):
-        out.push('"')
-        out.append(escaped(name))
-        out.append("\" ")
-        proof:
-            quotedIsText(name)
-        return out
-    mut coded = mime.encodeWords(name)
-    coded.append(" ")
-    return coded.toBytes()
-
-lemma quotedIsText(name: bytes):
-    require all(' ' <= c <= '~' for c in name)
-    ensure string.isText("\"" + escaped(name) + "\" ")
-    string.asciiIsText(name)
-    string.asciiIsText("\"")
-    string.asciiIsText("\" ")
-    assert name + "" == name
-    escapedIsText(name, "", len(name))
-    assert name[:len(name)] == name and name[len(name):] == ""
-    assert escaped(name[:len(name)]) + name[len(name):] + "" == escaped(name)
-    string.joinedIsText("\"", escaped(name))
-    string.joinedIsText("\"" + escaped(name), "\" ")
-
-lemma bareIsText(at: bytes):
-    require string.isText(at)
-    ensure string.isText(bareText(at))
-    cut = at.findLast("@")
-    if cut is None:
-        return
-    k = cut.value
-    assert at.hasAt("@", k)
-    assert at[k:k + 1] == "@"
-    first = at[:k]
-    rest = at[k + 1:]
-    assert first + ("@" + rest) == at
-    assert at[k:] == "@" + rest
-    if isDotted(first) and all(isPlain(c) for c in first):
-        return
-    escapedIsText(first, "@" + rest, k)
-    assert first[:k] == first and first[k:] == ""
-    assert escaped(first[:k]) + first[k:] + ("@" + rest) == escaped(first) + "@" + rest
-    string.asciiIsText("@")
-    string.asciiIsText("\"@")
-    string.swappedIsText(escaped(first), "@", rest, "\"@")
-    string.asciiIsText("\"")
-    string.joinedIsText("\"", escaped(first) + "\"@" + rest)
-    assert "\"" + (escaped(first) + "\"@" + rest) == "\"" + escaped(first) + "\"" + at[k:]
-
-# A text stays one while its signs get a '\' ahead of them, one after the other.
-lemma escapedIsText(s: bytes, rest: bytes, n: int):
-    require string.isText(s + rest) and 0 <= n <= len(s)
-    ensure string.isText(escaped(s[:n]) + s[n:] + rest)
-    decreases n
-    if n == 0:
-        assert escaped(s[:0]) + s[0:] + rest == s + rest
-        return
-    escapedIsText(s, rest, n - 1)
-    c = s[n - 1]
-    done = escaped(s[:n - 1])
-    behind = s[n:] + rest
-    assert s[:n][:n - 1] == s[:n - 1]
-    assert s[n - 1:] == [c] + s[n:]
-    assert done + s[n - 1:] + rest == done + [c] + behind
-    if c == '"' or c == '\\':
-        string.asciiIsText([c])
-        string.asciiIsText(['\\', c])
-        string.swappedIsText(done, [c], behind, ['\\', c])
-        assert escaped(s[:n]) == done + ['\\', c]
-    else:
-        assert escaped(s[:n]) == done + [c]
-    assert escaped(s[:n]) + behind == escaped(s[:n]) + s[n:] + rest
-
-pub impl isEmail(at: bytes) -> bool:
-    p = bareAt(at, 0)
-    if p is None:
-        return false
-    if p.value.end != len(at) or p.value.text != at:
-        return false
-    mut i = 0
-    while i < len(at):
-        invariant 0 <= i <= len(at)
-        invariant all(at[k] != '"' for k in range(i))
-        decreases len(at) - i
-        if at[i] == '"':
-            assert '"' in at
-            return false
-        i += 1
-    assert not ('"' in at)
-    return string.isText(at)
-
 pub impl parseAddresses(s: bytes) -> Option[List[Address]]:
     mut i = 0
     mut grouped = false
     mut acc: List[Address] = []
     while true:
         invariant 0 <= i <= len(s)
-        invariant (addressesAt(s, i, grouped) is Some and addressesAt(s, 0, false) == Some(acc + addressesAt(s, i, grouped).value))
+        invariant (
+            addressesAt(s, i, grouped) is Some
+                and addressesAt(s, 0, false) == Some(acc + addressesAt(s, i, grouped).value)
+        )
             or (addressesAt(s, i, grouped) is None and addressesAt(s, 0, false) is None)
         decreases len(s) - i
         match skipped(s, i):
@@ -644,26 +589,128 @@ pub impl parseAddresses(s: bytes) -> Option[List[Address]]:
                                 assert addressesAt(s, i, grouped) is None
                                 return None
                             case Some(nm):
-                                if grouped or nm.end == start or nm.end >= len(s) or s[nm.end] != ':':
+                                if grouped
+                                        or nm.end == start
+                                        or nm.end >= len(s)
+                                        or s[nm.end] != ':':
                                     assert addressesAt(s, i, grouped) is None
                                     return None
-                                assert addressesAt(s, i, grouped) == addressesAt(s, nm.end + 1, true)
+                                assert addressesAt(s, i, grouped)
+                                    == addressesAt(s, nm.end + 1, true)
                                 i = nm.end + 1
                                 grouped = true
 
-pub impl decodeMessage(s: bytes) -> Result[Message, header.Problem]:
-    mut head = try header.decode(s, 0)
-    next = head.next
-    headers = head.headers.replace([])
-    return Ok(Message(headers, s[next:].clone()))
+impl escaped(s: bytes) -> bytes:
+    mut out: bytes = []
+    out.reserve(len(s))
+    for i, x in s:
+        invariant out == escaped(s[:i])
+        c = x
+        if c == '"' or c == '\\':
+            out.push('\\')
+        out.push(c)
+    return out
 
-# The number that two digits stand for.
-fn pair(s: bytes) -> int:
-    require len(s) == 2 and int.areDigits(s)
-    ensure result == int.fromDigits(s) and 0 <= result < 100
-    assert int.numberFirst(s, 1) == s[0] - '0'
-    assert int.numberFirst(s, 2) == int.numberFirst(s, 1) * 10 + s[1] - '0'
-    return (s[0] - '0') * 10 + (s[1] - '0')
+impl bareText(at: bytes) -> bytes:
+    cut = at.findLast("@")
+    if cut is None:
+        return at.clone()
+    first = at[:cut.value]
+    mut out: bytes = []
+    if isDotted(first) and allPlain(first):
+        out.append(first)
+    else:
+        out.push('"')
+        out.append(escaped(first))
+        out.push('"')
+    out.append(at[cut.value:])
+    assert out
+        == (
+            (
+                first
+                    if isDotted(first) and all(isPlain(c) for c in first)
+                    else "\"" + escaped(first) + "\""
+            )
+                + at[cut.value:]
+        )
+    return out
+
+fn allPlain(s: bytes) -> bool:
+    ensure result == all(isPlain(c) for c in s)
+    mut i = 0
+    while i < len(s):
+        invariant 0 <= i <= len(s)
+        invariant all(isPlain(c) for c in s[:i])
+        decreases len(s) - i
+        if not isPlain(s[i]):
+            assert not all(isPlain(c) for c in s)
+            return false
+        i += 1
+    assert all(isPlain(c) for c in s)
+    return true
+
+impl nameText(name: bytes) -> bytes:
+    ensure string.isText(result)
+    mut out: bytes = []
+    if name == "":
+        proof:
+            string.asciiIsText("")
+        return out
+    if allPrintable(name):
+        out.push('"')
+        out.append(escaped(name))
+        out.append("\" ")
+        proof:
+            quotedIsText(name)
+        return out
+    mut coded = mime.encodeWords(name)
+    coded.append(" ")
+    return coded.toBytes()
+
+fn allPrintable(s: bytes) -> bool:
+    ensure result == all(' ' <= c <= '~' for c in s)
+    mut i = 0
+    while i < len(s):
+        invariant 0 <= i <= len(s)
+        invariant all(' ' <= c <= '~' for c in s[:i])
+        decreases len(s) - i
+        if not (' ' <= s[i] <= '~'):
+            assert not all(' ' <= c <= '~' for c in s)
+            return false
+        i += 1
+    assert all(' ' <= c <= '~' for c in s)
+    return true
+
+lemma quotedIsText(name: bytes):
+    require all(' ' <= c <= '~' for c in name)
+    ensure string.isText("\"" + escaped(name) + "\" ")
+    string.asciiIsText(name)
+    string.asciiIsText("\"")
+    string.asciiIsText("\" ")
+    assert name + "" == name
+    escapedIsText(name, "", len(name))
+    assert name[:len(name)] == name and name[len(name):] == ""
+    assert escaped(name[:len(name)]) + name[len(name):] + "" == escaped(name)
+    string.joinedIsText("\"", escaped(name))
+    string.joinedIsText("\"" + escaped(name), "\" ")
+
+pub impl isEmail(at: bytes) -> bool:
+    p = bareAt(at, 0)
+    if p is None:
+        return false
+    if p.value.end != len(at) or p.value.text != at:
+        return false
+    mut i = 0
+    while i < len(at):
+        invariant 0 <= i <= len(at)
+        invariant all(at[k] != '"' for k in range(i))
+        decreases len(at) - i
+        if at[i] == '"':
+            assert '"' in at
+            return false
+        i += 1
+    assert not ('"' in at)
+    return string.isText(at)
 
 impl zoneOf(s: bytes) -> Option[int]:
     if s == "GMT" or s == "UT" or s == "UTC" or s == "Z":
@@ -682,6 +729,14 @@ impl zoneOf(s: bytes) -> Option[int]:
     minutes = pair(hours) * 60 + pair(rest)
     return Some(minutes if s[0] == '+' else -minutes)
 
+# The number that two digits stand for.
+fn pair(s: bytes) -> int:
+    require len(s) == 2 and int.areDigits(s)
+    ensure result == int.fromDigits(s) and 0 <= result < 100
+    assert int.numberFirst(s, 1) == s[0] - '0'
+    assert int.numberFirst(s, 2) == int.numberFirst(s, 1) * 10 + s[1] - '0'
+    return (s[0] - '0') * 10 + (s[1] - '0')
+
 impl monthOf(s: bytes, month: int) -> Option[int]:
     mut m = month
     while m <= 12:
@@ -696,15 +751,6 @@ impl monthOf(s: bytes, month: int) -> Option[int]:
             return Some(m)
         m += 1
     return None
-
-fn allNumbers(words: List[view bytes]) -> bool:
-    ensure result == all(int.areDigits(w) for w in words)
-    for i, word in words:
-        invariant all(int.areDigits(w) for w in words[:i])
-        if not int.areDigits(word):
-            return false
-    assert words[:len(words)] == words
-    return true
 
 pub impl parseDate(s: bytes) -> Option[time.Moment]:
     words = s.words()
@@ -737,32 +783,13 @@ pub impl parseDate(s: bytes) -> Option[time.Moment]:
         return Some(m)
     return None
 
+fn allNumbers(words: List[view bytes]) -> bool:
+    ensure result == all(int.areDigits(w) for w in words)
+    for i, word in words:
+        invariant all(int.areDigits(w) for w in words[:i])
+        if not int.areDigits(word):
+            return false
+    assert words[:len(words)] == words
+    return true
+
 pub impl formatDate(m: time.Moment) -> string
-
-impl Address:
-    pub impl text(self) -> string:
-        mut out = nameText(self.name)
-        out.push('<')
-        out.append(bareText(self.email))
-        out.push('>')
-        proof:
-            bareIsText(self.email)
-            string.asciiIsText("<")
-            string.asciiIsText(">")
-            string.joinedIsText(nameText(self.name), "<")
-            string.joinedIsText(nameText(self.name) + "<", bareText(self.email))
-            string.joinedIsText(nameText(self.name) + "<" + bareText(self.email), ">")
-        return string.fromValid(out)
-
-impl Message:
-    pub impl encode(self) -> bytes:
-        mut out = header.encode(self.headers)
-        out.append(self.body)
-        return out
-
-    pub impl header(self, name: bytes) -> Option[bytes]:
-        match header.get(self.headers, name):
-            case None:
-                return None
-            case Some(value):
-                return Some(mime.decodeWords(value))

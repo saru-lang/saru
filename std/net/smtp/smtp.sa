@@ -1,19 +1,15 @@
 use std::encoding::base64
 use std::errors
 use std::net
-use std::net::mail
 use std::net::header
+use std::net::mail
 use std::time
 
 const most = 65536  # how long a reply may be
 const piece = 4096  # how much is read at once
 
-# The connection, if there still is one.
-type Link = Plain(conn: net.Connection) | Safe(safe: net.TlsConnection) | Shut
-
-# Whether the link is as secret as the client says.
-fn isKept(secret: bool, link: Link) -> bool:
-    return secret implies link is not Plain and (link is Shut or link.safe.to.isSecure)
+impl Problem:
+    pub impl text(self) -> string
 
 pub impl Client:
     host: bytes
@@ -26,11 +22,6 @@ pub impl Client:
 
     represents Client(self.host, self.can, self.secret, self.limit, self.link is not Shut)
     invariant isKept(self.secret, self.link)
-
-    # One that has only just connected.
-    fn over(move conn: net.Connection, host: bytes, name: bytes, limit: time.Duration) -> Client:
-        ensure result == Client(host, [], false, limit, true)
-        return Client(host.clone(), [], false, limit, Plain(conn), [], name.clone())
 
     pub impl hasExtension(self, word: bytes, kind: bytes) -> bool:
         return offered(self.can, word, kind)
@@ -64,10 +55,14 @@ pub impl Client:
         _ = try self.ask(login(name, password), 2)
         return Ok
 
-    pub impl send(mut self, from: string, to: List[string], message: bytes) -> Result[Void, Problem]:
+    pub impl send(
+        mut self, from: string, to: List[string], message: bytes
+    ) -> Result[Void, Problem]:
         mut wide = isWide(from)
         for i, x in to:
-            invariant self == old(self) and isKept(self.secret, self.link) and wide == isUnicodeNeeded(from, to[:i])
+            invariant self == old(self)
+                and isKept(self.secret, self.link)
+                and wide == isUnicodeNeeded(from, to[:i])
             proof:
                 assert to[:i + 1] == to[:i] + [to[i]]
             if isWide(x):
@@ -107,8 +102,15 @@ pub impl Client:
             case Err(why):
                 return Err(why.clone())
 
+    # One that has only just connected.
+    fn over(move conn: net.Connection, host: bytes, name: bytes, limit: time.Duration) -> Client:
+        ensure result == Client(host, [], false, limit, true)
+        return Client(host.clone(), [], false, limit, Plain(conn), [], name.clone())
+
     # One mail from its start to its end.
-    fn transfer(mut self, from: string, to: List[string], wide: bool, message: bytes) -> Result[Void, Problem]:
+    fn transfer(
+        mut self, from: string, to: List[string], wide: bool, message: bytes
+    ) -> Result[Void, Problem]:
         require wide == isUnicodeNeeded(from, to)
         ensure self == old(self) and effects.connects() == 0
         ensure self.secret implies effects.isSecret()
@@ -164,7 +166,8 @@ pub impl Client:
         match heard:
             case Ok(reply):
                 for i in range(1, len(reply.lines)):
-                    invariant self == old(self).with(can = self.can) and isKept(self.secret, self.link)
+                    invariant self == old(self).with(can = self.can)
+                        and isKept(self.secret, self.link)
                     self.can.push(reply.lines[i].clone())
                 return Ok
             case Err(why):
@@ -184,7 +187,9 @@ pub impl Client:
 
     # Goes on with TLS over the plain connection.
     fn encrypt(mut self) -> Result[Void, Problem]:
-        ensure self.limit == old(self).limit and self.host == old(self).host and (result is Err or self.secret and self.open)
+        ensure self.limit == old(self).limit
+            and self.host == old(self).host
+            and (result is Err or self.secret and self.open)
         ensure effects.connects() == 0 and effects.sent() == [] and effects.isSecret()
         ensure result is Err or any(a is effects.Greeted and a.host == self.host for a in effects)
         link = self.link.replace(Shut)
@@ -253,7 +258,10 @@ pub impl Client:
 
     # No step may take longer than the limit.
     fn wait(mut self):
-        ensure self == old(self) and self.name == old(self).name and self.rest == old(self).rest and effects == []
+        ensure self == old(self)
+            and self.name == old(self).name
+            and self.rest == old(self).rest
+            and effects == []
         link = self.link.replace(Shut)
         match move link:
             case Plain(conn):
@@ -330,6 +338,30 @@ pub impl Client:
             case Shut:
                 pass
 
+# Whether the link is as secret as the client says.
+fn isKept(secret: bool, link: Link) -> bool:
+    return secret implies link is not Plain and (link is Shut or link.safe.to.isSecure)
+
+lemma hasGreeted(host: bytes, a: List[effects.Effect], b: List[effects.Effect]):
+    ensure any(c is effects.Greeted and c.host == host for c in a + b)
+        == (
+            any(c is effects.Greeted and c.host == host for c in a)
+                or any(c is effects.Greeted and c.host == host for c in b)
+        )
+
+lemma endsWithDot(message: bytes):
+    ensure encodeMessage(message) != ""
+    w = encodeMessage(message)
+    assert w[len(w) - 3:] == ".\r\n"
+
+# For a server that does not know EHLO.
+fn oldHello(name: bytes) -> bytes:
+    mut out: bytes = []
+    out.append("HELO ")
+    out.append(name)
+    out.append("\r\n")
+    return out
+
 # The lines of a reply as one text.
 fn joined(lines: List[bytes]) -> bytes:
     mut out: bytes = []
@@ -339,81 +371,12 @@ fn joined(lines: List[bytes]) -> bytes:
         out.append(lines[i])
     return out
 
-# The name of the host in an address with a port.
-fn hostOf(address: bytes) -> Result[bytes, Problem]:
-    ensure (result is Err) == (address.cutLast(":") is None)
-    ensure result is Err or result.value == address.cutLast(":").value.before
-    match address.cutLast(":"):
-        case Some(parts):
-            return Ok(parts.before.clone())
-        case None:
-            return Err(Lost(errors.Invalid))
-
-pub impl connect(address: bytes, name: bytes, limit: time.Duration) -> Result[Client, Problem]:
-    host = try hostOf(address)
-    match net.connect(address):
-        case Ok(conn):
-            proof:
-                dialed = effects
-                effects.connectsOne(effects[0])
-            mut c = Client.over(conn, host, name, limit)
-            ready = c.ask("", 2)
-            proof:
-                effects.joined(dialed, effects[len(dialed):])
-                asked = effects
-            _ = try ready
-            told = c.greet()
-            proof:
-                effects.joined(asked, effects[len(asked):])
-            try told
-            return Ok(c)
-        case Err(why):
-            return Err(Lost(why))
-
-pub impl connectTls(address: bytes, name: bytes, limit: time.Duration) -> Result[Client, Problem]:
-    host = try hostOf(address)
-    match net.connect(address):
-        case Ok(conn):
-            proof:
-                dialed = effects
-                effects.connectsOne(effects[0])
-            mut c = Client.over(conn, host, name, limit)
-            c.wait()
-            safe = c.encrypt()
-            proof:
-                effects.joined(dialed, effects[len(dialed):])
-                effects.joinedSent(dialed, effects[len(dialed):])
-                hasGreeted(host, dialed, effects[len(dialed):])
-                agreed = effects
-            try safe
-            ready = c.ask("", 2)
-            proof:
-                effects.joined(agreed, effects[len(agreed):])
-                effects.joinedSent(agreed, effects[len(agreed):])
-                hasGreeted(host, agreed, effects[len(agreed):])
-                asked = effects
-            _ = try ready
-            told = c.greet()
-            proof:
-                effects.joined(asked, effects[len(asked):])
-                effects.joinedSent(asked, effects[len(asked):])
-                hasGreeted(host, asked, effects[len(asked):])
-            try told
-            return Ok(c)
-        case Err(why):
-            return Err(Lost(why))
+# The connection, if there still is one.
+type Link = Plain(conn: net.Connection) | Safe(safe: net.TlsConnection) | Shut
 
 impl hello(name: bytes) -> bytes:
     mut out: bytes = []
     out.append("EHLO ")
-    out.append(name)
-    out.append("\r\n")
-    return out
-
-# For a server that does not know EHLO.
-fn oldHello(name: bytes) -> bytes:
-    mut out: bytes = []
-    out.append("HELO ")
     out.append(name)
     out.append("\r\n")
     return out
@@ -455,45 +418,6 @@ impl login(name: bytes, password: bytes) -> bytes:
     out.append("\r\n")
     return out
 
-impl withoutEnd(line: bytes) -> bytes:
-    return line.trimSuffix("\n").trimSuffix("\r").clone()
-
-pub impl encodeMessage(message: bytes) -> bytes:
-    lines = message.linesWithEnds()
-    mut bare: List[bytes] = []
-    for i, x in lines:
-        invariant bare == [withoutEnd(line) for line in lines[:i]]
-        bare.push(withoutEnd(x))
-        assert [withoutEnd(line) for line in lines[:i + 1]] == bare
-    assert lines[:len(lines)] == lines
-    return encodeText(bare)
-
-pub impl isUnicodeNeeded(from: string, to: List[string]) -> bool
-
-impl offered(can: List[bytes], word: bytes, kind: bytes) -> bool:
-    for i, x in can:
-        invariant all(not says(can[k], word, kind) for k in range(i))
-        if says(x, word, kind):
-            return true
-    return false
-
-impl says(line: bytes, word: bytes, kind: bytes) -> bool:
-    words = line.words()
-    if len(words) == 0 or not words[0].isSameIgnoringAsciiCase(word):
-        return false
-    if kind == "":
-        return true
-    for i in range(1, len(words)):
-        invariant all(not words[k].isSameIgnoringAsciiCase(kind) for k in range(1, i))
-        if words[i].isSameIgnoringAsciiCase(kind):
-            return true
-    return false
-
-lemma lineJoins(a: bytes, b: bytes):
-    require header.isText(a) and header.isText(b)
-    ensure header.isText(a + b)
-    pass
-
 proof eachIsOneLine(from: bytes, to: bytes, wide: bool, name: bytes, password: bytes):
     if from != "":
         mail.addressIsOneLine(from)
@@ -519,16 +443,109 @@ proof eachIsOneLine(from: bytes, to: bytes, wide: bool, name: bytes, password: b
         assert header.isText(a[:len(a) - 2])
     assert b[:len(b) - 2] == "RCPT TO:<" + to + ">"
     assert c[:len(c) - 2] == "AUTH PLAIN " + code
-    assert header.isText(a[:len(a) - 2]) and header.isText(b[:len(b) - 2]) and header.isText(c[:len(c) - 2])
+    assert header.isText(a[:len(a) - 2])
+        and header.isText(b[:len(b) - 2])
+        and header.isText(c[:len(c) - 2])
 
-lemma hasGreeted(host: bytes, a: List[effects.Effect], b: List[effects.Effect]):
-    ensure any(c is effects.Greeted and c.host == host for c in a + b)
-        == (any(c is effects.Greeted and c.host == host for c in a) or any(c is effects.Greeted and c.host == host for c in b))
+lemma lineJoins(a: bytes, b: bytes):
+    require header.isText(a) and header.isText(b)
+    ensure header.isText(a + b)
+    pass
 
-lemma endsWithDot(message: bytes):
-    ensure encodeMessage(message) != ""
-    w = encodeMessage(message)
-    assert w[len(w) - 3:] == ".\r\n"
+impl withoutEnd(line: bytes) -> bytes:
+    return line.trimSuffix("\n").trimSuffix("\r").clone()
 
-impl Problem:
-    pub impl text(self) -> string
+pub impl encodeMessage(message: bytes) -> bytes:
+    lines = message.linesWithEnds()
+    mut bare: List[bytes] = []
+    for i, x in lines:
+        invariant bare == [withoutEnd(line) for line in lines[:i]]
+        bare.push(withoutEnd(x))
+        assert [withoutEnd(line) for line in lines[:i + 1]] == bare
+    assert lines[:len(lines)] == lines
+    return encodeText(bare)
+
+impl offered(can: List[bytes], word: bytes, kind: bytes) -> bool:
+    for i, x in can:
+        invariant all(not says(can[k], word, kind) for k in range(i))
+        if says(x, word, kind):
+            return true
+    return false
+
+impl says(line: bytes, word: bytes, kind: bytes) -> bool:
+    words = line.words()
+    if len(words) == 0 or not words[0].isSameIgnoringAsciiCase(word):
+        return false
+    if kind == "":
+        return true
+    for i in range(1, len(words)):
+        invariant all(not words[k].isSameIgnoringAsciiCase(kind) for k in range(1, i))
+        if words[i].isSameIgnoringAsciiCase(kind):
+            return true
+    return false
+
+pub impl isUnicodeNeeded(from: string, to: List[string]) -> bool
+
+pub impl connect(address: bytes, name: bytes, limit: time.Duration) -> Result[Client, Problem]:
+    host = try hostOf(address)
+    match net.connect(address):
+        case Ok(conn):
+            proof:
+                dialed = effects
+                effects.connectsOne(effects[0])
+            mut c = Client.over(conn, host, name, limit)
+            ready = c.ask("", 2)
+            proof:
+                effects.joined(dialed, effects[len(dialed):])
+                asked = effects
+            _ = try ready
+            told = c.greet()
+            proof:
+                effects.joined(asked, effects[len(asked):])
+            try told
+            return Ok(c)
+        case Err(why):
+            return Err(Lost(why))
+
+# The name of the host in an address with a port.
+fn hostOf(address: bytes) -> Result[bytes, Problem]:
+    ensure (result is Err) == (address.cutLast(":") is None)
+    ensure result is Err or result.value == address.cutLast(":").value.before
+    match address.cutLast(":"):
+        case Some(parts):
+            return Ok(parts.before.clone())
+        case None:
+            return Err(Lost(errors.Invalid))
+
+pub impl connectTls(address: bytes, name: bytes, limit: time.Duration) -> Result[Client, Problem]:
+    host = try hostOf(address)
+    match net.connect(address):
+        case Ok(conn):
+            proof:
+                dialed = effects
+                effects.connectsOne(effects[0])
+            mut c = Client.over(conn, host, name, limit)
+            c.wait()
+            safe = c.encrypt()
+            proof:
+                effects.joined(dialed, effects[len(dialed):])
+                effects.joinedSent(dialed, effects[len(dialed):])
+                hasGreeted(host, dialed, effects[len(dialed):])
+                agreed = effects
+            try safe
+            ready = c.ask("", 2)
+            proof:
+                effects.joined(agreed, effects[len(agreed):])
+                effects.joinedSent(agreed, effects[len(agreed):])
+                hasGreeted(host, agreed, effects[len(agreed):])
+                asked = effects
+            _ = try ready
+            told = c.greet()
+            proof:
+                effects.joined(asked, effects[len(asked):])
+                effects.joinedSent(asked, effects[len(asked):])
+                hasGreeted(host, asked, effects[len(asked):])
+            try told
+            return Ok(c)
+        case Err(why):
+            return Err(Lost(why))

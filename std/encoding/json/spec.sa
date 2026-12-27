@@ -12,8 +12,12 @@ use std::time
 
 pub const deepest = 1000  # arrays and objects may nest this far
 
-type Value = Null | Bool(value: bool) | Number(digits: string) | String(value: string)
-    | Array(items: List[Value]) | Object(members: List[Member]) implements Coded:
+type Value = Null
+        | Bool(value: bool)
+        | Number(digits: string)
+        | String(value: string)
+        | Array(items: List[Value])
+        | Object(members: List[Member]) implements Coded:
     # What follows makes values of the types that a program declares, as Coded has
     # them, and takes them apart.
 
@@ -176,7 +180,8 @@ type Value = Null | Bool(value: bool) | Number(digits: string) | String(value: s
             case Array(items):
                 return depth > 0 and all(x.isValid(depth - 1) for x in items)
             case Object(members):
-                return depth > 0 and all(string.isText(m.name) and m.value.isValid(depth - 1) for m in members)
+                return depth > 0
+                    and all(string.isText(m.name) and m.value.isValid(depth - 1) for m in members)
             case _:
                 return true
 
@@ -188,6 +193,90 @@ type Value = Null | Bool(value: bool) | Number(digits: string) | String(value: s
             case Array(items): return all(x.hasValidNumbers() for x in items)
             case Object(members): return all(m.value.hasValidNumbers() for m in members)
             case _: return true
+
+# What a value says to a program that expects a certain kind, or None. For a type of
+# the program there is decode.
+
+pub law intComesBack(n: int):
+    require -0x8000000000000000 <= n <= 0x7fffffffffffffff
+    ensure Number(n.format(10)).toInt() == Some(n)
+
+pub law intIsBack(n: int) for Value.fromInt:
+    require encoding.isInWord(n)
+    ensure Value.fromInt(n).toInt() == Some(n)
+
+pub law intIsNumber(n: int) for Value.fromInt:
+    ensure Value.fromInt(n).isValid(0) and Value.fromInt(n).hasValidNumbers()
+
+pub law timeIsBack(t: time.Time) for Value.fromTime:
+    require t.isValid()
+    ensure Value.fromTime(t).toTime() == Some(t)
+
+pub law durationIsBack(d: time.Duration) for Value.fromDuration:
+    require time.isDuration(d)
+    ensure Value.fromDuration(d).toDuration() == Some(d)
+
+pub law partsAreBack(names: List[string], parts: List[Option[Value]]) for Value.fromRecord:
+    require encoding.areApart(names) and len(parts) == len(names)
+    ensure all(
+        Value.fromRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names))
+    )
+
+# The first n parts of a record, but for those that are None.
+fn joined(names: List[string], parts: List[Option[Value]], n: int) -> List[Member]:
+    decreases n
+    if n <= 0 or n > len(names) or n > len(parts):
+        return []
+    match parts[n - 1]:
+        case Some(v): return joined(names, parts, n - 1) + [Member(names[n - 1], v)]
+        case None: return joined(names, parts, n - 1)
+
+# What the first n members have under a name.
+fn named(members: List[Member], name: bytes, n: int) -> Result[Option[Value], encoding.Reason]:
+    decreases n
+    ensure result is Err or result.value is None or size(result.value.value) < size(members)
+    if n <= 0 or n > len(members):
+        return Ok(None)
+    before = try named(members, name, n - 1)
+    if members[n - 1].name.bytes != name:
+        return Ok(before)
+    return Ok(Some(members[n - 1].value)) if before is None else Err(encoding.Twice)
+
+# start is what begins a line at the level of v.
+fn lined(v: Value, indent: bytes, start: bytes) -> bytes:
+    decreases size(v), 0
+    match v:
+        case Array(items):
+            if len(items) == 0:
+                return "[]"
+            return "[" + itemsLined(items, len(items), indent, start + indent) + start + "]"
+        case Object(members):
+            if len(members) == 0:
+                return "{}"
+            return "{" + membersLined(members, len(members), indent, start + indent) + start + "}"
+        case _:
+            return written(v)
+
+fn itemsLined(items: List[Value], n: int, indent: bytes, start: bytes) -> bytes:
+    decreases size(items), n
+    if n <= 0 or n > len(items):
+        return ""
+    return itemsLined(items, n - 1, indent, start)
+        + ("," if n > 1 else "")
+        + start
+        + lined(items[n - 1], indent, start)
+
+fn membersLined(members: List[Member], n: int, indent: bytes, start: bytes) -> bytes:
+    decreases size(members), n
+    if n <= 0 or n > len(members):
+        return ""
+    m = members[n - 1]
+    return membersLined(members, n - 1, indent, start)
+        + ("," if n > 1 else "")
+        + start
+        + quotes(m.name)
+        + ": "
+        + lined(m.value, indent, start)
 
 pub type Member(name: string, value: Value)
 
@@ -208,6 +297,27 @@ pub interface Coded by Value:
     law jsonComesBack(self):
         require self.isKeptInJson()
         ensure Self.fromJson(self.toJson()) == Ok(self)
+
+# Why a text gives no value of a type. at is the place in the text, and what says
+# at which field that is.
+pub type Problem = Malformed(at: int) | Unfit(at: int, what: encoding.Mismatch):
+    # For people, such as "at 41: servers[2].port is missing".
+    fn text(self) -> string:
+        match self:
+            case Malformed(at): return f"at {at}: this is no JSON"
+            case Unfit(at, what): return f"at {at}: {what.text()}"
+
+pub type SyntaxError(at: int)  # at is where a text goes wrong
+
+# What one character of a string means and how long it is written. s[at] is not
+# the end of the string.
+type Piece(means: bytes, length: int)
+
+type Quoted(value: bytes, end: int)
+
+# Values
+
+type Found(value: Value, end: int)
 
 # The types of the language and those of std::time are Coded too, for what is no field.
 # An Option is null if it is None.
@@ -264,7 +374,10 @@ pub fn time.Time.toJson(self) -> Value:
     return Value.fromTime(self)
 
 pub fn time.Time.fromJson(v: Value) -> Result[time.Time, encoding.Mismatch]:
-    return Ok(try v.toTime() else Err(encoding.Mismatch([], encoding.Unlike("a time such as 2026-12-23T19:04:05Z"))))
+    return Ok(
+        try v.toTime()
+            else Err(encoding.Mismatch([], encoding.Unlike("a time such as 2026-12-23T19:04:05Z")))
+    )
 
 pub fn time.Time.hasJson(self) -> bool:
     return true
@@ -276,7 +389,10 @@ pub fn time.Duration.toJson(self) -> Value:
     return Value.fromDuration(self)
 
 pub fn time.Duration.fromJson(v: Value) -> Result[time.Duration, encoding.Mismatch]:
-    return Ok(try v.toDuration() else Err(encoding.Mismatch([], encoding.Unlike("a length of time such as 1m30s"))))
+    return Ok(
+        try v.toDuration()
+            else Err(encoding.Mismatch([], encoding.Unlike("a length of time such as 1m30s")))
+    )
 
 pub fn time.Duration.hasJson(self) -> bool:
     return true
@@ -305,7 +421,9 @@ pub fn List.fromJson[T: Coded](v: Value) -> Result[List[T], encoding.Mismatch]:
     return itemsOf(items, 0, [])
 
 # The values that items stand for from place i on, behind those that are done.
-fn itemsOf[T: Coded](items: List[Value], i: int, done: List[T]) -> Result[List[T], encoding.Mismatch]:
+fn itemsOf[T: Coded](
+    items: List[Value], i: int, done: List[T]
+) -> Result[List[T], encoding.Mismatch]:
     decreases len(items) - i
     if i < 0 or i >= len(items):
         return Ok(done)
@@ -328,7 +446,9 @@ pub fn Map.fromJson[K: keys.StringKey, V: Coded](v: Value) -> Result[Map[K, V], 
     return entriesOf(members, 0, [])
 
 # The entries that members stand for from place i on, behind those that are done.
-fn entriesOf[K: keys.StringKey, V: Coded](members: List[Member], i: int, done: Map[K, V]) -> Result[Map[K, V], encoding.Mismatch]:
+fn entriesOf[K: keys.StringKey, V: Coded](
+    members: List[Member], i: int, done: Map[K, V]
+) -> Result[Map[K, V], encoding.Mismatch]:
     decreases len(members) - i
     if i < 0 or i >= len(members):
         return Ok(done)
@@ -343,15 +463,6 @@ pub fn Map.hasJson[K: keys.StringKey, V: Coded](self) -> bool:
 
 pub fn Map.isKeptInJson[K: keys.StringKey, V: Coded](self) -> bool:
     return Map.isUnique(self) and all(e.value.isKeptInJson() for e in self)
-
-# Why a text gives no value of a type. at is the place in the text, and what says
-# at which field that is.
-pub type Problem = Malformed(at: int) | Unfit(at: int, what: encoding.Mismatch):
-    # For people, such as "at 41: servers[2].port is missing".
-    fn text(self) -> string:
-        match self:
-            case Malformed(at): return f"at {at}: this is no JSON"
-            case Unfit(at, what): return f"at {at}: {what.text()}"
 
 fn encode[T: Coded](x: T) -> string:
     require x.hasJson()
@@ -370,8 +481,6 @@ pub law isDecoded[T: Coded](x: T):
 # last one on the way to it.
 fn findPath(s: bytes, path: List[encoding.Step]) -> at: int:
     ensure 0 <= at <= len(s)
-
-pub type SyntaxError(at: int)  # at is where a text goes wrong
 
 # The character at i, if that is within the text.
 fn byteAt(s: bytes, i: int) -> Option[int]:
@@ -430,8 +539,12 @@ fn afterNumber(s: bytes, at: int) -> end: Option[int]:
 fn unit(s: bytes, at: int) -> n: Option[int]:
     require 0 <= at
     ensure n is None or 0 <= n.value < 65536
-    return Some(try hex.value(try byteAt(s, at)) * 4096 + try hex.value(try byteAt(s, at + 1)) * 256
-        + try hex.value(try byteAt(s, at + 2)) * 16 + try hex.value(try byteAt(s, at + 3)))
+    return Some(
+        try hex.value(try byteAt(s, at)) * 4096
+            + try hex.value(try byteAt(s, at + 1)) * 256
+            + try hex.value(try byteAt(s, at + 2)) * 16
+            + try hex.value(try byteAt(s, at + 3))
+    )
 
 fn utf8(c: int) -> bytes:
     require 0 <= c and c <= 0x10ffff
@@ -443,70 +556,12 @@ fn utf8(c: int) -> bytes:
         return [0xe0 + c // 4096, 0x80 + c // 64 % 64, 0x80 + c % 64]
     return [0xf0 + c // 262144, 0x80 + c // 4096 % 64, 0x80 + c // 64 % 64, 0x80 + c % 64]
 
-# What one character of a string means and how long it is written. s[at] is not
-# the end of the string.
-type Piece(means: bytes, length: int)
-
-fn escaped(s: bytes, at: int) -> p: Option[Piece]:
-    ensure p is None or 0 < p.value.length <= 12
-    c = try byteAt(s, at + 1)
-    if c == '"' or c == '\\' or c == '/':
-        return Some(Piece([c], 2))
-    if c == 'b':
-        return Some(Piece([8], 2))
-    if c == 'f':
-        return Some(Piece([12], 2))
-    if c == 'n':
-        return Some(Piece([10], 2))
-    if c == 'r':
-        return Some(Piece([13], 2))
-    if c == 't':
-        return Some(Piece([9], 2))
-    if c != 'u':
-        return None
-    high = try unit(s, at + 2)
-    # Two halves make a character beyond 0xffff. A half alone has no meaning, and
-    # U+FFFD stands for it.
-    if 0xd800 <= high < 0xdc00 and byteAt(s, at + 6) == Some('\\') and byteAt(s, at + 7) == Some('u'):
-        match unit(s, at + 8):
-            case Some(low):
-                if 0xdc00 <= low < 0xe000:
-                    return Some(Piece(utf8(0x10000 + (high - 0xd800) * 1024 + low - 0xdc00), 12))
-            case None:
-                pass
-    return Some(Piece(utf8(0xfffd if 0xd800 <= high < 0xe000 else high), 6))
-
-fn piece(s: bytes, at: int) -> p: Option[Piece]:
-    ensure p is None or 0 < p.value.length <= 12
-    c = try byteAt(s, at)
-    if c < ' ':
-        return None
-    return escaped(s, at) if c == '\\' else Some(Piece([c], 1))
-
-type Quoted(value: bytes, end: int)
-
-# The rest of a string from at on, with its closing quote.
-fn quoted(s: bytes, at: int, done: bytes) -> q: Result[Quoted, SyntaxError]:
-    decreases len(s) - at
-    ensure q is Err or q.value.end > at
-    if at < 0 or at >= len(s):
-        return Err(SyntaxError(at))
-    if s[at] == '"':
-        return Ok(Quoted(done, at + 1))
-    match piece(s, at):
-        case Some(p):
-            return quoted(s, at + p.length, done + p.means)
-        case None:
-            return Err(SyntaxError(at))
-
-# Values
-
-type Found(value: Value, end: int)
-
 fn word(s: bytes, at: int, name: bytes, value: Value) -> f: Result[Found, SyntaxError]:
     require 0 <= at and at <= len(s)
     ensure len(name) == 0 or f is Err or f.value.end > at
-    return Ok(Found(value, at + len(name))) if s[at:at + len(name)] == name else Err(SyntaxError(at))
+    return Ok(Found(value, at + len(name)))
+        if s[at:at + len(name)] == name
+        else Err(SyntaxError(at))
 
 fn valueAt(s: bytes, start: int, depth: int) -> r: Result[Found, SyntaxError]:
     decreases len(s) - start, 1
@@ -546,6 +601,58 @@ fn valueAt(s: bytes, start: int, depth: int) -> r: Result[Found, SyntaxError]:
         case None:
             return Err(SyntaxError(at))
 
+# The rest of a string from at on, with its closing quote.
+fn quoted(s: bytes, at: int, done: bytes) -> q: Result[Quoted, SyntaxError]:
+    decreases len(s) - at
+    ensure q is Err or q.value.end > at
+    if at < 0 or at >= len(s):
+        return Err(SyntaxError(at))
+    if s[at] == '"':
+        return Ok(Quoted(done, at + 1))
+    match piece(s, at):
+        case Some(p):
+            return quoted(s, at + p.length, done + p.means)
+        case None:
+            return Err(SyntaxError(at))
+
+fn piece(s: bytes, at: int) -> p: Option[Piece]:
+    ensure p is None or 0 < p.value.length <= 12
+    c = try byteAt(s, at)
+    if c < ' ':
+        return None
+    return escaped(s, at) if c == '\\' else Some(Piece([c], 1))
+
+fn escaped(s: bytes, at: int) -> p: Option[Piece]:
+    ensure p is None or 0 < p.value.length <= 12
+    c = try byteAt(s, at + 1)
+    if c == '"' or c == '\\' or c == '/':
+        return Some(Piece([c], 2))
+    if c == 'b':
+        return Some(Piece([8], 2))
+    if c == 'f':
+        return Some(Piece([12], 2))
+    if c == 'n':
+        return Some(Piece([10], 2))
+    if c == 'r':
+        return Some(Piece([13], 2))
+    if c == 't':
+        return Some(Piece([9], 2))
+    if c != 'u':
+        return None
+    high = try unit(s, at + 2)
+    # Two halves make a character beyond 0xffff. A half alone has no meaning, and
+    # U+FFFD stands for it.
+    if 0xd800 <= high < 0xdc00
+            and byteAt(s, at + 6) == Some('\\')
+            and byteAt(s, at + 7) == Some('u'):
+        match unit(s, at + 8):
+            case Some(low):
+                if 0xdc00 <= low < 0xe000:
+                    return Some(Piece(utf8(0x10000 + (high - 0xd800) * 1024 + low - 0xdc00), 12))
+            case None:
+                pass
+    return Some(Piece(utf8(0xfffd if 0xd800 <= high < 0xe000 else high), 6))
+
 fn itemsAt(s: bytes, at: int, depth: int, done: List[Value]) -> r: Result[Found, SyntaxError]:
     decreases len(s) - at, 2
     require 0 <= at and at <= len(s)
@@ -556,7 +663,9 @@ fn itemsAt(s: bytes, at: int, depth: int, done: List[Value]) -> r: Result[Found,
     next = afterSpaces(s, item.end)
     if byteAt(s, next) == Some(','):
         return itemsAt(s, next + 1, depth, done + [item.value])
-    return Ok(Found(Array(done + [item.value]), next + 1)) if byteAt(s, next) == Some(']') else Err(SyntaxError(next))
+    return Ok(Found(Array(done + [item.value]), next + 1))
+        if byteAt(s, next) == Some(']')
+        else Err(SyntaxError(next))
 
 fn membersAt(s: bytes, start: int, depth: int, done: List[Member]) -> r: Result[Found, SyntaxError]:
     decreases len(s) - start, 2
@@ -576,7 +685,9 @@ fn membersAt(s: bytes, start: int, depth: int, done: List[Member]) -> r: Result[
     next = afterSpaces(s, item.end)
     if byteAt(s, next) == Some(','):
         return membersAt(s, next + 1, depth, done + [Member(name, item.value)])
-    return Ok(Found(Object(done + [Member(name, item.value)]), next + 1)) if byteAt(s, next) == Some('}') else Err(SyntaxError(next))
+    return Ok(Found(Object(done + [Member(name, item.value)]), next + 1))
+        if byteAt(s, next) == Some('}')
+        else Err(SyntaxError(next))
 
 # A text is one value with nothing but spaces around it.
 fn parse(s: bytes) -> Result[Value, SyntaxError]:
@@ -587,6 +698,14 @@ fn parse(s: bytes) -> Result[Value, SyntaxError]:
 pub law readIsValid(s: bytes) for parse:
     ensure parse(s) is Err or parse(s).value.isValid(deepest) and parse(s).value.hasValidNumbers()
 
+pub law textIsRead(v: Value):
+    require v.isValid(deepest)
+    ensure parse(v.text()) == Ok(v)
+
+pub law formatIsRead(v: Value, indent: string):
+    require v.isValid(deepest) and all(c == ' ' or c == '\t' for c in indent.bytes)
+    ensure parse(v.format(indent)) == Ok(v)
+
 fn lastNamed(members: List[Member], name: bytes, n: int) -> Option[Value]:
     decreases n
     ensure result is None or size(result.value) < size(members)
@@ -594,13 +713,6 @@ fn lastNamed(members: List[Member], name: bytes, n: int) -> Option[Value]:
         return None
     last = members[n - 1]
     return Some(last.value) if last.name.bytes == name else lastNamed(members, name, n - 1)
-
-# What a value says to a program that expects a certain kind, or None. For a type of
-# the program there is decode.
-
-pub law intComesBack(n: int):
-    require -0x8000000000000000 <= n <= 0x7fffffffffffffff
-    ensure Number(n.format(10)).toInt() == Some(n)
 
 # Writing, without any spaces
 
@@ -620,14 +732,21 @@ pub fn inString(c: int) -> bytes:
         return "\\u00" + [hex.digit(c // 16), hex.digit(c % 16)]
     return [c]
 
+pub fn quotes(s: bytes) -> bytes:
+    return "\"" + inQuotes(s, len(s)) + "\""
+
+# A line feed is escaped in a text, so what is written stays on one line.
+pub law quotesStayOnTheLine(s: bytes):
+    ensure all(c != '\n' for c in quotes(s))
+
+pub law textGrows(s: bytes, c: int):
+    ensure quotes(s + [c]) == quotes(s)[:len(quotes(s)) - 1] + inString(c) + "\""
+
 fn inQuotes(s: bytes, n: int) -> bytes:
     decreases n
     if n <= 0:
         return ""
     return inQuotes(s, n - 1) + inString(s[n - 1])
-
-pub fn quotes(s: bytes) -> bytes:
-    return "\"" + inQuotes(s, len(s)) + "\""
 
 # A text as JSON has it, with its quotes.
 fn quote(s: string) -> string:
@@ -649,13 +768,20 @@ pub fn written(v: Value) -> bytes:
         case Object(members):
             return "{" + membersWritten(members, len(members)) + "}"
 
-# A line feed is escaped in a text, so what is written stays on one line.
-pub law quotesStayOnTheLine(s: bytes):
-    ensure all(c != '\n' for c in quotes(s))
-
 pub law writtenStaysOnTheLine(v: Value):
     require v.hasValidNumbers()
     ensure all(c != '\n' for c in written(v))
+
+pub law comesBack(v: Value):
+    require v.isValid(deepest)
+    ensure parse(written(v)) == Ok(v)
+
+pub law arrayGrows(items: List[Value], x: Value):
+    ensure written(Array(items + [x]))
+        == written(Array(items))[:len(written(Array(items))) - 1]
+            + ("," if len(items) > 0 else "")
+            + written(x)
+            + "]"
 
 fn itemsWritten(items: List[Value], n: int) -> bytes:
     decreases size(items), n
@@ -668,51 +794,15 @@ fn membersWritten(members: List[Member], n: int) -> bytes:
     if n <= 0 or n > len(members):
         return ""
     m = members[n - 1]
-    return membersWritten(members, n - 1) + ("," if n > 1 else "") + quotes(m.name) + ":" + written(m.value)
-
-# start is what begins a line at the level of v.
-fn lined(v: Value, indent: bytes, start: bytes) -> bytes:
-    decreases size(v), 0
-    match v:
-        case Array(items):
-            if len(items) == 0:
-                return "[]"
-            return "[" + itemsLined(items, len(items), indent, start + indent) + start + "]"
-        case Object(members):
-            if len(members) == 0:
-                return "{}"
-            return "{" + membersLined(members, len(members), indent, start + indent) + start + "}"
-        case _:
-            return written(v)
-
-fn itemsLined(items: List[Value], n: int, indent: bytes, start: bytes) -> bytes:
-    decreases size(items), n
-    if n <= 0 or n > len(items):
-        return ""
-    return itemsLined(items, n - 1, indent, start) + ("," if n > 1 else "") + start + lined(items[n - 1], indent, start)
-
-fn membersLined(members: List[Member], n: int, indent: bytes, start: bytes) -> bytes:
-    decreases size(members), n
-    if n <= 0 or n > len(members):
-        return ""
-    m = members[n - 1]
-    return membersLined(members, n - 1, indent, start) + ("," if n > 1 else "") + start + quotes(m.name) + ": " + lined(m.value, indent, start)
-
-pub law textGrows(s: bytes, c: int):
-    ensure quotes(s + [c]) == quotes(s)[:len(quotes(s)) - 1] + inString(c) + "\""
+    return membersWritten(members, n - 1)
+        + ("," if n > 1 else "")
+        + quotes(m.name)
+        + ":"
+        + written(m.value)
 
 # What stands between "{" and "}".
 pub fn inside(members: List[Member]) -> bytes:
     return membersWritten(members, len(members))
-
-fn appendValue(mut out: bytes, value: Value):
-    ensure out == old(out) + written(value) and string.isText(written(value))
-
-fn appendQuoted(mut out: bytes, s: string):
-    ensure out == old(out) + quotes(s) and string.isText(quotes(s))
-
-fn appendFields(mut out: bytes, members: List[Member]):
-    ensure out == old(out) + inside(members) and string.isText(inside(members))
 
 pub law insideOfOne(m: Member):
     ensure inside([m]) == quotes(m.name) + ":" + written(m.value)
@@ -723,21 +813,14 @@ pub law insideOfBoth(a: List[Member], b: List[Member]):
 pub law objectWritten(members: List[Member]):
     ensure written(Object(members)) == "{" + inside(members) + "}"
 
-pub law comesBack(v: Value):
-    require v.isValid(deepest)
-    ensure parse(written(v)) == Ok(v)
+fn appendValue(mut out: bytes, value: Value):
+    ensure out == old(out) + written(value) and string.isText(written(value))
 
-pub law textIsRead(v: Value):
-    require v.isValid(deepest)
-    ensure parse(v.text()) == Ok(v)
+fn appendQuoted(mut out: bytes, s: string):
+    ensure out == old(out) + quotes(s) and string.isText(quotes(s))
 
-pub law formatIsRead(v: Value, indent: string):
-    require v.isValid(deepest) and all(c == ' ' or c == '\t' for c in indent.bytes)
-    ensure parse(v.format(indent)) == Ok(v)
-
-pub law arrayGrows(items: List[Value], x: Value):
-    ensure written(Array(items + [x]))
-        == written(Array(items))[:len(written(Array(items))) - 1] + ("," if len(items) > 0 else "") + written(x) + "]"
+fn appendFields(mut out: bytes, members: List[Member]):
+    ensure out == old(out) + inside(members) and string.isText(inside(members))
 
 # Whether c is a character that a number can have.
 fn isNumberChar(c: int) -> bool:
@@ -746,42 +829,3 @@ fn isNumberChar(c: int) -> bool:
 pub law numberChars(digits: string):
     require parse(digits) == Ok(Number(digits))
     ensure len(digits.bytes) > 0 and all(isNumberChar(c) for c in digits.bytes)
-
-# The first n parts of a record, but for those that are None.
-fn joined(names: List[string], parts: List[Option[Value]], n: int) -> List[Member]:
-    decreases n
-    if n <= 0 or n > len(names) or n > len(parts):
-        return []
-    match parts[n - 1]:
-        case Some(v): return joined(names, parts, n - 1) + [Member(names[n - 1], v)]
-        case None: return joined(names, parts, n - 1)
-
-# What the first n members have under a name.
-fn named(members: List[Member], name: bytes, n: int) -> Result[Option[Value], encoding.Reason]:
-    decreases n
-    ensure result is Err or result.value is None or size(result.value.value) < size(members)
-    if n <= 0 or n > len(members):
-        return Ok(None)
-    before = try named(members, name, n - 1)
-    if members[n - 1].name.bytes != name:
-        return Ok(before)
-    return Ok(Some(members[n - 1].value)) if before is None else Err(encoding.Twice)
-
-pub law intIsBack(n: int) for Value.fromInt:
-    require encoding.isInWord(n)
-    ensure Value.fromInt(n).toInt() == Some(n)
-
-pub law intIsNumber(n: int) for Value.fromInt:
-    ensure Value.fromInt(n).isValid(0) and Value.fromInt(n).hasValidNumbers()
-
-pub law timeIsBack(t: time.Time) for Value.fromTime:
-    require t.isValid()
-    ensure Value.fromTime(t).toTime() == Some(t)
-
-pub law durationIsBack(d: time.Duration) for Value.fromDuration:
-    require time.isDuration(d)
-    ensure Value.fromDuration(d).toDuration() == Some(d)
-
-pub law partsAreBack(names: List[string], parts: List[Option[Value]]) for Value.fromRecord:
-    require encoding.areApart(names) and len(parts) == len(names)
-    ensure all(Value.fromRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names)))

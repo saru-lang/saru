@@ -2,6 +2,20 @@ use std::encoding::hex
 use std::mime
 use std::net::header
 
+impl Part:
+    pub impl name(self) -> Option[bytes]:
+        return formValue(self, "name")
+
+    pub impl fileName(self) -> Option[bytes]:
+        match formValue(self, "filename"):
+            case None:
+                return None
+            case Some(called):
+                cut = called.findLastAny("/\\")
+                if cut is Some:
+                    return Some(called[cut.value + 1:].clone())
+                return Some(called)
+
 pub impl isBoundary(s: bytes) -> bool:
     return 0 < len(s) and len(s) <= 70 and mime.isWord(s)
 
@@ -17,23 +31,6 @@ proof madeMarksAreMarks(chance: bytes):
 
 pub impl contentType(boundary: string) -> string:
     return f"multipart/form-data; boundary={boundary}"
-
-impl value(ps: List[mime.Parameter], name: bytes) -> Option[view bytes] from ps:
-    mut i = 0
-    while i < len(ps):
-        invariant 0 <= i <= len(ps)
-        invariant value(ps[i:], name) == value(ps, name)
-        decreases len(ps) - i
-        if ps[i].name == name:
-            assert ps[i:] == [ps[i]] + ps[i + 1:]
-            assert value(ps[i:], name) == Some(ps[i].value)
-            return Some(ps[i].value)
-        assert ps[i:][0] == ps[i] and ps[i:][1:] == ps[i + 1:]
-        assert value(ps[i:], name) == value(ps[i + 1:], name)
-        i += 1
-    assert ps[len(ps):] == []
-    assert value(ps[len(ps):], name) is None
-    return None
 
 pub impl boundaryOf(kind: bytes) -> Option[bytes]:
     match mime.parse(kind):
@@ -57,110 +54,22 @@ proof markComesBack(boundary: string):
     assert value(m.parameters, "boundary") == Some(boundary.bytes)
     assert boundaryOf(contentType(boundary)) == Some(boundary.bytes)
 
-pub impl field(name: bytes, value: bytes) -> Part:
-    form = mime.Media("form-data", [mime.Parameter("name", name.clone())])
-    return Part([header.Header("Content-Disposition", form.toBytes())], value.clone())
-
-pub impl file(name: bytes, called: bytes, kind: bytes, data: bytes) -> Part:
-    form = mime.Media(
-        "form-data", [mime.Parameter("name", name.clone()), mime.Parameter("filename", called.clone())]
-    )
-    return Part(
-        [
-            header.Header("Content-Disposition", form.toBytes()),
-            header.Header("Content-Type", kind.clone())
-        ],
-        data.clone()
-    )
-
-impl formValue(p: Part, name: bytes) -> Option[bytes]:
+impl value(ps: List[mime.Parameter], name: bytes) -> Option[view bytes] from ps:
     mut i = 0
-    while i < len(p.headers):
-        invariant 0 <= i <= len(p.headers)
-        invariant header.get(p.headers, "Content-Disposition")
-            == header.get(p.headers[i:], "Content-Disposition")
-        decreases len(p.headers) - i
-        assert p.headers[i:] == [p.headers[i]] + p.headers[i + 1:]
-        if p.headers[i].name.isSameIgnoringAsciiCase("Content-Disposition"):
-            assert header.get(p.headers[i:], "Content-Disposition") == Some(p.headers[i].value)
-            match mime.parse(p.headers[i].value):
-                case None:
-                    return None
-                case Some(m):
-                    if m.kind != "form-data":
-                        return None
-                    match value(m.parameters, name):
-                        case None:
-                            return None
-                        case Some(v):
-                            return Some(v.clone())
-        assert header.get(p.headers[i:], "Content-Disposition")
-            == header.get(p.headers[i + 1:], "Content-Disposition")
+    while i < len(ps):
+        invariant 0 <= i <= len(ps)
+        invariant value(ps[i:], name) == value(ps, name)
+        decreases len(ps) - i
+        if ps[i].name == name:
+            assert ps[i:] == [ps[i]] + ps[i + 1:]
+            assert value(ps[i:], name) == Some(ps[i].value)
+            return Some(ps[i].value)
+        assert ps[i:][0] == ps[i] and ps[i:][1:] == ps[i + 1:]
+        assert value(ps[i:], name) == value(ps[i + 1:], name)
         i += 1
-    assert p.headers[len(p.headers):] == []
-    assert header.get(p.headers[len(p.headers):], "Content-Disposition") is None
+    assert ps[len(ps):] == []
+    assert value(ps[len(ps):], name) is None
     return None
-
-proof fieldComesBack(name: bytes, value: bytes):
-    form = mime.Media("form-data", [mime.Parameter("name", name)])
-    assert field(name, value).headers == [header.Header("Content-Disposition", form.toBytes())]
-    assert header.isName("Content-Disposition")
-    assert form.isValid()
-    mime.writtenIsValue(form)
-    assert header.isValue(form.toBytes())
-    assert form.isValid()
-    mime.comesBack(form)
-    assert mime.parse(form.toBytes()) == Some(form)
-    assert value(form.parameters, "name") == Some(name)
-    assert "name" != "filename"
-    assert value([], "filename") is None
-    assert mime.Parameter("name", name).name == "name"
-    assert mime.Parameter("name", name).name != "filename"
-    assert [mime.Parameter("name", name)][1:] == []
-    valueNoneOne([mime.Parameter("name", name)], "filename")
-    assert value([mime.Parameter("name", name)], "filename") is None
-    assert form.parameters == [mime.Parameter("name", name)]
-    assert value(form.parameters, "filename") is None
-    assert header.areValid(field(name, value).headers)
-    oneHeader(field(name, value), form, "name")
-    oneHeader(field(name, value), form, "filename")
-    assert formValue(field(name, value), "filename") is None
-    assert formValue(field(name, value), "name") == Some(name)
-    assert field(name, value).name() == Some(name)
-    assert field(name, value).fileName() is None
-
-proof fileComesBack(name: bytes, called: bytes, kind: bytes, data: bytes):
-    form = mime.Media(
-        "form-data", [mime.Parameter("name", name), mime.Parameter("filename", called)]
-    )
-    assert form.isValid()
-    mime.writtenIsValue(form)
-    mime.comesBack(form)
-    p = file(name, called, kind, data)
-    assert header.isName("Content-Disposition") and header.isName("Content-Type")
-    assert header.isValue(form.toBytes())
-    assert p.headers
-        == [
-            header.Header("Content-Disposition", form.toBytes()),
-            header.Header("Content-Type", kind)
-        ]
-    assert header.areValid(p.headers)
-    oneHeader(p, form, "name")
-    oneHeader(p, form, "filename")
-    assert form.parameters[1:] == [mime.Parameter("filename", called)]
-    assert value(form.parameters, "name") == Some(name)
-    assert value(form.parameters[1:], "filename") == Some(called)
-    assert value(form.parameters, "filename") == Some(called)
-    assert formValue(p, "filename") == Some(called)
-    slashes(called, p)
-    assert file(name, called, kind, data).name() == Some(name)
-    assert all(c != '/' and c != '\\' for c in called)
-        == (file(name, called, kind, data).fileName() == Some(called))
-
-lemma valueNoneOne(ps: List[mime.Parameter], name: bytes):
-    require len(ps) == 1 and ps[0].name != name
-    ensure value(ps, name) is None
-    pass
 
 impl blankEnd(s: bytes, i: int) -> int:
     if i < 0 or i >= len(s):
@@ -221,13 +130,6 @@ impl find(s: bytes, boundary: bytes, i: int) -> Option[Found]:
     assert find(s, boundary, j) is None
     return None
 
-fn prepend(done: List[Part], r: Result[List[Part], Problem]) -> Result[List[Part], Problem]:
-    match r:
-        case Ok(rest):
-            return Ok(done + rest)
-        case Err(why):
-            return Err(why)
-
 impl parts(s: bytes, boundary: bytes, e: Edge) -> Result[List[Part], Problem]:
     mut done: List[Part] = []
     mut last = e.last
@@ -270,6 +172,13 @@ impl parts(s: bytes, boundary: bytes, e: Edge) -> Result[List[Part], Problem]:
                             assert prepend(done, tail) == prepend(before, parts(s, boundary, e0))
     return Ok(done)
 
+fn prepend(done: List[Part], r: Result[List[Part], Problem]) -> Result[List[Part], Problem]:
+    match r:
+        case Ok(rest):
+            return Ok(done + rest)
+        case Err(why):
+            return Err(why)
+
 pub impl decode(s: bytes, boundary: bytes) -> Result[List[Part], Problem]:
     match edge(s, boundary, 0):
         case Some(first):
@@ -296,21 +205,11 @@ pub impl encode(ps: List[Part], boundary: bytes) -> bytes:
     out.append("--\r\n")
     return out
 
-# The body from the first of these parts on.
-fn body(ps: List[Part], boundary: bytes) -> bytes:
-    require all(header.areSafe(p.headers) for p in ps)
-    decreases len(ps)
-    if len(ps) == 0:
-        return "--" + boundary + "--\r\n"
-    return "--" + boundary + "\r\n" + header.encode(ps[0].headers) + ps[0].data + "\r\n" + body(ps[1:], boundary)
-
-lemma writtenHead(ps: List[Part], boundary: bytes, n: int):
-    require 0 < n <= len(ps) and all(header.areSafe(p.headers) for p in ps)
-    ensure written(ps, boundary, n)
-        == "--" + boundary + "\r\n" + header.encode(ps[0].headers) + ps[0].data + "\r\n"
-            + written(ps[1:], boundary, n - 1)
-    decreases n
-    pass
+proof comesBack(ps: List[Part], boundary: bytes):
+    writtenBody(ps, boundary)
+    s = encode(ps, boundary)
+    assert s[0:] == body(ps, boundary)
+    partsRead(s, boundary, ps, 0)
 
 lemma writtenBody(ps: List[Part], boundary: bytes):
     require all(header.areSafe(p.headers) for p in ps)
@@ -326,82 +225,39 @@ lemma writtenBody(ps: List[Part], boundary: bytes):
         assert head + written(ps[1:], boundary, len(ps) - 1) + stop
             == head + (written(ps[1:], boundary, len(ps) - 1) + stop)
 
-# No edge begins within the data of a part.
-lemma noEdgeInData(s: bytes, boundary: bytes, d: int, data: bytes, j: int):
-    require isBoundary(boundary)
-    require 0 <= d <= j < d + len(data) and d + len(data) + 2 <= len(s)
-    require s[d:d + len(data)] == data and s[d + len(data)] == '\r'
-    require not ("\r\n" + data).contains("\r\n--" + boundary)
-    ensure s[j:j + 2] != "\r\n" or edge(s, boundary, j + 2) is None
-    if s[j:j + 2] == "\r\n" and edge(s, boundary, j + 2) is Some:
-        pat = "\r\n--" + boundary
-        n = len(pat)
-        assert s[j + 2:j + 4 + len(boundary)] == "--" + boundary
-        assert s[j:j + n] == pat:
-            assert s[j:j + n] == s[j:j + 2] + s[j + 2:j + 4 + len(boundary)]
-        q = d + len(data) - j
-        if q < n:
-            assert s[j:j + n][q] == pat[q]
-            assert s[j + q] == pat[q]
-            assert pat[q] != '\r':
-                if q >= 4:
-                    assert pat[q] == boundary[q - 4]
-        else:
-            t = "\r\n" + data
-            i = j - d + 2
-            assert t[i:i + n] == pat:
-                assert t[i:i + n] == data[j - d:j - d + n]
-                assert data[j - d:j - d + n] == s[j:j + n]
-            assert t.hasAt(pat, i)
-            assert t.contains(pat)
-
-# find comes to the first place where an edge is.
-lemma findFirst(s: bytes, boundary: bytes, i: int, e: int):
-    require 0 <= i <= e and e + 2 <= len(s)
-    require s[e:e + 2] == "\r\n" and edge(s, boundary, e + 2) is Some
-    require all(s[j:j + 2] != "\r\n" or edge(s, boundary, j + 2) is None for j in range(i, e))
-    ensure find(s, boundary, i) == Some(Found(e, edge(s, boundary, e + 2).value))
-    decreases e - i
+lemma writtenHead(ps: List[Part], boundary: bytes, n: int):
+    require 0 < n <= len(ps) and all(header.areSafe(p.headers) for p in ps)
+    ensure written(ps, boundary, n)
+        == "--"
+            + boundary
+            + "\r\n"
+            + header.encode(ps[0].headers)
+            + ps[0].data
+            + "\r\n"
+            + written(ps[1:], boundary, n - 1)
+    decreases n
     pass
 
-lemma edgeLast(s: bytes, boundary: bytes, at: int):
-    require 0 <= at <= len(s) and s[at:] == "--" + boundary + "--\r\n"
-    ensure edge(s, boundary, at) is Some and edge(s, boundary, at).value.last
-    start = at + 2 + len(boundary)
-    whole = "--" + boundary + "--\r\n"
-    assert s[at:start] == whole[:2 + len(boundary)]
-    assert whole[:2 + len(boundary)] == "--" + boundary
-    assert s[start:start + 2] == whole[2 + len(boundary):4 + len(boundary)]
-    assert s[start:start + 2] == "--"
-
-lemma edgeNext(s: bytes, boundary: bytes, at: int, rest: bytes):
-    require 0 <= at <= len(s) and s[at:] == "--" + boundary + "\r\n" + rest
-    ensure edge(s, boundary, at) == Some(Edge(false, at + 4 + len(boundary)))
-    start = at + 2 + len(boundary)
-    whole = "--" + boundary + "\r\n" + rest
-    assert s[at:start] == whole[:2 + len(boundary)]
-    assert whole[:2 + len(boundary)] == "--" + boundary
-    assert s[start:start + 2] == whole[2 + len(boundary):4 + len(boundary)]
-    assert s[start:start + 2] == "\r\n"
-    assert s[start] == '\r' and s[start + 1] == '\n'
-    assert blankEnd(s, start) == start
-    assert len(s) - at == len(whole)
-    assert start + 2 <= len(s)
-    lineEdge(s, boundary, at)
-
-lemma lineEdge(s: bytes, boundary: bytes, at: int):
-    require 0 <= at and at + 4 + len(boundary) <= len(s)
-    require s[at:at + 2 + len(boundary)] == "--" + boundary
-    require s[at + 2 + len(boundary)] == '\r' and s[at + 3 + len(boundary)] == '\n'
-    ensure edge(s, boundary, at) == Some(Edge(false, at + 4 + len(boundary)))
-    start = at + 2 + len(boundary)
-    assert s[start:start + 2] == "\r\n"
-    assert s[start:start + 2] != "--"
-    assert blankEnd(s, start) == start
+# The body from the first of these parts on.
+fn body(ps: List[Part], boundary: bytes) -> bytes:
+    require all(header.areSafe(p.headers) for p in ps)
+    decreases len(ps)
+    if len(ps) == 0:
+        return "--" + boundary + "--\r\n"
+    return "--"
+        + boundary
+        + "\r\n"
+        + header.encode(ps[0].headers)
+        + ps[0].data
+        + "\r\n"
+        + body(ps[1:], boundary)
 
 lemma partsRead(s: bytes, boundary: bytes, ps: List[Part], at: int):
     require isBoundary(boundary)
-    require all(header.areValid(p.headers) and not ("\r\n" + p.data).contains("\r\n--" + boundary) for p in ps)
+    require all(
+        header.areValid(p.headers) and not ("\r\n" + p.data).contains("\r\n--" + boundary)
+        for p in ps
+    )
     require 0 <= at <= len(s) and s[at:] == body(ps, boundary)
     ensure edge(s, boundary, at) is Some
     ensure parts(s, boundary, edge(s, boundary, at).value) == Ok(ps)
@@ -441,6 +297,177 @@ lemma partsRead(s: bytes, boundary: bytes, ps: List[Part], at: int):
         assert Part(p.headers, p.data) == p
         consTail(ps)
 
+lemma edgeLast(s: bytes, boundary: bytes, at: int):
+    require 0 <= at <= len(s) and s[at:] == "--" + boundary + "--\r\n"
+    ensure edge(s, boundary, at) is Some and edge(s, boundary, at).value.last
+    start = at + 2 + len(boundary)
+    whole = "--" + boundary + "--\r\n"
+    assert s[at:start] == whole[:2 + len(boundary)]
+    assert whole[:2 + len(boundary)] == "--" + boundary
+    assert s[start:start + 2] == whole[2 + len(boundary):4 + len(boundary)]
+    assert s[start:start + 2] == "--"
+
+lemma edgeNext(s: bytes, boundary: bytes, at: int, rest: bytes):
+    require 0 <= at <= len(s) and s[at:] == "--" + boundary + "\r\n" + rest
+    ensure edge(s, boundary, at) == Some(Edge(false, at + 4 + len(boundary)))
+    start = at + 2 + len(boundary)
+    whole = "--" + boundary + "\r\n" + rest
+    assert s[at:start] == whole[:2 + len(boundary)]
+    assert whole[:2 + len(boundary)] == "--" + boundary
+    assert s[start:start + 2] == whole[2 + len(boundary):4 + len(boundary)]
+    assert s[start:start + 2] == "\r\n"
+    assert s[start] == '\r' and s[start + 1] == '\n'
+    assert blankEnd(s, start) == start
+    assert len(s) - at == len(whole)
+    assert start + 2 <= len(s)
+    lineEdge(s, boundary, at)
+
+lemma lineEdge(s: bytes, boundary: bytes, at: int):
+    require 0 <= at and at + 4 + len(boundary) <= len(s)
+    require s[at:at + 2 + len(boundary)] == "--" + boundary
+    require s[at + 2 + len(boundary)] == '\r' and s[at + 3 + len(boundary)] == '\n'
+    ensure edge(s, boundary, at) == Some(Edge(false, at + 4 + len(boundary)))
+    start = at + 2 + len(boundary)
+    assert s[start:start + 2] == "\r\n"
+    assert s[start:start + 2] != "--"
+    assert blankEnd(s, start) == start
+
+# No edge begins within the data of a part.
+lemma noEdgeInData(s: bytes, boundary: bytes, d: int, data: bytes, j: int):
+    require isBoundary(boundary)
+    require 0 <= d <= j < d + len(data) and d + len(data) + 2 <= len(s)
+    require s[d:d + len(data)] == data and s[d + len(data)] == '\r'
+    require not ("\r\n" + data).contains("\r\n--" + boundary)
+    ensure s[j:j + 2] != "\r\n" or edge(s, boundary, j + 2) is None
+    if s[j:j + 2] == "\r\n" and edge(s, boundary, j + 2) is Some:
+        pat = "\r\n--" + boundary
+        n = len(pat)
+        assert s[j + 2:j + 4 + len(boundary)] == "--" + boundary
+        assert s[j:j + n] == pat:
+            assert s[j:j + n] == s[j:j + 2] + s[j + 2:j + 4 + len(boundary)]
+        q = d + len(data) - j
+        if q < n:
+            assert s[j:j + n][q] == pat[q]
+            assert s[j + q] == pat[q]
+            assert pat[q] != '\r':
+                if q >= 4:
+                    assert pat[q] == boundary[q - 4]
+        else:
+            t = "\r\n" + data
+            i = j - d + 2
+            assert t[i:i + n] == pat:
+                assert t[i:i + n] == data[j - d:j - d + n]
+                assert data[j - d:j - d + n] == s[j:j + n]
+            assert t.hasAt(pat, i)
+            assert t.contains(pat)
+
+# find comes to the first place where an edge is.
+lemma findFirst(s: bytes, boundary: bytes, i: int, e: int):
+    require 0 <= i <= e and e + 2 <= len(s)
+    require s[e:e + 2] == "\r\n" and edge(s, boundary, e + 2) is Some
+    require all(s[j:j + 2] != "\r\n" or edge(s, boundary, j + 2) is None for j in range(i, e))
+    ensure find(s, boundary, i) == Some(Found(e, edge(s, boundary, e + 2).value))
+    decreases e - i
+    pass
+
+lemma consTail(ps: List[Part]):
+    require len(ps) > 0
+    ensure ps == [ps[0]] + ps[1:]
+    pass
+
+pub impl field(name: bytes, value: bytes) -> Part:
+    form = mime.Media("form-data", [mime.Parameter("name", name.clone())])
+    return Part([header.Header("Content-Disposition", form.toBytes())], value.clone())
+
+proof fieldComesBack(name: bytes, value: bytes):
+    form = mime.Media("form-data", [mime.Parameter("name", name)])
+    assert field(name, value).headers == [header.Header("Content-Disposition", form.toBytes())]
+    assert header.isName("Content-Disposition")
+    assert form.isValid()
+    mime.writtenIsValue(form)
+    assert header.isValue(form.toBytes())
+    assert form.isValid()
+    mime.comesBack(form)
+    assert mime.parse(form.toBytes()) == Some(form)
+    assert value(form.parameters, "name") == Some(name)
+    assert "name" != "filename"
+    assert value([], "filename") is None
+    assert mime.Parameter("name", name).name == "name"
+    assert mime.Parameter("name", name).name != "filename"
+    assert [mime.Parameter("name", name)][1:] == []
+    valueNoneOne([mime.Parameter("name", name)], "filename")
+    assert value([mime.Parameter("name", name)], "filename") is None
+    assert form.parameters == [mime.Parameter("name", name)]
+    assert value(form.parameters, "filename") is None
+    assert header.areValid(field(name, value).headers)
+    oneHeader(field(name, value), form, "name")
+    oneHeader(field(name, value), form, "filename")
+    assert formValue(field(name, value), "filename") is None
+    assert formValue(field(name, value), "name") == Some(name)
+    assert field(name, value).name() == Some(name)
+    assert field(name, value).fileName() is None
+
+lemma valueNoneOne(ps: List[mime.Parameter], name: bytes):
+    require len(ps) == 1 and ps[0].name != name
+    ensure value(ps, name) is None
+    pass
+
+lemma oneHeader(p: Part, form: mime.Media, name: bytes):
+    require form.isValid() and form.kind == "form-data"
+    require len(p.headers) > 0
+        and p.headers[0] == header.Header("Content-Disposition", form.toBytes())
+    require len(p.headers) == 1 or len(p.headers) == 2 and p.headers[1].name == "Content-Type"
+    ensure formValue(p, name) == value(form.parameters, name)
+    mime.comesBack(form)
+    wanted: view bytes = "Content-Disposition"
+    assert p.headers[0].name.bytes.isSameIgnoringAsciiCase(wanted)
+    assert len("Content-Type") != len(wanted)
+    assert len(p.headers) == 1 or not p.headers[1].name.bytes.isSameIgnoringAsciiCase(wanted)
+    assert header.getAll(p.headers, wanted) == [form.toBytes()]
+    assert header.get(p.headers, wanted) == Some(form.toBytes())
+    assert mime.parse(form.toBytes()) == Some(form)
+
+pub impl file(name: bytes, called: bytes, kind: bytes, data: bytes) -> Part:
+    form = mime.Media(
+        "form-data",
+        [mime.Parameter("name", name.clone()), mime.Parameter("filename", called.clone())]
+    )
+    return Part(
+        [
+            header.Header("Content-Disposition", form.toBytes()),
+            header.Header("Content-Type", kind.clone())
+        ],
+        data.clone()
+    )
+
+proof fileComesBack(name: bytes, called: bytes, kind: bytes, data: bytes):
+    form = mime.Media(
+        "form-data", [mime.Parameter("name", name), mime.Parameter("filename", called)]
+    )
+    assert form.isValid()
+    mime.writtenIsValue(form)
+    mime.comesBack(form)
+    p = file(name, called, kind, data)
+    assert header.isName("Content-Disposition") and header.isName("Content-Type")
+    assert header.isValue(form.toBytes())
+    assert p.headers
+        == [
+            header.Header("Content-Disposition", form.toBytes()),
+            header.Header("Content-Type", kind)
+        ]
+    assert header.areValid(p.headers)
+    oneHeader(p, form, "name")
+    oneHeader(p, form, "filename")
+    assert form.parameters[1:] == [mime.Parameter("filename", called)]
+    assert value(form.parameters, "name") == Some(name)
+    assert value(form.parameters[1:], "filename") == Some(called)
+    assert value(form.parameters, "filename") == Some(called)
+    assert formValue(p, "filename") == Some(called)
+    slashes(called, p)
+    assert file(name, called, kind, data).name() == Some(name)
+    assert all(c != '/' and c != '\\' for c in called)
+        == (file(name, called, kind, data).fileName() == Some(called))
+
 lemma slashes(called: bytes, p: Part):
     require formValue(p, "filename") == Some(called)
     ensure all(c != '/' and c != '\\' for c in called) == (p.fileName() == Some(called))
@@ -466,41 +493,30 @@ lemma notIn(c: int, these: bytes, i: int):
     ensure c != these[i]
     pass
 
-lemma consTail(ps: List[Part]):
-    require len(ps) > 0
-    ensure ps == [ps[0]] + ps[1:]
-    pass
-
-proof comesBack(ps: List[Part], boundary: bytes):
-    writtenBody(ps, boundary)
-    s = encode(ps, boundary)
-    assert s[0:] == body(ps, boundary)
-    partsRead(s, boundary, ps, 0)
-
-lemma oneHeader(p: Part, form: mime.Media, name: bytes):
-    require form.isValid() and form.kind == "form-data"
-    require len(p.headers) > 0 and p.headers[0] == header.Header("Content-Disposition", form.toBytes())
-    require len(p.headers) == 1 or len(p.headers) == 2 and p.headers[1].name == "Content-Type"
-    ensure formValue(p, name) == value(form.parameters, name)
-    mime.comesBack(form)
-    wanted: view bytes = "Content-Disposition"
-    assert p.headers[0].name.bytes.isSameIgnoringAsciiCase(wanted)
-    assert len("Content-Type") != len(wanted)
-    assert len(p.headers) == 1 or not p.headers[1].name.bytes.isSameIgnoringAsciiCase(wanted)
-    assert header.getAll(p.headers, wanted) == [form.toBytes()]
-    assert header.get(p.headers, wanted) == Some(form.toBytes())
-    assert mime.parse(form.toBytes()) == Some(form)
-
-impl Part:
-    pub impl name(self) -> Option[bytes]:
-        return formValue(self, "name")
-
-    pub impl fileName(self) -> Option[bytes]:
-        match formValue(self, "filename"):
-            case None:
-                return None
-            case Some(called):
-                cut = called.findLastAny("/\\")
-                if cut is Some:
-                    return Some(called[cut.value + 1:].clone())
-                return Some(called)
+impl formValue(p: Part, name: bytes) -> Option[bytes]:
+    mut i = 0
+    while i < len(p.headers):
+        invariant 0 <= i <= len(p.headers)
+        invariant header.get(p.headers, "Content-Disposition")
+            == header.get(p.headers[i:], "Content-Disposition")
+        decreases len(p.headers) - i
+        assert p.headers[i:] == [p.headers[i]] + p.headers[i + 1:]
+        if p.headers[i].name.isSameIgnoringAsciiCase("Content-Disposition"):
+            assert header.get(p.headers[i:], "Content-Disposition") == Some(p.headers[i].value)
+            match mime.parse(p.headers[i].value):
+                case None:
+                    return None
+                case Some(m):
+                    if m.kind != "form-data":
+                        return None
+                    match value(m.parameters, name):
+                        case None:
+                            return None
+                        case Some(v):
+                            return Some(v.clone())
+        assert header.get(p.headers[i:], "Content-Disposition")
+            == header.get(p.headers[i + 1:], "Content-Disposition")
+        i += 1
+    assert p.headers[len(p.headers):] == []
+    assert header.get(p.headers[len(p.headers):], "Content-Disposition") is None
+    return None

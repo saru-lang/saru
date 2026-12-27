@@ -6,7 +6,9 @@ pub type Address(octets: bytes):
     invariant len(self.octets) == 4 or len(self.octets) == 16
 
     fn text(self) -> string:
-        return string.fromValid(fourText(self.octets) if len(self.octets) == 4 else sixText(self.octets))
+        return string.fromValid(
+            fourText(self.octets) if len(self.octets) == 4 else sixText(self.octets)
+        )
 
     fn isInNetwork(self, first: Address, length: int) -> bool:
         require 0 <= length <= 8 * len(first.octets)
@@ -22,7 +24,8 @@ pub type Address(octets: bytes):
         return Address(self.octets[12:]) if holdsFour(self.octets) else self
 
     fn isLoopback(self) -> bool:
-        return hasSameStart(unmapped(self.octets), [127, 0, 0, 0], 8) or self.octets == zeros(15) + [1]
+        return hasSameStart(unmapped(self.octets), [127, 0, 0, 0], 8)
+            or self.octets == zeros(15) + [1]
 
     fn isPrivate(self) -> bool:
         plain = unmapped(self.octets)
@@ -42,6 +45,13 @@ pub type Address(octets: bytes):
     fn isUnspecified(self) -> bool:
         return unmapped(self.octets) == zeros(4) or self.octets == zeros(16)
 
+pub law nextAndBack(a: Address):
+    require len(a.octets) in [4, 16] and all(0 <= b < 256 for b in a.octets)
+    ensure (a.next() is None) == all(b == 255 for b in a.octets)
+    ensure (a.previous() is None) == all(b == 0 for b in a.octets)
+    ensure a.next() is None or a.next().value.previous() == Some(a)
+    ensure a.previous() is None or a.previous().value.next() == Some(a)
+
 fn fromBytes(s: bytes) -> Option[Address]:
     return Some(Address(s)) if len(s) == 4 or len(s) == 16 else None
 
@@ -49,7 +59,10 @@ fn fromBytes(s: bytes) -> Option[Address]:
 # as in "192.0.2.1".
 
 fn isPart(s: bytes) -> bool:
-    return 1 <= len(s) <= 3 and int.areDigits(s) and int.fromDigits(s) <= 255 and (s[0] != '0' or len(s) == 1)
+    return 1 <= len(s) <= 3
+        and int.areDigits(s)
+        and int.fromDigits(s) <= 255
+        and (s[0] != '0' or len(s) == 1)
 
 fn isFour(s: bytes) -> bool:
     parts = s.split(".")
@@ -70,17 +83,6 @@ fn group(s: bytes) -> int:
     require isGroup(s)
     return hex.number(s, len(s))
 
-# Where the first "::" among the first n bytes begins, if there is one.
-fn gap(s: bytes, n: int) -> at: Option[int]:
-    decreases n
-    ensure at is None or 0 <= at.value <= n - 2
-    if n < 2:
-        return None
-    before = gap(s, n - 1)
-    if before is Some:
-        return before
-    return Some(n - 2) if s[n - 2:n] == "::" else None
-
 # The groups on one side of "::", of which there may be none.
 fn side(s: bytes) -> List[bytes]:
     if s == "":
@@ -89,7 +91,14 @@ fn side(s: bytes) -> List[bytes]:
 
 # Only the last group of an address can be of version 4.
 fn isSide(parts: List[bytes], ends: bool) -> bool:
-    return all(isGroup(parts[i]) or ends and i == len(parts) - 1 and isFour(parts[i]) for i in range(len(parts)))
+    return all(
+        isGroup(parts[i]) or ends and i == len(parts) - 1 and isFour(parts[i])
+        for i in range(len(parts))
+    )
+
+fn sideBytes(parts: List[bytes]) -> bytes:
+    require all(isGroup(p) or isFour(p) for p in parts)
+    return sideFirst(parts, len(parts))
 
 fn sideFirst(parts: List[bytes], n: int) -> bytes:
     decreases n
@@ -97,10 +106,6 @@ fn sideFirst(parts: List[bytes], n: int) -> bytes:
         return ""
     p = parts[n - 1]
     return sideFirst(parts, n - 1) + ([group(p) // 256, group(p) % 256] if isGroup(p) else four(p))
-
-fn sideBytes(parts: List[bytes]) -> bytes:
-    require all(isGroup(p) or isFour(p) for p in parts)
-    return sideFirst(parts, len(parts))
 
 fn zeros(n: int) -> bytes:
     decreases n
@@ -125,11 +130,26 @@ fn six(s: bytes) -> Option[bytes]:
         return None
     return Some(sideBytes(left) + zeros(16 - known) + sideBytes(right))
 
+# Where the first "::" among the first n bytes begins, if there is one.
+fn gap(s: bytes, n: int) -> at: Option[int]:
+    decreases n
+    ensure at is None or 0 <= at.value <= n - 2
+    if n < 2:
+        return None
+    before = gap(s, n - 1)
+    if before is Some:
+        return before
+    return Some(n - 2) if s[n - 2:n] == "::" else None
+
 fn parse(s: bytes) -> Option[Address]:
     return fromBytes(four(s)) if isFour(s) else fromBytes(try six(s))
 
 law parsesWhatIsWritten(s: bytes):
     ensure (parse(s) is Some) == (isFour(s) or six(s) is Some)
+
+pub law textComesBack(a: Address):
+    require len(a.octets) == 4 and all(0 <= b < 256 for b in a.octets)
+    ensure parse(a.text()) == Some(a)
 
 # Version 6 is written after RFC 5952: small letters, no zeros in front, and
 # "::" for the longest run of two or more groups of zeros, the first of equals.
@@ -178,6 +198,10 @@ fn fourText(a: bytes) -> bytes:
     require len(a) == 4
     return a[0].digits() + "." + a[1].digits() + "." + a[2].digits() + "." + a[3].digits()
 
+law fourComesBack(a: bytes):
+    require len(a) == 4 and all(0 <= b < 256 for b in a)
+    ensure isFour(fourText(a)) and four(fourText(a)) == a
+
 fn holdsFour(a: bytes) -> bool:
     return len(a) == 16 and a[:12] == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255]
 
@@ -191,14 +215,6 @@ fn sixText(a: bytes) -> bytes:
         return groupsText(a, 0, 8)
     return groupsText(a, 0, at) + "::" + groupsText(a, at + n, 8)
 
-pub law textComesBack(a: Address):
-    require len(a.octets) == 4 and all(0 <= b < 256 for b in a.octets)
-    ensure parse(a.text()) == Some(a)
-
-law fourComesBack(a: bytes):
-    require len(a) == 4 and all(0 <= b < 256 for b in a)
-    ensure isFour(fourText(a)) and four(fourText(a)) == a
-
 fn bit(a: bytes, i: int) -> int:
     require 0 <= i < 8 * len(a)
     return a[i // 8] // bits.two(7 - i % 8) % 2
@@ -208,17 +224,14 @@ fn hasSameStart(a: bytes, b: bytes, length: int) -> bool:
     return len(a) == len(b) and all(bit(a, i) == bit(b, i) for i in range(length))
 
 fn nextBytes(a: bytes) -> Option[bytes]:
-    return None if all(b == 255 for b in a) else Some(binary.toBig(binary.readBig(a, 0, len(a)) + 1, len(a)))
+    return None
+        if all(b == 255 for b in a)
+        else Some(binary.toBig(binary.readBig(a, 0, len(a)) + 1, len(a)))
 
 fn previousBytes(a: bytes) -> Option[bytes]:
-    return None if all(b == 0 for b in a) else Some(binary.toBig(binary.readBig(a, 0, len(a)) - 1, len(a)))
-
-pub law nextAndBack(a: Address):
-    require len(a.octets) in [4, 16] and all(0 <= b < 256 for b in a.octets)
-    ensure (a.next() is None) == all(b == 255 for b in a.octets)
-    ensure (a.previous() is None) == all(b == 0 for b in a.octets)
-    ensure a.next() is None or a.next().value.previous() == Some(a)
-    ensure a.previous() is None or a.previous().value.next() == Some(a)
+    return None
+        if all(b == 0 for b in a)
+        else Some(binary.toBig(binary.readBig(a, 0, len(a)) - 1, len(a)))
 
 law bytesAndBack(a: bytes):
     require all(0 <= b < 256 for b in a)

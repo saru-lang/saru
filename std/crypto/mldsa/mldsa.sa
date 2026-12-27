@@ -1,41 +1,6 @@
 use std::crypto::sha3
 use std::internal::modular
 
-pub impl PrivateKey:
-    pub kind: Kind
-    pub seed: bytes
-
-    pub impl publicKey(self) -> bytes:
-        return publicBytes(self.kind, self.seed)
-
-    pub impl sign(self, data: bytes, context: bytes, chance: bytes) -> bytes:
-        return signed(self.kind, self.seed, data, context, chance)
-
-lemma turnLen(k: Kind, seed: bytes, meant: bytes, masks: bytes, n: int):
-    require 0 <= n < 65000 and len(seed) == 32
-    ensure turn(k, seed, meant, masks, n) is None or len(turn(k, seed, meant, masks, n).value) == k.signatureSize()
-    ys = masksAt(k, masks, n)
-    assert len(ys) == columns(k)
-    assert areWhole(ys)
-    mark = sha3.shake256(meant + hiddenRows(k, seed, ys, rows(k)), markWidth(k))
-    assert len(mark) == markWidth(k)
-    b = turned(ball(k, mark))
-    answers = answerRows(k, seed, ys, b, columns(k))
-    assert len(answers) == 32 * maskBits(k) * columns(k)
-
-lemma signedLen(k: Kind, seed: bytes, meant: bytes, masks: bytes, n: int):
-    require 0 <= n and len(seed) == 32
-    ensure signedFrom(k, seed, meant, masks, n) == ""
-        or len(signedFrom(k, seed, meant, masks, n)) == k.signatureSize()
-    decreases 65000 - n
-    if n < 65000:
-        turnLen(k, seed, meant, masks, n)
-        signedLen(k, seed, meant, masks, n + columns(k))
-
-proof shape(k: Kind, seed: bytes, data: bytes, context: bytes, chance: bytes):
-    meant = meaning(publicOf(k, seed), data, context)
-    signedLen(k, seed, meant, sha3.shake256(grown(k, seed)[96:] + chance + meant, 64), 0)
-
 impl Kind:
     pub impl publicSize(self) -> int
 
@@ -52,17 +17,27 @@ impl Kind:
         most = 80 if self is Dsa44 else 55 if self is Dsa65 else 75
         limit = 130994 if self is Dsa44 else 524092 if self is Dsa65 else 524168
         proof:
-            assert r == rows(self) and l == columns(self) and mw == markWidth(self) and most == mostHints(self)
+            assert r == rows(self)
+                and l == columns(self)
+                and mw == markWidth(self)
+                and most == mostHints(self)
             assert w == 32 * maskBits(self)
             assert limit == maskReach(self) - weight(self) * reach(self)
-        if len(public) != 32 + 320 * r or len(context) >= 256 or len(signature) != mw + w * l + most + r:
+        if len(public) != 32 + 320 * r
+                or len(context) >= 256
+                or len(signature) != mw + w * l + most + r:
             return false
         mark = signature[:mw]
         mut answers: List[List[u32]] = []
         mut good = true
         for i in range(l):
-            invariant len(answers) == i and areWhole(answers) and all(all(x < prime for x in f) for f in answers)
-            invariant all(answers[t] == polynomialOfMask(self, signature[mw + w * t:mw + w * (t + 1)]) for t in range(i))
+            invariant len(answers) == i
+                and areWhole(answers)
+                and all(all(x < prime for x in f) for f in answers)
+            invariant all(
+                answers[t] == polynomialOfMask(self, signature[mw + w * t:mw + w * (t + 1)])
+                for t in range(i)
+            )
             invariant good == all(isWithin(answers[t], limit) for t in range(i))
             proof:
                 assert 0 <= mw + w * i and mw + w * (i + 1) <= len(signature)
@@ -73,7 +48,16 @@ impl Kind:
         hints = signature[mw + w * l:]
         proof:
             assert len(hints) == mostHints(self) + rows(self)
-            wantAnswers = [polynomialOfMask(self, signature[markWidth(self) + 32 * maskBits(self) * i:markWidth(self) + 32 * maskBits(self) * (i + 1)]) for i in range(columns(self))]
+            wantAnswers = [
+                polynomialOfMask(
+                    self,
+                    signature[
+                        markWidth(self) + 32 * maskBits(self) * i:markWidth(self)
+                            + 32 * maskBits(self) * (i + 1)
+                    ]
+                )
+                for i in range(columns(self))
+            ]
             assert all(answers[t] == wantAnswers[t] for t in range(l))
             listsSame(answers, wantAnswers)
         fine = goodHints(self, hints)
@@ -108,5 +92,46 @@ impl Kind:
         part.append(shownRows)
         h = sha3.shake256(part, mw)
         proof:
-            assert h == sha3.shake256(meaning(public, data, context) + seenRows(self, public, b, zs, hints, rows(self)), markWidth(self))
+            assert h
+                == sha3.shake256(
+                    meaning(public, data, context)
+                        + seenRows(self, public, b, zs, hints, rows(self)),
+                    markWidth(self)
+                )
         return mark == h
+
+pub impl PrivateKey:
+    pub kind: Kind
+    pub seed: bytes
+
+    pub impl publicKey(self) -> bytes:
+        return publicBytes(self.kind, self.seed)
+
+    pub impl sign(self, data: bytes, context: bytes, chance: bytes) -> bytes:
+        return signed(self.kind, self.seed, data, context, chance)
+
+proof shape(k: Kind, seed: bytes, data: bytes, context: bytes, chance: bytes):
+    meant = meaning(publicOf(k, seed), data, context)
+    signedLen(k, seed, meant, sha3.shake256(grown(k, seed)[96:] + chance + meant, 64), 0)
+
+lemma signedLen(k: Kind, seed: bytes, meant: bytes, masks: bytes, n: int):
+    require 0 <= n and len(seed) == 32
+    ensure signedFrom(k, seed, meant, masks, n) == ""
+        or len(signedFrom(k, seed, meant, masks, n)) == k.signatureSize()
+    decreases 65000 - n
+    if n < 65000:
+        turnLen(k, seed, meant, masks, n)
+        signedLen(k, seed, meant, masks, n + columns(k))
+
+lemma turnLen(k: Kind, seed: bytes, meant: bytes, masks: bytes, n: int):
+    require 0 <= n < 65000 and len(seed) == 32
+    ensure turn(k, seed, meant, masks, n) is None
+        or len(turn(k, seed, meant, masks, n).value) == k.signatureSize()
+    ys = masksAt(k, masks, n)
+    assert len(ys) == columns(k)
+    assert areWhole(ys)
+    mark = sha3.shake256(meant + hiddenRows(k, seed, ys, rows(k)), markWidth(k))
+    assert len(mark) == markWidth(k)
+    b = turned(ball(k, mark))
+    answers = answerRows(k, seed, ys, b, columns(k))
+    assert len(answers) == 32 * maskBits(k) * columns(k)

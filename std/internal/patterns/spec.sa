@@ -128,6 +128,53 @@ fn readFrom(
         return Err(i)
     return readFrom(s, one.value.at, f, depth, true, st.with(nodes = st.nodes + [one.value.value]))
 
+fn isAt(s: bytes, i: int, c: int) -> bool:
+    return 0 <= i < len(s) and s[i] == c
+
+fn times(s: bytes, i: int) -> Option[Read[Times]]:
+    if isAt(s, i, '*'):
+        return Some(Read(Times(0, None), i + 1))
+    if isAt(s, i, '+'):
+        return Some(Read(Times(1, None), i + 1))
+    if isAt(s, i, '?'):
+        return Some(Read(Times(0, Some(1)), i + 1))
+    return counted(s, i)
+
+fn isAllowed(t: Times) -> bool:
+    return t.least <= mostTimes and (t.most is None or t.least <= t.most.value <= mostTimes)
+
+# How many copies of its smallest parts a node stands for, of which there may be
+# 1000 at most.
+fn copies(n: Node) -> int:
+    decreases size(n), 0
+    match n:
+        case Group(_, inner):
+            return copiesOf(inner, len(inner))
+        case Either(ways):
+            return copiesIn(ways, len(ways))
+        case Repeat(inner, least, most, _):
+            t = most.value if most is Some else least
+            return (t if t > 0 else 1) * copiesOf(inner, len(inner))
+        case _:
+            return 1
+
+fn copiesOf(nodes: List[Node], n: int) -> int:
+    decreases size(nodes), n
+    if n <= 0 or n > len(nodes):
+        return 1
+    before = copiesOf(nodes, n - 1)
+    c = copies(nodes[n - 1])
+    return c if c > before else before
+
+fn copiesIn(ways: List[Way], n: int) -> int:
+    decreases size(ways), n
+    if n <= 0 or n > len(ways):
+        return 1
+    before = copiesIn(ways, n - 1)
+    way = ways[n - 1]
+    c = copiesOf(way.nodes, len(way.nodes))
+    return c if c > before else before
+
 fn opening(s: bytes, i: int, f: Flags) -> Option[Opening]:
     if not isAt(s, i, '?'):
         return Some(Opening(i, f, Some(""), true))
@@ -179,9 +226,6 @@ fn withFlag(f: Flags, c: int, on: bool) -> Option[Flags]:
         return Some(f.with(lazy = on))
     return None
 
-fn isAt(s: bytes, i: int, c: int) -> bool:
-    return 0 <= i < len(s) and s[i] == c
-
 # Where "\E" is from i on, or the end of the text.
 fn quoteEnd(s: bytes, i: int) -> end: int:
     decreases len(s) - i
@@ -209,15 +253,6 @@ fn readChar(s: bytes, i: int) -> r: Option[Read[int]]:
 
 fn oneChar(c: int, f: Flags) -> Node:
     return OneOf([Class([Span(c, c)], false)], false, f.folds)
-
-fn times(s: bytes, i: int) -> Option[Read[Times]]:
-    if isAt(s, i, '*'):
-        return Some(Read(Times(0, None), i + 1))
-    if isAt(s, i, '+'):
-        return Some(Read(Times(1, None), i + 1))
-    if isAt(s, i, '?'):
-        return Some(Read(Times(0, Some(1)), i + 1))
-    return counted(s, i)
 
 # "{2}", "{2,}" or "{2,5}" at i. Anything else after "{" makes that a character.
 fn counted(s: bytes, i: int) -> Option[Read[Times]]:
@@ -249,48 +284,15 @@ fn numberAt(s: bytes, i: int, done: int) -> Read[int]:
         return numberAt(s, i + 1, 10 * done + s[i] - '0')
     return Read(done, i)
 
-fn isAllowed(t: Times) -> bool:
-    return t.least <= mostTimes and (t.most is None or t.least <= t.most.value <= mostTimes)
-
-# How many copies of its smallest parts a node stands for, of which there may be
-# 1000 at most.
-fn copies(n: Node) -> int:
-    decreases size(n), 0
-    match n:
-        case Group(_, inner):
-            return copiesOf(inner, len(inner))
-        case Either(ways):
-            return copiesIn(ways, len(ways))
-        case Repeat(inner, least, most, _):
-            t = most.value if most is Some else least
-            return (t if t > 0 else 1) * copiesOf(inner, len(inner))
-        case _:
-            return 1
-
-fn copiesOf(nodes: List[Node], n: int) -> int:
-    decreases size(nodes), n
-    if n <= 0 or n > len(nodes):
-        return 1
-    before = copiesOf(nodes, n - 1)
-    c = copies(nodes[n - 1])
-    return c if c > before else before
-
-fn copiesIn(ways: List[Way], n: int) -> int:
-    decreases size(ways), n
-    if n <= 0 or n > len(ways):
-        return 1
-    before = copiesIn(ways, n - 1)
-    way = ways[n - 1]
-    c = copiesOf(way.nodes, len(way.nodes))
-    return c if c > before else before
-
 # A node that is no group: a character, a class or a place.
 fn simple(s: bytes, i: int, f: Flags) -> Option[Read[Node]]:
     if i < 0 or i >= len(s):
         return None
     c = s[i]
     if c == '.':
-        return Some(Read(OneOf([] if f.everything else [Class([Span(10, 10)], false)], true, false), i + 1))
+        return Some(
+            Read(OneOf([] if f.everything else [Class([Span(10, 10)], false)], true, false), i + 1)
+        )
     if c == '^':
         return Some(Read(At(LineStart if f.lines else TextStart), i + 1))
     if c == '$':
@@ -343,11 +345,18 @@ fn classFrom(s: bytes, i: int, first: bool, done: List[Class]) -> Option[Read[Li
         return None
     at = low.value.at
     if not isAt(s, at, '-') or at + 1 >= len(s) or s[at + 1] == ']':
-        return classFrom(s, at, false, done + [Class([Span(low.value.value, low.value.value)], false)])
+        return classFrom(
+            s, at, false, done + [Class([Span(low.value.value, low.value.value)], false)]
+        )
     high = classChar(s, at + 1)
     if high is None or high.value.at <= i or high.value.value < low.value.value:
         return None
-    return classFrom(s, high.value.at, false, done + [Class([Span(low.value.value, high.value.value)], false)])
+    return classFrom(
+        s, high.value.at, false, done + [Class([Span(low.value.value, high.value.value)], false)]
+    )
+
+fn classChar(s: bytes, i: int) -> Option[Read[int]]:
+    return escaped(s, i + 1) if isAt(s, i, '\\') else readChar(s, i)
 
 # A class within brackets that begins at i with "[:" or "\". None if what is
 # there is no class, but may be a character.
@@ -440,9 +449,6 @@ fn unicodeNamed(name: bytes, others: bool) -> Option[Class]:
     if len(xs) == 0:
         return None
     return Some(Class([Span(xs[2 * k], xs[2 * k + 1]) for k in range(len(xs) // 2)], others))
-
-fn classChar(s: bytes, i: int) -> Option[Read[int]]:
-    return escaped(s, i + 1) if isAt(s, i, '\\') else readChar(s, i)
 
 # What "\d" and its kin stand for.
 fn letterClass(c: int) -> Option[Class]:

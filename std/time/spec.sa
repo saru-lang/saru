@@ -8,11 +8,45 @@
 use std::errors
 
 const giga = 1000000000  # nanoseconds of a second
+const mostNanos = 0x7fffffffffffffff
+
+pub const zero = Duration(0)
+pub const nanosecond = Duration(1)
+pub const microsecond = Duration(1000)
+pub const millisecond = Duration(1000000)
+pub const second = Duration(giga)
+pub const minute = Duration(60 * giga)
+pub const hour = Duration(3600 * giga)
+pub const day = Duration(86400 * giga)
+pub const longest = Duration(mostNanos)  # a limit that never comes
+const firstSecond = -62135596800  # 0001-01-01 00:00:00
+const lastSecond = 253402300799  # 9999-12-31 23:59:59
+
+pub const epoch = Time(0, 0)  # 1970-01-01 00:00 UTC
+pub const first = Time(firstSecond, 0)
+pub const last = Time(lastSecond, giga - 1)
+const firstDay = -719162  # 0001-01-01
+const lastDay = 2932896  # 9999-12-31
+const daySeconds = 86400
+
+# Moments as text
+
+# As in 2026-12-23T19:04:05.250Z or 2026-12-23T19:04:05+08:00. The fraction has as many
+# threes of digits as it needs.
+pub const rfc3339 = "%Y-%m-%dT%H:%M:%S%.f%:Z"
+pub const dateTime = "%Y-%m-%d %H:%M:%S"
+pub const dateOnly = "%Y-%m-%d"
+pub const timeOnly = "%H:%M:%S"
+const nothingSaid = Said(1970, None, 1, None, 0, None, 0, 0, 0, 0)
+const lastYear = 9999
+const headSize = 44
 
 # Lengths of time
 
 # At most about 292 years, ahead or back.
-pub type Duration(nanos: int) implements Ordered, Minus, Negative, Divide, Plus, FloorDivide, Remainder, Times, Written:
+pub type Duration(
+    nanos: int
+) implements Ordered, Minus, Negative, Divide, Plus, FloorDivide, Remainder, Times, Written:
     invariant -mostNanos <= self.nanos <= mostNanos
 
     fn before(self, b: Duration) -> bool:
@@ -57,28 +91,12 @@ pub type Duration(nanos: int) implements Ordered, Minus, Negative, Divide, Plus,
     fn isOffset(self) -> bool:
         return -day < self < day and self % minute == zero
 
-const mostNanos = 0x7fffffffffffffff
+# Lengths of time as text
 
-pub const zero = Duration(0)
-pub const nanosecond = Duration(1)
-pub const microsecond = Duration(1000)
-pub const millisecond = Duration(1000000)
-pub const second = Duration(giga)
-pub const minute = Duration(60 * giga)
-pub const hour = Duration(3600 * giga)
-pub const day = Duration(86400 * giga)
-pub const longest = Duration(mostNanos)  # a limit that never comes
-
-# What every Duration is that code has.
-pub fn isDuration(d: Duration) -> bool:
-    return -mostNanos <= d.nanos <= mostNanos
-
-# The length of so many nanoseconds, or the longest one there is, ahead or back.
-pub fn lasting(nanos: int) -> Duration:
-    return Duration(within(nanos, -mostNanos, mostNanos))
-
-pub fn within(n: int, least: int, most: int) -> int:
-    return least if n < least else most if n > most else n
+fn durationText(d: Duration) -> bytes:
+    if d < zero:
+        return "-" + lengthText(-d.nanos)
+    return lengthText(d.nanos)
 
 # Moments
 
@@ -116,7 +134,9 @@ pub type Time(seconds: int, nanos: int) implements Ordered, Minus, Plus, Written
         return self.total() // unit.nanos
 
     fn toUnixNanos(self) -> Option[int]:
-        return Some(self.total()) if -0x8000000000000000 <= self.total() <= 0x7fffffffffffffff else None
+        return Some(self.total())
+            if -0x8000000000000000 <= self.total() <= 0x7fffffffffffffff
+            else None
 
     # The start of the unit in which t lies.
     fn floor(self, unit: Duration) -> Time:
@@ -127,25 +147,6 @@ pub type Time(seconds: int, nanos: int) implements Ordered, Minus, Plus, Written
     fn toMoment(self, offset: Duration) -> Moment:
         require offset.isOffset()
         return moment(self, offset)
-
-const firstSecond = -62135596800  # 0001-01-01 00:00:00
-const lastSecond = 253402300799  # 9999-12-31 23:59:59
-
-pub const epoch = Time(0, 0)  # 1970-01-01 00:00 UTC
-pub const first = Time(firstSecond, 0)
-pub const last = Time(lastSecond, giga - 1)
-
-# The moment so many nanoseconds after 1970 began, or the first or the last one there is.
-pub fn fromTotal(nanos: int) -> Time:
-    n = within(nanos, firstSecond * giga, lastSecond * giga + giga - 1)
-    return Time(n // giga, n % giga)
-
-pub fn isInReach(nanos: int) -> bool:
-    return firstSecond * giga <= nanos < lastSecond * giga + giga
-
-pub law thereAndBack(t: Time, d: Duration):
-    require t.isValid() and isInReach(t.total() + d.nanos) and -longest <= d <= longest
-    ensure (t + d) - t == d and (t + d) - d == t
 
 pub law betweenThem(t: Time, u: Time):
     require t.isValid() and u.isValid() and -longest < t - u < longest
@@ -164,45 +165,13 @@ pub law sameTotal(t: Time, u: Time):
     require t.isValid() and u.isValid() and t.total() == u.total()
     ensure t == u
 
-fn fromUnix(n: int, unit: Duration) -> Time:
-    require isUnit(unit) or unit == nanosecond
-    return fromTotal(n * unit.nanos)
-
-# A second, or a part of one that 1000 or 1000000 of make one.
-pub fn isUnit(d: Duration) -> bool:
-    return d == second or d == millisecond or d == microsecond
-
-pub law unixComesBack(n: int, unit: Duration):
-    require isUnit(unit) and isInReach(n * unit.nanos)
-    ensure fromUnix(n, unit).toUnix(unit) == n
-
-pub law nanosComeBack(n: int):
-    require -0x8000000000000000 <= n <= 0x7fffffffffffffff
-    ensure fromUnix(n, nanosecond).toUnixNanos() == Some(n)
-
-pub law unixKeeps(t: Time, unit: Duration):
-    require isUnit(unit) and t.isValid() and t.nanos % unit.nanos == 0
-    ensure fromUnix(t.toUnix(unit), unit) == t and (unit == second implies t.toUnix(unit) == t.seconds)
-
-# Clocks
-
-fn now() -> Time:
-    ensure epoch <= result
-
-# That it never goes back needs an effect that tells of the clock.
-fn monotonic() -> Duration:
-    ensure zero <= result
-
-# Goes on when so much time has passed, which is at once if d is not above zero.
-fn sleep(d: Duration) -> Result[Void, errors.Problem]:
-    ensure result is Ok or result.why.isPossible()
-
 # Dates
 
 pub type Date(year: int, month: int, day: int) implements Ordered, Written:
     fn before(self, b: Date) -> bool:
         return self.year < b.year
-            or self.year == b.year and (self.month < b.month or self.month == b.month and self.day < b.day)
+            or self.year == b.year
+                and (self.month < b.month or self.month == b.month and self.day < b.day)
 
     fn text(self) -> string:
         if not self.isValid():
@@ -222,7 +191,9 @@ pub type Date(year: int, month: int, day: int) implements Ordered, Written:
         return (dayNumber(self) + 4) % 7
 
     fn isValid(self) -> bool:
-        return 1 <= self.year <= 9999 and 1 <= self.month <= 12 and 1 <= self.day <= monthLength(self.year, self.month)
+        return 1 <= self.year <= 9999
+            and 1 <= self.month <= 12
+            and 1 <= self.day <= monthLength(self.year, self.month)
 
     # The day of the year, which begins with 1.
     fn yearDay(self) -> int:
@@ -231,9 +202,12 @@ pub type Date(year: int, month: int, day: int) implements Ordered, Written:
 
     fn add(self, years: int, months: int, days: int) -> Date:
         require self.isValid() and monthAt(self, years, months).isValid()
-        require firstDay <= monthAt(self, years, months).toDayNumber() + self.day - 1 + days <= lastDay
+        require firstDay
+            <= monthAt(self, years, months).toDayNumber() + self.day - 1 + days
+            <= lastDay
         first = monthAt(self, years, months)
-        ensure result.isValid() and result.toDayNumber() == first.toDayNumber() + self.day - 1 + days
+        ensure result.isValid()
+            and result.toDayNumber() == first.toDayNumber() + self.day - 1 + days
 
     fn isoWeek(self) -> Week:
         require self.isValid() and 1 < self.year < 9999
@@ -242,37 +216,6 @@ pub type Date(year: int, month: int, day: int) implements Ordered, Written:
         ensure thursday < Date(result.year + 1, 1, 1).toDayNumber()
         ensure 0 <= thursday - Date(result.year, 1, 1).toDayNumber() - 7 * (result.number - 1) < 7
 
-fn isLeapYear(year: int) -> bool:
-    require 0 <= year
-    return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
-
-fn monthLength(year: int, month: int) -> int:
-    require 0 <= year
-    if month == 2:
-        return 29 if isLeapYear(year) else 28
-    return 30 if month in [4, 6, 9, 11] else 31
-
-# The days of the months ahead of this one.
-fn daysBefore(year: int, month: int) -> int:
-    decreases month
-    require 0 <= year and 1 <= month and month <= 13
-    if month <= 1:
-        return 0
-    return daysBefore(year, month - 1) + monthLength(year, month - 1)
-
-# Days since 1970-01-01, which is day 0.
-opaque fn dayNumber(d: Date) -> n: int:
-    require d.isValid()
-    y = d.year - 1
-    return 365 * y + y // 4 - y // 100 + y // 400 + d.yearDay() - 719163
-
-const firstDay = -719162  # 0001-01-01
-const lastDay = 2932896  # 9999-12-31
-
-pub law dayNumberFits(d: Date) for dayNumber:
-    require d.isValid()
-    ensure firstDay <= dayNumber(d) <= lastDay
-
 pub law oneDate(a: Date, b: Date):
     require a.isValid() and b.isValid() and a.toDayNumber() == b.toDayNumber()
     ensure a == b
@@ -280,13 +223,6 @@ pub law oneDate(a: Date, b: Date):
 pub law laterDate(a: Date, b: Date):
     require a.isValid() and b.isValid()
     ensure (a < b) == (a.toDayNumber() < b.toDayNumber())
-
-pub law epochIsThursday():
-    ensure weekdayName(epoch.toMoment(zero).date.weekday()) == "Thursday"
-
-pub law dateComesBack(d: Date):
-    require d.isValid()
-    ensure parse(d.text(), dateOnly) == Some(Moment(d, 0, 0, 0, 0, zero))
 
 # A moment as clocks and calendars show it at a place that is offset ahead of UTC, such as
 # 2 * time.hour. nanos are those after the second.
@@ -316,40 +252,262 @@ pub type Moment(date: Date, hour: int, minute: int, second: int, nanos: int, off
         return string.fromValid(formatFrom(self, layout, 0))
 
     fn isValid(self) -> bool:
-        return self.date.isValid() and 0 <= self.hour < 24 and 0 <= self.minute < 60 and 0 <= self.second < 60 and 0 <= self.nanos < giga and self.offset.isOffset()
+        return self.date.isValid()
+            and 0 <= self.hour < 24
+            and 0 <= self.minute < 60
+            and 0 <= self.second < 60
+            and 0 <= self.nanos < giga
+            and self.offset.isOffset()
 
     # The first or the last moment there is if the offset leads beyond it.
     fn toTime(self) -> Time:
         require self.isValid()
         return fromTotal(secondOf(self) * giga + self.nanos)
 
+fn formatFrom(m: Moment, layout: bytes, i: int) -> bytes:
+    decreases len(layout) - i
+    require isMoment(m)
+    if i < 0 or i >= len(layout):
+        return ""
+    piece = pieceAt(layout, i)
+    return shown(m, piece) + formatFrom(m, layout, i + len(piece))
+
+type Said(
+    year: int,
+    month: Option[int],
+    day: int,
+    yearDay: Option[int],
+    hour: int,
+    isAfternoon: Option[bool],
+    minute: int,
+    second: int,
+    nanos: int,
+    offset: int
+)
+
+type Scan(value: int, next: int)
+
+# A week of ISO 8601. It begins with a Monday and belongs to the year that has
+# its Thursday, whose weeks are counted from 1.
+pub type Week(year: int, number: int)
+
+# A number with its unit, in nanoseconds, and where it ends.
+type Length(amount: int, end: int)
+
+pub type Zone(name: bytes, changes: List[Change], rule: Option[Rule]):
+    fn isInOrder(self) -> bool:
+        return all(self.changes[i - 1].at < self.changes[i].at for i in range(1, len(self.changes)))
+
+    fn changeAt(self, t: Time) -> Change:
+        require self.isInOrder()
+        recorded = lastChange(self.changes, t, len(self.changes))
+        if self.rule is None
+                or len(self.changes) > 0 and t < self.changes[len(self.changes) - 1].at:
+            return recorded
+        turned = lastTurn(self.rule.value, lastYear, t)
+        return turned.value
+            if turned is Some and (len(self.changes) == 0 or recorded.at < turned.value.at)
+            else recorded
+
+    fn toMoment(self, t: Time) -> Moment:
+        require self.isInOrder()
+        return t.toMoment(self.changeAt(t).offset)
+
+    fn isShownAt(self, clock: Moment, t: Time) -> bool:
+        require self.isInOrder()
+        return self.toMoment(t).with(offset = clock.offset) == clock
+
+    fn timesOf(self, clock: Moment) -> List[Time]:
+        require self.isInOrder() and clock.isValid()
+        return timesAmong(self, clock, offsetsOf(self), len(offsetsOf(self)))
+
+    fn toTime(self, clock: Moment) -> Time:
+        require self.isInOrder() and clock.isValid()
+        times = self.timesOf(clock)
+        if len(times) > 0:
+            return times[0]
+        return readWith(clock, self.changeAt(readWith(clock, zero) - day).offset)
+
+fn lastChange(changes: List[Change], t: Time, n: int) -> Change:
+    decreases n
+    if n <= 0:
+        return Change(first, zero, "UTC")
+    return changes[n - 1] if changes[n - 1].at <= t else lastChange(changes, t, n - 1)
+
+fn lastTurn(rule: Rule, year: int, t: Time) -> Option[Change]:
+    decreases year
+    if year < 1 or year > lastYear:
+        return None
+    begins = turnIn(rule.begins, year, rule.standard.offset, rule.summer)
+    ends = turnIn(rule.ends, year, rule.summer.offset, rule.standard)
+    if begins.at <= t and (ends.at <= begins.at or t < ends.at):
+        return Some(begins)
+    return Some(ends) if ends.at <= t else lastTurn(rule, year - 1, t)
+
+fn turnIn(turn: Turn, year: int, before: Duration, after: Clock) -> Change:
+    require 1 <= year <= lastYear and turn.day.isValid() and -604800 < turn.seconds < 604800
+    require before.isOffset() and after.offset.isOffset()
+    midnight = (dayNumber(Date(year, 1, 1)) + indexIn(turn.day, year)) * daySeconds
+    return Change(
+        fromUnix(midnight + turn.seconds - before // second, second),
+        after.offset,
+        after.abbreviation.clone()
+    )
+
+fn timesAmong(zone: Zone, clock: Moment, offsets: List[Duration], n: int) -> List[Time]:
+    decreases n
+    require zone.isInOrder() and clock.isValid() and all(offset.isOffset() for offset in offsets)
+    if n <= 0 or n > len(offsets):
+        return []
+    times = timesAmong(zone, clock, offsets, n - 1)
+    t = readWith(clock, offsets[n - 1])
+    return (times + [t]).sort() if zone.isShownAt(clock, t) and not t in times else times
+
+pub type Change(at: Time, offset: Duration, abbreviation: bytes):
+    invariant self.offset.isOffset()
+
+pub type Clock(offset: Duration, abbreviation: bytes):
+    invariant self.offset.isOffset()
+
+pub type Rule(standard: Clock, summer: Clock, begins: Turn, ends: Turn)
+
+pub type Turn(day: YearDay, seconds: int):
+    invariant self.day.isValid() and -604800 < self.seconds < 604800
+
+pub type YearDay = WeekdayOf(month: int, week: int, weekday: int)
+        | WithoutLeapDay(number: int)
+        | WithLeapDay(index: int):
+    fn isValid(self) -> bool:
+        match self:
+            case WeekdayOf(month, week, weekday):
+                return 1 <= month <= 12 and 1 <= week <= 5 and 0 <= weekday <= 6
+            case WithoutLeapDay(number): return 1 <= number <= 365
+            case WithLeapDay(index): return 0 <= index <= 365
+
+type Source = Nowhere | Named(name: bytes) | Stored(path: bytes)
+
+type Head(version: int, utcs: int, standards: int, leaps: int, times: int, kinds: int, letters: int)
+
+type Clocks(standard: Clock, rule: Option[Rule])
+
+type Name(text: bytes, end: int)
+
+type Number(value: int, end: int)
+
+type TurnRead(turn: Turn, end: int)
+
+type YearDayRead(day: YearDay, end: int)
+
+# What every Duration is that code has.
+pub fn isDuration(d: Duration) -> bool:
+    return -mostNanos <= d.nanos <= mostNanos
+
+# The length of so many nanoseconds, or the longest one there is, ahead or back.
+pub fn lasting(nanos: int) -> Duration:
+    return Duration(within(nanos, -mostNanos, mostNanos))
+
+pub fn within(n: int, least: int, most: int) -> int:
+    return least if n < least else most if n > most else n
+
+# The moment so many nanoseconds after 1970 began, or the first or the last one there is.
+pub fn fromTotal(nanos: int) -> Time:
+    n = within(nanos, firstSecond * giga, lastSecond * giga + giga - 1)
+    return Time(n // giga, n % giga)
+
+pub fn isInReach(nanos: int) -> bool:
+    return firstSecond * giga <= nanos < lastSecond * giga + giga
+
+pub law thereAndBack(t: Time, d: Duration):
+    require t.isValid() and isInReach(t.total() + d.nanos) and -longest <= d <= longest
+    ensure (t + d) - t == d and (t + d) - d == t
+
+fn fromUnix(n: int, unit: Duration) -> Time:
+    require isUnit(unit) or unit == nanosecond
+    return fromTotal(n * unit.nanos)
+
+pub law nanosComeBack(n: int):
+    require -0x8000000000000000 <= n <= 0x7fffffffffffffff
+    ensure fromUnix(n, nanosecond).toUnixNanos() == Some(n)
+
+# A second, or a part of one that 1000 or 1000000 of make one.
+pub fn isUnit(d: Duration) -> bool:
+    return d == second or d == millisecond or d == microsecond
+
+pub law unixComesBack(n: int, unit: Duration):
+    require isUnit(unit) and isInReach(n * unit.nanos)
+    ensure fromUnix(n, unit).toUnix(unit) == n
+
+pub law unixKeeps(t: Time, unit: Duration):
+    require isUnit(unit) and t.isValid() and t.nanos % unit.nanos == 0
+    ensure fromUnix(t.toUnix(unit), unit) == t
+        and (unit == second implies t.toUnix(unit) == t.seconds)
+
+# Clocks
+
+fn now() -> Time:
+    ensure epoch <= result
+
+# That it never goes back needs an effect that tells of the clock.
+fn monotonic() -> Duration:
+    ensure zero <= result
+
+# Goes on when so much time has passed, which is at once if d is not above zero.
+fn sleep(d: Duration) -> Result[Void, errors.Problem]:
+    ensure result is Ok or result.why.isPossible()
+
+fn isLeapYear(year: int) -> bool:
+    require 0 <= year
+    return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+
+fn monthLength(year: int, month: int) -> int:
+    require 0 <= year
+    if month == 2:
+        return 29 if isLeapYear(year) else 28
+    return 30 if month in [4, 6, 9, 11] else 31
+
+# The days of the months ahead of this one.
+fn daysBefore(year: int, month: int) -> int:
+    decreases month
+    require 0 <= year and 1 <= month and month <= 13
+    if month <= 1:
+        return 0
+    return daysBefore(year, month - 1) + monthLength(year, month - 1)
+
+# Days since 1970-01-01, which is day 0.
+opaque fn dayNumber(d: Date) -> n: int:
+    require d.isValid()
+    y = d.year - 1
+    return 365 * y + y // 4 - y // 100 + y // 400 + d.yearDay() - 719163
+
+pub law dayNumberFits(d: Date) for dayNumber:
+    require d.isValid()
+    ensure firstDay <= dayNumber(d) <= lastDay
+
 # The seconds since 1970 of the second that m shows.
 fn secondOf(m: Moment) -> int:
     require m.isValid()
-    return dayNumber(m.date) * daySeconds + (m.hour * 60 + m.minute) * 60 + m.second - m.offset // second
-
-const daySeconds = 86400
+    return dayNumber(m.date) * daySeconds
+        + (m.hour * 60 + m.minute) * 60
+        + m.second
+        - m.offset // second
 
 # Where the offset leads beyond the calendar, in its first or last day, UTC is shown.
 fn moment(t: Time, offset: Duration) -> m: Moment:
     require offset.isOffset()
     ensure m.isValid() and m.toTime() == t
-    ensure m.offset == (offset if firstSecond <= t.seconds + offset // second <= lastSecond else zero)
-
-# Moments as text
-
-# As in 2026-12-23T19:04:05.250Z or 2026-12-23T19:04:05+08:00. The fraction has as many
-# threes of digits as it needs.
-pub const rfc3339 = "%Y-%m-%dT%H:%M:%S%.f%:Z"
-pub const dateTime = "%Y-%m-%d %H:%M:%S"
-pub const dateOnly = "%Y-%m-%d"
-pub const timeOnly = "%H:%M:%S"
+    ensure m.offset
+        == (offset if firstSecond <= t.seconds + offset // second <= lastSecond else zero)
 
 # Whether this is a layout: each % begins a piece of those that stand above format in
 # saru doc std::time, and there is at least one. %Q is none, 100% is written 100%%, and
 # 2006-01-02 or YYYY-MM-DD is written %Y-%m-%d.
 fn isLayout(layout: bytes) -> bool:
     return hasPiece(layout, 0) and isWhole(layout, 0)
+
+# What is written with signs that all can print has no others, so it can stand in a header.
+pub law plainStays(m: Moment, layout: string):
+    require m.isValid() and isLayout(layout) and all(' ' <= c <= '~' for c in layout.bytes)
+    ensure all(' ' <= c <= '~' for c in m.format(layout).bytes)
 
 fn hasPiece(layout: bytes, i: int) -> bool:
     decreases len(layout) - i
@@ -363,6 +521,40 @@ fn isWhole(layout: bytes, i: int) -> bool:
     piece = pieceAt(layout, i)
     return (layout[i] != '%' or piece in pieces()) and isWhole(layout, i + len(piece))
 
+fn pieces() -> List[bytes]:
+    return [
+        "%Y",
+        "%y",
+        "%B",
+        "%b",
+        "%m",
+        "%-m",
+        "%d",
+        "%e",
+        "%-d",
+        "%j",
+        "%A",
+        "%a",
+        "%H",
+        "%I",
+        "%-I",
+        "%M",
+        "%-M",
+        "%S",
+        "%-S",
+        "%3f",
+        "%p",
+        "%P",
+        "%:Z",
+        "%:z",
+        "%z",
+        "%6f",
+        "%9f",
+        "%.f",
+        "%-H",
+        "%%"
+    ]
+
 # What a % and the signs after it are, or one byte that stands for itself.
 fn pieceAt(layout: bytes, i: int) -> piece: bytes:
     require 0 <= i < len(layout)
@@ -374,9 +566,6 @@ fn pieceAt(layout: bytes, i: int) -> piece: bytes:
 # Whether one more sign follows this one in a piece.
 fn isMark(c: int) -> bool:
     return c == '-' or c == ':' or c == '.' or c == '3' or c == '6' or c == '9'
-
-fn pieces() -> List[bytes]:
-    return ["%Y", "%y", "%B", "%b", "%m", "%-m", "%d", "%e", "%-d", "%j", "%A", "%a", "%H", "%I", "%-I", "%M", "%-M", "%S", "%-S", "%3f", "%p", "%P", "%:Z", "%:z", "%z", "%6f", "%9f", "%.f", "%-H", "%%"]
 
 # What a piece stands for, or the piece if it is none.
 fn shown(m: Moment, piece: bytes) -> bytes:
@@ -447,24 +636,13 @@ fn shown(m: Moment, piece: bytes) -> bytes:
         return "%"
     return piece
 
-fn formatFrom(m: Moment, layout: bytes, i: int) -> bytes:
-    decreases len(layout) - i
-    require isMoment(m)
-    if i < 0 or i >= len(layout):
-        return ""
-    piece = pieceAt(layout, i)
-    return shown(m, piece) + formatFrom(m, layout, i + len(piece))
-
-# What is written with signs that all can print has no others, so it can stand in a header.
-pub law plainStays(m: Moment, layout: string):
-    require m.isValid() and isLayout(layout) and all(' ' <= c <= '~' for c in layout.bytes)
-    ensure all(' ' <= c <= '~' for c in m.format(layout).bytes)
-
 opaque fn parse(s: bytes, layout: string) -> Option[Moment]:
     require isLayout(layout)
     ensure result is None or result.value.isValid()
     ensure layout == rfc3339 implies result == rfcMoment(s)
-    ensure result is None or layout == rfc3339 or result.value.format(layout).bytes == s
+    ensure result is None
+        or layout == rfc3339
+        or result.value.format(layout).bytes == s
         or isFree(layout, 0) and isShown(result.value, layout, 0, s, 0)
     if layout == rfc3339:
         return rfcMoment(s)
@@ -473,15 +651,9 @@ opaque fn parse(s: bytes, layout: string) -> Option[Moment]:
         if m.format(layout).bytes == s or isFree(layout, 0) and isShown(m, layout, 0, s, 0)
         else None
 
-pub law parseReads(m: Moment, layout: string, s: bytes):
-    require isLayout(layout) and layout != rfc3339 and isClear(layout, 0) and string.isText(layout.bytes)
-    require m.isValid() and isWhollySaid(m, layout) and isShown(m, layout, 0, s, 0)
-    ensure parse(s, layout) == Some(m)
-
-pub law formatIsRead(m: Moment, layout: string):
-    require isLayout(layout) and isClear(layout, 0) and string.isText(layout.bytes)
-    require m.isValid() and isWhollySaid(m, layout)
-    ensure isShown(m, layout, 0, m.format(layout), 0) and parse(m.format(layout), layout) == Some(m)
+pub law dateComesBack(d: Date):
+    require d.isValid()
+    ensure parse(d.text(), dateOnly) == Some(Moment(d, 0, 0, 0, 0, zero))
 
 pub law dateTimeIsRead(m: Moment):
     require m.isValid() and m.nanos == 0 and m.offset == zero
@@ -491,152 +663,35 @@ pub law parseReadsFormat(m: Moment):
     require m.isValid()
     ensure parse(m.format(rfc3339), rfc3339) == Some(m)
 
-fn isFree(layout: bytes, i: int) -> bool:
-    decreases len(layout) - i
-    if i < 0 or i >= len(layout):
-        return false
-    piece = pieceAt(layout, i)
-    return piece == "%.f" or piece == "%:Z" or isFree(layout, i + len(piece))
+pub law smallLettersAreRead(s: bytes):
+    require len(s) >= 20 and s[10] == 'T' and s[len(s) - 1] == 'Z'
+    ensure parse(s[:10] + "t" + s[11:len(s) - 1] + "z", rfc3339) == parse(s, rfc3339)
 
-pub fn isShown(m: Moment, layout: bytes, i: int, s: bytes, j: int) -> bool:
-    decreases len(layout) - i
-    require m.isValid()
-    if i < 0 or i >= len(layout):
-        return j == len(s)
-    piece = pieceAt(layout, i)
-    end = shownEnd(m, piece, s, j)
-    return end is Some and isShown(m, layout, i + len(piece), s, end.value)
-
-# Where the text ends that shows this piece of m and begins at j.
-fn shownEnd(m: Moment, piece: bytes, s: bytes, j: int) -> end: Option[int]:
-    require m.isValid()
-    ensure 0 <= j <= len(s) and end is Some implies j <= end.value <= len(s)
-    if j < 0 or j > len(s):
-        return None
-    if piece == "%.f" and j < len(s) and s[j] == '.':
-        end = digitsEnd(s, j + 1)
-        return Some(end) if end > j + 1 and nanosOf(s[j + 1:end]) == m.nanos else None
-    if piece == "%:Z" and j + 6 <= len(s) and offsetOf(s[j:j + 6]) == Some(m.offset // minute):
-        return Some(j + 6)
-    text = shown(m, piece)
-    return Some(j + len(text)) if s[j:j + len(text)] == text else None
-
-# The nanoseconds that the digits after a point stand for.
-fn nanosOf(digits: bytes) -> int:
-    require isDigits(digits)
-    return int.fromDigits((digits + "000000000")[:9])
-
-pub fn isClear(layout: bytes, i: int) -> bool:
-    decreases len(layout) - i
-    if i < 0 or i >= len(layout):
-        return true
-    next = i + len(pieceAt(layout, i))
-    return (not isOpen(pieceAt(layout, i)) or beginsClear(layout, next, pieceAt(layout, i) == "%.f"))
-        and isClear(layout, next)
-
-fn isOpen(piece: bytes) -> bool:
-    return piece in ["%-m", "%-d", "%e", "%-H", "%-I", "%-M", "%-S", "%.f"]
-
-fn beginsClear(layout: bytes, i: int, hasFraction: bool) -> bool:
-    decreases len(layout) - i
-    if i < 0 or i >= len(layout):
-        return true
-    if layout[i] != '%':
-        return not bytes.isDigit(layout[i]) and not (hasFraction and layout[i] == '.')
-    piece = pieceAt(layout, i)
-    return piece in ["%B", "%b", "%A", "%a", "%p", "%P", "%:Z", "%:z", "%z", "%%"]
-        or piece == "%.f" and beginsClear(layout, i + 3, hasFraction)
-
-pub fn isWhollySaid(m: Moment, layout: bytes) -> bool:
-    require m.isValid()
-    return momentOf(saidFrom(m, layout, 0, nothingSaid)) == Some(m)
-
-fn saidFrom(m: Moment, layout: bytes, i: int, said: Said) -> Said:
-    decreases len(layout) - i
-    require m.isValid()
-    if i < 0 or i >= len(layout):
-        return said
-    piece = pieceAt(layout, i)
-    return saidFrom(m, layout, i + len(piece), saidWith(said, piece, valueOf(m, piece)))
-
-type Said(
-    year: int, month: Option[int], day: int, yearDay: Option[int], hour: int, isAfternoon: Option[bool],
-    minute: int, second: int, nanos: int, offset: int
-)
-
-const nothingSaid = Said(1970, None, 1, None, 0, None, 0, 0, 0, 0)
-
-fn saidWith(said: Said, piece: bytes, value: int) -> Said:
-    if piece == "%Y":
-        return said.with(year = value)
-    if piece == "%y":
-        return said.with(year = value + (1900 if value >= 69 else 2000))
-    if piece == "%B" or piece == "%b" or piece == "%m" or piece == "%-m":
-        return said.with(month = Some(value))
-    if piece == "%d" or piece == "%e" or piece == "%-d":
-        return said.with(day = value)
-    if piece == "%j":
-        return said.with(yearDay = Some(value))
-    if piece == "%H" or piece == "%-H" or piece == "%I" or piece == "%-I":
-        return said.with(hour = value)
-    if piece == "%p" or piece == "%P":
-        return said.with(isAfternoon = Some(value == 1))
-    if piece == "%M" or piece == "%-M":
-        return said.with(minute = value)
-    if piece == "%S" or piece == "%-S":
-        return said.with(second = value)
-    if piece == "%3f" or piece == "%6f" or piece == "%9f" or piece == "%.f":
-        return said.with(nanos = value)
-    if piece == "%:Z" or piece == "%:z" or piece == "%z":
-        return said.with(offset = value)
-    return said
-
-fn valueOf(m: Moment, piece: bytes) -> int:
-    require m.isValid()
-    if piece == "%Y":
-        return m.date.year
-    if piece == "%y":
-        return m.date.year % 100
-    if piece == "%B" or piece == "%b" or piece == "%m" or piece == "%-m":
-        return m.date.month
-    if piece == "%d" or piece == "%e" or piece == "%-d":
-        return m.date.day
-    if piece == "%j":
-        return m.date.yearDay()
-    if piece == "%A" or piece == "%a":
-        return m.date.weekday()
-    if piece == "%H" or piece == "%-H":
-        return m.hour
-    if piece == "%I" or piece == "%-I":
-        return (m.hour + 11) % 12 + 1
-    if piece == "%p" or piece == "%P":
-        return 1 if m.hour >= 12 else 0
-    if piece == "%M" or piece == "%-M":
-        return m.minute
-    if piece == "%S" or piece == "%-S":
-        return m.second
-    if piece == "%3f":
-        return m.nanos // 1000000 * 1000000
-    if piece == "%6f":
-        return m.nanos // 1000 * 1000
-    if piece == "%9f" or piece == "%.f":
-        return m.nanos
-    if piece == "%:Z" or piece == "%:z" or piece == "%z":
-        return m.offset // minute
-    return 0
+pub law leapSecondsAreRefused(s: bytes):
+    require s[17:19] == "60"
+    ensure parse(s, rfc3339) is None
 
 fn momentOf(said: Said) -> Option[Moment]:
     hour = said.hour
         if said.isAfternoon is None
-        else said.hour + (12 if said.isAfternoon.value and said.hour < 12 else 0)
+        else said.hour
+            + (12 if said.isAfternoon.value and said.hour < 12 else 0)
             - (12 if not said.isAfternoon.value and said.hour == 12 else 0)
-    m = Moment(try dateOf(said), hour, said.minute, said.second, said.nanos, lasting(said.offset * minute.nanos))
+    m = Moment(
+        try dateOf(said),
+        hour,
+        said.minute,
+        said.second,
+        said.nanos,
+        lasting(said.offset * minute.nanos)
+    )
     return Some(m) if m.isValid() else None
 
 fn dateOf(said: Said) -> Option[Date]:
     if said.yearDay is None or said.month is Some:
         return Some(Date(said.year, 1 if said.month is None else said.month.value, said.day))
-    if not 1 <= said.year <= 9999 or not 1 <= said.yearDay.value <= (366 if isLeapYear(said.year) else 365):
+    if not 1 <= said.year <= 9999
+            or not 1 <= said.yearDay.value <= (366 if isLeapYear(said.year) else 365):
         return None
     return Some(dayInYear(said.year, 1, said.yearDay.value))
 
@@ -654,8 +709,6 @@ fn readFrom(layout: bytes, i: int, s: bytes, j: int, said: Said) -> Option[Said]
     piece = pieceAt(layout, i)
     part = try readPiece(piece, s, j)
     return readFrom(layout, i + len(piece), s, part.next, saidWith(said, piece, part.value))
-
-type Scan(value: int, next: int)
 
 fn readPiece(piece: bytes, s: bytes, j: int) -> part: Option[Scan]:
     ensure part is None or j <= part.value.next <= len(s)
@@ -698,7 +751,9 @@ fn readPiece(piece: bytes, s: bytes, j: int) -> part: Option[Scan]:
     if piece == "%:Z" or piece == "%:z":
         return Some(Scan(try offsetOf(s[j:j + 6]), j + 6)) if j + 6 <= len(s) else None
     if piece == "%z":
-        return Some(Scan(try offsetOf(s[j:j + 3] + ":" + s[j + 3:j + 5]), j + 5)) if j + 5 <= len(s) else None
+        return Some(Scan(try offsetOf(s[j:j + 3] + ":" + s[j + 3:j + 5]), j + 5))
+            if j + 5 <= len(s)
+            else None
     sign: bytes = "%" if piece == "%%" else piece
     return Some(Scan(0, j + 1)) if j < len(s) and s[j:j + 1] == sign else None
 
@@ -713,20 +768,6 @@ fn oneOrTwoAt(s: bytes, j: int) -> part: Option[Scan]:
     require 0 <= j <= len(s)
     ensure part is None or j < part.value.next <= len(s)
     return digitsAt(s, j, 1) if digitsAt(s, j, 2) is None else digitsAt(s, j, 2)
-
-fn partAt(s: bytes, j: int, width: int) -> part: Option[Scan]:
-    require 0 <= j <= len(s)
-    ensure part is None or part.value.next == j + width <= len(s) and 0 < width
-    return Some(Scan(nanosOf(s[j:j + width]), j + width))
-        if 0 < width and j + width <= len(s) and isDigits(s[j:j + width])
-        else None
-
-fn halfAt(s: bytes, j: int, before: bytes, after: bytes) -> part: Option[Scan]:
-    require 0 <= j <= len(s) and len(before) == 2 and len(after) == 2
-    ensure part is None or part.value.next == j + 2 <= len(s)
-    if s[j:j + 2] == before:
-        return Some(Scan(0, j + 2))
-    return Some(Scan(1, j + 2)) if s[j:j + 2] == after else None
 
 fn monthIn(s: bytes, j: int, month: int, most: int) -> part: Option[Scan]:
     decreases 13 - month
@@ -749,6 +790,162 @@ fn weekdayIn(s: bytes, j: int, day: int, most: int) -> part: Option[Scan]:
     return Some(Scan(day, j + len(name)))
         if s[j:j + len(name)] == name
         else weekdayIn(s, j, day + 1, most)
+
+fn halfAt(s: bytes, j: int, before: bytes, after: bytes) -> part: Option[Scan]:
+    require 0 <= j <= len(s) and len(before) == 2 and len(after) == 2
+    ensure part is None or part.value.next == j + 2 <= len(s)
+    if s[j:j + 2] == before:
+        return Some(Scan(0, j + 2))
+    return Some(Scan(1, j + 2)) if s[j:j + 2] == after else None
+
+fn partAt(s: bytes, j: int, width: int) -> part: Option[Scan]:
+    require 0 <= j <= len(s)
+    ensure part is None or part.value.next == j + width <= len(s) and 0 < width
+    return Some(Scan(nanosOf(s[j:j + width]), j + width))
+        if 0 < width and j + width <= len(s) and isDigits(s[j:j + width])
+        else None
+
+fn saidWith(said: Said, piece: bytes, value: int) -> Said:
+    if piece == "%Y":
+        return said.with(year = value)
+    if piece == "%y":
+        return said.with(year = value + (1900 if value >= 69 else 2000))
+    if piece == "%B" or piece == "%b" or piece == "%m" or piece == "%-m":
+        return said.with(month = Some(value))
+    if piece == "%d" or piece == "%e" or piece == "%-d":
+        return said.with(day = value)
+    if piece == "%j":
+        return said.with(yearDay = Some(value))
+    if piece == "%H" or piece == "%-H" or piece == "%I" or piece == "%-I":
+        return said.with(hour = value)
+    if piece == "%p" or piece == "%P":
+        return said.with(isAfternoon = Some(value == 1))
+    if piece == "%M" or piece == "%-M":
+        return said.with(minute = value)
+    if piece == "%S" or piece == "%-S":
+        return said.with(second = value)
+    if piece == "%3f" or piece == "%6f" or piece == "%9f" or piece == "%.f":
+        return said.with(nanos = value)
+    if piece == "%:Z" or piece == "%:z" or piece == "%z":
+        return said.with(offset = value)
+    return said
+
+fn isFree(layout: bytes, i: int) -> bool:
+    decreases len(layout) - i
+    if i < 0 or i >= len(layout):
+        return false
+    piece = pieceAt(layout, i)
+    return piece == "%.f" or piece == "%:Z" or isFree(layout, i + len(piece))
+
+pub fn isShown(m: Moment, layout: bytes, i: int, s: bytes, j: int) -> bool:
+    decreases len(layout) - i
+    require m.isValid()
+    if i < 0 or i >= len(layout):
+        return j == len(s)
+    piece = pieceAt(layout, i)
+    end = shownEnd(m, piece, s, j)
+    return end is Some and isShown(m, layout, i + len(piece), s, end.value)
+
+# Where the text ends that shows this piece of m and begins at j.
+fn shownEnd(m: Moment, piece: bytes, s: bytes, j: int) -> end: Option[int]:
+    require m.isValid()
+    ensure 0 <= j <= len(s) and end is Some implies j <= end.value <= len(s)
+    if j < 0 or j > len(s):
+        return None
+    if piece == "%.f" and j < len(s) and s[j] == '.':
+        end = digitsEnd(s, j + 1)
+        return Some(end) if end > j + 1 and nanosOf(s[j + 1:end]) == m.nanos else None
+    if piece == "%:Z" and j + 6 <= len(s) and offsetOf(s[j:j + 6]) == Some(m.offset // minute):
+        return Some(j + 6)
+    text = shown(m, piece)
+    return Some(j + len(text)) if s[j:j + len(text)] == text else None
+
+# The nanoseconds that the digits after a point stand for.
+fn nanosOf(digits: bytes) -> int:
+    require isDigits(digits)
+    return int.fromDigits((digits + "000000000")[:9])
+
+pub fn isClear(layout: bytes, i: int) -> bool:
+    decreases len(layout) - i
+    if i < 0 or i >= len(layout):
+        return true
+    next = i + len(pieceAt(layout, i))
+    return (
+        not isOpen(pieceAt(layout, i)) or beginsClear(layout, next, pieceAt(layout, i) == "%.f")
+    )
+        and isClear(layout, next)
+
+fn isOpen(piece: bytes) -> bool:
+    return piece in ["%-m", "%-d", "%e", "%-H", "%-I", "%-M", "%-S", "%.f"]
+
+fn beginsClear(layout: bytes, i: int, hasFraction: bool) -> bool:
+    decreases len(layout) - i
+    if i < 0 or i >= len(layout):
+        return true
+    if layout[i] != '%':
+        return not bytes.isDigit(layout[i]) and not (hasFraction and layout[i] == '.')
+    piece = pieceAt(layout, i)
+    return piece in ["%B", "%b", "%A", "%a", "%p", "%P", "%:Z", "%:z", "%z", "%%"]
+        or piece == "%.f" and beginsClear(layout, i + 3, hasFraction)
+
+pub fn isWhollySaid(m: Moment, layout: bytes) -> bool:
+    require m.isValid()
+    return momentOf(saidFrom(m, layout, 0, nothingSaid)) == Some(m)
+
+pub law parseReads(m: Moment, layout: string, s: bytes):
+    require isLayout(layout)
+        and layout != rfc3339
+        and isClear(layout, 0)
+        and string.isText(layout.bytes)
+    require m.isValid() and isWhollySaid(m, layout) and isShown(m, layout, 0, s, 0)
+    ensure parse(s, layout) == Some(m)
+
+pub law formatIsRead(m: Moment, layout: string):
+    require isLayout(layout) and isClear(layout, 0) and string.isText(layout.bytes)
+    require m.isValid() and isWhollySaid(m, layout)
+    ensure isShown(m, layout, 0, m.format(layout), 0) and parse(m.format(layout), layout) == Some(m)
+
+fn saidFrom(m: Moment, layout: bytes, i: int, said: Said) -> Said:
+    decreases len(layout) - i
+    require m.isValid()
+    if i < 0 or i >= len(layout):
+        return said
+    piece = pieceAt(layout, i)
+    return saidFrom(m, layout, i + len(piece), saidWith(said, piece, valueOf(m, piece)))
+
+fn valueOf(m: Moment, piece: bytes) -> int:
+    require m.isValid()
+    if piece == "%Y":
+        return m.date.year
+    if piece == "%y":
+        return m.date.year % 100
+    if piece == "%B" or piece == "%b" or piece == "%m" or piece == "%-m":
+        return m.date.month
+    if piece == "%d" or piece == "%e" or piece == "%-d":
+        return m.date.day
+    if piece == "%j":
+        return m.date.yearDay()
+    if piece == "%A" or piece == "%a":
+        return m.date.weekday()
+    if piece == "%H" or piece == "%-H":
+        return m.hour
+    if piece == "%I" or piece == "%-I":
+        return (m.hour + 11) % 12 + 1
+    if piece == "%p" or piece == "%P":
+        return 1 if m.hour >= 12 else 0
+    if piece == "%M" or piece == "%-M":
+        return m.minute
+    if piece == "%S" or piece == "%-S":
+        return m.second
+    if piece == "%3f":
+        return m.nanos // 1000000 * 1000000
+    if piece == "%6f":
+        return m.nanos // 1000 * 1000
+    if piece == "%9f" or piece == "%.f":
+        return m.nanos
+    if piece == "%:Z" or piece == "%:z" or piece == "%z":
+        return m.offset // minute
+    return 0
 
 # n with zeros ahead of it, until it has width digits.
 fn padded(n: int, width: int) -> bytes:
@@ -781,7 +978,19 @@ fn fraction(nanos: int) -> bytes:
 # What the layout rfc3339 writes, in one piece.
 fn rfcText(m: Moment) -> bytes:
     require isMoment(m)
-    return padded(m.date.year, 4) + "-" + padded(m.date.month, 2) + "-" + padded(m.date.day, 2) + "T" + padded(m.hour, 2) + ":" + padded(m.minute, 2) + ":" + padded(m.second, 2) + fraction(m.nanos) + offsetText(m.offset // minute)
+    return padded(m.date.year, 4)
+        + "-"
+        + padded(m.date.month, 2)
+        + "-"
+        + padded(m.date.day, 2)
+        + "T"
+        + padded(m.hour, 2)
+        + ":"
+        + padded(m.minute, 2)
+        + ":"
+        + padded(m.second, 2)
+        + fraction(m.nanos)
+        + offsetText(m.offset // minute)
 
 fn isDigits(s: bytes) -> bool:
     return all('0' <= c <= '9' for c in s)
@@ -797,7 +1006,10 @@ fn digitsEnd(s: bytes, i: int) -> r: int:
 fn offsetOf(zone: bytes) -> Option[int]:
     if zone == "Z" or zone == "z":
         return Some(0)
-    if len(zone) != 6 or not zone[0] in "+-" or zone[3] != ':' or not isDigits(zone[1:3] + zone[4:]):
+    if len(zone) != 6
+            or not zone[0] in "+-"
+            or zone[3] != ':'
+            or not isDigits(zone[1:3] + zone[4:]):
         return None
     hours = int.fromDigits(zone[1:3])
     minutes = int.fromDigits(zone[4:])
@@ -815,16 +1027,15 @@ fn rfcMoment(s: bytes) -> Option[Moment]:
         return None
     nanos = nanosOf(s[20:end])
     date = Date(int.fromDigits(s[:4]), int.fromDigits(s[5:7]), int.fromDigits(s[8:10]))
-    m = Moment(date, int.fromDigits(s[11:13]), int.fromDigits(s[14:16]), int.fromDigits(s[17:19]), nanos, (try offsetOf(s[end:])) * minute)
+    m = Moment(
+        date,
+        int.fromDigits(s[11:13]),
+        int.fromDigits(s[14:16]),
+        int.fromDigits(s[17:19]),
+        nanos,
+        (try offsetOf(s[end:])) * minute
+    )
     return Some(m) if m.isValid() else None
-
-pub law smallLettersAreRead(s: bytes):
-    require len(s) >= 20 and s[10] == 'T' and s[len(s) - 1] == 'Z'
-    ensure parse(s[:10] + "t" + s[11:len(s) - 1] + "z", rfc3339) == parse(s, rfc3339)
-
-pub law leapSecondsAreRefused(s: bytes):
-    require s[17:19] == "60"
-    ensure parse(s, rfc3339) is None
 
 # Reads what text() of a Time writes, and such a text with any offset. JSON and the other
 # formats have times so.
@@ -842,27 +1053,34 @@ pub fn monthAt(d: Date, years: int, months: int) -> Date:
     n = (d.year + years) * 12 + d.month - 1 + months
     return Date(n // 12, n % 12 + 1, 1)
 
-# A week of ISO 8601. It begins with a Monday and belongs to the year that has
-# its Thursday, whose weeks are counted from 1.
-pub type Week(year: int, number: int)
-
 fn monthName(month: int) -> string:
     require 1 <= month <= 12
-    names: List[string] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    names: List[string] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December"
+    ]
     return names[month - 1]
 
 # 0 is Sunday, as weekday gives it.
 fn weekdayName(day: int) -> string:
     require 0 <= day < 7
-    names: List[string] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    names: List[string] = [
+        "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"
+    ]
     return names[day]
 
-# Lengths of time as text
-
-fn durationText(d: Duration) -> bytes:
-    if d < zero:
-        return "-" + lengthText(-d.nanos)
-    return lengthText(d.nanos)
+pub law epochIsThursday():
+    ensure weekdayName(epoch.toMoment(zero).date.weekday()) == "Thursday"
 
 fn lengthText(n: int) -> bytes:
     if n <= 0:
@@ -909,9 +1127,6 @@ pub law durationComesBack(d: Duration):
     require isDuration(d)
     ensure parseDuration(d.text()) == Some(d)
 
-# A number with its unit, in nanoseconds, and where it ends.
-type Length(amount: int, end: int)
-
 # What all lengths from i on add up to, after those that make sum.
 fn sumFrom(s: bytes, i: int, sum: int) -> r: Option[int]:
     decreases len(s) - i
@@ -941,14 +1156,6 @@ fn digitsFrom(s: bytes, i: int) -> end: int:
     ensure i <= end and (i > len(s) or end <= len(s))
     return digitsFrom(s, i + 1) if 0 <= i < len(s) and bytes.isDigit(s[i]) else i
 
-# The first n digits as a number, with zeros where there are fewer.
-fn firstDigits(digits: bytes, n: int) -> r: int:
-    decreases n
-    ensure 0 <= r
-    if n <= 0:
-        return 0
-    return firstDigits(digits, n - 1) * 10 + (digits[n - 1] - '0' if n <= len(digits) and bytes.isDigit(digits[n - 1]) else 0)
-
 # How many nanoseconds the unit has that stands at i, or 0 if none does.
 fn unitAt(s: bytes, i: int) -> int:
     if i < 0 or i >= len(s):
@@ -962,8 +1169,19 @@ fn unitAt(s: bytes, i: int) -> int:
     if s[i] == 'u':
         return 1000 if i + 1 < len(s) and s[i + 1] == 's' else 0
     if s[i] == 0xc2 or s[i] == 0xce:  # the first byte of "µ", or of the Greek "μ"
-        return 1000 if i + 2 < len(s) and s[i + 1] == (0xb5 if s[i] == 0xc2 else 0xbc) and s[i + 2] == 's' else 0
+        return 1000
+            if i + 2 < len(s) and s[i + 1] == (0xb5 if s[i] == 0xc2 else 0xbc) and s[i + 2] == 's'
+            else 0
     return giga if s[i] == 's' else 0
+
+# The first n digits as a number, with zeros where there are fewer.
+fn firstDigits(digits: bytes, n: int) -> r: int:
+    decreases n
+    ensure 0 <= r
+    if n <= 0:
+        return 0
+    return firstDigits(digits, n - 1) * 10
+        + (digits[n - 1] - '0' if n <= len(digits) and bytes.isDigit(digits[n - 1]) else 0)
 
 # How many bytes that unit has.
 fn unitSize(s: bytes, i: int) -> int:
@@ -972,107 +1190,20 @@ fn unitSize(s: bytes, i: int) -> int:
         return 2 if s[i] == 'u' else 3
     return 2 if unit == 1 or unit == 1000000 else 1
 
-pub type Zone(name: bytes, changes: List[Change], rule: Option[Rule]):
-    fn isInOrder(self) -> bool:
-        return all(self.changes[i - 1].at < self.changes[i].at for i in range(1, len(self.changes)))
-
-    fn changeAt(self, t: Time) -> Change:
-        require self.isInOrder()
-        recorded = lastChange(self.changes, t, len(self.changes))
-        if self.rule is None or len(self.changes) > 0 and t < self.changes[len(self.changes) - 1].at:
-            return recorded
-        turned = lastTurn(self.rule.value, lastYear, t)
-        return turned.value
-            if turned is Some and (len(self.changes) == 0 or recorded.at < turned.value.at)
-            else recorded
-
-    fn toMoment(self, t: Time) -> Moment:
-        require self.isInOrder()
-        return t.toMoment(self.changeAt(t).offset)
-
-    fn isShownAt(self, clock: Moment, t: Time) -> bool:
-        require self.isInOrder()
-        return self.toMoment(t).with(offset = clock.offset) == clock
-
-    fn timesOf(self, clock: Moment) -> List[Time]:
-        require self.isInOrder() and clock.isValid()
-        return timesAmong(self, clock, offsetsOf(self), len(offsetsOf(self)))
-
-    fn toTime(self, clock: Moment) -> Time:
-        require self.isInOrder() and clock.isValid()
-        times = self.timesOf(clock)
-        if len(times) > 0:
-            return times[0]
-        return readWith(clock, self.changeAt(readWith(clock, zero) - day).offset)
+pub fn offsetsOf(zone: Zone) -> List[Duration]:
+    kept = [zero] + [change.offset for change in zone.changes]
+    return kept
+        if zone.rule is None
+        else kept + [zone.rule.value.standard.offset, zone.rule.value.summer.offset]
 
 pub law timesOfAreAll(zone: Zone, clock: Moment, t: Time):
     require zone.isInOrder() and all(offset.isOffset() for offset in offsetsOf(zone))
     require clock.isValid() and t.isValid()
     ensure (t in zone.timesOf(clock)) == zone.isShownAt(clock, t)
 
-pub fn offsetsOf(zone: Zone) -> List[Duration]:
-    kept = [zero] + [change.offset for change in zone.changes]
-    return kept if zone.rule is None else kept + [zone.rule.value.standard.offset, zone.rule.value.summer.offset]
-
-fn timesAmong(zone: Zone, clock: Moment, offsets: List[Duration], n: int) -> List[Time]:
-    decreases n
-    require zone.isInOrder() and clock.isValid() and all(offset.isOffset() for offset in offsets)
-    if n <= 0 or n > len(offsets):
-        return []
-    times = timesAmong(zone, clock, offsets, n - 1)
-    t = readWith(clock, offsets[n - 1])
-    return (times + [t]).sort() if zone.isShownAt(clock, t) and not t in times else times
-
 fn readWith(clock: Moment, offset: Duration) -> Time:
     require clock.isValid() and offset.isOffset()
     return clock.with(offset = offset).toTime()
-
-pub type Change(at: Time, offset: Duration, abbreviation: bytes):
-    invariant self.offset.isOffset()
-
-pub type Clock(offset: Duration, abbreviation: bytes):
-    invariant self.offset.isOffset()
-
-pub type Rule(standard: Clock, summer: Clock, begins: Turn, ends: Turn)
-
-pub type Turn(day: YearDay, seconds: int):
-    invariant self.day.isValid() and -604800 < self.seconds < 604800
-
-pub type YearDay = WeekdayOf(month: int, week: int, weekday: int)
-    | WithoutLeapDay(number: int)
-    | WithLeapDay(index: int):
-    fn isValid(self) -> bool:
-        match self:
-            case WeekdayOf(month, week, weekday):
-                return 1 <= month <= 12 and 1 <= week <= 5 and 0 <= weekday <= 6
-            case WithoutLeapDay(number): return 1 <= number <= 365
-            case WithLeapDay(index): return 0 <= index <= 365
-
-fn lastChange(changes: List[Change], t: Time, n: int) -> Change:
-    decreases n
-    if n <= 0:
-        return Change(first, zero, "UTC")
-    return changes[n - 1] if changes[n - 1].at <= t else lastChange(changes, t, n - 1)
-
-const lastYear = 9999
-
-fn lastTurn(rule: Rule, year: int, t: Time) -> Option[Change]:
-    decreases year
-    if year < 1 or year > lastYear:
-        return None
-    begins = turnIn(rule.begins, year, rule.standard.offset, rule.summer)
-    ends = turnIn(rule.ends, year, rule.summer.offset, rule.standard)
-    if begins.at <= t and (ends.at <= begins.at or t < ends.at):
-        return Some(begins)
-    return Some(ends) if ends.at <= t else lastTurn(rule, year - 1, t)
-
-fn turnIn(turn: Turn, year: int, before: Duration, after: Clock) -> Change:
-    require 1 <= year <= lastYear and turn.day.isValid() and -604800 < turn.seconds < 604800
-    require before.isOffset() and after.offset.isOffset()
-    midnight = (dayNumber(Date(year, 1, 1)) + indexIn(turn.day, year)) * daySeconds
-    return Change(
-        fromUnix(midnight + turn.seconds - before // second, second), after.offset, after.abbreviation.clone()
-    )
 
 fn indexIn(day: YearDay, year: int) -> int:
     require 1 <= year <= lastYear and day.isValid()
@@ -1080,8 +1211,10 @@ fn indexIn(day: YearDay, year: int) -> int:
         case WeekdayOf(month, week, weekday):
             start = (dayNumber(Date(year, month, 1)) + 4) % 7
             index = (weekday - start) % 7 + 7 * (week - 1)
-            return daysBefore(year, month) + (index if index < monthLength(year, month) else index - 7)
-        case WithoutLeapDay(number): return number if isLeapYear(year) and number >= 60 else number - 1
+            return daysBefore(year, month)
+                + (index if index < monthLength(year, month) else index - 7)
+        case WithoutLeapDay(number):
+            return number if isLeapYear(year) and number >= 60 else number - 1
         case WithLeapDay(index): return index
 
 fn utc() -> Zone:
@@ -1101,8 +1234,6 @@ fn local() -> Result[Zone, errors.Problem]:
     ensure result is Err or result.value.isInOrder()
     ensure result is Ok or result.why.isPossible()
 
-type Source = Nowhere | Named(name: bytes) | Stored(path: bytes)
-
 fn sourceOf(variable: Option[bytes]) -> Source:
     if variable is None:
         return Stored("/etc/localtime")
@@ -1117,95 +1248,6 @@ fn decodeRule(text: bytes) -> Option[Zone]:
     standard = Change(first, clocks.standard.offset, clocks.standard.abbreviation.clone())
     return Some(Zone(text.clone(), [standard], clocks.rule.clone()))
 
-fn decodeZone(name: bytes, data: bytes) -> Option[Zone]:
-    ensure result is None or result.value.name == name and result.value.isInOrder()
-    early = try headAt(data, 0)
-    head = try headAt(data, headSize + blockSize(early, 4))
-    start = headSize + blockSize(early, 4) + headSize
-    end = start + blockSize(head, 8)
-    if head.version < '2' or end >= len(data) or not isSound(head):
-        return None
-    kind = try clockKind(data, start, head, 0)
-    changes = try changesIn(data, start, head, 0, [Change(first, kind.offset, kind.abbreviation)])
-    found = Zone(name, changes, try footerRule(data[end:]))
-    return Some(found) if found.isInOrder() else None
-
-const headSize = 44
-
-type Head(version: int, utcs: int, standards: int, leaps: int, times: int, kinds: int, letters: int)
-
-fn headAt(data: bytes, at: int) -> head: Option[Head]:
-    ensure head is None or 0 <= at and at + headSize <= len(data)
-    if at < 0 or at > len(data) - headSize or data[at:at + 4] != "TZif":
-        return None
-    return Some(Head(
-        data[at + 4], numberIn(data, at + 20), numberIn(data, at + 24), numberIn(data, at + 28),
-        numberIn(data, at + 32), numberIn(data, at + 36), numberIn(data, at + 40)
-    ))
-
-fn isSound(head: Head) -> bool:
-    return head.kinds > 0
-        and head.letters > 0
-        and (head.utcs == 0 or head.utcs == head.kinds)
-        and (head.standards == 0 or head.standards == head.kinds)
-
-fn blockSize(head: Head, width: int) -> int:
-    require width == 4 or width == 8
-    return head.times * width + head.times + head.kinds * 6 + head.letters
-        + head.leaps * (width + 4) + head.standards + head.utcs
-
-fn numberIn(data: bytes, at: int) -> int:
-    require 0 <= at and at + 4 <= len(data)
-    return data[at] * 0x1000000 + data[at + 1] * 0x10000 + data[at + 2] * 0x100 + data[at + 3]
-
-fn signedIn(data: bytes, at: int) -> int:
-    require 0 <= at and at + 4 <= len(data)
-    n = numberIn(data, at)
-    return n if n < 0x80000000 else n - 0x100000000
-
-fn changesIn(data: bytes, start: int, head: Head, i: int, done: List[Change]) -> Option[List[Change]]:
-    decreases head.times - i
-    require 0 <= start and start + blockSize(head, 8) <= len(data)
-    if i < 0 or i >= head.times:
-        return Some(done)
-    seconds = signedIn(data, start + 8 * i) * 0x100000000 + numberIn(data, start + 8 * i + 4)
-    kind = try clockKind(data, start, head, data[start + 8 * head.times + i])
-    change = Change(fromUnix(seconds, second), kind.offset, kind.abbreviation)
-    return changesIn(data, start, head, i + 1, [change] if change.at == first else done + [change])
-
-fn clockKind(data: bytes, start: int, head: Head, k: int) -> Option[Clock]:
-    require 0 <= start and start + blockSize(head, 8) <= len(data)
-    if k < 0 or k >= head.kinds:
-        return None
-    kinds = start + 9 * head.times
-    letters = kinds + 6 * head.kinds
-    name = letters + data[kinds + 6 * k + 5]
-    end = zeroAfter(data, name, letters + head.letters)
-    if name >= end or end >= letters + head.letters:
-        return None
-    return Some(Clock(try nearestMinute(signedIn(data, kinds + 6 * k)), data[name:end].clone()))
-
-fn zeroAfter(data: bytes, i: int, end: int) -> at: int:
-    decreases end - i
-    ensure i > end or i <= at <= end
-    return zeroAfter(data, i + 1, end) if 0 <= i < end and i < len(data) and data[i] != 0 else i
-
-fn nearestMinute(seconds: int) -> Option[Duration]:
-    if not -86370 < seconds < 86370:
-        return None
-    return Some(minute * ((seconds + (29 if seconds < 0 else 30)) // 60))
-
-fn footerRule(footer: bytes) -> Option[Option[Rule]]:
-    n = len(footer)
-    if n < 2 or footer[0] != '\n' or footer[n - 1] != '\n':
-        return None
-    if n == 2:
-        return Some(None)
-    clocks = try clocksIn(footer[1:n - 1])
-    return Some(clocks.rule.clone())
-
-type Clocks(standard: Clock, rule: Option[Rule])
-
 fn clocksIn(text: bytes) -> Option[Clocks]:
     name = try nameAt(text, 0)
     west = try hoursAt(text, name.end, 24)
@@ -1214,7 +1256,11 @@ fn clocksIn(text: bytes) -> Option[Clocks]:
         return Some(Clocks(standard, None))
     summerName = try nameAt(text, west.end)
     hasOffset = summerName.end < len(text) and text[summerName.end] != ','
-    summerWest = try (hoursAt(text, summerName.end, 24) if hasOffset else Some(Number(west.value - 3600, summerName.end)))
+    summerWest = try (
+        hoursAt(text, summerName.end, 24)
+            if hasOffset
+            else Some(Number(west.value - 3600, summerName.end))
+    )
     summer = Clock(try nearestMinute(-summerWest.value), summerName.text.clone())
     begins = try turnAt(text, summerWest.end)
     ends = try turnAt(text, begins.end)
@@ -1222,8 +1268,6 @@ fn clocksIn(text: bytes) -> Option[Clocks]:
         return None
     rule = Rule(standard.clone(), summer, begins.turn.clone(), ends.turn.clone())
     return Some(Clocks(standard, Some(rule)))
-
-type Name(text: bytes, end: int)
 
 fn nameAt(s: bytes, i: int) -> name: Option[Name]:
     ensure name is None or i < name.value.end <= len(s)
@@ -1245,7 +1289,23 @@ fn nameEnd(s: bytes, i: int, isQuoted: bool) -> end: int:
     isOther = bytes.isDigit(s[i]) or s[i] == '+' or s[i] == '-'
     return nameEnd(s, i + 1, isQuoted) if isLetter or isQuoted and isOther else i
 
-type Number(value: int, end: int)
+fn hoursAt(s: bytes, i: int, most: int) -> n: Option[Number]:
+    require 0 <= most <= 167
+    ensure n is None or -604800 < n.value.value < 604800 and i < n.value.end <= len(s)
+    if i < 0 or i >= len(s):
+        return None
+    hours = try upTo(s, i + 1 if s[i] == '-' or s[i] == '+' else i, most)
+    minutes = try (
+        partAfter(s, hours.end, ':', 0, 59)
+            if hasSign(s, hours.end, ':')
+            else Some(Number(0, hours.end))
+    )
+    hasSeconds = minutes.end > hours.end and hasSign(s, minutes.end, ':')
+    seconds = try (
+        partAfter(s, minutes.end, ':', 0, 59) if hasSeconds else Some(Number(0, minutes.end))
+    )
+    size = hours.value * 3600 + minutes.value * 60 + seconds.value
+    return Some(Number(-size if s[i] == '-' else size, seconds.end))
 
 fn upTo(s: bytes, i: int, most: int) -> n: Option[Number]:
     require 0 <= most < 1000
@@ -1265,32 +1325,18 @@ fn partAfter(s: bytes, i: int, sign: int, least: int, most: int) -> n: Option[Nu
     n = try upTo(s, i + 1, most)
     return Some(n) if n.value >= least else None
 
-fn hoursAt(s: bytes, i: int, most: int) -> n: Option[Number]:
-    require 0 <= most <= 167
-    ensure n is None or -604800 < n.value.value < 604800 and i < n.value.end <= len(s)
-    if i < 0 or i >= len(s):
-        return None
-    hours = try upTo(s, i + 1 if s[i] == '-' or s[i] == '+' else i, most)
-    minutes = try (partAfter(s, hours.end, ':', 0, 59) if hasSign(s, hours.end, ':') else Some(Number(0, hours.end)))
-    hasSeconds = minutes.end > hours.end and hasSign(s, minutes.end, ':')
-    seconds = try (partAfter(s, minutes.end, ':', 0, 59) if hasSeconds else Some(Number(0, minutes.end)))
-    size = hours.value * 3600 + minutes.value * 60 + seconds.value
-    return Some(Number(-size if s[i] == '-' else size, seconds.end))
-
 fn hasSign(s: bytes, i: int, sign: int) -> bool:
     return 0 <= i < len(s) and s[i] == sign
-
-type TurnRead(turn: Turn, end: int)
 
 fn turnAt(s: bytes, i: int) -> read: Option[TurnRead]:
     ensure read is None or i < read.value.end <= len(s)
     if not hasSign(s, i, ','):
         return None
     day = try yearDayAt(s, i + 1)
-    hours = try (hoursAt(s, day.end + 1, 167) if hasSign(s, day.end, '/') else Some(Number(7200, day.end)))
+    hours = try (
+        hoursAt(s, day.end + 1, 167) if hasSign(s, day.end, '/') else Some(Number(7200, day.end))
+    )
     return Some(TurnRead(Turn(day.day.clone(), hours.value), hours.end))
-
-type YearDayRead(day: YearDay, end: int)
 
 fn yearDayAt(s: bytes, i: int) -> read: Option[YearDayRead]:
     ensure read is None or i < read.value.end <= len(s) and read.value.day.isValid()
@@ -1304,3 +1350,100 @@ fn yearDayAt(s: bytes, i: int) -> read: Option[YearDayRead]:
         return Some(YearDayRead(WeekdayOf(month.value, week.value, weekday.value), weekday.end))
     index = try upTo(s, i, 365)
     return Some(YearDayRead(WithLeapDay(index.value), index.end))
+
+fn decodeZone(name: bytes, data: bytes) -> Option[Zone]:
+    ensure result is None or result.value.name == name and result.value.isInOrder()
+    early = try headAt(data, 0)
+    head = try headAt(data, headSize + blockSize(early, 4))
+    start = headSize + blockSize(early, 4) + headSize
+    end = start + blockSize(head, 8)
+    if head.version < '2' or end >= len(data) or not isSound(head):
+        return None
+    kind = try clockKind(data, start, head, 0)
+    changes = try changesIn(data, start, head, 0, [Change(first, kind.offset, kind.abbreviation)])
+    found = Zone(name, changes, try footerRule(data[end:]))
+    return Some(found) if found.isInOrder() else None
+
+fn headAt(data: bytes, at: int) -> head: Option[Head]:
+    ensure head is None or 0 <= at and at + headSize <= len(data)
+    if at < 0 or at > len(data) - headSize or data[at:at + 4] != "TZif":
+        return None
+    return Some(
+        Head(
+            data[at + 4],
+            numberIn(data, at + 20),
+            numberIn(data, at + 24),
+            numberIn(data, at + 28),
+            numberIn(data, at + 32),
+            numberIn(data, at + 36),
+            numberIn(data, at + 40)
+        )
+    )
+
+fn blockSize(head: Head, width: int) -> int:
+    require width == 4 or width == 8
+    return head.times * width
+        + head.times
+        + head.kinds * 6
+        + head.letters
+        + head.leaps * (width + 4)
+        + head.standards
+        + head.utcs
+
+fn isSound(head: Head) -> bool:
+    return head.kinds > 0
+        and head.letters > 0
+        and (head.utcs == 0 or head.utcs == head.kinds)
+        and (head.standards == 0 or head.standards == head.kinds)
+
+fn clockKind(data: bytes, start: int, head: Head, k: int) -> Option[Clock]:
+    require 0 <= start and start + blockSize(head, 8) <= len(data)
+    if k < 0 or k >= head.kinds:
+        return None
+    kinds = start + 9 * head.times
+    letters = kinds + 6 * head.kinds
+    name = letters + data[kinds + 6 * k + 5]
+    end = zeroAfter(data, name, letters + head.letters)
+    if name >= end or end >= letters + head.letters:
+        return None
+    return Some(Clock(try nearestMinute(signedIn(data, kinds + 6 * k)), data[name:end].clone()))
+
+fn zeroAfter(data: bytes, i: int, end: int) -> at: int:
+    decreases end - i
+    ensure i > end or i <= at <= end
+    return zeroAfter(data, i + 1, end) if 0 <= i < end and i < len(data) and data[i] != 0 else i
+
+fn changesIn(
+    data: bytes, start: int, head: Head, i: int, done: List[Change]
+) -> Option[List[Change]]:
+    decreases head.times - i
+    require 0 <= start and start + blockSize(head, 8) <= len(data)
+    if i < 0 or i >= head.times:
+        return Some(done)
+    seconds = signedIn(data, start + 8 * i) * 0x100000000 + numberIn(data, start + 8 * i + 4)
+    kind = try clockKind(data, start, head, data[start + 8 * head.times + i])
+    change = Change(fromUnix(seconds, second), kind.offset, kind.abbreviation)
+    return changesIn(data, start, head, i + 1, [change] if change.at == first else done + [change])
+
+fn footerRule(footer: bytes) -> Option[Option[Rule]]:
+    n = len(footer)
+    if n < 2 or footer[0] != '\n' or footer[n - 1] != '\n':
+        return None
+    if n == 2:
+        return Some(None)
+    clocks = try clocksIn(footer[1:n - 1])
+    return Some(clocks.rule.clone())
+
+fn numberIn(data: bytes, at: int) -> int:
+    require 0 <= at and at + 4 <= len(data)
+    return data[at] * 0x1000000 + data[at + 1] * 0x10000 + data[at + 2] * 0x100 + data[at + 3]
+
+fn signedIn(data: bytes, at: int) -> int:
+    require 0 <= at and at + 4 <= len(data)
+    n = numberIn(data, at)
+    return n if n < 0x80000000 else n - 0x100000000
+
+fn nearestMinute(seconds: int) -> Option[Duration]:
+    if not -86370 < seconds < 86370:
+        return None
+    return Some(minute * ((seconds + (29 if seconds < 0 else 30)) // 60))

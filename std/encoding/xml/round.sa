@@ -28,10 +28,10 @@ proof comesBack(document: List[Node]):
     noneBlank(document, len(document))
     assert document[:len(document)] == document
 
-lemma noneBlank(nodes: List[Node], n: int):
-    require 0 <= n <= len(nodes) and all(not (nodes[k] is Text) for k in range(len(nodes)))
-    ensure [x for x in nodes[:n] if not isBlank(x)] == nodes[:n]
-    decreases n
+lemma allSplit(nodes: List[Node], i: int):
+    require 0 <= i <= len(nodes)
+    ensure allWritten(nodes, i) + allFrom(nodes, i) == allWritten(nodes, len(nodes))
+    decreases len(nodes) - i
     pass
 
 # The same as allWritten, from the front.
@@ -41,36 +41,18 @@ fn allFrom(nodes: List[Node], i: int) -> bytes:
         return ""
     return written(nodes[i]) + allFrom(nodes, i + 1)
 
-lemma allSplit(nodes: List[Node], i: int):
-    require 0 <= i <= len(nodes)
-    ensure allWritten(nodes, i) + allFrom(nodes, i) == allWritten(nodes, len(nodes))
-    decreases len(nodes) - i
-    pass
-
 fn noTwoTexts(nodes: List[Node]) -> bool:
     return not any(nodes[i] is Text and nodes[i + 1] is Text for i in range(len(nodes) - 1))
-
-lemma startsAngle(n: Node):
-    require not (n is Text)
-    ensure len(written(n)) > 1 and written(n)[0] == '<'
-    match n:
-        case Element(_, _, _):
-            assert false or len(written(n)) > 1
-        case Text(_):
-            assert false
-        case Comment(_):
-            pass
-        case Instruction(_, _):
-            pass
-        case Directive(_):
-            pass
 
 # Nodes that are followed by a closing tag or the end.
 lemma nodesRead(s: bytes, at: int, depth: int, nodes: List[Node], i: int, done: List[Node]):
     require 0 <= i <= len(nodes) and here(s, at, allFrom(nodes, i))
     require at + len(allFrom(nodes, i)) == len(s) or here(s, at + len(allFrom(nodes, i)), "</")
     require all(nodes[k].isValid(depth) for k in range(len(nodes))) and noTwoTexts(nodes)
-    require i == len(nodes) or not (nodes[i] is Text) or len(done) == 0 or not (done[len(done) - 1] is Text)
+    require i == len(nodes)
+        or not (nodes[i] is Text)
+        or len(done) == 0
+        or not (done[len(done) - 1] is Text)
     ensure nodesFrom(s, at, depth, done) == Ok(Nodes(done + nodes[i:], at + len(allFrom(nodes, i))))
     decreases size(nodes), len(nodes) - i
     if i == len(nodes):
@@ -136,335 +118,102 @@ lemma oneRead(s: bytes, at: int, depth: int, n: Node, done: List[Node]):
             assert n == Directive(text)
             directiveNode(s, at, depth, text, done)
 
-# Text
-
-lemma textNode(s: bytes, at: int, depth: int, text: string, done: List[Node]):
-    require text != "" and isText(text) and here(s, at, written(Text(text)))
-    require len(done) == 0 or not (done[len(done) - 1] is Text)
-    require at + len(written(Text(text))) == len(s) or s[at + len(written(Text(text)))] == '<'
-    ensure nodesFrom(s, at, depth, done)
-        == nodesFrom(s, at + len(written(Text(text))), depth, done + [Text(text)])
-    value = text.bytes
-    assert string.fromValid(value) == text
-    w = written(Text(text))
-    assert w == escaped(value, len(value))
-    outWhole(false, value)
-    assert w == outFrom(false, value, 0)
-    assert value[0:] == value
-    textWalks(value, 0)
-    nothing: bytes = ""
-    assert nothing + value[0:] == value
-    textRead(s, at, value, 0, nothing)
-    assert outFrom(false, value, 0) == outOf(false, value[0]) + outFrom(false, value, 1)
-    assert len(w) > 0
-    byteAt(s, at, w, 0)
-    outClean(false, value, 0, 0)
-    assert s[at] != '<'
-    if s[at:at + 2] == "</":
-        assert here(s, at, "</")
-        byteAt(s, at, "</", 0)
-        assert false
-    assert withText(done, text) == done + [Text(text)]
-
-# Comments, instructions and directives
-
-# Whether end stands nowhere within v before the end of it.
-fn endsOnce(v: bytes, end: bytes) -> bool:
-    return all(not here(v + end, k, end) for k in range(len(v)))
-
-lemma plainRead(s: bytes, at: int, end: bytes, v: bytes, i: int, done: bytes):
-    require 0 < len(end) and 0 <= i <= len(v) and isTextFrom(v, i) and not ('\r' in v) and endsOnce(v, end)
-    require here(s, at, v[i:] + end)
-    ensure plainFrom(s, at, end, done) == Ok(Read(done + v[i:], at + len(v) - i + len(end)))
-    decreases len(v) - i
-    both(s, at, v[i:], end)
-    if i == len(v):
-        assert v[i:] == ""
-        assert done + v[i:] == done
-    else:
-        c = charAt(v, i)
-        assert c is Some
-        z = c.value.size
-        whole = v + end
-        tail = v[i:] + end
-        assert whole[i:] == tail
-        if s[at:at + len(end)] == end:
-            assert here(s, at, end)
-            assert here(whole, i, end):
-                x = whole[i:i + len(end)]
-                assert all(x[k] == end[k] for k in range(len(end))):
-                    byteAt(s, at, tail, k)
-                    byteAt(s, at, end, k)
-                    assert tail[k] == whole[i + k]
-                assert x == end
+lemma elementRead(s: bytes, at: int, depth: int, n: Node, done: List[Node]):
+    require n is Element and n.isValid(depth) and here(s, at, written(n))
+    ensure nodesFrom(s, at, depth, done) == nodesFrom(s, at + len(written(n)), depth, done + [n])
+    decreases size(n), 0
+    match n:
+        case Element(called, attributes, inside):
+            name = called.bytes
+            w = written(n)
+            angle: bytes = "<"
+            ahead = attributesAhead(attributes, 0)
+            assert attributesWritten(attributes, 0) == ""
+            attributesSplit(attributes, 0)
+            assert attributesWritten(attributes, len(attributes)) == ahead
+            start = angle + name + ahead
+            isEmpty = len(inside) == 0
+            mark: bytes = "/>" if isEmpty else ">"
+            opening = start + mark
+            slash: bytes = "</"
+            last: bytes = ">"
+            assert isName(name) and soundAttributes(attributes)
+            nameStarts(name)
+            body: bytes = "" if isEmpty else allWritten(inside, len(inside))
+            closing: bytes = "" if isEmpty else slash + name + last
+            assert w == opening + body + closing
+            both(s, at, opening + body, closing)
+            both(s, at, opening, body)
+            both(s, at, start, mark)
+            both(s, at, angle + name, ahead)
+            both(s, at, angle, name)
+            byteAt(s, at, angle, 0)
+            byteAt(s, at + 1, name, 0)
+            named = at + 1 + len(name)
+            if len(attributes) > 0:
+                first = attributeWritten(attributes[0])
+                assert ahead == first + attributesAhead(attributes, 1)
+                assert len(first) > 0 and first[0] == ' '
+                byteAt(s, named, ahead, 0)
+            else:
+                assert ahead == ""
+                byteAt(s, named, mark, 0)
+            nameRead(s, at + 1, name)
+            assert s[at + 1:named] == name
+            assert string.fromValid(s[at + 1:named]) == called
+            nobody: List[Attribute] = []
+            assert attributes[:0] == nobody
+            attributesRead(s, called, named, attributes, 0, nobody, isEmpty)
+            inner = at + len(opening)
+            differs(s, at, "</", 1)
+            differs(s, at, "<![CDATA[", 1)
+            differs(s, at, "<!--", 1)
+            differs(s, at, "<!", 1)
+            differs(s, at, "<?", 1)
+            nothing: List[Node] = []
+            if isEmpty:
+                assert inside == nothing
+                assert Element(called, attributes, nothing) == n
+                assert attributesFrom(s, string.fromValid(s[at + 1:named]), named, nobody)
+                    == Ok(Tag(called, attributes, true, inner))
+                assert afterName(s, at + 1) == Ok(named) and depth > 0
+                assert inner == at + len(w)
+                assert elementAt(s, at, depth) == Ok(Nodes([n], at + len(w)))
+            else:
+                assert allWritten(inside, 0) == ""
+                allSplit(inside, 0)
+                assert body == allFrom(inside, 0)
+                stop = inner + len(body)
+                both(s, stop, slash + name, last)
+                both(s, stop, slash, name)
+                assert all(inside[k].isValid(depth - 1) for k in range(len(inside)))
+                assert noTwoTexts(inside)
+                assert size(inside) < size(n)
+                nodesRead(s, inner, depth - 1, inside, 0, nothing)
+                assert nothing + inside[0:] == inside
+                end = stop + 2 + len(name)
+                byteAt(s, end, last, 0)
+                assert afterSpaces(s, end) == end
+                assert s[stop:end] == slash + name
+                assert s[end:end + 1] == ">"
+                assert attributesFrom(s, string.fromValid(s[at + 1:named]), named, nobody)
+                    == Ok(Tag(called, attributes, false, inner))
+                assert afterName(s, at + 1) == Ok(named) and depth > 0
+                assert nodesFrom(s, inner, depth - 1, nothing) == Ok(Nodes(inside, stop))
+                assert end + 1 == at + len(w)
+                assert s[stop:end] == "</" + name
+                assert Element(called, attributes, inside) == n
+                assert elementAt(s, at, depth) == Ok(Nodes([n], at + len(w)))
+            assert s[at] == '<' and at < len(s)
+            stopped = at + len(w)
+            assert elementAt(s, at, depth) == Ok(Nodes([n], stopped))
+            assert s[at:at + 2] != "</" and s[at:at + 9] != "<![CDATA[" and s[at:at + 4] != "<!--"
+            assert s[at:at + 2] != "<!" and s[at:at + 2] != "<?"
+            made = [n]
+            stepElement(s, at, depth, done, made, stopped)
+            assert done + made == done + [n]
+        case _:
             assert false
-        head = v[i:]
-        assert here(s, at, head)
-        sameChar(s, at, v, i)
-        assert s[at] == v[i]:
-            byteAt(s, at, head, 0)
-        assert v[i] != '\r'
-        part(s, at, head, 0, z)
-        assert s[at:at + z] == v[i:i + z]
-        more = done + v[i:i + z]
-        near = v[i:i + z]
-        far = v[i + z:] + end
-        assert head == near + v[i + z:]
-        assert (near + v[i + z:]) + end == near + far
-        both(s, at, near, far)
-        plainRead(s, at + z, end, v, i + z, more)
-        assert plainFrom(s, at, end, done) == plainFrom(s, at + z, end, more)
-        assert v[i:] == v[i:i + z] + v[i + z:]
-        assert more + v[i + z:] == done + (v[i:i + z] + v[i + z:])
-
-lemma sameChar(s: bytes, at: int, v: bytes, i: int):
-    require 0 <= i < len(v) and here(s, at, v[i:]) and charAt(v, i) is Some
-    ensure charAt(s, at) == charAt(v, i)
-    c = charAt(v, i).value
-    e = bytes.encoded(c.value)
-    assert v[i:i + c.size] == e
-    part(s, at, v[i:], 0, c.size)
-    assert v[i:][0:c.size] == e
-    charEncoded(s, at, c.value)
-
-lemma commentNode(s: bytes, at: int, depth: int, text: string, done: List[Node]):
-    require Comment(text).isValid(depth) and here(s, at, written(Comment(text)))
-    ensure nodesFrom(s, at, depth, done)
-        == nodesFrom(s, at + len(written(Comment(text))), depth, done + [Comment(text)])
-    value = text.bytes
-    assert string.fromValid(value) == text
-    w = written(Comment(text))
-    open: bytes = "<!--"
-    close: bytes = "-->"
-    assert w == open + value + close
-    both(s, at, open + value, close)
-    both(s, at, open, value)
-    byteAt(s, at, open, 0)
-    byteAt(s, at, open, 1)
-    byteAt(s, at, open, 2)
-    byteAt(s, at, open, 3)
-    from = at + 4
-    both(s, from, value, close)
-    end: bytes = "--"
-    last: bytes = ">"
-    assert close == end + last
-    mid = value + end
-    assert (value + end) + last == value + close
-    both(s, from, mid, last)
-    assert value[0:] == value
-    assert endsOnce(value, end):
-        assert all(not here(value + end, k, end) for k in range(len(value))):
-            if here(value + end, k, end):
-                dashes(value, k)
-    textWalks(value, 0)
-    nothing: bytes = ""
-    plainRead(s, from, end, value, 0, nothing)
-    assert nothing + value[0:] == value
-    stop = from + len(value) + 2
-    byteAt(s, stop, last, 0)
-    assert s[stop:stop + 1] == ">"
-    differs(s, at, "</", 1)
-    differs(s, at, "<![CDATA[", 2)
-    assert s[at:at + 4] == "<!--"
-    assert stop + 1 == at + len(w)
-
-lemma dashes(value: bytes, k: int):
-    require 0 <= k < len(value) and here(value + "--", k, "--")
-    ensure (value + "-").contains("--")
-    a = value + "--"
-    b = value + "-"
-    byteAt(a, k, "--", 0)
-    byteAt(a, k, "--", 1)
-    assert b[k] == a[k]
-    assert b[k + 1] == a[k + 1]
-    x = b[k:k + 2]
-    assert x[0] == '-' and x[1] == '-'
-    assert x == "--"
-    assert b.hasAt("--", k)
-
-lemma instructionNode(s: bytes, at: int, depth: int, target: string, held: string, done: List[Node]):
-    require Instruction(target, held).isValid(depth) and here(s, at, written(Instruction(target, held)))
-    ensure nodesFrom(s, at, depth, done)
-        == nodesFrom(s, at + len(written(Instruction(target, held))), depth, done + [Instruction(target, held)])
-    name = target.bytes
-    data = held.bytes
-    assert string.fromValid(data) == held and string.fromValid(name) == target
-    w = written(Instruction(target, held))
-    open: bytes = "<?"
-    close: bytes = "?>"
-    space: bytes = " " if data != "" else ""
-    middle: bytes = space + data
-    assert middle == (" " + data if data != "" else "")
-    assert w == open + name + middle + close
-    both(s, at, open + name + middle, close)
-    both(s, at, open + name, middle)
-    both(s, at, open, name)
-    byteAt(s, at, open, 0)
-    byteAt(s, at, open, 1)
-    end = at + 2 + len(name)
-    start = end + len(space)
-    both(s, end, middle, close)
-    both(s, end, space, data)
-    if data != "":
-        byteAt(s, end, space, 0)
-    else:
-        assert middle == ""
-        byteAt(s, end, close, 0)
-    nameRead(s, at + 2, name)
-    if data != "":
-        byteAt(s, start, data, 0)
-        assert afterSpaces(s, start) == start
-        assert afterSpaces(s, end) == start
-    else:
-        byteAt(s, start, close, 0)
-        assert afterSpaces(s, end) == start
-        assert s[end:end + 2] == "?>"
-    assert data[0:] == data
-    both(s, start, data, close)
-    assert endsOnce(data, close):
-        assert all(not here(data + close, k, close) for k in range(len(data))):
-            if here(data + close, k, close):
-                closesWithin(data, k)
-    textWalks(data, 0)
-    nothing: bytes = ""
-    plainRead(s, start, close, data, 0, nothing)
-    assert nothing + data[0:] == data
-    assert s[at + 2:end] == name
-    assert s[at:at + 2] == "<?"
-    differs(s, at, "</", 1)
-    differs(s, at, "<![CDATA[", 1)
-    differs(s, at, "<!--", 1)
-    differs(s, at, "<!", 1)
-    stop = at + len(w)
-    assert start + len(data) + 2 == stop
-    assert s[at] == '<' and at < len(s)
-    assert afterName(s, at + 2) == Ok(end)
-    assert not (start == end and s[end:end + 2] != "?>")
-    assert plainFrom(s, start, "?>", "") == Ok(Read(data, stop))
-    made = Instruction(string.fromValid(s[at + 2:end]), string.fromValid(data))
-    assert made == Instruction(target, held)
-    assert s[at:at + 2] != "</" and s[at:at + 9] != "<![CDATA[" and s[at:at + 4] != "<!--"
-    assert s[at:at + 2] != "<!"
-    stepInstruction(s, at, depth, done, end, start, data, stop)
-
-lemma stepInstruction(
-    s: bytes, at: int, depth: int, done: List[Node], end: int, start: int, data: bytes, stop: int
-):
-    require 0 <= at < len(s) and s[at] == '<'
-    require s[at:at + 2] != "</" and s[at:at + 9] != "<![CDATA[" and s[at:at + 4] != "<!--"
-    require s[at:at + 2] != "<!" and s[at:at + 2] == "<?"
-    require afterName(s, at + 2) == Ok(end) and afterSpaces(s, end) == start and 0 <= start
-    require not (start == end and s[end:end + 2] != "?>")
-    require plainFrom(s, start, "?>", "") == Ok(Read(data, stop))
-    ensure nodesFrom(s, at, depth, done)
-        == nodesFrom(s, stop, depth, done + [Instruction(string.fromValid(s[at + 2:end]), string.fromValid(data))])
-
-lemma closesWithin(data: bytes, k: int):
-    require 0 <= k < len(data) and here(data + "?>", k, "?>")
-    ensure data.contains("?>")
-    a = data + "?>"
-    byteAt(a, k, "?>", 0)
-    byteAt(a, k, "?>", 1)
-    if k + 1 == len(data):
-        assert a[k + 1] == '?'
-        assert false
-    assert data[k] == a[k]
-    assert data[k + 1] == a[k + 1]
-    x = data[k:k + 2]
-    assert x[0] == '?' and x[1] == '>'
-    assert x == "?>"
-    assert data.hasAt("?>", k)
-
-lemma directiveMoves(s: bytes, at: int, w: bytes, i: int, open: int, quote: int, x: int):
-    require here(s, at, w) and 0 <= i and directiveEnd(w, i, open, quote) == Ok(x)
-    ensure directiveEnd(s, at + i, open, quote) == Ok(at + x)
-    decreases len(w) - i
-    c = charAt(w, i)
-    assert c is Some
-    charSame(s, at, w, i)
-    byteAt(s, at, w, i)
-    next = i + c.value.size
-    b = w[i]
-    if quote != 0:
-        directiveMoves(s, at, w, next, open, 0 if b == quote else quote, x)
-    elif b == '>' and open <= 0:
-        assert x == i
-    elif b == '"' or b == '\'':
-        directiveMoves(s, at, w, next, open, b, x)
-    else:
-        directiveMoves(s, at, w, next, open + (1 if b == '<' else -1 if b == '>' else 0), 0, x)
-
-lemma directiveNode(s: bytes, at: int, depth: int, inside: string, done: List[Node]):
-    require Directive(inside).isValid(depth) and here(s, at, written(Directive(inside)))
-    ensure nodesFrom(s, at, depth, done)
-        == nodesFrom(s, at + len(written(Directive(inside))), depth, done + [Directive(inside)])
-    text = inside.bytes
-    assert string.fromValid(text) == inside
-    w = written(Directive(inside))
-    open: bytes = "<!"
-    close: bytes = ">"
-    assert w == open + text + close
-    both(s, at, open + text, close)
-    both(s, at, open, text)
-    byteAt(s, at, open, 0)
-    byteAt(s, at, open, 1)
-    from = at + 2
-    inner = text + close
-    assert (open + text) + close == open + inner
-    both(s, at, open, inner)
-    n = len(text)
-    directiveMoves(s, from, inner, 0, 0, 0, n)
-    both(s, from, text, close)
-    byteAt(s, from + n, close, 0)
-    assert s[from:from + n] == text
-    assert s[at:at + 2] == "<!"
-    differs(s, at, "</", 1)
-    mark: bytes = "[CDATA["
-    comment: bytes = "<!--"
-    cdata: bytes = "<![CDATA["
-    if s[at:at + 4] == comment:
-        assert len(s[at:at + 4]) == 4
-        assert here(s, at, comment)
-        byteAt(s, at, comment, 2)
-        byteAt(s, at, comment, 3)
-        if n >= 2:
-            byteAt(s, from, text, 0)
-            byteAt(s, from, text, 1)
-            t = text[:2]
-            assert t[0] == '-' and t[1] == '-'
-            assert t == "--"
-        elif n == 1:
-            assert s[at + 3] == '>'
-        assert false
-    if s[at:at + 9] == cdata:
-        assert len(s[at:at + 9]) == 9
-        assert here(s, at, cdata)
-        if n >= 7:
-            t = text[:7]
-            assert all(t[k] == mark[k] for k in range(7)):
-                byteAt(s, from, text, k)
-                byteAt(s, at, cdata, k + 2)
-                assert cdata[k + 2] == mark[k]
-            assert t == mark
-        else:
-            byteAt(s, at, cdata, n + 2)
-            assert cdata[n + 2] == mark[n]
-        assert false
-    assert from + n + 1 == at + len(w)
-
-# Elements
-
-lemma differs(s: bytes, at: int, w: bytes, k: int):
-    require 0 <= at <= len(s) and 0 <= k < len(w) and (at + k >= len(s) or s[at + k] != w[k])
-    ensure s[at:at + len(w)] != w
-    if s[at:at + len(w)] == w:
-        assert len(s[at:at + len(w)]) == len(w)
-        assert here(s, at, w)
-        byteAt(s, at, w, k)
-        assert false
-
-fn attributeWritten(a: Attribute) -> bytes:
-    return " " + a.name.bytes + "=\"" + escapedInQuotes(a.value, len(a.value.bytes)) + "\""
 
 # The same as attributesWritten, from the front.
 fn attributesAhead(attributes: List[Attribute], i: int) -> bytes:
@@ -482,17 +231,36 @@ lemma attributesSplit(attributes: List[Attribute], i: int):
 
 fn soundAttributes(attributes: List[Attribute]) -> bool:
     return all(isName(a.name) and isText(a.value) for a in attributes)
-        and all(all(attributes[i].name != attributes[k].name for k in range(i)) for i in range(len(attributes)))
+        and all(
+            all(attributes[i].name != attributes[k].name for k in range(i))
+            for i in range(len(attributes))
+        )
+
+fn attributeWritten(a: Attribute) -> bytes:
+    return " " + a.name.bytes + "=\"" + escapedInQuotes(a.value, len(a.value.bytes)) + "\""
 
 # The attributes of a tag and what closes it.
 lemma attributesRead(
-    s: bytes, name: string, at: int, attributes: List[Attribute], i: int, done: List[Attribute], isEmpty: bool
+    s: bytes,
+    name: string,
+    at: int,
+    attributes: List[Attribute],
+    i: int,
+    done: List[Attribute],
+    isEmpty: bool
 ):
     require 0 <= i <= len(attributes) and soundAttributes(attributes) and done == attributes[:i]
     require here(s, at, attributesAhead(attributes, i))
     require here(s, at + len(attributesAhead(attributes, i)), "/>" if isEmpty else ">")
     ensure attributesFrom(s, name, at, done)
-        == Ok(Tag(name, attributes, isEmpty, at + len(attributesAhead(attributes, i)) + (2 if isEmpty else 1)))
+        == Ok(
+            Tag(
+                name,
+                attributes,
+                isEmpty,
+                at + len(attributesAhead(attributes, i)) + (2 if isEmpty else 1)
+            )
+        )
     decreases len(attributes) - i
     mark: bytes = "/>" if isEmpty else ">"
     if i == len(attributes):
@@ -582,97 +350,367 @@ lemma stepElement(s: bytes, at: int, depth: int, done: List[Node], made: List[No
     require elementAt(s, at, depth) == Ok(Nodes(made, stop))
     ensure nodesFrom(s, at, depth, done) == nodesFrom(s, stop, depth, done + made)
 
-lemma elementRead(s: bytes, at: int, depth: int, n: Node, done: List[Node]):
-    require n is Element and n.isValid(depth) and here(s, at, written(n))
-    ensure nodesFrom(s, at, depth, done) == nodesFrom(s, at + len(written(n)), depth, done + [n])
-    decreases size(n), 0
-    match n:
-        case Element(called, attributes, inside):
-            name = called.bytes
-            w = written(n)
-            angle: bytes = "<"
-            ahead = attributesAhead(attributes, 0)
-            assert attributesWritten(attributes, 0) == ""
-            attributesSplit(attributes, 0)
-            assert attributesWritten(attributes, len(attributes)) == ahead
-            start = angle + name + ahead
-            isEmpty = len(inside) == 0
-            mark: bytes = "/>" if isEmpty else ">"
-            opening = start + mark
-            slash: bytes = "</"
-            last: bytes = ">"
-            assert isName(name) and soundAttributes(attributes)
-            nameStarts(name)
-            body: bytes = "" if isEmpty else allWritten(inside, len(inside))
-            closing: bytes = "" if isEmpty else slash + name + last
-            assert w == opening + body + closing
-            both(s, at, opening + body, closing)
-            both(s, at, opening, body)
-            both(s, at, start, mark)
-            both(s, at, angle + name, ahead)
-            both(s, at, angle, name)
-            byteAt(s, at, angle, 0)
-            byteAt(s, at + 1, name, 0)
-            named = at + 1 + len(name)
-            if len(attributes) > 0:
-                first = attributeWritten(attributes[0])
-                assert ahead == first + attributesAhead(attributes, 1)
-                assert len(first) > 0 and first[0] == ' '
-                byteAt(s, named, ahead, 0)
-            else:
-                assert ahead == ""
-                byteAt(s, named, mark, 0)
-            nameRead(s, at + 1, name)
-            assert s[at + 1:named] == name
-            assert string.fromValid(s[at + 1:named]) == called
-            nobody: List[Attribute] = []
-            assert attributes[:0] == nobody
-            attributesRead(s, called, named, attributes, 0, nobody, isEmpty)
-            inner = at + len(opening)
-            differs(s, at, "</", 1)
-            differs(s, at, "<![CDATA[", 1)
-            differs(s, at, "<!--", 1)
-            differs(s, at, "<!", 1)
-            differs(s, at, "<?", 1)
-            nothing: List[Node] = []
-            if isEmpty:
-                assert inside == nothing
-                assert Element(called, attributes, nothing) == n
-                assert attributesFrom(s, string.fromValid(s[at + 1:named]), named, nobody) == Ok(Tag(called, attributes, true, inner))
-                assert afterName(s, at + 1) == Ok(named) and depth > 0
-                assert inner == at + len(w)
-                assert elementAt(s, at, depth) == Ok(Nodes([n], at + len(w)))
-            else:
-                assert allWritten(inside, 0) == ""
-                allSplit(inside, 0)
-                assert body == allFrom(inside, 0)
-                stop = inner + len(body)
-                both(s, stop, slash + name, last)
-                both(s, stop, slash, name)
-                assert all(inside[k].isValid(depth - 1) for k in range(len(inside)))
-                assert noTwoTexts(inside)
-                assert size(inside) < size(n)
-                nodesRead(s, inner, depth - 1, inside, 0, nothing)
-                assert nothing + inside[0:] == inside
-                end = stop + 2 + len(name)
-                byteAt(s, end, last, 0)
-                assert afterSpaces(s, end) == end
-                assert s[stop:end] == slash + name
-                assert s[end:end + 1] == ">"
-                assert attributesFrom(s, string.fromValid(s[at + 1:named]), named, nobody) == Ok(Tag(called, attributes, false, inner))
-                assert afterName(s, at + 1) == Ok(named) and depth > 0
-                assert nodesFrom(s, inner, depth - 1, nothing) == Ok(Nodes(inside, stop))
-                assert end + 1 == at + len(w)
-                assert s[stop:end] == "</" + name
-                assert Element(called, attributes, inside) == n
-                assert elementAt(s, at, depth) == Ok(Nodes([n], at + len(w)))
-            assert s[at] == '<' and at < len(s)
-            stopped = at + len(w)
-            assert elementAt(s, at, depth) == Ok(Nodes([n], stopped))
-            assert s[at:at + 2] != "</" and s[at:at + 9] != "<![CDATA[" and s[at:at + 4] != "<!--"
-            assert s[at:at + 2] != "<!" and s[at:at + 2] != "<?"
-            made = [n]
-            stepElement(s, at, depth, done, made, stopped)
-            assert done + made == done + [n]
-        case _:
+# Text
+
+lemma textNode(s: bytes, at: int, depth: int, text: string, done: List[Node]):
+    require text != "" and isText(text) and here(s, at, written(Text(text)))
+    require len(done) == 0 or not (done[len(done) - 1] is Text)
+    require at + len(written(Text(text))) == len(s) or s[at + len(written(Text(text)))] == '<'
+    ensure nodesFrom(s, at, depth, done)
+        == nodesFrom(s, at + len(written(Text(text))), depth, done + [Text(text)])
+    value = text.bytes
+    assert string.fromValid(value) == text
+    w = written(Text(text))
+    assert w == escaped(value, len(value))
+    outWhole(false, value)
+    assert w == outFrom(false, value, 0)
+    assert value[0:] == value
+    textWalks(value, 0)
+    nothing: bytes = ""
+    assert nothing + value[0:] == value
+    textRead(s, at, value, 0, nothing)
+    assert outFrom(false, value, 0) == outOf(false, value[0]) + outFrom(false, value, 1)
+    assert len(w) > 0
+    byteAt(s, at, w, 0)
+    outClean(false, value, 0, 0)
+    assert s[at] != '<'
+    if s[at:at + 2] == "</":
+        assert here(s, at, "</")
+        byteAt(s, at, "</", 0)
+        assert false
+    assert withText(done, text) == done + [Text(text)]
+
+lemma commentNode(s: bytes, at: int, depth: int, text: string, done: List[Node]):
+    require Comment(text).isValid(depth) and here(s, at, written(Comment(text)))
+    ensure nodesFrom(s, at, depth, done)
+        == nodesFrom(s, at + len(written(Comment(text))), depth, done + [Comment(text)])
+    value = text.bytes
+    assert string.fromValid(value) == text
+    w = written(Comment(text))
+    open: bytes = "<!--"
+    close: bytes = "-->"
+    assert w == open + value + close
+    both(s, at, open + value, close)
+    both(s, at, open, value)
+    byteAt(s, at, open, 0)
+    byteAt(s, at, open, 1)
+    byteAt(s, at, open, 2)
+    byteAt(s, at, open, 3)
+    from = at + 4
+    both(s, from, value, close)
+    end: bytes = "--"
+    last: bytes = ">"
+    assert close == end + last
+    mid = value + end
+    assert (value + end) + last == value + close
+    both(s, from, mid, last)
+    assert value[0:] == value
+    assert endsOnce(value, end):
+        assert all(not here(value + end, k, end) for k in range(len(value))):
+            if here(value + end, k, end):
+                dashes(value, k)
+    textWalks(value, 0)
+    nothing: bytes = ""
+    plainRead(s, from, end, value, 0, nothing)
+    assert nothing + value[0:] == value
+    stop = from + len(value) + 2
+    byteAt(s, stop, last, 0)
+    assert s[stop:stop + 1] == ">"
+    differs(s, at, "</", 1)
+    differs(s, at, "<![CDATA[", 2)
+    assert s[at:at + 4] == "<!--"
+    assert stop + 1 == at + len(w)
+
+# Comments, instructions and directives
+
+# Whether end stands nowhere within v before the end of it.
+fn endsOnce(v: bytes, end: bytes) -> bool:
+    return all(not here(v + end, k, end) for k in range(len(v)))
+
+lemma dashes(value: bytes, k: int):
+    require 0 <= k < len(value) and here(value + "--", k, "--")
+    ensure (value + "-").contains("--")
+    a = value + "--"
+    b = value + "-"
+    byteAt(a, k, "--", 0)
+    byteAt(a, k, "--", 1)
+    assert b[k] == a[k]
+    assert b[k + 1] == a[k + 1]
+    x = b[k:k + 2]
+    assert x[0] == '-' and x[1] == '-'
+    assert x == "--"
+    assert b.hasAt("--", k)
+
+lemma plainRead(s: bytes, at: int, end: bytes, v: bytes, i: int, done: bytes):
+    require 0 < len(end)
+        and 0 <= i <= len(v)
+        and isTextFrom(v, i)
+        and not ('\r' in v)
+        and endsOnce(v, end)
+    require here(s, at, v[i:] + end)
+    ensure plainFrom(s, at, end, done) == Ok(Read(done + v[i:], at + len(v) - i + len(end)))
+    decreases len(v) - i
+    both(s, at, v[i:], end)
+    if i == len(v):
+        assert v[i:] == ""
+        assert done + v[i:] == done
+    else:
+        c = charAt(v, i)
+        assert c is Some
+        z = c.value.size
+        whole = v + end
+        tail = v[i:] + end
+        assert whole[i:] == tail
+        if s[at:at + len(end)] == end:
+            assert here(s, at, end)
+            assert here(whole, i, end):
+                x = whole[i:i + len(end)]
+                assert all(x[k] == end[k] for k in range(len(end))):
+                    byteAt(s, at, tail, k)
+                    byteAt(s, at, end, k)
+                    assert tail[k] == whole[i + k]
+                assert x == end
             assert false
+        head = v[i:]
+        assert here(s, at, head)
+        sameChar(s, at, v, i)
+        assert s[at] == v[i]:
+            byteAt(s, at, head, 0)
+        assert v[i] != '\r'
+        part(s, at, head, 0, z)
+        assert s[at:at + z] == v[i:i + z]
+        more = done + v[i:i + z]
+        near = v[i:i + z]
+        far = v[i + z:] + end
+        assert head == near + v[i + z:]
+        assert (near + v[i + z:]) + end == near + far
+        both(s, at, near, far)
+        plainRead(s, at + z, end, v, i + z, more)
+        assert plainFrom(s, at, end, done) == plainFrom(s, at + z, end, more)
+        assert v[i:] == v[i:i + z] + v[i + z:]
+        assert more + v[i + z:] == done + (v[i:i + z] + v[i + z:])
+
+lemma sameChar(s: bytes, at: int, v: bytes, i: int):
+    require 0 <= i < len(v) and here(s, at, v[i:]) and charAt(v, i) is Some
+    ensure charAt(s, at) == charAt(v, i)
+    c = charAt(v, i).value
+    e = bytes.encoded(c.value)
+    assert v[i:i + c.size] == e
+    part(s, at, v[i:], 0, c.size)
+    assert v[i:][0:c.size] == e
+    charEncoded(s, at, c.value)
+
+lemma instructionNode(
+    s: bytes, at: int, depth: int, target: string, held: string, done: List[Node]
+):
+    require Instruction(target, held).isValid(depth)
+        and here(s, at, written(Instruction(target, held)))
+    ensure nodesFrom(s, at, depth, done)
+        == nodesFrom(
+            s,
+            at + len(written(Instruction(target, held))),
+            depth,
+            done + [Instruction(target, held)]
+        )
+    name = target.bytes
+    data = held.bytes
+    assert string.fromValid(data) == held and string.fromValid(name) == target
+    w = written(Instruction(target, held))
+    open: bytes = "<?"
+    close: bytes = "?>"
+    space: bytes = " " if data != "" else ""
+    middle: bytes = space + data
+    assert middle == (" " + data if data != "" else "")
+    assert w == open + name + middle + close
+    both(s, at, open + name + middle, close)
+    both(s, at, open + name, middle)
+    both(s, at, open, name)
+    byteAt(s, at, open, 0)
+    byteAt(s, at, open, 1)
+    end = at + 2 + len(name)
+    start = end + len(space)
+    both(s, end, middle, close)
+    both(s, end, space, data)
+    if data != "":
+        byteAt(s, end, space, 0)
+    else:
+        assert middle == ""
+        byteAt(s, end, close, 0)
+    nameRead(s, at + 2, name)
+    if data != "":
+        byteAt(s, start, data, 0)
+        assert afterSpaces(s, start) == start
+        assert afterSpaces(s, end) == start
+    else:
+        byteAt(s, start, close, 0)
+        assert afterSpaces(s, end) == start
+        assert s[end:end + 2] == "?>"
+    assert data[0:] == data
+    both(s, start, data, close)
+    assert endsOnce(data, close):
+        assert all(not here(data + close, k, close) for k in range(len(data))):
+            if here(data + close, k, close):
+                closesWithin(data, k)
+    textWalks(data, 0)
+    nothing: bytes = ""
+    plainRead(s, start, close, data, 0, nothing)
+    assert nothing + data[0:] == data
+    assert s[at + 2:end] == name
+    assert s[at:at + 2] == "<?"
+    differs(s, at, "</", 1)
+    differs(s, at, "<![CDATA[", 1)
+    differs(s, at, "<!--", 1)
+    differs(s, at, "<!", 1)
+    stop = at + len(w)
+    assert start + len(data) + 2 == stop
+    assert s[at] == '<' and at < len(s)
+    assert afterName(s, at + 2) == Ok(end)
+    assert not (start == end and s[end:end + 2] != "?>")
+    assert plainFrom(s, start, "?>", "") == Ok(Read(data, stop))
+    made = Instruction(string.fromValid(s[at + 2:end]), string.fromValid(data))
+    assert made == Instruction(target, held)
+    assert s[at:at + 2] != "</" and s[at:at + 9] != "<![CDATA[" and s[at:at + 4] != "<!--"
+    assert s[at:at + 2] != "<!"
+    stepInstruction(s, at, depth, done, end, start, data, stop)
+
+lemma closesWithin(data: bytes, k: int):
+    require 0 <= k < len(data) and here(data + "?>", k, "?>")
+    ensure data.contains("?>")
+    a = data + "?>"
+    byteAt(a, k, "?>", 0)
+    byteAt(a, k, "?>", 1)
+    if k + 1 == len(data):
+        assert a[k + 1] == '?'
+        assert false
+    assert data[k] == a[k]
+    assert data[k + 1] == a[k + 1]
+    x = data[k:k + 2]
+    assert x[0] == '?' and x[1] == '>'
+    assert x == "?>"
+    assert data.hasAt("?>", k)
+
+lemma stepInstruction(
+    s: bytes, at: int, depth: int, done: List[Node], end: int, start: int, data: bytes, stop: int
+):
+    require 0 <= at < len(s) and s[at] == '<'
+    require s[at:at + 2] != "</" and s[at:at + 9] != "<![CDATA[" and s[at:at + 4] != "<!--"
+    require s[at:at + 2] != "<!" and s[at:at + 2] == "<?"
+    require afterName(s, at + 2) == Ok(end) and afterSpaces(s, end) == start and 0 <= start
+    require not (start == end and s[end:end + 2] != "?>")
+    require plainFrom(s, start, "?>", "") == Ok(Read(data, stop))
+    ensure nodesFrom(s, at, depth, done)
+        == nodesFrom(
+            s,
+            stop,
+            depth,
+            done + [Instruction(string.fromValid(s[at + 2:end]), string.fromValid(data))]
+        )
+
+lemma directiveNode(s: bytes, at: int, depth: int, inside: string, done: List[Node]):
+    require Directive(inside).isValid(depth) and here(s, at, written(Directive(inside)))
+    ensure nodesFrom(s, at, depth, done)
+        == nodesFrom(s, at + len(written(Directive(inside))), depth, done + [Directive(inside)])
+    text = inside.bytes
+    assert string.fromValid(text) == inside
+    w = written(Directive(inside))
+    open: bytes = "<!"
+    close: bytes = ">"
+    assert w == open + text + close
+    both(s, at, open + text, close)
+    both(s, at, open, text)
+    byteAt(s, at, open, 0)
+    byteAt(s, at, open, 1)
+    from = at + 2
+    inner = text + close
+    assert (open + text) + close == open + inner
+    both(s, at, open, inner)
+    n = len(text)
+    directiveMoves(s, from, inner, 0, 0, 0, n)
+    both(s, from, text, close)
+    byteAt(s, from + n, close, 0)
+    assert s[from:from + n] == text
+    assert s[at:at + 2] == "<!"
+    differs(s, at, "</", 1)
+    mark: bytes = "[CDATA["
+    comment: bytes = "<!--"
+    cdata: bytes = "<![CDATA["
+    if s[at:at + 4] == comment:
+        assert len(s[at:at + 4]) == 4
+        assert here(s, at, comment)
+        byteAt(s, at, comment, 2)
+        byteAt(s, at, comment, 3)
+        if n >= 2:
+            byteAt(s, from, text, 0)
+            byteAt(s, from, text, 1)
+            t = text[:2]
+            assert t[0] == '-' and t[1] == '-'
+            assert t == "--"
+        elif n == 1:
+            assert s[at + 3] == '>'
+        assert false
+    if s[at:at + 9] == cdata:
+        assert len(s[at:at + 9]) == 9
+        assert here(s, at, cdata)
+        if n >= 7:
+            t = text[:7]
+            assert all(t[k] == mark[k] for k in range(7)):
+                byteAt(s, from, text, k)
+                byteAt(s, at, cdata, k + 2)
+                assert cdata[k + 2] == mark[k]
+            assert t == mark
+        else:
+            byteAt(s, at, cdata, n + 2)
+            assert cdata[n + 2] == mark[n]
+        assert false
+    assert from + n + 1 == at + len(w)
+
+lemma directiveMoves(s: bytes, at: int, w: bytes, i: int, open: int, quote: int, x: int):
+    require here(s, at, w) and 0 <= i and directiveEnd(w, i, open, quote) == Ok(x)
+    ensure directiveEnd(s, at + i, open, quote) == Ok(at + x)
+    decreases len(w) - i
+    c = charAt(w, i)
+    assert c is Some
+    charSame(s, at, w, i)
+    byteAt(s, at, w, i)
+    next = i + c.value.size
+    b = w[i]
+    if quote != 0:
+        directiveMoves(s, at, w, next, open, 0 if b == quote else quote, x)
+    elif b == '>' and open <= 0:
+        assert x == i
+    elif b == '"' or b == '\'':
+        directiveMoves(s, at, w, next, open, b, x)
+    else:
+        directiveMoves(s, at, w, next, open + (1 if b == '<' else -1 if b == '>' else 0), 0, x)
+
+lemma startsAngle(n: Node):
+    require not (n is Text)
+    ensure len(written(n)) > 1 and written(n)[0] == '<'
+    match n:
+        case Element(_, _, _):
+            assert false or len(written(n)) > 1
+        case Text(_):
+            assert false
+        case Comment(_):
+            pass
+        case Instruction(_, _):
+            pass
+        case Directive(_):
+            pass
+
+# Elements
+
+lemma differs(s: bytes, at: int, w: bytes, k: int):
+    require 0 <= at <= len(s) and 0 <= k < len(w) and (at + k >= len(s) or s[at + k] != w[k])
+    ensure s[at:at + len(w)] != w
+    if s[at:at + len(w)] == w:
+        assert len(s[at:at + len(w)]) == len(w)
+        assert here(s, at, w)
+        byteAt(s, at, w, k)
+        assert false
+
+lemma noneBlank(nodes: List[Node], n: int):
+    require 0 <= n <= len(nodes) and all(not (nodes[k] is Text) for k in range(len(nodes)))
+    ensure [x for x in nodes[:n] if not isBlank(x)] == nodes[:n]
+    decreases n
+    pass

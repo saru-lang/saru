@@ -12,81 +12,6 @@ pub impl Change:
     pub part: view bytes
     pub new: view bytes
 
-# The parts of s are views, so nothing is copied.
-pub impl split(s: bytes, by: bytes) -> List[view bytes] from s:
-    if len(by) == 1:
-        proof:
-            splitByOne(s, by)
-        return splitAtByte(s, by[0])
-    return splitAtMost(s, by, len(s) + 1)
-
-fn splitAtByte(s: bytes, by: u8) -> List[view bytes]:
-    ensure result == splitFirst(s, by, len(s))
-    mut parts = 1
-    for i, c in s:
-        invariant 1 <= parts <= i + 1
-        if c == by:
-            parts += 1
-    mut out: List[view bytes] = []
-    out.reserve(parts)
-    mut from = 0
-    for i in range(len(s)):
-        invariant 0 <= from <= i
-        invariant out + [s[from:i]] == splitFirst(s, by, i)
-        if s[i] == by:
-            out.push(s[from:i])
-            from = i + 1
-    out.push(s[from:])
-    return out
-
-pub impl partEnd(s: bytes, by: u8) -> int:
-    mut i = 0
-    while i < len(s) and s[i] != by:
-        invariant 0 <= i <= len(s) and all(s[k] != by for k in range(i))
-        decreases len(s) - i
-        i += 1
-    proof:
-        splitAt(s, by, i)
-    return i
-
-proof splitAt(s: bytes, by: int, end: int):
-    if end == len(s):
-        onePart(s, by, end)
-    else:
-        partsAfter(s, by, end, len(s))
-
-lemma onePart(s: bytes, by: int, n: int):
-    require 0 <= n <= len(s) and all(s[k] != by for k in range(n))
-    ensure splitFirst(s, by, n) == [s[:n]]
-    decreases n
-    pass
-
-proof somePart(s: bytes, by: int, n: int):
-    decreases n
-    pass
-
-lemma partsAfter(s: bytes, by: int, end: int, n: int):
-    require 0 <= end < n <= len(s) and all(s[k] != by for k in range(end)) and s[end] == by
-    ensure splitFirst(s, by, n) == [s[:end]] + splitFirst(s[end + 1:], by, n - end - 1)
-    decreases n
-    if n == end + 1:
-        onePart(s, by, end)
-    else:
-        partsAfter(s, by, end, n - 1)
-        somePart(s[end + 1:], by, n - end - 2)
-
-proof partGoesOn(s: bytes, by: int, n: int):
-    partSoFar(s, by, n, len(s))
-
-lemma partSoFar(s: bytes, by: int, n: int, m: int):
-    require 0 <= n < m <= len(s) and all(s[k] != by for k in range(n + 1))
-    ensure len(splitFirst(s, by, m)) >= 1 and len(splitFirst(s, by, m)[0]) > n and splitFirst(s, by, m)[0][n] == s[n]
-    decreases m
-    if m == n + 1:
-        onePart(s, by, m)
-    else:
-        partSoFar(s, by, n, m - 1)
-
 pub impl isSpace(c: int) -> bool
 
 proof whiteSpaceIsAscii(c: int):
@@ -130,6 +55,9 @@ pub impl isSameIgnoringAsciiCase(a: bytes, b: bytes) -> bool:
             return false
     return true
 
+pub impl startsWith(s: bytes, part: bytes) -> bool:
+    return at(s, part, 0)
+
 fn at(s: bytes, part: bytes, i: int) -> bool:
     ensure result == hasAt(s, part, i)
     if i < 0:
@@ -142,32 +70,19 @@ fn at(s: bytes, part: bytes, i: int) -> bool:
             return false
     return true
 
-pub impl startsWith(s: bytes, part: bytes) -> bool:
-    return at(s, part, 0)
-
 pub impl endsWith(s: bytes, part: bytes) -> bool:
     return at(s, part, len(s) - len(part))
 
-lemma findFromFirst(s: bytes, part: bytes, i: int):
-    require 0 <= i <= len(s)
-    ensure findFrom(s, part, i) is None or i <= findFrom(s, part, i).value and findFrom(s, part, i).value <= len(s) and hasAt(s, part, findFrom(s, part, i).value)
-    ensure findFrom(s, part, i) is None or all(not hasAt(s, part, k) for k in range(i, findFrom(s, part, i).value))
-    ensure findFrom(s, part, i) is Some or all(not hasAt(s, part, k) for k in range(i, len(s) + 1))
-    decreases len(s) - i
-    pass
-
-proof findIsFirst(s: bytes, part: bytes):
-    findFromFirst(s, part, 0)
-    assert find(s, part) == findFrom(s, part, 0)
+pub impl contains(s: bytes, part: bytes) -> bool:
     if find(s, part) is None:
-        assert all(not hasAt(s, part, k) for k in range(len(s) + 1))
+        proof:
+            findIsFirst(s, part)
         assert not contains(s, part)
-    else:
-        assert all(not hasAt(s, part, k) for k in range(find(s, part).value))
-
-proof findAt(s: bytes, part: bytes):
-    findFromFirst(s, part, 0)
-    assert find(s, part) == findFrom(s, part, 0)
+        return false
+    proof:
+        findMatch(s, part)
+    assert contains(s, part)
+    return true
 
 lemma findMatch(s: bytes, part: bytes):
     ensure find(s, part) is None or contains(s, part)
@@ -177,6 +92,18 @@ lemma findMatch(s: bytes, part: bytes):
         assert hasAt(s, part, find(s, part).value)
         assert 0 <= find(s, part).value <= len(s)
         assert contains(s, part)
+
+lemma findFromFirst(s: bytes, part: bytes, i: int):
+    require 0 <= i <= len(s)
+    ensure findFrom(s, part, i) is None
+        or i <= findFrom(s, part, i).value
+            and findFrom(s, part, i).value <= len(s)
+            and hasAt(s, part, findFrom(s, part, i).value)
+    ensure findFrom(s, part, i) is None
+        or all(not hasAt(s, part, k) for k in range(i, findFrom(s, part, i).value))
+    ensure findFrom(s, part, i) is Some or all(not hasAt(s, part, k) for k in range(i, len(s) + 1))
+    decreases len(s) - i
+    pass
 
 pub impl find(s: bytes, part: bytes) -> Option[int]:
     if len(part) == 0:
@@ -239,14 +166,18 @@ pub impl find(s: bytes, part: bytes) -> Option[int]:
         assert findFrom(s, part, where) == findFrom(s, part, where + 1)
     return seek(s, part, where + 1)
 
-lemma byteBefore(s: bytes, c: int, i: int, at: int):
-    require 0 <= i <= at <= len(s) and s[i:].index(c) == Some(at - i)
-    ensure all(s[k] != c for k in range(i, at)) and s[at] == c
-    rest = s[i:]
-    List.indexIsFirst(rest, c)
-    assert rest[at - i] == s[at]
-    assert all(s[k] != c for k in range(i, at)):
-        assert rest[k - i] == s[k]
+proof findIsFirst(s: bytes, part: bytes):
+    findFromFirst(s, part, 0)
+    assert find(s, part) == findFrom(s, part, 0)
+    if find(s, part) is None:
+        assert all(not hasAt(s, part, k) for k in range(len(s) + 1))
+        assert not contains(s, part)
+    else:
+        assert all(not hasAt(s, part, k) for k in range(find(s, part).value))
+
+proof findAt(s: bytes, part: bytes):
+    findFromFirst(s, part, 0)
+    assert find(s, part) == findFrom(s, part, 0)
 
 lemma byteAbsent(s: bytes, c: int, i: int):
     require 0 <= i <= len(s) and s[i:].index(c) is None
@@ -256,12 +187,29 @@ lemma byteAbsent(s: bytes, c: int, i: int):
     assert all(s[k] != c for k in range(i, len(s))):
         assert rest[k - i] == s[k] and rest[k - i] in rest
 
-lemma findSkips(s: bytes, part: bytes, i: int, at: int):
-    require 0 <= i <= at <= len(s) and len(part) > 0 and at + len(part) <= len(s)
-    require all(not hasAt(s, part, k) for k in range(i, at))
-    ensure findFrom(s, part, i) == findFrom(s, part, at)
-    decreases at - i
-    pass
+lemma atFirst(s: bytes, part: bytes, i: int):
+    require 0 <= i < len(s) and len(part) > 0 and hasAt(s, part, i)
+    ensure part[0] == s[i]
+    assert s[i:i + len(part)][0] == s[i]
+
+lemma noMatchFrom(s: bytes, part: bytes, j: int):
+    require 0 <= j <= len(s) and len(part) > 0
+    require all(not hasAt(s, part, k) for k in range(j, len(s) + 1))
+    ensure findFrom(s, part, j) is None
+    findFromFirst(s, part, j)
+    if findFrom(s, part, j) is Some:
+        assert hasAt(s, part, findFrom(s, part, j).value)
+        assert false
+    assert findFrom(s, part, j) is None
+
+lemma byteBefore(s: bytes, c: int, i: int, at: int):
+    require 0 <= i <= at <= len(s) and s[i:].index(c) == Some(at - i)
+    ensure all(s[k] != c for k in range(i, at)) and s[at] == c
+    rest = s[i:]
+    List.indexIsFirst(rest, c)
+    assert rest[at - i] == s[at]
+    assert all(s[k] != c for k in range(i, at)):
+        assert rest[k - i] == s[k]
 
 lemma firstAt(s: bytes, part: bytes, j: int, at: int):
     require 0 <= j <= at <= len(s) and len(part) > 0
@@ -286,15 +234,12 @@ lemma firstAt(s: bytes, part: bytes, j: int, at: int):
     assert r == at
     assert findFrom(s, part, j) == Some(at)
 
-lemma noMatchFrom(s: bytes, part: bytes, j: int):
-    require 0 <= j <= len(s) and len(part) > 0
-    require all(not hasAt(s, part, k) for k in range(j, len(s) + 1))
-    ensure findFrom(s, part, j) is None
-    findFromFirst(s, part, j)
-    if findFrom(s, part, j) is Some:
-        assert hasAt(s, part, findFrom(s, part, j).value)
-        assert false
-    assert findFrom(s, part, j) is None
+lemma findSkips(s: bytes, part: bytes, i: int, at: int):
+    require 0 <= i <= at <= len(s) and len(part) > 0 and at + len(part) <= len(s)
+    require all(not hasAt(s, part, k) for k in range(i, at))
+    ensure findFrom(s, part, i) == findFrom(s, part, at)
+    decreases at - i
+    pass
 
 # The first place from i on where part begins. A loop that the compiler runs on
 # many bytes at once passes over the places where the first or the last byte of
@@ -397,12 +342,63 @@ fn common(s: bytes, part: bytes, j: int) -> k: int:
             assert window == part
     return k
 
-# A sum of the bytes of t, each with a weight of its place.
-fn sumOf(t: bytes) -> int:
-    decreases len(t)
-    if len(t) == 0:
-        return 0
-    return (sumOf(t[:len(t) - 1]) * radix + t[len(t) - 1]) % modulus
+# The same as seek, with a sum that rolls over the text. Places whose sum is not
+# that of part are not compared.
+fn rolled(s: bytes, part: bytes, i: int) -> r: Option[int]:
+    require 0 <= i <= len(s) and len(part) > 0
+    ensure r == findFrom(s, part, i)
+    m = len(part)
+    if m > len(s) - i:
+        assert findFrom(s, part, i) is None
+        return None
+    want = summed(part)
+    w = weighed(m)
+    mut h = summed(s[i:i + m])
+    mut j = i
+    while true:
+        invariant i <= j <= len(s) - m
+        invariant findFrom(s, part, j) == findFrom(s, part, i)
+        invariant h == sumOf(s[j:j + m]) and 0 <= h < modulus
+        decreases len(s) - j
+        if h == want:
+            if s[j:j + m] == part:
+                assert hasAt(s, part, j)
+                assert findFrom(s, part, j) == Some(j)
+                return Some(j)
+        assert not hasAt(s, part, j)
+        assert findFrom(s, part, j) == findFrom(s, part, j + 1)
+        if j >= len(s) - m:
+            assert findFrom(s, part, j + 1) is None
+            return None
+        h = roll(s, j, m, h, w)
+        j += 1
+
+fn summed(t: bytes) -> h: int:
+    ensure h == sumOf(t) and 0 <= h < modulus
+    mut h = 0
+    for k, x in t:
+        invariant h == sumOf(t[:k]) and 0 <= h < modulus
+        proof:
+            sumLast(t[:k], t[k])
+            assert t[:k + 1] == t[:k] + [t[k]]
+        h = (h * radix + x) % modulus
+    assert t[:len(t)] == t
+    return h
+
+lemma sumLast(t: bytes, d: int):
+    ensure sumOf(t + [d]) == (sumOf(t) * radix + d) % modulus
+    u = t + [d]
+    assert u[:len(u) - 1] == t
+    assert u[len(u) - 1] == d
+
+fn weighed(m: int) -> w: int:
+    require 0 <= m
+    ensure w == weight(m) and 0 <= w < modulus
+    mut w = 1
+    for k in range(m):
+        invariant w == weight(k) and 0 <= w < modulus
+        w = w * radix % modulus
+    return w
 
 # The weight of the byte that k others follow.
 fn weight(k: int) -> int:
@@ -411,42 +407,56 @@ fn weight(k: int) -> int:
         return 1
     return weight(k - 1) * radix % modulus
 
-lemma sumRange(t: bytes):
-    ensure 0 <= sumOf(t) < modulus
-    pass
+# A sum of the bytes of t, each with a weight of its place.
+fn sumOf(t: bytes) -> int:
+    decreases len(t)
+    if len(t) == 0:
+        return 0
+    return (sumOf(t[:len(t) - 1]) * radix + t[len(t) - 1]) % modulus
 
-lemma weightRange(k: int):
-    ensure 0 <= weight(k) < modulus
-    pass
+# The sum of the next place.
+fn roll(s: bytes, j: int, m: int, h: int, w: int) -> next: int:
+    require 0 <= j and 0 < m and j < len(s) - m
+    require h == sumOf(s[j:j + m]) and 0 <= h < modulus
+    require w == weight(m) and 0 <= w < modulus
+    ensure next == sumOf(s[j + 1:j + 1 + m]) and 0 <= next < modulus
+    a: int = s[j]
+    d: int = s[j + m]
+    proof:
+        rolls(s, j, m)
+    return (h * radix + d + modulus - a * w % modulus) % modulus
 
-# What is left over of a number may stand for it in a sum.
-lemma leftOfSum(x: int, y: int):
-    ensure (x % modulus + y) % modulus == (x + y) % modulus
-    z = x % modulus + y
-    bits.divided(x + y, modulus, x // modulus + z // modulus, z % modulus)
-
-# The same in a product.
-lemma leftOver(c: int, a: int):
-    require 0 <= c and 0 <= a
-    ensure c * (a % modulus) % modulus == c * a % modulus
-    decreases c
-    if c > 0:
-        leftOver(c - 1, a)
-        r = a % modulus
-        before = (c - 1) * r
-        other = (c - 1) * a
-        assert c * r == before + r
-        assert c * a == other + a
-        leftOfSum(before, r)
-        leftOfSum(other, r)
-        leftOfSum(a, other)
-        assert (before + r) % modulus == (other + a) % modulus
-
-lemma sumLast(t: bytes, d: int):
-    ensure sumOf(t + [d]) == (sumOf(t) * radix + d) % modulus
-    u = t + [d]
-    assert u[:len(u) - 1] == t
-    assert u[len(u) - 1] == d
+# The sum of the next place comes from that of the one before it.
+lemma rolls(s: bytes, j: int, m: int):
+    require 0 <= j and 0 < m and j < len(s) - m
+    require 0 <= s[j] < 256 and 0 <= s[j + m] < 256
+    ensure sumOf(s[j + 1:j + 1 + m])
+        == (sumOf(s[j:j + m]) * radix + s[j + m] + modulus - s[j] * weight(m) % modulus) % modulus
+    a = s[j]
+    d = s[j + m]
+    u = s[j + 1:j + m]
+    assert s[j:j + m] == [a] + u
+    assert s[j + 1:j + 1 + m] == u + [d]
+    sumFirst(a, u)
+    sumLast(u, d)
+    sumRange(u)
+    weightRange(m - 1)
+    w = weight(m - 1)
+    h = sumOf(u)
+    assert weight(m) == w * radix % modulus
+    x = a * w + h
+    before = sumOf(s[j:j + m])
+    assert before == x % modulus
+    timesRadix(x, d)
+    assert x * radix + d == a * w * radix + h * radix + d
+    leftOver(a, w * radix)
+    assert a * (w * radix) == a * w * radix
+    out = a * weight(m) % modulus
+    assert out == a * w * radix % modulus
+    assert (before * radix + d) % modulus == (a * w * radix + (h * radix + d)) % modulus
+    takeOut(before * radix + d, a * w * radix, h * radix + d)
+    assert before * radix + d + modulus - out
+        == before * radix + d + modulus - a * w * radix % modulus
 
 lemma sumFirst(c: int, u: bytes):
     require 0 <= c < 256
@@ -485,42 +495,42 @@ lemma sumFirst(c: int, u: bytes):
         leftOfSum(h * radix + d, c * w * radix)
         assert x * radix + d == c * w * radix + h * radix + d
 
+# What is left over of a number may stand for it in a sum.
+lemma leftOfSum(x: int, y: int):
+    ensure (x % modulus + y) % modulus == (x + y) % modulus
+    z = x % modulus + y
+    bits.divided(x + y, modulus, x // modulus + z // modulus, z % modulus)
+
+lemma sumRange(t: bytes):
+    ensure 0 <= sumOf(t) < modulus
+    pass
+
+lemma weightRange(k: int):
+    ensure 0 <= weight(k) < modulus
+    pass
+
 lemma timesRadix(x: int, d: int):
     require 0 <= x
     ensure (x % modulus * radix + d) % modulus == (x * radix + d) % modulus
     z = x % modulus * radix + d
     bits.divided(x * radix + d, modulus, x // modulus * radix + z // modulus, z % modulus)
 
-# The sum of the next place comes from that of the one before it.
-lemma rolls(s: bytes, j: int, m: int):
-    require 0 <= j and 0 < m and j < len(s) - m
-    require 0 <= s[j] < 256 and 0 <= s[j + m] < 256
-    ensure sumOf(s[j + 1:j + 1 + m])
-        == (sumOf(s[j:j + m]) * radix + s[j + m] + modulus - s[j] * weight(m) % modulus) % modulus
-    a = s[j]
-    d = s[j + m]
-    u = s[j + 1:j + m]
-    assert s[j:j + m] == [a] + u
-    assert s[j + 1:j + 1 + m] == u + [d]
-    sumFirst(a, u)
-    sumLast(u, d)
-    sumRange(u)
-    weightRange(m - 1)
-    w = weight(m - 1)
-    h = sumOf(u)
-    assert weight(m) == w * radix % modulus
-    x = a * w + h
-    before = sumOf(s[j:j + m])
-    assert before == x % modulus
-    timesRadix(x, d)
-    assert x * radix + d == a * w * radix + h * radix + d
-    leftOver(a, w * radix)
-    assert a * (w * radix) == a * w * radix
-    out = a * weight(m) % modulus
-    assert out == a * w * radix % modulus
-    assert (before * radix + d) % modulus == (a * w * radix + (h * radix + d)) % modulus
-    takeOut(before * radix + d, a * w * radix, h * radix + d)
-    assert before * radix + d + modulus - out == before * radix + d + modulus - a * w * radix % modulus
+# The same in a product.
+lemma leftOver(c: int, a: int):
+    require 0 <= c and 0 <= a
+    ensure c * (a % modulus) % modulus == c * a % modulus
+    decreases c
+    if c > 0:
+        leftOver(c - 1, a)
+        r = a % modulus
+        before = (c - 1) * r
+        other = (c - 1) * a
+        assert c * r == before + r
+        assert c * a == other + a
+        leftOfSum(before, r)
+        leftOfSum(other, r)
+        leftOfSum(a, other)
+        assert (before + r) % modulus == (other + a) % modulus
 
 # What one byte gave to a sum can be taken out again.
 lemma takeOut(y: int, t: int, rest: int):
@@ -528,110 +538,6 @@ lemma takeOut(y: int, t: int, rest: int):
     ensure (y + modulus - t % modulus) % modulus == rest % modulus
     q = y // modulus + 1 + t // modulus - (t + rest) // modulus + rest // modulus
     bits.divided(y + modulus - t % modulus, modulus, q, rest % modulus)
-
-fn summed(t: bytes) -> h: int:
-    ensure h == sumOf(t) and 0 <= h < modulus
-    mut h = 0
-    for k, x in t:
-        invariant h == sumOf(t[:k]) and 0 <= h < modulus
-        proof:
-            sumLast(t[:k], t[k])
-            assert t[:k + 1] == t[:k] + [t[k]]
-        h = (h * radix + x) % modulus
-    assert t[:len(t)] == t
-    return h
-
-fn weighed(m: int) -> w: int:
-    require 0 <= m
-    ensure w == weight(m) and 0 <= w < modulus
-    mut w = 1
-    for k in range(m):
-        invariant w == weight(k) and 0 <= w < modulus
-        w = w * radix % modulus
-    return w
-
-# The sum of the next place.
-fn roll(s: bytes, j: int, m: int, h: int, w: int) -> next: int:
-    require 0 <= j and 0 < m and j < len(s) - m
-    require h == sumOf(s[j:j + m]) and 0 <= h < modulus
-    require w == weight(m) and 0 <= w < modulus
-    ensure next == sumOf(s[j + 1:j + 1 + m]) and 0 <= next < modulus
-    a: int = s[j]
-    d: int = s[j + m]
-    proof:
-        rolls(s, j, m)
-    return (h * radix + d + modulus - a * w % modulus) % modulus
-
-# The same as seek, with a sum that rolls over the text. Places whose sum is not
-# that of part are not compared.
-fn rolled(s: bytes, part: bytes, i: int) -> r: Option[int]:
-    require 0 <= i <= len(s) and len(part) > 0
-    ensure r == findFrom(s, part, i)
-    m = len(part)
-    if m > len(s) - i:
-        assert findFrom(s, part, i) is None
-        return None
-    want = summed(part)
-    w = weighed(m)
-    mut h = summed(s[i:i + m])
-    mut j = i
-    while true:
-        invariant i <= j <= len(s) - m
-        invariant findFrom(s, part, j) == findFrom(s, part, i)
-        invariant h == sumOf(s[j:j + m]) and 0 <= h < modulus
-        decreases len(s) - j
-        if h == want:
-            if s[j:j + m] == part:
-                assert hasAt(s, part, j)
-                assert findFrom(s, part, j) == Some(j)
-                return Some(j)
-        assert not hasAt(s, part, j)
-        assert findFrom(s, part, j) == findFrom(s, part, j + 1)
-        if j >= len(s) - m:
-            assert findFrom(s, part, j + 1) is None
-            return None
-        h = roll(s, j, m, h, w)
-        j += 1
-
-# The same as lastIndexTo, with a sum that rolls over the text from its start.
-fn rolledLast(s: bytes, part: bytes, top: int) -> r: Option[int]:
-    require len(part) > 0 and top <= len(s) - len(part)
-    ensure r == findLastTo(s, part, top)
-    if top < 0:
-        return None
-    m = len(part)
-    want = summed(part)
-    w = weighed(m)
-    mut h = summed(s[0:m])
-    mut j = 0
-    mut best: Option[int] = None
-    while true:
-        invariant 0 <= j <= top
-        invariant best == findLastTo(s, part, j - 1)
-        invariant h == sumOf(s[j:j + m]) and 0 <= h < modulus
-        decreases top - j
-        mut here = false
-        if h == want:
-            here = s[j:j + m] == part
-        assert here == hasAt(s, part, j)
-        if here:
-            best = Some(j)
-        assert best == findLastTo(s, part, j)
-        if j >= top:
-            return best
-        h = roll(s, j, m, h, w)
-        j += 1
-
-pub impl contains(s: bytes, part: bytes) -> bool:
-    if find(s, part) is None:
-        proof:
-            findIsFirst(s, part)
-        assert not contains(s, part)
-        return false
-    proof:
-        findMatch(s, part)
-    assert contains(s, part)
-    return true
 
 pub impl findLast(s: bytes, part: bytes) -> Option[int]:
     if len(part) == 0:
@@ -672,6 +578,46 @@ pub impl findLast(s: bytes, part: bytes) -> Option[int]:
     assert findLastTo(s, part, i) is None
     return None
 
+proof findLastIsLast(s: bytes, by: int):
+    lastOfByte(s, by, len(s) - 1)
+
+lemma lastOfByte(s: bytes, by: int, i: int):
+    require i < len(s)
+    ensure findLastTo(s, [by], i) is Some or all(s[k] != by for k in range(i + 1))
+    ensure findLastTo(s, [by], i) is None
+        or all(s[k] != by for k in range(findLastTo(s, [by], i).value + 1, i + 1))
+    decreases i + 1
+    pass
+
+# The same as lastIndexTo, with a sum that rolls over the text from its start.
+fn rolledLast(s: bytes, part: bytes, top: int) -> r: Option[int]:
+    require len(part) > 0 and top <= len(s) - len(part)
+    ensure r == findLastTo(s, part, top)
+    if top < 0:
+        return None
+    m = len(part)
+    want = summed(part)
+    w = weighed(m)
+    mut h = summed(s[0:m])
+    mut j = 0
+    mut best: Option[int] = None
+    while true:
+        invariant 0 <= j <= top
+        invariant best == findLastTo(s, part, j - 1)
+        invariant h == sumOf(s[j:j + m]) and 0 <= h < modulus
+        decreases top - j
+        mut here = false
+        if h == want:
+            here = s[j:j + m] == part
+        assert here == hasAt(s, part, j)
+        if here:
+            best = Some(j)
+        assert best == findLastTo(s, part, j)
+        if j >= top:
+            return best
+        h = roll(s, j, m, h, w)
+        j += 1
+
 pub impl findAny(s: bytes, these: bytes) -> Option[int]:
     mut i = 0
     while i < len(s):
@@ -688,6 +634,51 @@ pub impl findAny(s: bytes, these: bytes) -> Option[int]:
     assert i == len(s)
     assert anyFrom(s, these, i) is None
     return None
+
+proof findAnyIsFirst(s: bytes, these: bytes, k: int):
+    anyFromSkips(s, these, 0, k)
+
+lemma anyFromSkips(s: bytes, these: bytes, i: int, k: int):
+    require 0 <= i <= k < len(s) and s[k] in these and all(not s[j] in these for j in range(i, k))
+    ensure anyFrom(s, these, i) == Some(k)
+    decreases k - i
+    pass
+
+fn inBytes(c: int, these: bytes) -> bool:
+    ensure result == (c in these)
+    for i, x in these:
+        invariant not (c in these[:i])
+        if x == c:
+            return true
+    return false
+
+pub impl findLastAny(s: bytes, these: bytes) -> Option[int]:
+    mut n = len(s)
+    while n > 0:
+        invariant 0 <= n <= len(s)
+        invariant lastAny(s, these, n) == lastAny(s, these, len(s))
+        decreases n
+        if inBytes(s[n - 1], these):
+            assert s[n - 1] in these
+            assert lastAny(s, these, n) == Some(n - 1)
+            return Some(n - 1)
+        assert not (s[n - 1] in these)
+        assert lastAny(s, these, n) == lastAny(s, these, n - 1)
+        n -= 1
+    assert n == 0
+    assert lastAny(s, these, n) is None
+    return None
+
+proof findLastAnyFinds(s: bytes, these: bytes):
+    lastAnyFinds(s, these, len(s))
+
+lemma lastAnyFinds(s: bytes, these: bytes, n: int):
+    require 0 <= n <= len(s)
+    ensure lastAny(s, these, n) is Some or all(not s[k] in these for k in range(n))
+    ensure lastAny(s, these, n) is None
+        or all(not s[k] in these for k in range(lastAny(s, these, n).value + 1, n))
+    decreases n
+    pass
 
 pub impl countOf(s: bytes, part: bytes) -> int:
     mut n = 0
@@ -712,75 +703,21 @@ lemma countSkips(s: bytes, part: bytes, i: int):
     require 0 <= i <= len(s) and len(part) > 0
     ensure findFrom(s, part, i) is Some or countFrom(s, part, i) == 0
     ensure findFrom(s, part, i) is None
-        or countFrom(s, part, i)
-            == 1 + countFrom(s, part, findFrom(s, part, i).value + len(part))
+        or countFrom(s, part, i) == 1 + countFrom(s, part, findFrom(s, part, i).value + len(part))
     decreases len(s) - i
     pass
 
-lemma joinFirstPrefix(a: List[bytes], b: List[bytes], by: bytes, n: int):
-    require 0 <= n <= len(a) and 0 <= n <= len(b)
-    require all(a[i] == b[i] for i in range(n))
-    ensure joinFirst(a, by, n) == joinFirst(b, by, n)
+proof somePart(s: bytes, by: int, n: int):
     decreases n
     pass
 
-lemma joinEmptyLast(parts: List[bytes], by: bytes):
-    require len(parts) >= 1
-    ensure joinFirst(parts + [""], by, len(parts) + 1) == joinFirst(parts, by, len(parts)) + by
-    m = len(parts)
-    more = parts + [""]
-    joinFirstPrefix(more, parts, by, m)
-
-lemma joinLastByte(parts: List[bytes], by: bytes, c: int):
-    require len(parts) >= 1
-    ensure joinFirst(set(parts, len(parts) - 1, parts[len(parts) - 1] + [c]), by, len(parts))
-        == joinFirst(parts, by, len(parts)) + [c]
-    m = len(parts)
-    changed = set(parts, m - 1, parts[m - 1] + [c])
-    if m == 1:
-        pass
-    else:
-        joinFirstPrefix(changed, parts, by, m - 1)
-
-lemma joinSplit(s: bytes, by: int, n: int):
-    require 0 <= n <= len(s)
-    ensure joinFirst(splitFirst(s, by, n), [by], len(splitFirst(s, by, n))) == s[:n]
-    decreases n
-    sep: bytes = [by]
-    if n <= 0:
-        pass
-    else:
-        before = splitFirst(s, by, n - 1)
-        joinSplit(s, by, n - 1)
-        assert s[:n] == s[:n - 1] + [s[n - 1]]
-        if s[n - 1] == by:
-            joinEmptyLast(before, sep)
-            assert splitFirst(s, by, n) == before + [""]
-        else:
-            joinLastByte(before, sep, s[n - 1])
-            assert splitFirst(s, by, n) == set(before, len(before) - 1, before[len(before) - 1] + [s[n - 1]])
-
-proof splitComesBack(s: bytes, by: bytes):
-    partsJoin(s, by, len(s) + 1)
-
-lemma partsJoin(s: bytes, by: bytes, n: int):
-    ensure len(partsOf(s, by, n)) >= 1 and join(partsOf(s, by, n), by) == s
-    decreases n
-    if n > 1 and find(s, by) is Some:
-        at = find(s, by).value
-        findAt(s, by)
-        rest = partsOf(s[at + len(by):], by, n - 1)
-        partsJoin(s[at + len(by):], by, n - 1)
-        joinAhead(s[:at], rest, by, len(rest))
-        assert s == s[:at] + by + s[at + len(by):]
-
-lemma joinAhead(first: bytes, rest: List[bytes], by: bytes, n: int):
-    require 1 <= n <= len(rest)
-    ensure joinFirst([first] + rest, by, n + 1) == first + by + joinFirst(rest, by, n)
-    decreases n
-    assert ([first] + rest)[n] == rest[n - 1]
-    if n > 1:
-        joinAhead(first, rest, by, n - 1)
+# The parts of s are views, so nothing is copied.
+pub impl split(s: bytes, by: bytes) -> List[view bytes] from s:
+    if len(by) == 1:
+        proof:
+            splitByOne(s, by)
+        return splitAtByte(s, by[0])
+    return splitAtMost(s, by, len(s) + 1)
 
 proof splitTakesOutBy(s: bytes, by: bytes):
     partsLackBy(s, by, len(s) + 1)
@@ -832,6 +769,103 @@ lemma partsByOne(s: bytes, by: int, n: int):
                         assert hasAt(s, [by], k)
                 onePart(s, by, len(s))
 
+lemma partsAfter(s: bytes, by: int, end: int, n: int):
+    require 0 <= end < n <= len(s) and all(s[k] != by for k in range(end)) and s[end] == by
+    ensure splitFirst(s, by, n) == [s[:end]] + splitFirst(s[end + 1:], by, n - end - 1)
+    decreases n
+    if n == end + 1:
+        onePart(s, by, end)
+    else:
+        partsAfter(s, by, end, n - 1)
+        somePart(s[end + 1:], by, n - end - 2)
+
+lemma onePart(s: bytes, by: int, n: int):
+    require 0 <= n <= len(s) and all(s[k] != by for k in range(n))
+    ensure splitFirst(s, by, n) == [s[:n]]
+    decreases n
+    pass
+
+proof splitAt(s: bytes, by: int, end: int):
+    if end == len(s):
+        onePart(s, by, end)
+    else:
+        partsAfter(s, by, end, len(s))
+
+proof partGoesOn(s: bytes, by: int, n: int):
+    partSoFar(s, by, n, len(s))
+
+lemma partSoFar(s: bytes, by: int, n: int, m: int):
+    require 0 <= n < m <= len(s) and all(s[k] != by for k in range(n + 1))
+    ensure len(splitFirst(s, by, m)) >= 1
+        and len(splitFirst(s, by, m)[0]) > n
+        and splitFirst(s, by, m)[0][n] == s[n]
+    decreases m
+    if m == n + 1:
+        onePart(s, by, m)
+    else:
+        partSoFar(s, by, n, m - 1)
+
+fn splitAtByte(s: bytes, by: u8) -> List[view bytes]:
+    ensure result == splitFirst(s, by, len(s))
+    mut parts = 1
+    for i, c in s:
+        invariant 1 <= parts <= i + 1
+        if c == by:
+            parts += 1
+    mut out: List[view bytes] = []
+    out.reserve(parts)
+    mut from = 0
+    for i in range(len(s)):
+        invariant 0 <= from <= i
+        invariant out + [s[from:i]] == splitFirst(s, by, i)
+        if s[i] == by:
+            out.push(s[from:i])
+            from = i + 1
+    out.push(s[from:])
+    return out
+
+pub impl splitAfter(s: bytes, by: bytes) -> List[view bytes] from s:
+    parts = split(s, by)
+    mut out: List[view bytes] = []
+    out.reserve(len(parts))
+    mut from = 0
+    proof:
+        splitComesBack(s, by)
+        joinedFrom(parts, by, 0)
+    for i, part in parts:
+        invariant 0 <= from <= len(s) and s[from:] == joinFrom(parts, by, i)
+        invariant out == splitAfter(s, by)[:i]
+        mut end = from + len(part)
+        if i < len(parts) - 1:
+            end += len(by)
+        proof:
+            whole = part + (by if i < len(parts) - 1 else "")
+            assert s[from:] == whole + joinFrom(parts, by, i + 1)
+            assert end == from + len(whole) and end <= len(s)
+            assert s[from:end] == s[from:][:len(whole)]
+            assert s[end:] == s[from:][len(whole):]
+        out.push(s[from:end])
+        from = end
+    return out
+
+lemma joinedFrom(parts: List[bytes], by: bytes, i: int):
+    require 0 <= i < len(parts)
+    ensure join(parts, by)
+        == (joinFirst(parts, by, i) + by if i > 0 else "") + joinFrom(parts, by, i)
+    decreases len(parts) - i
+    if i < len(parts) - 1:
+        joinedFrom(parts, by, i + 1)
+        assert joinFirst(parts, by, i + 1)
+            == (joinFirst(parts, by, i) + by if i > 0 else "") + parts[i]
+
+fn joinFrom(parts: List[bytes], by: bytes, i: int) -> bytes:
+    decreases len(parts) - i
+    if i < 0 or i >= len(parts):
+        return ""
+    if i == len(parts) - 1:
+        return parts[i]
+    return parts[i] + by + joinFrom(parts, by, i + 1)
+
 pub impl join(parts: List[view bytes], by: bytes) -> bytes:
     mut out: bytes = []
     if len(parts) == 0:
@@ -854,9 +888,87 @@ pub impl join(parts: List[view bytes], by: bytes) -> bytes:
         out.append(parts[i])
     return out
 
-fn space(c: int) -> bool:
-    ensure result == isSpace(c)
-    return c == ' ' or 9 <= c <= 13
+proof splitComesBack(s: bytes, by: bytes):
+    partsJoin(s, by, len(s) + 1)
+
+lemma partsJoin(s: bytes, by: bytes, n: int):
+    ensure len(partsOf(s, by, n)) >= 1 and join(partsOf(s, by, n), by) == s
+    decreases n
+    if n > 1 and find(s, by) is Some:
+        at = find(s, by).value
+        findAt(s, by)
+        rest = partsOf(s[at + len(by):], by, n - 1)
+        partsJoin(s[at + len(by):], by, n - 1)
+        joinAhead(s[:at], rest, by, len(rest))
+        assert s == s[:at] + by + s[at + len(by):]
+
+lemma joinAhead(first: bytes, rest: List[bytes], by: bytes, n: int):
+    require 1 <= n <= len(rest)
+    ensure joinFirst([first] + rest, by, n + 1) == first + by + joinFirst(rest, by, n)
+    decreases n
+    assert ([first] + rest)[n] == rest[n - 1]
+    if n > 1:
+        joinAhead(first, rest, by, n - 1)
+
+proof splitAfterComesBack(s: bytes, by: bytes):
+    parts = split(s, by)
+    after = splitAfter(s, by)
+    assert len(parts) >= 1
+    afterList(parts, by)
+    m = len(parts)
+    assert after == [parts[i] + by for i in range(m - 1)] + [parts[m - 1]]
+    assert len(after) == m
+    if m == 1:
+        assert joinFirst(after, "", 1) == parts[0]
+        assert joinFirst(parts, by, 1) == parts[0]
+        assert joinFirst(after, "", m) == joinFirst(parts, by, m)
+    else:
+        joinWithBy(parts, by, m - 1)
+        assert joinFirst(after, "", m) == joinFirst(after, "", m - 1) + after[m - 1]
+        assert after[m - 1] == parts[m - 1]
+        prefix = [parts[i] + by for i in range(m - 1)]
+        assert after == prefix + [parts[m - 1]]
+        assert all(after[i] == prefix[i] for i in range(m - 1))
+        joinFirstPrefix(after, prefix, "", m - 1)
+        assert joinFirst(after, "", m - 1) == joinFirst(prefix, "", m - 1)
+        assert joinFirst(prefix, "", m - 1) == joinFirst(parts, by, m - 1) + by
+        assert joinFirst(parts, by, m) == joinFirst(parts, by, m - 1) + by + parts[m - 1]
+        assert joinFirst(after, "", m) == joinFirst(parts, by, m - 1) + by + parts[m - 1]
+        assert joinFirst(after, "", m) == joinFirst(parts, by, m)
+    assert join(after, "") == joinFirst(after, "", m)
+    assert join(parts, by) == joinFirst(parts, by, m)
+    splitComesBack(s, by)
+    assert joinFirst(parts, by, m) == s
+    assert join(after, "") == s
+
+lemma afterList(parts: List[bytes], by: bytes):
+    require len(parts) >= 1
+    ensure [parts[i] + (by if i < len(parts) - 1 else "") for i in range(len(parts))]
+        == [parts[i] + by for i in range(len(parts) - 1)] + [parts[len(parts) - 1]]
+    pass
+
+lemma joinWithBy(parts: List[bytes], sep: bytes, k: int):
+    require 1 <= k <= len(parts)
+    ensure joinFirst([parts[i] + sep for i in range(k)], "", k) == joinFirst(parts, sep, k) + sep
+    decreases k
+    if k == 1:
+        pass
+    else:
+        joinWithBy(parts, sep, k - 1)
+        prefix = [parts[i] + sep for i in range(k - 1)]
+        full = [parts[i] + sep for i in range(k)]
+        assert full == prefix + [parts[k - 1] + sep]
+        assert all(full[i] == prefix[i] for i in range(k - 1))
+        joinFirstPrefix(full, prefix, "", k - 1)
+        assert joinFirst(full, "", k) == joinFirst(full, "", k - 1) + parts[k - 1] + sep
+        assert joinFirst(parts, sep, k) == joinFirst(parts, sep, k - 1) + sep + parts[k - 1]
+
+lemma joinFirstPrefix(a: List[bytes], b: List[bytes], by: bytes, n: int):
+    require 0 <= n <= len(a) and 0 <= n <= len(b)
+    require all(a[i] == b[i] for i in range(n))
+    ensure joinFirst(a, by, n) == joinFirst(b, by, n)
+    decreases n
+    pass
 
 pub impl words(s: bytes) -> List[view bytes]:
     mut out: List[view bytes] = []
@@ -877,19 +989,28 @@ pub impl words(s: bytes) -> List[view bytes]:
         out.push(s[start:len(s)])
     return out
 
-lemma linesNew(s: bytes, i: int):
-    require 0 <= i < len(s)
-    require i == 0 or s[i - 1] == '\n'
-    ensure linesFirst(s, i + 1) == linesFirst(s, i) + [[s[i]]]
-    pass
+fn space(c: int) -> bool:
+    ensure result == isSpace(c)
+    return c == ' ' or 9 <= c <= 13
 
-lemma linesExtend(s: bytes, i: int, before: List[bytes], line: bytes):
-    require 0 < i < len(s) and s[i - 1] != '\n'
-    require before + [line] == linesFirst(s, i)
-    ensure linesFirst(s, i + 1) == before + [line + [s[i]]]
-    parts = before + [line]
-    assert len(parts) - 1 == len(before)
-    assert parts[len(parts) - 1] == line
+pub impl wordsBy(s: bytes, isGap: fn(int) -> bool) -> List[view bytes] from s:
+    mut out: List[view bytes] = []
+    mut start = 0
+    for i in range(len(s)):
+        invariant 0 <= start <= i
+        invariant start == 0 or isGap(s[start - 1])
+        invariant start == i or all(not isGap(s[k]) for k in range(start, i))
+        invariant out + ([s[start:i]] if start < i else []) == wordsByFirst(s, isGap, i)
+        if isGap(s[i]):
+            if start < i:
+                out.push(s[start:i])
+            start = i + 1
+        else:
+            if start == i:
+                pass
+    if start < len(s):
+        out.push(s[start:len(s)])
+    return out
 
 pub impl linesWithEnds(s: bytes) -> List[view bytes]:
     mut out: List[view bytes] = []
@@ -921,6 +1042,38 @@ pub impl linesWithEnds(s: bytes) -> List[view bytes]:
     assert out == linesFirst(s, len(s))
     return out
 
+lemma linesNew(s: bytes, i: int):
+    require 0 <= i < len(s)
+    require i == 0 or s[i - 1] == '\n'
+    ensure linesFirst(s, i + 1) == linesFirst(s, i) + [[s[i]]]
+    pass
+
+lemma linesExtend(s: bytes, i: int, before: List[bytes], line: bytes):
+    require 0 < i < len(s) and s[i - 1] != '\n'
+    require before + [line] == linesFirst(s, i)
+    ensure linesFirst(s, i + 1) == before + [line + [s[i]]]
+    parts = before + [line]
+    assert len(parts) - 1 == len(before)
+    assert parts[len(parts) - 1] == line
+
+pub impl cut(s: bytes, by: bytes) -> Option[Cut] from s:
+    at = try find(s, by)
+    return Some(Cut(s[:at], s[at + len(by):]))
+
+pub impl cutLast(s: bytes, by: bytes) -> Option[Cut] from s:
+    at = try findLast(s, by)
+    return Some(Cut(s[:at], s[at + len(by):]))
+
+pub impl cutPrefix(s: bytes, part: bytes) -> Option[view bytes] from s:
+    if startsWith(s, part):
+        return Some(s[len(part):])
+    return None
+
+pub impl cutSuffix(s: bytes, part: bytes) -> Option[view bytes] from s:
+    if endsWith(s, part):
+        return Some(s[:len(s) - len(part)])
+    return None
+
 pub impl splitAtMost(s: bytes, by: bytes, n: int) -> List[view bytes] from s:
     mut out: List[view bytes] = []
     mut start = 0
@@ -943,7 +1096,8 @@ pub impl splitAtMost(s: bytes, by: bytes, n: int) -> List[view bytes] from s:
             assert hasAt(s[start:], by, rel)
             assert s[start:][:rel] == s[start:at]
             assert s[start:][rel + len(by):] == s[at + len(by):]
-            assert partsOf(s[start:], by, left) == [s[start:at]] + partsOf(s[at + len(by):], by, left - 1)
+            assert partsOf(s[start:], by, left)
+                == [s[start:at]] + partsOf(s[at + len(by):], by, left - 1)
             out.push(s[start:at])
             start = at + len(by)
             left -= 1
@@ -953,22 +1107,6 @@ pub impl splitAtMost(s: bytes, by: bytes, n: int) -> List[view bytes] from s:
     out.push(s[start:])
     assert out == partsOf(s, by, n)
     return out
-
-pub impl cut(s: bytes, by: bytes) -> Option[Cut] from s:
-    at = try find(s, by)
-    return Some(Cut(s[:at], s[at + len(by):]))
-
-pub impl cutLast(s: bytes, by: bytes) -> Option[Cut] from s:
-    at = try findLast(s, by)
-    return Some(Cut(s[:at], s[at + len(by):]))
-
-fn inBytes(c: int, these: bytes) -> bool:
-    ensure result == (c in these)
-    for i, x in these:
-        invariant not (c in these[:i])
-        if x == c:
-            return true
-    return false
 
 pub impl trimStart(s: bytes, these: bytes) -> view bytes from s:
     mut i = 0
@@ -1000,17 +1138,7 @@ pub impl trim(s: bytes, these: bytes) -> view bytes from s:
     assert out == trimStart(trimEnd(s, these), these)
     return out
 
-lemma leftStops(s: bytes, these: bytes, i: int):
-    require 0 <= i <= len(s)
-    ensure firstNotIn(s, these, i) == len(s) or not s[firstNotIn(s, these, i)] in these
-    decreases len(s) - i
-    pass
-
-lemma rightStops(s: bytes, these: bytes, n: int):
-    require 0 <= n <= len(s)
-    ensure endNotIn(s, these, n) == 0 or not s[endNotIn(s, these, n) - 1] in these
-    decreases n
-    pass
+pub impl isTrimmed(s: bytes, these: bytes) -> bool
 
 proof trimIsTrimmed(s: bytes, these: bytes):
     rightStops(s, these, len(s))
@@ -1023,23 +1151,16 @@ proof trimIsTrimmed(s: bytes, these: bytes):
         assert out[0] == inner[at] and out[len(out) - 1] == inner[len(inner) - 1]
         assert inner[len(inner) - 1] == s[len(inner) - 1]
 
-lemma leftPasses(a: bytes, s: bytes, these: bytes, i: int):
-    require 0 <= i <= len(a) and all(c in these for c in a) and (s == "" or not s[0] in these)
-    ensure firstNotIn(a + s, these, i) == len(a)
-    decreases len(a) - i
-    pass
-
-lemma rightPasses(s: bytes, b: bytes, these: bytes, n: int):
-    require 0 <= n <= len(b) and all(c in these for c in b) and (s == "" or not s[len(s) - 1] in these)
-    ensure endNotIn(s + b, these, len(s) + n) == len(s)
+lemma rightStops(s: bytes, these: bytes, n: int):
+    require 0 <= n <= len(s)
+    ensure endNotIn(s, these, n) == 0 or not s[endNotIn(s, these, n) - 1] in these
     decreases n
     pass
 
-# When nothing stays, what is taken from the right end is all.
-lemma rightTakesAll(s: bytes, these: bytes, n: int):
-    require 0 <= n <= len(s) and all(c in these for c in s)
-    ensure endNotIn(s, these, n) == 0
-    decreases n
+lemma leftStops(s: bytes, these: bytes, i: int):
+    require 0 <= i <= len(s)
+    ensure firstNotIn(s, these, i) == len(s) or not s[firstNotIn(s, these, i)] in these
+    decreases len(s) - i
     pass
 
 proof trimTakesOnlyThese(a: bytes, s: bytes, b: bytes, these: bytes):
@@ -1056,7 +1177,56 @@ proof trimTakesOnlyThese(a: bytes, s: bytes, b: bytes, these: bytes):
         leftPasses(a, s, these, 0)
         assert front[len(a):] == s
 
-pub impl isTrimmed(s: bytes, these: bytes) -> bool
+# When nothing stays, what is taken from the right end is all.
+lemma rightTakesAll(s: bytes, these: bytes, n: int):
+    require 0 <= n <= len(s) and all(c in these for c in s)
+    ensure endNotIn(s, these, n) == 0
+    decreases n
+    pass
+
+lemma rightPasses(s: bytes, b: bytes, these: bytes, n: int):
+    require 0 <= n <= len(b)
+        and all(c in these for c in b)
+        and (s == "" or not s[len(s) - 1] in these)
+    ensure endNotIn(s + b, these, len(s) + n) == len(s)
+    decreases n
+    pass
+
+lemma leftPasses(a: bytes, s: bytes, these: bytes, i: int):
+    require 0 <= i <= len(a) and all(c in these for c in a) and (s == "" or not s[0] in these)
+    ensure firstNotIn(a + s, these, i) == len(a)
+    decreases len(a) - i
+    pass
+
+pub impl trimStartWhere(s: bytes, unwanted: fn(int) -> bool) -> view bytes from s:
+    mut i = 0
+    while i < len(s) and unwanted(s[i]):
+        invariant 0 <= i <= len(s)
+        invariant firstNotWhere(s, unwanted, 0) == firstNotWhere(s, unwanted, i)
+        decreases len(s) - i
+        assert firstNotWhere(s, unwanted, i) == firstNotWhere(s, unwanted, i + 1)
+        i += 1
+    assert firstNotWhere(s, unwanted, i) == i
+    assert firstNotWhere(s, unwanted, 0) == i
+    return s[i:]
+
+pub impl trimEndWhere(s: bytes, unwanted: fn(int) -> bool) -> view bytes from s:
+    mut j = len(s)
+    while j > 0 and unwanted(s[j - 1]):
+        invariant 0 <= j <= len(s)
+        invariant endNotWhere(s, unwanted, len(s)) == endNotWhere(s, unwanted, j)
+        decreases j
+        assert endNotWhere(s, unwanted, j) == endNotWhere(s, unwanted, j - 1)
+        j -= 1
+    assert endNotWhere(s, unwanted, j) == j
+    assert endNotWhere(s, unwanted, len(s)) == j
+    return s[:j]
+
+pub impl trimWhere(s: bytes, unwanted: fn(int) -> bool) -> view bytes from s:
+    inner = trimEndWhere(s, unwanted)
+    out = trimStartWhere(inner, unwanted)
+    assert out == trimStartWhere(trimEndWhere(s, unwanted), unwanted)
+    return out
 
 pub impl trimPrefix(s: bytes, part: bytes) -> view bytes from s:
     if startsWith(s, part):
@@ -1067,27 +1237,6 @@ pub impl trimSuffix(s: bytes, part: bytes) -> view bytes from s:
     if endsWith(s, part):
         return s[:len(s) - len(part)]
     return s
-
-lemma replacedEmpty(s: bytes, new: bytes, i: int):
-    require 0 <= i <= len(s)
-    ensure replaceFrom(s, "", new, i) == s[i:]
-    decreases len(s) - i
-    pass
-
-lemma replacedSkip(s: bytes, part: bytes, new: bytes, i: int, at: int):
-    require 0 <= i <= at <= len(s)
-    require all(not (part != "" and hasAt(s, part, k)) for k in range(i, at))
-    ensure replaceFrom(s, part, new, i) == s[i:at] + replaceFrom(s, part, new, at)
-    decreases at - i
-    if i < at:
-        replacedSkip(s, part, new, i + 1, at)
-        assert s[i:at] == [s[i]] + s[i + 1:at]
-
-lemma replacedToEnd(s: bytes, part: bytes, new: bytes, i: int):
-    require 0 <= i <= len(s)
-    require all(not (part != "" and hasAt(s, part, k)) for k in range(i, len(s)))
-    ensure replaceFrom(s, part, new, i) == s[i:]
-    replacedSkip(s, part, new, i, len(s))
 
 pub impl replace(s: bytes, part: bytes, new: bytes) -> bytes:
     mut out: bytes = []
@@ -1120,55 +1269,111 @@ pub impl replace(s: bytes, part: bytes, new: bytes) -> bytes:
             i = at + len(part)
     return out
 
-fn marked(changes: List[Change], can: bytes, k: int) -> bool:
-    return all(
-        changes[j].part == "" or (len(changes[j].part) > 0 and can[changes[j].part[0]] == 1)
-        for j in range(k)
-    )
-
-fn fit(s: bytes, changes: List[Change], i: int) -> Option[int]:
-    ensure result == fitting(s, i, changes, 0)
-    mut k = 0
-    while k < len(changes):
-        invariant 0 <= k <= len(changes)
-        invariant fitting(s, i, changes, 0) == fitting(s, i, changes, k)
-        decreases len(changes) - k
-        part = changes[k].part
-        if len(part) > 0:
-            if at(s, part, i):
-                assert part != ""
-                assert hasAt(s, part, i)
-                assert fitting(s, i, changes, k) == Some(k)
-                return Some(k)
-        assert not (changes[k].part != "" and hasAt(s, changes[k].part, i))
-        assert fitting(s, i, changes, k) == fitting(s, i, changes, k + 1)
-        k += 1
-    assert k == len(changes)
-    assert fitting(s, i, changes, k) is None
-    return None
-
-lemma atFirst(s: bytes, part: bytes, i: int):
-    require 0 <= i < len(s) and len(part) > 0 and hasAt(s, part, i)
-    ensure part[0] == s[i]
-    assert s[i:i + len(part)][0] == s[i]
-
-lemma fittingUnmarkedFrom(s: bytes, changes: List[Change], i: int, k: int, can: bytes):
-    require 0 <= i < len(s)
-    require len(can) == 256
-    require 0 <= k <= len(changes)
-    require all(changes[j].part == "" or (len(changes[j].part) > 0 and can[changes[j].part[0]] == 1) for j in range(k, len(changes)))
-    require can[s[i]] == 0
-    ensure fitting(s, i, changes, k) is None
-    decreases len(changes) - k
+lemma replacedEmpty(s: bytes, new: bytes, i: int):
+    require 0 <= i <= len(s)
+    ensure replaceFrom(s, "", new, i) == s[i:]
+    decreases len(s) - i
     pass
 
-lemma fittingUnmarked(s: bytes, changes: List[Change], i: int, can: bytes):
-    require 0 <= i < len(s)
-    require len(can) == 256
-    require all(changes[j].part == "" or (len(changes[j].part) > 0 and can[changes[j].part[0]] == 1) for j in range(len(changes)))
-    require can[s[i]] == 0
-    ensure fitting(s, i, changes, 0) is None
-    fittingUnmarkedFrom(s, changes, i, 0, can)
+lemma replacedToEnd(s: bytes, part: bytes, new: bytes, i: int):
+    require 0 <= i <= len(s)
+    require all(not (part != "" and hasAt(s, part, k)) for k in range(i, len(s)))
+    ensure replaceFrom(s, part, new, i) == s[i:]
+    replacedSkip(s, part, new, i, len(s))
+
+lemma replacedSkip(s: bytes, part: bytes, new: bytes, i: int, at: int):
+    require 0 <= i <= at <= len(s)
+    require all(not (part != "" and hasAt(s, part, k)) for k in range(i, at))
+    ensure replaceFrom(s, part, new, i) == s[i:at] + replaceFrom(s, part, new, at)
+    decreases at - i
+    if i < at:
+        replacedSkip(s, part, new, i + 1, at)
+        assert s[i:at] == [s[i]] + s[i + 1:at]
+
+pub impl replaceAtMost(s: bytes, part: bytes, new: bytes, n: int) -> bytes:
+    mut out: bytes = []
+    out.reserve(len(s))
+    if n <= 0:
+        proof:
+            replacedFirstStops(s, part, new, n, 0)
+        out.append(s)
+        return out
+    if len(part) == 0:
+        proof:
+            replacedFirstEmpty(s, part, new, n, 0)
+        out.append(s)
+        return out
+    mut i = 0
+    mut left = n
+    while i < len(s) and left > 0:
+        invariant 0 <= i <= len(s)
+        invariant 0 <= left <= n
+        invariant out + replaceAtMostFrom(s, part, new, left, i)
+            == replaceAtMostFrom(s, part, new, n, 0)
+        decreases len(s) - i
+        found = seek(s, part, i)
+        proof:
+            findFromFirst(s, part, i)
+        if found is None:
+            proof:
+                replacedFirstToEnd(s, part, new, left, i)
+            out.append(s[i:])
+            i = len(s)
+        else:
+            at = found.value
+            proof:
+                replacedFirstSkip(s, part, new, left, i, at)
+            assert part != "" and hasAt(s, part, at)
+            assert replaceAtMostFrom(s, part, new, left, at)
+                == new + replaceAtMostFrom(s, part, new, left - 1, at + len(part))
+            out.append(s[i:at])
+            out.append(new)
+            i = at + len(part)
+            left -= 1
+    if i < len(s):
+        assert left == 0
+        proof:
+            replacedFirstStops(s, part, new, left, i)
+        out.append(s[i:])
+    else:
+        assert i == len(s)
+        assert replaceAtMostFrom(s, part, new, left, i) == ""
+    assert out == replaceAtMostFrom(s, part, new, n, 0)
+    return out
+
+lemma replacedFirstStops(s: bytes, part: bytes, new: bytes, n: int, i: int):
+    require n <= 0 and 0 <= i <= len(s)
+    ensure replaceAtMostFrom(s, part, new, n, i) == s[i:]
+    pass
+
+lemma replacedFirstEmpty(s: bytes, part: bytes, new: bytes, n: int, i: int):
+    require len(part) == 0 and 0 <= i <= len(s)
+    ensure replaceAtMostFrom(s, part, new, n, i) == s[i:]
+    decreases len(s) - i
+    pass
+
+lemma replacedFirstToEnd(s: bytes, part: bytes, new: bytes, n: int, i: int):
+    require 0 <= i <= len(s)
+    require all(not (part != "" and hasAt(s, part, k)) for k in range(i, len(s)))
+    ensure replaceAtMostFrom(s, part, new, n, i) == s[i:]
+    replacedFirstSkip(s, part, new, n, i, len(s))
+    assert replaceAtMostFrom(s, part, new, n, len(s)) == ""
+
+lemma replacedFirstSkip(s: bytes, part: bytes, new: bytes, n: int, i: int, at: int):
+    require 0 <= i <= at <= len(s)
+    require all(not (part != "" and hasAt(s, part, k)) for k in range(i, at))
+    ensure replaceAtMostFrom(s, part, new, n, i) == s[i:at] + replaceAtMostFrom(s, part, new, n, at)
+    decreases at - i
+    if i >= at:
+        pass
+    elif n <= 0:
+        replacedFirstStops(s, part, new, n, i)
+        replacedFirstStops(s, part, new, n, at)
+        assert s[i:at] + s[at:] == s[i:]
+    else:
+        assert not (part != "" and hasAt(s, part, i))
+        replacedFirstSkip(s, part, new, n, i + 1, at)
+        assert s[i:at] == [s[i]] + s[i + 1:at]
 
 pub impl replaceEach(s: bytes, changes: List[Change]) -> bytes:
     mut can: bytes = []
@@ -1211,290 +1416,108 @@ pub impl replaceEach(s: bytes, changes: List[Change]) -> bytes:
                 assert 0 <= at and at < len(changes)
                 part = changes[at].part
                 assert part != "" and hasAt(s, part, i)
-                assert changed(s, changes, i) == changes[at].new + changed(s, changes, i + len(part))
+                assert changed(s, changes, i)
+                    == changes[at].new + changed(s, changes, i + len(part))
                 out.append(changes[at].new)
                 i += len(part)
     assert i == len(s)
     assert changed(s, changes, i) == ""
     return out
 
-pub impl findLastAny(s: bytes, these: bytes) -> Option[int]:
-    mut n = len(s)
-    while n > 0:
-        invariant 0 <= n <= len(s)
-        invariant lastAny(s, these, n) == lastAny(s, these, len(s))
-        decreases n
-        if inBytes(s[n - 1], these):
-            assert s[n - 1] in these
-            assert lastAny(s, these, n) == Some(n - 1)
-            return Some(n - 1)
-        assert not (s[n - 1] in these)
-        assert lastAny(s, these, n) == lastAny(s, these, n - 1)
-        n -= 1
-    assert n == 0
-    assert lastAny(s, these, n) is None
-    return None
+fn marked(changes: List[Change], can: bytes, k: int) -> bool:
+    return all(
+        changes[j].part == "" or (len(changes[j].part) > 0 and can[changes[j].part[0]] == 1)
+        for j in range(k)
+    )
 
-pub impl splitAfter(s: bytes, by: bytes) -> List[view bytes] from s:
-    parts = split(s, by)
-    mut out: List[view bytes] = []
-    out.reserve(len(parts))
-    mut from = 0
-    proof:
-        splitComesBack(s, by)
-        joinedFrom(parts, by, 0)
-    for i, part in parts:
-        invariant 0 <= from <= len(s) and s[from:] == joinFrom(parts, by, i)
-        invariant out == splitAfter(s, by)[:i]
-        mut end = from + len(part)
-        if i < len(parts) - 1:
-            end += len(by)
-        proof:
-            whole = part + (by if i < len(parts) - 1 else "")
-            assert s[from:] == whole + joinFrom(parts, by, i + 1)
-            assert end == from + len(whole) and end <= len(s)
-            assert s[from:end] == s[from:][:len(whole)]
-            assert s[end:] == s[from:][len(whole):]
-        out.push(s[from:end])
-        from = end
-    return out
+lemma fittingUnmarked(s: bytes, changes: List[Change], i: int, can: bytes):
+    require 0 <= i < len(s)
+    require len(can) == 256
+    require all(
+        changes[j].part == "" or (len(changes[j].part) > 0 and can[changes[j].part[0]] == 1)
+        for j in range(len(changes))
+    )
+    require can[s[i]] == 0
+    ensure fitting(s, i, changes, 0) is None
+    fittingUnmarkedFrom(s, changes, i, 0, can)
 
-fn joinFrom(parts: List[bytes], by: bytes, i: int) -> bytes:
-    decreases len(parts) - i
-    if i < 0 or i >= len(parts):
-        return ""
-    if i == len(parts) - 1:
-        return parts[i]
-    return parts[i] + by + joinFrom(parts, by, i + 1)
-
-lemma joinedFrom(parts: List[bytes], by: bytes, i: int):
-    require 0 <= i < len(parts)
-    ensure join(parts, by) == (joinFirst(parts, by, i) + by if i > 0 else "") + joinFrom(parts, by, i)
-    decreases len(parts) - i
-    if i < len(parts) - 1:
-        joinedFrom(parts, by, i + 1)
-        assert joinFirst(parts, by, i + 1) == (joinFirst(parts, by, i) + by if i > 0 else "") + parts[i]
-
-lemma afterList(parts: List[bytes], by: bytes):
-    require len(parts) >= 1
-    ensure [parts[i] + (by if i < len(parts) - 1 else "") for i in range(len(parts))]
-        == [parts[i] + by for i in range(len(parts) - 1)] + [parts[len(parts) - 1]]
+lemma fittingUnmarkedFrom(s: bytes, changes: List[Change], i: int, k: int, can: bytes):
+    require 0 <= i < len(s)
+    require len(can) == 256
+    require 0 <= k <= len(changes)
+    require all(
+        changes[j].part == "" or (len(changes[j].part) > 0 and can[changes[j].part[0]] == 1)
+        for j in range(k, len(changes))
+    )
+    require can[s[i]] == 0
+    ensure fitting(s, i, changes, k) is None
+    decreases len(changes) - k
     pass
 
-lemma joinWithBy(parts: List[bytes], sep: bytes, k: int):
-    require 1 <= k <= len(parts)
-    ensure joinFirst([parts[i] + sep for i in range(k)], "", k) == joinFirst(parts, sep, k) + sep
-    decreases k
-    if k == 1:
-        pass
-    else:
-        joinWithBy(parts, sep, k - 1)
-        prefix = [parts[i] + sep for i in range(k - 1)]
-        full = [parts[i] + sep for i in range(k)]
-        assert full == prefix + [parts[k - 1] + sep]
-        assert all(full[i] == prefix[i] for i in range(k - 1))
-        joinFirstPrefix(full, prefix, "", k - 1)
-        assert joinFirst(full, "", k) == joinFirst(full, "", k - 1) + parts[k - 1] + sep
-        assert joinFirst(parts, sep, k) == joinFirst(parts, sep, k - 1) + sep + parts[k - 1]
-
-proof splitAfterComesBack(s: bytes, by: bytes):
-    parts = split(s, by)
-    after = splitAfter(s, by)
-    assert len(parts) >= 1
-    afterList(parts, by)
-    m = len(parts)
-    assert after == [parts[i] + by for i in range(m - 1)] + [parts[m - 1]]
-    assert len(after) == m
-    if m == 1:
-        assert joinFirst(after, "", 1) == parts[0]
-        assert joinFirst(parts, by, 1) == parts[0]
-        assert joinFirst(after, "", m) == joinFirst(parts, by, m)
-    else:
-        joinWithBy(parts, by, m - 1)
-        assert joinFirst(after, "", m) == joinFirst(after, "", m - 1) + after[m - 1]
-        assert after[m - 1] == parts[m - 1]
-        prefix = [parts[i] + by for i in range(m - 1)]
-        assert after == prefix + [parts[m - 1]]
-        assert all(after[i] == prefix[i] for i in range(m - 1))
-        joinFirstPrefix(after, prefix, "", m - 1)
-        assert joinFirst(after, "", m - 1) == joinFirst(prefix, "", m - 1)
-        assert joinFirst(prefix, "", m - 1) == joinFirst(parts, by, m - 1) + by
-        assert joinFirst(parts, by, m) == joinFirst(parts, by, m - 1) + by + parts[m - 1]
-        assert joinFirst(after, "", m) == joinFirst(parts, by, m - 1) + by + parts[m - 1]
-        assert joinFirst(after, "", m) == joinFirst(parts, by, m)
-    assert join(after, "") == joinFirst(after, "", m)
-    assert join(parts, by) == joinFirst(parts, by, m)
-    splitComesBack(s, by)
-    assert joinFirst(parts, by, m) == s
-    assert join(after, "") == s
-
-pub impl wordsBy(s: bytes, isGap: fn(int) -> bool) -> List[view bytes] from s:
-    mut out: List[view bytes] = []
-    mut start = 0
-    for i in range(len(s)):
-        invariant 0 <= start <= i
-        invariant start == 0 or isGap(s[start - 1])
-        invariant start == i or all(not isGap(s[k]) for k in range(start, i))
-        invariant out + ([s[start:i]] if start < i else []) == wordsByFirst(s, isGap, i)
-        if isGap(s[i]):
-            if start < i:
-                out.push(s[start:i])
-            start = i + 1
-        else:
-            if start == i:
-                pass
-    if start < len(s):
-        out.push(s[start:len(s)])
-    return out
-
-pub impl cutPrefix(s: bytes, part: bytes) -> Option[view bytes] from s:
-    if startsWith(s, part):
-        return Some(s[len(part):])
+fn fit(s: bytes, changes: List[Change], i: int) -> Option[int]:
+    ensure result == fitting(s, i, changes, 0)
+    mut k = 0
+    while k < len(changes):
+        invariant 0 <= k <= len(changes)
+        invariant fitting(s, i, changes, 0) == fitting(s, i, changes, k)
+        decreases len(changes) - k
+        part = changes[k].part
+        if len(part) > 0:
+            if at(s, part, i):
+                assert part != ""
+                assert hasAt(s, part, i)
+                assert fitting(s, i, changes, k) == Some(k)
+                return Some(k)
+        assert not (changes[k].part != "" and hasAt(s, changes[k].part, i))
+        assert fitting(s, i, changes, k) == fitting(s, i, changes, k + 1)
+        k += 1
+    assert k == len(changes)
+    assert fitting(s, i, changes, k) is None
     return None
 
-pub impl cutSuffix(s: bytes, part: bytes) -> Option[view bytes] from s:
-    if endsWith(s, part):
-        return Some(s[:len(s) - len(part)])
-    return None
-
-pub impl trimStartWhere(s: bytes, unwanted: fn(int) -> bool) -> view bytes from s:
+pub impl partEnd(s: bytes, by: u8) -> int:
     mut i = 0
-    while i < len(s) and unwanted(s[i]):
-        invariant 0 <= i <= len(s)
-        invariant firstNotWhere(s, unwanted, 0) == firstNotWhere(s, unwanted, i)
+    while i < len(s) and s[i] != by:
+        invariant 0 <= i <= len(s) and all(s[k] != by for k in range(i))
         decreases len(s) - i
-        assert firstNotWhere(s, unwanted, i) == firstNotWhere(s, unwanted, i + 1)
         i += 1
-    assert firstNotWhere(s, unwanted, i) == i
-    assert firstNotWhere(s, unwanted, 0) == i
-    return s[i:]
+    proof:
+        splitAt(s, by, i)
+    return i
 
-pub impl trimEndWhere(s: bytes, unwanted: fn(int) -> bool) -> view bytes from s:
-    mut j = len(s)
-    while j > 0 and unwanted(s[j - 1]):
-        invariant 0 <= j <= len(s)
-        invariant endNotWhere(s, unwanted, len(s)) == endNotWhere(s, unwanted, j)
-        decreases j
-        assert endNotWhere(s, unwanted, j) == endNotWhere(s, unwanted, j - 1)
-        j -= 1
-    assert endNotWhere(s, unwanted, j) == j
-    assert endNotWhere(s, unwanted, len(s)) == j
-    return s[:j]
-
-pub impl trimWhere(s: bytes, unwanted: fn(int) -> bool) -> view bytes from s:
-    inner = trimEndWhere(s, unwanted)
-    out = trimStartWhere(inner, unwanted)
-    assert out == trimStartWhere(trimEndWhere(s, unwanted), unwanted)
-    return out
-
-pub impl replaceAtMost(s: bytes, part: bytes, new: bytes, n: int) -> bytes:
-    mut out: bytes = []
-    out.reserve(len(s))
-    if n <= 0:
-        proof:
-            replacedFirstStops(s, part, new, n, 0)
-        out.append(s)
-        return out
-    if len(part) == 0:
-        proof:
-            replacedFirstEmpty(s, part, new, n, 0)
-        out.append(s)
-        return out
-    mut i = 0
-    mut left = n
-    while i < len(s) and left > 0:
-        invariant 0 <= i <= len(s)
-        invariant 0 <= left <= n
-        invariant out + replaceAtMostFrom(s, part, new, left, i) == replaceAtMostFrom(s, part, new, n, 0)
-        decreases len(s) - i
-        found = seek(s, part, i)
-        proof:
-            findFromFirst(s, part, i)
-        if found is None:
-            proof:
-                replacedFirstToEnd(s, part, new, left, i)
-            out.append(s[i:])
-            i = len(s)
-        else:
-            at = found.value
-            proof:
-                replacedFirstSkip(s, part, new, left, i, at)
-            assert part != "" and hasAt(s, part, at)
-            assert replaceAtMostFrom(s, part, new, left, at) == new + replaceAtMostFrom(s, part, new, left - 1, at + len(part))
-            out.append(s[i:at])
-            out.append(new)
-            i = at + len(part)
-            left -= 1
-    if i < len(s):
-        assert left == 0
-        proof:
-            replacedFirstStops(s, part, new, left, i)
-        out.append(s[i:])
-    else:
-        assert i == len(s)
-        assert replaceAtMostFrom(s, part, new, left, i) == ""
-    assert out == replaceAtMostFrom(s, part, new, n, 0)
-    return out
-
-lemma replacedFirstStops(s: bytes, part: bytes, new: bytes, n: int, i: int):
-    require n <= 0 and 0 <= i <= len(s)
-    ensure replaceAtMostFrom(s, part, new, n, i) == s[i:]
-    pass
-
-lemma replacedFirstEmpty(s: bytes, part: bytes, new: bytes, n: int, i: int):
-    require len(part) == 0 and 0 <= i <= len(s)
-    ensure replaceAtMostFrom(s, part, new, n, i) == s[i:]
-    decreases len(s) - i
-    pass
-
-lemma replacedFirstSkip(s: bytes, part: bytes, new: bytes, n: int, i: int, at: int):
-    require 0 <= i <= at <= len(s)
-    require all(not (part != "" and hasAt(s, part, k)) for k in range(i, at))
-    ensure replaceAtMostFrom(s, part, new, n, i) == s[i:at] + replaceAtMostFrom(s, part, new, n, at)
-    decreases at - i
-    if i >= at:
-        pass
-    elif n <= 0:
-        replacedFirstStops(s, part, new, n, i)
-        replacedFirstStops(s, part, new, n, at)
-        assert s[i:at] + s[at:] == s[i:]
-    else:
-        assert not (part != "" and hasAt(s, part, i))
-        replacedFirstSkip(s, part, new, n, i + 1, at)
-        assert s[i:at] == [s[i]] + s[i + 1:at]
-
-lemma replacedFirstToEnd(s: bytes, part: bytes, new: bytes, n: int, i: int):
-    require 0 <= i <= len(s)
-    require all(not (part != "" and hasAt(s, part, k)) for k in range(i, len(s)))
-    ensure replaceAtMostFrom(s, part, new, n, i) == s[i:]
-    replacedFirstSkip(s, part, new, n, i, len(s))
-    assert replaceAtMostFrom(s, part, new, n, len(s)) == ""
-
-lemma lastAnyFinds(s: bytes, these: bytes, n: int):
+lemma joinSplit(s: bytes, by: int, n: int):
     require 0 <= n <= len(s)
-    ensure lastAny(s, these, n) is Some or all(not s[k] in these for k in range(n))
-    ensure lastAny(s, these, n) is None or all(not s[k] in these for k in range(lastAny(s, these, n).value + 1, n))
+    ensure joinFirst(splitFirst(s, by, n), [by], len(splitFirst(s, by, n))) == s[:n]
     decreases n
-    pass
+    sep: bytes = [by]
+    if n <= 0:
+        pass
+    else:
+        before = splitFirst(s, by, n - 1)
+        joinSplit(s, by, n - 1)
+        assert s[:n] == s[:n - 1] + [s[n - 1]]
+        if s[n - 1] == by:
+            joinEmptyLast(before, sep)
+            assert splitFirst(s, by, n) == before + [""]
+        else:
+            joinLastByte(before, sep, s[n - 1])
+            assert splitFirst(s, by, n)
+                == set(before, len(before) - 1, before[len(before) - 1] + [s[n - 1]])
 
-proof findLastAnyFinds(s: bytes, these: bytes):
-    lastAnyFinds(s, these, len(s))
+lemma joinEmptyLast(parts: List[bytes], by: bytes):
+    require len(parts) >= 1
+    ensure joinFirst(parts + [""], by, len(parts) + 1) == joinFirst(parts, by, len(parts)) + by
+    m = len(parts)
+    more = parts + [""]
+    joinFirstPrefix(more, parts, by, m)
 
-proof findLastIsLast(s: bytes, by: int):
-    lastOfByte(s, by, len(s) - 1)
-
-lemma lastOfByte(s: bytes, by: int, i: int):
-    require i < len(s)
-    ensure findLastTo(s, [by], i) is Some or all(s[k] != by for k in range(i + 1))
-    ensure findLastTo(s, [by], i) is None or all(s[k] != by for k in range(findLastTo(s, [by], i).value + 1, i + 1))
-    decreases i + 1
-    pass
-
-proof findAnyIsFirst(s: bytes, these: bytes, k: int):
-    anyFromSkips(s, these, 0, k)
-
-lemma anyFromSkips(s: bytes, these: bytes, i: int, k: int):
-    require 0 <= i <= k < len(s) and s[k] in these and all(not s[j] in these for j in range(i, k))
-    ensure anyFrom(s, these, i) == Some(k)
-    decreases k - i
-    pass
+lemma joinLastByte(parts: List[bytes], by: bytes, c: int):
+    require len(parts) >= 1
+    ensure joinFirst(set(parts, len(parts) - 1, parts[len(parts) - 1] + [c]), by, len(parts))
+        == joinFirst(parts, by, len(parts)) + [c]
+    m = len(parts)
+    changed = set(parts, m - 1, parts[m - 1] + [c])
+    if m == 1:
+        pass
+    else:
+        joinFirstPrefix(changed, parts, by, m - 1)

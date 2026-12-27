@@ -11,10 +11,10 @@ pub const deepest = 1000  # elements may nest this far
 # Text is what it means, with "&lt;" decoded and what CDATA holds. Two texts
 # never follow each other. A name has its prefix, as in "svg:path".
 pub type Node = Element(name: string, attributes: List[Attribute], children: List[Node])
-    | Text(value: string)
-    | Comment(text: string)
-    | Instruction(target: string, data: string)  # such as <?xml version="1.0"?>
-    | Directive(text: string):  # what stands between "<!" and ">"
+        | Text(value: string)
+        | Comment(text: string)
+        | Instruction(target: string, data: string)  # such as <?xml version="1.0"?>
+        | Directive(text: string):  # what stands between "<!" and ">"
     fn attribute(self, name: bytes) -> Option[string]:
         match self:
             case Element(_, attributes, _):
@@ -46,176 +46,63 @@ pub type Node = Element(name: string, attributes: List[Attribute], children: Lis
         decreases size(self)
         match self:
             case Element(name, attributes, inside):
-                return depth > 0 and isName(name)
+                return depth > 0
+                    and isName(name)
                     and all(isName(a.name) and isText(a.value) for a in attributes)
-                    and all(all(attributes[i].name != attributes[k].name for k in range(i)) for i in range(len(attributes)))
+                    and all(
+                        all(attributes[i].name != attributes[k].name for k in range(i))
+                        for i in range(len(attributes))
+                    )
                     and all(c.isValid(depth - 1) for c in inside)
-                    and not any(inside[i] is Text and inside[i + 1] is Text for i in range(len(inside) - 1))
+                    and not any(
+                        inside[i] is Text and inside[i + 1] is Text for i in range(len(inside) - 1)
+                    )
             case Text(value):
                 return value != "" and isText(value)
             case Comment(value):
-                return isText(value) and not '\r' in value.bytes and not (value.bytes + "-").contains("--")
+                return isText(value)
+                    and not '\r' in value.bytes
+                    and not (value.bytes + "-").contains("--")
             case Instruction(name, data):
-                return isName(name) and isText(data) and not '\r' in data.bytes and not data.contains("?>")
+                return isName(name)
+                    and isText(data)
+                    and not '\r' in data.bytes
+                    and not data.contains("?>")
                     and (data == "" or not isSpace(data.bytes[0]))
             case Directive(text):
                 return directiveEnd(text.bytes + ">", 0, 0, 0) == Ok(len(text.bytes))
-                    and text.bytes[:2] != "--" and text.bytes[:7] != "[CDATA["
+                    and text.bytes[:2] != "--"
+                    and text.bytes[:7] != "[CDATA["
 
-pub type Attribute(name: string, value: string)
+fn attributeFrom(attributes: List[Attribute], name: bytes, i: int) -> Option[string]:
+    decreases len(attributes) - i
+    if i < 0 or i >= len(attributes):
+        return None
+    return Some(attributes[i].value)
+        if attributes[i].name.bytes == name
+        else attributeFrom(attributes, name, i + 1)
 
-pub type SyntaxError(at: int)  # at is where a text goes wrong
+fn textsOf(nodes: List[Node], n: int) -> string:
+    decreases size(nodes), n
+    if n <= 0 or n > len(nodes):
+        return ""
+    return textsOf(nodes, n - 1) + nodes[n - 1].innerText()
+
+fn isText(s: bytes) -> bool:
+    return s.isUtf8() and all(isChar(c) for c in s.codes())
+
+fn isChar(c: int) -> bool:
+    return c == '\t'
+        or c == '\n'
+        or c == '\r'
+        or ' ' <= c < 0xd800
+        or 0xe000 <= c < 0xfffe
+        or 0x10000 <= c < 0x110000
 
 # Characters
 
 fn isSpace(c: int) -> bool:
     return c == ' ' or c == '\t' or c == '\n' or c == '\r'
-
-fn afterSpaces(s: bytes, at: int) -> end: int:
-    decreases len(s) - at
-    ensure end >= at
-    return afterSpaces(s, at + 1) if 0 <= at < len(s) and isSpace(s[at]) else at
-
-fn isChar(c: int) -> bool:
-    return c == '\t' or c == '\n' or c == '\r' or ' ' <= c < 0xd800 or 0xe000 <= c < 0xfffe or 0x10000 <= c < 0x110000
-
-fn startsName(c: int) -> bool:
-    return c == ':' or c == '_' or 'a' <= c <= 'z' or 'A' <= c <= 'Z'
-        or 0xc0 <= c <= 0x2ff and c != 0xd7 and c != 0xf7
-        or 0x370 <= c <= 0x1fff and c != 0x37e
-        or 0x200c <= c <= 0x200d or 0x2070 <= c <= 0x218f or 0x2c00 <= c <= 0x2fef
-        or 0x3001 <= c <= 0xd7ff or 0xf900 <= c <= 0xfdcf or 0xfdf0 <= c <= 0xfffc or 0x10000 <= c <= 0xeffff
-
-fn goesOnInName(c: int) -> bool:
-    return startsName(c) or c == '-' or c == '.' or '0' <= c <= '9' or c == 0xb7 or 0x300 <= c <= 0x36f or 0x203f <= c <= 0x2040
-
-# The character at a place, or None at the end and for bytes that are none.
-fn charAt(s: bytes, at: int) -> c: Option[bytes.Decoded]:
-    ensure c is None or 0 < c.value.size and 0 <= at and at + c.value.size <= len(s)
-    if at < 0 or at >= len(s):
-        return None
-    c = s.charAt(at)
-    if c.size <= 0 or at + c.size > len(s) or not isChar(c.value) or s[at:at + c.size] != bytes.encoded(c.value):
-        return None
-    return Some(c)
-
-fn nameEnd(s: bytes, at: int) -> end: int:
-    decreases len(s) - at
-    ensure end >= at
-    c = charAt(s, at)
-    return nameEnd(s, at + c.value.size) if c is Some and goesOnInName(c.value.value) else at
-
-# Where the name at a place ends, if there is one.
-fn afterName(s: bytes, at: int) -> end: Result[int, SyntaxError]:
-    ensure end is Err or end.value > at
-    c = charAt(s, at)
-    if c is None or not startsName(c.value.value):
-        return Err(SyntaxError(at))
-    return Ok(nameEnd(s, at + c.value.size))
-
-fn isName(s: bytes) -> bool:
-    return afterName(s, 0) == Ok(len(s))
-
-# Text
-
-type Read(value: bytes, end: int)
-
-fn numberOf(digits: bytes) -> Option[int]:
-    if digits[:1] != "x":
-        return Some(int.fromDigits(digits)) if 0 < len(digits) <= 10 and int.areDigits(digits) else None
-    return hexadecimal(digits[1:]) if 1 < len(digits) <= 11 else None
-
-fn hexadecimal(s: bytes) -> Option[int]:
-    decreases len(s)
-    if len(s) == 0:
-        return Some(0)
-    n = len(s) - 1
-    return Some(16 * try hexadecimal(s[:n]) + try hex.value(s[n]))
-
-# What stands for a character between "&" and ";".
-fn meaning(name: bytes) -> Option[bytes]:
-    if name == "lt":
-        return Some("<")
-    if name == "gt":
-        return Some(">")
-    if name == "amp":
-        return Some("&")
-    if name == "quot":
-        return Some("\"")
-    if name == "apos":
-        return Some("'")
-    if name[:1] != "#":
-        return None
-    c = try numberOf(name[1:])
-    return Some(bytes.encoded(c)) if isChar(c) else None
-
-# at is the place of "&".
-fn reference(s: bytes, at: int) -> r: Result[Read, SyntaxError]:
-    require 0 <= at < len(s)
-    ensure r is Err or r.value.end > at + 1
-    cut = s[at + 1:at + 14].findAny(";")
-    if cut is None:
-        return Err(SyntaxError(at))
-    end = at + 1 + cut.value
-    text = meaning(s[at + 1:end])
-    return Ok(Read(text.value, end + 1)) if text is Some else Err(SyntaxError(at))
-
-# A line may end with "\r\n" or "\r", and either means "\n".
-fn afterBreak(s: bytes, at: int) -> end: int:
-    ensure end > at
-    return at + 2 if s[at:at + 2] == "\r\n" else at + 1
-
-# The text from at on, up to a "<" or the end.
-fn textFrom(s: bytes, at: int, done: bytes) -> r: Result[Read, SyntaxError]:
-    decreases len(s) - at
-    ensure r is Err or r.value.end >= at
-    if at >= len(s) or s[at] == '<':
-        return Ok(Read(done, at))
-    if s[at:at + 3] == "]]>":
-        return Err(SyntaxError(at))
-    if s[at] == '\r':
-        return textFrom(s, afterBreak(s, at), done + "\n")
-    if s[at] == '&':
-        r = try reference(s, at)
-        return textFrom(s, r.end, done + r.value)
-    c = charAt(s, at)
-    if c is None:
-        return Err(SyntaxError(at))
-    return textFrom(s, at + c.value.size, done + s[at:at + c.value.size])
-
-# What an attribute says, up to the quote that began it. A break of the line or a
-# tab in it is a space.
-fn quotedFrom(s: bytes, at: int, quote: int, done: bytes) -> r: Result[Read, SyntaxError]:
-    decreases len(s) - at
-    ensure r is Err or r.value.end > at
-    if at >= len(s) or s[at] == '<':
-        return Err(SyntaxError(at))
-    if s[at] == quote:
-        return Ok(Read(done, at + 1))
-    if s[at] == '\r':
-        return quotedFrom(s, afterBreak(s, at), quote, done + " ")
-    if s[at] == '\n' or s[at] == '\t':
-        return quotedFrom(s, at + 1, quote, done + " ")
-    if s[at] == '&':
-        r = try reference(s, at)
-        return quotedFrom(s, r.end, quote, done + r.value)
-    c = charAt(s, at)
-    if c is None:
-        return Err(SyntaxError(at))
-    return quotedFrom(s, at + c.value.size, quote, done + s[at:at + c.value.size])
-
-# What stands from at on up to the text end, as in a comment.
-fn plainFrom(s: bytes, at: int, end: bytes, done: bytes) -> r: Result[Read, SyntaxError]:
-    decreases len(s) - at
-    ensure r is Err or r.value.end >= at + len(end)
-    if s[at:at + len(end)] == end:
-        return Ok(Read(done, at + len(end)))
-    c = charAt(s, at)
-    if c is None:
-        return Err(SyntaxError(at))
-    if s[at] == '\r':
-        return plainFrom(s, afterBreak(s, at), end, done + "\n")
-    return plainFrom(s, at + c.value.size, end, done + s[at:at + c.value.size])
 
 # Where a directive ends. open is how many "<" in it are not closed, and quote the
 # one that is open, or 0.
@@ -234,198 +121,19 @@ fn directiveEnd(s: bytes, at: int, open: int, quote: int) -> r: Result[int, Synt
         return directiveEnd(s, next, open, s[at])
     return directiveEnd(s, next, open + (1 if s[at] == '<' else -1 if s[at] == '>' else 0), 0)
 
+pub type Attribute(name: string, value: string)
+
+pub type SyntaxError(at: int)  # at is where a text goes wrong
+
+# Text
+
+type Read(value: bytes, end: int)
+
 # Nodes
 
 type Tag(name: string, attributes: List[Attribute], isEmpty: bool, end: int)
 
-fn attributesFrom(s: bytes, name: string, at: int, done: List[Attribute]) -> t: Result[Tag, SyntaxError]:
-    decreases len(s) - at
-    ensure t is Err or t.value.end > at
-    next = afterSpaces(s, at)
-    if s[next:next + 1] == ">":
-        return Ok(Tag(name, done, false, next + 1))
-    if s[next:next + 2] == "/>":
-        return Ok(Tag(name, done, true, next + 2))
-    if next == at:
-        return Err(SyntaxError(at))
-    end = try afterName(s, next)
-    equals = afterSpaces(s, end)
-    if s[equals:equals + 1] != "=":
-        return Err(SyntaxError(equals))
-    open = afterSpaces(s, equals + 1)
-    if open >= len(s) or s[open] != '"' and s[open] != '\'':
-        return Err(SyntaxError(open))
-    value = try quotedFrom(s, open + 1, s[open], "")
-    if any(a.name.bytes == s[next:end] for a in done):
-        return Err(SyntaxError(next))
-    one = Attribute(string.fromValid(s[next:end]), string.fromValid(value.value))
-    return attributesFrom(s, name, value.end, done + [one])
-
 type Nodes(nodes: List[Node], end: int)
-
-# Text after other text is one with it.
-fn withText(done: List[Node], text: string) -> List[Node]:
-    if text == "":
-        return done
-    if len(done) > 0 and done[len(done) - 1] is Text:
-        return done[:len(done) - 1] + [Text(done[len(done) - 1].value + text)]
-    return done + [Text(text)]
-
-# What stands from at on, up to a tag that closes or the end.
-fn nodesFrom(s: bytes, at: int, depth: int, done: List[Node]) -> r: Result[Nodes, SyntaxError]:
-    decreases len(s) - at, 1
-    ensure r is Err or r.value.end >= at
-    if at >= len(s) or s[at:at + 2] == "</":
-        return Ok(Nodes(done, at))
-    if s[at] != '<':
-        text = try textFrom(s, at, "")
-        return nodesFrom(s, text.end, depth, withText(done, string.fromValid(text.value))) if text.end > at else Err(SyntaxError(at))
-    if s[at:at + 9] == "<![CDATA[":
-        data = try plainFrom(s, at + 9, "]]>", "")
-        return nodesFrom(s, data.end, depth, withText(done, string.fromValid(data.value)))
-    if s[at:at + 4] == "<!--":
-        # "--" may stand only at the end of a comment.
-        text = try plainFrom(s, at + 4, "--", "")
-        if s[text.end:text.end + 1] != ">":
-            return Err(SyntaxError(text.end))
-        return nodesFrom(s, text.end + 1, depth, done + [Comment(string.fromValid(text.value))])
-    if s[at:at + 2] == "<!":
-        end = try directiveEnd(s, at + 2, 0, 0)
-        return nodesFrom(s, end + 1, depth, done + [Directive(string.fromValid(s[at + 2:end]))])
-    if s[at:at + 2] == "<?":
-        end = try afterName(s, at + 2)
-        start = afterSpaces(s, end)
-        if start == end and s[end:end + 2] != "?>":
-            return Err(SyntaxError(end))
-        data = try plainFrom(s, start, "?>", "")
-        one = Instruction(string.fromValid(s[at + 2:end]), string.fromValid(data.value))
-        return nodesFrom(s, data.end, depth, done + [one])
-    inner = try elementAt(s, at, depth)
-    return nodesFrom(s, inner.end, depth, done + inner.nodes)
-
-fn elementAt(s: bytes, at: int, depth: int) -> r: Result[Nodes, SyntaxError]:
-    decreases len(s) - at, 0
-    ensure r is Err or r.value.end > at
-    if depth <= 0:
-        return Err(SyntaxError(at))
-    named = try afterName(s, at + 1)
-    tag = try attributesFrom(s, string.fromValid(s[at + 1:named]), named, [])
-    if tag.isEmpty:
-        return Ok(Nodes([Element(tag.name, tag.attributes, [])], tag.end))
-    inside = try nodesFrom(s, tag.end, depth - 1, [])
-    end = inside.end + 2 + len(tag.name.bytes)
-    close = afterSpaces(s, end)
-    if s[inside.end:end] != "</" + tag.name.bytes or s[close:close + 1] != ">":
-        return Err(SyntaxError(inside.end))
-    return Ok(Nodes([Element(tag.name, tag.attributes, inside.nodes)], close + 1))
-
-fn isBlank(n: Node) -> bool:
-    return n is Text and all(isSpace(c) for c in n.value.bytes)
-
-# A document: one element, and comments, instructions and directives around it.
-# Spaces between them are left out.
-fn parse(s: bytes) -> Result[List[Node], SyntaxError]:
-    require len(s) < 0x1000000000000
-    all_ = try nodesFrom(s, 3 if s[:3] == "\xef\xbb\xbf" else 0, deepest, [])
-    if all_.end < len(s):
-        return Err(SyntaxError(all_.end))
-    nodes = [n for n in all_.nodes if not isBlank(n)]
-    return Ok(nodes) if isDocument(nodes) else Err(SyntaxError(len(s)))
-
-fn isDocument(nodes: List[Node]) -> bool:
-    return len([n for n in nodes if n is Element]) == 1 and not any(n is Text for n in nodes)
-
-# Finding things
-
-# The element of a document.
-fn root(document: List[Node]) -> Node:
-    require isDocument(document)
-    ensure result in document and result is Element
-
-fn attributeFrom(attributes: List[Attribute], name: bytes, i: int) -> Option[string]:
-    decreases len(attributes) - i
-    if i < 0 or i >= len(attributes):
-        return None
-    return Some(attributes[i].value) if attributes[i].name.bytes == name else attributeFrom(attributes, name, i + 1)
-
-fn textsOf(nodes: List[Node], n: int) -> string:
-    decreases size(nodes), n
-    if n <= 0 or n > len(nodes):
-        return ""
-    return textsOf(nodes, n - 1) + nodes[n - 1].innerText()
-
-# Writing, without any spaces that are not in the nodes
-
-fn inText(c: int) -> bytes:
-    if c == '<':
-        return "&lt;"
-    if c == '>':
-        return "&gt;"
-    if c == '&':
-        return "&amp;"
-    if c == '\r':
-        return "&#13;"
-    return [c]
-
-fn inAttribute(c: int) -> bytes:
-    if c == '"':
-        return "&quot;"
-    if c == '\n':
-        return "&#10;"
-    if c == '\t':
-        return "&#9;"
-    return inText(c)
-
-fn escaped(s: bytes, n: int) -> bytes:
-    decreases n
-    return escaped(s, n - 1) + inText(s[n - 1]) if n > 0 else ""
-
-fn escapedInQuotes(s: bytes, n: int) -> bytes:
-    decreases n
-    return escapedInQuotes(s, n - 1) + inAttribute(s[n - 1]) if n > 0 else ""
-
-# Any text as XML that says it, also between the quotes of an attribute.
-fn escape(s: string) -> string:
-    return string.fromValid(escapedInQuotes(s, len(s.bytes)))
-
-fn attributesWritten(attributes: List[Attribute], n: int) -> bytes:
-    decreases n
-    if n <= 0:
-        return ""
-    a = attributes[n - 1]
-    return attributesWritten(attributes, n - 1) + " " + a.name.bytes + "=\"" + escapedInQuotes(a.value, len(a.value.bytes)) + "\""
-
-fn written(n: Node) -> bytes:
-    decreases size(n), 0
-    match n:
-        case Element(name, attributes, inside):
-            start = "<" + name.bytes + attributesWritten(attributes, len(attributes))
-            return start + "/>" if len(inside) == 0
-                else start + ">" + allWritten(inside, len(inside)) + "</" + name.bytes + ">"
-        case Text(value):
-            return escaped(value, len(value.bytes))
-        case Comment(value):
-            return "<!--" + value.bytes + "-->"
-        case Instruction(name, data):
-            return "<?" + name.bytes + (" " + data.bytes if data != "" else "") + "?>"
-        case Directive(text):
-            return "<!" + text.bytes + ">"
-
-fn allWritten(nodes: List[Node], n: int) -> bytes:
-    decreases size(nodes), n
-    if n <= 0 or n > len(nodes):
-        return ""
-    return allWritten(nodes, n - 1) + written(nodes[n - 1])
-
-fn format(nodes: List[Node]) -> string:
-    return string.fromValid(allWritten(nodes, len(nodes)))
-
-fn isText(s: bytes) -> bool:
-    return s.isUtf8() and all(isChar(c) for c in s.codes())
-
-pub law comesBack(document: List[Node]):
-    require isDocument(document) and all(n.isValid(deepest) for n in document) and len(format(document).bytes) < 0x1000000000000
-    ensure parse(format(document)) == Ok(document)
 
 # Names of several makers, after "Namespaces in XML 1.0"
 
@@ -444,13 +152,6 @@ pub type Scope(spaces: List[Attribute]):
     fn attributeName(self, name: string) -> Option[FullName]:
         return withPrefix(self, name) if name.contains(":") else Some(FullName("", name))
 
-# A name together with the address that says whose it is, or "".
-pub type FullName(space: string, name: string)
-
-# What holds around the whole document.
-fn outermostScope() -> Scope:
-    return Scope([Attribute("xml", "http://www.w3.org/XML/1998/namespace"), Attribute("xmlns", "http://www.w3.org/2000/xmlns/")])
-
 fn declared(attributes: List[Attribute], n: int) -> List[Attribute]:
     decreases n
     require n <= len(attributes)
@@ -463,24 +164,14 @@ fn declared(attributes: List[Attribute], n: int) -> List[Attribute]:
         return declared(attributes, n - 1) + [Attribute(a.name.trimPrefix("xmlns:"), a.value)]
     return declared(attributes, n - 1)
 
-fn spaceOf(spaces: List[Attribute], prefix: string, n: int) -> Option[string]:
-    decreases n
-    require n <= len(spaces)
-    if n <= 0:
-        return None
-    if spaces[n - 1].name != prefix:
-        return spaceOf(spaces, prefix, n - 1)
-    return Some(spaces[n - 1].value) if spaces[n - 1].value != "" else None
-
 # Whose the name of an element or of an attribute is. An attribute without a prefix
 # belongs to its element alone. None if nothing says what the prefix stands for.
 
 fn first(space: Option[string]) -> string:
     return space.value if space is Some else ""
 
-fn withPrefix(s: Scope, name: string) -> Option[FullName]:
-    c = try name.cut(":")
-    return Some(FullName(try spaceOf(s.spaces, c.before, len(s.spaces)), c.after))
+# A name together with the address that says whose it is, or "".
+pub type FullName(space: string, name: string)
 
 # Elements as values of a type
 
@@ -555,7 +246,9 @@ pub type Content(text: string, fields: List[encoding.Part[string, Content]], ite
 
     # The name of the case as text, or if that has fields an element with this name.
     fn fromCase(name: string, record: Option[Content]) -> Content:
-        return Content(name, [], []) if record is None else Content("", [encoding.Part(name, record.value)], [])
+        return Content(name, [], [])
+            if record is None
+            else Content("", [encoding.Part(name, record.value)], [])
 
     fn caseName(self) -> Option[string]:
         if len(self.fields) == 0:
@@ -572,9 +265,6 @@ pub type Content(text: string, fields: List[encoding.Part[string, Content]], ite
             + [Element(p.name, [], p.value.toNodes()) for p in self.fields]
             + [Element("item", [], x.toNodes()) for x in self.items]
 
-fn isSpaces(s: bytes) -> bool:
-    return all(isSpace(c) for c in s)
-
 pub law intIsBack(n: int) for Content.fromInt:
     require encoding.isInWord(n)
     ensure Content.fromInt(n).toInt() == Some(n)
@@ -589,7 +279,12 @@ pub law durationIsBack(d: time.Duration) for Content.fromDuration:
 
 pub law partsAreBack(names: List[string], parts: List[Option[Content]]) for Content.fromRecord:
     require encoding.areApart(names) and len(parts) == len(names)
-    ensure all(Content.fromRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names)))
+    ensure all(
+        Content.fromRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names))
+    )
+
+fn isSpaces(s: bytes) -> bool:
+    return all(isSpace(c) for c in s)
 
 # For a type with "implements xml.Coded" the compiler writes all of this, and proves
 # the law. A record has an element for each field, and a choice is what fromCase says.
@@ -603,6 +298,379 @@ pub interface Coded by Content:
     law xmlComesBack(self):
         require self.isKeptInXml()
         ensure Self.fromXml(self.toXml()) == Ok(self)
+
+# Why a text gives no value of a type. at is the place in the text, and what says at
+# which field that is.
+pub type Problem = Malformed(at: int) | Unfit(at: int, what: encoding.Mismatch):
+    # For people, such as "at 41: servers[2].port is missing".
+    fn text(self) -> string:
+        match self:
+            case Malformed(at): return f"at {at}: this is no XML"
+            case Unfit(at, what): return f"at {at}: {what.text()}"
+
+fn afterSpaces(s: bytes, at: int) -> end: int:
+    decreases len(s) - at
+    ensure end >= at
+    return afterSpaces(s, at + 1) if 0 <= at < len(s) and isSpace(s[at]) else at
+
+# The character at a place, or None at the end and for bytes that are none.
+fn charAt(s: bytes, at: int) -> c: Option[bytes.Decoded]:
+    ensure c is None or 0 < c.value.size and 0 <= at and at + c.value.size <= len(s)
+    if at < 0 or at >= len(s):
+        return None
+    c = s.charAt(at)
+    if c.size <= 0
+            or at + c.size > len(s)
+            or not isChar(c.value)
+            or s[at:at + c.size] != bytes.encoded(c.value):
+        return None
+    return Some(c)
+
+fn nameEnd(s: bytes, at: int) -> end: int:
+    decreases len(s) - at
+    ensure end >= at
+    c = charAt(s, at)
+    return nameEnd(s, at + c.value.size) if c is Some and goesOnInName(c.value.value) else at
+
+fn goesOnInName(c: int) -> bool:
+    return startsName(c)
+        or c == '-'
+        or c == '.'
+        or '0' <= c <= '9'
+        or c == 0xb7
+        or 0x300 <= c <= 0x36f
+        or 0x203f <= c <= 0x2040
+
+fn startsName(c: int) -> bool:
+    return c == ':'
+        or c == '_'
+        or 'a' <= c <= 'z'
+        or 'A' <= c <= 'Z'
+        or 0xc0 <= c <= 0x2ff and c != 0xd7 and c != 0xf7
+        or 0x370 <= c <= 0x1fff and c != 0x37e
+        or 0x200c <= c <= 0x200d
+        or 0x2070 <= c <= 0x218f
+        or 0x2c00 <= c <= 0x2fef
+        or 0x3001 <= c <= 0xd7ff
+        or 0xf900 <= c <= 0xfdcf
+        or 0xfdf0 <= c <= 0xfffc
+        or 0x10000 <= c <= 0xeffff
+
+fn isName(s: bytes) -> bool:
+    return afterName(s, 0) == Ok(len(s))
+
+# Where the name at a place ends, if there is one.
+fn afterName(s: bytes, at: int) -> end: Result[int, SyntaxError]:
+    ensure end is Err or end.value > at
+    c = charAt(s, at)
+    if c is None or not startsName(c.value.value):
+        return Err(SyntaxError(at))
+    return Ok(nameEnd(s, at + c.value.size))
+
+# at is the place of "&".
+fn reference(s: bytes, at: int) -> r: Result[Read, SyntaxError]:
+    require 0 <= at < len(s)
+    ensure r is Err or r.value.end > at + 1
+    cut = s[at + 1:at + 14].findAny(";")
+    if cut is None:
+        return Err(SyntaxError(at))
+    end = at + 1 + cut.value
+    text = meaning(s[at + 1:end])
+    return Ok(Read(text.value, end + 1)) if text is Some else Err(SyntaxError(at))
+
+# What stands for a character between "&" and ";".
+fn meaning(name: bytes) -> Option[bytes]:
+    if name == "lt":
+        return Some("<")
+    if name == "gt":
+        return Some(">")
+    if name == "amp":
+        return Some("&")
+    if name == "quot":
+        return Some("\"")
+    if name == "apos":
+        return Some("'")
+    if name[:1] != "#":
+        return None
+    c = try numberOf(name[1:])
+    return Some(bytes.encoded(c)) if isChar(c) else None
+
+fn numberOf(digits: bytes) -> Option[int]:
+    if digits[:1] != "x":
+        return Some(int.fromDigits(digits))
+            if 0 < len(digits) <= 10 and int.areDigits(digits)
+            else None
+    return hexadecimal(digits[1:]) if 1 < len(digits) <= 11 else None
+
+fn hexadecimal(s: bytes) -> Option[int]:
+    decreases len(s)
+    if len(s) == 0:
+        return Some(0)
+    n = len(s) - 1
+    return Some(16 * try hexadecimal(s[:n]) + try hex.value(s[n]))
+
+# A document: one element, and comments, instructions and directives around it.
+# Spaces between them are left out.
+fn parse(s: bytes) -> Result[List[Node], SyntaxError]:
+    require len(s) < 0x1000000000000
+    all_ = try nodesFrom(s, 3 if s[:3] == "\xef\xbb\xbf" else 0, deepest, [])
+    if all_.end < len(s):
+        return Err(SyntaxError(all_.end))
+    nodes = [n for n in all_.nodes if not isBlank(n)]
+    return Ok(nodes) if isDocument(nodes) else Err(SyntaxError(len(s)))
+
+# What stands from at on, up to a tag that closes or the end.
+fn nodesFrom(s: bytes, at: int, depth: int, done: List[Node]) -> r: Result[Nodes, SyntaxError]:
+    decreases len(s) - at, 1
+    ensure r is Err or r.value.end >= at
+    if at >= len(s) or s[at:at + 2] == "</":
+        return Ok(Nodes(done, at))
+    if s[at] != '<':
+        text = try textFrom(s, at, "")
+        return nodesFrom(s, text.end, depth, withText(done, string.fromValid(text.value)))
+            if text.end > at
+            else Err(SyntaxError(at))
+    if s[at:at + 9] == "<![CDATA[":
+        data = try plainFrom(s, at + 9, "]]>", "")
+        return nodesFrom(s, data.end, depth, withText(done, string.fromValid(data.value)))
+    if s[at:at + 4] == "<!--":
+        # "--" may stand only at the end of a comment.
+        text = try plainFrom(s, at + 4, "--", "")
+        if s[text.end:text.end + 1] != ">":
+            return Err(SyntaxError(text.end))
+        return nodesFrom(s, text.end + 1, depth, done + [Comment(string.fromValid(text.value))])
+    if s[at:at + 2] == "<!":
+        end = try directiveEnd(s, at + 2, 0, 0)
+        return nodesFrom(s, end + 1, depth, done + [Directive(string.fromValid(s[at + 2:end]))])
+    if s[at:at + 2] == "<?":
+        end = try afterName(s, at + 2)
+        start = afterSpaces(s, end)
+        if start == end and s[end:end + 2] != "?>":
+            return Err(SyntaxError(end))
+        data = try plainFrom(s, start, "?>", "")
+        one = Instruction(string.fromValid(s[at + 2:end]), string.fromValid(data.value))
+        return nodesFrom(s, data.end, depth, done + [one])
+    inner = try elementAt(s, at, depth)
+    return nodesFrom(s, inner.end, depth, done + inner.nodes)
+
+# The text from at on, up to a "<" or the end.
+fn textFrom(s: bytes, at: int, done: bytes) -> r: Result[Read, SyntaxError]:
+    decreases len(s) - at
+    ensure r is Err or r.value.end >= at
+    if at >= len(s) or s[at] == '<':
+        return Ok(Read(done, at))
+    if s[at:at + 3] == "]]>":
+        return Err(SyntaxError(at))
+    if s[at] == '\r':
+        return textFrom(s, afterBreak(s, at), done + "\n")
+    if s[at] == '&':
+        r = try reference(s, at)
+        return textFrom(s, r.end, done + r.value)
+    c = charAt(s, at)
+    if c is None:
+        return Err(SyntaxError(at))
+    return textFrom(s, at + c.value.size, done + s[at:at + c.value.size])
+
+# A line may end with "\r\n" or "\r", and either means "\n".
+fn afterBreak(s: bytes, at: int) -> end: int:
+    ensure end > at
+    return at + 2 if s[at:at + 2] == "\r\n" else at + 1
+
+# Text after other text is one with it.
+fn withText(done: List[Node], text: string) -> List[Node]:
+    if text == "":
+        return done
+    if len(done) > 0 and done[len(done) - 1] is Text:
+        return done[:len(done) - 1] + [Text(done[len(done) - 1].value + text)]
+    return done + [Text(text)]
+
+# What stands from at on up to the text end, as in a comment.
+fn plainFrom(s: bytes, at: int, end: bytes, done: bytes) -> r: Result[Read, SyntaxError]:
+    decreases len(s) - at
+    ensure r is Err or r.value.end >= at + len(end)
+    if s[at:at + len(end)] == end:
+        return Ok(Read(done, at + len(end)))
+    c = charAt(s, at)
+    if c is None:
+        return Err(SyntaxError(at))
+    if s[at] == '\r':
+        return plainFrom(s, afterBreak(s, at), end, done + "\n")
+    return plainFrom(s, at + c.value.size, end, done + s[at:at + c.value.size])
+
+fn elementAt(s: bytes, at: int, depth: int) -> r: Result[Nodes, SyntaxError]:
+    decreases len(s) - at, 0
+    ensure r is Err or r.value.end > at
+    if depth <= 0:
+        return Err(SyntaxError(at))
+    named = try afterName(s, at + 1)
+    tag = try attributesFrom(s, string.fromValid(s[at + 1:named]), named, [])
+    if tag.isEmpty:
+        return Ok(Nodes([Element(tag.name, tag.attributes, [])], tag.end))
+    inside = try nodesFrom(s, tag.end, depth - 1, [])
+    end = inside.end + 2 + len(tag.name.bytes)
+    close = afterSpaces(s, end)
+    if s[inside.end:end] != "</" + tag.name.bytes or s[close:close + 1] != ">":
+        return Err(SyntaxError(inside.end))
+    return Ok(Nodes([Element(tag.name, tag.attributes, inside.nodes)], close + 1))
+
+fn attributesFrom(
+    s: bytes, name: string, at: int, done: List[Attribute]
+) -> t: Result[Tag, SyntaxError]:
+    decreases len(s) - at
+    ensure t is Err or t.value.end > at
+    next = afterSpaces(s, at)
+    if s[next:next + 1] == ">":
+        return Ok(Tag(name, done, false, next + 1))
+    if s[next:next + 2] == "/>":
+        return Ok(Tag(name, done, true, next + 2))
+    if next == at:
+        return Err(SyntaxError(at))
+    end = try afterName(s, next)
+    equals = afterSpaces(s, end)
+    if s[equals:equals + 1] != "=":
+        return Err(SyntaxError(equals))
+    open = afterSpaces(s, equals + 1)
+    if open >= len(s) or s[open] != '"' and s[open] != '\'':
+        return Err(SyntaxError(open))
+    value = try quotedFrom(s, open + 1, s[open], "")
+    if any(a.name.bytes == s[next:end] for a in done):
+        return Err(SyntaxError(next))
+    one = Attribute(string.fromValid(s[next:end]), string.fromValid(value.value))
+    return attributesFrom(s, name, value.end, done + [one])
+
+# What an attribute says, up to the quote that began it. A break of the line or a
+# tab in it is a space.
+fn quotedFrom(s: bytes, at: int, quote: int, done: bytes) -> r: Result[Read, SyntaxError]:
+    decreases len(s) - at
+    ensure r is Err or r.value.end > at
+    if at >= len(s) or s[at] == '<':
+        return Err(SyntaxError(at))
+    if s[at] == quote:
+        return Ok(Read(done, at + 1))
+    if s[at] == '\r':
+        return quotedFrom(s, afterBreak(s, at), quote, done + " ")
+    if s[at] == '\n' or s[at] == '\t':
+        return quotedFrom(s, at + 1, quote, done + " ")
+    if s[at] == '&':
+        r = try reference(s, at)
+        return quotedFrom(s, r.end, quote, done + r.value)
+    c = charAt(s, at)
+    if c is None:
+        return Err(SyntaxError(at))
+    return quotedFrom(s, at + c.value.size, quote, done + s[at:at + c.value.size])
+
+fn isBlank(n: Node) -> bool:
+    return n is Text and all(isSpace(c) for c in n.value.bytes)
+
+fn isDocument(nodes: List[Node]) -> bool:
+    return len([n for n in nodes if n is Element]) == 1 and not any(n is Text for n in nodes)
+
+# Finding things
+
+# The element of a document.
+fn root(document: List[Node]) -> Node:
+    require isDocument(document)
+    ensure result in document and result is Element
+
+# Any text as XML that says it, also between the quotes of an attribute.
+fn escape(s: string) -> string:
+    return string.fromValid(escapedInQuotes(s, len(s.bytes)))
+
+fn escapedInQuotes(s: bytes, n: int) -> bytes:
+    decreases n
+    return escapedInQuotes(s, n - 1) + inAttribute(s[n - 1]) if n > 0 else ""
+
+fn inAttribute(c: int) -> bytes:
+    if c == '"':
+        return "&quot;"
+    if c == '\n':
+        return "&#10;"
+    if c == '\t':
+        return "&#9;"
+    return inText(c)
+
+# Writing, without any spaces that are not in the nodes
+
+fn inText(c: int) -> bytes:
+    if c == '<':
+        return "&lt;"
+    if c == '>':
+        return "&gt;"
+    if c == '&':
+        return "&amp;"
+    if c == '\r':
+        return "&#13;"
+    return [c]
+
+fn format(nodes: List[Node]) -> string:
+    return string.fromValid(allWritten(nodes, len(nodes)))
+
+pub law comesBack(document: List[Node]):
+    require isDocument(document)
+        and all(n.isValid(deepest) for n in document)
+        and len(format(document).bytes) < 0x1000000000000
+    ensure parse(format(document)) == Ok(document)
+
+fn allWritten(nodes: List[Node], n: int) -> bytes:
+    decreases size(nodes), n
+    if n <= 0 or n > len(nodes):
+        return ""
+    return allWritten(nodes, n - 1) + written(nodes[n - 1])
+
+fn written(n: Node) -> bytes:
+    decreases size(n), 0
+    match n:
+        case Element(name, attributes, inside):
+            start = "<" + name.bytes + attributesWritten(attributes, len(attributes))
+            return start + "/>"
+                if len(inside) == 0
+                else start + ">" + allWritten(inside, len(inside)) + "</" + name.bytes + ">"
+        case Text(value):
+            return escaped(value, len(value.bytes))
+        case Comment(value):
+            return "<!--" + value.bytes + "-->"
+        case Instruction(name, data):
+            return "<?" + name.bytes + (" " + data.bytes if data != "" else "") + "?>"
+        case Directive(text):
+            return "<!" + text.bytes + ">"
+
+fn attributesWritten(attributes: List[Attribute], n: int) -> bytes:
+    decreases n
+    if n <= 0:
+        return ""
+    a = attributes[n - 1]
+    return attributesWritten(attributes, n - 1)
+        + " "
+        + a.name.bytes
+        + "=\""
+        + escapedInQuotes(a.value, len(a.value.bytes))
+        + "\""
+
+fn escaped(s: bytes, n: int) -> bytes:
+    decreases n
+    return escaped(s, n - 1) + inText(s[n - 1]) if n > 0 else ""
+
+# What holds around the whole document.
+fn outermostScope() -> Scope:
+    return Scope(
+        [
+            Attribute("xml", "http://www.w3.org/XML/1998/namespace"),
+            Attribute("xmlns", "http://www.w3.org/2000/xmlns/")
+        ]
+    )
+
+fn spaceOf(spaces: List[Attribute], prefix: string, n: int) -> Option[string]:
+    decreases n
+    require n <= len(spaces)
+    if n <= 0:
+        return None
+    if spaces[n - 1].name != prefix:
+        return spaceOf(spaces, prefix, n - 1)
+    return Some(spaces[n - 1].value) if spaces[n - 1].value != "" else None
+
+fn withPrefix(s: Scope, name: string) -> Option[FullName]:
+    c = try name.cut(":")
+    return Some(FullName(try spaceOf(s.spaces, c.before, len(s.spaces)), c.after))
 
 # The types of the language and those of std::time are Coded too, for what is no field.
 # An Option is not, because an element that is not there cannot be the whole, and a Map
@@ -648,7 +716,10 @@ pub fn time.Time.toXml(self) -> Content:
     return Content.fromTime(self)
 
 pub fn time.Time.fromXml(v: Content) -> Result[time.Time, encoding.Mismatch]:
-    return Ok(try v.toTime() else Err(encoding.Mismatch([], encoding.Unlike("a time such as 2026-12-23T19:04:05Z"))))
+    return Ok(
+        try v.toTime()
+            else Err(encoding.Mismatch([], encoding.Unlike("a time such as 2026-12-23T19:04:05Z")))
+    )
 
 pub fn time.Time.isKeptInXml(self) -> bool:
     return self.isValid()
@@ -657,7 +728,10 @@ pub fn time.Duration.toXml(self) -> Content:
     return Content.fromDuration(self)
 
 pub fn time.Duration.fromXml(v: Content) -> Result[time.Duration, encoding.Mismatch]:
-    return Ok(try v.toDuration() else Err(encoding.Mismatch([], encoding.Unlike("a length of time such as 1m30s"))))
+    return Ok(
+        try v.toDuration()
+            else Err(encoding.Mismatch([], encoding.Unlike("a length of time such as 1m30s")))
+    )
 
 pub fn time.Duration.isKeptInXml(self) -> bool:
     return time.isDuration(self)
@@ -670,7 +744,9 @@ pub fn List.fromXml[T: Coded](v: Content) -> Result[List[T], encoding.Mismatch]:
     return itemsOf(items, 0, [])
 
 # The values that items stand for from place i on, behind those that are done.
-fn itemsOf[T: Coded](items: List[Content], i: int, done: List[T]) -> Result[List[T], encoding.Mismatch]:
+fn itemsOf[T: Coded](
+    items: List[Content], i: int, done: List[T]
+) -> Result[List[T], encoding.Mismatch]:
     decreases len(items) - i
     if i < 0 or i >= len(items):
         return Ok(done)
@@ -679,6 +755,16 @@ fn itemsOf[T: Coded](items: List[Content], i: int, done: List[T]) -> Result[List
 
 pub fn List.isKeptInXml[T: Coded](self) -> bool:
     return all(x.isKeptInXml() for x in self)
+
+# What an element with these attributes and nodes has.
+fn toContent(attributes: List[Attribute], inside: List[Node]) -> Content:
+    decreases size(inside), len(inside) + 1
+    given = [encoding.Part(a.name, Content(a.value, [], [])) for a in attributes]
+    return Content(
+        textIn(inside, len(inside)),
+        given + fieldsIn(inside, len(inside)),
+        itemsIn(inside, len(inside))
+    )
 
 fn textIn(nodes: List[Node], n: int) -> string:
     decreases n
@@ -710,12 +796,6 @@ fn itemsIn(nodes: List[Node], n: int) -> List[Content]:
             return itemsIn(nodes, n - 1) + [toContent(attributes, inside)]
         case _: return itemsIn(nodes, n - 1)
 
-# What an element with these attributes and nodes has.
-fn toContent(attributes: List[Attribute], inside: List[Node]) -> Content:
-    decreases size(inside), len(inside) + 1
-    given = [encoding.Part(a.name, Content(a.value, [], [])) for a in attributes]
-    return Content(textIn(inside, len(inside)), given + fieldsIn(inside, len(inside)), itemsIn(inside, len(inside)))
-
 # What the first element from i on has.
 fn contentFrom(document: List[Node], i: int) -> Content:
     decreases len(document) - i
@@ -724,15 +804,6 @@ fn contentFrom(document: List[Node], i: int) -> Content:
     match document[i]:
         case Element(_, attributes, inside): return toContent(attributes, inside)
         case _: return contentFrom(document, i + 1)
-
-# Why a text gives no value of a type. at is the place in the text, and what says at
-# which field that is.
-pub type Problem = Malformed(at: int) | Unfit(at: int, what: encoding.Mismatch):
-    # For people, such as "at 41: servers[2].port is missing".
-    fn text(self) -> string:
-        match self:
-            case Malformed(at): return f"at {at}: this is no XML"
-            case Unfit(at, what): return f"at {at}: {what.text()}"
 
 fn decode[T: Coded](s: bytes) -> Result[T, Problem]:
     require len(s) < 0x1000000000000
@@ -759,4 +830,3 @@ pub law isDecoded[T: Coded](x: T, name: string):
 fn findPath(s: bytes, path: List[encoding.Step]) -> at: int:
     require len(s) < 0x1000000000000
     ensure 0 <= at <= len(s)
-

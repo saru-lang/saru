@@ -35,7 +35,9 @@ pub type Step = Found(path: bytes, kind: Kind) | Failed(path: bytes, why: errors
 # it has, and the names of one in their order. It follows no links. waiting is what is
 # still to come, the next at the end. entering is the directory that came last, and
 # listed what the last one had that the walk has listed.
-type Walk[T: Files](tree: T, waiting: List[Step], entering: Option[bytes], ghost listed: List[Entry]):
+type Walk[T: Files](
+    tree: T, waiting: List[Step], entering: Option[bytes], ghost listed: List[Entry]
+):
     invariant all(isPath(pathOf(x)) for x in self.waiting)
         and (self.entering is None or isPath(self.entering.value))
 
@@ -48,34 +50,12 @@ type Walk[T: Files](tree: T, waiting: List[Step], entering: Option[bytes], ghost
     fn skip(mut self):
         ensure self == old(self).with(entering = None)
 
-# What a directory puts on the stack: its entries from i on, the first at the end.
-fn stacked(directory: bytes, entries: List[Entry], i: int) -> List[Step]:
-    decreases len(entries) - i
-    if i < 0 or i >= len(entries):
-        return []
-    return stacked(directory, entries, i + 1) + [Found(join(directory, entries[i].name), entries[i].kind)]
-
-# What is still to come once the directory that came last is listed.
-fn toCome[T: Files](w: Walk[T], entries: List[Entry]) -> List[Step]:
-    return w.waiting if w.entering is None else w.waiting + stacked(w.entering.value, entries, 0)
-
-fn first[T: Files](w: Walk[T], entries: List[Entry]) -> Option[Step]:
-    steps = toCome(w, entries)
-    return None if steps == [] else Some(steps[len(steps) - 1])
-
-# The walk after its first step.
-fn ahead[T: Files](w: Walk[T], entries: List[Entry]) -> Walk[T]:
-    steps = toCome(w, entries)
-    if steps == []:
-        return w.with(entering = None, listed = entries)
-    return w.with(waiting = steps[:len(steps) - 1], entering = entered(steps[len(steps) - 1]), listed = entries)
-
-fn entered(step: Step) -> Option[bytes]:
+fn pathOf(step: Step) -> bytes:
     match step:
-        case Found(path, kind):
-            return Some(path) if kind is Directory else None
-        case Failed(_, _):
-            return None
+        case Found(path, _):
+            return path
+        case Failed(path, _):
+            return path
 
 # The directory that came last could not be listed. The walk goes on without it.
 fn hasFailed[T: Files](before: Walk[T], step: Option[Step], now: Walk[T]) -> bool:
@@ -85,14 +65,43 @@ fn hasFailed[T: Files](before: Walk[T], step: Option[Step], now: Walk[T]) -> boo
         case Found(_, _):
             return false
         case Failed(path, why):
-            return path == before.entering.value and why.isPossible() and now == before.with(entering = None)
+            return path == before.entering.value
+                and why.isPossible()
+                and now == before.with(entering = None)
 
-fn pathOf(step: Step) -> bytes:
+# The walk after its first step.
+fn ahead[T: Files](w: Walk[T], entries: List[Entry]) -> Walk[T]:
+    steps = toCome(w, entries)
+    if steps == []:
+        return w.with(entering = None, listed = entries)
+    return w.with(
+        waiting = steps[:len(steps) - 1],
+        entering = entered(steps[len(steps) - 1]),
+        listed = entries
+    )
+
+# What is still to come once the directory that came last is listed.
+fn toCome[T: Files](w: Walk[T], entries: List[Entry]) -> List[Step]:
+    return w.waiting if w.entering is None else w.waiting + stacked(w.entering.value, entries, 0)
+
+# What a directory puts on the stack: its entries from i on, the first at the end.
+fn stacked(directory: bytes, entries: List[Entry], i: int) -> List[Step]:
+    decreases len(entries) - i
+    if i < 0 or i >= len(entries):
+        return []
+    return stacked(directory, entries, i + 1)
+        + [Found(join(directory, entries[i].name), entries[i].kind)]
+
+fn entered(step: Step) -> Option[bytes]:
     match step:
-        case Found(path, _):
-            return path
-        case Failed(path, _):
-            return path
+        case Found(path, kind):
+            return Some(path) if kind is Directory else None
+        case Failed(_, _):
+            return None
+
+fn first[T: Files](w: Walk[T], entries: List[Entry]) -> Option[Step]:
+    steps = toCome(w, entries)
+    return None if steps == [] else Some(steps[len(steps) - 1])
 
 # Whether a path leads to a place in a tree. "." is the whole tree, and any other
 # path is of names with "/" between them, of which none is "." or "..".

@@ -36,10 +36,10 @@ pub type Cipher = Aes128 | Aes256 | ChaCha:
 # The kind of the keys. Those that name ML-KEM and a curve hold as long as one of the
 # two does.
 pub type Kind = Curve(kind: ecdh.Kind)
-    | MlKem(kind: mlkem.Kind)
-    | MlKemX25519  # with ML-KEM-768, also known as X-Wing
-    | MlKemP256  # with ML-KEM-768
-    | MlKemP384:  # with ML-KEM-1024
+        | MlKem(kind: mlkem.Kind)
+        | MlKemX25519  # with ML-KEM-768, also known as X-Wing
+        | MlKemP256  # with ML-KEM-768
+        | MlKemP384:  # with ML-KEM-1024
     # How many bytes a private key has.
     fn keySize(self) -> int:
         match self:
@@ -72,26 +72,15 @@ pub type Kind = Curve(kind: ecdh.Kind)
                 return Some(kind.privateKey(secret).publicKey())
             case _:
                 both = bothOf(self, secret)
-                return Some(partOf(self).kem.privateKey(both.kem).publicKey() + try partOf(self).curve.publicKey(both.curve))
+                return Some(
+                    partOf(self).kem.privateKey(both.kem).publicKey()
+                        + try partOf(self).curve.publicKey(both.curve)
+                )
 
 type Mix(kem: mlkem.Kind, curve: ecdh.Kind, label: bytes)
 
-fn partOf(k: Kind) -> Mix:
-    match k:
-        case MlKemP256:
-            return Mix(mlkem.Kem768, ecdh.P256, "MLKEM768-P256")
-        case MlKemP384:
-            return Mix(mlkem.Kem1024, ecdh.P384, "MLKEM1024-P384")
-        case _:
-            return Mix(mlkem.Kem768, ecdh.X25519, "\\.//^\\")
-
 # The two private keys that one of 32 bytes stands for.
 type Both(kem: bytes, curve: bytes)
-
-fn bothOf(k: Kind, secret: bytes) -> Both:
-    require len(secret) == 32
-    many = sha3.shake256(secret, 64 + partOf(k).curve.size())
-    return Both(many[:64], many[64:])
 
 # What both sides have to agree on.
 pub type Suite(kind: Kind, hash: Hash, cipher: Cipher):
@@ -130,69 +119,6 @@ fn exported(s: State, context: bytes, length: int) -> bytes:
     require 0 <= length <= 255 * s.suite.hash.size()
     return expanded(s.suite.hash, name(s.suite), s.exports, "sec", context, length)
 
-fn expanded(
-    h: Hash, its: bytes, key: bytes, label: bytes, info: bytes, length: int
-) -> bytes:
-    require 0 <= length <= 255 * h.size()
-    data = binary.toBig(length, 2) + "HPKE-v1" + its + label + info
-    match h:
-        case Sha256:
-            return hkdf.expand(sha256.new(), key, data, length)
-        case Sha384:
-            return hkdf.expand(sha512.new384(), key, data, length)
-        case Sha512:
-            return hkdf.expand(sha512.new(), key, data, length)
-
-# The names that go into every hash, so that no two uses give the same.
-
-fn name(s: Suite) -> bytes:
-    return "HPKE"
-        + binary.toBig(kindNumber(s.kind), 2)
-        + binary.toBig(hashNumber(s.hash), 2)
-        + binary.toBig(cipherNumber(s.cipher), 2)
-
-fn kindNumber(k: Kind) -> int:
-    match k:
-        case Curve(kind):
-            return curveNumber(kind)
-        case MlKem(kind):
-            return 0x41 if kind is mlkem.Kem768 else 0x42
-        case MlKemX25519:
-            return 0x647a
-        case MlKemP256:
-            return 0x50
-        case MlKemP384:
-            return 0x51
-
-fn curveNumber(k: ecdh.Kind) -> int:
-    match k:
-        case ecdh.P256:
-            return 0x10
-        case ecdh.P384:
-            return 0x11
-        case ecdh.P521:
-            return 0x12
-        case ecdh.X25519:
-            return 0x20
-
-fn hashNumber(h: Hash) -> int:
-    match h:
-        case Sha256:
-            return 1
-        case Sha384:
-            return 2
-        case Sha512:
-            return 3
-
-fn cipherNumber(c: Cipher) -> int:
-    match c:
-        case Aes128:
-            return 1
-        case Aes256:
-            return 2
-        case ChaCha:
-            return 3
-
 # The side that reads.
 type Receiver(state: State, count: int):
     invariant 0 <= self.count and isState(self.state)
@@ -223,13 +149,92 @@ pub type State(suite: Suite, key: suites.Key, nonce: bytes, exports: bytes):
 # What goes to the other side, and the secret that both know then.
 type Common(start: bytes, shared: bytes)
 
+fn partOf(k: Kind) -> Mix:
+    match k:
+        case MlKemP256:
+            return Mix(mlkem.Kem768, ecdh.P256, "MLKEM768-P256")
+        case MlKemP384:
+            return Mix(mlkem.Kem1024, ecdh.P384, "MLKEM1024-P384")
+        case _:
+            return Mix(mlkem.Kem768, ecdh.X25519, "\\.//^\\")
+
+fn bothOf(k: Kind, secret: bytes) -> Both:
+    require len(secret) == 32
+    many = sha3.shake256(secret, 64 + partOf(k).curve.size())
+    return Both(many[:64], many[64:])
+
+fn expanded(h: Hash, its: bytes, key: bytes, label: bytes, info: bytes, length: int) -> bytes:
+    require 0 <= length <= 255 * h.size()
+    data = binary.toBig(length, 2) + "HPKE-v1" + its + label + info
+    match h:
+        case Sha256:
+            return hkdf.expand(sha256.new(), key, data, length)
+        case Sha384:
+            return hkdf.expand(sha512.new384(), key, data, length)
+        case Sha512:
+            return hkdf.expand(sha512.new(), key, data, length)
+
+# The names that go into every hash, so that no two uses give the same.
+
+fn name(s: Suite) -> bytes:
+    return "HPKE"
+        + binary.toBig(kindNumber(s.kind), 2)
+        + binary.toBig(hashNumber(s.hash), 2)
+        + binary.toBig(cipherNumber(s.cipher), 2)
+
+fn hashNumber(h: Hash) -> int:
+    match h:
+        case Sha256:
+            return 1
+        case Sha384:
+            return 2
+        case Sha512:
+            return 3
+
+fn cipherNumber(c: Cipher) -> int:
+    match c:
+        case Aes128:
+            return 1
+        case Aes256:
+            return 2
+        case ChaCha:
+            return 3
+
+fn kindNumber(k: Kind) -> int:
+    match k:
+        case Curve(kind):
+            return curveNumber(kind)
+        case MlKem(kind):
+            return 0x41 if kind is mlkem.Kem768 else 0x42
+        case MlKemX25519:
+            return 0x647a
+        case MlKemP256:
+            return 0x50
+        case MlKemP384:
+            return 0x51
+
+fn curveNumber(k: ecdh.Kind) -> int:
+    match k:
+        case ecdh.P256:
+            return 0x10
+        case ecdh.P384:
+            return 0x11
+        case ecdh.P521:
+            return 0x12
+        case ecdh.X25519:
+            return 0x20
+
 fn agreed(k: Kind, public: bytes, chance: bytes) -> Option[Common]:
     require len(chance) == k.chanceSize()
     match k:
         case Curve(kind):
             secret = kind.newSecret(chance)
             start = try kind.publicKey(secret)
-            return Some(Common(start, sharedSecret(kind, try kind.sharedSecret(secret, public), start, public)))
+            return Some(
+                Common(
+                    start, sharedSecret(kind, try kind.sharedSecret(secret, public), start, public)
+                )
+            )
         case MlKem(kind):
             sent = try kind.encapsulate(public, chance)
             return Some(Common(sent.ciphertext, sent.shared))
@@ -241,7 +246,12 @@ fn agreed(k: Kind, public: bytes, chance: bytes) -> Option[Common]:
             secret = its.curve.newSecret(chance[32:])
             start = try its.curve.publicKey(secret)
             second = try its.curve.sharedSecret(secret, theirs)
-            return Some(Common(first.ciphertext + start, sha3.sum256(first.shared + second + start + theirs + its.label)))
+            return Some(
+                Common(
+                    first.ciphertext + start,
+                    sha3.sum256(first.shared + second + start + theirs + its.label)
+                )
+            )
 
 fn stateOf(suite: Suite, shared: bytes, info: bytes) -> State:
     h = suite.hash

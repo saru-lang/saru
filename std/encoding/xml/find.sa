@@ -1,3 +1,104 @@
+impl Node:
+    pub impl attribute(self, name: bytes) -> Option[view string] from self:
+        match self:
+            case Element(_, attributes, _):
+                mut i = 0
+                while i < len(attributes):
+                    invariant 0 <= i and i <= len(attributes)
+                    invariant attributeFrom(attributes, name, 0)
+                        == attributeFrom(attributes, name, i)
+                    decreases len(attributes) - i
+                    if attributes[i].name.bytes == name:
+                        return Some(attributes[i].value)
+                    i += 1
+                return None
+            case _:
+                return None
+
+    pub impl children(self, name: bytes) -> List[view Node] from self:
+        mut out: List[view Node] = []
+        match self:
+            case Element(_, _, inside):
+                for i, x in inside:
+                    invariant out
+                        == [c for c in inside[:i] if c is Element and c.name.bytes == name]
+                    assert inside[:i + 1] == inside[:i] + [inside[i]]
+                    match x:
+                        case Element(its, _, _):
+                            if its.bytes == name:
+                                out.push(x)
+                        case _:
+                            pass
+                assert inside[:len(inside)] == inside
+            case _:
+                pass
+        return out
+
+    pub impl innerText(self) -> string:
+        mut out: string = ""
+        appendTextOf(mut out, self)
+        return out
+
+    pub impl isValid(self, depth: int) -> bool:
+        decreases size(self)
+        match self:
+            case Element(name, attributes, inside):
+                if depth <= 0 or not isName(name):
+                    return false
+                if not areSound(attributes):
+                    return false
+                for i in range(len(inside)):
+                    invariant all(c.isValid(depth - 1) for c in inside[:i])
+                    invariant not any(
+                        inside[k] is Text and inside[k + 1] is Text for k in range(i - 1)
+                    )
+                    if not inside[i].isValid(depth - 1):
+                        return false
+                    if i > 0 and inside[i] is Text and inside[i - 1] is Text:
+                        assert inside[i - 1 + 1] == inside[i]
+                        return false
+                    assert inside[:i + 1] == inside[:i] + [inside[i]]
+                assert inside[:len(inside)] == inside
+                return true
+            case Text(value):
+                return value.countBytes() > 0 and textual(value)
+            case Comment(value):
+                if not textual(value) or breaks(value):
+                    return false
+                mut closed: bytes = value.bytes.clone()
+                closed.push('-')
+                return not closed.contains("--")
+            case Instruction(name, data):
+                if not isName(name) or not textual(data) or breaks(data) or data.contains("?>"):
+                    return false
+                b: view bytes = data
+                return len(b) == 0 or not isSpace(b[0])
+            case Directive(text):
+                mut closed: bytes = text.bytes.clone()
+                closed.push('>')
+                if isAt(text, 0, "--") or isAt(text, 0, "[CDATA["):
+                    return false
+                match findDirectiveEnd(closed, 0):
+                    case Ok(end):
+                        return end == text.countBytes()
+                    case Err(_):
+                        return false
+
+fn appendTextOf(mut out: string, n: Node):
+    ensure out.bytes == old(out).bytes + n.innerText().bytes
+    decreases size(n)
+    match n:
+        case Text(value):
+            out.append(value)
+        case Element(_, _, inside):
+            for i, x in inside:
+                invariant out.bytes == old(out).bytes + textsOf(inside, i).bytes
+                appendTextOf(mut out, x)
+                assert textsOf(inside, i + 1).bytes
+                    == textsOf(inside, i).bytes + inside[i].innerText().bytes
+        case _:
+            pass
+
 pub impl isDocument(nodes: List[Node]) -> bool:
     mut elements = 0
     for i, node in nodes:
@@ -32,102 +133,3 @@ lemma noElements(nodes: List[Node], n: int):
     ensure len([c for c in nodes[:n] if c is Element]) == 0
     decreases n
     pass
-
-fn appendTextOf(mut out: string, n: Node):
-    ensure out.bytes == old(out).bytes + n.innerText().bytes
-    decreases size(n)
-    match n:
-        case Text(value):
-            out.append(value)
-        case Element(_, _, inside):
-            for i, x in inside:
-                invariant out.bytes == old(out).bytes + textsOf(inside, i).bytes
-                appendTextOf(mut out, x)
-                assert textsOf(inside, i + 1).bytes == textsOf(inside, i).bytes + inside[i].innerText().bytes
-        case _:
-            pass
-
-impl Node:
-    pub impl attribute(self, name: bytes) -> Option[view string] from self:
-        match self:
-            case Element(_, attributes, _):
-                mut i = 0
-                while i < len(attributes):
-                    invariant 0 <= i and i <= len(attributes)
-                    invariant attributeFrom(attributes, name, 0) == attributeFrom(attributes, name, i)
-                    decreases len(attributes) - i
-                    if attributes[i].name.bytes == name:
-                        return Some(attributes[i].value)
-                    i += 1
-                return None
-            case _:
-                return None
-
-    pub impl children(self, name: bytes) -> List[view Node] from self:
-        mut out: List[view Node] = []
-        match self:
-            case Element(_, _, inside):
-                for i, x in inside:
-                    invariant out == [c for c in inside[:i] if c is Element and c.name.bytes == name]
-                    assert inside[:i + 1] == inside[:i] + [inside[i]]
-                    match x:
-                        case Element(its, _, _):
-                            if its.bytes == name:
-                                out.push(x)
-                        case _:
-                            pass
-                assert inside[:len(inside)] == inside
-            case _:
-                pass
-        return out
-
-    pub impl innerText(self) -> string:
-        mut out: string = ""
-        appendTextOf(mut out, self)
-        return out
-
-    pub impl isValid(self, depth: int) -> bool:
-        decreases size(self)
-        match self:
-            case Element(name, attributes, inside):
-                if depth <= 0 or not isName(name):
-                    return false
-                if not areSound(attributes):
-                    return false
-                for i in range(len(inside)):
-                    invariant all(c.isValid(depth - 1) for c in inside[:i])
-                    invariant not any(inside[k] is Text and inside[k + 1] is Text for k in range(i - 1))
-                    if not inside[i].isValid(depth - 1):
-                        return false
-                    if i > 0 and inside[i] is Text and inside[i - 1] is Text:
-                        assert inside[i - 1 + 1] == inside[i]
-                        return false
-                    assert inside[:i + 1] == inside[:i] + [inside[i]]
-                assert inside[:len(inside)] == inside
-                return true
-            case Text(value):
-                return value.countBytes() > 0 and textual(value)
-            case Comment(value):
-                if not textual(value) or breaks(value):
-                    return false
-                mut closed: bytes = value.bytes.clone()
-                closed.push('-')
-                return not closed.contains("--")
-            case Instruction(name, data):
-                if not isName(name)
-                        or not textual(data)
-                        or breaks(data)
-                        or data.contains("?>"):
-                    return false
-                b: view bytes = data
-                return len(b) == 0 or not isSpace(b[0])
-            case Directive(text):
-                mut closed: bytes = text.bytes.clone()
-                closed.push('>')
-                if isAt(text, 0, "--") or isAt(text, 0, "[CDATA["):
-                    return false
-                match findDirectiveEnd(closed, 0):
-                    case Ok(end):
-                        return end == text.countBytes()
-                    case Err(_):
-                        return false

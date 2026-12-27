@@ -4,6 +4,35 @@ use std::hash::crc32
 use std::math::bits
 use std::time
 
+impl Header:
+    pub impl isValid(self) -> bool
+
+impl Member:
+    pub impl decompress(self, s: bytes, most: int) -> Result[bytes, Problem]:
+        if self.isEncrypted or self.method != stored and self.method != deflated:
+            return Err(Unsupported)
+        if self.size > most:
+            return Err(TooLong)
+        if self.method == deflated:
+            data = try opened(s, self.size)
+            return Ok(data)
+                if len(data) == self.size and crc32.sum(data) == self.checksum
+                else Err(Damaged)
+        return Ok(s.clone())
+            if len(s) == self.size and crc32.sum(s) == self.checksum
+            else Err(Damaged)
+
+fn opened(s: bytes, most: int) -> Result[bytes, Problem]:
+    require len(s) < 0x1000000000000 and 0 <= most < 0x1000000000000
+    ensure result == inflated(s, most)
+    match flate.decompress(s, most):
+        case Ok(whole):
+            return Ok(whole.data.clone())
+        case Err(why):
+            if why is flate.Truncated:
+                return Err(Truncated)
+            return Err(Damaged)
+
 pub impl decodeEnd(s: bytes, total: int) -> Result[Ending, Problem]:
     end = endFrom(s, len(s) - 22)
     if end is None:
@@ -221,7 +250,10 @@ fn changedAt(s: bytes, at: int, more: bytes) -> int:
     date = time.Date(1980 + day // 512, day // 32 % 16, day % 32)
     if not date.isValid():
         return 0
-    return 86400 * date.toDayNumber() + clock // 2048 * 3600 + clock // 32 % 64 * 60 + clock % 32 * 2
+    return 86400 * date.toDayNumber()
+        + clock // 2048 * 3600
+        + clock // 32 % 64 * 60
+        + clock % 32 * 2
 
 lemma joinedStep(done: List[Member], one: Member, rest: Result[List[Member], Problem]):
     ensure joined(done + [one], rest) == joined(done, joined([one], rest))
@@ -249,17 +281,6 @@ pub impl dataStart(s: bytes) -> Result[int, Problem]:
         return Err(Malformed)
     return Ok(30 + at16(s, 26) + at16(s, 28))
 
-fn opened(s: bytes, most: int) -> Result[bytes, Problem]:
-    require len(s) < 0x1000000000000 and 0 <= most < 0x1000000000000
-    ensure result == inflated(s, most)
-    match flate.decompress(s, most):
-        case Ok(whole):
-            return Ok(whole.data.clone())
-        case Err(why):
-            if why is flate.Truncated:
-                return Err(Truncated)
-            return Err(Damaged)
-
 pub impl decode(s: bytes) -> Result[List[Member], Problem]:
     c = try decodeEnd(s, len(s))
     return decodeDirectory(s[c.start:c.start + c.size], c.count, c.shift)
@@ -271,17 +292,3 @@ pub impl extract(s: bytes, m: Member, most: int) -> Result[bytes, Problem]:
     if start > len(s) or m.compressedSize > len(s) - start:
         return Err(Truncated)
     return m.decompress(s[start:start + m.compressedSize], most)
-
-impl Member:
-    pub impl decompress(self, s: bytes, most: int) -> Result[bytes, Problem]:
-        if self.isEncrypted or self.method != stored and self.method != deflated:
-            return Err(Unsupported)
-        if self.size > most:
-            return Err(TooLong)
-        if self.method == deflated:
-            data = try opened(s, self.size)
-            return Ok(data) if len(data) == self.size and crc32.sum(data) == self.checksum else Err(Damaged)
-        return Ok(s.clone()) if len(s) == self.size and crc32.sum(s) == self.checksum else Err(Damaged)
-
-impl Header:
-    pub impl isValid(self) -> bool

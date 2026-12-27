@@ -12,6 +12,9 @@ const bigWord = 0x100000000000000000000000000000000
 const factor = 47026247687942121848144207491837523525
 const more = 117397592171526113268558934119004209487
 
+# After so many numbers without a fair one, which never happens, it gives up.
+const tries = 0x8000000000000000
+
 # state has 128 bits.
 type Generator(state: int):
     # The seed is given in two halves of 64 bits.
@@ -60,7 +63,8 @@ type Generator(state: int):
     fn permutation(mut self, n: int) -> List[int]:
         require 0 <= n <= 0x1000000000000
         ensure len(result) == n and all(i in result for i in range(n))
-        ensure Shuffled(result, self.state) == shuffled([i for i in range(n)], old(self).state, n - 1)
+        ensure Shuffled(result, self.state)
+            == shuffled([i for i in range(n)], old(self).state, n - 1)
 
 fn stepped(state: int) -> int:
     return (state * factor + more) % bigWord
@@ -69,29 +73,6 @@ fn mixed(state: int) -> int:
     high = state // word
     once = (high ^ high >> 32) * 0xda942042e4dd58b5 % word
     return (once ^ once >> 48) * (state % word | 1) % word
-
-# What was drawn, and the state after that.
-type Drawn(value: int, state: int)
-
-# After so many numbers without a fair one, which never happens, it gives up.
-const tries = 0x8000000000000000
-
-# x * n // word is one of n numbers for each x of 64 bits. That some of them come up more
-# often is because of these x, which are drawn again.
-fn isFair(x: int, n: int) -> bool:
-    require 0 < n
-    return x * n % word >= word % n
-
-# The first x that is fair and stands for k.
-fn firstFor(k: int, n: int) -> int:
-    require 0 < n
-    return (k * word + word % n + n - 1) // n
-
-# Just word // n of the fair ones stand for each k.
-pub law allAlike(x: int, k: int, n: int):
-    require 0 < n < word and 0 <= k < n and 0 <= x < word
-    ensure (isFair(x, n) and x * n // word == k) == (firstFor(k, n) <= x < firstFor(k, n) + word // n)
-    ensure 0 <= firstFor(k, n) and firstFor(k, n) + word // n <= word
 
 fn below(state: int, n: int) -> d: Drawn:
     require 0 < n
@@ -105,9 +86,15 @@ fn fairBelow(state: int, n: int, left: int) -> Drawn:
     if left <= 0:
         return Drawn(0, state)
     after = stepped(state)
-    return Drawn(mixed(after) * n // word, after) if isFair(mixed(after), n) else fairBelow(after, n, left - 1)
+    return Drawn(mixed(after) * n // word, after)
+        if isFair(mixed(after), n)
+        else fairBelow(after, n, left - 1)
 
-type Shuffled[T](xs: List[T], state: int)
+# x * n // word is one of n numbers for each x of 64 bits. That some of them come up more
+# often is because of these x, which are drawn again.
+fn isFair(x: int, n: int) -> bool:
+    require 0 < n
+    return x * n % word >= word % n
 
 # Each of the elements from the one at i down changes places with one that is not after it.
 fn shuffled[T](xs: List[T], state: int, i: int) -> Shuffled[T]:
@@ -116,6 +103,11 @@ fn shuffled[T](xs: List[T], state: int, i: int) -> Shuffled[T]:
         return Shuffled(xs, state)
     d = below(state, i + 1)
     return shuffled(set(set(xs, i, xs[d.value]), d.value, xs[i]), d.state, i - 1)
+
+# What was drawn, and the state after that.
+type Drawn(value: int, state: int)
+
+type Shuffled[T](xs: List[T], state: int)
 
 # Numbers from 0 to most, where k comes up as often as (first + k) ** -power says
 # next to the others. So words are spread in a text, and visits over sites.
@@ -133,7 +125,9 @@ type Zipf(power: f64, first: f64, most: int):
 # seen, after C2SP chacha8rand, as of Go's rand.NewChaCha8. A seed is used for 124
 # numbers and then gives the next one.
 type ChaCha8(seed: bytes, used: int):
-    invariant len(self.seed) == 32 and all(0 <= b < 256 for b in self.seed) and 0 <= self.used <= 124
+    invariant len(self.seed) == 32
+        and all(0 <= b < 256 for b in self.seed)
+        and 0 <= self.used <= 124
 
     fn new(seed: bytes) -> ChaCha8:
         require len(seed) == 32
@@ -158,9 +152,20 @@ type ChaCha8(seed: bytes, used: int):
     fn read(mut self, n: int) -> bytes:
         require 0 <= n < 0x1000000000000
         ensure len(result) == n and self == after(old(self), (n + 7) // 8)
-        ensure all(result[i] == numberOf(ready(after(old(self), i // 8))) >> 8 * (i % 8) & 255 for i in range(n))
+        ensure all(
+            result[i] == numberOf(ready(after(old(self), i // 8))) >> 8 * (i % 8) & 255
+            for i in range(n)
+        )
 
-type DrawnBy(value: int, by: ChaCha8)
+fn ready(r: ChaCha8) -> ChaCha8:
+    return r
+        if r.used < 124
+        else ChaCha8(
+            [chacha20.drawn(r.seed, 12, 28 + i // 8) >> 8 * (i % 8) & 255 for i in range(32)], 0
+        )
+
+fn numberOf(r: ChaCha8) -> int:
+    return chacha20.drawn(r.seed, r.used // 32 * 4, r.used % 32)
 
 fn belowBy(r: ChaCha8, n: int, left: int) -> DrawnBy:
     require 0 < n
@@ -168,7 +173,9 @@ fn belowBy(r: ChaCha8, n: int, left: int) -> DrawnBy:
     if left <= 0:
         return DrawnBy(0, r)
     x = numberOf(ready(r))
-    return DrawnBy(x * n // word, after(r, 1)) if isFair(x, n) else belowBy(after(r, 1), n, left - 1)
+    return DrawnBy(x * n // word, after(r, 1))
+        if isFair(x, n)
+        else belowBy(after(r, 1), n, left - 1)
 
 # The generator after k numbers.
 fn after(r: ChaCha8, k: int) -> ChaCha8:
@@ -178,8 +185,16 @@ fn after(r: ChaCha8, k: int) -> ChaCha8:
     last = ready(after(r, k - 1))
     return last.with(used = last.used + 1)
 
-fn numberOf(r: ChaCha8) -> int:
-    return chacha20.drawn(r.seed, r.used // 32 * 4, r.used % 32)
+type DrawnBy(value: int, by: ChaCha8)
 
-fn ready(r: ChaCha8) -> ChaCha8:
-    return r if r.used < 124 else ChaCha8([chacha20.drawn(r.seed, 12, 28 + i // 8) >> 8 * (i % 8) & 255 for i in range(32)], 0)
+# The first x that is fair and stands for k.
+fn firstFor(k: int, n: int) -> int:
+    require 0 < n
+    return (k * word + word % n + n - 1) // n
+
+# Just word // n of the fair ones stand for each k.
+pub law allAlike(x: int, k: int, n: int):
+    require 0 < n < word and 0 <= k < n and 0 <= x < word
+    ensure (isFair(x, n) and x * n // word == k)
+        == (firstFor(k, n) <= x < firstFor(k, n) + word // n)
+    ensure 0 <= firstFor(k, n) and firstFor(k, n) + word // n <= word

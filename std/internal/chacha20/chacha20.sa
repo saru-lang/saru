@@ -18,12 +18,20 @@ pub impl State:
     pub o: u32
     pub p: u32
 
-lemma maskEq(x: int):
-    ensure (x & 0xffffffff) == x % wordRange
-    ensure 0 <= (x & 0xffffffff) < wordRange
-    assert bits.two(32) == wordRange
-    bits.bothLow(x, 32)
-    bits.bothFits(x, 0xffffffff)
+impl quarter(s: Four) -> Four:
+    ensure 0 <= result.a < wordRange
+        and 0 <= result.b < wordRange
+        and 0 <= result.c < wordRange
+        and 0 <= result.d < wordRange
+    a1 = addWord(s.a, s.b)
+    d1 = rot16(s.d ^ a1)
+    c1 = addWord(s.c, d1)
+    b1 = rot12(s.b ^ c1)
+    a2 = addWord(a1, b1)
+    d2 = rot8(d1 ^ a2)
+    c2 = addWord(c1, d2)
+    b2 = rot7(b1 ^ c2)
+    return Four(a2, b2, c2, d2)
 
 fn addWord(a: int, b: int) -> int:
     require 0 <= a < wordRange and 0 <= b < wordRange
@@ -33,6 +41,13 @@ fn addWord(a: int, b: int) -> int:
     proof:
         maskEq(v)
     return v & 0xffffffff
+
+lemma maskEq(x: int):
+    ensure (x & 0xffffffff) == x % wordRange
+    ensure 0 <= (x & 0xffffffff) < wordRange
+    assert bits.two(32) == wordRange
+    bits.bothLow(x, 32)
+    bits.bothFits(x, 0xffffffff)
 
 fn rot16(x: int) -> int:
     require 0 <= x < wordRange
@@ -82,23 +97,23 @@ fn rot7(x: int) -> int:
     assert r == turned(x, 7)
     return r
 
-impl quarter(s: Four) -> Four:
-    ensure 0 <= result.a < wordRange and 0 <= result.b < wordRange and 0 <= result.c < wordRange and 0 <= result.d < wordRange
-    a1 = addWord(s.a, s.b)
-    d1 = rot16(s.d ^ a1)
-    c1 = addWord(s.c, d1)
-    b1 = rot12(s.b ^ c1)
-    a2 = addWord(a1, b1)
-    d2 = rot8(d1 ^ a2)
-    c2 = addWord(c1, d2)
-    b2 = rot7(b1 ^ c2)
-    return Four(a2, b2, c2, d2)
-
 impl doubleRound(s: State) -> State:
-    ensure 0 <= result.a < wordRange and 0 <= result.b < wordRange and 0 <= result.c < wordRange and 0 <= result.d < wordRange
-    ensure 0 <= result.e < wordRange and 0 <= result.f < wordRange and 0 <= result.g < wordRange and 0 <= result.h < wordRange
-    ensure 0 <= result.i < wordRange and 0 <= result.j < wordRange and 0 <= result.k < wordRange and 0 <= result.l < wordRange
-    ensure 0 <= result.m < wordRange and 0 <= result.n < wordRange and 0 <= result.o < wordRange and 0 <= result.p < wordRange
+    ensure 0 <= result.a < wordRange
+        and 0 <= result.b < wordRange
+        and 0 <= result.c < wordRange
+        and 0 <= result.d < wordRange
+    ensure 0 <= result.e < wordRange
+        and 0 <= result.f < wordRange
+        and 0 <= result.g < wordRange
+        and 0 <= result.h < wordRange
+    ensure 0 <= result.i < wordRange
+        and 0 <= result.j < wordRange
+        and 0 <= result.k < wordRange
+        and 0 <= result.l < wordRange
+    ensure 0 <= result.m < wordRange
+        and 0 <= result.n < wordRange
+        and 0 <= result.o < wordRange
+        and 0 <= result.p < wordRange
     v = quarter(Four(s.a, s.e, s.i, s.m))
     w = quarter(Four(s.b, s.f, s.j, s.n))
     x = quarter(Four(s.c, s.g, s.k, s.o))
@@ -108,12 +123,6 @@ impl doubleRound(s: State) -> State:
     r = quarter(Four(x.a, y.b, v.c, w.d))
     t = quarter(Four(y.a, v.b, w.c, x.d))
     return State(p.a, q.a, r.a, t.a, t.b, p.b, q.b, r.b, r.c, t.c, p.c, q.c, q.d, r.d, t.d, p.d)
-
-fn byteOf(s: bytes, at: int) -> int:
-    require 0 <= at < len(s)
-    ensure 0 <= result < 256
-    ensure result == s[at]
-    return s[at]
 
 impl wordAt(s: bytes, at: int) -> int:
     ensure 0 <= result < wordRange
@@ -126,14 +135,96 @@ impl wordAt(s: bytes, at: int) -> int:
     assert 0 <= v < wordRange
     return v
 
+fn byteOf(s: bytes, at: int) -> int:
+    require 0 <= at < len(s)
+    ensure 0 <= result < 256
+    ensure result == s[at]
+    return s[at]
+
+pub impl cipher(key: bytes, count: int, nonce: bytes, data: bytes) -> bytes:
+    mut out = data.clone()
+    crossFours(mut out, key, count, nonce)
+    whole = len(data) // 256 * 256
+    if whole < len(data):
+        mut last: bytes = []
+        last.reserve(256)
+        for i in range(256):
+            invariant len(last) == i and all(b == 0 for b in last)
+            last.push(0)
+        crossFours(mut last, key, count + whole // 64, nonce)
+        for i in range(whole, len(data)):
+            invariant len(out) == len(data)
+            invariant all(
+                out[k] == data[k] ^ block(key, count + k // 64, nonce)[k % 64] for k in range(i)
+            )
+            invariant all(out[k] == data[k] for k in range(i, len(data)))
+            j = i - whole
+            proof:
+                assert i // 64 == whole // 64 + j // 64 and i % 64 == j % 64
+                streamIsBytes(key, count + i // 64, nonce, i % 64)
+                assert last[j] == 0 ^ block(key, count + i // 64, nonce)[i % 64]
+                overZero(block(key, count + i // 64, nonce)[i % 64])
+            out[i] = data[i] ^ last[j]
+    return out
+
+# Changes as many bytes of s as make up whole times four blocks, by the stream
+# from block count on. The compiler puts code in its place that does four or
+# eight blocks at once.
+fn crossFours(mut s: view bytes, key: view bytes, count: int, nonce: view bytes):
+    require len(key) == 32 and len(nonce) == 12 and 0 <= count < wordRange
+    ensure len(s) == len(old(s))
+    ensure all(
+        s[i] == old(s)[i] ^ block(key, count + i // 64, nonce)[i % 64]
+        for i in range(len(s) // 256 * 256)
+    )
+    ensure all(s[i] == old(s)[i] for i in range(len(s) // 256 * 256, len(s)))
+    for b in range(len(s) // 256 * 4):
+        invariant len(s) == len(old(s))
+        invariant all(
+            s[i] == old(s)[i] ^ block(key, count + i // 64, nonce)[i % 64] for i in range(64 * b)
+        )
+        invariant all(s[i] == old(s)[i] for i in range(64 * b, len(s)))
+        at = (count + b) & 0xffffffff
+        proof:
+            maskEq(count + b)
+        first = startState(key, at, nonce)
+        last = runRounds(first)
+        proof:
+            assert (count + b) % wordRange % wordRange == (count + b) % wordRange
+            assert first == start(key, count + b, nonce)
+            assert last == rounds(first, 10)
+            assert streamBlock(first, last) == block(key, count + b, nonce)
+        for j in range(64):
+            invariant len(s) == len(old(s))
+            invariant all(
+                s[i] == old(s)[i] ^ block(key, count + i // 64, nonce)[i % 64]
+                for i in range(64 * b + j)
+            )
+            invariant all(s[i] == old(s)[i] for i in range(64 * b + j, len(s)))
+            proof:
+                bits.divided(64 * b + j, 64, b, j)
+            s[64 * b + j] = s[64 * b + j] ^ streamByte(first, last, j)
+
 fn startState(key: bytes, count: int, nonce: bytes) -> State:
     require len(key) == 32 and len(nonce) == 12
     require 0 <= count < wordRange
     ensure result == start(key, count, nonce)
-    ensure 0 <= result.a < wordRange and 0 <= result.b < wordRange and 0 <= result.c < wordRange and 0 <= result.d < wordRange
-    ensure 0 <= result.e < wordRange and 0 <= result.f < wordRange and 0 <= result.g < wordRange and 0 <= result.h < wordRange
-    ensure 0 <= result.i < wordRange and 0 <= result.j < wordRange and 0 <= result.k < wordRange and 0 <= result.l < wordRange
-    ensure 0 <= result.m < wordRange and 0 <= result.n < wordRange and 0 <= result.o < wordRange and 0 <= result.p < wordRange
+    ensure 0 <= result.a < wordRange
+        and 0 <= result.b < wordRange
+        and 0 <= result.c < wordRange
+        and 0 <= result.d < wordRange
+    ensure 0 <= result.e < wordRange
+        and 0 <= result.f < wordRange
+        and 0 <= result.g < wordRange
+        and 0 <= result.h < wordRange
+    ensure 0 <= result.i < wordRange
+        and 0 <= result.j < wordRange
+        and 0 <= result.k < wordRange
+        and 0 <= result.l < wordRange
+    ensure 0 <= result.m < wordRange
+        and 0 <= result.n < wordRange
+        and 0 <= result.o < wordRange
+        and 0 <= result.p < wordRange
     k0 = wordAt(key, 0)
     k1 = wordAt(key, 4)
     k2 = wordAt(key, 8)
@@ -146,21 +237,24 @@ fn startState(key: bytes, count: int, nonce: bytes) -> State:
     n1 = wordAt(nonce, 4)
     n2 = wordAt(nonce, 8)
     assert count % wordRange == count
-    return State(0x61707865, 0x3320646e, 0x79622d32, 0x6b206574,
-        k0, k1, k2, k3, k4, k5, k6, k7, count, n0, n1, n2)
-
-lemma low8(x: int):
-    ensure (x & 0xff) == x % 0x100
-    ensure 0 <= (x & 0xff) < 256
-    assert bits.two(8) == 0x100
-    bits.bothLow(x, 8)
-    bits.bothFits(x, 0xff)
-
-fn wordsState(s: State) -> bool:
-    return 0 <= s.a < wordRange and 0 <= s.b < wordRange and 0 <= s.c < wordRange and 0 <= s.d < wordRange
-        and 0 <= s.e < wordRange and 0 <= s.f < wordRange and 0 <= s.g < wordRange and 0 <= s.h < wordRange
-        and 0 <= s.i < wordRange and 0 <= s.j < wordRange and 0 <= s.k < wordRange and 0 <= s.l < wordRange
-        and 0 <= s.m < wordRange and 0 <= s.n < wordRange and 0 <= s.o < wordRange and 0 <= s.p < wordRange
+    return State(
+        0x61707865,
+        0x3320646e,
+        0x79622d32,
+        0x6b206574,
+        k0,
+        k1,
+        k2,
+        k3,
+        k4,
+        k5,
+        k6,
+        k7,
+        count,
+        n0,
+        n1,
+        n2
+    )
 
 fn runRounds(s: State) -> State:
     require wordsState(s)
@@ -176,38 +270,64 @@ fn runRounds(s: State) -> State:
     assert rounds(s, 10) == rounds(s, 10)
     return cur
 
-fn wordOf(s: State, k: int) -> int:
-    if k == 0:
-        return s.a
-    if k == 1:
-        return s.b
-    if k == 2:
-        return s.c
-    if k == 3:
-        return s.d
-    if k == 4:
-        return s.e
-    if k == 5:
-        return s.f
-    if k == 6:
-        return s.g
-    if k == 7:
-        return s.h
-    if k == 8:
-        return s.i
-    if k == 9:
-        return s.j
-    if k == 10:
-        return s.k
-    if k == 11:
-        return s.l
-    if k == 12:
-        return s.m
-    if k == 13:
-        return s.n
-    if k == 14:
-        return s.o
-    return s.p
+fn wordsState(s: State) -> bool:
+    return 0 <= s.a < wordRange
+        and 0 <= s.b < wordRange
+        and 0 <= s.c < wordRange
+        and 0 <= s.d < wordRange
+        and 0 <= s.e < wordRange
+        and 0 <= s.f < wordRange
+        and 0 <= s.g < wordRange
+        and 0 <= s.h < wordRange
+        and 0 <= s.i < wordRange
+        and 0 <= s.j < wordRange
+        and 0 <= s.k < wordRange
+        and 0 <= s.l < wordRange
+        and 0 <= s.m < wordRange
+        and 0 <= s.n < wordRange
+        and 0 <= s.o < wordRange
+        and 0 <= s.p < wordRange
+
+fn streamBlock(s: State, t: State) -> bytes:
+    return wordBytes(s.a, t.a)
+        + wordBytes(s.b, t.b)
+        + wordBytes(s.c, t.c)
+        + wordBytes(s.d, t.d)
+        + wordBytes(s.e, t.e)
+        + wordBytes(s.f, t.f)
+        + wordBytes(s.g, t.g)
+        + wordBytes(s.h, t.h)
+        + wordBytes(s.i, t.i)
+        + wordBytes(s.j, t.j)
+        + wordBytes(s.k, t.k)
+        + wordBytes(s.l, t.l)
+        + wordBytes(s.m, t.m)
+        + wordBytes(s.n, t.n)
+        + wordBytes(s.o, t.o)
+        + wordBytes(s.p, t.p)
+
+fn streamByte(s: State, t: State, j: int) -> int:
+    require wordsState(s) and wordsState(t)
+    require 0 <= j < 64
+    ensure result == streamBlock(s, t)[j]
+    ensure 0 <= result < 256
+    k = j // 4
+    r = j % 4
+    x = stateWord(s, k)
+    y = stateWord(t, k)
+    proof:
+        streamWordAt(s, t, k)
+    wb = streamWord(x, y)
+    assert 4 * k + r == j
+    assert wb.a == streamBlock(s, t)[4 * k] and wb.b == streamBlock(s, t)[4 * k + 1]
+    assert wb.c == streamBlock(s, t)[4 * k + 2] and wb.d == streamBlock(s, t)[4 * k + 3]
+    if r == 0:
+        return wb.a
+    if r == 1:
+        return wb.b
+    if r == 2:
+        return wb.c
+    return wb.d
 
 fn stateWord(s: State, k: int) -> int:
     require wordsState(s) and 0 <= k < 16
@@ -245,44 +365,44 @@ fn stateWord(s: State, k: int) -> int:
         return s.o
     return s.p
 
-fn streamWord(x: int, y: int) -> Four:
-    require 0 <= x < wordRange and 0 <= y < wordRange
-    ensure result.a == wordBytes(x, y)[0] and 0 <= result.a < 256
-    ensure result.b == wordBytes(x, y)[1] and 0 <= result.b < 256
-    ensure result.c == wordBytes(x, y)[2] and 0 <= result.c < 256
-    ensure result.d == wordBytes(x, y)[3] and 0 <= result.d < 256
-    n = addWord(x, y)
-    assert bits.two(8) == 0x100 and bits.two(16) == 0x10000 and bits.two(24) == 0x1000000
-    b0 = n & 0xff
-    proof:
-        low8(n)
-    b1 = (n >> 8) & 0xff
-    proof:
-        low8(n >> 8)
-    assert n >> 8 == n // 0x100
-    assert b1 == n // 0x100 % 0x100
-    b2 = (n >> 16) & 0xff
-    proof:
-        low8(n >> 16)
-    assert n >> 16 == n // 0x10000
-    assert b2 == n // 0x10000 % 0x100
-    b3 = (n >> 24) & 0xff
-    proof:
-        low8(n >> 24)
-    assert n >> 24 == n // 0x1000000
-    assert b3 == n // 0x1000000 % 0x100
-    assert b3 == n // 0x1000000
-    assert b0 == wordBytes(x, y)[0] and b1 == wordBytes(x, y)[1] and b2 == wordBytes(x, y)[2] and b3 == wordBytes(x, y)[3]
-    return Four(b0, b1, b2, b3)
-fn streamBlock(s: State, t: State) -> bytes:
-    return wordBytes(s.a, t.a) + wordBytes(s.b, t.b) + wordBytes(s.c, t.c) + wordBytes(s.d, t.d)
-        + wordBytes(s.e, t.e) + wordBytes(s.f, t.f) + wordBytes(s.g, t.g) + wordBytes(s.h, t.h)
-        + wordBytes(s.i, t.i) + wordBytes(s.j, t.j) + wordBytes(s.k, t.k) + wordBytes(s.l, t.l)
-        + wordBytes(s.m, t.m) + wordBytes(s.n, t.n) + wordBytes(s.o, t.o) + wordBytes(s.p, t.p)
+fn wordOf(s: State, k: int) -> int:
+    if k == 0:
+        return s.a
+    if k == 1:
+        return s.b
+    if k == 2:
+        return s.c
+    if k == 3:
+        return s.d
+    if k == 4:
+        return s.e
+    if k == 5:
+        return s.f
+    if k == 6:
+        return s.g
+    if k == 7:
+        return s.h
+    if k == 8:
+        return s.i
+    if k == 9:
+        return s.j
+    if k == 10:
+        return s.k
+    if k == 11:
+        return s.l
+    if k == 12:
+        return s.m
+    if k == 13:
+        return s.n
+    if k == 14:
+        return s.o
+    return s.p
 
 lemma streamWordAt(s: State, t: State, k: int):
     require 0 <= k < 16
-    ensure all(streamBlock(s, t)[4 * k + r] == wordBytes(wordOf(s, k), wordOf(t, k))[r] for r in range(4))
+    ensure all(
+        streamBlock(s, t)[4 * k + r] == wordBytes(wordOf(s, k), wordOf(t, k))[r] for r in range(4)
+    )
     if k == 0:
         assert wordOf(s, k) == s.a and wordOf(t, k) == t.a
         assert streamBlock(s, t)[0] == wordBytes(s.a, t.a)[0]
@@ -380,88 +500,45 @@ lemma streamWordAt(s: State, t: State, k: int):
         assert streamBlock(s, t)[62] == wordBytes(s.p, t.p)[2]
         assert streamBlock(s, t)[63] == wordBytes(s.p, t.p)[3]
 
-fn streamByte(s: State, t: State, j: int) -> int:
-    require wordsState(s) and wordsState(t)
-    require 0 <= j < 64
-    ensure result == streamBlock(s, t)[j]
-    ensure 0 <= result < 256
-    k = j // 4
-    r = j % 4
-    x = stateWord(s, k)
-    y = stateWord(t, k)
+fn streamWord(x: int, y: int) -> Four:
+    require 0 <= x < wordRange and 0 <= y < wordRange
+    ensure result.a == wordBytes(x, y)[0] and 0 <= result.a < 256
+    ensure result.b == wordBytes(x, y)[1] and 0 <= result.b < 256
+    ensure result.c == wordBytes(x, y)[2] and 0 <= result.c < 256
+    ensure result.d == wordBytes(x, y)[3] and 0 <= result.d < 256
+    n = addWord(x, y)
+    assert bits.two(8) == 0x100 and bits.two(16) == 0x10000 and bits.two(24) == 0x1000000
+    b0 = n & 0xff
     proof:
-        streamWordAt(s, t, k)
-    wb = streamWord(x, y)
-    assert 4 * k + r == j
-    assert wb.a == streamBlock(s, t)[4 * k] and wb.b == streamBlock(s, t)[4 * k + 1]
-    assert wb.c == streamBlock(s, t)[4 * k + 2] and wb.d == streamBlock(s, t)[4 * k + 3]
-    if r == 0:
-        return wb.a
-    if r == 1:
-        return wb.b
-    if r == 2:
-        return wb.c
-    return wb.d
+        low8(n)
+    b1 = (n >> 8) & 0xff
+    proof:
+        low8(n >> 8)
+    assert n >> 8 == n // 0x100
+    assert b1 == n // 0x100 % 0x100
+    b2 = (n >> 16) & 0xff
+    proof:
+        low8(n >> 16)
+    assert n >> 16 == n // 0x10000
+    assert b2 == n // 0x10000 % 0x100
+    b3 = (n >> 24) & 0xff
+    proof:
+        low8(n >> 24)
+    assert n >> 24 == n // 0x1000000
+    assert b3 == n // 0x1000000 % 0x100
+    assert b3 == n // 0x1000000
+    assert b0 == wordBytes(x, y)[0]
+        and b1 == wordBytes(x, y)[1]
+        and b2 == wordBytes(x, y)[2]
+        and b3 == wordBytes(x, y)[3]
+    return Four(b0, b1, b2, b3)
 
-# Changes as many bytes of s as make up whole times four blocks, by the stream
-# from block count on. The compiler puts code in its place that does four or
-# eight blocks at once.
-fn crossFours(mut s: view bytes, key: view bytes, count: int, nonce: view bytes):
-    require len(key) == 32 and len(nonce) == 12 and 0 <= count < wordRange
-    ensure len(s) == len(old(s))
-    ensure all(s[i] == old(s)[i] ^ block(key, count + i // 64, nonce)[i % 64] for i in range(len(s) // 256 * 256))
-    ensure all(s[i] == old(s)[i] for i in range(len(s) // 256 * 256, len(s)))
-    for b in range(len(s) // 256 * 4):
-        invariant len(s) == len(old(s))
-        invariant all(s[i] == old(s)[i] ^ block(key, count + i // 64, nonce)[i % 64] for i in range(64 * b))
-        invariant all(s[i] == old(s)[i] for i in range(64 * b, len(s)))
-        at = (count + b) & 0xffffffff
-        proof:
-            maskEq(count + b)
-        first = startState(key, at, nonce)
-        last = runRounds(first)
-        proof:
-            assert (count + b) % wordRange % wordRange == (count + b) % wordRange
-            assert first == start(key, count + b, nonce)
-            assert last == rounds(first, 10)
-            assert streamBlock(first, last) == block(key, count + b, nonce)
-        for j in range(64):
-            invariant len(s) == len(old(s))
-            invariant all(s[i] == old(s)[i] ^ block(key, count + i // 64, nonce)[i % 64] for i in range(64 * b + j))
-            invariant all(s[i] == old(s)[i] for i in range(64 * b + j, len(s)))
-            proof:
-                bits.divided(64 * b + j, 64, b, j)
-            s[64 * b + j] = s[64 * b + j] ^ streamByte(first, last, j)
-
-pub impl cipher(key: bytes, count: int, nonce: bytes, data: bytes) -> bytes:
-    mut out = data.clone()
-    crossFours(mut out, key, count, nonce)
-    whole = len(data) // 256 * 256
-    if whole < len(data):
-        mut last: bytes = []
-        last.reserve(256)
-        for i in range(256):
-            invariant len(last) == i and all(b == 0 for b in last)
-            last.push(0)
-        crossFours(mut last, key, count + whole // 64, nonce)
-        for i in range(whole, len(data)):
-            invariant len(out) == len(data)
-            invariant all(out[k] == data[k] ^ block(key, count + k // 64, nonce)[k % 64] for k in range(i))
-            invariant all(out[k] == data[k] for k in range(i, len(data)))
-            j = i - whole
-            proof:
-                assert i // 64 == whole // 64 + j // 64 and i % 64 == j % 64
-                streamIsBytes(key, count + i // 64, nonce, i % 64)
-                assert last[j] == 0 ^ block(key, count + i // 64, nonce)[i % 64]
-                overZero(block(key, count + i // 64, nonce)[i % 64])
-            out[i] = data[i] ^ last[j]
-    return out
-
-lemma overZero(x: int):
-    require x >= 0
-    ensure 0 ^ x == x
-    decreases x
-    pass
+lemma low8(x: int):
+    ensure (x & 0xff) == x % 0x100
+    ensure 0 <= (x & 0xff) < 256
+    assert bits.two(8) == 0x100
+    bits.bothLow(x, 8)
+    bits.bothFits(x, 0xff)
 
 lemma streamIsBytes(key: bytes, count: int, nonce: bytes, j: int):
     require len(key) == 32 and len(nonce) == 12 and 0 <= j < 64
@@ -470,7 +547,8 @@ lemma streamIsBytes(key: bytes, count: int, nonce: bytes, j: int):
     last = rounds(first, 10)
     streamWordAt(first, last, j // 4)
     bytesOfWord(wordOf(first, j // 4), wordOf(last, j // 4), j % 4)
-    assert streamBlock(first, last)[4 * (j // 4) + j % 4] == wordBytes(wordOf(first, j // 4), wordOf(last, j // 4))[j % 4]
+    assert streamBlock(first, last)[4 * (j // 4) + j % 4]
+        == wordBytes(wordOf(first, j // 4), wordOf(last, j // 4))[j % 4]
     assert block(key, count, nonce) == streamBlock(first, last)
 
 lemma bytesOfWord(x: int, y: int, r: int):
@@ -478,3 +556,9 @@ lemma bytesOfWord(x: int, y: int, r: int):
     ensure 0 <= wordBytes(x, y)[r] < 256
     n = (x + y) % wordRange
     assert 0 <= n // 0x1000000 < 256
+
+lemma overZero(x: int):
+    require x >= 0
+    ensure 0 ^ x == x
+    decreases x
+    pass

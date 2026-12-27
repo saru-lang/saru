@@ -22,6 +22,29 @@ impl H2Answerer:
         job = Job(headers.clone(), body.clone(), line.share())
         _ = self.jobs.send(job)
 
+fn serveH2[H: Handler](
+    move conn: net.TlsConnection,
+    client: net.Address,
+    listener: net.Listener,
+    handler: H,
+    limits: Limits
+):
+    jobsOut, jobsIn = channel[Job](256)
+    _ = spawn dispatch(handler, client, jobsIn)
+    h2serve.run[H2Answerer](
+        conn,
+        true,
+        h2.Limits(250, 65536, 67108864),
+        limits.idle,
+        limits.write,
+        listener,
+        H2Answerer(jobsOut)
+    )
+
+fn dispatch[H: Handler](handler: H, client: net.Address, jobs: Receiver[Job]):
+    for job in jobs:
+        spawn handleJob(handler, client, job)
+
 fn handleJob[H: Handler](handler: H, client: net.Address, move job: Job):
     require h2.isReceived(job.headers)
     match move job:
@@ -50,12 +73,3 @@ fn handleJob[H: Handler](handler: H, client: net.Address, move job: Job):
                             assert h2.areSendable([])
                         _ = line.answer(500, [], [], true)
             duty.done()
-
-fn dispatch[H: Handler](handler: H, client: net.Address, jobs: Receiver[Job]):
-    for job in jobs:
-        spawn handleJob(handler, client, job)
-
-fn serveH2[H: Handler](move conn: net.TlsConnection, client: net.Address, listener: net.Listener, handler: H, limits: Limits):
-    jobsOut, jobsIn = channel[Job](256)
-    _ = spawn dispatch(handler, client, jobsIn)
-    h2serve.run[H2Answerer](conn, true, h2.Limits(250, 65536, 67108864), limits.idle, limits.write, listener, H2Answerer(jobsOut))

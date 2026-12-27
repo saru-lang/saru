@@ -5,71 +5,46 @@ use std::time
 
 const bucketCount = 1024
 
-pub impl Jar:
-    pub cookies: List[Cookie]
-    pub suffixes: Suffixes
+impl Cookie:
+    pub impl isFor(self, address: url.Url, at: time.Time) -> bool:
+        return (
+            address.host == self.domain if self.isHostOnly else isWithin(address.host, self.domain)
+        )
+            and isBelow(address.path, self.path)
+            and (address.scheme == "https" or not self.isSecure)
+            and (self.expires is None or at < self.expires.value)
 
-    pub impl add(mut self, address: url.Url, lines: List[bytes], at: time.Time):
-        proof:
-            assert self.suffixes == old(self).suffixes
-        for i, line in lines:
-            invariant self.cookies == added(old(self).cookies, old(self).suffixes, address, lines[:i], at)
-            invariant self.suffixes == old(self).suffixes
-            cookie = permitted(decode(line, address, at), address.host, self.suffixes)
-            if cookie is Some:
-                place(mut self.cookies, cookie.value, at)
-            assert self.cookies == added(old(self).cookies, old(self).suffixes, address, lines[:i + 1], at)
+    pub impl isValid(self) -> bool:
+        path: view bytes = self.path
+        if self.name == ""
+                or len(path) == 0
+                or not url.isClean(self.name)
+                or not isPlain(self.name):
+            return false
+        if not isBare(self.value) or not isBare(self.domain) or not isBare(path):
+            return false
+        if self.sameSite == Some(CrossSite) and not self.isSecure:
+            return false
+        return not hasEquals(self.name) and path[:1] == "/"
 
-    pub impl header(self, address: url.Url, at: time.Time) -> bytes:
-        mut chosenCookies: List[Cookie] = []
-        for i, cookie in self.cookies:
-            invariant chosenCookies == [c for c in self.cookies[:i] if c.isFor(address, at)]
-            if cookie.isFor(address, at):
-                chosenCookies.push(cookie.clone())
-        assert chosenCookies == [c for c in self.cookies if c.isFor(address, at)]
-        proof:
-            chosen = chosenCookies
-        chosenCookies.sortBy(rank)
-        proof:
-            assert chosenCookies == chosen.sortBy(rank)
-        mut out: bytes = []
-        for i in range(len(chosenCookies)):
-            invariant out == joined(chosenCookies, i)
-            if i > 0:
-                out.append("; ")
-            out.append(chosenCookies[i].name)
-            out.append("=")
-            out.append(chosenCookies[i].value)
-            assert out == joined(chosenCookies, i + 1)
+    pub impl encode(self, at: time.Time) -> bytes:
+        mut out = self.name.bytes.clone()
+        out.push('=')
+        out.append(self.value)
+        out.append(attributesText(attributesOf(self, at)))
         return out
 
-impl isRule(line: bytes) -> bool:
-    return len(line) > 0 and not line.startsWith("//")
+fn isBare(s: bytes) -> bool:
+    ensure result == (isPlain(s) and trimmed(s) == s)
+    return isPlain(s) and s.trim(" \t") == s
 
-impl permitted(cookie: Option[Cookie], host: string, shared: Suffixes) -> Option[Cookie]:
-    match cookie:
-        case None:
-            return None
-        case Some(one):
-            if one.isHostOnly or not isShared(shared, one.domain):
-                return Some(one.clone())
-            return Some(Cookie(one.name.clone(), one.value.clone(), one.domain.clone(), one.path.clone(), true, one.isSecure, one.isHttpOnly, one.sameSite.clone(), one.expires.clone())) if one.domain == host else None
-
-impl isShared(suffixes: Suffixes, domain: bytes) -> bool:
-    at = domain.find(".")
-    if at is None:
-        return true
-    mut star: bytes = "*"
-    star.append(domain[at.value:])
-    mut bang: bytes = "!"
-    bang.append(domain)
-    return (suffixes.contains(domain) or suffixes.contains(star)) and not suffixes.contains(bang)
-
-pub impl newJar() -> Jar:
-    return Jar([], Suffixes.topLevel())
-
-pub impl newJarWith(move shared: Suffixes) -> Jar:
-    return Jar([], shared)
+fn hasEquals(s: bytes) -> bool:
+    ensure result == ('=' in s)
+    for i, c in s:
+        invariant not ('=' in s[:i])
+        if c == '=':
+            return true
+    return false
 
 pub impl Suffixes:
     rules: List[bytes]
@@ -84,13 +59,20 @@ pub impl Suffixes:
         lines = file.split("\n")
         mut rules: List[bytes] = []
         for i, x in lines:
-            invariant rules == [trimmed(line).toLowerAscii() for line in lines[:i] if isRule(trimmed(line))]
+            invariant rules
+                == [trimmed(line).toLowerAscii() for line in lines[:i] if isRule(trimmed(line))]
             t = trimmed(x)
             if isRule(t):
                 rules.push(t.toLowerAscii())
         proof:
-            assert rules == [trimmed(line).toLowerAscii() for line in lines if isRule(trimmed(line))]
-            assert rules == [trimmed(line).toLowerAscii() for line in file.split("\n") if isRule(trimmed(line))]
+            assert rules
+                == [trimmed(line).toLowerAscii() for line in lines if isRule(trimmed(line))]
+            assert rules
+                == [
+                    trimmed(line).toLowerAscii()
+                    for line in file.split("\n")
+                    if isRule(trimmed(line))
+                ]
         mut buckets = emptyBuckets()
         for i, rule in rules:
             invariant len(buckets) == bucketCount
@@ -125,7 +107,8 @@ pub impl Suffixes:
                             inAppended(beforeBuckets[h], r, rules[i])
                             assert r in buckets[h]
                         else:
-                            assert buckets[fnv.sum32(r) % bucketCount] == beforeBuckets[fnv.sum32(r) % bucketCount]
+                            assert buckets[fnv.sum32(r) % bucketCount]
+                                == beforeBuckets[fnv.sum32(r) % bucketCount]
         return Suffixes(rules, buckets)
 
     pub impl topLevel() -> Suffixes:
@@ -152,11 +135,6 @@ pub impl Suffixes:
                 assert x in b
         return false
 
-lemma inAppended(xs: List[bytes], x: bytes, y: bytes):
-    require x in xs
-    ensure x in xs + [y]
-    assert all(xs[i] == (xs + [y])[i] for i in range(len(xs)))
-
 fn emptyBuckets() -> r: List[List[bytes]]:
     ensure len(r) == bucketCount and all(len(r[k]) == 0 for k in range(bucketCount))
     mut r: List[List[bytes]] = []
@@ -164,6 +142,120 @@ fn emptyBuckets() -> r: List[List[bytes]]:
         invariant len(r) == i and all(len(r[k]) == 0 for k in range(i))
         r.push([])
     return r
+
+lemma inAppended(xs: List[bytes], x: bytes, y: bytes):
+    require x in xs
+    ensure x in xs + [y]
+    assert all(xs[i] == (xs + [y])[i] for i in range(len(xs)))
+
+pub impl Jar:
+    pub cookies: List[Cookie]
+    pub suffixes: Suffixes
+
+    pub impl add(mut self, address: url.Url, lines: List[bytes], at: time.Time):
+        proof:
+            assert self.suffixes == old(self).suffixes
+        for i, line in lines:
+            invariant self.cookies
+                == added(old(self).cookies, old(self).suffixes, address, lines[:i], at)
+            invariant self.suffixes == old(self).suffixes
+            cookie = permitted(decode(line, address, at), address.host, self.suffixes)
+            if cookie is Some:
+                place(mut self.cookies, cookie.value, at)
+            assert self.cookies
+                == added(old(self).cookies, old(self).suffixes, address, lines[:i + 1], at)
+
+    pub impl header(self, address: url.Url, at: time.Time) -> bytes:
+        mut chosenCookies: List[Cookie] = []
+        for i, cookie in self.cookies:
+            invariant chosenCookies == [c for c in self.cookies[:i] if c.isFor(address, at)]
+            if cookie.isFor(address, at):
+                chosenCookies.push(cookie.clone())
+        assert chosenCookies == [c for c in self.cookies if c.isFor(address, at)]
+        proof:
+            chosen = chosenCookies
+        chosenCookies.sortBy(rank)
+        proof:
+            assert chosenCookies == chosen.sortBy(rank)
+        mut out: bytes = []
+        for i in range(len(chosenCookies)):
+            invariant out == joined(chosenCookies, i)
+            if i > 0:
+                out.append("; ")
+            out.append(chosenCookies[i].name)
+            out.append("=")
+            out.append(chosenCookies[i].value)
+            assert out == joined(chosenCookies, i + 1)
+        return out
+
+fn place(mut cookies: List[Cookie], cookie: Cookie, at: time.Time):
+    ensure cookies == put(old(cookies), cookie, at)
+    if cookie.expires is Some and cookie.expires.value <= at:
+        n = len(cookies)
+        mut kept = 0
+        for i in range(n):
+            invariant 0 <= kept <= i <= n and len(cookies) == n
+            invariant cookies[:kept] == [x for x in old(cookies)[:i] if not isSame(x, cookie)]
+            invariant all(cookies[k] == old(cookies)[k] for k in range(i, n))
+            if not isSame(cookies[i], cookie):
+                cookies.swap(kept, i)
+                kept += 1
+        cookies.truncate(kept)
+    else:
+        mut found = false
+        mut i = 0
+        while i < len(cookies):
+            invariant 0 <= i <= len(cookies) and len(cookies) == len(old(cookies))
+            invariant found == any(isSame(x, cookie) for x in old(cookies)[:i])
+            invariant all(
+                cookies[k] == (cookie if isSame(old(cookies)[k], cookie) else old(cookies)[k])
+                for k in range(i)
+            )
+            invariant all(cookies[k] == old(cookies)[k] for k in range(i, len(cookies)))
+            decreases len(cookies) - i
+            if isSame(cookies[i], cookie):
+                cookies[i] = cookie.clone()
+                found = true
+            i += 1
+        if not found:
+            cookies.push(cookie.clone())
+
+impl attributesOf(cookie: Cookie, at: time.Time) -> List[Pair]:
+    mut out: List[Pair] = [Pair("Path", cookie.path.bytes.clone())]
+    if not cookie.isHostOnly:
+        out.push(Pair("Domain", cookie.domain.bytes.clone()))
+    if cookie.isSecure:
+        out.push(Pair("Secure", ""))
+    if cookie.isHttpOnly:
+        out.push(Pair("HttpOnly", ""))
+    if cookie.sameSite is Some:
+        out.push(Pair("SameSite", sameSiteText(cookie.sameSite.value)))
+    if cookie.expires is Some:
+        until = cookie.expires.value
+        age = (until - at) // time.second if until > at else 0
+        mut digits: bytes = []
+        int.appendTo(mut digits, age)
+        out.push(Pair("Max-Age", digits))
+    return out
+
+impl attributesText(attributes: List[Pair]) -> bytes:
+    decreases len(attributes)
+    if len(attributes) == 0:
+        return ""
+    mut out: bytes = "; "
+    out.append(attributeText(attributes[0]))
+    out.append(attributesText(attributes[1:]))
+    return out
+
+impl attributeText(attribute: Pair) -> bytes:
+    mut out = attribute.name.clone()
+    if len(attribute.value) > 0:
+        out.push('=')
+        out.append(attribute.value)
+    return out
+
+pub impl newCookie(name: string, value: bytes) -> Cookie:
+    return Cookie(name.clone(), value.clone(), "", "/", true, true, true, Some(Lax), None)
 
 impl trimmed(s: bytes) -> bytes:
     return s.trim(" \t").clone()
@@ -194,7 +286,8 @@ pub impl isWithin(host: bytes, domain: bytes) -> bool:
     return host.endsWith(dotDomain)
 
 pub impl isBelow(path: bytes, top: bytes) -> bool:
-    return path == top or path.startsWith(top) and (top.endsWith("/") or path[len(top):len(top) + 1] == "/")
+    return path == top
+        or path.startsWith(top) and (top.endsWith("/") or path[len(top):len(top) + 1] == "/")
 
 impl folder(path: bytes) -> bytes:
     last = path.findLast("/")
@@ -203,7 +296,11 @@ impl folder(path: bytes) -> bytes:
     return "/"
 
 impl isGap(byte: int) -> bool:
-    return byte == '\t' or ' ' <= byte <= '/' or ';' <= byte <= '@' or '[' <= byte <= '`' or '{' <= byte <= '~'
+    return byte == '\t'
+        or ' ' <= byte <= '/'
+        or ';' <= byte <= '@'
+        or '[' <= byte <= '`'
+        or '{' <= byte <= '~'
 
 impl monthOf(word: bytes, month: int) -> Option[int]:
     decreases 13 - month
@@ -256,8 +353,14 @@ impl dateOf(s: bytes) -> Option[time.Time]:
         invariant all(int.areDigits(clock[k]) for k in range(i))
         if not int.areDigits(clock[i]):
             return None
-    m = time.Moment(time.Date(yearOf(numbers[1]), months[0], numbers[0]),
-        int.fromDigits(clock[0]), int.fromDigits(clock[1]), int.fromDigits(clock[2]), 0, time.zero)
+    m = time.Moment(
+        time.Date(yearOf(numbers[1]), months[0], numbers[0]),
+        int.fromDigits(clock[0]),
+        int.fromDigits(clock[1]),
+        int.fromDigits(clock[2]),
+        0,
+        time.zero
+    )
     return Some(m.toTime()) if m.isValid() else None
 
 impl end(parts: List[Pair], at: time.Time) -> Option[time.Time]:
@@ -265,7 +368,10 @@ impl end(parts: List[Pair], at: time.Time) -> Option[time.Time]:
     if seconds is Some and int.areDigits(seconds.value):
         n = int.fromDigits(seconds.value)
         return Some(at + min(n * time.second, longest))
-    if seconds is Some and len(seconds.value) >= 1 and seconds.value[:1] == "-" and int.areDigits(seconds.value[1:]):
+    if seconds is Some
+            and len(seconds.value) >= 1
+            and seconds.value[:1] == "-"
+            and int.areDigits(seconds.value[1:]):
         return Some(time.epoch)
     return dateOf(try attribute(parts, "expires"))
 
@@ -285,7 +391,10 @@ pub impl decode(line: bytes, address: url.Url, at: time.Time) -> Option[Cookie]:
     assert parts == [pair(part) for part in line.split(";")]
     assert len(parts) > 0
     first = parts[0].clone()
-    if first.name == "" or not url.isClean(first.name) or not isPlain(first.value) or not line.contains("="):
+    if first.name == ""
+            or not url.isClean(first.name)
+            or not isPlain(first.value)
+            or not line.contains("="):
         return None
     given = attribute(parts[1:], "domain")
     mut named: bytes = ""
@@ -298,102 +407,63 @@ pub impl decode(line: bytes, address: url.Url, at: time.Time) -> Option[Cookie]:
     mut place: bytes = folder(address.path)
     if wanted is Some and len(wanted.value) >= 1 and wanted.value[:1] == "/":
         place = wanted.value.clone()
-    assert place == (wanted.value if wanted is Some and wanted.value[:1] == "/" else folder(address.path))
+    assert place
+        == (wanted.value if wanted is Some and wanted.value[:1] == "/" else folder(address.path))
     path = try string.from(place)
     if alone:
         named = address.host.bytes.clone()
-    assert named == (address.host.bytes if alone else given.value.trimPrefix(".").toLowerAscii() if given is Some else "")
+    assert named
+        == (
+            address.host.bytes
+                if alone
+                else given.value.trimPrefix(".").toLowerAscii()
+                if given is Some
+                else ""
+        )
     domain = try string.from(named)
     if hasAttribute(parts[1:], "secure") and address.scheme != "https":
         return None
     return Some(cookieWith(first, domain, path, alone, parts[1:], at))
 
-impl cookieWith(first: Pair, move domain: string, move path: string, isHostOnly: bool, attributes: List[Pair], at: time.Time) -> Cookie:
-    proof:
-        string.asciiIsText(first.name)
-    return Cookie(string.fromValid(first.name.clone()), first.value.clone(), domain, path, isHostOnly, hasAttribute(attributes, "secure"), hasAttribute(attributes, "httponly"), sameSiteIn(attributes), end(attributes, at))
-
-impl isSame(one: Cookie, other: Cookie) -> bool:
-    return one.name == other.name and one.domain == other.domain and one.path == other.path and one.isHostOnly == other.isHostOnly
-
-impl rank(cookie: Cookie) -> int:
-    return -cookie.path.countBytes()
-
-fn place(mut cookies: List[Cookie], cookie: Cookie, at: time.Time):
-    ensure cookies == put(old(cookies), cookie, at)
-    if cookie.expires is Some and cookie.expires.value <= at:
-        n = len(cookies)
-        mut kept = 0
-        for i in range(n):
-            invariant 0 <= kept <= i <= n and len(cookies) == n
-            invariant cookies[:kept] == [x for x in old(cookies)[:i] if not isSame(x, cookie)]
-            invariant all(cookies[k] == old(cookies)[k] for k in range(i, n))
-            if not isSame(cookies[i], cookie):
-                cookies.swap(kept, i)
-                kept += 1
-        cookies.truncate(kept)
+proof writtenComesBack(cookie: Cookie, address: url.Url, at: time.Time):
+    first = cookie.name.bytes + "=" + cookie.value
+    attributes = attributesOf(cookie, at)
+    line = cookie.encode(at)
+    nameIsPlain(cookie.name)
+    pairOf(cookie.name, cookie.value)
+    plainText("=", cookie.value)
+    plainText(cookie.name, "=" + cookie.value)
+    assert first == cookie.name.bytes + ("=" + cookie.value)
+    bareStays(cookie.name)
+    if cookie.expires is Some:
+        ageIsKept(cookie, at)
+    attributesAreWritten(cookie, at)
+    attributesComeBack(first, attributes)
+    texts = [" " + attributeText(one) for one in attributes]
+    assert line == first + attributesText(attributes)
+    assert line.split(";") == [first] + texts
+    assert [pair(part) for part in [first] + texts]
+        == [pair(first)] + [pair(part) for part in texts]
+    parts = [pair(part) for part in line.split(";")]
+    assert parts == [pair(first)] + attributes
+    assert parts[0] == Pair(cookie.name, cookie.value) and parts[1:] == attributes
+    assert line.hasAt("=", len(cookie.name.bytes))
+    assert line.contains("=")
+    attributesComeBackByName(cookie, at)
+    if cookie.expires is Some:
+        endOf(attributes, at, ((cookie.expires.value - at) // time.second).decimal())
     else:
-        mut found = false
-        mut i = 0
-        while i < len(cookies):
-            invariant 0 <= i <= len(cookies) and len(cookies) == len(old(cookies))
-            invariant found == any(isSame(x, cookie) for x in old(cookies)[:i])
-            invariant all(cookies[k] == (cookie if isSame(old(cookies)[k], cookie) else old(cookies)[k]) for k in range(i))
-            invariant all(cookies[k] == old(cookies)[k] for k in range(i, len(cookies)))
-            decreases len(cookies) - i
-            if isSame(cookies[i], cookie):
-                cookies[i] = cookie.clone()
-                found = true
-            i += 1
-        if not found:
-            cookies.push(cookie.clone())
+        endless(attributes, at)
+    assert end(parts[1:], at) == cookie.expires
+    assert string.fromValid(parts[0].name) == cookie.name
+    decodesTo(line, address, at, parts, cookie)
 
-proof staysHome(cookie: Cookie, setBy: url.Url, askedFor: url.Url, line: bytes, at: time.Time):
-    pass
-
-pub impl get(header: bytes, name: bytes) -> Option[bytes]:
-    parts = header.split(";")
-    for i, x in parts:
-        invariant len([pair(part).value for part in parts[:i] if pair(part).name == name]) == 0
-        p = pair(x)
-        if p.name == name:
-            proof:
-                chosenFirst(parts, name, i)
-            return Some(p.value.clone())
-    return None
-
-lemma chosenFirst(parts: List[bytes], name: bytes, i: int):
-    require 0 <= i < len(parts) and pair(parts[i]).name == name
-    require len([pair(part).value for part in parts[:i] if pair(part).name == name]) == 0
-    ensure len([pair(part).value for part in parts if pair(part).name == name]) > 0
-    ensure [pair(part).value for part in parts if pair(part).name == name][0] == pair(parts[i]).value
-    chosenStays(parts, name, i, len(parts))
-    assert parts[:len(parts)] == parts
-
-lemma chosenStays(parts: List[bytes], name: bytes, i: int, n: int):
-    require 0 <= i < n <= len(parts) and pair(parts[i]).name == name
-    require len([pair(part).value for part in parts[:i] if pair(part).name == name]) == 0
-    ensure len([pair(part).value for part in parts[:n] if pair(part).name == name]) > 0
-    ensure [pair(part).value for part in parts[:n] if pair(part).name == name][0] == pair(parts[i]).value
-    decreases n
-    pass
-
-fn isBare(s: bytes) -> bool:
-    ensure result == (isPlain(s) and trimmed(s) == s)
-    return isPlain(s) and s.trim(" \t") == s
-
-fn hasEquals(s: bytes) -> bool:
-    ensure result == ('=' in s)
-    for i, c in s:
-        invariant not ('=' in s[:i])
-        if c == '=':
-            return true
-    return false
-
-lemma byteAt(s: bytes, c: int, at: int):
-    require s.hasAt([c], at)
-    ensure s[at] == c
-    assert s[at:at + 1] == [c]
+lemma nameIsPlain(name: bytes):
+    require url.isClean(name) and not (';' in name)
+    ensure isPlain(name) and trimmed(name) == name and all(c != ';' for c in name)
+    if name != "":
+        assert name.isTrimmed(" \t")
+        bareStays(name)
 
 lemma pairOf(a: bytes, b: bytes):
     require not ('=' in a)
@@ -411,14 +481,10 @@ lemma pairOf(a: bytes, b: bytes):
         assert a[at] == '='
     assert s[:at] == a and s[at + 1:] == b
 
-lemma partOf(a: bytes, rest: bytes):
-    require all(c != ';' for c in a)
-    ensure (a + ";" + rest).split(";") == [a] + rest.split(";")
-    ensure a.split(";") == [a]
-    s = a + ";" + rest
-    bytes.splitAt(s, ';', len(a))
-    bytes.splitAt(a, ';', len(a))
-    assert s[:len(a)] == a and s[len(a) + 1:] == rest
+lemma byteAt(s: bytes, c: int, at: int):
+    require s.hasAt([c], at)
+    ensure s[at] == c
+    assert s[at:at + 1] == [c]
 
 # The parts that encode joins with "; ", from a value on.
 
@@ -427,9 +493,40 @@ lemma plainText(a: bytes, b: bytes):
     ensure isPlain(a + b) and all(c != ';' for c in a + b)
     pass
 
-fn tens(k: int) -> int:
-    decreases k
-    return 1 if k <= 0 else 10 * tens(k - 1)
+lemma bareStays(s: bytes):
+    require s.isTrimmed(" \t")
+    ensure trimmed(s) == s and trimmed(" " + s) == s
+    bytes.trimTakesOnlyThese("", s, "", " \t")
+    bytes.trimTakesOnlyThese(" ", s, "", " \t")
+    assert "" + s + "" == s and " " + s + "" == " " + s
+
+lemma ageIsKept(cookie: Cookie, at: time.Time):
+    require at.isValid()
+        and cookie.expires is Some
+        and cookie.expires.value.isValid()
+        and at < cookie.expires.value
+    require cookie.expires.value - at <= longest
+        and (cookie.expires.value - at) % time.second == time.zero
+    ensure isWritten(Pair("Max-Age", ((cookie.expires.value - at) // time.second).decimal()))
+    ensure int.areDigits(((cookie.expires.value - at) // time.second).decimal())
+    ensure int.fromDigits(((cookie.expires.value - at) // time.second).decimal()) * time.second
+        <= longest
+    ensure at + int.fromDigits(((cookie.expires.value - at) // time.second).decimal()) * time.second
+        == cookie.expires.value
+    n = (cookie.expires.value - at) // time.second
+    digitsArePlain(n, 8)
+    time.betweenThem(cookie.expires.value, at)
+    assert n.decimal() == n.digits()
+    assert n * time.second == cookie.expires.value - at
+    assert at + n * time.second == cookie.expires.value
+
+fn isWritten(one: Pair) -> bool:
+    return one.name != ""
+        and isPlain(one.name)
+        and one.name.isTrimmed(" \t")
+        and not ('=' in one.name)
+        and isPlain(one.value)
+        and one.value.isTrimmed(" \t")
 
 lemma digitsArePlain(n: int, k: int):
     require 0 <= n < tens(k) and 1 <= k <= 18
@@ -441,97 +538,77 @@ lemma digitsArePlain(n: int, k: int):
         d = (n // 10).digits()
         startStays(d, ['0' + n % 10], len(d))
 
+fn tens(k: int) -> int:
+    decreases k
+    return 1 if k <= 0 else 10 * tens(k - 1)
+
 lemma startStays(a: bytes, b: bytes, n: int):
     require 0 <= n <= len(a)
     ensure int.numberFirst(a + b, n) == int.numberFirst(a, n)
     decreases n
     pass
 
-lemma bareStays(s: bytes):
-    require s.isTrimmed(" \t")
-    ensure trimmed(s) == s and trimmed(" " + s) == s
-    bytes.trimTakesOnlyThese("", s, "", " \t")
-    bytes.trimTakesOnlyThese(" ", s, "", " \t")
-    assert "" + s + "" == s and " " + s + "" == " " + s
+lemma attributesAreWritten(cookie: Cookie, at: time.Time):
+    require cookie.isValid() and cookie.isHostOnly
+    require cookie.expires is None
+        or isWritten(
+            Pair(
+                "Max-Age",
+                (
+                    (cookie.expires.value - at) // time.second if cookie.expires.value > at else 0
+                ).decimal()
+            )
+        )
+    ensure all(isWritten(one) for one in attributesOf(cookie, at))
+    bareStays("Path")
+    assert trimmed(cookie.path.bytes) == cookie.path.bytes
+    bytes.trimIsTrimmed(cookie.path.bytes, " \t")
+    assert isWritten(Pair("Path", cookie.path.bytes))
+    assert isWritten(Pair("Secure", "")) and isWritten(Pair("HttpOnly", ""))
+    if cookie.sameSite is Some:
+        assert isWritten(Pair("SameSite", sameSiteText(cookie.sameSite.value)))
+    age = (cookie.expires.value - at) // time.second
+        if cookie.expires is Some and cookie.expires.value > at
+        else 0
+    secure: List[Pair] = [Pair("Secure", "")] if cookie.isSecure else []
+    httpOnly: List[Pair] = [Pair("HttpOnly", "")] if cookie.isHttpOnly else []
+    sameSite: List[Pair] = []
+        if cookie.sameSite is None
+        else [Pair("SameSite", sameSiteText(cookie.sameSite.value))]
+    last: List[Pair] = [] if cookie.expires is None else [Pair("Max-Age", age.decimal())]
+    assert all(isWritten(one) for one in secure) and all(isWritten(one) for one in httpOnly)
+    assert all(isWritten(one) for one in sameSite) and all(isWritten(one) for one in last)
+    whole = [Pair("Path", cookie.path.bytes)] + secure + httpOnly + sameSite + last
+    assert all(isWritten(one) for one in whole)
+    assert attributesOf(cookie, at) == whole
 
-lemma attributeOfJoined(front: List[Pair], back: List[Pair], name: bytes):
-    ensure attribute(front + back, name) == (attribute(back, name) if attribute(back, name) is Some else attribute(front, name))
-    decreases len(back)
-    if len(back) == 0:
-        assert front + back == front
+lemma attributesComeBack(first: bytes, attributes: List[Pair]):
+    require all(c != ';' for c in first) and all(isWritten(one) for one in attributes)
+    ensure (first + attributesText(attributes)).split(";")
+        == [first] + [" " + attributeText(one) for one in attributes]
+    ensure [pair(part) for part in [" " + attributeText(one) for one in attributes]] == attributes
+    decreases len(attributes)
+    if len(attributes) == 0:
+        partOf(first, "")
+        assert first + attributesText(attributes) == first
     else:
-        whole = front + back
-        assert whole[len(whole) - 1] == back[len(back) - 1]
-        assert whole[:len(whole) - 1] == front + back[:len(back) - 1]
-        attributeOfJoined(front, back[:len(back) - 1], name)
+        next = " " + attributeText(attributes[0])
+        rest = next + attributesText(attributes[1:])
+        attributeComesBack(attributes[0])
+        attributesComeBack(next, attributes[1:])
+        partOf(first, rest)
+        assert first + attributesText(attributes) == first + ";" + rest
+        assert [" " + attributeText(one) for one in attributes]
+            == [next] + [" " + attributeText(one) for one in attributes[1:]]
 
-lemma attributeOfOne(one: Pair, name: bytes):
-    ensure attribute([one], name) == (Some(one.value) if one.name.isSameIgnoringAsciiCase(name) else None)
-    none: List[Pair] = []
-    assert [one][:0] == none
-
-lemma attributeOfOptional(front: List[Pair], one: Pair, isThere: bool, name: bytes):
-    ensure attribute(front + ([one] if isThere else []), name)
-        == (Some(one.value) if isThere and one.name.isSameIgnoringAsciiCase(name) else attribute(front, name))
-    if isThere:
-        attributeOfOne(one, name)
-        attributeOfJoined(front, [one], name)
-    else:
-        none: List[Pair] = []
-        assert front + none == front
-
-lemma attributesSay(cookie: Cookie, at: time.Time, name: bytes):
-    require cookie.isHostOnly
-    ensure attribute(attributesOf(cookie, at), name) == wantedOf(cookie, at, name)
-    age = (cookie.expires.value - at) // time.second if cookie.expires is Some and cookie.expires.value > at else 0
-    path = [Pair("Path", cookie.path.bytes)]
-    secure = Pair("Secure", "")
-    httpOnly = Pair("HttpOnly", "")
-    sameSite = Pair("SameSite", sameSiteText(cookie.sameSite.value))
-    last = Pair("Max-Age", age.decimal())
-    attributeOfOne(path[0], name)
-    attributeOfOptional(path, secure, cookie.isSecure, name)
-    two = path + ([secure] if cookie.isSecure else [])
-    attributeOfOptional(two, httpOnly, cookie.isHttpOnly, name)
-    three = two + ([httpOnly] if cookie.isHttpOnly else [])
-    attributeOfOptional(three, sameSite, cookie.sameSite is Some, name)
-    four = three + ([sameSite] if cookie.sameSite is Some else [])
-    attributeOfOptional(four, last, cookie.expires is Some, name)
-    five = four + ([last] if cookie.expires is Some else [])
-    assert attributesOf(cookie, at) == five
-
-fn wantedOf(cookie: Cookie, at: time.Time, name: bytes) -> Option[bytes]:
-    if cookie.expires is Some and "Max-Age".bytes.isSameIgnoringAsciiCase(name):
-        return Some(((cookie.expires.value - at) // time.second if cookie.expires.value > at else 0).decimal())
-    if cookie.sameSite is Some and "SameSite".bytes.isSameIgnoringAsciiCase(name):
-        return Some(sameSiteText(cookie.sameSite.value))
-    if cookie.isHttpOnly and "HttpOnly".bytes.isSameIgnoringAsciiCase(name):
-        return Some("")
-    if cookie.isSecure and "Secure".bytes.isSameIgnoringAsciiCase(name):
-        return Some("")
-    return Some(cookie.path.bytes) if "Path".bytes.isSameIgnoringAsciiCase(name) else None
-
-lemma endOf(ps: List[Pair], at: time.Time, age: bytes):
-    require attribute(ps, "max-age") == Some(age)
-    require int.areDigits(age) and int.fromDigits(age) * time.second <= longest
-    ensure end(ps, at) == Some(at + int.fromDigits(age) * time.second)
-    pass
-
-lemma endless(ps: List[Pair], at: time.Time):
-    require attribute(ps, "max-age") is None and attribute(ps, "expires") is None
-    ensure end(ps, at) is None
-    pass
-
-lemma nameIsPlain(name: bytes):
-    require url.isClean(name) and not (';' in name)
-    ensure isPlain(name) and trimmed(name) == name and all(c != ';' for c in name)
-    if name != "":
-        assert name.isTrimmed(" \t")
-        bareStays(name)
-
-fn isWritten(one: Pair) -> bool:
-    return one.name != "" and isPlain(one.name) and one.name.isTrimmed(" \t") and not ('=' in one.name)
-        and isPlain(one.value) and one.value.isTrimmed(" \t")
+lemma partOf(a: bytes, rest: bytes):
+    require all(c != ';' for c in a)
+    ensure (a + ";" + rest).split(";") == [a] + rest.split(";")
+    ensure a.split(";") == [a]
+    s = a + ";" + rest
+    bytes.splitAt(s, ';', len(a))
+    bytes.splitAt(a, ';', len(a))
+    assert s[:len(a)] == a and s[len(a) + 1:] == rest
 
 lemma attributeComesBack(one: Pair):
     require isWritten(one)
@@ -551,76 +628,10 @@ lemma attributeComesBack(one: Pair):
         pairOf(" " + one.name, one.value)
         assert " " + attributeText(one) == " " + one.name + "=" + one.value
 
-lemma attributesComeBack(first: bytes, attributes: List[Pair]):
-    require all(c != ';' for c in first) and all(isWritten(one) for one in attributes)
-    ensure (first + attributesText(attributes)).split(";") == [first] + [" " + attributeText(one) for one in attributes]
-    ensure [pair(part) for part in [" " + attributeText(one) for one in attributes]] == attributes
-    decreases len(attributes)
-    if len(attributes) == 0:
-        partOf(first, "")
-        assert first + attributesText(attributes) == first
-    else:
-        next = " " + attributeText(attributes[0])
-        rest = next + attributesText(attributes[1:])
-        attributeComesBack(attributes[0])
-        attributesComeBack(next, attributes[1:])
-        partOf(first, rest)
-        assert first + attributesText(attributes) == first + ";" + rest
-        assert [" " + attributeText(one) for one in attributes] == [next] + [" " + attributeText(one) for one in attributes[1:]]
-
-lemma ageIsKept(cookie: Cookie, at: time.Time):
-    require at.isValid() and cookie.expires is Some and cookie.expires.value.isValid() and at < cookie.expires.value
-    require cookie.expires.value - at <= longest and (cookie.expires.value - at) % time.second == time.zero
-    ensure isWritten(Pair("Max-Age", ((cookie.expires.value - at) // time.second).decimal()))
-    ensure int.areDigits(((cookie.expires.value - at) // time.second).decimal())
-    ensure int.fromDigits(((cookie.expires.value - at) // time.second).decimal()) * time.second <= longest
-    ensure at + int.fromDigits(((cookie.expires.value - at) // time.second).decimal()) * time.second == cookie.expires.value
-    n = (cookie.expires.value - at) // time.second
-    digitsArePlain(n, 8)
-    time.betweenThem(cookie.expires.value, at)
-    assert n.decimal() == n.digits()
-    assert n * time.second == cookie.expires.value - at
-    assert at + n * time.second == cookie.expires.value
-
-lemma attributesAreWritten(cookie: Cookie, at: time.Time):
-    require cookie.isValid() and cookie.isHostOnly
-    require cookie.expires is None or isWritten(Pair("Max-Age", ((cookie.expires.value - at) // time.second if cookie.expires.value > at else 0).decimal()))
-    ensure all(isWritten(one) for one in attributesOf(cookie, at))
-    bareStays("Path")
-    assert trimmed(cookie.path.bytes) == cookie.path.bytes
-    bytes.trimIsTrimmed(cookie.path.bytes, " \t")
-    assert isWritten(Pair("Path", cookie.path.bytes))
-    assert isWritten(Pair("Secure", "")) and isWritten(Pair("HttpOnly", ""))
-    if cookie.sameSite is Some:
-        assert isWritten(Pair("SameSite", sameSiteText(cookie.sameSite.value)))
-    age = (cookie.expires.value - at) // time.second if cookie.expires is Some and cookie.expires.value > at else 0
-    secure: List[Pair] = [Pair("Secure", "")] if cookie.isSecure else []
-    httpOnly: List[Pair] = [Pair("HttpOnly", "")] if cookie.isHttpOnly else []
-    sameSite: List[Pair] = [] if cookie.sameSite is None else [Pair("SameSite", sameSiteText(cookie.sameSite.value))]
-    last: List[Pair] = [] if cookie.expires is None else [Pair("Max-Age", age.decimal())]
-    assert all(isWritten(one) for one in secure) and all(isWritten(one) for one in httpOnly)
-    assert all(isWritten(one) for one in sameSite) and all(isWritten(one) for one in last)
-    whole = [Pair("Path", cookie.path.bytes)] + secure + httpOnly + sameSite + last
-    assert all(isWritten(one) for one in whole)
-    assert attributesOf(cookie, at) == whole
-
-lemma decodesTo(line: bytes, address: url.Url, at: time.Time, parts: List[Pair], c: Cookie):
-    require parts == [pair(part) for part in line.split(";")] and len(parts) > 0 and line.contains("=")
-    require parts[0].name != "" and url.isClean(parts[0].name) and isPlain(parts[0].value)
-    require attribute(parts[1:], "domain") is None and attribute(parts[1:], "path") == Some(c.path.bytes) and c.path.bytes[:1] == "/"
-    require string.isText(c.path.bytes) and string.isText(address.host.bytes) and c.domain == address.host
-    require address.scheme == "https" or not hasAttribute(parts[1:], "secure")
-    require cookieWith(parts[0], c.domain, c.path, true, parts[1:], at) == c
-    ensure decode(line, address, at) == Some(c)
-    assert string.from(c.path.bytes) == Some(c.path) and string.from(address.host.bytes) == Some(address.host)
-
-lemma sameSiteComesBack(sameSite: SameSite):
-    ensure sameSiteOf(sameSiteText(sameSite)) == Some(sameSite)
-    pass
-
 lemma attributesComeBackByName(cookie: Cookie, at: time.Time):
     require cookie.isHostOnly
-    ensure attribute(attributesOf(cookie, at), "domain") is None and attribute(attributesOf(cookie, at), "expires") is None
+    ensure attribute(attributesOf(cookie, at), "domain") is None
+        and attribute(attributesOf(cookie, at), "expires") is None
     ensure attribute(attributesOf(cookie, at), "path") == Some(cookie.path.bytes)
     ensure hasAttribute(attributesOf(cookie, at), "secure") == cookie.isSecure
     ensure hasAttribute(attributesOf(cookie, at), "httponly") == cookie.isHttpOnly
@@ -635,100 +646,216 @@ lemma attributesComeBackByName(cookie: Cookie, at: time.Time):
     attributesSay(cookie, at, "httponly")
     assert wantedOf(cookie, at, "httponly") == (Some("") if cookie.isHttpOnly else None)
     attributesSay(cookie, at, "samesite")
-    assert wantedOf(cookie, at, "samesite") == (Some(sameSiteText(cookie.sameSite.value)) if cookie.sameSite is Some else None)
+    assert wantedOf(cookie, at, "samesite")
+        == (Some(sameSiteText(cookie.sameSite.value)) if cookie.sameSite is Some else None)
     attributesSay(cookie, at, "expires")
     assert wantedOf(cookie, at, "expires") == None
     attributesSay(cookie, at, "max-age")
     if cookie.sameSite is Some:
         sameSiteComesBack(cookie.sameSite.value)
 
-proof writtenComesBack(cookie: Cookie, address: url.Url, at: time.Time):
-    first = cookie.name.bytes + "=" + cookie.value
-    attributes = attributesOf(cookie, at)
-    line = cookie.encode(at)
-    nameIsPlain(cookie.name)
-    pairOf(cookie.name, cookie.value)
-    plainText("=", cookie.value)
-    plainText(cookie.name, "=" + cookie.value)
-    assert first == cookie.name.bytes + ("=" + cookie.value)
-    bareStays(cookie.name)
-    if cookie.expires is Some:
-        ageIsKept(cookie, at)
-    attributesAreWritten(cookie, at)
-    attributesComeBack(first, attributes)
-    texts = [" " + attributeText(one) for one in attributes]
-    assert line == first + attributesText(attributes)
-    assert line.split(";") == [first] + texts
-    assert [pair(part) for part in [first] + texts] == [pair(first)] + [pair(part) for part in texts]
-    parts = [pair(part) for part in line.split(";")]
-    assert parts == [pair(first)] + attributes
-    assert parts[0] == Pair(cookie.name, cookie.value) and parts[1:] == attributes
-    assert line.hasAt("=", len(cookie.name.bytes))
-    assert line.contains("=")
-    attributesComeBackByName(cookie, at)
-    if cookie.expires is Some:
-        endOf(attributes, at, ((cookie.expires.value - at) // time.second).decimal())
+fn wantedOf(cookie: Cookie, at: time.Time, name: bytes) -> Option[bytes]:
+    if cookie.expires is Some and "Max-Age".bytes.isSameIgnoringAsciiCase(name):
+        return Some(
+            (
+                (cookie.expires.value - at) // time.second if cookie.expires.value > at else 0
+            ).decimal()
+        )
+    if cookie.sameSite is Some and "SameSite".bytes.isSameIgnoringAsciiCase(name):
+        return Some(sameSiteText(cookie.sameSite.value))
+    if cookie.isHttpOnly and "HttpOnly".bytes.isSameIgnoringAsciiCase(name):
+        return Some("")
+    if cookie.isSecure and "Secure".bytes.isSameIgnoringAsciiCase(name):
+        return Some("")
+    return Some(cookie.path.bytes) if "Path".bytes.isSameIgnoringAsciiCase(name) else None
+
+lemma attributesSay(cookie: Cookie, at: time.Time, name: bytes):
+    require cookie.isHostOnly
+    ensure attribute(attributesOf(cookie, at), name) == wantedOf(cookie, at, name)
+    age = (cookie.expires.value - at) // time.second
+        if cookie.expires is Some and cookie.expires.value > at
+        else 0
+    path = [Pair("Path", cookie.path.bytes)]
+    secure = Pair("Secure", "")
+    httpOnly = Pair("HttpOnly", "")
+    sameSite = Pair("SameSite", sameSiteText(cookie.sameSite.value))
+    last = Pair("Max-Age", age.decimal())
+    attributeOfOne(path[0], name)
+    attributeOfOptional(path, secure, cookie.isSecure, name)
+    two = path + ([secure] if cookie.isSecure else [])
+    attributeOfOptional(two, httpOnly, cookie.isHttpOnly, name)
+    three = two + ([httpOnly] if cookie.isHttpOnly else [])
+    attributeOfOptional(three, sameSite, cookie.sameSite is Some, name)
+    four = three + ([sameSite] if cookie.sameSite is Some else [])
+    attributeOfOptional(four, last, cookie.expires is Some, name)
+    five = four + ([last] if cookie.expires is Some else [])
+    assert attributesOf(cookie, at) == five
+
+lemma attributeOfOne(one: Pair, name: bytes):
+    ensure attribute([one], name)
+        == (Some(one.value) if one.name.isSameIgnoringAsciiCase(name) else None)
+    none: List[Pair] = []
+    assert [one][:0] == none
+
+lemma attributeOfOptional(front: List[Pair], one: Pair, isThere: bool, name: bytes):
+    ensure attribute(front + ([one] if isThere else []), name)
+        == (
+            Some(one.value)
+                if isThere and one.name.isSameIgnoringAsciiCase(name)
+                else attribute(front, name)
+        )
+    if isThere:
+        attributeOfOne(one, name)
+        attributeOfJoined(front, [one], name)
     else:
-        endless(attributes, at)
-    assert end(parts[1:], at) == cookie.expires
-    assert string.fromValid(parts[0].name) == cookie.name
-    decodesTo(line, address, at, parts, cookie)
+        none: List[Pair] = []
+        assert front + none == front
 
-pub impl newCookie(name: string, value: bytes) -> Cookie:
-    return Cookie(name.clone(), value.clone(), "", "/", true, true, true, Some(Lax), None)
+lemma attributeOfJoined(front: List[Pair], back: List[Pair], name: bytes):
+    ensure attribute(front + back, name)
+        == (attribute(back, name) if attribute(back, name) is Some else attribute(front, name))
+    decreases len(back)
+    if len(back) == 0:
+        assert front + back == front
+    else:
+        whole = front + back
+        assert whole[len(whole) - 1] == back[len(back) - 1]
+        assert whole[:len(whole) - 1] == front + back[:len(back) - 1]
+        attributeOfJoined(front, back[:len(back) - 1], name)
 
-impl attributesOf(cookie: Cookie, at: time.Time) -> List[Pair]:
-    mut out: List[Pair] = [Pair("Path", cookie.path.bytes.clone())]
-    if not cookie.isHostOnly:
-        out.push(Pair("Domain", cookie.domain.bytes.clone()))
-    if cookie.isSecure:
-        out.push(Pair("Secure", ""))
-    if cookie.isHttpOnly:
-        out.push(Pair("HttpOnly", ""))
-    if cookie.sameSite is Some:
-        out.push(Pair("SameSite", sameSiteText(cookie.sameSite.value)))
-    if cookie.expires is Some:
-        until = cookie.expires.value
-        age = (until - at) // time.second if until > at else 0
-        mut digits: bytes = []
-        int.appendTo(mut digits, age)
-        out.push(Pair("Max-Age", digits))
-    return out
+lemma sameSiteComesBack(sameSite: SameSite):
+    ensure sameSiteOf(sameSiteText(sameSite)) == Some(sameSite)
+    pass
 
-impl attributesText(attributes: List[Pair]) -> bytes:
-    decreases len(attributes)
-    if len(attributes) == 0:
-        return ""
-    mut out: bytes = "; "
-    out.append(attributeText(attributes[0]))
-    out.append(attributesText(attributes[1:]))
-    return out
+lemma endOf(ps: List[Pair], at: time.Time, age: bytes):
+    require attribute(ps, "max-age") == Some(age)
+    require int.areDigits(age) and int.fromDigits(age) * time.second <= longest
+    ensure end(ps, at) == Some(at + int.fromDigits(age) * time.second)
+    pass
 
-impl attributeText(attribute: Pair) -> bytes:
-    mut out = attribute.name.clone()
-    if len(attribute.value) > 0:
-        out.push('=')
-        out.append(attribute.value)
-    return out
+lemma endless(ps: List[Pair], at: time.Time):
+    require attribute(ps, "max-age") is None and attribute(ps, "expires") is None
+    ensure end(ps, at) is None
+    pass
 
-impl Cookie:
-    pub impl isFor(self, address: url.Url, at: time.Time) -> bool:
-        return (address.host == self.domain if self.isHostOnly else isWithin(address.host, self.domain)) and isBelow(address.path, self.path)
-            and (address.scheme == "https" or not self.isSecure) and (self.expires is None or at < self.expires.value)
+lemma decodesTo(line: bytes, address: url.Url, at: time.Time, parts: List[Pair], c: Cookie):
+    require parts == [pair(part) for part in line.split(";")]
+        and len(parts) > 0
+        and line.contains("=")
+    require parts[0].name != "" and url.isClean(parts[0].name) and isPlain(parts[0].value)
+    require attribute(parts[1:], "domain") is None
+        and attribute(parts[1:], "path") == Some(c.path.bytes)
+        and c.path.bytes[:1] == "/"
+    require string.isText(c.path.bytes)
+        and string.isText(address.host.bytes)
+        and c.domain == address.host
+    require address.scheme == "https" or not hasAttribute(parts[1:], "secure")
+    require cookieWith(parts[0], c.domain, c.path, true, parts[1:], at) == c
+    ensure decode(line, address, at) == Some(c)
+    assert string.from(c.path.bytes) == Some(c.path)
+        and string.from(address.host.bytes) == Some(address.host)
 
-    pub impl isValid(self) -> bool:
-        path: view bytes = self.path
-        if self.name == "" or len(path) == 0 or not url.isClean(self.name) or not isPlain(self.name):
-            return false
-        if not isBare(self.value) or not isBare(self.domain) or not isBare(path):
-            return false
-        if self.sameSite == Some(CrossSite) and not self.isSecure:
-            return false
-        return not hasEquals(self.name) and path[:1] == "/"
+proof staysHome(cookie: Cookie, setBy: url.Url, askedFor: url.Url, line: bytes, at: time.Time):
+    pass
 
-    pub impl encode(self, at: time.Time) -> bytes:
-        mut out = self.name.bytes.clone()
-        out.push('=')
-        out.append(self.value)
-        out.append(attributesText(attributesOf(self, at)))
-        return out
+impl cookieWith(
+    first: Pair,
+    move domain: string,
+    move path: string,
+    isHostOnly: bool,
+    attributes: List[Pair],
+    at: time.Time
+) -> Cookie:
+    proof:
+        string.asciiIsText(first.name)
+    return Cookie(
+        string.fromValid(first.name.clone()),
+        first.value.clone(),
+        domain,
+        path,
+        isHostOnly,
+        hasAttribute(attributes, "secure"),
+        hasAttribute(attributes, "httponly"),
+        sameSiteIn(attributes),
+        end(attributes, at)
+    )
+
+impl isSame(one: Cookie, other: Cookie) -> bool:
+    return one.name == other.name
+        and one.domain == other.domain
+        and one.path == other.path
+        and one.isHostOnly == other.isHostOnly
+
+impl rank(cookie: Cookie) -> int:
+    return -cookie.path.countBytes()
+
+impl isRule(line: bytes) -> bool:
+    return len(line) > 0 and not line.startsWith("//")
+
+impl isShared(suffixes: Suffixes, domain: bytes) -> bool:
+    at = domain.find(".")
+    if at is None:
+        return true
+    mut star: bytes = "*"
+    star.append(domain[at.value:])
+    mut bang: bytes = "!"
+    bang.append(domain)
+    return (suffixes.contains(domain) or suffixes.contains(star)) and not suffixes.contains(bang)
+
+impl permitted(cookie: Option[Cookie], host: string, shared: Suffixes) -> Option[Cookie]:
+    match cookie:
+        case None:
+            return None
+        case Some(one):
+            if one.isHostOnly or not isShared(shared, one.domain):
+                return Some(one.clone())
+            return Some(
+                Cookie(
+                    one.name.clone(),
+                    one.value.clone(),
+                    one.domain.clone(),
+                    one.path.clone(),
+                    true,
+                    one.isSecure,
+                    one.isHttpOnly,
+                    one.sameSite.clone(),
+                    one.expires.clone()
+                )
+            )
+                if one.domain == host
+                else None
+
+pub impl get(header: bytes, name: bytes) -> Option[bytes]:
+    parts = header.split(";")
+    for i, x in parts:
+        invariant len([pair(part).value for part in parts[:i] if pair(part).name == name]) == 0
+        p = pair(x)
+        if p.name == name:
+            proof:
+                chosenFirst(parts, name, i)
+            return Some(p.value.clone())
+    return None
+
+lemma chosenFirst(parts: List[bytes], name: bytes, i: int):
+    require 0 <= i < len(parts) and pair(parts[i]).name == name
+    require len([pair(part).value for part in parts[:i] if pair(part).name == name]) == 0
+    ensure len([pair(part).value for part in parts if pair(part).name == name]) > 0
+    ensure [pair(part).value for part in parts if pair(part).name == name][0]
+        == pair(parts[i]).value
+    chosenStays(parts, name, i, len(parts))
+    assert parts[:len(parts)] == parts
+
+lemma chosenStays(parts: List[bytes], name: bytes, i: int, n: int):
+    require 0 <= i < n <= len(parts) and pair(parts[i]).name == name
+    require len([pair(part).value for part in parts[:i] if pair(part).name == name]) == 0
+    ensure len([pair(part).value for part in parts[:n] if pair(part).name == name]) > 0
+    ensure [pair(part).value for part in parts[:n] if pair(part).name == name][0]
+        == pair(parts[i]).value
+    decreases n
+    pass
+
+pub impl newJar() -> Jar:
+    return Jar([], Suffixes.topLevel())
+
+pub impl newJarWith(move shared: Suffixes) -> Jar:
+    return Jar([], shared)

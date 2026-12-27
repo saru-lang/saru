@@ -271,73 +271,27 @@ fn zeros(n: int) -> List[u32]:
         out.push(0)
     return out
 
-fn search[K, V](items: List[Entry[K, V]], key: K) -> Option[int]:
-    ensure result == findFirst(items, key, len(items))
-    mut at: Option[int] = None
-    for i in range(len(items)):
-        invariant at == findFirst(items, key, i)
-        if items[i].key == key:
-            at = Some(i)
-    return at
+# How many slots a ring gets when there are n entries: a power of two, of which
+# they take an eighth at most.
+fn room(n: int) -> int:
+    require 0 <= n <= 4294967295
+    ensure result > 0
+    mut width = 16
+    while width < 8 * n:
+        invariant 0 < width <= 16 * n + 16
+        decreases 8 * n - width
+        width *= 2
+    return width
 
-# Where the walk for key starts. The width is a power of two, so this is what is
-# left of the hash after a division by it.
-fn home[K](key: K, width: int) -> int:
-    require width > 0
-    return hash(key) & (width - 1)
-
-fn walk[K, V](
-    slots: List[int], items: List[Entry[K, V]], key: K, at: int, left: int
-) -> i: Option[int]:
-    decreases left
-    ensure i is None or 0 <= i.value < len(items) and items[i.value].key == key
-    if left <= 0 or at < 0 or at >= len(slots):
-        return None
-    s = slots[at]
-    if s == 0:
-        return None
-    if s == tomb() or s > len(items):
-        return walk(slots, items, key, after(at, len(slots)), left - 1)
-    i = s - 1
-    if i < 0 or i >= len(items):
-        return None
-    if items[i].key == key:
-        return Some(i)
-    return walk(slots, items, key, after(at, len(slots)), left - 1)
+fn slotOk(slots: List[int], n: int) -> bool:
+    return all(s == 0 or s == tomb() or 1 <= s <= n for s in slots)
+        and all(
+            all(slots[i] != slots[j] or slots[i] == 0 or slots[i] == tomb() for i in range(j))
+            for j in range(len(slots))
+        )
 
 fn tomb() -> int:
     return 4294967295
-
-fn after(at: int, width: int) -> int:
-    return 0 if at + 1 == width else at + 1
-
-lemma indexedByKeys[K, V](slots: List[int], a: List[Entry[K, V]], b: List[Entry[K, V]]):
-    require indexed(slots, a, len(a))
-        and len(a) <= len(b)
-        and all(a[i].key == b[i].key for i in range(len(a)))
-    ensure indexed(slots, b, len(a))
-    assert all(
-        walk(slots, b, b[i].key, home(b[i].key, len(slots)), len(slots)) == Some(i)
-        for i in range(len(a))
-    ):
-        walkByKeys(slots, a, b, a[i].key, home(a[i].key, len(slots)), len(slots))
-
-# A walk that ends at an entry does the same with other entries that have the
-# same keys, even if more follow them.
-lemma walkByKeys[K, V](
-    slots: List[int], a: List[Entry[K, V]], b: List[Entry[K, V]], key: K, at: int, left: int
-):
-    require len(a) <= len(b) and all(a[i].key == b[i].key for i in range(len(a)))
-    require all(s == 0 or s == tomb() or 1 <= s <= len(a) for s in slots)
-    require walk(slots, a, key, at, left) is Some
-    ensure walk(slots, b, key, at, left) == walk(slots, a, key, at, left)
-    decreases left
-    pass
-
-lemma indexedAfterPush[K, V](slots: List[int], a: List[Entry[K, V]], e: Entry[K, V]):
-    require indexed(slots, a, len(a))
-    ensure indexed(slots, a + [e], len(a))
-    indexedByKeys(slots, a, a + [e])
 
 # Puts entry i in the ring, or says that the ring is full.
 fn place[K, V](mut slots: view List[u32], items: List[Entry[K, V]], i: int) -> bool:
@@ -464,24 +418,70 @@ lemma walkAfterSet[K, V](
             elif items[slots[at] - 1].key != key:
                 walkAfterSet(slots, items, key, after(at, len(slots)), left - 1, p, x)
 
-# How many slots a ring gets when there are n entries: a power of two, of which
-# they take an eighth at most.
-fn room(n: int) -> int:
-    require 0 <= n <= 4294967295
-    ensure result > 0
-    mut width = 16
-    while width < 8 * n:
-        invariant 0 < width <= 16 * n + 16
-        decreases 8 * n - width
-        width *= 2
-    return width
+fn search[K, V](items: List[Entry[K, V]], key: K) -> Option[int]:
+    ensure result == findFirst(items, key, len(items))
+    mut at: Option[int] = None
+    for i in range(len(items)):
+        invariant at == findFirst(items, key, i)
+        if items[i].key == key:
+            at = Some(i)
+    return at
 
-fn slotOk(slots: List[int], n: int) -> bool:
-    return all(s == 0 or s == tomb() or 1 <= s <= n for s in slots)
-        and all(
-            all(slots[i] != slots[j] or slots[i] == 0 or slots[i] == tomb() for i in range(j))
-            for j in range(len(slots))
-        )
+# Where the walk for key starts. The width is a power of two, so this is what is
+# left of the hash after a division by it.
+fn home[K](key: K, width: int) -> int:
+    require width > 0
+    return hash(key) & (width - 1)
+
+fn walk[K, V](
+    slots: List[int], items: List[Entry[K, V]], key: K, at: int, left: int
+) -> i: Option[int]:
+    decreases left
+    ensure i is None or 0 <= i.value < len(items) and items[i.value].key == key
+    if left <= 0 or at < 0 or at >= len(slots):
+        return None
+    s = slots[at]
+    if s == 0:
+        return None
+    if s == tomb() or s > len(items):
+        return walk(slots, items, key, after(at, len(slots)), left - 1)
+    i = s - 1
+    if i < 0 or i >= len(items):
+        return None
+    if items[i].key == key:
+        return Some(i)
+    return walk(slots, items, key, after(at, len(slots)), left - 1)
+
+fn after(at: int, width: int) -> int:
+    return 0 if at + 1 == width else at + 1
+
+lemma indexedByKeys[K, V](slots: List[int], a: List[Entry[K, V]], b: List[Entry[K, V]]):
+    require indexed(slots, a, len(a))
+        and len(a) <= len(b)
+        and all(a[i].key == b[i].key for i in range(len(a)))
+    ensure indexed(slots, b, len(a))
+    assert all(
+        walk(slots, b, b[i].key, home(b[i].key, len(slots)), len(slots)) == Some(i)
+        for i in range(len(a))
+    ):
+        walkByKeys(slots, a, b, a[i].key, home(a[i].key, len(slots)), len(slots))
+
+# A walk that ends at an entry does the same with other entries that have the
+# same keys, even if more follow them.
+lemma walkByKeys[K, V](
+    slots: List[int], a: List[Entry[K, V]], b: List[Entry[K, V]], key: K, at: int, left: int
+):
+    require len(a) <= len(b) and all(a[i].key == b[i].key for i in range(len(a)))
+    require all(s == 0 or s == tomb() or 1 <= s <= len(a) for s in slots)
+    require walk(slots, a, key, at, left) is Some
+    ensure walk(slots, b, key, at, left) == walk(slots, a, key, at, left)
+    decreases left
+    pass
+
+lemma indexedAfterPush[K, V](slots: List[int], a: List[Entry[K, V]], e: Entry[K, V]):
+    require indexed(slots, a, len(a))
+    ensure indexed(slots, a + [e], len(a))
+    indexedByKeys(slots, a, a + [e])
 
 fn slotOf[K, V](slots: List[u32], items: List[Entry[K, V]], key: K, at: int) -> int:
     require indexed(slots, items, len(items)) and isUnique(items)
@@ -839,8 +839,7 @@ proof putAllGives[K, V](m: Map[K, V], more: Map[K, V], key: K, missing: V):
 
 lemma putFirstGives[K, V](m: Map[K, V], more: Map[K, V], n: int, key: K, missing: V):
     require isUnique(m) and isUnique(more) and 0 <= n <= len(more)
-    ensure getOr(putFirst(m, more, n), key, missing)
-        == getOr(more[:n], key, getOr(m, key, missing))
+    ensure getOr(putFirst(m, more, n), key, missing) == getOr(more[:n], key, getOr(m, key, missing))
     decreases n
     if n <= 0:
         assert putFirst(m, more, n) == m

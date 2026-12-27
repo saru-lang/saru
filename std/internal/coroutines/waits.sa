@@ -30,68 +30,6 @@ const atOnce = 64  # how much one call of the queue tells
 const files = 1048576  # how many of them the queue watches, each with a word for its wait
 const longest = 1000000000000  # nanoseconds for one call of the system
 
-# Joins two heaps, either of which may be 0.
-fn meld(a: int, b: int) -> int:
-    if a == 0:
-        return b
-    if b == 0:
-        return a
-    first = machine.get(a, timeAt) <= machine.get(b, timeAt)
-    top = a if first else b
-    under = b if first else a
-    child = machine.get(top, childOf)
-    machine.put(under, besideOf, child)
-    if child != 0:
-        machine.put(child, beforeOf, under)
-    machine.put(under, beforeOf, top)
-    machine.put(top, childOf, under)
-    return top
-
-# Joins a heap and all that are beside it.
-fn meldAll(first: int) -> int:
-    mut rest = first
-    mut pairs = 0
-    while true:
-        if rest == 0:
-            break
-        a = rest
-        b = machine.get(a, besideOf)
-        rest = machine.get(b, besideOf) if b != 0 else 0
-        machine.put(a, besideOf, 0)
-        if b != 0:
-            machine.put(b, besideOf, 0)
-        pair = meld(a, b)
-        machine.put(pair, besideOf, pairs)
-        pairs = pair
-    mut out = 0
-    while true:
-        if pairs == 0:
-            break
-        pair = pairs
-        pairs = machine.get(pair, besideOf)
-        machine.put(pair, besideOf, 0)
-        out = meld(out, pair)
-    return out
-
-fn addTime(timers: int, wait: int):
-    machine.put(timers, soonestAt, meld(machine.get(timers, soonestAt), wait))
-
-fn dropTime(timers: int, wait: int):
-    below = meldAll(machine.get(wait, childOf))
-    machine.put(wait, childOf, 0)
-    if machine.get(timers, soonestAt) == wait:
-        machine.put(timers, soonestAt, below)
-        return
-    before = machine.get(wait, beforeOf)
-    beside = machine.get(wait, besideOf)
-    if machine.get(before, childOf) == wait:
-        machine.put(before, childOf, beside)
-    else:
-        machine.put(before, besideOf, beside)
-    if beside != 0:
-        machine.put(beside, beforeOf, before)
-    machine.put(timers, soonestAt, meld(machine.get(timers, soonestAt), below))
-
 # Lets other coroutines run until a file is ready, or for so many nanoseconds if
 # that is not negative. The result is 1 if the file is ready, and 0 if the time
 # is over.
@@ -135,10 +73,6 @@ fn pause(file: int, what: int, time: int) -> int:
     machine.free(wait, waitSize)
     return came
 
-# Whether the queue can watch a file and does not do so for another coroutine.
-fn isFree(shared: int, file: int) -> bool:
-    return file < files and machine.get(machine.get(shared, filesAt), file) == 0
-
 # Does what pause does, but holds up the thread.
 fn stay(file: int, what: int, time: int) -> int:
     until = machine.clock() + (time if 0 <= time < machine.limit else machine.limit)
@@ -162,6 +96,30 @@ fn queueOf(shared: int) -> int:
     machine.put(shared, socketsAt, machine.pages(socketSize * files))
     machine.release(shared, queueAt, queue)
     return queue
+
+# Whether the queue can watch a file and does not do so for another coroutine.
+fn isFree(shared: int, file: int) -> bool:
+    return file < files and machine.get(machine.get(shared, filesAt), file) == 0
+
+fn addTime(timers: int, wait: int):
+    machine.put(timers, soonestAt, meld(machine.get(timers, soonestAt), wait))
+
+# Joins two heaps, either of which may be 0.
+fn meld(a: int, b: int) -> int:
+    if a == 0:
+        return b
+    if b == 0:
+        return a
+    first = machine.get(a, timeAt) <= machine.get(b, timeAt)
+    top = a if first else b
+    under = b if first else a
+    child = machine.get(top, childOf)
+    machine.put(under, besideOf, child)
+    if child != 0:
+        machine.put(child, beforeOf, under)
+    machine.put(under, beforeOf, top)
+    machine.put(top, childOf, under)
+    return top
 
 # How many nanoseconds there are until the first wait ends, or -1.
 fn remaining(shared: int) -> int:
@@ -227,6 +185,48 @@ fn poll(shared: int, worker: int, time: int) -> int:
             if out != 0:
                 push(worker, out)
             out = mine
+    return out
+
+fn dropTime(timers: int, wait: int):
+    below = meldAll(machine.get(wait, childOf))
+    machine.put(wait, childOf, 0)
+    if machine.get(timers, soonestAt) == wait:
+        machine.put(timers, soonestAt, below)
+        return
+    before = machine.get(wait, beforeOf)
+    beside = machine.get(wait, besideOf)
+    if machine.get(before, childOf) == wait:
+        machine.put(before, childOf, beside)
+    else:
+        machine.put(before, besideOf, beside)
+    if beside != 0:
+        machine.put(beside, beforeOf, before)
+    machine.put(timers, soonestAt, meld(machine.get(timers, soonestAt), below))
+
+# Joins a heap and all that are beside it.
+fn meldAll(first: int) -> int:
+    mut rest = first
+    mut pairs = 0
+    while true:
+        if rest == 0:
+            break
+        a = rest
+        b = machine.get(a, besideOf)
+        rest = machine.get(b, besideOf) if b != 0 else 0
+        machine.put(a, besideOf, 0)
+        if b != 0:
+            machine.put(b, besideOf, 0)
+        pair = meld(a, b)
+        machine.put(pair, besideOf, pairs)
+        pairs = pair
+    mut out = 0
+    while true:
+        if pairs == 0:
+            break
+        pair = pairs
+        pairs = machine.get(pair, besideOf)
+        machine.put(pair, besideOf, 0)
+        out = meld(out, pair)
     return out
 
 # Ends a wait. The coroutine that has left for it comes ahead of those in ready.

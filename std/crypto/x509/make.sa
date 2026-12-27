@@ -1,133 +1,112 @@
 use std::crypto::ecdsa
-use std::crypto::sha256
-use std::math::big
-use std::math::bits
 use std::crypto::ed25519
 use std::crypto::rsa
+use std::crypto::sha256
 use std::encoding::asn1
 use std::encoding::binary
 use std::encoding::pem
+use std::math::big
+use std::math::bits
 use std::time
 
-pub impl encodeName(name: bytes) -> bytes:
-    if len(name) == 0:
-        r = tagged(asn1.rowKind, "")
-        assert r == encodeName(name)
-        return r
-    mut one = tagged(asn1.nameKind, "\x55\x04\x03")
-    text = tagged(0x0c, name)
-    one.append(text)
-    first = tagged(asn1.rowKind, one)
-    set = tagged(asn1.setKind, first)
-    r = tagged(asn1.rowKind, set)
-    assert r == encodeName(name)
-    return r
+impl Certificate:
+    pub impl isValid(self, now: time.Time) -> bool:
+        ok = self.since <= now and now <= self.until
+        assert ok == self.isValid(now)
+        return ok
 
-impl wrappedWritten(k: PrivateKey) -> bytes:
-    match k:
-        case EcPrivate(key):
-            mut kind = tagged(asn1.nameKind, "\x2a\x86\x48\xce\x3d\x02\x01")
-            if key.kind is P256:
-                kind.append(tagged(asn1.nameKind, "\x2a\x86\x48\xce\x3d\x03\x01\x07"))
-            elif key.kind is P384:
-                kind.append(tagged(asn1.nameKind, "\x2b\x81\x04\x00\x22"))
-            else:
-                kind.append(tagged(asn1.nameKind, "\x2b\x81\x04\x00\x23"))
-            one: bytes = [1]
-            mut inner = tagged(asn1.numberKind, one)
-            inner.append(tagged(asn1.bytesKind, key.secret))
-            return keyWritten(kind, tagged(asn1.rowKind, inner))
-        case EdPrivate(key):
-            return keyWritten(tagged(asn1.nameKind, "\x2b\x65\x70"), tagged(asn1.bytesKind, key.secret))
-        case RsaPrivate(key):
-            proof:
-                assert key.isValid()
-            mut kind: bytes = []
-            kind.append(tagged(asn1.nameKind, "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01"))
-            kind.append(tagged(5, ""))
-            d = undoOf(key)
-            mut numbers: List[bytes] = [key.public.n.clone(), key.public.e.clone(), d, key.p.clone(), key.q.clone(), key.dp.clone(), key.dq.clone(), key.inverse.clone()]
-            mut body: bytes = []
-            body.append(numberItem(""))
-            body.append(numbersWritten(numbers, 8))
-            bodyDer = tagged(asn1.rowKind, body)
-            proof:
-                assert d == key.privateExponent()
-                assert numbers == [key.public.n, key.public.e, key.privateExponent(), key.p, key.q, key.dp, key.dq, key.inverse]
-                assert kind == asn1.encode(asn1.nameKind, "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01") + asn1.encode(5, "")
-                assert body == numberItem("") + numbersWritten(numbers, 8)
-                assert bodyDer == asn1.encode(asn1.rowKind, body)
-            return keyWritten(kind, bodyDer)
+    pub impl toIssuer(self, owner: PrivateKey) -> Issuer:
+        out = Issuer(self.subject.clone(), self.id.clone(), owner.clone())
+        assert out == self.toIssuer(owner)
+        return out
 
-impl keyWritten(kind: bytes, secret: bytes) -> bytes:
-    zero: bytes = [0]
-    mut body = tagged(asn1.numberKind, zero)
-    body.append(tagged(asn1.rowKind, kind))
-    body.append(tagged(asn1.bytesKind, secret))
-    return tagged(asn1.rowKind, body)
+    pub impl isIssued(self, w: Description, key: PublicKey, by: Issuer) -> bool:
+        mut names: List[bytes] = []
+        for i, host in w.hosts:
+            invariant names == [h.toLowerAscii() for h in w.hosts[:i]]
+            names.push(host.toLowerAscii())
+        assert names == [h.toLowerAscii() for h in w.hosts]
+        name = encodeName(w.name)
+        signer = by.key.publicKey()
+        issued = isIssued(self, by.name, signer)
+        ident = key.id()
+        assert ident == key.id()
+        ok = self.since == w.since.floor(time.second)
+            and self.until == w.until.floor(time.second)
+            and self.key == key
+            and self.subject == name
+            and self.hosts == names
+            and self.isAuthority == w.isAuthority
+            and self.canCertify == w.isAuthority
+            and self.canSign
+            and self.canServe
+            and self.canAsk
+            and self.canRevoke == w.isAuthority
+            and self.id == ident
+            and self.issuerId == by.id
+            and self.depth is None
+            and not self.hasUnknown
+            and issued
+        assert ok == self.isIssued(w, key, by)
+        return ok
 
-impl isWritable(host: bytes) -> bool:
-    if len(host) == 0 or len(host) >= 256:
-        assert not isWritable(host)
-        return false
-    for i, x in host:
-        invariant all(' ' < c < 127 for c in host[:i])
-        if x <= ' ' or x >= 127:
-            assert not all(' ' < c < 127 for c in host)
+    pub impl isRevoked(self, l: RevocationList) -> bool:
+        if self.issuer != l.issuer:
+            assert not self.isRevoked(l)
             return false
-    assert all(' ' < c < 127 for c in host)
-    return true
+        mut k = 0
+        while k < len(l.revoked):
+            invariant 0 <= k <= len(l.revoked)
+            invariant not any(r.number == self.number for r in l.revoked[:k])
+            decreases len(l.revoked) - k
+            if l.revoked[k].number == self.number:
+                assert any(r.number == self.number for r in l.revoked)
+                assert self.isRevoked(l)
+                return true
+            k += 1
+        assert not any(r.number == self.number for r in l.revoked)
+        assert not self.isRevoked(l)
+        return false
 
-fn signCert(owner: PrivateKey, data: bytes, chance: bytes) -> Option[bytes]:
-    require owner.isValid() and len(chance) == 32
-    match owner:
-        case RsaPrivate(k):
-            return k.sign(sha256.sha256(data))
-        case _:
-            return owner.sign(data, chance)
+impl Description:
+    pub impl isValid(self) -> bool:
+        if len(self.name) >= 0x10000 or len(self.hosts) >= 0x10000:
+            assert not self.isValid()
+            return false
+        if self.since < time.epoch or self.until < self.since:
+            assert not self.isValid()
+            return false
+        for i, host in self.hosts:
+            invariant all(isWritable(h) for h in self.hosts[:i])
+            if not isWritable(host):
+                assert not all(isWritable(h) for h in self.hosts)
+                assert not self.isValid()
+                return false
+        assert all(isWritable(h) for h in self.hosts)
+        assert self.isValid()
+        return true
 
-# asn1.encode for a body of any length, which the promises of encodeName and of the
-# file of a key speak of without a bound.
-fn tagged(kind: int, body: bytes) -> bytes:
-    require 0 <= kind < 256
-    ensure result == asn1.encode(kind, body)
-    n = len(body)
-    mut out: bytes = []
-    out.push(kind)
-    if n < 128:
-        out.push(n)
-    elif n < 0x100:
-        out.append([0x81, n])
-    elif n < 0x10000:
-        out.append([0x82, n // 256, n % 256])
-        proof:
-            assert binary.toBig(n // 256 // 256, 0) == ""
-            assert binary.toBig(n // 256, 1) == [n // 256 % 256]
-            assert binary.toBig(n, 2) == [n // 256 % 256, n % 256]
-            assert 0 <= n // 256 < 256 and n // 256 % 256 == n // 256
-            assert binary.toBig(n, 2) == [n // 256, n % 256]
-    else:
-        out.append([0x83, n // 0x10000 % 256, n // 256 % 256, n % 256])
-        proof:
-            assert binary.toBig(n // 256 // 256 // 256, 0) == ""
-            assert binary.toBig(n // 256 // 256, 1) == [n // 0x10000 % 256]
-            assert binary.toBig(n // 256, 2) == [n // 0x10000 % 256, n // 256 % 256]
-            assert binary.toBig(n, 3) == [n // 0x10000 % 256, n // 256 % 256, n % 256]
-    out.append(body)
-    return out
-
-# An item, unless the body is longer than DER as asn1 has it can say.
-fn item(kind: int, body: bytes) -> Option[bytes]:
-    require 0 <= kind < 256
-    if len(body) >= 0x1000000:
-        return None
-    return Some(asn1.encode(kind, body))
-
-# Bits, of which there are whole bytes.
-fn bitsItem(s: bytes) -> Option[bytes]:
-    mut body: bytes = [0]
-    body.append(s)
-    return item(asn1.bitsKind, body)
+    # The certificate is written and then read back: only one that says what is
+    # wanted and has the signature of the owner leaves.
+    pub impl issue(self, key: PublicKey, by: Issuer, number: bytes, chance: bytes) -> Option[bytes]:
+        algorithm = try algorithmOf(by.key)
+        signed = try signedPart(self, key, by, algorithm, number)
+        signature = try signCert(by.key, signed, chance)
+        mut all3: bytes = []
+        all3.append(signed)
+        all3.append(algorithm)
+        all3.append(try bitsItem(signature))
+        der = try item(asn1.rowKind, all3)
+        match decode(der):
+            case Some(c):
+                if not c.isIssued(self, key, by):
+                    return None
+                if c.number != encodeInteger(number):
+                    return None
+                assert decode(der) == Some(c)
+                return Some(der)
+            case None:
+                return None
 
 # How the owner signs, as sign does it, without parameters.
 fn algorithmOf(owner: PrivateKey) -> Option[bytes]:
@@ -150,6 +129,25 @@ fn algorithmOf(owner: PrivateKey) -> Option[bytes]:
             return item(asn1.rowKind, body)
     return item(asn1.rowKind, try item(asn1.nameKind, name))
 
+# What the signature is for.
+fn signedPart(
+    w: Description, key: PublicKey, by: Issuer, algorithm: bytes, number: bytes
+) -> Option[bytes]:
+    require w.isValid()
+    mut body: bytes = []
+    body.append(try item(0xa0, try item(asn1.numberKind, "\x02")))
+    body.append(try numberItemOpt(number))
+    body.append(algorithm)
+    body.append(by.name)
+    mut times: bytes = []
+    times.append(try timeItem(w.since))
+    times.append(try timeItem(w.until))
+    body.append(try item(asn1.rowKind, times))
+    body.append(encodeName(w.name))
+    body.append(try keyInfo(key))
+    body.append(try extensions(w, key, by.id))
+    return item(asn1.rowKind, body)
+
 # A number that is not below zero, in as few bytes as DER asks for.
 fn numberItemOpt(s: bytes) -> Option[bytes]:
     mut i = 0
@@ -163,6 +161,33 @@ fn numberItemOpt(s: bytes) -> Option[bytes]:
     if i < len(s):
         body.append(s[i:])
     return item(asn1.numberKind, body)
+
+# UTCTime up to 2049 and GeneralizedTime from 2050 on, as RFC 5280 asks.
+fn timeItem(t: time.Time) -> Option[bytes]:
+    require time.epoch <= t
+    day = t.seconds // 86400
+    rest = t.seconds % 86400
+    assert 0 <= day <= 2932896
+    date = time.Date.fromDayNumber(day)
+    assert date.isValid()
+    year = date.year
+    mut body: bytes = []
+    if year >= 2050:
+        pushTwo(mut body, year // 100)
+    pushTwo(mut body, year % 100)
+    pushTwo(mut body, date.month)
+    pushTwo(mut body, date.day)
+    pushTwo(mut body, rest // 3600)
+    pushTwo(mut body, rest % 3600 // 60)
+    pushTwo(mut body, rest % 60)
+    body.push('Z')
+    return item(0x17 if year < 2050 else 0x18, body)
+
+fn pushTwo(mut out: bytes, n: int):
+    require 0 <= n < 100
+    ensure len(out) == len(old(out)) + 2
+    out.push('0' + n // 10)
+    out.push('0' + n % 10)
 
 # The kind of the key and the key, as keyOf reads them.
 fn keyInfo(key: PublicKey) -> Option[bytes]:
@@ -194,49 +219,6 @@ fn keyInfo(key: PublicKey) -> Option[bytes]:
     both.append(try item(asn1.rowKind, kind))
     both.append(try bitsItem(content))
     return item(asn1.rowKind, both)
-
-fn pushTwo(mut out: bytes, n: int):
-    require 0 <= n < 100
-    ensure len(out) == len(old(out)) + 2
-    out.push('0' + n // 10)
-    out.push('0' + n % 10)
-
-# UTCTime up to 2049 and GeneralizedTime from 2050 on, as RFC 5280 asks.
-fn timeItem(t: time.Time) -> Option[bytes]:
-    require time.epoch <= t
-    day = t.seconds // 86400
-    rest = t.seconds % 86400
-    assert 0 <= day <= 2932896
-    date = time.Date.fromDayNumber(day)
-    assert date.isValid()
-    year = date.year
-    mut body: bytes = []
-    if year >= 2050:
-        pushTwo(mut body, year // 100)
-    pushTwo(mut body, year % 100)
-    pushTwo(mut body, date.month)
-    pushTwo(mut body, date.day)
-    pushTwo(mut body, rest // 3600)
-    pushTwo(mut body, rest % 3600 // 60)
-    pushTwo(mut body, rest % 60)
-    body.push('Z')
-    return item(0x17 if year < 2050 else 0x18, body)
-
-fn extensionItem(name: bytes, critical: bool, value: bytes) -> Option[bytes]:
-    mut body: bytes = []
-    body.append(try item(asn1.nameKind, name))
-    if critical:
-        body.append(try item(0x01, "\xff"))
-    body.append(try item(asn1.bytesKind, value))
-    return item(asn1.rowKind, body)
-
-# The names of a server, each as a dNSName.
-fn hostsItem(hosts: List[bytes]) -> Option[bytes]:
-    mut names: bytes = []
-    for i, host in hosts:
-        invariant 0 <= i <= len(hosts)
-        names.append(try item(0x82, host))
-    return item(asn1.rowKind, names)
 
 fn extensions(w: Description, key: PublicKey, byId: bytes) -> Option[bytes]:
     mut list: bytes = []
@@ -271,22 +253,153 @@ fn extensions(w: Description, key: PublicKey, byId: bytes) -> Option[bytes]:
 
     return item(0xa3, try item(asn1.rowKind, list))
 
-# What the signature is for.
-fn signedPart(w: Description, key: PublicKey, by: Issuer, algorithm: bytes, number: bytes) -> Option[bytes]:
-    require w.isValid()
+fn extensionItem(name: bytes, critical: bool, value: bytes) -> Option[bytes]:
     mut body: bytes = []
-    body.append(try item(0xa0, try item(asn1.numberKind, "\x02")))
-    body.append(try numberItemOpt(number))
-    body.append(algorithm)
-    body.append(by.name)
-    mut times: bytes = []
-    times.append(try timeItem(w.since))
-    times.append(try timeItem(w.until))
-    body.append(try item(asn1.rowKind, times))
-    body.append(encodeName(w.name))
-    body.append(try keyInfo(key))
-    body.append(try extensions(w, key, by.id))
+    body.append(try item(asn1.nameKind, name))
+    if critical:
+        body.append(try item(0x01, "\xff"))
+    body.append(try item(asn1.bytesKind, value))
     return item(asn1.rowKind, body)
+
+# The names of a server, each as a dNSName.
+fn hostsItem(hosts: List[bytes]) -> Option[bytes]:
+    mut names: bytes = []
+    for i, host in hosts:
+        invariant 0 <= i <= len(hosts)
+        names.append(try item(0x82, host))
+    return item(asn1.rowKind, names)
+
+fn signCert(owner: PrivateKey, data: bytes, chance: bytes) -> Option[bytes]:
+    require owner.isValid() and len(chance) == 32
+    match owner:
+        case RsaPrivate(k):
+            return k.sign(sha256.sha256(data))
+        case _:
+            return owner.sign(data, chance)
+
+# Bits, of which there are whole bytes.
+fn bitsItem(s: bytes) -> Option[bytes]:
+    mut body: bytes = [0]
+    body.append(s)
+    return item(asn1.bitsKind, body)
+
+# An item, unless the body is longer than DER as asn1 has it can say.
+fn item(kind: int, body: bytes) -> Option[bytes]:
+    require 0 <= kind < 256
+    if len(body) >= 0x1000000:
+        return None
+    return Some(asn1.encode(kind, body))
+
+impl Issuer:
+    pub impl canSign(self) -> bool:
+        ok = len(self.name) < 0x100000 and len(self.id) < 0x10000 and self.key.isValid()
+        assert ok == self.canSign()
+        return ok
+
+impl RevocationList:
+    pub impl isFrom(self, by: Certificate) -> bool:
+        signer = by.key.clone()
+        signed = self.signed.clone()
+        signing = self.signing
+        signature = self.signature.clone()
+        issuer = self.issuer.clone()
+        subject = by.subject.clone()
+        assert signer == by.key
+            and signed == self.signed
+            and signature == self.signature
+            and issuer == self.issuer
+            and subject == by.subject
+        a = issuer == subject
+        b = by.canRevoke
+        c = signer != Other
+        d = isSignedAs(signed, signing, signature, signer)
+        ok = a and b and c and d
+        assert ok == self.isFrom(by)
+        return ok
+
+    pub impl isIssued(
+        self, revoked: List[Revoked], by: Issuer, since: time.Time, until: time.Time
+    ) -> bool:
+        ownerPub = by.key.publicKey()
+        signed = self.signed.clone()
+        signing = self.signing
+        signature = self.signature.clone()
+        issuer = self.issuer.clone()
+        byName = by.name.clone()
+        assert ownerPub == by.key.publicKey()
+            and signed == self.signed
+            and signature == self.signature
+            and issuer == self.issuer
+            and byName == by.name
+        mut whole: List[Revoked] = []
+        for i, r in revoked:
+            invariant whole == [Revoked(x.number, x.at.floor(time.second)) for x in revoked[:i]]
+            whole.push(Revoked(r.number.clone(), r.at.floor(time.second)))
+        a = self.revoked == whole
+        b = self.since == since.floor(time.second)
+        c = self.until == Some(until.floor(time.second))
+        d = issuer == byName
+        e = not self.hasUnknown
+        f = isSignedAs(signed, signing, signature, ownerPub)
+        ok = a and b and c and d and e and f
+        assert ok == self.isIssued(revoked, by, since, until)
+        return ok
+
+impl isWritable(host: bytes) -> bool:
+    if len(host) == 0 or len(host) >= 256:
+        assert not isWritable(host)
+        return false
+    for i, x in host:
+        invariant all(' ' < c < 127 for c in host[:i])
+        if x <= ' ' or x >= 127:
+            assert not all(' ' < c < 127 for c in host)
+            return false
+    assert all(' ' < c < 127 for c in host)
+    return true
+
+pub impl encodeName(name: bytes) -> bytes:
+    if len(name) == 0:
+        r = tagged(asn1.rowKind, "")
+        assert r == encodeName(name)
+        return r
+    mut one = tagged(asn1.nameKind, "\x55\x04\x03")
+    text = tagged(0x0c, name)
+    one.append(text)
+    first = tagged(asn1.rowKind, one)
+    set = tagged(asn1.setKind, first)
+    r = tagged(asn1.rowKind, set)
+    assert r == encodeName(name)
+    return r
+
+# asn1.encode for a body of any length, which the promises of encodeName and of the
+# file of a key speak of without a bound.
+fn tagged(kind: int, body: bytes) -> bytes:
+    require 0 <= kind < 256
+    ensure result == asn1.encode(kind, body)
+    n = len(body)
+    mut out: bytes = []
+    out.push(kind)
+    if n < 128:
+        out.push(n)
+    elif n < 0x100:
+        out.append([0x81, n])
+    elif n < 0x10000:
+        out.append([0x82, n // 256, n % 256])
+        proof:
+            assert binary.toBig(n // 256 // 256, 0) == ""
+            assert binary.toBig(n // 256, 1) == [n // 256 % 256]
+            assert binary.toBig(n, 2) == [n // 256 % 256, n % 256]
+            assert 0 <= n // 256 < 256 and n // 256 % 256 == n // 256
+            assert binary.toBig(n, 2) == [n // 256, n % 256]
+    else:
+        out.append([0x83, n // 0x10000 % 256, n // 256 % 256, n % 256])
+        proof:
+            assert binary.toBig(n // 256 // 256 // 256, 0) == ""
+            assert binary.toBig(n // 256 // 256, 1) == [n // 0x10000 % 256]
+            assert binary.toBig(n // 256, 2) == [n // 0x10000 % 256, n // 256 % 256]
+            assert binary.toBig(n, 3) == [n // 0x10000 % 256, n // 256 % 256, n % 256]
+    out.append(body)
+    return out
 
 pub impl encodeInteger(s: bytes) -> bytes:
     decreases len(s)
@@ -340,39 +453,64 @@ pub impl selfIssuer(name: bytes, owner: PrivateKey) -> Issuer:
     assert out == selfIssuer(name, owner)
     return out
 
-impl numbersWritten(ns: List[bytes], n: int) -> bytes:
-    decreases n
-    if n <= 0 or n > len(ns):
-        assert numbersWritten(ns, n) == ""
-        return ""
-    before = numbersWritten(ns, n - 1)
-    mut out = before.clone()
-    out.append(numberItem(ns[n - 1]))
-    assert out == numbersWritten(ns, n - 1) + numberItem(ns[n - 1])
-    assert out == numbersWritten(ns, n)
-    return out
-
-fn allBytes(s: bytes) -> bool:
-    ensure result == all(0 <= b < 256 for b in s)
-    mut ok = true
-    for i, c in s:
-        invariant 0 <= i <= len(s)
-        invariant ok == all(0 <= b < 256 for b in s[:i])
-        if not (0 <= c < 256):
-            ok = false
-    assert s[:len(s)] == s
-    return ok
-
-fn goodPart(s: bytes) -> bool:
-    ensure result == (all(0 <= b < 256 for b in s) and len(s) <= 1024)
-    ok = allBytes(s)
-    assert ok == all(0 <= b < 256 for b in s)
-    return ok and len(s) <= 1024
-
-lemma allJoin(a: bytes, b: bytes):
-    ensure all(0 <= x < 256 for x in a + b) == (all(0 <= x < 256 for x in a) and all(0 <= x < 256 for x in b))
-    decreases len(b)
-    pass
+impl wrappedWritten(k: PrivateKey) -> bytes:
+    match k:
+        case EcPrivate(key):
+            mut kind = tagged(asn1.nameKind, "\x2a\x86\x48\xce\x3d\x02\x01")
+            if key.kind is P256:
+                kind.append(tagged(asn1.nameKind, "\x2a\x86\x48\xce\x3d\x03\x01\x07"))
+            elif key.kind is P384:
+                kind.append(tagged(asn1.nameKind, "\x2b\x81\x04\x00\x22"))
+            else:
+                kind.append(tagged(asn1.nameKind, "\x2b\x81\x04\x00\x23"))
+            one: bytes = [1]
+            mut inner = tagged(asn1.numberKind, one)
+            inner.append(tagged(asn1.bytesKind, key.secret))
+            return keyWritten(kind, tagged(asn1.rowKind, inner))
+        case EdPrivate(key):
+            return keyWritten(
+                tagged(asn1.nameKind, "\x2b\x65\x70"), tagged(asn1.bytesKind, key.secret)
+            )
+        case RsaPrivate(key):
+            proof:
+                assert key.isValid()
+            mut kind: bytes = []
+            kind.append(tagged(asn1.nameKind, "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01"))
+            kind.append(tagged(5, ""))
+            d = undoOf(key)
+            mut numbers: List[bytes] = [
+                key.public.n.clone(),
+                key.public.e.clone(),
+                d,
+                key.p.clone(),
+                key.q.clone(),
+                key.dp.clone(),
+                key.dq.clone(),
+                key.inverse.clone()
+            ]
+            mut body: bytes = []
+            body.append(numberItem(""))
+            body.append(numbersWritten(numbers, 8))
+            bodyDer = tagged(asn1.rowKind, body)
+            proof:
+                assert d == key.privateExponent()
+                assert numbers
+                    == [
+                        key.public.n,
+                        key.public.e,
+                        key.privateExponent(),
+                        key.p,
+                        key.q,
+                        key.dp,
+                        key.dq,
+                        key.inverse
+                    ]
+                assert kind
+                    == asn1.encode(asn1.nameKind, "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01")
+                        + asn1.encode(5, "")
+                assert body == numberItem("") + numbersWritten(numbers, 8)
+                assert bodyDer == asn1.encode(asn1.rowKind, body)
+            return keyWritten(kind, bodyDer)
 
 fn undoOf(k: rsa.PrivateKey) -> bytes:
     require k.isValid()
@@ -390,7 +528,9 @@ fn undoOf(k: rsa.PrivateKey) -> bytes:
         big.bytesAreBig(k.dp)
         big.bytesAreBig(k.dq)
         assert p == modular.number(k.p) and q == modular.number(k.q)
-        assert e == modular.number(k.public.e) and x == modular.number(k.dp) and y == modular.number(k.dq)
+        assert e == modular.number(k.public.e)
+            and x == modular.number(k.dp)
+            and y == modular.number(k.dq)
     mut pm1 = p.clone()
     pm1.subtract(big.Int.from(1))
     mut qm1 = q.clone()
@@ -404,8 +544,10 @@ fn undoOf(k: rsa.PrivateKey) -> bytes:
     proof:
         assert pm1 == p - 1 and qm1 == q - 1
         assert phi == (modular.number(k.p) - 1) * (modular.number(k.q) - 1)
-        assert sum == modular.number(k.dp) + modular.number(k.dq)
-            - modular.number(k.public.e) * modular.number(k.dp) * modular.number(k.dq)
+        assert sum
+            == modular.number(k.dp)
+                + modular.number(k.dq)
+                - modular.number(k.public.e) * modular.number(k.dp) * modular.number(k.dq)
         assert phi > 0
     div = sum.divide(phi)
     d = div.rest.clone()
@@ -428,33 +570,133 @@ fn undoOf(k: rsa.PrivateKey) -> bytes:
         assert binary.toBig(d, len(k.public.n)) == out
         assert out
             == binary.toBig(
-                (modular.number(k.dp) + modular.number(k.dq)
-                    - modular.number(k.public.e) * modular.number(k.dp) * modular.number(k.dq))
+                (
+                    modular.number(k.dp)
+                        + modular.number(k.dq)
+                        - modular.number(k.public.e) * modular.number(k.dp) * modular.number(k.dq)
+                )
                     % ((modular.number(k.p) - 1) * (modular.number(k.q) - 1)),
                 len(k.public.n)
             )
         assert out == k.privateExponent()
     return out
 
-fn revokedItem(r: Revoked) -> Option[bytes]:
-    require isTime(r.at)
-    mut body: bytes = []
-    body.append(numberItem(r.number))
-    body.append(try timeItem(r.at))
-    return item(asn1.rowKind, body)
-
-fn revokedItems(rs: List[Revoked], n: int) -> Option[bytes]:
-    require all(isTime(r.at) for r in rs)
+impl numbersWritten(ns: List[bytes], n: int) -> bytes:
     decreases n
-    if n <= 0 or n > len(rs):
-        return Some("")
-    before = try revokedItems(rs, n - 1)
-    e = try revokedItem(rs[n - 1])
+    if n <= 0 or n > len(ns):
+        assert numbersWritten(ns, n) == ""
+        return ""
+    before = numbersWritten(ns, n - 1)
     mut out = before.clone()
-    out.append(e)
+    out.append(numberItem(ns[n - 1]))
+    assert out == numbersWritten(ns, n - 1) + numberItem(ns[n - 1])
+    assert out == numbersWritten(ns, n)
+    return out
+
+impl keyWritten(kind: bytes, secret: bytes) -> bytes:
+    zero: bytes = [0]
+    mut body = tagged(asn1.numberKind, zero)
+    body.append(tagged(asn1.rowKind, kind))
+    body.append(tagged(asn1.bytesKind, secret))
+    return tagged(asn1.rowKind, body)
+
+impl revokedIn(items: List[asn1.Item], n: int) -> Option[List[Revoked]]:
+    decreases n
+    if n <= 0 or n > len(items):
+        return Some([])
+    before = try revokedIn(items, n - 1)
+    p = parts(items[n - 1].whole, asn1.rowKind)
+    if len(p) < 2 or p[0].kind != asn1.numberKind:
+        return None
+    sec = try momentOf(p[1])
+    mut out = before.clone()
+    out.push(Revoked(p[0].body.clone(), sec))
     return Some(out)
 
-pub impl issueRevocationList(revoked: List[Revoked], by: Issuer, since: time.Time, until: time.Time, number: int, chance: bytes) -> Option[bytes]:
+pub impl decodeRevocationList(s: bytes) -> Option[RevocationList]:
+    outer = parts(s, asn1.rowKind)
+    if len(outer) != 3
+            or outer[2].kind != asn1.bitsKind
+            or len(outer[2].body) == 0
+            or outer[2].body[0] != 0:
+        return None
+    fields = parts(outer[0].whole, asn1.rowKind)
+    mut at = 0
+    if len(fields) > 0 and fields[0].kind == asn1.numberKind:
+        at = 1
+    if len(fields) < at + 3 or fields[at].whole != outer[1].whole:
+        return None
+    since = try momentOf(fields[at + 2])
+    hasUntil = len(fields) > at + 3 and (fields[at + 3].kind == 0x17 or fields[at + 3].kind == 0x18)
+    mut next = at + 3
+    if hasUntil:
+        next = at + 4
+    mut items: List[asn1.Item] = []
+    if len(fields) > next and fields[next].kind == asn1.rowKind:
+        items = parts(fields[next].whole, asn1.rowKind)
+    revoked = try revokedIn(items, len(items))
+    more = extensionItems(fields)
+    okExt = extensionsOk(more)
+    if not okExt:
+        return None
+    assert all(isExtension(e.whole) for e in more)
+    hasUnknown = anyCritical(more)
+    signing = signingOf(outer[1].whole)
+    if not hasUntil:
+        return Some(
+            RevocationList(
+                outer[0].whole.clone(),
+                signing,
+                outer[2].body[1:].clone(),
+                fields[at + 1].whole.clone(),
+                since,
+                None,
+                revoked,
+                hasUnknown
+            )
+        )
+    until = try momentOf(fields[at + 3])
+    return Some(
+        RevocationList(
+            outer[0].whole.clone(),
+            signing,
+            outer[2].body[1:].clone(),
+            fields[at + 1].whole.clone(),
+            since,
+            Some(until),
+            revoked,
+            hasUnknown
+        )
+    )
+
+fn anyCritical(items: List[asn1.Item]) -> bool:
+    require all(isExtension(e.whole) for e in items)
+    ensure result == any(extension(e.whole).critical for e in items)
+    mut k = 0
+    while k < len(items):
+        invariant 0 <= k <= len(items)
+        invariant not any(extension(e.whole).critical for e in items[:k])
+        decreases len(items) - k
+        if extension(items[k].whole).critical:
+            assert any(extension(e.whole).critical for e in items)
+            return true
+        k += 1
+    assert not any(extension(e.whole).critical for e in items)
+    return false
+
+pub impl isTime(at: time.Time) -> bool:
+    ok = time.epoch <= at
+    assert ok == isTime(at)
+    return ok
+
+pub impl issueRevocationList(
+    revoked: List[Revoked],
+    by: Issuer,
+    since: time.Time,
+    until: time.Time,
+    number: int,
+    chance: bytes
+) -> Option[bytes]:
     algorithm = try algorithmOf(by.key)
     mut fields: bytes = []
     fields.append(asn1.encode(asn1.numberKind, [1]))
@@ -487,198 +729,43 @@ pub impl issueRevocationList(revoked: List[Revoked], by: Issuer, since: time.Tim
         case None:
             return None
 
-fn anyCritical(items: List[asn1.Item]) -> bool:
-    require all(isExtension(e.whole) for e in items)
-    ensure result == any(extension(e.whole).critical for e in items)
-    mut k = 0
-    while k < len(items):
-        invariant 0 <= k <= len(items)
-        invariant not any(extension(e.whole).critical for e in items[:k])
-        decreases len(items) - k
-        if extension(items[k].whole).critical:
-            assert any(extension(e.whole).critical for e in items)
-            return true
-        k += 1
-    assert not any(extension(e.whole).critical for e in items)
-    return false
-
-impl revokedIn(items: List[asn1.Item], n: int) -> Option[List[Revoked]]:
+fn revokedItems(rs: List[Revoked], n: int) -> Option[bytes]:
+    require all(isTime(r.at) for r in rs)
     decreases n
-    if n <= 0 or n > len(items):
-        return Some([])
-    before = try revokedIn(items, n - 1)
-    p = parts(items[n - 1].whole, asn1.rowKind)
-    if len(p) < 2 or p[0].kind != asn1.numberKind:
-        return None
-    sec = try momentOf(p[1])
+    if n <= 0 or n > len(rs):
+        return Some("")
+    before = try revokedItems(rs, n - 1)
+    e = try revokedItem(rs[n - 1])
     mut out = before.clone()
-    out.push(Revoked(p[0].body.clone(), sec))
+    out.append(e)
     return Some(out)
 
-pub impl decodeRevocationList(s: bytes) -> Option[RevocationList]:
-    outer = parts(s, asn1.rowKind)
-    if len(outer) != 3 or outer[2].kind != asn1.bitsKind or len(outer[2].body) == 0 or outer[2].body[0] != 0:
-        return None
-    fields = parts(outer[0].whole, asn1.rowKind)
-    mut at = 0
-    if len(fields) > 0 and fields[0].kind == asn1.numberKind:
-        at = 1
-    if len(fields) < at + 3 or fields[at].whole != outer[1].whole:
-        return None
-    since = try momentOf(fields[at + 2])
-    hasUntil = len(fields) > at + 3 and (fields[at + 3].kind == 0x17 or fields[at + 3].kind == 0x18)
-    mut next = at + 3
-    if hasUntil:
-        next = at + 4
-    mut items: List[asn1.Item] = []
-    if len(fields) > next and fields[next].kind == asn1.rowKind:
-        items = parts(fields[next].whole, asn1.rowKind)
-    revoked = try revokedIn(items, len(items))
-    more = extensionItems(fields)
-    okExt = extensionsOk(more)
-    if not okExt:
-        return None
-    assert all(isExtension(e.whole) for e in more)
-    hasUnknown = anyCritical(more)
-    signing = signingOf(outer[1].whole)
-    if not hasUntil:
-        return Some(RevocationList(outer[0].whole.clone(), signing, outer[2].body[1:].clone(), fields[at + 1].whole.clone(), since, None, revoked, hasUnknown))
-    until = try momentOf(fields[at + 3])
-    return Some(RevocationList(outer[0].whole.clone(), signing, outer[2].body[1:].clone(), fields[at + 1].whole.clone(), since, Some(until), revoked, hasUnknown))
+fn revokedItem(r: Revoked) -> Option[bytes]:
+    require isTime(r.at)
+    mut body: bytes = []
+    body.append(numberItem(r.number))
+    body.append(try timeItem(r.at))
+    return item(asn1.rowKind, body)
 
-pub impl isTime(at: time.Time) -> bool:
-    ok = time.epoch <= at
-    assert ok == isTime(at)
+fn goodPart(s: bytes) -> bool:
+    ensure result == (all(0 <= b < 256 for b in s) and len(s) <= 1024)
+    ok = allBytes(s)
+    assert ok == all(0 <= b < 256 for b in s)
+    return ok and len(s) <= 1024
+
+fn allBytes(s: bytes) -> bool:
+    ensure result == all(0 <= b < 256 for b in s)
+    mut ok = true
+    for i, c in s:
+        invariant 0 <= i <= len(s)
+        invariant ok == all(0 <= b < 256 for b in s[:i])
+        if not (0 <= c < 256):
+            ok = false
+    assert s[:len(s)] == s
     return ok
 
-impl Description:
-    pub impl isValid(self) -> bool:
-        if len(self.name) >= 0x10000 or len(self.hosts) >= 0x10000:
-            assert not self.isValid()
-            return false
-        if self.since < time.epoch or self.until < self.since:
-            assert not self.isValid()
-            return false
-        for i, host in self.hosts:
-            invariant all(isWritable(h) for h in self.hosts[:i])
-            if not isWritable(host):
-                assert not all(isWritable(h) for h in self.hosts)
-                assert not self.isValid()
-                return false
-        assert all(isWritable(h) for h in self.hosts)
-        assert self.isValid()
-        return true
-
-    # The certificate is written and then read back: only one that says what is
-    # wanted and has the signature of the owner leaves.
-    pub impl issue(self, key: PublicKey, by: Issuer, number: bytes, chance: bytes) -> Option[bytes]:
-        algorithm = try algorithmOf(by.key)
-        signed = try signedPart(self, key, by, algorithm, number)
-        signature = try signCert(by.key, signed, chance)
-        mut all3: bytes = []
-        all3.append(signed)
-        all3.append(algorithm)
-        all3.append(try bitsItem(signature))
-        der = try item(asn1.rowKind, all3)
-        match decode(der):
-            case Some(c):
-                if not c.isIssued(self, key, by):
-                    return None
-                if c.number != encodeInteger(number):
-                    return None
-                assert decode(der) == Some(c)
-                return Some(der)
-            case None:
-                return None
-
-impl Certificate:
-    pub impl isIssued(self, w: Description, key: PublicKey, by: Issuer) -> bool:
-        mut names: List[bytes] = []
-        for i, host in w.hosts:
-            invariant names == [h.toLowerAscii() for h in w.hosts[:i]]
-            names.push(host.toLowerAscii())
-        assert names == [h.toLowerAscii() for h in w.hosts]
-        name = encodeName(w.name)
-        signer = by.key.publicKey()
-        issued = isIssued(self, by.name, signer)
-        ident = key.id()
-        assert ident == key.id()
-        ok = self.since == w.since.floor(time.second) and self.until == w.until.floor(time.second) and self.key == key and self.subject == name and self.hosts == names
-            and self.isAuthority == w.isAuthority and self.canCertify == w.isAuthority and self.canSign and self.canServe and self.canAsk
-            and self.canRevoke == w.isAuthority and self.id == ident and self.issuerId == by.id
-            and self.depth is None and not self.hasUnknown and issued
-        assert ok == self.isIssued(w, key, by)
-        return ok
-
-    pub impl toIssuer(self, owner: PrivateKey) -> Issuer:
-        out = Issuer(self.subject.clone(), self.id.clone(), owner.clone())
-        assert out == self.toIssuer(owner)
-        return out
-
-    pub impl isRevoked(self, l: RevocationList) -> bool:
-        if self.issuer != l.issuer:
-            assert not self.isRevoked(l)
-            return false
-        mut k = 0
-        while k < len(l.revoked):
-            invariant 0 <= k <= len(l.revoked)
-            invariant not any(r.number == self.number for r in l.revoked[:k])
-            decreases len(l.revoked) - k
-            if l.revoked[k].number == self.number:
-                assert any(r.number == self.number for r in l.revoked)
-                assert self.isRevoked(l)
-                return true
-            k += 1
-        assert not any(r.number == self.number for r in l.revoked)
-        assert not self.isRevoked(l)
-        return false
-
-    pub impl isValid(self, now: time.Time) -> bool:
-        ok = self.since <= now and now <= self.until
-        assert ok == self.isValid(now)
-        return ok
-
-impl Issuer:
-    pub impl canSign(self) -> bool:
-        ok = len(self.name) < 0x100000 and len(self.id) < 0x10000 and self.key.isValid()
-        assert ok == self.canSign()
-        return ok
-
-impl RevocationList:
-    pub impl isFrom(self, by: Certificate) -> bool:
-        signer = by.key.clone()
-        signed = self.signed.clone()
-        signing = self.signing
-        signature = self.signature.clone()
-        issuer = self.issuer.clone()
-        subject = by.subject.clone()
-        assert signer == by.key and signed == self.signed and signature == self.signature and issuer == self.issuer and subject == by.subject
-        a = issuer == subject
-        b = by.canRevoke
-        c = signer != Other
-        d = isSignedAs(signed, signing, signature, signer)
-        ok = a and b and c and d
-        assert ok == self.isFrom(by)
-        return ok
-
-    pub impl isIssued(self, revoked: List[Revoked], by: Issuer, since: time.Time, until: time.Time) -> bool:
-        ownerPub = by.key.publicKey()
-        signed = self.signed.clone()
-        signing = self.signing
-        signature = self.signature.clone()
-        issuer = self.issuer.clone()
-        byName = by.name.clone()
-        assert ownerPub == by.key.publicKey() and signed == self.signed and signature == self.signature and issuer == self.issuer and byName == by.name
-        mut whole: List[Revoked] = []
-        for i, r in revoked:
-            invariant whole == [Revoked(x.number, x.at.floor(time.second)) for x in revoked[:i]]
-            whole.push(Revoked(r.number.clone(), r.at.floor(time.second)))
-        a = self.revoked == whole
-        b = self.since == since.floor(time.second)
-        c = self.until == Some(until.floor(time.second))
-        d = issuer == byName
-        e = not self.hasUnknown
-        f = isSignedAs(signed, signing, signature, ownerPub)
-        ok = a and b and c and d and e and f
-        assert ok == self.isIssued(revoked, by, since, until)
-        return ok
+lemma allJoin(a: bytes, b: bytes):
+    ensure all(0 <= x < 256 for x in a + b)
+        == (all(0 <= x < 256 for x in a) and all(0 <= x < 256 for x in b))
+    decreases len(b)
+    pass

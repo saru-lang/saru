@@ -7,8 +7,8 @@ use std::errors
 use std::internal::bodies
 use std::io
 use std::net
-use std::net::http
 use std::net::header
+use std::net::http
 
 # Like http.Handler, but the body of the request comes from talk, and the response
 # goes there. The body of request is empty.
@@ -16,7 +16,9 @@ pub interface Handler:
     # The end of a response that it has begun is sent when it returns Ok. To a request
     # without a response the server says 500, and it ends the connection after an Err,
     # so that the client can tell that something is missing.
-    fn serve(self, request: http.Request, client: net.Address, mut talk: Talk) -> Result[Void, errors.Problem]:
+    fn serve(
+        self, request: http.Request, client: net.Address, mut talk: Talk
+    ) -> Result[Void, errors.Problem]:
         require talk.state is Requested and talk.bodyRead == ""
         ensure result is Ok or result.why.isPossible()
 
@@ -28,16 +30,30 @@ pub type State = Requested  # there is no response yet
 # what read has given. chunks says that the body of the response goes out in chunks, and bare
 # that the response has none. In HTTP/2 another coroutine talks to the client, so nothing is
 # promised there of what came and was sent.
-type Talk(state: State, ghost keepsOpen: bool, ghost isGone: bool, ghost overH2: bool, ghost chunks: bool, ghost bare: bool, ghost kind: bodies.Stage, ghost received: bytes, ghost bodyRead: bytes) implements io.Reader, io.Writer:
+type Talk(
+    state: State,
+    ghost keepsOpen: bool,
+    ghost isGone: bool,
+    ghost overH2: bool,
+    ghost chunks: bool,
+    ghost bare: bool,
+    ghost kind: bodies.Stage,
+    ghost received: bytes,
+    ghost bodyRead: bytes
+) implements io.Reader, io.Writer:
     pub fn hasGiven(self, was: Talk, did: List[effects.Effect], got: bytes) -> bool:
-        return self == was.with(received = self.received, bodyRead = was.bodyRead + got) and did.connects() == 0
+        return self == was.with(received = self.received, bodyRead = was.bodyRead + got)
+            and did.connects() == 0
             and (self.overH2 or self.received == was.received + did.received())
 
     pub fn isOver(self, did: List[effects.Effect]) -> bool:
-        return self.overH2 or bodies.after(self.kind, self.received) is bodies.Over and self.bodyRead == bodies.given(self.kind, self.received)
+        return self.overH2
+            or bodies.after(self.kind, self.received) is bodies.Over
+                and self.bodyRead == bodies.given(self.kind, self.received)
 
     pub fn hasTaken(self, was: Talk, did: List[effects.Effect], data: bytes) -> bool:
-        return self == was and did.connects() == 0
+        return self == was
+            and did.connects() == 0
             and (self.overH2 or isCarried(did.delivered(), data, self.chunks, self.bare))
 
     # The status of the response that was given or has begun, for a handler that holds another
@@ -54,31 +70,57 @@ type Talk(state: State, ghost keepsOpen: bool, ghost isGone: bool, ghost overH2:
     # Reads what comes next of the body of the request. A client that waits for it is told to
     # go on first.
     fn read(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
-        ensure self == old(self).with(received = self.received, bodyRead = self.bodyRead, keepsOpen = self.keepsOpen, isGone = self.isGone)
+        ensure self
+            == old(self).with(
+                received = self.received,
+                bodyRead = self.bodyRead,
+                keepsOpen = self.keepsOpen,
+                isGone = self.isGone
+            )
         ensure result is Ok or self.overH2 or not self.keepsOpen
         ensure old(self).isGone implies result is Err and self.isGone and effects.sent() == []
         # It fails only if the body does not come whole, or if the connection is gone.
-        ensure result is Ok or self.overH2 or result.why is errors.Closed or not bodies.after(self.kind, self.received) is bodies.Over
-        ensure effects.connects() == 0 and (effects.sent() == [] or effects.sent() == [http.continueResponse]) and effects.areNoFiles()
+        ensure result is Ok
+            or self.overH2
+            or result.why is errors.Closed
+            or not bodies.after(self.kind, self.received) is bodies.Over
+        ensure effects.connects() == 0
+            and (effects.sent() == [] or effects.sent() == [http.continueResponse])
+            and effects.areNoFiles()
 
     # Sends a whole response.
     fn respond(mut self, response: http.Response) -> Result[Void, errors.Problem]:
         require self.state is Requested and response.isSafe()
-        ensure self == old(self).with(state = Responded(response.status), keepsOpen = self.keepsOpen, isGone = self.isGone)
-        ensure result is Ok or result.why.isPossible() and (self.overH2 or self.isGone and not self.keepsOpen)
+        ensure self
+            == old(self).with(
+                state = Responded(response.status), keepsOpen = self.keepsOpen, isGone = self.isGone
+            )
+        ensure result is Ok
+            or result.why.isPossible() and (self.overH2 or self.isGone and not self.keepsOpen)
         ensure old(self).isGone implies result is Err and effects.sent() == []
         ensure self.keepsOpen implies old(self).keepsOpen
-        ensure result is Err or self.overH2 or effects.delivered() == response.encode(self.keepsOpen, self.bare)
+        ensure result is Err
+            or self.overH2
+            or effects.delivered() == response.encode(self.keepsOpen, self.bare)
         ensure effects.connects() == 0 and len(effects.sent()) <= 1 and effects.areNoFiles()
 
     # Begins a response whose body follows with write. Its body is not looked at.
     fn begin(mut self, response: http.Response) -> Result[Void, errors.Problem]:
         require self.state is Requested and response.isSafe()
-        ensure self == old(self).with(state = Responding(response.status), bare = old(self).bare or http.hasNoBody(response.status), keepsOpen = self.keepsOpen, isGone = self.isGone)
-        ensure result is Ok or result.why.isPossible() and (self.overH2 or self.isGone and not self.keepsOpen)
+        ensure self
+            == old(self).with(
+                state = Responding(response.status),
+                bare = old(self).bare or http.hasNoBody(response.status),
+                keepsOpen = self.keepsOpen,
+                isGone = self.isGone
+            )
+        ensure result is Ok
+            or result.why.isPossible() and (self.overH2 or self.isGone and not self.keepsOpen)
         ensure old(self).isGone implies result is Err and effects.sent() == []
         ensure self.keepsOpen implies old(self).keepsOpen
-        ensure result is Err or self.overH2 or isStart(effects.delivered(), response.encodeStart(self.keepsOpen, self.chunks))
+        ensure result is Err
+            or self.overH2
+            or isStart(effects.delivered(), response.encodeStart(self.keepsOpen, self.chunks))
         ensure effects.connects() == 0 and len(effects.sent()) <= 2 and effects.areNoFiles()
 
     # The same for a body of just so many bytes, so that the client can tell how much is still
@@ -87,38 +129,56 @@ type Talk(state: State, ghost keepsOpen: bool, ghost isGone: bool, ghost overH2:
     # missing.
     fn beginSized(mut self, response: http.Response, length: int) -> Result[Void, errors.Problem]:
         require self.state is Requested and response.isSafe() and 0 <= length
-        ensure self == old(self).with(state = Responding(response.status), chunks = false, bare = old(self).bare or http.hasNoBody(response.status), keepsOpen = self.keepsOpen, isGone = self.isGone)
-        ensure result is Ok or result.why.isPossible() and (self.overH2 or self.isGone and not self.keepsOpen)
+        ensure self
+            == old(self).with(
+                state = Responding(response.status),
+                chunks = false,
+                bare = old(self).bare or http.hasNoBody(response.status),
+                keepsOpen = self.keepsOpen,
+                isGone = self.isGone
+            )
+        ensure result is Ok
+            or result.why.isPossible() and (self.overH2 or self.isGone and not self.keepsOpen)
         ensure old(self).isGone implies result is Err and effects.sent() == []
         ensure self.keepsOpen implies old(self).keepsOpen
-        ensure result is Err or self.overH2 or effects.delivered() == response.encodeSizedStart(length, self.keepsOpen)
+        ensure result is Err
+            or self.overH2
+            or effects.delivered() == response.encodeSizedStart(length, self.keepsOpen)
         ensure effects.connects() == 0 and len(effects.sent()) <= 1 and effects.areNoFiles()
 
     # Responds with 101, after which the connection speaks another protocol, such as WebSocket,
     # and belongs to the caller. It fails with Invalid in HTTP/2, which has other ways, and the
     # request can get another response then.
-    fn switch(mut self, protocol: string, headers: List[header.Header]) -> Result[Switched, errors.Problem]:
-        require self.state is Requested and header.isText(protocol) and all(http.isAllowedHeader(h) for h in headers)
-        ensure self == old(self).with(state = Responded(101), keepsOpen = false, isGone = true) or result == Err(errors.Invalid) and self == old(self)
+    fn switch(
+        mut self, protocol: string, headers: List[header.Header]
+    ) -> Result[Switched, errors.Problem]:
+        require self.state is Requested
+            and header.isText(protocol)
+            and all(http.isAllowedHeader(h) for h in headers)
+        ensure self == old(self).with(state = Responded(101), keepsOpen = false, isGone = true)
+            or result == Err(errors.Invalid) and self == old(self)
         ensure old(self).isGone implies result is Err and effects.sent() == []
         ensure result is Ok or result.why.isPossible()
-        ensure result is Err or self.overH2 or effects.delivered() == http.encodeSwitch(protocol, headers)
+        ensure result is Err
+            or self.overH2
+            or effects.delivered() == http.encodeSwitch(protocol, headers)
         ensure effects.connects() == 0 and len(effects.sent()) <= 1 and effects.areNoFiles()
 
     # Sends a piece of the body at once. It fails with Invalid unless a response has
     # begun, and with TooLong if data has 4 GiB or more, or more than beginSized has said.
     fn write(mut self, data: bytes) -> Result[Void, errors.Problem]:
         ensure self == old(self).with(keepsOpen = self.keepsOpen, isGone = self.isGone)
-        ensure result is Ok or self.overH2 or self.state is not Responding or self.isGone and not self.keepsOpen
+        ensure result is Ok
+            or self.overH2
+            or self.state is not Responding
+            or self.isGone and not self.keepsOpen
         ensure old(self).isGone implies result is Err and effects.sent() == []
         ensure effects.connects() == 0 and len(effects.sent()) <= 1 and effects.areNoFiles()
 
     fn finish(mut self, served: Result[Void, errors.Problem]) -> bool:
-        ensure result implies served is Ok and old(self).keepsOpen and self.keepsOpen and not self.isGone
+        ensure result
+            implies served is Ok and old(self).keepsOpen and self.keepsOpen and not self.isGone
         ensure old(self).isGone implies not result and effects.sent() == []
-
-# A connection that has left HTTP. early is what the client has sent already.
-pub type Switched(line: net.Stream, early: bytes)
 
 # Whether sent is data as a part of the body of a response.
 fn isCarried(sent: bytes, data: bytes, chunks: bool, bare: bool) -> bool:
@@ -126,10 +186,14 @@ fn isCarried(sent: bytes, data: bytes, chunks: bool, bare: bool) -> bool:
         return sent == ""
     if not chunks:
         return sent == data
-    return bodies.given(bodies.chunked(), sent) == data and bodies.after(bodies.chunked(), sent) == bodies.chunked()
+    return bodies.given(bodies.chunked(), sent) == data
+        and bodies.after(bodies.chunked(), sent) == bodies.chunked()
 
 fn isStart(sent: bytes, start: bytes) -> bool:
     return sent == start or sent == http.continueResponse + start
+
+# A connection that has left HTTP. early is what the client has sent already.
+pub type Switched(line: net.Stream, early: bytes)
 
 # These are as in std::net::http, with TLS also in HTTP/2, where an Err ends only its own
 # request. limits.read is for a whole head, and for each piece of a body, as limits.write is.
@@ -144,10 +208,14 @@ fn serveAt[H: Handler](address: bytes, handler: H) -> Result[Void, errors.Proble
     ensure (result is Ok or result.why.isPossible()) and effects.areLeft()
     ensure net.hasHost(address) or result == Err(errors.NoHost) and effects == []
 
-fn serveTls[H: Handler](listener: net.Listener, by: Latest[http.ServerTls], handler: H, limits: http.Limits):
+fn serveTls[H: Handler](
+    listener: net.Listener, by: Latest[http.ServerTls], handler: H, limits: http.Limits
+):
     ensure effects.areLeft()
 
-fn serveTlsAt[H: Handler](address: bytes, by: tls.Config, handler: H) -> Result[Void, errors.Problem]:
+fn serveTlsAt[H: Handler](
+    address: bytes, by: tls.Config, handler: H
+) -> Result[Void, errors.Problem]:
     require by.isValid()
     ensure (result is Ok or result.why.isPossible()) and effects.areLeft()
     ensure net.hasHost(address) or result == Err(errors.NoHost) and effects == []

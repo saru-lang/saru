@@ -4,6 +4,10 @@ use std::encoding::pem
 use std::internal::groups
 use std::internal::suites
 
+impl Identity:
+    pub impl isValid(self) -> bool:
+        return areShort(self.chain) and self.key.isValid()
+
 # What a server reads.
 
 pub impl parseIdentity(certificates: bytes, key: bytes) -> Option[Identity]:
@@ -15,6 +19,42 @@ pub impl parseIdentity(certificates: bytes, key: bytes) -> Option[Identity]:
     if first.key == own.publicKey() and own.isValid():
         return Some(Identity(chain, own, first.hosts.clone()))
     return None
+
+impl areShort(chain: List[bytes]) -> bool:
+    if len(chain) > 10:
+        return false
+    for i, x in chain:
+        invariant all(len(c) <= 10000 for c in chain[:i])
+        if len(x) > 10000:
+            return false
+    return true
+
+impl visitOf(value: Option[view bytes], ways: Option[view bytes]) -> Option[Visit]:
+    v = try value
+    known = try ways
+    if not hasOneAfter(known) or len(v) < 2:
+        return None
+    at = 2 + binary.readBig(v, 0, 2)
+    if at < 8 or at + 3 > len(v) or at + 2 + binary.readBig(v, at, 2) != len(v):
+        return None
+    n = binary.readBig(v, 2, 2)
+    if n < 0 or 8 + n > at or n > mostTicket or at + 3 + v[at + 2] > len(v):
+        return None
+    return Some(Visit(v[4:4 + n].clone(), v[at + 3:at + 3 + v[at + 2]].clone(), len(v) - at))
+
+fn hasOneAfter(s: bytes) -> bool:
+    ensure result == (1 in s[1:])
+    if len(s) == 0:
+        assert s[1:] == ""
+        assert not (1 in s[1:])
+        return false
+    for i in range(1, len(s)):
+        invariant not (1 in s[1:i])
+        if s[i] == 1:
+            assert 1 in s[1:]
+            return true
+    assert not (1 in s[1:])
+    return false
 
 impl firstOf(s: bytes, at: int, got: bytes) -> First:
     mut i = at
@@ -40,26 +80,24 @@ impl firstOf(s: bytes, at: int, got: bytes) -> First:
             have.append(s[i + 5:end])
         i = end
 
+impl has(s: bytes, x: int) -> bool:
+    for i in range(len(s) // 2):
+        invariant all(binary.readBig(s, 2 * k, 2) != x for k in range(i))
+        if binary.readBig(s, 2 * i, 2) == x:
+            return true
+    return false
+
 impl reading(m: bytes) -> Reading:
     if len(m) < 41 or m[38] > 32 or 41 + m[38] > len(m):
         return Unfit(unreadable)
     ways = 41 + m[38]
     end = ways + binary.readBig(m, ways - 2, 2)
-    if end < ways or end + 4 > len(m) or m[end:end + 2] != [1, 0] or binary.readBig(m, end + 2, 2) != len(m) - end - 4:
+    if end < ways
+            or end + 4 > len(m)
+            or m[end:end + 2] != [1, 0]
+            or binary.readBig(m, end + 2, 2) != len(m) - end - 4:
         return Unfit(unreadable)
     return chosen(m[39:39 + m[38]], m[ways:end], m[end + 4:])
-
-# What follows the first n bytes, or nothing if there are not as many.
-fn beyond(s: bytes, n: int) -> view bytes from s:
-    require 0 <= n
-    ensure result == s[n:]
-    return s[n if n < len(s) else len(s):]
-
-lemma valueShape(s: bytes, kind: int, at: int):
-    require 0 <= at <= len(s) <= 0x100000000
-    ensure valueOf(s, kind, at) is None or len(valueOf(s, kind, at).value) <= len(s)
-    decreases len(s) - at
-    pass
 
 impl chosen(session: bytes, ways: bytes, extensions: bytes) -> Reading:
     versions = valueOf(extensions, 43, 0)
@@ -84,13 +122,36 @@ impl chosen(session: bytes, ways: bytes, extensions: bytes) -> Reading:
                             host = hostOf(valueOf(extensions, 0, 0))
                             protocols = protocolsOf(valueOf(extensions, 16, 0))
                             visit = visitOf(valueOf(extensions, 41, 0), valueOf(extensions, 45, 0))
-                            return Offered(Offer(s, group, public, beyond(kinds.value, 2).clone(), session.clone(), host, protocols, visit))
+                            return Offered(
+                                Offer(
+                                    s,
+                                    group,
+                                    public,
+                                    beyond(kinds.value, 2).clone(),
+                                    session.clone(),
+                                    host,
+                                    protocols,
+                                    visit
+                                )
+                            )
                 case None:
                     match groupAmong(beyond(known.value, 2)):
                         case None:
                             return Unfit(noCommon)
                         case Some(group):
                             return Without(s, group, session.clone())
+
+# What follows the first n bytes, or nothing if there are not as many.
+fn beyond(s: bytes, n: int) -> view bytes from s:
+    require 0 <= n
+    ensure result == s[n:]
+    return s[n if n < len(s) else len(s):]
+
+lemma valueShape(s: bytes, kind: int, at: int):
+    require 0 <= at <= len(s) <= 0x100000000
+    ensure valueOf(s, kind, at) is None or len(valueOf(s, kind, at).value) <= len(s)
+    decreases len(s) - at
+    pass
 
 impl keyAmong(s: bytes) -> Option[Public]:
     mixed = valueOf(s, groups.number(groups.Mixed), 0)
@@ -138,7 +199,8 @@ impl namesOf(s: bytes, at: int) -> List[bytes]:
 impl identityFor(ids: List[Identity], kinds: bytes, host: bytes, i: int) -> Option[Identity]:
     for k in range(i, len(ids)):
         invariant identityFor(ids, kinds, host, i) == identityFor(ids, kinds, host, k)
-        if has(kinds, kindOf(ids[k].key.publicKey())) and (len(host) == 0 or isFor(ids[k].hosts, host)):
+        if has(kinds, kindOf(ids[k].key.publicKey()))
+                and (len(host) == 0 or isFor(ids[k].hosts, host)):
             return Some(ids[k].clone())
     return None
 
@@ -173,49 +235,6 @@ impl dealOf(by: Config, o: Offer) -> Deal:
                 case Some(protocol):
                     return Agreed(Choice(id, protocol))
 
-impl areShort(chain: List[bytes]) -> bool:
-    if len(chain) > 10:
-        return false
-    for i, x in chain:
-        invariant all(len(c) <= 10000 for c in chain[:i])
-        if len(x) > 10000:
-            return false
-    return true
-
-impl has(s: bytes, x: int) -> bool:
-    for i in range(len(s) // 2):
-        invariant all(binary.readBig(s, 2 * k, 2) != x for k in range(i))
-        if binary.readBig(s, 2 * i, 2) == x:
-            return true
-    return false
-
-impl visitOf(value: Option[view bytes], ways: Option[view bytes]) -> Option[Visit]:
-    v = try value
-    known = try ways
-    if not hasOneAfter(known) or len(v) < 2:
-        return None
-    at = 2 + binary.readBig(v, 0, 2)
-    if at < 8 or at + 3 > len(v) or at + 2 + binary.readBig(v, at, 2) != len(v):
-        return None
-    n = binary.readBig(v, 2, 2)
-    if n < 0 or 8 + n > at or n > mostTicket or at + 3 + v[at + 2] > len(v):
-        return None
-    return Some(Visit(v[4:4 + n].clone(), v[at + 3:at + 3 + v[at + 2]].clone(), len(v) - at))
-
-fn hasOneAfter(s: bytes) -> bool:
-    ensure result == (1 in s[1:])
-    if len(s) == 0:
-        assert s[1:] == ""
-        assert not (1 in s[1:])
-        return false
-    for i in range(1, len(s)):
-        invariant not (1 in s[1:i])
-        if s[i] == 1:
-            assert 1 in s[1:]
-            return true
-    assert not (1 in s[1:])
-    return false
-
 fn hasByte(s: bytes, x: int) -> bool:
     ensure result == (x in s)
     for i, c in s:
@@ -226,7 +245,3 @@ fn hasByte(s: bytes, x: int) -> bool:
             return true
     assert not (x in s)
     return false
-
-impl Identity:
-    pub impl isValid(self) -> bool:
-        return areShort(self.chain) and self.key.isValid()

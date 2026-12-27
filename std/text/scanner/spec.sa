@@ -6,6 +6,9 @@ pub type Kind = Name | Integer | Float | Char | String | RawString | Comment | S
 
 pub type Token(kind: Kind, start: int, end: int, isValid: bool)
 
+# Where a place in a text is, counted from 1. A character is one column.
+pub type Position(line: int, column: int)
+
 fn next(s: bytes, at: int, comments: bool = false) -> t: Token:
     decreases len(s) - at
     require 0 <= at <= len(s)
@@ -16,42 +19,11 @@ fn next(s: bytes, at: int, comments: bool = false) -> t: Token:
     t = tokenAt(s, start)
     return next(s, t.end, comments) if t.kind is Comment and not comments else t
 
-fn tokens(s: bytes, comments: bool = false) -> List[Token]:
-    return tokensFrom(s, 0, comments)
-
-fn tokensFrom(s: bytes, at: int, comments: bool) -> List[Token]:
-    decreases len(s) - at
-    require 0 <= at <= len(s)
-    if at < 0 or at > len(s):
-        return []
-    t = next(s, at, comments)
-    return [] if t.kind is End else [t] + tokensFrom(s, t.end, comments)
-
-# Where a place in a text is, counted from 1. A character is one column.
-pub type Position(line: int, column: int)
-
-fn position(s: bytes, at: int) -> p: Position:
-    decreases at
-    require 0 <= at <= len(s)
-    ensure 1 <= p.line <= at + 1 and 1 <= p.column <= at + 1
-    if at <= 0:
-        return Position(1, 1)
-    before = position(s, at - 1)
-    if s[at - 1] == '\n':
-        return Position(before.line + 1, 1)
-    return before if 0x80 <= s[at - 1] < 0xc0 else before.with(column = before.column + 1)
-
-fn byteAt(s: bytes, i: int) -> int:
-    return s[i] if 0 <= i < len(s) else 0
-
-fn isSpace(c: int) -> bool:
-    return c == ' ' or c == '\t' or c == '\n' or c == '\r'
-
-fn afterSpaces(s: bytes, at: int) -> end: int:
-    decreases len(s) - at
-    require 0 <= at <= len(s)
-    ensure at <= end <= len(s)
-    return afterSpaces(s, at + 1) if at < len(s) and isSpace(s[at]) else at
+pub law oddTextsAreWrong():
+    ensure not next("''", 0).isValid
+        and not next("'ab'", 0).isValid
+        and not next("\"\\q\"", 0).isValid
+    ensure next("'a'", 0).isValid and next("\"\\n\"", 0).isValid
 
 fn tokenAt(s: bytes, at: int) -> t: Token:
     require 0 <= at < len(s)
@@ -61,14 +33,12 @@ fn tokenAt(s: bytes, at: int) -> t: Token:
         return numberAt(s, at)
     if c == '"' or c == '\'' or c == '`':
         return textAt(s, at)
-    return commentAt(s, at) if c == '/' and (byteAt(s, at + 1) == '/' or byteAt(s, at + 1) == '*') else wordAt(s, at)
+    return commentAt(s, at)
+        if c == '/' and (byteAt(s, at + 1) == '/' or byteAt(s, at + 1) == '*')
+        else wordAt(s, at)
 
-fn textAt(s: bytes, at: int) -> t: Token:
-    require 0 <= at < len(s)
-    ensure t.start == at < t.end <= len(s) and not (t.kind is End)
-    if s[at] == '`':
-        return closed(RawString, s, at, rawEnd(s, at + 1), '`')
-    return closed(String if s[at] == '"' else Char, s, at, quoteEnd(s, at + 1, s[at]), s[at])
+fn byteAt(s: bytes, i: int) -> int:
+    return s[i] if 0 <= i < len(s) else 0
 
 fn commentAt(s: bytes, at: int) -> t: Token:
     require 0 <= at and at + 2 <= len(s)
@@ -88,30 +58,43 @@ fn wordAt(s: bytes, at: int) -> t: Token:
     sign = at + s.charAt(at).size
     return Token(Sign, at, sign if sign <= len(s) else len(s), true)
 
-# Names have letters, digits and "_", and begin with no digit.
-fn nameEnd(s: bytes, start: int, at: int) -> end: int:
+fn tokens(s: bytes, comments: bool = false) -> List[Token]:
+    return tokensFrom(s, 0, comments)
+
+fn tokensFrom(s: bytes, at: int, comments: bool) -> List[Token]:
     decreases len(s) - at
-    require 0 <= start <= at <= len(s)
-    ensure at <= end <= len(s)
-    if at >= len(s):
-        return at
-    c = s.charAt(at)
-    letter = char.fromValid(c.value)
-    fits = letter == '_' or letter.isLetter() or at > start and letter.isDigit()
-    return nameEnd(s, start, at + c.size) if fits and at + c.size <= len(s) else at
+    require 0 <= at <= len(s)
+    if at < 0 or at > len(s):
+        return []
+    t = next(s, at, comments)
+    return [] if t.kind is End else [t] + tokensFrom(s, t.end, comments)
 
-# Texts
+fn position(s: bytes, at: int) -> p: Position:
+    decreases at
+    require 0 <= at <= len(s)
+    ensure 1 <= p.line <= at + 1 and 1 <= p.column <= at + 1
+    if at <= 0:
+        return Position(1, 1)
+    before = position(s, at - 1)
+    if s[at - 1] == '\n':
+        return Position(before.line + 1, 1)
+    return before if 0x80 <= s[at - 1] < 0xc0 else before.with(column = before.column + 1)
 
-# After the quote that ends a text, or where the line or all ends without one.
-fn quoteEnd(s: bytes, at: int, quote: int) -> end: int:
+fn afterSpaces(s: bytes, at: int) -> end: int:
     decreases len(s) - at
     require 0 <= at <= len(s)
     ensure at <= end <= len(s)
-    if at >= len(s) or s[at] == '\n':
-        return at
-    if s[at] == quote:
-        return at + 1
-    return quoteEnd(s, at + 2, quote) if s[at] == '\\' and at + 1 < len(s) and s[at + 1] != '\n' else quoteEnd(s, at + 1, quote)
+    return afterSpaces(s, at + 1) if at < len(s) and isSpace(s[at]) else at
+
+fn isSpace(c: int) -> bool:
+    return c == ' ' or c == '\t' or c == '\n' or c == '\r'
+
+fn textAt(s: bytes, at: int) -> t: Token:
+    require 0 <= at < len(s)
+    ensure t.start == at < t.end <= len(s) and not (t.kind is End)
+    if s[at] == '`':
+        return closed(RawString, s, at, rawEnd(s, at + 1), '`')
+    return closed(String if s[at] == '"' else Char, s, at, quoteEnd(s, at + 1, s[at]), s[at])
 
 fn closed(kind: Kind, s: bytes, at: int, end: int, quote: int) -> t: Token:
     require 0 <= at < end <= len(s)
@@ -119,20 +102,22 @@ fn closed(kind: Kind, s: bytes, at: int, end: int, quote: int) -> t: Token:
     ends = end >= at + 2 and s[end - 1] == quote and not isOpen(s, at + 1, end, quote)
     return Token(kind, at, end, ends and isWritten(kind, s, at + 1, end - 1, quote))
 
+# Whether no quote ends the text that goes on at a place, up to end.
+fn isOpen(s: bytes, at: int, end: int, quote: int) -> bool:
+    decreases end - at
+    require 0 <= at and end <= len(s)
+    if at >= end:
+        return true
+    if s[at] == quote:
+        return false
+    return isOpen(s, at + 2 if s[at] == '\\' and quote != '`' else at + 1, end, quote)
+
 fn isWritten(kind: Kind, s: bytes, at: int, end: int, quote: int) -> bool:
     require 0 <= at <= end <= len(s)
     match kind:
         case Char: return at < end and characterEnd(s, at, quote) == end
         case String: return areCharacters(s, at, end, quote)
         case _: return true
-
-fn areCharacters(s: bytes, at: int, end: int, quote: int) -> bool:
-    decreases end - at
-    require 0 <= at <= end <= len(s)
-    if at >= end:
-        return at == end
-    next = characterEnd(s, at, quote)
-    return at < next <= end and areCharacters(s, next, end, quote)
 
 fn characterEnd(s: bytes, at: int, quote: int) -> end: int:
     require 0 <= at <= len(s)
@@ -144,6 +129,12 @@ fn characterEnd(s: bytes, at: int, quote: int) -> end: int:
         return end if at + 1 < end <= len(s) else at
     size = s.charAt(at).size
     return at + size if (size > 1 or 0 <= s[at] < 0x80) and at + size <= len(s) else at
+
+pub law charIsOne(s: bytes, at: int):
+    require 0 <= at <= len(s)
+    t = next(s, at)
+    ensure t.kind is Char and t.isValid
+        implies t.end - 1 > t.start + 1 and characterEnd(s, t.start + 1, '\'') == t.end - 1
 
 fn escapeEnd(s: bytes, at: int, quote: int) -> end: int:
     require 0 <= at <= len(s)
@@ -164,30 +155,61 @@ fn hasDigits(s: bytes, at: int, count: int, base: int) -> bool:
     require 0 <= at <= len(s) and 0 <= count <= 8
     return at + count <= len(s) and all(worth(s[i]) < base for i in range(at, at + count))
 
+# What a digit is worth, and 99 if it is none.
+fn worth(c: int) -> int:
+    if '0' <= c <= '9':
+        return c - '0'
+    return lower(c) - 'a' + 10 if 'a' <= lower(c) <= 'f' else 99
+
+# Numbers
+
+fn lower(c: int) -> int:
+    return c + 32 if 'A' <= c <= 'Z' else c
+
+# Texts
+
+# After the quote that ends a text, or where the line or all ends without one.
+fn quoteEnd(s: bytes, at: int, quote: int) -> end: int:
+    decreases len(s) - at
+    require 0 <= at <= len(s)
+    ensure at <= end <= len(s)
+    if at >= len(s) or s[at] == '\n':
+        return at
+    if s[at] == quote:
+        return at + 1
+    return quoteEnd(s, at + 2, quote)
+        if s[at] == '\\' and at + 1 < len(s) and s[at + 1] != '\n'
+        else quoteEnd(s, at + 1, quote)
+
+# Names have letters, digits and "_", and begin with no digit.
+fn nameEnd(s: bytes, start: int, at: int) -> end: int:
+    decreases len(s) - at
+    require 0 <= start <= at <= len(s)
+    ensure at <= end <= len(s)
+    if at >= len(s):
+        return at
+    c = s.charAt(at)
+    letter = char.fromValid(c.value)
+    fits = letter == '_' or letter.isLetter() or at > start and letter.isDigit()
+    return nameEnd(s, start, at + c.size) if fits and at + c.size <= len(s) else at
+
+fn areCharacters(s: bytes, at: int, end: int, quote: int) -> bool:
+    decreases end - at
+    require 0 <= at <= end <= len(s)
+    if at >= end:
+        return at == end
+    next = characterEnd(s, at, quote)
+    return at < next <= end and areCharacters(s, next, end, quote)
+
 fn digitsValue(s: bytes, at: int, count: int, base: int) -> value: int:
     decreases count
-    require hasDigits(s, at, count, base) and 0 <= at <= len(s) and 0 <= count <= 8 and 2 <= base <= 16
-    return 0 if count <= 0 else digitsValue(s, at, count - 1, base) * base + worth(s[at + count - 1])
-
-pub law charIsOne(s: bytes, at: int):
-    require 0 <= at <= len(s)
-    t = next(s, at)
-    ensure t.kind is Char and t.isValid
-        implies t.end - 1 > t.start + 1 and characterEnd(s, t.start + 1, '\'') == t.end - 1
-
-pub law oddTextsAreWrong():
-    ensure not next("''", 0).isValid and not next("'ab'", 0).isValid and not next("\"\\q\"", 0).isValid
-    ensure next("'a'", 0).isValid and next("\"\\n\"", 0).isValid
-
-# Whether no quote ends the text that goes on at a place, up to end.
-fn isOpen(s: bytes, at: int, end: int, quote: int) -> bool:
-    decreases end - at
-    require 0 <= at and end <= len(s)
-    if at >= end:
-        return true
-    if s[at] == quote:
-        return false
-    return isOpen(s, at + 2 if s[at] == '\\' and quote != '`' else at + 1, end, quote)
+    require hasDigits(s, at, count, base)
+        and 0 <= at <= len(s)
+        and 0 <= count <= 8
+        and 2 <= base <= 16
+    return 0
+        if count <= 0
+        else digitsValue(s, at, count - 1, base) * base + worth(s[at + count - 1])
 
 fn rawEnd(s: bytes, at: int) -> end: int:
     decreases len(s) - at
@@ -211,42 +233,27 @@ fn blockEnd(s: bytes, at: int) -> end: int:
         return at
     return at + 2 if s[at] == '*' and byteAt(s, at + 1) == '/' else blockEnd(s, at + 1)
 
-# Numbers
-
-fn lower(c: int) -> int:
-    return c + 32 if 'A' <= c <= 'Z' else c
-
-# What a digit is worth, and 99 if it is none.
-fn worth(c: int) -> int:
-    if '0' <= c <= '9':
-        return c - '0'
-    return lower(c) - 'a' + 10 if 'a' <= lower(c) <= 'f' else 99
-
 # After digits below a limit and "_".
 fn digitsEnd(s: bytes, at: int, limit: int) -> end: int:
     decreases len(s) - at
     require 0 <= at <= len(s)
     ensure at <= end <= len(s)
-    return digitsEnd(s, at + 1, limit) if at < len(s) and (worth(s[at]) < limit or s[at] == '_') else at
+    return digitsEnd(s, at + 1, limit)
+        if at < len(s) and (worth(s[at]) < limit or s[at] == '_')
+        else at
 
 # Whether there is a digit, and each "_" stands between two. before says whether
 # one may be the first, as after 0x.
 fn areDigits(s: bytes, start: int, end: int, base: int, before: bool) -> bool:
     require 0 <= start <= end <= len(s)
-    return end > start and s[end - 1] != '_' and (before or s[start] != '_')
-        and all(s[i] == '_' and s[i - 1] != '_' or s[i] != '_' and worth(s[i]) < base for i in range(start + 1, end))
+    return end > start
+        and s[end - 1] != '_'
+        and (before or s[start] != '_')
+        and all(
+            s[i] == '_' and s[i - 1] != '_' or s[i] != '_' and worth(s[i]) < base
+            for i in range(start + 1, end)
+        )
         and (s[start] == '_' or worth(s[start]) < base)
-
-fn baseAt(s: bytes, at: int) -> int:
-    c = lower(byteAt(s, at + 1)) if byteAt(s, at) == '0' else 0
-    return 16 if c == 'x' else 8 if c == 'o' else 2 if c == 'b' else 10
-
-# An exponent comes after "p" where the digits are those of 16, and else after "e".
-fn isPower(c: int) -> bool:
-    return lower(c) == 'e' or lower(c) == 'p'
-
-fn isPowerOf(c: int, base: int) -> bool:
-    return lower(c) == ('p' if base == 16 else 'e')
 
 fn numberAt(s: bytes, at: int) -> t: Token:
     require 0 <= at < len(s) and ('0' <= s[at] <= '9' or s[at] == '.')
@@ -264,9 +271,27 @@ fn numberAt(s: bytes, at: int) -> t: Token:
     end = digitsEnd(s, first, 10) if hasPower else part
     left = areDigits(s, start, whole, base, base != 10)
     after = part > whole + 1 and areDigits(s, whole + 1, part, base, false)
-    power = isPowerOf(byteAt(s, part), base) and areDigits(s, first, end, 10, false) if hasPower else base != 16
+    power = isPowerOf(byteAt(s, part), base) and areDigits(s, first, end, 10, false)
+        if hasPower
+        else base != 16
     if not hasPoint and not hasPower:
-        octal = base != 10 or whole == start + 1 or s[start] != '0' or all(worth(s[i]) < 8 for i in range(start, whole) if s[i] != '_')
+        octal = base != 10
+            or whole == start + 1
+            or s[start] != '0'
+            or all(worth(s[i]) < 8 for i in range(start, whole) if s[i] != '_')
         return Token(Integer, at, end, left and octal)
-    good = (left or whole == start) and (after or hasPoint and part == whole + 1 or not hasPoint) and (left or after)
+    good = (left or whole == start)
+        and (after or hasPoint and part == whole + 1 or not hasPoint)
+        and (left or after)
     return Token(Float, at, end, good and power and (base == 10 or base == 16))
+
+fn baseAt(s: bytes, at: int) -> int:
+    c = lower(byteAt(s, at + 1)) if byteAt(s, at) == '0' else 0
+    return 16 if c == 'x' else 8 if c == 'o' else 2 if c == 'b' else 10
+
+# An exponent comes after "p" where the digits are those of 16, and else after "e".
+fn isPower(c: int) -> bool:
+    return lower(c) == 'e' or lower(c) == 'p'
+
+fn isPowerOf(c: int, base: int) -> bool:
+    return lower(c) == ('p' if base == 16 else 'e')

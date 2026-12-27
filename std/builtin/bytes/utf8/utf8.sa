@@ -45,6 +45,9 @@ pub impl charAt(s: bytes, i: int) -> Decoded:
         return Decoded(c, 4)
     return bad
 
+proof charAtReadsEncoded(c: int, rest: bytes):
+    pass
+
 pub impl codes(s: bytes) -> List[int]:
     mut out: List[int] = []
     proof:
@@ -62,6 +65,36 @@ pub impl codes(s: bytes) -> List[int]:
         i += c.size
     return out
 
+proof codesStart(s: bytes):
+    z = charAt(s, 0).size
+    charAtFits(s, 0)
+    charsFromDrop(s[:z], s[z:])
+    assert s[:z] + s[z:] == s
+
+lemma charAtFits(s: bytes, i: int):
+    require 0 <= i < len(s)
+    ensure i + charAt(s, i).size <= len(s)
+    pass
+
+lemma charsFromDrop(a: bytes, b: bytes):
+    ensure codesFrom(a + b, len(a)) == codesFrom(b, 0)
+    charsFromShift(a, b, 0)
+
+lemma charsFromShift(a: bytes, b: bytes, j: int):
+    require 0 <= j <= len(b)
+    ensure codesFrom(a + b, len(a) + j) == codesFrom(b, j)
+    decreases len(b) - j
+    if j < len(b):
+        sz = charAt(b, j).size
+        charAtFits(b, j)
+        charAtShift(a, b, j)
+        charsFromShift(a, b, j + sz)
+
+lemma charAtShift(a: bytes, b: bytes, j: int):
+    require 0 <= j < len(b)
+    ensure charAt(a + b, len(a) + j) == charAt(b, j)
+    pass
+
 pub impl fromCodes(cs: List[int]) -> bytes:
     mut out: bytes = []
     out.reserve(len(cs))
@@ -70,8 +103,29 @@ pub impl fromCodes(cs: List[int]) -> bytes:
         out.append(encoded(c))
     return out
 
-proof charAtReadsEncoded(c: int, rest: bytes):
+proof codesComeBack(cs: List[int]):
+    charsOfTextFrom(cs, len(cs))
+
+lemma charsOfTextFrom(cs: List[int], n: int):
+    require 0 <= n <= len(cs) and all(isCode(c) for c in cs[:n])
+    ensure codesFrom(codesFirst(cs, n), 0) == cs[:n]
+    decreases n
+    if n > 0:
+        textFirstPrepend(cs, n)
+        charsFromEncoded(cs[0], codesFirst(cs[1:], n - 1))
+        charsOfTextFrom(cs[1:], n - 1)
+
+lemma textFirstPrepend(cs: List[int], n: int):
+    require 1 <= n <= len(cs)
+    ensure codesFirst(cs, n) == encoded(cs[0]) + codesFirst(cs[1:], n - 1)
+    decreases n
     pass
+
+lemma charsFromEncoded(c: int, rest: bytes):
+    require isCode(c)
+    ensure codesFrom(encoded(c) + rest, 0) == [c] + codesFrom(rest, 0)
+    charAtReadsEncoded(c, rest)
+    charsFromDrop(encoded(c), rest)
 
 pub impl countCodes(s: bytes) -> int:
     mut n = 0
@@ -88,6 +142,14 @@ pub impl countCodes(s: bytes) -> int:
             n += 1
             i += c.size
     return n
+
+proof countIsLength(s: bytes):
+    countIsLengthFrom(s, 0)
+
+lemma countIsLengthFrom(s: bytes, i: int):
+    ensure countCodesFrom(s, i) == len(codesFrom(s, i))
+    decreases len(s) - i
+    pass
 
 pub impl isUtf8(s: bytes) -> bool:
     mut i = 0
@@ -118,7 +180,11 @@ pub impl isUtf8(s: bytes) -> bool:
                 assert isUtf8From(s, i) == isUtf8From(s, i + 2)
             i += 2
         elif b < 0xf0:
-            if i + 2 >= len(s) or s[i + 1] < 0x80 or s[i + 1] >= 0xc0 or s[i + 2] < 0x80 or s[i + 2] >= 0xc0:
+            if i + 2 >= len(s)
+                    or s[i + 1] < 0x80
+                    or s[i + 1] >= 0xc0
+                    or s[i + 2] < 0x80
+                    or s[i + 2] >= 0xc0:
                 proof:
                     assert charAt(s, i).size == 1
                     assert not isUtf8From(s, i)
@@ -148,8 +214,11 @@ pub impl isUtf8(s: bytes) -> bool:
                     assert charAt(s, i).size == 1
                     assert not isUtf8From(s, i)
                 return false
-            c = (b - 0xf0) * 262144 + (s[i + 1] - 0x80) * 4096
-                + (s[i + 2] - 0x80) * 64 + s[i + 3] - 0x80
+            c = (b - 0xf0) * 262144
+                + (s[i + 1] - 0x80) * 4096
+                + (s[i + 2] - 0x80) * 64
+                + s[i + 3]
+                - 0x80
             if c < 0x10000 or c >= 0x110000:
                 proof:
                     assert charAt(s, i).size == 1
@@ -170,102 +239,24 @@ pub impl isUtf8(s: bytes) -> bool:
             return false
     return true
 
-lemma textFirstPrefix(a: List[int], b: List[int], n: int):
-    require 0 <= n <= len(a)
-    ensure codesFirst(a + b, n) == codesFirst(a, n)
-    decreases n
-    pass
-
-pub impl toUtf8(s: bytes) -> bytes:
-    mut out: bytes = []
-    proof:
-        mut done: List[int] = []
-    mut i = 0
-    while i < len(s):
-        invariant 0 <= i <= len(s)
-        invariant done + codesFrom(s, i) == codesFrom(s, 0)
-        invariant out == codesFirst(done, len(done))
-        decreases len(s) - i
-        c = charAt(s, i)
-        out.append(encoded(c.value))
-        proof:
-            before = done
-            done = done + [c.value]
-        i += c.size
-        proof:
-            textFirstPrefix(before, [c.value], len(before))
-    assert done == codesFrom(s, 0)
-    return out
-
-proof countIsLength(s: bytes):
-    countIsLengthFrom(s, 0)
-
-lemma countIsLengthFrom(s: bytes, i: int):
-    ensure countCodesFrom(s, i) == len(codesFrom(s, i))
-    decreases len(s) - i
-    pass
-
-proof codesComeBack(cs: List[int]):
-    charsOfTextFrom(cs, len(cs))
-
-lemma charsOfTextFrom(cs: List[int], n: int):
-    require 0 <= n <= len(cs) and all(isCode(c) for c in cs[:n])
-    ensure codesFrom(codesFirst(cs, n), 0) == cs[:n]
-    decreases n
-    if n > 0:
-        textFirstPrepend(cs, n)
-        charsFromEncoded(cs[0], codesFirst(cs[1:], n - 1))
-        charsOfTextFrom(cs[1:], n - 1)
-
-lemma textFirstPrepend(cs: List[int], n: int):
-    require 1 <= n <= len(cs)
-    ensure codesFirst(cs, n) == encoded(cs[0]) + codesFirst(cs[1:], n - 1)
-    decreases n
-    pass
-
-lemma charsFromEncoded(c: int, rest: bytes):
-    require isCode(c)
-    ensure codesFrom(encoded(c) + rest, 0) == [c] + codesFrom(rest, 0)
-    charAtReadsEncoded(c, rest)
-    charsFromDrop(encoded(c), rest)
-
-lemma charAtFits(s: bytes, i: int):
-    require 0 <= i < len(s)
-    ensure i + charAt(s, i).size <= len(s)
-    pass
-
-lemma charAtShift(a: bytes, b: bytes, j: int):
-    require 0 <= j < len(b)
-    ensure charAt(a + b, len(a) + j) == charAt(b, j)
-    pass
-
-lemma charsFromShift(a: bytes, b: bytes, j: int):
-    require 0 <= j <= len(b)
-    ensure codesFrom(a + b, len(a) + j) == codesFrom(b, j)
-    decreases len(b) - j
-    if j < len(b):
-        sz = charAt(b, j).size
-        charAtFits(b, j)
-        charAtShift(a, b, j)
-        charsFromShift(a, b, j + sz)
-
-lemma charsFromDrop(a: bytes, b: bytes):
-    ensure codesFrom(a + b, len(a)) == codesFrom(b, 0)
-    charsFromShift(a, b, 0)
-
-proof utf8Stays(a: bytes, b: bytes):
-    validText(a)
+proof utf8Joins(a: bytes, b: bytes):
     validJoin(a, b)
 
-lemma validShift(p: bytes, t: bytes, j: int):
-    require 0 <= j <= len(t)
-    ensure isUtf8From(p + t, len(p) + j) == isUtf8From(t, j)
-    decreases len(t) - j
-    if j < len(t):
-        charAtShift(p, t, j)
-        charAtFits(t, j)
-        assert (p + t)[len(p) + j] == t[j]
-        validShift(p, t, j + charAt(t, j).size)
+lemma validJoin(a: bytes, b: bytes):
+    require isUtf8(a)
+    ensure isUtf8(a + b) == isUtf8(b)
+    decreases len(a)
+    if len(a) == 0:
+        assert a + b == b
+    else:
+        validFirst(a)
+        z = charAt(a, 0).size
+        rest = a[z:]
+        assert charAt(a + b, 0) == charAt(a, 0)
+        assert (a + b)[0] == a[0]
+        assert a + b == a[:z] + (rest + b)
+        validShift(a[:z], rest + b, 0)
+        validJoin(rest, b)
 
 # The first character of a valid text.
 lemma validFirst(a: bytes):
@@ -293,6 +284,41 @@ lemma validFirst(a: bytes):
     assert a == a[:z] + a[z:]
     validShift(a[:z], a[z:], 0)
 
+lemma validShift(p: bytes, t: bytes, j: int):
+    require 0 <= j <= len(t)
+    ensure isUtf8From(p + t, len(p) + j) == isUtf8From(t, j)
+    decreases len(t) - j
+    if j < len(t):
+        charAtShift(p, t, j)
+        charAtFits(t, j)
+        assert (p + t)[len(p) + j] == t[j]
+        validShift(p, t, j + charAt(t, j).size)
+
+pub impl toUtf8(s: bytes) -> bytes:
+    mut out: bytes = []
+    proof:
+        mut done: List[int] = []
+    mut i = 0
+    while i < len(s):
+        invariant 0 <= i <= len(s)
+        invariant done + codesFrom(s, i) == codesFrom(s, 0)
+        invariant out == codesFirst(done, len(done))
+        decreases len(s) - i
+        c = charAt(s, i)
+        out.append(encoded(c.value))
+        proof:
+            before = done
+            done = done + [c.value]
+        i += c.size
+        proof:
+            textFirstPrefix(before, [c.value], len(before))
+    assert done == codesFrom(s, 0)
+    return out
+
+proof utf8Stays(a: bytes, b: bytes):
+    validText(a)
+    validJoin(a, b)
+
 lemma validText(a: bytes):
     require isUtf8(a) and len(a) <= 0x1000000000000
     ensure toUtf8(a) == a
@@ -313,27 +339,8 @@ lemma validText(a: bytes):
         textFirstPrepend(cs, len(cs))
         assert codesFirst(cs, len(cs)) == a[:z] + rest
 
-lemma validJoin(a: bytes, b: bytes):
-    require isUtf8(a)
-    ensure isUtf8(a + b) == isUtf8(b)
-    decreases len(a)
-    if len(a) == 0:
-        assert a + b == b
-    else:
-        validFirst(a)
-        z = charAt(a, 0).size
-        rest = a[z:]
-        assert charAt(a + b, 0) == charAt(a, 0)
-        assert (a + b)[0] == a[0]
-        assert a + b == a[:z] + (rest + b)
-        validShift(a[:z], rest + b, 0)
-        validJoin(rest, b)
-
-proof utf8Joins(a: bytes, b: bytes):
-    validJoin(a, b)
-
-proof codesStart(s: bytes):
-    z = charAt(s, 0).size
-    charAtFits(s, 0)
-    charsFromDrop(s[:z], s[z:])
-    assert s[:z] + s[z:] == s
+lemma textFirstPrefix(a: List[int], b: List[int], n: int):
+    require 0 <= n <= len(a)
+    ensure codesFirst(a + b, n) == codesFirst(a, n)
+    decreases n
+    pass

@@ -6,67 +6,6 @@ const full = 0x10000
 # Used input is dropped when there is at least this much of it.
 const stale = 0x10000
 
-# The codes of a block and where its symbols begin.
-type Coded(lengths: List[int], distances: List[int], next: int)
-
-# How far the symbols of a block went: up to at, having made out. end says why they
-# stopped there, or where the block ends.
-type Run(out: bytes, at: int, end: Result[int, Problem])
-
-type Tables(
-    lengths: List[int],
-    distances: List[int],
-    lcode: Code,
-    lfirsts: List[int],
-    ltable: List[int],
-    dcode: Code,
-    dfirsts: List[int],
-    dtable: List[int]
-)
-
-impl Tables:
-    lengths: List[int]
-    distances: List[int]
-    lcode: Code
-    lfirsts: List[int]
-    ltable: List[int]
-    dcode: Code
-    dfirsts: List[int]
-    dtable: List[int]
-
-    invariant len(self.lengths) <= 1000 and len(self.distances) <= 1000
-    invariant len(self.lcode.counts) == longest + 2 and len(self.lcode.offsets) == longest + 2
-    invariant all(self.lcode.counts[j] == howMany(self.lengths, j) for j in range(1, longest + 1))
-    invariant self.lcode.ordered == listed(self.lengths, longest)
-    invariant all(
-        self.lcode.offsets[j] == len(listed(self.lengths, j - 1)) for j in range(1, longest + 1)
-    )
-    invariant len(self.lfirsts) >= longest + 2
-    invariant all(self.lfirsts[t] == firstCode(self.lengths, t) for t in range(1, longest + 2))
-    invariant tableOk(self.lengths, self.lfirsts, tableBits, self.ltable)
-    invariant len(self.dcode.counts) == longest + 2 and len(self.dcode.offsets) == longest + 2
-    invariant all(self.dcode.counts[j] == howMany(self.distances, j) for j in range(1, longest + 1))
-    invariant self.dcode.ordered == listed(self.distances, longest)
-    invariant all(
-        self.dcode.offsets[j] == len(listed(self.distances, j - 1)) for j in range(1, longest + 1)
-    )
-    invariant len(self.dfirsts) >= longest + 2
-    invariant all(self.dfirsts[t] == firstCode(self.distances, t) for t in range(1, longest + 2))
-    invariant tableOk(self.distances, self.dfirsts, tableBits, self.dtable)
-
-fn makeTables(lengths: List[int], distances: List[int]) -> Tables:
-    require len(lengths) <= 1000 and len(distances) <= 1000
-    ensure result.lengths == lengths and result.distances == distances
-    lcode = makeCode(lengths)
-    lfirsts = buildFirsts(lengths, lcode)
-    ltable = buildTable(lengths, lcode, lfirsts, tableBits)
-    dcode = makeCode(distances)
-    dfirsts = buildFirsts(distances, dcode)
-    dtable = buildTable(distances, dcode, dfirsts, tableBits)
-    return Tables(
-        lengths.clone(), distances.clone(), lcode, lfirsts, ltable, dcode, dfirsts, dtable
-    )
-
 pub impl Decompressor:
     ghost seen: bytes
     ghost given: bytes
@@ -181,9 +120,7 @@ pub impl Decompressor:
             invariant self.given == self.pre + self.window[:self.taken]
             invariant 0 <= self.mode and self.mode <= 2
             invariant self.mode != 0
-                or reachB(
-                    self.seen, 0, "", 8 * len(self.skipped) + self.at, self.pre + self.window
-                )
+                or reachB(self.seen, 0, "", 8 * len(self.skipped) + self.at, self.pre + self.window)
             invariant self.mode != 1
                 or inside(
                     self.seen,
@@ -331,9 +268,13 @@ pub impl Decompressor:
                         assert 8 * len(self.skipped) + (at + 3) == pos + 3
                         codesForward(self.input, at + 3)
                         assert head(self.seen, pos)
-                            == Some(Coded(
-                                coded.lengths, coded.distances, 8 * len(self.skipped) + coded.next
-                            ))
+                            == Some(
+                                Coded(
+                                    coded.lengths,
+                                    coded.distances,
+                                    8 * len(self.skipped) + coded.next
+                                )
+                            )
                     from = coded.next
                     self.tables = makeTables(coded.lengths, coded.distances)
         else:
@@ -439,9 +380,21 @@ pub impl Decompressor:
                             return Err(Malformed)
                         return Ok(to > at)
 
-# The data is all there, and used bytes of s hold it.
-fn finished(s: bytes, out: bytes, used: int) -> bool:
-    return blocks(s, 0, "", len(out)) == Ok(Decompressed(out, used))
+# Blocks that are not the last lead from at, with out made, to to, with now made.
+fn reachB(s: bytes, at: int, out: bytes, to: int, now: bytes) -> bool:
+    decreases to - at
+    if at == to:
+        return out == now
+    if at > to:
+        return false
+    match blockEnd(s, at, out):
+        case None:
+            return false
+        case Some(step):
+            return bit(s, at) == 0
+                and step.next > at
+                and step.next <= to
+                and reachB(s, step.next, step.out, to, now)
 
 # The block that begins at start has been read up to at.
 fn inside(
@@ -455,12 +408,111 @@ fn inside(
     at: int,
     out: bytes
 ) -> bool:
-    return 0 <= start and start + 3 <= 8 * len(s) and start < first and first <= at
-        and at <= 8 * len(s) and reachB(s, 0, "", start, before)
+    return 0 <= start
+        and start + 3 <= 8 * len(s)
+        and start < first
+        and first <= at
+        and at <= 8 * len(s)
+        and reachB(s, 0, "", start, before)
         and bits(s, start + 1, 2) != 0
         and head(s, start) == Some(Coded(lengths, distances, first))
         and last == (bit(s, start) == 1)
         and symReach(s, lengths, distances, first, before, at, out)
+
+# The data is all there, and used bytes of s hold it.
+fn finished(s: bytes, out: bytes, used: int) -> bool:
+    return blocks(s, 0, "", len(out)) == Ok(Decompressed(out, used))
+
+fn makeTables(lengths: List[int], distances: List[int]) -> Tables:
+    require len(lengths) <= 1000 and len(distances) <= 1000
+    ensure result.lengths == lengths and result.distances == distances
+    lcode = makeCode(lengths)
+    lfirsts = buildFirsts(lengths, lcode)
+    ltable = buildTable(lengths, lcode, lfirsts, tableBits)
+    dcode = makeCode(distances)
+    dfirsts = buildFirsts(distances, dcode)
+    dtable = buildTable(distances, dcode, dfirsts, tableBits)
+    return Tables(
+        lengths.clone(), distances.clone(), lcode, lfirsts, ltable, dcode, dfirsts, dtable
+    )
+
+lemma splitAt(s: bytes, k: int):
+    require 0 <= k and k <= len(s)
+    ensure s[:k] + s[k:] == s
+    pass
+
+lemma shiftBytes(n: int, at: int):
+    require 0 <= n and 0 <= at
+    ensure (8 * n + at + 7) // 8 == n + (at + 7) // 8
+    ensure (8 * n + at) // 8 == n + at // 8
+    ensure (8 * n + at) % 8 == at % 8
+    bits.divided(at + 7, 8, (at + 7) // 8, (at + 7) % 8)
+    bits.divided(8 * n + at + 7, 8, n + (at + 7) // 8, (at + 7) % 8)
+    bits.divided(at, 8, at // 8, at % 8)
+    bits.divided(8 * n + at, 8, n + at // 8, at % 8)
+
+lemma reachBMore(s: bytes, more: bytes, at: int, out: bytes, to: int, now: bytes):
+    require 0 <= at and reachB(s, at, out, to, now)
+    ensure reachB(s + more, at, out, to, now)
+    decreases to - at
+    if at != to:
+        assert at < to
+        match blockEnd(s, at, out):
+            case None:
+                assert false
+            case Some(step):
+                assert at + 3 <= 8 * len(s)
+                blockEndMore(s, more, at, out)
+                bitMore(s, more, at)
+                reachBMore(s, more, step.next, step.out, to, now)
+
+lemma blockEndMore(s: bytes, more: bytes, at: int, out: bytes):
+    require blockEnd(s, at, out) is Some
+    ensure blockEnd(s + more, at, out) == blockEnd(s, at, out)
+    assert 0 <= at and at + 3 <= 8 * len(s)
+    bitsMore(s, more, at + 1, 2)
+    if bits(s, at + 1, 2) == 0:
+        plainEndMore(s, more, at + 3, out)
+    else:
+        match head(s, at):
+            case None:
+                assert false
+            case Some(coded):
+                headMore(s, more, at)
+                endsMore(s, more, coded.lengths, coded.distances, coded.next, out)
+
+lemma plainEndMore(s: bytes, more: bytes, at: int, out: bytes):
+    require plainEnd(s, at, out) is Some
+    ensure plainEnd(s + more, at, out) == plainEnd(s, at, out)
+    assert 0 <= at
+    from = (at + 7) // 8
+    if from + 4 > len(s):
+        assert plainEnd(s, at, out) == None
+        assert false
+    n = s[from] + 256 * s[from + 1]
+    if n < 0 or n + s[from + 2] + 256 * s[from + 3] != 0xffff or from + 4 + n > len(s):
+        assert plainEnd(s, at, out) == None
+        assert false
+    assert (s + more)[from] == s[from] and (s + more)[from + 1] == s[from + 1]
+    assert (s + more)[from + 2] == s[from + 2] and (s + more)[from + 3] == s[from + 3]
+    prefixSlice(s, more, from + 4, from + 4 + n)
+
+lemma headMore(s: bytes, more: bytes, at: int):
+    require head(s, at) is Some
+    ensure head(s + more, at) == head(s, at)
+    assert 0 <= at and at + 3 <= 8 * len(s)
+    bitsMore(s, more, at + 1, 2)
+    kind = bits(s, at + 1, 2)
+    if kind == 2:
+        match codesAt(s, at + 3):
+            case Err(_):
+                assert head(s, at) == None
+                assert false
+            case Ok(_):
+                codesMore(s, more, at + 3)
+    elif kind != 1:
+        assert head(s, at) == None
+        assert false
 
 # The codes of a block that has its own.
 fn codesAt(s: bytes, at: int) -> Result[Coded, Problem]:
@@ -482,24 +534,89 @@ fn codesAt(s: bytes, at: int) -> Result[Coded, Problem]:
                 return Err(Malformed)
             return Ok(Coded(sizes[:n], sizes[n:], next))
 
-fn head(s: bytes, at: int) -> Option[Coded]:
-    if at < 0 or at + 3 > 8 * len(s):
+lemma codesMore(s: bytes, more: bytes, at: int):
+    require 0 <= at and codesAt(s, at) is Ok
+    ensure codesAt(s + more, at) == codesAt(s, at)
+    n = bits(s, at, 5) + 257
+    m = bits(s, at + 5, 5) + 1
+    k = bits(s, at + 10, 4) + 4
+    if at + 14 > 8 * len(s):
+        assert codesAt(s, at) == Err(Truncated)
+        assert false
+    if n > 286 or m > 30:
+        assert codesAt(s, at) == Err(Malformed)
+        assert false
+    if at + 14 + 3 * k > 8 * len(s):
+        assert codesAt(s, at) == Err(Truncated)
+        assert false
+    bitsMore(s, more, at, 5)
+    bitsMore(s, more, at + 5, 5)
+    bitsMore(s, more, at + 10, 4)
+    thirdMore(s, more, at + 14, k)
+    code = third(s, at + 14, k)
+    if not isCode(code):
+        assert codesAt(s, at) == Err(Malformed)
+        assert false
+    match sizesFrom(s, at + 14 + 3 * k, code, [], n + m):
+        case Err(why):
+            assert codesAt(s, at) == Err(why)
+            assert false
+        case Ok(_):
+            sizesFromBound(s, at + 14 + 3 * k, code, [], n + m)
+            sizesFromMore(s, more, at + 14 + 3 * k, code, [], n + m)
+
+lemma endsMore(
+    s: bytes, more: bytes, lengths: List[int], distances: List[int], at: int, out: bytes
+):
+    require ends(s, lengths, distances, at, out) is Some
+    ensure ends(s + more, lengths, distances, at, out) == ends(s, lengths, distances, at, out)
+    decreases 8 * len(s) - at
+    assert 0 <= at
+    match symbol(lengths, s, at):
+        case Err(_):
+            assert ends(s, lengths, distances, at, out) == None
+            assert false
+        case Ok(found):
+            symbolNext(lengths, s, at)
+            symbolMore(lengths, s, more, at)
+            if found.next <= at:
+                assert ends(s, lengths, distances, at, out) == None
+                assert false
+            elif found.symbol != 256:
+                match onward(s, lengths, distances, at, out):
+                    case None:
+                        assert ends(s, lengths, distances, at, out) == None
+                        assert false
+                    case Some(step):
+                        if step.next <= at or step.next > 8 * len(s):
+                            assert ends(s, lengths, distances, at, out) == None
+                            assert false
+                        onwardMore(s, more, lengths, distances, at, out)
+                        endsMore(s, more, lengths, distances, step.next, step.out)
+
+# Where the symbols from at on end their block.
+fn ends(s: bytes, lengths: List[int], distances: List[int], at: int, out: bytes) -> Option[Step]:
+    decreases 8 * len(s) - at
+    if at < 0:
         return None
-    kind = bits(s, at + 1, 2)
-    if kind == 1:
-        return Some(Coded(fixedLengths(), fixedDistances(), at + 3))
-    if kind != 2:
-        return None
-    match codesAt(s, at + 3):
-        case Ok(coded):
-            return Some(coded)
+    match symbol(lengths, s, at):
         case Err(_):
             return None
+        case Ok(found):
+            if found.next <= at:
+                return None
+            if found.symbol == 256:
+                return Some(Step(out, found.next))
+            match onward(s, lengths, distances, at, out):
+                case None:
+                    return None
+                case Some(step):
+                    if step.next <= at or step.next > 8 * len(s):
+                        return None
+                    return ends(s, lengths, distances, step.next, step.out)
 
 # What the next symbol does, if it is one that does not end the block.
-fn onward(
-    s: bytes, lengths: List[int], distances: List[int], at: int, out: bytes
-) -> Option[Step]:
+fn onward(s: bytes, lengths: List[int], distances: List[int], at: int, out: bytes) -> Option[Step]:
     if at < 0:
         return None
     match symbol(lengths, s, at):
@@ -529,44 +646,118 @@ fn onward(
                         return None
                     return Some(Step(copied(out, distance, n), end))
 
-# Symbols lead from at, with out made, to to, with now made.
-fn symReach(
-    s: bytes, lengths: List[int], distances: List[int], at: int, out: bytes, to: int, now: bytes
-) -> bool:
-    decreases to - at
-    if at == to:
-        return out == now
-    if at > to:
-        return false
-    match onward(s, lengths, distances, at, out):
-        case None:
-            return false
-        case Some(step):
-            return step.next > at and step.next <= to
-                and symReach(s, lengths, distances, step.next, step.out, to, now)
-
-# Where the symbols from at on end their block.
-fn ends(
-    s: bytes, lengths: List[int], distances: List[int], at: int, out: bytes
-) -> Option[Step]:
-    decreases 8 * len(s) - at
-    if at < 0:
-        return None
+lemma onwardMore(
+    s: bytes, more: bytes, lengths: List[int], distances: List[int], at: int, out: bytes
+):
+    require onward(s, lengths, distances, at, out) is Some
+    ensure onward(s + more, lengths, distances, at, out) == onward(s, lengths, distances, at, out)
+    assert 0 <= at
     match symbol(lengths, s, at):
         case Err(_):
-            return None
+            assert onward(s, lengths, distances, at, out) == None
+            assert false
         case Ok(found):
-            if found.next <= at:
-                return None
-            if found.symbol == 256:
-                return Some(Step(out, found.next))
-            match onward(s, lengths, distances, at, out):
-                case None:
-                    return None
-                case Some(step):
-                    if step.next <= at or step.next > 8 * len(s):
-                        return None
-                    return ends(s, lengths, distances, step.next, step.out)
+            symbolNext(lengths, s, at)
+            symbolMore(lengths, s, more, at)
+            if found.next <= at or found.symbol == 256:
+                assert onward(s, lengths, distances, at, out) == None
+                assert false
+            elif found.symbol >= 256:
+                if found.symbol > 285:
+                    assert onward(s, lengths, distances, at, out) == None
+                    assert false
+                lm = lengthMore(found.symbol)
+                after = found.next + lm
+                if after > 8 * len(s):
+                    assert onward(s, lengths, distances, at, out) == None
+                    assert false
+                bitsMore(s, more, found.next, lm)
+                match symbol(distances, s, after):
+                    case Err(_):
+                        assert onward(s, lengths, distances, at, out) == None
+                        assert false
+                    case Ok(far):
+                        symbolNext(distances, s, after)
+                        symbolMore(distances, s, more, after)
+                        if far.symbol > 29 or far.symbol < 0:
+                            assert onward(s, lengths, distances, at, out) == None
+                            assert false
+                        dm = distanceMore(far.symbol)
+                        if far.next + dm > 8 * len(s):
+                            assert onward(s, lengths, distances, at, out) == None
+                            assert false
+                        bitsMore(s, more, far.next, dm)
+
+lemma insideMore(
+    s: bytes,
+    more: bytes,
+    start: int,
+    before: bytes,
+    first: int,
+    lengths: List[int],
+    distances: List[int],
+    last: bool,
+    at: int,
+    out: bytes
+):
+    require inside(s, start, before, first, lengths, distances, last, at, out)
+    ensure inside(s + more, start, before, first, lengths, distances, last, at, out)
+    reachBMore(s, more, 0, "", start, before)
+    bitsMore(s, more, start + 1, 2)
+    headMore(s, more, start)
+    bitMore(s, more, start)
+    symReachMore(s, more, lengths, distances, first, before, at, out)
+
+lemma symReachMore(
+    s: bytes,
+    more: bytes,
+    lengths: List[int],
+    distances: List[int],
+    at: int,
+    out: bytes,
+    to: int,
+    now: bytes
+):
+    require symReach(s, lengths, distances, at, out, to, now)
+    ensure symReach(s + more, lengths, distances, at, out, to, now)
+    decreases to - at
+    if at != to:
+        assert at < to
+        match onward(s, lengths, distances, at, out):
+            case None:
+                assert false
+            case Some(step):
+                onwardMore(s, more, lengths, distances, at, out)
+                symReachMore(s, more, lengths, distances, step.next, step.out, to, now)
+
+# More input changes nothing that was read.
+
+lemma finishedMore(s: bytes, more: bytes, out: bytes, used: int):
+    require finished(s, out, used)
+    ensure finished(s + more, out, used)
+    blocksMore(s, more, 0, "", len(out))
+
+lemma bitsLift(h: bytes, s: bytes, at: int, n: int):
+    require 0 <= at and 0 <= n and at + n <= 8 * len(s)
+    ensure bits(h + s, 8 * len(h) + at, n) == bits(s, at, n)
+    decreases n
+    if n > 0:
+        bitLift(h, s, at)
+        bitsLift(h, s, at + 1, n - 1)
+        assert 8 * len(h) + (at + 1) == 8 * len(h) + at + 1
+
+lemma bitLift(h: bytes, s: bytes, at: int):
+    require 0 <= at and at < 8 * len(s)
+    ensure bit(h + s, 8 * len(h) + at) == bit(s, at)
+    shiftBytes(len(h), at)
+    byteLift(h, s, at // 8)
+
+# Reading after other bytes.
+
+lemma byteLift(h: bytes, s: bytes, i: int):
+    require 0 <= i and i < len(s)
+    ensure (h + s)[len(h) + i] == s[i]
+    pass
 
 fn plainEnd(s: bytes, at: int, out: bytes) -> Option[Step]:
     if at < 0:
@@ -578,6 +769,30 @@ fn plainEnd(s: bytes, at: int, out: bytes) -> Option[Step]:
     if n < 0 or n + s[from + 2] + 256 * s[from + 3] != 0xffff or from + 4 + n > len(s):
         return None
     return Some(Step(out + s[from + 4:from + 4 + n], 8 * (from + 4 + n)))
+
+lemma plainLift(h: bytes, s: bytes, at: int, out: bytes, pre: bytes):
+    require plainEnd(s, at, out) is Some
+    ensure plainEnd(h + s, 8 * len(h) + at, pre + out)
+        == Some(
+            Step(pre + plainEnd(s, at, out).value.out, 8 * len(h) + plainEnd(s, at, out).value.next)
+        )
+    assert 0 <= at
+    from = (at + 7) // 8
+    if from + 4 > len(s):
+        assert plainEnd(s, at, out) == None
+        assert false
+    n = s[from] + 256 * s[from + 1]
+    if n < 0 or n + s[from + 2] + 256 * s[from + 3] != 0xffff or from + 4 + n > len(s):
+        assert plainEnd(s, at, out) == None
+        assert false
+    shiftBytes(len(h), at)
+    far = len(h) + from
+    byteLift(h, s, from)
+    byteLift(h, s, from + 1)
+    byteLift(h, s, from + 2)
+    byteLift(h, s, from + 3)
+    assert (h + s)[far + 4:far + 4 + n] == s[from + 4:from + 4 + n]
+    catAssoc3(pre, out, s[from + 4:from + 4 + n])
 
 # Where the block at at ends, however long the data may get.
 fn blockEnd(s: bytes, at: int, out: bytes) -> Option[Step]:
@@ -591,206 +806,133 @@ fn blockEnd(s: bytes, at: int, out: bytes) -> Option[Step]:
         case Some(coded):
             return ends(s, coded.lengths, coded.distances, coded.next, out)
 
-# Blocks that are not the last lead from at, with out made, to to, with now made.
-fn reachB(s: bytes, at: int, out: bytes, to: int, now: bytes) -> bool:
-    decreases to - at
-    if at == to:
-        return out == now
-    if at > to:
-        return false
-    match blockEnd(s, at, out):
-        case None:
-            return false
-        case Some(step):
-            return bit(s, at) == 0 and step.next > at and step.next <= to
-                and reachB(s, step.next, step.out, to, now)
-
-lemma splitAt(s: bytes, k: int):
-    require 0 <= k and k <= len(s)
-    ensure s[:k] + s[k:] == s
-    pass
-
-lemma shiftBytes(n: int, at: int):
-    require 0 <= n and 0 <= at
-    ensure (8 * n + at + 7) // 8 == n + (at + 7) // 8
-    ensure (8 * n + at) // 8 == n + at // 8
-    ensure (8 * n + at) % 8 == at % 8
-    bits.divided(at + 7, 8, (at + 7) // 8, (at + 7) % 8)
-    bits.divided(8 * n + at + 7, 8, n + (at + 7) // 8, (at + 7) % 8)
-    bits.divided(at, 8, at // 8, at % 8)
-    bits.divided(8 * n + at, 8, n + at // 8, at % 8)
-
-# Reading after other bytes.
-
-lemma byteLift(h: bytes, s: bytes, i: int):
-    require 0 <= i and i < len(s)
-    ensure (h + s)[len(h) + i] == s[i]
-    pass
-
-lemma bitLift(h: bytes, s: bytes, at: int):
-    require 0 <= at and at < 8 * len(s)
-    ensure bit(h + s, 8 * len(h) + at) == bit(s, at)
-    shiftBytes(len(h), at)
-    byteLift(h, s, at // 8)
-
-lemma bitsLift(h: bytes, s: bytes, at: int, n: int):
-    require 0 <= at and 0 <= n and at + n <= 8 * len(s)
-    ensure bits(h + s, 8 * len(h) + at, n) == bits(s, at, n)
-    decreases n
-    if n > 0:
-        bitLift(h, s, at)
-        bitsLift(h, s, at + 1, n - 1)
-        assert 8 * len(h) + (at + 1) == 8 * len(h) + at + 1
-
-lemma symbolFromLift(
-    h: bytes, s: bytes, sizes: List[int], at: int, size: int, number: int, first: int
-):
-    require 0 <= at and 1 <= size and size <= longest
-    require symbolFrom(sizes, s, at, size, number, first) is Ok
-    ensure symbolFrom(sizes, h + s, 8 * len(h) + at, size, number, first)
-        == Ok(Found(
-            symbolFrom(sizes, s, at, size, number, first).value.symbol,
-            8 * len(h) + symbolFrom(sizes, s, at, size, number, first).value.next
-        ))
-    decreases longest + 1 - size
-    symbolFromNext(sizes, s, at, size, number, first)
-    bitLift(h, s, at)
-    far = 8 * len(h) + at
-    now = number + bit(s, at)
-    here = howMany(sizes, size)
-    if now - first < here:
-        assert symbolFrom(sizes, s, at, size, number, first)
-            == Ok(Found(nth(sizes, size, now - first, 0), at + 1))
-        assert symbolFrom(sizes, h + s, far, size, number, first)
-            == Ok(Found(nth(sizes, size, now - first, 0), far + 1))
+# A block has ended.
+lemma endBlock(s: bytes, at: int, out: bytes, now: bytes, next: int):
+    require reachB(s, 0, "", at, out)
+    require 0 <= at and at < next and blockEnd(s, at, out) == Some(Step(now, next))
+    ensure bit(s, at) != 1 or finished(s, now, (next + 7) // 8)
+    ensure bit(s, at) == 1 or reachB(s, 0, "", next, now)
+    assert at + 3 <= 8 * len(s)
+    if bit(s, at) == 1:
+        reachBlocks(s, 0, "", at, out, now, next)
     else:
-        assert symbolFrom(sizes, s, at, size, number, first)
-            == symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here))
-        assert symbolFrom(sizes, h + s, far, size, number, first)
-            == symbolFrom(sizes, h + s, far + 1, size + 1, 2 * now, 2 * (first + here))
-        if size == longest:
-            assert symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here)) == Err(Malformed)
-            assert false
-        symbolFromLift(h, s, sizes, at + 1, size + 1, 2 * now, 2 * (first + here))
-        assert far + 1 == 8 * len(h) + (at + 1)
+        assert bit(s, at) == 0
+        blocksSnoc(s, 0, "", at, out, now, next)
 
-lemma symbolLift(h: bytes, s: bytes, sizes: List[int], at: int):
-    require 0 <= at
-    require symbol(sizes, s, at) is Ok
-    ensure symbol(sizes, h + s, 8 * len(h) + at)
-        == Ok(Found(
-            symbol(sizes, s, at).value.symbol, 8 * len(h) + symbol(sizes, s, at).value.next
-        ))
-    assert symbol(sizes, s, at) == symbolFrom(sizes, s, at, 1, 0, 0)
-    assert symbol(sizes, h + s, 8 * len(h) + at)
-        == symbolFrom(sizes, h + s, 8 * len(h) + at, 1, 0, 0)
-    symbolFromLift(h, s, sizes, at, 1, 0, 0)
-
-lemma copiedLift(pre: bytes, out: bytes, distance: int, n: int):
-    require 1 <= distance and distance <= len(out)
-    ensure copied(pre + out, distance, n) == pre + copied(out, distance, n)
-    decreases n
-    if n > 0:
-        copiedLift(pre, out, distance, n - 1)
-        copiedLen(out, distance, n - 1)
-        made = copied(out, distance, n - 1)
-        assert (pre + made)[len(pre + made) - distance] == made[len(made) - distance]
-        catAssoc3(pre, made, [made[len(made) - distance]])
-
-lemma onwardLift(
-    h: bytes,
-    s: bytes,
-    lengths: List[int],
-    distances: List[int],
-    at: int,
-    out: bytes,
-    pre: bytes
-):
-    require onward(s, lengths, distances, at, out) is Some
-    ensure onward(h + s, lengths, distances, 8 * len(h) + at, pre + out)
-        == Some(Step(
-            pre + onward(s, lengths, distances, at, out).value.out,
-            8 * len(h) + onward(s, lengths, distances, at, out).value.next
-        ))
-    assert 0 <= at
-    match symbol(lengths, s, at):
-        case Err(_):
-            assert onward(s, lengths, distances, at, out) == None
-            assert false
-        case Ok(found):
-            symbolNext(lengths, s, at)
-            symbolLift(h, s, lengths, at)
-            if found.next <= at or found.symbol == 256:
-                assert onward(s, lengths, distances, at, out) == None
-                assert false
-            elif found.symbol < 256:
-                catAssoc3(pre, out, [found.symbol])
-            else:
-                if found.symbol > 285:
-                    assert onward(s, lengths, distances, at, out) == None
-                    assert false
-                more = lengthMore(found.symbol)
-                after = found.next + more
-                if after > 8 * len(s):
-                    assert onward(s, lengths, distances, at, out) == None
-                    assert false
-                bitsLift(h, s, found.next, more)
-                n = lengthBase(found.symbol) + bits(s, found.next, more)
-                match symbol(distances, s, after):
-                    case Err(_):
-                        assert onward(s, lengths, distances, at, out) == None
-                        assert false
-                    case Ok(far):
-                        symbolNext(distances, s, after)
-                        symbolLift(h, s, distances, after)
-                        assert 8 * len(h) + after == 8 * len(h) + found.next + more
-                        if far.symbol > 29 or far.symbol < 0:
-                            assert onward(s, lengths, distances, at, out) == None
-                            assert false
-                        dm = distanceMore(far.symbol)
-                        end = far.next + dm
-                        if end > 8 * len(s) or end <= at:
-                            assert onward(s, lengths, distances, at, out) == None
-                            assert false
-                        bitsLift(h, s, far.next, dm)
-                        distance = distanceBase(far.symbol) + bits(s, far.next, dm)
-                        if distance > len(out) or distance < 1:
-                            assert onward(s, lengths, distances, at, out) == None
-                            assert false
-                        copiedLift(pre, out, distance, n)
-
-lemma reachSnoc(
-    s: bytes,
-    lengths: List[int],
-    distances: List[int],
-    at: int,
-    out: bytes,
-    mid: int,
-    made: bytes,
-    to: int,
-    now: bytes
-):
-    require symReach(s, lengths, distances, at, out, mid, made)
-    require onward(s, lengths, distances, mid, made) == Some(Step(now, to)) and mid < to
-    ensure symReach(s, lengths, distances, at, out, to, now)
+lemma reachBlocks(s: bytes, at: int, out: bytes, mid: int, made: bytes, now: bytes, next: int):
+    require 0 <= at and reachB(s, at, out, mid, made)
+    require blockEnd(s, mid, made) == Some(Step(now, next)) and mid < next and bit(s, mid) == 1
+    ensure blocks(s, at, out, len(now)) == Ok(Decompressed(now, (next + 7) // 8))
     decreases mid - at
-    pass
-
-lemma reachLonger(
-    s: bytes, lengths: List[int], distances: List[int], at: int, out: bytes, to: int, now: bytes
-):
-    require symReach(s, lengths, distances, at, out, to, now)
-    ensure len(now) >= len(out) and now[:len(out)] == out
-    decreases to - at
-    if at != to:
-        assert at < to
-        match onward(s, lengths, distances, at, out):
+    if at == mid:
+        assert out == made
+        assert at + 3 <= 8 * len(s)
+        endBlockOf(s, at, out, len(now))
+    else:
+        assert at < mid
+        match blockEnd(s, at, out):
             case None:
                 assert false
             case Some(step):
-                onwardLonger(s, lengths, distances, at, out)
-                reachLonger(s, lengths, distances, step.next, step.out, to, now)
-                assert now[:len(out)] == step.out[:len(out)]
+                assert at + 3 <= 8 * len(s)
+                blockEndLonger(s, mid, made)
+                reachBLonger(s, step.next, step.out, mid, made)
+                endBlockOf(s, at, out, len(now))
+                reachBlocks(s, step.next, step.out, mid, made, now, next)
+
+lemma endBlockOf(s: bytes, at: int, out: bytes, most: int):
+    require blockEnd(s, at, out) is Some
+    require len(blockEnd(s, at, out).value.out) <= most
+    ensure block(s, at, out, most) == Ok(blockEnd(s, at, out).value)
+    assert 0 <= at and at + 3 <= 8 * len(s)
+    kind = bits(s, at + 1, 2)
+    if kind == 0:
+        from = (at + 3 + 7) // 8
+        if from + 4 > len(s):
+            assert plainEnd(s, at + 3, out) == None
+            assert false
+        n = s[from] + 256 * s[from + 1]
+        if n < 0 or n + s[from + 2] + 256 * s[from + 3] != 0xffff or from + 4 + n > len(s):
+            assert plainEnd(s, at + 3, out) == None
+            assert false
+        assert len(out + s[from + 4:from + 4 + n]) == len(out) + n
+        assert block(s, at, out, most) == plain(s, at + 3, out, most)
+    elif kind == 1:
+        endsSymbols(s, fixedLengths(), fixedDistances(), at + 3, out, most)
+        assert block(s, at, out, most)
+            == symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most)
+    elif kind == 2:
+        match codesAt(s, at + 3):
+            case Err(_):
+                assert head(s, at) == None
+                assert false
+            case Ok(coded):
+                assert head(s, at) == Some(coded)
+                endsSymbols(s, coded.lengths, coded.distances, coded.next, out, most)
+                assert ownCodes(s, at + 3, out, most)
+                    == symbols(s, coded.next, coded.lengths, coded.distances, out, most)
+                assert block(s, at, out, most) == ownCodes(s, at + 3, out, most)
+    else:
+        assert head(s, at) == None
+        assert false
+
+# With room for what they make, symbols ends where ends says.
+lemma endsSymbols(
+    s: bytes, lengths: List[int], distances: List[int], at: int, out: bytes, most: int
+):
+    require ends(s, lengths, distances, at, out) is Some
+    require len(ends(s, lengths, distances, at, out).value.out) <= most
+    ensure symbols(s, at, lengths, distances, out, most)
+        == Ok(ends(s, lengths, distances, at, out).value)
+    decreases 8 * len(s) - at
+    assert 0 <= at
+    match symbol(lengths, s, at):
+        case Err(_):
+            assert ends(s, lengths, distances, at, out) == None
+            assert false
+        case Ok(found):
+            if found.next <= at:
+                assert ends(s, lengths, distances, at, out) == None
+                assert false
+            elif found.symbol == 256:
+                assert symbols(s, at, lengths, distances, out, most) == Ok(Step(out, found.next))
+            else:
+                match onward(s, lengths, distances, at, out):
+                    case None:
+                        assert ends(s, lengths, distances, at, out) == None
+                        assert false
+                    case Some(step):
+                        if step.next <= at or step.next > 8 * len(s):
+                            assert ends(s, lengths, distances, at, out) == None
+                            assert false
+                        endsLonger(s, lengths, distances, step.next, step.out)
+                        onwardSymbols(s, lengths, distances, at, out, most)
+                        endsSymbols(s, lengths, distances, step.next, step.out, most)
+
+lemma endsLonger(s: bytes, lengths: List[int], distances: List[int], at: int, out: bytes):
+    require ends(s, lengths, distances, at, out) is Some
+    ensure len(ends(s, lengths, distances, at, out).value.out) >= len(out)
+    decreases 8 * len(s) - at
+    assert 0 <= at
+    match symbol(lengths, s, at):
+        case Err(_):
+            assert ends(s, lengths, distances, at, out) == None
+            assert false
+        case Ok(found):
+            if found.next <= at:
+                assert ends(s, lengths, distances, at, out) == None
+                assert false
+            elif found.symbol != 256:
+                match onward(s, lengths, distances, at, out):
+                    case None:
+                        assert ends(s, lengths, distances, at, out) == None
+                        assert false
+                    case Some(step):
+                        if step.next <= at or step.next > 8 * len(s):
+                            assert ends(s, lengths, distances, at, out) == None
+                            assert false
+                        onwardLonger(s, lengths, distances, at, out)
+                        endsLonger(s, lengths, distances, step.next, step.out)
 
 lemma onwardLonger(s: bytes, lengths: List[int], distances: List[int], at: int, out: bytes):
     require onward(s, lengths, distances, at, out) is Some
@@ -839,188 +981,6 @@ lemma copiedLonger(out: bytes, distance: int, n: int):
     ensure copied(out, distance, n)[:len(out)] == out
     decreases n
     pass
-
-# What the fast loop did on the input holds for all that was seen.
-lemma liftReach(
-    h: bytes,
-    s: bytes,
-    lengths: List[int],
-    distances: List[int],
-    at: int,
-    out: bytes,
-    to: int,
-    now: bytes,
-    pre: bytes,
-    first: int,
-    before: bytes
-):
-    require symReach(s, lengths, distances, at, out, to, now)
-    require symReach(h + s, lengths, distances, first, before, 8 * len(h) + at, pre + out)
-    ensure symReach(h + s, lengths, distances, first, before, 8 * len(h) + to, pre + now)
-    decreases to - at
-    if at != to:
-        assert at < to
-        match onward(s, lengths, distances, at, out):
-            case None:
-                assert false
-            case Some(step):
-                onwardLift(h, s, lengths, distances, at, out, pre)
-                reachSnoc(
-                    h + s,
-                    lengths,
-                    distances,
-                    first,
-                    before,
-                    8 * len(h) + at,
-                    pre + out,
-                    8 * len(h) + step.next,
-                    pre + step.out
-                )
-                liftReach(
-                    h, s, lengths, distances, step.next, step.out, to, now, pre, first, before
-                )
-
-lemma endsReach(
-    s: bytes,
-    lengths: List[int],
-    distances: List[int],
-    at: int,
-    out: bytes,
-    to: int,
-    now: bytes,
-    next: int
-):
-    require 0 <= at and symReach(s, lengths, distances, at, out, to, now)
-    require symbol(lengths, s, to) == Ok(Found(256, next)) and to < next
-    ensure ends(s, lengths, distances, at, out) == Some(Step(now, next))
-    decreases to - at
-    if at != to:
-        assert at < to
-        match onward(s, lengths, distances, at, out):
-            case None:
-                assert false
-            case Some(step):
-                symbolNext(lengths, s, to)
-                assert step.next <= 8 * len(s)
-                match symbol(lengths, s, at):
-                    case Err(_):
-                        assert onward(s, lengths, distances, at, out) == None
-                        assert false
-                    case Ok(found):
-                        if found.next <= at or found.symbol == 256:
-                            assert onward(s, lengths, distances, at, out) == None
-                            assert false
-                endsReach(s, lengths, distances, step.next, step.out, to, now, next)
-
-lemma headEnd(
-    s: bytes, at: int, out: bytes, lengths: List[int], distances: List[int], first: int
-):
-    require 0 <= at and at + 3 <= 8 * len(s) and bits(s, at + 1, 2) != 0
-    require head(s, at) == Some(Coded(lengths, distances, first))
-    ensure blockEnd(s, at, out) == ends(s, lengths, distances, first, out)
-    pass
-
-# A block has ended.
-lemma endBlock(s: bytes, at: int, out: bytes, now: bytes, next: int):
-    require reachB(s, 0, "", at, out)
-    require 0 <= at and at < next and blockEnd(s, at, out) == Some(Step(now, next))
-    ensure bit(s, at) != 1 or finished(s, now, (next + 7) // 8)
-    ensure bit(s, at) == 1 or reachB(s, 0, "", next, now)
-    assert at + 3 <= 8 * len(s)
-    if bit(s, at) == 1:
-        reachBlocks(s, 0, "", at, out, now, next)
-    else:
-        assert bit(s, at) == 0
-        blocksSnoc(s, 0, "", at, out, now, next)
-
-lemma blocksSnoc(s: bytes, at: int, out: bytes, mid: int, made: bytes, now: bytes, next: int):
-    require 0 <= at and reachB(s, at, out, mid, made)
-    require blockEnd(s, mid, made) == Some(Step(now, next)) and mid < next and bit(s, mid) == 0
-    ensure reachB(s, at, out, next, now)
-    decreases mid - at
-    pass
-
-lemma reachBLonger(s: bytes, at: int, out: bytes, to: int, now: bytes):
-    require 0 <= at and reachB(s, at, out, to, now)
-    ensure len(now) >= len(out)
-    decreases to - at
-    if at != to:
-        assert at < to
-        match blockEnd(s, at, out):
-            case None:
-                assert false
-            case Some(step):
-                blockEndLonger(s, at, out)
-                reachBLonger(s, step.next, step.out, to, now)
-
-lemma endsLonger(s: bytes, lengths: List[int], distances: List[int], at: int, out: bytes):
-    require ends(s, lengths, distances, at, out) is Some
-    ensure len(ends(s, lengths, distances, at, out).value.out) >= len(out)
-    decreases 8 * len(s) - at
-    assert 0 <= at
-    match symbol(lengths, s, at):
-        case Err(_):
-            assert ends(s, lengths, distances, at, out) == None
-            assert false
-        case Ok(found):
-            if found.next <= at:
-                assert ends(s, lengths, distances, at, out) == None
-                assert false
-            elif found.symbol != 256:
-                match onward(s, lengths, distances, at, out):
-                    case None:
-                        assert ends(s, lengths, distances, at, out) == None
-                        assert false
-                    case Some(step):
-                        if step.next <= at or step.next > 8 * len(s):
-                            assert ends(s, lengths, distances, at, out) == None
-                            assert false
-                        onwardLonger(s, lengths, distances, at, out)
-                        endsLonger(s, lengths, distances, step.next, step.out)
-
-lemma blockEndLonger(s: bytes, at: int, out: bytes):
-    require blockEnd(s, at, out) is Some
-    ensure len(blockEnd(s, at, out).value.out) >= len(out)
-    assert 0 <= at and at + 3 <= 8 * len(s)
-    if bits(s, at + 1, 2) != 0:
-        match head(s, at):
-            case None:
-                assert false
-            case Some(coded):
-                endsLonger(s, coded.lengths, coded.distances, coded.next, out)
-
-# With room for what they make, symbols ends where ends says.
-lemma endsSymbols(
-    s: bytes, lengths: List[int], distances: List[int], at: int, out: bytes, most: int
-):
-    require ends(s, lengths, distances, at, out) is Some
-    require len(ends(s, lengths, distances, at, out).value.out) <= most
-    ensure symbols(s, at, lengths, distances, out, most)
-        == Ok(ends(s, lengths, distances, at, out).value)
-    decreases 8 * len(s) - at
-    assert 0 <= at
-    match symbol(lengths, s, at):
-        case Err(_):
-            assert ends(s, lengths, distances, at, out) == None
-            assert false
-        case Ok(found):
-            if found.next <= at:
-                assert ends(s, lengths, distances, at, out) == None
-                assert false
-            elif found.symbol == 256:
-                assert symbols(s, at, lengths, distances, out, most) == Ok(Step(out, found.next))
-            else:
-                match onward(s, lengths, distances, at, out):
-                    case None:
-                        assert ends(s, lengths, distances, at, out) == None
-                        assert false
-                    case Some(step):
-                        if step.next <= at or step.next > 8 * len(s):
-                            assert ends(s, lengths, distances, at, out) == None
-                            assert false
-                        endsLonger(s, lengths, distances, step.next, step.out)
-                        onwardSymbols(s, lengths, distances, at, out, most)
-                        endsSymbols(s, lengths, distances, step.next, step.out, most)
 
 lemma onwardSymbols(
     s: bytes, lengths: List[int], distances: List[int], at: int, out: bytes, most: int
@@ -1071,294 +1031,61 @@ lemma onwardSymbols(
                             assert false
                         copiedLen(out, distance, n)
 
-lemma endBlockOf(s: bytes, at: int, out: bytes, most: int):
+lemma blockEndLonger(s: bytes, at: int, out: bytes):
     require blockEnd(s, at, out) is Some
-    require len(blockEnd(s, at, out).value.out) <= most
-    ensure block(s, at, out, most) == Ok(blockEnd(s, at, out).value)
+    ensure len(blockEnd(s, at, out).value.out) >= len(out)
     assert 0 <= at and at + 3 <= 8 * len(s)
-    kind = bits(s, at + 1, 2)
-    if kind == 0:
-        from = (at + 3 + 7) // 8
-        if from + 4 > len(s):
-            assert plainEnd(s, at + 3, out) == None
-            assert false
-        n = s[from] + 256 * s[from + 1]
-        if n < 0 or n + s[from + 2] + 256 * s[from + 3] != 0xffff or from + 4 + n > len(s):
-            assert plainEnd(s, at + 3, out) == None
-            assert false
-        assert len(out + s[from + 4:from + 4 + n]) == len(out) + n
-        assert block(s, at, out, most) == plain(s, at + 3, out, most)
-    elif kind == 1:
-        endsSymbols(s, fixedLengths(), fixedDistances(), at + 3, out, most)
-        assert block(s, at, out, most)
-            == symbols(s, at + 3, fixedLengths(), fixedDistances(), out, most)
-    elif kind == 2:
-        match codesAt(s, at + 3):
-            case Err(_):
-                assert head(s, at) == None
+    if bits(s, at + 1, 2) != 0:
+        match head(s, at):
+            case None:
                 assert false
-            case Ok(coded):
-                assert head(s, at) == Some(coded)
-                endsSymbols(s, coded.lengths, coded.distances, coded.next, out, most)
-                assert ownCodes(s, at + 3, out, most)
-                    == symbols(s, coded.next, coded.lengths, coded.distances, out, most)
-                assert block(s, at, out, most) == ownCodes(s, at + 3, out, most)
-    else:
-        assert head(s, at) == None
-        assert false
+            case Some(coded):
+                endsLonger(s, coded.lengths, coded.distances, coded.next, out)
 
-lemma reachBlocks(s: bytes, at: int, out: bytes, mid: int, made: bytes, now: bytes, next: int):
-    require 0 <= at and reachB(s, at, out, mid, made)
-    require blockEnd(s, mid, made) == Some(Step(now, next)) and mid < next and bit(s, mid) == 1
-    ensure blocks(s, at, out, len(now)) == Ok(Decompressed(now, (next + 7) // 8))
-    decreases mid - at
-    if at == mid:
-        assert out == made
-        assert at + 3 <= 8 * len(s)
-        endBlockOf(s, at, out, len(now))
-    else:
-        assert at < mid
+lemma reachBLonger(s: bytes, at: int, out: bytes, to: int, now: bytes):
+    require 0 <= at and reachB(s, at, out, to, now)
+    ensure len(now) >= len(out)
+    decreases to - at
+    if at != to:
+        assert at < to
         match blockEnd(s, at, out):
             case None:
                 assert false
             case Some(step):
-                assert at + 3 <= 8 * len(s)
-                blockEndLonger(s, mid, made)
-                reachBLonger(s, step.next, step.out, mid, made)
-                endBlockOf(s, at, out, len(now))
-                reachBlocks(s, step.next, step.out, mid, made, now, next)
+                blockEndLonger(s, at, out)
+                reachBLonger(s, step.next, step.out, to, now)
 
-# More input changes nothing that was read.
+lemma blocksSnoc(s: bytes, at: int, out: bytes, mid: int, made: bytes, now: bytes, next: int):
+    require 0 <= at and reachB(s, at, out, mid, made)
+    require blockEnd(s, mid, made) == Some(Step(now, next)) and mid < next and bit(s, mid) == 0
+    ensure reachB(s, at, out, next, now)
+    decreases mid - at
+    pass
 
-lemma finishedMore(s: bytes, more: bytes, out: bytes, used: int):
-    require finished(s, out, used)
-    ensure finished(s + more, out, used)
-    blocksMore(s, more, 0, "", len(out))
-
-lemma onwardMore(
-    s: bytes, more: bytes, lengths: List[int], distances: List[int], at: int, out: bytes
-):
-    require onward(s, lengths, distances, at, out) is Some
-    ensure onward(s + more, lengths, distances, at, out) == onward(s, lengths, distances, at, out)
-    assert 0 <= at
-    match symbol(lengths, s, at):
+fn head(s: bytes, at: int) -> Option[Coded]:
+    if at < 0 or at + 3 > 8 * len(s):
+        return None
+    kind = bits(s, at + 1, 2)
+    if kind == 1:
+        return Some(Coded(fixedLengths(), fixedDistances(), at + 3))
+    if kind != 2:
+        return None
+    match codesAt(s, at + 3):
+        case Ok(coded):
+            return Some(coded)
         case Err(_):
-            assert onward(s, lengths, distances, at, out) == None
-            assert false
-        case Ok(found):
-            symbolNext(lengths, s, at)
-            symbolMore(lengths, s, more, at)
-            if found.next <= at or found.symbol == 256:
-                assert onward(s, lengths, distances, at, out) == None
-                assert false
-            elif found.symbol >= 256:
-                if found.symbol > 285:
-                    assert onward(s, lengths, distances, at, out) == None
-                    assert false
-                lm = lengthMore(found.symbol)
-                after = found.next + lm
-                if after > 8 * len(s):
-                    assert onward(s, lengths, distances, at, out) == None
-                    assert false
-                bitsMore(s, more, found.next, lm)
-                match symbol(distances, s, after):
-                    case Err(_):
-                        assert onward(s, lengths, distances, at, out) == None
-                        assert false
-                    case Ok(far):
-                        symbolNext(distances, s, after)
-                        symbolMore(distances, s, more, after)
-                        if far.symbol > 29 or far.symbol < 0:
-                            assert onward(s, lengths, distances, at, out) == None
-                            assert false
-                        dm = distanceMore(far.symbol)
-                        if far.next + dm > 8 * len(s):
-                            assert onward(s, lengths, distances, at, out) == None
-                            assert false
-                        bitsMore(s, more, far.next, dm)
-
-lemma symReachMore(
-    s: bytes,
-    more: bytes,
-    lengths: List[int],
-    distances: List[int],
-    at: int,
-    out: bytes,
-    to: int,
-    now: bytes
-):
-    require symReach(s, lengths, distances, at, out, to, now)
-    ensure symReach(s + more, lengths, distances, at, out, to, now)
-    decreases to - at
-    if at != to:
-        assert at < to
-        match onward(s, lengths, distances, at, out):
-            case None:
-                assert false
-            case Some(step):
-                onwardMore(s, more, lengths, distances, at, out)
-                symReachMore(s, more, lengths, distances, step.next, step.out, to, now)
-
-lemma endsMore(
-    s: bytes, more: bytes, lengths: List[int], distances: List[int], at: int, out: bytes
-):
-    require ends(s, lengths, distances, at, out) is Some
-    ensure ends(s + more, lengths, distances, at, out) == ends(s, lengths, distances, at, out)
-    decreases 8 * len(s) - at
-    assert 0 <= at
-    match symbol(lengths, s, at):
-        case Err(_):
-            assert ends(s, lengths, distances, at, out) == None
-            assert false
-        case Ok(found):
-            symbolNext(lengths, s, at)
-            symbolMore(lengths, s, more, at)
-            if found.next <= at:
-                assert ends(s, lengths, distances, at, out) == None
-                assert false
-            elif found.symbol != 256:
-                match onward(s, lengths, distances, at, out):
-                    case None:
-                        assert ends(s, lengths, distances, at, out) == None
-                        assert false
-                    case Some(step):
-                        if step.next <= at or step.next > 8 * len(s):
-                            assert ends(s, lengths, distances, at, out) == None
-                            assert false
-                        onwardMore(s, more, lengths, distances, at, out)
-                        endsMore(s, more, lengths, distances, step.next, step.out)
-
-lemma codesForward(s: bytes, at: int):
-    require 0 <= at and codesAt(s, at) is Ok
-    ensure at < codesAt(s, at).value.next and codesAt(s, at).value.next <= 8 * len(s)
-    n = bits(s, at, 5) + 257
-    m = bits(s, at + 5, 5) + 1
-    k = bits(s, at + 10, 4) + 4
-    if at + 14 > 8 * len(s):
-        assert codesAt(s, at) == Err(Truncated)
-        assert false
-    if n > 286 or m > 30:
-        assert codesAt(s, at) == Err(Malformed)
-        assert false
-    if at + 14 + 3 * k > 8 * len(s):
-        assert codesAt(s, at) == Err(Truncated)
-        assert false
-    code = third(s, at + 14, k)
-    if not isCode(code):
-        assert codesAt(s, at) == Err(Malformed)
-        assert false
-    match sizesFrom(s, at + 14 + 3 * k, code, [], n + m):
-        case Err(why):
-            assert codesAt(s, at) == Err(why)
-            assert false
-        case Ok(sz):
-            sizesFromBound(s, at + 14 + 3 * k, code, [], n + m)
-            if sz.sizes[256] == 0 or not isCode(sz.sizes[:n]) or not isCode(sz.sizes[n:]):
-                assert codesAt(s, at) == Err(Malformed)
-                assert false
-            assert codesAt(s, at) == Ok(Coded(sz.sizes[:n], sz.sizes[n:], sz.next))
-
-lemma codesMore(s: bytes, more: bytes, at: int):
-    require 0 <= at and codesAt(s, at) is Ok
-    ensure codesAt(s + more, at) == codesAt(s, at)
-    n = bits(s, at, 5) + 257
-    m = bits(s, at + 5, 5) + 1
-    k = bits(s, at + 10, 4) + 4
-    if at + 14 > 8 * len(s):
-        assert codesAt(s, at) == Err(Truncated)
-        assert false
-    if n > 286 or m > 30:
-        assert codesAt(s, at) == Err(Malformed)
-        assert false
-    if at + 14 + 3 * k > 8 * len(s):
-        assert codesAt(s, at) == Err(Truncated)
-        assert false
-    bitsMore(s, more, at, 5)
-    bitsMore(s, more, at + 5, 5)
-    bitsMore(s, more, at + 10, 4)
-    thirdMore(s, more, at + 14, k)
-    code = third(s, at + 14, k)
-    if not isCode(code):
-        assert codesAt(s, at) == Err(Malformed)
-        assert false
-    match sizesFrom(s, at + 14 + 3 * k, code, [], n + m):
-        case Err(why):
-            assert codesAt(s, at) == Err(why)
-            assert false
-        case Ok(_):
-            sizesFromBound(s, at + 14 + 3 * k, code, [], n + m)
-            sizesFromMore(s, more, at + 14 + 3 * k, code, [], n + m)
-
-lemma thirdLift(h: bytes, s: bytes, at: int, k: int):
-    require 0 <= at and 0 <= k and at + 3 * k <= 8 * len(s)
-    ensure third(h + s, 8 * len(h) + at, k) == third(s, at, k)
-    decreases k
-    if k > 0:
-        thirdLift(h, s, at, k - 1)
-        bitsLift(h, s, at + 3 * (k - 1), 3)
-        assert 8 * len(h) + (at + 3 * (k - 1)) == 8 * len(h) + at + 3 * (k - 1)
-
-lemma sizesFromLift(h: bytes, s: bytes, at: int, code: List[int], done: List[int], total: int):
-    require 0 <= at and at <= 8 * len(s) and 0 <= total and len(done) <= total
-    require sizesFrom(s, at, code, done, total) is Ok
-    ensure sizesFrom(h + s, 8 * len(h) + at, code, done, total)
-        == Ok(Sizes(
-            sizesFrom(s, at, code, done, total).value.sizes,
-            8 * len(h) + sizesFrom(s, at, code, done, total).value.next
-        ))
-    decreases total - len(done)
-    far = 8 * len(h) + at
-    if len(done) >= total:
-        assert len(done) == total
-        assert sizesFrom(s, at, code, done, total) == Ok(Sizes(done, at))
-        assert sizesFrom(h + s, far, code, done, total) == Ok(Sizes(done, far))
-    else:
-        match symbol(code, s, at):
-            case Err(why):
-                assert sizesFrom(s, at, code, done, total) == Err(why)
-                assert false
-            case Ok(found):
-                symbolNext(code, s, at)
-                symbolLift(h, s, code, at)
-                there = 8 * len(h) + found.next
-                if found.symbol < 16:
-                    assert sizesFrom(s, at, code, done, total)
-                        == sizesFrom(s, found.next, code, done + [found.symbol], total)
-                    assert sizesFrom(h + s, far, code, done, total)
-                        == sizesFrom(h + s, there, code, done + [found.symbol], total)
-                    sizesFromLift(h, s, found.next, code, done + [found.symbol], total)
-                else:
-                    more = 2 if found.symbol == 16 else 3 if found.symbol == 17 else 7
-                    if found.next + more > 8 * len(s):
-                        assert sizesFrom(s, at, code, done, total) == Err(Truncated)
-                        assert false
-                    if found.symbol == 16 and len(done) == 0:
-                        assert sizesFrom(s, at, code, done, total) == Err(Malformed)
-                        assert false
-                    bitsLift(h, s, found.next, more)
-                    n = bits(s, found.next, more) + (11 if found.symbol == 18 else 3)
-                    val = done[len(done) - 1] if found.symbol == 16 else 0
-                    assert sizesFrom(s, at, code, done, total)
-                        == sizesFrom(s, found.next + more, code, repeated(done, val, n), total)
-                    assert sizesFrom(h + s, far, code, done, total)
-                        == sizesFrom(h + s, there + more, code, repeated(done, val, n), total)
-                    if len(repeated(done, val, n)) > total:
-                        assert sizesFrom(
-                            s, found.next + more, code, repeated(done, val, n), total
-                        )
-                            == Err(Malformed)
-                        assert false
-                    sizesFromLift(h, s, found.next + more, code, repeated(done, val, n), total)
-                    assert 8 * len(h) + (found.next + more) == there + more
+            return None
 
 lemma codesLift(h: bytes, s: bytes, at: int):
     require 0 <= at and codesAt(s, at) is Ok
     ensure codesAt(h + s, 8 * len(h) + at)
-        == Ok(Coded(
-            codesAt(s, at).value.lengths,
-            codesAt(s, at).value.distances,
-            8 * len(h) + codesAt(s, at).value.next
-        ))
+        == Ok(
+            Coded(
+                codesAt(s, at).value.lengths,
+                codesAt(s, at).value.distances,
+                8 * len(h) + codesAt(s, at).value.next
+            )
+        )
     n = bits(s, at, 5) + 257
     m = bits(s, at + 5, 5) + 1
     k = bits(s, at + 10, 4) + 4
@@ -1396,109 +1123,386 @@ lemma codesLift(h: bytes, s: bytes, at: int):
                 assert false
             assert codesAt(s, at) == Ok(Coded(sz.sizes[:n], sz.sizes[n:], sz.next))
 
-lemma plainLift(h: bytes, s: bytes, at: int, out: bytes, pre: bytes):
-    require plainEnd(s, at, out) is Some
-    ensure plainEnd(h + s, 8 * len(h) + at, pre + out)
-        == Some(Step(
-            pre + plainEnd(s, at, out).value.out, 8 * len(h) + plainEnd(s, at, out).value.next
-        ))
-    assert 0 <= at
-    from = (at + 7) // 8
-    if from + 4 > len(s):
-        assert plainEnd(s, at, out) == None
-        assert false
-    n = s[from] + 256 * s[from + 1]
-    if n < 0 or n + s[from + 2] + 256 * s[from + 3] != 0xffff or from + 4 + n > len(s):
-        assert plainEnd(s, at, out) == None
-        assert false
-    shiftBytes(len(h), at)
-    far = len(h) + from
-    byteLift(h, s, from)
-    byteLift(h, s, from + 1)
-    byteLift(h, s, from + 2)
-    byteLift(h, s, from + 3)
-    assert (h + s)[far + 4:far + 4 + n] == s[from + 4:from + 4 + n]
-    catAssoc3(pre, out, s[from + 4:from + 4 + n])
+lemma thirdLift(h: bytes, s: bytes, at: int, k: int):
+    require 0 <= at and 0 <= k and at + 3 * k <= 8 * len(s)
+    ensure third(h + s, 8 * len(h) + at, k) == third(s, at, k)
+    decreases k
+    if k > 0:
+        thirdLift(h, s, at, k - 1)
+        bitsLift(h, s, at + 3 * (k - 1), 3)
+        assert 8 * len(h) + (at + 3 * (k - 1)) == 8 * len(h) + at + 3 * (k - 1)
 
-lemma plainEndMore(s: bytes, more: bytes, at: int, out: bytes):
-    require plainEnd(s, at, out) is Some
-    ensure plainEnd(s + more, at, out) == plainEnd(s, at, out)
-    assert 0 <= at
-    from = (at + 7) // 8
-    if from + 4 > len(s):
-        assert plainEnd(s, at, out) == None
-        assert false
-    n = s[from] + 256 * s[from + 1]
-    if n < 0 or n + s[from + 2] + 256 * s[from + 3] != 0xffff or from + 4 + n > len(s):
-        assert plainEnd(s, at, out) == None
-        assert false
-    assert (s + more)[from] == s[from] and (s + more)[from + 1] == s[from + 1]
-    assert (s + more)[from + 2] == s[from + 2] and (s + more)[from + 3] == s[from + 3]
-    prefixSlice(s, more, from + 4, from + 4 + n)
-
-lemma headMore(s: bytes, more: bytes, at: int):
-    require head(s, at) is Some
-    ensure head(s + more, at) == head(s, at)
-    assert 0 <= at and at + 3 <= 8 * len(s)
-    bitsMore(s, more, at + 1, 2)
-    kind = bits(s, at + 1, 2)
-    if kind == 2:
-        match codesAt(s, at + 3):
-            case Err(_):
-                assert head(s, at) == None
-                assert false
-            case Ok(_):
-                codesMore(s, more, at + 3)
-    elif kind != 1:
-        assert head(s, at) == None
-        assert false
-
-lemma blockEndMore(s: bytes, more: bytes, at: int, out: bytes):
-    require blockEnd(s, at, out) is Some
-    ensure blockEnd(s + more, at, out) == blockEnd(s, at, out)
-    assert 0 <= at and at + 3 <= 8 * len(s)
-    bitsMore(s, more, at + 1, 2)
-    if bits(s, at + 1, 2) == 0:
-        plainEndMore(s, more, at + 3, out)
+lemma sizesFromLift(h: bytes, s: bytes, at: int, code: List[int], done: List[int], total: int):
+    require 0 <= at and at <= 8 * len(s) and 0 <= total and len(done) <= total
+    require sizesFrom(s, at, code, done, total) is Ok
+    ensure sizesFrom(h + s, 8 * len(h) + at, code, done, total)
+        == Ok(
+            Sizes(
+                sizesFrom(s, at, code, done, total).value.sizes,
+                8 * len(h) + sizesFrom(s, at, code, done, total).value.next
+            )
+        )
+    decreases total - len(done)
+    far = 8 * len(h) + at
+    if len(done) >= total:
+        assert len(done) == total
+        assert sizesFrom(s, at, code, done, total) == Ok(Sizes(done, at))
+        assert sizesFrom(h + s, far, code, done, total) == Ok(Sizes(done, far))
     else:
-        match head(s, at):
-            case None:
+        match symbol(code, s, at):
+            case Err(why):
+                assert sizesFrom(s, at, code, done, total) == Err(why)
                 assert false
-            case Some(coded):
-                headMore(s, more, at)
-                endsMore(s, more, coded.lengths, coded.distances, coded.next, out)
+            case Ok(found):
+                symbolNext(code, s, at)
+                symbolLift(h, s, code, at)
+                there = 8 * len(h) + found.next
+                if found.symbol < 16:
+                    assert sizesFrom(s, at, code, done, total)
+                        == sizesFrom(s, found.next, code, done + [found.symbol], total)
+                    assert sizesFrom(h + s, far, code, done, total)
+                        == sizesFrom(h + s, there, code, done + [found.symbol], total)
+                    sizesFromLift(h, s, found.next, code, done + [found.symbol], total)
+                else:
+                    more = 2 if found.symbol == 16 else 3 if found.symbol == 17 else 7
+                    if found.next + more > 8 * len(s):
+                        assert sizesFrom(s, at, code, done, total) == Err(Truncated)
+                        assert false
+                    if found.symbol == 16 and len(done) == 0:
+                        assert sizesFrom(s, at, code, done, total) == Err(Malformed)
+                        assert false
+                    bitsLift(h, s, found.next, more)
+                    n = bits(s, found.next, more) + (11 if found.symbol == 18 else 3)
+                    val = done[len(done) - 1] if found.symbol == 16 else 0
+                    assert sizesFrom(s, at, code, done, total)
+                        == sizesFrom(s, found.next + more, code, repeated(done, val, n), total)
+                    assert sizesFrom(h + s, far, code, done, total)
+                        == sizesFrom(h + s, there + more, code, repeated(done, val, n), total)
+                    if len(repeated(done, val, n)) > total:
+                        assert sizesFrom(s, found.next + more, code, repeated(done, val, n), total)
+                            == Err(Malformed)
+                        assert false
+                    sizesFromLift(h, s, found.next + more, code, repeated(done, val, n), total)
+                    assert 8 * len(h) + (found.next + more) == there + more
 
-lemma reachBMore(s: bytes, more: bytes, at: int, out: bytes, to: int, now: bytes):
-    require 0 <= at and reachB(s, at, out, to, now)
-    ensure reachB(s + more, at, out, to, now)
+lemma codesForward(s: bytes, at: int):
+    require 0 <= at and codesAt(s, at) is Ok
+    ensure at < codesAt(s, at).value.next and codesAt(s, at).value.next <= 8 * len(s)
+    n = bits(s, at, 5) + 257
+    m = bits(s, at + 5, 5) + 1
+    k = bits(s, at + 10, 4) + 4
+    if at + 14 > 8 * len(s):
+        assert codesAt(s, at) == Err(Truncated)
+        assert false
+    if n > 286 or m > 30:
+        assert codesAt(s, at) == Err(Malformed)
+        assert false
+    if at + 14 + 3 * k > 8 * len(s):
+        assert codesAt(s, at) == Err(Truncated)
+        assert false
+    code = third(s, at + 14, k)
+    if not isCode(code):
+        assert codesAt(s, at) == Err(Malformed)
+        assert false
+    match sizesFrom(s, at + 14 + 3 * k, code, [], n + m):
+        case Err(why):
+            assert codesAt(s, at) == Err(why)
+            assert false
+        case Ok(sz):
+            sizesFromBound(s, at + 14 + 3 * k, code, [], n + m)
+            if sz.sizes[256] == 0 or not isCode(sz.sizes[:n]) or not isCode(sz.sizes[n:]):
+                assert codesAt(s, at) == Err(Malformed)
+                assert false
+            assert codesAt(s, at) == Ok(Coded(sz.sizes[:n], sz.sizes[n:], sz.next))
+
+# Symbols lead from at, with out made, to to, with now made.
+fn symReach(
+    s: bytes, lengths: List[int], distances: List[int], at: int, out: bytes, to: int, now: bytes
+) -> bool:
+    decreases to - at
+    if at == to:
+        return out == now
+    if at > to:
+        return false
+    match onward(s, lengths, distances, at, out):
+        case None:
+            return false
+        case Some(step):
+            return step.next > at
+                and step.next <= to
+                and symReach(s, lengths, distances, step.next, step.out, to, now)
+
+# What the fast loop did on the input holds for all that was seen.
+lemma liftReach(
+    h: bytes,
+    s: bytes,
+    lengths: List[int],
+    distances: List[int],
+    at: int,
+    out: bytes,
+    to: int,
+    now: bytes,
+    pre: bytes,
+    first: int,
+    before: bytes
+):
+    require symReach(s, lengths, distances, at, out, to, now)
+    require symReach(h + s, lengths, distances, first, before, 8 * len(h) + at, pre + out)
+    ensure symReach(h + s, lengths, distances, first, before, 8 * len(h) + to, pre + now)
     decreases to - at
     if at != to:
         assert at < to
-        match blockEnd(s, at, out):
+        match onward(s, lengths, distances, at, out):
             case None:
                 assert false
             case Some(step):
-                assert at + 3 <= 8 * len(s)
-                blockEndMore(s, more, at, out)
-                bitMore(s, more, at)
-                reachBMore(s, more, step.next, step.out, to, now)
+                onwardLift(h, s, lengths, distances, at, out, pre)
+                reachSnoc(
+                    h + s,
+                    lengths,
+                    distances,
+                    first,
+                    before,
+                    8 * len(h) + at,
+                    pre + out,
+                    8 * len(h) + step.next,
+                    pre + step.out
+                )
+                liftReach(
+                    h, s, lengths, distances, step.next, step.out, to, now, pre, first, before
+                )
 
-lemma insideMore(
+lemma onwardLift(
+    h: bytes, s: bytes, lengths: List[int], distances: List[int], at: int, out: bytes, pre: bytes
+):
+    require onward(s, lengths, distances, at, out) is Some
+    ensure onward(h + s, lengths, distances, 8 * len(h) + at, pre + out)
+        == Some(
+            Step(
+                pre + onward(s, lengths, distances, at, out).value.out,
+                8 * len(h) + onward(s, lengths, distances, at, out).value.next
+            )
+        )
+    assert 0 <= at
+    match symbol(lengths, s, at):
+        case Err(_):
+            assert onward(s, lengths, distances, at, out) == None
+            assert false
+        case Ok(found):
+            symbolNext(lengths, s, at)
+            symbolLift(h, s, lengths, at)
+            if found.next <= at or found.symbol == 256:
+                assert onward(s, lengths, distances, at, out) == None
+                assert false
+            elif found.symbol < 256:
+                catAssoc3(pre, out, [found.symbol])
+            else:
+                if found.symbol > 285:
+                    assert onward(s, lengths, distances, at, out) == None
+                    assert false
+                more = lengthMore(found.symbol)
+                after = found.next + more
+                if after > 8 * len(s):
+                    assert onward(s, lengths, distances, at, out) == None
+                    assert false
+                bitsLift(h, s, found.next, more)
+                n = lengthBase(found.symbol) + bits(s, found.next, more)
+                match symbol(distances, s, after):
+                    case Err(_):
+                        assert onward(s, lengths, distances, at, out) == None
+                        assert false
+                    case Ok(far):
+                        symbolNext(distances, s, after)
+                        symbolLift(h, s, distances, after)
+                        assert 8 * len(h) + after == 8 * len(h) + found.next + more
+                        if far.symbol > 29 or far.symbol < 0:
+                            assert onward(s, lengths, distances, at, out) == None
+                            assert false
+                        dm = distanceMore(far.symbol)
+                        end = far.next + dm
+                        if end > 8 * len(s) or end <= at:
+                            assert onward(s, lengths, distances, at, out) == None
+                            assert false
+                        bitsLift(h, s, far.next, dm)
+                        distance = distanceBase(far.symbol) + bits(s, far.next, dm)
+                        if distance > len(out) or distance < 1:
+                            assert onward(s, lengths, distances, at, out) == None
+                            assert false
+                        copiedLift(pre, out, distance, n)
+
+lemma copiedLift(pre: bytes, out: bytes, distance: int, n: int):
+    require 1 <= distance and distance <= len(out)
+    ensure copied(pre + out, distance, n) == pre + copied(out, distance, n)
+    decreases n
+    if n > 0:
+        copiedLift(pre, out, distance, n - 1)
+        copiedLen(out, distance, n - 1)
+        made = copied(out, distance, n - 1)
+        assert (pre + made)[len(pre + made) - distance] == made[len(made) - distance]
+        catAssoc3(pre, made, [made[len(made) - distance]])
+
+lemma reachSnoc(
     s: bytes,
-    more: bytes,
-    start: int,
-    before: bytes,
-    first: int,
     lengths: List[int],
     distances: List[int],
-    last: bool,
     at: int,
-    out: bytes
+    out: bytes,
+    mid: int,
+    made: bytes,
+    to: int,
+    now: bytes
 ):
-    require inside(s, start, before, first, lengths, distances, last, at, out)
-    ensure inside(s + more, start, before, first, lengths, distances, last, at, out)
-    reachBMore(s, more, 0, "", start, before)
-    bitsMore(s, more, start + 1, 2)
-    headMore(s, more, start)
-    bitMore(s, more, start)
-    symReachMore(s, more, lengths, distances, first, before, at, out)
+    require symReach(s, lengths, distances, at, out, mid, made)
+    require onward(s, lengths, distances, mid, made) == Some(Step(now, to)) and mid < to
+    ensure symReach(s, lengths, distances, at, out, to, now)
+    decreases mid - at
+    pass
+
+lemma reachLonger(
+    s: bytes, lengths: List[int], distances: List[int], at: int, out: bytes, to: int, now: bytes
+):
+    require symReach(s, lengths, distances, at, out, to, now)
+    ensure len(now) >= len(out) and now[:len(out)] == out
+    decreases to - at
+    if at != to:
+        assert at < to
+        match onward(s, lengths, distances, at, out):
+            case None:
+                assert false
+            case Some(step):
+                onwardLonger(s, lengths, distances, at, out)
+                reachLonger(s, lengths, distances, step.next, step.out, to, now)
+                assert now[:len(out)] == step.out[:len(out)]
+
+lemma symbolLift(h: bytes, s: bytes, sizes: List[int], at: int):
+    require 0 <= at
+    require symbol(sizes, s, at) is Ok
+    ensure symbol(sizes, h + s, 8 * len(h) + at)
+        == Ok(
+            Found(symbol(sizes, s, at).value.symbol, 8 * len(h) + symbol(sizes, s, at).value.next)
+        )
+    assert symbol(sizes, s, at) == symbolFrom(sizes, s, at, 1, 0, 0)
+    assert symbol(sizes, h + s, 8 * len(h) + at)
+        == symbolFrom(sizes, h + s, 8 * len(h) + at, 1, 0, 0)
+    symbolFromLift(h, s, sizes, at, 1, 0, 0)
+
+lemma symbolFromLift(
+    h: bytes, s: bytes, sizes: List[int], at: int, size: int, number: int, first: int
+):
+    require 0 <= at and 1 <= size and size <= longest
+    require symbolFrom(sizes, s, at, size, number, first) is Ok
+    ensure symbolFrom(sizes, h + s, 8 * len(h) + at, size, number, first)
+        == Ok(
+            Found(
+                symbolFrom(sizes, s, at, size, number, first).value.symbol,
+                8 * len(h) + symbolFrom(sizes, s, at, size, number, first).value.next
+            )
+        )
+    decreases longest + 1 - size
+    symbolFromNext(sizes, s, at, size, number, first)
+    bitLift(h, s, at)
+    far = 8 * len(h) + at
+    now = number + bit(s, at)
+    here = howMany(sizes, size)
+    if now - first < here:
+        assert symbolFrom(sizes, s, at, size, number, first)
+            == Ok(Found(nth(sizes, size, now - first, 0), at + 1))
+        assert symbolFrom(sizes, h + s, far, size, number, first)
+            == Ok(Found(nth(sizes, size, now - first, 0), far + 1))
+    else:
+        assert symbolFrom(sizes, s, at, size, number, first)
+            == symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here))
+        assert symbolFrom(sizes, h + s, far, size, number, first)
+            == symbolFrom(sizes, h + s, far + 1, size + 1, 2 * now, 2 * (first + here))
+        if size == longest:
+            assert symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here))
+                == Err(Malformed)
+            assert false
+        symbolFromLift(h, s, sizes, at + 1, size + 1, 2 * now, 2 * (first + here))
+        assert far + 1 == 8 * len(h) + (at + 1)
+
+lemma endsReach(
+    s: bytes,
+    lengths: List[int],
+    distances: List[int],
+    at: int,
+    out: bytes,
+    to: int,
+    now: bytes,
+    next: int
+):
+    require 0 <= at and symReach(s, lengths, distances, at, out, to, now)
+    require symbol(lengths, s, to) == Ok(Found(256, next)) and to < next
+    ensure ends(s, lengths, distances, at, out) == Some(Step(now, next))
+    decreases to - at
+    if at != to:
+        assert at < to
+        match onward(s, lengths, distances, at, out):
+            case None:
+                assert false
+            case Some(step):
+                symbolNext(lengths, s, to)
+                assert step.next <= 8 * len(s)
+                match symbol(lengths, s, at):
+                    case Err(_):
+                        assert onward(s, lengths, distances, at, out) == None
+                        assert false
+                    case Ok(found):
+                        if found.next <= at or found.symbol == 256:
+                            assert onward(s, lengths, distances, at, out) == None
+                            assert false
+                endsReach(s, lengths, distances, step.next, step.out, to, now, next)
+
+lemma headEnd(s: bytes, at: int, out: bytes, lengths: List[int], distances: List[int], first: int):
+    require 0 <= at and at + 3 <= 8 * len(s) and bits(s, at + 1, 2) != 0
+    require head(s, at) == Some(Coded(lengths, distances, first))
+    ensure blockEnd(s, at, out) == ends(s, lengths, distances, first, out)
+    pass
+
+# The codes of a block and where its symbols begin.
+type Coded(lengths: List[int], distances: List[int], next: int)
+
+# How far the symbols of a block went: up to at, having made out. end says why they
+# stopped there, or where the block ends.
+type Run(out: bytes, at: int, end: Result[int, Problem])
+
+type Tables(
+    lengths: List[int],
+    distances: List[int],
+    lcode: Code,
+    lfirsts: List[int],
+    ltable: List[int],
+    dcode: Code,
+    dfirsts: List[int],
+    dtable: List[int]
+)
+
+impl Tables:
+    lengths: List[int]
+    distances: List[int]
+    lcode: Code
+    lfirsts: List[int]
+    ltable: List[int]
+    dcode: Code
+    dfirsts: List[int]
+    dtable: List[int]
+
+    invariant len(self.lengths) <= 1000 and len(self.distances) <= 1000
+    invariant len(self.lcode.counts) == longest + 2 and len(self.lcode.offsets) == longest + 2
+    invariant all(self.lcode.counts[j] == howMany(self.lengths, j) for j in range(1, longest + 1))
+    invariant self.lcode.ordered == listed(self.lengths, longest)
+    invariant all(
+        self.lcode.offsets[j] == len(listed(self.lengths, j - 1)) for j in range(1, longest + 1)
+    )
+    invariant len(self.lfirsts) >= longest + 2
+    invariant all(self.lfirsts[t] == firstCode(self.lengths, t) for t in range(1, longest + 2))
+    invariant tableOk(self.lengths, self.lfirsts, tableBits, self.ltable)
+    invariant len(self.dcode.counts) == longest + 2 and len(self.dcode.offsets) == longest + 2
+    invariant all(self.dcode.counts[j] == howMany(self.distances, j) for j in range(1, longest + 1))
+    invariant self.dcode.ordered == listed(self.distances, longest)
+    invariant all(
+        self.dcode.offsets[j] == len(listed(self.distances, j - 1)) for j in range(1, longest + 1)
+    )
+    invariant len(self.dfirsts) >= longest + 2
+    invariant all(self.dfirsts[t] == firstCode(self.distances, t) for t in range(1, longest + 2))
+    invariant tableOk(self.distances, self.dfirsts, tableBits, self.dtable)

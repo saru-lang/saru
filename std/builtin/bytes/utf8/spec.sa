@@ -2,11 +2,13 @@
 # The code of a character is a number below 0x110000 that is no surrogate, and takes 1 to 4
 # bytes. What a string and a char can do needs none of this.
 
-fn isCode(c: int) -> bool:
-    return 0 <= c < 0xd800 or 0xe000 <= c < 0x110000
-
 # What stands for bytes that are no character.
 pub const replacement = 0xfffd
+
+pub type Decoded(value: int, size: int)
+
+fn isCode(c: int) -> bool:
+    return 0 <= c < 0xd800 or 0xe000 <= c < 0x110000
 
 fn encoded(c: int) -> bytes:
     if not isCode(c):
@@ -18,8 +20,6 @@ fn encoded(c: int) -> bytes:
     if c < 0x10000:
         return [0xe0 + c // 4096, 0x80 + c // 64 % 64, 0x80 + c % 64]
     return [0xf0 + c // 262144, 0x80 + c // 4096 % 64, 0x80 + c // 64 % 64, 0x80 + c % 64]
-
-pub type Decoded(value: int, size: int)
 
 fn isTail(s: bytes, i: int) -> bool:
     require 0 <= i
@@ -51,22 +51,20 @@ pub law charAtReadsEncoded(c: int, rest: bytes):
     require isCode(c)
     ensure charAt(encoded(c) + rest, 0) == Decoded(c, len(encoded(c)))
 
+# All characters of a text.
+fn codes(s: bytes) -> List[int]:
+    return codesFrom(s, 0)
+
+pub law codesStart(s: bytes):
+    require len(s) > 0
+    ensure codes(s) == [charAt(s, 0).value] + codes(s[charAt(s, 0).size:])
+
 fn codesFrom(s: bytes, i: int) -> List[int]:
     decreases len(s) - i
     if i < 0 or i >= len(s):
         return []
     c = charAt(s, i)
     return [c.value] + codesFrom(s, i + c.size)
-
-# All characters of a text.
-fn codes(s: bytes) -> List[int]:
-    return codesFrom(s, 0)
-
-fn codesFirst(cs: List[int], n: int) -> bytes:
-    decreases n
-    if n <= 0:
-        return ""
-    return codesFirst(cs, n - 1) + encoded(cs[n - 1])
 
 # The text that has these characters.
 fn fromCodes(cs: List[int]) -> bytes:
@@ -77,12 +75,11 @@ pub law codesComeBack(cs: List[int]):
     require all(isCode(c) for c in cs) and len(cs) <= 0x1000000000000
     ensure codes(fromCodes(cs)) == cs
 
-fn countCodesFrom(s: bytes, i: int) -> n: int:
-    decreases len(s) - i
-    ensure n >= 0 and (n == 0 or n <= len(s) - i)
-    if i < 0 or i >= len(s):
-        return 0
-    return 1 + countCodesFrom(s, i + charAt(s, i).size)
+fn codesFirst(cs: List[int], n: int) -> bytes:
+    decreases n
+    if n <= 0:
+        return ""
+    return codesFirst(cs, n - 1) + encoded(cs[n - 1])
 
 fn countCodes(s: bytes) -> n: int:
     ensure 0 <= n <= len(s)
@@ -90,6 +87,13 @@ fn countCodes(s: bytes) -> n: int:
 
 pub law countIsLength(s: bytes):
     ensure countCodes(s) == len(codes(s))
+
+fn countCodesFrom(s: bytes, i: int) -> n: int:
+    decreases len(s) - i
+    ensure n >= 0 and (n == 0 or n <= len(s) - i)
+    if i < 0 or i >= len(s):
+        return 0
+    return 1 + countCodesFrom(s, i + charAt(s, i).size)
 
 # Whether what follows from i on, where a character begins, is one after another.
 pub fn isUtf8From(s: bytes, i: int) -> bool:
@@ -102,6 +106,11 @@ pub fn isUtf8From(s: bytes, i: int) -> bool:
 fn isUtf8(s: bytes) -> bool:
     return isUtf8From(s, 0)
 
+# The same for texts of any length.
+pub law utf8Joins(a: bytes, b: bytes):
+    require isUtf8(a)
+    ensure isUtf8(a + b) == isUtf8(b)
+
 fn toUtf8(s: bytes) -> bytes:
     require len(s) <= 0x1000000000000
     return fromCodes(codes(s))
@@ -112,12 +121,3 @@ pub law utf8Stays(a: bytes, b: bytes):
     require len(a) <= 0x1000000000000 and isUtf8(a)
     ensure toUtf8(a) == a
     ensure isUtf8(a + b) == isUtf8(b)
-
-# The same for texts of any length.
-pub law utf8Joins(a: bytes, b: bytes):
-    require isUtf8(a)
-    ensure isUtf8(a + b) == isUtf8(b)
-
-pub law codesStart(s: bytes):
-    require len(s) > 0
-    ensure codes(s) == [charAt(s, 0).value] + codes(s[charAt(s, 0).size:])

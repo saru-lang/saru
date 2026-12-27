@@ -1,54 +1,324 @@
 use std::encoding::hex
 use std::path
 
-fn letterOk(c: int) -> bool:
-    ensure result == isLetter(c)
-    return 'a' <= c and c <= 'z' or 'A' <= c and c <= 'Z'
+impl Url:
+    pub impl text(self) -> string:
+        mut out: string = ""
+        out.append(self.scheme)
+        out.append("://")
+        if self.user != "":
+            out.append(self.user)
+            out.push('@')
+        out.append(self.host)
+        if self.port is Some:
+            out.push(':')
+            out.appendInt(self.port.value)
+        out.append(self.path)
+        if self.query != "":
+            out.push('?')
+            out.append(self.query)
+        if self.fragment != "":
+            out.push('#')
+            out.append(self.fragment)
+        return out
 
-fn plainOk(c: int) -> bool:
-    ensure result == isPlain(c)
-    return letterOk(c) or bytes.isDigit(c) or c == '-' or c == '.' or c == '_' or c == '~'
+    pub impl isValid(self) -> bool:
+        if self.host == "" or not isClean(self.host):
+            return false
+        if self.path == "" or not isClean(self.path) or not isClean(self.query):
+            return false
+        match self.port:
+            case None:
+                return true
+            case Some(p):
+                return 0 <= p and p < 65536
 
-pub impl findByte(s: bytes, byte: int, i: int) -> int:
-    mut j = i
-    while j < len(s) and s[j] != byte:
-        invariant i <= j <= len(s)
-        invariant find(s, byte, j) == find(s, byte, i)
-        decreases len(s) - j
-        assert find(s, byte, j) == find(s, byte, j + 1)
-        j += 1
-    assert find(s, byte, j) == j
-    return j
+    pub impl resolve(self, s: bytes) -> Option[Url]:
+        if not writtenOk(s):
+            return None
+        if containsByte(s, ':') and schemeOk(beforeByte(s, ':')):
+            return parse(s)
+        if prefix2(s) == "//":
+            mut whole: bytes = []
+            whole.append(self.scheme)
+            whole.push(':')
+            whole.append(s)
+            assert whole == self.scheme.bytes + ":" + s
+            return parse(whole)
+        main = beforeByte(s, '#')
+        bq = beforeByte(main, '?')
+        fragment = afterByte(s, '#')
+        assert main == before(s, '#') and bq == before(before(s, '#'), '?')
+        proof:
+            writtenIsClean(s, len(s))
+            assert s[:len(s)] == s
+            partIsClean(s, '#')
+            partIsClean(main, '?')
+            cleanIsText(fragment)
+            cleanIsText(after(main, '?'))
+            cleanIsText(bq)
+        if len(bq) == 0:
+            mut query = self.query.clone()
+            if containsByte(main, '?'):
+                query = string.fromValid(afterByte(main, '?').clone())
+            assert query == string.fromValid(after(main, '?') if '?' in main else self.query.bytes)
+            return Some(
+                Url(
+                    self.scheme.clone(),
+                    self.user.clone(),
+                    self.host.clone(),
+                    self.port,
+                    self.path.clone(),
+                    query,
+                    string.fromValid(fragment.clone())
+                )
+            )
+        mut path: bytes = []
+        if bq[0] != '/':
+            path = folder(rooted(self.path))
+            proof:
+                rootedIsText(self.path)
+                folderIsText(rooted(self.path))
+                folderKeepsSlash(rooted(self.path))
+                string.joinedIsText(folder(rooted(self.path)), bq)
+        path.append(bq)
+        assert path == (bq if bq[0] == '/' else folder(rooted(self.path)) + bq)
+        query = afterByte(main, '?')
+        proof:
+            withoutDotsIsText(path)
+        return Some(
+            Url(
+                self.scheme.clone(),
+                self.user.clone(),
+                self.host.clone(),
+                self.port,
+                string.fromValid(withoutDots(path)),
+                string.fromValid(query.clone()),
+                string.fromValid(fragment.clone())
+            )
+        )
 
-fn beforeByte(s: bytes, c: int) -> view bytes:
-    ensure result == before(s, c)
-    at = findByte(s, c, 0)
-    return s[:at]
+    pub impl joinPath(self, way: bytes) -> Url:
+        mut both: bytes = []
+        both.reserve(self.path.countBytes() + len(way) + 2)
+        both.push('/')
+        both.append(self.path)
+        both.push('/')
+        both.append(way)
+        proof:
+            assert both == "/" + self.path.bytes + "/" + way
+            belowIsClean(self, way)
+        mut whole = path.clean(both)
+        if len(way) > 0 and way[len(way) - 1] == '/':
+            proof:
+                assert way != ""
+            if len(whole) != 1 or whole[0] != '/':
+                proof:
+                    assert whole != "/"
+                whole.push('/')
+        proof:
+            cleanIsText(whole)
+        return Url(
+            self.scheme.clone(),
+            self.user.clone(),
+            self.host.clone(),
+            self.port,
+            string.fromValid(whole),
+            self.query.clone(),
+            self.fragment.clone()
+        )
 
-fn afterByte(s: bytes, c: int) -> view bytes:
-    ensure result == after(s, c)
-    at = findByte(s, c, 0)
-    if at < len(s):
-        return s[at + 1:]
-    return s[len(s):]
+proof resolvedIsSound(base: Url, s: bytes, address: Url):
+    ensure address.isValid()
+    if not isWritten(s):
+        assert base.resolve(s) is None
+    if ':' in s and isScheme(before(s, ':')):
+        assert parse(s) == Some(address)
+        partsAreClean(s, address)
+    elif s[:2] == "//":
+        assert parse(base.scheme.bytes + ":" + s) == Some(address)
+        partsAreClean(base.scheme.bytes + ":" + s, address)
+    else:
+        writtenIsClean(s, len(s))
+        assert isClean(s)
+        main = before(s, '#')
+        place = before(main, '?')
+        partIsClean(s, '#')
+        partIsClean(main, '?')
+        assert isClean(place) and isClean(after(main, '?'))
+        if place == "":
+            query = after(main, '?') if '?' in main else base.query.bytes
+            assert address
+                == base.with(
+                    query = string.fromValid(query), fragment = string.fromValid(after(s, '#'))
+                )
+        else:
+            root = rooted(base.path)
+            path = place if place[0] == '/' else folder(root) + place
+            if place[0] == '/':
+                assert isClean(path)
+            else:
+                concatIsClean("/", base.path)
+                folderIsClean(root)
+                concatIsClean(folder(root), place)
+                folderKeepsSlash(root)
+                assert folder(root)[0] == '/'
+                assert path[0] == '/'
+                assert isClean(path)
+            withoutDotsIsClean(path)
+            assert isClean(withoutDots(path))
+            assert len(withoutDots(path)) > 0
+            assert address.path.bytes == withoutDots(path)
+                and address.query.bytes == after(main, '?')
+            assert address.host == base.host and address.port == base.port
 
-fn containsByte(s: bytes, c: int) -> bool:
-    ensure result == (c in s)
-    for i, x in s:
-        invariant not (c in s[:i])
-        if x == c:
-            return true
-    return false
+lemma concatIsClean(a: bytes, b: bytes):
+    require isClean(a) and isClean(b)
+    ensure isClean(a + b)
+    pass
 
-fn allowedOk(c: int) -> bool:
-    ensure result == isAllowed(c)
-    return plainOk(c) or containsByte(":/?#[]@!$&'()*+,;=%", c)
+lemma folderIsClean(path: bytes):
+    require isClean(path)
+    ensure isClean(folder(path))
+    decreases len(path)
+    pass
+
+lemma withoutDotsIsClean(path: bytes):
+    require isClean(path) and len(path) > 0 and path[0] == '/'
+    ensure isClean(withoutDots(path))
+    cutIsClean(path, 1)
+    assert isClean(path[1:])
+    splitPartsGood(path[1:], '/', len(path[1:]))
+    assert all(isClean(p) and not ('/' in p) for p in path[1:].split("/"))
+    walkedGood(path[1:].split("/"), len(path[1:].split("/")))
+    assert all(
+        isClean(p) and not ('/' in p) for p in walked(path[1:].split("/"), len(path[1:].split("/")))
+    )
+    bytes.somePart(path[1:], '/', len(path[1:]))
+    walkedNotEmpty(path[1:].split("/"), len(path[1:].split("/")))
+    joinSlashClean(walked(path[1:].split("/"), len(path[1:].split("/"))))
+    assert isClean("/")
+
+lemma cutIsClean(s: bytes, n: int):
+    require isClean(s) and 0 <= n
+    ensure isClean(s[n:])
+    pass
+
+lemma splitPartsGood(s: bytes, by: int, n: int):
+    require isClean(s) and 0 <= n <= len(s)
+    ensure all(isClean(p) and not (by in p) for p in s.splitFirst(by, n))
+    decreases n
+    if n > 0:
+        splitPartsGood(s, by, n - 1)
+        bytes.somePart(s, by, n - 1)
+        before = s.splitFirst(by, n - 1)
+        if s[n - 1] == by:
+            assert s.splitFirst(by, n) == before + [""]
+        else:
+            last = len(before) - 1
+            assert last >= 0 and last < len(before)
+            assert isClean(before[last]) and not (by in before[last])
+            assert isClean([s[n - 1]]) and not (by in [s[n - 1]])
+            concatIsClean(before[last], [s[n - 1]])
+            assert isClean(before[last] + [s[n - 1]])
+            assert not (by in before[last] + [s[n - 1]])
+            assert s.splitFirst(by, n) == set(before, last, before[last] + [s[n - 1]])
+
+lemma walkedGood(parts: List[bytes], n: int):
+    require all(isClean(p) and not ('/' in p) for p in parts) and 0 <= n <= len(parts)
+    ensure all(isClean(p) and not ('/' in p) for p in walked(parts, n))
+    decreases n
+    if n > 0:
+        walkedGood(parts, n - 1)
+        part = parts[n - 1]
+        done = walked(parts, n - 1)
+        if part != "." and part != "..":
+            assert isClean(part) and not ('/' in part)
+            assert all(isClean(p) and not ('/' in p) for p in done + [part])
+        else:
+            kept = done if part == "." or len(done) == 0 else done[:len(done) - 1]
+            if len(kept) < len(done):
+                assert all(isClean(p) and not ('/' in p) for p in done[:len(done) - 1])
+            if n == len(parts):
+                assert all(isClean(p) and not ('/' in p) for p in kept + [""])
+
+lemma walkedNotEmpty(parts: List[bytes], n: int):
+    require n > 0 and n == len(parts)
+    ensure len(walked(parts, n)) > 0
+    part = parts[n - 1]
+    if part != "." and part != "..":
+        assert len(walked(parts, n)) > 0
+    else:
+        assert len(walked(parts, n)) > 0
+
+lemma joinSlashClean(parts: List[bytes]):
+    require len(parts) > 0 and all(isClean(p) and not ('/' in p) for p in parts)
+    ensure isClean(bytes.join(parts, "/"))
+    joinWithSlashClean(parts)
+    joinWithSlashSplits(parts)
+    bytes.splitComesBack(joinWithSlash(parts), "/")
+    assert bytes.join(joinWithSlash(parts).split("/"), "/") == joinWithSlash(parts)
+    assert bytes.join(parts, "/") == joinWithSlash(parts)
+
+lemma joinWithSlashClean(parts: List[bytes]):
+    require all(isClean(p) for p in parts)
+    ensure isClean(joinWithSlash(parts))
+    decreases len(parts)
+    if len(parts) > 1:
+        joinWithSlashClean(parts[1:])
+        assert isClean(parts[0]) and isClean("/")
+        concatIsClean(parts[0], "/")
+        concatIsClean(parts[0] + "/", joinWithSlash(parts[1:]))
+        assert joinWithSlash(parts) == parts[0] + "/" + joinWithSlash(parts[1:])
+
+lemma joinWithSlashSplits(parts: List[bytes]):
+    require len(parts) > 0 and all('/' not in p for p in parts)
+    ensure joinWithSlash(parts).split("/") == parts
+    decreases len(parts)
+    if len(parts) == 1:
+        splitPlain(parts[0], '/', len(parts[0]))
+        assert joinWithSlash(parts).split("/") == parts
+    else:
+        joinWithSlashSplits(parts[1:])
+        w = joinWithSlash(parts)
+        assert w == parts[0] + "/" + joinWithSlash(parts[1:])
+        assert all(w[k] != '/' for k in range(len(parts[0])))
+        assert w[len(parts[0])] == '/'
+        bytes.splitAt(w, '/', len(parts[0]))
+        assert w[:len(parts[0])] == parts[0]
+        assert w[len(parts[0]) + 1:] == joinWithSlash(parts[1:])
+        assert w.split("/") == [parts[0]] + joinWithSlash(parts[1:]).split("/")
+        consTail(parts)
+        assert w.split("/") == parts
+
+lemma splitPlain(s: bytes, by: int, n: int):
+    require 0 <= n <= len(s) and all(s[k] != by for k in range(n))
+    ensure s.splitFirst(by, n) == [s[:n]]
+    decreases n
+    pass
+
+lemma consTail(parts: List[bytes]):
+    require len(parts) > 0
+    ensure parts == [parts[0]] + parts[1:]
+    pass
+
+fn joinWithSlash(parts: List[bytes]) -> bytes:
+    decreases len(parts)
+    if len(parts) == 0:
+        return ""
+    if len(parts) == 1:
+        return parts[0]
+    return parts[0] + "/" + joinWithSlash(parts[1:])
 
 fn writtenOk(s: bytes) -> bool:
     ensure result == isWritten(s)
     for i in range(len(s)):
         invariant all(isAllowed(c) for c in s[:i])
-        invariant all(s[k] != '%' or k + 2 < len(s) and hex.value(s[k + 1]) is Some and hex.value(s[k + 2]) is Some for k in range(i))
+        invariant all(
+            s[k] != '%'
+                or k + 2 < len(s) and hex.value(s[k + 1]) is Some and hex.value(s[k + 2]) is Some
+            for k in range(i)
+        )
         c = s[i]
         if not allowedOk(c):
             return false
@@ -59,6 +329,26 @@ fn writtenOk(s: bytes) -> bool:
                 return false
     return true
 
+fn allowedOk(c: int) -> bool:
+    ensure result == isAllowed(c)
+    return plainOk(c) or containsByte(":/?#[]@!$&'()*+,;=%", c)
+
+fn plainOk(c: int) -> bool:
+    ensure result == isPlain(c)
+    return letterOk(c) or bytes.isDigit(c) or c == '-' or c == '.' or c == '_' or c == '~'
+
+fn letterOk(c: int) -> bool:
+    ensure result == isLetter(c)
+    return 'a' <= c and c <= 'z' or 'A' <= c and c <= 'Z'
+
+fn containsByte(s: bytes, c: int) -> bool:
+    ensure result == (c in s)
+    for i, x in s:
+        invariant not (c in s[:i])
+        if x == c:
+            return true
+    return false
+
 fn schemeOk(s: bytes) -> bool:
     ensure result == isScheme(s)
     if len(s) == 0:
@@ -66,34 +356,311 @@ fn schemeOk(s: bytes) -> bool:
     if not letterOk(s[0]):
         return false
     for i, x in s:
-        invariant all(isLetter(s[k]) or bytes.isDigit(s[k]) or s[k] == '+' or s[k] == '-' or s[k] == '.' for k in range(i))
+        invariant all(
+            isLetter(s[k]) or bytes.isDigit(s[k]) or s[k] == '+' or s[k] == '-' or s[k] == '.'
+            for k in range(i)
+        )
         c = x
         if not (letterOk(c) or bytes.isDigit(c) or c == '+' or c == '-' or c == '.'):
             return false
     return true
 
-fn hostStop(s: bytes) -> Option[int]:
-    ensure result == hostEnd(s)
-    if len(s) > 0 and s[0] == '[':
-        at = findByte(s, ']', 0)
-        if at < len(s):
-            return Some(at + 1)
+fn beforeByte(s: bytes, c: int) -> view bytes:
+    ensure result == before(s, c)
+    at = findByte(s, c, 0)
+    return s[:at]
+
+fn prefix2(s: bytes) -> view bytes:
+    ensure result == s[:2]
+    if len(s) < 2:
+        return s[:len(s)]
+    return s[:2]
+
+fn afterByte(s: bytes, c: int) -> view bytes:
+    ensure result == after(s, c)
+    at = findByte(s, c, 0)
+    if at < len(s):
+        return s[at + 1:]
+    return s[len(s):]
+
+lemma writtenIsClean(s: bytes, n: int):
+    require 0 <= n <= len(s) and all(isAllowed(c) for c in s)
+    ensure isClean(s[:n])
+    decreases n
+    if n > 0:
+        writtenIsClean(s, n - 1)
+        allowedIsClean(s[n - 1])
+        assert s[:n] == s[:n - 1] + [s[n - 1]]
+
+lemma allowedIsClean(c: int):
+    require isAllowed(c)
+    ensure '!' <= c <= '~'
+    pass
+
+lemma partIsClean(s: bytes, c: int):
+    require isClean(s)
+    ensure isClean(before(s, c)) and isClean(after(s, c))
+    pass
+
+lemma cleanIsText(s: bytes):
+    require isClean(s)
+    ensure string.isText(s)
+    string.asciiIsText(s)
+
+# The base may have any text for its path, so what is made of it is followed as text.
+
+lemma rootedIsText(path: bytes):
+    require string.isText(path)
+    ensure string.isText(rooted(path)) and len(rooted(path)) > 0 and rooted(path)[0] == '/'
+    if path[:1] == "/":
+        assert path[0] == path[:1][0]
+    string.asciiIsText("/")
+    string.joinedIsText("/", path)
+
+lemma folderIsText(path: bytes):
+    require string.isText(path)
+    ensure string.isText(folder(path))
+    n = folderEnd(path, len(path))
+    folderEnds(path, len(path))
+    assert path[:len(path)] == path
+    assert folder(path) == path[:n]
+    if n > 0:
+        startIsText(path, n - 1)
+    else:
+        assert path[:0] == ""
+        string.asciiIsText("")
+
+# How much of the first n bytes ends with the last '/'.
+fn folderEnd(path: bytes, n: int) -> int:
+    decreases n
+    return n if n <= 0 or path[n - 1] == '/' else folderEnd(path, n - 1)
+
+lemma folderEnds(path: bytes, n: int):
+    require 0 <= n <= len(path)
+    ensure 0 <= folderEnd(path, n) <= n and folder(path[:n]) == path[:folderEnd(path, n)]
+    ensure folderEnd(path, n) == 0 or path[folderEnd(path, n) - 1] == '/'
+    decreases n
+    if n > 0 and path[n - 1] != '/':
+        assert path[:n][:n - 1] == path[:n - 1]
+        folderEnds(path, n - 1)
+
+# What stands up to a '/' in a text, and with it.
+lemma startIsText(path: bytes, at: int):
+    require string.isText(path) and 0 <= at < len(path) and path[at] == '/'
+    ensure string.isText(path[:at + 1])
+    assert path[:at + 1] == path[:at] + "/"
+    string.asciiCutsText(path, at)
+    string.asciiIsText("/")
+    string.joinedIsText(path[:at], "/")
+
+lemma folderKeepsSlash(path: bytes):
+    require len(path) > 0 and path[0] == '/'
+    ensure len(folder(path)) > 0 and folder(path)[0] == '/'
+    decreases len(path)
+    pass
+
+lemma withoutDotsIsText(path: bytes):
+    require string.isText(path) and len(path) > 0 and path[0] == '/'
+    ensure string.isText(withoutDots(path))
+    string.asciiCutsText(path, 0)
+    parts = path[1:].split("/")
+    partsAreText(path[1:])
+    splitPartsFree(path[1:], '/', len(path[1:]))
+    bytes.somePart(path[1:], '/', len(path[1:]))
+    walkedAreText(parts, len(parts))
+    walkedFree(parts, len(parts))
+    walkedNotEmpty(parts, len(parts))
+    w = walked(parts, len(parts))
+    slashedIsText(w)
+    joinWithSlashSplits(w)
+    bytes.splitComesBack(joinWithSlash(w), "/")
+    assert bytes.join(w, "/") == joinWithSlash(w)
+    string.asciiIsText("/")
+    string.joinedIsText("/", joinWithSlash(w))
+
+lemma partsAreText(s: bytes):
+    require string.isText(s)
+    ensure all(string.isText(p) for p in s.split("/"))
+    decreases len(s)
+    k = find(s, '/', 0)
+    assert all(s[j] != '/' for j in range(k)):
+        noSlashBefore(s, '/', 0, j)
+    cutPart(s, k)
+    if k < len(s):
+        string.asciiCutsText(s, k)
+        partsAreText(s[k + 1:])
+
+lemma noSlashBefore(s: bytes, c: int, i: int, j: int):
+    require 0 <= i <= j < find(s, c, i)
+    ensure s[j] != c
+    decreases j - i
+    pass
+
+# The parts of a path from a place on, cut at the first '/' after it.
+lemma cutPart(s: bytes, k: int):
+    require 0 <= k <= len(s) and all(s[j] != '/' for j in range(k))
+    require k == len(s) or s[k] == '/'
+    ensure s.split("/") == ([s] if k == len(s) else [s[:k]] + s[k + 1:].split("/"))
+    if k == len(s):
+        splitPlain(s, '/', len(s))
+        assert s[:len(s)] == s
+    else:
+        bytes.splitAt(s, '/', k)
+
+lemma splitPartsFree(s: bytes, by: int, n: int):
+    require 0 <= n <= len(s)
+    ensure all(not (by in p) for p in s.splitFirst(by, n))
+    decreases n
+    pass
+
+lemma walkedAreText(parts: List[bytes], n: int):
+    require all(string.isText(p) for p in parts) and 0 <= n <= len(parts)
+    ensure all(string.isText(p) for p in walked(parts, n))
+    decreases n
+    if n > 0:
+        walkedAreText(parts, n - 1)
+        string.asciiIsText("")
+
+lemma walkedFree(parts: List[bytes], n: int):
+    require all('/' not in p for p in parts) and 0 <= n <= len(parts)
+    ensure all('/' not in p for p in walked(parts, n))
+    decreases n
+    if n > 0:
+        walkedFree(parts, n - 1)
+        part = parts[n - 1]
+        done = walked(parts, n - 1)
+        if part != "." and part != "..":
+            assert all('/' not in p for p in done + [part])
+        else:
+            kept = done if part == "." or len(done) == 0 else done[:len(done) - 1]
+            if len(kept) < len(done):
+                assert all('/' not in p for p in done[:len(done) - 1])
+            if n == len(parts):
+                assert all('/' not in p for p in kept + [""])
+
+lemma slashedIsText(parts: List[bytes]):
+    require all(string.isText(p) for p in parts)
+    ensure string.isText(joinWithSlash(parts))
+    decreases len(parts)
+    string.asciiIsText("")
+    if len(parts) > 1:
+        slashedIsText(parts[1:])
+        string.asciiIsText("/")
+        string.joinedIsText(parts[0], "/")
+        string.joinedIsText(parts[0] + "/", joinWithSlash(parts[1:]))
+
+lemma belowIsClean(u: Url, way: bytes):
+    require u.isValid() and isClean(way)
+    ensure isClean(path.clean("/" + u.path.bytes + "/" + way))
+    ensure isClean(path.clean("/" + u.path.bytes + "/" + way) + "/")
+    ensure len(path.clean("/" + u.path.bytes + "/" + way)) > 0
+    both = "/" + u.path.bytes + "/" + way
+    head = "/" + u.path.bytes
+    concatIsClean("/", u.path)
+    concatIsClean(head, "/")
+    concatIsClean(head + "/", way)
+    assert isClean(both)
+    path.cleanKeepsBytes(both)
+    whole = path.clean(both)
+    assert all('!' <= c <= '~' for c in whole):
+        assert c in both or c == '/' or c == '.'
+    assert both[0] == '/'
+    assert path.isAbsolute(both)
+    assert len(whole) > 0 and whole[0] == '/'
+    concatIsClean(whole, "/")
+
+pub impl parse(s: bytes) -> Option[Url]:
+    if not writtenOk(s):
         return None
-    return Some(findByte(s, ':', 0))
+    scheme = beforeByte(s, ':')
+    rest = afterByte(s, ':')
+    if not schemeOk(scheme):
+        return None
+    if len(rest) < 2:
+        assert rest[:2] != "//"
+        return None
+    if prefix2(rest) != "//":
+        return None
+    fragment = afterByte(rest, '#')
+    main = beforeByte(rest, '#')
+    query = afterByte(main, '?')
+    bq = beforeByte(main, '?')
+    place = drop2(bq)
+    server = beforeByte(place, '/')
+    assert scheme == before(s, ':') and rest == after(s, ':')
+    assert fragment == after(rest, '#') and main == before(rest, '#')
+    assert query == after(main, '?')
+    assert place == before(main, '?')[2:]
+    assert server == before(place, '/')
+    proof:
+        writtenIsClean(s, len(s))
+        assert s[:len(s)] == s
+        partIsClean(s, ':')
+        partIsClean(rest, '#')
+        partIsClean(main, '?')
+        cutIsClean(bq, 2)
+        partIsClean(place, '/')
+        cutIsClean(place, len(server))
+    return buildServer(scheme, server, place[len(server):], query, fragment)
 
-# Whether a port may follow a host: nothing, a colon, or a colon and a number.
-fn portOk(port: bytes) -> bool:
-    ensure result == (port == "" or port == ":" or port[0] == ':' and len(port) <= 6 and int.areDigits(port[1:]) and int.fromDigits(port[1:]) < 65536)
-    if len(port) == 0:
-        return true
-    if port[0] != ':' or len(port) > 6:
-        return false
-    if len(port) == 1:
-        return true
-    return int.areDigits(port[1:]) and int.fromDigits(port[1:]) < 65536
+proof partsAreClean(s: bytes, address: Url):
+    writtenIsClean(s, len(s))
+    assert s[:len(s)] == s
+    rest = after(s, ':')
+    main = before(rest, '#')
+    place = before(main, '?')[2:]
+    server = before(place, '/')
+    partIsClean(s, ':')
+    partIsClean(rest, '#')
+    partIsClean(main, '?')
+    cutIsClean(before(main, '?'), 2)
+    partIsClean(place, '/')
+    cutIsClean(place, len(server))
+    assert isWritten(s) and isScheme(before(s, ':')) and rest[:2] == "//"
+    assert withServer(
+        before(s, ':'), server, place[len(server):], after(main, '?'), after(rest, '#')
+    )
+        == parse(s)
+    serverIsClean(
+        before(s, ':'), server, place[len(server):], after(main, '?'), after(rest, '#'), address
+    )
 
-fn buildServer(scheme: bytes, server: bytes, path: bytes, query: bytes, fragment: bytes) -> Option[Url]:
-    require isClean(scheme) and isClean(server) and isClean(path) and isClean(query) and isClean(fragment)
+lemma serverIsClean(
+    scheme: bytes, server: bytes, path: bytes, query: bytes, fragment: bytes, u: Url
+):
+    require isClean(server) and isClean(path) and isClean(query)
+    require withServer(scheme, server, path, query, fragment) == Some(u)
+    ensure u.isValid()
+    place = after(server, '@') if '@' in server else server
+    partIsClean(server, '@')
+    assert isClean(place)
+    end = hostEnd(place).value
+    assert 0 < end and end <= len(place)
+    assert isClean(place[:end])
+    loweredIsClean(place[:end])
+    port = place[end:]
+    if len(port) > 1:
+        int.numberPositive(port[1:], len(port) - 1)
+
+lemma loweredIsClean(s: bytes):
+    require isClean(s)
+    ensure isClean(s.toLowerAscii())
+    pass
+
+fn drop2(s: bytes) -> view bytes:
+    ensure result == s[2:]
+    if len(s) < 2:
+        return s[len(s):]
+    return s[2:]
+
+fn buildServer(
+    scheme: bytes, server: bytes, path: bytes, query: bytes, fragment: bytes
+) -> Option[Url]:
+    require isClean(scheme)
+        and isClean(server)
+        and isClean(path)
+        and isClean(query)
+        and isClean(fragment)
     ensure result == withServer(scheme, server, path, query, fragment)
     mut user: view bytes = server[:0]
     mut place: view bytes = server
@@ -130,64 +697,43 @@ fn buildServer(scheme: bytes, server: bytes, path: bytes, query: bytes, fragment
         cleanIsText(fragment)
     return Some(
         Url(
-            string.fromValid(scheme.toLowerAscii()), string.fromValid(user.clone()),
-            string.fromValid(place[:end].toLowerAscii()), number, string.fromValid(whole),
-            string.fromValid(query.clone()), string.fromValid(fragment.clone())
+            string.fromValid(scheme.toLowerAscii()),
+            string.fromValid(user.clone()),
+            string.fromValid(place[:end].toLowerAscii()),
+            number,
+            string.fromValid(whole),
+            string.fromValid(query.clone()),
+            string.fromValid(fragment.clone())
         )
     )
 
-fn prefix2(s: bytes) -> view bytes:
-    ensure result == s[:2]
-    if len(s) < 2:
-        return s[:len(s)]
-    return s[:2]
+fn hostStop(s: bytes) -> Option[int]:
+    ensure result == hostEnd(s)
+    if len(s) > 0 and s[0] == '[':
+        at = findByte(s, ']', 0)
+        if at < len(s):
+            return Some(at + 1)
+        return None
+    return Some(findByte(s, ':', 0))
 
-fn drop2(s: bytes) -> view bytes:
-    ensure result == s[2:]
-    if len(s) < 2:
-        return s[len(s):]
-    return s[2:]
-
-pub impl parse(s: bytes) -> Option[Url]:
-    if not writtenOk(s):
-        return None
-    scheme = beforeByte(s, ':')
-    rest = afterByte(s, ':')
-    if not schemeOk(scheme):
-        return None
-    if len(rest) < 2:
-        assert rest[:2] != "//"
-        return None
-    if prefix2(rest) != "//":
-        return None
-    fragment = afterByte(rest, '#')
-    main = beforeByte(rest, '#')
-    query = afterByte(main, '?')
-    bq = beforeByte(main, '?')
-    place = drop2(bq)
-    server = beforeByte(place, '/')
-    assert scheme == before(s, ':') and rest == after(s, ':')
-    assert fragment == after(rest, '#') and main == before(rest, '#')
-    assert query == after(main, '?')
-    assert place == before(main, '?')[2:]
-    assert server == before(place, '/')
-    proof:
-        writtenIsClean(s, len(s))
-        assert s[:len(s)] == s
-        partIsClean(s, ':')
-        partIsClean(rest, '#')
-        partIsClean(main, '?')
-        cutIsClean(bq, 2)
-        partIsClean(place, '/')
-        cutIsClean(place, len(server))
-    return buildServer(scheme, server, place[len(server):], query, fragment)
-
-fn capitalVal(n: int) -> int:
-    require 0 <= n < 16
-    ensure result == capital(n)
-    if n < 10:
-        return '0' + n
-    return 'A' + n - 10
+# Whether a port may follow a host: nothing, a colon, or a colon and a number.
+fn portOk(port: bytes) -> bool:
+    ensure result
+        == (
+            port == ""
+                or port == ":"
+                or port[0] == ':'
+                    and len(port) <= 6
+                    and int.areDigits(port[1:])
+                    and int.fromDigits(port[1:]) < 65536
+        )
+    if len(port) == 0:
+        return true
+    if port[0] != ':' or len(port) > 6:
+        return false
+    if len(port) == 1:
+        return true
+    return int.areDigits(port[1:]) and int.fromDigits(port[1:]) < 65536
 
 pub impl encode(s: bytes) -> string:
     mut out: bytes = []
@@ -205,6 +751,13 @@ pub impl encode(s: bytes) -> string:
         encodedIsText(s, len(s))
     return string.fromValid(out)
 
+fn capitalVal(n: int) -> int:
+    require 0 <= n < 16
+    ensure result == capital(n)
+    if n < 10:
+        return '0' + n
+    return 'A' + n - 10
+
 lemma encodedIsText(s: bytes, n: int):
     require 0 <= n <= len(s) and all(0 <= c < 256 for c in s)
     ensure string.isText(encodeFirst(s, n))
@@ -218,78 +771,55 @@ lemma encodedIsText(s: bytes, n: int):
         string.asciiIsText(one)
         string.joinedIsText(encodeFirst(s, n - 1), one)
 
-pub impl decode(s: bytes, plus: bool) -> bytes:
-    mut out: bytes = []
-    out.reserve(len(s))
-    mut i = 0
-    while i < len(s):
-        invariant 0 <= i <= len(s)
-        invariant out + decodeFrom(s, plus, i) == decodeFrom(s, plus, 0)
-        decreases len(s) - i
-        if s[i] == '%' and i + 2 < len(s) and hex.value(s[i + 1]) is Some and hex.value(s[i + 2]) is Some:
-            hi = hex.value(s[i + 1]).value
-            lo = hex.value(s[i + 2]).value
-            assert decodeFrom(s, plus, i) == [hi * 16 + lo] + decodeFrom(s, plus, i + 3)
-            out.push(hi * 16 + lo)
-            i += 3
-        else:
-            c = s[i]
-            mut d = c
-            if plus and c == '+':
-                d = ' '
-            assert decodeFrom(s, plus, i) == [d] + decodeFrom(s, plus, i + 1)
-            out.push(d)
-            i += 1
-    assert decodeFrom(s, plus, len(s)) == ""
-    return out
+proof comesBack(s: bytes, plus: bool):
+    decodesPrefix(s, len(s), s[len(s):], plus)
+    assert encodeFirst(s, len(s)) + s[len(s):] == encodeFirst(s, len(s))
+    assert s[:len(s)] == s
+    assert s[len(s):] == ""
+    assert decodeFrom(encodeFirst(s, len(s)), plus, 0) == s + decodeFrom("", plus, 0)
+    assert decodeFrom("", plus, 0) == ""
+    assert s + decodeFrom("", plus, 0) == s
 
-fn oneField(s: bytes) -> Field:
-    ensure result == field(s)
-    at = findByte(s, '=', 0)
-    mut name: view bytes = s[:at]
-    mut value: view bytes = s[len(s):]
-    if at < len(s):
-        value = s[at + 1:]
-    return Field(decode(name, true), decode(value, true))
-
-pub impl parseQuery(query: bytes) -> List[Field]:
-    parts = query.split("&")
-    mut out: List[Field] = []
-    out.reserve(len(parts))
-    for i, x in parts:
-        invariant out == [field(part) for part in parts[:i] if part != ""]
-        if x != "":
-            out.push(oneField(x))
-    return out
-
-pub impl get(fs: List[Field], name: bytes) -> Option[bytes]:
-    for i, f in fs:
-        invariant get(fs, name) == get(fs[i:], name)
-        assert fs[i:][0] == fs[i] and fs[i:][1:] == fs[i + 1:]
-        if f.name == name:
-            return Some(f.value.clone())
-    return None
-
-lemma digitCapital(n: int):
-    require 0 <= n < 16
-    ensure hex.value(capital(n)) == Some(n)
-    if n < 10:
-        assert capital(n) == '0' + n
-        assert hex.value('0' + n) == Some(n)
+lemma decodesPrefix(s: bytes, n: int, t: bytes, plus: bool):
+    require 0 <= n <= len(s)
+    require all(0 <= c < 256 for c in s[:n])
+    ensure decodeFrom(encodeFirst(s, n) + t, plus, 0) == s[:n] + decodeFrom(t, plus, 0)
+    decreases n
+    if n == 0:
+        assert encodeFirst(s, n) + t == t
+        assert s[:n] == ""
+        assert s[:n] + decodeFrom(t, plus, 0) == decodeFrom(t, plus, 0)
+        assert decodeFrom(encodeFirst(s, n) + t, plus, 0) == s[:n] + decodeFrom(t, plus, 0)
     else:
-        assert capital(n) == 'A' + n - 10
-        assert hex.value('A' + n - 10) == Some(n)
-
-# What stands before a place does not matter for what is decoded from there on.
-lemma decodeLater(u: bytes, t: bytes, plus: bool, i: int):
-    require 0 <= i
-    ensure decodeFrom(u + t, plus, len(u) + i) == decodeFrom(t, plus, i)
-    decreases len(t) - i
-    pass
+        decodesPrefix(
+            s,
+            n - 1,
+            (
+                [s[n - 1]]
+                    if isPlain(s[n - 1])
+                    else ['%', capital(s[n - 1] // 16), capital(s[n - 1] % 16)]
+            )
+                + t,
+            plus
+        )
+        assert 0 <= s[n - 1] < 256
+        decodedChar(s[n - 1], plus, t)
+        enc = [s[n - 1]]
+            if isPlain(s[n - 1])
+            else ['%', capital(s[n - 1] // 16), capital(s[n - 1] % 16)]
+        assert encodeFirst(s, n) == encodeFirst(s, n - 1) + enc
+        assert encodeFirst(s, n) + t == encodeFirst(s, n - 1) + (enc + t)
+        assert decodeFrom(encodeFirst(s, n - 1) + (enc + t), plus, 0)
+            == s[:n - 1] + decodeFrom(enc + t, plus, 0)
+        assert decodeFrom(enc + t, plus, 0) == [s[n - 1]] + decodeFrom(t, plus, 0)
+        assert s[:n - 1] + ([s[n - 1]] + decodeFrom(t, plus, 0)) == s[:n] + decodeFrom(t, plus, 0)
+        assert decodeFrom(encodeFirst(s, n) + t, plus, 0) == s[:n] + decodeFrom(t, plus, 0)
 
 lemma decodedChar(c: int, plus: bool, t: bytes):
     require 0 <= c < 256
-    ensure decodeFrom(([c] if isPlain(c) else ['%', capital(c // 16), capital(c % 16)]) + t, plus, 0)
+    ensure decodeFrom(
+        ([c] if isPlain(c) else ['%', capital(c // 16), capital(c % 16)]) + t, plus, 0
+    )
         == [c] + decodeFrom(t, plus, 0)
     if isPlain(c):
         assert c != '%' and c != '+'
@@ -307,280 +837,77 @@ lemma decodedChar(c: int, plus: bool, t: bytes):
         assert decodeFrom(['%', capital(c // 16), capital(c % 16)] + t, plus, 0)
             == [c] + decodeFrom(t, plus, 0)
 
-lemma decodesPrefix(s: bytes, n: int, t: bytes, plus: bool):
-    require 0 <= n <= len(s)
-    require all(0 <= c < 256 for c in s[:n])
-    ensure decodeFrom(encodeFirst(s, n) + t, plus, 0) == s[:n] + decodeFrom(t, plus, 0)
-    decreases n
-    if n == 0:
-        assert encodeFirst(s, n) + t == t
-        assert s[:n] == ""
-        assert s[:n] + decodeFrom(t, plus, 0) == decodeFrom(t, plus, 0)
-        assert decodeFrom(encodeFirst(s, n) + t, plus, 0) == s[:n] + decodeFrom(t, plus, 0)
+# What stands before a place does not matter for what is decoded from there on.
+lemma decodeLater(u: bytes, t: bytes, plus: bool, i: int):
+    require 0 <= i
+    ensure decodeFrom(u + t, plus, len(u) + i) == decodeFrom(t, plus, i)
+    decreases len(t) - i
+    pass
+
+lemma digitCapital(n: int):
+    require 0 <= n < 16
+    ensure hex.value(capital(n)) == Some(n)
+    if n < 10:
+        assert capital(n) == '0' + n
+        assert hex.value('0' + n) == Some(n)
     else:
-        decodesPrefix(s, n - 1, ([s[n - 1]] if isPlain(s[n - 1]) else ['%', capital(s[n - 1] // 16), capital(s[n - 1] % 16)]) + t, plus)
-        assert 0 <= s[n - 1] < 256
-        decodedChar(s[n - 1], plus, t)
-        enc = [s[n - 1]] if isPlain(s[n - 1]) else ['%', capital(s[n - 1] // 16), capital(s[n - 1] % 16)]
-        assert encodeFirst(s, n) == encodeFirst(s, n - 1) + enc
-        assert encodeFirst(s, n) + t == encodeFirst(s, n - 1) + (enc + t)
-        assert decodeFrom(encodeFirst(s, n - 1) + (enc + t), plus, 0)
-            == s[:n - 1] + decodeFrom(enc + t, plus, 0)
-        assert decodeFrom(enc + t, plus, 0) == [s[n - 1]] + decodeFrom(t, plus, 0)
-        assert s[:n - 1] + ([s[n - 1]] + decodeFrom(t, plus, 0)) == s[:n] + decodeFrom(t, plus, 0)
-        assert decodeFrom(encodeFirst(s, n) + t, plus, 0) == s[:n] + decodeFrom(t, plus, 0)
+        assert capital(n) == 'A' + n - 10
+        assert hex.value('A' + n - 10) == Some(n)
 
-proof comesBack(s: bytes, plus: bool):
-    decodesPrefix(s, len(s), s[len(s):], plus)
-    assert encodeFirst(s, len(s)) + s[len(s):] == encodeFirst(s, len(s))
-    assert s[:len(s)] == s
-    assert s[len(s):] == ""
-    assert decodeFrom(encodeFirst(s, len(s)), plus, 0) == s + decodeFrom("", plus, 0)
-    assert decodeFrom("", plus, 0) == ""
-    assert s + decodeFrom("", plus, 0) == s
-
-lemma allowedIsClean(c: int):
-    require isAllowed(c)
-    ensure '!' <= c <= '~'
-    pass
-
-lemma writtenIsClean(s: bytes, n: int):
-    require 0 <= n <= len(s) and all(isAllowed(c) for c in s)
-    ensure isClean(s[:n])
-    decreases n
-    if n > 0:
-        writtenIsClean(s, n - 1)
-        allowedIsClean(s[n - 1])
-        assert s[:n] == s[:n - 1] + [s[n - 1]]
-
-lemma cleanIsText(s: bytes):
-    require isClean(s)
-    ensure string.isText(s)
-    string.asciiIsText(s)
-
-lemma partIsClean(s: bytes, c: int):
-    require isClean(s)
-    ensure isClean(before(s, c)) and isClean(after(s, c))
-    pass
-
-lemma cutIsClean(s: bytes, n: int):
-    require isClean(s) and 0 <= n
-    ensure isClean(s[n:])
-    pass
-
-lemma loweredIsClean(s: bytes):
-    require isClean(s)
-    ensure isClean(s.toLowerAscii())
-    pass
-
-lemma serverIsClean(scheme: bytes, server: bytes, path: bytes, query: bytes, fragment: bytes, u: Url):
-    require isClean(server) and isClean(path) and isClean(query)
-    require withServer(scheme, server, path, query, fragment) == Some(u)
-    ensure u.isValid()
-    place = after(server, '@') if '@' in server else server
-    partIsClean(server, '@')
-    assert isClean(place)
-    end = hostEnd(place).value
-    assert 0 < end and end <= len(place)
-    assert isClean(place[:end])
-    loweredIsClean(place[:end])
-    port = place[end:]
-    if len(port) > 1:
-        int.numberPositive(port[1:], len(port) - 1)
-
-proof partsAreClean(s: bytes, address: Url):
-    writtenIsClean(s, len(s))
-    assert s[:len(s)] == s
-    rest = after(s, ':')
-    main = before(rest, '#')
-    place = before(main, '?')[2:]
-    server = before(place, '/')
-    partIsClean(s, ':')
-    partIsClean(rest, '#')
-    partIsClean(main, '?')
-    cutIsClean(before(main, '?'), 2)
-    partIsClean(place, '/')
-    cutIsClean(place, len(server))
-    assert isWritten(s) and isScheme(before(s, ':')) and rest[:2] == "//"
-    assert withServer(before(s, ':'), server, place[len(server):], after(main, '?'), after(rest, '#')) == parse(s)
-    serverIsClean(before(s, ':'), server, place[len(server):], after(main, '?'), after(rest, '#'), address)
-
-lemma concatIsClean(a: bytes, b: bytes):
-    require isClean(a) and isClean(b)
-    ensure isClean(a + b)
-    pass
-
-lemma folderIsClean(path: bytes):
-    require isClean(path)
-    ensure isClean(folder(path))
-    decreases len(path)
-    pass
-
-lemma folderKeepsSlash(path: bytes):
-    require len(path) > 0 and path[0] == '/'
-    ensure len(folder(path)) > 0 and folder(path)[0] == '/'
-    decreases len(path)
-    pass
-
-lemma splitPartsGood(s: bytes, by: int, n: int):
-    require isClean(s) and 0 <= n <= len(s)
-    ensure all(isClean(p) and not (by in p) for p in s.splitFirst(by, n))
-    decreases n
-    if n > 0:
-        splitPartsGood(s, by, n - 1)
-        bytes.somePart(s, by, n - 1)
-        before = s.splitFirst(by, n - 1)
-        if s[n - 1] == by:
-            assert s.splitFirst(by, n) == before + [""]
+pub impl decode(s: bytes, plus: bool) -> bytes:
+    mut out: bytes = []
+    out.reserve(len(s))
+    mut i = 0
+    while i < len(s):
+        invariant 0 <= i <= len(s)
+        invariant out + decodeFrom(s, plus, i) == decodeFrom(s, plus, 0)
+        decreases len(s) - i
+        if s[i] == '%'
+                and i + 2 < len(s)
+                and hex.value(s[i + 1]) is Some
+                and hex.value(s[i + 2]) is Some:
+            hi = hex.value(s[i + 1]).value
+            lo = hex.value(s[i + 2]).value
+            assert decodeFrom(s, plus, i) == [hi * 16 + lo] + decodeFrom(s, plus, i + 3)
+            out.push(hi * 16 + lo)
+            i += 3
         else:
-            last = len(before) - 1
-            assert last >= 0 and last < len(before)
-            assert isClean(before[last]) and not (by in before[last])
-            assert isClean([s[n - 1]]) and not (by in [s[n - 1]])
-            concatIsClean(before[last], [s[n - 1]])
-            assert isClean(before[last] + [s[n - 1]])
-            assert not (by in before[last] + [s[n - 1]])
-            assert s.splitFirst(by, n) == set(before, last, before[last] + [s[n - 1]])
+            c = s[i]
+            mut d = c
+            if plus and c == '+':
+                d = ' '
+            assert decodeFrom(s, plus, i) == [d] + decodeFrom(s, plus, i + 1)
+            out.push(d)
+            i += 1
+    assert decodeFrom(s, plus, len(s)) == ""
+    return out
 
-lemma splitPlain(s: bytes, by: int, n: int):
-    require 0 <= n <= len(s) and all(s[k] != by for k in range(n))
-    ensure s.splitFirst(by, n) == [s[:n]]
-    decreases n
-    pass
+pub impl parseQuery(query: bytes) -> List[Field]:
+    parts = query.split("&")
+    mut out: List[Field] = []
+    out.reserve(len(parts))
+    for i, x in parts:
+        invariant out == [field(part) for part in parts[:i] if part != ""]
+        if x != "":
+            out.push(oneField(x))
+    return out
 
-lemma walkedGood(parts: List[bytes], n: int):
-    require all(isClean(p) and not ('/' in p) for p in parts) and 0 <= n <= len(parts)
-    ensure all(isClean(p) and not ('/' in p) for p in walked(parts, n))
-    decreases n
-    if n > 0:
-        walkedGood(parts, n - 1)
-        part = parts[n - 1]
-        done = walked(parts, n - 1)
-        if part != "." and part != "..":
-            assert isClean(part) and not ('/' in part)
-            assert all(isClean(p) and not ('/' in p) for p in done + [part])
-        else:
-            kept = done if part == "." or len(done) == 0 else done[:len(done) - 1]
-            if len(kept) < len(done):
-                assert all(isClean(p) and not ('/' in p) for p in done[:len(done) - 1])
-            if n == len(parts):
-                assert all(isClean(p) and not ('/' in p) for p in kept + [""])
+fn oneField(s: bytes) -> Field:
+    ensure result == field(s)
+    at = findByte(s, '=', 0)
+    mut name: view bytes = s[:at]
+    mut value: view bytes = s[len(s):]
+    if at < len(s):
+        value = s[at + 1:]
+    return Field(decode(name, true), decode(value, true))
 
-lemma walkedNotEmpty(parts: List[bytes], n: int):
-    require n > 0 and n == len(parts)
-    ensure len(walked(parts, n)) > 0
-    part = parts[n - 1]
-    if part != "." and part != "..":
-        assert len(walked(parts, n)) > 0
-    else:
-        assert len(walked(parts, n)) > 0
-
-fn joinWithSlash(parts: List[bytes]) -> bytes:
-    decreases len(parts)
-    if len(parts) == 0:
-        return ""
-    if len(parts) == 1:
-        return parts[0]
-    return parts[0] + "/" + joinWithSlash(parts[1:])
-
-lemma joinWithSlashClean(parts: List[bytes]):
-    require all(isClean(p) for p in parts)
-    ensure isClean(joinWithSlash(parts))
-    decreases len(parts)
-    if len(parts) > 1:
-        joinWithSlashClean(parts[1:])
-        assert isClean(parts[0]) and isClean("/")
-        concatIsClean(parts[0], "/")
-        concatIsClean(parts[0] + "/", joinWithSlash(parts[1:]))
-        assert joinWithSlash(parts) == parts[0] + "/" + joinWithSlash(parts[1:])
-
-lemma consTail(parts: List[bytes]):
-    require len(parts) > 0
-    ensure parts == [parts[0]] + parts[1:]
-    pass
-
-lemma joinWithSlashSplits(parts: List[bytes]):
-    require len(parts) > 0 and all('/' not in p for p in parts)
-    ensure joinWithSlash(parts).split("/") == parts
-    decreases len(parts)
-    if len(parts) == 1:
-        splitPlain(parts[0], '/', len(parts[0]))
-        assert joinWithSlash(parts).split("/") == parts
-    else:
-        joinWithSlashSplits(parts[1:])
-        w = joinWithSlash(parts)
-        assert w == parts[0] + "/" + joinWithSlash(parts[1:])
-        assert all(w[k] != '/' for k in range(len(parts[0])))
-        assert w[len(parts[0])] == '/'
-        bytes.splitAt(w, '/', len(parts[0]))
-        assert w[:len(parts[0])] == parts[0]
-        assert w[len(parts[0]) + 1:] == joinWithSlash(parts[1:])
-        assert w.split("/") == [parts[0]] + joinWithSlash(parts[1:]).split("/")
-        consTail(parts)
-        assert w.split("/") == parts
-
-lemma joinSlashClean(parts: List[bytes]):
-    require len(parts) > 0 and all(isClean(p) and not ('/' in p) for p in parts)
-    ensure isClean(bytes.join(parts, "/"))
-    joinWithSlashClean(parts)
-    joinWithSlashSplits(parts)
-    bytes.splitComesBack(joinWithSlash(parts), "/")
-    assert bytes.join(joinWithSlash(parts).split("/"), "/") == joinWithSlash(parts)
-    assert bytes.join(parts, "/") == joinWithSlash(parts)
-
-lemma withoutDotsIsClean(path: bytes):
-    require isClean(path) and len(path) > 0 and path[0] == '/'
-    ensure isClean(withoutDots(path))
-    cutIsClean(path, 1)
-    assert isClean(path[1:])
-    splitPartsGood(path[1:], '/', len(path[1:]))
-    assert all(isClean(p) and not ('/' in p) for p in path[1:].split("/"))
-    walkedGood(path[1:].split("/"), len(path[1:].split("/")))
-    assert all(isClean(p) and not ('/' in p) for p in walked(path[1:].split("/"), len(path[1:].split("/"))))
-    bytes.somePart(path[1:], '/', len(path[1:]))
-    walkedNotEmpty(path[1:].split("/"), len(path[1:].split("/")))
-    joinSlashClean(walked(path[1:].split("/"), len(path[1:].split("/"))))
-    assert isClean("/")
-
-proof resolvedIsSound(base: Url, s: bytes, address: Url):
-    ensure address.isValid()
-    if not isWritten(s):
-        assert base.resolve(s) is None
-    if ':' in s and isScheme(before(s, ':')):
-        assert parse(s) == Some(address)
-        partsAreClean(s, address)
-    elif s[:2] == "//":
-        assert parse(base.scheme.bytes + ":" + s) == Some(address)
-        partsAreClean(base.scheme.bytes + ":" + s, address)
-    else:
-        writtenIsClean(s, len(s))
-        assert isClean(s)
-        main = before(s, '#')
-        place = before(main, '?')
-        partIsClean(s, '#')
-        partIsClean(main, '?')
-        assert isClean(place) and isClean(after(main, '?'))
-        if place == "":
-            query = after(main, '?') if '?' in main else base.query.bytes
-            assert address == base.with(query = string.fromValid(query), fragment = string.fromValid(after(s, '#')))
-        else:
-            root = rooted(base.path)
-            path = place if place[0] == '/' else folder(root) + place
-            if place[0] == '/':
-                assert isClean(path)
-            else:
-                concatIsClean("/", base.path)
-                folderIsClean(root)
-                concatIsClean(folder(root), place)
-                folderKeepsSlash(root)
-                assert folder(root)[0] == '/'
-                assert path[0] == '/'
-                assert isClean(path)
-            withoutDotsIsClean(path)
-            assert isClean(withoutDots(path))
-            assert len(withoutDots(path)) > 0
-            assert address.path.bytes == withoutDots(path) and address.query.bytes == after(main, '?')
-            assert address.host == base.host and address.port == base.port
+pub impl get(fs: List[Field], name: bytes) -> Option[bytes]:
+    for i, f in fs:
+        invariant get(fs, name) == get(fs[i:], name)
+        assert fs[i:][0] == fs[i] and fs[i:][1:] == fs[i + 1:]
+        if f.name == name:
+            return Some(f.value.clone())
+    return None
 
 pub impl isClean(s: bytes) -> bool:
     for i, x in s:
@@ -591,52 +918,11 @@ pub impl isClean(s: bytes) -> bool:
     assert s[:len(s)] == s
     return true
 
-# Each part with a '/' after it.
-fn slashed(parts: List[bytes]) -> bytes:
-    decreases len(parts)
-    if len(parts) == 0:
-        return ""
-    return slashed(parts[:len(parts) - 1]) + parts[len(parts) - 1] + "/"
-
-lemma slashedAdd(parts: List[bytes], p: bytes):
-    ensure slashed(parts + [p]) == slashed(parts) + p + "/"
-    whole = parts + [p]
-    assert len(whole) == len(parts) + 1
-    assert whole[:len(whole) - 1] == parts
-    assert whole[len(whole) - 1] == p
-
-lemma slashedFront(parts: List[bytes]):
-    require len(parts) > 0
-    ensure slashed(parts) == parts[0] + "/" + slashed(parts[1:])
-    decreases len(parts)
-    pass
-
-lemma slashedIsJoin(parts: List[bytes]):
-    require len(parts) > 0
-    ensure slashed(parts) == joinWithSlash(parts) + "/"
-    decreases len(parts)
-    slashedFront(parts)
-    if len(parts) == 1:
-        assert parts[1:] == []
-    else:
-        slashedIsJoin(parts[1:])
-
-# The parts of a path from a place on, cut at the first '/' after it.
-lemma cutPart(s: bytes, k: int):
-    require 0 <= k <= len(s) and all(s[j] != '/' for j in range(k))
-    require k == len(s) or s[k] == '/'
-    ensure s.split("/") == ([s] if k == len(s) else [s[:k]] + s[k + 1:].split("/"))
-    if k == len(s):
-        splitPlain(s, '/', len(s))
-        assert s[:len(s)] == s
-    else:
-        bytes.splitAt(s, '/', k)
-
-lemma noSlashBefore(s: bytes, c: int, i: int, j: int):
-    require 0 <= i <= j < find(s, c, i)
-    ensure s[j] != c
-    decreases j - i
-    pass
+proof belowIsSound(address: Url, way: bytes):
+    belowIsClean(address, way)
+    whole = path.clean("/" + address.path.bytes + "/" + way)
+    assert address.joinPath(way).path.bytes == whole
+        or address.joinPath(way).path.bytes == whole + "/"
 
 impl withoutDots(path: bytes) -> bytes:
     mut out: bytes = []
@@ -656,7 +942,10 @@ impl withoutDots(path: bytes) -> bytes:
     mut n = 0
     mut more = true
     while more:
-        invariant 1 <= start <= len(path) and 0 <= n <= len(parts) and n <= start and (n < start or not more)
+        invariant 1 <= start <= len(path)
+            and 0 <= n <= len(parts)
+            and n <= start
+            and (n < start or not more)
         invariant more implies n < len(parts) and parts[n:] == path[start:].split("/")
         invariant more or n == len(parts)
         invariant out == "/" + slashed(walked(parts, n))
@@ -737,32 +1026,46 @@ impl withoutDots(path: bytes) -> bytes:
     assert out == "/" + joinWithSlash(w)
     return out
 
+# Each part with a '/' after it.
+fn slashed(parts: List[bytes]) -> bytes:
+    decreases len(parts)
+    if len(parts) == 0:
+        return ""
+    return slashed(parts[:len(parts) - 1]) + parts[len(parts) - 1] + "/"
+
+lemma tailOf(whole: List[bytes], n: int, head: bytes, tail: List[bytes]):
+    require 0 <= n <= len(whole) and whole[n:] == [head] + tail
+    ensure n < len(whole) and whole[n] == head and whole[n + 1:] == tail
+    assert len(whole[n:]) == len(tail) + 1
+    assert whole[n] == whole[n:][0]
+    assert whole[n + 1:] == whole[n:][1:]
+
+lemma slashedAdd(parts: List[bytes], p: bytes):
+    ensure slashed(parts + [p]) == slashed(parts) + p + "/"
+    whole = parts + [p]
+    assert len(whole) == len(parts) + 1
+    assert whole[:len(whole) - 1] == parts
+    assert whole[len(whole) - 1] == p
+
 lemma slashedEnds(parts: List[bytes]):
     ensure len(slashed(parts)) == 0 or slashed(parts)[len(slashed(parts)) - 1] == '/'
     pass
 
-lemma splitPartsFree(s: bytes, by: int, n: int):
-    require 0 <= n <= len(s)
-    ensure all(not (by in p) for p in s.splitFirst(by, n))
-    decreases n
-    pass
+lemma slashedIsJoin(parts: List[bytes]):
+    require len(parts) > 0
+    ensure slashed(parts) == joinWithSlash(parts) + "/"
+    decreases len(parts)
+    slashedFront(parts)
+    if len(parts) == 1:
+        assert parts[1:] == []
+    else:
+        slashedIsJoin(parts[1:])
 
-lemma walkedFree(parts: List[bytes], n: int):
-    require all('/' not in p for p in parts) and 0 <= n <= len(parts)
-    ensure all('/' not in p for p in walked(parts, n))
-    decreases n
-    if n > 0:
-        walkedFree(parts, n - 1)
-        part = parts[n - 1]
-        done = walked(parts, n - 1)
-        if part != "." and part != "..":
-            assert all('/' not in p for p in done + [part])
-        else:
-            kept = done if part == "." or len(done) == 0 else done[:len(done) - 1]
-            if len(kept) < len(done):
-                assert all('/' not in p for p in done[:len(done) - 1])
-            if n == len(parts):
-                assert all('/' not in p for p in kept + [""])
+lemma slashedFront(parts: List[bytes]):
+    require len(parts) > 0
+    ensure slashed(parts) == parts[0] + "/" + slashed(parts[1:])
+    decreases len(parts)
+    pass
 
 impl folder(path: bytes) -> bytes:
     mut n = len(path)
@@ -783,243 +1086,13 @@ impl rooted(path: bytes) -> bytes:
     out.append(path)
     return out
 
-# The base may have any text for its path, so what is made of it is followed as text.
-
-lemma rootedIsText(path: bytes):
-    require string.isText(path)
-    ensure string.isText(rooted(path)) and len(rooted(path)) > 0 and rooted(path)[0] == '/'
-    if path[:1] == "/":
-        assert path[0] == path[:1][0]
-    string.asciiIsText("/")
-    string.joinedIsText("/", path)
-
-lemma folderIsText(path: bytes):
-    require string.isText(path)
-    ensure string.isText(folder(path))
-    n = folderEnd(path, len(path))
-    folderEnds(path, len(path))
-    assert path[:len(path)] == path
-    assert folder(path) == path[:n]
-    if n > 0:
-        startIsText(path, n - 1)
-    else:
-        assert path[:0] == ""
-        string.asciiIsText("")
-
-# What stands up to a '/' in a text, and with it.
-lemma startIsText(path: bytes, at: int):
-    require string.isText(path) and 0 <= at < len(path) and path[at] == '/'
-    ensure string.isText(path[:at + 1])
-    assert path[:at + 1] == path[:at] + "/"
-    string.asciiCutsText(path, at)
-    string.asciiIsText("/")
-    string.joinedIsText(path[:at], "/")
-
-# How much of the first n bytes ends with the last '/'.
-fn folderEnd(path: bytes, n: int) -> int:
-    decreases n
-    return n if n <= 0 or path[n - 1] == '/' else folderEnd(path, n - 1)
-
-lemma folderEnds(path: bytes, n: int):
-    require 0 <= n <= len(path)
-    ensure 0 <= folderEnd(path, n) <= n and folder(path[:n]) == path[:folderEnd(path, n)]
-    ensure folderEnd(path, n) == 0 or path[folderEnd(path, n) - 1] == '/'
-    decreases n
-    if n > 0 and path[n - 1] != '/':
-        assert path[:n][:n - 1] == path[:n - 1]
-        folderEnds(path, n - 1)
-
-lemma partsAreText(s: bytes):
-    require string.isText(s)
-    ensure all(string.isText(p) for p in s.split("/"))
-    decreases len(s)
-    k = find(s, '/', 0)
-    assert all(s[j] != '/' for j in range(k)):
-        noSlashBefore(s, '/', 0, j)
-    cutPart(s, k)
-    if k < len(s):
-        string.asciiCutsText(s, k)
-        partsAreText(s[k + 1:])
-
-lemma walkedAreText(parts: List[bytes], n: int):
-    require all(string.isText(p) for p in parts) and 0 <= n <= len(parts)
-    ensure all(string.isText(p) for p in walked(parts, n))
-    decreases n
-    if n > 0:
-        walkedAreText(parts, n - 1)
-        string.asciiIsText("")
-
-lemma slashedIsText(parts: List[bytes]):
-    require all(string.isText(p) for p in parts)
-    ensure string.isText(joinWithSlash(parts))
-    decreases len(parts)
-    string.asciiIsText("")
-    if len(parts) > 1:
-        slashedIsText(parts[1:])
-        string.asciiIsText("/")
-        string.joinedIsText(parts[0], "/")
-        string.joinedIsText(parts[0] + "/", joinWithSlash(parts[1:]))
-
-lemma withoutDotsIsText(path: bytes):
-    require string.isText(path) and len(path) > 0 and path[0] == '/'
-    ensure string.isText(withoutDots(path))
-    string.asciiCutsText(path, 0)
-    parts = path[1:].split("/")
-    partsAreText(path[1:])
-    splitPartsFree(path[1:], '/', len(path[1:]))
-    bytes.somePart(path[1:], '/', len(path[1:]))
-    walkedAreText(parts, len(parts))
-    walkedFree(parts, len(parts))
-    walkedNotEmpty(parts, len(parts))
-    w = walked(parts, len(parts))
-    slashedIsText(w)
-    joinWithSlashSplits(w)
-    bytes.splitComesBack(joinWithSlash(w), "/")
-    assert bytes.join(w, "/") == joinWithSlash(w)
-    string.asciiIsText("/")
-    string.joinedIsText("/", joinWithSlash(w))
-
-lemma tailOf(whole: List[bytes], n: int, head: bytes, tail: List[bytes]):
-    require 0 <= n <= len(whole) and whole[n:] == [head] + tail
-    ensure n < len(whole) and whole[n] == head and whole[n + 1:] == tail
-    assert len(whole[n:]) == len(tail) + 1
-    assert whole[n] == whole[n:][0]
-    assert whole[n + 1:] == whole[n:][1:]
-
-proof belowIsSound(address: Url, way: bytes):
-    belowIsClean(address, way)
-    whole = path.clean("/" + address.path.bytes + "/" + way)
-    assert address.joinPath(way).path.bytes == whole or address.joinPath(way).path.bytes == whole + "/"
-
-lemma belowIsClean(u: Url, way: bytes):
-    require u.isValid() and isClean(way)
-    ensure isClean(path.clean("/" + u.path.bytes + "/" + way))
-    ensure isClean(path.clean("/" + u.path.bytes + "/" + way) + "/")
-    ensure len(path.clean("/" + u.path.bytes + "/" + way)) > 0
-    both = "/" + u.path.bytes + "/" + way
-    head = "/" + u.path.bytes
-    concatIsClean("/", u.path)
-    concatIsClean(head, "/")
-    concatIsClean(head + "/", way)
-    assert isClean(both)
-    path.cleanKeepsBytes(both)
-    whole = path.clean(both)
-    assert all('!' <= c <= '~' for c in whole):
-        assert c in both or c == '/' or c == '.'
-    assert both[0] == '/'
-    assert path.isAbsolute(both)
-    assert len(whole) > 0 and whole[0] == '/'
-    concatIsClean(whole, "/")
-
-impl Url:
-    pub impl text(self) -> string:
-        mut out: string = ""
-        out.append(self.scheme)
-        out.append("://")
-        if self.user != "":
-            out.append(self.user)
-            out.push('@')
-        out.append(self.host)
-        if self.port is Some:
-            out.push(':')
-            out.appendInt(self.port.value)
-        out.append(self.path)
-        if self.query != "":
-            out.push('?')
-            out.append(self.query)
-        if self.fragment != "":
-            out.push('#')
-            out.append(self.fragment)
-        return out
-
-    pub impl joinPath(self, way: bytes) -> Url:
-        mut both: bytes = []
-        both.reserve(self.path.countBytes() + len(way) + 2)
-        both.push('/')
-        both.append(self.path)
-        both.push('/')
-        both.append(way)
-        proof:
-            assert both == "/" + self.path.bytes + "/" + way
-            belowIsClean(self, way)
-        mut whole = path.clean(both)
-        if len(way) > 0 and way[len(way) - 1] == '/':
-            proof:
-                assert way != ""
-            if len(whole) != 1 or whole[0] != '/':
-                proof:
-                    assert whole != "/"
-                whole.push('/')
-        proof:
-            cleanIsText(whole)
-        return Url(
-            self.scheme.clone(), self.user.clone(), self.host.clone(), self.port, string.fromValid(whole),
-            self.query.clone(), self.fragment.clone()
-        )
-
-    pub impl isValid(self) -> bool:
-        if self.host == "" or not isClean(self.host):
-            return false
-        if self.path == "" or not isClean(self.path) or not isClean(self.query):
-            return false
-        match self.port:
-            case None:
-                return true
-            case Some(p):
-                return 0 <= p and p < 65536
-
-    pub impl resolve(self, s: bytes) -> Option[Url]:
-        if not writtenOk(s):
-            return None
-        if containsByte(s, ':') and schemeOk(beforeByte(s, ':')):
-            return parse(s)
-        if prefix2(s) == "//":
-            mut whole: bytes = []
-            whole.append(self.scheme)
-            whole.push(':')
-            whole.append(s)
-            assert whole == self.scheme.bytes + ":" + s
-            return parse(whole)
-        main = beforeByte(s, '#')
-        bq = beforeByte(main, '?')
-        fragment = afterByte(s, '#')
-        assert main == before(s, '#') and bq == before(before(s, '#'), '?')
-        proof:
-            writtenIsClean(s, len(s))
-            assert s[:len(s)] == s
-            partIsClean(s, '#')
-            partIsClean(main, '?')
-            cleanIsText(fragment)
-            cleanIsText(after(main, '?'))
-            cleanIsText(bq)
-        if len(bq) == 0:
-            mut query = self.query.clone()
-            if containsByte(main, '?'):
-                query = string.fromValid(afterByte(main, '?').clone())
-            assert query == string.fromValid(after(main, '?') if '?' in main else self.query.bytes)
-            return Some(
-                Url(
-                    self.scheme.clone(), self.user.clone(), self.host.clone(), self.port,
-                    self.path.clone(), query, string.fromValid(fragment.clone())
-                )
-            )
-        mut path: bytes = []
-        if bq[0] != '/':
-            path = folder(rooted(self.path))
-            proof:
-                rootedIsText(self.path)
-                folderIsText(rooted(self.path))
-                folderKeepsSlash(rooted(self.path))
-                string.joinedIsText(folder(rooted(self.path)), bq)
-        path.append(bq)
-        assert path == (bq if bq[0] == '/' else folder(rooted(self.path)) + bq)
-        query = afterByte(main, '?')
-        proof:
-            withoutDotsIsText(path)
-        return Some(
-            Url(
-                self.scheme.clone(), self.user.clone(), self.host.clone(), self.port,
-                string.fromValid(withoutDots(path)), string.fromValid(query.clone()),
-                string.fromValid(fragment.clone())
-            )
-        )
+pub impl findByte(s: bytes, byte: int, i: int) -> int:
+    mut j = i
+    while j < len(s) and s[j] != byte:
+        invariant i <= j <= len(s)
+        invariant find(s, byte, j) == find(s, byte, i)
+        decreases len(s) - j
+        assert find(s, byte, j) == find(s, byte, j + 1)
+        j += 1
+    assert find(s, byte, j) == j
+    return j

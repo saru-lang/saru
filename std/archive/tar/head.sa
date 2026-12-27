@@ -2,6 +2,448 @@
 
 use std::time
 
+impl textAt(s: bytes, at: int, n: int) -> view bytes from s:
+    proof:
+        all_ = textAt(s, at, n)
+    if at < 0 or at >= len(s):
+        return s[0:0]
+    mut end = at
+    while end < len(s) and end - at < n and s[end] != 0:
+        invariant at <= end <= len(s)
+        invariant s[at:end] + textAt(s, end, n - (end - at)) == all_
+        decreases len(s) - end
+        proof:
+            rest = textAt(s, end + 1, n - (end + 1 - at))
+            assert textAt(s, end, n - (end - at)) == [s[end]] + rest
+            assert s[at:end + 1] == s[at:end] + [s[end]]
+            assert s[at:end] + ([s[end]] + rest) == s[at:end + 1] + rest
+        end += 1
+    assert textAt(s, end, n - (end - at)) == ""
+    assert s[at:end] + "" == s[at:end]
+    return s[at:end]
+
+impl numberAt(s: bytes, at: int, n: int) -> Option[int]:
+    if s[at] >= 128:
+        # Below zero, the bits are counted from the largest number that fits.
+        negative = s[at] >= 192
+        mut v = s[at] % 128
+        if negative:
+            v = 127 - v
+        proof:
+            assert all(0 <= s[at + k] <= 255 for k in range(n))
+            complementAdds(s, at, 1)
+            assert bitsAt(s, at, 1) == s[at] % 128
+            assert complement(s, at, 1) == 127 - s[at] % 128
+        for i in range(1, n):
+            invariant 0 <= v < 256 * largest + 256
+            invariant wanted(s, at, i, negative) < largest and v == wanted(s, at, i, negative)
+                or wanted(s, at, i, negative) >= largest and v >= largest
+            proof:
+                assert all(0 <= s[at + k] <= 255 for k in range(n))
+                complementAdds(s, at, i)
+                complementAdds(s, at, i + 1)
+                assert bitsAt(s, at, i + 1) == 256 * bitsAt(s, at, i) + s[at + i]
+                assert complement(s, at, i + 1) == 256 * complement(s, at, i) + 255 - s[at + i]
+                assert wanted(s, at, i + 1, negative)
+                    == 256 * wanted(s, at, i, negative)
+                        + (255 - s[at + i] if negative else s[at + i])
+            if v < largest:
+                if negative:
+                    v = 256 * v + (255 - s[at + i])
+                else:
+                    v = 256 * v + s[at + i]
+        proof:
+            assert all(0 <= s[at + k] <= 255 for k in range(n))
+            complementAdds(s, at, n)
+        if negative:
+            proof:
+                assert bitsAt(s, at, n) - (1 << 8 * n - 1) == -(complement(s, at, n) + 1)
+            return Some(-(v + 1)) if v + 1 < largest else None
+        return Some(v) if v < largest else None
+    from_ = blanksEnd(s, at, at + n)
+    return octal(textAt(s, from_, at + n - from_).trim(" "))
+
+lemma complementAdds(s: bytes, at: int, n: int):
+    require 0 <= at and 0 < n and at + n <= len(s)
+    require all(0 <= s[at + k] <= 255 for k in range(n))
+    ensure bitsAt(s, at, n) + complement(s, at, n) == (1 << 8 * n - 1) - 1
+    ensure 0 <= bitsAt(s, at, n) and 0 <= complement(s, at, n)
+    decreases n
+    if n > 1:
+        complementAdds(s, at, n - 1)
+        byteUp(8 * (n - 1) - 1)
+        assert bitsAt(s, at, n) == 256 * bitsAt(s, at, n - 1) + s[at + n - 1]
+        assert complement(s, at, n) == 256 * complement(s, at, n - 1) + 255 - s[at + n - 1]
+        assert 0 <= s[at + (n - 1)] <= 255
+    else:
+        assert 1 << 8 * 1 - 1 == 128
+        assert bitsAt(s, at, n) == s[at] % 128
+        assert complement(s, at, n) == 127 - s[at] % 128
+
+lemma byteUp(a: int):
+    require a >= 0
+    ensure 1 << a + 8 == 256 * (1 << a)
+    assert 1 << a + 1 == 2 * (1 << a)
+    assert 1 << a + 2 == 2 * (1 << a + 1)
+    assert 1 << a + 3 == 2 * (1 << a + 2)
+    assert 1 << a + 4 == 2 * (1 << a + 3)
+    assert 1 << a + 5 == 2 * (1 << a + 4)
+    assert 1 << a + 6 == 2 * (1 << a + 5)
+    assert 1 << a + 7 == 2 * (1 << a + 6)
+    assert 1 << a + 8 == 2 * (1 << a + 7)
+
+# What the bits after the first one lack to all ones.
+fn complement(s: bytes, at: int, n: int) -> int:
+    require 0 <= at and at + n <= len(s)
+    decreases n
+    if n <= 0:
+        return 0
+    return 127 - s[at] % 128 if n == 1 else 256 * complement(s, at, n - 1) + 255 - s[at + n - 1]
+
+fn wanted(s: bytes, at: int, n: int, negative: bool) -> int:
+    require 0 <= at and at + n <= len(s)
+    return complement(s, at, n) if negative else bitsAt(s, at, n)
+
+impl blanksEnd(s: bytes, at: int, end: int) -> int:
+    mut i = at
+    while 0 <= i and i < end and i < len(s) and (s[i] == ' ' or s[i] == 0):
+        invariant at <= i and (i <= end or i == at)
+        invariant blanksEnd(s, i, end) == blanksEnd(s, at, end)
+        decreases end - i
+        i += 1
+    return i
+
+impl octal(s: bytes) -> Option[int]:
+    mut v = 0
+    for i, c in s:
+        invariant 0 <= v < largest and octal(s[:i]) == Some(v)
+        proof:
+            assert s[:i + 1][:i] == s[:i]
+            assert s[:i + 1][i] == s[i]
+        if c < '0' or c > '7':
+            proof:
+                assert octal(s[:i + 1]) is None
+                octalStays(s, i + 1)
+            return None
+        next = 8 * v + (c - '0')
+        if next >= largest:
+            proof:
+                assert octal(s[:i + 1]) is None
+                octalStays(s, i + 1)
+            return None
+        v = next
+    proof:
+        assert s[:len(s)] == s
+    return Some(v)
+
+lemma octalStays(s: bytes, k: int):
+    require 0 <= k <= len(s) and octal(s[:k]) is None
+    ensure octal(s) is None
+    decreases len(s) - k
+    pass
+
+impl records(s: bytes) -> Result[List[Record], Problem]:
+    mut out: List[Record] = []
+    mut at = 0
+    proof:
+        all_ = records(s)
+        assert s[0:] == s
+        assert joinedRecords(out, all_) == all_:
+            if all_ is Ok:
+                assert out + all_.value == all_.value
+    while at < len(s):
+        invariant 0 <= at <= len(s) and joinedRecords(out, records(s[at:])) == all_
+        decreases len(s) - at
+        proof:
+            before = out
+        rest = s[at:]
+        space = rest.find(" ")
+        if space is None:
+            proof:
+                assert records(rest) == Err(Malformed)
+            return Err(Malformed)
+        k = space.value
+        if k > 15 or not int.areDigits(rest[:k]):
+            proof:
+                assert records(rest) == Err(Malformed)
+            return Err(Malformed)
+        n = int.fromDigits(rest[:k])
+        if n <= k + 1 or n > len(rest):
+            proof:
+                assert records(rest) == Err(Malformed)
+            return Err(Malformed)
+        if rest[n - 1] != '\n':
+            proof:
+                assert records(rest) == Err(Malformed)
+            return Err(Malformed)
+        parts = rest[k + 1:n - 1].cut("=")
+        if parts is None:
+            proof:
+                assert records(rest) == Err(Malformed)
+            return Err(Malformed)
+        if parts.value.before == "":
+            proof:
+                assert records(rest) == Err(Malformed)
+            return Err(Malformed)
+        one = Record(parts.value.before.clone(), parts.value.after.clone())
+        out.push(one)
+        at += n
+        proof:
+            added = out[len(out) - 1]
+            assert out == before + [added]
+            assert rest[n:] == s[at:]
+            tail = records(s[at:])
+            if tail is Ok:
+                assert records(rest) == Ok([added] + tail.value)
+                assert before + ([added] + tail.value) == out + tail.value
+    assert s[at:] == ""
+    assert records(s[at:]) == Ok([])
+    assert out + [] == out
+    return Ok(out)
+
+# The records that were read, and then those that are left.
+fn joinedRecords(
+    done: List[Record], rest: Result[List[Record], Problem]
+) -> Result[List[Record], Problem]:
+    match rest:
+        case Ok(value):
+            return Ok(done + value)
+        case Err(why):
+            return Err(why)
+
+impl valueOf(rs: List[Record], key: bytes) -> Option[view bytes] from rs:
+    mut i = len(rs)
+    proof:
+        assert rs[:i] == rs
+    while i > 0:
+        invariant 0 <= i <= len(rs) and valueOf(rs[:i], key) == valueOf(rs, key)
+        decreases i
+        proof:
+            assert rs[:i][:i - 1] == rs[:i - 1]
+            assert rs[:i][i - 1] == rs[i - 1]
+        if rs[i - 1].key == key:
+            if rs[i - 1].value == "":
+                return None
+            return Some(rs[i - 1].value[0:len(rs[i - 1].value)])
+        i -= 1
+    return None
+
+impl textOf(rs: List[Record], key: bytes, other: bytes) -> view bytes from rs, other:
+    match valueOf(rs, key):
+        case Some(value):
+            return value
+        case None:
+            return other
+
+impl numberOf(rs: List[Record], key: bytes, s: bytes, at: int, n: int) -> Result[int, Problem]:
+    match valueOf(rs, key):
+        case Some(value):
+            if len(value) > 15 or not int.areDigits(value):
+                return Err(Malformed)
+            return Ok(int.fromDigits(value))
+        case None:
+            match numberAt(s, at, n):
+                case Some(y):
+                    return Ok(y)
+                case None:
+                    return Err(Malformed)
+
+impl millisecondsOf(s: bytes) -> Option[int]:
+    if s.startsWith("-"):
+        match positive(s[1:]):
+            case Some(x):
+                proof:
+                    positiveBounded(s[1:])
+                return Some(-x)
+            case None:
+                return None
+    return positive(s)
+
+lemma positiveBounded(s: bytes):
+    require positive(s) is Some
+    ensure 0 <= positive(s).value < 1000000000000000
+    cut = s.cut(".")
+    whole = cut.value.before if cut is Some else s
+    parts = cut.value.after if cut is Some else ""
+    three = (parts + "000")[:3]
+    assert all(bytes.isDigit(c) for c in three):
+        assert all(three[k] == (parts + "000")[k] for k in range(3))
+    numberBelow(whole, len(whole))
+    tenGrows(len(whole), 12)
+    numberBelow(three, 3)
+    assert ten(12) == 1000000000000
+    assert ten(3) == 1000
+
+lemma numberBelow(s: bytes, n: int):
+    require 0 <= n <= len(s) and all(bytes.isDigit(c) for c in s)
+    ensure 0 <= int.numberFirst(s, n) < ten(n)
+    decreases n
+    if n > 0:
+        numberBelow(s, n - 1)
+        assert bytes.isDigit(s[n - 1])
+
+lemma tenGrows(a: int, b: int):
+    require 0 <= a <= b
+    ensure 0 < ten(a) <= ten(b)
+    decreases b
+    pass
+
+fn ten(n: int) -> int:
+    decreases n
+    if n <= 0:
+        return 1
+    return 10 * ten(n - 1)
+
+impl positive(s: bytes) -> Option[int]:
+    cut = s.cut(".")
+    mut whole = s[0:len(s)]
+    mut parts = s[0:0]
+    match cut:
+        case Some(c):
+            whole = c.before
+            parts = c.after
+        case None:
+            pass
+    if len(whole) > 12 or not int.areDigits(whole):
+        return None
+    for i, part in parts:
+        invariant all('0' <= parts[k] <= '9' for k in range(i))
+        if part < '0' or part > '9':
+            return None
+    mut three: bytes = []
+    for k in range(3):
+        invariant len(three) == k and three == (parts + "000")[:k]
+        if k < len(parts):
+            three.push(parts[k])
+        else:
+            three.push('0')
+        proof:
+            assert (parts + "000")[:k + 1] == (parts + "000")[:k] + [(parts + "000")[k]]
+    proof:
+        assert three == (parts + "000")[:3]
+        assert all(bytes.isDigit(c) for c in three)
+        numberBelow(whole, len(whole))
+        tenGrows(len(whole), 12)
+        numberBelow(three, 3)
+        assert ten(12) == 1000000000000
+        assert ten(3) == 1000
+    return Some(1000 * int.fromDigits(whole) + int.fromDigits(three))
+
+impl changedOf(rs: List[Record], s: bytes, at: int) -> Result[int, Problem]:
+    match valueOf(rs, "mtime"):
+        case Some(value):
+            match millisecondsOf(value):
+                case Some(ms):
+                    return Ok(ms)
+                case None:
+                    return Err(Malformed)
+        case None:
+            proof:
+                numberBounded(s, at, 12)
+            match numberAt(s, at, 12):
+                case Some(y):
+                    if -largest < 1000 * y and 1000 * y < largest:
+                        return Ok(1000 * y)
+                    return Err(Malformed)
+                case None:
+                    return Err(Malformed)
+
+lemma numberBounded(s: bytes, at: int, n: int):
+    require 0 <= at and 0 < n and at + n <= len(s)
+    ensure numberAt(s, at, n) is None or -largest < numberAt(s, at, n).value < largest
+    from_ = blanksEnd(s, at, at + n)
+    octalBounded(textAt(s, from_, at + n - from_).trim(" "))
+
+lemma octalBounded(s: bytes):
+    ensure octal(s) is None or 0 <= octal(s).value < largest
+    decreases len(s)
+    pass
+
+impl kindOf(flag: int, name: bytes, to: bytes) -> Kind:
+    if flag == '1':
+        return HardLink(to.clone())
+    if flag == '2':
+        return Link(to.clone())
+    if flag == '3' or flag == '4' or flag == '6':
+        return Special
+    if flag == '5':
+        return Directory
+    if flag == 0 and name.endsWith("/"):
+        return Directory
+    return File
+
+impl headerAt(s: bytes, at: int, rs: List[Record]) -> Result[Header, Problem]:
+    made = fullName(s, at)
+    name = textOf(rs, "path", made).clone()
+    kind = kindOf(s[at + 156], name, textOf(rs, "linkpath", textAt(s, at + 157, 100)))
+    permissions = numberAt(s, at + 100, 8)
+    if permissions is None:
+        return Err(Malformed)
+    user = try numberOf(rs, "uid", s, at + 108, 8)
+    group = try numberOf(rs, "gid", s, at + 116, 8)
+    changed = try changedOf(rs, s, at + 136)
+    proof:
+        numberBounded(s, at + 100, 8)
+        lowBits(permissions.value)
+    # limit is a multiple of 4096, and what comes of it is not below zero.
+    bits = (permissions.value + largest) % 4096
+    owner = textOf(rs, "uname", ustarText(s, at, at + 265)).clone()
+    team = textOf(rs, "gname", ustarText(s, at, at + 297)).clone()
+    return Ok(
+        Header(name, kind, bits, time.fromUnix(changed, time.millisecond), user, group, owner, team)
+    )
+
+# The name as the block says it.
+fn fullName(s: bytes, at: int) -> made: bytes:
+    require 0 <= at and at + 512 <= len(s)
+    ensure made
+        == (
+            (textAt(s, at + 345, 155) if s[at + 257:at + 265] == "ustar\x0000" else "")
+                    + "/"
+                    + textAt(s, at, 100)
+                if (textAt(s, at + 345, 155) if s[at + 257:at + 265] == "ustar\x0000" else "") != ""
+                else textAt(s, at, 100)
+        )
+    mut before = s[0:0]
+    if s[at + 257:at + 265] == "ustar\x0000":
+        before = textAt(s, at + 345, 155)
+    short = textAt(s, at, 100)
+    mut out: bytes = []
+    if before != "":
+        out.append(before)
+        out.push('/')
+        out.append(short)
+        assert out == before + "/" + short
+    else:
+        out.append(short)
+    return out
+
+lemma lowBits(v: int):
+    ensure (v + largest) % 4096 == v % 4096
+    q = v // 4096
+    r = v % 4096
+    assert v == 4096 * q + r and 0 <= r < 4096
+    assert v + largest == 4096 * (q + 0x10000000000) + r
+    remainder(q + 0x10000000000, r)
+
+lemma remainder(q: int, r: int):
+    require 0 <= r < 4096
+    ensure (4096 * q + r) % 4096 == r
+    x = 4096 * q + r
+    a = x % 4096
+    b = x // 4096
+    assert x == 4096 * b + a and 0 <= a < 4096
+    assert 4096 * (b - q) == r - a
+    assert -4096 < 4096 * (b - q) < 4096
+    assert b == q
+
+fn ustarText(s: bytes, at: int, from_: int) -> view bytes from s:
+    require 0 <= at and at + 512 <= len(s)
+    ensure result == (textAt(s, from_, 32) if s[at + 257:at + 262] == "ustar" else "")
+    if s[at + 257:at + 262] == "ustar":
+        return textAt(s, from_, 32)
+    return s[0:0]
+
 pub impl decodeHeader(s: bytes, at: int) -> Result[Option[Member], Problem]:
     mut rs: List[Record] = []
     mut pos = at
@@ -434,17 +876,6 @@ fn hasSparse(rs: List[Record]) -> bool:
             return true
     return false
 
-lemma numberBounded(s: bytes, at: int, n: int):
-    require 0 <= at and 0 < n and at + n <= len(s)
-    ensure numberAt(s, at, n) is None or -largest < numberAt(s, at, n).value < largest
-    from_ = blanksEnd(s, at, at + n)
-    octalBounded(textAt(s, from_, at + n - from_).trim(" "))
-
-lemma octalBounded(s: bytes):
-    ensure octal(s) is None or 0 <= octal(s).value < largest
-    decreases len(s)
-    pass
-
 fn rounded(length: int) -> int:
     require 0 <= length < largest
     ensure result == padded(length) and length <= result < length + 512
@@ -460,432 +891,3 @@ lemma numberOfBounded(rs: List[Record], key: bytes, s: bytes, at: int, n: int):
         assert ten(15) == 1000000000000000
     else:
         numberBounded(s, at, n)
-
-lemma numberBelow(s: bytes, n: int):
-    require 0 <= n <= len(s) and all(bytes.isDigit(c) for c in s)
-    ensure 0 <= int.numberFirst(s, n) < ten(n)
-    decreases n
-    if n > 0:
-        numberBelow(s, n - 1)
-        assert bytes.isDigit(s[n - 1])
-
-lemma tenGrows(a: int, b: int):
-    require 0 <= a <= b
-    ensure 0 < ten(a) <= ten(b)
-    decreases b
-    pass
-
-fn ten(n: int) -> int:
-    decreases n
-    if n <= 0:
-        return 1
-    return 10 * ten(n - 1)
-
-impl numberAt(s: bytes, at: int, n: int) -> Option[int]:
-    if s[at] >= 128:
-        # Below zero, the bits are counted from the largest number that fits.
-        negative = s[at] >= 192
-        mut v = s[at] % 128
-        if negative:
-            v = 127 - v
-        proof:
-            assert all(0 <= s[at + k] <= 255 for k in range(n))
-            complementAdds(s, at, 1)
-            assert bitsAt(s, at, 1) == s[at] % 128
-            assert complement(s, at, 1) == 127 - s[at] % 128
-        for i in range(1, n):
-            invariant 0 <= v < 256 * largest + 256
-            invariant wanted(s, at, i, negative) < largest and v == wanted(s, at, i, negative)
-                or wanted(s, at, i, negative) >= largest and v >= largest
-            proof:
-                assert all(0 <= s[at + k] <= 255 for k in range(n))
-                complementAdds(s, at, i)
-                complementAdds(s, at, i + 1)
-                assert bitsAt(s, at, i + 1) == 256 * bitsAt(s, at, i) + s[at + i]
-                assert complement(s, at, i + 1) == 256 * complement(s, at, i) + 255 - s[at + i]
-                assert wanted(s, at, i + 1, negative)
-                    == 256 * wanted(s, at, i, negative)
-                        + (255 - s[at + i] if negative else s[at + i])
-            if v < largest:
-                if negative:
-                    v = 256 * v + (255 - s[at + i])
-                else:
-                    v = 256 * v + s[at + i]
-        proof:
-            assert all(0 <= s[at + k] <= 255 for k in range(n))
-            complementAdds(s, at, n)
-        if negative:
-            proof:
-                assert bitsAt(s, at, n) - (1 << 8 * n - 1) == -(complement(s, at, n) + 1)
-            return Some(-(v + 1)) if v + 1 < largest else None
-        return Some(v) if v < largest else None
-    from_ = blanksEnd(s, at, at + n)
-    return octal(textAt(s, from_, at + n - from_).trim(" "))
-
-lemma complementAdds(s: bytes, at: int, n: int):
-    require 0 <= at and 0 < n and at + n <= len(s)
-    require all(0 <= s[at + k] <= 255 for k in range(n))
-    ensure bitsAt(s, at, n) + complement(s, at, n) == (1 << 8 * n - 1) - 1
-    ensure 0 <= bitsAt(s, at, n) and 0 <= complement(s, at, n)
-    decreases n
-    if n > 1:
-        complementAdds(s, at, n - 1)
-        byteUp(8 * (n - 1) - 1)
-        assert bitsAt(s, at, n) == 256 * bitsAt(s, at, n - 1) + s[at + n - 1]
-        assert complement(s, at, n) == 256 * complement(s, at, n - 1) + 255 - s[at + n - 1]
-        assert 0 <= s[at + (n - 1)] <= 255
-    else:
-        assert 1 << 8 * 1 - 1 == 128
-        assert bitsAt(s, at, n) == s[at] % 128
-        assert complement(s, at, n) == 127 - s[at] % 128
-
-lemma byteUp(a: int):
-    require a >= 0
-    ensure 1 << a + 8 == 256 * (1 << a)
-    assert 1 << a + 1 == 2 * (1 << a)
-    assert 1 << a + 2 == 2 * (1 << a + 1)
-    assert 1 << a + 3 == 2 * (1 << a + 2)
-    assert 1 << a + 4 == 2 * (1 << a + 3)
-    assert 1 << a + 5 == 2 * (1 << a + 4)
-    assert 1 << a + 6 == 2 * (1 << a + 5)
-    assert 1 << a + 7 == 2 * (1 << a + 6)
-    assert 1 << a + 8 == 2 * (1 << a + 7)
-
-# What the bits after the first one lack to all ones.
-fn complement(s: bytes, at: int, n: int) -> int:
-    require 0 <= at and at + n <= len(s)
-    decreases n
-    if n <= 0:
-        return 0
-    return 127 - s[at] % 128 if n == 1 else 256 * complement(s, at, n - 1) + 255 - s[at + n - 1]
-
-fn wanted(s: bytes, at: int, n: int, negative: bool) -> int:
-    require 0 <= at and at + n <= len(s)
-    return complement(s, at, n) if negative else bitsAt(s, at, n)
-
-impl octal(s: bytes) -> Option[int]:
-    mut v = 0
-    for i, c in s:
-        invariant 0 <= v < largest and octal(s[:i]) == Some(v)
-        proof:
-            assert s[:i + 1][:i] == s[:i]
-            assert s[:i + 1][i] == s[i]
-        if c < '0' or c > '7':
-            proof:
-                assert octal(s[:i + 1]) is None
-                octalStays(s, i + 1)
-            return None
-        next = 8 * v + (c - '0')
-        if next >= largest:
-            proof:
-                assert octal(s[:i + 1]) is None
-                octalStays(s, i + 1)
-            return None
-        v = next
-    proof:
-        assert s[:len(s)] == s
-    return Some(v)
-
-lemma octalStays(s: bytes, k: int):
-    require 0 <= k <= len(s) and octal(s[:k]) is None
-    ensure octal(s) is None
-    decreases len(s) - k
-    pass
-
-impl blanksEnd(s: bytes, at: int, end: int) -> int:
-    mut i = at
-    while 0 <= i and i < end and i < len(s) and (s[i] == ' ' or s[i] == 0):
-        invariant at <= i and (i <= end or i == at)
-        invariant blanksEnd(s, i, end) == blanksEnd(s, at, end)
-        decreases end - i
-        i += 1
-    return i
-
-impl records(s: bytes) -> Result[List[Record], Problem]:
-    mut out: List[Record] = []
-    mut at = 0
-    proof:
-        all_ = records(s)
-        assert s[0:] == s
-        assert joinedRecords(out, all_) == all_:
-            if all_ is Ok:
-                assert out + all_.value == all_.value
-    while at < len(s):
-        invariant 0 <= at <= len(s) and joinedRecords(out, records(s[at:])) == all_
-        decreases len(s) - at
-        proof:
-            before = out
-        rest = s[at:]
-        space = rest.find(" ")
-        if space is None:
-            proof:
-                assert records(rest) == Err(Malformed)
-            return Err(Malformed)
-        k = space.value
-        if k > 15 or not int.areDigits(rest[:k]):
-            proof:
-                assert records(rest) == Err(Malformed)
-            return Err(Malformed)
-        n = int.fromDigits(rest[:k])
-        if n <= k + 1 or n > len(rest):
-            proof:
-                assert records(rest) == Err(Malformed)
-            return Err(Malformed)
-        if rest[n - 1] != '\n':
-            proof:
-                assert records(rest) == Err(Malformed)
-            return Err(Malformed)
-        parts = rest[k + 1:n - 1].cut("=")
-        if parts is None:
-            proof:
-                assert records(rest) == Err(Malformed)
-            return Err(Malformed)
-        if parts.value.before == "":
-            proof:
-                assert records(rest) == Err(Malformed)
-            return Err(Malformed)
-        one = Record(parts.value.before.clone(), parts.value.after.clone())
-        out.push(one)
-        at += n
-        proof:
-            added = out[len(out) - 1]
-            assert out == before + [added]
-            assert rest[n:] == s[at:]
-            tail = records(s[at:])
-            if tail is Ok:
-                assert records(rest) == Ok([added] + tail.value)
-                assert before + ([added] + tail.value) == out + tail.value
-    assert s[at:] == ""
-    assert records(s[at:]) == Ok([])
-    assert out + [] == out
-    return Ok(out)
-
-# The records that were read, and then those that are left.
-fn joinedRecords(
-    done: List[Record], rest: Result[List[Record], Problem]
-) -> Result[List[Record], Problem]:
-    match rest:
-        case Ok(value):
-            return Ok(done + value)
-        case Err(why):
-            return Err(why)
-
-impl textAt(s: bytes, at: int, n: int) -> view bytes from s:
-    proof:
-        all_ = textAt(s, at, n)
-    if at < 0 or at >= len(s):
-        return s[0:0]
-    mut end = at
-    while end < len(s) and end - at < n and s[end] != 0:
-        invariant at <= end <= len(s)
-        invariant s[at:end] + textAt(s, end, n - (end - at)) == all_
-        decreases len(s) - end
-        proof:
-            rest = textAt(s, end + 1, n - (end + 1 - at))
-            assert textAt(s, end, n - (end - at)) == [s[end]] + rest
-            assert s[at:end + 1] == s[at:end] + [s[end]]
-            assert s[at:end] + ([s[end]] + rest) == s[at:end + 1] + rest
-        end += 1
-    assert textAt(s, end, n - (end - at)) == ""
-    assert s[at:end] + "" == s[at:end]
-    return s[at:end]
-
-impl headerAt(s: bytes, at: int, rs: List[Record]) -> Result[Header, Problem]:
-    made = fullName(s, at)
-    name = textOf(rs, "path", made).clone()
-    kind = kindOf(s[at + 156], name, textOf(rs, "linkpath", textAt(s, at + 157, 100)))
-    permissions = numberAt(s, at + 100, 8)
-    if permissions is None:
-        return Err(Malformed)
-    user = try numberOf(rs, "uid", s, at + 108, 8)
-    group = try numberOf(rs, "gid", s, at + 116, 8)
-    changed = try changedOf(rs, s, at + 136)
-    proof:
-        numberBounded(s, at + 100, 8)
-        lowBits(permissions.value)
-    # limit is a multiple of 4096, and what comes of it is not below zero.
-    bits = (permissions.value + largest) % 4096
-    owner = textOf(rs, "uname", ustarText(s, at, at + 265)).clone()
-    team = textOf(rs, "gname", ustarText(s, at, at + 297)).clone()
-    return Ok(Header(name, kind, bits, time.fromUnix(changed, time.millisecond), user, group, owner, team))
-
-# The name as the block says it.
-fn fullName(s: bytes, at: int) -> made: bytes:
-    require 0 <= at and at + 512 <= len(s)
-    ensure made
-        == (
-            (textAt(s, at + 345, 155) if s[at + 257:at + 265] == "ustar\x0000" else "")
-                    + "/"
-                    + textAt(s, at, 100)
-                if (textAt(s, at + 345, 155) if s[at + 257:at + 265] == "ustar\x0000" else "") != ""
-                else textAt(s, at, 100)
-        )
-    mut before = s[0:0]
-    if s[at + 257:at + 265] == "ustar\x0000":
-        before = textAt(s, at + 345, 155)
-    short = textAt(s, at, 100)
-    mut out: bytes = []
-    if before != "":
-        out.append(before)
-        out.push('/')
-        out.append(short)
-        assert out == before + "/" + short
-    else:
-        out.append(short)
-    return out
-
-lemma lowBits(v: int):
-    ensure (v + largest) % 4096 == v % 4096
-    q = v // 4096
-    r = v % 4096
-    assert v == 4096 * q + r and 0 <= r < 4096
-    assert v + largest == 4096 * (q + 0x10000000000) + r
-    remainder(q + 0x10000000000, r)
-
-lemma remainder(q: int, r: int):
-    require 0 <= r < 4096
-    ensure (4096 * q + r) % 4096 == r
-    x = 4096 * q + r
-    a = x % 4096
-    b = x // 4096
-    assert x == 4096 * b + a and 0 <= a < 4096
-    assert 4096 * (b - q) == r - a
-    assert -4096 < 4096 * (b - q) < 4096
-    assert b == q
-
-fn ustarText(s: bytes, at: int, from_: int) -> view bytes from s:
-    require 0 <= at and at + 512 <= len(s)
-    ensure result == (textAt(s, from_, 32) if s[at + 257:at + 262] == "ustar" else "")
-    if s[at + 257:at + 262] == "ustar":
-        return textAt(s, from_, 32)
-    return s[0:0]
-
-impl textOf(rs: List[Record], key: bytes, other: bytes) -> view bytes from rs, other:
-    match valueOf(rs, key):
-        case Some(value):
-            return value
-        case None:
-            return other
-
-impl valueOf(rs: List[Record], key: bytes) -> Option[view bytes] from rs:
-    mut i = len(rs)
-    proof:
-        assert rs[:i] == rs
-    while i > 0:
-        invariant 0 <= i <= len(rs) and valueOf(rs[:i], key) == valueOf(rs, key)
-        decreases i
-        proof:
-            assert rs[:i][:i - 1] == rs[:i - 1]
-            assert rs[:i][i - 1] == rs[i - 1]
-        if rs[i - 1].key == key:
-            if rs[i - 1].value == "":
-                return None
-            return Some(rs[i - 1].value[0:len(rs[i - 1].value)])
-        i -= 1
-    return None
-
-impl kindOf(flag: int, name: bytes, to: bytes) -> Kind:
-    if flag == '1':
-        return HardLink(to.clone())
-    if flag == '2':
-        return Link(to.clone())
-    if flag == '3' or flag == '4' or flag == '6':
-        return Special
-    if flag == '5':
-        return Directory
-    if flag == 0 and name.endsWith("/"):
-        return Directory
-    return File
-
-impl changedOf(rs: List[Record], s: bytes, at: int) -> Result[int, Problem]:
-    match valueOf(rs, "mtime"):
-        case Some(value):
-            match millisecondsOf(value):
-                case Some(ms):
-                    return Ok(ms)
-                case None:
-                    return Err(Malformed)
-        case None:
-            proof:
-                numberBounded(s, at, 12)
-            match numberAt(s, at, 12):
-                case Some(y):
-                    if -largest < 1000 * y and 1000 * y < largest:
-                        return Ok(1000 * y)
-                    return Err(Malformed)
-                case None:
-                    return Err(Malformed)
-
-impl millisecondsOf(s: bytes) -> Option[int]:
-    if s.startsWith("-"):
-        match positive(s[1:]):
-            case Some(x):
-                proof:
-                    positiveBounded(s[1:])
-                return Some(-x)
-            case None:
-                return None
-    return positive(s)
-
-lemma positiveBounded(s: bytes):
-    require positive(s) is Some
-    ensure 0 <= positive(s).value < 1000000000000000
-    cut = s.cut(".")
-    whole = cut.value.before if cut is Some else s
-    parts = cut.value.after if cut is Some else ""
-    three = (parts + "000")[:3]
-    assert all(bytes.isDigit(c) for c in three):
-        assert all(three[k] == (parts + "000")[k] for k in range(3))
-    numberBelow(whole, len(whole))
-    tenGrows(len(whole), 12)
-    numberBelow(three, 3)
-    assert ten(12) == 1000000000000
-    assert ten(3) == 1000
-
-impl positive(s: bytes) -> Option[int]:
-    cut = s.cut(".")
-    mut whole = s[0:len(s)]
-    mut parts = s[0:0]
-    match cut:
-        case Some(c):
-            whole = c.before
-            parts = c.after
-        case None:
-            pass
-    if len(whole) > 12 or not int.areDigits(whole):
-        return None
-    for i, part in parts:
-        invariant all('0' <= parts[k] <= '9' for k in range(i))
-        if part < '0' or part > '9':
-            return None
-    mut three: bytes = []
-    for k in range(3):
-        invariant len(three) == k and three == (parts + "000")[:k]
-        if k < len(parts):
-            three.push(parts[k])
-        else:
-            three.push('0')
-        proof:
-            assert (parts + "000")[:k + 1] == (parts + "000")[:k] + [(parts + "000")[k]]
-    proof:
-        assert three == (parts + "000")[:3]
-        assert all(bytes.isDigit(c) for c in three)
-        numberBelow(whole, len(whole))
-        tenGrows(len(whole), 12)
-        numberBelow(three, 3)
-        assert ten(12) == 1000000000000
-        assert ten(3) == 1000
-    return Some(1000 * int.fromDigits(whole) + int.fromDigits(three))
-
-impl numberOf(rs: List[Record], key: bytes, s: bytes, at: int, n: int) -> Result[int, Problem]:
-    match valueOf(rs, key):
-        case Some(value):
-            if len(value) > 15 or not int.areDigits(value):
-                return Err(Malformed)
-            return Ok(int.fromDigits(value))
-        case None:
-            match numberAt(s, at, n):
-                case Some(y):
-                    return Ok(y)
-                case None:
-                    return Err(Malformed)

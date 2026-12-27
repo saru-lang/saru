@@ -84,91 +84,14 @@ pub impl ghash(key: bytes, open: bytes, hidden: bytes) -> bytes:
         assert out == binary.toBig(acc[0], 8) + binary.toBig(acc[1], 8)
     return out
 
-# Adds all of s, with zeros behind it that fill the last block.
-fn addPadded(mut acc: view List[u64], h: view List[u64], s: bytes):
-    require len(acc) == 2 and len(h) == 2
-    ensure len(acc) == 2
-    ensure acc[0] * wide + acc[1]
-        == sumOf(h[0] * wide + h[1], old(acc)[0] * wide + old(acc)[1], s + filling(len(s)), len(s + filling(len(s))) // 16)
-    if len(s) == 0:
-        proof:
-            assert filling(0) == []
-            assert s + filling(0) == []
-            assert sumOf(h[0] * wide + h[1], old(acc)[0] * wide + old(acc)[1], [], 0)
-                == old(acc)[0] * wide + old(acc)[1]
-        return
-    n = len(s) // 16
-    proof:
-        H = h[0] * wide + h[1]
-        before = acc[0] * wide + acc[1]
-        whole = s + filling(len(s))
-        filled(s)
-    addUp(mut acc, h, s, n)
-    proof:
-        sameSum(H, before, s, whole, n)
-    if len(s) % 16 != 0:
-        mut tail: bytes = []
-        tail.reserve(16)
-        tail.append(s[16 * n:])
-        while len(tail) < 16:
-            invariant len(s) - 16 * n <= len(tail) <= 16
-            invariant tail == s[16 * n:] + [0 for i in range(len(tail) - (len(s) - 16 * n))]
-            decreases 16 - len(tail)
-            tail.push(0)
-        addUp(mut acc, h, tail, 1)
-        proof:
-            assert len(whole) == 16 * (n + 1)
-            bits.divided(len(whole), 16, n + 1, 0)
-            assert tail == whole[16 * n:]
-            assert whole == whole[:16 * n] + tail
-            sameSum(H, before, whole, whole[:16 * n], n)
-            sumJoins(H, before, whole[:16 * n], tail, n, 1)
-    else:
-        assert whole == s
-
-lemma filled(s: bytes):
-    ensure len(s + filling(len(s))) == 16 * (len(s + filling(len(s))) // 16)
-    ensure len(s + filling(len(s))) == (len(s) if len(s) % 16 == 0 else 16 * (len(s) // 16 + 1))
-    n = len(s)
-    r = n % 16
-    if r == 0:
-        assert (16 - r) % 16 == 0
-        assert len(filling(n)) == 0
-    else:
-        bits.divided(16 - r, 16, 0, 16 - r)
-        assert len(filling(n)) == 16 - r
-        bits.divided(16 * (n // 16 + 1), 16, n // 16 + 1, 0)
-
-lemma sameSum(h: int, sum: int, a: bytes, b: bytes, n: int):
-    require all(a[i] == b[i] for i in range(16 * n))
-    ensure sumOf(h, sum, a, n) == sumOf(h, sum, b, n)
-    decreases n
-    if n > 0:
-        sameSum(h, sum, a, b, n - 1)
-        assert all(a[16 * (n - 1) + i] == b[16 * (n - 1) + i] for i in range(16))
-        binary.bigSame(a, 16 * (n - 1), b, 16 * (n - 1), 16)
-
-lemma sumJoins(h: int, sum: int, a: bytes, b: bytes, m: int, n: int):
-    require 0 <= m and 0 <= n and len(a) == 16 * m and 16 * n <= len(b)
-    ensure sumOf(h, sum, a + b, m + n) == sumOf(h, sumOf(h, sum, a, m), b, n)
-    decreases n
-    if n > 0:
-        sumJoins(h, sum, a, b, m, n - 1)
-        at = 16 * (m + n - 1)
-        assert at == len(a) + 16 * (n - 1)
-        assert all((a + b)[at + i] == b[16 * (n - 1) + i] for i in range(16))
-        binary.bigSame(a + b, at, b, 16 * (n - 1), 16)
-    else:
-        assert all((a + b)[i] == a[i] for i in range(16 * m))
-        sameSum(h, sum, a + b, a, m)
-
 # Adds the first n blocks of data to a sum, whose number and that of the key are
 # given by their upper and lower halves. The compiler puts the instructions of
 # the processor for that in its place, if there are any.
 fn addUp(mut acc: view List[u64], h: view List[u64], data: view bytes, n: int):
     require len(acc) == 2 and len(h) == 2 and 0 <= n and 16 * n <= len(data)
     ensure len(acc) == 2
-    ensure acc[0] * wide + acc[1] == sumOf(h[0] * wide + h[1], old(acc)[0] * wide + old(acc)[1], data, n)
+    ensure acc[0] * wide + acc[1]
+        == sumOf(h[0] * wide + h[1], old(acc)[0] * wide + old(acc)[1], data, n)
     hhi = h[0]
     hlo = h[1]
     mut ahi = acc[0]
@@ -198,7 +121,8 @@ fn addUp(mut acc: view List[u64], h: view List[u64], data: view bytes, n: int):
             bigSplit(data, 16 * i, 8, 8)
             assert bits.two(64) == wide
             assert binary.readBig(data, 16 * i, 16)
-                == binary.readBig(data, 16 * i, 8) * bits.two(64) + binary.readBig(data, 16 * i + 8, 8)
+                == binary.readBig(data, 16 * i, 8) * bits.two(64)
+                    + binary.readBig(data, 16 * i + 8, 8)
             assert hi == binary.readBig(data, 16 * i, 8)
             assert lo == binary.readBig(data, 16 * i + 8, 8)
             assert hi * wide + lo == binary.readBig(data, 16 * i, 16)
@@ -547,22 +471,32 @@ lemma bigSplit(s: bytes, at: int, n: int, m: int):
         assert 8 * (m - 1) + 8 == 8 * m
         bits.twoAdds(8 * (m - 1), 8)
         assert bits.two(8 * m) == 256 * bits.two(8 * (m - 1))
-        assert binary.readBig(s, at, n + m) == 256 * binary.readBig(s, at, n + m - 1) + s[at + n + m - 1]
-        assert binary.readBig(s, at + n, m) == 256 * binary.readBig(s, at + n, m - 1) + s[at + n + m - 1]
-        assert 256 * (binary.readBig(s, at, n) * bits.two(8 * (m - 1)) + binary.readBig(s, at + n, m - 1))
+        assert binary.readBig(s, at, n + m)
+            == 256 * binary.readBig(s, at, n + m - 1) + s[at + n + m - 1]
+        assert binary.readBig(s, at + n, m)
+            == 256 * binary.readBig(s, at + n, m - 1) + s[at + n + m - 1]
+        assert 256
+                    * (
+                        binary.readBig(s, at, n) * bits.two(8 * (m - 1))
+                            + binary.readBig(s, at + n, m - 1)
+                    )
                 + s[at + n + m - 1]
             == binary.readBig(s, at, n) * bits.two(8 * m)
                 + (256 * binary.readBig(s, at + n, m - 1) + s[at + n + m - 1])
-
-lemma mulSame(a: int, b: int, c: int):
-    require a == b
-    ensure a * c == b * c
-    pass
 
 lemma mulRight(a: int, c: int, d: int):
     require c == d
     ensure a * c == a * d
     pass
+
+lemma sameSum(h: int, sum: int, a: bytes, b: bytes, n: int):
+    require all(a[i] == b[i] for i in range(16 * n))
+    ensure sumOf(h, sum, a, n) == sumOf(h, sum, b, n)
+    decreases n
+    if n > 0:
+        sameSum(h, sum, a, b, n - 1)
+        assert all(a[16 * (n - 1) + i] == b[16 * (n - 1) + i] for i in range(16))
+        binary.bigSame(a, 16 * (n - 1), b, 16 * (n - 1), 16)
 
 lemma asBigPair(hi: int, lo: int):
     require 0 <= hi < wide and 0 <= lo < wide
@@ -619,6 +553,85 @@ lemma allAppend(a: bytes, b: bytes):
     ensure all(0 <= x < 256 for x in a + b)
     decreases len(b)
     pass
+
+lemma mulSame(a: int, b: int, c: int):
+    require a == b
+    ensure a * c == b * c
+    pass
+
+# Adds all of s, with zeros behind it that fill the last block.
+fn addPadded(mut acc: view List[u64], h: view List[u64], s: bytes):
+    require len(acc) == 2 and len(h) == 2
+    ensure len(acc) == 2
+    ensure acc[0] * wide + acc[1]
+        == sumOf(
+            h[0] * wide + h[1],
+            old(acc)[0] * wide + old(acc)[1],
+            s + filling(len(s)),
+            len(s + filling(len(s))) // 16
+        )
+    if len(s) == 0:
+        proof:
+            assert filling(0) == []
+            assert s + filling(0) == []
+            assert sumOf(h[0] * wide + h[1], old(acc)[0] * wide + old(acc)[1], [], 0)
+                == old(acc)[0] * wide + old(acc)[1]
+        return
+    n = len(s) // 16
+    proof:
+        H = h[0] * wide + h[1]
+        before = acc[0] * wide + acc[1]
+        whole = s + filling(len(s))
+        filled(s)
+    addUp(mut acc, h, s, n)
+    proof:
+        sameSum(H, before, s, whole, n)
+    if len(s) % 16 != 0:
+        mut tail: bytes = []
+        tail.reserve(16)
+        tail.append(s[16 * n:])
+        while len(tail) < 16:
+            invariant len(s) - 16 * n <= len(tail) <= 16
+            invariant tail == s[16 * n:] + [0 for i in range(len(tail) - (len(s) - 16 * n))]
+            decreases 16 - len(tail)
+            tail.push(0)
+        addUp(mut acc, h, tail, 1)
+        proof:
+            assert len(whole) == 16 * (n + 1)
+            bits.divided(len(whole), 16, n + 1, 0)
+            assert tail == whole[16 * n:]
+            assert whole == whole[:16 * n] + tail
+            sameSum(H, before, whole, whole[:16 * n], n)
+            sumJoins(H, before, whole[:16 * n], tail, n, 1)
+    else:
+        assert whole == s
+
+lemma filled(s: bytes):
+    ensure len(s + filling(len(s))) == 16 * (len(s + filling(len(s))) // 16)
+    ensure len(s + filling(len(s))) == (len(s) if len(s) % 16 == 0 else 16 * (len(s) // 16 + 1))
+    n = len(s)
+    r = n % 16
+    if r == 0:
+        assert (16 - r) % 16 == 0
+        assert len(filling(n)) == 0
+    else:
+        bits.divided(16 - r, 16, 0, 16 - r)
+        assert len(filling(n)) == 16 - r
+        bits.divided(16 * (n // 16 + 1), 16, n // 16 + 1, 0)
+
+lemma sumJoins(h: int, sum: int, a: bytes, b: bytes, m: int, n: int):
+    require 0 <= m and 0 <= n and len(a) == 16 * m and 16 * n <= len(b)
+    ensure sumOf(h, sum, a + b, m + n) == sumOf(h, sumOf(h, sum, a, m), b, n)
+    decreases n
+    if n > 0:
+        sumJoins(h, sum, a, b, m, n - 1)
+        at = 16 * (m + n - 1)
+        assert at == len(a) + 16 * (n - 1)
+        assert all((a + b)[at + i] == b[16 * (n - 1) + i] for i in range(16))
+        binary.bigSame(a + b, at, b, 16 * (n - 1), 16)
+    else:
+        assert all((a + b)[i] == a[i] for i in range(16 * m))
+        sameSum(h, sum, a + b, a, m)
 
 lemma xorBelow(a: int, b: int, n: int):
     require n >= 0 and 0 <= a < bits.two(n) and 0 <= b < bits.two(n)

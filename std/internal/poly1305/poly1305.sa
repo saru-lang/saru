@@ -15,72 +15,81 @@ const t96 = 0x1000000000000000000000000
 const t98 = 0x4000000000000000000000000
 const t104 = 0x100000000000000000000000000
 const t128 = 0x100000000000000000000000000000000
+const raw = 0x400000000000000
+
 type Limbs(a: int, b: int, c: int, d: int, e: int)
 
-fn value(l: Limbs) -> int:
-    return l.a + l.b * t26 + l.c * t52 + l.d * t78 + l.e * t104
+pub impl tag(key: bytes, s: bytes) -> bytes:
+    r = loadFactor(key)
+    mut h = Limbs(0, 0, 0, 0, 0)
+    nblocks = (len(s) + 15) // 16
+    mut i = 0
+    while i < nblocks:
+        invariant 0 <= i <= nblocks
+        invariant normalized(h)
+        invariant 0 <= value(h) % modulus == sumOf(s, factor(key), i)
+        decreases nblocks - i
+        start = 16 * i
+        rem = len(s) - start
+        mut n = 16
+        if rem < 16:
+            n = rem
+        block = loadBlock(s, start, n)
+        assert s[start:start + 16] == s[start:start + n]
+        proof:
+            before = h
+        h2 = addBlockLimbs(h, block)
+        d = mulSum(h2, r)
+        hn = carryReduce(d)
+        proof:
+            B = value(block)
+            oldsum = sumOf(s, factor(key), i)
+            modSmall(oldsum, modulus)
+            modAddSame(value(before), oldsum, B, modulus)
+            modMulSame(value(before) + B, oldsum + B, factor(key), modulus)
+        h = hn
+        i += 1
+    hr = reduceFinal(h)
+    return finish(hr, key)
 
-lemma shiftHalf(a: int, n: int):
-    require a >= 0 and n > 0
-    ensure a >> n == (a // 2) >> (n - 1)
-    bits.twoAdds(1, n - 1)
+fn loadFactor(key: bytes) -> Limbs:
+    require len(key) == 32
+    ensure value(result) == factor(key)
+    ensure 0 <= result.a < t26
+        and 0 <= result.b < t26
+        and 0 <= result.c < t26
+        and 0 <= result.d < t26
+        and 0 <= result.e < t26
+    w0 = key[0] + key[1] * 256 + key[2] * 65536 + key[3] * 16777216
+    w1 = key[4] + key[5] * 256 + key[6] * 65536 + key[7] * 16777216
+    w2 = key[8] + key[9] * 256 + key[10] * 65536 + key[11] * 16777216
+    w3 = key[12] + key[13] * 256 + key[14] * 65536 + key[15] * 16777216
+    mw0 = w0 % t28
+    mw1 = ((w1 // 4) % t26) * 4
+    mw2 = ((w2 // 4) % t26) * 4
+    mw3 = ((w3 // 4) % t26) * 4
+    proof:
+        numPlus4(key, 0, 0)
+        numPlus4(key, 0, 4)
+        numberPrefix(key, 16)
+        assert num(key, 0, 16) == w0 + w1 * t32 + w2 * t64 + w3 * t96
+        factorWords(w0, w1, w2, w3)
+    return wordsLimbs(mw0, mw1, mw2, mw3, 0)
 
-lemma bothShift(a: int, c: int, n: int):
-    require a >= 0 and c >= 0 and n >= 0
-    ensure (a & (c * bits.two(n))) == ((a >> n) & c) * bits.two(n)
-    decreases a
-    if n == 0:
-        pass
-    elif a == 0:
-        pass
-    else:
-        assert (c * bits.two(n)) // 2 == c * bits.two(n - 1)
-        bothShift(a // 2, c, n - 1)
-        shiftHalf(a, n)
-
-lemma modDouble(a: int, k: int):
-    require a >= 0 and k > 0
-    ensure a % bits.two(k) == 2 * ((a // 2) % bits.two(k - 1)) + a % 2
-    q = (a // 2) // bits.two(k - 1)
-    r = (a // 2) % bits.two(k - 1)
-    bits.divided(a, bits.two(k), q, 2 * r + a % 2)
-
-lemma runMaskHalf(k: int, c: int, n: int):
-    require k > 0 and n >= k and c >= 0
-    ensure ((bits.two(k) - 1) + c * bits.two(n)) // 2 == (bits.two(k - 1) - 1) + c * bits.two(n - 1)
-    ensure ((bits.two(k) - 1) + c * bits.two(n)) % 2 == 1
-    pass
-
-lemma bothRun1(a: int, c: int, n: int):
-    require a >= 0 and n >= 1 and c >= 0
-    ensure (a & (1 + c * bits.two(n))) == (a % 2) + ((a >> n) & c) * bits.two(n)
-    bits.twoAdds(1, n - 1)
-    X = 1 + c * bits.two(n)
-    bits.bothStep(a, X)
-    bits.divided(X, 2, c * bits.two(n - 1), 1)
-    bothShift(a // 2, c, n - 1)
-    shiftHalf(a, n)
-
-lemma bothRun(a: int, k: int, c: int, n: int):
-    require a >= 0 and k > 0 and n >= k and c >= 0
-    ensure (a & ((bits.two(k) - 1) + c * bits.two(n))) == (a % bits.two(k)) + ((a >> n) & c) * bits.two(n)
-    decreases k
-    if k == 1:
-        bothRun1(a, c, n)
-    else:
-        runMaskHalf(k, c, n)
-        low = (bits.two(k) - 1) + c * bits.two(n)
-        half = (bits.two(k - 1) - 1) + c * bits.two(n - 1)
-        assert (a & low) == 2 * ((a // 2) & half) + (a % 2)
-        bothRun(a // 2, k - 1, c, n - 1)
-        modDouble(a, k)
-        shiftHalf(a, n)
-
-fn num(s: bytes, start: int, n: int) -> int:
-    decreases n
-    if n <= 0:
-        return 0
-    return num(s, start, n - 1) + s[start + n - 1] * bits.two(8 * (n - 1))
+lemma numPlus4(s: bytes, start: int, n: int):
+    require 0 <= start and n >= 0 and start + n + 4 <= len(s)
+    ensure num(s, start, n + 4)
+        == num(s, start, n)
+            + (
+                s[start + n]
+                    + s[start + n + 1] * 256
+                    + s[start + n + 2] * 65536
+                    + s[start + n + 3] * 16777216
+            )
+                * bits.two(8 * n)
+    bits.twoAdds(8 * n, 8)
+    bits.twoAdds(8 * n, 16)
+    bits.twoAdds(8 * n, 24)
 
 lemma numberPrefix(t: bytes, m: int):
     require 0 <= m <= len(t)
@@ -88,26 +97,21 @@ lemma numberPrefix(t: bytes, m: int):
     decreases m
     pass
 
-lemma numIsNumber(s: bytes, start: int, n: int):
-    require 0 <= start and 0 <= n and start + n <= len(s)
-    ensure num(s, start, n) == binary.readLittle(s[start:start + n], 0, n)
+fn num(s: bytes, start: int, n: int) -> int:
     decreases n
-    if n > 0:
-        numIsNumber(s, start, n - 1)
-        t = s[start:start + n]
-        numberPrefix(t, n - 1)
-
-lemma numPlus4(s: bytes, start: int, n: int):
-    require 0 <= start and n >= 0 and start + n + 4 <= len(s)
-    ensure num(s, start, n + 4) == num(s, start, n) + (s[start + n] + s[start + n + 1] * 256 + s[start + n + 2] * 65536 + s[start + n + 3] * 16777216) * bits.two(8 * n)
-    bits.twoAdds(8 * n, 8)
-    bits.twoAdds(8 * n, 16)
-    bits.twoAdds(8 * n, 24)
+    if n <= 0:
+        return 0
+    return num(s, start, n - 1) + s[start + n - 1] * bits.two(8 * (n - 1))
 
 lemma factorWords(w0: int, w1: int, w2: int, w3: int):
     require 0 <= w0 < t32 and 0 <= w1 < t32 and 0 <= w2 < t32 and 0 <= w3 < t32
-    ensure ((w0 + w1 * t32 + w2 * t64 + w3 * t96) & 0x0ffffffc0ffffffc0ffffffc0fffffff) == (w0 % t28) + ((w1 // 4) % t26) * t34 + ((w2 // 4) % t26) * t66 + ((w3 // 4) % t26) * t98
-    assert bits.two(26) == t26 and bits.two(28) == t28 and bits.two(34) == t34 and bits.two(66) == t66 and bits.two(98) == t98
+    ensure ((w0 + w1 * t32 + w2 * t64 + w3 * t96) & 0x0ffffffc0ffffffc0ffffffc0fffffff)
+        == (w0 % t28) + ((w1 // 4) % t26) * t34 + ((w2 // 4) % t26) * t66 + ((w3 // 4) % t26) * t98
+    assert bits.two(26) == t26
+        and bits.two(28) == t28
+        and bits.two(34) == t34
+        and bits.two(66) == t66
+        and bits.two(98) == t98
     N = w0 + w1 * t32 + w2 * t64 + w3 * t96
     c = mask + mask * t32 + mask * t64
     split2834(N, c)
@@ -124,15 +128,67 @@ lemma factorWords(w0: int, w1: int, w2: int, w3: int):
     shift32N2(w2 // 4, w3)
     bits.bothLow(w3 // 4, 26)
 
-lemma shift32N1(x: int, y: int, z: int):
-    require 0 <= x < 0x40000000 and 0 <= y < t32 and 0 <= z < t32
-    ensure (x + y * 0x40000000 + z * 0x4000000000000000) >> 32 == y // 4 + z * 0x40000000
+lemma split2834(a: int, c: int):
+    require a >= 0 and c >= 0
+    ensure (a & ((t28 - 1) + c * t34)) == (a % t28) + ((a >> 34) & c) * t34
+    bothRun(a, 28, c, 34)
+
+lemma bothRun(a: int, k: int, c: int, n: int):
+    require a >= 0 and k > 0 and n >= k and c >= 0
+    ensure (a & ((bits.two(k) - 1) + c * bits.two(n)))
+        == (a % bits.two(k)) + ((a >> n) & c) * bits.two(n)
+    decreases k
+    if k == 1:
+        bothRun1(a, c, n)
+    else:
+        runMaskHalf(k, c, n)
+        low = (bits.two(k) - 1) + c * bits.two(n)
+        half = (bits.two(k - 1) - 1) + c * bits.two(n - 1)
+        assert (a & low) == 2 * ((a // 2) & half) + (a % 2)
+        bothRun(a // 2, k - 1, c, n - 1)
+        modDouble(a, k)
+        shiftHalf(a, n)
+
+lemma bothRun1(a: int, c: int, n: int):
+    require a >= 0 and n >= 1 and c >= 0
+    ensure (a & (1 + c * bits.two(n))) == (a % 2) + ((a >> n) & c) * bits.two(n)
+    bits.twoAdds(1, n - 1)
+    X = 1 + c * bits.two(n)
+    bits.bothStep(a, X)
+    bits.divided(X, 2, c * bits.two(n - 1), 1)
+    bothShift(a // 2, c, n - 1)
+    shiftHalf(a, n)
+
+lemma bothShift(a: int, c: int, n: int):
+    require a >= 0 and c >= 0 and n >= 0
+    ensure (a & (c * bits.two(n))) == ((a >> n) & c) * bits.two(n)
+    decreases a
+    if n == 0:
+        pass
+    elif a == 0:
+        pass
+    else:
+        assert (c * bits.two(n)) // 2 == c * bits.two(n - 1)
+        bothShift(a // 2, c, n - 1)
+        shiftHalf(a, n)
+
+lemma runMaskHalf(k: int, c: int, n: int):
+    require k > 0 and n >= k and c >= 0
+    ensure ((bits.two(k) - 1) + c * bits.two(n)) // 2 == (bits.two(k - 1) - 1) + c * bits.two(n - 1)
+    ensure ((bits.two(k) - 1) + c * bits.two(n)) % 2 == 1
     pass
 
-lemma shift32N2(x: int, y: int):
-    require 0 <= x < 0x40000000 and 0 <= y < t32
-    ensure (x + y * 0x40000000) >> 32 == y // 4
-    pass
+lemma modDouble(a: int, k: int):
+    require a >= 0 and k > 0
+    ensure a % bits.two(k) == 2 * ((a // 2) % bits.two(k - 1)) + a % 2
+    q = (a // 2) // bits.two(k - 1)
+    r = (a // 2) % bits.two(k - 1)
+    bits.divided(a, bits.two(k), q, 2 * r + a % 2)
+
+lemma shiftHalf(a: int, n: int):
+    require a >= 0 and n > 0
+    ensure a >> n == (a // 2) >> (n - 1)
+    bits.twoAdds(1, n - 1)
 
 lemma mod28Words(w0: int, w1: int, w2: int, w3: int):
     require 0 <= w0 < t32 and 0 <= w1 < t32 and 0 <= w2 < t32 and 0 <= w3 < t32
@@ -142,6 +198,11 @@ lemma mod28Words(w0: int, w1: int, w2: int, w3: int):
     r = w0 % t28
     bits.divided(N, t28, q, r)
 
+lemma split2632(a: int, c: int):
+    require a >= 0 and c >= 0
+    ensure (a & (mask + c * t32)) == (a % t26) + ((a >> 32) & c) * t32
+    bothRun(a, 26, c, 32)
+
 lemma mod26N1(w1: int, w2: int, w3: int):
     require 0 <= w1 < t32 and 0 <= w2 < t32 and 0 <= w3 < t32
     ensure ((w1 // 4) + w2 * 0x40000000 + w3 * 0x4000000000000000) % t26 == (w1 // 4) % t26
@@ -149,6 +210,11 @@ lemma mod26N1(w1: int, w2: int, w3: int):
     q = (w1 // 4) // t26 + w2 * 16 + w3 * 0x1000000000
     r = (w1 // 4) % t26
     bits.divided(N, t26, q, r)
+
+lemma shift32N1(x: int, y: int, z: int):
+    require 0 <= x < 0x40000000 and 0 <= y < t32 and 0 <= z < t32
+    ensure (x + y * 0x40000000 + z * 0x4000000000000000) >> 32 == y // 4 + z * 0x40000000
+    pass
 
 lemma mod26N2(w2: int, w3: int):
     require 0 <= w2 < t32 and 0 <= w3 < t32
@@ -158,50 +224,74 @@ lemma mod26N2(w2: int, w3: int):
     r = (w2 // 4) % t26
     bits.divided(N, t26, q, r)
 
-lemma split2834(a: int, c: int):
-    require a >= 0 and c >= 0
-    ensure (a & ((t28 - 1) + c * t34)) == (a % t28) + ((a >> 34) & c) * t34
-    bothRun(a, 28, c, 34)
+lemma shift32N2(x: int, y: int):
+    require 0 <= x < 0x40000000 and 0 <= y < t32
+    ensure (x + y * 0x40000000) >> 32 == y // 4
+    pass
 
-lemma split2632(a: int, c: int):
-    require a >= 0 and c >= 0
-    ensure (a & (mask + c * t32)) == (a % t26) + ((a >> 32) & c) * t32
-    bothRun(a, 26, c, 32)
+fn wordsLimbs(w0: int, w1: int, w2: int, w3: int, extra: int) -> Limbs:
+    require 0 <= w0 < t32 and 0 <= w1 < t32 and 0 <= w2 < t32 and 0 <= w3 < t32
+    require extra == 0 or extra == 1
+    ensure value(result) == w0 + w1 * t32 + w2 * t64 + w3 * t96 + extra * t128
+    ensure 0 <= result.a < t26
+        and 0 <= result.b < t26
+        and 0 <= result.c < t26
+        and 0 <= result.d < t26
+        and 0 <= result.e < t26
+    return Limbs(
+        w0 % t26,
+        w0 // t26 + (w1 % 0x100000) * 64,
+        w1 // 0x100000 + (w2 % 0x4000) * 4096,
+        w2 // 0x4000 + (w3 % 0x100) * 0x40000,
+        w3 // 0x100 + extra * 0x1000000
+    )
+
+fn normalized(l: Limbs) -> bool:
+    return 0 <= l.a < t26
+        and 0 <= l.b <= t26
+        and 0 <= l.c < t26
+        and 0 <= l.d < t26
+        and 0 <= l.e < t26
+
+fn value(l: Limbs) -> int:
+    return l.a + l.b * t26 + l.c * t52 + l.d * t78 + l.e * t104
+
+fn loadBlock(s: bytes, start: int, n: int) -> Limbs:
+    require 0 <= start and 1 <= n <= 16 and start + n <= len(s)
+    ensure value(result) == binary.readLittle(s[start:start + n], 0, n) + bits.two(8 * n)
+    ensure 0 <= result.a < t26
+        and 0 <= result.b < t26
+        and 0 <= result.c < t26
+        and 0 <= result.d < t26
+        and 0 <= result.e < t26
+    if n == 16:
+        r = load16(s, start, 1)
+        return r
+    return loadPartial(s, start, n)
 
 fn load16(s: bytes, start: int, extra: int) -> Limbs:
     require 0 <= start and start + 16 <= len(s)
     require extra == 0 or extra == 1
     ensure value(result) == binary.readLittle(s[start:start + 16], 0, 16) + extra * bits.two(128)
-    ensure 0 <= result.a < t26 and 0 <= result.b < t26 and 0 <= result.c < t26 and 0 <= result.d < t26 and 0 <= result.e < t26
+    ensure 0 <= result.a < t26
+        and 0 <= result.b < t26
+        and 0 <= result.c < t26
+        and 0 <= result.d < t26
+        and 0 <= result.e < t26
     w0 = s[start] + s[start + 1] * 256 + s[start + 2] * 65536 + s[start + 3] * 16777216
     w1 = s[start + 4] + s[start + 5] * 256 + s[start + 6] * 65536 + s[start + 7] * 16777216
     w2 = s[start + 8] + s[start + 9] * 256 + s[start + 10] * 65536 + s[start + 11] * 16777216
     w3 = s[start + 12] + s[start + 13] * 256 + s[start + 14] * 65536 + s[start + 15] * 16777216
     return wordsLimbs(w0, w1, w2, w3, extra)
 
-fn wordsLimbs(w0: int, w1: int, w2: int, w3: int, extra: int) -> Limbs:
-    require 0 <= w0 < t32 and 0 <= w1 < t32 and 0 <= w2 < t32 and 0 <= w3 < t32
-    require extra == 0 or extra == 1
-    ensure value(result) == w0 + w1 * t32 + w2 * t64 + w3 * t96 + extra * t128
-    ensure 0 <= result.a < t26 and 0 <= result.b < t26 and 0 <= result.c < t26 and 0 <= result.d < t26 and 0 <= result.e < t26
-    return Limbs(w0 % t26, w0 // t26 + (w1 % 0x100000) * 64, w1 // 0x100000 + (w2 % 0x4000) * 4096, w2 // 0x4000 + (w3 % 0x100) * 0x40000, w3 // 0x100 + extra * 0x1000000)
-
-lemma numPrefixSame(a: bytes, b: bytes, n: int):
-    require 0 <= n <= len(a) and n <= len(b)
-    require all(a[i] == b[i] for i in range(n))
-    ensure num(a, 0, n) == num(b, 0, n)
-    decreases n
-    pass
-
-lemma numPush(a: bytes, x: int):
-    require len(a) < 1000
-    ensure num(a + [x], 0, len(a) + 1) == num(a, 0, len(a)) + x * bits.two(8 * len(a))
-    numPrefixSame(a + [x], a, len(a))
-
 fn loadPartial(s: bytes, start: int, n: int) -> Limbs:
     require 0 <= start and 1 <= n < 16 and start + n <= len(s)
     ensure value(result) == binary.readLittle(s[start:start + n], 0, n) + bits.two(8 * n)
-    ensure 0 <= result.a < t26 and 0 <= result.b < t26 and 0 <= result.c < t26 and 0 <= result.d < t26 and 0 <= result.e < t26
+    ensure 0 <= result.a < t26
+        and 0 <= result.b < t26
+        and 0 <= result.c < t26
+        and 0 <= result.d < t26
+        and 0 <= result.e < t26
     mut buf: bytes = []
     buf.reserve(16)
     for k in range(n):
@@ -231,65 +321,46 @@ fn loadPartial(s: bytes, start: int, n: int) -> Limbs:
         numIsNumber(s, start, n)
     return load16(buf, 0, 0)
 
-fn loadBlock(s: bytes, start: int, n: int) -> Limbs:
-    require 0 <= start and 1 <= n <= 16 and start + n <= len(s)
-    ensure value(result) == binary.readLittle(s[start:start + n], 0, n) + bits.two(8 * n)
-    ensure 0 <= result.a < t26 and 0 <= result.b < t26 and 0 <= result.c < t26 and 0 <= result.d < t26 and 0 <= result.e < t26
-    if n == 16:
-        r = load16(s, start, 1)
-        return r
-    return loadPartial(s, start, n)
+lemma numPush(a: bytes, x: int):
+    require len(a) < 1000
+    ensure num(a + [x], 0, len(a) + 1) == num(a, 0, len(a)) + x * bits.two(8 * len(a))
+    numPrefixSame(a + [x], a, len(a))
 
-fn loadFactor(key: bytes) -> Limbs:
-    require len(key) == 32
-    ensure value(result) == factor(key)
-    ensure 0 <= result.a < t26 and 0 <= result.b < t26 and 0 <= result.c < t26 and 0 <= result.d < t26 and 0 <= result.e < t26
-    w0 = key[0] + key[1] * 256 + key[2] * 65536 + key[3] * 16777216
-    w1 = key[4] + key[5] * 256 + key[6] * 65536 + key[7] * 16777216
-    w2 = key[8] + key[9] * 256 + key[10] * 65536 + key[11] * 16777216
-    w3 = key[12] + key[13] * 256 + key[14] * 65536 + key[15] * 16777216
-    mw0 = w0 % t28
-    mw1 = ((w1 // 4) % t26) * 4
-    mw2 = ((w2 // 4) % t26) * 4
-    mw3 = ((w3 // 4) % t26) * 4
-    proof:
-        numPlus4(key, 0, 0)
-        numPlus4(key, 0, 4)
-        numberPrefix(key, 16)
-        assert num(key, 0, 16) == w0 + w1 * t32 + w2 * t64 + w3 * t96
-        factorWords(w0, w1, w2, w3)
-    return wordsLimbs(mw0, mw1, mw2, mw3, 0)
-
-fn rawProduct(a: Limbs, r: Limbs) -> Limbs:
-    return Limbs(a.a * r.a + 5 * (a.b * r.e + a.c * r.d + a.d * r.c + a.e * r.b), a.a * r.b + a.b * r.a + 5 * (a.c * r.e + a.d * r.d + a.e * r.c), a.a * r.c + a.b * r.b + a.c * r.a + 5 * (a.d * r.e + a.e * r.d), a.a * r.d + a.b * r.c + a.c * r.b + a.d * r.a + 5 * a.e * r.e, a.a * r.e + a.b * r.d + a.c * r.c + a.d * r.b + a.e * r.a)
-
-fn wrapQ(a: Limbs, r: Limbs) -> int:
-    return (a.b * r.e + a.c * r.d + a.d * r.c + a.e * r.b) + (a.c * r.e + a.d * r.d + a.e * r.c) * t26 + (a.d * r.e + a.e * r.d) * t52 + (a.e * r.e) * t78
-
-lemma rawValue(a: Limbs, r: Limbs):
-    ensure value(rawProduct(a, r)) == value(a) * value(r) - wrapQ(a, r) * modulus
+lemma numPrefixSame(a: bytes, b: bytes, n: int):
+    require 0 <= n <= len(a) and n <= len(b)
+    require all(a[i] == b[i] for i in range(n))
+    ensure num(a, 0, n) == num(b, 0, n)
+    decreases n
     pass
 
-const raw = 0x400000000000000
+lemma numIsNumber(s: bytes, start: int, n: int):
+    require 0 <= start and 0 <= n and start + n <= len(s)
+    ensure num(s, start, n) == binary.readLittle(s[start:start + n], 0, n)
+    decreases n
+    if n > 0:
+        numIsNumber(s, start, n - 1)
+        t = s[start:start + n]
+        numberPrefix(t, n - 1)
 
-fn rawOk(l: Limbs) -> bool:
-    return 0 <= l.a < raw and 0 <= l.b < raw and 0 <= l.c < raw and 0 <= l.d < raw and 0 <= l.e < raw
-
-fn productReady(l: Limbs) -> bool:
-    return 0 <= l.a < 2 * t26 and 0 <= l.b < 2 * t26 and 0 <= l.c < 2 * t26 and 0 <= l.d < 2 * t26 and 0 <= l.e < 2 * t26
+fn addBlockLimbs(h: Limbs, b: Limbs) -> Limbs:
+    require normalized(h) and smallR(b)
+    ensure productReady(result)
+    ensure value(result) == value(h) + value(b)
+    return Limbs(h.a + b.a, h.b + b.b, h.c + b.c, h.d + b.d, h.e + b.e)
 
 fn smallR(l: Limbs) -> bool:
-    return 0 <= l.a < t26 and 0 <= l.b < t26 and 0 <= l.c < t26 and 0 <= l.d < t26 and 0 <= l.e < t26
+    return 0 <= l.a < t26
+        and 0 <= l.b < t26
+        and 0 <= l.c < t26
+        and 0 <= l.d < t26
+        and 0 <= l.e < t26
 
-fn normalized(l: Limbs) -> bool:
-    return 0 <= l.a < t26 and 0 <= l.b <= t26 and 0 <= l.c < t26 and 0 <= l.d < t26 and 0 <= l.e < t26
-
-lemma modSubMul(x: int, q: int, p: int):
-    require p > 0
-    ensure (x - q * p) % p == x % p
-    k = x // p - q
-    r = x % p
-    bits.divided(x - q * p, p, k, r)
+fn productReady(l: Limbs) -> bool:
+    return 0 <= l.a < 2 * t26
+        and 0 <= l.b < 2 * t26
+        and 0 <= l.c < 2 * t26
+        and 0 <= l.d < 2 * t26
+        and 0 <= l.e < 2 * t26
 
 fn mulSum(a: Limbs, r: Limbs) -> Limbs:
     require productReady(a) and smallR(r)
@@ -308,6 +379,39 @@ fn mulSum(a: Limbs, r: Limbs) -> Limbs:
         modSubMul(value(a) * value(r), wrapQ(a, r), modulus)
     return res
 
+fn rawProduct(a: Limbs, r: Limbs) -> Limbs:
+    return Limbs(
+        a.a * r.a + 5 * (a.b * r.e + a.c * r.d + a.d * r.c + a.e * r.b),
+        a.a * r.b + a.b * r.a + 5 * (a.c * r.e + a.d * r.d + a.e * r.c),
+        a.a * r.c + a.b * r.b + a.c * r.a + 5 * (a.d * r.e + a.e * r.d),
+        a.a * r.d + a.b * r.c + a.c * r.b + a.d * r.a + 5 * a.e * r.e,
+        a.a * r.e + a.b * r.d + a.c * r.c + a.d * r.b + a.e * r.a
+    )
+
+fn rawOk(l: Limbs) -> bool:
+    return 0 <= l.a < raw
+        and 0 <= l.b < raw
+        and 0 <= l.c < raw
+        and 0 <= l.d < raw
+        and 0 <= l.e < raw
+
+lemma rawValue(a: Limbs, r: Limbs):
+    ensure value(rawProduct(a, r)) == value(a) * value(r) - wrapQ(a, r) * modulus
+    pass
+
+lemma modSubMul(x: int, q: int, p: int):
+    require p > 0
+    ensure (x - q * p) % p == x % p
+    k = x // p - q
+    r = x % p
+    bits.divided(x - q * p, p, k, r)
+
+fn wrapQ(a: Limbs, r: Limbs) -> int:
+    return (a.b * r.e + a.c * r.d + a.d * r.c + a.e * r.b)
+        + (a.c * r.e + a.d * r.d + a.e * r.c) * t26
+        + (a.d * r.e + a.e * r.d) * t52
+        + (a.e * r.e) * t78
+
 fn carryReduce(d: Limbs) -> Limbs:
     require rawOk(d)
     ensure normalized(result)
@@ -315,9 +419,6 @@ fn carryReduce(d: Limbs) -> Limbs:
     t = carryFirst(d)
     r = carrySecond(t)
     return r
-
-fn firstOk(l: Limbs) -> bool:
-    return 0 <= l.a < 0x1000000000 and 0 <= l.b < t26 and 0 <= l.c < t26 and 0 <= l.d < t26 and 0 <= l.e < t26
 
 fn carryFirst(d: Limbs) -> Limbs:
     require rawOk(d)
@@ -347,6 +448,13 @@ fn carryFirst(d: Limbs) -> Limbs:
     proof:
         modSubMul(value(d), q4, modulus)
     return Limbs(a, b, c, dd, e)
+
+fn firstOk(l: Limbs) -> bool:
+    return 0 <= l.a < 0x1000000000
+        and 0 <= l.b < t26
+        and 0 <= l.c < t26
+        and 0 <= l.d < t26
+        and 0 <= l.e < t26
 
 fn carrySecond(d: Limbs) -> Limbs:
     require firstOk(d)
@@ -383,6 +491,23 @@ fn carrySecond(d: Limbs) -> Limbs:
         modSubMul(value(d), q9, modulus)
     return Limbs(a, b, c, dd, e)
 
+lemma modSmall(x: int, p: int):
+    require p > 0 and 0 <= x < p
+    ensure x % p == x
+    pass
+
+lemma modAddSame(a: int, b: int, z: int, p: int):
+    require p > 0 and a % p == b % p
+    ensure (a + z) % p == (b + z) % p
+    modSubMul(a + z, a // p, p)
+    modSubMul(b + z, b // p, p)
+
+lemma modMulSame(a: int, b: int, r: int, p: int):
+    require p > 0 and a % p == b % p
+    ensure (a * r) % p == (b * r) % p
+    modSubMul(a * r, a // p * r, p)
+    modSubMul(b * r, b // p * r, p)
+
 fn reduceFinal(h: Limbs) -> Limbs:
     require normalized(h)
     ensure normalized(result)
@@ -411,50 +536,42 @@ fn reduceFinal(h: Limbs) -> Limbs:
             modSubMul(value(h), 1, modulus)
         return res
 
-lemma mod256Limbs(l: Limbs):
-    require 0 <= l.a and 0 <= l.b and 0 <= l.c and 0 <= l.d and 0 <= l.e
-    ensure value(l) % 256 == l.a % 256
-    q = l.a // 256 + l.b * 0x40000 + l.c * 0x100000000000 + l.d * 0x400000000000000000 + l.e * 0x1000000000000000000000000
-    r = l.a % 256
-    bits.divided(value(l), 256, q, r)
-
-fn shift256(l: Limbs) -> Limbs:
-    require 0 <= l.a < t26 and 0 <= l.b < t26 and 0 <= l.c < t26 and 0 <= l.d < t26 and 0 <= l.e < t26
-    ensure value(result) == value(l) // 256
-    ensure 0 <= result.a < t26 and 0 <= result.b < t26 and 0 <= result.c < t26 and 0 <= result.d < t26 and 0 <= result.e < t26
-    q = l.a // 256
-    na = q + (l.b % 256) * 0x40000
-    nb = l.b // 256 + (l.c % 256) * 0x40000
-    nc = l.c // 256 + (l.d % 256) * 0x40000
-    nd = l.d // 256 + (l.e % 256) * 0x40000
-    ne = l.e // 256
-    res = Limbs(na, nb, nc, nd, ne)
-    return res
-
-lemma smallEndStepMod(n: int, count: int):
-    require n >= 0 and count > 0
-    ensure (n % bits.two(8 * count)) % 256 == n % 256
-    ensure (n % bits.two(8 * count)) // 256 == (n // 256) % bits.two(8 * (count - 1))
-    bits.twoAdds(8 * (count - 1), 8)
-    K = bits.two(8 * (count - 1))
-    q = n // bits.two(8 * count)
-    r = n % bits.two(8 * count)
-    R = r // 256
-    bits.divided(n // 256, K, q, R)
-
-lemma smallEndMod(n: int, count: int):
-    require n >= 0 and count >= 0
-    ensure binary.toLittle(n, count) == binary.toLittle(n % bits.two(8 * count), count)
-    decreases count
-    if count <= 0:
-        pass
-    else:
-        smallEndStepMod(n, count)
-        smallEndMod(n // 256, count - 1)
+fn finish(h: Limbs, key: bytes) -> bytes:
+    require normalized(h) and len(key) == 32
+    ensure result == binary.toLittle(value(h) + binary.readLittle(key[16:], 0, 16), 16)
+    s = load16(key, 16, 0)
+    proof:
+        total = value(h) + value(s)
+    mut cur = addLimbsMod128(h, s)
+    proof:
+        smallEndMod(total, 16)
+    mut out: bytes = []
+    out.reserve(16)
+    mut k = 0
+    while k < 16:
+        invariant 0 <= cur.a < t26
+            and 0 <= cur.b < t26
+            and 0 <= cur.c < t26
+            and 0 <= cur.d < t26
+            and 0 <= cur.e < t26
+        invariant out + binary.toLittle(value(cur), 16 - k) == binary.toLittle(total, 16)
+        decreases 16 - k
+        proof:
+            mod256Limbs(cur)
+        byte = cur.a % 256
+        nxt = shift256(cur)
+        out.push(byte)
+        cur = nxt
+        k += 1
+    return out
 
 fn addLimbsMod128(h: Limbs, s: Limbs) -> Limbs:
     require normalized(h) and smallR(s)
-    ensure 0 <= result.a < t26 and 0 <= result.b < t26 and 0 <= result.c < t26 and 0 <= result.d < t26 and 0 <= result.e < 0x1000000
+    ensure 0 <= result.a < t26
+        and 0 <= result.b < t26
+        and 0 <= result.c < t26
+        and 0 <= result.d < t26
+        and 0 <= result.e < 0x1000000
     ensure value(result) == (value(h) + value(s)) % t128
     t0 = h.a + s.a
     q0 = t0 // t26
@@ -479,83 +596,55 @@ fn addLimbsMod128(h: Limbs, s: Limbs) -> Limbs:
         bits.divided(total, t128, kk, value(res))
     return res
 
-fn finish(h: Limbs, key: bytes) -> bytes:
-    require normalized(h) and len(key) == 32
-    ensure result == binary.toLittle(value(h) + binary.readLittle(key[16:], 0, 16), 16)
-    s = load16(key, 16, 0)
-    proof:
-        total = value(h) + value(s)
-    mut cur = addLimbsMod128(h, s)
-    proof:
-        smallEndMod(total, 16)
-    mut out: bytes = []
-    out.reserve(16)
-    mut k = 0
-    while k < 16:
-        invariant 0 <= cur.a < t26 and 0 <= cur.b < t26 and 0 <= cur.c < t26 and 0 <= cur.d < t26 and 0 <= cur.e < t26
-        invariant out + binary.toLittle(value(cur), 16 - k) == binary.toLittle(total, 16)
-        decreases 16 - k
-        proof:
-            mod256Limbs(cur)
-        byte = cur.a % 256
-        nxt = shift256(cur)
-        out.push(byte)
-        cur = nxt
-        k += 1
-    return out
+lemma smallEndMod(n: int, count: int):
+    require n >= 0 and count >= 0
+    ensure binary.toLittle(n, count) == binary.toLittle(n % bits.two(8 * count), count)
+    decreases count
+    if count <= 0:
+        pass
+    else:
+        smallEndStepMod(n, count)
+        smallEndMod(n // 256, count - 1)
 
-lemma modSmall(x: int, p: int):
-    require p > 0 and 0 <= x < p
-    ensure x % p == x
-    pass
+lemma smallEndStepMod(n: int, count: int):
+    require n >= 0 and count > 0
+    ensure (n % bits.two(8 * count)) % 256 == n % 256
+    ensure (n % bits.two(8 * count)) // 256 == (n // 256) % bits.two(8 * (count - 1))
+    bits.twoAdds(8 * (count - 1), 8)
+    K = bits.two(8 * (count - 1))
+    q = n // bits.two(8 * count)
+    r = n % bits.two(8 * count)
+    R = r // 256
+    bits.divided(n // 256, K, q, R)
 
-lemma modAddSame(a: int, b: int, z: int, p: int):
-    require p > 0 and a % p == b % p
-    ensure (a + z) % p == (b + z) % p
-    modSubMul(a + z, a // p, p)
-    modSubMul(b + z, b // p, p)
+lemma mod256Limbs(l: Limbs):
+    require 0 <= l.a and 0 <= l.b and 0 <= l.c and 0 <= l.d and 0 <= l.e
+    ensure value(l) % 256 == l.a % 256
+    q = l.a // 256
+        + l.b * 0x40000
+        + l.c * 0x100000000000
+        + l.d * 0x400000000000000000
+        + l.e * 0x1000000000000000000000000
+    r = l.a % 256
+    bits.divided(value(l), 256, q, r)
 
-lemma modMulSame(a: int, b: int, r: int, p: int):
-    require p > 0 and a % p == b % p
-    ensure (a * r) % p == (b * r) % p
-    modSubMul(a * r, a // p * r, p)
-    modSubMul(b * r, b // p * r, p)
-
-fn addBlockLimbs(h: Limbs, b: Limbs) -> Limbs:
-    require normalized(h) and smallR(b)
-    ensure productReady(result)
-    ensure value(result) == value(h) + value(b)
-    return Limbs(h.a + b.a, h.b + b.b, h.c + b.c, h.d + b.d, h.e + b.e)
-
-pub impl tag(key: bytes, s: bytes) -> bytes:
-    r = loadFactor(key)
-    mut h = Limbs(0, 0, 0, 0, 0)
-    nblocks = (len(s) + 15) // 16
-    mut i = 0
-    while i < nblocks:
-        invariant 0 <= i <= nblocks
-        invariant normalized(h)
-        invariant 0 <= value(h) % modulus == sumOf(s, factor(key), i)
-        decreases nblocks - i
-        start = 16 * i
-        rem = len(s) - start
-        mut n = 16
-        if rem < 16:
-            n = rem
-        block = loadBlock(s, start, n)
-        assert s[start:start + 16] == s[start:start + n]
-        proof:
-            before = h
-        h2 = addBlockLimbs(h, block)
-        d = mulSum(h2, r)
-        hn = carryReduce(d)
-        proof:
-            B = value(block)
-            oldsum = sumOf(s, factor(key), i)
-            modSmall(oldsum, modulus)
-            modAddSame(value(before), oldsum, B, modulus)
-            modMulSame(value(before) + B, oldsum + B, factor(key), modulus)
-        h = hn
-        i += 1
-    hr = reduceFinal(h)
-    return finish(hr, key)
+fn shift256(l: Limbs) -> Limbs:
+    require 0 <= l.a < t26
+        and 0 <= l.b < t26
+        and 0 <= l.c < t26
+        and 0 <= l.d < t26
+        and 0 <= l.e < t26
+    ensure value(result) == value(l) // 256
+    ensure 0 <= result.a < t26
+        and 0 <= result.b < t26
+        and 0 <= result.c < t26
+        and 0 <= result.d < t26
+        and 0 <= result.e < t26
+    q = l.a // 256
+    na = q + (l.b % 256) * 0x40000
+    nb = l.b // 256 + (l.c % 256) * 0x40000
+    nc = l.c // 256 + (l.d % 256) * 0x40000
+    nd = l.d // 256 + (l.e % 256) * 0x40000
+    ne = l.e // 256
+    res = Limbs(na, nb, nc, nd, ne)
+    return res

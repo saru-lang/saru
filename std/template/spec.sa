@@ -87,8 +87,12 @@ type Part(node: Node, more: List[Template], end: int, trims: bool)
 type Lead(text: bytes, open: int, here: int)
 
 # What a tag leads to: more nodes and templates, or the end of the list.
-type Step = Go(nodes: List[Node], more: List[Template], end: int, trims: bool)
-    | Stop(body: Body)
+type Step = Go(nodes: List[Node], more: List[Template], end: int, trims: bool) | Stop(body: Body)
+
+# A place for a value, as in "%-8s", "%05d" and "%.2f": what stands ahead of the
+# width, the width, how many digits come after the point, and how the value is
+# written.
+type Hole(flag: int, width: int, places: Option[int], way: int, next: int)
 
 # Values
 
@@ -221,9 +225,7 @@ fn one(
         case Continue:
             return Ok(State(s.out, s.vars, Continued))
 
-fn valueOf(
-    e: Expression, dot: json.Value, vars: List[Binding]
-) -> Result[json.Value, Problem]:
+fn valueOf(e: Expression, dot: json.Value, vars: List[Binding]) -> Result[json.Value, Problem]:
     decreases size(e), 0
     match e:
         case Dot:
@@ -250,9 +252,6 @@ fn lookup(vars: List[Binding], name: string, n: int) -> Result[json.Value, Probl
     if n <= 0 or n > len(vars):
         return Err(NoVariable(name))
     return Ok(vars[n - 1].value) if vars[n - 1].name == name else lookup(vars, name, n - 1)
-
-fn memberOf(value: json.Value, name: string) -> json.Value:
-    return json.Null if value.member(name) is None else value.member(name).value
 
 fn fieldOf(v: json.Value, name: string) -> Result[json.Value, Problem]:
     return Ok(memberOf(v, name)) if v is json.Object or v is json.Null else Err(NoField(name))
@@ -301,11 +300,17 @@ fn called(name: bytes, vs: List[json.Value]) -> Option[json.Value]:
         return Some(json.String(url.encode(printed(vs, len(vs)))))
     if name == "link":
         address = printed(vs, len(vs)).bytes
-        return Some(json.String(string.fromValid(link(address, len(address))) if isHarmless(address) else "#"))
+        return Some(
+            json.String(
+                string.fromValid(link(address, len(address))) if isHarmless(address) else "#"
+            )
+        )
     if len(vs) == 0:
         return None
     if name == "printf":
-        return Some(json.String(string.fromValid(try formatted(try vs[0].toString(), vs[1:], 0, 0))))
+        return Some(
+            json.String(string.fromValid(try formatted(try vs[0].toString(), vs[1:], 0, 0)))
+        )
     if name == "index":
         return insideAll(vs[0], vs, 1)
     if name == "eq":
@@ -340,6 +345,20 @@ fn called(name: bytes, vs: List[json.Value]) -> Option[json.Value]:
         return Some(json.Bool(not try comesBefore(vs[0], vs[1])))
     return None
 
+# Texts stand next to each other, and other values have a space between them.
+fn printed(vs: List[json.Value], n: int) -> string:
+    decreases n
+    if n <= 0 or n > len(vs):
+        return ""
+    apart = n > 1 and not (vs[n - 1] is json.String) and not (vs[n - 2] is json.String)
+    return printed(vs, n - 1) + (" " if apart else "") + textOf(vs[n - 1])
+
+fn line(vs: List[json.Value], n: int) -> string:
+    decreases n
+    if n <= 0 or n > len(vs):
+        return ""
+    return line(vs, n - 1) + (" " if n > 1 else "") + textOf(vs[n - 1])
+
 # What printf gives: the text f from a place on, where the values from used on stand
 # in place of "%v" and its like. None if there are more values than places for them,
 # or fewer.
@@ -355,36 +374,6 @@ fn formatted(f: bytes, vs: List[json.Value], at: int, used: int) -> Option[bytes
     if used < 0 or used >= len(vs):
         return None
     return Some(try padded(h, vs[used]) + try formatted(f, vs, h.next, used + 1))
-
-# A place for a value, as in "%-8s", "%05d" and "%.2f": what stands ahead of the
-# width, the width, how many digits come after the point, and how the value is
-# written.
-type Hole(flag: int, width: int, places: Option[int], way: int, next: int)
-
-# Where the digits from a place on end.
-fn afterDigits(s: bytes, at: int) -> end: int:
-    decreases len(s) - at
-    ensure end >= at and (end <= len(s) or end == at)
-    return afterDigits(s, at + 1) if 0 <= at < len(s) and bytes.isDigit(s[at]) else at
-
-fn holeAt(s: bytes, at: int) -> h: Option[Hole]:
-    require 0 <= at
-    ensure h is None or at < h.value.next <= len(s) and 0 <= h.value.width < 1000 and (h.value.places is None or 0 <= h.value.places.value < 1000)
-    flag = s[at] if s[at:at + 1] == "-" or s[at:at + 1] == "0" else 0
-    start = at if flag == 0 else at + 1
-    dot = afterDigits(s, start)
-    width = try smallNumber(s[start:dot])
-    if s[dot:dot + 1] != ".":
-        return Some(Hole(flag, width, None, s[dot], dot + 1)) if dot < len(s) else None
-    end = afterDigits(s, dot + 1)
-    places = try smallNumber(s[dot + 1:end])
-    return Some(Hole(flag, width, Some(places), s[end], end + 1)) if end < len(s) else None
-
-fn smallNumber(s: bytes) -> n: Option[int]:
-    ensure n is None or 0 <= n.value < 1000
-    if s == "":
-        return Some(0)
-    return Some(int.fromDigits(s)) if int.areDigits(s) and 0 <= int.fromDigits(s) < 1000 else None
 
 fn padded(h: Hole, v: json.Value) -> Option[bytes]:
     body = try written(h, v)
@@ -413,58 +402,6 @@ fn written(h: Hole, v: json.Value) -> Option[bytes]:
             return Some(x.format(h.places.value if h.places is Some else 6))
         case _:
             return None
-
-fn isWhole(digits: bytes) -> bool:
-    return int.areDigits(digits) or digits[:1] == "-" and int.areDigits(digits[1:])
-
-# Texts stand next to each other, and other values have a space between them.
-fn printed(vs: List[json.Value], n: int) -> string:
-    decreases n
-    if n <= 0 or n > len(vs):
-        return ""
-    apart = n > 1 and not (vs[n - 1] is json.String) and not (vs[n - 2] is json.String)
-    return printed(vs, n - 1) + (" " if apart else "") + textOf(vs[n - 1])
-
-fn line(vs: List[json.Value], n: int) -> string:
-    decreases n
-    if n <= 0 or n > len(vs):
-        return ""
-    return line(vs, n - 1) + (" " if n > 1 else "") + textOf(vs[n - 1])
-
-# The first n bytes of an address, of which those that cannot stand in one become
-# a percent sign and two digits. So does a percent sign that has none after it.
-fn link(s: bytes, n: int) -> bytes:
-    decreases n
-    if n <= 0 or n > len(s):
-        return ""
-    c = s[n - 1]
-    return link(s, n - 1) + ([c] if isInLink(c) or c == '%' and isCoded(s, n) else ['%', digit(c // 16), digit(c % 16)])
-
-fn isInLink(c: int) -> bool:
-    return 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c in "-._~:/?#[]@!$&*+,;="
-
-# Whether two digits of 16 stand at a place.
-fn isCoded(s: bytes, i: int) -> bool:
-    return 0 <= i < len(s) - 1 and isDigit(s[i]) and isDigit(s[i + 1])
-
-fn isDigit(c: int) -> bool:
-    return '0' <= c <= '9' or 'a' <= c <= 'f' or 'A' <= c <= 'F'
-
-fn digit(n: int) -> int:
-    return n + '0' if n < 10 else n - 10 + 'A'
-
-# Whether an address names no way to reach it but those that are known, such as
-# javascript.
-fn isHarmless(address: bytes) -> bool:
-    match address.find(":"):
-        case Some(at):
-            way = address[:at]
-            return '/' in way
-                or '?' in way
-                or '#' in way
-                or way.toLowerAscii() in ["http", "https", "mailto", "tel"]
-        case None:
-            return true
 
 fn insideAll(v: json.Value, keys: List[json.Value], i: int) -> Option[json.Value]:
     decreases len(keys) - i
@@ -504,39 +441,6 @@ fn lengthOf(v: json.Value) -> Option[int]:
         case _:
             return None
 
-# Leaves out what could end a script: "<", ">" and "&".
-fn inScript(s: bytes, n: int) -> bytes:
-    decreases n
-    if n <= 0 or n > len(s):
-        return ""
-    c = s[n - 1]
-    return inScript(s, n - 1)
-        + ("\\u003c" if c == '<' else "\\u003e" if c == '>' else "\\u0026" if c == '&' else [c])
-
-fn isWordy(c: int) -> bool:
-    return 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9'
-
-# Text within the quotes of a script, where no sign keeps a meaning that could end
-# it or insert something.
-fn scriptText(s: bytes, n: int) -> bytes:
-    decreases n
-    if n <= 0 or n > len(s):
-        return ""
-    c = s[n - 1]
-    return scriptText(s, n - 1) + ([c] if isWordy(c) or c >= 128 or c in " .,-_:;()!?*=#@%^~|[]{}" else "\\u00" + [digit(c // 16), digit(c % 16)])
-
-# Whether a value of a style can neither end it nor load or run something.
-fn isStyle(s: bytes) -> bool:
-    small = s.toLowerAscii()
-    return all(isWordy(c) or c in " .,%#-" for c in s) and small.find("expression") is None and small.find("binding") is None
-
-fn bare(s: bytes, n: int) -> bytes:
-    decreases n
-    if n <= 0 or n > len(s):
-        return ""
-    c = s[n - 1]
-    return bare(s, n - 1) + ([c] if isWordy(c) or c >= 128 or c in ".-_" else "&#x" + [digit(c // 16), digit(c % 16)] + ";")
-
 fn placeOf(v: json.Value) -> Option[int]:
     match v:
         case json.Number(digits):
@@ -559,31 +463,6 @@ fn sliced(v: json.Value, from: int, to: Option[int]) -> Option[json.Value]:
             return Some(json.Array(items[from:end])) if from <= end <= len(items) else None
         case _:
             return None
-
-fn isSame(a: json.Value, b: json.Value) -> bool:
-    if a is json.Number and b is json.Number:
-        match decimal(a.digits):
-            case Some(m):
-                match decimal(b.digits):
-                    case Some(n):
-                        return m == n
-                    case None:
-                        return false
-            case None:
-                return a == b
-    return a == b
-
-fn decimal(digits: bytes) -> Option[Decimal]:
-    if 'e' in digits or 'E' in digits:
-        return None
-    minus = digits[:1] == "-"
-    plain = digits[1:] if minus else digits
-    match plain.find("."):
-        case Some(at):
-            part = plain[at + 1:].trimEnd("0")
-            return Some(Decimal(minus and not isZero(plain, 0), plain[:at], part))
-        case None:
-            return Some(Decimal(minus and not isZero(plain, 0), plain, ""))
 
 # Whether a comes before b, which both have to be numbers without a power of ten,
 # or texts.
@@ -686,6 +565,150 @@ fn filled(
         return Ok(s)
     return filled(ts, nodes, i + 1, dot, try one(ts, nodes[i], dot, s, left), left)
 
+fn memberOf(value: json.Value, name: string) -> json.Value:
+    return json.Null if value.member(name) is None else value.member(name).value
+
+# Where the digits from a place on end.
+fn afterDigits(s: bytes, at: int) -> end: int:
+    decreases len(s) - at
+    ensure end >= at and (end <= len(s) or end == at)
+    return afterDigits(s, at + 1) if 0 <= at < len(s) and bytes.isDigit(s[at]) else at
+
+fn holeAt(s: bytes, at: int) -> h: Option[Hole]:
+    require 0 <= at
+    ensure h is None
+        or at < h.value.next <= len(s)
+            and 0 <= h.value.width < 1000
+            and (h.value.places is None or 0 <= h.value.places.value < 1000)
+    flag = s[at] if s[at:at + 1] == "-" or s[at:at + 1] == "0" else 0
+    start = at if flag == 0 else at + 1
+    dot = afterDigits(s, start)
+    width = try smallNumber(s[start:dot])
+    if s[dot:dot + 1] != ".":
+        return Some(Hole(flag, width, None, s[dot], dot + 1)) if dot < len(s) else None
+    end = afterDigits(s, dot + 1)
+    places = try smallNumber(s[dot + 1:end])
+    return Some(Hole(flag, width, Some(places), s[end], end + 1)) if end < len(s) else None
+
+fn smallNumber(s: bytes) -> n: Option[int]:
+    ensure n is None or 0 <= n.value < 1000
+    if s == "":
+        return Some(0)
+    return Some(int.fromDigits(s)) if int.areDigits(s) and 0 <= int.fromDigits(s) < 1000 else None
+
+fn isWhole(digits: bytes) -> bool:
+    return int.areDigits(digits) or digits[:1] == "-" and int.areDigits(digits[1:])
+
+# The first n bytes of an address, of which those that cannot stand in one become
+# a percent sign and two digits. So does a percent sign that has none after it.
+fn link(s: bytes, n: int) -> bytes:
+    decreases n
+    if n <= 0 or n > len(s):
+        return ""
+    c = s[n - 1]
+    return link(s, n - 1)
+        + (
+            [c]
+                if isInLink(c) or c == '%' and isCoded(s, n)
+                else ['%', digit(c // 16), digit(c % 16)]
+        )
+
+# Whether two digits of 16 stand at a place.
+fn isCoded(s: bytes, i: int) -> bool:
+    return 0 <= i < len(s) - 1 and isDigit(s[i]) and isDigit(s[i + 1])
+
+fn isDigit(c: int) -> bool:
+    return '0' <= c <= '9' or 'a' <= c <= 'f' or 'A' <= c <= 'F'
+
+fn digit(n: int) -> int:
+    return n + '0' if n < 10 else n - 10 + 'A'
+
+fn isInLink(c: int) -> bool:
+    return 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c in "-._~:/?#[]@!$&*+,;="
+
+# Whether an address names no way to reach it but those that are known, such as
+# javascript.
+fn isHarmless(address: bytes) -> bool:
+    match address.find(":"):
+        case Some(at):
+            way = address[:at]
+            return '/' in way
+                or '?' in way
+                or '#' in way
+                or way.toLowerAscii() in ["http", "https", "mailto", "tel"]
+        case None:
+            return true
+
+# Leaves out what could end a script: "<", ">" and "&".
+fn inScript(s: bytes, n: int) -> bytes:
+    decreases n
+    if n <= 0 or n > len(s):
+        return ""
+    c = s[n - 1]
+    return inScript(s, n - 1)
+        + ("\\u003c" if c == '<' else "\\u003e" if c == '>' else "\\u0026" if c == '&' else [c])
+
+fn isWordy(c: int) -> bool:
+    return 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9'
+
+# Text within the quotes of a script, where no sign keeps a meaning that could end
+# it or insert something.
+fn scriptText(s: bytes, n: int) -> bytes:
+    decreases n
+    if n <= 0 or n > len(s):
+        return ""
+    c = s[n - 1]
+    return scriptText(s, n - 1)
+        + (
+            [c]
+                if isWordy(c) or c >= 128 or c in " .,-_:;()!?*=#@%^~|[]{}"
+                else "\\u00" + [digit(c // 16), digit(c % 16)]
+        )
+
+# Whether a value of a style can neither end it nor load or run something.
+fn isStyle(s: bytes) -> bool:
+    small = s.toLowerAscii()
+    return all(isWordy(c) or c in " .,%#-" for c in s)
+        and small.find("expression") is None
+        and small.find("binding") is None
+
+fn bare(s: bytes, n: int) -> bytes:
+    decreases n
+    if n <= 0 or n > len(s):
+        return ""
+    c = s[n - 1]
+    return bare(s, n - 1)
+        + (
+            [c]
+                if isWordy(c) or c >= 128 or c in ".-_"
+                else "&#x" + [digit(c // 16), digit(c % 16)] + ";"
+        )
+
+fn isSame(a: json.Value, b: json.Value) -> bool:
+    if a is json.Number and b is json.Number:
+        match decimal(a.digits):
+            case Some(m):
+                match decimal(b.digits):
+                    case Some(n):
+                        return m == n
+                    case None:
+                        return false
+            case None:
+                return a == b
+    return a == b
+
+fn decimal(digits: bytes) -> Option[Decimal]:
+    if 'e' in digits or 'E' in digits:
+        return None
+    minus = digits[:1] == "-"
+    plain = digits[1:] if minus else digits
+    match plain.find("."):
+        case Some(at):
+            part = plain[at + 1:].trimEnd("0")
+            return Some(Decimal(minus and not isZero(plain, 0), plain[:at], part))
+        case None:
+            return Some(Decimal(minus and not isZero(plain, 0), plain, ""))
+
 # The template that a text is, by the name given, and those that it defines. What it
 # writes and the names in it have to be UTF-8.
 fn parse(name: string, s: bytes) -> Result[List[Template], SyntaxError]:
@@ -709,6 +732,13 @@ fn body(
         case Stop(b):
             return Ok(b)
 
+fn plain(nodes: List[Node], value: string) -> List[Node]:
+    return nodes if value == "" else nodes + [Text(value)]
+
+pub law plainStays(name: string, s: string):
+    require s.bytes.find("{{") is None and string.isText(s.bytes)
+    ensure parse(name, s) == Ok([Template(name, plain([], s))])
+
 fn lead(s: bytes, at: int, trims: bool) -> l: Lead:
     ensure l.open >= at and (l.open >= len(s) or l.here > l.open)
     start = afterSpaces(s, at) if trims else at
@@ -718,17 +748,6 @@ fn lead(s: bytes, at: int, trims: bool) -> l: Lead:
     if has(s, open, "{{-") and isSpace(byteAt(s, open + 3)):
         return Lead(s[start:open].trimEnd(" \t\r\n"), open, afterSpaces(s, open + 3))
     return Lead(s[start:open], open, afterSpaces(s, open + 2))
-
-fn afterSpaces(s: bytes, at: int) -> end: int:
-    decreases len(s) - at
-    ensure end >= at
-    return afterSpaces(s, at + 1) if 0 <= at < len(s) and isSpace(s[at]) else at
-
-# Where the first "{{" from at on stands, or the end of the text.
-fn opening(s: bytes, at: int) -> end: int:
-    decreases len(s) - at
-    ensure end >= at
-    return at if at < 0 or at >= len(s) or has(s, at, "{{") else opening(s, at + 1)
 
 fn has(s: bytes, at: int, word: bytes) -> bool:
     return 0 <= at <= len(s) - len(word) and s[at:at + len(word)] == word
@@ -741,12 +760,16 @@ fn isSpace(c: int) -> bool:
 fn byteAt(s: bytes, i: int) -> int:
     return s[i] if 0 <= i < len(s) else 0
 
-fn plain(nodes: List[Node], value: string) -> List[Node]:
-    return nodes if value == "" else nodes + [Text(value)]
+fn afterSpaces(s: bytes, at: int) -> end: int:
+    decreases len(s) - at
+    ensure end >= at
+    return afterSpaces(s, at + 1) if 0 <= at < len(s) and isSpace(s[at]) else at
 
-pub law plainStays(name: string, s: string):
-    require s.bytes.find("{{") is None and string.isText(s.bytes)
-    ensure parse(name, s) == Ok([Template(name, plain([], s))])
+# Where the first "{{" from at on stands, or the end of the text.
+fn opening(s: bytes, at: int) -> end: int:
+    decreases len(s) - at
+    ensure end >= at
+    return at if at < 0 or at >= len(s) or has(s, at, "{{") else opening(s, at + 1)
 
 fn tag(
     s: bytes, here: int, depth: int, nodes: List[Node], more: List[Template]
@@ -785,6 +808,9 @@ fn closed(s: bytes, start: int) -> c: Result[Closed, SyntaxError]:
         return Ok(Closed(at + 2, false))
     return Ok(Closed(at + 3, true)) if at > start and has(s, at, "-}}") else Err(SyntaxError(at))
 
+fn isControl(word: bytes) -> bool:
+    return word == "if" or word == "with" or word == "range" or word == "block"
+
 fn commentEnd(s: bytes, at: int) -> end: int:
     decreases len(s) - at
     ensure end >= at
@@ -808,6 +834,15 @@ fn defined(s: bytes, at: int, depth: int) -> b: Result[Body, SyntaxError]:
     c = try closed(s, name.end)
     b = try whole(s, c.end, c.trims, depth)
     return Ok(Body([], b.more + [Template(name.value, b.nodes)], AtClose, b.end, b.trims))
+
+# The nodes up to an {{end}} that has to come.
+fn whole(s: bytes, at: int, trims: bool, depth: int) -> b: Result[Body, SyntaxError]:
+    decreases len(s) - at, 1
+    ensure b is Err or b.value.end > at
+    if depth <= 0:
+        return Err(SyntaxError(at))
+    b = try body(s, at, trims, depth - 1, [], [])
+    return Ok(b) if b.ending is AtClose else Err(SyntaxError(b.end))
 
 # A text in quotes, or between "`" as it stands.
 fn textAt(s: bytes, at: int) -> f: Result[Read, SyntaxError]:
@@ -836,18 +871,6 @@ fn quoteEnd(s: bytes, at: int) -> end: int:
     if at < 0 or at >= len(s) or s[at] == '"':
         return at
     return quoteEnd(s, at + 2) if s[at] == '\\' else quoteEnd(s, at + 1)
-
-# The nodes up to an {{end}} that has to come.
-fn whole(s: bytes, at: int, trims: bool, depth: int) -> b: Result[Body, SyntaxError]:
-    decreases len(s) - at, 1
-    ensure b is Err or b.value.end > at
-    if depth <= 0:
-        return Err(SyntaxError(at))
-    b = try body(s, at, trims, depth - 1, [], [])
-    return Ok(b) if b.ending is AtClose else Err(SyntaxError(b.end))
-
-fn isControl(word: bytes) -> bool:
-    return word == "if" or word == "with" or word == "range" or word == "block"
 
 # {{if}}, {{with}}, {{range}} and {{block}} from after the word on, up to the
 # {{end}} that belongs to it.
@@ -949,6 +972,16 @@ fn operand(s: bytes, at: int, depth: int) -> f: Result[Found, SyntaxError]:
                 return Err(SyntaxError(at))
     return word(s, at, nameEnd(s, at)) if nameEnd(s, at) > at else Err(SyntaxError(at))
 
+fn word(s: bytes, at: int, end: int) -> Result[Found, SyntaxError]:
+    name = s[at:end]
+    if name == "true" or name == "false":
+        return Ok(Found(Constant(json.Bool(name == "true")), end))
+    if name == "nil":
+        return Ok(Found(Constant(json.Null), end))
+    return Ok(Found(Call(string.fromValid(name), []), end))
+        if isFunction(name)
+        else Err(SyntaxError(at))
+
 fn isOperand(s: bytes, at: int) -> bool:
     if at < 0 or at >= len(s):
         return false
@@ -972,14 +1005,6 @@ fn numberEnd(s: bytes, at: int) -> end: int:
     decreases len(s) - at
     ensure end >= at
     return numberEnd(s, at + 1) if 0 <= at < len(s) and s[at] in "0123456789.eE+-" else at
-
-fn word(s: bytes, at: int, end: int) -> Result[Found, SyntaxError]:
-    name = s[at:end]
-    if name == "true" or name == "false":
-        return Ok(Found(Constant(json.Bool(name == "true")), end))
-    if name == "nil":
-        return Ok(Found(Constant(json.Null), end))
-    return Ok(Found(Call(string.fromValid(name), []), end)) if isFunction(name) else Err(SyntaxError(at))
 
 fn operands(
     s: bytes, start: int, depth: int, done: List[Expression]
@@ -1040,9 +1065,7 @@ fn otherwise(s: bytes, word: bytes, at: int, depth: int) -> b: Result[Body, Synt
 
 # What stands alone: a value, a variable, the use of a template, break and
 # continue. at and end are those of the word that it begins with.
-fn simple(
-    s: bytes, word: bytes, at: int, end: int, depth: int
-) -> p: Result[Part, SyntaxError]:
+fn simple(s: bytes, word: bytes, at: int, end: int, depth: int) -> p: Result[Part, SyntaxError]:
     ensure p is Err or end < at or p.value.end > at
     if word == "break" or word == "continue":
         c = try closed(s, end)

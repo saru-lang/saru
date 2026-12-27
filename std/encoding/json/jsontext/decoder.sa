@@ -3,501 +3,9 @@ use std::errors
 use std::io
 use std::io::buffered
 
-impl isSpace(c: int) -> bool:
-    return c == ' ' or c == '\t' or c == '\n' or c == '\r'
-
-pub impl isDelimiter(c: int) -> bool:
-    return c == ' ' or c == '\t' or c == '\n' or c == '\r'
-        or c == ',' or c == ':' or c == '"' or c == '[' or c == ']' or c == '{' or c == '}'
-
-# Running forms of what spec.sa says of the start of a text.
-
-impl afterSpaces(s: bytes, i: int) -> int:
-    ensure i <= result and (i < 0 or i > len(s) or result <= len(s))
-    if i < 0 or i >= len(s):
-        return i
-    if s[i] != ' ' and s[i] != '\t' and s[i] != '\n' and s[i] != '\r':
-        proof:
-            assert not isSpace(s[i])
-            assert afterSpaces(s, i) == i
-        return i
-    mut j = i
-    while j < len(s) and isSpace(s[j]):
-        invariant i <= j <= len(s)
-        invariant afterSpaces(s, j) == afterSpaces(s, i)
-        decreases len(s) - j
-        j += 1
-    return j
-
-impl wordEnd(s: bytes, i: int) -> int:
-    ensure i <= result and (i < 0 or i > len(s) or result <= len(s))
-    if i < 0 or i >= len(s):
-        return i
-    mut j = i
-    while j < len(s):
-        invariant i <= j <= len(s)
-        invariant wordEnd(s, j) == wordEnd(s, i)
-        decreases len(s) - j
-        c = s[j]
-        if c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == ',' or c == ':'
-            or c == '"' or c == '[' or c == ']' or c == '{' or c == '}':
-            break
-        proof:
-            assert not isDelimiter(s[j])
-        j += 1
-    return j
-
-impl closing(s: bytes, i: int) -> Option[int]:
-    ensure result is None or i <= result.value < len(s)
-    if i < 0 or i >= len(s):
-        return None
-    mut j = i
-    while j < len(s) and s[j] != '"':
-        invariant i <= j <= len(s) + 1
-        invariant closing(s, j) == closing(s, i)
-        decreases len(s) + 1 - j
-        j += 2 if s[j] == '\\' else 1
-    if j < len(s):
-        return Some(j)
-    return None
-
-fn plainly(s: bytes, i: int, end: int) -> Scan:
-    require 0 <= i <= end <= len(s)
-    ensure plain(s, i, end) is Found implies result == plain(s, i, end)
-    ensure result is Found and result.end == end or result is Unexpected
-    ensure result is Found implies result == plain(s, i, end)
-    match move json.parse(s[i:end]):
-        case Ok(v):
-            match move v:
-                case Null:
-                    return Found(Null, end)
-                case Bool(value):
-                    return Found(Bool(value), end)
-                case Number(digits):
-                    return Found(Number(digits), end)
-                case String(value):
-                    return Found(String(value), end)
-                case _:
-                    return Unexpected(i)
-        case Err(why):
-            at = why.at if 0 <= why.at <= end - i else 0
-            return Unexpected(i + at)
-
-fn lookAt(s: bytes, i: int, ended: bool) -> Scan:
-    require 0 <= i < len(s)
-    ensure tokenAt(s, i, ended) is Found implies result == tokenAt(s, i, ended)
-    ensure result is Found implies result == tokenAt(s, i, ended) and 0 <= result.end <= len(s)
-    ensure not (result is End) and (ended implies not (result is Incomplete))
-    if s[i] == '[':
-        return Found(ArrayStart, i + 1)
-    if s[i] == ']':
-        return Found(ArrayEnd, i + 1)
-    if s[i] == '{':
-        return Found(ObjectStart, i + 1)
-    if s[i] == '}':
-        return Found(ObjectEnd, i + 1)
-    if s[i] == '"':
-        match closing(s, i + 1):
-            case Some(e):
-                assert tokenAt(s, i, ended) == plain(s, i, e + 1)
-                return plainly(s, i, e + 1)
-            case None:
-                if ended:
-                    return Unexpected(len(s))
-                return Incomplete
-    e = wordEnd(s, i)
-    if e == i:
-        return Unexpected(i)
-    if e == len(s) and not ended:
-        return Incomplete
-    assert tokenAt(s, i, ended) == plain(s, i, e)
-    return plainly(s, i, e)
-
-fn later(passed: int, count: int) -> int:
-    require 0 <= passed and 0 <= count
-    ensure result == (passed + count if passed + count <= 0x7fffffffffffffff else 0x7fffffffffffffff)
-    return passed + count if count <= 9223372036854775807 - passed else 9223372036854775807
-
-# Whether c is the separator that comes at a place.
-fn isApart(place: Place, c: int) -> bool:
-    ensure result == (separator(place) == [c])
-    apart = separator(place)
-    return len(apart) == 1 and apart[0] == c
-
-fn sepByte(place: Place) -> int:
-    if len(place) == 0:
-        return 0
-    match place[len(place) - 1]:
-        case Item(begun):
-            return ',' if begun else 0
-        case Name(begun):
-            return ',' if begun else 0
-        case Member:
-            return ':'
-
-lemma sepByteIs(place: Place):
-    ensure separator(place) == ("" if sepByte(place) == 0 else [sepByte(place)])
-    pass
-
-fn fitsShape(place: Place, t: Token) -> bool:
-    if (t is ArrayStart or t is ObjectStart) and len(place) >= deepest:
-        return false
-    if len(place) == 0:
-        return not (t is ArrayEnd or t is ObjectEnd)
-    match place[len(place) - 1]:
-        case Item(_):
-            return not (t is ObjectEnd)
-        case Name(_):
-            return t is String or t is ObjectEnd
-        case Member:
-            return not (t is ArrayEnd or t is ObjectEnd)
-
-lemma fitsShapeIs(place: Place, t: Token):
-    ensure isAllowed(place, t)
-        == ((t is Number implies isNumber(t.digits)) and fitsShape(place, t))
-    pass
-
-# The bytes as a string. Those that are known to be ASCII are not looked at again.
-fn textOf(s: bytes, isAscii: bool) -> Option[string]:
-    require isAscii implies all(0 <= c < 0x80 for c in s)
-    ensure result == string.from(s)
-    if isAscii:
-        proof:
-            string.asciiIsText(s)
-        return Some(string.fromValid(s.clone()))
-    return string.from(s.clone())
-
-fn look(s: bytes, place: Place, ended: bool) -> Scan:
-    ensure scan(s, place, ended) is Found implies result == scan(s, place, ended)
-    ensure result is Found implies isAllowed(place, result.token) and 0 <= result.end <= len(s)
-    ensure result is Found implies result == scan(s, place, ended)
-    ensure result is End implies ended and place == [] and afterSpaces(s, 0) == len(s)
-    ensure ended implies not (result is Incomplete)
-    i = afterSpaces(s, 0)
-    if i >= len(s):
-        if not ended:
-            return Incomplete
-        if len(place) == 0:
-            return End
-        return Unexpected(i)
-    mut sp = 0
-    if len(place) > 0:
-        last = place[len(place) - 1]
-        match last:
-            case Item(begun):
-                if begun:
-                    sp = ','
-            case Name(begun):
-                if begun:
-                    sp = ','
-            case Member:
-                sp = ':'
-    here = sp != 0 and sp == s[i]
-    proof:
-        assert sp == sepByte(place)
-        sepByteIs(place)
-        if sp == 0:
-            assert separator(place) == ""
-            assert not here
-            assert separator(place) != [s[i]]
-            assert here == (separator(place) == [s[i]])
-        else:
-            assert separator(place) == [sp]
-            listEqOneRev([sp], s[i])
-            assert [sp][0] == sp
-            assert ([sp] == [s[i]]) == (sp == s[i])
-            assert here == (separator(place) == [s[i]])
-    j = afterSpaces(s, i + 1) if here else i
-    if j >= len(s):
-        if ended:
-            return Unexpected(j)
-        return Incomplete
-    if s[j] == '"':
-        n = len(s)
-        mut q = j + 1
-        while q < n:
-            invariant j + 1 <= q <= n
-            invariant n == len(s)
-            invariant all(s[k] >= ' ' and s[k] < 256 and s[k] != '"' and s[k] != '\\'
-                for k in range(j + 1, q))
-            invariant all(s[k] < 0x80 for k in range(j + 1, q))
-            decreases n - q
-            c = s[q]
-            if c == '"' or c == '\\' or c < ' ' or c >= 0x80:
-                break
-            proof:
-                assert s[q] >= ' ' and s[q] < 256 and s[q] != '"' and s[q] != '\\'
-            q += 1
-        isAscii = q >= n or s[q] < 0x80
-        while not isAscii and q < n:
-            invariant j + 1 <= q <= n
-            invariant n == len(s)
-            invariant all(s[k] >= ' ' and s[k] < 256 and s[k] != '"' and s[k] != '\\'
-                for k in range(j + 1, q))
-            invariant isAscii implies all(s[k] < 0x80 for k in range(j + 1, q))
-            decreases n - q
-            c = s[q]
-            if c == '"' or c == '\\' or c < ' ':
-                break
-            proof:
-                assert s[q] >= ' ' and s[q] < 256 and s[q] != '"' and s[q] != '\\'
-            q += 1
-        if q < len(s) and s[q] == '"':
-            match move textOf(s[j + 1:q], isAscii):
-                case Some(content):
-                    token = String(content)
-                    proof:
-                        c = s[j + 1:q]
-                        t = string.fromValid(c)
-                        assert token == String(t)
-                        assert all(c[k] >= ' ' and c[k] < 256 and c[k] != '"' and c[k] != '\\'
-                            for k in range(len(c)))
-                        textPlain(c)
-                        assert s[j] == '"' and s[q] == '"'
-                        assert s[j:q + 1] == "\"" + c + "\""
-                        assert json.written(json.String(t)) == json.quotes(c)
-                        closingSkips(s, j + 1, q - j - 1)
-                        assert closing(s, j + 1) == Some(q)
-                        assert tokenAt(s, j, ended) == plain(s, j, q + 1)
-                        assert json.written(json.String(t)) == s[j:q + 1]
-                        json.comesBack(json.String(t))
-                        assert json.parse(s[j:q + 1]) == Ok(json.String(t))
-                        assert plain(s, j, q + 1) == Found(String(t), q + 1)
-                        assert tokenAt(s, j, ended) == Found(String(t), q + 1)
-                        assert tokenAt(s, j, ended) == Found(token, q + 1)
-                        assert token.isEnd() == false
-                        sepByteIs(place)
-                        if sp == 0:
-                            assert separator(place) == ""
-                            assert separator(place) == "" or here != token.isEnd()
-                        else:
-                            assert separator(place) == [sp]
-                            assert (separator(place) == "" or here != token.isEnd()) == here
-                        assert (separator(place) == "" or here != token.isEnd()) == (sp == 0 or here)
-                        fitsShapeIs(place, token)
-                    if fitsShape(place, token) and (sp == 0 or here):
-                        proof:
-                            assert isAllowed(place, token)
-                            assert scan(s, place, ended) == Found(token, q + 1)
-                        return Found(token, q + 1)
-                    proof:
-                        assert not (isAllowed(place, token) and (separator(place) == "" or here != token.isEnd()))
-                        assert not (scan(s, place, ended) is Found)
-                    return Unexpected(j)
-                case None: pass
-    if s[j] == '[':
-        proof:
-            assert tokenAt(s, j, ended) == Found(ArrayStart, j + 1)
-            fitsShapeIs(place, ArrayStart)
-        if fitsShape(place, ArrayStart) and (sp == 0 or here):
-            proof:
-                assert isAllowed(place, ArrayStart)
-                assert scan(s, place, ended) == Found(ArrayStart, j + 1)
-            return Found(ArrayStart, j + 1)
-        proof:
-            assert not (scan(s, place, ended) is Found)
-        return Unexpected(j)
-    if s[j] == ']':
-        proof:
-            assert tokenAt(s, j, ended) == Found(ArrayEnd, j + 1)
-            fitsShapeIs(place, ArrayEnd)
-        if fitsShape(place, ArrayEnd) and (sp == 0 or not here):
-            proof:
-                assert isAllowed(place, ArrayEnd)
-                assert scan(s, place, ended) == Found(ArrayEnd, j + 1)
-            return Found(ArrayEnd, j + 1)
-        proof:
-            assert not (scan(s, place, ended) is Found)
-        return Unexpected(j)
-    if s[j] == '{':
-        proof:
-            assert tokenAt(s, j, ended) == Found(ObjectStart, j + 1)
-            fitsShapeIs(place, ObjectStart)
-        if fitsShape(place, ObjectStart) and (sp == 0 or here):
-            proof:
-                assert isAllowed(place, ObjectStart)
-                assert scan(s, place, ended) == Found(ObjectStart, j + 1)
-            return Found(ObjectStart, j + 1)
-        proof:
-            assert not (scan(s, place, ended) is Found)
-        return Unexpected(j)
-    if s[j] == '}':
-        proof:
-            assert tokenAt(s, j, ended) == Found(ObjectEnd, j + 1)
-            fitsShapeIs(place, ObjectEnd)
-        if fitsShape(place, ObjectEnd) and (sp == 0 or not here):
-            proof:
-                assert isAllowed(place, ObjectEnd)
-                assert scan(s, place, ended) == Found(ObjectEnd, j + 1)
-            return Found(ObjectEnd, j + 1)
-        proof:
-            assert not (scan(s, place, ended) is Found)
-        return Unexpected(j)
-    if s[j] != '"':
-        proof:
-            assert s[j] != '[' and s[j] != ']' and s[j] != '{' and s[j] != '}'
-        e = wordEnd(s, j)
-        if e == j:
-            proof:
-                assert wordEnd(s, j) == j
-                assert tokenAt(s, j, ended) == Unexpected(j)
-            return Unexpected(j)
-        if e == len(s) and not ended:
-            proof:
-                assert tokenAt(s, j, ended) == Incomplete
-            return Incomplete
-        proof:
-            assert tokenAt(s, j, ended) == plain(s, j, e)
-        if s[j] == '-' or '0' <= s[j] and s[j] <= '9':
-            match move json.parse(s[j:e]):
-                case Ok(v):
-                    match move v:
-                        case json.Number(found):
-                            if found.bytes == s[j:e]:
-                                token = Number(found)
-                                proof:
-                                    c = s[j:e]
-                                    assert found.bytes == c
-                                    assert json.parse(s[j:e]) == Ok(json.Number(found))
-                                    assert json.parse(found) == Ok(json.Number(found))
-                                    assert isNumber(found)
-                                    assert plain(s, j, e) == Found(Number(found), e)
-                                    assert tokenAt(s, j, ended) == Found(Number(found), e)
-                                    assert token.isEnd() == false
-                                    sepByteIs(place)
-                                    if sp == 0:
-                                        assert separator(place) == ""
-                                    else:
-                                        assert separator(place) == [sp]
-                                    assert (separator(place) == "" or here != token.isEnd()) == (sp == 0 or here)
-                                    fitsShapeIs(place, token)
-                                    assert isAllowed(place, token) == fitsShape(place, token)
-                                if fitsShape(place, token) and (sp == 0 or here):
-                                    proof:
-                                        assert isAllowed(place, token)
-                                        assert scan(s, place, ended) == Found(token, e)
-                                    return Found(token, e)
-                                proof:
-                                    assert not (isAllowed(place, token)
-                                        and (separator(place) == "" or here != token.isEnd()))
-                                    assert not (scan(s, place, ended) is Found)
-                                return Unexpected(j)
-                        case _:
-                            pass
-                case _:
-                    pass
-        if e - j == 4 and s[j] == 't' and s[j + 1] == 'r' and s[j + 2] == 'u' and s[j + 3] == 'e':
-            proof:
-                assert e == j + 4
-                sliceTrue(s, j)
-                assert s[j:e] == "true"
-                readTrue()
-                assert json.parse(s[j:e]) == json.parse("true")
-                assert json.parse(s[j:e]) == Ok(json.Bool(true))
-                assert plain(s, j, e) == Found(Bool(true), e)
-                assert tokenAt(s, j, ended) == Found(Bool(true), e)
-                fitsShapeIs(place, Bool(true))
-            if fitsShape(place, Bool(true)) and (sp == 0 or here):
-                proof:
-                    assert isAllowed(place, Bool(true))
-                    assert scan(s, place, ended) == Found(Bool(true), e)
-                return Found(Bool(true), e)
-            proof:
-                assert not (scan(s, place, ended) is Found)
-            return Unexpected(j)
-        if e - j == 5 and s[j] == 'f' and s[j + 1] == 'a' and s[j + 2] == 'l'
-            and s[j + 3] == 's' and s[j + 4] == 'e':
-            proof:
-                assert e == j + 5
-                sliceFalse(s, j)
-                assert s[j:e] == "false"
-                readFalse()
-                assert json.parse(s[j:e]) == json.parse("false")
-                assert json.parse(s[j:e]) == Ok(json.Bool(false))
-                assert plain(s, j, e) == Found(Bool(false), e)
-                assert tokenAt(s, j, ended) == Found(Bool(false), e)
-                fitsShapeIs(place, Bool(false))
-            if fitsShape(place, Bool(false)) and (sp == 0 or here):
-                proof:
-                    assert isAllowed(place, Bool(false))
-                    assert scan(s, place, ended) == Found(Bool(false), e)
-                return Found(Bool(false), e)
-            proof:
-                assert not (scan(s, place, ended) is Found)
-            return Unexpected(j)
-        if e - j == 4 and s[j] == 'n' and s[j + 1] == 'u' and s[j + 2] == 'l' and s[j + 3] == 'l':
-            proof:
-                assert e == j + 4
-                sliceNull(s, j)
-                assert s[j:e] == "null"
-                readNull()
-                assert json.parse(s[j:e]) == json.parse("null")
-                assert json.parse(s[j:e]) == Ok(json.Null)
-                assert plain(s, j, e) == Found(Null, e)
-                assert tokenAt(s, j, ended) == Found(Null, e)
-                fitsShapeIs(place, Null)
-            if fitsShape(place, Null) and (sp == 0 or here):
-                proof:
-                    assert isAllowed(place, Null)
-                    assert scan(s, place, ended) == Found(Null, e)
-                return Found(Null, e)
-            proof:
-                assert not (scan(s, place, ended) is Found)
-            return Unexpected(j)
-    match move lookAt(s, j, ended):
-        case Found(token, end):
-            assert tokenAt(s, j, ended) == Found(token, end)
-            assert here == (separator(place) == [s[i]])
-            apart = separator(place)
-            if isAllowed(place, token) and (apart == "" or here != token.isEnd()):
-                return Found(token, end)
-            return Unexpected(j)
-        case End:
-            return Incomplete
-        case Incomplete:
-            return Incomplete
-        case Unexpected(at):
-            return Unexpected(at)
-
-impl tokenStart(s: bytes, place: Place) -> int:
-    i = afterSpaces(s, 0)
-    if i < len(s) and isApart(place, s[i]):
-        return afterSpaces(s, i + 1)
-    return i
-
-fn isAt(s: bytes, place: Place, found: Scan) -> bool:
-    return found is Found
-        and tokenStart(s, place) < found.end <= len(s)
-        and isAllowed(place, found.token)
-        and scan(s[:found.end], place, true) == found
-
-fn quoteAfter(s: bytes, from: int, start: int) -> bool:
-    require 0 <= start < from <= len(s)
-    mut i = from
-    while i < len(s):
-        invariant from <= i <= len(s)
-        decreases len(s) - i
-        if s[i] == '"':
-            mut k = i - 1
-            while k > start and s[k] == '\\':
-                invariant start <= k < i
-                decreases k
-                k -= 1
-            if (i - 1 - k) % 2 == 0:
-                return true
-        i += 1
-    return false
-
-fn betweenAfter(s: bytes, from: int) -> bool:
-    require 0 <= from <= len(s)
-    mut i = from
-    while i < len(s):
-        invariant from <= i <= len(s)
-        decreases len(s) - i
-        if isDelimiter(s[i]):
-            return true
-        i += 1
-    return false
+impl Token:
+    pub impl isEnd(self) -> bool
+    pub impl hasText(self) -> bool
 
 pub impl Decoder[R: io.Reader]:
     pub from: buffered.Reader[R]
@@ -525,7 +33,8 @@ pub impl Decoder[R: io.Reader]:
             assert next is Found implies isAt(self.from.ahead, self.place, next)
         match move next:
             case Found(token, end):
-                if end > self.most and not isWithin(self.from.buffered(), self.place, end, self.most):
+                if end > self.most
+                        and not isWithin(self.from.buffered(), self.place, end, self.most):
                     return Err(Failed(errors.TooLong))
                 proof:
                     if end <= self.most:
@@ -544,8 +53,10 @@ pub impl Decoder[R: io.Reader]:
                 proof:
                     beforePlace = self.place
                     assert beforePlace == old(self).place
-                if token is ArrayStart or token is ObjectStart or token is ArrayEnd
-                    or token is ObjectEnd:
+                if token is ArrayStart
+                        or token is ObjectStart
+                        or token is ArrayEnd
+                        or token is ObjectEnd:
                     advance(mut self.place, token)
                 else:
                     proof:
@@ -572,108 +83,15 @@ pub impl Decoder[R: io.Reader]:
                 assert false
                 return Err(Malformed(self.passed))
 
-    fn take(mut self, ghost token: Token, end: int):
-        require isAt(self.from.ahead, self.place, Found(token, end))
-        require isWithin(self.from.ahead, self.place, end, self.most)
-        ensure self.most == old(self).most and self.place == old(self).place and self.passed == later(old(self).passed, end)
-        ensure givenSince(self.from, old(self).from) == old(self).from.ahead[:end]
-        ensure isToken(old(self).from.ahead[:end], self.place, token, self.most)
-        ensure self.from == old(self).from.with(ahead = old(self).from.ahead[end:])
-        proof:
-            withinCut(self.from.ahead, self.place, end, self.most)
-        self.from.skip(end)
-        self.passed = later(self.passed, end)
-
-    fn further(mut self) -> Result[Scan, Problem]:
-        ensure result is Ok or result.why is Failed and result.why.isPossible()
-        ensure self.most == old(self).most and self.place == old(self).place and self.passed == old(self).passed
-        ensure result is Err or self.from.hasGiven(old(self).from, effects, "")
-        ensure result is Err or self.from.ahead[:len(old(self).from.ahead)] == old(self).from.ahead
-        ensure result is Err or not (result.value is Incomplete)
-        ensure result is Err or not (result.value is End)
-            or self.place == []
-                and afterSpaces(self.from.ahead, 0) == len(self.from.ahead)
-                and self.from.from.isOver(effects)
-        ensure result is Err or not (result.value is Found) or isAt(self.from.ahead, self.place, result.value)
-        ensure result is Err or not (result.value is Unexpected)
-            or not (scan(self.from.ahead, self.place, false) is Found)
-        proof:
-            start = self.from
-            start.gaveNone()
-        while true:
-            invariant self.most == old(self).most and self.place == old(self).place and self.passed == old(self).passed
-            invariant self.from.hasGiven(old(self).from, effects, "")
-            invariant self.from.ahead[:len(old(self).from.ahead)] == old(self).from.ahead
-            proof:
-                before = self.from
-                did = effects
-            more = try self.wait()
-            proof:
-                now = effects[len(did):]
-                assert effects == did + now
-                self.from.gaveMore(start, before, did, "", now, "")
-                self.from.from.overAfter(did, now)
-            found = look(self.from.buffered(), self.place, not more)
-            proof:
-                scanEnded(self.from.ahead, self.place)
-                if found is Found:
-                    scanCut(self.from.ahead, self.place, not more)
-            if not (found is Incomplete):
-                return Ok(found)
-
-    fn wait(mut self) -> Result[bool, Problem]:
-        ensure result is Ok or result.why is Failed and result.why.isPossible()
-        ensure self.most == old(self).most and self.place == old(self).place and self.passed == old(self).passed
-        ensure result is Err or self.from.hasGiven(old(self).from, effects, "")
-        ensure result is Err or self.from.ahead[:len(old(self).from.ahead)] == old(self).from.ahead
-        ensure result is Err or result.value or self.from.from.isOver(effects)
-        proof:
-            start = self.from
-            start.gaveNone()
-        spaces = afterSpaces(self.from.buffered(), 0)
-        mut at = tokenStart(self.from.buffered(), self.place)
-        first = 0 if at == spaces else spaces + 1
-        mut seen = self.from.len()
-        while true:
-            invariant self.most == old(self).most and self.place == old(self).place and self.passed == old(self).passed
-            invariant 0 <= at <= seen and seen == len(self.from.ahead) and 0 <= first <= seen
-            invariant self.from.hasGiven(old(self).from, effects, "")
-            invariant self.from.ahead[:len(old(self).from.ahead)] == old(self).from.ahead
-            if seen - (at if at < seen else first) > self.most:
-                return Err(Failed(errors.TooLong))
-            proof:
-                before = self.from
-                did = effects
-            match self.from.fill(seen + 1):
-                case Ok(came):
-                    proof:
-                        now = effects[len(did):]
-                        assert effects == did + now
-                        self.from.gaveMore(start, before, did, "", now, "")
-                        self.from.from.overAfter(did, now)
-                    if not came:
-                        return Ok(false)
-                case Err(why):
-                    return Err(Failed(why))
-            count = self.from.len()
-            if at == seen:
-                if afterSpaces(self.from.buffered(), at) < count:
-                    return Ok(true)
-                at = count
-            elif self.from.at(at) == '"':
-                if quoteAfter(self.from.buffered(), seen, at):
-                    return Ok(true)
-            elif betweenAfter(self.from.buffered(), seen):
-                return Ok(true)
-            seen = count
-
     pub impl hasMore(mut self) -> Result[bool, Problem]:
         proof:
             start = self.from
             start.gaveNone()
         mut i = 0
         while true:
-            invariant self.most == old(self).most and self.place == old(self).place and self.passed == old(self).passed
+            invariant self.most == old(self).most
+                and self.place == old(self).place
+                and self.passed == old(self).passed
             invariant 0 <= i <= len(self.from.ahead)
             invariant self.from.ahead[:len(old(self).from.ahead)] == old(self).from.ahead
             invariant self.from.hasGiven(old(self).from, effects, "")
@@ -707,18 +125,6 @@ pub impl Decoder[R: io.Reader]:
                 case Err(why):
                     return Err(Failed(why))
 
-    fn readNext(mut self) -> Result[Option[Token], Problem]:
-        ensure result is Ok or result.why.isPossible() and not (result.why is Misplaced)
-        ensure self.most == old(self).most and self.passed >= old(self).passed
-        ensure result is Err or result.value is Some or old(self).place == [] and self.place == []
-        ensure result is Err or result.value is None
-            or isAllowed(old(self).place, result.value.value)
-                and self.place == after(old(self).place, result.value.value)
-        ensure scan(old(self).from.ahead, old(self).place, false) is Found
-            implies result is Err
-                or result.value == Some(scan(old(self).from.ahead, old(self).place, false).token)
-        return self.read()
-
     pub impl readValue(mut self) -> Result[Option[json.Value], Problem]:
         match try self.readNext():
             case None:
@@ -743,6 +149,151 @@ pub impl Decoder[R: io.Reader]:
                         return Err(Malformed(self.passed - 1 if self.passed > 0 else 0))
                     case ObjectEnd:
                         return Err(Malformed(self.passed - 1 if self.passed > 0 else 0))
+
+    pub impl skip(mut self) -> Result[bool, Problem]:
+        below = len(self.place)
+        match try self.readNext():
+            case None:
+                return Ok(false)
+            case Some(t):
+                if t.isEnd():
+                    return Err(Malformed(self.passed - 1 if self.passed > 0 else 0))
+                if not (t is ArrayStart or t is ObjectStart):
+                    return Ok(true)
+        while true:
+            invariant self.most == old(self).most and self.passed >= old(self).passed
+            invariant below == len(old(self).place)
+            invariant len(self.place) > below and self.place[:below] == old(self).place
+            match try self.readNext():
+                case None:
+                    assert false
+                    return Err(Malformed(self.passed))
+                case Some(_):
+                    pass
+            if len(self.place) == below:
+                return Ok(true)
+
+    fn take(mut self, ghost token: Token, end: int):
+        require isAt(self.from.ahead, self.place, Found(token, end))
+        require isWithin(self.from.ahead, self.place, end, self.most)
+        ensure self.most == old(self).most
+            and self.place == old(self).place
+            and self.passed == later(old(self).passed, end)
+        ensure givenSince(self.from, old(self).from) == old(self).from.ahead[:end]
+        ensure isToken(old(self).from.ahead[:end], self.place, token, self.most)
+        ensure self.from == old(self).from.with(ahead = old(self).from.ahead[end:])
+        proof:
+            withinCut(self.from.ahead, self.place, end, self.most)
+        self.from.skip(end)
+        self.passed = later(self.passed, end)
+
+    fn further(mut self) -> Result[Scan, Problem]:
+        ensure result is Ok or result.why is Failed and result.why.isPossible()
+        ensure self.most == old(self).most
+            and self.place == old(self).place
+            and self.passed == old(self).passed
+        ensure result is Err or self.from.hasGiven(old(self).from, effects, "")
+        ensure result is Err or self.from.ahead[:len(old(self).from.ahead)] == old(self).from.ahead
+        ensure result is Err or not (result.value is Incomplete)
+        ensure result is Err
+            or not (result.value is End)
+            or self.place == []
+                and afterSpaces(self.from.ahead, 0) == len(self.from.ahead)
+                and self.from.from.isOver(effects)
+        ensure result is Err
+            or not (result.value is Found)
+            or isAt(self.from.ahead, self.place, result.value)
+        ensure result is Err
+            or not (result.value is Unexpected)
+            or not (scan(self.from.ahead, self.place, false) is Found)
+        proof:
+            start = self.from
+            start.gaveNone()
+        while true:
+            invariant self.most == old(self).most
+                and self.place == old(self).place
+                and self.passed == old(self).passed
+            invariant self.from.hasGiven(old(self).from, effects, "")
+            invariant self.from.ahead[:len(old(self).from.ahead)] == old(self).from.ahead
+            proof:
+                before = self.from
+                did = effects
+            more = try self.wait()
+            proof:
+                now = effects[len(did):]
+                assert effects == did + now
+                self.from.gaveMore(start, before, did, "", now, "")
+                self.from.from.overAfter(did, now)
+            found = look(self.from.buffered(), self.place, not more)
+            proof:
+                scanEnded(self.from.ahead, self.place)
+                if found is Found:
+                    scanCut(self.from.ahead, self.place, not more)
+            if not (found is Incomplete):
+                return Ok(found)
+
+    fn wait(mut self) -> Result[bool, Problem]:
+        ensure result is Ok or result.why is Failed and result.why.isPossible()
+        ensure self.most == old(self).most
+            and self.place == old(self).place
+            and self.passed == old(self).passed
+        ensure result is Err or self.from.hasGiven(old(self).from, effects, "")
+        ensure result is Err or self.from.ahead[:len(old(self).from.ahead)] == old(self).from.ahead
+        ensure result is Err or result.value or self.from.from.isOver(effects)
+        proof:
+            start = self.from
+            start.gaveNone()
+        spaces = afterSpaces(self.from.buffered(), 0)
+        mut at = tokenStart(self.from.buffered(), self.place)
+        first = 0 if at == spaces else spaces + 1
+        mut seen = self.from.len()
+        while true:
+            invariant self.most == old(self).most
+                and self.place == old(self).place
+                and self.passed == old(self).passed
+            invariant 0 <= at <= seen and seen == len(self.from.ahead) and 0 <= first <= seen
+            invariant self.from.hasGiven(old(self).from, effects, "")
+            invariant self.from.ahead[:len(old(self).from.ahead)] == old(self).from.ahead
+            if seen - (at if at < seen else first) > self.most:
+                return Err(Failed(errors.TooLong))
+            proof:
+                before = self.from
+                did = effects
+            match self.from.fill(seen + 1):
+                case Ok(came):
+                    proof:
+                        now = effects[len(did):]
+                        assert effects == did + now
+                        self.from.gaveMore(start, before, did, "", now, "")
+                        self.from.from.overAfter(did, now)
+                    if not came:
+                        return Ok(false)
+                case Err(why):
+                    return Err(Failed(why))
+            count = self.from.len()
+            if at == seen:
+                if afterSpaces(self.from.buffered(), at) < count:
+                    return Ok(true)
+                at = count
+            elif self.from.at(at) == '"':
+                if quoteAfter(self.from.buffered(), seen, at):
+                    return Ok(true)
+            elif betweenAfter(self.from.buffered(), seen):
+                return Ok(true)
+            seen = count
+
+    fn readNext(mut self) -> Result[Option[Token], Problem]:
+        ensure result is Ok or result.why.isPossible() and not (result.why is Misplaced)
+        ensure self.most == old(self).most and self.passed >= old(self).passed
+        ensure result is Err or result.value is Some or old(self).place == [] and self.place == []
+        ensure result is Err
+            or result.value is None
+            or isAllowed(old(self).place, result.value.value)
+                and self.place == after(old(self).place, result.value.value)
+        ensure scan(old(self).from.ahead, old(self).place, false) is Found
+            implies result is Err
+                or result.value == Some(scan(old(self).from.ahead, old(self).place, false).token)
+        return self.read()
 
     fn items(mut self) -> Result[json.Value, Problem]:
         require 0 < len(self.place) <= deepest and self.place[len(self.place) - 1] is Item
@@ -836,28 +387,418 @@ pub impl Decoder[R: io.Reader]:
                             assert false
                             return Err(Malformed(self.passed))
 
-    pub impl skip(mut self) -> Result[bool, Problem]:
-        below = len(self.place)
-        match try self.readNext():
-            case None:
-                return Ok(false)
-            case Some(t):
-                if t.isEnd():
-                    return Err(Malformed(self.passed - 1 if self.passed > 0 else 0))
-                if not (t is ArrayStart or t is ObjectStart):
-                    return Ok(true)
-        while true:
-            invariant self.most == old(self).most and self.passed >= old(self).passed
-            invariant below == len(old(self).place)
-            invariant len(self.place) > below and self.place[:below] == old(self).place
-            match try self.readNext():
-                case None:
-                    assert false
-                    return Err(Malformed(self.passed))
-                case Some(_):
+fn look(s: bytes, place: Place, ended: bool) -> Scan:
+    ensure scan(s, place, ended) is Found implies result == scan(s, place, ended)
+    ensure result is Found implies isAllowed(place, result.token) and 0 <= result.end <= len(s)
+    ensure result is Found implies result == scan(s, place, ended)
+    ensure result is End implies ended and place == [] and afterSpaces(s, 0) == len(s)
+    ensure ended implies not (result is Incomplete)
+    i = afterSpaces(s, 0)
+    if i >= len(s):
+        if not ended:
+            return Incomplete
+        if len(place) == 0:
+            return End
+        return Unexpected(i)
+    mut sp = 0
+    if len(place) > 0:
+        last = place[len(place) - 1]
+        match last:
+            case Item(begun):
+                if begun:
+                    sp = ','
+            case Name(begun):
+                if begun:
+                    sp = ','
+            case Member:
+                sp = ':'
+    here = sp != 0 and sp == s[i]
+    proof:
+        assert sp == sepByte(place)
+        sepByteIs(place)
+        if sp == 0:
+            assert separator(place) == ""
+            assert not here
+            assert separator(place) != [s[i]]
+            assert here == (separator(place) == [s[i]])
+        else:
+            assert separator(place) == [sp]
+            listEqOneRev([sp], s[i])
+            assert [sp][0] == sp
+            assert ([sp] == [s[i]]) == (sp == s[i])
+            assert here == (separator(place) == [s[i]])
+    j = afterSpaces(s, i + 1) if here else i
+    if j >= len(s):
+        if ended:
+            return Unexpected(j)
+        return Incomplete
+    if s[j] == '"':
+        n = len(s)
+        mut q = j + 1
+        while q < n:
+            invariant j + 1 <= q <= n
+            invariant n == len(s)
+            invariant all(
+                s[k] >= ' ' and s[k] < 256 and s[k] != '"' and s[k] != '\\' for k in range(j + 1, q)
+            )
+            invariant all(s[k] < 0x80 for k in range(j + 1, q))
+            decreases n - q
+            c = s[q]
+            if c == '"' or c == '\\' or c < ' ' or c >= 0x80:
+                break
+            proof:
+                assert s[q] >= ' ' and s[q] < 256 and s[q] != '"' and s[q] != '\\'
+            q += 1
+        isAscii = q >= n or s[q] < 0x80
+        while not isAscii and q < n:
+            invariant j + 1 <= q <= n
+            invariant n == len(s)
+            invariant all(
+                s[k] >= ' ' and s[k] < 256 and s[k] != '"' and s[k] != '\\' for k in range(j + 1, q)
+            )
+            invariant isAscii implies all(s[k] < 0x80 for k in range(j + 1, q))
+            decreases n - q
+            c = s[q]
+            if c == '"' or c == '\\' or c < ' ':
+                break
+            proof:
+                assert s[q] >= ' ' and s[q] < 256 and s[q] != '"' and s[q] != '\\'
+            q += 1
+        if q < len(s) and s[q] == '"':
+            match move textOf(s[j + 1:q], isAscii):
+                case Some(content):
+                    token = String(content)
+                    proof:
+                        c = s[j + 1:q]
+                        t = string.fromValid(c)
+                        assert token == String(t)
+                        assert all(
+                            c[k] >= ' ' and c[k] < 256 and c[k] != '"' and c[k] != '\\'
+                            for k in range(len(c))
+                        )
+                        textPlain(c)
+                        assert s[j] == '"' and s[q] == '"'
+                        assert s[j:q + 1] == "\"" + c + "\""
+                        assert json.written(json.String(t)) == json.quotes(c)
+                        closingSkips(s, j + 1, q - j - 1)
+                        assert closing(s, j + 1) == Some(q)
+                        assert tokenAt(s, j, ended) == plain(s, j, q + 1)
+                        assert json.written(json.String(t)) == s[j:q + 1]
+                        json.comesBack(json.String(t))
+                        assert json.parse(s[j:q + 1]) == Ok(json.String(t))
+                        assert plain(s, j, q + 1) == Found(String(t), q + 1)
+                        assert tokenAt(s, j, ended) == Found(String(t), q + 1)
+                        assert tokenAt(s, j, ended) == Found(token, q + 1)
+                        assert token.isEnd() == false
+                        sepByteIs(place)
+                        if sp == 0:
+                            assert separator(place) == ""
+                            assert separator(place) == "" or here != token.isEnd()
+                        else:
+                            assert separator(place) == [sp]
+                            assert (separator(place) == "" or here != token.isEnd()) == here
+                        assert (separator(place) == "" or here != token.isEnd())
+                            == (sp == 0 or here)
+                        fitsShapeIs(place, token)
+                    if fitsShape(place, token) and (sp == 0 or here):
+                        proof:
+                            assert isAllowed(place, token)
+                            assert scan(s, place, ended) == Found(token, q + 1)
+                        return Found(token, q + 1)
+                    proof:
+                        assert not (
+                            isAllowed(place, token)
+                                and (separator(place) == "" or here != token.isEnd())
+                        )
+                        assert not (scan(s, place, ended) is Found)
+                    return Unexpected(j)
+                case None: pass
+    if s[j] == '[':
+        proof:
+            assert tokenAt(s, j, ended) == Found(ArrayStart, j + 1)
+            fitsShapeIs(place, ArrayStart)
+        if fitsShape(place, ArrayStart) and (sp == 0 or here):
+            proof:
+                assert isAllowed(place, ArrayStart)
+                assert scan(s, place, ended) == Found(ArrayStart, j + 1)
+            return Found(ArrayStart, j + 1)
+        proof:
+            assert not (scan(s, place, ended) is Found)
+        return Unexpected(j)
+    if s[j] == ']':
+        proof:
+            assert tokenAt(s, j, ended) == Found(ArrayEnd, j + 1)
+            fitsShapeIs(place, ArrayEnd)
+        if fitsShape(place, ArrayEnd) and (sp == 0 or not here):
+            proof:
+                assert isAllowed(place, ArrayEnd)
+                assert scan(s, place, ended) == Found(ArrayEnd, j + 1)
+            return Found(ArrayEnd, j + 1)
+        proof:
+            assert not (scan(s, place, ended) is Found)
+        return Unexpected(j)
+    if s[j] == '{':
+        proof:
+            assert tokenAt(s, j, ended) == Found(ObjectStart, j + 1)
+            fitsShapeIs(place, ObjectStart)
+        if fitsShape(place, ObjectStart) and (sp == 0 or here):
+            proof:
+                assert isAllowed(place, ObjectStart)
+                assert scan(s, place, ended) == Found(ObjectStart, j + 1)
+            return Found(ObjectStart, j + 1)
+        proof:
+            assert not (scan(s, place, ended) is Found)
+        return Unexpected(j)
+    if s[j] == '}':
+        proof:
+            assert tokenAt(s, j, ended) == Found(ObjectEnd, j + 1)
+            fitsShapeIs(place, ObjectEnd)
+        if fitsShape(place, ObjectEnd) and (sp == 0 or not here):
+            proof:
+                assert isAllowed(place, ObjectEnd)
+                assert scan(s, place, ended) == Found(ObjectEnd, j + 1)
+            return Found(ObjectEnd, j + 1)
+        proof:
+            assert not (scan(s, place, ended) is Found)
+        return Unexpected(j)
+    if s[j] != '"':
+        proof:
+            assert s[j] != '[' and s[j] != ']' and s[j] != '{' and s[j] != '}'
+        e = wordEnd(s, j)
+        if e == j:
+            proof:
+                assert wordEnd(s, j) == j
+                assert tokenAt(s, j, ended) == Unexpected(j)
+            return Unexpected(j)
+        if e == len(s) and not ended:
+            proof:
+                assert tokenAt(s, j, ended) == Incomplete
+            return Incomplete
+        proof:
+            assert tokenAt(s, j, ended) == plain(s, j, e)
+        if s[j] == '-' or '0' <= s[j] and s[j] <= '9':
+            match move json.parse(s[j:e]):
+                case Ok(v):
+                    match move v:
+                        case json.Number(found):
+                            if found.bytes == s[j:e]:
+                                token = Number(found)
+                                proof:
+                                    c = s[j:e]
+                                    assert found.bytes == c
+                                    assert json.parse(s[j:e]) == Ok(json.Number(found))
+                                    assert json.parse(found) == Ok(json.Number(found))
+                                    assert isNumber(found)
+                                    assert plain(s, j, e) == Found(Number(found), e)
+                                    assert tokenAt(s, j, ended) == Found(Number(found), e)
+                                    assert token.isEnd() == false
+                                    sepByteIs(place)
+                                    if sp == 0:
+                                        assert separator(place) == ""
+                                    else:
+                                        assert separator(place) == [sp]
+                                    assert (separator(place) == "" or here != token.isEnd())
+                                        == (sp == 0 or here)
+                                    fitsShapeIs(place, token)
+                                    assert isAllowed(place, token) == fitsShape(place, token)
+                                if fitsShape(place, token) and (sp == 0 or here):
+                                    proof:
+                                        assert isAllowed(place, token)
+                                        assert scan(s, place, ended) == Found(token, e)
+                                    return Found(token, e)
+                                proof:
+                                    assert not (
+                                        isAllowed(place, token)
+                                            and (separator(place) == "" or here != token.isEnd())
+                                    )
+                                    assert not (scan(s, place, ended) is Found)
+                                return Unexpected(j)
+                        case _:
+                            pass
+                case _:
                     pass
-            if len(self.place) == below:
-                return Ok(true)
+        if e - j == 4 and s[j] == 't' and s[j + 1] == 'r' and s[j + 2] == 'u' and s[j + 3] == 'e':
+            proof:
+                assert e == j + 4
+                sliceTrue(s, j)
+                assert s[j:e] == "true"
+                readTrue()
+                assert json.parse(s[j:e]) == json.parse("true")
+                assert json.parse(s[j:e]) == Ok(json.Bool(true))
+                assert plain(s, j, e) == Found(Bool(true), e)
+                assert tokenAt(s, j, ended) == Found(Bool(true), e)
+                fitsShapeIs(place, Bool(true))
+            if fitsShape(place, Bool(true)) and (sp == 0 or here):
+                proof:
+                    assert isAllowed(place, Bool(true))
+                    assert scan(s, place, ended) == Found(Bool(true), e)
+                return Found(Bool(true), e)
+            proof:
+                assert not (scan(s, place, ended) is Found)
+            return Unexpected(j)
+        if e - j == 5
+                and s[j] == 'f'
+                and s[j + 1] == 'a'
+                and s[j + 2] == 'l'
+                and s[j + 3] == 's'
+                and s[j + 4] == 'e':
+            proof:
+                assert e == j + 5
+                sliceFalse(s, j)
+                assert s[j:e] == "false"
+                readFalse()
+                assert json.parse(s[j:e]) == json.parse("false")
+                assert json.parse(s[j:e]) == Ok(json.Bool(false))
+                assert plain(s, j, e) == Found(Bool(false), e)
+                assert tokenAt(s, j, ended) == Found(Bool(false), e)
+                fitsShapeIs(place, Bool(false))
+            if fitsShape(place, Bool(false)) and (sp == 0 or here):
+                proof:
+                    assert isAllowed(place, Bool(false))
+                    assert scan(s, place, ended) == Found(Bool(false), e)
+                return Found(Bool(false), e)
+            proof:
+                assert not (scan(s, place, ended) is Found)
+            return Unexpected(j)
+        if e - j == 4 and s[j] == 'n' and s[j + 1] == 'u' and s[j + 2] == 'l' and s[j + 3] == 'l':
+            proof:
+                assert e == j + 4
+                sliceNull(s, j)
+                assert s[j:e] == "null"
+                readNull()
+                assert json.parse(s[j:e]) == json.parse("null")
+                assert json.parse(s[j:e]) == Ok(json.Null)
+                assert plain(s, j, e) == Found(Null, e)
+                assert tokenAt(s, j, ended) == Found(Null, e)
+                fitsShapeIs(place, Null)
+            if fitsShape(place, Null) and (sp == 0 or here):
+                proof:
+                    assert isAllowed(place, Null)
+                    assert scan(s, place, ended) == Found(Null, e)
+                return Found(Null, e)
+            proof:
+                assert not (scan(s, place, ended) is Found)
+            return Unexpected(j)
+    match move lookAt(s, j, ended):
+        case Found(token, end):
+            assert tokenAt(s, j, ended) == Found(token, end)
+            assert here == (separator(place) == [s[i]])
+            apart = separator(place)
+            if isAllowed(place, token) and (apart == "" or here != token.isEnd()):
+                return Found(token, end)
+            return Unexpected(j)
+        case End:
+            return Incomplete
+        case Incomplete:
+            return Incomplete
+        case Unexpected(at):
+            return Unexpected(at)
+
+fn sepByte(place: Place) -> int:
+    if len(place) == 0:
+        return 0
+    match place[len(place) - 1]:
+        case Item(begun):
+            return ',' if begun else 0
+        case Name(begun):
+            return ',' if begun else 0
+        case Member:
+            return ':'
+
+lemma sepByteIs(place: Place):
+    ensure separator(place) == ("" if sepByte(place) == 0 else [sepByte(place)])
+    pass
+
+# The bytes as a string. Those that are known to be ASCII are not looked at again.
+fn textOf(s: bytes, isAscii: bool) -> Option[string]:
+    require isAscii implies all(0 <= c < 0x80 for c in s)
+    ensure result == string.from(s)
+    if isAscii:
+        proof:
+            string.asciiIsText(s)
+        return Some(string.fromValid(s.clone()))
+    return string.from(s.clone())
+
+lemma fitsShapeIs(place: Place, t: Token):
+    ensure isAllowed(place, t) == ((t is Number implies isNumber(t.digits)) and fitsShape(place, t))
+    pass
+
+fn fitsShape(place: Place, t: Token) -> bool:
+    if (t is ArrayStart or t is ObjectStart) and len(place) >= deepest:
+        return false
+    if len(place) == 0:
+        return not (t is ArrayEnd or t is ObjectEnd)
+    match place[len(place) - 1]:
+        case Item(_):
+            return not (t is ObjectEnd)
+        case Name(_):
+            return t is String or t is ObjectEnd
+        case Member:
+            return not (t is ArrayEnd or t is ObjectEnd)
+
+fn lookAt(s: bytes, i: int, ended: bool) -> Scan:
+    require 0 <= i < len(s)
+    ensure tokenAt(s, i, ended) is Found implies result == tokenAt(s, i, ended)
+    ensure result is Found implies result == tokenAt(s, i, ended) and 0 <= result.end <= len(s)
+    ensure not (result is End) and (ended implies not (result is Incomplete))
+    if s[i] == '[':
+        return Found(ArrayStart, i + 1)
+    if s[i] == ']':
+        return Found(ArrayEnd, i + 1)
+    if s[i] == '{':
+        return Found(ObjectStart, i + 1)
+    if s[i] == '}':
+        return Found(ObjectEnd, i + 1)
+    if s[i] == '"':
+        match closing(s, i + 1):
+            case Some(e):
+                assert tokenAt(s, i, ended) == plain(s, i, e + 1)
+                return plainly(s, i, e + 1)
+            case None:
+                if ended:
+                    return Unexpected(len(s))
+                return Incomplete
+    e = wordEnd(s, i)
+    if e == i:
+        return Unexpected(i)
+    if e == len(s) and not ended:
+        return Incomplete
+    assert tokenAt(s, i, ended) == plain(s, i, e)
+    return plainly(s, i, e)
+
+fn plainly(s: bytes, i: int, end: int) -> Scan:
+    require 0 <= i <= end <= len(s)
+    ensure plain(s, i, end) is Found implies result == plain(s, i, end)
+    ensure result is Found and result.end == end or result is Unexpected
+    ensure result is Found implies result == plain(s, i, end)
+    match move json.parse(s[i:end]):
+        case Ok(v):
+            match move v:
+                case Null:
+                    return Found(Null, end)
+                case Bool(value):
+                    return Found(Bool(value), end)
+                case Number(digits):
+                    return Found(Number(digits), end)
+                case String(value):
+                    return Found(String(value), end)
+                case _:
+                    return Unexpected(i)
+        case Err(why):
+            at = why.at if 0 <= why.at <= end - i else 0
+            return Unexpected(i + at)
+
+fn isAt(s: bytes, place: Place, found: Scan) -> bool:
+    return found is Found
+        and tokenStart(s, place) < found.end <= len(s)
+        and isAllowed(place, found.token)
+        and scan(s[:found.end], place, true) == found
+
+fn later(passed: int, count: int) -> int:
+    require 0 <= passed and 0 <= count
+    ensure result
+        == (passed + count if passed + count <= 0x7fffffffffffffff else 0x7fffffffffffffff)
+    return passed + count if count <= 9223372036854775807 - passed else 9223372036854775807
 
 # What comes after a text of spaces only decides where its spaces end.
 lemma spacesGoOn(s: bytes, t: bytes, i: int):
@@ -866,7 +807,118 @@ lemma spacesGoOn(s: bytes, t: bytes, i: int):
     decreases len(s) - i
     pass
 
-impl Token:
-    pub impl hasText(self) -> bool
+fn quoteAfter(s: bytes, from: int, start: int) -> bool:
+    require 0 <= start < from <= len(s)
+    mut i = from
+    while i < len(s):
+        invariant from <= i <= len(s)
+        decreases len(s) - i
+        if s[i] == '"':
+            mut k = i - 1
+            while k > start and s[k] == '\\':
+                invariant start <= k < i
+                decreases k
+                k -= 1
+            if (i - 1 - k) % 2 == 0:
+                return true
+        i += 1
+    return false
 
-    pub impl isEnd(self) -> bool
+fn betweenAfter(s: bytes, from: int) -> bool:
+    require 0 <= from <= len(s)
+    mut i = from
+    while i < len(s):
+        invariant from <= i <= len(s)
+        decreases len(s) - i
+        if isDelimiter(s[i]):
+            return true
+        i += 1
+    return false
+
+impl isSpace(c: int) -> bool:
+    return c == ' ' or c == '\t' or c == '\n' or c == '\r'
+
+# Running forms of what spec.sa says of the start of a text.
+
+impl afterSpaces(s: bytes, i: int) -> int:
+    ensure i <= result and (i < 0 or i > len(s) or result <= len(s))
+    if i < 0 or i >= len(s):
+        return i
+    if s[i] != ' ' and s[i] != '\t' and s[i] != '\n' and s[i] != '\r':
+        proof:
+            assert not isSpace(s[i])
+            assert afterSpaces(s, i) == i
+        return i
+    mut j = i
+    while j < len(s) and isSpace(s[j]):
+        invariant i <= j <= len(s)
+        invariant afterSpaces(s, j) == afterSpaces(s, i)
+        decreases len(s) - j
+        j += 1
+    return j
+
+pub impl isDelimiter(c: int) -> bool:
+    return c == ' '
+        or c == '\t'
+        or c == '\n'
+        or c == '\r'
+        or c == ','
+        or c == ':'
+        or c == '"'
+        or c == '['
+        or c == ']'
+        or c == '{'
+        or c == '}'
+
+impl wordEnd(s: bytes, i: int) -> int:
+    ensure i <= result and (i < 0 or i > len(s) or result <= len(s))
+    if i < 0 or i >= len(s):
+        return i
+    mut j = i
+    while j < len(s):
+        invariant i <= j <= len(s)
+        invariant wordEnd(s, j) == wordEnd(s, i)
+        decreases len(s) - j
+        c = s[j]
+        if c == ' '
+                or c == '\t'
+                or c == '\n'
+                or c == '\r'
+                or c == ','
+                or c == ':'
+                or c == '"'
+                or c == '['
+                or c == ']'
+                or c == '{'
+                or c == '}':
+            break
+        proof:
+            assert not isDelimiter(s[j])
+        j += 1
+    return j
+
+impl closing(s: bytes, i: int) -> Option[int]:
+    ensure result is None or i <= result.value < len(s)
+    if i < 0 or i >= len(s):
+        return None
+    mut j = i
+    while j < len(s) and s[j] != '"':
+        invariant i <= j <= len(s) + 1
+        invariant closing(s, j) == closing(s, i)
+        decreases len(s) + 1 - j
+        j += 2 if s[j] == '\\' else 1
+    if j < len(s):
+        return Some(j)
+    return None
+
+impl tokenStart(s: bytes, place: Place) -> int:
+    i = afterSpaces(s, 0)
+    if i < len(s) and isApart(place, s[i]):
+        return afterSpaces(s, i + 1)
+    return i
+
+# Whether c is the separator that comes at a place.
+fn isApart(place: Place, c: int) -> bool:
+    ensure result == (separator(place) == [c])
+    apart = separator(place)
+    return len(apart) == 1 and apart[0] == c

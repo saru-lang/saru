@@ -1,6 +1,43 @@
 use std::encoding::binary
 use std::internal::suites
 
+impl Config:
+    pub impl isValid(self) -> bool:
+        if len(self.identities) == 0:
+            return false
+        for i, identitie in self.identities:
+            invariant 0 <= i <= len(self.identities)
+            invariant all(id.isValid() for id in self.identities[:i])
+            if not identitie.isValid():
+                return false
+        if not areNames(self.protocols):
+            return false
+        for i, key in self.keys:
+            invariant 0 <= i <= len(self.keys)
+            invariant all(len(k) == 32 for k in self.keys[:i])
+            if len(key) != 32:
+                return false
+        return true
+
+    pub impl meet(
+        self,
+        before: Option[Retry],
+        s: bytes,
+        chance: bytes,
+        secret: bytes,
+        salt: bytes,
+        now: time.Time
+    ) -> Meeting:
+        proof:
+            firstShape(s, 0, "")
+        match firstOf(s, 0, ""):
+            case Part:
+                return More
+            case Other(alert):
+                return turnedAway(alert)
+            case Whole(message, end):
+                return replyTo(self, before, message, s[end:], chance, secret, salt, now)
+
 pub impl zeros(n: int) -> bytes:
     mut out: bytes = []
     out.reserve(n)
@@ -31,6 +68,14 @@ impl side(s: suites.Suite, secret: bytes) -> Side:
         derivedShape(s, secret, "key", "", suites.keyWidth(s))
     return Side(secret.clone(), suites.key(s, key), derived(s, secret, "iv", "", 12), 0, false)
 
+# What is known of lengths
+
+lemma derivedShape(s: suites.Suite, secret: bytes, name: bytes, context: bytes, length: int):
+    require 0 <= length <= 8160 and len(name) <= 249 and len(context) <= 255
+    ensure len(derived(s, secret, name, context, length)) == length
+    ensure all(0 <= b < 256 for b in derived(s, secret, name, context, length))
+    suites.shape(s, secret, label(name, context, length), length)
+
 impl secretFor(s: suites.Suite, secret: bytes, name: bytes, seen: bytes) -> bytes:
     proof:
         suites.shape(s, "", seen, 0)
@@ -42,22 +87,43 @@ impl nextSecret(s: suites.Suite, secret: bytes, mixedIn: bytes) -> bytes:
 impl firstSecret(s: suites.Suite) -> bytes:
     return suites.extracted(s, "", zeros(suites.width(s)))
 
+impl knownSecret(s: suites.Suite, secret: bytes) -> bytes:
+    return suites.extracted(s, "", secret)
+
+impl ticketSecret(s: suites.Suite, master: bytes, seen: bytes) -> bytes:
+    return secretFor(s, master, "res master", seen)
+
 impl finish(s: suites.Suite, secret: bytes, seen: bytes) -> bytes:
     mut out: bytes = [20, 0, 0, suites.width(s)]
-    out.append(suites.code(s, derived(s, secret, "finished", "", suites.width(s)), suites.hashed(s, seen)))
+    out.append(
+        suites.code(s, derived(s, secret, "finished", "", suites.width(s)), suites.hashed(s, seen))
+    )
     return out
+
+impl used(s: Side) -> Side:
+    out = Side(s.secret.clone(), s.key.clone(), s.nonce.clone(), s.count + 1, s.isClosed)
+    assert out == s.with(count = s.count + 1)
+    return out
+
+pub impl areNames(protocols: List[bytes]) -> bool:
+    if len(protocols) > 20:
+        return false
+    for i, protocol in protocols:
+        invariant 0 <= i <= len(protocols)
+        invariant all(1 <= len(p) <= 255 for p in protocols[:i])
+        if not (1 <= len(protocol) <= 255):
+            return false
+    return true
+
+impl nobody() -> Side:
+    return Side(zeros(32), suites.key(suites.ChaCha, zeros(32)), zeros(12), 0, false)
 
 impl renewed(s: Side) -> Side:
     by = s.key.which()
     return side(by, derived(by, s.secret, "traffic upd", "", suites.width(by)))
 
-# What is known of lengths
-
-lemma derivedShape(s: suites.Suite, secret: bytes, name: bytes, context: bytes, length: int):
-    require 0 <= length <= 8160 and len(name) <= 249 and len(context) <= 255
-    ensure len(derived(s, secret, name, context, length)) == length
-    ensure all(0 <= b < 256 for b in derived(s, secret, name, context, length))
-    suites.shape(s, secret, label(name, context, length), length)
+pub impl newConfig(identities: List[Identity], protocols: List[bytes]) -> Config:
+    return Config(identities.clone(), protocols.clone(), Anyone, [])
 
 lemma secretShape(s: suites.Suite, secret: bytes, name: bytes, seen: bytes):
     require len(name) <= 249
@@ -73,75 +139,21 @@ lemma finishShape(s: suites.Suite, secret: bytes, seen: bytes):
     ensure len(finish(s, secret, seen)) == 4 + suites.width(s)
     suites.shape(s, derived(s, secret, "finished", "", suites.width(s)), suites.hashed(s, seen), 0)
 
+lemma renewedShape(s: Side):
+    require isSide(s)
+    ensure isSide(renewed(s)) and renewed(s).key.suite == s.key.suite
+    derivedShape(s.key.suite, s.secret, "traffic upd", "", suites.width(s.key.suite))
+    sideShape(
+        s.key.suite, derived(s.key.suite, s.secret, "traffic upd", "", suites.width(s.key.suite))
+    )
+
 lemma sideShape(s: suites.Suite, secret: bytes):
     require len(secret) == suites.width(s)
     ensure isSide(side(s, secret)) and side(s, secret).key.suite == s and side(s, secret).count == 0
     derivedShape(s, secret, "key", "", suites.keyWidth(s))
     derivedShape(s, secret, "iv", "", 12)
 
-lemma renewedShape(s: Side):
-    require isSide(s)
-    ensure isSide(renewed(s)) and renewed(s).key.suite == s.key.suite
-    derivedShape(s.key.suite, s.secret, "traffic upd", "", suites.width(s.key.suite))
-    sideShape(s.key.suite, derived(s.key.suite, s.secret, "traffic upd", "", suites.width(s.key.suite)))
-
 # The keys that nobody knows yet.
 fn nothingYet() -> Side:
     ensure result == nobody()
     return Side(zeros(32), suites.key(suites.ChaCha, zeros(32)), zeros(12), 0, false)
-
-impl knownSecret(s: suites.Suite, secret: bytes) -> bytes:
-    return suites.extracted(s, "", secret)
-
-impl ticketSecret(s: suites.Suite, master: bytes, seen: bytes) -> bytes:
-    return secretFor(s, master, "res master", seen)
-
-impl nobody() -> Side:
-    return Side(zeros(32), suites.key(suites.ChaCha, zeros(32)), zeros(12), 0, false)
-
-impl used(s: Side) -> Side:
-    out = Side(s.secret.clone(), s.key.clone(), s.nonce.clone(), s.count + 1, s.isClosed)
-    assert out == s.with(count = s.count + 1)
-    return out
-
-pub impl newConfig(identities: List[Identity], protocols: List[bytes]) -> Config:
-    return Config(identities.clone(), protocols.clone(), Anyone, [])
-
-pub impl areNames(protocols: List[bytes]) -> bool:
-    if len(protocols) > 20:
-        return false
-    for i, protocol in protocols:
-        invariant 0 <= i <= len(protocols)
-        invariant all(1 <= len(p) <= 255 for p in protocols[:i])
-        if not (1 <= len(protocol) <= 255):
-            return false
-    return true
-
-impl Config:
-    pub impl isValid(self) -> bool:
-        if len(self.identities) == 0:
-            return false
-        for i, identitie in self.identities:
-            invariant 0 <= i <= len(self.identities)
-            invariant all(id.isValid() for id in self.identities[:i])
-            if not identitie.isValid():
-                return false
-        if not areNames(self.protocols):
-            return false
-        for i, key in self.keys:
-            invariant 0 <= i <= len(self.keys)
-            invariant all(len(k) == 32 for k in self.keys[:i])
-            if len(key) != 32:
-                return false
-        return true
-
-    pub impl meet(self, before: Option[Retry], s: bytes, chance: bytes, secret: bytes, salt: bytes, now: time.Time) -> Meeting:
-        proof:
-            firstShape(s, 0, "")
-        match firstOf(s, 0, ""):
-            case Part:
-                return More
-            case Other(alert):
-                return turnedAway(alert)
-            case Whole(message, end):
-                return replyTo(self, before, message, s[end:], chance, secret, salt, now)

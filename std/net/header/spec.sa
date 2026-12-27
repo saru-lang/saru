@@ -8,6 +8,8 @@ pub type Head(headers: List[Header], next: int)
 pub type Problem = Truncated  # the input ends too early
     | Malformed  # it is something else
 
+pub type Line(text: bytes, next: int)
+
 # Where c is first, looking from i on, or len(s).
 fn find(s: bytes, c: int, i: int) -> at: int:
     decreases len(s) - i
@@ -15,8 +17,6 @@ fn find(s: bytes, c: int, i: int) -> at: int:
     if i < 0 or i >= len(s):
         return len(s)
     return i if s[i] == c else find(s, c, i + 1)
-
-pub type Line(text: bytes, next: int)
 
 fn decodeLine(s: bytes, at: int) -> l: Option[Line]:
     ensure l is None or at < l.value.next <= len(s) and len(l.value.text) < l.value.next - at
@@ -36,9 +36,6 @@ pub law lineWithin(before: bytes, s: bytes, at: int):
         implies decodeLine(before + s, len(before) + at)
             == Some(Line(decodeLine(s, at).value.text, len(before) + decodeLine(s, at).value.next))
 
-fn isBlank(c: int) -> bool:
-    return c == ' ' or c == '\t'
-
 fn trimmed(s: bytes) -> bytes:
     return s.trim(" \t")
 
@@ -52,6 +49,9 @@ fn value(s: bytes, at: int) -> v: Option[Line]:
         return Some(Line(trimmed(first.text), first.next))
     rest = try value(s, first.next)
     return Some(Line(trimmed(trimmed(first.text) + " " + rest.text), rest.next))
+
+fn isBlank(c: int) -> bool:
+    return c == ' ' or c == '\t'
 
 # Whether s can be the name of a header.
 fn isName(s: bytes) -> bool:
@@ -93,14 +93,12 @@ fn decode(s: bytes, at: int) -> r: Result[Head, Problem]:
     if v is None:
         return Err(Truncated)
     rest = try decode(s, v.value.next)
-    return Ok(Head([Header(string.fromValid(first.value.text[:end]), v.value.text)] + rest.headers, rest.next))
-
-# The first n headers, each on a line.
-fn lines(hs: List[Header], n: int) -> bytes:
-    decreases n
-    if n <= 0:
-        return ""
-    return lines(hs, n - 1) + hs[n - 1].name.bytes + ": " + hs[n - 1].value + "\r\n"
+    return Ok(
+        Head(
+            [Header(string.fromValid(first.value.text[:end]), v.value.text)] + rest.headers,
+            rest.next
+        )
+    )
 
 fn encode(hs: List[Header]) -> bytes:
     require areSafe(hs)
@@ -110,6 +108,19 @@ pub law comesBack(hs: List[Header], rest: bytes):
     require areValid(hs)
     ensure decode(encode(hs) + rest, 0) == Ok(Head(hs, len(encode(hs))))
 
+# A head that stands anywhere comes back as well.
+pub law comesBackWithin(before: bytes, hs: List[Header], rest: bytes):
+    require areValid(hs)
+    ensure decode(before + encode(hs) + rest, len(before))
+        == Ok(Head(hs, len(before) + len(encode(hs))))
+
+# The first n headers, each on a line.
+fn lines(hs: List[Header], n: int) -> bytes:
+    decreases n
+    if n <= 0:
+        return ""
+    return lines(hs, n - 1) + hs[n - 1].name.bytes + ": " + hs[n - 1].value + "\r\n"
+
 # The values that headers give for a name, whose letters may be large or small.
 fn getAll(hs: List[Header], name: bytes) -> List[bytes]:
     return [h.value for h in hs if h.name.bytes.isSameIgnoringAsciiCase(name)]
@@ -117,8 +128,3 @@ fn getAll(hs: List[Header], name: bytes) -> List[bytes]:
 # The first of them.
 fn get(hs: List[Header], name: bytes) -> Option[bytes]:
     return Some(getAll(hs, name)[0]) if len(getAll(hs, name)) > 0 else None
-
-# A head that stands anywhere comes back as well.
-pub law comesBackWithin(before: bytes, hs: List[Header], rest: bytes):
-    require areValid(hs)
-    ensure decode(before + encode(hs) + rest, len(before)) == Ok(Head(hs, len(before) + len(encode(hs))))

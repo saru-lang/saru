@@ -1,6 +1,11 @@
 use std::math::big
 use std::math::bits
 
+type Exact(digits: big.Int, power: int)
+
+proof textComesBack(x: f64):
+    assert isReadAs(x.text(), x)
+
 pub impl text(x: f64) -> string:
     mut out: bytes = []
     out.reserve(24)
@@ -46,10 +51,38 @@ pub impl appendTo(mut out: bytes, x: f64):
         signIsRead(sign, body)
         decimalComesBack(sign + body, x)
 
+lemma infinityComesBack(sign: bytes, x: f64):
+    require not f64.isNan(x) and f64.bits(x) % negative == infinite
+    require sign == ("-" if f64.bits(x) >= negative else "")
+    ensure isReadAs(sign + "Inf", x)
+    s = sign + "Inf"
+    assert withoutSign(s) == "Inf"
+    assert namesInfinity("Inf")
+    size = infinite + (negative if s[0] == '-' else 0)
+    assert parse(s) == Ok(f64.ofBits(size))
+    assert f64.bits(f64.ofBits(size)) == size
+
+lemma zeroIsRead(sign: bytes):
+    require sign == "" or sign == "-"
+    ensure isDecimal(sign + "0") and withoutSign(sign + "0") == "0"
+    ensure nearestTo(decimalOf("0")) == 0
+    nothingIsNear(0)
+
+lemma decimalComesBack(s: bytes, x: f64):
+    require not f64.isNan(x) and isDecimal(s)
+    require nearestTo(decimalOf(withoutSign(s))) == f64.bits(x) % negative
+    require f64.bits(x) % negative != infinite and (s[0] == '-') == (f64.bits(x) >= negative)
+    ensure isReadAs(s, x)
+    size = nearestTo(decimalOf(withoutSign(s)))
+    sign = negative if s[0] == '-' else 0
+    assert parse(s) == Ok(f64.ofBits(size + sign))
+    assert f64.bits(f64.ofBits(size + sign)) == size + sign
+
 fn writeSize(mut out: bytes, size: u64):
     require 0 < size < infinite
     ensure len(out) >= len(old(out)) and out[:len(old(out))] == old(out)
-    ensure isDecimal(out[len(old(out)):]) and withoutSign(out[len(old(out)):]) == out[len(old(out)):]
+    ensure isDecimal(out[len(old(out)):])
+        and withoutSign(out[len(old(out)):]) == out[len(old(out)):]
     ensure nearestTo(decimalOf(out[len(old(out)):])) == size
     start = len(out)
     short = shortest(size)
@@ -77,29 +110,6 @@ fn writeSize(mut out: bytes, size: u64):
     proof:
         assert out[start:] == layout(long.bytes, exact.power)
 
-type Exact(digits: big.Int, power: int)
-
-fn exactly(size: u64) -> Exact:
-    require 0 < size < infinite
-    ensure 0 <= result.digits and -1100 <= result.power <= 0
-    ensure nearestTo(Decimal(result.digits, result.power)) == size
-    unit = 0x10000000000000
-    whole: int = size % unit + (unit if size >= unit else 0)
-    power: int = size // unit if size >= unit else 1
-    shift = power - 1075
-    proof:
-        assert whole == big.wholeOf(size) and shift == big.shiftOf(size)
-        big.floatIsNearest(size)
-    mut digits = big.Int.from(whole)
-    if shift >= 0:
-        digits.shiftLeft(shift)
-        return Exact(digits, 0)
-    fives = big.power(big.Int.from(5), -shift)
-    proof:
-        tensAreFives(-shift)
-        big.nearestIsOfQuotient(whole, 1 << -shift, fives)
-    return Exact(digits * fives, shift)
-
 fn shortest(size: u64) -> Short:
     require 0 < size < infinite
     ensure -400 <= result.p <= 400
@@ -115,22 +125,228 @@ fn shortest(size: u64) -> Short:
     trimmed = trimDecimal(found.d, found.p)
     return Short(trimmed.d, trimmed.p)
 
-fn layout(digits: bytes, power: int) -> bytes:
-    point = len(digits) + power
-    if point < -5 or point > 21:
-        return digits[:1] + ("." + digits[1:] if len(digits) > 1 else "") + powerText(point - 1)
-    if point <= 0:
-        return "0." + zeros(-point) + digits
-    if power >= 0:
-        return digits + zeros(power)
-    return digits[:point] + "." + digits[point:]
+lemma digitsAreNumber(n: int):
+    require 0 <= n
+    ensure all(bytes.isDigit(c) for c in n.digits()) and len(n.digits()) > 0
+    ensure int.numberFirst(n.digits(), len(n.digits())) == n
+    decreases n
+    if n >= 10:
+        head = (n // 10).digits()
+        digitsAreNumber(n // 10)
+        samePrefixes(head, ['0' + n % 10], len(head))
 
-fn zeros(n: int) -> bytes:
-    return ['0' for i in range(n)]
+lemma samePrefixes(head: bytes, rest: bytes, n: int):
+    require 0 <= n <= len(head)
+    ensure int.numberFirst(head + rest, n) == int.numberFirst(head, n)
+    decreases n
+    if n > 0:
+        samePrefixes(head, rest, n - 1)
+
+lemma layoutIsRead(digits: bytes, power: int):
+    require len(digits) > 0 and all(bytes.isDigit(c) for c in digits)
+    ensure isDecimal(layout(digits, power))
+        and withoutSign(layout(digits, power)) == layout(digits, power)
+    ensure nearestTo(decimalOf(layout(digits, power)))
+        == nearestTo(Decimal(int.numberFirst(digits, len(digits)), power))
+    point = len(digits) + power
+    digitsAreBounded(digits, len(digits))
+    if point < -5 or point > 21:
+        powerIsRead(point - 1)
+        exponent = powerText(point - 1)
+        assert exponent != "" and powerOf(exponent[1:]) == point - 1
+        if len(digits) > 1:
+            assert digits[:1] + digits[1:] == digits
+            pointIsRead(digits[:1], digits[1:], powerText(point - 1))
+            assert layout(digits, power) == digits[:1] + "." + digits[1:] + powerText(point - 1)
+            assert decimalOf(layout(digits, power))
+                == Decimal(int.numberFirst(digits, len(digits)), power)
+        else:
+            assert digits[:1] == digits
+            wholeIsRead(digits, powerText(point - 1))
+            assert layout(digits, power) == digits + powerText(point - 1)
+            assert decimalOf(layout(digits, power))
+                == Decimal(int.numberFirst(digits, len(digits)), power)
+    elif point <= 0:
+        zerosCountNothing(digits, -point + 1)
+        assert "0" + (zeros(-point) + digits) == zeros(-point + 1) + digits
+        pointIsRead("0", zeros(-point) + digits, "")
+        assert layout(digits, power) == "0" + "." + (zeros(-point) + digits) + ""
+        assert decimalOf(layout(digits, power))
+            == Decimal(int.numberFirst(digits, len(digits)), power)
+    elif power >= 0:
+        zerosMultiply(digits, power)
+        wholeIsRead(digits + zeros(power), "")
+        assert layout(digits, power) == digits + zeros(power) + ""
+        n = int.numberFirst(digits, len(digits)) * big.raised(10, power)
+        assert decimalOf(layout(digits, power)) == Decimal(n, 0)
+        assert nearestTo(Decimal(n, 0)) == big.nearestBits(n * big.raised(10, 0), 1)
+        assert big.raised(10, 0) == 1
+    else:
+        assert digits[:point] + digits[point:] == digits
+        pointIsRead(digits[:point], digits[point:], "")
+        assert layout(digits, power) == digits[:point] + "." + digits[point:] + ""
+        assert decimalOf(layout(digits, power))
+            == Decimal(int.numberFirst(digits, len(digits)), power)
+
+lemma powerIsRead(power: int):
+    ensure powerText(power)[0] == 'e' and isExponent(powerText(power)[1:])
+    ensure powerOf(powerText(power)[1:]) == power
+    size = -power if power < 0 else power
+    digitsAreNumber(size)
+    sign: bytes = "-" if power < 0 else "+"
+    if size < 10:
+        filled = "0" + size.digits()
+        assert filled == ['0', '0' + size]
+        assert int.numberFirst(filled, 2) == size
+        assert powerText(power)[1:] == sign + filled
+        signedIsRead(sign, filled)
+    else:
+        assert powerText(power)[1:] == sign + size.digits()
+        signedIsRead(sign, size.digits())
+
+lemma signedIsRead(sign: bytes, digits: bytes):
+    require sign == "-" or sign == "+"
+    require len(digits) > 0 and all(bytes.isDigit(c) for c in digits)
+    ensure isExponent(sign + digits)
+    ensure powerOf(sign + digits)
+        == (
+            -int.numberFirst(digits, len(digits))
+                if sign == "-"
+                else int.numberFirst(digits, len(digits))
+        )
+    s = sign + digits
+    joined(sign, digits)
+    assert len(sign) == 1 and s[0] == sign[0] and s[1:] == digits
+    assert withoutSign(s) == digits
+    digitsEndAll(digits, 0)
+
+lemma joined(a: bytes, b: bytes):
+    ensure (a + b)[:len(a)] == a and (a + b)[len(a):] == b
+    ensure len(b) > 0 implies (a + b)[len(a)] == b[0] and (a + b)[len(a) + 1:] == b[1:]
+    if len(b) > 0:
+        assert all((a + b)[len(a) + 1:][k] == b[1:][k] for k in range(len(b) - 1))
 
 fn powerText(power: int) -> bytes:
     size = -power if power < 0 else power
     return "e" + ("-" if power < 0 else "+") + ("0" if size < 10 else "") + size.digits()
+
+lemma pointIsRead(whole: bytes, places: bytes, end: bytes):
+    require len(whole) > 0 and len(places) > 0
+    require all(bytes.isDigit(c) for c in whole) and all(bytes.isDigit(c) for c in places)
+    require end == "" or end[0] == 'e' and isExponent(end[1:])
+    ensure isDecimal(whole + "." + places + end)
+    ensure withoutSign(whole + "." + places + end) == whole + "." + places + end
+    ensure decimalOf(whole + "." + places + end)
+        == Decimal(
+            int.numberFirst(whole + places, len(whole + places)),
+            (powerOf(end[1:]) if end != "" else 0) - len(places)
+        )
+    rest = places + end
+    s = whole + ("." + rest)
+    assert s == whole + "." + places + end
+    joined(whole, "." + rest)
+    joined(places, end)
+    n = len(whole)
+    part = n + 1 + len(places)
+    assert s[n] == '.' and s[n + 1:] == rest
+    assert s[n + 1:part] == rest[:len(places)]
+    if end != "":
+        assert s[part] == s[n + 1:][len(places)]
+        restOfRest(s, n + 1, len(places) + 1)
+    partsAreRead(s, whole, places, part)
+
+lemma restOfRest(s: bytes, first: int, more: int):
+    require 0 <= first and 0 <= more and first + more <= len(s)
+    ensure s[first:][more:] == s[first + more:]
+    pass
+
+lemma partsAreRead(s: bytes, whole: bytes, places: bytes, part: int):
+    require len(whole) > 0
+        and part == len(whole) + 1 + len(places)
+        and len(places) > 0
+        and part <= len(s)
+    require all(bytes.isDigit(c) for c in whole) and all(bytes.isDigit(c) for c in places)
+    require s[:len(whole)] == whole and s[len(whole)] == '.' and s[len(whole) + 1:part] == places
+    require part == len(s) or s[part] == 'e' and isExponent(s[part + 1:])
+    ensure isDecimal(s) and withoutSign(s) == s
+    ensure decimalOf(s)
+        == Decimal(
+            int.numberFirst(whole + places, len(whole + places)),
+            (powerOf(s[part + 1:]) if part < len(s) else 0) - len(places)
+        )
+    n = len(whole)
+    assert s[0] == whole[0]
+    assert all(bytes.isDigit(s[k]) for k in range(0, n)):
+        assert s[k] == whole[k]
+    assert all(bytes.isDigit(s[k]) for k in range(n + 1, part)):
+        assert s[k] == places[k - n - 1]
+    digitsEndStops(s, 0, n)
+    digitsEndStops(s, n + 1, part)
+    assert partEnd(s, n) == part
+    assert writtenDigits(s, n, part) == whole + places
+
+lemma wholeIsRead(whole: bytes, end: bytes):
+    require len(whole) > 0 and all(bytes.isDigit(c) for c in whole)
+    require end == "" or end[0] == 'e' and isExponent(end[1:])
+    ensure isDecimal(whole + end) and withoutSign(whole + end) == whole + end
+    ensure decimalOf(whole + end)
+        == Decimal(int.numberFirst(whole, len(whole)), powerOf(end[1:]) if end != "" else 0)
+    s = whole + end
+    n = len(whole)
+    assert s[:n] == whole and s[0] == whole[0]
+    assert all(bytes.isDigit(s[k]) for k in range(0, n)):
+        assert s[k] == whole[k]
+    if end != "":
+        assert s[n] == 'e' and s[n + 1:] == end[1:]
+    digitsEndStops(s, 0, n)
+
+lemma zerosCountNothing(digits: bytes, n: int):
+    require 0 <= n
+    ensure int.numberFirst(zeros(n) + digits, n + len(digits))
+        == int.numberFirst(digits, len(digits))
+    ensure all(bytes.isDigit(c) for c in zeros(n)) and len(zeros(n)) == n
+    onlyZeros(zeros(n) + digits, n)
+    behindZeros(digits, n, len(digits))
+
+lemma onlyZeros(s: bytes, n: int):
+    require 0 <= n <= len(s) and all(s[k] == '0' for k in range(n))
+    ensure int.numberFirst(s, n) == 0
+    decreases n
+    if n > 0:
+        onlyZeros(s, n - 1)
+
+lemma behindZeros(digits: bytes, n: int, first: int):
+    require 0 <= n and 0 <= first <= len(digits)
+    ensure int.numberFirst(zeros(n) + digits, n + first) == int.numberFirst(digits, first)
+    decreases first
+    s = zeros(n) + digits
+    if first == 0:
+        onlyZeros(s, n)
+    else:
+        behindZeros(digits, n, first - 1)
+        assert s[n + first - 1] == digits[first - 1]
+
+fn zeros(n: int) -> bytes:
+    return ['0' for i in range(n)]
+
+lemma zerosMultiply(digits: bytes, n: int):
+    require 0 <= n and all(bytes.isDigit(c) for c in digits)
+    ensure all(bytes.isDigit(c) for c in digits + zeros(n))
+        and len(digits + zeros(n)) == len(digits) + n
+    ensure int.numberFirst(digits + zeros(n), len(digits) + n)
+        == int.numberFirst(digits, len(digits)) * big.raised(10, n)
+    beforeZeros(digits, zeros(n), n)
+
+lemma beforeZeros(digits: bytes, rest: bytes, n: int):
+    require 0 <= n <= len(rest) and all(c == '0' for c in rest)
+    ensure int.numberFirst(digits + rest, len(digits) + n)
+        == int.numberFirst(digits, len(digits)) * big.raised(10, n)
+    decreases n
+    if n == 0:
+        samePrefixes(digits, rest, len(digits))
+    else:
+        beforeZeros(digits, rest, n - 1)
+        assert (digits + rest)[len(digits) + n - 1] == rest[n - 1]
 
 fn writeLayout(mut out: bytes, start: int, power: int):
     require 0 <= start < len(out) and -0x10000000000 <= power <= 0x10000000000
@@ -184,24 +400,6 @@ fn writeLayout(mut out: bytes, start: int, power: int):
             assert written == digits[:point] + "." + digits[point:]
             assert out == before + written
 
-lemma layoutHasPower(digits: bytes, power: int, point: int):
-    require point == len(digits) + power and len(digits) > 0 and (point < -5 or point > 21)
-    ensure len(digits) <= 1 or layout(digits, power) == digits[:1] + ("." + digits[1:]) + powerText(point - 1)
-    ensure len(digits) > 1 or layout(digits, power) == digits[:1] + powerText(point - 1)
-    pass
-
-lemma layoutHasZeros(digits: bytes, power: int, point: int):
-    require point == len(digits) + power and -5 <= point <= 0
-    ensure layout(digits, power) == "0." + zeros(-point) + digits
-    pass
-
-lemma areZeros(s: bytes):
-    require all(c == '0' for c in s)
-    ensure s == zeros(len(s))
-    same = zeros(len(s))
-    assert len(same) == len(s)
-    assert all(s[k] == same[k] for k in range(len(s)))
-
 fn writePower(mut out: bytes, power: int):
     require -0x4000000000000000 <= power <= 0x4000000000000000
     ensure out == old(out) + powerText(power)
@@ -211,42 +409,60 @@ fn writePower(mut out: bytes, power: int):
         out.push('0')
     int.appendTo(mut out, size)
 
-proof textComesBack(x: f64):
-    assert isReadAs(x.text(), x)
+lemma layoutHasPower(digits: bytes, power: int, point: int):
+    require point == len(digits) + power and len(digits) > 0 and (point < -5 or point > 21)
+    ensure len(digits) <= 1
+        or layout(digits, power) == digits[:1] + ("." + digits[1:]) + powerText(point - 1)
+    ensure len(digits) > 1 or layout(digits, power) == digits[:1] + powerText(point - 1)
+    pass
 
-lemma decimalComesBack(s: bytes, x: f64):
-    require not f64.isNan(x) and isDecimal(s)
-    require nearestTo(decimalOf(withoutSign(s))) == f64.bits(x) % negative
-    require f64.bits(x) % negative != infinite and (s[0] == '-') == (f64.bits(x) >= negative)
-    ensure isReadAs(s, x)
-    size = nearestTo(decimalOf(withoutSign(s)))
-    sign = negative if s[0] == '-' else 0
-    assert parse(s) == Ok(f64.ofBits(size + sign))
-    assert f64.bits(f64.ofBits(size + sign)) == size + sign
+lemma areZeros(s: bytes):
+    require all(c == '0' for c in s)
+    ensure s == zeros(len(s))
+    same = zeros(len(s))
+    assert len(same) == len(s)
+    assert all(s[k] == same[k] for k in range(len(s)))
 
-lemma infinityComesBack(sign: bytes, x: f64):
-    require not f64.isNan(x) and f64.bits(x) % negative == infinite
-    require sign == ("-" if f64.bits(x) >= negative else "")
-    ensure isReadAs(sign + "Inf", x)
-    s = sign + "Inf"
-    assert withoutSign(s) == "Inf"
-    assert namesInfinity("Inf")
-    size = infinite + (negative if s[0] == '-' else 0)
-    assert parse(s) == Ok(f64.ofBits(size))
-    assert f64.bits(f64.ofBits(size)) == size
+lemma cutInTwo(s: bytes, first: int, end: int):
+    require 0 <= first <= end <= len(s)
+    ensure s[:end] == s[:first] + s[first:end]
+    pass
 
-lemma zeroIsRead(sign: bytes):
-    require sign == "" or sign == "-"
-    ensure isDecimal(sign + "0") and withoutSign(sign + "0") == "0"
-    ensure nearestTo(decimalOf("0")) == 0
-    nothingIsNear(0)
+lemma layoutHasZeros(digits: bytes, power: int, point: int):
+    require point == len(digits) + power and -5 <= point <= 0
+    ensure layout(digits, power) == "0." + zeros(-point) + digits
+    pass
 
-lemma signIsRead(sign: bytes, body: bytes):
-    require sign == "" or sign == "-"
-    require isDecimal(body) and withoutSign(body) == body
-    ensure isDecimal(sign + body) and withoutSign(sign + body) == body
-    if sign == "-":
-        assert (sign + body)[1:] == body
+fn layout(digits: bytes, power: int) -> bytes:
+    point = len(digits) + power
+    if point < -5 or point > 21:
+        return digits[:1] + ("." + digits[1:] if len(digits) > 1 else "") + powerText(point - 1)
+    if point <= 0:
+        return "0." + zeros(-point) + digits
+    if power >= 0:
+        return digits + zeros(power)
+    return digits[:point] + "." + digits[point:]
+
+fn exactly(size: u64) -> Exact:
+    require 0 < size < infinite
+    ensure 0 <= result.digits and -1100 <= result.power <= 0
+    ensure nearestTo(Decimal(result.digits, result.power)) == size
+    unit = 0x10000000000000
+    whole: int = size % unit + (unit if size >= unit else 0)
+    power: int = size // unit if size >= unit else 1
+    shift = power - 1075
+    proof:
+        assert whole == big.wholeOf(size) and shift == big.shiftOf(size)
+        big.floatIsNearest(size)
+    mut digits = big.Int.from(whole)
+    if shift >= 0:
+        digits.shiftLeft(shift)
+        return Exact(digits, 0)
+    fives = big.power(big.Int.from(5), -shift)
+    proof:
+        tensAreFives(-shift)
+        big.nearestIsOfQuotient(whole, 1 << -shift, fives)
+    return Exact(digits * fives, shift)
 
 lemma tensAreFives(n: int):
     require 0 <= n
@@ -256,23 +472,6 @@ lemma tensAreFives(n: int):
         tensAreFives(n - 1)
         bits.twoAdds(1, n - 1)
         assert bits.two(1) == 2
-
-lemma digitsAreNumber(n: int):
-    require 0 <= n
-    ensure all(bytes.isDigit(c) for c in n.digits()) and len(n.digits()) > 0
-    ensure int.numberFirst(n.digits(), len(n.digits())) == n
-    decreases n
-    if n >= 10:
-        head = (n // 10).digits()
-        digitsAreNumber(n // 10)
-        samePrefixes(head, ['0' + n % 10], len(head))
-
-lemma samePrefixes(head: bytes, rest: bytes, n: int):
-    require 0 <= n <= len(head)
-    ensure int.numberFirst(head + rest, n) == int.numberFirst(head, n)
-    decreases n
-    if n > 0:
-        samePrefixes(head, rest, n - 1)
 
 lemma bigDigitsAreNumber(n: int):
     require 0 <= n
@@ -284,192 +483,9 @@ lemma bigDigitsAreNumber(n: int):
         bigDigitsAreNumber(n // 10)
         samePrefixes(head, [big.digit(n % 10)], len(head))
 
-lemma layoutIsRead(digits: bytes, power: int):
-    require len(digits) > 0 and all(bytes.isDigit(c) for c in digits)
-    ensure isDecimal(layout(digits, power)) and withoutSign(layout(digits, power)) == layout(digits, power)
-    ensure nearestTo(decimalOf(layout(digits, power)))
-        == nearestTo(Decimal(int.numberFirst(digits, len(digits)), power))
-    point = len(digits) + power
-    digitsAreBounded(digits, len(digits))
-    if point < -5 or point > 21:
-        powerIsRead(point - 1)
-        exponent = powerText(point - 1)
-        assert exponent != "" and powerOf(exponent[1:]) == point - 1
-        if len(digits) > 1:
-            assert digits[:1] + digits[1:] == digits
-            pointIsRead(digits[:1], digits[1:], powerText(point - 1))
-            assert layout(digits, power) == digits[:1] + "." + digits[1:] + powerText(point - 1)
-            assert decimalOf(layout(digits, power)) == Decimal(int.numberFirst(digits, len(digits)), power)
-        else:
-            assert digits[:1] == digits
-            wholeIsRead(digits, powerText(point - 1))
-            assert layout(digits, power) == digits + powerText(point - 1)
-            assert decimalOf(layout(digits, power)) == Decimal(int.numberFirst(digits, len(digits)), power)
-    elif point <= 0:
-        zerosCountNothing(digits, -point + 1)
-        assert "0" + (zeros(-point) + digits) == zeros(-point + 1) + digits
-        pointIsRead("0", zeros(-point) + digits, "")
-        assert layout(digits, power) == "0" + "." + (zeros(-point) + digits) + ""
-        assert decimalOf(layout(digits, power)) == Decimal(int.numberFirst(digits, len(digits)), power)
-    elif power >= 0:
-        zerosMultiply(digits, power)
-        wholeIsRead(digits + zeros(power), "")
-        assert layout(digits, power) == digits + zeros(power) + ""
-        n = int.numberFirst(digits, len(digits)) * big.raised(10, power)
-        assert decimalOf(layout(digits, power)) == Decimal(n, 0)
-        assert nearestTo(Decimal(n, 0)) == big.nearestBits(n * big.raised(10, 0), 1)
-        assert big.raised(10, 0) == 1
-    else:
-        assert digits[:point] + digits[point:] == digits
-        pointIsRead(digits[:point], digits[point:], "")
-        assert layout(digits, power) == digits[:point] + "." + digits[point:] + ""
-        assert decimalOf(layout(digits, power)) == Decimal(int.numberFirst(digits, len(digits)), power)
-
-lemma wholeIsRead(whole: bytes, end: bytes):
-    require len(whole) > 0 and all(bytes.isDigit(c) for c in whole)
-    require end == "" or end[0] == 'e' and isExponent(end[1:])
-    ensure isDecimal(whole + end) and withoutSign(whole + end) == whole + end
-    ensure decimalOf(whole + end)
-        == Decimal(int.numberFirst(whole, len(whole)), powerOf(end[1:]) if end != "" else 0)
-    s = whole + end
-    n = len(whole)
-    assert s[:n] == whole and s[0] == whole[0]
-    assert all(bytes.isDigit(s[k]) for k in range(0, n)):
-        assert s[k] == whole[k]
-    if end != "":
-        assert s[n] == 'e' and s[n + 1:] == end[1:]
-    digitsEndStops(s, 0, n)
-
-lemma pointIsRead(whole: bytes, places: bytes, end: bytes):
-    require len(whole) > 0 and len(places) > 0
-    require all(bytes.isDigit(c) for c in whole) and all(bytes.isDigit(c) for c in places)
-    require end == "" or end[0] == 'e' and isExponent(end[1:])
-    ensure isDecimal(whole + "." + places + end)
-    ensure withoutSign(whole + "." + places + end) == whole + "." + places + end
-    ensure decimalOf(whole + "." + places + end)
-        == Decimal(
-            int.numberFirst(whole + places, len(whole + places)),
-            (powerOf(end[1:]) if end != "" else 0) - len(places)
-        )
-    rest = places + end
-    s = whole + ("." + rest)
-    assert s == whole + "." + places + end
-    joined(whole, "." + rest)
-    joined(places, end)
-    n = len(whole)
-    part = n + 1 + len(places)
-    assert s[n] == '.' and s[n + 1:] == rest
-    assert s[n + 1:part] == rest[:len(places)]
-    if end != "":
-        assert s[part] == s[n + 1:][len(places)]
-        restOfRest(s, n + 1, len(places) + 1)
-    partsAreRead(s, whole, places, part)
-
-lemma restOfRest(s: bytes, first: int, more: int):
-    require 0 <= first and 0 <= more and first + more <= len(s)
-    ensure s[first:][more:] == s[first + more:]
-    pass
-
-lemma cutInTwo(s: bytes, first: int, end: int):
-    require 0 <= first <= end <= len(s)
-    ensure s[:end] == s[:first] + s[first:end]
-    pass
-
-lemma partsAreRead(s: bytes, whole: bytes, places: bytes, part: int):
-    require len(whole) > 0 and part == len(whole) + 1 + len(places) and len(places) > 0 and part <= len(s)
-    require all(bytes.isDigit(c) for c in whole) and all(bytes.isDigit(c) for c in places)
-    require s[:len(whole)] == whole and s[len(whole)] == '.' and s[len(whole) + 1:part] == places
-    require part == len(s) or s[part] == 'e' and isExponent(s[part + 1:])
-    ensure isDecimal(s) and withoutSign(s) == s
-    ensure decimalOf(s)
-        == Decimal(
-            int.numberFirst(whole + places, len(whole + places)),
-            (powerOf(s[part + 1:]) if part < len(s) else 0) - len(places)
-        )
-    n = len(whole)
-    assert s[0] == whole[0]
-    assert all(bytes.isDigit(s[k]) for k in range(0, n)):
-        assert s[k] == whole[k]
-    assert all(bytes.isDigit(s[k]) for k in range(n + 1, part)):
-        assert s[k] == places[k - n - 1]
-    digitsEndStops(s, 0, n)
-    digitsEndStops(s, n + 1, part)
-    assert partEnd(s, n) == part
-    assert writtenDigits(s, n, part) == whole + places
-
-lemma powerIsRead(power: int):
-    ensure powerText(power)[0] == 'e' and isExponent(powerText(power)[1:])
-    ensure powerOf(powerText(power)[1:]) == power
-    size = -power if power < 0 else power
-    digitsAreNumber(size)
-    sign: bytes = "-" if power < 0 else "+"
-    if size < 10:
-        filled = "0" + size.digits()
-        assert filled == ['0', '0' + size]
-        assert int.numberFirst(filled, 2) == size
-        assert powerText(power)[1:] == sign + filled
-        signedIsRead(sign, filled)
-    else:
-        assert powerText(power)[1:] == sign + size.digits()
-        signedIsRead(sign, size.digits())
-
-lemma signedIsRead(sign: bytes, digits: bytes):
-    require sign == "-" or sign == "+"
-    require len(digits) > 0 and all(bytes.isDigit(c) for c in digits)
-    ensure isExponent(sign + digits)
-    ensure powerOf(sign + digits)
-        == (-int.numberFirst(digits, len(digits)) if sign == "-" else int.numberFirst(digits, len(digits)))
-    s = sign + digits
-    joined(sign, digits)
-    assert len(sign) == 1 and s[0] == sign[0] and s[1:] == digits
-    assert withoutSign(s) == digits
-    digitsEndAll(digits, 0)
-
-lemma joined(a: bytes, b: bytes):
-    ensure (a + b)[:len(a)] == a and (a + b)[len(a):] == b
-    ensure len(b) > 0 implies (a + b)[len(a)] == b[0] and (a + b)[len(a) + 1:] == b[1:]
-    if len(b) > 0:
-        assert all((a + b)[len(a) + 1:][k] == b[1:][k] for k in range(len(b) - 1))
-
-lemma zerosCountNothing(digits: bytes, n: int):
-    require 0 <= n
-    ensure int.numberFirst(zeros(n) + digits, n + len(digits)) == int.numberFirst(digits, len(digits))
-    ensure all(bytes.isDigit(c) for c in zeros(n)) and len(zeros(n)) == n
-    onlyZeros(zeros(n) + digits, n)
-    behindZeros(digits, n, len(digits))
-
-lemma onlyZeros(s: bytes, n: int):
-    require 0 <= n <= len(s) and all(s[k] == '0' for k in range(n))
-    ensure int.numberFirst(s, n) == 0
-    decreases n
-    if n > 0:
-        onlyZeros(s, n - 1)
-
-lemma behindZeros(digits: bytes, n: int, first: int):
-    require 0 <= n and 0 <= first <= len(digits)
-    ensure int.numberFirst(zeros(n) + digits, n + first) == int.numberFirst(digits, first)
-    decreases first
-    s = zeros(n) + digits
-    if first == 0:
-        onlyZeros(s, n)
-    else:
-        behindZeros(digits, n, first - 1)
-        assert s[n + first - 1] == digits[first - 1]
-
-lemma zerosMultiply(digits: bytes, n: int):
-    require 0 <= n and all(bytes.isDigit(c) for c in digits)
-    ensure all(bytes.isDigit(c) for c in digits + zeros(n)) and len(digits + zeros(n)) == len(digits) + n
-    ensure int.numberFirst(digits + zeros(n), len(digits) + n)
-        == int.numberFirst(digits, len(digits)) * big.raised(10, n)
-    beforeZeros(digits, zeros(n), n)
-
-lemma beforeZeros(digits: bytes, rest: bytes, n: int):
-    require 0 <= n <= len(rest) and all(c == '0' for c in rest)
-    ensure int.numberFirst(digits + rest, len(digits) + n)
-        == int.numberFirst(digits, len(digits)) * big.raised(10, n)
-    decreases n
-    if n == 0:
-        samePrefixes(digits, rest, len(digits))
-    else:
-        beforeZeros(digits, rest, n - 1)
-        assert (digits + rest)[len(digits) + n - 1] == rest[n - 1]
+lemma signIsRead(sign: bytes, body: bytes):
+    require sign == "" or sign == "-"
+    require isDecimal(body) and withoutSign(body) == body
+    ensure isDecimal(sign + body) and withoutSign(sign + body) == body
+    if sign == "-":
+        assert (sign + body)[1:] == body
