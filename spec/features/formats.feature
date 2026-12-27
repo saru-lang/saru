@@ -19,3 +19,22 @@ Feature: Values in JSON
     When it reads "[1, 2]"
     Then it has the two numbers, and writing them gives "[1,2]"
     And reading a JSON string there says that it is not a list
+
+  @formats/map
+  Scenario: An object whose names are not known before gives a Map
+    Given a program that reads a Map from strings to numbers, by itself or as a field
+    When it reads "{"b": 1, "a": 2}"
+    Then it has both entries, "b" ahead of "a"
+    And writing the Map gives the members in the same order
+
+  @formats/key-twice
+  Scenario: A key that is there twice is an error
+    Given a program that reads a Map from strings to numbers
+    When it reads "{"b": 1, "b": 2}"
+    Then it gets the place in the text and the name that is there more than once
+
+  @formats/keys-that-are-no-names
+  Scenario: A Map whose keys are no strings is refused
+    Given a type with a field that is a Map from numbers
+    When its program is checked and the type is to go to JSON
+    Then the check names the field and the type of the keys
