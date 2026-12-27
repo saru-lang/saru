@@ -1,6 +1,7 @@
 name: Random programs
-# Compares the machine code of new random programs with the interpreter every
-# night. A pull request does so with a few, and with more if it changes the test.
+# Every night, compares the machine code of new random programs with the interpreter, and
+# makes small changes to right programs, which have to be refused. A pull request that
+# changes one of these tests runs it too.
 on:
   schedule:
     - cron: "17 18 * * *"
@@ -53,10 +54,41 @@ jobs:
           name: wrong ${{ matrix.system }} ${{ matrix.part }}
           path: wrong
 
+  mutants:
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.27.x
+          check-latest: true
+          cache-dependency-path: go.mod
+      - run: go test -c -o toolchain.test ./pkg/toolchain
+      - name: Test
+        working-directory: pkg/toolchain
+        env:
+          MUTANTS: 30
+          MUTANTS_PART: ${{ matrix.part }}/4
+        run: ../../toolchain.test -test.v -test.timeout 55m -test.run '^TestMutants$' > ../../log 2>&1
+      - name: What went wrong
+        if: failure()
+        run: grep -vE '^=== |^ *--- PASS|still right|refused,' log | head -200 | tee wrong
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: wrong mutants ${{ matrix.part }}
+          path: wrong
+
   # Also when a part did not come to its end.
   tell:
-    needs: random
-    if: always() && needs.random.result != 'success' && github.event_name == 'schedule'
+    needs: [random, mutants]
+    if: always() && (needs.random.result != 'success' || needs.mutants.result != 'success') && github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -71,7 +103,7 @@ jobs:
           path: parts
       - name: Open an issue
         run: |
-          title="The nightly random programs found a mistake or did not come to their end"
+          title="The nightly tests found a mistake or did not come to their end"
           if [ -z "$(gh issue list --search "in:title \"$title\"" --json number --jq '.[].number')" ]; then
             { echo "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
               echo "A part that is not listed here was ended from outside."

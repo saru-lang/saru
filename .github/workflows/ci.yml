@@ -15,8 +15,65 @@ defaults:
   run:
     shell: bash # it fails when any command of a pipe does
 
+# A pull request runs what can fail by its change, and main everything but what takes long
+# and seldom finds something: the mutants and thousands of random programs are for the
+# night (random.yml). pkg/toolchain/groups_test.go says which tests are of which group.
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      changed: ${{ steps.plan.outputs.changed }}
+      packages: ${{ steps.plan.outputs.packages }}
+      site: ${{ steps.plan.outputs.site }}
+      proofs: ${{ steps.plan.outputs.proofs }}
+      programs: ${{ steps.plan.outputs.programs }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - id: plan
+        run: |
+          say() { echo "$1=$2" | tee -a "$GITHUB_OUTPUT"; }
+          std='"std 0", "std 1", "std 2", "std 3"'
+          # programs SYSTEM GROUPS PARTS writes the jobs for some tests.
+          programs() { for ((i = 0; i < $3; i++)); do printf '{"system": "%s", "tests": "%s", "part": "%d/%d"},' "$1" "$2" "$i" "$3"; done; }
+          all=language,library,slow
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            say packages '["others", "format"]'
+            say site true
+            say proofs "[$std]"
+            jobs="$(programs ubuntu-24.04 $all 4)$(programs ubuntu-24.04-arm $all 4)$(programs macos-15 $all 2)"
+            say programs "[${jobs%,}]"
+            exit
+          fi
+          # A pull request is checked out as merged, so its first parent is main.
+          git diff --name-only HEAD^1 HEAD | tee paths
+          grep -v '_test\.go$' paths > code || true
+          changes() { grep -qE "$1" code; }
+          ci='go\.mod$|\.github/workflows/ci\.yml$'
+          say packages "$(changes "^(pkg/(format|frontend)/|$ci)" && echo '["others", "format"]' || echo '["others"]')"
+          say site "$(changes "^(site/|std/|cmd/stddocs/|docs/adr/|pkg/(frontend|core)/|$ci)" && echo true || echo false)"
+          proofs=
+          if changes "^(std/|cmd/provestd/|pkg/(cache|core|frontend|kernel|prover|verify)/|$ci)"; then proofs="$std"; fi
+          if changes "^(pkg/(kernel|prover|verify)/|$ci)"; then proofs+=', "mutants 0", "mutants 1"'; fi
+          say proofs "[$proofs]"
+          jobs="$(programs ubuntu-24.04 language 2)"
+          if changes "^(pkg/(arm64|core|elf|interp|ir|native|x86)/|std/(syscall|internal/(coroutines|entry|machine))/|$ci)"; then
+            # What runs can be wrong anywhere, on either processor.
+            jobs+="$(programs ubuntu-24.04 library,slow 3)$(programs ubuntu-24.04-arm $all 4)"
+          elif grep -qE '^(std|examples)/|^pkg/toolchain/' paths; then
+            { echo 'changed<<END'; grep -E '^(std|examples|pkg/toolchain)/' paths; echo END; } >> "$GITHUB_OUTPUT"
+            jobs+="$(programs ubuntu-24.04 library 2)"
+          fi
+          say programs "[${jobs%,}]"
+
   packages:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.plan.outputs.packages) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -26,42 +83,37 @@ jobs:
           go-version: 1.27.x
           check-latest: true
           cache-dependency-path: go.mod
+      # It writes every file of the library in other ways, which takes as long as all others.
+      - run: go test ./pkg/format
+        if: matrix.part == 'format'
       - run: test -z "$(gofmt -l . | tee /dev/stderr)"
+        if: matrix.part == 'others'
       - run: go vet ./...
+        if: matrix.part == 'others'
       # The limits on instructions in bench need macOS on a real machine: go test ./bench
-      - run: go test $(go list ./... | grep -v /pkg/toolchain)
+      - run: go test $(go list ./... | grep -vE '/pkg/(toolchain|format)$')
+        if: matrix.part == 'others'
 
   # What the site is made of: its own files, the promises that its pages show, and
   # what reads them.
   site:
+    needs: plan
+    if: needs.plan.outputs.site == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-      - name: Look for a change to it
-        id: changed
-        run: |
-          paths='^(site/|std/|cmd/stddocs/|docs/adr/|go\.mod$|pkg/(frontend|core)/|\.github/workflows/ci\.yml$)'
-          # A pull request is checked out as merged, so its first parent is main.
-          if [[ "$GITHUB_EVENT_NAME" != pull_request ]] || git diff --name-only HEAD^1 HEAD | grep -E "$paths"; then
-            echo "yes=true" >> "$GITHUB_OUTPUT"
-          fi
       - uses: actions/setup-go@v7
-        if: steps.changed.outputs.yes
         with:
           go-version: 1.27.x
           check-latest: true
           cache-dependency-path: go.mod
       - uses: actions/setup-node@v6
-        if: steps.changed.outputs.yes
         with:
           node-version-file: site/package.json
           cache: npm
           cache-dependency-path: site/package-lock.json
       - name: Build the site and check its links
-        if: steps.changed.outputs.yes
         working-directory: site
         run: |
           npm ci
@@ -73,10 +125,12 @@ jobs:
   # Proving the standard library and the mutants take as long as all the rest of
   # pkg/toolchain, and do not depend on the system.
   proofs:
+    needs: plan
+    if: needs.plan.outputs.proofs != '[]'
     strategy:
       fail-fast: false
       matrix:
-        part: [std 0, std 1, std 2, std 3, mutants]
+        part: ${{ fromJSON(needs.plan.outputs.proofs) }}
     runs-on: ubuntu-24.04
     # A module with many new proofs takes long the first time.
     timeout-minutes: 45
@@ -110,11 +164,13 @@ jobs:
           test -n "$modules"
           go run ./cmd/provestd $modules | tee log
       - run: go test -c -o toolchain.test ./pkg/toolchain
-        if: matrix.part == 'mutants'
+        if: startsWith(matrix.part, 'mutants')
       - name: Test
-        if: matrix.part == 'mutants'
+        if: startsWith(matrix.part, 'mutants')
         working-directory: pkg/toolchain
-        run: ../../toolchain.test -test.v -test.timeout 40m -test.run '^TestMutants$' | tee ../../log
+        run: |
+          part='${{ matrix.part }}'
+          MUTANTS_PART="${part#mutants }/2" ../../toolchain.test -test.v -test.timeout 40m -test.run '^TestMutants$' | tee ../../log
       # Also when a test fails, so that the next run goes on from there. The name of
       # such a part is its own, because what is kept under a name cannot be replaced.
       - name: Keep the proofs
@@ -132,11 +188,12 @@ jobs:
   # GitHub has few machines with macOS, and a job can wait for one for more than
   # ten minutes. So pull requests do without them.
   programs:
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        system: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15"]' || '["ubuntu-24.04", "ubuntu-24.04-arm"]') }}
-        part: [0, 1]
+        include: ${{ fromJSON(needs.plan.outputs.programs) }}
+    name: ${{ matrix.tests }} (${{ matrix.system }}, ${{ matrix.part }})
     runs-on: ${{ matrix.system }}
     timeout-minutes: 15
     steps:
@@ -149,11 +206,11 @@ jobs:
       - run: go test -c -o toolchain.test ./pkg/toolchain
       - name: Test
         working-directory: pkg/toolchain
-        run: |
-          skip='^TestMutants$'
-          tests=$(../../toolchain.test -test.list . | awk 'NR % 2 == ${{ matrix.part }}' | paste -sd'|' -)
-          test -n "$tests"
-          ../../toolchain.test -test.v -test.timeout 12m -test.run "^($tests)\$" -test.skip "$skip" | tee ../../log
+        env:
+          TESTS: ${{ matrix.tests }}
+          PART: ${{ matrix.part }}
+          CHANGED: ${{ needs.plan.outputs.changed }}
+        run: ../../toolchain.test -test.v -test.timeout 12m | tee ../../log
       - name: Slowest tests
         if: always()
         run: |
