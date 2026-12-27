@@ -17,31 +17,30 @@ fn known(name: bytes, host: bytes) -> Option[List[bytes]]:
     return Some(written) if len(written) > 0 else None
 
 fn lookup(host: bytes) -> List[bytes]:
-    mut out: List[bytes] = []
     match syscall.ended(host):
+        case None:
+            return []
         case Some(name):
             match known(name, host):
                 case Some(addresses):
                     return addresses.clone()
                 case None:
-                    pass
-            servers = nameServers()
-            for kind in [dns.V4, dns.V6]:
-                match dns.question(syscall.random() % 65536, host, kind):
-                    case Some(asked):
-                        if not 12 <= len(asked) < 65536:
-                            break
-                        match askServers(servers, asked, kind).said:
-                            case Ok(addresses):
-                                for address in addresses:
-                                    out.push(address.clone())
-                            case Err(why):
-                                if why is Unknown or why is Silent:
-                                    break
-                    case None:
-                        break
-        case None:
-            pass
+                    return askForBothKinds(nameServers(), host)
+
+fn askForBothKinds(servers: List[bytes], host: bytes) -> List[bytes]:
+    require all(len(s) == 4 or len(s) == 16 for s in servers)
+    mut out: List[bytes] = []
+    for kind in [dns.V4, dns.V6]:
+        asked = try dns.question(syscall.random() % 65536, host, kind) else out
+        if not 12 <= len(asked) < 65536:
+            return out
+        match askServers(servers, asked, kind).said:
+            case Ok(addresses):
+                for address in addresses:
+                    out.push(address.clone())
+            case Err(why):
+                if why is Unknown or why is Silent:
+                    return out
     return out
 
 # The addresses as syscall.resolve gives them.
@@ -145,11 +144,11 @@ fn replyByStream(server: bytes, asked: bytes) -> Option[bytes]:
         case Err(_):
             return None
         case Ok(made):
-            mut c = made
-            c.setTimeout(streamTime)
+            mut connection = made
+            connection.setTimeout(streamTime)
             mut whole: bytes = [len(asked) // 256, len(asked) % 256]
             whole.append(asked)
-            if c.put(whole) is Err:
+            if connection.put(whole) is Err:
                 return None
             mut came: bytes = []
             for _ in range(65537):
@@ -157,7 +156,7 @@ fn replyByStream(server: bytes, asked: bytes) -> Option[bytes]:
                     size = came[0] * 256 + came[1]
                     if len(came) >= 2 + size:
                         return Some(came[2:2 + size].clone())
-                match c.obtain(mut came, 65536, -1):
+                match connection.obtain(mut came, 65536, -1):
                     case Ok(n):
                         if n == 0:
                             return None
@@ -219,12 +218,18 @@ fn nameServers() -> List[bytes]:
     mut out: List[bytes] = []
     for line in linesOf("/etc/resolv.conf\0"):
         invariant all(len(s) == 4 or len(s) == 16 for s in out)
-        if len(out) < mostServers and len(line) > 1:
-            if line[0] == "nameserver":
-                match ip.parse(line[1]):
-                    case Some(a):
-                        if len(a) == 4 or len(a) == 16:
-                            out.push(a.clone())
-                    case None:
-                        pass
+        match nameServerIn(line):
+            case Some(server) if len(out) < mostServers:
+                out.push(server.clone())
+            case _:
+                pass
     return out
+
+fn nameServerIn(line: List[bytes]) -> Option[bytes]:
+    ensure result is None or len(result.value) == 4 or len(result.value) == 16
+    if len(line) < 2:
+        return None
+    if line[0] != "nameserver":
+        return None
+    server = try ip.parse(line[1])
+    return Some(server) if len(server) == 4 or len(server) == 16 else None
