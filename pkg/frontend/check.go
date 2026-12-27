@@ -138,11 +138,14 @@ type checker struct {
 	// returns is what the function at hand gives.
 	returns *core.Type
 
-	// live holds the owned variables that currently have a value.
+	// live holds the owned variables that currently have a value, and what is left
+	// of those that a field moved out of.
 	live     map[string]bool
 	declared []string
 	done     bool
 	top      bool
+	// naming is the statement that gives a name to the value at hand.
+	naming *core.Stmt
 	// looks says that a view does as well as the value that is wanted.
 	looks bool
 	// hoisted holds the values that the statement at hand needs a place for.
@@ -988,10 +991,7 @@ func (c *checker) body(f *core.Fn, owner string) {
 func (c *checker) release(pos core.Pos, names []string) []*core.Stmt {
 	var drops []string
 	for i := len(names) - 1; i >= 0; i-- {
-		if c.live[names[i]] {
-			drops = append(drops, names[i])
-			delete(c.live, names[i])
-		}
+		drops = append(drops, c.left(names[i])...)
 	}
 	c.waitFirst(drops)
 	if drops == nil {
@@ -1197,7 +1197,7 @@ func (c *checker) stmt(s *core.Stmt) {
 		c.aliased(s)
 		return
 	}
-	if s.Kind == core.Match && intricate(s.Arms) {
+	if s.Kind == core.Match && (intricate(s.Arms) || c.standsApart(s)) {
 		c.unfold(s)
 		return
 	}
@@ -1228,7 +1228,9 @@ func (c *checker) stmt(s *core.Stmt) {
 			} else if s.Within {
 				s.Expr = c.value(s.Expr, s.Type)
 			} else {
+				c.naming = s
 				s.Expr = c.outermost(s.Expr, s.Type)
+				c.naming = nil
 			}
 			if s.Type = s.Expr.Type; s.Type.Kind == core.Unit {
 				core.Fail(s.Pos, "type", "this call gives no value%s", c.noValue(s.Expr))
@@ -1306,10 +1308,10 @@ func (c *checker) stmt(s *core.Stmt) {
 		l := c.loops[len(c.loops)-1]
 		for _, n := range slices.Sorted(maps.Keys(l.start)) {
 			if !c.live[n] {
-				core.Fail(s.Pos, "moved", "%s was moved, and the code %s may need it", plain(n), after)
+				core.Fail(s.Pos, "moved", "%s was moved, and the code %s may need it", c.lost(n), after)
 			}
 		}
-		for _, n := range slices.Sorted(maps.Keys(c.live)) {
+		for _, n := range remaining(c.live) {
 			if !l.start[n] {
 				s.Drops = append(s.Drops, n)
 			}
@@ -1328,10 +1330,7 @@ func (c *checker) stmt(s *core.Stmt) {
 		} else if s.Expr != nil {
 			s.Expr = c.outermost(s.Expr, c.fnc.Result)
 		}
-		for n := range c.live {
-			s.Drops = append(s.Drops, n)
-		}
-		sortNames(s.Drops)
+		s.Drops = remaining(c.live)
 		c.waitFirst(s.Drops)
 		c.done = true
 	}
@@ -1368,7 +1367,7 @@ func (c *checker) condition(e *core.Expr) *core.Expr {
 func (c *checker) while(s *core.Stmt) {
 	start := c.snapshot()
 	c.steady(s.Pos, func() { s.Expr = c.value(s.Expr, boolean) })
-	if len(c.live) != len(start) {
+	if !maps.Equal(c.live, start) {
 		core.Fail(s.Pos, "moved", "a loop condition cannot move a value")
 	}
 	for i, e := range s.Invariants {
@@ -1388,6 +1387,11 @@ func (c *checker) while(s *core.Stmt) {
 	s.Then = c.block(s.Then)
 	c.loops = c.loops[:len(c.loops)-1]
 	if !c.done {
+		for _, n := range slices.Sorted(maps.Keys(start)) {
+			if !c.live[n] {
+				core.Fail(s.Pos, "moved", "%s is moved inside the loop, so the next iteration would not have it", c.lost(n))
+			}
+		}
 		var extra []string
 		for n := range c.live {
 			if !start[n] {
@@ -1396,11 +1400,6 @@ func (c *checker) while(s *core.Stmt) {
 		}
 		sortNames(extra)
 		s.Then = append(s.Then, c.release(s.Pos, extra)...)
-		for n := range start {
-			if !c.live[n] {
-				core.Fail(s.Pos, "moved", "%s is moved inside the loop, so the next iteration would not have it", plain(n))
-			}
-		}
 	}
 	c.live, c.done = start, s.Expr.Endless() && !l.broken
 }
@@ -1601,6 +1600,9 @@ func (c *checker) assign(s *core.Stmt) {
 		if c.prog.Owns(b.typ) {
 			s.DropOld = c.live[b.id] || b.mode == core.MutRef
 			if b.mode == core.Own {
+				if !s.DropOld {
+					s.Drops = c.left(b.id)
+				}
 				c.live[b.id] = true
 			}
 		}
@@ -1615,9 +1617,13 @@ func (c *checker) assign(s *core.Stmt) {
 
 // alive requires that nothing e reads was moved after e was checked.
 func (c *checker) alive(e *core.Expr) {
-	if e.Kind == core.Var {
-		if b := c.byID(e.Name); b != nil && b.mode == core.Own && c.prog.Owns(b.typ) && !c.live[b.id] {
-			core.Fail(e.Pos, "moved", "%s is moved by the same statement", plain(e.Name))
+	switch e.Kind {
+	case core.Var, core.Field, core.Index, core.Shown:
+		c.entire(e, "is moved by the same statement")
+		for ; e.Kind == core.Field || e.Kind == core.Index || e.Kind == core.Shown; e = e.Args[0] {
+			if e.Kind == core.Index {
+				c.alive(e.Args[1])
+			}
 		}
 	}
 	for _, a := range e.Args {

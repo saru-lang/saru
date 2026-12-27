@@ -200,9 +200,9 @@ func (c *checker) each(e *core.Expr, t *core.Type, run func()) {
 	name := e.Name
 	c.declare(e.Pos, name, &binding{typ: t})
 	e.Name = c.scope[name].id
-	before := len(c.live)
+	before := maps.Clone(c.live)
 	c.steady(e.Pos, run)
-	if len(c.live) != before {
+	if !maps.Equal(c.live, before) {
 		core.Fail(e.Pos, "moved", "this runs for each element, so it cannot move a value")
 	}
 	c.scope = outer

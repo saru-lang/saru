@@ -58,7 +58,8 @@ fn name(shape: Shape, more: Option[Shape]) -> string:
 - A pattern is a constructor with a pattern for each field, a whole number, a text, `true` or `false`, a new name for whatever is there, `_`, several values in brackets, or some of them with `|`, which then all give the same names. A name is never compared with: that is `case n if n == limit`.
 - A case that nothing is left for is an error. What it does stands in a block, or behind the colon if it is one statement.
 - Behind `=` each case gives a value, or leaves the function with `return`: `case None: return 0`.
-- `match move x:` moves the parts out of `x` instead of looking at them.
+- `match (a, b):` looks at each of them and takes neither, as `match a:` does.
+- `match move x:` moves the parts out of `x` instead of looking at them, and `match move (a, b):` out of both.
 
 ## Text
 

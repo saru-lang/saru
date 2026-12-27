@@ -242,24 +242,24 @@ func (l *lowering) lend(t *core.Type, end *Value) {
 // while such an end is still there, so all ends go first. What holds them stays
 // until the coroutines that may read it are done.
 func (l *lowering) apart(names []string) bool {
-	of := func(n string) *core.Type { return l.fn.Locals[n].Type }
+	of := func(n string) *core.Type { t, _ := l.owner(n); return t }
 	if !slices.ContainsFunc(names, func(n string) bool { return of(n).Coroutines() }) ||
 		!slices.ContainsFunc(names, func(n string) bool { return l.prog.Ends(of(n)) }) {
 		return false
 	}
 	for _, n := range names {
-		vars := l.frame.vars[n]
-		if l.guards && l.prog.Owns(of(n)) {
+		t, vars := l.owner(n)
+		if l.guards && l.prog.Owns(t) {
 			l.moved(vars)
-			l.hold(hold{t: of(n), vars: vars, how: how{given: true}})
+			l.hold(hold{t: t, vars: vars, how: how{given: true}})
 		}
-		l.giveUpIn(of(n), l.reads(vars), how{})
+		l.giveUpIn(t, l.reads(vars), how{})
 	}
 	for _, n := range names {
-		vars := l.frame.vars[n]
+		t, vars := l.owner(n)
 		vs := l.reads(vars)
 		l.moved(vars)
-		l.dropped(of(n), vs, how{given: true})
+		l.dropped(t, vs, how{given: true})
 	}
 	return true
 }

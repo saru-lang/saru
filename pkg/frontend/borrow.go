@@ -68,7 +68,13 @@ type tracker struct {
 	// coroutines says what is lent to the coroutines in a variable.
 	coroutines map[string]sources
 	// ended says why a variable can no longer be used.
-	ended  map[string]string
+	ended map[string]string
+	// gone has the memory whose value was moved away or freed. The checker refuses
+	// what reads it in the order of the program text, and this in the order in which
+	// the code runs, where a value that is only lent is made ahead of its statement.
+	gone map[source]string
+	// moves has what the statement at hand has moved so far.
+	moves  []sources
 	breaks []*breakPoint
 }
 
@@ -80,7 +86,7 @@ type breakPoint struct {
 }
 
 func newBreakPoint(t *tracker) *breakPoint {
-	return &breakPoint{tracker: &tracker{views: map[string]sources{}, base: maps.Clone(t.base), coroutines: map[string]sources{}, ended: map[string]string{}}}
+	return &breakPoint{tracker: &tracker{views: map[string]sources{}, base: maps.Clone(t.base), coroutines: map[string]sources{}, ended: map[string]string{}, gone: map[source]string{}}}
 }
 
 func (c *checker) borrows() {
@@ -92,7 +98,7 @@ func (c *checker) borrows() {
 			if f.Proof || f.Extern {
 				return
 			}
-			t := &tracker{prog: prog, calls: calls, fn: f, views: map[string]sources{}, base: map[string]sources{}, coroutines: map[string]sources{}, ended: map[string]string{}, around: map[string]sources{}}
+			t := &tracker{prog: prog, calls: calls, fn: f, views: map[string]sources{}, base: map[string]sources{}, coroutines: map[string]sources{}, ended: map[string]string{}, around: map[string]sources{}, gone: map[source]string{}}
 			for _, p := range f.Params {
 				switch {
 				case p.Ghost:
@@ -123,7 +129,7 @@ func (c *checker) borrows() {
 
 func (t *tracker) fork() *tracker {
 	u := *t
-	u.views, u.base, u.coroutines, u.ended = maps.Clone(t.views), maps.Clone(t.base), maps.Clone(t.coroutines), maps.Clone(t.ended)
+	u.views, u.base, u.coroutines, u.ended, u.gone = maps.Clone(t.views), maps.Clone(t.base), maps.Clone(t.coroutines), maps.Clone(t.ended), maps.Clone(t.gone)
 	return &u
 }
 
@@ -151,11 +157,23 @@ func (t *tracker) join(u *tracker) (news bool) {
 			news = true
 		}
 	}
+	for s, why := range u.gone {
+		if _, ok := t.gone[s]; !ok {
+			t.gone[s] = why
+			news = true
+		}
+	}
 	return news
 }
 
 func (t *tracker) become(u *tracker) {
-	t.views, t.base, t.coroutines, t.ended = u.views, u.base, u.coroutines, u.ended
+	t.views, t.base, t.coroutines, t.ended, t.gone = u.views, u.base, u.coroutines, u.ended, u.gone
+}
+
+// fresh says that a variable has a new value.
+func (t *tracker) fresh(name string) {
+	delete(t.ended, name)
+	maps.DeleteFunc(t.gone, func(s source, _ string) bool { return s.root == name })
 }
 
 func (t *tracker) local(name string) core.Param { return t.fn.Locals[name] }
@@ -335,6 +353,10 @@ func (t *tracker) end(s sources, pos core.Pos, why string) {
 
 // plain gives a variable the name that the program text has for it.
 func plain(name string) string {
+	name = strings.TrimSuffix(name, partOfIt)
+	if of, field, ok := strings.Cut(name, partOfIt); ok {
+		return plain(of) + "." + strings.ReplaceAll(field, partOfIt, ".")
+	}
 	name = strings.TrimLeft(strings.Split(name, "'")[0], "^")
 	if of, called, ok := strings.Cut(name, " "); ok && strings.HasPrefix(of, ".part") {
 		if called == unwanted {
@@ -354,7 +376,32 @@ func shown(s sources) string {
 	return names[0]
 }
 
+func isPlace(e *core.Expr) bool {
+	return e.Kind == core.Var || e.Kind == core.Field || e.Kind == core.Index || e.Kind == core.Shown
+}
+
 func (t *tracker) walk(e *core.Expr) {
+	if isPlace(e) {
+		t.present(e)
+	}
+	t.walkIn(e)
+}
+
+// present requires that nothing of what a place has was moved or freed.
+func (t *tracker) present(e *core.Expr) {
+	if n := core.Root(e); n == nil || n.Type.IsView() || t.base[n.Name] != nil {
+		return // walk says when what it looks into has ended
+	}
+	at := t.storage(e)
+	for s, why := range t.gone {
+		if at.overlap(sources{s: true}) {
+			core.Fail(e.Pos, "moved", "%s %s before this reads it", plain(s.root), why)
+		}
+	}
+}
+
+// walkIn is walk for what may be a part of a place.
+func (t *tracker) walkIn(e *core.Expr) {
 	if e.Kind == core.Var {
 		if why, ok := t.ended[e.Name]; ok {
 			if strings.HasPrefix(e.Name, listed) {
@@ -363,17 +410,20 @@ func (t *tracker) walk(e *core.Expr) {
 			core.Fail(e.Pos, "ended-view", "%s looks into memory that %s", plain(e.Name), why)
 		}
 	}
-	for i, a := range e.Args {
-		if !t.prog.Unseen(e, i) {
-			t.walk(a)
-		}
-	}
+	t.walkAll(e)
 	switch {
 	case e.Kind == core.Start:
 		t.coroutines[starting] = t.coroutines[starting].add(t.held(e))
 	case e.Kind == core.Var && e.Move:
 		delete(t.coroutines, e.Name)
-		t.end(sources{{e.Name, ""}: true}, e.Pos, "was moved away")
+		t.leaves(e, sources{{e.Name, ""}: true})
+	case e.Kind == core.Field && e.Move:
+		for in := e.Args[0]; in.Kind == core.Field; in = in.Args[0] {
+			if t.prog.Type(in.Args[0].Type.Name).Machine[in.Variant].Fields[in.Index].Boxed {
+				core.Fail(e.Pos, "moved", "%s lies in memory of its own, because it can have a %s in it, and a part cannot be moved out of that; move it as a whole first, as in part = %s", asText(in), in.Args[0].Type, asText(in))
+			}
+		}
+		t.leaves(e, t.storage(e))
 	case e.Kind == core.Call:
 		t.changes(e, t.prog.Fn(e.Name))
 	case e.Kind == core.Builtin && e.Args[0].Mut:
@@ -394,6 +444,49 @@ func (t *tracker) walk(e *core.Expr) {
 		}
 		t.end(s, e.Pos, "was changed")
 		t.gain(place, h)
+	}
+}
+
+// leaves says that a value moves out of the memory at s.
+func (t *tracker) leaves(e *core.Expr, s sources) {
+	t.moves = append(t.moves, s)
+	t.goes(s, e.Pos, "was moved away")
+}
+
+func (t *tracker) goes(s sources, pos core.Pos, why string) {
+	t.end(s, pos, why)
+	for x := range s {
+		t.gone[x] = fmt.Sprintf("%s at line %d", why, pos.Line)
+	}
+}
+
+// walkAll walks the parts of e. What one of them reads is still needed when the
+// others have their values, so none of these can move it.
+func (t *tracker) walkAll(e *core.Expr) {
+	reads, moved := make([]sources, len(e.Args)), make([]sources, len(e.Args))
+	for i, a := range e.Args {
+		if t.prog.Unseen(e, i) {
+			continue
+		}
+		before := len(t.moves)
+		if i == 0 && isPlace(e) {
+			t.walkIn(a)
+		} else {
+			t.walk(a)
+		}
+		for _, s := range t.moves[before:] {
+			moved[i] = moved[i].add(s)
+		}
+		if reads[i] = t.read(a); !a.Move && isPlace(a) && t.prog.Owns(a.Type) {
+			reads[i] = reads[i].add(t.storage(a))
+		}
+	}
+	for i, s := range moved {
+		for k, r := range reads {
+			if i != k && s.overlap(r) {
+				core.Fail(e.Args[k].Pos, "moved", "%s is read and moved by one expression; give what this reads or what the move gives a name in a line of its own", shown(s))
+			}
+		}
 	}
 }
 
@@ -548,10 +641,16 @@ func (t *tracker) stmt(s *core.Stmt, inner map[string]bool) bool {
 	free := func() {
 		for _, n := range s.Drops {
 			delete(t.coroutines, n)
-			t.end(sources{{n, ""}: true}, s.Pos, "was freed")
+			root, fields, _ := t.prog.Part(t.fn, n)
+			at := source{root, ""}
+			for _, i := range fields {
+				at.path += fmt.Sprintf(".%d", i)
+			}
+			t.goes(sources{at: true}, s.Pos, "was freed")
 		}
 	}
 	delete(t.coroutines, starting)
+	t.moves = nil
 	switch s.Kind {
 	case core.Let:
 		t.views[s.Name] = nil
@@ -572,7 +671,7 @@ func (t *tracker) stmt(s *core.Stmt, inner map[string]bool) bool {
 		}
 		t.hold(s.Name)
 		delete(t.base, s.Name)
-		delete(t.ended, s.Name)
+		t.fresh(s.Name)
 	case core.Assign:
 		t.walk(s.Expr)
 		h := t.held(s.Expr)
@@ -583,7 +682,7 @@ func (t *tracker) stmt(s *core.Stmt, inner map[string]bool) bool {
 		if n := s.Place.Name; s.Place.Kind == core.Var && t.local(n).Mode == core.Own {
 			t.views[n] = h
 			t.hold(n)
-			delete(t.ended, n)
+			t.fresh(n)
 		} else if s.Place.Kind == core.Var && t.local(n).Mode == core.Ref {
 			t.views[n] = h
 			delete(t.ended, n)
@@ -677,7 +776,7 @@ func (t *tracker) match(s *core.Stmt, inner map[string]bool) bool {
 			if n == "_" || !ok {
 				continue
 			}
-			delete(arm.ended, n)
+			arm.fresh(n)
 			delete(arm.base, n)
 			delete(arm.views, n)
 			if t.prog.Views(p.Type) {

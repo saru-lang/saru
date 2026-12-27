@@ -235,13 +235,21 @@ func split(s *core.Stmt) []*core.Stmt {
 type row struct {
 	arm   *core.Arm
 	pats  []*core.Pattern
-	names [][2]string // a name and the value that it is for
+	names []called
 	used  *bool
 }
 
+// called is a name that a case gives to a value.
+type called struct {
+	as, value string
+	moves     bool
+}
+
+// column is a value that a match looks at. If it moves, so do its parts.
 type column struct {
-	name string
-	typ  *core.Type
+	name  string
+	typ   *core.Type
+	moves bool
 }
 
 // road is one step to find the case for a value.
@@ -251,6 +259,7 @@ type road struct {
 	no    *road                 // what follows a guard that does not hold, or a value that is another one
 	yes   *road
 	on    string
+	moves bool
 	is    *core.Expr
 	of    []choice
 }
@@ -263,10 +272,9 @@ type choice struct {
 }
 
 type matching struct {
-	c   *checker
-	pos core.Pos
-	// machine says that the match is in code, and moves that it moves the parts.
-	machine, moves bool
+	c       *checker
+	pos     core.Pos
+	machine bool // whether the match is in code
 	// built says how a value is made again of its parts, which have moved.
 	built map[string]*core.Expr
 	seen  map[string]string // what is known of each value, for a case that is missing
@@ -276,9 +284,14 @@ func intricate(arms []*core.Arm) bool {
 	return slices.ContainsFunc(arms, func(a *core.Arm) bool { return a.Pattern != nil })
 }
 
-// waysOf plans a match on the variable on, which has type t.
-func (c *checker) waysOf(pos core.Pos, on string, t *core.Type, arms []*core.Arm, machine, moves bool) *road {
-	m := &matching{c: c, pos: pos, machine: machine, moves: moves, built: map[string]*core.Expr{}, seen: map[string]string{}}
+// waysOf plans a match on one value, or on several that stand beside each other.
+func (c *checker) waysOf(pos core.Pos, on []column, arms []*core.Arm, machine bool) *road {
+	m := &matching{c: c, pos: pos, machine: machine, built: map[string]*core.Expr{}, seen: map[string]string{}}
+	root := on[0].name
+	if len(on) > 1 {
+		root = beside
+		m.seen[root] = "(<" + strings.Join(namesOf(on), ">, <") + ">)"
+	}
 	var rows []*row
 	for _, a := range arms {
 		pat := a.Pattern
@@ -300,17 +313,47 @@ func (c *checker) waysOf(pos core.Pos, on string, t *core.Type, arms []*core.Arm
 			}
 		}
 		for _, one := range alternatives(pat) {
-			rows = append(rows, &row{arm: a, pats: []*core.Pattern{one}, used: new(bool)})
+			rows = append(rows, &row{arm: a, pats: c.apiece(one, on), used: new(bool)})
 		}
 	}
 	all := slices.Clone(rows)
-	w := m.plan(rows, []column{{on, t}}, on)
+	w := m.plan(rows, on, root)
 	for _, r := range all {
 		if !*r.used {
 			core.Fail(r.pos(), "duplicate", "nothing is left for this case")
 		}
 	}
 	return w
+}
+
+// beside stands for the values of a match that nothing puts together.
+const beside = ".beside"
+
+func namesOf(cols []column) (out []string) {
+	for _, c := range cols {
+		out = append(out, c.name)
+	}
+	return out
+}
+
+// apiece gives a pattern for each of the values of a match.
+func (c *checker) apiece(pat *core.Pattern, on []column) []*core.Pattern {
+	n := len(on)
+	switch {
+	case n == 1:
+		return []*core.Pattern{pat}
+	case pat.Kind == core.Anything:
+		out := make([]*core.Pattern, n)
+		for i := range out {
+			out[i] = &core.Pattern{Pos: pat.Pos}
+		}
+		return out
+	case pat.Kind != core.Made || !strings.HasPrefix(pat.Name, core.Several):
+		core.Fail(pat.Pos, "type", "%d values stand behind match, so this needs a pattern for each, in brackets", n)
+	case len(pat.Of) != n:
+		core.Fail(pat.Pos, "type", "%d values stand behind match, and this pattern is for %d", n, len(pat.Of))
+	}
+	return pat.Of
 }
 
 func (r *row) pos() core.Pos {
@@ -377,7 +420,7 @@ func (m *matching) with(name, what string, run func() *road) *road {
 func (m *matching) plan(rows []*row, cols []column, root string) *road {
 	if len(rows) == 0 {
 		left := m.known(root)
-		if left == unwanted {
+		if strings.Trim(left, "(_, )") == "" {
 			core.Fail(m.pos, "missing-case", "the cases do not cover every value; end with case _ for the rest")
 		}
 		core.Fail(m.pos, "missing-case", "the match does not cover %s", left)
@@ -389,7 +432,7 @@ func (m *matching) plan(rows []*row, cols []column, root string) *road {
 		leaf := &row{arm: first.arm, names: slices.Clone(first.names), used: first.used}
 		for i, p := range first.pats {
 			if p.Name != "" {
-				leaf.names = append(leaf.names, [2]string{p.Name, cols[i].name})
+				leaf.names = append(leaf.names, called{p.Name, cols[i].name, cols[i].moves})
 			}
 		}
 		w := &road{row: leaf, built: m.built}
@@ -403,7 +446,7 @@ func (m *matching) plan(rows []*row, cols []column, root string) *road {
 	without := func(r *row, more []*core.Pattern) *row {
 		q := *r
 		if n := r.pats[at].Name; r.pats[at].Kind == core.Anything && n != "" {
-			q.names = append(slices.Clone(r.names), [2]string{n, on.name})
+			q.names = append(slices.Clone(r.names), called{n, on.name, on.moves})
 		}
 		q.pats = slices.Concat(r.pats[:at], more, r.pats[at+1:])
 		return &q
@@ -513,7 +556,7 @@ func (m *matching) made(rows []*row, cols []column, at int, root string, without
 	}
 	// A row that names a value whose parts move gets it made again of them, so
 	// all of them need names.
-	whole := m.moves && c.prog.Owns(on.typ) && slices.ContainsFunc(rows, func(r *row) bool {
+	whole := on.moves && c.prog.Owns(on.typ) && slices.ContainsFunc(rows, func(r *row) bool {
 		return len(r.names) > 0 || r.pats[at].Kind == core.Anything && r.pats[at].Name != ""
 	})
 	var order []int
@@ -541,7 +584,7 @@ func (m *matching) made(rows []*row, cols []column, at int, root string, without
 			}
 		}
 	}
-	w := &road{on: on.name}
+	w := &road{on: on.name, moves: on.moves}
 	for _, v := range order {
 		fields := fieldsOf(v)
 		var here []*row
@@ -567,7 +610,7 @@ func (m *matching) made(rows []*row, cols []column, at int, root string, without
 		again := node(core.Make, m.pos)
 		again.Type, again.Variant = on.typ, v
 		for i, f := range fields {
-			col := column{unwanted, seenAs(f.Type)}
+			col := column{unwanted, seenAs(f.Type), on.moves}
 			if whole || slices.ContainsFunc(here, func(r *row) bool { q := r.pats[at+i]; return q.Kind != core.Anything || q.Name != "" }) {
 				col.name = m.nameFor(here, at+i)
 			}
@@ -658,13 +701,13 @@ func (w *road) steps(s *core.Stmt) []*core.Stmt {
 	case w.row != nil:
 		var out []*core.Stmt
 		for _, n := range w.row.names {
-			if n[0] == n[1] {
+			if n.as == n.value {
 				continue
 			}
-			let := &core.Stmt{Kind: core.Let, Ghost: s.Ghost, Pos: w.row.arm.Pos, Name: n[0], Alias: true, Move: s.Move}
-			let.Expr = w.again(n[1], let.Pos)
-			if g := w.row.arm.Guard; g != nil && let.Expr.Kind == core.Make && mention(g, n[0]) != nil {
-				core.Fail(g.Pos, "moved", "the parts of %s have moved here, so this condition cannot look at it; match without move", n[0])
+			let := &core.Stmt{Kind: core.Let, Ghost: s.Ghost, Pos: w.row.arm.Pos, Name: n.as, Alias: true, Move: n.moves}
+			let.Expr = w.again(n.value, let.Pos)
+			if g := w.row.arm.Guard; g != nil && let.Expr.Kind == core.Make && mention(g, n.as) != nil {
+				core.Fail(g.Pos, "moved", "the parts of %s have moved here, so this condition cannot look at it; match without move", n.as)
 			}
 			out = append(out, let)
 		}
@@ -680,7 +723,7 @@ func (w *road) steps(s *core.Stmt) []*core.Stmt {
 	case w.is != nil:
 		return []*core.Stmt{{Kind: core.If, Ghost: s.Ghost, Pos: w.is.Pos, Expr: w.same(), Then: w.yes.steps(s), Else: w.no.steps(s)}}
 	}
-	m := &core.Stmt{Kind: core.Match, Ghost: s.Ghost, Move: s.Move, Pos: s.Pos, Expr: variableAt(s.Expr.Pos, w.on)}
+	m := &core.Stmt{Kind: core.Match, Ghost: s.Ghost, Move: w.moves, Pos: s.Pos, Expr: variableAt(s.Expr.Pos, w.on)}
 	for _, ch := range w.of {
 		m.Arms = append(m.Arms, &core.Arm{Drawn: true, Pos: ch.pos, Name: ch.name, Binds: slices.Clone(ch.binds), Body: ch.then.steps(s)})
 	}
@@ -713,9 +756,9 @@ func (w *road) again(name string, pos core.Pos) *core.Expr {
 	return e
 }
 
-func renamedAll(e *core.Expr, names [][2]string) *core.Expr {
+func renamedAll(e *core.Expr, names []called) *core.Expr {
 	for _, n := range names {
-		renamed(e, n[0], n[1])
+		renamed(e, n.as, n.value)
 	}
 	return e
 }
@@ -740,31 +783,60 @@ func (w *road) value(pos core.Pos) *core.Expr {
 	return e
 }
 
-// unfold replaces a match with patterns in patterns by plain ones.
+// unfold replaces a match with patterns in patterns by plain ones. One on several
+// values, as match (a, b), looks at each by itself, as match a does.
 func (c *checker) unfold(s *core.Stmt) {
-	t, bad := c.attempt(duplicate(s.Expr), !c.proof)
+	values := []*core.Expr{s.Expr}
+	if c.standsApart(s) {
+		values = s.Expr.Args
+	}
+	var on []column
+	var out []*core.Stmt
+	for _, e := range values {
+		col, name := c.subject(s, e)
+		if on = append(on, col); name != nil {
+			out = append(out, name)
+		}
+	}
+	ways := c.waysOf(s.Pos, on, s.Arms, !c.proof)
+	out = append(out, ways.steps(s)...)
+	*s = core.Stmt{Kind: core.Block, Ghost: s.Ghost, Pos: s.Pos, Then: c.block(out)}
+}
+
+// standsApart says that a match in code is on several values that nothing has to put
+// together, because no case has a name for all of them.
+func (c *checker) standsApart(s *core.Stmt) bool {
+	if c.proof || s.Expr.Type != nil || s.Expr.Kind != core.Call || !strings.HasPrefix(s.Expr.Name, core.Several) {
+		return false
+	}
+	named := func(p *core.Pattern) bool { return p.Kind == core.Anything && p.Name != "" }
+	return !slices.ContainsFunc(s.Arms, func(a *core.Arm) bool {
+		return a.Pattern != nil && (named(a.Pattern) || a.Pattern.Kind == core.Either && slices.ContainsFunc(a.Pattern.Of, named))
+	})
+}
+
+// subject gives a value of a match, with the statement that names it if it has no
+// name yet.
+func (c *checker) subject(s *core.Stmt, e *core.Expr) (column, *core.Stmt) {
+	t, bad := c.attempt(duplicate(e), !c.proof)
 	if bad != nil {
 		panic(bad)
 	}
 	t = seenAs(t)
-	inner, out := *s, []*core.Stmt(nil)
-	on := s.Expr.Name
-	if s.Expr.Kind != core.Var || c.scope[on] == nil {
-		if s.Move {
-			core.Fail(s.Pos, "moved", "match move needs a variable that holds the value")
-		}
-		c.taken[".match"]++
-		on = fmt.Sprintf(".match%d", c.taken[".match"])
-		name := &core.Stmt{Kind: core.Let, Ghost: s.Ghost, Pos: s.Pos, Name: on, Expr: s.Expr, Within: s.Within}
-		if k := s.Expr.Kind; !c.proof {
-			name.Shows = k == core.Field || k == core.Index
-			inner.Move = !name.Shows && t.Kind == core.Named
-		}
-		inner.Expr, out = variableAt(s.Expr.Pos, on), []*core.Stmt{name}
+	if e.Kind == core.Var && c.scope[e.Name] != nil {
+		return column{e.Name, t, s.Move}, nil
 	}
-	ways := c.waysOf(s.Pos, on, t, s.Arms, !c.proof, inner.Move)
-	out = append(out, ways.steps(&inner)...)
-	*s = core.Stmt{Kind: core.Block, Ghost: s.Ghost, Pos: s.Pos, Then: c.block(out)}
+	if s.Move {
+		core.Fail(s.Pos, "moved", "match move needs a variable that holds the value")
+	}
+	c.taken[".match"]++
+	col := column{name: fmt.Sprintf(".match%d", c.taken[".match"]), typ: t}
+	name := &core.Stmt{Kind: core.Let, Ghost: s.Ghost, Pos: s.Pos, Name: col.name, Expr: e, Within: s.Within}
+	if !c.proof {
+		name.Shows = e.Kind == core.Field || e.Kind == core.Index
+		col.moves = !name.Shows && t.Kind == core.Named
+	}
+	return col, name
 }
 
 // unfolded does the same for one that gives a value in a promise or a proof.
@@ -778,11 +850,11 @@ func (c *checker) unfolded(e *core.Expr) *core.Expr {
 	}
 	of := e.Args[0]
 	if of.Kind == core.Var && c.scope[of.Name] != nil {
-		return c.waysOf(e.Pos, of.Name, t, e.Arms, false, false).value(e.Pos)
+		return c.waysOf(e.Pos, []column{{name: of.Name, typ: t}}, e.Arms, false).value(e.Pos)
 	}
 	c.taken[".match"]++
 	on := fmt.Sprintf(".match%d", c.taken[".match"])
-	out := node(core.LetIn, e.Pos, of, c.waysOf(e.Pos, on, t, e.Arms, false, false).value(e.Pos))
+	out := node(core.LetIn, e.Pos, of, c.waysOf(e.Pos, []column{{name: on, typ: t}}, e.Arms, false).value(e.Pos))
 	out.Name = on
 	return out
 }

@@ -188,6 +188,62 @@ func (l *lowering) moved(vars []int) {
 	})
 }
 
+// owner gives the type of a variable or of a part of one, and the variables that
+// have it. A part in memory of its own is seen as a list of one.
+func (l *lowering) owner(name string) (*core.Type, []int) {
+	root, fields, _ := l.prog.Part(l.fn, name)
+	t, vars := l.fn.Locals[root].Type, l.frame.vars[root]
+	for _, i := range fields {
+		t, vars = l.pieceOf(t, i, vars)
+	}
+	return t, vars
+}
+
+func (l *lowering) pieceOf(t *core.Type, i int, vars []int) (*core.Type, []int) {
+	f := l.prog.Type(t.Name).Machine[0].Fields[i]
+	vars = pick(vars, l.shape(t).fields[0][i])
+	if f.Boxed {
+		return &core.Type{Kind: core.Vec, Elem: f.Type}, append(vars, always1, always1)
+	}
+	return f.Type, vars
+}
+
+// movedPart says that the field e, which was at p, is no longer part of the
+// variable that had it. What the records on the way to it still have is held by
+// itself from now on.
+func (l *lowering) movedPart(e *core.Expr, p place) {
+	in := e.Args[0]
+	if f := l.prog.Type(in.Type.Name).Machine[0].Fields[e.Index]; f.Boxed {
+		l.emit(Free, 0, p.base, l.num(l.spread(f.Type).stride))
+	}
+	if !l.guards {
+		return
+	}
+	way := []*core.Expr{e}
+	for ; in.Kind == core.Field; in = in.Args[0] {
+		way = append(way, in)
+	}
+	t, vars := in.Type, l.frame.vars[in.Name]
+	for _, step := range slices.Backward(way) {
+		if at := slices.IndexFunc(l.held, func(h hold) bool { return h.of(t, vars) }); at >= 0 {
+			h := l.held[at]
+			l.held = slices.Delete(slices.Clone(l.held), at, at+1)
+			for i, f := range l.prog.Type(t.Name).Machine[0].Fields {
+				if of, part := l.pieceOf(t, i, vars); f.Mode != core.Ref && l.prog.Owns(of) {
+					l.hold(hold{t: of, vars: part, how: h.how})
+				}
+			}
+		}
+		t, vars = l.pieceOf(t, step.Index, vars)
+	}
+	l.held = slices.DeleteFunc(slices.Clone(l.held), func(h hold) bool { return h.of(t, vars) })
+}
+
+// of says that h is what a variable of type t has.
+func (h hold) of(t *core.Type, vars []int) bool {
+	return h.what == "" && len(h.vars) > 0 && len(vars) > 0 && h.vars[0] == vars[0] && core.Same(h.t, t)
+}
+
 // lends notes that a call may change the value at a place, which is a part of
 // the variable that e begins with. The type is that of the parameter.
 func (l *lowering) lends(e *core.Expr, t *core.Type, to place, param int, inner []int) {
@@ -198,9 +254,37 @@ func (l *lowering) lends(e *core.Expr, t *core.Type, to place, param int, inner 
 	if r := core.Root(e); r != nil {
 		if vars := l.frame.vars[r.Name]; len(vars) > 0 {
 			root = vars[0]
+			for _, h := range l.held { // it may be a part of what is left of a variable
+				if word := l.wordOf(e); word != 0 && h.what == "" && slices.Contains(h.vars, word) {
+					root = h.vars[0]
+				}
+			}
 		}
 	}
 	l.hold(hold{what: lends, t: t, to: to, param: param, vars: inner, root: root})
+}
+
+// wordOf gives a variable that the place e takes, or the part that leads to it, or
+// 0 if a variable has none.
+func (l *lowering) wordOf(e *core.Expr) int {
+	var way []*core.Expr
+	for ; e.Kind == core.Field || e.Kind == core.Index || e.Kind == core.Shown; e = e.Args[0] {
+		way = append(way, e)
+	}
+	t, vars := e.Type, l.frame.vars[e.Name]
+	for _, step := range slices.Backward(way) {
+		if step.Kind != core.Field || t.Kind != core.Named || !l.prog.Type(t.Name).Struct || l.isShare(t) {
+			break
+		}
+		f := l.prog.Type(t.Name).Machine[0].Fields[step.Index]
+		if t, vars = f.Type, pick(vars, l.shape(t).fields[0][step.Index]); f.Boxed {
+			break
+		}
+	}
+	if len(vars) == 0 {
+		return 0
+	}
+	return vars[0]
 }
 
 // gives notes that the caller gets back what became of the parameters that a
@@ -247,7 +331,9 @@ func (l *lowering) record() (acts []Act, operands []*Value) {
 		out := make([]Word, len(vars))
 		for i, n := range vars {
 			w, ok := now[n]
-			if !ok {
+			if n == always1 {
+				w = Word{From: Literal, N: 1}
+			} else if !ok {
 				w = word(l.read(n))
 			}
 			out[i] = w

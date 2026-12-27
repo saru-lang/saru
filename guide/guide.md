@@ -196,7 +196,7 @@ impl commonDivisor(a: int, b: int) -> int:
 - `//` rounds down, `%` is never negative, and what divides has to be above 0. `/` is for floats. There is no `null`, no exception and no inheritance.
 - `const patience = 30` may be a list, a text or a record too. `fn wait(host: string, port: int = 5432)` has a value for what a call leaves out, and a call can name arguments: `wait("a", port = 80)`.
 - `fn bounds(xs: List[int]) -> (low: int, high: int)` gives several values, and `low, high = bounds(xs)` takes them.
-- Methods stand in the block of a type, `fn area(self) -> int:`, and are called as `r.area()`. `r.with(count = 3)` is a copy with another field.
+- Methods stand in the block of a type, `fn area(self) -> int:`, and are called as `r.area()`. `r.with(count = 3)` is `r` with another field.
 
 ### Cases
 
@@ -295,7 +295,8 @@ impl longer(a: string, b: string) -> view string from a, b:
 
 - `mut` changes the caller's value. The promise says it too, `old(queue)` is what it was, and the call is `rename(mut names, 0, "ann")`.
 - `move` makes the function the owner, and the caller cannot use the value afterwards. Like `view` and `from`, it is about memory, so only an `impl` has it.
-- What is only lent, or a part of something, cannot be moved: `x.clone()` copies it, and `xs.pop()` and `place.replace(x)` take a value out.
+- What is only lent cannot be moved: `x.clone()` copies it, and `name: view T = x.field` gives a part of it a name. `xs.pop()` and `place.replace(x)` take a value out of a list or a variable.
+- A field moves out of a record of one's own, as in `Tree(parsed.items)`. After that the other fields can still be used, and the record as a whole cannot. In code `r.with(count = 3)` moves the other fields too, so write `r.clone().with(count = 3)` where `r` is lent.
 - `xs[a:b]` and `view T` point into a value and copy nothing. It cannot change while a view of it is in use.
 
 ## When a check fails
