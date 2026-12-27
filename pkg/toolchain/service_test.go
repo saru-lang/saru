@@ -25,21 +25,41 @@ type server struct {
 	exe, log string
 	port     int
 	cmd      *exec.Cmd
+	said     bytes.Buffer  // to its standard error
+	ended    chan struct{} // closed when the process is gone
 }
 
-// start runs the server and waits until it takes connections.
-func (s *server) start() {
+// run starts the program with a place to listen at.
+func (s *server) run(place string) {
 	s.t.Helper()
-	s.cmd = exec.Command(s.exe, fmt.Sprint(s.port), s.log)
+	s.said.Reset()
+	s.cmd, s.ended = exec.Command(s.exe, place, s.log), make(chan struct{})
+	s.cmd.Stderr = &s.said
 	if err := s.cmd.Start(); err != nil {
 		s.t.Fatal(err)
 	}
-	for range 200 {
+	go func(cmd *exec.Cmd, ended chan struct{}) {
+		cmd.Wait()
+		close(ended)
+	}(s.cmd, s.ended)
+}
+
+// start runs the server and waits until it takes connections. Before that it opens its
+// log, and for a new one Linux writes out all that waits for the disk, which has taken
+// three seconds in the CI. So only a server that has ended fails soon.
+func (s *server) start() {
+	s.t.Helper()
+	s.run(fmt.Sprint(s.port))
+	for began := time.Now(); time.Since(began) < time.Minute; time.Sleep(10 * time.Millisecond) {
 		if c, err := net.Dial("tcp", s.address()); err == nil {
 			c.Close()
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case <-s.ended:
+			s.t.Fatalf("the server ended before it took connections: %v, %s", s.cmd.ProcessState, &s.said)
+		default:
+		}
 	}
 	s.t.Fatal("the server takes no connections")
 }
@@ -49,7 +69,7 @@ func (s *server) address() string { return fmt.Sprintf("127.0.0.1:%d", s.port) }
 // kill ends the server as a crash would.
 func (s *server) kill() {
 	s.cmd.Process.Kill()
-	s.cmd.Wait()
+	<-s.ended
 }
 
 // talk sends pieces one by one and gives all that comes back until the server
@@ -152,10 +172,7 @@ func TestServicePlacesAndIdleConnections(t *testing.T) {
 		if strings.Contains(place, "%d") {
 			place = fmt.Sprintf(place, s.port)
 		}
-		s.cmd = exec.Command(s.exe, place, s.log)
-		if err := s.cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
+		s.run(place)
 		taken := false
 		for i := 0; i < 50 && !taken; i++ {
 			if c, err := net.Dial("tcp", to); err == nil {
