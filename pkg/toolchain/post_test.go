@@ -138,7 +138,7 @@ func TestMailIsSent(t *testing.T) {
 	const mails = "AUTH PLAIN AGFubgBzZWNyZXQ=\n\"\\x00ann\\x00secret\"\n" +
 		"MAIL FROM:<ann@example.com>\nRCPT TO:<bob@example.com>\nRCPT TO:<nobody@example.com>\nRSET\n" +
 		"MAIL FROM:<ann@example.com>\nRCPT TO:<bob@example.com>\nDATA\n\"Subject: x\\n\\n.dot\\n..\\nlast\\n\"\nQUIT\n"
-	const done = "login ok\nfirst the server says 550 no such\nmailbox\nsecond ok\nquit ok\n"
+	const done = "login ok\nfirst the server says 550 \"no such\\nmailbox\"\nsecond ok\nquit ok\n"
 	for _, c := range []struct{ kind, early, told, out string }{
 		{"p", "", hello + "STARTTLS\n" + hello + mails, "tls ok\n" + done},
 		{"s", "", hello + mails, done},

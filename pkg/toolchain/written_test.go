@@ -57,10 +57,15 @@ func TestAddressesAreText(t *testing.T) {
     require n == 7
     ensure true
 `
-	const code = `use std::net::dns
+	const code = `use std::errors
+use std::net
+use std::net::dns
 use std::net::mail
 use std::net::netip
+use std::net::smtp
+use std::net::textproto
 use std::net::url
+use std::strconv
 
 impl run(n: int) -> bytes:
     mut out: string = ""
@@ -81,12 +86,23 @@ impl run(n: int) -> bytes:
     six: bytes = [32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 171]
     mixed: bytes = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 192, 0, 2, 1]
     out.append(f"{netip.format(four)} {netip.format(six)} {netip.format(mixed)} {dns.nameOf(four)}\n")
+    out.append(f"{net.Addr(four, 80).text()} {net.Addr(six, 65535).text()} ({net.Addr("", 1).text()})\n")
+    match textproto.read("X-Own: \xff\r\n\r\n", 0):
+        case Ok(head):
+            for h in head.headers:
+                out.append(f"{h.name} {h.name.toLower()} {strconv.quote(h.value)}\n")
+        case Err(_):
+            pass
+    said: bytes = "no \xff\r\nbox"
+    out.append(f"{smtp.text(smtp.Refused(550, said))}, {smtp.text(smtp.Lost(errors.Cut))}\n")
     return out
 `
 	runsAlike(t, spec, code, "a%20b%FF%C3%A9 true true\n"+
 		"http://h:80/é/x http://h:80/x?q#f http://h:80é/ü?q http://h:80/a/ http://h:80é/ü \n"+
 		"=?utf-8?q?Zo=C3=AB?= <z@x.y>\n\"a \\\"b\\\"\\\\\" <\"é \\\"ü@ö\"@x.y>\n<>\n"+
-		"192.0.2.1 2001:db8::ab ::ffff:192.0.2.1 1.2.0.192.in-addr.arpa\n")
+		"192.0.2.1 2001:db8::ab ::ffff:192.0.2.1 1.2.0.192.in-addr.arpa\n"+
+		"192.0.2.1:80 [2001:db8::ab]:65535 ()\nX-Own x-own \"\\xff\"\n"+
+		"the server says 550 \"no \\xff\\r\\nbox\", it ended too early\n")
 }
 
 // Bytes that are no UTF-8 cannot come from a template or a search, because neither

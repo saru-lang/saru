@@ -1,12 +1,13 @@
 # What a request must be, after RFC 9113 section 8, and how the headers of an answer
 # are written.
 
+use std::internal::hpack
 use std::net::textproto
 
 type Request(headers: List[textproto.Header], length: int)
 
 # The request that headers make, if they make one.
-fn requestOf(hs: List[textproto.Header]) -> r: Option[Request]:
+fn requestOf(hs: List[hpack.Field]) -> r: Option[Request]:
     ensure r is None or isRequest(r.value.headers) and -1 <= r.value.length < 10000000000
     mut method: bytes = ""
     mut scheme: bytes = ""
@@ -75,7 +76,9 @@ fn requestOf(hs: List[textproto.Header]) -> r: Option[Request]:
                     length = n
                 if x.name == "host":
                     host = x.value.clone()
-                rest.push(x.clone())
+                proof:
+                    textproto.nameIsText(hs[i].name)
+                rest.push(textproto.Header(string.ofValid(x.name.clone()), x.value.clone()))
     if not hasMethod
             or not hasScheme
             or not hasPath
@@ -206,20 +209,31 @@ lemma makesRequest(front: List[textproto.Header], rest: List[textproto.Header]):
     assert isRequest(whole)
 
 # The headers of an answer as they are written: the status first.
-fn answerHeaders(status: int, hs: List[textproto.Header]) -> r: List[textproto.Header]:
+fn answerHeaders(status: int, hs: List[textproto.Header]) -> r: List[hpack.Field]:
     require 100 <= status < 1000
-    require all(len(h.name) < 0x100000 and len(h.value) < 0x100000 for h in hs)
+    require all(len(h.name.bytes) < 0x100000 and len(h.value) < 0x100000 for h in hs)
     ensure all(len(h.name) < 0x100000 and len(h.value) < 0x100000 for h in r)
     mut digits: bytes = ""
     digits.push('0' + status // 100)
     digits.push('0' + status // 10 % 10)
     digits.push('0' + status % 10)
-    mut r: List[textproto.Header] = [textproto.Header(":status", digits)]
+    mut r: List[hpack.Field] = [hpack.Field(":status", digits)]
     for x in hs:
         invariant all(len(h.name) < 0x100000 and len(h.value) < 0x100000 for h in r)
         name = lowered(x.name)
         if not isAboutConnection(name):
-            r.push(textproto.Header(name, x.value.clone()))
+            r.push(hpack.Field(name, x.value.clone()))
+    return r
+
+# The headers of a call as they are written.
+fn fieldsOf(hs: List[textproto.Header]) -> r: List[hpack.Field]:
+    require areShort(hs)
+    ensure all(len(h.name) < 0x100000 and len(h.value) < 0x100000 for h in r)
+    mut r: List[hpack.Field] = []
+    r.reserve(len(hs))
+    for x in hs:
+        invariant all(len(h.name) < 0x100000 and len(h.value) < 0x100000 for h in r)
+        r.push(hpack.Field(x.name.bytes.clone(), x.value.clone()))
     return r
 
 fn lowered(s: bytes) -> r: bytes:
@@ -233,8 +247,8 @@ fn lowered(s: bytes) -> r: bytes:
 pub impl areShort(hs: List[textproto.Header]) -> bool:
     mut ok = true
     for i, x in hs:
-        invariant ok == all(len(h.name) < 0x100000 and len(h.value) < 0x100000 for h in hs[:i])
-        if len(x.name) >= 0x100000 or len(x.value) >= 0x100000:
+        invariant ok == all(len(h.name.bytes) < 0x100000 and len(h.value) < 0x100000 for h in hs[:i])
+        if x.name.countBytes() >= 0x100000 or len(x.value) >= 0x100000:
             ok = false
     return ok
 
