@@ -544,21 +544,32 @@ func (c *checker) bounds(pos core.Pos, params []typeParam, args []*core.Type, at
 	}
 }
 
-// speaksOf says that promises can use a type as one that implements an
-// interface. They need only the meaning of its methods.
+// speaksOf says that promises can use a type as one that implements an interface. They
+// need only the meaning of its methods, but methods with the right names are not enough:
+// what is proved for every T rests on what the interface says of them, and only a type
+// that says that it implements it was asked to show that.
 func (c *checker) speaksOf(t *core.Type, want *interfaceDecl) bool {
 	name := methodsOf(t, false)
 	if e := c.made[t.Name].of; name == "" && e != nil {
 		name = e.name
 	}
-	lawful := !slices.ContainsFunc(want.fns, func(f *fnDecl) bool { return f.Proof }) || c.claims(t, want)
-	return name != "" && (mathematical(t) || t.Kind == core.Named && t.Spec == "" && lawful) &&
+	return name != "" && (mathematical(t) || t.Spec == "") && c.claims(t, want) &&
 		!slices.ContainsFunc(want.defs, func(d *defDecl) bool { return c.defs[name+"."+d.Name] == nil })
 }
 
-// claims says that a type itself says that it implements an interface.
+// claims says that a type itself says that it implements an interface. An int of
+// promises stands for the one that code has.
 func (c *checker) claims(t *core.Type, want *interfaceDecl) (ok bool) {
-	c.promises(c.made[t.Name].of, func(of *interfaceDecl) { ok = ok || of == want })
+	e := c.made[t.Name].of
+	if t.Kind == core.Int {
+		e = c.types["i64"]
+	} else if name := methodsOf(t, false); name != "" {
+		e = c.types[name]
+	}
+	if e != nil && e.machine == nil && e.logic == nil {
+		return false
+	}
+	c.promises(e, func(of *interfaceDecl) { ok = ok || of == want })
 	return ok
 }
 
