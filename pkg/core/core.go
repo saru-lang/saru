@@ -504,6 +504,11 @@ type Def struct {
 	Lent bool
 	// Constant says that it is the value of a constant.
 	Constant bool
+	// Gathers says that it was written for a sum or a list made with for.
+	Gathers bool
+	// Circular has the defs in the invariants of its parameters that rest on it in turn, so
+	// it cannot rest on them.
+	Circular []string
 	Lemmas   []*Lemma
 }
 

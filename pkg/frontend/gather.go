@@ -312,7 +312,7 @@ func (c *checker) gatherer(e *core.Expr, g *gathered, body, cond *core.Expr, out
 	}
 
 	n := variable(e, rounds, integer)
-	d := &core.Def{Pos: e.Pos, Name: name, Result: out, ResultName: "result", Params: []core.Param{{Name: rounds, Type: integer}}}
+	d := &core.Def{Pos: e.Pos, Name: name, Result: out, ResultName: "result", Gathers: true, Params: []core.Param{{Name: rounds, Type: integer}}}
 	low, left := whole(e, 0), n
 	before := built(core.Sub, e, integer, n, whole(e, 1))
 	rest := built(core.Call, e, out, before)
