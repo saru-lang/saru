@@ -53,8 +53,21 @@ func (p *parser) interfacePath() token {
 // interface does, so it takes nothing away.
 func (m *module) ofLanguage(name string) *module {
 	own := m.seen[operatorsUse]
-	if own == nil || !operatorNames[name] || m.declares(name) || slices.ContainsFunc(m.defs, func(d *defDecl) bool { return d.Name == name }) || slices.ContainsFunc(m.specs, func(s *specDecl) bool { return s.Name == name }) {
+	if own == nil || !operatorNames[name] || m.hasOfItsOwn(name) {
 		return nil
 	}
 	return own
+}
+
+// hasOfItsOwn says that m declares a name of the language itself. Once all of its files are
+// joined, the answer stays, and much asks for it.
+func (m *module) hasOfItsOwn(name string) bool {
+	has, known := m.ownNames[name]
+	if !known {
+		has = m.declares(name) || slices.ContainsFunc(m.defs, func(d *defDecl) bool { return d.Name == name }) || slices.ContainsFunc(m.specs, func(s *specDecl) bool { return s.Name == name })
+		if m.ownNames != nil {
+			m.ownNames[name] = has
+		}
+	}
+	return has
 }

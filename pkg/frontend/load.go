@@ -185,6 +185,9 @@ func load(root *Package, lib Library, proofs map[string]bool, tell func(Former))
 		}
 	}
 	for _, m := range order {
+		m.ownNames = map[string]bool{}
+	}
+	for _, m := range order {
 		c.declareAll(m)
 		c.apartFromConstants(m)
 	}
