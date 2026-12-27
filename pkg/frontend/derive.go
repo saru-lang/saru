@@ -19,6 +19,7 @@ import (
 const (
 	byWord       = "by"
 	encodingPath = "std/encoding"
+	jsonPath     = "std/encoding/json"
 	mismatchType = "Mismatch"
 	// encodingUse names the module whose types say why a value does not fit.
 	encodingUse = "encoding'"
@@ -547,6 +548,17 @@ var kinds = map[shapeKind]struct{ name, wanted, what string }{
 	stringShape: {"Bytes", "a text", "texts"},
 	timeShape:   {"Time", "a time such as 2026-12-23T19:04:05Z", "times"},
 	lengthShape: {"Duration", "a length of time such as 1m30s", "lengths of time"},
+}
+
+// wordsOfJSON has what JSON calls something that has another name in general.
+var wordsOfJSON = map[string]string{"a text": "a string", "a list": "an array", "a record": "an object"}
+
+// wanted gives what a Mismatch says that it wants, in the words of the form.
+func (f form) wanted(what string) string {
+	if word := wordsOfJSON[what]; word != "" && f.mod.path == jsonPath {
+		return word
+	}
+	return what
 }
 
 // kind gives what the methods of a form for a simple shape are called.

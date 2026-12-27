@@ -25,14 +25,14 @@ fn user(v: json.Value, deep: int) -> Option[User]:
     mut friends: List[User] = []
     if deep > 0:
         given = v.member("friends")
-        if not (given is json.Null):
-            items = try given.toList()
+        if given is Some and not (given.value is json.Null):
+            items = try given.value.toList()
             for i in range(len(items)):
                 friends.push(try user(items[i], deep - 1))
-    name = try v.member("name").toString()
-    age = try v.member("age").toInt()
-    height = try v.member("height").toFloat()
-    admin = try v.member("admin").toBool()
+    name = try (try v.member("name")).toString()
+    age = try (try v.member("age")).toInt()
+    height = try (try v.member("height")).toFloat()
+    admin = try (try v.member("admin")).toBool()
     return Some(User(name.clone(), age, height, admin, friends))
 
 fn show(mut out: bytes, u: User, deep: int):

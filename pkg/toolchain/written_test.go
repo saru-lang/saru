@@ -132,7 +132,7 @@ fn filled(source: bytes, name: string) -> string:
     match template.parse("é", source):
         case Err(why): return f"wrong at {why.at}"
         case Ok(ts):
-            match template.run(ts, "é", json.Object([json.Member("é", json.Text(name.clone()))])):
+            match template.run(ts, "é", json.Object([json.Member("é", json.String(name.clone()))])):
                 case Ok(text): return text
                 case Err(template.NoVariable(variable)): return f"no {variable}"
                 case Err(template.BadCall(called)): return f"bad {called}"
@@ -144,7 +144,7 @@ fn page(source: bytes, name: string) -> string:
         case Err(pages.Unsafe(where)): return f"unsafe {where}"
         case Err(_): return "wrong"
         case Ok(ts):
-            match ts.run("é", json.Text(name.clone())):
+            match ts.run("é", json.String(name.clone())):
                 case Ok(text): return text
                 case Err(_): return "another"
 

@@ -101,7 +101,7 @@ fn isTrue(v: json.Value) -> bool:
             return b
         case json.Number(digits):
             return not isZero(digits, 0)
-        case json.Text(s):
+        case json.String(s):
             return s != ""
         case json.Array(items):
             return len(items) > 0
@@ -120,10 +120,12 @@ fn textOf(v: json.Value) -> string:
     match v:
         case json.Null:
             return ""
-        case json.Text(s):
+        case json.String(s):
             return s
+        case json.Number(digits):
+            return digits
         case _:
-            return v.text()
+            return string.fromValid(json.written(v))
 
 # Functions
 
@@ -249,9 +251,11 @@ fn lookup(vars: List[Binding], name: string, n: int) -> Result[json.Value, Probl
         return Err(NoVariable(name))
     return Ok(vars[n - 1].value) if vars[n - 1].name == name else lookup(vars, name, n - 1)
 
-# A name that an object does not have gives null, and so does any name of null.
+fn memberOf(value: json.Value, name: string) -> json.Value:
+    return json.Null if value.member(name) is None else value.member(name).value
+
 fn fieldOf(v: json.Value, name: string) -> Result[json.Value, Problem]:
-    return Ok(v.member(name)) if v is json.Object or v is json.Null else Err(NoField(name))
+    return Ok(memberOf(v, name)) if v is json.Object or v is json.Null else Err(NoField(name))
 
 # The first argument that decides an "and" or an "or", or the last one. Those after
 # it are not looked at.
@@ -277,31 +281,31 @@ fn valuesOf(
 
 fn called(name: bytes, vs: List[json.Value]) -> Option[json.Value]:
     if name == "print" or name == "trusted":
-        return Some(json.Text(printed(vs, len(vs))))
+        return Some(json.String(printed(vs, len(vs))))
     if name == "println":
-        return Some(json.Text(line(vs, len(vs)) + "\n"))
+        return Some(json.String(line(vs, len(vs)) + "\n"))
     if name == "html":
-        return Some(json.Text(html.escape(printed(vs, len(vs)))))
+        return Some(json.String(html.escape(printed(vs, len(vs)))))
     if name == "jstext":
         s = printed(vs, len(vs)).bytes
-        return Some(json.Text(string.fromValid(scriptText(s, len(s)))))
+        return Some(json.String(string.fromValid(scriptText(s, len(s)))))
     if name == "css":
         s = printed(vs, len(vs))
-        return Some(json.Text(s if isStyle(s) else "unset"))
+        return Some(json.String(s if isStyle(s) else "unset"))
     if name == "bare":
         s = printed(vs, len(vs)).bytes
-        return Some(json.Text(string.fromValid(bare(s, len(s)))))
+        return Some(json.String(string.fromValid(bare(s, len(s)))))
     if name == "quoted":
-        return Some(json.Text("\"" + html.escape(printed(vs, len(vs))) + "\""))
+        return Some(json.String("\"" + html.escape(printed(vs, len(vs))) + "\""))
     if name == "urlquery":
-        return Some(json.Text(url.encode(printed(vs, len(vs)))))
+        return Some(json.String(url.encode(printed(vs, len(vs)))))
     if name == "link":
         address = printed(vs, len(vs)).bytes
-        return Some(json.Text(string.fromValid(link(address, len(address))) if isHarmless(address) else "#"))
+        return Some(json.String(string.fromValid(link(address, len(address))) if isHarmless(address) else "#"))
     if len(vs) == 0:
         return None
     if name == "printf":
-        return Some(json.Text(string.fromValid(try formatted(try vs[0].toString(), vs[1:], 0, 0))))
+        return Some(json.String(string.fromValid(try formatted(try vs[0].toString(), vs[1:], 0, 0))))
     if name == "index":
         return insideAll(vs[0], vs, 1)
     if name == "eq":
@@ -312,8 +316,8 @@ fn called(name: bytes, vs: List[json.Value]) -> Option[json.Value]:
         if name == "len":
             return Some(number(try lengthOf(vs[0])))
         if name == "json":
-            written = vs[0].text().bytes
-            return Some(json.Text(string.fromValid(inScript(written, len(written)))))
+            written = json.written(vs[0])
+            return Some(json.String(string.fromValid(inScript(written, len(written)))))
         return None
     if name == "slice":
         if len(vs) > 3:
@@ -418,7 +422,7 @@ fn printed(vs: List[json.Value], n: int) -> string:
     decreases n
     if n <= 0 or n > len(vs):
         return ""
-    apart = n > 1 and not (vs[n - 1] is json.Text) and not (vs[n - 2] is json.Text)
+    apart = n > 1 and not (vs[n - 1] is json.String) and not (vs[n - 2] is json.String)
     return printed(vs, n - 1) + (" " if apart else "") + textOf(vs[n - 1])
 
 fn line(vs: List[json.Value], n: int) -> string:
@@ -475,8 +479,8 @@ fn inside(v: json.Value, key: json.Value) -> Option[json.Value]:
             return Some(items[at]) if at < len(items) else None
         case json.Object(_):
             match key:
-                case json.Text(name):
-                    return Some(v.member(name))
+                case json.String(name):
+                    return Some(memberOf(v, name))
                 case _:
                     return None
         case _:
@@ -491,7 +495,7 @@ fn number(n: int) -> json.Value:
 
 fn lengthOf(v: json.Value) -> Option[int]:
     match v:
-        case json.Text(s):
+        case json.String(s):
             return Some(len(s.bytes))
         case json.Array(items):
             return Some(len(items))
@@ -545,11 +549,11 @@ fn placeOf(v: json.Value) -> Option[int]:
 # None also where a part of a text would begin or end within a character.
 fn sliced(v: json.Value, from: int, to: Option[int]) -> Option[json.Value]:
     match v:
-        case json.Text(s):
+        case json.String(s):
             end = to.value if to is Some else len(s.bytes)
             if not from <= end <= len(s.bytes):
                 return None
-            return Some(json.Text(try string.from(s.bytes[from:end])))
+            return Some(json.String(try string.from(s.bytes[from:end])))
         case json.Array(items):
             end = to.value if to is Some else len(items)
             return Some(json.Array(items[from:end])) if from <= end <= len(items) else None
@@ -591,9 +595,9 @@ fn comesBefore(a: json.Value, b: json.Value) -> Option[bool]:
                     return Some(isLess(try decimal(m), try decimal(n)))
                 case _:
                     return None
-        case json.Text(s):
+        case json.String(s):
             match b:
-                case json.Text(t):
+                case json.String(t):
                     return Some(s.before(t))
                 case _:
                     return None
@@ -644,7 +648,7 @@ fn rounds(v: json.Value) -> Option[List[Round]]:
         case json.Array(items):
             return Some([Round(number(i), items[i]) for i in range(len(items))])
         case json.Object(members):
-            return Some([Round(json.Text(m.name), m.value) for m in members])
+            return Some([Round(json.String(m.name), m.value) for m in members])
         case _:
             return None
 
@@ -929,7 +933,7 @@ fn operand(s: bytes, at: int, depth: int) -> f: Result[Found, SyntaxError]:
         return fields(s, end, Variable(try textIn(s, at, end)))
     if c == '"' or c == '`':
         t = try textAt(s, at)
-        return Ok(Found(Constant(json.Text(t.value)), t.end))
+        return Ok(Found(Constant(json.String(t.value)), t.end))
     if c == '(':
         if depth <= 0:
             return Err(SyntaxError(at))

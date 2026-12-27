@@ -12,7 +12,7 @@ use std::time
 
 pub const deepest = 1000  # arrays and objects may nest this far
 
-type Value = Null | Bool(value: bool) | Number(digits: string) | Text(value: string)
+type Value = Null | Bool(value: bool) | Number(digits: string) | String(value: string)
     | Array(items: List[Value]) | Object(members: List[Member]) implements Coded:
     # What follows makes values of the types that a program declares, as Coded has
     # them, and takes them apart.
@@ -40,18 +40,18 @@ type Value = Null | Bool(value: bool) | Number(digits: string) | Text(value: str
 
     # JSON has no bytes. What is no text stands in one as what base64.encode gives.
     fn fromString(s: string) -> Value:
-        return Text(s)
+        return String(s)
 
     # A time is a text such as "2026-12-23T19:04:05Z", and a length of time one such as "1m30s".
 
     fn fromTime(t: time.Time) -> Value:
-        return Text(t.text())
+        return String(t.text())
 
     fn toTime(self) -> Option[time.Time]:
         return time.parseTime(try self.toString())
 
     fn fromDuration(d: time.Duration) -> Value:
-        return Text(d.text())
+        return String(d.text())
 
     fn toDuration(self) -> Option[time.Duration]:
         return time.parseDuration(try self.toString())
@@ -90,11 +90,11 @@ type Value = Null | Bool(value: bool) | Number(digits: string) | Text(value: str
     # A text with the name of the case, or if that has fields an object with this
     # name for its only member.
     fn fromCase(name: string, fields: Option[Value]) -> Value:
-        return Text(name) if fields is None else Object([Member(name, fields.value)])
+        return String(name) if fields is None else Object([Member(name, fields.value)])
 
     fn caseName(self) -> Option[string]:
         match self:
-            case Text(name): return Some(name)
+            case String(name): return Some(name)
             case Object(members): return Some(members[0].name) if len(members) == 1 else None
             case _: return None
 
@@ -118,12 +118,13 @@ type Value = Null | Bool(value: bool) | Number(digits: string) | Text(value: str
     fn isKeptInJson(self) -> bool:
         return true
 
-    fn member(self, name: bytes) -> Value:
+    fn member(self, name: bytes) -> Option[Value]:
+        ensure result is None or size(result.value) < size(self)
         match self:
             case Object(members):
-                return memberFrom(members, name, 0)
+                return lastNamed(members, name, len(members))
             case _:
-                return Null
+                return None
 
     fn toBool(self) -> Option[bool]:
         match self:
@@ -144,7 +145,7 @@ type Value = Null | Bool(value: bool) | Number(digits: string) | Text(value: str
 
     fn toString(self) -> Option[string]:
         match self:
-            case Text(value):
+            case String(value):
                 return Some(value)
             case _:
                 return None
@@ -157,12 +158,11 @@ type Value = Null | Bool(value: bool) | Number(digits: string) | Text(value: str
                 return None
 
     fn text(self) -> string:
+        require self.hasValidNumbers()
         return string.fromValid(written(self))
 
-    # The same for people to read: each item and member has a line of its own, which
-    # begins with indent for each level that it is in. An indent of spaces and tabs
-    # changes nothing of what parse finds.
     fn format(self, indent: string) -> string:
+        require self.hasValidNumbers()
         return string.fromValid(lined(self, indent, "\n"))
 
     # Whether v is a value that JSON can hold, with at most depth levels.
@@ -171,7 +171,7 @@ type Value = Null | Bool(value: bool) | Number(digits: string) | Text(value: str
         match self:
             case Number(digits):
                 return len(digits.bytes) > 0 and afterNumber(digits, 0) == Some(len(digits.bytes))
-            case Text(value):
+            case String(value):
                 return string.isText(value)
             case Array(items):
                 return depth > 0 and all(x.isValid(depth - 1) for x in items)
@@ -252,7 +252,7 @@ pub fn string.toJson(self) -> Value:
     return Value.fromString(self)
 
 pub fn string.fromJson(v: Value) -> Result[string, encoding.Mismatch]:
-    return Ok(try v.toString() else Err(encoding.Mismatch([], encoding.Unlike("a text"))))
+    return Ok(try v.toString() else Err(encoding.Mismatch([], encoding.Unlike("a string"))))
 
 pub fn string.hasJson(self) -> bool:
     return true
@@ -301,7 +301,7 @@ pub fn List.toJson[T: Coded](self) -> Value:
     return Array([x.toJson() for x in self])
 
 pub fn List.fromJson[T: Coded](v: Value) -> Result[List[T], encoding.Mismatch]:
-    items = try v.toList() else Err(encoding.Mismatch([], encoding.Unlike("a list")))
+    items = try v.toList() else Err(encoding.Mismatch([], encoding.Unlike("an array")))
     return itemsOf(items, 0, [])
 
 # The values that items stand for from place i on, behind those that are done.
@@ -324,7 +324,7 @@ pub fn Map.toJson[K: keys.StringKey, V: Coded](self) -> Value:
     return Object([Member(e.key.toName(), e.value.toJson()) for e in self])
 
 pub fn Map.fromJson[K: keys.StringKey, V: Coded](v: Value) -> Result[Map[K, V], encoding.Mismatch]:
-    members = try v.toMembers() else Err(encoding.Mismatch([], encoding.Unlike("a record")))
+    members = try v.toMembers() else Err(encoding.Mismatch([], encoding.Unlike("an object")))
     return entriesOf(members, 0, [])
 
 # The entries that members stand for from place i on, behind those that are done.
@@ -355,7 +355,7 @@ pub type Problem = Malformed(at: int) | Unfit(at: int, what: encoding.Mismatch):
 
 fn encode[T: Coded](x: T) -> string:
     require x.hasJson()
-    return x.toJson().text()
+    return string.fromValid(written(x.toJson()))
 
 fn decode[T: Coded](s: bytes) -> Result[T, Problem]:
     v = try parse(s) else why: Err(Malformed(why.at))
@@ -364,7 +364,7 @@ fn decode[T: Coded](s: bytes) -> Result[T, Problem]:
 
 pub law isDecoded[T: Coded](x: T):
     require x.isKeptInJson() and x.toJson().isValid(deepest)
-    ensure decode[T](x.toJson().text()) == Ok(x)
+    ensure decode[T](encode(x)) == Ok(x)
 
 # Where in a text the value begins to which a path leads, or if there is none, the
 # last one on the way to it.
@@ -525,7 +525,7 @@ fn valueAt(s: bytes, start: int, depth: int) -> r: Result[Found, SyntaxError]:
     if c == '"':
         q = try quoted(s, at + 1, "")
         value = try string.from(q.value) else Err(SyntaxError(at))
-        return Ok(Found(Text(value), q.end))
+        return Ok(Found(String(value), q.end))
     if c == '[':
         if depth <= 0:
             return Err(SyntaxError(at))
@@ -584,12 +584,16 @@ fn parse(s: bytes) -> Result[Value, SyntaxError]:
     rest = afterSpaces(s, found.end)
     return Ok(found.value) if rest >= len(s) else Err(SyntaxError(rest))
 
-# The first member of an object with a name, or Null.
-fn memberFrom(members: List[Member], name: bytes, i: int) -> Value:
-    decreases len(members) - i
-    if i < 0 or i >= len(members):
-        return Null
-    return members[i].value if members[i].name.bytes == name else memberFrom(members, name, i + 1)
+pub law readIsValid(s: bytes) for parse:
+    ensure parse(s) is Err or parse(s).value.isValid(deepest) and parse(s).value.hasValidNumbers()
+
+fn lastNamed(members: List[Member], name: bytes, n: int) -> Option[Value]:
+    decreases n
+    ensure result is None or size(result.value) < size(members)
+    if n <= 0 or n > len(members):
+        return None
+    last = members[n - 1]
+    return Some(last.value) if last.name.bytes == name else lastNamed(members, name, n - 1)
 
 # What a value says to a program that expects a certain kind, or None. For a type of
 # the program there is decode.
@@ -638,7 +642,7 @@ pub fn written(v: Value) -> bytes:
             return "true" if b else "false"
         case Number(digits):
             return digits
-        case Text(value):
+        case String(value):
             return quotes(value)
         case Array(items):
             return "[" + itemsWritten(items, len(items)) + "]"
@@ -701,7 +705,9 @@ pub law textGrows(s: bytes, c: int):
 pub fn inside(members: List[Member]) -> bytes:
     return membersWritten(members, len(members))
 
-# For whoever writes an object in pieces.
+fn appendValue(mut out: bytes, value: Value):
+    ensure out == old(out) + written(value) and string.isText(written(value))
+
 fn appendQuoted(mut out: bytes, s: string):
     ensure out == old(out) + quotes(s) and string.isText(quotes(s))
 
@@ -720,6 +726,14 @@ pub law objectWritten(members: List[Member]):
 pub law comesBack(v: Value):
     require v.isValid(deepest)
     ensure parse(written(v)) == Ok(v)
+
+pub law textIsRead(v: Value):
+    require v.isValid(deepest)
+    ensure parse(v.text()) == Ok(v)
+
+pub law formatIsRead(v: Value, indent: string):
+    require v.isValid(deepest) and all(c == ' ' or c == '\t' for c in indent.bytes)
+    ensure parse(v.format(indent)) == Ok(v)
 
 pub law arrayGrows(items: List[Value], x: Value):
     ensure written(Array(items + [x]))
@@ -756,6 +770,9 @@ fn named(members: List[Member], name: bytes, n: int) -> Result[Option[Value], en
 pub law intIsBack(n: int) for Value.fromInt:
     require encoding.isInWord(n)
     ensure Value.fromInt(n).toInt() == Some(n)
+
+pub law intIsNumber(n: int) for Value.fromInt:
+    ensure Value.fromInt(n).isValid(0) and Value.fromInt(n).hasValidNumbers()
 
 pub law timeIsBack(t: time.Time) for Value.fromTime:
     require t.isValid()

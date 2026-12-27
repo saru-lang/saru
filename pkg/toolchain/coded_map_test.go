@@ -169,7 +169,7 @@ impl run(n: int) -> bytes:
 const mapsWritten = `{"b":1,"a":2,"é":3,"":4}
 {}
 at 22: b is there more than once
-at 0: it is not a record
+at 0: it is not an object
 at 14: a is not a whole number
 {"b":1,"a":null}
 at 27: [2].y[1] is not a whole number
@@ -177,7 +177,7 @@ at 27: [2].y[1] is not a whole number
 {"name":"s","stock":{}}
 at 37: stock.y is not a whole number from 0 to 65535
 at 42: stock.z is there more than once
-at 23: stock is not a record
+at 23: stock is not an object
 {"ann":7,"bob":25} no JSON`
 
 func TestMapsInJSONRun(t *testing.T) {

@@ -7,7 +7,7 @@ pub impl Value =
       Null
     | Bool(value: bool)
     | Number(digits: string)
-    | Text(value: string)
+    | String(value: string)
     | Array(items: List[Value])
     | Object(members: List[Member]):
     pub impl fromBool(b: bool) -> Value:
@@ -32,16 +32,16 @@ pub impl Value =
         return v.isValid(0) and v.toFloat() == Some(x)
 
     pub impl fromString(move s: string) -> Value:
-        return Text(s)
+        return String(s)
 
     pub impl fromTime(t: time.Time) -> Value:
-        return Text(t.text())
+        return String(t.text())
 
     pub impl toTime(self) -> Option[time.Time]:
         return time.parseTime(try self.toString())
 
     pub impl fromDuration(d: time.Duration) -> Value:
-        return Text(d.text())
+        return String(d.text())
 
     pub impl toDuration(self) -> Option[time.Duration]:
         return time.parseDuration(try self.toString())
@@ -98,11 +98,11 @@ pub impl Value =
     pub impl fromCase(name: string, move fields: Option[Value]) -> Value:
         match move fields:
             case Some(v): return Object([Member(name.clone(), v)])
-            case None: return Text(name.clone())
+            case None: return String(name.clone())
 
     pub impl caseName(self) -> Option[view string]:
         match self:
-            case Text(name): return Some(name)
+            case String(name): return Some(name)
             case Object(members): return Some(members[0].name) if len(members) == 1 else None
             case _: return None
 
@@ -120,20 +120,19 @@ pub impl Value =
     proof jsonComesBack(self):
         pass
 
-    pub impl member(self, name: bytes) -> view Value from self:
+    pub impl member(self, name: bytes) -> Option[view Value] from self:
         match self:
             case Object(members):
-                return memberFrom(members, name, 0)
+                return lastNamed(members, name, len(members))
             case _:
-                return Null
+                return None
 
-    # A string that code has is one, so only the numbers and the depth are looked at.
     pub impl isValid(self, depth: int) -> bool:
         decreases size(self)
         match self:
             case Number(digits):
                 return len(digits.bytes) > 0 and afterNumber(digits, 0) == Some(len(digits.bytes))
-            case Text(value):
+            case String(value):
                 assert string.isText(value)
                 return true
             case Array(items):
@@ -186,7 +185,7 @@ pub impl Value =
 
     pub impl toString(self) -> Option[view string]:
         match self:
-            case Text(value):
+            case String(value):
                 return Some(value)
             case _:
                 return None
@@ -245,7 +244,7 @@ impl string implements Coded:
         return Value.fromString(self.clone())
 
     impl fromJson(v: Value) -> Result[string, encoding.Mismatch]:
-        x = try v.toString() else Err(encoding.Mismatch([], encoding.Unlike("a text")))
+        x = try v.toString() else Err(encoding.Mismatch([], encoding.Unlike("a string")))
         return Ok(x.clone())
 
     impl hasJson(self) -> bool:
@@ -312,7 +311,7 @@ impl List[T: Coded] implements Coded:
         return Array(out)
 
     impl fromJson(v: Value) -> Result[List[T], encoding.Mismatch]:
-        items = try v.toList() else Err(encoding.Mismatch([], encoding.Unlike("a list")))
+        items = try v.toList() else Err(encoding.Mismatch([], encoding.Unlike("an array")))
         mut out: List[T] = []
         for i in range(len(items)):
             invariant itemsOf(items, i, out) == itemsOf(items, 0, [])
@@ -346,7 +345,7 @@ impl Map[K: keys.StringKey, V: Coded] implements Coded:
         return Object(out)
 
     impl fromJson(v: Value) -> Result[Map[K, V], encoding.Mismatch]:
-        members = try v.toMembers() else Err(encoding.Mismatch([], encoding.Unlike("a record")))
+        members = try v.toMembers() else Err(encoding.Mismatch([], encoding.Unlike("an object")))
         mut out: Map[K, V] = Map.new()
         for i, m in members:
             invariant entriesOf(members, i, out) == entriesOf(members, 0, [])
@@ -382,7 +381,10 @@ lemma entriesComeBack[K: keys.StringKey, V: Coded](m: Map[K, V], i: int):
 
 pub impl encode[T: Coded](x: T) -> string:
     v = x.toJson()
-    return v.text()
+    mut out: bytes = []
+    appendValue(mut out, v)
+    assert out == written(v)
+    return string.fromValid(out)
 
 pub impl decode[T: Coded](s: bytes) -> Result[T, Problem]:
     v = try parse(s) else why: Err(Malformed(why.at))
@@ -698,7 +700,7 @@ impl valueAt(s: bytes, start: int, depth: int) -> Result[Found, SyntaxError]:
     if c == '"':
         match try readText(s, at + 1):
             case Said(value, end):
-                return Ok(Found(Text(value), end))
+                return Ok(Found(String(value), end))
     if c == '[':
         if depth <= 0:
             return Err(SyntaxError(at))
@@ -789,18 +791,18 @@ pub impl parse(s: bytes) -> Result[Value, SyntaxError]:
                 return Ok(value)
             return Err(SyntaxError(rest))
 
-impl memberFrom(members: List[Member], name: bytes, i: int) -> view Value from members:
-    if i < 0 or i >= len(members):
-        return Null
-    mut j = i
-    while j < len(members) and members[j].name.bytes != name:
-        invariant i <= j and j <= len(members)
-        invariant memberFrom(members, name, i) == memberFrom(members, name, j)
-        decreases len(members) - j
-        j += 1
-    if j < len(members):
-        return members[j].value
-    return Null
+impl lastNamed(members: List[Member], name: bytes, n: int) -> Option[view Value] from members:
+    if n > len(members):
+        return None
+    mut left = n
+    while left > 0:
+        invariant left <= len(members)
+        invariant lastNamed(members, name, n) == lastNamed(members, name, left)
+        decreases left
+        left -= 1
+        if members[left].name.bytes == name:
+            return Some(members[left].value)
+    return None
 
 fn appendInString(mut out: bytes, c: int):
     require 0 <= c and c < 256
@@ -839,21 +841,20 @@ pub impl appendQuoted(mut out: bytes, s: string):
     proof:
         quotesAreText(s)
 
-fn appendValue(mut out: bytes, v: Value):
-    ensure out == old(out) + written(v) and string.isText(written(v))
-    decreases size(v), 0
-    match v:
+pub impl appendValue(mut out: bytes, value: Value):
+    decreases size(value), 0
+    match value:
         case Null:
             out.append("null")
-        case Bool(b):
-            if b:
+        case Bool(isTrue):
+            if isTrue:
                 out.append("true")
             else:
                 out.append("false")
         case Number(digits):
             out.append(digits)
-        case Text(value):
-            appendQuoted(mut out, value)
+        case String(text):
+            appendQuoted(mut out, text)
         case Array(items):
             out.push('[')
             appendItems(mut out, items)
@@ -1084,7 +1085,7 @@ fn appendLined(mut out: bytes, v: Value, indent: bytes, start: bytes):
             appendValue(mut out, v)
 
 fn stopsNumber(y: bytes) -> bool:
-    return len(y) == 0 or y[0] == ',' or y[0] == ']' or y[0] == '}'
+    return len(y) == 0 or y[0] == ',' or y[0] == ']' or y[0] == '}' or isSpace(y[0])
 
 lemma afterSpacesStop(s: bytes, at: int):
     require 0 <= at and at <= len(s)
@@ -1370,7 +1371,7 @@ lemma writtenHead(v: Value, depth: int):
             pass
         case Number(digits):
             assert afterNumber(digits, 0) is Some
-        case Text(_):
+        case String(_):
             pass
         case Array(_):
             pass
@@ -1659,10 +1660,10 @@ lemma valueAtWritten(before: bytes, v: Value, after: bytes, depth: int):
             assert s[len(before):len(before) + len(digits)] == digits
             assert string.fromValid(digits) == number
             assert valueAt(s, len(before), depth) == Ok(Found(Number(number), len(before) + len(digits)))
-        case Text(value):
+        case String(value):
             quotedText(before, value, after)
             assert string.from(value.bytes) == Some(value)
-            assert valueAt(s, len(before), depth) == Ok(Found(Text(value), len(before) + len(written(v))))
+            assert valueAt(s, len(before), depth) == Ok(Found(String(value), len(before) + len(written(v))))
         case Array(items):
             assert written(v) == "[" + itemsWritten(items, len(items)) + "]"
             assert depth > 0
@@ -1740,6 +1741,429 @@ proof comesBack(v: Value):
     catEmptyRight(s)
     valueAtWritten("", v, "", deepest)
 
+lemma writtenIsText(v: Value, depth: int):
+    require v.isValid(depth)
+    ensure string.isText(written(v))
+    decreases size(v), 0
+    match v:
+        case Null: string.asciiIsText("null")
+        case Bool(_):
+            string.asciiIsText("true")
+            string.asciiIsText("false")
+        case Number(digits):
+            numberIsText(digits, 0)
+            assert digits.bytes[0:len(digits.bytes)] == digits.bytes
+        case String(value): quotesAreText(value)
+        case Array(items):
+            itemsAreText(items, len(items), depth - 1)
+            string.asciiIsText("[")
+            string.asciiIsText("]")
+            threeTexts("[", itemsWritten(items, len(items)), "]")
+        case Object(members):
+            membersAreText(members, len(members), depth - 1)
+            string.asciiIsText("{")
+            string.asciiIsText("}")
+            threeTexts("{", membersWritten(members, len(members)), "}")
+
+lemma itemsAreText(items: List[Value], n: int, depth: int):
+    require 0 <= n <= len(items) and all(x.isValid(depth) for x in items)
+    ensure string.isText(itemsWritten(items, n))
+    decreases size(items), n
+    string.asciiIsText("")
+    string.asciiIsText(",")
+    if n > 0:
+        itemsAreText(items, n - 1, depth)
+        writtenIsText(items[n - 1], depth)
+        threeTexts(itemsWritten(items, n - 1), "," if n > 1 else "", written(items[n - 1]))
+
+lemma membersAreText(members: List[Member], n: int, depth: int):
+    require 0 <= n <= len(members)
+    require all(string.isText(m.name) and m.value.isValid(depth) for m in members)
+    ensure string.isText(membersWritten(members, n))
+    decreases size(members), n
+    string.asciiIsText("")
+    string.asciiIsText(",")
+    string.asciiIsText(":")
+    if n > 0:
+        m = members[n - 1]
+        membersAreText(members, n - 1, depth)
+        writtenIsText(m.value, depth)
+        quotesAreText(m.name)
+        comma: bytes = "," if n > 1 else ""
+        threeTexts(membersWritten(members, n - 1), comma, quotes(m.name))
+        threeTexts(membersWritten(members, n - 1) + comma + quotes(m.name), ":", written(m.value))
+
+proof textIsRead(v: Value):
+    comesBack(v)
+    writtenIsText(v, deepest)
+    assert v.text().bytes == written(v)
+
+fn isBlank(s: bytes) -> bool:
+    return all(isSpace(c) for c in s)
+
+lemma afterBlank(s: bytes, at: int, end: int):
+    require 0 <= at <= end <= len(s) and isBlank(s[at:end]) and (end == len(s) or not isSpace(s[end]))
+    ensure afterSpaces(s, at) == end
+    decreases end - at
+    if at < end:
+        assert s[at:end][0] == s[at]
+        assert isBlank(s[at + 1:end]):
+            assert s[at + 1:end] == s[at:end][1:]
+        afterBlank(s, at + 1, end)
+
+lemma arrayStep(s: bytes, start: int, depth: int):
+    require 0 <= start and start <= len(s) and 0 < depth
+    require byteAt(s, afterSpaces(s, start)) == Some('[')
+    require byteAt(s, afterSpaces(s, afterSpaces(s, start) + 1)) != Some(']')
+    ensure valueAt(s, start, depth) == itemsAt(s, afterSpaces(s, start) + 1, depth - 1, [])
+    pass
+
+lemma objectStep(s: bytes, start: int, depth: int):
+    require 0 <= start and start <= len(s) and 0 < depth
+    require byteAt(s, afterSpaces(s, start)) == Some('{')
+    require byteAt(s, afterSpaces(s, afterSpaces(s, start) + 1)) != Some('}')
+    ensure valueAt(s, start, depth) == membersAt(s, afterSpaces(s, start) + 1, depth - 1, [])
+    pass
+
+fn stringAt(s: bytes, at: int) -> Result[Found, SyntaxError]:
+    require 0 <= at < len(s)
+    match quoted(s, at + 1, ""):
+        case Ok(found):
+            if string.from(found.value) is None:
+                return Err(SyntaxError(at))
+            return Ok(Found(String(string.from(found.value).value), found.end))
+        case Err(why):
+            return Err(why)
+
+lemma stringStep(s: bytes, start: int, depth: int):
+    require 0 <= start <= len(s) and byteAt(s, afterSpaces(s, start)) == Some('"')
+    ensure valueAt(s, start, depth) == stringAt(s, afterSpaces(s, start))
+    pass
+
+fn numberAt(s: bytes, at: int) -> Result[Found, SyntaxError]:
+    require 0 <= at < len(s)
+    match afterNumber(s, at):
+        case Some(end): return Ok(Found(Number(string.fromValid(s[at:end])), end))
+        case None: return Err(SyntaxError(at))
+
+lemma numberStep(s: bytes, start: int, depth: int):
+    require 0 <= start <= len(s) and afterSpaces(s, start) < len(s)
+    require all(c != s[afterSpaces(s, start)] for c in ['n', 't', 'f', '"', '[', '{'])
+    ensure valueAt(s, start, depth) == numberAt(s, afterSpaces(s, start))
+    pass
+
+lemma memberStep(
+    s: bytes, start: int, depth: int, done: List[Member], name: string, quote: int, value: Value, end: int
+):
+    require 0 <= start <= len(s) and byteAt(s, afterSpaces(s, start)) == Some('"')
+    require quoted(s, afterSpaces(s, start) + 1, "") == Ok(Quoted(name.bytes, quote))
+    require string.from(name.bytes) == Some(name)
+    require afterSpaces(s, quote) == quote and byteAt(s, quote) == Some(':')
+    require valueAt(s, quote + 1, depth) == Ok(Found(value, end))
+    ensure byteAt(s, afterSpaces(s, end)) == Some(',')
+        implies membersAt(s, start, depth, done)
+            == membersAt(s, afterSpaces(s, end) + 1, depth, done + [Member(name, value)])
+    ensure byteAt(s, afterSpaces(s, end)) == Some('}')
+        implies membersAt(s, start, depth, done)
+            == Ok(Found(Object(done + [Member(name, value)]), afterSpaces(s, end) + 1))
+    pass
+
+lemma valueBehindBlank(s: bytes, at: int, start: int, depth: int):
+    require 0 <= at <= start <= len(s) and afterSpaces(s, at) == start and afterSpaces(s, start) == start
+    ensure valueAt(s, at, depth) == valueAt(s, start, depth)
+    if start < len(s):
+        first = afterSpaces(s, start + 1)
+        if s[start] == '[' and depth > 0 and byteAt(s, first) != Some(']'):
+            arrayStep(s, at, depth)
+            arrayStep(s, start, depth)
+        elif s[start] == '{' and depth > 0 and byteAt(s, first) != Some('}'):
+            objectStep(s, at, depth)
+            objectStep(s, start, depth)
+        elif s[start] == '"':
+            stringStep(s, at, depth)
+            stringStep(s, start, depth)
+        elif s[start] != 'n' and s[start] != 't' and s[start] != 'f' and s[start] != '[' and s[start] != '{':
+            numberStep(s, at, depth)
+            numberStep(s, start, depth)
+
+lemma linedHead(v: Value, depth: int, indent: bytes, start: bytes):
+    require v.isValid(depth)
+    ensure len(lined(v, indent, start)) > 0 and not isSpace(lined(v, indent, start)[0])
+    ensure lined(v, indent, start)[0] != ']' and lined(v, indent, start)[0] != '}'
+    writtenHead(v, depth)
+    match v:
+        case Array(items):
+            if len(items) > 0:
+                assert lined(v, indent, start)[0] == '['
+        case Object(members):
+            if len(members) > 0:
+                assert lined(v, indent, start)[0] == '{'
+        case _: pass
+
+lemma itemsLinedCons(x: Value, rest: List[Value], n: int, indent: bytes, start: bytes):
+    require 0 <= n <= len(rest)
+    ensure itemsLined([x] + rest, n + 1, indent, start)
+        == start + lined(x, indent, start) + ("," if n > 0 else "") + itemsLined(rest, n, indent, start)
+    decreases n
+    if n > 0:
+        itemsLinedCons(x, rest, n - 1, indent, start)
+        assert ([x] + rest)[n] == rest[n - 1]
+
+lemma membersLinedCons(m: Member, rest: List[Member], n: int, indent: bytes, start: bytes):
+    require 0 <= n <= len(rest)
+    ensure membersLined([m] + rest, n + 1, indent, start)
+        == start + quotes(m.name) + ": " + lined(m.value, indent, start)
+            + ("," if n > 0 else "") + membersLined(rest, n, indent, start)
+    decreases n
+    if n > 0:
+        membersLinedCons(m, rest, n - 1, indent, start)
+        assert ([m] + rest)[n] == rest[n - 1]
+
+lemma itemsAtLined(
+    prefix: bytes, items: List[Value], done: List[Value], last: bytes, after: bytes, indent: bytes, start: bytes, depth: int
+):
+    require len(items) > 0 and all(x.isValid(depth) for x in items)
+    require isBlank(indent) and isBlank(start) and isBlank(last)
+    ensure itemsAt(prefix + itemsLined(items, len(items), indent, start) + last + "]" + after, len(prefix), depth, done)
+        == Ok(Found(
+            Array(done + items), len(prefix) + len(itemsLined(items, len(items), indent, start)) + len(last) + 1
+        ))
+    decreases depth, 2, len(items)
+    first = items[0]
+    rest = items[1:]
+    listConsValue(items)
+    itemsLinedCons(first, rest, len(rest), indent, start)
+    w = lined(first, indent, start)
+    tail = last + "]" + after if len(rest) == 0
+        else "," + itemsLined(rest, len(rest), indent, start) + last + "]" + after
+    s = prefix + start + w + tail
+    assert s == prefix + itemsLined(items, len(items), indent, start) + last + "]" + after
+    linedHead(first, depth, indent, start)
+    valueAtLined(prefix + start, first, tail, indent, start, depth)
+    from = len(prefix) + len(start)
+    assert s[len(prefix):from] == start
+    assert s[from] == w[0]
+    afterBlank(s, len(prefix), from)
+    valueBehindBlank(s, len(prefix), from, depth)
+    end = from + len(w)
+    assert valueAt(s, len(prefix), depth) == Ok(Found(first, end))
+    if len(rest) == 0:
+        assert s[end:end + len(last)] == last
+        assert s[end + len(last)] == ']'
+        afterBlank(s, end, end + len(last))
+        itemsAtEnd(s, len(prefix), depth, done, first, end)
+        listCatValueCongr([first], items, done)
+    else:
+        assert s[end] == ','
+        afterSpacesStop(s, end)
+        itemsAtStep(s, len(prefix), depth, done, first, end)
+        next = prefix + start + w + ","
+        assert s == next + itemsLined(rest, len(rest), indent, start) + last + "]" + after
+        assert len(next) == end + 1
+        itemsAtLined(next, rest, done + [first], last, after, indent, start, depth)
+        assert (done + [first]) + rest == done + items
+
+lemma membersAtLined(
+    prefix: bytes, members: List[Member], done: List[Member], last: bytes, after: bytes, indent: bytes, start: bytes, depth: int
+):
+    require len(members) > 0 and all(string.isText(m.name) and m.value.isValid(depth) for m in members)
+    require isBlank(indent) and isBlank(start) and isBlank(last)
+    ensure membersAt(prefix + membersLined(members, len(members), indent, start) + last + "}" + after, len(prefix), depth, done)
+        == Ok(Found(
+            Object(done + members), len(prefix) + len(membersLined(members, len(members), indent, start)) + len(last) + 1
+        ))
+    decreases depth, 3, len(members)
+    soundHeadMember(members, depth)
+    first = members[0]
+    rest = members[1:]
+    listConsMember(members)
+    membersLinedCons(first, rest, len(rest), indent, start)
+    name = quotes(first.name)
+    w = lined(first.value, indent, start)
+    tail = last + "}" + after if len(rest) == 0
+        else "," + membersLined(rest, len(rest), indent, start) + last + "}" + after
+    s = prefix + start + name + ": " + w + tail
+    assert s == prefix + membersLined(members, len(members), indent, start) + last + "}" + after
+    textHead(first.name)
+    at = len(prefix) + len(start)
+    assert s[len(prefix):at] == start
+    assert s[at] == name[0]
+    afterBlank(s, len(prefix), at)
+    assert s == (prefix + start) + name + (": " + w + tail)
+    quotedText(prefix + start, first.name, ": " + w + tail)
+    quote = at + len(name)
+    assert quoted(s, at + 1, "") == Ok(Quoted(first.name.bytes, quote))
+    assert s[quote] == ':'
+    afterSpacesStop(s, quote)
+    linedHead(first.value, depth, indent, start)
+    before = prefix + start + name + ": "
+    assert s == before + w + tail
+    assert stopsNumber(tail):
+        if len(rest) == 0 and len(last) > 0:
+            assert tail[0] == last[0]
+    valueAtLined(before, first.value, tail, indent, start, depth)
+    assert len(before) == quote + 2
+    assert s[quote + 1] == ' ' and s[quote + 2] == w[0]
+    afterSpacesStop(s, quote + 2)
+    assert afterSpaces(s, quote + 1) == quote + 2
+    valueBehindBlank(s, quote + 1, quote + 2, depth)
+    end = quote + 2 + len(w)
+    assert valueAt(s, quote + 1, depth) == Ok(Found(first.value, end))
+    assert string.from(first.name.bytes) == Some(first.name)
+    assert Member(first.name, first.value) == first
+    memberStep(s, len(prefix), depth, done, first.name, quote, first.value, end)
+    if len(rest) == 0:
+        assert s[end:end + len(last)] == last
+        assert s[end + len(last)] == '}'
+        afterBlank(s, end, end + len(last))
+        closes = afterSpaces(s, end)
+        assert closes == end + len(last) and byteAt(s, closes) == Some('}')
+        assert membersAt(s, len(prefix), depth, done)
+            == Ok(Found(Object(done + [Member(first.name, first.value)]), closes + 1))
+        listCatMemberCongr([first], members, done)
+    else:
+        assert s[end] == ','
+        afterSpacesStop(s, end)
+        comma = afterSpaces(s, end)
+        assert comma == end and byteAt(s, comma) == Some(',')
+        assert membersAt(s, len(prefix), depth, done)
+            == membersAt(s, comma + 1, depth, done + [Member(first.name, first.value)])
+        next = prefix + start + name + ": " + w + ","
+        assert s == next + membersLined(rest, len(rest), indent, start) + last + "}" + after
+        assert len(next) == end + 1
+        membersAtLined(next, rest, done + [first], last, after, indent, start, depth)
+        assert (done + [first]) + rest == done + members
+
+lemma valueAtLined(before: bytes, v: Value, after: bytes, indent: bytes, start: bytes, depth: int):
+    require v.isValid(depth) and stopsNumber(after) and isBlank(indent) and isBlank(start)
+    ensure valueAt(before + lined(v, indent, start) + after, len(before), depth)
+        == Ok(Found(v, len(before) + len(lined(v, indent, start))))
+    decreases depth, 1, size(v)
+    w = lined(v, indent, start)
+    s = before + w + after
+    linedHead(v, depth, indent, start)
+    assert s[len(before)] == w[0]
+    afterSpacesStop(s, len(before))
+    inner = start + indent
+    assert isBlank(inner)
+    match v:
+        case Array(items):
+            if len(items) == 0:
+                assert written(v) == w
+                valueAtWritten(before, v, after, depth)
+            else:
+                prefix = before + "["
+                body = itemsLined(items, len(items), indent, inner)
+                assert s == prefix + body + start + "]" + after
+                itemsAtLined(prefix, items, [], start, after, indent, inner, depth - 1)
+                listConsValue(items)
+                itemsLinedCons(items[0], items[1:], len(items) - 1, indent, inner)
+                linedHead(items[0], depth - 1, indent, inner)
+                at = len(prefix) + len(inner)
+                assert s[len(prefix):at] == inner
+                assert s[at] == lined(items[0], indent, inner)[0]
+                afterBlank(s, len(prefix), at)
+                assert byteAt(s, at) != Some(']')
+                assert s[len(before)] == '['
+                arrayStep(s, len(before), depth)
+                none: List[Value] = []
+                assert valueAt(s, len(before), depth) == itemsAt(s, len(prefix), depth - 1, none)
+                assert none + items == items
+        case Object(members):
+            if len(members) == 0:
+                assert written(v) == w
+                valueAtWritten(before, v, after, depth)
+            else:
+                prefix = before + "{"
+                body = membersLined(members, len(members), indent, inner)
+                assert s == prefix + body + start + "}" + after
+                membersAtLined(prefix, members, [], start, after, indent, inner, depth - 1)
+                listConsMember(members)
+                membersLinedCons(members[0], members[1:], len(members) - 1, indent, inner)
+                textHead(members[0].name)
+                at = len(prefix) + len(inner)
+                assert s[len(prefix):at] == inner
+                assert s[at] == '"'
+                afterBlank(s, len(prefix), at)
+                assert byteAt(s, at) != Some('}')
+                assert s[len(before)] == '{'
+                objectStep(s, len(before), depth)
+                none: List[Member] = []
+                assert valueAt(s, len(before), depth) == membersAt(s, len(prefix), depth - 1, none)
+                assert none + members == members
+        case _:
+            assert w == written(v)
+            valueAtWritten(before, v, after, depth)
+
+lemma linedIsText(v: Value, indent: bytes, start: bytes, depth: int):
+    require v.isValid(depth) and string.isText(indent) and string.isText(start)
+    ensure string.isText(lined(v, indent, start))
+    decreases size(v), 0
+    string.joinedIsText(start, indent)
+    inner = start + indent
+    match v:
+        case Array(items):
+            itemsLinedAreText(items, len(items), indent, inner, depth - 1)
+            string.asciiIsText("[")
+            string.asciiIsText("]")
+            string.asciiIsText("[]")
+            threeTexts("[", itemsLined(items, len(items), indent, inner), start)
+            string.joinedIsText("[" + itemsLined(items, len(items), indent, inner) + start, "]")
+        case Object(members):
+            membersLinedAreText(members, len(members), indent, inner, depth - 1)
+            string.asciiIsText("{")
+            string.asciiIsText("}")
+            string.asciiIsText("{}")
+            threeTexts("{", membersLined(members, len(members), indent, inner), start)
+            string.joinedIsText("{" + membersLined(members, len(members), indent, inner) + start, "}")
+        case _:
+            writtenIsText(v, depth)
+
+lemma itemsLinedAreText(items: List[Value], n: int, indent: bytes, start: bytes, depth: int):
+    require 0 <= n <= len(items) and all(x.isValid(depth) for x in items)
+    require string.isText(indent) and string.isText(start)
+    ensure string.isText(itemsLined(items, n, indent, start))
+    decreases size(items), n
+    string.asciiIsText("")
+    string.asciiIsText(",")
+    if n > 0:
+        before = itemsLined(items, n - 1, indent, start)
+        itemsLinedAreText(items, n - 1, indent, start, depth)
+        linedIsText(items[n - 1], indent, start, depth)
+        comma: bytes = "," if n > 1 else ""
+        threeTexts(before, comma, start)
+        string.joinedIsText(before + comma + start, lined(items[n - 1], indent, start))
+
+lemma membersLinedAreText(members: List[Member], n: int, indent: bytes, start: bytes, depth: int):
+    require 0 <= n <= len(members)
+    require all(string.isText(m.name) and m.value.isValid(depth) for m in members)
+    require string.isText(indent) and string.isText(start)
+    ensure string.isText(membersLined(members, n, indent, start))
+    decreases size(members), n
+    string.asciiIsText("")
+    string.asciiIsText(",")
+    string.asciiIsText(": ")
+    if n > 0:
+        m = members[n - 1]
+        before = membersLined(members, n - 1, indent, start)
+        membersLinedAreText(members, n - 1, indent, start, depth)
+        linedIsText(m.value, indent, start, depth)
+        quotesAreText(m.name)
+        comma: bytes = "," if n > 1 else ""
+        threeTexts(before, comma, start)
+        threeTexts(before + comma + start, quotes(m.name), ": ")
+        string.joinedIsText(before + comma + start + quotes(m.name) + ": ", lined(m.value, indent, start))
+
+proof formatIsRead(v: Value, indent: string):
+    s = v.format(indent).bytes
+    string.asciiIsText("\n")
+    assert all(0 <= c < 0x80 for c in indent.bytes)
+    string.asciiIsText(indent)
+    linedIsText(v, indent, "\n", deepest)
+    assert s == lined(v, indent, "\n")
+    valueAtLined("", v, "", indent, "\n", deepest)
+    assert "" + s + "" == s
+
 lemma itemsAtStep(s: bytes, at: int, depth: int, done: List[Value], v: Value, e: int):
     require 0 <= at and at <= len(s)
     require valueAt(s, at, depth) == Ok(Found(v, e))
@@ -1752,13 +2176,6 @@ lemma itemsAtEnd(s: bytes, at: int, depth: int, done: List[Value], v: Value, e: 
     require valueAt(s, at, depth) == Ok(Found(v, e))
     require byteAt(s, afterSpaces(s, e)) == Some(']')
     ensure itemsAt(s, at, depth, done) == Ok(Found(Array(done + [v]), afterSpaces(s, e) + 1))
-    pass
-
-lemma objectStep(s: bytes, start: int, depth: int):
-    require 0 <= start and start <= len(s) and 0 < depth
-    require byteAt(s, afterSpaces(s, start)) == Some('{')
-    require byteAt(s, afterSpaces(s, afterSpaces(s, start) + 1)) != Some('}')
-    ensure valueAt(s, start, depth) == membersAt(s, afterSpaces(s, start) + 1, depth - 1, [])
     pass
 
 lemma itemsAtCongr(s: bytes, a: int, b: int, depth: int, done: List[Value]):
@@ -1869,7 +2286,7 @@ proof writtenStaysOnTheLine(v: Value):
             numberIs(s, 0)
             assert all(c != '\n' for c in s):
                 assert all(isNumberChar(s[k]) for k in range(len(s)))
-        case Text(value):
+        case String(value):
             quotesStayOnTheLine(value)
         case Array(items):
             itemsStay(items, len(items))
@@ -1931,6 +2348,141 @@ lemma numberIsText(s: bytes, at: int):
         assert isNumberChar(s[at + k])
     string.asciiIsText(digits)
 
+lemma digitsCut(s: bytes, from: int, at: int, end: int):
+    require 0 <= from <= at <= end <= len(s) and afterDigits(s, at) <= end
+    ensure afterDigits(s[from:end], at - from) == afterDigits(s, at) - from
+    decreases end - at
+    if at < end:
+        assert s[from:end][at - from] == s[at]
+
+lemma numberCut(s: bytes, at: int):
+    require 0 <= at <= len(s) and afterNumber(s, at) is Some
+    ensure afterNumber(s[at:afterNumber(s, at).value], 0) == Some(afterNumber(s, at).value - at)
+    numberIs(s, at)
+    end = afterNumber(s, at).value
+    t = s[at:end]
+    assert all(byteAt(t, k) == byteAt(s, at + k) for k in range(end - at))
+    start = at + 1 if byteAt(s, at) == Some('-') else at
+    afterIntegerLe(s, start)
+    whole = afterInteger(s, start).value
+    afterFractionLe(s, whole)
+    part = afterFraction(s, whole).value
+    assert afterExponent(s, part) == Some(end)
+    assert whole <= part <= end
+    if byteAt(s, start) != Some('0'):
+        digitsCut(s, at, start, end)
+    assert afterInteger(t, start - at) == Some(whole - at)
+    if byteAt(s, whole) == Some('.'):
+        digitsCut(s, at, whole + 1, end)
+    assert afterFraction(t, whole - at) == Some(part - at)
+    if byteAt(s, part) == Some('e') or byteAt(s, part) == Some('E'):
+        from = part + 2 if byteAt(s, part + 1) == Some('+') or byteAt(s, part + 1) == Some('-') else part + 1
+        digitsAre(s, from)
+        digitsCut(s, at, from, end)
+    assert afterExponent(t, part - at) == Some(end - at)
+
+lemma valueIsValid(s: bytes, start: int, depth: int):
+    require 0 <= start <= len(s)
+    ensure valueAt(s, start, depth) is Err or valueAt(s, start, depth).value.value.isValid(depth)
+    decreases len(s) - start, 1
+    at = afterSpaces(s, start)
+    if at >= len(s):
+        return
+    c = s[at]
+    if c == 'n' or c == 't' or c == 'f':
+        return
+    if c == '[':
+        if depth > 0:
+            itemsAreValid(s, at + 1, depth - 1, [])
+            assert Array([]).isValid(depth)
+        return
+    if c == '{':
+        if depth > 0:
+            membersAreValid(s, at + 1, depth - 1, [])
+            if byteAt(s, afterSpaces(s, at + 1)) == Some('}'):
+                assert Object([]).isValid(depth)
+                assert valueAt(s, start, depth).value.value == Object([])
+            else:
+                objectStep(s, start, depth)
+        return
+    if c == '"':
+        if quoted(s, at + 1, "") is Ok:
+            text = string.from(quoted(s, at + 1, "").value.value)
+            if text is Some:
+                assert string.isText(text.value)
+                assert String(text.value).isValid(depth)
+        return
+    if afterNumber(s, at) is Some:
+        numberIsText(s, at)
+        numberCut(s, at)
+        numberIs(s, at)
+        end = afterNumber(s, at).value
+        digits = string.fromValid(s[at:end])
+        assert digits.bytes == s[at:end]
+        assert Number(digits).isValid(depth)
+        assert valueAt(s, start, depth) == Ok(Found(Number(digits), end))
+
+lemma itemsAreValid(s: bytes, at: int, depth: int, done: List[Value]):
+    require 0 <= at <= len(s) and all(x.isValid(depth) for x in done)
+    ensure itemsAt(s, at, depth, done) is Err or depth < 0
+        or itemsAt(s, at, depth, done).value.value.isValid(depth + 1)
+    decreases len(s) - at, 2
+    valueIsValid(s, at, depth)
+    match valueAt(s, at, depth):
+        case Ok(item):
+            next = afterSpaces(s, item.end)
+            if byteAt(s, next) == Some(','):
+                itemsAreValid(s, next + 1, depth, done + [item.value])
+        case Err(_):
+            pass
+
+lemma membersAreValid(s: bytes, start: int, depth: int, done: List[Member]):
+    require 0 <= start <= len(s) and all(string.isText(m.name) and m.value.isValid(depth) for m in done)
+    ensure membersAt(s, start, depth, done) is Err or depth < 0
+        or membersAt(s, start, depth, done).value.value.isValid(depth + 1)
+    decreases len(s) - start, 2
+    at = afterSpaces(s, start)
+    if byteAt(s, at) == Some('"'):
+        match quoted(s, at + 1, ""):
+            case Ok(q):
+                colon = afterSpaces(s, q.end)
+                if byteAt(s, colon) == Some(':') and string.from(q.value) is Some:
+                    name = string.from(q.value).value
+                    assert string.isText(name)
+                    valueIsValid(s, colon + 1, depth)
+                    match valueAt(s, colon + 1, depth):
+                        case Ok(item):
+                            next = afterSpaces(s, item.end)
+                            more = done + [Member(name, item.value)]
+                            assert all(string.isText(m.name) and m.value.isValid(depth) for m in more)
+                            if byteAt(s, next) == Some(','):
+                                membersAreValid(s, next + 1, depth, more)
+                            elif depth >= 0:
+                                assert Object(more).isValid(depth + 1)
+                        case Err(_):
+                            pass
+            case Err(_):
+                pass
+
+lemma validHasNumbers(v: Value, depth: int):
+    require v.isValid(depth)
+    ensure v.hasValidNumbers()
+    decreases size(v)
+    match v:
+        case Array(items):
+            assert all(items[i].hasValidNumbers() for i in range(len(items))):
+                validHasNumbers(items[i], depth - 1)
+        case Object(members):
+            assert all(members[i].value.hasValidNumbers() for i in range(len(members))):
+                validHasNumbers(members[i].value, depth - 1)
+        case _:
+            pass
+
+proof readIsValid(s: bytes):
+    valueIsValid(s, 0, deepest)
+    if parse(s) is Ok:
+        validHasNumbers(parse(s).value, deepest)
+
 proof numberChars(digits: string):
     s = digits.bytes
     at = afterSpaces(s, 0)
@@ -1977,6 +2529,42 @@ lemma namedOfJoined(names: List[string], parts: List[Option[Value]], i: int, n: 
 
 proof intIsBack(n: int):
     intComesBack(n)
+
+lemma digitsAreNumber(n: int):
+    require n >= 0
+    ensure len(n.digits()) > 0 and all(bytes.isDigit(c) for c in n.digits())
+    ensure n < 10 or n.digits()[0] != '0'
+    decreases n
+    if n >= 10:
+        digitsAreNumber(n // 10)
+
+lemma digitsToEnd(s: bytes, at: int):
+    require 0 <= at <= len(s) and all(bytes.isDigit(s[k]) for k in range(at, len(s)))
+    ensure afterDigits(s, at) == len(s)
+    decreases len(s) - at
+    pass
+
+proof intIsNumber(n: int):
+    int.formatIsDecimal(n)
+    s = n.decimal()
+    start = 1 if n < 0 else 0
+    digits = (-n if n < 0 else n).digits()
+    digitsAreNumber(-n if n < 0 else n)
+    assert s[start:] == digits
+    assert all(bytes.isDigit(s[k]) for k in range(start, len(s))):
+        assert s[k] == digits[k - start]
+    digitsToEnd(s, start)
+    assert s[start] == digits[0]
+    assert bytes.isDigit(s[start])
+    assert byteAt(s, 0) == Some(s[0])
+    assert (byteAt(s, 0) == Some('-')) == (n < 0)
+    if s[start] == '0':
+        assert len(digits) == 1
+    assert afterInteger(s, start) == Some(len(s))
+    assert byteAt(s, len(s)) is None
+    assert afterFraction(s, len(s)) == Some(len(s))
+    assert afterExponent(s, len(s)) == Some(len(s))
+    assert afterNumber(s, 0) == Some(len(s))
 
 proof timeIsBack(t: time.Time):
     time.timeComesBack(t)

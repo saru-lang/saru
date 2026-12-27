@@ -18,7 +18,7 @@ fn count(vars: metrics.Registry, n: int):
 
 impl f(s: bytes) -> bytes:
     vars = metrics.Registry.new()
-    vars.put("version", json.Text("1.2"))
+    vars.put("version", json.String("1.2"))
     vars.put("left", json.Bool(true))
     many(vars)
     vars.add("full", 0x7fffffffffffffff)

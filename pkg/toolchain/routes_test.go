@@ -267,7 +267,7 @@ func TestNotes(t *testing.T) {
 	}{
 		{"POST", "/notes", "application/x-www-form-urlencoded", "text=%3Cb%3E+one", 200, "<a href=\"/notes/1\">1</a> &lt;b&gt; one\n"},
 		{"POST", "/api/notes", "application/json", `{"text": "two"}`, 201, `{"id":2,"text":"two"}`},
-		{"POST", "/api/notes", "application/json", `{"text": 2}`, 400, "text is not a text"},
+		{"POST", "/api/notes", "application/json", `{"text": 2}`, 400, "text is not a string"},
 		{"POST", "/api/notes", "application/json", `{"text": ""}`, 422, "does not fit"},
 		{"GET", "/api/notes", "", "", 200, `{"notes":[{"id":1,"text":"<b> one"},{"id":2,"text":"two"}]}`},
 		{"GET", "/notes/2", "", "", 200, "<p>two"},
