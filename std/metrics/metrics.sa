@@ -1,83 +1,92 @@
+use std::encoding
 use std::encoding::json
 
-type Held = Count(n: int) | Other(value: json.Value)
+impl Metric:
+    impl toValue(self) -> json.Value:
+        match self:
+            case Count(n): return json.Number(f"{n}")
+            case Other(value): return value.clone()
 
-# The table is in a channel that has room for it alone. Whoever takes it out is the
-# only one that has it, until it is back.
 pub impl Registry:
-    back: Sender[Map[string, Held]]
-    table: Receiver[Map[string, Held]]
+    back: Sender[Map[string, Metric]]
+    table: Receiver[Map[string, Metric]]
 
     represents Registry()
 
     pub impl new() -> Registry:
-        back, table = channel[Map[string, Held]](1)
-        _ = back.send(Map[string, Held].new())
+        back, table = channel[Map[string, Metric]](1)
+        _ = back.send(Map[string, Metric].new())
         return Registry(back, table)
 
-    fn taken(self) -> Map[string, Held]:
-        match move self.table.receive():
-            case Some(t):
-                return t
-            case None:
-                return Map[string, Held].new()
-
     pub impl add(self, name: string, by: int):
-        mut t = self.taken()
-        mut n = by
-        match t.find(name):
-            case Some(at):
-                match t.entries()[at].value:
-                    case Count(had):
-                        n = total(had, by)
-                    case Other(_):
-                        pass
-                t.setValue(at, Count(n))
-            case None:
-                t.put(name.clone(), Count(n))
-        _ = self.back.send(t)
+        mut values = self.takeValues()
+        addTo(mut values, name, by)
+        _ = self.back.send(values)
 
     pub impl put(self, name: string, value: json.Value):
-        held = Other(value.clone())
-        mut t = self.taken()
-        t.put(name.clone(), held)
-        _ = self.back.send(t)
+        metric = Other(value.clone())
+        mut values = self.takeValues()
+        values.put(name.clone(), metric)
+        _ = self.back.send(values)
 
     pub impl get(self, name: string) -> Option[json.Value]:
-        t = self.taken()
-        mut out: Option[json.Value] = None
-        match t.find(name):
-            case Some(at):
-                out = Some(shown(t.entries()[at].value))
-            case None:
-                pass
-        _ = self.back.send(t)
-        return out
+        values = self.takeValues()
+        mut found: Option[json.Value] = None
+        match values.find(name):
+            case Some(at): found = Some(values.entries()[at].value.toValue())
+            case None: pass
+        _ = self.back.send(values)
+        return found
 
     pub impl remove(self, name: string):
-        mut t = self.taken()
-        _ = t.remove(name)
-        _ = self.back.send(t)
+        mut values = self.takeValues()
+        _ = values.remove(name)
+        _ = self.back.send(values)
 
     pub impl values(self) -> json.Value:
-        t = self.taken()
-        mut members: List[json.Member] = []
-        for i in range(t.len()):
-            members.push(json.Member(t.entries()[i].key.clone(), shown(t.entries()[i].value)))
-        _ = self.back.send(t)
+        values = self.takeValues()
+        members = membersOf(values)
+        proof:
+            namesAreApart(values)
+        _ = self.back.send(values)
         return json.Object(members)
 
-fn shown(h: Held) -> json.Value:
-    match h:
-        case Count(n):
-            return json.Number(f"{n}")
-        case Other(value):
-            return value.clone()
+    fn takeValues(self) -> Map[string, Metric]:
+        match move self.table.receive():
+            case Some(values): return values
+            case None: return Map[string, Metric].new()
 
-# A number that has no room for more stays at its end.
-fn total(a: int, b: int) -> int:
-    if b > 0 and a > 0x7fffffffffffffff - b:
-        return 0x7fffffffffffffff
-    if b < 0 and a < -0x7fffffffffffffff - b:
-        return -0x7fffffffffffffff
-    return a + b
+fn addTo(mut values: Map[string, Metric], name: string, by: int):
+    ensure values == countIn(old(values), name, by)
+    match values.find(name):
+        case None: values.put(name.clone(), Count(totalWithinWord(0, by)))
+        case Some(at):
+            mut count = 0
+            match values.entries()[at].value:
+                case Count(n): count = n
+                case Other(_): pass
+            values.setValue(at, Count(totalWithinWord(count, by)))
+
+fn totalWithinWord(a: int, b: int) -> int:
+    ensure result == withinWord(a + b)
+    if b > 0 and a > largestCount - b:
+        return largestCount
+    if b < 0 and a < -largestCount - b:
+        return -largestCount
+    total = a + b
+    return total if total > -largestCount else -largestCount
+
+lemma namesAreApart(values: Map[string, Metric]):
+    require Map.isUnique(values)
+    ensure encoding.areApart([m.name for m in membersOf(values)])
+    pass
+
+proof countsAddUp(values: Map[string, Metric], name: string, a: int, b: int):
+    pass
+
+impl membersOf(values: Map[string, Metric]) -> List[json.Member]:
+    mut members: List[json.Member] = []
+    for i, entry in values.entries():
+        invariant members == membersOf(values[:i])
+        members.push(json.Member(entry.key.clone(), entry.value.toValue()))
+    return members

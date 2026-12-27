@@ -18,9 +18,6 @@ type Reader[R: io.Reader](from: R, ahead: bytes, ghost taken: bytes) implements 
     pub fn isOver(self, did: List[effects.Effect]) -> bool:
         return self.ahead == "" and self.from.isOver(did)
 
-    # Puts the next line in line, without its line feed and a carriage return
-    # before that. The result is false at the end. The last line needs no line
-    # feed. Fails with TooLong if a line has more than most bytes.
     fn readLine(mut self, mut line: bytes, most: int) -> Result[bool, errors.Problem]:
         require 0 <= most
         ensure result is Ok or result.why.isPossible()
@@ -28,14 +25,18 @@ type Reader[R: io.Reader](from: R, ahead: bytes, ghost taken: bytes) implements 
         ensure result is Err
             or not result.value
             or self.hasGiven(old(self), effects, line + "\n")
-                and (line == "" or line[len(line) - 1] != '\r')
+                and string.withoutEnd(line + "\n") == line
             or self.hasGiven(old(self), effects, line + "\r\n")
-            or self.hasGiven(old(self), effects, line) and line != "" and self.isOver(effects)
+                and string.withoutEnd(line + "\r\n") == line
+            or self.hasGiven(old(self), effects, line)
+                and string.withoutEnd(line) == line
+                and line != ""
+                and self.isOver(effects)
         ensure result is Err or result.value or line == "" and self.isOver(effects)
         ensure result is Err or result.value or self.hasGiven(old(self), effects, "")
 
-    # Adds all up to and with the next such byte to into. Fails with Cut at the
-    # end, and with TooLong if it is not among the next most bytes.
+    # Adds all up to and with the next such byte to into. Fails with Truncated at
+    # the end, and with TooLong if it is not among the next most bytes.
     fn readUntil(mut self, mut into: bytes, end: int, most: int) -> Result[Void, errors.Problem]:
         require 0 <= end < 256 and 0 <= most
         ensure result is Ok or result.why.isPossible()
@@ -46,7 +47,7 @@ type Reader[R: io.Reader](from: R, ahead: bytes, ghost taken: bytes) implements 
                 and all(c != end for c in into[len(old(into)):len(into) - 1])
         ensure result is Err or self.hasGiven(old(self), effects, into[len(old(into)):])
 
-    # Adds just so many bytes to into. Fails with Cut if there are not so many.
+    # Adds just so many bytes to into. Fails with Truncated if there are not so many.
     fn readExactly(mut self, mut into: bytes, count: int) -> Result[Void, errors.Problem]:
         require 0 <= count
         ensure result is Ok or result.why.isPossible()
@@ -96,20 +97,22 @@ type Writer[W: io.Writer](to: W, held: bytes, ghost passed: bytes) implements io
         ensure result is Ok or result.why.isPossible()
         ensure result is Err or self.held == "" and self.hasTaken(old(self), effects, "")
 
-# Whole lines for a program that is told its input in pieces. It keeps what is
-# left and puts the next piece after it.
 type Lines(lines: List[bytes], rest: bytes)
 
-# The lines that a line feed ends, and what comes after the last of them.
 fn cutLines(s: bytes) -> Lines:
-    parts = s.split('\n')
-    return Lines([bare(p) for p in parts[:len(parts) - 1]], parts[len(parts) - 1])
+    lines = s.linesWithEnds()
+    whole = countLinesThatEnd(lines)
+    return Lines(
+        [string.withoutEnd(line) for line in lines[:whole]],
+        "" if whole == len(lines) else lines[whole]
+    )
 
-# A line without the carriage return that some systems write at its end.
-fn bare(line: bytes) -> bytes:
-    return line[:len(line) - 1] if len(line) > 0 and line[len(line) - 1] == '\r' else line
+fn countLinesThatEnd(lines: List[bytes]) -> int:
+    ensure 0 <= result <= len(lines)
+    return len(lines) if len(lines) == 0 or lines[len(lines) - 1].endsWith("\n") else len(lines) - 1
 
-# The same at the end of the input, where the last line needs no line feed.
 fn splitLines(s: bytes) -> List[bytes]:
-    r = cutLines(s)
-    return r.lines if r.rest == "" else r.lines + [bare(r.rest)]
+    return [string.withoutEnd(line) for line in s.linesWithEnds()]
+
+law splitLinesIsLines(s: string):
+    ensure splitLines(s.bytes) == [line.bytes for line in s.lines()]
