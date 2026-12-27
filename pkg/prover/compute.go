@@ -143,15 +143,17 @@ func (s *search) settle(f *kernel.Term, gen int) (done bool, end *result) {
 
 // long says that the value of t is a list too long to look at in passing.
 func long(f, t *kernel.Term) bool {
-	return t.Sort != kernel.Int && t.Sort != kernel.Bool && size(f.Args[1]) > longList
+	return t.Sort != kernel.Int && t.Sort != kernel.Bool && larger(f.Args[1], longList)
 }
 
-func size(t *kernel.Term) int {
-	n := 1
-	for _, a := range t.Args {
-		n += size(a)
+// larger says whether a term has more than so many parts, and looks at no more than that.
+func larger(t *kernel.Term, most int) bool {
+	var in func(t *kernel.Term) bool
+	in = func(t *kernel.Term) bool {
+		most--
+		return most < 0 || slices.ContainsFunc(t.Args, in)
 	}
-	return n
+	return in(t)
 }
 
 // amount gives the number that a sum comes to, if its parts are known.
@@ -356,15 +358,7 @@ func (s *search) short(name string) bool {
 
 // repeats says whether a call of name is in t.
 func repeats(t *kernel.Term, name string) bool {
-	if t.Op == kernel.OpApp && t.Name == name {
-		return true
-	}
-	for _, a := range t.Args {
-		if repeats(a, name) {
-			return true
-		}
-	}
-	return false
+	return has(t, func(t *kernel.Term) bool { return t.Op == kernel.OpApp && t.Name == name })
 }
 
 // round gives what a call is by its definition, with all worked out that can be.

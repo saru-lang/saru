@@ -464,3 +464,43 @@ fn listed(pairs: List[Pair], name: int) -> bool:
 		t.Errorf("%d steps", r.Steps)
 	}
 }
+
+// None of these may take a step for each time that a part stands there: that is 2^40 times.
+func TestProgramsWhoseTermsShareTheirParts(t *testing.T) {
+	t.Parallel()
+	chain := func(first, step string) (lines, last string) {
+		last = first
+		for i := range 40 {
+			lines += fmt.Sprintf("    s%d = %s\n", i, strings.ReplaceAll(step, "IT", last))
+			last = fmt.Sprintf("s%d", i)
+		}
+		return lines, last
+	}
+	const pair = "opaque fn pair(a: int, b: int) -> int:\n    return a + b\n\n"
+	sums, sum := chain("n", "IT + IT")
+	calls, call := chain("n", "pair(IT, IT)")
+	truths, truth := chain("n > 0", "IT and IT")
+	for name, x := range map[string]struct {
+		source string
+		proved bool
+	}{
+		"sums":       {"lemma a(n: int):\n    require n > 0\n" + sums + "    assert " + sum + " > 0\n", true},
+		"a long def": {pair + "fn big(n: int) -> int:\n" + calls + "    return " + call + "\n\nlemma a(n: int):\n    assert big(n) == big(n + 1)\n", false},
+		"conditions": {"fn holds(n: int) -> bool:\n" + truths + "    return " + truth + "\n\nlemma a(n: int):\n    ensure holds(n)\n    pass\n", false},
+		"a value": {"type Tree = Leaf | Node(left: Tree, right: Tree)\n\nfn grow(n: int) -> Tree:\n    decreases n\n    if n <= 0:\n        return Leaf\n" +
+			"    t = grow(n - 1)\n    return Node(t, t)\n\nlemma a():\n    assert grow(40) is Node\n", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := check(t, map[string]string{"a.sa": x.source})
+			if r.OK != x.proved {
+				t.Errorf("%v", r.Diagnostics)
+			}
+			for _, d := range r.Diagnostics {
+				if d.Code != "unproved" {
+					t.Errorf("another reason than the claim: %v", d)
+				}
+			}
+		})
+	}
+}
