@@ -1,0 +1,143 @@
+use std::internal::bodies
+use std::time
+
+fn decodeNext(mut known: Option[PartialRequest], s: bytes, at: time.Time) -> Message from s:
+    require isPart(known, s)
+    ensure result == decodeRequest(s, at)
+    ensure isPart(known, s) and (known is Some) == (decodeRequest(s, at) is More and decodeRequestStart(s, at) is Opened)
+    match move known.replace(None):
+        case Some(before):
+            mut now = before
+            proof:
+                was = now
+            n = now.body.feed(s[now.fed:], mut now.data)
+            now.fed += n
+            proof:
+                feedsOn(was, s, n, at)
+            if now.body.isWrong():
+                return Bad(400)
+            if now.body.isOver():
+                return finishRequest(now, s, at)
+            if len(s) - now.next >= bodyLimit:
+                return Bad(413)
+            known = Some(now)
+            return More
+        case None:
+            pass
+    message = decodeRequest(s, at)
+    if message is More:
+        known = beginRequest(s, at)
+    return message
+
+fn isAtBody(known: Option[PartialRequest], s: bytes, ghost at: time.Time) -> bool:
+    require isPart(known, s) and (known is Some) == (decodeRequest(s, at) is More and decodeRequestStart(s, at) is Opened)
+    ensure result == isWaiting(s, at)
+    match known:
+        case Some(part):
+            proof:
+                sameAtAnyTime(s, time.epoch, at)
+            return part.waits and part.next == len(s)
+        case None:
+            return false
+
+fn beginRequest(s: bytes, at: time.Time) -> Option[PartialRequest]:
+    require decodeRequest(s, at) is More
+    ensure isPart(result, s) and (result is Some) == (decodeRequestStart(s, at) is Opened)
+    match decodeRequestStart(s, at):
+        case Opened(_, next, stage, _, _, waits):
+            proof:
+                openingBounds(s, at)
+                sameAtAnyTime(s, at, time.epoch)
+            mut body = bodies.body(stage)
+            mut data: bytes = []
+            n = body.feed(s[next:], mut data)
+            proof:
+                moreIsShort(s, at)
+                shortIsFed(stage, s[next:])
+                assert s[next:next + n] == s[next:]
+            return Some(PartialRequest(next, next + n, body, data, waits, stage))
+        case _:
+            return None
+
+fn finishRequest(move known: PartialRequest, s: bytes, at: time.Time) -> Message from s:
+    require decodeRequestStart(s, at) is Opened and decodeRequestStart(s, at).body == known.kind
+    require decodeRequestStart(s, at).next == known.next and 0 <= known.next <= known.fed <= len(s) and not isTooLong(known.kind)
+    require taken(known.kind, s[known.next:]) == All(known.data, known.fed - known.next)
+    ensure result == decodeRequest(s, at)
+    if known.fed - known.next > bodyLimit:
+        return Bad(413)
+    match move decodeRequestStart(s, at):
+        case Opened(opened, _, _, keep, _, _):
+            mut request = opened
+            mut whole = known
+            request.body = whole.data.replace([])
+            return Got(request, whole.fed, keep)
+        case Incomplete:
+            return More
+        case Refused(status):
+            return Bad(status)
+
+lemma sameAtAnyTime(s: bytes, one: time.Time, other: time.Time):
+    require decodeRequestStart(s, one) is Opened
+    ensure decodeRequestStart(s, other) is Opened
+        and decodeRequestStart(s, other).next == decodeRequestStart(s, one).next
+        and decodeRequestStart(s, other).body == decodeRequestStart(s, one).body
+        and decodeRequestStart(s, other).waits == decodeRequestStart(s, one).waits
+    pass
+
+lemma moreIsShort(s: bytes, at: time.Time):
+    require decodeRequest(s, at) is More and decodeRequestStart(s, at) is Opened
+    ensure not isTooLong(decodeRequestStart(s, at).body)
+        and taken(decodeRequestStart(s, at).body, s[decodeRequestStart(s, at).next:]) == Short
+    pass
+
+lemma shortIsFed(kind: bodies.Stage, s: bytes):
+    require taken(kind, s) == Short
+    ensure bodies.used(kind, s) == len(s) and not bodies.isDone(bodies.after(kind, s))
+    bodies.endsThere(kind, s)
+
+lemma feedsOn(was: PartialRequest, s: bytes, n: int, at: time.Time):
+    require isPartOf(was, s) and n == bodies.used(was.body.stage, s[was.fed:])
+    ensure decodeRequestStart(s, at) is Opened and decodeRequestStart(s, at).next == was.next and decodeRequestStart(s, at).body == was.kind
+    ensure bodies.after(was.kind, s[was.next:]) == bodies.after(was.body.stage, s[was.fed:])
+    ensure bodies.given(was.kind, s[was.next:]) == was.data + bodies.given(was.body.stage, s[was.fed:])
+    ensure bodies.used(was.kind, s[was.next:]) == was.fed + n - was.next and 0 <= n <= len(s) - was.fed
+    ensure not bodies.isDone(bodies.after(was.kind, s[was.next:])) implies was.fed + n == len(s)
+    sameAtAnyTime(s, time.epoch, at)
+    first = s[was.next:was.fed]
+    rest = s[was.fed:]
+    assert s[was.next:] == first + rest
+    bodies.pieces(was.kind, first, rest)
+    bodies.endsThere(was.kind, first)
+    bodies.endsThere(was.body.stage, rest)
+
+lemma partStays(known: PartialRequest, s: bytes, more: bytes):
+    require isPartOf(known, s)
+    ensure isPartOf(known, s + more)
+    requestStartStays(s, more, time.epoch)
+    assert (s + more)[known.next:known.fed] == s[known.next:known.fed]
+
+lemma staysPart(known: Option[PartialRequest], s: bytes, more: bytes):
+    require isPart(known, s)
+    ensure isPart(known, s + more)
+    if known is Some:
+        partStays(known.value, s, more)
+
+lemma requestStartStays(s: bytes, more: bytes, at: time.Time):
+    require decodeRequestStart(s, at) is Opened
+    ensure decodeRequestStart(s + more, at) == decodeRequestStart(s, at)
+    whole = s + more
+    n = len(s)
+    most = n if n < headLimit else headLimit
+    least = len(whole) if len(whole) < headLimit else headLimit
+    end = headEnd(s, most).value
+    lines = s[:end - 3].split("\n")
+    bytes.somePart(s[:end - 3], '\n', end - 3)
+    firstAndRest(lines)
+    assert whole[:n] == s
+    headOfStart(whole, n, most)
+    headStays(whole, most, least)
+    assert whole[:end - 3] == s[:end - 3]
+    openingByLines(whole, least, end, lines[1:], lines[0], at)
+    openingByLines(s, most, end, lines[1:], lines[0], at)
+    openingSame(whole, n, end, lines[1:], lines[0].split(" "), at)

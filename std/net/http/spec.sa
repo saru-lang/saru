@@ -5,6 +5,7 @@ use std::errors
 use std::internal::bodies
 use std::internal::h2
 use std::internal::httptext
+use std::internal::syscall
 use std::io
 use std::mime
 use std::net
@@ -1489,6 +1490,49 @@ pub interface Server:
 fn serveLogged[S: Server](address: bytes, file: bytes, first: S) -> Result[Void, Stop]:
     require first.isAfter("", [])
     ensure net.hasHost(address) or result == Err(Lost(errors.NoHost)) and effects == []
+
+type PartialRequest(next: int, fed: int, body: bodies.Body, data: bytes, waits: bool, ghost kind: bodies.Stage)
+
+fn isPartOf(known: PartialRequest, s: bytes) -> bool:
+    start = decodeRequestStart(s, time.epoch)
+    return start is Opened
+        and start.next == known.next
+        and start.body == known.kind
+        and start.waits == known.waits
+        and not isTooLong(known.kind)
+        and 0 <= known.next <= known.fed <= len(s)
+        and known.body.stage == bodies.after(known.kind, s[known.next:known.fed])
+        and known.data == bodies.given(known.kind, s[known.next:known.fed])
+        and not bodies.isDone(known.body.stage)
+
+fn isPart(known: Option[PartialRequest], s: bytes) -> bool:
+    return known is None or isPartOf(known.value, s)
+
+type Connection(input: bytes, output: bytes, sent: int, ends: bool, isDeaf: bool, open: bool, moved: time.Time, known: Option[PartialRequest])
+
+type Part(socket: int, from: int)
+
+type Next = Respond | Skip | SendRest | HangUp | Wait
+
+fn nextOf(connection: Connection, count: int) -> Next:
+    if count == syscall.later:
+        return Wait
+    if count < 0 or count == 0 and connection.sent >= len(connection.output):
+        return HangUp
+    if count == 0:
+        return SendRest
+    return Skip if connection.ends else Respond
+
+fn receive[S: Server](mut app: S, mut log: bytes, mut out: bytes, mut parts: List[Part], mut inbox: bytes, mut connection: Connection, queue: int, socket: int, at: time.Time, ghost saved: bytes, ghost disk: bytes):
+    require isStamp(at) and isIntact(disk + log) and app.isAfter(saved, logged(disk + log)) and isSound(connection)
+    ensure isIntact(disk + log) and app.isAfter(saved, logged(disk + log)) and isSound(connection)
+    ensure old(connection).ends
+        implies app == old(app) and log == old(log) and out == old(out) and parts == old(parts) and (connection.ends or not connection.open)
+    ensure connection.output == old(connection).output and connection.sent == old(connection).sent or not connection.open
+
+fn isSound(connection: Connection) -> bool:
+    return 0 <= connection.sent <= len(connection.output) and isPart(connection.known, connection.input)
+        and (connection.ends implies connection.input == "")
 
 # Why serveLogged has returned. In the file, at is the byte where the state or the record
 # begins that it cannot read: load knows no such state, or the record is whole and decodeRequest

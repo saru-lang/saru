@@ -11,13 +11,15 @@ fn responseOf[S: Server](app: S, request: Request) -> Response:
 
 # Responds to the request that s begins with, if there is a whole one. What it may
 # change is in the log before anybody hears of it.
-fn turn[S: Server](mut app: S, mut log: bytes, mut out: bytes, s: bytes, at: time.Time, ghost saved: bytes, ghost disk: bytes) -> Turn:
+fn turn[S: Server](mut app: S, mut log: bytes, mut out: bytes, mut known: Option[PartialRequest], s: bytes, at: time.Time, ghost saved: bytes, ghost disk: bytes) -> Turn:
     require isStamp(at) and isIntact(disk + log) and app.isAfter(saved, logged(disk + log))
+    require isPart(known, s)
+    ensure isPart(known, s[result.length:])
     ensure isIntact(disk + log) and app.isAfter(saved, logged(disk + log))
     ensure 0 <= result.length <= len(s) and (result.length > 0 or out == old(out) or not result.keep)
     ensure decodeRequest(s, at) is Got implies out == old(out) + responseOf(old(app), decodeRequest(s, at).request).encode(result.keep, decodeRequest(s, at).request.method == "HEAD")
     ensure decodeRequest(s, at) is Got or app == old(app) and log == old(log)
-    match decodeRequest(s, at):
+    match decodeNext(mut known, s, at):
         case More:
             return Turn(0, true)
         case Bad(status):
@@ -137,16 +139,18 @@ lemma messageAlone(s: bytes, at: time.Time):
     openingByLines(s[:n], least, end, headLines(s)[1:], headLines(s)[0], at)
 
 # Responds to all whole requests in s and returns how much of s they were.
-fn takeTurns[S: Server](mut app: S, mut log: bytes, mut out: bytes, s: bytes, at: time.Time, ghost saved: bytes, ghost disk: bytes) -> Turn:
+fn takeTurns[S: Server](mut app: S, mut log: bytes, mut out: bytes, mut known: Option[PartialRequest], s: bytes, at: time.Time, ghost saved: bytes, ghost disk: bytes) -> Turn:
     require isStamp(at) and isIntact(disk + log) and app.isAfter(saved, logged(disk + log))
-    ensure isIntact(disk + log) and app.isAfter(saved, logged(disk + log)) and 0 <= result.length <= len(s)
+    require isPart(known, s)
+    ensure isIntact(disk + log) and app.isAfter(saved, logged(disk + log)) and 0 <= result.length <= len(s) and isPart(known, s[result.length:])
     mut used = 0
     mut keep = true
     mut more = true
     while more:
-        invariant 0 <= used <= len(s) and isIntact(disk + log) and app.isAfter(saved, logged(disk + log))
+        invariant 0 <= used <= len(s) and isIntact(disk + log) and app.isAfter(saved, logged(disk + log)) and isPart(known, s[used:])
         decreases len(s) - used + (1 if more else 0)
-        now = turn(mut app, mut log, mut out, s[used:], at, saved, disk)
+        now = turn(mut app, mut log, mut out, mut known, s[used:], at, saved, disk)
+        assert s[used:][now.length:] == s[used + now.length:]
         used += now.length
         keep = now.keep
         more = keep and now.length > 0 and used < len(s)
@@ -276,12 +280,6 @@ lemma firstAndRest(xs: List[bytes]):
 # that no response goes out before the disk has the log, and that the state is
 # always the one that the log leads to.
 
-# moved is when something last went to or fro.
-type Connection(input: bytes, output: bytes, sent: int, ends: bool, open: bool, moved: time.Time)
-
-# What to send to a socket: out from here to where the next part starts.
-type Part(socket: int, from: int, ends: bool)
-
 fn save(file: int, log: bytes) -> Result[Void, errors.Problem]:
     try errors.toVoid(syscall.put(file, log))
     return errors.toVoid(syscall.sync(file))
@@ -320,42 +318,43 @@ fn begin(path: bytes, saved: bytes, at: time.Time) -> Result[Option[int], errors
     try errors.toVoid(failed)
     return Ok(Some(file))
 
-fn fine(c: Connection) -> bool:
-    return 0 <= c.sent <= len(c.output)
-
-fn hangUp(socket: int, mut c: Connection):
-    ensure fine(c)
-    _ = c.input.replace([])
-    _ = c.output.replace([])
-    c.sent = 0
-    c.ends = false
-    c.open = false
+fn hangUp(socket: int, mut connection: Connection):
+    ensure isSound(connection) and not connection.open
+    connection = noConnection()
     _ = syscall.close(socket)
 
+fn noConnection() -> Connection:
+    return Connection([], [], 0, false, false, false, time.epoch, None)
+
 fn acceptAll(queue: int, listener: int, mut allOf: List[Connection], at: time.Time):
-    require all(fine(c) for c in allOf)
-    ensure all(fine(c) for c in allOf)
+    require all(isSound(c) for c in allOf)
+    ensure all(isSound(c) for c in allOf)
     for _ in range(1024):
-        invariant all(fine(c) for c in allOf)
+        invariant all(isSound(c) for c in allOf)
         socket = syscall.accept(listener)
         if socket < 0:
             return
         while len(allOf) <= socket:
-            invariant all(fine(c) for c in allOf)
+            invariant all(isSound(c) for c in allOf)
             decreases socket - len(allOf) + 1
-            allOf.push(Connection([], [], 0, false, false, time.epoch))
-        allOf[socket].open = true
-        allOf[socket].moved = at
-        if syscall.watch(queue, socket, 0) < 0:
-            hangUp(socket, mut allOf[socket])
+            allOf.push(noConnection())
+        proof:
+            earlier = allOf
+        opened(queue, socket, mut allOf[socket], at)
+        assert all(isSound(allOf[i]) for i in range(len(allOf))):
+            assert i == socket or allOf[i] == earlier[i]
 
-# Sends data after what the connection still waits to send. The log is empty,
-# for the disk has it.
-fn deliver(queue: int, socket: int, mut c: Connection, data: view bytes, ends: bool, at: time.Time, log: bytes):
-    require log == "" and fine(c)
-    ensure fine(c)
-    if ends:
-        c.ends = true
+fn opened(queue: int, socket: int, mut connection: Connection, at: time.Time):
+    require isSound(connection)
+    ensure isSound(connection)
+    connection.open = true
+    connection.moved = at
+    if syscall.watch(queue, socket, 0) < 0:
+        hangUp(socket, mut connection)
+
+fn deliver(queue: int, socket: int, mut c: Connection, data: view bytes, at: time.Time, log: bytes):
+    require log == "" and isSound(c)
+    ensure isSound(c)
     mut n = 0
     if len(c.output) == 0:
         n = syscall.write(socket, data)
@@ -380,54 +379,111 @@ fn deliver(queue: int, socket: int, mut c: Connection, data: view bytes, ends: b
             _ = c.output.replace([])
             c.sent = 0
     if len(c.output) > 0:
-        if syscall.watch(queue, socket, 1) < 0:
+        if syscall.watch(queue, socket, 2 if c.isDeaf else 1) < 0:
             hangUp(socket, mut c)
     elif c.ends:
         hangUp(socket, mut c)
 
-# Reads what a socket has, writes the responses into out and remembers what to send.
-fn receive[S: Server](mut app: S, mut log: bytes, mut out: bytes, mut parts: List[Part], mut inbox: bytes, mut c: Connection, socket: int, at: time.Time, ghost saved: bytes, ghost disk: bytes):
-    require isStamp(at) and isIntact(disk + log) and app.isAfter(saved, logged(disk + log)) and fine(c)
-    ensure isIntact(disk + log) and app.isAfter(saved, logged(disk + log)) and fine(c)
-    inbox.clear()
-    inbox.append(c.input)
-    inbox.reserve(65536)
-    n = syscall.read(socket, mut inbox, syscall.most)
-    if n == syscall.later:
-        return
-    if n <= 0:
-        hangUp(socket, mut c)
-        return
-    c.moved = at
-    from = len(out)
-    done = takeTurns(mut app, mut log, mut out, inbox, at, saved, disk)
-    _ = c.input.replace([])
-    if done.keep and done.length < len(inbox):
-        c.input.append(inbox[done.length:])
-    parts.push(Part(socket, from, not done.keep))
+impl receive[S: Server](mut app: S, mut log: bytes, mut out: bytes, mut parts: List[Part], mut inbox: bytes, mut connection: Connection, queue: int, socket: int, at: time.Time, ghost saved: bytes, ghost disk: bytes):
+    proof:
+        effects += [effects.Other]
+    isFresh = len(connection.input) == 0
+    mut input = inbox.replace([])
+    input.clear()
+    if not isFresh:
+        inbox = input
+        input = connection.input.replace([])
+    input.reserve(65536 if isFresh or len(input) >= 65536 else 4096)
+    proof:
+        before = input
+    count = syscall.read(socket, mut input, syscall.most)
+    match nextOf(connection, count):
+        case Wait:
+            if not isFresh:
+                connection.input = input
+                return
+        case HangUp:
+            hangUp(socket, mut connection)
+        case SendRest:
+            endInput(queue, socket, mut connection)
+        case Skip:
+            pass
+        case Respond:
+            connection.moved = at
+            from = len(out)
+            assert before == old(connection).input and isPart(connection.known, before)
+            proof:
+                staysPart(connection.known, before, input[len(before):])
+                assert before + input[len(before):] == input
+            done = takeTurns(mut app, mut log, mut out, mut connection.known, input, at, saved, disk)
+            parts.push(Part(socket, from))
+            if done.length == 0 and done.keep and not isFresh:
+                assert input[0:] == input
+                connection.input = input
+                return
+            keepRest(mut connection, input, done)
+    if isFresh:
+        inbox = input
+
+fn receiveFrom[S: Server](mut app: S, mut log: bytes, mut out: bytes, mut parts: List[Part], mut inbox: bytes, mut allOf: List[Connection], queue: int, socket: int, at: time.Time, ghost saved: bytes, ghost disk: bytes):
+    require isStamp(at) and isIntact(disk + log) and app.isAfter(saved, logged(disk + log))
+    require 0 <= socket < len(allOf) and all(isSound(c) for c in allOf)
+    ensure isIntact(disk + log) and app.isAfter(saved, logged(disk + log)) and all(isSound(c) for c in allOf)
+    proof:
+        earlier = allOf
+    receive(mut app, mut log, mut out, mut parts, mut inbox, mut allOf[socket], queue, socket, at, saved, disk)
+    assert all(isSound(allOf[i]) for i in range(len(allOf))):
+        assert i == socket or allOf[i] == earlier[i]
+
+fn endInput(queue: int, socket: int, mut connection: Connection):
+    require isSound(connection.with(input = "", known = None))
+    ensure isSound(connection)
+    ensure connection.output == old(connection).output and connection.sent == old(connection).sent and connection.ends or not connection.open
+    connection.input = []
+    connection.known = None
+    connection.ends = true
+    connection.isDeaf = true
+    if syscall.watch(queue, socket, 2) < 0:
+        hangUp(socket, mut connection)
+
+fn keepRest(mut connection: Connection, input: bytes, done: Turn):
+    require connection.input == "" and 0 <= done.length <= len(input) and isPart(connection.known, input[done.length:])
+    require isSound(connection.with(known = None)) and not connection.ends
+    ensure isSound(connection) and connection.ends == (not done.keep)
+    ensure connection.output == old(connection).output and connection.sent == old(connection).sent and connection.open == old(connection).open
+    if done.keep:
+        connection.input.append(input[done.length:])
+        assert connection.input == input[done.length:]
+    else:
+        connection.known = None
+        connection.ends = true
 
 fn deliverAll(queue: int, mut allOf: List[Connection], parts: List[Part], out: bytes, at: time.Time, log: bytes):
-    require log == "" and all(fine(c) for c in allOf)
-    ensure all(fine(c) for c in allOf)
+    require log == "" and all(isSound(c) for c in allOf)
+    ensure all(isSound(c) for c in allOf)
     for i in range(len(parts)):
-        invariant all(fine(c) for c in allOf)
+        invariant all(isSound(c) for c in allOf)
         from = parts[i].from
         mut to = len(out)
         if i + 1 < len(parts):
             to = parts[i + 1].from
         socket = parts[i].socket
         if 0 <= from and from <= to and to <= len(out) and 0 <= socket and socket < len(allOf):
-            deliver(queue, socket, mut allOf[socket], out[from:to], parts[i].ends, at, log)
+            proof:
+                earlier = allOf
+            deliver(queue, socket, mut allOf[socket], out[from:to], at, log)
+            assert all(isSound(allOf[k]) for k in range(len(allOf))):
+                assert k == socket or allOf[k] == earlier[k]
 
 const idle = time.minute  # how long a connection may do nothing
 const pause = 5 * time.second  # how often to look for such connections
 
 fn hangUpIdle(mut allOf: List[Connection], at: time.Time):
-    require isStamp(at) and all(fine(c) for c in allOf)
-    ensure all(fine(c) for c in allOf)
+    require isStamp(at) and all(isSound(c) for c in allOf)
+    ensure all(isSound(c) for c in allOf)
     n = len(allOf)
     for i in range(n):
-        invariant len(allOf) == n and all(fine(c) for c in allOf)
+        invariant len(allOf) == n and all(isSound(c) for c in allOf)
         # The clock may be set back.
         if allOf[i].moved > at:
             allOf[i].moved = at
@@ -496,7 +552,7 @@ fn work[S: Server](address: bytes, path: bytes, move first: S) -> Result[Void, S
     mut swept = time.monotonic()
     while true:
         invariant 0 <= left
-        invariant log == "" and isIntact(disk) and app.isAfter(saved, logged(disk)) and all(fine(c) for c in allOf)
+        invariant log == "" and isIntact(disk) and app.isAfter(saved, logged(disk)) and all(isSound(c) for c in allOf)
         n = syscall.wait(queue, mut events, pause // time.nanosecond)
         if n != syscall.disturbed:
             try errors.toVoid(n) else why: Err(Lost(why))
@@ -509,14 +565,14 @@ fn work[S: Server](address: bytes, path: bytes, move first: S) -> Result[Void, S
         parts.clear()
         assert disk + log == disk
         for i in range(n):
-            invariant isIntact(disk + log) and app.isAfter(saved, logged(disk + log)) and all(fine(c) for c in allOf)
+            invariant isIntact(disk + log) and app.isAfter(saved, logged(disk + log)) and all(isSound(c) for c in allOf)
             socket = events[2 * i]
             if socket == listener:
                 acceptAll(queue, listener, mut allOf, at)
             elif events[2 * i + 1] == 1:
-                parts.push(Part(socket, len(out), false))
+                parts.push(Part(socket, len(out)))
             elif 0 <= socket and socket < len(allOf):
-                receive(mut app, mut log, mut out, mut parts, mut inbox, mut allOf[socket], socket, at, saved, disk)
+                receiveFrom(mut app, mut log, mut out, mut parts, mut inbox, mut allOf, queue, socket, at, saved, disk)
         if len(log) > 0:
             try save(file, log) else why: Err(Lost(why))
             proof:
