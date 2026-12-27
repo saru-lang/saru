@@ -376,7 +376,7 @@ fn shorter(a: bytes, b: bytes) -> view bytes from a, b:
 
 | Command | What it does |
 | --- | --- |
-| `saru check DIR` | Proves the package. `--json` gives the goal, the known facts and a counterexample of each failure |
+| `saru check DIR` | Proves the package, and lists as `style` what makes its code hard to read. `--json` gives the goal, the known facts and a counterexample of each failure. `--strict` also fails if there is such a line, as a repository's CI needs it |
 | `saru check --only FUNCTION DIR` | Proves one function; `--quick` gives up early on claims that are hard |
 | `saru doc DIR [MODULE]` | Lists what others can use of the package, or of a module that a `use` line of it names: the types that code takes and gives, what is required and promised, the laws, and which functions may give something else each time |
 | `saru fmt DIR` | Gives the files their order and layout, and writes what older versions of Saru wrote in another way as it is written now. `--check` changes nothing, and fails if something is out of place, as a repository's CI needs it |
@@ -386,4 +386,4 @@ fn shorter(a: bytes, b: bytes) -> view bytes from a, b:
 | `saru perf DIR ARGUMENTS` | Proves, then shows which lines take the time |
 | `saru add PACKAGE` | Lets the package in the current directory use another one. This, `remove`, `update` and `pkg deps` are described in [programs.md](references/programs.md#packages) |
 
-The work is done when `fmt` has run and `check` ends with `0 failed`. Below that it may list functions as `unsaid`: no promise mentions their result, a parameter that they change, or their `effects`, so any code at all would pass there. Say what is meant, or tell the person whom the promise belongs to that only a test covers it.
+The work is done when `fmt` has run and `check` ends with `0 failed`. Below that it may list functions as `unsaid`: no promise mentions their result, a parameter that they change, or their `effects`, so any code at all would pass there. Say what is meant, or tell the person whom the promise belongs to that only a test covers it. A line with `style` says what to change in the code: a name, a function that is too long, or steps too deep within each other. No setting or comment turns one off.

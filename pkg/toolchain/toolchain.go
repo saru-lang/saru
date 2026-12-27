@@ -26,6 +26,7 @@ import (
 	"github.com/saru-lang/saru/pkg/macho"
 	"github.com/saru-lang/saru/pkg/native"
 	"github.com/saru-lang/saru/pkg/packages"
+	"github.com/saru-lang/saru/pkg/style"
 	"github.com/saru-lang/saru/pkg/verify"
 	"github.com/saru-lang/saru/pkg/x86"
 	"github.com/saru-lang/saru/std"
@@ -52,6 +53,9 @@ type Result struct {
 	// Unsaid names the promised functions of which spec.sa leaves something
 	// open, so that no proof covers it.
 	Unsaid []Unsaid `json:"unsaid,omitempty"`
+
+	// Style has what makes the package harder to read than it has to be.
+	Style []style.Hint `json:"style,omitempty"`
 
 	// Idle has what saru.toml names and nothing needs.
 	Idle []string `json:"idle,omitempty"`
@@ -273,6 +277,9 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		r.Reminder = remind(root.Files)
 		r.Waits = unending(prog)
 		r.Unsaid = unsaid(prog)
+		if o.Entry == "" { // whoever runs or builds a program wants that and no advice
+			r.Style = style.Module(root.Files)
+		}
 		r.Idle = root.Idle
 	}
 	return r, nil
