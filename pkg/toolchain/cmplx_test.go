@@ -36,7 +36,7 @@ fn call(name: bytes, a: complex.Complex, b: complex.Complex) -> complex.Complex:
     ensure true
 `)
 	for _, n := range []string{"sqrt", "exp", "log", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh"} {
-		code.WriteString("    if name == \"" + n + "\":\n        return cmplx." + n + "(a)\n")
+		code.WriteString("    if name == \"" + n + "\":\n        return a." + n + "()\n")
 	}
 	code.WriteString(`    if name == "mul":
         return a * b

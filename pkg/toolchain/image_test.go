@@ -88,8 +88,8 @@ impl f(s: bytes) -> bytes:
 			try(fmt.Sprintf(call, x, y), func(to raster) { top.onto(to, x, y, how) })
 		}
 		put("copy(%%s, top, %d, %d)", func(to, from []byte) { copy(to, from) })
-		put("over(%%s, top, %d, %d)", laid)
-		put("through(%%s, c, top, %d, %d)", func(to, from []byte) {
+		put("drawOver(%%s, top, %d, %d)", laid)
+		put("fillThrough(%%s, c, top, %d, %d)", func(to, from []byte) {
 			laid(to, []byte{red[0], red[1], red[2], byte((int(red[3])*int(from[3]) + 127) / 255)})
 		})
 		put(fmt.Sprintf("fill(%%%%s, image.Area(%%d, %%d, %d, %d), c)", pw, ph), func(to, from []byte) { copy(to, red) })

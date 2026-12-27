@@ -13,22 +13,22 @@ func TestNarrowNumbersThatAFormatMayNotHave(t *testing.T) {
 	const head = `type Pair(name: string, value: Out)
 
 type Out(n: int):
-    fn ofInt(n: int) -> Out:
+    fn fromInt(n: int) -> Out:
         return Out(n)
 
     fn hasInt(n: int) -> bool:
         return n < 100
 
-    fn ofNone() -> Out:
+    fn none() -> Out:
         return Out(0)
 
-    fn ofList(items: List[Out]) -> Out:
+    fn fromList(items: List[Out]) -> Out:
         return Out(len(items))
 
-    fn ofMembers(members: List[Pair]) -> Out:
+    fn fromMembers(members: List[Pair]) -> Out:
         return Out(len(members))
 
-    fn ofRecord(names: List[string], parts: List[Option[Out]]) -> Out:
+    fn fromRecord(names: List[string], parts: List[Option[Out]]) -> Out:
         return Out(len(names) - len(parts))
 
 interface Outer by Out:
@@ -64,7 +64,7 @@ fn made(of: fn(int) -> u16) -> A:
 	t.Run("in a choice", func(t *testing.T) {
 		t.Parallel()
 		accepted(t, map[string]string{"a.sa": strings.Replace(head, "interface Outer", `type Case(n: int):
-    fn ofCase(name: string, fields: Option[Out]) -> Case:
+    fn fromCase(name: string, fields: Option[Out]) -> Case:
         return Case(fields.value.n if fields is Some else len(name.bytes))
 
 interface Outer`, 1) + `interface Cased by Case:

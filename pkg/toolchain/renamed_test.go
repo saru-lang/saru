@@ -24,7 +24,7 @@ func TestOldNamesOfTheLibrary(t *testing.T) {
 		{"a constructor", spec, "use std::errors\nimpl f(n: int) -> int:\n    p: errors.Problem = errors.Cut\n    return 1 if p is Closed else 0\n", "it is called Truncated now"},
 		{"a pattern", spec, "use std::errors\nfn g(p: errors.Problem) -> int:\n    match p:\n        case Garbled: return 1\n        case _: return 2\nimpl f(n: int) -> int:\n    return g(errors.Closed)\n", "it is called Malformed now"},
 		{"what an interface asks for", "use std::io\nuse std::outside\ntype Zeros(left: int) implements io.Reader:\n    fn gave(self, was: Zeros, did: List[outside.Act], got: bytes) -> bool:\n        return true\n    fn isOver(self, did: List[outside.Act]) -> bool:\n        return true\n", "use std::errors\nimpl Zeros:\n    impl read(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:\n        return Ok(0)\n", "needs fn hasGiven; it was called gave before"},
-		{"a module", spec, "use std::math::complex\nimpl f(n: int) -> int:\n    return n\n", "it is std::math::complex now"},
+		{"a module", spec, "use std::math::cmplx\nimpl f(n: int) -> int:\n    return n\n", "it is std::math::complex now"},
 		{"another way to write it", spec, "use std::time\nimpl f(n: int) -> int:\n    return 1 if time.parseRfc3339(\"a\") is None else 0\n", "write parse(s, time.rfc3339)"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

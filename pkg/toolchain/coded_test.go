@@ -110,19 +110,19 @@ use std::fmt
 
 type A(n: int, s: Option[string]) implements json.Coded, xml.Coded, sql.Coded, flag.Coded, fmt.Shown`,
 		"a format of a package": `type Line(text: bytes):
-    fn ofBool(b: bool) -> Line:
+    fn fromBool(b: bool) -> Line:
         return Line("+") if b else Line("-")
 
-    fn ofRecord(names: List[bytes], parts: List[Option[Line]]) -> Line:
+    fn fromRecord(names: List[bytes], parts: List[Option[Line]]) -> Line:
         return Line("") if len(parts) == 0 or parts[0] is None else parts[0].value
 
 impl Line:
-    impl ofBool(b: bool) -> Line:
+    impl fromBool(b: bool) -> Line:
         if b:
             return Line("+")
         return Line("-")
 
-    impl ofRecord(names: List[bytes], parts: List[Option[Line]]) -> Line:
+    impl fromRecord(names: List[bytes], parts: List[Option[Line]]) -> Line:
         if len(parts) > 0:
             match parts[0]:
                 case Some(first): return Line(first.text.clone())
