@@ -50,6 +50,7 @@ fn question(id: int, name: bytes, kind: Kind) -> Option[bytes]:
 pub type Problem = Unknown  # there is no such host
     | Cut  # the answer is too long and must be asked for over TCP
     | Bad  # not an answer to the question, or one that says nothing
+    | Silent
 
 # Where the name that begins at at ends. A length above 191 is the first of two
 # bytes that say where in the message the rest of the name is.
@@ -91,9 +92,7 @@ fn records(s: bytes, at: int, count: int, kind: Kind) -> Result[List[bytes], Pro
 # are none if the host has none of this kind.
 fn answer(asked: bytes, reply: bytes, kind: Kind) -> Result[List[bytes], Problem]:
     require len(asked) >= 12
-    if len(reply) < len(asked) or reply[:2] != asked[:2] or reply[2] < 128 or reply[4:6] != asked[4:6]:
-        return Err(Bad)
-    if reply[12:len(asked)] != asked[12:]:
+    if not isReply(asked, reply):
         return Err(Bad)
     if reply[2] // 2 % 2 == 1:
         return Err(Cut)
@@ -102,3 +101,33 @@ fn answer(asked: bytes, reply: bytes, kind: Kind) -> Result[List[bytes], Problem
     if reply[3] % 16 != 0:
         return Err(Bad)
     return records(reply, len(asked), binary.readBig16(reply, 6), kind)
+
+fn isReply(asked: bytes, reply: bytes) -> bool:
+    require len(asked) >= 12
+    return len(reply) >= len(asked) and reply[:2] == asked[:2] and reply[2] >= 128
+        and reply[4:6] == asked[4:6] and reply[12:len(asked)] == asked[12:]
+
+pub type Attempt(server: bytes, strays: List[bytes], reply: Option[bytes], replyByStream: Option[bytes])
+
+pub fn isFaithful(a: Attempt, asked: bytes) -> bool:
+    require len(asked) >= 12
+    return all(not isReply(asked, s) for s in a.strays) and (a.reply is None or isReply(asked, a.reply.value))
+
+pub fn outcome(a: Attempt, asked: bytes, kind: Kind) -> Result[List[bytes], Problem]:
+    require len(asked) >= 12
+    if a.reply is None:
+        return Err(Silent)
+    said = answer(asked, a.reply.value, kind)
+    return answer(asked, a.replyByStream.value, kind) if said == Err(Cut) and a.replyByStream is Some else said
+
+fn isSettled(said: Result[List[bytes], Problem]) -> bool:
+    return said is Ok or said == Err(Unknown)
+
+pub fn isSearched(servers: List[bytes], did: List[Attempt], said: Result[List[bytes], Problem], asked: bytes, kind: Kind) -> bool:
+    require len(asked) >= 12
+    if not all(a.server in servers and isFaithful(a, asked) for a in did):
+        return false
+    if isSettled(said):
+        return len(did) > 0 and outcome(did[len(did) - 1], asked, kind) == said
+            and all(not isSettled(outcome(a, asked, kind)) for a in did[:len(did) - 1])
+    return all(not isSettled(outcome(a, asked, kind)) for a in did) and all(any(a.server == s for a in did) for s in servers)

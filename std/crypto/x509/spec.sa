@@ -357,21 +357,25 @@ type Role = Serving | Asking
 fn isMeantFor(c: Certificate, role: Role) -> bool:
     return c.canServe if role is Serving else c.canAsk
 
-# Whether c may be the issuer of a certificate below which there are more others.
-fn mayIssue(c: Certificate, more: int, role: Role, now: time.Time) -> bool:
-    return c.isAuthority and c.canCertify and isMeantFor(c, role) and not c.hasUnknown and c.isValid(now) and (c.depth is None or more <= c.depth.value)
+# Of the rules in RFC 5280, 6.1, these are left out. 6.1.3 (a)(3): nobody asks here whether an issuer has revoked one, which
+# Certificate.isRevoked tells. 6.1.3 (b), (c) and 6.1.4 (g): a certificate with limits on names
+# counts as one that is not understood. 6.1.3 (d) to (f) and 6.1.4 (a), (b), (d), (h) to (j):
+# no policy is asked for, and one that limits policies has to mark that as critical, so it is not
+# understood either. 6.1.4 (l) lets an authority that issued a certificate to itself not count,
+# and here it does.
+fn isPath(path: List[Certificate], role: Role, now: time.Time) -> bool:
+    return all(isIssued(path[k], path[k + 1].subject, path[k + 1].key) for k in range(len(path) - 1))
+        and all(c.isValid(now) for c in path)
+        and all(path[k].isAuthority for k in range(1, len(path)))
+        and all(path[k].depth is None or k - 1 <= path[k].depth.value for k in range(1, len(path)))
+        and all(path[k].canCertify for k in range(1, len(path)))
+        and all(not c.hasUnknown for c in path)
+        and all(isMeantFor(c, role) for c in path)
 
-# Whether certificate i was issued by one that is trusted, or by the next one
-# in the list, for which the same is true.
-fn isBacked(certs: List[Certificate], i: int, trusted: List[Certificate], role: Role, now: time.Time) -> bool:
-    decreases len(certs) - i
-    require 0 <= i and i <= len(certs)
-    if i < 0 or i >= len(certs):
-        return false
-    if any(t.isValid(now) and isIssued(certs[i], t.subject, t.key) for t in trusted):
-        return true
-    return i + 1 < len(certs) and mayIssue(certs[i + 1], i, role, now)
-        and isIssued(certs[i], certs[i + 1].subject, certs[i + 1].key) and isBacked(certs, i + 1, trusted, role, now)
+fn isBacked(certs: List[Certificate], trusted: List[Certificate], role: Role, now: time.Time) -> bool:
+    require len(certs) > 0
+    return certs[0] in trusted and isPath(certs[:1], role, now)
+        or any(any(isPath(certs[:n] + [t], role, now) for t in trusted) for n in range(1, len(certs) + 1))
 
 # "*.example.com" stands for one more word before ".example.com".
 fn isHost(name: bytes, host: bytes) -> bool:
@@ -404,7 +408,7 @@ fn judged(certs: List[Certificate], trusted: List[Certificate], role: Role, now:
         return Err(Expired)
     if not own.canSign or not isMeantFor(own, role) or own.hasUnknown:
         return Err(Unfit)
-    return Ok(own.key) if isBacked(certs, 0, trusted, role, now) else Err(Unknown)
+    return Ok(own.key) if isBacked(certs, trusted, role, now) else Err(Unknown)
 
 # The same for the certificates that a client sent. Who the client is, its own
 # certificate says.

@@ -2,6 +2,7 @@ use std::errors
 use std::internal::dns
 use std::internal::syscall
 use std::net::ip
+use std::time
 
 # What the library of the system says, or the file of hosts. The result is None
 # if a name server has to be asked. name is host with a zero at its end.
@@ -15,25 +16,32 @@ fn known(name: bytes, host: bytes) -> Option[List[bytes]]:
     written = inHosts(host)
     return Some(written) if len(written) > 0 else None
 
-# All addresses of a host.
 fn lookup(host: bytes) -> List[bytes]:
     match syscall.ended(host):
+        case None:
+            return []
         case Some(name):
             match known(name, host):
                 case Some(addresses):
                     return addresses.clone()
                 case None:
-                    pass
-            settings = nameServer()
-            if settings is None:
-                return []
-            mut out = askServer(settings.value, host, dns.V4)
-            others = askServer(settings.value, host, dns.V6)
-            for other in others:
-                out.push(other.clone())
+                    return askForBothKinds(nameServers(), host)
+
+fn askForBothKinds(servers: List[bytes], host: bytes) -> List[bytes]:
+    require all(len(s) == 4 or len(s) == 16 for s in servers)
+    mut out: List[bytes] = []
+    for kind in [dns.V4, dns.V6]:
+        asked = try dns.question(syscall.random() % 65536, host, kind) else out
+        if not 12 <= len(asked) < 65536:
             return out
-        case None:
-            return []
+        match askServers(servers, asked, kind).said:
+            case Ok(addresses):
+                for address in addresses:
+                    out.push(address.clone())
+            case Err(why):
+                if why is Unknown or why is Silent:
+                    return out
+    return out
 
 # The addresses as syscall.resolve gives them.
 fn unpacked(s: bytes) -> List[bytes]:
@@ -44,67 +52,117 @@ fn unpacked(s: bytes) -> List[bytes]:
             out.push(s[17 * i + 1:17 * i + 1 + count].clone())
     return out
 
-# Asks a name server for the addresses of a host. What does not fit into one
-# datagram comes over a stream.
-fn askServer(server: bytes, host: bytes, kind: dns.Kind) -> List[bytes]:
-    if len(server) != 4 and len(server) != 16:
-        return []
-    id = syscall.random() % 65536
-    match dns.question(id, host, kind):
-        case Some(query):
-            if len(query) < 12 or len(query) > 65535:
-                return []
-            for _ in range(3):
-                reply = byDatagram(server, query)
-                if len(reply) > 0:
-                    match dns.answer(query, reply, kind):
-                        case Ok(addresses):
-                            return addresses.clone()
-                        case Err(why):
-                            if why is Cut:
-                                return wholeAnswer(server, query, kind)
-                            return []
+type Lookup(said: Result[List[bytes], dns.Problem], ghost did: List[dns.Attempt])
+
+const roundsOfServers = 2
+
+fn askServers(servers: List[bytes], asked: bytes, kind: dns.Kind) -> Lookup:
+    require all(len(s) == 4 or len(s) == 16 for s in servers) and 12 <= len(asked) < 65536
+    ensure dns.isSearched(servers, result.did, result.said, asked, kind)
+    mut last = dns.Silent
+    proof:
+        mut did: List[dns.Attempt] = []
+    for round in range(roundsOfServers):
+        invariant last is not dns.Unknown
+        invariant all(a.server in servers and dns.isFaithful(a, asked) for a in did)
+        invariant all(not dns.isSettled(dns.outcome(a, asked, kind)) for a in did)
+        invariant round == 0 or all(any(a.server == s for a in did) for s in servers)
+        for i, server in servers:
+            invariant last is not dns.Unknown
+            invariant all(a.server in servers and dns.isFaithful(a, asked) for a in did)
+            invariant all(not dns.isSettled(dns.outcome(a, asked, kind)) for a in did)
+            invariant all(any(a.server == s for a in did) for s in servers[:i])
+            tried = askServer(server, asked, kind)
+            proof:
+                before = did
+                did = did + [tried.did]
+                assert did[:len(did) - 1] == before and did[len(did) - 1] == tried.did
+                assert tried.did.server == servers[i] and tried.did.server in servers
+                assert all(a.server in servers and dns.isFaithful(a, asked) for a in did)
+                assert dns.outcome(did[len(did) - 1], asked, kind) == tried.said
+                assert all(any(a.server == s for a in did) for s in servers[:i + 1])
+            if dns.isSettled(tried.said):
+                return Lookup(tried.said.clone(), did)
+            if tried.said is Err:
+                last = tried.said.why
+    return Lookup(Err(last), did)
+
+type Tried(said: Result[List[bytes], dns.Problem], ghost did: dns.Attempt)
+
+fn askServer(server: bytes, asked: bytes, kind: dns.Kind) -> Tried:
+    require (len(server) == 4 or len(server) == 16) and 12 <= len(asked) < 65536
+    ensure result.did.server == server and dns.isFaithful(result.did, asked)
+    ensure result.said == dns.outcome(result.did, asked, kind)
+    got = replyByDatagram(server, asked)
+    match got.reply:
         case None:
-            pass
-    return []
+            return Tried(Err(dns.Silent), dns.Attempt(server, got.strays, None, None))
+        case Some(reply):
+            said = dns.answer(asked, reply, kind)
+            if said == Err(dns.Cut):
+                match replyByStream(server, asked):
+                    case Some(whole):
+                        return Tried(dns.answer(asked, whole, kind), dns.Attempt(server, got.strays, Some(reply.clone()), Some(whole.clone())))
+                    case None:
+                        pass
+            return Tried(said, dns.Attempt(server, got.strays, Some(reply.clone()), None))
 
-fn byDatagram(server: bytes, query: bytes) -> bytes:
-    require len(server) == 4 or len(server) == 16
-    mut reply: bytes = []
-    socket = syscall.connect(server, 53, 1, 2)
-    if socket >= 0:
-        reply.reserve(4096)
-        _ = syscall.put(socket, query)
-        _ = syscall.read(socket, mut reply, syscall.most)
-        _ = syscall.close(socket)
-    return reply
+const datagramTime = 2 * time.second
+const mostStrays = 1000
 
-# In a stream, the length comes before each message.
-fn wholeAnswer(server: bytes, query: bytes, kind: dns.Kind) -> List[bytes]:
-    require (len(server) == 4 or len(server) == 16) and 12 <= len(query) < 65536
-    socket = syscall.connect(server, 53, 0, 5)
-    if socket < 0:
-        return []
-    mut asked: bytes = [len(query) // 256, len(query) % 256]
-    asked.append(query)
-    _ = syscall.put(socket, asked)
-    mut reply: bytes = []
-    reply.reserve(65537)
-    for _ in range(65537):
-        if len(reply) >= 2:
-            if len(reply) >= 2 + reply[0] * 256 + reply[1]:
-                break
-        n = syscall.read(socket, mut reply, syscall.most)
-        if n <= 0:
+type Datagrams(reply: Option[bytes], ghost strays: List[bytes])
+
+fn replyByDatagram(server: bytes, asked: bytes) -> Datagrams:
+    require (len(server) == 4 or len(server) == 16) and len(asked) >= 12
+    ensure all(not dns.isReply(asked, s) for s in result.strays)
+    ensure result.reply is None or dns.isReply(asked, result.reply.value)
+    proof:
+        mut strays: List[bytes] = []
+    id = syscall.dialAt("", syscall.place(server, 53), true)
+    if id < 0:
+        return Datagrams(None, strays)
+    socket = DatagramSocket.of(id)
+    until = ticksAfter(datagramTime)
+    _ = syscall.send(socket.id, asked)
+    for _ in range(mostStrays):
+        invariant all(not dns.isReply(asked, s) for s in strays)
+        mut came: bytes = []
+        n = pull(socket.id, mut came, least, until, -1)
+        if n < 0 or syscall.ticks() >= until:
             break
-    _ = syscall.close(socket)
-    if len(reply) < 2:
-        return []
-    match dns.answer(query, reply[2:].clone(), kind):
-        case Ok(addresses):
-            return addresses.clone()
+        if dns.isReply(asked, came):
+            return Datagrams(Some(came), strays)
+        proof:
+            strays = strays + [came]
+    return Datagrams(None, strays)
+
+const streamTime = 5 * time.second
+
+fn replyByStream(server: bytes, asked: bytes) -> Option[bytes]:
+    require (len(server) == 4 or len(server) == 16) and 12 <= len(asked) < 65536
+    match reachPlace("", syscall.place(server, 53), streamTime, effects.plain("")):
         case Err(_):
-            return []
+            return None
+        case Ok(made):
+            mut connection = made
+            connection.setTimeout(streamTime)
+            mut whole: bytes = [len(asked) // 256, len(asked) % 256]
+            whole.append(asked)
+            if connection.put(whole) is Err:
+                return None
+            mut came: bytes = []
+            for _ in range(65537):
+                if len(came) >= 2:
+                    size = came[0] * 256 + came[1]
+                    if len(came) >= 2 + size:
+                        return Some(came[2:2 + size].clone())
+                match connection.obtain(mut came, 65536, -1):
+                    case Ok(n):
+                        if n == 0:
+                            return None
+                    case Err(_):
+                        return None
+            return None
 
 # The lines of a file, each cut into its words, up to any "#".
 fn linesOf(path: bytes) -> List[List[bytes]]:
@@ -153,15 +211,25 @@ fn inHosts(host: bytes) -> List[bytes]:
                         pass
     return out
 
-# The first name server in the settings of the system.
-fn nameServer() -> Option[bytes]:
-    lines = linesOf("/etc/resolv.conf\0")
-    for line in lines:
-        if len(line) > 1:
-            if line[0] == "nameserver":
-                match ip.parse(line[1]):
-                    case Some(a):
-                        return Some(a.clone())
-                    case None:
-                        pass
-    return None
+const mostServers = 3
+
+fn nameServers() -> List[bytes]:
+    ensure all(len(s) == 4 or len(s) == 16 for s in result)
+    mut out: List[bytes] = []
+    for line in linesOf("/etc/resolv.conf\0"):
+        invariant all(len(s) == 4 or len(s) == 16 for s in out)
+        match nameServerIn(line):
+            case Some(server) if len(out) < mostServers:
+                out.push(server.clone())
+            case _:
+                pass
+    return out
+
+fn nameServerIn(line: List[bytes]) -> Option[bytes]:
+    ensure result is None or len(result.value) == 4 or len(result.value) == 16
+    if len(line) < 2:
+        return None
+    if line[0] != "nameserver":
+        return None
+    server = try ip.parse(line[1])
+    return Some(server) if len(server) == 4 or len(server) == 16 else None
