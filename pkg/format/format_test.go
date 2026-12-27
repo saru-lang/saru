@@ -490,14 +490,14 @@ type T = A  # why A
 // [spec: formatting/writes-old-forms-anew]
 func TestOldFormsGetTheNewOnes(t *testing.T) {
 	t.Parallel()
-	f := formatted(t, map[string]string{"spec.sa": `use std::unicode
-use std::net::http
-use std::net
-use std::html::template as pages
+	f := formatted(t, map[string]string{"spec.sa": `use std.unicode
+use std.net.http
+use std.net
+use std.html.template as pages
 
 # How long a float is.
-fn long(x: f64, s: bytes) -> List[bytes]:
-    return [f"{f64.trunc(x)} Bytes", unicode.lowered(s)]
+fn long(x: float, s: Bytes) -> List[Bytes]:
+    return [f"{float.trunc(x)} Bytes", unicode.lowered(s)]
 `}, "spec.sa")
 	expect(t, f.Text, `
 use std::html::template as pages
