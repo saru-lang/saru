@@ -182,10 +182,8 @@ type Connection(id: int, readBy: int, writeBy: int, ghost to: effects.Line) impl
     fn remoteAddress(self) -> Address:
         ensure result.isValid()
 
-    # The side of a server in TLS 1.3, over a connection that was accepted. It waits
-    # for the first messages of the client, as long as the timeout here allows. Fails
-    # with Malformed if they make no sense or the client knows no way that fits, and with
-    # Untrusted if by.clients does not let the client in.
+    # Which failure it is cannot be promised yet, because the session is gone then. It is
+    # what toProblem says, and TimedOut after the timeout of this connection.
     fn acceptTls(self, by: tls.Config) -> Result[SecureConnection, errors.Problem]:
         require by.isValid()
         ensure result.value.to == effects.secret(self.to.address, "", result.value.state.protocol) if result is Ok else result.why.isPossible()
@@ -205,6 +203,16 @@ type Connection(id: int, readBy: int, writeBy: int, ghost to: effects.Line) impl
         require tls.areNames(protocols)
         ensure result.value.to == effects.secret(self.to.address, host, result.value.state.protocol) if result is Ok else result.why.isPossible()
         ensure effects == effects.greeted(self.to.address, host, result is Err)
+
+fn toProblem(why: tls.Problem) -> errors.Problem:
+    match why:
+        case Refused: return errors.Refused
+        case OtherVersion: return errors.UnknownVersion
+        case Untrusted(_): return errors.Untrusted
+        case NoCertificate: return errors.Untrusted
+        case Wrong: return errors.Malformed
+        case Forged: return errors.Malformed
+        case Worn: return errors.Malformed
 
 type SecureConnection(line: Connection, state: tls.Session, early: bytes, at: int, ghost to: effects.Line) implements io.Reader, io.Writer, Stream:
     pub fn hasGiven(self, was: SecureConnection, did: List[effects.Effect], got: bytes) -> bool:
@@ -230,12 +238,14 @@ type SecureConnection(line: Connection, state: tls.Session, early: bytes, at: in
         ensure self.to == old(self).to
         ensure result is Ok implies self.canSend() == old(self).canSend()
         ensure result == Ok(0) implies self.hasHeardEnd()
+        ensure result is Err and self.state.stage is Broken implies result.why == toProblem(self.state.stage.why)
         ensure effects == effects.heard(self.to, into[len(old(into)):], result is Err)
 
     fn readUnlessStopped(mut self, mut into: bytes, most: int, l: Listener) -> Result[int, errors.Problem]:
         ensure self.to == old(self).to
         ensure result is Ok implies self.canSend() == old(self).canSend()
         ensure result == Ok(0) implies self.hasHeardEnd()
+        ensure result is Err and self.state.stage is Broken implies result.why == toProblem(self.state.stage.why)
         ensure effects == effects.heard(self.to, into[len(old(into)):], result is Err)
 
     fn write(mut self, data: bytes) -> Result[Void, errors.Problem]:
