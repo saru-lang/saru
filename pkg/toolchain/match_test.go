@@ -232,6 +232,7 @@ impl run(n: int) -> bytes:
 
 // [spec: proving/texts-in-steps]
 func TestTextsPutTogetherInSteps(t *testing.T) {
+	t.Parallel()
 	const spec = `fn line(d: int, t: int) -> bytes:
     return f"took {d} at {t}, {d}: {t}"
 `

@@ -97,6 +97,7 @@ fn g(a: int, b: int) -> out: int:
 `
 
 func TestChoicesWithAndWithoutASign(t *testing.T) {
+	t.Parallel()
 	for fn, cases := range map[string]map[string]string{
 		"f": {"12": "1", "-594": "2", "-1": "2", "0": "3", "9": "3"},
 		"g": {"9 2": "1", "3 900": "2", "0 1": "2", "3 1": "3"},

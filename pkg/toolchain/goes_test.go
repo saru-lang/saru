@@ -210,6 +210,7 @@ func libraryNames(t *testing.T) map[string]bool {
 // Each function of Go's library has a counterpart that is there, or a reason why
 // it has none, so nothing can be missing without a word.
 func TestLibraryCoversThatOfGo(t *testing.T) {
+	t.Parallel()
 	text, err := os.ReadFile("../../std/go.txt")
 	if err != nil {
 		t.Fatal(err)

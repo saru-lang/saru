@@ -8,6 +8,7 @@ import (
 // Types that say no more than that they implement json.Coded. The law that they come
 // back is one of the claims.
 func TestTypesGoToJSONAndBack(t *testing.T) {
+	t.Parallel()
 	const use = "use std::encoding::json\n\n"
 	for name, code := range map[string]string{
 		"record":    `type R(a: int, b: bool, c: f64, d: string, e as "an e": string) implements json.Coded`,
@@ -86,6 +87,7 @@ law keeps(c: Config):
 }
 
 func TestOtherFormatsUseTheSame(t *testing.T) {
+	t.Parallel()
 	for name, code := range map[string]string{
 		"xml": `use std::encoding::xml
 
@@ -143,6 +145,7 @@ fn on(s: Lamp) -> bool:
 }
 
 func TestTypesThatAFormatCannotHold(t *testing.T) {
+	t.Parallel()
 	const use = "use std::encoding::json\n\n"
 	refusals(t, []refusal{
 		{"its field x is a u64", use + "type A(x: u64) implements json.Coded\n"},
@@ -168,6 +171,7 @@ const codedRun = "fn run(n: int) -> bytes:\n    ensure true\n"
 // The compiler knows a format only by its methods, so that of a package is as good as
 // one of the library. In this one the parts of a record are no records.
 func TestAFormatOfAPackage(t *testing.T) {
+	t.Parallel()
 	files := map[string]string{
 		"rows/spec.sa": `use std::encoding
 
@@ -263,6 +267,7 @@ proof partsAreBack(names: List[bytes], parts: List[Option[Cell]]):
 
 // What comes of a text, and at which place of it the fault is that is told.
 func TestJSONOfATypeRuns(t *testing.T) {
+	t.Parallel()
 	runsAlike(t, codedRun, `use std::encoding::json
 
 type Server(host: string, port: int) implements json.Coded:
@@ -309,6 +314,7 @@ no JSON`)
 }
 
 func TestXMLOfATypeRuns(t *testing.T) {
+	t.Parallel()
 	runsAlike(t, codedRun, `use std::encoding::xml
 
 type Server(host: string, port: u16) implements xml.Coded:
@@ -346,6 +352,7 @@ no XML`)
 }
 
 func TestOptionsOfATypeRun(t *testing.T) {
+	t.Parallel()
 	runsAlike(t, codedRun, `use std::flag
 use std::fmt
 
@@ -384,6 +391,7 @@ there is no option -foo
 }
 
 func TestRowsOfATypeRun(t *testing.T) {
+	t.Parallel()
 	runsAlike(t, codedRun, `use std::database::sql
 use std::database::sql::driver
 use std::encoding
@@ -416,6 +424,7 @@ color has no case "Blue"`)
 // The answer of the database has a column with the name of the command, and as many rows
 // as the command has values.
 func TestRecordsComeFromADatabase(t *testing.T) {
+	t.Parallel()
 	runsAlike(t, codedRun+"\nfn f(s: bytes) -> bytes:\n    ensure true\n", fakeDriver+`
 use std::encoding
 

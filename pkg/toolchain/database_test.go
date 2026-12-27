@@ -407,6 +407,7 @@ fn transaction(p: sql.Pool[Wordy], keep: bool):
 // An answer counts as a success only if the database has said so at its end, a
 // connection is used again as long as it is good, and each one hears goodbye.
 func TestWhatADriverIsAsked(t *testing.T) {
+	t.Parallel()
 	exe := program(t, wordyDriver, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f")
 	file := filepath.Join(t.TempDir(), "in")
 	if err := os.WriteFile(file, nil, 0o644); err != nil {

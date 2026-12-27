@@ -110,6 +110,7 @@ func TestTimesAndLengthsAreApart(t *testing.T) {
 
 // Sums and products stop at the ends, on every way to run a program.
 func TestTimesAtTheirEnds(t *testing.T) {
+	t.Parallel()
 	runsAlike(t, codedRun, `use std::time
 
 impl run(n: int) -> bytes:
@@ -140,6 +141,7 @@ impl run(n: int) -> bytes:
 
 // The formats of the library know both types.
 func TestTimesInFormats(t *testing.T) {
+	t.Parallel()
 	runsAlike(t, codedRun, `use std::encoding::json
 use std::encoding::xml
 use std::fmt

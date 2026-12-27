@@ -410,6 +410,7 @@ impl silence(kind: int) -> int:
 // A program in which every coroutine waits says so and ends. One that a time, a
 // thread or a computation will go on with does not.
 func TestSilence(t *testing.T) {
+	t.Parallel()
 	exe := program(t, silence, "fn silence(kind: int) -> int:\n    ensure true\n", "silence")
 	for kind := range 10 {
 		for range 40 {

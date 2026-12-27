@@ -46,6 +46,7 @@ impl f(s: bytes) -> bytes:
 `
 
 func TestTablesInPieces(t *testing.T) {
+	t.Parallel()
 	var in, want bytes.Buffer
 	w := csv.NewWriter(&want)
 	for i := range 500 {
@@ -99,6 +100,7 @@ impl f(s: bytes) -> bytes:
 `
 
 func TestMessagesHiddenWithRSA(t *testing.T) {
+	t.Parallel()
 	k, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)

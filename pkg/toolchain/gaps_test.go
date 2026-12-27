@@ -33,6 +33,7 @@ impl f(s: bytes) -> bytes:
 `
 
 func TestLinesOfJSONAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewSource(3))
 	var value func(deep int) string
 	value = func(deep int) string {
@@ -94,6 +95,7 @@ impl f(s: bytes) -> bytes:
 `
 
 func TestMatchesChangeAsInGo(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewSource(4))
 	x := regexp.MustCompile("(a+)|(b)c*|x*")
 	var in, want []string
@@ -149,6 +151,7 @@ impl f(s: bytes) -> bytes:
 `
 
 func TestNanosecondsAreThoseOfGo(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewSource(5))
 	numbers := []int64{0, 1, -1, 999, 1000, 1001, 1500, 999999, 1000000, 1000001, 60000000000, 60000000001, 3600000000000, 3600000001000, -90500100, 1798273800123456789, math.MaxInt64, -math.MaxInt64}
 	for range 2000 {

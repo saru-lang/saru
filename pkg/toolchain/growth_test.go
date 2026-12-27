@@ -10,6 +10,7 @@ import (
 // Each function is small and calls the one below it four times. If all of them
 // went in place, the last would have sixty thousand blocks and take minutes to make.
 func TestSmallFunctionsDoNotMultiply(t *testing.T) {
+	t.Parallel()
 	var code strings.Builder
 	code.WriteString("fn f0(n: int) -> int:\n    require 0 <= n < 1000\n    ensure 0 <= result < 1000\n    if n % 7 == 3:\n        return n // 2\n    return (n * 5 + 1) % 1000\n\n")
 	for i := 1; i <= 7; i++ {
