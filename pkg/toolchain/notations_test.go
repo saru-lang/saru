@@ -74,10 +74,13 @@ impl f(s: bytes) -> bytes:
         if kind == "read":
             put(mut out, quotedprintable.decode(a.value))
         if kind == "uuid":
-            put(mut out, uuid.parse(a.value))
-        if kind == "id" and len(a.value) == 16:
-            id: bytes = uuid.format(a.value)
-            put(mut out, Some(id))
+            match uuid.parse(a.value):
+                case Some(id): put(mut out, Some(id.toBytes()))
+                case None: put(mut out, None)
+        if kind == "id":
+            match uuid.Id.fromBytes(a.value):
+                case Some(id): put(mut out, Some(id.text().toBytes()))
+                case None: put(mut out, None)
         if kind == "units" and len(a.value) < 1000:
             put(mut out, Some(numbers(utf16.encode(chars(a.value)))))
         if kind == "chars":

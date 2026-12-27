@@ -84,7 +84,7 @@ The path of a module says what it is about to somebody who knows neither Go nor 
 | `text/columns` | Columns as wide as their longest cell |
 | `path` | Paths with `/`, and patterns for them |
 | `encoding/utf16` | Characters in units of 16 bits |
-| `uuid` | Names that nobody else gives to anything |
+| `uuid` | UUIDs, names that nobody else gives to anything, as a type `Id` for all versions, with those of chance (version 4), of the time (7) and of a name (5) to make |
 | `collections/heap`, `collections/deque`, `collections/sorted` | The smallest value first; a queue with two ends; a table in the order of its keys |
 | `compress/flate`, `compress/gzip`, `compress/zlib` | Compressing and its reverse, and the files that hold such data |
 | `archive/tar` | Archives of files, read and written a piece at a time, or read as a tree |

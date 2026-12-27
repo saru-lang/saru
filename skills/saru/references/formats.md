@@ -32,6 +32,7 @@ This text is a `Config`:
 - A field that is a `Map[string, V]` is an object with a member for each entry, in the order of the `Map`. A key that the text has twice is an error, as a field is. Other keys than a `string` are refused, and so is a type that contains itself and a `Map`.
 - A type of a field implements the same interface, and a type parameter has it for its bound: `type Page[T: json.Coded](items: List[T]) implements json.Coded`. A field of the type `json.Value` holds any JSON.
 - A `time.Time` is a text of RFC 3339, `"2026-12-23T19:04:05Z"`, and a `time.Duration` one such as `"1m30s"`. In a database the first is a time of its own kind, and the second a whole number of nanoseconds.
+- A `uuid.Id` is its text in JSON and in a place of a database, from which it can also be read as 16 bytes.
 - Private fields are written and read as well, because it is the module of the type that says `implements`.
 - `json.encode(x)` requires `x.hasJson()`. That needs no proof where no field is a float, a `json.Value` or of a type with methods of its own. Otherwise ask with `if x.hasJson()`, because a NaN is not JSON.
 

@@ -14,9 +14,9 @@ fn run(n: int) -> bytes:
     require n == 7
     ensure true
 
-law comesBack(id: bytes):
-    require len(id) == 16 and all(0 <= b < 256 for b in id)
-    ensure uuid.parse(uuid.format(id)) == Some(id)
+law comesBack(id: uuid.Id):
+    require id.isValid()
+    ensure uuid.parse(id.text()) == Some(id)
 `
 	const code = `use std::cli
 use std::encoding::html
@@ -25,7 +25,7 @@ use std::text::columns
 use std::text::format
 use std::time
 
-proof comesBack(id: bytes):
+proof comesBack(id: uuid.Id):
     uuid.comesBack(id)
 
 impl run(n: int) -> bytes:

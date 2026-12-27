@@ -53,6 +53,8 @@ var exceptions = map[string]string{
 	"math::big.Float.before":             operator,
 	"time.Duration.before":               operator,
 	"time.Time.before":                   operator,
+	"uuid.Id.before":                     operator,
+	"uuid.newV5":                         "it makes an id as newV4 and newV7 do, from the space and the name",
 	"path.matches":                       "a pattern matches a name, as everybody says it",
 	"regex.Pattern.matches":              "an expression matches a text, as everybody says it",
 	"window.Modifiers.shift":             keys,

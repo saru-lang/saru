@@ -1,9 +1,89 @@
-# Names of 16 bytes that nobody else gives to anything, after RFC 9562.
+# UUIDs after RFC 9562: names of 16 bytes that nobody else gives to anything.
 
+use std::crypto::sha1
+use std::encoding
 use std::encoding::binary
 use std::encoding::hex
+use std::encoding::json
+use std::sql
+use std::sql::driver
 
-# Gives names of version 7. Each comes after all that it gave before, even if
+# The spaces that RFC 9562 has for newV5: names of hosts such as "www.example.com", addresses of
+# the web, object identifiers such as "1.3.6.1", and distinguished names of X.500.
+pub const dnsSpace = Id(0x6ba7b8109dad11d1, 0x80b400c04fd430c8)
+pub const urlSpace = Id(0x6ba7b8119dad11d1, 0x80b400c04fd430c8)
+pub const oidSpace = Id(0x6ba7b8129dad11d1, 0x80b400c04fd430c8)
+pub const x500Space = Id(0x6ba7b8149dad11d1, 0x80b400c04fd430c8)
+
+const half = 0x10000000000000000  # one more than 8 bytes can hold
+const unlike = encoding.Mismatch(
+    [], encoding.Unlike("a UUID such as f81d4fae-7dec-11d0-a765-00a0c91e6bf6")
+)
+
+# A UUID of any version. high is the number that its first 8 bytes give, and low that of the
+# others. JSON has it as its text, and so does a database, which may also give 16 bytes.
+type Id(high: int, low: int) implements Ordered, Written, json.Coded, sql.Cell:
+    # The order is that of the bytes, as the law keepsOrder says.
+    fn before(self, b: Id) -> bool:
+        return self.high < b.high or self.high == b.high and self.low < b.low
+
+    # As in "f81d4fae-7dec-11d0-a765-00a0c91e6bf6".
+    fn text(self) -> string:
+        return string.fromValid(dashed(self.toBytes()))
+
+    fn toBytes(self) -> bytes:
+        return binary.toBig(self.high, 8) + binary.toBig(self.low, 8)
+
+    # None unless there are 16 bytes.
+    fn fromBytes(data: bytes) -> Option[Id]:
+        return Some(fromHalves(data)) if len(data) == 16 else None
+
+    # From 1 to 8 for those that RFC 9562 describes.
+    fn version(self) -> int:
+        return self.high // 4096 % 16
+
+    # What every value has that code can hold.
+    pub fn isValid(self) -> bool:
+        return 0 <= self.high < half and 0 <= self.low < half
+
+    fn toJson(self) -> json.Value:
+        return json.Value.fromString(self.text())
+
+    fn fromJson(v: json.Value) -> Result[Id, encoding.Mismatch]:
+        text = try v.toString() else Err(unlike)
+        return Ok(try parse(text) else Err(unlike))
+
+    fn hasJson(self) -> bool:
+        return true
+
+    fn isKeptInJson(self) -> bool:
+        return self.isValid()
+
+    fn toCell(self) -> driver.Value:
+        return driver.Text(self.text())
+
+    fn fromCell(v: driver.Value) -> Result[Id, encoding.Mismatch]:
+        match v:
+            case Text(value): return Ok(try parse(value) else Err(unlike))
+            case Blob(value): return Ok(try Id.fromBytes(value) else Err(unlike))
+            case _: return Err(unlike)
+
+    fn isKeptInCell(self) -> bool:
+        return self.isValid()
+
+pub law bytesComeBack(id: Id):
+    require id.isValid()
+    ensure Id.fromBytes(id.toBytes()) == Some(id)
+
+pub law keepsOrder(a: Id, b: Id):
+    require a.isValid() and b.isValid()
+    ensure a < b implies a.toBytes().isBefore(b.toBytes())
+
+fn dashed(data: bytes) -> bytes:
+    s: bytes = hex.encode(data)
+    return s[:8] + "-" + s[8:12] + "-" + s[12:16] + "-" + s[16:20] + "-" + s[20:]
+
+# Gives ids of version 7. Each comes after all that it gave before, even if
 # somebody turns back the clock. last is the stamp of the last one.
 pub type Generator(last: int):
     invariant 0 <= self.last < 0x1000000000000000
@@ -11,61 +91,22 @@ pub type Generator(last: int):
     fn new() -> Generator:
         return Generator(0)
 
-    # There is no name after the year 10000.
-    fn next(mut self) -> Option[bytes]:
+    # There is none after the year 10000.
+    fn next(mut self) -> Option[Id]:
         ensure result is None or old(self).last < self.last and isTimed(result.value, self.last)
 
-fn isTimed(id: bytes, stamp: int) -> bool:
-    require 0 <= stamp < 0x1000000000000000
-    return len(id) == 16 and all(0 <= b < 256 for b in id) and id == fromTime(stamp, id[8:])
+fn fromHalves(data: bytes) -> Id:
+    require len(data) == 16
+    return Id(binary.readBig64(data, 0), binary.readBig64(data, 8))
 
-# A name of version 4, which is chance but for 6 bits.
-fn fromChance(chance: bytes) -> bytes:
-    require len(chance) == 16 and all(0 <= b < 256 for b in chance)
-    return chance[:6] + [0x40 + chance[6] % 16, chance[7], 0x80 + chance[8] % 64] + chance[9:]
+# Reads a UUID of any version. Takes the text also in capitals, without the "-", in braces and
+# after "urn:uuid:".
+fn parse(s: bytes) -> Option[Id]:
+    return Id.fromBytes(try hex.decode(try digits(s)))
 
-fn new() -> bytes:
-    ensure len(result) == 16 and all(0 <= b < 256 for b in result) and version(result) == 4
-
-# A name of version 7, which begins with the time, so that a database finds what
-# was made together in one place. The stamp is that time in 4096ths of a
-# millisecond.
-fn fromTime(stamp: int, chance: bytes) -> bytes:
-    require 0 <= stamp < 0x1000000000000000
-        and len(chance) == 8
-        and all(0 <= b < 256 for b in chance)
-    return binary.toBig(stamp // 4096, 6)
-        + [0x70 + stamp // 256 % 16, stamp % 256, 0x80 + chance[0] % 64]
-        + chance[1:]
-
-pub law timeGoesUp(a: int, b: int, x: bytes, y: bytes):
-    require 0 <= a < b < 0x1000000000000000 and len(x) == 8 and len(y) == 8
-    require all(0 <= c < 256 for c in x) and all(0 <= c < 256 for c in y)
-    ensure fromTime(a, x).isBefore(fromTime(b, y))
-
-# The version is in what every name of this kind has, whoever made it.
-fn version(id: bytes) -> int:
-    require len(id) == 16
-    return id[6] // 16
-
-# As in "f81d4fae-7dec-11d0-a765-00a0c91e6bf6".
-fn format(id: bytes) -> string:
-    require len(id) == 16 and all(0 <= b < 256 for b in id)
-    return string.fromValid(dashed(id))
-
-fn dashed(id: bytes) -> bytes:
-    s: bytes = hex.encode(id)
-    return s[:8] + "-" + s[8:12] + "-" + s[12:16] + "-" + s[16:20] + "-" + s[20:]
-
-# Takes the text also in capitals, without the "-", in braces and after
-# "urn:uuid:".
-fn parse(s: bytes) -> Option[bytes]:
-    d = digits(s)
-    return None if d is None else hex.decode(d.value)
-
-pub law comesBack(id: bytes):
-    require len(id) == 16 and all(0 <= b < 256 for b in id)
-    ensure parse(format(id)) == Some(id)
+pub law comesBack(id: Id):
+    require id.isValid()
+    ensure parse(id.text()) == Some(id)
 
 fn digits(s: bytes) -> Option[bytes]:
     if len(s) == 32:
@@ -78,3 +119,65 @@ fn digits(s: bytes) -> Option[bytes]:
     if len(t) != 36 or t[8] != '-' or t[13] != '-' or t[18] != '-' or t[23] != '-':
         return None
     return Some(t[:8] + t[9:13] + t[14:18] + t[19:23] + t[24:])
+
+# One that is chance but for 6 bits.
+fn newV4() -> Id:
+    ensure isMarked(result, 4)
+
+# Whether an id has a version, and the two bits that RFC 9562 gives to all of its versions.
+pub fn isMarked(id: Id, version: int) -> bool:
+    return id.version() == version and id.low // 0x4000000000000000 == 2
+
+# One that begins with the time, so that a database finds what was made together in one place.
+# Two that are made within the same 4096th of a millisecond can have any order, and so can those
+# around a change of the clock: a Generator gives many that go up strictly.
+fn newV7() -> Id:
+    ensure isMarked(result, 7)
+
+# The one for a name in a space, which is always the same. A space is dnsSpace or another of the
+# constants here, or any id of one's own.
+fn newV5(space: Id, name: bytes) -> Id:
+    hash = sha1.sha1(space.toBytes() + name)
+    return marked(binary.readBig64(hash, 0), binary.readBig64(hash, 8), 5)
+
+pub law nameIsMarked(space: Id, name: bytes):
+    require space.isValid() and all(0 <= b < 256 for b in name)
+    ensure isMarked(newV5(space, name), 5)
+
+fn marked(high: int, low: int, version: int) -> Id:
+    require 0 <= high < half and 0 <= low < half and 0 <= version < 16
+    return Id(
+        high // 65536 * 65536 + version * 4096 + high % 4096,
+        0x8000000000000000 + low % 0x4000000000000000
+    )
+
+# Whether an id is one of version 7 with this stamp, which is the time in 4096ths of a
+# millisecond.
+pub fn isTimed(id: Id, stamp: int) -> bool:
+    return isMarked(id, 7) and id.high // 65536 * 4096 + id.high % 4096 == stamp
+
+pub law timeGoesUp(a: Id, b: Id, s: int, t: int):
+    require isTimed(a, s) and isTimed(b, t) and s < t
+    ensure a < b
+
+# The id of version 4 for 16 bytes of chance, for a program that has its own.
+fn fromChance(chance: bytes) -> Id:
+    require len(chance) == 16 and all(0 <= b < 256 for b in chance)
+    return marked(binary.readBig64(chance, 0), binary.readBig64(chance, 8), 4)
+
+pub law chanceIsMarked(chance: bytes):
+    require len(chance) == 16 and all(0 <= b < 256 for b in chance)
+    ensure isMarked(fromChance(chance), 4)
+
+# The id of version 7 for a stamp and 8 bytes of chance.
+fn fromTime(stamp: int, chance: bytes) -> Id:
+    require 0 <= stamp < 0x1000000000000000
+        and len(chance) == 8
+        and all(0 <= b < 256 for b in chance)
+    return marked(stamp // 4096 * 65536 + stamp % 4096, binary.readBig64(chance, 0), 7)
+
+pub law timeIsKept(stamp: int, chance: bytes):
+    require 0 <= stamp < 0x1000000000000000
+        and len(chance) == 8
+        and all(0 <= b < 256 for b in chance)
+    ensure isTimed(fromTime(stamp, chance), stamp)
