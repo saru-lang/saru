@@ -1062,6 +1062,8 @@ type Diagnostic struct {
 	Goal     string `json:"goal,omitempty"`
 	// Raw is the goal as the search for repairs reads it, with the states of variables.
 	Raw string `json:"-"`
+	// Measure is what an induction for it would go by.
+	Measure string `json:"-"`
 	// Note is what the library says about the goal.
 	Note           string   `json:"note,omitempty"`
 	Facts          []string `json:"facts,omitempty"`

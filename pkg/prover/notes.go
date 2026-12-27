@@ -14,6 +14,8 @@ type notes struct {
 	// joins says that a search is for lists that are put together in different ways, and quit
 	// that it found none. Then it would do only what others do.
 	joins, quit bool
+	// plainly is how many of the facts in near are about nothing but the variables of the goal.
+	plainly int
 	// unfolded counts how often the meaning of each def was taken.
 	unfolded map[string]int
 	// lone says that a claim is shown by what its calls mean, however deep they are in it.
@@ -27,6 +29,7 @@ type notes struct {
 	follows map[premise][]*kernel.Term
 	loops   map[string]bool // which defs call themselves
 	circles map[string]bool // and which do so, be it through others
+	names   map[string]bool // and which are only names for something
 	counts  map[int]bool
 	rounds  map[string]*rounds // how defs count, or nil for one that does not
 	near    []int              // the facts nearest to the goal, from the goal on
@@ -45,7 +48,7 @@ type premise struct {
 func newNotes() *notes {
 	return &notes{
 		bounds: map[*kernel.Term]*kernel.Bound{}, parts: map[*kernel.Term][]*kernel.Term{}, nots: map[*kernel.Term]*kernel.Term{}, plains: map[*kernel.Term]bool{},
-		follows: map[premise][]*kernel.Term{}, loops: map[string]bool{}, circles: map[string]bool{}, counts: map[int]bool{}, rounds: map[string]*rounds{}, alone: map[int]*kernel.Step{},
+		follows: map[premise][]*kernel.Term{}, loops: map[string]bool{}, circles: map[string]bool{}, names: map[string]bool{}, counts: map[int]bool{}, rounds: map[string]*rounds{}, alone: map[int]*kernel.Step{},
 	}
 }
 

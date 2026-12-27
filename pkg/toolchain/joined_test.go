@@ -313,3 +313,61 @@ func TestFunctionsThatCallEachOther(t *testing.T) {
 		t.Errorf("it does not say what took the steps: %v", r.Diagnostics)
 	}
 }
+
+// Each of these claims follows from two or three things, and dozens are known where it stands.
+func TestSmallClaimsAmongManyFacts(t *testing.T) {
+	t.Parallel()
+	source := reader + `lemma spaceIsSkipped(s: bytes, at: int, levels: int):
+    require 0 <= at < len(s) and 0 <= levels and s[at] == ' '
+    ensure readFactor(s, at, levels) == readFactor(s, at + 1, levels)
+    pass
+
+lemma productGoesOn(s: bytes, left: Part, right: Part, operator: Operator, at: int, levels: int):
+    require 0 <= levels and 0 <= left.next <= len(s) and at == afterSpaces(s, left.next) and at < len(s)
+    require operator is Times and s[at] == '*' or operator is Over and s[at] == '/'
+    require readFactor(s, at + 1, levels) == Ok(right)
+    ensure moreOfProduct(s, left, levels)
+        == moreOfProduct(s, Part(Binary(operator, left.expression, right.expression), right.next), levels)
+    pass
+
+lemma readsProduct(before: bytes, operator: Operator, left: Expression, right: Expression, after: bytes, levels: int):
+    require isWritable(left) and isWritable(right) and (operator is Times or operator is Over)
+    require 2 * max(depth(left), depth(right)) + 2 <= levels
+    require readFactor(before + "(" + write(left) + ") " + sign(operator) + " (" + write(right) + ")" + after, len(before), levels)
+        == Ok(Part(left, len(before) + 2 + write(left).countBytes()))
+    require readFactor(
+        (before + "(" + write(left) + ") " + sign(operator) + " ") + "(" + write(right) + ")" + after,
+        len(before + "(" + write(left) + ") " + sign(operator) + " "),
+        levels
+    ) == Ok(Part(right, len(before + "(" + write(left) + ") " + sign(operator) + " ") + 2 + write(right).countBytes()))
+    depthIsNotNegative(left)
+    depthIsNotNegative(right)
+    text = before + "(" + write(left) + ") " + sign(operator) + " (" + write(right) + ")" + after
+    whole = Binary(operator, left, right)
+    middle = len(before) + 2 + write(left).countBytes()
+    end = middle + 5 + write(right).countBytes()
+    assert before + write(whole).bytes + after == text
+    assert len(before) + write(whole).countBytes() == end
+    assert readFactor(text, middle + 3, levels) == Ok(Part(right, end))
+    assert text[middle + 2] == ' '
+    spaceIsSkipped(text, middle + 2, levels)
+    assert text[end:] == after
+    assert sign(operator).countBytes() == 1
+    assert afterSpaces(text, middle) == middle + 1
+    assert text[middle + 1] == sign(operator).bytes[0]
+    productGoesOn(text, Part(left, middle), Part(right, end), operator, middle + 1, levels)
+    assert readProduct(text, len(before), levels) == moreOfProduct(text, Part(whole, end), levels)
+`
+	if r := check(t, map[string]string{"a.sa": source}); !r.OK {
+		t.Errorf("%v", r.Diagnostics)
+	}
+	for right, wrong := range map[string]string{
+		"assert text[middle + 1] == sign(operator).bytes[0]": "assert text[middle + 1] == sign(operator).bytes[1]",
+		"assert afterSpaces(text, middle) == middle + 1":     "assert afterSpaces(text, middle) == middle",
+		"operator is Over and s[at] == '/'":                  "operator is Minus and s[at] == '/'",
+	} {
+		if r := check(t, map[string]string{"a.sa": strings.Replace(source, right, wrong, 1)}); r.OK {
+			t.Errorf("it proves %s", wrong)
+		}
+	}
+}

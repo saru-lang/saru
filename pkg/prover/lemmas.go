@@ -398,7 +398,7 @@ func (s *search) define(k known, try maker) *result {
 		if s.env.Defs[t.Name].Shut && !ground(t) && s.deep(k.gen+2) {
 			break // its lemmas say all that is mostly needed
 		}
-		if s.env.Defs[t.Name].Body == nil || s.folded && !s.goal[t.Key()] {
+		if s.env.Defs[t.Name].Body == nil || s.folded && !s.goal[t.Key()] && !(s.outward && s.short(t.Name)) {
 			break
 		}
 		if f := s.fact(t); f != nil && long(f, t) && !s.hasty {
@@ -412,7 +412,7 @@ func (s *search) define(k known, try maker) *result {
 				return r
 			}
 		}
-		if s.folded {
+		if s.folded && !s.outward {
 			return give(kernel.Unfold, t, k.gen)
 		}
 		if s.computable(t) && (k.gen == 0 || s.needed[t.Key()]) {

@@ -68,6 +68,8 @@ type search struct {
 	steps  []pending
 	next   int
 	limit  int
+	// outward says that defs are taken apart from the goal on.
+	outward bool
 	// bare says that only what lists are put together from matters.
 	bare bool
 	// matched says that a search for joined lists has found some.
@@ -147,8 +149,9 @@ type try struct {
 // this order leaves the fewest of them open within Limit. A way that comes twice gets a
 // short turn first, because most of what it finds takes few steps.
 var (
-	soon = []try{
-		{folded, 1, 8000, 0, false}, {plainOnly, 1, 2000, 0, false}, {usual, 2, 28000, 0, false}, {folded, 1, 26000, 0, false},
+	atOnce = []try{{folded, 1, 8000, 0, false}, {plainOnly, 1, 2000, 0, false}}
+	soon   = []try{
+		{usual, 2, 28000, 0, false}, {folded, 1, 26000, 0, false},
 		{thorough, 2, 8000, 28, false},
 	}
 	rest = []try{
@@ -170,6 +173,7 @@ var (
 	}
 	glance   = []try{{folded, 1, 1000, 0, false}, {usual, 2, 2000, 0, false}}
 	briefly  = []try{{folded, 1, 4000, 0, false}, {usual, 2, 6000, 0, false}}
+	fromGoal = []try{{outward, 4, 16000, 1, false}, {outward, 1, 4000, 8, false}, {outward, 3, 8000, 8, false}}
 	joined   = []try{{usual, 2, 45000, 0, false}, {folded, 1, 8000, 0, false}}
 	joinedBy = []try{{eagerly, 1, 25000, 0, false}, {withHelpers, 2, 12000, 0, false}}
 	first    = []try{{eagerly, 1, 6000, 0, false}, {withHelpers, 2, 12000, 0, false}, {eagerWithLaws, 1, 6000, 12, false}}
@@ -177,7 +181,20 @@ var (
 	helped   = []try{{eagerly, 1, 25000, 0, false}, {eagerly, 2, 25000, 12, false}, {withHelpers, 2, 25000, 0, false}}
 )
 
-// Soon searches in the ways that are enough for nearly all claims that hold.
+// AtOnce finds nine of ten proofs in few steps.
+func AtOnce(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
+	return newNotes().schedule(env, sq, atOnce, e)
+}
+
+// FromGoal looks at the goal and what stands nearest to it, and takes apart only what that leads
+// to. So a small claim is found however much is known around it.
+func FromGoal(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
+	n := newNotes()
+	n.joins = true
+	return n.schedule(env, sq, fromGoal, e)
+}
+
+// Soon searches after AtOnce in the ways that are enough for nearly all claims that hold.
 func Soon(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
 	return newNotes().schedule(env, sq, soon, e)
 }
@@ -230,10 +247,7 @@ func Glance(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
 // Prove searches in all ways that need no helpers.
 func Prove(env *kernel.Env, sq kernel.Sequent) *kernel.Step {
 	n, e := newNotes(), NewEffort(Limit)
-	if p := n.schedule(env, sq, soon, e); p != nil {
-		return p
-	}
-	return n.schedule(env, sq, rest, e)
+	return n.schedule(env, sq, slices.Concat(atOnce, soon, rest), e)
 }
 
 // HelpedSoon searches with lemmas that no step names, and gives up at once. It
@@ -277,6 +291,9 @@ func (n *notes) schedule(env *kernel.Env, sq kernel.Sequent, tries []try, e *Eff
 		if t.mode >= withLaws && 2*t.near > len(sq.Hyps) {
 			t.near, t.effort = 0, t.effort/6 // these are few, so what a law tells of them is found soon
 		}
+		if t.mode == outward && 2*t.near > len(sq.Hyps) {
+			t.near = 0
+		}
 		if limit, ok := e.ended[t.mode]; ok && t.limit >= limit || 2*t.near > len(sq.Hyps) ||
 			slices.Contains(e.done, try{t.mode, t.limit, 0, t.near, t.patient}) {
 			continue
@@ -316,6 +333,9 @@ const (
 	// folded takes apart no def but the one the goal is about. It is quick to
 	// see what follows from facts that speak of the same defs.
 	folded
+	// outward takes apart what the goal speaks of, however deep it is in it, and then what that
+	// leads to. Of the facts around it takes only what they say.
+	outward
 	// sealed takes apart no def at all: what defs promise is often enough.
 	sealed
 	// thorough also finds that products of equal factors are equal and looks
@@ -351,9 +371,13 @@ func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, t try) (step *kernel.
 	s := &search{
 		env: env, notes: n, scope: map[int]*kernel.Term{}, gens: map[int]int{}, byKey: map[int]int{},
 		termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
-		arith: newSimplex(), eq: newClasses(), out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, values: map[int]*kernel.Term{}, patient: t.patient, limit: limit, budget: effort, given: map[[3]int]bool{}, reads: map[[2]int]*kernel.Term{}, solved: map[solving]*kernel.Term{}, apart: map[[2]int]int{}, thorough: m == thorough, folded: m == folded || m == sealed,
+		arith: newSimplex(), eq: newClasses(), out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, values: map[int]*kernel.Term{}, patient: t.patient, limit: limit, budget: effort, given: map[[3]int]bool{}, reads: map[[2]int]*kernel.Term{}, solved: map[solving]*kernel.Term{}, apart: map[[2]int]int{}, thorough: m == thorough, folded: m == folded || m == sealed || m == outward, outward: m == outward,
 	}
 	n.quit = false
+	if s.outward {
+		s.goal = map[int]bool{}
+		s.leadsTo(sq.Goal)
+	}
 	s.helping, s.eager, s.laws = m >= withHelpers, m == eagerly || m == eagerWithLaws, m >= withLaws
 	if m == folded {
 		s.goal = map[int]bool{sq.Goal.Key(): true}
@@ -452,6 +476,11 @@ func (s *search) take(step *kernel.Step, gen int) *result {
 	step.Out = s.next
 	s.next += len(facts)
 	s.steps = append(s.steps, pending{step, len(facts), nil})
+	if s.outward && step.Rule == kernel.Unfold {
+		for _, f := range facts {
+			s.leadsTo(f)
+		}
+	}
 	for i, f := range facts {
 		if r := s.add(step.Out+i, f, gen); r != nil {
 			return r
@@ -597,6 +626,17 @@ func (s *search) speaksOf(t *kernel.Term) {
 			s.speaksOf(a)
 		}
 	}
+}
+
+// leadsTo has the calls in t taken apart when they come up.
+func (s *search) leadsTo(t *kernel.Term) {
+	has(t, func(t *kernel.Term) bool {
+		if key := t.Key(); t.Op == kernel.OpApp && !s.goal[key] {
+			s.goal[key] = true
+			s.undo = append(s.undo, func() { delete(s.goal, key) })
+		}
+		return false
+	})
 }
 
 // twoValues says that a fact gives the two values that a term may have. What is said in one
@@ -761,7 +801,7 @@ func (s *search) run() *result {
 		}
 		s.budget -= s.arith.work/160 + s.looks/7
 		s.arith.work, s.looks = 0, 0
-		best, bestOpen := -1, 0
+		best, bestOpen, settled := -1, 0, false
 		for _, id := range s.ors {
 			if s.closed[id] {
 				continue
@@ -783,18 +823,26 @@ func (s *search) run() *result {
 				continue
 			}
 			if open <= 1 {
-				best, bestOpen = id, open
+				best, settled = id, true
 				break
 			}
-			if !met && (best < 0 || open < bestOpen) {
+			if s.outward && twoValues(s.scope[id]) {
+				open = 0 // what a call gives settles more than where an element stands
+			}
+			if (!met || open == 0) && (best < 0 || open < bestOpen) {
 				best, bestOpen = id, open
 			}
 		}
-		if best >= 0 && bestOpen <= 1 {
+		if best >= 0 && settled {
 			return s.wrapOrNil(mark, s.split(best))
 		}
 		if s.joins {
 			if added, end := s.byParts(); end != nil {
+				return s.wrap(mark, end)
+			} else if added {
+				continue
+			}
+			if added, end := s.byTag(); end != nil {
 				return s.wrap(mark, end)
 			} else if added {
 				continue
