@@ -16,7 +16,7 @@ import (
 //	at'        reads one of them
 //	to', of'   write and read a list, a Map or an Option
 //	from'      reads a list or a Map from some element on
-//	held', sure'  say of a list, a Map or an Option what keepsJson and hasJson of json.Coded do
+//	held', sure'  say of a list, a Map or an Option what isKeptInJson and hasJson of json.Coded do
 //	put', suits'  do what to' and sure' do for numbers with less room than those promise
 //	back', next'  prove that a list, a Map or an Option comes back
 //	sound'     has the invariants of the type
@@ -63,12 +63,12 @@ func inQuotes(s string) string {
 }
 
 // itemsOf and partsOf give the form that a list and a record have for what is in them.
-func (w *deriver) itemsOf(f form) *form { return f.inner("ofList", 0, "asList", w.a) }
-func (w *deriver) partsOf(f form) *form { return f.inner("ofRecord", 1, "part", w.a) }
+func (w *deriver) itemsOf(f form) *form { return f.inner("fromList", 0, "toList", w.a) }
+func (w *deriver) partsOf(f form) *form { return f.inner("fromRecord", 1, "part", w.a) }
 
 // memberOf gives the type that a form has for a name and its value in what stands for
 // a Map. It is a record of the two, called name and value.
-func (w *deriver) memberOf(f form) *form { return f.inner("ofMembers", 0, "asMembers", w.a) }
+func (w *deriver) memberOf(f form) *form { return f.inner("fromMembers", 0, "toMembers", w.a) }
 
 // membersOf gives the form of the values there.
 func (w *deriver) membersOf(f form) *form {
@@ -89,7 +89,7 @@ func (w *deriver) membersOf(f form) *form {
 
 // names gives the type that a form has for the names of fields.
 func (f form) names() string {
-	if g := f.method("ofRecord"); g != nil && len(g.Params) > 0 {
+	if g := f.method("fromRecord"); g != nil && len(g.Params) > 0 {
 		if t := g.Params[0].Type; t.Kind == core.Vec && t.Elem.Kind == core.Named && t.Elem.Name == stringType {
 			return stringType
 		}
@@ -106,7 +106,7 @@ func (w *deriver) writes(part int, f form, s *shape, x string) string {
 		}
 		fallthrough
 	case wholeShape, truthShape, floatShape, timeShape, lengthShape:
-		return w.form(f) + ".of" + f.kind(s) + "(" + x + ")"
+		return w.form(f) + ".from" + f.kind(s) + "(" + x + ")"
 	case listShape, tableShape, maybeShape:
 		return w.to(part, s) + w.helper(f, s) + "(" + x + ")"
 	}
@@ -180,7 +180,7 @@ func (w *deriver) reads(b *strings.Builder, part, depth int, f form, s *shape, v
 		if part == inCode && (s.kind == bytesShape || s.kind == stringShape) || s.kind == stringShape && !f.hasStrings(s) {
 			look += "'look"
 		}
-		w.put(b, depth, "%s = try %s.as%s() else %s", look, v, f.kind(s), w.fail(step, w.unlike(wanted)))
+		w.put(b, depth, "%s = try %s.to%s() else %s", look, v, f.kind(s), w.fail(step, w.unlike(wanted)))
 		if s.most > 0 {
 			w.put(b, depth, "if not 0 <= %s <= %d:", name, s.most)
 			w.put(b, depth+1, "return %s", w.fail(step, w.unlike(wanted)))
@@ -203,7 +203,7 @@ func (w *deriver) holds(f form, s *shape, x string) string {
 	case truthShape:
 		return "true"
 	case wholeShape:
-		out := w.enc() + ".inWord(" + x + ")"
+		out := w.enc() + ".isInWord(" + x + ")"
 		if s.most > 0 {
 			out = fmt.Sprintf("0 <= %s <= %d", x, s.most)
 		}
@@ -211,14 +211,14 @@ func (w *deriver) holds(f form, s *shape, x string) string {
 	case floatShape:
 		return w.also(f, s, x, "")
 	case bytesShape:
-		return w.also(f, s, x, w.enc()+".inBytes("+x+")")
+		return w.also(f, s, x, w.enc()+".areBytes("+x+")")
 	case stringShape:
 		if f.hasStrings(s) {
 			return w.also(f, s, x, "")
 		}
-		return w.also(f, s, x, w.enc()+".inBytes("+x+") and string.isText("+x+")")
+		return w.also(f, s, x, w.enc()+".areBytes("+x+") and string.isText("+x+")")
 	case timeShape:
-		return w.also(f, s, x, w.nameOf(s.mod, "isTime")+"("+x+")")
+		return w.also(f, s, x, x+".isValid()")
 	case lengthShape:
 		return w.also(f, s, x, w.nameOf(s.mod, "isDuration")+"("+x+")")
 	case listShape, tableShape, maybeShape:
@@ -261,7 +261,7 @@ func (w *deriver) fits(part int, f form, s *shape, x string) string {
 func (w *deriver) comesBack(b *strings.Builder, depth int, f form, s *shape, x string) {
 	switch s.kind {
 	case wholeShape, truthShape, floatShape, bytesShape, stringShape, timeShape, lengthShape:
-		w.put(b, depth, "assert %s.as%s() == Some(%s)", w.writes(inSpec, f, s, x), f.kind(s), f.plainOf(s, x))
+		w.put(b, depth, "assert %s.to%s() == Some(%s)", w.writes(inSpec, f, s, x), f.kind(s), f.plainOf(s, x))
 		if s.kind == stringShape && !f.hasStrings(s) {
 			w.put(b, depth, "assert string.of(%s.bytes) == Some(%s)", x, x)
 		}
@@ -334,7 +334,7 @@ func (w *deriver) meant(b *strings.Builder, s *shape, t string) string {
 }
 
 func (w *deriver) list(f form, s *shape, n string) {
-	w.needs(f, s, "a list", "ofList", "asList")
+	w.needs(f, s, "a list", "fromList", "toList")
 	in := w.itemsOf(f)
 	if in == nil {
 		w.refuse("%s has a list, and %s does not say what its items are", s.where, f.name)
@@ -347,7 +347,7 @@ func (w *deriver) list(f form, s *shape, n string) {
 	if w.a.write != "" {
 		each := "[" + w.writes(inSpec, *in, s.elem, "x'") + " for x' in %s]"
 		w.writer(&b, inSpec, s, n, "xs'", F, 2)
-		w.put(&b, 1, "return %s.ofList(%s)", F, fmt.Sprintf(each, "xs'"))
+		w.put(&b, 1, "return %s.fromList(%s)", F, fmt.Sprintf(each, "xs'"))
 		spec.WriteString(b.String())
 		b.Reset()
 		w.writer(&b, inCode, s, n, "xs'", F, 2)
@@ -356,7 +356,7 @@ func (w *deriver) list(f form, s *shape, n string) {
 		w.put(&b, 1, "for i' in range(len(xs')):")
 		w.put(&b, 2, "invariant out' == "+each, all+"[:i']")
 		w.put(&b, 2, "out'.push(%s)", w.writes(inCode, *in, s.elem, "xs'[i']"))
-		w.put(&b, 1, "return %s.ofList(out')", F)
+		w.put(&b, 1, "return %s.fromList(out')", F)
 		code.WriteString(b.String())
 		b.Reset()
 	}
@@ -364,7 +364,7 @@ func (w *deriver) list(f form, s *shape, n string) {
 	list := func(part int, first string) {
 		w.put(&b, 0, "%s of%s%s(v': %s) -> Result[%s, %s.Mismatch]:", first, n, w.params, F, T[part], enc)
 		w.put(&b, 1, "decreases size(v'), 2")
-		w.put(&b, 1, "items' = try v'.asList() else %s", w.fail("", w.unlike("a list")))
+		w.put(&b, 1, "items' = try v'.toList() else %s", w.fail("", w.unlike("a list")))
 	}
 	if w.a.read != "" {
 		list(inSpec, "fn")
@@ -421,7 +421,7 @@ func (w *deriver) list(f form, s *shape, n string) {
 		w.put(&b, 1, "assert xs'[:0] == []")
 		w.put(&b, 1, "next%s(xs', 0)", n)
 		items := "[" + w.writes(inSpec, *in, s.elem, "x'") + " for x' in xs']"
-		w.put(&b, 1, "assert %s.ofList(%s).asList() == Some(%s)", F, items, items)
+		w.put(&b, 1, "assert %s.fromList(%s).toList() == Some(%s)", F, items, items)
 		w.put(&b, 0, "lemma next%s%s(xs': %s, i': int):", n, w.params, T[inSpec])
 		w.put(&b, 1, "require held%s(xs') and 0 <= i' <= len(xs')", n)
 		w.put(&b, 1, "ensure from%s%s(%s, i', xs'[:i']) == Ok(xs')", n, w.args, items)
@@ -437,10 +437,10 @@ func (w *deriver) list(f form, s *shape, n string) {
 // table writes the functions for a Map. A name that is there twice is refused, as that
 // of a field is.
 func (w *deriver) table(f form, s *shape, n string) {
-	w.needs(f, s, "a Map", "ofMembers", "asMembers")
+	w.needs(f, s, "a Map", "fromMembers", "toMembers")
 	in := w.membersOf(f)
 	if in == nil {
-		w.refuse("%s has a Map, and ofMembers of %s does not take a list of records with a name, which is a string, and a value", s.where, f.name)
+		w.refuse("%s has a Map, and fromMembers of %s does not take a list of records with a name, which is a string, and a value", s.where, f.name)
 	}
 	w.simple(*in, s.elem)
 	spec, code := &w.others[inSpec], &w.others[inCode]
@@ -449,19 +449,19 @@ func (w *deriver) table(f form, s *shape, n string) {
 	members := "[" + M + "(x'.key, " + w.writes(inSpec, *in, s.elem, "x'.value") + ") for x' in %s]"
 	if w.a.write != "" {
 		w.writer(spec, inSpec, s, n, "xs'", F, 2)
-		w.put(spec, 1, "return %s.ofMembers(%s)", F, fmt.Sprintf(members, "xs'"))
+		w.put(spec, 1, "return %s.fromMembers(%s)", F, fmt.Sprintf(members, "xs'"))
 		w.writer(code, inCode, s, n, "xs'", F, 2)
 		w.put(code, 1, "mut out': List[%s] = []", M)
 		w.put(code, 1, "for i', k', y' in xs':")
 		w.put(code, 2, "invariant out' == "+members, "xs'[:i']")
 		w.put(code, 2, "out'.push(%s(k'.clone(), %s))", M, w.writes(inCode, *in, s.elem, "y'"))
-		w.put(code, 1, "return %s.ofMembers(out')", F)
+		w.put(code, 1, "return %s.fromMembers(out')", F)
 	}
 	if w.a.read != "" {
 		for part, b := range []*strings.Builder{spec, code} {
 			w.put(b, 0, "%s of%s%s(v': %s) -> Result[%s, %s.Mismatch]:", firsts[part], n, w.params, F, T[part], enc)
 			w.put(b, 1, "decreases size(v'), 2")
-			w.put(b, 1, "items' = try v'.asMembers() else %s", w.fail("", w.unlike("a record")))
+			w.put(b, 1, "items' = try v'.toMembers() else %s", w.fail("", w.unlike("a record")))
 		}
 		step, twice := enc+".Field(n')", w.fail(enc+".Field(n')", enc+".Twice")
 		w.put(spec, 1, "return from%s%s(items', 0, [])", n, w.args)
@@ -512,7 +512,7 @@ func (w *deriver) table(f form, s *shape, n string) {
 		w.put(&b, 1, "decreases size(xs'), len(xs') + 2")
 		w.put(&b, 1, "assert xs'[:0] == []")
 		w.put(&b, 1, "next%s(xs', 0)", n)
-		w.put(&b, 1, "assert %s.ofMembers(%s).asMembers() == Some(%s)", F, items, items)
+		w.put(&b, 1, "assert %s.fromMembers(%s).toMembers() == Some(%s)", F, items, items)
 		w.put(&b, 0, "lemma next%s%s(xs': %s, i': int):", n, w.params, T[inSpec])
 		w.put(&b, 1, "require held%s(xs') and 0 <= i' <= len(xs')", n)
 		w.put(&b, 1, "ensure from%s%s(%s, i', xs'[:i']) == Ok(xs')", n, w.args, items)
@@ -532,7 +532,7 @@ func (w *deriver) simple(f form, s *shape) {
 	switch s.kind {
 	case wholeShape, truthShape, floatShape, bytesShape, stringShape, timeShape, lengthShape:
 		k := kinds[s.kind]
-		w.needs(f, s, k.what, "of"+f.kind(s), "as"+f.kind(s))
+		w.needs(f, s, k.what, "from"+f.kind(s), "to"+f.kind(s))
 	case listShape, tableShape, maybeShape:
 		w.helper(f, s)
 	default:
@@ -546,7 +546,7 @@ func (w *deriver) maybe(f form, s *shape, n string) {
 	if s.elem.kind == maybeShape {
 		w.refuse("%s has an Option in an Option, and nothing tells their None apart", s.where)
 	}
-	w.needs(f, s, "an Option that is no field", "ofNone", "isNone")
+	w.needs(f, s, "an Option that is no field", "none", "isNone")
 	w.simple(f, s.elem)
 	spec, code := &w.others[inSpec], &w.others[inCode]
 	F, enc := w.form(f), w.enc()
@@ -557,7 +557,7 @@ func (w *deriver) maybe(f form, s *shape, n string) {
 			w.writer(b, part, s, n, "x'", F, 3)
 			w.put(b, 1, "match x':")
 			w.put(b, 2, "case Some(y'): return %s", w.writes(part, f, s.elem, "y'"))
-			w.put(b, 2, "case None: return %s.ofNone()", F)
+			w.put(b, 2, "case None: return %s.none()", F)
 		}
 		if w.a.read != "" {
 			w.put(b, 0, "%s of%s%s(v': %s) -> Result[%s, %s.Mismatch]:", word, n, w.params, F, T[part], enc)
@@ -659,7 +659,7 @@ func (w *deriver) law(f form, s *shape, x string) string {
 	out := ""
 	switch s.kind {
 	case wholeShape, truthShape, floatShape, bytesShape, stringShape, timeShape, lengthShape:
-		return fmt.Sprintf("%s.as%s() == Some(%s)", to, f.kind(s), f.plainOf(s, x))
+		return fmt.Sprintf("%s.to%s() == Some(%s)", to, f.kind(s), f.plainOf(s, x))
 	case listShape, tableShape, maybeShape:
 		out = fmt.Sprintf("of%s%s(%s) == Ok(%s)", w.helper(f, s), w.args, to, x)
 	default:
@@ -759,11 +759,11 @@ func (w *deriver) whole() {
 	for i, v := range vs {
 		of := w.a.form
 		if choice {
-			w.needs(of, &shape{where: "it"}, "several cases", "ofCase", "caseName")
+			w.needs(of, &shape{where: "it"}, "several cases", "fromCase", "caseName")
 			if len(v.fields) == 0 {
 				continue
 			}
-			c := of.inner("ofCase", 1, "caseFields", w.a)
+			c := of.inner("fromCase", 1, "caseFields", w.a)
 			if c == nil {
 				w.refuse("its case %s has fields, and %s can hold only cases without them", v.name, of.name)
 			}
@@ -773,7 +773,7 @@ func (w *deriver) whole() {
 		if choice {
 			s.where = "its case " + v.name
 		}
-		w.needs(of, s, "fields", "ofRecord", "part")
+		w.needs(of, s, "fields", "fromRecord", "part")
 		if w.a.read != "" {
 			w.needs(of, s, "fields", "", "isRecord")
 		}
@@ -810,10 +810,10 @@ func (w *deriver) whole() {
 			each(b, func(depth, i int, v kept, x func(keptField) string) {
 				made := w.record(part, i, v, records[i], x)
 				if choice {
-					made = fmt.Sprintf("%s.ofCase(%s%s)", F, inQuotes(v.said), w.caseOf(made))
+					made = fmt.Sprintf("%s.fromCase(%s%s)", F, inQuotes(v.said), w.caseOf(made))
 				}
-				if w.a.read == "" && !choice && w.a.form.method("ofType") != nil {
-					made = fmt.Sprintf("%s.ofType(%s, %s)", F, inQuotes(v.said), made)
+				if w.a.read == "" && !choice && w.a.form.method("fromType") != nil {
+					made = fmt.Sprintf("%s.fromType(%s, %s)", F, inQuotes(v.said), made)
 				}
 				w.put(b, depth+1, "return %s", made)
 			})
@@ -887,7 +887,7 @@ func (w *deriver) whole() {
 }
 
 func (w *deriver) caseOf(made string) string {
-	if g := w.a.form.method("ofCase"); g != nil && len(g.Params) < 2 {
+	if g := w.a.form.method("fromCase"); g != nil && len(g.Params) < 2 {
 		return ""
 	}
 	if made == "" {
@@ -905,7 +905,7 @@ func (w *deriver) record(part, i int, v kept, of *form, x func(keptField) string
 	for _, f := range v.fields {
 		parts = append(parts, w.partOf(part, *w.partsOf(*of), f, x(f)))
 	}
-	return fmt.Sprintf("%s.ofRecord(names%s'%d(), [%s])", w.form(*of), w.mark, i, strings.Join(parts, ", "))
+	return fmt.Sprintf("%s.fromRecord(names%s'%d(), [%s])", w.form(*of), w.mark, i, strings.Join(parts, ", "))
 }
 
 func (w *deriver) partOf(part int, p form, f keptField, x string) string {
@@ -941,7 +941,7 @@ func (w *deriver) asksNarrow(vs []kept) bool {
 // fieldForm is the form that a field of a type has whose own form is of.
 func (w *deriver) fieldForm(of form, record bool) *form {
 	if !record {
-		of = *of.inner("ofCase", 1, "caseFields", w.a)
+		of = *of.inner("fromCase", 1, "caseFields", w.a)
 	}
 	return w.partsOf(of)
 }
@@ -1058,7 +1058,7 @@ func (w *deriver) shown(b *strings.Builder, depth, i int, v kept, of *form, x fu
 		parts = append(parts, w.partOf(inSpec, p, f, x(f)))
 	}
 	w.put(b, depth, "parts''%d: List[Option[%s]] = [%s]", i, w.form(p), strings.Join(parts, ", "))
-	w.put(b, depth, "assert %s == %s.ofRecord(names%s'%d(), parts''%d)", r, w.form(*of), w.mark, i, i)
+	w.put(b, depth, "assert %s == %s.fromRecord(names%s'%d(), parts''%d)", r, w.form(*of), w.mark, i, i)
 	for j, f := range v.fields {
 		w.put(b, depth, "found%s'%d'%d(parts''%d, %s)", w.mark, i, j, i, x(f))
 		w.put(b, depth, "assert at%s'%d'%d%s(%s) == Ok(%s)", w.mark, i, j, w.args, r, x(f))
@@ -1091,11 +1091,11 @@ func (w *deriver) found(i int, v kept, of form) {
 		part := w.partOf(inSpec, p, f, "x'")
 		w.put(b, 0, "lemma found%s'%d'%d%s(parts': List[Option[%s]], x': %s):", w.mark, i, j, w.params, w.form(p), w.typed(f.shape, inSpec))
 		w.put(b, 1, "require len(parts') == %d and parts'[%d] == %s and %s", len(v.fields), j, part, held)
-		w.put(b, 1, "ensure at%s'%d'%d%s(%s.ofRecord(%s, parts')) == Ok(x')", w.mark, i, j, w.args, w.form(of), names)
+		w.put(b, 1, "ensure at%s'%d'%d%s(%s.fromRecord(%s, parts')) == Ok(x')", w.mark, i, j, w.args, w.form(of), names)
 		w.put(b, 1, "decreases size(x'), %s", rank)
 		b.WriteString(proof.String())
 		w.put(b, 1, "apart%s'%d()", w.mark, i)
-		w.put(b, 1, "v' = %s.ofRecord(%s, parts')", w.form(of), names)
+		w.put(b, 1, "v' = %s.fromRecord(%s, parts')", w.form(of), names)
 		w.put(b, 1, "assert v'.part(%s[%d]) == Ok(parts'[%d])", names, j, j)
 		w.put(b, 1, "assert v'.part(%s) == Ok(%s)", inQuotes(f.said), part)
 	}

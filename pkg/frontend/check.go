@@ -1447,7 +1447,7 @@ func (c *checker) variant(pos core.Pos, t *core.Type, name string) int {
 	if c.mixes[t.Name] != nil {
 		core.Fail(pos, "type", "%s is an interface, and match cannot tell what type a value of it has; give the interface a method for what differs", t)
 	}
-	core.Fail(pos, "type", "%s is not a constructor of %s", name, t)
+	core.Fail(pos, "type", "%s is not a constructor of %s%s", name, t, c.nowOfCase(t, name))
 	return 0
 }
 
@@ -1653,6 +1653,12 @@ func (c *checker) named(e *core.Expr, machine bool) {
 	}
 	if _, ok := c.variants[mod.full(short)]; ok {
 		e.Kind, e.Name, e.Args = core.Call, name, nil
+		return
+	}
+	if _, known := mod.open[short]; mod != c.at.mod && !known {
+		if now := mod.now(short); now != "" {
+			core.Fail(e.Pos, "private", "the module %s has no %s%s", mod.prefix, short, now)
+		}
 	}
 }
 
@@ -1768,11 +1774,19 @@ func (c *checker) method(e *core.Expr) (static string, given []*core.Type, ok bo
 			return r.Name + "." + e.Name, append(r.Targs[:len(r.Targs):len(r.Targs)], e.Targs...), true
 		}
 	case r.Kind == core.Field && r.Args[0].Kind == core.Var && c.scope[r.Args[0].Name] == nil && capital(r.Name):
-		if _, module := c.at.mod.uses[r.Args[0].Name]; module {
+		if _, module := c.at.mod.uses[r.Args[0].Name]; module && !c.isCase(r) {
 			return r.Args[0].Name + "." + r.Name + "." + e.Name, append(r.Targs[:len(r.Targs):len(r.Targs)], e.Targs...), true
 		}
 	}
 	return "", nil, false
+}
+
+// isCase says that a name of another module is that of a constructor and of no type,
+// so that in ecdh.P256.size() it is the value that the method is called on.
+func (c *checker) isCase(e *core.Expr) bool {
+	full := c.at.mod.seen[e.Args[0].Name].full(e.Name)
+	_, ok := c.variants[full]
+	return ok && c.types[full] == nil && c.interfaces[full] == nil
 }
 
 // literal gives the type of a number that is written out.

@@ -9,6 +9,8 @@ export interface Row {
   line: number;
   sig: string;
   gives: string;
+  /** What it was called before, or "". */
+  was: string;
 }
 
 export const kinds = {
@@ -27,7 +29,7 @@ export type Kind = keyof typeof kinds;
 /** What programs can use. */
 const usual: Kind[] = ['function', 'method', 'type', 'interface', 'constant', 'case', 'field'];
 
-export const columns = ['name', 'kind', 'module', 'sig', 'gives', 'word'] as const;
+export const columns = ['name', 'kind', 'module', 'sig', 'gives', 'word', 'was'] as const;
 export type Column = (typeof columns)[number];
 
 export interface View {
@@ -39,11 +41,13 @@ export interface View {
   words: string[];
   /** A part of what it gives, or all of it behind "=". */
   gives: string;
+  /** Only names that were others before. */
+  changed: boolean;
   sort: Column;
   down: boolean;
 }
 
-export const plain = (): View => ({ text: '', module: '', kinds: [...usual], words: [], gives: '', sort: 'name', down: false });
+export const plain = (): View => ({ text: '', module: '', kinds: [...usual], words: [], gives: '', changed: false, sort: 'name', down: false });
 
 const list = (s: string | null) => (s ? s.split(',').filter(Boolean) : []);
 const isKind = (s: string): s is Kind => s in kinds;
@@ -56,6 +60,7 @@ export function parse(query: string): View {
   view.module = q.get('module') ?? '';
   view.gives = q.get('gives') ?? '';
   view.words = list(q.get('word'));
+  view.changed = q.get('changed') === 'yes';
   const chosen = list(q.get('kind')).filter(isKind);
   if (chosen.length > 0) view.kinds = chosen;
   const sort = q.get('sort') ?? '';
@@ -72,13 +77,14 @@ export function query(view: View): string {
   if (view.kinds.join() !== usual.join()) q.set('kind', view.kinds.join());
   if (view.words.length > 0) q.set('word', view.words.join());
   if (view.gives) q.set('gives', view.gives);
+  if (view.changed) q.set('changed', 'yes');
   if (view.sort !== 'name' || view.down) q.set('sort', (view.down ? '-' : '') + view.sort);
   const s = q.toString().replaceAll('%2C', ',').replaceAll('%3A', ':');
   return s && `?${s}`;
 }
 
 /** The rows of a view. `without` leaves a filter out, to count what it would find. */
-export function rowsOf(all: Row[], view: View, without?: 'words' | 'kinds'): Row[] {
+export function rowsOf(all: Row[], view: View, without?: 'words' | 'kinds' | 'changed'): Row[] {
   const terms = view.text.toLowerCase().split(/\s+/).filter(Boolean);
   const module = view.module.replace(/^std::/, '');
   const wanted = new Set(view.words.filter((w) => !w.startsWith('-')));
@@ -88,9 +94,10 @@ export function rowsOf(all: Row[], view: View, without?: 'words' | 'kinds'): Row
     (r) =>
       (without === 'kinds' || view.kinds.includes(r.kind)) &&
       (without === 'words' || ((wanted.size === 0 || wanted.has(r.word)) && !unwanted.has(r.word))) &&
+      (without === 'changed' || !view.changed || r.was !== '') &&
       (!module || r.module === module || r.module.startsWith(`${module}::`)) &&
       (!gives || givesIt(r, gives)) &&
-      terms.every((t) => `${r.name} ${r.sig} ${r.module}`.toLowerCase().includes(t)),
+      terms.every((t) => `${r.name} ${r.was} ${r.sig} ${r.module}`.toLowerCase().includes(t)),
   );
 }
 

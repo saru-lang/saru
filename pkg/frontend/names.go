@@ -124,7 +124,7 @@ func (c *checker) shown(m *module, name string) {
 		if _, known := m.open[name]; known {
 			core.Fail(c.here, "private", "only the module %s can use %s; it has no pub", m.prefix, name)
 		}
-		core.Fail(c.here, "private", "%s of the module %s does not declare %s, so other modules cannot use it", specFile, m.prefix, name)
+		core.Fail(c.here, "private", "%s of the module %s does not declare %s, so other modules cannot use it%s", specFile, m.prefix, name, m.now(name))
 	}
 }
 

@@ -68,6 +68,7 @@ class NamesTable extends HTMLElement {
       gives: text('gives'),
       words: text('word').split(/[\s,]+/).filter(Boolean),
       kinds: f.getAll('kind') as Kind[],
+      changed: f.has('changed'),
     };
   }
 
@@ -77,6 +78,7 @@ class NamesTable extends HTMLElement {
     for (const [name, value] of Object.entries({ text: v.text, module: v.module, gives: v.gives, word: v.words.join(',') }))
       this.one<HTMLInputElement>(`input[name=${name}]`).value = value;
     for (const box of this.querySelectorAll<HTMLInputElement>('input[name=kind]')) box.checked = v.kinds.includes(box.value as Kind);
+    this.one<HTMLInputElement>('input[name=changed]').checked = v.changed;
   }
 
   private clicked(at: Element) {
@@ -122,6 +124,7 @@ class NamesTable extends HTMLElement {
     }
     const ofKind = Object.groupBy(rowsOf(this.all, v, 'kinds'), (r) => r.kind);
     for (const kind of Object.keys(kinds) as Kind[]) this.one(`[data-count=${kind}]`).textContent = String(ofKind[kind]?.length ?? 0);
+    this.one('[data-changed]').textContent = String(rowsOf(this.all, v, 'changed').filter((r) => r.was).length);
     this.group(countWords(rowsOf(this.all, v, 'words')));
   }
 
@@ -184,6 +187,7 @@ class NamesTable extends HTMLElement {
     cell('sig', ...sig.split(/(->)/).map((s) => (s === '->' ? make('span', 'arrow', s) : s)));
     cell('gives', r.gives);
     cell('word', r.word);
+    cell('was', r.was);
     return tr;
   }
 }

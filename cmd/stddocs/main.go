@@ -70,6 +70,7 @@ type Name struct {
 	Line   int    `json:"line"`
 	Sig    string `json:"sig"`
 	Gives  string `json:"gives"`
+	Was    string `json:"was"` // what it was called before, if something else
 }
 
 func names(all []*Module) []Name {
@@ -85,6 +86,7 @@ func names(all []*Module) []Name {
 			} else if i.Of != "" {
 				n.Name = i.Of + "." + i.Name
 			}
+			n.Was = before(m, i)
 			out = append(out, n)
 		})
 	}
