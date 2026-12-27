@@ -15,8 +15,10 @@ type Module struct {
 	Name string `json:"name"` // as a use line has it, without std
 	// Type is the type of the language whose methods these are, which need no use line.
 	Type string `json:"type,omitempty"`
-	Doc  string `json:"doc"`
-	File string `json:"file"`
+	// Purpose is what the module is for, in one line.
+	Purpose string `json:"purpose"`
+	Doc     string `json:"doc"`
+	File    string `json:"file"`
 	// Items are in the order of spec.sa.
 	Items []*Item `json:"items"`
 }
@@ -107,7 +109,7 @@ func module(name string) (*Module, error) {
 			}
 		}
 	}
-	r := &reader{Module: &Module{Name: strings.TrimPrefix(name, ofLibrary), Type: frontend.TypeAt(at), Doc: spec.top(), File: at + "/" + specFile}, code: code, ids: map[string]int{}}
+	r := &reader{Module: &Module{Name: strings.TrimPrefix(name, ofLibrary), Type: frontend.TypeAt(at), Purpose: std.Purpose(name), Doc: spec.top(), File: at + "/" + specFile}, code: code, ids: map[string]int{}}
 	for _, d := range promised {
 		if i := r.item(d); i != nil {
 			if r.Type != "" && !frontend.Reserved(i.Name) {

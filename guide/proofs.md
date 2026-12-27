@@ -1,0 +1,99 @@
+# Proofs
+
+A caller knows only what `require` and `ensure` say, not the body. The one exception is an `fn` outside of `spec.sa` that has neither and does no more than compute a value: that value is known. After a loop, only its invariants, the negated condition and ranges (see below) are known of the variables that it changed.
+
+## Steps
+
+```python spec.sa
+fn total(xs: List[int]) -> int:
+    decreases len(xs)
+    if len(xs) == 0:
+        return 0
+    return xs[0] + total(xs[1:])
+
+law totalOfJoined(a: List[int], b: List[int]):
+    ensure total(a + b) == total(a) + total(b)
+```
+
+```python total.sa
+proof totalOfJoined(a: List[int], b: List[int]):
+    joined(a, b)
+
+lemma joined(a: List[int], b: List[int]):
+    ensure total(a + b) == total(a) + total(b)
+    decreases len(a)
+    if len(a) > 0:
+        assert (a + b)[1:] == a[1:] + b
+        joined(a[1:], b)
+
+lemma totalOfThree(a: List[int], b: List[int], c: List[int]):
+    ensure total(a + b + c) == total(a) + total(b) + total(c)
+    pass
+```
+
+- `assert FACT` proves a step and makes it known afterwards. `assert all(P(k) for k in range(n)):` proves the claim for any one `k` with the steps in the block below it.
+- `lemma name(…):` is a claim that a call `name(…)` in another proof makes known. It may call itself on a smaller case, with `decreases`, which is induction.
+- `proof:` in code begins a block of steps, such as calls of lemmas and names for values, as `before = xs`. A `mut seen: List[int] = []` in it, changed by later blocks, follows a loop. Nothing of it is there when the program runs.
+- A parameter marked `ghost`, as in `ghost disk: List[int]`, exists only in promises and proofs.
+- What has no variables in it is computed: `assert 14 ^ 13 == 3` needs no steps, and neither does `f(xs)` where `xs == [1, 2, 3]` is known.
+- A function that calls itself is otherwise unfolded a few times only. `assert total(xs[:i + 1]) == total(xs[:i]) + xs[i]` names the step that a proof needs.
+- Two sums, or two lists made with `for`, that go over equally many elements are found equal if what they do with each is. Where the elements agree only by a step of their own, assert that for all of them first.
+- What maps and sets do is known without a step: what `put` left for a key, that no other key changed, and that what was removed is gone. In a `law` or a `lemma` a `Map` can be any list of entries, so say `require Map.isUnique(m)` where it matters that each key is there once. `Map.areSame(a, b)` compares the entries without their order. In a map that was written with keys that are no literals, `Map.found(m, 0)` says where the first one is.
+
+## Steps that check finds
+
+**Inductions.** Where a lemma has `decreases`, does not call itself and fails without it, `check` looks for the calls that could stand at its beginning. So begin with `pass`:
+
+```python power.sa
+fn power(n: int) -> int:
+    decreases n
+    if n <= 0:
+        return 1
+    return 2 * power(n - 1)
+
+lemma powerGrows(n: int):
+    require n >= 0
+    ensure power(n) > n
+    decreases n
+    pass
+```
+
+If it fails, write the steps that it lacks, mostly equal lists such as `(a + b)[1:] == a[1:] + b`, and the calls of itself too if it still fails: once there is one, no others are looked for.
+
+**Calls of lemmas.** Where a claim fails, `check` tries it again with the lemmas of the same module, as `totalOfThree` above uses `joined`.
+
+- A lemma is only used for what comes after it: code comes after all lemmas, a lemma after those above it in its file or in a file whose name comes first. So a lemma that others need stands above them.
+- What it says has to tell what its parameters are, as `total(a + b)` does. One that speaks of them only by `+`, `*` or `<=` is called by hand, and so, mostly, is one whose `require` takes a proof of its own.
+- A lemma of another module is not looked for, nor one for any type `T` that nothing calls for the type at hand.
+
+## Ranges in loops
+
+An invariant says what a loop computes, and leaves out how large its numbers get:
+
+```python spec.sa
+type Line(price: int, count: int):
+    invariant 0 <= self.price <= 1_000_000 and 0 <= self.count <= 1000
+
+fn total(lines: List[Line]) -> int:
+    require len(lines) <= 1_000_000
+    return sum(line.price * line.count for line in lines)
+```
+
+```python total.sa
+impl total(lines: List[Line]) -> int:
+    mut out = 0
+    for i, line in lines:
+        invariant out == sum(x.price * x.count for x in lines[:i])
+        out += line.price * line.count
+    return out
+```
+
+Where a comparison of sizes fails, `check` multiplies the most that a number changes by in one round with the number of rounds. Both need a limit, from a `require` or the invariant of a type, and the message names the one that is missing. This is found only for a variable that is a number itself, not for a field such as `self.total`, and only where a fixed amount per round bounds it. Any other, such as `h < 1000` after `h = mix(h)`, takes an invariant.
+
+## When a claim fails without a counterexample
+
+1. Read the goal, the `note` below it, which is what the library says of the promise, and the facts of `check --json`. A missing fact about a variable of a loop is a missing invariant. A `…` stands for the inner parts of a value that is too long to show. Claims that wait for others that failed are only counted.
+2. Work on one function with `check --only FUNCTION DIR`. Add an `assert` for each step that you would write on paper, and see which fails first.
+3. If a step needs induction, write a lemma. One also helps where many facts are known, because its proof sees only what it requires.
+4. Split a function that has many branches, best along the functions of its promise. Each path is proved apart, so paths multiply.
+5. A loop that goes through a list is easiest to follow with an invariant that joins what is done and what is left: `f(xs) == done + f(xs[i:])`.

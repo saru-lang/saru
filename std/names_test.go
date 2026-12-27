@@ -44,3 +44,34 @@ func TestModulesHaveTheirOwnWord(t *testing.T) {
 		taken[word] = m
 	}
 }
+
+// modules.txt has a line for each module, in the order of their names, and none for another.
+func TestModulesHaveAPurpose(t *testing.T) {
+	t.Parallel()
+	var listed []string
+	for line := range strings.Lines(purposes) {
+		if line = strings.TrimSpace(line); line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		name, what, _ := strings.Cut(line, " ")
+		if what = strings.TrimSpace(what); what == "" || len(what) > 90 || strings.HasSuffix(what, ".") {
+			t.Errorf("%s needs a purpose of at most 90 characters, without a point at its end: %q", name, what)
+		}
+		listed = append(listed, "std::"+name)
+	}
+	modules := Modules()
+	slices.Sort(modules)
+	for _, m := range modules {
+		if !slices.Contains(listed, m) {
+			t.Errorf("modules.txt does not say what %s is for", m)
+		}
+	}
+	for i, m := range listed {
+		if !slices.Contains(modules, m) {
+			t.Errorf("modules.txt has %s, which is no module", m)
+		}
+		if i > 0 && listed[i-1] >= m {
+			t.Errorf("%s stands behind %s in modules.txt", m, listed[i-1])
+		}
+	}
+}

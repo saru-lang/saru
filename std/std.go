@@ -13,6 +13,19 @@ import (
 //go:embed */*.sa */*/*.sa */*/*/*.sa
 var files embed.FS
 
+//go:embed modules.txt
+var purposes string
+
+// Purpose says in one line what a module is for, or "" if modules.txt does not.
+func Purpose(module string) string {
+	for line := range strings.Lines(purposes) {
+		if name, what, ok := strings.Cut(line, " "); ok && "std::"+name == module {
+			return strings.TrimSpace(what)
+		}
+	}
+	return ""
+}
+
 // Embedded says that the modules are those that come with the toolchain, which
 // cmd/provestd proves when it is built, and not those in the directory that
 // SARU_STD names, for whoever works on them.

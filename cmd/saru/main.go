@@ -22,9 +22,16 @@ const usage = `usage: saru COMMAND [FLAGS] DIR ...
   check   [--json] [--only FUNCTION] [--quick] [--strict] DIR
           prove that the package in DIR does what its spec.sa says, and say what
           makes its code hard to read; with --strict, fail if anything does
+  doc guide [PAGE]
+          print the guide to Saru, for whoever writes it
+  doc     [--json] std
+          list the modules of the standard library
+  doc     [--json] NAME
+          list what a module of the library offers, such as std::uuid, or a type
+          of the language, such as List
   doc     [--json] DIR [MODULE]
           list what other modules can use of the package in DIR, or of a module
-          that a use line of it names, such as std::uuid
+          that a use line of it names
   fmt     [--check] DIR
           give the files of the package one layout and one order; with --check,
           list what is out of place and change nothing
@@ -50,7 +57,7 @@ const usage = `usage: saru COMMAND [FLAGS] DIR ...
 
 A directory with a file main.sa is a program, which begins at its fn main. For
 any other, run, build and perf take the name of a function of its spec.sa after
-DIR.
+DIR. A directory that is called guide or std is ./guide or ./std to doc.
 
 Where -C DIR can be given, the package is that in the current directory without
 it. add and update check the package first, and change nothing if that fails.
@@ -140,6 +147,14 @@ func run(args []string) error {
 		rest, err := parse(1, 2)
 		if err != nil {
 			return err
+		}
+		switch {
+		case rest[0] == "guide":
+			return showGuide(os.Stdout, rest[1:], *asJSON)
+		case rest[0] == "std" && len(rest) == 1 && *asJSON:
+			return encode(library())
+		case rest[0] == "std" && len(rest) == 1:
+			return showLibrary(os.Stdout)
 		}
 		return doc(rest[0], strings.Join(rest[1:], ""), *asJSON)
 	case "fmt":

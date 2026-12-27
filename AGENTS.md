@@ -1,6 +1,6 @@
 # Saru
 
-This repository holds the language Saru: its compiler and prover in Go, and its standard library in Saru under `std/`. Read [skills/saru/SKILL.md](skills/saru/SKILL.md) before you write Saru, because it looks like Python and means something else.
+This repository holds the language Saru: its compiler and prover in Go, and its standard library in Saru under `std/`. Read [the guide](guide/guide.md) before you write Saru, because it looks like Python and means something else.
 
 ## What makes the library right
 
@@ -30,6 +30,14 @@ The files of `std` have the layout and the order of `saru fmt`, and a test holds
 `go run ./cmd/provestd` proves the standard library, which `saru` carries inside and does not prove again for those who use it. [The cache](docs/toolchain.md#the-cache) makes that short: a proof is kept under a digest of the claim and of all that it rests on. Whatever a change affects is proved anew, and everything else is found there and checked by the kernel again.
 
 Leave `SARU_CACHE` unset. With an empty cache, a check takes the processors from everything else on the machine for minutes and shows nothing that the usual cache would hide, with one exception. After a change to how `pkg/prover` searches, a kept proof can hide that the prover no longer finds it. CI covers that case: it starts without proofs when `pkg/prover`, `pkg/kernel` or `pkg/verify` have changed. To measure the prover on your machine, use an empty cache for the single modules that you compare.
+
+## The guide
+
+`saru doc guide` prints the pages of [guide/](guide/guide.md), which agents learn the language from. They have nothing else, so a change to the syntax, the commands or a message that the guide shows changes the guide in the same pull request. CI asks for a line `Guide: WHY` in the description where it does not.
+
+- The first page is read whole each time, so it has only what nearly every program needs. The rest goes to the page for its subject, and what `saru doc` shows of a module is not repeated.
+- Tests check every program, every name of the library and every command in it. [guide_test.go](pkg/toolchain/guide_test.go) says how a block names its file and what it lacks.
+- What a module of the library is for stands in [std/modules.txt](std/modules.txt) and nowhere else.
 
 ## Values that give something back
 

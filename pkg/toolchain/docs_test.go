@@ -135,7 +135,7 @@ func TestLinksOfPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"README.md", "AGENTS.md", "CONTRIBUTING.md", "ROADMAP.md", "examples/README.md", "std/README.md", "bench/README.md"} {
+	for _, name := range []string{"README.md", "AGENTS.md", "CONTRIBUTING.md", "ROADMAP.md", "examples/README.md", "std/README.md", "bench/README.md", "skills/saru/SKILL.md"} {
 		pages = append(pages, "../../"+name)
 	}
 	for _, page := range pages {
