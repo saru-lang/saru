@@ -43,7 +43,7 @@ pub impl Client:
         got = self.readAll()
         proof:
             read = self.history
-            if self.pool.settings.proxy is Direct:
+            if self.pool.settings.proxy is Direct and begun.connection.isOpen():
                 lineIsAt(begun.connection.line, site, read.reading)
             if got is Err and read.isWhole():
                 partIsShorter(read, self.bodyRead)
@@ -378,12 +378,12 @@ pub impl Client:
             self.bodyRead = self.bodyRead + into[len(old(into)):]
         return got
 
-    # Gives up the response at hand. Its connection waits for another request if it can take one.
     fn finish(mut self):
         ensure self.pool.settings == old(self).pool.settings and self.jar == old(self).jar
         ensure self.reader.isEmpty() and self.history == History([], [], []) and self.bodyRead == ""
         ensure effects.connects() == 0
             and requestsIn(effects) == []
+            and effects.greetings() == 0
             and (old(self).reader.http2.isActive() or effects == [])
         ensure self.pool.settings.proxy is Direct
             implies areAt(old(self).reader.connection.site, effects)
@@ -392,6 +392,7 @@ pub impl Client:
             implies old(self).reader.connection.site in self.pool.sites()
         self.reader.finish(self.pool.settings.timeout)
         proof:
+            greetsNobodyOn(self.reader.connection.line, effects)
             if self.pool.settings.proxy is Direct and old(self).reader.connection.isOpen():
                 lineIsAt(
                     old(self).reader.connection.line, old(self).reader.connection.site, effects
@@ -600,12 +601,12 @@ lemma endsHistory(
     require history.before.connects() == 0 and requestsIn(history.before) == []
     ensure history.isFor(request, jar, openSites, proxy, mostRedirects)
 
-# Giving up a response over HTTP/2 can take some more effects.
 lemma staysFair(proxy: Proxy, roundTrip: RoundTrip, more: List[effects.Effect]):
     require roundTrip.isFair(proxy)
         and roundTrip.response is Ok
         and more.connects() == 0
         and requestsIn(more) == []
+        and more.greetings() == 0
     require more == []
         or hasReceivedHttp2(roundTrip.effects)
             and (proxy is Direct implies areAt(siteOf(roundTrip.request.url), more))
@@ -619,6 +620,8 @@ lemma staysFair(proxy: Proxy, roundTrip: RoundTrip, more: List[effects.Effect]):
         staysOn(roundTrip.effects, more)
         sendsNoMore(roundTrip.effects, more)
         sitesJoin(siteOf(roundTrip.request.url), roundTrip.effects, more)
+        greetsNobodyElse(siteOf(roundTrip.request.url), more)
+        identityJoins(siteOf(roundTrip.request.url), roundTrip.effects, more)
         assert len(roundTrip.effects) > 0 and now.effects[0] == roundTrip.effects[0]
         assert requestsIn(now.effects) == requestsIn(roundTrip.effects)
         assert now.cookies() == roundTrip.cookies() and now.message() == roundTrip.message()
@@ -782,7 +785,12 @@ pub impl newClient(
 ) -> Client:
     return Client.new(
         Settings(
-            mostRedirects, timeout, largestBody, proxy.clone(), net.newClientTls(["h2", "http/1.1"])
+            mostRedirects,
+            timeout,
+            largestBody,
+            proxy.clone(),
+            ProxyVariables.read(proxy),
+            net.newClientTls(["h2", "http/1.1"])
         )
     )
 

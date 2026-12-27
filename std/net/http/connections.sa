@@ -201,8 +201,6 @@ impl SiteConnection:
             case None:
                 pass
 
-    # Waits for what comes next, which response takes if it is for that one. The result is how
-    # much came, and 0 at the end of the connection.
     fn receiveFrames(
         mut self, timeout: time.Duration, mut response: Http2Response, mut frames: bytes
     ) -> Result[int, errors.Problem]:
@@ -210,6 +208,8 @@ impl SiteConnection:
         ensure 0 <= result.value if result is Ok else result.why.isPossible()
         ensure self.isAfter(old(self), effects) and response.stream == old(response).stream
         ensure self.isOpen() == (result is Ok and result.value > 0)
+        ensure self.isOpen() or response == old(response)
+        ensure isEnded(effects) implies result == Ok(0)
         ensure hasReceivedHttp2(effects)
             if self.isOpen()
             else effects.hasLost() or not old(self).isOpen()
@@ -289,15 +289,39 @@ lemma comesUnrequested(done: List[effects.Effect]):
     if done != []:
         assert done[0] is effects.Came or done[0] is effects.Ended or done[0] is effects.Failed
 
-# What the program has set of a client, as Client in spec.sa has it.
 type Settings(
-    mostRedirects: int, timeout: time.Duration, largestBody: int, proxy: Proxy, tls: net.ClientTls
+    mostRedirects: int,
+    timeout: time.Duration,
+    largestBody: int,
+    proxy: Proxy,
+    proxyVariables: ProxyVariables,
+    tls: net.ClientTls
 ):
     invariant 0 <= self.mostRedirects
         and 0 <= self.largestBody < 0x1000000000000
         and self.tls.isValid()
 
-# The connections that wait for another request, and what others are opened with.
+type ProxyVariables(httpProxy: bytes, httpsProxy: bytes, noProxy: bytes)
+
+impl ProxyVariables:
+    fn read(proxy: Proxy) -> ProxyVariables:
+        if proxy is not Environment:
+            return ProxyVariables("", "", "")
+        return ProxyVariables(variable("HTTP_PROXY"), variable("HTTPS_PROXY"), variable("NO_PROXY"))
+
+# What a variable of the environment says, or the one with its name in small letters, or "".
+fn variable(name: bytes) -> bytes:
+    match os.variable(name):
+        case Some(text):
+            return text
+        case None:
+            pass
+    match os.variable(name.toLowerAscii()):
+        case Some(text):
+            return text
+        case None:
+            return ""
+
 type Pool(settings: Settings, idle: List[SiteConnection]):
     invariant self.isSound()
 
@@ -309,13 +333,17 @@ impl Pool:
                     implies all(connection.isDirect() for connection in self.idle)
             )
 
-    # Uses TLS in another way from now on, for which no connection waits.
     fn connectWith(mut self, move tls: net.ClientTls):
         require tls.isValid()
         ensure self == Pool(old(self).settings.with(tls = tls), []) and effects == []
         set = self.settings.clone()
         self.settings = Settings(
-            set.mostRedirects, set.timeout, set.largestBody, set.proxy.clone(), tls
+            set.mostRedirects,
+            set.timeout,
+            set.largestBody,
+            set.proxy.clone(),
+            set.proxyVariables.clone(),
+            tls
         )
         self.idle.clear()
 
@@ -338,11 +366,10 @@ impl Pool:
             sitesGrow(before, waiting)
         self.idle.push(waiting)
 
-    # Takes out a connection to a site that can take a request, the newest first. The result is
-    # closed if there is none, and those that are of no use any more go.
     fn reuse(mut self, site: Site) -> SiteConnection:
         ensure self.settings == old(self).settings
             and (self.settings.proxy is Direct implies areAt(site, effects))
+            and hasIdentityOnlyFor(site, effects)
         ensure result.isOpen()
             implies result.site == site
                 and result.isUsable()
@@ -363,6 +390,7 @@ impl Pool:
                 and (effects.hasSent() implies effects.hasReceived())
                 and requestsIn(effects) == []
             invariant self.settings.proxy is Direct implies areAt(site, effects)
+            invariant hasIdentityOnlyFor(site, effects)
             invariant site in old(self).sites() or effects == []
             invariant hasFoundStale(effects)
                 or i <= len(old(self).idle)
@@ -389,6 +417,9 @@ impl Pool:
                     more = effects[len(before):]
                     assert effects == before + more
                     effectsJoin(before, more)
+                    greetsNobodyOn(connection.line, more)
+                    greetsNobodyElse(site, more)
+                    identityJoins(site, before, more)
                     sitesJoin(site, before, more)
                     if self.settings.proxy is Direct:
                         lineIsAt(connection.line, site, more)
@@ -525,8 +556,6 @@ impl Pool:
             reader = ResponseReader.none()
         return outcome
 
-    # Gives a connection to the site of an address that can take a request: one that has waited,
-    # if mayReuse says so and one is there that is still of use, or else a new one.
     fn connect(
         mut self, address: url.Url, mayReuse: bool
     ) -> Result[SiteConnection, errors.Problem]:
@@ -558,6 +587,7 @@ impl Pool:
             effectsJoin(looked, dialed)
             opensAnother(looked, dialed)
             sitesJoin(site, looked, dialed)
+            identityJoins(site, looked, dialed)
             if looked == []:
                 assert looked + dialed == dialed
             assert opensAtMostOne(effects, mayReuse and site in old(self).sites())
@@ -571,7 +601,6 @@ impl Pool:
                 assert isUnreachable(self.settings.proxy, effects, opened.why)
         return opened
 
-    # Whether the head of a response is there, and what comes of its body is read next.
     fn hasResponse(
         self,
         reader: ResponseReader,
@@ -580,22 +609,22 @@ impl Pool:
         done: List[effects.Effect],
         head: ClientResponse
     ) -> bool:
-        return reader.connection.isOpen()
+        return (reader.connection.isOpen() or reader.http2.isActive())
             and reader.isReadable()
             and reader.connection.site == site
             and (self.settings.proxy is Direct implies reader.connection.isDirect())
             and (reader.http2.isActive() implies hasReceivedHttp2(done))
             and (hasReceivedHttp2(done) or reader.hasBegun(method, receivedIn(done), head))
 
-    # Which proxy serves an address.
     fn proxyFor(self, address: url.Url) -> Option[url.Url]:
         ensure self.settings.proxy is Direct implies result is None
         match self.settings.proxy:
             case Direct:
                 return None
             case Environment:
+                variables = self.settings.proxyVariables.clone()
                 return findProxy(
-                    variable("HTTP_PROXY"), variable("HTTPS_PROXY"), variable("NO_PROXY"), address
+                    variables.httpProxy, variables.httpsProxy, variables.noProxy, address
                 )
             case Through(server):
                 return Some(server.clone())
@@ -679,19 +708,6 @@ fn checkIdle(mut connection: SiteConnection, timeout: time.Duration):
         effects.joinedOn(connection.line, before, effects[len(before):])
     if not connection.canTakeRequest():
         connection.close()
-
-# What a variable of the environment says, or the one with its name in small letters, or "".
-fn variable(name: bytes) -> bytes:
-    match os.variable(name):
-        case Some(text):
-            return text
-        case None:
-            pass
-    match os.variable(name.toLowerAscii()):
-        case Some(text):
-            return text
-        case None:
-            return ""
 
 pub impl siteOf(address: url.Url) -> Site:
     return Site(address.scheme.clone(), address.host.clone(), effectivePort(address))

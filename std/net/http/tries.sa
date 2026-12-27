@@ -4,7 +4,6 @@
 use std::errors
 use std::internal::h2
 
-# To connect and then to send is a try.
 lemma sendsOver(
     proxy: Proxy,
     message: RequestMessage,
@@ -46,9 +45,10 @@ lemma sendsOver(
             assert canTryAgain(proxy, message, mayReuse, done)
         case Failed(why):
             assert why.isPossible() and isCaused(proxy, message, done, why)
+    greetsNobodyOn(connection.line, exchanged)
+    greetsNobodyElse(connection.site, exchanged)
+    identityJoins(connection.site, ready, exchanged)
 
-# Whether this is how a client may connect to a site: with a connection that has waited, if
-# hasWaiting says that one could take a request and mayReuse that this is wanted, or a new one.
 fn isConnecting(
     proxy: Proxy,
     site: Site,
@@ -58,6 +58,7 @@ fn isConnecting(
     connected: Result[SiteConnection, errors.Problem]
 ) -> bool:
     return opensAtMostOne(done, mayReuse and hasWaiting)
+        and hasIdentityOnlyFor(site, done)
         and (
             proxy is Direct
                 implies areAt(site, done)
@@ -138,7 +139,6 @@ fn hasBroken(
                     )
         )
 
-# Whether this is what one try may do.
 fn isTry(
     proxy: Proxy,
     message: RequestMessage,
@@ -149,6 +149,7 @@ fn isTry(
     outcome: Attempt
 ) -> bool:
     return opensAtMostOne(done, mayReuse and hasWaiting)
+        and hasIdentityOnlyFor(site, done)
         and (proxy is Direct implies isDirectTry(message, site, mayReuse, done))
         and (
             outcome is Received
@@ -251,7 +252,6 @@ lemma triesOnce(
     assert final is Ok implies final.value.body == "" and done.hasReceived()
     assert final is Err implies final.why.isPossible() and isCaused(proxy, message, done, final.why)
 
-# Whether this is what may be done for a request in the end.
 fn isDone(
     proxy: Proxy,
     message: RequestMessage,
@@ -261,6 +261,7 @@ fn isDone(
     final: Result[ClientResponse, errors.Problem]
 ) -> bool:
     return done.connects() <= (2 if hasReceivedHttp2(done) else 1)
+        and hasIdentityOnlyFor(site, done)
         and (isSafeMethod(message.method) or not isRepeated(done))
         and beginsWell(done, hasWaiting)
         and (proxy is Direct implies isDoneDirectly(message, site, done, final is Ok))
@@ -348,7 +349,6 @@ lemma sendsTwice(message: RequestMessage, first: List[bytes], second: List[bytes
     else:
         assert first + second == [message.encode(true), message.encode(true)]
 
-# A second try after one that was of no use.
 lemma triesAgain(site: Site, first: List[effects.Effect], second: List[effects.Effect]):
     require isDialing(second) and not isRepeated(first)
     ensure (first.hasSent() implies first.hasReceived()) and not isRepeated(second)
@@ -358,6 +358,8 @@ lemma triesAgain(site: Site, first: List[effects.Effect], second: List[effects.E
     ensure isDialing(first)
         implies (first + second)[0] is effects.Connected and len(first + second) > 0
     ensure areAt(site, first) and areAt(site, second) implies areAt(site, first + second)
+    ensure hasIdentityOnlyFor(site, first + second)
+        == (hasIdentityOnlyFor(site, first) and hasIdentityOnlyFor(site, second))
     ensure len(requestsIn(first)) <= 1 and len(requestsIn(second)) <= 1
         implies not hasSharedConnection(first + second)
     ensure (first + second).connects() == first.connects() + second.connects()
@@ -369,6 +371,7 @@ lemma triesAgain(site: Site, first: List[effects.Effect], second: List[effects.E
     effectsJoin(first, second)
     opensAnother(first, second)
     sitesJoin(site, first, second)
+    identityJoins(site, first, second)
     sharingNeedsTwo(first)
     sharingNeedsTwo(second)
     countsAnew(first, second)

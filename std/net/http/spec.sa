@@ -204,6 +204,9 @@ fn value(line: bytes, name: bytes) -> bytes:
 fn values(lines: List[bytes], name: bytes) -> List[bytes]:
     return [value(line, name) for line in lines if isNamed(line, name)]
 
+fn hasOption(list: bytes, name: bytes) -> bool:
+    return any(option.trim(" \t").isSameIgnoringAsciiCase(name) for option in list.split(","))
+
 # The body that s begins with, and how much of s that is.
 type Taken = All(body: bytes, end: int) | Short | Wrong
 
@@ -230,12 +233,11 @@ fn openingOf(s: bytes, end: int, lines: List[bytes], first: List[bytes], at: tim
     codings = values(lines, "transfer-encoding")
     lengths = values(lines, "content-length")
     new = first[2] == "HTTP/1.1\r"
-    keep = new and not any(v.isSameIgnoringAsciiCase("close") for v in values(lines, "connection"))
+    keep = new and not any(hasOption(list, "close") for list in values(lines, "connection"))
     waits = any(expectsContinue(line) for line in lines)
     start = len(first[0]) + len(first[1]) + len(first[2]) + 3
     r = Request(string.fromValid(first[0]), string.fromValid(first[1]), s[start:end - 3], "", at, [])
     if len(codings) > 0:
-        # Two statements of how long a body is would let one request hide another.
         if len(codings) > 1 or len(lengths) > 0 or not new:
             return Refused(400)
         return Opened(r, end, bodies.chunked(), keep, new, waits) if codings[0].isSameIgnoringAsciiCase("chunked") else Refused(501)
@@ -575,10 +577,9 @@ fn newServerTls(by: tls.Config) -> ServerTls:
 fn serveSecure[H: Handler](listener: net.Listener, by: Latest[ServerTls], handler: H, limits: Limits):
     ensure effects.areLeft()
 
-# Agrees on keys with a client that has just come, by what a server says of itself now.
 fn acceptTls(c: net.Connection, by: Latest[ServerTls]) -> Result[net.TlsConnection, errors.Problem]:
     ensure result.value.to == effects.secret(c.to.address, "", result.value.state.protocol) if result is Ok else result.why.isPossible()
-    ensure effects == effects.greeted(c.to.address, "", result is Err)
+    ensure effects == effects.greeted(c.to.address, "", true, result is Err)
 
 fn serveSecureAt[H: Handler](address: bytes, by: tls.Config, handler: H) -> Result[Void, errors.Problem]:
     require by.isValid()
@@ -734,6 +735,14 @@ fn bodyAfter(method: bytes, status: int, lines: List[bytes]) -> bodies.Stage:
         return bodies.Wrong
     return bodies.sized(int.fromDigits(lengths[0]))
 
+const impossibleLength = -1
+
+fn lengthIn(method: bytes, status: int, headers: List[header.Header]) -> Option[int]:
+    lengths = header.getAll(headers, "content-length")
+    if method == "HEAD" or hasNoBody(status) or len(lengths) == 0:
+        return None
+    return Some(int.fromDigits(lengths[0]) if all(int.areDigits(length) and length == lengths[0] for length in lengths) else impossibleLength)
+
 # What bytes from a server begin with: the head of a response, a part of one, or something else.
 # The body begins at bodyStart and comes as body says. isReusable says that the connection
 # can take another request after it.
@@ -741,8 +750,6 @@ pub type ResponseStart = Begun(status: int, headers: List[header.Header], bodySt
     | Unfinished
     | NoResponse
 
-# method is that of the request. Responses with a status from 100 to 199 only say that
-# another one is to come, except 101.
 fn decodeResponseStart(method: bytes, received: bytes) -> start: ResponseStart:
     decreases len(received)
     ensure start is Begun implies 0 < start.bodyStart <= len(received)
@@ -760,7 +767,7 @@ fn decodeResponseStart(method: bytes, received: bytes) -> start: ResponseStart:
     if body is bodies.Wrong:
         return NoResponse
     isReusable = lines[0][:9] == "HTTP/1.1 " and status != 101 and body is not bodies.Endless
-        and not any(option.isSameIgnoringAsciiCase("close") for option in values(lines[1:], "connection"))
+        and not any(hasOption(list, "close") for list in values(lines[1:], "connection"))
     return Begun(status, [headerIn(line) for line in lines[1:]], end, body, isReusable)
 
 # The same start in bytes that have so many more ahead of it.
@@ -921,6 +928,19 @@ fn encodeConnect(host: bytes, port: int, proxy: url.Url) -> bytes:
     headers = authorizationFor(proxy.user)
     return f"CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n{headerLines(headers, len(headers))}\r\n"
 
+fn opensTunnel(head: bytes) -> bool:
+    return head.endsWith("\r\n\r\n") and isStatus(head.split("\n")[0]) and head.split("\n")[0][9] == '2'
+
+fn encodeSocksConnect(host: bytes, port: int) -> bytes:
+    require 0 <= port < 65536 and len(host) <= 255
+    return [5, 1, 0] + socksAddress(host) + [port // 256, port % 256]
+
+fn socksAddress(host: bytes) -> bytes:
+    number = numberOf(host)
+    if number is None:
+        return [3, len(host)] + host
+    return [1 if len(number.value.octets) == 4 else 4] + number.value.octets
+
 # A place that takes requests.
 pub type Site(scheme: string, host: string, port: int):
     fn address(self) -> bytes:
@@ -943,7 +963,7 @@ fn isAt(site: Site, effect: effects.Effect) -> bool:
     match effect:
         case Connected(place):
             return place == effects.plain(site.address())
-        case Greeted(address, host):
+        case Greeted(address, host, _):
             return address == site.address() and host == site.host
         case Sent(line, _):
             return isTo(line, site)
@@ -961,6 +981,9 @@ fn isAt(site: Site, effect: effects.Effect) -> bool:
 # Whether all of this was done with a site and with no other.
 pub fn areAt(site: Site, done: List[effects.Effect]) -> bool:
     return all(isAt(site, effect) for effect in done)
+
+pub fn hasIdentityOnlyFor(site: Site, done: List[effects.Effect]) -> bool:
+    return all(effect is effects.Greeted and effect.hasIdentity implies effect.host == site.host for effect in done)
 
 # Whether a connection which had waited has shown itself to be of no use any more: one was
 # lost, or it said something before any request. Over HTTP/2 a server can also say later that
@@ -1073,12 +1096,10 @@ pub type RoundTrip(request: ClientRequest, jar: cookie.Jar, sentAt: time.Time, k
                 return false
         return self.effects.hasLost() or self.effects.hasReceived()
 
-    # A connection that waits is used, and otherwise the first thing is to open one. HTTP/2 can
-    # need a second one. A request that changes something goes out once, without a proxy it goes
-    # to the server and to nobody else, the response is what came, and a failure has a cause.
     pub fn isFair(self, proxy: Proxy) -> bool:
         return self.effects.connects() <= (2 if hasReceivedHttp2(self.effects) else 1)
             and self.usesWaiting()
+            and hasIdentityOnlyFor(siteOf(self.request.url), self.effects)
             and (isSafeMethod(self.request.method) or not isRepeated(self.effects))
             and (proxy is not Direct or self.isExact() and areAt(siteOf(self.request.url), self.effects))
             and (self.effects.hasReceived() and self.hasHead(self.response.value) if self.response is Ok else self.hasCause(proxy, self.response.why))
