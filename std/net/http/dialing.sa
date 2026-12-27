@@ -20,12 +20,13 @@ fn openConnection(
             and not result.value.hasWaited
             and result.value.site == site
     ensure isDialing(effects)
-        and (proxy is Some or requestsIn(effects) == [] and not effects.hasHeard())
+        and (proxy is Some or requestsIn(effects) == [] and not effects.hasReceived())
     ensure proxy is Some or areAt(site, effects) and (result is Err or result.value.isDirect())
     ensure result is Ok
         or result.why.isPossible()
             and (
-                effects.hasLost() or proxy is Some and (effects.hasHeard() or result.why is Invalid)
+                effects.hasLost()
+                    or proxy is Some and (effects.hasReceived() or result.why is Invalid)
             )
     match proxy:
         case Some(server):
@@ -57,7 +58,7 @@ fn openThrough(
     ensure isDialing(effects)
     ensure result is Ok
         or result.why.isPossible()
-            and (effects.hasLost() or effects.hasHeard() or result.why is Invalid)
+            and (effects.hasLost() or effects.hasReceived() or result.why is Invalid)
     mut stream = try dial(
         Site(server.scheme.clone(), server.host.clone(), effectivePort(server)), timeout
     )
@@ -91,7 +92,9 @@ fn connectThroughSocks(
 ) -> Result[Void, errors.Problem]:
     require 0 <= port < 65536
     ensure effects.connects() == 0
-        and (result is Ok or result.why.isPossible() and (effects.hasLost() or effects.hasHeard()))
+        and (
+            result is Ok or result.why.isPossible() and (effects.hasLost() or effects.hasReceived())
+        )
     mut greeting: bytes = [5, 1, 0]
     if user != "":
         greeting = [5, 2, 0, 2]
@@ -132,14 +135,14 @@ fn connectThroughSocks(
 fn readExactly(stream: net.Connection, n: int) -> Result[bytes, errors.Problem]:
     require 0 < n
     ensure effects.connects() == 0
-    ensure len(result.value) == n and effects.hasHeard()
+    ensure len(result.value) == n and effects.hasReceived()
         if result is Ok
         else result.why.isPossible() and effects.hasLost()
     mut received: bytes = []
     while len(received) < n:
         invariant len(received) <= n
             and effects.connects() == 0
-            and (received == "" or effects.hasHeard())
+            and (received == "" or effects.hasReceived())
         decreases n - len(received)
         count = try stream.read(mut received, n - len(received))
         if count == 0:
@@ -196,13 +199,15 @@ fn connectThroughHttp(
 ) -> Result[Void, errors.Problem]:
     require 0 <= site.port < 65536
     ensure effects.connects() == 0
-        and (result is Ok or result.why.isPossible() and (effects.hasLost() or effects.hasHeard()))
+        and (
+            result is Ok or result.why.isPossible() and (effects.hasLost() or effects.hasReceived())
+        )
     request = encodeConnect(site.host, site.port, proxy)
     try stream.write(request)
     # What follows the empty line belongs to the site, so no byte too many is read.
     mut head: bytes = []
     while len(head) < connectLimit and not head.endsWith("\r\n\r\n"):
-        invariant effects.connects() == 0 and (head == "" or effects.hasHeard())
+        invariant effects.connects() == 0 and (head == "" or effects.hasReceived())
         decreases connectLimit - len(head)
         next = try readExactly(stream, 1)
         head.append(next)
@@ -214,7 +219,7 @@ fn connectThroughHttp(
 fn dial(site: Site, timeout: time.Duration) -> Result[net.Connection, errors.Problem]:
     ensure isDialing(effects)
         and requestsIn(effects) == []
-        and not effects.hasHeard()
+        and not effects.hasReceived()
         and areAt(site, effects)
     ensure result.value.to == effects.plain(site.address())
         if result is Ok
@@ -241,7 +246,7 @@ fn secureLink(
             and result.value.isUsable()
             and not result.value.hasWaited
             and result.value.site == site
-    ensure effects.connects() == 0 and requestsIn(effects) == [] and not effects.hasHeard()
+    ensure effects.connects() == 0 and requestsIn(effects) == [] and not effects.hasReceived()
     ensure stream.to == effects.plain(site.address()) and site.scheme in ["http", "https"]
         implies areAt(site, effects) and (result is Err or result.value.isDirect())
     ensure result is Ok or result.why.isPossible() and effects.hasLost()

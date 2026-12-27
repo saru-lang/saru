@@ -17,21 +17,21 @@ pub impl Upgrade:
     pub idle: time.Duration
 
     fn serve(
-        self, r: http.Request, client: net.Address, mut talk: stream.Talk
+        self, request: http.Request, client: net.Address, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
-        why = refusal(r, self.origins)
+        why = refusal(request, self.origins)
         if why is Some:
-            return talk.answer(refused(why.value))
-        key = r.header("sec-websocket-key")
+            return talk.respond(refused(why.value))
+        key = request.header("sec-websocket-key")
         if key is None:
-            return talk.answer(refused(400))
-        protocol = chosen(self.protocols, r.header("sec-websocket-protocol"))
+            return talk.respond(refused(400))
+        protocol = chosen(self.protocols, request.header("sec-websocket-protocol"))
         mut headers = [header.Header("Sec-WebSocket-Accept", acceptOf(key.value))]
         if protocol != "":
             headers.push(header.Header("Sec-WebSocket-Protocol", protocol.bytes.clone()))
         proof:
             acceptIsText(key.value)
-            chosenIsName(self.protocols, r.header("sec-websocket-protocol"))
+            chosenIsName(self.protocols, request.header("sec-websocket-protocol"))
             isFreeWith("Sec-WebSocket-Accept", acceptOf(key.value))
             if protocol != "":
                 assert header.isText(protocol)
@@ -39,13 +39,13 @@ pub impl Upgrade:
         match move talk.switch("websocket", headers):
             case Err(why_):
                 if talk.status() is None:
-                    return talk.answer(refused(426))
+                    return talk.respond(refused(426))
                 return Err(why_)
             case Ok(switched):
                 match move switched:
                     case Switched(line, early):
                         converse(
-                            line, early, true, self.most, self.idle, self.to, r, client, protocol
+                            line, early, true, self.most, self.idle, self.to, request, client, protocol
                         )
                         return Ok
 
@@ -83,24 +83,24 @@ lemma isFreeWith(name: string, value: bytes):
 pub impl newUpgrade(move to: Handler) -> Upgrade:
     return Upgrade(to, [], [], 1048576, 30 * time.second)
 
-impl refusal(r: http.Request, origins: List[string]) -> Option[int]:
-    if r.method != "GET":
+impl refusal(request: http.Request, origins: List[string]) -> Option[int]:
+    if request.method != "GET":
         return Some(426)
-    connection = r.header("connection")
-    upgrade = r.header("upgrade")
-    version = r.header("sec-websocket-version")
+    connection = request.header("connection")
+    upgrade = request.header("upgrade")
+    version = request.header("sec-websocket-version")
     if not hasWord(connection, "upgrade") or not hasWord(upgrade, "websocket"):
         return Some(426)
     if version is None:
         return Some(426)
     if version.value != "13":
         return Some(426)
-    key = r.header("sec-websocket-key")
+    key = request.header("sec-websocket-key")
     if key is None:
         return Some(400)
     if not isKey(key.value):
         return Some(400)
-    if r.isCrossSite(origins):
+    if request.isCrossSite(origins):
         return Some(403)
     return None
 

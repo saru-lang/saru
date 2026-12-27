@@ -7,7 +7,7 @@ use std::net::header
 use std::internal::syscall
 use std::time
 
-# One request of an HTTP/2 connection, for the coroutine that answers it.
+# One request of an HTTP/2 connection, for the coroutine that responds to it.
 type Job(headers: List[header.Header], line: h2serve.Line):
     invariant h2.isRequest(self.headers)
 
@@ -23,7 +23,7 @@ impl H2Answerer:
         _ = self.jobs.send(job)
 
 # Handles one request of an HTTP/2 connection.
-fn handleJob[H: Handler](h: H, client: net.Address, limits: http.Limits, move job: Job):
+fn handleJob[H: Handler](handler: H, client: net.Address, limits: http.Limits, move job: Job):
     match move job:
         case Job(headers, line):
             proof:
@@ -33,16 +33,16 @@ fn handleJob[H: Handler](h: H, client: net.Address, limits: http.Limits, move jo
             mut none: bytes = []
             r = http.requestFromHeaders(headers, head, none, time.now())
             mut talk = Talk.openH2(line, limits, r.method == "HEAD")
-            served = h.serve(r, client, mut talk)
+            served = handler.serve(r, client, mut talk)
             talk.h2Finish(served)
             duty.done()
 
-fn dispatch[H: Handler](h: H, client: net.Address, limits: http.Limits, jobs: Receiver[Job]):
+fn dispatch[H: Handler](handler: H, client: net.Address, limits: http.Limits, jobs: Receiver[Job]):
     for job in jobs:
-        spawn handleJob(h, client, limits, job)
+        spawn handleJob(handler, client, limits, job)
 
-# Answers the requests of one HTTP/2 connection, with bodies in pieces.
-fn serveH2[H: Handler](move given: net.SecureConnection, client: net.Address, h: H, limits: http.Limits):
+# Responds to the requests of one HTTP/2 connection, with bodies in pieces.
+fn serveH2[H: Handler](move bodyRead: net.SecureConnection, client: net.Address, handler: H, limits: http.Limits):
     jobsOut, jobsIn = channel[Job](256)
-    _ = spawn dispatch(h, client, limits, jobsIn)
-    h2serve.run[H2Answerer](given, false, h2.Limits(250, 65536, 1048576), limits.idle, limits.write, H2Answerer(jobsOut))
+    _ = spawn dispatch(handler, client, limits, jobsIn)
+    h2serve.run[H2Answerer](bodyRead, false, h2.Limits(250, 65536, 1048576), limits.idle, limits.write, H2Answerer(jobsOut))

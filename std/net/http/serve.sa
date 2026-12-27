@@ -3,19 +3,19 @@ use std::internal::syscall
 use std::net
 use std::time
 
-# What a request is answered with, and how much of the input it was.
+# The response to a request, and how much of the input it was.
 type Turn(length: int, keep: bool)
 
-fn answer[S: Server](app: S, r: Request) -> Response:
-    return app.shown(r) if r.isReadOnly() else app.answers(r)
+fn responseOf[S: Server](app: S, request: Request) -> Response:
+    return app.shown(request) if request.isReadOnly() else app.responseTo(request)
 
-# Answers the request that s begins with, if there is a whole one. What it may
+# Responds to the request that s begins with, if there is a whole one. What it may
 # change is in the log before anybody hears of it.
 fn turn[S: Server](mut app: S, mut log: bytes, mut out: bytes, s: bytes, at: time.Time, ghost saved: bytes, ghost disk: bytes) -> Turn:
     require isStamp(at) and isIntact(disk + log) and app.isAfter(saved, logged(disk + log))
     ensure isIntact(disk + log) and app.isAfter(saved, logged(disk + log))
     ensure 0 <= result.length <= len(s) and (result.length > 0 or out == old(out) or not result.keep)
-    ensure decodeRequest(s, at) is Got implies out == old(out) + answer(old(app), decodeRequest(s, at).request).encode(result.keep, decodeRequest(s, at).request.method == "HEAD")
+    ensure decodeRequest(s, at) is Got implies out == old(out) + responseOf(old(app), decodeRequest(s, at).request).encode(result.keep, decodeRequest(s, at).request.method == "HEAD")
     ensure decodeRequest(s, at) is Got or app == old(app) and log == old(log)
     match decodeRequest(s, at):
         case More:
@@ -29,7 +29,7 @@ fn turn[S: Server](mut app: S, mut log: bytes, mut out: bytes, s: bytes, at: tim
                 messageBounds(s, at)
             if r.method == "GET" or r.method == "HEAD":
                 shown = app.look(r)
-                assert r.isReadOnly() and shown == answer(app, r)
+                assert r.isReadOnly() and shown == responseOf(app, r)
                 appendResponse(mut out, shown, keep, r.method == "HEAD")
                 return Turn(length, keep)
             proof:
@@ -37,7 +37,7 @@ fn turn[S: Server](mut app: S, mut log: bytes, mut out: bytes, s: bytes, at: tim
                 before = app
                 oldLog = disk + log
             told = app.act(r)
-            assert not r.isReadOnly() and told == answer(before, r)
+            assert not r.isReadOnly() and told == responseOf(before, r)
             proof:
                 wholeRecordIsKept(oldLog, s[:length], at)
                 app.goesOn(before, saved, logged(oldLog), r)
@@ -143,7 +143,7 @@ lemma messageAlone(s: bytes, at: time.Time):
     sameMost(s, n)
     openingByLines(s[:n], least, end, headLines(s)[1:], headLines(s)[0], at)
 
-# Answers all whole requests in s and returns how much of s they were.
+# Responds to all whole requests in s and returns how much of s they were.
 fn takeTurns[S: Server](mut app: S, mut log: bytes, mut out: bytes, s: bytes, at: time.Time, ghost saved: bytes, ghost disk: bytes) -> Turn:
     require isStamp(at) and isIntact(disk + log) and app.isAfter(saved, logged(disk + log))
     ensure isIntact(disk + log) and app.isAfter(saved, logged(disk + log)) and 0 <= result.length <= len(s)
@@ -280,7 +280,7 @@ lemma firstAndRest(xs: List[bytes]):
     pass
 
 # The rest is input and output. Proved of it are the bounds of all it touches,
-# that nothing is answered before the disk has the log, and that the state is
+# that no response goes out before the disk has the log, and that the state is
 # always the one that the log leads to.
 
 # moved is when something last went to or fro.
@@ -392,7 +392,7 @@ fn deliver(queue: int, socket: int, mut c: Connection, data: view bytes, ends: b
     elif c.ends:
         hangUp(socket, mut c)
 
-# Reads what a socket has, answers it into out and remembers what to send.
+# Reads what a socket has, writes the responses into out and remembers what to send.
 fn receive[S: Server](mut app: S, mut log: bytes, mut out: bytes, mut parts: List[Part], mut inbox: bytes, mut c: Connection, socket: int, at: time.Time, ghost saved: bytes, ghost disk: bytes):
     require isStamp(at) and isIntact(disk + log) and app.isAfter(saved, logged(disk + log)) and fine(c)
     ensure isIntact(disk + log) and app.isAfter(saved, logged(disk + log)) and fine(c)

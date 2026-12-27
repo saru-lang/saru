@@ -21,13 +21,13 @@ use std::net
 use std::net::http
 use std::time
 type Renewed(by: Share[Latest[http.ServerTls]], next: Share[http.ServerTls]) implements http.Handler:
-    fn isRight(self, r: http.Request, a: http.Response) -> bool:
+    fn isRight(self, request: http.Request, response: http.Response) -> bool:
         return true
 
-    fn serve(self, r: http.Request, client: net.Address) -> http.Response:
-        if r.target == "/renew":
+    fn serve(self, request: http.Request, client: net.Address) -> http.Response:
+        if request.target == "/renew":
             self.by.value.set(self.next.clone())
-        return http.Response(200, http.Plain, [], r.body.clone())
+        return http.Response(200, http.Plain, [], request.body.clone())
 fn identity(certificates: bytes, key: bytes) -> Option[http.ServerTls]:
     id = try tls.parseIdentity(certificates, key)
     return Some(http.newServerTls(tls.newConfig([id], [])))

@@ -35,27 +35,27 @@ type Pages(name: bytes) implements http.Handler
 impl Pages:
     name: bytes
 
-    fn isRight(self, r: http.Request, a: http.Response) -> bool:
+    fn isRight(self, request: http.Request, response: http.Response) -> bool:
         return true
 
-    fn serve(self, r: http.Request, client: net.Address) -> http.Response:
+    fn serve(self, request: http.Request, client: net.Address) -> http.Response:
         mut hs: List[header.Header] = []
-        if r.target == "/empty":
+        if request.target == "/empty":
             return http.Response(204, http.Plain, [], [])
-        if r.target == "/new":
+        if request.target == "/new":
             now = time.fromUnix(1766577600, time.second)
             crumb = cookie.Cookie("crumb", self.name.clone(), "", "/", true, false, Some(now + time.minute))
             hs.push(header.Header("Set-Cookie", crumb.encode(now)))
             hs.push(header.Header("X-Own", "one, two"))
             return http.Response(201, http.Other("image/x-own"), hs, "made")
         mut body: bytes = []
-        match r.cookie("crumb"):
+        match request.cookie("crumb"):
             case Some(value):
                 body.append(value)
             case None:
                 body.append("none")
         body.append(" ")
-        body.append(r.body)
+        body.append(request.body)
         return http.Response(200, http.Html, [], body)
 
 impl f(s: bytes) -> bytes:

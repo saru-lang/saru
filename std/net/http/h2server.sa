@@ -6,11 +6,11 @@ use std::net
 use std::net::header
 use std::time
 
-# One request, for the coroutine that answers it.
+# One request, for the coroutine that responds to it.
 type Job(headers: List[header.Header], body: bytes, line: h2serve.Line):
     invariant h2.isRequest(self.headers)
 
-# Answers the requests of one HTTP/2 connection, each in a coroutine of its own.
+# Responds to the requests of one HTTP/2 connection, each in a coroutine of its own.
 type H2Answerer(jobs: Sender[Job]) implements h2serve.Answerer
 
 impl H2Answerer:
@@ -22,7 +22,7 @@ impl H2Answerer:
         job = Job(headers.clone(), body.clone(), line.share())
         _ = self.jobs.send(job)
 
-fn handleJob[H: Handler](h: H, client: net.Address, move job: Job):
+fn handleJob[H: Handler](handler: H, client: net.Address, move job: Job):
     require h2.isRequest(job.headers)
     match move job:
         case Job(headers, body, line):
@@ -32,12 +32,12 @@ fn handleJob[H: Handler](h: H, client: net.Address, move job: Job):
             head = encodeHead(headers)
             r = requestFromHeaders(headers, head, body, time.now())
             bare = r.method == "HEAD"
-            answer = h.serve(r, client)
+            response = handler.serve(r, client)
             proof:
-                assert answer.isSafe()
-                assert 100 <= answer.status and answer.status < 1000
-            hs = answer.toHeaders(Some(len(answer.body)))
-            match move answer:
+                assert response.isSafe()
+                assert 100 <= response.status and response.status < 1000
+            hs = response.toHeaders(Some(len(response.body)))
+            match move response:
                 case Response(status, _, _, outBody):
                     mut statusOut = status
                     mut bodyOut = outBody
@@ -51,11 +51,11 @@ fn handleJob[H: Handler](h: H, client: net.Address, move job: Job):
                         _ = line.answer(500, [], [], true)
             duty.done()
 
-fn dispatch[H: Handler](h: H, client: net.Address, jobs: Receiver[Job]):
+fn dispatch[H: Handler](handler: H, client: net.Address, jobs: Receiver[Job]):
     for job in jobs:
-        spawn handleJob(h, client, job)
+        spawn handleJob(handler, client, job)
 
-fn serveH2[H: Handler](move conn: net.SecureConnection, client: net.Address, h: H, limits: Limits):
+fn serveH2[H: Handler](move conn: net.SecureConnection, client: net.Address, handler: H, limits: Limits):
     jobsOut, jobsIn = channel[Job](256)
-    _ = spawn dispatch(h, client, jobsIn)
+    _ = spawn dispatch(handler, client, jobsIn)
     h2serve.run[H2Answerer](conn, true, h2.Limits(250, 65536, 67108864), limits.idle, limits.write, H2Answerer(jobsOut))

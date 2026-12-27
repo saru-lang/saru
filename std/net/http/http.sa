@@ -230,7 +230,7 @@ fn says(h: Seen, lines: List[bytes]) -> bool:
         and h.te == len(codings)
         and (len(codings) == 0 or h.chunked == codings[0].isSameIgnoringAsciiCase("chunked"))
         and h.close == any(v.isSameIgnoringAsciiCase("close") for v in values(lines, "connection"))
-        and h.waits == any(asksToWait(line) for line in lines)
+        and h.waits == any(expectsContinue(line) for line in lines)
 
 fn see(mut h: Seen, line: bytes):
     require 0 <= h.lengths < 1000000 and 0 <= h.length and (h.lengths > 0 or h.length == 0)
@@ -244,8 +244,8 @@ fn see(mut h: Seen, line: bytes):
     ensure old(h).te == 0 or h.chunked == old(h).chunked
     ensure isNamed(line, "transfer-encoding") implies old(h).te > 0 or h.chunked == value(line, "transfer-encoding").isSameIgnoringAsciiCase("chunked")
     ensure h.close == (old(h).close or isNamed(line, "connection") and value(line, "connection").isSameIgnoringAsciiCase("close"))
-    ensure h.waits == (old(h).waits or asksToWait(line))
-    if asksToWait(line):
+    ensure h.waits == (old(h).waits or expectsContinue(line))
+    if expectsContinue(line):
         h.waits = true
     if isNamed(line, "content-length"):
         given = value(line, "content-length")
@@ -312,7 +312,7 @@ lemma saysMore(h: Seen, now: Seen, lines: List[bytes], line: bytes):
     require h.te == 0 or now.chunked == h.chunked
     require isNamed(line, "transfer-encoding") implies h.te > 0 or now.chunked == value(line, "transfer-encoding").isSameIgnoringAsciiCase("chunked")
     require now.close == (h.close or isNamed(line, "connection") and value(line, "connection").isSameIgnoringAsciiCase("close"))
-    require now.waits == (h.waits or asksToWait(line))
+    require now.waits == (h.waits or expectsContinue(line))
     ensure says(now, lines + [line])
     oneMoreWait(lines, line)
     moreLengths(h, now, lines, line)
@@ -337,14 +337,14 @@ lemma oneMoreClose(vs: List[bytes], v: bytes):
         assert not any(u.isSameIgnoringAsciiCase("close") for u in vs)
 
 lemma oneMoreWait(lines: List[bytes], line: bytes):
-    ensure any(asksToWait(l) for l in lines + [line]) == (any(asksToWait(l) for l in lines) or asksToWait(line))
+    ensure any(expectsContinue(l) for l in lines + [line]) == (any(expectsContinue(l) for l in lines) or expectsContinue(line))
     more = lines + [line]
-    if any(asksToWait(l) for l in more):
-        assert any(asksToWait(l) for l in lines) or asksToWait(line)
+    if any(expectsContinue(l) for l in more):
+        assert any(expectsContinue(l) for l in lines) or expectsContinue(line)
     else:
         assert more[len(lines)] == line
         assert all(more[i] == lines[i] for i in range(len(lines)))
-        assert not any(asksToWait(l) for l in lines)
+        assert not any(expectsContinue(l) for l in lines)
 
 lemma moreLengths(h: Seen, now: Seen, lines: List[bytes], line: bytes):
     require h.lengths == len(values(lines, "content-length")) and h.numbers == all(int.areDigits(v) for v in values(lines, "content-length"))
@@ -596,9 +596,9 @@ pub impl decodeRequest(s: bytes, at: time.Time) -> Message from s:
                         case Wrong:
                             return Bad(400)
 
-# Writing an answer.
+# Writing a response.
 
-impl asksToWait(line: bytes) -> bool:
+impl expectsContinue(line: bytes) -> bool:
     if not isNamed(line, "expect"):
         return false
     return value(line, "expect").isSameIgnoringAsciiCase("100-continue")
@@ -744,56 +744,56 @@ lemma headerLineNext(hs: List[header.Header], n: int):
     ensure headerLines(hs, n) == headerLines(hs, n - 1) + hs[n - 1].name.bytes + ": " + hs[n - 1].value + "\r\n"
     pass
 
-# The first line of an answer and what its body is.
-fn appendStatus(mut out: bytes, r: Response):
-    ensure out == old(out) + "HTTP/1.1 " + r.status.decimal() + " " + statusText(r.status).bytes + "\r\n"
-        + ("" if hasNoBody(r.status) else "Content-Type: " + r.kind.text().bytes + "\r\n")
+# The first line of a response and what its body is.
+fn appendStatus(mut out: bytes, response: Response):
+    ensure out == old(out) + "HTTP/1.1 " + response.status.decimal() + " " + statusText(response.status).bytes + "\r\n"
+        + ("" if hasNoBody(response.status) else "Content-Type: " + response.kind.text().bytes + "\r\n")
     out.append("HTTP/1.1 ")
-    int.appendTo(mut out, r.status)
+    int.appendTo(mut out, response.status)
     out.push(' ')
-    out.append(statusText(r.status))
+    out.append(statusText(response.status))
     out.append("\r\n")
-    if not hasNoBody(r.status):
+    if not hasNoBody(response.status):
         out.append("Content-Type: ")
-        out.append(r.kind.text())
+        out.append(response.kind.text())
         out.append("\r\n")
 
-fn appendHeadEnd(mut out: bytes, r: Response, keep: bool):
-    ensure out == old(out) + headerLines(r.headers, len(r.headers)) + ("\r\n" if keep else "Connection: close\r\n\r\n")
-    appendHeaderLines(mut out, r.headers, len(r.headers))
+fn appendHeadEnd(mut out: bytes, response: Response, keep: bool):
+    ensure out == old(out) + headerLines(response.headers, len(response.headers)) + ("\r\n" if keep else "Connection: close\r\n\r\n")
+    appendHeaderLines(mut out, response.headers, len(response.headers))
     if keep:
         out.append("\r\n")
     else:
         out.append("Connection: close\r\n\r\n")
 
-fn appendResponse(mut out: bytes, r: Response, keep: bool, bare: bool):
-    ensure out == old(out) + r.encode(keep, bare)
-    appendStatus(mut out, r)
-    if not hasNoBody(r.status):
+fn appendResponse(mut out: bytes, response: Response, keep: bool, bare: bool):
+    ensure out == old(out) + response.encode(keep, bare)
+    appendStatus(mut out, response)
+    if not hasNoBody(response.status):
         out.append("Content-Length: ")
-        int.appendTo(mut out, len(r.body))
+        int.appendTo(mut out, len(response.body))
         out.append("\r\n")
-    appendHeadEnd(mut out, r, keep)
-    if not bare and not hasNoBody(r.status):
-        out.append(r.body)
+    appendHeadEnd(mut out, response, keep)
+    if not bare and not hasNoBody(response.status):
+        out.append(response.body)
 
 # length is the line that says how long the body is, if there is one.
-fn withLength(r: Response, length: bytes, keep: bool) -> bytes:
-    ensure result == headText(r, length, keep)
+fn withLength(response: Response, length: bytes, keep: bool) -> bytes:
+    ensure result == headText(response, length, keep)
     mut out: bytes = []
-    appendStatus(mut out, r)
+    appendStatus(mut out, response)
     proof:
         status = out
-    if not hasNoBody(r.status):
+    if not hasNoBody(response.status):
         out.append(length)
     proof:
         middle = out
-        assert middle == status + ("" if hasNoBody(r.status) else length)
-    appendHeadEnd(mut out, r, keep)
+        assert middle == status + ("" if hasNoBody(response.status) else length)
+    appendHeadEnd(mut out, response, keep)
     proof:
         ending: bytes = "\r\n" if keep else "Connection: close\r\n\r\n"
-        assert out == middle + headerLines(r.headers, len(r.headers)) + ending
-        startIs(r, length, keep)
+        assert out == middle + headerLines(response.headers, len(response.headers)) + ending
+        startIs(response, length, keep)
     return out
 
 pub impl encodeSwitch(protocol: string, headers: List[header.Header]) -> bytes:
@@ -804,11 +804,11 @@ pub impl encodeSwitch(protocol: string, headers: List[header.Header]) -> bytes:
     out.append("\r\n")
     return out
 
-lemma startIs(r: Response, length: bytes, keep: bool):
-    ensure headText(r, length, keep) == "HTTP/1.1 " + r.status.decimal() + " " + statusText(r.status).bytes + "\r\n"
-        + ("" if hasNoBody(r.status) else "Content-Type: " + r.kind.text().bytes + "\r\n")
-        + ("" if hasNoBody(r.status) else length)
-        + headerLines(r.headers, len(r.headers)) + ("\r\n" if keep else "Connection: close\r\n\r\n")
+lemma startIs(response: Response, length: bytes, keep: bool):
+    ensure headText(response, length, keep) == "HTTP/1.1 " + response.status.decimal() + " " + statusText(response.status).bytes + "\r\n"
+        + ("" if hasNoBody(response.status) else "Content-Type: " + response.kind.text().bytes + "\r\n")
+        + ("" if hasNoBody(response.status) else length)
+        + headerLines(response.headers, len(response.headers)) + ("\r\n" if keep else "Connection: close\r\n\r\n")
     pass
 
 # The log.

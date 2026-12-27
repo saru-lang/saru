@@ -1,4 +1,4 @@
-# Programs that answer the requests of a web server and go on after each: FastCGI.
+# Programs that respond to the requests of a web server and go on after each: FastCGI.
 # The server connects to the program and sends it requests in records. What a request
 # says is in variables such as "REQUEST_METHOD=GET", after RFC 3875.
 
@@ -23,14 +23,14 @@ pub type Record(kind: int, id: int, data: bytes):
         return [1, self.kind, self.id // 256, self.id % 256, n // 256, n % 256, padding(n), 0] + self.data + [0 for i in range(padding(n))]
 
 const begin = 1  # a request begins
-const abort = 2  # the server does not want the answer any more
+const abort = 2  # the server does not want the response any more
 const end = 3  # a request is over
 const params = 4  # a part of the variables, and "" after the last one
 const input = 5  # the same for the body
-const output = 6  # the same for the answer
-const asks = 9  # which of some settings the program has
-const tells = 10  # the answer to that
-const unknown = 11  # the answer to a kind that nobody knows
+const output = 6  # the same for the response
+const getValues = 9  # which of some settings the program has
+const getValuesResult = 10  # the response to that
+const unknownType = 11  # the response to a kind that nobody knows
 
 # How many bytes follow data so that the next record starts at a multiple of 8.
 fn padding(n: int) -> p: int:
@@ -107,7 +107,7 @@ pub law pairsComeBack(ps: List[Pair]):
 # Requests
 
 # A request that is still coming. isPersistent says that the connection goes on after its
-# answer, and hasVariables that all variables have come.
+# response, and hasVariables that all variables have come.
 pub type PendingRequest(id: int, isPersistent: bool, hasVariables: bool, variables: bytes, body: bytes):
     # The variables of a request, such as "SERVER_PORT=80".
     fn toVariables(self) -> List[bytes]:
@@ -135,8 +135,8 @@ fn without(cs: List[PendingRequest], i: int) -> List[PendingRequest]:
     require 0 <= i < len(cs)
     return cs[:i] + cs[i + 1:]
 
-# How a request ends, for the server: 0 when it was answered, 2 when it is too
-# much, and 3 when the program is asked to be something else than one that answers.
+# How a request ends, for the server: 0 when it has its response, 2 when it is too
+# much, and 3 when the program shall be something else than one that responds.
 fn ending(id: int, status: int) -> bytes:
     require 0 <= id < 65536 and 0 <= status < 256
     return Record(end, id, [0, 0, 0, 0, status, 0, 0, 0]).encode()
@@ -146,9 +146,9 @@ const settings = "\x0f\x01FCGI_MPXS_CONNS1"
 fn step(cs: List[PendingRequest], r: Record) -> Step:
     require r.isValid()
     if r.id == 0:
-        if r.kind == asks:
-            return Step(cs, Record(tells, 0, settings).encode(), None)
-        return Step(cs, Record(unknown, 0, [r.kind, 0, 0, 0, 0, 0, 0, 0]).encode(), None)
+        if r.kind == getValues:
+            return Step(cs, Record(getValuesResult, 0, settings).encode(), None)
+        return Step(cs, Record(unknownType, 0, [r.kind, 0, 0, 0, 0, 0, 0, 0]).encode(), None)
     if r.kind == begin:
         if len(r.data) < 3 or place(cs, r.id, len(cs)) is Some:
             return Step(cs, "", None)
@@ -240,14 +240,14 @@ fn clientAddress(variables: List[bytes]) -> net.Address:
         case None:
             return net.Address("", 0)
 
-# Answers
+# Responses
 
-# An answer as the program writes it.
-fn encodeOutput(r: http.Response) -> bytes:
+# A response as the program writes it.
+fn encodeOutput(response: http.Response) -> bytes:
     first = [
-        header.Header("Status", r.status.decimal() + " " + http.statusText(r.status).bytes),
-        header.Header("Content-Type", r.kind.text())]
-    return header.encode(first + r.headers) + r.body
+        header.Header("Status", response.status.decimal() + " " + http.statusText(response.status).bytes),
+        header.Header("Content-Type", response.kind.text())]
+    return header.encode(first + response.headers) + response.body
 
 fn statusOf(hs: List[header.Header]) -> Option[int]:
     match header.get(hs, "status"):
@@ -258,7 +258,7 @@ fn statusOf(hs: List[header.Header]) -> Option[int]:
         case None:
             return Some(302 if header.get(hs, "location") is Some else 200)
 
-# The answer that a server reads from that, or None if it makes no sense.
+# The response that a server reads from that, or None if it makes no sense.
 fn decodeOutput(text: bytes) -> Option[http.Response]:
     match header.decode(text, 0):
         case Ok(head):
@@ -273,12 +273,12 @@ fn decodeOutput(text: bytes) -> Option[http.Response]:
         case Err(_):
             return None
 
-# What a program answers is what the server reads.
-pub law outputComesBack(r: http.Response):
-    require string.isText(r.kind.text())
-    require r.isSafe() and r.status >= 200 and header.areValid(r.headers) and header.isValue(r.kind.text())
-    require not any(h.name.isSameIgnoringAsciiCase("status") or h.name.isSameIgnoringAsciiCase("content-type") for h in r.headers)
-    ensure decodeOutput(encodeOutput(r)) == Some(r.with(kind = http.Other(r.kind.text())))
+# What a program writes is what the server reads.
+pub law outputComesBack(response: http.Response):
+    require string.isText(response.kind.text())
+    require response.isSafe() and response.status >= 200 and header.areValid(response.headers) and header.isValue(response.kind.text())
+    require not any(h.name.isSameIgnoringAsciiCase("status") or h.name.isSameIgnoringAsciiCase("content-type") for h in response.headers)
+    ensure decodeOutput(encodeOutput(response)) == Some(response.with(kind = http.Other(response.kind.text())))
 
 const piece = 65528  # as much as a record takes without padding
 
@@ -291,14 +291,14 @@ fn pieces(id: int, data: bytes) -> bytes:
         return Record(output, id, data).encode()
     return Record(output, id, data[:piece]).encode() + pieces(id, data[piece:])
 
-# An answer in records, up to the end of the request.
-fn encodeResponse(id: int, r: http.Response) -> bytes:
+# A response in records, up to the end of the request.
+fn encodeResponse(id: int, response: http.Response) -> bytes:
     require 0 <= id < 65536
-    return pieces(id, encodeOutput(r)) + Record(output, id, "").encode() + ending(id, 0)
+    return pieces(id, encodeOutput(response)) + Record(output, id, "").encode() + ending(id, 0)
 
-# Answers the requests that come over all connections until the listener is shut
-# down. A connection has its requests answered one after the other, and is closed
+# Responds to the requests that come over all connections until the listener is shut
+# down. A connection gets its responses one after the other, and is closed
 # after one that does not say that it stays. A request that makes no sense gets the
 # status 400.
-fn serve[H: http.Handler](l: net.Listener, h: H):
+fn serve[H: http.Handler](listener: net.Listener, handler: H):
     ensure effects.areLeft()

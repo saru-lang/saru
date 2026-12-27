@@ -19,14 +19,14 @@ type Silent(n: int) implements http.Handler
 impl Silent:
     n: int
 
-    fn isRight(self, r: http.Request, a: http.Response) -> bool:
+    fn isRight(self, request: http.Request, response: http.Response) -> bool:
         return true
 
-    fn serve(self, r: http.Request, client: net.Address) -> http.Response:
+    fn serve(self, request: http.Request, client: net.Address) -> http.Response:
         return http.Response(200, http.Plain, [], "")
 
 type Piecewise(n: int) implements stream.Handler:
-    fn serve(self, r: http.Request, client: net.Address, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
+    fn serve(self, request: http.Request, client: net.Address, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
         return Ok
 
 fn said(r: Result[Void, errors.Problem]) -> string:

@@ -20,13 +20,13 @@ pub impl Directory:
     pub maxAge: time.Duration
 
     pub impl serve(
-        self, r: http.Request, client: net.Address, mut talk: stream.Talk
+        self, request: http.Request, client: net.Address, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
-        if not r.isReadOnly():
-            return talk.answer(wrongMethod())
-        match wayTo(r.path()):
+        if not request.isReadOnly():
+            return talk.respond(wrongMethod())
+        match wayTo(request.path()):
             case None:
-                return talk.answer(plain(404))
+                return talk.respond(plain(404))
             case Some(way):
                 looked = self.from.info(way)
                 proof:
@@ -44,24 +44,24 @@ pub impl Directory:
                         return self.tell(failure(why), effects, mut talk)
                     case Ok(info):
                         if info.kind is Directory:
-                            return self.tell(onward(r), effects, mut talk)
+                            return self.tell(onward(request), effects, mut talk)
                         if info.kind is not File:
                             return self.tell(plain(404), effects, mut talk)
                         proof:
                             seen = effects
-                        sent = self.send(r, way, seen, mut talk)
+                        sent = self.send(request, way, seen, mut talk)
                         proof:
                             joinsBelow(self.from.path, seen, effects[len(seen):])
                         return sent
 
     # Gives a whole answer after some looks.
     fn tell(
-        self, move r: http.Response, ghost seen: List[effects.Effect], mut talk: stream.Talk
+        self, move response: http.Response, ghost seen: List[effects.Effect], mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
-        require talk.state is Asked and r.isSafe() and areBelow(self.from.path, seen, seen)
+        require talk.state is Requested and response.isSafe() and areBelow(self.from.path, seen, seen)
         ensure (result is Ok or result.why.isPossible())
             and areBelow(self.from.path, seen + effects, seen + effects)
-        told = talk.answer(r)
+        told = talk.respond(response)
         proof:
             noneIsBelow(self.from.path, effects, seen + effects)
             joinsBelow(self.from.path, seen, effects)
@@ -69,9 +69,9 @@ pub impl Directory:
 
     # Sends a file that was looked at, as seen says.
     fn send(
-        self, r: http.Request, way: bytes, ghost seen: List[effects.Effect], mut talk: stream.Talk
+        self, request: http.Request, way: bytes, ghost seen: List[effects.Effect], mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
-        require talk.state is Asked and isShown(way)
+        require talk.state is Requested and isShown(way)
         ensure result is Ok or result.why.isPossible()
         ensure areBelow(self.from.path, effects, seen + effects)
         proof:
@@ -87,7 +87,7 @@ pub impl Directory:
                         a is Filed implies a.step == disk.Refused(tree.join(self.from.path, way), why)
                         for a in did
                     )
-                told = talk.answer(failure(why))
+                told = talk.respond(failure(why))
                 proof:
                     if did != []:
                         placeIsBelow(
@@ -100,44 +100,44 @@ pub impl Directory:
             case Ok(f):
                 proof:
                     did = effects
-                sent = self.sendOpen(r, way, f, mut talk)
+                sent = self.sendOpen(request, way, f, mut talk)
                 proof:
                     openIsBelow(self.from.path, way, f.id, seen, did, effects[len(did):])
                 return sent
 
     fn sendOpen(
-        self, r: http.Request, way: bytes, f: fs.File, mut talk: stream.Talk
+        self, request: http.Request, way: bytes, f: fs.File, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
-        require talk.state is Asked
+        require talk.state is Requested
         ensure (result is Ok or result.why.isPossible()) and onlyReads(f.id, effects)
         known = about(f, way)
         proof:
             before = effects
-        sent = self.sendKnown(r, known, f, mut talk)
+        sent = self.sendKnown(request, known, f, mut talk)
         proof:
             readsJoin(f.id, before, effects[len(before):])
         return sent
 
     fn sendKnown(
         self,
-        r: http.Request,
+        request: http.Request,
         known: Result[About, errors.Problem],
         f: fs.File,
         mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
-        require talk.state is Asked
+        require talk.state is Requested
         ensure (result is Ok or result.why.isPossible()) and onlyReads(f.id, effects)
         match known:
             case Err(why):
-                return talk.answer(failure(why))
+                return talk.respond(failure(why))
             case Ok(a):
-                c = choice(r, a)
+                c = choice(request, a)
                 match spanOf(c, a.length):
                     case None:
-                        return talk.answer(answerFor(a, c, self.maxAge))
+                        return talk.respond(answerFor(a, c, self.maxAge))
                     case Some(span):
                         begun = talk.beginSized(answerFor(a, c, self.maxAge), span.to - span.from)
-                        if begun is Err or r.method == "HEAD":
+                        if begun is Err or request.method == "HEAD":
                             return begun
                         proof:
                             before = effects
@@ -192,11 +192,11 @@ fn failure(why: errors.Problem) -> http.Response:
 
 # What a request gets for a directory without the "/" at its end: the same with it, from
 # where the last name is.
-fn onward(r: http.Request) -> http.Response:
+fn onward(request: http.Request) -> http.Response:
     ensure result.isSafe()
-    place = r.path()
+    place = request.path()
     name = lastName(place)
-    path: view bytes = r.target
+    path: view bytes = request.target
     to: bytes = f"./{name}/{path[place.countBytes():]}"
     if url.isClean(to):
         return http.redirect(to, 308)
@@ -491,40 +491,40 @@ pub impl Tree:
     pub maxAge: time.Duration
 
     fn serve(
-        self, r: http.Request, client: net.Address, mut talk: stream.Talk
+        self, request: http.Request, client: net.Address, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
-        if not r.isReadOnly():
-            return talk.answer(wrongMethod())
-        match wayTo(r.path()):
+        if not request.isReadOnly():
+            return talk.respond(wrongMethod())
+        match wayTo(request.path()):
             case None:
-                return talk.answer(plain(404))
+                return talk.respond(plain(404))
             case Some(way):
                 match self.from.info(way):
                     case Err(why):
-                        return talk.answer(failure(why))
+                        return talk.respond(failure(why))
                     case Ok(info):
                         if info.kind is Directory:
-                            return talk.answer(onward(r))
+                            return talk.respond(onward(request))
                         if info.kind is not File:
-                            return talk.answer(plain(404))
+                            return talk.respond(plain(404))
                         match self.from.read(way):
                             case Err(why):
-                                return talk.answer(failure(why))
+                                return talk.respond(failure(why))
                             case Ok(data):
-                                return self.send(r, way, info.modified, data, mut talk)
+                                return self.send(request, way, info.modified, data, mut talk)
 
     fn send(
-        self, r: http.Request, way: bytes, changed: time.Time, data: bytes, mut talk: stream.Talk
+        self, request: http.Request, way: bytes, changed: time.Time, data: bytes, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
-        require talk.state is Asked
+        require talk.state is Requested
         ensure result is Ok or result.why.isPossible()
         proof:
             kindIsText(way, data)
         a = About(kindOf(way, data), len(data), changed, digestTag(data))
-        c = choice(r, a)
+        c = choice(request, a)
         match spanOf(c, a.length):
             case None:
-                return talk.answer(answerFor(a, c, self.maxAge))
+                return talk.respond(answerFor(a, c, self.maxAge))
             case Some(span):
                 try talk.beginSized(answerFor(a, c, self.maxAge), span.to - span.from)
                 mut at = span.from
@@ -585,26 +585,26 @@ proof staysInTree(place: bytes, way: bytes):
         assert way.split('/') == ["."]
         assert not isOpen(".")
 
-impl choice(r: http.Request, a: About) -> Choice:
-    wanted = r.header("if-match")
+impl choice(request: http.Request, a: About) -> Choice:
+    wanted = request.header("if-match")
     if wanted is Some:
         if not isAmong(a.tag, wanted.value):
             return Failed
-    if isKnown(r, a):
+    if isKnown(request, a):
         return Same
-    asked = r.header("range")
+    asked = request.header("range")
     if asked is None:
         return Whole
-    condition = r.header("if-range")
-    if r.method != "GET" or not isStill(condition, a):
+    condition = request.header("if-range")
+    if request.method != "GET" or not isStill(condition, a):
         return Whole
     return partIn(asked.value, a.length)
 
-impl isKnown(r: http.Request, a: About) -> bool:
-    tags = r.header("if-none-match")
+impl isKnown(request: http.Request, a: About) -> bool:
+    tags = request.header("if-none-match")
     if tags is Some:
         return isAmong(a.tag, tags.value)
-    since = r.header("if-modified-since")
+    since = request.header("if-modified-since")
     if since is Some:
         return isNotAfter(a.changed, since.value)
     return false

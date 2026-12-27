@@ -40,23 +40,23 @@ fn sink(n: int) -> int:
     r = sink(n - 1)
     return r + len(text) if r < 1000 else r
 type Whole(n: int) implements http.Handler:
-    fn isRight(self, r: http.Request, a: http.Response) -> bool:
+    fn isRight(self, request: http.Request, response: http.Response) -> bool:
         return true
 
-    fn serve(self, r: http.Request, client: net.Address) -> http.Response:
-        if r.target == "/slow":
+    fn serve(self, request: http.Request, client: net.Address) -> http.Response:
+        if request.target == "/slow":
             _ = time.sleep(500 * time.millisecond)
-        if r.target == "/deep":
+        if request.target == "/deep":
             _ = time.sleep(sink(1000000000) * time.millisecond)
-        if r.target == "/none":
+        if request.target == "/none":
             return http.Response(204, http.Plain, [], "")
-        return http.Response(200, http.Plain, [], r.body.clone())
+        return http.Response(200, http.Plain, [], request.body.clone())
 type Pieces(n: int) implements stream.Handler:
-    fn serve(self, r: http.Request, client: net.Address, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
+    fn serve(self, request: http.Request, client: net.Address, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
         try talk.begin(http.Response(200, http.Plain, [], ""))
-        if r.target == "/deep":
+        if request.target == "/deep":
             _ = time.sleep(sink(1000000000) * time.millisecond)
-        if r.target == "/broken":
+        if request.target == "/broken":
             try talk.write("half")
             return Err(errors.Invalid)
         while true:
@@ -65,14 +65,14 @@ type Pieces(n: int) implements stream.Handler:
             if n == 0:
                 return Ok
             try talk.write(piece)
-fn runBoth(l: net.Listener, by: tls.Config, pieces: int):
+fn runBoth(listener: net.Listener, by: tls.Config, pieces: int):
     require by.isValid()
     limits = http.Limits(2 * time.second, 5 * time.second, time.second)
     place = Latest(Share(http.newServerTls(by)))
     if pieces == 1:
-        stream.serveSecure(l, place, Pieces(1), limits)
+        stream.serveSecure(listener, place, Pieces(1), limits)
     else:
-        http.serveSecure(l, place, Whole(1), limits)
+        http.serveSecure(listener, place, Whole(1), limits)
 impl both(pieces: int, certificates: bytes, key: bytes) -> int:
     match tls.parseIdentity(certificates, key):
         case Some(id):

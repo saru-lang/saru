@@ -25,34 +25,34 @@ use std::time
 
 # Says who it is and what it was asked for.
 type Echo(name: bytes) implements http.Handler:
-    fn isRight(self, r: http.Request, a: http.Response) -> bool:
-        return a.status == 200
+    fn isRight(self, request: http.Request, response: http.Response) -> bool:
+        return response.status == 200
 
 impl Echo:
     name: bytes
 
-    fn serve(self, r: http.Request, client: net.Address) -> http.Response:
-        mut said: bytes = f"{self.name} {r.method} {r.target}"
-        for p in r.parts:
+    fn serve(self, request: http.Request, client: net.Address) -> http.Response:
+        mut said: bytes = f"{self.name} {request.method} {request.target}"
+        for p in request.parts:
             said = f"{said} {p.name}={p.value}"
-        x = r.field("x")
+        x = request.field("x")
         if x is Some:
             said = f"{said} x:{x.value}"
-        form = r.form()
-        if len(r.body) > 0 and len(form) == 0:
-            said = f"{said} {len(r.body)} {mime.guessType(r.body)}"
+        form = request.form()
+        if len(request.body) > 0 and len(form) == 0:
+            said = f"{said} {len(request.body)} {mime.guessType(request.body)}"
         return http.Response(200, http.Plain, [], said)
 
 type Slow(ms: int) implements http.Handler:
     invariant 0 < self.ms < 100000
 
-    fn isRight(self, r: http.Request, a: http.Response) -> bool:
+    fn isRight(self, request: http.Request, response: http.Response) -> bool:
         return true
 
 impl Slow:
     ms: int
 
-    fn serve(self, r: http.Request, client: net.Address) -> http.Response:
+    fn serve(self, request: http.Request, client: net.Address) -> http.Response:
         _ = time.sleep(self.ms * time.millisecond)
         return http.Response(200, http.Plain, [], "slow")
 
@@ -62,19 +62,19 @@ type Told(to: stream.Handler) implements stream.Handler
 impl Told:
     to: stream.Handler
 
-    fn serve(self, r: http.Request, client: net.Address, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
+    fn serve(self, request: http.Request, client: net.Address, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
         decreases size(self)
-        if r.target == "/told/early":
-            return talk.answer(http.redirect("/a?b=c", 303))
-        try self.to.serve(r, client, mut talk)
+        if request.target == "/told/early":
+            return talk.respond(http.redirect("/a?b=c", 303))
+        try self.to.serve(request, client, mut talk)
         if talk.status() == Some(200):
             return Ok
         return Err(errors.Invalid)
 
-fn page(r: http.Request) -> http.Response:
-    return http.Response(200, http.Html, [], f"<p>{r.part("id")}")
+fn page(request: http.Request) -> http.Response:
+    return http.Response(200, http.Html, [], f"<p>{request.part("id")}")
 
-fn broken(r: http.Request) -> http.Response:
+fn broken(request: http.Request) -> http.Response:
     return http.Response(99, http.Html, [], "")
 
 fn echo(name: bytes) -> Echo:
