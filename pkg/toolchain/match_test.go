@@ -202,7 +202,7 @@ fn run(n: int) -> bytes:
     ensure true
 
 law saysWhatTheTypeSays(d: time.Duration, late: bool):
-    ensure f"{d}{late}" == time.formatDuration(d) + ("true" if late else "false")
+    ensure f"{d}{late}" == d.text() + ("true" if late else "false")
 `, `use std::strconv
 use std::time
 

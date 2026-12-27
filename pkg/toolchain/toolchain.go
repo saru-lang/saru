@@ -255,6 +255,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		return nil, err
 	}
 	r.Proved, r.Reused, r.Slowest = report.Proved, report.Reused, report.Slowest
+	explain(prog, report.Failures)
 	failed, untried := blame(report.Failures, shown, sure)
 	r.Diagnostics = append(append(r.Diagnostics, failed...), report.Empty...)
 	r.Untried = untried + report.Untried

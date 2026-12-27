@@ -52,8 +52,9 @@ pub type Duration(nanos: int) implements cmp.Ordered, ops.Minus, ops.Negative, o
     fn over(self, b: Duration) -> f64:
         return f64(self.nanos) / f64(b.nanos)
 
+    # As in "1h15m30.918s", "2m0s", "1.5s", "250ms", "1.5µs" and "0s".
     fn text(self) -> string:
-        return formatDuration(self)
+        return string.ofValid(durationText(self))
 
 const mostNanos = 0x7fffffffffffffff
 
@@ -101,8 +102,9 @@ pub type Time(seconds: int, nanos: int) implements cmp.Ordered, ops.Minus, ops.P
     fn minus(self, b: Time) -> Duration:
         return lasting(self.total() - b.total())
 
+    # As in 2026-12-23T19:04:05.250Z, which is the layout rfc3339 in UTC.
     fn text(self) -> string:
-        return formatTime(self)
+        return moment(self, zero).format(rfc3339)
 
 const firstSecond = -62135596800  # 0001-01-01 00:00:00
 const lastSecond = 253402300799  # 9999-12-31 23:59:59
@@ -247,7 +249,29 @@ fn weekday(n: int) -> int:
 # A moment as clocks and calendars show it at a place that is offset ahead of UTC, such as
 # 2 * time.hour. nanos are those after the second.
 
-pub type Moment(date: Date, hour: int, minute: int, second: int, nanos: int, offset: Duration)
+pub type Moment(date: Date, hour: int, minute: int, second: int, nanos: int, offset: Duration):
+    # Its text in a layout, as in at.format("%Y-%m-%d %H:%M").
+    #
+    # A layout says how a moment looks as text. Each piece of it begins with % and stands for
+    # a part of the moment. All else stands for itself.
+    #
+    #   %Y 2026   %y 26                        the year, and its last two digits
+    #   %m 03     %-m 3    %B March   %b Mar   the month
+    #   %d 05     %-d 5    %e " 5"    %j 064   the day of the month, and that of the year
+    #   %A Thursday        %a Thu              the day of the week
+    #   %H 07     %-H 7    %I 07      %-I 7    the hour of 24, and that of 12
+    #   %M 04     %-M 4    %S 09      %-S 9    the minute and the second
+    #   %p AM     %P am                        the half of the day
+    #   %3f 250   %6f 250000   %9f 250000000   the fraction of the second
+    #   %.f .250                               with its point, and nothing if there is none
+    #   %z +0800  %:z +08:00   %:Z +08:00      the offset; %:Z writes Z if it is zero
+    #   %%                                     the sign itself
+    #
+    # They mean what they do in C, Python and the chrono of Rust, except for %:Z, which only
+    # Saru has. A moment does not know the name of its zone, so there is no %Z.
+    fn format(self, layout: string) -> string:
+        require isMoment(self) and isLayout(layout)
+        return string.ofValid(formatFrom(self, layout, 0))
 
 fn isMoment(m: Moment) -> bool:
     return isDate(m.date) and 0 <= m.hour < 24 and 0 <= m.minute < 60 and 0 <= m.second < 60 and 0 <= m.nanos < giga and isOffset(m.offset)
@@ -275,6 +299,180 @@ fn moment(t: Time, offset: Duration) -> m: Moment:
     ensure m.offset == (offset if firstSecond <= t.seconds + offset // second <= lastSecond else zero)
 
 # Moments as text
+
+# As in 2026-12-23T19:04:05.250Z or 2026-12-23T19:04:05+08:00. The fraction has as many
+# threes of digits as it needs.
+pub const rfc3339 = "%Y-%m-%dT%H:%M:%S%.f%:Z"
+pub const dateTime = "%Y-%m-%d %H:%M:%S"
+pub const dateOnly = "%Y-%m-%d"
+pub const timeOnly = "%H:%M:%S"
+
+# Whether this is a layout: each % begins a piece of those that stand above format in
+# saru doc std::time, and there is at least one. %Q is none, 100% is written 100%%, and
+# 2006-01-02 or YYYY-MM-DD is written %Y-%m-%d.
+fn isLayout(layout: bytes) -> bool:
+    return hasPiece(layout, 0) and isWhole(layout, 0)
+
+fn hasPiece(layout: bytes, i: int) -> bool:
+    decreases len(layout) - i
+    return 0 <= i < len(layout) and (layout[i] == '%' or hasPiece(layout, i + 1))
+
+# Whether each % from i on begins a piece.
+fn isWhole(layout: bytes, i: int) -> bool:
+    decreases len(layout) - i
+    if i < 0 or i >= len(layout):
+        return true
+    piece = pieceAt(layout, i)
+    return (layout[i] != '%' or piece in pieces()) and isWhole(layout, i + len(piece))
+
+# What a % and the signs after it are, or one byte that stands for itself.
+fn pieceAt(layout: bytes, i: int) -> piece: bytes:
+    require 0 <= i < len(layout)
+    ensure 1 <= len(piece) <= len(layout) - i and layout[i:i + len(piece)] == piece
+    if layout[i] != '%':
+        return [layout[i]]
+    return layout[i:i + (3 if i + 1 < len(layout) and isMark(layout[i + 1]) else 2)]
+
+# Whether one more sign follows this one in a piece.
+fn isMark(c: int) -> bool:
+    return c == '-' or c == ':' or c == '.' or c == '3' or c == '6' or c == '9'
+
+fn pieces() -> List[bytes]:
+    return ["%Y", "%y", "%B", "%b", "%m", "%-m", "%d", "%e", "%-d", "%j", "%A", "%a", "%H", "%I", "%-I", "%M", "%-M", "%S", "%-S", "%3f", "%p", "%P", "%:Z", "%:z", "%z", "%6f", "%9f", "%.f", "%-H", "%%"]
+
+# What a piece stands for, or the piece if it is none.
+fn shown(m: Moment, piece: bytes) -> bytes:
+    require isMoment(m)
+    hour = (m.hour + 11) % 12 + 1
+    offset = m.offset // minute
+    size = -offset if offset < 0 else offset
+    sign: bytes = "-" if offset < 0 else "+"
+    if piece == "%Y":
+        return padded(m.date.year, 4)
+    if piece == "%y":
+        return padded(m.date.year % 100, 2)
+    if piece == "%B":
+        return monthName(m.date.month)
+    if piece == "%b":
+        return monthName(m.date.month).bytes[:3]
+    if piece == "%m":
+        return padded(m.date.month, 2)
+    if piece == "%-m":
+        return strconv.intText(m.date.month)
+    if piece == "%d":
+        return padded(m.date.day, 2)
+    if piece == "%e":
+        return (" " if m.date.day < 10 else "") + strconv.intText(m.date.day)
+    if piece == "%-d":
+        return strconv.intText(m.date.day)
+    if piece == "%j":
+        return padded(yearDay(m.date), 3)
+    if piece == "%A":
+        return weekdayName((dayNumber(m.date) + 4) % 7)
+    if piece == "%a":
+        return weekdayName((dayNumber(m.date) + 4) % 7).bytes[:3]
+    if piece == "%H":
+        return padded(m.hour, 2)
+    if piece == "%-H":
+        return strconv.intText(m.hour)
+    if piece == "%I":
+        return padded(hour, 2)
+    if piece == "%-I":
+        return strconv.intText(hour)
+    if piece == "%M":
+        return padded(m.minute, 2)
+    if piece == "%-M":
+        return strconv.intText(m.minute)
+    if piece == "%S":
+        return padded(m.second, 2)
+    if piece == "%-S":
+        return strconv.intText(m.second)
+    if piece == "%3f":
+        return padded(m.nanos // 1000000, 3)
+    if piece == "%6f":
+        return padded(m.nanos // 1000, 6)
+    if piece == "%9f":
+        return padded(m.nanos, 9)
+    if piece == "%.f":
+        return fraction(m.nanos)
+    if piece == "%p":
+        return "PM" if m.hour >= 12 else "AM"
+    if piece == "%P":
+        return "pm" if m.hour >= 12 else "am"
+    if piece == "%:Z":
+        return offsetText(offset)
+    if piece == "%:z":
+        return sign + padded(size // 60, 2) + ":" + padded(size % 60, 2)
+    if piece == "%z":
+        return sign + padded(size // 60, 2) + padded(size % 60, 2)
+    if piece == "%%":
+        return "%"
+    return piece
+
+fn formatFrom(m: Moment, layout: bytes, i: int) -> bytes:
+    decreases len(layout) - i
+    require isMoment(m)
+    if i < 0 or i >= len(layout):
+        return ""
+    piece = pieceAt(layout, i)
+    return shown(m, piece) + formatFrom(m, layout, i + len(piece))
+
+# What is written with signs that all can print has no others, so it can stand in a header.
+pub law plainStays(m: Moment, layout: string):
+    require isMoment(m) and isLayout(layout) and all(' ' <= c <= '~' for c in layout.bytes)
+    ensure all(' ' <= c <= '~' for c in m.format(layout).bytes)
+
+# The moment that s shows in this layout, or None if no moment looks so. What the layout
+# leaves out is that of the start of the year 1970 in UTC. s is what format writes for the
+# moment, with more freedom for two pieces: %.f reads any number of digits, of which those
+# after the ninth are left out, and %:Z reads +00:00 too.
+fn parse(s: bytes, layout: string) -> Option[Moment]:
+    require isLayout(layout)
+    ensure result is None or isMoment(result.value)
+    ensure layout == rfc3339 implies result == rfcMoment(s)
+    ensure result is None or layout == rfc3339 or result.value.format(layout).bytes == s
+        or isFree(layout, 0) and isShown(result.value, layout, 0, s, 0)
+
+pub law parseReadsFormat(m: Moment):
+    require isMoment(m)
+    ensure parse(m.format(rfc3339), rfc3339) == Some(m)
+
+# Whether a piece from i on reads more than it writes.
+fn isFree(layout: bytes, i: int) -> bool:
+    decreases len(layout) - i
+    if i < 0 or i >= len(layout):
+        return false
+    piece = pieceAt(layout, i)
+    return piece == "%.f" or piece == "%:Z" or isFree(layout, i + len(piece))
+
+# Whether s from j on shows m as the layout from i on says.
+fn isShown(m: Moment, layout: bytes, i: int, s: bytes, j: int) -> bool:
+    decreases len(layout) - i
+    require isMoment(m)
+    if i < 0 or i >= len(layout):
+        return j == len(s)
+    piece = pieceAt(layout, i)
+    end = shownEnd(m, piece, s, j)
+    return end is Some and isShown(m, layout, i + len(piece), s, end.value)
+
+# Where the text ends that shows this piece of m and begins at j.
+fn shownEnd(m: Moment, piece: bytes, s: bytes, j: int) -> end: Option[int]:
+    require isMoment(m)
+    ensure 0 <= j <= len(s) and end is Some implies j <= end.value <= len(s)
+    if j < 0 or j > len(s):
+        return None
+    if piece == "%.f" and j < len(s) and s[j] == '.':
+        end = digitsEnd(s, j + 1)
+        return Some(end) if end > j + 1 and nanosOf(s[j + 1:end]) == m.nanos else None
+    if piece == "%:Z" and j + 6 <= len(s) and offsetOf(s[j:j + 6]) == Some(m.offset // minute):
+        return Some(j + 6)
+    text = shown(m, piece)
+    return Some(j + len(text)) if s[j:j + len(text)] == text else None
+
+# The nanoseconds that the digits after a point stand for.
+fn nanosOf(digits: bytes) -> int:
+    require isDigits(digits)
+    return strconv.number((digits + "000000000")[:9])
 
 # n with zeros ahead of it, until it has width digits.
 fn padded(n: int, width: int) -> bytes:
@@ -304,12 +502,8 @@ fn fraction(nanos: int) -> bytes:
         return "." + padded(nanos // 1000, 6)
     return "." + padded(nanos, 9)
 
-# As in 2026-12-23T19:04:05.250Z or 2026-12-23T19:04:05+08:00.
-fn formatRfc3339(m: Moment) -> string:
-    require isMoment(m)
-    return string.ofValid(rfc3339(m))
-
-fn rfc3339(m: Moment) -> bytes:
+# What the layout rfc3339 writes, in one piece.
+fn rfcText(m: Moment) -> bytes:
     require isMoment(m)
     return padded(m.date.year, 4) + "-" + padded(m.date.month, 2) + "-" + padded(m.date.day, 2) + "T" + padded(m.hour, 2) + ":" + padded(m.minute, 2) + ":" + padded(m.second, 2) + fraction(m.nanos) + offsetText(m.offset // minute)
 
@@ -336,9 +530,8 @@ fn offsetOf(zone: bytes) -> Option[int]:
         return None
     return Some((hours * 60 + minutes) * (-1 if zone[0] == '-' else 1))
 
-# A second may have any number of digits after the point. Those after the ninth
-# are left out.
-fn parseRfc3339(s: bytes) -> Option[Moment]:
+# What it reads.
+fn rfcMoment(s: bytes) -> Option[Moment]:
     if len(s) < 20 or not isDigits(s[:4] + s[5:7] + s[8:10] + s[11:13] + s[14:16] + s[17:19]):
         return None
     if [s[4], s[7], s[10], s[13], s[16]] != "--T::":
@@ -346,45 +539,19 @@ fn parseRfc3339(s: bytes) -> Option[Moment]:
     end = digitsEnd(s, 20) if s[19] == '.' else 19
     if end == 20:
         return None
-    nanos = strconv.number((s[20:end] + "000000000")[:9])
+    nanos = nanosOf(s[20:end])
     date = Date(strconv.number(s[:4]), strconv.number(s[5:7]), strconv.number(s[8:10]))
     m = Moment(date, strconv.number(s[11:13]), strconv.number(s[14:16]), strconv.number(s[17:19]), nanos, (try offsetOf(s[end:])) * minute)
     return Some(m) if isMoment(m) else None
 
-pub law parseReadsFormat(m: Moment):
-    require isMoment(m)
-    ensure parseRfc3339(formatRfc3339(m)) == Some(m)
-
-# A Time as a text, which is of the same kind and in UTC, and back. fmt, JSON and the
-# other formats write it so.
-fn formatTime(t: Time) -> string:
-    return formatRfc3339(moment(t, zero))
-
+# Reads what text() of a Time writes, and such a text with any offset. JSON and the other
+# formats have times so.
 fn parseTime(s: bytes) -> Option[Time]:
-    return Some(timeOf(try parseRfc3339(s)))
+    return Some(timeOf(try rfcMoment(s)))
 
 pub law timeComesBack(t: Time):
     require isTime(t)
-    ensure parseTime(formatTime(t)) == Some(t)
-
-fn nameOf(names: bytes, k: int) -> bytes:
-    require 0 <= k and 3 * k + 3 <= len(names)
-    return names[3 * k:3 * k + 3]
-
-# As HTTP and mail write it: Wed, 23 Dec 2026 19:04:05 GMT.
-fn formatHttp(t: Time) -> string:
-    require isTime(t)
-    return string.ofValid(httpText(t))
-
-fn httpText(t: Time) -> bytes:
-    require isTime(t)
-    m = moment(t, zero)
-    return nameOf("SunMonTueWedThuFriSat", (dayNumber(m.date) + 4) % 7) + ", " + padded(m.date.day, 2) + " " + nameOf("JanFebMarAprMayJunJulAugSepOctNovDec", m.date.month - 1) + " " + padded(m.date.year, 4) + " " + padded(m.hour, 2) + ":" + padded(m.minute, 2) + ":" + padded(m.second, 2) + " GMT"
-
-# So it can stand in a header.
-pub law httpDateIsPlain(t: Time):
-    require isTime(t)
-    ensure all(' ' <= c <= '~' for c in formatHttp(t).bytes)
+    ensure parseTime(t.text()) == Some(t)
 
 # Dates further on
 
@@ -423,115 +590,7 @@ fn weekdayName(day: int) -> string:
     names: List[string] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
     return names[day]
 
-# Any form of text for a moment. A layout shows how Monday, January 2, 2006 at
-# 15:04:05 and an offset of -07:00 would look, as in "Mon Jan 2 15:04 2006". What
-# is none of these pieces stands for itself.
-
-# The piece of the layout that begins at i, or one byte that is none.
-fn pieceAt(layout: bytes, i: int) -> piece: bytes:
-    require 0 <= i < len(layout)
-    ensure isAt(layout, i, piece)
-    return longestPiece(layout, i, [layout[i]], len(pieces()))
-
-fn isAt(layout: bytes, i: int, piece: bytes) -> bool:
-    return 0 <= i and len(piece) > 0 and layout[i:i + len(piece)] == piece
-
-# The longest of the first n pieces that stands at i, or best.
-fn longestPiece(layout: bytes, i: int, best: bytes, n: int) -> piece: bytes:
-    decreases n
-    ensure isAt(layout, i, best) implies isAt(layout, i, piece)
-    if n <= 0:
-        return best
-    p = pieces()[n - 1]
-    return longestPiece(layout, i, p if len(p) > len(best) and isAt(layout, i, p) else best, n - 1)
-
-fn pieces() -> List[bytes]:
-    return ["2006", "06", "January", "Jan", "01", "1", "02", "_2", "2", "002", "Monday", "Mon", "15", "03", "3", "04", "4", "05", "5", ".000", "PM", "pm", "Z07:00", "-07:00", "-0700", ".000000", ".000000000"]
-
-fn shown(m: Moment, piece: bytes) -> bytes:
-    require isMoment(m)
-    hour = (m.hour + 11) % 12 + 1
-    offset = m.offset // minute
-    size = -offset if offset < 0 else offset
-    sign: bytes = "-" if offset < 0 else "+"
-    if piece == "2006":
-        return padded(m.date.year, 4)
-    if piece == "06":
-        return padded(m.date.year % 100, 2)
-    if piece == "January":
-        return monthName(m.date.month)
-    if piece == "Jan":
-        return monthName(m.date.month).bytes[:3]
-    if piece == "01":
-        return padded(m.date.month, 2)
-    if piece == "1":
-        return strconv.intText(m.date.month)
-    if piece == "02":
-        return padded(m.date.day, 2)
-    if piece == "_2":
-        return (" " if m.date.day < 10 else "") + strconv.intText(m.date.day)
-    if piece == "2":
-        return strconv.intText(m.date.day)
-    if piece == "002":
-        return padded(yearDay(m.date), 3)
-    if piece == "Monday":
-        return weekdayName((dayNumber(m.date) + 4) % 7)
-    if piece == "Mon":
-        return weekdayName((dayNumber(m.date) + 4) % 7).bytes[:3]
-    if piece == "15":
-        return padded(m.hour, 2)
-    if piece == "03":
-        return padded(hour, 2)
-    if piece == "3":
-        return strconv.intText(hour)
-    if piece == "04":
-        return padded(m.minute, 2)
-    if piece == "4":
-        return strconv.intText(m.minute)
-    if piece == "05":
-        return padded(m.second, 2)
-    if piece == "5":
-        return strconv.intText(m.second)
-    if piece == ".000":
-        return "." + padded(m.nanos // 1000000, 3)
-    if piece == ".000000":
-        return "." + padded(m.nanos // 1000, 6)
-    if piece == ".000000000":
-        return "." + padded(m.nanos, 9)
-    if piece == "PM":
-        return "PM" if m.hour >= 12 else "AM"
-    if piece == "pm":
-        return "pm" if m.hour >= 12 else "am"
-    if piece == "Z07:00":
-        return offsetText(offset)
-    if piece == "-07:00":
-        return sign + padded(size // 60, 2) + ":" + padded(size % 60, 2)
-    if piece == "-0700":
-        return sign + padded(size // 60, 2) + padded(size % 60, 2)
-    return piece
-
-fn formatFrom(m: Moment, layout: bytes, i: int) -> bytes:
-    decreases len(layout) - i
-    require isMoment(m)
-    if i < 0 or i >= len(layout):
-        return ""
-    piece = pieceAt(layout, i)
-    return shown(m, piece) + formatFrom(m, layout, i + len(piece))
-
-fn format(m: Moment, layout: string) -> string:
-    require isMoment(m)
-    return string.ofValid(formatFrom(m, layout, 0))
-
-# The moment that s shows in this layout. What the layout leaves out is that of
-# the start of the year 1970 in UTC. The result is None if no moment looks so.
-fn parse(s: bytes, layout: string) -> Option[Moment]:
-    ensure result is None or isMoment(result.value) and format(result.value, layout).bytes == s
-
 # Lengths of time as text
-
-# As in "1h15m30.918s", "2m0s", "1.5s", "250ms", "1.5µs" and "0s".
-fn formatDuration(d: Duration) -> string:
-    return string.ofValid(durationText(d))
 
 fn durationText(d: Duration) -> bytes:
     if d < zero:
@@ -567,7 +626,7 @@ fn withoutZeros(n: int, width: int) -> bytes:
         return padded(n, width)
     return withoutZeros(n // 10, width - 1)
 
-# Reads what formatDuration writes, and any other row of numbers with the units h, m, s,
+# Reads what text() of a Duration writes, and any other row of numbers with the units h, m, s,
 # ms, µs or us, and ns, such as "90m" and "-1.5h". What is less than a nanosecond is left
 # out. None if s is something else or longer than the longest Duration.
 fn parseDuration(s: bytes) -> Option[Duration]:
@@ -581,7 +640,7 @@ fn parseDuration(s: bytes) -> Option[Duration]:
 
 pub law durationComesBack(d: Duration):
     require isDuration(d)
-    ensure parseDuration(formatDuration(d)) == Some(d)
+    ensure parseDuration(d.text()) == Some(d)
 
 # A number with its unit, in nanoseconds, and where it ends.
 type Length(amount: int, end: int)

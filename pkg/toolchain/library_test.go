@@ -625,6 +625,9 @@ func TestArchivesAreThoseOfGo(t *testing.T) {
 }
 
 var layouts = []string{"2006-01-02 15:04:05.000 -07:00", "Mon Jan _2 03:04:05PM 2006 -0700", "Monday, 2 January 2006, 3:4:5 pm", "02.01.06 15h04 Z07:00", "2006-002 15h04 Z07:00", "20060102150405.000", "Jan 1 it is", "é2006漢Jan 😀2 à 15h"}
+
+// The same layouts as the library writes them.
+var signs = []string{"%Y-%m-%d %H:%M:%S.%3f %:z", "%a %b %e %I:%M:%S%p %Y %z", "%A, %-d %B %Y, %-I:%-M:%-S %P", "%d.%m.%y %Hh%M %:Z", "%Y-%j %Hh%M %:Z", "%Y%m%d%H%M%S.%3f", "%b %-m it is", "é%Y漢%b 😀%-d à %Hh"}
 var zones = []string{"Europe/Berlin", "America/New_York", "Asia/Kolkata", "Australia/Lord_Howe", "UTC", "Asia/Shanghai"}
 var lengths = []string{"1h15m30.918s", "90m", "-1.5h", "0", "0s", "", "1", "1.5", ".5s", "1.s", "1h-2m", "3ms4h", "+5s", "1d", "s", "-", "1.0009s", "007m"}
 
@@ -649,7 +652,9 @@ impl f(s: bytes) -> bytes:
         t = (i * 7919 * 1000003) % 7000000000 * 1000 + ms - 3000000000000
         m = time.moment(time.ofUnix(t, time.millisecond), time.zero if i % 5 == 0 else (i * 13 % 2800 - 1400) * time.minute)
         layout = layouts[i % len(layouts)].clone()
-        text = time.format(m, layout)
+        if not time.isLayout(layout):
+            return "no layout"
+        text = m.format(layout)
         out.append(text)
         out.append(" = ")
         match time.parse(text, layout):
@@ -657,7 +662,7 @@ impl f(s: bytes) -> bytes:
                 put(mut out, time.unix(time.timeOf(back), time.millisecond))
             case None:
                 out.append("none ")
-        length = time.formatDuration(ms * (i - 3000) * time.millisecond)
+        length = (ms * (i - 3000) * time.millisecond).text()
         out.append(length)
         out.push('\n')
     for k in range(len(zones)):
@@ -679,7 +684,7 @@ impl f(s: bytes) -> bytes:
     return out
 `
 	list := func(of []string) string { return `"` + strings.Join(of, `", "`) + `"` }
-	code = strings.NewReplacer("LAYOUTS", list(layouts), "ZONES", list(zones), "LENGTHS", list(lengths)).Replace(code)
+	code = strings.NewReplacer("LAYOUTS", list(signs), "ZONES", list(zones), "LENGTHS", list(lengths)).Replace(code)
 	empty := filepath.Join(t.TempDir(), "in")
 	if err := os.WriteFile(empty, nil, 0o644); err != nil {
 		t.Fatal(err)

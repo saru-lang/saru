@@ -375,6 +375,9 @@ func show(w io.Writer, r *toolchain.Result, err error, asJSON bool) error {
 			if d.Goal != "" {
 				fmt.Fprintln(w, "  goal:", d.Goal)
 			}
+			if d.Note != "" {
+				fmt.Fprintln(w, "  note:", d.Note)
+			}
 			if d.Counterexample != "" {
 				fmt.Fprintln(w, "  counterexample:", d.Counterexample)
 			}

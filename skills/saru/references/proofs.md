@@ -80,7 +80,7 @@ Where a claim that compares sizes, such as `<=`, fails without it, `check` looks
 ## When a claim fails
 
 1. If there is a counterexample, the code is wrong. Fix it. Claims that wait for it are only counted, and so are those of a function after four have failed.
-2. Otherwise read the goal and the facts of `check --json`. A missing fact about a loop variable is a missing invariant, or a missing limit if the message names one. A `…` stands for the inner parts of a value that is too long to show, such as a list after many updates.
+2. Otherwise read the goal, what the library says of it as the `note`, and the facts of `check --json`. A missing fact about a loop variable is a missing invariant, or a missing limit if the message names one. A `…` stands for the inner parts of a value that is too long to show, such as a list after many updates.
 3. Work on one function with `check --only FUNCTION`, and add `--quick` to give up early on claims that are hard to prove. Add an `assert` for each step you would write on paper, and see which fails first.
 4. If a step needs induction, write a lemma, at first with `decreases` and `pass`. One also helps where many facts are known, because its proof sees only what it requires.
 5. Split a function that has many branches, best along the functions of its promise. Each path is proved apart, so paths multiply.

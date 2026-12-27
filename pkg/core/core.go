@@ -1029,11 +1029,13 @@ func Root(e *Expr) *Expr {
 }
 
 type Diagnostic struct {
-	Pos            Pos      `json:"position"`
-	Code           string   `json:"code"`
-	Message        string   `json:"message"`
-	Function       string   `json:"function,omitempty"`
-	Goal           string   `json:"goal,omitempty"`
+	Pos      Pos    `json:"position"`
+	Code     string `json:"code"`
+	Message  string `json:"message"`
+	Function string `json:"function,omitempty"`
+	Goal     string `json:"goal,omitempty"`
+	// Note is what the library says about the goal.
+	Note           string   `json:"note,omitempty"`
 	Facts          []string `json:"facts,omitempty"`
 	Counterexample string   `json:"counterexample,omitempty"`
 }

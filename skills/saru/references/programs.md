@@ -145,7 +145,7 @@ fn isFresh(e: Entry) -> bool:
 fn measured(xs: List[int]) -> string:
     began = time.ticks()
     work(xs)
-    return time.formatDuration(time.ticks() - began)
+    return (time.ticks() - began).text()
 ```
 
 - `d // time.millisecond` is how many whole milliseconds `d` has, and `d / time.second` its seconds as a float. A number becomes a length by a product: `n * time.millisecond`.
@@ -154,6 +154,8 @@ fn measured(xs: List[int]) -> string:
 - `time.now()` is a `Time` and may jump when somebody sets the clock. `time.ticks()` measures, so it gives a `Duration`, and the check refuses to compare the two.
 - As a limit, `time.zero` or less has already passed, and `time.longest` never does. `c.setDeadline(time.last)` takes a deadline away.
 - `time.Moment` is what clocks and calendars show at a place: `time.moment(t, 2 * time.hour)`, and `time.timeOf(m)` back.
+- `m.format("%-d. %B %Y, %H:%M")` writes a moment, and `time.parse(text, layout)` gives an `Option` of one. The layouts are those of C and Python, and `saru doc DIR std::time` lists the pieces. `time.rfc3339`, `time.dateTime`, `time.dateOnly` and `time.timeOnly` are the usual ones. A wrong literal is refused by the check. For a layout that comes from outside, ask `if time.isLayout(layout)`.
+- `t.text()` and `d.text()` write a `Time` and a `Duration` as `f"{t}"` does, and `time.parseTime` and `time.parseDuration` read that.
 
 ## Servers
 

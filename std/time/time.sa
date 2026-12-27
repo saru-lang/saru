@@ -361,7 +361,10 @@ impl offsetText(offset: int) -> bytes:
     appendPadded(mut out, size % 60, 2)
     return out
 
-pub impl formatRfc3339(m: Moment) -> string:
+# What each line of a log begins with, so it does not go through the layout.
+fn rfcString(m: Moment) -> string:
+    require isMoment(m)
+    ensure result == string.ofValid(formatFrom(m, rfc3339, 0))
     mut total = 19
     if m.nanos != 0:
         total += 10
@@ -383,11 +386,14 @@ pub impl formatRfc3339(m: Moment) -> string:
     out.push(':')
     appendPadded(mut out, m.second, 2)
     appendFraction(mut out, m.nanos)
+    proof:
+        wholeMinutes(m.offset)
     zone = offsetText(m.offset // minute)
     out.append(zone)
     proof:
         momentIsText(m)
-        assert out == rfc3339(m)
+        assert out == rfcText(m)
+        rfcIsLayout(m)
     return string.ofValid(out)
 
 fn appendFraction(mut out: bytes, nanos: int):
@@ -408,46 +414,12 @@ impl fraction(nanos: int) -> bytes:
     appendFraction(mut out, nanos)
     return out
 
-pub impl formatTime(t: Time) -> string:
-    m = moment(t, zero)
-    return formatRfc3339(m)
-
 pub impl parseTime(s: bytes) -> Option[Time]:
-    m = try parseRfc3339(s)
+    m = try rfcMoment(s)
     return Some(timeOf(m))
 
 proof timeComesBack(t: Time):
-    parseReadsFormat(moment(t, zero))
-
-pub impl nameOf(names: bytes, k: int) -> view bytes:
-    return names[3 * k:3 * k + 3]
-
-pub impl formatHttp(t: Time) -> string:
-    m = moment(t, zero)
-    mut out: bytes = []
-    out.reserve(29)
-    w = weekday(dayNumber(m.date))
-    assert w == (dayNumber(m.date) + 4) % 7
-    dayName = nameOf("SunMonTueWedThuFriSat", w)
-    out.append(dayName)
-    out.append(", ")
-    appendPadded(mut out, m.date.day, 2)
-    out.push(' ')
-    monthName = nameOf("JanFebMarAprMayJunJulAugSepOctNovDec", m.date.month - 1)
-    out.append(monthName)
-    out.push(' ')
-    appendPadded(mut out, m.date.year, 4)
-    out.push(' ')
-    appendPadded(mut out, m.hour, 2)
-    out.push(':')
-    appendPadded(mut out, m.minute, 2)
-    out.push(':')
-    appendPadded(mut out, m.second, 2)
-    out.append(" GMT")
-    proof:
-        httpIsPlain(t)
-        assert out == httpText(t)
-    return string.ofValid(out)
+    rfcComesBack(moment(t, zero))
 
 impl isDigits(s: bytes) -> bool:
     for i, c in s:
@@ -517,7 +489,7 @@ lemma isDigitsSix(a: bytes, b: bytes, c: bytes, d: bytes, e: bytes, f: bytes):
     isDigitsJoin(a + b + c + d, e)
     isDigitsJoin(a + b + c + d + e, f)
 
-pub impl parseRfc3339(s: bytes) -> Option[Moment]:
+impl rfcMoment(s: bytes) -> Option[Moment]:
     if len(s) < 20:
         return None
     y4 = s[:4]
@@ -542,21 +514,9 @@ pub impl parseRfc3339(s: bytes) -> Option[Moment]:
         return None
     mut nanos = 0
     if s[19] == '.':
-        part = s[20:end]
         proof:
             digitsAhead(s, 20)
-            isDigitsJoin(part, "000000000")
-        if len(part) >= 9:
-            nine = part[:9]
-            nanos = strconv.number(nine)
-            assert nine == (part + "000000000")[:9]
-        else:
-            mut filled: bytes = []
-            filled.reserve(18)
-            filled.append(part)
-            filled.append("000000000")
-            assert filled == part + "000000000"
-            nanos = strconv.number(filled[:9])
+        nanos = nanosOf(s[20:end])
     year = strconv.number(y4)
     month = strconv.number(mo2)
     day = strconv.number(d2)
@@ -568,6 +528,19 @@ pub impl parseRfc3339(s: bytes) -> Option[Moment]:
     if not isMoment(m):
         return None
     return Some(m)
+
+impl nanosOf(digits: bytes) -> int:
+    if len(digits) >= 9:
+        assert digits[:9] == (digits + "000000000")[:9]
+        return strconv.number(digits[:9])
+    mut filled: bytes = []
+    filled.reserve(18)
+    filled.append(digits)
+    filled.append("000000000")
+    proof:
+        isDigitsJoin(digits, "000000000")
+        assert filled == digits + "000000000"
+    return strconv.number(filled[:9])
 
 lemma digitsAhead(s: bytes, i: int):
     require 0 <= i <= len(s)
@@ -672,15 +645,36 @@ lemma offsetTextNotDigit(offset: int):
     pass
 
 proof parseReadsFormat(m: Moment):
+    rfcIsLayout(m)
+    rfcComesBack(m)
+    text = m.format(rfc3339).bytes
+    # What is promised of parse is known for what memory can hold.
     momentIsText(m)
-    s = rfc3339(m)
-    assert formatRfc3339(m).bytes == s
+    plainStays(m, rfc3339)
+    formatLength(m)
+    wholeMinutes(m.offset)
+    offsetTextLen(m.offset // minute)
+    paddedLen(m.nanos // 1000000, 3)
+    paddedLen(m.nanos // 1000, 6)
+    paddedLen(m.nanos, 9)
+    assert text == rfcText(m) and len(text) <= 35 and all(0 <= c < 256 for c in text)
+    assert parse(text, rfc3339) == rfcMoment(text)
+
+lemma rfcComesBack(m: Moment):
+    require isMoment(m)
+    ensure rfcMoment(m.format(rfc3339)) == Some(m)
+    momentIsText(m)
+    rfcIsLayout(m)
+    s = rfcText(m)
+    assert m.format(rfc3339).bytes == s
     formatDigitsOk(m)
     fractionOk(m)
     formatFields(m)
     wholeMinutes(m.offset)
     assert (digitsEnd(s, 20) if s[19] == '.' else 19) == rfcEnd(s)
-    assert Moment(Date(strconv.number(s[:4]), strconv.number(s[5:7]), strconv.number(s[8:10])), strconv.number(s[11:13]), strconv.number(s[14:16]), strconv.number(s[17:19]), strconv.number((s[20:rfcEnd(s)] + "000000000")[:9]), offsetOf(s[rfcEnd(s):]).value * minute) == m
+    assert nanosOf(s[20:rfcEnd(s)]) == m.nanos
+    assert Moment(Date(strconv.number(s[:4]), strconv.number(s[5:7]), strconv.number(s[8:10])), strconv.number(s[11:13]), strconv.number(s[14:16]), strconv.number(s[17:19]), nanosOf(s[20:rfcEnd(s)]), offsetOf(s[rfcEnd(s):]).value * minute) == m
+    assert rfcMoment(s) == Some(m)
 
 lemma wholeMinutes(d: Duration):
     require isOffset(d)
@@ -740,8 +734,8 @@ lemma digitsRun(s: bytes, i: int, j: int):
 
 lemma formatLength(m: Moment):
     require isMoment(m)
-    ensure len(rfc3339(m)) == 19 + len(fraction(m.nanos)) + len(offsetText(m.offset // minute))
-    ensure len(rfc3339(m)) >= 20
+    ensure len(rfcText(m)) == 19 + len(fraction(m.nanos)) + len(offsetText(m.offset // minute))
+    ensure len(rfcText(m)) >= 20
     paddedLen(m.date.year, 4)
     paddedLen(m.date.month, 2)
     paddedLen(m.date.day, 2)
@@ -762,20 +756,20 @@ lemma sliceMid(s: bytes, pre: bytes, part: bytes, post: bytes):
 
 lemma formatHead(m: Moment):
     require isMoment(m)
-    ensure rfc3339(m)[:4] == padded(m.date.year, 4)
-    ensure rfc3339(m)[4] == '-'
+    ensure rfcText(m)[:4] == padded(m.date.year, 4)
+    ensure rfcText(m)[4] == '-'
     pass
 
 lemma formatMiddle(m: Moment):
     require isMoment(m)
-    ensure rfc3339(m)[5:7] == padded(m.date.month, 2)
-    ensure rfc3339(m)[7] == '-'
-    ensure rfc3339(m)[8:10] == padded(m.date.day, 2)
-    ensure rfc3339(m)[10] == 'T'
-    ensure rfc3339(m)[11:13] == padded(m.hour, 2)
-    ensure rfc3339(m)[13] == ':'
-    ensure rfc3339(m)[14:16] == padded(m.minute, 2)
-    ensure rfc3339(m)[16] == ':'
+    ensure rfcText(m)[5:7] == padded(m.date.month, 2)
+    ensure rfcText(m)[7] == '-'
+    ensure rfcText(m)[8:10] == padded(m.date.day, 2)
+    ensure rfcText(m)[10] == 'T'
+    ensure rfcText(m)[11:13] == padded(m.hour, 2)
+    ensure rfcText(m)[13] == ':'
+    ensure rfcText(m)[14:16] == padded(m.minute, 2)
+    ensure rfcText(m)[16] == ':'
     assert isDate(m.date)
     assert 0 <= m.date.year and 0 <= m.date.month and 0 <= m.date.day
     assert 0 <= m.hour and 0 <= m.minute and 0 <= m.second
@@ -793,7 +787,7 @@ lemma formatMiddle(m: Moment):
     S = padded(m.second, 2)
     part = fraction(m.nanos)
     Z = offsetText(m.offset // minute)
-    s = rfc3339(m)
+    s = rfcText(m)
     rM = D + "T" + H + ":" + MI + ":" + S + part + Z
     preM = Y + "-"
     assert s == preM + M + "-" + rM
@@ -825,8 +819,8 @@ lemma formatMiddle(m: Moment):
 
 lemma formatSecond(m: Moment):
     require isMoment(m)
-    ensure rfc3339(m)[17:19] == padded(m.second, 2)
-    ensure rfc3339(m)[19:] == fraction(m.nanos) + offsetText(m.offset // minute)
+    ensure rfcText(m)[17:19] == padded(m.second, 2)
+    ensure rfcText(m)[19:] == fraction(m.nanos) + offsetText(m.offset // minute)
     Y = padded(m.date.year, 4)
     M = padded(m.date.month, 2)
     D = padded(m.date.day, 2)
@@ -837,7 +831,7 @@ lemma formatSecond(m: Moment):
     Z = offsetText(m.offset // minute)
     rest = part + Z
     pre = Y + "-" + M + "-" + D + "T" + H + ":" + MI + ":"
-    s = rfc3339(m)
+    s = rfcText(m)
     assert s == pre + S + rest
 
 lemma headSuffix(s: bytes, i: int):
@@ -847,9 +841,9 @@ lemma headSuffix(s: bytes, i: int):
 
 lemma formatDigitsOk(m: Moment):
     require isMoment(m)
-    ensure len(rfc3339(m)) >= 20
-    ensure isDigits(rfc3339(m)[:4] + rfc3339(m)[5:7] + rfc3339(m)[8:10] + rfc3339(m)[11:13] + rfc3339(m)[14:16] + rfc3339(m)[17:19])
-    ensure [rfc3339(m)[4], rfc3339(m)[7], rfc3339(m)[10], rfc3339(m)[13], rfc3339(m)[16]] == "--T::"
+    ensure len(rfcText(m)) >= 20
+    ensure isDigits(rfcText(m)[:4] + rfcText(m)[5:7] + rfcText(m)[8:10] + rfcText(m)[11:13] + rfcText(m)[14:16] + rfcText(m)[17:19])
+    ensure [rfcText(m)[4], rfcText(m)[7], rfcText(m)[10], rfcText(m)[13], rfcText(m)[16]] == "--T::"
     formatLength(m)
     formatHead(m)
     formatMiddle(m)
@@ -870,15 +864,15 @@ lemma formatDigitsOk(m: Moment):
 
 lemma fractionOk(m: Moment):
     require isMoment(m)
-    ensure rfcEnd(rfc3339(m)) == 19 + len(fraction(m.nanos))
-    ensure rfcEnd(rfc3339(m)) != 20
-    ensure strconv.number((rfc3339(m)[20:rfcEnd(rfc3339(m))] + "000000000")[:9]) == m.nanos
+    ensure rfcEnd(rfcText(m)) == 19 + len(fraction(m.nanos))
+    ensure rfcEnd(rfcText(m)) != 20
+    ensure strconv.number((rfcText(m)[20:rfcEnd(rfcText(m))] + "000000000")[:9]) == m.nanos
     formatLength(m)
     formatSecond(m)
     wholeMinutes(m.offset)
     offsetTextNotDigit(m.offset // minute)
     offsetTextLen(m.offset // minute)
-    s = rfc3339(m)
+    s = rfcText(m)
     zone = offsetText(m.offset // minute)
     headSuffix(s, 19)
     if m.nanos == 0:
@@ -898,11 +892,11 @@ lemma fractionOk(m: Moment):
 
 lemma formatFields(m: Moment):
     require isMoment(m)
-    ensure Date(strconv.number(rfc3339(m)[:4]), strconv.number(rfc3339(m)[5:7]), strconv.number(rfc3339(m)[8:10])) == m.date
-    ensure strconv.number(rfc3339(m)[11:13]) == m.hour
-    ensure strconv.number(rfc3339(m)[14:16]) == m.minute
-    ensure strconv.number(rfc3339(m)[17:19]) == m.second
-    ensure offsetOf(rfc3339(m)[rfcEnd(rfc3339(m)):]) == Some(m.offset // minute)
+    ensure Date(strconv.number(rfcText(m)[:4]), strconv.number(rfcText(m)[5:7]), strconv.number(rfcText(m)[8:10])) == m.date
+    ensure strconv.number(rfcText(m)[11:13]) == m.hour
+    ensure strconv.number(rfcText(m)[14:16]) == m.minute
+    ensure strconv.number(rfcText(m)[17:19]) == m.second
+    ensure offsetOf(rfcText(m)[rfcEnd(rfcText(m)):]) == Some(m.offset // minute)
     assert 1 <= m.date.day and m.date.day <= 31
     formatHead(m)
     formatMiddle(m)
@@ -916,7 +910,7 @@ lemma formatFields(m: Moment):
     paddedNumber(m.second, 2)
     wholeMinutes(m.offset)
     offsetTextRoundtrip(m.offset // minute)
-    s = rfc3339(m)
+    s = rfcText(m)
     formatLength(m)
     zone = offsetText(m.offset // minute)
     assert s[19:] == fraction(m.nanos) + zone
@@ -942,41 +936,11 @@ lemma digitsEndStep(s: bytes, i: int):
     ensure digitsEnd(s, i) == digitsEnd(s, i + 1)
     pass
 
-proof httpDateIsPlain(t: Time):
-    httpIsPlain(t)
-
-lemma httpIsPlain(t: Time):
-    require isTime(t)
-    ensure isPlain(httpText(t)) and string.isText(httpText(t))
-    m = moment(t, zero)
-    paddedIsPlain(m.date.day, 2)
-    paddedIsPlain(m.date.year, 4)
-    paddedIsPlain(m.hour, 2)
-    paddedIsPlain(m.minute, 2)
-    paddedIsPlain(m.second, 2)
-    day = nameOf("SunMonTueWedThuFriSat", (dayNumber(m.date) + 4) % 7) + ", " + padded(m.date.day, 2) + " "
-    assert isPlain(day)
-    month = nameOf("JanFebMarAprMayJunJulAugSepOctNovDec", m.date.month - 1) + " " + padded(m.date.year, 4) + " "
-    assert isPlain(month)
-    clock = padded(m.hour, 2) + ":" + padded(m.minute, 2) + ":" + padded(m.second, 2) + " GMT"
-    assert isPlain(clock)
-    text = httpText(t)
-    assert text == day + month + clock
-    plainJoins(day, month)
-    plainJoins(day + month, clock)
-    assert isPlain(text)
-    string.asciiIsText(text)
-
-lemma plainJoins(a: bytes, b: bytes):
-    require isPlain(a) and isPlain(b)
-    ensure isPlain(a + b)
-    pass
-
 fn isPlain(s: bytes) -> bool:
     return all(' ' <= c <= '~' for c in s)
 
 lemma paddedIsPlain(n: int, width: int):
     require 0 <= n and 0 <= width
-    ensure all('0' <= c <= '9' for c in padded(n, width))
+    ensure all('0' <= c <= '9' for c in padded(n, width)) and isPlain(padded(n, width))
     decreases width
     pass
