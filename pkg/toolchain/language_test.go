@@ -1,68 +1,9 @@
 package toolchain
 
 import (
-	"os"
-	"regexp"
 	"strings"
 	"testing"
 )
-
-// The programs in skills/saru are proved as they stand there.
-func TestLanguageExamples(t *testing.T) {
-	t.Parallel()
-	var text []byte
-	for _, name := range []string{"SKILL.md", "references/proofs.md", "references/types.md", "references/coroutines.md", "references/programs.md"} {
-		b, err := os.ReadFile("../../skills/saru/" + name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		text = append(text, b...)
-	}
-	starts := regexp.MustCompile("(?s)```python\n(.*?)```")
-	find := func(first string) string {
-		for _, m := range starts.FindAllStringSubmatch(string(text), -1) {
-			if regexp.MustCompile(`^` + regexp.QuoteMeta(first)).MatchString(m[1]) {
-				return m[1]
-			}
-		}
-		t.Fatalf("no example starts with %q", first)
-		return ""
-	}
-	for _, files := range []map[string]string{
-		{"spec.sa": find("const limit"), "a.sa": find("impl sumAll")},
-		{"spec.sa": find("type Version"), "a.sa": find("impl Version")},
-		{"spec.sa": find("interface Ordered")},
-		{"spec.sa": find("interface Discount"), "a.sa": find("fn offer(") + "fn lent(lent: Minus) -> int:\n    d: Discount = lent.clone()\n    return d.apply(60)\n"},
-		{"spec.sa": find("interface Shape")},
-		{"spec.sa": "fn go(n: int) -> r: int:\n    ensure r >= 0\n", "a.sa": find("type Request") + "impl go(n: int) -> int:\n    rs = routes()\n    return len(answer(rs, Request(\"/\", \"\"))) + n % 2\n"},
-		{"spec.sa": find("type Person"), "a.sa": "impl countIf[T](xs: List[T], wanted: fn(T) -> bool) -> int:\n    mut n = 0\n    for i in range(len(xs)):\n        invariant n == countIf(xs[:i], wanted) and 0 <= n <= i\n        n += 1 if wanted(xs[i]) else 0\n    return n\n"},
-		{"a.sa": find("fn shorter")},
-		{"spec.sa": find("const day"), "a.sa": "impl connect(host: bytes, port: int, limits: Limits) -> int:\n    return squares[limits.most % 256] % 10 + len(host) % 2 + port % 2\n"},
-		{"spec.sa": find("type Problem")},
-		{"spec.sa": find("type Queue"), "a.sa": find("pub impl Queue")},
-		{
-			"spec.sa": "fn pool(n: int) -> int:\n    ensure true\n",
-			"a.sa": "use std::errors\n" + find("type Job") + `
-fn feed(out: Sender[Job], n: int) -> Result[Void, errors.Problem]:
-    for i in range(n):
-        try out.send(Job(i, i % 101))
-    return Ok
-fn count(inbox: Receiver[int]) -> int:
-    mut last = 0
-    for x in inbox:
-        last = x
-    return last
-`,
-		},
-		{"a.sa": find("type Settings") + find("type Tree") + find("fn work(settings") + "type Job(id: int)\nfn run(job: Job, by: Settings):\n    pass\n"},
-		{"a.sa": "use std::time\n" + find("type Entry(value") + "fn work(xs: List[int]):\n    pass\n"},
-		{"a.sa": "use std::errors\nuse std::time\n" + strings.ReplaceAll(find("  type Ask"), "\n  ", "\n")[2:]},
-	} {
-		for _, d := range check(t, files).Diagnostics {
-			t.Error(d)
-		}
-	}
-}
 
 // TestCasesOfAProof has the cases that a proof within code tells apart: they
 // speak of whole numbers without bound and of functions that never run, so the

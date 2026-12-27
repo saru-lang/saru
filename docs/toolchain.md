@@ -5,7 +5,9 @@
 | Command | What it does |
 | --- | --- |
 | `saru check DIR` | Proves a package |
-| `saru doc DIR [MODULE]` | Lists what others can use of it, or of a module such as `std::uuid` |
+| `saru doc guide [PAGE]` | Prints the guide to the language, which is for agents |
+| `saru doc std` | Lists the modules of the standard library, and `saru doc std::uuid` shows one |
+| `saru doc DIR [MODULE]` | Lists what others can use of a package, or of a module that it uses |
 | `saru fmt DIR` | Gives its files the one order and layout that all Saru code has |
 | `saru run DIR [ARGUMENTS]` | Proves a program, then runs it |
 | `saru build -o FILE DIR` | Proves it, then writes an executable |

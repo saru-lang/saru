@@ -38,7 +38,7 @@ Programs run on macOS with ARM64, and on Linux with ARM64 and x86-64. Windows, p
 
 ## The standard library
 
-It covers what Go's does, as [std/README.md](std/README.md) shows package by package. `bench/library` measures each module against Go's, and every one is to be faster. Signing with P-521 still checks its signature with `verify`, until a certificate shows that the order of the curve is prime.
+It covers what Go's does, as [std/go.txt](std/go.txt) shows function by function. `bench/library` measures each module against Go's, and every one is to be faster. Signing with P-521 still checks its signature with `verify`, until a certificate shows that the order of the curve is prime.
 
 ## The toolchain
 

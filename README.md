@@ -66,13 +66,14 @@ The [releases](https://github.com/saru-lang/saru/releases) have it as a download
 ```text
 Write a program in Saru that <what it should do>.
 
-Learn the language first, from skills/saru/SKILL.md in github.com/saru-lang/saru,
-at the tag of the version that `saru version` prints. It looks like Python and is not.
+Learn the language first: run `saru doc guide` and read it. It looks like Python and is not.
 
 Begin with spec.sa and show it to me. Write the code when I have approved it, and
 do not change spec.sa after that without asking me. You are done when `saru check`
 says "0 failed".
 ```
+
+An agent that writes Saru often can have [the skill](skills/saru/SKILL.md), a few lines that lead it to that guide. The guide is part of `saru`, so the skill stays right when you update.
 
 While it works, read [how to read a `spec.sa`](docs/reading.md). It is the only part of the language you need, and there is no tutorial for the rest on purpose.
 
@@ -80,8 +81,8 @@ Programs run on macOS on ARM64, and on Linux on ARM64 and x86-64 (x86-64-v3, whi
 
 ## If you are an agent
 
-- Read [skills/saru/SKILL.md](skills/saru/SKILL.md) before you write a line, at the version of `saru` that you have. What you know of Python will mislead you.
-- `saru doc std::net::http` shows what a module of the library offers, and `saru doc bytes` what a type of the language can do, as it is in your version. [std/README.md](std/README.md) lists the modules.
+- Run `saru doc guide` and read it before you write a line. What you know of Python will mislead you.
+- `saru doc std` lists the modules of the library, `saru doc std::net::http` shows what one offers, and `saru doc bytes` what a type of the language can do. All of it is that of your version.
 - `spec.sa` belongs to the person. If a promise is wrong or cannot be kept, say so, and leave it as it is.
 - To work on Saru itself, begin with [AGENTS.md](AGENTS.md).
 
@@ -112,8 +113,9 @@ A proof shows that the code does what `spec.sa` says. It cannot tell whether `sp
 
 | For agents | |
 | --- | --- |
-| [The skill](skills/saru/SKILL.md) | The language, with [its grammar](skills/saru/references/grammar.md) |
-| [The standard library](std/README.md) | Each module, beside its counterpart in Go |
+| [The guide](guide/guide.md) | The language, as `saru doc guide` prints it, with [its grammar](guide/grammar.md) |
+| [The skill](skills/saru/SKILL.md) | What to install for an agent, which leads to the guide |
+| [The standard library](std/README.md) | Its rules, and [what each module is for](std/modules.txt) |
 
 | For contributors | |
 | --- | --- |

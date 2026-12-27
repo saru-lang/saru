@@ -25,6 +25,8 @@ export interface Module {
   name: string;
   /** The type of the language whose methods these are. They need no use line. */
   type?: string;
+  /** What it is for, in one line. */
+  purpose: string;
   doc: string;
   file: string;
   items: Item[];
@@ -60,7 +62,7 @@ export const modules: Module[] = Object.values(
     const [whole, ...rest] = same!.sort((a, b) => a.file.length - b.file.length);
     return {
       ...whole!,
-      doc: [whole!, ...rest].map((m) => m.doc).join('\n\n'),
+      doc: [whole!, ...rest].map((m) => m.doc).filter(Boolean).join('\n\n'),
       items: [whole!, ...rest].flatMap((m) => m.items.map((i) => ({ ...i, file: m.file }))),
     };
   })
