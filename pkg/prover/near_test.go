@@ -42,7 +42,7 @@ func TestFactsNearTheGoalComeFirst(t *testing.T) {
 		"wherever the fact is": sq(append(among(24), joined...), Or(member(x, xs), member(x, ys))),
 	} {
 		t.Run(name, func(t *testing.T) {
-			p := Quick(env, c)
+			p := Prove(env, c)
 			if p == nil {
 				t.Fatal("not proved")
 			}
@@ -51,7 +51,7 @@ func TestFactsNearTheGoalComeFirst(t *testing.T) {
 			}
 		})
 	}
-	if Quick(env, sq(append(among(24), joined...), member(x, xs))) != nil {
+	if Prove(env, sq(append(among(24), joined...), member(x, xs))) != nil {
 		t.Error("an element of either list is said to be one of the first")
 	}
 }
@@ -59,7 +59,7 @@ func TestFactsNearTheGoalComeFirst(t *testing.T) {
 func TestNearestLeavesOutWhatTellsNothing(t *testing.T) {
 	a, b, c, d := Var("a", Int), Var("b", Int), Var("c", Int), Var("d", Int)
 	facts := []*Term{Le(d, d), Eq(a, a), Le(c, d), Le(b, c), Le(a, b), Le(a, b), Not(Le(a, c))}
-	if got, want := fmt.Sprint(nearest(facts, 4)), "[6 3 5 2]"; got != want && got != "[6 5 3 2]" {
+	if got, want := fmt.Sprint(nearest(facts, nil, 4)), "[6 3 5 2]"; got != want && got != "[6 5 3 2]" {
 		t.Errorf("the nearest are %s, want %s in some order of the middle two", got, want)
 	}
 }
@@ -72,14 +72,14 @@ func TestListsMadeOfTheirOwnPartsEnd(t *testing.T) {
 	first, rest := At(xs, Num(0)), Slice(xs, Num(1), Len(xs))
 	again := []*Term{Lt(Num(0), Len(xs)), Eq(xs, Concat(Push(Empty(list), first), rest))}
 	c := sq(append(again, Not(Eq(x, first)), member(x, xs)), member(x, rest))
-	p := Quick(env, c)
+	p := Prove(env, c)
 	if p == nil {
 		t.Fatal("what is in a list and is not its first element is not found in the rest")
 	}
 	if err := Check(env, c, p); err != nil {
 		t.Fatal(err)
 	}
-	if p, more := attempt(env, sq(again, Eq(first, x)), newNotes(), try{usual, 2, effortLimit, 0}); p != nil || more {
+	if p, more, _, _ := attempt(env, sq(again, Eq(first, x)), newNotes(), try{usual, 2, 250000, 0, true}); p != nil || more {
 		t.Error("the search for a proof of what is not true does not end")
 	}
 }
@@ -116,14 +116,14 @@ func TestListsArePutTogetherFromKnownParts(t *testing.T) {
 		return sq(facts, App("clear", Bool, all))
 	}
 	good := table(40, false)
-	p := Steady(env, good)
+	p := Prove(env, good)
 	if p == nil {
 		t.Fatal("forty routes are not shown to be clear")
 	}
 	if err := Check(env, good, p); err != nil {
 		t.Fatal(err)
 	}
-	if Steady(env, table(40, true)) != nil {
+	if Prove(env, table(40, true)) != nil {
 		t.Error("two routes for one path are said to be clear")
 	}
 }
@@ -137,7 +137,7 @@ func TestTruthsAsArguments(t *testing.T) {
 	}}
 	c := sq([]*Term{Eq(x, Num(2))}, Eq(App("either", Int, App("small", Bool, x), Num(7)), Num(7)))
 	for _, m := range []mode{folded, usual, thorough} {
-		p, _ := attempt(env, c, newNotes(), try{m, 2, 25000, 0})
+		p, _, _, _ := attempt(env, c, newNotes(), try{m, 2, 25000, 0, false})
 		if p == nil && m != folded {
 			t.Errorf("mode %d does not work out the call", m)
 		} else if p != nil {

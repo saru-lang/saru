@@ -355,7 +355,7 @@ largest.sa:6:5: unproved: cannot prove that a check of spec largest (spec.sa:3:2
 
 | | |
 | --- | --- |
-| `saru check DIR` | proves the package. `--quick` gives up early on hard claims |
+| `saru check DIR` | proves the package. `--only FUNCTION` proves one function |
 | `saru fmt DIR` | gives order and layout. `--check` changes nothing and fails if something is out of place |
 | `saru doc std` | lists the modules of the library, each with what it is for |
 | `saru doc std::fs`, `saru doc string` | what a module, or a type of the language, offers. Look before you use one: names of Python or Go are often others here |

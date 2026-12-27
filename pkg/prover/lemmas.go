@@ -135,6 +135,39 @@ func (s *search) guess() (added bool, r *result) {
 	return added, r
 }
 
+// sameProducts finds that two products are equal that differ in one factor, if the
+// bounds of the two factors leave them no other value than the same. So it is after a
+// loop that ends with i == n, whose invariant speaks of i * x. It is for a branch that
+// has nothing else left to do.
+func (s *search) sameProducts() (added bool, end *result) {
+	keys := sortedKeys(s.nonlinear)
+	for i, k := range keys {
+		p := s.nonlinear[k]
+		fs := p.t.Factors()
+		for _, l := range keys[i+1:] {
+			q := s.nonlinear[l]
+			gs := q.t.Factors()
+			if s.looks++; len(fs) != 2 || len(gs) != 2 || s.eq.find(p.t) == s.eq.find(q.t) {
+				continue
+			}
+			for a := range fs {
+				for b := range gs {
+					x, y, rest := fs[a], gs[b], fs[1-a]
+					if rest.Key() != gs[1-b].Key() || !s.numbersAgree(x, y) || !s.once(fmt.Sprintf("same:%d:%d", k, l)) {
+						continue
+					}
+					added = true
+					step := &kernel.Step{Rule: kernel.Congruence, Hyps: []int{-1, -1}, Terms: []*kernel.Term{kernel.Mul(x, rest), kernel.Mul(y, rest)}}
+					if r := s.take(step, max(p.gen, q.gen)); r != nil {
+						return true, r
+					}
+				}
+			}
+		}
+	}
+	return added, nil
+}
+
 const factsPerFactor = 6
 
 // expandParts and expandDegree bound the sum that expand writes: the number of
@@ -270,10 +303,9 @@ func (s *search) expand(p known, try maker) *result {
 	return nil
 }
 
-// The kinds under which first knows what was computed, which calls were compared
+// The kinds under which first knows which calls were compared
 // round by round, and what expand did, which also takes the numbers below its own.
 const (
-	valued   = -2
 	agreed   = -3
 	expanded = -4
 )
@@ -521,11 +553,16 @@ func (s *search) sameNumbers(a, b *kernel.Term) bool {
 		if x.Sort != kernel.Int || s.eq.find(x) == s.eq.find(y) {
 			continue
 		}
-		if e := s.bound(kernel.Eq(x, y)); e == nil || !s.arith.holds(e) || !s.refuted(kernel.Lt(x, y)) || !s.refuted(kernel.Lt(y, x)) {
+		if !s.numbersAgree(x, y) {
 			return false
 		}
 	}
 	return true
+}
+
+func (s *search) numbersAgree(x, y *kernel.Term) bool {
+	e := s.bound(kernel.Eq(x, y))
+	return e != nil && s.arith.holds(e) && s.refuted(kernel.Lt(x, y)) && s.refuted(kernel.Lt(y, x))
 }
 
 func (s *search) candidates(all *kernel.Term, terms []known) []known {

@@ -12,7 +12,8 @@ import (
 // worth writing out.
 const longList = 100
 
-// fewSteps are what the first look at a claim spends on one term.
+// fewSteps are what most ways spend on one term. A table whose value is known has no
+// definition any more, which is what other proofs need of it.
 const fewSteps = 1 << 14
 
 // computed is what became of a term: the fact that says its value, or how many
@@ -27,33 +28,43 @@ type computed struct {
 // effort.
 const stepsPerEffort = 256
 
+// mostForValue is the share of what a search has left that may go into one term.
+const mostForValue = 4
+
 // fact gives what the kernel computes a term without variables to be, or nil.
 func (s *search) fact(t *kernel.Term) *kernel.Term {
 	if len(t.Free()) > 0 {
 		return nil
 	}
-	f := s.value(t)
-	if f == nil && !s.patient {
-		s.held = true // more steps might do
+	return s.value(t)
+}
+
+// value pays for what it asks for, which is at most a part of what is left. It also
+// pays for what another claim has computed, so that a search takes the same course
+// in every run.
+func (s *search) value(t *kernel.Term) *kernel.Term {
+	if f, asked := s.values[t.Key()]; asked {
+		return f
 	}
+	f := s.buy(t)
+	s.values[t.Key()] = f
 	return f
 }
 
-// value pays for what it asks for, but never more than a part of what is left:
-// a claim about a large table is often proved as soon as that is computed. It
-// also pays for what another claim has computed, so that a search takes the
-// same course in every run.
-func (s *search) value(t *kernel.Term) *kernel.Term {
+func (s *search) buy(t *kernel.Term) *kernel.Term {
 	steps := fewSteps
 	if s.patient {
-		steps = kernel.MaxSteps
+		steps = min(max(s.budget/mostForValue, 1)*stepsPerEffort, kernel.MaxSteps)
 	}
 	pay := func(c computed) *kernel.Term {
-		if s.first(valued, t.Key(), 0) {
-			s.budget -= min(min(c.took, steps)/stepsPerEffort, max(s.budget, 0)/4)
+		s.budget -= min(c.took, steps) / stepsPerEffort
+		if c.fact == nil && c.took >= steps {
+			s.held, s.cut = true, s.cut || !s.patient
 		}
 		if c.took > steps {
-			return nil // another try had more patience
+			s.held = true
+			s.cut = s.cut || !s.patient
+			return nil // another try had more to spend
 		}
 		return c.fact
 	}

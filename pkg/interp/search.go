@@ -7,7 +7,6 @@ import (
 	"math/rand"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/saru-lang/saru/pkg/core"
 )
@@ -15,8 +14,9 @@ import (
 const (
 	randomTries = 1500
 	sizes       = 8
-	// patience is how long one function is tried. Some take long to run.
-	patience = 5 * time.Second
+	// patience is how many steps all tries of a function may take. Some take long to
+	// run, and nobody waits longer than a fraction of a second for them.
+	patience = 3000000
 	// Endless ends a complaint that may be wrong: the input may just need many steps.
 	Endless = "does not finish within the step budget"
 )
@@ -36,11 +36,11 @@ func Counterexample(prog *core.Program, f *core.Fn) (found string, tried int) {
 	if slices.ContainsFunc(f.Params, func(p core.Param) bool { return g.ends(p.Type) == endless }) {
 		return "", 0
 	}
-	start := time.Now()
-	for i := 0; i < randomTries && time.Since(start) < patience; i++ {
+	p := &purse{left: patience}
+	for i := 0; i < randomTries && p.left > 0; i++ {
 		wild := i > randomTries/2
 		args := g.Args(f, i*sizes/randomTries, wild)
-		admitted, why := trial(prog, f, args)
+		admitted, why := trial(p, prog, f, args)
 		if why == Endless && (wild || slices.ContainsFunc(args, large)) {
 			why = "" // such an input may just need many steps
 		}
@@ -78,32 +78,32 @@ func Law(s *core.Spec) *core.Fn {
 
 // trial runs f once and says what is wrong with the outcome. It says nothing
 // when a contract cannot be judged by running it.
-func trial(prog *core.Program, f *core.Fn, args []*Value) (admitted bool, why string) {
+func trial(left *purse, prog *core.Program, f *core.Fn, args []*Value) (admitted bool, why string) {
 	s := f.Implements
 	for i, p := range f.Params {
-		if !sound(prog, args[i], p.Type) {
+		if !sound(left, prog, args[i], p.Type) {
 			return false, ""
 		}
 	}
 	meant := make([]*Value, len(args))
 	for i, p := range f.Params {
 		var err error
-		if meant[i], err = modelled(prog, args[i], p.Type); err != nil {
+		if meant[i], err = modelled(left, prog, args[i], p.Type); err != nil {
 			return false, ""
 		}
 	}
 	if s != nil {
-		if ok, err := Admits(prog, s, meant); err != nil || !ok {
+		if ok, err := admits(left, prog, s, meant); err != nil || !ok {
 			return false, ""
 		}
-	} else if failed, err := holds(prog, f.Requires, bind(f.Params, args)); failed != nil || err != nil {
+	} else if failed, err := holds(left, prog, f.Requires, bind(f.Params, args)); failed != nil || err != nil {
 		return false, ""
 	}
 	if s != nil && s.Law {
-		why, _ := Judge(prog, s, meant, &Value{})
+		why, _ := judge(left, prog, s, meant, &Value{})
 		return true, why
 	}
-	out, final, err := run(prog, f, args)
+	out, final, err := run(left, prog, f, args)
 	switch {
 	case errors.As(err, new(unknown)):
 		return true, ""
@@ -113,7 +113,7 @@ func trial(prog *core.Program, f *core.Fn, args []*Value) (admitted bool, why st
 		return true, "fails: " + err.Error()
 	}
 	for i, p := range f.Params {
-		if p.Mode == core.MutRef && !f.Private && !sound(prog, final[i], p.Type) {
+		if p.Mode == core.MutRef && !f.Private && !sound(left, prog, final[i], p.Type) {
 			return true, "breaks what always holds of " + p.Name + ", which becomes " + final[i].String()
 		}
 	}
@@ -131,11 +131,11 @@ func trial(prog *core.Program, f *core.Fn, args []*Value) (admitted bool, why st
 	for i, p := range f.Params {
 		at["old "+p.Name] = args[i]
 	}
-	why, err = complaint(holds(prog, f.Ensures, at))
+	why, err = complaint(holds(left, prog, f.Ensures, at))
 	if why == "" && s != nil {
 		var stands *Value
-		if stands, err = modelled(prog, gives, as); err == nil {
-			why, err = Judge(prog, s, meant, stands)
+		if stands, err = modelled(left, prog, gives, as); err == nil {
+			why, err = judge(left, prog, s, meant, stands)
 		}
 	}
 	if why == "" || err != nil {

@@ -454,7 +454,10 @@ func (w *deriver) table(f form, s *shape, n string) {
 		w.put(code, 1, "mut out': List[%s] = []", M)
 		w.put(code, 1, "for i', k', y' in xs':")
 		w.put(code, 2, "invariant out' == "+members, "xs'[:i']")
+		w.put(code, 2, "assert xs'[i'] == %s.Entry(k', y')", maps)
+		w.put(code, 2, "assert xs'[:i' + 1] == xs'[:i'] + [%s.Entry(k', y')]", maps)
 		w.put(code, 2, "out'.push(%s(k'.clone(), %s))", M, w.writes(inCode, *in, s.elem, "y'"))
+		w.put(code, 2, "assert out' == "+members, "(xs'[:i'] + ["+maps+".Entry(k', y')])")
 		w.put(code, 1, "return %s.fromMembers(out')", F)
 	}
 	if w.a.read != "" {
@@ -879,6 +882,10 @@ func (w *deriver) whole() {
 	if w.a.back != "" {
 		w.put(code, 1, "proof %s(self):", w.a.back)
 		w.put(code, 2, "decreases size(self), 1")
+		if !choice {
+			w.wholeRecord(vs[0], *records[0], sound)
+			return
+		}
 		w.put(code, 2, "v'' = self.%s()", w.a.write)
 		each(code, func(depth, i int, v kept, x func(keptField) string) {
 			w.shown(code, depth+1, i, v, records[i], x)
@@ -1065,6 +1072,47 @@ func (w *deriver) shown(b *strings.Builder, depth, i int, v kept, of *form, x fu
 	}
 }
 
+// wholeRecord writes the proof that a record comes back. It has a lemma for each field,
+// which knows nothing of the others, and one that puts them together. So a record with
+// many fields takes no longer for each.
+func (w *deriver) wholeRecord(v kept, of form, sound string) {
+	b, proof := &w.others[inCode], &w.methods[inCode]
+	p, F := *w.partsOf(of), w.form(of)
+	params, asks := []string{"r': " + F}, []string{"r'.isRecord()"}
+	given := []string{"self." + w.a.write + "()"}
+	var names, parts, own []string
+	for _, f := range v.fields {
+		own = append(own, "self."+f.name)
+	}
+	w.put(proof, 2, "assert self == %s(%s)", v.name, strings.Join(own, ", "))
+	for _, f := range v.fields {
+		parts = append(parts, w.partOf(inSpec, p, f, "self'."+f.name))
+	}
+	for j, f := range v.fields {
+		w.put(b, 0, "lemma back%s'0'%d%s(self': %s):", w.mark, j, w.params, w.self)
+		w.put(b, 1, "require self'.%s()", w.a.held)
+		w.put(b, 1, "ensure at%s'0'%d%s(self'.%s()) == Ok(self'.%s)", w.mark, j, w.args, w.a.write, f.name)
+		w.put(b, 1, "decreases size(self'), 0")
+		w.put(b, 1, "parts': List[Option[%s]] = [%s]", w.form(p), strings.Join(parts, ", "))
+		w.put(b, 1, "assert self'.%s() == %s.fromRecord(names%s'0(), parts')", w.a.write, F, w.mark)
+		w.put(b, 1, "found%s'0'%d%s(parts', self'.%s)", w.mark, j, w.args, f.name)
+		w.put(proof, 2, "back%s'0'%d%s(self)", w.mark, j, w.args)
+		n := fmt.Sprintf("x'%d", j)
+		params, names, given = append(params, n+": "+w.typed(f.shape, inSpec)), append(names, n), append(given, "self."+f.name)
+		asks = append(asks, fmt.Sprintf("at%s'0'%d%s(r') == Ok(%s)", w.mark, j, w.args, n))
+	}
+	if sound != "" {
+		asks = append(asks, sound+"("+strings.Join(names, ", ")+")")
+	}
+	w.put(b, 0, "lemma together%s%s(%s):", w.mark, w.params, strings.Join(params, ", "))
+	for _, a := range asks {
+		w.put(b, 1, "require %s", a)
+	}
+	w.put(b, 1, "ensure %s.%s(r') == Ok(%s(%s))", w.self, w.a.read, v.name, strings.Join(names, ", "))
+	w.put(b, 1, "pass")
+	w.put(proof, 2, "together%s%s(%s)", w.mark, w.args, strings.Join(given, ", "))
+}
+
 // found writes for each field of a variant the proof that it comes back. That
 // knows no more of the others than that they are there, so a record with many
 // fields takes no longer for each.
@@ -1098,6 +1146,10 @@ func (w *deriver) found(i int, v kept, of form) {
 		w.put(b, 1, "v' = %s.fromRecord(%s, parts')", w.form(of), names)
 		w.put(b, 1, "assert v'.part(%s[%d]) == Ok(parts'[%d])", names, j, j)
 		w.put(b, 1, "assert v'.part(%s) == Ok(%s)", inQuotes(f.said), part)
+		if f.shape.kind == maybeShape { // one case by itself is easier than both
+			w.put(b, 1, "if x' is Some:")
+			w.put(b, 2, "assert at%s'%d'%d%s(v') == Ok(x')", w.mark, i, j, w.args)
+		}
 	}
 }
 

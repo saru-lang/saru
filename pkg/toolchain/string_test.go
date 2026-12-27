@@ -216,10 +216,18 @@ func TestRandomStrings(t *testing.T) {
 		return "\"" + b.String() + "\""
 	}
 	var code, want strings.Builder
+	const functions = 4 // each with texts of its own, since a check spends so much on one
 	code.WriteString("impl run(n: int) -> bytes:\n    mut out: bytes = []\n")
-	names := []string{}
-	values := []string{}
+	for i := range functions {
+		fmt.Fprintf(&code, "    texts%d(n, mut out)\n", i)
+	}
+	code.WriteString("    return out\n")
+	var names, values []string
 	for i := range 40 {
+		if i%(40/functions) == 0 {
+			fmt.Fprintf(&code, "\nfn texts%d(n: int, mut out: bytes):\n    require n == 7\n", i*functions/40)
+			names, values = nil, nil
+		}
 		var s []rune
 		for range r.Intn(6) {
 			s = append(s, pool[r.Intn(len(pool))])
@@ -259,6 +267,5 @@ func TestRandomStrings(t *testing.T) {
 		want.WriteString("\n")
 		names, values = append(names, name), append(values, text)
 	}
-	code.WriteString("    return out\n")
 	runsAlike(t, "fn run(n: int) -> bytes:\n    require n == 7\n    ensure true\n", code.String(), want.String())
 }

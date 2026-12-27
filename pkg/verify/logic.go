@@ -9,6 +9,7 @@ import (
 
 	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/kernel"
+	"github.com/saru-lang/saru/pkg/prover"
 )
 
 func sortOf(t *core.Type) kernel.Sort {
@@ -38,6 +39,9 @@ type Obligation struct {
 	// of this function. A lemma has none.
 	from *way
 	nth  int
+	// tooMany says that this stands for all claims of the function, whose facts alone
+	// are more than its search may take.
+	tooMany bool
 }
 
 type state struct {
@@ -62,12 +66,15 @@ func (s *state) fork() *state {
 func (s *state) assume(f ...*kernel.Term) { s.hyps = append(s.hyps, f...) }
 
 type gen struct {
-	prog  *core.Program
-	env   *kernel.Env
-	out   []*Obligation
-	count int
-	bound map[*core.Expr]*kernel.Term
-	fn    *core.Fn
+	prog *core.Program
+	env  *kernel.Env
+	out  []*Obligation
+	// facts counts those of all claims of the function at hand, and most is how many
+	// steps these may take.
+	facts, most int
+	count       int
+	bound       map[*core.Expr]*kernel.Term
+	fn          *core.Fn
 	// ghost says that the statements at hand are steps of a proof.
 	ghost bool
 	name  string
@@ -94,6 +101,17 @@ type gen struct {
 	laws, carried []core.Pos
 }
 
+// apart gives a generator that states claims while others do.
+func (g *gen) apart(env *kernel.Env) *gen {
+	own := *g
+	own.env, own.bound, own.ranges = env, maps.Clone(g.bound), maps.Clone(g.ranges)
+	own.out, own.doubts, own.rounds, own.returns = nil, nil, nil, nil
+	return &own
+}
+
+// tooMany ends a function whose claims know too many facts together.
+type tooMany struct{}
+
 func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {
 	if g.skip {
 		return
@@ -106,6 +124,9 @@ func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {
 			st.assume(part)
 		}
 		return
+	}
+	if g.facts += len(st.hyps); g.facts/prover.FactsPerStep > g.most {
+		panic(tooMany{})
 	}
 	hyps := append(st.hyps[:len(st.hyps):len(st.hyps)], g.narrow(st, goal)...)
 	var whole func(f *kernel.Term)
@@ -176,9 +197,9 @@ func (g *gen) narrow(st *state, goal *kernel.Term) []*kernel.Term {
 			}
 		}
 	}
-	for n, v := range st.env {
+	for _, n := range slices.Sorted(maps.Keys(st.env)) { // two names of one value may give it two types
 		if t := g.fn.Locals[n].Type; t != nil {
-			add(v, t)
+			add(st.env[n], t)
 		}
 	}
 	var out []*kernel.Term

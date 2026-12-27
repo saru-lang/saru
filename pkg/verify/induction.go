@@ -21,9 +21,9 @@ type smallerCase struct {
 
 const (
 	// mostCases is how many smaller cases of a lemma are looked at, and
-	// caseLooks how many claims may be tried to choose among them.
-	mostCases = 24
-	caseLooks = 120
+	// casesLimit how many steps it may take to choose among them.
+	mostCases  = 24
+	casesLimit = 60000
 	// mostWithin is how many definitions deep the search goes for one that calls
 	// itself.
 	mostWithin = 2

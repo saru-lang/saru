@@ -35,10 +35,9 @@ type library struct {
 	std   bool // whether files without a prefix are of the standard library
 	today uint32
 
+	lock sync.Mutex
 	// wanted has the claims at hand by function, or is nil for whatever there is.
-	wanted map[string]map[print]bool
-
-	lock    sync.Mutex
+	wanted  map[string]map[print]bool
 	shelves map[string]*shelf
 
 	saving sync.Mutex
@@ -68,18 +67,29 @@ func openLibrary(dir string, std bool, now time.Time) *library {
 
 // want tells the library which proofs it will be asked for, besides those that
 // it knows of.
-func (l *library) want(todo []*Obligation, prints []print) {
+func (l *library) want(claims []*claim) {
+	l.lock.Lock()
+	defer l.lock.Unlock()
 	if l.wanted == nil {
 		l.wanted = map[string]map[print]bool{}
 	}
-	for i, o := range todo {
-		if l.wanted[o.Fn] == nil {
-			l.wanted[o.Fn] = map[print]bool{}
+	again := map[string]bool{}
+	for _, c := range claims {
+		of := map[print]bool{c.name: true, withHelp(c.name): true}
+		if !again[c.Fn] {
+			// Whoever reads a shelf may be at it with those that were there before.
+			maps.Copy(of, l.wanted[c.Fn])
+			l.wanted[c.Fn], again[c.Fn] = of, true
+		} else {
+			maps.Copy(l.wanted[c.Fn], of)
 		}
-		l.wanted[o.Fn][prints[i]], l.wanted[o.Fn][withHelp(prints[i])] = true, true
 	}
 	// What was read before may lack some of them.
-	for name, s := range l.shelves {
+	for name := range again {
+		s := l.shelves[name]
+		if s == nil {
+			continue
+		}
 		if s.lock.Lock(); s.proofs != nil {
 			now := readShelf(s.file, l.wanted[name])
 			maps.Copy(now, s.proofs)
@@ -159,46 +169,9 @@ func (s *shelf) open() {
 	}
 }
 
-func (l *library) load(o *Obligation, p print) *kernel.Step {
-	s := l.shelf(o)
-	s.lock.Lock()
-	s.open()
-	k := s.proofs[p]
-	if k != nil && k.used != l.today {
-		k.used, s.stale = l.today, true
-	}
-	s.lock.Unlock()
-	if k == nil {
-		return nil
-	}
-	step, err := unpack(k.proof)
-	if err != nil {
-		return nil
-	}
-	return step
-}
-
-func (l *library) store(o *Obligation, p print, step *kernel.Step) error {
-	proof, err := pack(step)
-	if err != nil {
-		return err
-	}
-	return l.keep(o, p, proof)
-}
-
-// rangesHead begins the note that stands in the place of a proof if a claim
-// needs the ranges of the loops of its function. No packed proof begins so.
-const rangesHead = "ranges "
-
-func (l *library) storeRanges(o *Obligation, p print, ranges [][]guess) error {
-	note, err := json.Marshal(ranges)
-	if err != nil {
-		return err
-	}
-	return l.keep(o, p, append([]byte(rangesHead), note...))
-}
-
-func (l *library) loadRanges(o *Obligation, p print) (ranges [][]guess) {
+// find gives what is kept for a claim. The day of its last use is written down once
+// a week, since a file that is written costs more than one that is read.
+func (l *library) find(o *Obligation, p print) []byte {
 	s := l.shelf(o)
 	s.lock.Lock()
 	defer s.lock.Unlock()
@@ -207,14 +180,62 @@ func (l *library) loadRanges(o *Obligation, p print) (ranges [][]guess) {
 	if k == nil {
 		return nil
 	}
-	note, ok := bytes.CutPrefix(k.proof, []byte(rangesHead))
-	if !ok || json.Unmarshal(note, &ranges) != nil {
-		return nil
-	}
-	if k.used != l.today {
+	if k.used+usedEvery <= l.today {
 		k.used, s.stale = l.today, true
 	}
-	return ranges
+	return k.proof
+}
+
+const usedEvery = 7 // days
+
+// load gives a proof, and what the search for it took.
+func (l *library) load(o *Obligation, p print) (proof *kernel.Step, spent int) {
+	kept := l.find(o, p)
+	if len(kept) < 4 {
+		return nil, 0
+	}
+	step, err := unpack(kept[4:])
+	if err != nil {
+		return nil, 0
+	}
+	return step, int(binary.LittleEndian.Uint32(kept))
+}
+
+func (l *library) store(o *Obligation, p print, step *kernel.Step, spent int) error {
+	proof, err := pack(step)
+	if err != nil {
+		return err
+	}
+	return l.keep(o, p, append(binary.LittleEndian.AppendUint32(nil, uint32(spent)), proof...))
+}
+
+// notesHead begins the note that stands in the place of a proof if a claim needs
+// the ranges of the loops of its function. No search takes as many steps as it
+// would say.
+const notesHead = "ranges "
+
+// note says with which ranges of loops a claim was proved, what the search for these
+// took, and what was spent on the claim before.
+type note struct {
+	Ranges        [][]guess
+	Search, Spent int
+}
+
+func (l *library) storeNote(c *claim, n *note) error {
+	text, err := json.Marshal(n)
+	if err != nil {
+		return err
+	}
+	return l.keep(c.Obligation, c.name, append([]byte(notesHead), text...))
+}
+
+func (l *library) loadNote(c *claim) *note {
+	text, ok := bytes.CutPrefix(l.find(c.Obligation, c.name), []byte(notesHead))
+	n := &note{}
+	if !ok || json.Unmarshal(text, n) != nil || n.Spent < 0 || n.Search < 0 {
+		return nil
+	}
+	return n
 }
 
 func (l *library) keep(o *Obligation, p print, proof []byte) error {
@@ -241,12 +262,18 @@ func (l *library) close(o *Obligation) error {
 	if err := s.save(l.today); err != nil {
 		return err
 	}
+	l.release(o)
+	return nil
+}
+
+// release forgets a shelf that was only read.
+func (l *library) release(o *Obligation) {
+	s := l.shelf(o)
 	s.lock.Lock()
 	defer s.lock.Unlock()
 	if !s.stale {
 		s.proofs = nil
 	}
-	return nil
 }
 
 func (l *library) save() error {
@@ -399,6 +426,7 @@ func (p *printer) def(d *kernel.Def) *said {
 
 func (p *printer) of(o *Obligation) print {
 	h := sha256.New()
+	fmt.Fprintln(h, "with steps") // earlier versions kept proofs without them
 	reached := map[string]bool{}
 	var reach func(names []string)
 	reach = func(names []string) {

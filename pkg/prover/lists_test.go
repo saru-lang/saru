@@ -38,10 +38,7 @@ func TestElementsOfPartsAreElements(t *testing.T) {
 		{"in a part of a slice that may not be there", sq([]*Term{Eq(a, Slice(xs, i, Len(xs))), member(x, xs)}, member(x, a)), false},
 	} {
 		t.Run(q.name, func(t *testing.T) {
-			p := Quick(env, q.s)
-			if p == nil {
-				p = Steady(env, q.s)
-			}
+			p := Prove(env, q.s)
 			if (p != nil) != q.want {
 				t.Fatalf("proved = %v, want %v", p != nil, q.want)
 			}
@@ -78,7 +75,7 @@ func TestListsJoinedWithNothing(t *testing.T) {
 		{"a list that is only known to be itself with nothing", sq([]*Term{Eq(a, Concat(Empty(list), a))}, Eq(Concat(a, b), b)), false},
 	} {
 		t.Run(q.name, func(t *testing.T) {
-			p, _ := attempt(env, q.s, newNotes(), try{folded, 1, 500, 0}) // enough to compare the pieces
+			p, _, _, _ := attempt(env, q.s, newNotes(), try{folded, 1, 500, 0, false}) // enough to compare the pieces
 			if (p != nil) != q.want {
 				t.Fatalf("proved = %v, want %v", p != nil, q.want)
 			}
@@ -100,7 +97,7 @@ func TestLookingThroughPartsEnds(t *testing.T) {
 		Lt(Num(0), Len(xs)), Eq(xs, Concat(Push(Empty(list), first), rest)),
 		Eq(ys, Concat(rest, Slice(ys, Len(rest), Len(ys)))), member(x, ys),
 	}, member(x, xs))
-	if p, more := attempt(env, c, newNotes(), try{thorough, 2, effortLimit, 0}); p != nil || more {
+	if p, more, _, _ := attempt(env, c, newNotes(), try{thorough, 2, 250000, 0, true}); p != nil || more {
 		t.Errorf("proved = %v, and more could be tried = %v", p != nil, more)
 	}
 }

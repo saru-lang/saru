@@ -79,6 +79,7 @@ func (g *gen) order() map[core.Pos]int {
 // helpers has the lemmas that claims may use though no step calls them.
 type helpers struct {
 	lock   sync.Mutex
+	gen    *gen // which states them
 	order  map[core.Pos]int
 	stated map[*core.Fn]*helper
 	of     map[*way]*help
@@ -106,7 +107,10 @@ func (h *helpers) at(from *way) *help {
 	if old, ok := h.of[from]; ok {
 		return old
 	}
-	g := *from.g
+	if h.gen == nil {
+		h.gen = from.g.apart(nil)
+	}
+	g := h.gen
 	if g.env = from.env; h.order == nil {
 		h.order = g.order()
 	}

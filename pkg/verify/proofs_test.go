@@ -16,7 +16,7 @@ import (
 
 func put(t *testing.T, l *library, p print) {
 	t.Helper()
-	if err := l.store(claim, p, &kernel.Step{}); err != nil {
+	if err := l.store(some, p, &kernel.Step{}, 7); err != nil {
 		t.Error(err)
 	}
 	if err := l.save(); err != nil {
@@ -24,7 +24,12 @@ func put(t *testing.T, l *library, p print) {
 	}
 }
 
-var claim = &Obligation{Fn: "f"}
+var some = &Obligation{Fn: "f"}
+
+func lost(l *library, p print) bool {
+	proof, spent := l.load(some, p)
+	return proof == nil || spent != 7
+}
 
 // Checks in several worktrees write the same file at once.
 func TestNoCheckLosesTheProofsOfAnother(t *testing.T) {
@@ -34,14 +39,14 @@ func TestNoCheckLosesTheProofsOfAnother(t *testing.T) {
 	for i := range checks {
 		wg.Go(func() {
 			l := openLibrary(dir, false, now)
-			l.load(claim, print{})
+			l.load(some, print{})
 			put(t, l, print{byte(i)})
 		})
 	}
 	wg.Wait()
 	l := openLibrary(dir, false, now)
 	for i := range checks {
-		if l.load(claim, print{byte(i)}) == nil {
+		if lost(l, print{byte(i)}) {
 			t.Errorf("proof %d is lost", i)
 		}
 	}
@@ -54,7 +59,7 @@ func TestUnusedProofsAreForgotten(t *testing.T) {
 	put(t, l, used)
 	put(t, l, unused)
 	l = openLibrary(dir, false, start.Add(cache.Unused/2))
-	if l.load(claim, used) == nil {
+	if lost(l, used) {
 		t.Fatal("a proof is lost")
 	}
 	if err := l.save(); err != nil {
@@ -64,7 +69,7 @@ func TestUnusedProofsAreForgotten(t *testing.T) {
 	put(t, openLibrary(dir, false, after), late)
 	l = openLibrary(dir, false, after)
 	for p, want := range map[print]bool{used: true, unused: false, late: true} {
-		if got := l.load(claim, p) != nil; got != want {
+		if got := !lost(l, p); got != want {
 			t.Errorf("proof %d is there: %v, want %v", p[0], got, want)
 		}
 	}
@@ -74,14 +79,14 @@ func TestDamagedFileCostsOnlyProofs(t *testing.T) {
 	dir, now := t.TempDir(), time.Now()
 	l := openLibrary(dir, false, now)
 	for i := range 50 {
-		if err := l.store(claim, print{byte(i)}, &kernel.Step{}); err != nil {
+		if err := l.store(some, print{byte(i)}, &kernel.Step{}, 7); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := l.save(); err != nil {
 		t.Fatal(err)
 	}
-	file := filepath.Join(dir, l.shelfOf(claim))
+	file := filepath.Join(dir, l.shelfOf(some))
 	whole, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
@@ -92,7 +97,7 @@ func TestDamagedFileCostsOnlyProofs(t *testing.T) {
 				t.Fatal(err)
 			}
 			put(t, openLibrary(dir, false, now), print{99})
-			if openLibrary(dir, false, now).load(claim, print{99}) == nil {
+			if lost(openLibrary(dir, false, now), print{99}) {
 				t.Error("the file stays damaged")
 			}
 		})
@@ -121,25 +126,25 @@ func TestOnlyWhatIsWantedIsRead(t *testing.T) {
 	put(t, l, wanted)
 	put(t, l, other)
 	l = openLibrary(dir, false, now)
-	l.want([]*Obligation{claim, claim}, []print{wanted, late})
-	if l.load(claim, wanted) == nil || l.load(claim, other) != nil {
+	l.want([]*claim{{Obligation: some, name: wanted}, {Obligation: some, name: late}})
+	if lost(l, wanted) || !lost(l, other) {
 		t.Fatal("the library has another proof than the wanted one")
 	}
-	if err := l.store(claim, late, &kernel.Step{}); err != nil {
+	if err := l.store(some, late, &kernel.Step{}, 7); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.close(claim); err != nil {
+	if err := l.close(some); err != nil {
 		t.Fatal(err)
 	}
-	if s := l.shelf(claim); s.proofs != nil {
+	if s := l.shelf(some); s.proofs != nil {
 		t.Errorf("a closed shelf holds %d proofs", len(s.proofs))
 	}
-	if l.load(claim, late) == nil {
+	if lost(l, late) {
 		t.Error("a closed shelf is not read again")
 	}
 	l = openLibrary(dir, false, now)
 	for _, p := range []print{wanted, other, late} {
-		if l.load(claim, p) == nil {
+		if lost(l, p) {
 			t.Errorf("proof %d is lost", p[0])
 		}
 	}
