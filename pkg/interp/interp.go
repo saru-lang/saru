@@ -15,11 +15,19 @@ import (
 
 type fault struct{ msg string }
 
-var (
-	errBudget = errors.New("step budget exhausted")
-	// errPromised stops a run that needs what an interface only promises.
-	errPromised = errors.New("an interface does not say how")
-)
+var errBudget = errors.New("step budget exhausted")
+
+// unknown stops a run that needs what only a program that runs has, or a proof.
+type unknown struct {
+	what string
+	at   core.Pos
+}
+
+func (u unknown) Error() string { return u.what + " at " + u.at.String() }
+
+func unknowable(e *core.Expr, format string, args ...any) {
+	panic(unknown{fmt.Sprintf(format, args...), e.Pos})
+}
 
 // Budget is how many steps a run may take.
 var Budget = 200000
@@ -68,8 +76,10 @@ func guard(err *error) {
 	case nil:
 	case fault:
 		*err = errors.New(r.msg)
+	case unknown:
+		*err = r
 	case error:
-		if r != errBudget && r != errPromised {
+		if r != errBudget {
 			panic(r)
 		}
 		*err = r
@@ -248,7 +258,7 @@ func (m *machine) eval(e *core.Expr, in scope) *Value {
 			body = d.Sense
 		}
 		if body == nil {
-			panic(errPromised)
+			unknowable(e, "no code says what %s gives", core.Plain(d.Name))
 		}
 		if of, ok := strings.CutPrefix(d.Name, m.prog.Bits); ok && operations[of] != 0 {
 			k := operations[of]

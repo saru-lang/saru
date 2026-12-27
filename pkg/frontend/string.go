@@ -208,9 +208,12 @@ func (c *checker) literalText(e *core.Expr, want *core.Type, machine bool) *core
 		k = &constant{mod: c.mods[stringPath], name: fmt.Sprintf("text'%x", sha256.Sum256([]byte(e.Name))), is: is, typed: named(stringType)}
 		c.texts[e.Name] = k
 	}
-	own := want != nil && want.Kind != core.Lent
-	c.gives(e, k, true)
-	if own && e.Kind != core.Method {
+	if want != nil && want.Kind == core.Lent {
+		c.reads(e, k)
+	} else {
+		c.gives(e, k, true)
+	}
+	if want != nil && want.Kind != core.Lent && e.Kind != core.Method {
 		call := *e
 		*e = *node(core.Method, e.Pos, &call)
 		e.Name = "clone"

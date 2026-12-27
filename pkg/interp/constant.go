@@ -27,8 +27,6 @@ func Unfixed(f *core.Fn, err error) string {
 	why := err.Error()
 	if errors.Is(err, errBudget) {
 		why = "that takes too many steps"
-	} else if errors.Is(err, errPromised) {
-		why = "it uses what is known only when the program runs, or what only proofs have"
 	}
 	return fmt.Sprintf("%s cannot be worked out when the program is built: %s", core.ConstantNamed(core.Plain(f.Name)), why)
 }

@@ -2,7 +2,6 @@ package interp
 
 import (
 	"math/big"
-	"slices"
 
 	"github.com/saru-lang/saru/pkg/core"
 )
@@ -11,7 +10,9 @@ func (m *machine) call(f *core.Fn, args []*Value) *Value {
 	defer m.enter()()
 	at := scope{}
 	for i, p := range f.Params {
-		at[p.Name] = args[i]
+		if !p.Ghost {
+			at[p.Name] = args[i]
+		}
 	}
 	r, _ := m.block(f.Body, at)
 	return r
@@ -85,26 +86,29 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 			return m.run(e.Arms[0].Result, at)
 		}
 		if e.Args[0].Type != nil && e.Args[0].Type.IsEnd() && e.Name != "replace" {
-			panic(errPromised) // what comes through a channel is up to other coroutines
+			unknowable(e, "what comes through a channel is up to other coroutines")
 		}
 		if t := e.Args[0].Type; t != nil && t.Kind == core.Latest && e.Name != "replace" {
-			panic(errPromised)
+			unknowable(e, "what a Latest has is up to other coroutines")
 		}
 		return m.builtin(e, at)
 	case core.Channel, core.Publish:
-		panic(errPromised)
+		unknowable(e, "channels and a Latest are there only when the program runs")
 	case core.Start: // when a coroutine runs makes no difference to what it gives
 		return m.run(e.Args[0], at)
 	case core.Call:
 		f := m.prog.Fn(e.Name)
-		if f.Extern || slices.ContainsFunc(f.Params, func(p core.Param) bool { return p.Ghost }) {
-			panic(errPromised)
+		if f.Extern {
+			unknowable(e, "what %s gives is known only when the program runs", core.Plain(f.Name))
 		}
 		if f.Constant {
 			return m.constant(f.Name, func() *Value { return m.call(f, nil) })
 		}
 		args := make([]*Value, len(e.Args))
 		for i, a := range e.Args {
+			if f.Params[i].Ghost {
+				continue // no code reads it
+			}
 			if a.Kind == core.Borrow {
 				args[i] = m.look(a.Args[0], at)
 			} else {
@@ -118,7 +122,7 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 		return m.goesOver(e, at)
 	}
 	if e.Kind == core.Make && m.prog.Partial(e.Type) {
-		panic(errPromised) // what proofs do to its fields is no part of a run
+		unknowable(e, "%s has a field that only proofs know", e.Type.Shown())
 	}
 	args := make([]*Value, len(e.Args))
 	for i, a := range e.Args {

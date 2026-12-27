@@ -128,6 +128,14 @@ func differs(dir, code, target string, without []string, inputs [][]int64) (ran 
 	if f == nil || f.Missing {
 		return 0, nil, "", errors.New("there is no f")
 	}
+	// Making the machine code takes what only proofs know out of the program, and the
+	// interpreter has to do without that by itself, as it does for constants.
+	wants := make([]*interp.Value, len(inputs))
+	for i, xs := range inputs {
+		if v, err := interp.Run(prog, f, []*interp.Value{interp.ListValue(xs...)}); err == nil {
+			wants[i] = v
+		}
+	}
 	made, err := executable(prog, f, native.Options{CheckMemory: true, Target: target, Without: without})
 	if err != nil {
 		return 0, nil, "", err
@@ -136,9 +144,9 @@ func differs(dir, code, target string, without []string, inputs [][]int64) (ran 
 	if err := install(exe, made); err != nil {
 		return 0, nil, "", err
 	}
-	for _, xs := range inputs {
-		want, err := interp.Run(prog, f, []*interp.Value{interp.ListValue(xs...)})
-		if err != nil {
+	for i, xs := range inputs {
+		want := wants[i]
+		if want == nil {
 			continue
 		}
 		ran++
@@ -387,6 +395,17 @@ fn orElse(o: Option[int], n: int) -> int:
         case None: return n
 fn sizeOf(o: Option[bytes]) -> int:
     return len(o.value) if o is Some else -1
+fn wide(n: int, k: int) -> int:
+    if n > 990:
+        return 9223372036854775807
+    if n < -990:
+        return -9223372036854775807 - 1
+    by = [1, 1000, 12345678, 9007199254740993]
+    return n * by[k % 4] + k
+fn textOr(s: bytes) -> string:
+    match string.of(s.clone()):
+        case Some(t): return t
+        case None: return "漢!".clone()
 fn half(n: int) -> int:
     return (n >> 7 | (n << 25) % 0x100000000) % 0x100000000
 `)
@@ -1485,6 +1504,12 @@ func (g *random) value(kind string, depth int) string {
 		}
 		if ok && depth > 0 && g.loops == 0 {
 			return pickOf(g, old.name+" + "+pickOf(g, randomTexts...), "f\"{"+old.name+"}{"+g.value("int", 0)+"}é\"")
+		}
+		if depth > 0 && g.Intn(3) == 0 {
+			if b, ok := g.some("bytes", false); ok && g.Intn(2) == 0 {
+				return "textOr(" + b.name + ")"
+			}
+			return "f\"{wide(" + g.value("int", 0) + ", " + g.value("int", 0) + ")}\""
 		}
 		return pickOf(g, randomTexts...) + ".clone()"
 	case "Point":
