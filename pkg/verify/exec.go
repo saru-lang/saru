@@ -39,7 +39,7 @@ func (g *gen) place(st *state, e *core.Expr) spot {
 		}
 		t := field(p.term, e.Variant, e.Index, sortOf(e.Type))
 		if d.Machine == nil || !d.Machine[e.Variant].Fields[e.Index].Ghost {
-			st.assume(g.stored(t, e.Type)...)
+			g.learn(st, t, e.Type, g.stored)
 		}
 		return spot{p.root, append(p.path[:len(p.path):len(p.path)], hop{field: e.Index}), t}
 	}
@@ -47,7 +47,7 @@ func (g *gen) place(st *state, e *core.Expr) spot {
 	i := g.run(st, e.Args[1])
 	g.prove(st, e.Pos, "the index is in range", inRange(p.term, i))
 	t := kernel.At(p.term, i)
-	st.assume(g.stored(t, e.Type)...)
+	g.learn(st, t, e.Type, g.stored)
 	return spot{p.root, append(p.path[:len(p.path):len(p.path)], hop{index: i}), t}
 }
 
@@ -105,12 +105,9 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 		}
 		side := st.fork()
 		side.assume(when)
-		from := len(side.hyps)
 		b := g.run(side, e.Args[1])
 		g.maybeDid(st, when, side)
-		for _, h := range side.hyps[from:] {
-			st.assume(kernel.Implies(when, h))
-		}
+		st.gains(when, side)
 		if e.Kind == core.And {
 			return kernel.And(a, b)
 		}
@@ -120,12 +117,9 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 		side := func(when *kernel.Term, a *core.Expr) *kernel.Term {
 			to := st.fork()
 			to.assume(when)
-			from := len(to.hyps)
 			out := g.run(to, a)
 			g.maybeDid(st, when, to)
-			for _, h := range to.hyps[from:] {
-				st.assume(kernel.Implies(when, h))
-			}
+			st.gains(when, to)
 			return out
 		}
 		yes := side(c, e.Args[1])
@@ -281,7 +275,7 @@ func (g *gen) builtin(st *state, e *core.Expr) *kernel.Term {
 		g.prove(st, e.Pos, "the Vec is not empty", kernel.Le(kernel.Num(0), last))
 		out := kernel.At(p.term, last)
 		st.assume(kernel.Le(kernel.Num(0), last))
-		st.assume(g.stored(out, e.Type)...)
+		g.learn(st, out, e.Type, g.stored)
 		g.write(st, p, kernel.Slice(p.term, kernel.Num(0), last))
 		return out
 	case "replace":
@@ -310,7 +304,7 @@ func (g *gen) goesOver(st *state, e *core.Expr) *kernel.Term {
 		x, meant = kernel.At(list, i), kernel.At(g.meaning(means[0], st.env), i)
 		means = means[1:]
 		side.assume(in)
-		side.assume(g.stored(x, e.Args[0].Type.Elem)...)
+		g.learn(side, x, e.Args[0].Type.Elem, g.stored)
 	} else {
 		from, to := g.run(st, e.Args[0]), g.run(st, e.Args[1])
 		side = st.fork()
@@ -337,7 +331,7 @@ func (g *gen) goesOver(st *state, e *core.Expr) *kernel.Term {
 	}
 	out := g.meaning(whole, st.env)
 	if e.Kind == core.Each {
-		st.assume(g.stored(out, e.Type)...)
+		g.learn(st, out, e.Type, g.stored)
 		st.assume(kernel.Le(kernel.Len(out), kernel.Num(maxLen)))
 	}
 	return out
@@ -359,7 +353,7 @@ func (g *gen) call(st *state, e *core.Expr) *kernel.Term {
 		if is := g.exactly(result, g.ensures(f, in, final, result, true)); is != nil && len(is.Free()) == 0 {
 			result = is
 		}
-		st.assume(g.stored(result, f.Result)...)
+		g.learn(st, result, f.Result, g.stored)
 	}
 	for _, c := range g.ensures(f, in, final, result, true) {
 		if !e.Spells || !repeats(c.f) {
@@ -394,6 +388,10 @@ func (g *gen) calls(st *state, e *core.Expr) (in, final env) {
 		final[p.Name] = in[p.Name]
 	}
 	for _, c := range g.requires(f, in) {
+		if c.lasting {
+			g.shows(st, e.Pos, c)
+			continue
+		}
 		g.prove(st, e.Pos, fmt.Sprintf("%s (%s)", c.what, c.pos), c.f)
 		st.assume(c.f)
 	}
@@ -413,9 +411,9 @@ func (g *gen) calls(st *state, e *core.Expr) (in, final env) {
 		}
 		final[p.Name] = v
 		if f.Private && p.Name == "self" {
-			st.assume(g.held(v, p.Type)...)
+			g.learn(st, v, p.Type, g.held)
 		} else {
-			st.assume(g.stored(v, p.Type)...)
+			g.learn(st, v, p.Type, g.stored)
 		}
 		if p.Type.Kind == core.Slice {
 			st.assume(kernel.Eq(kernel.Len(v), kernel.Len(in[p.Name])))

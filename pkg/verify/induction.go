@@ -55,7 +55,7 @@ func (g *gen) induct(f *core.Fn, st *state) {
 			side.env[call.Args[i].Name] = c.at[p.Name]
 		}
 		for i, r := range g.requires(f, c.at) {
-			if !g.loops.given && !g.holds(side.hyps, r.f) {
+			if !g.loops.given && !g.holds(side.known(r.lasting), r.f) {
 				unmet.SetBit(unmet, i, 1)
 			}
 			if unmet.Bit(i) == 1 {

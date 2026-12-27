@@ -34,6 +34,9 @@ type Obligation struct {
 	Pos     core.Pos
 	What    string
 	Sequent kernel.Sequent
+	// lasting is what else is known there. The search takes it when it finds no proof
+	// without it.
+	lasting []*kernel.Term
 	Env     *kernel.Env
 	// from is the function that the claim is about and nth its place among those
 	// of this function. A lemma has none.
@@ -44,9 +47,16 @@ type Obligation struct {
 	tooMany bool
 }
 
+func (o *Obligation) all() kernel.Sequent {
+	return kernel.Sequent{Hyps: slices.Concat(o.Sequent.Hyps, o.lasting), Goal: o.Sequent.Goal}
+}
+
 type state struct {
 	env  env
 	hyps []*kernel.Term
+	// lasting is what always holds of the values that are in others. It is much, and few
+	// claims need it.
+	lasting []*kernel.Term
 	// due has, for a variable with a coroutine, what is known once it was waited
 	// for.
 	due map[string][]*kernel.Term
@@ -60,10 +70,54 @@ func (s *state) fork() *state {
 	for k, v := range s.env {
 		at[k] = v
 	}
-	return &state{at, s.hyps[:len(s.hyps):len(s.hyps)], maps.Clone(s.due), s.splits}
+	return &state{at, slices.Clip(s.hyps), slices.Clip(s.lasting), maps.Clone(s.due), s.splits}
 }
 
 func (s *state) assume(f ...*kernel.Term) { s.hyps = append(s.hyps, f...) }
+
+// known gives all that is known, or what the search takes first.
+func (s *state) known(all bool) []*kernel.Term {
+	if all {
+		return slices.Concat(s.hyps, s.lasting)
+	}
+	return s.hyps
+}
+
+// has says that f is a fact here word for word, so that nothing is left to show.
+func (s *state) has(f *kernel.Term) bool {
+	is := func(k *kernel.Term) bool { return k.Key() == f.Key() }
+	return slices.ContainsFunc(s.hyps, is) || slices.ContainsFunc(s.lasting, is)
+}
+
+func (s *state) takes(c contract) {
+	if c.lasting {
+		s.lasting = append(s.lasting, c.f)
+	} else {
+		s.assume(c.f)
+	}
+}
+
+// gains adds what became known in side, which began as s with when as one more fact.
+func (s *state) gains(when *kernel.Term, side *state) {
+	for _, h := range side.hyps[len(s.hyps)+1:] {
+		s.assume(kernel.Implies(when, h))
+	}
+	for _, h := range side.lasting[len(s.lasting):] {
+		s.lasting = append(s.lasting, kernel.Implies(when, h))
+	}
+}
+
+// learn says of v, which has type t, what is true of any that is stored, or of one that is
+// held while a method changes it.
+func (g *gen) learn(st *state, v *kernel.Term, t *core.Type, what func(*kernel.Term, *core.Type) []*kernel.Term) {
+	known := what(v, t)
+	st.assume(known...)
+	for _, f := range g.inside(v, t, 0, nil) {
+		if !slices.ContainsFunc(known, func(k *kernel.Term) bool { return k.Key() == f.Key() }) {
+			st.lasting = append(st.lasting, f)
+		}
+	}
+}
 
 type gen struct {
 	prog *core.Program
@@ -158,7 +212,7 @@ func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {
 			whole(h)
 		}
 	}
-	g.out = append(g.out, &Obligation{Fn: g.name, Pos: pos, What: what, Sequent: kernel.Sequent{Hyps: hyps, Goal: goal}, Env: g.env})
+	g.out = append(g.out, &Obligation{Fn: g.name, Pos: pos, What: what, Sequent: kernel.Sequent{Hyps: hyps, Goal: goal}, lasting: st.lasting, Env: g.env})
 }
 
 // open says whether a goal is about places in lists that are not given: whole

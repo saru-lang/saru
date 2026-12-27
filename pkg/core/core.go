@@ -419,6 +419,10 @@ type Param struct {
 	// Free says that the type of this parameter is a type parameter of which its
 	// declaration asks nothing.
 	Free bool
+	// Known is the type of a parameter of a law or a lemma as its declaration has it, with the
+	// type parameters, or nil if there are none. Its proof was made for these, so this type
+	// alone says what the proof assumed.
+	Known *Type
 }
 
 // Variant is a case of a type. A field with the mode Ref lends the value of a
@@ -598,8 +602,11 @@ type Fn struct {
 	Name string
 	// Asks says in words what its require lines do, for whoever does not see that
 	// it is called.
-	Asks       string
-	Proof      bool
+	Asks  string
+	Proof bool
+	// Wide says of a proof that it is there for what an interface asks, which generic code
+	// uses for all values of a type, also those that break its invariant.
+	Wide       bool
 	Params     []Param
 	Result     *Type
 	Implements *Spec

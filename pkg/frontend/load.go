@@ -533,6 +533,18 @@ func (c *checker) general(args []*core.Type) bool {
 	return true
 }
 
+// knownTypes notes what a generic declaration says of the types of parameters.
+func (c *checker) knownTypes(d decl, ps, written []core.Param) {
+	if len(d.params) == 0 {
+		return
+	}
+	c.in(d.context(c.anyTypes(d.params, context{mod: d.mod})), func() {
+		for i := range ps {
+			ps[i].Known = c.resolve(d.pos, written[i].Type, false)
+		}
+	})
+}
+
 func (c *checker) params(d decl, ps []core.Param, machine bool) []core.Param {
 	out := make([]core.Param, len(ps))
 	for i, p := range ps {
@@ -701,6 +713,9 @@ func (c *checker) spec(t *specDecl, args []*core.Type) *core.Spec {
 	c.in(t.decl.context(args), func() {
 		c.bounds(t.Pos, t.params, args, c.at)
 		s.Params = c.params(t.decl, t.Params, false)
+		if t.Law {
+			c.knownTypes(t.decl, s.Params, t.Params)
+		}
 		s.Result = core.Param{Name: t.Result.Name, Type: c.resolve(t.Pos, t.Result.Type, false)}
 		if !s.Instance { // the types that others give it are not its own
 			for _, p := range append(s.Params[:len(s.Params):len(s.Params)], s.Result) {

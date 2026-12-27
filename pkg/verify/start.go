@@ -85,7 +85,7 @@ func (g *gen) wait(st *state, e *core.Expr) *kernel.Term {
 	if e.Type.Kind == core.Unit {
 		return nil
 	}
-	st.assume(g.stored(out, e.Type)...)
+	g.learn(st, out, e.Type, g.stored)
 	return out
 }
 

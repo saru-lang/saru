@@ -213,7 +213,7 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 	if u := c.fitted(t, args); u != nil {
 		return c.fn(u, nil)
 	}
-	f := &core.Fn{Pos: t.Pos, Name: name, Module: t.mod.path, Proof: t.Proof, From: t.From, Private: t.Private, Extern: t.Extern, On: t.On, Slow: t.Slow, Embeds: t.Embeds, Instance: !t.nameless && !c.general(args), Asked: t.lazy || t.nameless, Missing: t.Missing}
+	f := &core.Fn{Pos: t.Pos, Name: name, Module: t.mod.path, Proof: t.Proof, Wide: t.Pos.Made != 0, From: t.From, Private: t.Private, Extern: t.Extern, On: t.On, Slow: t.Slow, Embeds: t.Embeds, Instance: !t.nameless && !c.general(args), Asked: t.lazy || t.nameless, Missing: t.Missing}
 	if (t.lazy || c.sparing(t.mod)) && f.Instance {
 		c.fn(t, c.anyTypes(t.params, context{mod: t.mod}))
 	}
@@ -346,6 +346,9 @@ func (c *checker) fitted(t *fnDecl, args []*core.Type) *fnDecl {
 
 func (c *checker) signature(f *core.Fn, t *fnDecl) {
 	f.Params = c.params(t.decl, t.Params, !t.Proof)
+	if t.Proof {
+		c.knownTypes(t.decl, f.Params, t.Params)
+	}
 	f.Result = c.resolve(t.Pos, t.Result, true)
 	c.coroutines(f)
 	c.prog.AddFn(f)
@@ -776,6 +779,7 @@ func (c *checker) adopt(f *core.Fn, t *fnDecl) {
 			if t.Name != t.Self+"."+p.Name && !(sign && plainName(t.Name) == t.Self+"."+p.Name) {
 				continue
 			}
+			f.Wide = f.Wide || f.Proof
 			if promised = true; of.open() {
 				c.adoptOperator(f, t, of, p)
 			}

@@ -47,6 +47,8 @@ type claim struct {
 	*Obligation
 	name           print
 	proved, reused bool
+	// known is the claim with all that is known there, or nil if that is no more.
+	known *known
 	// allowed is what the search for its proof may take, and effort what is left of
 	// that.
 	allowed int
@@ -57,13 +59,53 @@ type claim struct {
 	// of a lemma, if it stands with those of under now.
 	plain *claim
 	under *note
+	// byKnown says that the proof that was kept takes what is in known.
+	byKnown bool
+}
+
+// known is a claim together with what always holds of the values that are in others. It has a
+// name and an allowance of its own, so what is found without that is found as if it were not
+// there.
+type known struct {
+	sequent kernel.Sequent
+	name    print
+	effort  *prover.Effort
 }
 
 // spent is what the search for the proof took so far.
-func (c *claim) spent() int { return c.allowed - c.effort.Left }
+func (c *claim) spent() int {
+	n := c.allowed - c.effort.Left
+	if c.known != nil {
+		n += c.allowed - c.known.effort.Left
+	}
+	return n
+}
+
+// most is what the search may take in all, if each of its two parts may take limit.
+func (c *claim) most(limit int) int {
+	if c.known != nil {
+		return 2 * limit
+	}
+	return limit
+}
+
+// charge counts for c what the search for x, which says the same, took in vain.
+func (c *claim) charge(x *claim) {
+	if c.known != nil && x.known != nil {
+		c.known.effort.Left -= x.allowed - x.known.effort.Left
+		c.effort.Left -= x.allowed - x.effort.Left
+		return
+	}
+	c.effort.Left -= x.spent()
+}
 
 func (w *work) claim(o *Obligation, allowed int) *claim {
-	return &claim{Obligation: o, name: w.by.of(o), allowed: allowed, effort: prover.NewEffort(allowed)}
+	c := &claim{Obligation: o, name: w.by.of(o, o.Sequent), allowed: allowed, effort: prover.NewEffort(allowed)}
+	if len(o.lasting) > 0 {
+		sq := o.all()
+		c.known = &known{sq, w.by.of(o, sq), prover.NewEffort(allowed)}
+	}
+	return c
 }
 
 // jobs puts the claims together by function, in the order of their first one.
@@ -137,9 +179,9 @@ func (w *work) recall(jobs []*job) {
 
 // reuse looks for a proof that was kept and still holds.
 func (w *work) reuse(c *claim) {
-	hold := func(name print, env *kernel.Env) bool {
+	hold := func(name print, env *kernel.Env, sq kernel.Sequent) bool {
 		proof, spent := w.kept.load(c.Obligation, name)
-		if proof == nil || spent > c.effort.Left || kernel.Check(env, c.Sequent, proof) != nil {
+		if proof == nil || spent > c.most(c.allowed) || kernel.Check(env, sq, proof) != nil {
 			return false
 		}
 		c.proved, c.reused = true, true
@@ -147,11 +189,15 @@ func (w *work) reuse(c *claim) {
 		c.effort.Left -= spent
 		return true
 	}
-	if hold(c.name, c.Env) {
-		return
+	held := func(name print, sq kernel.Sequent) bool {
+		if hold(name, c.Env, sq) {
+			return true
+		}
+		h := w.helpers.at(c.from)
+		return h != nil && hold(withHelp(name), h.env, sq)
 	}
-	if h := w.helpers.at(c.from); h != nil {
-		hold(withHelp(c.name), h.env)
+	if !held(c.name, c.Sequent) && c.known != nil {
+		c.byKnown = held(c.known.name, c.known.sequent)
 	}
 }
 
@@ -199,7 +245,7 @@ func (j *job) do() error {
 	took, needs := 0, false
 	for _, c := range j.claims {
 		took += c.spent()
-		needs = needs || c.spent() > prover.Limit || c.noted != nil && c.noted.Spent > prover.Limit
+		needs = needs || c.spent() > prover.Limit && !(c.byKnown && c.spent() <= c.most(prover.Limit)) || c.noted != nil && c.noted.Spent > prover.Limit
 	}
 	first := slices.Clone(j.claims)
 	if !needs && took <= FunctionLimit {
@@ -219,6 +265,9 @@ func (j *job) fresh(c *claim, allowed int) *claim {
 	out := *c
 	out.allowed, out.effort = allowed, prover.NewEffort(allowed)
 	out.effort.Left -= c.spent()
+	if c.known != nil {
+		out.known = &known{c.known.sequent, c.known.name, prover.NewEffort(allowed)}
+	}
 	return &out
 }
 
@@ -238,11 +287,23 @@ func (j *job) within(most int) error {
 		func() error { return j.try(helpedSoon, patience) },
 		func() error { return j.try(helpedWithTables, patience) },
 		func() error { return j.with(byRanges) },
-		func() error { return j.try(rest, patience) },
-		func() error { return j.try(helped, patience) },
+		func() error { return j.try(knowing(briefly), patience) },
 	}
-	if j.opt.Quick {
-		stages = stages[:len(stages)-2]
+	if !j.opt.Quick {
+		stages = append(stages,
+			func() error { return j.try(rest, patience) },
+			func() error { return j.try(helped, patience) },
+		)
+	}
+	stages = append(stages,
+		func() error { return j.try(knowing(soon), patience) },
+		func() error { return j.try(knowing(helpedSoon), patience) },
+	)
+	if !j.opt.Quick {
+		stages = append(stages,
+			func() error { return j.try(knowing(rest), patience) },
+			func() error { return j.try(knowing(helped), patience) },
+		)
 	}
 	for _, stage := range stages {
 		if j.spent > most || len(j.open()) == 0 {
@@ -362,13 +423,15 @@ func (j *job) try(how search, most int) error {
 }
 
 // search is one way to look for a proof: with what the steps say, or also with
-// lemmas that no step calls.
+// lemmas that no step calls. all says that it takes all that is known.
 type search struct {
+	all   bool
 	alone func(*kernel.Env, kernel.Sequent, *prover.Effort) *kernel.Step
 	with  func(*kernel.Env, kernel.Sequent, []*prover.Helper, *prover.Effort) *kernel.Step
 }
 
 var (
+	briefly          = search{alone: prover.Briefly}
 	soon             = search{alone: prover.Soon}
 	rest             = search{alone: prover.Rest}
 	helpedSoon       = search{with: prover.HelpedSoon}
@@ -376,20 +439,32 @@ var (
 	helpedWithTables = search{with: prover.HelpedWithTables}
 )
 
+func knowing(how search) search {
+	how.all = true
+	return how
+}
+
 func (j *job) settle(c *claim, how search) error {
-	env, name, before := c.Env, c.name, c.effort.Left
+	env, sq, name, effort := c.Env, c.Sequent, c.name, c.effort
+	if how.all {
+		if c.known == nil {
+			return nil
+		}
+		sq, name, effort = c.known.sequent, c.known.name, c.known.effort
+	}
+	before := effort.Left
 	var proof *kernel.Step
 	if how.alone != nil {
-		proof = how.alone(env, c.Sequent, c.effort)
+		proof = how.alone(env, sq, effort)
 	} else if h := j.helpers.at(c.from); h != nil {
 		env, name = h.env, withHelp(name)
-		proof = how.with(env, c.Sequent, h.by, c.effort)
+		proof = how.with(env, sq, h.by, effort)
 	}
-	j.spent += before - c.effort.Left
+	j.spent += before - effort.Left
 	if proof == nil {
 		return nil
 	}
-	if err := kernel.Check(env, c.Sequent, proof); err != nil {
+	if err := kernel.Check(env, sq, proof); err != nil {
 		return fmt.Errorf("the kernel rejected a proof of %q at %s: %w", c.What, c.Pos, err)
 	}
 	c.proved = true
@@ -454,7 +529,7 @@ func (j *job) with(what widening) error {
 	}
 	var found, wider []*claim
 	for _, o := range l.found {
-		settleAll(o.Env, o.Sequent)
+		settleAll(o.Env, o.all())
 		found = append(found, j.claim(o, max(prover.Limit, j.claims[0].allowed)))
 	}
 	for _, c := range claims {
@@ -463,7 +538,7 @@ func (j *job) with(what widening) error {
 			panic(fmt.Sprintf("the claims of %s came in another order", o.Fn))
 		}
 		o.from, o.nth = from, c.nth
-		settleAll(o.Env, o.Sequent)
+		settleAll(o.Env, o.all())
 		left := c.effort.Left
 		if c.noted != nil {
 			left -= c.noted.Spent
@@ -488,7 +563,7 @@ func (j *job) with(what widening) error {
 		j.spent = before
 		for i, c := range claims {
 			if c.noted = nil; noted == nil {
-				c.effort.Left -= wider[i].spent()
+				c.charge(wider[i])
 				j.spent += wider[i].spent()
 			}
 		}
@@ -503,7 +578,7 @@ func (j *job) with(what widening) error {
 		if x := wider[i]; x.proved || what != bySmaller {
 			j.claims[slices.Index(j.claims, c)] = x
 		} else {
-			c.effort.Left -= x.spent()
+			c.charge(x)
 		}
 	}
 	j.claims = append(j.claims, found...)
@@ -513,9 +588,9 @@ func (j *job) with(what widening) error {
 // widened proves what was found and then the claims with it. It says no if what was
 // found does not hold, or if it is not enough although it was before.
 func (j *job) widened(what widening, found, wider []*claim) (held bool, err error) {
-	ways := []search{soon, helpedSoon}
+	ways := []search{soon, helpedSoon, knowing(briefly)}
 	if what == bySmaller {
-		ways = []search{soon, helpedSoon, rest, helped}
+		ways = append(ways, rest, helped, knowing(soon), knowing(helpedSoon), knowing(rest), knowing(helped))
 	}
 	prove := func(cs []*claim, most int) error {
 		for _, how := range ways {

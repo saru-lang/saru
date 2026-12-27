@@ -39,7 +39,7 @@ func (g *gen) talk(st *state, e *core.Expr) *kernel.Term {
 		g.run(st, e.Args[at])
 	}
 	out := g.fresh(e.Name, sortOf(e.Type))
-	st.assume(g.stored(out, e.Type)...)
+	g.learn(st, out, e.Type, g.stored)
 	var ways []*kernel.Term
 	for _, a := range e.Arms {
 		if a.Result.Variant == 0 {
@@ -60,6 +60,6 @@ func (g *gen) publish(st *state, e *core.Expr) *kernel.Term {
 		return nil
 	}
 	out := g.fresh(e.Name, sortOf(e.Type))
-	st.assume(g.stored(out, e.Type)...)
+	g.learn(st, out, e.Type, g.stored)
 	return out
 }

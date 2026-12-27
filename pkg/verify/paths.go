@@ -45,9 +45,9 @@ func (g *gen) renew(st *state, n string) {
 		return
 	}
 	if g.open(&core.Expr{Kind: core.Var, Name: n}) {
-		st.assume(g.held(v, local.Type)...)
+		g.learn(st, v, local.Type, g.held)
 	} else {
-		st.assume(g.stored(v, local.Type)...)
+		g.learn(st, v, local.Type, g.stored)
 	}
 	if local.Type.Kind == core.Slice && local.Mode == core.MutRef {
 		st.assume(kernel.Eq(kernel.Len(v), kernel.Len(old)))
