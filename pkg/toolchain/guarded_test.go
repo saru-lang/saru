@@ -1,19 +1,23 @@
 package toolchain
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/saru-lang/saru/pkg/arm64"
 	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/pkg/interp"
 	"github.com/saru-lang/saru/pkg/ir"
 	"github.com/saru-lang/saru/pkg/native"
+	"github.com/saru-lang/saru/pkg/x86"
 	"github.com/saru-lang/saru/std"
 )
 
@@ -518,3 +522,83 @@ impl f(xs: List[int]) -> List[int]:
                 pass
     return [987654321]
 `
+
+// The table in a program says of each call what the compiler knew that the function holds
+// there: the same steps with the same words in the same order. The lists in it share their
+// ends, so each is put together again from its links, as mourn.sa goes through them.
+func TestTableOfWhatCallsHold(t *testing.T) {
+	t.Parallel()
+	perProcessor := []string{Linux, LinuxX86}
+	for name, c := range map[string]struct {
+		code, spec, fn string
+		targets        []string
+		most           int // that some call holds at least
+	}{
+		"files over HTTPS": {filer, filerSpec, "f", perProcessor, 200},
+		"WebSockets":       {talkers, "fn f(address: bytes, certificate: bytes, key: bytes) -> int:\n    ensure true\n", "f", perProcessor, 200},
+		"small":            {guardedStart + guardedCode["choices"], "fn run(n: int) -> int:\n    ensure true\n", "run", Targets, 3},
+	} {
+		for _, target := range c.targets {
+			t.Run(name+" "+target, func(t *testing.T) {
+				t.Parallel()
+				prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": c.code, "spec.sa": c.spec}, Std: true, Shown: true}, std.Module)
+				if d != nil {
+					t.Fatal(d)
+				}
+				compile := arm64.Program
+				if target == LinuxX86 {
+					compile = x86.Program
+				}
+				var held native.Held
+				m, err := compile(prog, prog.Fn(c.fn), native.Options{Target: target, Held: &held})
+				if err != nil {
+					t.Fatal(err)
+				}
+				word := func(at uint64) uint64 { return binary.LittleEndian.Uint64(m.Code[held.Table+8*int(at):]) }
+				functions, calls := word(0), word(1)
+				if calls != uint64(len(held.Calls)) || word(2) != uint64(held.Table) {
+					t.Fatalf("the table has %d calls and says that it is at %d, not %d at %d", calls, word(2), len(held.Calls), held.Table)
+				}
+				most, steps := 0, 0
+				for i, want := range held.Calls {
+					at := 3 + 2*functions + 2*uint64(i)
+					if word(at) != uint64(want.At) || i > 0 && want.At <= held.Calls[i-1].At {
+						t.Fatalf("call %d returns to %d, not %d", i, word(at), want.At)
+					}
+					var got [][]uint64
+					for link := word(at + 1); link != 0; {
+						step, next := word(link)&0xffffffff, word(link)>>32
+						got = append(got, stepAt(word, step))
+						if next >= link {
+							t.Fatalf("the link at %d goes on at %d", link, next)
+						}
+						link = next
+					}
+					if !slices.EqualFunc(got, want.Steps, slices.Equal) {
+						t.Fatalf("the call that returns to %d holds %v, not %v", want.At, got, want.Steps)
+					}
+					most, steps = max(most, len(got)), steps+len(got)
+				}
+				if t.Logf("%d calls hold %d, at most %d", calls, steps, most); most < c.most {
+					t.Errorf("no call holds more than %d, so this says little", most)
+				}
+			})
+		}
+	}
+}
+
+// stepAt reads the words of a step: what it is, the code that a release calls, and what it
+// needs, of which some take two.
+func stepAt(word func(uint64) uint64, at uint64) []uint64 {
+	out := []uint64{word(at)}
+	if out[0]&7 == 0 {
+		out = append(out, word(at+1))
+	}
+	for range out[0] >> 12 & 4095 {
+		w := word(at + uint64(len(out)))
+		if out = append(out, w); w&7 >= 5 {
+			out = append(out, word(at+uint64(len(out))))
+		}
+	}
+	return out
+}

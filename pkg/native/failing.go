@@ -31,12 +31,36 @@ const (
 type ledger struct {
 	functions, sites []entry
 	info             []uint64
+	links            []int          // the words of info that are links
 	known            map[string]int // what is in info already
+	linked           map[uint64]int // which links are there
 	starts           map[string]int // where functions are
 	texts            []spot
 	calls            []call
 	words            []spot
 	end, size        int // where the table ends, and its bytes
+	held             *Held
+	heldPlaces       []heldPlace
+}
+
+// Held is what a program holds during its calls, as it was before it went into the table,
+// which begins at Table in the code. The calls are in the order of the code.
+type Held struct {
+	Table int
+	Calls []HeldCall
+}
+
+// HeldCall is a call that returns to At, with the words of all its steps in order.
+type HeldCall struct {
+	At    int
+	Steps [][]uint64
+}
+
+// heldPlace is a word of Held that will be where a function or a text is.
+type heldPlace struct {
+	word *uint64
+	to   string
+	at   spot
 }
 
 // entry is a place in the code, and where in info it is described.
@@ -78,7 +102,7 @@ func (c *Compiler) enters(f *ir.Func) {
 	}
 	l := &c.ledger
 	if l.starts == nil {
-		l.starts, l.known = map[string]int{}, map[string]int{}
+		l.starts, l.known, l.linked = map[string]int{}, map[string]int{}, map[uint64]int{}
 	}
 	here := c.Here()
 	l.starts[f.Name] = here
@@ -101,6 +125,24 @@ func (l *ledger) describe(info []uint64, calls []call) int {
 	return at
 }
 
+// nothing is the link behind the last step. No link is at word 0 of the table.
+const nothing = -1
+
+// link adds a word that says where a step is described, and where the link to the next
+// one is. Calls near each other hold much the same, so most lists end like another one,
+// and together they take a tenth of what they would if each were written out.
+func (l *ledger) link(step, next int) int {
+	word := uint64(step) | uint64(next+1)<<32
+	at, ok := l.linked[word]
+	if !ok {
+		at = len(l.info)
+		l.linked[word] = at
+		l.links = append(l.links, at)
+		l.info = append(l.info, word)
+	}
+	return at
+}
+
 // The forms of a word in the table. The rest of it is a number.
 const (
 	formNumber   = iota // itself
@@ -117,7 +159,7 @@ func (c *Compiler) site(v *ir.Value) {
 	if !c.guarded || v.Held == nil {
 		return
 	}
-	info := []uint64{uint64(len(v.Held.Acts))}
+	var info []uint64
 	var calls []call
 	add := func(form int, n int64) { info = append(info, uint64(form)|uint64(n)<<3) }
 	number := func(n int64) {
@@ -132,7 +174,10 @@ func (c *Compiler) site(v *ir.Value) {
 		calls = append(calls, call{len(info), to})
 		info = append(info, 0)
 	}
-	for _, a := range v.Held.Acts {
+	steps := make([]int, len(v.Held.Acts))
+	var full [][]uint64
+	for i, a := range v.Held.Acts {
+		info, calls = nil, nil
 		info = append(info, uint64(a.Kind)|uint64(a.Phase)<<3|uint64(a.Size)<<5|uint64(len(a.Words))<<12|uint64(a.N)<<24)
 		if a.Kind == ir.Release {
 			place("fn " + a.Sym)
@@ -180,8 +225,23 @@ func (c *Compiler) site(v *ir.Value) {
 				panic("nobody knows where " + x.String() + " is")
 			}
 		}
+		steps[i] = c.ledger.describe(info, calls)
+		if c.ledger.held != nil {
+			words := slices.Clone(info)
+			for _, k := range calls {
+				c.ledger.heldPlaces = append(c.ledger.heldPlaces, heldPlace{word: &words[k.word], to: k.to})
+			}
+			full = append(full, words)
+		}
 	}
-	c.ledger.sites = append(c.ledger.sites, entry{c.Here(), c.ledger.describe(info, calls)})
+	if h := c.ledger.held; h != nil {
+		h.Calls = append(h.Calls, HeldCall{c.Here(), full})
+	}
+	list := nothing
+	for _, s := range slices.Backward(steps) {
+		list = c.ledger.link(s, list)
+	}
+	c.ledger.sites = append(c.ledger.sites, entry{c.Here(), list})
 }
 
 // deep ends the coroutine if there is no room on the stack.
@@ -196,8 +256,8 @@ func (c *Compiler) deep(v *ir.Value) {
 }
 
 // sites writes the table: how many functions and sites there are and where it is
-// in the code, then each function and each site with the place where info
-// describes it, and then info.
+// in the code, then each function with the place where info describes it, each site with
+// that of its first link or 0, and then info.
 func (c *Compiler) sites() {
 	if !c.guarded {
 		return
@@ -213,19 +273,37 @@ func (c *Compiler) sites() {
 	for _, es := range [][]entry{l.functions, l.sites} {
 		for _, e := range es {
 			l.words = append(l.words, spot{len(words), e.here, 0})
-			words = append(words, 0, uint64(first+e.info))
+			about := uint64(first + e.info)
+			if e.info == nothing {
+				about = 0
+			}
+			words = append(words, 0, about)
 		}
+	}
+	for _, at := range l.links {
+		word := l.info[at] + uint64(first)
+		if word>>32 > 0 {
+			word += uint64(first-1) << 32
+		}
+		l.info[at] = word
 	}
 	words = append(words, l.info...)
 	texts := map[string]spot{}
 	for i, s := range c.order {
 		texts[c.texts[s]] = l.texts[i]
 	}
-	for _, k := range l.calls {
-		s, ok := texts[k.to]
+	placeOf := func(to string) spot {
+		s, ok := texts[to]
 		if !ok {
-			s.here = l.starts[k.to[len("fn "):]]
+			s.here = l.starts[to[len("fn "):]]
 		}
+		return s
+	}
+	for i, p := range l.heldPlaces {
+		l.heldPlaces[i].at = placeOf(p.to)
+	}
+	for _, k := range l.calls {
+		s := placeOf(k.to)
 		s.word = first + k.word
 		l.words = append(l.words, s)
 	}
@@ -247,6 +325,15 @@ func (l *ledger) settle(code []byte, at func(int) int) {
 	put(2, table)
 	for _, s := range l.words {
 		put(s.word, at(s.here)-s.back)
+	}
+	if l.held != nil {
+		l.held.Table = table
+		for i := range l.held.Calls {
+			l.held.Calls[i].At = at(l.held.Calls[i].At)
+		}
+		for _, p := range l.heldPlaces {
+			*p.word = uint64(at(p.at.here) - p.at.back)
+		}
 	}
 }
 
