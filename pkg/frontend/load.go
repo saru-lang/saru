@@ -1191,12 +1191,56 @@ func (c *checker) requirements() {
 	}
 }
 
+// invariants lets a def come after what the invariants of its parameters speak of, because
+// what it promises may rest on them. Where that leads in a circle, with all such invariants
+// counted, no def of the circle rests on them, so it does not matter which one comes first.
+// The circle is looked for ahead of given, which parts circles, and whoever makes a nameless
+// function leads to it here, whether what is given it calls it or not.
+func (c *checker) invariants() {
+	in := circles{lent: c.lentDefs()}
+	rests, of := map[string][]string{}, map[string][]string{}
+	for n, calls := range c.calls {
+		rests[n] = in.made(calls)
+	}
+	for _, d := range c.prog.Defs {
+		for _, p := range d.Params {
+			if p.Free || p.Type.Kind != core.Named {
+				continue
+			}
+			for _, x := range c.prog.Type(p.Type.Name).Always {
+				for _, n := range in.made(callees(x)) {
+					if by := c.prog.Def(n); by != nil && !by.Opaque && !slices.Contains(of[d.Name], n) {
+						of[d.Name] = append(of[d.Name], n)
+					}
+				}
+			}
+		}
+		rests[d.Name] = slices.Concat(rests[d.Name], of[d.Name])
+	}
+	_, circle := components(len(c.prog.Defs), func(i int) string { return c.prog.Defs[i].Name }, rests)
+	for _, d := range c.prog.Defs {
+		d.Circular = nil
+		for _, n := range of[d.Name] {
+			if circle[n] == circle[d.Name] {
+				d.Circular = append(d.Circular, n)
+			} else {
+				c.calls[d.Name] = append(c.calls[d.Name], n)
+			}
+		}
+	}
+}
+
 func (c *checker) sortDefs() {
 	c.requirements()
-	order, group := components(len(c.prog.Defs), func(i int) string { return c.prog.Defs[i].Name }, c.calls)
-	if c.together(group) {
-		order, group = components(len(c.prog.Defs), func(i int) string { return c.prog.Defs[i].Name }, c.calls)
+	c.invariants()
+	sort := func() ([]int, map[string]int) {
+		return components(len(c.prog.Defs), func(i int) string { return c.prog.Defs[i].Name }, c.calls)
 	}
+	if _, group := sort(); c.together(group) {
+		c.invariants()
+	}
+	c.meanings()
+	order, group := sort()
 	c.unproved(group)
 	names := make([]string, len(c.prog.Defs))
 	for i, d := range c.prog.Defs {

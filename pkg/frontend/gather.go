@@ -276,22 +276,7 @@ func (g *gathered) param(e *core.Expr) *core.Expr {
 
 // gatherer gives the def for one way to sum or to list.
 func (c *checker) gatherer(e *core.Expr, g *gathered, body, cond *core.Expr, out *core.Type, starts bool) *core.Def {
-	name := "[" + render(body)
-	if e.Kind == core.Total {
-		name = "sum(" + render(body)
-	}
-	if cond != nil {
-		name += " if " + render(cond)
-	}
-	if starts {
-		name += " from"
-	}
-	if e.Kind == core.Total {
-		name += ")"
-	} else {
-		name += "]"
-	}
-	name = strings.ReplaceAll(name, "'0", "")
+	name := gatheredAs(body, cond, e.Kind == core.Total, starts)
 	over := ""
 	if g.item != nil && !starts {
 		over = g.param(g.item).Name // also if no element says anything of it
@@ -312,7 +297,7 @@ func (c *checker) gatherer(e *core.Expr, g *gathered, body, cond *core.Expr, out
 	}
 
 	n := variable(e, rounds, integer)
-	d := &core.Def{Pos: e.Pos, Name: name, Result: out, ResultName: "result", Params: []core.Param{{Name: rounds, Type: integer}}}
+	d := &core.Def{Pos: e.Pos, Name: name, Result: out, ResultName: "result", Gathers: true, Params: []core.Param{{Name: rounds, Type: integer}}}
 	low, left := whole(e, 0), n
 	before := built(core.Sub, e, integer, n, whole(e, 1))
 	rest := built(core.Call, e, out, before)
@@ -353,8 +338,188 @@ func (c *checker) gatherer(e *core.Expr, g *gathered, body, cond *core.Expr, out
 	c.prog.AddDef(d)
 	if !starts {
 		w.properties()
+		c.writers = append(c.writers, w)
 	}
 	return d
+}
+
+// gatheredAs gives the name of what sums or lists body in this way.
+func gatheredAs(body, cond *core.Expr, sum, starts bool) string {
+	name := render(body)
+	if cond != nil {
+		name += " if " + render(cond)
+	}
+	if starts {
+		name += " from"
+	}
+	if name = strings.ReplaceAll(name, "'0", ""); sum {
+		return "sum(" + name + ")"
+	}
+	return "[" + name + "]"
+}
+
+// meanings writes lemmas on lists of code whose elements stand for others, as one that holds
+// a Set does. Something may be made from what each element stands for, or from the list of
+// all that they stand for, and that is the same.
+func (c *checker) meanings() {
+	there := map[string]bool{}
+	for _, d := range c.prog.Defs {
+		there[d.Name] = true
+	}
+	// Where together put an element back into its list, the writer still has the old body.
+	c.writers = slices.DeleteFunc(c.writers, func(w *writer) bool {
+		return slices.ContainsFunc(callees(w.body), func(n string) bool { return c.elements[n] != "" && !there[n] })
+	})
+	for _, w := range c.writers {
+		for arg, p := range w.d.Params {
+			if arg == 0 || !p.Type.IsSeq() {
+				continue
+			}
+			means := c.prog.Meaning(p.Type)
+			if means == nil {
+				continue
+			}
+			of := &writer{e: w.e, sum: w.sum, body: overMeanings(w.body, p.Name, means.Type)}
+			if w.cond != nil {
+				of.cond = overMeanings(w.cond, p.Name, means.Type)
+			}
+			if of.body == nil || w.cond != nil && of.cond == nil {
+				continue
+			}
+			for _, x := range c.writers {
+				if x.over(of, w.d, arg, means.Type) {
+					of.d = x.d
+					c.throughMeanings(w, of, arg, c.prog.Def(means.Name))
+				}
+			}
+		}
+	}
+}
+
+// over says that w does what of does, with a list of type t for the parameter arg of the def d
+// and all else as d has it.
+func (w *writer) over(of *writer, d *core.Def, arg int, t *core.Type) bool {
+	if w.sum != of.sum || gatheredAs(w.body, w.cond, w.sum, false) != gatheredAs(of.body, of.cond, of.sum, false) ||
+		len(w.d.Params) != len(d.Params) || !core.Same(w.d.Result, d.Result) {
+		return false
+	}
+	for i, p := range w.d.Params {
+		wanted := d.Params[i].Type.Logic()
+		if i == arg {
+			wanted = t.Logic()
+		}
+		if !core.Same(p.Type.Logic(), wanted) {
+			return false
+		}
+	}
+	return true
+}
+
+// overMeanings gives e with the elements of the list of all that those of a list stand for in
+// place of what each of them stands for, or nil if it reads the list in another way.
+func overMeanings(e *core.Expr, list string, t *core.Type) *core.Expr {
+	stands := e.Kind == core.Model || e.Kind == core.Call && strings.HasPrefix(e.Name, core.Meaning)
+	if x := e; stands && len(e.Args) == 1 {
+		if x = e.Args[0]; x.Kind == core.Index && x.Args[0].Kind == core.Var && x.Args[0].Name == list && x.Args[1].Kind == core.Var && x.Args[1].Name == round {
+			return built(core.Index, e, e.Type, variable(e, list, t), x.Args[1])
+		}
+	}
+	if e.Kind == core.Var && e.Name == list {
+		return nil
+	}
+	out := *e
+	out.Args, out.Arms = nil, nil
+	for _, a := range e.Args {
+		if a = overMeanings(a, list, t); a == nil {
+			return nil
+		}
+		out.Args = append(out.Args, a)
+	}
+	for _, a := range e.Arms {
+		arm := *a
+		if arm.Result = overMeanings(a.Result, list, t); arm.Result == nil {
+			return nil
+		}
+		out.Arms = append(out.Arms, &arm)
+	}
+	return &out
+}
+
+// throughMeanings writes such a lemma: of goes through the list that all gives, and w through
+// the list of code. The last of the three defs has it.
+func (c *checker) throughMeanings(w, of *writer, arg int, all *core.Def) {
+	three := []*core.Def{of.d, w.d, all}
+	home := slices.IndexFunc(three, func(d *core.Def) bool {
+		return !slices.ContainsFunc(three, func(o *core.Def) bool { return o != d && c.needs(o.Name, d.Name) })
+	})
+	if home < 0 {
+		return
+	}
+	last, e, list := three[home], w.e, w.d.Params[arg]
+	n, k := variable(e, rounds, integer), variable(e, "k'0", integer)
+	a := variable(e, list.Name, list.Type)
+	bool2 := func(k core.Kind, a, b *core.Expr) *core.Expr { return built(k, e, boolean, a, b) }
+	before := built(core.Sub, e, integer, n, whole(e, 1))
+	call := func(d *core.Def, args ...*core.Expr) *core.Expr {
+		out := built(core.Call, e, d.Result, args...)
+		out.Name = d.Name
+		return out
+	}
+	means := call(all, k, a)
+	run := func(d *core.Def, count, of *core.Expr) *core.Expr {
+		args := []*core.Expr{count}
+		for i, p := range w.d.Params[1:] {
+			if i+1 == arg {
+				args = append(args, of)
+			} else {
+				args = append(args, variable(e, p.Name, p.Type))
+			}
+		}
+		return call(d, args...)
+	}
+	f := &core.Fn{Pos: e.Pos, Name: of.d.Name + " and " + w.d.Name, Proof: true, Group: -1, Result: nothing, Locals: map[string]core.Param{},
+		Requires:  []*core.Expr{bool2(core.Le, n, k), bool2(core.Le, k, built(core.Len, e, integer, a))},
+		Ensures:   []*core.Expr{bool2(core.Eq, run(of.d, n, means), run(w.d, n, a))},
+		Decreases: []*core.Expr{n}}
+	again := built(core.Call, e, nothing, before)
+	again.Name = f.Name
+	for i, p := range append(w.d.Params[:len(w.d.Params):len(w.d.Params)], core.Param{Name: k.Name, Type: integer}) {
+		p.Mode = core.Own
+		f.Params = append(f.Params, p)
+		if i > 0 {
+			again.Args = append(again.Args, variable(e, p.Name, p.Type))
+		}
+	}
+	same := func(a, b *core.Expr) *core.Stmt {
+		return &core.Stmt{Kind: core.Assert, Pos: e.Pos, Ghost: true, Expr: bool2(core.Eq, a, b)}
+	}
+	f.Body = []*core.Stmt{{Kind: core.If, Pos: e.Pos, Ghost: true, Expr: bool2(core.Lt, whole(e, 0), n), Then: []*core.Stmt{
+		{Kind: core.Do, Pos: e.Pos, Ghost: true, Expr: again},
+		same(run(of.d, n, means), of.after(run(of.d, before, means), map[string]*core.Expr{round: before, list.Name: means})),
+		same(run(w.d, n, a), w.after(run(w.d, before, a), at(round, before))),
+	}}}
+	last.Lemmas = append(last.Lemmas, &core.Lemma{Fn: f, Arg: arg, Form: core.Call, About: of.d.Name, List: all.Name})
+	for _, d := range three {
+		if d != last {
+			c.calls[last.Name] = append(c.calls[last.Name], d.Name)
+		}
+	}
+	c.prog.Lemma(f)
+}
+
+// needs says whether a def is another one or calls it, itself or through others. Whoever makes
+// a nameless function counts as one that calls it.
+func (c *checker) needs(from, to string) bool {
+	seen, made := map[string]bool{}, circles{lent: c.lentDefs()}
+	var in func(n string) bool
+	in = func(n string) bool {
+		if n == to || seen[n] {
+			return n == to
+		}
+		seen[n] = true
+		return slices.ContainsFunc(made.made(c.calls[n]), in)
+	}
+	return in(from)
 }
 
 // heavy says that an element of a list takes a lot of room to describe.
@@ -789,6 +954,8 @@ func render(e *core.Expr) string {
 		return e.Num.String()
 	case core.Var, core.Truth:
 		return e.Name
+	case core.Model:
+		return core.Meaning + arg(0)
 	case core.Text:
 		return fmt.Sprintf("%q", e.Name)
 	case core.Old:

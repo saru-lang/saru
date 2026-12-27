@@ -70,6 +70,8 @@ type search struct {
 	limit  int
 	// outward says that defs are taken apart from the goal on.
 	outward bool
+	// around has the values that what the goal measures is a part of.
+	around map[int]bool
 	// bare says that only what lists are put together from matters.
 	bare bool
 	// matched says that a search for joined lists has found some.
@@ -173,7 +175,7 @@ var (
 	}
 	glance   = []try{{folded, 1, 1000, 0, false}, {usual, 2, 2000, 0, false}}
 	briefly  = []try{{folded, 1, 4000, 0, false}, {usual, 2, 6000, 0, false}}
-	fromGoal = []try{{outward, 4, 16000, 1, false}, {outward, 1, 4000, 8, false}, {outward, 3, 8000, 8, false}}
+	fromGoal = []try{{outward, 4, 16000, 1, false}, {outward, 1, 4000, 8, false}, {outward, 3, 16000, 8, false}}
 	joined   = []try{{usual, 2, 45000, 0, false}, {folded, 1, 8000, 0, false}}
 	joinedBy = []try{{eagerly, 1, 25000, 0, false}, {withHelpers, 2, 12000, 0, false}}
 	first    = []try{{eagerly, 1, 6000, 0, false}, {withHelpers, 2, 12000, 0, false}, {eagerWithLaws, 1, 6000, 12, false}}
@@ -377,6 +379,7 @@ func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, t try) (step *kernel.
 	if s.outward {
 		s.goal = map[int]bool{}
 		s.leadsTo(sq.Goal)
+		s.partOf(sq.Goal)
 	}
 	s.helping, s.eager, s.laws = m >= withHelpers, m == eagerly || m == eagerWithLaws, m >= withLaws
 	if m == folded {
@@ -505,6 +508,9 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 		delete(s.gens, id)
 		delete(s.byKey, key)
 	})
+	if s.outward {
+		s.alsoSaid(f)
+	}
 	if f.Op == kernel.OpFalse {
 		return leaf(&kernel.Step{Rule: kernel.Contradiction, Hyps: []int{id}}, id)
 	}
@@ -636,6 +642,52 @@ func (s *search) leadsTo(t *kernel.Term) {
 			s.undo = append(s.undo, func() { delete(s.goal, key) })
 		}
 		return false
+	})
+}
+
+// alsoSaid has a call taken apart as well if a fact says that it holds when one does that the
+// goal leads to.
+func (s *search) alsoSaid(f *kernel.Term) {
+	a, b, ok := bothOrNone(f)
+	if !ok || a.Op != kernel.OpApp || b.Op != kernel.OpApp {
+		return
+	}
+	if s.goal[a.Key()] || s.goal[b.Key()] {
+		s.leadsTo(a)
+		s.leadsTo(b)
+	}
+}
+
+// bothOrNone gives the two truths that f says are the same.
+func bothOrNone(f *kernel.Term) (a, b *kernel.Term, ok bool) {
+	if f.Op != kernel.OpOr || len(f.Args) != 2 || f.Args[0].Op != kernel.OpAnd || len(f.Args[0].Args) != 2 {
+		return nil, nil, false
+	}
+	a, b = f.Args[0].Args[0], f.Args[0].Args[1]
+	return a, b, kernel.Iff(a, b).Key() == f.Key()
+}
+
+// partOf looks for what the goal says the size of. That a part is smaller follows from what is
+// said of the values that it is in, so the defs that give this are taken apart as well.
+func (s *search) partOf(goal *kernel.Term) {
+	s.around = map[int]bool{}
+	has(goal, func(t *kernel.Term) bool {
+		if t.Op == kernel.OpRank {
+			has(t, func(t *kernel.Term) bool {
+				if t.Op == kernel.OpField || t.Op == kernel.OpAt {
+					s.around[t.Args[0].Key()] = true
+				}
+				return false
+			})
+		}
+		return false
+	})
+}
+
+// isAround says that a call is about such a value.
+func (s *search) isAround(t *kernel.Term) bool {
+	return s.outward && slices.ContainsFunc(t.Args, func(a *kernel.Term) bool {
+		return a.Op != kernel.OpVar && s.around[a.Key()]
 	})
 }
 

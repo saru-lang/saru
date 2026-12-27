@@ -21,7 +21,7 @@ func Obligations(prog *core.Program, stdProved bool) []*Obligation {
 // claims gives the obligations of the functions that among names by their place, or of all,
 // and the doubts whether they say anything.
 func claims(prog *core.Program, stdProved bool, allowed map[string]int, among func(core.Pos) bool) ([]*Obligation, []*doubt) {
-	g := &gen{prog: prog, most: FunctionLimit, ways: manyWays, stdProved: stdProved, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: floats(), Data: map[kernel.Sort]*kernel.Data{}, Opaque: map[kernel.Sort]bool{real: true}, Computed: &sync.Map{}}}
+	g := &gen{prog: prog, leads: opaquely(prog), most: FunctionLimit, ways: manyWays, stdProved: stdProved, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: floats(), Data: map[kernel.Sort]*kernel.Data{}, Opaque: map[kernel.Sort]bool{real: true}, Computed: &sync.Map{}}}
 	for _, t := range prog.Types {
 		if t.Opaque {
 			g.env.Opaque[kernel.Sort(t.Name)] = true
@@ -257,7 +257,7 @@ func (g *gen) defs(ds []*core.Def) {
 		}
 		promise := func(to *core.Def, at env, out *kernel.Term) *kernel.Term {
 			claim := kernel.And(g.meanings(to.Checks, at.with(to.ResultName, out))...)
-			if sound := g.sound(to, at, g.env); len(sound) > 0 {
+			if sound := g.sound(to, at); len(sound) > 0 {
 				return kernel.Implies(kernel.And(sound...), claim)
 			}
 			return claim
@@ -332,7 +332,7 @@ func (g *gen) defs(ds []*core.Def) {
 		if len(d.Checks) > 0 {
 			shows := func(guard []*kernel.Term, out *kernel.Term) {
 				st := &state{}
-				st.assume(g.sound(d, params, g.env)...)
+				st.assume(g.sound(d, params)...)
 				st.assume(usable(learned, guard)...)
 				st.assume(guard...)
 				for _, e := range d.Checks {
@@ -470,22 +470,79 @@ func (g *gen) whichever(d *core.Def, self *kernel.Term) env {
 	return out
 }
 
-// sound says that what always holds of the types of the parameters does. A check
-// may count on that, except on what is said with defs that known does not have. Those
-// of its own group never count, or what a call is taken to promise could
-// be more than what is shown. For a parameter of any type it does not count on it,
-// because it was proved without knowing the type.
-func (g *gen) sound(d *core.Def, at env, known *kernel.Env) (out []*kernel.Term) {
+// sound says that what always holds of the types of the parameters does. A check may count on
+// that, except on what is said with defs that rest on d in turn, or what a call is taken to
+// promise could be more than what is shown. What is told with an opaque def counts if d leads to that
+// def, because nothing else about d can rest on it, and whoever uses the promise has to show
+// it. For a list made with for it never does: what that promises follows from how it is made,
+// and the lemmas that are written for it know nothing of the kind. For a parameter of any type
+// it does not count on it, because it was proved without knowing the type. An instance was not
+// proved itself, so for it all counts that may have counted for the generic one.
+func (g *gen) sound(d *core.Def, at env) (out []*kernel.Term) {
 	for _, p := range d.Params {
 		if p.Free || p.Type.Kind != core.Named || len(g.prog.Type(p.Type.Name).Always) == 0 {
 			continue
 		}
 		for _, f := range g.always(at[p.Name], p.Type) {
-			later := map[string]bool{}
-			f.Calls(func(name string) { later[name] = known.Defs[name] == nil })
-			if !slices.Contains(slices.Collect(maps.Values(later)), true) {
+			counts := true
+			f.Calls(func(name string) {
+				by := g.prog.Def(name)
+				if by != nil && by.Opaque && (d.Gathers || !g.leads[d.Name][name]) {
+					generic := g.prog.Def(d.Generic)
+					counts = counts && !d.Gathers && d.Instance && (generic == nil || g.leads[generic.Name][name])
+				}
+				counts = counts && (d.Instance || g.env.Defs[name] != nil && !slices.Contains(d.Circular, name))
+			})
+			if counts {
 				out = append(out, f)
 			}
+		}
+	}
+	return out
+}
+
+// opaquely gives for each def the opaque ones that it leads to. Those that call each other lead
+// to the same, and one that makes a nameless function leads to what that does. A function that
+// is given it may come ahead of it, so this goes on until nothing is added.
+func opaquely(prog *core.Program) map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	calls := map[string]map[string]bool{}
+	var in func(d *core.Def, e *core.Expr)
+	in = func(d *core.Def, e *core.Expr) {
+		if e == nil {
+			return
+		}
+		to := e.Name
+		if of := prog.Type(e.Type.Name); e.Kind == core.Make && of != nil {
+			to = of.Lends
+		}
+		if by := prog.Def(to); by != nil && (e.Kind == core.Call || e.Kind == core.Make) {
+			calls[d.Name][to] = true
+			if by.Opaque {
+				out[d.Name][to] = true
+			}
+		}
+		for _, a := range e.Args {
+			in(d, a)
+		}
+		for _, a := range e.Arms {
+			in(d, a.Result)
+		}
+	}
+	for _, d := range prog.Defs {
+		out[d.Name], calls[d.Name] = map[string]bool{}, map[string]bool{}
+		for _, e := range slices.Concat(d.Requires, d.Checks, d.Decreases, []*core.Expr{d.Body}) {
+			in(d, e)
+		}
+	}
+	for again := true; again; {
+		again = false
+		for _, d := range prog.Defs {
+			had := len(out[d.Name])
+			for to := range calls[d.Name] {
+				maps.Copy(out[d.Name], out[to])
+			}
+			again = again || len(out[d.Name]) > had
 		}
 	}
 	return out
@@ -543,11 +600,12 @@ func (g *gen) fits(v *kernel.Term, t *core.Type, depth int) []*kernel.Term {
 
 // lemma proves a fact about a def and then admits it.
 func (g *gen) lemma(d *core.Def, l *core.Lemma) {
-	if g.skip = false; d.Asked || !g.shown(d.Pos) {
+	// What speaks of several defs was perhaps not proved with any of them.
+	if g.skip = false; l.About != "" || d.Asked || !g.shown(d.Pos) {
 		g.function(l.Fn)
 	}
-	form := map[core.Kind]kernel.Op{core.ListOf: kernel.OpPush, core.Concat: kernel.OpConcat, core.Add: kernel.OpConcat, core.Set: kernel.OpSet, core.SliceOf: kernel.OpSlice}
-	k := &kernel.Lemma{Arg: l.Arg, Form: form[l.Form], Tail: l.Form == core.Add}
+	form := map[core.Kind]kernel.Op{core.ListOf: kernel.OpPush, core.Concat: kernel.OpConcat, core.Add: kernel.OpConcat, core.Set: kernel.OpSet, core.SliceOf: kernel.OpSlice, core.Call: kernel.OpApp}
+	k := &kernel.Lemma{Arg: l.Arg, Form: form[l.Form], Tail: l.Form == core.Add, List: l.List}
 	at := env{}
 	for _, p := range l.Fn.Params {
 		at[p.Name] = kernel.Var(p.Name, sortOf(p.Type))
@@ -555,7 +613,11 @@ func (g *gen) lemma(d *core.Def, l *core.Lemma) {
 	}
 	k.Claim = kernel.Implies(kernel.And(g.meanings(l.Fn.Requires, at)...), kernel.And(g.meanings(l.Fn.Ensures, at)...))
 	g.apartFromClaims()
-	admit(g.env.Defs, d.Name, k)
+	about := d.Name
+	if l.About != "" {
+		about = l.About
+	}
+	admit(g.env.Defs, about, k)
 }
 
 // lesson is a fact that holds where guard does.
