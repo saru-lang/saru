@@ -433,3 +433,34 @@ func TestCallsThatAreDeepWithinEachOther(t *testing.T) {
 		t.Errorf("%v", r.Diagnostics)
 	}
 }
+
+// The goal writes out what one of two defs says, and a fact has the name of the def. To find that
+// both are the same is a matter of few steps, and not of what is left at the end.
+func TestAFactNamesWhatTheGoalWritesOut(t *testing.T) {
+	t.Parallel()
+	r := check(t, map[string]string{
+		"spec.sa": `type Pair(name: int, value: int)
+
+fn known(names: List[int], name: int) -> bool:
+    return any(x == name for x in names)
+
+fn listed(pairs: List[Pair], name: int) -> bool:
+    return any(p.name == name for p in pairs)
+`,
+		"a.sa": `lemma same(xs: List[int], names: List[int], pairs: List[Pair], n: int):
+    require 0 <= n <= len(xs)
+    require all(known(names, xs[i]) == listed(pairs, xs[i]) for i in range(len(xs)))
+    ensure [x for x in xs[:n] if known(names, x)] == [x for x in xs[:n] if any(p.name == x for p in pairs)]
+    decreases n
+    if n > 0:
+        same(xs, names, pairs, n - 1)
+        assert xs[:n] == xs[:n - 1] + [xs[n - 1]]
+`,
+	})
+	if !r.OK {
+		t.Errorf("%v", r.Diagnostics)
+	}
+	if r.Steps > 100000 {
+		t.Errorf("%d steps", r.Steps)
+	}
+}
