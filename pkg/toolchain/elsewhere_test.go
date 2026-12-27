@@ -26,7 +26,7 @@ pub impl Fake:
     pub impl connect(address: bytes, limit: time.Duration) -> Result[Fake, driver.Problem]:
         return Ok(Fake(0, []))
 
-    pub impl query(mut self, command: bytes, args: List[driver.Value]) -> Result[List[bytes], driver.Problem]:
+    pub impl query(mut self, command: string, args: List[driver.Value]) -> Result[List[bytes], driver.Problem]:
         r: Result[List[bytes], driver.Problem] = Ok([])
         proof:
             self.said = self.said + [driver.Queried(command, args, r)]
@@ -45,7 +45,7 @@ pub impl Fake:
             self.said = self.said + [driver.Finished(r)]
         return r
 
-    pub impl exec(mut self, command: bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
+    pub impl exec(mut self, command: string, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
         r: Result[driver.Done, driver.Problem] = Ok(driver.Done(1, None))
         proof:
             self.said = self.said + [driver.Executed(command, args, r)]

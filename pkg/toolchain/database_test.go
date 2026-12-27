@@ -31,10 +31,10 @@ impl Fake:
             return Err(driver.Lost(errors.UnknownHost, None))
         return Ok(Fake(0, false, 0, []))
 
-    fn query(mut self, command: bytes, args: List[driver.Value]) -> Result[List[bytes], driver.Problem]:
+    fn query(mut self, command: string, args: List[driver.Value]) -> Result[List[bytes], driver.Problem]:
         self.left = len(args)
         mut names: List[bytes] = []
-        names.push(command.clone())
+        names.push(command.clone().intoBytes())
         proof:
             self.said = self.said + [driver.Queried(command, args, Ok(names))]
         return Ok(names)
@@ -57,13 +57,13 @@ impl Fake:
             self.said = self.said + [driver.Finished(Ok)]
         return Ok
 
-    fn exec(mut self, command: bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
+    fn exec(mut self, command: string, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
         done = self.ran(command)
         proof:
             self.said = self.said + [driver.Executed(command, args, done)]
         return done
 
-    fn ran(mut self, command: bytes) -> Result[driver.Done, driver.Problem]:
+    fn ran(mut self, command: string) -> Result[driver.Done, driver.Problem]:
         ensure (result is Ok or driver.possible(result.why)) and self.said == old(self).said
         if command == "break":
             return Err(driver.Lost(errors.Closed, None))
@@ -145,7 +145,7 @@ fn left(p: sql.Pool[Fake]) -> bytes:
         case Err(_):
             return "none "
 
-fn one(p: sql.Pool[Fake], command: bytes) -> int:
+fn one(p: sql.Pool[Fake], command: string) -> int:
     ensure true
     match p.exec(command, []):
         case Ok(d):
@@ -251,7 +251,7 @@ impl Wordy:
         say(f"connect({time.formatDuration(limit)})")
         return Ok(Wordy(0, false, false, false, []))
 
-    fn query(mut self, command: bytes, args: List[driver.Value]) -> Result[List[bytes], driver.Problem]:
+    fn query(mut self, command: string, args: List[driver.Value]) -> Result[List[bytes], driver.Problem]:
         say(command)
         self.rows = 2
         self.wrong = command == "refused"
@@ -290,7 +290,7 @@ impl Wordy:
             self.said = self.said + [driver.Finished(r)]
         return r
 
-    fn exec(mut self, command: bytes, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
+    fn exec(mut self, command: string, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
         say(command)
         self.gone = self.gone or command == "leave"
         r: Result[driver.Done, driver.Problem] = Ok(driver.Done(0, None))

@@ -2,6 +2,7 @@ use std::encoding::json
 use std::html
 use std::net::url
 use std::strconv
+use std::string as texts
 use std::strings
 
 impl link(s: bytes, n: int) -> bytes:
@@ -126,40 +127,53 @@ fn callIt(name: bytes, args: List[Got]) -> r: Option[json.Value]:
     proof:
         vs = [at(a) for a in args]
     if name == "print" or name == "trusted":
-        return textValue(printedText(args))
+        return Some(json.Text(printedText(args)))
     if name == "println":
         mut text = lineText(args)
-        text.push('\n')
-        return textValue(text)
+        text.append("\n")
+        assert text == line(vs, len(vs)) + "\n"
+        return Some(json.Text(text))
     if name == "html":
         text = printedText(args)
-        return textValue(html.escapeBytes(text))
+        return Some(json.Text(html.escape(text)))
     if name == "jstext":
         text = printedText(args)
-        return textValue(scriptText(text, len(text)))
+        b: view bytes = text
+        proof:
+            scriptIsText(b, len(b))
+            assert scriptText(b, len(b)) + b[len(b):] == scriptText(b, len(b))
+        return Some(json.Text(string.ofValid(scriptText(b, len(b)))))
     if name == "css":
         text = printedText(args)
         if isStyle(text):
-            return textValue(text)
-        return textValue("unset")
+            return Some(json.Text(text))
+        return Some(json.Text("unset"))
     if name == "bare":
         text = printedText(args)
-        return textValue(bare(text, len(text)))
+        b: view bytes = text
+        proof:
+            bareIsText(b, len(b))
+            assert bare(b, len(b)) + b[len(b):] == bare(b, len(b))
+        return Some(json.Text(string.ofValid(bare(b, len(b)))))
     if name == "quoted":
         text = printedText(args)
-        mut out: bytes = []
-        out.push('"')
-        out.append(html.escapeBytes(text))
-        out.push('"')
-        return textValue(out)
+        mut out: string = "\""
+        out.append(html.escape(text))
+        out.append("\"")
+        assert out == "\"" + html.escape(printed(vs, len(vs))) + "\""
+        return Some(json.Text(out))
     if name == "urlquery":
         text = printedText(args)
-        return textValue(url.encode(text))
+        return Some(json.Text(url.encode(text)))
     if name == "link":
         address = printedText(args)
         if isHarmless(address):
-            return textValue(link(address, len(address)))
-        return textValue("#")
+            b: view bytes = address
+            proof:
+                linkIsAscii(b, len(b))
+                texts.asciiIsText(link(b, len(b)))
+            return Some(json.Text(string.ofValid(link(b, len(b)))))
+        return Some(json.Text("#"))
     if len(args) == 0:
         return None
     if name == "printf":
@@ -183,15 +197,78 @@ fn callIt(name: bytes, args: List[Got]) -> r: Option[json.Value]:
     assert vs == [a, b]
     return ofTwo(name, a, b)
 
-impl textValue(take s: bytes) -> Option[json.Value]:
-    text = try string.of(s)
-    return Some(json.Text(text))
+# In a text, what stands for its first n signs and those after them are a text too.
+lemma scriptIsText(s: bytes, n: int):
+    require 0 <= n <= len(s) and texts.isText(s)
+    ensure texts.isText(scriptText(s, n) + s[n:])
+    decreases n
+    if n == 0:
+        assert scriptText(s, 0) + s[0:] == s
+    else:
+        c = s[n - 1]
+        scriptIsText(s, n - 1)
+        texts.textIsBytes(s)
+        piece = scriptText(s, n)[len(scriptText(s, n - 1)):]
+        assert scriptText(s, n) == scriptText(s, n - 1) + piece
+        assert c < 128 implies all(0 <= x < 0x80 for x in piece)
+        signChanged(scriptText(s, n - 1), s, n, piece)
 
-fn printedText(args: List[Got]) -> r: bytes:
+lemma bareIsText(s: bytes, n: int):
+    require 0 <= n <= len(s) and texts.isText(s)
+    ensure texts.isText(bare(s, n) + s[n:])
+    decreases n
+    if n == 0:
+        assert bare(s, 0) + s[0:] == s
+    else:
+        c = s[n - 1]
+        bareIsText(s, n - 1)
+        texts.textIsBytes(s)
+        piece = bare(s, n)[len(bare(s, n - 1)):]
+        assert bare(s, n) == bare(s, n - 1) + piece
+        assert c < 128 implies all(0 <= x < 0x80 for x in piece)
+        signChanged(bare(s, n - 1), s, n, piece)
+
+lemma insideIsText(s: bytes, n: int):
+    require 0 <= n <= len(s) and texts.isText(s)
+    ensure texts.isText(inScript(s, n) + s[n:])
+    decreases n
+    if n == 0:
+        assert inScript(s, 0) + s[0:] == s
+    else:
+        c = s[n - 1]
+        insideIsText(s, n - 1)
+        texts.textIsBytes(s)
+        piece = inScript(s, n)[len(inScript(s, n - 1)):]
+        assert inScript(s, n) == inScript(s, n - 1) + piece
+        assert c < 128 implies all(0 <= x < 0x80 for x in piece)
+        signChanged(inScript(s, n - 1), s, n, piece)
+
+# One more sign of s becomes a piece of ASCII or stays as it is.
+lemma signChanged(done: bytes, s: bytes, n: int, piece: bytes):
+    require 0 < n <= len(s) and 0 <= s[n - 1] and texts.isText(done + s[n - 1:])
+    require piece == [s[n - 1]] or s[n - 1] < 0x80 and all(0 <= x < 0x80 for x in piece)
+    ensure texts.isText(done + piece + s[n:])
+    c = s[n - 1]
+    assert done + [c] + s[n:] == done + s[n - 1:]
+    if piece == [c]:
+        assert done + piece + s[n:] == done + s[n - 1:]
+    else:
+        texts.asciiIsText([c])
+        texts.asciiIsText(piece)
+        texts.swappedIsText(done, [c], s[n:], piece)
+
+lemma linkIsAscii(s: bytes, n: int):
+    require 0 <= n <= len(s) and all(0 <= c < 256 for c in s)
+    ensure all(0 <= x < 0x80 for x in link(s, n))
+    decreases n
+    if n > 0:
+        linkIsAscii(s, n - 1)
+
+fn printedText(args: List[Got]) -> r: string:
     ensure r == printed([at(a) for a in args], len(args))
     proof:
         vs = [at(a) for a in args]
-    mut out: bytes = []
+    mut out: string = ""
     for i in range(len(args)):
         invariant out == printed(vs, i)
         v = at(args[i])
@@ -204,11 +281,11 @@ fn printedText(args: List[Got]) -> r: bytes:
         assert i == 0 or vs[i - 1] == at(args[i - 1])
     return out
 
-fn lineText(args: List[Got]) -> r: bytes:
+fn lineText(args: List[Got]) -> r: string:
     ensure r == line([at(a) for a in args], len(args))
     proof:
         vs = [at(a) for a in args]
-    mut out: bytes = []
+    mut out: string = ""
     for i in range(len(args)):
         invariant out == line(vs, i)
         if i > 0:
@@ -314,7 +391,11 @@ fn ofOne(name: bytes, v: json.Value) -> r: Option[json.Value]:
     if name == "json":
         text = json.write(v)
         written: view bytes = text
-        return textValue(inScript(written, len(written)))
+        proof:
+            insideIsText(written, len(written))
+            assert inScript(written, len(written)) + written[len(written):]
+                == inScript(written, len(written))
+        return Some(json.Text(string.ofValid(inScript(written, len(written)))))
     return None
 
 fn slicing(args: List[Got]) -> r: Option[json.Value]:
@@ -352,7 +433,8 @@ fn cut(v: json.Value, from: int, to: Option[int]) -> r: Option[json.Value]:
                     pass
             if not (from <= end and end <= s.countBytes()):
                 return None
-            return textValue(s.bytes[from:end].clone())
+            part = try string.of(s.bytes[from:end].clone())
+            return Some(json.Text(part))
         case json.Array(items):
             mut end = len(items)
             match to:

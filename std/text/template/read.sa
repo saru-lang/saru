@@ -1,5 +1,6 @@
 use std::encoding::json
 use std::strconv
+use std::string as texts
 use std::strings
 
 pub impl isFunction(name: bytes) -> bool:
@@ -90,8 +91,9 @@ lemma functionNames(name: bytes):
     assert xs[14] == "printf" and xs[15] == "json" and xs[16] == "html" and xs[17] == "urlquery"
     assert xs[18] == "link" and xs[19] == "jstext" and xs[20] == "css" and xs[21] == "bare"
     assert xs[22] == "quoted" and xs[23] == "trusted"
+    assert all(texts.isText(x) for x in xs)
 
-pub impl read(name: bytes, s: bytes) -> Result[List[Template], SyntaxError]:
+pub impl read(name: string, s: bytes) -> Result[List[Template], SyntaxError]:
     match try body(s, 0, false, deepest, [], []):
         case Body(nodes, more, ending, end, _):
             if ending is AtEnd:
@@ -121,9 +123,13 @@ impl body(
             before = nodes
             others = found
         match lead(s, from, cut):
-            case Lead(text, open, here):
-                if len(text) > 0:
+            case Lead(written, open, here):
+                text = try string.of(written) else Err(SyntaxError(from))
+                proof:
+                    value = text
+                if text != "":
                     nodes.push(Text(text))
+                assert nodes == plain(before, value)
                 if open >= len(s):
                     return Ok(Body(nodes, found, AtEnd, open, false))
                 match try tag(s, here, depth, nodes, found):
@@ -149,8 +155,14 @@ lemma goesOn(
     end: int,
     cut: bool
 ):
-    require lead(s, at, trims).open < len(s)
-    require tag(s, lead(s, at, trims).here, depth, plain(done, lead(s, at, trims).text), more)
+    require lead(s, at, trims).open < len(s) and texts.isText(lead(s, at, trims).text)
+    require tag(
+        s,
+        lead(s, at, trims).here,
+        depth,
+        plain(done, string.ofValid(lead(s, at, trims).text)),
+        more
+    )
         == Ok(Go(then, found, end, cut))
     ensure body(s, at, trims, depth, done, more) == body(s, end, cut, depth, then, found)
     pass
@@ -191,11 +203,16 @@ impl opening(s: bytes, at: int) -> int:
         i += 1
     return i
 
-proof plainStays(name: bytes, s: bytes):
-    strings.indexAt(s, "{{")
-    noOpening(s, 0)
-    assert s[0:len(s)] == s
-    assert opening(s, 0) == len(s)
+proof plainStays(name: string, s: string):
+    b = s.bytes
+    strings.indexAt(b, "{{")
+    noOpening(b, 0)
+    assert b[0:len(b)] == b
+    assert opening(b, 0) == len(b)
+    assert lead(b, 0, false) == Lead(b, len(b), len(b))
+    assert string.of(b) == Some(string.ofValid(b))
+    assert string.ofValid(b) == s
+    assert body(b, 0, false, deepest, [], []) == Ok(Body(plain([], s), [], AtEnd, len(b), false))
     assert len(plain([], s)) <= 1
 
 lemma noOpening(s: bytes, at: int):
@@ -300,7 +317,7 @@ impl textAt(s: bytes, at: int) -> Result[Read, SyntaxError]:
     if has(s, at, "`"):
         end = rawEnd(s, at + 1)
         if end < len(s):
-            value = s[at + 1:end].clone()
+            value = try string.of(s[at + 1:end].clone()) else Err(SyntaxError(at))
             return Ok(Read(value, end + 1))
         return Err(SyntaxError(at))
     end = quoteEnd(s, at + 1) + 1
@@ -311,7 +328,8 @@ impl textAt(s: bytes, at: int) -> Result[Read, SyntaxError]:
         assert s[at:end] == s[at:stop]
     match strconv.unquote(s[at:stop]):
         case Some(value):
-            return Ok(Read(value.clone(), end))
+            text = try string.of(value.clone()) else Err(SyntaxError(at))
+            return Ok(Read(text, end))
         case None:
             return Err(SyntaxError(at))
 
@@ -386,10 +404,8 @@ fn choicePart(s: bytes, word: bytes, at: int, depth: int) -> Result[Part, Syntax
     decreases len(s) - at, 2
     if depth <= 0:
         return Err(SyntaxError(at))
-    mut first = Named("", at)
-    if word == "range":
-        first = named(s, at, ",")
-    name = named(s, first.end, ":=")
+    first = try starts(s, word, at)
+    name = try named(s, first.end, ":=")
     if first.name != "" and name.name == "":
         return Err(SyntaxError(first.end))
     match try pipeline(s, name.end, depth):
@@ -398,8 +414,8 @@ fn choicePart(s: bytes, word: bytes, at: int, depth: int) -> Result[Part, Syntax
             then = try body(s, c.end, c.trims, depth - 1, [], [])
             proof:
                 value = e
-                assert first == (named(s, at, ",") if word == "range" else Named("", at))
-                assert name == named(s, first.end, ":=")
+                assert starts(s, word, at) == Ok(first)
+                assert named(s, first.end, ":=") == Ok(name)
                 assert pipeline(s, name.end, depth) is Ok
                 assert pipeline(s, name.end, depth).value.end == after
                 assert pipeline(s, name.end, depth).value.value == value
@@ -472,8 +488,8 @@ lemma elseControl(
     e: Body
 ):
     require word != "block" and depth > 0
-    require first == (named(s, at, ",") if word == "range" else Named("", at))
-    require name == named(s, first.end, ":=") and (first.name == "" or name.name != "")
+    require starts(s, word, at) == Ok(first)
+    require named(s, first.end, ":=") == Ok(name) and (first.name == "" or name.name != "")
     require pipeline(s, name.end, depth) == Ok(Found(value, after))
     require closed(s, after) == Ok(c)
     require body(s, c.end, c.trims, depth - 1, [], []) == Ok(then) and then.ending is AtElse
@@ -506,7 +522,7 @@ impl command(s: bytes, start: int, depth: int) -> Result[Found, SyntaxError]:
         return operand(s, at, depth)
     match try operands(s, end, depth, []):
         case Operands(values, stop):
-            e = Call(name.clone(), values)
+            e = Call(string.ofValid(name.clone()), values)
             return Ok(Found(e, stop))
 
 impl operand(s: bytes, at: int, depth: int) -> Result[Found, SyntaxError]:
@@ -515,7 +531,7 @@ impl operand(s: bytes, at: int, depth: int) -> Result[Found, SyntaxError]:
         return Err(SyntaxError(at))
     c = s[at]
     if c == '.':
-        read = fields(s, at, Dot)
+        read = try fields(s, at, Dot)
         match take read:
             case Found(value, end):
                 mut next = at + 1
@@ -524,13 +540,12 @@ impl operand(s: bytes, at: int, depth: int) -> Result[Found, SyntaxError]:
                 return Ok(Found(value, next))
     if c == '$':
         end = nameEnd(s, at + 1)
-        v = Variable(s[at:end].clone())
-        return Ok(fields(s, end, v))
+        name = try textIn(s, at, end)
+        return fields(s, end, Variable(name))
     if c == '"' or c == '`':
         match try textAt(s, at):
             case Read(value, stop):
-                text = try string.of(value) else Err(SyntaxError(at))
-                t = json.Text(text)
+                t = json.Text(value)
                 e = Constant(t)
                 return Ok(Found(e, stop))
     if c == '(':
@@ -541,7 +556,7 @@ impl operand(s: bytes, at: int, depth: int) -> Result[Found, SyntaxError]:
             case Found(value, stop):
                 end = afterSpaces(s, stop)
                 if has(s, end, ")"):
-                    return Ok(fields(s, end + 1, value))
+                    return fields(s, end + 1, value)
                 return Err(SyntaxError(end))
     if c == '-' or '0' <= c and c <= '9':
         end = numberEnd(s, at)
@@ -570,7 +585,7 @@ fn wordAt(s: bytes, at: int, end: int) -> Result[Found, SyntaxError]:
         e = Constant(json.Null)
         return Ok(Found(e, end))
     if isFunction(name):
-        e = Call(name.clone(), [])
+        e = Call(string.ofValid(name.clone()), [])
         return Ok(Found(e, end))
     return Err(SyntaxError(at))
 
@@ -586,8 +601,8 @@ impl isOperand(s: bytes, at: int) -> bool:
         assert not (c in ".$\"`(")
     return c == '-' and at + 1 < len(s) and '0' <= s[at + 1] and s[at + 1] <= '9'
 
-impl fields(s: bytes, at: int, take e: Expression) -> Found:
-    ensure result.end >= at
+impl fields(s: bytes, at: int, take e: Expression) -> Result[Found, SyntaxError]:
+    ensure result is Err or result.value.end >= at
     mut value = e
     mut from = at
     proof:
@@ -597,13 +612,16 @@ impl fields(s: bytes, at: int, take e: Expression) -> Found:
         invariant goal == fields(s, from, value)
         decreases len(s) - from
         if from < 0 or from >= len(s):
-            return Found(value, from)
+            return Ok(Found(value, from))
         end = nameEnd(s, from + 1)
         if from < 0 or not has(s, from, ".") or end == from + 1:
-            return Found(value, from)
-        name = s[from + 1:end].clone()
+            return Ok(Found(value, from))
+        name = try textIn(s, from + 1, end)
         value = Field(value, name)
         from = end
+
+impl textIn(s: bytes, a: int, b: int) -> Result[string, SyntaxError]:
+    return Ok(try string.of(cutOut(s, a, b).clone()) else Err(SyntaxError(a)))
 
 impl numberEnd(s: bytes, at: int) -> int:
     ensure result >= at and (result == at or result <= len(s))
@@ -681,19 +699,20 @@ impl piped(s: bytes, start: int, depth: int, take e: Expression) -> Result[Found
                     case _:
                         return Err(SyntaxError(at))
 
-impl named(s: bytes, start: int, sign: bytes) -> Named:
+impl named(s: bytes, start: int, sign: bytes) -> Result[Named, SyntaxError]:
     if start < 0 or start >= len(s):
-        return Named("", start)
+        return Ok(Named("", start))
     at = afterSpaces(s, start)
     end = nameEnd(s, at + 1)
     if not has(s, at, "$") or not has(s, afterSpaces(s, end), sign):
-        return Named("", start)
-    return Named(s[at:end].clone(), afterSpaces(s, end) + len(sign))
+        return Ok(Named("", start))
+    name = try textIn(s, at, end)
+    return Ok(Named(name, afterSpaces(s, end) + len(sign)))
 
 impl choice(
     word: bytes,
-    index: bytes,
-    name: bytes,
+    index: string,
+    name: string,
     take value: Expression,
     take then: List[Node],
     take rest: List[Node]
@@ -737,8 +756,8 @@ impl simple(s: bytes, word: bytes, at: int, end: int, depth: int) -> Result[Part
                         c = try closed(s, next)
                         node = Use(name, value)
                         return Ok(Part(node, [], c.end, c.trims))
-    fresh = named(s, at, ":=")
-    known = named(s, at, "=")
+    fresh = try named(s, at, ":=")
+    known = try named(s, at, "=")
     match try pipeline(s, fresh.end if fresh.name != "" else known.end, depth):
         case Found(value, stop):
             c = try closed(s, stop)

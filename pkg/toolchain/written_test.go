@@ -88,3 +88,85 @@ impl run(n: int) -> bytes:
 		"=?utf-8?q?Zo=C3=AB?= <z@x.y>\n\"a \\\"b\\\"\\\\\" <\"é \\\"ü@ö\"@x.y>\n<>\n"+
 		"192.0.2.1 2001:db8::ab ::ffff:192.0.2.1 1.2.0.192.in-addr.arpa\n")
 }
+
+// Bytes that are no UTF-8 cannot come from a template or a search, because neither
+// takes them. A template says where they stand.
+//
+// [spec: strings/written-for-people]
+// [spec: strings/in-the-library]
+func TestTemplatesAndSearchesGiveText(t *testing.T) {
+	t.Parallel()
+	const spec = `use std::log::slog
+use std::time
+
+fn run(n: int) -> bytes:
+    require n == 7
+    ensure true
+
+fn told(at: time.Moment, name: string) -> string:
+    require time.isMoment(at)
+    return slog.line(slog.Plain, at, slog.Info, name, [slog.text(name.clone(), name.clone())])
+`
+	const code = `use std::encoding::json
+use std::html::template as pages
+use std::regexp
+use std::text::template
+
+fn filled(source: bytes, name: string) -> string:
+    ensure true
+    match template.read("é", source):
+        case Err(why): return f"wrong at {why.at}"
+        case Ok(ts):
+            match template.run(ts, "é", json.Object([json.Member("é", json.Text(name.clone()))])):
+                case Ok(text): return text
+                case Err(template.NoVariable(variable)): return f"no {variable}"
+                case Err(template.BadCall(called)): return f"bad {called}"
+                case Err(_): return "another"
+
+fn page(source: bytes, name: string) -> string:
+    ensure true
+    match pages.read("é", source):
+        case Err(pages.Unsafe(where)): return f"unsafe {where}"
+        case Err(_): return "wrong"
+        case Ok(ts):
+            match pages.run(ts, "é", json.Text(name.clone())):
+                case Ok(text): return text
+                case Err(_): return "another"
+
+fn around(groups: List[string]) -> string:
+    if len(groups) < 3:
+        return "?"
+    return f"<{groups[0]}{groups[1]}{groups[2]}>"
+
+impl run(n: int) -> bytes:
+    mut out: string = ""
+    sources: List[bytes] = [
+        "é{{.é}}{{printf \"%4s|%-3s|%s漢\" .é \"é\" .é}}",
+        "{{jstext .é}} {{json .é}} {{link .é}} {{urlquery .é}} {{bare .é}} {{quoted .é}}",
+        "{{slice .é 0 1}}",
+        "{{$é}}",
+        "ab{{.é}}\xff",
+        "ab{{.\xff}}",
+        "ab{{\"\\xff\"}}",
+        "ab{{$\xff := 1}}",
+        "ab{{define \"\xff\"}}{{end}}",
+        "ab{{/* \xff */}}"
+    ]
+    for source in sources:
+        out.append(f"{filled(source, "ü<")}\n")
+    out.append(f"{page("<b title=\"é{{.}}\">{{.}}漢</b>", "ü<")} {page("<{{.}}>", "a")}\n")
+    match regexp.compile("(é|x)+(.)"):
+        case None: pass
+        case Some(e):
+            text = "aéé漢b漢x😀c"
+            out.append(f"{e.replace(text, "[$1ü$2$$]")} {e.replaceBy(text, around)}\n")
+            out.append(f"{string.join(e.split(text), "|")}\n")
+    return f"{out}{told(time.moment(time.epoch, time.zero), "é =")}"
+`
+	runsAlike(t, spec, code, "éü<  ü<|é  |ü<漢\n"+
+		`ü\u003C "ü\u003c" %C3%BC%3C %C3%BC%3C ü&#x3C; "ü&lt;"`+"\n"+
+		"bad slice\nno $é\nwrong at 9\nwrong at 5\nwrong at 4\nwrong at 4\nwrong at 11\nab\n"+
+		"<b title=\"éü&lt;\">ü&lt;漢</b> unsafe é\n"+
+		"a[éü漢$]b漢[xü😀$]c a<éé漢é漢>b漢<x😀x😀>c\na|b漢|c\n"+
+		"time=1970-01-01T00:00:00Z level=INFO msg=\"é =\" \"é =\"=\"é =\"\n")
+}

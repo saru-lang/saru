@@ -76,7 +76,7 @@ func TestLinesOfJSONAreThoseOfGo(t *testing.T) {
 const changes = `use std::regexp
 use std::strings
 
-fn swapped(groups: List[bytes]) -> bytes:
+fn swapped(groups: List[string]) -> string:
     if len(groups) < 3:
         return "?"
     return f"{groups[2]}<{groups[0]}>{groups[1]}"
@@ -88,8 +88,9 @@ impl f(s: bytes) -> bytes:
             pass
         case Some(e):
             for line in strings.split(s, '\n'):
-                if len(line) < 1000:
-                    out.append(e.replaceBy(line, swapped))
+                text = string.of(line.clone())
+                if text is Some and text.value.countBytes() < 1000:
+                    out.append(e.replaceBy(text.value, swapped))
                 out.push('\n')
     return out
 `
@@ -101,7 +102,7 @@ func TestMatchesChangeAsInGo(t *testing.T) {
 	for range 2000 {
 		var s string
 		for range r.Intn(12) {
-			s += string("abcxyé"[r.Intn(5)])
+			s += []string{"a", "b", "c", "x", "y", "é", "漢"}[r.Intn(7)]
 		}
 		in = append(in, s)
 		want = append(want, x.ReplaceAllStringFunc(s, func(whole string) string {

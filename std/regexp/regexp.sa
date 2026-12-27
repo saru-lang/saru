@@ -92,24 +92,25 @@ pub impl Regexp:
             assert allFrom(p, s, i, ended) == []
         return out
 
-    pub impl replace(self, s: bytes, new: bytes) -> bytes:
+    pub impl replace(self, s: string, new: string) -> string:
         proof:
             p = patterns.parse(self.text).value
             names = p.names
             all_ = allFrom(p, s, 0, -1)
             mut seen: List[Match] = []
+        b: view bytes = s
         mut memo = matching.empty()
         mut out: bytes = []
         mut rest = 0
         mut i = 0
         mut ended = -1
-        while i <= len(s):
+        while i <= len(b):
             invariant 0 <= i and matching.isTrue(memo, self.machine, s)
             invariant seen + allFrom(p, s, i, ended) == all_
             invariant out == replacedFirst(s, seen, len(seen), new, names)
             invariant rest == (spanOf(seen[len(seen) - 1]).stop if len(seen) > 0 else 0)
-            invariant 0 <= rest <= len(s)
-            decreases len(s) - i
+            invariant 0 <= rest <= len(b)
+            decreases len(b) - i
             hit = self.nextHit(s, i, ended, mut memo)
             if hit is None:
                 break
@@ -124,9 +125,9 @@ pub impl Regexp:
                 assert seen[len(before)] == m and len(seen) == len(before) + 1
                 assert replacedFirst(s, seen, len(seen), new, names)
                     == replacedFirst(s, before, len(before), new, names)
-                        + s[rest:spanOf(m).start]
+                        + b[rest:spanOf(m).start]
                         + filledFrom(new, 0, s, m, names)
-            out.append(part(s, rest, hit.value.at.start))
+            out.append(part(b, rest, hit.value.at.start))
             fill(mut out, new, s, hit.value.point, self.groupNames)
             rest = hit.value.at.stop
             i = hit.value.next
@@ -134,28 +135,37 @@ pub impl Regexp:
         proof:
             assert allFrom(p, s, i, ended) == []
             assert seen == all_
-        out.append(part(s, rest, len(s)))
+        out.append(part(b, rest, len(b)))
         proof:
-            assert s[rest:len(s)] == s[rest:]
-        return out
+            assert b[rest:len(b)] == b[rest:]
+            textsAreApart(p, b)
+            replacedIsText(b, all_, len(all_), new, names)
+            if len(all_) > 0:
+                assert isApart(b, all_[len(all_) - 1])
+                spanIsCut(b, all_[len(all_) - 1])
+            restIsText(b, rest)
+            texts.joinedIsText(replacedFirst(b, all_, len(all_), new, names), b[rest:])
+        return string.ofValid(out)
 
-    pub impl replaceBy(self, s: bytes, change: fn(List[bytes]) -> bytes) -> bytes:
+    pub impl replaceBy(self, s: string, change: fn(List[string]) -> string) -> string:
         proof:
             p = patterns.parse(self.text).value
             all_ = allFrom(p, s, 0, -1)
             mut seen: List[Match] = []
+            textsAreApart(p, s)
+        b: view bytes = s
         mut memo = matching.empty()
         mut out: bytes = []
         mut rest = 0
         mut i = 0
         mut ended = -1
-        while i <= len(s):
+        while i <= len(b):
             invariant 0 <= i and matching.isTrue(memo, self.machine, s)
             invariant seen + allFrom(p, s, i, ended) == all_
             invariant out == changedFirst(s, seen, len(seen), change)
             invariant rest == (spanOf(seen[len(seen) - 1]).stop if len(seen) > 0 else 0)
-            invariant 0 <= rest <= len(s)
-            decreases len(s) - i
+            invariant 0 <= rest <= len(b) and texts.isText(out) and isCut(b, rest)
+            decreases len(b) - i
             hit = self.nextHit(s, i, ended, mut memo)
             if hit is None:
                 break
@@ -165,16 +175,21 @@ pub impl Regexp:
                 seen = seen + [m]
                 assert allFrom(p, s, i, ended)
                     == [m] + allFrom(p, s, hit.value.next, hit.value.ended)
+                hitIsApart(b, all_, before, m, allFrom(p, b, hit.value.next, hit.value.ended))
+                partIsText(b, rest, spanOf(m).start)
                 assert seen + allFrom(p, s, hit.value.next, hit.value.ended) == all_
+                was = out
                 sameChanged(s, before, seen, len(before), change)
                 assert seen[len(before)] == m and len(seen) == len(before) + 1
                 assert changedFirst(s, seen, len(seen), change)
                     == changedFirst(s, before, len(before), change)
-                        + s[rest:spanOf(m).start]
-                        + change(textsOf(s, m))
-            out.append(part(s, rest, hit.value.at.start))
-            texts = textsAt(s, hit.value.point)
-            changed = change(texts)
+                        + b[rest:spanOf(m).start]
+                        + change(textsOf(s, m)).bytes
+            out.append(part(b, rest, hit.value.at.start))
+            changed = change(textsAt(b, hit.value.point))
+            proof:
+                texts.joinedIsText(was, b[rest:spanOf(m).start])
+                texts.joinedIsText(was + b[rest:spanOf(m).start], changed)
             out.append(changed)
             rest = hit.value.at.stop
             i = hit.value.next
@@ -182,37 +197,41 @@ pub impl Regexp:
         proof:
             assert allFrom(p, s, i, ended) == []
             assert seen == all_
-        out.append(part(s, rest, len(s)))
+        out.append(part(b, rest, len(b)))
         proof:
-            assert s[rest:len(s)] == s[rest:]
-        return out
+            assert b[rest:len(b)] == b[rest:]
+            restIsText(b, rest)
+            texts.joinedIsText(changedFirst(b, all_, len(all_), change), b[rest:])
+        return string.ofValid(out)
 
-    pub impl split(self, s: bytes) -> List[bytes]:
+    pub impl split(self, s: string) -> List[string]:
         proof:
             p = patterns.parse(self.text).value
             all_ = allFrom(p, s, 0, -1)
             mut seen: List[Match] = []
-        if len(self.text) != 0 and len(s) == 0:
+            textsAreApart(p, s)
+        if len(self.text) != 0 and s == "":
             proof:
                 assert self.text != "" and s == ""
                 assert self.split(s) == [s]
             return [s.clone()]
+        b: view bytes = s
         mut memo = matching.empty()
-        mut parts: List[bytes] = []
+        mut parts: List[string] = []
         mut from = 0
         mut start = 0
         mut any_ = false
         mut i = 0
         mut ended = -1
-        while i <= len(s):
+        while i <= len(b):
             invariant 0 <= i and matching.isTrue(memo, self.machine, s)
             invariant seen + allFrom(p, s, i, ended) == all_
             invariant parts == between(s, seen, len(seen))
             invariant any_ == (len(seen) > 0)
             invariant from == (spanOf(seen[len(seen) - 1]).stop if len(seen) > 0 else 0)
-            invariant 0 <= from <= len(s)
+            invariant 0 <= from <= len(b) and isCut(b, from)
             invariant len(seen) == 0 or start == spanOf(seen[len(seen) - 1]).start
-            decreases len(s) - i
+            decreases len(b) - i
             hit = self.nextHit(s, i, ended, mut memo)
             if hit is None:
                 break
@@ -222,14 +241,16 @@ pub impl Regexp:
                 seen = seen + [m]
                 assert allFrom(p, s, i, ended)
                     == [m] + allFrom(p, s, hit.value.next, hit.value.ended)
+                hitIsApart(b, all_, before, m, allFrom(p, b, hit.value.next, hit.value.ended))
+                partIsText(b, from, spanOf(m).start)
                 assert seen + allFrom(p, s, hit.value.next, hit.value.ended) == all_
                 sameBetween(s, before, seen, len(before))
                 assert seen[len(before)] == m and len(seen) == len(before) + 1
                 assert between(s, seen, len(seen))
                     == between(s, before, len(before))
-                        + ([s[from:spanOf(m).start]] if spanOf(m).stop > 0 else [])
+                        + ([string.ofValid(b[from:spanOf(m).start])] if spanOf(m).stop > 0 else [])
             if hit.value.at.stop > 0:
-                parts.push(part(s, from, hit.value.at.start).clone())
+                parts.push(string.ofValid(part(b, from, hit.value.at.start).clone()))
             from = hit.value.at.stop
             start = hit.value.at.start
             any_ = true
@@ -247,11 +268,12 @@ pub impl Regexp:
             last_ = spanOf(all_[len(all_) - 1])
             assert from == last_.stop and start == last_.start
             assert parts == between(s, all_, len(all_))
-            assert self.split(s) == parts + ([s[from:]] if start != len(s) else [])
-        if start != len(s):
-            parts.push(part(s, from, len(s)).clone())
+            assert self.split(s) == parts + ([string.ofValid(b[from:])] if start != len(b) else [])
+        if start != len(b):
             proof:
-                assert s[from:len(s)] == s[from:]
+                assert b[from:len(b)] == b[from:]
+                restIsText(b, from)
+            parts.push(string.ofValid(part(b, from, len(b)).clone()))
         return parts
 
     # One from what was made of its text.
@@ -707,7 +729,7 @@ lemma replacedAlike(
     pass
 
 lemma sameChanged(
-    s: bytes, a: List[Match], b: List[Match], n: int, change: fn(List[bytes]) -> bytes
+    s: bytes, a: List[Match], b: List[Match], n: int, change: fn(List[string]) -> string
 ):
     require 0 <= n <= len(a) and n <= len(b) and b[:len(a)] == a and len(a) == n
     ensure changedFirst(s, b, n, change) == changedFirst(s, a, n, change)
@@ -716,7 +738,7 @@ lemma sameChanged(
     changedAlike(s, a, b, n, change)
 
 lemma changedAlike(
-    s: bytes, a: List[Match], b: List[Match], n: int, change: fn(List[bytes]) -> bytes
+    s: bytes, a: List[Match], b: List[Match], n: int, change: fn(List[string]) -> string
 ):
     require 0 <= n <= len(a) and n <= len(b) and all(a[k] == b[k] for k in range(n))
     ensure changedFirst(s, b, n, change) == changedFirst(s, a, n, change)
@@ -724,17 +746,22 @@ lemma changedAlike(
     pass
 
 # The text of each group.
-fn textsAt(s: bytes, p: ways.Point) -> List[bytes]:
-    require isWithin(p.marks, len(s))
+fn textsAt(s: bytes, p: ways.Point) -> List[string]:
+    require isWithin(p.marks, len(s)) and isApart(s, matchOf(p))
     ensure result == textsOf(s, matchOf(p))
-    mut out: List[bytes] = []
+    mut out: List[string] = []
     out.reserve(len(p.marks) // 2)
     for k in range(len(p.marks) // 2):
         invariant len(out) == k
-        invariant all(out[j] == groupText(s, matchOf(p), j) for j in range(k))
+        invariant all(out[j] == string.ofValid(groupText(s, matchOf(p), j)) for j in range(k))
         mut group: bytes = []
         addGroup(mut group, s, p, k)
-        out.push(group)
+        proof:
+            groupIsText(s, matchOf(p), k)
+            nothing: bytes = ""
+            assert nothing + groupText(s, matchOf(p), k) == groupText(s, matchOf(p), k)
+            assert group == groupText(s, matchOf(p), k)
+        out.push(string.ofValid(group))
     return out
 
 # The slice, up to the end of the text if b lies beyond it.
@@ -1003,6 +1030,287 @@ lemma endsWithin(steps: List[matching.Step], pc: int, s: bytes, p: ways.Point, f
                 assert out == []
             case Done:
                 assert out == [p]
+
+# Whether a place is none, or one where a text can be cut.
+fn isCut(s: bytes, at: int) -> bool:
+    return at < 0 or at <= len(s) and texts.isText(s[:at])
+
+fn areCuts(marks: List[int], s: bytes) -> bool:
+    return all(isCut(s, x) for x in marks)
+
+fn haveCuts(ends: List[ways.Point], s: bytes) -> bool:
+    return all(areCuts(q.marks, s) for q in ends)
+
+lemma charMoves(s: bytes, at: int):
+    require 0 <= at < len(s)
+    ensure utf8.charAt(s[at:], 0) == utf8.charAt(s, at)
+    rest = s[at:]
+    assert rest[0] == s[at] and (len(rest) > 1) == (at + 1 < len(s))
+    assert (len(rest) > 2) == (at + 2 < len(s)) and (len(rest) > 3) == (at + 3 < len(s))
+    if s[at] >= 0xc2 and len(rest) > 1:
+        assert rest[1] == s[at + 1]
+        if s[at] >= 0xe0 and len(rest) > 2:
+            assert rest[2] == s[at + 2]
+            if s[at] >= 0xf0 and len(rest) > 3:
+                assert rest[3] == s[at + 3]
+
+lemma charIsCut(s: bytes, at: int):
+    require 0 <= at < len(s) and texts.isText(s) and texts.isText(s[:at])
+    ensure at + utf8.charAt(s, at).size <= len(s)
+    ensure texts.isText(s[:at + utf8.charAt(s, at).size])
+    rest = s[at:]
+    assert s[:at] + rest == s
+    texts.joinedIsText(s[:at], rest)
+    texts.firstOfText(rest)
+    charMoves(s, at)
+    n = utf8.charAt(s, at).size
+    texts.joinedIsText(s[:at], rest[:n])
+    assert s[:at] + rest[:n] == s[:at + n]
+
+lemma bothCuts(a: List[ways.Point], b: List[ways.Point], s: bytes):
+    require haveCuts(a, s) and haveCuts(b, s)
+    ensure haveCuts(a + b, s)
+    assert all(areCuts((a + b)[k].marks, s) for k in range(len(a + b))):
+        if k < len(a):
+            assert (a + b)[k] == a[k]
+        else:
+            assert (a + b)[k] == b[k - len(a)]
+
+# All that a search in a text marks is a place where the text can be cut.
+lemma endsAreCuts(steps: List[matching.Step], pc: int, s: bytes, p: ways.Point, far: int):
+    require texts.isText(s) and isCut(s, p.at) and areCuts(p.marks, s)
+    ensure haveCuts(matching.runs(steps, pc, s, p, far), s)
+    decreases len(s) - p.at, far, len(steps) - pc
+    if 0 <= pc < len(steps) and 0 <= p.at <= len(s) and far >= 0:
+        match steps[pc]:
+            case One(_, _, _, depth):
+                if p.at < len(s):
+                    charIsCut(s, p.at)
+                    next = ways.Point(p.at + utf8.charAt(s, p.at).size, p.marks)
+                    endsAreCuts(steps, pc + 1, s, next, depth)
+            case Keep(mark):
+                assert areCuts(ways.marked(p, mark).marks, s)
+                endsAreCuts(steps, pc + 1, s, ways.marked(p, mark), far)
+            case Jump(to):
+                if to > pc:
+                    endsAreCuts(steps, to, s, p, far)
+            case Fork(first, second):
+                if first > pc and second > pc:
+                    a = matching.runs(steps, first, s, p, far)
+                    b = matching.runs(steps, second, s, p, far)
+                    endsAreCuts(steps, first, s, p, far)
+                    endsAreCuts(steps, second, s, p, far)
+                    bothCuts(a, b, s)
+            case Loop(body, depth, lazy):
+                fewest = far if far < depth else depth
+                on = matching.runs(steps, pc + 1, s, p, fewest)
+                endsAreCuts(steps, pc + 1, s, p, fewest)
+                if far > depth and depth >= 0:
+                    more = matching.runs(steps, body, s, p, depth)
+                    endsAreCuts(steps, body, s, p, depth)
+                    bothCuts(on, more, s)
+                    bothCuts(more, on, s)
+                    assert matching.runs(steps, pc, s, p, far) == (on + more if lazy else more + on)
+            case Round(depth):
+                endsAreCuts(steps, pc + 1, s, p, far if far < depth else depth)
+            case Check(_):
+                endsAreCuts(steps, pc + 1, s, p, far)
+            case _:
+                pass
+
+lemma foundIsCut(steps: List[matching.Step], s: bytes, i: int, groups: int):
+    require texts.isText(s) and isCut(s, i) and 0 <= groups
+    ensure matching.firstFrom(steps, s, i, groups) is None
+        or areCuts(matching.firstFrom(steps, s, i, groups).value.marks, s)
+    decreases len(s) - i
+    if 0 <= i <= len(s):
+        begun = ways.Point(i, [-1 for k in range(2 * groups)])
+        assert areCuts(begun.marks, s)
+        endsAreCuts(steps, 0, s, begun, 0)
+        ends = matching.runs(steps, 0, s, begun, 0)
+        if len(ends) > 0:
+            assert areCuts(ends[0].marks, s)
+        elif i < len(s):
+            charIsCut(s, i)
+            foundIsCut(steps, s, i + utf8.charAt(s, i).size, groups)
+
+# The same for a match as others see it.
+fn isApart(s: bytes, m: Match) -> bool:
+    return all(
+        g is None
+            or 0 <= g.value.start
+                and 0 <= g.value.stop
+                and isCut(s, g.value.start)
+                and isCut(s, g.value.stop)
+            for g in m.groups
+    )
+
+lemma matchIsApart(s: bytes, p: ways.Point):
+    require areCuts(p.marks, s)
+    ensure isApart(s, matchOf(p))
+    m = matchOf(p)
+    assert all(
+        m.groups[k] is None
+            or isCut(s, m.groups[k].value.start) and isCut(s, m.groups[k].value.stop)
+            for k in range(len(m.groups))
+    ):
+        assert isCut(s, p.marks[2 * k]) and isCut(s, p.marks[2 * k + 1])
+
+lemma allAreApart(p: patterns.Pattern, s: bytes, i: int, ended: int):
+    require texts.isText(s) and isCut(s, i) and building.isShort(p)
+    ensure all(isApart(s, m) for m in allFrom(p, s, i, ended))
+    decreases len(s) - i
+    if 0 <= i <= len(s):
+        sameSearch(p, s, i)
+        foundIsCut(building.steps(p), s, i, len(p.names))
+        found = firstFrom(p, s, i)
+        if found is Some:
+            m = matchOf(found.value)
+            matchIsApart(s, found.value)
+            at = spanOf(m)
+            if at.stop > i:
+                allAreApart(p, s, at.stop, at.stop)
+            elif i < len(s):
+                charIsCut(s, i)
+                allAreApart(p, s, i + utf8.charAt(s, i).size, at.stop)
+            else:
+                assert allFrom(p, s, i + 1, at.stop) == []
+
+# What allFrom gives for a whole text.
+lemma textsAreApart(p: patterns.Pattern, s: bytes):
+    require texts.isText(s) and building.isShort(p)
+    ensure all(isApart(s, m) for m in allFrom(p, s, 0, -1)) and isCut(s, 0)
+    assert s[:0] == ""
+    texts.asciiIsText("")
+    allAreApart(p, s, 0, -1)
+
+lemma hitIsApart(s: bytes, all_: List[Match], before: List[Match], m: Match, after: List[Match]):
+    require all_ == before + ([m] + after) and all(isApart(s, x) for x in all_)
+    require isCut(s, 0)
+    ensure isApart(s, m) and isCut(s, spanOf(m).start) and isCut(s, spanOf(m).stop)
+    ensure spanOf(m).start >= 0 and spanOf(m).stop >= 0
+    assert all_[len(before)] == m
+    assert isApart(s, m)
+    spanIsCut(s, m)
+
+lemma spanIsCut(s: bytes, m: Match):
+    require isApart(s, m) and isCut(s, 0)
+    ensure isCut(s, spanOf(m).start) and isCut(s, spanOf(m).stop)
+    ensure spanOf(m).start >= 0 and spanOf(m).stop >= 0
+    if len(m.groups) > 0:
+        g = m.groups[0]
+        assert g is None or isCut(s, g.value.start) and isCut(s, g.value.stop)
+
+lemma partIsText(s: bytes, a: int, b: int):
+    require 0 <= a and isCut(s, a) and isCut(s, b)
+    ensure texts.isText(s[a:b])
+    if a < b:
+        assert s[:a] + s[a:b] == s[:b]
+        texts.joinedIsText(s[:a], s[a:b])
+    else:
+        assert s[a:b] == ""
+        texts.asciiIsText("")
+
+lemma restIsText(s: bytes, a: int):
+    require 0 <= a and isCut(s, a) and texts.isText(s)
+    ensure texts.isText(s[a:])
+    assert s[:a] + s[a:] == s
+    texts.joinedIsText(s[:a], s[a:])
+
+lemma groupIsText(s: bytes, m: Match, k: int):
+    require isApart(s, m)
+    ensure texts.isText(groupText(s, m, k))
+    texts.asciiIsText("")
+    if 0 <= k < len(m.groups):
+        g = m.groups[k]
+        if g is Some:
+            assert isCut(s, g.value.start) and isCut(s, g.value.stop) and 0 <= g.value.start
+            partIsText(s, g.value.start, g.value.stop)
+
+lemma namedIsText(s: bytes, m: Match, names: List[bytes], name: bytes, k: int):
+    require isApart(s, m)
+    ensure texts.isText(namedText(s, m, names, name, k))
+    decreases len(names) - k
+    texts.asciiIsText("")
+    if 0 <= k < len(names) and k < len(m.groups):
+        groupIsText(s, m, k)
+        namedIsText(s, m, names, name, k + 1)
+
+lemma nameIsAscii(t: bytes, i: int):
+    require 0 <= i
+    ensure all(0 <= t[k] < 0x80 for k in range(i, nameStop(t, i)))
+    decreases len(t) - i
+    if i < len(t) and isNameChar(t[i]):
+        nameIsAscii(t, i + 1)
+
+# done is what is written ahead of the rest of t.
+lemma filledIsText(t: bytes, i: int, s: bytes, m: Match, names: List[bytes], done: bytes):
+    require 0 <= i <= len(t) and texts.isText(done + t[i:]) and isApart(s, m)
+    ensure texts.isText(done + filledFrom(t, i, s, m, names))
+    decreases len(t) - i, 1
+    if i == len(t):
+        assert filledFrom(t, i, s, m, names) == t[i:]
+    elif t[i] != '$':
+        assert done + [t[i]] + t[i + 1:] == done + t[i:]
+        filledIsText(t, i + 1, s, m, names, done + [t[i]])
+        assert done + [t[i]] + filledFrom(t, i + 1, s, m, names)
+            == done + filledFrom(t, i, s, m, names)
+    elif i + 1 < len(t) and t[i + 1] == '$':
+        filledBy(t, i, i + 2, s, m, names, done, "$")
+    else:
+        inBraces = i + 1 < len(t) and t[i + 1] == '{'
+        start = i + 2 if inBraces else i + 1
+        stop = nameStop(t, start)
+        if stop == start or inBraces and (stop >= len(t) or t[stop] != '}'):
+            filledBy(t, i, i + 1, s, m, names, done, "$")
+        else:
+            nameStays(t, start)
+            nameIsAscii(t, start)
+            name = t[start:stop]
+            k = numberOf(name, len(name))
+            groupIsText(s, m, k)
+            namedIsText(s, m, names, name, 0)
+            group = groupText(s, m, k) if k >= 0 else namedText(s, m, names, name, 0)
+            filledBy(t, i, stop + 1 if inBraces else stop, s, m, names, done, group)
+
+# The signs from i to r stand for a piece.
+lemma filledBy(
+    t: bytes, i: int, r: int, s: bytes, m: Match, names: List[bytes], done: bytes, piece: bytes
+):
+    require 0 <= i < r <= len(t) and texts.isText(done + t[i:]) and isApart(s, m)
+    require all(0 <= t[k] < 0x80 for k in range(i, r)) and texts.isText(piece)
+    require filledFrom(t, i, s, m, names) == piece + filledFrom(t, r, s, m, names)
+    ensure texts.isText(done + filledFrom(t, i, s, m, names))
+    decreases len(t) - i, 0
+    texts.asciiIsText(t[i:r])
+    assert done + t[i:r] + t[r:] == done + t[i:]
+    texts.swappedIsText(done, t[i:r], t[r:], piece)
+    filledIsText(t, r, s, m, names, done + piece)
+    assert done + piece + filledFrom(t, r, s, m, names) == done + filledFrom(t, i, s, m, names)
+
+lemma replacedIsText(s: bytes, found: List[Match], n: int, new: bytes, names: List[bytes]):
+    require texts.isText(new) and isCut(s, 0) and all(isApart(s, m) for m in found)
+    ensure texts.isText(replacedFirst(s, found, n, new, names))
+    decreases n
+    texts.asciiIsText("")
+    if 0 < n <= len(found):
+        replacedIsText(s, found, n - 1, new, names)
+        m = found[n - 1]
+        assert isApart(s, m)
+        spanIsCut(s, m)
+        from = spanOf(found[n - 2]).stop if n > 1 else 0
+        if n > 1:
+            assert isApart(s, found[n - 2])
+            spanIsCut(s, found[n - 2])
+        partIsText(s, from, spanOf(m).start)
+        nothing: bytes = ""
+        assert nothing + new[0:] == new
+        filledIsText(new, 0, s, m, names, nothing)
+        filled = filledFrom(new, 0, s, m, names)
+        assert nothing + filled == filled
+        before = replacedFirst(s, found, n - 1, new, names)
+        texts.joinedIsText(before, s[from:spanOf(m).start])
+        texts.joinedIsText(before + s[from:spanOf(m).start], filled)
 
 fn areWithin(ends: List[ways.Point], n: int) -> bool:
     return all(isWithin(q.marks, n) for q in ends)

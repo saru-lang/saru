@@ -421,7 +421,7 @@ use std::encoding
 
 type One(n: int) implements sql.Coded
 
-fn said(mut s: sql.Session[Fake], command: bytes, most: int) -> bytes:
+fn said(mut s: sql.Session[Fake], command: string, most: int) -> bytes:
     ensure true
     match sql.records[Fake, One](mut s, command, [driver.Null, driver.Null, driver.Null], most):
         case Ok(found):
