@@ -59,7 +59,7 @@ const (
 	truthShape
 	floatShape
 	bytesShape
-	stringShape // the type of the language, which a format holds as its bytes
+	stringShape // the type of the language, which a format without ofString holds as its bytes
 	timeShape   // a Time of std::time
 	lengthShape // a Duration of it
 	listShape
@@ -483,8 +483,25 @@ var kinds = map[shapeKind]struct{ name, wanted, what string }{
 	lengthShape: {"Duration", "a length of time such as 1m30s", "lengths of time"},
 }
 
+// kind gives what the methods of a form for a simple shape are called.
+func (f form) kind(s *shape) string {
+	if f.hasStrings(s) {
+		return "String"
+	}
+	return kinds[s.kind].name
+}
+
+// hasStrings says that s is a string and that a form holds it as one. A form that has
+// no methods for that holds the bytes, and may hold others that are no text.
+func (f form) hasStrings(s *shape) bool {
+	return s.kind == stringShape && (f.method("ofString") != nil || f.method("asString") != nil)
+}
+
 // needs refuses a shape that a form cannot hold.
 func (w *deriver) needs(f form, s *shape, what string, write, read string) {
+	if s.kind == bytesShape && f.hasStrings(&shape{kind: stringShape}) && f.method("ofBytes") == nil && f.method("asBytes") == nil {
+		w.refuse("%s is bytes, and %s can hold only text; use string, or for bytes that are no text what base64.encode gives of them", s.where, f.name)
+	}
 	for _, n := range []struct {
 		asked, name string
 	}{{w.a.write, write}, {w.a.read, read}} {
@@ -576,7 +593,7 @@ func (w *deriver) said(s *shape) string {
 func (w *deriver) frail(f form, s *shape, seen map[string]bool) bool {
 	switch s.kind {
 	case wholeShape, truthShape, floatShape, bytesShape, stringShape, timeShape, lengthShape:
-		return f.method("has"+kinds[s.kind].name) != nil
+		return f.method("has"+f.kind(s)) != nil
 	case listShape:
 		return w.frail(*w.itemsOf(f), s.elem, seen)
 	case maybeShape:

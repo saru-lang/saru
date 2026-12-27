@@ -2,6 +2,7 @@ use std::bufio
 use std::encoding::json
 use std::errors
 use std::io
+use std::string as texts
 
 impl isSpace(c: int) -> bool:
     return c == ' ' or c == '\t' or c == '\n' or c == '\r'
@@ -12,7 +13,7 @@ pub impl isBetween(c: int) -> bool:
 
 # Running forms of what spec.sa says of the start of a text.
 
-pub impl holdsBytes(t: Token) -> bool
+pub impl holdsText(t: Token) -> bool
 
 impl afterSpaces(s: bytes, i: int) -> int:
     ensure i <= result and (i < 0 or i > len(s) or result <= len(s))
@@ -162,6 +163,16 @@ lemma fitsShapeIs(place: Place, t: Token):
         == ((t is Number implies isNumber(t.digits)) and fitsShape(place, t))
     pass
 
+# The bytes as a string. Those that are known to be ASCII are not looked at again.
+fn textOf(s: bytes, isAscii: bool) -> Option[string]:
+    require isAscii implies all(0 <= c < 0x80 for c in s)
+    ensure result == string.of(s)
+    if isAscii:
+        proof:
+            texts.asciiIsText(s)
+        return Some(string.ofValid(s.clone()))
+    return string.of(s.clone())
+
 fn look(s: bytes, place: Place, ended: bool) -> Scan:
     ensure scan(s, place, ended) is Found implies result == scan(s, place, ended)
     ensure result is Found implies fits(place, result.token) and 0 <= result.end <= len(s)
@@ -208,60 +219,66 @@ fn look(s: bytes, place: Place, ended: bool) -> Scan:
         return Short
     if s[j] == '"':
         n = len(s)
+        mut isAscii = true
         mut q = j + 1
         while q < n:
             invariant j + 1 <= q <= n
             invariant n == len(s)
             invariant all(s[k] >= ' ' and s[k] < 256 and s[k] != '"' and s[k] != '\\'
                 for k in range(j + 1, q))
+            invariant isAscii implies all(s[k] < 0x80 for k in range(j + 1, q))
             decreases n - q
             c = s[q]
             if c == '"' or c == '\\' or c < ' ' or c >= 256:
                 break
             proof:
                 assert s[q] >= ' ' and s[q] < 256 and s[q] != '"' and s[q] != '\\'
+            if c >= 0x80:
+                isAscii = false
             q += 1
         if q < len(s) and s[q] == '"':
-            content = s[j + 1:q].clone()
-            token = Text(content)
-            proof:
-                c = s[j + 1:q]
-                assert content == c
-                assert token == Text(c)
-                assert all(c[k] >= ' ' and c[k] < 256 and c[k] != '"' and c[k] != '\\'
-                    for k in range(len(c)))
-                textPlain(c)
-                assert s[j] == '"' and s[q] == '"'
-                assert s[j:q + 1] == "\"" + c + "\""
-                assert json.write(json.Text(c)) == json.text(c)
-                closingSkips(s, j + 1, q - j - 1)
-                assert closing(s, j + 1) == Some(q)
-                assert tokenAt(s, j, ended) == plain(s, j, q + 1)
-                assert json.write(json.Text(c)) == s[j:q + 1]
-                json.comesBack(json.Text(c))
-                assert json.read(s[j:q + 1]) == Ok(json.Text(c))
-                assert plain(s, j, q + 1) == Found(Text(c), q + 1)
-                assert tokenAt(s, j, ended) == Found(Text(c), q + 1)
-                assert tokenAt(s, j, ended) == Found(token, q + 1)
-                assert isEnd(token) == false
-                sepByteIs(place)
-                if sp == 0:
-                    assert separator(place) == ""
-                    assert separator(place) == "" or here != isEnd(token)
-                else:
-                    assert separator(place) == [sp]
-                    assert (separator(place) == "" or here != isEnd(token)) == here
-                assert (separator(place) == "" or here != isEnd(token)) == (sp == 0 or here)
-                fitsShapeIs(place, token)
-            if fitsShape(place, token) and (sp == 0 or here):
-                proof:
-                    assert fits(place, token)
-                    assert scan(s, place, ended) == Found(token, q + 1)
-                return Found(token, q + 1)
-            proof:
-                assert not (fits(place, token) and (separator(place) == "" or here != isEnd(token)))
-                assert not (scan(s, place, ended) is Found)
-            return Wrong(j)
+            match take textOf(s[j + 1:q], isAscii):
+                case Some(content):
+                    token = Text(content)
+                    proof:
+                        c = s[j + 1:q]
+                        t = string.ofValid(c)
+                        assert token == Text(t)
+                        assert all(c[k] >= ' ' and c[k] < 256 and c[k] != '"' and c[k] != '\\'
+                            for k in range(len(c)))
+                        textPlain(c)
+                        assert s[j] == '"' and s[q] == '"'
+                        assert s[j:q + 1] == "\"" + c + "\""
+                        assert json.written(json.Text(t)) == json.quotes(c)
+                        closingSkips(s, j + 1, q - j - 1)
+                        assert closing(s, j + 1) == Some(q)
+                        assert tokenAt(s, j, ended) == plain(s, j, q + 1)
+                        assert json.written(json.Text(t)) == s[j:q + 1]
+                        json.comesBack(json.Text(t))
+                        assert json.read(s[j:q + 1]) == Ok(json.Text(t))
+                        assert plain(s, j, q + 1) == Found(Text(t), q + 1)
+                        assert tokenAt(s, j, ended) == Found(Text(t), q + 1)
+                        assert tokenAt(s, j, ended) == Found(token, q + 1)
+                        assert isEnd(token) == false
+                        sepByteIs(place)
+                        if sp == 0:
+                            assert separator(place) == ""
+                            assert separator(place) == "" or here != isEnd(token)
+                        else:
+                            assert separator(place) == [sp]
+                            assert (separator(place) == "" or here != isEnd(token)) == here
+                        assert (separator(place) == "" or here != isEnd(token)) == (sp == 0 or here)
+                        fitsShapeIs(place, token)
+                    if fitsShape(place, token) and (sp == 0 or here):
+                        proof:
+                            assert fits(place, token)
+                            assert scan(s, place, ended) == Found(token, q + 1)
+                        return Found(token, q + 1)
+                    proof:
+                        assert not (fits(place, token) and (separator(place) == "" or here != isEnd(token)))
+                        assert not (scan(s, place, ended) is Found)
+                    return Wrong(j)
+                case None: pass
     if s[j] == '[':
         proof:
             assert tokenAt(s, j, ended) == Found(ArrayStart, j + 1)
@@ -330,11 +347,11 @@ fn look(s: bytes, place: Place, ended: bool) -> Scan:
                 case Ok(v):
                     match take v:
                         case json.Number(found):
-                            if found == s[j:e]:
+                            if found.bytes == s[j:e]:
                                 token = Number(found)
                                 proof:
                                     c = s[j:e]
-                                    assert found == c
+                                    assert found.bytes == c
                                     assert json.read(s[j:e]) == Ok(json.Number(found))
                                     assert json.read(found) == Ok(json.Number(found))
                                     assert isNumber(found)
@@ -720,7 +737,7 @@ pub impl Decoder[R: io.Reader]:
             invariant len(self.place) == len(old(self).place)
             invariant self.place[:len(self.place) - 1] == old(self).place[:len(old(self).place) - 1]
             invariant self.place[len(self.place) - 1] is Name
-            mut name: bytes = []
+            mut name: string = ""
             match try self.read():
                 case None:
                     assert false

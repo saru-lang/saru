@@ -10,13 +10,13 @@ import (
 func TestTypesGoToJSONAndBack(t *testing.T) {
 	const use = "use std::encoding::json\n\n"
 	for name, code := range map[string]string{
-		"record":    `type R(a: int, b: bool, c: f64, d: bytes, e as "an e": bytes) implements json.Coded`,
-		"choice":    `type C = Cash | Card(number: int, holder as "card_holder": bytes) | Both(a: C, b: Option[C]) implements json.Coded`,
+		"record":    `type R(a: int, b: bool, c: f64, d: string, e as "an e": string) implements json.Coded`,
+		"choice":    `type C = Cash | Card(number: int, holder as "card_holder": string) | Both(a: C, b: Option[C]) implements json.Coded`,
 		"empty":     `type E() implements json.Coded`,
 		"narrow":    `type N(a: u8, b: u16, c: List[u32], d: Option[u8]) implements json.Coded`,
 		"lists":     `type L(a: List[List[int]], b: List[Option[int]], c: Option[List[bool]], d: List[json.Value]) implements json.Coded`,
-		"tree":      `type T(label: bytes, below: List[T]) implements json.Coded`,
-		"two trees": "type A(items: List[B]) implements json.Coded\n\ntype B = Word(s: bytes) | Inner(a: A) | Maybe(a: Option[A]) implements json.Coded",
+		"tree":      `type T(label: string, below: List[T]) implements json.Coded`,
+		"two trees": "type A(items: List[B]) implements json.Coded\n\ntype B = Word(s: string) | Inner(a: A) | Maybe(a: Option[A]) implements json.Coded",
 		"generic": `type Page[T: json.Coded](items: List[T], next: Option[T], one: T, more: List[Option[T]]) implements json.Coded
 
 type Item(n: int) implements json.Coded
@@ -25,9 +25,9 @@ type All(page: Page[Item]) implements json.Coded`,
 		"invariant": `type I(xs: List[int], most: int) implements json.Coded:
     invariant all(self.xs[i] < self.xs[i + 1] for i in range(len(self.xs) - 1))
     invariant len(self.xs) < self.most`,
-		"names of its own": `type P(x: int, v: int, items: List[int], why: bytes, name: Option[int]) implements json.Coded
+		"names of its own": `type P(x: int, v: int, items: List[int], why: string, name: Option[int]) implements json.Coded
 
-type Q = One(v: int, c: int, name: bytes, why: int, parts: List[int]) | Two(name: Option[int]) implements json.Coded
+type Q = One(v: int, c: int, name: string, why: int, parts: List[int]) | Two(name: Option[int]) implements json.Coded
 
 fn items(v: int) -> int:
     return v`,
@@ -62,7 +62,7 @@ type Server(port: Port, other: Option[Port]) implements json.Coded`,
 			"spec.sa": use + `type Config(port: int, back: List[int], other: Option[int], server: Server) implements json.Coded:
     invariant self.port > 0
 
-type Server(host: bytes) implements json.Coded
+type Server(host: string) implements json.Coded
 `,
 			"a.sa": `impl Config:
     port: u16
@@ -74,7 +74,7 @@ type Server(host: bytes) implements json.Coded
 	})
 	t.Run("law", func(t *testing.T) {
 		accepted(t, map[string]string{
-			"spec.sa": use + `type Config(host: bytes, port: int) implements json.Coded
+			"spec.sa": use + `type Config(host: string, port: int) implements json.Coded
 
 law keeps(c: Config):
     require c.keepsJson() and json.isSound(c.toJson(), json.deepest)
@@ -91,7 +91,7 @@ func TestOtherFormatsUseTheSame(t *testing.T) {
 
 type A(n: int, xs: List[A], c: C, o: Option[f64]) implements xml.Coded
 
-type C = Red | Mixed(r: u8, name: bytes) implements xml.Coded`,
+type C = Red | Mixed(r: u8, name: string) implements xml.Coded`,
 		"rows": `use std::database::sql
 
 type Color = Red | Green as "green" implements sql.Cell
@@ -108,7 +108,7 @@ use std::encoding::xml
 use std::flag
 use std::fmt
 
-type A(n: int, s: Option[bytes]) implements json.Coded, xml.Coded, sql.Coded, flag.Coded, fmt.Shown`,
+type A(n: int, s: Option[string]) implements json.Coded, xml.Coded, sql.Coded, flag.Coded, fmt.Shown`,
 		"a format of a package": `type Line(text: bytes):
     fn ofBool(b: bool) -> Line:
         return Line("+") if b else Line("-")
@@ -155,6 +155,9 @@ func TestTypesThatAFormatCannotHold(t *testing.T) {
 		{"its invariant speaks of more than the fields of self", use + "type A(n: int) implements json.Coded:\n    invariant self.good()\n\n    fn good(self) -> bool:\n        return self.n > 0\n"},
 		{"Port implements Coded, so it needs fn ofJson", use + "type Port(n: int) implements json.Coded:\n    fn toJson(self) -> json.Value:\n        return json.Value.ofInt(self.n)\n"},
 		{"its field tags has a list, and Value cannot hold those, because it has no ofList", "use std::database::sql\n\ntype A(tags: List[int]) implements sql.Coded\n"},
+		{"its field d is bytes, and Value can hold only text; use string, or for bytes that are no text what base64.encode gives of them", use + "type A(d: bytes) implements json.Coded\n"},
+		{"its field d is bytes, and Value can hold only text", use + "type A(d: Option[List[bytes]]) implements json.Coded\n"},
+		{"its field d is bytes, and Content can hold only text", "use std::encoding::xml\n\ntype A(d: bytes) implements xml.Coded\n"},
 		{"its field b is a B, which does not implement sql.Cell", "use std::database::sql\n\ntype A(b: B) implements sql.Coded\n\ntype B(x: int) implements sql.Coded\n"},
 		{"its case Y has fields, and Setting can hold only cases without them", "use std::flag\n\ntype A = X | Y(n: int) implements flag.Word\n"},
 	})
@@ -184,7 +187,7 @@ pub type Cell = Blank | Whole(n: int) | Words(s: bytes):
     fn isNone(self) -> bool:
         return self is Blank
 
-pub type Row(parts: List[encoding.Part[Cell]]):
+pub type Row(parts: List[encoding.Part[bytes, Cell]]):
     fn ofRecord(names: List[bytes], parts: List[Option[Cell]]) -> Row:
         require len(parts) == len(names)
         return Row(encoding.join(names, parts))
@@ -262,12 +265,12 @@ proof partsAreBack(names: List[bytes], parts: List[Option[Cell]]):
 func TestJSONOfATypeRuns(t *testing.T) {
 	runsAlike(t, codedRun, `use std::encoding::json
 
-type Server(host: bytes, port: int) implements json.Coded:
+type Server(host: string, port: int) implements json.Coded:
     invariant 0 < self.port < 65536
 
-type Mode = Plain | Secure(cert as "cert_file": bytes, strict: Option[bool]) implements json.Coded
+type Mode = Plain | Secure(cert as "cert_file": string, strict: Option[bool]) implements json.Coded
 
-type Config(servers: List[Server], most as "max_size": u16, note: Option[bytes], mode: Mode, extra: Option[json.Value], load: f64) implements json.Coded
+type Config(servers: List[Server], most as "max_size": u16, note: Option[string], mode: Mode, extra: Option[json.Value], load: f64) implements json.Coded
 
 impl run(n: int) -> bytes:
     mut out: bytes = []
@@ -287,7 +290,7 @@ impl run(n: int) -> bytes:
             case Ok(c):
                 if c.hasJson():
                     out.append(json.encode(c))
-            case Err(why): out.append(json.shown(why))
+            case Err(why): out.append(json.text(why))
         out.push('\n')
     odd = Config([], 1, None, Plain, Some(json.Null), 0.0 / 0.0)
     out.append("bad" if odd.hasJson() else "no JSON")
@@ -298,7 +301,7 @@ at 40: servers[1].port is missing
 at 13: servers[0] breaks an invariant of its type
 at 28: max_size is not a whole number from 0 to 65535
 at 61: mode.Secure.strict is not true or false
-at 39: mode has no case Other
+at 39: mode has no case "Other"
 at 43: max_size is there more than once
 at 13: this is no JSON
 at 0: it is not a record
@@ -308,12 +311,12 @@ no JSON`)
 func TestXMLOfATypeRuns(t *testing.T) {
 	runsAlike(t, codedRun, `use std::encoding::xml
 
-type Server(host: bytes, port: u16) implements xml.Coded:
+type Server(host: string, port: u16) implements xml.Coded:
     invariant 0 < self.port
 
-type Mode = Plain | Secure(cert: bytes) implements xml.Coded
+type Mode = Plain | Secure(cert: string) implements xml.Coded
 
-type Config(servers: List[Server], note: Option[bytes], mode: Mode, load: f64) implements xml.Coded
+type Config(servers: List[Server], note: Option[string], mode: Mode, load: f64) implements xml.Coded
 
 impl run(n: int) -> bytes:
     mut out: bytes = []
@@ -329,7 +332,7 @@ impl run(n: int) -> bytes:
                 match xml.encode(c, "c"):
                     case Some(s): out.append(s)
                     case None: out.append("no XML")
-            case Err(why): out.append(xml.shown(why))
+            case Err(why): out.append(xml.text(why))
         out.push('\n')
     odd = Config([], Some("\x01"), Plain, 1.0)
     out.append("bad" if xml.encode(odd, "c") is Some else "no XML")
@@ -371,7 +374,7 @@ impl run(n: int) -> bytes:
 `, `Options(count: 3, for: None, quiet: false, level: Low) 0
 Options(count: 5, for: "x", quiet: true, level: Low) 2
 -count is not a whole number
--level has no case low
+-level has no case "low"
 there is no option -foo
 -count needs a value
   -count VALUE  how often (3)
@@ -402,12 +405,12 @@ impl run(n: int) -> bytes:
         if len(row) == len(names):
             match sql.record[User](names, row):
                 case Ok(u): out.append(f"{fmt.show(u)}\n")
-                case Err(why): out.append(f"{encoding.shown(why)}\n")
+                case Err(why): out.append(f"{encoding.text(why)}\n")
     return out
 `, `User(id: 5, e_mail: None, color: green, on: true)
 User(id: 6, e_mail: "x", color: Red, on: false)
 id is not a whole number
-color has no case Blue`)
+color has no case "Blue"`)
 }
 
 // The answer of the database has a column with the name of the command, and as many rows
@@ -429,7 +432,7 @@ fn said(mut s: sql.Session[Fake], command: bytes, most: int) -> bytes:
         case Err(why):
             match why:
                 case sql.Failed(_): return "failed "
-                case sql.Unfit(what): return encoding.shown(what)
+                case sql.Unfit(what): return encoding.text(what)
 
 impl run(n: int) -> bytes:
     p = sql.Pool[Fake].new("here", sql.usual())
@@ -450,7 +453,7 @@ func TestListsAndNumbersAreJSONByThemselves(t *testing.T) {
 	runsAlike(t, codedRun, `use std::encoding::json
 use std::time
 
-type Server(host: bytes, port: int) implements json.Coded
+type Server(host: string, port: int) implements json.Coded
 
 type Page[T: json.Coded](items: List[T], next: Option[T]) implements json.Coded
 
@@ -459,7 +462,7 @@ fn again[T: json.Coded](mut out: bytes, text: bytes):
         case Ok(x):
             if x.hasJson():
                 out.append(json.encode(x))
-        case Err(why): out.append(json.shown(why))
+        case Err(why): out.append(json.text(why))
     out.push('\n')
 
 fn whole[T: json.Coded](mut out: bytes, xs: List[T]):
@@ -472,25 +475,25 @@ impl run(n: int) -> bytes:
     again[List[Server]](mut out, "[{\"port\": 80, \"host\": \"a\"}, {\"host\": \"b\"}]")
     again[List[Server]](mut out, "[]")
     again[List[Server]](mut out, "{}")
-    again[List[List[bytes]]](mut out, "[[\"x\"], [], [\"y\", 1]]")
+    again[List[List[string]]](mut out, "[[\"x\"], [], [\"y\", 1]]")
     again[int](mut out, " 42 ")
     again[int](mut out, "9223372036854775808")
     again[bool](mut out, "true")
     again[f64](mut out, "2.5e0")
-    again[bytes](mut out, "\"\\u00e9\"")
+    again[string](mut out, "\"\\u00e9\"")
     again[List[Option[bool]]](mut out, "[null, false]")
     again[Option[int]](mut out, "null")
     again[time.Time](mut out, "\"2026-12-23T19:04:05Z\"")
     again[time.Duration](mut out, "\"90s\"")
     again[time.Duration](mut out, "\"soon\"")
     again[Page[int]](mut out, "{\"items\": [1, 2]}")
-    again[List[Page[bytes]]](mut out, "[{\"items\": [\"a\"], \"next\": \"b\"}]")
+    again[List[Page[string]]](mut out, "[{\"items\": [\"a\"], \"next\": \"b\"}]")
     again[List[int]](mut out, "[1, 2]")
     again[List[int]](mut out, "\"ab\"")
-    again[bytes](mut out, "[1, 2]")
+    again[string](mut out, "[1, 2]")
     again[Option[List[List[int]]]](mut out, "[[1], []]")
     whole[int](mut out, [97, 98])
-    whole[bytes](mut out, ["ab"])
+    whole[string](mut out, ["ab"])
     out.append(json.encode([Server("c", n)]))
     odd = [0.5, 0.0 / 0.0]
     out.append("bad" if odd.hasJson() else " no JSON")
@@ -521,7 +524,7 @@ at 0: it is not a text
 
 func TestListsAndNumbersComeBackFromJSON(t *testing.T) {
 	t.Parallel()
-	for _, of := range []string{"List[Server]", "List[bytes]", "int", "bool", "f64", "bytes", "Option[int]", "List[int]", "Option[List[List[int]]]", "time.Time", "time.Duration", "List[Option[Page[int]]]"} {
+	for _, of := range []string{"List[Server]", "List[string]", "int", "bool", "f64", "string", "Option[int]", "List[int]", "Option[List[List[int]]]", "time.Time", "time.Duration", "List[Option[Page[int]]]"} {
 		t.Run(of, func(t *testing.T) {
 			t.Parallel()
 			head := "use std::encoding::json\n"
@@ -530,7 +533,7 @@ func TestListsAndNumbersComeBackFromJSON(t *testing.T) {
 			}
 			accepted(t, map[string]string{
 				"spec.sa": head + `
-type Server(host: bytes, port: int) implements json.Coded
+type Server(host: string, port: int) implements json.Coded
 
 type Page[T: json.Coded](items: List[T]) implements json.Coded
 
@@ -555,6 +558,8 @@ func TestListsThatHaveNoMethodsOfTheirOwn(t *testing.T) {
 	refusals(t, []refusal{
 		{"a.sa:7:15: type: u16 does not implement Coded", runs("Option[List[u16]]")},
 		{"u8 does not implement Coded", runs("u8")},
+		{"Coded", runs("bytes")},
+		{"Coded", runs("List[bytes]")},
 		{"u16 does not implement Coded", runs("u16")},
 		{"a.sa:7:15: type: Other does not implement Coded", runs("List[Other]")},
 		{"only the standard library gives List methods", "interface Named:\n    fn name(self) -> bytes\n\nimpl List[T] implements Named:\n    impl name(self) -> bytes:\n        return \"\"\n"},
@@ -631,7 +636,7 @@ lemma isPair[T: json.Coded](x: Pair[T]):
     same: List[int] = [c for c in s]
     isArray(same)
     back: bytes = [x for x in same]
-    assert back == s and same.toJson() is json.Array and s.toJson() is json.Text`)})
+    assert back == s and same.toJson() is json.Array`)})
 	})
 }
 

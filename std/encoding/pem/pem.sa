@@ -1,4 +1,5 @@
 use std::encoding::base64
+use std::string as texts
 use std::strings
 
 impl begins(label: bytes) -> bytes:
@@ -71,13 +72,14 @@ fn allBlocks(lines: List[view bytes], label: bytes) -> List[bytes]:
                 i = last + 1
     return out
 
-pub impl read(s: bytes, label: bytes) -> List[bytes]:
+pub impl read(s: bytes, label: string) -> List[bytes]:
     lines = strings.split(s, '\n')
     res = allBlocks(lines, label)
     return res
 
-pub impl write(data: bytes, label: bytes) -> bytes:
-    text = base64.encode(data, base64.Standard, true)
+pub impl write(data: bytes, label: string) -> string:
+    code = base64.encode(data, base64.Standard, true)
+    text: view bytes = code
     n = len(text)
     lines = (n + lineWidth - 1) // lineWidth
     begin = begins(label)
@@ -100,7 +102,44 @@ pub impl write(data: bytes, label: bytes) -> bytes:
         out.push('\n')
     out.append(end)
     out.push('\n')
-    return out
+    proof:
+        base64.encodesPlainly(data, base64.Standard, true)
+        blockIsText(text, label)
+        assert out == blockOf(text, label)
+    return string.ofValid(out)
+
+fn isAscii(s: bytes) -> bool:
+    return all(0 <= c < 0x80 for c in s)
+
+lemma brokenIsAscii(text: bytes, n: int):
+    require 0 <= n and isAscii(text)
+    ensure isAscii(broken(text, n))
+    decreases n
+    if n > 0:
+        brokenIsAscii(text, n - 1)
+        line = text[lineWidth * (n - 1):lineWidth * n]
+        assert all(0 <= line[k] < 0x80 for k in range(len(line))):
+            assert line[k] == text[lineWidth * (n - 1) + k]
+
+lemma blockIsText(text: bytes, label: bytes):
+    require all('+' <= c <= 'z' for c in text) and texts.isText(label)
+    ensure texts.isText(blockOf(text, label))
+    lines = broken(text, (len(text) + lineWidth - 1) // lineWidth)
+    assert isAscii(text)
+    brokenIsAscii(text, (len(text) + lineWidth - 1) // lineWidth)
+    around("-----BEGIN ", label, "-----" + "\n" + lines + "-----END ")
+    around("-----BEGIN " + label + ("-----" + "\n" + lines + "-----END "), label, "-----" + "\n")
+    assert blockOf(text, label)
+        == "-----BEGIN " + label + ("-----" + "\n" + lines + "-----END ") + label + ("-----" + "\n")
+
+lemma around(a: bytes, label: bytes, b: bytes):
+    require (isAscii(a) or texts.isText(a)) and texts.isText(label) and isAscii(b)
+    ensure texts.isText(a + label + b)
+    if isAscii(a):
+        texts.asciiIsText(a)
+    texts.asciiIsText(b)
+    texts.joinedIsText(a, label)
+    texts.joinedIsText(a + label, b)
 
 # The lines of base64 from the one numbered i on.
 fn linesFrom(text: bytes, i: int, n: int) -> List[bytes]:
@@ -196,10 +235,12 @@ lemma noDash(s: bytes):
             assert bare[k] == '-'
             assert base64.decode(s, base64.Standard) is None
 
-proof comesBack(data: bytes, label: bytes):
-    text = base64.encode(data, base64.Standard, true)
+proof comesBack(data: bytes, label: string):
+    text = base64.encode(data, base64.Standard, true).bytes
     base64.comesBack(data, base64.Standard, true)
     base64.encodesPlainly(data, base64.Standard, true)
+    texts.asciiIsText(label.bytes)
+    blockIsText(text, label)
     noDash(text)
     n = (len(text) + lineWidth - 1) // lineWidth
     begin = begins(label)
@@ -209,7 +250,7 @@ proof comesBack(data: bytes, label: bytes):
     assert all(c != '\n' for c in text)
     brokenSplit(text, 0, n)
     assert broken(text, n) == brokenFrom(text, 0, n)
-    w = write(data, label)
+    w = blockOf(text, label)
     last = end + "\n" + ""
     body = brokenFrom(text, 0, n) + last
     assert w == begin + "\n" + body

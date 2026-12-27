@@ -7,8 +7,8 @@ pub impl within(take step: Step, take m: Mismatch) -> Mismatch:
         path.push(m.path[i].clone())
     return Mismatch(path, m.why.clone())
 
-impl way(path: List[Step], n: int) -> bytes:
-    mut out: bytes = []
+impl way(path: List[Step], n: int) -> string:
+    mut out: string = ""
     if n > len(path):
         return out
     for i in range(n):
@@ -16,31 +16,36 @@ impl way(path: List[Step], n: int) -> bytes:
         match path[i]:
             case Field(name):
                 if i > 0:
-                    out.push('.')
+                    out.append(".")
                 out.append(name)
             case Item(at):
-                place = strconv.formatInt(at, 10)
-                out.push('[')
-                out.append(place)
-                out.push(']')
+                out.append("[")
+                out.appendInt(at)
+                out.append("]")
     return out
 
-pub impl shown(m: Mismatch) -> bytes:
-    mut where: bytes = "it"
+pub impl text(m: Mismatch) -> string:
+    mut where: string = "it"
     if len(m.path) > 0:
         where = way(m.path, len(m.path))
     match m.why:
         case Missing: return f"{where} is missing"
         case Twice: return f"{where} is there more than once"
         case Unlike(wanted): return f"{where} is not {wanted}"
-        case Unknown(name): return f"{where} has no case {name}"
+        case Unknown(name):
+            end = shownBytes if len(name) > shownBytes else len(name)
+            known: view bytes = name[:end]
+            assert known == name[:shownBytes]
+            assert len(known) <= shownBytes
+            assert all(0 <= c < 256 for c in known)
+            return f"{where} has no case {strconv.quote(known)}"
         case Refused: return f"{where} breaks an invariant of its type"
 
-pub impl join[P](names: List[bytes], take parts: List[Option[P]]) -> List[Part[P]]:
+pub impl join[N, P](names: List[N], take parts: List[Option[P]]) -> List[Part[N, P]]:
     proof:
         given = parts
     mut left = parts
-    mut out: List[Part[P]] = []
+    mut out: List[Part[N, P]] = []
     for i in range(len(names)):
         invariant len(left) == len(given) and all(left[k] == given[k] for k in range(i, len(given)))
         invariant out == joined(names, given, i)
@@ -49,7 +54,7 @@ pub impl join[P](names: List[bytes], take parts: List[Option[P]]) -> List[Part[P
             case None: pass
     return out
 
-pub impl find[P](parts: List[Part[P]], name: bytes) -> Result[Option[view P], Reason] from parts:
+pub impl find[N, P](parts: List[Part[N, P]], name: N) -> Result[Option[view P], Reason] from parts:
     mut found: Option[view P] = None
     for i in range(len(parts)):
         invariant named(parts, name, i) == Ok(found)
@@ -61,21 +66,21 @@ pub impl find[P](parts: List[Part[P]], name: bytes) -> Result[Option[view P], Re
             found = Some(parts[i].value)
     return Ok(found)
 
-lemma staysTwice[P](held: List[Part[P]], name: bytes, n: int, more: int):
+lemma staysTwice[N, P](held: List[Part[N, P]], name: N, n: int, more: int):
     require 0 <= n <= more <= len(held) and named(held, name, n) is Err
     ensure named(held, name, more) == named(held, name, n)
     decreases more
     if more > n:
         staysTwice(held, name, n, more - 1)
 
-lemma namedOfMore[P](held: List[Part[P]], m: Part[P], name: bytes, n: int):
+lemma namedOfMore[N, P](held: List[Part[N, P]], m: Part[N, P], name: N, n: int):
     require n <= len(held)
     ensure named(held + [m], name, n) == named(held, name, n)
     decreases n
     if n > 0:
         namedOfMore(held, m, name, n - 1)
 
-lemma namedOfJoined[P](names: List[bytes], parts: List[Option[P]], i: int, n: int):
+lemma namedOfJoined[N, P](names: List[N], parts: List[Option[P]], i: int, n: int):
     require areApart(names) and len(parts) == len(names) and 0 <= i < len(names) and 0 <= n <= len(names)
     ensure named(joined(names, parts, n), names[i], len(joined(names, parts, n))) == Ok(parts[i] if i < n else None)
     decreases n
@@ -85,7 +90,7 @@ lemma namedOfJoined[P](names: List[bytes], parts: List[Option[P]], i: int, n: in
         if parts[n - 1] is Some:
             namedOfMore(before, Part(names[n - 1], parts[n - 1].value), names[i], len(before))
 
-proof isFound[P](names: List[bytes], parts: List[Option[P]]):
+proof isFound[N, P](names: List[N], parts: List[Option[P]]):
     assert all(find(join(names, parts), names[i]) == Ok(parts[i]) for i in range(len(names))):
         namedOfJoined(names, parts, i, len(names))
 

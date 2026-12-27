@@ -3,12 +3,14 @@
 
 use std::strconv
 
+const shownBytes = 100  # of a name that comes from outside
+
 # A way from a value to one of its parts.
-pub type Step = Field(name: bytes) | Item(at: int)
+pub type Step = Field(name: string) | Item(at: int)
 
 pub type Reason = Missing  # a field that is not there
     | Twice  # a field that is there more than once
-    | Unlike(wanted: bytes)  # something else than what the type has there
+    | Unlike(wanted: string)  # something else than what the type has there
     | Unknown(name: bytes)  # a case that the choice does not have
     | Refused  # the value as a whole breaks an invariant of its type
 
@@ -20,26 +22,26 @@ fn within(step: Step, m: Mismatch) -> Mismatch:
     return Mismatch([step] + m.path, m.why)
 
 # The first n steps of a way, such as "servers[2].port".
-fn way(path: List[Step], n: int) -> bytes:
+fn way(path: List[Step], n: int) -> string:
     decreases n
     if n <= 0 or n > len(path):
         return ""
     match path[n - 1]:
         case Field(name): return way(path, n - 1) + ("." if n > 1 else "") + name
-        case Item(at): return way(path, n - 1) + "[" + strconv.formatInt(at, 10) + "]"
+        case Item(at): return f"{way(path, n - 1)}[{at}]"
 
 # For people, such as "servers[2].port is missing".
-fn shown(m: Mismatch) -> bytes:
-    where: bytes = "it" if len(m.path) == 0 else way(m.path, len(m.path))
+fn text(m: Mismatch) -> string:
+    where = "it" if len(m.path) == 0 else way(m.path, len(m.path))
     match m.why:
         case Missing: return f"{where} is missing"
         case Twice: return f"{where} is there more than once"
         case Unlike(wanted): return f"{where} is not {wanted}"
-        case Unknown(name): return f"{where} has no case {name}"
+        case Unknown(name): return f"{where} has no case {strconv.quote(name[:shownBytes])}"
         case Refused: return f"{where} breaks an invariant of its type"
 
 # Whether no name is there twice.
-pub fn areApart(names: List[bytes]) -> bool:
+pub fn areApart[N](names: List[N]) -> bool:
     return all(all(names[i] != names[k] for k in range(i)) for i in range(len(names)))
 
 pub fn inWord(n: int) -> bool:
@@ -49,11 +51,12 @@ pub fn inBytes(s: bytes) -> bool:
     return all(0 <= c < 256 for c in s)
 
 # What a format needs to keep the parts of a record by their names. A format whose
-# record has other members of its own does without this.
-pub type Part[P](name: bytes, value: P)
+# record has other members of its own does without this. A name is a string, or bytes
+# where nothing promises that it is text, as with the columns of a database.
+pub type Part[N, P](name: N, value: P)
 
 # The first n parts of a record, but for those that are None.
-pub fn joined[P](names: List[bytes], parts: List[Option[P]], n: int) -> List[Part[P]]:
+pub fn joined[N, P](names: List[N], parts: List[Option[P]], n: int) -> List[Part[N, P]]:
     decreases n
     if n <= 0 or n > len(names) or n > len(parts):
         return []
@@ -62,7 +65,7 @@ pub fn joined[P](names: List[bytes], parts: List[Option[P]], n: int) -> List[Par
         case None: return joined(names, parts, n - 1)
 
 # What the first n parts have under a name.
-pub fn named[P](parts: List[Part[P]], name: bytes, n: int) -> Result[Option[P], Reason]:
+pub fn named[N, P](parts: List[Part[N, P]], name: N, n: int) -> Result[Option[P], Reason]:
     decreases n
     ensure result is Err or result.value is None or size(result.value.value) < size(parts)
     if n <= 0 or n > len(parts):
@@ -72,14 +75,14 @@ pub fn named[P](parts: List[Part[P]], name: bytes, n: int) -> Result[Option[P], 
         return Ok(before)
     return Ok(Some(parts[n - 1].value)) if before is None else Err(Twice)
 
-fn join[P](names: List[bytes], parts: List[Option[P]]) -> List[Part[P]]:
+fn join[N, P](names: List[N], parts: List[Option[P]]) -> List[Part[N, P]]:
     require len(parts) == len(names)
     return joined(names, parts, len(names))
 
-fn find[P](parts: List[Part[P]], name: bytes) -> Result[Option[P], Reason]:
+fn find[N, P](parts: List[Part[N, P]], name: N) -> Result[Option[P], Reason]:
     ensure result is Err or result.value is None or size(result.value.value) < size(parts)
     return named(parts, name, len(parts))
 
-pub law isFound[P](names: List[bytes], parts: List[Option[P]]) for join:
+pub law isFound[N, P](names: List[N], parts: List[Option[P]]) for join:
     require areApart(names) and len(parts) == len(names)
     ensure all(find(join(names, parts), names[i]) == Ok(parts[i]) for i in range(len(names)))

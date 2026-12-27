@@ -1,10 +1,66 @@
+use std::string as texts
 use std::strings
 use std::unicode::utf8
 
-pub impl escape(s: bytes) -> bytes:
+pub impl escape(s: string) -> string:
     mut out: bytes = []
     appendEscaped(mut out, s, true)
-    return out
+    proof:
+        escapedIsText(true, s)
+        assert out == escapedInQuotes(s, len(s.bytes))
+    return string.ofValid(out)
+
+lemma escapedIsText(quoted: bool, v: bytes):
+    require texts.isText(v)
+    ensure texts.isText(escapedOf(quoted, v, len(v)))
+    escapesText(quoted, v)
+    outWhole(quoted, v)
+
+lemma escapesText(quoted: bool, v: bytes):
+    require texts.isText(v)
+    ensure texts.isText(outFrom(quoted, v, 0))
+    decreases len(v)
+    if len(v) == 0:
+        texts.asciiIsText("")
+        return
+    texts.firstOfText(v)
+    n = utf8.charAt(v, 0).size
+    a = v[:n]
+    b = v[n:]
+    assert a + b == v
+    escapesText(quoted, b)
+    outLater(quoted, a, b, 0)
+    if v[0] < 0x80:
+        assert n == 1
+        c = v[0]
+        assert outFrom(quoted, v, 0) == outOf(quoted, c) + outFrom(quoted, v, 1)
+        outIsAscii(quoted, c)
+        texts.asciiIsText(outOf(quoted, c))
+        texts.joinedIsText(outOf(quoted, c), outFrom(quoted, b, 0))
+    else:
+        assert all(not isSpecial(quoted, v[k]) for k in range(n)):
+            assert a[k] == v[k]
+        outRun(quoted, v, 0, n)
+        assert v[0:n] == a
+        texts.joinedIsText(a, outFrom(quoted, b, 0))
+
+lemma outIsAscii(quoted: bool, c: int):
+    require 0 <= c < 0x80
+    ensure all(0 <= x < 0x80 for x in outOf(quoted, c))
+    if not isSpecial(quoted, c):
+        assert outOf(quoted, c) == [c]
+
+lemma outLater(quoted: bool, a: bytes, b: bytes, i: int):
+    require 0 <= i <= len(b)
+    ensure outFrom(quoted, a + b, len(a) + i) == outFrom(quoted, b, i)
+    decreases len(b) - i
+    pass
+
+lemma threeTexts(a: bytes, b: bytes, c: bytes):
+    require texts.isText(a) and texts.isText(b) and texts.isText(c)
+    ensure texts.isText(a + b + c)
+    texts.joinedIsText(a, b)
+    texts.joinedIsText(a + b, c)
 
 # The run of bytes that stand for themselves is appended at once.
 fn appendEscaped(mut out: bytes, s: bytes, inQuotes: bool):
@@ -61,58 +117,105 @@ fn appendEscaped(mut out: bytes, s: bytes, inQuotes: bool):
     out.append(s[from:])
     assert s[from:] == s[from:len(s)]
 
-pub impl write(nodes: List[Node]) -> bytes:
+pub impl write(nodes: List[Node]) -> string:
     mut out: bytes = []
     appendNodes(mut out, nodes)
-    return out
+    assert out == allWritten(nodes, len(nodes))
+    return string.ofValid(out)
 
 fn appendNodes(mut out: bytes, nodes: List[Node]):
-    ensure out == old(out) + allWritten(nodes, len(nodes))
+    ensure out == old(out) + allWritten(nodes, len(nodes)) and texts.isText(allWritten(nodes, len(nodes)))
     decreases size(nodes), 0
+    proof:
+        texts.asciiIsText("")
     for i, node in nodes:
-        invariant out == old(out) + allWritten(nodes, i)
+        invariant out == old(out) + allWritten(nodes, i) and texts.isText(allWritten(nodes, i))
         appendNode(mut out, node)
+        proof:
+            texts.joinedIsText(allWritten(nodes, i), written(node))
 
 fn appendNode(mut out: bytes, n: Node):
-    ensure out == old(out) + written(n)
+    ensure out == old(out) + written(n) and texts.isText(written(n))
     decreases size(n), 0
     match n:
         case Element(name, attributes, inside):
             out.push('<')
             out.append(name)
             appendAttributes(mut out, attributes)
+            proof:
+                start = "<" + name.bytes + attributesWritten(attributes, len(attributes))
+                threeTexts("<", name, attributesWritten(attributes, len(attributes)))
             if len(inside) == 0:
                 out.append("/>")
+                proof:
+                    threeTexts(start, "/>", "")
+                    assert written(n) == start + "/>" + ""
             else:
                 out.push('>')
                 appendNodes(mut out, inside)
                 out.append("</")
                 out.append(name)
                 out.push('>')
+                proof:
+                    threeTexts(start, ">", allWritten(inside, len(inside)))
+                    threeTexts(start + ">" + allWritten(inside, len(inside)), "</", name)
+                    threeTexts(start + ">" + allWritten(inside, len(inside)) + "</" + name.bytes, ">", "")
+                    assert written(n) == start + ">" + allWritten(inside, len(inside)) + "</" + name.bytes + ">" + ""
         case Text(value):
             appendEscaped(mut out, value, false)
+            proof:
+                escapedIsText(false, value)
+                assert texts.isText(escaped(value, len(value.bytes)))
         case Comment(value):
             out.append("<!--")
             out.append(value)
             out.append("-->")
+            proof:
+                threeTexts("<!--", value, "-->")
         case Instruction(name, data):
             out.append("<?")
             out.append(name)
-            if len(data) > 0:
+            if data.countBytes() > 0:
                 out.push(' ')
                 out.append(data)
+                proof:
+                    threeTexts("<?", name, " ")
+                    threeTexts("<?" + name.bytes + " ", data, "?>")
+                    assert written(n) == "<?" + name.bytes + " " + data.bytes + "?>"
+            else:
+                proof:
+                    threeTexts("<?", name, "?>")
+                    assert data.bytes == ""
+                    assert data == ""
+                    assert written(n) == "<?" + name.bytes + "?>"
             out.append("?>")
         case Directive(text):
             out.append("<!")
             out.append(text)
             out.push('>')
+            proof:
+                threeTexts("<!", text, ">")
 
 fn appendAttributes(mut out: bytes, attributes: List[Attribute]):
     ensure out == old(out) + attributesWritten(attributes, len(attributes))
+    ensure texts.isText(attributesWritten(attributes, len(attributes)))
+    proof:
+        texts.asciiIsText("")
     for i, attribute in attributes:
-        invariant out == old(out) + attributesWritten(attributes, i)
+        invariant out == old(out) + attributesWritten(attributes, i) and texts.isText(attributesWritten(attributes, i))
         out.push(' ')
         out.append(attribute.name)
         out.append("=\"")
         appendEscaped(mut out, attribute.value, true)
         out.push('"')
+        proof:
+            before = attributesWritten(attributes, i)
+            escapedIsText(true, attribute.value)
+            threeTexts(before, " ", attribute.name)
+            threeTexts(
+                before + " " + attribute.name.bytes, "=\"", escapedInQuotes(attribute.value, len(attribute.value.bytes))
+            )
+            texts.joinedIsText(
+                before + " " + attribute.name.bytes + "=\""
+                    + escapedInQuotes(attribute.value, len(attribute.value.bytes)), "\""
+            )

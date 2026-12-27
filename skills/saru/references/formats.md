@@ -12,7 +12,7 @@ type Login = Open | Password(user: string, secretFile as "secret_file": string) 
 
 type Config(servers: List[Server], login: Login, note: Option[string]) implements json.Coded
 
-fn reread(text: bytes) -> Result[bytes, json.Problem]:
+fn reread(text: bytes) -> Result[string, json.Problem]:
     c = try json.decode[Config](text)
     return Ok(json.encode(c))
 ```
@@ -26,8 +26,9 @@ This text is a `Config`:
 - A field has the name in the text that `as` gives it, or else its own. So has a case.
 - A case without fields is its name, as in `"login": "Open"`, and one with fields an object with that name for its only member.
 - A field that is an `Option` may be missing or `null`, and is `None` then. Every other field has to be there. What no field has the name of is passed over.
-- A text that breaks an invariant is an error, and so is a number that is too large for a stored type such as `u16`, or a field that is there twice. `json.shown(why)` tells the place and the field: `at 40: servers[1].port is missing`.
-- Text is a field of the type `string`, and a text that is not valid UTF-8 is an error there. A field of `bytes` takes and writes any bytes, so what is written may be no JSON.
+- A text that breaks an invariant is an error, and so is a number that is too large for a stored type such as `u16`, or a field that is there twice. `json.text(why)` tells the place and the field: `at 40: servers[1].port is missing`.
+- What `encode` gives is a `string`, so it is valid UTF-8. Text that is not is an error when it is read.
+- Text is a field of the type `string`. JSON and XML have no bytes, so a field of `bytes` is refused there. What is no text goes in a `string` with what `base64.encode(b, base64.Standard, true)` gives. A database has a kind for bytes, and `sql`, `flag` and `fmt` take them.
 - A type of a field implements the same interface, and a type parameter has it for its bound: `type Page[T: json.Coded](items: List[T]) implements json.Coded`. A field of the type `json.Value` holds any JSON.
 - A `time.Time` is a text of RFC 3339, `"2026-12-23T19:04:05Z"`, and a `time.Duration` one such as `"1m30s"`. In a database the first is a time of its own kind, and the second a whole number of nanoseconds.
 - Private fields are written and read as well, because it is the module of the type that says `implements`.
@@ -35,7 +36,7 @@ This text is a `Config`:
 
 ## Values that are no record
 
-`json.decode[List[Server]](text)` and `json.encode(servers)` work without a type for the whole, and so do `int`, `bool`, `f64`, `string`, `bytes`, `time.Time`, `time.Duration`, an `Option`, which is `null` if it is `None`, and lists of all these. They also stand for a type parameter, as in `Page[int]`.
+`json.decode[List[Server]](text)` and `json.encode(servers)` work without a type for the whole, and so do `int`, `bool`, `f64`, `string`, `time.Time`, `time.Duration`, an `Option`, which is `null` if it is `None`, and lists of all these. They also stand for a type parameter, as in `Page[int]`.
 
 - `u8`, `u16` and `u32`, and lists of the last two, have to be fields, as in `type Ports(all: List[u16]) implements json.Coded`.
 - A `Map` is not `Coded`. The members of an object whose names are not known come with a `json.Value`.
@@ -47,7 +48,7 @@ This text is a `Config`:
 
 ## What is proved
 
-The law `jsonComesBack` of the interface says that `T.ofJson(x.toJson()) == Ok(x)` for every `x` with `x.keepsJson()`, which every value has whose numbers fit in 64 bits, whose texts are bytes and whose floats JSON can write. A program that promises this of a text uses `json.isDecoded`:
+The law `jsonComesBack` of the interface says that `T.ofJson(x.toJson()) == Ok(x)` for every `x` with `x.keepsJson()`, which every value has whose numbers fit in 64 bits and whose floats JSON can write. A program that promises this of a text uses `json.isDecoded`:
 
 ```python
 law keeps(c: Config):
@@ -79,7 +80,7 @@ An interface with `by` and a type asks the compiler for its functions. The metho
 
 | Kind of field | Writes | Reads |
 | --- | --- | --- |
-| `int`, `bool`, `f64`, `bytes`, and `string` as its bytes | `ofInt(n)`, `ofBool(b)`, `ofFloat(x)`, `ofBytes(s)` | `asInt(self)`, … give an `Option` |
+| `int`, `bool`, `f64`, `bytes`, `string` | `ofInt(n)`, `ofBool(b)`, `ofFloat(x)`, `ofBytes(s)`, `ofString(s)` | `asInt(self)`, … give an `Option` |
 | `time.Time` | `ofTime(t)` | `asTime(self)` |
 | `time.Duration` | `ofDuration(d)` | `asDuration(self)` |
 | `List` | `ofList(items)` | `asList(self)` |
@@ -98,8 +99,9 @@ pub interface Coded by Value:
         ensure Self.ofYaml(self.toYaml()) == Ok(self)
 ```
 
-- A kind without its methods is refused in the types that implement the interface.
+- A kind without its methods is refused in the types that implement the interface. Only a `string` can do without: a format that has `ofBytes` and no `ofString` holds its bytes.
+- `ofRecord` says by its first parameter whether the names of fields are a `List[string]` or a `List[bytes]`.
 - The interface asks for as much as the format can do. `fmt.Shown` only writes. The compiler knows a function by its types, so the names are free, and an `fn(self) -> bool` without `ghost` is whether the format has all that `self` holds.
 - `hasFloat(x)` and the like say for which values the format has something. Without them it is all.
 - The types of the parts may be others than that of the whole. A row of a table has cells, and they have no `ofRecord`, so a record within a record is refused there.
-- The proofs use what the methods promise. A `law … for Value.ofInt` that `asInt` gives the number back, and one `for Value.ofRecord` that `part` gives each part back, are what they need. `encoding.join` and `encoding.find` keep the parts of a record and have this law. `asList`, `part` and `caseFields` have an `ensure` that what they give is of a smaller `size` than `self`, so that types can contain themselves.
+- The proofs use what the methods promise. A `law … for Value.ofInt` that `asInt` gives the number back, and one `for Value.ofRecord` that `part` gives each part back, are what they need. `encoding.join` and `encoding.find` keep the parts of a record as `encoding.Part[string, Value]`, or with `bytes` for the names, and have this law. `asList`, `part` and `caseFields` have an `ensure` that what they give is of a smaller `size` than `self`, so that types can contain themselves.
