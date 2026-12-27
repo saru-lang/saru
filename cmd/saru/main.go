@@ -19,7 +19,7 @@ import (
 
 const usage = `usage: saru COMMAND [FLAGS] DIR ...
 
-  check   [--json] [--only FUNCTION] [--quick] [--strict] DIR
+  check   [--json] [--only FUNCTION] [--strict] DIR
           prove that the package in DIR does what its spec.sa says, and say what
           makes its code hard to read; with --strict, fail if anything does
   doc guide [PAGE]
@@ -126,7 +126,6 @@ func run(args []string) error {
 	switch name {
 	case "check":
 		only := flags.String("only", "", "prove the claims of one function and nothing else")
-		quick := flags.Bool("quick", false, "give up early on claims that are hard to prove")
 		strict := flags.Bool("strict", false, "fail if something makes the code hard to read")
 		rest, err := parse(1, 1)
 		if err != nil {
@@ -135,8 +134,20 @@ func run(args []string) error {
 		if *strict && *only != "" {
 			return errors.New("--strict looks at the whole package, so it does not go with --only")
 		}
-		r, err := toolchain.CheckWith(rest[0], toolchain.Options{Only: *only, Quick: *quick})
-		if err := show(os.Stdout, r, err, *asJSON); err != nil {
+		o := toolchain.Options{Only: *only}
+		var r *toolchain.Result
+		if *asJSON {
+			r, err = toolchain.CheckWith(rest[0], o)
+			err = show(os.Stdout, r, err, true)
+		} else {
+			w := watch(os.Stdout, os.Stderr)
+			o.Found, o.Begun = w.found, w.begun
+			r, err = toolchain.CheckWith(rest[0], o)
+			if w.end(); err == nil {
+				err = sum(os.Stdout, r)
+			}
+		}
+		if err != nil {
 			return err
 		}
 		if *strict && len(r.Style) > 0 {
@@ -403,44 +414,39 @@ func show(w io.Writer, r *toolchain.Result, err error, asJSON bool) error {
 		}
 	} else {
 		for _, d := range r.Diagnostics {
-			fmt.Fprintln(w, d)
-			if d.Goal != "" {
-				fmt.Fprintln(w, "  goal:", d.Goal)
-			}
-			if d.Note != "" {
-				fmt.Fprintln(w, "  note:", d.Note)
-			}
-			if d.Counterexample != "" {
-				fmt.Fprintln(w, "  counterexample:", d.Counterexample)
-			}
+			tell(w, d)
 		}
-		fmt.Fprintf(w, "%d proved, %d reused, %d failed\n", r.Proved, r.Reused, len(r.Diagnostics))
-		if r.Untried > 0 {
-			fmt.Fprintf(w, "%d more claims wait until these are fixed\n", r.Untried)
-		}
-		for _, p := range r.Written {
-			fmt.Fprintf(w, "%s was written for Saru %s, and this is Saru %s\n", packages.Called(p.Package), p.Saru, version())
-		}
-		if r.Reminder != "" {
-			fmt.Fprintln(w, r.Reminder)
-		}
-		for _, l := range r.Waits {
-			fmt.Fprintf(w, "may wait for ever: %s, because nothing shows that the loop at %s ends\n", l.Function, l.Loop)
-		}
-		for _, u := range r.Unsaid {
-			fmt.Fprintf(w, "unsaid: %s promises nothing about %s\n", u.Function, strings.Join(u.About, " and "))
-		}
-		for _, h := range r.Style {
-			fmt.Fprintf(w, "%s:%d: style: %s\n", h.Pos.File, h.Pos.Line, h.Text)
-		}
-		for _, n := range r.Idle {
-			fmt.Fprintf(w, "unused: %s names %s, which neither the code nor another package needs\n", packages.Manifest, n)
-		}
-		for _, t := range r.Slowest {
-			if t.Took > time.Second {
-				fmt.Fprintf(w, "slow: %.1fs %s: %s\n", t.Took.Seconds(), t.Pos, t.What)
-			}
-		}
+		return sum(w, r)
+	}
+	if !r.OK {
+		return errRejected
+	}
+	return nil
+}
+
+// sum prints what there is to say of a whole package.
+func sum(w io.Writer, r *toolchain.Result) error {
+	fmt.Fprintf(w, "%d proved, %d reused, %d failed\n", r.Proved, r.Reused, len(r.Diagnostics))
+	if r.Untried > 0 {
+		fmt.Fprintf(w, "%d more claims wait until these are fixed\n", r.Untried)
+	}
+	for _, p := range r.Written {
+		fmt.Fprintf(w, "%s was written for Saru %s, and this is Saru %s\n", packages.Called(p.Package), p.Saru, version())
+	}
+	if r.Reminder != "" {
+		fmt.Fprintln(w, r.Reminder)
+	}
+	for _, l := range r.Waits {
+		fmt.Fprintf(w, "may wait for ever: %s, because nothing shows that the loop at %s ends\n", l.Function, l.Loop)
+	}
+	for _, u := range r.Unsaid {
+		fmt.Fprintf(w, "unsaid: %s promises nothing about %s\n", u.Function, strings.Join(u.About, " and "))
+	}
+	for _, h := range r.Style {
+		fmt.Fprintf(w, "%s:%d: style: %s\n", h.Pos.File, h.Pos.Line, h.Text)
+	}
+	for _, n := range r.Idle {
+		fmt.Fprintf(w, "unused: %s names %s, which neither the code nor another package needs\n", packages.Manifest, n)
 	}
 	if !r.OK {
 		return errRejected

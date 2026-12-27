@@ -25,9 +25,12 @@ type way struct {
 // loops looks for the ranges that the variables of a function's loops keep to.
 // They are proved like any invariant, so nothing rests on how they are found.
 type loops struct {
-	// looks is how many more claims may be tried in the search. What is found
-	// must not depend on how fast a machine is.
-	looks int
+	// effort is what the search may still spend. What is found must not depend on
+	// how fast a machine is.
+	effort *prover.Effort
+	spent  int
+	// about names the variables whose ranges may be of use, or is nil for all.
+	about map[string]bool
 	// known has what was found when a loop was last looked at, which with other
 	// facts is mostly the same.
 	known map[*core.Stmt][]guess
@@ -43,7 +46,8 @@ type loops struct {
 	grown map[string]*growth
 }
 
-const mostLooks = 4000
+// rangesLimit is how many steps the search for the ranges of a function may take.
+const rangesLimit = 250000
 
 // guess is a range that a variable of a loop may keep to.
 type guess struct {
@@ -80,24 +84,79 @@ type growth struct {
 // again states the claims of the function once more, in the same order, and
 // with them those about the ranges that it found, or about those that an earlier
 // check noted.
-func (w *way) again(noted [][]guess) (same []*Obligation, l *loops) {
-	g := *w.g
-	g.out, g.doubts, g.env = nil, nil, w.env
-	looks := mostLooks
+func (w *way) again(noted *note, of []*claim) (same []*Obligation, l *loops) {
+	g := w.g.apart(w.env)
+	g.most = math.MaxInt // its facts were counted when it was stated first
+	limit := rangesLimit
 	if g.alone(w.fn) {
-		looks = caseLooks
+		limit = casesLimit
 	}
-	g.loops = &loops{looks: looks, known: map[*core.Stmt][]guess{}, list: noted, given: noted != nil, grown: map[string]*growth{}}
+	g.loops = &loops{effort: prover.NewEffort(limit), known: map[*core.Stmt][]guess{}, grown: map[string]*growth{}}
+	if noted != nil {
+		g.loops.list, g.loops.given = noted.Ranges, true
+	} else {
+		g.loops.about = about(w.fn, of)
+	}
 	g.function(w.fn)
+	g.loops.spent = limit - g.loops.effort.Left
 	return g.out, g.loops
 }
 
-func (g *gen) holds(hyps []*kernel.Term, goal *kernel.Term) bool {
-	if g.loops.looks <= 0 {
-		return false
+// about names the variables that some claims speak of, and those that go into what
+// these are set to.
+func about(f *core.Fn, claims []*claim) map[string]bool {
+	out := map[string]bool{}
+	for _, c := range claims {
+		for n := range c.Sequent.Goal.Free() {
+			n, _, _ = strings.Cut(n, "@")
+			out[n] = true
+		}
 	}
-	g.loops.looks--
-	return prover.Glance(g.env, kernel.Sequent{Hyps: hyps, Goal: goal}) != nil
+	var in func(e *core.Expr)
+	in = func(e *core.Expr) {
+		if e == nil {
+			return
+		}
+		if e.Kind == core.Var && e.Type != nil && e.Type.IsInt() {
+			out[e.Name] = true
+		}
+		for _, a := range e.Args {
+			in(a)
+		}
+	}
+	sets := func(s *core.Stmt) bool {
+		if s.Kind == core.Assign {
+			return out[core.Root(s.Place).Name]
+		}
+		return s.Kind == core.Let && out[s.Name] || s.Expr != nil && slices.ContainsFunc(s.Expr.Args, func(a *core.Expr) bool {
+			return a != nil && a.Kind == core.Borrow && a.Mut && out[core.Root(a.Args[0]).Name]
+		})
+	}
+	var walk func(b []*core.Stmt)
+	walk = func(b []*core.Stmt) {
+		for _, s := range b {
+			if sets(s) {
+				in(s.Expr)
+			}
+			if s.Kind == core.While {
+				in(s.Expr) // what ends a loop limits what it counts
+			}
+			walk(s.Then)
+			walk(s.Else)
+			for _, a := range s.Arms {
+				walk(a.Body)
+			}
+		}
+	}
+	for before := -1; before != len(out); {
+		before = len(out)
+		walk(f.Body)
+	}
+	return out
+}
+
+func (g *gen) holds(hyps []*kernel.Term, goal *kernel.Term) bool {
+	return prover.Glance(g.env, kernel.Sequent{Hyps: hyps, Goal: goal}, g.loops.effort) != nil
 }
 
 // heads gives what is known at the head of each round of a loop if some ranges
@@ -182,13 +241,18 @@ func (g *gen) keeps(s *core.Stmt, start *state, head heads) []func(env) *kernel.
 	if len(ints) == 0 {
 		return nil
 	}
-	if len(s.Decreases) == 1 {
+	if len(s.Decreases) == 1 && !s.Hears {
 		r.left = s.Decreases[0]
 	}
 	conds := r.ends(s.Expr, ints)
+	// Up to here all goes as it did when a note was written, which counts loops and
+	// conditions.
 	if g.loops.given {
 		return r.all(r.noted(ints))
 	}
+	other := func(n string) bool { return !g.loops.about[n] }
+	ints = slices.DeleteFunc(ints, other)
+	conds = slices.DeleteFunc(conds, func(x guess) bool { return other(x.Name) })
 	var some []guess
 	for _, x := range conds {
 		if g.holds(start.hyps, r.says(x, start.env)) {
@@ -203,7 +267,7 @@ func (g *gen) keeps(s *core.Stmt, start *state, head heads) []func(env) *kernel.
 	before := g.loops.known[s]
 	var at env
 	for settled := false; !settled; {
-		if g.loops.looks <= 0 {
+		if g.loops.effort.Left <= 0 {
 			some = nil
 			break
 		}
@@ -298,11 +362,17 @@ func (r *ranging) least(n string, kind guessKind, at env, rounds []*state, befor
 			return from.Key() != to.Key() && !r.holds(end.hyps, kernel.Le(to, kernel.Add(from, kernel.BigNum(by))))
 		})
 	}
+	if by := steady(at[n], n, kind, rounds); by != nil {
+		if by.Sign() > 0 && (r.left == nil || counts(r.left, n)) {
+			return nil // it counts the rounds itself, and its end is known
+		}
+		return by
+	}
 	if enough(new(big.Int)) {
 		return new(big.Int)
 	}
 	if r.left == nil || counts(r.left, n) {
-		return nil // it counts the rounds itself, and its end is known
+		return nil
 	}
 	low, high := new(big.Int), new(big.Int).Lsh(big.NewInt(1), 62) // low is not enough, and high is
 	for _, x := range before {
@@ -343,6 +413,26 @@ func (r *ranging) least(n string, kind guessKind, at env, rounds []*state, befor
 			low = by
 		}
 	}
+}
+
+// steady gives by how much a variable grows or falls at most if each round changes it
+// by a number that stands in the program, and nil otherwise.
+func steady(from *kernel.Term, n string, kind guessKind, rounds []*state) *big.Int {
+	most := new(big.Int)
+	for _, end := range rounds {
+		by := kernel.Sub(end.env[n], from)
+		if kind == falls {
+			by = kernel.Sub(from, end.env[n])
+		}
+		sum := by.Poly()
+		if len(sum.Parts) > 0 {
+			return nil
+		}
+		if sum.Const.Cmp(most) > 0 {
+			most = sum.Const
+		}
+	}
+	return most
 }
 
 // products gives the numbers that the facts speak of and the product of any two,
@@ -429,7 +519,7 @@ func (l *loops) blame(o *Obligation, of *kernel.Term) string {
 	}
 	most := new(big.Int).Quo(big.NewInt(math.MaxInt64), by)
 	enough := kernel.Sequent{Hyps: x.hyps, Goal: kernel.Le(x.rounds, kernel.BigNum(most))}
-	if prover.Glance(o.Env, enough) != nil {
+	if prover.Glance(o.Env, enough, prover.NewEffort(prover.Limit)) != nil {
 		return l.blame(o, x.from)
 	}
 	return fmt.Sprintf("; %s %s by up to %s %s, so a require has to limit %s to %s at most", x.name, word, by, where, counted(o.Env, x.rounds), most)

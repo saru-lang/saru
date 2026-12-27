@@ -406,8 +406,8 @@ func (m *module) joinFns() {
 		s.plain = s.Returns != nil && done[s.Name] == nil
 	}
 	// The code of a fn that has an impl is never made; what it means stays.
-	for f := range gone {
-		if f.implements != nil {
+	for _, f := range m.fns {
+		if !gone[f] || f.implements != nil {
 			continue
 		}
 		d := f.def()

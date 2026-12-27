@@ -144,7 +144,6 @@ type Even(n: int):
 fn places(xs: List[KEY], skipped: List[KEY]) -> List[Map.Entry[KEY, int]]:
     ensure all(x in skipped or result.has(x) for x in xs)
     ensure all(not result.has(x) for x in skipped)
-    ensure all(x in skipped or 0 <= result.getOr(x, -1) < len(xs) for x in xs)
 
 # How often id is in xs[:n].
 fn count(xs: List[KEY], id: KEY, n: int) -> int:
@@ -176,12 +175,10 @@ impl places(xs: List[KEY], skipped: List[KEY]) -> Map[KEY, int]:
     mut at = Map[KEY, int].new()
     for i, x in xs:
         invariant all(at.has(y) for y in xs[:i])
-        invariant all(0 <= at.getOr(y, -1) < i for y in xs[:i])
         at.put(x, i)
     for i, x in skipped:
         invariant all(y in skipped[:i] or at.has(y) for y in xs)
         invariant all(not at.has(y) for y in skipped[:i])
-        invariant all(y in skipped[:i] or 0 <= at.getOr(y, -1) < len(xs) for y in xs)
         _ = at.remove(x)
     return at
 

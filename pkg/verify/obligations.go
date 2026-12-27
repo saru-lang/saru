@@ -14,13 +14,13 @@ import (
 // Obligations lists everything that must hold for the program to be correct.
 // It leaves out the standard library when that was proved before.
 func Obligations(prog *core.Program, stdProved bool) []*Obligation {
-	out, _ := claims(prog, stdProved)
+	out, _ := claims(prog, stdProved, nil)
 	return out
 }
 
 // claims gives the obligations, and the doubts whether they say anything.
-func claims(prog *core.Program, stdProved bool) ([]*Obligation, []*doubt) {
-	g := &gen{prog: prog, stdProved: stdProved, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: floats(), Data: map[kernel.Sort]*kernel.Data{}, Opaque: map[kernel.Sort]bool{real: true}, Computed: &sync.Map{}}}
+func claims(prog *core.Program, stdProved bool, allowed map[string]int) ([]*Obligation, []*doubt) {
+	g := &gen{prog: prog, most: FunctionLimit, stdProved: stdProved, bound: map[*core.Expr]*kernel.Term{}, env: &kernel.Env{Defs: floats(), Data: map[kernel.Sort]*kernel.Data{}, Opaque: map[kernel.Sort]bool{real: true}, Computed: &sync.Map{}}}
 	for _, t := range prog.Types {
 		if t.Opaque {
 			g.env.Opaque[kernel.Sort(t.Name)] = true
@@ -63,7 +63,8 @@ func claims(prog *core.Program, stdProved bool) ([]*Obligation, []*doubt) {
 				g.env = known[f.Module]
 			}
 			first := len(g.out)
-			g.function(f)
+			g.most = max(FunctionLimit, allowed[f.Name])
+			g.functionWithin(f, first)
 			from := &way{g, f, g.env}
 			for i, o := range g.out[first:] {
 				o.from, o.nth = from, i
@@ -612,7 +613,24 @@ func (g *gen) ensures(f *core.Fn, in, final env, result *kernel.Term, caller boo
 	return out
 }
 
+// functionWithin states the claims of a function, or one that says that these are too
+// many.
+func (g *gen) functionWithin(f *core.Fn, first int) {
+	defer func() {
+		switch why := recover().(type) {
+		case nil:
+		case tooMany:
+			g.rounds, g.returns, g.ghost = nil, nil, false
+			g.out = append(g.out[:first], &Obligation{Fn: f.Name, Pos: f.Pos, tooMany: true, Env: g.env, Sequent: kernel.Sequent{Goal: kernel.False()}})
+		default:
+			panic(why)
+		}
+	}()
+	g.function(f)
+}
+
 func (g *gen) function(f *core.Fn) {
+	g.facts = 0
 	g.fn, g.ghost, g.name, g.count = f, f.Proof, f.Name, 0
 	st := &state{env: env{}}
 	in := env{}

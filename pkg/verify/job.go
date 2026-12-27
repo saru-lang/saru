@@ -1,0 +1,519 @@
+package verify
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/saru-lang/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/kernel"
+	"github.com/saru-lang/saru/pkg/prover"
+)
+
+// work is what all functions share while they are proved.
+type work struct {
+	opt     Options
+	by      *printer
+	kept    *library
+	helpers *helpers
+	stop    atomic.Bool
+}
+
+// job is the claims of one function, which are proved in their order. So what they
+// spend, and when it is too much, is the same in every run.
+type job struct {
+	*work
+	fn     string
+	pos    core.Pos
+	claims []*claim
+	spent  int
+	loops  *loops
+	// allowed is what the function may take if the limits are not enough for it, or 0,
+	// and over says that it is at that.
+	allowed int
+	over    bool
+	most    int // that it may take now
+
+	proved, reused, untried int
+	failures                []*core.Diagnostic
+}
+
+// claim is an obligation and how far its proof is.
+type claim struct {
+	*Obligation
+	name           print
+	proved, reused bool
+	// allowed is what the search for its proof may take, and effort what is left of
+	// that.
+	allowed int
+	effort  *prover.Effort
+	// noted has the ranges of loops with which the claim was proved before.
+	noted *note
+	// plain is the claim as it was without the ranges of loops or the smaller cases
+	// of a lemma, if it stands with those of under now.
+	plain *claim
+	under *note
+}
+
+// spent is what the search for the proof took so far.
+func (c *claim) spent() int { return c.allowed - c.effort.Left }
+
+func (w *work) claim(o *Obligation, allowed int) *claim {
+	return &claim{Obligation: o, name: w.by.of(o), allowed: allowed, effort: prover.NewEffort(allowed)}
+}
+
+// jobs puts the claims together by function, in the order of their first one.
+func (w *work) jobs(todo []*Obligation) (out []*job) {
+	by := map[string]*job{}
+	for _, o := range todo {
+		j := by[o.Fn]
+		if j == nil {
+			j = &job{work: w, fn: o.Fn, pos: o.Pos, allowed: w.opt.Allowed[o.Fn]}
+			if o.from != nil {
+				j.pos = o.from.fn.Pos
+			}
+			by[o.Fn], out = j, append(out, j)
+		}
+		j.claims = append(j.claims, &claim{Obligation: o})
+	}
+	return out
+}
+
+// claimAllowed is how many steps a claim may take in a function that has an allowance.
+const claimAllowed = 60 * prover.Limit
+
+func (j *job) mostForClaim() int {
+	if j.allowed == 0 {
+		return prover.Limit
+	}
+	return claimAllowed
+}
+
+// each visits numbers below n on as many processors as may be busy at once.
+func each(n int, visit func(i int)) {
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(cap(turns), n) {
+		wg.Go(func() {
+			for i := int(next.Add(1)) - 1; i < n; i = int(next.Add(1)) - 1 {
+				InTurn(func() { visit(i) })
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// recall looks for the proofs that were kept. Each claim is checked apart, since a
+// few functions have most of the claims.
+func (w *work) recall(jobs []*job) {
+	var all []*claim
+	var most []int
+	for _, j := range jobs {
+		for _, c := range j.claims {
+			all, most = append(all, c), append(most, j.mostForClaim())
+		}
+	}
+	each(len(all), func(i int) { *all[i] = *w.claim(all[i].Obligation, most[i]) })
+	w.kept.want(all)
+	left := map[string]*atomic.Int64{}
+	for _, j := range jobs {
+		left[j.fn] = &atomic.Int64{}
+		left[j.fn].Store(int64(len(j.claims)))
+	}
+	each(len(all), func(i int) {
+		c := all[i]
+		if c.noted = w.kept.loadNote(c); c.noted == nil {
+			w.reuse(c)
+		}
+		if left[c.Fn].Add(-1) == 0 {
+			w.kept.release(c.Obligation)
+		}
+	})
+}
+
+// reuse looks for a proof that was kept and still holds.
+func (w *work) reuse(c *claim) {
+	hold := func(name print, env *kernel.Env) bool {
+		proof, spent := w.kept.load(c.Obligation, name)
+		if proof == nil || spent > c.effort.Left || kernel.Check(env, c.Sequent, proof) != nil {
+			return false
+		}
+		c.proved, c.reused = true, true
+		c.effort.Left -= spent
+		return true
+	}
+	if hold(c.name, c.Env) {
+		return
+	}
+	if h := w.helpers.at(c.from); h != nil {
+		hold(withHelp(c.name), h.env)
+	}
+}
+
+// all proves what is open.
+func (w *work) all(jobs []*job) error {
+	var mu sync.Mutex
+	var failed error
+	done := 0
+	each(len(jobs), func(i int) {
+		j := jobs[i]
+		if w.stop.Load() {
+			j.untried = len(j.claims)
+			return
+		}
+		if mu.Lock(); w.opt.Begun != nil {
+			w.opt.Begun(done, len(jobs), j.fn)
+		}
+		mu.Unlock()
+		err := j.do()
+		mu.Lock()
+		defer mu.Unlock()
+		done++
+		if err != nil && failed == nil {
+			failed = err
+		}
+		if err != nil || len(j.failures) > 0 && w.opt.First {
+			w.stop.Store(true)
+		}
+		if len(j.failures) > 0 && w.opt.Found != nil {
+			w.opt.Found(j.failures)
+		}
+	})
+	return failed
+}
+
+// do proves the claims of a function, or says which it cannot prove.
+func (j *job) do() error {
+	if j.claims[0].tooMany {
+		return j.end(true)
+	}
+	if j.allowed == 0 {
+		return j.within(FunctionLimit)
+	}
+	// What was kept shows that the limits were not enough. Otherwise they come first.
+	took, needs := 0, false
+	for _, c := range j.claims {
+		took += c.spent()
+		needs = needs || c.spent() > prover.Limit || c.noted != nil && c.noted.Spent > prover.Limit
+	}
+	first := slices.Clone(j.claims)
+	if !needs && took <= FunctionLimit {
+		for i, c := range j.claims {
+			j.claims[i] = j.fresh(c, prover.Limit)
+		}
+		if err := j.within(FunctionLimit); err != nil || len(j.failures) == 0 {
+			return err
+		}
+	}
+	*j = job{work: j.work, fn: j.fn, pos: j.pos, allowed: j.allowed, over: true, claims: first}
+	return j.within(j.allowed)
+}
+
+// fresh gives a claim as recall found it, with another limit.
+func (j *job) fresh(c *claim, allowed int) *claim {
+	out := *c
+	out.allowed, out.effort = allowed, prover.NewEffort(allowed)
+	out.effort.Left -= c.spent()
+	return &out
+}
+
+// within does what do does with a limit for all claims together.
+func (j *job) within(most int) error {
+	j.most = most
+	for _, c := range j.claims {
+		j.spent += c.spent()
+	}
+	stages := []func() error{
+		func() error { return j.with(byNote) },
+		func() error { return j.try(soon, len(j.claims)) },
+		func() error { return j.with(bySmaller) },
+		func() error { return j.try(helpedSoon, patience) },
+		func() error { return j.with(byRanges) },
+		func() error { return j.try(rest, patience) },
+		func() error { return j.try(helped, patience) },
+	}
+	for _, stage := range stages {
+		if j.spent > most || len(j.open()) == 0 {
+			break
+		}
+		if err := stage(); err != nil {
+			return err
+		}
+	}
+	return j.end(j.spent > most)
+}
+
+func (j *job) open() (out []*claim) {
+	for _, c := range j.claims {
+		if !c.proved {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// within says of a claim that it may hold though no proof was found.
+const within = ", within the limit of steps"
+
+// end counts what was proved and says what was not. tooMuch says that the function
+// has spent all that it may.
+func (j *job) end(tooMuch bool) error {
+	var open []*claim
+	for _, c := range j.claims {
+		if !c.proved {
+			open = append(open, c)
+			continue
+		}
+		if j.proved++; c.reused {
+			j.reused++
+		}
+	}
+	if tooMuch {
+		j.failures = append(j.failures, &core.Diagnostic{
+			Pos: j.pos, Code: "too-much", Function: j.fn,
+			Message: "the proofs of " + j.fn + " need more than one check can spend" + j.costliest() + "; move a part of it into a function or a lemma of its own",
+		})
+	}
+	for _, c := range open {
+		if c.tooMany {
+			continue
+		}
+		if tooMuch && c.spent() == 0 && c.plain == nil || len(j.failures) == patience {
+			j.untried++
+			continue
+		}
+		f := failure(c.Obligation)
+		if c.effort.Left <= 0 || tooMuch {
+			f.Message += within
+		}
+		if j.loops != nil {
+			f.Message += j.loops.missing(c.Obligation)
+		}
+		j.failures = append(j.failures, f)
+	}
+	if len(open) > 0 && j.opt.Wrong != nil {
+		if input := j.opt.Wrong(j.fn); input != "" {
+			for _, f := range j.failures {
+				if f.Code != "too-much" {
+					f.Counterexample = input
+					f.Message = strings.Replace(f.Message, within, "", 1) // it is no matter of steps
+				}
+			}
+		}
+	}
+	return j.kept.close(j.claims[0].Obligation)
+}
+
+// costliest names the claim that took the most.
+func (j *job) costliest() string {
+	if j.claims[0].tooMany {
+		return ", because many ways lead through it or much is known in it"
+	}
+	took := func(c *claim) int {
+		n := c.spent()
+		if c.plain != nil {
+			n += c.plain.spent()
+		}
+		return n
+	}
+	most := slices.MaxFunc(j.claims, func(a, b *claim) int { return cmp.Compare(took(a), took(b)) })
+	return fmt.Sprintf(", the most of it to show in line %d that %s", most.Pos.Line, most.What)
+}
+
+// try searches for the proofs of the open claims in one way, until so many failed.
+func (j *job) try(how search, most int) error {
+	if j.opt.First {
+		most = 1
+	}
+	for _, c := range j.open() {
+		if most == 0 || j.spent > j.most {
+			return nil
+		}
+		if err := j.settle(c, how); err != nil {
+			return err
+		}
+		if !c.proved {
+			most--
+		}
+	}
+	return nil
+}
+
+// search is one way to look for a proof: with what the steps say, or also with
+// lemmas that no step calls.
+type search struct {
+	alone func(*kernel.Env, kernel.Sequent, *prover.Effort) *kernel.Step
+	with  func(*kernel.Env, kernel.Sequent, []*prover.Helper, *prover.Effort) *kernel.Step
+}
+
+var (
+	soon       = search{alone: prover.Soon}
+	rest       = search{alone: prover.Rest}
+	helpedSoon = search{with: prover.HelpedSoon}
+	helped     = search{with: prover.Helped}
+)
+
+func (j *job) settle(c *claim, how search) error {
+	env, name, before := c.Env, c.name, c.effort.Left
+	var proof *kernel.Step
+	if how.alone != nil {
+		proof = how.alone(env, c.Sequent, c.effort)
+	} else if h := j.helpers.at(c.from); h != nil {
+		env, name = h.env, withHelp(name)
+		proof = how.with(env, c.Sequent, h.by, c.effort)
+	}
+	j.spent += before - c.effort.Left
+	if proof == nil {
+		return nil
+	}
+	if err := kernel.Check(env, c.Sequent, proof); err != nil {
+		return fmt.Errorf("the kernel rejected a proof of %q at %s: %w", c.What, c.Pos, err)
+	}
+	c.proved = true
+	if c.under != nil {
+		if err := j.kept.storeNote(c.plain, &note{c.under.Ranges, c.under.Search, c.plain.spent()}); err != nil {
+			return err
+		}
+	}
+	return j.kept.store(c.Obligation, name, proof, c.spent())
+}
+
+// widening is what claims are stated again with.
+type widening uint8
+
+const (
+	byNote    widening = iota // what an earlier check found, where a claim needed it
+	bySmaller                 // the smaller cases of lemmas that have a measure and do not use it
+	byRanges                  // the ranges of loops
+)
+
+// with looks for what the function leaves out, and tries its open claims with it.
+func (j *job) with(what widening) error {
+	from := j.claims[0].from
+	if from == nil || what != byNote && j.loops != nil {
+		return nil
+	}
+	alone := from.g.alone(from.fn)
+	var noted *note
+	var claims []*claim
+	for _, c := range j.open() {
+		switch {
+		case what == byNote && c.noted != nil:
+			noted = c.noted
+		case what == bySmaller && alone, what == byRanges && !alone && ofOrder(c.Sequent.Goal):
+		default:
+			continue
+		}
+		claims = append(claims, c)
+	}
+	if len(claims) == 0 {
+		return nil
+	}
+	same, l := from.again(noted, claims)
+	if noted == nil {
+		j.loops = l
+	}
+	if len(l.found) == 0 {
+		for _, c := range claims {
+			c.noted = nil
+		}
+		return nil
+	}
+	n := &note{Ranges: l.list, Search: l.spent}
+	if noted != nil {
+		n = noted
+	}
+	var found, wider []*claim
+	for _, o := range l.found {
+		settleAll(o.Env, o.Sequent)
+		found = append(found, j.claim(o, max(prover.Limit, j.claims[0].allowed)))
+	}
+	for _, c := range claims {
+		o := same[c.nth]
+		if o.Pos != c.Pos || o.Sequent.Goal.Key() != c.Sequent.Goal.Key() {
+			panic(fmt.Sprintf("the claims of %s came in another order", o.Fn))
+		}
+		o.from, o.nth = from, c.nth
+		settleAll(o.Env, o.Sequent)
+		left := c.effort.Left
+		if c.noted != nil {
+			left -= c.noted.Spent
+		}
+		x := j.claim(o, left)
+		x.plain, x.under = c, n
+		wider = append(wider, x)
+	}
+	all, before := slices.Concat(found, wider), j.spent
+	j.kept.want(all)
+	for _, c := range all {
+		j.reuse(c)
+		j.spent += c.spent()
+	}
+	held, err := j.widened(what, found, wider)
+	if err != nil {
+		return err
+	}
+	if !held {
+		// Nothing holds that rests on them. What the claims spent counts all the same,
+		// and what the others did not, since a later check does not know of them.
+		j.spent = before
+		for i, c := range claims {
+			if c.noted = nil; noted == nil {
+				c.effort.Left -= wider[i].spent()
+				j.spent += wider[i].spent()
+			}
+		}
+		return nil
+	}
+	j.spent += n.Search
+	for i, c := range claims {
+		if c.noted != nil {
+			c.effort.Left -= c.noted.Spent
+			j.spent += c.noted.Spent
+		}
+		if x := wider[i]; x.proved || what != bySmaller {
+			j.claims[slices.Index(j.claims, c)] = x
+		} else {
+			c.effort.Left -= x.spent()
+		}
+	}
+	j.claims = append(j.claims, found...)
+	return nil
+}
+
+// widened proves what was found and then the claims with it. It says no if what was
+// found does not hold, or if it is not enough although it was before.
+func (j *job) widened(what widening, found, wider []*claim) (held bool, err error) {
+	ways := []search{soon, helpedSoon}
+	if what == bySmaller {
+		ways = []search{soon, helpedSoon, rest, helped}
+	}
+	prove := func(cs []*claim, most int) error {
+		for _, how := range ways {
+			failed := 0
+			for _, c := range cs {
+				if c.proved || failed == most {
+					continue
+				}
+				if err := j.settle(c, how); err != nil {
+					return err
+				}
+				if !c.proved {
+					failed++
+				}
+			}
+		}
+		return nil
+	}
+	open := func(c *claim) bool { return !c.proved }
+	if err := prove(found, 1); err != nil || slices.ContainsFunc(found, open) {
+		return false, err
+	}
+	if err := prove(wider, patience); err != nil {
+		return false, err
+	}
+	return what != byNote || !slices.ContainsFunc(wider, open), nil
+}

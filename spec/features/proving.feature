@@ -48,3 +48,16 @@ Feature: Proving a package
     When the package is checked
     Then all of it is proved without any steps
     And a promise that says another text is refused
+
+  @proving/one-limit
+  Scenario: The same package has the same verdict each time
+    Given a claim whose proof needs more steps than one claim may take
+    When it is checked with kept proofs and without
+    Then each check says that it is not proved "within the limit of steps"
+
+  @proving/one-limit-for-a-function
+  Scenario: A function that is too large says so
+    Given a function whose claims together need more steps than one function may take
+    When it is checked
+    Then the message says to move a part of it into a function or a lemma of its own
+    And it names the claim that took the most steps

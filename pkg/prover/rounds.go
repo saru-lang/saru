@@ -99,16 +99,17 @@ const (
 // all is set, it looks only at calls that are said to differ. The tries with the
 // lowest limit, which find most proofs, do without it.
 func (s *search) agreements(all bool) (added bool, end *result) {
-	if s.limit < 2 {
-		return false, nil
-	}
 	var calls []known
 	for _, k := range s.terms {
-		if k.t.Op == kernel.OpApp && k.gen < s.limit && s.counting(k.t.Name) != nil {
+		if k.t.Op == kernel.OpApp && s.counting(k.t.Name) != nil && !s.deep(k.gen) {
 			calls = append(calls, k)
 		}
 	}
 	if len(calls) < 2 {
+		return false, nil
+	}
+	if s.limit < 2 {
+		s.held = true
 		return false, nil
 	}
 	sides := map[[2]int]bool{}

@@ -71,7 +71,7 @@ func founded(doubts []*doubt) ([]*core.Diagnostic, error) {
 		wg.Go(func() {
 			InTurn(func() {
 				for _, way := range d.ways {
-					proof := prover.Quick(d.env, way)
+					proof := prover.Soon(d.env, way, prover.NewEffort(prover.Limit))
 					if proof == nil {
 						return
 					}

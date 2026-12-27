@@ -450,7 +450,7 @@ fn stop(code: int):
 // A module of the standard library is checked by its name, and may use what the
 // library keeps to itself.
 func TestStdByName(t *testing.T) {
-	r, err := Check("std::time")
+	r, err := Check("std::encoding::ascii85")
 	if err != nil || !r.OK {
 		t.Fatal(r, err)
 	}
@@ -459,16 +459,16 @@ func TestStdByName(t *testing.T) {
 	}
 	dir := t.TempDir()
 	t.Setenv("SARU_STD", dir)
-	if err := os.MkdirAll(filepath.Join(dir, "time"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "encoding", "ascii85"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "time", "time.sa"), []byte(`fn one() -> int:
+	if err := os.WriteFile(filepath.Join(dir, "encoding", "ascii85", "ascii85.sa"), []byte(`fn one() -> int:
     ensure result == 1
     return 2
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if r, err := Check("std::time"); err != nil || r.OK {
+	if r, err := Check("std::encoding::ascii85"); err != nil || r.OK {
 		t.Error("the library in SARU_STD is not the one that is checked", err)
 	}
 }

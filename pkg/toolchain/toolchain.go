@@ -6,13 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -36,13 +36,18 @@ type Result struct {
 	OK     bool `json:"ok"`
 	Proved int  `json:"proved"`
 	Reused int  `json:"reused"`
-	// Untried counts the claims that were given up early, because the code is
-	// known to be wrong or enough others of the function had failed.
+	// Untried counts the claims that were given up, because enough others of the
+	// function had failed.
 	Untried     int                `json:"untried"`
 	Diagnostics []*core.Diagnostic `json:"diagnostics"`
 
-	Slowest []verify.Timing `json:"slowest"`
-	Took    Took            `json:"took"`
+	// Steps is what the search for the proofs took, also for those that were kept,
+	// and Costliest has the functions that took the most of it.
+	Steps     int           `json:"steps"`
+	Costliest []verify.Cost `json:"costliest"`
+	// Over has the functions that needed what Options.Allowed gives them.
+	Over map[string]int `json:"-"`
+	Took Took           `json:"took"`
 
 	// Reminder says that the files have not the layout or the order that Format
 	// gives them, which is no mistake.
@@ -119,10 +124,15 @@ type Options struct {
 	// Only names a function whose claims alone are proved. The result is good
 	// for finding mistakes and never for building a program.
 	Only string
-	// Quick gives up early on claims that are hard to prove.
-	Quick bool
-	// First stops at the first claim that stays unproved.
+	// Allowed is how many steps some functions of the library may take, which need
+	// more than any other may.
+	Allowed map[string]int
+	// First stops at the first function with a claim that stays unproved.
 	First bool
+	// Found is told of what is wrong as soon as it is known, and Begun how many
+	// functions are done, of how many, and which one is next.
+	Found func(d *core.Diagnostic)
+	Begun func(done, all int, fn string)
 	// Entry names a function that is to run, though no other code may call it.
 	// Then all that the program uses is proved. A check takes the word of the
 	// other modules of the standard library, which have checks of their own.
@@ -237,6 +247,9 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	prog, d := frontend.Load(root, std.Module)
 	if r.Took.Loading = time.Since(start); d != nil {
 		r.Diagnostics = append(r.Diagnostics, d)
+		if o.Found != nil {
+			o.Found(d)
+		}
 		return r, nil
 	}
 	r.program = prog
@@ -251,47 +264,51 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	if err := cache.Trim(kept, time.Now()); err != nil {
 		return nil, err
 	}
-	shown, sure := map[string]string{}, false
 	start = time.Now()
-	report, err := verify.Verify(prog, verify.Options{Proofs: cache.Proofs(kept), Std: own, Only: fn, Quick: o.Quick, First: o.First, StdProved: stdShown, Wrong: func(open map[string]bool) bool {
-		defer func(start time.Time) { r.Took.Trying = time.Since(start) }(time.Now())
-		var wg sync.WaitGroup
-		var mu sync.Mutex
-		for _, f := range prog.Fns {
-			if open[f.Name] {
-				wg.Go(func() {
-					verify.InTurn(func() {
-						if bad, _ := interp.Counterexample(prog, f); bad != "" {
-							mu.Lock()
-							shown[f.Name] = bad
-							sure = sure || !strings.HasSuffix(bad, interp.Endless)
-							mu.Unlock()
-						}
-					})
-				})
+	var trying atomic.Int64
+	tell := func(ds ...*core.Diagnostic) {
+		for _, d := range ds {
+			if o.Found != nil {
+				o.Found(d)
 			}
 		}
-		wg.Wait()
-		return sure
-	}})
+	}
+	report, err := verify.Verify(prog, verify.Options{
+		Proofs: cache.Proofs(kept), Std: own, Only: fn, First: o.First, Allowed: o.Allowed, StdProved: stdShown, Begun: o.Begun,
+		Wrong: func(name string) string {
+			defer func(start time.Time) { trying.Add(int64(time.Since(start))) }(time.Now())
+			f := prog.Fn(name)
+			if f == nil {
+				return ""
+			}
+			bad, _ := interp.Counterexample(prog, f)
+			return bad
+		},
+		Found: func(failures []*core.Diagnostic) {
+			explain(prog, failures)
+			tell(failures...)
+		},
+	})
 	if err != nil {
 		return nil, err
 	}
-	r.Took.Proving = time.Since(start) - r.Took.Trying
-	r.Proved, r.Reused, r.Slowest = report.Proved, report.Reused, report.Slowest
-	explain(prog, report.Failures)
-	failed, untried := blame(report.Failures, shown, sure)
-	r.Diagnostics = append(append(r.Diagnostics, failed...), report.Empty...)
-	r.Untried = untried + report.Untried
+	r.Took.Trying = time.Duration(trying.Load())
+	r.Took.Proving = max(0, time.Since(start)-r.Took.Trying)
+	r.Proved, r.Reused, r.Untried = report.Proved, report.Reused, report.Untried
+	r.Steps, r.Costliest, r.Over = report.Steps, report.Costliest, report.Over
+	tell(report.Empty...)
+	r.Diagnostics = append(append(r.Diagnostics, report.Failures...), report.Empty...)
 	if fn == "" {
 		for _, d := range open(prog) {
 			if !own || o.Entry != "" || !core.Foreign(d.Pos.File) {
 				r.Diagnostics = append(r.Diagnostics, d)
+				tell(d)
 			}
 		}
 	}
 	if len(r.Diagnostics) == 0 {
 		r.Diagnostics = append(r.Diagnostics, unfixed(prog, own)...)
+		tell(r.Diagnostics...)
 	}
 	if r.OK = len(r.Diagnostics) == 0; r.OK && fn == "" {
 		r.Reminder = remind(root.Files)
@@ -367,33 +384,6 @@ func waiting(b []*core.Stmt) *core.Pos {
 	return nil
 }
 
-// blame gives each failure the input that shows it, by function. When there is
-// one for sure, claims without any are left out: nobody has tried hard to
-// prove them.
-func blame(failures []*core.Diagnostic, shown map[string]string, sure bool) (failed []*core.Diagnostic, untried int) {
-	if len(shown) == 0 || len(failures) == 0 {
-		return failures, 0
-	}
-	if !sure {
-		for _, d := range failures {
-			d.Counterexample = shown[d.Function]
-		}
-		return failures, 0
-	}
-	for _, d := range failures {
-		if d.Counterexample = shown[d.Function]; d.Counterexample != "" {
-			failed = append(failed, d)
-		}
-	}
-	if failed == nil {
-		// The function that fails keeps its own claims, so one it calls does not.
-		names := slices.Sorted(maps.Keys(shown))
-		failures[0].Counterexample = shown[names[0]]
-		failed = failures[:1]
-	}
-	return failed, len(failures) - len(failed)
-}
-
 // open lists what the specs promise and no code or proof delivers.
 func open(prog *core.Program) []*core.Diagnostic {
 	met := map[*core.Spec]bool{}
@@ -401,15 +391,19 @@ func open(prog *core.Program) []*core.Diagnostic {
 		met[f.Implements] = met[f.Implements] || !f.Missing
 	}
 	var out []*core.Diagnostic
+	var wg sync.WaitGroup
 	for _, s := range prog.Specs {
 		if !met[s] && !s.Met && !s.Instance {
 			d := &core.Diagnostic{Pos: s.Pos, Code: "unimplemented-spec", Message: "nothing implements " + s.Name}
 			if s.Law {
-				d.Counterexample, _ = interp.Counterexample(prog, interp.Law(s))
+				wg.Go(func() {
+					verify.InTurn(func() { d.Counterexample, _ = interp.Counterexample(prog, interp.Law(s)) })
+				})
 			}
 			out = append(out, d)
 		}
 	}
+	wg.Wait()
 	return out
 }
 

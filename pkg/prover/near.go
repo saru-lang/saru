@@ -12,23 +12,25 @@ const (
 	mostNear = 40
 	// fade is what is left of nearness from one fact to the next.
 	fade = 0.7
-	// worthChoosing is how many times more facts there have to be than a try looks
-	// at. With fewer, it would repeat what the tries with all facts do.
-	worthChoosing = 3
 )
 
-// order lists the facts that a try looks at: all of them as they stand, or the
+// order lists the facts that a try looks at: all that are not moot, or the
 // nearest to the goal, which is the last fact, from the goal on.
-func (n *notes) order(facts []*kernel.Term, near int) []int {
-	if near == 0 || near >= len(facts) {
-		all := make([]int, len(facts))
-		for i := range all {
-			all[i] = i
+func (n *notes) order(env *kernel.Env, facts []*kernel.Term, near int) []int {
+	if n.moot == nil {
+		n.moot = moot(env, facts)
+	}
+	if near == 0 || near >= len(facts)-len(n.moot) {
+		all := make([]int, 0, len(facts))
+		for i := range facts {
+			if !n.moot[i] {
+				all = append(all, i)
+			}
 		}
 		return all
 	}
 	if n.near == nil {
-		n.near = nearest(facts, mostNear)
+		n.near = nearest(facts, n.moot, mostNear)
 	}
 	return n.near[:min(near, len(n.near))]
 }
@@ -41,10 +43,10 @@ func (n *notes) order(facts []*kernel.Term, near int) []int {
 // near themselves. A term that few facts speak of counts for more. By its share of
 // such terms a small fact wins, and by their number a large one, and proofs need
 // both, so the two take turns.
-func nearest(facts []*kernel.Term, most int) []int {
+func nearest(facts []*kernel.Term, without map[int]bool, most int) []int {
 	about, count, known := make([][]int, len(facts)), map[int]int{}, map[int]bool{}
 	for i, f := range slices.Backward(facts) {
-		if known[f.Key()] || idle(f) {
+		if without[i] || known[f.Key()] || idle(f) {
 			continue
 		}
 		known[f.Key()] = true
