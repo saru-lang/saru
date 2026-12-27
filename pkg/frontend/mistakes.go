@@ -37,7 +37,14 @@ func Mistakes(root *Package, lib Library, first *core.Diagnostic, among func(cor
 		return -1
 	})
 	var out []*core.Diagnostic
-	for _, d := range append([]*core.Diagnostic{first}, s.left...) {
+	all = append([]*core.Diagnostic{first}, s.left...)
+	for _, d := range all {
+		// What is wrong with a promise in any case is no reason to write an impl.
+		if d.Code == unimplemented && slices.ContainsFunc(all, func(o *core.Diagnostic) bool {
+			return o.Code != unimplemented && strings.HasSuffix(d.Message, ": "+o.Message)
+		}) {
+			continue
+		}
 		at := func(o *core.Diagnostic) bool { return o.Pos.File == d.Pos.File && o.Pos.Line == d.Pos.Line }
 		if _, own := s.files[d.Pos.File]; own && !slices.ContainsFunc(out, at) && !s.follows(d) {
 			out = append(out, d)

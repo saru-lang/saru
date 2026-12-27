@@ -27,6 +27,9 @@ func TestRefusedWordsSayWhatToWrite(t *testing.T) {
 		"fn f(s: bytes) -> bytes:\n    return std::errors::trim(s)\n": "write errors.trim below a line use std::errors; ::",
 		"fn f(s: std::net::url::URL) -> int:\n    return 1\n":         "write url.URL below a line use std::net::url; ::",
 		"fn f(bytes: int) -> int:\n    return 1\n":                    `found "bytes"; it is a type, so nothing else can have this name`,
+		"type P = Unread(errors.Problem)\n":                           "a field has a name ahead of its type, as in Unread(why: errors.Problem)",
+		"type P(List[Map[int, bool]], n: int)\n":                      "as in P(value: List[Map[int, bool]])",
+		"fn f(float: f64) -> f64:\n    return float\n":                "give a variable another name",
 		"fn f(char: int) -> int:\n    return 1\n":                     `found "char"; it is a type, so nothing else can have this name`,
 		"fn f(x: int) -> int:\n    return f32(x)\n":                   `found "f32"; this word is for a type that a later version has`,
 	} {

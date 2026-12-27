@@ -281,16 +281,32 @@ func (c *checker) settled(t *fnDecl, args []*core.Type, f *core.Fn) bool {
 }
 
 // derived runs check for the body of t. If the body is what a promise says, and
-// no code can compute that, it is an impl that is missing.
+// no code can compute that, it is an impl that is missing, and one message says so of all
+// that is wrong with it.
 func (c *checker) derived(t *fnDecl, check func()) {
 	if !t.echoes && (!t.lazy || t.implements == nil || t.implements.pos != t.Pos) {
 		check()
 		return
 	}
+	needs := func(d *core.Diagnostic) *core.Diagnostic {
+		return &core.Diagnostic{Pos: t.Pos, Code: unimplemented, Message: fmt.Sprintf(
+			"%s needs an impl with a body, because code cannot run what its promise says in line %d: %s", strings.ReplaceAll(t.Name, stored, ""), d.Pos.Line, d.Message)}
+	}
+	passed := 0
+	if c.mistakes != nil {
+		passed = len(c.mistakes.left)
+	}
 	defer func() {
 		r := recover()
 		if d, ok := r.(*core.Diagnostic); ok {
-			d.Message = fmt.Sprintf("%s needs an impl with a body, because code cannot run what its promise says: %s", strings.ReplaceAll(t.Name, stored, ""), d.Message)
+			r = needs(d)
+		}
+		if c.mistakes != nil && len(c.mistakes.left) > passed {
+			first := needs(c.mistakes.left[passed])
+			c.mistakes.left = append(c.mistakes.left[:passed], first)
+			if _, ok := r.(*core.Diagnostic); ok {
+				r = nil
+			}
 		}
 		if r != nil {
 			panic(r)
@@ -992,7 +1008,7 @@ func (c *checker) steady(pos core.Pos, run func()) {
 	run()
 	for _, h := range c.hoisted[n:] {
 		if c.prog.Owns(h.Type) || !fixed(h.Expr) && !c.constant(h.Expr) {
-			core.Fail(pos, "nested-call", "a value that is lent here needs a name; give it one in a statement of its own")
+			core.Fail(pos, "nested-call", "a value that is made here is only lent, so it needs a name: write value = ... in a line of its own ahead of this, and value here")
 		}
 	}
 }

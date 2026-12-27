@@ -325,3 +325,24 @@ func (c *checker) settleElse(kind string, arms []*core.Arm) {
 func undecided(e *core.Expr) bool {
 	return (e.Kind == core.Var || e.Kind == core.Call) && owned[e.Name] && len(e.Targs) == 0
 }
+
+// usage says of the types of the language what their declarations leave out.
+var usage = map[string]string{
+	optionType: `# x is Some and x is None ask which case it is, and match x tells them apart. x.value is the
+# value where x is Some. try x gives it, or returns None from the function at hand.
+`,
+	resultType: `# x is Ok and x is Err ask which case it is, and match x tells them apart. x.value is what
+# came out where x is Ok, and x.why the reason where x is Err. try x gives the value, or returns
+# the Err from the function at hand, and try x else why: Err(NAME(why)) says another reason.
+`,
+}
+
+// OfLanguage gives the declaration of a type that every module knows, or nil.
+func OfLanguage(word string) *Export {
+	for line := range strings.Lines(outcomes) {
+		if name, _, _ := strings.Cut(strings.TrimPrefix(line, "type "), "["); name == word {
+			return &Export{Name: word, Kind: "type", Text: usage[word] + strings.TrimSpace(line)}
+		}
+	}
+	return nil
+}

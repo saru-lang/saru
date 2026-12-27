@@ -36,7 +36,7 @@ func explain(prog *core.Program, failures []*core.Diagnostic) {
 		})
 	}
 	for _, f := range failures {
-		f.Goal = plain(f.Goal)
+		f.Goal, f.Raw = plain(f.Goal), plain(f.Raw)
 		for i := range f.Facts {
 			f.Facts[i] = plain(f.Facts[i])
 		}

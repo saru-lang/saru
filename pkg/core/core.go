@@ -1053,6 +1053,8 @@ type Diagnostic struct {
 	Message  string `json:"message"`
 	Function string `json:"function,omitempty"`
 	Goal     string `json:"goal,omitempty"`
+	// Raw is the goal as the search for repairs reads it, with the states of variables.
+	Raw string `json:"-"`
 	// Note is what the library says about the goal.
 	Note           string   `json:"note,omitempty"`
 	Facts          []string `json:"facts,omitempty"`
