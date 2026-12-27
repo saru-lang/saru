@@ -38,13 +38,13 @@ func TestNoCheckLosesTheProofsOfAnother(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range checks {
 		wg.Go(func() {
-			l := openLibrary(dir, false, now)
+			l := openLibrary(Options{Proofs: dir}, now)
 			l.load(some, print{})
 			put(t, l, print{byte(i)})
 		})
 	}
 	wg.Wait()
-	l := openLibrary(dir, false, now)
+	l := openLibrary(Options{Proofs: dir}, now)
 	for i := range checks {
 		if lost(l, print{byte(i)}) {
 			t.Errorf("proof %d is lost", i)
@@ -55,10 +55,10 @@ func TestNoCheckLosesTheProofsOfAnother(t *testing.T) {
 func TestUnusedProofsAreForgotten(t *testing.T) {
 	dir, start := t.TempDir(), time.Now()
 	used, unused, late := print{1}, print{2}, print{3}
-	l := openLibrary(dir, false, start)
+	l := openLibrary(Options{Proofs: dir}, start)
 	put(t, l, used)
 	put(t, l, unused)
-	l = openLibrary(dir, false, start.Add(cache.Unused/2))
+	l = openLibrary(Options{Proofs: dir}, start.Add(cache.Unused/2))
 	if lost(l, used) {
 		t.Fatal("a proof is lost")
 	}
@@ -66,8 +66,8 @@ func TestUnusedProofsAreForgotten(t *testing.T) {
 		t.Fatal(err)
 	}
 	after := start.Add(cache.Unused + 48*time.Hour)
-	put(t, openLibrary(dir, false, after), late)
-	l = openLibrary(dir, false, after)
+	put(t, openLibrary(Options{Proofs: dir}, after), late)
+	l = openLibrary(Options{Proofs: dir}, after)
 	for p, want := range map[print]bool{used: true, unused: false, late: true} {
 		if got := !lost(l, p); got != want {
 			t.Errorf("proof %d is there: %v, want %v", p[0], got, want)
@@ -77,7 +77,7 @@ func TestUnusedProofsAreForgotten(t *testing.T) {
 
 func TestDamagedFileCostsOnlyProofs(t *testing.T) {
 	dir, now := t.TempDir(), time.Now()
-	l := openLibrary(dir, false, now)
+	l := openLibrary(Options{Proofs: dir}, now)
 	for i := range 50 {
 		if err := l.store(some, print{byte(i)}, &kernel.Step{}, 7); err != nil {
 			t.Fatal(err)
@@ -96,8 +96,8 @@ func TestDamagedFileCostsOnlyProofs(t *testing.T) {
 			if err := os.WriteFile(file, whole[:n], 0o644); err != nil {
 				t.Fatal(err)
 			}
-			put(t, openLibrary(dir, false, now), print{99})
-			if lost(openLibrary(dir, false, now), print{99}) {
+			put(t, openLibrary(Options{Proofs: dir}, now), print{99})
+			if lost(openLibrary(Options{Proofs: dir}, now), print{99}) {
 				t.Error("the file stays damaged")
 			}
 		})
@@ -111,7 +111,7 @@ func TestStdStandsApart(t *testing.T) {
 		of   *Obligation
 		part string
 	}{{false, std, "std"}, {false, own, "own"}, {true, own, "std"}} {
-		file := openLibrary("", c.std, time.Now()).shelfOf(c.of)
+		file := openLibrary(Options{Std: c.std}, time.Now()).shelfOf(c.of)
 		if part, _, _ := strings.Cut(file, string(filepath.Separator)); part != c.part {
 			t.Errorf("%s with std %v is in %s, want %s", c.of.Pos.File, c.std, part, c.part)
 		}
@@ -122,10 +122,10 @@ func TestStdStandsApart(t *testing.T) {
 func TestOnlyWhatIsWantedIsRead(t *testing.T) {
 	dir, now := t.TempDir(), time.Now()
 	wanted, other, late := print{1}, print{2}, print{3}
-	l := openLibrary(dir, false, now)
+	l := openLibrary(Options{Proofs: dir}, now)
 	put(t, l, wanted)
 	put(t, l, other)
-	l = openLibrary(dir, false, now)
+	l = openLibrary(Options{Proofs: dir}, now)
 	l.want([]*claim{{Obligation: some, name: wanted}, {Obligation: some, name: late}})
 	if lost(l, wanted) || !lost(l, other) {
 		t.Fatal("the library has another proof than the wanted one")
@@ -142,7 +142,7 @@ func TestOnlyWhatIsWantedIsRead(t *testing.T) {
 	if lost(l, late) {
 		t.Error("a closed shelf is not read again")
 	}
-	l = openLibrary(dir, false, now)
+	l = openLibrary(Options{Proofs: dir}, now)
 	for _, p := range []print{wanted, other, late} {
 		if lost(l, p) {
 			t.Errorf("proof %d is lost", p[0])
@@ -156,8 +156,8 @@ func TestAnotherSearchFindsNoKeptProofs(t *testing.T) {
 	dir, now := t.TempDir(), time.Now()
 	o := &Obligation{Fn: "f", Env: &kernel.Env{}, Sequent: kernel.Sequent{Goal: kernel.Num(0)}}
 	of := func(search string) print { return (&printer{search: search}).of(o) }
-	put(t, openLibrary(dir, false, now), of("this"))
-	l := openLibrary(dir, false, now)
+	put(t, openLibrary(Options{Proofs: dir}, now), of("this"))
+	l := openLibrary(Options{Proofs: dir}, now)
 	if lost(l, of("this")) {
 		t.Error("the search does not find its own proof")
 	}

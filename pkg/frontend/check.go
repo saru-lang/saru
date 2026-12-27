@@ -53,7 +53,8 @@ type waiting struct {
 }
 
 type checker struct {
-	search     *search // for names of before, or nil
+	search     *search             // for names of before, or nil
+	chosen     func(core.Pos) bool // which functions to load by their place, or nil for all
 	prog       *core.Program
 	mods       map[string]*module
 	types      map[string]*typeEntry

@@ -14,13 +14,13 @@ import (
 // Load gave. It reads the package once more and goes on past each mistake, so it finds those
 // that do not depend on each other. What it reads is of no use to anybody else and is
 // thrown away: only Load gives a program, and none that has a mistake. read is how many
-// functions that were.
-func Mistakes(root *Package, lib Library, first *core.Diagnostic) (all []*core.Diagnostic, read int) {
-	s := collect(root, lib, nil)
+// functions that were. among is as for Part.
+func Mistakes(root *Package, lib Library, first *core.Diagnostic, among func(core.Pos) bool) (all []*core.Diagnostic, read int) {
+	s := collect(root, lib, nil, among)
 	if len(s.unused) > 0 {
 		// Nobody knows if these are meant for code or for promises, so they are wrong if
 		// they fit neither.
-		again := collect(root, lib, s.unused)
+		again := collect(root, lib, s.unused, among)
 		for _, name := range slices.Sorted(maps.Keys(again.unused)) {
 			s.left = append(s.left, s.unused[name]...)
 		}
@@ -53,7 +53,7 @@ func Mistakes(root *Package, lib Library, first *core.Diagnostic) (all []*core.D
 }
 
 // collect reads a package and goes on past each mistake.
-func collect(root *Package, lib Library, asPromise map[string][]*core.Diagnostic) *search {
+func collect(root *Package, lib Library, asPromise map[string][]*core.Diagnostic, among func(core.Pos) bool) *search {
 	s := &search{files: root.Files, all: true, unused: map[string][]*core.Diagnostic{}, asPromise: asPromise}
 	defer func() {
 		// Where a part is missing, the rest may go wrong in ways that nobody foresaw. What
@@ -62,7 +62,7 @@ func collect(root *Package, lib Library, asPromise map[string][]*core.Diagnostic
 			s.passes(d)
 		}
 	}()
-	prog, _, bad := load(root, lib, nil, s)
+	prog, _, bad := load(root, lib, nil, s, among)
 	if prog != nil {
 		s.read = len(prog.Fns)
 	}
@@ -74,10 +74,12 @@ func collect(root *Package, lib Library, asPromise map[string][]*core.Diagnostic
 
 // unusedOnes reads what nothing in the package uses.
 func (c *checker) unusedOnes(first *module) {
-	c.tried(func() { c.unusedConstants(first) })
-	c.work()
+	if c.chosen == nil {
+		c.tried(func() { c.unusedConstants(first) })
+		c.work()
+	}
 	for _, d := range first.defs {
-		if !d.lazy {
+		if !d.lazy || !c.wants(d.Pos) {
 			continue
 		}
 		c.at = context{mod: first}

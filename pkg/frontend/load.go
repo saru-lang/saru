@@ -29,6 +29,8 @@ type Package struct {
 	Entry string              // a function that is to run, though no other code may call it
 	Saru  string              // the version of Saru that it was written for, if it says so
 	Idle  []string            // of the package at hand: what it names in its manifest and nothing needs
+	// Declared is how much the package and all modules that it needs declare, once loaded.
+	Declared int
 	// Shown says that the standard library was proved before, so that its proofs
 	// are taken at their word.
 	Shown bool
@@ -76,9 +78,16 @@ func (p *Package) find(use string, lib Library) (of *Package, path string, files
 // A function that nothing uses may be meant for code or for proofs. It is taken
 // for code, unless no code can compute it.
 func Load(root *Package, lib Library) (*core.Program, *core.Diagnostic) {
+	return Part(root, lib, nil)
+}
+
+// Part loads those functions of a package that among names by their place, with what they
+// need, or all if it is nil. What it leaves out may be wrong, so only Load says that a
+// package has no mistake.
+func Part(root *Package, lib Library, among func(core.Pos) bool) (*core.Program, *core.Diagnostic) {
 	proofs := map[string]bool{}
 	for {
-		prog, trying, diag := load(root, lib, proofs, nil)
+		prog, trying, diag := load(root, lib, proofs, nil, among)
 		if diag == nil || trying == "" {
 			return prog, diag
 		}
@@ -87,11 +96,11 @@ func Load(root *Package, lib Library) (*core.Program, *core.Diagnostic) {
 }
 
 // load does it. With search it finds what has its name of before.
-func load(root *Package, lib Library, proofs map[string]bool, search *search) (prog *core.Program, trying string, diag *core.Diagnostic) {
+func load(root *Package, lib Library, proofs map[string]bool, search *search, among func(core.Pos) bool) (prog *core.Program, trying string, diag *core.Diagnostic) {
 	defer core.Catch(&diag)
 	c := &checker{
-		search: search,
-		prog:   &core.Program{}, spokenOf: map[string]core.Pos{}, declares: map[*core.Spec]*specDecl{}, sought: map[string]bool{}, unmade: map[string]func(){}, leads: map[string][]string{}, anyOf: map[string]string{}, usedWith: map[*module][][]*core.Type{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
+		search: search, chosen: among,
+		prog: &core.Program{}, spokenOf: map[string]core.Pos{}, declares: map[*core.Spec]*specDecl{}, sought: map[string]bool{}, unmade: map[string]func(){}, leads: map[string][]string{}, anyOf: map[string]string{}, usedWith: map[*module][][]*core.Type{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
 		made: map[string]made{}, opaque: map[string]*interfaceDecl{}, interfaces: map[string]*interfaceDecl{},
 		defs: map[string]*defDecl{}, specs: map[string]*specDecl{}, fns: map[string]*fnDecl{},
 		calls: map[string][]string{}, promised: map[string][]string{}, required: map[string][]string{}, gathers: map[string]string{}, listing: map[parameter]bool{}, texts: map[string]*constant{}, brief: map[string]bool{}, mixes: map[string]*mixed{}, lambdas: map[string]*typeEntry{}, over: map[string]string{}, modelling: map[string]bool{}, again: map[string]bool{}, elements: map[string]string{},
@@ -177,6 +186,10 @@ func load(root *Package, lib Library, proofs map[string]bool, search *search) (p
 			}
 		}
 	}
+	root.Declared = 0
+	for _, m := range order {
+		root.Declared += len(m.logic) + len(m.machine) + len(m.defs) + len(m.specs) + len(m.fns)
+	}
 	c.derive(order)
 	for _, m := range order {
 		if !m.language { // it was joined when it was made
@@ -216,8 +229,14 @@ func load(root *Package, lib Library, proofs map[string]bool, search *search) (p
 		}
 	}
 	for _, m := range order {
-		if !c.sparing(m) {
-			c.checkAll(m)
+		if c.sparing(m) {
+			continue
+		}
+		c.checkTypes(m)
+		if among == nil || m == first {
+			c.checkWanted(m, c.wants)
+		} else if m.path == bitsPath || m.path == coroutinesPath { // operators and steps mean what is there
+			c.checkWanted(m, func(core.Pos) bool { return true })
 		}
 	}
 	c.work()
@@ -230,14 +249,16 @@ func load(root *Package, lib Library, proofs map[string]bool, search *search) (p
 			return c.prog, "", nil // what follows takes the package for whole
 		}
 	}
-	for _, m := range order {
-		m.noFormer()
+	if among == nil {
+		for _, m := range order {
+			m.noFormer()
+		}
+		// What nothing uses is still worth a look.
+		c.unusedConstants(first)
+		c.work()
 	}
-	// What nothing uses is still worth a look.
-	c.unusedConstants(first)
-	c.work()
 	for _, d := range first.defs {
-		if !d.lazy {
+		if !d.lazy || !c.wants(d.Pos) {
 			continue
 		}
 		c.at = context{mod: first}
@@ -261,6 +282,9 @@ func load(root *Package, lib Library, proofs map[string]bool, search *search) (p
 		c.def(d, any)
 		c.seek(n)
 		c.work()
+	}
+	if among != nil {
+		c.lemmasNear(first, order)
 	}
 	for _, m := range order {
 		c.handyLaws(m)
@@ -438,8 +462,8 @@ func where(requires, facts []*core.Expr) (out []*core.Expr) {
 	return out
 }
 
-// checkAll asks for everything a module declares, generic code for any types.
-func (c *checker) checkAll(m *module) {
+// checkTypes asks for the types that a module declares, generic ones for any types.
+func (c *checker) checkTypes(m *module) {
 	c.at = context{mod: m}
 	for _, d := range append(m.logic[:len(m.logic):len(m.logic)], m.machine...) {
 		c.tried(func() {
@@ -466,12 +490,23 @@ func (c *checker) checkAll(m *module) {
 			}
 		})
 	}
+}
+
+// wants says that somebody asked for what is declared at a place.
+func (c *checker) wants(at core.Pos) bool { return c.chosen == nil || c.chosen(at) }
+
+// checkWanted checks the defs, the specs and the functions that somebody asked for.
+func (c *checker) checkWanted(m *module, wants func(core.Pos) bool) {
+	c.at = context{mod: m}
 	for _, d := range m.defs {
-		if !d.lazy {
+		if !d.lazy && wants(d.Pos) {
 			c.tried(func() { c.def(d, c.anyTypes(d.params, c.at)) })
 		}
 	}
 	for _, s := range m.specs {
+		if !wants(s.Pos) {
+			continue
+		}
 		c.tried(func() {
 			if s.Returns != nil {
 				c.def(c.defs[m.full(s.Name)], c.anyTypes(s.params, c.at))
@@ -482,7 +517,7 @@ func (c *checker) checkAll(m *module) {
 		})
 	}
 	for _, f := range m.fns {
-		if !f.lazy {
+		if !f.lazy && wants(f.Pos) {
 			c.tried(func() { c.fn(f, c.anyTypes(f.params, c.at)) })
 		}
 	}
@@ -749,6 +784,55 @@ func (c *checker) lawsFor(d *defDecl, args []*core.Type) {
 	}
 }
 
+// lemmasNear adds to a part of a package what proofs in it may use without a call: laws for
+// a def that is there, and lemmas of the package and laws of the modules that it uses if all
+// that they speak of is there.
+func (c *checker) lemmasNear(first *module, order []*module) {
+	for before := -1; before < len(c.prog.Fns); c.work() {
+		before = len(c.prog.Fns)
+		for _, m := range order {
+			if c.sparing(m) {
+				continue
+			}
+			c.at = context{mod: m}
+			for _, t := range m.specs {
+				if t.about != nil && c.prog.Def(instanceName(m.full(t.about.text), c.anyTypes(t.params, c.at))) != nil {
+					if f := m.proofOf(t.Name); f != nil {
+						c.tried(func() { c.fn(f, c.anyTypes(f.params, c.at)) })
+					}
+				}
+			}
+			for _, f := range m.fns {
+				if !f.Proof || f.Self != "" || len(f.params) > 0 || f.Missing {
+					continue
+				}
+				says := slices.Concat(f.Requires, f.Ensures)
+				if f.implements != nil {
+					t := c.specs[m.full(f.implements.text)]
+					if t == nil {
+						continue
+					}
+					says = slices.Concat(says, t.Requires, t.Checks)
+				} else if m != first {
+					continue
+				}
+				if (m == first || m.usedBy(first)) && c.allUsed(m, says, nil) {
+					c.tried(func() { c.fn(f, nil) })
+				}
+			}
+		}
+	}
+}
+
+func (m *module) usedBy(other *module) bool {
+	for _, used := range other.seen {
+		if used == m {
+			return true
+		}
+	}
+	return false
+}
+
 // handyLaws gives the laws of a module that proofs may need without a call their meaning for
 // the types that all functions of the module that they speak of are used with.
 func (c *checker) handyLaws(m *module) {
@@ -757,20 +841,20 @@ func (c *checker) handyLaws(m *module) {
 			if !t.Law || t.about != nil || len(t.params) != len(args) || slices.ContainsFunc(t.params, func(p typeParam) bool { return p.sig != nil }) {
 				continue
 			}
-			if f := m.proofOf(t.Name); f != nil && !f.Missing && c.allUsed(t, args) {
+			if f := m.proofOf(t.Name); f != nil && !f.Missing && c.allUsed(m, slices.Concat(t.Requires, t.Checks), args) {
 				c.fn(f, args)
 			}
 		}
 	}
 }
 
-// allUsed says that a law is about functions of its module, all of which are used with
-// these types.
-func (c *checker) allUsed(t *specDecl, args []*core.Type) (some bool) {
+// allUsed says that what a law says is about functions of its module, all of which are used
+// with these types.
+func (c *checker) allUsed(m *module, says []*core.Expr, args []*core.Type) (some bool) {
 	all := true
-	for _, e := range slices.Concat(t.Requires, t.Checks) {
+	for _, e := range says {
 		visit(e, func(e *core.Expr) {
-			if n := t.mod.full(e.Name); c.defs[n] != nil && e.Kind != core.Var {
+			if n := m.full(e.Name); c.defs[n] != nil && e.Kind != core.Var {
 				some, all = true, all && c.prog.Def(instanceName(n, args)) != nil
 			}
 		})
@@ -959,7 +1043,7 @@ func (c *checker) origin(name string, decl any, instance bool) {
 // that an interface promises is no part of any circle. One that chooses by the
 // type of a value may be, for terms.go shows that this ends.
 func (c *checker) around(pos core.Pos, name string, instance bool, group map[string]int, calls map[string][]string) {
-	if !instance {
+	if !instance || c.chosen != nil {
 		return
 	}
 	chooses := func(name string) bool { return c.mixes[name[:max(0, strings.LastIndexByte(name, '.'))]] != nil }
@@ -1045,6 +1129,9 @@ func (c *checker) layouts() {
 				f.Boxed = f.Boxed || leads(of)
 			})
 		}
+	}
+	if c.chosen != nil { // a value of an interface may be of a type that was left out
+		return
 	}
 	made := map[*core.TypeDecl]bool{}
 	for again := true; again; {

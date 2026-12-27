@@ -77,7 +77,9 @@ type Result struct {
 
 	program *core.Program
 	spent   []verify.Cost // by function
-	loaded  int           // how many functions, with those of the library
+	// loaded is how many functions were loaded with the package and declared how much
+	// there is in all modules, both with the library.
+	loaded, declared int
 }
 
 // Took says where the time of a check went.
@@ -147,6 +149,12 @@ type Options struct {
 	// again says that this is about lines that may help, so nobody asks for inputs.
 	again bool
 	among func(core.Pos) bool
+	// part says that nothing is loaded but what among names and what that needs.
+	part bool
+	// long says that no check has found the proofs that take the longer ways.
+	long bool
+	// tries has the proofs that count for the tries.
+	tries *verify.Tries
 }
 
 // begin says how what a promise asks for begins, if that is what is missing.
@@ -156,39 +164,48 @@ func begin(root *frontend.Package, d *core.Diagnostic) {
 	}
 }
 
-// What a try takes for each function that is loaded with a package, in steps of a proof, which
-// take about as long: to load it, to look for all mistakes where that fails, and to state
-// what is to prove of all or of a few.
+// What a try takes, in steps of a proof, which take about as long: to read each declaration
+// in all modules, to load each function that is needed, and to state what is to prove of all or
+// of a few.
 const (
+	toRead     = 4
 	toLoad     = 45
-	toSearch   = 55
-	toState    = 90
-	toStateFew = 40
+	toState    = 50
+	toStateFew = 8
+	fewest     = 250 // functions that are loaded for a few
 )
 
 // propose finds lines that make the package pass.
-func (r *Result) propose(root *frontend.Package) {
-	size := r.loaded
-	try := func(files map[string]string, among func(core.Pos) bool) advice.Answer {
+func (r *Result) propose(root *frontend.Package, tries *verify.Tries) {
+	unread := r.program == nil
+	all := r.declared*toRead + r.loaded*(toLoad+toState)
+	try := func(files map[string]string, among func(core.Pos) bool, whole bool) advice.Answer {
 		now := *root
 		now.Files = files
-		r, err := prove(&now, false, Options{again: true, among: among})
+		o := Options{again: true, among: among, long: unread}
+		if !whole {
+			o.part, o.tries = true, tries
+		}
+		r, err := prove(&now, false, o)
 		if err != nil {
-			return advice.Answer{Wrong: []*core.Diagnostic{{Message: err.Error()}}, Steps: size * (toLoad + toSearch)}
+			return advice.Answer{Wrong: []*core.Diagnostic{{Message: err.Error()}}, Steps: all}
 		}
-		if r.program == nil {
-			return advice.Answer{Wrong: r.Diagnostics, Steps: size * (toLoad + toSearch)}
-		}
-		out := advice.Answer{Wrong: r.Diagnostics, Read: true, Steps: size * (toLoad + toState)}
-		if among != nil {
-			out.Steps = size * (toLoad + toStateFew)
+		out := advice.Answer{Wrong: r.Diagnostics, Read: r.program != nil, Steps: r.declared*toRead + r.loaded*(toLoad+toState)}
+		switch {
+		case !out.Read: // it was loaded once more for all mistakes
+			out.Steps = 2 * (r.declared*toRead + r.loaded*toLoad)
+		case among != nil:
+			out.Steps = r.declared*toRead + r.loaded*(toLoad+toStateFew)
 		}
 		for _, c := range r.spent {
 			out.Spent = append(out.Spent, advice.Spent{File: c.Pos.File, Line: c.Pos.Line, Steps: c.Steps})
 		}
 		return out
 	}
-	r.Enough = advice.Propose(root.Files, r.Diagnostics, advice.Checker{Try: try, All: size * (toLoad + toState), Few: size * (toLoad + toStateFew)})
+	r.Enough = advice.Propose(root.Files, r.Diagnostics, advice.Checker{
+		Try: try, Few: r.declared*toRead + fewest*(toLoad+toStateFew),
+		Whole: r.declared*toRead + r.loaded*(toLoad+toStateFew), All: all,
+	})
 }
 
 // modulePath gives the path of a module that is named as in a use line.
@@ -246,10 +263,11 @@ func CheckWith(dir string, o Options) (*Result, error) {
 
 // checkPackage checks what was loaded. own says that it is a module that saru carries.
 func checkPackage(root *frontend.Package, own bool, o Options) (*Result, error) {
+	o.tries = verify.NewTries()
 	r, err := prove(root, own, o)
 	if err == nil && !r.OK && !own && o.Entry == "" && o.Only == "" {
 		start := time.Now()
-		r.propose(root)
+		r.propose(root, o.tries)
 		r.Took.Trying += time.Since(start)
 	}
 	if err == nil {
@@ -301,11 +319,16 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	root.Shown = stdShown && !root.Std
 	r := &Result{Diagnostics: []*core.Diagnostic{}}
 	start := time.Now()
-	prog, d := frontend.Load(root, std.Module)
+	var part func(core.Pos) bool
+	if o.part {
+		part = o.among
+	}
+	prog, d := frontend.Part(root, std.Module, part)
+	r.declared = root.Declared
 	if d != nil {
 		// Nothing is proved of a package that was not loaded. There is no program, only
 		// what is wrong.
-		r.Diagnostics, r.loaded = frontend.Mistakes(root, std.Module, d)
+		r.Diagnostics, r.loaded = frontend.Mistakes(root, std.Module, d, part)
 		r.Took.Loading = time.Since(start)
 		for _, d := range r.Diagnostics {
 			begin(root, d)
@@ -338,7 +361,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		}
 	}
 	report, err := verify.Verify(prog, verify.Options{
-		Proofs: cache.Proofs(kept), Std: own, Only: fn, First: o.First, Quick: o.again, Among: o.among, Allowed: o.Allowed, StdProved: stdShown, Begun: o.Begun,
+		Proofs: cache.Proofs(kept), Std: own, Only: fn, First: o.First, Quick: o.again && !o.long, Among: o.among, Tries: o.tries, Apart: o.part, Allowed: o.Allowed, StdProved: stdShown, Begun: o.Begun,
 		Wrong: func(name string) string {
 			defer func(start time.Time) { trying.Add(int64(time.Since(start))) }(time.Now())
 			f := prog.Fn(name)

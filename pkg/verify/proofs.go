@@ -34,6 +34,9 @@ type library struct {
 	dir   string
 	std   bool // whether files without a prefix are of the standard library
 	today uint32
+	// tries learns what is used here, or if this is apart decides what may be.
+	tries *Tries
+	apart bool
 
 	lock sync.Mutex
 	// wanted has the claims at hand by function, or is nil for whatever there is.
@@ -61,8 +64,8 @@ type kept struct {
 	proof []byte
 }
 
-func openLibrary(dir string, std bool, now time.Time) *library {
-	return &library{dir: dir, std: std, today: day(now), shelves: map[string]*shelf{}, saved: now}
+func openLibrary(opt Options, now time.Time) *library {
+	return &library{dir: opt.Proofs, std: opt.Std, tries: opt.Tries, apart: opt.Apart, today: day(now), shelves: map[string]*shelf{}, saved: now}
 }
 
 // want tells the library which proofs it will be asked for, besides those that
@@ -172,6 +175,12 @@ func (s *shelf) open() {
 // find gives what is kept for a claim. The day of its last use is written down once
 // a week, since a file that is written costs more than one that is read.
 func (l *library) find(o *Obligation, p print) []byte {
+	at := ofClaim{o.Fn, p}
+	if l.apart {
+		if proof, ask := l.tries.find(at); proof != nil || !ask {
+			return proof
+		}
+	}
 	s := l.shelf(o)
 	s.lock.Lock()
 	defer s.lock.Unlock()
@@ -180,6 +189,7 @@ func (l *library) find(o *Obligation, p print) []byte {
 	if k == nil {
 		return nil
 	}
+	l.tries.uses(at)
 	if k.used+usedEvery <= l.today {
 		k.used, s.stale = l.today, true
 	}
@@ -239,6 +249,12 @@ func (l *library) loadNote(c *claim) *note {
 }
 
 func (l *library) keep(o *Obligation, p print, proof []byte) error {
+	at := ofClaim{o.Fn, p}
+	if l.apart {
+		l.tries.keep(at, proof)
+		return nil
+	}
+	l.tries.uses(at)
 	s := l.shelf(o)
 	s.lock.Lock()
 	s.open()

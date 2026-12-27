@@ -293,7 +293,7 @@ func (j *job) end(tooMuch bool) error {
 			j.untried++
 			continue
 		}
-		f := failure(c.Obligation)
+		f := failure(c.Obligation, !j.opt.Quick)
 		alone[f] = f.Message
 		if c.effort.Left <= 0 || tooMuch {
 			f.Message += within
