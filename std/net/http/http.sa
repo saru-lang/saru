@@ -219,6 +219,10 @@ pub impl isNamed(line: bytes, name: bytes) -> bool:
 pub impl value(line: bytes, name: bytes) -> view bytes from line:
     return trim(line[len(name) + 1:len(line) - 1])
 
+impl hasOption(list: view bytes, name: bytes) -> bool:
+    options = list.split(",")
+    return any(option.trim(" \t").isSameIgnoringAsciiCase(name) for option in options)
+
 # What the header lines read so far have in them that says how to go on.
 type Seen(lengths: int, numbers: bool, length: int, te: int, chunked: bool, close: bool, waits: bool)
 
@@ -229,7 +233,7 @@ fn says(h: Seen, lines: List[bytes]) -> bool:
         and (len(given) == 0 or not h.numbers or h.length == int.fromDigits(given[0]))
         and h.te == len(codings)
         and (len(codings) == 0 or h.chunked == codings[0].isSameIgnoringAsciiCase("chunked"))
-        and h.close == any(v.isSameIgnoringAsciiCase("close") for v in values(lines, "connection"))
+        and h.close == any(hasOption(v, "close") for v in values(lines, "connection"))
         and h.waits == any(expectsContinue(line) for line in lines)
 
 fn see(mut h: Seen, line: bytes):
@@ -243,7 +247,7 @@ fn see(mut h: Seen, line: bytes):
     ensure h.te == old(h).te + (1 if isNamed(line, "transfer-encoding") else 0)
     ensure old(h).te == 0 or h.chunked == old(h).chunked
     ensure isNamed(line, "transfer-encoding") implies old(h).te > 0 or h.chunked == value(line, "transfer-encoding").isSameIgnoringAsciiCase("chunked")
-    ensure h.close == (old(h).close or isNamed(line, "connection") and value(line, "connection").isSameIgnoringAsciiCase("close"))
+    ensure h.close == (old(h).close or isNamed(line, "connection") and hasOption(value(line, "connection"), "close"))
     ensure h.waits == (old(h).waits or expectsContinue(line))
     if expectsContinue(line):
         h.waits = true
@@ -259,7 +263,7 @@ fn see(mut h: Seen, line: bytes):
             h.chunked = value(line, "transfer-encoding").isSameIgnoringAsciiCase("chunked")
         h.te += 1
     if isNamed(line, "connection"):
-        if value(line, "connection").isSameIgnoringAsciiCase("close"):
+        if hasOption(value(line, "connection"), "close"):
             h.close = true
 
 # What the lines are that a part of the head still holds.
@@ -311,7 +315,7 @@ lemma saysMore(h: Seen, now: Seen, lines: List[bytes], line: bytes):
     require now.te == h.te + (1 if isNamed(line, "transfer-encoding") else 0)
     require h.te == 0 or now.chunked == h.chunked
     require isNamed(line, "transfer-encoding") implies h.te > 0 or now.chunked == value(line, "transfer-encoding").isSameIgnoringAsciiCase("chunked")
-    require now.close == (h.close or isNamed(line, "connection") and value(line, "connection").isSameIgnoringAsciiCase("close"))
+    require now.close == (h.close or isNamed(line, "connection") and hasOption(value(line, "connection"), "close"))
     require now.waits == (h.waits or expectsContinue(line))
     ensure says(now, lines + [line])
     oneMoreWait(lines, line)
@@ -325,16 +329,16 @@ lemma saysMore(h: Seen, now: Seen, lines: List[bytes], line: bytes):
     assert now.numbers == all(int.areDigits(v) for v in values(lines + [line], "content-length"))
     assert now.lengths == 0 or not now.numbers or now.length == int.fromDigits(values(lines + [line], "content-length")[0])
     oneMoreClose(values(lines, "connection"), value(line, "connection"))
-    assert now.close == any(v.isSameIgnoringAsciiCase("close") for v in values(lines + [line], "connection"))
+    assert now.close == any(hasOption(v, "close") for v in values(lines + [line], "connection"))
 
 lemma oneMoreClose(vs: List[bytes], v: bytes):
-    ensure any(u.isSameIgnoringAsciiCase("close") for u in vs + [v]) == (any(u.isSameIgnoringAsciiCase("close") for u in vs) or v.isSameIgnoringAsciiCase("close"))
-    if any(u.isSameIgnoringAsciiCase("close") for u in vs + [v]):
-        assert any(u.isSameIgnoringAsciiCase("close") for u in vs) or v.isSameIgnoringAsciiCase("close")
+    ensure any(hasOption(u, "close") for u in vs + [v]) == (any(hasOption(u, "close") for u in vs) or hasOption(v, "close"))
+    if any(hasOption(u, "close") for u in vs + [v]):
+        assert any(hasOption(u, "close") for u in vs) or hasOption(v, "close")
     else:
         assert (vs + [v])[len(vs)] == v
         assert all((vs + [v])[i] == vs[i] for i in range(len(vs)))
-        assert not any(u.isSameIgnoringAsciiCase("close") for u in vs)
+        assert not any(hasOption(u, "close") for u in vs)
 
 lemma oneMoreWait(lines: List[bytes], line: bytes):
     ensure any(expectsContinue(l) for l in lines + [line]) == (any(expectsContinue(l) for l in lines) or expectsContinue(line))

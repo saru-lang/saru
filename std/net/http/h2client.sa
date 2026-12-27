@@ -10,50 +10,64 @@ const http2Head = 65536  # the most bytes that the headers of a response may hav
 const http2Room = 4194304  # how much of a response may come before somebody reads it
 const http2Piece = 65536  # how much is read from a connection at once
 
-# What has come of the response on a stream, whose number is 0 if there is none. status is 0
-# until the headers are there. Of the body, unread is what came last, used up to a place.
-# isGivenUp says that the server has ended the stream too early, and isUntouched that it has not
-# looked at the request.
+const longestBody = 0x1000000000000000
+
 type Http2Response(
     stream: int,
     status: int,
     headers: List[header.Header],
+    length: Option[int],
+    count: int,
     unread: bytes,
     used: int,
     hasEnded: bool,
     isGivenUp: bool,
     isUntouched: bool
 ):
-    invariant 0 <= self.stream and 0 <= self.used <= len(self.unread)
+    invariant 0 <= self.stream
+        and 0 <= self.used <= len(self.unread)
+        and 0 <= self.count <= longestBody
 
 impl Http2Response:
     fn none() -> Http2Response:
-        return Http2Response(0, 0, [], [], 0, false, false, false)
+        return Http2Response(0, 0, [], None, 0, [], 0, false, false, false)
 
     fn isActive(self) -> bool:
         return self.stream > 0
 
-    fn giveUp(mut self):
-        ensure self.stream == old(self).stream
-        self.isGivenUp = true
+    fn isWhole(self) -> bool:
+        return self.hasEnded
+            and not self.isGivenUp
+            and self.used == len(self.unread)
+            and self.hasLength()
 
-    fn takeHeaders(mut self) -> List[header.Header]:
-        ensure self.stream == old(self).stream
-        return self.headers.replace([])
+    fn hasLength(self) -> bool:
+        return self.length is None or self.length.value == self.count
 
-    # Takes what has happened on the stream.
+    fn takeHeaders(mut self, method: bytes) -> List[header.Header]:
+        ensure self.stream == old(self).stream and self.status == old(self).status
+        ensure self.length == lengthIn(method, self.status, result)
+        headers = self.headers.replace([])
+        self.length = lengthIn(method, self.status, headers)
+        return headers
+
     fn add(mut self, events: List[h2.Event]):
         ensure self.stream == old(self).stream
         for event in events:
             invariant self.stream == old(self).stream
                 and 0 <= self.stream
                 and 0 <= self.used <= len(self.unread)
+                and 0 <= self.count <= longestBody
             match event:
                 case h2.Replied(stream, status, headers) if stream == self.stream:
                     self.status = status
                     self.headers = headers.clone()
                 case h2.Piece(stream, data) if stream == self.stream:
                     self.unread.append(data)
+                    if self.count > longestBody - len(data):
+                        self.isGivenUp = true
+                    else:
+                        self.count += len(data)
                 case h2.Ended(stream) if stream == self.stream:
                     self.hasEnded = true
                 case h2.GivenUp(stream) if stream == self.stream:
@@ -63,12 +77,13 @@ impl Http2Response:
                 case _:
                     pass
 
-    # Adds to into what has come of the body and is not read yet, at most so many bytes, and
-    # gives how much that is.
     fn read(mut self, mut into: bytes, most: int) -> int:
         require 0 < most
         ensure into[:len(old(into))] == old(into) and len(into) == len(old(into)) + result
         ensure 0 <= result <= most and result <= http2Room and self.stream == old(self).stream
+        ensure (result == 0) == (old(self).used == len(old(self).unread))
+        ensure self == old(self).with(unread = self.unread, used = self.used)
+        ensure result == 0 implies self.used == len(self.unread)
         n = min(min(most, http2Room), len(self.unread) - self.used)
         into.append(self.unread[self.used:self.used + n])
         self.used += n
@@ -80,8 +95,6 @@ impl Http2Response:
             self.used = 0
         return n
 
-# Sends a request on a stream of its own and reads until the headers of its response are there.
-# Retry says that another connection may take the request, as the server has not looked at it.
 fn sendOverHttp2(
     mut connection: SiteConnection,
     timeout: time.Duration,
@@ -94,10 +107,7 @@ fn sendOverHttp2(
         and message.isValid()
     ensure connection.isAfter(old(connection), effects)
     ensure result is Received
-        implies result.response.body == ""
-            and connection.isOpen()
-            and response.isActive()
-            and hasReceivedHttp2(effects)
+        implies result.response.body == "" and response.isActive() and hasReceivedHttp2(effects)
     ensure result is Retry implies hasReceivedHttp2(effects)
     ensure result is Failed
         implies result.why.isPossible()
@@ -106,6 +116,11 @@ fn sendOverHttp2(
                     or hasReceivedHttp2(effects)
                     or result.why is TooLong and not h2.areShort(message.toHeaders("https"))
             )
+    ensure result is Failed implies response.status == 0
+    ensure result is Received
+        implies response.length
+            == lengthIn(message.method, result.response.status, result.response.headers)
+    response = Http2Response.none()
     fields = message.toHeaders("https")
     proof:
         fieldsAreRequest(message)
@@ -113,7 +128,7 @@ fn sendOverHttp2(
         return Failed(errors.TooLong)
     mut frames: bytes = []
     stream = connection.beginHttp2(fields, message.body, mut frames)
-    response = Http2Response(stream, 0, [], [], 0, false, false, false)
+    response = Http2Response(stream, 0, [], None, 0, [], 0, false, false, false)
     if not response.isActive():
         return Retry
     match connection.writeFrames(timeout, frames):
@@ -126,6 +141,7 @@ fn sendOverHttp2(
             and connection.isOpen()
             and connection.isHttp2()
             and response.isActive()
+            and response.status == 0
         frames.clear()
         proof:
             before = effects
@@ -140,7 +156,7 @@ fn sendOverHttp2(
             return Failed(errors.Truncated)
         if response.isUntouched:
             return Retry
-        if response.isGivenUp:
+        if response.isGivenUp and response.status == 0:
             return Failed(errors.Closed)
         proof:
             soFar = effects
@@ -149,13 +165,12 @@ fn sendOverHttp2(
         proof:
             effectsJoin(soFar, effects[len(soFar):])
             goesOn(old(connection), current, connection, soFar, effects[len(soFar):])
+        if response.status != 0:
+            headers = response.takeHeaders(message.method)
+            return Received(ClientResponse(response.status, headers, ""))
         if wrote is Err:
             return Failed(wrote.why)
-        if response.status > 0:
-            headers = response.takeHeaders()
-            return Received(ClientResponse(response.status, headers, ""))
 
-# Adds the next bytes of the body to into, at most so many, and gives 0 at its end.
 fn readHttp2(
     mut connection: SiteConnection,
     timeout: time.Duration,
@@ -168,25 +183,30 @@ fn readHttp2(
     ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
     ensure result is Err or 0 <= result.value <= most
     ensure connection.isAfter(old(connection), effects) and response.stream == old(response).stream
+    ensure result == Ok(0) implies response.isWhole()
+    ensure result is Err implies not response.isWhole()
+    ensure result is Err
+            and (response.isGivenUp or isEnded(effects) or not old(connection).isOpen())
+        implies result.why is Truncated or result.why is Malformed
     while true:
         invariant into == old(into) and connection.isHttp2()
         invariant connection.isAfter(old(connection), effects)
             and response.stream == old(response).stream
-        if response.isGivenUp or response.isUntouched:
-            return Err(errors.Closed)
         n = response.read(mut into, most)
         proof:
             before = effects
             was = connection
         if n > 0:
-            hasRoom = connection.makeRoom(timeout, response.stream, n)
-            if not hasRoom:
-                response.giveUp()
+            _ = connection.makeRoom(timeout, response.stream, n)
             proof:
                 goesOn(old(connection), was, connection, before, effects[len(before):])
             return Ok(n)
-        if response.hasEnded:
-            return Ok(0)
+        if response.hasEnded and not response.isGivenUp:
+            if response.hasLength():
+                return Ok(0)
+            return Err(errors.Malformed)
+        if response.isGivenUp or response.isUntouched or not connection.isOpen():
+            return Err(errors.Truncated)
         mut frames: bytes = []
         got = connection.receiveFrames(timeout, mut response, mut frames)
         proof:
@@ -195,9 +215,7 @@ fn readHttp2(
             current = connection
         count = try got
         if count == 0:
-            return Err(errors.Closed)
-        wrote = connection.writeFrames(timeout, frames)
+            return Err(errors.Truncated)
+        _ = connection.writeFrames(timeout, frames)
         proof:
             goesOn(old(connection), current, connection, soFar, effects[len(soFar):])
-        if wrote is Err:
-            return Err(errors.Closed)
