@@ -1013,7 +1013,8 @@ func (c *checker) layouts() {
 
 // requirements says for which defs their require may count, and lets these come after
 // what it speaks of. Those are the ones that call what promises something only
-// within a require, as they stand or for any type.
+// within a require, as they stand or for any type. What a require says of other values
+// than those of the measure has no part in it.
 func (c *checker) requirements() {
 	leans := func(name string) bool {
 		return slices.ContainsFunc(c.calls[name], func(n string) bool { d := c.prog.Def(n); return d != nil && d.Partial })
@@ -1029,8 +1030,32 @@ func (c *checker) requirements() {
 			d.Requires = nil
 			continue
 		}
+		if d.Requires = ofMeasure(d); d.Requires == nil {
+			continue
+		}
 		c.calls[d.Name] = append(c.calls[d.Name], c.required[d.Name]...)
 	}
+}
+
+// ofMeasure gives the parts of a require that speak of a parameter which the measure
+// speaks of too.
+func ofMeasure(d *core.Def) (out []*core.Expr) {
+	of := slices.DeleteFunc(slices.Clone(d.Params), func(p core.Param) bool {
+		return !slices.ContainsFunc(d.Decreases, func(e *core.Expr) bool { return mentions(e, p.Name) })
+	})
+	var add func(e *core.Expr)
+	add = func(e *core.Expr) {
+		if e.Kind == core.And {
+			add(e.Args[0])
+			add(e.Args[1])
+		} else if slices.ContainsFunc(of, func(p core.Param) bool { return mentions(e, p.Name) }) {
+			out = append(out, e)
+		}
+	}
+	for _, e := range d.Requires {
+		add(e)
+	}
+	return out
 }
 
 func (c *checker) sortDefs() {

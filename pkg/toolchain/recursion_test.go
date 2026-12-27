@@ -93,6 +93,10 @@ func TestRecursionThatRestsOnPromises(t *testing.T) {
 			"spec.sa": skipAny + "law ends(s: List[int]):\n    ensure count(s, 7, len(s)) == 0\n",
 			"a.sa":    "proof ends(s: List[int]):\n    pass\n",
 		},
+		"outside of a require that is not about the measure": {
+			"spec.sa": strings.NewReplacer("at: int) -> int:\n    require 0 <= at <= len(s)", "at: int, k: int) -> int:\n    require 0 <= at <= len(s) and k > 0", "end + 1)", "end + 1, k)").Replace(countWords) + "\nlaw ends(s: bytes):\n    ensure count(s, len(s), 0) == 0\n",
+			"a.sa":    "proof ends(s: bytes):\n    pass\n",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
