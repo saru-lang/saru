@@ -63,7 +63,12 @@ func TestMain(m *testing.M) {
 			os.Symlink(lib, filepath.Join(cache.Proofs(dir), "std")), os.Setenv("SARU_CACHE", dir)); err != nil {
 			panic(err)
 		}
-		return m.Run()
+		code := m.Run()
+		if err := frontend.KeptAsRead(); err != nil {
+			fmt.Println("FAIL:", err)
+			return max(code, 1)
+		}
+		return code
 	}())
 }
 
