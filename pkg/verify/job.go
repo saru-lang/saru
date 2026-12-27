@@ -362,6 +362,7 @@ func (j *job) end(tooMuch bool) error {
 			Message: "the proofs of " + j.fn + " need more than one check can spend" + j.costliest() + "; move a part of it into a function or a lemma of its own",
 		})
 	}
+	runs := map[*core.Diagnostic]string{}  // what the first says of code that is written in a spec
 	alone := map[*core.Diagnostic]string{} // what each says without limits and advice
 	for _, c := range open {
 		if c.tooMany {
@@ -380,6 +381,11 @@ func (j *job) end(tooMuch bool) error {
 		if measure, note := c.takesInduction(); note != "" {
 			f.Measure, f.Note = measure, note
 		}
+		if len(runs) == 0 {
+			if says := c.runsAsWritten(); says != "" {
+				runs[f], f.Note = says, says
+			}
+		}
 		if j.loops != nil {
 			f.Message += j.loops.missing(c.Obligation)
 		}
@@ -395,7 +401,7 @@ func (j *job) end(tooMuch bool) error {
 		}
 		for _, f := range j.failures {
 			if f.Code != "too-much" {
-				f.Counterexample, f.Note = input, ""
+				f.Counterexample, f.Note = input, runs[f]
 				f.Message = strings.Replace(f.Message, within, "", 1)
 			}
 		}

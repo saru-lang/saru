@@ -2,6 +2,7 @@ package verify
 
 import (
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 
@@ -141,4 +142,55 @@ func contains(t, part *kernel.Term) bool {
 		return t.Key() == key || slices.ContainsFunc(t.Args, in)
 	}
 	return in(t)
+}
+
+// runsAsWritten says that code runs what a spec says a function is, and from where, if that is
+// what the claim is about.
+func (o *Obligation) runsAsWritten() string {
+	if o.from == nil || o.from.fn.Proof || path.Base(o.from.fn.Pos.File) != "spec.sa" || o.Pos.File != o.from.fn.Pos.File {
+		return ""
+	}
+	fns, name := o.from.g.prog.Fns, core.PlainName(o.from.fn.Name)
+	why := ""
+	for seen, by := map[string]bool{}, []*core.Fn{o.from.fn}; len(by) > 0 && why == ""; by = by[1:] {
+		for _, f := range fns {
+			if f.Proof || seen[f.Name] || f.Instance || !slices.Contains(f.Calls, by[0].Name) {
+				continue
+			}
+			seen[f.Name] = true
+			if path.Base(f.Pos.File) == "spec.sa" {
+				by = append(by, f)
+				continue
+			}
+			if why = fmt.Sprintf(", because %s calls it at %s", core.PlainName(f.Name), callIn(f.Body, by[0].Name)); by[0] != o.from.fn {
+				why = fmt.Sprintf(", because %s calls %s at %s", core.PlainName(f.Name), core.PlainName(by[0].Name), callIn(f.Body, by[0].Name))
+			}
+			break
+		}
+	}
+	return fmt.Sprintf("code runs %s as it is written here%s; an impl of it in another file may compute the same another way, or prove first what this takes", name, why)
+}
+
+// callIn finds the first call of a function in a body.
+func callIn(b []*core.Stmt, name string) (at core.Pos) {
+	var in func(e *core.Expr) bool
+	in = func(e *core.Expr) bool {
+		if e == nil {
+			return false
+		}
+		if e.Name == name && (e.Kind == core.Call || e.Kind == core.Start) {
+			at = e.Pos
+			return true
+		}
+		return slices.ContainsFunc(e.Args, in) || slices.ContainsFunc(e.Arms, func(a *core.Arm) bool { return in(a.Result) })
+	}
+	var walk func(b []*core.Stmt) bool
+	walk = func(b []*core.Stmt) bool {
+		return slices.ContainsFunc(b, func(s *core.Stmt) bool {
+			return in(s.Expr) || in(s.Place) || walk(s.Then) || walk(s.Else) ||
+				slices.ContainsFunc(s.Arms, func(a *core.Arm) bool { return walk(a.Body) })
+		})
+	}
+	walk(b)
+	return at
 }

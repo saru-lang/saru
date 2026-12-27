@@ -60,6 +60,41 @@ lemma powerGrows(n: int):
 
 If it fails, write the steps that it lacks, mostly equal lists such as `(a + b)[1:] == a[1:] + b`, and the calls of itself too if it still fails: once there is one, no others are looked for.
 
+Functions that call each other take a lemma for each, and these call each other in the same places:
+
+```python nested.sa
+type Item = Leaf | Box(items: Items)
+
+type Items = End | Next(first: Item, rest: Items)
+
+fn leaves(item: Item) -> int:
+    decreases size(item)
+    match item:
+        case Leaf: return 1
+        case Box(items): return leavesOf(items)
+
+fn leavesOf(items: Items) -> int:
+    decreases size(items)
+    match items:
+        case End: return 0
+        case Next(first, rest): return leaves(first) + leavesOf(rest)
+
+lemma leavesCount(item: Item):
+    ensure leaves(item) >= 0
+    decreases size(item)
+    if item is Box:
+        leavesOfCount(item.items)
+
+lemma leavesOfCount(items: Items):
+    ensure leavesOf(items) >= 0
+    decreases size(items)
+    if items is Next:
+        leavesCount(items.first)
+        leavesOfCount(items.rest)
+```
+
+A lemma tells of the smaller case only what it says of every one. If a function gets something else there, such as a longer text around what it reads, then the lemma speaks of any text around it: `read(before + write(x) + after, len(before))`.
+
 **Calls of lemmas.** Where a claim fails, `check` tries it again with the lemmas of the same module, as `totalOfThree` above uses `joined`, and with each `pub law` of the modules that it uses.
 
 - A lemma is only used for what comes after it: code comes after all lemmas, a lemma after those above it in its file or in a file whose name comes first. So a lemma that others need stands above them.
