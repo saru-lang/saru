@@ -53,8 +53,10 @@ pub impl Machine:
     peerGone: bool
     said: int  # the stream that was named when leaving
     endAfter: int  # a stream whose Ended event follows the Piece just told
+    ghost missing: int
 
-    represents Machine(self.limits, self.mode == 1, self.sent, self.room, self.largest, self.asked, [a.id for a in self.answering])
+    represents Machine(self.limits, self.mode == 1, self.sent, self.room, self.largest, self.asked, self.missing, unreadBy(self.answering), self.left or self.dead)
+    invariant self.missing == totalOf(unreadBy(self.answering))
     invariant 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
     invariant self.mode == 0 or self.mode == 1
     invariant 0 <= self.asked <= self.last < 0x80000000 and 0 <= self.peer < 0x80000000
@@ -124,6 +126,7 @@ pub impl Machine:
             false,
             false,
             0,
+            0,
             0
         )
 
@@ -132,6 +135,7 @@ pub impl Machine:
         wholeNow = self.mode
         proof:
             assert wholeNow == old(self).mode
+            assert events[len(old(events)):] == []
         mut w: bytes = ""
         if not self.dead:
             self.buf.append(s)
@@ -176,6 +180,7 @@ pub impl Machine:
                 invariant 0 <= self.endAfter <= self.asked and (self.endAfter == 0 or wholeNow == 0)
                 invariant self.mode == 0 or self.mode == 1
                 invariant self.mode == 1 or len(self.coming) == 0
+                invariant self.missing == totalUnread(self.answering)
                 invariant 0 <= at <= len(data)
                 invariant self.limits == old(self).limits and self.mode == wholeNow and old(self).asked <= self.asked
                 invariant len(events) >= len(old(events))
@@ -184,6 +189,7 @@ pub impl Machine:
                     told(events[k], wholeNow, self.limits.body, self.asked)
                     for k in range(len(old(events)), len(events))
                 )
+                invariant self.missing <= old(self).missing + lengthTold(events[len(old(events)):])
                 decreases len(data) - at
                 size = data[at] * 65536 + data[at + 1] * 256 + data[at + 2]
                 if size > chunk:
@@ -215,6 +221,8 @@ pub impl Machine:
                             proof:
                                 assert events == before + [one]
                                 assert events[:len(old(events))] == before[:len(old(events))]
+                                assert events[len(old(events)):] == before[len(old(events)):] + [one]
+                                pieceAdds(before[len(old(events)):], one)
                                 assert all(
                                     told(events[k], wholeNow, self.limits.body, self.asked)
                                     for k in range(len(old(events)), len(events))
@@ -236,6 +244,8 @@ pub impl Machine:
                                 proof:
                                     assert events == afterOne + [Ended(endStream)]
                                     assert events[:len(old(events))] == afterOne[:len(old(events))]
+                                    assert events[len(old(events)):] == afterOne[len(old(events)):] + [Ended(endStream)]
+                                    pieceAdds(afterOne[len(old(events)):], Ended(endStream))
                                     assert all(
                                         told(events[k], wholeNow, self.limits.body, self.asked)
                                         for k in range(len(old(events)), len(events))
@@ -292,6 +302,15 @@ pub impl Machine:
             else:
                 assert old(self).mode != 1
 
+    pub impl uploaded(self) -> int:
+        mut count = 0
+        for request in self.coming:
+            invariant 0 <= count
+            if count > 0x10000000000:
+                return count
+            count += len(request.body)
+        return count
+
     pub impl isOver(self) -> bool:
         return self.dead
             or (self.left or self.peerGone) and len(self.coming) == 0 and len(self.answering) == 0
@@ -331,6 +350,7 @@ pub impl Machine:
                             assert len(body4) <= 16384
                             assert fits(out[start:], largestNow, roomNow, roomNow)
                         framed(mut out, windowKind, 0, 0, body4, start, largestNow, roomNow, roomNow)
+                        self.isGivenBack(i)
                     self.dropAnswering(i)
                 elif status >= 200:
                     self.answering[i].started = true
@@ -385,12 +405,17 @@ pub impl Machine:
     pub impl release(mut self, stream: int, n: int, mut out: bytes):
         start = len(out)
         found = self.answeringAt(stream)
-        if found is Some and n > 0:
+        proof:
+            readIsFirst(self.answering, found.value if found is Some else len(self.answering), stream, n)
+        if found is Some and n > 0 and not self.answering[found.value].gone:
             i = found.value
             mut give = n
             if give > self.answering[i].held:
                 give = self.answering[i].held
             if give > 0:
+                proof:
+                    unreadAfter(self.answering, i, self.answering[i].with(held = self.answering[i].held - give))
+                    self.missing = self.missing - (give)
                 self.answering[i].held -= give
                 mut w: bytes = ""
                 putNumber4(mut w, windowKind, stream, give)
@@ -398,6 +423,8 @@ pub impl Machine:
                 out.append(w)
         proof:
             assert out[:start] == old(out)
+            if found is Some:
+                assert unreadBy(self.answering) == afterReading(old(self).answering, found.value, n)
             self.sent = old(self).sent + out[start:]
 
     pub impl giveUp(mut self, stream: int, mut out: bytes):
@@ -413,6 +440,7 @@ pub impl Machine:
                     assert out[:start] == old(out)
                 if self.answering[i].held > 0:
                     putNumber4(mut out, windowKind, 0, self.answering[i].held)
+                    self.isGivenBack(i)
             self.dropAnswering(i)
         proof:
             self.sent = old(self).sent + out[start:]
@@ -433,6 +461,7 @@ pub impl Machine:
     # Ends the connection.
     fn fail(mut self, code: int, mut w: bytes):
         require 0 <= code < 256
+        ensure self.missing <= old(self).missing
         ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and self.asked == old(self).asked and self.dead
         ensure self.largest == old(self).largest and self.room == old(self).room
@@ -446,6 +475,9 @@ pub impl Machine:
         self.dead = true
         self.blockStream = 0
         self.endAfter = 0
+        proof:
+            unreadIsSome(self.answering)
+            self.missing = 0
         self.coming.clear()
         self.answering.clear()
 
@@ -460,15 +492,49 @@ pub impl Machine:
     fn answeringAt(self, stream: int) -> found: Option[int]:
         ensure found is None
             or 0 <= found.value < len(self.answering) and self.answering[found.value].id == stream
-        ensure found is None implies all(a.id != stream for a in self.answering)
+        ensure all(self.answering[k].id != stream for k in range(found.value if found is Some else len(self.answering)))
         for i in range(len(self.answering)):
-            invariant all(a.id != stream for a in self.answering[:i])
+            invariant all(self.answering[k].id != stream for k in range(i))
             if self.answering[i].id == stream:
                 return Some(i)
         return None
 
+    fn isGivenBack(mut self, i: int):
+        require 0 <= i < len(self.answering) and not self.answering[i].gone
+        ensure self.missing == old(self).missing - old(self).answering[i].held
+        ensure self.mode == old(self).mode and self.coming == old(self).coming
+        ensure self.limits == old(self).limits and self.asked == old(self).asked
+        ensure self.largest == old(self).largest and self.room == old(self).room
+        ensure self.last == old(self).last and self.peer == old(self).peer
+        ensure self.turn == old(self).turn and self.used == old(self).used
+        ensure self.blockParts == old(self).blockParts and self.blockStream == old(self).blockStream
+        ensure self.said == old(self).said and self.endAfter == old(self).endAfter
+        ensure self.answering == set(old(self).answering, i, old(self).answering[i].with(held = 0))
+        proof:
+            unreadAfter(self.answering, i, self.answering[i].with(held = 0))
+            self.missing = self.missing - (self.answering[i].held)
+        self.answering[i].held = 0
+
+    fn hasSent(mut self, i: int, n: int):
+        require 0 <= i < len(self.answering) and 0 <= n <= len(self.answering[i].data) - self.answering[i].off
+        require -0x80000000 <= self.answering[i].delta - n
+        ensure self.missing == old(self).missing
+        ensure self.mode == old(self).mode and self.coming == old(self).coming
+        ensure self.limits == old(self).limits and self.asked == old(self).asked
+        ensure self.largest == old(self).largest and self.room == old(self).room
+        ensure self.last == old(self).last and self.peer == old(self).peer
+        ensure self.turn == old(self).turn and self.used == old(self).used
+        ensure self.blockParts == old(self).blockParts and self.blockStream == old(self).blockStream
+        ensure self.said == old(self).said and self.endAfter == old(self).endAfter
+        ensure self.answering == set(old(self).answering, i, old(self).answering[i].with(off = old(self).answering[i].off + n, delta = old(self).answering[i].delta - n))
+        proof:
+            unreadAfter(self.answering, i, self.answering[i].with(off = self.answering[i].off + n, delta = self.answering[i].delta - n))
+        self.answering[i].off += n
+        self.answering[i].delta -= n
+
     fn dropAnswering(mut self, i: int):
-        require 0 <= i < len(self.answering)
+        require 0 <= i < len(self.answering) and unreadOf(self.answering[i]) == 0
+        ensure self.missing <= old(self).missing
         ensure self.mode == old(self).mode
         ensure len(self.answering) == len(old(self).answering) - 1
         ensure self.limits == old(self).limits and self.asked == old(self).asked
@@ -488,11 +554,14 @@ pub impl Machine:
     and 0 <= a.received <= 10000000000 and (a.length < 0 or a.received <= a.length)
             for a in self.answering
         )
+        proof:
+            dropsNothing(self.answering, i)
         self.answering.swap(i, len(self.answering) - 1)
         _ = self.answering.pop()
 
     # Forgets a stream that was reset, by either side.
     fn forget(mut self, stream: int, mut w: bytes) -> e: Option[Event]:
+        ensure self.missing <= old(self).missing
         ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and self.asked == old(self).asked
         ensure self.largest == old(self).largest and self.room == old(self).room
@@ -528,13 +597,15 @@ pub impl Machine:
             if not self.answering[i].gone:
                 if self.answering[i].held > 0:
                     putNumber4(mut w, windowKind, 0, self.answering[i].held)
+                    self.isGivenBack(i)
                 if self.answering[i].ends:
                     self.dropAnswering(i)
                 else:
+                    proof:
+                        unreadAfter(self.answering, i, self.answering[i].with(gone = true, off = 0, data = "", received = 0))
                     self.answering[i].gone = true
                     self.answering[i].off = 0
                     self.answering[i].data = ""
-                    self.answering[i].held = 0
                     self.answering[i].received = 0
                     return Some(GivenUp(stream))
         return None
@@ -542,6 +613,7 @@ pub impl Machine:
     # An error of one stream.
     fn abort(mut self, stream: int, code: int, mut w: bytes) -> e: Option[Event]:
         require 0 <= stream < 0x80000000 and 0 <= code < 256
+        ensure self.missing <= old(self).missing
         ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and self.asked == old(self).asked
         ensure self.largest == old(self).largest and self.room == old(self).room
@@ -575,6 +647,7 @@ pub impl Machine:
     ) -> e: Option[Event]:
         require 0 <= kind < 256 and 0 <= flags < 256 and 0 <= stream < 0x80000000
         require len(body) <= 16384
+        ensure self.missing <= old(self).missing + (len(e.value.data) if e is Some and e.value is Piece else 0)
         ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and old(self).asked <= self.asked
         ensure 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
@@ -656,6 +729,7 @@ pub impl Machine:
 
     fn takeData(mut self, flags: int, stream: int, body: bytes, mut w: bytes) -> e: Option[Event]:
         require 0 <= flags < 256 and 0 <= stream < 0x80000000 and len(body) <= 16384
+        ensure self.missing <= old(self).missing + (len(e.value.data) if e is Some and e.value is Piece else 0)
         ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and old(self).asked <= self.asked
         ensure 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
@@ -741,13 +815,12 @@ pub impl Machine:
             putNumber4(mut w, windowKind, stream, len(body))
         return None
 
-    # A piece of the body of a request, which waits for release in the room of the
-    # connection.
     fn takePiece(
         mut self, flags: int, stream: int, body: bytes, from: int, to: int, mut w: bytes
     ) -> e: Option[Event]:
         require 0 <= flags < 256 and 0 <= stream < 0x80000000 and len(body) <= 16384
         require 0 <= from <= to <= len(body)
+        ensure self.missing <= old(self).missing + (len(e.value.data) if e is Some and e.value is Piece else 0)
         ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and old(self).asked <= self.asked
         ensure 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
@@ -783,17 +856,29 @@ pub impl Machine:
                 return self.abort(stream, streamClosed, mut w)
             return None
         i = a.value
-        if len(body) > self.limits.body - self.answering[i].held:
-            return self.abort(stream, flowError, mut w)
-        self.answering[i].held += len(body)
-        if self.answering[i].length >= 0:
-            if to - from > self.answering[i].length - self.answering[i].received:
-                return self.abort(stream, protocolError, mut w)
-            self.answering[i].received += to - from
+        size = to - from
+        ends = flags % 2 == 1
+        length = self.answering[i].length
+        received = self.answering[i].received + size
+        hasRoom = len(body) <= self.limits.body - self.answering[i].held
+        isLength = length < 0 or received == length or received < length and not ends
+        if not hasRoom or not isLength:
+            if len(body) > 0:
+                putNumber4(mut w, windowKind, 0, len(body))
+            return self.abort(stream, protocolError if hasRoom else flowError, mut w)
+        padding = len(body) - size
+        if padding > 0:
+            putNumber4(mut w, windowKind, 0, padding)
+            if not ends:
+                putNumber4(mut w, windowKind, stream, padding)
+        proof:
+            unreadAfter(self.answering, i, self.answering[i].with(held = self.answering[i].held + size))
+            self.missing = self.missing + size
+        self.answering[i].held += size
+        if length >= 0:
+            self.answering[i].received = received
         data = body[from:to].clone()
-        if flags % 2 == 1:
-            if self.answering[i].length >= 0 and self.answering[i].length != self.answering[i].received:
-                return self.abort(stream, protocolError, mut w)
+        if ends:
             self.answering[i].ended = true
             if len(data) > 0:
                 self.endAfter = stream
@@ -806,6 +891,7 @@ pub impl Machine:
     # Answers a request that is not told of.
     fn refuse(mut self, stream: int, status: int, over: bool, mut w: bytes):
         require 0 <= stream < 0x80000000 and 100 <= status < 1000
+        ensure self.missing <= old(self).missing
         ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and self.asked == old(self).asked
         ensure 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
@@ -845,6 +931,7 @@ pub impl Machine:
     # Tells of the request at a place in coming, which is whole.
     fn complete(mut self, i: int, mut w: bytes) -> e: Option[Event]:
         require 0 <= i < len(self.coming) and self.mode == 1
+        ensure self.missing <= old(self).missing
         ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and old(self).asked <= self.asked
         ensure 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
@@ -883,13 +970,17 @@ pub impl Machine:
             return None
         if got.id > self.asked:
             self.asked = got.id
-        self.answering.push(Answering(got.id, got.delta, "", 0, false, false, false, got.length, 0, 0, true))
+        added = Answering(got.id, got.delta, "", 0, false, false, false, got.length, 0, 0, true)
+        proof:
+            unreadStays(self.answering, added)
+        self.answering.push(added)
         return Some(Asked(got.id, got.headers.clone(), got.body.clone()))
 
     fn takeHeaders(
         mut self, flags: int, stream: int, body: bytes, mut w: bytes
     ) -> e: Option[Event]:
         require 0 <= flags < 256 and 0 <= stream < 0x80000000 and len(body) <= 16384
+        ensure self.missing <= old(self).missing
         ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and old(self).asked <= self.asked
         ensure 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
@@ -945,6 +1036,7 @@ pub impl Machine:
         mut self, flags: int, stream: int, body: bytes, mut w: bytes
     ) -> e: Option[Event]:
         require 0 <= flags < 256 and 0 <= stream < 0x80000000 and len(body) <= 16384
+        ensure self.missing <= old(self).missing
         ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and old(self).asked <= self.asked
         ensure 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
@@ -986,6 +1078,7 @@ pub impl Machine:
 
     # The headers of a stream are all there.
     fn takeBlock(mut self, mut w: bytes) -> e: Option[Event]:
+        ensure self.missing <= old(self).missing
         ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and old(self).asked <= self.asked
         ensure 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
@@ -1070,14 +1163,16 @@ pub impl Machine:
             self.asked = stream
         if self.blockEnds:
             self.endAfter = stream
-        self.answering.push(
-            Answering(stream, 0, "", 0, false, false, false, length, 0, 0, self.blockEnds)
-        )
+        added = Answering(stream, 0, "", 0, false, false, false, length, 0, 0, self.blockEnds)
+        proof:
+            unreadStays(self.answering, added)
+        self.answering.push(added)
         return Some(Begun(stream, request.value.headers.clone()))
 
     # The body of a request in pieces is whole.
     fn endPiece(mut self, i: int, mut w: bytes) -> e: Option[Event]:
         require 0 <= i < len(self.answering) and self.mode == 0
+        ensure self.missing <= old(self).missing
         ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and self.asked == old(self).asked
         ensure 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
@@ -1111,6 +1206,7 @@ pub impl Machine:
 
     fn takeWindow(mut self, stream: int, body: bytes, mut w: bytes) -> e: Option[Event]:
         require 0 <= stream < 0x80000000 and len(body) <= 16384
+        ensure self.missing <= old(self).missing
         ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and self.asked == old(self).asked
         ensure 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
@@ -1173,6 +1269,7 @@ pub impl Machine:
 
     fn takeSettings(mut self, flags: int, stream: int, body: bytes, mut w: bytes):
         require 0 <= flags < 256 and len(body) <= 16384
+        ensure self.missing <= old(self).missing
         ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and self.asked == old(self).asked
         ensure 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
@@ -1236,6 +1333,7 @@ pub impl Machine:
             invariant self.mode == 1 or len(self.coming) == 0
             invariant 0 <= self.endAfter <= self.asked and (self.endAfter == 0 or self.mode == 0)
             invariant self.mode == old(self).mode and self.limits == old(self).limits
+            invariant self.missing == totalUnread(self.answering) and self.missing == old(self).missing
             invariant self.asked == old(self).asked and self.last == old(self).last
             invariant self.turn == old(self).turn and self.used == old(self).used
             invariant self.blockParts == old(self).blockParts and self.said == old(self).said
@@ -1276,6 +1374,7 @@ pub impl Machine:
 
     # Sends what waits, as far as there is room, one frame of each stream in turn.
     fn pump(mut self, mut out: bytes):
+        ensure self.missing <= old(self).missing
         ensure self.mode == old(self).mode
         ensure self.limits == old(self).limits and self.asked == old(self).asked
         ensure self.largest == old(self).largest
@@ -1336,6 +1435,7 @@ pub impl Machine:
             invariant self.mode == 1 or len(self.coming) == 0
             invariant 0 <= self.endAfter <= self.asked and (self.endAfter == 0 or self.mode == 0)
             invariant self.mode == old(self).mode and self.limits == old(self).limits
+            invariant self.missing == totalUnread(self.answering) and self.missing <= old(self).missing
             invariant self.last == old(self).last and self.peer == old(self).peer
             invariant self.used == old(self).used and self.blockParts == old(self).blockParts
             invariant self.blockStream == old(self).blockStream and self.said == old(self).said
@@ -1386,10 +1486,10 @@ pub impl Machine:
                                 assert len(body4) <= 16384
                                 assert fits(out[start:], self.largest, old(self).room, self.room)
                             framed(mut out, windowKind, 0, 0, body4, start, self.largest, old(self).room, self.room)
+                            self.isGivenBack(i)
                         self.dropAnswering(i)
                     else:
-                        self.answering[i].off = off + n
-                        self.answering[i].delta -= n
+                        self.hasSent(i, n)
                         self.turn = i + 1
                 elif left == 0 and self.answering[i].ends:
                     framed(
@@ -1403,6 +1503,7 @@ pub impl Machine:
                             assert len(body4) <= 16384
                             assert fits(out[start:], self.largest, old(self).room, self.room)
                         framed(mut out, windowKind, 0, 0, body4, start, self.largest, old(self).room, self.room)
+                        self.isGivenBack(i)
                     self.dropAnswering(i)
                 else:
                     idle += 1
@@ -1528,7 +1629,7 @@ fn putNumber4(mut w: bytes, kind: int, stream: int, number: int):
 
 fn goaway(mut w: bytes, last: int, code: int):
     require 0 <= last < 0x80000000 and 0 <= code < 256
-    ensure w[:len(old(w))] == old(w)
+    ensure w[:len(old(w))] == old(w) and len(old(w)) < len(w)
     mut body: bytes = ""
     put4(mut body, last)
     put4(mut body, code)
@@ -1556,3 +1657,94 @@ type Coming(id: int, headers: List[header.Header], body: bytes, length: int, del
 # room. started tells that the headers of the answer are sent, ends that data is the
 # last of it, and gone that nobody waits for it.
 type Answering(id: int, delta: int, data: bytes, off: int, started: bool, ends: bool, gone: bool, length: int, received: int, held: int, ended: bool)
+
+fn unreadBy(answers: List[Answering]) -> List[Amount]:
+    return [Amount(answer.id, unreadOf(answer)) for answer in answers]
+
+fn totalUnread(answers: List[Answering]) -> int:
+    return totalOf(unreadBy(answers))
+
+fn unreadOf(answer: Answering) -> int:
+    return 0 if answer.gone else answer.held
+
+lemma unreadAfter(answers: List[Answering], i: int, answer: Answering):
+    require 0 <= i < len(answers)
+    ensure totalUnread(set(answers, i, answer)) == totalUnread(answers) - unreadOf(answers[i]) + unreadOf(answer)
+    decreases len(answers)
+    n = len(answers) - 1
+    front = answers[:n]
+    last = [answers[n]]
+    assert answers == front + last
+    unreadJoins(front, last)
+    if i == n:
+        assert set(answers, i, answer) == front + [answer]
+        unreadJoins(front, [answer])
+    else:
+        unreadAfter(front, i, answer)
+        assert set(answers, i, answer) == set(front, i, answer) + last
+        unreadJoins(set(front, i, answer), last)
+
+lemma unreadStays(answers: List[Answering], added: Answering):
+    require unreadOf(added) == 0
+    ensure totalUnread(answers + [added]) == totalUnread(answers)
+    unreadJoins(answers, [added])
+
+lemma dropsNothing(answers: List[Answering], i: int):
+    require 0 <= i < len(answers) and unreadOf(answers[i]) == 0
+    ensure totalUnread(set(set(answers, i, answers[len(answers) - 1]), len(answers) - 1, answers[i])[:len(answers) - 1]) == totalUnread(answers)
+    n = len(answers) - 1
+    last = answers[n]
+    front = answers[:n]
+    assert answers == front + [last]
+    unreadJoins(front, [last])
+    if i < n:
+        unreadAfter(front, i, last)
+        assert set(set(answers, i, last), n, answers[i])[:n] == set(front, i, last) and front[i] == answers[i]
+    else:
+        assert set(set(answers, i, last), n, answers[i])[:n] == front
+
+lemma unreadJoins(a: List[Answering], b: List[Answering]):
+    ensure totalUnread(a + b) == totalUnread(a) + totalUnread(b)
+    decreases len(b)
+    if len(b) > 0:
+        front = b[:len(b) - 1]
+        last = b[len(b) - 1]
+        assert a + b == (a + front) + [last] and b == front + [last]
+        unreadJoins(a, front)
+
+lemma unreadIsSome(answers: List[Answering]):
+    require all(0 <= answer.held for answer in answers)
+    ensure 0 <= totalUnread(answers)
+    decreases len(answers)
+    if len(answers) > 0:
+        n = len(answers) - 1
+        assert answers == answers[:n] + [answers[n]]
+        unreadJoins(answers[:n], [answers[n]])
+        unreadIsSome(answers[:n])
+
+fn afterReading(answers: List[Answering], i: int, n: int) -> List[Amount]:
+    if i >= len(answers) or i < 0:
+        return unreadBy(answers)
+    left = unreadOf(answers[i]) - n
+    return set(unreadBy(answers), i, Amount(answers[i].id, left if 0 < left else 0))
+
+lemma readIsFirst(answers: List[Answering], i: int, stream: int, n: int):
+    require 0 <= i <= len(answers) and all(answers[k].id != stream for k in range(i))
+    require i == len(answers) or answers[i].id == stream
+    ensure withoutRead(unreadBy(answers), stream, n) == afterReading(answers, i, n)
+    decreases len(answers)
+    if len(answers) > 0:
+        rest = answers[1:]
+        assert unreadBy(answers)[1:] == unreadBy(rest)
+        if i > 0:
+            assert answers[0].id != stream
+            assert all(rest[k].id != stream for k in range(i - 1)):
+                assert rest[k] == answers[k + 1]
+            readIsFirst(rest, i - 1, stream, n)
+            assert afterReading(answers, i, n) == [unreadBy(answers)[0]] + afterReading(rest, i - 1, n)
+        else:
+            assert afterReading(answers, i, n) == [afterReading(answers, i, n)[0]] + unreadBy(rest)
+
+lemma pieceAdds(events: List[Event], event: Event):
+    ensure lengthTold(events + [event]) == lengthTold(events) + (len(event.data) if event is Piece else 0)
+    pass

@@ -40,7 +40,7 @@ fn runSafely(by: tls.Config) -> int:
             seen, all_ = channel[int](100)
             t = spawn total(all_, l)
             all_.close()
-            http.serveSecure(l, Latest(Share(http.newServerTls(by))), Site(seen), http.Limits(2 * time.second, 2 * time.second, 2 * time.second))
+            http.serveTls(l, Latest(Share(http.newServerTls(by))), Site(seen), http.Limits(2 * time.second, 2 * time.second, 2 * time.second))
             return t.wait()
         case Err(_):
             return -1

@@ -226,12 +226,35 @@ pub fn isTold(e: Event, called: int, most: int) -> bool:
         case _:
             return true
 
+pub type Amount(stream: int, count: int)
+
+pub fn totalOf(unread: List[Amount]) -> int:
+    return sum(one.count for one in unread)
+
+pub fn isOpen(unread: List[Amount], stream: int) -> bool:
+    return any(one.stream == stream for one in unread)
+
+pub fn lengthTold(events: List[Event]) -> int:
+    return sum(len(event.data) for event in events if event is Piece)
+
+pub fn withoutRead(unread: List[Amount], stream: int, n: int) -> List[Amount]:
+    decreases len(unread)
+    if len(unread) == 0:
+        return []
+    first = unread[0]
+    if first.stream != stream:
+        return [first] + withoutRead(unread[1:], stream, n)
+    return [Amount(stream, first.count - n if n < first.count else 0)] + unread[1:]
+
 # sent is all that the machine gave to be sent, and asked the number of the last
 # request that it told of. room is how much the other side takes for all streams
 # together, of the bytes of bodies, and largest how long a frame may be. whole says that
-# requests are told when their bodies are there, and otherwise those come in pieces.
-type Machine(limits: Limits, whole: bool, ghost sent: bytes, room: int, largest: int, asked: int, ghost open: List[int]):
+# requests are told when their bodies are there, and otherwise those come in pieces. missing is
+# what the window of the connection lacks. That sent has the frames which give the rest back
+# cannot be promised yet, because nothing here reads frames out of sent.
+type Machine(limits: Limits, whole: bool, ghost sent: bytes, room: int, largest: int, asked: int, ghost missing: int, ghost unread: List[Amount], isLeaving: bool):
     invariant 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000 and 0 <= self.asked
+    invariant self.missing == totalOf(self.unread)
 
     # out gets what the server says first.
     fn new(limits: Limits, whole: bool, mut out: bytes) -> Machine:
@@ -243,6 +266,7 @@ type Machine(limits: Limits, whole: bool, ghost sent: bytes, room: int, largest:
     fn receive(mut self, s: bytes, mut events: List[Event], mut out: bytes):
         ensure events[:len(old(events))] == old(events)
         ensure all(isAsked(e, self.whole, self.asked, self.limits.body) for e in events[len(old(events)):])
+        ensure self.missing <= old(self).missing + lengthTold(events[len(old(events)):])
         ensure self.limits == old(self).limits and self.whole == old(self).whole and old(self).asked <= self.asked
         ensure out[:len(old(out))] == old(out) and self.sent == old(self).sent + out[len(old(out)):]
 
@@ -250,6 +274,10 @@ type Machine(limits: Limits, whole: bool, ghost sent: bytes, room: int, largest:
     # its answers, or because it broke the rules.
     fn isOver(self) -> bool:
         ensure true
+
+    # How much there is of the bodies of requests that are not told of yet.
+    fn uploaded(self) -> int:
+        ensure 0 <= result
 
     # Answers a request. ends tells whether the body is whole, or more of it follows
     # with add. For a stream that is gone it does nothing.
@@ -270,21 +298,21 @@ type Machine(limits: Limits, whole: bool, ghost sent: bytes, room: int, largest:
     fn waiting(self, stream: int) -> int:
         ensure 0 <= result
 
-    # So many bytes of the pieces of a body have been used, and as many more may come. A
-    # client that sends more than it may breaks the rules.
     fn release(mut self, stream: int, n: int, mut out: bytes):
         require 0 < stream <= self.asked and 0 <= n <= self.limits.body
+        ensure self.unread == withoutRead(old(self).unread, stream, n)
         ensure self.limits == old(self).limits and self.whole == old(self).whole and self.asked == old(self).asked
         ensure out[:len(old(out))] == old(out) and self.sent == old(self).sent + out[len(old(out)):]
 
     fn giveUp(mut self, stream: int, mut out: bytes):
         require 0 < stream <= self.asked
-        ensure len(self.open) == len(old(self).open) - (1 if stream in old(self).open else 0)
+        ensure len(self.unread) == len(old(self).unread) - (1 if isOpen(old(self).unread, stream) else 0)
         ensure self.limits == old(self).limits and self.whole == old(self).whole and self.asked == old(self).asked
         ensure out[:len(old(out))] == old(out) and self.sent == old(self).sent + out[len(old(out)):]
 
     # Takes no more requests, and is over when those that it has are answered.
     fn leave(mut self, mut out: bytes):
+        ensure self.isLeaving and (old(self).isLeaving or len(old(out)) < len(out))
         ensure self.limits == old(self).limits and self.whole == old(self).whole and self.asked == old(self).asked
         ensure out[:len(old(out))] == old(out) and self.sent == old(self).sent + out[len(old(out)):]
 

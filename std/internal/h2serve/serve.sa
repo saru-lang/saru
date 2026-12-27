@@ -11,7 +11,8 @@ type Reply = LineData(data: bytes) | LineEnd | LineAck
 
 # What the owner of a connection hears.
 type Ask = Came(data: bytes, raw: bool)
-    | Quiet
+    | Tick
+    | Stopped
     | Ended
     | Read(stream: int, most: int, back: Sender[Reply])
     | Answer(stream: int, status: int, headers: List[header.Header], body: bytes, back: Sender[Reply])
@@ -230,47 +231,48 @@ pub impl Duty:
         if not self.isDone:
             self.line.giveUp()
 
-# Reads what comes over the connection below, for the owner that decrypts it.
-fn readBelow(move c: net.Connection, sender: Sender[Ask], stop: Receiver[bool], poll: time.Duration, idle: time.Duration):
+fn readBelow(move c: net.Connection, sender: Sender[Ask], stop: Receiver[bool], poll: time.Duration, listener: net.Listener):
     mut line = c
-    mut last = time.monotonic()
+    mut ticked = time.monotonic()
+    mut isStopped = false
     while true:
         line.setTimeout(poll)
         mut buf: bytes = []
-        got = line.read(mut buf, belowPiece)
+        got = readBefore(mut line, mut buf, listener, isStopped)
         match got:
             case Ok(n):
                 if n == 0:
                     _ = sender.send(Ended)
                     return
-                last = time.monotonic()
-                sent = sender.send(Came(buf, true))
-                match sent:
-                    case Ok:
-                        pass
-                    case Err(_):
-                        return
+                if sender.send(Came(buf, true)) is Err:
+                    return
+            case Err(TimedOut):
+                if hasEnded(stop):
+                    return
             case Err(why):
-                if why is TimedOut:
-                    halted = stop.receive(time.zero)
-                    match halted:
-                        case Ok(_):
-                            return
-                        case Err(problem):
-                            if problem is Closed:
-                                return
-                    now = time.monotonic()
-                    if now - last >= idle:
-                        last = now
-                        sent = sender.send(Quiet)
-                        match sent:
-                            case Ok:
-                                pass
-                            case Err(_):
-                                return
-                else:
+                if isStopped or not (why is Closed):
                     _ = sender.send(Ended)
                     return
+                isStopped = true
+                if sender.send(Stopped) is Err:
+                    return
+        now = time.monotonic()
+        if now - ticked >= poll:
+            ticked = now
+            if sender.send(Tick) is Err:
+                return
+
+fn readBefore(mut line: net.Connection, mut buf: bytes, listener: net.Listener, isStopped: bool) -> Result[int, errors.Problem]:
+    if isStopped:
+        return line.read(mut buf, belowPiece)
+    return line.readUnlessStopped(mut buf, belowPiece, listener)
+
+fn hasEnded(stop: Receiver[bool]) -> bool:
+    match stop.receive(time.zero):
+        case Ok(_):
+            return true
+        case Err(why):
+            return why is Closed
 
 fn serveOne[A: Answerer](a: A, move headers: List[header.Header], move body: bytes, move line: Line):
     require h2.isReceived(headers)
@@ -381,14 +383,58 @@ lemma swapKeepsAsked(xs: List[h2.Event], i: int, j: int, whole: bool, asked: int
         assert h2.isAsked(xs[i], whole, asked, most)
         assert h2.isAsked(xs[k], whole, asked, most)
 
+type Unsent(stream: int, since: time.Duration)
+
+type Watch(unsent: List[Unsent], active: time.Duration, last: int, uploaded: int)
+
+fn watched(mut watch: Watch, stream: int, machine: h2.Machine):
+    require 0 < stream <= machine.asked and all(0 < one.stream <= machine.asked for one in watch.unsent)
+    ensure all(0 < one.stream <= machine.asked for one in watch.unsent)
+    if machine.waiting(stream) == 0:
+        return
+    now = time.monotonic()
+    for i in range(len(watch.unsent)):
+        invariant watch == old(watch)
+        if watch.unsent[i].stream == stream:
+            watch.unsent[i].since = now
+            return
+    watch.unsent.push(Unsent(stream, now))
+
+fn endOverdue(mut watch: Watch, mut streams: List[Stream], mut machine: h2.Machine, mut outgoing: bytes, write: time.Duration, now: time.Duration):
+    require all(0 < one.stream <= machine.asked for one in watch.unsent)
+    ensure all(0 < one.stream <= machine.asked for one in watch.unsent)
+    ensure machine.limits == old(machine).limits and machine.asked == old(machine).asked
+    mut left: List[Unsent] = []
+    for one in watch.unsent:
+        invariant all(0 < each.stream <= machine.asked for each in left)
+        invariant machine.limits == old(machine).limits and machine.asked == old(machine).asked
+        if machine.waiting(one.stream) > 0:
+            if now - one.since < write:
+                left.push(one)
+            else:
+                machine.giveUp(one.stream, mut outgoing)
+                found = findStream(streams, one.stream)
+                if found is Some:
+                    dropStream(mut streams, found.value)
+    watch.unsent = left
+
+fn isActive(mut watch: Watch, streams: List[Stream], machine: h2.Machine, last: int, idle: time.Duration, now: time.Duration) -> bool:
+    ensure watch.unsent == old(watch).unsent
+    uploaded = machine.uploaded()
+    if len(streams) > 0 or len(watch.unsent) > 0 or last != watch.last or uploaded != watch.uploaded:
+        watch.active = now
+    watch.last = last
+    watch.uploaded = uploaded
+    return now - watch.active < idle
+
 type Pending(stream: int, headers: List[header.Header], body: bytes)
 
 type Handled(keep: bool, pending: List[Pending])
 
-fn isGivenUp(ask: Ask, last: int, open: List[int]) -> bool:
+fn isGivenUp(ask: Ask, last: int, unread: List[h2.Amount]) -> bool:
     match ask:
         case GiveUp(stream):
-            return 0 < stream <= last and stream in open
+            return 0 < stream <= last and h2.isOpen(unread, stream)
         case _:
             return false
 
@@ -396,16 +442,21 @@ fn handleAsk(
     mut streams: List[Stream],
     mut machine: h2.Machine,
     mut last: int,
+    mut watch: Watch,
     mut outgoing: bytes,
     mut line: net.TlsConnection,
+    idle: time.Duration,
     write: time.Duration,
     limits: h2.Limits,
     move m: Ask
 ) -> Handled:
     require 0 <= last and last <= machine.asked and machine.limits == limits
+    require all(0 < one.stream <= machine.asked for one in watch.unsent)
     ensure 0 <= last and last <= machine.asked
     ensure machine.limits == limits
-    ensure isGivenUp(m, old(last), old(machine).open) implies len(machine.open) < len(old(machine).open)
+    ensure isGivenUp(m, old(last), old(machine).unread) implies len(machine.unread) < len(old(machine).unread)
+    ensure m is Stopped implies machine.isLeaving
+    ensure all(0 < one.stream <= machine.asked for one in watch.unsent)
     match move m:
         case Came(data, raw):
             mut pending: List[Pending] = []
@@ -539,12 +590,16 @@ fn handleAsk(
             if machine.isOver():
                 return Handled(false, pending)
             return Handled(more, pending)
-        case Quiet:
-            if len(streams) == 0:
-                return Handled(false, [])
-            if machine.isOver():
-                return Handled(false, [])
-            return Handled(true, [])
+        case Tick:
+            now = time.monotonic()
+            endOverdue(mut watch, mut streams, mut machine, mut outgoing, write, now)
+            isWritten = writeOut(mut line, mut outgoing, write)
+            stays = isActive(mut watch, streams, machine, last, idle, now)
+            return Handled(isWritten and stays and not machine.isOver(), [])
+        case Stopped:
+            machine.leave(mut outgoing)
+            isWritten = writeOut(mut line, mut outgoing, write)
+            return Handled(isWritten and not machine.isOver(), [])
         case Ended:
             return Handled(false, [])
         case Read(stream, most, back):
@@ -594,6 +649,7 @@ fn handleAsk(
                         proof:
                             assert 0 <= i and i < len(streams)
                         machine.answer(stream, status, headers, body, false, mut outgoing)
+                        watched(mut watch, stream, machine)
                         if len(outgoing) > 0:
                             okWrite = writeOut(mut line, mut outgoing, write)
                             if not okWrite:
@@ -614,6 +670,7 @@ fn handleAsk(
         case AnswerLast(stream, status, headers, body):
             if 0 < stream and stream <= last and 100 <= status and status < 1000 and h2.areSendable(headers):
                 machine.answer(stream, status, headers, body, true, mut outgoing)
+                watched(mut watch, stream, machine)
                 found = findStream(streams, stream)
                 match found:
                     case Some(i):
@@ -641,6 +698,7 @@ fn handleAsk(
                         proof:
                             assert 0 <= i and i < len(streams)
                         machine.add(stream, piece, false, mut outgoing)
+                        watched(mut watch, stream, machine)
                         if len(outgoing) > 0:
                             okWrite = writeOut(mut line, mut outgoing, write)
                             if not okWrite:
@@ -661,6 +719,7 @@ fn handleAsk(
         case AddLast(stream, piece):
             if 0 < stream and stream <= last:
                 machine.add(stream, piece, true, mut outgoing)
+                watched(mut watch, stream, machine)
                 found = findStream(streams, stream)
                 match found:
                     case Some(i):
@@ -701,14 +760,14 @@ fn handleAsk(
                 return Handled(false, [])
             return Handled(true, [])
 
-pub impl run[A: Answerer](move conn: net.TlsConnection, whole: bool, limits: h2.Limits, idle: time.Duration, write: time.Duration, move a: A):
+pub impl run[A: Answerer](move conn: net.TlsConnection, whole: bool, limits: h2.Limits, idle: time.Duration, write: time.Duration, listener: net.Listener, move a: A):
     mut line = conn
     below = line.underlying()
     match move below:
         case Err(_):
             return
         case Ok(c):
-            runWith(mut line, c, whole, limits, idle, write, a)
+            runWith(mut line, c, whole, limits, idle, write, listener, a)
 
 fn runWith[A: Answerer](
     mut line: net.TlsConnection,
@@ -717,6 +776,7 @@ fn runWith[A: Answerer](
     limits: h2.Limits,
     idle: time.Duration,
     write: time.Duration,
+    listener: net.Listener,
     move a: A
 ):
     ensure true
@@ -742,8 +802,8 @@ fn runWith[A: Answerer](
         _ = out.send(Came(early, false))
     if not more:
         _ = out.send(Ended)
-    _ = spawn readBelow(belowConn, readerSender, stopIn, poll, idle)
-    ownWith(mut line, mut machine, mut outgoing, out, inbox, limits, write, a)
+    _ = spawn readBelow(belowConn, readerSender, stopIn, poll, listener)
+    ownWith(mut line, mut machine, mut outgoing, out, inbox, limits, idle, write, a)
     stop.close()
     line.closeNotify()
     _ = line.closeWriting()
@@ -757,21 +817,24 @@ fn ownWith[A: Answerer](
     move out: Sender[Ask],
     move inbox: Receiver[Ask],
     limits: h2.Limits,
+    idle: time.Duration,
     write: time.Duration,
     move a: A
 ):
     require machine.limits == limits
     mut streams: List[Stream] = []
     mut last = 0
+    mut watch = Watch([], time.monotonic(), 0, 0)
     while true:
         invariant 0 <= last and last <= machine.asked
+        invariant all(0 < one.stream <= machine.asked for one in watch.unsent)
         invariant machine.limits == limits
         msg = inbox.receive()
         match move msg:
             case None:
                 break
             case Some(m):
-                mut handled = handleAsk(mut streams, mut machine, mut last, mut outgoing, mut line, write, limits, m)
+                mut handled = handleAsk(mut streams, mut machine, mut last, mut watch, mut outgoing, mut line, idle, write, limits, m)
                 while len(handled.pending) > 0:
                     decreases len(handled.pending)
                     p = handled.pending.pop()

@@ -119,10 +119,13 @@ pub type Response(status: int, kind: Kind, headers: List[header.Header], body: b
     fn isSafe(self) -> bool:
         return 100 <= self.status < 1000 and header.isText(self.kind.text()) and all(isAllowedHeader(h) for h in self.headers)
 
-    # A response as it is sent. The response to HEAD is bare: it leaves out the body.
     fn encode(self, keep: bool, bare: bool) -> bytes:
-        return headText(self, "Content-Length: " + len(self.body).decimal() + "\r\n", keep)
+        size = self.length(bare)
+        return headText(self, "Content-Length: " + size.value.decimal() + "\r\n" if size is Some else "", keep)
             + ("" if bare or hasNoBody(self.status) else self.body)
+
+    fn length(self, bare: bool) -> Option[int]:
+        return None if bare and self.body == "" else Some(len(self.body))
 
     # The start of a response whose body follows in chunks, or up to the end of the
     # connection if the client does not understand those. Its body is not looked at.
@@ -642,14 +645,14 @@ fn newServerTls(by: tls.Config) -> ServerTls:
 # many requests of a client go over one connection at a time, each of them a
 # coroutine: the handler gets requestFromHeaders of what came, and its response is sent as
 # its toHeaders and the body, which is left out for a HEAD.
-fn serveSecure[H: Handler](listener: net.Listener, by: Latest[ServerTls], handler: H, limits: Limits):
+fn serveTls[H: Handler](listener: net.Listener, by: Latest[ServerTls], handler: H, limits: Limits):
     ensure effects.areLeft()
 
 fn acceptTls(c: net.Connection, by: Latest[ServerTls]) -> Result[net.TlsConnection, errors.Problem]:
     ensure result.value.to == effects.secret(c.to.address, "", result.value.state.protocol) if result is Ok else result.why.isPossible()
     ensure effects == effects.greeted(c.to.address, "", true, result is Err)
 
-fn serveSecureAt[H: Handler](address: bytes, by: tls.Config, handler: H) -> Result[Void, errors.Problem]:
+fn serveTlsAt[H: Handler](address: bytes, by: tls.Config, handler: H) -> Result[Void, errors.Problem]:
     require by.isValid()
     ensure (result is Ok or result.why.isPossible()) and effects.areLeft()
     ensure net.hasHost(address) or result == Err(errors.NoHost) and effects == []
