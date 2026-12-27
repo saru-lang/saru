@@ -14,15 +14,10 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/saru-lang/saru/pkg/frontend"
-	"github.com/saru-lang/saru/pkg/native"
-	"github.com/saru-lang/saru/std"
 )
 
 // welcoming is a server that says to each client which certificate it has shown. It
@@ -31,7 +26,7 @@ const welcoming = `use std::crypto::tls
 use std::crypto::x509
 use std::net
 use std::syscall
-impl f(asks: int, certificates: bytes, key: bytes, trusted: bytes) -> int:
+impl welcoming(asks: int, certificates: bytes, key: bytes, trusted: bytes) -> int:
     mut ids: List[tls.Identity] = []
     match tls.parseIdentity(certificates, key):
         case Some(id):
@@ -120,18 +115,6 @@ impl f(address: bytes, trusted: bytes, certificates: bytes, key: bytes) -> bytes
 // known without that.
 func TestAcquainted(t *testing.T) {
 	t.Parallel()
-	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": welcoming, "spec.sa": "fn f(asks: int, certificates: bytes, key: bytes, trusted: bytes) -> int:\n    ensure true\n"}, Std: true, Shown: true}, std.Module)
-	if d != nil {
-		t.Fatal(d)
-	}
-	code, err := executable(prog, prog.Fn("f"), native.Options{CheckMemory: true, Target: tested(t)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := filepath.Join(t.TempDir(), "server")
-	if err := writeProgram(server, code); err != nil {
-		t.Fatal(err)
-	}
 	client := program(t, visiting, "fn f(address: bytes, trusted: bytes, certificates: bytes, key: bytes) -> bytes:\n    ensure true\n", "f")
 	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -172,8 +155,8 @@ func TestAcquainted(t *testing.T) {
 	roots := write("roots.pem", "CERTIFICATE", ca.Certificate[0])
 	chain, key := write("chain.pem", "CERTIFICATE", forServers.Certificate[0]), keyFile("key.pem", forServers)
 
-	start := func(t *testing.T, asks string) string {
-		cmd := exec.Command(server, asks, chain, key, roots)
+	start := func(t *testing.T, asks int) string {
+		cmd := tlsServer(t, "welcoming", asks, chain, key, roots)
 		out, err := cmd.StdoutPipe()
 		if err != nil {
 			t.Fatal(err)
@@ -206,7 +189,7 @@ func TestAcquainted(t *testing.T) {
 	for asks, name := range []string{"Anyone", "Welcome", "Named"} {
 		for kind, guest := range guests {
 			t.Run(name+" "+kind, func(t *testing.T) {
-				address := start(t, fmt.Sprint(asks))
+				address := start(t, asks)
 				config := &tls.Config{RootCAs: pool, ServerName: "localhost", NextProtos: []string{"one"}, Certificates: []tls.Certificate{guest}, ClientSessionCache: tls.NewLRUClientSessionCache(9)}
 				want := guest.Certificate[0]
 				if asks == 0 {
@@ -223,7 +206,7 @@ func TestAcquainted(t *testing.T) {
 			})
 		}
 		t.Run(name+" others", func(t *testing.T) {
-			address := start(t, fmt.Sprint(asks))
+			address := start(t, asks)
 			config := &tls.Config{RootCAs: pool, ServerName: "localhost"}
 			_, from, err := visit(address, config)
 			if (err == nil) != (asks < 2) || len(from) > 0 {
