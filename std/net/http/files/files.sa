@@ -491,12 +491,34 @@ fn copied(f: fs.File, span: Span, mut talk: stream.Talk) -> Result[Void, errors.
         decreases span.to - at
         most = piece if span.to - at > piece else span.to - at
         buffer.clear()
-        n = try f.readAt(mut buffer, most, at)
+        proof:
+            before = effects
+        came = f.readAt(mut buffer, most, at)
+        proof:
+            read = effects
+            readsJoined(f.id, before, effects[len(before):])
+            assert effects == before + effects[len(before):]
+            assert onlyReads(f.id, effects[len(before):])
+            assert onlyReads(f.id, effects)
+        n = try came
         if n == 0:
             return Err(errors.Truncated)
-        try talk.write(buffer)
+        written = talk.write(buffer)
+        proof:
+            readsJoined(f.id, read, effects[len(read):])
+            assert effects == read + effects[len(read):]
+            assert effects[len(read):].areNoFiles()
+            assert onlyReads(f.id, effects[len(read):])
+            assert onlyReads(f.id, effects)
+        try written
         at += n
     return Ok
+
+lemma readsJoined(file: int, a: List[effects.Effect], b: List[effects.Effect]):
+    ensure onlyReads(file, a + b) == (onlyReads(file, a) and onlyReads(file, b))
+    whole = a + b
+    assert all(whole[i] == a[i] for i in range(len(a)))
+    assert all(whole[len(a) + i] == b[i] for i in range(len(b)))
 
 pub impl Tree:
     pub from: tree.Files

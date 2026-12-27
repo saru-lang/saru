@@ -95,7 +95,7 @@ func TestProgramsReachTheSystem(t *testing.T) {
 		{"write and read", "", "read a|write a one two|read a|write a 3|read a|write a |read a", "failed not found|fine|got one two|fine|got 3|fine|got ", 0},
 		{"write leaves nothing else", "", "write a x|list .", "fine|names a ", 0},
 		{"write to no directory", "", "write no/a x", "failed not found", 0},
-		{"write to a directory", "", "directory d|write d x|write d/ x|list .", "fine|failed it is a directory|failed it is a directory|names d/ ", 0},
+		{"write to a directory", "", "directory d|write d x|write d/ x|list .", "fine|failed it is a directory|failed it is a directory|names d ", 0},
 		{"append", "", "append a one|append a two|read a", "fine|fine|got onetwo", 0},
 		{"parts", "", "write a 0123456789|part a 2 3|part a 8 5|part a 20 5|part a 0 0|part b 0 1", "fine|got 234|got 89|got |got |failed not found", 0},
 		{"rename", "", "write a x|write b y|rename a b|read b|read a|rename a b", "fine|fine|fine|got x|failed not found|failed not found", 0},

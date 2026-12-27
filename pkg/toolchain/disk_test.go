@@ -64,7 +64,7 @@ func TestDiskIsThatOfTheSystem(t *testing.T) {
 // "x" go. The model is not to expect more of a disk than this.
 func TestDiskMayLoseWhatWasNotSynced(t *testing.T) {
 	t.Parallel()
-	const write, dir, sync = `disk.Opened(%q, disk.Anew, 3), disk.Put(3, "x")`, `disk.Opened(%q, disk.Reading, 4)`, `disk.Synced(%d)`
+	const write, dir, sync = `disk.Opened(%q, disk.Anew(0o666), 3), disk.Put(3, "x")`, `disk.Opened(%q, disk.Reading, 4)`, `disk.Synced(%d)`
 	file := func(name string) string { return fmt.Sprintf(write, name) + ", " + fmt.Sprintf(sync, 3) }
 	synced := func(name string) string { return fmt.Sprintf(dir, name) + ", " + fmt.Sprintf(sync, 4) }
 	made := `disk.MadeDirectory("d", 0o777), `
@@ -163,8 +163,8 @@ func (w *world) opens(number int) {
 			old.Close()
 		}
 		w.open[number], w.how[number] = f, how
-		if how == "Fresh" {
-			how = "Fresh(0o600)"
+		if how == "Fresh" || how == "Anew" {
+			how += "(0o600)"
 		}
 		w.did("Opened(%q, disk.%s, %d)", name, how, number)
 	}
