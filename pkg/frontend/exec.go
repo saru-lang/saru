@@ -617,7 +617,7 @@ func (c *checker) test(e *core.Expr) {
 }
 
 // builtins are the methods that values have by themselves.
-var builtins = map[string]bool{"push": true, "pop": true, "append": true, "clear": true, "cut": true, "reserve": true, "clone": true, "replace": true, "swap": true}
+var builtins = map[string]bool{"push": true, "pop": true, "append": true, "clear": true, "truncate": true, "reserve": true, "clone": true, "replace": true, "swap": true}
 
 // everyValue has the methods that values of all types have, and how many
 // arguments these take, the value itself among them.
@@ -632,7 +632,7 @@ func (c *checker) unknown(t *core.Type) bool {
 }
 
 // former has methods that values had once.
-var former = map[string]string{"own": "; clone gives a value of its own", "twin": "; clone gives the same end for another owner"}
+var former = map[string]string{"cut": "; truncate leaves the first elements of a list", "own": "; clone gives a value of its own", "twin": "; clone gives the same end for another owner"}
 
 // execMethod turns a method call in code that runs into a call or a builtin.
 func (c *checker) execMethod(e *core.Expr) {
@@ -686,7 +686,7 @@ func (c *checker) execMethod(e *core.Expr) {
 		c.callOn(e, r, f)
 		return
 	}
-	if of, args := c.ownerOf(t, e.Name, true); t.Kind == core.Named || c.fns[of+"."+e.Name] != nil {
+	if of, args := c.ownerOf(t, e.Name, true); t.Kind == core.Named || c.awayFromHome(of+"."+e.Name) {
 		var f *core.Fn
 		if t.Kind != core.Named {
 			if d := c.fns[of+"."+e.Name]; !d.Proof {
@@ -917,7 +917,7 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 	args := 1
 	e.Type = nothing
 	switch e.Name {
-	case "push", "append", "cut", "reserve", "replace":
+	case "push", "append", "truncate", "reserve", "replace":
 		args = 2
 	case "swap":
 		args = 3
@@ -937,7 +937,7 @@ func (c *checker) builtin(e *core.Expr, top bool) {
 		} else {
 			e.Args[1] = c.lend(a, &core.Type{Kind: core.Slice, Elem: t.Elem})
 		}
-	case "cut", "reserve":
+	case "truncate", "reserve":
 		e.Args[1] = c.value(e.Args[1], word64)
 	case "swap":
 		e.Args[1], e.Args[2] = c.value(e.Args[1], word64), c.value(e.Args[2], word64)

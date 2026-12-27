@@ -108,7 +108,7 @@ func (c *checker) absolute(name string) string {
 		return name
 	}
 	if of, rest, ok := strings.Cut(name, "."); ok {
-		if m, _ := c.atHomeOf(of, rest); m != nil {
+		if m := c.homeWith(of, rest); m != nil {
 			c.shown(m, rest)
 			return m.full(rest)
 		}
@@ -123,14 +123,21 @@ func (c *checker) absolute(name string) string {
 	return c.at.mod.full(name)
 }
 
+// called gives a module as a message names it.
+func (m *module) called() string {
+	if HomeAt(m.path) != "" {
+		return usePath(m.path)
+	}
+	return m.prefix
+}
+
 // shown refuses a name of another module that is not among its promises.
 func (c *checker) shown(m *module, name string) {
 	if name = strings.Replace(name, stored, "", 1); m != c.at.mod && !m.open[name] {
-
 		if _, known := m.open[name]; known {
-			core.Fail(c.here, "private", "only the module %s can use %s; it has no pub", m.prefix, name)
+			core.Fail(c.here, "private", "only the module %s can use %s; it has no pub", m.called(), name)
 		}
-		core.Fail(c.here, "private", "%s of the module %s does not declare %s, so other modules cannot use it%s", specFile, m.prefix, name, m.now(name))
+		core.Fail(c.here, "private", "%s of the module %s does not declare %s, so other modules cannot use it%s", specFile, m.called(), name, m.now(name))
 	}
 }
 
@@ -138,7 +145,7 @@ func (c *checker) shown(m *module, name string) {
 // promises and proofs.
 func (c *checker) callable(m *module, name string) {
 	if name = strings.Replace(name, stored, "", 1); m != c.at.mod && !m.runs[name] {
-		core.Fail(c.here, "private", "%s of the module %s is for promises and proofs; code can call it once that module says pub impl %s", name, m.prefix, name)
+		core.Fail(c.here, "private", "%s of the module %s is for promises and proofs; code can call it once that module says pub impl %s", name, m.called(), name)
 	}
 }
 

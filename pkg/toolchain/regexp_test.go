@@ -16,7 +16,6 @@ import (
 const patterns = `use std::encoding::hex
 use std::regexp
 use std::strconv
-use std::strings
 
 fn put(mut out: bytes, m: regexp.Match):
     for i in range(len(m.groups)):
@@ -33,9 +32,9 @@ fn put(mut out: bytes, m: regexp.Match):
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    lines = strings.split(s, '\n')
+    lines = s.split('\n')
     for i in range(len(lines)):
-        words = strings.split(lines[i], ' ')
+        words = lines[i].split(' ')
         if len(words) != 3:
             break
         a = hex.decode(words[0])
@@ -181,12 +180,11 @@ func TestExpressionsAreThoseOfGo(t *testing.T) {
 }
 
 const names = `use std::strconv
-use std::strings
 use std::unicode
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    names = strings.split(s, '\n')
+    names = s.split('\n')
     for i in range(len(names)):
         spans = unicode.spansOf(names[i])
         for k in range(len(spans)):

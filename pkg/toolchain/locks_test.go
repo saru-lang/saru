@@ -10,7 +10,6 @@ import (
 const locks = `use std::errors
 use std::os
 use std::os::exec
-use std::strings
 use std::time
 
 fn code(r: Result[int, errors.Problem]) -> int:
@@ -138,7 +137,7 @@ fn failed(out: exec.Output) -> bool:
             return true
 
 fn says(out: exec.Output, text: bytes) -> bool:
-    return strings.contains(out.data, text) or strings.contains(out.errorOutput, text)
+    return out.data.contains(text) or out.errorOutput.contains(text)
 
 fn writerBlocks() -> Result[int, errors.Problem]:
     f = try os.openToEdit("db")
@@ -172,7 +171,7 @@ fn sqliteBlocks() -> Result[int, errors.Problem]:
     try p.input.value.write("BEGIN EXCLUSIVE;\nSELECT 1;\n")
     mut answer: bytes = []
     n = try p.output.value.read(mut answer, 100)
-    if n <= 0 or not strings.contains(answer, "1"):
+    if n <= 0 or not answer.contains("1"):
         return Ok(2)
     f = try os.openToEdit("db")
     if not timedOut(f.lock(0x40000002, 510, os.Shared, time.zero)):

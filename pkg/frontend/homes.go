@@ -66,6 +66,16 @@ func (c *checker) atHomeOf(word, name string) (*module, *offer) {
 	return nil, nil
 }
 
+// homeWith finds the module of a home that declares a name of any kind.
+func (c *checker) homeWith(word, name string) *module {
+	for _, m := range c.home(word) {
+		if _, ok := m.open[name]; ok {
+			return m
+		}
+	}
+	return nil
+}
+
 // sparing says that only what the program uses of a module is looked at. A home is there
 // for one name, or for none if the name was a method of another type, and the library was
 // checked and proved as a whole before.
@@ -105,10 +115,10 @@ func declaredIn(line string) string {
 	for len(words) > 1 && (words[0] == "pub" || words[0] == opaque) {
 		words = words[1:]
 	}
-	if len(words) < 2 || line[0] == ' ' || words[0] != "fn" && words[0] != "law" {
+	if len(words) < 2 || line[0] == ' ' || !slices.Contains([]string{"fn", "law", "type", "const"}, words[0]) {
 		return ""
 	}
-	return words[1][:strings.IndexAny(words[1]+"(", "[(")]
+	return words[1][:strings.IndexAny(words[1]+"(", "[(:=")]
 }
 
 // offer is a function or a law of a home.
@@ -202,7 +212,7 @@ func (c *checker) atHome(e *core.Expr, t *core.Type, code bool) string {
 func (c *checker) ofHome(e *core.Expr, word string) (string, bool) {
 	_, o := c.atHomeOf(word, e.Name)
 	if o == nil {
-		return "", false
+		return word + "." + e.Name, c.homeWith(word, e.Name) != nil
 	}
 	if o.method(word) {
 		core.Fail(e.Pos, "syntax", "%s is a method: write x.%s(...) for %s.%s(x, ...)", e.Name, e.Name, word, e.Name)
@@ -271,7 +281,8 @@ func (c *checker) offeredAtHome(t *core.Type, name string) bool {
 // noText says that a string has no method because it is no list. Its bytes have one, and
 // whoever wants that one says so: to turn round the bytes of a text gives no text.
 func (c *checker) noText(e *core.Expr, t *core.Type) {
-	if isString(t) && c.offeredAtHome(text, e.Name) {
+	open := slices.ContainsFunc(append(c.home(bytesWord), c.home(listWord)...), func(m *module) bool { return m.open[e.Name] })
+	if open && isString(t) && c.offeredAtHome(text, e.Name) {
 		core.Fail(e.Pos, "unknown-name", "a string has no method %s; its bytes have, as in s.bytes.%s(...)", e.Name, e.Name)
 	}
 }
@@ -335,6 +346,14 @@ func (c *checker) isAnyList(o *offer) bool {
 func (c *checker) lentBy(name string, m *module) bool {
 	f, d := c.fns[name], c.defs[name]
 	return f != nil && f.mod != m || d != nil && d.mod != m
+}
+
+// awayFromHome says that a type of the language has a method from somewhere else than its home.
+// b.replace(part, new) of the home of bytes and b.replace(new), which every value has,
+// are told apart by it.
+func (c *checker) awayFromHome(name string) bool {
+	f := c.fns[name]
+	return f != nil && (f.mod == nil || HomeAt(f.mod.path) == "")
 }
 
 // reaches says that bytes can be what a method of lists is called on.

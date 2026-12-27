@@ -302,8 +302,8 @@ pub impl Pair:
 	if r, err = Doc(dir, ""); err != nil || len(r.Exports) != 1 || r.Exports[0].Name != "both" {
 		t.Errorf("the package itself: %v %v", r, err)
 	}
-	if r, err = Doc("std::strings", ""); err != nil || len(r.Exports) < 20 {
-		t.Errorf("std::strings: %v %v", r, err)
+	if r, err = Doc("std::unicode", ""); err != nil || len(r.Exports) < 5 {
+		t.Errorf("std::unicode: %v %v", r, err)
 	}
 	if r, err = Doc(dir, "nothing"); err != nil || len(r.Diagnostics) != 1 || r.Diagnostics[0].Code != "unknown-module" {
 		t.Errorf("no such module: %v %v", r, err)

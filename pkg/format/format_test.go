@@ -274,13 +274,13 @@ fn unused(x: int) -> int:
 
 type Pair(a: int, b: int)
 const limit = 3
-use std::strings
+use std::unicode
 use std::map
 `
 	expect(t, formatted(t, map[string]string{"spec.sa": src}, "spec.sa").Text, `# What this is.
 
 use std::map
-use std::strings
+use std::unicode
 
 const limit = 3
 
@@ -490,24 +490,24 @@ type T = A  # why A
 // [spec: formatting/writes-old-forms-anew]
 func TestOldFormsGetTheNewOnes(t *testing.T) {
 	t.Parallel()
-	f := formatted(t, map[string]string{"spec.sa": `use std.strings
+	f := formatted(t, map[string]string{"spec.sa": `use std.unicode
 use std.net.http
 use std.net
 use std.html.template as pages
 
 # How long a float is.
 fn long(x: float, s: Bytes) -> List[Bytes]:
-    return [f"{float.trunc(x)} Bytes", strings.trim(s)]
+    return [f"{float.trunc(x)} Bytes", unicode.lowered(s)]
 `}, "spec.sa")
 	expect(t, f.Text, `
 use std::html::template as pages
 use std::net
 use std::net::http
-use std::strings
+use std::unicode
 
 # How long a float is.
 fn long(x: f64, s: bytes) -> List[bytes]:
-    return [f"{f64.trunc(x)} Bytes", strings.trim(s)]
+    return [f"{f64.trunc(x)} Bytes", unicode.lowered(s)]
 `)
 	if !f.Changed() || f.Lines != 6 || f.First != 1 || len(f.Moved) != 3 || f.Moved[0].What != "use std::net" {
 		t.Errorf("got %v, %d lines, the first is %d, and moved %+v", f.Changed(), f.Lines, f.First, f.Moved)

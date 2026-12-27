@@ -427,6 +427,11 @@ func (p *parser) typ() *core.Type {
 		return float
 	case t.text == "int":
 		return word64
+	case homes[t.text] != nil && p.is("."): // a type that the home of this one has
+		p.next()
+		n := p.name()
+		p.mayAsk(n)
+		return named(t.text + "." + n.text)
 	case t.text == "bytes":
 		return ownBytes
 	case t.text == "List":
@@ -675,7 +680,7 @@ func (p *parser) use() {
 		p.out.tight(p.at)
 		p.out.tight(p.at + 1)
 		dotted = p.next().text == "." || dotted
-		if t.text+"/"+p.peek().text == stringPath { // whose name is that of the type
+		if next := p.peek().text; t.text+"/"+next == stringPath || HomeAt(t.text+"/"+next) == next { // whose name is that of the type
 			short = p.next().text
 		} else {
 			short = p.name().text
@@ -689,6 +694,8 @@ func (p *parser) use() {
 		as = " as " + short
 	} else if t.text == stringPath {
 		core.Fail(t.pos, "syntax", "string is a type, so its module needs another name here: use std::string as texts")
+	} else if word := HomeAt(t.text); word != "" {
+		core.Fail(t.pos, "syntax", "what %s has belongs to %s and needs no use line", usePath(t.text), word)
 	}
 	if now := moved[t.text]; now != "" {
 		core.Fail(t.pos, "syntax", "the module %s is %s now; saru fmt changes it by itself", usePath(t.text), usePath(now))

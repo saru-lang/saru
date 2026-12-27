@@ -1565,7 +1565,7 @@ func (l *lowering) apply(e *core.Expr, given []*Value) []*Value {
 		v[1] = n
 	case "reserve":
 		v = l.room(v, l.op(Add, v[1], given[0]), t)
-	case "cut":
+	case "truncate":
 		l.set(p, []*Value{v[0], given[0], v[2]})
 		l.dropAll(t, []*Value{l.element(v[0], given[0], t), l.op(Sub, v[1], given[0])}, how{})
 		return nil

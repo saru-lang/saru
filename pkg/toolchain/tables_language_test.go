@@ -236,7 +236,7 @@ func TestTablesRefused(t *testing.T) {
 		"type Set(a: int)\n":        "Set belongs to the language",
 		"type A = Map | B\n":        "Map belongs to the language",
 		"use std::container::set\n": "the module std::container::set is std::set now",
-		"law l(m: Map[int, int]):\n    ensure m.first(1) == 1\n": "no methods in promises",
+		"law l(m: Map[int, int]):\n    ensure m.first(1) == 1\n": "has no method first in promises",
 	} {
 		r := check(t, map[string]string{"spec.sa": spec})
 		if r.OK || !strings.Contains(fmt.Sprint(r.Diagnostics), want) {

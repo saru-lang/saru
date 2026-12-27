@@ -263,7 +263,7 @@ func (g *gen) builtin(st *state, e *core.Expr) *kernel.Term {
 	case "clear":
 		g.write(st, p, kernel.Empty(p.term.Sort))
 		return nil
-	case "cut":
+	case "truncate":
 		fits := kernel.And(kernel.Le(kernel.Num(0), v), kernel.Le(v, kernel.Len(p.term)))
 		g.prove(st, e.Pos, "so many elements are there", fits)
 		st.assume(fits)

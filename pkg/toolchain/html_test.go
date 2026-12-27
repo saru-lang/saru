@@ -16,11 +16,10 @@ import (
 
 const markup = `use std::encoding::hex
 use std::html
-use std::strings
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    lines = strings.split(s, '\n')
+    lines = s.split('\n')
     for i in range(len(lines)):
         a = hex.decode(lines[i])
         if a is None:

@@ -57,7 +57,7 @@ impl doors(n: int) -> int:
     for i in range(3):
         row.push(Door.new('0' + i))
     last = row.pop()
-    row.cut(1)
+    row.truncate(1)
     say("/")
     row.clear()
     say(" ")

@@ -11,10 +11,10 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `cmp` | Which of two values comes first |
 | `ops` | What `+`, `-`, `*`, `/`, `//` and `%` mean for a type of one's own, which Go has no counterpart for |
 | `List`, in `builtin/list` | What a list of any type can do, as `xs.sort()`: finding, changing and sorting. It needs no `use` line, and `saru doc List` shows it. The other types of the language follow, as the last part of [`renamed.txt`](renamed.txt) says; Go has `slices` for it |
+| `bytes`, in `builtin/bytes` | What only `bytes` can do, as `b.find(", ")`: finding, splitting and changing parts, without a `use` line. `saru doc bytes` shows it; Go has `strings` and `bytes` for it |
 | `map` | What `Map`, which is part of the language, does, with what `maps` does, and its laws |
 | `set` | The same for `Set`, whose values are there once each |
 | `string` | The types `string` and `char`, which need no `use` line |
-| `strings` | Finding, splitting and changing `bytes`, and questions about texts; Go's `strings` and `bytes` |
 | `strconv` | Numbers in text |
 | `unicode` | What kind a character is, its script and letter case, for all of Unicode |
 | `math` | Functions on floats |
@@ -145,11 +145,11 @@ These rules hold for what programs, promises and proofs can use of the library, 
 | Act | Word |
 | --- | --- |
 | How many there are; how often something comes; bytes of a file, a key or a hash | `len`; `count`; `size` |
-| By a key; at a place; the place of something | `get`; `at`; `find` |
-| Whether it is in there | `has` |
+| By a key; at a place; the place of an element; the place of a part or of what an expression describes | `get`; `at`; `index`; `find` |
+| Whether a key is in there; a part of a text; a part at its start or end | `has`; `contains`; `startsWith`, `endsWith` |
 | Into a set; under a key; at the end of a list | `add`; `put`; `push` |
 | Take out one; the last one; all | `remove`; `pop`; `clear` |
-| Split a text at a place | `cut` |
+| Split a text at a place; leave the first elements of a list | `cut`; `truncate` |
 | Turn one type into another | `toX` and `fromX` |
 | A value as text; in a form that is given | `text()`; `format(form)` |
 | A text that people can write to a value; a code such as base64 or PNG, and back | `parse`; `decode`, `encode` |
@@ -167,8 +167,9 @@ All modules follow these rules.
 
 - What a promise means as text is a `string`, and one character a `char`: numbers that are written out, words with their letters changed, names that the library gives.
 - What nothing promises to be text is `bytes`: names of files, and what the system or a connection gives or gets, such as the parts of a mail. A parser takes `bytes` too, because it refuses what does not fit anyway, and a `string` can be given there. It gives a `string` only where its format makes sure of that, so `strconv.unquote` gives `bytes`, and `csv.parse` strings, because a table that is no UTF-8 is an error there. The values and the names of columns that a database gives are `bytes`, and a field of a row that is a `string` refuses others. The parts of a `url.Url` are strings, because an address with other signs than those of ASCII is refused, and `url.decode` gives `bytes`, because `%FF` stands for a byte that is no text. The name of a header is a string, because a head with another name is refused, and its value is `bytes`. So are the method and the path of a request and the name of a cookie, while a body and the value of a cookie are `bytes`.
-- An operation that makes a string of a string is a method of `string`, as `s.trim()`, and that is where people look for it. A function on `bytes` stands beside it, as `strings.trimSpace(b)`, only where there is such work on `bytes`. It often gives a view, and the method is made from it.
-- A question, such as `strings.contains` or the `find` of a regular expression, takes `bytes` and exists once. It takes a `string` if it means nothing for other bytes, as `unicode.isSameFolded`.
+- An operation that makes a string of a string is a method of `string`, as `s.trim()`, and that is where people look for it. `bytes` have one of the same name where there is such work on them, as `b.trim()`. It often gives a view, and that of `string` is made from it.
+- A question about a text is a method of `string`, as `s.contains("a")`, and one of `bytes` under the same name with the same answer. What gives a place, as `find`, is there for `bytes` alone, because a string has no places. A question of a module, such as the `find` of a regular expression, takes `bytes` and exists once. It takes a `string` if it means nothing for other bytes, as `unicode.isSameFolded`.
+- What has `Ascii` in its name changes or compares the letters of ASCII alone, and leaves all others as they are. Names of headers, hosts, schemes, kinds of content and the like are compared by it, because a protocol says so and a check for safety relies on it.
 - What a module tells a person is a `string`, which its method `text` gives, as that of an `errors.Problem`. Bytes from outside stand in it as `strconv.quote(b)` writes them, which is text for any bytes. The same holds for what a program writes with `log.print`.
 - Ideas that only promises and proofs compute with stay `bytes`, as `strconv.digits`, because bytes have positions. `string.ofValid` makes the result a string, and the laws of `std::string` show that it is one. Where code goes through the bytes of a text and writes others for some of them, as `html.escape` does, `swappedIsText` shows it step by step.
 
@@ -180,11 +181,10 @@ These packages have no module of their own, because something else does their wo
 
 | Go's packages | In Saru |
 | --- | --- |
-| `bytes` | `strings` |
 | `maps` | `map` |
 | `sort`, `slices` | the methods of `List` |
 | `iter` | anything with a method `receive` that gives an `Option`, which `for` goes through |
-| Functions that say in one word what an expression says | that expression: `Compare` is `==` and `cmp.Ordered`, `ContainsAny` is `indexAny(…) is Some`, `ContainsFunc` is `any(…)` |
+| Functions that say in one word what an expression says | that expression: `Compare` is `==` and `cmp.Ordered`, `ContainsAny` is `findAny(…) is Some`, `ContainsFunc` is `any(…)` |
 | `container/ring` | a list and `%` |
 | `io/ioutil`, `encoding/json/v2`, `math/rand/v2` | `io` and `os`, `encoding/json`, `math/rand`: Go keeps two versions of each |
 | `crypto`, `crypto/elliptic`, `crypto/x509/pkix` | the modules below them |

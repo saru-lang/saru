@@ -253,10 +253,9 @@ impl fine() -> bool:
 // Part of a constant text is used where it stands.
 func TestPartsOfConstants(t *testing.T) {
 	t.Parallel()
-	exe := program(t, `use std::strings
-
+	exe := program(t, `
 impl part(i: int) -> bytes:
-    if greeting[i] == ' ' and strings.hasPrefix(greeting[i:], " w"):
+    if greeting[i] == ' ' and greeting[i:].startsWith(" w"):
         return greeting[:i].clone()
     return greeting[i:i + 1].clone()
 `, `const greeting = "hello world"

@@ -1,7 +1,6 @@
 use std::encoding::hex
 use std::mime
 use std::net::header
-use std::strings
 
 pub impl isBoundary(s: bytes) -> bool:
     return 0 < len(s) and len(s) <= 70 and mime.isWord(s)
@@ -41,7 +40,7 @@ pub impl boundaryOf(kind: bytes) -> Option[bytes]:
         case None:
             return None
         case Some(m):
-            if not strings.hasPrefix(m.kind, "multipart/"):
+            if not m.kind.startsWith("multipart/"):
                 return None
             match value(m.parameters, "boundary"):
                 case None:
@@ -82,7 +81,7 @@ impl formValue(p: Part, name: bytes) -> Option[bytes]:
             == header.get(p.headers[i:], "Content-Disposition")
         decreases len(p.headers) - i
         assert p.headers[i:] == [p.headers[i]] + p.headers[i + 1:]
-        if strings.equalFold(p.headers[i].name, "Content-Disposition"):
+        if p.headers[i].name.isSameIgnoringAsciiCase("Content-Disposition"):
             assert header.get(p.headers[i:], "Content-Disposition") == Some(p.headers[i].value)
             match mime.parse(p.headers[i].value):
                 case None:
@@ -330,7 +329,7 @@ lemma noEdgeInData(s: bytes, boundary: bytes, d: int, data: bytes, j: int):
     require isBoundary(boundary)
     require 0 <= d <= j < d + len(data) and d + len(data) + 2 <= len(s)
     require s[d:d + len(data)] == data and s[d + len(data)] == '\r'
-    require not strings.contains("\r\n" + data, "\r\n--" + boundary)
+    require not ("\r\n" + data).contains("\r\n--" + boundary)
     ensure s[j:j + 2] != "\r\n" or edge(s, boundary, j + 2) is None
     if s[j:j + 2] == "\r\n" and edge(s, boundary, j + 2) is Some:
         pat = "\r\n--" + boundary
@@ -351,8 +350,8 @@ lemma noEdgeInData(s: bytes, boundary: bytes, d: int, data: bytes, j: int):
             assert t[i:i + n] == pat:
                 assert t[i:i + n] == data[j - d:j - d + n]
                 assert data[j - d:j - d + n] == s[j:j + n]
-            assert strings.isAt(t, pat, i)
-            assert strings.contains(t, pat)
+            assert t.hasAt(pat, i)
+            assert t.contains(pat)
 
 # find comes to the first place where an edge is.
 lemma findFirst(s: bytes, boundary: bytes, i: int, e: int):
@@ -400,7 +399,7 @@ lemma lineEdge(s: bytes, boundary: bytes, at: int):
 
 lemma partsRead(s: bytes, boundary: bytes, ps: List[Part], at: int):
     require isBoundary(boundary)
-    require all(header.areValid(p.headers) and not strings.contains("\r\n" + p.data, "\r\n--" + boundary) for p in ps)
+    require all(header.areValid(p.headers) and not ("\r\n" + p.data).contains("\r\n--" + boundary) for p in ps)
     require 0 <= at <= len(s) and s[at:] == body(ps, boundary)
     ensure edge(s, boundary, at) is Some
     ensure parts(s, boundary, edge(s, boundary, at).value) == Ok(ps)
@@ -445,7 +444,7 @@ lemma slashes(called: bytes, p: Part):
     ensure all(c != '/' and c != '\\' for c in called) == (p.fileName() == Some(called))
     these: view bytes = "/\\"
     assert len(these) == 2 and these[0] == '/' and these[1] == '\\'
-    cut = strings.lastIndexAny(called, these)
+    cut = called.findLastAny(these)
     if cut is Some:
         k = cut.value
         assert called[k] == '/' or called[k] == '\\'
@@ -483,9 +482,9 @@ lemma oneHeader(p: Part, form: mime.Media, name: bytes):
     ensure formValue(p, name) == value(form.parameters, name)
     mime.comesBack(form)
     wanted: view bytes = "Content-Disposition"
-    assert strings.equalFold(p.headers[0].name, wanted)
+    assert p.headers[0].name.bytes.isSameIgnoringAsciiCase(wanted)
     assert len("Content-Type") != len(wanted)
-    assert len(p.headers) == 1 or not strings.equalFold(p.headers[1].name, wanted)
+    assert len(p.headers) == 1 or not p.headers[1].name.bytes.isSameIgnoringAsciiCase(wanted)
     assert header.getAll(p.headers, wanted) == [form.toBytes()]
     assert header.get(p.headers, wanted) == Some(form.toBytes())
     assert mime.parse(form.toBytes()) == Some(form)
@@ -499,7 +498,7 @@ impl Part:
             case None:
                 return None
             case Some(called):
-                cut = strings.lastIndexAny(called, "/\\")
+                cut = called.findLastAny("/\\")
                 if cut is Some:
                     return Some(called[cut.value + 1:].clone())
                 return Some(called)

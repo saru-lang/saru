@@ -82,8 +82,8 @@ func TestOneNameIsOneMethod(t *testing.T) {
 			"clone cannot be a method of List",
 		},
 		"a name that every value has, with other parameters": {
-			map[string]string{list: "pub fn replace[T](xs: List[T], from: int, x: T) -> List[T]:\n    return xs[:from] + [x]\n"},
-			"fn f(xs: List[int]) -> List[int]:\n    return xs.replace(1, 2)\n", "",
+			map[string]string{list: "pub fn clone[T](xs: List[T], from: int, x: T) -> List[T]:\n    return xs[:from] + [x]\n"},
+			"fn f(xs: List[int]) -> List[int]:\n    return xs.clone(1, 2)\n", "",
 		},
 		"what an interface of the library asks of bytes": {
 			map[string]string{list: "pub fn before[T](xs: List[T], b: List[T]) -> bool:\n    return len(xs) > len(b)\n"},
@@ -119,8 +119,19 @@ func TestMethodsOfTypesOfTheLanguage(t *testing.T) {
 		"a method on the type":               {"fn f(xs: List[int]) -> List[int]:\n    return List.sort(xs)\n", "", "sort is a method: write x.sort(...) for List.sort(x, ...)"},
 		"a law on a value":                   {"law f(xs: List[int]):\n    ensure len(xs.sort()) == len(xs)\n", "proof f(xs: List[int]):\n    xs.sortLen()\n", "sortLen is a law of List and no method: write List.sortLen(...)"},
 		"a law of the type":                  {"law f(xs: List[int]):\n    ensure len(xs.sort()) == len(xs)\n", "proof f(xs: List[int]):\n    List.sortLen(xs)\n", ""},
-		"a helper of the home":               {"fn f(xs: List[int]) -> Option[int]:\n    return xs.indexFrom(1, 0)\n", "", "only the module List can use indexFrom"},
-		"an idea in code":                    {"fn f(xs: List[int]) -> int:\n    ensure result >= 0 or true\n", "impl f(xs: List[int]) -> int:\n    return xs.count(1)\n", "count of the module List is for promises and proofs"},
+		"a helper of the home":               {"fn f(xs: List[int]) -> Option[int]:\n    return xs.indexFrom(1, 0)\n", "", "only the module std::builtin::list can use indexFrom"},
+		"a type and a constant of the home":  {"fn f(b: bytes) -> Option[bytes.Cut]:\n    return b.cut(\",\")\n", "impl f(b: bytes) -> Option[bytes.Cut] from b:\n    return b.cut(\",\")\n", ""},
+		"a type that the home does not have": {"fn f(b: bytes) -> bytes.Part:\n    return b\n", "", "bytes.Part"},
+		"a method of bytes by its type":      {"fn f(b: bytes) -> bool:\n    return bytes.contains(b, \"a\")\n", "", "contains is a method: write x.contains(...) for bytes.contains(x, ...)"},
+		"a function of bytes on a value":     {"fn f(b: bytes) -> bool:\n    return b.isSpace()\n", "", "isSpace is a function of bytes and no method: write bytes.isSpace(...)"},
+		"what bytes alone have":              {"fn f(xs: List[int]) -> bool:\n    return xs.contains([1])\n", "", "List[int] has no method contains"},
+		"what a generic list does not have":  {"fn f[T](xs: List[T]) -> Option[int]:\n    return xs.find(xs)\n", "", "List[T] has no method find"},
+		"a place in a string":                {"fn f(s: string) -> Option[int]:\n    return s.find(\"a\")\n", "", "a string has no method find; its bytes have, as in s.bytes.find(...)"},
+		"letters of all kinds, for bytes":    {"fn f(b: bytes) -> bytes:\n    return b.toLower()\n", "", "toLower"},
+		"both kinds of replace":              {"fn f(b: bytes) -> bytes:\n    return b.replace(\"a\", \"b\")\n", "impl f(b: bytes) -> bytes:\n    mut c = b.replace(\"a\", \"b\")\n    d = c.replace(\"\")\n    assert d == b.replace(\"a\", \"b\")\n    return d\n", ""},
+		"a home in a use line":               {"use std::builtin::bytes\n\nfn f(b: bytes) -> bytes:\n    return b.trim()\n", "", "what std::builtin::bytes has belongs to bytes and needs no use line"},
+		"cut was truncate":                   {"fn f(xs: List[int]) -> int:\n    ensure true\n", "impl f(xs: List[int]) -> int:\n    mut ys = xs.clone()\n    ys.cut(1)\n    return 1\n", "truncate leaves the first elements of a list"},
+		"an idea in code":                    {"fn f(xs: List[int]) -> int:\n    ensure result >= 0 or true\n", "impl f(xs: List[int]) -> int:\n    return xs.count(1)\n", "count of the module std::builtin::list is for promises and proofs"},
 		"a list that code cannot change":     {"fn f(xs: List[int]) -> bool:\n    ensure true\n", "impl f(xs: List[int]) -> bool:\n    xs.sort()\n    return true\n", "xs is not declared mut"},
 		"a method of what a type stands for": {"type Bag = List[int]:\n    fn new() -> Bag:\n        ensure result == []\n\n    fn sort(self) -> int:\n        ensure result >= 7\n\nfn f(n: int) -> int:\n    ensure true\n", "impl Bag:\n    items: List[int]\n    represents self.items\n\n    impl new() -> Bag:\n        return Bag([])\n\n    impl sort(self) -> int:\n        return 7\n\nimpl f(n: int) -> int:\n    b = Bag.new()\n    assert len(b.sort()) == 0\n    return b.sort()\n", "whose sort is another one than that of Bag"},
 		"the old name":                       {"use std::slices\n\nfn f(xs: List[int]) -> List[int]:\n    return slices.sort(xs)\n", "", "slices.sort(x, ...) is x.sort(...) now, which needs no use line"},
@@ -179,5 +190,30 @@ func TestMethodsOfAHomeImplementNothing(t *testing.T) {
 		if d == nil || !strings.Contains(d.Message, "does not implement Always") {
 			t.Errorf("%s: got %v", args, d)
 		}
+	}
+}
+
+// A helper can stand in promises although some type has a method with the name of one of
+// a list that only code can call, if its parameters say that it is not that one.
+func TestReceiversOfHelpers(t *testing.T) {
+	t.Parallel()
+	const saw = "type Saw(n: int):\n    fn split(self, b: bytes) -> List[bytes]:\n        ensure len(result) >= 0\n\ntype Page(text: bytes, name: string)\n\nfn f(b: bytes) -> bool:\n    ensure result == result\n"
+	const code = "impl Saw:\n    impl split(self, b: bytes) -> List[bytes]:\n        return [b.clone()]\n\nimpl f(b: bytes) -> bool:\n    assert helper(b) == helper(b)\n    return true\n\n"
+	for name, c := range map[string][2]string{
+		"bytes":                     {"fn helper(b: bytes) -> List[bytes]:\n    return b[1:].split(',')\n", ""},
+		"a name for some of them":   {"fn helper(b: bytes) -> int:\n    c = b + \"a\"\n    return len(c.split(','))\n", ""},
+		"a method of a method":      {"fn helper(b: bytes) -> int:\n    return len(b.trim().split(','))\n", ""},
+		"a field":                   {"fn helper(b: bytes) -> int:\n    return parts(Page(b, \"\"))\n\nfn parts(p: Page) -> int:\n    return len(p.text.split(',')) + len(p.name.split(\",\"))\n", ""},
+		"the type that has it":      {"fn helper(b: bytes) -> int:\n    return len(Saw(1).split(b))\n", "helper"},
+		"a parameter of that type":  {"fn helper(b: bytes) -> int:\n    return cut(Saw(1), b)\n\nfn cut(s: Saw, b: bytes) -> int:\n    return len(s.split(b))\n", "helper"},
+		"a name that is used twice": {"fn helper(b: bytes) -> int:\n    return len([1 for b in [Saw(1)] if len(b.split(\"\")) > 0])\n", "helper"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, d := Load(&Package{Shown: true, Files: map[string]string{"spec.sa": saw, "a.sa": code + c[0]}}, std.Module)
+			if c[1] == "" && d != nil || c[1] != "" && (d == nil || !strings.Contains(d.Message, c[1])) {
+				t.Errorf("got %v, not %q", d, c[1])
+			}
+		})
 	}
 }

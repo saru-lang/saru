@@ -312,7 +312,7 @@ impl clear(mut xs: view List[int]):
     a.push(3)
     return v[0]`, "ended-view", ""},
 		{"cut beyond the end", `fn f(mut xs: List[int]):
-    xs.cut(len(xs) + 1)`, "unproved", "more elements than there are"},
+    xs.truncate(len(xs) + 1)`, "unproved", "more elements than there are"},
 		{"view of a local", `fn f() -> view List[int]:
     a = [1, 2]
     return a[0:1]`, "ended-view", ""},
@@ -1549,7 +1549,7 @@ func TestMutants(t *testing.T) {
 			t.Fatalf("MUTANTS_PART is %q: %v", s, err)
 		}
 	}
-	for i, dir := range append(examples(t), "../../std/strings", "../../std/strconv", "../../std/map", "../../std/net/url", "testdata/functions", "testdata/mixed", "testdata/coroutines") {
+	for i, dir := range append(examples(t), "../../std/builtin/bytes", "../../std/strconv", "../../std/map", "../../std/net/url", "testdata/functions", "testdata/mixed", "testdata/coroutines") {
 		if i%parts != part {
 			continue
 		}

@@ -15,8 +15,7 @@ import (
 // [spec: strings/characters-in-turn]
 func TestStrings(t *testing.T) {
 	t.Parallel()
-	const spec = `use std::strings
-
+	const spec = `
 type Person(name: string, initial: char, tags: List[string])
 type Named[T](name: string, of: T)
 
@@ -49,7 +48,7 @@ law joins(a: string, b: string):
 law ofBytes(b: bytes):
     ensure string.of(b) is None or string.of(b).value.bytes == b
 law bytesOfLiterals():
-    ensure width(greeting) == 6 and greeting == "h" + "éllo" and "a" + strings.trim(" ", " ") == "a"
+    ensure width(greeting) == 6 and greeting == "h" + "éllo" and "a" + " ".trim() == "a"
 `
 	const code = `proof joins(a: string, b: string):
     pass

@@ -131,7 +131,6 @@ const walker = `use std::errors
 use std::net::http
 use std::net::header
 use std::strconv
-use std::strings
 use std::time
 
 fn note(mut out: bytes, r: Result[http.Reply, errors.Problem]):
@@ -157,9 +156,9 @@ fn note(mut out: bytes, r: Result[http.Reply, errors.Problem]):
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
     mut c = http.newClient()
-    lines = strings.split(s, '\n')
+    lines = s.split('\n')
     for i in range(len(lines)):
-        words = strings.splitN(lines[i], " ", 3)
+        words = lines[i].splitAtMost(" ", 3)
         if len(words) == 3:
             method = string.of(words[0].clone())
             if method is Some and header.isName(method.value):

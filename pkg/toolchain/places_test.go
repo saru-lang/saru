@@ -15,7 +15,6 @@ use std::io
 use std::io::fs
 use std::os
 use std::strconv
-use std::strings
 use std::time
 
 fn told(mut out: bytes, why: errors.Problem):

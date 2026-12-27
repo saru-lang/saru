@@ -27,7 +27,6 @@ use std::net::mail
 use std::net::header
 use std::net::url
 use std::strconv
-use std::strings
 use std::time
 
 fn address(mut out: bytes, a: mail.Address):
@@ -134,11 +133,11 @@ fn one(mut out: bytes, kind: int, a: bytes, b: bytes):
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    records = strings.split(s, 0)
+    records = s.split(0)
     for i in range(len(records)):
         r = records[i]
         if len(r) > 0:
-            match strings.cut(r[1:], "\x01"):
+            match r[1:].cut("\x01"):
                 case Some(c):
                     one(mut out, r[0], c.before, c.after)
                 case None:
@@ -318,16 +317,15 @@ func TestLettersAreThoseOfGo(t *testing.T) {
 // one without a value it says which cookies go there.
 const jar = `use std::net::http::cookie
 use std::net::url
-use std::strings
 use std::time
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
     mut jar = cookie.newJar()
     now = time.fromUnix(1766577600, time.second)
-    lines = strings.split(s, '\n')
+    lines = s.split('\n')
     for i in range(len(lines)):
-        match strings.cut(lines[i], "\t"):
+        match lines[i].cut("\t"):
             case Some(c):
                 match url.parse(c.before):
                     case Some(u):

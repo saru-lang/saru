@@ -35,3 +35,10 @@ Feature: Strings and characters
     Given a program that writes times, columns, options, HTML and templates with letters outside of ASCII
     When it runs
     Then all of it is a string, and bytes that are not text stand in it in quotes
+
+  @strings/questions-about-a-text
+  Scenario: A text and its bytes answer the same questions alike
+    Given a program without a use line that asks strings and bytes with "s.contains(part)", "s.startsWith(part)" and "s.isSameIgnoringAsciiCase(name)"
+    When it is checked and runs
+    Then both give the same, and of the letters only those of ASCII count as alike
+    And a place in a text is only to be had of its bytes

@@ -28,7 +28,7 @@ fn sent(take w: Result[syslog.Writer, errors.Problem], text: string) -> bool:
 # The lines of s are an address for datagrams, one for a connection, and the path
 # of a socket.
 impl f(s: bytes) -> bytes:
-    lines = strings.split(s, '\n')
+    lines = s.split('\n')
     if len(lines) < 3:
         return "too little"
     if not sent(syslog.dial(lines[0], syslog.Daemon, "saru"), "one\nline"):
@@ -80,7 +80,7 @@ func TestSystemLog(t *testing.T) {
 			got <- lines.Text()
 		}
 	}()
-	exe := program(t, "use std::errors\nuse std::strings\n"+loggers, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f")
+	exe := program(t, "use std::errors\n"+loggers, "fn f(s: bytes) -> bytes:\n    ensure true\n", "f")
 	if out, err := output(t, exe, in); err != nil || strings.TrimSpace(out) != "fine" {
 		t.Fatalf("%q, %v", out, err)
 	}

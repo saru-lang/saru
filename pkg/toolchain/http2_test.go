@@ -104,7 +104,6 @@ const asker = `use std::crypto::x509
 use std::net
 use std::net::http
 use std::strconv
-use std::strings
 impl f(addresses: bytes, trusted: bytes, body: bytes) -> bytes:
     mut out: bytes = []
     mut client = http.newClient()
@@ -113,9 +112,9 @@ impl f(addresses: bytes, trusted: bytes, body: bytes) -> bytes:
     if not terms.isValid():
         return "unfit"
     client.setTls(terms)
-    lines = strings.split(addresses, '\n')
+    lines = addresses.split('\n')
     for i in range(len(lines)):
-        words = strings.split(lines[i], ' ')
+        words = lines[i].split(' ')
         if len(words) != 2:
             break
         mut sent = body.clone()

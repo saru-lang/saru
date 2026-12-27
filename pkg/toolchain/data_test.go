@@ -136,7 +136,6 @@ func TestChaCha8IsThatOfGo(t *testing.T) {
 
 const wideFloats = `use std::math::big
 use std::strconv
-use std::strings
 
 fn show(mut out: bytes, x: big.Float):
     ensure true
@@ -178,9 +177,9 @@ fn sums(mut out: bytes, a: view bytes, b: view bytes, bits: int):
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    lines = strings.split(s, '\n')
+    lines = s.split('\n')
     for i in range(len(lines)):
-        words = strings.split(lines[i], ' ')
+        words = lines[i].split(' ')
         if len(words) == 3 and strconv.isNumber(words[2]):
             bits = strconv.number(words[2])
             if 1 < bits < 5000:

@@ -18,13 +18,13 @@ var notYet = map[string]string{
 	"set":     "as cmp",
 	"strconv": "as cmp",
 	"string":  "as cmp",
-	"strings": "as cmp",
 	"unicode": "as cmp",
 }
 
 const (
 	operator = "an operator has the name of its method in std::ops and std::cmp"
 	signs    = "people look for the name that the standard gives, and v.verify(...) reads as the question that it answers"
+	starts   = "Python, Rust and JavaScript have this name, and everybody looks for it"
 	acts     = "it does something and says whether it did"
 	keys     = "a field for a key that is held, as in e.keys.shift"
 	bases    = "promises speak of what it gives, which they can only of a function while Int stands for an int"
@@ -33,6 +33,9 @@ const (
 
 // exceptions has the names that break a rule, and why each is better than one that does not.
 var exceptions = map[string]string{
+	"builtin::bytes.bytes.startsWith":        starts,
+	"builtin::bytes.bytes.endsWith":          starts,
+	"builtin::bytes.bytes.contains":          starts,
 	"container::tree.Tree.remove":            acts,
 	"database::sql::driver.Connection.reset": acts,
 	"crypto::ecdsa.Kind.verify":              signs,

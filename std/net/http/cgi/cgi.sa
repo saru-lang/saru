@@ -8,7 +8,6 @@ use std::os
 use std::os::exec
 use std::strconv
 use std::string as texts
-use std::strings
 use std::time
 
 pub impl Script:
@@ -57,7 +56,7 @@ pub impl Script:
         if len(path) < len(target):
             query = target[len(path) + 1:].clone()
         mut info: bytes = path.clone()
-        if strings.hasPrefix(path, self.root):
+        if path.startsWith(self.root):
             info = path[self.root.countBytes():].clone()
         mut out = self.variables.clone()
         out.append([
@@ -110,33 +109,33 @@ pub impl newScript(path: bytes, root: string) -> Script:
 pub impl get(variables: List[bytes], name: bytes) -> bytes:
     start = pair(name, "=")
     for i, variable in variables:
-        invariant [v[len(name) + 1:] for v in variables[:i] if strings.hasPrefix(v, name + "=")] == []
+        invariant [v[len(name) + 1:] for v in variables[:i] if v.startsWith(name + "=")] == []
         v: view bytes = variable
-        if strings.hasPrefix(v, start):
+        if v.startsWith(start):
             assert len(name) + 1 <= len(v)
             proof:
                 firstFound(variables, name, i, len(variables))
                 assert variables[:len(variables)] == variables
             return v[len(name) + 1:].clone()
         assert variables[:i + 1][:i] == variables[:i]
-        assert [w[len(name) + 1:] for w in variables[:i + 1] if strings.hasPrefix(w, name + "=")] == []
+        assert [w[len(name) + 1:] for w in variables[:i + 1] if w.startsWith(name + "=")] == []
     assert variables[:len(variables)] == variables
     return ""
 
 lemma firstFound(variables: List[bytes], name: bytes, i: int, n: int):
-    require 0 <= i < n <= len(variables) and strings.hasPrefix(variables[i], name + "=")
-    require [v[len(name) + 1:] for v in variables[:i] if strings.hasPrefix(v, name + "=")] == []
-    ensure len([v[len(name) + 1:] for v in variables[:n] if strings.hasPrefix(v, name + "=")]) > 0
-    ensure [v[len(name) + 1:] for v in variables[:n] if strings.hasPrefix(v, name + "=")][0] == variables[i][len(name) + 1:]
+    require 0 <= i < n <= len(variables) and variables[i].startsWith(name + "=")
+    require [v[len(name) + 1:] for v in variables[:i] if v.startsWith(name + "=")] == []
+    ensure len([v[len(name) + 1:] for v in variables[:n] if v.startsWith(name + "=")]) > 0
+    ensure [v[len(name) + 1:] for v in variables[:n] if v.startsWith(name + "=")][0] == variables[i][len(name) + 1:]
     decreases n
     pass
 
 impl headerOf(variable: bytes) -> Option[header.Header]:
-    at = try strings.index(variable, "=")
+    at = try variable.find("=")
     proof:
-        strings.indexAt(variable, "=")
+        bytes.findAt(variable, "=")
     head: view bytes = "HTTP_"
-    if not strings.hasPrefix(variable, head) or at < 5:
+    if not variable.startsWith(head) or at < 5:
         return None
     mut name: bytes = []
     for i in range(5, at):
@@ -233,13 +232,13 @@ pub impl decodeResponse(output: bytes) -> Option[http.Response]:
                     pass
             mut others: List[header.Header] = []
             for i, header in head.headers:
-                invariant others == [h for h in head.headers[:i] if http.isAllowedHeader(h) and not strings.equalFold(h.name, "status") and not strings.equalFold(h.name, "content-type")]
+                invariant others == [h for h in head.headers[:i] if http.isAllowedHeader(h) and not h.name.isSameIgnoringAsciiCase("status") and not h.name.isSameIgnoringAsciiCase("content-type")]
                 h: view header.Header = header
                 assert head.headers[:i + 1][:i] == head.headers[:i]
                 free = http.isAllowedHeader(h)
-                if free and not strings.equalFold(h.name, "status") and not strings.equalFold(h.name, "content-type"):
+                if free and not h.name.isSameIgnoringAsciiCase("status") and not h.name.isSameIgnoringAsciiCase("content-type"):
                     others.push(h.clone())
-                assert [g for g in head.headers[:i + 1] if http.isAllowedHeader(g) and not strings.equalFold(g.name, "status") and not strings.equalFold(g.name, "content-type")] == others
+                assert [g for g in head.headers[:i + 1] if http.isAllowedHeader(g) and not g.name.isSameIgnoringAsciiCase("status") and not g.name.isSameIgnoringAsciiCase("content-type")] == others
             assert head.headers[:len(head.headers)] == head.headers
             return Some(http.Response(status, what, others, output[head.next:].clone()))
         case Err(_):
@@ -269,7 +268,7 @@ pub impl serve[H: http.Handler](h: H) -> Result[Void, errors.Problem]:
             return Err(errors.Invalid)
 
 impl hostOf(host: bytes) -> bytes:
-    match strings.lastIndex(host, ":"):
+    match host.findLast(":"):
         case Some(at):
             if at >= 0 and at < len(host):
                 if strconv.isNumber(host[at + 1:]):
@@ -279,7 +278,7 @@ impl hostOf(host: bytes) -> bytes:
             return host.clone()
 
 impl portOf(host: bytes, secure: bool) -> bytes:
-    match strings.lastIndex(host, ":"):
+    match host.findLast(":"):
         case Some(at):
             if at >= 0 and at < len(host):
                 if strconv.isNumber(host[at + 1:]):
@@ -292,8 +291,8 @@ impl portOf(host: bytes, secure: bool) -> bytes:
 
 impl before(s: bytes, sign: bytes) -> bytes:
     proof:
-        strings.indexAt(s, sign)
-    match strings.index(s, sign):
+        bytes.findAt(s, sign)
+    match s.find(sign):
         case Some(at):
             return s[:at].clone()
         case None:
@@ -311,8 +310,8 @@ impl variableOf(hs: List[header.Header], i: int) -> Option[bytes]:
     if name == "PROXY" or name == "CONTENT_LENGTH" or name == "CONTENT_TYPE":
         return None
     for k in range(i):
-        invariant all(not strings.equalFold(hs[j].name, hs[i].name) for j in range(k))
-        if strings.equalFold(hs[k].name, given):
+        invariant all(not hs[j].name.isSameIgnoringAsciiCase(hs[i].name) for j in range(k))
+        if hs[k].name.bytes.isSameIgnoringAsciiCase(given):
             return None
     values = header.getAll(hs, given)
     between: view bytes = "; " if name == "COOKIE" else ", "
@@ -329,5 +328,5 @@ impl joined(values: List[bytes], between: bytes) -> bytes:
         part: view bytes = value
         parts.push(part)
     assert values[:len(values)] == values
-    return strings.join(parts, between)
+    return bytes.join(parts, between)
 

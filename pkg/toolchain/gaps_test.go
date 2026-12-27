@@ -15,11 +15,10 @@ import (
 )
 
 const lined = `use std::encoding::json
-use std::strings
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    for line in strings.split(s, '\n'):
+    for line in s.split('\n'):
         for indent in ["  ", "\t", ""]:
             match json.parse(line):
                 case Ok(v):
@@ -74,7 +73,6 @@ func TestLinesOfJSONAreThoseOfGo(t *testing.T) {
 }
 
 const changes = `use std::regexp
-use std::strings
 
 fn swapped(groups: List[string]) -> string:
     if len(groups) < 3:
@@ -87,7 +85,7 @@ impl f(s: bytes) -> bytes:
         case None:
             pass
         case Some(e):
-            for line in strings.split(s, '\n'):
+            for line in s.split('\n'):
                 text = string.of(line.clone())
                 if text is Some and text.value.countBytes() < 1000:
                     out.append(e.replaceBy(text.value, swapped))
@@ -115,12 +113,11 @@ func TestMatchesChangeAsInGo(t *testing.T) {
 }
 
 const finely = `use std::strconv
-use std::strings
 use std::time
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    for line in strings.split(s, '\n'):
+    for line in s.split('\n'):
         match strconv.parseInt(line, 10):
             case Ok(n):
                 d = n * time.nanosecond
