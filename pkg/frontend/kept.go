@@ -53,7 +53,7 @@ func (k *keptModule) read(m *module, files map[string]string) {
 
 // KeptAsRead says whether some module that is kept is not as it was read, which would
 // make one program depend on those that were loaded before. It reads all again, so it
-// is for tests.
+// is for tests and for cmd/provestd.
 func KeptAsRead() error {
 	var out error
 	everKept.Range(func(_, found any) bool {
