@@ -173,24 +173,25 @@ func (o *Obligation) runsAsWritten() string {
 
 // callIn finds the first call of a function in a body.
 func callIn(b []*core.Stmt, name string) (at core.Pos) {
-	var in func(e *core.Expr) bool
-	in = func(e *core.Expr) bool {
-		if e == nil {
-			return false
-		}
+	inBody(b, func(e *core.Expr) bool {
 		if e.Name == name && (e.Kind == core.Call || e.Kind == core.Start) {
 			at = e.Pos
 			return true
 		}
-		return slices.ContainsFunc(e.Args, in) || slices.ContainsFunc(e.Arms, func(a *core.Arm) bool { return in(a.Result) })
-	}
-	var walk func(b []*core.Stmt) bool
-	walk = func(b []*core.Stmt) bool {
-		return slices.ContainsFunc(b, func(s *core.Stmt) bool {
-			return in(s.Expr) || in(s.Place) || walk(s.Then) || walk(s.Else) ||
-				slices.ContainsFunc(s.Arms, func(a *core.Arm) bool { return walk(a.Body) })
-		})
-	}
-	walk(b)
+		return false
+	})
 	return at
+}
+
+// inBody shows is each expression of a body, down to its parts, until it says yes.
+func inBody(b []*core.Stmt, is func(*core.Expr) bool) bool {
+	return slices.ContainsFunc(b, func(s *core.Stmt) bool {
+		return inside(s.Expr, is) || inside(s.Place, is) || inBody(s.Then, is) || inBody(s.Else, is) ||
+			slices.ContainsFunc(s.Arms, func(a *core.Arm) bool { return inBody(a.Body, is) })
+	})
+}
+
+func inside(e *core.Expr, is func(*core.Expr) bool) bool {
+	return e != nil && (is(e) || slices.ContainsFunc(e.Args, func(a *core.Expr) bool { return inside(a, is) }) ||
+		slices.ContainsFunc(e.Arms, func(a *core.Arm) bool { return inside(a.Result, is) }))
 }

@@ -41,7 +41,7 @@ func (g *gen) order() map[core.Pos]int {
 			rests[f.Pos] = append(rests[f.Pos], g.carried...)
 		}
 	}
-	depth := g.depths()
+	depth, height := g.depths(), g.heights()
 	fns := slices.Clone(g.prog.Fns)
 	slices.SortStableFunc(fns, func(a, b *core.Fn) int {
 		if a.Proof != b.Proof {
@@ -51,7 +51,7 @@ func (g *gen) order() map[core.Pos]int {
 		if a, b := g.early[a.Pos], g.early[b.Pos]; a != b {
 			return map[bool]int{true: -1, false: 1}[a]
 		}
-		return cmp.Or(cmp.Compare(depth[a.Module], depth[b.Module]), cmp.Compare(a.Pos.File, b.Pos.File), cmp.Compare(a.Pos.Line, b.Pos.Line), cmp.Compare(a.Pos.Col, b.Pos.Col))
+		return cmp.Or(cmp.Compare(depth[a.Module], depth[b.Module]), cmp.Compare(height[a], height[b]), cmp.Compare(a.Pos.File, b.Pos.File), cmp.Compare(a.Pos.Line, b.Pos.Line), cmp.Compare(a.Pos.Col, b.Pos.Col))
 	})
 	number, seen := map[core.Pos]int{}, map[core.Pos]bool{}
 	var visit func(p core.Pos)
@@ -79,6 +79,48 @@ func (g *gen) order() map[core.Pos]int {
 		}
 	}
 	return number
+}
+
+// heights says of each lemma how far the functions that it speaks of are from those that call
+// no other. A lemma helps where all of these come up, and a claim leads from a function to what
+// that calls and never back, so one about higher functions is of no use for it. Whatever the
+// heights are, order keeps to what the proofs rest on.
+func (g *gen) heights() map[*core.Fn]int {
+	of := map[string]int{}
+	highest := 0
+	see := func(e *core.Expr) bool {
+		highest = max(highest, of[e.Name])
+		return false
+	}
+	for i := 0; i < len(g.prog.Defs); {
+		highest = 0
+		first := i
+		for ; i < len(g.prog.Defs) && g.prog.Defs[i].Group == g.prog.Defs[first].Group; i++ {
+			d := g.prog.Defs[i]
+			for _, e := range slices.Concat([]*core.Expr{d.Body}, d.Requires, d.Checks) {
+				inside(e, see)
+			}
+		}
+		for _, d := range g.prog.Defs[first:i] {
+			of[d.Name] = highest + 1
+		}
+	}
+	out := map[*core.Fn]int{}
+	for _, f := range g.prog.Fns {
+		if f.Proof {
+			highest = 0
+			says := slices.Concat(f.Requires, f.Ensures)
+			if of := f.Implements; of != nil {
+				says = slices.Concat(says, of.Requires, of.Checks)
+			}
+			for _, e := range says {
+				inside(e, see)
+			}
+			inBody(f.Body, see)
+			out[f] = highest
+		}
+	}
+	return out
 }
 
 // depths numbers the modules so that each comes after those that it uses, which is why their
