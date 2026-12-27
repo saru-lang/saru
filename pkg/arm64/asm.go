@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/bits"
 
+	"github.com/saru-lang/saru/pkg/elf"
 	"github.com/saru-lang/saru/pkg/native"
 )
 
@@ -322,6 +323,15 @@ func (a *asm) Adr(d reg, l string) { a.jump('a', 0x10000000|field(d), l) }
 func (a *asm) LdrbIndex(t, n, m reg) { a.rrr(0x38606800, t, n, m) }
 func (a *asm) StrbIndex(t, n, m reg) { a.rrr(0x38206800, t, n, m) }
 
+// begins says how many instructions fit into the page of 4096 bytes ahead of the code. On
+// macOS the code begins with a page.
+func (a *asm) begins() int {
+	if a.linux {
+		return int(elf.Address(elf.ARM64)&4095) / 4
+	}
+	return 0
+}
+
 func (a *asm) finish() ([]byte, func(int) int, error) {
 	for _, f := range a.fixups {
 		to, ok := a.labels[f.label]
@@ -329,15 +339,11 @@ func (a *asm) finish() ([]byte, func(int) int, error) {
 			return nil, nil, fmt.Errorf("undefined label %s", f.label)
 		}
 		off := to - f.at
-		if f.form == 'd' {
-			if err := a.distant(f.at, to); err != nil {
-				return nil, nil, err
-			}
-			continue
-		}
 		if f.form == 'p' {
-			// The code begins at the start of one of the pages that this counts.
-			pages := uint32(to>>10 - f.at>>10)
+			// The first instruction counts pages of 4096 bytes, and the second goes on
+			// within one. The places are those in memory.
+			from, to := f.at+a.begins(), to+a.begins()
+			pages := uint32(to>>10 - from>>10)
 			a.code[f.at] |= pages&3<<29 | pages>>2&(1<<19-1)<<5
 			a.code[f.at+1] |= uint32(4*to&4095) << 10
 			continue
@@ -347,6 +353,9 @@ func (a *asm) finish() ([]byte, func(int) int, error) {
 			limit, shift, bits = Reach, 5, 19
 		}
 		if off < -limit || off >= limit {
+			if f.form == 'b' {
+				return nil, nil, fmt.Errorf("a program of more than 128 megabytes")
+			}
 			return nil, nil, fmt.Errorf("%s is too far", f.label)
 		}
 		a.code[f.at] |= uint32(off) & uint32(1<<bits-1) << shift

@@ -3,6 +3,7 @@ package toolchain
 import (
 	"encoding/binary"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -21,6 +22,28 @@ func TestFarPlacesAreReached(t *testing.T) {
 	t.Run("texts", seal)
 	t.Run("tasks", tasks)
 	t.Run("profile", TestPerfFindsTheSlowLine)
+}
+
+// What a program embeds may be of any size, and what lies behind it is reached as well.
+func TestLargeFilesAreInTheWay(t *testing.T) {
+	t.Parallel()
+	large, small := make([]byte, 17<<20), make([]byte, 5000)
+	large[len(large)-1], small[4999] = 7, 35
+	files := &frontend.Package{Files: map[string]string{
+		"a.sa":    "impl f(n: int) -> int:\n    return embed(\"large\")[n] + embed(\"small\")[4999]\n",
+		"spec.sa": "fn f(n: int) -> int:\n    require 0 <= n < 17825792\n    ensure true\n",
+	}, Data: map[string]string{"large": string(large), "small": string(small)}}
+	prog, d := frontend.Load(files, std.Module)
+	if d != nil {
+		t.Fatal(d)
+	}
+	exe := filepath.Join(t.TempDir(), "f")
+	if err := writeProgram(exe, compiled(t, prog, "f", tested(t))); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := output(t, exe, "17825791"); err != nil || strings.TrimSpace(got) != "42" {
+		t.Errorf("got %q, %v", got, err)
+	}
 }
 
 // A function of more than a reach still reaches all of its places.

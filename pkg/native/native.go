@@ -122,17 +122,9 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 	if c.HasCoroutines {
 		c.Label(endOf)
 	}
-	size := runtimeSize
-	for _, s := range c.order {
-		size += len(s)
-	}
-	if c.Linux {
-		for _, s := range c.statics {
-			size += len(s) + 32
-		}
-	}
-	c.Settle(size)
+	c.Settle(runtimeSize + c.dataSize())
 	c.runtime()
+	c.Settle(c.dataSize()) // the runtime looks for texts as well
 	for _, s := range c.order {
 		c.written(s)
 	}
@@ -148,6 +140,20 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 		c.marks[i].At = at(c.marks[i].At)
 	}
 	return &Image{code, c.Needs, data, places, c.marks}, nil
+}
+
+// dataSize is how many bytes follow the code, but for the table of the calls that fail.
+func (c *Compiler) dataSize() int {
+	size := 0
+	for _, s := range c.order {
+		size += len(s)
+	}
+	if c.Linux {
+		for _, s := range c.statics {
+			size += len(s) + 32
+		}
+	}
+	return size
 }
 
 // Unique makes a name for a label.
