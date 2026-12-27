@@ -73,7 +73,8 @@ func TestMain(m *testing.M) {
 	}())
 }
 
-var samples = []string{"../../examples/basics", "../../examples/search", "testdata/shapes", "testdata/order", "testdata/functions", "testdata/mixed", "testdata/coroutines", "testdata/trees"}
+// samples are written for tests, so that a change of an example takes nothing from them.
+var samples = []string{"testdata/basics", "testdata/search", "testdata/shapes", "testdata/order", "testdata/functions", "testdata/mixed", "testdata/coroutines", "testdata/trees"}
 
 func load(t *testing.T, dir string) map[string]string {
 	t.Helper()
@@ -1677,9 +1678,14 @@ func TestKernelRefusesAlteredProofs(t *testing.T) {
 		t.Fatal(d)
 	}
 	r := rand.New(rand.NewSource(1))
+	altered := 0
 	for _, o := range verify.Obligations(prog, false) {
+		p := prover.Prove(o.Env, o.Sequent)
+		if p == nil {
+			t.Fatalf("no proof of %q at %s is found that could be altered", o.What, o.Pos)
+		}
 		wrong := kernel.Sequent{Hyps: o.Sequent.Hyps, Goal: kernel.False()}
-		if p := prover.Prove(o.Env, o.Sequent); kernel.Check(o.Env, wrong, p) == nil && reachable(o) {
+		if kernel.Check(o.Env, wrong, p) == nil && reachable(o) {
 			t.Errorf("a proof of %q also proves False at %s", o.What, o.Pos)
 		} else {
 			var steps []*kernel.Step
@@ -1696,7 +1702,12 @@ func TestKernelRefusesAlteredProofs(t *testing.T) {
 			if kernel.Check(o.Env, o.Sequent, p) == nil {
 				t.Errorf("an altered proof of %q is accepted", o.What)
 			}
+			altered++
 		}
+	}
+	t.Logf("%d proofs were altered", altered)
+	if altered < 50 {
+		t.Errorf("only %d proofs were altered", altered)
 	}
 }
 

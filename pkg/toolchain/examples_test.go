@@ -36,7 +36,7 @@ func measured(t *testing.T) []string {
 func TestExamplesAreProved(t *testing.T) {
 	t.Parallel()
 	shown := examples(t)
-	for _, p := range slices.Concat(shown, measured(t), []string{"testdata/shapes", "testdata/order", "testdata/coroutines"}) {
+	for _, p := range slices.Concat(shown, measured(t), []string{"testdata/basics", "testdata/search", "testdata/shapes", "testdata/order", "testdata/coroutines"}) {
 		t.Run(strings.TrimPrefix(p, "../../"), func(t *testing.T) {
 			t.Parallel()
 			r, err := Check(p)
