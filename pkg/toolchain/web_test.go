@@ -132,22 +132,22 @@ use std::net::http
 use std::net::header
 use std::time
 
-fn note(mut out: bytes, r: Result[http.Reply, errors.Problem]):
+fn note(mut out: bytes, r: Result[http.ClientResponse, errors.Problem]):
     ensure true
     match r:
-        case Ok(reply):
-            int.appendTo(mut out, reply.status)
+        case Ok(response):
+            int.appendTo(mut out, response.status)
             out.push(' ')
-            match header.get(reply.headers, "x-own"):
+            match header.get(response.headers, "x-own"):
                 case Some(value):
                     out.append(value)
                     out.push(' ')
                 case None:
                     pass
-            if len(reply.body) > 1000:
-                int.appendTo(mut out, len(reply.body))
+            if len(response.body) > 1000:
+                int.appendTo(mut out, len(response.body))
             else:
-                out.append(reply.body)
+                out.append(response.body)
         case Err(why):
             out.append(why.text())
     out.push('\n')

@@ -1,0 +1,398 @@
+# What a client may do to get a response to a request: connecting, sending over a connection, one
+# try with these two, and up to two tries. Each says what the ones above it need of its effects.
+
+use std::errors
+use std::internal::h2
+
+# To connect and then to send is a try.
+lemma sendsOver(
+    proxy: Proxy,
+    message: RequestMessage,
+    connection: SiteConnection,
+    mayReuse: bool,
+    hasWaiting: bool,
+    ready: List[effects.Effect],
+    exchanged: List[effects.Effect],
+    outcome: Attempt
+):
+    require isConnecting(proxy, connection.site, mayReuse, hasWaiting, ready, Ok(connection))
+    require isExchange(connection, message, proxy is not Direct, exchanged, outcome)
+        and (outcome is Received implies outcome.response.body == "")
+    require connection.isHttp2() == (connection.line.protocol == "h2")
+    ensure isTry(proxy, message, connection.site, mayReuse, hasWaiting, ready + exchanged, outcome)
+    ensure hasReceivedHttp2(ready + exchanged)
+        if connection.isHttp2() and exchanged.hasHeard()
+        else connection.isHttp2() or receivedIn(ready + exchanged) == receivedIn(exchanged)
+    done = ready + exchanged
+    effectsJoin(ready, exchanged)
+    staysOn(ready, exchanged)
+    receivesOver(connection.line, exchanged)
+    noResponseYet(message.method)
+    if proxy is Direct:
+        sitesJoin(connection.site, ready, exchanged)
+        lineIsAt(connection.line, connection.site, exchanged)
+    if requestsIn(exchanged) != []:
+        receivedAnew(ready, exchanged)
+    if not done.hasHeard():
+        silentReceivesNothing(done)
+    if isDialing(ready):
+        assert done[0] == ready[0] and isDialing(done)
+    assert opensAtMostOne(done, mayReuse and hasWaiting)
+    assert proxy is Direct implies isDirectTry(message, connection.site, mayReuse, done)
+    match outcome:
+        case Received(_):
+            assert done.hasHeard() and (hasReceivedHttp2(done) or requestsIn(done) != [])
+        case Retry:
+            assert canTryAgain(proxy, message, mayReuse, done)
+        case Failed(why):
+            assert why.isPossible() and isCaused(proxy, message, done, why)
+
+# Whether this is how a client may connect to a site: with a connection that has waited, if
+# hasWaiting says that one could take a request and mayReuse that this is wanted, or a new one.
+fn isConnecting(
+    proxy: Proxy,
+    site: Site,
+    mayReuse: bool,
+    hasWaiting: bool,
+    done: List[effects.Effect],
+    connected: Result[SiteConnection, errors.Problem]
+) -> bool:
+    return opensAtMostOne(done, mayReuse and hasWaiting)
+        and (
+            proxy is Direct
+                implies areAt(site, done)
+                    and requestsIn(done) == []
+                    and (mayReuse or not done.hasHeard())
+        )
+        and (connected is Ok implies isReady(proxy, site, mayReuse, done, connected.value))
+        and (connected is Err implies isUnreachable(proxy, done, connected.why))
+
+# Whether a connection that was made or found can take a request for the site.
+fn isReady(
+    proxy: Proxy, site: Site, mayReuse: bool, done: List[effects.Effect], connection: SiteConnection
+) -> bool:
+    return connection.isOpen()
+        and connection.isUsable()
+        and connection.site == site
+        and (proxy is Direct implies connection.isDirect())
+        and (
+            connection.hasWaited
+                implies mayReuse
+                    and done.connects() == 0
+                    and requestsIn(done) == []
+                    and (done.hasSent() implies done.hasHeard())
+        )
+
+fn isUnreachable(proxy: Proxy, done: List[effects.Effect], why: errors.Problem) -> bool:
+    return why.isPossible()
+        and (done.hasLost() or proxy is not Direct and (done.hasHeard() or why is Invalid))
+
+# Whether this is how a request may go over one connection.
+fn isExchange(
+    connection: SiteConnection,
+    message: RequestMessage,
+    hasProxy: bool,
+    done: List[effects.Effect],
+    outcome: Attempt
+) -> bool:
+    return done.connects() == 0
+        and done.isOn(connection.line)
+        and hasSentRequest(connection, message, hasProxy, requestsIn(done))
+        and (outcome is Received implies done.hasHeard())
+        and (outcome is Retry implies isUseless(connection, message, done))
+        and (outcome is Failed implies hasBroken(connection, message, done, outcome.why))
+
+# Whether these are the requests that went over a connection in plain text. A proxy gets another
+# form, and HTTP/2 has none.
+fn hasSentRequest(
+    connection: SiteConnection, message: RequestMessage, hasProxy: bool, sent: List[bytes]
+) -> bool:
+    if connection.isHttp2():
+        return sent == []
+    return sent != [] and (hasProxy or sent == [message.encode(true)])
+
+# Whether a connection was of no use and the request can go over another one.
+fn isUseless(
+    connection: SiteConnection, message: RequestMessage, done: List[effects.Effect]
+) -> bool:
+    return connection.isHttp2() and done.hasHeard()
+        or done.hasLost()
+            and connection.hasWaited
+            and isSafeMethod(message.method)
+            and receivedIn(done) == ""
+
+# Whether a request failed for good, before the head of a response was there.
+fn hasBroken(
+    connection: SiteConnection,
+    message: RequestMessage,
+    done: List[effects.Effect],
+    why: errors.Problem
+) -> bool:
+    return why.isPossible()
+        and (
+            why is TooLong and not h2.areShort(message.toHeaders("https"))
+                or (done.hasLost() or done.hasHeard())
+                    and (
+                        connection.isHttp2()
+                            or decodeResponseStart(message.method, receivedIn(done)) is not Begun
+                    )
+        )
+
+# Whether this is what one try may do.
+fn isTry(
+    proxy: Proxy,
+    message: RequestMessage,
+    site: Site,
+    mayReuse: bool,
+    hasWaiting: bool,
+    done: List[effects.Effect],
+    outcome: Attempt
+) -> bool:
+    return opensAtMostOne(done, mayReuse and hasWaiting)
+        and (proxy is Direct implies isDirectTry(message, site, mayReuse, done))
+        and (
+            outcome is Received
+                implies outcome.response.body == ""
+                    and done.hasHeard()
+                    and (hasReceivedHttp2(done) or requestsIn(done) != [])
+        )
+        and (outcome is Retry implies canTryAgain(proxy, message, mayReuse, done))
+        and (
+            outcome is Failed
+                implies outcome.why.isPossible() and isCaused(proxy, message, done, outcome.why)
+        )
+
+lemma receivesOver(line: effects.Line, done: List[effects.Effect]):
+    require done.isOn(line)
+    ensure hasReceivedHttp2(done) == (line.protocol == "h2" and done.hasHeard())
+    if line.protocol == "h2":
+        receivesOnlyHttp2(line, done)
+
+# Whether at most one connection is opened: none without need, but one at first if none waits.
+fn opensAtMostOne(done: List[effects.Effect], hasWaiting: bool) -> bool:
+    return done.connects() <= 1
+        and not isRepeated(done)
+        and (not hasNeedlessConnection(done) if hasWaiting else isDialing(done))
+
+# Without a proxy, all is done with the site, and the request is all that is sent.
+fn isDirectTry(
+    message: RequestMessage, site: Site, mayReuse: bool, done: List[effects.Effect]
+) -> bool:
+    return areAt(site, done)
+        and (requestsIn(done) == [] or requestsIn(done) == [message.encode(true)])
+        and (mayReuse or requestsIn(done) != [] or hasReceivedHttp2(done) or receivedIn(done) == "")
+
+# Whether a try leaves room for another one: the site has not taken the request, or a request
+# that goes out twice does no harm.
+fn canTryAgain(
+    proxy: Proxy, message: RequestMessage, mayReuse: bool, done: List[effects.Effect]
+) -> bool:
+    return hasFoundStale(done)
+        and (
+            isSafeMethod(message.method)
+                or (done.hasHeard() or not done.hasSent())
+                    and (proxy is Direct implies requestsIn(done) == [])
+        )
+        and (
+            hasReceivedHttp2(done)
+                or mayReuse
+                    and done.connects() == 0
+                    and (requestsIn(done) == [] or receivedIn(done) == "")
+        )
+
+# Why a request that was tried has no response.
+fn isCaused(
+    proxy: Proxy, message: RequestMessage, done: List[effects.Effect], why: errors.Problem
+) -> bool:
+    if isImpossible(proxy, message, why):
+        return true
+    if proxy is Direct and not hasReceivedHttp2(done):
+        if requestsIn(done) == []:
+            return done.hasLost()
+        if decodeResponseStart(message.method, receivedIn(done)) is Begun:
+            return false
+    return done.hasLost() or done.hasHeard()
+
+# Why a request does not go out at all.
+fn isImpossible(proxy: Proxy, message: RequestMessage, why: errors.Problem) -> bool:
+    return why is errors.Invalid and proxy is not Direct
+        or why is errors.TooLong and not h2.areShort(message.toHeaders("https"))
+
+lemma failsToConnect(
+    proxy: Proxy,
+    message: RequestMessage,
+    site: Site,
+    mayReuse: bool,
+    hasWaiting: bool,
+    done: List[effects.Effect],
+    why: errors.Problem
+):
+    require isConnecting(proxy, site, mayReuse, hasWaiting, done, Err(why))
+    ensure isTry(proxy, message, site, mayReuse, hasWaiting, done, Failed(why))
+    if not done.hasHeard():
+        silentReceivesNothing(done)
+
+# One try is enough if it gives a response or fails for good.
+lemma triesOnce(
+    proxy: Proxy,
+    message: RequestMessage,
+    site: Site,
+    hasWaiting: bool,
+    done: List[effects.Effect],
+    outcome: Attempt
+):
+    require isTry(proxy, message, site, true, hasWaiting, done, outcome) and outcome is not Retry
+    ensure isDone(proxy, message, site, hasWaiting, done, endOf(outcome))
+    final = endOf(outcome)
+    sharingNeedsTwo(done)
+    assert done.connects() <= (2 if hasReceivedHttp2(done) else 1)
+    assert beginsWell(done, hasWaiting)
+    assert proxy is Direct implies isDoneDirectly(message, site, done, final is Ok)
+    assert final is Ok implies final.value.body == "" and done.hasHeard()
+    assert final is Err implies final.why.isPossible() and isCaused(proxy, message, done, final.why)
+
+# Whether this is what may be done for a request in the end.
+fn isDone(
+    proxy: Proxy,
+    message: RequestMessage,
+    site: Site,
+    hasWaiting: bool,
+    done: List[effects.Effect],
+    final: Result[ClientResponse, errors.Problem]
+) -> bool:
+    return done.connects() <= (2 if hasReceivedHttp2(done) else 1)
+        and (isSafeMethod(message.method) or not isRepeated(done))
+        and beginsWell(done, hasWaiting)
+        and (proxy is Direct implies isDoneDirectly(message, site, done, final is Ok))
+        and (final is Ok implies final.value.body == "" and done.hasHeard())
+        and (
+            final is Err
+                implies final.why.isPossible() and isCaused(proxy, message, done, final.why)
+        )
+
+# What the last try gives.
+fn endOf(outcome: Attempt) -> Result[ClientResponse, errors.Problem]:
+    match outcome:
+        case Received(response):
+            return Ok(response)
+        case Failed(why):
+            return Err(why)
+        case Retry:
+            return Err(errors.Closed)
+
+# Whether a connection that waits is used, or else the first thing is to open one.
+fn beginsWell(done: List[effects.Effect], hasWaiting: bool) -> bool:
+    if hasWaiting:
+        return not hasNeedlessConnection(done)
+    return len(done) > 0 and done[0] is effects.Connected
+
+fn isDoneDirectly(
+    message: RequestMessage, site: Site, done: List[effects.Effect], hasResponse: bool
+) -> bool:
+    return areAt(site, done)
+        and not hasSharedConnection(done)
+        and areRequests(requestsIn(done), message)
+        and (hasResponse implies hasReceivedHttp2(done) or requestsIn(done) != [])
+
+# Whether these are what a client may send for a request, which goes out twice only if that does
+# no harm.
+fn areRequests(sent: List[bytes], message: RequestMessage) -> bool:
+    return sent == []
+        or sent == [message.encode(true)]
+        or isSafeMethod(message.method) and sent == [message.encode(true), message.encode(true)]
+
+# A second try after one that was of no use.
+lemma triesTwice(
+    proxy: Proxy,
+    message: RequestMessage,
+    site: Site,
+    hasWaiting: bool,
+    first: List[effects.Effect],
+    second: List[effects.Effect],
+    outcome: Attempt
+):
+    require isTry(proxy, message, site, true, hasWaiting, first, Retry)
+        and isTry(proxy, message, site, false, hasWaiting, second, outcome)
+    ensure isDone(proxy, message, site, hasWaiting, first + second, endOf(outcome))
+    ensure requestsIn(second) != [] implies receivedIn(first + second) == receivedIn(second)
+    ensure hasReceivedHttp2(second) implies hasReceivedHttp2(first + second)
+    if proxy is Direct:
+        sendsTwice(message, requestsIn(first), requestsIn(second))
+    triesAgain(site, first, second)
+    done = first + second
+    match outcome:
+        case Received(_):
+            pass
+        case Failed(why):
+            causedAgain(proxy, message, first, second, why)
+        case Retry:
+            assert hasReceivedHttp2(done)
+                and done.hasHeard()
+                and isCaused(proxy, message, done, errors.Closed)
+    final = endOf(outcome)
+    assert done.connects() <= (2 if hasReceivedHttp2(done) else 1)
+    assert isSafeMethod(message.method) or not isRepeated(done)
+    assert beginsWell(done, hasWaiting)
+    assert proxy is Direct implies isDoneDirectly(message, site, done, final is Ok)
+    assert final is Ok implies final.value.body == "" and done.hasHeard()
+    assert final is Err implies final.why.isPossible() and isCaused(proxy, message, done, final.why)
+
+lemma sendsTwice(message: RequestMessage, first: List[bytes], second: List[bytes]):
+    require first == [] or isSafeMethod(message.method) and first == [message.encode(true)]
+    require second == [] or second == [message.encode(true)]
+    ensure areRequests(first + second, message) and len(first) <= 1 and len(second) <= 1
+    if first == []:
+        assert first + second == second
+    elif second == []:
+        assert first + second == first
+    else:
+        assert first + second == [message.encode(true), message.encode(true)]
+
+# A second try after one that was of no use.
+lemma triesAgain(site: Site, first: List[effects.Effect], second: List[effects.Effect]):
+    require isDialing(second) and not isRepeated(first)
+    ensure (first.hasSent() implies first.hasHeard()) and not isRepeated(second)
+        implies not isRepeated(first + second)
+    ensure hasFoundStale(first) and not hasNeedlessConnection(first)
+        implies not hasNeedlessConnection(first + second)
+    ensure isDialing(first)
+        implies (first + second)[0] is effects.Connected and len(first + second) > 0
+    ensure areAt(site, first) and areAt(site, second) implies areAt(site, first + second)
+    ensure len(requestsIn(first)) <= 1 and len(requestsIn(second)) <= 1
+        implies not hasSharedConnection(first + second)
+    ensure (first + second).connects() == first.connects() + second.connects()
+    ensure (first + second).hasLost() == (first.hasLost() or second.hasLost())
+        and (first + second).hasHeard() == (first.hasHeard() or second.hasHeard())
+    ensure hasReceivedHttp2(first + second) == (hasReceivedHttp2(first) or hasReceivedHttp2(second))
+        and requestsIn(first + second) == requestsIn(first) + requestsIn(second)
+    ensure requestsIn(second) != [] implies receivedIn(first + second) == receivedIn(second)
+    effectsJoin(first, second)
+    opensAnother(first, second)
+    sitesJoin(site, first, second)
+    sharingNeedsTwo(first)
+    sharingNeedsTwo(second)
+    countsAnew(first, second)
+    if requestsIn(second) != []:
+        receivedAnew(first, second)
+
+# What the first try did is no cause, and takes none away.
+lemma causedAgain(
+    proxy: Proxy,
+    message: RequestMessage,
+    first: List[effects.Effect],
+    second: List[effects.Effect],
+    why: errors.Problem
+):
+    require isCaused(proxy, message, second, why)
+    require requestsIn(first) == [] or hasReceivedHttp2(first) or receivedIn(first) == ""
+    require proxy is Direct
+        implies requestsIn(second) != [] or hasReceivedHttp2(second) or receivedIn(second) == ""
+    ensure isCaused(proxy, message, first + second, why)
+    effectsJoin(first, second)
+    noResponseYet(message.method)
+    if requestsIn(second) != []:
+        receivedAnew(first, second)
+        if not second.hasSent():
+            requestsNeedSending(second)
+    else:
+        receivedJoins(first, second)
