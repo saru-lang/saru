@@ -24,7 +24,7 @@ func TestOldNamesOfTheLibrary(t *testing.T) {
 		{"a field whose name a method has now", spec, "use std::net::http\nfn g(r: http.Request) -> bool:\n    return r.path == \"/\"\nimpl f(n: int) -> int:\n    return n\n", "it is called target now"},
 		{"a member of a module with another name", spec, "use std::net::header\nimpl f(n: int) -> int:\n    return len(header.write([]))\n", "it is called encode now"},
 		{"a constant", spec, "use std::archive::tar\nimpl f(n: int) -> int:\n    return tar.limit % 7\n", "it is called largest now"},
-		{"a type", spec, "use std::os\nimpl f(n: int) -> int:\n    return len(os.Folder(\"a\").path)\n", "it is called Directory now"},
+		{"a type", spec, "use std::os\nimpl f(n: int) -> int:\n    return len(os.Folder(\"a\").path)\n", "it is fs.Directory of std::fs now"},
 		{"a constructor", spec, "use std::errors\nimpl f(n: int) -> int:\n    p: errors.Problem = errors.Cut\n    return 1 if p is Closed else 0\n", "it is called Truncated now"},
 		{"a pattern", spec, "use std::errors\nfn g(p: errors.Problem) -> int:\n    match p:\n        case Garbled: return 1\n        case _: return 2\nimpl f(n: int) -> int:\n    return g(errors.Closed)\n", "it is called Malformed now"},
 		{"what an interface asks for", "use std::io\ntype Zeros(left: int) implements io.Reader:\n    fn gave(self, was: Zeros, did: List[effects.Effect], got: bytes) -> bool:\n        return true\n    fn isOver(self, did: List[effects.Effect]) -> bool:\n        return true\n", "use std::errors\nimpl Zeros:\n    impl read(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:\n        return Ok(0)\n", "needs fn hasGiven; it was called gave before"},

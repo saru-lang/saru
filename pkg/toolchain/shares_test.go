@@ -12,13 +12,13 @@ import (
 )
 
 const shareHead = `
-use std::os
+use std::fs
 type Table(names: List[bytes], n: int):
     invariant self.n >= 0
 type Room(names: List[bytes], n: int)
 type Wrap(room: Share[Room], more: List[Share[Room]])
 type Tree = Leaf | Node(left: Share[Tree], n: int, right: Share[Tree])
-type Pack(file: os.File, n: int)
+type Pack(file: fs.File, n: int)
 fn change(mut names: List[bytes], r: Share[Room]):
     names.push("x")
 `

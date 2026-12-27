@@ -15,7 +15,15 @@ var renamed string
 type Renamed struct {
 	Release  string // the first one with the new name
 	Module   string // as in a use line, with std::
-	Old, New string
+	Old, New string // the new one begins with std:: if another module has it: std::fs.read
+}
+
+// Elsewhere gives the module that has the new name if that is another one, and the name there.
+func (r Renamed) Elsewhere() (module, name string, ok bool) {
+	if r.Module == "" || !strings.HasPrefix(r.New, "std::") {
+		return "", "", false
+	}
+	return strings.Cut(r.New, ".")
 }
 
 // Is says what kind of thing the name is for whoever has to change it: "module",
@@ -29,7 +37,7 @@ func (r Renamed) Is() string {
 		return "member"
 	case r.Old[0] >= 'A' && r.Old[0] <= 'Z':
 		return "type"
-	case strings.Contains(r.New, ".") && !strings.Contains(r.New, "("):
+	case strings.Contains(r.New, ".") && !strings.Contains(r.New, "(") && !strings.HasPrefix(r.New, "std::"):
 		return "method"
 	}
 	return "function"

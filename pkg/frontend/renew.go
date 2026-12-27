@@ -78,7 +78,22 @@ func renewed(file, src string, names map[string]string, moves map[string]*move) 
 		}
 		if t.newline && inUse {
 			use := useOf(toks, i)
-			if m := moves[use.short]; m != nil && m.from == use.path {
+			m := moves[use.short]
+			if m != nil && m.split && m.from == use.path && !m.whole {
+				if b.WriteString(src[done:offset(t)]); m.goesHere {
+					b.WriteString(m.line())
+				}
+				if m.stays && m.goesHere {
+					b.WriteString("\n")
+				}
+				if done = offset(t); !m.stays {
+					for past = i + 1; toks[past].kind != 'e' && !toks[past].newline; past++ {
+					}
+					last := toks[past-1]
+					done = offset(last) + len(last.raw)
+					continue
+				}
+			} else if m != nil && m.from == use.path {
 				b.WriteString(src[done:offset(toks[i+1])])
 				b.WriteString(m.to)
 				if !use.named && m.short != lastOf(m.to) {
@@ -93,8 +108,12 @@ func renewed(file, src string, names map[string]string, moves map[string]*move) 
 			}
 		}
 		if m := moves[t.text]; m != nil && !inUse && t.kind == 'n' && is(1, ".") && (i == 0 || !toks[i-1].is(".")) {
-			called[i] = m.short
-			m.rename(toks[i+2:], i+2, called)
+			if now, away := m.goes(toks[i+2].text); away {
+				called[i], called[i+2] = m.short, now
+			} else if !m.split {
+				called[i] = m.short
+				m.rename(toks[i+2:], i+2, called)
+			}
 		}
 		if module := names[t.text]; strings.HasPrefix(module, ofLibrary) && t.kind == 'n' && is(1, ".") && (i == 0 || toks[i-1].text != ".") {
 			if out, end := atItsHome(toks, i, module, func(from, to int) string {
@@ -143,27 +162,68 @@ func renewed(file, src string, names map[string]string, moves map[string]*move) 
 type move struct {
 	from, to, short string
 	shadowed        bool // something else in the files has the name of the module as well
+
+	// Of a module that stays, some names can belong to another one now, as those of files did to
+	// std::os. Then to is that one, and what the files take from it goes there.
+	split    bool
+	whole    bool // whether nothing is left of the old one, and the files gave it a name themselves
+	goesHere bool // whether the file at hand needs the other one
+	stays    bool // whether it needs the old one too
+}
+
+// line gives the use line of the other module.
+func (m *move) line() string {
+	if m.short != lastOf(m.to) {
+		return "use " + m.to + " as " + m.short
+	}
+	return "use " + m.to
+}
+
+// goes says that a name of the module belongs to the other one now.
+func (m *move) goes(name string) (string, bool) {
+	r, ok := std.Now(m.from, name)
+	if in, now, away := r.Elsewhere(); ok && away && in == m.to {
+		return now, true
+	}
+	return "", false
+}
+
+// splitOff gives the module that some names of this one went to, if there is one.
+func splitOff(module string) string {
+	for _, r := range std.Renames() {
+		if in, _, ok := r.Elsewhere(); ok && r.Module == module {
+			return in
+		}
+	}
+	return ""
 }
 
 // movesIn finds the modules in the use lines of the files of a module that have another path now,
 // by the name that they have there. This name stays, as in use std::cli as flag, if something
-// else has the new one already or if it means something else in a part of the files.
+// else has the new one already or if it means something else in a part of the files. The first
+// text is that of the file at hand.
 func movesIn(texts []string) map[string]*move {
-	moves, taken, alone := map[string]*move{}, map[string]bool{}, map[string]bool{}
+	moves, alone := map[string]*move{}, map[string]bool{}
+	taken := map[string]string{} // the modules by what the files call them
+	files, named := make([][]token, len(texts)), map[string]bool{}
 	var order []string
-	for _, src := range texts {
-		toks := words(src)
-		for i := 0; i < len(toks); i++ {
+	for f, src := range texts {
+		files[f] = words(src)
+		for toks, i := files[f], 0; i < len(toks); i++ {
 			t := toks[i]
 			if t.newline && t.kind == 'n' && t.text == "use" {
 				u := useOf(toks, i)
-				if now, ok := std.Now("", u.path); ok && moves[u.short] == nil {
-					moves[u.short] = &move{from: u.path, to: now.New, short: u.short}
-					if !u.named {
+				if now, ok := std.Now("", u.path); moves[u.short] == nil {
+					if ok {
+						moves[u.short] = &move{from: u.path, to: now.New, short: u.short}
+					} else if to := splitOff(u.path); to != "" {
+						moves[u.short] = &move{from: u.path, to: to, split: true}
+					}
+					if named[u.short] = u.named; ok && !u.named {
 						order = append(order, u.short)
 					}
 				}
-				for taken[u.short] = true; i+1 < len(toks) && toks[i+1].kind != 'e' && !toks[i+1].newline; {
+				for taken[u.short] = u.path; i+1 < len(toks) && !toks[i+1].newline; {
 					i++
 				}
 			} else if t.kind == 'n' && (i == 0 || !toks[i-1].is(".")) && (i+1 == len(toks) || !toks[i+1].is(".")) {
@@ -173,27 +233,91 @@ func movesIn(texts []string) map[string]*move {
 	}
 	for _, short := range order {
 		m := moves[short]
-		if now := lastOf(m.to); !alone[short] && !alone[now] && !taken[now] {
-			m.short, taken[now] = now, true
+		if now := lastOf(m.to); !alone[short] && !alone[now] && taken[now] == "" {
+			m.short, taken[now] = now, m.to
 		}
 	}
-	for short, m := range moves {
-		m.shadowed = alone[short]
+	for _, short := range order {
+		if m := moves[short]; m.short != short {
+			delete(taken, short)
+		}
+	}
+	for _, short := range slices.Sorted(maps.Keys(moves)) {
+		m := moves[short]
+		if m.shadowed = alone[short]; !m.split {
+			continue
+		}
+		goes, stays := m.usedIn(short, files)
+		if m.shadowed || !goes {
+			delete(moves, short)
+			continue
+		}
+		if m.whole = named[short] && !stays; m.whole {
+			m.short = short
+			continue
+		}
+		for m.short = lastOf(m.to); alone[m.short] || taken[m.short] != "" && taken[m.short] != m.to; {
+			m.short += "2"
+		}
+		taken[m.short] = m.to
+		// What a file without the use line needs, those with it bring.
+		here := slices.DeleteFunc(slices.Clone(files[1:]), func(toks []token) bool { return m.isIn(toks) })
+		if m.goesHere, m.stays = m.usedIn(short, append(here, files[0])); !m.goesHere && !m.stays {
+			m.goesHere, m.stays = goes, stays
+		}
 	}
 	return moves
 }
 
-// words gives the words of a file, or none if they cannot be read.
-func words(src string) (toks []token) {
+// usedIn says whether files take something from the module that belongs to the other one now,
+// and something that still belongs to it.
+func (m *move) usedIn(short string, files [][]token) (goes, stays bool) {
+	for _, toks := range files {
+		for i := range len(toks) - 2 {
+			if toks[i].text == short && toks[i].kind == 'n' && toks[i+1].is(".") && (i == 0 || !toks[i-1].is(".")) {
+				if _, away := m.goes(toks[i+2].text); away {
+					goes = true
+				} else {
+					stays = true
+				}
+			}
+		}
+	}
+	return goes, stays
+}
+
+// isIn says that a file has the use line of the module.
+func (m *move) isIn(toks []token) bool {
+	for i, t := range toks {
+		if t.newline && t.text == "use" && useOf(toks, i).path == m.from {
+			return true
+		}
+	}
+	return false
+}
+
+// words gives the words of a file, with those of the values within a text, or none if they
+// cannot be read.
+func words(src string) (out []token) {
 	defer func() {
 		if r := recover(); r != nil {
 			if _, ok := r.(*core.Diagnostic); !ok {
 				panic(r)
 			}
-			toks = nil
+			out = nil
 		}
 	}()
-	return lex("", src)
+	for _, t := range lex("", src) {
+		if t.kind == 'e' {
+			break
+		}
+		out = append(out, t)
+		if t.kind != 'w' {
+			continue
+		}
+		valuesIn(t.pos, t.text, func(from, to int) { out = append(out, words(t.text[from:to])...) })
+	}
+	return out
 }
 
 // rename notes what the names behind that of the module are called now, which begin at the word
@@ -418,17 +542,25 @@ func tablesUsed(toks []token, names map[string]string) {
 // renewedText does this for the values within a text.
 func renewedText(pos core.Pos, s string, names map[string]string, moves map[string]*move) string {
 	var b strings.Builder
+	done := 0
+	valuesIn(pos, s, func(from, to int) {
+		b.WriteString(s[done:from])
+		b.WriteString(renewed(pos.File, s[from:to], names, moves))
+		done = to
+	})
+	return b.String() + s[done:]
+}
+
+// valuesIn gives the places of the values within a text.
+func valuesIn(pos core.Pos, s string, value func(from, to int)) {
 	for i := 0; i < len(s); i++ {
-		b.WriteByte(s[i])
 		switch {
 		case i+1 < len(s) && (s[i] == '\\' || (s[i] == '{' || s[i] == '}') && s[i+1] == s[i]):
 			i++
-			b.WriteByte(s[i])
 		case s[i] == '{':
 			end := closing(pos, s, i)
-			b.WriteString(renewed(pos.File, s[i+1:end], names, moves))
+			value(i+1, end)
 			i = end - 1
 		}
 	}
-	return b.String()
 }

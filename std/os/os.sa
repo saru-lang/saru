@@ -1,456 +1,83 @@
 use std::errors
+use std::fs
 use std::fs::disk
-use std::fs::tree
 use std::internal::syscall
+use std::path
 
-# The rest is input and output. Proved of it are the bounds of all it touches.
+pub impl input() -> fs.File:
+    return fs.File(0)
 
-const anyone = 0o666  # everybody may read and write a new file
+pub impl output() -> fs.File:
+    return fs.File(1)
 
-pub impl read(path: bytes) -> Result[bytes, errors.Problem]:
-    opened = opening(path, 0)
-    if opened is Err:
-        proof:
-            effects.filedOne(disk.Refused(path, opened.why))
-            effects += [effects.Filed(disk.Refused(path, opened.why))]
-        return Err(opened.why)
-    return readFrom(path, opened.value)
+pub impl errorOutput() -> fs.File:
+    return fs.File(2)
 
-# Reads all of a file that was just opened at a path, and closes it.
-fn readFrom(path: bytes, id: int) -> Result[bytes, errors.Problem]:
-    ensure result is Ok or result.why.isPossible()
-    ensure effects.areFiled() and disk.isReading(path, result, effects.steps())
-    file = File(id)
-    mut data: bytes = []
-    length = syscall.length(file.id)
-    if 0 < length and length < 1099511627776:
-        data.reserve(length + 1)
-    code = syscall.readAll(file.id, mut data)
-    done = errors.toVoid(code)
+pub impl currentDirectory() -> Result[bytes, errors.Problem]:
+    mut out: bytes = []
+    out.reserve(4096)
+    code = syscall.directory(mut out)
+    try errors.toVoid(code)
+    return Ok(out)
+
+pub impl setCurrentDirectory(path: bytes) -> Result[Void, errors.Problem]:
+    done = entered(path)
     proof:
-        first: disk.Step = disk.Opened(path, disk.Reading, file.id)
-        second: disk.Step = disk.Got(file.id, data, true) if done is Ok else disk.Refused("", done.why)
-        both(first, second)
-        effects += [effects.Filed(first), effects.Filed(second)]
-    if done is Err:
-        return Err(done.why)
-    return Ok(data)
-
-lemma both(a: disk.Step, b: disk.Step):
-    ensure [effects.Filed(a), effects.Filed(b)].steps() == [a, b]
-    effects.stepsJoined([effects.Filed(a)], [effects.Filed(b)])
-    effects.filedOne(a)
-    effects.filedOne(b)
-
-# Writes a new file next to the old one and then gives it its name.
-pub impl write(path: bytes, data: bytes) -> Result[Void, errors.Problem]:
-    found = looked(path, true)
-    proof:
-        look = effects[0].step
-        effects.filedOne(look)
-        before = effects
-        assert before == [effects.Filed(look)]
-    if found is Err:
-        if found.why is not NotFound:
-            return Err(found.why)
-    elif found.value.mode // 4096 != 8:
-        # Not a file but a terminal, a pipe or the like.
-        done = writeTo(path, 1, data)
-        proof:
-            effects.stepsJoined(before, effects[len(before):])
-            assert effects.steps()[0] == look
-            rest = effects[len(before):].steps()
-            assert effects.steps() == [look] + rest and ([look] + rest)[1:] == rest
-            assert disk.isWriting(path, disk.Anew, data, done is Ok, rest) and len(rest) > 0
-            assert look is disk.Looked and look.asked == path and look.follows
-            assert look.info == infoOf(found.value)
-            kindTells(found.value.mode // 4096)
-            assert disk.isFeeding(path, data, done is Ok, [look] + rest)
-        return done
-    done = renewed(path, data, found.value.mode % 4096 if found is Ok else -1)
-    proof:
-        rest = effects[len(before):].steps()
-        effects.stepsJoined(before, effects[len(before):])
-        placedAfter(path, data, done is Ok, look, rest)
-        steps = effects.steps()
-        assert steps == [look] + rest
-        assert disk.isReplacement(path, data, steps) if done is Ok else disk.isSparing(path, steps)
+        effects += [effects.Filed(disk.Entered(path) if done is Ok else disk.Refused(path, done.why))]
     return done
 
-# Opens a file, writes data to it and closes it again. how is as for syscall.openTo.
-fn writeTo(path: bytes, how: int, data: bytes) -> Result[Void, errors.Problem]:
-    require how == 1 or how == 2
+fn entered(path: bytes) -> Result[Void, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
-    ensure effects.areFiled()
-    ensure disk.isWriting(
-        path, disk.AtEnd if how == 2 else disk.Anew, data, result is Ok, effects.steps()
-    )
-    opened = opening(path, how)
-    if opened is Err:
-        proof:
-            effects.filedOne(disk.Refused(path, opened.why))
-            effects += [effects.Filed(disk.Refused(path, opened.why))]
-        return Err(opened.why)
-    file = opened.value
-    proof:
-        first: disk.Step = disk.Opened(path, disk.AtEnd if how == 2 else disk.Anew, file)
-        effects.filedOne(first)
-        effects += [effects.Filed(first)]
-        before = effects
-    done = poured(file, data)
-    _ = syscall.close(file)
-    proof:
-        assert before == [effects.Filed(first)] and before.areFiled()
-        assert effects[1:].areFiled()
-        more = effects[1:].steps()
-        effects.filedOne(disk.Put(file, data))
-        effects.stepsJoined(before, effects[1:])
-        steps = effects.steps()
-        assert effects == before + effects[1:] and steps == [first] + more
-        assert steps[1:] == more and steps[0] == first
-        if done is Ok:
-            assert effects[1:] == [effects.Filed(disk.Put(file, data))]
-            assert more == [disk.Put(file, data)]
-        else:
-            assert disk.isStopped(file, data, more)
-    return done
-
-lemma kindTells(number: int):
-    ensure (kindOf(number) is File) == (number == 8)
-    pass
-
-# The number that says what a thing is, in a mode or in an entry.
-fn kindOf(number: int) -> tree.Kind:
-    if number == 8:
-        return tree.File
-    if number == 4:
-        return tree.Directory
-    if number == 10:
-        return tree.Link
-    return tree.Special
-
-# Writes the new file, with these permissions but for -1, and gives it the name.
-fn renewed(path: bytes, data: bytes, permissions: int) -> Result[Void, errors.Problem]:
-    require -1 <= permissions < 4096
-    ensure result is Ok or result.why.isPossible()
-    ensure effects.areFiled() and isRenewal(path, data, result is Ok, effects.steps())
-    mut fresh: bytes = []
-    fresh.append(path)
-    fresh.append(".new")
-    opened = opening(fresh, 1)
-    if opened is Err:
-        proof:
-            effects.filedOne(disk.Refused(fresh, opened.why))
-            effects += [effects.Filed(disk.Refused(fresh, opened.why))]
-        return Err(opened.why)
-    file = opened.value
-    proof:
-        first: disk.Step = disk.Opened(fresh, disk.Anew, file)
-        effects.filedOne(first)
-        effects += [effects.Filed(first)]
-        before = effects
-    written = filled(fresh, file, data, permissions)
-    _ = syscall.close(file)
-    proof:
-        half = effects
-        middle = effects[len(before):].steps()
-        effects.stepsJoined(before, effects[len(before):])
-        assert half.steps() == [first] + middle
-    done = settled(fresh, path, written)
-    proof:
-        last = effects[len(half):].steps()
-        effects.stepsJoined(half, effects[len(half):])
-        assert fresh == path + ".new" and len(middle) > 0 and len(last) > 0
-        if written is Ok:
-            filledBeside(fresh, file, data, middle)
-        if done is Err:
-            assert all(disk.isBeside(fresh, file, s) for s in middle)
-            assert all(disk.isBeside(fresh, file, s) for s in last)
-        inOrder(path, data, file, middle, last, done is Ok)
-        assert effects.steps() == [first] + middle + last
-    return done
-
-# Whether these steps, after one that looks, replace the file, or spare it.
-fn isRenewal(path: bytes, data: bytes, done: bool, rest: List[disk.Step]) -> bool:
-    n = len(rest)
-    if n == 1:
-        return not done and disk.isQuiet(rest[0])
-    if n == 0 or rest[0] is not disk.Opened:
-        return false
-    file = rest[0].file
-    if rest[0] != disk.Opened(path + ".new", disk.Anew, file):
-        return false
-    if not done:
-        return all(disk.isBeside(path + ".new", file, s) for s in rest[1:])
-    return isFilled(file, data, rest[1:n - 1]) and rest[n - 1] == disk.Renamed(path + ".new", path)
-
-# Whether these steps write a file and order it.
-fn isFilled(file: int, data: bytes, steps: List[disk.Step]) -> bool:
-    n = len(steps)
-    return n >= 2
-        and steps[0] == disk.Put(file, data)
-        and all(disk.isQuiet(s) for s in steps[1:n - 1])
-        and steps[n - 1] == disk.Ordered(file)
-
-# Fills a new file and makes sure that it comes to the disk ahead of all that is newer.
-fn filled(
-    fresh: bytes, file: int, data: bytes, permissions: int
-) -> Result[Void, errors.Problem]:
-    require -1 <= permissions < 4096
-    ensure result is Ok or result.why.isPossible()
-    ensure effects.areFiled() and len(effects.steps()) > 0
-    ensure isFilled(file, data, effects.steps())
-        if result is Ok
-        else all(disk.isBeside(fresh, file, s) for s in effects.steps())
-    done = poured(file, data)
-    if done is Err:
-        proof:
-            s = effects.steps()
-            assert s == [s[0], s[1]]
-        return done
-    proof:
-        effects.filedOne(disk.Put(file, data))
-    if permissions >= 0:
-        marked = errors.toVoid(syscall.permit(file, permissions))
-        proof:
-            step: disk.Step = disk.Marked("") if marked is Ok else disk.Refused("", marked.why)
-            andThen(effects, step)
-            effects += [effects.Filed(step)]
-        if marked is Err:
-            return marked
-    ordered = errors.toVoid(syscall.order(file))
-    proof:
-        last: disk.Step = disk.Ordered(file) if ordered is Ok else disk.Broke(file)
-        andThen(effects, last)
-        effects += [effects.Filed(last)]
-    return ordered
-
-# One step more.
-lemma andThen(did: List[effects.Effect], step: disk.Step):
-    ensure (did + [effects.Filed(step)]).steps() == did.steps() + [step]
-    ensure (did + [effects.Filed(step)]).areFiled() == did.areFiled()
-    effects.stepsJoined(did, [effects.Filed(step)])
-    effects.filedOne(step)
-
-# Gives the new file its name, or removes it if something went wrong.
-fn settled(
-    fresh: bytes, path: bytes, written: Result[Void, errors.Problem]
-) -> Result[Void, errors.Problem]:
-    require written is Ok or written.why.isPossible()
-    ensure result is Ok or result.why.isPossible()
-    ensure effects.areFiled() and len(effects.steps()) > 0
-    ensure written is Ok and effects.steps() == [disk.Renamed(fresh, path)]
-        if result is Ok
-        else all(s == disk.Removed(fresh) or s is disk.Refused for s in effects.steps())
-    mut done = written
-    if done is Ok:
-        done = renamed(fresh, path)
-        proof:
-            step: disk.Step = disk.Renamed(fresh, path)
-                if done is Ok
-                else disk.Refused(fresh, done.why)
-            effects.filedOne(step)
-            effects += [effects.Filed(step)]
-    if done is Err:
-        gone = removed(fresh)
-        proof:
-            step: disk.Step = disk.Removed(fresh) if gone is Ok else disk.Refused(fresh, gone.why)
-            andThen(effects, step)
-            effects += [effects.Filed(step)]
-    return done
-
-fn renamed(path: bytes, to: bytes) -> Result[Void, errors.Problem]:
-    ensure result is Ok or result.why.isPossible()
-    return errors.toVoid(syscall.rename(try named(path), try named(to)))
-
-# A path as the system takes it.
-fn named(path: bytes) -> Result[bytes, errors.Problem]:
-    ensure 0 < len(result.value) and result.value[len(result.value) - 1] == 0
-        if result is Ok
-        else result.why.isPossible()
     match syscall.ended(path):
-        case Some(name):
-            return Ok(name)
+        case Some(name): return errors.toVoid(syscall.enter(name))
+        case None: return Err(errors.Invalid)
+
+pub impl homeDirectory() -> Option[bytes]:
+    match variable("HOME"):
+        case Some(home):
+            if len(home) > 0:
+                return Some(home.clone())
         case None:
-            return Err(errors.Invalid)
+            pass
+    return None
 
-fn removed(path: bytes) -> Result[Void, errors.Problem]:
-    ensure result is Ok or result.why.isPossible()
-    return errors.toVoid(syscall.remove(try named(path)))
+pub impl cacheDirectory() -> Option[bytes]:
+    return directoryOf("XDG_CACHE_HOME", "/.cache", "/Library/Caches")
 
-lemma filledBeside(fresh: bytes, file: int, data: bytes, steps: List[disk.Step]):
-    require isFilled(file, data, steps)
-    ensure all(disk.isBeside(fresh, file, s) for s in steps)
-    n = len(steps)
-    assert all(disk.isBeside(fresh, file, steps[i]) for i in range(n)):
-        if 0 < i and i < n - 1:
-            assert steps[i] == steps[1:n - 1][i - 1]
+pub impl settingsDirectory() -> Option[bytes]:
+    return directoryOf("XDG_CONFIG_HOME", "/.config", "/Library/Application Support")
 
-lemma inOrder(
-    path: bytes, data: bytes, file: int, middle: List[disk.Step], last: List[disk.Step], done: bool
-):
-    require len(middle) > 0 and len(last) > 0
-    require isFilled(file, data, middle) and last == [disk.Renamed(path + ".new", path)]
-        if done
-        else all(disk.isBeside(path + ".new", file, s) for s in middle)
-            and all(disk.isBeside(path + ".new", file, s) for s in last)
-    ensure isRenewal(
-        path, data, done, [disk.Opened(path + ".new", disk.Anew, file)] + middle + last
-    )
-    all_ = [disk.Opened(path + ".new", disk.Anew, file)] + middle + last
-    assert all_[0] == disk.Opened(path + ".new", disk.Anew, file)
-    if done:
-        assert all_[1:len(all_) - 1] == middle and all_[len(all_) - 1] == last[0]
-    else:
-        assert all_[1:] == middle + last
+# What a variable says on Linux, or a place below the directory of the user.
+fn directoryOf(name: bytes, onLinux: bytes, onMac: bytes) -> Option[bytes]:
+    ensure result is None or result.value != ""
+    if syscall.linux:
+        match variable(name):
+            case Some(said):
+                # One that does not begin with "/" does not count.
+                if path.isAbsolute(said) and len(said) > 0:
+                    return Some(said.clone())
+            case None:
+                pass
+    mut place = try homeDirectory()
+    place.append(onLinux if syscall.linux else onMac)
+    return Some(place)
 
-lemma placedAfter(path: bytes, data: bytes, done: bool, look: disk.Step, rest: List[disk.Step]):
-    require disk.isQuiet(look) and isRenewal(path, data, done, rest)
-    ensure disk.isReplacement(path, data, [look] + rest) if done else disk.isSparing(path, [look] + rest)
-    all_ = [look] + rest
-    n = len(all_)
-    assert all_[0] == look and all_[1] == rest[0]
-    if done:
-        file = rest[0].file
-        middle = rest[1:len(rest) - 1]
-        front = all_[:n - 1]
-        assert len(middle) >= 2 and len(rest) == len(middle) + 2 and n == len(rest) + 1
-        assert front[2:] == middle and front[1] == rest[0] and front[0] == look
-        filledBeside(path + ".new", file, data, middle)
-        assert front[1] == disk.Opened(path + ".new", disk.Anew, file) and front[1] is disk.Opened
-        assert front[1].file == file and len(front) == len(middle) + 2
-        assert all(disk.isBeside(path + ".new", file, front[k]) for k in range(2, len(front))):
-            assert front[k] == front[2:][k - 2] and front[k] == middle[k - 2]
-        assert disk.isSparing(path, front)
-        assert all_[2] == middle[0] and all_[n - 2] == middle[len(middle) - 1]
-        assert all_[3:n - 2] == middle[1:len(middle) - 1]
-        assert all_[n - 1] == rest[len(rest) - 1]
-        assert n >= 5 and all_[1] is disk.Opened and all_[1].file == file
-        assert all(disk.isQuiet(all_[k]) for k in range(3, n - 2)):
-            assert all_[k] == all_[3:n - 2][k - 3] and all_[k] == middle[1:len(middle) - 1][k - 3]
-        assert disk.isReplacement(path, data, all_)
-    elif len(rest) > 1:
-        assert all_[2:] == rest[1:]
+pub impl programPath() -> Result[bytes, errors.Problem]:
+    mut out: bytes = []
+    out.reserve(4096)
+    code = syscall.programPath(mut out)
+    try errors.toVoid(code)
+    return Ok(out)
 
-pub impl append(path: bytes, data: bytes) -> Result[Void, errors.Problem]:
-    return writeTo(path, 2, data)
+pub impl hostName() -> Result[bytes, errors.Problem]:
+    mut out: bytes = []
+    out.reserve(256)
+    code = syscall.hostName(mut out)
+    try errors.toVoid(code)
+    return Ok(out)
 
-pub impl remove(path: bytes) -> Result[Void, errors.Problem]:
-    done = cleared(path)
-    proof:
-        effects += did(disk.Removed(path), path, problemOf(done))
-    return done
-
-# Removes a file or an empty directory.
-fn cleared(path: bytes) -> Result[Void, errors.Problem]:
-    ensure result is Ok or result.why.isPossible()
-    name = try named(path)
-    first = errors.toVoid(syscall.remove(name))
-    if first is Ok:
-        return first
-    if not (first.why is IsDirectory or first.why is Denied):
-        return first
-    # It may be a directory, for which macOS says Denied here.
-    second = errors.toVoid(syscall.removeDirectory(name))
-    if second is Err:
-        if second.why is NotDirectory:
-            return first
-    return second
-
-pub impl rename(path: bytes, to: bytes) -> Result[Void, errors.Problem]:
-    done = renamed(path, to)
-    proof:
-        effects += did(disk.Renamed(path, to), "", problemOf(done))
-    return done
-
-pub impl createDirectory(path: bytes) -> Result[Void, errors.Problem]:
-    done = made(path)
-    proof:
-        effects += did(disk.MadeDirectory(path), path, problemOf(done))
-    return done
-
-fn made(path: bytes) -> Result[Void, errors.Problem]:
-    ensure result is Ok or result.why.isPossible()
-    return errors.toVoid(syscall.makeDirectory(try named(path)))
-
-pub impl list(path: bytes) -> Result[List[bytes], errors.Problem]:
-    found = namesIn(path)
-    proof:
-        names: List[bytes] = found.value if found is Ok else []
-        effects += did(disk.Listed(path, names), path, problemOf(found))
-    return found
-
-fn namesIn(path: bytes) -> Result[List[bytes], errors.Problem]:
-    ensure result is Ok or result.why.isPossible()
-    entries = try entriesOf(path)
-    mut names: List[bytes] = []
-    for entry in entries:
-        mut name = entry.name.clone()
-        if entry.kind is Directory:
-            name.push('/')
-        names.push(name)
-    return Ok(names)
-
-# What a directory has, in no certain order.
-fn entriesOf(path: bytes) -> Result[List[tree.Entry], errors.Problem]:
-    ensure all(tree.isName(e.name) for e in result.value)
-        if result is Ok
-        else result.why.isPossible()
-    return entriesFrom(try opening(path, 0))
-
-# What an open directory has. It is closed then.
-fn entriesFrom(directory: int) -> Result[List[tree.Entry], errors.Problem]:
-    ensure all(tree.isName(e.name) for e in result.value)
-        if result is Ok
-        else result.why.isPossible()
-    mode = syscall.mode(directory)
-    if mode < 0 or mode // 4096 != 4:
-        _ = syscall.close(directory)
-        return Err(errors.NotDirectory)
-    mut entries: List[tree.Entry] = []
-    mut n = 1
-    while true:
-        invariant -4096 < n and all(tree.isName(e.name) for e in entries)
-        mut data: bytes = []
-        data.reserve(65536)
-        n = syscall.entries(directory, mut data)
-        if n <= 0:
-            break
-        readEntries(mut entries, data, directory)
-    _ = syscall.close(directory)
-    try errors.toVoid(n)
-    return Ok(entries)
-
-fn readEntries(mut entries: List[tree.Entry], data: bytes, directory: int):
-    require all(tree.isName(e.name) for e in entries)
-    ensure all(tree.isName(e.name) for e in entries)
-    kind = syscall.entryKind()
-    mut at = 0
-    while len(data) - at >= 24:
-        invariant 0 <= at <= len(data) and all(tree.isName(e.name) for e in entries)
-        decreases len(data) - at
-        length = data[at + 16] + 256 * data[at + 17]
-        if length < 24 or length > len(data) - at:
-            return
-        mut end = at + kind + 1
-        while end < at + length and data[end] != 0:
-            invariant at + kind < end and at + length <= len(data)
-            decreases at + length - end
-            end += 1
-        start = at + kind + 1
-        if start < end and end <= len(data):
-            name = data[start:end]
-            if tree.isName(name):
-                mut what = kindOf(data[at + kind])
-                # Some file systems do not say what an entry is.
-                if data[at + kind] == 0:
-                    match aboutIn(directory, name):
-                        case Ok(found):
-                            what = kindOf(found.mode // 4096)
-                        case Err(_):
-                            pass
-                entries.push(tree.Entry(name.clone(), what))
-        at += length
+pub impl processId() -> int:
+    return syscall.program()
 
 pub impl variables() -> List[bytes]:
     mut whole: bytes = []

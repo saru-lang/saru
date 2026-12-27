@@ -184,6 +184,7 @@ func TestNanosecondsAreThoseOfGo(t *testing.T) {
 }
 
 const inside = `use std::errors
+use std::fs
 use std::fs::tree
 use std::os
 
@@ -200,7 +201,7 @@ fn said[T](mut out: bytes, name: bytes, r: Result[T, errors.Problem]):
 
 fn allOf(mut out: bytes, dir: bytes) -> Result[Void, errors.Problem]:
     ensure true
-    root = try os.openRoot(dir)
+    root = try fs.openRoot(dir)
     try root.createDirectory("new")
     file = try root.create("new/file")
     try file.write("inside")
@@ -236,11 +237,11 @@ fn allOf(mut out: bytes, dir: bytes) -> Result[Void, errors.Problem]:
     said(mut out, "full", full)
     try root.remove("new/other")
     try root.remove("new")
-    owner = try os.owner(dir)
-    try os.setOwner(dir, owner)
-    none = os.owner("no such file")
+    owner = try fs.owner(dir)
+    try fs.setOwner(dir, owner)
+    none = fs.owner("no such file")
     said(mut out, "none", none)
-    nowhere = os.openRoot("no such directory")
+    nowhere = fs.openRoot("no such directory")
     said(mut out, "nowhere", nowhere)
     for place in [os.cacheDirectory(), os.settingsDirectory()]:
         match place:

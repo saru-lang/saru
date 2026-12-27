@@ -347,7 +347,7 @@ func TestFunctionsKeptAreRefused(t *testing.T) {
 		{"what waits", "fn wait(p: Receiver[int]) -> int:\n    _ = p.receive()\n    return 1\nfn f(take p: Receiver[int]) -> fn(int) -> int:\n    return fn(x) = wait(p)", "channel", "end of a channel"},
 		{"what does something outside", "use std::os\nfn say(x: int) -> int:\n    _ = os.errorOutput().write(\"x\")\n    return x\nfn f() -> fn(int) -> int:\n    return say", "unknown-name", "say"},
 		{"an end of a channel in a record", "type R(out: Sender[int], n: int)\nfn f(take r: R) -> fn(int) -> int:\n    return fn(x) = g(r)\nfn g(r: R) -> int:\n    return r.n", "type", "end of a channel"},
-		{"a value that is closed", "use std::os\ntype R(file: os.File, n: int)\nfn g(r: R) -> int:\n    return r.n\nfn f(take r: R) -> fn(int) -> int:\n    return fn(x) = g(r)", "type", "closed"},
+		{"a value that is closed", "use std::fs\ntype R(file: fs.File, n: int)\nfn g(r: R) -> int:\n    return r.n\nfn f(take r: R) -> fn(int) -> int:\n    return fn(x) = g(r)", "type", "closed"},
 		{"a view as the result", "fn f() -> fn(List[int]) -> view List[int]:\n    return fn(x) = x\nimpl go() -> int:\n    return len(f()([1]))", "reference", "view"},
 		{"lent to a method of an interface", "interface I:\n    fn n(self, f: fn(int) -> int) -> int", "syntax", "write take before the parameter"},
 	} {
@@ -522,15 +522,15 @@ func TestPromisesOfGenericImpls(t *testing.T) {
 // itself too, which are no data types: the kernel then refused every proof.
 func TestInterfaceOfALibraryAsAField(t *testing.T) {
 	t.Parallel()
-	r := check(t, map[string]string{"spec.sa": `use std::fs::tree
-use std::os
+	r := check(t, map[string]string{"spec.sa": `use std::fs
+use std::fs::tree
 
 type Site(files: tree.Files)
 
 type Kind = One | Two(n: int) | Three
 
-fn folder(path: bytes) -> os.Directory:
-    return os.Directory(path)
+fn folder(path: bytes) -> fs.Directory:
+    return fs.Directory(path)
 
 law onlyOne(k: Kind):
     require k is Two
