@@ -23,6 +23,7 @@ use std::net::http::routes
 use std::net::http::stream
 use std::net::http::websocket
 use std::net::url
+use std::strconv
 use std::time
 
 type Echo() implements websocket.Handler
@@ -43,7 +44,7 @@ impl Clock:
                 from = origin
             case None:
                 pass
-        _ = socket.send(websocket.Text(f"{http.part(r, "name")} {from} {socket.protocol()}"))
+        _ = socket.send(websocket.Text(f"{strconv.quote(http.part(r, "name"))} {strconv.quote(from)} {socket.protocol()}"))
         t = spawn tick(socket.speaker())
         for m in socket:
             match m:
@@ -356,7 +357,7 @@ func talks(t *testing.T, dial func() (net.Conn, error)) {
 
 	// The server speaks by itself, and ends the connection with a reason.
 	l = open("/clock/ann", "Origin: https://friend.example\r\nSec-WebSocket-Protocol: x, a, b\r\n")
-	l.want(0x81, "ann https://friend.example b")
+	l.want(0x81, `"ann" "https://friend.example" b`)
 	l.write(0x81, "me")
 	l.want(0x81, "heard me")
 	for i := range 3 {

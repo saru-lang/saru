@@ -368,7 +368,7 @@ func TestCookiesAreThoseOfGo(t *testing.T) {
 			// To Go a cookie for a host alone takes the place of one for all
 			// hosts below it. Here they are two, as they are to browsers.
 			domain := pick(r, "", "", "", "; Domain=ex.com", "; domain=.ex.com", "; Domain=www.ex.com", "; Domain=com", "; Domain=EX.com", "; Domain=127.0.0.1")
-			line := pick(r, "a", "b", "c") + strconv.Itoa(min(1, len(domain))) + "=" + pick(r, "1", "2", "x y", "") + domain
+			line := pick(r, "a", "b", "c", "a", "b", "c", "é", "a b") + strconv.Itoa(min(1, len(domain))) + "=" + pick(r, "1", "2", "x y", "") + domain
 			line += pick(r, "", "", "; Path=/", "; path=/a", "; Path=/a/", "; Path=a")
 			line += pick(r, "", "", "; Max-Age=60", "; Max-Age=0", "; Max-Age=-1", "; Expires=Sun, 06 Nov 1994 08:49:37 GMT", "; Expires=Fri, 31-Dec-2060 23:59:59 GMT")
 			// Go takes a cookie that only HTTPS may carry from plain HTTP as well.
@@ -396,5 +396,14 @@ func TestCookiesAreThoseOfGo(t *testing.T) {
 		if out, err := output(t, exe, file); err != nil || strings.TrimRight(out, "\n") != strings.TrimRight(want.String(), "\n") {
 			t.Fatalf("%v; after\n%s\ngot\n%s\nwant\n%s", err, in.String(), out, want.String())
 		}
+	}
+	// A path that is no text belongs to no address. Go forgets it and sends the cookie more
+	// widely than the server has asked for.
+	file := filepath.Join(t.TempDir(), "in")
+	if err := os.WriteFile(file, []byte("http://ex.com/a\ta=\xff; Path=/a\nhttp://ex.com/a\tb=1; Path=/\xff\nhttp://ex.com/a\t\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := output(t, exe, file); err != nil || out != "a=\xff\n" {
+		t.Errorf("%q, %v", out, err)
 	}
 }
