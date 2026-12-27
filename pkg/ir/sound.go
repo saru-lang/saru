@@ -10,7 +10,8 @@ import (
 var Careful bool
 
 // sound says what is wrong with the code of a function: it uses a value where
-// nothing has made it yet on some way there.
+// nothing has made it yet on some way there. That holds for constants too, since
+// one can have a register, which holds something else before.
 func (f *Func) sound() error {
 	at := map[*Value]int{} // the flag of each value
 	for _, b := range f.Blocks {
@@ -69,7 +70,7 @@ func (f *Func) sound() error {
 		}
 		has := func(s flags, v *Value) bool {
 			i, known := at[v]
-			return known && s != nil && s.has(i) || v.Op == Const
+			return known && s != nil && s.has(i)
 		}
 		lacks := func(v *Value, what func() string) error {
 			if v = find(v); has(now, v) {

@@ -87,6 +87,29 @@ impl f(xs: List[int]) -> List[int]:
 	}
 }
 
+// A loop of known length gives way to one instruction, and what comes after it
+// uses a constant that was made in the loop. Found by TestRandomPrograms, seed
+// 6104770.
+//
+// [spec: building/optimizations-keep-the-meaning]
+func TestConstantsOfALoopWithoutHoist(t *testing.T) {
+	t.Parallel()
+	const code = `impl f(xs: List[int]) -> List[int]:
+    mut out: List[int] = []
+    for _ in range(3):
+        out.push(1099511627776)
+    out.push(1099511627776)
+    return out
+`
+	_, _, wrong, err := differs(t.TempDir(), code, tested(t), []string{"hoist"}, [][]int64{{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wrong != "" {
+		t.Error(wrong)
+	}
+}
+
 // The first element of a list is stored in new memory and moved out of it at once.
 // When the loop that does so is written out, that store is read before the one
 // behind it, though the load names an older state of memory.
