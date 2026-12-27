@@ -41,6 +41,7 @@ type Directory(from: fs.Root, maxAge: time.Duration) implements stream.Handler:
         self, request: http.Request, client: net.Address, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
         ensure staysBelow(self.from.path, effects)
+        ensure self.from.path == "" or saysWhy(talk.status(), effects)
 
 # Whether all that was done with files is about what is below a directory, and only reads.
 fn staysBelow(root: bytes, did: List[effects.Effect]) -> bool:
@@ -72,9 +73,37 @@ fn isInside(root: bytes, path: bytes) -> bool:
 fn hasOpened(file: int, done: List[effects.Effect]) -> bool:
     return any(a is Filed and a.step is disk.Opened and a.step.file == file for a in done)
 
+# Whether a path that was refused has the status for that, and 500 has a cause.
+fn saysWhy(status: Option[int], did: List[effects.Effect]) -> bool:
+    return all(isRefusal(a) implies status == Some(statusOf(a.step.why)) for a in did)
+        and (status == Some(500) implies hasFault(did))
+
+# Reading an open file is refused without its path.
+fn isRefusal(a: effects.Effect) -> bool:
+    return a is Filed and a.step is disk.Refused and a.step.what != ""
+
+# The status for a path that gives no file. Whatever stands in the way of the client there is
+# 404 and tells no more, and 500 is for what is wrong with the server.
+fn statusOf(why: errors.Problem) -> int:
+    match why:
+        case NotFound | Denied | IsDirectory | NotDirectory | NameTooLong | LinkLoop | Invalid:
+            return 404
+        case Exists | NotEmpty | ReadOnly | OtherDevice | TooManyFiles | Full | Exhausted:
+            return 500
+        case InUse | NoHost | Refused | Unreachable | TimedOut | Closed | UnknownHost:
+            return 500
+        case UnknownVersion | Untrusted | Malformed | Truncated | TooLong | Other(_):
+            return 500
+
+fn hasFault(did: List[effects.Effect]) -> bool:
+    return any(a is Filed and a.step is disk.Refused and statusOf(a.step.why) == 500 for a in did)
+
 # The same for any tree. It gives each file as a whole, so that is for files that fit into
 # the memory. They are known by their contents, because those of an archive in a program say
 # nothing of when they were changed.
+#
+# What cannot be promised yet: that it says statusOf for what from refuses, because tree.Files
+# does not tell what it has done.
 type Tree(from: tree.Files, maxAge: time.Duration) implements stream.Handler
 
 # What is known of a file. changed is time.epoch if nobody knows it. tag

@@ -39,22 +39,33 @@ pub impl Directory:
                             or step is disk.Refused and step.what == place
                         placeIsBelow(self.from.path, step, place, effects)
                         assert areBelow(self.from.path, effects, effects)
+                    before = effects
                 match looked:
                     case Err(why):
-                        return self.tell(failure(why), effects, mut talk)
+                        told = self.tell(failure(why), effects, mut talk)
+                        proof:
+                            if self.from.path != "":
+                                refusedOnly(place, why)
+                                saysMore(talk.status(), before, effects[len(before):])
+                        return told
                     case Ok(info):
-                        if info.kind is Directory:
-                            return self.tell(onward(request), effects, mut talk)
                         if info.kind is not File:
-                            return self.tell(plain(404), effects, mut talk)
+                            mut other = plain(404)
+                            if info.kind is Directory:
+                                other = onward(request)
+                            told = self.tell(other, effects, mut talk)
+                            proof:
+                                saysNothing(talk.status(), before, effects[len(before):])
+                            return told
                         proof:
                             seen = effects
                         sent = self.send(request, way, seen, mut talk)
                         proof:
                             joinsBelow(self.from.path, seen, effects[len(seen):])
+                            if self.from.path != "":
+                                saysAfter(talk.status(), seen, effects[len(seen):])
                         return sent
 
-    # Gives a whole answer after some looks.
     fn tell(
         self, move response: http.Response, ghost seen: List[effects.Effect], mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
@@ -63,13 +74,13 @@ pub impl Directory:
             and areBelow(self.from.path, seen, seen)
         ensure (result is Ok or result.why.isPossible())
             and areBelow(self.from.path, seen + effects, seen + effects)
+        ensure talk.status() == Some(response.status) and effects.areNoFiles()
         told = talk.respond(response)
         proof:
             noneIsBelow(self.from.path, effects, seen + effects)
             joinsBelow(self.from.path, seen, effects)
         return told
 
-    # Sends a file that was looked at, as seen says.
     fn send(
         self,
         request: http.Request,
@@ -80,6 +91,7 @@ pub impl Directory:
         require talk.state is Requested and isShown(way)
         ensure result is Ok or result.why.isPossible()
         ensure areBelow(self.from.path, effects, seen + effects)
+        ensure self.from.path == "" or saysWhy(talk.status(), effects)
         proof:
             placeIsInside(self.from.path, way)
         match self.from.open(way):
@@ -106,6 +118,9 @@ pub impl Directory:
                     assert areBelow(self.from.path, did, seen + effects)
                     noneIsBelow(self.from.path, effects[len(did):], seen + effects)
                     bothBelow(self.from.path, did, effects[len(did):], seen + effects)
+                    if self.from.path != "":
+                        refusedOnly(tree.join(self.from.path, way), why)
+                        saysMore(talk.status(), did, effects[len(did):])
                 return told
             case Ok(f):
                 proof:
@@ -113,6 +128,7 @@ pub impl Directory:
                 sent = self.sendOpen(request, way, f, mut talk)
                 proof:
                     openIsBelow(self.from.path, way, f.id, seen, did, effects[len(did):])
+                    saysAfter(talk.status(), did, effects[len(did):])
                 return sent
 
     fn sendOpen(
@@ -120,12 +136,15 @@ pub impl Directory:
     ) -> Result[Void, errors.Problem]:
         require talk.state is Requested
         ensure (result is Ok or result.why.isPossible()) and onlyReads(f.id, effects)
+        ensure saysWhy(talk.status(), effects)
         known = about(f, way)
         proof:
             before = effects
         sent = self.sendKnown(request, known, f, mut talk)
         proof:
             readsJoin(f.id, before, effects[len(before):])
+            readsSay(f.id, talk.status(), effects)
+            faultStays(before, effects[len(before):])
         return sent
 
     fn sendKnown(
@@ -137,6 +156,7 @@ pub impl Directory:
     ) -> Result[Void, errors.Problem]:
         require talk.state is Requested
         ensure (result is Ok or result.why.isPossible()) and onlyReads(f.id, effects)
+        ensure talk.status() == Some(500) implies known is Err and statusOf(known.why) == 500
         match known:
             case Err(why):
                 return talk.respond(failure(why))
@@ -164,7 +184,7 @@ fn wrongMethod() -> http.Response:
 
 fn plain(status: int) -> http.Response:
     require 100 <= status < 1000
-    ensure result.isSafe()
+    ensure result.isSafe() and result.status == status
     mut body: bytes = http.statusText(status).clone()
     body.push('\n')
     return http.Response(status, http.Plain, [], body)
@@ -187,23 +207,24 @@ lemma placeIsBelow(root: bytes, s: disk.Step, place: bytes, done: List[effects.E
     pass
 
 fn failure(why: errors.Problem) -> http.Response:
-    ensure result.isSafe()
-    match why:
-        case NotFound | NotDirectory | Denied | Invalid:
-            return plain(404)
-        # The path is longer than macOS or Linux takes it.
-        case Other(63 | 1036):
-            return plain(404)
-        # There is a link on the way.
-        case Other(62 | 1040):
-            return plain(404)
-        case _:
-            return plain(500)
+    ensure result.isSafe() and result.status == statusOf(why)
+    return plain(statusOf(why))
 
-# What a request gets for a directory without the "/" at its end: the same with it, from
-# where the last name is.
+lemma refusedOnly(place: bytes, why: errors.Problem):
+    require place != ""
+    ensure saysWhy(Some(statusOf(why)), [effects.Filed(disk.Refused(place, why))])
+    did = [effects.Filed(disk.Refused(place, why))]
+    if statusOf(why) == 500:
+        assert did[0] is Filed and did[0].step is disk.Refused
+
+lemma saysMore(status: Option[int], did: List[effects.Effect], more: List[effects.Effect]):
+    require saysWhy(status, did) and more.areNoFiles()
+    ensure saysWhy(status, did + more)
+    faultStays(did, more)
+    assert all(not isRefusal(a) for a in more)
+
 fn onward(request: http.Request) -> http.Response:
-    ensure result.isSafe()
+    ensure result.isSafe() and result.status != 500
     place = request.path()
     name = lastName(place)
     path: view bytes = request.target
@@ -220,6 +241,11 @@ fn lastName(place: bytes) -> view bytes:
         decreases from
         from -= 1
     return place[from:]
+
+lemma saysNothing(status: Option[int], did: List[effects.Effect], more: List[effects.Effect]):
+    require status != Some(500) and all(not isRefusal(a) for a in did) and more.areNoFiles()
+    ensure saysWhy(status, did + more)
+    assert all(not isRefusal(a) for a in more)
 
 lemma joinsBelow(root: bytes, a: List[effects.Effect], b: List[effects.Effect]):
     require areBelow(root, a, a) and areBelow(root, b, a + b)
@@ -260,6 +286,11 @@ lemma openedStays(file: int, done: List[effects.Effect], more: List[effects.Effe
             and done[k].step.file == file
         for k in range(len(done))
     )
+
+lemma saysAfter(status: Option[int], seen: List[effects.Effect], did: List[effects.Effect]):
+    require saysWhy(status, did) and all(not isRefusal(a) for a in seen)
+    ensure saysWhy(status, seen + did)
+    faultStays(seen, did)
 
 lemma noneIsBelow(root: bytes, did: List[effects.Effect], done: List[effects.Effect]):
     require did.areNoFiles()
@@ -326,9 +357,9 @@ fn isRead(file: int, s: disk.Step) -> bool:
 fn onlyReads(file: int, did: List[effects.Effect]) -> bool:
     return all(a is Filed implies isRead(file, a.step) for a in did)
 
-# What is known of an open file. What is no file is not there.
 fn about(f: fs.File, way: bytes) -> Result[About, errors.Problem]:
     ensure (result is Ok or result.why.isPossible()) and onlyReads(f.id, effects)
+    ensure result is Err and statusOf(result.why) == 500 implies hasFault(effects)
     info = try f.info()
     if info.kind is not File:
         return Err(errors.NotFound)
@@ -393,6 +424,17 @@ lemma readsJoin(file: int, a: List[effects.Effect], b: List[effects.Effect]):
         implies onlyReads(file, a + b)
     pass
 
+lemma readsSay(file: int, status: Option[int], did: List[effects.Effect]):
+    require onlyReads(file, did)
+    ensure all(not isRefusal(a) for a in did)
+    assert all(not isRefusal(did[k]) for k in range(len(did))):
+        if did[k] is Filed:
+            assert isRead(file, did[k].step)
+
+lemma faultStays(a: List[effects.Effect], b: List[effects.Effect]):
+    ensure hasFault(a) or hasFault(b) implies hasFault(a + b)
+    pass
+
 # The bytes that go out, if any do.
 fn spanOf(c: Choice, length: int) -> Option[Span]:
     require 0 <= length and (c is Part implies 0 <= c.from < c.to <= length)
@@ -404,10 +446,9 @@ fn spanOf(c: Choice, length: int) -> Option[Span]:
         case _:
             return None
 
-# The answer without its body.
 fn answerFor(a: About, c: Choice, fresh: time.Duration) -> http.Response:
     require c is Part implies 0 <= c.from < c.to
-    ensure result.isSafe() and result.body == ""
+    ensure result.isSafe() and result.body == "" and result.status != 500
     mut headers = headersFor(a, fresh)
     proof:
         headersAreFree(a, fresh)
@@ -480,14 +521,13 @@ lemma isFreeWith(name: string, value: bytes):
     ensure http.isAllowedHeader(header.Header(name, value))
     pass
 
-# A file that has become shorter fails with Truncated, and the client learns that it has not got
-# all of it.
 fn copied(f: fs.File, span: Span, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
     ensure (result is Ok or result.why.isPossible()) and onlyReads(f.id, effects)
+    ensure talk.status() == old(talk).status()
     mut buffer: bytes = []
     mut at = span.from
     while at < span.to:
-        invariant 0 <= at <= span.to and onlyReads(f.id, effects)
+        invariant 0 <= at <= span.to and onlyReads(f.id, effects) and talk == old(talk)
         decreases span.to - at
         most = piece if span.to - at > piece else span.to - at
         buffer.clear()
