@@ -356,10 +356,15 @@ func (g *gen) call(st *state, e *core.Expr) *kernel.Term {
 	var result *kernel.Term
 	if f.Result.Kind != core.Unit {
 		result = g.fresh(f.Name, sortOf(f.Result))
+		if is := g.exactly(result, g.ensures(f, in, final, result, true)); is != nil && len(is.Free()) == 0 {
+			result = is
+		}
 		st.assume(g.stored(result, f.Result)...)
 	}
 	for _, c := range g.ensures(f, in, final, result, true) {
-		st.assume(c.f)
+		if !e.Spells || !repeats(c.f) {
+			st.assume(c.f)
+		}
 	}
 	return result
 }
@@ -401,6 +406,11 @@ func (g *gen) calls(st *state, e *core.Expr) (in, final env) {
 			continue
 		}
 		v := g.fresh(p.Name, in[p.Name].Sort)
+		if e.Spells {
+			if is := g.exactly(v, g.ensures(f, in, final.with(p.Name, v), nil, true)); is != nil {
+				v = is
+			}
+		}
 		final[p.Name] = v
 		if f.Private && p.Name == "self" {
 			st.assume(g.held(v, p.Type)...)

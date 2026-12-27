@@ -326,7 +326,10 @@ type Expr struct {
 	// this remainder is taken here, or the quotient.
 	Wraps bool
 	// Echo says that this call only says what the code with its name gives.
-	Echo    bool
+	Echo bool
+	// Spells says that this call adds a part to a text with values. Claims then have
+	// what the text is so far, in the words of a promise, and not a name for it.
+	Spells  bool
 	Pos     Pos
 	Type    *Type
 	Name    string

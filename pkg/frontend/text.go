@@ -253,6 +253,7 @@ func (c *checker) written(e *core.Expr, want *core.Type) *core.Expr {
 		}
 		s := &core.Stmt{Kind: core.Do, Pos: a.Pos, Expr: add}
 		c.stmt(s)
+		s.Expr.Spells = s.Expr.Kind == core.Call
 		c.hoisted = append(c.hoisted, s)
 	}
 	if want != nil && want.Kind == core.Lent { // it stays where it is, to be freed there
