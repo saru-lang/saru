@@ -45,6 +45,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -905,6 +906,29 @@ func matches(b bench, filters []string) bool {
 	return false
 }
 
+// choose gives the items of some modules, or of those the ones of a part. Neighbours in the
+// list take about as long, so each part gets every so many.
+func choose(all []bench, filters []string, part string) ([]bench, error) {
+	of, parts := 0, 1
+	if part != "" {
+		if n, err := fmt.Sscanf(part, "%d/%d", &of, &parts); n != 2 || err != nil || of < 0 || of >= parts {
+			return nil, fmt.Errorf("-part is %q, and not such as 0/3", part)
+		}
+	}
+	var out []bench
+	i := 0
+	for _, b := range all {
+		if !matches(b, filters) {
+			continue
+		}
+		if i%parts == of {
+			out = append(out, b)
+		}
+		i++
+	}
+	return out, nil
+}
+
 func fmtTime(b bench, times int, us int64) string {
 	if b.unit == "MB/s" && b.bytes > 0 {
 		mbps := float64(b.bytes) * float64(times) / (float64(us) / 1e6) / (1 << 20)
@@ -928,10 +952,12 @@ func main() {
 	old := flag.String("old", "", "compare with the library of this checkout, and not with Go")
 	new := flag.String("new", ".", "the checkout that is compared with the one in -old")
 	slower := flag.String("slower", "", "with -old, add what has become slower to this file")
+	part := flag.String("part", "", "only a part of the items, such as every third for 0/3")
 	flag.Parse()
-	filters := flag.Args()
+	chosen, err := choose(benches, flag.Args(), *part)
+	must(err)
 	if *old != "" {
-		must(twoVersions(*old, *new, *slower, *rounds, *target, filters))
+		must(twoVersions(*old, *new, *slower, *rounds, *target, chosen))
 		return
 	}
 	if *data != "" {
@@ -973,16 +999,9 @@ func main() {
 	input := filepath.Join(dir, "input.bin")
 	writeInput(input, sec)
 
-	var chosen []bench
-	hasSize := false
-	for _, b := range benches {
-		if matches(b, filters) {
-			chosen = append(chosen, b)
-			if b.size {
-				hasSize = true
-			}
-		}
-	}
+	chosen, err = choose(benches, flag.Args(), *part) // with their bytes
+	must(err)
+	hasSize := slices.ContainsFunc(chosen, func(b bench) bool { return b.size })
 
 	head := "| Module | What | Saru | Go | Against Go |"
 	sep := "|---|---|---|---|---|"
