@@ -116,7 +116,6 @@ func (c *checker) behind(e *core.Expr) string {
 func (c *checker) absolute(name string) string {
 	if of, rest, ok := strings.Cut(name, "."); ok {
 		if m, ok := c.at.mod.seen[of]; ok {
-			c.oldTable(m, rest)
 			c.shown(m, rest)
 			return m.full(rest)
 		}

@@ -96,11 +96,3 @@ var AtHome = sync.OnceValue(func() (out []string) {
 	}
 	return out
 })
-
-// IsOfType says that the new name is that of a function, a law or a type that a type of
-// the language has, and no method and no expression, whose arguments have one letter.
-func (r Renamed) IsOfType() bool {
-	name, brackets := strings.CutSuffix(r.New, "()")
-	of, last, ok := strings.Cut(name, ".")
-	return ok && len(of) > 1 && !strings.ContainsAny(last, ".( ") && (brackets || r.Is() == "type")
-}

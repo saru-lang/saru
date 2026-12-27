@@ -1,21 +1,15 @@
 Feature: Formatting
 
-  @formatting/writes-old-forms-anew
-  Scenario: saru fmt brings code to the forms of this version
-    Given a file that was written for an older version
-    When it uses a word or a sign that has another form now
-    Then the check refuses it with a message that shows the new form
-    And saru fmt writes the new form and changes nothing that the file means
+  @formatting/changes-nothing-else
+  Scenario: saru fmt gives a file its layout and its order and nothing else
+    Given a file whose words can be read
+    When saru fmt has written it
+    Then every name in it is the one that somebody wrote
+    And the file means what it meant
 
-  @formatting/leaves-names-to-people
-  Scenario: A name that is a word of the language now is left to a person
-    Given a file that gives a parameter a name that is a type now
+  @formatting/leaves-what-it-cannot-read
+  Scenario: A file that cannot be read stays as it is
+    Given a file with a mistake in how it is written
     When saru fmt reads it
-    Then it says which name that is, and that name stays
-    And all else in the file has its new form
-
-  @formatting/goes-on-past-mistakes
-  Scenario: Whoever updates a program sees at once what is left
-    Given a program that was written for an older version and has places that only a person can change
-    When saru fmt has brought it to the forms of this version
-    Then it lists the first such place of each declaration
+    Then it says where the mistake is
+    And the file is not changed

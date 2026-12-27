@@ -34,31 +34,9 @@ type Move struct {
 	Below    string
 }
 
-// Renewed gives the files of a directory with what older versions wrote in another way, as
-// use std.strings, in its new form.
-func Renewed(files map[string]string) map[string]string {
-	out := map[string]string{}
-	for n, src := range files {
-		var beside []string
-		for _, other := range slices.Sorted(maps.Keys(files)) {
-			if other != n {
-				beside = append(beside, files[other])
-			}
-		}
-		out[n] = frontend.Renewed(n, src, beside...)
-	}
-	return out
-}
-
 // Module gives the files of a directory the layout and the order that they
-// should have. A file that cannot be read keeps its layout, with a diagnostic.
-// What older versions wrote in another way gets its new form.
-func Module(files map[string]string) ([]*File, []*core.Diagnostic) {
-	return ModuleAs(files, Renewed(files))
-}
-
-// ModuleAs does it with renewed for the files in their new form.
-func ModuleAs(files, renewed map[string]string) (out []*File, bad []*core.Diagnostic) {
+// should have. A file that cannot be read stays as it is, with a diagnostic.
+func Module(files map[string]string) (out []*File, bad []*core.Diagnostic) {
 	names := slices.Collect(maps.Keys(files))
 	isSpec := func(n string) bool { return path.Base(n) == "spec.sa" }
 	slices.SortFunc(names, func(a, b string) int {
@@ -75,26 +53,17 @@ func ModuleAs(files, renewed map[string]string) (out []*File, bad []*core.Diagno
 	for _, n := range names {
 		if by.spec = isSpec(n); by.spec {
 			for _, code := range names {
-				if o, d := frontend.Sketch(code, renewed[code]); d == nil && !isSpec(code) {
+				if o, d := frontend.Sketch(code, files[code]); d == nil && !isSpec(code) {
 					newText(o).makes(by.made)
 					read[code] = o
 				}
 			}
 		}
-		f, asks, d := file(n, files[n], renewed[n], read[n], by)
+		f, asks, d := file(n, files[n], read[n], by)
 		if d != nil {
 			bad = append(bad, d)
-			left := []string{n}
 			if isSpec(n) {
-				left = names // the others follow its order
-			}
-			for _, n := range left {
-				if renewed[n] != files[n] {
-					out = append(out, unread(n, files[n], renewed[n]))
-				}
-			}
-			if isSpec(n) {
-				break
+				break // the others follow its order
 			}
 			continue
 		}
@@ -106,23 +75,15 @@ func ModuleAs(files, renewed map[string]string) (out []*File, bad []*core.Diagno
 	return out, bad
 }
 
-// unread gives a file that cannot be read, or whose order nobody knows, only its new forms.
-func unread(name, src, renewed string) *File {
-	f := &File{Name: name, Text: renewed, changed: true}
-	f.Lines, f.First = lines(src, renewed)
-	return f
-}
-
 // rounds is how often a file is written until nothing changes. Once is enough
 // unless comments stand where no line can begin.
 const rounds = 5
 
-// file writes the file src, whose text with new forms is renewed. first is the
-// outline of that, or nil.
-func file(name, src, renewed string, first *frontend.Outline, by *promises) (*File, *promises, *core.Diagnostic) {
+// file writes the file src. first is its outline, or nil.
+func file(name, src string, first *frontend.Outline, by *promises) (*File, *promises, *core.Diagnostic) {
 	if first == nil {
 		var d *core.Diagnostic
-		if first, d = frontend.Sketch(name, renewed); d != nil {
+		if first, d = frontend.Sketch(name, src); d != nil {
 			return nil, nil, d
 		}
 	}
@@ -130,7 +91,7 @@ func file(name, src, renewed string, first *frontend.Outline, by *promises) (*Fi
 		return nil, nil, &core.Diagnostic{Pos: core.Pos{File: name, Line: line, Col: 1}, Code: "internal",
 			Message: "this is a mistake of saru fmt and not of the file, which stays as it is: " + what}
 	}
-	at, last := renewed, first
+	at, last := src, first
 	var asks *promises
 	for i := 0; ; i++ {
 		var next string

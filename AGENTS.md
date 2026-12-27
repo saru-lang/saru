@@ -2,6 +2,8 @@
 
 This repository holds the language Saru: its compiler and prover in Go, and its standard library in Saru under `std/`. Read [the guide](guide/guide.md) before you write Saru, because it looks like Python and means something else.
 
+Before 1.0 names and forms may change without a transition, and no tool rewrites code for it, because one that changes what people wrote gets it wrong sometimes.
+
 ## What makes the library right
 
 The spec does. Saru exists so that code needs no tests: whoever reads `spec.sa` knows what the code does, because an implementation that does anything else is not proved. The standard library has to show that this holds, so its behavior is held by promises alone, and nobody adds a test in Go or Saru for it. The Go tests are for the compiler, the prover and the runtime, which no spec covers. Where one of them still checks what the library does, it goes when a promise says the same.

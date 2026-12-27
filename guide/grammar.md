@@ -28,7 +28,7 @@ as proof  law proof lemma ghost opaque represents
 as neither  i8 i16 i32 f32 float Bytes
 ```
 
-The first four in the last line are for types that a later version has, and the other two are what `f64` and `bytes` were called before version 0.4.0.
+The first four in the last line are for types that a later version has, and the other two are not names either, since `f64` and `bytes` are meant.
 
 These have a meaning in one place and are names everywhere else: `as`, `by`, `from`, `with`, `extern` and `slow`, `result` in an `ensure`, and `sum`, `size`, `set`, `hash`, `embed` and `channel` ahead of a bracket.
 

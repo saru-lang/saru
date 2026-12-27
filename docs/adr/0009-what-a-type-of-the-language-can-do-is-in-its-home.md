@@ -36,7 +36,7 @@ Executables have the same size.
 
 ## The way there
 
-`saru fmt` writes the old names anew from `renamed.txt`, for users as for the library, and the compiler tells the new form of a name whose module is gone. A module counts as gone when its directory is, so each type goes in by itself and everything is whole in between:
+A module counts as gone when its directory is, so each type goes in by itself and everything is whole in between:
 
 1. `xs.cut(n)` of the language becomes `xs.truncate(n)`, so that `cut` is free for texts.
 2. `std::strings` goes to `bytes`. `string` gets the questions that it lacks, such as `contains`, in the same step, because the text of a program does not tell which of the two a value is.

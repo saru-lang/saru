@@ -487,62 +487,7 @@ type T = A  # why A
 	}
 }
 
-// Forms that an older version took are written anew, and lines that get longer or
-// shorter by that are broken where they have to be.
-// [spec: formatting/writes-old-forms-anew]
-func TestOldFormsGetTheNewOnes(t *testing.T) {
-	t.Parallel()
-	f := formatted(t, map[string]string{"spec.sa": `use std.uuid
-use std.net.http
-use std.net
-use std.html.template as pages
-
-# How long a float is.
-fn long(x: float, s: Bytes) -> List[Bytes]:
-    return [f"{float.trunc(x)} Bytes", uuid.lowered(s)]
-`}, "spec.sa")
-	expect(t, f.Text, `
-use std::net
-use std::net::http
-use std::template::pages
-use std::uuid
-
-# How long a float is.
-fn long(x: f64, s: bytes) -> List[bytes]:
-    return [f"{f64.trunc(x)} Bytes", uuid.lowered(s)]
-`)
-	if !f.Changed() || f.Lines != 6 || f.First != 1 || len(f.Moved) != 2 || f.Moved[0].What != "use std::net::http" {
-		t.Errorf("got %v, %d lines, the first is %d, and moved %+v", f.Changed(), f.Lines, f.First, f.Moved)
-	}
-}
-
-// Only a person can give another name to what is called as a type is now.
-// [spec: formatting/leaves-names-to-people]
-func TestNamesThatAreTypesNowAreLeft(t *testing.T) {
-	t.Parallel()
-	out, bad := Module(map[string]string{"spec.sa": "fn f(bytes: Bytes) -> int:\n    return len(bytes)\n"})
-	if len(out) != 1 || out[0].Text != "fn f(bytes: bytes) -> int:\n    return len(bytes)\n" || len(bad) != 1 || !strings.Contains(bad[0].Message, "it is a type, so nothing else can have this name") {
-		t.Errorf("got %v and %v", out, bad)
-	}
-}
-
-// All else in such a file has its new form, and so have the files whose order it gives.
-// [spec: formatting/writes-old-forms-anew]
-func TestFilesThatCannotBeReadHaveTheirNewForms(t *testing.T) {
-	t.Parallel()
-	out, bad := Module(map[string]string{
-		"spec.sa": "use std.sound\n\nfn char(s: Bytes) -> int\n\nfn g( s: Bytes ) -> Bytes:\n    return sound.wave(s)\n",
-		"code.sa": "fn h( s: Bytes ) -> Bytes:\n    return sound.wave(s)\n",
-	})
-	got := map[string]string{}
-	for _, f := range out {
-		got[f.Name] = f.Text
-	}
-	if len(bad) != 1 || got["spec.sa"] != "use std::sound\n\nfn char(s: bytes) -> int\n\nfn g( s: bytes ) -> bytes:\n    return sound.encodeWave(s)\n" || got["code.sa"] != "fn h( s: bytes ) -> bytes:\n    return sound.encodeWave(s)\n" {
-		t.Errorf("got %q and %v", got, bad)
-	}
-}
-
+// [spec: formatting/leaves-what-it-cannot-read]
 func TestFilesWithErrorsStayAsTheyAre(t *testing.T) {
 	good, bad := "fn f(x: int)->int:\n    return x\n", "fn g(:\n"
 	out, diags := Module(map[string]string{"spec.sa": good, "code.sa": bad, "more.sa": good})
@@ -553,6 +498,20 @@ func TestFilesWithErrorsStayAsTheyAre(t *testing.T) {
 	out, diags = Module(map[string]string{"spec.sa": bad, "code.sa": good})
 	if len(out) != 0 || len(diags) != 1 || diags[0].Pos.File != "spec.sa" {
 		t.Errorf("got %d files and %v", len(out), diags)
+	}
+}
+
+// Names belong to whoever wrote them, also those that the library had before.
+// [spec: formatting/changes-nothing-else]
+func TestNamesStay(t *testing.T) {
+	const src = "use std::math::cmplx\n\nfn f(float2: int, take2: int) -> int:\n    return time.parseRfc3339(cmplx.old(float2)).get(1, take2) + b.split(',')\n"
+	if f := formatted(t, map[string]string{"code.sa": src}, "code.sa"); f.Changed() {
+		t.Errorf("got:\n%s", f.Text)
+	}
+	for _, src := range []string{"use std.net.http\n", "fn f(x: float) -> Bytes:\n    return x\n", "fn f(take xs: List[int]):\n    pass\n"} {
+		if out, bad := Module(map[string]string{"code.sa": src}); len(out) != 0 || len(bad) != 1 {
+			t.Errorf("%q gives %v and %v", src, out, bad)
+		}
 	}
 }
 

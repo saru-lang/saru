@@ -297,8 +297,8 @@ func TestTablesRefused(t *testing.T) {
 	for spec, want := range map[string]string{
 		"type Set(a: int)\n": "Set belongs to the language",
 		"type A = Map | B\n": "Map belongs to the language",
-		"use std::set\n":     "there is no std::set",
-		"use std::map\n":     "there is no std::map",
+		"use std::set\n":     "there is no module named std::set",
+		"use std::map\n":     "there is no module named std::map",
 		"law l(m: Map[int, int]):\n    ensure m.first(1) == 1\n": "has no method first in promises",
 	} {
 		r := check(t, map[string]string{"spec.sa": spec})

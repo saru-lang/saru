@@ -27,6 +27,6 @@ Feature: Maps and sets
 
   @tables/refused-with-what-to-write
   Scenario: What has no meaning is refused with what to write
-    Given "{}", a key that is there twice, "m[k]", a loop with one name over a map, or a name from an older version
+    Given "{}", a key that is there twice, "m[k]", or a loop with one name over a map
     When the package is checked
     Then the check refuses it, and the message says what to write

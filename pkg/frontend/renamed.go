@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/saru-lang/saru/pkg/core"
@@ -28,7 +29,7 @@ func (m *module) now(name string) string {
 
 func (m *module) leadsTo(r std.Renamed) string {
 	if in, name, ok := r.Elsewhere(); ok {
-		return fmt.Sprintf("; it is %s.%s of %s now, and saru fmt changes it by itself", lastOf(in), name, in)
+		return fmt.Sprintf("; it is %s.%s of %s now", lastOf(in), name, in)
 	}
 	_, last, _ := strings.Cut(r.New, ".")
 	switch r.Is() {
@@ -127,6 +128,9 @@ func (c *checker) nowOfCall(e *core.Expr) string {
 
 func moduleNow(path string) string {
 	r, ok := std.Now("", usePath(path))
+	if slices.Contains(std.AtHome(), usePath(path)) {
+		return "; what it had belongs to the types of the language now, as in xs.sort(), and needs no use line"
+	}
 	if ok && r.New == "" {
 		if in := splitOff(usePath(path)); in != "" {
 			return "; it is gone, and " + in + " has some of its names"
@@ -134,7 +138,19 @@ func moduleNow(path string) string {
 		return "; it is gone"
 	}
 	if ok {
-		return "; it is " + r.New + " now, and saru fmt changes it by itself"
+		return "; it is " + r.New + " now"
 	}
 	return ""
 }
+
+// splitOff gives the module that some names of this one went to, if there is one.
+func splitOff(module string) string {
+	for _, r := range std.Renames() {
+		if in, _, ok := r.Elsewhere(); ok && r.Module == module {
+			return in
+		}
+	}
+	return ""
+}
+
+func lastOf(path string) string { return path[strings.LastIndexByte(path, ':')+1:] }

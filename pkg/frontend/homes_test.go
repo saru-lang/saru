@@ -141,14 +141,10 @@ func TestMethodsOfTypesOfTheLanguage(t *testing.T) {
 		"an idea in code":                     {"fn f(xs: List[int]) -> int:\n    ensure result >= 0 or true\n", "impl f(xs: List[int]) -> int:\n    return xs.count(1)\n", "count of the module std::builtin::list is for promises and proofs"},
 		"a list that code cannot change":      {"fn f(xs: List[int]) -> bool:\n    ensure true\n", "impl f(xs: List[int]) -> bool:\n    xs.sort()\n    return true\n", "xs is not declared mut"},
 		"a method of what a type stands for":  {"type Bag = List[int]:\n    fn new() -> Bag:\n        ensure result == []\n\n    fn sort(self) -> int:\n        ensure result >= 7\n\nfn f(n: int) -> int:\n    ensure true\n", "impl Bag:\n    items: List[int]\n    represents self.items\n\n    impl new() -> Bag:\n        return Bag([])\n\n    impl sort(self) -> int:\n        return 7\n\nimpl f(n: int) -> int:\n    b = Bag.new()\n    assert len(b.sort()) == 0\n    return b.sort()\n", "whose sort is another one than that of Bag"},
-		"the old name":                        {"use std::slices\n\nfn f(xs: List[int]) -> List[int]:\n    return slices.sort(xs)\n", "", "slices.sort(x, ...) is x.sort(...) now, which needs no use line"},
-		"the old name of a law":               {"law f(xs: List[int]):\n    ensure xs == xs\n", "use std::slices\n\nproof f(xs: List[int]):\n    slices.sortLen(xs)\n", "slices.sortLen is List.sortLen(...) now"},
-		"what another form has":               {"use std::slices\n\nfn f(xs: List[int]) -> bool:\n    return slices.contains(xs, 1)\n", "", "slices.contains(a, b) is b in a now"},
-		"the old module by a name":            {"use std::slices as lists\n\nfn f(xs: List[int]) -> List[int]:\n    return lists.replace(xs, 0, 0, xs)\n", "", "lists.replace(x, ...) is x.replaceRange(...) now"},
 		"effects of a list of something else": {"fn f(xs: List[int]) -> int:\n    return xs.connects()\n", "", "List[int] has no method connects"},
 		"effects of any list":                 {"fn f[T](xs: List[T], did: List[effects.Effect]) -> int:\n    return xs.connects()\n", "", "List[T] has no method connects"},
 		"effects":                             {"fn f(did: List[effects.Effect]) -> List[bytes]:\n    return (did + [effects.Began]).sent().reverse()\n", "", ""},
-		"the old module alone":                {"use std::slices\n\nfn f(xs: List[int]) -> List[int]:\n    return xs\n", "", "there is no std::slices: what it had belongs to the types of the language"},
+		"the old module alone":                {"use std::slices\n\nfn f(xs: List[int]) -> List[int]:\n    return xs\n", "", "there is no module named std::slices; what it had belongs to the types of the language now"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
