@@ -389,3 +389,42 @@ func ground(t *kernel.Term) bool {
 	}
 	return true
 }
+
+// circular says whether a def calls itself, be it through others.
+func (s *search) circular(name string) bool {
+	is, known := s.circles[name]
+	if !known {
+		is = s.leads(name, name, map[string]bool{})
+		s.circles[name] = is
+	}
+	return is
+}
+
+func (s *search) leads(from, to string, seen map[string]bool) (is bool) {
+	d := s.env.Defs[from]
+	if d == nil || d.Body == nil || seen[from] {
+		return false
+	}
+	seen[from] = true
+	d.Body.Calls(func(name string) { is = is || name == to || s.leads(name, to, seen) })
+	return is
+}
+
+// far says how many steps away from the claim the meaning of a call is. That of a def which
+// calls others in a circle leads on and on, so only the calls that the claim itself is about
+// are near. Nor does it tell much where what the call gives is known, or how a list is made that
+// laws speak of.
+func (s *search) far(k known) int {
+	far := 1
+	if s.circular(k.t.Name) && (!s.recurs(k.t.Name) && !s.asked[k.t.Key()] || k.gen > 1 && s.recurs(k.t.Name)) {
+		far = 2
+	}
+	if k.t.Sort.Elem() != "" && !s.asked[k.t.Key()] {
+		far = 3
+	}
+	if slices.ContainsFunc(s.eq.group(s.eq.rootOf(k.t)), func(m *kernel.Term) bool { return m.Op == kernel.OpCon }) {
+		far++
+	}
+	s.matched = s.matched || far > 1 || s.circular(k.t.Name)
+	return far
+}

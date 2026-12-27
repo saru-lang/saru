@@ -68,8 +68,14 @@ type search struct {
 	steps  []pending
 	next   int
 	limit  int
-	held   bool // whether the limit kept anything back
-	out    map[int]bool
+	// bare says that only what lists are put together from matters.
+	bare bool
+	// matched says that a search for joined lists has found some.
+	matched bool
+	// asked has the calls that the claim is about.
+	asked map[int]bool
+	held  bool // whether the limit kept anything back
+	out   map[int]bool
 	// patient lets the kernel compute for as long as the effort allows.
 	patient bool
 	// cut says that a value was left out that would be computed with patience.
@@ -109,6 +115,10 @@ type Effort struct {
 	long bool
 	// ofTable says that a law of Map or Set said something of the claim.
 	ofTable bool
+	// joins says that lists were found that are put together from the same parts.
+	joins bool
+	// Unfolded counts how often the meaning of each def was taken.
+	Unfolded map[string]int
 	// ended has the lowest limit of each mode with which it saw all there is
 	// to see. More of the same would find nothing new.
 	ended map[mode]int
@@ -116,7 +126,9 @@ type Effort struct {
 	done []try
 }
 
-func NewEffort(steps int) *Effort { return &Effort{Left: steps, long: steps > Limit} }
+func NewEffort(steps int) *Effort {
+	return &Effort{Left: steps, long: steps > Limit, Unfolded: map[string]int{}}
+}
 
 // try is one way to search: which facts to take apart, how often what was
 // found may be used to find more, and how much effort to spend.
@@ -158,6 +170,8 @@ var (
 	}
 	glance   = []try{{folded, 1, 1000, 0, false}, {usual, 2, 2000, 0, false}}
 	briefly  = []try{{folded, 1, 4000, 0, false}, {usual, 2, 6000, 0, false}}
+	joined   = []try{{usual, 2, 45000, 0, false}, {folded, 1, 8000, 0, false}}
+	joinedBy = []try{{eagerly, 1, 25000, 0, false}, {withHelpers, 2, 12000, 0, false}}
 	first    = []try{{eagerly, 1, 6000, 0, false}, {withHelpers, 2, 12000, 0, false}, {eagerWithLaws, 1, 6000, 12, false}}
 	ofTables = []try{{withLaws, 2, 34000, 0, false}}
 	helped   = []try{{eagerly, 1, 25000, 0, false}, {eagerly, 2, 25000, 12, false}, {withHelpers, 2, 25000, 0, false}}
@@ -166,6 +180,28 @@ var (
 // Soon searches in the ways that are enough for nearly all claims that hold.
 func Soon(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
 	return newNotes().schedule(env, sq, soon, e)
+}
+
+// Joined searches with what follows from how lists are put together, and gives up at once if no
+// two of them have the same parts.
+func Joined(env *kernel.Env, sq kernel.Sequent, e *Effort) *kernel.Step {
+	n, own := newNotes(), &Effort{Left: e.Left, Unfolded: e.Unfolded}
+	n.joins = true
+	p := n.schedule(env, sq, joined, own)
+	e.Left, e.joins = own.Left, !n.quit
+	return p
+}
+
+// HelpedJoined goes on with the helpers if Joined has found such lists.
+func HelpedJoined(env *kernel.Env, sq kernel.Sequent, by []*Helper, e *Effort) *kernel.Step {
+	if !e.joins {
+		return nil
+	}
+	n, own := with(by), &Effort{Left: e.Left, Unfolded: e.Unfolded}
+	n.joins = true
+	p := n.schedule(env, sq, joinedBy, own)
+	e.Left = own.Left
+	return p
 }
 
 // Briefly gives up long before Soon does.
@@ -227,6 +263,7 @@ func with(by []*Helper) *notes {
 }
 
 func (n *notes) schedule(env *kernel.Env, sq kernel.Sequent, tries []try, e *Effort) *kernel.Step {
+	n.unfolded = e.Unfolded
 	if e.ended == nil {
 		e.ended = map[mode]int{}
 	}
@@ -254,7 +291,7 @@ func (n *notes) schedule(env *kernel.Env, sq kernel.Sequent, tries []try, e *Eff
 		if t.mode >= withHelpers {
 			e.ofTable = e.ofTable || n.ofTable
 		}
-		if e.Left -= used; p != nil {
+		if e.Left -= used; p != nil || n.quit {
 			return p
 		}
 		if !more && t.near == 0 {
@@ -316,12 +353,20 @@ func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, t try) (step *kernel.
 		termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
 		arith: newSimplex(), eq: newClasses(), out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, values: map[int]*kernel.Term{}, patient: t.patient, limit: limit, budget: effort, given: map[[3]int]bool{}, reads: map[[2]int]*kernel.Term{}, solved: map[solving]*kernel.Term{}, apart: map[[2]int]int{}, thorough: m == thorough, folded: m == folded || m == sealed,
 	}
+	n.quit = false
 	s.helping, s.eager, s.laws = m >= withHelpers, m == eagerly || m == eagerWithLaws, m >= withLaws
 	if m == folded {
 		s.goal = map[int]bool{sq.Goal.Key(): true}
 		for _, a := range sq.Goal.Args {
 			s.goal[a.Key()] = true
+			if n.lone {
+				s.speaksOf(a)
+			}
 		}
+	}
+	s.asked = map[int]bool{sq.Goal.Key(): true}
+	for _, a := range sq.Goal.Args {
+		s.asked[a.Key()] = true
 	}
 	as := sq.Assumptions()
 	s.next = len(as)
@@ -400,6 +445,9 @@ func (s *search) take(step *kernel.Step, gen int) *result {
 	} else {
 		facts = s.apply(step)
 	}
+	if step.Rule == kernel.Unfold && s.unfolded != nil {
+		s.unfolded[step.Terms[0].Name]++
+	}
 	s.budget -= 5
 	step.Out = s.next
 	s.next += len(facts)
@@ -446,8 +494,10 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 	} else if done, r := s.settle(f, gen); done {
 		return r
 	}
-	if r := s.collect(f, gen); r != nil {
-		return r
+	if !s.joins || !twoValues(f) {
+		if r := s.collect(f, gen); r != nil {
+			return r
+		}
 	}
 	if b := s.bound(f); b != nil {
 		for _, t := range s.multiplied(b, gen) {
@@ -524,7 +574,11 @@ func (s *search) collect(t *kernel.Term, gen int) *result {
 	if inFull(t) {
 		return s.see(t, gen) // all that anyone asks of it can be computed
 	}
-	for _, a := range t.Args {
+	parts := t.Args
+	if s.joins && t.Op == kernel.OpIte && t.Closed() {
+		parts = parts[:1]
+	}
+	for _, a := range parts {
 		if r := s.collect(a, gen); r != nil {
 			return r
 		}
@@ -533,6 +587,26 @@ func (s *search) collect(t *kernel.Term, gen int) *result {
 		return nil
 	}
 	return s.see(t, gen)
+}
+
+// speaksOf has the calls that a truth is put together from unfolded, however deep they are.
+func (s *search) speaksOf(t *kernel.Term) {
+	s.goal[t.Key()] = true
+	if t.Op == kernel.OpAnd || t.Op == kernel.OpOr || t.Op == kernel.OpNot {
+		for _, a := range t.Args {
+			s.speaksOf(a)
+		}
+	}
+}
+
+// twoValues says that a fact gives the two values that a term may have. What is said in one
+// of them is of no use until it is known that the term has this one.
+func twoValues(f *kernel.Term) bool {
+	if f.Op != kernel.OpOr || len(f.Args) != 2 || f.Args[0].Op != kernel.OpAnd || len(f.Args[0].Args) != 2 {
+		return false
+	}
+	is := f.Args[0].Args[1]
+	return is.Op == kernel.OpEq && is.Args[0].Op == kernel.OpIte && is.Args[0].Args[0].Key() == f.Args[0].Args[0].Key()
 }
 
 // inFull says that a list of numbers is given in full and long, as a text is.
@@ -680,7 +754,7 @@ func (s *search) spent() bool { return s.looks/7 >= s.budget }
 
 func (s *search) run() *result {
 	mark := len(s.steps)
-	for s.budget > 0 {
+	for s.budget > 0 && !s.quit {
 		s.arith.left = s.budget * 100
 		if why := s.arith.check(); why != nil {
 			return s.wrap(mark, linearLeaf(why))
@@ -719,6 +793,13 @@ func (s *search) run() *result {
 		if best >= 0 && bestOpen <= 1 {
 			return s.wrapOrNil(mark, s.split(best))
 		}
+		if s.joins {
+			if added, end := s.byParts(); end != nil {
+				return s.wrap(mark, end)
+			} else if added {
+				continue
+			}
+		}
 		added, end := s.lemmaRound()
 		if end != nil {
 			return s.wrap(mark, end)
@@ -730,6 +811,16 @@ func (s *search) run() *result {
 			return s.wrap(mark, end)
 		} else if added {
 			continue
+		}
+		if s.joins {
+			if added, end := s.samePlaces(); end != nil {
+				return s.wrap(mark, end)
+			} else if added {
+				continue
+			}
+			if s.quit = !s.matched && !s.folded; s.quit {
+				return nil
+			}
 		}
 		if best < 0 {
 			best = s.unmet()

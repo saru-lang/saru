@@ -53,6 +53,9 @@ type claim struct {
 	// that.
 	allowed int
 	effort  *prover.Effort
+	// joined is what the search for lists that are put together may still take. It is counted
+	// neither for the claim nor for the function, so what the others find stays as it was.
+	joined *prover.Effort
 	// noted has the ranges of loops with which the claim was proved before.
 	noted *note
 	// plain is the claim as it was without the ranges of loops or the smaller cases
@@ -70,6 +73,7 @@ type known struct {
 	sequent kernel.Sequent
 	name    print
 	effort  *prover.Effort
+	joined  *prover.Effort
 }
 
 // spent is what the search for the proof took so far.
@@ -91,6 +95,7 @@ func (c *claim) most(limit int) int {
 
 // charge counts for c what the search for x, which says the same, took in vain.
 func (c *claim) charge(x *claim) {
+	c.joined.Left -= forJoined - x.joined.Left
 	if c.known != nil && x.known != nil {
 		c.known.effort.Left -= x.allowed - x.known.effort.Left
 		c.effort.Left -= x.allowed - x.effort.Left
@@ -99,11 +104,13 @@ func (c *claim) charge(x *claim) {
 	c.effort.Left -= x.spent()
 }
 
+const forJoined = 100000
+
 func (w *work) claim(o *Obligation, allowed int) *claim {
-	c := &claim{Obligation: o, name: w.by.of(o, o.Sequent), allowed: allowed, effort: prover.NewEffort(allowed)}
+	c := &claim{Obligation: o, name: w.by.of(o, o.Sequent), allowed: allowed, effort: prover.NewEffort(allowed), joined: prover.NewEffort(forJoined)}
 	if len(o.lasting) > 0 {
 		sq := o.all()
-		c.known = &known{sq, w.by.of(o, sq), prover.NewEffort(allowed)}
+		c.known = &known{sq, w.by.of(o, sq), prover.NewEffort(allowed), prover.NewEffort(forJoined)}
 	}
 	return c
 }
@@ -263,10 +270,10 @@ func (j *job) do() error {
 // fresh gives a claim as recall found it, with another limit.
 func (j *job) fresh(c *claim, allowed int) *claim {
 	out := *c
-	out.allowed, out.effort = allowed, prover.NewEffort(allowed)
+	out.allowed, out.effort, out.joined = allowed, prover.NewEffort(allowed), prover.NewEffort(forJoined)
 	out.effort.Left -= c.spent()
 	if c.known != nil {
-		out.known = &known{c.known.sequent, c.known.name, prover.NewEffort(allowed)}
+		out.known = &known{c.known.sequent, c.known.name, prover.NewEffort(allowed), prover.NewEffort(forJoined)}
 	}
 	return &out
 }
@@ -287,6 +294,8 @@ func (j *job) within(most int) error {
 		func() error { return j.try(helpedSoon, patience) },
 		func() error { return j.try(helpedWithTables, patience) },
 		func() error { return j.with(byRanges) },
+		func() error { return j.try(ofLists, patience) },
+		func() error { return j.try(helpedOfLists, patience) },
 		func() error { return j.try(knowing(briefly), patience) },
 	}
 	if !j.opt.Quick {
@@ -298,6 +307,8 @@ func (j *job) within(most int) error {
 	stages = append(stages,
 		func() error { return j.try(knowing(soon), patience) },
 		func() error { return j.try(knowing(helpedSoon), patience) },
+		func() error { return j.try(knowing(ofLists), patience) },
+		func() error { return j.try(knowing(helpedOfLists), patience) },
 	)
 	if !j.opt.Quick {
 		stages = append(stages,
@@ -360,6 +371,7 @@ func (j *job) end(tooMuch bool) error {
 		alone[f] = f.Message
 		if c.effort.Left <= 0 || tooMuch {
 			f.Message += within
+			f.Note = c.wentInto()
 		}
 		if j.loops != nil {
 			f.Message += j.loops.missing(c.Obligation)
@@ -370,10 +382,14 @@ func (j *job) end(tooMuch bool) error {
 		return j.kept.close(j.claims[0].Obligation)
 	}
 	if input := j.opt.Wrong(j.fn); input != "" {
+		// It is no matter of steps then.
+		if tooMuch && len(j.failures) > 1 {
+			j.failures = j.failures[1:]
+		}
 		for _, f := range j.failures {
 			if f.Code != "too-much" {
-				f.Counterexample = input
-				f.Message = strings.Replace(f.Message, within, "", 1) // it is no matter of steps
+				f.Counterexample, f.Note = input, ""
+				f.Message = strings.Replace(f.Message, within, "", 1)
 			}
 		}
 	} else if says, claim := j.opt.Weak(j.fn); says != "" {
@@ -385,6 +401,43 @@ func (j *job) end(tooMuch bool) error {
 		}
 	}
 	return j.kept.close(j.claims[0].Obligation)
+}
+
+// wentInto names the defs that the search for a proof took the meaning of most often.
+func (c *claim) wentInto() string {
+	often, names := map[string]int{}, []string{}
+	efforts := []*prover.Effort{c.effort, c.joined}
+	if c.known != nil {
+		efforts = append(efforts, c.known.effort, c.known.joined)
+	}
+	for _, e := range efforts {
+		for name, n := range e.Unfolded {
+			leadsOn := false
+			if d := c.Env.Defs[name]; d != nil && d.Body != nil {
+				d.Body.Calls(func(called string) { leadsOn = leadsOn || c.Env.Defs[called] != nil && c.Env.Defs[called].Body != nil })
+			}
+			if !leadsOn {
+				continue
+			}
+			name, _, _ = strings.Cut(name, "[")
+			if name == "" || strings.ContainsAny(name, "' ") {
+				continue // the compiler made it
+			}
+			if often[name] += n; often[name] == n {
+				names = append(names, name)
+			}
+		}
+	}
+	names = slices.DeleteFunc(names, func(name string) bool { return often[name] < 20 })
+	slices.SortFunc(names, func(a, b string) int { return cmp.Or(often[b]-often[a], cmp.Compare(a, b)) })
+	if len(names) == 0 {
+		return ""
+	}
+	if len(names) > 2 {
+		names = names[:2]
+	}
+	return "most of the steps went into what " + strings.Join(names, " and ") + " mean" + map[bool]string{true: "s"}[len(names) == 1] +
+		"; a lemma or an assert that says what the claim needs of " + map[bool]string{true: "it", false: "them"}[len(names) == 1] + " makes the search short"
 }
 
 // costliest names the claim that took the most.
@@ -426,12 +479,15 @@ func (j *job) try(how search, most int) error {
 // lemmas that no step calls. all says that it takes all that is known.
 type search struct {
 	all   bool
+	joins bool // with an allowance of its own
 	alone func(*kernel.Env, kernel.Sequent, *prover.Effort) *kernel.Step
 	with  func(*kernel.Env, kernel.Sequent, []*prover.Helper, *prover.Effort) *kernel.Step
 }
 
 var (
 	briefly          = search{alone: prover.Briefly}
+	ofLists          = search{alone: prover.Joined, joins: true}
+	helpedOfLists    = search{with: prover.HelpedJoined, joins: true}
 	soon             = search{alone: prover.Soon}
 	rest             = search{alone: prover.Rest}
 	helpedSoon       = search{with: prover.HelpedSoon}
@@ -445,12 +501,15 @@ func knowing(how search) search {
 }
 
 func (j *job) settle(c *claim, how search) error {
-	env, sq, name, effort := c.Env, c.Sequent, c.name, c.effort
+	env, sq, name, effort, joined := c.Env, c.Sequent, c.name, c.effort, c.joined
 	if how.all {
 		if c.known == nil {
 			return nil
 		}
-		sq, name, effort = c.known.sequent, c.known.name, c.known.effort
+		sq, name, effort, joined = c.known.sequent, c.known.name, c.known.effort, c.known.joined
+	}
+	if how.joins {
+		effort = joined
 	}
 	before := effort.Left
 	var proof *kernel.Step
@@ -460,7 +519,9 @@ func (j *job) settle(c *claim, how search) error {
 		env, name = h.env, withHelp(name)
 		proof = how.with(env, sq, h.by, effort)
 	}
-	j.spent += before - effort.Left
+	if !how.joins {
+		j.spent += before - effort.Left
+	}
 	if proof == nil {
 		return nil
 	}
@@ -588,9 +649,9 @@ func (j *job) with(what widening) error {
 // widened proves what was found and then the claims with it. It says no if what was
 // found does not hold, or if it is not enough although it was before.
 func (j *job) widened(what widening, found, wider []*claim) (held bool, err error) {
-	ways := []search{soon, helpedSoon, knowing(briefly)}
+	ways := []search{soon, helpedSoon, ofLists, helpedOfLists, knowing(briefly)}
 	if what == bySmaller {
-		ways = append(ways, rest, helped, knowing(soon), knowing(helpedSoon), knowing(rest), knowing(helped))
+		ways = append(ways, rest, helped, knowing(soon), knowing(helpedSoon), knowing(ofLists), knowing(helpedOfLists), knowing(rest), knowing(helped))
 	}
 	prove := func(cs []*claim, most int) error {
 		for _, how := range ways {

@@ -211,7 +211,7 @@ func (g *gen) run(st *state, e *core.Expr) *kernel.Term {
 // finished shows that what always holds of a type is true of v.
 func (g *gen) finished(st *state, pos core.Pos, v *kernel.Term, t *core.Type) {
 	for _, f := range g.always(v, t) {
-		g.prove(st, pos, "what always holds of "+t.String()+" does", f)
+		g.prove(st, pos, "what always holds of "+t.Shown()+" does", f)
 		st.assume(f)
 	}
 }

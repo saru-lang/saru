@@ -97,6 +97,12 @@ func (s *search) lemmaRound() (bool, *result) {
 	if r := s.products(try); r != nil || added {
 		return true, r
 	}
+	if s.joins {
+		if r := s.instances(terms, s.ofPart, try); r != nil || added {
+			s.matched = true
+			return true, r
+		}
+	}
 	if s.thorough {
 		if r := s.instances(terms, s.replaced, try); r != nil || added {
 			return true, r
@@ -412,6 +418,12 @@ func (s *search) define(k known, try maker) *result {
 		if s.computable(t) && (k.gen == 0 || s.needed[t.Key()]) {
 			s.follow(t)
 			return give(kernel.Unfold, t, k.gen)
+		}
+		if s.joins {
+			if far := s.far(k); !s.deep(k.gen + far - 1) {
+				return give(kernel.Unfold, t, k.gen+far)
+			}
+			break
 		}
 		if !s.deep(k.gen) {
 			return give(kernel.Unfold, t, k.gen+1)
