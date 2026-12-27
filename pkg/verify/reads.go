@@ -15,21 +15,83 @@ func (o *Obligation) reads() *writer {
 	by := map[string][]string{}
 	for n := range o.Sequent.Goal.Free() {
 		if !strings.HasPrefix(n, "#") {
-			by[base(n)] = append(by[base(n)], n)
+			by[o.called(n)] = append(by[o.called(n)], n)
 		}
 	}
-	names, used := map[string]string{}, map[string]bool{}
+	names, used, changed := map[string]string{}, map[string]bool{}, o.changed()
 	for short, ns := range by {
 		used[short] = true
-		if len(ns) == 1 {
-			names[ns[0]] = short
-			if o.from != nil && strings.Contains(ns[0], "@") && !o.isVariable(ns[0]) && o.from.g.prog.Fn(short) != nil {
-				name, _, _ := strings.Cut(core.PlainName(short), "[")
-				names[ns[0]] = name + "(…)"
+		if at := slices.Index(ns, short); at >= 0 && changed[short] {
+			ns = slices.Delete(ns, at, at+1)
+		}
+		if len(ns) > 1 {
+			for _, n := range ns {
+				if _, state, ok := strings.Cut(n, "@"); ok && o.places[n] != "" {
+					names[n] = short + "@" + state
+				}
+			}
+		}
+		if len(ns) != 1 {
+			continue
+		}
+		names[ns[0]] = short
+		if o.from != nil && strings.Contains(ns[0], "@") && o.places[ns[0]] == "" && !o.isVariable(ns[0]) && o.from.g.prog.Fn(short) != nil {
+			names[ns[0]] = untypedAll(short) + "(…)"
+		}
+	}
+	// What a parameter held at first is not what it holds now.
+	for p := range changed {
+		names[p] = "old(" + p + ")"
+	}
+	// The facts can have more states than the goal.
+	for n, place := range o.places {
+		if _, state, _ := strings.Cut(n, "@"); names[n] == "" {
+			names[n] = place + "@" + state
+		}
+	}
+	return &writer{Env: o.Env, names: names, used: used, outsider: o.outsider()}
+}
+
+// called is what the program calls a variable.
+func (o *Obligation) called(name string) string {
+	if place := o.places[name]; place != "" {
+		return place
+	}
+	return base(name)
+}
+
+// changed has the parameters that calls ahead of the claim may have changed.
+func (o *Obligation) changed() map[string]bool {
+	out := map[string]bool{}
+	if o.from == nil || len(o.places) == 0 {
+		return out
+	}
+	for _, t := range append(o.Sequent.Hyps[:len(o.Sequent.Hyps):len(o.Sequent.Hyps)], o.Sequent.Goal) {
+		for n := range t.Free() {
+			if place := o.places[n]; place != "" && slices.ContainsFunc(o.from.fn.Params, func(p core.Param) bool { return p.Name == place && p.Mode == core.MutRef }) {
+				out[place] = true
 			}
 		}
 	}
-	return &writer{Env: o.Env, names: names, used: used}
+	return out
+}
+
+// untypedAll leaves out all type arguments in the name of a function, those of the type that
+// it is a method of too.
+func untypedAll(name string) string {
+	var b strings.Builder
+	depth := 0
+	for _, c := range core.PlainName(name) {
+		switch {
+		case c == '[':
+			depth++
+		case c == ']':
+			depth--
+		case depth == 0:
+			b.WriteRune(c)
+		}
+	}
+	return b.String()
 }
 
 func (o *Obligation) isVariable(name string) bool {

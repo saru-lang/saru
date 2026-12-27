@@ -3,6 +3,7 @@ package toolchain
 import (
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -11,7 +12,7 @@ import (
 )
 
 // textName is what a text of the program is called where proofs speak of it.
-var textName = regexp.MustCompile(`string\.(text'[0-9a-f]{64})('?@\d+)?(\.bytes)?`)
+var textName = regexp.MustCompile(`string\.(text'[0-9a-f]{64})('?@\d+)?(\.bytes)?(\(\))?`)
 
 // asked is a goal that says one thing by the name of a function of a module.
 var asked = regexp.MustCompile(`^(\w+(?:\.\w+)+)\(.*\)$`)
@@ -40,6 +41,11 @@ func explain(prog *core.Program, failures []*core.Diagnostic) {
 		for i := range f.Facts {
 			f.Facts[i] = plain(f.Facts[i])
 		}
+		// That a text of the program is what it is tells nobody anything.
+		f.Facts = slices.DeleteFunc(f.Facts, func(s string) bool {
+			a, b, ok := strings.Cut(s, " == ")
+			return ok && a == b && strings.HasPrefix(a, `"`)
+		})
 		if m := asked.FindStringSubmatch(f.Goal); m != nil {
 			for _, d := range prog.Defs {
 				if core.Plain(d.Name) == m[1] && strings.HasPrefix(d.Pos.File, "std/") {

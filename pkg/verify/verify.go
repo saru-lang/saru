@@ -210,7 +210,10 @@ func failure(o *Obligation, facts bool) *core.Diagnostic {
 		return d
 	}
 	for _, h := range o.Sequent.Hyps {
-		d.Facts = append(d.Facts, bare(as.write(h)))
+		as.inside = false
+		if fact := bare(as.write(h)); !as.inside && !slices.Contains(d.Facts, fact) {
+			d.Facts = append(d.Facts, fact)
+		}
 	}
 	return d
 }

@@ -825,7 +825,7 @@ func (g *gen) states(f *core.Fn) (kept bool) {
 
 func (g *gen) function(f *core.Fn) {
 	g.facts, g.met, g.sought, g.wanted = 0, false, 0, nil
-	g.fn, g.ghost, g.name, g.count = f, f.Proof, f.Name, 0
+	g.fn, g.ghost, g.name, g.count, g.places = f, f.Proof, f.Name, 0, map[string]string{}
 	st := &state{env: env{}}
 	in := env{}
 	for _, p := range f.Params {

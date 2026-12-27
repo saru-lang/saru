@@ -50,9 +50,9 @@ func Counterexample(prog *core.Program, f *core.Fn) (found string, tried int) {
 		if why != "" {
 			shown := make([]string, len(args))
 			for i, a := range args {
-				shown[i] = a.String()
+				shown[i] = seen(prog, homeOf(f), a, f.Params[i].Type).String()
 			}
-			return brief(f.Name + "(" + strings.Join(shown, ", ") + ") " + why), tried
+			return brief(core.PlainName(f.Name) + "(" + strings.Join(shown, ", ") + ") " + why), tried
 		}
 	}
 	return "", tried
@@ -124,7 +124,7 @@ func outcome(left *purse, prog *core.Program, f *core.Fn, args, meant, final []*
 	s := f.Implements
 	for i, p := range f.Params {
 		if p.Mode == core.MutRef && !f.Private && !sound(left, prog, final[i], p.Type) {
-			return "breaks what always holds of " + p.Name + ", which becomes " + final[i].String(), nil
+			return "breaks what always holds of " + p.Name + ", which becomes " + seen(prog, homeOf(f), final[i], p.Type).String(), nil
 		}
 	}
 	gives, as := out, f.Result
@@ -156,7 +156,7 @@ func outcome(left *purse, prog *core.Program, f *core.Fn, args, meant, final []*
 	if why == "" || err != nil {
 		return "", err
 	}
-	return "returns " + gives.String() + ", but " + why, nil
+	return "returns " + seen(prog, homeOf(f), gives, as).String() + ", but " + why, nil
 }
 
 // Sampler makes random inputs. Byte strings are pieced together from the

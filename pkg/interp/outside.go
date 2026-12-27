@@ -2,6 +2,7 @@ package interp
 
 import (
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 
@@ -120,7 +121,7 @@ func (g *Sampler) outside(p Promise, own map[*core.Expr]bool) (out []Outside) {
 			met[r.at] = true
 			shown := make([]string, len(args))
 			for k, a := range args {
-				shown[k] = p.Params[k].Name + " = " + a.String()
+				shown[k] = p.Params[k].Name + " = " + seen(g.prog, path.Dir(p.Said[0].Pos.File), a, p.Params[k].Type).String()
 			}
 			o := Outside{Pos: r.at.Pos, Function: p.Name, For: brief(strings.Join(shown, ", ")), Index: r.index, Length: r.length}
 			if r.at.Kind == core.Call {

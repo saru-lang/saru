@@ -430,11 +430,14 @@ func (g *gen) calls(st *state, e *core.Expr) (in, final env) {
 		g.prove(st, e.Pos, "the recursion of "+f.Name+" ends", smaller(next, g.rank))
 		g.making = making
 	}
-	for _, p := range f.Params {
+	for i, p := range f.Params {
 		if p.Mode != core.MutRef {
 			continue
 		}
 		v := g.fresh(p.Name, in[p.Name].Sort)
+		if place := called(e.Args[i].Args[0]); place != "" && g.places != nil {
+			g.places[v.Name] = place
+		}
 		if e.Spells {
 			if is := g.exactly(v, g.ensures(f, in, final.with(p.Name, v), nil, true)); is != nil {
 				v = is

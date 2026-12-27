@@ -42,6 +42,8 @@ type Obligation struct {
 	// of this function. A lemma has none.
 	from *way
 	nth  int
+	// places is that of gen.
+	places map[string]string
 	// tooMany says that this stands for all claims of the function, whose facts alone
 	// are more than its search may take.
 	tooMany bool
@@ -144,7 +146,9 @@ type gen struct {
 	ghost bool
 	name  string
 	entry env
-	rank  []*kernel.Term
+	// places has what the program calls a value that a call left in a parameter.
+	places map[string]string
+	rank   []*kernel.Term
 	// stdProved says that the standard library was proved before.
 	stdProved bool
 	// skip says that the claims at hand were shown for all types at once.
@@ -217,7 +221,7 @@ func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {
 			whole(h)
 		}
 	}
-	g.out = append(g.out, &Obligation{Fn: g.name, Pos: pos, What: what, Sequent: kernel.Sequent{Hyps: hyps, Goal: goal}, lasting: st.lasting, Env: g.env})
+	g.out = append(g.out, &Obligation{Fn: g.name, Pos: pos, What: what, Sequent: kernel.Sequent{Hyps: hyps, Goal: goal}, lasting: st.lasting, Env: g.env, places: g.places})
 }
 
 // open says whether a goal is about places in lists that are not given: whole

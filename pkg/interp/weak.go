@@ -36,12 +36,12 @@ func Weak(prog *core.Program, f *core.Fn) *Weakness {
 		}
 		shown := make([]string, len(args))
 		for i, a := range args {
-			shown[i] = a.String()
+			shown[i] = seen(prog, homeOf(f), a, f.Params[i].Type).String()
 		}
 		w := p.free.told[0]
 		w.Then = brief(why)
 		if len(args) > 0 {
-			call := f.Name + "(" + strings.Join(shown, ", ") + ")"
+			call := core.PlainName(f.Name) + "(" + strings.Join(shown, ", ") + ")"
 			if f.Implements != nil && f.Implements.Law {
 				call = "for " + call
 			}
@@ -115,7 +115,8 @@ func (a *answers) answer(f *core.Fn, args []*Value, real func() *Value) *Value {
 	for i, x := range args {
 		shown[i] = x.String()
 	}
-	call := f.Name + "(" + strings.Join(shown, ", ") + ")"
+	in := "(" + strings.Join(shown, ", ") + ")"
+	call := f.Name + in
 	if v := a.given[call]; v != nil {
 		return v
 	}
@@ -129,7 +130,7 @@ func (a *answers) answer(f *core.Fn, args []*Value, real func() *Value) *Value {
 			continue
 		}
 		v = x
-		a.told = append(a.told, Weakness{Of: f, Gives: call + " may give " + brief(x.String())})
+		a.told = append(a.told, Weakness{Of: f, Gives: core.PlainName(f.Name) + in + " may give " + brief(x.String())})
 		break
 	}
 	a.given[call] = v
