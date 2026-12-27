@@ -128,6 +128,12 @@ fn pour(c: net.Connection, size: int) -> int:
             return 0
         case Err(_):
             return -2
+fn versionOf(address: net.Address) -> int:
+    match address.ip:
+        case Some(number):
+            return 4 if len(number.octets) == 4 else 6
+        case None:
+            return 0
 fn textOf(a: net.Address) -> bytes:
     return a.text()
 # All kinds of address, with a server and a client in one program.
@@ -188,11 +194,7 @@ fn kinds(path: bytes) -> int:
 fn serveOne(l: net.Listener) -> int:
     match l.accept():
         case Ok(c):
-            there = c.remoteAddress().ip
-            here = c.localAddress().ip
-            if there is None or here is None:
-                return -100000
-            if len(there.value.octets) != len(here.value.octets):
+            if versionOf(c.remoteAddress()) != versionOf(c.localAddress()):
                 return -100000
             for data in c:
                 match c.write(data):
