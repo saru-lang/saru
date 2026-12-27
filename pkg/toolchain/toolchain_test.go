@@ -279,7 +279,7 @@ impl clear(mut xs: view List[int]):
     a = [x]
     _ = a
     return a[0]`, "moved", ""},
-		{"moved in a loop", `fn eat(take a: List[int]):
+		{"moved in a loop", `fn eat(move a: List[int]):
     pass
 impl double(x: int) -> int:
     a: List[int] = []
@@ -293,9 +293,9 @@ fn f(mut e: E):
             e = B
         case B:
             pass`, "borrowed", ""},
-		{"used after match take", `type E = A(xs: List[int]) | B
-fn f(take e: E) -> int:
-    match take e:
+		{"used after match move", `type E = A(xs: List[int]) | B
+fn f(move e: E) -> int:
+    match move e:
         case A(_):
             pass
         case B:
@@ -546,7 +546,7 @@ law l[T](x: T) for one:
     return xs
 impl add(mut xs: List[int], x: int):
     pass`, "weakened-spec"},
-		"a promise about memory": {`fn keep(take xs: List[int]) -> int:
+		"a promise about memory": {`fn keep(move xs: List[int]) -> int:
     ensure result == len(xs)`, "", "syntax"},
 		"code among the promises": {`fn size(xs: List[int]) -> int:
     ensure result == len(xs)
@@ -772,9 +772,9 @@ fn isPlain(s: Shade) -> bool:
             return depth == 0
         case _:
             return true
-fn plain(take s: Shade) -> bool:
+fn plain(move s: Shade) -> bool:
     ensure result == isPlain(s)
-    match take s:
+    match move s:
         case Blue(depth):
             return depth == 0
         case _:
@@ -965,7 +965,7 @@ lemma members(os: List[Order], o: Order):
     pass`,
 		"generics": `
 type Pair[A, B](a: A, b: B):
-    fn swap(take self) -> Pair[B, A]:
+    fn swap(move self) -> Pair[B, A]:
         ensure result.a == self.b and result.b == self.a
         return Pair(self.b.clone(), self.a.clone())
 fn same[T](x: T, y: T) -> bool:

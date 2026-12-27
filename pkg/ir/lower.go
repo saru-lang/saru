@@ -1049,7 +1049,7 @@ func (l *lowering) match(s *core.Stmt) {
 	p := l.place(s.Expr)
 	d := l.prog.Type(s.Expr.Type.Name)
 	end := l.block()
-	if s.Take && s.Expr.Kind == core.Var {
+	if s.Move && s.Expr.Kind == core.Var {
 		l.moved(p.vars)
 	}
 	w := &ways{first: l.held}
@@ -1067,10 +1067,10 @@ func (l *lowering) match(s *core.Stmt) {
 			f := d.Machine[a.Variant].Fields[k]
 			at := l.field(p, s.Expr.Type, a.Variant, k)
 			l.bind(n, f.Type, l.get(at))
-			if f.Boxed && s.Take {
+			if f.Boxed && s.Move {
 				l.emit(Free, 0, at.base, l.num(l.spread(f.Type).stride))
 			}
-			if s.Take && f.Mode != core.Ref {
+			if s.Move && f.Mode != core.Ref {
 				l.owns(f.Type, l.frame.vars[n], false)
 			}
 		}

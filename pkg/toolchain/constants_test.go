@@ -174,7 +174,7 @@ fn f():
     a[0] = 3
 `}},
 		{`a.sa:5:9: type: expected List[bytes], found view List[string]`, map[string]string{"a.sa": `const a = ["x"]
-fn eat(take x: List[bytes]):
+fn eat(move x: List[bytes]):
     pass
 fn f():
     eat(a)

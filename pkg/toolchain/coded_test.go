@@ -227,7 +227,7 @@ impl Cell:
             case Whole(n): return Some(n)
             case _: return None
 
-    pub impl fromBytes(take s: bytes) -> Cell:
+    pub impl fromBytes(move s: bytes) -> Cell:
         return Words(s)
 
     pub impl toBytes(self) -> Option[view bytes]:
@@ -239,7 +239,7 @@ impl Cell:
         return self is Blank
 
 impl Row:
-    pub impl fromRecord(names: List[bytes], take parts: List[Option[Cell]]) -> Row:
+    pub impl fromRecord(names: List[bytes], move parts: List[Option[Cell]]) -> Row:
         return Row(encoding.join(names, parts))
 
     pub impl isRecord(self) -> bool:
@@ -445,7 +445,7 @@ fn said(mut s: sql.Session[Fake], command: string, most: int) -> bytes:
 
 impl run(n: int) -> bytes:
     p = sql.Pool[Fake].new("here", sql.defaultLimits())
-    match take p.session():
+    match move p.session():
         case Err(_): return "no session"
         case Ok(session):
             mut s = session

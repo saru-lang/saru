@@ -64,9 +64,9 @@ fn copy(s: bytes, most: int, whole: bool) -> bytes:
         decreases left
         left -= 1
         if whole:
-            match take from.readValue():
+            match move from.readValue():
                 case Ok(v):
-                    match take v:
+                    match move v:
                         case Some(x):
                             r = to.writeValue(x)
                             good = good and r is Ok
@@ -76,9 +76,9 @@ fn copy(s: bytes, most: int, whole: bool) -> bytes:
                     good = false
                     going = false
         else:
-            match take from.read():
+            match move from.read():
                 case Ok(t):
-                    match take t:
+                    match move t:
                         case Some(x):
                             r = to.write(x)
                             good = good and r is Ok

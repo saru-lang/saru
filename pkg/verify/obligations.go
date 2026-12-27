@@ -749,7 +749,7 @@ func (g *gen) match(s *core.Stmt, st *state, rest func(*state)) {
 		t = g.meaning(s.Expr, st.env)
 	} else {
 		t = g.place(st, s.Expr).term
-		if g.open(s.Expr) && s.Take {
+		if g.open(s.Expr) && s.Move {
 			g.finished(st, s.Pos, t, s.Expr.Type)
 		}
 	}

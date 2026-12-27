@@ -241,7 +241,7 @@ A new type that implements `Discount` can be given at once, and nothing that tak
 - A proof knows what the interface promises, and nothing of which types there are. That a value made from `Minus(50, 5)` acts as that one does is known. State as a `law` of the interface what callers need of every type.
 - An interface that promises something needs at least one type in the program that implements it.
 - An interface with a method that has a second `Self`, or none, is not a type of values. `Ordered`, `io.Reader` and `io.Writer` are such.
-- A parameter of a method that is a function needs `take`, because one code serves all functions that are given.
+- A parameter of a method that is a function needs `move`, because one code serves all functions that are given.
 
 A call is a branch on the type, as a `match` written by hand is, and costs the same.
 
@@ -296,7 +296,7 @@ Each function that is given gets code of its own, so a call costs what it would 
 
 ## Functions that are kept
 
-`fn(int) -> int` is also a type of values, for a variable, a field, a list, a case, a result, or a parameter with `take`:
+`fn(int) -> int` is also a type of values, for a variable, a field, a list, a case, a result, or a parameter with `move`:
 
 ```python
 type Request(path: bytes, user: bytes)
@@ -308,7 +308,7 @@ type Route(path: bytes, run: Handler)
 fn greet(r: Request) -> bytes:
     return f"hello {r.user}"
 
-fn tagged(take next: Handler, take tag: bytes) -> Handler:
+fn tagged(move next: Handler, move tag: bytes) -> Handler:
     return fn(r) = join(next(r), tag)
 
 fn join(text: bytes, tag: bytes) -> bytes:
@@ -326,7 +326,7 @@ fn answer(rs: List[Route], r: Request) -> bytes:
 
 The name of a `fn` or a nameless function becomes such a value where the type is wanted, so a variable needs its type: `f: fn(int) -> int = fn(x) = x + 1`. A call is a branch on which function it is.
 
-- A nameless function that is kept owns what it reads. It copies numbers, also those in fields, and any other variable moves into it as a whole. What is needed afterwards, or is only lent, gets a copy ahead of the function, as in `own = s.clone()`, because a clone within the function would still have to keep `s`. It cannot keep a view, an end of a channel, a `Latest`, a value that is closed when it is given up, such as a file, or a function that is only lent, which is a parameter without `take`.
+- A nameless function that is kept owns what it reads. It copies numbers, also those in fields, and any other variable moves into it as a whole. What is needed afterwards, or is only lent, gets a copy ahead of the function, as in `own = s.clone()`, because a clone within the function would still have to keep `s`. It cannot keep a view, an end of a channel, a `Latest`, a value that is closed when it is given up, such as a file, or a function that is only lent, which is a parameter without `move`.
 - What it calls has to say its answer. So it cannot write to a file or wait, and gives the same each time.
 - A proof knows of a value from elsewhere only that it gives the same for the same arguments, and of one that was made in sight what its function gives. Where callers rely on more, as on an argument that must be positive or a result that is, an interface with one method states it.
 - Two functions are equal to a proof if they are written the same and hold the same. So where a promise gives a function, it and the `impl` leave the work to one named `fn`, as `join` above. Code cannot compare or hash functions, nor values that have one in them.

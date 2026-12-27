@@ -544,9 +544,9 @@ type Stmt struct {
 	Kind  StmtKind
 	Ghost bool
 	Mut   bool
-	// Take says that a match moves the fields out of its subject. Try says that
+	// Move says that a match moves the fields out of its subject. Try says that
 	// it stands for a try, and Within that this one is part of an expression.
-	Take   bool
+	Move   bool
 	Try    bool
 	Within bool
 	// DropOld says that an assignment replaces a live value that owns memory.

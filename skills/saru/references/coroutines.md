@@ -40,7 +40,7 @@ Coroutines share nothing that can change, so there are no locks and no races. Th
 | --- | --- |
 | a number, or a record without lists | is copied |
 | lent for reading | stays lent until the coroutine was waited for; changing, moving or freeing it before that is an error |
-| `take` | moves into the coroutine |
+| `move` | moves into the coroutine |
 | an end of a channel | belongs to the coroutine as well while it runs |
 | `mut` | is refused |
 
@@ -52,7 +52,7 @@ This is on purpose: no function leaves anything running that its caller does not
 
 `spawn f(x)` on a line of its own starts a coroutine that has no name, for an `f` that gives nothing. The function waits for it at its end, not at that of a loop around it, and its memory is free as soon as it is done. A [server](programs.md#servers) starts one for each connection.
 
-`Coroutine[T]` is the type of a coroutine, and `Coroutine` that of one that gives nothing. It stands in a variable, in a list that is a variable, or in a `take` parameter. It can be moved and waited for once, and nothing else can be done with it. It comes out of a list by `x = ts.pop().wait()` or `t = ts[i].replace(spawn f(x))`.
+`Coroutine[T]` is the type of a coroutine, and `Coroutine` that of one that gives nothing. It stands in a variable, in a list that is a variable, or in a `move` parameter. It can be moved and waited for once, and nothing else can be done with it. It comes out of a list by `x = ts.pop().wait()` or `t = ts[i].replace(spawn f(x))`.
 
 ## Channels
 
@@ -92,7 +92,7 @@ The number in `channel[T](n)` is how many messages may lie in it. With 0, a send
 
 `Closed` and `TimedOut` are cases of `Problem` in `std::errors`.
 
-An end that is lent to a coroutine belongs to that coroutine as well until it is done. So the owner may close its end, or give it away with `take`, while coroutines still use theirs, and a side is closed when the last one that had it is done with it. Every scope gives up its ends before it waits for its coroutines. This is why `pool` closes `out` and `done` as soon as the coroutines have them: `count` would otherwise wait for messages that `pool` itself could still send.
+An end that is lent to a coroutine belongs to that coroutine as well until it is done. So the owner may close its end, or give it away with `move`, while coroutines still use theirs, and a side is closed when the last one that had it is done with it. Every scope gives up its ends before it waits for its coroutines. This is why `pool` closes `out` and `done` as soon as the coroutines have them: `count` would otherwise wait for messages that `pool` itself could still send.
 
 Messages move, and one that nobody receives is freed. A message can be any value that is no view, holds no coroutine and no `Receiver`. It can hold a `Sender`, for the answer, and a [share](#values-with-many-owners) of a large value, which stays where it is. A coroutine cannot give an end as its result. A value with an end in it cannot be cloned or compared, and `spec.sa` says nothing of channels.
 
@@ -145,7 +145,7 @@ A program in which every coroutine waits for another, and no time, file or threa
 
 ## Values with many owners
 
-`Share(x)` moves `x` to where many can own it, and `s.clone()` makes one more owner, which costs the same however large the value is. The value is `s.value`, and it is freed with its last owner. A share can stand anywhere: in a field, in a list, in a message, or in what a coroutine takes with `take`.
+`Share(x)` moves `x` to where many can own it, and `s.clone()` makes one more owner, which costs the same however large the value is. The value is `s.value`, and it is freed with its last owner. A share can stand anywhere: in a field, in a list, in a message, or in what a coroutine takes with `move`.
 
 ```python
 type Settings(names: List[bytes], most: int)

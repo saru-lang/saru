@@ -81,7 +81,7 @@ fn made(s: bytes) -> Option[bytes]:
 impl f(s: bytes) -> bytes:
     if len(s) != 199:
         return []
-    match take made(s):
+    match move made(s):
         case Some(out):
             return out
         case None:

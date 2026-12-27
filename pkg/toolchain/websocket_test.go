@@ -38,7 +38,7 @@ type Clock() implements websocket.Handler
 impl Clock:
     fn talk(self, r: http.Request, client: net.Address, socket: websocket.Socket):
         mut from: bytes = "nobody"
-        match take r.header("origin"):
+        match move r.header("origin"):
             case Some(origin):
                 from = origin
             case None:
@@ -53,7 +53,7 @@ impl Clock:
                     socket.close(4000, "no more")
         _ = t.wait()
 
-fn tick(take to: websocket.Speaker) -> int:
+fn tick(move to: websocket.Speaker) -> int:
     for i in range(3):
         _ = time.sleep(50 * time.millisecond)
         if to.sendWithin(websocket.Text(f"tick {i}"), time.second) is Err:

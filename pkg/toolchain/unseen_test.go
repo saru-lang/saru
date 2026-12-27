@@ -307,7 +307,7 @@ impl Line:
     impl add(mut self, x: int):
         self.sent += 1
         state = self.state.replace(Idle)
-        match take state:
+        match move state:
             case Busy(w, id):
                 mut work = w
                 work.push(x)
@@ -319,7 +319,7 @@ impl Line:
 
     impl stop(mut self):
         state = self.state.replace(Idle)
-        match take state:
+        match move state:
             case Busy(w, _):
                 self.state = Ended(Some(w))
             case Ended(w):

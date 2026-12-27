@@ -10,7 +10,7 @@ import (
 // list, each with what the other one has by then. The claim follows them.
 func updates(kind, loops, a, b, change, claim string) map[string]string {
 	var fields []string
-	code := "impl move(mut ps: List[P]):\n" + loops
+	code := "impl shift(mut ps: List[P]):\n" + loops
 	indent := "    " + strings.Repeat("    ", strings.Count(loops, "for "))
 	for i := range 12 {
 		f := fmt.Sprintf("f%d", i)
@@ -18,7 +18,7 @@ func updates(kind, loops, a, b, change, claim string) map[string]string {
 		code += fmt.Sprintf("%[1]s%[2]s.%[4]s %[5]s %[3]s.%[4]s\n%[1]s%[3]s.%[4]s %[5]s %[2]s.%[4]s\n", indent, a, b, f, change)
 	}
 	return map[string]string{
-		"spec.sa": "type P(" + strings.Join(fields, ", ") + ")\n\nfn move(mut ps: List[P]):\n    require len(ps) > 1\n    ensure len(ps) == len(old(ps))\n",
+		"spec.sa": "type P(" + strings.Join(fields, ", ") + ")\n\nfn shift(mut ps: List[P]):\n    require len(ps) > 1\n    ensure len(ps) == len(old(ps))\n",
 		"a.sa":    code + indent + "assert " + claim + "\n",
 	}
 }

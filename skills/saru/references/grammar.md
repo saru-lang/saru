@@ -21,7 +21,7 @@ The names of types and constructors begin with a capital letter, and all others 
 ```
 as code   fn type interface implements use pub const impl
           if elif else match case for in while break continue return pass
-          mut take view and or not is try spawn true false self Self
+          mut move view and or not is try spawn true false self Self
           len int bool f64 u8 u16 u32 u64 List bytes string char range
 as proof  law proof lemma ghost opaque represents
           require ensure invariant decreases assert implies all any old
@@ -51,7 +51,7 @@ function   = ( [ "opaque" ] "fn" | "impl" | "proof" | "lemma" ) NAME [ generics 
 answer     = ( [ NAME ":" ] gives | "(" [ NAME ":" ] gives { "," [ NAME ":" ] gives } ")" ) [ "from" NAME { "," NAME } ]
 
 generics   = "[" LIST( NAME [ ":" path ] ) "]"
-params     = "(" LIST( [ "mut" | "take" | "ghost" ] ( "self" | NAME ":" type [ "=" expr ] ) ) ")"
+params     = "(" LIST( [ "mut" | "move" | "ghost" ] ( "self" | NAME ":" type [ "=" expr ] ) ) ")"
 fields     = "(" LIST( [ "ghost" ] NAME [ "as" TEXT ] ":" type ) ")"
 cases      = NAME [ "as" TEXT ] [ fields ] { "|" NAME [ "as" TEXT ] [ fields ] }
 implements = "implements" path { "," path }
@@ -74,7 +74,7 @@ gives      = type | "(" gives { "," gives } ")"
 
 Behind an arrow, the types that `Option` and `Result` have in brackets are `gives` too.
 
-An `impl` is that of a function if a bracket `(` follows its name and generics, and that of a type otherwise. Only an `impl` and a function that an interface asks for or already promises may end without a block. `spec.sa` has no `impl`, `proof` or `lemma`, and no `take`, `view`, `from` or size of a number. The standard library also has functions that the system does, which begin with `extern`, and an `impl` of `int`, `List[T: NAME]` and the like, or of a type of another module, which gives them what an interface asks for.
+An `impl` is that of a function if a bracket `(` follows its name and generics, and that of a type otherwise. Only an `impl` and a function that an interface asks for or already promises may end without a block. `spec.sa` has no `impl`, `proof` or `lemma`, and no `move`, `view`, `from` or size of a number. The standard library also has functions that the system does, which begin with `extern`, and an `impl` of `int`, `List[T: NAME]` and the like, or of a type of another module, which gives them what an interface asks for.
 
 ## Statements
 
@@ -84,7 +84,7 @@ statement  = [ "mut" ] NAME [ ":" type ] "=" expr
            | [ "mut" ] NAME "," [ "mut" ] NAME { "," [ "mut" ] NAME } "=" expr
            | NAME "," NAME "=" "channel" "[" type "]" "(" expr ")"
            | "if" expr BLOCK(statement) { "elif" expr BLOCK(statement) } [ "else" BLOCK(statement) ]
-           | "match" [ "take" ] expr BLOCK(case)
+           | "match" [ "move" ] expr BLOCK(case)
            | "while" expr BLOCK(loop)
            | "for" NAME [ "," NAME [ "," NAME ] ] "in" ( expr | "range" "(" expr [ "," expr ] ")" ) BLOCK(loop)
            | "return" [ expr ] | "break" | "continue" | "pass"

@@ -67,15 +67,15 @@ fn call(r: Route, x: int) -> int:
 		{"a shape that is stored in another way", "interface Shape:\n    fn area(self) -> int\ntype P(n: int) implements Shape:\n    fn area(self) -> int:\n        return 7\nfn go() -> r: int:\n    ensure r == 7\n", "impl P:\n    n: int\n    k: int\n    represents P(self.n)\n    impl area(self) -> int:\n        return 7\n    fn new() -> P:\n        return P(0, 1)\nimpl go() -> int:\n    s: Shape = P.new()\n    assert s == P(0) or s.area() == P(0).area()\n    return s.area()\n", "", ""},
 		{"what a function gives", makers + "fn three(x: int) -> r: int:\n    ensure r == x % 1000 + 3\n", "impl three(x: int) -> int:\n    f = adder(3)\n    return f(x)\n", "", ""},
 		{"what another one gives", makers + "fn three(x: int) -> r: int:\n    ensure r == x % 1000 + 3\n", "impl three(x: int) -> int:\n    f = adder(4)\n    return f(x)\n", "unproved", ""},
-		{"the same for the same", "fn same(f: fn(int) -> int, x: int) -> r: bool:\n    ensure r\n", "impl same(take f: fn(int) -> int, x: int) -> bool:\n    return f(x) == f(x)\n", "", ""},
-		{"another for another", "fn same(f: fn(int) -> int, x: int, y: int) -> r: bool:\n    ensure r\n", "impl same(take f: fn(int) -> int, x: int, y: int) -> bool:\n    return f(x) == f(y)\n", "unproved", ""},
+		{"the same for the same", "fn same(f: fn(int) -> int, x: int) -> r: bool:\n    ensure r\n", "impl same(move f: fn(int) -> int, x: int) -> bool:\n    return f(x) == f(x)\n", "", ""},
+		{"another for another", "fn same(f: fn(int) -> int, x: int, y: int) -> r: bool:\n    ensure r\n", "impl same(move f: fn(int) -> int, x: int, y: int) -> bool:\n    return f(x) == f(y)\n", "unproved", ""},
 		{"in a field", makers + "fn go(x: int) -> r: int:\n    ensure r == x % 7\n", "impl go(x: int) -> int:\n    r = Route(1, fn(y) = y % 7)\n    return r.run(x)\n", "", ""},
 		{"through the def of a field", makers + "fn go(x: int) -> r: int:\n    ensure r == x % 7\n", "impl go(x: int) -> int:\n    r = Route(1, fn(y) = y % 7)\n    return call(r, x)\n", "", ""},
 		{"nothing of what others are", makers + "law zero(r: Route):\n    ensure r.run(0) == 0\n", "fn f() -> Route:\n    return Route(1, fn(y) = y % 7)\nproof zero(r: Route):\n    pass\n", "unproved", ""},
-		{"only functions that are made from others", "fn then(f: fn(int) -> int, g: fn(int) -> int) -> fn(int) -> int:\n    return fn(x) = g(f(x))\n", "impl then(take f: fn(int) -> int, take g: fn(int) -> int) -> fn(int) -> int:\n    return fn(x) = g(f(x))\n", "", ""},
+		{"only functions that are made from others", "fn then(f: fn(int) -> int, g: fn(int) -> int) -> fn(int) -> int:\n    return fn(x) = g(f(x))\n", "impl then(move f: fn(int) -> int, move g: fn(int) -> int) -> fn(int) -> int:\n    return fn(x) = g(f(x))\n", "", ""},
 		{"what one gives that reads a part", "type R(xs: List[int], n: int)\nfn go(r: R) -> out: int:\n    ensure out == len(r.xs) + r.n % 5\n", "type H(f: fn(int) -> int)\nimpl go(r: R) -> int:\n    q = r.clone()\n    n = q.n\n    h = H(fn(x) = len(q.xs) + x % 5)\n    return h.f(n)\n", "", ""},
-		{"a named function that both sides call", "fn tagged(f: fn(bytes) -> bytes, tag: bytes) -> fn(bytes) -> bytes:\n    return fn(s) = joined(f(s), tag)\nfn joined(s: bytes, tag: bytes) -> bytes:\n    return s + tag\n", "impl tagged(take f: fn(bytes) -> bytes, take tag: bytes) -> fn(bytes) -> bytes:\n    return fn(s) = joined(f(s), tag)\nimpl joined(s: bytes, tag: bytes) -> bytes:\n    return f\"{s}{tag}\"\n", "", ""},
-		{"a wrong claim where no function is the first", "type H = fn(bytes) -> bytes\nfn go(h: H, hs: List[H], x: int) -> r: int:\n    ensure r == x\n", "fn twice(take h: H) -> H:\n    return fn(s) = h(h(s))\nimpl go(h: H, hs: List[H], x: int) -> int:\n    k = twice(h.clone())\n    return x + len(k(\"\")) % 2 + len(hs) % 2\n", "unproved", ""},
+		{"a named function that both sides call", "fn tagged(f: fn(bytes) -> bytes, tag: bytes) -> fn(bytes) -> bytes:\n    return fn(s) = joined(f(s), tag)\nfn joined(s: bytes, tag: bytes) -> bytes:\n    return s + tag\n", "impl tagged(move f: fn(bytes) -> bytes, move tag: bytes) -> fn(bytes) -> bytes:\n    return fn(s) = joined(f(s), tag)\nimpl joined(s: bytes, tag: bytes) -> bytes:\n    return f\"{s}{tag}\"\n", "", ""},
+		{"a wrong claim where no function is the first", "type H = fn(bytes) -> bytes\nfn go(h: H, hs: List[H], x: int) -> r: int:\n    ensure r == x\n", "fn twice(move h: H) -> H:\n    return fn(s) = h(h(s))\nimpl go(h: H, hs: List[H], x: int) -> int:\n    k = twice(h.clone())\n    return x + len(k(\"\")) % 2 + len(hs) % 2\n", "unproved", ""},
 		{"a chain", "fn chain(f: fn(int) -> int, n: int) -> fn(int) -> int:\n    return fn(x) = f(x % 9) if n > 0 else f(x)\n", "", "", ""},
 		{"a sum that may not fit", "fn go(n: int) -> r: int:\n    ensure true\n", "impl go(n: int) -> int:\n    f: fn(int) -> int = fn(x) = x + n\n    return f(1)\n", "unproved", "fits in int"},
 		{"a function that requires something", "fn half(x: int) -> int:\n    require x >= 0\n    return x // 2\nfn go(n: int) -> r: int:\n    ensure true\n", "impl go(n: int) -> int:\n    f: fn(int) -> int = half\n    return f(-1)\n", "unproved", "precondition"},
@@ -136,7 +136,7 @@ fn go(t: T) -> int:
 fn omega() -> int:
     return go(Yes(go))`, "unproved"},
 		{"in a type that takes types", `type T[A](f: fn(T[A]) -> A)
-fn made(take t: T[int]) -> int:
+fn made(move t: T[int]) -> int:
     return t.f(t)
 fn go() -> int:
     return made(T(fn(t) = t.f(t)))`, "unproved"},
@@ -270,7 +270,7 @@ impl P:
     impl area(self) -> int:
         decreases size(self)
         return self.hidden[0].area() if len(self.hidden) > 0 else 7
-    fn new(take hidden: List[Shape]) -> P:
+    fn new(move hidden: List[Shape]) -> P:
         ensure result == P(0)
         return P(0, hidden)
 type Q(part: Shape) implements Shape:
@@ -300,7 +300,7 @@ impl P:
     impl deep(self) -> int:
         decreases size(self)
         return self.hidden[0].area() if len(self.hidden) > 0 else 7
-    fn new(take hidden: List[Shape]) -> P:
+    fn new(move hidden: List[Shape]) -> P:
         return P(0, hidden)
 fn go() -> int:
     s: Shape = Q(P.new([Q(P.new([]))]))
@@ -327,7 +327,7 @@ func TestFunctionsKeptAreRefused(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ name, code, kind, says string }{
 		{"no type", "fn f() -> int:\n    g = fn(x) = x\n    return g(1)", "type", "the type of this function is not known here"},
-		{"compared", "fn f(take a: fn(int) -> int, take b: fn(int) -> int) -> bool:\n    return a == b", "type", "cannot be compared"},
+		{"compared", "fn f(move a: fn(int) -> int, move b: fn(int) -> int) -> bool:\n    return a == b", "type", "cannot be compared"},
 		{"records compared", "type R(f: fn(int) -> int)\nfn f(a: R, b: R) -> bool:\n    return a == b", "type", "cannot be compared"},
 		{"looked for in a list", "type R(f: fn(int) -> int)\nfn f(a: R, b: List[R]) -> bool:\n    return a in b", "type", "cannot be compared"},
 		{"compared in code for any type", "fn same[T](a: T, b: T) -> bool:\n    return a == b\ntype R(f: fn(int) -> int)\nfn f(a: R, b: R) -> bool:\n    return same(a, b)", "type", "cannot be compared"},
@@ -335,21 +335,21 @@ func TestFunctionsKeptAreRefused(t *testing.T) {
 		{"hashed", "type R(f: fn(int) -> int)\nfn f(a: R) -> int:\n    return hash(a)", "type", "cannot be compared or hashed"},
 		{"a borrowed list", "fn f(xs: List[int]) -> fn(int) -> int:\n    return fn(x) = x % (len(xs) + 1)\nimpl go() -> int:\n    return f([1])(1)", "moved", "xs is only lent here, so a function that is kept cannot hold it"},
 		{"a clone made too late", "type R(xs: List[int])\nfn f(r: R) -> fn(int) -> List[int]:\n    return fn(x) = r.xs.clone()\nimpl go() -> int:\n    return len(f(R([1]))(1))", "moved", "r.clone() within that function comes too late"},
-		{"a part of a list", "fn f(take xs: List[int]) -> int:\n    part = xs[1:]\n    g: fn(int) -> int = fn(x) = x % (len(part) + 1)\n    return g(1)\nimpl go() -> int:\n    return f([1])", "moved", "own = part.clone()"},
-		{"a function that is only lent", "fn f(g: fn(int) -> int) -> fn(int) -> int:\n    return fn(x) = g(x)\nimpl go() -> int:\n    return f(fn(x) = x)(1)", "type", "write take before the parameter"},
+		{"a part of a list", "fn f(move xs: List[int]) -> int:\n    part = xs[1:]\n    g: fn(int) -> int = fn(x) = x % (len(part) + 1)\n    return g(1)\nimpl go() -> int:\n    return f([1])", "moved", "own = part.clone()"},
+		{"a function that is only lent", "fn f(g: fn(int) -> int) -> fn(int) -> int:\n    return fn(x) = g(x)\nimpl go() -> int:\n    return f(fn(x) = x)(1)", "type", "write move before the parameter"},
 		{"used after it was kept", "fn f() -> int:\n    xs = [1]\n    g: fn(int) -> int = fn(x) = x % (len(xs) + 1)\n    return g(1) + len(xs)", "moved", "xs"},
 		{"other parameters", "fn f() -> int:\n    g: fn(int) -> int = fn(x, y) = x\n    return g(1)", "type", "takes 2 parameters, and 1 are wanted"},
 		{"other arguments", "type R(f: fn(int) -> int)\nfn f(r: R) -> int:\n    return r.f(1, 2)", "type", "takes 1 arguments, found 2"},
 		{"no function", "fn f(xs: List[int]) -> int:\n    return xs[0](1)", "type", "is no function"},
 		{"no such name", "fn f() -> int:\n    g: fn(int) -> int = other\n    return g(1)", "unknown-name", "no fn named other"},
-		{"another function type", "fn f(take g: fn(bool) -> int) -> fn(int) -> int:\n    return g", "type", "expected"},
-		{"what gives something else each time", "fn now(p: Latest[int]) -> int:\n    return p.now().value\nfn f(take p: Latest[int]) -> fn(int) -> int:\n    return fn(x) = now(p)", "share", "Latest"},
-		{"what waits", "fn wait(p: Receiver[int]) -> int:\n    _ = p.receive()\n    return 1\nfn f(take p: Receiver[int]) -> fn(int) -> int:\n    return fn(x) = wait(p)", "channel", "end of a channel"},
+		{"another function type", "fn f(move g: fn(bool) -> int) -> fn(int) -> int:\n    return g", "type", "expected"},
+		{"what gives something else each time", "fn now(p: Latest[int]) -> int:\n    return p.now().value\nfn f(move p: Latest[int]) -> fn(int) -> int:\n    return fn(x) = now(p)", "share", "Latest"},
+		{"what waits", "fn wait(p: Receiver[int]) -> int:\n    _ = p.receive()\n    return 1\nfn f(move p: Receiver[int]) -> fn(int) -> int:\n    return fn(x) = wait(p)", "channel", "end of a channel"},
 		{"what does something outside", "use std::os\nfn say(x: int) -> int:\n    _ = os.errorOutput().write(\"x\")\n    return x\nfn f() -> fn(int) -> int:\n    return say", "unknown-name", "say"},
-		{"an end of a channel in a record", "type R(out: Sender[int], n: int)\nfn f(take r: R) -> fn(int) -> int:\n    return fn(x) = g(r)\nfn g(r: R) -> int:\n    return r.n", "type", "end of a channel"},
-		{"a value that is closed", "use std::fs\ntype R(file: fs.File, n: int)\nfn g(r: R) -> int:\n    return r.n\nfn f(take r: R) -> fn(int) -> int:\n    return fn(x) = g(r)", "type", "closed"},
+		{"an end of a channel in a record", "type R(out: Sender[int], n: int)\nfn f(move r: R) -> fn(int) -> int:\n    return fn(x) = g(r)\nfn g(r: R) -> int:\n    return r.n", "type", "end of a channel"},
+		{"a value that is closed", "use std::fs\ntype R(file: fs.File, n: int)\nfn g(r: R) -> int:\n    return r.n\nfn f(move r: R) -> fn(int) -> int:\n    return fn(x) = g(r)", "type", "closed"},
 		{"a view as the result", "fn f() -> fn(List[int]) -> view List[int]:\n    return fn(x) = x\nimpl go() -> int:\n    return len(f()([1]))", "reference", "view"},
-		{"lent to a method of an interface", "interface I:\n    fn n(self, f: fn(int) -> int) -> int", "syntax", "write take before the parameter"},
+		{"lent to a method of an interface", "interface I:\n    fn n(self, f: fn(int) -> int) -> int", "syntax", "write move before the parameter"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			files := map[string]string{"a.sa": c.code + "\n"}
@@ -385,18 +385,18 @@ func TestFunctionsKeptRun(t *testing.T) {
 	t.Parallel()
 	const all = `interface Shape:
     fn area(self) -> int
-    fn seen(self, take f: fn(int) -> int) -> int:
+    fn seen(self, move f: fn(int) -> int) -> int:
         ensure true
 type Square(n: int) implements Shape:
     fn area(self) -> int:
         return self.n
-    fn seen(self, take f: fn(int) -> int) -> int:
+    fn seen(self, move f: fn(int) -> int) -> int:
         return f(self.n)
 type Group(parts: List[Shape]) implements Shape:
     fn area(self) -> int:
         decreases size(self)
         return total(self.parts, len(self.parts))
-    fn seen(self, take f: fn(int) -> int) -> int:
+    fn seen(self, move f: fn(int) -> int) -> int:
         decreases size(self)
         mut out = 0
         for s in self.parts:
@@ -418,9 +418,9 @@ fn adder(n: int) -> fn(int) -> int:
     return fn(x) = x + n
 fn curried(a: int) -> fn(int) -> fn(int) -> int:
     return fn(b) = fn(c) = a * 100 + b * 10 + c
-fn then(take f: fn(int) -> int, take g: fn(int) -> int) -> fn(int) -> int:
+fn then(move f: fn(int) -> int, move g: fn(int) -> int) -> fn(int) -> int:
     return fn(x) = g(f(x))
-fn logged(take next: Handler, take tag: bytes) -> Handler:
+fn logged(move next: Handler, move tag: bytes) -> Handler:
     return fn(r) = marked(next(r), tag)
 fn marked(r: Reply, tag: bytes) -> Reply:
     return Reply(f"{r.text}{tag}", r.code + 1)
@@ -443,7 +443,7 @@ fn twice(f: fn(int) -> int, x: int) -> int:
 type Turn = fn(int) -> int
 fn applied(f: Turn, x: int) -> int:
     return f(x)
-fn pick(take fs: List[fn(int) -> int], i: int) -> fn(int) -> int:
+fn pick(move fs: List[fn(int) -> int], i: int) -> fn(int) -> int:
     mut gs = fs
     return gs.pop() if len(gs) > i else inc
 impl results() -> List[int]:
@@ -506,7 +506,7 @@ func TestPromisesOfGenericImpls(t *testing.T) {
 		{"a promise that shows itself", "fn pick[T](a: T, b: T) -> r: int:\n    ensure r == r + 1\n",
 			"impl pick[T](a: T, b: T) -> int:\n    assert pick(1, 1) == pick(1, 1) + 1\n    return 1\n", "unproved", "the assertion"},
 		{"one that keeps a function", "fn pick(f: fn(int) -> int, x: int) -> r: int:\n    ensure r == f(x) or r == x\n",
-			"use std::time\nimpl pick(take f: fn(int) -> int, x: int) -> int:\n    return f(x) if time.now().seconds % 2 == 0 else x\n", "effect", "something else each time"},
+			"use std::time\nimpl pick(move f: fn(int) -> int, x: int) -> int:\n    return f(x) if time.now().seconds % 2 == 0 else x\n", "effect", "something else each time"},
 	} {
 		spec := c.spec + law
 		if c.name == "one that keeps a function" {

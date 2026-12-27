@@ -20,7 +20,7 @@ fn square(x: int) -> int:
 fn total(xs: List[int]) -> int:
     ensure result == 0
     return 0
-fn eat(take xs: List[int]) -> int:
+fn eat(move xs: List[int]) -> int:
     return len(xs)
 fn nap():
     pass
@@ -124,7 +124,7 @@ fn f() -> int:
     t = spawn eat(xs)
     return t.wait()`,
 		"a coroutine goes to another function": `
-fn both(take a: Coroutine[int], take rest: List[Coroutine[int]]) -> int:
+fn both(move a: Coroutine[int], move rest: List[Coroutine[int]]) -> int:
     require a == 0 and len(rest) == 0
     ensure result == 0
     return a.wait()
@@ -207,10 +207,10 @@ fn count(n: int) -> int:
     t = spawn count(n - 1)
     return t.wait() + 1`,
 		"generic code": `
-fn same[T](take x: T) -> T:
+fn same[T](move x: T) -> T:
     ensure result == x
     return x
-fn f[T](take x: T) -> T:
+fn f[T](move x: T) -> T:
     ensure result == x
     t = spawn same(x)
     return t.wait()
@@ -331,19 +331,19 @@ fn size1(n: int) -> int:
     u = t
     xs.push(1) #!
     _ = [u]`, "lent", "a coroutine in u"},
-		{"through a coroutine that has it", `fn give(take t: Coroutine[int]) -> int:
+		{"through a coroutine that has it", `fn give(move t: Coroutine[int]) -> int:
     return t.wait()
 fn f():
     mut xs = [1]
     t = spawn total(xs)
     _ = spawn give(t)
     xs.push(1) #!`, "lent", ""},
-		{"in one statement", `fn give(take t: Coroutine[int], take xs: List[int]) -> int:
+		{"in one statement", `fn give(move t: Coroutine[int], move xs: List[int]) -> int:
     return t.wait()
 fn f() -> int:
     xs = [1]
     return give(spawn total(xs), xs) #!`, "lent", ""},
-		{"a change and a coroutine in one call", `fn give(take t: Coroutine[int], mut xs: List[int]):
+		{"a change and a coroutine in one call", `fn give(move t: Coroutine[int], mut xs: List[int]):
     xs.push(1)
 fn f():
     mut xs = [1]
@@ -387,11 +387,11 @@ fn f() -> int:
     ts = [spawn square(1)]
     return len1(ts) #!`, "coroutine", "nowhere else"},
 		{"a parameter that is lent", `fn f(t: Coroutine[int]): #!
-    pass`, "coroutine", "write take"},
+    pass`, "coroutine", "write move"},
 		{"a list that is lent", `fn f(ts: List[Coroutine[int]]): #!
-    pass`, "coroutine", "write take"},
+    pass`, "coroutine", "write move"},
 		{"a list that changes", `fn f(mut ts: List[Coroutine[int]]): #!
-    pass`, "coroutine", "write take"},
+    pass`, "coroutine", "write move"},
 		{"compared", `fn f() -> bool:
     t = spawn square(1)
     return t == t #!`, "coroutine", "only be waited for"},
@@ -485,7 +485,7 @@ fn f(inbox: Receiver[int], out: Sender[int]):
 func TestNoCoroutinesInPromises(t *testing.T) {
 	t.Parallel()
 	for name, spec := range map[string]string{
-		"a parameter": "fn f(take t: Coroutine[int]):\n    ensure t == t",
+		"a parameter": "fn f(move t: Coroutine[int]):\n    ensure t == t",
 		"a type":      "type Box(t: Coroutine[int])",
 		"a start":     "fn f(x: int) -> int:\n    return spawn g(x)\nfn g(x: int) -> int:\n    return x",
 	} {
@@ -527,7 +527,7 @@ fn waits() -> int:
     ensure 1 == 2
     t = spawn stops()
     return t.wait()
-fn takes(take t: Coroutine[Never]) -> int:
+fn takes(move t: Coroutine[Never]) -> int:
     ensure 1 == 2
     _ = t.wait()
     return 0

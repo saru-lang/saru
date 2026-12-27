@@ -84,7 +84,7 @@ impl f(s: bytes) -> bytes:
                 if m.at < 0 or m.compressedSize < 0 or m.size < 0 or not m.header.isValid():
                     return "strange".clone()
                 data = zip.extract(s, m, 0x1000000)
-                match take data:
+                match move data:
                     case Ok(whole):
                         files.push(zip.Input(m.header.clone(), whole))
                     case Err(_):

@@ -69,7 +69,7 @@ fn serve(l: net.Listener, limit: int) -> int:
 fn closer(l: net.Listener, asked: Receiver[int]):
     for _ in asked:
         l.stop()
-fn talk(take given: net.Connection, limit: int, quit: Sender[int]):
+fn talk(move given: net.Connection, limit: int, quit: Sender[int]):
     mut c = given
     if limit > 0:
         c.setTimeout(limit * time.millisecond)

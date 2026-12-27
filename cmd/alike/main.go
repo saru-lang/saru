@@ -39,7 +39,7 @@ var (
 )
 
 func init() {
-	for _, w := range strings.Fields(`pub proof lemma fn impl law if elif else for in while return pass match case and or not all any sum assert mut take
+	for _, w := range strings.Fields(`pub proof lemma fn impl law if elif else for in while return pass match case and or not all any sum assert mut move
 		require ensure invariant decreases len range result old view int bool bytes List u8 u16 u32 u64 f64`) {
 		kept[w] = true
 	}

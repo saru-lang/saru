@@ -381,7 +381,7 @@ fn f(x: int) -> Option[int]:
     t = spawn long(xs)
     xs.push(1)
     return Some(try t.wait())`, "lent", "wait for the coroutine first"},
-		{"moved twice", "", `fn f(take r: Result[List[int], Problem]) -> Result[List[List[int]], Problem]:
+		{"moved twice", "", `fn f(move r: Result[List[int], Problem]) -> Result[List[List[int]], Problem]:
     a = try r
     b = try r
     return Ok([a, b])`, "moved", "r was moved"},

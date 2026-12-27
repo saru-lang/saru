@@ -500,12 +500,12 @@ impl f(s: bytes) -> bytes:
     if s[0] == 'z':
         return zlib.compress(rest)
     if s[0] == 'G':
-        match take gzip.decompress(rest, 1000000):
+        match move gzip.decompress(rest, 1000000):
             case Ok(data):
                 return data
             case Err(_):
                 return "failed".clone()
-    match take zlib.decompress(rest, 1000000):
+    match move zlib.decompress(rest, 1000000):
         case Ok(whole):
             mut out = whole
             return out.data.replace([])

@@ -57,7 +57,7 @@ proof texts(t: time.Time, d: time.Duration):
     time.timeComesBack(t)
     time.durationComesBack(d)
 
-fn kept(take value: bytes) -> Entry:
+fn kept(move value: bytes) -> Entry:
     return Entry(value, time.now() + 5 * time.second)
 
 fn age(since: time.Time) -> int:

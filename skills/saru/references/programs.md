@@ -145,7 +145,7 @@ type Entry(value: bytes, until: time.Time)
 
 const patience = 30 * time.second
 
-fn kept(take value: bytes) -> Entry:
+fn kept(move value: bytes) -> Entry:
     return Entry(value, time.now() + 5 * time.minute)
 
 fn isFresh(e: Entry) -> bool:
@@ -180,7 +180,7 @@ fn listen(address: bytes) -> Result[Void, errors.Problem]:
         spawn talk(c)
     return Ok
 
-fn talk(take given: net.Connection):
+fn talk(move given: net.Connection):
     mut c = given
     c.setTimeout(time.minute)
     for data in c:

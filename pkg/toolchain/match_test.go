@@ -115,7 +115,7 @@ impl run(n: int) -> bytes:
 xyz<2><4><8>______
 `)
 	refusals(t, []refusal{
-		{`a.sa:3:14: ended-view: this loop goes over a list that was changed at line 4; go over the indexes with range(len(...)) to change it meanwhile`, `fn f(take xs: List[int]):
+		{`a.sa:3:14: ended-view: this loop goes over a list that was changed at line 4; go over the indexes with range(len(...)) to change it meanwhile`, `fn f(move xs: List[int]):
     mut ys = xs
     for y in ys:
         ys.push(y)
@@ -125,7 +125,7 @@ xyz<2><4><8>______
         x = 3
 `},
 		{`a.sa:6:13: moved: this is a view, so it cannot be moved; use own`, `type P(name: bytes)
-fn eat(take p: P):
+fn eat(move p: P):
     pass
 fn f(xs: List[P]):
     for p in xs:
@@ -332,20 +332,20 @@ impl run(n: int) -> bytes:
     )
     return out
 
-fn grab(take p: Shape) -> bytes:
-    match take p:
+fn grab(move p: Shape) -> bytes:
+    match move p:
         case Pair(Some(3), Ok(text)): return text
         case Pair(_, Ok(text)) if len(text) == 2: return text
         case Pair(None, other): return show(other)
         case _: return "none".clone()
 
-fn show(take r: Result[bytes, int]) -> bytes:
-    match take r:
+fn show(move r: Result[bytes, int]) -> bytes:
+    match move r:
         case Err(5): return "five".clone()
         case other: return back(other)
 
-fn back(take r: Result[bytes, int]) -> bytes:
-    match take r:
+fn back(move r: Result[bytes, int]) -> bytes:
+    match move r:
         case Ok(t): return t
         case Err(_): return "err".clone()
 
@@ -406,11 +406,11 @@ less zero few few many many threeababcfiveerrnone 40 41! 4 bad 4 4
         case 0 | 1: return 1
         case _: return 2
 `},
-		{`a.sa:7:21: moved: the parts of o have moved here, so this condition cannot look at it; match without take`, `type P = A(t: bytes) | B
-fn eat(take p: P):
+		{`a.sa:7:21: moved: the parts of o have moved here, so this condition cannot look at it; match without move`, `type P = A(t: bytes) | B
+fn eat(move p: P):
     pass
-fn f(take p: P):
-    match take p:
+fn f(move p: P):
+    match move p:
         case A("x"): pass
         case o if o is B: eat(o)
         case _: pass
@@ -426,7 +426,7 @@ fn f(take p: P):
             pass
         case _: pass
 `},
-		{`a.sa:6:27: moved: t is borrowed, so it cannot be moved; use clone`, `fn eat(take p: bytes):
+		{`a.sa:6:27: moved: t is borrowed, so it cannot be moved; use clone`, `fn eat(move p: bytes):
     pass
 fn f(p: Option[bytes]):
     match p:
