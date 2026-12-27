@@ -937,6 +937,11 @@ func (s *search) run() *result {
 				}
 				continue
 			}
+			if added, end := s.sameRests(); end != nil {
+				return s.wrap(mark, end)
+			} else if added {
+				continue
+			}
 			if best = s.signs(); best < 0 {
 				if added, end := s.sameProducts(); end != nil {
 					return s.wrap(mark, end)
