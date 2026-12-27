@@ -8,21 +8,21 @@ const most = 4000000  # samples, which is a minute and a half
 type Song(samples: List[f64], hits: List[int], birthday: int, wish: int)
 
 fn compose() -> Song:
-    mut s = Song([], [], 0, 0)
-    s.samples.reserve(most)
+    mut song = Song([], [], 0, 0)
+    song.samples.reserve(most)
     mut at = rate // 4
-    a = play(mut s, jingleBells(), jingleChords(), at, 6900, 0, 2, true)
-    s.birthday = a + rate // 2
-    b = play(mut s, happyBirthday(), birthdayChords(), s.birthday, 5900, 4, 4, false)
-    s.wish = b + rate // 2
-    c = play(mut s, weWishYou(), wishChords(), s.wish, 8000, 2, 2, true)
-    lengthen(mut s, c + rate)
-    echo(mut s.samples)
-    return s
+    first = play(mut song, jingleBells(), jingleChords(), at, 6900, 0, 2, true)
+    song.birthday = first + rate // 2
+    second = play(mut song, happyBirthday(), birthdayChords(), song.birthday, 5900, 4, 4, false)
+    song.wish = second + rate // 2
+    third = play(mut song, weWishYou(), wishChords(), song.wish, 8000, 2, 2, true)
+    lengthen(mut song, third + rate)
+    echo(mut song.samples)
+    return song
 
 # Adds a tune, whose chords begin after a pickup, and gives the place of its end.
 fn play(
-    mut s: Song,
+    mut song: Song,
     tune: List[int],
     chords: List[int],
     start: int,
@@ -39,8 +39,8 @@ fn play(
         invariant 0 <= at <= most
         long = tune[2 * i + 1]
         if 0 < long <= 16 and at + long * unit <= most:
-            s.hits.push(at)
-            chime(mut s, at, tune[2 * i])
+            song.hits.push(at)
+            chime(mut song, at, tune[2 * i])
             at = at + long * unit
     end = at
     at = begin + pickup * unit if begin + pickup * unit <= most else most
@@ -50,36 +50,26 @@ fn play(
         third = chords[3 * i + 1]
         long = chords[3 * i + 2]
         if 0 < long <= 16 and at + long * unit <= most and 0 <= low <= 100 and 0 <= third <= 12:
-            mut now = at
-            for b in range(long // beat):
-                invariant 0 <= now
-                if now <= most:
-                    if b == 0:
-                        tone(mut s, now, pitch(low - 12), 0.34, 0.5)
-                        tone(mut s, now, pitch(low), 0.16, 0.4)
-                    else:
-                        tone(mut s, now, pitch(low + third), 0.09, 0.22)
-                        tone(mut s, now, pitch(low + 7), 0.09, 0.22)
-                        tone(mut s, now, pitch(low + 12), 0.08, 0.22)
-                    if bells:
-                        sleigh(mut s, now)
-                    now = now + beat * unit
+            strike(mut song, at, low, third, long // beat, beat * unit, bells)
             at = at + long * unit
     return end
 
 # A small bell, whose higher parts fade sooner.
-fn chime(mut s: Song, at: int, n: int):
+fn chime(mut song: Song, at: int, n: int):
     require 0 <= at <= most
     f = pitch(n)
-    tone(mut s, at, f, 0.3, 0.55)
-    tone(mut s, at, f * 2.0, 0.13, 0.35)
-    tone(mut s, at, f * 3.0, 0.05, 0.2)
-    tone(mut s, at, f * 5.4, 0.035, 0.08)
+    tone(mut song, at, f, 0.3, 0.55)
+    tone(mut song, at, f * 2.0, 0.13, 0.35)
+    tone(mut song, at, f * 3.0, 0.05, 0.2)
+    tone(mut song, at, f * 5.4, 0.035, 0.08)
+
+fn pitch(n: int) -> f64:
+    return 440.0 * math.pow(2.0, (f64(n) - 69.0) / 12.0)
 
 # Adds a sine that fades to a third in so many seconds.
-fn tone(mut s: Song, at: int, f: f64, loud: f64, fade: f64):
+fn tone(mut song: Song, at: int, f: f64, loud: f64, fade: f64):
     require 0 <= at <= most
-    lengthen(mut s, at + 2 * rate)
+    lengthen(mut song, at + 2 * rate)
     turn = 2.0 * math.pi * f / f64(rate)
     less = math.exp(-1.0 / (fade * f64(rate)))
     c = math.cos(turn) * less
@@ -87,22 +77,37 @@ fn tone(mut s: Song, at: int, f: f64, loud: f64, fade: f64):
     mut x = loud
     mut y = 0.0
     for i in range(2 * rate):
-        if at + i >= len(s.samples):
+        if at + i >= len(song.samples):
             break
         soft = 1.0 if i >= 200 else f64(i) / 200.0
-        s.samples[at + i] = s.samples[at + i] + y * soft
+        song.samples[at + i] = song.samples[at + i] + y * soft
         z = x * c - y * d
         y = x * d + y * c
         x = z
 
-fn pitch(n: int) -> f64:
-    return 440.0 * math.pow(2.0, (f64(n) - 69.0) / 12.0)
+# Plays a chord count times: its lowest tone first, and then the others.
+fn strike(mut song: Song, at: int, low: int, third: int, count: int, pause: int, bells: bool):
+    require 0 <= at <= most and 0 <= low <= 100 and 0 <= third <= 12
+    require count <= 16 and 0 <= pause <= 80000
+    for i in range(count):
+        now = at + i * pause
+        if now > most:
+            break
+        if i == 0:
+            tone(mut song, now, pitch(low - 12), 0.34, 0.5)
+            tone(mut song, now, pitch(low), 0.16, 0.4)
+        else:
+            tone(mut song, now, pitch(low + third), 0.09, 0.22)
+            tone(mut song, now, pitch(low + 7), 0.09, 0.22)
+            tone(mut song, now, pitch(low + 12), 0.08, 0.22)
+        if bells:
+            sleigh(mut song, now)
 
-fn sleigh(mut s: Song, at: int):
+fn sleigh(mut song: Song, at: int):
     require 0 <= at <= most
-    tone(mut s, at, 5210.0, 0.018, 0.045)
-    tone(mut s, at, 6730.0, 0.018, 0.04)
-    tone(mut s, at, 8390.0, 0.014, 0.05)
+    tone(mut song, at, 5210.0, 0.018, 0.045)
+    tone(mut song, at, 6730.0, 0.018, 0.04)
+    tone(mut song, at, 8390.0, 0.014, 0.05)
 
 # Pairs of a pitch, where 60 is the middle C, and a length.
 fn jingleBells() -> List[int]:
@@ -157,10 +162,10 @@ fn wishChords() -> List[int]:
         55, 4, 4, 48, 4, 6
     ]
 
-fn lengthen(mut s: Song, count: int):
-    while len(s.samples) < count:
-        decreases count - len(s.samples)
-        s.samples.push(0.0)
+fn lengthen(mut song: Song, count: int):
+    while len(song.samples) < count:
+        decreases count - len(song.samples)
+        song.samples.push(0.0)
 
 # A room around the bells.
 fn echo(mut xs: List[f64]):

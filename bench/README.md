@@ -58,7 +58,7 @@ The ratio is to the fastest rival for each program, so a mean of 1 is more than 
 
 ### Adding a program
 
-A program is a directory in [programs](programs) with one directory for each language: `saru`, `c`, `cpp`, `rust` and `go`. The last four have a `main` file, and what several programs of a language need is in [programs/shared](programs/shared). A program without `saru` is also an example, and its Saru version is in [examples](../examples). Each has a line in [programs.go](programs.go). It reads a file or takes a number, and prints a result that is wrong if any part of the work was left out.
+A program is a directory in [programs](programs) with one directory for each language: `saru`, `c`, `cpp`, `rust` and `go`. The last four have a `main` file, and what several programs of a language need is in [programs/shared](programs/shared). The Saru version of `shop` is also an example, in [examples/shop](../examples/shop). Each has a line in [programs.go](programs.go). It reads a file or takes a number, and prints a result that is wrong if any part of the work was left out.
 
 ## The shop as a server, against C++ and Rust
 

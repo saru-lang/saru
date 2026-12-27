@@ -73,16 +73,8 @@ func TestMain(m *testing.M) {
 	}())
 }
 
-var samples = []string{"../../examples/basics", "../../examples/search", "testdata/shapes", "testdata/order", "testdata/functions", "testdata/mixed", "testdata/coroutines", "testdata/trees"}
-
-func examples(t *testing.T) []string {
-	t.Helper()
-	dirs, err := filepath.Glob("../../examples/*")
-	if err != nil || len(dirs) < 8 {
-		t.Fatalf("found %d examples: %v", len(dirs), err)
-	}
-	return slices.DeleteFunc(dirs, func(dir string) bool { return filepath.Ext(dir) == ".md" })
-}
+// samples are written for tests, so that a change of an example takes nothing from them.
+var samples = []string{"testdata/basics", "testdata/search", "testdata/shapes", "testdata/order", "testdata/functions", "testdata/mixed", "testdata/coroutines", "testdata/trees"}
 
 func load(t *testing.T, dir string) map[string]string {
 	t.Helper()
@@ -114,22 +106,6 @@ func check(t *testing.T, files map[string]string) *Result {
 		t.Fatal(err)
 	}
 	return r
-}
-
-func TestExamplesAreProved(t *testing.T) {
-	t.Parallel()
-	for _, p := range append(examples(t), "testdata/shapes", "testdata/order", "testdata/coroutines") {
-		t.Run(filepath.Base(p), func(t *testing.T) {
-			t.Parallel()
-			r, err := Check(p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, d := range r.Diagnostics {
-				t.Errorf("%s\n goal %s\n facts %s", d, d.Goal, strings.Join(d.Facts, "\n  "))
-			}
-		})
-	}
 }
 
 func TestWrongCodeIsRejected(t *testing.T) {
@@ -1552,7 +1528,7 @@ func TestMutants(t *testing.T) {
 	}
 	t.Logf("MUTANTS=%d MUTANTS_PART=%d/%d MUTANTS_SEED=%d tries the same again", sample, of, parts, seed)
 	for i, dir := range changedByMutants(t) {
-		t.Run(filepath.Base(dir), func(t *testing.T) {
+		t.Run(strings.TrimPrefix(dir, "../../"), func(t *testing.T) {
 			t.Parallel()
 			turns <- true
 			defer func() { <-turns }()
@@ -1612,7 +1588,8 @@ func TestMutants(t *testing.T) {
 
 // changedByMutants gives the directories of the packages that TestMutants changes.
 func changedByMutants(t *testing.T) []string {
-	return append(examples(t), "../../std/builtin/bytes", "../../std/builtin/int", "../../std/builtin/f64", "../../std/builtin/map", "../../std/net/url", "testdata/functions", "testdata/mixed", "testdata/coroutines")
+	return append(examples(t), "../../bench/programs/json/saru", "../../bench/programs/ledger/saru", "../../bench/programs/matrix/saru",
+		"../../bench/programs/rle/saru", "../../bench/programs/words/saru", "../../std/builtin/bytes", "../../std/builtin/int", "../../std/builtin/f64", "../../std/builtin/map", "../../std/net/url", "testdata/functions", "testdata/mixed", "testdata/coroutines")
 }
 
 // mutant is a package with one small change.
@@ -1701,9 +1678,14 @@ func TestKernelRefusesAlteredProofs(t *testing.T) {
 		t.Fatal(d)
 	}
 	r := rand.New(rand.NewSource(1))
+	altered := 0
 	for _, o := range verify.Obligations(prog, false) {
+		p := prover.Prove(o.Env, o.Sequent)
+		if p == nil {
+			t.Fatalf("no proof of %q at %s is found that could be altered", o.What, o.Pos)
+		}
 		wrong := kernel.Sequent{Hyps: o.Sequent.Hyps, Goal: kernel.False()}
-		if p := prover.Prove(o.Env, o.Sequent); kernel.Check(o.Env, wrong, p) == nil && reachable(o) {
+		if kernel.Check(o.Env, wrong, p) == nil && reachable(o) {
 			t.Errorf("a proof of %q also proves False at %s", o.What, o.Pos)
 		} else {
 			var steps []*kernel.Step
@@ -1720,7 +1702,12 @@ func TestKernelRefusesAlteredProofs(t *testing.T) {
 			if kernel.Check(o.Env, o.Sequent, p) == nil {
 				t.Errorf("an altered proof of %q is accepted", o.What)
 			}
+			altered++
 		}
+	}
+	t.Logf("%d proofs were altered", altered)
+	if altered < 50 {
+		t.Errorf("only %d proofs were altered", altered)
 	}
 }
 
@@ -1997,10 +1984,13 @@ func compare(t *testing.T, r *rand.Rand, prog *core.Program, f *core.Fn, exe []b
 func TestProgramsAgreeWithSpecs(t *testing.T) {
 	t.Parallel()
 	target := tested(t)
-	for dir, name := range map[string]string{"ledger": "ledger", "json": "compact", "words": "words", "rooms": "rooms", "shop": "shop"} {
+	for dir, name := range map[string]string{
+		"bench/programs/ledger/saru": "ledger", "bench/programs/json/saru": "compact", "bench/programs/words/saru": "words",
+		"examples/rooms": "rooms", "examples/shop": "shop",
+	} {
 		t.Run(dir, func(t *testing.T) {
 			t.Parallel()
-			prog, d := frontend.Load(&frontend.Package{Files: load(t, "../../examples/"+dir), Shown: true}, std.Module)
+			prog, d := frontend.Load(&frontend.Package{Files: load(t, "../../"+dir), Shown: true}, std.Module)
 			if d != nil {
 				t.Fatal(d)
 			}

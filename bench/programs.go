@@ -60,7 +60,7 @@ var groups = []group{
 		{name: "spectral", rivals: all, n: 2500, few: 300},
 		{name: "fannkuch", rivals: all, n: 10, few: 8},
 		{name: "mandelbrot", rivals: all, n: 2000, few: 300},
-		{name: "matrix", dir: "examples/matrix", fn: "product", rivals: all, input: matrices},
+		{name: "matrix", fn: "product", rivals: all, input: matrices},
 	}},
 	{name: "memory", programs: []program{
 		{name: "trees", rivals: most, n: 20, few: 14},
@@ -69,21 +69,21 @@ var groups = []group{
 		{name: "paths", rivals: most, n: 500000, few: 20000},
 	}},
 	{name: "text", programs: []program{
-		{name: "words", dir: "examples/words", rivals: most, input: prose},
-		{name: "json", dir: "examples/json", fn: "compact", rivals: most, input: records},
+		{name: "words", rivals: most, input: prose},
+		{name: "json", fn: "compact", rivals: most, input: records},
 	}},
 	{name: "business", programs: []program{
-		{name: "ledger", dir: "examples/ledger", rivals: most, input: transfers},
+		{name: "ledger", rivals: most, input: transfers},
 		{name: "shop", dir: "examples/shop", rivals: most, input: requests},
 	}},
 	{name: "concurrency", programs: []program{
-		{name: "matrix-all", dir: "examples/matrix", fn: "productByAll", rivals: most, input: matrices},
+		{name: "matrix-all", dir: "bench/programs/matrix/saru", fn: "productByAll", rivals: most, input: matrices},
 		{name: "tree", dir: "bench/coroutines/saru", rivals: onlyGo, n: 32, coroutines: true},
 		{name: "pool", dir: "bench/coroutines/saru", rivals: onlyGo, n: 100000, coroutines: true},
 	}},
 	{name: "watched", watched: true, programs: []program{
 		{name: "checksum", rivals: most, input: noise},
-		{name: "rle", dir: "examples/rle", fn: "encode", rivals: most, input: runs},
+		{name: "rle", fn: "encode", rivals: most, input: runs},
 	}},
 }
 

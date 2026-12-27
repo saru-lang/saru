@@ -13,7 +13,7 @@ import (
 // for particular types are looked at, as these may come with proofs of their own.
 func TestProofsOfTheLibraryAreTakenAtTheirWord(t *testing.T) {
 	t.Parallel()
-	files := load(t, "../../examples/ledger")
+	files := load(t, "../../bench/programs/ledger/saru")
 	steps := func(shown bool) (settled, special, own int) {
 		prog, d := frontend.Load(&frontend.Package{Files: files, Shown: shown}, std.Module)
 		if d != nil {

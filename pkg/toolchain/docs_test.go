@@ -79,11 +79,11 @@ func TestFrontPage(t *testing.T) {
 	if len(shown) != 2 || !strings.Contains(spec, shown[0][1]) || !strings.Contains(code, shown[1][1]) {
 		t.Error("README.md shows something else than examples/rle has")
 	}
-	const test = "if xs[i] != xs[i - 1]:"
+	const test = "xs[at + count] == xs[at]:"
 	if strings.Count(code, test) != 1 {
 		t.Fatalf("%q is not in the code once", test)
 	}
-	wrong := strings.Replace(code, test, "if xs[i] != xs[i - 1] and i > 1:", 1)
+	wrong := strings.Replace(code, test, "(at + count == 1 or xs[at + count] == xs[at]):", 1)
 	var said strings.Builder
 	for _, d := range check(t, map[string]string{"spec.sa": spec, "rle.sa": wrong}).Diagnostics {
 		said.WriteString(d.Error() + "\n  counterexample: " + d.Counterexample + "\n")

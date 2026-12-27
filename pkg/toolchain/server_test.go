@@ -1,8 +1,6 @@
 package toolchain
 
 import (
-	"bufio"
-	"bytes"
 	"fmt"
 	"io"
 	"net"
@@ -352,65 +350,40 @@ func TestServer(t *testing.T) {
 // The example counts every vote of many clients once.
 func TestPoll(t *testing.T) {
 	t.Parallel()
-	prog, d := frontend.Load(&frontend.Package{Files: load(t, "../../examples/poll"), Shown: true}, std.Module)
-	if d != nil {
-		t.Fatal(d)
-	}
-	target := tested(t)
-	code, err := executable(prog, prog.Fn("poll"), native.Options{CheckMemory: true, Target: target})
-	if err != nil {
-		t.Fatal(err)
-	}
-	exe := filepath.Join(t.TempDir(), "poll")
-	if err := writeProgram(exe, code); err != nil {
-		t.Fatal(err)
-	}
-	free, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := free.Addr().String()
-	free.Close()
-	type end struct {
-		out string
-		err error
-	}
-	ended := make(chan end, 1)
-	go func() {
-		out, err := output(t, exe, address[strings.LastIndex(address, ":")+1:])
-		ended <- end{out, err}
-	}()
-	ask := func(method, path string) string {
-		for range 100 {
-			q, _ := http.NewRequest(method, "http://"+address+path, nil)
-			a, err := http.DefaultClient.Do(q)
-			if err != nil {
-				time.Sleep(20 * time.Millisecond) // it may not listen yet
-				continue
-			}
-			body, _ := io.ReadAll(bufio.NewReader(a.Body))
-			a.Body.Close()
-			return string(bytes.TrimSpace(body))
+	address := "127.0.0.1:" + freePort(t)
+	runs(t, address, tool(t, "../../examples/poll"), address)
+	client := &http.Client{Timeout: 20 * time.Second}
+	defer client.CloseIdleConnections()
+	vote := func(body string) (int, string) {
+		a, err := client.Post("http://"+address+"/votes", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Error(err)
+			return 0, ""
 		}
-		return "no answer"
-	}
-	if got := ask("GET", "/tea"); got != "0" {
-		t.Fatalf("got %q", got)
+		defer a.Body.Close()
+		got, _ := io.ReadAll(a.Body)
+		return a.StatusCode, string(got)
 	}
 	var all sync.WaitGroup
 	for i := range 40 {
 		all.Go(func() {
 			for range 25 {
-				ask("POST", []string{"/tea", "/coffee", "/tea", "/water"}[i%4])
+				if status, got := vote(`{"option": "` + []string{"tea", "coffee", "tea", "water"}[i%4] + `"}`); status != 200 {
+					t.Errorf("a vote got %d %q", status, got)
+				}
 			}
 		})
 	}
 	all.Wait()
-	if got := ask("GET", "/tea"); got != "500" {
-		t.Errorf("got %q", got)
+	if status, got := vote(`{"option": 1}`); status != 400 || !strings.Contains(got, "option") {
+		t.Errorf("got %d %q", status, got)
 	}
-	ask("POST", "/close")
-	if e := <-ended; e.err != nil || strings.TrimSpace(e.out) != "tea: 500\ncoffee: 250" {
-		t.Errorf("got %q, %v", e.out, e.err)
+	a, err := client.Get("http://" + address + "/votes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Body.Close()
+	if got, _ := io.ReadAll(a.Body); string(got) != "{\"tea\":500,\"coffee\":250}\n" {
+		t.Errorf("got %q", got)
 	}
 }

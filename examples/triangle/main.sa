@@ -1,69 +1,63 @@
+# A window on macOS with a triangle that the graphics processor turns. The left and right
+# keys change its speed, the space bar stops it, and Escape ends the program.
+#
+#     saru run examples/triangle
+
 use std::gpu
 use std::os
 use std::time
 use std::window
 
+# The place and the color of each corner.
+const corners: List[f64] = [
+    0.0, 0.8, 1.0, 0.2, 0.2, -0.7, -0.4, 0.2, 1.0, 0.3, 0.7, -0.4, 0.2, 0.4, 1.0
+]
+
 fn main(args: List[bytes]) -> int:
     match play():
-        case Ok:
-            return 0
-        case Err(why):
-            return stop(why)
+        case Ok: return 0
+        case Err(why): return stop(why)
 
 fn play() -> Result[Void, gpu.Problem]:
-    g = try gpu.open()
-    s = try g.newShader(embed("triangle.metal"), "place", "paint")
-    v = try g.newVertices(gpu.encodeFloats(corners()), 20)
-    match move window.openScreen():
-        case Err(_):
-            return Err(gpu.NoGpu)
-        case Ok(got):
-            mut screen = got
-            w = screen.open("Triangle", 480, 360)
-            place = try g.newSurface(w)
-            mut turn = 0.0
-            mut speed = 0.02
-            while true:
-                e = screen.next(time.zero)
-                if e is None:
-                    turn = turn + speed
-                    draw(place, s, v, turn, w)
-                else:
-                    match e.value.action:
-                        case Closing:
-                            return Ok
-                        case KeyDown(key, _, _):
-                            if key is Escape:
-                                return Ok
-                            if key is Left:
-                                speed = speed + 0.01
-                            if key is Right:
-                                speed = speed - 0.01
-                            if key is Space:
-                                speed = 0.0
-                        case _:
-                            pass
+    device = try gpu.open()
+    shader = try device.newShader(embed("triangle.metal"), "place", "paint")
+    vertices = try device.newVertices(gpu.encodeFloats(corners), 20)
+    mut screen = try window.openScreen() else Err(gpu.NoGpu)
+    shown = screen.open("Triangle", 480, 360)
+    surface = try device.newSurface(shown)
+    mut turn = 0.0
+    mut speed = 0.02
+    while true:
+        event = screen.next(time.zero)
+        if event is None:
+            turn = turn + speed
+            draw(surface, shader, vertices, turn, shown)
+            continue
+        match event.value.action:
+            case Closing | KeyDown(Escape, _, _): return Ok
+            case KeyDown(Left, _, _): speed = speed + 0.01
+            case KeyDown(Right, _, _): speed = speed - 0.01
+            case KeyDown(Space, _, _): speed = 0.0
+            case _: pass
 
-# The place and the color of each corner.
-fn corners() -> List[f64]:
-    return [0.0, 0.8, 1.0, 0.2, 0.2, -0.7, -0.4, 0.2, 1.0, 0.3, 0.7, -0.4, 0.2, 0.4, 1.0]
-
-fn draw(place: gpu.Surface, s: gpu.Shader, v: gpu.Vertices, turn: f64, w: window.Window):
-    require v.count == 3
-    match move place.newFrame(gpu.Color(0.08, 0.09, 0.13, 1.0)):
-        case Some(got):
-            mut f = got
-            f.setData(gpu.encodeFloats([turn, f64(w.width()) / f64(w.height() + 1)]))
-            f.draw(s, v, 0, 3)
-            f.submit()
-        case None:
-            pass
+fn draw(
+    surface: gpu.Surface,
+    shader: gpu.Shader,
+    vertices: gpu.Vertices,
+    turn: f64,
+    shown: window.Window
+):
+    require vertices.count == 3
+    match move surface.newFrame(gpu.Color(0.08, 0.09, 0.13, 1.0)):
+        case Some(begun):
+            mut frame = begun
+            frame.setData(gpu.encodeFloats([turn, f64(shown.width()) / f64(shown.height() + 1)]))
+            frame.draw(shader, vertices, 0, 3)
+            frame.submit()
+        case None: pass
 
 # Tells a person why there is nothing to see, and gives the code to end with.
 fn stop(why: gpu.Problem) -> int:
-    match why:
-        case BadShader(text):
-            _ = os.errorOutput().write(text)
-        case _:
-            _ = os.errorOutput().write("there is no window to draw in\n")
+    text = why.why if why is BadShader else "there is no window to draw in"
+    _ = os.errorOutput().write(f"{text}\n")
     return 1

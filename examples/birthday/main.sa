@@ -1,7 +1,9 @@
-# A window for Christmas and a birthday, with music. A click sets off fireworks,
-# the space bar blows the candles out and lights them again, M holds the music,
-# and Escape ends the program. With a path, as in saru run examples/birthday
-# song.wav, it writes the music there instead.
+# A window on macOS for Christmas and a birthday, with music that the program composes. A
+# click sets off fireworks, the space bar blows the candles out and lights them again, M
+# holds the music, and Escape ends the program.
+#
+#     saru run examples/birthday
+#     saru run examples/birthday song.wav    # writes the music to a file instead
 #
 # Each greeting is a grid that says how far each point is from the edge of the
 # letters, with 128 on the edge. They were made from the fonts ZCOOL KuaiLe and
@@ -22,6 +24,16 @@ const rockets = 5
 # the note of the melody that sounds, and struck when it began.
 type Show(now: f64, lit: f64, burning: bool, sky: List[f64], next: int, hit: int, struck: f64)
 
+# What the graphics processor has: a shader for each layer, and the triangles for them.
+type Picture(
+    scene: gpu.Shader,
+    front: gpu.Shader,
+    letters: gpu.Shader,
+    whole: gpu.Vertices,
+    noel: gpu.Vertices,
+    birthday: gpu.Vertices
+)
+
 fn main(args: List[bytes]) -> int:
     song = compose()
     if len(song.samples) > 1000000000:
@@ -30,84 +42,53 @@ fn main(args: List[bytes]) -> int:
     if len(args) > 0:
         return 0 if fs.write(args[0], file) is Ok else 1
     match run(song, file):
-        case Ok:
-            return 0
-        case Err(why):
-            match why:
-                case BadShader(text):
-                    _ = os.errorOutput().write(text)
-                case _:
-                    _ = os.errorOutput().write("there is no window to draw in\n")
-            return 1
+        case Ok: return 0
+        case Err(why): return stop(why)
 
 fn run(song: Song, file: bytes) -> Result[Void, gpu.Problem]:
-    g = try gpu.open()
-    source = embed("scene.metal")
-    scene = try g.newShader(source, "everywhere", "scene")
-    front = try g.newShader(source, "everywhere", "front")
-    letters = try g.newShader(source, "letter", "glow")
-    all3 = try g.newVertices(gpu.encodeFloats([-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]), 8)
-    noel = try g.newVertices(mesh(embed("noel.sdf"), 326), 1)
-    birthday = try g.newVertices(mesh(embed("birthday.sdf"), 376), 1)
-    match move window.openScreen():
-        case Err(_):
-            return Err(gpu.NoGpu)
-        case Ok(got):
-            mut screen = got
-            w = screen.open("Merry Christmas & Happy Birthday", 1100, 700)
-            place = try g.newSurface(w)
-            music = sound.open(file)
+    device = try gpu.open()
+    picture = try newPicture(device)
+    mut screen = try window.openScreen() else Err(gpu.NoGpu)
+    shown = screen.open("Merry Christmas & Happy Birthday", 1100, 700)
+    surface = try device.newSurface(shown)
+    music = sound.open(file)
+    if music is Ok:
+        music.value.setRepeat(true)
+        music.value.play()
+    mut playing = true
+    begin = time.ticks()
+    mut show = Show(0.0, 1.0, true, [-99.0].repeat(3 * rockets), 0, 0, -9.0)
+    while true:
+        event = screen.next(time.zero)
+        if event is None:
+            show.now = (time.ticks() - begin) / time.second
             if music is Ok:
-                music.value.setRepeat(true)
-                music.value.play()
-            mut playing = true
-            begin = time.ticks()
-            mut s = Show(0.0, 1.0, true, [], 0, 0, -9.0)
-            for _ in range(3 * rockets):
-                s.sky.push(-99.0)
-            while true:
-                e = screen.next(time.zero)
-                if e is Some:
-                    match e.value.action:
-                        case Closing:
-                            return Ok
-                        case ButtonDown(_, x, y, _):
-                            wide = f64(w.width())
-                            high = f64(w.height())
-                            burst(mut s, (x / wide * 2.0 - 1.0) * wide / high, 1.0 - y / high * 2.0)
-                        case KeyDown(key, _, again):
-                            if key is Escape:
-                                return Ok
-                            if key is Space and not again:
-                                s.burning = not s.burning
-                            if key == window.Symbol('m') and not again and music is Ok:
-                                if playing:
-                                    music.value.pause()
-                                else:
-                                    music.value.resume()
-                                playing = not playing
-                        case _:
-                            pass
-                else:
-                    s.now = (time.ticks() - begin) / time.second
-                    if music is Ok:
-                        follow(mut s, song, music.value.position() / time.second)
-                    s.lit = s.lit + ((1.0 if s.burning else 0.0) - s.lit) * 0.12
-                    match move place.newFrame(gpu.Color(0.02, 0.03, 0.09, 1.0)):
-                        case Some(first):
-                            mut f = first
-                            wide = f64(w.width()) / f64(w.height() + 1)
-                            f.setData(facts(s, wide))
-                            f.draw(scene, all3, 0, 3)
-                            f.setData(line(s, wide, 0.62, 0.50, 326, 0.0))
-                            f.draw(letters, noel, 0, noel.count - noel.count % 3)
-                            f.setData(line(s, wide, 0.19, 0.42, 376, 1.0))
-                            f.draw(letters, birthday, 0, birthday.count - birthday.count % 3)
-                            f.setData(facts(s, wide))
-                            f.draw(front, all3, 0, 3)
-                            f.submit()
-                        case None:
-                            pass
+                follow(mut show, song, music.value.position() / time.second)
+            show.lit = show.lit + ((1.0 if show.burning else 0.0) - show.lit) * 0.12
+            draw(picture, show, surface, shown)
+            continue
+        match event.value.action:
+            case Closing | KeyDown(Escape, _, _): return Ok
+            case ButtonDown(_, x, y, _):
+                wide = f64(shown.width())
+                high = f64(shown.height())
+                burst(mut show, (x / wide * 2.0 - 1.0) * wide / high, 1.0 - y / high * 2.0)
+            case KeyDown(Space, _, false): show.burning = not show.burning
+            case KeyDown(Symbol('m'), _, false):
+                playing = not playing
+                if music is Ok:
+                    hold(music.value, playing)
+            case _: pass
+
+fn newPicture(device: gpu.Gpu) -> Result[Picture, gpu.Problem]:
+    source = embed("scene.metal")
+    scene = try device.newShader(source, "everywhere", "scene")
+    front = try device.newShader(source, "everywhere", "front")
+    letters = try device.newShader(source, "letter", "glow")
+    whole = try device.newVertices(gpu.encodeFloats([-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]), 8)
+    noel = try device.newVertices(mesh(embed("noel.sdf"), 326), 1)
+    birthday = try device.newVertices(mesh(embed("birthday.sdf"), 376), 1)
+    return Ok(Picture(scene, front, letters, whole, noel, birthday))
 
 # Two triangles for each square of a grid of distances, with a byte for each corner.
 fn mesh(grid: bytes, columns: int) -> bytes:
@@ -130,43 +111,88 @@ fn mesh(grid: bytes, columns: int) -> bytes:
         out.push(0)
     return out
 
-fn burst(mut s: Show, x: f64, y: f64):
-    at = s.next
-    if 0 <= at < rockets and len(s.sky) == 3 * rockets:
-        s.sky[3 * at] = x
-        s.sky[3 * at + 1] = y
-        s.sky[3 * at + 2] = s.now
-        s.next = (at + 1) % rockets
-
 # Finds the note that sounds now. The birthday has fireworks of its own.
-fn follow(mut s: Show, song: Song, seconds: f64):
+fn follow(mut show: Show, song: Song, seconds: f64):
     at = seconds * f64(rate)
-    was = s.hit
+    was = show.hit
     if not 0 <= was <= len(song.hits):
-        s.hit = 0
+        show.hit = 0
         return
     if was > 0 and was <= len(song.hits) and at < f64(song.hits[was - 1]):
-        s.hit = 0  # the music has begun again
+        show.hit = 0  # the music has begun again
         return
     if was < len(song.hits) and at >= f64(song.hits[was]):
-        s.struck = s.now
-        s.hit = was + 1
+        show.struck = show.now
+        show.hit = was + 1
         if song.birthday <= song.hits[was] < song.wish and was % 3 == 0:
             n = f64(was)
             side = -1.0 if was % 2 == 0 else 1.0
-            burst(mut s, side * (0.98 + 0.22 * math.sin(n * 2.4)), 0.55 + 0.2 * math.sin(n * 1.7))
+            burst(
+                mut show, side * (0.98 + 0.22 * math.sin(n * 2.4)), 0.55 + 0.2 * math.sin(n * 1.7)
+            )
 
-fn facts(s: Show, wide: f64) -> bytes:
+fn draw(picture: Picture, show: Show, surface: gpu.Surface, shown: window.Window):
+    match move surface.newFrame(gpu.Color(0.02, 0.03, 0.09, 1.0)):
+        case Some(begun):
+            mut frame = begun
+            wide = f64(shown.width()) / f64(shown.height() + 1)
+            drawAll(mut frame, picture.scene, picture.whole, facts(show, wide))
+            drawAll(
+                mut frame, picture.letters, picture.noel, line(show, wide, 0.62, 0.50, 326, 0.0)
+            )
+            drawAll(
+                mut frame, picture.letters, picture.birthday, line(show, wide, 0.19, 0.42, 376, 1.0)
+            )
+            drawAll(mut frame, picture.front, picture.whole, facts(show, wide))
+            frame.submit()
+        case None: pass
+
+fn drawAll(mut frame: gpu.Frame, shader: gpu.Shader, vertices: gpu.Vertices, data: bytes):
+    require frame.isOpen and 0 < len(data) <= 4096
+    ensure frame.isOpen
+    frame.setData(data)
+    frame.draw(shader, vertices, 0, vertices.count - vertices.count % 3)
+
+fn facts(show: Show, wide: f64) -> bytes:
     ensure 0 < len(result) <= 4096
     mut xs: List[f64] = [
-        s.now, wide, s.now - s.struck, s.lit, f64(s.hit % 1000 if s.hit > 0 else 0), 0.0, 0.0, 0.0
+        show.now,
+        wide,
+        show.now - show.struck,
+        show.lit,
+        f64(show.hit % 1000 if show.hit > 0 else 0),
+        0.0,
+        0.0,
+        0.0
     ]
     for i in range(3 * rockets):
         invariant len(xs) == 8 + i
-        x = s.sky[i] if i < len(s.sky) else -99.0
-        xs.push(s.now - x if i % 3 == 2 else x)
+        x = show.sky[i] if i < len(show.sky) else -99.0
+        xs.push(show.now - x if i % 3 == 2 else x)
     return gpu.encodeFloats(xs)
 
-fn line(s: Show, wide: f64, y: f64, high: f64, columns: int, kind: f64) -> bytes:
+fn line(show: Show, wide: f64, height: f64, high: f64, columns: int, kind: f64) -> bytes:
     ensure 0 < len(result) <= 4096
-    return gpu.encodeFloats([s.now, wide, s.now - s.struck, y, high, f64(columns), 96.0, kind])
+    return gpu.encodeFloats(
+        [show.now, wide, show.now - show.struck, height, high, f64(columns), 96.0, kind]
+    )
+
+fn burst(mut show: Show, x: f64, y: f64):
+    at = show.next
+    if 0 <= at < rockets and len(show.sky) == 3 * rockets:
+        show.sky[3 * at] = x
+        show.sky[3 * at + 1] = y
+        show.sky[3 * at + 2] = show.now
+        show.next = (at + 1) % rockets
+
+fn hold(music: sound.Sound, playing: bool):
+    if playing:
+        music.resume()
+    else:
+        music.pause()
+
+# Tells a person why there is nothing to see, and gives the code to end with.
+fn stop(why: gpu.Problem) -> int:
+    text = why.why if why is BadShader else "there is no window to draw in"
+    _ = os.errorOutput().write(f"{text}\n")
+    return 1

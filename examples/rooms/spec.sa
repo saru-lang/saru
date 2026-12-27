@@ -1,58 +1,59 @@
-# Room bookings read from text, one request a line:
-#   ROOM,START,END    asks for ROOM from START up to END
-# A request is accepted when START < END and it overlaps no booking accepted
-# before it for the same room; bookings that only touch (one ends where the
-# other starts) do not overlap. Any other line is ignored.
-# The output has one line ROOM,START,END for each accepted booking, in the
-# order accepted.
+# Room bookings from text, one request a line:
+#
+#     $ printf '1,9,12\n1,11,13\n1,12,14\n' | saru run examples/rooms rooms -
+#     1,9,12
+#     1,12,14
+#
+# ROOM,START,END asks for ROOM from START up to END. A request is accepted if START < END and
+# the room is free all that time. Any other line is ignored. The output has the accepted
+# bookings in their order.
 
 type Booking(room: int, start: int, end: int)
 
-# Two bookings clash when they are for one room and share some time.
+# Two bookings clash if they are for one room and share some time. One may end where the
+# other starts.
 fn clash(a: Booking, b: Booking) -> bool:
     return a.room == b.room and a.start < b.end and b.start < a.end
 
-fn conflicts(book: List[Booking], b: Booking) -> bool:
-    return any(clash(x, b) for x in book)
+fn conflicts(book: List[Booking], new: Booking) -> bool:
+    return any(clash(booking, new) for booking in book)
 
-fn accept(book: List[Booking], b: Booking) -> List[Booking]:
-    if b.start < b.end and not conflicts(book, b):
-        return book + [b]
-    return book
+fn accept(book: List[Booking], new: Booking) -> List[Booking]:
+    return book + [new] if new.start < new.end and not conflicts(book, new) else book
 
 fn entry(book: List[Booking], line: bytes) -> List[Booking]:
     parts = line.split(',')
-    if len(parts) != 3:
+    if len(parts) != 3 or not all(int.areDigits(part) for part in parts):
         return book
-    if not all(int.areDigits(p) for p in parts):
-        return book
-    return accept(book, Booking(int.fromDigits(parts[0]), int.fromDigits(parts[1]), int.fromDigits(parts[2])))
+    return accept(
+        book, Booking(int.fromDigits(parts[0]), int.fromDigits(parts[1]), int.fromDigits(parts[2]))
+    )
 
 fn replay(lines: List[bytes], n: int) -> List[Booking]:
     decreases n
-    if n <= 0:
-        return []
-    return entry(replay(lines, n - 1), lines[n - 1])
-
-fn report(book: List[Booking], n: int) -> bytes:
-    decreases n
-    if n <= 0:
-        return ""
-    b = book[n - 1]
-    return report(book, n - 1) + b.room.decimal() + "," + b.start.decimal() + "," + b.end.decimal() + "\n"
+    return entry(replay(lines, n - 1), lines[n - 1]) if n > 0 else []
 
 fn bookings(input: bytes) -> List[Booking]:
     lines = input.split('\n')
     return replay(lines, len(lines))
 
-# No two different bookings of a list share a room and some time.
-fn disjoint(book: List[Booking]) -> bool:
-    return all(all(i == j or not clash(book[i], book[j]) for j in range(len(book))) for i in range(len(book)))
+fn areApart(book: List[Booking]) -> bool:
+    return all(
+        all(i == j or not clash(book[i], book[j]) for j in range(len(book)))
+        for i in range(len(book))
+    )
 
-# Whatever the input, no two accepted bookings of one room overlap.
+# Whatever the input is, no two accepted bookings of one room overlap.
 law acceptedNeverOverlap(input: bytes):
-    ensure disjoint(bookings(input))
+    ensure areApart(bookings(input))
 
 fn rooms(input: bytes) -> bytes:
     book = bookings(input)
     return report(book, len(book))
+
+fn report(book: List[Booking], n: int) -> bytes:
+    decreases n
+    if n <= 0:
+        return ""
+    last = book[n - 1]
+    return f"{report(book, n - 1)}{last.room},{last.start},{last.end}\n"

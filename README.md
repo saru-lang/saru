@@ -22,15 +22,14 @@ This is a small part of what it took, from [examples/rle/rle.sa](examples/rle/rl
 ```python
 lemma decodeEncodeFrom(xs: bytes, i: int):
     require 0 <= i <= len(xs)
-    ensure decode(encodeFrom(xs, i)) == xs[i:len(xs)]
+    ensure decode(encodeFrom(xs, i)) == xs[i:]
     decreases len(xs) - i
     if i < len(xs):
         k = run(xs, i, 1)
-        assert 1 <= k <= 255 and i + k <= len(xs)
         assert encodeFrom(xs, i) == [k, xs[i]] + encodeFrom(xs, i + k)
         runIsEqual(xs, i, 1)
-        repeatIsSlice(xs, i, run(xs, i, 1))
-        decodeEncodeFrom(xs, i + run(xs, i, 1))
+        repeatIsSlice(xs, i, k)
+        decodeEncodeFrom(xs, i + k)
 ```
 
 You could write a short function in Saru by hand. A whole program is another matter: every index, every sum, every loop and every promise needs a proof, and one gap is enough for the compiler to refuse all of it. The standard library has about ten lines of code and proof for each line of promises. That is too much work for a person, and an agent does not mind.
@@ -48,8 +47,8 @@ So Saru does not try to be pleasant to write. It is made to be easy to read wher
 Say it treats the second byte as part of the first run, whatever it is. Tests may miss that. `saru check` does not:
 
 ```text
-rle.sa:44:19: unproved: cannot prove that the invariant holds after an iteration
-  counterexample: encode("7b") returns [2, 55], but the spec says [1, 55, 1, 98]
+rle.sa:11:42: unproved: cannot prove that the invariant holds after an iteration
+  counterexample: encode([13, 97]) returns [2, 13], but the spec says [1, 13, 1, 97]
 ```
 
 The agent reads this and tries again. It cannot weaken the promise from within its code, or prove something about other code than what runs. [How the compiler holds an agent to a promise](docs/proving.md) goes through its ways out, one by one.
