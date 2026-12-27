@@ -1,10 +1,12 @@
 package frontend
 
 import (
+	"fmt"
 	"maps"
 	"math/big"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/saru-lang/saru/pkg/core"
 )
@@ -349,7 +351,7 @@ func (c *checker) value(e *core.Expr, want *core.Type) *core.Expr {
 	case core.Len:
 		arity(e, 1)
 		e.Args[0] = c.look(c.bytesOf(e.Args[0]))
-		if name, _ := c.table(e.Args[0].Type); name != "" {
+		if c.goesOverAll(e.Args[0].Type) != "" {
 			e.Kind, e.Name = core.Method, "len"
 			return c.fit(c.value(e, nil), want)
 		}
@@ -679,6 +681,7 @@ func (c *checker) methodOn(e *core.Expr) (r *core.Expr, fresh *binding) {
 		r, t = f, f.Type
 	}
 	c.calledHere(e, t)
+	c.renews(e, t)
 	e.Args[0] = r
 	if t.Kind == core.Coroutine || t.IsEnd() || t.Kind == core.Latest {
 		unnamed(e)
@@ -776,11 +779,36 @@ func (c *checker) callOn(e, r *core.Expr, f *core.Fn) {
 		if k := r.Kind; k != core.Var && k != core.Field && k != core.Index && k != core.Shown {
 			core.Fail(e.Pos, "immutable", "%s changes what it is called on, and this is only a view of what somebody owns; clone it first, as in x.clone().%s(...)", e.Name, e.Name)
 		}
+		if root := core.Root(r); f.Result.Kind == core.Unit && root.Kind == core.Var && root.Name != "self" {
+			if b := c.byID(root.Name); !b.mut && !b.ghost && !strings.HasPrefix(root.Name, ".") {
+				core.Fail(e.Pos, "immutable", "%s is not declared mut%s", root.Name, changesIt(e.Name))
+			}
+		}
 		e.Args[0] = &core.Expr{Kind: core.Borrow, Pos: r.Pos, Mut: true, Args: []*core.Expr{r}}
 	case core.Own:
 		c.moves(r) // it was checked as a place, which does not move it
 	}
 	e.Kind, e.Name, e.Index = core.Call, f.Name, resolved
+}
+
+// changesIt says what to write where a method was meant to give a new value.
+func changesIt(name string) string {
+	return fmt.Sprintf("; %s changes what it is called on and gives nothing, and x.clone().%s(...) gives a changed copy", name, name)
+}
+
+// noValue ends the message that a call gives none, if it changes what it is called on.
+func (c *checker) noValue(e *core.Expr) string {
+	if e.Kind != core.Call || len(e.Args) == 0 || e.Args[0].Kind != core.Borrow {
+		return ""
+	}
+	of, _, _ := strings.Cut(e.Name, "[")
+	if f := c.prog.Fn(e.Name); f == nil || len(f.Params) == 0 || f.Params[0].Mode != core.MutRef {
+		return ""
+	}
+	if _, name, ok := cutLast(of); ok {
+		return changesIt(name)
+	}
+	return ""
 }
 
 // ofType resolves T.name(...), where T is a type parameter: a function that

@@ -34,12 +34,10 @@ type Move struct {
 	Below    string
 }
 
-// Module gives the files of a directory the layout and the order that they
-// should have. A file that cannot be read stays as it is, with a diagnostic.
-// What older versions wrote in another way, as use std.strings, gets its new form.
-func Module(files map[string]string) (out []*File, bad []*core.Diagnostic) {
-	var names []string
-	renewed := map[string]string{}
+// Renewed gives the files of a directory with what older versions wrote in another way, as
+// use std.strings, in its new form.
+func Renewed(files map[string]string) map[string]string {
+	out := map[string]string{}
 	for n, src := range files {
 		var beside []string
 		for _, other := range slices.Sorted(maps.Keys(files)) {
@@ -47,8 +45,21 @@ func Module(files map[string]string) (out []*File, bad []*core.Diagnostic) {
 				beside = append(beside, files[other])
 			}
 		}
-		names, renewed[n] = append(names, n), frontend.Renewed(n, src, beside...)
+		out[n] = frontend.Renewed(n, src, beside...)
 	}
+	return out
+}
+
+// Module gives the files of a directory the layout and the order that they
+// should have. A file that cannot be read stays as it is, with a diagnostic.
+// What older versions wrote in another way gets its new form.
+func Module(files map[string]string) ([]*File, []*core.Diagnostic) {
+	return ModuleAs(files, Renewed(files))
+}
+
+// ModuleAs does it with renewed for the files in their new form.
+func ModuleAs(files, renewed map[string]string) (out []*File, bad []*core.Diagnostic) {
+	names := slices.Collect(maps.Keys(files))
 	isSpec := func(n string) bool { return path.Base(n) == "spec.sa" }
 	slices.SortFunc(names, func(a, b string) int {
 		if isSpec(a) != isSpec(b) {

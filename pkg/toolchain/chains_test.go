@@ -23,7 +23,7 @@ fn downwards[T: Ordered](xs: List[T]) -> List[T]:
     return xs.sort().reverse()
 
 fn table(k: string) -> Map[string, int]:
-    ensure result.get(k, 0) == 2
+    ensure result.getOr(k, 0) == 2
 
 type Bag(items: List[int]):
     fn new() -> Bag:
@@ -60,7 +60,7 @@ impl run(n: int) -> bytes:
     xs = [3, 1, 2]
     for x in downwards(xs):
         out.append(f"{x}")
-    out.append(f" {xs == [3, 1, 2]} {table("a").get("a", 0)} {two(4).items == [4, 5]}")
+    out.append(f" {xs == [3, 1, 2]} {table("a").getOr("a", 0)} {two(4).items == [4, 5]}")
     k = len([5, 4].append([9, 8]).truncate(3)) + 1
     out.append(f" {k}")
     if xs.filter(fn(x) = x > 1).sort() == [2, 3]:

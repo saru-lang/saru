@@ -223,7 +223,7 @@ func TestTrees(t *testing.T) {
 	const code = `use std::collections::sorted
 
 impl f(s: bytes) -> bytes:
-    mut t = sorted.Table[int, int].new()
+    mut t = sorted.Map[int, int].new()
     mut out: bytes = []
     mut i = 0
     while i + 2 < len(s):
@@ -246,14 +246,14 @@ impl f(s: bytes) -> bytes:
         elif how < 240:
             number(mut out, t.search(key))
         else:
-            number(mut out, t.get(key, 1))
+            number(mut out, t.getOr(key, 1))
         i += 3
     number(mut out, t.len())
     each = t.slice(t.len() // 5, t.len())
     for k in range(len(each)):
         number(mut out, each[k].key)
         number(mut out, each[k].value)
-    again = sorted.Table[int, int].from(each)
+    again = sorted.Map[int, int].from(each)
     for k in range(again.len()):
         e = again.at(k)
         number(mut out, e.key)

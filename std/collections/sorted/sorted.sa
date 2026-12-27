@@ -4,43 +4,73 @@ use std::internal::syscall
 const most = 0x2000000000000000
 const noMemory = 4
 
-pub impl Table[K: Ordered, V]:
+pub impl Map[K: Ordered, V]:
     root: Node[K, V]
 
     represents flat(self.root)
     invariant wf(self.root)
 
-    pub impl new() -> Table[K, V]:
+    pub impl new() -> Map[K, V]:
         root: Node[K, V] = Node([], [], 0)
-        return Table(root)
+        return Map(root)
 
-    pub impl from(entries: List[Map.Entry[K, V]]) -> Table[K, V]:
+    pub impl from(entries: List[Entry[K, V]]) -> Map[K, V]:
         root = build(entries, 0, len(entries))
         assert flat(root) == entries
-        return Table(root)
+        return Map(root)
 
     pub impl len(self) -> int:
         return self.root.count
 
-    pub impl at(self, i: int) -> view Map.Entry[K, V]:
+    pub impl at(self, i: int) -> view Entry[K, V]:
         return entryAt(self.root, i)
 
-    pub impl slice(self, i: int, j: int) -> List[Map.Entry[K, V]]:
-        empty: List[Map.Entry[K, V]] = []
+    pub impl entries(self) -> List[Entry[K, V]]:
+        return self.slice(0, self.len())
+
+    pub impl keys(self) -> List[K]:
+        n = self.len()
+        mut out: List[K] = []
+        out.reserve(n)
+        for i in range(n):
+            invariant out == [e.key for e in self[:i]]
+            out.push(self.at(i).key.clone())
+        return out
+
+    pub impl values(self) -> List[V]:
+        n = self.len()
+        mut out: List[V] = []
+        out.reserve(n)
+        for i in range(n):
+            invariant out == [e.value for e in self[:i]]
+            out.push(self.at(i).value.clone())
+        return out
+
+    pub impl slice(self, i: int, j: int) -> List[Entry[K, V]]:
+        empty: List[Entry[K, V]] = []
         return collect(self.root, i, j, empty)
 
     pub impl search(self, key: K) -> int:
         spot = seek(self.root, key)
         return spot.at
 
-    pub impl find(self, key: K) -> Option[int]:
+    pub impl index(self, key: K) -> Option[int]:
         spot = seek(self.root, key)
         if spot.there:
             return Some(spot.at)
         return None
 
-    pub impl get(self, key: K, missing: V) -> view V from self, missing:
-        return lookup(self.root, key, missing)
+    pub impl has(self, key: K) -> bool:
+        spot = seek(self.root, key)
+        return spot.there
+
+    pub impl get(self, key: K) -> Option[view V]:
+        return lookup(self.root, key)
+
+    pub impl getOr(self, key: K, missing: V) -> view V from self, missing:
+        match lookup(self.root, key):
+            case Some(value): return value
+            case None: return missing
 
     pub impl put(mut self, key: K, move value: V):
         proof:
@@ -75,7 +105,7 @@ pub impl Table[K: Ordered, V]:
             return true
         return false
 
-    pub impl removeAt(mut self, i: int) -> Map.Entry[K, V]:
+    pub impl removeAt(mut self, i: int) -> Entry[K, V]:
         proof:
             before = flat(self.root)
             dropOrdered(before, i)
@@ -87,8 +117,39 @@ pub impl Table[K: Ordered, V]:
                 self.root = lift(node)
                 return out
 
+    pub impl removeWhere(mut self, unwanted: fn(Entry[K, V]) -> bool):
+        proof:
+            before = flat(self.root)
+        n = self.len()
+        mut kept = 0
+        for i in range(n):
+            invariant wf(self.root) and isInOrder(flat(self.root)) and 0 <= kept <= i
+            invariant self == [e for e in before[:i] if not unwanted(e)] + before[i:]
+            invariant kept == len([e for e in before[:i] if not unwanted(e)])
+            if unwanted(self.at(kept)):
+                _ = self.removeAt(kept)
+            else:
+                kept += 1
+
+    pub impl putAll(mut self, more: Map[K, V]):
+        for i in range(more.len()):
+            invariant wf(self.root) and isInOrder(flat(self.root))
+            invariant self == putFirst(old(self), more, i)
+            entry = more.at(i)
+            self.put(entry.key, entry.value.clone())
+
     pub impl clear(mut self):
         self.root = Node([], [], 0)
+
+    pub impl isSame(self, other: Map[K, V]) -> bool:
+        n = self.len()
+        if n != other.len():
+            return false
+        for i in range(n):
+            invariant all(self[k] == other[k] for k in range(i))
+            if self.at(i) != other.at(i):
+                return false
+        return true
 
 # A count stays far from the largest int. No memory has room for that many
 # entries, but only the program itself can say so.
@@ -99,7 +160,7 @@ fn checkSize[K, V](n: Node[K, V]):
         syscall.exit(noMemory)
 
 # The entries of all children, with those of the node between them.
-fn flat[K, V](n: Node[K, V]) -> List[Map.Entry[K, V]]:
+fn flat[K, V](n: Node[K, V]) -> List[Entry[K, V]]:
     decreases size(n), 1
     if len(n.children) == 0:
         return n.entries
@@ -124,21 +185,21 @@ fn wf[K, V](n: Node[K, V]) -> bool:
         and all(wf(c) for c in n.children)
 
 # A node for the entries from lo up to hi, with all leaves about equally deep.
-fn build[K, V](entries: List[Map.Entry[K, V]], lo: int, hi: int) -> Node[K, V]:
+fn build[K, V](entries: List[Entry[K, V]], lo: int, hi: int) -> Node[K, V]:
     require 0 <= lo <= hi <= len(entries)
     ensure wf(result) and flat(result) == entries[lo:hi]
     decreases hi - lo
     n = hi - lo
     if n <= 32:
-        mut own: List[Map.Entry[K, V]] = []
+        mut own: List[Entry[K, V]] = []
         own.append(entries[lo:hi])
         return Node(own, [], n)
     parts = 32 if n >= 543 else (n + 1) // 17
-    mut es: List[Map.Entry[K, V]] = []
+    mut es: List[Entry[K, V]] = []
     mut cs: List[Node[K, V]] = []
     mut pos = lo
     proof:
-        mut ps: List[List[Map.Entry[K, V]]] = []
+        mut ps: List[List[Entry[K, V]]] = []
     for c in range(parts - 1):
         invariant lo <= pos <= hi and hi - pos >= parts - 1 - c
         invariant len(es) == c and len(cs) == c and len(ps) == c
@@ -237,7 +298,7 @@ lemma unfold[T](ps: List[List[T]], es: List[T]):
     assert tail(ps, es) == [es[0]] + ps[0] + rest
     assert glue(ps, es[1:]) == ps[0] + rest
 
-fn entryAt[K, V](n: Node[K, V], i: int) -> view Map.Entry[K, V]:
+fn entryAt[K, V](n: Node[K, V], i: int) -> view Entry[K, V]:
     require wf(n) and 0 <= i < len(flat(n))
     ensure result == flat(n)[i]
     decreases size(n)
@@ -304,8 +365,8 @@ lemma entryPlace[T](ps: List[List[T]], es: List[T], i: int):
 
 # Appends the entries at the places from i up to j.
 fn collect[K, V](
-    n: Node[K, V], i: int, j: int, move start: List[Map.Entry[K, V]]
-) -> List[Map.Entry[K, V]]:
+    n: Node[K, V], i: int, j: int, move start: List[Entry[K, V]]
+) -> List[Entry[K, V]]:
     require wf(n) and 0 <= i <= j <= len(flat(n))
     ensure result == start + flat(n)[i:j]
     decreases size(n)
@@ -404,8 +465,8 @@ fn less(i: int, n: int) -> int:
 fn seek[K: Ordered, V](n: Node[K, V], key: K) -> Spot:
     require wf(n) and isInOrder(flat(n))
     ensure result.at == place(flat(n), key, len(flat(n))) and 0 <= result.at <= n.count
-    ensure result.there == (find(flat(n), key) is Some)
-    ensure result.there implies find(flat(n), key) == Some(result.at)
+    ensure result.there == (index(flat(n), key) is Some)
+    ensure result.there implies index(flat(n), key) == Some(result.at)
     decreases size(n)
     i = lower(n.entries, key)
     there = i < len(n.entries) and n.entries[i].key == key
@@ -433,7 +494,7 @@ fn seek[K: Ordered, V](n: Node[K, V], key: K) -> Spot:
     return Spot(before + spot.at, spot.there)
 
 # The first place in entries whose key does not come before this one.
-fn lower[K: Ordered, V](es: List[Map.Entry[K, V]], key: K) -> int:
+fn lower[K: Ordered, V](es: List[Entry[K, V]], key: K) -> int:
     ensure 0 <= result <= len(es)
     ensure result == 0 or es[result - 1].key.before(key)
     ensure result == len(es) or not es[result].key.before(key)
@@ -451,7 +512,7 @@ fn lower[K: Ordered, V](es: List[Map.Entry[K, V]], key: K) -> int:
             hi = mid
     return lo
 
-lemma placeAt[K: Ordered, V](t: List[Map.Entry[K, V]], key: K, p: int):
+lemma placeAt[K: Ordered, V](t: List[Entry[K, V]], key: K, p: int):
     require isInOrder(t) and 0 <= p <= len(t)
     require p == 0 or t[p - 1].key.before(key)
     require p == len(t) or not t[p].key.before(key)
@@ -462,7 +523,7 @@ lemma placeAt[K: Ordered, V](t: List[Map.Entry[K, V]], key: K, p: int):
             t[p].key.leadsOn(t[j].key, key)
     placeStops(t, key, p, len(t))
 
-lemma ordered[K: Ordered, V](t: List[Map.Entry[K, V]], i: int, j: int):
+lemma ordered[K: Ordered, V](t: List[Entry[K, V]], i: int, j: int):
     require isInOrder(t) and 0 <= i < j < len(t)
     ensure t[i].key.before(t[j].key)
     decreases j - i
@@ -471,7 +532,7 @@ lemma ordered[K: Ordered, V](t: List[Map.Entry[K, V]], i: int, j: int):
         ordered(t, i, j - 1)
         t[i].key.leadsOn(t[j - 1].key, t[j].key)
 
-lemma placeStops[K: Ordered, V](t: List[Map.Entry[K, V]], key: K, p: int, n: int):
+lemma placeStops[K: Ordered, V](t: List[Entry[K, V]], key: K, p: int, n: int):
     require 0 <= p <= n <= len(t)
     require p == 0 or t[p - 1].key.before(key)
     require all(not t[j].key.before(key) for j in range(p, n))
@@ -497,10 +558,10 @@ fn skip[K, V](n: Node[K, V], i: int) -> int:
         sum += n.children[k].count + 1
     return sum
 
-lemma hit[K: Ordered, V](t: List[Map.Entry[K, V]], key: K, p: int):
+lemma hit[K: Ordered, V](t: List[Entry[K, V]], key: K, p: int):
     require isInOrder(t) and 0 <= p < len(t) and t[p].key == key
     ensure place(t, key, len(t)) == p
-    ensure find(t, key) == Some(p)
+    ensure index(t, key) == Some(p)
     key.oneWay(key)
     if p > 0:
         assert t[p - 1].key.before(t[p].key)
@@ -545,7 +606,7 @@ lemma around[K: Ordered, V](n: Node[K, V], i: int, key: K):
         assert r == []
 
 lemma middleOrdered[K: Ordered, V](
-    l: List[Map.Entry[K, V]], m: List[Map.Entry[K, V]], r: List[Map.Entry[K, V]]
+    l: List[Entry[K, V]], m: List[Entry[K, V]], r: List[Entry[K, V]]
 ):
     require isInOrder(l + m + r)
     ensure isInOrder(m)
@@ -556,15 +617,15 @@ lemma middleOrdered[K: Ordered, V](
 
 # What holds of a key in a part of a table holds of it in the whole table.
 lemma within[K: Ordered, V](
-    l: List[Map.Entry[K, V]], m: List[Map.Entry[K, V]], r: List[Map.Entry[K, V]], key: K
+    l: List[Entry[K, V]], m: List[Entry[K, V]], r: List[Entry[K, V]], key: K
 ):
     require isInOrder(l + m + r)
     require len(l) == 0 or l[len(l) - 1].key.before(key)
     require len(r) == 0 or not r[0].key.before(key) and r[0].key != key
     ensure isInOrder(m)
     ensure place(l + m + r, key, len(l + m + r)) == len(l) + place(m, key, len(m))
-    ensure (find(l + m + r, key) is None) == (find(m, key) is None)
-    ensure find(m, key) is None or find(l + m + r, key) == Some(len(l) + find(m, key).value)
+    ensure (index(l + m + r, key) is None) == (index(m, key) is None)
+    ensure index(m, key) is None or index(l + m + r, key) == Some(len(l) + index(m, key).value)
     t = l + m + r
     middleOrdered(l, m, r)
     q = place(m, key, len(m))
@@ -580,16 +641,16 @@ lemma within[K: Ordered, V](
         assert t[p] == r[0]
     placeAt(t, key, p)
 
-lemma placeBounds[K: Ordered, V](t: List[Map.Entry[K, V]], key: K, n: int):
+lemma placeBounds[K: Ordered, V](t: List[Entry[K, V]], key: K, n: int):
     require 0 <= n <= len(t)
     ensure place(t, key, n) == 0 or t[place(t, key, n) - 1].key.before(key)
     ensure all(not t[j].key.before(key) for j in range(place(t, key, n), n))
     decreases n
     pass
 
-fn lookup[K: Ordered, V](n: Node[K, V], key: K, missing: V) -> view V from n, missing:
+fn lookup[K: Ordered, V](n: Node[K, V], key: K) -> Option[view V] from n:
     require wf(n) and isInOrder(flat(n))
-    ensure result == get(flat(n), key, missing)
+    ensure result == get(flat(n), key)
     decreases size(n)
     i = lower(n.entries, key)
     if i < len(n.entries) and n.entries[i].key == key:
@@ -600,43 +661,42 @@ fn lookup[K: Ordered, V](n: Node[K, V], key: K, missing: V) -> view V from n, mi
             else:
                 entryPlace(kids(n), n.entries, i)
                 hit(flat(n), key, len(head(kids(n)[:i], n.entries[:i])) + len(kids(n)[i]))
-        return n.entries[i].value
+        return Some(n.entries[i].value)
     if len(n.children) == 0:
         proof:
             es = n.entries
             placeAt(es, key, i)
-        return missing
+        return None
     proof:
         around(n, i, key)
         getWithin(
             head(kids(n)[:i], n.entries[:i]),
             flat(n.children[i]),
             tail(kids(n)[i + 1:], n.entries[i:]),
-            key,
-            missing
+            key
         )
-    return lookup(n.children[i], key, missing)
+    return lookup(n.children[i], key)
 
 lemma getWithin[K: Ordered, V](
-    l: List[Map.Entry[K, V]], m: List[Map.Entry[K, V]], r: List[Map.Entry[K, V]], key: K, missing: V
+    l: List[Entry[K, V]], m: List[Entry[K, V]], r: List[Entry[K, V]], key: K
 ):
     require isInOrder(l + m + r)
     require len(l) == 0 or l[len(l) - 1].key.before(key)
     require len(r) == 0 or not r[0].key.before(key) and r[0].key != key
-    ensure get(l + m + r, key, missing) == get(m, key, missing)
+    ensure get(l + m + r, key) == get(m, key)
     within(l, m, r, key)
-    at = find(m, key)
+    at = index(m, key)
     if at is Some:
         assert (l + m + r)[len(l) + at.value] == m[at.value]
 
-lemma putOrdered[K: Ordered, V](t: List[Map.Entry[K, V]], key: K, value: V):
+lemma putOrdered[K: Ordered, V](t: List[Entry[K, V]], key: K, value: V):
     require isInOrder(t)
     ensure isInOrder(put(t, key, value))
     at = place(t, key, len(t))
     placeBounds(t, key, len(t))
-    there = find(t, key) is Some
-    k = at if find(t, key) is None else at + 1
-    e = Map.Entry(key, value)
+    there = index(t, key) is Some
+    k = at if index(t, key) is None else at + 1
+    e = Entry(key, value)
     u = t[:at] + [e] + t[k:]
     assert u == put(t, key, value)
     assert k >= len(t) or key.before(t[k].key):
@@ -661,11 +721,11 @@ lemma putOrdered[K: Ordered, V](t: List[Map.Entry[K, V]], key: K, value: V):
 fn insert[K: Ordered, V](mut n: Node[K, V], key: K, move value: V) -> bool:
     require wf(n) and isInOrder(flat(n)) and len(flat(n)) < most
     ensure wf(n) and flat(n) == put(flat(old(n)), key, value)
-    ensure result == (find(flat(old(n)), key) is None)
+    ensure result == (index(flat(old(n)), key) is None)
     decreases size(n)
     proof:
         whole = flat(n)
-        entry = Map.Entry(key, value)
+        entry = Entry(key, value)
     i = lower(n.entries, key)
     if i < len(n.entries) and n.entries[i].key == key:
         proof:
@@ -689,7 +749,7 @@ fn insert[K: Ordered, V](mut n: Node[K, V], key: K, move value: V) -> bool:
             es = n.entries
             placeAt(es, key, i)
         mut own = n.entries.replace([])
-        fresh = Map.Entry(key.clone(), value)
+        fresh = Entry(key.clone(), value)
         proof:
             wasOwn = own
             putOwn = fresh
@@ -778,7 +838,7 @@ lemma shift[T](b: List[T], x: T, h: int):
             assert u[k] == b[k - 1] and w[k] == b[k - 1]
 
 lemma putWithin[K: Ordered, V](
-    l: List[Map.Entry[K, V]], m: List[Map.Entry[K, V]], r: List[Map.Entry[K, V]], key: K, value: V
+    l: List[Entry[K, V]], m: List[Entry[K, V]], r: List[Entry[K, V]], key: K, value: V
 ):
     require isInOrder(l + m + r)
     require len(l) == 0 or l[len(l) - 1].key.before(key)
@@ -788,12 +848,12 @@ lemma putWithin[K: Ordered, V](
     within(l, m, r, key)
     q = place(m, key, len(m))
     p = len(l) + q
-    k = q if find(m, key) is None else q + 1
+    k = q if index(m, key) is None else q + 1
     assert 0 <= q <= len(m) and k <= len(m)
     assert t[:p] == l + m[:q]
     assert t[len(l) + k:] == m[k:] + r
-    assert put(t, key, value) == t[:p] + [Map.Entry(key, value)] + t[len(l) + k:]
-    assert put(m, key, value) == m[:q] + [Map.Entry(key, value)] + m[k:]
+    assert put(t, key, value) == t[:p] + [Entry(key, value)] + t[len(l) + k:]
+    assert put(m, key, value) == m[:q] + [Entry(key, value)] + m[k:]
 
 lemma change[T](ps: List[List[T]], es: List[T], j: int, x: List[T]):
     require len(ps) == len(es) + 1 and 0 <= j < len(ps)
@@ -821,13 +881,13 @@ lemma wfSet[K, V](cs: List[Node[K, V]], i: int, x: Node[K, V]):
         if k != i:
             assert u[k] == cs[k]
 
-lemma putLen[K: Ordered, V](t: List[Map.Entry[K, V]], key: K, value: V):
-    ensure len(put(t, key, value)) == len(t) + (1 if find(t, key) is None else 0)
+lemma putLen[K: Ordered, V](t: List[Entry[K, V]], key: K, value: V):
+    ensure len(put(t, key, value)) == len(t) + (1 if index(t, key) is None else 0)
     at = place(t, key, len(t))
-    k = at if find(t, key) is None else at + 1
-    assert put(t, key, value) == t[:at] + [Map.Entry(key, value)] + t[k:]
+    k = at if index(t, key) is None else at + 1
+    assert put(t, key, value) == t[:at] + [Entry(key, value)] + t[k:]
 
-fn kids[K, V](n: Node[K, V]) -> List[List[Map.Entry[K, V]]]:
+fn kids[K, V](n: Node[K, V]) -> List[List[Entry[K, V]]]:
     decreases size(n), 0
     return [flat(c) for c in n.children]
 
@@ -855,7 +915,7 @@ fn splitChild[K, V](move n: Node[K, V], j: int) -> Node[K, V]:
     total = m.children[j].count
     mid = len(m.children[j].entries) // 2
     mut lows = m.children[j].entries.replace([])
-    mut upper: List[Map.Entry[K, V]] = []
+    mut upper: List[Entry[K, V]] = []
     while len(lows) > mid + 1:
         invariant mid + 1 <= len(lows) <= len(c.entries) and lows == c.entries[:len(lows)]
         invariant len(upper) == len(c.entries) - len(lows)
@@ -978,7 +1038,7 @@ fn splitChild[K, V](move n: Node[K, V], j: int) -> Node[K, V]:
 
 # The number of entries of the upper half of c.
 fn sizeOfPart[K, V](
-    es: List[Map.Entry[K, V]], cs: List[Node[K, V]], ghost c: Node[K, V], ghost mid: int
+    es: List[Entry[K, V]], cs: List[Node[K, V]], ghost c: Node[K, V], ghost mid: int
 ) -> int:
     require wf(c) and 0 <= mid < len(c.entries) and es == c.entries[mid + 1:]
     require len(flat(c)) < 0x4000000000000000
@@ -1033,7 +1093,7 @@ lemma glueJoin[T](pa: List[List[T]], ea: List[T], m: T, pb: List[List[T]], eb: L
         assert glue(pa, ea) == pa[0] + [ea[0]] + x
 
 # The number of entries of a node with these entries and children.
-fn sizeOf[K, V](es: List[Map.Entry[K, V]], cs: List[Node[K, V]]) -> int:
+fn sizeOf[K, V](es: List[Entry[K, V]], cs: List[Node[K, V]]) -> int:
     require len(cs) == 0 or len(cs) == len(es) + 1
     require all(wf(c) for c in cs)
     require len(flat(Node(es, cs, 0))) < 0x4000000000000000
@@ -1065,7 +1125,7 @@ fn sizeOf[K, V](es: List[Map.Entry[K, V]], cs: List[Node[K, V]]) -> int:
 
 # The two halves of a node and the entry between them stand for the node.
 lemma halves[K, V](
-    c: Node[K, V], left: Node[K, V], m: Map.Entry[K, V], right: Node[K, V], mid: int
+    c: Node[K, V], left: Node[K, V], m: Entry[K, V], right: Node[K, V], mid: int
 ):
     require 0 <= mid < len(c.entries)
     require len(c.children) == 0 or len(c.children) == len(c.entries) + 1
@@ -1169,7 +1229,7 @@ lemma kidsPair[K, V](l: Node[K, V], r: Node[K, V]):
 fn setAt[K, V](mut n: Node[K, V], i: int, move value: V):
     require wf(n) and 0 <= i < len(flat(n))
     ensure wf(n) and n.count == old(n).count
-    ensure flat(n) == set(flat(old(n)), i, Map.Entry(flat(old(n))[i].key, value))
+    ensure flat(n) == set(flat(old(n)), i, Entry(flat(old(n))[i].key, value))
     decreases size(n)
     if len(n.children) == 0:
         n.entries[i].value = value
@@ -1181,7 +1241,7 @@ fn setAt[K, V](mut n: Node[K, V], i: int, move value: V):
         es = n.entries
         whole = flat(n)
         arrive(n, j, way.rest)
-        e = Map.Entry(whole[i].key, value)
+        e = Entry(whole[i].key, value)
         m = ps[j]
         assert flat(n.children[j]) == m
     if way.rest < n.children[j].count:
@@ -1215,7 +1275,7 @@ lemma setMiddle[T](l: List[T], m: List[T], r: List[T], k: int, e: T):
     ensure l + set(m, k, e) + r == set(l + m + r, len(l) + k, e)
     pass
 
-lemma sameKeysOrdered[K: Ordered, V](a: List[Map.Entry[K, V]], b: List[Map.Entry[K, V]]):
+lemma sameKeysOrdered[K: Ordered, V](a: List[Entry[K, V]], b: List[Entry[K, V]]):
     require isInOrder(a) and len(a) == len(b)
     require all(a[i].key == b[i].key for i in range(len(a)))
     ensure isInOrder(b)
@@ -1223,7 +1283,7 @@ lemma sameKeysOrdered[K: Ordered, V](a: List[Map.Entry[K, V]], b: List[Map.Entry
         assert a[i - 1].key.before(a[i].key)
         assert a[i - 1].key == b[i - 1].key and a[i].key == b[i].key
 
-lemma dropOrdered[K: Ordered, V](t: List[Map.Entry[K, V]], at: int):
+lemma dropOrdered[K: Ordered, V](t: List[Entry[K, V]], at: int):
     require isInOrder(t) and 0 <= at < len(t)
     ensure isInOrder(t[:at] + t[at + 1:])
     u = t[:at] + t[at + 1:]
@@ -1638,7 +1698,7 @@ fn tidy[K, V](move n: Node[K, V], k: int) -> Node[K, V]:
     return m
 
 # Makes one node of a, the entry and b.
-fn absorb[K, V](move a: Node[K, V], move entry: Map.Entry[K, V], move b: Node[K, V]) -> Node[K, V]:
+fn absorb[K, V](move a: Node[K, V], move entry: Entry[K, V], move b: Node[K, V]) -> Node[K, V]:
     require wf(a) and wf(b) and (len(a.children) == 0) == (len(b.children) == 0)
     require len(flat(a)) + len(flat(b)) < 0x4000000000000000
     ensure wf(result) and flat(result) == flat(a) + [entry] + flat(b)
@@ -1837,7 +1897,7 @@ fn lift[K, V](move root: Node[K, V]) -> Node[K, V]:
 # A node of a B tree. A leaf has no children. Every other node has one more child
 # than entries, and its entries stand between them. count is the number of entries
 # of the node and all below it.
-type Node[K, V](entries: List[Map.Entry[K, V]], children: List[Node[K, V]], count: int)
+type Node[K, V](entries: List[Entry[K, V]], children: List[Node[K, V]], count: int)
 
 # Which child a place is in, and where in it. rest is the number of its entries
 # if it is the entry behind that child.
@@ -1847,28 +1907,28 @@ type Way(child: int, rest: int)
 type Spot(at: int, there: bool)
 
 # A node without one of its entries, and that entry.
-type Taken[K, V](node: Node[K, V], out: Map.Entry[K, V])
+type Taken[K, V](node: Node[K, V], out: Entry[K, V])
 
-proof sliceInOrder[K: Ordered, V](t: List[Map.Entry[K, V]], i: int, j: int):
+proof sliceInOrder[K: Ordered, V](t: List[Entry[K, V]], i: int, j: int):
     middleOrdered(t[:i], t[i:j], t[j:])
     assert t[:i] + t[i:j] + t[j:] == t
 
-proof finds[K: Ordered, V](t: List[Map.Entry[K, V]], i: int):
+proof finds[K: Ordered, V](t: List[Entry[K, V]], i: int):
     hit(t, t[i].key, i)
 
-proof putGives[K: Ordered, V](t: List[Map.Entry[K, V]], key: K, value: V, other: K, missing: V):
+proof putGives[K: Ordered, V](t: List[Entry[K, V]], key: K, value: V, other: K, missing: V):
     putOrdered(t, key, value)
     u = put(t, key, value)
     at = place(t, key, len(t))
     placeBounds(t, key, len(t))
-    k = at if find(t, key) is None else at + 1
-    assert u == t[:at] + [Map.Entry(key, value)] + t[k:]
-    assert u[at] == Map.Entry(key, value)
+    k = at if index(t, key) is None else at + 1
+    assert u == t[:at] + [Entry(key, value)] + t[k:]
+    assert u[at] == Entry(key, value)
     if other == key:
         hit(u, key, at)
     else:
-        was = find(t, other)
-        now = find(u, other)
+        was = index(t, other)
+        now = index(u, other)
         if was is Some:
             j = was.value
             if j < at:
@@ -1889,8 +1949,8 @@ proof putGives[K: Ordered, V](t: List[Map.Entry[K, V]], key: K, value: V, other:
                 hit(t, other, j - at - 1 + k)
             assert false
 
-proof removeGives[K: Ordered, V](t: List[Map.Entry[K, V]], key: K, other: K, missing: V):
-    at = find(t, key)
+proof removeGives[K: Ordered, V](t: List[Entry[K, V]], key: K, other: K, missing: V):
+    at = index(t, key)
     if at is None:
         assert remove(t, key) == t
     else:
@@ -1898,8 +1958,8 @@ proof removeGives[K: Ordered, V](t: List[Map.Entry[K, V]], key: K, other: K, mis
         dropOrdered(t, p)
         u = t[:p] + t[p + 1:]
         assert u == remove(t, key)
-        was = find(t, other)
-        now = find(u, other)
+        was = index(t, other)
+        now = index(u, other)
         if now is Some:
             j = now.value
             if j < p:

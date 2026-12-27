@@ -176,7 +176,7 @@ fn parsed(line: bytes) -> Option[string]:       # what comes from outside is byt
 
 ```python
 fn ageOf(ages: Map[string, int], name: string) -> int:
-    ensure result == (ages.get(name, 0) if name in ages else -1)
+    ensure result == (ages.getOr(name, 0) if name in ages else -1)
 
 impl listed(ages: Map[string, int]) -> string:
     mut out: string = ""
@@ -190,11 +190,12 @@ mut counts: Map[bytes, int] = Map.new()
 ```
 
 - `{}` could be either, so the empty ones are `Map.new()` and `Set.new()`. Their types come from the place, or stand in brackets: `Set[int].new()`.
-- No key can be there twice in braces. Where a key is no literal, that has to be proved, as `a != b` for `{a: 1, b: 2}`. Where it cannot be known, use `put`. A key or a value is moved in, as into a list, so one that is only lent needs `clone()`.
-- `k in m`, `x in s` and `len(m)` work in code and in promises. There is no `m[k]`, because `k` may be missing: `m.get(k, missing)` says what it gives then, and `m.find(k)` gives an `Option` of its place.
+- No key can be there twice in braces. Where a key is no literal, that has to be proved, as `a != b` for `{a: 1, b: 2}`. Where it cannot be known, use `put`, or `Set.from(xs)`, which has each value of a list once. A key or a value is moved in, as into a list, so one that is only lent needs `clone()`.
+- `k in m`, `x in s` and `len(m)` work in code and in promises. There is no `m[k]`, because `k` may be missing: `m.get(k)` gives an `Option` of the value, which code looks at in its place, `m.getOr(k, missing)` says what it gives for a key that is not there, and `m.index(k)` gives an `Option` of the place.
 - `m.put(k, v)` and `m.remove(k)` change a `mut` map. In promises they give the map as it is then: `ensure m == old(m).put(k, v)`. `s.add(x)` and `s.remove(x)` say whether something changed. `saru doc DIR std::builtin::map` has the rest.
 - A loop goes in the order in which the keys were first put, but `remove` puts the last one in the place of the one that goes. `for i, k, v in m` and `for i, x in s` have the place too, which invariants need, as in `invariant all(e.value <= most for e in m[:i])`. The map cannot change in the loop.
 - To promises, a `Map` is the list of its entries, each with `key` and `value`, and a `Set` the list of its values. `==` asks for the same order too, and `m.isSame(b)` compares the entries alone.
+- `sorted.Map` of `std::collections::sorted` has its keys in order, with the same methods, `in`, `len` and loops. Its entries are `sorted.Entry`. A loop goes over a `deque.Deque` as well.
 - Laws and other names go by the type, such as `Map.putGives(m, k, v, other, missing)`, `Map.Entry` and `Map.isUnique(m)`.
 
 ## Code
@@ -230,7 +231,7 @@ proof joiningAdds(a: List[Account], b: List[Account]):
 - An `int` is stored in 64 bits. Arithmetic must be proved to stay within them, and divisors to be above 0. `//` rounds down and `%` is never negative, so `-7 // 2` is -4 and `-7 % 2` is 1. `bytes` hold `u8`; the other stored sizes are in [numbers](references/numbers.md).
 - `int.parse(s)` and `f64.parse(s)` read a number, with an `Err(int.TooLarge)` or `Err(int.NotNumber)`, `bool.parse(s)` gives an `Option`, and `n.format(base = 16)` writes one. Promises speak of the digits as `n.decimal()`, which are `bytes`.
 - `==` compares values of any type, lists by their elements.
-- `xs.sort()`, `xs.index(x)`, `xs.insert(0, x)`, `people.filter(fn(p) = p.age > 17)` and the other methods of a list need no `use` line, and `bytes` have them too. `saru doc List` shows them all. One that changes the list, as `sort` does, stands alone on a variable. On a value that has no name yet it gives the value on, so `people.filter(f).sortBy(g).map(h)` is code as well. In promises it always gives the list as it is then: `ensure xs == old(xs).sort()`. Laws go by the type: `List.sortHas(xs, y)`.
+- `xs.sort()`, `xs.index(x)`, `xs.insert(0, x)`, `people.filter(fn(p) = p.age > 17)` and the other methods of a list need no `use` line, and `bytes` have them too. `saru doc List` shows them all. One that changes the list, as `sort`, `replaceRange` and `removeRepeats` do, stands alone on a variable, and `ys = xs.clone().sort()` leaves `xs` as it is. On a value that has no name yet it gives the value on, so `people.filter(f).sortBy(g).map(h)` is code as well. In promises it always gives the list as it is then: `ensure xs == old(xs).sort()`. Laws go by the type: `List.sortHas(xs, y)`.
 - Lists have `push`, `append`, `pop`, `truncate`, `clear` and `reserve`, and `xs.swap(i, j)`, which exchanges two elements of any type. `xs.append(ys)` copies the elements of `ys`, all at once where they hold no memory of their own, so it is faster than a loop that pushes them. They may be a part of `xs` itself, as in `xs.append(xs[a:b])`. `xs.truncate(n)` leaves the first `n` elements. Any place has `clone()`, which copies what is there, also behind a view, and `replace(x)`, which gives the old value and leaves `x`. They mean this for every type, so no type can have a method `clone(self)` or `replace(self, x)` of its own.
 
 ## Cases

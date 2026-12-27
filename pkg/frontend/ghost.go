@@ -560,7 +560,7 @@ func (c *checker) proves(e *core.Expr, f *core.Fn) {
 
 // defined finds the def that a call names and settles its type arguments.
 func (c *checker) defined(e *core.Expr, want *core.Type) *core.Def {
-	full := c.full(e)
+	full := c.renewsFull(e, c.full(e))
 	t := c.defs[full]
 	if t == nil {
 		switch {
@@ -614,6 +614,7 @@ func (c *checker) ghostMethod(e *core.Expr) {
 		t = c.raw(duplicate(f)).Type
 	}
 	c.calledHere(e, t)
+	c.renews(e, t)
 	if c.meansOfTable(e, t) {
 		return
 	}

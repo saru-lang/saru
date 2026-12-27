@@ -2,7 +2,7 @@
 
 `Map` and `Set` need no `use` line. `std/builtin/map` and `std/builtin/set` declare both, as `std/builtin/string` declares `string` in [0007](0007-a-string-is-a-record-of-the-library.md), and the language gives them their names, a way to write them down, `in`, `len` and loops. `pkg/kernel` is unchanged, and `pkg/verify` knows nothing of tables.
 
-To promises, a `Map` is still the list of its entries, and a `Set` the list of its values. A record with an invariant, as `string` is one, would be a type of its own there, but the prover would then see each list through a field, and what it knows of tables without a step rests on seeing the list itself. So a method in promises is found by the type of the elements: a list of `Map.Entry` is a `Map`, and `m.get(k, 0)`, `m.put(k, v)`, `m.remove(k)` and `k in m` are the functions of that module with these names. `put` and `remove` give the table as it is then, where code changes it. In `x in m`, the type of `x` tells a key from an entry, for no key is an entry of its own table.
+To promises, a `Map` is still the list of its entries, and a `Set` the list of its values. A record with an invariant, as `string` is one, would be a type of its own there, but the prover would then see each list through a field, and what it knows of tables without a step rests on seeing the list itself. So a method in promises is found by the type of the elements: a list of `Map.Entry` is a `Map`, and `m.getOr(k, 0)`, `m.put(k, v)`, `m.remove(k)` and `k in m` are the functions of that module with these names. `put` and `remove` give the table as it is then, where code changes it. In `x in m`, the type of `x` tells a key from an entry, for no key is an entry of its own table.
 
 ## One name for each
 

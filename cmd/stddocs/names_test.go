@@ -40,7 +40,7 @@ var exceptions = map[string]string{
 	"builtin::bytes.bytes.startsWith":    starts,
 	"builtin::bytes.bytes.endsWith":      starts,
 	"builtin::bytes.bytes.contains":      starts,
-	"collections::sorted.Table.remove":   acts,
+	"collections::sorted.Map.remove":     acts,
 	"sql::driver.Connection.reset":       acts,
 	"crypto::ecdsa.Kind.verify":          signs,
 	"crypto::ed25519.verify":             signs,

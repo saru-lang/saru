@@ -62,6 +62,28 @@ func TestFormatWritesFilesOnlyWhenAsked(t *testing.T) {
 	}
 }
 
+// Which method a name of before means depends on the type of the value, so a type of the
+// program can have one of that name.
+func TestFormatRenamesMethodsByTheirType(t *testing.T) {
+	t.Parallel()
+	dir := written(t, map[string]string{
+		"spec.sa": "use std::container::tree\n\ntype Own(n: int):\n    fn get(self, a: int, b: int) -> int:\n        return self.n + a + b\n\nfn f(m: Map[int, int], k: int) -> int:\n    ensure result == m.get(k, m.get(1, 0))\n\nfn g(t: tree.Tree[int, int]) -> string:\n    ensure tree.get(t, 1, 2) == t.get(1, 2)\n",
+		"code.sa": "impl f(m: Map[int, int], k: int) -> int:\n    if m.find(k) is Some:\n        return m.get(k, 0)\n    return m.get(1, 0)\n\nimpl g(t: tree.Tree[int, int]) -> string:\n    return f\"{t.get(1, 0)} {Own(1).get(2, 3)}\"\n",
+	})
+	if r, err := Format(dir, false); err != nil || len(r.Files) != 2 || len(r.Diagnostics) != 0 {
+		t.Fatalf("got %v, %v", r, err)
+	}
+	if want := "use std::collections::sorted\n\ntype Own(n: int):\n    fn get(self, a: int, b: int) -> int:\n        return self.n + a + b\n\nfn f(m: Map[int, int], k: int) -> int:\n    ensure result == m.getOr(k, m.getOr(1, 0))\n\nfn g(t: sorted.Map[int, int]) -> string:\n    ensure sorted.getOr(t, 1, 2) == t.getOr(1, 2)\n"; content(t, dir, "spec.sa") != want {
+		t.Errorf("got:\n%s", content(t, dir, "spec.sa"))
+	}
+	if want := "impl f(m: Map[int, int], k: int) -> int:\n    if m.index(k) is Some:\n        return m.getOr(k, 0)\n    return m.getOr(1, 0)\n\nimpl g(t: sorted.Map[int, int]) -> string:\n    return f\"{t.getOr(1, 0)} {Own(1).get(2, 3)}\"\n"; content(t, dir, "code.sa") != want {
+		t.Errorf("got:\n%s", content(t, dir, "code.sa"))
+	}
+	if r, err := Format(dir, false); err != nil || len(r.Files) != 0 {
+		t.Errorf("it changes again: %v, %v", r, err)
+	}
+}
+
 func TestFormatLeavesFilesWithErrorsAlone(t *testing.T) {
 	t.Parallel()
 	bad := "impl plain(x: int)->int:\n    return x +\n"

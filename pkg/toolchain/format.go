@@ -10,7 +10,9 @@ import (
 
 	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/format"
+	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/pkg/packages"
+	"github.com/saru-lang/saru/std"
 )
 
 // Formatted has the files of a package that were not in the layout and the
@@ -27,11 +29,13 @@ func Format(dir string, only bool) (*Formatted, error) {
 	if err != nil {
 		return nil, err
 	}
-	named := map[string]string{}
-	for n, text := range files {
-		named[filepath.Join(dir, n)] = text
+	r := formatted(files, func(renewed map[string]string) { rename(dir, renewed) })
+	for _, f := range r.Files {
+		f.Name = filepath.Join(dir, f.Name)
 	}
-	r := formatted(named)
+	for _, d := range r.Diagnostics {
+		d.Pos.File = filepath.Join(dir, d.Pos.File)
+	}
 	for _, f := range r.Files {
 		if !only {
 			if err := replace(f.Name, f.Text); err != nil {
@@ -42,9 +46,30 @@ func Format(dir string, only bool) (*Formatted, error) {
 	return r, nil
 }
 
+// rename gives the methods that a package calls by a name of before their new one. Only the
+// types tell which these are, so the package is read with all that it uses, if it can be.
+func rename(dir string, files map[string]string) {
+	if !slices.ContainsFunc(slices.Collect(maps.Values(files)), frontend.HasFormer) {
+		return
+	}
+	root, err := packages.Load(dir)
+	if err != nil {
+		return // check says what is wrong
+	}
+	root.Files, root.Shown = files, std.Embedded()
+	calls := map[string][]frontend.Former{}
+	for _, f := range frontend.Formers(root, std.Module) {
+		calls[f.Pos.File] = append(calls[f.Pos.File], f)
+	}
+	for n, all := range calls {
+		files[n] = frontend.Rename(files[n], all)
+	}
+}
+
 // formatted goes through the modules one by one, because the spec.sa of each
-// gives the order of its other files.
-func formatted(files map[string]string) *Formatted {
+// gives the order of its other files. further, if it is there, changes the new forms of all
+// files once more.
+func formatted(files map[string]string, further func(renewed map[string]string)) *Formatted {
 	modules := map[string]map[string]string{}
 	for n, text := range files {
 		d := path.Dir(filepath.ToSlash(n))
@@ -53,9 +78,16 @@ func formatted(files map[string]string) *Formatted {
 		}
 		modules[d][n] = text
 	}
+	renewed := map[string]string{}
+	for _, of := range modules {
+		maps.Copy(renewed, format.Renewed(of))
+	}
+	if further != nil {
+		further(renewed)
+	}
 	r := &Formatted{}
 	for _, d := range slices.Sorted(maps.Keys(modules)) {
-		out, bad := format.Module(modules[d])
+		out, bad := format.ModuleAs(modules[d], renewed)
 		for _, f := range out {
 			if f.Changed() {
 				r.Files = append(r.Files, f)
@@ -93,7 +125,7 @@ func replace(name, text string) error {
 // remind says in one line that files are not as Format would write them, with
 // one declaration that belongs elsewhere.
 func remind(files map[string]string) string {
-	r := formatted(files)
+	r := formatted(files, nil)
 	moved, such := 0, ""
 	for _, f := range r.Files {
 		moved += len(f.Moved)
