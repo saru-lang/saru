@@ -28,13 +28,21 @@ type writer struct {
 	left int
 	// exact writes calls with their type arguments, and texts as lists of numbers.
 	exact bool
+	// names has what stands for a variable, if that is not its own name, binds the names that
+	// claims about all gave on the way here, and used those that these cannot take. Without
+	// names the text is one that a program can take apart again.
+	names map[string]string
+	binds []string
+	used  map[string]bool
 }
 
 // show leaves out the inner parts of long values. A list after a few updates
 // speaks of the list before each of them many times over, so that its text
 // would fill gigabytes.
-func show(env *kernel.Env, t *kernel.Term) string {
-	e := &writer{Env: env, sizes: map[*kernel.Term]int{}, left: math.MaxInt}
+func show(env *kernel.Env, t *kernel.Term) string { return (&writer{Env: env}).write(t) }
+
+func (e *writer) write(t *kernel.Term) string {
+	e.sizes, e.left = map[*kernel.Term]int{}, math.MaxInt
 	if e.size(t) > longText {
 		e.left = deepest
 	}
@@ -57,7 +65,7 @@ func (e *writer) size(t *kernel.Term) int {
 // sides writes what is compared. The same call for two types can read alike, as the
 // kernel has one sort for a text and a list of numbers, and then it says more.
 func (e *writer) sides(a, b *kernel.Term) (string, string) {
-	x, y := e.show(a), e.show(b)
+	x, y := e.beside(a), e.beside(b)
 	if x != y || e.exact || a.Key() == b.Key() {
 		return x, y
 	}
@@ -78,12 +86,22 @@ func (e *writer) show(t *kernel.Term) string {
 	join := func(ts []*kernel.Term, sep string) string {
 		parts := make([]string, len(ts))
 		for i, a := range ts {
-			parts[i] = e.show(a)
+			// Each part is written once, as in sum.
+			if sep == ", " {
+				parts[i] = e.alone(a)
+			} else {
+				parts[i] = e.show(a)
+			}
 		}
 		return strings.Join(parts, sep)
 	}
 	infix := func(op string) string { return s(0) + " " + op + " " + s(1) }
+	upTo := func(a, b *kernel.Term, op string) string { return e.beside(a) + op + e.beside(b) }
 	switch t.Op {
+	case kernel.OpTrue, kernel.OpFalse:
+		if e.names != nil {
+			return strings.ToLower(t.String())
+		}
 	case kernel.OpAdd:
 		return "(" + e.sum(t) + ")"
 	case kernel.OpMul:
@@ -102,17 +120,23 @@ func (e *writer) show(t *kernel.Term) string {
 		if e.exact {
 			name = core.PlainName(t.Name)
 		}
+		if e.names != nil && strings.HasSuffix(name, ".call") && strings.Contains(name, "fn(") {
+			return s(0) + "(" + join(args[1:], ", ") + ")"
+		}
 		if f, ok := strings.CutSuffix(name, ".call"); ok && strings.HasPrefix(name, "fn") {
 			name, args = "("+f+")", args[1:]
 		}
 		return name + "(" + join(args, ", ") + ")"
 	case kernel.OpVar:
+		if n := e.names[t.Name]; n != "" {
+			return n
+		}
 		return untyped(t.Name)
 	case kernel.OpLe:
 		if a, ok := less(t.Args[0]); ok {
-			return e.show(a) + " < " + s(1)
+			return upTo(a, t.Args[1], " < ")
 		}
-		return infix("<=")
+		return upTo(t.Args[0], t.Args[1], " <= ")
 	case kernel.OpEq:
 		if tag, n := t.Args[0], t.Args[1]; tag.Op == kernel.OpTag && n.Op == kernel.OpNum {
 			return e.show(tag.Args[0]) + " is " + e.Data[tag.Args[0].Sort].Variants[n.Num.Int64()].Name
@@ -128,9 +152,13 @@ func (e *writer) show(t *kernel.Term) string {
 			}
 		case kernel.OpLe:
 			if a, ok := less(in.Args[0]); ok {
-				return e.show(in.Args[1]) + " <= " + e.show(a)
+				return upTo(in.Args[1], a, " <= ")
 			}
-			return e.show(in.Args[1]) + " < " + e.show(in.Args[0])
+			return upTo(in.Args[1], in.Args[0], " < ")
+		case kernel.OpForall:
+			if e.names != nil {
+				return e.quantified(in, true)
+			}
 		}
 		return "not " + s(0)
 	case kernel.OpAnd, kernel.OpOr:
@@ -138,16 +166,25 @@ func (e *writer) show(t *kernel.Term) string {
 		if len(t.Args) == 1 {
 			return s(0)
 		}
+		if t.Op == kernel.OpOr && e.names != nil {
+			return e.either(t.Args)
+		}
 		return "(" + join(t.Args, word) + ")"
 	case kernel.OpForall:
+		if e.names != nil {
+			return e.quantified(t, false)
+		}
 		return "all(" + s(1) + " for " + s(0) + ")"
 	case kernel.OpLen:
-		return "len(" + s(0) + ")"
+		return "len(" + e.alone(t.Args[0]) + ")"
 	case kernel.OpAt:
-		return s(0) + "[" + s(1) + "]"
+		return s(0) + "[" + e.alone(t.Args[1]) + "]"
 	case kernel.OpSet:
 		return "set(" + join(t.Args, ", ") + ")"
 	case kernel.OpSlice:
+		if e.names != nil {
+			return s(0) + e.bounds(t)
+		}
 		return s(0) + "[" + s(1) + ":" + s(2) + "]"
 	case kernel.OpRank:
 		return "size(" + s(0) + ")"
@@ -241,7 +278,7 @@ func (e *writer) list(t *kernel.Term) string {
 		var text []byte
 		parts := make([]string, len(run))
 		for i, x := range run {
-			parts[i] = e.show(x)
+			parts[i] = e.alone(x)
 			if x.Op == kernel.OpNum && x.Num.IsInt64() && x.Num.Int64() >= 0 && x.Num.Int64() < 128 {
 				text = append(text, byte(x.Num.Int64()))
 			}

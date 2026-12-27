@@ -283,7 +283,7 @@ var foreign = map[string]string{
 	"True":   "; write true", "False": "; write false",
 	"def": "; write fn", "spec": "; write fn", "let": "; write name = value, or mut name = value", "enum": "; write type", "Nothing": "; write Void", "Task": "; write Coroutine", "start": "; write spawn to start a coroutine",
 	"check": "; write ensure", "ensures": "; write ensure", "requires": "; write require", "always": "; write invariant",
-	"i64": "; write int", "list": "; write List[T]", "float": "; write f64", "Bytes": "; write bytes", "{": "; blocks are indented after a colon",
+	"i64": "; write int", "list": "; write List[T]", "float": "; write f64 for the type, and give a variable another name", "Bytes": "; write bytes for the type, and give a variable another name", "{": "; blocks are indented after a colon",
 	"null": "; there is no null: write None, which is an Option[T]",
 	"try":  "; try stands before a call and hands its failure to the caller, so nothing can have this name", "except": "; write match, with case Err(why)", "raise": "; write return Err(...)",
 	"take": "; write move",
@@ -649,6 +649,7 @@ func (p *parser) variant(name string) core.Variant {
 		p.list("(", ")", func() {
 			ghost := p.accept("ghost")
 			p.unproven()
+			p.unnamed(name)
 			q := core.Param{Name: p.fresh().text, Ghost: ghost}
 			q.Said = p.said()
 			p.expect(":")
@@ -657,6 +658,29 @@ func (p *parser) variant(name string) core.Variant {
 		})
 	}
 	return v
+}
+
+// unnamed refuses a field that is a type alone, as cases of other languages have it.
+func (p *parser) unnamed(of string) {
+	first, then := p.peek(), p.ahead(1).text
+	if first.kind != 'n' || then != "." && then != "[" && then != "," && then != ")" {
+		return
+	}
+	from, before := p.at, p.out
+	p.typ()
+	var text strings.Builder
+	for _, t := range p.toks[from:p.at] {
+		text.WriteString(t.text)
+		if t.text == "," {
+			text.WriteString(" ")
+		}
+	}
+	p.at, p.out = from, before
+	as := "value"
+	if strings.HasPrefix(text.String(), "errors.") {
+		as = "why"
+	}
+	core.Fail(first.pos, "syntax", "a field has a name ahead of its type, as in %s(%s: %s)", of, as, text.String())
 }
 
 // said reads the name that a field or a case has outside of the program.

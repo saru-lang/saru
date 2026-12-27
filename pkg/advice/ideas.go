@@ -240,7 +240,7 @@ func (a *adviser) keeps(s *source, in []piece, t trouble) (out []idea) {
 		return says
 	}
 	code := strings.Join(s.lines[in[0].body:in[0].to], "\n")
-	goal := written(t.Goal)
+	goal := written(t.Raw)
 	for _, p := range all {
 		list, ints := overList.FindStringSubmatch(p.head), overInts.FindStringSubmatch(p.head)
 		if p.from > t.line || list == nil && ints == nil && !strings.HasPrefix(p.head, "while ") && !strings.HasPrefix(p.head, "for ") {
@@ -464,8 +464,8 @@ func (a *adviser) requires(s *source, in []piece, t trouble) (out []idea) {
 				!strings.Contains(says, w+".") && !strings.Contains(says, "."+w) && !slices.Contains([]string{"and", "or", "not", "in", "for", "k", "range", "is", "old", "true", "false", "True", "False"}, w)
 		})
 	}
-	goal := written(t.Goal)
-	if goal != "" && !own && !strings.Contains(t.Goal, "@") && free(goal) {
+	goal := written(t.Raw)
+	if goal != "" && !own && !strings.Contains(t.Raw, "@") && free(goal) {
 		put(goal)
 	}
 	// An index goes over one list and reads another.
@@ -719,7 +719,7 @@ func (a *adviser) calls(s *source, in []piece, t trouble) (out []idea) {
 
 // claim gives what is said around something that is not proved, in the words of the code.
 func (a *adviser) claim(s *source, at piece, t trouble) string {
-	goal := version.ReplaceAllString(t.Goal, "")
+	goal := version.ReplaceAllString(t.Raw, "")
 	return goal + " " + strings.Join(s.lines[max(at.from-3, 0):at.body], " ")
 }
 

@@ -121,7 +121,7 @@ There are no tests, because an implementation that does anything else than its s
 
 | In `spec.sa` | In the other files |
 | --- | --- |
-| `fn` says what a function gives | `impl` with the same name computes it. `fn` is a helper that only this module knows |
+| `fn` says what a function gives | `impl` with the same name computes it. `fn` is a helper of its own, for code or for proofs, that only this module knows |
 | `type` says what a value is | `impl` with the same name has its methods, and may store it in another way |
 | `law` says what holds for all inputs | `proof` with the same name proves it, often with `pass`. `lemma` is a claim that other proofs use |
 
@@ -318,7 +318,7 @@ impl largest(xs: List[int]) -> int:
 
 ```text
 largest.sa:6:5: unproved: cannot prove that a check of spec largest (spec.sa:3:25)
-  goal: all((#1 < 0 or len(xs) <= #1 or xs[#1] <= most@2) for #1)
+  goal: all(xs[i] <= most for i in range(len(xs)))
 with these lines it passes:
   in place of largest.sa:3
         for i, x in xs:
@@ -333,7 +333,7 @@ with these lines it passes:
 3. `too weak` shows an answer that a function may give by its promise and that makes the claim false. No proof helps then: its `ensure` has to say more. If that stands in `spec.sa`, tell whoever writes it.
 4. `nothing implements NAME` shows how the `impl` of a function or the `proof` of a law begins. Begin a proof with `pass`.
 5. `fits in int` asks for a limit, in a `require` or in an `invariant` of the type that holds the number.
-6. Otherwise the proof lacks a step. In the goal, `most@2` is `most` after the loop, and `#1` is any index. What is not known of a variable of a loop is an invariant.
+6. Otherwise the proof lacks a step. The goal is about the values at that place, where `f(…)` is what the call of `f` gave. If it has two values of one variable, numbers tell them apart, as in `most@1 <= most@2`. What is not known of a variable of a loop is an invariant.
 7. Write `assert FACT` for each step that you would write on paper, and see which one fails first. `check --only largest DIR` proves one function, and `check --json DIR` lists what is known at each failure. `saru doc guide proofs` has the rest.
 
 ## Names and length
@@ -353,7 +353,7 @@ with these lines it passes:
 | `saru check DIR` | proves the package. `--only FUNCTION` proves one function |
 | `saru fmt DIR` | gives order and layout. `--check` changes nothing and fails if something is out of place |
 | `saru doc std` | lists the modules of the library, each with what it is for |
-| `saru doc std::fs`, `saru doc string` | what a module, or a type of the language, offers. Look before you use one: names of Python or Go are often others here |
+| `saru doc std::fs`, `saru doc Option` | what a module, or a type of the language, offers. Look before you use one: names of Python or Go are often others here |
 | `saru doc DIR` | the same for a package, and `saru doc DIR MODULE` for a module that it uses |
 | `saru run DIR ARGUMENTS` | proves a program and runs it |
 | `saru build -o FILE DIR` | proves it and writes an executable |

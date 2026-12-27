@@ -205,15 +205,16 @@ func settleAll(env *kernel.Env, sq kernel.Sequent) {
 
 // failure says what was not proved, and with facts what is known there.
 func failure(o *Obligation, facts bool) *core.Diagnostic {
+	as := o.reads()
 	d := &core.Diagnostic{
-		Pos: o.Pos, Code: "unproved", Function: o.Fn, Goal: show(o.Env, o.Sequent.Goal),
+		Pos: o.Pos, Code: "unproved", Function: o.Fn, Goal: bare(as.write(o.Sequent.Goal)), Raw: show(o.Env, o.Sequent.Goal),
 		Message: "cannot prove that " + o.What,
 	}
 	if !facts {
 		return d
 	}
 	for _, h := range o.Sequent.Hyps {
-		d.Facts = append(d.Facts, show(o.Env, h))
+		d.Facts = append(d.Facts, bare(as.write(h)))
 	}
 	return d
 }

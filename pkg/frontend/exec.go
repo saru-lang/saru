@@ -843,6 +843,11 @@ func (c *checker) runs(e *core.Expr, want *core.Type) *core.Fn {
 		if c.defs[c.absolute(e.Name)] != nil {
 			core.Fail(e.Pos, "unknown-name", "%s says what a value is, but nothing makes it when the program runs; it needs an impl", e.Name)
 		}
+		if t != nil && t.implements == nil {
+			core.Fail(e.Pos, "not-executable", "%s is a lemma, which only a proof can call: write it in a block that begins with proof:", e.Name)
+		} else if t != nil {
+			core.Fail(e.Pos, "not-executable", "%s is a law, which only a proof can call: write it in a block that begins with proof:", e.Name)
+		}
 		core.Fail(e.Pos, "unknown-name", "there is no fn named %s%s", e.Name, c.nowOfCall(e))
 	}
 	if e.Index != spelled {
