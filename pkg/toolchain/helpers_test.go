@@ -113,6 +113,73 @@ func TestLemmasThatWouldProveEachOther(t *testing.T) {
 	}
 }
 
+// Which lemma comes first does not follow from the names of files, but from which functions
+// call which: what is said of one that others call helps wherever these come up.
+func TestLemmasAreFoundInOtherFiles(t *testing.T) {
+	t.Parallel()
+	const spec = counting + "\nfn whole(n: int) -> int:\n    return down(n) + down(n)\n"
+	const nothing = "lemma downIsNothing(n: int):\n    ensure down(n) == 0\n    decreases n\n    pass\n"
+	const whole = "lemma wholeIsNothing(n: int):\n    ensure whole(n) == 0\n    pass\n"
+	for name, files := range map[string]map[string]string{
+		"a lemma":              {"spec.sa": spec, "a.sa": whole, "b.sa": nothing},
+		"below in the file":    {"spec.sa": spec, "a.sa": whole + "\n" + nothing},
+		"the proof of a law":   {"spec.sa": spec + "\nlaw wholeIsNone(n: int):\n    ensure whole(n) == 0\n", "a.sa": "proof wholeIsNone(n: int):\n    pass\n", "b.sa": nothing},
+		"by the name of files": {"spec.sa": spec, "b.sa": whole, "a.sa": nothing},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, d := range check(t, files).Diagnostics {
+				t.Error(d)
+			}
+		})
+	}
+}
+
+// All of these say what is false, of functions of which one calls the other, so each lemma
+// would come first by one rule or another. No two of them may prove each other.
+func TestLemmasOfSeveralFilesDoNotProveEachOther(t *testing.T) {
+	t.Parallel()
+	const spec = counting + "\nfn over(n: int) -> int:\n    return down(n)\n"
+	low, high := says("low", "%s"), strings.ReplaceAll(says("high", "%s"), "down(n)", "over(n)")
+	with := func(lemma, body string) string { return strings.Replace(lemma, "%s", body, 1) }
+	const law = "\nlaw one(n: int):\n    ensure over(n) == 1\n"
+	for name, files := range map[string]map[string]string{
+		"apart":                     {"a.sa": with(high, "pass"), "b.sa": with(low, "pass")},
+		"the other way round":       {"b.sa": with(high, "pass"), "a.sa": with(low, "pass")},
+		"the lower calls":           {"a.sa": with(high, "pass"), "b.sa": with(low, "high(n)")},
+		"the higher calls":          {"a.sa": with(high, "low(n)"), "b.sa": with(low, "pass")},
+		"the lower speaks of both":  {"a.sa": with(high, "pass"), "b.sa": with(low, "assert over(n) == down(n)")},
+		"both speak of both":        {"a.sa": with(high, "assert down(n) == over(n)"), "b.sa": with(low, "assert over(n) == down(n)")},
+		"through a law":             {"spec.sa": spec + law, "a.sa": "proof one(n: int):\n    pass\n", "b.sa": with(low, "one(n)")},
+		"through a law for all":     {"spec.sa": spec + strings.Replace(law, "(n: int):", "(n: int) for over:", 1), "a.sa": "proof one(n: int):\n    pass\n", "b.sa": with(low, "pass")},
+		"through a generic lemma":   {"a.sa": "lemma every[T](x: T, n: int):\n    ensure over(n) == 1\n    pass\n", "b.sa": with(low, "every(1, n)")},
+		"through one for two types": {"a.sa": "lemma every[T](x: T, n: int):\n    ensure over(n) == 1\n    low(n)\n", "b.sa": with(low, "every([1], n)\n    every(1, n)")},
+		"through another module": {
+			"stock/spec.sa": "pub opaque fn left(n: int) -> int:\n    decreases n\n    return 0 if n <= 0 else left(n - 1)\n\npub law oneIsLeft(n: int):\n    ensure left(n) == 1\n",
+			"stock/a.sa":    "proof oneIsLeft(n: int):\n    pass\n\nlemma below(n: int):\n    ensure left(n) == 1\n    pass\n",
+			"spec.sa":       "use stock\n\npub law isOne(n: int):\n    ensure stock.left(n) == 1\n", "a.sa": "proof isOne(n: int):\n    pass\n",
+		},
+	} {
+		if files["spec.sa"] == "" {
+			files["spec.sa"] = spec
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for range 2 {
+				r := check(t, files)
+				if len(r.Diagnostics) == 0 {
+					t.Fatal("it was proved")
+				}
+				for _, d := range r.Diagnostics {
+					if d.Code != "unproved" && d.Code != "termination" {
+						t.Errorf("another reason than the lemmas: %s", d)
+					}
+				}
+			}
+		})
+	}
+}
+
 // says gives a lemma that is false for each n.
 func says(name, body string) string {
 	return "\nlemma " + name + "(n: int):\n    ensure down(n) == 1\n    " + body + "\n"
