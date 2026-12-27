@@ -4,7 +4,9 @@ use std::strconv
 use std::string as texts
 use std::unicode::utf8
 
+# A place is of ASCII if a value can stand there.
 impl holeAt(s: bytes, at: int) -> Option[Hole]:
+    ensure result is None or result.value.way >= 0x80 or isAscii(s, at, result.value.next)
     mut flag = 0
     mut start = at
     if at < len(s) and (s[at] == '-' or s[at] == '0'):
@@ -19,13 +21,23 @@ impl holeAt(s: bytes, at: int) -> Option[Hole]:
         return None
     width = try smallNumber(s[start:dot])
     assert s[dot:dot + 1] == [s[dot]]
+    proof:
+        digitsAreAscii(s, start)
+        assert isAscii(s, at, dot)
     if s[dot] != '.':
         return Some(Hole(flag, width, None, s[dot], dot + 1))
     end = afterDigits(s, dot + 1)
     if end >= len(s):
         return None
     places = try smallNumber(s[dot + 1:end])
+    proof:
+        digitsAreAscii(s, dot + 1)
+        assert isAscii(s, at, dot + 1)
+        assert isAscii(s, at, end)
     return Some(Hole(flag, width, Some(places), s[end], end + 1))
+
+fn isAscii(s: bytes, a: int, b: int) -> bool:
+    return all(0 <= s[k] < 0x80 for k in range(a, b))
 
 impl afterDigits(s: bytes, at: int) -> int:
     mut i = at
@@ -106,7 +118,6 @@ fn printfValue(args: List[Got]) -> r: Option[json.Value]:
                                 piece = padded(h, rest[used]).value
                                 assert left == ahead(piece, after)
                                 aheadTwice(before, piece, after)
-                                holeIsAscii(f, i + 1)
                                 placeFilled(before, f, i, h.next, piece)
                             i = h.next
                             used += 1
@@ -151,28 +162,21 @@ lemma aheadTwice(out: bytes, piece: bytes, left: Option[bytes]):
         case None:
             pass
 
-# A place is of ASCII if a value can stand there.
-lemma holeIsAscii(s: bytes, at: int):
-    require 0 <= at and holeAt(s, at) is Some and 0 <= holeAt(s, at).value.way < 0x80
-    ensure all(0 <= s[k] < 0x80 for k in range(at, holeAt(s, at).value.next))
-    start = at if holeAt(s, at).value.flag == 0 else at + 1
-    dot = afterDigits(s, start)
-    assert s[at:at + 1] == [s[at]] and s[dot:dot + 1] == [s[dot]]
-    digitsAreAscii(s, start)
-    digitsAreAscii(s, dot + 1)
-
 lemma digitsAreAscii(s: bytes, i: int):
     require 0 <= i
-    ensure all(0 <= s[k] < 0x80 for k in range(i, afterDigits(s, i)))
+    ensure isAscii(s, i, afterDigits(s, i))
     decreases len(s) - i
     if i < len(s) and strconv.isDigit(s[i]):
         digitsAreAscii(s, i + 1)
 
-# Another text in the place of the signs from a to b, with what is written ahead.
+# Another text in the place of the signs from a "%" to b, with what is written ahead.
 lemma placeFilled(done: bytes, f: bytes, a: int, b: int, piece: bytes):
-    require 0 <= a < b <= len(f) and all(0 <= f[k] < 0x80 for k in range(a, b))
+    require 0 <= a < b <= len(f) and f[a] == '%' and isAscii(f, a + 1, b)
     require texts.isText(done + f[a:]) and texts.isText(piece)
     ensure texts.isText(done + piece + f[b:])
+    assert all(0 <= f[k] < 0x80 for k in range(a, b)):
+        if k > a:
+            assert isAscii(f, a + 1, b)
     texts.asciiIsText(f[a:b])
     assert done + f[a:b] + f[b:] == done + f[a:]
     texts.swappedIsText(done, f[a:b], f[b:], piece)
@@ -217,6 +221,7 @@ fn appendPadded(mut out: bytes, h: Hole, v: json.Value) -> ok: bool:
                             pass
                     text = x.decimal(places)
                     appendFilled(mut out, h, text)
+                    assert padded(h, v) == Some(filledTo(h, text))
                     return true
                 case None:
                     return false
