@@ -166,7 +166,7 @@ func NewSampler(prog *core.Program, seed int64) *Sampler {
 		}
 	}
 	number := func(e *core.Expr) {
-		if e.Kind == core.Num && e.Num.IsInt64() && !met[e.Num.Int64()] {
+		if e.Kind == core.Num && e.Num.IsInt64() && !met[e.Num.Int64()] && !core.Foreign(e.Pos.File) {
 			met[e.Num.Int64()] = true
 			g.numbers = append(g.numbers, e.Num.Int64())
 		}
