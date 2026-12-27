@@ -135,6 +135,10 @@ func concerns(file, text string, changed []string) bool {
 		if p == "pkg/toolchain/"+file {
 			return true
 		}
+		// These lists speak of every module.
+		if strings.HasPrefix(p, "std/") && regexp.MustCompile(`\b(go|renamed)\.txt\b`).MatchString(text) {
+			return true
+		}
 		dir := path.Dir(p)
 		if parts := strings.Split(p, "/"); parts[0] == "examples" && len(parts) > 2 {
 			return regexp.MustCompile(`\bexamples/` + regexp.QuoteMeta(parts[1]) + `\b`).MatchString(text)
@@ -216,6 +220,7 @@ func TestGroups(t *testing.T) {
 		{"std/net/http/websocket/spec.sa", "TestWebSocket", "TestBzip2"},
 		{"pkg/toolchain/bzip2_test.go\nREADME.md", "TestBzip2", "TestWebSocket"},
 		{"README.md", "", "TestBzip2"},
+		{"std/cli/spec.sa", "TestLibraryCoversThatOfGo", "TestBzip2"},
 		{"examples/notes/assets/style.css", "TestNotes", "TestPoll"},
 		{"examples/notes/assets/style.css", "TestExamplesAreProved", "TestBzip2"},
 		{"bench/programs/json/saru/spec.sa", "TestExamplesAreProved", "TestNotes"},
