@@ -200,11 +200,11 @@ impl hello() -> bool:
     return http.serveAt("127.0.0.1:8080", Hello("hello ")) is Ok
 ```
 
-`right` says which answers are right for a request, and `serve` is proved to give one. `client` is where the request came from, which `client.text()` writes. Many coroutines call `serve` at once and only read the handler. What changes is read from a `Share[Latest[T]]` in a field if it is [replaced as a whole](coroutines.md#the-latest-value), or else belongs to one coroutine that the handler asks through a `Sender` in a field, as [a server that answers](coroutines.md#the-usual-programs) does; a type with a `Sender` in a field is declared next to its `impl`, because `spec.sa` says nothing of channels. `examples/poll` shows this together with `http.serve`, which takes a listener that can be shut down. `http.serveWith` also takes limits of time.
+`isRight` says which answers are right for a request, and `serve` is proved to give one. `client` is where the request came from, which `client.text()` writes. Many coroutines call `serve` at once and only read the handler. What changes is read from a `Share[Latest[T]]` in a field if it is [replaced as a whole](coroutines.md#the-latest-value), or else belongs to one coroutine that the handler asks through a `Sender` in a field, as [a server that answers](coroutines.md#the-usual-programs) does; a type with a `Sender` in a field is declared next to its `impl`, because `spec.sa` says nothing of channels. `examples/poll` shows this together with `http.serve`, which takes a listener that can be shut down. `http.serveWith` also takes limits of time.
 
-An answer has a status, the kind of its body, more headers and the body. `http.Response.isSafe` must hold for it, which the literal cases prove by themselves: names and values of headers are plain text, and the headers that say where a message ends are not among them. `http.Request.header(r, name)` and `http.Request.cookie(r, name)` read what came with a request.
+An answer has a status, the kind of its body, more headers and the body. `isSafe` must hold for it, which the literal cases prove by themselves: names and values of headers are plain text, and the headers that say where a message ends are not among them. `r.header(name)` and `r.cookie(name)` read what came with a request.
 
-`r.method`, `r.path` with the query, and `http.Request.path(r)` without it are strings of visible ASCII signs, because a request with others gets 400, so they can stand in a log as they are. The body, the values of headers and cookies, and what percent signs stand for, as in `http.Request.field` and `http.Request.part`, are `bytes`. `string.of` says whether they are text.
+`r.method`, `r.target` with the query, and `r.path()` without it are strings of visible ASCII signs, because a request with others gets 400, so they can stand in a log as they are. The body, the values of headers and cookies, and what percent signs stand for, as `r.field` and `r.part` give them, are `bytes`. `string.of` says whether they are text.
 
 Several pages and more than whole answers are a [web application](#web-applications).
 
@@ -237,7 +237,7 @@ fn about(r: http.Request) -> http.Response:
 
 `stream.serveAt(address, pages(asks))` serves it. `examples/notes` is a whole application.
 
-- `http.Request.part(r, "id")` is the text for `{id}`, without percent signs. It can be any text, also `..` or one with a `/`. `{rest...}` at the end of a path stands for all that follows, also nothing. Its value is safe as a path below a directory: a request with `..`, `%2F` or the like in there gets 404.
+- `r.part("id")` is the text for `{id}`, without percent signs. It can be any text, also `..` or one with a `/`. `{rest...}` at the end of a path stands for all that follows, also nothing. Its value is safe as a path below a directory: a request with `..`, `%2F` or the like in there gets 404.
 - The order of routes means nothing: a text goes ahead of a name, and a name ahead of the rest. Two routes for the same requests, and paths that make no sense, fail as the `require` of `table`. A proof sees that routes are clear for about eighty in one table. More of them go into tables below a path, each made by a function of its own. Ask `if routes.areClear(list)` where a program computes them.
 - `routes.get`, `post`, `put`, `patch` and `delete` take an `http.Handler`, whose request has its whole body, up to 1 MiB. `routes.Route(method, path, h)` takes a `stream.Handler`, such as `routes.Whole(handler, most)` with another limit, or `routes.TimeLimit(limit, handler)`, which answers 503 after so long.
 - `static` above is `try files.openDirectory("public")` of `std::net::http::files`, which serves what is below a directory, and `files.newTree(t)` does so for an `fs.Tree`, such as `t = try tar.open(io.Buffer.from(embed("assets/")))`. A request for a directory gets its `index.html`. Files that begin with a dot, and links below the directory, are 404. Clients ask each time whether a file has changed; `files.Directory(path, time.hour)` spares them that for an hour. What needs a password lies in a directory of its own, not below one that is open to all.
@@ -254,7 +254,7 @@ fn about(r: http.Request) -> http.Response:
           return served
   ```
 
-- `http.Request.field(r, "text")` is a field of a form or of the query, `http.Request.form(r)` and `http.Request.query(r)` give all, and `http.Request.login(r)` the name and password of basic authentication. Compare that with `http.Request.hasLogin(r, login)`, which tells nobody by its time how much was right.
+- `r.field("text")` is a field of a form or of the query, `r.form()` and `r.query()` give all, and `r.login()` the name and password of basic authentication. Compare that with `r.hasLogin(login)`, which tells nobody by its time how much was right.
 - `http.redirect("/notes", 303)` sends the browser on. It requires a place without blanks and line breaks, so text from a request goes through `url.encode` first.
 - Put `routes.ForgeryGuard([], h)` around an application that knows its users by cookies or a password. It refuses what a page of another site makes a browser send.
 - What a browser shows as HTML needs `html.escape` for every text that comes from others, or `html.escapeBytes` where it is still `bytes`, or a template of `std::html::template`.
@@ -285,7 +285,7 @@ impl Live:
 
 ## Servers that keep their state
 
-`http.serveLogged(place, file, first)` adds each request that may change something to a file, and syncs the file before it sends the answer. When it starts, it takes the state `first`, does the requests in the file again and drops an incomplete one at the end. Both are proved, on the contracts of `std/syscall`. If the file has a whole record that it cannot read, such as a request that an older version took, it does not start: it changes nothing and gives `Err(http.Unreadable(at))` with the byte where that begins. `http.Stop.text(why)` says so in words. The place is a port, which answers this machine only, or an address with a port, such as `0.0.0.0:8080`, which lets others in.
+`http.serveLogged(place, file, first)` adds each request that may change something to a file, and syncs the file before it sends the answer. When it starts, it takes the state `first`, does the requests in the file again and drops an incomplete one at the end. Both are proved, on the contracts of `std/syscall`. If the file has a whole record that it cannot read, such as a request that an older version took, it does not start: it changes nothing and gives `Err(http.Unreadable(at))` with the byte where that begins. `why.text()` says so in words. The place is a port, which answers this machine only, or an address with a port, such as `0.0.0.0:8080`, which lets others in.
 
 The state is a type that `implements http.Server`. `spec.sa` says what its answers are, and which state a list of requests leads to:
 

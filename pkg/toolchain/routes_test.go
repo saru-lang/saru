@@ -222,7 +222,7 @@ func TestRoutes(t *testing.T) {
 // What a check refuses: routes for the same requests, paths that make no sense, and a
 // redirect that could begin another header.
 func TestRoutesRefused(t *testing.T) {
-	const head = "use std::net::http\nuse std::net::http::routes\n\nfn page(r: http.Request) -> http.Response:\n    return http.redirect(%s, 303)\n\nfn main(args: List[bytes]) -> int:\n    t = routes.table([routes.get(\"/a/{id}\", routes.Page(page)), routes.%s])\n    return len(args) + len(t.routes)\n"
+	const head = "use std::net::http\nuse std::net::http::routes\n\nfn page(r: http.Request) -> http.Response:\n    return http.redirect(%s, 303)\n\nfn main(args: List[bytes]) -> int:\n    t = routes.newTable([routes.get(\"/a/{id}\", routes.Page(page)), routes.%s])\n    return len(args) + len(t.routes)\n"
 	for _, x := range []struct {
 		to, route string
 		ok        bool
@@ -233,7 +233,7 @@ func TestRoutesRefused(t *testing.T) {
 		{`"/a"`, `get("/b/{rest...}/c", routes.Page(page))`, false},
 		{`"/a"`, `get("/b{c}", routes.Page(page))`, false},
 		{`"/a"`, `get("b", routes.Page(page))`, false},
-		{`http.part(r, "id")`, `get("/b", routes.Page(page))`, false},
+		{`r.part("id")`, `get("/b", routes.Page(page))`, false},
 		{`"/a\r\nSet-Cookie: a=b"`, `get("/b", routes.Page(page))`, false},
 	} {
 		t.Run(x.to+" "+x.route, func(t *testing.T) {

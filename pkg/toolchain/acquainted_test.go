@@ -86,10 +86,10 @@ use std::crypto::x509
 use std::errors
 use std::net
 use std::time
-fn visit(address: bytes, by: net.Terms, mut out: bytes) -> Result[Option[tls.Ticket], errors.Problem]:
-    require net.areFit(by)
+fn visit(address: bytes, by: net.ClientTls, mut out: bytes) -> Result[Option[tls.Ticket], errors.Problem]:
+    require by.isValid()
     ensure true
-    mut line = try net.dialSecureWith(address, by, 10 * time.second)
+    mut line = try net.connectSecureWith(address, by, 10 * time.second)
     _ = try line.write("hello")
     mut got: bytes = []
     for _ in range(1000):
@@ -103,11 +103,11 @@ fn visit(address: bytes, by: net.Terms, mut out: bytes) -> Result[Option[tls.Tic
 
 impl f(address: bytes, trusted: bytes, certificates: bytes, key: bytes) -> bytes:
     mut out: bytes = []
-    mut by = net.terms(["one"])
+    mut by = net.newClientTls(["one"])
     by.trusted = Some(x509.decodeAll(trusted))
-    by.id = tls.parseIdentity(certificates, key)
+    by.identity = tls.parseIdentity(certificates, key)
     for _ in range(4):
-        if not net.areFit(by):
+        if not by.isValid():
             return "unfit"
         match visit(address, by, mut out):
             case Ok(ticket):
