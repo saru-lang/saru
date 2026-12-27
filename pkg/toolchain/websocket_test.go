@@ -121,7 +121,7 @@ fn site() -> routes.Table:
 impl f(address: bytes, certificate: bytes, key: bytes) -> int:
     match tls.parseIdentity(certificate, key):
         case Some(id):
-            return 0 if stream.serveSecureAt(address, tls.newConfig([id], []), site()) is Ok else 1
+            return 0 if stream.serveTlsAt(address, tls.newConfig([id], []), site()) is Ok else 1
         case None:
             return 0 if stream.serveAt(address, site()) is Ok else 1
 `

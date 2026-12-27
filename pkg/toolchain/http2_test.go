@@ -70,9 +70,9 @@ fn runBoth(listener: net.Listener, by: tls.Config, pieces: int):
     limits = http.Limits(2 * time.second, 5 * time.second, time.second)
     place = Latest(Share(http.newServerTls(by)))
     if pieces == 1:
-        stream.serveSecure(listener, place, Pieces(1), limits)
+        stream.serveTls(listener, place, Pieces(1), limits)
     else:
-        http.serveSecure(listener, place, Whole(1), limits)
+        http.serveTls(listener, place, Whole(1), limits)
 impl both(pieces: int, certificates: bytes, key: bytes) -> int:
     match tls.parseIdentity(certificates, key):
         case Some(id):

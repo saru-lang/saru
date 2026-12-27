@@ -50,9 +50,9 @@ impl f(address: bytes) -> bytes:
         case Err(why): out.push(why.text())
     if not net.hasHost(address):
         out.push(said(http.serveAt(address, Silent(1))))
-        out.push(said(http.serveSecureAt(address, tls.newConfig([], []), Silent(1))))
+        out.push(said(http.serveTlsAt(address, tls.newConfig([], []), Silent(1))))
         out.push(said(stream.serveAt(address, Piecewise(1))))
-        out.push(said(stream.serveSecureAt(address, tls.newConfig([], []), Piecewise(1))))
+        out.push(said(stream.serveTlsAt(address, tls.newConfig([], []), Piecewise(1))))
     return string.join(out, "\n").toBytes()
 `
 
