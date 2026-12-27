@@ -207,9 +207,9 @@ type Connection(id: int, readBy: int, writeBy: int, ghost to: effects.Line) impl
         ensure effects == effects.greeted(self.to.address, host, result is Err)
 
 # A connection where all is encrypted on the way. early is what came and was not
-# read yet, up to at, and ended says that no more comes. Its effects tell what is
-# sent and received, and not what that looks like on the way.
-type SecureConnection(line: Connection, state: tls.Session, early: bytes, at: int, ended: bool, ghost to: effects.Line) implements io.Reader, io.Writer, Stream:
+# read yet, up to at. Its effects tell what is sent and received, and not what that looks
+# like on the way. Each side ends only what it sends itself, after RFC 8446, 6.1.
+type SecureConnection(line: Connection, state: tls.Session, early: bytes, at: int, ghost to: effects.Line) implements io.Reader, io.Writer, Stream:
     pub fn hasGiven(self, was: SecureConnection, did: List[effects.Effect], got: bytes) -> bool:
         return self.to == was.to and did.isOn(self.to)
             and did.received() == got
@@ -223,18 +223,33 @@ type SecureConnection(line: Connection, state: tls.Session, early: bytes, at: in
             and did.delivered() == data
             and did.received() == ""
 
+    # Whether this side has not said that it sends no more, and nothing is broken.
+    pub fn canSend(self) -> bool:
+        return self.state.stage is Open and not self.state.ours.isClosed
+
+    # Whether the other side has said that it sends no more.
+    pub fn hasHeardEnd(self) -> bool:
+        return self.state.theirs.isClosed
+
     # Fails with Malformed when somebody changed what came, and with Truncated when the
     # connection ends and the other side has not said so.
     fn read(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
         ensure self.to == old(self).to
+        ensure result is Ok implies self.canSend() == old(self).canSend()
+        ensure result == Ok(0) implies self.hasHeardEnd()
         ensure effects == effects.heard(self.to, into[len(old(into)):], result is Err)
 
     fn readUnlessStopped(mut self, mut into: bytes, most: int, l: Listener) -> Result[int, errors.Problem]:
         ensure self.to == old(self).to
+        ensure result is Ok implies self.canSend() == old(self).canSend()
+        ensure result == Ok(0) implies self.hasHeardEnd()
         ensure effects == effects.heard(self.to, into[len(old(into)):], result is Err)
 
+    # Fails with Closed after closeWriting or sayEnd.
     fn write(mut self, data: bytes) -> Result[Void, errors.Problem]:
-        ensure self.to == old(self).to
+        ensure self.to == old(self).to and self.state.theirs == old(self).state.theirs
+        ensure result is Ok implies self.canSend() == old(self).canSend()
+        ensure data == "" or old(self).canSend() or result == Err(errors.Closed)
         ensure effects == effects.said(self.to, data, result is Err)
 
     # These do what they do for the connection below.
@@ -270,6 +285,7 @@ type SecureConnection(line: Connection, state: tls.Session, early: bytes, at: in
     fn feed(mut self, came: bytes, mut into: bytes) -> Result[bool, errors.Problem]:
         ensure into[:len(old(into))] == old(into) and (result is Ok or result.why.isPossible())
         ensure self.to == old(self).to
+        ensure result is Ok implies self.canSend() == old(self).canSend() and result.value != self.hasHeardEnd()
         ensure effects == ([effects.Came(self.to, into[len(old(into)):])] if len(into) > len(old(into)) else [])
             + ([effects.Failed(self.to)] if result is Err else [] if result.value else [effects.Ended(self.to)])
 
@@ -287,14 +303,15 @@ type SecureConnection(line: Connection, state: tls.Session, early: bytes, at: in
     fn ticket(self) -> Option[tls.Ticket]:
         return self.state.ticket
 
-    # Tells the other side that no more is sent. This side cannot read any more
-    # either.
+    # Tells the other side that no more is sent, and still reads.
     fn closeWriting(mut self) -> Result[Void, errors.Problem]:
+        ensure not self.canSend() and self.state.theirs == old(self).state.theirs
         ensure self.to == old(self).to and effects == [effects.Quit(self.to)]
 
-    # Tells the other side that no more comes. Without that, it cannot know
-    # whether somebody has cut the connection.
+    # The same, but leaves the connection below as it is. Without that, the other side cannot
+    # know whether somebody has cut the connection.
     fn sayEnd(mut self):
+        ensure not self.canSend() and self.state.theirs == old(self).state.theirs
         ensure self.to == old(self).to and effects == [effects.Quit(self.to)]
 
 # Sends and receives datagrams.
@@ -376,7 +393,7 @@ fn connectFrom(local: bytes, address: bytes, limit: time.Duration) -> Result[Con
 # Connects with TLS to an address as connect takes it. The host must show a
 # certificate for its name that one of the certificates of the system stands for.
 # protocols are names such as "h2", the best first, for what this side can talk,
-# or [] to leave that out.
+# or [] to leave that out. It has 30 seconds, as connectSecureWith counts them.
 fn connectSecure(address: bytes, protocols: List[bytes]) -> Result[SecureConnection, errors.Problem]:
     require tls.areNames(protocols)
     ensure result is Ok or result.why.isPossible()
@@ -394,7 +411,8 @@ pub type ClientTls(protocols: List[bytes], trusted: Option[List[x509.Certificate
 fn newClientTls(protocols: List[bytes]) -> ClientTls:
     return ClientTls(protocols, None, None, None)
 
-# Fails with TimedOut if the connection is not ready after so much time.
+# Fails with TimedOut if the connection is not ready after so much time, for which it is opened
+# and keys are agreed on. As in connectWithin, to look the name up may take longer.
 fn connectSecureWith(address: bytes, by: ClientTls, limit: time.Duration) -> Result[SecureConnection, errors.Problem]:
     require by.isValid()
     ensure result is Ok or result.why.isPossible()

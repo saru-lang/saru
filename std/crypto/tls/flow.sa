@@ -5,7 +5,7 @@ use std::time
 # Records in, records out.
 
 lemma answersStep(r: Received, s: bytes, at: int, end: int, trusted: List[x509.Certificate], now: time.Time):
-    require isSound(r.state) and not r.state.stage.isOver() and 0 <= at and at + 4 <= end <= len(s) and end < at + longest
+    require isSound(r.state) and r.state.stage is not Broken and 0 <= at and at + 4 <= end <= len(s) and end < at + longest
     require end == at + 4 + binary.readBig(s, at + 1, 3)
     ensure answers(r, s, at, trusted, now) == answers(answer(r, s[at:end], end == len(s), trusted, now), s, end, trusted, now)
     pass
@@ -14,7 +14,7 @@ fn takeMessages(mut t: Session, mut reply: bytes, s: bytes, trusted: List[x509.C
     require isSound(t)
     ensure Received(t, reply, data) == answers(Received(old(t), old(reply), data), s, 0, trusted, now)
     mut at = 0
-    while not t.stage.isOver():
+    while t.stage is not Broken:
         invariant 0 <= at <= len(s) and isSound(t)
         invariant answers(Received(t, reply, data), s, at, trusted, now) == answers(Received(old(t), old(reply), data), s, 0, trusted, now)
         decreases len(s) - at
@@ -48,8 +48,8 @@ fn takeContent(mut t: Session, mut reply: bytes, mut data: bytes, kind: int, s: 
         takeMessages(mut t, mut reply, joined, trusted, now, data)
         return
     if len(t.message) == 0 and kind == alertKind:
-        if s == [1, 0] and isFlowing(t.stage):
-            t.stage = Closed
+        if s in closeNotify and isFlowing(t.stage):
+            t.theirs.isClosed = true
         else:
             t.stage = Broken(Refused)
         return
@@ -80,7 +80,7 @@ fn takeRecords(mut t: Session, mut reply: bytes, mut data: bytes, s: bytes, trus
     require isSound(t)
     ensure Received(t, reply, data) == records(Received(old(t), old(reply), old(data)), s, 0, trusted, now)
     mut at = 0
-    while not t.stage.isOver():
+    while not t.isOver():
         invariant 0 <= at <= len(s) and isSound(t)
         invariant records(Received(t, reply, data), s, at, trusted, now) == records(Received(old(t), old(reply), old(data)), s, 0, trusted, now)
         decreases len(s) - at
@@ -117,7 +117,7 @@ lemma introducedSound(t: Session, id: Option[Identity], signature: bytes):
         assert isSound(state)
 
 lemma invitedSound(t: Session, key: bytes, chance: bytes, now: time.Time):
-    require isSound(t) and t.stage is Open and t.host == "" and len(key) == 32 and len(chance) == 24
+    require isSound(t) and t.stage is Open and not t.ours.isClosed and t.host == "" and len(key) == 32 and len(chance) == 24
     ensure isSound(t.ticketMessage(key, chance, now).state)
     assert isSound(t.ticketMessage(key, chance, now).state)
 
@@ -147,8 +147,8 @@ impl Session:
         if self.ours.count >= limit:
             self.stage = Broken(Worn)
             return
-        wrap(mut self.ours, alertKind, [1, 0], mut reply)
-        self.stage = Closed
+        wrap(mut self.ours, alertKind, closeNotify[0], mut reply)
+        self.ours.isClosed = true
 
     pub impl sendIdentity(mut self, id: Option[Identity], chance: bytes, mut reply: bytes) -> bytes:
         before = self.clone()
@@ -192,6 +192,8 @@ impl Session:
         reply.append(rep)
         proof:
             assert Sent(self, reply) == before.ticketMessage(key, chance, now)
+
+    pub impl isOver(self) -> bool
 
     pub impl identityMessage(self, id: Option[Identity], signature: bytes) -> Sent:
         s = self.ours.key.which()
@@ -302,6 +304,3 @@ impl Session:
         proof:
             assert state == self.with(ours = used(self.ours))
         return Sent(state, reply)
-
-impl Stage:
-    pub impl isOver(self) -> bool

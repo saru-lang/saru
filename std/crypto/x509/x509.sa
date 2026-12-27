@@ -613,68 +613,76 @@ impl isMeantFor(c: Certificate, role: Role) -> bool:
     assert ok == isMeantFor(c, role)
     return ok
 
-impl mayIssue(c: Certificate, more: int, role: Role, now: time.Time) -> bool:
-    valid = c.isValid(now)
-    assert valid == c.isValid(now)
-    meant = isMeantFor(c, role)
-    assert meant == isMeantFor(c, role)
-    ok = c.isAuthority and c.canCertify and meant and not c.hasUnknown and valid and (c.depth is None or more <= c.depth.value)
-    assert ok == mayIssue(c, more, role, now)
-    return ok
-
-fn trustedIssues(c: Certificate, trusted: List[Certificate], now: time.Time) -> bool:
-    ensure result == any(t.isValid(now) and isIssued(c, t.subject, t.key) for t in trusted)
-    mut k = 0
-    while k < len(trusted):
-        invariant 0 <= k <= len(trusted)
-        invariant not any(t.isValid(now) and isIssued(c, t.subject, t.key) for t in trusted[:k])
-        decreases len(trusted) - k
-        valid = trusted[k].isValid(now)
-        assert valid == trusted[k].isValid(now)
-        if valid:
-            issued = isIssued(c, trusted[k].subject, trusted[k].key)
-            assert issued == isIssued(c, trusted[k].subject, trusted[k].key)
-            if issued:
-                assert trusted[k].isValid(now) and isIssued(c, trusted[k].subject, trusted[k].key)
-                assert any(t.isValid(now) and isIssued(c, t.subject, t.key) for t in trusted)
-                return true
-        k += 1
-    assert k == len(trusted)
-    assert not any(t.isValid(now) and isIssued(c, t.subject, t.key) for t in trusted)
-    return false
-
-impl isBacked(certs: List[Certificate], i: int, trusted: List[Certificate], role: Role, now: time.Time) -> bool:
-    mut j = i
-    while j < len(certs):
-        invariant i <= j and j <= len(certs)
-        invariant isBacked(certs, i, trusted, role, now) == isBacked(certs, j, trusted, role, now)
+impl isBacked(certs: List[Certificate], trusted: List[Certificate], role: Role, now: time.Time) -> bool:
+    if not (certs[0].isValid(now) and not certs[0].hasUnknown and isMeantFor(certs[0], role)):
+        proof:
+            assert certs[:1][0] == certs[0]
+            assert not isPath(certs[:1], role, now)
+            assert all(all(not isPath(certs[:n] + [t], role, now) for t in trusted) for n in range(1, len(certs) + 1)):
+                assert all(not isPath(certs[:n] + [t], role, now) for t in trusted):
+                    assert (certs[:n] + [t])[0] == certs[0]
+        return false
+    assert isPath(certs[:1], role, now)
+    if certs[0] in trusted:
+        return true
+    mut j = 0
+    while true:
+        invariant 0 <= j < len(certs) and isPath(certs[:j + 1], role, now)
+        invariant all(all(not isPath(certs[:n] + [t], role, now) for t in trusted) for n in range(1, j + 1))
         decreases len(certs) - j
-        issued = trustedIssues(certs[j], trusted, now)
-        assert issued == any(t.isValid(now) and isIssued(certs[j], t.subject, t.key) for t in trusted)
-        if issued:
-            assert isBacked(certs, j, trusted, role, now)
-            assert isBacked(certs, i, trusted, role, now)
-            return true
-        assert not any(t.isValid(now) and isIssued(certs[j], t.subject, t.key) for t in trusted)
-        mut advanced = false
-        if j + 1 < len(certs):
-            may = mayIssue(certs[j + 1], j, role, now)
-            assert may == mayIssue(certs[j + 1], j, role, now)
-            if may:
-                up = isIssued(certs[j], certs[j + 1].subject, certs[j + 1].key)
-                assert up == isIssued(certs[j], certs[j + 1].subject, certs[j + 1].key)
-                if up:
-                    assert isBacked(certs, j, trusted, role, now) == isBacked(certs, j + 1, trusted, role, now)
-                    j += 1
-                    advanced = true
-        if not advanced:
-            assert isBacked(certs, j, trusted, role, now) == false
-            assert isBacked(certs, i, trusted, role, now) == false
+        for i, t in trusted:
+            invariant all(not isPath(certs[:j + 1] + [x], role, now) for x in trusted[:i])
+            proof:
+                pathGrows(certs[:j + 1], t, role, now)
+            if mayIssue(t, j, role, now) and isIssued(certs[j], t.subject, t.key):
+                assert isPath(certs[:j + 1] + [trusted[i]], role, now)
+                assert any(isPath(certs[:j + 1] + [x], role, now) for x in trusted)
+                return true
+        if j + 1 == len(certs):
             return false
-    assert j == len(certs)
-    assert isBacked(certs, j, trusted, role, now) == false
-    assert isBacked(certs, i, trusted, role, now) == false
-    return false
+        next: view Certificate = certs[j + 1]
+        proof:
+            pathGrows(certs[:j + 1], certs[j + 1], role, now)
+            assert certs[:j + 2] == certs[:j + 1] + [certs[j + 1]]
+        if not (mayIssue(next, j, role, now) and isIssued(certs[j], next.subject, next.key)):
+            proof:
+                assert not isPath(certs[:j + 2], role, now)
+                assert all(all(not isPath(certs[:n] + [t], role, now) for t in trusted) for n in range(j + 2, len(certs) + 1)):
+                    assert all(not isPath(certs[:n] + [t], role, now) for t in trusted):
+                        assert (certs[:n] + [t])[:j + 2] == certs[:j + 2]
+                        if isPath(certs[:n] + [t], role, now):
+                            pathBegins(certs[:n] + [t], j + 2, role, now)
+            return false
+        j += 1
+
+# Whether c may issue a certificate below which there are more others.
+fn mayIssue(c: Certificate, more: int, role: Role, now: time.Time) -> bool:
+    ensure result == (c.isAuthority and c.canCertify and isMeantFor(c, role) and not c.hasUnknown and c.isValid(now) and (c.depth is None or more <= c.depth.value))
+    return c.isAuthority and c.canCertify and isMeantFor(c, role) and not c.hasUnknown and c.isValid(now) and (c.depth is None or more <= c.depth.value)
+
+lemma pathGrows(path: List[Certificate], c: Certificate, role: Role, now: time.Time):
+    require len(path) > 0 and isPath(path, role, now)
+    ensure isPath(path + [c], role, now) == (mayIssue(c, len(path) - 1, role, now) and isIssued(path[len(path) - 1], c.subject, c.key))
+    n = len(path)
+    longer = path + [c]
+    assert longer[n] == c and all(longer[k] == path[k] for k in range(n))
+    if isPath(longer, role, now):
+        assert isIssued(longer[n - 1], longer[n].subject, longer[n].key)
+        assert mayIssue(longer[n], n - 1, role, now)
+    if mayIssue(c, n - 1, role, now) and isIssued(path[n - 1], c.subject, c.key):
+        assert all(isIssued(longer[k], longer[k + 1].subject, longer[k + 1].key) for k in range(n)):
+            if k < n - 1:
+                assert isIssued(path[k], path[k + 1].subject, path[k + 1].key)
+        assert all(longer[k].isAuthority and longer[k].canCertify and (longer[k].depth is None or k - 1 <= longer[k].depth.value) for k in range(1, n + 1)):
+            if k < n:
+                assert path[k].isAuthority and path[k].canCertify and (path[k].depth is None or k - 1 <= path[k].depth.value)
+        assert all(x.isValid(now) and not x.hasUnknown and isMeantFor(x, role) for x in longer)
+        assert len(longer) - 1 == n and isPath(longer, role, now)
+
+lemma pathBegins(path: List[Certificate], n: int, role: Role, now: time.Time):
+    require 0 < n <= len(path) and isPath(path, role, now)
+    ensure isPath(path[:n], role, now)
+    pass
 
 fn hostMatches(hosts: List[bytes], host: bytes) -> bool:
     ensure result == any(isHost(name, host) for name in hosts)
@@ -704,8 +712,8 @@ impl judged(certs: List[Certificate], trusted: List[Certificate], role: Role, no
     if not own.canSign or not meant or own.hasUnknown:
         assert judged(certs, trusted, role, now) == Err(Unfit)
         return Err(Unfit)
-    backed = isBacked(certs, 0, trusted, role, now)
-    assert backed == isBacked(certs, 0, trusted, role, now)
+    backed = isBacked(certs, trusted, role, now)
+    assert backed == isBacked(certs, trusted, role, now)
     if backed:
         key = own.key.clone()
         assert key == own.key

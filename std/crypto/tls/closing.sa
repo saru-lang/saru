@@ -1,0 +1,74 @@
+use std::crypto::x509
+use std::encoding::binary
+use std::time
+
+# How a direction ends, which only its own sender decides.
+
+# Whether a session is as open for what this side sends as ours says, or broken.
+fn isKept(t: Session, ours: bool) -> bool:
+    return t.stage is Broken or t.stage is Open and t.ours.isClosed == ours
+
+lemma answerKeeps(r: Received, m: bytes, isLast: bool, trusted: List[x509.Certificate], now: time.Time, ours: bool):
+    require isKept(r.state, ours) and isSound(r.state) and 4 <= len(m) < longest
+    ensure isKept(answer(r, m, isLast, trusted, now).state, ours)
+    if r.state.stage is Open:
+        assert isKept(invitation(r, m, now).state, ours)
+        assert isKept(updated(r, m).state, ours)
+        assert isKept(broken(r, Wrong).state, ours)
+
+lemma answersKeep(r: Received, s: bytes, at: int, trusted: List[x509.Certificate], now: time.Time, ours: bool):
+    require isKept(r.state, ours) and isSound(r.state) and 0 <= at <= len(s)
+    ensure isKept(answers(r, s, at, trusted, now).state, ours)
+    decreases len(s) - at
+    if r.state.stage is not Broken and at + 4 <= len(s):
+        end = at + 4 + binary.readBig(s, at + 1, 3)
+        if at + 4 <= end < at + longest and end <= len(s):
+            answerSound(r, s[at:end], end == len(s), trusted, now)
+            answerKeeps(r, s[at:end], end == len(s), trusted, now, ours)
+            answersKeep(answer(r, s[at:end], end == len(s), trusted, now), s, end, trusted, now, ours)
+
+lemma contentKeeps(r: Received, kind: int, data: bytes, trusted: List[x509.Certificate], now: time.Time, ours: bool):
+    require isKept(r.state, ours) and isSound(r.state)
+    ensure isKept(content(r, kind, data, trusted, now).state, ours)
+    if kind == greetingKind and data != "":
+        answersKeep(r.with(state = r.state.with(message = "")), r.state.message + data, 0, trusted, now, ours)
+
+lemma recordKeeps(r: Received, whole: bytes, trusted: List[x509.Certificate], now: time.Time, ours: bool):
+    require isKept(r.state, ours) and isSound(r.state) and 5 <= len(whole) < 65541 and r.state.stage is Open
+    ensure isKept(record(r, whole, trusted, now).state, ours)
+    t = r.state
+    if t.theirs.count < limit:
+        match unwrapped(t.theirs, whole):
+            case None:
+                pass
+            case Some(found):
+                contentKeeps(r.with(state = t.with(theirs = used(t.theirs))), found.kind, found.data, trusted, now, ours)
+
+lemma recordsKeep(r: Received, s: bytes, at: int, trusted: List[x509.Certificate], now: time.Time, ours: bool):
+    require isKept(r.state, ours) and isSound(r.state) and 0 <= at <= len(s) and all(0 <= b < 256 for b in s)
+    ensure isKept(records(r, s, at, trusted, now).state, ours)
+    decreases len(s) - at
+    if not r.state.isOver() and at + 5 <= len(s):
+        binary.fits(s, at + 3, 2)
+        end = at + 5 + binary.readBig(s, at + 3, 2)
+        if end <= len(s):
+            recordSound(r, s[at:end], trusted, now)
+            recordKeeps(r, s[at:end], trusted, now, ours)
+            recordsKeep(record(r, s[at:end], trusted, now), s, end, trusted, now, ours)
+
+proof onlyOursEndsOurs(t: Session, more: bytes, trusted: List[x509.Certificate], now: time.Time):
+    recordsKeep(Received(t.with(input = ""), "", ""), t.input + more, 0, trusted, now, t.ours.isClosed)
+
+proof endedStillHears(t: Session):
+    pass
+
+proof closeNotifyEndsOneWay(t: Session, whole: bytes, more: bytes, trusted: List[x509.Certificate], now: time.Time):
+    s = whole + more
+    r = Received(t, "", "")
+    closed = Received(t.with(theirs = used(t.theirs).with(isClosed = true)), "", "")
+    assert t.with(input = "") == t and "" + s == s
+    assert binary.readBig(s, 3, 2) == binary.readBig(whole, 3, 2)
+    assert s[:len(whole)] == whole
+    assert record(r, whole, trusted, now) == closed
+    assert records(closed, s, len(whole), trusted, now) == closed
+    assert records(r, s, 0, trusted, now) == records(record(r, s[0:len(whole)], trusted, now), s, len(whole), trusted, now)

@@ -18,9 +18,10 @@ use std::internal::groups
 use std::internal::suites
 use std::time
 
-# One direction: the secret that its keys come from, and how many records have
-# used them.
-pub type Side(secret: bytes, key: suites.Key, nonce: bytes, count: int)
+# One direction: the secret that its keys come from, how many records have used them, and
+# whether its sender has said with close_notify that no more comes. Each side ends its own
+# direction only, and the other one goes on, after RFC 8446, 6.1.
+pub type Side(secret: bytes, key: suites.Key, nonce: bytes, count: int, isClosed: bool)
 
 # What is waited for. Data flows only when it is open.
 pub type Stage = Hello
@@ -30,10 +31,7 @@ pub type Stage = Hello
     | Guest(must: bool)  # a server waits for the certificates of the client, who may have none unless it must
     | GuestProof
     | Confirm  # a server waits for the client to show that it saw the same messages
-    | Closed  # the other side has said that no more comes
-    | Broken(why: Problem):
-    fn isOver(self) -> bool:
-        return self is Closed or self is Broken
+    | Broken(why: Problem)
 
 pub type Problem = Refused  # the other side gave up
     | Wrong  # a message that is not as it must be
@@ -75,7 +73,7 @@ pub type Session(stage: Stage, host: bytes, protocols: List[bytes], protocol: by
 
     # reply is the records that carry data.
     fn send(mut self, data: bytes, mut reply: bytes):
-        require isSound(self) and self.stage is Open
+        require isSound(self) and self.stage is Open and not self.ours.isClosed
         ensure isSound(self) and Sent(self, reply) == sent(old(self), data)
 
     # Says who the client is, when the server has asked for that. chance is 32 bytes
@@ -90,13 +88,17 @@ pub type Session(stage: Stage, host: bytes, protocols: List[bytes], protocol: by
     # Gives a client a ticket with which it can come again. key is one of those in
     # Config, chance 24 bytes that nobody can foresee, and now the time.
     fn sendTicket(mut self, key: bytes, chance: bytes, now: time.Time, mut reply: bytes):
-        require isSound(self) and self.stage is Open and self.host == "" and len(key) == 32 and len(chance) == 24
+        require isSound(self) and self.stage is Open and not self.ours.isClosed and self.host == "" and len(key) == 32 and len(chance) == 24
         ensure isSound(self) and Sent(self, reply) == old(self).ticketMessage(key, chance, now)
 
-    # Tells the other side that no more comes.
+    # Tells the other side that no more comes. What that one sends is still received.
     fn closeWriting(mut self, mut reply: bytes):
-        require isSound(self) and self.stage is Open
+        require isSound(self) and self.stage is Open and not self.ours.isClosed
         ensure isSound(self) and Sent(self, reply) == ended(old(self))
+
+    # Whether nothing that still comes counts.
+    fn isOver(self) -> bool:
+        return self.stage is Broken or self.theirs.isClosed
 
     # What a client says that was asked who it is. An empty list of certificates stands for
     # nobody.
@@ -152,7 +154,7 @@ fn derived(s: suites.Suite, secret: bytes, name: bytes, context: bytes, length: 
     return suites.expanded(s, secret, label(name, context, length), length) if 0 <= length <= 8160 else ""
 
 fn side(s: suites.Suite, secret: bytes) -> Side:
-    return Side(secret, suites.key(s, derived(s, secret, "key", "", suites.keyWidth(s))), derived(s, secret, "iv", "", 12), 0)
+    return Side(secret, suites.key(s, derived(s, secret, "key", "", suites.keyWidth(s))), derived(s, secret, "iv", "", 12), 0, false)
 
 # A secret for the messages so far.
 fn secretFor(s: suites.Suite, secret: bytes, name: bytes, seen: bytes) -> bytes:
@@ -299,7 +301,7 @@ pub fn isSound(t: Session) -> bool:
         and len(t.input) < 65540 and len(t.message) < longest
 
 fn nobody() -> Side:
-    return Side(zeros(32), suites.key(suites.ChaCha, zeros(32)), zeros(12), 0)
+    return Side(zeros(32), suites.key(suites.ChaCha, zeros(32)), zeros(12), 0, false)
 
 # chance is 32 bytes and secret 128 that nobody can foresee and that never serve
 # again. The host is a name in small letters. protocols are names such as "h2",
@@ -556,12 +558,12 @@ const longestVisit = 7 * time.day  # how long a ticket may last
 fn renewed(s: Side) -> Side:
     return side(s.key.suite, derived(s.key.suite, s.secret, "traffic upd", "", suites.width(s.key.suite)))
 
-# A server that takes new keys may ask for the same.
+# A server that takes new keys may ask for the same. Who sends no more needs none.
 fn updated(r: Received, m: bytes) -> Received:
     t = r.state
     if len(m) != 5 or m[4] > 1:
         return broken(r, Wrong)
-    if m[4] == 0:
+    if m[4] == 0 or t.ours.isClosed:
         return r.with(state = t.with(theirs = renewed(t.theirs)))
     if t.ours.count >= limit:
         return broken(r, Worn)
@@ -602,7 +604,7 @@ fn answer(r: Received, m: bytes, isLast: bool, trusted: List[x509.Certificate], 
 # The messages that s has from at on. The start of one is kept.
 fn answers(r: Received, s: bytes, at: int, trusted: List[x509.Certificate], now: time.Time) -> Received:
     decreases len(s) - at
-    if r.state.stage.isOver() or at < 0:
+    if r.state.stage is Broken or at < 0:
         return r
     if at + 4 > len(s):
         return r.with(state = r.state.with(message = s[at:]))
@@ -617,6 +619,9 @@ fn answers(r: Received, s: bytes, at: int, trusted: List[x509.Certificate], now:
 fn isFlowing(s: Stage) -> bool:
     return s is Open or s is Show
 
+# The alert close_notify. Its first byte says how bad that is, which does not count (RFC 8446, 6).
+const closeNotify: List[bytes] = ["\x01\x00", "\x02\x00"]
+
 fn content(r: Received, kind: int, data: bytes, trusted: List[x509.Certificate], now: time.Time) -> Received:
     t = r.state
     if kind == greetingKind and data != "":
@@ -624,7 +629,7 @@ fn content(r: Received, kind: int, data: bytes, trusted: List[x509.Certificate],
     if t.message != "":
         return broken(r, Wrong)
     if kind == alertKind:
-        return r.with(state = t.with(stage = Closed)) if data == [1, 0] and isFlowing(t.stage) else broken(r, Refused)
+        return r.with(state = t.with(theirs = t.theirs.with(isClosed = true))) if data in closeNotify and isFlowing(t.stage) else broken(r, Refused)
     return r.with(data = r.data + data) if kind == dataKind and isFlowing(t.stage) else broken(r, Wrong)
 
 # Old equipment on the way may want to see a record of kind 20, which says nothing.
@@ -647,7 +652,7 @@ fn record(r: Received, whole: bytes, trusted: List[x509.Certificate], now: time.
 # The records that s has from at on. The start of one is kept.
 fn records(r: Received, s: bytes, at: int, trusted: List[x509.Certificate], now: time.Time) -> Received:
     decreases len(s) - at
-    if r.state.stage.isOver() or at < 0:
+    if r.state.isOver() or at < 0:
         return r
     if at + 5 > len(s):
         return r.with(state = r.state.with(input = s[at:]))
@@ -672,17 +677,41 @@ fn pieces(s: Side, kind: int, data: bytes, n: int) -> bytes:
     return pieces(s, kind, data, n - 1) + wrapped(s.with(count = s.count + n - 1), kind, data[pieceLimit * (n - 1):pieceLimit * n])
 
 pub fn sent(t: Session, data: bytes) -> r: Sent:
-    require isSound(t) and t.stage is Open
+    require isSound(t) and t.stage is Open and not t.ours.isClosed
     n = (len(data) + pieceLimit - 1) // pieceLimit
     if t.ours.count + n > limit:
         return Sent(t.with(stage = Broken(Worn)), "")
     return Sent(t.with(ours = t.ours.with(count = t.ours.count + n)), pieces(t.ours, dataKind, data, n))
 
 pub fn ended(t: Session) -> r: Sent:
-    require isSound(t) and t.stage is Open
+    require isSound(t) and t.stage is Open and not t.ours.isClosed
     if t.ours.count >= limit:
         return Sent(t.with(stage = Broken(Worn)), "")
-    return Sent(t.with(stage = Closed, ours = used(t.ours)), wrapped(t.ours, alertKind, [1, 0]))
+    return Sent(t.with(ours = used(t.ours).with(isClosed = true)), wrapped(t.ours, alertKind, closeNotify[0]))
+
+# What RFC 8446, 6.1, says of close_notify. When a whole record with it comes from the other
+# side, this one can still send, and nothing that comes after it counts.
+law closeNotifyEndsOneWay(t: Session, whole: bytes, more: bytes, trusted: List[x509.Certificate], now: time.Time):
+    require isSound(t) and t.stage is Open and not t.theirs.isClosed and t.theirs.count < limit and t.input == "" and t.message == ""
+    require 5 <= len(whole) <= pieceLimit + 261 and whole[0] == dataKind and binary.readBig(whole, 3, 2) == len(whole) - 5
+    require unwrapped(t.theirs, whole) is Some and unwrapped(t.theirs, whole).value.kind == alertKind and unwrapped(t.theirs, whole).value.data in closeNotify
+    ensure received(t, whole + more, trusted, now)
+        == Received(t.with(theirs = used(t.theirs).with(isClosed = true)), "", "")
+
+# Whatever comes, only this side ends what it sends itself, unless something is broken.
+pub law onlyOursEndsOurs(t: Session, more: bytes, trusted: List[x509.Certificate], now: time.Time):
+    require isSound(t) and t.stage is Open and all(0 <= b < 256 for b in t.input) and all(0 <= b < 256 for b in more)
+    after = received(t, more, trusted, now).state
+    ensure after.stage is Broken or after.stage is Open and after.ours.isClosed == t.ours.isClosed
+
+# And to end it changes nothing for what the other side still sends.
+pub law endedStillHears(t: Session):
+    require isSound(t) and t.stage is Open and not t.ours.isClosed
+    after = ended(t).state
+    ensure after.theirs == t.theirs and (after.stage is Broken or after.stage is Open and after.ours.isClosed)
+
+# There is more to 6.1 that is left out: user_canceled counts as a side that gave up, and an
+# end of the connection without close_notify is for whoever has the connection to notice.
 
 pub law staysSound(t: Session, more: bytes, trusted: List[x509.Certificate], now: time.Time):
     require isSound(t) and all(0 <= b < 256 for b in t.input) and all(0 <= b < 256 for b in more)
