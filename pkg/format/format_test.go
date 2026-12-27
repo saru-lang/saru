@@ -12,20 +12,22 @@ import (
 )
 
 // formatted gives the new text of one file of a module and what moved in it.
-// Whatever it gives must stay as it is when it is formatted again.
 func formatted(t *testing.T, files map[string]string, name string) *File {
+	t.Helper()
+	return allFormatted(t, files)[name]
+}
+
+// allFormatted does it for every file of a module. Whatever it gives must stay as
+// it is when it is formatted again.
+func allFormatted(t *testing.T, files map[string]string) map[string]*File {
 	t.Helper()
 	out, bad := Module(files)
 	for _, d := range bad {
 		t.Fatal(d)
 	}
-	again := map[string]string{}
-	var found *File
+	again, by := map[string]string{}, map[string]*File{}
 	for _, f := range out {
-		again[f.Name] = f.Text
-		if f.Name == name {
-			found = f
-		}
+		again[f.Name], by[f.Name] = f.Text, f
 	}
 	out, _ = Module(again)
 	for _, f := range out {
@@ -33,7 +35,7 @@ func formatted(t *testing.T, files map[string]string, name string) *File {
 			t.Errorf("%s changes again:\n%s\nthen:\n%s", f.Name, again[f.Name], f.Text)
 		}
 	}
-	return found
+	return by
 }
 
 func expect(t *testing.T, got, want string) {
@@ -572,10 +574,7 @@ func TestEveryFileHasOneForm(t *testing.T) {
 	for dir, files := range everyModule(t) {
 		t.Run(dir, func(t *testing.T) {
 			t.Parallel()
-			want := map[string]string{}
-			for name := range files {
-				want[name] = formatted(t, files, name).Text
-			}
+			want := allFormatted(t, files)
 			for seed := range uint64(3) {
 				r := rand.New(rand.NewPCG(seed, 1))
 				other := map[string]string{}
@@ -587,9 +586,9 @@ func TestEveryFileHasOneForm(t *testing.T) {
 					t.Fatalf("seed %d: %v\n%s", seed, d, line(other[d.Pos.File], d.Pos.Line))
 				}
 				for _, f := range out {
-					if f.Text != want[f.Name] {
-						n := differs(f.Text, want[f.Name])
-						t.Errorf("seed %d: %s:%d has two forms:\n%s\nand\n%s", seed, f.Name, n, line(f.Text, n), line(want[f.Name], n))
+					if want := want[f.Name].Text; f.Text != want {
+						n := differs(f.Text, want)
+						t.Errorf("seed %d: %s:%d has two forms:\n%s\nand\n%s", seed, f.Name, n, line(f.Text, n), line(want, n))
 					}
 				}
 			}
@@ -599,13 +598,18 @@ func TestEveryFileHasOneForm(t *testing.T) {
 
 // A file that ends anywhere is read or refused.
 func TestFilesThatEndTooEarly(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewPCG(1, 1))
 	for _, files := range everyModule(t) {
 		for name, src := range files {
 			for range 20 {
 				src := src[:r.IntN(len(src)+1)]
-				if o, d := frontend.Sketch(name, src); o == nil && d == nil {
-					t.Fatalf("%s: neither read nor refused", name)
+				o, d := frontend.Sketch(name, src)
+				if d == nil {
+					if o == nil {
+						t.Fatalf("%s: neither read nor refused", name)
+					}
+					o.Tree()
 				}
 			}
 		}
