@@ -30,7 +30,7 @@ proof comesBack(id: uuid.Id):
 
 impl run(n: int) -> bytes:
     mut out: string = ""
-    out.append(f"{format.padLeft("é", 3, '漢')} {format.padRight("é", 3, '.')} {format.padLeft("abc", 2, ' ')}\n")
+    out.append(f"{"é".padStart(3, '漢')} {"é".padEnd(3, '.')} {"abc".padStart(2)}\n")
     parts: List[view string] = ["ü", "%s"]
     out.append(f"{format.fill("é%s%%漢%x%s%", parts)}\n")
     rows: List[List[string]] = [["é", "b"], ["漢字", "d"]]

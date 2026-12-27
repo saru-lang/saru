@@ -11,6 +11,9 @@ const whiteSpace: bytes = " \t\n\x0b\x0c\r"
 fn isSpace(c: int) -> bool:
     return c == ' ' or 9 <= c <= 13
 
+pub law whiteSpaceIsAscii(c: int):
+    ensure isSpace(c) == (c in whiteSpace) and (isSpace(c) implies 0 <= c < 0x80)
+
 fn isDigit(c: int) -> bool:
     return '0' <= c <= '9'
 
@@ -114,7 +117,6 @@ fn countOf(s: bytes, part: bytes) -> n: int:
 
 # Splitting and joining
 
-# Splitting always gives at least one part: split("", c) is [""].
 pub fn splitFirst(s: bytes, by: int, n: int) -> List[bytes]:
     decreases n
     if n <= 0:
@@ -125,15 +127,22 @@ pub fn splitFirst(s: bytes, by: int, n: int) -> List[bytes]:
     last = len(before) - 1
     return set(before, last, before[last] + [s[n - 1]])
 
-fn split(s: bytes, by: int) -> List[bytes]:
-    require 0 <= by < 256
-    return splitFirst(s, by, len(s))
+opaque fn split(s: bytes, by: bytes) -> parts: List[bytes]:
+    require len(by) > 0
+    ensure len(parts) >= 1
+    return partsOf(s, by, len(s) + 1)
 
-# The same, but each part still has the byte that ended it.
-fn splitAfter(s: bytes, by: int) -> List[bytes]:
-    require 0 <= by < 256
+pub law splitTakesOutBy(s: bytes, by: bytes):
+    require len(by) > 0
+    ensure all(not contains(part, by) for part in split(s, by))
+
+pub law splitByOne(s: bytes, by: bytes) for split:
+    ensure len(by) == 1 implies split(s, by) == splitFirst(s, by[0], len(s))
+
+fn splitAfter(s: bytes, by: bytes) -> List[bytes]:
+    require len(by) > 0
     parts = split(s, by)
-    return [parts[i] + ([by] if i < len(parts) - 1 else []) for i in range(len(parts))]
+    return [parts[i] + (by if i < len(parts) - 1 else "") for i in range(len(parts))]
 
 fn joinFirst(parts: List[bytes], by: bytes, n: int) -> bytes:
     decreases n
@@ -147,10 +156,12 @@ fn joinFirst(parts: List[bytes], by: bytes, n: int) -> bytes:
 fn join(parts: List[bytes], by: bytes) -> bytes:
     return joinFirst(parts, by, len(parts))
 
-pub law splitComesBack(s: bytes, by: int):
-    ensure joinFirst(split(s, by), [by], len(split(s, by))) == s
+pub law splitComesBack(s: bytes, by: bytes):
+    require len(by) > 0
+    ensure join(split(s, by), by) == s
 
-pub law splitAfterComesBack(s: bytes, by: int):
+pub law splitAfterComesBack(s: bytes, by: bytes):
+    require len(by) > 0
     ensure join(splitAfter(s, by), "") == s
 
 # The words of s, which have white space between them. No word is empty.
@@ -223,8 +234,9 @@ fn splitAtMost(s: bytes, by: bytes, n: int) -> List[bytes]:
     require n >= 1 and len(by) > 0
     return partsOf(s, by, n)
 
-pub fn partsOf(s: bytes, by: bytes, n: int) -> List[bytes]:
+pub fn partsOf(s: bytes, by: bytes, n: int) -> parts: List[bytes]:
     decreases n
+    ensure len(parts) >= 1
     if n <= 1:
         return [s]
     match find(s, by):
@@ -251,13 +263,12 @@ pub fn endNotIn(s: bytes, these: bytes, n: int) -> at: int:
         return n
     return endNotIn(s, these, n - 1)
 
-fn trimStart(s: bytes, these: bytes) -> bytes:
+fn trimStart(s: bytes, these: bytes = whiteSpace) -> bytes:
     return s[firstNotIn(s, these, 0):]
 
-fn trimEnd(s: bytes, these: bytes) -> bytes:
+fn trimEnd(s: bytes, these: bytes = whiteSpace) -> bytes:
     return s[:endNotIn(s, these, len(s))]
 
-# White space, if nothing is given for these.
 opaque fn trim(s: bytes, these: bytes = whiteSpace) -> bytes:
     return trimStart(trimEnd(s, these), these)
 
@@ -361,12 +372,12 @@ fn replaceEach(s: bytes, changes: List[Change]) -> bytes:
 fn partEnd(s: bytes, by: int) -> int:
     require 0 <= by < 256
     ensure 0 <= result <= len(s) and (result == len(s) or s[result] == by)
-    ensure split(s, by) == [s[:result]] + (split(s[result + 1:], by) if result < len(s) else [])
+    ensure split(s, [by]) == [s[:result]] + (split(s[result + 1:], [by]) if result < len(s) else [])
 
 pub law splitAt(s: bytes, by: int, end: int):
     require 0 <= end <= len(s) and all(s[k] != by for k in range(end))
     require end == len(s) or s[end] == by
-    ensure split(s, by) == [s[:end]] + (split(s[end + 1:], by) if end < len(s) else [])
+    ensure split(s, [by]) == [s[:end]] + (split(s[end + 1:], [by]) if end < len(s) else [])
 
 pub law somePart(s: bytes, by: int, n: int):
     ensure len(splitFirst(s, by, n)) >= 1
@@ -374,7 +385,7 @@ pub law somePart(s: bytes, by: int, n: int):
 # A part goes on at least as far as nothing in it ends it.
 pub law partGoesOn(s: bytes, by: int, n: int):
     require 0 <= n < len(s) and all(s[k] != by for k in range(n + 1))
-    ensure len(split(s, by)) >= 1 and len(split(s, by)[0]) > n and split(s, by)[0][n] == s[n]
+    ensure len(split(s, [by])) >= 1 and len(split(s, [by])[0]) > n and split(s, [by])[0][n] == s[n]
 
 pub law findLastAnyFinds(s: bytes, these: bytes) for findLastAny:
     ensure findLastAny(s, these) is Some or all(not c in these for c in s)

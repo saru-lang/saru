@@ -32,9 +32,9 @@ fn put(mut out: bytes, m: regex.Match):
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    lines = s.split('\n')
+    lines = s.split("\n")
     for i in range(len(lines)):
-        words = lines[i].split(' ')
+        words = lines[i].split(" ")
         if len(words) != 3:
             break
         a = hex.decode(words[0])

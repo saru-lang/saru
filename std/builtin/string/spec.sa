@@ -81,6 +81,11 @@ pub type string(bytes: bytes) implements Ordered, Plus, Written:
         at = try self.bytes.find(by.bytes)
         return Some(Cut(string(self.bytes[:at]), string(self.bytes[at + len(by.bytes):])))
 
+    fn cutLast(self, by: string) -> Option[Cut]:
+        require len(by.bytes) > 0
+        at = try self.bytes.findLast(by.bytes)
+        return Some(Cut(string(self.bytes[:at]), string(self.bytes[at + len(by.bytes):])))
+
     # At least one part: "".split(",") is [""].
     fn split(self, by: string) -> List[string]:
         require len(by.bytes) > 0
@@ -90,6 +95,15 @@ pub type string(bytes: bytes) implements Ordered, Plus, Written:
         match self.cut(by):
             case None: return [self]
             case Some(c): return [c.before] + c.after.split(by)
+
+    fn splitAtMost(self, by: string, n: int) -> List[string]:
+        require n >= 1 and len(by.bytes) > 0
+        decreases n
+        if n <= 1:
+            return [self]
+        match self.cut(by):
+            case None: return [self]
+            case Some(c): return [c.before] + c.after.splitAtMost(by, n - 1)
 
     # The parts with by between each two of them.
     fn join(parts: List[string], by: string) -> string:
@@ -101,9 +115,14 @@ pub type string(bytes: bytes) implements Ordered, Plus, Written:
         require len(part.bytes) > 0
         return string.join(self.split(part), new)
 
-    # Without the white space at both ends.
     fn trim(self) -> string:
-        return string(self.bytes.trim())
+        return self.trimEnd().trimStart()
+
+    fn trimStart(self) -> string:
+        return string(self.bytes[spaceEnd(self.bytes, 0):])
+
+    fn trimEnd(self) -> string:
+        return string(self.bytes[:spaceStart(self.bytes, len(self.bytes))])
 
     # What is left without part at the start or at the end, and all of it if it is
     # not there.
@@ -139,9 +158,21 @@ pub type string(bytes: bytes) implements Ordered, Plus, Written:
         ensure 0 <= n <= len(self.bytes)
         return self.bytes.countOf(part.bytes)
 
-    # What stands between white space, which is that of ASCII. No word is empty.
     fn words(self) -> List[string]:
-        return [string(word) for word in self.bytes.words()]
+        return wordsFrom(self.bytes, 0)
+
+    fn repeat(self, n: int) -> string:
+        require 0 <= n and n * len(self.bytes) <= 0x1000000000000
+        decreases n
+        return string("") if n <= 0 else self.repeat(n - 1) + self
+
+    fn padStart(self, width: int, fill: char = ' ') -> string:
+        require width <= 0x100000000000
+        return fill.text().repeat(max(0, width - len(self.chars()))) + self
+
+    fn padEnd(self, width: int, fill: char = ' ') -> string:
+        require width <= 0x100000000000
+        return self + fill.text().repeat(max(0, width - len(self.chars())))
 
     # The lines without what ends them, which is "\n" or "\r\n". Behind the last end
     # of a line there is no other line, so "a\n" has one and "" has none.
@@ -216,6 +247,65 @@ pub law placesGoOn(s: string, at: int, nth: int) for isPlace:
     ensure isText(s.bytes) and at == 0 and nth == 0 implies isPlace(s, at, nth)
     ensure isPlace(s, at, nth) implies 0 <= at <= len(s.bytes) and 0 <= nth <= len(s.chars())
     ensure isPlace(s, at, nth) implies (at == len(s.bytes)) == (nth == len(s.chars()))
+
+fn isSpaceCode(code: int) -> bool:
+    return 9 <= code <= 13
+        or 0x2000 <= code <= 0x200a
+        or code in [0x20, 0x85, 0xa0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000]
+
+fn spaceAt(s: bytes, i: int) -> size: int:
+    ensure size == 0 or 1 <= size <= 3 and 0 <= i and i + size <= len(s)
+    if i < 0 or i >= len(s):
+        return 0
+    found = s.charAt(i)
+    return found.size if isSpaceCode(found.value) else 0
+
+pub law spaceIsOfUnicode(c: char, rest: bytes):
+    require bytes.isCode(c.code)
+    ensure spaceAt(c.encoded() + rest, 0) == (c.countBytes() if isSpaceCode(c.code) else 0)
+
+fn spaceBefore(s: bytes, n: int) -> size: int:
+    ensure size == 0 or 1 <= size <= 3 and size <= n
+    if n <= 0 or n > len(s):
+        return 0
+    if spaceAt(s, n - 1) == 1:
+        return 1
+    if spaceAt(s, n - 2) == 2:
+        return 2
+    return 3 if spaceAt(s, n - 3) == 3 else 0
+
+fn spaceEnd(s: bytes, i: int) -> at: int:
+    decreases len(s) - i
+    ensure i <= at and (at == i or at <= len(s))
+    size = spaceAt(s, i)
+    return i if size == 0 else spaceEnd(s, i + size)
+
+fn spaceStart(s: bytes, n: int) -> at: int:
+    decreases n
+    ensure at <= n and (at == n or 0 <= at)
+    size = spaceBefore(s, n)
+    return n if size == 0 else spaceStart(s, n - size)
+
+fn wordEnd(s: bytes, i: int) -> at: int:
+    decreases len(s) - i
+    ensure i <= at and (at == i or at <= len(s))
+    return i if i < 0 or i >= len(s) or spaceAt(s, i) > 0 else wordEnd(s, i + 1)
+
+fn wordsFrom(s: bytes, i: int) -> List[string]:
+    decreases len(s) - i, 1
+    start = spaceEnd(s, i)
+    if start < 0 or start >= len(s):
+        return []
+    end = wordEnd(s, start)
+    return [string(s[start:end])] + (wordsFrom(s, end) if end > start else [])
+
+pub law trimIsTrimmed(s: string, c: char):
+    require string.isText(s.bytes) and bytes.isCode(c.code) and isSpaceCode(c.code)
+    ensure not s.trim().startsWith(c.text()) and not s.trim().endsWith(c.text())
+
+pub law wordsHaveNoSpace(s: string, c: char):
+    require string.isText(s.bytes) and bytes.isCode(c.code) and isSpaceCode(c.code)
+    ensure all(not word.contains(c.text()) and len(word.bytes) > 0 for word in s.words())
 
 pub fn withoutEnd(line: bytes) -> bytes:
     return line.trimSuffix("\n").trimSuffix("\r") if line.endsWith("\n") else line

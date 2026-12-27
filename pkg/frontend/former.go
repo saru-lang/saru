@@ -14,7 +14,7 @@ import (
 // it is called on tells that this is meant.
 type Former struct {
 	Pos      core.Pos
-	Old, New string
+	Old, New string // none for a byte at this place where bytes are wanted now
 }
 
 // Formers finds these calls in a package. It reads the package as Load does and takes each as
@@ -42,6 +42,10 @@ func Rename(src string, calls []Former) string {
 	})
 	for _, f := range slices.Backward(calls) { // so that the places before it stay
 		line := lines[f.Pos.Line-1]
+		if f.New == "" {
+			lines[f.Pos.Line-1] = line[:f.Pos.Col-1] + asBytes(line[f.Pos.Col-1:])
+			continue
+		}
 		old := regexp.MustCompile(`\.\s*` + f.Old + `\b`).FindStringIndex(line[f.Pos.Col-1:])
 		if old != nil {
 			end := f.Pos.Col - 1 + old[1]
@@ -51,9 +55,29 @@ func Rename(src string, calls []Former) string {
 	return strings.Join(lines, "")
 }
 
+// asBytes writes the byte that a line begins with as bytes: ',' as "," and c as [c].
+func asBytes(line string) string {
+	if m := quotedByte.FindStringSubmatch(line); m != nil {
+		sign := map[string]string{`"`: `\"`, `\'`: `'`}[m[1]]
+		if sign == "" {
+			sign = m[1]
+		}
+		return `"` + sign + `"` + line[len(m[0]):]
+	}
+	if n := len(plainWord.FindString(line)); n > 0 {
+		return "[" + line[:n] + "]" + line[n:]
+	}
+	return line
+}
+
+var (
+	quotedByte = regexp.MustCompile(`^'(\\x[0-9a-fA-F]{2}|\\.|[^'\\])'`)
+	plainWord  = regexp.MustCompile(`^\w+`)
+)
+
 // HasFormer says that a file may have such a call, going by the names alone.
 func HasFormer(src string) bool {
-	old := map[string]bool{gets: true}
+	old := map[string]bool{gets: true, "split": true, "splitAfter": true}
 	for _, r := range std.Renames() {
 		if _, name, _ := strings.Cut(r.Old, "."); r.Is() == "member" {
 			old[name] = true
@@ -118,4 +142,28 @@ func (c *checker) isAnyMap(t *core.Type) bool {
 	}
 	_, args := c.entriesOfAny(c.stands(t))
 	return args != nil
+}
+
+// takesBytes finds b.split(','). What bytes are split by is bytes since version 0.4.0, as it is
+// a string for a string, and was one byte before.
+func (c *checker) takesBytes(e *core.Expr, t *core.Type) {
+	if e.Name != "split" && e.Name != "splitAfter" || len(e.Args) != 2 || !isBytes(t) && t.Name != bytesWord {
+		return
+	}
+	by := e.Args[1]
+	form := `(",") for b.` + e.Name + `(',')`
+	if by.Kind != core.Num {
+		if by.Kind != core.Var && by.Kind != core.Index && by.Kind != core.Field {
+			return
+		}
+		if one, bad := c.attempt(duplicate(by), c.fnc != nil); bad != nil || !one.IsInt() {
+			return
+		}
+		form = `([c]) for b.` + e.Name + `(c)`
+	}
+	if c.tell == nil || by.Kind != core.Num && by.Kind != core.Var {
+		core.Fail(by.Pos, "type", "%s takes bytes and not one byte: write b.%s%s", e.Name, e.Name, form)
+	}
+	c.tell(Former{Pos: core.Pos{File: by.Pos.File, Line: by.Pos.Line, Col: by.Pos.Col}})
+	e.Args[1] = node(core.ListOf, by.Pos, by)
 }

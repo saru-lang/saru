@@ -176,9 +176,9 @@ fn sums(mut out: bytes, a: view bytes, b: view bytes, bits: int):
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    lines = s.split('\n')
+    lines = s.split("\n")
     for i in range(len(lines)):
-        words = lines[i].split(' ')
+        words = lines[i].split(" ")
         if len(words) == 3 and int.areDigits(words[2]):
             bits = int.fromDigits(words[2])
             if 1 < bits < 5000:

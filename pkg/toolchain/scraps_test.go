@@ -52,9 +52,9 @@ fn address(mut out: bytes, s: bytes):
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    lines = s.split('\n')
+    lines = s.split("\n")
     for i in range(len(lines)):
-        words = lines[i].split(' ')
+        words = lines[i].split(" ")
         if len(words) == 2 and words[0] == "ip":
             address(mut out, words[1])
         if len(words) == 3 and words[0] == "rel":

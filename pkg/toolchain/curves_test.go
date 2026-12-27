@@ -28,7 +28,7 @@ fn put(mut out: bytes, x: f64):
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    lines = s.split('\n')
+    lines = s.split("\n")
     for i in range(len(lines)):
         w = lines[i].words()
         if len(w) >= 3:

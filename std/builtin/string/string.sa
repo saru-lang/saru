@@ -88,6 +88,12 @@ impl string:
             aroundIsText(self.bytes, by.bytes, at)
         return Some(Cut(string(self.bytes[:at].clone()), string(self.bytes[at + len(by.bytes):].clone())))
 
+    pub impl cutLast(self, by: string) -> Option[Cut]:
+        at = try self.bytes.findLast(by.bytes)
+        proof:
+            aroundIsText(self.bytes, by.bytes, at)
+        return Some(Cut(string(self.bytes[:at].clone()), string(self.bytes[at + len(by.bytes):].clone())))
+
     pub impl split(self, by: string) -> List[string]:
         mut out: List[string] = []
         mut from = 0
@@ -116,6 +122,41 @@ impl string:
                         assert rest.split(by) == [rest]
                     return out
 
+    pub impl splitAtMost(self, by: string, n: int) -> List[string]:
+        mut out: List[string] = []
+        mut from = 0
+        mut left = n
+        proof:
+            mut rest = self
+        while left > 1:
+            invariant 1 <= left <= n
+            invariant 0 <= from <= len(self.bytes) and rest.bytes == self.bytes[from:]
+            invariant isText(rest.bytes)
+            invariant out + rest.splitAtMost(by, left) == self.splitAtMost(by, n)
+            decreases left
+            match self.bytes[from:].find(by.bytes):
+                case Some(at):
+                    proof:
+                        bytes.findAt(rest.bytes, by.bytes)
+                        aroundIsText(rest.bytes, by.bytes, at)
+                        after = string(rest.bytes[at + len(by.bytes):])
+                        assert rest.splitAtMost(by, left)
+                            == [string(rest.bytes[:at])] + after.splitAtMost(by, left - 1)
+                        assert self.bytes[from:from + at] == rest.bytes[:at]
+                        assert self.bytes[from + at + len(by.bytes):] == after.bytes
+                    out.push(string(self.bytes[from:from + at].clone()))
+                    from += at + len(by.bytes)
+                    left -= 1
+                    proof:
+                        rest = after
+                case None:
+                    proof:
+                        assert rest.splitAtMost(by, left) == [rest]
+                        assert rest.splitAtMost(by, 1) == [rest]
+                    left = 1
+        out.push(string(self.bytes[from:].clone()))
+        return out
+
     pub impl join(parts: List[string], by: string) -> string:
         mut out: string = ""
         for i, part in parts:
@@ -129,10 +170,22 @@ impl string:
         return string.join(self.split(part), new)
 
     pub impl trim(self) -> string:
-        t = self.bytes.trim()
+        end = spaceStart(self.bytes, len(self.bytes))
+        kept: view bytes = self.bytes[:end]
         proof:
-            trimmedIsText(self.bytes)
-        return string(t.clone())
+            startIsText(self.bytes, len(self.bytes))
+            endIsText(kept, 0)
+        return string(kept[spaceEnd(kept, 0):].clone())
+
+    pub impl trimStart(self) -> string:
+        proof:
+            endIsText(self.bytes, 0)
+        return string(self.bytes[spaceEnd(self.bytes, 0):].clone())
+
+    pub impl trimEnd(self) -> string:
+        proof:
+            startIsText(self.bytes, len(self.bytes))
+        return string(self.bytes[:spaceStart(self.bytes, len(self.bytes))].clone())
 
     pub impl trimPrefix(self, part: string) -> string:
         proof:
@@ -174,15 +227,56 @@ impl string:
 
     pub impl words(self) -> List[string]:
         mut out: List[string] = []
-        parts = self.bytes.words()
-        proof:
-            wordsAreText(self.bytes, len(self.bytes))
-        for i, word in parts:
-            invariant out == [string(w) for w in self.bytes.words()[:i]]
-            assert word == self.bytes.words()[i]
-            assert isText(word)
-            out.push(string(word.clone()))
+        mut at = 0
+        while at < len(self.bytes):
+            invariant 0 <= at <= len(self.bytes) and isText(self.bytes[at:])
+            invariant out + wordsFrom(self.bytes, at) == wordsFrom(self.bytes, 0)
+            decreases len(self.bytes) - at
+            start = spaceEnd(self.bytes, at)
+            proof:
+                endIsText(self.bytes, at)
+            if start == len(self.bytes):
+                return out
+            end = wordEnd(self.bytes, start)
+            proof:
+                wordIsText(self.bytes, start)
+                spaceEndStops(self.bytes, at)
+                assert end > start
+            out.push(string(self.bytes[start:end].clone()))
+            at = end
         return out
+
+    pub impl repeat(self, n: int) -> string:
+        mut out: bytes = []
+        out.reserve(n * len(self.bytes))
+        for i in range(n):
+            invariant isText(out) and out == self.repeat(i).bytes
+            proof:
+                before = out
+                joinTexts(before, self.bytes)
+            out.append(self.bytes)
+            assert out == before + self.bytes and isText(out)
+        return string(out)
+
+    pub impl padStart(self, width: int, fill: char) -> string:
+        if width <= self.countChars():
+            return self.clone()
+        missing = width - self.countChars()
+        proof:
+            size = len(fill.text().bytes)
+            assert size <= 4
+            assert missing * size <= missing * 4
+        return fill.text().repeat(missing) + self
+
+    pub impl padEnd(self, width: int, fill: char) -> string:
+        if width <= self.countChars():
+            return self.clone()
+        missing = width - self.countChars()
+        proof:
+            size = len(fill.text().bytes)
+            assert size <= 4
+            assert missing * size <= missing * 4
+        return self + fill.text().repeat(missing)
 
     pub impl lines(self) -> List[string]:
         mut out: List[string] = []
@@ -194,7 +288,7 @@ impl string:
             assert line == self.bytes.linesWithEnds()[i]
             assert isText(line)
             proof:
-                endIsText(line)
+                lineIsText(line)
             out.push(string(withoutEnd(line).clone()))
         return out
 
@@ -429,71 +523,156 @@ proof swappedIsText(ahead: bytes, part: bytes, behind: bytes, new: bytes):
     joinTexts(ahead, new + behind)
     assert ahead + (new + behind) == ahead + new + behind
 
-lemma trimmedIsText(s: bytes):
-    require isText(s)
-    ensure isText(s.trim())
-    these: bytes = " \t\n\x0b\x0c\r"
-    n = s.endNotIn(these, len(s))
-    rightIsText(s, these, len(s))
-    leftIsText(s[:n], these, 0)
+pub impl isSpaceCode(code: int) -> bool:
+    if code < 0x80:
+        return 9 <= code <= 13 or code == 0x20
+    return 0x2000 <= code <= 0x200a
+        or code == 0x3000
+        or code == 0xa0
+        or code == 0x85
+        or code == 0x1680
+        or code == 0x2028
+        or code == 0x2029
+        or code == 0x202f
+        or code == 0x205f
 
-lemma rightIsText(s: bytes, these: bytes, n: int):
-    require 0 <= n <= len(s) and isText(s[:n]) and all(0 <= c < 0x80 for c in these)
-    ensure isText(s[:s.endNotIn(these, n)])
-    decreases n
-    if n > 0 and s[n - 1] in these:
-        assert s[:n][n - 1] == s[n - 1]
-        assert 0 <= s[n - 1] < 0x80
-        cutIsText(s[:n], n - 1)
-        assert s[:n][:n - 1] == s[:n - 1]
-        rightIsText(s, these, n - 1)
+impl spaceAt(s: bytes, i: int) -> int:
+    if i < 0 or i >= len(s):
+        return 0
+    first = s[i]
+    if first < 0x80:
+        return 1 if 9 <= first <= 13 or first == 0x20 else 0
+    if first < 0xc2 or first > 0xe3:
+        return 0
+    found = s.charAt(i)
+    return found.size if isSpaceCode(found.value) else 0
 
-lemma leftIsText(s: bytes, these: bytes, i: int):
-    require 0 <= i <= len(s) and isText(s[i:]) and all(0 <= c < 0x80 for c in these)
-    ensure isText(s[s.firstNotIn(these, i):])
+proof spaceIsOfUnicode(c: char, rest: bytes):
+    bytes.charAtReadsEncoded(c.code, rest)
+
+lemma spaceIsText(s: bytes, i: int):
+    require 0 <= i < len(s) and isText(s[i:]) and spaceAt(s, i) > 0
+    ensure isText(s[i:i + spaceAt(s, i)]) and isText(s[i + spaceAt(s, i):])
+    rest = s[i:]
+    firstOfText(rest)
+    sameWithin(s, i)
+    assert rest[:spaceAt(s, i)] == s[i:i + spaceAt(s, i)]
+    assert rest[spaceAt(s, i):] == s[i + spaceAt(s, i):]
+
+lemma sameWithin(s: bytes, i: int):
+    require 0 <= i < len(s)
+    ensure s[i:].charAt(0) == s.charAt(i)
+    pass
+
+lemma endIsText(s: bytes, i: int):
+    require 0 <= i <= len(s) and isText(s[i:])
+    ensure isText(s[spaceEnd(s, i):]) and i <= spaceEnd(s, i) <= len(s)
     decreases len(s) - i
-    if i < len(s) and s[i] in these:
-        assert 0 <= s[i] < 0x80
-        asciiIsText([s[i]])
-        assert [s[i]] + s[i + 1:] == s[i:]
-        joinedIsText([s[i]], s[i + 1:])
-        leftIsText(s, these, i + 1)
+    if spaceAt(s, i) > 0:
+        spaceIsText(s, i)
+        endIsText(s, i + spaceAt(s, i))
 
-# The words of the first n bytes. The last one may go on behind these, and is a text only
-# together with what follows.
-lemma wordsAreText(s: bytes, n: int):
-    require isText(s) and 0 <= n <= len(s)
-    ensure n == 0 or bytes.isSpace(s[n - 1])
-        implies isText(s[n:]) and all(isText(word) for word in s.wordsFirst(n))
-    ensure n > 0 and not bytes.isSpace(s[n - 1])
-        implies len(s.wordsFirst(n)) > 0 and goesOn(s.wordsFirst(n), s[n:])
-    ensure n == len(s) implies all(isText(word) for word in s.wordsFirst(n))
+lemma startIsText(s: bytes, n: int):
+    require 0 <= n <= len(s) and isText(s[:n])
+    ensure isText(s[:spaceStart(s, n)]) and 0 <= spaceStart(s, n) <= n
     decreases n
-    if n > 0:
-        wordsAreText(s, n - 1)
-        before = s.wordsFirst(n - 1)
-        starts = n == 1 or bytes.isSpace(s[n - 2])
-        if not bytes.isSpace(s[n - 1]):
-            assert s.wordsFirst(n) == withByte(before, s[n - 1], starts)
-            byteMore(s, before, n, starts)
-        else:
-            assert s.wordsFirst(n) == before
-            assert s[n - 1:][0] == s[n - 1]
-            assert s[n - 1:][1:] == s[n:]
-            if starts:
-                asciiCutsText(s[n - 1:], 0)
-            else:
-                last = before[len(before) - 1]
-                t = last + s[n - 1:]
-                assert t[len(last)] == s[n - 1]
-                asciiCutsText(t, len(last))
-                assert t[:len(last)] == last and t[len(last) + 1:] == s[n:]
-                assert all(isText(before[k]) for k in range(len(before)))
-    else:
-        assert s[0:] == s
-    if n == len(s) and n > 0 and not bytes.isSpace(s[n - 1]):
-        assert s[n:] == ""
-        lastEnds(s.wordsFirst(n))
+    size = spaceBefore(s, n)
+    if size > 0:
+        at = n - size
+        assert s[:n][at] == s[at]
+        spaceStarts(s, at)
+        cutIsText(s[:n], at)
+        assert s[:n][:at] == s[:at]
+        startIsText(s, at)
+
+lemma spaceStarts(s: bytes, i: int):
+    require spaceAt(s, i) > 0
+    ensure 0 <= i < len(s) and not 0x80 <= s[i] < 0xc0
+    pass
+
+lemma wordIsText(s: bytes, i: int):
+    require 0 <= i < len(s) and isText(s[i:])
+    ensure i <= wordEnd(s, i) <= len(s)
+    ensure isText(s[i:wordEnd(s, i)]) and isText(s[wordEnd(s, i):])
+    end = wordEnd(s, i)
+    wordEndsAtSpace(s, i)
+    if end < len(s) and end > i:
+        spaceStarts(s, end)
+        assert s[i:][end - i] == s[end]
+        cutIsText(s[i:], end - i)
+        assert s[i:][:end - i] == s[i:end] and s[i:][end - i:] == s[end:]
+
+proof trimIsTrimmed(s: string, c: char):
+    end = spaceStart(s.bytes, len(s.bytes))
+    kept = s.bytes[:end]
+    startIsText(s.bytes, len(s.bytes))
+    spaceStartStops(s.bytes, len(s.bytes))
+    at = spaceEnd(kept, 0)
+    spaceEndStops(kept, 0)
+    part = c.encoded()
+    size = len(part)
+    trimmed = kept[at:]
+    assert s.trim().bytes == trimmed and c.text().bytes == part
+    if trimmed.startsWith(part):
+        assert kept[at:at + size] == trimmed[:size]
+        spaceHere(kept, at, c)
+    if trimmed.endsWith(part):
+        assert trimmed[len(trimmed) - size:] == s.bytes[end - size:end]
+        spaceHere(s.bytes, end - size, c)
+
+lemma spaceHere(s: bytes, i: int, c: char):
+    require 0 <= i and i + len(c.encoded()) <= len(s) and bytes.isCode(c.code) and isSpaceCode(c.code)
+    require s[i:i + len(c.encoded())] == c.encoded()
+    ensure spaceAt(s, i) == len(c.encoded()) and 1 <= len(c.encoded()) <= 3
+    size = len(c.encoded())
+    assert s[i:] == c.encoded() + s[i + size:]
+    spaceIsOfUnicode(c, s[i + size:])
+    sameWithin(s, i)
+
+lemma spaceEndStops(s: bytes, i: int):
+    require 0 <= i <= len(s)
+    ensure i <= spaceEnd(s, i) <= len(s) and spaceAt(s, spaceEnd(s, i)) == 0
+    decreases len(s) - i
+    if spaceAt(s, i) > 0:
+        spaceEndStops(s, i + spaceAt(s, i))
+
+lemma spaceStartStops(s: bytes, n: int):
+    require 0 <= n <= len(s)
+    ensure 0 <= spaceStart(s, n) <= n and spaceBefore(s, spaceStart(s, n)) == 0
+    decreases n
+    if spaceBefore(s, n) > 0:
+        spaceStartStops(s, n - spaceBefore(s, n))
+
+proof wordsHaveNoSpace(s: string, c: char):
+    wordsLackSpace(s.bytes, 0, c)
+
+lemma wordsLackSpace(s: bytes, i: int, c: char):
+    require 0 <= i <= len(s) and bytes.isCode(c.code) and isSpaceCode(c.code)
+    ensure all(not word.contains(c.text()) and len(word.bytes) > 0 for word in wordsFrom(s, i))
+    decreases len(s) - i
+    start = spaceEnd(s, i)
+    spaceEndStops(s, i)
+    if start < len(s):
+        end = wordEnd(s, start)
+        wordEndsAtSpace(s, start)
+        assert end > start
+        wordsLackSpace(s, end, c)
+        word = s[start:end]
+        part = c.encoded()
+        assert all(not word.hasAt(part, k) for k in range(len(word) + 1)):
+            if word.hasAt(part, k):
+                assert s[start + k:start + k + len(part)] == word[k:k + len(part)]
+                spaceHere(s, start + k, c)
+        assert not string(word).contains(c.text())
+
+lemma wordEndsAtSpace(s: bytes, i: int):
+    require 0 <= i <= len(s)
+    ensure i <= wordEnd(s, i) <= len(s)
+    ensure wordEnd(s, i) == len(s) or spaceAt(s, wordEnd(s, i)) > 0
+    ensure all(spaceAt(s, k) == 0 for k in range(i, wordEnd(s, i)))
+    decreases len(s) - i
+    if i < len(s) and spaceAt(s, i) == 0:
+        wordEndsAtSpace(s, i + 1)
 
 lemma linesAreText(s: bytes, n: int):
     require isText(s) and 0 <= n <= len(s)
@@ -573,7 +752,7 @@ impl withoutEnd(line: bytes) -> view bytes from line:
         return line.trimSuffix("\n").trimSuffix("\r")
     return line
 
-lemma endIsText(line: bytes):
+lemma lineIsText(line: bytes):
     require isText(line)
     ensure isText(withoutEnd(line))
     if line.endsWith("\n"):

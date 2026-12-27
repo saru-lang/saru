@@ -682,6 +682,7 @@ func (c *checker) methodOn(e *core.Expr) (r *core.Expr, fresh *binding) {
 	}
 	c.calledHere(e, t)
 	c.renews(e, t)
+	c.takesBytes(e, t)
 	e.Args[0] = r
 	if t.Kind == core.Coroutine || t.IsEnd() || t.Kind == core.Latest {
 		unnamed(e)

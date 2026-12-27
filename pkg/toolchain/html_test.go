@@ -19,7 +19,7 @@ use std::encoding::html
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    lines = s.split('\n')
+    lines = s.split("\n")
     for i in range(len(lines)):
         a = hex.decode(lines[i])
         if a is None:

@@ -53,6 +53,7 @@ func renewed(file, src string, names map[string]string, moves map[string]*move) 
 	if names[formerEffects] == "" && speaksOfEffects(toks) {
 		names[formerEffects] = core.EffectsName
 	}
+	uses := pathsOf(toks)
 	needless := 0 // the words from here on that go
 	offset := func(t token) int { return starts[t.pos.Line-1] + t.pos.Col - 1 }
 	past := 0                  // the words before it are written already
@@ -115,7 +116,11 @@ func renewed(file, src string, names map[string]string, moves map[string]*move) 
 				m.rename(toks[i+2:], i+2, called)
 			}
 		}
-		if module := names[t.text]; strings.HasPrefix(module, ofLibrary) && t.kind == 'n' && is(1, ".") && (i == 0 || toks[i-1].text != ".") {
+		module := names[t.text]
+		if module == "" && i+2 < len(toks) {
+			module = wentHome(t.text, toks[i+2].text, moves, uses)
+		}
+		if strings.HasPrefix(module, ofLibrary) && t.kind == 'n' && is(1, ".") && (i == 0 || toks[i-1].text != ".") {
 			if out, end := atItsHome(toks, i, module, func(from, to int) string {
 				if from == to {
 					return ""
@@ -544,6 +549,35 @@ func behindClosing(toks []token, i int) int {
 			return i
 		}
 	}
+}
+
+// pathsOf gives the modules of the use lines of a file by what it calls them.
+func pathsOf(toks []token) map[string]string {
+	out := map[string]string{}
+	for i, t := range toks {
+		if t.newline && t.kind == 'n' && t.text == "use" {
+			u := useOf(toks, i)
+			out[u.short] = u.path
+		}
+	}
+	return out
+}
+
+// wentHome gives the module that a file calls short if its function with this name is a method
+// of a type of the language now, as the padLeft of std::text::format is one of string.
+func wentHome(short, name string, moves map[string]*move, uses map[string]string) string {
+	path := uses[short]
+	if m := moves[short]; m != nil && !m.split {
+		path = m.to
+	}
+	if !strings.HasPrefix(path, ofLibrary) {
+		return ""
+	}
+	r, ok := std.Now(path, name)
+	if of, _, _ := strings.Cut(r.New, "."); !ok || r.Is() != "method" || homes[of] == nil {
+		return ""
+	}
+	return path
 }
 
 // tablesUsed notes what the use lines of a file call the modules of Map and Set.

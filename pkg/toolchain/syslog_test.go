@@ -28,7 +28,7 @@ fn sent(move w: Result[syslog.Writer, errors.Problem], text: string) -> bool:
 # The lines of s are an address for datagrams, one for a connection, and the path
 # of a socket.
 impl f(s: bytes) -> bytes:
-    lines = s.split('\n')
+    lines = s.split("\n")
     if len(lines) < 3:
         return "too little"
     if not sent(syslog.connectDatagram(lines[0], syslog.Daemon, "saru"), "one\nline"):

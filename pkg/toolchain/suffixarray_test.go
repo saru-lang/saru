@@ -49,7 +49,7 @@ func TestWordsOfTexts(t *testing.T) {
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    lines = s.split('\n')
+    lines = s.split("\n")
     mut i = 0
     while i + 1 < len(lines):
         invariant 0 <= i and i <= len(lines)

@@ -66,9 +66,9 @@ impl f(s: bytes) -> bytes:
     if len(s) >= 0x10000000:
         return []
     mut out: bytes = []
-    lines = s.split('\n')
+    lines = s.split("\n")
     for i in range(len(lines)):
-        words = lines[i].split(' ')
+        words = lines[i].split(" ")
         if len(words) == 3:
             x = big.parse(words[0], 10)
             y = big.parse(words[1], 10)
