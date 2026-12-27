@@ -24,7 +24,8 @@ import (
 
 // The machine code of programs that nobody thought of gives what the interpreter
 // gives, with all optimizations and without some of them. PROGRAMS sets how many
-// programs are tried and SEED the number of the first one. A failure shows the
+// programs are tried and SEED the number of the first one, and with PART=0/4 only
+// every fourth of them is. A failure shows the
 // program, made as short as it gets, and the optimization it takes. When the
 // compiler itself stops, the numbers of the programs at hand are the last ones
 // that -v shows.
@@ -40,9 +41,14 @@ func TestRandomPrograms(t *testing.T) {
 	if n, err := strconv.Atoi(os.Getenv("SEED")); err == nil {
 		first = n
 	}
-	ran := make([]int, count)
+	of, parts, err := partOf(os.Getenv("PART"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran, tried := make([]int, count), 0
 	t.Run("seed", func(t *testing.T) {
-		for i := range count {
+		for i := of; i < count; i += parts {
+			tried++
 			t.Run(strconv.Itoa(first+i), func(t *testing.T) {
 				t.Parallel()
 				ran[i] = tryRandom(t, int64(first+i), target)
@@ -53,7 +59,7 @@ func TestRandomPrograms(t *testing.T) {
 	for _, n := range ran {
 		total += n
 	}
-	if t.Logf("%d runs of %d programs", total, count); count >= 40 && total < count*randomInputs/2 {
+	if t.Logf("%d runs of %d programs", total, tried); count >= 40 && total < tried*randomInputs/2 {
 		t.Error("most programs leave what the interpreter allows, so the test says little")
 	}
 }

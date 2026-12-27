@@ -22,7 +22,8 @@ import (
 //
 // TESTS names the groups to run, and all run without it. PART=0/4 takes every fourth of
 // them. CHANGED has the paths of changed files, and then a test of the library runs only
-// if its file is one of them or names a changed module.
+// if its file is one of them or names a changed module. A test that is split runs in every
+// part, with a share of what it tries.
 var ofLibrary = strings.Fields(`acquainted big bzip2 certificates cmplx curves data database dial disk dns
 	exec expvar files fractions gaps gateways gif goes gpu hashes hpke html http2 https https_server image
 	jpeg jsontext keychain layouts letters library locks lzw mldsa notations pages palette pieces png post
@@ -31,13 +32,19 @@ var ofLibrary = strings.Fields(`acquainted big bzip2 certificates cmplx curves d
 	written xml zip`)
 
 var groupOfTest = map[string]string{
-	"TestFetch":          "library",
-	"TestMutants":        "mutants",
-	"TestRandomPrograms": "slow",
-	"TestRandomStrings":  "slow",
-	"TestRandomTables":   "slow",
-	"TestStdByName":      "library",
+	"TestDeclarations":             "language",
+	"TestEverydayTimes":            "language",
+	"TestFetch":                    "library",
+	"TestMutants":                  "mutants",
+	"TestProductsOfLoopsStaySmall": "language",
+	"TestRandomPrograms":           "slow",
+	"TestRandomStrings":            "slow",
+	"TestRandomTables":             "slow",
+	"TestStdByName":                "library",
+	"TestTimesAndLengthsAreApart":  "language",
 }
+
+var split = []string{"TestRandomPrograms"}
 
 var testFunc = regexp.MustCompile(`(?m)^func (Test\w+)\(t \*testing\.T\)`)
 
@@ -46,11 +53,9 @@ func chosen(tests, part, changed string) ([]string, bool, error) {
 	if tests == "" && part == "" {
 		return nil, false, nil
 	}
-	of, parts := 0, 1
-	if part != "" {
-		if _, err := fmt.Sscanf(part, "%d/%d", &of, &parts); err != nil || of < 0 || of >= parts {
-			return nil, false, fmt.Errorf("PART is %q: %v", part, err)
-		}
+	of, parts, err := partOf(part)
+	if err != nil {
+		return nil, false, err
 	}
 	files, err := filepath.Glob("*_test.go")
 	if err != nil || len(files) == 0 {
@@ -72,7 +77,24 @@ func chosen(tests, part, changed string) ([]string, bool, error) {
 		}
 	}
 	i := 0
-	return slices.DeleteFunc(out, func(string) bool { i++; return (i-1)%parts != of }), true, nil
+	return slices.DeleteFunc(out, func(test string) bool {
+		if slices.Contains(split, test) {
+			return false
+		}
+		i++
+		return (i-1)%parts != of
+	}), true, nil
+}
+
+// partOf reads what PART says, which is all if it says nothing.
+func partOf(part string) (of, parts int, err error) {
+	if part == "" {
+		return 0, 1, nil
+	}
+	if _, err := fmt.Sscanf(part, "%d/%d", &of, &parts); err != nil || of < 0 || of >= parts {
+		return 0, 0, fmt.Errorf("PART is %q: %v", part, err)
+	}
+	return of, parts, nil
 }
 
 func groupOf(file, test string) string {
@@ -126,11 +148,18 @@ func TestGroups(t *testing.T) {
 			t.Errorf("there is no test %s", name)
 		}
 	}
-	split := slices.Concat(names("language", "0/3", ""), names("language", "1/3", ""), names("language", "2/3", ""), names("library", "", ""), names("slow", "", ""), names("mutants", "", ""))
+	joined := slices.Concat(names("language", "0/3", ""), names("language", "1/3", ""), names("language", "2/3", ""), names("library", "", ""), names("slow", "", ""), names("mutants", "", ""))
 	slices.Sort(all)
-	slices.Sort(split)
-	if !slices.Equal(all, split) {
-		t.Errorf("the parts of the groups have %d tests, and there are %d", len(split), len(all))
+	slices.Sort(joined)
+	if !slices.Equal(all, joined) {
+		t.Errorf("the parts of the groups have %d tests, and there are %d", len(joined), len(all))
+	}
+	for _, name := range split {
+		for _, part := range []string{"0/3", "1/3", "2/3"} {
+			if !slices.Contains(names(groupOfTest[name], part, ""), name) {
+				t.Errorf("%s is split, and part %s does without its share", name, part)
+			}
+		}
 	}
 	for _, c := range []struct{ changed, runs, not string }{
 		{"std/net/http/websocket/spec.sa", "TestWebSocket", "TestBzip2"},
