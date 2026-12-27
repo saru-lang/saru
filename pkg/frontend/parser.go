@@ -1922,7 +1922,7 @@ func (p *parser) counted(s *core.Stmt, of int) []*core.Stmt {
 		node(core.Or, i.pos, node(core.Le, i.pos, v(i.text), v(end)), node(core.Eq, i.pos, v(i.text), v(from))),
 	}
 	step := func() *core.Stmt {
-		return &core.Stmt{Kind: core.Assign, Pos: i.pos, Place: v(i.text),
+		return &core.Stmt{Kind: core.Assign, Counts: true, Pos: i.pos, Place: v(i.text),
 			Expr: node(core.Add, i.pos, v(i.text), number(i.pos, 1))}
 	}
 	p.loop(s, of, known)
