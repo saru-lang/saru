@@ -86,8 +86,11 @@ func (e *writer) show(t *kernel.Term) string {
 	join := func(ts []*kernel.Term, sep string) string {
 		parts := make([]string, len(ts))
 		for i, a := range ts {
-			if parts[i] = e.show(a); sep == ", " {
+			// Each part is written once, as in sum.
+			if sep == ", " {
 				parts[i] = e.alone(a)
+			} else {
+				parts[i] = e.show(a)
 			}
 		}
 		return strings.Join(parts, sep)

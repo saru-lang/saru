@@ -91,16 +91,16 @@ func (e *writer) quantified(t *kernel.Term, not bool) string {
 		}
 		return false
 	})
-	word := "all("
-	says := e.either(parts)
+	word, says := "all(", ""
 	if not {
 		word = "any("
 		for i, p := range parts {
 			parts[i] = kernel.Not(p)
 		}
-		says = e.show(kernel.And(parts...))
+		says = bare(e.show(kernel.And(parts...)))
+	} else {
+		says = bare(e.either(parts))
 	}
-	says = bare(says)
 	switch {
 	case low == nil || high == nil:
 		return word + says + " for every int " + name + ")"

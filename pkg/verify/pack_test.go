@@ -109,6 +109,20 @@ func TestLongFormulasAreCut(t *testing.T) {
 	}
 }
 
+// A call within a call takes as long as it has parts, in both ways to write it.
+func TestDeepCallsAreWrittenOnce(t *testing.T) {
+	call, want := kernel.Var("n", kernel.Int), "n"
+	for range 60 {
+		call, want = kernel.App("f", kernel.Int, call), "f("+want+")"
+	}
+	o := &Obligation{Env: &kernel.Env{}, Sequent: kernel.Sequent{Goal: kernel.Eq(call, kernel.Num(1))}}
+	for _, text := range []string{show(o.Env, o.Sequent.Goal), o.reads().write(o.Sequent.Goal)} {
+		if text != want+" == 1" {
+			t.Errorf("the call is shown as %s", text)
+		}
+	}
+}
+
 // A sum within a sum within a sum takes as long as it has parts, and not twice as long for
 // each of them: this one would never end.
 func TestDeepSumsAreWrittenOnce(t *testing.T) {
