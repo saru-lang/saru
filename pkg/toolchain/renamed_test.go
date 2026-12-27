@@ -27,7 +27,9 @@ func TestOldNamesOfTheLibrary(t *testing.T) {
 		{"a type", spec, "use std::os\nimpl f(n: int) -> int:\n    return len(os.Folder(\"a\").path)\n", "it is called Directory now"},
 		{"a constructor", spec, "use std::errors\nimpl f(n: int) -> int:\n    p: errors.Problem = errors.Cut\n    return 1 if p is Closed else 0\n", "it is called Truncated now"},
 		{"a pattern", spec, "use std::errors\nfn g(p: errors.Problem) -> int:\n    match p:\n        case Garbled: return 1\n        case _: return 2\nimpl f(n: int) -> int:\n    return g(errors.Closed)\n", "it is called Malformed now"},
-		{"what an interface asks for", "use std::io\nuse std::outside\ntype Zeros(left: int) implements io.Reader:\n    fn gave(self, was: Zeros, did: List[outside.Act], got: bytes) -> bool:\n        return true\n    fn isOver(self, did: List[outside.Act]) -> bool:\n        return true\n", "use std::errors\nimpl Zeros:\n    impl read(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:\n        return Ok(0)\n", "needs fn hasGiven; it was called gave before"},
+		{"what an interface asks for", "use std::io\ntype Zeros(left: int) implements io.Reader:\n    fn gave(self, was: Zeros, did: List[effects.Effect], got: bytes) -> bool:\n        return true\n    fn isOver(self, did: List[effects.Effect]) -> bool:\n        return true\n", "use std::errors\nimpl Zeros:\n    impl read(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:\n        return Ok(0)\n", "needs fn hasGiven; it was called gave before"},
+		{"what a call did outside", "use std::outside\nfn f(n: int) -> int:\n    ensure outside.connects(effects) == 0\n", "impl f(n: int) -> int:\n    return n\n", "outside.connects(x, ...) is x.connects(...) now"},
+		{"the word for it", "fn f(n: int) -> int:\n    ensure acts == []\n", "impl f(n: int) -> int:\n    return n\n", "it is effects now"},
 		{"a module", spec, "use std::math::cmplx\nimpl f(n: int) -> int:\n    return n\n", "it is std::math::complex now"},
 		{"another way to write it", spec, "use std::time\nimpl f(n: int) -> int:\n    return 1 if time.parseRfc3339(\"a\") is None else 0\n", "write parse(s, time.rfc3339)"},
 	} {

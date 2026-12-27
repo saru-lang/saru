@@ -89,37 +89,43 @@ A program exits with 2 when its arguments cannot be read, 3 when they break its 
 
 ## What a call did outside
 
-In an `ensure`, `acts` is the list of all that the call did over the network and with files, in order. `std/outside/spec.sa` has the type of an act and functions that count them:
+In an `ensure`, `effects` is the list of all that the call did over the network and with files, in order. It needs no `use` line. It has methods that count and pick, and the kinds of effects are written with `effects.` ahead. `saru doc DIR std::builtin::effects` lists both:
 
 ```python
 use std::net
-use std::outside
 
 fn ask(place: bytes, data: bytes) -> bool:
-    ensure outside.connects(acts) == 1
-    ensure not result or acts == [
-        outside.Connected(outside.plain(place)), outside.Sent(outside.plain(place), data)
+    ensure effects.connects() == 1
+    ensure not result or effects == [
+        effects.Connected(effects.plain(place)), effects.Sent(effects.plain(place), data)
     ]
 ```
 
-The list has everything, so what a promise does allow is not refused: a second connection, data sent twice, or a failure without a try. Only the standard library adds to it. Code and proofs can read `acts` too, in an `assert` or an `invariant`. A loop that does something outside needs an invariant about it.
+The list has everything, so what a promise does allow is not refused: a second connection, data sent twice, or a failure without a try. Only the standard library adds to it. Code and proofs can read `effects` too, in an `assert` or an `invariant`. A loop that does something outside needs an invariant about it.
 
-- A function that promises nothing about `acts` may have done anything, so a caller can promise nothing of its own.
-- A coroutine that a function starts is one act, `Began`, and what the coroutine does is not in the list.
+To proofs, it is a `List[effects.Effect]`. A parameter that takes such a list has another name, such as `did`, because `effects` as a parameter hides `effects.Sent`:
+
+```python
+fn isPolite(did: List[effects.Effect]) -> bool:
+    return did.connects() <= 1 and did.isSecret()
+```
+
+- A function that promises nothing about `effects` may have done anything, so a caller can promise nothing of its own.
+- A coroutine that a function starts is one effect, `effects.Began`, and what the coroutine does is not in the list.
 - Programs, the clock and the log are not in it, and neither is the end of a connection or a file whose value is given up.
-- Where a call goes through an interface, the promise of the interface has to speak of `acts`.
+- Where a call goes through an interface, the promise of the interface has to speak of `effects`.
 
-A promise that covers reuse or repetition compares `acts` with what was there before. `Client` in `std/net/http/spec.sa` does so for connections that wait.
+A promise that covers reuse or repetition compares `effects` with what was there before. `Client` in `std/net/http/spec.sa` does so for connections that wait.
 
 ### Data that survives a loss of power
 
-What was done with files is a list of steps, `outside.steps(acts)`, and `std::outside::disk` says what a disk has after them. The disk is a `ghost` parameter. As `acts` are in order, what holds after each first part of the steps holds whenever the power fails:
+What was done with files is a list of steps, `effects.steps()`, and `std::builtin::effects::disk` says what a disk has after them. The disk is a `ghost` parameter. As `effects` are in order, what holds after each first part of the steps holds whenever the power fails:
 
 ```python
 fn add(mut log: Log, record: bytes, ghost before: disk.Disk) -> Result[Void, errors.Problem]:
     require isOpen(log, before) and not '\n' in record
-    ensure disk.isCommit(log.file.id, record + "\n", result is Ok, outside.steps(acts))
-    ensure result is Err or isOpen(log, disk.after(before, outside.steps(acts)))
+    ensure disk.isCommit(log.file.id, record + "\n", result is Ok, effects.steps())
+    ensure result is Err or isOpen(log, disk.after(before, effects.steps()))
 ```
 
 - `examples/log` has all of it: a log that adds records, the law that they survive, and how it opens what a loss of power has left.

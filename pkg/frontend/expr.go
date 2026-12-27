@@ -574,6 +574,7 @@ func (p *parser) primary() *core.Expr {
 	p.inCode(t)
 	p.valued(t)
 	p.needsTable(t)
+	p.maySpeakOf(t)
 	targs := p.typeArgs(t.text)
 	if p.is("(") && !p.peek().newline {
 		if t.text == latestType {

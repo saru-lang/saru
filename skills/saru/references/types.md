@@ -131,10 +131,10 @@ impl Version:
 type Zeros(left: int) implements io.Reader:        # so many bytes that are 0
     invariant 0 <= self.left
 
-    fn gave(self, was: Zeros, did: List[outside.Act], got: bytes) -> bool:
+    fn gave(self, was: Zeros, did: List[effects.Effect], got: bytes) -> bool:
         return self.left == was.left - len(got) and all(c == 0 for c in got)
 
-    fn isOver(self, did: List[outside.Act]) -> bool:
+    fn isOver(self, did: List[effects.Effect]) -> bool:
         return self.left == 0
 ```
 

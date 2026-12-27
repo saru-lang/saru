@@ -534,7 +534,7 @@ func held(name string, pos core.Pos) *core.Expr {
 func (r *reading) around(n string, local []string) bool {
 	c := r.c
 	b := c.scope[n]
-	return !slices.Contains(local, n) && !slices.Contains(r.binds, n) && (b != nil || n == "result" && c.result != nil || c.actsHere(n))
+	return !slices.Contains(local, n) && !slices.Contains(r.binds, n) && (b != nil || n == "result" && c.result != nil || c.effectsHere(n))
 }
 
 // held gives the place of a value from around the function, if e is one: a
@@ -765,7 +765,7 @@ func way(e *core.Expr) string {
 
 // holds turns a nameless function into the record of what it holds.
 func (c *checker) holds(e *core.Expr, want *core.Type, machine bool) {
-	known := e.Kind == core.Var && (e.Name == "result" && c.result != nil || c.actsHere(e.Name))
+	known := e.Kind == core.Var && (e.Name == "result" && c.result != nil || c.effectsHere(e.Name))
 	kept := c.functional(want)
 	if kept && !known {
 		s := c.function(want)

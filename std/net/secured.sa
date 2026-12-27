@@ -2,7 +2,6 @@ use std::crypto::rand
 use std::crypto::tls
 use std::crypto::x509
 use std::errors
-use std::outside
 use std::time
 
 # Connections with TLS, for one coroutine each.
@@ -16,7 +15,7 @@ pub impl SecureConnection:
     early: bytes
     at: int
     ended: bool
-    pub ghost to: outside.Line
+    pub ghost to: effects.Line
 
     invariant tls.isSound(self.state) and (self.ended or self.state.stage is Open)
     invariant 0 <= self.at <= len(self.early)
@@ -24,15 +23,15 @@ pub impl SecureConnection:
     pub impl read(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
         n = self.obtain(mut into, most, -1)
         proof:
-            acts += outside.heard(self.to, into[len(old(into)):], n is Err)
-            outside.aboutHeard(self.to, into[len(old(into)):], n is Err)
+            effects += effects.heard(self.to, into[len(old(into)):], n is Err)
+            effects.aboutHeard(self.to, into[len(old(into)):], n is Err)
         return n
 
     pub impl readUnlessStopped(mut self, mut into: bytes, most: int, l: Listener) -> Result[int, errors.Problem]:
         n = self.obtain(mut into, most, l.number())
         proof:
-            acts += outside.heard(self.to, into[len(old(into)):], n is Err)
-            outside.aboutHeard(self.to, into[len(old(into)):], n is Err)
+            effects += effects.heard(self.to, into[len(old(into)):], n is Err)
+            effects.aboutHeard(self.to, into[len(old(into)):], n is Err)
         return n
 
     fn obtain(mut self, mut into: bytes, most: int, listener: int) -> Result[int, errors.Problem]:
@@ -55,8 +54,8 @@ pub impl SecureConnection:
     pub impl write(mut self, data: view bytes) -> Result[Void, errors.Problem]:
         done = self.put(data)
         proof:
-            acts += outside.said(self.to, data, done is Err)
-            outside.aboutSaid(self.to, data, done is Err)
+            effects += effects.said(self.to, data, done is Err)
+            effects.aboutSaid(self.to, data, done is Err)
         return done
 
     fn put(mut self, data: view bytes) -> Result[Void, errors.Problem]:
@@ -83,19 +82,19 @@ pub impl SecureConnection:
     proof gaveNone(self):
         pass
 
-    proof gaveMore(self, was: SecureConnection, now: SecureConnection, a: List[outside.Act], x: bytes, b: List[outside.Act], y: bytes):
-        outside.joinedOn(self.to, a, b)
-        outside.joinedBytes(a, b)
+    proof gaveMore(self, was: SecureConnection, now: SecureConnection, a: List[effects.Effect], x: bytes, b: List[effects.Effect], y: bytes):
+        effects.joinedOn(self.to, a, b)
+        effects.joinedBytes(a, b)
 
-    proof overAfter(self, a: List[outside.Act], b: List[outside.Act]):
-        outside.joinedBytes(a, b)
+    proof overAfter(self, a: List[effects.Effect], b: List[effects.Effect]):
+        effects.joinedBytes(a, b)
 
     proof tookNone(self):
         pass
 
-    proof tookMore(self, was: SecureConnection, now: SecureConnection, a: List[outside.Act], x: bytes, b: List[outside.Act], y: bytes):
-        outside.joinedOn(self.to, a, b)
-        outside.joinedBytes(a, b)
+    proof tookMore(self, was: SecureConnection, now: SecureConnection, a: List[effects.Effect], x: bytes, b: List[effects.Effect], y: bytes):
+        effects.joinedOn(self.to, a, b)
+        effects.joinedBytes(a, b)
 
     pub impl setDeadline(mut self, at: time.Time):
         self.line.setDeadline(at)
@@ -111,7 +110,7 @@ pub impl SecureConnection:
 
     pub impl closeWriting(mut self) -> Result[Void, errors.Problem]:
         proof:
-            acts += [outside.Quit(self.to)]
+            effects += [effects.Quit(self.to)]
         self.end()
         return self.line.quit()
 
@@ -122,8 +121,8 @@ pub impl SecureConnection:
         more = self.opened(came, mut into)
         proof:
             data = into[len(old(into)):]
-            acts += [outside.Came(self.to, data)] if len(data) > 0 else []
-            acts += [outside.Failed(self.to)] if more is Err else [] if more.value else [outside.Ended(self.to)]
+            effects += [effects.Came(self.to, data)] if len(data) > 0 else []
+            effects += [effects.Failed(self.to)] if more is Err else [] if more.value else [effects.Ended(self.to)]
         return more
 
     # Adds to into what these bytes carry, and says whether more can come.
@@ -151,18 +150,18 @@ pub impl SecureConnection:
             assert into == old(into) + data
             if len(data) > 0:
                 assert into != old(into)
-                acts += [outside.Came(self.to, data)]
+                effects += [effects.Came(self.to, data)]
             if not good:
                 if open is Err or more is Err:
-                    acts += [outside.Failed(self.to)]
+                    effects += [effects.Failed(self.to)]
                 else:
-                    acts += [outside.Ended(self.to)]
-            assert len(data) == 0 or acts[0] is outside.Came
+                    effects += [effects.Ended(self.to)]
+            assert len(data) == 0 or effects[0] is effects.Came
         return good
 
     pub impl sayEnd(mut self):
         proof:
-            acts += [outside.Quit(self.to)]
+            effects += [effects.Quit(self.to)]
         self.end()
 
     fn end(mut self):
@@ -217,8 +216,8 @@ pub impl SecureConnection:
 
     fn of(take line: Connection, take state: tls.Session, take early: bytes, ghost host: bytes) -> SecureConnection:
         require tls.isSound(state) and state.stage is Open
-        ensure result.to == outside.secret(line.to.address, host, state.protocol) and result.state == state
-        return SecureConnection(line, state, early, 0, false, outside.secret(line.to.address, host, state.protocol))
+        ensure result.to == effects.secret(line.to.address, host, state.protocol) and result.state == state
+        return SecureConnection(line, state, early, 0, false, effects.secret(line.to.address, host, state.protocol))
 
 fn trustedOf(clients: tls.Clients) -> List[x509.Certificate]:
     match clients:
@@ -231,7 +230,7 @@ fn trustedOf(clients: tls.Clients) -> List[x509.Certificate]:
 
 fn greeted(take c: Connection, by: tls.Config) -> Result[SecureConnection, errors.Problem]:
     require by.isValid()
-    ensure result.value.to == outside.secret(c.to.address, "", result.value.state.protocol) if result is Ok else result.why.isPossible()
+    ensure result.value.to == effects.secret(c.to.address, "", result.value.state.protocol) if result is Ok else result.why.isPossible()
     chance = rand.read(32)
     secret = rand.read(64)
     salt = rand.read(32)
@@ -270,16 +269,16 @@ pub impl connectSecureWith(address: bytes, by: ClientTls, limit: time.Duration) 
             mut c = try connect(address)
             c.setTimeout(limit)
             proof:
-                did = acts
+                did = effects
             made = c.startTlsWith(parts.before, by)
             proof:
-                outside.joined(did, acts[len(did):])
+                effects.joined(did, effects[len(did):])
             mut safe = try made
             safe.setDeadline(time.last)
             return Ok(safe)
         case None:
             proof:
-                acts += outside.connected(outside.plain(address), true)
+                effects += effects.connected(effects.plain(address), true)
             return Err(errors.Invalid)
 
 pub impl connectSecure(address: bytes, protocols: List[bytes]) -> Result[SecureConnection, errors.Problem]:
@@ -288,7 +287,7 @@ pub impl connectSecure(address: bytes, protocols: List[bytes]) -> Result[SecureC
 fn greeting(take c: Connection, host: bytes, by: ClientTls) -> Result[SecureConnection, errors.Problem]:
     require by.isValid()
     ensure result is Err or result.value.state.protocol == "" or result.value.state.protocol in by.protocols
-    ensure result.value.to == outside.secret(c.to.address, host, result.value.state.protocol) if result is Ok else result.why.isPossible()
+    ensure result.value.to == effects.secret(c.to.address, host, result.value.state.protocol) if result is Ok else result.why.isPossible()
     name = small(host)
     if len(name) < 1 or len(name) > 253:
         return Err(errors.UnknownHost)
@@ -329,7 +328,7 @@ fn some(c: Connection) -> Result[bytes, errors.Problem]:
 
 fn agreeServer(take c: Connection, take given: tls.Session, take first: bytes, trusted: List[x509.Certificate], now: time.Time, keys: List[bytes], ghost host: bytes) -> Result[SecureConnection, errors.Problem]:
     require tls.isSound(given) and all(len(k) == 32 for k in keys)
-    ensure result.value.to == outside.secret(c.to.address, host, result.value.state.protocol) if result is Ok else result.why.isPossible()
+    ensure result.value.to == effects.secret(c.to.address, host, result.value.state.protocol) if result is Ok else result.why.isPossible()
     mut state = given
     mut came = first
     mut reply: bytes = []
@@ -364,7 +363,7 @@ fn agreeServer(take c: Connection, take given: tls.Session, take first: bytes, t
 
 fn agreeClient(take c: Connection, take given: tls.Session, take first: bytes, trusted: List[x509.Certificate], now: time.Time, id: Option[tls.Identity], ghost host: bytes) -> Result[SecureConnection, errors.Problem]:
     require tls.isSound(given) and (id is None or id.value.isValid())
-    ensure result.value.to == outside.secret(c.to.address, host, result.value.state.protocol) if result is Ok else result.why.isPossible()
+    ensure result.value.to == effects.secret(c.to.address, host, result.value.state.protocol) if result is Ok else result.why.isPossible()
     mut state = given
     mut came = first
     mut reply: bytes = []

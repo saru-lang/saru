@@ -6,31 +6,50 @@ import (
 	"github.com/saru-lang/saru/pkg/core"
 )
 
-// What a function did outside of the program is in acts, in order. A promise of
+// What a function did outside of the program is in effects, in order. A promise of
 // what is true at its end can speak of it, and so can proofs within its code.
-// The standard library adds an act next to the call of the system that does it,
-// with a line such as acts += [outside.Sent(to, data)] in a proof, and nothing
+// The standard library adds an effect next to the call of the system that does it,
+// with a line such as effects += [effects.Sent(to, data)] in a proof, and nothing
 // takes one away or adds one elsewhere.
+//
+// To proofs, it is a List[effects.Effect]. The word is that of a home as well (homes.go),
+// so effects.connects() is a method of the value, and effects.Sent is what the home has. The
+// name behind the dot decides which it is: what takes such a list first is a method.
 
-const outsidePath = "std/outside"
+const (
+	effectsPath = "std/builtin/effects"
+	effectType  = "Effect"
+)
 
-// actsHere says that a name stands for what the function at hand did outside.
-func (c *checker) actsHere(name string) bool {
-	return name == core.ActsName && c.scope[name] == nil && c.fnc != nil && !c.fnc.Proof && !c.before
+// maySpeakOf notes that a module may speak of effects, which needs the module that
+// describes them.
+func (p *parser) maySpeakOf(t token) {
+	if t.text == core.EffectsName && !p.src.is(effectsPath) {
+		p.src.uses[homeUse+effectsPath] = token{text: effectsPath, pos: t.pos}
+	}
 }
 
-// actsType gives the type of acts.
-func (c *checker) actsType(pos core.Pos) *core.Type {
-	if c.prog.Act == nil {
-		m := c.mods[outsidePath]
-		if m == nil {
-			core.Fail(pos, "unknown-name", "acts is a list of what std::outside describes, so this needs a line use std::outside")
-		}
+// effectsHere says that a name stands for what the function at hand did outside.
+func (c *checker) effectsHere(name string) bool {
+	return name == core.EffectsName && c.scope[name] == nil && c.fnc != nil && !c.fnc.Proof && !c.before
+}
+
+// aheadOfHome tells that a value called effects stands ahead of what e names in the module.
+func (c *checker) aheadOfHome(e *core.Expr) {
+	if r := e.Args[0]; r.Kind == core.Var && r.Pos.Made == 0 && c.scope[core.EffectsName] != nil && c.scope[core.EffectsName].id == r.Name && c.homeWith(core.EffectsName, e.Name) != nil {
+		core.Fail(e.Pos, "effects", "a value called effects stands ahead of effects.%s; give the value another name, such as did", e.Name)
+	}
+}
+
+// effectsType gives the type of effects.
+func (c *checker) effectsType(pos core.Pos) *core.Type {
+	if c.prog.Effects == nil {
+		m := c.mods[effectsPath]
 		c.in(context{mod: m}, func() {
-			c.prog.Act = c.resolve(pos, &core.Type{Kind: core.List, Elem: named("Act")}, false)
+			c.prog.Effects = c.resolve(pos, &core.Type{Kind: core.List, Elem: named(effectType)}, false)
 		})
 	}
-	return c.prog.Act
+	return c.prog.Effects
 }
 
 // acting finds out which functions do something outside of the program: those
@@ -89,20 +108,20 @@ func (c *checker) acting() {
 		spread()
 	}
 	for _, f := range c.prog.Fns {
-		if drops[f] && (says(f) || readsActs(f.Body)) {
-			core.Fail(f.Pos, "acts", "%s has a value that may do something outside of the program when it is given up, so nothing can be said of acts here", f.Name)
+		if drops[f] && (says(f) || readsEffects(f.Body)) {
+			core.Fail(f.Pos, "effects", "%s has a value that may do something outside of the program when it is given up, so nothing can be said of effects here", f.Name)
 		}
 		// A parameter that only proofs see is no local.
 		if f.Acts != core.Quiet && !f.Proof {
-			_, taken := f.Locals[core.ActsName]
-			if taken || slices.ContainsFunc(f.Params, func(p core.Param) bool { return p.Name == core.ActsName }) {
-				core.Fail(f.Pos, "acts", "in %s, acts is what it does outside of the program, so nothing else can have this name", f.Name)
+			_, taken := f.Locals[core.EffectsName]
+			if taken || slices.ContainsFunc(f.Params, func(p core.Param) bool { return p.Name == core.EffectsName }) {
+				core.Fail(f.Pos, "effects", "in %s, effects is what it does outside of the program, so nothing else can have this name", f.Name)
 			}
 		}
 	}
 	for _, t := range c.prog.Types {
 		if f := c.prog.Fn(t.Drop); t.Drop != "" && f != nil && f.Acts == core.DoesAct && !f.Instance {
-			core.Fail(f.Pos, "acts", "%s runs wherever a value is given up, and no promise tells of that, so it cannot add to acts", f.Name)
+			core.Fail(f.Pos, "effects", "%s runs wherever a value is given up, and no promise tells of that, so it cannot add to effects", f.Name)
 		}
 	}
 }
@@ -155,22 +174,22 @@ func mayGiveUp(f *core.Fn, types map[string]bool) bool {
 }
 
 func says(f *core.Fn) bool {
-	return slices.ContainsFunc(f.Ensures, func(e *core.Expr) bool { return e.Reads(core.ActsName) })
+	return slices.ContainsFunc(f.Ensures, func(e *core.Expr) bool { return e.Reads(core.EffectsName) })
 }
 
-// readsActs says that a proof within some code speaks of acts.
-func readsActs(b []*core.Stmt) bool {
-	reads := func(e *core.Expr) bool { return e.Reads(core.ActsName) }
+// readsEffects says that a proof within some code speaks of effects.
+func readsEffects(b []*core.Stmt) bool {
+	reads := func(e *core.Expr) bool { return e.Reads(core.EffectsName) }
 	return slices.ContainsFunc(b, func(s *core.Stmt) bool {
-		return reads(s.Expr) || slices.ContainsFunc(s.Invariants, reads) || readsActs(s.Then) || readsActs(s.Else) ||
-			slices.ContainsFunc(s.Arms, func(a *core.Arm) bool { return readsActs(a.Body) })
+		return reads(s.Expr) || slices.ContainsFunc(s.Invariants, reads) || readsEffects(s.Then) || readsEffects(s.Else) ||
+			slices.ContainsFunc(s.Arms, func(a *core.Arm) bool { return readsEffects(a.Body) })
 	})
 }
 
-// adds says that some statement adds to acts.
+// adds says that some statement adds to effects.
 func adds(b []*core.Stmt) bool {
 	return slices.ContainsFunc(b, func(s *core.Stmt) bool {
-		return s.Kind == core.Assign && s.Ghost && s.Place.Kind == core.Var && s.Place.Name == core.ActsName ||
+		return s.Kind == core.Assign && s.Ghost && s.Place.Kind == core.Var && s.Place.Name == core.EffectsName ||
 			adds(s.Then) || adds(s.Else) || slices.ContainsFunc(s.Arms, func(a *core.Arm) bool { return adds(a.Body) })
 	})
 }

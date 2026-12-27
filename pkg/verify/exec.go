@@ -347,10 +347,10 @@ func (g *gen) call(st *state, e *core.Expr) *kernel.Term {
 	f := g.prog.Fn(e.Name)
 	in, final := g.calls(st, e)
 	if g.canTell(f) {
-		final[core.ActsName] = kernel.Empty(sortOf(g.prog.Act))
+		final[core.EffectsName] = kernel.Empty(sortOf(g.prog.Effects))
 		if f.Acts != core.Quiet {
-			final[core.ActsName] = g.unknownActs()
-			g.did(st, final[core.ActsName])
+			final[core.EffectsName] = g.unknownEffects()
+			g.did(st, final[core.EffectsName])
 		}
 	}
 	var result *kernel.Term

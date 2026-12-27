@@ -1,3 +1,4 @@
+use std::builtin::effects::disk
 use std::crypto::sha256
 use std::encoding::hex
 use std::errors
@@ -9,8 +10,6 @@ use std::net::http
 use std::net::http::stream
 use std::net::url
 use std::os
-use std::outside
-use std::outside::disk
 use std::path
 use std::time
 
@@ -33,57 +32,57 @@ pub impl Directory:
                 proof:
                     place = fs.join(self.from.path, way)
                     placeIsInside(self.from.path, way)
-                    if len(acts) > 0:
-                        assert len(acts) == 1 and acts[0] is Filed
-                        step = acts[0].step
+                    if len(effects) > 0:
+                        assert len(effects) == 1 and effects[0] is Filed
+                        step = effects[0].step
                         assert step is disk.Looked and step.asked == place
                             or step is disk.Refused and step.what == place
-                        placeIsBelow(self.from.path, step, place, acts)
-                        assert areBelow(self.from.path, acts, acts)
+                        placeIsBelow(self.from.path, step, place, effects)
+                        assert areBelow(self.from.path, effects, effects)
                 match looked:
                     case Err(why):
-                        return self.tell(failure(why), acts, mut talk)
+                        return self.tell(failure(why), effects, mut talk)
                     case Ok(info):
                         if info.kind is Directory:
-                            return self.tell(onward(r), acts, mut talk)
+                            return self.tell(onward(r), effects, mut talk)
                         if info.kind is not File:
-                            return self.tell(plain(404), acts, mut talk)
+                            return self.tell(plain(404), effects, mut talk)
                         proof:
-                            seen = acts
+                            seen = effects
                         sent = self.send(r, way, seen, mut talk)
                         proof:
-                            joinsBelow(self.from.path, seen, acts[len(seen):])
+                            joinsBelow(self.from.path, seen, effects[len(seen):])
                         return sent
 
     # Gives a whole answer after some looks.
     fn tell(
-        self, take r: http.Response, ghost seen: List[outside.Act], mut talk: stream.Talk
+        self, take r: http.Response, ghost seen: List[effects.Effect], mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
         require talk.state is Asked and r.isSafe() and areBelow(self.from.path, seen, seen)
         ensure (result is Ok or result.why.isPossible())
-            and areBelow(self.from.path, seen + acts, seen + acts)
+            and areBelow(self.from.path, seen + effects, seen + effects)
         told = talk.answer(r)
         proof:
-            noneIsBelow(self.from.path, acts, seen + acts)
-            joinsBelow(self.from.path, seen, acts)
+            noneIsBelow(self.from.path, effects, seen + effects)
+            joinsBelow(self.from.path, seen, effects)
         return told
 
     # Sends a file that was looked at, as seen says.
     fn send(
-        self, r: http.Request, way: bytes, ghost seen: List[outside.Act], mut talk: stream.Talk
+        self, r: http.Request, way: bytes, ghost seen: List[effects.Effect], mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
         require talk.state is Asked and isShown(way)
         ensure result is Ok or result.why.isPossible()
-        ensure areBelow(self.from.path, acts, seen + acts)
+        ensure areBelow(self.from.path, effects, seen + effects)
         proof:
             placeIsInside(self.from.path, way)
         match self.from.open(way):
             case Err(why):
                 proof:
-                    did = acts
+                    did = effects
                     if did != []:
                         assert did
-                            == [outside.Filed(disk.Refused(fs.join(self.from.path, way), why))]
+                            == [effects.Filed(disk.Refused(fs.join(self.from.path, way), why))]
                     assert all(
                         a is Filed implies a.step == disk.Refused(fs.join(self.from.path, way), why)
                         for a in did
@@ -92,31 +91,31 @@ pub impl Directory:
                 proof:
                     if did != []:
                         placeIsBelow(
-                            self.from.path, did[0].step, fs.join(self.from.path, way), seen + acts
+                            self.from.path, did[0].step, fs.join(self.from.path, way), seen + effects
                         )
-                    assert areBelow(self.from.path, did, seen + acts)
-                    noneIsBelow(self.from.path, acts[len(did):], seen + acts)
-                    bothBelow(self.from.path, did, acts[len(did):], seen + acts)
+                    assert areBelow(self.from.path, did, seen + effects)
+                    noneIsBelow(self.from.path, effects[len(did):], seen + effects)
+                    bothBelow(self.from.path, did, effects[len(did):], seen + effects)
                 return told
             case Ok(f):
                 proof:
-                    did = acts
+                    did = effects
                 sent = self.sendOpen(r, way, f, mut talk)
                 proof:
-                    openIsBelow(self.from.path, way, f.id, seen, did, acts[len(did):])
+                    openIsBelow(self.from.path, way, f.id, seen, did, effects[len(did):])
                 return sent
 
     fn sendOpen(
         self, r: http.Request, way: bytes, f: os.File, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
         require talk.state is Asked
-        ensure (result is Ok or result.why.isPossible()) and onlyReads(f.id, acts)
+        ensure (result is Ok or result.why.isPossible()) and onlyReads(f.id, effects)
         known = about(f, way)
         proof:
-            before = acts
+            before = effects
         sent = self.sendKnown(r, known, f, mut talk)
         proof:
-            readsJoin(f.id, before, acts[len(before):])
+            readsJoin(f.id, before, effects[len(before):])
         return sent
 
     fn sendKnown(
@@ -127,7 +126,7 @@ pub impl Directory:
         mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
         require talk.state is Asked
-        ensure (result is Ok or result.why.isPossible()) and onlyReads(f.id, acts)
+        ensure (result is Ok or result.why.isPossible()) and onlyReads(f.id, effects)
         match known:
             case Err(why):
                 return talk.answer(failure(why))
@@ -141,10 +140,10 @@ pub impl Directory:
                         if begun is Err or r.method == "HEAD":
                             return begun
                         proof:
-                            before = acts
+                            before = effects
                         sent = copied(f, span, mut talk)
                         proof:
-                            readsJoin(f.id, before, acts[len(before):])
+                            readsJoin(f.id, before, effects[len(before):])
                         return sent
 
 fn wrongMethod() -> http.Response:
@@ -171,7 +170,7 @@ lemma placeIsInside(root: bytes, way: bytes):
         assert whole[:len(root) + 1] == root + "/"
         assert whole[len(root) + 1:] == way
 
-lemma placeIsBelow(root: bytes, s: disk.Step, place: bytes, done: List[outside.Act]):
+lemma placeIsBelow(root: bytes, s: disk.Step, place: bytes, done: List[effects.Effect]):
     require isInside(root, place)
     require s is disk.Looked and s.asked == place or s is disk.Refused and s.what == place
     ensure isBelow(root, s, done)
@@ -212,23 +211,23 @@ fn lastName(place: bytes) -> view bytes:
         from -= 1
     return place[from:]
 
-lemma joinsBelow(root: bytes, a: List[outside.Act], b: List[outside.Act]):
+lemma joinsBelow(root: bytes, a: List[effects.Effect], b: List[effects.Effect]):
     require areBelow(root, a, a) and areBelow(root, b, a + b)
     ensure staysBelow(root, a + b)
     grows(root, a, a, b)
     bothBelow(root, a, b, a + b)
 
 # What was done before stays done.
-lemma grows(root: bytes, acts: List[outside.Act], done: List[outside.Act], more: List[outside.Act]):
-    require areBelow(root, acts, done)
-    ensure areBelow(root, acts, done + more)
+lemma grows(root: bytes, did: List[effects.Effect], done: List[effects.Effect], more: List[effects.Effect]):
+    require areBelow(root, did, done)
+    ensure areBelow(root, did, done + more)
     assert all(
-        acts[k] is Filed implies isBelow(root, acts[k].step, done + more) for k in range(len(acts))
+        did[k] is Filed implies isBelow(root, did[k].step, done + more) for k in range(len(did))
     ):
-        if acts[k] is Filed:
-            stepStays(root, acts[k].step, done, more)
+        if did[k] is Filed:
+            stepStays(root, did[k].step, done, more)
 
-lemma stepStays(root: bytes, s: disk.Step, done: List[outside.Act], more: List[outside.Act]):
+lemma stepStays(root: bytes, s: disk.Step, done: List[effects.Effect], more: List[effects.Effect]):
     require isBelow(root, s, done)
     ensure isBelow(root, s, done + more)
     match s:
@@ -239,7 +238,7 @@ lemma stepStays(root: bytes, s: disk.Step, done: List[outside.Act], more: List[o
         case _:
             pass
 
-lemma openedStays(file: int, done: List[outside.Act], more: List[outside.Act]):
+lemma openedStays(file: int, done: List[effects.Effect], more: List[effects.Effect]):
     require hasOpened(file, done)
     ensure hasOpened(file, done + more)
     assert any(
@@ -250,12 +249,12 @@ lemma openedStays(file: int, done: List[outside.Act], more: List[outside.Act]):
         for k in range(len(done))
     )
 
-lemma noneIsBelow(root: bytes, acts: List[outside.Act], done: List[outside.Act]):
-    require outside.areNoFiles(acts)
-    ensure areBelow(root, acts, done)
+lemma noneIsBelow(root: bytes, did: List[effects.Effect], done: List[effects.Effect]):
+    require did.areNoFiles()
+    ensure areBelow(root, did, done)
     pass
 
-lemma bothBelow(root: bytes, a: List[outside.Act], b: List[outside.Act], done: List[outside.Act]):
+lemma bothBelow(root: bytes, a: List[effects.Effect], b: List[effects.Effect], done: List[effects.Effect]):
     require areBelow(root, a, done) and areBelow(root, b, done)
     ensure areBelow(root, a + b, done)
     pass
@@ -264,12 +263,12 @@ lemma openIsBelow(
     root: bytes,
     way: bytes,
     file: int,
-    seen: List[outside.Act],
-    did: List[outside.Act],
-    more: List[outside.Act]
+    seen: List[effects.Effect],
+    did: List[effects.Effect],
+    more: List[effects.Effect]
 ):
     require isShown(way) and onlyReads(file, more)
-    require did == [outside.Filed(disk.Opened(fs.join(root, way), disk.Reading, file))]
+    require did == [effects.Filed(disk.Opened(fs.join(root, way), disk.Reading, file))]
     ensure areBelow(root, did + more, seen + (did + more))
     done = seen + (did + more)
     placeIsInside(root, way)
@@ -280,16 +279,16 @@ lemma openIsBelow(
     assert areBelow(root, did, done)
     bothBelow(root, did, more, done)
 
-lemma readsAreBelow(root: bytes, file: int, acts: List[outside.Act], done: List[outside.Act]):
-    require onlyReads(file, acts) and hasOpened(file, done)
-    ensure areBelow(root, acts, done)
+lemma readsAreBelow(root: bytes, file: int, did: List[effects.Effect], done: List[effects.Effect]):
+    require onlyReads(file, did) and hasOpened(file, done)
+    ensure areBelow(root, did, done)
     assert all(
-        acts[k] is Filed implies isBelow(root, acts[k].step, done) for k in range(len(acts))
+        did[k] is Filed implies isBelow(root, did[k].step, done) for k in range(len(did))
     ):
-        if acts[k] is Filed:
-            readIsBelow(root, file, acts[k].step, done)
+        if did[k] is Filed:
+            readIsBelow(root, file, did[k].step, done)
 
-lemma readIsBelow(root: bytes, file: int, s: disk.Step, done: List[outside.Act]):
+lemma readIsBelow(root: bytes, file: int, s: disk.Step, done: List[effects.Effect]):
     require isRead(file, s) and hasOpened(file, done)
     ensure isBelow(root, s, done)
     match s:
@@ -312,23 +311,23 @@ fn isRead(file: int, s: disk.Step) -> bool:
             return false
 
 # Whether nothing was done with files but reading this one.
-fn onlyReads(file: int, acts: List[outside.Act]) -> bool:
-    return all(a is Filed implies isRead(file, a.step) for a in acts)
+fn onlyReads(file: int, did: List[effects.Effect]) -> bool:
+    return all(a is Filed implies isRead(file, a.step) for a in did)
 
 # What is known of an open file. What is no file is not there.
 fn about(f: os.File, way: bytes) -> Result[About, errors.Problem]:
-    ensure (result is Ok or result.why.isPossible()) and onlyReads(f.id, acts)
+    ensure (result is Ok or result.why.isPossible()) and onlyReads(f.id, effects)
     info = try f.info()
     if info.kind is not File:
         return Err(errors.NotFound)
     proof:
-        before = acts
+        before = effects
     mut start: bytes = []
     ending = path.extension(way)
     if mime.typeByEnding(ending) is None:
         got = f.readAt(mut start, 512, 0)
         proof:
-            readsJoin(f.id, before, acts[len(before):])
+            readsJoin(f.id, before, effects[len(before):])
         if got is Err:
             return Err(got.why)
     proof:
@@ -377,8 +376,8 @@ lemma digitsAreText(n: int):
     decreases n
     pass
 
-lemma readsJoin(file: int, a: List[outside.Act], b: List[outside.Act]):
-    ensure onlyReads(file, a) and (onlyReads(file, b) or outside.areNoFiles(b))
+lemma readsJoin(file: int, a: List[effects.Effect], b: List[effects.Effect]):
+    ensure onlyReads(file, a) and (onlyReads(file, b) or b.areNoFiles())
         implies onlyReads(file, a + b)
     pass
 
@@ -472,11 +471,11 @@ lemma isFreeWith(name: string, value: bytes):
 # A file that has become shorter fails with Truncated, and the client learns that it has not got
 # all of it.
 fn copied(f: os.File, span: Span, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
-    ensure (result is Ok or result.why.isPossible()) and onlyReads(f.id, acts)
+    ensure (result is Ok or result.why.isPossible()) and onlyReads(f.id, effects)
     mut buffer: bytes = []
     mut at = span.from
     while at < span.to:
-        invariant 0 <= at <= span.to and onlyReads(f.id, acts)
+        invariant 0 <= at <= span.to and onlyReads(f.id, effects)
         decreases span.to - at
         most = piece if span.to - at > piece else span.to - at
         buffer.clear()

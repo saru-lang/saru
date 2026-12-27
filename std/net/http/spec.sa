@@ -11,7 +11,6 @@ use std::net::http::cookie
 use std::net::ip
 use std::net::header
 use std::net::url
-use std::outside
 use std::time
 
 # HTTP/1.1 for programs that answer requests, after RFC 9112.
@@ -544,14 +543,14 @@ pub type Limits(idle: time.Duration, read: time.Duration, write: time.Duration)
 # sends refusalTo that, and ends the connection. Between the answers it sends
 # continueReply where isWaiting tells of a client that waits for it.
 fn serve[H: Handler](l: net.Listener, h: H):
-    ensure outside.areLeft(acts)
+    ensure effects.areLeft()
 
 fn serveWith[H: Handler](l: net.Listener, h: H, limits: Limits):
-    ensure outside.areLeft(acts)
+    ensure effects.areLeft()
 
 # The same for a new listener at an address, as net.listen takes it.
 fn serveAt[H: Handler](address: bytes, h: H) -> Result[Void, errors.Problem]:
-    ensure (result is Ok or result.why.isPossible()) and outside.areLeft(acts)
+    ensure (result is Ok or result.why.isPossible()) and effects.areLeft()
 
 # What a server says of itself over TLS.
 pub type ServerTls(config: tls.Config):
@@ -572,16 +571,16 @@ fn newServerTls(by: tls.Config) -> ServerTls:
 # coroutine: the handler gets requestFromHeaders of what came, and what it answers is sent as
 # its toHeaders and the body, which is left out for a HEAD.
 fn serveSecure[H: Handler](l: net.Listener, by: Latest[ServerTls], h: H, limits: Limits):
-    ensure outside.areLeft(acts)
+    ensure effects.areLeft()
 
 # Agrees on keys with a client that has just come, by what a server says of itself now.
 fn acceptTls(c: net.Connection, by: Latest[ServerTls]) -> Result[net.SecureConnection, errors.Problem]:
-    ensure result.value.to == outside.secret(c.to.address, "", result.value.state.protocol) if result is Ok else result.why.isPossible()
-    ensure acts == outside.greeted(c.to.address, "", result is Err)
+    ensure result.value.to == effects.secret(c.to.address, "", result.value.state.protocol) if result is Ok else result.why.isPossible()
+    ensure effects == effects.greeted(c.to.address, "", result is Err)
 
 fn serveSecureAt[H: Handler](address: bytes, by: tls.Config, h: H) -> Result[Void, errors.Problem]:
     require by.isValid()
-    ensure (result is Ok or result.why.isPossible()) and outside.areLeft(acts)
+    ensure (result is Ok or result.why.isPossible()) and effects.areLeft()
 
 # Requests and answers in HTTP/2, after RFC 9113.
 
@@ -879,13 +878,13 @@ fn addressOf(site: Site) -> bytes:
     return site.host.bytes + ":" + site.port.decimal()
 
 # Whether a connection goes to a site, and with TLS where its scheme asks for that.
-pub fn isTo(line: outside.Line, site: Site) -> bool:
-    return line == (outside.secret(addressOf(site), site.host, line.protocol) if site.scheme == "https" else outside.plain(addressOf(site)))
+pub fn isTo(line: effects.Line, site: Site) -> bool:
+    return line == (effects.secret(addressOf(site), site.host, line.protocol) if site.scheme == "https" else effects.plain(addressOf(site)))
 
-fn isAt(site: Site, a: outside.Act) -> bool:
+fn isAt(site: Site, a: effects.Effect) -> bool:
     match a:
         case Connected(place):
-            return place == outside.plain(addressOf(site))
+            return place == effects.plain(addressOf(site))
         case Greeted(address, host):
             return address == addressOf(site) and host == site.host
         case Sent(to, _):
@@ -895,80 +894,80 @@ fn isAt(site: Site, a: outside.Act) -> bool:
         case Ended(line):
             return isTo(line, site)
         case Failed(at):
-            return isTo(at, site) or at == outside.plain(addressOf(site))
+            return isTo(at, site) or at == effects.plain(addressOf(site))
         case Quit(left):
             return isTo(left, site)
         case _:
             return false
 
 # Whether all of this was done with a site and with no other.
-pub fn areAt(site: Site, acts: List[outside.Act]) -> bool:
-    return all(isAt(site, a) for a in acts)
+pub fn areAt(site: Site, did: List[effects.Effect]) -> bool:
+    return all(isAt(site, a) for a in did)
 
 # What shows that a connection which had waited was of no use any more: one was lost, or
 # it said something before anybody asked. Over HTTP/2 a server can also say later that
 # it has not looked at a call.
-pub fn isUseless(acts: List[outside.Act]) -> bool:
-    return outside.hasLost(acts) or len(acts) > 0 and acts[0] is outside.Came
-        or isHeardOverH2(acts)
+pub fn isUseless(did: List[effects.Effect]) -> bool:
+    return did.hasLost() or len(did) > 0 and did[0] is effects.Came
+        or isHeardOverH2(did)
 
 # Whether something came over HTTP/2.
-pub fn isHeardOverH2(acts: List[outside.Act]) -> bool:
-    return any(a is outside.Came and a.by.protocol == "h2" for a in acts)
+pub fn isHeardOverH2(did: List[effects.Effect]) -> bool:
+    return any(a is effects.Came and a.by.protocol == "h2" for a in did)
 
 # Whether another connection was opened after something was sent to which no answer came, so
 # that a server may get twice what it was asked for once.
-pub fn isRepeated(acts: List[outside.Act]) -> bool:
-    decreases len(acts)
-    if len(acts) == 0:
+pub fn isRepeated(did: List[effects.Effect]) -> bool:
+    decreases len(did)
+    if len(did) == 0:
         return false
-    before = acts[:len(acts) - 1]
-    return isRepeated(before) or acts[len(acts) - 1] is outside.Connected and outside.hasSent(before) and not outside.hasHeard(before)
+    before = did[:len(did) - 1]
+    return isRepeated(before) or did[len(did) - 1] is effects.Connected and before.hasSent() and not before.hasHeard()
 
 # Whether a connection was opened though nothing had shown that one which waited was of no use.
-pub fn isHasty(acts: List[outside.Act]) -> bool:
-    decreases len(acts)
-    if len(acts) == 0:
+pub fn isHasty(did: List[effects.Effect]) -> bool:
+    decreases len(did)
+    if len(did) == 0:
         return false
-    before = acts[:len(acts) - 1]
-    return isHasty(before) or acts[len(acts) - 1] is outside.Connected and not isUseless(before)
+    before = did[:len(did) - 1]
+    return isHasty(before) or did[len(did) - 1] is effects.Connected and not isUseless(before)
 
 # How many calls went out, without HTTP/2, since a connection was opened last.
-fn asksSince(acts: List[outside.Act]) -> int:
-    decreases len(acts)
-    if len(acts) == 0:
+fn asksSince(did: List[effects.Effect]) -> int:
+    decreases len(did)
+    if len(did) == 0:
         return 0
-    last = acts[len(acts) - 1]
-    if last is outside.Connected:
+    last = did[len(did) - 1]
+    if last is effects.Connected:
         return 0
-    return asksSince(acts[:len(acts) - 1]) + (1 if last is outside.Sent and last.to.protocol != "h2" else 0)
+    return asksSince(did[:len(did) - 1]) + (1 if last is effects.Sent and last.to.protocol != "h2" else 0)
 
 # Whether a second call went out over the same connection.
-pub fn isAskedTwice(acts: List[outside.Act]) -> bool:
-    decreases len(acts)
-    return len(acts) > 0 and (isAskedTwice(acts[:len(acts) - 1]) or asksSince(acts) > 1)
+pub fn isAskedTwice(did: List[effects.Effect]) -> bool:
+    decreases len(did)
+    return len(did) > 0 and (isAskedTwice(did[:len(did) - 1]) or asksSince(did) > 1)
 
 # All that was sent without HTTP/2.
-pub fn asks(acts: List[outside.Act]) -> List[bytes]:
-    return [a.data for a in acts if a is outside.Sent and a.to.protocol != "h2"]
+pub fn asks(did: List[effects.Effect]) -> List[bytes]:
+    return [a.data for a in did if a is effects.Sent and a.to.protocol != "h2"]
 
-pub law asksJoin(a: List[outside.Act], b: List[outside.Act]):
+pub law asksJoin(a: List[effects.Effect], b: List[effects.Effect]):
     ensure asks(a + b) == asks(a) + asks(b)
 
 # What came after the last that was sent without HTTP/2.
-pub fn answerIn(acts: List[outside.Act]) -> bytes:
-    decreases len(acts)
-    if len(acts) == 0:
+pub fn answerIn(done: List[effects.Effect]) -> bytes:
+    decreases len(done)
+    if len(done) == 0:
         return ""
-    last = acts[len(acts) - 1]
-    if last is outside.Sent and last.to.protocol != "h2":
+    last = done[len(done) - 1]
+    if last is effects.Sent and last.to.protocol != "h2":
         return ""
-    return answerIn(acts[:len(acts) - 1]) + (last.reply if last is outside.Came else "")
+    return answerIn(done[:len(done) - 1]) + (last.reply if last is effects.Came else "")
 
 # What a client did to get one reply, when a connection waited to each of the sites in open.
 # jar has the cookies at first, of which it sent those that were valid at now. At kept it has
 # put those of the reply into the jar.
-pub type Trip(request: ClientRequest, jar: cookie.Jar, now: time.Time, kept: time.Time, open: List[Site], acts: List[outside.Act], reply: Result[Reply, errors.Problem])
+pub type Trip(request: ClientRequest, jar: cookie.Jar, now: time.Time, kept: time.Time, open: List[Site], effects: List[effects.Effect], reply: Result[Reply, errors.Problem])
 
 fn cookiesOf(t: Trip) -> bytes:
     return t.jar.header(t.request.to, t.now)
@@ -991,15 +990,15 @@ fn isAsked(d: bytes, c: Call) -> bool:
 # something goes out once. Any other goes out at most twice, and then over two connections.
 # There is no reply without a call.
 pub fn isExact(t: Trip) -> bool:
-    return all(isAsked(d, t.request.toCall(cookiesOf(t))) for d in asks(t.acts))
-        and len(asks(t.acts)) <= (2 if isSafeMethod(t.request.method) else 1) and not isAskedTwice(t.acts)
-        and (t.reply is Err or isHeardOverH2(t.acts) or asks(t.acts) != [])
+    return all(isAsked(d, t.request.toCall(cookiesOf(t))) for d in asks(t.effects))
+        and len(asks(t.effects)) <= (2 if isSafeMethod(t.request.method) else 1) and not isAskedTwice(t.effects)
+        and (t.reply is Err or isHeardOverH2(t.effects) or asks(t.effects) != [])
 
 # Whether r is the head of what came. In HTTP/2 the frames would say.
 pub fn isHead(t: Trip, r: Reply) -> bool:
-    if isHeardOverH2(t.acts):
+    if isHeardOverH2(t.effects):
         return true
-    match decodeReplyStart(t.request.method, answerIn(t.acts)):
+    match decodeReplyStart(t.request.method, answerIn(t.effects)):
         case Begun(status, headers, _, _, _):
             return status == r.status and headers == r.headers
         case _:
@@ -1016,25 +1015,25 @@ pub fn isUnfit(proxy: Proxy, t: Trip, why: errors.Problem) -> bool:
 pub fn isExcused(proxy: Proxy, t: Trip, why: errors.Problem) -> bool:
     if isUnfit(proxy, t, why):
         return true
-    if proxy is Direct and not isHeardOverH2(t.acts):
-        if asks(t.acts) == []:
-            return outside.hasLost(t.acts)
-        if decodeReplyStart(t.request.method, answerIn(t.acts)) is Begun:
+    if proxy is Direct and not isHeardOverH2(t.effects):
+        if asks(t.effects) == []:
+            return t.effects.hasLost()
+        if decodeReplyStart(t.request.method, answerIn(t.effects)) is Begun:
             return false
-    return outside.hasLost(t.acts) or outside.hasHeard(t.acts)
+    return t.effects.hasLost() or t.effects.hasHeard()
 
 # A connection that waits is used, and otherwise the first thing is to open one. HTTP/2 can
 # need a second one. A call that changes something goes out once, without a proxy it goes to
 # the server and to nobody else, the reply is what came, and a failure has a cause.
 pub fn isFair(proxy: Proxy, t: Trip) -> bool:
-    return outside.connects(t.acts) <= (2 if isHeardOverH2(t.acts) else 1)
-        and (not isHasty(t.acts) if siteOf(t.request.to) in t.open else t.acts == [] or t.acts[0] is outside.Connected)
-        and (isSafeMethod(t.request.method) or not isRepeated(t.acts))
-        and (proxy is not Direct or isExact(t) and areAt(siteOf(t.request.to), t.acts))
-        and (outside.hasHeard(t.acts) and isHead(t, t.reply.value) if t.reply is Ok else isExcused(proxy, t, t.reply.why))
+    return t.effects.connects() <= (2 if isHeardOverH2(t.effects) else 1)
+        and (not isHasty(t.effects) if siteOf(t.request.to) in t.open else t.effects == [] or t.effects[0] is effects.Connected)
+        and (isSafeMethod(t.request.method) or not isRepeated(t.effects))
+        and (proxy is not Direct or isExact(t) and areAt(siteOf(t.request.to), t.effects))
+        and (t.effects.hasHeard() and isHead(t, t.reply.value) if t.reply is Ok else isExcused(proxy, t, t.reply.why))
 
-pub fn isEnded(acts: List[outside.Act]) -> bool:
-    return len(acts) > 0 and acts[len(acts) - 1] is outside.Ended
+pub fn isEnded(did: List[effects.Effect]) -> bool:
+    return len(did) > 0 and did[len(did) - 1] is effects.Ended
 
 # Whether a body that began as at is whole after it came, when ended says that no more comes.
 pub fn isComplete(at: bodies.Stage, came: bytes, ended: bool) -> bool:
@@ -1043,11 +1042,11 @@ pub fn isComplete(at: bodies.Stage, came: bytes, ended: bool) -> bool:
 # Whether the connection can take another call: the reply says so, and it came whole and
 # nothing else. more is what came after the trip. HTTP/2 is left out.
 pub fn isKept(t: Trip, more: bytes) -> bool:
-    if isHeardOverH2(t.acts):
+    if isHeardOverH2(t.effects):
         return false
-    match decodeReplyStart(t.request.method, answerIn(t.acts)):
+    match decodeReplyStart(t.request.method, answerIn(t.effects)):
         case Begun(_, _, next, body, keep):
-            came = answerIn(t.acts)[next:] + more
+            came = answerIn(t.effects)[next:] + more
             return keep and bodies.after(body, came) is bodies.Over and bodies.used(body, came) == len(came)
         case _:
             return false
@@ -1061,15 +1060,15 @@ pub fn isFollowedBy(a: Trip, b: Trip) -> bool:
 
 # What a client did for a request: it gave up the reply that it had before, went where the
 # replies sent it, and read the body of the last one.
-pub type Tour(before: List[outside.Act], trips: List[Trip], rest: List[outside.Act])
+pub type Tour(before: List[effects.Effect], trips: List[Trip], rest: List[effects.Effect])
 
-fn doneIn(trips: List[Trip]) -> List[outside.Act]:
+fn doneIn(trips: List[Trip]) -> List[effects.Effect]:
     decreases len(trips)
     if len(trips) == 0:
         return []
-    return doneIn(trips[:len(trips) - 1]) + trips[len(trips) - 1].acts
+    return doneIn(trips[:len(trips) - 1]) + trips[len(trips) - 1].effects
 
-pub fn actsOf(t: Tour) -> List[outside.Act]:
+pub fn effectsOf(t: Tour) -> List[effects.Effect]:
     return t.before + doneIn(t.trips) + t.rest
 
 # Whether each of the trips is fair and leads to the next, of which there are at most hops.
@@ -1094,8 +1093,8 @@ pub fn isJarAfter(jar: cookie.Jar, trips: List[Trip]) -> bool:
 pub fn isTour(t: Tour, e: ClientRequest, jar: cookie.Jar, open: List[Site], proxy: Proxy, hops: int) -> bool:
     return isRoute(proxy, t.trips, hops) and isSettled(t.trips, hops) and t.trips[0].request == e and t.trips[0].jar == jar
         and (open == [] or t.before == [] and t.trips[0].open == open)
-        and outside.connects(t.before) == 0 and asks(t.before) == []
-        and outside.connects(t.rest) == 0 and asks(t.rest) == []
+        and t.before.connects() == 0 and asks(t.before) == []
+        and t.rest.connects() == 0 and asks(t.rest) == []
         and (proxy is not Direct or areAt(siteOf(t.trips[len(t.trips) - 1].request.to), t.rest))
 
 fn isCoded(e: ClientRequest) -> bool:
@@ -1107,15 +1106,15 @@ pub fn askedFor(e: ClientRequest) -> ClientRequest:
 
 # Whether gave is what came: the body whole and without the compression that send has asked
 # for, or a failure if there is no such body. What came over HTTP/2 is not looked at.
-pub fn isAnswer(t: Trip, rest: List[outside.Act], coded: bool, most: int, gave: Result[Reply, errors.Problem]) -> bool:
+pub fn isAnswer(t: Trip, rest: List[effects.Effect], coded: bool, most: int, gave: Result[Reply, errors.Problem]) -> bool:
     require 0 <= most < 0x1000000000000
     if t.reply is Err:
         return gave == t.reply
-    if isHeardOverH2(t.acts):
+    if isHeardOverH2(t.effects):
         return true
-    match decodeReplyStart(t.request.method, answerIn(t.acts)):
+    match decodeReplyStart(t.request.method, answerIn(t.effects)):
         case Begun(status, headers, next, body, _):
-            came = answerIn(t.acts)[next:] + answerIn(rest)
+            came = answerIn(t.effects)[next:] + answerIn(rest)
             whole = Reply(status, headers, bodies.given(body, came))
             if not isComplete(body, came, isEnded(rest)) or len(whole.body) > most:
                 return gave is Err
@@ -1128,11 +1127,11 @@ pub fn isWhole(t: Tour) -> bool:
     if len(t.trips) == 0:
         return true
     last = t.trips[len(t.trips) - 1]
-    if last.reply is Err or isHeardOverH2(last.acts):
+    if last.reply is Err or isHeardOverH2(last.effects):
         return false
-    match decodeReplyStart(last.request.method, answerIn(last.acts)):
+    match decodeReplyStart(last.request.method, answerIn(last.effects)):
         case Begun(_, _, next, body, _):
-            return isComplete(body, answerIn(last.acts)[next:] + answerIn(t.rest), isEnded(t.rest))
+            return isComplete(body, answerIn(last.effects)[next:] + answerIn(t.rest), isEnded(t.rest))
         case _:
             return false
 
@@ -1142,11 +1141,11 @@ fn isAllOf(t: Tour, given: bytes) -> bool:
     if len(t.trips) == 0:
         return given == ""
     last = t.trips[len(t.trips) - 1]
-    if last.reply is Err or isHeardOverH2(last.acts):
+    if last.reply is Err or isHeardOverH2(last.effects):
         return true
-    match decodeReplyStart(last.request.method, answerIn(last.acts)):
+    match decodeReplyStart(last.request.method, answerIn(last.effects)):
         case Begun(_, _, next, body, _):
-            return isWhole(t) and given == bodies.given(body, answerIn(last.acts)[next:] + answerIn(t.rest))
+            return isWhole(t) and given == bodies.given(body, answerIn(last.effects)[next:] + answerIn(t.rest))
         case _:
             return false
 
@@ -1156,11 +1155,11 @@ pub fn isStartOf(t: Tour, given: bytes) -> bool:
     if len(t.trips) == 0:
         return given == ""
     last = t.trips[len(t.trips) - 1]
-    if last.reply is Err or isHeardOverH2(last.acts):
+    if last.reply is Err or isHeardOverH2(last.effects):
         return true
-    match decodeReplyStart(last.request.method, answerIn(last.acts)):
+    match decodeReplyStart(last.request.method, answerIn(last.effects)):
         case Begun(_, _, next, body, _):
-            return bodies.given(body, answerIn(last.acts)[next:] + answerIn(t.rest))[:len(given)] == given
+            return bodies.given(body, answerIn(last.effects)[next:] + answerIn(t.rest))[:len(given)] == given
         case _:
             return false
 
@@ -1179,11 +1178,11 @@ pub fn isStartOf(t: Tour, given: bytes) -> bool:
 type Client(jar: cookie.Jar, hops: int, limit: time.Duration, most: int, proxy: Proxy, terms: net.ClientTls, ghost open: List[Site], ghost tour: Tour, ghost given: bytes) implements io.Reader:
     invariant 0 <= self.hops and 0 <= self.most < 0x1000000000000 and self.terms.isValid()
 
-    pub fn hasGiven(self, was: Client, did: List[outside.Act], got: bytes) -> bool:
+    pub fn hasGiven(self, was: Client, did: List[effects.Effect], got: bytes) -> bool:
         return self.tour == was.tour.with(rest = was.tour.rest + did) and self.given == was.given + got
-            and outside.connects(did) == 0 and asks(did) == []
+            and did.connects() == 0 and asks(did) == []
 
-    pub fn isOver(self, did: List[outside.Act]) -> bool:
+    pub fn isOver(self, did: List[effects.Effect]) -> bool:
         return isAllOf(self.tour, self.given)
 
     # The answer to a request with its whole body, which may come compressed on the
@@ -1191,7 +1190,7 @@ type Client(jar: cookie.Jar, hops: int, limit: time.Duration, most: int, proxy: 
     fn send(mut self, e: ClientRequest) -> Result[Reply, errors.Problem]:
         require e.isValid()
         ensure result is Ok or result.why.isPossible()
-        ensure acts == actsOf(self.tour)
+        ensure effects == effectsOf(self.tour)
         ensure self == old(self).with(jar = self.jar, open = self.open, tour = self.tour, given = self.given)
         ensure isTour(self.tour, askedFor(e), old(self).jar, old(self).open, self.proxy, self.hops)
         ensure isJarAfter(self.jar, self.tour.trips)
@@ -1206,16 +1205,16 @@ type Client(jar: cookie.Jar, hops: int, limit: time.Duration, most: int, proxy: 
         require e.isValid()
         ensure result is Ok or result.why.isPossible()
         ensure result is Err or result.value.body == ""
-        ensure acts == actsOf(self.tour) and self.tour.rest == [] and self.given == ""
+        ensure effects == effectsOf(self.tour) and self.tour.rest == [] and self.given == ""
         ensure self == old(self).with(jar = self.jar, open = self.open, tour = self.tour, given = self.given)
         ensure isTour(self.tour, e, old(self).jar, old(self).open, self.proxy, self.hops)
         ensure isJarAfter(self.jar, self.tour.trips)
         ensure result == self.tour.trips[len(self.tour.trips) - 1].reply
 
     fn read(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
-        ensure outside.connects(acts) == 0 and asks(acts) == []
+        ensure effects.connects() == 0 and asks(effects) == []
         ensure self == old(self).with(open = self.open, tour = self.tour, given = self.given)
-        ensure self.tour == old(self).tour.with(rest = old(self).tour.rest + acts) and isStartOf(self.tour, self.given)
+        ensure self.tour == old(self).tour.with(rest = old(self).tour.rest + effects) and isStartOf(self.tour, self.given)
         # It fails only if the body does not come whole.
         ensure result is Ok or not isWhole(self.tour)
 
@@ -1230,47 +1229,47 @@ type Client(jar: cookie.Jar, hops: int, limit: time.Duration, most: int, proxy: 
         require terms.isValid()
         ensure self == old(self).with(terms = terms, open = [])
 
-# Whether these acts ask the server of a request and nobody else, with just the call for it.
+# Whether these effects ask the server of a request and nobody else, with just the call for it.
 # One that changes something goes out at most once, and any other one twice. What went over
 # HTTP/2 is not looked at.
-pub fn isOneCall(e: ClientRequest, acts: List[outside.Act]) -> bool:
-    return outside.connects(acts) <= (2 if isHeardOverH2(acts) else 1)
-        and all(a.place == outside.plain(addressOf(siteOf(e.to))) for a in acts if a is outside.Connected)
-        and all(isTo(a.to, siteOf(e.to)) for a in acts if a is outside.Sent and a.to.protocol != "h2")
-        and all(d == e.toCall("").encode(true) for d in asks(acts))
-        and len(asks(acts)) <= (2 if isSafeMethod(e.method) else 1)
+pub fn isOneCall(e: ClientRequest, did: List[effects.Effect]) -> bool:
+    return did.connects() <= (2 if isHeardOverH2(did) else 1)
+        and all(a.place == effects.plain(addressOf(siteOf(e.to))) for a in did if a is effects.Connected)
+        and all(isTo(a.to, siteOf(e.to)) for a in did if a is effects.Sent and a.to.protocol != "h2")
+        and all(d == e.toCall("").encode(true) for d in asks(did))
+        and len(asks(did)) <= (2 if isSafeMethod(e.method) else 1)
 
-# The reply that came with these acts.
-pub fn replyIn(method: bytes, acts: List[outside.Act]) -> Read:
-    return decodeReply(method, answerIn(acts), isEnded(acts))
+# The reply that came with these did.
+pub fn replyIn(method: bytes, did: List[effects.Effect]) -> Read:
+    return decodeReply(method, answerIn(did), isEnded(did))
 
-# Whether these acts show no reason to fail for who takes a body of at most most bytes: the
+# Whether these did show no reason to fail for who takes a body of at most most bytes: the
 # request was asked, and a whole reply came. One that ends with its connection does not count.
-pub fn isGood(e: ClientRequest, acts: List[outside.Act], most: int) -> bool:
-    r = decodeReply(e.method, answerIn(acts), false)
-    return asks(acts) != [] and h2.areShort(e.toCall("").toHeaders("https")) and r is Whole and len(r.reply.body) <= most
+pub fn isGood(e: ClientRequest, done: List[effects.Effect], most: int) -> bool:
+    r = decodeReply(e.method, answerIn(done), false)
+    return asks(done) != [] and h2.areShort(e.toCall("").toHeaders("https")) and r is Whole and len(r.reply.body) <= most
 
 # Whether a client without cookies that asks the server itself, and goes nowhere else, did
 # this for a request.
 pub fn isOnce(t: Tour, e: ClientRequest, jar: cookie.Jar, open: List[Site]) -> bool:
     return jar.cookies == [] and isTour(t.with(rest = []), e, jar, open, Direct, 0)
-        and outside.connects(t.rest) == 0 and asks(t.rest) == []
+        and t.rest.connects() == 0 and asks(t.rest) == []
 
 pub law asksOnce(t: Tour, e: ClientRequest, jar: cookie.Jar, open: List[Site]):
     require isOnce(t, e, jar, open)
-    ensure isOneCall(e, actsOf(t))
+    ensure isOneCall(e, effectsOf(t))
 
 pub law hearsReply(c: Client, e: ClientRequest, jar: cookie.Jar, open: List[Site]):
     require isOnce(c.tour, e, jar, open) and c.tour.trips[len(c.tour.trips) - 1].reply is Ok
-    require c.isOver([]) and not isHeardOverH2(actsOf(c.tour))
-    ensure replyIn(e.method, actsOf(c.tour)) == Whole(c.tour.trips[len(c.tour.trips) - 1].reply.value.with(body = c.given))
+    require c.isOver([]) and not isHeardOverH2(effectsOf(c.tour))
+    ensure replyIn(e.method, effectsOf(c.tour)) == Whole(c.tour.trips[len(c.tour.trips) - 1].reply.value.with(body = c.given))
 
 # It fails, or has more than most bytes, for a reason.
 pub law failsForReason(c: Client, e: ClientRequest, jar: cookie.Jar, open: List[Site], most: int):
-    require isOnce(c.tour, e, jar, open) and not isHeardOverH2(actsOf(c.tour))
+    require isOnce(c.tour, e, jar, open) and not isHeardOverH2(effectsOf(c.tour))
     require c.tour.rest == [] if c.tour.trips[len(c.tour.trips) - 1].reply is Err
         else not isWhole(c.tour) or isStartOf(c.tour, c.given) and len(c.given) > most
-    ensure not isGood(e, actsOf(c.tour), most)
+    ensure not isGood(e, effectsOf(c.tour), most)
 
 # With 10 hops, 30 seconds, 64 MiB and the proxy of the environment.
 fn newClient() -> Client:
@@ -1284,8 +1283,8 @@ fn newClientWith(hops: int, limit: time.Duration, most: int, proxy: Proxy, jar: 
 # What an address gives. Fails with Invalid if it is none of the web.
 fn get(address: bytes) -> Result[Reply, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
-    ensure newClientRequest("GET", address, "", "") is Some or result is Err and acts == []
-    ensure result is Err or outside.hasHeard(acts)
+    ensure newClientRequest("GET", address, "", "") is Some or result is Err and effects == []
+    ensure result is Err or effects.hasHeard()
 
 # The request to send a body to an address, and to get what it gives.
 fn newClientRequest(method: string, address: bytes, kind: string, body: bytes) -> Option[ClientRequest]:

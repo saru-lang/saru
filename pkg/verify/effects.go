@@ -12,49 +12,49 @@ import (
 // only grows. A call adds a list of which its promises are known, and whatever
 // may do more than is known adds a list of which nothing is.
 
-// canTell says that what a function promises may speak of its acts. One that has
+// canTell says that what a function promises may speak of its effects. One that has
 // a parameter with this name does nothing outside, and speaks of that.
 func (g *gen) canTell(f *core.Fn) bool {
-	return g.prog.Act != nil && !f.Proof && !slices.ContainsFunc(f.Params, func(p core.Param) bool { return p.Name == core.ActsName })
+	return g.prog.Effects != nil && !f.Proof && !slices.ContainsFunc(f.Params, func(p core.Param) bool { return p.Name == core.EffectsName })
 }
 
-// unknownActs gives a list of acts of which nothing is known.
-func (g *gen) unknownActs() *kernel.Term { return g.fresh(core.ActsName, sortOf(g.prog.Act)) }
+// unknownEffects gives a list of effects of which nothing is known.
+func (g *gen) unknownEffects() *kernel.Term { return g.fresh(core.EffectsName, sortOf(g.prog.Effects)) }
 
-// did adds acts to those of the function at hand. The first ones are the list, so
+// did adds effects to those of the function at hand. The first ones are the list, so
 // that a promise about them reads as the callee has made it.
-func (g *gen) did(st *state, acts *kernel.Term) {
-	if so := st.env[core.ActsName]; so.Op != kernel.OpEmpty {
-		acts = kernel.Concat(so, acts)
+func (g *gen) did(st *state, effects *kernel.Term) {
+	if so := st.env[core.EffectsName]; so.Op != kernel.OpEmpty {
+		effects = kernel.Concat(so, effects)
 	}
-	st.env[core.ActsName] = acts
+	st.env[core.EffectsName] = effects
 }
 
-// didSome adds acts of which nothing is known. No proof can speak of them where
-// no code at hand has the type of an act.
+// didSome adds effects of which nothing is known. No proof can speak of them where
+// no code at hand has the type of an effect.
 func (g *gen) didSome(st *state) {
 	if g.canTell(g.fn) {
-		g.did(st, g.unknownActs())
+		g.did(st, g.unknownEffects())
 	}
 }
 
 // maybeDid takes over what was done in a part of an expression that runs only
 // under a condition.
 func (g *gen) maybeDid(st *state, when *kernel.Term, side *state) {
-	if was, is := st.env[core.ActsName], side.env[core.ActsName]; was != is {
-		st.env[core.ActsName] = choose(when, is, was)
+	if was, is := st.env[core.EffectsName], side.env[core.EffectsName]; was != is {
+		st.env[core.EffectsName] = choose(when, is, was)
 	}
 }
 
 // began gives the act that starts a coroutine. What the coroutine does is no
 // act of the function that started it, as nobody knows how far it is.
 func (g *gen) began() *kernel.Term {
-	s := sortOf(g.prog.Act.Elem)
-	i := slices.IndexFunc(g.prog.Type(g.prog.Act.Elem.Name).Logic, func(v core.Variant) bool { return strings.HasSuffix(v.Name, "Began") })
+	s := sortOf(g.prog.Effects.Elem)
+	i := slices.IndexFunc(g.prog.Type(g.prog.Effects.Elem.Name).Logic, func(v core.Variant) bool { return strings.HasSuffix(v.Name, "Began") })
 	if i < 0 {
-		panic("std.outside has no act for a coroutine that begins")
+		panic("std::builtin::effects has none for a coroutine that begins")
 	}
-	return kernel.Push(kernel.Empty(sortOf(g.prog.Act)), kernel.Con(s, i))
+	return kernel.Push(kernel.Empty(sortOf(g.prog.Effects)), kernel.Con(s, i))
 }
 
 // act says that some statement may do something outside of the program.

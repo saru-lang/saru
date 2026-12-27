@@ -1,7 +1,6 @@
+use std::builtin::effects::disk
 use std::errors
 use std::io::fs
-use std::outside
-use std::outside::disk
 use std::syscall
 
 # The rest is input and output. Proved of it are the bounds of all it touches.
@@ -12,15 +11,15 @@ pub impl read(path: bytes) -> Result[bytes, errors.Problem]:
     opened = opening(path, 0)
     if opened is Err:
         proof:
-            outside.filedOne(disk.Refused(path, opened.why))
-            acts += [outside.Filed(disk.Refused(path, opened.why))]
+            effects.filedOne(disk.Refused(path, opened.why))
+            effects += [effects.Filed(disk.Refused(path, opened.why))]
         return Err(opened.why)
     return readFrom(path, opened.value)
 
 # Reads all of a file that was just opened at a path, and closes it.
 fn readFrom(path: bytes, id: int) -> Result[bytes, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
-    ensure outside.areFiled(acts) and disk.isReading(path, result, outside.steps(acts))
+    ensure effects.areFiled() and disk.isReading(path, result, effects.steps())
     file = File(id)
     mut data: bytes = []
     length = syscall.length(file.id)
@@ -32,25 +31,25 @@ fn readFrom(path: bytes, id: int) -> Result[bytes, errors.Problem]:
         first: disk.Step = disk.Opened(path, disk.Reading, file.id)
         second: disk.Step = disk.Got(file.id, data, true) if done is Ok else disk.Refused("", done.why)
         both(first, second)
-        acts += [outside.Filed(first), outside.Filed(second)]
+        effects += [effects.Filed(first), effects.Filed(second)]
     if done is Err:
         return Err(done.why)
     return Ok(data)
 
 lemma both(a: disk.Step, b: disk.Step):
-    ensure outside.steps([outside.Filed(a), outside.Filed(b)]) == [a, b]
-    outside.stepsJoined([outside.Filed(a)], [outside.Filed(b)])
-    outside.filedOne(a)
-    outside.filedOne(b)
+    ensure [effects.Filed(a), effects.Filed(b)].steps() == [a, b]
+    effects.stepsJoined([effects.Filed(a)], [effects.Filed(b)])
+    effects.filedOne(a)
+    effects.filedOne(b)
 
 # Writes a new file next to the old one and then gives it its name.
 pub impl write(path: bytes, data: bytes) -> Result[Void, errors.Problem]:
     found = looked(path, true)
     proof:
-        look = acts[0].step
-        outside.filedOne(look)
-        before = acts
-        assert before == [outside.Filed(look)]
+        look = effects[0].step
+        effects.filedOne(look)
+        before = effects
+        assert before == [effects.Filed(look)]
     if found is Err:
         if found.why is not NotFound:
             return Err(found.why)
@@ -58,10 +57,10 @@ pub impl write(path: bytes, data: bytes) -> Result[Void, errors.Problem]:
         # Not a file but a terminal, a pipe or the like.
         done = writeTo(path, 1, data)
         proof:
-            outside.stepsJoined(before, acts[len(before):])
-            assert outside.steps(acts)[0] == look
-            rest = outside.steps(acts[len(before):])
-            assert outside.steps(acts) == [look] + rest and ([look] + rest)[1:] == rest
+            effects.stepsJoined(before, effects[len(before):])
+            assert effects.steps()[0] == look
+            rest = effects[len(before):].steps()
+            assert effects.steps() == [look] + rest and ([look] + rest)[1:] == rest
             assert disk.isWriting(path, disk.Anew, data, done is Ok, rest) and len(rest) > 0
             assert look is disk.Looked and look.asked == path and look.follows
             assert look.info == infoOf(found.value)
@@ -70,10 +69,10 @@ pub impl write(path: bytes, data: bytes) -> Result[Void, errors.Problem]:
         return done
     done = renewed(path, data, found.value.mode % 4096 if found is Ok else -1)
     proof:
-        rest = outside.steps(acts[len(before):])
-        outside.stepsJoined(before, acts[len(before):])
+        rest = effects[len(before):].steps()
+        effects.stepsJoined(before, effects[len(before):])
         placedAfter(path, data, done is Ok, look, rest)
-        steps = outside.steps(acts)
+        steps = effects.steps()
         assert steps == [look] + rest
         assert disk.isReplacement(path, data, steps) if done is Ok else disk.isSparing(path, steps)
     return done
@@ -82,35 +81,35 @@ pub impl write(path: bytes, data: bytes) -> Result[Void, errors.Problem]:
 fn writeTo(path: bytes, how: int, data: bytes) -> Result[Void, errors.Problem]:
     require how == 1 or how == 2
     ensure result is Ok or result.why.isPossible()
-    ensure outside.areFiled(acts)
+    ensure effects.areFiled()
     ensure disk.isWriting(
-        path, disk.AtEnd if how == 2 else disk.Anew, data, result is Ok, outside.steps(acts)
+        path, disk.AtEnd if how == 2 else disk.Anew, data, result is Ok, effects.steps()
     )
     opened = opening(path, how)
     if opened is Err:
         proof:
-            outside.filedOne(disk.Refused(path, opened.why))
-            acts += [outside.Filed(disk.Refused(path, opened.why))]
+            effects.filedOne(disk.Refused(path, opened.why))
+            effects += [effects.Filed(disk.Refused(path, opened.why))]
         return Err(opened.why)
     file = opened.value
     proof:
         first: disk.Step = disk.Opened(path, disk.AtEnd if how == 2 else disk.Anew, file)
-        outside.filedOne(first)
-        acts += [outside.Filed(first)]
-        before = acts
+        effects.filedOne(first)
+        effects += [effects.Filed(first)]
+        before = effects
     done = poured(file, data)
     _ = syscall.close(file)
     proof:
-        assert before == [outside.Filed(first)] and outside.areFiled(before)
-        assert outside.areFiled(acts[1:])
-        more = outside.steps(acts[1:])
-        outside.filedOne(disk.Put(file, data))
-        outside.stepsJoined(before, acts[1:])
-        steps = outside.steps(acts)
-        assert acts == before + acts[1:] and steps == [first] + more
+        assert before == [effects.Filed(first)] and before.areFiled()
+        assert effects[1:].areFiled()
+        more = effects[1:].steps()
+        effects.filedOne(disk.Put(file, data))
+        effects.stepsJoined(before, effects[1:])
+        steps = effects.steps()
+        assert effects == before + effects[1:] and steps == [first] + more
         assert steps[1:] == more and steps[0] == first
         if done is Ok:
-            assert acts[1:] == [outside.Filed(disk.Put(file, data))]
+            assert effects[1:] == [effects.Filed(disk.Put(file, data))]
             assert more == [disk.Put(file, data)]
         else:
             assert disk.isStopped(file, data, more)
@@ -134,33 +133,33 @@ fn kindOf(number: int) -> fs.Kind:
 fn renewed(path: bytes, data: bytes, permissions: int) -> Result[Void, errors.Problem]:
     require -1 <= permissions < 4096
     ensure result is Ok or result.why.isPossible()
-    ensure outside.areFiled(acts) and isRenewal(path, data, result is Ok, outside.steps(acts))
+    ensure effects.areFiled() and isRenewal(path, data, result is Ok, effects.steps())
     mut fresh: bytes = []
     fresh.append(path)
     fresh.append(".new")
     opened = opening(fresh, 1)
     if opened is Err:
         proof:
-            outside.filedOne(disk.Refused(fresh, opened.why))
-            acts += [outside.Filed(disk.Refused(fresh, opened.why))]
+            effects.filedOne(disk.Refused(fresh, opened.why))
+            effects += [effects.Filed(disk.Refused(fresh, opened.why))]
         return Err(opened.why)
     file = opened.value
     proof:
         first: disk.Step = disk.Opened(fresh, disk.Anew, file)
-        outside.filedOne(first)
-        acts += [outside.Filed(first)]
-        before = acts
+        effects.filedOne(first)
+        effects += [effects.Filed(first)]
+        before = effects
     written = filled(fresh, file, data, permissions)
     _ = syscall.close(file)
     proof:
-        half = acts
-        middle = outside.steps(acts[len(before):])
-        outside.stepsJoined(before, acts[len(before):])
-        assert outside.steps(half) == [first] + middle
+        half = effects
+        middle = effects[len(before):].steps()
+        effects.stepsJoined(before, effects[len(before):])
+        assert half.steps() == [first] + middle
     done = settled(fresh, path, written)
     proof:
-        last = outside.steps(acts[len(half):])
-        outside.stepsJoined(half, acts[len(half):])
+        last = effects[len(half):].steps()
+        effects.stepsJoined(half, effects[len(half):])
         assert fresh == path + ".new" and len(middle) > 0 and len(last) > 0
         if written is Ok:
             filledBeside(fresh, file, data, middle)
@@ -168,7 +167,7 @@ fn renewed(path: bytes, data: bytes, permissions: int) -> Result[Void, errors.Pr
             assert all(disk.isBeside(fresh, file, s) for s in middle)
             assert all(disk.isBeside(fresh, file, s) for s in last)
         inOrder(path, data, file, middle, last, done is Ok)
-        assert outside.steps(acts) == [first] + middle + last
+        assert effects.steps() == [first] + middle + last
     return done
 
 # Whether these steps, after one that looks, replace the file, or spare it.
@@ -199,39 +198,39 @@ fn filled(
 ) -> Result[Void, errors.Problem]:
     require -1 <= permissions < 4096
     ensure result is Ok or result.why.isPossible()
-    ensure outside.areFiled(acts) and len(outside.steps(acts)) > 0
-    ensure isFilled(file, data, outside.steps(acts))
+    ensure effects.areFiled() and len(effects.steps()) > 0
+    ensure isFilled(file, data, effects.steps())
         if result is Ok
-        else all(disk.isBeside(fresh, file, s) for s in outside.steps(acts))
+        else all(disk.isBeside(fresh, file, s) for s in effects.steps())
     done = poured(file, data)
     if done is Err:
         proof:
-            s = outside.steps(acts)
+            s = effects.steps()
             assert s == [s[0], s[1]]
         return done
     proof:
-        outside.filedOne(disk.Put(file, data))
+        effects.filedOne(disk.Put(file, data))
     if permissions >= 0:
         marked = errors.toVoid(syscall.permit(file, permissions))
         proof:
             step: disk.Step = disk.Marked("") if marked is Ok else disk.Refused("", marked.why)
-            andThen(acts, step)
-            acts += [outside.Filed(step)]
+            andThen(effects, step)
+            effects += [effects.Filed(step)]
         if marked is Err:
             return marked
     ordered = errors.toVoid(syscall.order(file))
     proof:
         last: disk.Step = disk.Ordered(file) if ordered is Ok else disk.Broke(file)
-        andThen(acts, last)
-        acts += [outside.Filed(last)]
+        andThen(effects, last)
+        effects += [effects.Filed(last)]
     return ordered
 
 # One step more.
-lemma andThen(acts: List[outside.Act], step: disk.Step):
-    ensure outside.steps(acts + [outside.Filed(step)]) == outside.steps(acts) + [step]
-    ensure outside.areFiled(acts + [outside.Filed(step)]) == outside.areFiled(acts)
-    outside.stepsJoined(acts, [outside.Filed(step)])
-    outside.filedOne(step)
+lemma andThen(did: List[effects.Effect], step: disk.Step):
+    ensure (did + [effects.Filed(step)]).steps() == did.steps() + [step]
+    ensure (did + [effects.Filed(step)]).areFiled() == did.areFiled()
+    effects.stepsJoined(did, [effects.Filed(step)])
+    effects.filedOne(step)
 
 # Gives the new file its name, or removes it if something went wrong.
 fn settled(
@@ -239,10 +238,10 @@ fn settled(
 ) -> Result[Void, errors.Problem]:
     require written is Ok or written.why.isPossible()
     ensure result is Ok or result.why.isPossible()
-    ensure outside.areFiled(acts) and len(outside.steps(acts)) > 0
-    ensure written is Ok and outside.steps(acts) == [disk.Renamed(fresh, path)]
+    ensure effects.areFiled() and len(effects.steps()) > 0
+    ensure written is Ok and effects.steps() == [disk.Renamed(fresh, path)]
         if result is Ok
-        else all(s == disk.Removed(fresh) or s is disk.Refused for s in outside.steps(acts))
+        else all(s == disk.Removed(fresh) or s is disk.Refused for s in effects.steps())
     mut done = written
     if done is Ok:
         done = renamed(fresh, path)
@@ -250,14 +249,14 @@ fn settled(
             step: disk.Step = disk.Renamed(fresh, path)
                 if done is Ok
                 else disk.Refused(fresh, done.why)
-            outside.filedOne(step)
-            acts += [outside.Filed(step)]
+            effects.filedOne(step)
+            effects += [effects.Filed(step)]
     if done is Err:
         gone = removed(fresh)
         proof:
             step: disk.Step = disk.Removed(fresh) if gone is Ok else disk.Refused(fresh, gone.why)
-            andThen(acts, step)
-            acts += [outside.Filed(step)]
+            andThen(effects, step)
+            effects += [effects.Filed(step)]
     return done
 
 fn renamed(path: bytes, to: bytes) -> Result[Void, errors.Problem]:
@@ -339,7 +338,7 @@ pub impl append(path: bytes, data: bytes) -> Result[Void, errors.Problem]:
 pub impl remove(path: bytes) -> Result[Void, errors.Problem]:
     done = cleared(path)
     proof:
-        acts += did(disk.Removed(path), path, problemOf(done))
+        effects += did(disk.Removed(path), path, problemOf(done))
     return done
 
 # Removes a file or an empty directory.
@@ -361,13 +360,13 @@ fn cleared(path: bytes) -> Result[Void, errors.Problem]:
 pub impl rename(path: bytes, to: bytes) -> Result[Void, errors.Problem]:
     done = renamed(path, to)
     proof:
-        acts += did(disk.Renamed(path, to), "", problemOf(done))
+        effects += did(disk.Renamed(path, to), "", problemOf(done))
     return done
 
 pub impl createDirectory(path: bytes) -> Result[Void, errors.Problem]:
     done = made(path)
     proof:
-        acts += did(disk.MadeDirectory(path), path, problemOf(done))
+        effects += did(disk.MadeDirectory(path), path, problemOf(done))
     return done
 
 fn made(path: bytes) -> Result[Void, errors.Problem]:
@@ -378,7 +377,7 @@ pub impl list(path: bytes) -> Result[List[bytes], errors.Problem]:
     found = namesIn(path)
     proof:
         names: List[bytes] = found.value if found is Ok else []
-        acts += did(disk.Listed(path, names), path, problemOf(found))
+        effects += did(disk.Listed(path, names), path, problemOf(found))
     return found
 
 fn namesIn(path: bytes) -> Result[List[bytes], errors.Problem]:

@@ -1,27 +1,26 @@
 # Data that comes and goes in pieces, so that a program need not hold all of it.
 
 use std::errors
-use std::outside
 
 # What gives data, such as a file, a connection, or what unpacks another one.
 #
-# hasGiven says that the calls since was, which did these acts outside, have given just
-# these bytes, and isOver that the end has come during these acts or before them.
+# hasGiven says that the calls since was, which did these effects outside, have given just
+# these bytes, and isOver that the end has come during these effects or before them.
 pub interface Reader:
-    ghost fn hasGiven(self, was: Self, did: List[outside.Act], got: bytes) -> bool
+    ghost fn hasGiven(self, was: Self, did: List[effects.Effect], got: bytes) -> bool
 
-    ghost fn isOver(self, did: List[outside.Act]) -> bool
+    ghost fn isOver(self, did: List[effects.Effect]) -> bool
 
     law gaveNone(self):
         ensure self.hasGiven(self, [], "")
 
     law gaveMore(
-        self, was: Self, now: Self, a: List[outside.Act], x: bytes, b: List[outside.Act], y: bytes
+        self, was: Self, now: Self, a: List[effects.Effect], x: bytes, b: List[effects.Effect], y: bytes
     ):
         ensure now.hasGiven(was, a, x) and self.hasGiven(now, b, y)
             implies self.hasGiven(was, a + b, x + y)
 
-    law overAfter(self, a: List[outside.Act], b: List[outside.Act]):
+    law overAfter(self, a: List[effects.Effect], b: List[effects.Effect]):
         ensure self.isOver(b) implies self.isOver(a + b)
 
     # Adds what comes next to into, at most so many bytes. The result is how much
@@ -31,19 +30,19 @@ pub interface Reader:
         ensure into[:len(old(into))] == old(into) and (result is Ok or result.why.isPossible())
         ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
         ensure result is Err or 0 <= result.value <= most
-        ensure result is Err or self.hasGiven(old(self), acts, into[len(old(into)):])
-        ensure result is Err or 0 < result.value or self.isOver(acts)
+        ensure result is Err or self.hasGiven(old(self), effects, into[len(old(into)):])
+        ensure result is Err or 0 < result.value or self.isOver(effects)
 
-# What takes data. hasTaken says that the calls since was, which did these acts outside,
+# What takes data. hasTaken says that the calls since was, which did these effects outside,
 # have taken just these bytes.
 pub interface Writer:
-    ghost fn hasTaken(self, was: Self, did: List[outside.Act], data: bytes) -> bool
+    ghost fn hasTaken(self, was: Self, did: List[effects.Effect], data: bytes) -> bool
 
     law tookNone(self):
         ensure self.hasTaken(self, [], "")
 
     law tookMore(
-        self, was: Self, now: Self, a: List[outside.Act], x: bytes, b: List[outside.Act], y: bytes
+        self, was: Self, now: Self, a: List[effects.Effect], x: bytes, b: List[effects.Effect], y: bytes
     ):
         ensure now.hasTaken(was, a, x) and self.hasTaken(now, b, y)
             implies self.hasTaken(was, a + b, x + y)
@@ -51,7 +50,7 @@ pub interface Writer:
     # Writes all of data.
     fn write(mut self, data: bytes) -> Result[Void, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
-        ensure result is Err or self.hasTaken(old(self), acts, data)
+        ensure result is Err or self.hasTaken(old(self), effects, data)
 
 # What has data at places, such as a file. hasBytes says that these bytes are at start
 # and after it, and isEnd that nothing is there.
@@ -86,13 +85,13 @@ pub interface ReaderAt:
 type Section[R: ReaderAt](from: R, at: int, end: int) implements Reader:
     invariant 0 <= self.at
 
-    pub fn hasGiven(self, was: Section[R], did: List[outside.Act], got: bytes) -> bool:
+    pub fn hasGiven(self, was: Section[R], did: List[effects.Effect], got: bytes) -> bool:
         return self.from == was.from
             and self.end == was.end
             and self.at == was.at + len(got)
             and self.from.hasBytes(was.at, got)
 
-    pub fn isOver(self, did: List[outside.Act]) -> bool:
+    pub fn isOver(self, did: List[effects.Effect]) -> bool:
         return self.at >= self.end or self.from.isEnd(self.at)
 
     fn read(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
@@ -105,13 +104,13 @@ type Section[R: ReaderAt](from: R, at: int, end: int) implements Reader:
 
 # Data in memory that was written and not yet read.
 type Buffer(rest: bytes) implements Reader, Writer, ReaderAt:
-    pub fn hasGiven(self, was: Buffer, did: List[outside.Act], got: bytes) -> bool:
+    pub fn hasGiven(self, was: Buffer, did: List[effects.Effect], got: bytes) -> bool:
         return was.rest == got + self.rest and did == []
 
-    pub fn isOver(self, did: List[outside.Act]) -> bool:
+    pub fn isOver(self, did: List[effects.Effect]) -> bool:
         return self.rest == ""
 
-    pub fn hasTaken(self, was: Buffer, did: List[outside.Act], data: bytes) -> bool:
+    pub fn hasTaken(self, was: Buffer, did: List[effects.Effect], data: bytes) -> bool:
         return self.rest == was.rest + data and did == []
 
     pub fn hasBytes(self, start: int, got: bytes) -> bool:
@@ -153,26 +152,26 @@ type Buffer(rest: bytes) implements Reader, Writer, ReaderAt:
 
 # The next so many bytes of another reader, and then the end.
 type Limited[R: Reader](from: R, left: int) implements Reader:
-    pub fn hasGiven(self, was: Limited[R], did: List[outside.Act], got: bytes) -> bool:
+    pub fn hasGiven(self, was: Limited[R], did: List[effects.Effect], got: bytes) -> bool:
         return self.left == was.left - len(got)
             and (0 <= self.left or got == "")
             and self.from.hasGiven(was.from, did, got)
 
-    pub fn isOver(self, did: List[outside.Act]) -> bool:
+    pub fn isOver(self, did: List[effects.Effect]) -> bool:
         return self.left <= 0 or self.from.isOver(did)
 
     fn read(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
         ensure result is Ok or self.left == old(self).left
 
 # All of one reader and then all of another one. isSecond says that the first one is at
-# its end, since when so many acts and bytes have come from the second one.
+# its end, since when so many effects and bytes have come from the second one.
 type Joined[A: Reader, B: Reader](
     first: A, second: B, isSecond: bool, ghost acted: int, ghost given: int
 ) implements Reader:
     fn new(first: A, second: B) -> Joined[A, B]:
         ensure result == Joined(first, second, false, 0, 0)
 
-    pub fn hasGiven(self, was: Joined[A, B], did: List[outside.Act], got: bytes) -> bool:
+    pub fn hasGiven(self, was: Joined[A, B], did: List[effects.Effect], got: bytes) -> bool:
         if not self.isSecond:
             return not was.isSecond
                 and self.second == was.second
@@ -192,37 +191,37 @@ type Joined[A: Reader, B: Reader](
                 was.second, did[len(did) - self.acted:], got[len(got) - self.given:]
             )
 
-    pub fn isOver(self, did: List[outside.Act]) -> bool:
+    pub fn isOver(self, did: List[effects.Effect]) -> bool:
         return self.isSecond and self.second.isOver(did)
 
 # Gives what another reader does, and writes it as well. asked is what reading has done
 # outside so far, and told what writing has.
 type Tee[R: Reader, W: Writer](
-    from: R, to: W, ghost asked: List[outside.Act], ghost told: List[outside.Act]
+    from: R, to: W, ghost asked: List[effects.Effect], ghost told: List[effects.Effect]
 ) implements Reader:
     fn new(from: R, to: W) -> Tee[R, W]:
         ensure result == Tee(from, to, [], [])
 
-    pub fn hasGiven(self, was: Tee[R, W], did: List[outside.Act], got: bytes) -> bool:
+    pub fn hasGiven(self, was: Tee[R, W], did: List[effects.Effect], got: bytes) -> bool:
         return isAfter(self.asked, was.asked)
             and isAfter(self.told, was.told)
             and self.from.hasGiven(was.from, self.asked[len(was.asked):], got)
             and self.to.hasTaken(was.to, self.told[len(was.told):], got)
 
-    pub fn isOver(self, did: List[outside.Act]) -> bool:
+    pub fn isOver(self, did: List[effects.Effect]) -> bool:
         return self.from.isOver(did)
 
-fn isAfter(now: List[outside.Act], was: List[outside.Act]) -> bool:
+fn isAfter(now: List[effects.Effect], was: List[effects.Effect]) -> bool:
     return len(was) <= len(now) and now[:len(was)] == was
 
 # Writes the same to two writers. toFirst and toSecond are what that has done outside.
 type Both[A: Writer, B: Writer](
-    first: A, second: B, ghost toFirst: List[outside.Act], ghost toSecond: List[outside.Act]
+    first: A, second: B, ghost toFirst: List[effects.Effect], ghost toSecond: List[effects.Effect]
 ) implements Writer:
     fn new(first: A, second: B) -> Both[A, B]:
         ensure result == Both(first, second, [], [])
 
-    pub fn hasTaken(self, was: Both[A, B], did: List[outside.Act], data: bytes) -> bool:
+    pub fn hasTaken(self, was: Both[A, B], did: List[effects.Effect], data: bytes) -> bool:
         return isAfter(self.toFirst, was.toFirst)
             and isAfter(self.toSecond, was.toSecond)
             and self.first.hasTaken(was.first, self.toFirst[len(was.toFirst):], data)
@@ -230,13 +229,13 @@ type Both[A: Writer, B: Writer](
 
 # Takes everything and keeps nothing.
 pub type Nowhere() implements Writer:
-    pub fn hasTaken(self, was: Nowhere, did: List[outside.Act], data: bytes) -> bool:
+    pub fn hasTaken(self, was: Nowhere, did: List[effects.Effect], data: bytes) -> bool:
         return did == []
 
 # How many bytes copy has moved, and which. asked and told are what reading and writing
 # them has done outside.
 pub type Copied(
-    count: int, ghost data: bytes, ghost asked: List[outside.Act], ghost told: List[outside.Act]
+    count: int, ghost data: bytes, ghost asked: List[effects.Effect], ghost told: List[effects.Effect]
 )
 
 # Writes all that comes, up to the end.
@@ -253,5 +252,5 @@ fn readAll[R: Reader](mut from: R, most: int) -> Result[bytes, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure result is Err
         or len(result.value) <= most
-            and from.hasGiven(old(from), acts, result.value)
-            and from.isOver(acts)
+            and from.hasGiven(old(from), effects, result.value)
+            and from.isOver(effects)

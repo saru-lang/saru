@@ -14,6 +14,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `Plus`, `Ordered` and others, in `builtin/operators` | What makes `+`, `<` and the other operators work for a type of one's own, and `min` and `max`. A name of the program wins over them |
 | `string` and `char`, in `builtin/string` and `builtin/char` | The two types, what they can do, and the laws of which bytes are text. Letters are those of all of Unicode, as in `s.toLower()` and `c.isLetter()` |
 | `int`, `f64` and `bool`, in `builtin/int` and so on | Numbers in text and back: `int.parse(s)`, `n.format(16)`, `x.formatFixed(2)` |
+| `effects`, in `builtin/effects` | All that a call did over the network and with files, for promises, such as how many connections it opened and what it sent. `net`, the client of `net/http` and `os` promise it |
 | `unicode` | The characters of a script or a category, by its name |
 | `math` | Functions on floats |
 | `math/big` | Whole numbers of any size, fractions, floats with as many digits as wanted, and prime numbers |
@@ -26,8 +27,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `os/user` | The users and groups of the computer |
 | `os/signal` | Getting signals, such as that of Ctrl-C, instead of what they do |
 | `net` | Listeners and connections over TCP and Unix sockets, with TLS on either side, UDP, also for groups. The network interfaces of the computer are left out, because each system tells them in another way and few programs need them |
-| `outside` | What promises say of all that a call did over the network and with files, such as how many connections it opened and what it sent; `net`, the client of `net/http` and `os` promise it |
-| `outside/disk` | What a disk has of files after what a program did to them, and what a loss of power may leave of that. It exists only in proofs |
+| `builtin/effects/disk` | What a disk has of files after what a program did to them, and what a loss of power may leave of that. It exists only in proofs |
 | `net/dns` | Asking name servers for addresses, names, mail servers, services and texts. In Go it is a part of `net` |
 | `net/http` | HTTP/1.1, and HTTP/2 over TLS: a server, and a client that follows redirects, keeps cookies and connections, takes compressed bodies and goes through proxies (HTTP, HTTPS, SOCKS5). Also the fields of a query and a form, basic authentication, redirects, and telling what a page of another site has made a browser send |
 | `net/http/routes` | Which handler answers a request, by its method and path with named parts, as `ServeMux` does in Go; and handlers around others: a password, a limit of time, a limit for the body, only the pages of this site. The order of routes means nothing, and two for the same requests are refused by `saru check` |

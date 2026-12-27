@@ -175,7 +175,7 @@ func (g *gen) keeps(s *core.Stmt, start *state, head heads) []func(env) *kernel.
 	assigned(s.Then, changed)
 	var ints []string
 	for _, n := range sortedNames(changed) {
-		if v := start.env[n]; n != core.ActsName && v != nil && v.Sort == kernel.Int {
+		if v := start.env[n]; n != core.EffectsName && v != nil && v.Sort == kernel.Int {
 			ints = append(ints, n)
 		}
 	}

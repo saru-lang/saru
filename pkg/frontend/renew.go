@@ -48,6 +48,9 @@ func renewed(file, src string, names map[string]string) (out string) {
 	done, inUse := 0, false
 	toks := lex(file, src)
 	tablesUsed(toks, names)
+	if names[formerEffects] == "" && speaksOfEffects(toks) {
+		names[formerEffects] = core.EffectsName
+	}
 	needless := 0 // the words from here on that go
 	offset := func(t token) int { return starts[t.pos.Line-1] + t.pos.Col - 1 }
 	past := 0 // the words before it are written already
@@ -91,6 +94,8 @@ func renewed(file, src string, names map[string]string) (out string) {
 		case t.kind == 'n' && names[t.text] != "" && is(1, ".") && is(2, names[t.text]) && (i == 0 || toks[i-1].text != "."):
 			needless = 1
 			text = ""
+		case t.kind == 'n' && t.text == formerEffects && names[formerEffects] != "" && (i == 0 || !toks[i-1].is(".")):
+			text = core.EffectsName
 		case t.kind == 'n' && newWord[t.text] != "":
 			text = newWord[t.text]
 		case t.kind == 'w':
@@ -107,6 +112,27 @@ func renewed(file, src string, names map[string]string) (out string) {
 	}
 	b.WriteString(src[done:])
 	return b.String()
+}
+
+// formerEffects is what the list of effects was called before 0.4.0.
+const formerEffects = "acts"
+
+// speaksOfEffects says that the word means this list in a file: a use line has the module that
+// described it, or the word stands there and nothing has it as its name.
+func speaksOfEffects(toks []token) bool {
+	speaks := false
+	for i, t := range toks {
+		if t.text == "outside" && i > 1 && toks[i-2].text == "std" {
+			return true
+		}
+		if t.kind == 'n' && t.text == formerEffects && !(i > 0 && toks[i-1].is(".")) {
+			if next := toks[i+1]; next.is("=") || next.is(":") || i > 0 && slices.Contains([]string{"for", "mut", "fn", "impl"}, toks[i-1].text) {
+				return false
+			}
+			speaks = true
+		}
+	}
+	return speaks
 }
 
 // goneUse says that a use line names a module that is gone.
@@ -182,7 +208,11 @@ func atItsHome(toks []token, i int, module string, text func(from, to int) strin
 		return s
 	}
 	if now.Is() != "method" {
-		return "(" + argument.ReplaceAllStringFunc(now.New, func(n string) string { return part(int(n[0] - 'a')) }) + ")", end
+		out = argument.ReplaceAllStringFunc(now.New, func(n string) string { return part(int(n[0] - 'a')) })
+		if !callOnArgument.MatchString(now.New) {
+			out = "(" + out + ")"
+		}
+		return out, end
 	}
 	_, name, _ := cutLast(now.New)
 	rest := ""
@@ -201,6 +231,9 @@ func declaresHere(toks []token, name string) bool {
 	}
 	return false
 }
+
+// callOnArgument is a new form that is one call, which needs no brackets around it.
+var callOnArgument = regexp.MustCompile(`^[ab]\.\w+\([ab]?\)$`)
 
 // argument is a letter that stands for one in renamed.txt.
 var argument = regexp.MustCompile(`\b[ab]\b`)

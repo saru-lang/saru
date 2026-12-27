@@ -17,14 +17,13 @@ import (
 const unpacker = `use std::compress::gzip
 use std::errors
 use std::io
-use std::outside
 
 type Drip(data: bytes, at: int, each: int, fails: bool) implements io.Reader:
-    fn hasGiven(self, was: Drip, did: List[outside.Act], got: bytes) -> bool:
+    fn hasGiven(self, was: Drip, did: List[effects.Effect], got: bytes) -> bool:
         return self.data == was.data and self.each == was.each and did == [] and self.at == was.at + len(got)
             and (got == "" or 0 <= was.at and self.at <= len(self.data) and self.data[was.at:self.at] == got)
 
-    fn isOver(self, did: List[outside.Act]) -> bool:
+    fn isOver(self, did: List[effects.Effect]) -> bool:
         return self.at < 0 or self.at >= len(self.data) or self.each <= 0
 
     fn read(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
@@ -46,10 +45,10 @@ type Drip(data: bytes, at: int, each: int, fails: bool) implements io.Reader:
     proof gaveNone(self):
         pass
 
-    proof gaveMore(self, was: Drip, now: Drip, a: List[outside.Act], x: bytes, b: List[outside.Act], y: bytes):
+    proof gaveMore(self, was: Drip, now: Drip, a: List[effects.Effect], x: bytes, b: List[effects.Effect], y: bytes):
         pass
 
-    proof overAfter(self, a: List[outside.Act], b: List[outside.Act]):
+    proof overAfter(self, a: List[effects.Effect], b: List[effects.Effect]):
         pass
 
 impl f(s: bytes) -> bytes:

@@ -56,6 +56,14 @@ A program can have these names itself. What one means is settled for a module as
 
 The methods are phrases, as `a.plus(b)` and `a.dividedBy(b)`, because `a.divide(b)` changes `a` in `std::math::big`, as `a.add(b)` does.
 
+## What a call did outside
+
+`effects`, the list of what a call did over the network and with files, is a word of promises, so what one can ask of it needs no `use` line either: `ensure effects.connects() == 1`. All of it is in `std/builtin/effects`, and nobody but the library adds to the list.
+
+To proofs it is a `List[effects.Effect]`. A type of its own for the list would need laws that a list has already, such as that `a + b` is longer than `a`, and each proof of `std::net` and `std::os` rests on those. Its methods are found as those of `bytes`, which is a list too. No method of lists may have a name of theirs, so a name still means the same for each `T`.
+
+The kinds of effects are common words, such as `Sent` and `Failed`, so they stand behind the same word, as `effects.Sent(line, data)`. The name behind the dot decides which of the two is meant: what takes such a list first is a method of the value, and all else belongs to the module. A parameter with the name `effects` hides the module, so a function that takes such a list calls it `did`. A `use` line cannot give a module this name.
+
 ## Names that programs show
 
 - `s.startsWith("a")` and `endsWith`, as in Python, Rust and JavaScript, though the name of a `bool` begins with `is`, `has`, `can` or `are` otherwise. Everybody looks for these two.

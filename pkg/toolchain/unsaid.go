@@ -15,7 +15,7 @@ type Unsaid struct {
 	Pos      core.Pos `json:"pos"`
 	Function string   `json:"function"`
 	// About names what no promise speaks of: "result", a parameter that the
-	// function changes, or "acts", which is what it does outside of the program.
+	// function changes, or "effects", which is what it does outside of the program.
 	About []string `json:"about"`
 }
 
@@ -44,8 +44,8 @@ func unsaid(prog *core.Program) (out []Unsaid) {
 				about = append(about, p.Name)
 			}
 		}
-		if f.Acts == core.DoesAct && !slices.ContainsFunc(said, func(e *core.Expr) bool { return e.Reads(core.ActsName) }) {
-			about = append(about, core.ActsName)
+		if f.Acts == core.DoesAct && !slices.ContainsFunc(said, func(e *core.Expr) bool { return e.Reads(core.EffectsName) }) {
+			about = append(about, core.EffectsName)
 		}
 		if about != nil {
 			out = append(out, Unsaid{f.Pos, strings.ReplaceAll(f.Name, "~", ""), about})
