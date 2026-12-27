@@ -112,7 +112,7 @@ func (s *state) gains(when *kernel.Term, side *state) {
 func (g *gen) learn(st *state, v *kernel.Term, t *core.Type, what func(*kernel.Term, *core.Type) []*kernel.Term) {
 	known := what(v, t)
 	st.assume(known...)
-	for _, f := range g.inside(v, t, 0, nil) {
+	for _, f := range claimsOf(g.inside(v, t, 0, nil)) {
 		if !slices.ContainsFunc(known, func(k *kernel.Term) bool { return k.Key() == f.Key() }) {
 			st.lasting = append(st.lasting, f)
 		}

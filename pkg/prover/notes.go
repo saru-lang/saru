@@ -11,12 +11,22 @@ import (
 // its key, because terms that mean the same may differ in what is said of them,
 // such as a == b and b == a.
 type notes struct {
+	// joins says that a search is for lists that are put together in different ways, and quit
+	// that it found none. Then it would do only what others do.
+	joins, quit bool
+	// unfolded counts how often the meaning of each def was taken.
+	unfolded map[string]int
+	// lone says that a claim is shown by what its calls mean, however deep they are in it.
+	lone bool
+	// alone has the proofs of claims that hold whatever else is known, or nil for no proof.
+	alone   map[int]*kernel.Step
 	bounds  map[*kernel.Term]*kernel.Bound
 	parts   map[*kernel.Term][]*kernel.Term
 	nots    map[*kernel.Term]*kernel.Term
 	plains  map[*kernel.Term]bool // which speak of arithmetic alone
 	follows map[premise][]*kernel.Term
 	loops   map[string]bool // which defs call themselves
+	circles map[string]bool // and which do so, be it through others
 	counts  map[int]bool
 	rounds  map[string]*rounds // how defs count, or nil for one that does not
 	near    []int              // the facts nearest to the goal, from the goal on
@@ -35,7 +45,7 @@ type premise struct {
 func newNotes() *notes {
 	return &notes{
 		bounds: map[*kernel.Term]*kernel.Bound{}, parts: map[*kernel.Term][]*kernel.Term{}, nots: map[*kernel.Term]*kernel.Term{}, plains: map[*kernel.Term]bool{},
-		follows: map[premise][]*kernel.Term{}, loops: map[string]bool{}, counts: map[int]bool{}, rounds: map[string]*rounds{},
+		follows: map[premise][]*kernel.Term{}, loops: map[string]bool{}, circles: map[string]bool{}, counts: map[int]bool{}, rounds: map[string]*rounds{}, alone: map[int]*kernel.Step{},
 	}
 }
 
