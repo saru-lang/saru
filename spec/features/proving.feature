@@ -55,6 +55,20 @@ Feature: Proving a package
     When it is checked with kept proofs and without
     Then each check says that it is not proved "within the limit of steps"
 
+  @proving/choices-in-a-row
+  Scenario: Many choices one after the other do not double the work
+    Given functions with 10, 20 and 40 choices in a row that are right
+    When they are checked
+    Then all of them are proved
+    And the number of claims grows no faster than the number of choices
+
+  @proving/ways-that-meet
+  Scenario: What is true in one way only is not taken for true where ways meet
+    Given a function with many choices in a row
+    And a claim behind them that is wrong in one of the ways
+    When it is checked
+    Then the claim is refused
+
   @proving/one-limit-for-a-function
   Scenario: A function that is too large says so
     Given a function whose claims together need more steps than one function may take

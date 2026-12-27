@@ -72,9 +72,18 @@ type gen struct {
 	// facts counts those of all claims of the function at hand, and most is how many
 	// steps these may take.
 	facts, most int
-	count       int
-	bound       map[*core.Expr]*kernel.Term
-	fn          *core.Fn
+	// ways is on how many ways through the function each statement may be looked at by
+	// itself.
+	ways  int
+	count int
+	bound map[*core.Expr]*kernel.Term
+	// met says that ways through the function at hand were put together somewhere, and asks
+	// that what the function claims is asked for there. wanted has what that is, and sought
+	// is how many steps went into it.
+	met, asks bool
+	wanted    []*wanted
+	sought    int
+	fn        *core.Fn
 	// ghost says that the statements at hand are steps of a proof.
 	ghost bool
 	name  string
@@ -109,6 +118,9 @@ func (g *gen) apart(env *kernel.Env) *gen {
 	return &own
 }
 
+// factsPerClaim is how many facts cost as much as what a claim costs by itself.
+const factsPerClaim = 40
+
 // tooMany ends a function whose claims know too many facts together.
 type tooMany struct{}
 
@@ -125,7 +137,7 @@ func (g *gen) prove(st *state, pos core.Pos, what string, goal *kernel.Term) {
 		}
 		return
 	}
-	if g.facts += len(st.hyps); g.facts/prover.FactsPerStep > g.most {
+	if g.facts += len(st.hyps) + factsPerClaim; g.facts/prover.FactsPerStep > g.most {
 		panic(tooMany{})
 	}
 	hyps := append(st.hyps[:len(st.hyps):len(st.hyps)], g.narrow(st, goal)...)

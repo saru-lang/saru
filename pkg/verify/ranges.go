@@ -20,6 +20,10 @@ type way struct {
 	g   *gen
 	fn  *core.Fn
 	env *kernel.Env
+	// ways is how many of them through the function were looked at one by one.
+	ways int
+	// sought is how many steps went into what holds where ways meet.
+	sought int
 }
 
 // loops looks for the ranges that the variables of a function's loops keep to.
@@ -86,6 +90,7 @@ type growth struct {
 // check noted.
 func (w *way) again(noted *note, of []*claim) (same []*Obligation, l *loops) {
 	g := w.g.apart(w.env)
+	g.ways, g.asks = w.ways, true
 	g.most = math.MaxInt // its facts were counted when it was stated first
 	limit := rangesLimit
 	if g.alone(w.fn) {
