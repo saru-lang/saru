@@ -44,7 +44,7 @@ jobs:
           say() { echo "$1=$2" | tee -a "$GITHUB_OUTPUT"; }
           # programs SYSTEM GROUPS PARTS writes the jobs for some tests.
           programs() { for ((i = 0; i < $3; i++)); do printf '{"system": "%s", "tests": "%s", "part": "%d/%d"},' "$1" "$2" "$i" "$3"; done; }
-          all=language,library,slow
+          all=language,library,examples,slow
           if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
             say packages '["others", "format"]'
             say site true
@@ -61,12 +61,13 @@ jobs:
           say site "$(changes "^(site/|std/|cmd/stddocs/|docs/adr/|pkg/(frontend|core)/|$ci)" && echo true || echo false)"
           say proofs "$(changes "^(std/|cmd/provestd/|pkg/(cache|core|frontend|kernel|prover|verify)/|$ci)" && echo true || echo false)"
           say mutants "$(changes "^(pkg/(kernel|prover|verify)/|$ci)" && echo true || echo false)"
-          jobs="$(programs ubuntu-24.04 language 2)"
+          { echo 'changed<<END'; grep -E '^(std|examples|bench/programs|pkg/toolchain)/' paths || true; echo END; } >> "$GITHUB_OUTPUT"
+          # The examples that it changes are proved here, and the others on main.
+          jobs="$(programs ubuntu-24.04 "language$(grep -qE '^(examples|bench/programs)/|^pkg/toolchain/examples_test\.go$' paths && echo ,examples)" 2)"
           if changes "^(pkg/(arm64|core|elf|interp|ir|native|x86)/|std/internal/(coroutines|entry|machine|syscall)/|$ci)"; then
             # What runs can be wrong anywhere, on either processor.
-            jobs+="$(programs ubuntu-24.04 library,slow 3)$(programs ubuntu-24.04-arm $all 4)"
+            jobs+="$(programs ubuntu-24.04 library,slow 3)$(programs ubuntu-24.04-arm language,library,slow 4)"
           elif grep -qE '^(std|examples)/|^pkg/toolchain/' paths; then
-            { echo 'changed<<END'; grep -E '^(std|examples|pkg/toolchain)/' paths; echo END; } >> "$GITHUB_OUTPUT"
             jobs+="$(programs ubuntu-24.04 library 2)"
           fi
           say programs "[${jobs%,}]"
@@ -191,7 +192,9 @@ jobs:
         env:
           TESTS: ${{ matrix.tests }}
           PART: ${{ matrix.part }}
-          CHANGED: ${{ needs.plan.outputs.changed }}
+          # A group library with others is that of a change to how code is made, which can
+          # break any test of it.
+          CHANGED: ${{ contains(fromJSON('["library", "language,examples"]'), matrix.tests) && needs.plan.outputs.changed || '' }}
         run: ../../toolchain.test -test.v -test.timeout 12m | tee ../../log
       - name: Slowest tests
         if: always()
