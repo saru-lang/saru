@@ -40,3 +40,11 @@ Feature: Proving a package
     When a copy of it in another directory is checked
     Then all its proofs are used again
     And the copy gets no files of the cache
+
+  @proving/what-is-written-out
+  Scenario: A function that gives what is worked out from written texts needs no steps
+    Given functions and constants that give the JSON of lists, records, tables and options of written texts
+    And a function that gives a list of many texts with values in them
+    When the package is checked
+    Then all of it is proved without any steps
+    And a promise that says another text is refused
