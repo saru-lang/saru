@@ -18,9 +18,6 @@ use std::internal::groups
 use std::internal::suites
 use std::time
 
-# One direction: the secret that its keys come from, how many records have used them, and
-# whether its sender has said with close_notify that no more comes. Each side ends its own
-# direction only, and the other one goes on, after RFC 8446, 6.1.
 pub type Side(secret: bytes, key: suites.Key, nonce: bytes, count: int, isClosed: bool)
 
 # What is waited for. Data flows only when it is open.
@@ -71,7 +68,6 @@ pub type Session(stage: Stage, host: bytes, protocols: List[bytes], protocol: by
         require isSound(self)
         ensure isSound(self) and Received(self, reply, data) == received(old(self), more, trusted, now)
 
-    # reply is the records that carry data.
     fn send(mut self, data: bytes, mut reply: bytes):
         require isSound(self) and self.stage is Open and not self.ours.isClosed
         ensure isSound(self) and Sent(self, reply) == sent(old(self), data)
@@ -91,12 +87,10 @@ pub type Session(stage: Stage, host: bytes, protocols: List[bytes], protocol: by
         require isSound(self) and self.stage is Open and not self.ours.isClosed and self.host == "" and len(key) == 32 and len(chance) == 24
         ensure isSound(self) and Sent(self, reply) == old(self).ticketMessage(key, chance, now)
 
-    # Tells the other side that no more comes. What that one sends is still received.
     fn closeWriting(mut self, mut reply: bytes):
         require isSound(self) and self.stage is Open and not self.ours.isClosed
         ensure isSound(self) and Sent(self, reply) == ended(old(self))
 
-    # Whether nothing that still comes counts.
     fn isOver(self) -> bool:
         return self.stage is Broken or self.theirs.isClosed
 
@@ -558,7 +552,6 @@ const longestVisit = 7 * time.day  # how long a ticket may last
 fn renewed(s: Side) -> Side:
     return side(s.key.suite, derived(s.key.suite, s.secret, "traffic upd", "", suites.width(s.key.suite)))
 
-# A server that takes new keys may ask for the same. Who sends no more needs none.
 fn updated(r: Received, m: bytes) -> Received:
     t = r.state
     if len(m) != 5 or m[4] > 1:
@@ -619,7 +612,6 @@ fn answers(r: Received, s: bytes, at: int, trusted: List[x509.Certificate], now:
 fn isFlowing(s: Stage) -> bool:
     return s is Open or s is Show
 
-# The alert close_notify. Its first byte says how bad that is, which does not count (RFC 8446, 6).
 const closeNotify: List[bytes] = ["\x01\x00", "\x02\x00"]
 
 fn content(r: Received, kind: int, data: bytes, trusted: List[x509.Certificate], now: time.Time) -> Received:
@@ -689,8 +681,7 @@ pub fn ended(t: Session) -> r: Sent:
         return Sent(t.with(stage = Broken(Worn)), "")
     return Sent(t.with(ours = used(t.ours).with(isClosed = true)), wrapped(t.ours, alertKind, closeNotify[0]))
 
-# What RFC 8446, 6.1, says of close_notify. When a whole record with it comes from the other
-# side, this one can still send, and nothing that comes after it counts.
+# Of RFC 8446, 6.1, this leaves out user_canceled, which counts as Refused.
 law closeNotifyEndsOneWay(t: Session, whole: bytes, more: bytes, trusted: List[x509.Certificate], now: time.Time):
     require isSound(t) and t.stage is Open and not t.theirs.isClosed and t.theirs.count < limit and t.input == "" and t.message == ""
     require 5 <= len(whole) <= pieceLimit + 261 and whole[0] == dataKind and binary.readBig(whole, 3, 2) == len(whole) - 5
@@ -698,20 +689,16 @@ law closeNotifyEndsOneWay(t: Session, whole: bytes, more: bytes, trusted: List[x
     ensure received(t, whole + more, trusted, now)
         == Received(t.with(theirs = used(t.theirs).with(isClosed = true)), "", "")
 
-# Whatever comes, only this side ends what it sends itself, unless something is broken.
 pub law onlyOursEndsOurs(t: Session, more: bytes, trusted: List[x509.Certificate], now: time.Time):
     require isSound(t) and t.stage is Open and all(0 <= b < 256 for b in t.input) and all(0 <= b < 256 for b in more)
     after = received(t, more, trusted, now).state
     ensure after.stage is Broken or after.stage is Open and after.ours.isClosed == t.ours.isClosed
 
-# And to end it changes nothing for what the other side still sends.
 pub law endedStillHears(t: Session):
     require isSound(t) and t.stage is Open and not t.ours.isClosed
     after = ended(t).state
     ensure after.theirs == t.theirs and (after.stage is Broken or after.stage is Open and after.ours.isClosed)
 
-# There is more to 6.1 that is left out: user_canceled counts as a side that gave up, and an
-# end of the connection without close_notify is for whoever has the connection to notice.
 
 pub law staysSound(t: Session, more: bytes, trusted: List[x509.Certificate], now: time.Time):
     require isSound(t) and all(0 <= b < 256 for b in t.input) and all(0 <= b < 256 for b in more)

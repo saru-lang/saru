@@ -16,7 +16,6 @@ fn known(name: bytes, host: bytes) -> Option[List[bytes]]:
     written = inHosts(host)
     return Some(written) if len(written) > 0 else None
 
-# All addresses of a host.
 fn lookup(host: bytes) -> List[bytes]:
     mut out: List[bytes] = []
     match syscall.ended(host):
@@ -37,7 +36,6 @@ fn lookup(host: bytes) -> List[bytes]:
                                 for address in addresses:
                                     out.push(address.clone())
                             case Err(why):
-                                # The other kind would fare no better.
                                 if why is Unknown or why is Silent:
                                     break
                     case None:
@@ -55,19 +53,17 @@ fn unpacked(s: bytes) -> List[bytes]:
             out.push(s[17 * i + 1:17 * i + 1 + count].clone())
     return out
 
-# What the attempts to look a host up gave.
 type Lookup(said: Result[List[bytes], dns.Problem], ghost did: List[dns.Attempt])
 
-const rounds = 2  # how often each name server is asked
+const roundsOfServers = 2
 
-# Asks the name servers for the addresses of a host, one after the other until one knows.
 fn askServers(servers: List[bytes], asked: bytes, kind: dns.Kind) -> Lookup:
     require all(len(s) == 4 or len(s) == 16 for s in servers) and 12 <= len(asked) < 65536
     ensure dns.isSearched(servers, result.did, result.said, asked, kind)
     mut last = dns.Silent
     proof:
         mut did: List[dns.Attempt] = []
-    for round in range(rounds):
+    for round in range(roundsOfServers):
         invariant last is not dns.Unknown
         invariant all(a.server in servers and dns.isFaithful(a, asked) for a in did)
         invariant all(not dns.isSettled(dns.outcome(a, asked, kind)) for a in did)
@@ -94,32 +90,30 @@ fn askServers(servers: List[bytes], asked: bytes, kind: dns.Kind) -> Lookup:
 
 type Tried(said: Result[List[bytes], dns.Problem], ghost did: dns.Attempt)
 
-# Asks one of them. What does not fit into a datagram comes over a stream.
 fn askServer(server: bytes, asked: bytes, kind: dns.Kind) -> Tried:
     require (len(server) == 4 or len(server) == 16) and 12 <= len(asked) < 65536
     ensure result.did.server == server and dns.isFaithful(result.did, asked)
     ensure result.said == dns.outcome(result.did, asked, kind)
-    got = byDatagram(server, asked)
+    got = replyByDatagram(server, asked)
     match got.reply:
         case None:
             return Tried(Err(dns.Silent), dns.Attempt(server, got.strays, None, None))
         case Some(reply):
             said = dns.answer(asked, reply, kind)
             if said == Err(dns.Cut):
-                match byStream(server, asked):
+                match replyByStream(server, asked):
                     case Some(whole):
                         return Tried(dns.answer(asked, whole, kind), dns.Attempt(server, got.strays, Some(reply.clone()), Some(whole.clone())))
                     case None:
                         pass
             return Tried(said, dns.Attempt(server, got.strays, Some(reply.clone()), None))
 
-const replyTime = 2 * time.second  # how long a name server has for a datagram
-const mostStrays = 1000  # datagrams that are looked at
+const datagramTime = 2 * time.second
+const mostStrays = 1000
 
 type Datagrams(reply: Option[bytes], ghost strays: List[bytes])
 
-# The first datagram from the server that is a reply.
-fn byDatagram(server: bytes, asked: bytes) -> Datagrams:
+fn replyByDatagram(server: bytes, asked: bytes) -> Datagrams:
     require (len(server) == 4 or len(server) == 16) and len(asked) >= 12
     ensure all(not dns.isReply(asked, s) for s in result.strays)
     ensure result.reply is None or dns.isReply(asked, result.reply.value)
@@ -129,7 +123,7 @@ fn byDatagram(server: bytes, asked: bytes) -> Datagrams:
     if id < 0:
         return Datagrams(None, strays)
     socket = DatagramSocket.of(id)
-    until = ticksAfter(replyTime)
+    until = ticksAfter(datagramTime)
     _ = syscall.send(socket.id, asked)
     for _ in range(mostStrays):
         invariant all(not dns.isReply(asked, s) for s in strays)
@@ -145,8 +139,7 @@ fn byDatagram(server: bytes, asked: bytes) -> Datagrams:
 
 const streamTime = 5 * time.second
 
-# In a stream, the length comes before each message.
-fn byStream(server: bytes, asked: bytes) -> Option[bytes]:
+fn replyByStream(server: bytes, asked: bytes) -> Option[bytes]:
     require (len(server) == 4 or len(server) == 16) and 12 <= len(asked) < 65536
     match reachPlace("", syscall.place(server, 53), streamTime, effects.plain("")):
         case Err(_):
@@ -219,9 +212,8 @@ fn inHosts(host: bytes) -> List[bytes]:
                         pass
     return out
 
-const mostServers = 3  # name servers that count, as elsewhere on Linux
+const mostServers = 3
 
-# The name servers in the settings of the system.
 fn nameServers() -> List[bytes]:
     ensure all(len(s) == 4 or len(s) == 16 for s in result)
     mut out: List[bytes] = []

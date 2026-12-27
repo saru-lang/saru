@@ -50,7 +50,7 @@ fn question(id: int, name: bytes, kind: Kind) -> Option[bytes]:
 pub type Problem = Unknown  # there is no such host
     | Cut  # the answer is too long and must be asked for over TCP
     | Bad  # not an answer to the question, or one that says nothing
-    | Silent  # nothing came that answers the question
+    | Silent
 
 # Where the name that begins at at ends. A length above 191 is the first of two
 # bytes that say where in the message the rest of the name is.
@@ -102,18 +102,13 @@ fn answer(asked: bytes, reply: bytes, kind: Kind) -> Result[List[bytes], Problem
         return Err(Bad)
     return records(reply, len(asked), binary.readBig16(reply, 6), kind)
 
-# Whether this is a reply to the question, which it repeats with its id. Others can send
-# datagrams as well, and guess the id only by chance (RFC 5452, 9.1).
 fn isReply(asked: bytes, reply: bytes) -> bool:
     require len(asked) >= 12
     return len(reply) >= len(asked) and reply[:2] == asked[:2] and reply[2] >= 128
         and reply[4:6] == asked[4:6] and reply[12:len(asked)] == asked[12:]
 
-# What came from a server that was asked, for promises to speak of: the datagrams ahead of the
-# reply, the reply, and what came over a stream when that was cut.
-pub type Attempt(server: bytes, strays: List[bytes], reply: Option[bytes], whole: Option[bytes])
+pub type Attempt(server: bytes, strays: List[bytes], reply: Option[bytes], replyByStream: Option[bytes])
 
-# Whether the first datagram that is a reply was taken for it, and no other.
 pub fn isFaithful(a: Attempt, asked: bytes) -> bool:
     require len(asked) >= 12
     return all(not isReply(asked, s) for s in a.strays) and (a.reply is None or isReply(asked, a.reply.value))
@@ -123,14 +118,11 @@ pub fn outcome(a: Attempt, asked: bytes, kind: Kind) -> Result[List[bytes], Prob
     if a.reply is None:
         return Err(Silent)
     said = answer(asked, a.reply.value, kind)
-    return answer(asked, a.whole.value, kind) if said == Err(Cut) and a.whole is Some else said
+    return answer(asked, a.replyByStream.value, kind) if said == Err(Cut) and a.replyByStream is Some else said
 
-# Whether no other server has to be asked. One that knows of no such host speaks for all.
 fn isSettled(said: Result[List[bytes], Problem]) -> bool:
     return said is Ok or said == Err(Unknown)
 
-# Whether the attempts are all that it takes to say this. The last one said it, and those before
-# it gave nothing. Or none gave anything, and every server was asked.
 pub fn isSearched(servers: List[bytes], did: List[Attempt], said: Result[List[bytes], Problem], asked: bytes, kind: Kind) -> bool:
     require len(asked) >= 12
     if not all(a.server in servers and isFaithful(a, asked) for a in did):
