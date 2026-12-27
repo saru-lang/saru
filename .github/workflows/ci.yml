@@ -31,6 +31,45 @@ jobs:
       # The limits on instructions in bench need macOS on a real machine: go test ./bench
       - run: go test $(go list ./... | grep -v /pkg/toolchain)
 
+  # What the site is made of: its own files, the promises that its pages show, and
+  # what reads them.
+  site:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - name: Look for a change to it
+        id: changed
+        run: |
+          paths='^(site/|std/|cmd/stddocs/|docs/adr/|go\.mod$|pkg/(frontend|core)/|\.github/workflows/ci\.yml$)'
+          # A pull request is checked out as merged, so its first parent is main.
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]] || git diff --name-only HEAD^1 HEAD | grep -E "$paths"; then
+            echo "yes=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-go@v7
+        if: steps.changed.outputs.yes
+        with:
+          go-version: 1.27.x
+          check-latest: true
+          cache-dependency-path: go.mod
+      - uses: actions/setup-node@v6
+        if: steps.changed.outputs.yes
+        with:
+          node-version-file: site/package.json
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - name: Build the site and check its links
+        if: steps.changed.outputs.yes
+        working-directory: site
+        run: |
+          npm ci
+          npm run check
+          npm test
+          npm run build
+          npm run links
+
   # Proving the standard library and the mutants take as long as all the rest of
   # pkg/toolchain, and do not depend on the system.
   proofs:
