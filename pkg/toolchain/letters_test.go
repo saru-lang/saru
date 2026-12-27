@@ -132,7 +132,7 @@ fn one(mut out: bytes, kind: int, a: bytes, b: bytes):
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    records = s.split(0)
+    records = s.split("\0")
     for i in range(len(records)):
         r = records[i]
         if len(r) > 0:
@@ -322,7 +322,7 @@ impl f(s: bytes) -> bytes:
     mut out: bytes = []
     mut jar = cookie.newJar()
     now = time.fromUnix(1766577600, time.second)
-    lines = s.split('\n')
+    lines = s.split("\n")
     for i in range(len(lines)):
         match lines[i].cut("\t"):
             case Some(c):

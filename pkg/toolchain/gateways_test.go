@@ -85,7 +85,7 @@ impl Tells:
 
 # The kind of server, its address, and what it needs, each in a line.
 impl f(s: bytes):
-    parts = s.split('\n')
+    parts = s.split("\n")
     if len(parts) < 3:
         return
     if parts[0] == "fcgi":

@@ -84,6 +84,27 @@ func TestFormatRenamesMethodsByTheirType(t *testing.T) {
 	}
 }
 
+// What bytes are split by was one byte before, and is bytes as it is a string for a string.
+func TestFormatSplitsBytesByBytes(t *testing.T) {
+	t.Parallel()
+	const spec = "fn f(b: bytes, by: int, s: string) -> int:\n    require 0 <= by < 256\n    ensure true\n"
+	const old = `impl f(b: bytes, by: int, s: string) -> int:
+    n = len(b.split(',')) % 9 + len(b.split('"')) % 9 + len(b.splitAfter('\n')) % 9
+    return n + len(b.split('\'')) % 9 + len(b.split(by)) % 9 + len(s.split(",")) % 9
+`
+	const now = `impl f(b: bytes, by: int, s: string) -> int:
+    n = len(b.split(",")) % 9 + len(b.split("\"")) % 9 + len(b.splitAfter("\n")) % 9
+    return n + len(b.split("'")) % 9 + len(b.split([by])) % 9 + len(s.split(",")) % 9
+`
+	dir := written(t, map[string]string{"spec.sa": spec, "code.sa": old})
+	if r, err := Format(dir, false); err != nil || len(r.Diagnostics) != 0 {
+		t.Fatalf("got %v, %v", r, err)
+	}
+	if got := content(t, dir, "code.sa"); got != now {
+		t.Errorf("got:\n%s", got)
+	}
+}
+
 func TestFormatLeavesFilesWithErrorsAlone(t *testing.T) {
 	t.Parallel()
 	bad := "impl plain(x: int)->int:\n    return x +\n"

@@ -40,6 +40,10 @@ func TestRenewed(t *testing.T) {
 			"use std::strings\n\nimpl f(s: bytes) -> bytes:\n    if strings.hasPrefix(s, \"a\") or strings.isSpace(s[0]):\n        return strings.trimSpace(self.bytes)\n    strings.indexAt(s, \"b\")\n    return strings.join(strings.split(s[1:], ','), \";\")\n",
 			"\nimpl f(s: bytes) -> bytes:\n    if s.startsWith(\"a\") or bytes.isSpace(s[0]):\n        return self.bytes.trim()\n    bytes.findAt(s, \"b\")\n    return bytes.join(s[1:].split(','), \";\")\n",
 		},
+		"functions that a type of the language has now": {
+			"use std.fmt\nx = fmt.padLeft(a + b, 3, ' ') + fmt.padRight(s, n, c) + fmt.show(a)\n",
+			"use std::text::format\nx = (a + b).padStart(3, ' ') + s.padEnd(n, c) + format.show(a)\n",
+		},
 		"names of the language": {
 			"use std::cmp\nuse std::ops\n\ntype A(n: int) implements cmp.Ordered, ops.Over\n\nfn f[T: cmp.Ordered](a: T, b: T) -> T:\n    return cmp.min(a, b)\n",
 			"\ntype A(n: int) implements Ordered, Divide\n\nfn f[T: Ordered](a: T, b: T) -> T:\n    return min(a, b)\n",

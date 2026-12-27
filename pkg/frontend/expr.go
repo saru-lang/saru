@@ -98,6 +98,10 @@ func (c *checker) names(t *fnDecl) []core.Param {
 	if of != nil {
 		return of.Params
 	}
+	// The code of a method of a type goes by the name of what is stored.
+	if d := c.defs[t.mod.full(strings.Replace(t.Name, stored, "", 1))]; d != nil && len(d.Params) == len(t.Params) {
+		return d.Params
+	}
 	return t.Params
 }
 

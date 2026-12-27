@@ -48,7 +48,7 @@ const layoutsCode = `use std::time
 # A line has seconds, nanoseconds, minutes of an offset and a layout.
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    for line in s.split('\n'):
+    for line in s.split("\n"):
         out.append(one(line))
         out.push('\n')
     return out
@@ -70,7 +70,7 @@ fn textOf(b: bytes) -> Option[string]:
     return Some(out)
 
 fn one(line: bytes) -> bytes:
-    words = line.split('\t')
+    words = line.split("\t")
     if len(words) != 4:
         return "no line"
     nanos = number(words[1])
@@ -253,7 +253,7 @@ func TestTextsOfOthersAreRead(t *testing.T) {
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    for line in s.split('\n'):
+    for line in s.split("\n"):
         out.append(read(line, time.rfc3339))
         out.push(' ')
         mut more: bytes = "at "

@@ -379,6 +379,15 @@ pub impl total(a: int, b: int, c: int) -> int
 	}
 }
 
+// A method can say its answer in the promise and still be left without an argument, by code
+// as by promises.
+func TestMethodsWithAnswersHaveParametersWithValues(t *testing.T) {
+	t.Parallel()
+	const spec = "pub type Step(size: int):\n    fn far(self, times: int = 3) -> int:\n        require 0 <= self.size < 100 and 0 <= times < 100\n        return self.size * times\n\nfn run(n: int) -> bytes:\n    require n == 7\n    ensure result == Step(2).far().decimal() + \" \" + Step(2).far(5).decimal()\n"
+	const code = "impl Step:\n    pub impl far(self, times: int) -> int:\n        return self.size * times\n\nimpl run(n: int) -> bytes:\n    step = Step(2)\n    return f\"{step.far()} {step.far(5)}\"\n"
+	runsEverywhere(t, spec, code, "6 10")
+}
+
 // [spec: calls/refused-with-the-reason]
 func TestDefaultValuesThatAreRefused(t *testing.T) {
 	t.Parallel()

@@ -44,7 +44,7 @@ fn call(name: bytes, a: complex.Complex, b: complex.Complex) -> complex.Complex:
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    lines = s.split('\n')
+    lines = s.split("\n")
     for i in range(len(lines)):
         w = lines[i].words()
         if len(w) >= 5:

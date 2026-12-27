@@ -615,6 +615,7 @@ func (c *checker) ghostMethod(e *core.Expr) {
 	}
 	c.calledHere(e, t)
 	c.renews(e, t)
+	c.takesBytes(e, t)
 	if c.meansOfTable(e, t) {
 		return
 	}

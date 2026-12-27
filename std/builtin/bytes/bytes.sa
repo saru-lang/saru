@@ -13,8 +13,15 @@ pub impl Change:
     pub new: view bytes
 
 # The parts of s are views, so nothing is copied.
-pub impl split(s: bytes, by: u8) -> List[view bytes]:
-    ensure len(result) >= 1
+pub impl split(s: bytes, by: bytes) -> List[view bytes] from s:
+    if len(by) == 1:
+        proof:
+            splitByOne(s, by)
+        return splitAtByte(s, by[0])
+    return splitAtMost(s, by, len(s) + 1)
+
+fn splitAtByte(s: bytes, by: u8) -> List[view bytes]:
+    ensure result == splitFirst(s, by, len(s))
     mut parts = 1
     for i, c in s:
         invariant 1 <= parts <= i + 1
@@ -81,6 +88,9 @@ lemma partSoFar(s: bytes, by: int, n: int, m: int):
         partSoFar(s, by, n, m - 1)
 
 pub impl isSpace(c: int) -> bool
+
+proof whiteSpaceIsAscii(c: int):
+    pass
 
 pub impl isDigit(c: int) -> bool:
     return '0' <= c and c <= '9'
@@ -750,8 +760,77 @@ lemma joinSplit(s: bytes, by: int, n: int):
             joinLastByte(before, sep, s[n - 1])
             assert splitFirst(s, by, n) == set(before, len(before) - 1, before[len(before) - 1] + [s[n - 1]])
 
-proof splitComesBack(s: bytes, by: int):
-    joinSplit(s, by, len(s))
+proof splitComesBack(s: bytes, by: bytes):
+    partsJoin(s, by, len(s) + 1)
+
+lemma partsJoin(s: bytes, by: bytes, n: int):
+    ensure len(partsOf(s, by, n)) >= 1 and join(partsOf(s, by, n), by) == s
+    decreases n
+    if n > 1 and find(s, by) is Some:
+        at = find(s, by).value
+        findAt(s, by)
+        rest = partsOf(s[at + len(by):], by, n - 1)
+        partsJoin(s[at + len(by):], by, n - 1)
+        joinAhead(s[:at], rest, by, len(rest))
+        assert s == s[:at] + by + s[at + len(by):]
+
+lemma joinAhead(first: bytes, rest: List[bytes], by: bytes, n: int):
+    require 1 <= n <= len(rest)
+    ensure joinFirst([first] + rest, by, n + 1) == first + by + joinFirst(rest, by, n)
+    decreases n
+    assert ([first] + rest)[n] == rest[n - 1]
+    if n > 1:
+        joinAhead(first, rest, by, n - 1)
+
+proof splitTakesOutBy(s: bytes, by: bytes):
+    partsLackBy(s, by, len(s) + 1)
+
+lemma partsLackBy(s: bytes, by: bytes, n: int):
+    require len(by) > 0 and n > len(s)
+    ensure len(partsOf(s, by, n)) >= 1 and all(not contains(part, by) for part in partsOf(s, by, n))
+    decreases n
+    findIsFirst(s, by)
+    if n <= 1:
+        assert s == ""
+        assert not contains(s, by)
+    elif find(s, by) is Some:
+        at = find(s, by).value
+        findAt(s, by)
+        partsLackBy(s[at + len(by):], by, n - 1)
+        assert not contains(s[:at], by):
+            assert all(not hasAt(s[:at], by, i) for i in range(at + 1)):
+                if hasAt(s[:at], by, i):
+                    assert s[:at][i:i + len(by)] == s[i:i + len(by)]
+                    assert hasAt(s, by, i)
+
+proof splitByOne(s: bytes, by: bytes):
+    if len(by) == 1:
+        assert by == [by[0]]
+        partsByOne(s, by[0], len(s) + 1)
+
+lemma partsByOne(s: bytes, by: int, n: int):
+    require n > len(s)
+    ensure partsOf(s, [by], n) == splitFirst(s, by, len(s))
+    decreases n
+    findIsFirst(s, [by])
+    findAt(s, [by])
+    if n > 1:
+        match find(s, [by]):
+            case Some(at):
+                assert s[at:at + 1][0] == by
+                assert all(s[k] != by for k in range(at)):
+                    if s[k] == by:
+                        assert s[k:k + 1] == [by]
+                        assert hasAt(s, [by], k)
+                partsAfter(s, by, at, len(s))
+                rest = s[at + 1:]
+                partsByOne(rest, by, n - 1)
+            case None:
+                assert all(s[k] != by for k in range(len(s))):
+                    if s[k] == by:
+                        assert s[k:k + 1] == [by]
+                        assert hasAt(s, [by], k)
+                onePart(s, by, len(s))
 
 pub impl join(parts: List[view bytes], by: bytes) -> bytes:
     mut out: bytes = []
@@ -1156,25 +1235,50 @@ pub impl findLastAny(s: bytes, these: bytes) -> Option[int]:
     assert lastAny(s, these, n) is None
     return None
 
-pub impl splitAfter(s: bytes, by: u8) -> List[view bytes]:
+pub impl splitAfter(s: bytes, by: bytes) -> List[view bytes] from s:
+    parts = split(s, by)
     mut out: List[view bytes] = []
+    out.reserve(len(parts))
     mut from = 0
-    for i in range(len(s)):
-        invariant 0 <= from <= i
-        invariant len(out) + 1 == len(splitFirst(s, by, i))
-        invariant all(out[j] == splitFirst(s, by, i)[j] + [by] for j in range(len(out)))
-        invariant s[from:i] == splitFirst(s, by, i)[len(out)]
-        if s[i] == by:
-            out.push(s[from:i + 1])
-            from = i + 1
-    out.push(s[from:])
-    assert out == splitAfter(s, by)
+    proof:
+        splitComesBack(s, by)
+        joinedFrom(parts, by, 0)
+    for i, part in parts:
+        invariant 0 <= from <= len(s) and s[from:] == joinFrom(parts, by, i)
+        invariant out == splitAfter(s, by)[:i]
+        mut end = from + len(part)
+        if i < len(parts) - 1:
+            end += len(by)
+        proof:
+            whole = part + (by if i < len(parts) - 1 else "")
+            assert s[from:] == whole + joinFrom(parts, by, i + 1)
+            assert end == from + len(whole) and end <= len(s)
+            assert s[from:end] == s[from:][:len(whole)]
+            assert s[end:] == s[from:][len(whole):]
+        out.push(s[from:end])
+        from = end
     return out
 
-lemma afterList(parts: List[bytes], by: int):
+fn joinFrom(parts: List[bytes], by: bytes, i: int) -> bytes:
+    decreases len(parts) - i
+    if i < 0 or i >= len(parts):
+        return ""
+    if i == len(parts) - 1:
+        return parts[i]
+    return parts[i] + by + joinFrom(parts, by, i + 1)
+
+lemma joinedFrom(parts: List[bytes], by: bytes, i: int):
+    require 0 <= i < len(parts)
+    ensure join(parts, by) == (joinFirst(parts, by, i) + by if i > 0 else "") + joinFrom(parts, by, i)
+    decreases len(parts) - i
+    if i < len(parts) - 1:
+        joinedFrom(parts, by, i + 1)
+        assert joinFirst(parts, by, i + 1) == (joinFirst(parts, by, i) + by if i > 0 else "") + parts[i]
+
+lemma afterList(parts: List[bytes], by: bytes):
     require len(parts) >= 1
-    ensure [parts[i] + ([by] if i < len(parts) - 1 else []) for i in range(len(parts))]
-        == [parts[i] + [by] for i in range(len(parts) - 1)] + [parts[len(parts) - 1]]
+    ensure [parts[i] + (by if i < len(parts) - 1 else "") for i in range(len(parts))]
+        == [parts[i] + by for i in range(len(parts) - 1)] + [parts[len(parts) - 1]]
     pass
 
 lemma joinWithBy(parts: List[bytes], sep: bytes, k: int):
@@ -1193,38 +1297,35 @@ lemma joinWithBy(parts: List[bytes], sep: bytes, k: int):
         assert joinFirst(full, "", k) == joinFirst(full, "", k - 1) + parts[k - 1] + sep
         assert joinFirst(parts, sep, k) == joinFirst(parts, sep, k - 1) + sep + parts[k - 1]
 
-proof splitAfterComesBack(s: bytes, by: int):
+proof splitAfterComesBack(s: bytes, by: bytes):
     parts = split(s, by)
     after = splitAfter(s, by)
-    somePart(s, by, len(s))
     assert len(parts) >= 1
-    assert parts == splitFirst(s, by, len(s))
     afterList(parts, by)
     m = len(parts)
-    assert after == [parts[i] + [by] for i in range(m - 1)] + [parts[m - 1]]
+    assert after == [parts[i] + by for i in range(m - 1)] + [parts[m - 1]]
     assert len(after) == m
     if m == 1:
         assert joinFirst(after, "", 1) == parts[0]
-        assert joinFirst(parts, [by], 1) == parts[0]
-        assert joinFirst(after, "", m) == joinFirst(parts, [by], m)
+        assert joinFirst(parts, by, 1) == parts[0]
+        assert joinFirst(after, "", m) == joinFirst(parts, by, m)
     else:
-        sep: bytes = [by]
-        joinWithBy(parts, sep, m - 1)
+        joinWithBy(parts, by, m - 1)
         assert joinFirst(after, "", m) == joinFirst(after, "", m - 1) + after[m - 1]
         assert after[m - 1] == parts[m - 1]
-        prefix = [parts[i] + sep for i in range(m - 1)]
+        prefix = [parts[i] + by for i in range(m - 1)]
         assert after == prefix + [parts[m - 1]]
         assert all(after[i] == prefix[i] for i in range(m - 1))
         joinFirstPrefix(after, prefix, "", m - 1)
         assert joinFirst(after, "", m - 1) == joinFirst(prefix, "", m - 1)
-        assert joinFirst(prefix, "", m - 1) == joinFirst(parts, sep, m - 1) + sep
-        assert joinFirst(parts, sep, m) == joinFirst(parts, sep, m - 1) + sep + parts[m - 1]
-        assert joinFirst(after, "", m) == joinFirst(parts, sep, m - 1) + sep + parts[m - 1]
-        assert joinFirst(after, "", m) == joinFirst(parts, sep, m)
+        assert joinFirst(prefix, "", m - 1) == joinFirst(parts, by, m - 1) + by
+        assert joinFirst(parts, by, m) == joinFirst(parts, by, m - 1) + by + parts[m - 1]
+        assert joinFirst(after, "", m) == joinFirst(parts, by, m - 1) + by + parts[m - 1]
+        assert joinFirst(after, "", m) == joinFirst(parts, by, m)
     assert join(after, "") == joinFirst(after, "", m)
-    assert join(parts, [by]) == joinFirst(parts, [by], m)
-    joinSplit(s, by, len(s))
-    assert joinFirst(parts, [by], m) == s
+    assert join(parts, by) == joinFirst(parts, by, m)
+    splitComesBack(s, by)
+    assert joinFirst(parts, by, m) == s
     assert join(after, "") == s
 
 pub impl wordsBy(s: bytes, isGap: fn(int) -> bool) -> List[view bytes] from s:

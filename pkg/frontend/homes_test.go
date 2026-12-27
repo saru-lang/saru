@@ -211,10 +211,10 @@ func TestReceiversOfHelpers(t *testing.T) {
 	const saw = "type Saw(n: int):\n    fn split(self, b: bytes) -> List[bytes]:\n        ensure len(result) >= 0\n\ntype Page(text: bytes, name: string)\n\nfn f(b: bytes) -> bool:\n    ensure result == result\n"
 	const code = "impl Saw:\n    impl split(self, b: bytes) -> List[bytes]:\n        return [b.clone()]\n\nimpl f(b: bytes) -> bool:\n    assert helper(b) == helper(b)\n    return true\n\n"
 	for name, c := range map[string][2]string{
-		"bytes":                     {"fn helper(b: bytes) -> List[bytes]:\n    return b[1:].split(',')\n", ""},
-		"a name for some of them":   {"fn helper(b: bytes) -> int:\n    c = b + \"a\"\n    return len(c.split(','))\n", ""},
-		"a method of a method":      {"fn helper(b: bytes) -> int:\n    return len(b.trim().split(','))\n", ""},
-		"a field":                   {"fn helper(b: bytes) -> int:\n    return parts(Page(b, \"\"))\n\nfn parts(p: Page) -> int:\n    return len(p.text.split(',')) + len(p.name.split(\",\"))\n", ""},
+		"bytes":                     {"fn helper(b: bytes) -> List[bytes]:\n    return b[1:].split(\",\")\n", ""},
+		"a name for some of them":   {"fn helper(b: bytes) -> int:\n    c = b + \"a\"\n    return len(c.split(\",\"))\n", ""},
+		"a method of a method":      {"fn helper(b: bytes) -> int:\n    return len(b.trim().split(\",\"))\n", ""},
+		"a field":                   {"fn helper(b: bytes) -> int:\n    return parts(Page(b, \"\"))\n\nfn parts(p: Page) -> int:\n    return len(p.text.split(\",\")) + len(p.name.split(\",\"))\n", ""},
 		"the type that has it":      {"fn helper(b: bytes) -> int:\n    return len(Saw(1).split(b))\n", "helper"},
 		"a parameter of that type":  {"fn helper(b: bytes) -> int:\n    return cut(Saw(1), b)\n\nfn cut(s: Saw, b: bytes) -> int:\n    return len(s.split(b))\n", "helper"},
 		"a name that is used twice": {"fn helper(b: bytes) -> int:\n    return len([1 for b in [Saw(1)] if len(b.split(\"\")) > 0])\n", "helper"},

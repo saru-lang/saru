@@ -18,7 +18,7 @@ const lined = `use std::encoding::json
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    for line in s.split('\n'):
+    for line in s.split("\n"):
         for indent in ["  ", "\t", ""]:
             match json.parse(line):
                 case Ok(v):
@@ -86,7 +86,7 @@ impl f(s: bytes) -> bytes:
         case None:
             pass
         case Some(e):
-            for line in s.split('\n'):
+            for line in s.split("\n"):
                 text = string.from(line.clone())
                 if text is Some and text.value.countBytes() < 1000:
                     out.append(e.replaceBy(text.value, swapped))
@@ -118,7 +118,7 @@ const finely = `use std::time
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    for line in s.split('\n'):
+    for line in s.split("\n"):
         match int.parse(line, 10):
             case Ok(n):
                 d = n * time.nanosecond

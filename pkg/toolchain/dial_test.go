@@ -102,7 +102,7 @@ func TestDialsFromAnAddress(t *testing.T) {
 	exe := program(t, `use std::net
 use std::time
 impl f(s: bytes) -> bytes:
-    lines = s.split('\n')
+    lines = s.split("\n")
     if len(lines) != 2:
         return "?"
     match net.connectFrom(lines[0], lines[1], 5 * time.second):

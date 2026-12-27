@@ -105,9 +105,9 @@ impl f(addresses: bytes, trusted: bytes, body: bytes) -> bytes:
     if not terms.isValid():
         return "unfit"
     client.setTls(terms)
-    lines = addresses.split('\n')
+    lines = addresses.split("\n")
     for i in range(len(lines)):
-        words = lines[i].split(' ')
+        words = lines[i].split(" ")
         if len(words) != 2:
             break
         mut sent = body.clone()

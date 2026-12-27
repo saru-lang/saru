@@ -155,7 +155,7 @@ fn note(mut out: bytes, r: Result[http.ClientResponse, errors.Problem]):
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
     mut c = http.newClient()
-    lines = s.split('\n')
+    lines = s.split("\n")
     for i in range(len(lines)):
         words = lines[i].splitAtMost(" ", 3)
         if len(words) == 3:

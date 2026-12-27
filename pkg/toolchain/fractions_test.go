@@ -35,9 +35,9 @@ fn show(mut out: bytes, a: big.Fraction):
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    lines = s.split('\n')
+    lines = s.split("\n")
     for i in range(len(lines)):
-        words = lines[i].split(' ')
+        words = lines[i].split(" ")
         if len(words) != 2:
             return out
         a = big.parseFraction(words[0])
