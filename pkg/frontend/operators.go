@@ -133,7 +133,7 @@ func (d *interfaceDecl) open() bool { return len(d.params) > 0 }
 // whose method changes or takes an operand.
 func (d *interfaceDecl) operates(method string) bool {
 	if method == comes {
-		return d.name == "Ordered" && d.mod.path == operatorsPath
+		return d.name == "Ordered" && d.mod.is(operatorsPath)
 	}
 	sides := 2
 	if method == "negative" {

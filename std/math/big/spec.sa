@@ -105,6 +105,10 @@ type Int = int implements Ordered, Minus, Negative, Plus, FloorDivide, Remainder
         ensure result is None or 0 < result.value < m and self * result.value % m == 1
         ensure result is Some or gcdOf(magnitude(self), m) != 1
 
+    fn nearestFloat(self, bottom: Int) -> f64:
+        require 0 <= self and 0 < bottom
+        ensure f64.bits(result) == nearestBits(self, bottom)
+
     # The square root, rounded down.
     fn sqrt(self) -> Int:
         require 0 <= self
@@ -125,8 +129,9 @@ type Int = int implements Ordered, Minus, Negative, Plus, FloorDivide, Remainder
 fn magnitude(n: int) -> int:
     return -n if n < 0 else n
 
-fn raised(a: int, n: int) -> int:
+pub fn raised(a: int, n: int) -> power: int:
     decreases n
+    ensure a <= 0 or power > 0
     return 1 if n <= 0 else a * raised(a, n - 1)
 
 fn gcdOf(a: int, b: int) -> int:
@@ -231,10 +236,8 @@ fn worthOfFloat(bits: int) -> Option[Fraction]:
     size = bits % 0x8000000000000000
     if size < 0 or size >= infinite:
         return None
-    power = size // part
-    n = size % part + (part if power > 0 else 0)
-    signed = -n if bits >= 0x8000000000000000 else n
-    shift = (power if power > 0 else 1) - 1075
+    signed = -wholeOf(size) if bits >= 0x8000000000000000 else wholeOf(size)
+    shift = shiftOf(size)
     return Some(reduced(signed << shift, 1) if shift >= 0 else reduced(signed, 1 << -shift))
 
 fn decimalOf(top: int, bottom: int, unit: int, places: int) -> bytes:
@@ -245,17 +248,17 @@ fn decimalOf(top: int, bottom: int, unit: int, places: int) -> bytes:
         + digits(n // unit, 10)
         + ("." + ['0' for i in range(places - len(rest))] + rest if places > 0 else "")
 
-fn digits(n: int, base: int) -> bytes:
+pub fn digits(n: int, base: int) -> bytes:
     decreases n
     require 2 <= base
     if n < base or base < 2:
         return [digit(n)]
     return digits(n // base, base) + [digit(n % base)]
 
-fn digit(n: int) -> int:
+pub fn digit(n: int) -> int:
     return '0' + n if n < 10 else 'a' + n - 10
 
-fn nearestBits(top: int, bottom: int) -> int:
+pub fn nearestBits(top: int, bottom: int) -> int:
     require 0 <= top and 0 < bottom
     if top == 0:
         return 0
@@ -264,6 +267,43 @@ fn nearestBits(top: int, bottom: int) -> int:
     n = halfToEven(top << shift, bottom) if shift >= 0 else halfToEven(top, bottom << -shift)
     bits = (power + 1022) * part + n
     return bits if bits < infinite else infinite
+
+fn nearestFloat(top: int, bottom: int) -> f64:
+    require 0 <= top < 0x10000000000000000 and 0 < bottom < 0x10000000000000000
+    ensure f64.bits(result) == nearestBits(top, bottom)
+
+pub law nearestIsOfQuotient(top: int, bottom: int, n: int):
+    require 0 <= top and 0 < bottom and 0 < n
+    ensure nearestBits(top * n, bottom * n) == nearestBits(top, bottom)
+
+pub law nearestIsBeyond(top: int, bottom: int):
+    require 0 < bottom and bottom << 1024 <= top
+    ensure nearestBits(top, bottom) == infinite
+
+pub law nearestIsNothing(top: int, bottom: int):
+    require 0 <= top and 0 < bottom and top << 1075 <= bottom
+    ensure nearestBits(top, bottom) == 0
+
+pub fn wholeOf(size: int) -> int:
+    return size % part + (part if size >= part else 0)
+
+pub fn shiftOf(size: int) -> int:
+    return (size // part if size >= part else 1) - 1075
+
+pub law floatIsNearest(size: int):
+    require 0 <= size < infinite
+    ensure shiftOf(size) < 0 or nearestBits(wholeOf(size) << shiftOf(size), 1) == size
+    ensure shiftOf(size) >= 0 or nearestBits(wholeOf(size), 1 << -shiftOf(size)) == size
+
+pub fn steps(size: int) -> int:
+    require 0 <= size
+    return wholeOf(size) << shiftOf(size) + 1074
+
+pub law noneIsNearer(top: int, bottom: int, other: int):
+    require 0 <= top and 0 < bottom and 0 <= other < infinite
+    ensure nearestBits(top, bottom) == infinite
+        or magnitude((top << 1074) - steps(nearestBits(top, bottom)) * bottom)
+            <= magnitude((top << 1074) - steps(other) * bottom)
 
 # The same, but -1022 if it is smaller than that.
 fn binade(top: int, bottom: int) -> int:
@@ -473,7 +513,7 @@ fn leadingTen(top: int, bottom: int) -> int:
     return guess if isThere else guess - 1
 
 fn power(a: Int, n: int) -> Int:
-    require 0 <= n < 0x100000000
+    require 0 <= n
     return raised(a, n)
 
 pub fn isPrime(n: int) -> bool:
@@ -497,7 +537,7 @@ pub law comesBack(a: Int, base: int):
     require 2 <= base <= 36
     ensure parse(format(a, base), base) == Some(a)
 
-fn numberFrom(s: bytes, base: int, n: int) -> Option[int]:
+pub fn numberFrom(s: bytes, base: int, n: int) -> Option[int]:
     decreases n
     if n <= 0 or n > len(s):
         return None
