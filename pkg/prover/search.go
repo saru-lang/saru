@@ -560,7 +560,7 @@ func (s *search) add(id int, f *kernel.Term, gen int) *result {
 				return r
 			}
 		}
-		w := kernel.Var(fmt.Sprintf("sk!%d", s.next), inner.Args[0].Sort)
+		w := kernel.Var(s.unused("sk"), inner.Args[0].Sort)
 		return s.take(&kernel.Step{Rule: kernel.Skolem, Hyps: []int{id}, Terms: []*kernel.Term{w}}, gen)
 	case s.cases(f) != nil:
 		for _, c := range s.cases(f) {

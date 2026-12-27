@@ -325,7 +325,7 @@ func (s *search) showEqual(a, b *kernel.Term, gen int) (bool, *result) {
 // show proves a claim on the way and goes on with it, or is nothing if by finds no proof. That
 // begins with the facts from first on, of which the second is that the claim is wrong.
 func (s *search) show(claim *kernel.Term, gen int, by func(first int, not *kernel.Term) *result) (bool, *result) {
-	k, w := kernel.Var("#alike", kernel.Int), kernel.Var(fmt.Sprintf("alike!%d", s.next), kernel.Int)
+	k, w := kernel.Var("#alike", kernel.Int), kernel.Var(s.unused("alike"), kernel.Int)
 	step := &kernel.Step{Rule: kernel.Least, Terms: []*kernel.Term{kernel.Forall(k, claim), w}}
 	branches, err := kernel.Apply(s.env, s.scope, step)
 	if err != nil {
@@ -377,6 +377,15 @@ func (s *search) showAlone(claim *kernel.Term, gen int) (bool, *result) {
 		s.next += most + 1
 		return &result{p, map[int]bool{}}
 	})
+}
+
+// unused names a value that nothing known speaks of. A proof that is made alone becomes a part of
+// another one, whose values have names too.
+func (s *search) unused(kind string) string {
+	if s.lone {
+		kind = "lone " + kind
+	}
+	return fmt.Sprintf("%s!%d", kind, s.next)
 }
 
 // renumbered gives a proof with other numbers for its facts.
