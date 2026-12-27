@@ -4,13 +4,9 @@
 
 pub type Kind = Name | Integer | Float | Char | String | RawString | Comment | Sign | End
 
-# s[start:end] is what stands there. isValid is false for a number that is none, as
-# 0x, and for a text or a comment that nothing closes.
 pub type Token(kind: Kind, start: int, end: int, isValid: bool)
 
-# The token that comes first from a place on. Comments are tokens only if wanted.
-# After the last one comes End, as often as asked.
-fn next(s: bytes, at: int, comments: bool) -> t: Token:
+fn next(s: bytes, at: int, comments: bool = false) -> t: Token:
     decreases len(s) - at
     require 0 <= at <= len(s)
     ensure at <= t.start <= t.end <= len(s) and (t.kind is End or t.start < t.end)
@@ -20,8 +16,7 @@ fn next(s: bytes, at: int, comments: bool) -> t: Token:
     t = tokenAt(s, start)
     return next(s, t.end, comments) if t.kind is Comment and not comments else t
 
-# All tokens but End.
-fn tokens(s: bytes, comments: bool) -> List[Token]:
+fn tokens(s: bytes, comments: bool = false) -> List[Token]:
     return tokensFrom(s, 0, comments)
 
 fn tokensFrom(s: bytes, at: int, comments: bool) -> List[Token]:
@@ -118,12 +113,71 @@ fn quoteEnd(s: bytes, at: int, quote: int) -> end: int:
         return at + 1
     return quoteEnd(s, at + 2, quote) if s[at] == '\\' and at + 1 < len(s) and s[at + 1] != '\n' else quoteEnd(s, at + 1, quote)
 
-# Whether the last quote ends a text, and is not behind a backslash that stands for
-# itself, is known from where the text ends.
 fn closed(kind: Kind, s: bytes, at: int, end: int, quote: int) -> t: Token:
     require 0 <= at < end <= len(s)
     ensure t == Token(kind, at, end, t.isValid)
-    return Token(kind, at, end, end >= at + 2 and s[end - 1] == quote and not isOpen(s, at + 1, end, quote))
+    ends = end >= at + 2 and s[end - 1] == quote and not isOpen(s, at + 1, end, quote)
+    return Token(kind, at, end, ends and isWritten(kind, s, at + 1, end - 1, quote))
+
+fn isWritten(kind: Kind, s: bytes, at: int, end: int, quote: int) -> bool:
+    require 0 <= at <= end <= len(s)
+    match kind:
+        case Char: return at < end and characterEnd(s, at, quote) == end
+        case String: return areCharacters(s, at, end, quote)
+        case _: return true
+
+fn areCharacters(s: bytes, at: int, end: int, quote: int) -> bool:
+    decreases end - at
+    require 0 <= at <= end <= len(s)
+    if at >= end:
+        return at == end
+    next = characterEnd(s, at, quote)
+    return at < next <= end and areCharacters(s, next, end, quote)
+
+fn characterEnd(s: bytes, at: int, quote: int) -> end: int:
+    require 0 <= at <= len(s)
+    ensure at <= end <= len(s)
+    if at < 0 or at >= len(s):
+        return at
+    if s[at] == '\\':
+        end = escapeEnd(s, at + 1, quote)
+        return end if at + 1 < end <= len(s) else at
+    size = s.charAt(at).size
+    return at + size if (size > 1 or 0 <= s[at] < 0x80) and at + size <= len(s) else at
+
+fn escapeEnd(s: bytes, at: int, quote: int) -> end: int:
+    require 0 <= at <= len(s)
+    ensure at <= end
+    c = byteAt(s, at)
+    if at >= len(s):
+        return at
+    if c in ['a', 'b', 'f', 'n', 'r', 't', 'v', '\\', quote]:
+        return at + 1
+    if '0' <= c <= '7':
+        return at + 3 if hasDigits(s, at, 3, 8) and digitsValue(s, at, 3, 8) < 256 else at
+    count = 2 if c == 'x' else 4 if c == 'u' else 8 if c == 'U' else 0
+    if count == 0 or not hasDigits(s, at + 1, count, 16):
+        return at
+    return at + 1 + count if c == 'x' or bytes.isCode(digitsValue(s, at + 1, count, 16)) else at
+
+fn hasDigits(s: bytes, at: int, count: int, base: int) -> bool:
+    require 0 <= at <= len(s) and 0 <= count <= 8
+    return at + count <= len(s) and all(worth(s[i]) < base for i in range(at, at + count))
+
+fn digitsValue(s: bytes, at: int, count: int, base: int) -> value: int:
+    decreases count
+    require hasDigits(s, at, count, base) and 0 <= at <= len(s) and 0 <= count <= 8 and 2 <= base <= 16
+    return 0 if count <= 0 else digitsValue(s, at, count - 1, base) * base + worth(s[at + count - 1])
+
+pub law charIsOne(s: bytes, at: int):
+    require 0 <= at <= len(s)
+    t = next(s, at)
+    ensure t.kind is Char and t.isValid
+        implies t.end - 1 > t.start + 1 and characterEnd(s, t.start + 1, '\'') == t.end - 1
+
+pub law oddTextsAreWrong():
+    ensure not next("''", 0).isValid and not next("'ab'", 0).isValid and not next("\"\\q\"", 0).isValid
+    ensure next("'a'", 0).isValid and next("\"\\n\"", 0).isValid
 
 # Whether no quote ends the text that goes on at a place, up to end.
 fn isOpen(s: bytes, at: int, end: int, quote: int) -> bool:
