@@ -720,18 +720,12 @@ pub fn refusalTo(s: bytes, at: time.Time) -> bytes:
 fn refusal(m: Message) -> bytes:
     return Response(m.status, Plain, [], statusText(m.status)).encode(false, false) if m is Bad else ""
 
-# HTTP/1.1 for programs that send requests, after RFC 9112.
-
-# A request of a client as it goes over a connection. target is a path with its query, such
-# as "/a?b=1".
 pub type RequestMessage(method: string, host: string, target: string, headers: List[header.Header], body: bytes):
-    # The headers of a request to a server of this scheme, in HTTP/2.
     fn toHeaders(self, scheme: string) -> List[header.Header]:
         first = [header.Header(":method", self.method), header.Header(":scheme", scheme), header.Header(":authority", self.host), header.Header(":path", self.target)]
         length = [header.Header("content-length", len(self.body).decimal())] if self.hasLength() else []
         return first + length + lowerFields(self.headers)
 
-    # Whether nothing in a request could end a line or a word too early.
     fn isValid(self) -> bool:
         return header.isName(self.method) and self.host != "" and url.isClean(self.host) and self.target != "" and url.isClean(self.target)
             and all(isAllowedHeader(field) for field in self.headers)
@@ -743,18 +737,13 @@ pub type RequestMessage(method: string, host: string, target: string, headers: L
             + ("Content-Length: " + len(self.body).decimal() + "\r\n" if self.hasLength() else "")
             + "\r\n" + self.body
 
-    # The message as a proxy takes it that sees the request, which is one for http.
     fn through(self, proxy: url.Url) -> RequestMessage:
         return self.with(target = "http://" + self.host + self.target, headers = self.headers + authorizationFor(proxy.user))
 
-    # Whether a request says how long its body is. With these methods, servers want to know that
-    # of an empty one as well.
     fn hasLength(self) -> bool:
         return self.body != "" or self.method == "POST" or self.method == "PUT" or self.method == "PATCH"
 
 pub type ClientResponse(status: int, headers: List[header.Header], body: bytes):
-    # A response without the compression that it came with. It fails with TooLong if its body
-    # has more than largestBody bytes then.
     fn decompress(self, largestBody: int) -> Result[ClientResponse, errors.Problem]:
         require 0 <= largestBody < 0x1000000000000 and len(self.body) < 0x1000000000000
         coding = header.get(self.headers, "content-encoding")
@@ -766,7 +755,7 @@ pub type ClientResponse(status: int, headers: List[header.Header], body: bytes):
             case Err(why):
                 return Err(errors.TooLong if why is gzip.TooLong else errors.Malformed)
 
-const responseHeadLimit = 262144  # the most bytes that the head of a response may have
+const responseHeadLimit = 262144
 
 const compressionHeaders: List[bytes] = ["content-encoding", "content-length"]
 
@@ -776,7 +765,6 @@ fn withoutHeaders(headers: List[header.Header], names: List[bytes]) -> List[head
 fn isOneOf(field: header.Header, names: List[bytes]) -> bool:
     return any(field.name.bytes.isSameIgnoringAsciiCase(name) for name in names)
 
-# line has its '\r' and is one that isHeader accepts.
 fn headerIn(line: bytes) -> header.Header:
     require isHeader(line)
     colon = url.find(line, ':', 0)
@@ -786,7 +774,6 @@ fn isStatus(line: bytes) -> bool:
     return len(line) >= 13 and (line[:9] == "HTTP/1.1 " or line[:9] == "HTTP/1.0 ")
         and int.areDigits(line[9:12]) and line[9] != '0' and (line[12] == ' ' or line[12] == '\r')
 
-# The body that follows a head. Some responses never have one.
 fn bodyAfter(method: bytes, status: int, lines: List[bytes]) -> bodies.Stage:
     if method == "HEAD" or hasNoBody(status):
         return bodies.Over
@@ -808,9 +795,6 @@ fn lengthIn(method: bytes, status: int, headers: List[header.Header]) -> Option[
         return None
     return Some(int.fromDigits(lengths[0]) if all(int.areDigits(length) and length == lengths[0] for length in lengths) else impossibleLength)
 
-# What bytes from a server begin with: the head of a response, a part of one, or something else.
-# The body begins at bodyStart and comes as body says. isReusable says that the connection
-# can take another request after it.
 pub type ResponseStart = Begun(status: int, headers: List[header.Header], bodyStart: int, body: bodies.Stage, isReusable: bool)
     | Unfinished
     | NoResponse
@@ -835,7 +819,6 @@ fn decodeResponseStart(method: bytes, received: bytes) -> start: ResponseStart:
         and not any(hasOption(list, "close") for list in values(lines[1:], "connection"))
     return Begun(status, [headerIn(line) for line in lines[1:]], end, body, isReusable)
 
-# The same start in bytes that have so many more ahead of it.
 fn movedBy(length: int, start: ResponseStart) -> ResponseStart:
     require 0 <= length <= responseHeadLimit and (start is Begun implies 0 <= start.bodyStart < 0x1000000000000000)
     match start:
@@ -844,10 +827,8 @@ fn movedBy(length: int, start: ResponseStart) -> ResponseStart:
         case _:
             return start
 
-# What came so far is a whole response, a part of one, or something else.
 pub type DecodedResponse = Whole(response: ClientResponse) | Partial | Malformed
 
-# hasEnded says that nothing more will come.
 fn decodeResponse(method: bytes, received: bytes, hasEnded: bool) -> DecodedResponse:
     match decodeResponseStart(method, received):
         case Begun(status, headers, bodyStart, body, _):
@@ -860,21 +841,16 @@ fn decodeResponse(method: bytes, received: bytes, hasEnded: bool) -> DecodedResp
         case NoResponse:
             return Malformed
 
-# A request that a program sends, and where to.
 pub type ClientRequest(url: url.Url, method: string, headers: List[header.Header], body: bytes):
     fn isValid(self) -> bool:
         return self.url.isValid() and (self.url.scheme == "http" or self.url.scheme == "https")
             and header.isName(self.method) and all(isAllowedHeader(field) for field in self.headers)
 
-    # The message that goes over the connection. cookies is what goes into the header Cookie.
     fn toMessage(self, cookies: bytes) -> RequestMessage:
         host = self.url.host + (f":{self.url.port.value}" if self.url.port is Some else "")
         target = self.url.path + ("?" + self.url.query if self.url.query != "" else "")
         return RequestMessage(self.method, host, target, self.headers + ([header.Header("Cookie", cookies)] if cookies != "" else []), self.body)
 
-    # Where a response sends the client to, after RFC 9110. A request that was to change
-    # something is sent again only if the response says so, and otherwise becomes a
-    # GET.
     fn followRedirect(self, response: ClientResponse) -> Option[ClientRequest]:
         if not (301 <= response.status <= 303 or response.status == 307 or response.status == 308):
             return None
@@ -893,8 +869,6 @@ pub law messageIsValid(request: ClientRequest, cookies: bytes):
 const secretHeaders: List[bytes] = ["authorization", "cookie", "proxy-authorization"]
 const bodyHeaders: List[bytes] = ["content-type", "content-encoding", "content-language", "content-location"]
 
-# Whether the server at next may see the secrets that were meant for the one at current: it
-# is the same host, and nobody can listen who could not before.
 fn isTrusted(current: url.Url, next: url.Url) -> bool:
     return current.host == next.host and current.port == next.port and (current.scheme == next.scheme or next.scheme == "https")
 
@@ -902,15 +876,12 @@ pub law nextIsValid(request: ClientRequest, response: ClientResponse, next: Clie
     require request.isValid() and request.followRedirect(response) == Some(next)
     ensure next.isValid()
 
-# Servers that pass on the requests of a client.
+# Not promised yet: that Environment takes the proxy from HTTP_PROXY, HTTPS_PROXY and NO_PROXY,
+# because effects do not tell what is read of the environment.
+pub type Proxy = Direct
+    | Environment
+    | Through(server: url.Url)
 
-# Which one a client uses.
-pub type Proxy = Direct  # none
-    | Environment  # the one that the variables HTTP_PROXY, HTTPS_PROXY and NO_PROXY name, also in small letters
-    | Through(server: url.Url)  # this one, whose scheme is http, https or socks5, and whose user may be "name:password", with % as in addresses
-
-# The proxy for an address, by what the three variables say: the first two name a server each,
-# and noProxy the hosts that get requests directly.
 fn findProxy(httpProxy: bytes, httpsProxy: bytes, noProxy: bytes, address: url.Url) -> Option[url.Url]:
     named = httpsProxy if address.scheme == "https" else httpProxy
     number = numberOf(address.host)
@@ -927,7 +898,6 @@ fn withScheme(server: bytes) -> bytes:
         return server.clone()
     return f"http://{server}"
 
-# The address that a host is, if it is one. One of version 6 has brackets around it.
 fn numberOf(host: bytes) -> Option[ip.Address]:
     return ip.parse(bareHost(host))
 
@@ -941,9 +911,6 @@ fn effectivePort(address: url.Url) -> int:
         return 443
     return 1080 if address.scheme == "socks5" else 80
 
-# Whether an entry of NO_PROXY means this address. "*" is all hosts, "10.0.0.0/8" and "::1" are
-# numbers, "example.com" is that host and all below it, and ".example.com" only those. A port
-# may follow.
 fn isExempt(written: bytes, address: url.Url) -> bool:
     entry = written.trim(" \t").toLowerAscii()
     if entry == "" or entry == "*":
@@ -968,7 +935,6 @@ fn isExempt(written: bytes, address: url.Url) -> bool:
     ending: bytes = f".{domain}"
     return host.endsWith(ending)
 
-# Whether a number is in the network that begins with first and has so many fixed bits.
 fn isInRange(number: ip.Address, first: bytes, bits: bytes) -> bool:
     network = ip.parse(first)
     return network is Some and len(network.value.octets) == len(number.octets) and int.areDigits(bits)
@@ -977,7 +943,6 @@ fn isInRange(number: ip.Address, first: bytes, bits: bytes) -> bool:
 fn isPort(text: bytes, port: int) -> bool:
     return int.areDigits(text) and int.fromDigits(text) == port
 
-# What shows a proxy who asks.
 fn authorizationFor(user: bytes) -> List[header.Header]:
     if user == "":
         return []
@@ -987,7 +952,6 @@ pub law throughIsValid(message: RequestMessage, proxy: url.Url):
     require message.isValid() and all(0 <= byte < 256 for byte in proxy.user.bytes)
     ensure message.through(proxy).isValid()
 
-# The request to a proxy for a connection to a host, over which TLS goes then.
 fn encodeConnect(host: bytes, port: int, proxy: url.Url) -> bytes:
     require 0 <= port < 65536
     headers = authorizationFor(proxy.user)
@@ -1006,7 +970,6 @@ fn socksAddress(host: bytes) -> bytes:
         return [3, len(host)] + host
     return [1 if len(number.value.octets) == 4 else 4] + number.value.octets
 
-# A place that takes requests.
 pub type Site(scheme: string, host: string, port: int):
     fn address(self) -> bytes:
         return self.host.bytes + ":" + self.port.decimal()
@@ -1014,11 +977,9 @@ pub type Site(scheme: string, host: string, port: int):
 fn siteOf(address: url.Url) -> Site:
     return Site(address.scheme, address.host, effectivePort(address))
 
-# Whether a request can go out twice without harm.
 fn isSafeMethod(method: bytes) -> bool:
     return method in ["GET", "HEAD", "OPTIONS", "TRACE"]
 
-# Whether a connection goes to a site, and with TLS where its scheme asks for that.
 pub fn isTo(line: effects.Line, site: Site) -> bool:
     if site.scheme == "https":
         return line == effects.secret(site.address(), site.host, line.protocol)
@@ -1043,25 +1004,20 @@ fn isAt(site: Site, effect: effects.Effect) -> bool:
         case _:
             return false
 
-# Whether all of this was done with a site and with no other.
 pub fn areAt(site: Site, done: List[effects.Effect]) -> bool:
     return all(isAt(site, effect) for effect in done)
 
 pub fn hasIdentityOnlyFor(site: Site, done: List[effects.Effect]) -> bool:
     return all(effect is effects.Greeted and effect.hasIdentity implies effect.host == site.host for effect in done)
 
-# Whether a connection which had waited has shown itself to be of no use any more: one was
-# lost, or it said something before any request. Over HTTP/2 a server can also say later that
-# it has not looked at a request.
 pub fn hasFoundStale(done: List[effects.Effect]) -> bool:
     return done.hasLost() or len(done) > 0 and done[0] is effects.Came
         or hasReceivedHttp2(done)
 
+# Not promised yet: what came in the frames of HTTP/2. What asks this leaves it open.
 pub fn hasReceivedHttp2(done: List[effects.Effect]) -> bool:
     return any(effect is effects.Came and effect.by.protocol == "h2" for effect in done)
 
-# Whether another connection was opened after something was sent to which no response came, so
-# that a server may get twice what was meant to go out once.
 pub fn isRepeated(done: List[effects.Effect]) -> bool:
     decreases len(done)
     if len(done) == 0:
@@ -1069,7 +1025,6 @@ pub fn isRepeated(done: List[effects.Effect]) -> bool:
     before = done[:len(done) - 1]
     return isRepeated(before) or done[len(done) - 1] is effects.Connected and before.hasSent() and not before.hasReceived()
 
-# Whether a connection was opened though nothing had shown that one which waited was of no use.
 pub fn hasNeedlessConnection(done: List[effects.Effect]) -> bool:
     decreases len(done)
     if len(done) == 0:
@@ -1077,7 +1032,6 @@ pub fn hasNeedlessConnection(done: List[effects.Effect]) -> bool:
     before = done[:len(done) - 1]
     return hasNeedlessConnection(before) or done[len(done) - 1] is effects.Connected and not hasFoundStale(before)
 
-# How many requests went out, without HTTP/2, since a connection was opened last.
 fn requestsOnLast(done: List[effects.Effect]) -> int:
     decreases len(done)
     if len(done) == 0:
@@ -1087,19 +1041,16 @@ fn requestsOnLast(done: List[effects.Effect]) -> int:
         return 0
     return requestsOnLast(done[:len(done) - 1]) + (1 if last is effects.Sent and last.to.protocol != "h2" else 0)
 
-# Whether a second request went out over the same connection.
 pub fn hasSharedConnection(done: List[effects.Effect]) -> bool:
     decreases len(done)
     return len(done) > 0 and (hasSharedConnection(done[:len(done) - 1]) or requestsOnLast(done) > 1)
 
-# All that was sent without HTTP/2.
 pub fn requestsIn(done: List[effects.Effect]) -> List[bytes]:
     return [effect.data for effect in done if effect is effects.Sent and effect.to.protocol != "h2"]
 
 pub law requestsJoined(first: List[effects.Effect], second: List[effects.Effect]):
     ensure requestsIn(first + second) == requestsIn(first) + requestsIn(second)
 
-# What came after the last that was sent without HTTP/2.
 pub fn receivedIn(done: List[effects.Effect]) -> bytes:
     decreases len(done)
     if len(done) == 0:
@@ -1109,9 +1060,6 @@ pub fn receivedIn(done: List[effects.Effect]) -> bytes:
         return ""
     return receivedIn(done[:len(done) - 1]) + (last.received if last is effects.Came else "")
 
-# What a client did to get one response, when a connection waited to each of the sites in
-# openSites. jar has the cookies at first, of which it sent those that were valid at sentAt.
-# At keptAt it has put those of the response into the jar.
 pub type RoundTrip(request: ClientRequest, jar: cookie.Jar, sentAt: time.Time, keptAt: time.Time, openSites: List[Site], effects: List[effects.Effect], response: Result[ClientResponse, errors.Problem]):
     fn cookies(self) -> bytes:
         return self.jar.header(self.request.url, self.sentAt)
@@ -1119,38 +1067,27 @@ pub type RoundTrip(request: ClientRequest, jar: cookie.Jar, sentAt: time.Time, k
     fn message(self) -> RequestMessage:
         return self.request.toMessage(self.cookies())
 
-    # What the jar has after the response.
     pub fn jarAfter(self) -> cookie.Jar:
         return self.jar if self.response is Err else withCookies(self.jar, self.request.url, self.response.value.headers, self.keptAt)
 
-    # The start of the response, as decodeResponseStart reads it.
     fn start(self) -> ResponseStart:
         return decodeResponseStart(self.request.method, receivedIn(self.effects))
 
-    # With no proxy and without HTTP/2, the request is all that goes out, and one that changes
-    # something goes out once. Any other goes out at most twice, and then over two connections.
-    # There is no response without a request.
     pub fn isExact(self) -> bool:
         return all(isEncodingOf(sent, self.message()) for sent in requestsIn(self.effects))
             and len(requestsIn(self.effects)) <= (2 if isSafeMethod(self.request.method) else 1) and not hasSharedConnection(self.effects)
             and (self.response is Err or hasReceivedHttp2(self.effects) or requestsIn(self.effects) != [])
 
-    # Whether the head of what came is that of this response. In HTTP/2 the frames would say.
     pub fn hasHead(self, response: ClientResponse) -> bool:
         if hasReceivedHttp2(self.effects):
             return true
         start = self.start()
         return start is Begun and start.status == response.status and start.headers == response.headers
 
-    # Whether the request cannot go out at all: the server set a cookie that is no text, the
-    # proxy is of no use for it, or its headers are too long for HTTP/2.
     pub fn isUnsendable(self, proxy: Proxy, why: errors.Problem) -> bool:
         return why is errors.Invalid and (proxy is Direct implies not header.isText(self.cookies()))
             or why is errors.TooLong and not h2.areShort(self.message().toHeaders("https"))
 
-    # Whether a try that gave no response had a cause: the request could not go out, or a
-    # connection was lost or said what is no response. Without a proxy and HTTP/2, there is none
-    # once a response came.
     pub fn hasCause(self, proxy: Proxy, why: errors.Problem) -> bool:
         if self.isUnsendable(proxy, why):
             return true
@@ -1161,6 +1098,7 @@ pub type RoundTrip(request: ClientRequest, jar: cookie.Jar, sentAt: time.Time, k
                 return false
         return self.effects.hasLost() or self.effects.hasReceived()
 
+    # Not promised yet: which requests a proxy gets.
     pub fn isFair(self, proxy: Proxy) -> bool:
         return self.effects.connects() <= (2 if hasReceivedHttp2(self.effects) else 1)
             and self.usesWaiting()
@@ -1174,52 +1112,39 @@ pub type RoundTrip(request: ClientRequest, jar: cookie.Jar, sentAt: time.Time, k
             return not hasNeedlessConnection(self.effects)
         return self.effects == [] or self.effects[0] is effects.Connected
 
-    # Whether the connection can take another request: the response says so, and it came whole
-    # and nothing else. more is what came after the round trip. HTTP/2 is left out.
     pub fn isKept(self, more: bytes) -> bool:
         start = self.start()
         if hasReceivedHttp2(self.effects) or start is not Begun:
             return false
         return start.isReusable and isAllUsed(start.body, receivedIn(self.effects)[start.bodyStart:] + more)
 
-    # One round trip leads to the next: the response sends the client there with the cookies that
-    # it has then, and the connection waits if it can.
     pub fn isFollowedBy(self, next: RoundTrip) -> bool:
         return self.response is Ok and self.request.followRedirect(self.response.value) == Some(next.request)
             and next.jar == self.jarAfter()
             and (self.isKept("") implies siteOf(self.request.url) in next.openSites)
 
-# The values of the headers Set-Cookie.
 pub fn cookieLines(headers: List[header.Header]) -> List[bytes]:
     return [field.value for field in headers if field.name.isSameIgnoringAsciiCase("set-cookie")]
 
-# What a jar has after a response from an address with these headers.
 pub fn withCookies(jar: cookie.Jar, address: url.Url, headers: List[header.Header], at: time.Time) -> cookie.Jar:
     return jar.with(cookies = cookie.added(jar.cookies, jar.suffixes, address, cookieLines(headers), at))
 
 fn isEncodingOf(sent: bytes, message: RequestMessage) -> bool:
     return message.isValid() and sent == message.encode(true)
 
-# Whether a body that began as stage is over after these bytes, and has used all of them.
 fn isAllUsed(stage: bodies.Stage, received: bytes) -> bool:
     return bodies.after(stage, received) is bodies.Over and bodies.used(stage, received) == len(received)
 
 pub fn isEnded(done: List[effects.Effect]) -> bool:
     return len(done) > 0 and done[len(done) - 1] is effects.Ended
 
-# Whether a body that began as stage is whole after these bytes, when hasEnded says that no
-# more comes.
 pub fn isComplete(stage: bodies.Stage, received: bytes, hasEnded: bool) -> bool:
     return bodies.after(stage, received) is bodies.Over or bodies.after(stage, received) is bodies.Endless and hasEnded
 
-# What a client did for a request: it gave up the response that it had before, went where the
-# responses sent it, and read the body of the last one.
 pub type History(before: List[effects.Effect], roundTrips: List[RoundTrip], reading: List[effects.Effect]):
     pub fn allEffects(self) -> List[effects.Effect]:
         return self.before + effectsOf(self.roundTrips) + self.reading
 
-    # Whether a client with this jar and these connections has gone so for a request, as far as
-    # it had to. Giving up a response opens no connection and sends no request.
     pub fn isFor(self, request: ClientRequest, jar: cookie.Jar, openSites: List[Site], proxy: Proxy, mostRedirects: int) -> bool:
         return isRoute(proxy, self.roundTrips, mostRedirects) and isSettled(self.roundTrips, mostRedirects)
             and self.roundTrips[0].request == request and self.roundTrips[0].jar == jar
@@ -1228,7 +1153,6 @@ pub type History(before: List[effects.Effect], roundTrips: List[RoundTrip], read
             and self.reading.connects() == 0 and requestsIn(self.reading) == []
             and (proxy is not Direct or areAt(siteOf(lastOf(self.roundTrips).request.url), self.reading))
 
-    # Whether the body of the last response came whole. What came over HTTP/2 is not looked at.
     pub fn isWhole(self) -> bool:
         if len(self.roundTrips) == 0:
             return true
@@ -1238,13 +1162,10 @@ pub type History(before: List[effects.Effect], roundTrips: List[RoundTrip], read
             return false
         return isComplete(start.body, self.received(), isEnded(self.reading))
 
-    # What came after the head of the last response.
     fn received(self) -> bytes:
         last = lastOf(self.roundTrips)
         return receivedIn(last.effects)[last.start().bodyStart:] + receivedIn(self.reading)
 
-    # Whether this is all of the body of the last response, if there is one. What came over
-    # HTTP/2 is not looked at.
     fn hasBody(self, body: bytes) -> bool:
         if len(self.roundTrips) == 0:
             return body == ""
@@ -1253,8 +1174,6 @@ pub type History(before: List[effects.Effect], roundTrips: List[RoundTrip], read
             return true
         return self.isWhole() and body == bodies.given(last.start().body, self.received())
 
-    # Whether the body of the last response begins with this, if there is one. What came over
-    # HTTP/2 is not looked at.
     pub fn hasBodyStart(self, part: bytes) -> bool:
         if len(self.roundTrips) == 0:
             return part == ""
@@ -1263,8 +1182,6 @@ pub type History(before: List[effects.Effect], roundTrips: List[RoundTrip], read
             return true
         return last.start() is Begun and bodies.given(last.start().body, self.received())[:len(part)] == part
 
-    # Whether a client without cookies that sends a request to the server itself, and goes
-    # nowhere else, did this for a request.
     pub fn isSingle(self, request: ClientRequest, jar: cookie.Jar, openSites: List[Site]) -> bool:
         return jar.cookies == [] and self.with(reading = []).isFor(request, jar, openSites, Direct, 0)
             and self.reading.connects() == 0 and requestsIn(self.reading) == []
@@ -1279,12 +1196,10 @@ pub fn lastOf(roundTrips: List[RoundTrip]) -> RoundTrip:
     require len(roundTrips) > 0
     return roundTrips[len(roundTrips) - 1]
 
-# Whether each round trip is fair and leads to the next, with at most so many redirects.
 pub fn isRoute(proxy: Proxy, roundTrips: List[RoundTrip], mostRedirects: int) -> bool:
     return 0 < len(roundTrips) <= mostRedirects + 1 and all(roundTrip.isFair(proxy) for roundTrip in roundTrips)
         and all(roundTrips[i].isFollowedBy(roundTrips[i + 1]) for i in range(len(roundTrips) - 1))
 
-# Whether the last response sends the client nowhere, or the redirects are used up.
 pub fn isSettled(roundTrips: List[RoundTrip], mostRedirects: int) -> bool:
     require len(roundTrips) > 0
     last = lastOf(roundTrips)
@@ -1292,18 +1207,12 @@ pub fn isSettled(roundTrips: List[RoundTrip], mostRedirects: int) -> bool:
 
 const codingHeaders: List[bytes] = ["accept-encoding", "range"]
 
-# Whether a request says itself in what form it takes the body.
 fn hasOwnCoding(request: ClientRequest) -> bool:
     return any(isOneOf(field, codingHeaders) for field in request.headers)
 
-# The request that send makes of one. It takes a body that comes compressed, if the request says
-# nothing of it.
 pub fn acceptingGzip(request: ClientRequest) -> ClientRequest:
     return request if hasOwnCoding(request) else request.with(headers = request.headers + [header.Header("Accept-Encoding", "gzip")])
 
-# Whether send may give this after a last round trip, with what it did to read the body: what
-# came, whole and without the compression that send has allowed, or a failure if there is no
-# such body. What came over HTTP/2 is not looked at.
 pub fn isResultOf(last: RoundTrip, reading: List[effects.Effect], hasOwnCoding: bool, largestBody: int, outcome: Result[ClientResponse, errors.Problem]) -> bool:
     require 0 <= largestBody < 0x1000000000000
     if last.response is Err:
@@ -1319,18 +1228,7 @@ pub fn isResultOf(last: RoundTrip, reading: List[effects.Effect], hasOwnCoding: 
         return outcome is Err
     return outcome == (Ok(response) if hasOwnCoding else response.decompress(largestBody))
 
-# Sends requests to servers. It keeps their cookies, and keeps connections open, so that the
-# next request to the same host takes less time. It goes where followRedirect says, at most
-# mostRedirects times. No part of a request may take longer than timeout, and no body
-# may have more than largestBody bytes.
-#
-# What it sends for a request is request.toMessage(…).encode(…), and what comes is
-# read as decodeResponseStart and bodies say. Over TLS it offers HTTP/2, in which it sends
-# request.toMessage(…).toHeaders("https") and the body.
-#
-# openSites has the sites to which a connection waits, and none while a response is read. history
-# is what was done for the last request. bodyRead is what read has given since open, or the
-# body that send has read, as it was sent.
+# Not promised yet: that a request ends after timeout, because promises cannot speak of time.
 type Client(jar: cookie.Jar, mostRedirects: int, timeout: time.Duration, largestBody: int, proxy: Proxy, tls: net.ClientTls, ghost openSites: List[Site], ghost history: History, ghost bodyRead: bytes) implements io.Reader:
     invariant 0 <= self.mostRedirects and 0 <= self.largestBody < 0x1000000000000 and self.tls.isValid()
 
@@ -1341,8 +1239,6 @@ type Client(jar: cookie.Jar, mostRedirects: int, timeout: time.Duration, largest
     pub fn isOver(self, did: List[effects.Effect]) -> bool:
         return self.history.hasBody(self.bodyRead)
 
-    # Gives the response to a request with its whole body, which may come compressed on the
-    # way.
     fn send(mut self, request: ClientRequest) -> Result[ClientResponse, errors.Problem]:
         require request.isValid()
         ensure result is Ok or result.why.isPossible()
@@ -1351,12 +1247,9 @@ type Client(jar: cookie.Jar, mostRedirects: int, timeout: time.Duration, largest
         ensure self.history.isFor(acceptingGzip(request), old(self).jar, old(self).openSites, self.proxy, self.mostRedirects)
         ensure self.jar == lastOf(self.history.roundTrips).jarAfter()
         ensure isResultOf(lastOf(self.history.roundTrips), self.history.reading, hasOwnCoding(request), self.largestBody, result)
-        # The connection waits for the next request.
         ensure lastOf(self.history.roundTrips).isKept(receivedIn(self.history.reading)) implies result is Err
             or siteOf(lastOf(self.history.roundTrips).request.url) in self.openSites
 
-    # Gives the response without its body, which read then gives piece by piece, just as it
-    # was sent. The next request gives up what is left of it.
     fn open(mut self, request: ClientRequest) -> Result[ClientResponse, errors.Problem]:
         require request.isValid()
         ensure result is Ok or result.why.isPossible()
@@ -1371,28 +1264,18 @@ type Client(jar: cookie.Jar, mostRedirects: int, timeout: time.Duration, largest
         ensure effects.connects() == 0 and requestsIn(effects) == []
         ensure self == old(self).with(openSites = self.openSites, history = self.history, bodyRead = self.bodyRead)
         ensure self.history == old(self).history.with(reading = old(self).history.reading + effects) and self.history.hasBodyStart(self.bodyRead)
-        # It fails only if the body does not come whole.
         ensure result is Ok or not self.history.isWhole()
 
-    # Forgets the cookies, so that the next request can be somebody else's.
     fn clearCookies(mut self):
         ensure self == old(self).with(jar = cookie.Jar([], old(self).jar.suffixes))
 
-    # Goes on with these cookies, which may come from a file, or with a list of the names under
-    # which anyone can have a domain.
     fn setJar(mut self, jar: cookie.Jar):
         ensure self == old(self).with(jar = jar)
 
-    # Connects with TLS in this way from now on, for servers whose certificates come from
-    # an authority of your own, or that ask who the client is. Without "h2" among the
-    # protocols there is no HTTP/2.
     fn setTls(mut self, tls: net.ClientTls):
         require tls.isValid()
         ensure self == old(self).with(tls = tls, openSites = [])
 
-# Whether these effects are one request to its server and to nobody else, with just its message.
-# One that changes something goes out at most once, and any other one twice. What went over
-# HTTP/2 is not looked at.
 pub fn isOneRequest(request: ClientRequest, done: List[effects.Effect]) -> bool:
     return done.connects() <= (2 if hasReceivedHttp2(done) else 1)
         and all(effect.place == effects.plain(siteOf(request.url).address()) for effect in done if effect is effects.Connected)
@@ -1400,13 +1283,9 @@ pub fn isOneRequest(request: ClientRequest, done: List[effects.Effect]) -> bool:
         and all(sent == request.toMessage("").encode(true) for sent in requestsIn(done))
         and len(requestsIn(done)) <= (2 if isSafeMethod(request.method) else 1)
 
-# The response that came with these effects.
 pub fn responseIn(method: bytes, done: List[effects.Effect]) -> DecodedResponse:
     return decodeResponse(method, receivedIn(done), isEnded(done))
 
-# Whether these effects show no reason to fail for who takes a body of up to largestBody bytes:
-# the request was sent, and a whole response came. One that ends with its connection does not
-# count.
 pub fn hasGoodResponse(request: ClientRequest, done: List[effects.Effect], largestBody: int) -> bool:
     decoded = decodeResponse(request.method, receivedIn(done), false)
     return requestsIn(done) != [] and h2.areShort(request.toMessage("").toHeaders("https")) and decoded is Whole and len(decoded.response.body) <= largestBody
@@ -1420,7 +1299,6 @@ pub law receivesResponse(client: Client, request: ClientRequest, jar: cookie.Jar
     require client.isOver([]) and not hasReceivedHttp2(client.history.allEffects())
     ensure responseIn(request.method, client.history.allEffects()) == Whole(lastOf(client.history.roundTrips).response.value.with(body = client.bodyRead))
 
-# It fails, or has more than largestBody bytes, for a reason.
 pub law failsForReason(client: Client, request: ClientRequest, jar: cookie.Jar, openSites: List[Site], largestBody: int):
     require client.history.isSingle(request, jar, openSites) and not hasReceivedHttp2(client.history.allEffects())
     require client.history.reading == [] if lastOf(client.history.roundTrips).response is Err
@@ -1429,20 +1307,16 @@ pub law failsForReason(client: Client, request: ClientRequest, jar: cookie.Jar, 
 
 pub const usualTimeout = 30 * time.second
 
-# A client whose bodies have up to 64 MiB, unless largestBody says otherwise.
 fn newClient(mostRedirects: int = 10, timeout: time.Duration = usualTimeout, largestBody: int = 67108864, proxy: Proxy = Environment) -> Client:
     require 0 <= mostRedirects and 0 <= largestBody < 0x1000000000000
     require proxy is Through implies proxy.server.isValid() and proxy.server.scheme in ["http", "https", "socks5"]
     ensure result == Client(cookie.Jar([], cookie.Suffixes([])), mostRedirects, timeout, largestBody, proxy, net.newClientTls(["h2", "http/1.1"]), [], History([], [], []), "")
 
-# What an address gives. Fails with Invalid if it is none of the web.
 fn get(address: bytes) -> Result[ClientResponse, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure newClientRequest("GET", address) is Some or result is Err and effects == []
     ensure result is Err or effects.hasReceived()
 
-# The request to get what an address gives, or to send a body there. None if it is no address
-# of the web.
 fn newClientRequest(method: string, address: bytes, contentType: string = "", body: bytes = "") -> Option[ClientRequest]:
     require header.isName(method) and header.isText(contentType)
     to = try url.parse(address)

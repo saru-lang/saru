@@ -5,18 +5,14 @@ use std::net::url
 use std::os
 use std::time
 
-const mostIdle = 8  # how many connections stay open for another request
+const mostIdle = 8
 
-# A connection to a site, which it may reach through a proxy. http2 has the state of that
-# protocol if both sides have agreed on it. hasWaited says that it was there before the request
-# at hand, so the server may have closed it. line is what effects call the connection.
 type SiteConnection(
     site: Site, link: Link, http2: Option[h2.Caller], hasWaited: bool, ghost line: effects.Line
 ):
     invariant isLinked(self.link, self.line)
         and (self.http2 is Some) == (self.line.protocol == "h2")
 
-# Whether a link is the one that effects call line.
 fn isLinked(link: Link, line: effects.Line) -> bool:
     match link:
         case Closed:
@@ -26,7 +22,6 @@ fn isLinked(link: Link, line: effects.Line) -> bool:
         case Secured(stream):
             return stream.to == line
 
-# None has never been open, or is not any more.
 type Link = Closed | Unsecured(stream: net.Connection) | Secured(stream: net.TlsConnection)
 
 impl SiteConnection:
@@ -40,11 +35,9 @@ impl SiteConnection:
     fn isHttp2(self) -> bool:
         return self.http2 is Some
 
-    # Whether a request can begin now, as far as this side knows.
     fn isUsable(self) -> bool:
         return self.http2 is Some implies self.http2.value.ready
 
-    # The same for code, which has to ask the state of HTTP/2.
     fn canTakeRequest(self) -> bool:
         ensure result == self.isUsable()
         match self.http2:
@@ -53,7 +46,6 @@ impl SiteConnection:
             case None:
                 return true
 
-    # Whether it goes to its site itself, as every one does without a proxy.
     fn isDirect(self) -> bool:
         return isTo(self.line, self.site)
 
@@ -63,8 +55,6 @@ impl SiteConnection:
             and self.isHttp2() == other.isHttp2()
             and self.hasWaited == other.hasWaited
 
-    # Whether this is what became of a connection by these effects, which sent no request
-    # but over HTTP/2.
     fn isAfter(self, before: SiteConnection, done: List[effects.Effect]) -> bool:
         return self.isSame(before)
             and done.isOn(self.line)
@@ -72,7 +62,6 @@ impl SiteConnection:
             and requestsIn(done) == []
             and (before.isOpen() or done == [] and not self.isOpen())
 
-    # Lets it wait for another request.
     fn wait(mut self):
         ensure self == old(self).with(hasWaited = true) and effects == []
         self.hasWaited = true
@@ -84,8 +73,6 @@ impl SiteConnection:
             and effects == []
         self.link = Closed
 
-    # Adds what comes next to into, at most so many bytes, and gives how much came. After a
-    # failure, and at the end, where it gives 0, the connection is closed.
     fn read(
         mut self, timeout: time.Duration, mut into: bytes, most: int
     ) -> Result[int, errors.Problem]:
@@ -116,7 +103,6 @@ impl SiteConnection:
                     self.link = Secured(open)
                 return Ok(n)
 
-    # Writes all of data. After a failure the connection is closed.
     fn write(mut self, timeout: time.Duration, data: bytes) -> Result[Void, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
         ensure self.isSame(old(self))
@@ -141,7 +127,6 @@ impl SiteConnection:
                 self.link = Secured(open)
                 return Ok
 
-    # Adds what has come already, without waiting.
     fn readAvailable(mut self, mut into: bytes):
         ensure self.isSame(old(self))
             and self.http2 == old(self).http2
@@ -167,8 +152,6 @@ impl SiteConnection:
                 proof:
                     comesUnrequested(effects)
 
-    # Begins a request and gives the number of its stream, or 0 if the server takes none at the
-    # moment.
     fn beginHttp2(mut self, headers: List[header.Header], body: bytes, mut frames: bytes) -> int:
         require self.isHttp2() and h2.isRequest(headers) and h2.areShort(headers)
         ensure self.isSame(old(self)) and self.isOpen() == old(self).isOpen() and effects == []
@@ -186,8 +169,6 @@ impl SiteConnection:
             case None:
                 return 0
 
-    # Gives what came over a connection to its side of HTTP/2, takes what that says of a
-    # response, and adds to frames what the protocol has to say to it.
     fn takeFrames(mut self, received: bytes, mut response: Http2Response, mut frames: bytes):
         ensure self.isSame(old(self)) and self.isOpen() == old(self).isOpen()
         ensure response.stream == old(response).stream and effects == []
@@ -224,8 +205,6 @@ impl SiteConnection:
         assert self.isSame(old(self))
         return Ok(n)
 
-    # Writes what HTTP/2 has to say, if there is something. After a failure the connection is
-    # closed.
     fn writeFrames(mut self, timeout: time.Duration, frames: bytes) -> Result[Void, errors.Problem]:
         require self.isHttp2()
         ensure result is Ok
@@ -243,8 +222,6 @@ impl SiteConnection:
         assert effects.isOn(self.line) and requestsIn(effects) == [] and effects.connects() == 0
         return wrote
 
-    # Tells the server that n more bytes of a response may come. False if the connection is
-    # closed.
     fn makeRoom(mut self, timeout: time.Duration, stream: int, n: int) -> bool:
         require 0 < n <= http2Room and self.isHttp2()
         ensure self.isAfter(old(self), effects) and result == self.isOpen()
@@ -260,7 +237,6 @@ impl SiteConnection:
         _ = self.writeFrames(timeout, frames)
         return self.isOpen()
 
-    # Gives up a response, and closes the connection if no other request can begin on it.
     fn finishHttp2(mut self, timeout: time.Duration, response: Http2Response):
         require self.isHttp2()
         ensure self.isAfter(old(self), effects)
@@ -309,7 +285,6 @@ impl ProxyVariables:
             return ProxyVariables("", "", "")
         return ProxyVariables(variable("HTTP_PROXY"), variable("HTTPS_PROXY"), variable("NO_PROXY"))
 
-# What a variable of the environment says, or the one with its name in small letters, or "".
 fn variable(name: bytes) -> bytes:
     match os.variable(name):
         case Some(text):
@@ -347,11 +322,9 @@ impl Pool:
         )
         self.idle.clear()
 
-    # The sites to which a connection waits that can take a request.
     fn sites(self) -> List[Site]:
         return sitesOf(self.idle)
 
-    # Keeps a connection for another request. The one that has waited longest makes room.
     fn keep(mut self, move connection: SiteConnection):
         require connection.isOpen()
             and (self.settings.proxy is Direct implies connection.isDirect())
@@ -427,8 +400,6 @@ impl Pool:
                     return connection
         return SiteConnection.none()
 
-    # Sends a request to a site. A connection that has waited is used, and another one if that
-    # turns out to be of no use.
     fn send(
         mut self, mut reader: ResponseReader, address: url.Url, message: RequestMessage
     ) -> Result[ClientResponse, errors.Problem]:
@@ -477,7 +448,6 @@ impl Pool:
             case Retry:
                 return Err(errors.Closed)
 
-    # The same with one connection. Without mayReuse it is a new one.
     fn tryOnce(
         mut self,
         mut reader: ResponseReader,
@@ -629,11 +599,9 @@ impl Pool:
             case Through(server):
                 return Some(server.clone())
 
-# The sites of the connections that can take a request.
 fn sitesOf(idle: List[SiteConnection]) -> List[Site]:
     return [connection.site for connection in idle if connection.isUsable()]
 
-# Takes one out and leaves the others in their order.
 fn removeAt(mut idle: List[SiteConnection], i: int) -> SiteConnection:
     require 0 <= i < len(idle)
     ensure result == old(idle)[i]
@@ -659,18 +627,15 @@ lemma sitesHave(idle: List[SiteConnection], site: Site):
         sitesGrow(before, idle[len(idle) - 1])
         assert idle == before + [idle[len(idle) - 1]]
 
-# Whether a connection to a site can take a request.
 fn hasSite(idle: List[SiteConnection], site: Site) -> bool:
     return any(connection.site == site and connection.isUsable() for connection in idle)
 
-# Looking for a site from the end of the list, one connection after the other.
 lemma searchesOn(idle: List[SiteConnection], i: int, site: Site):
     require 0 <= i < len(idle)
     ensure hasSite(idle[i:], site)
         == (idle[i].site == site and idle[i].isUsable() or hasSite(idle[i + 1:], site))
     ensure hasSite(idle[i:], site) implies hasSite(idle, site)
 
-# What holds of all of them holds without one, and of that one.
 lemma staySound(idle: List[SiteConnection], i: int):
     require 0 <= i < len(idle)
     ensure all(connection.isOpen() for connection in idle)
@@ -680,8 +645,6 @@ lemma staySound(idle: List[SiteConnection], i: int):
         implies idle[i].isDirect()
             and all(connection.isDirect() for connection in idle[:i] + idle[i + 1:])
 
-# Closes a connection that has waited if it is of no use any more: the server has closed it, or
-# has said over HTTP/1.1 what no request was sent for.
 fn checkIdle(mut connection: SiteConnection, timeout: time.Duration):
     require connection.isOpen() and connection.isUsable()
     ensure connection.isAfter(old(connection), effects)
@@ -712,7 +675,6 @@ fn checkIdle(mut connection: SiteConnection, timeout: time.Duration):
 pub impl siteOf(address: url.Url) -> Site:
     return Site(address.scheme.clone(), address.host.clone(), effectivePort(address))
 
-# What a connection does one after the other.
 lemma goesOn(
     start: SiteConnection,
     middle: SiteConnection,

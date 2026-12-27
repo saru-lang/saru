@@ -5,11 +5,8 @@ use std::net::header
 use std::net::url
 use std::time
 
-const readSize = 16384  # how much is read from a connection at once
+const readSize = 16384
 
-# Reads a body over HTTP/1.1. buffer is what came last, used up to a place, and hasEnded says
-# that a body which goes on until the connection ends has done so. The body began as first, and
-# received is all that came after the head.
 type BodyReader(
     decoder: bodies.Body,
     buffer: bytes,
@@ -21,7 +18,6 @@ type BodyReader(
     invariant self.isSound()
 
 impl BodyReader:
-    # For a body whose first bytes are in buffer, from a place on.
     fn new(move stage: bodies.Stage, move buffer: bytes, used: int) -> BodyReader:
         require 0 <= used <= len(buffer)
         ensure result.first == stage
@@ -37,7 +33,6 @@ impl BodyReader:
         ensure result.first == bodies.Over and result.received == "" and not result.hasEnded
         return BodyReader.new(bodies.Over, [], 0)
 
-    # Whether the decoder is where the bytes up to used have led it.
     fn isSound(self) -> bool:
         return 0 <= self.used <= len(self.buffer)
             and len(self.buffer) - self.used <= len(self.received)
@@ -50,11 +45,9 @@ impl BodyReader:
                     implies self.used == len(self.buffer) and self.decoder.stage is Endless
             )
 
-    # The part of what came that is decoded already.
     fn decoded(self) -> bytes:
         return self.received[:len(self.received) - (len(self.buffer) - self.used)]
 
-    # Adds the next bytes of the body to into, at most so many, and gives 0 at its end.
     fn read(
         mut self, mut connection: SiteConnection, timeout: time.Duration, mut into: bytes, most: int
     ) -> Result[int, errors.Problem]:
@@ -126,7 +119,6 @@ impl BodyReader:
                 and self.isWhole()
             return Ok(0)
 
-    # Whether this is what became of a reader by these effects, which gave data.
     fn hasRead(
         self,
         before: BodyReader,
@@ -151,15 +143,12 @@ impl BodyReader:
                         and self.bodySoFar() == bodies.given(self.first, self.received)
             )
 
-    # The body so far.
     fn bodySoFar(self) -> bytes:
         return bodies.given(self.first, self.decoded())
 
-    # Whether all of the body has come.
     fn isWhole(self) -> bool:
         return isComplete(self.first, self.received, self.hasEnded)
 
-    # Adds to into what the buffer has of the body up to a place, and gives how much that is.
     fn decode(mut self, end: int, mut into: bytes) -> int:
         require self.used <= end <= len(self.buffer) and not self.hasEnded
         ensure into[:len(old(into))] == old(into)
@@ -188,7 +177,6 @@ impl BodyReader:
         self.used += used
         return len(into) - before
 
-    # Reads what comes next, when all of the buffer is decoded.
     fn fill(
         mut self, mut connection: SiteConnection, timeout: time.Duration
     ) -> Result[int, errors.Problem]:
@@ -217,7 +205,6 @@ impl BodyReader:
             self.received = self.received + self.buffer
         return got
 
-    # Takes what is left in the buffer, and says whether the body ends there and nothing follows.
     fn endsHere(mut self) -> bool:
         ensure result == isAllUsed(self.first, self.received)
         ensure self.first == old(self).first and self.received == old(self).received
@@ -229,7 +216,6 @@ impl BodyReader:
             restIsNext(self)
         return self.decoder.isOver() and self.used == len(self.buffer)
 
-# What is left in the buffer goes on where the decoder is.
 lemma restIsNext(reader: BodyReader):
     require reader.isSound()
     ensure reader.received == reader.decoded() + reader.buffer[reader.used:]
@@ -266,7 +252,6 @@ lemma givesNoMore(stage: bodies.Stage, received: bytes):
     decreases len(received)
     pass
 
-# When more of the buffer is used, as much more of what came is.
 lemma movesOn(received: bytes, buffer: bytes, used: int, more: int):
     require 0 <= used
         and 0 <= more
@@ -281,7 +266,6 @@ lemma movesOn(received: bytes, buffer: bytes, used: int, more: int):
     assert buffer[used:used + more] == rest[:more] and rest[:more] == received[start:start + more]
     assert buffer[used + more:] == rest[more:] and rest[more:] == received[start + more:]
 
-# All that a stage takes of some bytes leads as far as all of them.
 lemma usesAll(stage: bodies.Stage, received: bytes):
     ensure bodies.used(stage, received[:bodies.used(stage, received)])
         == bodies.used(stage, received)
@@ -290,20 +274,14 @@ lemma usesAll(stage: bodies.Stage, received: bytes):
     bodies.pieces(stage, received[:used], received[used:])
     assert received == received[:used] + received[used:]
 
-# How a try to get a response over one connection ended. Retry says that another connection may
-# take the request, because the server has not begun with it or because it does no harm twice.
 type Attempt = Received(response: ClientResponse) | Retry | Failed(why: errors.Problem)
 
-# The response at hand: the connection that it comes over, and where its body is read, over
-# HTTP/1.1 or HTTP/2. isReusable says that the connection can take another request when all of an
-# HTTP/1.1 response has come and nothing else.
 type ResponseReader(
     connection: SiteConnection, isReusable: bool, body: BodyReader, http2: Http2Response
 ):
     invariant self.isSound()
 
 impl ResponseReader:
-    # What has a connection and no response yet.
     fn new(move connection: SiteConnection) -> ResponseReader:
         ensure result.connection == connection and result.isUnread()
         return ResponseReader(connection, false, BodyReader.none(), Http2Response.none())
@@ -312,7 +290,6 @@ impl ResponseReader:
         ensure result.isEmpty()
         return ResponseReader.new(SiteConnection.none())
 
-    # What stays when a connection is given up in the middle of a response over HTTP/2.
     fn lost() -> ResponseReader:
         ensure not result.connection.isOpen()
             and result.isReadable()
@@ -338,15 +315,12 @@ impl ResponseReader:
             and self.body.first == bodies.Over
             and self.body.received == ""
 
-    # Whether there is neither a connection nor something to read.
     fn isEmpty(self) -> bool:
         return not self.connection.isOpen() and self.isUnread() and self.isReadable()
 
-    # Whether the body comes in the way in which the connection has it.
     fn isReadable(self) -> bool:
         return self.http2.isActive() == self.connection.isHttp2()
 
-    # Whether the head of a response has come over HTTP/1.1, and nothing of its body is read.
     fn hasBegun(self, method: bytes, received: bytes, response: ClientResponse) -> bool:
         start = decodeResponseStart(method, received)
         return start is Begun
@@ -374,8 +348,6 @@ impl ResponseReader:
                     )
             )
 
-    # Whether this is what became of a response when some of its body was read with these
-    # effects.
     fn isAfter(self, before: ResponseReader, done: List[effects.Effect]) -> bool:
         return self.connection.isAfter(before.connection, done)
             and self.isReusable == before.isReusable
@@ -386,7 +358,6 @@ impl ResponseReader:
                         and self.body.received == before.body.received + receivedIn(done)
             )
 
-    # Whether the connection can take another request, over HTTP/1.1.
     fn isKept(self) -> bool:
         return not self.http2.isActive()
             and self.isReusable
@@ -488,7 +459,6 @@ impl ResponseReader:
                 case NoResponse:
                     return Failed(errors.Malformed)
                 case Unfinished:
-                    # Responses that only say that another one is to come count as well.
                     if len(received) >= responseHeadLimit:
                         return Failed(errors.Malformed)
             proof:
@@ -512,7 +482,6 @@ impl ResponseReader:
                     return Retry
                 return Failed(why)
 
-    # Adds the next bytes of the body to into, at most so many, and gives 0 at its end.
     fn read(
         mut self, timeout: time.Duration, mut into: bytes, most: int
     ) -> Result[int, errors.Problem]:
@@ -531,7 +500,6 @@ impl ResponseReader:
                 assert effects == [] and old(self).body.received + "" == old(self).body.received
         return got
 
-    # Reads no more. The connection stays open if it can take another request.
     fn finish(mut self, timeout: time.Duration):
         ensure self.connection.isAfter(old(self).connection, effects)
             and (old(self).http2.isActive() or effects == [])
@@ -543,7 +511,6 @@ impl ResponseReader:
         if not self.isReusable or not endsHere:
             self.leave()
 
-    # Gives the connection up in the middle of a response.
     fn leave(mut self):
         ensure not self.connection.isOpen()
             and not self.isReusable
@@ -562,7 +529,6 @@ impl ResponseReader:
         self.body = BodyReader.none()
         return connection
 
-# What goes to a server, or to a proxy that passes requests on.
 fn encodeFor(message: RequestMessage, scheme: string, proxy: Option[url.Url]) -> bytes:
     require message.isValid()
     ensure proxy is Some or result == message.encode(true)
