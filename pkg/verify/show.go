@@ -116,6 +116,9 @@ func (e *writer) show(t *kernel.Term) string {
 	case kernel.OpIte:
 		return "(" + s(1) + " if " + s(0) + " else " + s(2) + ")"
 	case kernel.OpApp:
+		if e.names != nil && !e.exact && strings.HasPrefix(t.Name, core.Meaning) {
+			return s(0) // programs have one name for both
+		}
 		name, args := untyped(t.Name), t.Args
 		if e.exact {
 			name = core.PlainName(t.Name)

@@ -374,7 +374,7 @@ func (c *checker) write(m *module, d *typeDecl, at token, a *asked) {
 		w.refuse("its impl stores it in another way than it is declared, so it needs methods of its own")
 	}
 	if m.holdsMap(d) && m.holdsItself(d) {
-		w.refuse("it contains itself and a Map, and nothing says what a value that is stored so stands for; a List of a type with a name and a value can have the place of the Map")
+		w.refuse("it contains itself and a Map, and the proofs for that are not found yet; so it needs methods of its own, or a List of a type with a name and a value in the place of the Map")
 	}
 	c.coded++
 	w.mark = fmt.Sprintf("'%s'%d", d.Name, c.coded)
