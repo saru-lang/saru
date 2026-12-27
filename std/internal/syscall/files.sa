@@ -17,37 +17,8 @@ pub impl open(path: bytes) -> int:
         return failed
     return made
 
-# A number in place of a directory, which says that a path starts in the current
-# one.
-fn here() -> int:
-    return -100 if linux else -2
-
 pub impl openTo(path: bytes, how: int, mode: int) -> int:
     return common(sysOpenat(here(), path, flagsOf(how), mode))
-
-pub impl openIn(directory: int, name: bytes, how: int, mode: int) -> int:
-    mut flags = flagsOf(how if how < 5 else 0) + (0x100 if not linux else 0x20000 if x86 else 0x8000)
-    if how == 5:
-        flags += 0x100000 if not linux else 0x10000 if x86 else 0x4000
-    return common(sysOpenat(directory, name, flags, mode))
-
-pub impl aboutIn(directory: int, name: bytes) -> About:
-    mut found = nothing()
-    done = sysFstatat(directory, name, mut found, 0x100 if linux else 0x20)
-    return known(done, found)
-
-pub impl makeIn(directory: int, name: bytes) -> int:
-    return common(sysMkdirat(directory, name, 511))
-
-pub impl removeIn(directory: int, name: bytes, isDirectory: bool) -> int:
-    how = 0 if not isDirectory else 0x200 if linux else 0x80
-    return common(sysUnlinkat(directory, name, how))
-
-pub impl renameIn(directory: int, name: bytes, toDirectory: int, to: bytes) -> int:
-    return common(sysRenameat(directory, name, toDirectory, to))
-
-pub impl giveTo(path: bytes, user: int, group: int) -> int:
-    return common(sysFchownat(here(), path, user, group, 0))
 
 # What opening in one of the ways of openTo asks of the system.
 fn flagsOf(how: int) -> int:
@@ -72,14 +43,14 @@ pub impl readAt(file: int, mut buf: bytes, count: int, start: int) -> int:
     n = sysPread(file, mut buf, count, start)
     return common(n)
 
-pub impl write(file: int, data: view bytes) -> int:
-    return common(sysWrite(file, data, len(data) if len(data) < most else most))
-
 pub impl writeAt(file: int, data: view bytes, start: int) -> int:
     return common(sysPwrite(file, data, len(data) if len(data) < most else most, start))
 
 pub impl seek(file: int, place: int) -> int:
     return common(sysLseek(file, place, 0))
+
+pub impl write(file: int, data: view bytes) -> int:
+    return common(sysWrite(file, data, len(data) if len(data) < most else most))
 
 pub impl close(file: int) -> int:
     return common(sysClose(file))
@@ -155,7 +126,11 @@ pub impl length(file: int) -> int:
 # Room for what the system knows of a file.
 fn nothing() -> List[u32]:
     ensure len(result) == 36
-    zeros: view List[u32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    zeros: view List[u32] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0
+    ]
     return zeros.clone()
 
 pub impl mode(file: int) -> int:
@@ -171,11 +146,6 @@ pub impl about(path: bytes, follows: bool) -> About:
     done = sysFstatat(here(), path, mut found, 0 if follows else 0x100 if linux else 0x20)
     return known(done, found)
 
-pub impl aboutOpen(file: int) -> About:
-    mut found = nothing()
-    done = sysFstat(file, mut found)
-    return known(done, found)
-
 fn known(done: int, a: List[u32]) -> About:
     require -4096 < done <= 0 and len(a) == 36
     if done < 0:
@@ -188,12 +158,89 @@ fn known(done: int, a: List[u32]) -> About:
     nanos = a[time + 2] % 1000000000
     device = signed(a[0], a[1]) if linux else a[0]
     owner = 4 if not linux else 7 if x86 else 6
-    return About(0, mode, length if length > 0 else 0, changed, nanos, device, signed(a[2], a[3]), a[owner], a[owner + 1])
+    return About(
+        0,
+        mode,
+        length if length > 0 else 0,
+        changed,
+        nanos,
+        device,
+        signed(a[2], a[3]),
+        a[owner],
+        a[owner + 1]
+    )
 
 # The signed number whose halves are these.
 fn signed(low: u32, high: u32) -> int:
     top: int = high
     return low + 4294967296 * (top if top < 2147483648 else top - 4294967296)
+
+pub impl aboutOpen(file: int) -> About:
+    mut found = nothing()
+    done = sysFstat(file, mut found)
+    return known(done, found)
+
+pub impl openAt(directory: int, path: bytes, flags: Flags, mode: int) -> Handle:
+    return Handle(common(sysOpenat(directory, path, bitsOf(flags), mode)), flags, mode, flags)
+
+fn bitsOf(flags: Flags) -> int:
+    ensure 0 <= result < 0x10000000
+    mut bits = 0x80000 if linux else 0x1000000
+    match flags.access:
+        case ToRead: pass
+        case ToWrite: bits += 1
+        case ToReadAndWrite: bits += 2
+    if flags.creates:
+        bits += 0x40 if linux else 0x200
+    if flags.onlyNew:
+        bits += 0x80 if linux else 0x800
+    if flags.empties:
+        bits += 0x200 if linux else 0x400
+    if flags.appends:
+        bits += 0x400 if linux else 8
+    if not flags.waits:
+        bits += unwaiting()
+    if not flags.follows:
+        bits += unfollowing()
+    if flags.onlyDirectory:
+        bits += directoryOnly()
+    return bits
+
+fn unfollowing() -> int:
+    ensure 0 <= result <= 0x20000
+    if not linux:
+        return 0x100
+    return 0x20000 if x86 else 0x8000
+
+fn directoryOnly() -> int:
+    ensure 0 <= result <= 0x100000
+    if not linux:
+        return 0x100000
+    return 0x10000 if x86 else 0x4000
+
+pub impl mayWait(mut handle: Handle):
+    handle.flags.waits = true
+    _ = sysFcntl(handle.file, 4, bitsOf(handle.flags))
+
+pub impl here() -> int
+
+pub impl aboutIn(directory: int, name: bytes) -> About:
+    mut found = nothing()
+    done = sysFstatat(directory, name, mut found, 0x100 if linux else 0x20)
+    return known(done, found)
+
+pub impl makeIn(directory: int, name: bytes, mode: int) -> int:
+    return common(sysMkdirat(directory, name, mode))
+
+pub impl removeIn(directory: int, name: bytes, isDirectory: bool) -> int:
+    how = 0 if not isDirectory else 0x200 if linux else 0x80
+    return common(sysUnlinkat(directory, name, how))
+
+pub impl renameIn(directory: int, name: bytes, toDirectory: int, to: bytes) -> int:
+    return common(sysRenameat(directory, name, toDirectory, to))
+
+pub impl giveTo(path: bytes, user: int, group: int) -> int:
+    return common(sysFchownat(here(), path, user, group, 0))
 
 pub impl permitAt(path: bytes, mode: int) -> int:
     return common(sysFchmodat(here(), path, mode, 0))
@@ -207,8 +254,8 @@ pub impl rename(path: bytes, to: bytes) -> int:
 pub impl remove(path: bytes) -> int:
     return common(sysUnlinkat(here(), path, 0))
 
-pub impl makeDirectory(path: bytes) -> int:
-    return common(sysMkdirat(here(), path, 511))
+pub impl makeDirectory(path: bytes, mode: int) -> int:
+    return common(sysMkdirat(here(), path, mode))
 
 pub impl removeDirectory(path: bytes) -> int:
     return common(sysUnlinkat(here(), path, 0x200 if linux else 0x80))
@@ -225,7 +272,9 @@ pub impl readLink(path: bytes, mut out: bytes) -> int:
 
 pub impl setChanged(path: bytes, seconds: int, nanos: int) -> int:
     at = now()
-    return common(sysUtimensat(here(), path, [at // 1000000000, at % 1000000000, seconds, nanos], 0))
+    return common(
+        sysUtimensat(here(), path, [at // 1000000000, at % 1000000000, seconds, nanos], 0)
+    )
 
 pub impl pipe(mut ends: List[int]) -> int:
     deafen()

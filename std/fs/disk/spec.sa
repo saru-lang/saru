@@ -13,6 +13,9 @@
 # always written in the same way, and that no symbolic link leads to them. It expects
 # little of a disk: what was not synced may be there, or may not, or anything may be in
 # its place.
+#
+# What cannot be promised yet: that a call does not wait, which Ready asks for, and what the
+# user lets programs take away from the permissions that they ask for.
 
 use std::errors
 use std::fs::tree
@@ -22,12 +25,15 @@ use std::path
 pub type How = Reading  # what there is, which may be a directory
     | Anew  # to write it, with nothing in it
     | AtEnd  # to write behind all that is in it
-    | Fresh  # to read and write what did not exist
+    | Fresh(permissions: int)
     | Editing  # to read and write what there is
+    | Ready
+    | Unfollowed
 
 # What a call did. A file has a number while it is open. If ended is true, nothing came
 # after the bytes.
 pub type Step = Opened(path: bytes, how: How, file: int)
+    | OpenedIn(parent: int, child: bytes, within: int)
     # Read what comes next, or what is at a place.
     | Got(by: int, came: bytes, ended: bool)
     | GotAt(at: int, start: int, there: bytes, over: bool)
@@ -50,17 +56,20 @@ pub type Step = Opened(path: bytes, how: How, file: int)
     # Made a symbolic link.
     | Pointed(link: bytes, target: bytes)
     | Removed(gone: bytes)
-    | MadeDirectory(made: bytes)
+    | RemovedIn(holder: int, lost: bytes)
+    | MadeDirectory(made: bytes, permissions: int)
     # Made another directory the one in which paths start.
     | Entered(entered: bytes)
     # Asked what there is, of a link itself if follows is false. No two files have the
     # same device and number.
     | Looked(asked: bytes, follows: bool, info: tree.Info, device: int, number: int)
+    | Absent(absent: bytes)
     | Led(read: bytes, target_: bytes)
     | Listed(directory: bytes, names: List[bytes])
     # Changed who may use a file, when it was changed, or who has it locked. marked is the
     # path, or "" for an open file.
     | Marked(marked: bytes)
+    | Permitted(permitted: int, allowed: int)
     # Did not do what was asked of it. what is the path, or "" for an open file and where
     # there are two paths.
     | Refused(what: bytes, why: errors.Problem)
@@ -88,6 +97,8 @@ pub type Case(file: Option[int], stage: int)
 # An open file. isAppending says that all is written at its end.
 pub type Handle(number: int, path: bytes, file: Option[int], at: int, isAppending: bool)
 
+type Held(number: int, node: Option[int])
+
 # The disk after all of these steps.
 pub fn after(disk: Disk, steps: List[Step]) -> Disk:
     decreases len(steps)
@@ -101,6 +112,8 @@ pub fn did(disk: Disk, step: Step) -> Disk:
     match step:
         case Opened(name, how, file):
             return opened(disk, name, how, file)
+        case OpenedIn(parent, child, within):
+            return opened(disk, pathIn(disk, parent, child), Unfollowed, within)
         case Got(by, came, _):
             h = handleOf(disk.handles, by)
             return withHandle(disk, h.with(at = h.at + len(came)))
@@ -146,7 +159,9 @@ pub fn did(disk: Disk, step: Step) -> Disk:
                 else withCase(disk, second, caseOf(disk, file.value))
         case Removed(name):
             return withCase(disk, name, Case(None, 0))
-        case MadeDirectory(name):
+        case RemovedIn(holder, lost):
+            return withCase(disk, pathIn(disk, holder, lost), Case(None, 0))
+        case MadeDirectory(name, _):
             return disk.with(made = disk.made + [name])
         case Pointed(_, _):
             return disk.with(isLost = true)
@@ -158,20 +173,24 @@ pub fn did(disk: Disk, step: Step) -> Disk:
 fn opened(disk: Disk, name: bytes, how: How, file: int) -> Disk:
     there = fileOf(disk, name)
     h = Handle(file, name, there, 0, how is AtEnd)
-    if there is None:
-        if how is Reading:
-            return withHandle(disk, h)
-        made = disk.with(files = disk.files + [Stored("", [Stage("", [])], 0, false)])
-        return withHandle(
-            withCase(made, name, Case(Some(len(disk.files)), 0)),
-            h.with(file = Some(len(disk.files)))
-        )
     if how is Fresh:
-        return disk.with(isLost = true)
+        gone = disk if there is None else withCase(disk, name, Case(None, 0))
+        return withNew(gone, name, h)
+    if there is None:
+        return withHandle(disk, h) if isLooking(how) else withNew(disk, name, h)
     if how is Anew:
         f = disk.files[there.value]
         return withHandle(withFile(disk, there.value, touched(f, 0, len(f.data), "")), h)
     return withHandle(disk, h)
+
+fn withNew(disk: Disk, name: bytes, h: Handle) -> Disk:
+    made = disk.with(files = disk.files + [Stored("", [Stage("", [])], 0, false)])
+    return withHandle(
+        withCase(made, name, Case(Some(len(disk.files)), 0)), h.with(file = Some(len(disk.files)))
+    )
+
+fn isLooking(how: How) -> bool:
+    return how is Reading or how is Ready or how is Unfollowed
 
 fn touched(f: Stored, start: int, end: int, data: bytes) -> Stored:
     last = f.stages[len(f.stages) - 1]
@@ -180,6 +199,9 @@ fn touched(f: Stored, start: int, end: int, data: bytes) -> Stored:
         stages = f.stages[:len(f.stages) - 1]
             + [last.with(changed = last.changed + [Span(start, end)])]
     )
+
+fn pathIn(disk: Disk, directory: int, name: bytes) -> bytes:
+    return tree.join(handleOf(disk.handles, directory).path, name)
 
 fn handleOf(handles: List[Handle], number: int) -> Handle:
     decreases len(handles)
@@ -353,6 +375,10 @@ fn fits(disk: Disk, step: Step) -> bool:
         case Measured(measured, size_):
             h = handleOf(disk.handles, measured)
             return h.file is None or len(disk.files[h.file.value].data) == size_
+        case Opened(name, how, _):
+            return how is Fresh implies fileOf(disk, name) is None
+        case Absent(name):
+            return fileOf(disk, name) is None
         case Refused(what, why):
             return why is NotFound implies what == "" or fileOf(disk, what) is None
         case _:
@@ -469,21 +495,43 @@ pub fn isStopped(file: int, data: bytes, steps: List[Step]) -> bool:
         and steps[0].data == data[:len(steps[0].data)]
         and steps[1] is Refused
 
-# Whether these steps write a file next to the one at a path, and do nothing to that one.
 pub fn isSparing(name: bytes, steps: List[Step]) -> bool:
-    return len(steps) > 0
-        and isQuiet(steps[0])
-        and (
-            len(steps) == 1
-                or isQuiet(steps[1]) and len(steps) == 2
-                or steps[1] is Opened
-                    and steps[1] == Opened(name + ".new", Anew, steps[1].file)
-                    and all(isBeside(name + ".new", steps[1].file, s) for s in steps[2:])
-        )
+    did = changes(steps)
+    return did == []
+        or isNew(name, did[0]) and all(isBeside(did[0].path, did[0].file, s) for s in did[1:])
+
+pub law sparedStays(disk: Disk, name: bytes, steps: List[Step], left: Option[bytes]):
+    require isWhole(disk) and isSparing(name, steps)
+    ensure canLeave(after(disk, steps), name, left) == canLeave(disk, name, left)
+    ensure holds(after(disk, steps), name) == holds(disk, name)
+
+fn isNew(name: bytes, s: Step) -> bool:
+    return s is Opened and s.how is Fresh and s.path != name
+
+pub fn changes(steps: List[Step]) -> List[Step]:
+    return [s for s in steps if not isQuiet(s)]
+
+pub law changesJoined(a: List[Step], b: List[Step]):
+    ensure changes(a + b) == changes(a) + changes(b)
+
+pub law changesIn(steps: List[Step]):
+    ensure all(s in steps for s in changes(steps))
 
 # Whether a step changes nothing of what files have.
 pub fn isQuiet(s: Step) -> bool:
-    return s is Looked or s is Refused or s == Marked("")
+    return s is Looked
+        or s is Absent
+        or s is Led
+        or s is Refused
+        or s is Permitted
+        or s == Marked("")
+
+pub law changesOne(s: Step):
+    ensure changes([s]) == ([] if isQuiet(s) else [s])
+
+pub law changesNone(steps: List[Step]):
+    require all(isQuiet(s) for s in steps)
+    ensure changes(steps) == []
 
 # Whether a step does something only to an open file or the path that it was made at.
 pub fn isBeside(fresh: bytes, file: int, s: Step) -> bool:
@@ -499,53 +547,122 @@ pub fn isBeside(fresh: bytes, file: int, s: Step) -> bool:
         case _:
             return isQuiet(s)
 
-# Whether they do that with all of data and then give the file the name of the other one.
+pub law besideNew(fresh: bytes, file: int, s: Step):
+    require s is Put and s.to == file
+        or s == Ordered(file)
+        or s == Broke(file)
+        or s == Removed(fresh)
+        or isQuiet(s)
+    ensure isBeside(fresh, file, s)
+
+pub law sparesBy(name: bytes, first: Step, rest: List[Step], steps: List[Step]):
+    require changes(steps) == [first] + rest
+    require first is Opened and first.how is Fresh and first.path != name
+    require all(isBeside(first.path, first.file, s) for s in rest)
+    ensure isSparing(name, steps)
+
 pub fn isReplacement(name: bytes, data: bytes, steps: List[Step]) -> bool:
-    n = len(steps)
-    return n >= 5
-        and isSparing(name, steps[:n - 1])
-        and steps[1] is Opened
-        and steps[2] == Put(steps[1].file, data)
-        and all(isQuiet(s) for s in steps[3:n - 2])
-        and steps[n - 2] == Ordered(steps[1].file)
-        and steps[n - 1] == Renamed(name + ".new", name)
+    did = changes(steps)
+    return did != []
+        and isNew(name, did[0])
+        and did
+            == [did[0], Put(did[0].file, data), Ordered(did[0].file), Renamed(did[0].path, name)]
 
-# Whether what is left at name + ".new", such as by a program that was stopped, is a
-# file of its own that one can write.
-pub fn isApart(disk: Disk, name: bytes) -> bool:
-    fresh = fileOf(disk, name + ".new")
-    return not disk.isLost
-        and (
-            fresh is None
-                or all(c.file != fresh for c in casesOf(disk.names, name))
-                    and not disk.files[fresh.value].isBroken
-        )
+pub law changesDecide(name: bytes, data: bytes, a: List[Step], b: List[Step]):
+    require changes(a) == changes(b)
+    ensure isSparing(name, a) == isSparing(name, b)
+    ensure isReplacement(name, data, a) == isReplacement(name, data, b)
 
-pub law sparedStays(disk: Disk, name: bytes, steps: List[Step], left: Option[bytes]):
-    require isWhole(disk) and isApart(disk, name) and isSparing(name, steps)
-    ensure canLeave(after(disk, steps), name, left) == canLeave(disk, name, left)
-    ensure holds(after(disk, steps), name) == holds(disk, name)
+pub law replacesBy(name: bytes, data: bytes, first: Step, steps: List[Step]):
+    require first is Opened and first.how is Fresh and first.path != name
+    require changes(steps)
+        == [first, Put(first.file, data), Ordered(first.file), Renamed(first.path, name)]
+    ensure isReplacement(name, data, steps)
 
 # Whenever the power fails, the file is the old one or the new one.
 pub law replacedWhole(
     disk: Disk, name: bytes, data: bytes, steps: List[Step], n: int, left: Option[bytes]
 ):
-    require isWhole(disk) and isApart(disk, name) and isReplacement(name, data, steps) and 0 <= n
+    require isWhole(disk) and isReplacement(name, data, steps) and 0 <= n
     require canLeave(after(disk, steps[:n]), name, left)
     ensure left == Some(data) or canLeave(disk, name, left)
 
 pub law replacedHolds(disk: Disk, name: bytes, data: bytes, steps: List[Step]):
-    require isWhole(disk) and isApart(disk, name) and isReplacement(name, data, steps)
-    ensure holds(after(disk, steps), name) == Some(data) and isWritten(after(disk, steps), name)
+    require isWhole(disk) and isReplacement(name, data, steps)
+    ensure holds(after(disk, steps), name) == Some(data)
+    ensure disk.isLost or isWritten(after(disk, steps), name)
     ensure isReached(after(disk, steps), name) == isReached(disk, name)
 
+pub fn placeOfLinks(name: bytes, steps: List[Step]) -> bytes:
+    decreases len(steps)
+    if len(steps) == 0:
+        return name
+    before = placeOfLinks(name, steps[:len(steps) - 1])
+    last = steps[len(steps) - 1]
+    return linkedPath(before, last.target_) if last is Led and last.read == before else before
+
+pub law linksJoined(name: bytes, a: List[Step], b: List[Step]):
+    require all(s is not Led for s in b)
+    ensure placeOfLinks(name, a + b) == placeOfLinks(name, a)
+
+fn linkedPath(link: bytes, target: bytes) -> bytes:
+    if path.isAbsolute(target) or link.findLast("/") is None:
+        return target
+    return link[:link.findLast("/").value + 1] + target
+
+pub law linksMore(name: bytes, steps: List[Step], s: Step):
+    ensure placeOfLinks(name, steps + [s])
+        == (
+            linkedPath(s.read, s.target_)
+                if s is Led and s.read == placeOfLinks(name, steps)
+                else placeOfLinks(name, steps)
+        )
+
+pub fn seenAt(name: bytes, steps: List[Step]) -> Option[tree.Info]:
+    decreases len(steps)
+    if len(steps) == 0:
+        return None
+    last = steps[len(steps) - 1]
+    if last is Looked and last.asked == name and not last.follows:
+        return Some(last.info)
+    if last == Absent(name):
+        return None
+    return seenAt(name, steps[:len(steps) - 1])
+
+pub law seenMore(name: bytes, steps: List[Step], s: Step):
+    ensure seenAt(name, steps + [s])
+        == (
+            Some(s.info)
+                if s is Looked and s.asked == name and not s.follows
+                else None
+                if s == Absent(name)
+                else seenAt(name, steps)
+        )
+
+pub law seenJoined(name: bytes, a: List[Step], b: List[Step]):
+    require all(s is not Looked and s is not Absent for s in b)
+    ensure seenAt(name, a + b) == seenAt(name, a)
+
+pub fn isNoLink(name: bytes, steps: List[Step]) -> bool:
+    seen = seenAt(name, steps)
+    return seen is Some and seen.value.kind is File or Absent(name) in steps
+
+pub fn isGuarded(permissions: int, steps: List[Step]) -> bool:
+    return all(s is Opened implies s.how == Fresh(0o600) for s in steps)
+        and all(
+            steps[i] is Put implies i > 0 and steps[i - 1] == Permitted(steps[i].to, permissions)
+            for i in range(len(steps))
+        )
+
 # Whether these steps read all of a file, or failed for this reason.
-pub fn isReading(name: bytes, got: Result[bytes, errors.Problem], steps: List[Step]) -> bool:
+pub fn isReading(
+    name: bytes, got: Result[bytes, errors.Problem], steps: List[Step], how: How = Reading
+) -> bool:
     if len(steps) == 1:
         return got is Err and steps[0] == Refused(name, got.why)
     return len(steps) == 2
         and steps[0] is Opened
-        and steps[0] == Opened(name, Reading, steps[0].file)
+        and steps[0] == Opened(name, how, steps[0].file)
         and steps[1] == (Got(steps[0].file, got.value, true) if got is Ok else Refused("", got.why))
 
 pub law readsHeld(disk: Disk, name: bytes, got: Result[bytes, errors.Problem], steps: List[Step]):
@@ -576,12 +693,23 @@ pub fn isWriting(name: bytes, how: How, data: bytes, done: bool, steps: List[Ste
 # Whether these steps found something at a path that is no file, such as a terminal, and
 # wrote data to it as it is.
 pub fn isFeeding(name: bytes, data: bytes, done: bool, steps: List[Step]) -> bool:
-    return len(steps) > 1
-        and steps[0] is Looked
-        and steps[0].asked == name
-        and steps[0].follows
-        and not steps[0].info.kind is File
-        and isWriting(name, Anew, data, done, steps[1:])
+    return isNoFile(name, steps) and isWritingAfter(name, data, done, steps)
+
+fn isWritingAfter(name: bytes, data: bytes, done: bool, steps: List[Step]) -> bool:
+    decreases len(steps)
+    return isWriting(name, Anew, data, done, steps)
+        or len(steps) > 0 and isQuiet(steps[0]) and isWritingAfter(name, data, done, steps[1:])
+
+pub fn isNoFile(name: bytes, steps: List[Step]) -> bool:
+    return any(
+        s is Looked and s.asked == name and s.info.kind is not File and s.info.kind is not Link
+        for s in steps
+    )
+
+pub law feedsAfter(name: bytes, data: bytes, done: bool, a: List[Step], b: List[Step]):
+    require all(isQuiet(s) for s in a) and isNoFile(name, a)
+    require isWriting(name, Anew, data, done, b)
+    ensure isFeeding(name, data, done, a + b)
 
 # The same for data at a place.
 pub fn isStoppedAt(file: int, start: int, data: bytes, steps: List[Step]) -> bool:
@@ -589,3 +717,125 @@ pub fn isStoppedAt(file: int, start: int, data: bytes, steps: List[Step]) -> boo
         and steps[0] is PutAt
         and steps[0] == PutAt(file, start, data[:len(steps[0].part)])
         and steps[1] is Refused
+
+pub fn overwritten(steps: List[Step], leads: List[int]) -> List[int]:
+    decreases len(steps)
+    if len(steps) == 0:
+        return []
+    n = len(steps) - 1
+    before = overwritten(steps[:n], leads)
+    match steps[n]:
+        case Opened(_, how, _):
+            return before + [leads[n]] if how is Anew else before
+        case Put(to, _):
+            return before + nodesOf(nodeOf(held(steps[:n], leads), to))
+        case PutAt(into, _, _):
+            return before + nodesOf(nodeOf(held(steps[:n], leads), into))
+        case Resized(sized, _):
+            return before + nodesOf(nodeOf(held(steps[:n], leads), sized))
+        case _:
+            return before
+
+pub law sparesOthers(name: bytes, data: bytes, steps: List[Step], leads: List[int]):
+    require isSparing(name, steps) or isReplacement(name, data, steps)
+    ensure overwritten(steps, leads) == []
+
+fn nodesOf(node: Option[int]) -> List[int]:
+    return [] if node is None else [node.value]
+
+fn nodeOf(files: List[Held], number: int) -> Option[int]:
+    decreases len(files)
+    if len(files) == 0:
+        return Some(-1)
+    last = files[len(files) - 1]
+    return last.node if last.number == number else nodeOf(files[:len(files) - 1], number)
+
+fn held(steps: List[Step], leads: List[int]) -> List[Held]:
+    decreases len(steps)
+    if len(steps) == 0:
+        return []
+    n = len(steps) - 1
+    before = held(steps[:n], leads)
+    match steps[n]:
+        case Opened(_, how, file):
+            return before + [Held(file, None if how is Fresh else Some(leads[n]))]
+        case OpenedIn(_, _, within):
+            return before + [Held(within, Some(leads[n]))]
+        case _:
+            return before
+
+pub fn isRemoving(name: bytes, steps: List[Step]) -> bool:
+    decreases len(steps)
+    if len(steps) == 0:
+        return true
+    n = len(steps) - 1
+    return isRemoving(name, steps[:n]) and isRemovingOne(name, opens(steps[:n]), steps[n])
+
+pub fn isRemovingOne(name: bytes, directories: List[int], s: Step) -> bool:
+    match s:
+        case Opened(at, how, _):
+            return at == name.trimEnd("/") and how is Unfollowed
+        case OpenedIn(parent, child, _):
+            return parent in directories and tree.isName(child)
+        case RemovedIn(holder, lost):
+            return holder in directories and tree.isName(lost)
+        case Removed(gone):
+            return gone == name
+        case Listed(_, _):
+            return true
+        case _:
+            return isQuiet(s)
+
+pub fn opens(steps: List[Step]) -> List[int]:
+    decreases len(steps)
+    if len(steps) == 0:
+        return []
+    n = len(steps) - 1
+    before = opens(steps[:n])
+    match steps[n]:
+        case Opened(_, _, file):
+            return before + [file]
+        case OpenedIn(_, _, within):
+            return before + [within]
+        case _:
+            return before
+
+pub law removingMore(name: bytes, steps: List[Step], s: Step):
+    ensure isRemoving(name, steps + [s])
+        == (isRemoving(name, steps) and isRemovingOne(name, opens(steps), s))
+    ensure all(k in opens(steps + [s]) for k in opens(steps))
+    ensure s is Opened implies s.file in opens(steps + [s])
+    ensure s is OpenedIn implies s.within in opens(steps + [s])
+
+pub fn emptied(name: bytes, steps: List[Step], leads: List[int]) -> List[int]:
+    decreases len(steps)
+    if len(steps) == 0:
+        return []
+    n = len(steps) - 1
+    before = emptied(name, steps[:n], leads)
+    match steps[n]:
+        case Removed(gone):
+            return before if gone == name else before + [leads[n]]
+        case RemovedIn(holder, _):
+            return before + nodesOf(nodeOf(held(steps[:n], leads), holder))
+        case _:
+            return before
+
+pub fn reached(name: bytes, steps: List[Step], leads: List[int]) -> List[int]:
+    decreases len(steps)
+    if len(steps) == 0:
+        return []
+    n = len(steps) - 1
+    before = reached(name, steps[:n], leads)
+    match steps[n]:
+        case Opened(at, how, _):
+            return before + [leads[n]] if at == name.trimEnd("/") and how is Unfollowed else before
+        case OpenedIn(parent, _, _):
+            node = nodeOf(held(steps[:n], leads), parent)
+            return before + [leads[n]] if node is Some and node.value in before else before
+        case _:
+            return before
+
+pub law removesBelow(name: bytes, steps: List[Step], leads: List[int]):
+    require isRemoving(name, steps)
+    ensure all(node in reached(name, steps, leads) for node in emptied(name, steps, leads))

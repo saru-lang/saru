@@ -44,8 +44,8 @@ fn sizeOf(path: bytes) -> int:
 fn files() -> int:
     mut c = Checks(0, 0)
     same(mut c, sizeOf("none\0"), -2)
-    same(mut c, syscall.makeDirectory("d\0"), 0)
-    same(mut c, syscall.makeDirectory("d\0"), -17)
+    same(mut c, syscall.makeDirectory("d\0", 0o777), 0)
+    same(mut c, syscall.makeDirectory("d\0", 0o777), -17)
     file = syscall.openTo("d/f\0", 1, 384)
     holds(mut c, file > 2)
     same(mut c, syscall.write(file, "hello world"), 11)
@@ -372,7 +372,7 @@ fn others() -> int:
 fn programs() -> int:
     mut c = Checks(0, 0)
     mut ends: List[int] = []
-    same(mut c, syscall.makeDirectory("in\0"), 0)
+    same(mut c, syscall.makeDirectory("in\0", 0o777), 0)
     first = syscall.pipe(mut ends)
     same(mut c, first, 0)
     second = syscall.pipe(mut ends)

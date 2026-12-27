@@ -6,59 +6,27 @@ use std::time
 
 const piece = 65536
 
-impl Child:
-    pub impl takeInput(mut self) -> Option[fs.File]:
-        return self.input.replace(None)
+impl Command:
+    pub impl run(self, input: bytes) -> Result[Output, errors.Problem]:
+        return runUntil(self, input, None)
 
-    pub impl takeOutput(mut self) -> Option[fs.File]:
-        return self.output.replace(None)
+    pub impl runWithin(self, input: bytes, limit: time.Duration) -> Result[Output, errors.Problem]:
+        return runUntil(self, input, Some(limit))
 
-    pub impl takeErrorOutput(mut self) -> Option[fs.File]:
-        return self.errorOutput.replace(None)
+    pub impl start(self, input: Way, output: Way, problems: Way) -> Result[Child, errors.Problem]:
+        match findFrom(self.name, self.directory):
+            case None:
+                return Err(errors.NotFound)
+            case Some(path):
+                match syscall.ended(path):
+                    case None:
+                        return Err(errors.Invalid)
+                    case Some(ended):
+                        return startAt(ended, self, input, output, problems)
 
-    pub impl closeInput(mut self):
-        self.input = None
-
-    pub impl wait(mut self) -> Result[End, errors.Problem]:
-        self.input = None
-        if self.end is Some:
-            return Ok(self.end.value)
-        end = endOf(try errors.toResult(syscall.endedProgram(self.id, true)))
-        self.end = Some(end)
-        return Ok(end)
-
-    pub impl poll(mut self) -> Result[Option[End], errors.Problem]:
-        if self.end is None:
-            came = try errors.toResult(syscall.endedProgram(self.id, false))
-            if came != syscall.running:
-                self.end = Some(endOf(came))
-        return Ok(self.end)
-
-    pub impl signal(self, number: int) -> Result[Void, errors.Problem]:
-        if self.end is Some:
-            return Ok
-        return errors.toVoid(syscall.signal(self.id, number))
-
-fn endOf(came: int) -> End:
-    ensure result.isValid()
-    if came <= 256:
-        return Code(came if 0 <= came < 256 else 255)
-    return Signal(came - 256 if came < 384 else 127)
-
-pub impl command(name: bytes, args: List[bytes]) -> Command:
-    return Command(name.clone(), args.clone(), "", None)
-
-# How much is left of a limit, for syscall, or -1 if there is none.
-fn left(begun: time.Duration, limit: Option[time.Duration]) -> int:
-    ensure -1 <= result and (limit is None or 0 <= result)
-    match limit:
-        case None:
-            return -1
-        case Some(whole):
-            rest = whole - (time.ticks() - begun)
-            return rest.nanos if rest > time.zero else 0
-
-fn runUntil(c: Command, input: bytes, limit: Option[time.Duration]) -> Result[Output, errors.Problem]:
+fn runUntil(
+    c: Command, input: bytes, limit: Option[time.Duration]
+) -> Result[Output, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure result is Err or result.value.end.isValid()
     begun = time.ticks()
@@ -109,7 +77,9 @@ fn runUntil(c: Command, input: bytes, limit: Option[time.Duration]) -> Result[Ou
                 p.closeInput()
 
 # Waits for the end of a program that has closed its pipes.
-fn endWithin(mut p: Child, begun: time.Duration, limit: Option[time.Duration]) -> Result[End, errors.Problem]:
+fn endWithin(
+    mut p: Child, begun: time.Duration, limit: Option[time.Duration]
+) -> Result[End, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure result is Err or result.value.isValid()
     p.closeInput()
@@ -127,6 +97,16 @@ fn endWithin(mut p: Child, begun: time.Duration, limit: Option[time.Duration]) -
             return Err(why)
         try time.sleep(min(rest * time.nanosecond, 5 * time.millisecond))
 
+# How much is left of a limit, for syscall, or -1 if there is none.
+fn left(begun: time.Duration, limit: Option[time.Duration]) -> int:
+    ensure -1 <= result and (limit is None or 0 <= result)
+    match limit:
+        case None:
+            return -1
+        case Some(whole):
+            rest = whole - (time.ticks() - begun)
+            return rest.nanos if rest > time.zero else 0
+
 # Kills a program for which there is no more time.
 fn cutOff(mut p: Child) -> errors.Problem:
     ensure result.isPossible()
@@ -135,6 +115,34 @@ fn cutOff(mut p: Child) -> errors.Problem:
         return killed.why
     ended = p.wait()
     return ended.why if ended is Err else errors.TimedOut
+
+fn findFrom(name: bytes, directory: bytes) -> Option[bytes]:
+    if name.contains("/"):
+        return runnable(name, directory)
+    match os.variable("PATH"):
+        case None:
+            return None
+        case Some(places):
+            parts = places.split(":")
+            for part in parts:
+                mut path = part.clone()
+                if len(path) == 0:
+                    path.push('.')
+                path.push('/')
+                path.append(name)
+                found = runnable(path, directory)
+                if found is Some:
+                    return found
+            return None
+
+fn runnable(path: bytes, directory: bytes) -> Option[bytes]:
+    mut place: bytes = []
+    if directory != "" and not path.startsWith("/"):
+        place.append(directory)
+        place.push('/')
+    place.append(path)
+    ended = try syscall.ended(place)
+    return Some(path.clone()) if syscall.isProgram(ended) else None
 
 fn startAt(
     path: bytes, c: Command, input: Way, output: Way, problems: Way
@@ -160,7 +168,9 @@ fn startAt(
     first = try connected(input, 0, mut theirs, mut toIt)
     second = try connected(output, 1, mut theirs, mut fromIt)
     third = try connected(problems, 2, mut theirs, mut ofProblems)
-    id = try errors.toResult(syscall.start(path, args, variables, c.directory, [first, second, third]))
+    id = try errors.toResult(
+        syscall.start(path, args, variables, c.directory, [first, second, third])
+    )
     if id == 0:
         return Err(errors.Invalid)
     return Ok(Child(id, toIt, fromIt, ofProblems, None))
@@ -204,46 +214,50 @@ fn connected(
             ours = Some(fs.File(ends[1 if to == 0 else 0]))
             return Ok(its)
 
-pub impl find(name: bytes) -> Option[bytes]:
-    if name.contains("/"):
-        return runnable(name)
-    match os.variable("PATH"):
-        case None:
-            return None
-        case Some(places):
-            parts = places.split(":")
-            for part in parts:
-                mut path = part.clone()
-                if len(path) == 0:
-                    path.push('.')
-                path.push('/')
-                path.append(name)
-                found = runnable(path)
-                if found is Some:
-                    return found
-            return None
-
-fn runnable(path: bytes) -> Option[bytes]:
-    ended = try syscall.ended(path)
-    return Some(path.clone()) if syscall.isProgram(ended) else None
-
 impl End:
     pub impl isValid(self) -> bool
 
-impl Command:
-    pub impl run(self, input: bytes) -> Result[Output, errors.Problem]:
-        return runUntil(self, input, None)
+impl Child:
+    pub impl takeInput(mut self) -> Option[fs.File]:
+        return self.input.replace(None)
 
-    pub impl runWithin(self, input: bytes, limit: time.Duration) -> Result[Output, errors.Problem]:
-        return runUntil(self, input, Some(limit))
+    pub impl takeOutput(mut self) -> Option[fs.File]:
+        return self.output.replace(None)
 
-    pub impl start(self, input: Way, output: Way, problems: Way) -> Result[Child, errors.Problem]:
-        match find(self.name):
-            case None:
-                return Err(errors.NotFound)
-            case Some(path):
-                match syscall.ended(path):
-                    case None:
-                        return Err(errors.Invalid)
-                    case Some(ended):
-                        return startAt(ended, self, input, output, problems)
+    pub impl takeErrorOutput(mut self) -> Option[fs.File]:
+        return self.errorOutput.replace(None)
+
+    pub impl closeInput(mut self):
+        self.input = None
+
+    pub impl wait(mut self) -> Result[End, errors.Problem]:
+        self.input = None
+        if self.end is Some:
+            return Ok(self.end.value)
+        end = endOf(try errors.toResult(syscall.endedProgram(self.id, true)))
+        self.end = Some(end)
+        return Ok(end)
+
+    pub impl poll(mut self) -> Result[Option[End], errors.Problem]:
+        if self.end is None:
+            came = try errors.toResult(syscall.endedProgram(self.id, false))
+            if came != syscall.running:
+                self.end = Some(endOf(came))
+        return Ok(self.end)
+
+    pub impl signal(self, number: int) -> Result[Void, errors.Problem]:
+        if self.end is Some:
+            return Ok
+        return errors.toVoid(syscall.signal(self.id, number))
+
+fn endOf(came: int) -> End:
+    ensure result.isValid()
+    if came <= 256:
+        return Code(came if 0 <= came < 256 else 255)
+    return Signal(came - 256 if came < 384 else 127)
+
+pub impl command(name: bytes, args: List[bytes]) -> Command:
+    return Command(name.clone(), args.clone(), "", None)
+
+pub impl find(name: bytes) -> Option[bytes]:
+    return findFrom(name, "")

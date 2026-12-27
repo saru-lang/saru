@@ -3,68 +3,49 @@ use std::fs::disk
 use std::fs::tree
 use std::internal::syscall
 
-# A name in an open directory.
-type Spot(directory: File, name: bytes)
-
-pub impl openRoot(path: bytes) -> Result[Root, errors.Problem]:
-    made = rootAt(path)
-    proof:
-        effects += did(disk.Opened(path, disk.Reading, made.value.id if made is Ok else 0), path, problemOf(made))
-    return made
-
-fn rootAt(path: bytes) -> Result[Root, errors.Problem]:
-    ensure result is Ok or result.why.isPossible()
-    ensure result is Err or result.value.path == path and path != ""
-    if len(path) == 0:
-        return Err(errors.NotFound)
-    id = try opening(path, 0)
-    mode = syscall.mode(id)
-    if mode < 0 or mode // 4096 != 4:
-        _ = syscall.close(id)
-        return Err(errors.NotDirectory)
-    return Ok(Root(path.clone(), id))
+const nobodyReads = -6
 
 impl Root:
     pub impl open(self, path: bytes) -> Result[File, errors.Problem]:
         place = try placed(self.path, path)
-        file = self.opening(path, 0)
+        handle = self.opens(path, disk.Ready)
         proof:
-            effects += opened(place, disk.Reading, file)
-        return file
+            effects += openedStep(place, handle)
+        return Ok(File((try handle).file))
 
     pub impl create(self, path: bytes) -> Result[File, errors.Problem]:
         place = try placed(self.path, path)
-        file = self.opening(path, 1)
+        handle = self.opens(path, disk.Anew)
         proof:
-            effects += opened(place, disk.Anew, file)
-        return file
+            effects += openedStep(place, handle)
+        return Ok(File((try handle).file))
 
     pub impl openToAppend(self, path: bytes) -> Result[File, errors.Problem]:
         place = try placed(self.path, path)
-        file = self.opening(path, 2)
+        handle = self.opens(path, disk.AtEnd)
         proof:
-            effects += opened(place, disk.AtEnd, file)
-        return file
+            effects += openedStep(place, handle)
+        return Ok(File((try handle).file))
 
     pub impl createNew(self, path: bytes) -> Result[File, errors.Problem]:
         place = try placed(self.path, path)
-        file = self.opening(path, 3)
+        handle = self.opens(path, disk.Fresh(anyone))
         proof:
-            effects += opened(place, disk.Fresh, file)
-        return file
+            effects += openedStep(place, handle)
+        return Ok(File((try handle).file))
 
     pub impl openToEdit(self, path: bytes) -> Result[File, errors.Problem]:
         place = try placed(self.path, path)
-        file = self.opening(path, 4)
+        handle = self.opens(path, disk.Editing)
         proof:
-            effects += opened(place, disk.Editing, file)
-        return file
+            effects += openedStep(place, handle)
+        return Ok(File((try handle).file))
 
     pub impl createDirectory(self, path: bytes) -> Result[Void, errors.Problem]:
         place = try placed(self.path, path)
         done = self.makes(path)
         proof:
-            effects += did(disk.MadeDirectory(place), place, problemOf(done))
+            effects += did(disk.MadeDirectory(place, 0o777), place, problemOf(done))
         return done
 
     pub impl remove(self, path: bytes) -> Result[Void, errors.Problem]:
@@ -86,7 +67,9 @@ impl Root:
         place = try placed(self.path, path)
         found = self.about(path)
         proof:
-            step: disk.Step = disk.Looked(place, false, infoOf(found.value), found.value.device, found.value.number)
+            step: disk.Step = disk.Looked(
+                place, false, infoOf(found.value), found.value.device, found.value.number
+            )
                 if found is Ok
                 else disk.Marked(place)
             effects += did(step, place, problemOf(found))
@@ -94,13 +77,13 @@ impl Root:
 
     pub impl read(self, path: bytes) -> Result[bytes, errors.Problem]:
         place = try placed(self.path, path)
-        file = self.opens(path, 0)
+        file = self.opens(path, disk.Ready)
         if file is Err:
             proof:
                 effects.filedOne(disk.Refused(place, file.why))
                 effects += [effects.Filed(disk.Refused(place, file.why))]
             return Err(file.why)
-        return readFrom(place, file.value)
+        return readFrom(place, file.value.file, disk.Ready)
 
     pub impl list(self, path: bytes) -> Result[List[tree.Entry], errors.Problem]:
         place = try placed(self.path, path)
@@ -119,21 +102,32 @@ impl Root:
             effects += [effects.Filed(disk.Listed(place, [e.name for e in entries]))]
         return Ok(entries)
 
-    fn opening(self, path: bytes, how: int) -> Result[File, errors.Problem]:
-        require 0 <= how <= 4
-        ensure result is Ok or result.why.isPossible()
-        return Ok(File(try self.opens(path, how)))
-
-    fn opens(self, path: bytes, how: int) -> Result[int, errors.Problem]:
-        require 0 <= how <= 5
+    fn opens(self, path: bytes, how: disk.How) -> Result[syscall.Handle, errors.Problem]:
+        require how is not disk.Reading and 0 <= permissionsOf(how) < 4096
+        ensure result is Err or 0 <= result.value.file and wayOf(result.value) == how
+        ensure result is Err or not result.value.asked.follows
         ensure result is Ok or result.why.isPossible()
         spot = try self.reached(path)
-        return errors.toResult(syscall.openIn(spot.directory.id, try named(spot.name), how, anyone))
+        mut flags = flagsOf(how)
+        flags.follows = false
+        flags.waits = how is disk.Unfollowed
+        opened = syscall.openAt(spot.directory.id, try named(spot.name), flags, permissionsOf(how))
+        if opened.file == nobodyReads:
+            return Err(errors.Denied)
+        mut handle = try handled(opened)
+        if how is Unfollowed:
+            return Ok(handle)
+        kind = kindOf(syscall.mode(handle.file) // 4096)
+        if kind is not File and kind is not Directory:
+            _ = syscall.close(handle.file)
+            return Err(errors.Denied)
+        syscall.mayWait(mut handle)
+        return Ok(handle)
 
     fn makes(self, path: bytes) -> Result[Void, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
         spot = try self.reached(path)
-        return errors.toVoid(syscall.makeIn(spot.directory.id, try named(spot.name)))
+        return errors.toVoid(syscall.makeIn(spot.directory.id, try named(spot.name), 0o777))
 
     # Removes a file or an empty directory, as cleared does.
     fn clears(self, path: bytes) -> Result[Void, errors.Problem]:
@@ -148,7 +142,9 @@ impl Root:
         spot = try self.reached(path)
         new = try self.reached(to)
         return errors.toVoid(
-            syscall.renameIn(spot.directory.id, try named(spot.name), new.directory.id, try named(new.name))
+            syscall.renameIn(
+                spot.directory.id, try named(spot.name), new.directory.id, try named(new.name)
+            )
         )
 
     fn about(self, path: bytes) -> Result[syscall.About, errors.Problem]:
@@ -160,17 +156,42 @@ impl Root:
         ensure all(tree.isName(e.name) for e in result.value)
             if result is Ok
             else result.why.isPossible()
-        return entriesFrom(try self.opens(path, 5))
+        return entriesFrom((try self.opens(path, disk.Unfollowed)).file)
 
     # Opens each directory on the way to the last name of a path.
     fn reached(self, path: bytes) -> Result[Spot, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
-        mut directory = File(try errors.toResult(syscall.openIn(self.id, ".\0", 5, 0)))
+        mut directory = File((try openedIn(self.id, ".")).file)
         mut names = path.split("/")
         last = names.pop()
         for name in names:
-            directory = File(try errors.toResult(syscall.openIn(directory.id, try named(name), 5, 0)))
+            directory = File((try openedIn(directory.id, name)).file)
         return Ok(Spot(directory, last.clone()))
 
     fn drop(self):
         _ = syscall.close(self.id)
+
+# A name in an open directory.
+type Spot(directory: File, name: bytes)
+
+pub impl openRoot(path: bytes) -> Result[Root, errors.Problem]:
+    made = rootAt(path)
+    proof:
+        effects += did(
+            disk.Opened(path, disk.Reading, made.value.id if made is Ok else 0),
+            path,
+            problemOf(made)
+        )
+    return made
+
+fn rootAt(path: bytes) -> Result[Root, errors.Problem]:
+    ensure result is Ok or result.why.isPossible()
+    ensure result is Err or result.value.path == path and path != ""
+    if len(path) == 0:
+        return Err(errors.NotFound)
+    id = (try opening(path, disk.Reading)).file
+    mode = syscall.mode(id)
+    if mode < 0 or mode // 4096 != 4:
+        _ = syscall.close(id)
+        return Err(errors.NotDirectory)
+    return Ok(Root(path.clone(), id))
