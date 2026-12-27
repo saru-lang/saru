@@ -416,3 +416,20 @@ REQUIRES    require 0 <= i < len(xs) and all(isFree(out, m) == isFree(xs[:i], m)
 		})
 	}
 }
+
+// Each line has the one before it twice, so it takes 2^40 steps to go through the last one as
+// if nothing in it were shared.
+func TestCallsThatAreDeepWithinEachOther(t *testing.T) {
+	t.Parallel()
+	var lines strings.Builder
+	last := "n"
+	for i := range 40 {
+		fmt.Fprintf(&lines, "    s%d = pair(%s, %s)\n", i, last, last)
+		last = fmt.Sprintf("s%d", i)
+	}
+	r := check(t, map[string]string{"a.sa": "opaque fn pair(a: int, b: int) -> int:\n    return a + b\n\nlemma deep(n: int):\n" +
+		lines.String() + "    assert " + last + " == s38 + s38\n"})
+	if !r.OK {
+		t.Errorf("%v", r.Diagnostics)
+	}
+}
