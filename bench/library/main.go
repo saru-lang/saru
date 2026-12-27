@@ -817,28 +817,37 @@ type result struct {
 }
 
 func run(exe string, which, times int, input string) result {
+	r, err := tryRun(exe, which, times, input)
+	must(err)
+	return r
+}
+
+func tryRun(exe string, which, times int, input string) (result, error) {
 	c := exec.Command(exe, strconv.Itoa(which), strconv.Itoa(times), input)
 	out, err := c.Output()
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
-			must(fmt.Errorf("%s %d %d: %w", exe, which, times, err))
+			return result{}, fmt.Errorf("%s %d %d: %w", exe, which, times, err)
 		}
-		must(err)
+		return result{}, err
 	}
 	f := strings.Fields(string(out))
 	if len(f) < 2 {
-		must(fmt.Errorf("%s %d: bad output %q", exe, which, string(out)))
+		return result{}, fmt.Errorf("%s %d: bad output %q", exe, which, string(out))
 	}
 	us, err := strconv.ParseInt(f[0], 10, 64)
-	must(err)
+	if err != nil {
+		return result{}, err
+	}
 	r := result{us: us, checksum: f[1]}
 	if len(f) >= 3 {
-		sz, err := strconv.ParseInt(f[2], 10, 64)
-		must(err)
-		r.size, r.hasSize = sz, true
+		if r.size, err = strconv.ParseInt(f[2], 10, 64); err != nil {
+			return result{}, err
+		}
+		r.hasSize = true
 	}
-	return r
+	return r, nil
 }
 
 func same(b bench, s, g result) {
@@ -916,8 +925,15 @@ func main() {
 	rounds := flag.Int("n", 9, "number of rounds for each item")
 	target := flag.Int64("target", 100, "target milliseconds for one round")
 	data := flag.String("data", "", "only write the input of the programs to this file, as for saru perf")
+	old := flag.String("old", "", "compare with the library of this checkout, and not with Go")
+	new := flag.String("new", ".", "the checkout that is compared with the one in -old")
+	slower := flag.String("slower", "", "with -old, add what has become slower to this file")
 	flag.Parse()
 	filters := flag.Args()
+	if *old != "" {
+		must(twoVersions(*old, *new, *slower, *rounds, *target, filters))
+		return
+	}
 	if *data != "" {
 		writeInput(*data, buildSections())
 		return

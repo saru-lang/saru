@@ -5,6 +5,9 @@
 // level, for this processor or the one that -cpu names. All must give the same
 // output. With -save the results are added to those in bench/results. A program
 // that is slower than in the last results there is named, and the command fails.
+//
+// With -old and -new it compares the programs in Saru of two checkouts of this repository
+// with each other, and no other languages.
 package main
 
 import (
@@ -42,7 +45,17 @@ func main() {
 	cpu := flag.String("cpu", "native", "the processor that the other programs are built for, such as x86-64-v3")
 	mega := flag.Int("mb", 64, "how large the inputs are")
 	save := flag.Bool("save", false, "add the results to those in bench/results")
+	old := flag.String("old", "", "a checkout of the version to compare the one in -new with")
+	new := flag.String("new", ".", "the checkout that is compared with the one in -old")
+	slower := flag.String("slower", "", "with -old, add what has become slower to this file")
 	flag.Parse()
+	if *old != "" {
+		if err := twoVersions(*old, *new, *slower, *times, *mega<<20, flag.Args()); err != nil {
+			fmt.Fprintln(os.Stderr, "bench:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := bench(*times, *cpu, *mega, *save, flag.Args()); err != nil {
 		fmt.Fprintln(os.Stderr, "bench:", err)
 		os.Exit(1)
@@ -197,13 +210,9 @@ func compiler(p program, language int, cpu, exe string) []string {
 // compare runs a program in all its languages by turns, so that what slows the
 // machine down for a while meets all of them.
 func compare(dir string, p program, times, size int) (map[string]figure, error) {
-	input := filepath.Join(dir, "input")
-	if p.input != nil {
-		var w bytes.Buffer
-		p.input(rand.New(rand.NewSource(1)), &w, size)
-		if err := os.WriteFile(input, w.Bytes(), 0o644); err != nil {
-			return nil, err
-		}
+	input, err := p.write(dir, size)
+	if err != nil {
+		return nil, err
 	}
 	spoken := append([]int{saru}, p.rivals...)
 	runs := map[int][]run{}
@@ -230,6 +239,17 @@ func compare(dir string, p program, times, size int) (map[string]figure, error) 
 		figures[names[l]] = sumUp(rs)
 	}
 	return figures, nil
+}
+
+// write makes the input of a program and gives its file.
+func (p program) write(dir string, size int) (string, error) {
+	input := filepath.Join(dir, "input")
+	if p.input == nil {
+		return input, nil
+	}
+	var w bytes.Buffer
+	p.input(rand.New(rand.NewSource(1)), &w, size)
+	return input, os.WriteFile(input, w.Bytes(), 0o644)
 }
 
 // row prints the figures of a program and gives how fast Saru is beside the

@@ -1,0 +1,112 @@
+name: Speed
+# Compares the speed of a release with that of the release before it, on one machine and
+# in one run, because the machines of GitHub differ. It begins when the workflow Release
+# has ended, so it can neither hold up nor fail a release: what a workflow publishes with
+# its own token starts no other one, so "on: release" would never come. By hand it compares
+# any two versions, such as main with the last release before a tag.
+#
+# The same instructions can take a third longer when they only lie elsewhere in the
+# program, but seldom on two kinds of processors. So both kinds compare, and an issue
+# tells only of what is slower on both.
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      new:
+        description: The version to look at, which is a tag, a branch or a commit
+        default: main
+      old:
+        description: The version to compare it with. If empty, the release before it
+        default: ""
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # it fails when any command of a pipe does
+
+jobs:
+  compare:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 45
+    outputs:
+      versions: ${{ steps.versions.outputs.versions }} # the same in both
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # for the release before
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.27.x
+          check-latest: true
+          cache-dependency-path: go.mod
+      - name: Get both versions
+        id: versions
+        env:
+          NEW: ${{ inputs.new || github.event.workflow_run.head_branch }}
+          OLD: ${{ inputs.old }}
+        run: |
+          commit() { git rev-parse --verify --quiet "origin/$1^{commit}" || git rev-parse --verify "$1^{commit}"; }
+          new=$(commit "$NEW")
+          OLD=${OLD:-$(git describe --tags --abbrev=0 --match 'v*' --exclude '*-*' "$new^")}
+          old=$(commit "$OLD")
+          git worktree add --detach ../new "$new"
+          git worktree add --detach ../old "$old"
+          echo "versions=$NEW (${new:0:8}) against $OLD (${old:0:8})" | tee -a "$GITHUB_OUTPUT"
+          { echo "## $NEW (${new:0:8}) against $OLD (${old:0:8})"
+            lscpu | sed -nE 's/^Model name: +/On /p'; echo; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Compare the programs
+        run: go run ./bench -old ../old -new ../new -n 11 -slower slower | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Compare the library
+        if: "!cancelled() && steps.versions.outcome == 'success'"
+        run: go run ./bench/library -old ../old -new ../new -n 11 -slower slower | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: What has become slower
+        if: "!cancelled() && steps.versions.outcome == 'success'"
+        run: touch slower && cat slower
+      - uses: actions/upload-artifact@v7
+        if: "!cancelled() && steps.versions.outcome == 'success'"
+        with:
+          name: slower ${{ matrix.system }}
+          path: slower
+
+  tell:
+    needs: compare
+    if: "!cancelled() && needs.compare.outputs.versions != ''"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSIONS: ${{ needs.compare.outputs.versions }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: parts
+      - name: Open an issue, or add to the one that is open
+        run: |
+          # A line is "- NAME takes 1.20 times as long: ...".
+          names() { sed 's/ takes .*//' "parts/slower $1/slower" | sort; }
+          comm -12 <(names ubuntu-24.04) <(names ubuntu-24.04-arm) > both
+          if [ ! -s both ]; then echo "Nothing is slower on both."; exit; fi
+          title="Programs became slower from one version to the next"
+          { echo "$VERSIONS, on machines of GitHub with x86-64 and with ARM64:"; echo
+            while read -r name; do grep -hF -- "$name takes " parts/*/slower; done < both; echo
+            echo "All times are in the summary of ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"; } > body
+          number=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body-file body
+          else
+            gh issue create --title "$title" --body-file body
+          fi
