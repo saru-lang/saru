@@ -97,7 +97,7 @@ A lemma tells of the smaller case only what it says of every one. If a function 
 
 **Calls of lemmas.** Where a claim fails, `check` tries it again with the lemmas of the same module, as `totalOfThree` above uses `joined`, and with each `pub law` of the modules that it uses.
 
-- A lemma is only used for what comes after it: code comes after all lemmas, a lemma after those above it in its file or in a file whose name comes first. So a lemma that others need stands above them.
+- No two lemmas may prove each other, so each is used only for what comes after it. Code comes after all lemmas, and a lemma after those about the functions that its own call, whatever file they are in. Among lemmas about the same functions, one comes after those above it, or in a file whose name comes first, unless one of them calls the other.
 - What it says has to tell what its parameters are, as `total(a + b)` does. One that speaks of them only by `+`, `*` or `<=` is called by hand, and so, mostly, is one whose `require` takes a proof of its own.
 - A law of another module is only used if one term of it, such as `down(n)`, names all its parameters. A lemma of another module is not looked for, nor a lemma for any type `T` that nothing calls for the type at hand.
 
