@@ -93,11 +93,17 @@ func hold(t *testing.T, saru, dir string) {
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			t.Fatal(err)
 		}
-		if got != string(want) {
+		if same(got) != same(string(want)) {
 			t.Errorf("%s says\n%s\nand saru says\n%s\nIf the page is still true with that, run go test ./site/programs -update", file, want, got)
 		}
 	}
 }
+
+var large = regexp.MustCompile(`\d{7,}`)
+
+// same gives a text without its large numbers. Those of a counterexample are found by
+// chance and are others after most changes of the compiler or the library.
+func same(s string) string { return large.ReplaceAllString(s, "N") }
 
 // overlay puts the files of a program into a directory, over those that are there.
 func overlay(t *testing.T, to, from string) {
