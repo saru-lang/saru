@@ -1,640 +1,165 @@
 use std::errors
 use std::internal::syscall
 
-const word = 0x10000000000000000
-const half = 0x8000000000000000
-
-type Step(value: int, next: int)
-
-type RuleStep(value: Rule, next: int)
-
-type Named(next: int, name: bytes)
-
-type Counts(
-    timecnt: int, typecnt: int, charcnt: int, leapcnt: int, ttisstdcnt: int, ttisgmtcnt: int
-)
-
-type Rule(month: int, week: int, weekday: int, seconds: int)
-
-type RuleSet(
-    stdOffset: int,
-    dstOffset: int,
-    hasDst: bool,
-    start: Rule,
-    end: Rule,
-    stdName: bytes,
-    dstName: bytes
-)
+const directory: bytes = "/usr/share/zoneinfo/"
 
 pub impl utc() -> Zone:
-    return Zone("UTC", [])
+    return Zone("UTC", [], None)
+
+pub impl isZoneName(name: bytes) -> bool
+
+pub impl decodeRule(text: bytes) -> Option[Zone]
+
+pub impl decodeZone(name: bytes, data: bytes) -> Option[Zone]:
+    early = try headAt(data, 0)
+    head = try headAt(data, headSize + blockSize(early, 4))
+    start = headSize + blockSize(early, 4) + headSize
+    end = start + blockSize(head, 8)
+    if head.version < '2' or end >= len(data) or not isSound(head):
+        return None
+    kind = try clockKind(data, start, head, 0)
+    mut changes = [Change(first, kind.offset, kind.abbreviation.clone())]
+    for i in range(head.times):
+        invariant changesIn(data, start, head, i, changes)
+            == changesIn(data, start, head, 0, [Change(first, kind.offset, kind.abbreviation)])
+        high = signedIn(data, start + 8 * i)
+        low = numberIn(data, start + 8 * i + 4)
+        seconds = high * 0x100000000 + low
+        clock = try clockKind(data, start, head, data[start + 8 * head.times + i])
+        at = fromUnix(seconds, second)
+        if at == first:
+            changes.clear()
+        changes.push(Change(at, clock.offset, clock.abbreviation.clone()))
+    rule = try footerRule(data[end:])
+    found = Zone(name.clone(), changes, rule)
+    if not found.isInOrder():
+        return None
+    return Some(found)
 
 pub impl zone(name: bytes) -> Result[Zone, errors.Problem]:
+    if not isZoneName(name):
+        return Err(errors.NotFound)
+    mut path = directory.clone()
+    path.append(name)
+    return stored(path, name)
+
+fn stored(path: bytes, name: bytes) -> Result[Zone, errors.Problem]:
     ensure result is Err or result.value.name == name and result.value.isInOrder()
     ensure result is Ok or result.why.isPossible()
-    for x in name:
-        if x == 0:
-            return Err(errors.NotFound)
-    if len(name) > 0 and name[0] == '/':
-        return Err(errors.NotFound)
-    mut i = 0
-    while i + 1 < len(name):
-        invariant 0 <= i and i <= len(name)
-        decreases len(name) - i
-        if name[i] == '.' and name[i + 1] == '.':
-            return Err(errors.NotFound)
-        i += 1
-    mut path: bytes = []
-    path.append("/usr/share/zoneinfo/")
-    path.append(name)
-    match syscall.ended(path):
-        case None:
-            return Err(errors.NotFound)
-        case Some(endedPath):
-            file = syscall.openTo(endedPath, 0, 0)
-            if file < 0:
-                return Err(errors.fromNumber(-file))
-            mut data: bytes = []
-            length = syscall.length(file)
-            if 0 < length and length < 1099511627776:
-                data.reserve(length + 1)
-            read = syscall.readAll(file, mut data)
-            _ = syscall.close(file)
-            if read < 0:
-                return Err(errors.fromNumber(-read))
-            match zoneOf(data):
-                case None:
-                    return Err(errors.Invalid)
-                case Some(z):
-                    proof:
-                        assert z.isInOrder()
-                    made = Zone(name.clone(), z.changes.clone())
-                    proof:
-                        assert made.isInOrder()
-                    return Ok(made)
+    ended = try syscall.ended(path) else Err(errors.NotFound)
+    file = syscall.openTo(ended, 0, 0)
+    if file < 0:
+        return Err(errors.fromNumber(-file))
+    mut data: bytes = []
+    length = syscall.length(file)
+    if 0 < length < 1099511627776:
+        data.reserve(length + 1)
+    failure = syscall.readAll(file, mut data)
+    _ = syscall.close(file)
+    if failure < 0:
+        return Err(errors.fromNumber(-failure))
+    found = try decodeZone(name, data) else Err(errors.Invalid)
+    return Ok(found)
 
-fn zoneOf(data: bytes) -> Option[Zone]:
-    ensure result is None or result.value.isInOrder()
-    early = try readCounts(data, 0)
-    v1size = early.timecnt * 4
-        + early.timecnt
-        + early.typecnt * 6
-        + early.charcnt
-        + early.leapcnt * 8
-        + early.ttisstdcnt
-        + early.ttisgmtcnt
-    proof:
-        assert 0 <= v1size and v1size <= 200000000000
-    behind = 44 + v1size
-    proof:
-        assert 0 <= behind and behind <= 200000000000
-    h = try readCounts(data, behind)
-    if h.typecnt <= 0:
-        return None
-    v2start = behind + 44
-    v2size = h.timecnt * 8
-        + h.timecnt
-        + h.typecnt * 6
-        + h.charcnt
-        + h.leapcnt * 8
-        + h.ttisstdcnt
-        + h.ttisgmtcnt
-    proof:
-        assert 0 <= v2size and v2size <= 200000000000
-    if v2start > len(data) - v2size:
-        return None
-    dataEnd = v2start + v2size
-    timeStart = v2start
-    typeIdxStart = timeStart + h.timecnt * 8
-    ttStart = typeIdxStart + h.timecnt
-    abbrStart = ttStart + h.typecnt * 6
-    leapStart = abbrStart + h.charcnt
-    stdStart = leapStart + h.leapcnt * 8
-    gmtStart = stdStart + h.ttisstdcnt
-    proof:
-        assert v2start <= timeStart and timeStart <= typeIdxStart and typeIdxStart <= ttStart
-        assert ttStart <= abbrStart and abbrStart <= leapStart and leapStart <= stdStart
-        assert stdStart <= gmtStart and gmtStart <= dataEnd and dataEnd <= len(data)
-        assert timeStart + h.timecnt * 8 <= len(data)
-        assert typeIdxStart + h.timecnt <= len(data)
-        assert ttStart + h.typecnt * 6 <= len(data)
-        assert abbrStart + h.charcnt <= len(data)
-        assert dataEnd == v2start + v2size
-    initType = firstNonDst(data, ttStart, h.typecnt)
-    initInfo = try readType(data, ttStart, initType, h.typecnt, abbrStart, h.charcnt)
-    mut changes: List[Change] = []
-    changes.push(Change(first, initInfo.offset, initInfo.abbreviation.clone()))
-    proof:
-        assert Zone("", changes).isInOrder()
-    mut i = 0
-    while i < h.timecnt:
-        invariant 0 <= i and i <= h.timecnt
-        invariant Zone("", changes).isInOrder()
-        decreases h.timecnt - i
-        proof:
-            assert timeStart + i * 8 + 8 <= len(data)
-            assert typeIdxStart + i < len(data)
-        sec = try readS64(data, timeStart + i * 8)
-        at = fromUnix(sec, second)
-        idx = try readU8(data, typeIdxStart + i)
-        info = try readType(data, ttStart, idx, h.typecnt, abbrStart, h.charcnt)
-        c = Change(at, info.offset, info.abbreviation.clone())
-        if at == first:
-            # Some files begin with what was before all times.
-            changes.clear()
-        added = addOrdered(mut changes, c)
-        if not added:
-            return None
-        i += 1
-    if dataEnd + 1 >= len(data) or data[dataEnd] != '\n' or data[len(data) - 1] != '\n':
-        return None
-    ruleText = data[dataEnd + 1:len(data) - 1]
-    if len(ruleText) > 0:
-        rules = try parseRules(ruleText)
-        if rules.hasDst:
-            mut year = 1970
-            while year <= 2100:
-                invariant 1970 <= year and year <= 2101
-                invariant Zone("", changes).isInOrder()
-                decreases 2101 - year
-                startAt = ruleTime(rules.start, year, rules.stdOffset)
-                endAt = ruleTime(rules.end, year, rules.dstOffset)
-                proof:
-                    assert -1440 < rules.dstOffset and rules.dstOffset < 1440
-                    assert -1440 < rules.stdOffset and rules.stdOffset < 1440
-                if startAt < endAt:
-                    c1 = Change(startAt, inMinutes(rules.dstOffset), rules.dstName.clone())
-                    c2 = Change(endAt, inMinutes(rules.stdOffset), rules.stdName.clone())
-                    _ = addOrdered(mut changes, c1)
-                    _ = addOrdered(mut changes, c2)
-                else:
-                    c1 = Change(endAt, inMinutes(rules.stdOffset), rules.stdName.clone())
-                    c2 = Change(startAt, inMinutes(rules.dstOffset), rules.dstName.clone())
-                    _ = addOrdered(mut changes, c1)
-                    _ = addOrdered(mut changes, c2)
-                year += 1
-    proof:
-        assert Zone("", changes).isInOrder()
-    return Some(Zone("", changes))
+pub impl local() -> Result[Zone, errors.Problem]:
+    variable = variableOf("TZ")
+    match sourceOf(variable):
+        case Nowhere:
+            return Ok(utc())
+        case Named(name):
+            found = zone(name)
+            if found != Err(errors.NotFound):
+                return found
+            rule = try decodeRule(name) else Err(errors.NotFound)
+            return Ok(rule)
+        case Stored(path):
+            found = stored(path, nameOf(path))
+            if found == Err(errors.NotFound) and variable is None:
+                return Ok(utc())
+            return found
 
-fn readCounts(data: bytes, at: int) -> Option[Counts]:
-    require 0 <= at
-    ensure result is None or 0 <= result.value.timecnt and result.value.timecnt < 0x100000000
-    ensure result is None or 0 <= result.value.typecnt and result.value.typecnt < 0x100000000
-    ensure result is None or 0 <= result.value.charcnt and result.value.charcnt < 0x100000000
-    ensure result is None or 0 <= result.value.leapcnt and result.value.leapcnt < 0x100000000
-    ensure result is None or 0 <= result.value.ttisstdcnt and result.value.ttisstdcnt < 0x100000000
-    ensure result is None or 0 <= result.value.ttisgmtcnt and result.value.ttisgmtcnt < 0x100000000
-    if at > len(data) - 44:
-        return None
-    if data[at:at + 4] != "TZif":
-        return None
-    version = data[at + 4]
-    if version < '2' or version > '4':
-        return None
-    g = try readU32(data, at + 20)
-    s = try readU32(data, at + 24)
-    l = try readU32(data, at + 28)
-    t = try readU32(data, at + 32)
-    k = try readU32(data, at + 36)
-    c = try readU32(data, at + 40)
-    return Some(Counts(t, k, c, l, s, g))
-
-fn readU32(data: bytes, at: int) -> Option[int]:
-    ensure result is None or 0 <= result.value and result.value < 0x100000000
-    if at < 0 or at > len(data) - 4:
-        return None
-    a = data[at]
-    b = data[at + 1]
-    c = data[at + 2]
-    d = data[at + 3]
-    proof:
-        assert 0 <= a and a <= 255 and 0 <= b and b <= 255
-        assert 0 <= c and c <= 255 and 0 <= d and d <= 255
-        assert a * 0x1000000 + b * 0x10000 + c * 256 + d < 0x100000000
-    return Some(a * 0x1000000 + b * 0x10000 + c * 256 + d)
-
-fn firstNonDst(data: bytes, ttStart: int, typecnt: int) -> int:
-    require 0 < typecnt and 0 <= ttStart and ttStart + typecnt * 6 <= len(data)
-    mut chosen = 0
-    for i in range(typecnt):
-        invariant 0 <= i and i <= typecnt
-        invariant 0 <= chosen and chosen < typecnt
-        pos = ttStart + i * 6 + 4
-        proof:
-            assert pos < len(data)
-        if data[pos] == 0:
-            chosen = i
-            break
-    proof:
-        assert 0 <= chosen and chosen < typecnt
-    return chosen
-
-fn readType(
-    data: bytes, ttStart: int, typeIndex: int, typecnt: int, abbrStart: int, charcnt: int
-) -> Option[Change]:
-    require 0 <= ttStart and 0 <= abbrStart and 0 <= typecnt and 0 <= charcnt
-    require ttStart + typecnt * 6 <= len(data) and abbrStart + charcnt <= len(data)
-    if typeIndex < 0 or typeIndex >= typecnt:
-        return None
-    pos = ttStart + typeIndex * 6
-    proof:
-        assert pos >= 0 and pos + 6 <= ttStart + typecnt * 6
-    sec = try readS32(data, pos)
-    desig = try readU8(data, pos + 5)
-    if desig >= charcnt:
-        return None
-    short = try shortName(data, abbrStart + desig, abbrStart + charcnt)
-    minutes = try minutesOf(sec)
-    return Some(Change(epoch, inMinutes(minutes), short))
-
-fn inMinutes(n: int) -> Duration:
-    require -1440 < n < 1440
-    ensure result.isOffset()
-    proof:
-        assert n * 60000000000 % 60000000000 == 0
-    return Duration(n * 60000000000)
-
-fn readS32(data: bytes, at: int) -> Option[int]:
-    ensure result is None or -0x80000000 <= result.value and result.value < 0x80000000
-    u = try readU32(data, at)
-    if u >= 0x80000000:
-        return Some(u - 0x100000000)
-    return Some(u)
-
-fn shortName(data: bytes, start: int, end: int) -> Option[bytes]:
-    require 0 <= start and start <= end and end <= len(data)
-    ensure result is None or len(result.value) <= end - start
-    mut out: bytes = []
-    mut i = start
-    while i < end:
-        invariant start <= i and i <= end
-        invariant len(out) == i - start
-        decreases end - i
-        b = data[i]
-        if b == 0:
-            return Some(out)
-        out.push(b)
-        i += 1
+fn variableOf(name: bytes) -> Option[bytes]:
+    ensure true
+    mut whole: bytes = []
+    _ = syscall.variables(mut whole)
+    mut start = 0
+    for i in range(len(whole)):
+        invariant 0 <= start <= i
+        if whole[i] == 0:
+            entry = whole[start:i]
+            if len(entry) > len(name) and entry[len(name)] == '=' and entry[:len(name)] == name:
+                return Some(entry[len(name) + 1:].clone())
+            start = i + 1
     return None
 
-fn minutesOf(sec: int) -> Option[int]:
-    require -0x80000000 <= sec and sec <= 0x7fffffff
-    ensure result is None or -1440 < result.value and result.value < 1440
-    mut size = sec
-    mut negative = false
-    if sec < 0:
-        size = -sec
-        negative = true
-    size = (size + 30) // 60
-    if size >= 1440:
+fn nameOf(path: bytes) -> bytes:
+    ensure true
+    match syscall.ended(path):
+        case Some(ended):
+            mut target: bytes = []
+            target.reserve(4096)
+            length = syscall.readLink(ended, mut target)
+            if length >= 0:
+                parts = target.split("/")
+                for i in range(len(parts)):
+                    if parts[i] == "zoneinfo" and i + 1 < len(parts):
+                        return bytes.join(parts[i + 1:], "/")
+        case None:
+            pass
+    return path.clone()
+
+impl Head:
+    version: u8
+    utcs: u32
+    standards: u32
+    leaps: u32
+    times: u32
+    kinds: u32
+    letters: u32
+
+impl numberIn(data: bytes, at: int) -> int:
+    ensure 0 <= result < 0x100000000
+    return data[at] * 0x1000000 + data[at + 1] * 0x10000 + data[at + 2] * 0x100 + data[at + 3]
+
+impl signedIn(data: bytes, at: int) -> int:
+    ensure -0x80000000 <= result < 0x80000000
+    n = numberIn(data, at)
+    return n if n < 0x80000000 else n - 0x100000000
+
+impl nearestMinute(seconds: int) -> Option[Duration]:
+    ensure result is None or result.value.isOffset()
+    if not -86370 < seconds < 86370:
         return None
-    if negative:
-        return Some(-size)
-    return Some(size)
-
-fn readS64(data: bytes, at: int) -> Option[int]:
-    if at < 0 or at > len(data) - 8:
-        return None
-    a: u64 = data[at]
-    b: u64 = data[at + 1]
-    c: u64 = data[at + 2]
-    d: u64 = data[at + 3]
-    e: u64 = data[at + 4]
-    f: u64 = data[at + 5]
-    g: u64 = data[at + 6]
-    h: u64 = data[at + 7]
-    v: u64 = (
-        a * 0x100000000000000
-            + b * 0x1000000000000
-            + c * 0x10000000000
-            + d * 0x100000000
-            + e * 0x1000000
-            + f * 0x10000
-            + g * 0x100
-            + h
-    )
-        % word
-    return Some(signed64(v))
-
-fn signed64(u: u64) -> int:
-    low = u % half
-    l: int = low
-    if u < half:
-        return l
-    return l - 9223372036854775807 - 1
-
-fn readU8(data: bytes, at: int) -> Option[int]:
-    ensure result is None or 0 <= result.value and result.value < 256
-    if at < 0 or at >= len(data):
-        return None
-    return Some(data[at])
-
-fn addOrdered(mut changes: List[Change], c: Change) -> bool:
-    require Zone("", changes).isInOrder()
-    ensure Zone("", changes).isInOrder()
-    if len(changes) > 0 and changes[len(changes) - 1].at >= c.at:
-        return false
+    minutes = (seconds + (29 if seconds < 0 else 30)) // 60
     proof:
-        before = changes
-    changes.push(c.clone())
-    proof:
-        assert changes == before + [c]
-        orderedAppend(before, c)
-    return true
+        assert -1440 < minutes < 1440
+        assert minutes * 60000000000 % 60000000000 == 0
+    return Some(Duration(minutes * 60000000000))
 
-lemma orderedAppend(changes: List[Change], c: Change):
-    require Zone("", changes).isInOrder()
-    require len(changes) == 0 or changes[len(changes) - 1].at < c.at
-    ensure Zone("", changes + [c]).isInOrder()
-    assert all(
-        (changes + [c])[i - 1].at < (changes + [c])[i].at for i in range(1, len(changes) + 1)
-    ):
-        if i < len(changes):
-            assert changes[i - 1].at < changes[i].at
-        else:
-            assert i == len(changes)
-            assert (changes + [c])[i - 1] == changes[len(changes) - 1]
-            assert (changes + [c])[i] == c
+impl indexIn(day: YearDay, year: int) -> int:
+    ensure 0 <= result <= 372
+    match day:
+        case WeekdayOf(month, week, weekday):
+            start = Date(year, month, 1).weekday()
+            proof:
+                modShift7(weekday - start, 1)
+            index = (weekday - start + 7) % 7 + 7 * (week - 1)
+            return daysBefore(year, month) + (index if index < monthLength(year, month) else index - 7)
+        case WithoutLeapDay(number): return number if isLeapYear(year) and number >= 60 else number - 1
+        case WithLeapDay(index): return index
 
-fn parseRules(text: bytes) -> Option[RuleSet]:
-    require len(text) > 0
-    ensure result is None or -1440 < result.value.stdOffset and result.value.stdOffset < 1440
-    ensure result is None
-        or not result.value.hasDst
-        or -1440 < result.value.dstOffset and result.value.dstOffset < 1440
-    ensure result is None
-        or not result.value.hasDst
-        or 1 <= result.value.start.month and result.value.start.month <= 12
-    ensure result is None
-        or not result.value.hasDst
-        or 1 <= result.value.end.month and result.value.end.month <= 12
-    ensure result is None
-        or not result.value.hasDst
-        or 1 <= result.value.start.week and result.value.start.week <= 5
-    ensure result is None
-        or not result.value.hasDst
-        or 1 <= result.value.end.week and result.value.end.week <= 5
-    ensure result is None
-        or not result.value.hasDst
-        or 0 <= result.value.start.weekday and result.value.start.weekday <= 6
-    ensure result is None
-        or not result.value.hasDst
-        or 0 <= result.value.end.weekday and result.value.end.weekday <= 6
-    ensure result is None
-        or not result.value.hasDst
-        or 0 <= result.value.start.seconds and result.value.start.seconds <= 172800
-    ensure result is None
-        or not result.value.hasDst
-        or 0 <= result.value.end.seconds and result.value.end.seconds <= 172800
-    std = try parseName(text, 0)
-    stdOff = try parseOffset(text, std.next)
-    mut pos = stdOff.next
-    if pos >= len(text):
-        return Some(
-            RuleSet(
-                stdOff.value,
-                stdOff.value,
-                false,
-                Rule(1, 1, 0, 0),
-                Rule(1, 1, 0, 0),
-                std.name.clone(),
-                ""
-            )
-        )
-    dst = try parseName(text, pos)
-    pos = dst.next
-    mut dstOff = stdOff.value + 60
-    if pos < len(text) and text[pos] != ',':
-        doff = try parseOffset(text, pos)
-        dstOff = doff.value
-        pos = doff.next
-    if pos >= len(text) or text[pos] != ',':
-        return None
-    pos += 1
-    start = try parseRule(text, pos)
-    pos = start.next
-    if pos >= len(text) or text[pos] != ',':
-        return None
-    pos += 1
-    end = try parseRule(text, pos)
-    pos = end.next
-    if pos != len(text):
-        return None
-    if dstOff <= -1440 or dstOff >= 1440:
-        return None
-    return Some(
-        RuleSet(
-            stdOff.value, dstOff, true, start.value, end.value, std.name.clone(), dst.name.clone()
-        )
-    )
+lemma indexFits(day: YearDay, year: int):
+    require 1 <= year <= lastYear and day.isValid()
+    ensure 0 <= indexIn(day, year)
+    if day is WeekdayOf:
+        daysBeforeGrows(year, 1, day.month)
+        assert monthLength(year, day.month) >= 28
 
-fn parseName(text: bytes, at: int) -> Option[Named]:
-    require 0 <= at and at <= len(text)
-    ensure result is None or 0 <= result.value.next and result.value.next <= len(text)
-    ensure result is None or len(result.value.name) > 0
-    if at >= len(text):
-        return None
-    if text[at] == '<':
-        mut i = at + 1
-        while i < len(text) and text[i] != '>':
-            invariant at + 1 <= i and i <= len(text)
-            decreases len(text) - i
-            i += 1
-        if i >= len(text) or i == at + 1:
-            return None
-        return Some(Named(i + 1, text[at + 1:i].clone()))
-    mut i = at
-    while i < len(text)
-            and (('A' <= text[i] and text[i] <= 'Z') or ('a' <= text[i] and text[i] <= 'z')):
-        invariant at <= i and i <= len(text)
-        decreases len(text) - i
-        i += 1
-    if i == at:
-        return None
-    return Some(Named(i, text[at:i].clone()))
-
-fn parseOffset(text: bytes, at: int) -> Option[Step]:
-    require 0 <= at and at <= len(text)
-    ensure result is None or 0 <= result.value.next and result.value.next <= len(text)
-    ensure result is None or -1440 < result.value.value and result.value.value < 1440
-    mut i = at
-    mut sign = 1
-    if i < len(text) and (text[i] == '+' or text[i] == '-'):
-        if text[i] == '-':
-            sign = -1
-        i += 1
-    clock = try readClock(text, i, 167)
-    proof:
-        assert -604799 <= sign * clock.value and sign * clock.value <= 604799
-    total = sign * clock.value
-    off = try minutesOf(total)
-    proof:
-        assert -1440 < off and off < 1440
-        assert -1440 < -off and -off < 1440
-    return Some(Step(-off, clock.next))
-
-fn readClock(text: bytes, at: int, maxHour: int) -> Option[Step]:
-    require 0 <= at and at <= len(text)
-    require 0 <= maxHour and maxHour <= 167
-    ensure result is None or at < result.value.next and result.value.next <= len(text)
-    ensure result is None or 0 <= result.value.value and result.value.value <= maxHour * 3600 + 3599
-    hs = try readNumber(text, at)
-    hours = hs.value
-    mut i = hs.next
-    mut mins = 0
-    mut secs = 0
-    if i < len(text) and text[i] == ':':
-        i += 1
-        ms = try readNumber(text, i)
-        mins = ms.value
-        i = ms.next
-        if i < len(text) and text[i] == ':':
-            i += 1
-            ss = try readNumber(text, i)
-            secs = ss.value
-            i = ss.next
-    if mins >= 60 or secs >= 60 or hours > maxHour:
-        return None
-    proof:
-        assert 0 <= hours and hours <= maxHour
-        assert 0 <= mins and mins < 60
-        assert 0 <= secs and secs < 60
-        assert hours * 3600 + mins * 60 + secs <= maxHour * 3600 + 59 * 60 + 59
-    return Some(Step(hours * 3600 + mins * 60 + secs, i))
-
-fn readNumber(text: bytes, at: int) -> Option[Step]:
-    require 0 <= at and at <= len(text)
-    ensure result is None or at < result.value.next and result.value.next <= len(text)
-    ensure result is None or 0 <= result.value.value and result.value.value <= 1009
-    mut i = at
-    mut value = 0
-    while i < len(text) and '0' <= text[i] and text[i] <= '9':
-        invariant at <= i and i <= len(text)
-        invariant 0 <= value and value <= 1009
-        decreases len(text) - i
-        if value > 100:
-            return None
-        proof:
-            assert 0 <= text[i] - '0' and text[i] - '0' <= 9
-            assert value * 10 + (text[i] - '0') <= 1009
-        value = value * 10 + (text[i] - '0')
-        i += 1
-    if i == at:
-        return None
-    return Some(Step(value, i))
-
-fn parseRule(text: bytes, at: int) -> Option[RuleStep]:
-    require 0 <= at and at <= len(text)
-    ensure result is None or 0 <= result.value.next and result.value.next <= len(text)
-    ensure result is None or 1 <= result.value.value.month and result.value.value.month <= 12
-    ensure result is None or 1 <= result.value.value.week and result.value.value.week <= 5
-    ensure result is None or 0 <= result.value.value.weekday and result.value.value.weekday <= 6
-    ensure result is None
-        or 0 <= result.value.value.seconds and result.value.value.seconds <= 172800
-    if at >= len(text) or text[at] != 'M':
-        return None
-    mut i = at + 1
-    ms = try readNumber(text, i)
-    month = ms.value
-    i = ms.next
-    if i >= len(text) or text[i] != '.':
-        return None
-    i += 1
-    ws = try readNumber(text, i)
-    week = ws.value
-    i = ws.next
-    if i >= len(text) or text[i] != '.':
-        return None
-    i += 1
-    ds = try readNumber(text, i)
-    weekday = ds.value
-    i = ds.next
-    if month < 1 or month > 12 or week < 1 or week > 5 or weekday > 6:
-        return None
-    mut seconds = 7200
-    if i < len(text) and text[i] == '/':
-        i += 1
-        clock = try readClock(text, i, 47)
-        proof:
-            assert clock.value <= 47 * 3600 + 3599
-        seconds = clock.value
-        i = clock.next
-    return Some(RuleStep(Rule(month, week, weekday, seconds), i))
-
-fn ruleTime(rule: Rule, year: int, offset: int) -> Time:
-    require 1970 <= year and year <= 2100
-    require 1 <= rule.month and rule.month <= 12 and 1 <= rule.week and rule.week <= 5
-    require 0 <= rule.weekday
-        and rule.weekday <= 6
-        and 0 <= rule.seconds
-        and rule.seconds <= 172800
-    require -1440 < offset and offset < 1440
-    d = ruleDate(rule, year)
-    return fromUnix(dayNumber(d) * daySeconds + rule.seconds - offset * 60, second)
-
-fn ruleDate(rule: Rule, year: int) -> Date:
-    require 1970 <= year and year <= 2100
-    require 1 <= rule.month and rule.month <= 12 and 1 <= rule.week and rule.week <= 5
-    require 0 <= rule.weekday and rule.weekday <= 6
-    ensure result.isValid()
-    start = Date(year, rule.month, 1)
-    proof:
-        dayNumberFits(start)
-        assert start.isValid()
-    w = weekday(dayNumber(start))
-    mut day = 1 + (rule.weekday - w + 7) % 7 + (rule.week - 1) * 7
-    if day > monthLength(year, rule.month):
-        day -= 7
-    proof:
-        assert 1 <= day and day <= monthLength(year, rule.month)
-    return Date(year, rule.month, day)
-
-pub impl local() -> Zone:
-    ensure result.isInOrder()
-    mut target: bytes = []
-    target.reserve(4096)
-    n = syscall.readLink("/etc/localtime\0", mut target)
-    if n >= 0:
-        match zoneNameOf(target):
-            case Some(name):
-                match zone(name):
-                    case Ok(z):
-                        return z
-                    case Err(_):
-                        pass
-            case None:
-                pass
-    proof:
-        utcInOrder()
-    return utc()
-
-fn zoneNameOf(path: bytes) -> Option[bytes]:
-    ensure result is None or len(result.value) > 0
-    marker: view bytes = "zoneinfo/"
-    mut best = -1
-    mut i = 0
-    while i + len(marker) <= len(path):
-        invariant 0 <= i and i <= len(path)
-        invariant best == -1 or 0 <= best and best + len(marker) <= len(path)
-        decreases len(path) - i
-        if path[i:i + len(marker)] == marker:
-            best = i
-        i += 1
-    if best < 0:
-        return None
-    start = best + len(marker)
-    if start >= len(path):
-        return None
-    return Some(path[start:].clone())
-
-lemma utcInOrder():
-    ensure Zone("UTC", []).isInOrder()
-    z = Zone("UTC", [])
-    assert all(z.changes[i - 1].at < z.changes[i].at for i in range(1, len(z.changes)))
+impl YearDay:
+    pub impl isValid(self) -> bool
 
 lemma sortedLe(changes: List[Change], i: int, j: int):
-    require Zone("", changes).isInOrder()
+    require Zone("", changes, None).isInOrder()
     require 0 <= i and i <= j and j < len(changes)
     ensure changes[i].at <= changes[j].at
     decreases j - i
@@ -647,47 +172,192 @@ lemma lastChangeSkip(changes: List[Change], t: Time, a: int, b: int):
     ensure lastChange(changes, t, b) == lastChange(changes, t, a)
     pass
 
+lemma yearsBegin(a: int, b: int):
+    require 1 <= a <= b <= lastYear
+    ensure dayNumber(Date(a, 1, 1)) + 365 * (b - a) <= dayNumber(Date(b, 1, 1))
+    decreases b - a
+    if a < b:
+        yearsBegin(a, b - 1)
+        yearLengthNumber(b - 1)
+
+lemma turnsLater(turn: Turn, year: int, before: Duration, after: Clock, t: Time):
+    require 1 <= year <= lastYear and before.isOffset() and t.isValid()
+    require turn.day.isValid() and -604800 < turn.seconds < 604800
+    require t.seconds < (dayNumber(Date(year, 1, 1)) - 8) * daySeconds
+    ensure t < turnIn(turn, year, before, after).at
+    at = (dayNumber(Date(year, 1, 1)) + indexIn(turn.day, year)) * daySeconds + turn.seconds - before // second
+    indexFits(turn.day, year)
+    assert before // second < daySeconds
+    assert t.seconds < at
+    assert fromUnix(at, second).seconds == within(at, firstSecond, lastSecond)
+
+fn isRule(rule: Rule) -> bool:
+    return rule.standard.offset.isOffset()
+        and rule.summer.offset.isOffset()
+        and rule.begins.day.isValid()
+        and -604800 < rule.begins.seconds < 604800
+        and rule.ends.day.isValid()
+        and -604800 < rule.ends.seconds < 604800
+
+lemma lateYears(rule: Rule, from: int, year: int, t: Time):
+    require 1 <= from <= year <= lastYear and t.isValid() and isRule(rule)
+    require from == lastYear or t.seconds < dayNumber(Date(from, 1, 1)) * daySeconds
+    ensure lastTurn(rule, year, t) == lastTurn(rule, from, t)
+    decreases year - from
+    if from < year:
+        yearsBegin(from, year)
+        turnsLater(rule.begins, year, rule.standard.offset, rule.summer, t)
+        turnsLater(rule.ends, year, rule.summer.offset, rule.standard, t)
+        lateYears(rule, from, year - 1, t)
+
+fn turnedAt(rule: Rule, t: Time) -> Option[Change]:
+    ensure result == lastTurn(rule, lastYear, t)
+    date = Date.fromDayNumber(t.seconds // daySeconds)
+    from = date.year + 1 if date.year < lastYear else lastYear
+    proof:
+        if date.year < lastYear:
+            dateLater(date)
+        lateYears(rule, from, lastYear, t)
+    return lastTurn(rule, from, t)
+
+lemma dateLater(date: Date):
+    require date.isValid() and date.year < lastYear
+    ensure dayNumber(date) < dayNumber(Date(date.year + 1, 1, 1))
+    earlierYear(date, Date(date.year + 1, 1, 1))
+
+fn recordedAt(changes: List[Change], t: Time) -> view Change from changes:
+    require len(changes) > 0 and Zone("", changes, None).isInOrder() and changes[0].at <= t
+    ensure result == lastChange(changes, t, len(changes))
+    mut low = 0
+    mut high = len(changes)
+    while high - low > 1:
+        invariant 0 <= low < high <= len(changes) and changes[low].at <= t
+        invariant lastChange(changes, t, len(changes)) == lastChange(changes, t, high)
+        decreases high - low
+        middle = low + (high - low) // 2
+        if changes[middle].at <= t:
+            low = middle
+        else:
+            proof:
+                assert all(changes[i].at > t for i in range(middle, high)):
+                    sortedLe(changes, middle, i)
+                lastChangeSkip(changes, t, middle, high)
+            high = middle
+    return changes[low]
+
 impl Zone:
     pub impl isInOrder(self) -> bool
 
     pub impl changeAt(self, t: Time) -> Change:
-        mut lo = 0
-        mut hi = len(self.changes)
-        while lo < hi:
-            invariant 0 <= lo and lo <= hi and hi <= len(self.changes)
-            invariant all(self.changes[i].at <= t for i in range(lo))
-            invariant all(self.changes[i].at > t for i in range(hi, len(self.changes)))
-            invariant lastChange(self.changes, t, len(self.changes)) == lastChange(self.changes, t, hi)
-            decreases hi - lo
-            mid = lo + (hi - lo) // 2
+        last = len(self.changes) - 1
+        if self.rule is Some and (last < 0 or self.changes[last].at <= t):
+            turned = turnedAt(self.rule.value, t)
+            if last < 0:
+                return turned.value.clone() if turned is Some else Change(first, zero, "UTC")
+            return turned.value.clone() if turned is Some and self.changes[last].at < turned.value.at else self.changes[last].clone()
+        if last < 0 or t < self.changes[0].at:
             proof:
-                assert lo <= mid and mid < hi
-            if self.changes[mid].at <= t:
-                proof:
-                    assert all(self.changes[i].at <= t for i in range(mid + 1)):
-                        if i < lo:
-                            pass
-                        else:
-                            sortedLe(self.changes, i, mid)
-                            assert self.changes[i].at <= self.changes[mid].at
-                lo = mid + 1
-            else:
-                proof:
-                    assert all(self.changes[i].at > t for i in range(mid, len(self.changes))):
-                        if i < hi:
-                            sortedLe(self.changes, mid, i)
-                            assert self.changes[mid].at <= self.changes[i].at
-                    lastChangeSkip(self.changes, t, mid, hi)
-                    assert lastChange(self.changes, t, hi) == lastChange(self.changes, t, mid)
-                hi = mid
-        proof:
-            assert lo == hi
-            assert lastChange(self.changes, t, len(self.changes)) == lastChange(self.changes, t, lo)
-        if lo == 0:
-            proof:
-                assert lastChange(self.changes, t, 0) == Change(epoch, zero, "UTC")
-            return Change(epoch, zero, "UTC")
-        proof:
-            assert self.changes[lo - 1].at <= t
-            assert lastChange(self.changes, t, lo) == self.changes[lo - 1]
-        return self.changes[lo - 1].clone()
+                if last >= 0:
+                    assert all(self.changes[i].at > t for i in range(len(self.changes))):
+                        sortedLe(self.changes, 0, i)
+                    lastChangeSkip(self.changes, t, 0, len(self.changes))
+            return Change(first, zero, "UTC")
+        return recordedAt(self.changes, t).clone()
+
+    pub impl toMoment(self, t: Time) -> Moment:
+        return moment(t, self.changeAt(t).offset)
+
+    pub impl isShownAt(self, clock: Moment, t: Time) -> bool:
+        shown = self.toMoment(t)
+        return Moment(shown.date, shown.hour, shown.minute, shown.second, shown.nanos, clock.offset) == clock
+
+    pub impl timesOf(self, clock: Moment) -> List[Time]:
+        offsets = offsetsOf(self)
+        mut times: List[Time] = []
+        for i in range(len(offsets)):
+            invariant times == timesAmong(self, clock, offsets, i)
+            t = readWith(clock, offsets[i])
+            if not t in times and self.isShownAt(clock, t):
+                times.push(t)
+                times.sort()
+        return times
+
+    pub impl toTime(self, clock: Moment) -> Time:
+        times = self.timesOf(clock)
+        if len(times) > 0:
+            return times[0]
+        return readWith(clock, self.changeAt(readWith(clock, zero) - day).offset)
+
+impl readWith(clock: Moment, offset: Duration) -> Time:
+    return Moment(clock.date, clock.hour, clock.minute, clock.second, clock.nanos, offset).toTime()
+
+impl offsetsOf(zone: Zone) -> List[Duration]:
+    ensure all(offset.isOffset() for offset in result)
+    mut offsets = [zero]
+    for i, change in zone.changes:
+        invariant offsets == [zero] + [c.offset for c in zone.changes[:i]]
+        invariant all(offset.isOffset() for offset in offsets)
+        offsets.push(change.offset)
+    match zone.rule:
+        case Some(rule):
+            offsets.push(rule.standard.offset)
+            offsets.push(rule.summer.offset)
+        case None:
+            pass
+    return offsets
+
+lemma changeKnown(changes: List[Change], t: Time, n: int):
+    require 0 <= n <= len(changes)
+    ensure lastChange(changes, t, n).offset == zero or lastChange(changes, t, n) in changes
+    decreases n
+    pass
+
+lemma turnKnown(rule: Rule, year: int, t: Time):
+    ensure lastTurn(rule, year, t) is None
+        or lastTurn(rule, year, t).value.offset == rule.standard.offset
+        or lastTurn(rule, year, t).value.offset == rule.summer.offset
+    decreases year
+    pass
+
+lemma offsetKnown(zone: Zone, t: Time):
+    require zone.isInOrder()
+    ensure zone.changeAt(t).offset in offsetsOf(zone)
+    changeKnown(zone.changes, t, len(zone.changes))
+    offsets = offsetsOf(zone)
+    n = len(zone.changes)
+    assert offsets[0] == zero
+    assert all(offsets[k + 1] == zone.changes[k].offset for k in range(n))
+    recorded = lastChange(zone.changes, t, n)
+    assert recorded.offset in offsets:
+        if recorded in zone.changes:
+            k = zone.changes.index(recorded).value
+            assert offsets[k + 1] == recorded.offset
+    if zone.rule is Some:
+        turnKnown(zone.rule.value, lastYear, t)
+        assert offsets[n + 1] == zone.rule.value.standard.offset
+        assert offsets[n + 2] == zone.rule.value.summer.offset
+
+lemma amongShown(zone: Zone, clock: Moment, offsets: List[Duration], n: int, t: Time):
+    require zone.isInOrder() and clock.isValid() and all(offset.isOffset() for offset in offsets)
+    require 0 <= n <= len(offsets)
+    ensure t in timesAmong(zone, clock, offsets, n)
+        implies zone.isShownAt(clock, t)
+    ensure zone.isShownAt(clock, t) and any(readWith(clock, offsets[k]) == t for k in range(n))
+        implies t in timesAmong(zone, clock, offsets, n)
+    decreases n
+    if n > 0:
+        amongShown(zone, clock, offsets, n - 1, t)
+        times = timesAmong(zone, clock, offsets, n - 1)
+        List.sortHas(times + [readWith(clock, offsets[n - 1])], t)
+
+proof timesOfAreAll(zone: Zone, clock: Moment, t: Time):
+    offsets = offsetsOf(zone)
+    amongShown(zone, clock, offsets, len(offsets), t)
+    if zone.isShownAt(clock, t):
+        offsetKnown(zone, t)
+        shown = zone.toMoment(t)
+        assert shown.toTime() == t
+        assert shown == clock.with(offset = shown.offset)
+        assert offsets[0] == zero
+        assert shown.offset in offsets
+        assert readWith(clock, shown.offset) == t

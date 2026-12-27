@@ -34,9 +34,9 @@ fn same(x: int) -> int:
 fn late(naps: int) -> int:
     mut worst = 0
     for _ in range(naps):
-        begin = time.ticks()
+        begin = time.monotonic()
         _ = time.sleep(time.millisecond)
-        took = (time.ticks() - begin) // time.millisecond
+        took = (time.monotonic() - begin) // time.millisecond
         worst = took if took > worst else worst
     return worst
 

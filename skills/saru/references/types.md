@@ -199,7 +199,7 @@ type Money(cents: int) implements Written:
         return f"{self.cents // 100}.{self.cents % 100 // 10}{self.cents % 10}"
 ```
 
-`bool`, `char`, `time.Time` and `time.Duration` have it, as in `f"took {time.ticks() - began}"`, which writes `took 1m30s`. It is for a type with one obvious text. For the fields of any value there is `format.show`.
+`bool`, `char`, `time.Time` and `time.Duration` have it, as in `f"took {time.monotonic() - began}"`, which writes `took 1m30s`. It is for a type with one obvious text. For the fields of any value there is `format.show`.
 
 ## Values of different types in one place
 

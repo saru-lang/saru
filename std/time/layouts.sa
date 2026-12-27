@@ -18,8 +18,6 @@ const shortKinds: List[int] = [
     -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
 ]
 
-type Scan(value: int, next: int)
-
 impl Moment:
     pub impl format(self, layout: string) -> string:
         if layout == rfc3339:
@@ -351,26 +349,26 @@ fn putShown(mut out: bytes, m: Moment, kind: int):
     if kind == 10:
         proof:
             dayNumberFits(m.date)
-        w = weekday(dayNumber(m.date))
+        w = m.date.weekday()
         proof:
-            assert w == (dayNumber(m.date) + 4) % 7
+            assert 0 <= w < 7
         out.append(weekdayView(w))
         proof:
             assert pieces()[10] == "%A"
             assert weekdayView(w) == weekdayName(w)
-            assert shown(m, pieces()[10]) == weekdayName((dayNumber(m.date) + 4) % 7)
+            assert shown(m, pieces()[10]) == weekdayName(m.date.weekday())
         return
     if kind == 11:
         proof:
             dayNumberFits(m.date)
-        w = weekday(dayNumber(m.date))
+        w = m.date.weekday()
         proof:
-            assert w == (dayNumber(m.date) + 4) % 7
+            assert 0 <= w < 7
         out.append(weekdayView(w)[:3])
         proof:
             assert pieces()[11] == "%a"
             assert weekdayView(w) == weekdayName(w)
-            assert shown(m, pieces()[11]) == weekdayName((dayNumber(m.date) + 4) % 7).bytes[:3]
+            assert shown(m, pieces()[11]) == weekdayName(m.date.weekday()).bytes[:3]
         return
     if kind == 13:
         hour = (m.hour + 11) % 12 + 1
@@ -549,291 +547,555 @@ fn weekdayView(day: int) -> view bytes:
 pub impl parse(s: bytes, layout: string) -> Option[Moment]:
     if layout == rfc3339:
         return rfcMoment(s)
-    m = try parsed(s, layout)
+    said = try saidIn(s, layout)
+    m = try momentFrom(said)
     if written(m, layout) == s:
+        proof:
+            formatBytes(m, layout)
         return Some(m)
+    proof:
+        formatBytes(m, layout)
     if isFree(layout, 0) and isShown(m, layout, 0, s, 0):
         return Some(m)
     return None
 
-# The only moment that s can show, which it does not always.
-fn parsed(s: bytes, layout: bytes) -> Option[Moment]:
+lemma formatBytes(m: Moment, layout: string):
+    require m.isValid() and isWhole(layout, 0) and string.isText(layout.bytes)
+    ensure m.format(layout).bytes == formatFrom(m, layout, 0)
+    nothing: bytes = ""
+    assert nothing + layout.bytes[0:] == layout.bytes
+    layoutIsText(m, layout, 0, nothing)
+    assert nothing + formatFrom(m, layout, 0) == formatFrom(m, layout, 0)
+
+fn saidIn(s: bytes, layout: bytes) -> Option[Said]:
     require isWhole(layout, 0)
-    ensure result is None or result.value.isValid()
+    ensure result == readFrom(layout, 0, s, 0, nothingSaid)
+    ensure result is None or isInRange(result.value)
     lengths = kindLengths()
-    fields = kindFields()
     mut year = 1970
-    mut month = 1
+    mut month: Option[int] = None
     mut day = 1
-    mut yday = 0
-    mut hasMonth = false
-    mut hasYday = false
+    mut yearDay: Option[int] = None
     mut hour = 0
+    mut isAfternoon: Option[bool] = None
     mut minute = 0
     mut second = 0
     mut nanos = 0
     mut offset = 0
-    mut hasAmPm = false
-    mut isPm = false
     mut i = 0
     mut j = 0
     while i < len(layout):
-        invariant 0 <= i <= len(layout) and isWhole(layout, i)
-        invariant 0 <= j and j <= len(s)
-        invariant 0 <= year and year <= 9999
-        invariant 0 <= month and month <= 99
-        invariant 0 <= day and day <= 99
-        invariant 0 <= yday and yday <= 999
-        invariant 0 <= hour and hour <= 99
-        invariant 0 <= minute and minute <= 99
-        invariant 0 <= second and second <= 99
-        invariant 0 <= nanos and nanos <= 999999999
-        invariant -1440 <= offset and offset <= 1440
+        invariant 0 <= i <= len(layout) and isWhole(layout, i) and 0 <= j <= len(s)
+        invariant isInRange(Said(year, month, day, yearDay, hour, isAfternoon, minute, second, nanos, offset))
+        invariant readFrom(layout, 0, s, 0, nothingSaid)
+            == readFrom(layout, i, s, j, Said(year, month, day, yearDay, hour, isAfternoon, minute, second, nanos, offset))
         decreases len(layout) - i
+        proof:
+            said = Said(year, month, day, yearDay, hour, isAfternoon, minute, second, nanos, offset)
         if layout[i] != '%':
+            proof:
+                literalRead(layout, i, s, j, said)
             if j >= len(s) or s[j] != layout[i]:
                 return None
             j += 1
             i += 1
         else:
             kind = kindAt(layout, i)
-            scan = try readAt(kind, s, j)
-            v = scan.value
-            j = scan.next
-            field = fields[kind]
-            if field <= 5:
-                if field <= 2:
-                    if field == 0:
-                        year = v
-                    elif field == 1:
-                        if v >= 69:
-                            year = 1900 + v
-                        else:
-                            year = 2000 + v
-                    else:
-                        month = v
-                        hasMonth = true
-                else:
-                    if field == 3:
-                        day = v
-                    elif field == 4:
-                        yday = v
-                        hasYday = true
-                    else:
-                        pass
+            part = try readKind(kind, s, j)
+            value = part.value
+            proof:
+                noted(said, kind, value)
+                assert readFrom(layout, i, s, j, said)
+                    == readFrom(layout, i + lengths[kind], s, part.next, notedBy(said, kind, value))
+            if kind >= 12:
+                if kind <= 14 or kind == 28:
+                    hour = value
+                elif kind <= 16:
+                    minute = value
+                elif kind <= 18:
+                    second = value
+                elif kind == 20 or kind == 21:
+                    isAfternoon = Some(value == 1)
+                elif 22 <= kind <= 24:
+                    offset = value
+                elif kind != 29:
+                    nanos = value
+            elif kind >= 6:
+                if kind <= 8:
+                    day = value
+                elif kind == 9:
+                    yearDay = Some(value)
+            elif kind >= 2:
+                month = Some(value)
+            elif kind == 0:
+                year = value
             else:
-                if field <= 8:
-                    if field == 6:
-                        hour = v
-                    elif field == 7:
-                        minute = v
-                    else:
-                        second = v
-                else:
-                    if field == 9:
-                        nanos = v
-                    elif field == 10:
-                        if v == 1:
-                            isPm = true
-                        else:
-                            isPm = false
-                        hasAmPm = true
-                    elif field == 11:
-                        offset = v
+                year = value + (1900 if value >= 69 else 2000)
+            proof:
+                assert notedBy(said, kind, value)
+                    == Said(year, month, day, yearDay, hour, isAfternoon, minute, second, nanos, offset)
+            j = part.next
             i += lengths[kind]
     if j != len(s):
         return None
-    if hasYday and not hasMonth:
-        if year < 1 or year > 9999:
-            return None
-        if yday < 1 or yday > 365 + (1 if isLeapYear(year) else 0):
-            return None
-        proof:
-            yearStartNumber(year)
-            yearEndNumber(year)
-            dayNumberFits(Date(year, 1, 1))
-            dayNumberFits(Date(year, 12, 31))
-            assert Date(year, 1, 1).isValid()
-            assert Date(year, 12, 31).isValid()
-            assert firstDay <= dayNumber(Date(year, 1, 1))
-                and dayNumber(Date(year, 12, 31)) <= lastDay
-            assert dayNumber(Date(year, 12, 31))
-                == dayNumber(Date(year, 1, 1)) + 364 + (1 if isLeapYear(year) else 0)
-        target = dayNumber(Date(year, 1, 1)) + yday - 1
-        proof:
-            assert firstDay <= target and target <= lastDay
-        d = fromDayNumber(target)
-        month = d.month
-        day = d.day
-    if hasAmPm:
-        if isPm:
-            if hour < 12:
+    return Some(Said(year, month, day, yearDay, hour, isAfternoon, minute, second, nanos, offset))
+
+lemma literalRead(layout: bytes, i: int, s: bytes, j: int, said: Said):
+    require 0 <= i < len(layout) and layout[i] != '%' and 0 <= j <= len(s)
+    ensure readFrom(layout, i, s, j, said)
+        == (readFrom(layout, i + 1, s, j + 1, said) if j < len(s) and s[j] == layout[i] else None)
+    ensure isWhole(layout, i) implies isWhole(layout, i + 1)
+    piece = pieceAt(layout, i)
+    assert piece == [layout[i]] and piece[0] != '%'
+    if j < len(s):
+        assert s[j:j + 1] == [s[j]]
+    else:
+        assert s[j:j + 1] == ""
+    assert readPiece(piece, s, j) == (Some(Scan(0, j + 1)) if s[j:j + 1] == piece else None)
+    assert saidWith(said, piece, 0) == said
+
+fn isInRange(said: Said) -> bool:
+    return 0 <= said.year <= 9999
+        and (said.month is None or 0 <= said.month.value <= 99)
+        and 0 <= said.day <= 99
+        and (said.yearDay is None or 0 <= said.yearDay.value <= 999)
+        and 0 <= said.hour <= 99
+        and 0 <= said.minute <= 99
+        and 0 <= said.second <= 99
+        and 0 <= said.nanos < giga
+        and -1440 < said.offset < 1440
+
+fn isValueOf(kind: int, value: int) -> bool:
+    if kind == 0:
+        return 0 <= value <= 9999
+    if kind == 9:
+        return 0 <= value <= 999
+    if kind == 19 or 25 <= kind <= 27:
+        return 0 <= value < giga
+    if 22 <= kind <= 24:
+        return -1440 < value < 1440
+    return 0 <= value <= 99
+
+fn notedBy(said: Said, kind: int, value: int) -> Said:
+    if kind == 0:
+        return said.with(year = value)
+    if kind == 1:
+        return said.with(year = value + (1900 if value >= 69 else 2000))
+    if kind <= 5:
+        return said.with(month = Some(value))
+    if kind <= 8:
+        return said.with(day = value)
+    if kind == 9:
+        return said.with(yearDay = Some(value))
+    if kind <= 11 or kind == 29:
+        return said
+    if kind <= 14 or kind == 28:
+        return said.with(hour = value)
+    if kind <= 16:
+        return said.with(minute = value)
+    if kind <= 18:
+        return said.with(second = value)
+    if kind == 20 or kind == 21:
+        return said.with(isAfternoon = Some(value == 1))
+    return said.with(offset = value) if 22 <= kind <= 24 else said.with(nanos = value)
+
+lemma noted(said: Said, kind: int, value: int):
+    require 0 <= kind < len(pieces()) and isInRange(said) and isValueOf(kind, value)
+    ensure saidWith(said, pieces()[kind], value) == notedBy(said, kind, value)
+    ensure isInRange(notedBy(said, kind, value))
+    if kind == 0:
+        assert pieces()[0] == "%Y" and saidWith(said, "%Y", value) == notedBy(said, 0, value)
+    elif kind == 1:
+        assert pieces()[1] == "%y" and saidWith(said, "%y", value) == notedBy(said, 1, value)
+    elif kind == 2:
+        assert pieces()[2] == "%B" and saidWith(said, "%B", value) == notedBy(said, 2, value)
+    elif kind == 3:
+        assert pieces()[3] == "%b" and saidWith(said, "%b", value) == notedBy(said, 3, value)
+    elif kind == 4:
+        assert pieces()[4] == "%m" and saidWith(said, "%m", value) == notedBy(said, 4, value)
+    elif kind == 5:
+        assert pieces()[5] == "%-m" and saidWith(said, "%-m", value) == notedBy(said, 5, value)
+    elif kind == 6:
+        assert pieces()[6] == "%d" and saidWith(said, "%d", value) == notedBy(said, 6, value)
+    elif kind == 7:
+        assert pieces()[7] == "%e" and saidWith(said, "%e", value) == notedBy(said, 7, value)
+    elif kind == 8:
+        assert pieces()[8] == "%-d" and saidWith(said, "%-d", value) == notedBy(said, 8, value)
+    elif kind == 9:
+        assert pieces()[9] == "%j" and saidWith(said, "%j", value) == notedBy(said, 9, value)
+    elif kind == 10:
+        assert pieces()[10] == "%A" and saidWith(said, "%A", value) == notedBy(said, 10, value)
+    elif kind == 11:
+        assert pieces()[11] == "%a" and saidWith(said, "%a", value) == notedBy(said, 11, value)
+    elif kind == 12:
+        assert pieces()[12] == "%H" and saidWith(said, "%H", value) == notedBy(said, 12, value)
+    elif kind == 13:
+        assert pieces()[13] == "%I" and saidWith(said, "%I", value) == notedBy(said, 13, value)
+    elif kind == 14:
+        assert pieces()[14] == "%-I" and saidWith(said, "%-I", value) == notedBy(said, 14, value)
+    elif kind == 15:
+        assert pieces()[15] == "%M" and saidWith(said, "%M", value) == notedBy(said, 15, value)
+    elif kind == 16:
+        assert pieces()[16] == "%-M" and saidWith(said, "%-M", value) == notedBy(said, 16, value)
+    elif kind == 17:
+        assert pieces()[17] == "%S" and saidWith(said, "%S", value) == notedBy(said, 17, value)
+    elif kind == 18:
+        assert pieces()[18] == "%-S" and saidWith(said, "%-S", value) == notedBy(said, 18, value)
+    elif kind == 19:
+        assert pieces()[19] == "%3f" and saidWith(said, "%3f", value) == notedBy(said, 19, value)
+    elif kind == 20:
+        assert pieces()[20] == "%p" and saidWith(said, "%p", value) == notedBy(said, 20, value)
+    elif kind == 21:
+        assert pieces()[21] == "%P" and saidWith(said, "%P", value) == notedBy(said, 21, value)
+    elif kind == 22:
+        assert pieces()[22] == "%:Z" and saidWith(said, "%:Z", value) == notedBy(said, 22, value)
+    elif kind == 23:
+        assert pieces()[23] == "%:z" and saidWith(said, "%:z", value) == notedBy(said, 23, value)
+    elif kind == 24:
+        assert pieces()[24] == "%z" and saidWith(said, "%z", value) == notedBy(said, 24, value)
+    elif kind == 25:
+        assert pieces()[25] == "%6f" and saidWith(said, "%6f", value) == notedBy(said, 25, value)
+    elif kind == 26:
+        assert pieces()[26] == "%9f" and saidWith(said, "%9f", value) == notedBy(said, 26, value)
+    elif kind == 27:
+        assert pieces()[27] == "%.f" and saidWith(said, "%.f", value) == notedBy(said, 27, value)
+    elif kind == 28:
+        assert pieces()[28] == "%-H" and saidWith(said, "%-H", value) == notedBy(said, 28, value)
+    elif kind == 29:
+        assert pieces()[29] == "%%" and saidWith(said, "%%", value) == notedBy(said, 29, value)
+
+fn momentFrom(said: Said) -> Option[Moment]:
+    require isInRange(said)
+    ensure result == momentOf(said)
+    date = try dateFrom(said)
+    mut hour = said.hour
+    match said.isAfternoon:
+        case Some(isAfternoon):
+            if isAfternoon and hour < 12:
                 hour += 12
-        else:
-            if hour == 12:
+            elif not isAfternoon and hour == 12:
                 hour = 0
-    m = Moment(Date(year, month, day), hour, minute, second, nanos, Duration(offset * 60000000000))
+        case None:
+            pass
+    m = Moment(date, hour, said.minute, said.second, said.nanos, Duration(said.offset * 60000000000))
     if not m.isValid():
         return None
     return Some(m)
 
-fn kindFields() -> view List[int]:
-    ensure len(result) == len(pieces())
-    ensure all((result[k] == 0) == (k == 0) for k in range(len(pieces())))
-    ensure all((result[k] == 1) == (k == 1) for k in range(len(pieces())))
-    ensure all((result[k] == 2) == (k >= 2 and k <= 5) for k in range(len(pieces())))
-    ensure all((result[k] == 3) == (k >= 6 and k <= 8) for k in range(len(pieces())))
-    ensure all((result[k] == 4) == (k == 9) for k in range(len(pieces())))
-    ensure all((result[k] == 5) == (k >= 10 and k <= 11) for k in range(len(pieces())))
-    ensure all((result[k] == 6) == (12 <= k <= 14 or k == 28) for k in range(len(pieces())))
-    ensure all((result[k] == 7) == (k >= 15 and k <= 16) for k in range(len(pieces())))
-    ensure all((result[k] == 8) == (k >= 17 and k <= 18) for k in range(len(pieces())))
-    ensure all((result[k] == 9) == (k == 19 or 25 <= k <= 27) for k in range(len(pieces())))
-    ensure all((result[k] == 10) == (k >= 20 and k <= 21) for k in range(len(pieces())))
-    ensure all((result[k] == 11) == (k >= 22 and k <= 24) for k in range(len(pieces())))
-    ensure all((result[k] == 12) == (k == 29) for k in range(len(pieces())))
-    return [0, 1, 2, 2, 2, 2, 3, 3, 3, 4, 5, 5, 6, 6, 6, 7, 7, 8, 8, 9, 10, 10, 11, 11, 11, 9, 9, 9, 6, 12]
+fn dateFrom(said: Said) -> Option[Date]:
+    require isInRange(said)
+    ensure result == dateOf(said)
+    match said.month:
+        case Some(month):
+            return Some(Date(said.year, month, said.day))
+        case None:
+            pass
+    match said.yearDay:
+        case Some(yearDay):
+            if said.year < 1 or yearDay < 1 or yearDay > (366 if isLeapYear(said.year) else 365):
+                return None
+            return Some(dayInYear(said.year, 1, yearDay))
+        case None:
+            return Some(Date(said.year, 1, said.day))
 
-fn readAt(kind: int, s: bytes, j: int) -> Option[Scan]:
-    require 0 <= kind and kind < len(pieces())
-    require 0 <= j and j <= len(s)
-    ensure result is None or 0 <= result.value.next and result.value.next <= len(s)
-    ensure result is None
-        or kind == 19
-        or kind >= 22
-        or 0 <= result.value.value and result.value.value < 10000
-    ensure result is None
-        or kind != 9
-        or 0 <= result.value.value and result.value.value < 1000
-    ensure result is None
-        or not (kind == 19 or 25 <= kind <= 27)
-        or 0 <= result.value.value and result.value.value < giga
-    ensure result is None
-        or not (
-            kind == 1
-                or kind == 4
-                or kind == 5
-                or kind == 6
-                or kind == 7
-                or kind == 8
-                or kind == 12
-                or kind == 13
-                or kind == 14
-                or kind == 15
-                or kind == 16
-                or kind == 17
-                or kind == 18
-                or kind == 28
-        )
-        or 0 <= result.value.value and result.value.value < 100
-    ensure result is None
-        or not (kind == 2 or kind == 3)
-        or 1 <= result.value.value and result.value.value <= 12
-    ensure result is None
-        or not (kind == 20 or kind == 21)
-        or 0 <= result.value.value and result.value.value <= 1
-    ensure result is None
-        or not (kind == 22 or kind == 23 or kind == 24)
-        or -1440 < result.value.value and result.value.value < 1440
+const widths: List[int] = [4, 2, 0, 0, 2, 0, 2, 0, 0, 3, 0, 0, 2, 2, 0, 2, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+lemma digitKind(kind: int, s: bytes, j: int):
+    require 0 <= kind < 30 and widths[kind] > 0 and 0 <= j <= len(s)
+    ensure readPiece(pieces()[kind], s, j) == digitsAt(s, j, widths[kind])
+    assert kind in [0, 1, 4, 6, 9, 12, 13, 15, 17]
     if kind == 0:
-        return read4(s, j)
-    if kind == 19:
-        return readFraction(s, j, 3)
-    if kind == 25:
-        return readFraction(s, j, 6)
-    if kind == 26:
-        return readFraction(s, j, 9)
-    if kind == 27:
-        return readFree(s, j)
-    if kind == 29:
-        return Some(Scan(0, j + 1)) if j < len(s) and s[j] == '%' else None
-    if 22 <= kind <= 24:
-        if kind == 22:
-            return readColonOffset(s, j, true)
-        if kind == 23:
-            return readColonOffset(s, j, false)
-        proof:
-            assert kind == 24
-        return readPlainOffset(s, j)
-    if kind == 4:
-        return read2(s, j)
-    if kind == 6:
-        return read2(s, j)
-    if kind == 12:
-        return read2(s, j)
-    if kind == 15:
-        return read2(s, j)
-    if kind == 17:
-        return read2(s, j)
-    if kind == 1 or kind == 13:
-        return read2(s, j)
-    if kind == 9:
-        return read3(s, j)
-    if kind == 5 or kind == 8 or kind == 14 or kind == 16 or kind == 18 or kind == 28:
-        return readOneOrTwo(s, j)
-    if kind == 2:
-        return readMonthFull(s, j)
-    if kind == 3:
-        return readMonthShort(s, j)
-    if kind == 10:
-        return readWeekdayFull(s, j)
-    if kind == 11:
-        return readWeekdayShort(s, j)
-    if kind == 7:
-        mut start = j
-        if j < len(s) and s[j] == ' ':
-            start = j + 1
-        return readOneOrTwo(s, start)
-    if kind == 20:
-        if j + 2 > len(s):
-            return None
-        if s[j] == 'P' and s[j + 1] == 'M':
-            return Some(Scan(1, j + 2))
-        if s[j] == 'A' and s[j + 1] == 'M':
-            return Some(Scan(0, j + 2))
-        return None
-    if kind == 21:
-        if j + 2 > len(s):
-            return None
-        if s[j] == 'p' and s[j + 1] == 'm':
-            return Some(Scan(1, j + 2))
-        if s[j] == 'a' and s[j + 1] == 'm':
-            return Some(Scan(0, j + 2))
-        return None
-    return None
+        assert pieces()[0] == "%Y" and readPiece("%Y", s, j) == digitsAt(s, j, 4)
+    elif kind == 1:
+        assert pieces()[1] == "%y" and readPiece("%y", s, j) == digitsAt(s, j, 2)
+    elif kind == 4:
+        assert pieces()[4] == "%m" and readPiece("%m", s, j) == digitsAt(s, j, 2)
+    elif kind == 6:
+        assert pieces()[6] == "%d" and readPiece("%d", s, j) == digitsAt(s, j, 2)
+    elif kind == 9:
+        assert pieces()[9] == "%j" and readPiece("%j", s, j) == digitsAt(s, j, 3)
+    elif kind == 12:
+        assert pieces()[12] == "%H" and readPiece("%H", s, j) == digitsAt(s, j, 2)
+    elif kind == 13:
+        assert pieces()[13] == "%I" and readPiece("%I", s, j) == digitsAt(s, j, 2)
+    elif kind == 15:
+        assert pieces()[15] == "%M" and readPiece("%M", s, j) == digitsAt(s, j, 2)
+    elif kind == 17:
+        assert pieces()[17] == "%S" and readPiece("%S", s, j) == digitsAt(s, j, 2)
 
-# So many digits after a point, as nanoseconds.
-fn readFraction(s: bytes, j: int, width: int) -> Option[Scan]:
-    require 0 <= j <= len(s) and 0 <= width <= 9
-    ensure result is None or 0 <= result.value.next <= len(s) and 0 <= result.value.value < giga
+lemma digitRange(kind: int, value: int):
+    require 0 <= kind < 30 and widths[kind] > 0 and 0 <= value < pow10(widths[kind])
+    ensure isValueOf(kind, value)
+    assert pow10(2) == 100 and pow10(3) == 1000 and pow10(4) == 10000
+    assert all(widths[k] == 0 or widths[k] == 2 or k == 0 or k == 9 for k in range(30))
+    assert widths[0] == 4 and widths[9] == 3
+    assert all(widths[k] == 0 for k in range(19, 30))
+
+lemma oneOrTwoDigits(kind: int, s: bytes, j: int):
+    require kind == 5 or kind == 8 or kind == 14 or kind == 16 or kind == 18 or kind == 28
+    require 0 <= j <= len(s)
+    ensure readPiece(pieces()[kind], s, j) == oneOrTwoAt(s, j)
+    if kind == 5:
+        assert pieces()[5] == "%-m" and readPiece("%-m", s, j) == oneOrTwoAt(s, j)
+    elif kind == 8:
+        assert pieces()[8] == "%-d" and readPiece("%-d", s, j) == oneOrTwoAt(s, j)
+    elif kind == 14:
+        assert pieces()[14] == "%-I" and readPiece("%-I", s, j) == oneOrTwoAt(s, j)
+    elif kind == 16:
+        assert pieces()[16] == "%-M" and readPiece("%-M", s, j) == oneOrTwoAt(s, j)
+    elif kind == 18:
+        assert pieces()[18] == "%-S" and readPiece("%-S", s, j) == oneOrTwoAt(s, j)
+    elif kind == 28:
+        assert pieces()[28] == "%-H" and readPiece("%-H", s, j) == oneOrTwoAt(s, j)
+
+fn readKind(kind: int, s: bytes, j: int) -> Option[Scan]:
+    require 0 <= kind < len(pieces()) and 0 <= j <= len(s)
+    ensure result == readPiece(pieces()[kind], s, j)
+    ensure result is None or isValueOf(kind, result.value.value)
+    width = widths[kind]
+    if width == 2:
+        proof:
+            digitKind(kind, s, j)
+        return readTwo(s, j)
+    if width > 0:
+        proof:
+            digitKind(kind, s, j)
+        read = readDigits(s, j, width)
+        proof:
+            if read is Some:
+                digitRange(kind, read.value.value)
+        return read
+    if kind == 19:
+        return readPart(s, j, 3)
+    if kind == 25:
+        return readPart(s, j, 6)
+    if kind == 26:
+        return readPart(s, j, 9)
+    if kind == 27:
+        return readFraction(s, j)
+    if kind == 22 or kind == 23:
+        return readColonOffset(s, j, kind == 22)
+    if kind == 24:
+        return readPlainOffset(s, j)
+    if kind == 5 or kind == 8 or kind == 14 or kind == 16 or kind == 18 or kind == 28:
+        proof:
+            oneOrTwoDigits(kind, s, j)
+        return readOneOrTwo(s, j)
+    if kind == 7:
+        return readOneOrTwo(s, j + 1 if j < len(s) and s[j] == ' ' else j)
+    if kind == 2:
+        return readMonth(s, j, 9)
+    if kind == 3:
+        return readMonth(s, j, 3)
+    if kind == 10:
+        return readWeekday(s, j, 9)
+    if kind == 11:
+        return readWeekday(s, j, 3)
+    if kind == 20:
+        return readHalf(s, j, "AM", "PM")
+    if kind == 21:
+        return readHalf(s, j, "am", "pm")
+    proof:
+        assert kind == 29 and pieces()[29] == "%%"
+        if j < len(s):
+            assert s[j:j + 1] == [s[j]]
+        else:
+            assert s[j:j + 1] == ""
+    return Some(Scan(0, j + 1)) if j < len(s) and s[j] == '%' else None
+
+fn readTwo(s: bytes, j: int) -> Option[Scan]:
+    require 0 <= j <= len(s)
+    ensure result == digitsAt(s, j, 2) and (result is None or 0 <= result.value.value <= 99)
+    if j + 2 > len(s):
+        return None
+    tens = s[j]
+    ones = s[j + 1]
+    proof:
+        two = s[j:j + 2]
+        assert two == [tens, ones]
+    if tens < '0' or tens > '9' or ones < '0' or ones > '9':
+        return None
+    proof:
+        assert int.numberFirst(two, 1) == tens - '0'
+        assert int.numberFirst(two, 2) == (tens - '0') * 10 + ones - '0'
+    return Some(Scan((tens - '0') * 10 + (ones - '0'), j + 2))
+
+fn readDigits(s: bytes, j: int, width: int) -> Option[Scan]:
+    require 0 <= j <= len(s) and 1 <= width <= 4
+    ensure result == digitsAt(s, j, width)
+    ensure result is None or 0 <= result.value.value < pow10(width)
     if j + width > len(s):
         return None
-    mut n = 0
-    for k in range(9):
-        invariant 0 <= n < pow10(k)
+    mut value = 0
+    for k in range(width):
+        invariant 0 <= value < pow10(k) <= 10000 and value == int.numberFirst(s[j:j + width], k)
+        invariant all('0' <= s[j + q] <= '9' for q in range(k))
+        c = s[j + k]
         proof:
-            pow10UpTo(k)
-            pow10Step(k)
-        n = n * 10
-        if k < width:
-            c = s[j + k]
-            if not bytes.isDigit(c):
-                return None
-            n += c - '0'
-    assert pow10(9) == 1000000000
-    return Some(Scan(n, j + width))
+            assert s[j:j + width][k] == s[j + k]
+        if c < '0' or c > '9':
+            return None
+        value = value * 10 + (c - '0')
+    proof:
+        assert isDigits(s[j:j + width]):
+            assert all('0' <= s[j:j + width][q] <= '9' for q in range(width)):
+                assert s[j:j + width][q] == s[j + q]
+    return Some(Scan(value, j + width))
 
-# Any number of digits with their point, or nothing.
-fn readFree(s: bytes, j: int) -> Option[Scan]:
+fn readOneOrTwo(s: bytes, j: int) -> Option[Scan]:
     require 0 <= j <= len(s)
-    ensure result is None or 0 <= result.value.next <= len(s) and 0 <= result.value.value < giga
+    ensure result == oneOrTwoAt(s, j) and (result is None or 0 <= result.value.value <= 99)
+    if j >= len(s) or s[j] < '0' or s[j] > '9':
+        proof:
+            if j < len(s):
+                assert s[j:j + 1][0] == s[j]
+                if j + 2 <= len(s):
+                    assert s[j:j + 2][0] == s[j]
+        return None
+    first = s[j] - '0'
+    proof:
+        assert s[j:j + 1] == [s[j]]
+    if j + 1 < len(s) and '0' <= s[j + 1] and s[j + 1] <= '9':
+        proof:
+            two = s[j:j + 2]
+            assert two == [s[j], s[j + 1]]
+            assert int.numberFirst(two, 1) == first
+            assert int.numberFirst(two, 2) == first * 10 + s[j + 1] - '0'
+            assert digitsAt(s, j, 2) is Some
+        return Some(Scan(first * 10 + (s[j + 1] - '0'), j + 2))
+    proof:
+        if j + 2 <= len(s):
+            assert s[j:j + 2][1] == s[j + 1]
+    return Some(Scan(first, j + 1))
+
+fn readPart(s: bytes, j: int, width: int) -> Option[Scan]:
+    require 0 <= j <= len(s) and 0 <= width
+    ensure result == partAt(s, j, width) and (result is None or 0 <= result.value.value < giga)
+    if width == 0 or width > len(s) - j:
+        return None
+    digits = s[j:j + width]
+    if not isDigits(digits):
+        return None
+    proof:
+        nanosFit(digits)
+    return Some(Scan(nanosOf(digits), j + width))
+
+lemma nanosFit(digits: bytes):
+    require isDigits(digits)
+    ensure 0 <= nanosOf(digits) < giga
+    nine = (digits + "000000000")[:9]
+    isDigitsJoin(digits, "000000000")
+    numberFits(nine, 9)
+    assert pow10(9) == giga
+
+lemma numberFits(digits: bytes, n: int):
+    require isDigits(digits) and 0 <= n <= len(digits)
+    ensure 0 <= int.numberFirst(digits, n) < pow10(n)
+    decreases n
+    pass
+
+fn readFraction(s: bytes, j: int) -> Option[Scan]:
+    require 0 <= j <= len(s)
+    ensure result == readPiece("%.f", s, j) and (result is None or 0 <= result.value.value < giga)
     if j == len(s) or s[j] != '.':
         return Some(Scan(0, j))
-    end = digitsEnd(s, j + 1)
-    if end == j + 1:
+    return readPart(s, j + 1, digitsEnd(s, j + 1) - j - 1)
+
+lemma offsetFits(zone: bytes):
+    ensure offsetOf(zone) is None or -1440 < offsetOf(zone).value < 1440
+    if offsetOf(zone) is Some and len(zone) == 6:
+        isDigitsJoin(zone[1:3], zone[4:])
+        int.numberPositive(zone[1:3], 2)
+        int.numberPositive(zone[4:], 2)
+
+fn readColonOffset(s: bytes, j: int, hasZ: bool) -> Option[Scan]:
+    require 0 <= j <= len(s)
+    ensure result == readPiece("%:Z" if hasZ else "%:z", s, j)
+    ensure result is None or -1440 < result.value.value < 1440
+    if hasZ and j < len(s) and s[j] == 'Z':
+        return Some(Scan(0, j + 1))
+    if j + 6 > len(s):
         return None
-    n = try readFraction(s, j + 1, end - j - 1 if end - j - 1 < 9 else 9)
-    return Some(Scan(n.value, end))
+    proof:
+        offsetFits(s[j:j + 6])
+    offset = try offsetOf(s[j:j + 6])
+    return Some(Scan(offset, j + 6))
+
+fn readPlainOffset(s: bytes, j: int) -> Option[Scan]:
+    require 0 <= j <= len(s)
+    ensure result == readPiece("%z", s, j) and (result is None or -1440 < result.value.value < 1440)
+    if j + 5 > len(s):
+        return None
+    mut text = s[j:j + 3].clone()
+    text.push(':')
+    text.append(s[j + 3:j + 5])
+    proof:
+        offsetFits(text)
+    offset = try offsetOf(text)
+    return Some(Scan(offset, j + 5))
+
+fn readHalf(s: bytes, j: int, before: bytes, after: bytes) -> Option[Scan]:
+    require 0 <= j <= len(s) and len(before) == 2 and len(after) == 2
+    ensure result == halfAt(s, j, before, after) and (result is None or 0 <= result.value.value <= 1)
+    if j + 2 > len(s):
+        return None
+    if s[j:j + 2] == before:
+        return Some(Scan(0, j + 2))
+    if s[j:j + 2] == after:
+        return Some(Scan(1, j + 2))
+    return None
+
+const months: List[bytes] = [
+    "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"
+]
+
+const weekdays: List[bytes] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+
+lemma otherStart(s: bytes, j: int, name: bytes, most: int):
+    require 0 <= j < len(s) and 0 < most and len(name) > 0 and s[j] != name[0]
+    ensure s[j:j + len(name[:most])] != name[:most]
+    assert name[:most][0] == name[0]
+    if s[j:j + len(name[:most])] == name[:most]:
+        assert s[j:j + len(name[:most])][0] == s[j]
+
+fn begins(s: bytes, j: int, name: bytes, most: int) -> int:
+    require 0 <= j <= len(s) and 0 < most
+    ensure result == (len(name[:most]) if s[j:j + len(name[:most])] == name[:most] else -1)
+    size = most if most < len(name) else len(name)
+    assert name[:most] == name[:size]
+    return size if size <= len(s) - j and s[j:j + size] == name[:size] else -1
+
+fn readMonth(s: bytes, j: int, most: int) -> Option[Scan]:
+    require 0 <= j <= len(s) and 0 < most
+    ensure result == monthIn(s, j, 1, most) and (result is None or 1 <= result.value.value <= 12)
+    for month in range(1, 13):
+        invariant monthIn(s, j, 1, most) == monthIn(s, j, month, most)
+        proof:
+            assert months[month - 1] == monthName(month).bytes
+        if j < len(s) and s[j] != months[month - 1][0]:
+            proof:
+                otherStart(s, j, monthName(month), most)
+            continue
+        size = begins(s, j, months[month - 1], most)
+        if size >= 0:
+            return Some(Scan(month, j + size))
+    return None
+
+fn readWeekday(s: bytes, j: int, most: int) -> Option[Scan]:
+    require 0 <= j <= len(s) and 0 < most
+    ensure result == weekdayIn(s, j, 0, most) and (result is None or 0 <= result.value.value <= 6)
+    for day in range(7):
+        invariant weekdayIn(s, j, 0, most) == weekdayIn(s, j, day, most)
+        proof:
+            assert weekdays[day] == weekdayName(day).bytes
+        if j < len(s) and s[j] != weekdays[day][0]:
+            proof:
+                otherStart(s, j, weekdayName(day), most)
+            continue
+        size = begins(s, j, weekdays[day], most)
+        if size >= 0:
+            return Some(Scan(day, j + size))
+    return None
 
 impl isFree(layout: bytes, i: int) -> bool:
     mut at = i
@@ -877,187 +1139,3 @@ impl shownEnd(m: Moment, piece: bytes, s: bytes, j: int) -> Option[int]:
     if j + len(text) > len(s):
         return None
     return Some(j + len(text)) if s[j:j + len(text)] == text else None
-
-fn read4(s: bytes, j: int) -> Option[Scan]:
-    require 0 <= j and j <= len(s)
-    ensure result is None
-        or result.value.next == j + 4 and 0 <= result.value.next and result.value.next <= len(s)
-    ensure result is None or 0 <= result.value.value and result.value.value < 10000
-    if j + 4 > len(s):
-        return None
-    a = s[j]
-    b = s[j + 1]
-    c = s[j + 2]
-    d = s[j + 3]
-    if a < '0' or a > '9' or b < '0' or b > '9' or c < '0' or c > '9' or d < '0' or d > '9':
-        return None
-    proof:
-        assert 0 <= a - '0' and a - '0' <= 9
-        assert 0 <= b - '0' and b - '0' <= 9
-        assert 0 <= c - '0' and c - '0' <= 9
-        assert 0 <= d - '0' and d - '0' <= 9
-        assert 0 <= (((a - '0') * 10 + (b - '0')) * 10 + (c - '0')) * 10 + (d - '0')
-        assert (((a - '0') * 10 + (b - '0')) * 10 + (c - '0')) * 10 + (d - '0') < 10000
-    return Some(Scan((((a - '0') * 10 + (b - '0')) * 10 + (c - '0')) * 10 + (d - '0'), j + 4))
-
-fn readColonOffset(s: bytes, j: int, withZ: bool) -> Option[Scan]:
-    require 0 <= j and j <= len(s)
-    ensure result is None or 0 <= result.value.next and result.value.next <= len(s)
-    ensure result is None or -1440 < result.value.value and result.value.value < 1440
-    if withZ and j < len(s) and s[j] == 'Z':
-        return Some(Scan(0, j + 1))
-    if j + 6 > len(s):
-        return None
-    if not (s[j] == '+' or s[j] == '-') or s[j + 3] != ':':
-        return None
-    hs = read2(s, j + 1)
-    if hs is None:
-        return None
-    ms = read2(s, j + 4)
-    if ms is None:
-        return None
-    h = hs.value.value
-    m = ms.value.value
-    if h >= 24 or m >= 60:
-        return None
-    mut off = h * 60 + m
-    if s[j] == '-':
-        off = -off
-    return Some(Scan(off, j + 6))
-
-fn readPlainOffset(s: bytes, j: int) -> Option[Scan]:
-    require 0 <= j and j <= len(s)
-    ensure result is None or 0 <= result.value.next and result.value.next <= len(s)
-    ensure result is None or -1440 < result.value.value and result.value.value < 1440
-    if j + 5 > len(s):
-        return None
-    if not (s[j] == '+' or s[j] == '-'):
-        return None
-    hs = read2(s, j + 1)
-    if hs is None:
-        return None
-    ms = read2(s, j + 3)
-    if ms is None:
-        return None
-    h = hs.value.value
-    m = ms.value.value
-    if h >= 24 or m >= 60:
-        return None
-    mut off = h * 60 + m
-    if s[j] == '-':
-        off = -off
-    return Some(Scan(off, j + 5))
-
-fn read2(s: bytes, j: int) -> Option[Scan]:
-    require 0 <= j and j <= len(s)
-    ensure result is None
-        or result.value.next == j + 2 and 0 <= result.value.next and result.value.next <= len(s)
-    ensure result is None or 0 <= result.value.value and result.value.value < 100
-    if j + 2 > len(s):
-        return None
-    a = s[j]
-    b = s[j + 1]
-    if a < '0' or a > '9' or b < '0' or b > '9':
-        return None
-    proof:
-        assert 0 <= a - '0' and a - '0' <= 9
-        assert 0 <= b - '0' and b - '0' <= 9
-        assert 0 <= (a - '0') * 10 + (b - '0') and (a - '0') * 10 + (b - '0') < 100
-    return Some(Scan((a - '0') * 10 + (b - '0'), j + 2))
-
-fn read3(s: bytes, j: int) -> Option[Scan]:
-    require 0 <= j and j <= len(s)
-    ensure result is None
-        or result.value.next == j + 3 and 0 <= result.value.next and result.value.next <= len(s)
-    ensure result is None or 0 <= result.value.value and result.value.value < 1000
-    if j + 3 > len(s):
-        return None
-    a = s[j]
-    b = s[j + 1]
-    c = s[j + 2]
-    if a < '0' or a > '9' or b < '0' or b > '9' or c < '0' or c > '9':
-        return None
-    proof:
-        assert 0 <= a - '0' and a - '0' <= 9
-        assert 0 <= b - '0' and b - '0' <= 9
-        assert 0 <= c - '0' and c - '0' <= 9
-        assert 0 <= ((a - '0') * 10 + (b - '0')) * 10 + (c - '0')
-            and ((a - '0') * 10 + (b - '0')) * 10 + (c - '0') < 1000
-    return Some(Scan(((a - '0') * 10 + (b - '0')) * 10 + (c - '0'), j + 3))
-
-fn readOneOrTwo(s: bytes, j: int) -> Option[Scan]:
-    require 0 <= j and j <= len(s)
-    ensure result is None or result.value.next == j + 1 or result.value.next == j + 2
-    ensure result is None or 0 <= result.value.next and result.value.next <= len(s)
-    ensure result is None or 0 <= result.value.value and result.value.value < 100
-    if j >= len(s):
-        return None
-    if s[j] < '0' or s[j] > '9':
-        return None
-    v = s[j] - '0'
-    if j + 1 < len(s) and '0' <= s[j + 1] and s[j + 1] <= '9':
-        d = s[j + 1] - '0'
-        proof:
-            assert 0 <= d and d <= 9
-            assert 0 <= v and v <= 9
-        return Some(Scan(v * 10 + d, j + 2))
-    proof:
-        assert 0 <= v and v <= 9
-    return Some(Scan(v, j + 1))
-
-fn readMonthFull(s: bytes, j: int) -> Option[Scan]:
-    require 0 <= j and j <= len(s)
-    ensure result is None or 1 <= result.value.value and result.value.value <= 12
-    ensure result is None or 0 <= result.value.next and result.value.next <= len(s)
-    names: List[view bytes] = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December"
-    ]
-    for k in range(12):
-        name = names[k]
-        if j + len(name) <= len(s) and s[j:j + len(name)] == name:
-            return Some(Scan(k + 1, j + len(name)))
-    return None
-
-fn readMonthShort(s: bytes, j: int) -> Option[Scan]:
-    require 0 <= j and j <= len(s)
-    ensure result is None or 1 <= result.value.value and result.value.value <= 12
-    ensure result is None or 0 <= result.value.next and result.value.next <= len(s)
-    names: List[view bytes] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-    for k in range(12):
-        name = names[k]
-        if j + 3 <= len(s) and s[j:j + 3] == name:
-            return Some(Scan(k + 1, j + 3))
-    return None
-
-fn readWeekdayFull(s: bytes, j: int) -> Option[Scan]:
-    require 0 <= j and j <= len(s)
-    ensure result is None or 0 <= result.value.next and result.value.next <= len(s)
-    ensure result is None or 0 <= result.value.value and result.value.value < 7
-    names: List[view bytes] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
-    for k in range(7):
-        name = names[k]
-        if j + len(name) <= len(s) and s[j:j + len(name)] == name:
-            return Some(Scan(k, j + len(name)))
-    return None
-
-fn readWeekdayShort(s: bytes, j: int) -> Option[Scan]:
-    require 0 <= j and j <= len(s)
-    ensure result is None or 0 <= result.value.next and result.value.next <= len(s)
-    ensure result is None or 0 <= result.value.value and result.value.value < 7
-    names: List[view bytes] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
-    for k in range(7):
-        name = names[k]
-        if j + 3 <= len(s) and s[j:j + 3] == name:
-            return Some(Scan(k, j + 3))
-    return None

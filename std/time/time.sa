@@ -20,7 +20,7 @@ impl daysBefore(year: int, month: int) -> int:
         return 0
     return daysBefore(year, month - 1) + monthLength(year, month - 1)
 
-pub impl dayNumber(d: Date) -> int:
+impl dayNumber(d: Date) -> int:
     ensure -1000000 <= result <= 4000000
     y = d.year - 1
     a = 365 * y
@@ -29,13 +29,6 @@ pub impl dayNumber(d: Date) -> int:
     e = c + y // 400
     f = e + d.yearDay()
     return f - 719163
-
-pub impl weekday(n: int) -> int:
-    ensure 0 <= result and result < 7
-    proof:
-        modShift7(n + 4, 102738)
-    x = n + 4 + 719166
-    return x % 7
 
 impl secondOf(m: Moment) -> int:
     return dayNumber(m.date) * daySeconds + (m.hour * 60 + m.minute) * 60 + m.second - m.offset // second
@@ -136,6 +129,18 @@ lemma sameYearEarlier(a: Date, b: Date):
     if a.month < b.month:
         earlierMonth(a, b)
 
+proof laterDate(a: Date, b: Date):
+    if a.year < b.year:
+        earlierYear(a, b)
+    elif b.year < a.year:
+        earlierYear(b, a)
+    elif a < b:
+        sameYearEarlier(a, b)
+    elif b < a:
+        sameYearEarlier(b, a)
+    else:
+        assert a == b
+
 proof oneDate(a: Date, b: Date):
     if a.year < b.year:
         earlierYear(a, b)
@@ -183,7 +188,9 @@ lemma monthBeforeMatches(year: int, m: int):
         monthBeforeMatches(year, m - 1)
         monthBeforeAdvance(year, m)
 
-pub impl fromDayNumber(n: int) -> Date:
+fn dateNumbered(n: int) -> Date:
+    require firstDay <= n <= lastDay
+    ensure result.isValid() and dayNumber(result) == n
     m = n + 719162
     assert 0 <= m and m <= 3652058
     c = m // 146097
@@ -291,7 +298,7 @@ fn momentAt(t: Time, seconds: int, offset: Duration) -> m: Moment:
     shifted = seconds - firstSecond
     n = firstDay + shifted // daySeconds
     inDay = shifted % daySeconds
-    date = fromDayNumber(n)
+    date = dateNumbered(n)
     m = Moment(date, inDay // 3600, inDay % 3600 // 60, inDay % 60, t.nanos, offset)
     proof:
         decomposed(t)
@@ -414,8 +421,10 @@ impl digitsEnd(s: bytes, i: int) -> int:
     return j
 
 impl offsetOf(zone: bytes) -> Option[int]:
-    if zone == "Z":
-        return Some(0)
+    if len(zone) == 1:
+        proof:
+            assert zone == [zone[0]]
+        return Some(0) if zone[0] == 'Z' or zone[0] == 'z' else None
     if len(zone) != 6:
         return None
     if not (zone[0] == '+' or zone[0] == '-'):
@@ -479,9 +488,11 @@ impl rfcMoment(s: bytes) -> Option[Moment]:
         isDigitsSix(y4, mo2, d2, h2, mi2, se2)
     if not isDigits(y4) or not isDigits(mo2) or not isDigits(d2) or not isDigits(h2) or not isDigits(mi2) or not isDigits(se2):
         return None
-    delim: bytes = [s[4], s[7], s[10], s[13], s[16]]
-    if delim != "--T::":
+    if s[4] != '-' or s[7] != '-' or s[13] != ':' or s[16] != ':' or s[10] != 'T' and s[10] != 't':
         return None
+    proof:
+        marks: bytes = [s[4], s[7], s[13], s[16]]
+        assert marks == "--::"
     mut end = 19
     if s[19] == '.':
         end = digitsEnd(s, 20)
@@ -518,6 +529,77 @@ impl nanosOf(digits: bytes) -> int:
         isDigitsJoin(digits, "000000000")
         assert filled == digits + "000000000"
     return int.fromDigits(filled[:9])
+
+lemma digitsAlike(a: bytes, b: bytes, i: int, n: int):
+    require 0 <= i <= n <= len(a) and len(a) == len(b) and all(a[k] == b[k] for k in range(i, n))
+    require (n == len(a) or not '0' <= a[n] <= '9') and (n == len(b) or not '0' <= b[n] <= '9')
+    ensure digitsEnd(a, i) == digitsEnd(b, i) and digitsEnd(a, i) <= n
+    decreases n - i
+    if i < n:
+        digitsAlike(a, b, i + 1, n)
+
+lemma endsOffset(zone: bytes):
+    require len(zone) > 1 and not '0' <= zone[len(zone) - 1] <= '9'
+    ensure offsetOf(zone) is None
+    if len(zone) == 6:
+        digits = zone[1:3] + zone[4:]
+        assert digits[3] == zone[5] and len(digits) == 4
+        assert not isDigits(digits)
+
+lemma alikeRead(s: bytes, t: bytes, end: int):
+    require 20 <= len(s) == len(t) and s[10] == 'T' and t[10] == 't'
+    require t[:4] == s[:4] and t[5:7] == s[5:7] and t[8:10] == s[8:10]
+    require t[11:13] == s[11:13] and t[14:16] == s[14:16] and t[17:19] == s[17:19]
+    require [t[4], t[7], t[13], t[16]] == [s[4], s[7], s[13], s[16]]
+    require (digitsEnd(s, 20) if s[19] == '.' else 19) == end and (digitsEnd(t, 20) if t[19] == '.' else 19) == end
+    require t[20:end] == s[20:end] and offsetOf(t[end:]) == offsetOf(s[end:])
+    ensure rfcMoment(t) == rfcMoment(s)
+    if not isDigits(s[:4] + s[5:7] + s[8:10] + s[11:13] + s[14:16] + s[17:19]) or [s[4], s[7], s[13], s[16]] != "--::":
+        assert rfcMoment(s) is None and rfcMoment(t) is None
+    elif end == 20 or offsetOf(s[end:]) is None:
+        assert rfcMoment(s) is None and rfcMoment(t) is None
+    else:
+        date = Date(int.fromDigits(s[:4]), int.fromDigits(s[5:7]), int.fromDigits(s[8:10]))
+        m = Moment(
+            date, int.fromDigits(s[11:13]), int.fromDigits(s[14:16]), int.fromDigits(s[17:19]), nanosOf(s[20:end]),
+            offsetOf(s[end:]).value * minute
+        )
+        assert rfcMoment(s) == (Some(m) if m.isValid() else None)
+        assert rfcMoment(t) == (Some(m) if m.isValid() else None)
+
+proof smallLettersAreRead(s: bytes):
+    n = len(s) - 1
+    t = s[:10] + "t" + s[11:n] + "z"
+    assert len(t) == n + 1 and t[10] == 't' and t[n] == 'z'
+    assert all(t[k] == s[k] for k in range(11, n))
+    assert t[:4] == s[:4] and t[5:7] == s[5:7] and t[8:10] == s[8:10]
+    assert t[11:13] == s[11:13] and t[14:16] == s[14:16] and t[17:19] == s[17:19]
+    assert t[4] == s[4] and t[7] == s[7]
+    end = digitsEnd(s, 20) if s[19] == '.' else 19
+    if s[19] == '.':
+        digitsAlike(s, t, 20, n)
+    assert end <= n and (digitsEnd(t, 20) if t[19] == '.' else 19) == end
+    assert t[20:end] == s[20:end]
+    zone = s[end:]
+    small = t[end:]
+    assert len(small) == len(zone) and small[len(small) - 1] == 'z' and zone[len(zone) - 1] == 'Z'
+    if len(zone) == 1:
+        assert zone == "Z" and small == "z"
+    else:
+        endsOffset(zone)
+        endsOffset(small)
+    assert offsetOf(small) == offsetOf(zone)
+    assert t[:4] + t[5:7] + t[8:10] + t[11:13] + t[14:16] + t[17:19]
+        == s[:4] + s[5:7] + s[8:10] + s[11:13] + s[14:16] + s[17:19]
+    assert t[13] == s[13] and t[16] == s[16]
+    assert [t[4], t[7], t[13], t[16]] == [s[4], s[7], s[13], s[16]]
+    assert (t[19] == '.') == (s[19] == '.')
+    alikeRead(s, t, end)
+
+proof leapSecondsAreRefused(s: bytes):
+    assert int.fromDigits("60") == 60
+    assert int.fromDigits(s[17:19]) == 60
+    assert rfcMoment(s) is None
 
 lemma digitsAhead(s: bytes, i: int):
     require 0 <= i <= len(s)
@@ -582,7 +664,8 @@ lemma offsetTextNonzero(offset: int):
         zone = offsetText(offset)
         assert zone[1:3] == padded(hours, 2)
         isDigitsJoin(padded(hours, 2), padded(minutes, 2))
-        assert zone != "Z"
+        assert len(zone) == 6 and zone != "Z" and zone != "z"
+        assert zone[3] == ':' and zone[4:] == padded(minutes, 2) and zone[0] in "+-"
         sameProduct(int.fromDigits(offsetText(offset)[1:3]) * 60 + int.fromDigits(offsetText(offset)[4:]), (-1 if offsetText(offset)[0] == '-' else 1), hours * 60 + minutes, -1)
     else:
         size = offset
@@ -595,7 +678,8 @@ lemma offsetTextNonzero(offset: int):
         zone = offsetText(offset)
         assert zone[1:3] == padded(hours, 2)
         isDigitsJoin(padded(hours, 2), padded(minutes, 2))
-        assert zone != "Z"
+        assert len(zone) == 6 and zone != "Z" and zone != "z"
+        assert zone[3] == ':' and zone[4:] == padded(minutes, 2) and zone[0] in "+-"
         sameProduct(int.fromDigits(offsetText(offset)[1:3]) * 60 + int.fromDigits(offsetText(offset)[4:]), (-1 if offsetText(offset)[0] == '-' else 1), hours * 60 + minutes, 1)
 
 lemma offsetTextRoundtrip(offset: int):
@@ -820,7 +904,7 @@ lemma formatDigitsOk(m: Moment):
     require m.isValid()
     ensure len(rfcText(m)) >= 20
     ensure isDigits(rfcText(m)[:4] + rfcText(m)[5:7] + rfcText(m)[8:10] + rfcText(m)[11:13] + rfcText(m)[14:16] + rfcText(m)[17:19])
-    ensure [rfcText(m)[4], rfcText(m)[7], rfcText(m)[10], rfcText(m)[13], rfcText(m)[16]] == "--T::"
+    ensure [rfcText(m)[4], rfcText(m)[7], rfcText(m)[13], rfcText(m)[16]] == "--::" and rfcText(m)[10] == 'T'
     formatLength(m)
     formatHead(m)
     formatMiddle(m)

@@ -6,4 +6,4 @@ A `require` that the sum fits would have to be passed on by everyone who keeps a
 
 A `Duration` is one number of 64 bits with nanoseconds, 292 years at most. With two numbers it would reach as far as the calendar, and each division, such as `d // time.millisecond`, would need 128 bits. A `Time` has two, seconds and nanoseconds, because one would end in the year 2262, and dates reach to 9999.
 
-Go keeps the clock that measures within its `Time`, where nobody sees whether a value has it. Here `time.ticks()` gives a `Duration`, the time since some moment before the program began. A third type would refuse to mix it up with other lengths, but the mistake that happens is to compare it with the time of day, and that the two types refuse.
+Go keeps the clock that measures within its `Time`, where nobody sees whether a value has it. Here `time.monotonic()` gives a `Duration`, the time since some moment before the program began. A third type would refuse to mix it up with other lengths, but the mistake that happens is to compare it with the time of day, and that the two types refuse.
