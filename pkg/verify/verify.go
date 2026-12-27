@@ -36,6 +36,9 @@ type Report struct {
 	// Recalled has the functions of which some proof was kept. What was spent in vain
 	// before it was found is not known, so Over may lack them.
 	Recalled map[string]bool
+	// Trusted has the functions and lemmas of the package that the proofs rest on and of
+	// which nothing was proved, because Options.Only named another one.
+	Trusted []string
 	// Steps is what the search for all proofs took, also of those that were kept.
 	Steps int
 	// Costliest has the functions that took the most of it.
@@ -100,7 +103,10 @@ const (
 
 // Named says whether full, such as "map.Map[K, V].find", is what a person means
 // by name, such as "find" or "Map.find".
-func Named(full, name string) bool {
+func Named(full, name string) bool { return strings.HasSuffix("."+Plain(full), "."+name) }
+
+// Plain leaves out the types that a function is for.
+func Plain(full string) string {
 	var plain strings.Builder
 	depth := 0
 	for _, c := range full {
@@ -113,7 +119,7 @@ func Named(full, name string) bool {
 			plain.WriteRune(c)
 		}
 	}
-	return strings.HasSuffix("."+plain.String(), "."+name)
+	return plain.String()
 }
 
 // Verify proves every obligation. The kernel checks each proof whatever its
@@ -165,6 +171,9 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 			r.Recalled[j.fn] = true
 		}
 		r.Costliest = append(r.Costliest, Cost{j.pos, j.fn, j.spent})
+	}
+	if opt.Only != "" {
+		r.Trusted = w.trusted(prog, jobs)
 	}
 	r.Took = slices.Clone(r.Costliest)
 	sort.SliceStable(r.Costliest, func(i, k int) bool { return r.Costliest[i].Steps > r.Costliest[k].Steps })
