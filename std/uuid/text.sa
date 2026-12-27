@@ -1,0 +1,225 @@
+use std::encoding::hex
+
+# Writes 16 bytes as dashed does.
+fn formatted(id: bytes) -> string:
+    require len(id) == 16 and all(0 <= b < 256 for b in id)
+    ensure result == string.fromValid(dashed(id))
+    code = hex.encode(id)
+    mut out: bytes = code.toBytes()
+    proof:
+        hex.encodesPlainly(id)
+        s = out
+    out.append("----")
+    dashBefore(mut out, 20, 12, 4)
+    proof:
+        a = "-" + s[20:]
+        assert out[:20] == s[:20] and out[23:] == a
+    proof:
+        beforeb = out
+        assert beforeb[16:20] == s[16:20]
+    dashBefore(mut out, 16, 4, 3)
+    proof:
+        b = "-" + s[16:20] + a
+        assert beforeb[23:] == a
+        midb = "-" + beforeb[16:20] + beforeb[23:]
+        assert midb == b
+        assert out == beforeb[:18] + midb
+        assert len(beforeb[:18]) == 18
+        assert out[18:] == midb
+        assert out[:16] == s[:16]
+    proof:
+        beforec = out
+        assert beforec[12:16] == s[12:16]
+        assert beforec[:12] == s[:12]
+        assert beforec[8:12] == s[8:12]
+    dashBefore(mut out, 12, 4, 2)
+    proof:
+        c = "-" + s[12:16] + b
+        assert beforec[18:] == b
+        midc = "-" + beforec[12:16] + beforec[18:]
+        assert midc == c
+        assert out == beforec[:13] + midc
+        assert out[:12] == beforec[:12]
+        assert out[8:12] == beforec[8:12]
+        assert len(beforec[:13]) == 13
+        assert out[13:] == midc
+        assert out[:12] == s[:12]
+    proof:
+        last = out
+        assert last[8:12] == s[8:12]
+    dashBefore(mut out, 8, 4, 1)
+    proof:
+        assert last[:12] == s[:12]
+        startKeeps(last[:8], last[8:12], 0, 8)
+        assert last[:12] == last[:8] + last[8:12]
+        assert s[:12] == s[:8] + s[8:12]
+        startKeeps(s[:8], s[8:12], 0, 8)
+        assert last[:8] == s[:8]
+        assert last[13:] == c
+        assert out == last[:8] + "-" + last[8:12] + last[13:]
+        front = s[:8] + "-" + s[8:12]
+        assert out == front + c
+        joined(front, "-", s[12:16], b)
+        joined(front + "-" + s[12:16], "-", s[16:20], a)
+        joined(front + "-" + s[12:16] + "-" + s[16:20], "-", s[20:], "")
+        assert out == dashed(id)
+        dashedIsText(id)
+    return string.fromValid(out)
+
+# Moves the n bytes from at on to the right by some places, and puts "-" ahead of
+# where they begin then.
+fn dashBefore(mut out: bytes, at: int, n: int, by: int):
+    require 0 <= at and 0 <= n and 0 < by and at <= 64 and n <= 64 and by <= 64
+    require at + n + by <= len(out)
+    ensure out == old(out)[:at + by - 1] + "-" + old(out)[at:at + n] + old(out)[at + n + by:]
+    for k in range(n):
+        invariant len(out) == len(old(out))
+        invariant all(
+            out[i] == (old(out)[i - by] if at + by + n - k <= i < at + by + n else old(out)[i])
+            for i in range(len(out))
+        )
+        j = at + n - 1 - k
+        out[j + by] = out[j]
+    out[at + by - 1] = '-'
+    proof:
+        want = old(out)[:at + by - 1] + "-" + old(out)[at:at + n] + old(out)[at + n + by:]
+        assert len(want) == len(out)
+        assert all(out[i] == want[i] for i in range(len(out)))
+
+lemma startKeeps(x: bytes, y: bytes, i: int, j: int):
+    require 0 <= i <= j <= len(x)
+    ensure (x + y)[i:j] == x[i:j]
+    pass
+
+lemma joined(x: bytes, y: bytes, z: bytes, w: bytes):
+    ensure x + (y + z + w) == x + y + z + w
+    pass
+
+lemma dashedIsText(id: bytes):
+    require len(id) == 16 and all(0 <= b < 256 for b in id)
+    ensure string.isText(dashed(id))
+    s: bytes = hex.encode(id)
+    hex.encodesPlainly(id)
+    assert all(0 <= c < 0x80 for c in s)
+    assert string.isText("-")
+    a = s[:8] + "-"
+    b = a + s[8:12] + "-"
+    c = b + s[12:16] + "-"
+    d = c + s[16:20] + "-"
+    string.asciiIsText(s[:8])
+    string.asciiIsText(s[8:12])
+    string.asciiIsText(s[12:16])
+    string.asciiIsText(s[16:20])
+    string.asciiIsText(s[20:])
+    string.joinedIsText(s[:8], "-")
+    string.joinedIsText(a, s[8:12])
+    string.joinedIsText(a + s[8:12], "-")
+    string.joinedIsText(b, s[12:16])
+    string.joinedIsText(b + s[12:16], "-")
+    string.joinedIsText(c, s[16:20])
+    string.joinedIsText(c + s[16:20], "-")
+    string.joinedIsText(d, s[20:])
+    assert dashed(id) == d + s[20:]
+
+fn decoded(s: bytes) -> Option[bytes]:
+    ensure result == (None if digits(s) is None else hex.decode(digits(s).value))
+    if len(s) == 32:
+        return hex.decode(s)
+    if len(s) == 45 and s[:9] == "urn:uuid:":
+        return grouped(s[9:])
+    if len(s) == 38 and s[0] == '{' and s[37] == '}':
+        return grouped(s[1:37])
+    return grouped(s)
+
+# The bytes of digits that stand in groups with "-" between them.
+fn grouped(t: bytes) -> Option[bytes]:
+    ensure len(t) == 36 and t[8] == '-' and t[13] == '-' and t[18] == '-' and t[23] == '-'
+        or result is None
+    ensure len(t) == 36 and t[8] == '-' and t[13] == '-' and t[18] == '-' and t[23] == '-'
+        implies result == hex.decode(t[:8] + t[9:13] + t[14:18] + t[19:23] + t[24:])
+    if len(t) != 36:
+        return None
+    if t[8] != '-' or t[13] != '-' or t[18] != '-' or t[23] != '-':
+        return None
+    mut d: bytes = []
+    d.reserve(32)
+    d.append(t[:8])
+    d.append(t[9:13])
+    d.append(t[14:18])
+    d.append(t[19:23])
+    d.append(t[24:])
+    proof:
+        assert d == t[:8] + t[9:13] + t[14:18] + t[19:23] + t[24:]
+    return hex.decode(d)
+
+lemma textComesBack(id: bytes):
+    require len(id) == 16 and all(0 <= b < 256 for b in id)
+    ensure digits(dashed(id)) is Some and hex.decode(digits(dashed(id)).value) == Some(id)
+    dashedIsText(id)
+    s: bytes = hex.encode(id)
+    hex.encodesPlainly(id)
+    hex.comesBack(id)
+    a = s[:8]
+    b = s[8:12]
+    c = s[12:16]
+    d = s[16:20]
+    e = s[20:]
+    assert len(a) == 8 and len(b) == 4 and len(c) == 4 and len(d) == 4 and len(e) == 12
+    p = a + "-"
+    q = p + b
+    r = q + "-"
+    u = r + c
+    v = u + "-"
+    w = v + d
+    x = w + "-"
+    f = x + e
+    assert dashed(id) == f
+    assert len(p) == 9 and len(q) == 13 and len(r) == 14 and len(u) == 18
+    assert len(v) == 19 and len(w) == 23 and len(x) == 24 and len(f) == 36
+    endIs(p, b)
+    endIs(r, c)
+    endIs(v, d)
+    endIs(x, e)
+    assert q[9:13] == b and u[14:18] == c and w[19:23] == d and f[24:] == e
+    startKeeps(a, "-", 0, 8)
+    startKeeps(p, b, 0, 8)
+    startKeeps(q, "-", 0, 8)
+    startKeeps(r, c, 0, 8)
+    startKeeps(u, "-", 0, 8)
+    startKeeps(v, d, 0, 8)
+    startKeeps(w, "-", 0, 8)
+    startKeeps(x, e, 0, 8)
+    assert f[:8] == a
+    startKeeps(q, "-", 9, 13)
+    startKeeps(r, c, 9, 13)
+    startKeeps(u, "-", 9, 13)
+    startKeeps(v, d, 9, 13)
+    startKeeps(w, "-", 9, 13)
+    startKeeps(x, e, 9, 13)
+    assert f[9:13] == b
+    startKeeps(u, "-", 14, 18)
+    startKeeps(v, d, 14, 18)
+    startKeeps(w, "-", 14, 18)
+    startKeeps(x, e, 14, 18)
+    assert f[14:18] == c
+    startKeeps(w, "-", 19, 23)
+    startKeeps(x, e, 19, 23)
+    assert f[19:23] == d
+    assert f[8] == '-' and f[13] == '-' and f[18] == '-' and f[23] == '-'
+    assert a + b == s[:12]
+    assert a + b + c == s[:16]
+    assert a + b + c + d == s[:20]
+    assert s[:20] + e == s
+    assert a + b + c + d + e == s
+    assert f[:8] + f[9:13] + f[14:18] + f[19:23] + f[24:] == s
+    assert len(s) == 32 and hex.decode(s) == Some(id)
+    parseDashed(f)
+
+lemma endIs(x: bytes, y: bytes):
+    ensure (x + y)[len(x):] == y
+    pass
+
+lemma parseDashed(f: bytes):
+    require len(f) == 36 and f[8] == '-' and f[13] == '-' and f[18] == '-' and f[23] == '-'
+    ensure digits(f) == Some(f[:8] + f[9:13] + f[14:18] + f[19:23] + f[24:])
+    pass

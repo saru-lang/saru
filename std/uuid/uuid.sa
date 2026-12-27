@@ -1,13 +1,135 @@
+use std::crypto::sha1
+use std::encoding
 use std::encoding::binary
 use std::encoding::hex
+use std::encoding::json
+use std::math::bits
 use std::random
+use std::sql::driver
 use std::time
+
+pub impl Id:
+    high: u64
+    low: u64
+
+    pub impl before(self, b: Id) -> bool
+
+    pub impl text(self) -> string:
+        return formatted(self.toBytes())
+
+    pub impl toBytes(self) -> bytes:
+        mut out = binary.toBig64(self.high, 8)
+        binary.appendBig64(mut out, self.low)
+        return out
+
+    pub impl fromBytes(data: bytes) -> Option[Id]:
+        if len(data) != 16:
+            return None
+        return Some(fromHalves(data))
+
+    pub impl version(self) -> int:
+        return self.high // 4096 % 16
+
+    pub impl toJson(self) -> json.Value
+
+    pub impl fromJson(v: json.Value) -> Result[Id, encoding.Mismatch]:
+        text = try v.toString() else Err(unlike.clone())
+        id = try parse(text) else Err(unlike.clone())
+        return Ok(id)
+
+    pub impl hasJson(self) -> bool:
+        return true
+
+    pub impl toCell(self) -> driver.Value:
+        return driver.Text(self.text().toBytes())
+
+    pub impl fromCell(v: driver.Value) -> Result[Id, encoding.Mismatch]:
+        match v:
+            case Text(value):
+                id = try parse(value) else Err(unlike.clone())
+                return Ok(id)
+            case Blob(value):
+                id = try Id.fromBytes(value) else Err(unlike.clone())
+                return Ok(id)
+            case _:
+                return Err(unlike.clone())
+
+    proof oneWay(self, b: Id):
+        pass
+
+    proof leadsOn(self, b: Id, c: Id):
+        pass
+
+    proof decides(self, b: Id):
+        pass
+
+    proof jsonComesBack(self):
+        comesBack(self)
+        assert json.Value.fromString(self.text()).toString() == Some(self.text())
+
+    proof cellComesBack(self):
+        comesBack(self)
+
+proof bytesComeBack(id: Id):
+    a = binary.toBig(id.high, 8)
+    b = binary.toBig(id.low, 8)
+    binary.comesBack(id.high, 8)
+    binary.comesBack(id.low, 8)
+    binary.bigSame(a + b, 0, a, 0, 8)
+    assert all((a + b)[8 + i] == b[i] for i in range(8))
+    binary.bigSame(a + b, 8, b, 0, 8)
+
+proof keepsOrder(a: Id, b: Id):
+    if a < b:
+        s = a.toBytes()
+        t = b.toBytes()
+        if a.high < b.high:
+            i = firstOther(a.high, b.high, 8)
+            otherAt(a.high, b.high, 8)
+            assert all(s[k] == t[k] for k in range(i)):
+                assert s[k] == binary.toBig(a.high, 8)[k] and t[k] == binary.toBig(b.high, 8)[k]
+            List.beforeAt(s, t, i)
+        else:
+            i = firstOther(a.low, b.low, 8)
+            otherAt(a.low, b.low, 8)
+            assert all(s[k] == t[k] for k in range(8 + i)):
+                if k >= 8:
+                    assert s[k] == binary.toBig(a.low, 8)[k - 8]
+                        and t[k] == binary.toBig(b.low, 8)[k - 8]
+            List.beforeAt(s, t, 8 + i)
+
+# The first of n bytes in which two numbers differ.
+fn firstOther(x: int, y: int, n: int) -> int:
+    decreases n
+    if n <= 1 or x // 256 == y // 256:
+        return n - 1
+    return firstOther(x // 256, y // 256, n - 1)
+
+lemma otherAt(x: int, y: int, n: int):
+    require 1 <= n and 0 <= x < y < bits.two(8 * n)
+    ensure 0 <= firstOther(x, y, n) < n
+    ensure all(binary.toBig(x, n)[k] == binary.toBig(y, n)[k] for k in range(firstOther(x, y, n)))
+    ensure binary.toBig(x, n)[firstOther(x, y, n)] < binary.toBig(y, n)[firstOther(x, y, n)]
+    decreases n
+    front = binary.toBig(x // 256, n - 1)
+    other = binary.toBig(y // 256, n - 1)
+    assert binary.toBig(x, n) == front + [x % 256] and binary.toBig(y, n) == other + [y % 256]
+    if n == 1:
+        assert bits.two(8 * n) == 256
+        assert firstOther(x, y, n) == 0
+        assert x % 256 == x and y % 256 == y
+        assert binary.toBig(x, 1) == [x] and binary.toBig(y, 1) == [y]
+    else:
+        bits.twoAdds(8, 8 * (n - 1))
+        assert bits.two(8 * n) == 256 * bits.two(8 * (n - 1))
+        if x // 256 != y // 256:
+            otherAt(x // 256, y // 256, n - 1)
 
 impl Generator:
     pub impl new() -> Generator:
         return Generator(0)
 
-    pub impl next(mut self) -> Option[bytes]:
+    pub impl next(mut self) -> Option[Id]:
         ms = time.now().toUnix(time.millisecond)
         if ms >= 0x1000000000000:
             return None
@@ -18,368 +140,108 @@ impl Generator:
             return None
         chance = random.generate(8)
         self.last = stamp
-        id = fromTime(stamp, chance)
         proof:
-            tailBytes(stamp, chance)
-            assert id == fromTime(stamp, id[8:])
-            assert len(id) == 16 and old(self).last < stamp
-            assert all(0 <= b < 256 for b in id)
-        return Some(id)
+            timeIsKept(stamp, chance)
+        return Some(fromTime(stamp, chance))
 
-# What fromTime writes, and that its last 8 bytes give it again.
-lemma tailBytes(stamp: int, chance: bytes):
-    require 0 <= stamp < 0x1000000000000000
-        and len(chance) == 8
-        and all(0 <= c < 256 for c in chance)
-    ensure len(fromTime(stamp, chance)) == 16
-    ensure fromTime(stamp, chance)[8:] == [0x80 + chance[0] % 64] + chance[1:]
-    ensure fromTime(stamp, fromTime(stamp, chance)[8:]) == fromTime(stamp, chance)
-    head = binary.toBig(stamp // 4096, 6) + [0x70 + stamp // 256 % 16, stamp % 256]
-    assert len(head) == 8
-    tail = [0x80 + chance[0] % 64] + chance[1:]
-    assert fromTime(stamp, chance) == head + tail
-    assert 0x80 + tail[0] % 64 == tail[0] and tail[1:] == chance[1:]
-    assert fromTime(stamp, tail) == head + tail
+impl fromHalves(data: bytes) -> Id:
+    return Id(binary.readBig64(data, 0), binary.readBig64(data, 8))
 
-pub impl fromChance(chance: bytes) -> bytes:
-    mut out: bytes = []
-    out.reserve(16)
-    out.append(chance[:6])
-    out.push(0x40 + chance[6] % 16)
-    out.push(chance[7])
-    out.push(0x80 + chance[8] % 64)
-    out.append(chance[9:])
-    return out
+pub impl parse(s: bytes) -> Option[Id]:
+    data = try decoded(s)
+    return Id.fromBytes(data)
 
-pub impl new() -> bytes:
+proof comesBack(id: Id):
+    textComesBack(id.toBytes())
+    dashedIsText(id.toBytes())
+    bytesComeBack(id)
+
+pub impl newV4() -> Id:
     chance = random.generate(16)
+    proof:
+        chanceIsMarked(chance)
     return fromChance(chance)
 
-pub impl fromTime(stamp: int, chance: bytes) -> bytes:
-    mut out = binary.toBig64(stamp // 4096, 6)
+pub impl newV7() -> Id:
+    now = time.now()
+    ms = now.toUnix(time.millisecond)
+    mut stamp = 0
+    if ms >= 0:
+        stamp = ms * 4096 + now.nanos % 1000000 * 4096 // 1000000
+    chance = random.generate(8)
     proof:
-        head = out
-    out.push(0x70 + stamp // 256 % 16)
-    out.push(stamp % 256)
-    out.push(0x80 + chance[0] % 64)
-    out.append(chance[1:])
+        timeIsKept(stamp, chance)
+    return fromTime(stamp, chance)
+
+pub impl newV5(space: Id, name: bytes) -> Id:
+    mut data = space.toBytes()
+    data.append(name)
+    hash = sha1.sha1(data)
     proof:
-        assert out
-            == head + [0x70 + stamp // 256 % 16, stamp % 256, 0x80 + chance[0] % 64] + chance[1:]
-    return out
+        binary.fits(hash, 0, 8)
+        binary.fits(hash, 8, 8)
+    return marked(binary.readBig64(hash, 0), binary.readBig64(hash, 8), 5)
 
-proof timeGoesUp(a: int, b: int, x: bytes, y: bytes):
-    s = fromTime(a, x)
-    t = fromTime(b, y)
-    p = a // 4096
-    q = b // 4096
-    sixBytes(p)
-    sixBytes(q)
-    assert len(s) == 16 and len(t) == 16
-    assert s[0] == p // 0x10000000000 and s[1] == p // 0x100000000 % 256
-    assert s[2] == p // 0x1000000 % 256 and s[3] == p // 0x10000 % 256
-    assert s[4] == p // 256 % 256 and s[5] == p % 256
-    assert s[6] == 0x70 + a // 256 % 16 and s[7] == a % 256
-    assert t[0] == q // 0x10000000000 and t[1] == q // 0x100000000 % 256
-    assert t[2] == q // 0x1000000 % 256 and t[3] == q // 0x10000 % 256
-    assert t[4] == q // 256 % 256 and t[5] == q % 256
-    assert t[6] == 0x70 + b // 256 % 16 and t[7] == b % 256
-    if s[0] == t[0]
-            and s[1] == t[1]
-            and s[2] == t[2]
-            and s[3] == t[3]
-            and s[4] == t[4]
-            and s[5] == t[5]:
-        assert p == q
-    firstDecides(s, t)
+proof nameIsMarked(space: Id, name: bytes):
+    hash = sha1.sha1(space.toBytes() + name)
+    binary.fits(hash, 0, 8)
+    binary.fits(hash, 8, 8)
+    marks(binary.readBig64(hash, 0), binary.readBig64(hash, 8), 5)
 
-lemma sixBytes(x: int):
-    require 0 <= x < 0x1000000000000
-    ensure binary.toBig(x, 6)
-        == [
-            x // 0x10000000000,
-            x // 0x100000000 % 256,
-            x // 0x1000000 % 256,
-            x // 0x10000 % 256,
-            x // 256 % 256,
-            x % 256
-        ]
-    a = x // 256
-    b = a // 256
-    c = b // 256
-    d = c // 256
-    e = d // 256
-    assert b == x // 0x10000 and c == x // 0x1000000
-    assert d == x // 0x100000000 and e == x // 0x10000000000
-    assert 0 <= e < 256
-    assert binary.toBig(e, 1) == [e % 256]
-    assert binary.toBig(d, 2) == [e % 256, d % 256]
-    assert binary.toBig(c, 3) == [e % 256, d % 256, c % 256]
-    assert binary.toBig(b, 4) == [e % 256, d % 256, c % 256, b % 256]
-    assert binary.toBig(a, 5) == [e % 256, d % 256, c % 256, b % 256, a % 256]
-    assert binary.toBig(x, 6) == [e % 256, d % 256, c % 256, b % 256, a % 256, x % 256]
-    assert e % 256 == x // 0x10000000000
-    assert d % 256 == x // 0x100000000 % 256 and c % 256 == x // 0x1000000 % 256
-    assert b % 256 == x // 0x10000 % 256 and a % 256 == x // 256 % 256
+lemma marks(high: int, low: int, version: int):
+    require 0 <= high < half and 0 <= low < half and 0 <= version < 16
+    ensure isMarked(marked(high, low, version), version)
+    ensure marked(high, low, version).high // 65536 == high // 65536
+    ensure marked(high, low, version).high % 4096 == high % 4096
+    front = high // 65536
+    rest = high % 4096
+    whole = front * 65536 + version * 4096 + rest
+    assert whole == marked(high, low, version).high
+    assert whole // 4096 == front * 16 + version
+    assert whole // 65536 == front and whole % 4096 == rest
 
-# The first of eight bytes that differ says which list comes first.
-lemma firstDecides(s: bytes, t: bytes):
-    require len(s) == 16 and len(t) == 16 and s[0] <= t[0] and (s[0] < t[0] or s[1] <= t[1])
-    require s[0] < t[0] or s[1] < t[1] or s[2] <= t[2]
-    require s[0] < t[0] or s[1] < t[1] or s[2] < t[2] or s[3] <= t[3]
-    require s[0] < t[0] or s[1] < t[1] or s[2] < t[2] or s[3] < t[3] or s[4] <= t[4]
-    require s[0] < t[0] or s[1] < t[1] or s[2] < t[2] or s[3] < t[3] or s[4] < t[4] or s[5] <= t[5]
-    require s[0] < t[0]
-        or s[1] < t[1]
-        or s[2] < t[2]
-        or s[3] < t[3]
-        or s[4] < t[4]
-        or s[5] < t[5]
-        or s[6] <= t[6]
-    require s[0] < t[0]
-        or s[1] < t[1]
-        or s[2] < t[2]
-        or s[3] < t[3]
-        or s[4] < t[4]
-        or s[5] < t[5]
-        or s[6] < t[6]
-        or s[7] < t[7]
-    ensure s.isBefore(t)
-    if s[0] < t[0]:
-        List.beforeAt(s, t, 0)
-    elif s[1] < t[1]:
-        List.beforeAt(s, t, 1)
-    elif s[2] < t[2]:
-        List.beforeAt(s, t, 2)
-    elif s[3] < t[3]:
-        List.beforeAt(s, t, 3)
-    elif s[4] < t[4]:
-        List.beforeAt(s, t, 4)
-    elif s[5] < t[5]:
-        List.beforeAt(s, t, 5)
-    elif s[6] < t[6]:
-        List.beforeAt(s, t, 6)
-    else:
-        List.beforeAt(s, t, 7)
+impl marked(high: u64, low: u64, version: int) -> Id:
+    return Id(
+        high // 65536 * 65536 + version * 4096 + high % 4096,
+        0x8000000000000000 + low % 0x4000000000000000
+    )
 
-pub impl version(id: bytes) -> int:
-    return id[6] // 16
+proof timeGoesUp(a: Id, b: Id, s: int, t: int):
+    p = a.high // 65536
+    q = b.high // 65536
+    assert a.high // 4096 == p * 16 + 7 and b.high // 4096 == q * 16 + 7
+    assert a.high == p * 65536 + 0x7000 + a.high % 4096
+    assert b.high == q * 65536 + 0x7000 + b.high % 4096
+    assert p <= q
+    if p < q:
+        assert q >= p + 1
 
-pub impl format(id: bytes) -> string:
-    code = hex.encode(id)
-    mut out: bytes = code.toBytes()
+pub impl fromChance(chance: bytes) -> Id:
+    return marked(binary.readBig64(chance, 0), binary.readBig64(chance, 8), 4)
+
+proof chanceIsMarked(chance: bytes):
+    binary.fits(chance, 0, 8)
+    binary.fits(chance, 8, 8)
+    marks(binary.readBig64(chance, 0), binary.readBig64(chance, 8), 4)
+
+pub impl fromTime(stamp: int, chance: bytes) -> Id:
     proof:
-        hex.encodesPlainly(id)
-        s = out
-    out.append("----")
-    dashBefore(mut out, 20, 12, 4)
-    proof:
-        a = "-" + s[20:]
-        assert out[:20] == s[:20] and out[23:] == a
-    proof:
-        beforeb = out
-        assert beforeb[16:20] == s[16:20]
-    dashBefore(mut out, 16, 4, 3)
-    proof:
-        b = "-" + s[16:20] + a
-        assert beforeb[23:] == a
-        midb = "-" + beforeb[16:20] + beforeb[23:]
-        assert midb == b
-        assert out == beforeb[:18] + midb
-        assert len(beforeb[:18]) == 18
-        assert out[18:] == midb
-        assert out[:16] == s[:16]
-    proof:
-        beforec = out
-        assert beforec[12:16] == s[12:16]
-        assert beforec[:12] == s[:12]
-        assert beforec[8:12] == s[8:12]
-    dashBefore(mut out, 12, 4, 2)
-    proof:
-        c = "-" + s[12:16] + b
-        assert beforec[18:] == b
-        midc = "-" + beforec[12:16] + beforec[18:]
-        assert midc == c
-        assert out == beforec[:13] + midc
-        assert out[:12] == beforec[:12]
-        assert out[8:12] == beforec[8:12]
-        assert len(beforec[:13]) == 13
-        assert out[13:] == midc
-        assert out[:12] == s[:12]
-    proof:
-        last = out
-        assert last[8:12] == s[8:12]
-    dashBefore(mut out, 8, 4, 1)
-    proof:
-        assert last[:12] == s[:12]
-        startKeeps(last[:8], last[8:12], 0, 8)
-        assert last[:12] == last[:8] + last[8:12]
-        assert s[:12] == s[:8] + s[8:12]
-        startKeeps(s[:8], s[8:12], 0, 8)
-        assert last[:8] == s[:8]
-        assert last[13:] == c
-        assert out == last[:8] + "-" + last[8:12] + last[13:]
-        front = s[:8] + "-" + s[8:12]
-        assert out == front + c
-        joined(front, "-", s[12:16], b)
-        joined(front + "-" + s[12:16], "-", s[16:20], a)
-        joined(front + "-" + s[12:16] + "-" + s[16:20], "-", s[20:], "")
-        assert out == dashed(id)
-        dashedIsText(id)
-    return string.fromValid(out)
+        binary.fits(chance, 0, 8)
+    before: u64 = stamp // 4096
+    return marked(before * 65536 + stamp % 4096, binary.readBig64(chance, 0), 7)
 
-lemma dashedIsText(id: bytes):
-    require len(id) == 16 and all(0 <= b < 256 for b in id)
-    ensure string.isText(dashed(id))
-    s: bytes = hex.encode(id)
-    hex.encodesPlainly(id)
-    assert all(0 <= c < 0x80 for c in s)
-    assert string.isText("-")
-    a = s[:8] + "-"
-    b = a + s[8:12] + "-"
-    c = b + s[12:16] + "-"
-    d = c + s[16:20] + "-"
-    string.asciiIsText(s[:8])
-    string.asciiIsText(s[8:12])
-    string.asciiIsText(s[12:16])
-    string.asciiIsText(s[16:20])
-    string.asciiIsText(s[20:])
-    string.joinedIsText(s[:8], "-")
-    string.joinedIsText(a, s[8:12])
-    string.joinedIsText(a + s[8:12], "-")
-    string.joinedIsText(b, s[12:16])
-    string.joinedIsText(b + s[12:16], "-")
-    string.joinedIsText(c, s[16:20])
-    string.joinedIsText(c + s[16:20], "-")
-    string.joinedIsText(d, s[20:])
-    assert dashed(id) == d + s[20:]
+proof timeIsKept(stamp: int, chance: bytes):
+    binary.fits(chance, 0, 8)
+    ms = stamp // 4096
+    part = stamp % 4096
+    high = ms * 65536 + part
+    restIsKept(ms * 16, part)
+    assert high // 65536 == ms
+    marks(high, binary.readBig64(chance, 0), 7)
 
-# Moves the n bytes from at on to the right by some places, and puts "-" ahead of
-# where they begin then.
-fn dashBefore(mut out: bytes, at: int, n: int, by: int):
-    require 0 <= at and 0 <= n and 0 < by and at <= 64 and n <= 64 and by <= 64
-    require at + n + by <= len(out)
-    ensure out == old(out)[:at + by - 1] + "-" + old(out)[at:at + n] + old(out)[at + n + by:]
-    for k in range(n):
-        invariant len(out) == len(old(out))
-        invariant all(
-            out[i] == (old(out)[i - by] if at + by + n - k <= i < at + by + n else old(out)[i])
-            for i in range(len(out))
-        )
-        j = at + n - 1 - k
-        out[j + by] = out[j]
-    out[at + by - 1] = '-'
-    proof:
-        want = old(out)[:at + by - 1] + "-" + old(out)[at:at + n] + old(out)[at + n + by:]
-        assert len(want) == len(out)
-        assert all(out[i] == want[i] for i in range(len(out)))
-
-lemma startKeeps(x: bytes, y: bytes, i: int, j: int):
-    require 0 <= i <= j <= len(x)
-    ensure (x + y)[i:j] == x[i:j]
-    pass
-
-lemma joined(x: bytes, y: bytes, z: bytes, w: bytes):
-    ensure x + (y + z + w) == x + y + z + w
-    pass
-
-pub impl parse(s: bytes) -> Option[bytes]:
-    if len(s) == 32:
-        return hex.decode(s)
-    if len(s) == 45 and s[:9] == "urn:uuid:":
-        return grouped(s[9:])
-    if len(s) == 38 and s[0] == '{' and s[37] == '}':
-        return grouped(s[1:37])
-    return grouped(s)
-
-proof comesBack(id: bytes):
-    dashedIsText(id)
-    s: bytes = hex.encode(id)
-    hex.encodesPlainly(id)
-    hex.comesBack(id)
-    a = s[:8]
-    b = s[8:12]
-    c = s[12:16]
-    d = s[16:20]
-    e = s[20:]
-    assert len(a) == 8 and len(b) == 4 and len(c) == 4 and len(d) == 4 and len(e) == 12
-    p = a + "-"
-    q = p + b
-    r = q + "-"
-    u = r + c
-    v = u + "-"
-    w = v + d
-    x = w + "-"
-    f = x + e
-    assert format(id).bytes == f
-    assert len(p) == 9 and len(q) == 13 and len(r) == 14 and len(u) == 18
-    assert len(v) == 19 and len(w) == 23 and len(x) == 24 and len(f) == 36
-    endIs(p, b)
-    endIs(r, c)
-    endIs(v, d)
-    endIs(x, e)
-    assert q[9:13] == b and u[14:18] == c and w[19:23] == d and f[24:] == e
-    startKeeps(a, "-", 0, 8)
-    startKeeps(p, b, 0, 8)
-    startKeeps(q, "-", 0, 8)
-    startKeeps(r, c, 0, 8)
-    startKeeps(u, "-", 0, 8)
-    startKeeps(v, d, 0, 8)
-    startKeeps(w, "-", 0, 8)
-    startKeeps(x, e, 0, 8)
-    assert f[:8] == a
-    startKeeps(q, "-", 9, 13)
-    startKeeps(r, c, 9, 13)
-    startKeeps(u, "-", 9, 13)
-    startKeeps(v, d, 9, 13)
-    startKeeps(w, "-", 9, 13)
-    startKeeps(x, e, 9, 13)
-    assert f[9:13] == b
-    startKeeps(u, "-", 14, 18)
-    startKeeps(v, d, 14, 18)
-    startKeeps(w, "-", 14, 18)
-    startKeeps(x, e, 14, 18)
-    assert f[14:18] == c
-    startKeeps(w, "-", 19, 23)
-    startKeeps(x, e, 19, 23)
-    assert f[19:23] == d
-    assert f[8] == '-' and f[13] == '-' and f[18] == '-' and f[23] == '-'
-    assert a + b == s[:12]
-    assert a + b + c == s[:16]
-    assert a + b + c + d == s[:20]
-    assert s[:20] + e == s
-    assert a + b + c + d + e == s
-    assert f[:8] + f[9:13] + f[14:18] + f[19:23] + f[24:] == s
-    assert len(s) == 32 and hex.decode(s) == Some(id)
-    parseDashed(f)
-    assert parse(f) == Some(id)
-
-lemma endIs(x: bytes, y: bytes):
-    ensure (x + y)[len(x):] == y
-    pass
-
-lemma parseDashed(f: bytes):
-    require len(f) == 36 and f[8] == '-' and f[13] == '-' and f[18] == '-' and f[23] == '-'
-    ensure parse(f) == hex.decode(f[:8] + f[9:13] + f[14:18] + f[19:23] + f[24:])
-    pass
-
-# The bytes of digits that stand in groups with "-" between them.
-fn grouped(t: bytes) -> Option[bytes]:
-    ensure len(t) == 36 and t[8] == '-' and t[13] == '-' and t[18] == '-' and t[23] == '-'
-        or result is None
-    ensure len(t) == 36 and t[8] == '-' and t[13] == '-' and t[18] == '-' and t[23] == '-'
-        implies result == hex.decode(t[:8] + t[9:13] + t[14:18] + t[19:23] + t[24:])
-    if len(t) != 36:
-        return None
-    if t[8] != '-' or t[13] != '-' or t[18] != '-' or t[23] != '-':
-        return None
-    mut d: bytes = []
-    d.reserve(32)
-    d.append(t[:8])
-    d.append(t[9:13])
-    d.append(t[14:18])
-    d.append(t[19:23])
-    d.append(t[24:])
-    proof:
-        assert d == t[:8] + t[9:13] + t[14:18] + t[19:23] + t[24:]
-    return hex.decode(d)
+lemma restIsKept(whole: int, part: int):
+    require 0 <= part < 4096
+    ensure (4096 * whole + part) % 4096 == part
+    sum = 4096 * whole + part
+    assert sum // 4096 == whole
+    assert sum == sum // 4096 * 4096 + sum % 4096
