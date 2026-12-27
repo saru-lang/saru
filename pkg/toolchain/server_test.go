@@ -121,7 +121,7 @@ func ok(body string, more string) string {
 func TestServer(t *testing.T) {
 	target := tested(t)
 	exe := filepath.Join(t.TempDir(), "site")
-	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": site, "spec.sa": siteSpec}, Std: true}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": site, "spec.sa": siteSpec}, Std: true, Shown: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}
@@ -353,7 +353,7 @@ func TestServer(t *testing.T) {
 // The example counts every vote of many clients once.
 func TestPoll(t *testing.T) {
 	t.Parallel()
-	prog, d := frontend.Load(&frontend.Package{Files: load(t, "../../examples/poll")}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: load(t, "../../examples/poll"), Shown: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}

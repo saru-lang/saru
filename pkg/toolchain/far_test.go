@@ -38,7 +38,7 @@ func TestLongFunctionIsReached(t *testing.T) {
 		"a.sa":    code.String(),
 		"spec.sa": "fn f(n: int) -> int:\n    ensure true\n",
 	}
-	prog, d := frontend.Load(&frontend.Package{Files: files, Std: true}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: files, Std: true, Shown: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}

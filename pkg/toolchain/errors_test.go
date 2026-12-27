@@ -541,7 +541,7 @@ fn both(xs: List[int], i: int) -> Digit:
 		for _, d := range check(t, files).Diagnostics {
 			t.Errorf("%s\n goal %s", d, d.Goal)
 		}
-		prog, d := frontend.Load(&frontend.Package{Files: files}, std.Module)
+		prog, d := frontend.Load(&frontend.Package{Files: files, Shown: true}, std.Module)
 		if d != nil {
 			t.Fatal(d)
 		}

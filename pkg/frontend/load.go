@@ -85,7 +85,7 @@ func Load(root *Package, lib Library) (*core.Program, *core.Diagnostic) {
 func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Program, trying string, diag *core.Diagnostic) {
 	defer core.Catch(&diag)
 	c := &checker{
-		stdShown: root.Shown, prog: &core.Program{}, spokenOf: map[string]core.Pos{}, declares: map[*core.Spec]*specDecl{}, sought: map[string]bool{}, unmade: map[string]func(){}, leads: map[string][]string{}, anyOf: map[string]string{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
+		prog: &core.Program{}, spokenOf: map[string]core.Pos{}, declares: map[*core.Spec]*specDecl{}, sought: map[string]bool{}, unmade: map[string]func(){}, leads: map[string][]string{}, anyOf: map[string]string{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
 		made: map[string]made{}, opaque: map[string]*interfaceDecl{}, interfaces: map[string]*interfaceDecl{},
 		defs: map[string]*defDecl{}, specs: map[string]*specDecl{}, fns: map[string]*fnDecl{},
 		calls: map[string][]string{}, promised: map[string][]string{}, gathers: map[string]string{}, listing: map[parameter]bool{}, texts: map[string]*constant{}, brief: map[string]bool{}, mixes: map[string]*mixed{}, lambdas: map[string]*typeEntry{}, over: map[string]string{}, modelling: map[string]bool{}, again: map[string]bool{}, elements: map[string]string{},
@@ -132,6 +132,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 			}
 			// Modules of several packages may have one short name.
 			m := &module{pkg: pkg, path: path, prefix: short}
+			m.shown = root.Shown && m.std()
 			if path == bitsPath {
 				m.prefix = "bits"
 			} else if path == "std/syscall" {
@@ -271,7 +272,7 @@ func (m *module) read(files map[string]string) {
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		p := &parser{toks: lex(n, files[n]), src: m, spec: isSpec(n)}
+		p := &parser{toks: lex(n, files[n]), src: m, spec: isSpec(n), shown: m.shown}
 		p.file()
 		spare.Put(p.toks)
 	}

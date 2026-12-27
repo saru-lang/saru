@@ -147,7 +147,7 @@ func numbered(t *testing.T, code string) []string {
 	t.Helper()
 	target := tested(t)
 	files := map[string]string{"a.sa": code, "spec.sa": "fn results() -> out: List[int]:\n    ensure len(out) >= 0\n"}
-	prog, d := frontend.Load(&frontend.Package{Files: files, Std: true}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: files, Std: true, Shown: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}

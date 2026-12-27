@@ -27,6 +27,7 @@ func tool(t *testing.T, dir string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	root.Shown = true
 	prog, d := frontend.Load(root, std.Module)
 	if d != nil {
 		t.Fatal(d)

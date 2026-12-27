@@ -194,7 +194,7 @@ func eachLine(t *testing.T, code string, in []string, some func(int) bool, same 
 			break
 		}
 	}
-	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"spec.sa": spec, "a.sa": code}}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"spec.sa": spec, "a.sa": code}, Shown: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}

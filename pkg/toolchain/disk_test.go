@@ -48,7 +48,7 @@ func TestDiskIsThatOfTheSystem(t *testing.T) {
 			f.Close()
 		}
 	}
-	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"spec.sa": spec, "a.sa": code}}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"spec.sa": spec, "a.sa": code}, Shown: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}
@@ -95,7 +95,7 @@ law gone(n: int):
     require disk.canLeave(%[1]s, %[2]q, None) or disk.canLeave(%[1]s, %[2]q, Some("y"))
     ensure n == n
 `, after, c.path)
-		prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"spec.sa": spec, "a.sa": "proof kept(n: int):\n    pass\n\nproof gone(n: int):\n    pass\n"}}, std.Module)
+		prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"spec.sa": spec, "a.sa": "proof kept(n: int):\n    pass\n\nproof gone(n: int):\n    pass\n"}, Shown: true}, std.Module)
 		if d != nil {
 			t.Fatal(d)
 		}

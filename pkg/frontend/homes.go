@@ -69,7 +69,7 @@ func (c *checker) atHomeOf(word, name string) (*module, *offer) {
 // sparing says that only what the program uses of a module is looked at. A home is there
 // for one name, or for none if the name was a method of another type, and the library was
 // checked and proved as a whole before.
-func (c *checker) sparing(m *module) bool { return c.stdShown && m.std() && HomeAt(m.path) != "" }
+func (c *checker) sparing(m *module) bool { return m.shown && HomeAt(m.path) != "" }
 
 // mayAsk notes a word behind a dot that may be what a home offers.
 func (p *parser) mayAsk(t token) {

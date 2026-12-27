@@ -54,7 +54,6 @@ type waiting struct {
 
 type checker struct {
 	prog       *core.Program
-	stdShown   bool // whether the standard library was proved before
 	mods       map[string]*module
 	types      map[string]*typeEntry
 	variants   map[string]variantRef
@@ -268,11 +267,12 @@ func (c *checker) fn(t *fnDecl, args []*core.Type) *core.Fn {
 }
 
 // settled says that the steps of f need no look, as it is a proof of the standard
-// library that was checked before. They are most of what the library says. One with
+// library that was checked before. They are most of what the library says, so the
+// parser has left them out already. One with
 // type arguments may use proofs that come with these types, so its steps can close
 // a circle.
 func (c *checker) settled(t *fnDecl, args []*core.Type, f *core.Fn) bool {
-	return c.stdShown && f.Proof && !f.Asked && len(args) == 0 && t.mod.std()
+	return t.mod.shown && f.Proof && !f.Asked && len(args) == 0
 }
 
 // derived runs check for the body of t. If the body is what a promise says, and

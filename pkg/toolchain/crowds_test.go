@@ -7,9 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/pkg/interp"
 	"github.com/saru-lang/saru/pkg/native"
@@ -141,17 +143,37 @@ impl crowds(xs: List[int]) -> List[int]:
     return out
 `
 
-// compiled makes the program of a function for a system, without a proof.
-func compiled(t *testing.T, code, spec, fn, target string) (exe []byte) {
-	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": code, "spec.sa": spec}}, std.Module)
+// loaded reads a program and takes the proofs of the library at their word, as saru
+// does. From one that is loaded, programs for several systems can be made.
+func loaded(t *testing.T, code, spec string) *core.Program {
+	t.Helper()
+	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": code, "spec.sa": spec}, Shown: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}
+	return prog
+}
+
+// compiled makes the program of a function for a system, without a proof.
+func compiled(t *testing.T, prog *core.Program, fn, target string) (exe []byte) {
+	t.Helper()
 	exe, err := executable(prog, prog.Fn(fn), native.Options{CheckMemory: true, Target: target})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return exe
+}
+
+// Making a program leaves nothing behind that changes the next one. Tests that make
+// it for several systems count on this.
+func TestProgramsFromOneLoad(t *testing.T) {
+	t.Parallel()
+	prog := loaded(t, crowds, crowdsSpec)
+	for _, each := range append(slices.Clone(Targets), Targets...) {
+		if string(compiled(t, prog, "crowds", each)) != string(compiled(t, loaded(t, crowds, crowdsSpec), "crowds", each)) {
+			t.Errorf("the program for %s depends on those that were made before", each)
+		}
+	}
 }
 
 // output runs a program that has to end soon.
@@ -177,16 +199,14 @@ fn crowds(xs: List[int]) -> out: List[int]:
 // Races show seldom, so the same program runs many times.
 func TestCrowds(t *testing.T) {
 	target := tested(t)
+	made := loaded(t, crowds, crowdsSpec)
+	code := compiled(t, made, "crowds", target)
 	for _, each := range targets(t) {
 		if each != target {
-			compiled(t, crowds, crowdsSpec, "crowds", each)
+			compiled(t, made, "crowds", each)
 		}
 	}
-	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": crowds, "spec.sa": crowdsSpec}}, std.Module)
-	if d != nil {
-		t.Fatal(d)
-	}
-	code := compiled(t, crowds, crowdsSpec, "crowds", target)
+	prog := loaded(t, crowds, crowdsSpec) // to be interpreted, with what only proofs have
 	defer func(n int) { interp.Budget = n }(interp.Budget)
 	interp.Budget *= 100
 	compare(t, rand.New(rand.NewSource(7)), prog, prog.Fn("crowds"), code)
@@ -232,7 +252,7 @@ func TestDepths(t *testing.T) {
 	t.Parallel()
 	target := tested(t)
 	exe := filepath.Join(t.TempDir(), "depths")
-	code := compiled(t, depths, "fn depths(kind: int, n: int) -> int:\n    ensure true\n", "depths", target)
+	code := compiled(t, loaded(t, depths, "fn depths(kind: int, n: int) -> int:\n    ensure true\n"), "depths", target)
 	if err := writeProgram(exe, code); err != nil {
 		t.Fatal(err)
 	}

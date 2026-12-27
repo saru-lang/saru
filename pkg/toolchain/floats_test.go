@@ -272,7 +272,7 @@ impl odds(xs: List[int]) -> List[int]:
 // only passed on keeps its own.
 func TestBitsOfFloats(t *testing.T) {
 	target := tested(t)
-	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": odds, "spec.sa": "fn odds(xs: List[int]) -> out: List[int]:\n    ensure len(out) >= 0\n"}}, std.Module)
+	prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": odds, "spec.sa": "fn odds(xs: List[int]) -> out: List[int]:\n    ensure len(out) >= 0\n"}, Shown: true}, std.Module)
 	if d != nil {
 		t.Fatal(d)
 	}
@@ -328,7 +328,7 @@ func TestOldProcessor(t *testing.T) {
 		t.Skip("programs for ARM64 run on all of them")
 	}
 	exe := filepath.Join(t.TempDir(), "same")
-	code := compiled(t, "impl same(n: int) -> int:\n    return n\n", "fn same(n: int) -> int:\n    return n\n", "same", LinuxX86)
+	code := compiled(t, loaded(t, "impl same(n: int) -> int:\n    return n\n", "fn same(n: int) -> int:\n    return n\n"), "same", LinuxX86)
 	if err := writeProgram(exe, code); err != nil {
 		t.Fatal(err)
 	}
