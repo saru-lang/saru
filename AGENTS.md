@@ -2,6 +2,22 @@
 
 This repository holds the language Saru: its compiler and prover in Go, and its standard library in Saru under `std/`. Read [skills/saru/SKILL.md](skills/saru/SKILL.md) before you write Saru, because it looks like Python and means something else.
 
+## What makes the library right
+
+The spec does. Saru exists so that code needs no tests: whoever reads `spec.sa` knows what the code does, because an implementation that does anything else is not proved. The standard library has to show that this holds, so its behavior is held by promises alone, and nobody adds a test in Go or Saru for it. The Go tests are for the compiler, the prover and the runtime, which no spec covers. Where one of them still checks what the library does, it goes when a promise says the same.
+
+A proof shows only what the spec says. So a mistake in code that is proved is a mistake in its spec, and is repaired there first: the spec changes until the wrong code is refused, and then the code changes until it is proved. The pull request names the promise that refuses the mistake from now on.
+
+A spec is written before the code, from what is wanted and not from what the code happens to do:
+
+- It says when there is a result and when there is none. `result is None or …` alone lets a function give `None` always.
+- Where a standard such as an RFC has the rules, each rule is a promise, or a comment names it as left out.
+- What a comment says about behavior stands in a promise too.
+- A definition that promises rest on gets laws of its own, since nothing else checks it. That ignoring case works the same in both directions is such a law.
+- The model of the world outside, such as `effects` and `std::fs::disk`, says what other programs may do between two steps. A promise that needs them to keep still is none.
+
+How much time and memory something takes cannot be promised yet. A mistake of that kind is repaired in the code, and [#269](https://github.com/saru-lang/saru/issues/269) lists it.
+
 ## Which checks to run
 
 CI is the gate, and a pull request is merged when all of it has passed. On your machine, run what your change can break: `go vet ./...`, the tests of the packages that you changed, those tests of `pkg/toolchain` that have to do with it, by `-run`, and `go run ./cmd/provestd` with the names of the modules. All of `go test ./pkg/toolchain` takes minutes and most of the processors, and CI repeats what matters. A pull request runs the tests of the language, those of the library that name a changed module, and proves the examples that it changes, `main` runs all tests on every system, and the night has `TestMutants`, which changes programs and expects a refusal, and thousands of random programs. [groups_test.go](pkg/toolchain/groups_test.go) says which test is of which group, and a new one belongs to the language until it is put elsewhere. Making the programs of the tests for systems other than the one at hand happens only in CI. After a change to how code is made for a processor, `CI=1` in front of a test makes its programs for all systems.
