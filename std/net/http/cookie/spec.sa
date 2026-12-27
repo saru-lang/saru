@@ -94,8 +94,8 @@ fn folder(path: bytes) -> bytes:
 # "Sunday, 06-Nov-94 08:49:37 GMT". What counts is the first word with colons,
 # the first two numbers and the first word that begins as a month does.
 
-fn isGap(c: int) -> bool:
-    return c == '\t' or ' ' <= c <= '/' or ';' <= c <= '@' or '[' <= c <= '`' or '{' <= c <= '~'
+fn isGap(byte: int) -> bool:
+    return byte == '\t' or ' ' <= byte <= '/' or ';' <= byte <= '@' or '[' <= byte <= '`' or '{' <= byte <= '~'
 
 fn isMonth(word: bytes, month: int) -> bool:
     require 1 <= month <= 12
@@ -169,36 +169,31 @@ fn cookieWith(first: Pair, domain: string, path: string, isHostOnly: bool, attri
     require url.isClean(first.name)
     return Cookie(string.fromValid(first.name), first.value, domain, path, isHostOnly, hasAttribute(attributes, "secure"), hasAttribute(attributes, "httponly"), sameSiteIn(attributes), end(attributes, at))
 
-fn isSame(a: Cookie, b: Cookie) -> bool:
-    return a.name == b.name and a.domain == b.domain and a.path == b.path and a.isHostOnly == b.isHostOnly
+fn isSame(one: Cookie, other: Cookie) -> bool:
+    return one.name == other.name and one.domain == other.domain and one.path == other.path and one.isHostOnly == other.isHostOnly
 
-# One takes the place of another with the same name, domain and path, and one
-# that has ended only takes that away.
-fn put(cs: List[Cookie], c: Cookie, at: time.Time) -> List[Cookie]:
-    if c.expires is Some and c.expires.value <= at:
-        return [x for x in cs if not isSame(x, c)]
-    return [c if isSame(x, c) else x for x in cs] if any(isSame(x, c) for x in cs) else cs + [c]
+fn put(cookies: List[Cookie], cookie: Cookie, at: time.Time) -> List[Cookie]:
+    if cookie.expires is Some and cookie.expires.value <= at:
+        return [x for x in cookies if not isSame(x, cookie)]
+    return [cookie if isSame(x, cookie) else x for x in cookies] if any(isSame(x, cookie) for x in cookies) else cookies + [cookie]
 
-# What a jar has after the lines of an answer from u, of which each is a value of Set-Cookie.
-pub fn added(cs: List[Cookie], shared: Suffixes, u: url.Url, lines: List[bytes], at: time.Time) -> List[Cookie]:
+pub fn added(cookies: List[Cookie], shared: Suffixes, address: url.Url, lines: List[bytes], at: time.Time) -> List[Cookie]:
     decreases len(lines)
     if len(lines) == 0:
-        return cs
-    before = added(cs, shared, u, lines[:len(lines) - 1], at)
-    c = permitted(decode(lines[len(lines) - 1], u, at), u.host, shared)
-    return put(before, c.value, at) if c is Some else before
+        return cookies
+    before = added(cookies, shared, address, lines[:len(lines) - 1], at)
+    cookie = permitted(decode(lines[len(lines) - 1], address, at), address.host, shared)
+    return put(before, cookie.value, at) if cookie is Some else before
 
-# What decides the order in a header: longer paths come first, and then cookies
-# that came earlier.
-fn rank(c: Cookie) -> int:
-    return -len(c.path.bytes)
+fn rank(cookie: Cookie) -> int:
+    return -len(cookie.path.bytes)
 
-fn joined(cs: List[Cookie], n: int) -> bytes:
+fn joined(cookies: List[Cookie], n: int) -> bytes:
     decreases n
-    require n <= len(cs)
+    require n <= len(cookies)
     if n <= 0:
         return ""
-    return joined(cs, n - 1) + ("; " if n > 1 else "") + cs[n - 1].name.bytes + "=" + cs[n - 1].value
+    return joined(cookies, n - 1) + ("; " if n > 1 else "") + cookies[n - 1].name.bytes + "=" + cookies[n - 1].value
 
 # Names under which anyone can have a domain, such as "co.uk", so that a cookie for all
 # hosts below one would go to strangers. A rule is such a name, "*.ck" for all names
@@ -220,29 +215,25 @@ type Suffixes(rules: List[bytes]):
 fn isRule(line: bytes) -> bool:
     return line != "" and not line.startsWith("//")
 
-fn isShared(s: Suffixes, domain: bytes) -> bool:
+fn isShared(suffixes: Suffixes, domain: bytes) -> bool:
     at = domain.find(".")
     if at is None:
         return true
-    return (domain in s.rules or "*" + domain[at.value:] in s.rules) and not ("!" + domain in s.rules)
+    return (domain in suffixes.rules or "*" + domain[at.value:] in suffixes.rules) and not ("!" + domain in suffixes.rules)
 
-# A cookie for such a name is for the host alone if that has the name, and otherwise
-# nobody may set it.
-fn permitted(c: Option[Cookie], host: string, shared: Suffixes) -> Option[Cookie]:
-    one = try c
+fn permitted(cookie: Option[Cookie], host: string, shared: Suffixes) -> Option[Cookie]:
+    one = try cookie
     if one.isHostOnly or not isShared(shared, one.domain):
         return Some(one)
     return Some(one.with(isHostOnly = true)) if one.domain == host else None
 
 type Jar(cookies: List[Cookie], suffixes: Suffixes):
-    # Takes the values of the headers Set-Cookie in an answer from u.
-    fn add(mut self, u: url.Url, lines: List[bytes], at: time.Time):
-        ensure self == old(self).with(cookies = added(old(self).cookies, old(self).suffixes, u, lines, at))
+    fn add(mut self, address: url.Url, lines: List[bytes], at: time.Time):
+        ensure self == old(self).with(cookies = added(old(self).cookies, old(self).suffixes, address, lines, at))
 
-    # The value of the header Cookie in a call to u, or "" if there is none.
-    fn header(self, u: url.Url, at: time.Time) -> bytes:
-        cs = [c for c in self.cookies if c.isFor(u, at)].sortBy(rank)
-        return joined(cs, len(cs))
+    fn header(self, address: url.Url, at: time.Time) -> bytes:
+        chosenCookies = [c for c in self.cookies if c.isFor(address, at)].sortBy(rank)
+        return joined(chosenCookies, len(chosenCookies))
 
 # The value of the first cookie with a name in a header Cookie, as a server gets
 # it.
@@ -250,13 +241,13 @@ fn get(header: bytes, name: bytes) -> Option[bytes]:
     found = [pair(part).value for part in header.split(";") if pair(part).name == name]
     return Some(found[0]) if len(found) > 0 else None
 
-pub law writtenComesBack(c: Cookie, address: url.Url, at: time.Time):
-    require string.isText(c.path.bytes) and string.isText(address.host.bytes)
-    require c.isValid() and c.isHostOnly and c.domain == address.host
-    require address.scheme == "https" or not c.isSecure
-    require at.isValid() and (c.expires is None or c.expires.value.isValid() and at < c.expires.value)
-    require c.expires is None or c.expires.value - at <= longest and (c.expires.value - at) % time.second == time.zero
-    ensure decode(c.encode(at), address, at) == Some(c)
+pub law writtenComesBack(cookie: Cookie, address: url.Url, at: time.Time):
+    require string.isText(cookie.path.bytes) and string.isText(address.host.bytes)
+    require cookie.isValid() and cookie.isHostOnly and cookie.domain == address.host
+    require address.scheme == "https" or not cookie.isSecure
+    require at.isValid() and (cookie.expires is None or cookie.expires.value.isValid() and at < cookie.expires.value)
+    require cookie.expires is None or cookie.expires.value - at <= longest and (cookie.expires.value - at) % time.second == time.zero
+    ensure decode(cookie.encode(at), address, at) == Some(cookie)
 
 fn newJar() -> Jar:
     ensure result == Jar([], Suffixes([]))
@@ -264,7 +255,6 @@ fn newJar() -> Jar:
 fn newJarWith(shared: Suffixes) -> Jar:
     ensure result == Jar([], shared)
 
-# A jar never gives a cookie to a host that it is not for.
-pub law staysHome(c: Cookie, u: url.Url, v: url.Url, line: bytes, at: time.Time):
-    require decode(line, u, at) == Some(c) and c.isHostOnly and c.isFor(v, at)
-    ensure v.host == u.host
+pub law staysHome(cookie: Cookie, setBy: url.Url, askedFor: url.Url, line: bytes, at: time.Time):
+    require decode(line, setBy, at) == Some(cookie) and cookie.isHostOnly and cookie.isFor(askedFor, at)
+    ensure askedFor.host == setBy.host

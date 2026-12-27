@@ -46,35 +46,33 @@ type Socket(protocol: string):
 
     # Ok says that a message is on its way, and not that somebody has it. It waits while many
     # are ahead of it, and fails with Closed when the connection has ended.
-    fn send(self, m: Message) -> Result[Void, errors.Problem]:
+    fn send(self, message: Message) -> Result[Void, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
 
     # The protocol that both sides chose of those that they offered, or "".
     fn protocol(self) -> string:
         return self.protocol
 
-    # Something that others can send with, such as a coroutine that tells everybody what one
-    # of them has said.
-    fn speaker(self) -> Speaker:
-        ensure result == Speaker()
+    fn sender(self) -> MessageSender:
+        ensure result == MessageSender()
 
     # Ends the connection with a code from 1000 on, or from 3000 on for one of the program's
     # own, and a reason of up to 123 bytes. Nothing can be sent after it.
-    fn close(self, code: int, why: string):
-        require isCloseCode(code) and len(why.bytes) <= 123
+    fn close(self, code: int, reason: string):
+        require isCloseCode(code) and len(reason.bytes) <= 123
 
-type Speaker():
-    fn send(self, m: Message) -> Result[Void, errors.Problem]:
+type MessageSender():
+    fn send(self, message: Message) -> Result[Void, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
 
     # Fails with TimedOut if the other side is so slow that the message has to wait for longer
     # than so much time, and it does not wait at all with time.zero. Whoever tells many the same uses
     # this, so that a slow one does not hold up the others.
-    fn sendWithin(self, m: Message, limit: time.Duration) -> Result[Void, errors.Problem]:
+    fn sendWithin(self, message: Message, limit: time.Duration) -> Result[Void, errors.Problem]:
         ensure result is Ok or result.why.isPossible()
 
     # The same for one more coroutine.
-    fn share(self) -> Speaker:
+    fn share(self) -> MessageSender:
         ensure result == self
 
 # Servers
@@ -153,10 +151,7 @@ fn refusal(request: http.Request, origins: List[string]) -> Option[int]:
 
 fn hasWord(list: Option[bytes], word: bytes) -> bool:
     return list is Some
-        and any(
-            part.trim(" \t").isSameIgnoringAsciiCase(word)
-            for part in list.value.split(",")
-        )
+        and any(part.trim(" \t").isSameIgnoringAsciiCase(word) for part in list.value.split(","))
 
 fn isKey(key: bytes) -> bool:
     data = base64.decode(key, base64.Standard)
@@ -181,8 +176,10 @@ fn chosen(own: List[string], offered: Option[bytes]) -> string:
 # returns when that is done. The handler gets the request that was sent. It fails if there is
 # no connection within so much time, and with Refused if the server does not know
 # WebSocket or does not want to.
-fn connect(to: url.Url, h: Handler, limit: time.Duration) -> Result[Void, errors.Problem]:
-    require to.isValid()
+fn connect(
+    address: url.Url, handler: Handler, limit: time.Duration
+) -> Result[Void, errors.Problem]:
+    require address.isValid()
     ensure result is Ok or result.why.isPossible()
 
 # masked says that the frame has to hide its data with a key, as those of clients do and
@@ -216,8 +213,9 @@ fn readFrame(s: bytes, masked: bool, most: int) -> r: Read:
         start + count
     )
 
-fn isFrame(f: Frame) -> bool:
-    return f.kind in [0, 1, 2] or f.kind in [8, 9, 10] and f.last and len(f.data) <= 125
+fn isFrame(frame: Frame) -> bool:
+    return frame.kind in [0, 1, 2]
+        or frame.kind in [8, 9, 10] and frame.last and len(frame.data) <= 125
 
 fn isKind(n: int) -> bool:
     return n in [0, 1, 2, 8, 9, 10]
@@ -228,22 +226,22 @@ fn hidden(data: bytes, key: bytes) -> bytes:
     ensure len(result) == len(data)
     return [data[i] ^ key[i % 4] for i in range(len(data))]
 
-# key is "" for a frame of a server.
-fn written(f: Frame, key: bytes) -> bytes:
-    require isFrame(f) and (key == "" or len(key) == 4)
-    return headOf(f, key != "") + key + (f.data if key == "" else hidden(f.data, key))
+fn written(frame: Frame, key: bytes) -> bytes:
+    require isFrame(frame) and (key == "" or len(key) == 4)
+    return headOf(frame, key != "") + key + (frame.data if key == "" else hidden(frame.data, key))
 
-law framesComeBack(f: Frame, key: bytes, more: bytes, most: int):
-    require isFrame(f) and len(f.data) <= most and len(f.data) < 0x8000000000000000
+law framesComeBack(frame: Frame, key: bytes, more: bytes, most: int):
+    require isFrame(frame) and len(frame.data) <= most and len(frame.data) < 0x8000000000000000
     require (key == "" or len(key) == 4)
         and all(0 <= c < 256 for c in key)
-        and all(0 <= c < 256 for c in f.data)
-    ensure readFrame(written(f, key) + more, key != "", most) == Got(f, len(written(f, key)))
+        and all(0 <= c < 256 for c in frame.data)
+    ensure readFrame(written(frame, key) + more, key != "", most)
+        == Got(frame, len(written(frame, key)))
 
-fn headOf(f: Frame, masked: bool) -> bytes:
-    require isFrame(f)
-    n = len(f.data)
-    first = f.kind + 128 if f.last else f.kind
+fn headOf(frame: Frame, masked: bool) -> bytes:
+    require isFrame(frame)
+    n = len(frame.data)
+    first = frame.kind + 128 if frame.last else frame.kind
     mark = 128 if masked else 0
     if n < 126:
         return [first, mark + n]

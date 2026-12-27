@@ -1,7 +1,3 @@
-impl Line:
-    text: bytes
-    next: int
-
 impl find(s: bytes, c: int, i: int) -> int:
     if i < 0 or i >= len(s):
         return len(s)
@@ -15,7 +11,7 @@ impl find(s: bytes, c: int, i: int) -> int:
     assert find(s, c, j) == j
     return j
 
-impl line(s: bytes, at: int) -> Option[Line]:
+pub impl decodeLine(s: bytes, at: int) -> Option[Line]:
     end = find(s, '\n', at)
     if at < 0 or end >= len(s):
         return None
@@ -28,7 +24,7 @@ impl trimmed(s: bytes) -> bytes:
 
 impl value(s: bytes, at: int) -> Option[Line]:
     decreases len(s) - at
-    first = try line(s, at)
+    first = try decodeLine(s, at)
     if first.next >= len(s) or not isBlank(s[first.next]):
         return Some(Line(trimmed(first.text), first.next))
     rest = try value(s, first.next)
@@ -63,6 +59,13 @@ pub impl isValue(s: bytes) -> bool:
         return false
     return trimmed(s) == s
 
+pub impl areSafe(hs: List[Header]) -> bool:
+    for i, one in hs:
+        invariant all(isName(h.name) and isText(h.value) for h in hs[:i])
+        if not isName(one.name) or not isText(one.value):
+            return false
+    return true
+
 pub impl areValid(hs: List[Header]) -> bool:
     for i, x in hs:
         invariant all(isName(h.name) and isValue(h.value) for h in hs[:i])
@@ -92,7 +95,7 @@ pub impl decode(s: bytes, at: int) -> Result[Head, Problem]:
         invariant at <= i <= len(s)
         invariant decode(s, at) == prepend(acc, decode(s, i))
         decreases len(s) - i
-        first = line(s, i)
+        first = decodeLine(s, i)
         if first is None:
             assert decode(s, i) == Err(Truncated)
             return Err(Truncated)
@@ -146,168 +149,6 @@ pub impl get(hs: List[Header], name: bytes) -> Option[bytes]:
         return Some(vs[0].clone())
     return None
 
-fn appendDottedLine(mut out: bytes, s: bytes):
-    ensure out == old(out) + dottedLine(s)
-    if len(s) == 0:
-        assert s[:1] == ""
-        out.append(s)
-        out.append("\r\n")
-    elif s[0] == '.':
-        assert s[:1] == "."
-        out.push('.')
-        out.append(s)
-        out.append("\r\n")
-    else:
-        assert s[0:1] == [s[0]]
-        assert s[:1] == s[0:1]
-        if s[:1] == ".":
-            assert s[:1] == [46]
-            assert s[0:1][0] == 46
-            assert s[0:1][0] == s[0]
-        out.append(s)
-        out.append("\r\n")
-
-pub impl encodeText(ls: List[bytes]) -> bytes:
-    mut out: bytes = []
-    for i, l in ls:
-        invariant out == joined(ls, i)
-        appendDottedLine(mut out, l)
-        assert joined(ls, i + 1) == joined(ls, i) + dottedLine(ls[i])
-    out.append(".\r\n")
-    return out
-
-fn continueReply(same: bool, code: int, acc: List[bytes], r: Result[Reply, Problem]) -> Result[Reply, Problem]:
-    match r:
-        case Ok(rep):
-            if same and rep.code == code:
-                return Ok(Reply(code, acc + rep.lines, rep.next))
-            return Err(Malformed)
-        case Err(e):
-            return Err(e)
-
-lemma continueReplyStep(same: bool, code: int, c: int, acc: List[bytes], b: List[bytes], r: Result[Reply, Problem]):
-    ensure continueReply(same, code, acc, continueReply(true, c, b, r)) == continueReply(same and c == code, code, acc + b, r)
-    match r:
-        case Ok(rep):
-            if rep.code == c:
-                if same and c == code:
-                    assert acc + (b + rep.lines) == (acc + b) + rep.lines
-            else:
-                pass
-        case Err(_):
-            pass
-
-pub impl decodeReply(s: bytes, at: int) -> Result[Reply, Problem]:
-    first = line(s, at)
-    if first is None:
-        return Err(Truncated)
-    if len(first.value.text) < 3 or not int.areDigits(first.value.text[:3]) or first.value.text[0] == '0':
-        return Err(Malformed)
-    code = int.fromDigits(first.value.text[:3])
-    if len(first.value.text) == 3:
-        return Ok(Reply(code, [""], first.value.next))
-    if first.value.text[3] == ' ':
-        return Ok(Reply(code, [first.value.text[4:].clone()], first.value.next))
-    if first.value.text[3] != '-':
-        return Err(Malformed)
-    mut acc: List[bytes] = [first.value.text[4:].clone()]
-    mut i = first.value.next
-    mut same = true
-    assert decodeReply(s, at) == continueReply(same, code, acc, decodeReply(s, i))
-    while true:
-        invariant at <= i <= len(s)
-        invariant decodeReply(s, at) == continueReply(same, code, acc, decodeReply(s, i))
-        decreases len(s) - i
-        lineR = line(s, i)
-        if lineR is None:
-            assert decodeReply(s, i) == Err(Truncated)
-            assert continueReply(same, code, acc, decodeReply(s, i)) == Err(Truncated)
-            return Err(Truncated)
-        if len(lineR.value.text) < 3 or not int.areDigits(lineR.value.text[:3]) or lineR.value.text[0] == '0':
-            assert decodeReply(s, i) == Err(Malformed)
-            assert continueReply(same, code, acc, decodeReply(s, i)) == Err(Malformed)
-            return Err(Malformed)
-        lineCode = int.fromDigits(lineR.value.text[:3])
-        if len(lineR.value.text) == 3 or lineR.value.text[3] == ' ':
-            if same and lineCode == code:
-                mut one: bytes = ""
-                if len(lineR.value.text) > 3:
-                    one = lineR.value.text[4:].clone()
-                assert decodeReply(s, i) == Ok(Reply(lineCode, [one], lineR.value.next))
-                assert continueReply(same, code, acc, decodeReply(s, i)) == Ok(Reply(code, acc + [one], lineR.value.next))
-                acc.push(one)
-                return Ok(Reply(code, acc, lineR.value.next))
-            assert continueReply(same, code, acc, decodeReply(s, i)) == Err(Malformed)
-            return Err(Malformed)
-        if lineR.value.text[3] != '-':
-            assert decodeReply(s, i) == Err(Malformed)
-            assert continueReply(same, code, acc, decodeReply(s, i)) == Err(Malformed)
-            return Err(Malformed)
-        one = lineR.value.text[4:].clone()
-        assert decodeReply(s, i) == continueReply(true, lineCode, [one], decodeReply(s, lineR.value.next))
-        proof:
-            continueReplyStep(same, code, lineCode, acc, [one], decodeReply(s, lineR.value.next))
-        assert continueReply(same, code, acc, decodeReply(s, i)) == continueReply(same and lineCode == code, code, acc + [one], decodeReply(s, lineR.value.next))
-        acc.push(one)
-        same = same and lineCode == code
-        i = lineR.value.next
-
-fn prependText(acc: List[bytes], t: Option[Text]) -> Option[Text]:
-    match t:
-        case Some(rest):
-            return Some(Text(acc + rest.lines, rest.next))
-        case None:
-            return None
-
-lemma prependTextAssoc(a: List[bytes], b: List[bytes], t: Option[Text]):
-    ensure prependText(a, prependText(b, t)) == prependText(a + b, t)
-    match t:
-        case Some(rest):
-            assert (a + b) + rest.lines == a + (b + rest.lines)
-        case None:
-            pass
-
-pub impl decodeText(s: bytes, at: int) -> Option[Text]:
-    mut acc: List[bytes] = []
-    mut i = at
-    while true:
-        invariant at <= i <= len(s)
-        invariant decodeText(s, at) == prependText(acc, decodeText(s, i))
-        decreases len(s) - i
-        first = line(s, i)
-        if first is None:
-            assert decodeText(s, i) is None
-            assert prependText(acc, decodeText(s, i)) is None
-            return None
-        if first.value.text == ".":
-            assert decodeText(s, i) == Some(Text([], first.value.next))
-            assert prependText(acc, decodeText(s, i)) == Some(Text(acc, first.value.next))
-            return Some(Text(acc, first.value.next))
-        mut one: bytes = ""
-        if len(first.value.text) == 0:
-            assert first.value.text[:1] == ""
-            one = first.value.text.clone()
-        elif first.value.text[0] == '.':
-            assert first.value.text[0:1] == [first.value.text[0]]
-            assert first.value.text[:1] == "."
-            one = first.value.text[1:].clone()
-        else:
-            assert first.value.text[0] != 46
-            assert first.value.text[0:1] == [first.value.text[0]]
-            assert first.value.text[:1] == first.value.text[0:1]
-            if first.value.text[:1] == ".":
-                assert first.value.text[:1] == [46]
-                assert first.value.text[0:1][0] == 46
-                assert first.value.text[0:1][0] == first.value.text[0]
-            one = first.value.text.clone()
-        assert one == (first.value.text[1:] if first.value.text[:1] == "." else first.value.text)
-        assert decodeText(s, i) == prependText([one], decodeText(s, first.value.next))
-        proof:
-            prependTextAssoc(acc, [one], decodeText(s, first.value.next))
-        assert prependText(acc, decodeText(s, i)) == prependText(acc + [one], decodeText(s, first.value.next))
-        acc.push(one)
-        i = first.value.next
-
 lemma cat3(a: bytes, b: bytes, c: bytes):
     ensure (a + b) + c == a + (b + c)
     pass
@@ -326,25 +167,25 @@ lemma findShift(p: bytes, t: bytes, c: int, i: int):
 
 lemma lineShift(p: bytes, t: bytes, at: int):
     require 0 <= at <= len(t)
-    ensure line(t, at) is None or line(p + t, len(p) + at) == Some(Line(line(t, at).value.text, len(p) + line(t, at).value.next))
-    ensure line(t, at) is Some or line(p + t, len(p) + at) is None
+    ensure decodeLine(t, at) is None or decodeLine(p + t, len(p) + at) == Some(Line(decodeLine(t, at).value.text, len(p) + decodeLine(t, at).value.next))
+    ensure decodeLine(t, at) is Some or decodeLine(p + t, len(p) + at) is None
     findShift(p, t, '\n', at)
     end = find(t, '\n', at)
     if end >= len(t):
         assert find(t, '\n', at) == len(t)
         assert find(p + t, '\n', len(p) + at) == len(p + t)
-        assert line(t, at) is None
-        assert line(p + t, len(p) + at) is None
+        assert decodeLine(t, at) is None
+        assert decodeLine(p + t, len(p) + at) is None
     else:
         assert at <= end and end < len(t)
-        assert line(t, at) == Some(Line(t[at:end - 1] if end > at and t[end - 1] == '\r' else t[at:end], end + 1))
+        assert decodeLine(t, at) == Some(Line(t[at:end - 1] if end > at and t[end - 1] == '\r' else t[at:end], end + 1))
         assert (p + t)[len(p) + at:len(p) + end] == t[at:end]
         if end > at and t[end - 1] == '\r':
             assert (p + t)[len(p) + end - 1] == t[end - 1]
-            assert line(p + t, len(p) + at) == Some(Line(t[at:end - 1], len(p) + end + 1))
+            assert decodeLine(p + t, len(p) + at) == Some(Line(t[at:end - 1], len(p) + end + 1))
         else:
-            assert line(p + t, len(p) + at) == Some(Line(t[at:end], len(p) + end + 1))
-        assert line(p + t, len(p) + at) == Some(Line(line(t, at).value.text, len(p) + line(t, at).value.next))
+            assert decodeLine(p + t, len(p) + at) == Some(Line(t[at:end], len(p) + end + 1))
+        assert decodeLine(p + t, len(p) + at) == Some(Line(decodeLine(t, at).value.text, len(p) + decodeLine(t, at).value.next))
 
 lemma valueShift(p: bytes, t: bytes, at: int):
     require 0 <= at <= len(t)
@@ -352,12 +193,12 @@ lemma valueShift(p: bytes, t: bytes, at: int):
     ensure value(t, at) is Some or value(p + t, len(p) + at) is None
     decreases len(t) - at
     lineShift(p, t, at)
-    if line(t, at) is None:
+    if decodeLine(t, at) is None:
         assert value(t, at) is None
         assert value(p + t, len(p) + at) is None
     else:
-        first = line(t, at).value
-        firstP = line(p + t, len(p) + at).value
+        first = decodeLine(t, at).value
+        firstP = decodeLine(p + t, len(p) + at).value
         assert firstP == Line(first.text, len(p) + first.next)
         if first.next >= len(t) or not isBlank(t[first.next]):
             assert value(t, at) == Some(Line(trimmed(first.text), first.next))
@@ -377,173 +218,18 @@ lemma valueShift(p: bytes, t: bytes, at: int):
                 assert value(p + t, len(p) + at) == Some(Line(trimmed(trimmed(first.text) + " " + value(t, first.next).value.text), len(p) + value(t, first.next).value.next))
                 assert value(p + t, len(p) + at) == Some(Line(value(t, at).value.text, len(p) + value(t, at).value.next))
 
-lemma undottedShift(p: bytes, t: bytes, at: int):
-    require 0 <= at <= len(t)
-    ensure decodeText(t, at) is None or decodeText(p + t, len(p) + at) == Some(Text(decodeText(t, at).value.lines, len(p) + decodeText(t, at).value.next))
-    ensure decodeText(t, at) is Some or decodeText(p + t, len(p) + at) is None
-    decreases len(t) - at
-    lineShift(p, t, at)
-    if line(t, at) is None:
-        assert decodeText(t, at) is None
-        assert decodeText(p + t, len(p) + at) is None
-    else:
-        first = line(t, at).value
-        firstP = line(p + t, len(p) + at).value
-        assert firstP == Line(first.text, len(p) + first.next)
-        if first.text == ".":
-            assert decodeText(t, at) == Some(Text([], first.next))
-            assert decodeText(p + t, len(p) + at) == Some(Text([], len(p) + first.next))
-        else:
-            undottedShift(p, t, first.next)
-            if decodeText(t, first.next) is None:
-                assert decodeText(t, at) is None
-                assert decodeText(p + t, len(p) + at) is None
-            else:
-                assert decodeText(t, at) == Some(Text([first.text[1:] if first.text[:1] == "." else first.text] + decodeText(t, first.next).value.lines, decodeText(t, first.next).value.next))
-                assert decodeText(p + t, len(p) + first.next) == Some(Text(decodeText(t, first.next).value.lines, len(p) + decodeText(t, first.next).value.next))
-                assert decodeText(p + t, len(p) + at) == Some(Text([first.text[1:] if first.text[:1] == "." else first.text] + decodeText(t, first.next).value.lines, len(p) + decodeText(t, first.next).value.next))
-                assert decodeText(p + t, len(p) + at) == Some(Text(decodeText(t, at).value.lines, len(p) + decodeText(t, at).value.next))
-
-lemma undottedStep(s: bytes, body: bytes, m: int, more: List[bytes], next: int):
-    require line(s, 0) == Some(Line(body, m)) and body != "."
-    require decodeText(s, m) == Some(Text(more, next))
-    ensure decodeText(s, 0) == Some(Text([body[1:] if body[:1] == "." else body] + more, next))
-    pass
-
-lemma consTail(parts: List[bytes]):
-    require len(parts) > 0
-    ensure parts == [parts[0]] + parts[1:]
-    pass
-
-lemma joinedHead(ls: List[bytes], n: int):
-    require 0 < n <= len(ls)
-    ensure joined(ls, n) == dottedLine(ls[0]) + joined(ls[1:], n - 1)
-    decreases n
-    pass
-
-lemma dottedHead(ls: List[bytes]):
-    require len(ls) > 0
-    ensure encodeText(ls) == dottedLine(ls[0]) + encodeText(ls[1:])
-    joinedHead(ls, len(ls))
-    assert encodeText(ls) == joined(ls, len(ls)) + ".\r\n"
-    assert encodeText(ls[1:]) == joined(ls[1:], len(ls) - 1) + ".\r\n"
-    cat3(dottedLine(ls[0]), joined(ls[1:], len(ls) - 1), ".\r\n")
-    assert dottedLine(ls[0]) + encodeText(ls[1:]) == (dottedLine(ls[0]) + joined(ls[1:], len(ls) - 1)) + ".\r\n"
-
-lemma lineDottedAt(l: bytes, rest: bytes):
-    require all(c != '\r' and c != '\n' for c in l)
-    ensure line(dottedLine(l) + rest, 0) == Some(Line((("." if l[:1] == "." else "") + l), len(dottedLine(l))))
-    d = dottedLine(l)
-    s = d + rest
-    assert d == ("." if l[:1] == "." else "") + l + "\r\n"
-    assert len(d) >= 2
-    assert s[len(d) - 1] == '\n'
-    assert all(s[k] != '\n' for k in range(len(d) - 1))
-    findAbsent(s, '\n', 0, len(d) - 1)
-    assert find(s, '\n', 0) == len(d) - 1
-    assert s[len(d) - 2] == '\r'
-    assert s[:len(d) - 2] == ("." if l[:1] == "." else "") + l
-
-lemma lineDot(rest: bytes):
-    ensure line(".\r\n" + rest, 0) == Some(Line(".", 3))
-    s = ".\r\n" + rest
-    assert s[0] == '.' and s[1] == '\r' and s[2] == '\n'
-    assert all(s[k] != '\n' for k in range(2))
-    findAbsent(s, '\n', 0, 2)
-    assert find(s, '\n', 0) == 2
-    assert s[1] == '\r'
-    assert s[:1] == "."
-
-lemma dottedBodyNotDot(l: bytes):
-    require all(c != '\r' and c != '\n' for c in l)
-    ensure (("." if l[:1] == "." else "") + l) != "."
-    if len(l) == 0:
-        assert l[:1] == ""
-        assert (("." if l[:1] == "." else "") + l) == ""
-    elif l[0] == '.':
-        assert l[0:1] == [l[0]]
-        assert l[:1] == "."
-        assert len(("." if l[:1] == "." else "") + l) >= 2
-    else:
-        assert l[0] != 46
-        assert l[0:1] == [l[0]]
-        assert l[:1] == l[0:1]
-        if l[:1] == ".":
-            assert l[:1] == [46]
-            assert l[0:1][0] == 46
-            assert l[0:1][0] == l[0]
-        assert l != "."
-        assert (("." if l[:1] == "." else "") + l) == l
-
-lemma undotBody(l: bytes):
-    require all(c != '\r' and c != '\n' for c in l)
-    ensure ((("." if l[:1] == "." else "") + l)[1:] if (("." if l[:1] == "." else "") + l)[:1] == "." else (("." if l[:1] == "." else "") + l)) == l
-    if len(l) == 0:
-        assert l[:1] == ""
-        assert (("." if l[:1] == "." else "") + l) == ""
-        assert (("." if l[:1] == "." else "") + l)[:1] == ""
-    elif l[0] == '.':
-        assert l[0:1] == [l[0]]
-        assert l[:1] == "."
-        assert (("." if l[:1] == "." else "") + l) == "." + l
-        assert (("." if l[:1] == "." else "") + l)[:1] == "."
-        assert ("." + l)[1:] == l
-    else:
-        assert l[0] != 46
-        assert l[0:1] == [l[0]]
-        assert l[:1] == l[0:1]
-        if l[:1] == ".":
-            assert l[:1] == [46]
-            assert l[0:1][0] == 46
-            assert l[0:1][0] == l[0]
-        assert (("." if l[:1] == "." else "") + l) == l
-        assert (("." if l[:1] == "." else "") + l)[:1] != "."
-
-lemma undottedDotted(ls: List[bytes], rest: bytes):
-    require all(all(c != '\r' and c != '\n' for c in l) for l in ls)
-    ensure decodeText(encodeText(ls) + rest, 0) == Some(Text(ls, len(encodeText(ls))))
-    decreases len(ls)
-    if len(ls) == 0:
-        assert encodeText(ls) == ".\r\n"
-        lineDot(rest)
-        assert decodeText(encodeText(ls) + rest, 0) == Some(Text([], 3))
-        assert len(encodeText(ls)) == 3
-    else:
-        dottedHead(ls)
-        l = ls[0]
-        tail = encodeText(ls[1:]) + rest
-        body = ("." if l[:1] == "." else "") + l
-        assert encodeText(ls) + rest == dottedLine(l) + tail
-        lineDottedAt(l, tail)
-        dottedBodyNotDot(l)
-        undotBody(l)
-        undottedShift(dottedLine(l), tail, 0)
-        undottedDotted(ls[1:], rest)
-        assert decodeText(tail, 0) == Some(Text(ls[1:], len(encodeText(ls[1:]))))
-        assert decodeText(dottedLine(l) + tail, len(dottedLine(l))) == Some(Text(ls[1:], len(dottedLine(l)) + len(encodeText(ls[1:]))))
-        assert line(encodeText(ls) + rest, 0) == Some(Line(body, len(dottedLine(l))))
-        assert body != "."
-        undottedStep(encodeText(ls) + rest, body, len(dottedLine(l)), ls[1:], len(dottedLine(l)) + len(encodeText(ls[1:])))
-        assert decodeText(encodeText(ls) + rest, 0) == Some(Text([body[1:] if body[:1] == "." else body] + ls[1:], len(dottedLine(l)) + len(encodeText(ls[1:]))))
-        consTail(ls)
-        assert len(encodeText(ls)) == len(dottedLine(l)) + len(encodeText(ls[1:]))
-        assert [body[1:] if body[:1] == "." else body] + ls[1:] == ls
-
-proof textComesBack(ls: List[bytes], rest: bytes):
-    undottedDotted(ls, rest)
-
 lemma readShift(p: bytes, t: bytes, at: int):
     require 0 <= at <= len(t)
     ensure decode(t, at) is Err or decode(p + t, len(p) + at) == Ok(Head(decode(t, at).value.headers, len(p) + decode(t, at).value.next))
     ensure decode(t, at) is Ok or decode(p + t, len(p) + at) == decode(t, at)
     decreases len(t) - at
     lineShift(p, t, at)
-    if line(t, at) is None:
+    if decodeLine(t, at) is None:
         assert decode(t, at) == Err(Truncated)
         assert decode(p + t, len(p) + at) == Err(Truncated)
     else:
-        first = line(t, at).value
-        firstP = line(p + t, len(p) + at).value
+        first = decodeLine(t, at).value
+        firstP = decodeLine(p + t, len(p) + at).value
         assert firstP == Line(first.text, len(p) + first.next)
         if first.text == "":
             assert decode(t, at) == Ok(Head([], first.next))
@@ -634,7 +320,7 @@ lemma trimHeaderSpace(s: bytes):
 
 lemma lineHeader(name: bytes, value: bytes, tail: bytes):
     require isName(name) and isValue(value)
-    ensure line(name + ": " + value + "\r\n" + tail, 0) == Some(Line(name + ": " + value, len(name) + len(value) + 4))
+    ensure decodeLine(name + ": " + value + "\r\n" + tail, 0) == Some(Line(name + ": " + value, len(name) + len(value) + 4))
     s = name + ": " + value + "\r\n" + tail
     p = name + ": " + value + "\r\n"
     assert s == p + tail
@@ -650,7 +336,7 @@ lemma lineHeader(name: bytes, value: bytes, tail: bytes):
     assert all(s[k] != '\n' for k in range(len(p) - 1))
     findAbsent(s, '\n', 0, len(p) - 1)
     assert find(s, '\n', 0) == len(p) - 1
-    assert line(s, 0) == Some(Line(name + ": " + value, len(p)))
+    assert decodeLine(s, 0) == Some(Line(name + ": " + value, len(p)))
 
 lemma findColon(name: bytes, value: bytes):
     require isName(name) and isValue(value)
@@ -681,7 +367,7 @@ lemma valueHeader(name: bytes, value: bytes, tail: bytes):
     findAbsent(s, '\n', len(name) + 1, len(p) - 1)
     assert find(s, '\n', len(name) + 1) == len(p) - 1
     assert s[len(name) + 1:len(p) - 2] == " " + value
-    assert line(s, len(name) + 1) == Some(Line(" " + value, len(p)))
+    assert decodeLine(s, len(name) + 1) == Some(Line(" " + value, len(p)))
     trimHeaderSpace(value)
     assert trimmed(" " + value) == value
     assert value(s, len(name) + 1) == Some(Line(value, len(p)))
@@ -697,7 +383,7 @@ proof comesBack(hs: List[Header], rest: bytes):
         findAbsent(s, '\n', 0, 1)
         assert find(s, '\n', 0) == 1
         assert s[:0] == ""
-        assert line(s, 0) == Some(Line("", 2))
+        assert decodeLine(s, 0) == Some(Line("", 2))
         assert decode(s, 0) == Ok(Head([], 2))
         assert len(encode(hs)) == 2
     else:
@@ -716,7 +402,7 @@ proof comesBack(hs: List[Header], rest: bytes):
         lineHeader(h.name, h.value, tail)
         findColon(h.name, h.value)
         valueHeader(h.name, h.value, tail)
-        assert line(p + tail, 0) == Some(Line(h.name.bytes + ": " + h.value, len(p)))
+        assert decodeLine(p + tail, 0) == Some(Line(h.name.bytes + ": " + h.value, len(p)))
         assert find(h.name.bytes + ": " + h.value, ':', 0) == len(h.name.bytes)
         assert isName((h.name.bytes + ": " + h.value)[:len(h.name.bytes)])
         assert value(p + tail, len(h.name.bytes) + 1) == Some(Line(h.value, len(p)))
@@ -726,7 +412,7 @@ proof comesBack(hs: List[Header], rest: bytes):
         assert decode(p + tail, len(p)) == Ok(Head(hs[1:], len(p) + len(encode(hs[1:]))))
         assert (h.name.bytes + ": " + h.value) != ""
         assert len(h.name.bytes) < len(h.name.bytes + ": " + h.value)
-        first = line(p + tail, 0).value
+        first = decodeLine(p + tail, 0).value
         assert first == Line(h.name.bytes + ": " + h.value, len(p))
         assert first.text != ""
         end = find(first.text, ':', 0)
@@ -751,3 +437,15 @@ proof comesBackWithin(before: bytes, hs: List[Header], rest: bytes):
     t = encode(hs) + rest
     readShift(before, t, 0)
     assert before + encode(hs) + rest == before + t
+
+proof lineWithin(before: bytes, s: bytes, at: int):
+    lineShift(before, s, at)
+
+proof lineComesBack(text: bytes, rest: bytes):
+    s = text + "\r\n" + rest
+    n = len(text)
+    assert s[n] == '\r' and s[n + 1] == '\n'
+    assert all(s[k] != '\n' for k in range(n + 1))
+    findAbsent(s, '\n', 0, n + 1)
+    assert find(s, '\n', 0) == n + 1
+    assert s[:n] == text

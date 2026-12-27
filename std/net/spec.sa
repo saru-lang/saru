@@ -58,7 +58,7 @@ pub interface Stream:
         ensure effects.received() == into[len(old(into)):] and effects.delivered() == ""
         ensure result is Err or 0 < result.value or effects.hasEnded()
 
-    fn readUnlessStopped(mut self, mut into: bytes, most: int, l: Listener) -> Result[int, errors.Problem]:
+    fn readUnlessStopped(mut self, mut into: bytes, most: int, listener: Listener) -> Result[int, errors.Problem]:
         require 0 < most
         ensure into[:len(old(into))] == old(into) and (result is Ok or result.why.isPossible())
         ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
@@ -84,7 +84,7 @@ pub interface Stream:
         ensure result is Ok or result.why.isPossible()
         ensure effects.connects() == 0 and effects.sent() == [] and effects.areNoFiles()
 
-    fn sayEnd(mut self):
+    fn closeNotify(mut self):
         ensure effects.connects() == 0 and effects.sent() == [] and effects.areNoFiles()
 
     fn underlying(self) -> Result[Connection, errors.Problem]:
@@ -114,9 +114,8 @@ type Connection(id: int, readBy: int, writeBy: int, ghost to: effects.Line) impl
     fn read(self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
         ensure effects == effects.heard(self.to, into[len(old(into)):], result is Err)
 
-    # The same, but also fails with Closed when the listener is shut down and
-    # nothing has come. A server waits with this for the next request.
-    fn readUnlessStopped(self, mut into: bytes, most: int, l: Listener) -> Result[int, errors.Problem]:
+    # That it fails with Closed once the listener is stopped cannot be promised yet.
+    fn readUnlessStopped(self, mut into: bytes, most: int, listener: Listener) -> Result[int, errors.Problem]:
         ensure effects == effects.heard(self.to, into[len(old(into)):], result is Err)
 
     # Adds to into what has come already, without waiting, and says whether more can come.
@@ -160,7 +159,7 @@ type Connection(id: int, readBy: int, writeBy: int, ghost to: effects.Line) impl
     fn tryClone(self) -> Result[Connection, errors.Problem]:
         ensure result.value.to == self.to if result is Ok else result.why.isPossible()
 
-    # What SecureConnection has of these names, for whoever takes a connection of either kind. Here
+    # What TlsConnection has of these names, for whoever takes a connection of either kind. Here
     # nothing is encrypted, so what came is what it carries.
     fn underlying(self) -> Result[Connection, errors.Problem]:
         ensure result.value.to == self.to if result is Ok else result.why.isPossible()
@@ -172,9 +171,7 @@ type Connection(id: int, readBy: int, writeBy: int, ghost to: effects.Line) impl
     fn closeWriting(self) -> Result[Void, errors.Problem]:
         ensure effects == [effects.Quit(self.to)]
 
-    # What a server does before it gives up a connection. Here there is nothing
-    # to do, as the end of a connection says that no more comes.
-    fn sayEnd(self)
+    fn closeNotify(self)
 
     fn localAddress(self) -> Address:
         ensure result.isValid()
@@ -184,7 +181,7 @@ type Connection(id: int, readBy: int, writeBy: int, ghost to: effects.Line) impl
 
     # Which failure it is cannot be promised yet, because the session is gone then. It is
     # what toProblem says, and TimedOut after the timeout of this connection.
-    fn acceptTls(self, by: tls.Config) -> Result[SecureConnection, errors.Problem]:
+    fn acceptTls(self, by: tls.Config) -> Result[TlsConnection, errors.Problem]:
         require by.isValid()
         ensure result.value.to == effects.secret(self.to.address, "", result.value.state.protocol) if result is Ok else result.why.isPossible()
         ensure effects == effects.greeted(self.to.address, "", result is Err)
@@ -192,14 +189,14 @@ type Connection(id: int, readBy: int, writeBy: int, ghost to: effects.Line) impl
     # The side of a client over a connection to host that is open already, as protocols
     # have it that begin without encryption. It waits as long as the timeout here allows.
     # The protocol is one of those in by.protocols, or "" if the host chose none.
-    fn startTlsWith(self, host: bytes, by: ClientTls) -> Result[SecureConnection, errors.Problem]:
+    fn startTlsWith(self, host: bytes, by: ClientTls) -> Result[TlsConnection, errors.Problem]:
         require by.isValid()
         ensure result is Err or result.value.state.protocol == "" or result.value.state.protocol in by.protocols
         ensure result.value.to == effects.secret(self.to.address, host, result.value.state.protocol) if result is Ok else result.why.isPossible()
         ensure effects == effects.greeted(self.to.address, host, result is Err)
 
-    # The same with the certificates of the system, and protocols as connectSecure has them.
-    fn startTls(self, host: bytes, protocols: List[bytes]) -> Result[SecureConnection, errors.Problem]:
+    # The same with the certificates of the system, and protocols as connectTls has them.
+    fn startTls(self, host: bytes, protocols: List[bytes]) -> Result[TlsConnection, errors.Problem]:
         require tls.areNames(protocols)
         ensure result.value.to == effects.secret(self.to.address, host, result.value.state.protocol) if result is Ok else result.why.isPossible()
         ensure effects == effects.greeted(self.to.address, host, result is Err)
@@ -214,8 +211,8 @@ fn toProblem(why: tls.Problem) -> errors.Problem:
         case Forged: return errors.Malformed
         case Worn: return errors.Malformed
 
-type SecureConnection(line: Connection, state: tls.Session, early: bytes, at: int, ghost to: effects.Line) implements io.Reader, io.Writer, Stream:
-    pub fn hasGiven(self, was: SecureConnection, did: List[effects.Effect], got: bytes) -> bool:
+type TlsConnection(line: Connection, state: tls.Session, early: bytes, at: int, ghost to: effects.Line) implements io.Reader, io.Writer, Stream:
+    pub fn hasGiven(self, was: TlsConnection, did: List[effects.Effect], got: bytes) -> bool:
         return self.to == was.to and did.isOn(self.to)
             and did.received() == got
             and did.delivered() == ""
@@ -223,7 +220,7 @@ type SecureConnection(line: Connection, state: tls.Session, early: bytes, at: in
     pub fn isOver(self, did: List[effects.Effect]) -> bool:
         return did.hasEnded()
 
-    pub fn hasTaken(self, was: SecureConnection, did: List[effects.Effect], data: bytes) -> bool:
+    pub fn hasTaken(self, was: TlsConnection, did: List[effects.Effect], data: bytes) -> bool:
         return self.to == was.to and did.isOn(self.to)
             and did.delivered() == data
             and did.received() == ""
@@ -241,7 +238,7 @@ type SecureConnection(line: Connection, state: tls.Session, early: bytes, at: in
         ensure result is Err and self.state.stage is Broken implies result.why == toProblem(self.state.stage.why)
         ensure effects == effects.heard(self.to, into[len(old(into)):], result is Err)
 
-    fn readUnlessStopped(mut self, mut into: bytes, most: int, l: Listener) -> Result[int, errors.Problem]:
+    fn readUnlessStopped(mut self, mut into: bytes, most: int, listener: Listener) -> Result[int, errors.Problem]:
         ensure self.to == old(self).to
         ensure result is Ok implies self.canSend() == old(self).canSend()
         ensure result == Ok(0) implies self.hasHeardEnd()
@@ -264,10 +261,10 @@ type SecureConnection(line: Connection, state: tls.Session, early: bytes, at: in
         ensure effects.connects() == 0 and not effects.hasSent() and effects.isOn(self.to)
 
     fn setDeadline(mut self, at: time.Time):
-        ensure self.to == old(self).to
+        ensure self.to == old(self).to and self.state == old(self).state
 
     fn setTimeout(mut self, limit: time.Duration):
-        ensure self.to == old(self).to
+        ensure self.to == old(self).to and self.state == old(self).state
 
     fn localAddress(self) -> Address:
         ensure result.isValid()
@@ -309,7 +306,7 @@ type SecureConnection(line: Connection, state: tls.Session, early: bytes, at: in
         ensure not self.canSend() and self.state.theirs == old(self).state.theirs
         ensure self.to == old(self).to and effects == [effects.Quit(self.to)]
 
-    fn sayEnd(mut self):
+    fn closeNotify(mut self):
         ensure not self.canSend() and self.state.theirs == old(self).state.theirs
         ensure self.to == old(self).to and effects == [effects.Quit(self.to)]
 
@@ -386,17 +383,20 @@ fn connectFrom(local: bytes, address: bytes, limit: time.Duration) -> Result[Con
     ensure result.value.to == effects.plain(address) if result is Ok else result.why.isPossible()
     ensure effects == effects.connected(effects.plain(address), result is Err)
 
-# Connects with TLS to an address as connect takes it. The host must show a
-# certificate for its name that one of the certificates of the system stands for.
-# protocols are names such as "h2", the best first, for what this side can talk,
-# or [] to leave that out.
-fn connectSecure(address: bytes, protocols: List[bytes]) -> Result[SecureConnection, errors.Problem]:
+# That the certificates of the system are those that stand for the host cannot be promised yet.
+fn connectTls(address: bytes, protocols: List[bytes]) -> Result[TlsConnection, errors.Problem]:
     require tls.areNames(protocols)
     ensure result is Ok or result.why.isPossible()
-    ensure result is Err or result.value.to.isSecure
+    ensure result is Err or isTlsTo(result.value, address, protocols)
     ensure effects.connects() == 1 and (result is Ok or effects.hasLost())
 
-# How a client connects with TLS. protocols are as in connectSecure. trusted are the
+pub fn isTlsTo(connection: TlsConnection, address: bytes, protocols: List[bytes]) -> bool:
+    chosen = connection.state.protocol
+    return address.cutLast(":") is Some
+        and connection.to == effects.secret(address, address.cutLast(":").value.before, chosen)
+        and (chosen == "" or chosen in protocols)
+
+# How a client connects with TLS. protocols are as in connectTls. trusted are the
 # certificates that can stand for a server, or None for those of the system. identity is what
 # the client shows to a server that asks who it is. A ticket of another host, or one
 # that has ended, does no harm.
@@ -409,10 +409,10 @@ fn newClientTls(protocols: List[bytes]) -> ClientTls:
 
 # That it fails with TimedOut if the connection is not open and keys are not agreed on after
 # so much time cannot be promised yet. To look the name up may take longer.
-fn connectSecureWith(address: bytes, by: ClientTls, limit: time.Duration) -> Result[SecureConnection, errors.Problem]:
+fn connectTlsWith(address: bytes, by: ClientTls, limit: time.Duration) -> Result[TlsConnection, errors.Problem]:
     require by.isValid()
     ensure result is Ok or result.why.isPossible()
-    ensure result is Err or result.value.to.isSecure
+    ensure result is Err or isTlsTo(result.value, address, by.protocols)
     ensure effects.connects() == 1 and (result is Ok or effects.hasLost())
 
 # Takes datagrams at an address, which has a host as that of listen does.

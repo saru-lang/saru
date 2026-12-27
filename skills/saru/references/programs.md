@@ -250,7 +250,7 @@ Several pages and more than whole responses are a [web application](#web-applica
 
 To send requests to other servers, `http.get(address)` gives the response to a single one. `http.newClient()` makes a client that keeps cookies and connections between requests and uses the proxy that the environment names. What should be different is named, as in `http.newClient(mostRedirects = 0, timeout = time.minute, proxy = http.Direct)`, and `client.setJar(jar)` gives it other cookies. `client.send(request)` takes an `http.ClientRequest`, which `http.newClientRequest("GET", address)` makes, also with the type of a body and the body, and `client.open(request)` leaves the body to be read piece by piece with `client.read`. Forms with files are in `std::mime::multipart`, cookies in `std::net::http::cookie`.
 
-For HTTPS, `tls.parseIdentity` makes an identity from the bytes of a file with certificates and one with their key, both in PEM. `http.serveSecureAt(address, tls.newConfig([id], []), h)` then serves with it, and `http.serveSecure` takes a listener and a `Latest[http.ServerTls]`, which `Latest(Share(http.newServerTls(config)))` makes. When certificates are renewed, `by.set(Share(http.newServerTls(next)))` shows the new ones to all who come from then on, and open connections stay as they are. Clients that know HTTP/2 use it, unless the second argument of `tls.newConfig` names protocols without `h2`. With several identities, a client is shown the one for the host that it asks for. `clients` in a `tls.Config` says which clients have to show a certificate, and with `keys` a client that comes back is known by a ticket. A client that shows a certificate, trusts others than the system does, or comes back with a ticket gives `net.ClientTls` to `net.connectSecureWith`, or to `setTls` of an `http.Client`.
+For HTTPS, `tls.parseIdentity` makes an identity from the bytes of a file with certificates and one with their key, both in PEM. `http.serveSecureAt(address, tls.newConfig([id], []), h)` then serves with it, and `http.serveSecure` takes a listener and a `Latest[http.ServerTls]`, which `Latest(Share(http.newServerTls(config)))` makes. When certificates are renewed, `by.set(Share(http.newServerTls(next)))` shows the new ones to all who come from then on, and open connections stay as they are. Clients that know HTTP/2 use it, unless the second argument of `tls.newConfig` names protocols without `h2`. With several identities, a client is shown the one for the host that it asks for. `clients` in a `tls.Config` says which clients have to show a certificate, and with `keys` a client that comes back is known by a ticket. A client that shows a certificate, trusts others than the system does, or comes back with a ticket gives `net.ClientTls` to `net.connectTlsWith`, or to `setTls` of an `http.Client`.
 
 When the state must survive a restart, or laws are to speak of it, the choice is a server [that keeps its state](#servers-that-keep-their-state), which responds to one request after the other.
 
@@ -308,7 +308,7 @@ impl Live:
     asks: Sender[Ask]
 
     fn talk(self, request: http.Request, client: net.Address, socket: websocket.Socket):
-        if self.asks.send(Watch(socket.speaker())) is Err:
+        if self.asks.send(Watch(socket.sender())) is Err:
             return
         for m in socket:
             match m:
@@ -319,7 +319,7 @@ impl Live:
 ```
 
 - The loop over `socket` goes over the messages of the other side until it has gone. `socket.send(m)` answers.
-- `socket.speaker()` is for other coroutines, which send with it at any time. Here the coroutine that has the notes keeps the speakers and tells all of them what is new. It uses `sendWithin(m, time.zero)` and leaves out whoever is too slow, because otherwise one of them holds up all.
+- `socket.sender()` is for other coroutines, which send with it at any time. Here the coroutine that has the notes keeps the speakers and tells all of them what is new. It uses `sendWithin(m, time.zero)` and leaves out whoever is too slow, because otherwise one of them holds up all.
 - `websocket.newUpgrade(h)` refuses pages of other sites, whose requests come with the cookies of the user. `websocket.Upgrade(h, origins, protocols, most, idle)` names sites that may, protocols, the size of a message and how long a side may be silent before it is asked whether it is there.
 - `websocket.connect(url, h, limit)` is a client with the same kind of handler.
 

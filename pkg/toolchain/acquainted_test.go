@@ -66,7 +66,7 @@ impl welcoming(asks: int, certificates: bytes, key: bytes, trusted: bytes) -> in
                         mut said: bytes = "from ".clone()
                         said.append(line.peerCertificate())
                         _ = line.write(said)
-                        line.sayEnd()
+                        line.closeNotify()
                     case Err(_):
                         pass
             return n
@@ -83,14 +83,14 @@ use std::time
 fn visit(address: bytes, by: net.ClientTls, mut out: bytes) -> Result[Option[tls.Ticket], errors.Problem]:
     require by.isValid()
     ensure true
-    mut line = try net.connectSecureWith(address, by, 10 * time.second)
+    mut line = try net.connectTlsWith(address, by, 10 * time.second)
     _ = try line.write("hello")
     mut got: bytes = []
     for _ in range(1000):
         n = try line.read(mut got, 1000)
         if n == 0:
             break
-    line.sayEnd()
+    line.closeNotify()
     out.append(got)
     out.push('\n')
     return Ok(line.ticket())

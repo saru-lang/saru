@@ -74,7 +74,7 @@ var exceptions = map[string]string{
 	"net::http::routes.delete":           "it is named after the method DELETE, as get and post are after theirs",
 	"net.Stream.readAvailable":           acts,
 	"net.Connection.readAvailable":       acts,
-	"net.SecureConnection.readAvailable": acts,
+	"net.TlsConnection.readAvailable":    acts,
 	"log::syslog.formatLocal":            "a line is written, for which the facility is one value of several",
 	"log::syslog.formatRemote":           "as formatLocal",
 	"log::syslog.open":                   "it opens the log, and a facility does not",
