@@ -1,0 +1,286 @@
+package frontend
+
+import (
+	"cmp"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/saru-lang/saru/pkg/core"
+)
+
+// Mistakes gives all mistakes of a package that Load refused, of which first is the one that
+// Load gave. It reads the package once more and goes on past each mistake, so it finds those
+// that do not depend on each other. What it reads is of no use to anybody else and is
+// thrown away: only Load gives a program, and none that has a mistake.
+func Mistakes(root *Package, lib Library, first *core.Diagnostic) []*core.Diagnostic {
+	s := collect(root, lib, nil)
+	if len(s.unused) > 0 {
+		// Nobody knows if these are meant for code or for promises, so they are wrong if
+		// they fit neither.
+		again := collect(root, lib, s.unused)
+		for _, name := range slices.Sorted(maps.Keys(again.unused)) {
+			s.left = append(s.left, s.unused[name]...)
+		}
+	}
+	// Of two in one line the first is named, and one that says what is wrong with a promise
+	// before one that says that nothing keeps it.
+	slices.SortStableFunc(s.left, func(a, b *core.Diagnostic) int {
+		switch open := a.Code == unimplemented; {
+		case open == (b.Code == unimplemented):
+			return 0
+		case open:
+			return 1
+		}
+		return -1
+	})
+	var out []*core.Diagnostic
+	for _, d := range append([]*core.Diagnostic{first}, s.left...) {
+		at := func(o *core.Diagnostic) bool { return o.Pos.File == d.Pos.File && o.Pos.Line == d.Pos.Line }
+		if _, own := s.files[d.Pos.File]; own && !slices.ContainsFunc(out, at) && !s.follows(d) {
+			out = append(out, d)
+		}
+	}
+	if len(out) == 0 {
+		return []*core.Diagnostic{first}
+	}
+	slices.SortStableFunc(out, func(a, b *core.Diagnostic) int {
+		return cmp.Or(strings.Compare(a.Pos.File, b.Pos.File), a.Pos.Line-b.Pos.Line, a.Pos.Col-b.Pos.Col)
+	})
+	return out
+}
+
+// collect reads a package and goes on past each mistake.
+func collect(root *Package, lib Library, asPromise map[string][]*core.Diagnostic) *search {
+	s := &search{files: root.Files, all: true, unused: map[string][]*core.Diagnostic{}, asPromise: asPromise}
+	defer func() {
+		// Where a part is missing, the rest may go wrong in ways that nobody foresaw. What
+		// was found until then is still true.
+		if d, ok := recover().(*core.Diagnostic); ok {
+			s.passes(d)
+		}
+	}()
+	if _, _, bad := load(root, lib, nil, s); bad != nil {
+		s.passes(bad)
+	}
+	return s
+}
+
+// unusedOnes reads what nothing in the package uses.
+func (c *checker) unusedOnes(first *module) {
+	c.tried(func() { c.unusedConstants(first) })
+	c.work()
+	for _, d := range first.defs {
+		if !d.lazy {
+			continue
+		}
+		c.at = context{mod: first}
+		any, f, before := c.anyTypes(d.params, c.at), c.fns[first.full(d.Name)], slices.Clip(c.search.left)
+		name := instanceName(first.full(d.Name), any)
+		if f != nil && c.prog.Fn(c.fnName(f, any)) != nil {
+			continue
+		}
+		c.tried(func() {
+			if _, promise := c.search.asPromise[name]; f != nil && !promise {
+				c.fn(f, any)
+				return
+			}
+			c.def(d, any)
+			c.seek(name)
+		})
+		c.work()
+		if bad := c.search.left[len(before):]; len(bad) > 0 {
+			c.search.unused[name], c.search.left = bad, before
+		}
+	}
+}
+
+// unimplemented is the code for a promise that nothing keeps.
+const unimplemented = "unimplemented-spec"
+
+// lost is a name that a part with a mistake would have declared.
+type lost struct {
+	name string
+	// at is where the part is, and by the place of its mistake, which may be elsewhere.
+	at, by core.Pos
+	// within says that it is one of a function, which others do not see.
+	within bool
+	// module says that it is one of a module, which only a dot follows.
+	module bool
+}
+
+// loses notes the names of a part that is left out.
+func (s *search) loses(at, by core.Pos, within bool, names ...string) {
+	for _, n := range names {
+		if n != "" && n != unwanted {
+			s.lost = append(s.lost, lost{name: n, at: at, by: by, within: within})
+		}
+	}
+}
+
+// follows says that a mistake comes from another one: it speaks of a name that is only not
+// there because what declares it was left out.
+func (s *search) follows(d *core.Diagnostic) bool {
+	if d.Code == "unread" && slices.ContainsFunc(s.left, func(o *core.Diagnostic) bool { return o.Code != "unread" }) {
+		return true // what would read it may be what is wrong
+	}
+	if d.Code == "missing-return" && slices.ContainsFunc(s.left, func(o *core.Diagnostic) bool { return o.Pos != d.Pos && s.sameDeclaration(o.Pos, d.Pos) }) {
+		return true
+	}
+	return slices.ContainsFunc(s.lost, func(l lost) bool {
+		if l.by == d.Pos || (l.within || l.module) && !strings.HasPrefix(d.Code, "unknown-") || l.within && !s.sameDeclaration(l.at, d.Pos) {
+			return false
+		}
+		return regexp.MustCompile(`(^|\W)` + regexp.QuoteMeta(l.name) + `(\W|$)`).MatchString(d.Message)
+	})
+}
+
+// sameDeclaration says that no declaration begins between two places.
+func (s *search) sameDeclaration(a, b core.Pos) bool {
+	if a.File != b.File {
+		return false
+	}
+	lines := strings.Split(s.files[a.File], "\n")
+	from, to := min(a.Line, b.Line), min(max(a.Line, b.Line), len(lines))
+	return !slices.ContainsFunc(lines[from:to], func(l string) bool { return l != "" && l[0] != ' ' && l[0] != ')' && l[0] != '#' })
+}
+
+// mistake ends a declaration, or is only noted where somebody looks for all mistakes and the
+// rest of the declaration is understood all the same.
+func (m *module) mistake(pos core.Pos, code, format string, args ...any) {
+	var bad *core.Diagnostic
+	func() {
+		defer core.Catch(&bad)
+		core.Fail(pos, code, format, args...)
+	}()
+	if m.search == nil || !m.search.all {
+		panic(bad)
+	}
+	m.search.passes(bad)
+}
+
+// abandons gives up a promise of which a part was left out, since what is left of it would
+// say something else.
+func (p *parser) abandons() {
+	if !p.broken || !p.spec {
+		return
+	}
+	s := p.src.search
+	last := s.left[len(s.left)-1]
+	s.left = s.left[:len(s.left)-1]
+	panic(last)
+}
+
+// foundation does a part of the work that the rest needs for all of a module. Where somebody looks
+// for all mistakes, one in it ends the reading, since much would follow from it.
+func (c *checker) foundation(run func()) {
+	if c.search != nil && c.search.all {
+		run()
+		return
+	}
+	c.tried(run)
+}
+
+// triedStatement checks one. If it has a mistake, what it would have declared is not known,
+// and the blocks below it are read all the same.
+func (c *checker) triedStatement(s *core.Stmt) {
+	if c.search == nil || !c.search.all {
+		c.tried(func() { c.stmt(s) })
+		return
+	}
+	before, blocks, live := len(c.search.left), c.search.blocks, maps.Clone(c.live)
+	if c.tried(func() { c.stmt(s) }) {
+		return
+	}
+	last := len(c.search.left) - 1
+	by := c.search.left[last].Pos
+	c.search.loses(s.Pos, by, true, s.Name)
+	if c.search.blocks > blocks {
+		if last > before { // a mistake within it is why the statement as a whole has one
+			c.search.left = c.search.left[:last]
+		}
+		return
+	}
+	done := c.done
+	read := func(b []*core.Stmt) {
+		c.live, c.done = maps.Clone(live), false
+		c.tried(func() { c.block(b) })
+	}
+	read(s.Then)
+	read(s.Else)
+	for _, a := range s.Arms {
+		c.search.loses(s.Pos, by, true, a.Binds...)
+		read(a.Body)
+	}
+	c.live, c.done = live, done
+}
+
+// tried does a part of the work on a module. Where somebody looks for all mistakes, one in it
+// ends this part alone.
+func (m *module) tried(run func()) {
+	if m.search == nil || !m.search.all {
+		run()
+		return
+	}
+	var bad *core.Diagnostic
+	func() {
+		defer core.Catch(&bad)
+		run()
+	}()
+	if bad != nil {
+		m.search.passes(bad)
+	}
+}
+
+// statement reads one, or passes by it if it has a mistake and somebody looks for all of them.
+func (p *parser) statement() []*core.Stmt {
+	if p.src.search == nil || !p.src.search.all {
+		return p.stmt()
+	}
+	before, start := *p, p.peek()
+	var out []*core.Stmt
+	var bad *core.Diagnostic
+	func() {
+		defer core.Catch(&bad)
+		out = p.stmt()
+		p.ends()
+	}()
+	if bad == nil {
+		return out
+	}
+	p.src.search.passes(bad)
+	*p = before
+	p.broken = true
+	var named []string
+	for ahead := true; p.at == before.at || !p.toks[p.at].newline || p.toks[p.at].col > start.col; p.at++ {
+		t := p.toks[p.at]
+		if t.kind == 'e' {
+			break
+		}
+		if ahead = ahead && (!reserved[t.text] || t.text == "mut") && t.text != "=" && t.text != ":"; ahead && t.kind == 'n' {
+			named = append(named, t.text)
+		}
+		p.reads(t.text)
+	}
+	p.src.search.loses(start.pos, bad.Pos, true, named...)
+	return nil
+}
+
+// declares lists the names that a declaration between two words of the file brings.
+func declares(toks []token) (out []string) {
+	kind := ""
+	for _, t := range toks {
+		if t.kind == 'n' && slices.Contains([]string{"fn", "impl", "type", "law", "proof", "lemma", "const", "interface"}, t.text) && kind == "" {
+			kind = t.text
+			continue
+		}
+		if kind != "type" && kind != "interface" && len(out) > 0 {
+			break
+		}
+		if t.kind == 'n' && !reserved[t.text] && (kind != "" || !slices.Contains([]string{"pub", "extern", "ghost", "opaque", slow}, t.text)) {
+			out = append(out, t.text)
+		}
+	}
+	return out
+}

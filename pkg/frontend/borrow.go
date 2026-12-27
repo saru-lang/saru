@@ -83,38 +83,41 @@ func newBreakPoint(t *tracker) *breakPoint {
 	return &breakPoint{tracker: &tracker{views: map[string]sources{}, base: maps.Clone(t.base), coroutines: map[string]sources{}, ended: map[string]string{}}}
 }
 
-func borrows(prog *core.Program, calls map[string][]string) {
+func (c *checker) borrows() {
+	prog, calls := c.prog, c.calls
 	order := slices.Clone(prog.Fns)
 	slices.SortStableFunc(order, func(a, b *core.Fn) int { return a.Group - b.Group })
 	for _, f := range order {
-		if f.Proof || f.Extern {
-			continue
-		}
-		t := &tracker{prog: prog, calls: calls, fn: f, views: map[string]sources{}, base: map[string]sources{}, coroutines: map[string]sources{}, ended: map[string]string{}, around: map[string]sources{}}
-		for _, p := range f.Params {
-			switch {
-			case p.Ghost:
-			case p.Type.Kind == core.Slice && !prog.Views(p.Type.Elem):
-				t.views[p.Name] = sources{{p.Name, ""}: true}
-			case prog.Views(p.Type):
-				t.views[p.Name] = sources{{"^" + p.Name, ""}: true}
-				if p.Type.Kind == core.Slice {
-					t.views[p.Name][source{p.Name, ""}] = true
+		c.tried(func() {
+			if f.Proof || f.Extern {
+				return
+			}
+			t := &tracker{prog: prog, calls: calls, fn: f, views: map[string]sources{}, base: map[string]sources{}, coroutines: map[string]sources{}, ended: map[string]string{}, around: map[string]sources{}}
+			for _, p := range f.Params {
+				switch {
+				case p.Ghost:
+				case p.Type.Kind == core.Slice && !prog.Views(p.Type.Elem):
+					t.views[p.Name] = sources{{p.Name, ""}: true}
+				case prog.Views(p.Type):
+					t.views[p.Name] = sources{{"^" + p.Name, ""}: true}
+					if p.Type.Kind == core.Slice {
+						t.views[p.Name][source{p.Name, ""}] = true
+					}
 				}
 			}
-		}
-		inner := map[string]bool{}
-		for _, p := range f.Params {
-			inner[p.Name] = p.Type.Kind != core.Slice || prog.Views(p.Type.Elem)
-		}
-		if t.block(f.Body, inner) {
-			t.leave(f.Pos)
-		}
-		for _, n := range f.From {
-			if inner[n] {
-				f.Inner = append(f.Inner, n)
+			inner := map[string]bool{}
+			for _, p := range f.Params {
+				inner[p.Name] = p.Type.Kind != core.Slice || prog.Views(p.Type.Elem)
 			}
-		}
+			if t.block(f.Body, inner) {
+				t.leave(f.Pos)
+			}
+			for _, n := range f.From {
+				if inner[n] {
+					f.Inner = append(f.Inner, n)
+				}
+			}
+		})
 	}
 }
 

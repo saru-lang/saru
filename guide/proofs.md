@@ -60,11 +60,11 @@ lemma powerGrows(n: int):
 
 If it fails, write the steps that it lacks, mostly equal lists such as `(a + b)[1:] == a[1:] + b`, and the calls of itself too if it still fails: once there is one, no others are looked for.
 
-**Calls of lemmas.** Where a claim fails, `check` tries it again with the lemmas of the same module, as `totalOfThree` above uses `joined`.
+**Calls of lemmas.** Where a claim fails, `check` tries it again with the lemmas of the same module, as `totalOfThree` above uses `joined`, and with each `pub law` of the modules that it uses.
 
 - A lemma is only used for what comes after it: code comes after all lemmas, a lemma after those above it in its file or in a file whose name comes first. So a lemma that others need stands above them.
 - What it says has to tell what its parameters are, as `total(a + b)` does. One that speaks of them only by `+`, `*` or `<=` is called by hand, and so, mostly, is one whose `require` takes a proof of its own.
-- A lemma of another module is not looked for, nor one for any type `T` that nothing calls for the type at hand.
+- A law of another module is only used if one term of it, such as `down(n)`, names all its parameters. A lemma of another module is not looked for, nor a lemma for any type `T` that nothing calls for the type at hand.
 
 ## Ranges in loops
 
@@ -88,9 +88,36 @@ impl total(lines: List[Line]) -> int:
     return out
 ```
 
-Where a comparison of sizes fails, `check` multiplies the most that a number changes by in one round with the number of rounds. Both need a limit, from a `require` or the invariant of a type, and the message names the one that is missing. This is found only for a variable that is a number itself, not for a field such as `self.total`, and only where a fixed amount per round bounds it. Any other, such as `h < 1000` after `h = mix(h)`, takes an invariant.
+Where a comparison of sizes fails, `check` multiplies the most that a number changes by in one round with the number of rounds. Both need a limit, from a `require` or the invariant of a type, and the message names the one that is missing. This is found only for a variable that is a number itself, not for a field such as `self.total`, and only where a fixed amount per round bounds it. Any other, such as `h < 1000` after `h = mix(h)`, takes an invariant. Where a loop multiplies, as in `out = out * 2`, an invariant with what is left to do, such as `power(n) == out * power(left)`, limits `out` once lemmas show `1 <= power(left)` and a limit of `power(n)`.
 
 ## When a claim fails without a counterexample
+
+With `too weak`, no proof exists. A proof knows of a call only what the function promises, and `check` found an answer that the promise allows and that makes the claim false:
+
+```python spec.sa
+fn half(n: int) -> int:
+    require 0 <= n <= 100
+    ensure 0 <= result <= n
+
+law halfOfTen():
+    ensure half(10) == 5
+```
+
+```python half.sa
+impl half(n: int) -> int:
+    return n // 2
+
+proof halfOfTen():
+    pass
+```
+
+```text
+half.sa:4:1: unproved: cannot prove that a check of spec halfOfTen (spec.sa:6:21)
+  goal: half(10) == 5
+  too weak: half(10) may give 3 by what half promises, and then the check at spec.sa:6:21 fails, which is half(10) == 5. No proof can show this before spec.sa:1 says more of half. That is for whoever writes the spec, since no impl and no proof can make up for it
+```
+
+For a helper outside of `spec.sa`, add to its `ensure` lines what the message shows to be missing. In all other cases:
 
 1. Read the goal, the `note` below it, which is what the library says of the promise, and the facts of `check --json`. A missing fact about a variable of a loop is a missing invariant. A `…` stands for the inner parts of a value that is too long to show. Claims that wait for others that failed are only counted.
 2. Work on one function with `check --only FUNCTION DIR`. Add an `assert` for each step that you would write on paper, and see which fails first.

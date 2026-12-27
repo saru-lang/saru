@@ -29,7 +29,7 @@ The files of `std` have the layout and the order of `saru fmt`, and a test holds
 
 `go run ./cmd/provestd` proves the standard library, which `saru` carries inside and does not prove again for those who use it. [The cache](docs/toolchain.md#the-cache) makes that short: a proof is kept under a digest of the claim and of all that it rests on. Whatever a change affects is proved anew, and everything else is found there and checked by the kernel again.
 
-Leave `SARU_CACHE` unset. With an empty cache, a check takes the processors from everything else on the machine for minutes and shows nothing that the usual cache would hide, with one exception. After a change to how `pkg/prover` searches, a kept proof can hide that the prover no longer finds it. CI covers that case: it starts without proofs when `pkg/prover`, `pkg/kernel` or `pkg/verify` have changed. To measure the prover on your machine, use an empty cache for the single modules that you compare.
+Leave `SARU_CACHE` unset. With an empty cache, a check takes the processors from everything else on the machine for minutes and shows nothing that the usual cache would hide. A proof is kept for the search that found it, so after a change to `pkg/prover`, `pkg/kernel` or `pkg/verify` each claim is searched again, here as in CI. To measure how long the prover takes, use an empty cache for the single modules that you compare.
 
 ## The guide
 

@@ -41,12 +41,17 @@ func (g *gen) order() map[core.Pos]int {
 			rests[f.Pos] = append(rests[f.Pos], g.carried...)
 		}
 	}
+	depth := g.depths()
 	fns := slices.Clone(g.prog.Fns)
 	slices.SortStableFunc(fns, func(a, b *core.Fn) int {
 		if a.Proof != b.Proof {
 			return map[bool]int{true: -1, false: 1}[a.Proof]
 		}
-		return cmp.Or(cmp.Compare(a.Pos.File, b.Pos.File), cmp.Compare(a.Pos.Line, b.Pos.Line), cmp.Compare(a.Pos.Col, b.Pos.Col))
+		// What laws rest on comes before what they are known to.
+		if a, b := g.early[a.Pos], g.early[b.Pos]; a != b {
+			return map[bool]int{true: -1, false: 1}[a]
+		}
+		return cmp.Or(cmp.Compare(depth[a.Module], depth[b.Module]), cmp.Compare(a.Pos.File, b.Pos.File), cmp.Compare(a.Pos.Line, b.Pos.Line), cmp.Compare(a.Pos.Col, b.Pos.Col))
 	})
 	number, seen := map[core.Pos]int{}, map[core.Pos]bool{}
 	var visit func(p core.Pos)
@@ -74,6 +79,29 @@ func (g *gen) order() map[core.Pos]int {
 		}
 	}
 	return number
+}
+
+// depths numbers the modules so that each comes after those that it uses, which is why their
+// laws are there for it.
+func (g *gen) depths() map[string]int {
+	depth := map[string]int{}
+	var visit func(m string) int
+	visit = func(m string) int {
+		if d, ok := depth[m]; ok {
+			return d
+		}
+		depth[m] = 0 // modules of the language may use each other
+		most := 0
+		for _, used := range g.prog.Uses[m] {
+			most = max(most, visit(used)+1)
+		}
+		depth[m] = most
+		return most
+	}
+	for _, m := range slices.Sorted(maps.Keys(g.prog.Uses)) {
+		visit(m)
+	}
+	return depth
 }
 
 // helpers has the lemmas that claims may use though no step calls them.
@@ -116,7 +144,8 @@ func (h *helpers) at(from *way) *help {
 	}
 	var out *help
 	for _, l := range g.prog.Fns {
-		if l.Module != from.fn.Module || h.order[l.Pos] >= h.order[from.fn.Pos] || !g.helps(l) {
+		own := l.Module == from.fn.Module
+		if !own && !g.offers(l, from.fn.Module) || h.order[l.Pos] >= h.order[from.fn.Pos] || !g.helps(l) {
 			continue
 		}
 		s, ok := h.stated[l]
@@ -124,17 +153,25 @@ func (h *helpers) at(from *way) *help {
 			s = g.helper(l)
 			h.stated[l] = s
 		}
-		if s == nil {
+		if s == nil || !own && !s.search.Direct() {
 			continue
 		}
 		if out == nil {
 			out = &help{env: &kernel.Env{Defs: maps.Clone(from.env.Defs), Data: from.env.Data, Opaque: from.env.Opaque, Computed: from.env.Computed}}
 		}
 		out.env.Defs[s.def.Name] = s.def
-		out.by = append(out.by, s.search)
+		by := *s.search
+		by.Foreign = !own
+		out.by = append(out.by, &by)
 	}
 	h.of[from] = out
 	return out
+}
+
+// offers says whether f proves a law that a module knows from one that it uses. What uses a
+// module has no say in what is proved there.
+func (g *gen) offers(f *core.Fn, to string) bool {
+	return f.Implements != nil && f.Implements.Law && f.Implements.Public && slices.Contains(g.prog.Uses[to], f.Module)
 }
 
 // helps says whether f is a lemma that is proved and that a claim does not know
@@ -165,6 +202,7 @@ func (g *gen) helper(f *core.Fn) *helper {
 	if search == nil {
 		return nil
 	}
+	search.OfTable = f.Module == "std/builtin/map" || f.Module == "std/builtin/set"
 	for _, t := range slices.Concat(k.Params, requires, ensures) {
 		t.Settle()
 	}

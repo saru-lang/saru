@@ -12,6 +12,10 @@ import (
 // environment has it as the only lemma of a def by that name, which has neither
 // parameters nor a meaning.
 type Helper struct {
+	// Foreign says that it is a law of another module than the claim, and OfTable that it
+	// is one of Map or Set.
+	Foreign  bool
+	OfTable  bool
 	name     string
 	params   []*kernel.Term
 	requires []*kernel.Term
@@ -68,6 +72,37 @@ func NewHelper(name string, params, requires, ensures []*kernel.Term) *Helper {
 	return h
 }
 
+// Direct says that a call of a def is enough to find what the parameters stand for, and that
+// none of them is only the place of an element. To compare several terms with all that is
+// known, or a place with all that a list may have, takes so long that only few helpers can
+// do it.
+func (h *Helper) Direct() bool {
+	if len(h.ways[0]) > 1 || h.ways[0][0].Op != kernel.OpApp {
+		return false
+	}
+	found := map[string]bool{}
+	var look func(t *kernel.Term)
+	look = func(t *kernel.Term) {
+		if t.Op == kernel.OpVar {
+			found[t.Name] = true
+		}
+		args := t.Args
+		if t.Op == kernel.OpAt || t.Op == kernel.OpSlice {
+			args = args[:1]
+		}
+		for _, a := range args {
+			look(a)
+		}
+	}
+	look(h.ways[0][0])
+	return !slices.ContainsFunc(h.params, func(p *kernel.Term) bool { return !found[p.Name] })
+}
+
+// about says whether a claim speaks of the def that a direct helper finds its parameters in.
+func (h *Helper) about(goal *kernel.Term) bool {
+	return goal.Op == kernel.OpApp && goal.Name == h.ways[0][0].Name || slices.ContainsFunc(goal.Args, h.about)
+}
+
 // names counts the parameters in t that are not known.
 func (h *Helper) names(t *kernel.Term, known map[string]bool) (n int) {
 	for _, p := range h.params {
@@ -120,6 +155,9 @@ func (s *search) help(terms []known, try maker) *result {
 		heads[h] = append(heads[h], k)
 	}
 	for _, h := range s.helpers {
+		if h.Foreign && !s.laws {
+			continue
+		}
 		for _, way := range h.ways {
 			var end *result
 			s.found(h, way, 0, heads, map[string]*kernel.Term{}, func(gen int, at map[string]*kernel.Term) bool {
@@ -163,6 +201,7 @@ func (s *search) tell(h *Helper, gen int, at map[string]*kernel.Term, try maker)
 			}
 		}
 	}
+	s.notes.ofTable = s.notes.ofTable || h.OfTable
 	return try(name, gen+1, &kernel.Step{Rule: kernel.Known, Terms: args})
 }
 

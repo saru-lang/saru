@@ -578,7 +578,7 @@ impl top(xs: List[int]) -> int:
 			impl, spec = version, top+"fn most(vs: List[Version]) -> int:\n    return len(vs)\n"
 		}
 		ds := check(t, map[string]string{"spec.sa": spec, "a.sa": impl}).Diagnostics
-		if len(ds) == 0 || ds[0].Code != "weakened-spec" {
+		if !slices.ContainsFunc(ds, func(d *core.Diagnostic) bool { return d.Code == "weakened-spec" }) {
 			t.Errorf("%s: got %v, not weakened-spec", name, ds)
 		}
 	}
@@ -1239,7 +1239,7 @@ func TestImplHasTheRequireOfItsMethod(t *testing.T) {
 		t.Error(ds)
 	}
 	ds := check(t, map[string]string{"spec.sa": spec, "a.sa": impl + "        require self.price > 5\n        return self.price // 2\n"}).Diagnostics
-	if len(ds) == 0 || ds[0].Code != "weakened-spec" {
+	if !slices.ContainsFunc(ds, func(d *core.Diagnostic) bool { return d.Code == "weakened-spec" }) {
 		t.Errorf("got %v, not weakened-spec", ds)
 	}
 }

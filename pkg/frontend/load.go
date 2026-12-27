@@ -91,7 +91,7 @@ func load(root *Package, lib Library, proofs map[string]bool, search *search) (p
 	defer core.Catch(&diag)
 	c := &checker{
 		search: search,
-		prog:   &core.Program{}, spokenOf: map[string]core.Pos{}, declares: map[*core.Spec]*specDecl{}, sought: map[string]bool{}, unmade: map[string]func(){}, leads: map[string][]string{}, anyOf: map[string]string{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
+		prog:   &core.Program{}, spokenOf: map[string]core.Pos{}, declares: map[*core.Spec]*specDecl{}, sought: map[string]bool{}, unmade: map[string]func(){}, leads: map[string][]string{}, anyOf: map[string]string{}, usedWith: map[*module][][]*core.Type{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
 		made: map[string]made{}, opaque: map[string]*interfaceDecl{}, interfaces: map[string]*interfaceDecl{},
 		defs: map[string]*defDecl{}, specs: map[string]*specDecl{}, fns: map[string]*fnDecl{},
 		calls: map[string][]string{}, promised: map[string][]string{}, required: map[string][]string{}, gathers: map[string]string{}, listing: map[parameter]bool{}, texts: map[string]*constant{}, brief: map[string]bool{}, mixes: map[string]*mixed{}, lambdas: map[string]*typeEntry{}, over: map[string]string{}, modelling: map[string]bool{}, again: map[string]bool{}, elements: map[string]string{},
@@ -101,7 +101,7 @@ func load(root *Package, lib Library, proofs map[string]bool, search *search) (p
 	first := &module{pkg: root, search: c.search}
 	first.read(root.Module(""))
 	if root.Program() {
-		first.entry()
+		first.tried(first.entry)
 	}
 	order := []*module{first, language()}
 	c.mods[""] = first
@@ -172,36 +172,44 @@ func load(root *Package, lib Library, proofs map[string]bool, search *search) (p
 				c.mods[path], order[i].seen[short] = m, m
 				order = append(order, m)
 			})
+			if c.search != nil && order[i].seen[short] == nil {
+				c.search.lost = append(c.search.lost, lost{name: short, by: order[i].uses[short].pos, module: true})
+			}
 		}
 	}
 	c.derive(order)
 	for _, m := range order {
 		if !m.language { // it was joined when it was made
-			c.tried(m.join)
+			c.foundation(m.join)
 		}
 	}
-	c.tried(func() { constants(order) })
+	c.foundation(func() { constants(order) })
 	for _, m := range order {
 		if !m.language {
-			c.tried(m.clear)
+			c.foundation(m.clear)
 		}
 	}
+	c.prog.Uses = map[string][]string{}
 	for _, m := range order {
 		m.ownNames = map[string]bool{}
+		for _, used := range m.seen {
+			c.prog.Uses[m.path] = append(c.prog.Uses[m.path], used.path)
+		}
+		slices.Sort(c.prog.Uses[m.path])
 	}
 	for _, m := range order {
-		c.tried(func() { c.declareAll(m) })
-		c.tried(func() { c.apartFromConstants(m) })
+		c.foundation(func() { c.declareAll(m) })
+		c.foundation(func() { c.apartFromConstants(m) })
 	}
-	c.tried(func() { c.extend(order) })
-	c.tried(c.apartHomes)
-	c.tried(func() { c.storable(order) })
+	c.foundation(func() { c.extend(order) })
+	c.foundation(c.apartHomes)
+	c.foundation(func() { c.storable(order) })
 	for _, m := range order {
-		c.tried(func() { c.lawsOfTypes(m) })
+		c.foundation(func() { c.lawsOfTypes(m) })
 	}
-	c.tried(func() { c.definable(order) })
-	c.tried(func() { c.selves(order) })
-	c.tried(c.list)
+	c.foundation(func() { c.definable(order) })
+	c.foundation(func() { c.selves(order) })
+	c.foundation(c.list)
 	for _, f := range first.fns {
 		if f.Name == root.Entry && len(f.params) == 0 {
 			f.lazy = false
@@ -214,8 +222,13 @@ func load(root *Package, lib Library, proofs map[string]bool, search *search) (p
 	}
 	c.work()
 	if c.search != nil {
-		c.triedAll(first)
-		return c.prog, "", nil
+		if !c.search.all {
+			c.triedAll(first)
+			return c.prog, "", nil
+		}
+		if c.unusedOnes(first); len(c.search.left)+len(c.search.unused) > 0 {
+			return c.prog, "", nil // what follows takes the package for whole
+		}
 	}
 	for _, m := range order {
 		m.noFormer()
@@ -249,6 +262,10 @@ func load(root *Package, lib Library, proofs map[string]bool, search *search) (p
 		c.seek(n)
 		c.work()
 	}
+	for _, m := range order {
+		c.handyLaws(m)
+	}
+	c.work()
 	c.mix()
 	c.keepable()
 	c.layouts()
@@ -260,7 +277,7 @@ func load(root *Package, lib Library, proofs map[string]bool, search *search) (p
 	c.steadies()
 	c.quiet()
 	c.fixed()
-	borrows(c.prog, c.calls)
+	c.borrows()
 	if root.Program() {
 		c.prog.Main = c.prog.Fn(begin)
 	}
@@ -334,34 +351,38 @@ func (c *checker) declareAll(m *module) {
 		}
 	}
 	for i, d := range append(m.logic[:len(m.logic):len(m.logic)], m.machine...) {
-		n := m.full(d.Name)
-		if !capital(d.Name) && !textTypes[d.Name] {
-			core.Fail(d.Pos, "syntax", "the name of a type starts with a capital letter")
-		}
-		e := c.types[n]
-		if e == nil {
-			e = &typeEntry{name: n, params: d.params}
-			c.types[n] = e
-		}
-		if len(e.params) != len(d.params) {
-			core.Fail(d.Pos, "type", "%s has another number of type parameters in its type", d.Name)
-		}
-		side, vs := &e.logic, d.Logic
-		if i >= len(m.logic) {
-			side, vs = &e.machine, d.Machine
-		}
-		if *side != nil {
-			core.Fail(d.Pos, "duplicate", "type %s is declared twice", d.Name)
-		}
-		*side = d
-		variant(e, vs, d.Pos)
+		c.tried(func() {
+			n := m.full(d.Name)
+			if !capital(d.Name) && !textTypes[d.Name] {
+				core.Fail(d.Pos, "syntax", "the name of a type starts with a capital letter")
+			}
+			e := c.types[n]
+			if e == nil {
+				e = &typeEntry{name: n, params: d.params}
+				c.types[n] = e
+			}
+			if len(e.params) != len(d.params) {
+				core.Fail(d.Pos, "type", "%s has another number of type parameters in its type", d.Name)
+			}
+			side, vs := &e.logic, d.Logic
+			if i >= len(m.logic) {
+				side, vs = &e.machine, d.Machine
+			}
+			if *side != nil {
+				core.Fail(d.Pos, "duplicate", "type %s is declared twice", d.Name)
+			}
+			*side = d
+			variant(e, vs, d.Pos)
+		})
 	}
 	for _, d := range m.interfaces {
-		n := m.full(d.name)
-		if c.interfaces[n] != nil || c.types[n] != nil || !capital(d.name) {
-			core.Fail(d.pos, "duplicate", "an interface needs a name of its own that starts with a capital letter")
-		}
-		c.interfaces[n] = d
+		c.tried(func() {
+			n := m.full(d.name)
+			if c.interfaces[n] != nil || c.types[n] != nil || !capital(d.name) {
+				core.Fail(d.pos, "duplicate", "an interface needs a name of its own that starts with a capital letter")
+			}
+			c.interfaces[n] = d
+		})
 	}
 	define := func(d *defDecl) {
 		n := m.full(d.Name)
@@ -371,32 +392,38 @@ func (c *checker) declareAll(m *module) {
 		c.defs[n] = d
 	}
 	for _, d := range m.defs {
-		d.Checks = where(d.requires, d.Checks)
-		define(d)
+		c.tried(func() {
+			d.Checks = where(d.requires, d.Checks)
+			define(d)
+		})
 	}
 	for _, s := range m.specs {
-		n := m.full(s.Name)
-		if c.specs[n] != nil {
-			core.Fail(s.Pos, "duplicate", "%s is declared twice", s.Name)
-		}
-		c.specs[n] = s
-		// A spec that computes its answer is also a def, so that laws and other
-		// specs can speak of it.
-		if s.Returns != nil && (c.defs[n] == nil || len(s.promised) > 0) {
-			// What is checked of the answer needs to hold only where the spec does.
-			checks := where(s.Requires, s.promised)
-			define(&defDecl{decl: s.decl, requires: s.Requires, Def: &core.Def{
-				Pos: s.Pos, Name: s.Name, Params: s.Params, Result: s.Result.Type, ResultName: s.Result.Name,
-				Decreases: s.Decreases, Checks: checks, Body: s.Returns, Opaque: s.opaque,
-			}})
-		}
+		c.tried(func() {
+			n := m.full(s.Name)
+			if c.specs[n] != nil {
+				core.Fail(s.Pos, "duplicate", "%s is declared twice", s.Name)
+			}
+			c.specs[n] = s
+			// A spec that computes its answer is also a def, so that laws and other
+			// specs can speak of it.
+			if s.Returns != nil && (c.defs[n] == nil || len(s.promised) > 0) {
+				// What is checked of the answer needs to hold only where the spec does.
+				checks := where(s.Requires, s.promised)
+				define(&defDecl{decl: s.decl, requires: s.Requires, Def: &core.Def{
+					Pos: s.Pos, Name: s.Name, Params: s.Params, Result: s.Result.Type, ResultName: s.Result.Name,
+					Decreases: s.Decreases, Checks: checks, Body: s.Returns, Opaque: s.opaque,
+				}})
+			}
+		})
 	}
 	for _, f := range m.fns {
-		n := m.full(f.Name)
-		if c.fns[n] != nil {
-			core.Fail(f.Pos, "duplicate", "fn %s is declared twice", f.Name)
-		}
-		c.fns[n] = f
+		c.tried(func() {
+			n := m.full(f.Name)
+			if c.fns[n] != nil {
+				core.Fail(f.Pos, "duplicate", "fn %s is declared twice", f.Name)
+			}
+			c.fns[n] = f
+		})
 	}
 }
 
@@ -529,6 +556,9 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 		c.anyOf[name] = c.def(t, c.anyTypes(t.params, context{mod: t.mod})).Name
 	}
 	c.origin(name, t, d.Instance)
+	if len(args) > 0 {
+		c.usedWith[t.mod] = append(c.usedWith[t.mod], args)
+	}
 	c.in(t.decl.context(args), func() {
 		c.bounds(from, t.params, args, c.at)
 		d.Params = c.params(t.decl, c.valued(t.mod, t.Name, t.Params), false)
@@ -637,6 +667,7 @@ func (c *checker) spec(t *specDecl, args []*core.Type) *core.Spec {
 		return s
 	}
 	s := &core.Spec{Pos: t.Pos, Name: name, Law: t.Law}
+	_, s.Public = t.mod.pubs[t.Name]
 	s.Instance = name != instanceName(t.mod.full(t.Name), c.anyTypes(t.params, context{t.mod, nil}))
 	c.declares[s] = t
 	c.prog.Specs = append(c.prog.Specs, s)
@@ -716,6 +747,35 @@ func (c *checker) lawsFor(d *defDecl, args []*core.Type) {
 			}
 		}
 	}
+}
+
+// handyLaws gives the laws of a module that proofs may need without a call their meaning for
+// the types that all functions of the module that they speak of are used with.
+func (c *checker) handyLaws(m *module) {
+	for _, args := range c.usedWith[m] {
+		for _, t := range m.specs {
+			if !t.Law || t.about != nil || len(t.params) != len(args) || slices.ContainsFunc(t.params, func(p typeParam) bool { return p.sig != nil }) {
+				continue
+			}
+			if f := m.proofOf(t.Name); f != nil && !f.Missing && c.allUsed(t, args) {
+				c.fn(f, args)
+			}
+		}
+	}
+}
+
+// allUsed says that a law is about functions of its module, all of which are used with
+// these types.
+func (c *checker) allUsed(t *specDecl, args []*core.Type) (some bool) {
+	all := true
+	for _, e := range slices.Concat(t.Requires, t.Checks) {
+		visit(e, func(e *core.Expr) {
+			if n := t.mod.full(e.Name); c.defs[n] != nil && e.Kind != core.Var {
+				some, all = true, all && c.prog.Def(instanceName(n, args)) != nil
+			}
+		})
+	}
+	return some && all
 }
 
 // proofOf finds what proves a law of the module.
@@ -1046,23 +1106,25 @@ func (c *checker) sortDefs() {
 		d := c.prog.Defs[i]
 		d.Group = group[d.Name]
 		sorted[at] = d
-		for _, n := range c.promised[d.Name] {
-			// While a group is proved, its defs are names of which nothing is
-			// known, so a list may say that it holds what they give.
-			if group[n] == group[d.Name] && c.over[d.Name] == "" {
-				core.Fail(d.Checks[0].Pos, "termination", "a check of %s cannot use %s, which depends on it", d.Name, n)
+		c.tried(func() {
+			for _, n := range c.promised[d.Name] {
+				// While a group is proved, its defs are names of which nothing is
+				// known, so a list may say that it holds what they give.
+				if group[n] == group[d.Name] && c.over[d.Name] == "" {
+					core.Fail(d.Checks[0].Pos, "termination", "a check of %s cannot use %s, which depends on it", d.Name, n)
+				}
 			}
-		}
-		for _, n := range c.required[d.Name] {
-			if d.Requires != nil && group[n] == group[d.Name] {
-				core.Fail(d.Requires[0].Pos, "termination", "the require of %s cannot use %s, which depends on it", d.Name, n)
+			for _, n := range c.required[d.Name] {
+				if d.Requires != nil && group[n] == group[d.Name] {
+					core.Fail(d.Requires[0].Pos, "termination", "the require of %s cannot use %s, which depends on it", d.Name, n)
+				}
 			}
-		}
-		if c.around(d.Pos, d.Name, d.Instance, group, c.calls); d.Constant {
-			fromItself(d.Pos, d.Name, group, c.calls)
-		}
-		recursion(d.Pos, d.Name, d.Decreases, group, c.calls, func(n string) []*core.Expr { return c.prog.Def(n).Decreases },
-			func() string { return c.shrinks(d.Name, d.Params, group, d.Body, nil) })
+			if c.around(d.Pos, d.Name, d.Instance, group, c.calls); d.Constant {
+				fromItself(d.Pos, d.Name, group, c.calls)
+			}
+			recursion(d.Pos, d.Name, d.Decreases, group, c.calls, func(n string) []*core.Expr { return c.prog.Def(n).Decreases },
+				func() string { return c.shrinks(d.Name, d.Params, group, d.Body, nil) })
+		})
 	}
 	c.prog.Defs = sorted
 }
@@ -1076,11 +1138,13 @@ func (c *checker) sortFns() {
 	c.smallerFns(group, calls)
 	for _, f := range c.prog.Fns {
 		f.Group, f.Calls = group[f.Name], calls[f.Name]
-		if c.around(f.Pos, f.Name, f.Instance, group, calls); f.Constant {
-			fromItself(f.Pos, f.Name, group, calls)
-		}
-		recursion(f.Pos, f.Name, f.Decreases, group, calls, func(n string) []*core.Expr { return c.prog.Fn(n).Decreases },
-			func() string { return c.shrinks(f.Name, f.Params, group, nil, f.Body) })
+		c.tried(func() {
+			if c.around(f.Pos, f.Name, f.Instance, group, calls); f.Constant {
+				fromItself(f.Pos, f.Name, group, calls)
+			}
+			recursion(f.Pos, f.Name, f.Decreases, group, calls, func(n string) []*core.Expr { return c.prog.Fn(n).Decreases },
+				func() string { return c.shrinks(f.Name, f.Params, group, nil, f.Body) })
+		})
 	}
 	for _, w := range c.waiting {
 		if !slices.ContainsFunc(w.calls, func(n string) bool { f := c.prog.Fn(n); return f != nil && !f.Proof && !c.prog.Sure(f) }) {

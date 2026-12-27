@@ -1,20 +1,23 @@
 package toolchain
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/saru-lang/saru/pkg/core"
 )
 
-// refusedFor expects one message about files, with a code and a part of its text.
+// refusedFor expects a message about files, with a code and a part of its text.
 func refusedFor(t *testing.T, files map[string]string, code, says string) {
 	t.Helper()
 	r := check(t, files)
 	if len(r.Diagnostics) == 0 {
 		t.Fatal("accepted")
 	}
-	if d := r.Diagnostics[0]; d.Code != code || !strings.Contains(d.Message, says) {
-		t.Fatalf("got %s, not %s: %s", d, code, says)
+	if !slices.ContainsFunc(r.Diagnostics, func(d *core.Diagnostic) bool { return d.Code == code && strings.Contains(d.Message, says) }) {
+		t.Fatalf("got %v, not %s: %s", r.Diagnostics, code, says)
 	}
 }
 
@@ -76,7 +79,7 @@ fn f(x: Option[int]) -> int:
 func TestNamesEndWithTheirBlock(t *testing.T) {
 	t.Parallel()
 	const body = ":\n    if n > 0:\n        x = 1\n    else:\n        x = 2\n    return x\n"
-	refusedFor(t, map[string]string{"spec.sa": "fn f(n: int) -> int" + body}, "unread", "nothing reads x")
+	refusedFor(t, map[string]string{"spec.sa": "fn f(n: int) -> int" + body}, "unknown-name", "ends with it")
 	const other = ":\n    if n > 0:\n        x = 1\n        if x > n:\n            return x\n    return x\n"
 	refusedFor(t, map[string]string{"spec.sa": "fn f(n: int) -> int" + other}, "unknown-name", "ends with it")
 	refusedFor(t, map[string]string{"a.sa": "fn f(n: int) -> int" + other}, "unknown-name", "ends with it")

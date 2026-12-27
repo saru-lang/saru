@@ -353,11 +353,12 @@ func (s *shelf) save(today uint32) error {
 	return os.Rename(part.Name(), s.file)
 }
 
-// printer tells one claim from another by all that its proof can rest on. The
-// claims of a function share most of it.
+// printer tells one claim from another by all that its proof can rest on, and by the
+// search for it. The claims of a function share most of it.
 type printer struct {
-	facts sync.Map // of *kernel.Term to *said
-	defs  sync.Map // of *kernel.Def to *said
+	search string   // the name of the search that looks for the proofs
+	facts  sync.Map // of *kernel.Term to *said
+	defs   sync.Map // of *kernel.Def to *said
 }
 
 // said is the print of something and the defs it speaks of.
@@ -426,7 +427,9 @@ func (p *printer) def(d *kernel.Def) *said {
 
 func (p *printer) of(o *Obligation) print {
 	h := sha256.New()
-	fmt.Fprintln(h, "with steps") // earlier versions kept proofs without them
+	// What another search found may have taken it more steps or fewer than this one takes,
+	// and what is kept must not decide if a function keeps to its limit.
+	fmt.Fprintln(h, "with steps", p.search)
 	reached := map[string]bool{}
 	var reach func(names []string)
 	reach = func(names []string) {

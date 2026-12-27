@@ -77,4 +77,7 @@ func tell(w io.Writer, d *core.Diagnostic) {
 	if d.Counterexample != "" {
 		fmt.Fprintln(w, "  counterexample:", d.Counterexample)
 	}
+	if d.Weak != "" {
+		fmt.Fprintln(w, "  too weak:", d.Weak)
+	}
 }
