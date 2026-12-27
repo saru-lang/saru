@@ -139,9 +139,9 @@ impl f(s: bytes) -> bytes:
                         out.append("none")
         out.push('\n')
     before = time.now()
-    begun = time.ticks()
+    begun = time.monotonic()
     _ = time.sleep(20 * time.millisecond)
-    passed = time.ticks() - begun
+    passed = time.monotonic() - begun
     if passed < 20 * time.millisecond or passed > 10 * time.second:
         out.append("the ticks are wrong")
     if not 15 * time.millisecond <= time.now() - before <= 10 * time.second:

@@ -66,12 +66,12 @@ fn watched() -> int:
     for i in range(60):
         work.push(spawn busy(i))
     blows = spawn storm(0)
-    begun = time.ticks()
+    begun = time.monotonic()
     for _ in range(5):
         slept = time.sleep(100 * time.millisecond)
         if slept is Err:
             return 8
-    if time.ticks() - begun < 500 * time.millisecond:
+    if time.monotonic() - begun < 500 * time.millisecond:
         return 9
     for i in range(60):
         invariant len(work) == 60 - i

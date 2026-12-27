@@ -181,17 +181,19 @@ fn isFresh(e: Entry) -> bool:
     return time.now() < e.until
 
 fn measured(xs: List[int]) -> string:
-    began = time.ticks()
+    began = time.monotonic()
     work(xs)
-    return (time.ticks() - began).text()
+    return (time.monotonic() - began).text()
 ```
 
 - `d // time.millisecond` is how many whole milliseconds `d` has, and `d / time.second` its seconds as a float. A number becomes a length by a product: `n * time.millisecond`.
 - `t.toUnix(time.second)` counts the seconds since 1970, and `time.fromUnix(n, time.second)` is the way back. Both take `time.millisecond` and `time.microsecond` too.
 - Sums need no proof that they fit. A `Time` lies in the years 1 to 9999 and a `Duration` has at most 292 years, and what would lie beyond is the last value there is. So `(t + d) - t == d` has a condition, which the law `time.thereAndBack` states.
-- `time.now()` is a `Time` and may jump when somebody sets the clock. `time.ticks()` measures, so it gives a `Duration`, and the check refuses to compare the two.
+- `time.now()` is a `Time` and may jump when somebody sets the clock. `time.monotonic()` measures, so it gives a `Duration`, and the check refuses to compare the two.
 - As a limit, `time.zero` or less has already passed, and `time.longest` never does. `c.setDeadline(time.last)` takes a deadline away.
 - `time.Moment` is what clocks and calendars show at a place: `t.toMoment(2 * time.hour)`, and `m.toTime()` back.
+- `berlin = try time.zone("Europe/Berlin")` knows the clocks of a place. `berlin.toMoment(t)` shows a time there, and `berlin.toTime(m)` is the way back, whatever the offset of `m`. For an hour that comes twice it gives the first, and one that is left out goes on with the offset before it. `berlin.timesOf(m)` gives all of them, none, one or two. `time.local()` is the zone of this computer or of the variable `TZ`, and can fail.
+- `time.Date` has an order and a text such as `2026-12-23`. `d.weekday()` gives 0 for Sunday, and `d.toDayNumber()` counts days for differences.
 - `m.format("%-d. %B %Y, %H:%M")` writes a moment, and `time.parse(text, layout)` gives an `Option` of one. The layouts are those of C and Python, and `saru doc DIR std::time` lists the pieces. `time.rfc3339`, `time.dateTime`, `time.dateOnly` and `time.timeOnly` are the usual ones. A wrong literal is refused by the check. For a layout that comes from outside, ask `if time.isLayout(layout)`.
 - `t.text()` and `d.text()` write a `Time` and a `Duration` as `f"{t}"` does, and `time.parseTime` and `time.parseDuration` read that.
 

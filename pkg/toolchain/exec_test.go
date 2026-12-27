@@ -87,9 +87,9 @@ fn limits() -> bool:
     if not says(quick, 0, "some text", ""):
         return false
     for line in ["sleep 60", "exec >&- 2>&-; sleep 60", "while true; do echo; done"]:
-        begun = time.ticks()
+        begun = time.monotonic()
         late = process.command("sh", ["-c", line.clone()]).runWithin("text", 100 * time.millisecond)
-        took = time.ticks() - begun
+        took = time.monotonic() - begun
         if late is Ok or late.why is not TimedOut or not 90 * time.millisecond <= took < 5 * time.second:
             return false
     none = process.command("sleep", ["60"]).runWithin("", time.zero)

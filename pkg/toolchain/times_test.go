@@ -65,14 +65,14 @@ fn age(since: time.Time) -> int:
 
 fn retried(tries: int, inbox: Receiver[int]) -> Result[int, errors.Problem]:
     mut pause = 100 * time.millisecond
-    until = time.ticks() + time.minute
+    until = time.monotonic() + time.minute
     for _ in range(tries):
         match inbox.receive(pause):
             case Ok(x):
                 return Ok(x)
             case Err(_):
                 pass
-        if until - time.ticks() <= time.zero:
+        if until - time.monotonic() <= time.zero:
             break
         try time.sleep(pause)
         pause = min(2 * pause, 30 * time.second)
@@ -80,8 +80,8 @@ fn retried(tries: int, inbox: Receiver[int]) -> Result[int, errors.Problem]:
 
 fn each(rounds: int) -> time.Duration:
     require 0 < rounds
-    began = time.ticks()
-    return (time.ticks() - began) // rounds
+    began = time.monotonic()
+    return (time.monotonic() - began) // rounds
 `
 	if r := check(t, map[string]string{"spec.sa": spec, "a.sa": code}); !r.OK {
 		t.Error(r.Diagnostics)
@@ -94,8 +94,8 @@ func TestTimesAndLengthsAreApart(t *testing.T) {
 	for _, c := range []struct{ name, code, says string }{
 		{"a moment and a number", "fn f() -> time.Time:\n    return time.now() + 5\n", "to the right of time.Time, + takes time.Duration"},
 		{"two moments", "fn f() -> time.Time:\n    return time.now() + time.now()\n", "to the right of time.Time, + takes time.Duration"},
-		{"the time and the clock that measures", "fn f() -> bool:\n    return time.ticks() < time.now()\n", "found time.Time"},
-		{"a deadline from the clock that measures", "fn f(mut c: net.Connection):\n    c.setDeadline(time.ticks() + time.second)\n", "expected time.Time, found time.Duration"},
+		{"the time and the clock that measures", "fn f() -> bool:\n    return time.monotonic() < time.now()\n", "found time.Time"},
+		{"a deadline from the clock that measures", "fn f(mut c: net.Connection):\n    c.setDeadline(time.monotonic() + time.second)\n", "expected time.Time, found time.Duration"},
 		{"a limit as a number", "fn f(mut c: net.Connection):\n    c.setTimeout(5000)\n", "expected time.Duration, found int"},
 		{"a pause as a number", "fn f():\n    _ = time.sleep(5)\n", "expected time.Duration, found int"},
 		{"a number as a length", "fn f() -> time.Duration:\n    return 5\n", "expected time.Duration, found int"},

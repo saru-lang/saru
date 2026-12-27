@@ -52,6 +52,7 @@ var exceptions = map[string]string{
 	"math::big.Fraction.before":          operator,
 	"math::big.Float.before":             operator,
 	"time.Duration.before":               operator,
+	"time.Date.before":                   operator,
 	"time.Time.before":                   operator,
 	"uuid.Id.before":                     operator,
 	"uuid.newV5":                         "it makes an id as newV4 and newV7 do, from the space and the name",
@@ -78,7 +79,6 @@ var exceptions = map[string]string{
 	"log::syslog.formatLocal":            "a line is written, for which the facility is one value of several",
 	"log::syslog.formatRemote":           "as formatLocal",
 	"log::syslog.open":                   "it opens the log, and a facility does not",
-	"time.dayNumber":                     "a law is about it, and laws are for functions",
 	"time.sleep":                         "the program sleeps and not the length of time",
 }
 

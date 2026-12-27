@@ -29,16 +29,16 @@ fn basic() -> Result[int, errors.Problem]:
         return Ok(1)
     if b.lock(0, 10, fs.Shared, time.zero) is Err:
         return Ok(2)
-    started0 = time.ticks()
+    started0 = time.monotonic()
     r0 = b.lock(0, 10, fs.Exclusive, time.zero)
-    elapsed0 = time.ticks() - started0
+    elapsed0 = time.monotonic() - started0
     if not timedOut(r0):
         return Ok(3)
     if elapsed0 > 100 * time.millisecond:
         return Ok(4)
-    started1 = time.ticks()
+    started1 = time.monotonic()
     r1 = b.lock(0, 10, fs.Exclusive, 200 * time.millisecond)
-    elapsed1 = time.ticks() - started1
+    elapsed1 = time.monotonic() - started1
     if not timedOut(r1):
         return Ok(5)
     if elapsed1 < 200 * time.millisecond or elapsed1 > 5 * time.second:
@@ -97,9 +97,9 @@ fn handoff() -> Result[int, errors.Problem]:
     if a.lock(0, 10, fs.Exclusive, time.zero) is Err:
         return Ok(1)
     t = spawn release(a, 50)
-    started = time.ticks()
+    started = time.monotonic()
     r = b.lock(0, 10, fs.Exclusive, time.second)
-    elapsed = time.ticks() - started
+    elapsed = time.monotonic() - started
     _ = t.wait()
     if r is Err:
         return Ok(2)
