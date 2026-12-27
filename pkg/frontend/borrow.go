@@ -13,6 +13,11 @@ import (
 // looks. Whatever changes, moves or frees the memory behind a view ends it,
 // and using it after that is refused. A view therefore always shows the value
 // it had when it was made, which is what proofs take it for.
+//
+// Two things are known of a value: what it looks at itself, if it is a view, and where
+// the views look that are in it, or in what it shows. A view that is read out of a
+// list, a record or a choice is a copy. It looks where the views in there look, and
+// not into what held it, so it stays when that goes.
 
 // source is memory that a view may look into: a variable and the way from it
 // to a part. The views that a parameter came in with look into memory of the
@@ -53,18 +58,27 @@ func (s sources) overlap(t sources) bool {
 	return false
 }
 
+// looks says where a value looks: at what itself, if it is a view, and where the
+// views in it do. Views in views are not told apart further.
+type looks struct{ at, in sources }
+
+// all gives everything that has to stay for the value to be of use.
+func (l looks) all() sources { return l.at.add(l.in) }
+
+func (l looks) add(m looks) looks { return looks{l.at.add(m.at), l.in.add(m.in)} }
+
 // tracker follows the views of one function.
 type tracker struct {
 	prog  *core.Program
 	calls map[string][]string
 	fn    *core.Fn
-	// views says where the views in a variable look, base where the memory is
-	// that a match lets a variable stand for.
-	views map[string]sources
+	// views says where a variable looks, base where the memory is that a match lets
+	// a variable stand for.
+	views map[string]looks
 	base  map[string]sources
-	// around has, for the lists that loops go over, the memory that the elements
-	// are in, as far as these do not look into it themselves.
-	around map[string]sources
+	// kept has what the parameters that change look at where the function ends, and
+	// what it gives.
+	kept map[string]sources
 	// coroutines says what is lent to the coroutines in a variable.
 	coroutines map[string]sources
 	// ended says why a variable can no longer be used.
@@ -86,45 +100,78 @@ type breakPoint struct {
 }
 
 func newBreakPoint(t *tracker) *breakPoint {
-	return &breakPoint{tracker: &tracker{views: map[string]sources{}, base: maps.Clone(t.base), coroutines: map[string]sources{}, ended: map[string]string{}, gone: map[source]string{}}}
+	return &breakPoint{tracker: &tracker{views: map[string]looks{}, base: maps.Clone(t.base), coroutines: map[string]sources{}, ended: map[string]string{}, gone: map[source]string{}}}
 }
 
 func (c *checker) borrows() {
-	prog, calls := c.prog, c.calls
-	order := slices.Clone(prog.Fns)
+	order := slices.DeleteFunc(slices.Clone(c.prog.Fns), func(f *core.Fn) bool { return f.Proof || f.Extern })
 	slices.SortStableFunc(order, func(a, b *core.Fn) int { return a.Group - b.Group })
-	for _, f := range order {
-		c.tried(func() {
-			if f.Proof || f.Extern {
-				return
-			}
-			t := &tracker{prog: prog, calls: calls, fn: f, views: map[string]sources{}, base: map[string]sources{}, coroutines: map[string]sources{}, ended: map[string]string{}, around: map[string]sources{}, gone: map[source]string{}}
-			for _, p := range f.Params {
-				switch {
-				case p.Ghost:
-				case p.Type.Kind == core.Slice && !prog.Views(p.Type.Elem):
-					t.views[p.Name] = sources{{p.Name, ""}: true}
-				case prog.Views(p.Type):
-					t.views[p.Name] = sources{{"^" + p.Name, ""}: true}
-					if p.Type.Kind == core.Slice {
-						t.views[p.Name][source{p.Name, ""}] = true
-					}
-				}
-			}
-			inner := map[string]bool{}
-			for _, p := range f.Params {
-				inner[p.Name] = p.Type.Kind != core.Slice || prog.Views(p.Type.Elem)
-			}
-			if t.block(f.Body, inner) {
-				t.leave(f.Pos)
-			}
-			for _, n := range f.From {
-				if inner[n] {
-					f.Inner = append(f.Inner, n)
-				}
-			}
-		})
+	for len(order) > 0 {
+		n := 1
+		for n < len(order) && order[n].Group == order[0].Group {
+			n++
+		}
+		c.borrowsOf(order[:n])
+		order = order[n:]
 	}
+}
+
+// borrowsOf checks functions that may call each other. What a call of one of them can
+// look into is taken for as little as possible at first, and all are checked
+// again for as long as one turns out to give more. So it is known in the end for
+// a call that has some depth if it is known for those that are less deep.
+func (c *checker) borrowsOf(fs []*core.Fn) {
+	for _, f := range fs {
+		f.Looks = map[string][]string{}
+	}
+	wrong := map[*core.Fn]bool{}
+	for more := true; more; {
+		more = false
+		for _, f := range fs {
+			if wrong[f] {
+				continue
+			}
+			wrong[f] = !c.tried(func() {
+				if looks := c.looksOf(f); !maps.EqualFunc(looks, f.Looks, slices.Equal) {
+					f.Looks, more = looks, true
+				}
+			})
+		}
+	}
+}
+
+// looksOf checks one function, and gives what a call of it can look into.
+func (c *checker) looksOf(f *core.Fn) map[string][]string {
+	prog := c.prog
+	t := &tracker{prog: prog, calls: c.calls, fn: f, views: map[string]looks{}, base: map[string]sources{}, coroutines: map[string]sources{}, ended: map[string]string{}, kept: map[string]sources{}, gone: map[source]string{}}
+	for _, p := range f.Params {
+		if p.Ghost || !prog.Views(p.Type) {
+			continue
+		}
+		// A name alone is the memory that the caller lends, and one after a caret
+		// where the views in there look.
+		l := looks{in: sources{{"^" + p.Name, ""}: true}}
+		if p.Type.IsView() {
+			l.at = sources{{p.Name, ""}: true}
+			if !prog.Views(p.Type.Elem) {
+				l.in = nil
+			}
+		}
+		t.views[p.Name] = l
+	}
+	if t.block(f.Body) {
+		t.leave(f.Pos)
+	}
+	out := map[string][]string{}
+	for n, s := range t.kept {
+		var roots []string
+		for x := range s {
+			roots = append(roots, x.root)
+		}
+		slices.Sort(roots)
+		out[n] = slices.Compact(roots)
+	}
+	return out
 }
 
 func (t *tracker) fork() *tracker {
@@ -136,13 +183,11 @@ func (t *tracker) fork() *tracker {
 // join adds what may hold on another way to the same place. It says whether
 // that is news.
 func (t *tracker) join(u *tracker) (news bool) {
-	for n, s := range u.views {
-		for x := range s {
-			if !t.views[n][x] {
-				t.views[n] = t.views[n].add(s)
-				news = true
-				break
-			}
+	for n, l := range u.views {
+		old := t.views[n]
+		if more := old.add(l); len(more.at) > len(old.at) || len(more.in) > len(old.in) {
+			t.views[n] = more
+			news = true
 		}
 	}
 	for n, s := range u.coroutines {
@@ -181,26 +226,23 @@ func (t *tracker) local(name string) core.Param { return t.fn.Locals[name] }
 // storage gives the memory that a place is in, or that a view looks into.
 func (t *tracker) storage(e *core.Expr) sources {
 	switch e.Kind {
-	case core.Var:
+	case core.Var, core.Field, core.Index:
 		if e.Type.IsView() {
-			return t.views[e.Name]
+			return t.sees(e).at
 		}
+	case core.Shown:
+		return t.sees(e.Args[0]).at
+	}
+	switch e.Kind {
+	case core.Var:
 		if b, ok := t.base[e.Name]; ok {
 			return b
 		}
 		return sources{{e.Name, ""}: true}
 	case core.Field:
-		if e.Type.IsView() {
-			return t.held(e)
-		}
 		return t.storage(e.Args[0]).into(t.part(e))
 	case core.Index:
-		if e.Type.IsView() {
-			return t.held(e)
-		}
 		return t.storage(e.Args[0]).into("*")
-	case core.Shown:
-		return t.held(e.Args[0])
 	}
 	return t.held(e)
 }
@@ -220,7 +262,7 @@ func (t *tracker) cell(e *core.Expr) sources {
 		switch e.Kind {
 		case core.Var:
 			if t.local(e.Name).Mode == core.MutRef {
-				return t.views[e.Name]
+				return t.views[e.Name].at
 			}
 			return sources{{e.Name, ""}: true}
 		case core.Field:
@@ -252,50 +294,52 @@ func through(e *core.Expr) (out *core.Expr) {
 	return out
 }
 
-// held gives where the views look that a value contains.
-func (t *tracker) held(e *core.Expr) sources {
+// held gives everything that a value looks at.
+func (t *tracker) held(e *core.Expr) sources { return t.sees(e).all() }
+
+// out gives what a value of type ty looks at that is read out of something whose
+// views look into s.
+func (t *tracker) out(ty *core.Type, s sources) looks {
+	switch {
+	case !t.prog.Views(ty):
+		return looks{}
+	case !ty.IsView():
+		return looks{in: s}
+	case !t.prog.Views(ty.Elem):
+		return looks{at: s}
+	}
+	return looks{s, s}
+}
+
+// sees gives where a value looks.
+func (t *tracker) sees(e *core.Expr) looks {
 	if !t.prog.Views(e.Type) {
-		return nil
+		return looks{}
 	}
 	switch e.Kind {
-	case core.Shown:
-		return t.held(e.Args[0])
-	case core.Var, core.Field, core.Index:
-		n := core.Root(e).Name
-		out := t.views[n]
-		if p := t.local(n); e.Kind != core.Var && p.Type != nil && p.Type.Kind == core.Slice && out[source{n, ""}] {
-			// What the elements look into is not the memory they are in.
-			out = maps.Clone(out)
-			delete(out, source{n, ""})
-		}
-		if around := t.around[n]; e.Kind != core.Var && len(around) > 0 {
-			out = maps.Clone(out)
-			for x := range around {
-				delete(out, x)
-			}
-		}
-		return out
+	case core.Var:
+		return t.views[e.Name]
+	case core.Shown, core.Field, core.Index:
+		return t.out(e.Type, t.sees(e.Args[0]).in)
 	case core.SliceOf, core.Borrow:
 		in := e.Args[0]
-		return t.storage(in).add(t.held(in))
+		if !e.Type.IsView() {
+			return looks{in: t.held(in)}
+		}
+		return looks{t.storage(in), t.sees(in).in}
 	case core.Call:
 		f := t.prog.Fn(e.Name)
+		if f.Looks != nil {
+			return t.out(e.Type, t.after(e, f, ""))
+		}
 		var out sources
 		for i, p := range f.Params {
-			if !slices.Contains(f.From, p.Name) {
-				continue
-			}
-			a := e.Args[i]
-			if p.Mode == core.Own || a.Kind != core.Borrow {
-				out = out.add(t.held(a))
-				continue
-			}
-			out = out.add(t.held(a.Args[0]))
-			if !slices.Contains(f.Inner, p.Name) {
-				out = out.add(t.storage(a.Args[0]))
+			if slices.Contains(f.From, p.Name) {
+				lent, in := t.argument(e.Args[i])
+				out = out.add(lent).add(in)
 			}
 		}
-		return out
+		return t.out(e.Type, out)
 	case core.Start:
 		var out sources
 		for i, p := range t.prog.Fn(e.Args[0].Name).Params {
@@ -306,14 +350,19 @@ func (t *tracker) held(e *core.Expr) sources {
 				out = out.add(t.read(e.Args[0].Args[i]))
 			}
 		}
-		return out
+		return looks{in: out}
 	case core.Builtin:
-		if awaits(e) {
-			return t.held(e.Args[0])
+		of := e.Args[0]
+		if !awaits(e) {
+			of = of.Args[0]
 		}
-		return t.held(e.Args[0].Args[0])
+		l := t.sees(of)
+		if (e.Name == "clone" || e.Name == "replace") && e.Type.IsView() {
+			return l // the clone of a view is one like it, and what was replaced is the view
+		}
+		return t.out(e.Type, l.in)
 	case core.Cond:
-		return t.held(e.Args[1]).add(t.held(e.Args[2]))
+		return t.sees(e.Args[1]).add(t.sees(e.Args[2]))
 	case core.Make, core.ListOf:
 		var out sources
 		for _, a := range e.Args {
@@ -322,9 +371,37 @@ func (t *tracker) held(e *core.Expr) sources {
 			}
 			out = out.add(t.held(a))
 		}
-		return out
+		return looks{in: out}
 	}
-	return nil
+	return looks{}
+}
+
+// after gives where the views look that are in what a call gives, or in one of the
+// parameters that it changes.
+func (t *tracker) after(e *core.Expr, f *core.Fn, name string) (out sources) {
+	for i, p := range f.Params {
+		if p.Ghost {
+			continue
+		}
+		lent, in := t.argument(e.Args[i])
+		if slices.Contains(f.Looks[name], p.Name) {
+			out = out.add(lent)
+		}
+		if slices.Contains(f.Looks[name], "^"+p.Name) {
+			out = out.add(in)
+		}
+	}
+	return out
+}
+
+// argument gives the memory that a call can look into through an argument, and where
+// the views look that are in there.
+func (t *tracker) argument(a *core.Expr) (lent, in sources) {
+	if a.Kind == core.Borrow {
+		return t.storage(a.Args[0]), t.sees(a.Args[0]).in
+	}
+	l := t.sees(a)
+	return l.at, l.in
 }
 
 // read gives all memory that a call may read through an argument.
@@ -340,7 +417,7 @@ func (t *tracker) read(a *core.Expr) sources {
 func (t *tracker) end(s sources, pos core.Pos, why string) {
 	t.lent(s, pos, why)
 	for n, v := range t.views {
-		if _, ok := t.ended[n]; !ok && t.local(n).Mode != core.MutRef && s.overlap(v) {
+		if _, ok := t.ended[n]; !ok && t.local(n).Mode != core.MutRef && s.overlap(v.all()) {
 			t.ended[n] = fmt.Sprintf("%s at line %d", why, pos.Line)
 		}
 	}
@@ -392,7 +469,7 @@ func (t *tracker) present(e *core.Expr) {
 	if n := core.Root(e); n == nil || n.Type.IsView() || t.base[n.Name] != nil {
 		return // walk says when what it looks into has ended
 	}
-	at := t.storage(e)
+	at := t.cell(e)
 	for s, why := range t.gone {
 		if at.overlap(sources{s: true}) {
 			core.Fail(e.Pos, "moved", "%s %s before this reads it", plain(s.root), why)
@@ -435,12 +512,16 @@ func (t *tracker) walkIn(e *core.Expr) {
 			}
 		}
 		if e.Name == "clear" && t.coroutines[place.Name] != nil {
-			t.views[place.Name] = nil // it has waited for all of them
+			delete(t.views, place.Name) // it has waited for all of them
 			delete(t.coroutines, place.Name)
 		}
 		h := sources(nil)
 		for _, a := range e.Args[1:] {
-			h = h.add(t.held(a))
+			if e.Name == "append" { // the elements are copied, and not where they lie
+				h = h.add(t.sees(a).in)
+			} else {
+				h = h.add(t.held(a))
+			}
 		}
 		t.end(s, e.Pos, "was changed")
 		t.gain(place, h)
@@ -514,7 +595,7 @@ func (t *tracker) asks(name string, seen map[string]bool) string {
 func (t *tracker) gain(place *core.Expr, s sources) {
 	if len(s) > 0 && t.prog.Views(place.Type) {
 		n := core.Root(place).Name
-		t.views[n] = t.views[n].add(s)
+		t.views[n] = t.views[n].add(looks{in: s})
 		t.hold(n)
 	}
 }
@@ -522,7 +603,7 @@ func (t *tracker) gain(place *core.Expr, s sources) {
 // hold takes note of what is lent to the coroutines that a variable now has.
 func (t *tracker) hold(n string) {
 	if p, ok := t.fn.Locals[n]; ok && p.Type.Coroutines() {
-		t.coroutines[n] = t.views[n]
+		t.coroutines[n] = t.views[n].all()
 	}
 }
 
@@ -559,32 +640,20 @@ func (t *tracker) changes(e *core.Expr, f *core.Fn) {
 			continue
 		}
 		place, got := e.Args[i].Args[0], all
-		if into, sure := t.unknown(place.Type); !sure {
+		if f.Looks != nil {
+			got = t.after(e, f, p.Name)
+		} else if into, sure := t.unknown(place.Type); !sure {
 			got = nil
 			for _, a := range e.Args {
 				from, _ := t.unknown(a.Type)
 				if slices.ContainsFunc(from, func(n string) bool { return slices.Contains(into, n) }) {
-					got = got.add(t.inside(a))
+					_, in := t.argument(a)
+					got = got.add(in)
 				}
 			}
 		}
 		t.gain(place, got)
 	}
-}
-
-// inside gives where the views look that an argument contains, and leaves out the
-// memory of the argument itself. That is all a call can take from it if no view
-// is part of any type at hand.
-func (t *tracker) inside(a *core.Expr) sources {
-	if a.Kind == core.Borrow || a.Kind == core.SliceOf {
-		return t.inside(a.Args[0])
-	}
-	out := t.held(a)
-	if a.Kind == core.Var && a.Type.IsView() && out[source{a.Name, ""}] {
-		out = maps.Clone(out)
-		delete(out, source{a.Name, ""})
-	}
-	return out
 }
 
 // unknown lists the types in a type of which nothing is known, and says whether
@@ -623,21 +692,20 @@ func (t *tracker) unknown(of *core.Type) (names []string, sure bool) {
 	return names, sure
 }
 
-// block says whether the end of b can be reached. It clears inner for the
-// parameters whose own memory a returned view looks into.
-func (t *tracker) block(b []*core.Stmt, inner map[string]bool) bool {
+// block says whether the end of b can be reached.
+func (t *tracker) block(b []*core.Stmt) bool {
 	for _, s := range b {
 		if s.Ghost {
 			continue
 		}
-		if !t.stmt(s, inner) {
+		if !t.stmt(s) {
 			return false
 		}
 	}
 	return true
 }
 
-func (t *tracker) stmt(s *core.Stmt, inner map[string]bool) bool {
+func (t *tracker) stmt(s *core.Stmt) bool {
 	free := func() {
 		for _, n := range s.Drops {
 			delete(t.coroutines, n)
@@ -653,30 +721,22 @@ func (t *tracker) stmt(s *core.Stmt, inner map[string]bool) bool {
 	t.moves = nil
 	switch s.Kind {
 	case core.Let:
-		t.views[s.Name] = nil
+		delete(t.views, s.Name)
 		if !s.Later {
 			t.walk(s.Expr)
-			t.views[s.Name] = t.held(s.Expr)
-		}
-		if e := s.Expr; strings.HasPrefix(s.Name, listed) && e.Kind == core.Var {
-			t.around[s.Name] = sources{{e.Name, ""}: true} // as for the elements of a parameter
-		} else if strings.HasPrefix(s.Name, listed) && (e.Kind == core.Borrow || e.Kind == core.SliceOf) {
-			in, around := t.held(e.Args[0]), sources{}
-			for x := range t.storage(e.Args[0]) {
-				if !in[x] {
-					around[x] = true
-				}
-			}
-			t.around[s.Name] = around
+			t.views[s.Name] = t.sees(s.Expr)
 		}
 		t.hold(s.Name)
 		delete(t.base, s.Name)
 		t.fresh(s.Name)
 	case core.Assign:
 		t.walk(s.Expr)
-		h := t.held(s.Expr)
+		h := t.sees(s.Expr)
 		if s.Place.Kind != core.Var {
 			t.walk(s.Place)
+		}
+		if h.all().overlap(t.changed(s.Place)) {
+			core.Fail(s.Expr.Pos, "ended-view", "%s would look into memory that belongs to its value until now, which is freed here; give that value a name of its own first, or use a copy made with clone()", asText(s.Place))
 		}
 		t.end(t.changed(s.Place), s.Pos, "was changed")
 		if n := s.Place.Name; s.Place.Kind == core.Var && t.local(n).Mode == core.Own {
@@ -687,18 +747,18 @@ func (t *tracker) stmt(s *core.Stmt, inner map[string]bool) bool {
 			t.views[n] = h
 			delete(t.ended, n)
 		} else {
-			t.gain(s.Place, h)
+			t.gain(s.Place, h.all())
 		}
 	case core.Do:
 		t.walk(s.Expr)
 	case core.Free:
 		free()
 	case core.Block:
-		return t.block(s.Then, inner)
+		return t.block(s.Then)
 	case core.If:
 		t.walk(s.Expr)
 		no := t.fork()
-		yes, other := t.block(s.Then, inner), no.block(s.Else, inner)
+		yes, other := t.block(s.Then), no.block(s.Else)
 		if !yes {
 			t.become(no)
 		} else if other {
@@ -706,9 +766,9 @@ func (t *tracker) stmt(s *core.Stmt, inner map[string]bool) bool {
 		}
 		return yes || other
 	case core.While:
-		return t.loop(s, inner)
+		return t.loop(s)
 	case core.Match:
-		return t.match(s, inner)
+		return t.match(s)
 	case core.Break:
 		free()
 		t.breaks[len(t.breaks)-1].leads(t)
@@ -722,8 +782,10 @@ func (t *tracker) stmt(s *core.Stmt, inner map[string]bool) bool {
 			t.walk(s.Expr)
 		}
 		if s.Expr != nil && !t.fn.Constant { // whose value lies in the program and is never freed
-			for x := range t.held(s.Expr) {
-				t.escapes(s.Pos, x, inner)
+			h := t.held(s.Expr)
+			t.kept[""] = t.kept[""].add(h)
+			for x := range h {
+				t.escapes(s.Pos, x)
 			}
 		}
 		t.leave(s.Pos)
@@ -737,7 +799,7 @@ func (b *breakPoint) leads(t *tracker) {
 	b.join(t)
 }
 
-func (t *tracker) loop(s *core.Stmt, inner map[string]bool) bool {
+func (t *tracker) loop(s *core.Stmt) bool {
 	after := newBreakPoint(t)
 	after.next = newBreakPoint(t)
 	t.breaks = append(t.breaks, after)
@@ -745,7 +807,7 @@ func (t *tracker) loop(s *core.Stmt, inner map[string]bool) bool {
 		delete(t.coroutines, starting)
 		t.walk(s.Expr)
 		body := t.fork()
-		ends := body.block(s.Then, inner)
+		ends := body.block(s.Then)
 		delete(body.coroutines, starting)
 		more := ends && t.join(body)
 		if after.next.reached {
@@ -765,8 +827,8 @@ func (t *tracker) loop(s *core.Stmt, inner map[string]bool) bool {
 	return true
 }
 
-func (t *tracker) match(s *core.Stmt, inner map[string]bool) bool {
-	held, storage := t.held(s.Expr), t.storage(s.Expr)
+func (t *tracker) match(s *core.Stmt) bool {
+	in, storage := t.sees(s.Expr).in, t.storage(s.Expr)
 	t.walk(s.Expr)
 	var end *tracker
 	for _, a := range s.Arms {
@@ -780,13 +842,13 @@ func (t *tracker) match(s *core.Stmt, inner map[string]bool) bool {
 			delete(arm.base, n)
 			delete(arm.views, n)
 			if t.prog.Views(p.Type) {
-				arm.views[n] = held
+				arm.views[n] = t.out(p.Type, in)
 			}
 			if p.Mode == core.Ref && !p.Type.IsView() {
 				arm.base[n] = storage.into(fmt.Sprintf("%d:%d", a.Variant, i))
 			}
 		}
-		if !arm.block(a.Body, inner) {
+		if !arm.block(a.Body) {
 			continue
 		}
 		if end == nil {
@@ -804,17 +866,14 @@ func (t *tracker) match(s *core.Stmt, inner map[string]bool) bool {
 
 // escapes requires that a view which leaves the function looks into memory
 // that the caller has.
-func (t *tracker) escapes(pos core.Pos, x source, inner map[string]bool) {
+func (t *tracker) escapes(pos core.Pos, x source) {
 	name := strings.TrimPrefix(x.root, "^")
 	for _, p := range t.fn.Params {
-		if p.Name != name || p.Mode == core.Own && x.root == name {
+		if p.Name != name || p.Mode == core.Own && x.root == name && !p.Type.IsView() {
 			continue
 		}
 		if !slices.Contains(t.fn.From, name) {
 			core.Fail(pos, "ended-view", "this returns a view of %s, which %s does not say; add it to its from clause", name, t.fn.Name)
-		}
-		if x.root == name {
-			inner[name] = false
 		}
 		return
 	}
@@ -828,10 +887,11 @@ func (t *tracker) leave(pos core.Pos) {
 		if p.Mode != core.MutRef || !t.prog.Views(p.Type) {
 			continue
 		}
-		for x := range t.views[p.Name] {
+		t.kept[p.Name] = t.kept[p.Name].add(t.views[p.Name].all())
+		for x := range t.views[p.Name].all() {
 			name := strings.TrimPrefix(x.root, "^")
 			ok := slices.ContainsFunc(t.fn.Params, func(q core.Param) bool {
-				return q.Name == name && (q.Mode != core.Own || x.root != name)
+				return q.Name == name && (q.Mode != core.Own || x.root != name || q.Type.IsView())
 			})
 			if !ok {
 				core.Fail(pos, "ended-view", "%s would keep a view of %s, whose memory is freed here", p.Name, plain(name))

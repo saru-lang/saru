@@ -638,9 +638,12 @@ type Fn struct {
 	// aggregate field by reference.
 	Locals map[string]Param
 	// From names the parameters that a returned view may look into.
-	// Inner names those of them that only lend views they hold.
-	From  []string
-	Inner []string
+	From []string
+	// Looks says where views can look after a call: those in what the function gives,
+	// under "", and those in each parameter that changes, under its name. There, "p"
+	// is the memory that the parameter p lends, and "^p" is where the views in there
+	// look. It is nil where that is not known, and then it may be all of From.
+	Looks map[string][]string
 	// Self is the type that this is a method of, Private a method that only
 	// other methods may call, and Extern one without a body: an interface
 	// promises it, or the operating system does it.
