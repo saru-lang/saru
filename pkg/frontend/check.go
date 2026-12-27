@@ -53,7 +53,7 @@ type waiting struct {
 }
 
 type checker struct {
-	search     *search             // for names of before, or nil
+	mistakes   *mistakes           // those that were passed by, or nil if the first one ends it
 	chosen     func(core.Pos) bool // which functions to load by their place, or nil for all
 	prog       *core.Program
 	mods       map[string]*module
@@ -928,8 +928,8 @@ func (c *checker) release(pos core.Pos, names []string) []*core.Stmt {
 }
 
 func (c *checker) block(b []*core.Stmt) []*core.Stmt {
-	if c.search != nil {
-		c.search.blocks++
+	if c.mistakes != nil {
+		c.mistakes.blocks++
 	}
 	outer, before := c.scope, c.declared
 	c.scope = map[string]*binding{}
@@ -1443,7 +1443,7 @@ func (c *checker) byID(id string) *binding {
 // module.
 func (c *checker) variant(pos core.Pos, t *core.Type, name string) int {
 	c.here = pos
-	if name = c.renewsCase(pos, t, name); t.Kind == core.Named && c.made[t.Name].of != nil {
+	if t.Kind == core.Named && c.made[t.Name].of != nil {
 		for _, full := range []string{c.absolute(name), c.absolute(name) + stored} {
 			if v, ok := c.variants[full]; ok && v.of == c.made[t.Name].of {
 				return v.at
@@ -1589,9 +1589,6 @@ func (c *checker) lookup(e *core.Expr) *binding {
 	}
 	if b == nil && e.Name == unwanted {
 		core.Fail(e.Pos, "unknown-name", "%s stands for a value that nothing reads; give the value a name", unwanted)
-	}
-	if b == nil && e.Name == formerEffects {
-		core.Fail(e.Pos, "unknown-name", "%s is not declared; for what a call did outside of the program, it is effects now, and saru fmt changes it by itself", e.Name)
 	}
 	if b == nil {
 		core.Fail(e.Pos, "unknown-name", "%s is not declared", e.Name)
@@ -1786,7 +1783,6 @@ func (c *checker) method(e *core.Expr) (static string, given []*core.Type, ok bo
 	r := e.Args[0]
 	switch {
 	case r.Kind == core.Var && c.scope[r.Name] == nil:
-		c.formerly(e, r.Name)
 		if name, ok := c.ofHome(e, r.Name); ok {
 			return name, append(r.Targs[:len(r.Targs):len(r.Targs)], e.Targs...), true
 		}

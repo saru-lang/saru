@@ -414,8 +414,8 @@ func (m *module) joinFns() {
 			m.fns = append(m.fns, &fnDecl{decl: s.decl, Fn: f, implements: &token{text: s.Name, pos: s.Pos}})
 		}
 		s.plain = s.Returns != nil && done[s.Name] == nil
-		if m.search != nil && m.search.all && s.Returns == nil && !s.Law && done[s.Name] == nil {
-			m.search.passes(&core.Diagnostic{Pos: s.Pos, Code: unimplemented, Message: "nothing implements " + s.Name})
+		if m.mistakes != nil && s.Returns == nil && !s.Law && done[s.Name] == nil {
+			m.mistakes.passes(&core.Diagnostic{Pos: s.Pos, Code: unimplemented, Message: "nothing implements " + s.Name})
 		}
 	}
 	// The code of a fn that has an impl is never made; what it means stays.

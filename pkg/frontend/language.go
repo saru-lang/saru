@@ -2,9 +2,6 @@ package frontend
 
 import (
 	"slices"
-
-	"github.com/saru-lang/saru/pkg/core"
-	"github.com/saru-lang/saru/std"
 )
 
 // What makes an operator or f"{x}" work for a type of a program, and min and max, belong to the
@@ -38,13 +35,6 @@ func (p *parser) mayMean(t token) {
 func (p *parser) interfacePath() token {
 	t := p.path()
 	p.mayMean(t)
-	if of, name, ok := cutLast(t.text); ok {
-		if was, gone := p.src.former[of]; gone {
-			if now, known := std.Now(was.text, name); known {
-				core.Fail(t.pos, "unknown-name", "%s is %s now, which needs no use line; saru fmt changes it by itself", t.text, now.New)
-			}
-		}
-	}
 	return t
 }
 

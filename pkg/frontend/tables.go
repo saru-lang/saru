@@ -462,13 +462,6 @@ func (c *checker) noElements(pos core.Pos, t *core.Type) {
 	}
 }
 
-// oldTable refuses the names that the two types had when they needed a use line.
-func (c *checker) oldTable(m *module, name string) {
-	if of, _, _ := strings.Cut(name, "."); m != c.at.mod && tables[of] != "" && m.is(tables[of]) {
-		core.Fail(c.here, "unknown-type", "%s is known without its module: write %s; saru fmt does it by itself", of, of)
-	}
-}
-
 // mayDeclare says whether a module may give a name to a type of its own. The names of
 // the two are for their own modules, and for whoever only looks at the form.
 func (m *module) mayDeclare(name string) bool {

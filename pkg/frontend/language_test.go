@@ -37,8 +37,6 @@ func TestNamesOfTheLanguage(t *testing.T) {
 		"a function of its own, called as another": {"fn min(a: int) -> int:\n    return a\n\nfn f(n: int) -> int:\n    return min(n, 1)\n", "", "expected 1 arguments"},
 		"one that the promises cannot see":         {"fn f(n: int) -> int:\n    return min(n, 1)\n", "fn min(a: int, b: int) -> int:\n    return a\n", "a promise cannot use min"},
 		"a parameter":                              {"fn f(min: fn(int) -> int) -> int:\n    return min(1)\n", "", ""},
-		"the old name":                             {"use std::cmp\n\ntype A(n: int) implements cmp.Ordered\n", "", "cmp.Ordered is Ordered now, which needs no use line"},
-		"the old name of another":                  {"use std::ops\n\nfn f[T: ops.Over](a: T) -> int:\n    return 1\n", "", "ops.Over is Divide now, which needs no use line"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

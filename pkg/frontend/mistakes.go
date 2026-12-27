@@ -53,8 +53,8 @@ func Mistakes(root *Package, lib Library, first *core.Diagnostic, among func(cor
 }
 
 // collect reads a package and goes on past each mistake.
-func collect(root *Package, lib Library, asPromise map[string][]*core.Diagnostic, among func(core.Pos) bool) *search {
-	s := &search{files: root.Files, all: true, unused: map[string][]*core.Diagnostic{}, asPromise: asPromise}
+func collect(root *Package, lib Library, asPromise map[string][]*core.Diagnostic, among func(core.Pos) bool) *mistakes {
+	s := &mistakes{files: root.Files, unused: map[string][]*core.Diagnostic{}, asPromise: asPromise}
 	defer func() {
 		// Where a part is missing, the rest may go wrong in ways that nobody foresaw. What
 		// was found until then is still true.
@@ -72,6 +72,48 @@ func collect(root *Package, lib Library, asPromise map[string][]*core.Diagnostic
 	return s
 }
 
+// mistakes takes the mistakes of a package, so that reading it goes on past them.
+type mistakes struct {
+	files map[string]string
+	left  []*core.Diagnostic // the mistakes that it passed by
+	lost  []lost
+	// read is how many functions were read.
+	read int
+	// unused has the mistakes of each function that nothing uses, which is read as code, or
+	// for promises if it is among asPromise.
+	unused    map[string][]*core.Diagnostic
+	asPromise map[string][]*core.Diagnostic
+	// blocks counts the blocks that were read.
+	blocks int
+}
+
+func (s *mistakes) passes(d *core.Diagnostic) { s.left = append(s.left, d) }
+
+// tried does a part of the work. Where somebody takes the mistakes, one in it ends this part
+// alone, and what comes after it is done as if the part was not there. fine says that there was
+// none.
+func (c *checker) tried(run func()) (fine bool) {
+	if c.mistakes == nil {
+		run()
+		return true
+	}
+	at, scope, declared, hoisted, done, proof, loops := c.at, c.scope, c.declared, c.hoisted, c.done, c.proof, c.loops
+	defer func() {
+		r := recover()
+		if r == nil {
+			return
+		}
+		if d, ok := r.(*core.Diagnostic); ok {
+			c.mistakes.passes(d)
+		} else if len(c.mistakes.left) == 0 {
+			panic(r) // and not what a part that is missing led to
+		}
+		c.at, c.scope, c.declared, c.hoisted, c.done, c.proof, c.loops = at, scope, declared, hoisted, done, proof, loops
+	}()
+	run()
+	return true
+}
+
 // unusedOnes reads what nothing in the package uses.
 func (c *checker) unusedOnes(first *module) {
 	if c.chosen == nil {
@@ -83,13 +125,13 @@ func (c *checker) unusedOnes(first *module) {
 			continue
 		}
 		c.at = context{mod: first}
-		any, f, before := c.anyTypes(d.params, c.at), c.fns[first.full(d.Name)], slices.Clip(c.search.left)
+		any, f, before := c.anyTypes(d.params, c.at), c.fns[first.full(d.Name)], slices.Clip(c.mistakes.left)
 		name := instanceName(first.full(d.Name), any)
 		if f != nil && c.prog.Fn(c.fnName(f, any)) != nil {
 			continue
 		}
 		c.tried(func() {
-			if _, promise := c.search.asPromise[name]; f != nil && !promise {
+			if _, promise := c.mistakes.asPromise[name]; f != nil && !promise {
 				c.fn(f, any)
 				return
 			}
@@ -97,8 +139,8 @@ func (c *checker) unusedOnes(first *module) {
 			c.seek(name)
 		})
 		c.work()
-		if bad := c.search.left[len(before):]; len(bad) > 0 {
-			c.search.unused[name], c.search.left = bad, before
+		if bad := c.mistakes.left[len(before):]; len(bad) > 0 {
+			c.mistakes.unused[name], c.mistakes.left = bad, before
 		}
 	}
 }
@@ -118,7 +160,7 @@ type lost struct {
 }
 
 // loses notes the names of a part that is left out.
-func (s *search) loses(at, by core.Pos, within bool, names ...string) {
+func (s *mistakes) loses(at, by core.Pos, within bool, names ...string) {
 	for _, n := range names {
 		if n != "" && n != unwanted {
 			s.lost = append(s.lost, lost{name: n, at: at, by: by, within: within})
@@ -128,7 +170,7 @@ func (s *search) loses(at, by core.Pos, within bool, names ...string) {
 
 // follows says that a mistake comes from another one: it speaks of a name that is only not
 // there because what declares it was left out.
-func (s *search) follows(d *core.Diagnostic) bool {
+func (s *mistakes) follows(d *core.Diagnostic) bool {
 	if d.Code == "unread" && slices.ContainsFunc(s.left, func(o *core.Diagnostic) bool { return o.Code != "unread" }) {
 		return true // what would read it may be what is wrong
 	}
@@ -144,7 +186,7 @@ func (s *search) follows(d *core.Diagnostic) bool {
 }
 
 // sameDeclaration says that no declaration begins between two places.
-func (s *search) sameDeclaration(a, b core.Pos) bool {
+func (s *mistakes) sameDeclaration(a, b core.Pos) bool {
 	if a.File != b.File {
 		return false
 	}
@@ -161,10 +203,10 @@ func (m *module) mistake(pos core.Pos, code, format string, args ...any) {
 		defer core.Catch(&bad)
 		core.Fail(pos, code, format, args...)
 	}()
-	if m.search == nil || !m.search.all {
+	if m.mistakes == nil {
 		panic(bad)
 	}
-	m.search.passes(bad)
+	m.mistakes.passes(bad)
 }
 
 // abandons gives up a promise of which a part was left out, since what is left of it would
@@ -173,39 +215,29 @@ func (p *parser) abandons() {
 	if !p.broken || !p.spec {
 		return
 	}
-	s := p.src.search
+	s := p.src.mistakes
 	last := s.left[len(s.left)-1]
 	s.left = s.left[:len(s.left)-1]
 	panic(last)
 }
 
-// foundation does a part of the work that the rest needs for all of a module. Where somebody looks
-// for all mistakes, one in it ends the reading, since much would follow from it.
-func (c *checker) foundation(run func()) {
-	if c.search != nil && c.search.all {
-		run()
-		return
-	}
-	c.tried(run)
-}
-
 // triedStatement checks one. If it has a mistake, what it would have declared is not known,
 // and the blocks below it are read all the same.
 func (c *checker) triedStatement(s *core.Stmt) {
-	if c.search == nil || !c.search.all {
-		c.tried(func() { c.stmt(s) })
+	if c.mistakes == nil {
+		c.stmt(s)
 		return
 	}
-	before, blocks, live := len(c.search.left), c.search.blocks, maps.Clone(c.live)
+	before, blocks, live := len(c.mistakes.left), c.mistakes.blocks, maps.Clone(c.live)
 	if c.tried(func() { c.stmt(s) }) {
 		return
 	}
-	last := len(c.search.left) - 1
-	by := c.search.left[last].Pos
-	c.search.loses(s.Pos, by, true, s.Name)
-	if c.search.blocks > blocks {
+	last := len(c.mistakes.left) - 1
+	by := c.mistakes.left[last].Pos
+	c.mistakes.loses(s.Pos, by, true, s.Name)
+	if c.mistakes.blocks > blocks {
 		if last > before { // a mistake within it is why the statement as a whole has one
-			c.search.left = c.search.left[:last]
+			c.mistakes.left = c.mistakes.left[:last]
 		}
 		return
 	}
@@ -217,7 +249,7 @@ func (c *checker) triedStatement(s *core.Stmt) {
 	read(s.Then)
 	read(s.Else)
 	for _, a := range s.Arms {
-		c.search.loses(s.Pos, by, true, a.Binds...)
+		c.mistakes.loses(s.Pos, by, true, a.Binds...)
 		read(a.Body)
 	}
 	c.live, c.done = live, done
@@ -226,7 +258,7 @@ func (c *checker) triedStatement(s *core.Stmt) {
 // tried does a part of the work on a module. Where somebody looks for all mistakes, one in it
 // ends this part alone.
 func (m *module) tried(run func()) {
-	if m.search == nil || !m.search.all {
+	if m.mistakes == nil {
 		run()
 		return
 	}
@@ -236,13 +268,13 @@ func (m *module) tried(run func()) {
 		run()
 	}()
 	if bad != nil {
-		m.search.passes(bad)
+		m.mistakes.passes(bad)
 	}
 }
 
 // statement reads one, or passes by it if it has a mistake and somebody looks for all of them.
 func (p *parser) statement() []*core.Stmt {
-	if p.src.search == nil || !p.src.search.all {
+	if p.src.mistakes == nil {
 		return p.stmt()
 	}
 	before, start := *p, p.peek()
@@ -256,7 +288,7 @@ func (p *parser) statement() []*core.Stmt {
 	if bad == nil {
 		return out
 	}
-	p.src.search.passes(bad)
+	p.src.mistakes.passes(bad)
 	*p = before
 	p.broken = true
 	var named []string
@@ -270,7 +302,7 @@ func (p *parser) statement() []*core.Stmt {
 		}
 		p.reads(t.text)
 	}
-	p.src.search.loses(start.pos, bad.Pos, true, named...)
+	p.src.mistakes.loses(start.pos, bad.Pos, true, named...)
 	return nil
 }
 

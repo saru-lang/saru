@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/saru-lang/saru/pkg/core"
-	"github.com/saru-lang/saru/std"
 )
 
 // What a type of the language can do is in a module of the library, its home. Nobody
@@ -274,36 +273,6 @@ func (c *checker) ofHome(e *core.Expr, word string) (string, bool) {
 		core.Fail(e.Pos, "syntax", "%s is a method: write x.%s(...) for %s.%s(x, ...)", e.Name, e.Name, word, e.Name)
 	}
 	return word + "." + e.Name, true
-}
-
-// formerly tells the new form of a function of a module that went into std/builtin.
-func (c *checker) formerly(e *core.Expr, short string) {
-	was, ok := c.at.mod.former[short]
-	if !ok {
-		return
-	}
-	old := short + "." + e.Name
-	now, known := std.Now(was.text, e.Name)
-	form := now.New
-	switch {
-	case !known:
-		core.Fail(e.Pos, "unknown-name", "there is no %s, and what %s had belongs to the types of the language", old, was.text)
-	case now.IsOfType():
-		form = strings.Replace(form, "()", "(...)", 1)
-	case now.Is() == "method":
-		_, name, _ := cutLast(form)
-		old, form = old+"(x, ...)", "x."+name+"(...)"
-	default:
-		old += "(a, b)"
-	}
-	core.Fail(e.Pos, "unknown-name", "%s is %s now, which needs no use line; saru fmt changes it by itself", old, form)
-}
-
-// noFormer refuses the use line of such a module where nothing names it.
-func (m *module) noFormer() {
-	for _, short := range slices.Sorted(maps.Keys(m.former)) {
-		core.Fail(m.former[short].pos, "unknown-module", "there is no %s: what it had belongs to the types of the language, as in xs.sort(), and needs no use line; saru fmt changes it by itself", m.former[short].text)
-	}
 }
 
 // meansAtHome turns a call of a method in promises and proofs into one of the function.

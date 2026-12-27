@@ -51,7 +51,7 @@ These rules hold for what programs, promises and proofs can use of the library, 
 | End of use; where a result comes out of it | `close`; `finish` |
 | Input that ends too early; input with another form | `Truncated`; `Malformed` |
 
-A name that a standard gives stays if people look for it, as `sha256` or `verify`. A name that changes gets a line in [renamed.txt](renamed.txt), from which the compiler tells whoever writes the old one.
+A name that a standard gives stays if people look for it, as `sha256` or `verify`.
 
 ## Where text is a `string`
 

@@ -95,11 +95,11 @@ func Part(root *Package, lib Library, among func(core.Pos) bool) (*core.Program,
 	}
 }
 
-// load does it. With search it finds what has its name of before.
-func load(root *Package, lib Library, proofs map[string]bool, search *search, among func(core.Pos) bool) (prog *core.Program, trying string, diag *core.Diagnostic) {
+// load does it. With past it goes on past each mistake.
+func load(root *Package, lib Library, proofs map[string]bool, past *mistakes, among func(core.Pos) bool) (prog *core.Program, trying string, diag *core.Diagnostic) {
 	defer core.Catch(&diag)
 	c := &checker{
-		search: search, chosen: among,
+		mistakes: past, chosen: among,
 		prog: &core.Program{}, spokenOf: map[string]core.Pos{}, declares: map[*core.Spec]*specDecl{}, sought: map[string]bool{}, unmade: map[string]func(){}, leads: map[string][]string{}, anyOf: map[string]string{}, usedWith: map[*module][][]*core.Type{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
 		made: map[string]made{}, opaque: map[string]*interfaceDecl{}, interfaces: map[string]*interfaceDecl{},
 		defs: map[string]*defDecl{}, specs: map[string]*specDecl{}, fns: map[string]*fnDecl{},
@@ -107,7 +107,7 @@ func load(root *Package, lib Library, proofs map[string]bool, search *search, am
 		source: map[string]any{}, sides: map[string][]string{}, standing: map[string]standing{}, proofOnly: map[string]bool{}, generic: map[any]string{},
 	}
 	c.prog.Index()
-	first := &module{pkg: root, search: c.search}
+	first := &module{pkg: root, mistakes: c.mistakes}
 	first.read(root.Module(""))
 	if root.Program() {
 		first.tried(first.entry)
@@ -135,7 +135,7 @@ func load(root *Package, lib Library, proofs map[string]bool, search *search, am
 			c.tried(func() {
 				u := order[i].uses[short]
 				outside := order[i].pkg != nil && !order[i].pkg.Std
-				if outside && (u.text == syscallPath || u.text == "std/syscall") { // as it was before 0.4.0
+				if outside && u.text == syscallPath {
 					core.Fail(u.pos, "effect", "only the standard library reaches the operating system; files are in std::fs and connections in std::net")
 				}
 				pkg, path, found := order[i].pkg.find(u.text, lib)
@@ -151,7 +151,7 @@ func load(root *Package, lib Library, proofs map[string]bool, search *search, am
 					core.Fail(u.pos, "unknown-module", "there is no module named %s%s", usePath(u.text), moduleNow(u.text))
 				}
 				// Modules of several packages may have one short name.
-				m := &module{pkg: pkg, path: path, prefix: short, search: c.search}
+				m := &module{pkg: pkg, path: path, prefix: short, mistakes: c.mistakes}
 				m.shown = root.Shown && m.std()
 				if path == bitsPath {
 					m.prefix = "bits"
@@ -181,8 +181,8 @@ func load(root *Package, lib Library, proofs map[string]bool, search *search, am
 				c.mods[path], order[i].seen[short] = m, m
 				order = append(order, m)
 			})
-			if c.search != nil && order[i].seen[short] == nil {
-				c.search.lost = append(c.search.lost, lost{name: short, by: order[i].uses[short].pos, module: true})
+			if c.mistakes != nil && order[i].seen[short] == nil {
+				c.mistakes.lost = append(c.mistakes.lost, lost{name: short, by: order[i].uses[short].pos, module: true})
 			}
 		}
 	}
@@ -193,13 +193,13 @@ func load(root *Package, lib Library, proofs map[string]bool, search *search, am
 	c.derive(order)
 	for _, m := range order {
 		if !m.language { // it was joined when it was made
-			c.foundation(m.join)
+			m.join()
 		}
 	}
-	c.foundation(func() { constants(order) })
+	constants(order)
 	for _, m := range order {
 		if !m.language {
-			c.foundation(m.clear)
+			m.clear()
 		}
 	}
 	c.prog.Uses = map[string][]string{}
@@ -211,18 +211,18 @@ func load(root *Package, lib Library, proofs map[string]bool, search *search, am
 		slices.Sort(c.prog.Uses[m.path])
 	}
 	for _, m := range order {
-		c.foundation(func() { c.declareAll(m) })
-		c.foundation(func() { c.apartFromConstants(m) })
+		c.declareAll(m)
+		c.apartFromConstants(m)
 	}
-	c.foundation(func() { c.extend(order) })
-	c.foundation(c.apartHomes)
-	c.foundation(func() { c.storable(order) })
+	c.extend(order)
+	c.apartHomes()
+	c.storable(order)
 	for _, m := range order {
-		c.foundation(func() { c.lawsOfTypes(m) })
+		c.lawsOfTypes(m)
 	}
-	c.foundation(func() { c.definable(order) })
-	c.foundation(func() { c.selves(order) })
-	c.foundation(c.list)
+	c.definable(order)
+	c.selves(order)
+	c.list()
 	for _, f := range first.fns {
 		if f.Name == root.Entry && len(f.params) == 0 {
 			f.lazy = false
@@ -240,19 +240,12 @@ func load(root *Package, lib Library, proofs map[string]bool, search *search, am
 		}
 	}
 	c.work()
-	if c.search != nil {
-		if !c.search.all {
-			c.triedAll(first)
-			return c.prog, "", nil
-		}
-		if c.unusedOnes(first); len(c.search.left)+len(c.search.unused) > 0 {
+	if c.mistakes != nil {
+		if c.unusedOnes(first); len(c.mistakes.left)+len(c.mistakes.unused) > 0 {
 			return c.prog, "", nil // what follows takes the package for whole
 		}
 	}
 	if among == nil {
-		for _, m := range order {
-			m.noFormer()
-		}
 		// What nothing uses is still worth a look.
 		c.unusedConstants(first)
 		c.work()
@@ -322,7 +315,6 @@ func (m *module) names() {
 	m.open, m.runs, m.pubs, m.cases = map[string]bool{}, map[string]bool{}, map[string]core.Pos{}, map[string]string{}
 	m.consts, m.uses, m.seen = map[string]*core.Expr{}, map[string]token{}, map[string]*module{}
 	m.typed, m.made, m.asked = map[string]*core.Type{}, map[string]*constant{}, map[string]core.Pos{}
-	m.former = map[string]token{}
 }
 
 func (m *module) parse(files map[string]string) {
@@ -350,11 +342,11 @@ func (m *module) read(files map[string]string) {
 
 // lexed gives the words of a file, or none if it has a mistake and somebody takes that.
 func (m *module) lexed(name, src string) (toks []token) {
-	if m.search != nil {
+	if m.mistakes != nil {
 		var bad *core.Diagnostic
 		defer func() {
 			if bad != nil {
-				m.search.passes(bad)
+				m.mistakes.passes(bad)
 			}
 		}()
 		defer core.Catch(&bad)

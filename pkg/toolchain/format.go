@@ -10,9 +10,7 @@ import (
 
 	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/format"
-	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/pkg/packages"
-	"github.com/saru-lang/saru/std"
 )
 
 // Formatted has the files of a package that were not in the layout and the
@@ -20,9 +18,6 @@ import (
 type Formatted struct {
 	Files       []*format.File
 	Diagnostics []*core.Diagnostic
-	// Left has what a person still has to change, if some of the files had forms of before: one
-	// mistake of each declaration, as far as they can be told.
-	Left []*core.Diagnostic
 }
 
 // Format gives the files of the package in dir their layout and their order.
@@ -32,18 +27,7 @@ func Format(dir string, only bool) (*Formatted, error) {
 	if err != nil {
 		return nil, err
 	}
-	moved := false
-	r := formatted(files, func(renewed map[string]string) { moved = rename(dir, files, renewed) })
-	if moved {
-		now := maps.Clone(files)
-		for _, f := range r.Files {
-			now[f.Name] = f.Text
-		}
-		r.Left = left(dir, now)
-	}
-	for _, d := range r.Left {
-		d.Pos.File = filepath.Join(dir, d.Pos.File)
-	}
+	r := formatted(files)
 	for _, f := range r.Files {
 		f.Name = filepath.Join(dir, f.Name)
 	}
@@ -60,38 +44,9 @@ func Format(dir string, only bool) (*Formatted, error) {
 	return r, nil
 }
 
-// rename gives what a package calls by a name of before its new one where only the types tell
-// what is meant, so the package is read with all that it uses, if it can be. files has the new
-// forms of those in was. It says whether any of them had something of before.
-func rename(dir string, was, files map[string]string) bool {
-	moved := !maps.Equal(was, files)
-	if !slices.ContainsFunc(slices.Collect(maps.Values(files)), frontend.HasFormer) {
-		return moved
-	}
-	found, _ := formers(dir, files)
-	calls := map[string][]frontend.Former{}
-	for _, f := range found {
-		calls[f.Pos.File] = append(calls[f.Pos.File], f)
-	}
-	for n, all := range calls {
-		files[n] = frontend.Rename(files[n], all)
-	}
-	return moved || len(found) > 0
-}
-
-func formers(dir string, files map[string]string) (found []frontend.Former, left []*core.Diagnostic) {
-	root, err := packages.Load(dir)
-	if err != nil {
-		return nil, nil // check says what is wrong
-	}
-	root.Files, root.Shown = files, std.Embedded()
-	return frontend.Formers(root, std.Module)
-}
-
 // formatted goes through the modules one by one, because the spec.sa of each
-// gives the order of its other files. further, if it is there, changes the new forms of all
-// files once more.
-func formatted(files map[string]string, further func(renewed map[string]string)) *Formatted {
+// gives the order of its other files.
+func formatted(files map[string]string) *Formatted {
 	modules := map[string]map[string]string{}
 	for n, text := range files {
 		d := path.Dir(filepath.ToSlash(n))
@@ -100,16 +55,9 @@ func formatted(files map[string]string, further func(renewed map[string]string))
 		}
 		modules[d][n] = text
 	}
-	renewed := map[string]string{}
-	for _, of := range modules {
-		maps.Copy(renewed, format.Renewed(of))
-	}
-	if further != nil {
-		further(renewed)
-	}
 	r := &Formatted{}
 	for _, d := range slices.Sorted(maps.Keys(modules)) {
-		out, bad := format.ModuleAs(modules[d], renewed)
+		out, bad := format.Module(modules[d])
 		for _, f := range out {
 			if f.Changed() {
 				r.Files = append(r.Files, f)
@@ -147,7 +95,7 @@ func replace(name, text string) error {
 // remind says in one line that files are not as Format would write them, with
 // one declaration that belongs elsewhere.
 func remind(files map[string]string) string {
-	r := formatted(files, nil)
+	r := formatted(files)
 	moved, such := 0, ""
 	for _, f := range r.Files {
 		moved += len(f.Moved)

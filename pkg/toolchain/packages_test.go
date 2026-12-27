@@ -437,7 +437,6 @@ fn stop(code: int):
 	for name, files := range map[string]map[string]string{
 		"a directory std":  {"a.sa": "use std::evil\n", "std/evil/e.sa": steal},
 		"its own syscall":  {"a.sa": "use std::internal::syscall\n", "std/internal/syscall/s.sa": "extern fn exit(code: int) -> int\n"},
-		"its old name":     {"a.sa": "use std::syscall\n"},
 		"a module syscall": {"a.sa": "use syscall\n", "syscall/s.sa": "extern fn exit(code: int) -> int\n"},
 		"what std keeps":   {"a.sa": "use std::internal::modular\n"},
 	} {

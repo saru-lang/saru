@@ -385,12 +385,6 @@ func format(dir string, only bool) error {
 	for _, d := range r.Diagnostics {
 		fmt.Fprintln(os.Stderr, d)
 	}
-	if len(r.Left) > 0 {
-		fmt.Println("This was written for an older version of Saru, and has its names and forms of now. What is left needs a person:")
-	}
-	for _, d := range r.Left {
-		fmt.Println(d)
-	}
 	if len(r.Diagnostics) > 0 || only && len(r.Files) > 0 {
 		return errRejected
 	}

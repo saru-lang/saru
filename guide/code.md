@@ -226,9 +226,7 @@ fn takeBirds(mut tree: Tree) -> List[string]:
 
 ## Order and layout
 
-A program for an older version of Saru gets the names and forms of this one from `saru fmt`, which then lists what only a person can settle, such as a `string` where `bytes` stood. Repair those places before `saru check`, which stops at the first.
-
-`saru fmt` puts right what is out of place, and says which declaration went from which line to which. Because lines move, run it when a piece of work is done and not between edits. The order is:
+`saru fmt` puts right what is out of place and changes nothing else. It says which declaration went from which line to which. Because lines move, run it when a piece of work is done and not between edits. The order is:
 
 1. `use` lines by the alphabet, and then each `const`.
 2. In `spec.sa` types and interfaces, then each `fn`, the most important first. A `law` stands below the last declaration that it mentions, and a helper below the first that uses it.

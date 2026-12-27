@@ -5,8 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/saru-lang/saru/std"
 )
 
 const (
@@ -138,52 +136,6 @@ func (m *Module) declares(name string) bool {
 	return slices.ContainsFunc(m.Items, func(i *Item) bool { return i.Kind == aType && i.Name == name })
 }
 
-// Each name in std/renamed.txt leads to one that is there, and none of the old ones is
-// still there with the same meaning.
-func TestRenamed(t *testing.T) {
-	t.Parallel()
-	there, home := map[string]bool{}, map[string]bool{}
-	for _, m := range library(t) {
-		there[ofLibrary+m.Name] = true
-		each(m.Items, func(i *Item) {
-			name := i.Name
-			if i.Of != "" && i.Kind != aCase {
-				name = i.Of + "." + name
-			}
-			there[ofLibrary+m.Name+"."+name] = true
-			home[name] = home[name] || m.Type != ""
-		})
-	}
-	moved, reused := map[string]string{}, map[string]bool{}
-	for _, r := range std.Renames() {
-		if reused[r.Module+"."+r.New] = true; r.Module == "" {
-			moved[r.Old] = r.New
-		}
-	}
-	for _, r := range std.Renames() {
-		at := r.Module
-		if now := moved[at]; now != "" {
-			at = now
-		}
-		switch {
-		case r.Module == "" && r.New == "" && !there[r.Old]: // it is gone
-		case r.Module == "" && !std.Public(r.New) && std.Module(strings.ReplaceAll(r.New, "::", "/")) != nil: // programs could not use it before either
-		case r.Module == "" && (there[r.Old] || !there[r.New]):
-			t.Errorf("renamed.txt says that %s is %s now", r.Old, r.New)
-		case r.Module == "":
-		case slices.Contains(std.AtHome(), r.Module):
-			if name := strings.TrimSuffix(r.New, "()"); !home[name] && !home[name[strings.LastIndexByte(name, '.')+1:]] && (r.Is() == "method" || r.IsOfType()) {
-				t.Errorf("renamed.txt says that %s of %s is %s now, but there is none", r.Old, r.Module, r.New)
-			}
-		case home[strings.TrimSuffix(r.New, "()")], there[r.New]:
-		case at == r.Module && there[at+"."+r.Old] && !reused[r.Module+"."+r.Old]:
-			t.Errorf("renamed.txt says that %s of %s is %s now, but it is still there", r.Old, r.Module, r.New)
-		case !there[at+"."+r.New] && !elsewhere[r.New]:
-			t.Errorf("renamed.txt says that %s of %s is %s now, but there is none", r.Old, r.Module, r.New)
-		}
-	}
-}
-
 func TestListForTheReleaseNotes(t *testing.T) {
 	t.Parallel()
 	got := changed("0.4.0")
@@ -195,22 +147,4 @@ func TestListForTheReleaseNotes(t *testing.T) {
 	if changed("0.0.0") != "" {
 		t.Error("a release without changes has a list")
 	}
-}
-
-// elsewhere has what renamed.txt says that is no name of the same module, or none that the
-// table has.
-var elsewhere = map[string]bool{
-	"http.formatDate":             true,
-	"Moment.format(time.rfc3339)": true,
-	"parse(s, time.rfc3339)":      true,
-	"Key.raw":                     true, // a field that only promises read
-	"Client.mostRedirects":        true, // the same, and so are those below
-	"Client.timeout":              true,
-	"Client.largestBody":          true,
-	"Client.tls":                  true,
-	"Client.history":              true,
-	"Client.bodyRead":             true,
-	"Talk.received":               true,
-	"Talk.bodyRead":               true,
-	"Varint.size":                 true, // a field of a case
 }

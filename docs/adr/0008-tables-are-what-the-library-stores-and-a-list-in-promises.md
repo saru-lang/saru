@@ -8,7 +8,6 @@ To promises, a `Map` is still the list of its entries, and a `Set` the list of i
 
 - `Map` and `Set` are names of the language, which nothing else can have. `map.Map` and `set.Set` are refused with a message.
 - What only proofs and promises name goes by the type, as [0009](0009-what-a-type-of-the-language-can-do-is-in-its-home.md) has it for all of them: the laws, `Map.Entry`, `Map.isUnique`. `std::container` keeps what a program has to ask for.
-- `saru fmt` writes the old names anew.
 
 ## Keys with an invariant
 

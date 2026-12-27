@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/saru-lang/saru/pkg/core"
-	"github.com/saru-lang/saru/std"
 )
 
 type parser struct {
@@ -194,13 +193,12 @@ type module struct {
 	cases      map[string]string     // the type of each constructor that the file declares
 	contracts  []*fnDecl             // what that file says of functions that change something
 	uses       map[string]token      // short name to module path
-	former     map[string]token      // the same for modules that went into std/builtin
 	asked      map[string]core.Pos   // names behind a dot, which may be methods of a type of the language
 	seen       map[string]*module    // what uses names
 	ownNames   map[string]bool       // of the names of the language, whether it declares them itself
 	embedded   map[string]bool       // the paths whose files the module has
 	hasText    bool                  // whether it declares string and char, as far as its form tells
-	search     *search               // which takes the mistake of a declaration and leaves that out, or nil
+	mistakes   *mistakes             // those that were passed by, or nil if the first one ends it
 	form       bool                  // whether only its form is looked at
 	shown      bool                  // whether its proofs were checked before
 	language   bool                  // whether it declares what belongs to the language
@@ -288,7 +286,7 @@ var foreign = map[string]string{
 	"i64": "; write int", "list": "; write List[T]", "float": "; write f64", "Bytes": "; write bytes", "{": "; blocks are indented after a colon",
 	"null": "; there is no null: write None, which is an Option[T]",
 	"try":  "; try stands before a call and hands its failure to the caller, so nothing can have this name", "except": "; write match, with case Err(why)", "raise": "; write return Err(...)",
-	"take": "; take is move now, and saru fmt writes it",
+	"take": "; write move",
 	"move": "; move stands before a parameter, and behind match, for a value that gets another owner, so nothing can have this name",
 	"i8":   later, "i16": later, "i32": later, "f32": later,
 }
@@ -296,7 +294,7 @@ var foreign = map[string]string{
 // later is said of the words that are kept for types to come.
 const later = "; this word is for a type that a later version has, so until then nothing can have this name"
 
-// newWord has the types that had another name in versions before 0.4.0.
+// newWord has the words that nothing can have as a name because a type is meant.
 var newWord = map[string]string{"float": "f64", "Bytes": "bytes"}
 
 func (p *parser) name() token {
@@ -698,11 +696,10 @@ func (p *parser) constant() {
 // tree", after which tree does.
 func (p *parser) use() {
 	t := p.name()
-	short, dotted := t.text, false
-	for p.is("::") || p.is(".") && !p.peek().newline {
+	short := t.text
+	for p.accept("::") {
+		p.out.tight(p.at - 1)
 		p.out.tight(p.at)
-		p.out.tight(p.at + 1)
-		dotted = p.next().text == "." || dotted
 		if next := p.peek().text; t.text+"/"+next == stringPath || HomeAt(t.text+"/"+next) == next { // whose name is that of the type
 			short = p.next().text
 		} else {
@@ -710,29 +707,19 @@ func (p *parser) use() {
 		}
 		t.text += "/" + short
 	}
-	as := ""
+	if p.is(".") {
+		core.Fail(t.pos, "syntax", "the path of a module is written with ::, as in use std::log")
+	}
 	if p.is("as") && !p.peek().newline {
 		p.next()
 		short = p.fresh().text
-		as = " as " + short
 	} else if t.text == stringPath {
 		core.Fail(t.pos, "syntax", "what std::builtin::string has belongs to string and char and needs no use line")
 	} else if word := HomeAt(t.text); word != "" {
 		core.Fail(t.pos, "syntax", "what %s has belongs to %s and needs no use line", usePath(t.text), word)
 	}
-	if dotted {
-		path := usePath(t.text)
-		if now, ok := std.Now("", path); ok && now.New != "" {
-			path = now.New
-		}
-		core.Fail(t.pos, "syntax", "write use %s%s; saru fmt does it by itself", path, as)
-	}
 	if short == core.EffectsName {
 		core.Fail(t.pos, "effects", "effects is what a function does outside of the program; give the module another name, as in use %s as other", usePath(t.text))
-	}
-	if goneUse([]token{{text: usePath(t.text)}}) {
-		p.src.former[short] = token{text: usePath(t.text), pos: t.pos}
-		return
 	}
 	if old, ok := p.src.uses[short]; ok && old.text != t.text {
 		core.Fail(t.pos, "duplicate", "two modules are called %s; give one another name, as in use %s as other", short, usePath(t.text))
@@ -804,7 +791,7 @@ func (p *parser) file() {
 
 // declaration reads one, or passes by it if it has a mistake and somebody takes that.
 func (p *parser) declaration() {
-	if p.src.search == nil {
+	if p.src.mistakes == nil {
 		p.declared()
 		return
 	}
@@ -818,14 +805,12 @@ func (p *parser) declaration() {
 	if bad == nil {
 		return
 	}
-	p.src.search.passes(bad)
+	p.src.mistakes.passes(bad)
 	begins := before.at
 	*p = before
 	for p.at++; p.toks[p.at].kind != 'e' && (!p.toks[p.at].newline || p.toks[p.at].col != 1); p.at++ {
 	}
-	if p.src.search.all {
-		p.src.search.loses(bad.Pos, bad.Pos, false, declares(p.toks[begins:p.at])...)
-	}
+	p.src.mistakes.loses(bad.Pos, bad.Pos, false, declares(p.toks[begins:p.at])...)
 }
 
 func (p *parser) declared() {
