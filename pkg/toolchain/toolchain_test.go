@@ -1527,7 +1527,7 @@ func TestLawsWithoutAProof(t *testing.T) {
 // program that still meets its spec on every input tried. MUTANTS sets
 // how many changes are tried for each package. Without it, only CI does this, because
 // each change is a check of a whole package. MUTANTS_PART=0/2 takes every second one of
-// these changes.
+// these changes, and MUTANTS_SEED chooses others.
 func TestMutants(t *testing.T) {
 	t.Parallel()
 	sample := 10
@@ -1542,6 +1542,13 @@ func TestMutants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	seed := int64(1)
+	if s := os.Getenv("MUTANTS_SEED"); s != "" {
+		if seed, err = strconv.ParseInt(s, 10, 64); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Logf("MUTANTS=%d MUTANTS_PART=%d/%d MUTANTS_SEED=%d tries the same again", sample, of, parts, seed)
 	for i, dir := range changedByMutants(t) {
 		t.Run(filepath.Base(dir), func(t *testing.T) {
 			t.Parallel()
@@ -1563,7 +1570,7 @@ func TestMutants(t *testing.T) {
 				t.Fatal(d) // then the mutants would be refused for nothing
 			}
 			all := mutantsOf(files)
-			chosen := shareOfMutants(all, sample, i, of, parts)
+			chosen := shareOfMutants(all, sample, seed, i, of, parts)
 			refused := 0
 			for _, m := range chosen {
 				r, err := checkPackage(changed(m.files), false, Options{First: true})
@@ -1633,9 +1640,9 @@ func mutantsOf(files map[string]string) []mutant {
 
 // shareOfMutants chooses a sample of the mutants of a package, and of that what falls to a
 // part. The place of the package decides which part begins, so that none always has one more.
-func shareOfMutants(all []mutant, sample, place, of, parts int) []mutant {
+func shareOfMutants(all []mutant, sample int, seed int64, place, of, parts int) []mutant {
 	var out []mutant
-	order := rand.New(rand.NewSource(1)).Perm(len(all))
+	order := rand.New(rand.NewSource(seed)).Perm(len(all))
 	for k, i := range order[:min(sample, len(order))] {
 		if (place+k)%parts == of {
 			out = append(out, all[i])
@@ -1659,7 +1666,7 @@ func TestPartsOfMutants(t *testing.T) {
 		tried := func(sample, parts int) map[string]int {
 			out := map[string]int{}
 			for of := range parts {
-				for _, m := range shareOfMutants(read(), sample, place, of, parts) {
+				for _, m := range shareOfMutants(read(), sample, int64(sample), place, of, parts) {
 					out[fmt.Sprint(m.files)]++
 				}
 			}
