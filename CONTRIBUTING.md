@@ -26,6 +26,8 @@ go vet ./... && go test ./... && go run ./cmd/provestd
 
 `PROGRAMS=1000 SEED=1 go test -run RandomPrograms ./pkg/toolchain` compares the machine code of 1000 random programs with the interpreter. CI does so every night with other ones. A failure shows a short program and the optimization that spoils it, and `saru run --without thread` runs a program of your own without the optimization `thread`, or without any with `all`.
 
+`go run ./cmd/advice` measures how far what `check` says helps: it takes one line at a time out of packages that are proved, makes the edits that `check --json` proposes, and checks again. It says how often that was enough, and how long the checks took that failed. `-saru FILE` asks another build of `saru`, to compare the two.
+
 The slowest test makes every small change to every package and expects each to be refused:
 
 ```sh
