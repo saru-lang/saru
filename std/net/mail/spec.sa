@@ -3,6 +3,7 @@
 use std::mime
 use std::net::textproto
 use std::strconv
+use std::string as texts
 use std::strings
 use std::time
 
@@ -20,7 +21,8 @@ pub law messageComesBack(m: Message):
     require textproto.isSound(m.headers)
     ensure read(write(m)) == Ok(m)
 
-# The text of the first header with a name, with its words as they are meant.
+# The value of the first header with a name, with its words as they are meant. Around
+# these it can have any bytes, so string.of says whether it is a text.
 fn text(m: Message, name: bytes) -> Option[bytes]:
     return Some(mime.decodeWords(try textproto.get(m.headers, name)))
 
@@ -28,9 +30,10 @@ fn text(m: Message, name: bytes) -> Option[bytes]:
 #
 #   Ann Lee <ann@example.com>
 #
-# the name is "Ann Lee" and at is "ann@example.com". The name is in UTF-8 and may
-# be empty.
-pub type Address(name: bytes, at: bytes)
+# the name is "Ann Lee" and at is "ann@example.com". The name may be empty. RFC 6532
+# lets both have other characters than those of ASCII in UTF-8, and what is written
+# with other bytes is no address.
+pub type Address(name: string, at: string)
 
 type Piece(text: bytes, end: int)
 
@@ -159,7 +162,7 @@ fn addressAt(s: bytes, i: int) -> f: Option[Found]:
     ensure f is None or i < f.value.end <= len(s)
     bare = bareAt(s, i)
     if bare is Some:
-        return Some(Found(Address("", bare.value.text), try skipped(s, bare.value.end)))
+        return Some(Found(Address("", try string.of(bare.value.text)), try skipped(s, bare.value.end)))
     name = try nameAt(s, i)
     if name.end >= len(s) or s[name.end] != '<':
         return None
@@ -167,7 +170,7 @@ fn addressAt(s: bytes, i: int) -> f: Option[Found]:
     end = try skipped(s, inner.end)
     if end >= len(s) or s[end] != '>':
         return None
-    return Some(Found(Address(nameOf(s, i, name), inner.text), try skipped(s, end + 1)))
+    return Some(Found(Address(try string.of(nameOf(s, i, name)), try string.of(inner.text)), try skipped(s, end + 1)))
 
 fn parse(s: bytes) -> Option[Address]:
     f = try addressAt(s, try skipped(s, 0))
@@ -213,17 +216,20 @@ fn bareText(at: bytes) -> bytes:
     first = at[:cut.value]
     return (first if isDotted(first) and all(isPlain(c) for c in first) else "\"" + escaped(first) + "\"") + at[cut.value:]
 
-fn format(a: Address) -> bytes:
-    if a.name == "":
-        return "<" + bareText(a.at) + ">"
-    if all(' ' <= c <= '~' for c in a.name):
-        return "\"" + escaped(a.name) + "\" <" + bareText(a.at) + ">"
-    return mime.encodeWords(a.name).bytes + " <" + bareText(a.at) + ">"
+fn nameText(name: bytes) -> bytes:
+    if name == "":
+        return ""
+    if all(' ' <= c <= '~' for c in name):
+        return "\"" + escaped(name) + "\" "
+    return mime.encodeWords(name).bytes + " "
+
+fn format(a: Address) -> string:
+    return string.ofValid(nameText(a.name) + "<" + bareText(a.at) + ">")
 
 # Whether an address is one that a server can take: a name and a host.
 fn isAddress(at: bytes) -> bool:
     p = bareAt(at, 0)
-    return p is Some and p.value.end == len(at) and p.value.text == at and not '"' in at
+    return p is Some and p.value.end == len(at) and p.value.text == at and not '"' in at and texts.isText(at)
 
 # So it can stand in a header or a command.
 pub law addressIsOneLine(at: bytes):
@@ -231,7 +237,7 @@ pub law addressIsOneLine(at: bytes):
     ensure all(c > ' ' and c != 127 for c in at)
 
 pub law addressComesBack(a: Address):
-    require isAddress(a.at) and all(' ' <= c <= '~' for c in a.name)
+    require isAddress(a.at) and all(' ' <= c <= '~' for c in a.name.bytes)
     ensure parse(format(a)) == Some(a)
 
 # Dates, as in "Wed, 23 Dec 2026 19:04:05 +0100". The day of the week and the
@@ -271,6 +277,6 @@ fn parseDate(s: bytes) -> Option[time.Moment]:
     m = time.Moment(date, strconv.number(clock[0]), strconv.number(clock[1]), strconv.number(clock[2]) if len(clock) == 3 else 0, 0, (try zoneOf(words[start + 4])) * time.minute)
     return Some(m) if time.isMoment(m) else None
 
-fn formatDate(m: time.Moment) -> bytes:
+fn formatDate(m: time.Moment) -> string:
     require time.isMoment(m)
     return time.format(m, "Mon, 02 Jan 2006 15:04:05 -0700")

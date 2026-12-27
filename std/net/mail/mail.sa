@@ -1,6 +1,7 @@
 use std::mime
 use std::net::textproto
 use std::strconv
+use std::string as texts
 use std::strings
 use std::time
 
@@ -409,7 +410,7 @@ impl addressAt(s: bytes, i: int) -> Option[Found]:
     bare = bareAt(s, i)
     if bare is Some:
         end = try skipped(s, bare.value.end)
-        return Some(Found(Address("", bare.value.text.clone()), end))
+        return Some(Found(Address("", try string.of(bare.value.text.clone())), end))
     name = try nameAt(s, i)
     if name.end >= len(s) or s[name.end] != '<':
         return None
@@ -419,7 +420,8 @@ impl addressAt(s: bytes, i: int) -> Option[Found]:
     if end >= len(s) or s[end] != '>':
         return None
     finish = try skipped(s, end + 1)
-    return Some(Found(Address(nameOf(s, i, name), inner.text.clone()), finish))
+    called = try string.of(nameOf(s, i, name))
+    return Some(Found(Address(called, try string.of(inner.text.clone())), finish))
 
 pub impl parse(s: bytes) -> Option[Address]:
     start = try skipped(s, 0)
@@ -485,20 +487,99 @@ fn allPrintable(s: bytes) -> bool:
     assert all(' ' <= c <= '~' for c in s)
     return true
 
-pub impl format(a: Address) -> bytes:
+impl nameText(name: bytes) -> bytes:
+    ensure texts.isText(result)
     mut out: bytes = []
-    if a.name != "":
-        if allPrintable(a.name):
-            out.append("\"")
-            out.append(escaped(a.name))
-            out.append("\"")
-        else:
-            out.append(mime.encodeWords(a.name))
-        out.append(" ")
-    out.append("<")
+    if name == "":
+        proof:
+            texts.asciiIsText("")
+        return out
+    if allPrintable(name):
+        out.push('"')
+        out.append(escaped(name))
+        out.append("\" ")
+        proof:
+            quotedIsText(name)
+        return out
+    mut coded = mime.encodeWords(name)
+    coded.append(" ")
+    return coded.intoBytes()
+
+pub impl format(a: Address) -> string:
+    mut out = nameText(a.name)
+    out.push('<')
     out.append(bareText(a.at))
-    out.append(">")
-    return out
+    out.push('>')
+    proof:
+        bareIsText(a.at)
+        texts.asciiIsText("<")
+        texts.asciiIsText(">")
+        texts.joinedIsText(nameText(a.name), "<")
+        texts.joinedIsText(nameText(a.name) + "<", bareText(a.at))
+        texts.joinedIsText(nameText(a.name) + "<" + bareText(a.at), ">")
+    return string.ofValid(out)
+
+lemma quotedIsText(name: bytes):
+    require all(' ' <= c <= '~' for c in name)
+    ensure texts.isText("\"" + escaped(name) + "\" ")
+    texts.asciiIsText(name)
+    texts.asciiIsText("\"")
+    texts.asciiIsText("\" ")
+    assert name + "" == name
+    escapedIsText(name, "", len(name))
+    assert name[:len(name)] == name and name[len(name):] == ""
+    assert escaped(name[:len(name)]) + name[len(name):] + "" == escaped(name)
+    texts.joinedIsText("\"", escaped(name))
+    texts.joinedIsText("\"" + escaped(name), "\" ")
+
+lemma bareIsText(at: bytes):
+    require texts.isText(at)
+    ensure texts.isText(bareText(at))
+    cut = strings.lastIndex(at, "@")
+    if cut is None:
+        return
+    k = cut.value
+    assert strings.isAt(at, "@", k)
+    assert at[k:k + 1] == "@"
+    first = at[:k]
+    rest = at[k + 1:]
+    assert first + ("@" + rest) == at
+    assert at[k:] == "@" + rest
+    if isDotted(first) and all(isPlain(c) for c in first):
+        return
+    escapedIsText(first, "@" + rest, k)
+    assert first[:k] == first and first[k:] == ""
+    assert escaped(first[:k]) + first[k:] + ("@" + rest) == escaped(first) + "@" + rest
+    texts.asciiIsText("@")
+    texts.asciiIsText("\"@")
+    texts.swappedIsText(escaped(first), "@", rest, "\"@")
+    texts.asciiIsText("\"")
+    texts.joinedIsText("\"", escaped(first) + "\"@" + rest)
+    assert "\"" + (escaped(first) + "\"@" + rest) == "\"" + escaped(first) + "\"" + at[k:]
+
+# A text stays one while its signs get a '\' ahead of them, one after the other.
+lemma escapedIsText(s: bytes, rest: bytes, n: int):
+    require texts.isText(s + rest) and 0 <= n <= len(s)
+    ensure texts.isText(escaped(s[:n]) + s[n:] + rest)
+    decreases n
+    if n == 0:
+        assert escaped(s[:0]) + s[0:] + rest == s + rest
+        return
+    escapedIsText(s, rest, n - 1)
+    c = s[n - 1]
+    done = escaped(s[:n - 1])
+    behind = s[n:] + rest
+    assert s[:n][:n - 1] == s[:n - 1]
+    assert s[n - 1:] == [c] + s[n:]
+    assert done + s[n - 1:] + rest == done + [c] + behind
+    if c == '"' or c == '\\':
+        texts.asciiIsText([c])
+        texts.asciiIsText(['\\', c])
+        texts.swappedIsText(done, [c], behind, ['\\', c])
+        assert escaped(s[:n]) == done + ['\\', c]
+    else:
+        assert escaped(s[:n]) == done + [c]
+    assert escaped(s[:n]) + behind == escaped(s[:n]) + s[n:] + rest
 
 pub impl isAddress(at: bytes) -> bool:
     p = bareAt(at, 0)
@@ -516,7 +597,7 @@ pub impl isAddress(at: bytes) -> bool:
             return false
         i += 1
     assert not ('"' in at)
-    return true
+    return texts.isText(at)
 
 pub impl parseList(s: bytes) -> Option[List[Address]]:
     mut i = 0
@@ -685,4 +766,4 @@ pub impl parseDate(s: bytes) -> Option[time.Moment]:
         return Some(m)
     return None
 
-pub impl formatDate(m: time.Moment) -> bytes
+pub impl formatDate(m: time.Moment) -> string
