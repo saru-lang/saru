@@ -33,7 +33,7 @@ import (
 // command line.
 const safeSite = `
 fn runSafely(by: tls.Config) -> int:
-    require tls.isReady(by)
+    require by.isValid()
     match net.listen("127.0.0.1:0"):
         case Ok(l):
             a = l.addr()
@@ -50,17 +50,17 @@ fn runSafely(by: tls.Config) -> int:
             return -1
 impl safely(certificates: bytes, key: bytes, others: bytes, otherKey: bytes) -> int:
     mut ids: List[tls.Identity] = []
-    match tls.identity(certificates, key):
+    match tls.parseIdentity(certificates, key):
         case Some(id):
             ids.push(id)
         case None:
             return -2
-    match tls.identity(others, otherKey):
+    match tls.parseIdentity(others, otherKey):
         case Some(id):
             ids.push(id)
         case None:
             pass
-    return runSafely(tls.config(ids, ["spoken/2", "http/1.1"]))
+    return runSafely(tls.newConfig(ids, ["spoken/2", "http/1.1"]))
 `
 
 func TestHTTPSServer(t *testing.T) {

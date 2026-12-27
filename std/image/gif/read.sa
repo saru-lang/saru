@@ -9,11 +9,11 @@ type Control(disposal: int, clear: int, lasts: time.Duration)
 # Where a picture stands on the screen.
 type Place(left: int, top: int, width: int, height: int, mixed: bool)
 
-pub impl header(s: bytes) -> Result[Size, Problem]
+pub impl decodeSize(s: bytes) -> Result[Size, Problem]
 pub impl hasSize(p: image.Image, z: Size) -> bool
 
-pub impl read(s: bytes, most: int) -> Result[Film, Problem]:
-    head = header(s)
+pub impl decode(s: bytes, most: int) -> Result[Animation, Problem]:
+    head = decodeSize(s)
     if head is Err:
         return Err(head.why)
     size = head.value
@@ -31,7 +31,7 @@ pub impl read(s: bytes, most: int) -> Result[Film, Problem]:
     if s[10] & 0x80 != 0:
         n = 3 << ((s[10] & 7) + 1)
         if n > len(s) - at:
-            return Err(Cut)
+            return Err(Truncated)
         shared = palette(s[at:at + n])
         at += n
     mut canvas: bytes = []
@@ -42,30 +42,30 @@ pub impl read(s: bytes, most: int) -> Result[Film, Problem]:
     while true:
         invariant 13 <= at <= len(s)
         invariant 0 <= used <= most and used == len(frames) * width * height
-        invariant all(hasSize(f.picture, size) and time.zero <= f.lasts for f in frames)
+        invariant all(hasSize(f.picture, size) and time.zero <= f.duration for f in frames)
         invariant 0 <= rounds <= 65535
         invariant time.zero <= control.lasts and 0 <= control.clear <= 256
         invariant len(canvas) == 0 or len(canvas) == pixels * 4
         invariant len(shared) % 4 == 0
         decreases len(s) - at
         if at >= len(s):
-            return Err(Cut)
+            return Err(Truncated)
         kind = s[at]
         at += 1
         if kind == 0x3b:
             if len(frames) == 0:
-                return Err(Bad)
-            return Ok(Film(frames, rounds))
+                return Err(Malformed)
+            return Ok(Animation(frames, rounds))
         if kind == 0x21:
             if at >= len(s):
-                return Err(Cut)
+                return Err(Truncated)
             label = s[at]
             at += 1
             if label == 0xf9:
                 if at + 5 > len(s):
-                    return Err(Cut)
+                    return Err(Truncated)
                 if s[at] != 4:
-                    return Err(Bad)
+                    return Err(Malformed)
                 flags = s[at + 1]
                 clear = s[at + 4] + 0 if flags & 1 != 0 else 256
                 lasts = 10 * (s[at + 2] + s[at + 3] * 256) * time.millisecond
@@ -82,7 +82,7 @@ pub impl read(s: bytes, most: int) -> Result[Film, Problem]:
             at = try skipped(s, at)
         elif kind == 0x2c:
             if at + 9 > len(s):
-                return Err(Cut)
+                return Err(Truncated)
             place = Place(
                 s[at] + s[at + 1] * 256,
                 s[at + 2] + s[at + 3] * 256,
@@ -93,22 +93,22 @@ pub impl read(s: bytes, most: int) -> Result[Film, Problem]:
             flags = s[at + 8]
             at += 9
             if place.left + place.width > width or place.top + place.height > height:
-                return Err(Bad)
+                return Err(Malformed)
             mut own: bytes = []
             if flags & 0x80 != 0:
                 n = 3 << ((flags & 7) + 1)
                 if n > len(s) - at:
-                    return Err(Cut)
+                    return Err(Truncated)
                 own = palette(s[at:at + n])
                 at += n
             elif len(shared) == 0:
-                return Err(Bad)
+                return Err(Malformed)
             if at >= len(s):
-                return Err(Cut)
+                return Err(Truncated)
             start = s[at] + 0
             at += 1
             if start < 2 or start > 8:
-                return Err(Bad)
+                return Err(Malformed)
             mut data: bytes = []
             at = try joined(s, at, mut data)
             if pixels > most - used:
@@ -116,12 +116,12 @@ pub impl read(s: bytes, most: int) -> Result[Film, Problem]:
             proof:
                 area(place.width, place.height)
             count = place.width * place.height
-            unpacked = lzw.read(data, lzw.Low, start, count)
+            unpacked = lzw.decompress(data, lzw.LowBitsFirst, start, count)
             if unpacked is Err:
-                return Err(Bad)
+                return Err(Malformed)
             indices = unpacked.value.clone()
             if len(indices) != count:
-                return Err(Bad)
+                return Err(Malformed)
             if len(canvas) != pixels * 4:
                 canvas = blank(pixels)
             mut picture: bytes = []
@@ -142,11 +142,11 @@ pub impl read(s: bytes, most: int) -> Result[Film, Problem]:
             proof:
                 assert (len(frames) + 1) * width * height
                     == len(frames) * width * height + width * height
-            frames.push(Frame(image.Image.of(width, height, picture), control.lasts))
+            frames.push(Frame(image.Image.fromPixels(width, height, picture), control.lasts))
             used += pixels
             control = Control(0, 256, time.zero)
         else:
-            return Err(Bad)
+            return Err(Malformed)
 
 # The colors of a table, each with 4 bytes.
 fn palette(table: bytes) -> r: bytes:
@@ -211,7 +211,7 @@ fn drawn(
             if i != clear:
                 c = i * 4
                 if c + 4 > len(colors):
-                    return Err(Bad)
+                    return Err(Malformed)
                 t = to + x * 4
                 screen[t] = colors[c]
                 screen[t + 1] = colors[c + 1]

@@ -27,7 +27,7 @@ fn put(mut out: bytes, m: regexp.Match):
             case Some(span):
                 out.append(strconv.intText(span.start))
                 out.push(',')
-                out.append(strconv.intText(span.stop))
+                out.append(strconv.intText(span.end))
                 out.push(' ')
     out.push(';')
 

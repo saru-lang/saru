@@ -3,30 +3,30 @@ use std::encoding::binary
 use std::hash::crc32
 use std::image
 
-pub impl header(s: bytes) -> Result[Header, Problem]:
+pub impl decodeHeader(s: bytes) -> Result[Header, Problem]:
     if len(s) < 8:
-        return Err(Cut)
+        return Err(Truncated)
     if s[:8] != signature:
-        return Err(Bad)
+        return Err(Malformed)
     n = try lengthAt(s, 8)
     proof:
         assert chunkAt(s, 8) == Ok(Chunk(s[12:16], s[16:16 + n], 20 + n))
     if s[12:16] != "IHDR" or n != 13:
-        return Err(Bad)
+        return Err(Malformed)
     data = s[16:29]
-    width = binary.big(data, 0, 4)
-    height = binary.big(data, 4, 4)
+    width = binary.readBig(data, 0, 4)
+    height = binary.readBig(data, 4, 4)
     if width <= 0 or width >= 0x80000000 or height <= 0 or height >= 0x80000000:
-        return Err(Bad)
+        return Err(Malformed)
     if data[10] != 0 or data[11] != 0 or not (0 <= data[12] <= 1):
-        return Err(Bad)
+        return Err(Malformed)
     match kindOf(data[9]):
         case Some(kind):
             if not fits(kind, data[8]):
-                return Err(Bad)
+                return Err(Malformed)
             return Ok(Header(width, height, data[8], kind, data[12] == 1))
         case None:
-            return Err(Bad)
+            return Err(Malformed)
 
 # How much data the chunk at a place has, if the chunk is whole and its sum right.
 opaque fn lengthAt(s: bytes, at: int) -> r: Result[int, Problem]:
@@ -37,40 +37,40 @@ opaque fn lengthAt(s: bytes, at: int) -> r: Result[int, Problem]:
         or chunkAt(s, at)
             == Ok(Chunk(s[at + 4:at + 8], s[at + 8:at + 8 + r.value], at + 12 + r.value))
     if at + 12 > len(s):
-        return Err(Cut)
-    n = binary.big(s, at, 4)
+        return Err(Truncated)
+    n = binary.readBig(s, at, 4)
     if n < 0 or n >= 0x80000000:
-        return Err(Bad)
+        return Err(Malformed)
     if at + 12 + n > len(s):
-        return Err(Cut)
-    if crc32.sum(s[at + 4:at + 8 + n]) != binary.big(s, at + 8 + n, 4):
+        return Err(Truncated)
+    if crc32.sum(s[at + 4:at + 8 + n]) != binary.readBig(s, at + 8 + n, 4):
         return Err(Damaged)
     return Ok(n)
 
-pub impl read(s: bytes, most: int) -> Result[image.Image, Problem]:
-    h = try header(s)
+pub impl decode(s: bytes, most: int) -> Result[image.Image, Problem]:
+    h = try decodeHeader(s)
     proof:
         headerSizes(s)
     if h.width >= image.largest or h.height >= image.largest or h.width * h.height > most:
         return Err(TooLarge)
     p = try parts(s)
     if not isWhole(h, p):
-        return Err(Bad)
+        return Err(Malformed)
     proof:
         bounded(h)
     length = startOf(h, passes(h))
-    match take zlib.read(p.packed, length):
+    match take zlib.decompress(p.packed, length):
         case Err(why):
             return Err(unpacked(why))
         case Ok(whole):
             mut w = whole
             if len(w.data) < length:
-                return Err(Cut)
+                return Err(Truncated)
             if not allFit(h, w.data):
-                return Err(Bad)
+                return Err(Malformed)
             raw = w.data.replace([])
             mut out: bytes = []
-            if h.laced:
+            if h.isInterlaced:
                 out = laced(h, p, raw)
             else:
                 out = straight(h, p, raw)
@@ -79,9 +79,10 @@ pub impl read(s: bytes, most: int) -> Result[image.Image, Problem]:
             return Ok(image.Image(h.width, h.height, out))
 
 lemma headerSizes(s: bytes):
-    require header(s) is Ok
-    ensure 0 < header(s).value.width < 0x80000000 and 0 < header(s).value.height < 0x80000000
-    ensure fits(header(s).value.kind, header(s).value.bits) and len(s) >= 33
+    require decodeHeader(s) is Ok
+    ensure 0 < decodeHeader(s).value.width < 0x80000000
+        and 0 < decodeHeader(s).value.height < 0x80000000
+    ensure fits(decodeHeader(s).value.kind, decodeHeader(s).value.bits) and len(s) >= 33
     pass
 
 # All parts of the file, taken one after the other.
@@ -118,7 +119,7 @@ fn parts(s: bytes) -> r: Result[Parts, Problem]:
                     or len(data) > 768
                     or len(colors) != 0
                     or len(packed) != 0:
-                return Err(Bad)
+                return Err(Malformed)
             proof:
                 assert colors == "" and colors + data == data
             colors.append(data)
@@ -127,7 +128,7 @@ fn parts(s: bytes) -> r: Result[Parts, Problem]:
                 assert Parts(colors, clear, packed) == got.with(colors = data)
         elif name == "tRNS":
             if len(clear) != 0 or len(packed) != 0:
-                return Err(Bad)
+                return Err(Malformed)
             proof:
                 assert clear == "" and clear + data == data
             clear.append(data)
@@ -135,7 +136,7 @@ fn parts(s: bytes) -> r: Result[Parts, Problem]:
                 assert clear == data
                 assert Parts(colors, clear, packed) == got.with(clear = data)
         elif byteAt(name, 0) & 32 == 0:
-            return Err(Bad)
+            return Err(Malformed)
         at = end
 
 # The sizes of a picture that is not too large are small enough to count with.
@@ -171,9 +172,9 @@ lemma bounded(h: Header):
 
 lemma passSize(h: Header, k: int):
     require 0 <= h.width and 0 <= h.height and 0 <= k < 7
-    require h.laced implies true
+    require h.isInterlaced implies true
     ensure 0 <= wide(h, k) <= h.width and 0 <= high(h, k) <= h.height
-    its = passOf(h.laced, k)
+    its = passOf(h.isInterlaced, k)
     countBound(h.width, its.x, its.right)
     countBound(h.height, its.y, its.down)
 
@@ -243,8 +244,8 @@ lemma pixelsLength(h: Header, p: Parts, raw: bytes, n: int):
 
 lemma fourBytes(h: Header, p: Parts, raw: bytes, x: int, y: int):
     ensure len(pixelAt(h, p, raw, x, y)) == 4
-    k = passFor(h.laced, x, y)
-    its = passOf(h.laced, k)
+    k = passFor(h.isInterlaced, x, y)
+    its = passOf(h.isInterlaced, k)
     four(h, p, passLines(h, raw, k), y // its.down * lineLength(h, wide(h, k)), x // its.right)
 
 lemma four(h: Header, p: Parts, s: bytes, start: int, x: int):
@@ -252,11 +253,11 @@ lemma four(h: Header, p: Parts, s: bytes, start: int, x: int):
     match h.kind:
         case Gray:
             pass
-        case Full:
+        case Rgb:
             pass
-        case Listed:
+        case Palette:
             pass
         case GrayAlpha:
             pass
-        case FullAlpha:
+        case RgbAlpha:
             pass

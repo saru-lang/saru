@@ -27,21 +27,21 @@ impl f(s: bytes) -> bytes:
     while at + 4 <= len(s):
         invariant 0 <= at <= len(s)
         decreases len(s) - at
-        n = binary.big(s, at, 4)
+        n = binary.readBig(s, at, 4)
         if n < 0 or n > len(s) - at - 4:
             return out
-        match gif.read(s[at + 4:at + 4 + n], 10000000):
+        match gif.decode(s[at + 4:at + 4 + n], 10000000):
             case Err(_):
                 out.append("bad")
             case Ok(film):
                 out.append("ok ")
-                out.push(film.rounds & 255)
+                out.push(film.repeats & 255)
                 out.push(len(film.frames) & 255)
                 for i in range(len(film.frames)):
-                    out.push(film.frames[i].lasts // (10 * time.millisecond) & 255)
+                    out.push(film.frames[i].duration // (10 * time.millisecond) & 255)
                     out.append(film.frames[i].picture.pixels)
-                if gif.isWritable(film):
-                    again = gif.write(film)
+                if film.isValid():
+                    again = film.encode()
                     out.push(len(again) >> 24 & 255)
                     out.push(len(again) >> 16 & 255)
                     out.push(len(again) >> 8 & 255)

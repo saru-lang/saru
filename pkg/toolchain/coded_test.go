@@ -35,23 +35,23 @@ fn items(v: int) -> int:
 
 type Port(n: int) implements json.Coded:
     fn toJson(self) -> json.Value:
-        return json.Value.ofList([json.Value.ofInt(self.n)])
+        return json.Value.fromList([json.Value.fromInt(self.n)])
 
-    fn ofJson(v: json.Value) -> Result[Port, encoding.Mismatch]:
-        items = try v.asList() else Err(encoding.Mismatch([], encoding.Unlike("a port")))
+    fn fromJson(v: json.Value) -> Result[Port, encoding.Mismatch]:
+        items = try v.toList() else Err(encoding.Mismatch([], encoding.Unlike("a port")))
         if len(items) != 1:
             return Err(encoding.Mismatch([], encoding.Unlike("a port")))
-        n = try items[0].asInt() else Err(encoding.Mismatch([], encoding.Unlike("a port")))
+        n = try items[0].toInt() else Err(encoding.Mismatch([], encoding.Unlike("a port")))
         return Ok(Port(n))
 
     fn hasJson(self) -> bool:
         return true
 
-    fn keepsJson(self) -> bool:
-        return encoding.inWord(self.n)
+    fn isKeptInJson(self) -> bool:
+        return encoding.isInWord(self.n)
 
     proof jsonComesBack(self):
-        assert json.Value.ofInt(self.n).asInt() == Some(self.n)
+        assert json.Value.fromInt(self.n).toInt() == Some(self.n)
 
 type Server(port: Port, other: Option[Port]) implements json.Coded`,
 	} {
@@ -77,7 +77,7 @@ type Server(host: string) implements json.Coded
 			"spec.sa": use + `type Config(host: string, port: int) implements json.Coded
 
 law keeps(c: Config):
-    require c.keepsJson() and json.isSound(c.toJson(), json.deepest)
+    require c.isKeptInJson() and c.toJson().isValid(json.deepest)
     ensure json.decode[Config](json.encode(c)) == Ok(c)
 `,
 			"a.sa": use + "proof keeps(c: Config):\n    json.isDecoded(c)\n",
@@ -110,19 +110,19 @@ use std::fmt
 
 type A(n: int, s: Option[string]) implements json.Coded, xml.Coded, sql.Coded, flag.Coded, fmt.Shown`,
 		"a format of a package": `type Line(text: bytes):
-    fn ofBool(b: bool) -> Line:
+    fn fromBool(b: bool) -> Line:
         return Line("+") if b else Line("-")
 
-    fn ofRecord(names: List[bytes], parts: List[Option[Line]]) -> Line:
+    fn fromRecord(names: List[bytes], parts: List[Option[Line]]) -> Line:
         return Line("") if len(parts) == 0 or parts[0] is None else parts[0].value
 
 impl Line:
-    impl ofBool(b: bool) -> Line:
+    impl fromBool(b: bool) -> Line:
         if b:
             return Line("+")
         return Line("-")
 
-    impl ofRecord(names: List[bytes], parts: List[Option[Line]]) -> Line:
+    impl fromRecord(names: List[bytes], parts: List[Option[Line]]) -> Line:
         if len(parts) > 0:
             match parts[0]:
                 case Some(first): return Line(first.text.clone())
@@ -153,8 +153,8 @@ func TestTypesThatAFormatCannotHold(t *testing.T) {
 		{"its field b is a B, which does not implement json.Coded", use + "type A(b: B) implements json.Coded\n\ntype B(n: int)\n"},
 		{"its field at is a time.Date, which does not implement json.Coded", "use std::encoding::json\nuse std::time\n\ntype A(at: time.Date) implements json.Coded\n"},
 		{"its invariant speaks of more than the fields of self", use + "type A(n: int) implements json.Coded:\n    invariant self.good()\n\n    fn good(self) -> bool:\n        return self.n > 0\n"},
-		{"Port implements Coded, so it needs fn ofJson", use + "type Port(n: int) implements json.Coded:\n    fn toJson(self) -> json.Value:\n        return json.Value.ofInt(self.n)\n"},
-		{"its field tags has a list, and Value cannot hold those, because it has no ofList", "use std::database::sql\n\ntype A(tags: List[int]) implements sql.Coded\n"},
+		{"Port implements Coded, so it needs fn fromJson", use + "type Port(n: int) implements json.Coded:\n    fn toJson(self) -> json.Value:\n        return json.Value.fromInt(self.n)\n"},
+		{"its field tags has a list, and Value cannot hold those, because it has no fromList", "use std::database::sql\n\ntype A(tags: List[int]) implements sql.Coded\n"},
 		{"its field d is bytes, and Value can hold only text; use string, or for bytes that are no text what base64.encode gives of them", use + "type A(d: bytes) implements json.Coded\n"},
 		{"its field d is bytes, and Value can hold only text", use + "type A(d: Option[List[bytes]]) implements json.Coded\n"},
 		{"its field d is bytes, and Content can hold only text", "use std::encoding::xml\n\ntype A(d: bytes) implements xml.Coded\n"},
@@ -172,23 +172,23 @@ func TestAFormatOfAPackage(t *testing.T) {
 		"rows/spec.sa": `use std::encoding
 
 pub type Cell = Blank | Whole(n: int) | Words(s: bytes):
-    fn ofInt(n: int) -> Cell:
+    fn fromInt(n: int) -> Cell:
         return Whole(n)
 
-    fn asInt(self) -> Option[int]:
+    fn toInt(self) -> Option[int]:
         return Some(self.n) if self is Whole else None
 
-    fn ofBytes(s: bytes) -> Cell:
+    fn fromBytes(s: bytes) -> Cell:
         return Words(s)
 
-    fn asBytes(self) -> Option[bytes]:
+    fn toBytes(self) -> Option[bytes]:
         return Some(self.s) if self is Words else None
 
     fn isNone(self) -> bool:
         return self is Blank
 
 pub type Row(parts: List[encoding.Part[bytes, Cell]]):
-    fn ofRecord(names: List[bytes], parts: List[Option[Cell]]) -> Row:
+    fn fromRecord(names: List[bytes], parts: List[Option[Cell]]) -> Row:
         require len(parts) == len(names)
         return Row(encoding.join(names, parts))
 
@@ -199,34 +199,34 @@ pub type Row(parts: List[encoding.Part[bytes, Cell]]):
         ensure result is Err or result.value is None or size(result.value.value) < size(self)
         return encoding.find(self.parts, name)
 
-pub law partsAreBack(names: List[bytes], parts: List[Option[Cell]]) for Row.ofRecord:
+pub law partsAreBack(names: List[bytes], parts: List[Option[Cell]]) for Row.fromRecord:
     require encoding.areApart(names) and len(parts) == len(names)
-    ensure all(Row.ofRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names)))
+    ensure all(Row.fromRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names)))
 
 pub interface Coded by Row:
     fn toRow(self) -> Row
-    fn ofRow(v: Row) -> Result[Self, encoding.Mismatch]
-    ghost fn keepsRow(self) -> bool
+    fn fromRow(v: Row) -> Result[Self, encoding.Mismatch]
+    ghost fn isKeptInRow(self) -> bool
 
     law rowComesBack(self):
-        require self.keepsRow()
-        ensure Self.ofRow(self.toRow()) == Ok(self)
+        require self.isKeptInRow()
+        ensure Self.fromRow(self.toRow()) == Ok(self)
 `,
 		"rows/rows.sa": `use std::encoding
 
 impl Cell:
-    pub impl ofInt(n: int) -> Cell:
+    pub impl fromInt(n: int) -> Cell:
         return Whole(n)
 
-    pub impl asInt(self) -> Option[int]:
+    pub impl toInt(self) -> Option[int]:
         match self:
             case Whole(n): return Some(n)
             case _: return None
 
-    pub impl ofBytes(take s: bytes) -> Cell:
+    pub impl fromBytes(take s: bytes) -> Cell:
         return Words(s)
 
-    pub impl asBytes(self) -> Option[view bytes]:
+    pub impl toBytes(self) -> Option[view bytes]:
         match self:
             case Words(s): return Some(s)
             case _: return None
@@ -235,7 +235,7 @@ impl Cell:
         return self is Blank
 
 impl Row:
-    pub impl ofRecord(names: List[bytes], take parts: List[Option[Cell]]) -> Row:
+    pub impl fromRecord(names: List[bytes], take parts: List[Option[Cell]]) -> Row:
         return Row(encoding.join(names, parts))
 
     pub impl isRecord(self) -> bool:
@@ -246,14 +246,14 @@ impl Row:
 
 proof partsAreBack(names: List[bytes], parts: List[Option[Cell]]):
     encoding.isFound(names, parts)
-    assert all(Row.ofRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names))):
+    assert all(Row.fromRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names))):
         assert encoding.find(encoding.join(names, parts), names[i]) == Ok(parts[i])
 `,
 		"a.sa": "use rows\n\ntype User(id: int, mail: Option[bytes], age: u8) implements rows.Coded\n",
 	}
 	accepted(t, files)
 	for field, says := range map[string]string{
-		"on: bool":    "its field on has truths, and Cell cannot hold those, because it has no ofBool",
+		"on: bool":    "its field on has truths, and Cell cannot hold those, because it has no fromBool",
 		"other: User": "its field other is a User, and Row can hold only simple values there",
 	} {
 		files["a.sa"] = "use rows\n\ntype User(" + field + ") implements rows.Coded\n"
@@ -290,7 +290,7 @@ impl run(n: int) -> bytes:
             case Ok(c):
                 if c.hasJson():
                     out.append(json.encode(c))
-            case Err(why): out.append(json.text(why))
+            case Err(why): out.append(why.text())
         out.push('\n')
     odd = Config([], 1, None, Plain, Some(json.Null), 0.0 / 0.0)
     out.append("bad" if odd.hasJson() else "no JSON")
@@ -332,7 +332,7 @@ impl run(n: int) -> bytes:
                 match xml.encode(c, "c"):
                     case Some(s): out.append(s)
                     case None: out.append("no XML")
-            case Err(why): out.append(xml.text(why))
+            case Err(why): out.append(why.text())
         out.push('\n')
     odd = Config([], Some("\x01"), Plain, 1.0)
     out.append("bad" if xml.encode(odd, "c") is Some else "no XML")
@@ -365,9 +365,9 @@ impl run(n: int) -> bytes:
         ["-count"],
     ]
     for args in lines:
-        match flag.typed(usual, args):
+        match flag.parseAs(usual, args):
             case Ok(o): out.append(f"{fmt.show(o.value)} {len(o.rest)}\n")
-            case Err(why): out.append(f"{flag.text(why)}\n")
+            case Err(why): out.append(f"{why.text()}\n")
     about: List[string] = ["how often", "for whom", "say less", "how loud"]
     out.append(flag.help(usual, about))
     return out
@@ -403,9 +403,9 @@ impl run(n: int) -> bytes:
             [driver.Bool(false), driver.Integer(7), driver.Text("Blue"), driver.Text("x"), driver.Null],
         ]:
         if len(row) == len(names):
-            match sql.record[User](names, row):
+            match sql.decodeRow[User](names, row):
                 case Ok(u): out.append(f"{fmt.show(u)}\n")
-                case Err(why): out.append(f"{encoding.text(why)}\n")
+                case Err(why): out.append(f"{why.text()}\n")
     return out
 `, `User(id: 5, e_mail: None, color: green, on: true)
 User(id: 6, e_mail: "x", color: Red, on: false)
@@ -423,7 +423,7 @@ type One(n: int) implements sql.Coded
 
 fn said(mut s: sql.Session[Fake], command: string, most: int) -> bytes:
     ensure true
-    match sql.records[Fake, One](mut s, command, [driver.Null, driver.Null, driver.Null], most):
+    match s.records[Fake, One](command, [driver.Null, driver.Null, driver.Null], most):
         case Ok(found):
             mut out: bytes = []
             for x in found:
@@ -432,10 +432,10 @@ fn said(mut s: sql.Session[Fake], command: string, most: int) -> bytes:
         case Err(why):
             match why:
                 case sql.Failed(_): return "failed "
-                case sql.Unfit(what): return encoding.text(what)
+                case sql.Unfit(what): return what.text()
 
 impl run(n: int) -> bytes:
-    p = sql.Pool[Fake].new("here", sql.usual())
+    p = sql.Pool[Fake].new("here", sql.defaultLimits())
     match take p.session():
         case Err(_): return "no session"
         case Ok(session):
@@ -462,7 +462,7 @@ fn again[T: json.Coded](mut out: bytes, text: bytes):
         case Ok(x):
             if x.hasJson():
                 out.append(json.encode(x))
-        case Err(why): out.append(json.text(why))
+        case Err(why): out.append(why.text())
     out.push('\n')
 
 fn whole[T: json.Coded](mut out: bytes, xs: List[T]):
@@ -538,7 +538,7 @@ type Server(host: string, port: int) implements json.Coded
 type Page[T: json.Coded](items: List[T]) implements json.Coded
 
 law keeps(x: ` + of + `):
-    require x.keepsJson() and json.isSound(x.toJson(), json.deepest)
+    require x.isKeptInJson() and x.toJson().isValid(json.deepest)
     ensure json.decode[` + of + `](json.encode(x)) == Ok(x)
 `,
 				"a.sa": head + "\nproof keeps(x: " + of + "):\n    json.isDecoded(x)\n",

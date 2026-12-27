@@ -21,7 +21,7 @@ var exactComplex string
 func TestComplexNumbers(t *testing.T) {
 	t.Parallel()
 	var code strings.Builder
-	code.WriteString(`use std::math::cmplx
+	code.WriteString(`use std::math::complex
 use std::strconv
 use std::strings
 
@@ -32,17 +32,17 @@ fn number(s: bytes) -> f64:
         case Err(_):
             return 0.0
 
-fn call(name: bytes, a: cmplx.Complex, b: cmplx.Complex) -> cmplx.Complex:
+fn call(name: bytes, a: complex.Complex, b: complex.Complex) -> complex.Complex:
     ensure true
 `)
 	for _, n := range []string{"sqrt", "exp", "log", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh"} {
-		code.WriteString("    if name == \"" + n + "\":\n        return cmplx." + n + "(a)\n")
+		code.WriteString("    if name == \"" + n + "\":\n        return a." + n + "()\n")
 	}
 	code.WriteString(`    if name == "mul":
         return a * b
     if name == "div":
         return a / b
-    return cmplx.pow(a, b)
+    return a.pow(b)
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
@@ -50,7 +50,7 @@ impl f(s: bytes) -> bytes:
     for i in range(len(lines)):
         w = strings.fields(lines[i])
         if len(w) >= 5:
-            r = call(w[0], cmplx.Complex(number(w[1]), number(w[2])), cmplx.Complex(number(w[3]), number(w[4])))
+            r = call(w[0], complex.Complex(number(w[1]), number(w[2])), complex.Complex(number(w[3]), number(w[4])))
             out.append(strconv.formatFloat(r.re))
             out.push(' ')
             out.append(strconv.formatFloat(r.im))

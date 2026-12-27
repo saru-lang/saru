@@ -21,11 +21,11 @@ impl f(s: bytes) -> bytes:
     mut out: bytes = []
     for line in strings.split(s, '\n'):
         for indent in ["  ", "\t", ""]:
-            match json.read(line):
+            match json.parse(line):
                 case Ok(v):
-                    text = json.writeLines(v, indent)
+                    text = v.format(indent)
                     out.append(text)
-                    if json.read(text) != Ok(v):
+                    if json.parse(text) != Ok(v):
                         out.append("another value")
                 case Err(_):
                     out.append("bad")
@@ -130,7 +130,7 @@ impl f(s: bytes) -> bytes:
                     out.append(" does not come back")
                 t = time.epoch + d
                 out.push(' ')
-                out.append(time.moment(t, 90 * time.minute).format(time.rfc3339))
+                out.append(t.toMoment(90 * time.minute).format(time.rfc3339))
                 if time.parseTime(t.text()) != Some(t):
                     out.append(" does not come back")
             case Err(_):
@@ -196,19 +196,19 @@ fn said[T](mut out: bytes, name: bytes, r: Result[T, errors.Problem]):
         case Ok(_):
             out.append("done")
         case Err(why):
-            out.append(errors.text(why))
+            out.append(why.text())
     out.push('\n')
 
 fn allOf(mut out: bytes, dir: bytes) -> Result[Void, errors.Problem]:
     ensure true
-    root = try os.root(dir)
-    try root.makeDirectory("new")
+    root = try os.openRoot(dir)
+    try root.createDirectory("new")
     file = try root.create("new/file")
     try file.write("inside")
     out.append(try root.read("new/file"))
     out.push('\n')
     try root.rename("new/file", "new/other")
-    again = try root.openEnd("new/other")
+    again = try root.openToAppend("new/other")
     try again.write(" and more")
     out.append(try root.read("new/other"))
     out.push('\n')
@@ -237,11 +237,11 @@ fn allOf(mut out: bytes, dir: bytes) -> Result[Void, errors.Problem]:
     said(mut out, "full", full)
     try root.remove("new/other")
     try root.remove("new")
-    owner = try os.ownerOf(dir)
+    owner = try os.owner(dir)
     try os.setOwner(dir, owner)
-    none = os.ownerOf("no such file")
+    none = os.owner("no such file")
     said(mut out, "none", none)
-    nowhere = os.root("no such directory")
+    nowhere = os.openRoot("no such directory")
     said(mut out, "nowhere", nowhere)
     for place in [os.cacheDirectory(), os.settingsDirectory()]:
         match place:

@@ -20,23 +20,17 @@ type Value = Null | Bool(value: bool) | Number(digits: string) | Text(value: str
     # What follows makes values of the types that a program declares, as Coded has
     # them, and takes them apart.
 
-    fn ofBool(b: bool) -> Value:
+    fn fromBool(b: bool) -> Value:
         return Bool(b)
 
-    fn asBool(self) -> Option[bool]:
-        return asBool(self)
-
-    fn ofInt(n: int) -> Value:
+    fn fromInt(n: int) -> Value:
         return Number(strconv.formatInt(n, 10))
 
-    fn asInt(self) -> Option[int]:
-        return asInt(self)
-
     # Of a NaN and of what is infinite, this is no number of JSON.
-    fn ofFloat(x: f64) -> Value:
+    fn fromFloat(x: f64) -> Value:
         return Number(strconv.formatFloat(x))
 
-    fn asFloat(self) -> Option[f64]:
+    fn toFloat(self) -> Option[f64]:
         match self:
             case Number(digits):
                 x = strconv.parseFloat(digits)
@@ -45,52 +39,45 @@ type Value = Null | Bool(value: bool) | Number(digits: string) | Text(value: str
 
     # Whether JSON has a number for x, from which x comes again.
     fn hasFloat(x: f64) -> bool:
-        return isSound(Value.ofFloat(x), 0) and Value.ofFloat(x).asFloat() == Some(x)
+        return Value.fromFloat(x).isValid(0) and Value.fromFloat(x).toFloat() == Some(x)
 
     # JSON has no bytes. What is no text stands in one as what base64.encode gives.
-    fn ofString(s: string) -> Value:
+    fn fromString(s: string) -> Value:
         return Text(s)
-
-    fn asString(self) -> Option[string]:
-        return asText(self)
 
     # A time is a text such as "2026-12-23T19:04:05Z", and a length of time one such as "1m30s".
 
-    fn ofTime(t: time.Time) -> Value:
+    fn fromTime(t: time.Time) -> Value:
         return Text(t.text())
 
-    fn asTime(self) -> Option[time.Time]:
-        return time.parseTime(try self.asString())
+    fn toTime(self) -> Option[time.Time]:
+        return time.parseTime(try self.toString())
 
-    fn ofDuration(d: time.Duration) -> Value:
+    fn fromDuration(d: time.Duration) -> Value:
         return Text(d.text())
 
-    fn asDuration(self) -> Option[time.Duration]:
-        return time.parseDuration(try self.asString())
+    fn toDuration(self) -> Option[time.Duration]:
+        return time.parseDuration(try self.toString())
 
-    fn ofNone() -> Value:
+    fn none() -> Value:
         return Null
 
     fn isNone(self) -> bool:
         return self is Null
 
-    fn ofList(items: List[Value]) -> Value:
+    fn fromList(items: List[Value]) -> Value:
         return Array(items)
 
-    fn asList(self) -> Option[List[Value]]:
-        ensure result is None or size(result.value) < size(self)
-        return asList(self)
-
     # An object whose names a program does not know before.
-    fn ofMembers(members: List[Member]) -> Value:
+    fn fromMembers(members: List[Member]) -> Value:
         return Object(members)
 
-    fn asMembers(self) -> Option[List[Member]]:
+    fn toMembers(self) -> Option[List[Member]]:
         ensure result is None or size(result.value) < size(self)
         return Some(self.members) if self is Object else None
 
     # An object with a member for each part that is there.
-    fn ofRecord(names: List[string], parts: List[Option[Value]]) -> Value:
+    fn fromRecord(names: List[string], parts: List[Option[Value]]) -> Value:
         require len(parts) == len(names)
         return Object(joined(names, parts, len(names)))
 
@@ -105,7 +92,7 @@ type Value = Null | Bool(value: bool) | Number(digits: string) | Text(value: str
 
     # A text with the name of the case, or if that has fields an object with this
     # name for its only member.
-    fn ofCase(name: string, fields: Option[Value]) -> Value:
+    fn fromCase(name: string, fields: Option[Value]) -> Value:
         return Text(name) if fields is None else Object([Member(name, fields.value)])
 
     fn caseName(self) -> Option[string]:
@@ -125,128 +112,190 @@ type Value = Null | Bool(value: bool) | Number(digits: string) | Text(value: str
     fn toJson(self) -> Value:
         return self
 
-    fn ofJson(v: Value) -> Result[Value, encoding.Mismatch]:
+    fn fromJson(v: Value) -> Result[Value, encoding.Mismatch]:
         return Ok(v)
 
     fn hasJson(self) -> bool:
-        return isSound(self, deepest)
+        return self.isValid(deepest)
 
-    fn keepsJson(self) -> bool:
+    fn isKeptInJson(self) -> bool:
         return true
+
+    fn member(self, name: bytes) -> Value:
+        match self:
+            case Object(members):
+                return memberFrom(members, name, 0)
+            case _:
+                return Null
+
+    fn toBool(self) -> Option[bool]:
+        match self:
+            case Bool(value):
+                return Some(value)
+            case _:
+                return None
+
+    # Only for a number that is written without a point and a power of ten, and that an
+    # int of code can hold.
+    fn toInt(self) -> Option[int]:
+        match self:
+            case Number(digits):
+                n = strconv.parseInt(digits, 10)
+                return Some(n.value) if n is Ok else None
+            case _:
+                return None
+
+    fn toString(self) -> Option[string]:
+        match self:
+            case Text(value):
+                return Some(value)
+            case _:
+                return None
+
+    fn toList(self) -> Option[List[Value]]:
+        match self:
+            case Array(items):
+                return Some(items)
+            case _:
+                return None
+
+    fn text(self) -> string:
+        return string.ofValid(written(self))
+
+    # The same for people to read: each item and member has a line of its own, which
+    # begins with indent for each level that it is in. An indent of spaces and tabs
+    # changes nothing of what parse finds.
+    fn format(self, indent: string) -> string:
+        return string.ofValid(lined(self, indent, "\n"))
+
+    # Whether v is a value that JSON can hold, with at most depth levels.
+    fn isValid(self, depth: int) -> bool:
+        decreases size(self)
+        match self:
+            case Number(digits):
+                return len(digits.bytes) > 0 and afterNumber(digits, 0) == Some(len(digits.bytes))
+            case Text(value):
+                return texts.isText(value)
+            case Array(items):
+                return depth > 0 and all(x.isValid(depth - 1) for x in items)
+            case Object(members):
+                return depth > 0 and all(texts.isText(m.name) and m.value.isValid(depth - 1) for m in members)
+            case _:
+                return true
 
 pub type Member(name: string, value: Value)
 
 # For a type with "implements json.Coded" the compiler writes all of this, and
-# proves the law. A record is an object, and a choice is what ofCase says. A field
+# proves the law. A record is an object, and a choice is what fromCase says. A field
 # that is an Option may be missing or null, and is None then. A member that no field
 # has the name of is passed over.
 pub interface Coded by Value:
     fn toJson(self) -> Value
-    fn ofJson(v: Value) -> Result[Self, encoding.Mismatch]
+    fn fromJson(v: Value) -> Result[Self, encoding.Mismatch]
 
     # Whether JSON has all that self holds. It has no NaN and nothing infinite.
     fn hasJson(self) -> bool
 
     # What code that runs can hold and JSON can say.
-    ghost fn keepsJson(self) -> bool
+    ghost fn isKeptInJson(self) -> bool
 
     law jsonComesBack(self):
-        require self.keepsJson()
-        ensure Self.ofJson(self.toJson()) == Ok(self)
+        require self.isKeptInJson()
+        ensure Self.fromJson(self.toJson()) == Ok(self)
 
 # The types of the language and those of std::time are Coded too, for what is no field.
 # An Option is null if it is None.
 
 pub fn int.toJson(self) -> Value:
-    return Value.ofInt(self)
+    return Value.fromInt(self)
 
-pub fn int.ofJson(v: Value) -> Result[int, encoding.Mismatch]:
-    return Ok(try v.asInt() else Err(encoding.Mismatch([], encoding.Unlike("a whole number"))))
+pub fn int.fromJson(v: Value) -> Result[int, encoding.Mismatch]:
+    return Ok(try v.toInt() else Err(encoding.Mismatch([], encoding.Unlike("a whole number"))))
 
 pub fn int.hasJson(self) -> bool:
     return true
 
-pub fn int.keepsJson(self) -> bool:
-    return encoding.inWord(self)
+pub fn int.isKeptInJson(self) -> bool:
+    return encoding.isInWord(self)
 
 pub fn bool.toJson(self) -> Value:
-    return Value.ofBool(self)
+    return Value.fromBool(self)
 
-pub fn bool.ofJson(v: Value) -> Result[bool, encoding.Mismatch]:
-    return Ok(try v.asBool() else Err(encoding.Mismatch([], encoding.Unlike("true or false"))))
+pub fn bool.fromJson(v: Value) -> Result[bool, encoding.Mismatch]:
+    return Ok(try v.toBool() else Err(encoding.Mismatch([], encoding.Unlike("true or false"))))
 
 pub fn bool.hasJson(self) -> bool:
     return true
 
-pub fn bool.keepsJson(self) -> bool:
+pub fn bool.isKeptInJson(self) -> bool:
     return true
 
 pub fn f64.toJson(self) -> Value:
-    return Value.ofFloat(self)
+    return Value.fromFloat(self)
 
-pub fn f64.ofJson(v: Value) -> Result[f64, encoding.Mismatch]:
-    return Ok(try v.asFloat() else Err(encoding.Mismatch([], encoding.Unlike("a number"))))
+pub fn f64.fromJson(v: Value) -> Result[f64, encoding.Mismatch]:
+    return Ok(try v.toFloat() else Err(encoding.Mismatch([], encoding.Unlike("a number"))))
 
 pub fn f64.hasJson(self) -> bool:
     return Value.hasFloat(self)
 
-pub fn f64.keepsJson(self) -> bool:
+pub fn f64.isKeptInJson(self) -> bool:
     return Value.hasFloat(self)
 
 pub fn string.toJson(self) -> Value:
-    return Value.ofString(self)
+    return Value.fromString(self)
 
-pub fn string.ofJson(v: Value) -> Result[string, encoding.Mismatch]:
-    return Ok(try v.asString() else Err(encoding.Mismatch([], encoding.Unlike("a text"))))
+pub fn string.fromJson(v: Value) -> Result[string, encoding.Mismatch]:
+    return Ok(try v.toString() else Err(encoding.Mismatch([], encoding.Unlike("a text"))))
 
 pub fn string.hasJson(self) -> bool:
     return true
 
-pub fn string.keepsJson(self) -> bool:
+pub fn string.isKeptInJson(self) -> bool:
     return true
 
 pub fn time.Time.toJson(self) -> Value:
-    return Value.ofTime(self)
+    return Value.fromTime(self)
 
-pub fn time.Time.ofJson(v: Value) -> Result[time.Time, encoding.Mismatch]:
-    return Ok(try v.asTime() else Err(encoding.Mismatch([], encoding.Unlike("a time such as 2026-12-23T19:04:05Z"))))
+pub fn time.Time.fromJson(v: Value) -> Result[time.Time, encoding.Mismatch]:
+    return Ok(try v.toTime() else Err(encoding.Mismatch([], encoding.Unlike("a time such as 2026-12-23T19:04:05Z"))))
 
 pub fn time.Time.hasJson(self) -> bool:
     return true
 
-pub fn time.Time.keepsJson(self) -> bool:
-    return time.isTime(self)
+pub fn time.Time.isKeptInJson(self) -> bool:
+    return self.isValid()
 
 pub fn time.Duration.toJson(self) -> Value:
-    return Value.ofDuration(self)
+    return Value.fromDuration(self)
 
-pub fn time.Duration.ofJson(v: Value) -> Result[time.Duration, encoding.Mismatch]:
-    return Ok(try v.asDuration() else Err(encoding.Mismatch([], encoding.Unlike("a length of time such as 1m30s"))))
+pub fn time.Duration.fromJson(v: Value) -> Result[time.Duration, encoding.Mismatch]:
+    return Ok(try v.toDuration() else Err(encoding.Mismatch([], encoding.Unlike("a length of time such as 1m30s"))))
 
 pub fn time.Duration.hasJson(self) -> bool:
     return true
 
-pub fn time.Duration.keepsJson(self) -> bool:
+pub fn time.Duration.isKeptInJson(self) -> bool:
     return time.isDuration(self)
 
 pub fn Option.toJson[T: Coded](self) -> Value:
     return Null if self is None else self.value.toJson()
 
-pub fn Option.ofJson[T: Coded](v: Value) -> Result[Option[T], encoding.Mismatch]:
-    return Ok(None) if v is Null else Ok(Some(try T.ofJson(v)))
+pub fn Option.fromJson[T: Coded](v: Value) -> Result[Option[T], encoding.Mismatch]:
+    return Ok(None) if v is Null else Ok(Some(try T.fromJson(v)))
 
 pub fn Option.hasJson[T: Coded](self) -> bool:
     return self is None or self.value.hasJson()
 
 # An Option of what is null itself would come back as None.
-pub fn Option.keepsJson[T: Coded](self) -> bool:
-    return self is None or self.value.keepsJson() and self.value.toJson() is not Null
+pub fn Option.isKeptInJson[T: Coded](self) -> bool:
+    return self is None or self.value.isKeptInJson() and self.value.toJson() is not Null
 
 pub fn List.toJson[T: Coded](self) -> Value:
     return Array([x.toJson() for x in self])
 
-pub fn List.ofJson[T: Coded](v: Value) -> Result[List[T], encoding.Mismatch]:
-    items = try v.asList() else Err(encoding.Mismatch([], encoding.Unlike("a list")))
+pub fn List.fromJson[T: Coded](v: Value) -> Result[List[T], encoding.Mismatch]:
+    items = try v.toList() else Err(encoding.Mismatch([], encoding.Unlike("a list")))
     return itemsOf(items, 0, [])
 
 # The values that items stand for from place i on, behind those that are done.
@@ -254,22 +303,22 @@ fn itemsOf[T: Coded](items: List[Value], i: int, done: List[T]) -> Result[List[T
     decreases len(items) - i
     if i < 0 or i >= len(items):
         return Ok(done)
-    x = try T.ofJson(items[i]) else why: Err(encoding.within(encoding.Item(i), why))
+    x = try T.fromJson(items[i]) else why: Err(encoding.within(encoding.Item(i), why))
     return itemsOf(items, i + 1, done + [x])
 
 pub fn List.hasJson[T: Coded](self) -> bool:
     return all(x.hasJson() for x in self)
 
-pub fn List.keepsJson[T: Coded](self) -> bool:
-    return all(x.keepsJson() for x in self)
+pub fn List.isKeptInJson[T: Coded](self) -> bool:
+    return all(x.isKeptInJson() for x in self)
 
 # A Map is an object, with its members in the order of the Map. A name that is there
 # twice is an error, as that of a field is.
 pub fn Map.toJson[K: keys.StringKey, V: Coded](self) -> Value:
     return Object([Member(e.key.toName(), e.value.toJson()) for e in self])
 
-pub fn Map.ofJson[K: keys.StringKey, V: Coded](v: Value) -> Result[Map[K, V], encoding.Mismatch]:
-    members = try v.asMembers() else Err(encoding.Mismatch([], encoding.Unlike("a record")))
+pub fn Map.fromJson[K: keys.StringKey, V: Coded](v: Value) -> Result[Map[K, V], encoding.Mismatch]:
+    members = try v.toMembers() else Err(encoding.Mismatch([], encoding.Unlike("a record")))
     return entriesOf(members, 0, [])
 
 # The entries that members stand for from place i on, behind those that are done.
@@ -280,42 +329,41 @@ fn entriesOf[K: keys.StringKey, V: Coded](members: List[Member], i: int, done: M
     name = members[i].name
     if K.ofName(name) in done:
         return Err(encoding.Mismatch([encoding.Field(name)], encoding.Twice))
-    x = try V.ofJson(members[i].value) else why: Err(encoding.within(encoding.Field(name), why))
+    x = try V.fromJson(members[i].value) else why: Err(encoding.within(encoding.Field(name), why))
     return entriesOf(members, i + 1, done + [map.Entry(K.ofName(name), x)])
 
 pub fn Map.hasJson[K: keys.StringKey, V: Coded](self) -> bool:
     return all(e.value.hasJson() for e in self)
 
-pub fn Map.keepsJson[K: keys.StringKey, V: Coded](self) -> bool:
-    return map.unique(self) and all(e.value.keepsJson() for e in self)
+pub fn Map.isKeptInJson[K: keys.StringKey, V: Coded](self) -> bool:
+    return map.unique(self) and all(e.value.isKeptInJson() for e in self)
 
 # Why a text gives no value of a type. at is the place in the text, and what says
 # at which field that is.
-pub type Problem = Malformed(at: int) | Unfit(at: int, what: encoding.Mismatch)
+pub type Problem = Malformed(at: int) | Unfit(at: int, what: encoding.Mismatch):
+    # For people, such as "at 41: servers[2].port is missing".
+    fn text(self) -> string:
+        match self:
+            case Malformed(at): return f"at {at}: this is no JSON"
+            case Unfit(at, what): return f"at {at}: {what.text()}"
 
 fn encode[T: Coded](x: T) -> string:
     require x.hasJson()
-    return write(x.toJson())
+    return x.toJson().text()
 
 fn decode[T: Coded](s: bytes) -> Result[T, Problem]:
-    v = try read(s) else why: Err(Malformed(why.at))
-    x = try T.ofJson(v) else what: Err(Unfit(placeOf(s, what.path), what))
+    v = try parse(s) else why: Err(Malformed(why.at))
+    x = try T.fromJson(v) else what: Err(Unfit(findPath(s, what.path), what))
     return Ok(x)
 
 pub law isDecoded[T: Coded](x: T):
-    require x.keepsJson() and isSound(x.toJson(), deepest)
-    ensure decode[T](write(x.toJson())) == Ok(x)
+    require x.isKeptInJson() and x.toJson().isValid(deepest)
+    ensure decode[T](x.toJson().text()) == Ok(x)
 
 # Where in a text the value begins to which a path leads, or if there is none, the
 # last one on the way to it.
-fn placeOf(s: bytes, path: List[encoding.Step]) -> at: int:
+fn findPath(s: bytes, path: List[encoding.Step]) -> at: int:
     ensure 0 <= at <= len(s)
-
-# For people, such as "at 41: servers[2].port is missing".
-fn text(p: Problem) -> string:
-    match p:
-        case Malformed(at): return f"at {at}: this is no JSON"
-        case Unfit(at, what): return f"at {at}: {encoding.text(what)}"
 
 pub type SyntaxError(at: int)  # at is where a text goes wrong
 
@@ -525,7 +573,7 @@ fn membersAt(s: bytes, start: int, depth: int, done: List[Member]) -> r: Result[
     return Ok(Found(Object(done + [Member(name, item.value)]), next + 1)) if byteAt(s, next) == Some('}') else Err(SyntaxError(next))
 
 # A text is one value with nothing but spaces around it.
-fn read(s: bytes) -> Result[Value, SyntaxError]:
+fn parse(s: bytes) -> Result[Value, SyntaxError]:
     found = try valueAt(s, 0, deepest)
     rest = afterSpaces(s, found.end)
     return Ok(found.value) if rest >= len(s) else Err(SyntaxError(rest))
@@ -537,54 +585,12 @@ fn memberFrom(members: List[Member], name: bytes, i: int) -> Value:
         return Null
     return members[i].value if members[i].name.bytes == name else memberFrom(members, name, i + 1)
 
-fn member(v: Value, name: bytes) -> Value:
-    match v:
-        case Object(members):
-            return memberFrom(members, name, 0)
-        case _:
-            return Null
-
 # What a value says to a program that expects a certain kind, or None. For a type of
 # the program there is decode.
 
-fn asBool(v: Value) -> Option[bool]:
-    match v:
-        case Bool(value):
-            return Some(value)
-        case _:
-            return None
-
-# Only for a number that is written without a point and a power of ten, and that an
-# int of code can hold.
-fn asInt(v: Value) -> Option[int]:
-    match v:
-        case Number(digits):
-            n = strconv.parseInt(digits, 10)
-            return Some(n.value) if n is Ok else None
-        case _:
-            return None
-
-# The float nearest to a number. None if it is too large for all.
-fn asFloat(v: Value) -> Option[f64]:
-    ensure v is Number or result is None
-
-fn asText(v: Value) -> Option[string]:
-    match v:
-        case Text(value):
-            return Some(value)
-        case _:
-            return None
-
-fn asList(v: Value) -> Option[List[Value]]:
-    match v:
-        case Array(items):
-            return Some(items)
-        case _:
-            return None
-
 pub law intComesBack(n: int):
     require -0x8000000000000000 <= n <= 0x7fffffffffffffff
-    ensure asInt(Number(strconv.formatInt(n, 10))) == Some(n)
+    ensure Number(strconv.formatInt(n, 10)).toInt() == Some(n)
 
 # Writing, without any spaces
 
@@ -646,15 +652,6 @@ fn membersWritten(members: List[Member], n: int) -> bytes:
     m = members[n - 1]
     return membersWritten(members, n - 1) + ("," if n > 1 else "") + quotes(m.name) + ":" + written(m.value)
 
-fn write(v: Value) -> string:
-    return string.ofValid(written(v))
-
-# The same for people to read: each item and member has a line of its own, which
-# begins with indent for each level that it is in. An indent of spaces and tabs
-# changes nothing of what read finds.
-fn writeLines(v: Value, indent: string) -> string:
-    return string.ofValid(lined(v, indent, "\n"))
-
 # start is what begins a line at the level of v.
 fn lined(v: Value, indent: bytes, start: bytes) -> bytes:
     decreases size(v), 0
@@ -691,10 +688,10 @@ pub fn inside(members: List[Member]) -> bytes:
     return membersWritten(members, len(members))
 
 # For whoever writes an object in pieces.
-fn appendText(mut out: bytes, s: string):
+fn appendQuoted(mut out: bytes, s: string):
     ensure out == old(out) + quotes(s) and texts.isText(quotes(s))
 
-fn appendInside(mut out: bytes, members: List[Member]):
+fn appendFields(mut out: bytes, members: List[Member]):
     ensure out == old(out) + inside(members) and texts.isText(inside(members))
 
 pub law insideOfOne(m: Member):
@@ -706,24 +703,9 @@ pub law insideOfBoth(a: List[Member], b: List[Member]):
 pub law objectWritten(members: List[Member]):
     ensure written(Object(members)) == "{" + inside(members) + "}"
 
-# Whether v is a value that JSON can hold, with at most depth levels.
-fn isSound(v: Value, depth: int) -> bool:
-    decreases size(v)
-    match v:
-        case Number(digits):
-            return len(digits.bytes) > 0 and afterNumber(digits, 0) == Some(len(digits.bytes))
-        case Text(value):
-            return texts.isText(value)
-        case Array(items):
-            return depth > 0 and all(isSound(x, depth - 1) for x in items)
-        case Object(members):
-            return depth > 0 and all(texts.isText(m.name) and isSound(m.value, depth - 1) for m in members)
-        case _:
-            return true
-
 pub law comesBack(v: Value):
-    require isSound(v, deepest)
-    ensure read(written(v)) == Ok(v)
+    require v.isValid(deepest)
+    ensure parse(written(v)) == Ok(v)
 
 pub law arrayGrows(items: List[Value], x: Value):
     ensure written(Array(items + [x]))
@@ -734,7 +716,7 @@ fn isNumberChar(c: int) -> bool:
     return '0' <= c <= '9' or c == '-' or c == '+' or c == '.' or c == 'e' or c == 'E'
 
 pub law numberChars(digits: string):
-    require read(digits) == Ok(Number(digits))
+    require parse(digits) == Ok(Number(digits))
     ensure len(digits.bytes) > 0 and all(isNumberChar(c) for c in digits.bytes)
 
 # The first n parts of a record, but for those that are None.
@@ -757,18 +739,18 @@ fn named(members: List[Member], name: bytes, n: int) -> Result[Option[Value], en
         return Ok(before)
     return Ok(Some(members[n - 1].value)) if before is None else Err(encoding.Twice)
 
-pub law intIsBack(n: int) for Value.ofInt:
-    require encoding.inWord(n)
-    ensure Value.ofInt(n).asInt() == Some(n)
+pub law intIsBack(n: int) for Value.fromInt:
+    require encoding.isInWord(n)
+    ensure Value.fromInt(n).toInt() == Some(n)
 
-pub law timeIsBack(t: time.Time) for Value.ofTime:
-    require time.isTime(t)
-    ensure Value.ofTime(t).asTime() == Some(t)
+pub law timeIsBack(t: time.Time) for Value.fromTime:
+    require t.isValid()
+    ensure Value.fromTime(t).toTime() == Some(t)
 
-pub law durationIsBack(d: time.Duration) for Value.ofDuration:
+pub law durationIsBack(d: time.Duration) for Value.fromDuration:
     require time.isDuration(d)
-    ensure Value.ofDuration(d).asDuration() == Some(d)
+    ensure Value.fromDuration(d).toDuration() == Some(d)
 
-pub law partsAreBack(names: List[string], parts: List[Option[Value]]) for Value.ofRecord:
+pub law partsAreBack(names: List[string], parts: List[Option[Value]]) for Value.fromRecord:
     require encoding.areApart(names) and len(parts) == len(names)
-    ensure all(Value.ofRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names)))
+    ensure all(Value.fromRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names)))

@@ -32,7 +32,7 @@ fn add(mut out: bytes, colors: List[color.Color]):
         out.push(colors[i].red & 255)
         out.push(colors[i].green & 255)
         out.push(colors[i].blue & 255)
-        out.push(colors[i].a & 255)
+        out.push(colors[i].opacity & 255)
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []

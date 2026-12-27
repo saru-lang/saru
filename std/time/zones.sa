@@ -30,8 +30,8 @@ pub impl utc() -> Zone:
     return Zone("UTC", [])
 
 pub impl zone(name: bytes) -> Result[Zone, errors.Problem]:
-    ensure result is Err or result.value.name == name and isInOrder(result.value)
-    ensure result is Ok or errors.possible(result.why)
+    ensure result is Err or result.value.name == name and result.value.isInOrder()
+    ensure result is Ok or result.why.isPossible()
     for x in name:
         if x == 0:
             return Err(errors.NotFound)
@@ -53,7 +53,7 @@ pub impl zone(name: bytes) -> Result[Zone, errors.Problem]:
         case Some(endedPath):
             file = syscall.openTo(endedPath, 0, 0)
             if file < 0:
-                return Err(errors.problem(-file))
+                return Err(errors.fromNumber(-file))
             mut data: bytes = []
             length = syscall.length(file)
             if 0 < length and length < 1099511627776:
@@ -61,20 +61,20 @@ pub impl zone(name: bytes) -> Result[Zone, errors.Problem]:
             read = syscall.readAll(file, mut data)
             _ = syscall.close(file)
             if read < 0:
-                return Err(errors.problem(-read))
+                return Err(errors.fromNumber(-read))
             match zoneOf(data):
                 case None:
                     return Err(errors.Invalid)
                 case Some(z):
                     proof:
-                        assert isInOrder(z)
+                        assert z.isInOrder()
                     made = Zone(name.clone(), z.changes.clone())
                     proof:
-                        assert isInOrder(made)
+                        assert made.isInOrder()
                     return Ok(made)
 
 fn zoneOf(data: bytes) -> Option[Zone]:
-    ensure result is None or isInOrder(result.value)
+    ensure result is None or result.value.isInOrder()
     early = try readCounts(data, 0)
     v1size = early.timecnt * 4
         + early.timecnt
@@ -123,22 +123,22 @@ fn zoneOf(data: bytes) -> Option[Zone]:
     initType = firstNonDst(data, ttStart, h.typecnt)
     initInfo = try readType(data, ttStart, initType, h.typecnt, abbrStart, h.charcnt)
     mut changes: List[Change] = []
-    changes.push(Change(first, initInfo.offset, initInfo.short.clone()))
+    changes.push(Change(first, initInfo.offset, initInfo.abbreviation.clone()))
     proof:
-        assert isInOrder(Zone("", changes))
+        assert Zone("", changes).isInOrder()
     mut i = 0
     while i < h.timecnt:
         invariant 0 <= i and i <= h.timecnt
-        invariant isInOrder(Zone("", changes))
+        invariant Zone("", changes).isInOrder()
         decreases h.timecnt - i
         proof:
             assert timeStart + i * 8 + 8 <= len(data)
             assert typeIdxStart + i < len(data)
         sec = try readS64(data, timeStart + i * 8)
-        at = ofUnix(sec, second)
+        at = fromUnix(sec, second)
         idx = try readU8(data, typeIdxStart + i)
         info = try readType(data, ttStart, idx, h.typecnt, abbrStart, h.charcnt)
-        c = Change(at, info.offset, info.short.clone())
+        c = Change(at, info.offset, info.abbreviation.clone())
         if at == first:
             # Some files begin with what was before all times.
             changes.clear()
@@ -155,7 +155,7 @@ fn zoneOf(data: bytes) -> Option[Zone]:
             mut year = 1970
             while year <= 2100:
                 invariant 1970 <= year and year <= 2101
-                invariant isInOrder(Zone("", changes))
+                invariant Zone("", changes).isInOrder()
                 decreases 2101 - year
                 startAt = ruleTime(rules.start, year, rules.stdOffset)
                 endAt = ruleTime(rules.end, year, rules.dstOffset)
@@ -174,7 +174,7 @@ fn zoneOf(data: bytes) -> Option[Zone]:
                     _ = addOrdered(mut changes, c2)
                 year += 1
     proof:
-        assert isInOrder(Zone("", changes))
+        assert Zone("", changes).isInOrder()
     return Some(Zone("", changes))
 
 fn readCounts(data: bytes, at: int) -> Option[Counts]:
@@ -250,7 +250,7 @@ fn readType(
 
 fn inMinutes(n: int) -> Duration:
     require -1440 < n < 1440
-    ensure isOffset(result)
+    ensure result.isOffset()
     proof:
         assert n * 60000000000 % 60000000000 == 0
     return Duration(n * 60000000000)
@@ -331,8 +331,8 @@ fn readU8(data: bytes, at: int) -> Option[int]:
     return Some(data[at])
 
 fn addOrdered(mut changes: List[Change], c: Change) -> bool:
-    require isInOrder(Zone("", changes))
-    ensure isInOrder(Zone("", changes))
+    require Zone("", changes).isInOrder()
+    ensure Zone("", changes).isInOrder()
     if len(changes) > 0 and changes[len(changes) - 1].at >= c.at:
         return false
     proof:
@@ -344,9 +344,9 @@ fn addOrdered(mut changes: List[Change], c: Change) -> bool:
     return true
 
 lemma orderedAppend(changes: List[Change], c: Change):
-    require isInOrder(Zone("", changes))
+    require Zone("", changes).isInOrder()
     require len(changes) == 0 or changes[len(changes) - 1].at < c.at
-    ensure isInOrder(Zone("", changes + [c]))
+    ensure Zone("", changes + [c]).isInOrder()
     assert all(
         (changes + [c])[i - 1].at < (changes + [c])[i].at for i in range(1, len(changes) + 1)
     ):
@@ -571,17 +571,17 @@ fn ruleTime(rule: Rule, year: int, offset: int) -> Time:
         and rule.seconds <= 172800
     require -1440 < offset and offset < 1440
     d = ruleDate(rule, year)
-    return ofUnix(dayNumber(d) * daySeconds + rule.seconds - offset * 60, second)
+    return fromUnix(dayNumber(d) * daySeconds + rule.seconds - offset * 60, second)
 
 fn ruleDate(rule: Rule, year: int) -> Date:
     require 1970 <= year and year <= 2100
     require 1 <= rule.month and rule.month <= 12 and 1 <= rule.week and rule.week <= 5
     require 0 <= rule.weekday and rule.weekday <= 6
-    ensure isDate(result)
+    ensure result.isValid()
     start = Date(year, rule.month, 1)
     proof:
         dayNumberFits(start)
-        assert isDate(start)
+        assert start.isValid()
     w = weekday(dayNumber(start))
     mut day = 1 + (rule.weekday - w + 7) % 7 + (rule.week - 1) * 7
     if day > monthLength(year, rule.month):
@@ -591,7 +591,7 @@ fn ruleDate(rule: Rule, year: int) -> Date:
     return Date(year, rule.month, day)
 
 pub impl local() -> Zone:
-    ensure isInOrder(result)
+    ensure result.isInOrder()
     mut target: bytes = []
     target.reserve(4096)
     n = syscall.readLink("/etc/localtime\0", mut target)
@@ -629,56 +629,12 @@ fn zoneNameOf(path: bytes) -> Option[bytes]:
     return Some(path[start:].clone())
 
 lemma utcInOrder():
-    ensure isInOrder(Zone("UTC", []))
+    ensure Zone("UTC", []).isInOrder()
     z = Zone("UTC", [])
     assert all(z.changes[i - 1].at < z.changes[i].at for i in range(1, len(z.changes)))
 
-pub impl isInOrder(z: Zone) -> bool
-
-pub impl changeAt(z: Zone, t: Time) -> Change:
-    mut lo = 0
-    mut hi = len(z.changes)
-    while lo < hi:
-        invariant 0 <= lo and lo <= hi and hi <= len(z.changes)
-        invariant all(z.changes[i].at <= t for i in range(lo))
-        invariant all(z.changes[i].at > t for i in range(hi, len(z.changes)))
-        invariant lastChange(z.changes, t, len(z.changes)) == lastChange(z.changes, t, hi)
-        decreases hi - lo
-        mid = lo + (hi - lo) // 2
-        proof:
-            assert lo <= mid and mid < hi
-        if z.changes[mid].at <= t:
-            proof:
-                assert all(z.changes[i].at <= t for i in range(mid + 1)):
-                    if i < lo:
-                        pass
-                    else:
-                        sortedLe(z.changes, i, mid)
-                        assert z.changes[i].at <= z.changes[mid].at
-            lo = mid + 1
-        else:
-            proof:
-                assert all(z.changes[i].at > t for i in range(mid, len(z.changes))):
-                    if i < hi:
-                        sortedLe(z.changes, mid, i)
-                        assert z.changes[mid].at <= z.changes[i].at
-                lastChangeSkip(z.changes, t, mid, hi)
-                assert lastChange(z.changes, t, hi) == lastChange(z.changes, t, mid)
-            hi = mid
-    proof:
-        assert lo == hi
-        assert lastChange(z.changes, t, len(z.changes)) == lastChange(z.changes, t, lo)
-    if lo == 0:
-        proof:
-            assert lastChange(z.changes, t, 0) == Change(epoch, zero, "UTC")
-        return Change(epoch, zero, "UTC")
-    proof:
-        assert z.changes[lo - 1].at <= t
-        assert lastChange(z.changes, t, lo) == z.changes[lo - 1]
-    return z.changes[lo - 1].clone()
-
 lemma sortedLe(changes: List[Change], i: int, j: int):
-    require isInOrder(Zone("", changes))
+    require Zone("", changes).isInOrder()
     require 0 <= i and i <= j and j < len(changes)
     ensure changes[i].at <= changes[j].at
     decreases j - i
@@ -690,3 +646,48 @@ lemma lastChangeSkip(changes: List[Change], t: Time, a: int, b: int):
     decreases b - a
     ensure lastChange(changes, t, b) == lastChange(changes, t, a)
     pass
+
+impl Zone:
+    pub impl isInOrder(self) -> bool
+
+    pub impl changeAt(self, t: Time) -> Change:
+        mut lo = 0
+        mut hi = len(self.changes)
+        while lo < hi:
+            invariant 0 <= lo and lo <= hi and hi <= len(self.changes)
+            invariant all(self.changes[i].at <= t for i in range(lo))
+            invariant all(self.changes[i].at > t for i in range(hi, len(self.changes)))
+            invariant lastChange(self.changes, t, len(self.changes)) == lastChange(self.changes, t, hi)
+            decreases hi - lo
+            mid = lo + (hi - lo) // 2
+            proof:
+                assert lo <= mid and mid < hi
+            if self.changes[mid].at <= t:
+                proof:
+                    assert all(self.changes[i].at <= t for i in range(mid + 1)):
+                        if i < lo:
+                            pass
+                        else:
+                            sortedLe(self.changes, i, mid)
+                            assert self.changes[i].at <= self.changes[mid].at
+                lo = mid + 1
+            else:
+                proof:
+                    assert all(self.changes[i].at > t for i in range(mid, len(self.changes))):
+                        if i < hi:
+                            sortedLe(self.changes, mid, i)
+                            assert self.changes[mid].at <= self.changes[i].at
+                    lastChangeSkip(self.changes, t, mid, hi)
+                    assert lastChange(self.changes, t, hi) == lastChange(self.changes, t, mid)
+                hi = mid
+        proof:
+            assert lo == hi
+            assert lastChange(self.changes, t, len(self.changes)) == lastChange(self.changes, t, lo)
+        if lo == 0:
+            proof:
+                assert lastChange(self.changes, t, 0) == Change(epoch, zero, "UTC")
+            return Change(epoch, zero, "UTC")
+        proof:
+            assert self.changes[lo - 1].at <= t
+            assert lastChange(self.changes, t, lo) == self.changes[lo - 1]
+        return self.changes[lo - 1].clone()

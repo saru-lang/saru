@@ -567,7 +567,7 @@ func (c *checker) defined(e *core.Expr, want *core.Type) *core.Def {
 		case c.fns[full] != nil:
 			core.Fail(e.Pos, "unknown-name", "%s does more than compute a value from names, if, match and return, so promises and proofs cannot use it", e.Name)
 		}
-		core.Fail(e.Pos, "unknown-name", "there is no fn named %s", e.Name)
+		core.Fail(e.Pos, "unknown-name", "there is no fn named %s%s", e.Name, c.nowOfCall(e))
 	}
 	ordered(e, c.valued(t.mod, t.Name, t.Params))
 	return c.def(t, c.solve(e, t.decl, c.targs(e, false), t.Params, e.Args, t.Result, want, false))
@@ -629,7 +629,7 @@ func (c *checker) ghostMethod(e *core.Expr) {
 	if t.Kind == core.Named && c.prog.Type(t.Name).Opaque {
 		p := c.promisedDef(t, e.Name)
 		if p == nil {
-			core.Fail(e.Pos, "unknown-name", "nothing promises that %s has a fn named %s that proofs can use", t, e.Name)
+			core.Fail(e.Pos, "unknown-name", "nothing promises that %s has a fn named %s that proofs can use%s", t, e.Name, c.nowOf(t, e.Name))
 		}
 		e.Kind, e.Name, e.Index = core.Call, p.Name, resolved
 		return
@@ -640,7 +640,7 @@ func (c *checker) ghostMethod(e *core.Expr) {
 	c.offered(e.Pos, t, e.Name, false)
 	name += "." + e.Name
 	if c.defs[name] == nil {
-		core.Fail(e.Pos, "unknown-name", "there is no fn named %s that promises and proofs can use%s", name, former[name[strings.LastIndexByte(name, '.')+1:]])
+		core.Fail(e.Pos, "unknown-name", "there is no fn named %s that promises and proofs can use%s%s", name, former[name[strings.LastIndexByte(name, '.')+1:]], c.nowOf(t, e.Name))
 	}
 	e.Kind, e.Name = core.Call, name
 	// The name is full already, so it is looked up outside every module.
@@ -670,7 +670,7 @@ func (c *checker) meansOfType(e *core.Expr, t *core.Type) {
 		d = c.def(c.defs[of+"."+e.Name], args)
 	}
 	if d == nil || len(d.Params) > 0 && d.Params[0].Name == "self" {
-		core.Fail(e.Pos, "unknown-name", "%s has no fn %s that promises and proofs can call without a value", e.Args[0].Name, e.Name)
+		core.Fail(e.Pos, "unknown-name", "%s has no fn %s that promises and proofs can call without a value%s", e.Args[0].Name, e.Name, c.nowOf(t, e.Name))
 	}
 	e.Kind, e.Name, e.Index, e.Args = core.Call, d.Name, resolved, e.Args[1:]
 }
@@ -704,7 +704,7 @@ func (c *checker) with(e *core.Expr, want *core.Type) *core.Expr {
 		e.Arms = slices.Delete(e.Arms, at, at+1)
 	}
 	if len(e.Arms) > 0 {
-		core.Fail(e.Arms[0].Pos, "type", "%s has no field %s, or it is given twice", r.Type, e.Arms[0].Name)
+		core.Fail(e.Arms[0].Pos, "type", "%s has no field %s, or it is given twice%s", r.Type, e.Arms[0].Name, c.nowOf(r.Type, e.Arms[0].Name))
 	}
 	return out
 }

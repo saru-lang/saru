@@ -11,10 +11,11 @@ const row = (name: string, more: Partial<Row> = {}): Row => ({
   line: 1,
   sig: `fn ${name}()`,
   gives: 'int',
+  was: '',
   ...more,
 });
 const all = [
-  row('formatDate', { gives: 'string' }),
+  row('formatDate', { gives: 'string', was: 'shown' }),
   row('Map.remove', { kind: 'method', module: 'map', gives: 'bool' }),
   row('isLeap', { gives: 'bool' }),
   row('sleep', { gives: '' }),
@@ -24,7 +25,7 @@ const all = [
 const names = (rows: Row[]) => rows.map((r) => r.name);
 
 test('an address gives back the view that it was made from', () => {
-  const view = { ...plain(), text: 'a b', module: 'net::url', kinds: ['law' as const], words: ['-is', '-has'], gives: 'Option[int]', sort: 'gives' as const, down: true };
+  const view = { ...plain(), text: 'a b', module: 'net::url', kinds: ['law' as const], words: ['-is', '-has'], gives: 'Option[int]', changed: true, sort: 'gives' as const, down: true };
   assert.deepEqual(parse(query(view)), view);
   assert.equal(query(plain()), '');
 });
@@ -47,6 +48,8 @@ test('each filter narrows the rows', () => {
     ['?gives==boo', []],
     ['?gives=nothing', ['sleep']],
     ['?kind=law', ['dateIsPlain']],
+    ['?changed=yes', ['formatDate']],
+    ['?text=shown', ['formatDate']],
   ] as const) assert.deepEqual(names(rowsOf(all, parse(q))), want, q);
 });
 

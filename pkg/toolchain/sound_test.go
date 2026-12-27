@@ -19,10 +19,10 @@ impl f(s: bytes) -> bytes:
     mut xs: List[f64] = []
     for i in range(len(s) // 8):
         invariant len(xs) == i
-        xs.push(f64.ofBits(binary.little64(s, 8 * i)))
+        xs.push(f64.ofBits(binary.readLittle64(s, 8 * i)))
     if len(xs) > 1000:
         return []
-    return sound.wave(xs, 44100)
+    return sound.encodeWave(xs, 44100)
 `
 
 func TestWaves(t *testing.T) {
@@ -60,7 +60,7 @@ fn why(r: Result[sound.Sound, sound.Problem]) -> bytes:
             return "not main".clone() if w is NotMain else "unreadable".clone() if w is Unreadable else "no sound".clone()
 
 fn aside() -> bytes:
-    return why(sound.open(sound.wave([0.0], 8000)))
+    return why(sound.open(sound.encodeWave([0.0], 8000)))
 
 impl main(n: int) -> bytes:
     mut out: bytes = []
@@ -68,9 +68,9 @@ impl main(n: int) -> bytes:
     for i in range(8000):
         invariant len(quiet) == i
         quiet.push(0.0)
-    s = sound.open(sound.wave(quiet, 8000))
+    s = sound.open(sound.encodeWave(quiet, 8000))
     if s is Ok:
-        s.value.repeat(true)
+        s.value.setRepeat(true)
         out.append("silent " if not s.value.isPlaying() else "playing ")
         s.value.play()
         s.value.pause()

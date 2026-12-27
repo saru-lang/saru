@@ -23,11 +23,11 @@ impl run(s: bytes) -> int:
     while i + 9 <= len(s):
         invariant 0 <= i <= len(s)
         decreases len(s) - i
-        a = binary.little64(s, i)
-        b = binary.little64(s, i + 1)
-        c = binary.big64(s, i)
+        a = binary.readLittle64(s, i)
+        b = binary.readLittle64(s, i + 1)
+        c = binary.readBig64(s, i)
         x = (x * 31 + a) % 0x10000000000000000
-        if binary.little32(s, i // 2) == a % 0x100000000:
+        if binary.readLittle32(s, i // 2) == a % 0x100000000:
             x = x ^ b
         else:
             x = (x * 7 + b + c % 0x100000000) % 0x10000000000000000

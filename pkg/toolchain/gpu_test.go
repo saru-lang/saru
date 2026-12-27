@@ -24,7 +24,7 @@ fn show(mut out: bytes, p: image.Image, x: int, y: int):
     if p.has(x, y):
         c = p.at(x, y)
         for n in range(4):
-            v = c.red if n == 0 else c.green if n == 1 else c.blue if n == 2 else c.a
+            v = c.red if n == 0 else c.green if n == 1 else c.blue if n == 2 else c.opacity
             out.append(strconv.intText(v))
             out.push(' ')
         out.push(';')
@@ -47,72 +47,72 @@ fn lines(mut out: bytes, r: Result[Void, gpu.Problem]):
     out.push('\n')
 
 fn wrong(g: gpu.Gpu, text: bytes, vertex: bytes) -> Result[Void, gpu.Problem]:
-    _ = try g.shader(text, vertex, "paint")
+    _ = try g.newShader(text, vertex, "paint")
     return Ok
 
 fn draws(mut out: bytes) -> Result[Void, gpu.Problem]:
     g = try gpu.open()
-    s = try g.shader(source, "place", "paint")
-    v = try g.vertices(gpu.floats([-0.5, -0.5, 0.5, -0.5, 0.0, 0.5, -1.0, -1.0, 1.0, -1.0, -1.0, 1.0]), 8)
-    canvas = try g.canvas(64, 48)
-    match take canvas.frame(gpu.Color(0.0, 0.0, 1.0, 1.0)):
+    s = try g.newShader(source, "place", "paint")
+    v = try g.newVertices(gpu.encodeFloats([-0.5, -0.5, 0.5, -0.5, 0.0, 0.5, -1.0, -1.0, 1.0, -1.0, -1.0, 1.0]), 8)
+    canvas = try g.newCanvas(64, 48)
+    match take canvas.newFrame(gpu.Color(0.0, 0.0, 1.0, 1.0)):
         case Some(got):
             mut f = got
-            f.give(gpu.floats([1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]))
+            f.setData(gpu.encodeFloats([1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]))
             f.draw(s, v, 0, 3)
-            f.finish()
+            f.submit()
         case None:
             pass
-    p = canvas.read()
+    p = canvas.toImage()
     show(mut out, p, 32, 24)
     show(mut out, p, 2, 2)
     show(mut out, p, 2, 46)
-    match take canvas.frame(gpu.Color(1.0, 1.0, 1.0, 1.0)):
+    match take canvas.newFrame(gpu.Color(1.0, 1.0, 1.0, 1.0)):
         case Some(got):
             mut f = got
-            f.give(gpu.floats([0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]))
+            f.setData(gpu.encodeFloats([0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]))
             f.draw(s, v, 3, 3)
-            f.finish()
+            f.submit()
         case None:
             pass
-    q = canvas.read()
+    q = canvas.toImage()
     show(mut out, q, 2, 46)
     show(mut out, q, 60, 2)
-    match take canvas.frame(gpu.Color(0.0, 0.0, 1.0, 1.0)):
+    match take canvas.newFrame(gpu.Color(0.0, 0.0, 1.0, 1.0)):
         case Some(got):
             mut f = got
-            f.give(gpu.floats([1.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0]))
+            f.setData(gpu.encodeFloats([1.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0]))
             f.draw(s, v, 0, 3)
-            f.finish()
+            f.submit()
         case None:
             pass
-    show(mut out, canvas.read(), 32, 24)
+    show(mut out, canvas.toImage(), 32, 24)
     # One that is given up changes nothing.
-    _ = canvas.frame(gpu.Color(0.0, 0.0, 0.0, 1.0))
+    _ = canvas.newFrame(gpu.Color(0.0, 0.0, 0.0, 1.0))
     lines(mut out, wrong(g, source, "nowhere"))
     lines(mut out, wrong(g, "vertex oops", "place"))
     return Ok
 
 fn onWindow() -> Result[bool, gpu.Problem]:
     g = try gpu.open()
-    s = try g.shader(source, "place", "paint")
-    v = try g.vertices(gpu.floats([-0.5, -0.5, 0.5, -0.5, 0.0, 0.5]), 8)
-    match take window.begin():
+    s = try g.newShader(source, "place", "paint")
+    v = try g.newVertices(gpu.encodeFloats([-0.5, -0.5, 0.5, -0.5, 0.0, 0.5]), 8)
+    match take window.openScreen():
         case Err(_):
             return Ok(true)
         case Ok(got):
             mut screen = got
             w = screen.open("Triangle", 200, 200)
-            t = try g.surface(w)
+            t = try g.newSurface(w)
             mut shown = false
             for _ in range(5):
                 _ = screen.next(time.millisecond)
-                match take t.frame(gpu.Color(0.0, 0.0, 0.0, 1.0)):
+                match take t.newFrame(gpu.Color(0.0, 0.0, 0.0, 1.0)):
                     case Some(first):
                         mut f = first
-                        f.give(gpu.floats([1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]))
+                        f.setData(gpu.encodeFloats([1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]))
                         f.draw(s, v, 0, 3)
-                        f.finish()
+                        f.submit()
                         shown = true
                     case None:
                         pass

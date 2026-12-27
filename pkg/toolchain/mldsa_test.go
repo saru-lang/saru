@@ -14,21 +14,21 @@ const latticeSignatures = `use std::crypto::mldsa
 fn one(mut out: bytes, k: mldsa.Kind, seed: bytes, data: bytes, chance: bytes):
     require len(seed) == 32 and len(chance) == 32
     ensure true
-    key = mldsa.key(k, seed)
-    public = key.public()
+    key = k.privateKey(seed)
+    public = key.publicKey()
     mut signature = key.sign(data, "test", chance)
     out.append(public)
     out.append(signature)
-    out.push(1 if mldsa.verify(k, public, data, "test", signature) else 0)
-    out.push(1 if mldsa.verify(k, public, data, "", signature) else 0)
-    out.push(1 if mldsa.verify(k, public, data, "test", signature[1:]) else 0)
-    out.push(1 if mldsa.verify(k, public, seed, "test", signature) else 0)
+    out.push(1 if k.verify(public, data, "test", signature) else 0)
+    out.push(1 if k.verify(public, data, "", signature) else 0)
+    out.push(1 if k.verify(public, data, "test", signature[1:]) else 0)
+    out.push(1 if k.verify(public, seed, "test", signature) else 0)
     mut at = 0
     while at < len(signature):
         invariant at >= 0
         decreases len(signature) - at
         signature[at] = signature[at] ^ 1
-        out.push(1 if mldsa.verify(k, public, data, "test", signature) else 0)
+        out.push(1 if k.verify(public, data, "test", signature) else 0)
         signature[at] = signature[at] ^ 1
         at = at + 41
 

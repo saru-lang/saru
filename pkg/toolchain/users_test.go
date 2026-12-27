@@ -25,7 +25,7 @@ fn say(mut out: bytes, found: Result[user.User, errors.Problem]):
             out.push(':')
             out.append(u.home)
         case Err(why):
-            out.append(errors.text(why))
+            out.append(why.text())
     out.push('\n')
 
 fn sayGroup(mut out: bytes, found: Result[user.Group, errors.Problem]):
@@ -35,7 +35,7 @@ fn sayGroup(mut out: bytes, found: Result[user.Group, errors.Problem]):
             out.push(':')
             strconv.appendInt(mut out, g.id)
         case Err(why):
-            out.append(errors.text(why))
+            out.append(why.text())
     out.push('\n')
 
 impl f(id: int) -> bytes:
@@ -44,18 +44,18 @@ impl f(id: int) -> bytes:
     match me:
         case Ok(u):
             say(mut out, user.find(u.name))
-            match user.groupsOf(u):
+            match u.groupIds():
                 case Ok(groups):
                     for i in range(len(groups)):
                         strconv.appendInt(mut out, groups[i])
                         out.push(' ')
                 case Err(why):
-                    out.append(errors.text(why))
+                    out.append(why.text())
             out.push('\n')
-            sayGroup(mut out, user.groupWithId(u.group))
+            sayGroup(mut out, user.findGroupById(u.group))
         case Err(why):
-            return errors.text(why).clone()
-    say(mut out, user.withId(id))
+            return why.text().clone()
+    say(mut out, user.findById(id))
     say(mut out, user.find("nobody of this name"))
     sayGroup(mut out, user.findGroup("daemon"))
     sayGroup(mut out, user.findGroup("no\0group"))

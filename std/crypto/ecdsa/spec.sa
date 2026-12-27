@@ -5,7 +5,22 @@ use std::encoding::binary
 use std::internal::curves
 use std::internal::modular
 
-pub type Kind = P256 | P384 | P521
+pub type Kind = P256 | P384 | P521:
+    fn verify(self, key: bytes, digest: bytes, r: bytes, s: bytes) -> bool:
+        require len(digest) >= 1 and len(digest) <= 64 and len(r) <= 1000 and len(s) <= 1000
+        return curves.isKey(curve(self), key) and isSigned(curve(self), key, digest, modular.number(r), modular.number(s))
+
+    # The key with this secret, which has 32 bytes for P-256, 48 for P-384 and 66 for
+    # P-521, where the first one is 0 or 1.
+    fn privateKey(self, secret: bytes) -> Option[PrivateKey]:
+        c = curve(self)
+        if len(secret) != c.width or not 0 < modular.number(secret) < c.n:
+            return None
+        match curves.times(c, modular.number(secret), curves.At(c.x, c.y)):
+            case curves.Nowhere:
+                return None
+            case curves.At(x, y):
+                return Some(PrivateKey(self, secret, [4] + binary.toBig(x, c.width) + binary.toBig(y, c.width)))
 
 fn curve(k: Kind) -> curves.Curve:
     match k:
@@ -29,35 +44,19 @@ pub fn isSigned(c: curves.Curve, key: bytes, digest: bytes, r: int, s: int) -> b
         case curves.At(x, _):
             return x % c.n == r
 
-fn verify(k: Kind, key: bytes, digest: bytes, r: bytes, s: bytes) -> bool:
-    require len(digest) >= 1 and len(digest) <= 64 and len(r) <= 1000 and len(s) <= 1000
-    return curves.isKey(curve(k), key) and isSigned(curve(k), key, digest, modular.number(r), modular.number(s))
-
 # secret is a number that nobody else may know, and public the point that
 # belongs to it, as verify takes it.
-pub type Private(kind: Kind, secret: bytes, public: bytes)
-
-# The key with this secret, which has 32 bytes for P-256, 48 for P-384 and 66 for
-# P-521, where the first one is 0 or 1.
-fn owner(k: Kind, secret: bytes) -> Option[Private]:
-    c = curve(k)
-    if len(secret) != c.width or not 0 < modular.number(secret) < c.n:
-        return None
-    match curves.times(c, modular.number(secret), curves.At(c.x, c.y)):
-        case curves.Nowhere:
-            return None
-        case curves.At(x, y):
-            return Some(Private(k, secret, [4] + binary.asBig(x, c.width) + binary.asBig(y, c.width)))
+pub type PrivateKey(kind: Kind, secret: bytes, public: bytes):
+    # A signature is worthless to others, but two that were made with one number k
+    # give the secret away. k comes from the secret, the digest and chance, which is
+    # 32 bytes that nobody can foresee, so it differs even if chance fails. What the
+    # code does, and how long that takes, must not depend on the secret or on k.
+    fn sign(self, digest: bytes, chance: bytes) -> Option[Signature]:
+        require self.kind.privateKey(self.secret) == Some(self)
+        require 1 <= len(digest) <= 64 and len(chance) == 32
+        ensure result is None or len(result.value.r) == curve(self.kind).width and len(result.value.s) == curve(self.kind).width
+        ensure result is None or self.kind.verify(self.public, digest, result.value.r, result.value.s)
 
 # Two numbers, each in as many bytes as the secret.
 pub type Signature(r: bytes, s: bytes)
 
-# A signature is worthless to others, but two that were made with one number k
-# give the secret away. k comes from the secret, the digest and chance, which is
-# 32 bytes that nobody can foresee, so it differs even if chance fails. What the
-# code does, and how long that takes, must not depend on the secret or on k.
-fn sign(key: Private, digest: bytes, chance: bytes) -> Option[Signature]:
-    require owner(key.kind, key.secret) == Some(key)
-    require 1 <= len(digest) <= 64 and len(chance) == 32
-    ensure result is None or len(result.value.r) == curve(key.kind).width and len(result.value.s) == curve(key.kind).width
-    ensure result is None or verify(key.kind, key.public, digest, result.value.r, result.value.s)

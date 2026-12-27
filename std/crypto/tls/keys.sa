@@ -12,7 +12,7 @@ pub impl zeros(n: int) -> bytes:
 impl label(name: bytes, context: bytes, length: int) -> bytes:
     mut out: bytes = []
     out.reserve(10 + len(name) + len(context))
-    out.append(binary.asBig64(length, 2))
+    out.append(binary.toBig64(length, 2))
     out.push(6 + len(name))
     out.append("tls13 ")
     out.append(name)
@@ -104,7 +104,7 @@ impl used(s: Side) -> Side:
     assert out == s.with(count = s.count + 1)
     return out
 
-pub impl config(identities: List[Identity], protocols: List[bytes]) -> Config:
+pub impl newConfig(identities: List[Identity], protocols: List[bytes]) -> Config:
     return Config(identities.clone(), protocols.clone(), Anyone, [])
 
 pub impl areNames(protocols: List[bytes]) -> bool:
@@ -117,19 +117,31 @@ pub impl areNames(protocols: List[bytes]) -> bool:
             return false
     return true
 
-pub impl isReady(by: Config) -> bool:
-    if len(by.identities) == 0:
-        return false
-    for i, identitie in by.identities:
-        invariant 0 <= i <= len(by.identities)
-        invariant all(isFit(id) for id in by.identities[:i])
-        if not isFit(identitie):
+impl Config:
+    pub impl isValid(self) -> bool:
+        if len(self.identities) == 0:
             return false
-    if not areNames(by.protocols):
-        return false
-    for i, key in by.keys:
-        invariant 0 <= i <= len(by.keys)
-        invariant all(len(k) == 32 for k in by.keys[:i])
-        if len(key) != 32:
+        for i, identitie in self.identities:
+            invariant 0 <= i <= len(self.identities)
+            invariant all(id.isValid() for id in self.identities[:i])
+            if not identitie.isValid():
+                return false
+        if not areNames(self.protocols):
             return false
-    return true
+        for i, key in self.keys:
+            invariant 0 <= i <= len(self.keys)
+            invariant all(len(k) == 32 for k in self.keys[:i])
+            if len(key) != 32:
+                return false
+        return true
+
+    pub impl meet(self, before: Option[Retry], s: bytes, chance: bytes, secret: bytes, salt: bytes, now: time.Time) -> Meeting:
+        proof:
+            firstShape(s, 0, "")
+        match firstOf(s, 0, ""):
+            case Part:
+                return More
+            case Other(alert):
+                return turnedAway(alert)
+            case Whole(message, end):
+                return replyTo(self, before, message, s[end:], chance, secret, salt, now)

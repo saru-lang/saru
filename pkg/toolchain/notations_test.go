@@ -70,11 +70,11 @@ impl f(s: bytes) -> bytes:
         if kind == "58":
             put(mut out, ascii85.decode(a.value))
         if kind == "text":
-            put(mut out, Some(quotedprintable.write(a.value, false)))
+            put(mut out, Some(quotedprintable.encode(a.value, false)))
         if kind == "binary":
-            put(mut out, Some(quotedprintable.write(a.value, true)))
+            put(mut out, Some(quotedprintable.encode(a.value, true)))
         if kind == "read":
-            put(mut out, quotedprintable.read(a.value))
+            put(mut out, quotedprintable.decode(a.value))
         if kind == "uuid":
             put(mut out, uuid.parse(a.value))
         if kind == "id" and len(a.value) == 16:

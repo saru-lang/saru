@@ -18,18 +18,25 @@ type Point(x: int, y: int, z: int, t: int)
 
 # secret is 32 bytes that nobody else may know, and public what others check
 # signatures with.
-pub type Private(secret: bytes, public: bytes):
-    invariant len(self.secret) == 32 and self.public == publicOf(self.secret)
+pub type PrivateKey(secret: bytes, public: bytes):
+    invariant len(self.secret) == 32 and self.public == publicKey(self.secret)
 
-fn publicOf(secret: bytes) -> bytes:
-    require len(secret) == 32
-    return written(times(secretNumber(secret), 64, base()))
+    # In 64 bytes. What the code does, and how long that takes, must depend on
+    # nothing but the length of the message.
+    fn sign(self, message: bytes) -> bytes:
+        r = numberOf(sha512.sha512(self.secret)[32:] + message)
+        start = written(times(r, 64, base()))
+        k = numberOf(start + self.public + message)
+        return start + binary.toLittle((r + k * secretNumber(self.secret)) % scalar25519.order, 32)
+
+fn numberOf(s: bytes) -> int:
+    return binary.readLittle(sha512.sha512(s), 0, 64) % scalar25519.order
 
 # y, and in the last bit whether x is odd.
 fn written(p: Point) -> bytes:
     m = field25519.prime
     w = modular.power(p.z, m - 2, m)
-    return binary.asLittle(p.y * w % m + p.x * w % m % 2 * bits.two(255), 32)
+    return binary.toLittle(p.y * w % m + p.x * w % m % 2 * bits.two(255), 32)
 
 # p counted k times, for a k of n hexadecimal digits.
 fn times(k: int, n: int, p: Point) -> Point:
@@ -70,10 +77,6 @@ fn few(k: int, p: Point) -> Point:
         return nowhere()
     return sumOf(few(k - 1, p), p)
 
-# The number that belongs to a secret, some of whose bits are always the same.
-fn secretNumber(secret: bytes) -> int:
-    return binary.little(sha512.sha512(secret), 0, 32) % bits.two(254) // 8 * 8 + bits.two(254)
-
 fn base() -> Point:
     return Point(
         0x216936d3cd6e53fec0a4e231fdd6dc5c692cc7609525a7b2c9562d608f25d51a,
@@ -82,38 +85,35 @@ fn base() -> Point:
         0x67875f0fd78b766566ea4e8e64abe37d20f09f80775152f56dde8ab3a5b7dda3
     )
 
-fn owner(secret: bytes) -> Private:
+# The number that belongs to a secret, some of whose bits are always the same.
+fn secretNumber(secret: bytes) -> int:
+    return binary.readLittle(sha512.sha512(secret), 0, 32) % bits.two(254) // 8 * 8 + bits.two(254)
+
+fn publicKey(secret: bytes) -> bytes:
     require len(secret) == 32
-    return Private(secret, publicOf(secret))
+    return written(times(secretNumber(secret), 64, base()))
 
-# In 64 bytes. What the code does, and how long that takes, must depend on
-# nothing but the length of the message.
-fn sign(key: Private, message: bytes) -> bytes:
-    r = numberOf(sha512.sha512(key.secret)[32:] + message)
-    start = written(times(r, 64, base()))
-    k = numberOf(start + key.public + message)
-    return start + binary.asLittle((r + k * secretNumber(key.secret)) % scalar25519.order, 32)
-
-fn numberOf(s: bytes) -> int:
-    return binary.little(sha512.sha512(s), 0, 64) % scalar25519.order
+fn privateKey(secret: bytes) -> PrivateKey:
+    require len(secret) == 32
+    return PrivateKey(secret, publicKey(secret))
 
 # Whether the owner of the public key signed the message.
 fn verify(public: bytes, message: bytes, signature: bytes) -> bool:
     if len(public) != 32
             or len(signature) != 64
-            or binary.little(signature, 32, 32) >= scalar25519.order:
+            or binary.readLittle(signature, 32, 32) >= scalar25519.order:
         return false
     match opposite(public):
         case None:
             return false
         case Some(p):
             k = numberOf(signature[:32] + public + message)
-            return written(both(binary.little(signature, 32, 32), k, 64, p)) == signature[:32]
+            return written(both(binary.readLittle(signature, 32, 32), k, 64, p)) == signature[:32]
 
 # The point on the other side of the one that 32 bytes stand for: -x and y.
 fn opposite(s: bytes) -> Option[Point]:
     m = field25519.prime
-    n = binary.little(s, 0, 32)
+    n = binary.readLittle(s, 0, 32)
     y = n % bits.two(255)
     odd = n // bits.two(255)
     if y >= m:

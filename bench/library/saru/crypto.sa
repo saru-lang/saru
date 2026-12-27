@@ -72,15 +72,15 @@ fn cryptoGCM(times: int, key: bytes, nonce: bytes, open: bytes, data: bytes, whi
             for _ in range(times):
                 invariant 0 <= h < MOD
                 if which == 49:
-                    out = cipher.seal(k, nonce, "", data[:64])
+                    out = cipher.encryptGcm(k, nonce, "", data[:64])
                     c = mixBytes(0, out)
                     h = mix(h, c)
                 elif which == 51:
-                    out = cipher.seal(k, nonce, "", data)
+                    out = cipher.encryptGcm(k, nonce, "", data)
                     c = mixBytes(0, out)
                     h = mix(h, c)
                 else:
-                    match cipher.unseal(k, nonce, "", data):
+                    match cipher.decryptGcm(k, nonce, "", data):
                         case Some(p):
                             c = mixBytes(0, p)
                             h = mix(h, c)
@@ -90,7 +90,7 @@ fn cryptoGCM(times: int, key: bytes, nonce: bytes, open: bytes, data: bytes, whi
 
 fn gcmKey(key: bytes) -> Option[aes.Key]:
     if len(key) == 16 or len(key) == 24 or len(key) == 32:
-        return Some(aes.key(key.clone()))
+        return Some(aes.newKey(key.clone()))
     return None
 
 fn cryptoCTR(times: int, key: bytes, iv: bytes, data: bytes) -> bytes:
@@ -104,8 +104,8 @@ fn cryptoCTR(times: int, key: bytes, iv: bytes, data: bytes) -> bytes:
     for _ in range(times):
         invariant 0 <= h < MOD
         mut d = data.clone()
-        mut c = cipher.Crossing.new(key, iv)
-        c.cross(mut d)
+        mut c = cipher.Ctr.new(key, iv)
+        c.apply(mut d)
         h = mix(h, mixBytes(0, d))
     return line(micros(start, time.ticks()), h)
 
@@ -121,7 +121,7 @@ fn cryptoCBC(times: int, key: bytes, iv: bytes, data: bytes) -> bytes:
             mut h = 1
             for _ in range(times):
                 invariant 0 <= h < MOD
-                out = cipher.unchain(k, iv, data)
+                out = cipher.decryptCbc(k, iv, data)
                 h = mix(h, mixBytes(0, out))
             return line(micros(start, time.ticks()), h)
 
@@ -129,13 +129,13 @@ fn cryptoEdSign(times: int, seed: bytes, msg: bytes) -> bytes:
     require 0 <= times <= 1000000000
     if len(seed) != 32 or len(msg) < 1024:
         return "0 0"
-    key = ed25519.owner(seed.clone())
+    key = ed25519.privateKey(seed.clone())
     start = time.ticks()
     mut h = 1
     mut last: bytes = ""
     for _ in range(times):
         invariant 0 <= h < MOD
-        last = ed25519.sign(key, msg[:1024])
+        last = key.sign(msg[:1024])
         h = mix(h, mixBytes(0, last))
     return lineSize(micros(start, time.ticks()), h, len(last))
 
@@ -156,7 +156,7 @@ fn cryptoEcSign(times: int, which: int, secret: bytes, digest: bytes, chance: by
     if len(chance) != 32 or len(digest) < 1 or len(digest) > 64:
         return "0 0"
     kind: ecdsa.Kind = ecdsa.P256 if which == 57 else ecdsa.P384
-    match ecdsa.owner(kind, secret.clone()):
+    match kind.privateKey(secret.clone()):
         case None:
             return "0 0"
         case Some(key):
@@ -166,7 +166,7 @@ fn cryptoEcSign(times: int, which: int, secret: bytes, digest: bytes, chance: by
             mut lastS: bytes = ""
             for _ in range(times):
                 invariant 0 <= h < MOD
-                match ecdsa.sign(key, digest, chance):
+                match key.sign(digest, chance):
                     case Some(sig):
                         lastR = sig.r.clone()
                         lastS = sig.s.clone()
@@ -175,7 +175,7 @@ fn cryptoEcSign(times: int, which: int, secret: bytes, digest: bytes, chance: by
                 h = mix(h, 0)
             if len(lastR) > 1000 or len(lastS) > 1000:
                 return "0 0"
-            if ecdsa.verify(kind, key.public, digest, lastR, lastS):
+            if kind.verify(key.public, digest, lastR, lastS):
                 h = mix(h, 1)
             return lineSize(micros(start, time.ticks()), h, len(lastR) + len(lastS))
 
@@ -188,7 +188,7 @@ fn cryptoEcVerify(times: int, which: int, public: bytes, digest: bytes, r: bytes
     mut h = 1
     for _ in range(times):
         invariant 0 <= h < MOD
-        c = 1 if ecdsa.verify(kind, public, digest, r, s) else 0
+        c = 1 if kind.verify(public, digest, r, s) else 0
         h = mix(h, c)
     return line(micros(start, time.ticks()), h)
 
@@ -201,7 +201,7 @@ fn cryptoECDH(times: int, which: int, secret: bytes, public: bytes) -> bytes:
     mut h = 1
     for _ in range(times):
         invariant 0 <= h < MOD
-        match ecdh.shared(kind, secret, public):
+        match kind.sharedSecret(secret, public):
             case Some(shared):
                 h = mix(h, mixBytes(0, shared))
             case None:
@@ -223,20 +223,20 @@ fn cryptoRsaSign(
     require 0 <= times <= 1000000000
     if len(digest) != 32 or len(salt) != 32:
         return "0 0"
-    key = rsa.Key(n.clone(), e.clone())
-    priv = rsa.Private(key.clone(), p.clone(), q.clone(), dp.clone(), dq.clone(), inv.clone())
+    key = rsa.PublicKey(n.clone(), e.clone())
+    priv = rsa.PrivateKey(key.clone(), p.clone(), q.clone(), dp.clone(), dq.clone(), inv.clone())
     start = time.ticks()
     mut h = 1
     mut last: bytes = ""
     for _ in range(times):
         invariant 0 <= h < MOD
-        match rsa.signPss(priv, digest, salt):
+        match priv.signPss(digest, salt):
             case Some(sig):
                 last = sig
             case None:
                 pass
         h = mix(h, 0)
-    if rsa.verifyPss(key, digest, last):
+    if key.verifyPss(digest, last):
         h = mix(h, 1)
     return lineSize(micros(start, time.ticks()), h, len(last))
 
@@ -244,12 +244,12 @@ fn cryptoRsaVerify(times: int, n: bytes, e: bytes, digest: bytes, sig: bytes) ->
     require 0 <= times <= 1000000000
     if len(digest) != 32:
         return "0 0"
-    key = rsa.Key(n.clone(), e.clone())
+    key = rsa.PublicKey(n.clone(), e.clone())
     start = time.ticks()
     mut h = 1
     for _ in range(times):
         invariant 0 <= h < MOD
-        c = 1 if rsa.verifyPss(key, digest, sig) else 0
+        c = 1 if key.verifyPss(digest, sig) else 0
         h = mix(h, c)
     return line(micros(start, time.ticks()), h)
 
@@ -257,22 +257,22 @@ fn cryptoMlkemEncap(times: int, seed: bytes, chance: bytes) -> bytes:
     require 0 <= times <= 1000000000
     if len(seed) != 64 or len(chance) != 32:
         return "0 0"
-    key = mlkem.key(mlkem.Kem768, seed)
-    public = key.public()
+    key = mlkem.Kem768.privateKey(seed)
+    public = key.publicKey()
     start = time.ticks()
     mut h = 1
     mut lastShared: bytes = ""
     mut lastCT: bytes = ""
     for _ in range(times):
         invariant 0 <= h < MOD
-        match mlkem.send(mlkem.Kem768, public, chance):
+        match mlkem.Kem768.encapsulate(public, chance):
             case Some(sent):
                 lastShared = sent.shared.clone()
-                lastCT = sent.sent.clone()
+                lastCT = sent.ciphertext.clone()
             case None:
                 pass
         h = mix(h, 0)
-    match key.shared(lastCT):
+    match key.decapsulate(lastCT):
         case Some(shared):
             if shared == lastShared:
                 h = mix(h, 1)
@@ -284,12 +284,12 @@ fn cryptoMlkemDecap(times: int, seed: bytes, ct: bytes) -> bytes:
     require 0 <= times <= 1000000000
     if len(seed) != 64:
         return "0 0"
-    key = mlkem.key(mlkem.Kem768, seed)
+    key = mlkem.Kem768.privateKey(seed)
     start = time.ticks()
     mut h = 1
     for _ in range(times):
         invariant 0 <= h < MOD
-        match key.shared(ct):
+        match key.decapsulate(ct):
             case Some(shared):
                 h = mix(h, mixBytes(0, shared))
             case None:
@@ -300,7 +300,7 @@ fn cryptoMldsaSign(times: int, seed: bytes, msg: bytes, chance: bytes) -> bytes:
     require 0 <= times <= 1000000000
     if len(seed) != 32 or len(chance) != 32:
         return "0 0"
-    key = mldsa.key(mldsa.Dsa65, seed)
+    key = mldsa.Dsa65.privateKey(seed)
     start = time.ticks()
     mut h = 1
     mut last: bytes = ""
@@ -308,7 +308,7 @@ fn cryptoMldsaSign(times: int, seed: bytes, msg: bytes, chance: bytes) -> bytes:
         invariant 0 <= h < MOD
         last = key.sign(msg, "", chance)
         h = mix(h, 0)
-    if mldsa.verify(mldsa.Dsa65, key.public(), msg, "", last):
+    if mldsa.Dsa65.verify(key.publicKey(), msg, "", last):
         h = mix(h, 1)
     return lineSize(micros(start, time.ticks()), h, len(last))
 
@@ -318,7 +318,7 @@ fn cryptoMldsaVerify(times: int, public: bytes, msg: bytes, sig: bytes) -> bytes
     mut h = 1
     for _ in range(times):
         invariant 0 <= h < MOD
-        c = 1 if mldsa.verify(mldsa.Dsa65, public, msg, "", sig) else 0
+        c = 1 if mldsa.Dsa65.verify(public, msg, "", sig) else 0
         h = mix(h, c)
     return line(micros(start, time.ticks()), h)
 
@@ -330,6 +330,6 @@ fn cryptoPbkdf2(times: int, password: bytes, salt: bytes) -> bytes:
     mut h = 1
     for _ in range(times):
         invariant 0 <= h < MOD
-        out = pbkdf2.key(sha256.new(), password[:16], salt, 1000, 32)
+        out = pbkdf2.deriveKey(sha256.new(), password[:16], salt, 1000, 32)
         h = mix(h, mixBytes(0, out))
     return line(micros(start, time.ticks()), h)

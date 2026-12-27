@@ -19,16 +19,16 @@ fn show(mut out: bytes, a: big.Fraction):
     ensure true
     out.append(a.text())
     out.push(' ')
-    out.append(a.decimal(0))
+    out.append(a.format(0))
     out.push(' ')
-    out.append(a.decimal(7))
+    out.append(a.format(7))
     out.push(' ')
-    out.append(big.text(a.floor(), 10))
-    x = a.nearest()
+    out.append(big.format(a.floor(), 10))
+    x = a.toFloat()
     out.push(' ')
     strconv.appendInt(mut out, f64.bits(x) // 2)
     out.push(' ')
-    match big.Fraction.ofFloat(x):
+    match big.Fraction.fromFloat(x):
         case Some(b):
             out.append(b.text())
         case None:
@@ -54,7 +54,7 @@ impl f(s: bytes) -> bytes:
                         z.add(y)
                         show(mut out, z)
                         z = x.clone()
-                        z.sub(y)
+                        z.subtract(y)
                         show(mut out, z)
                         z = x.clone()
                         z.multiply(y)

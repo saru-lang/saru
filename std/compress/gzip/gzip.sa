@@ -3,14 +3,14 @@ use std::encoding::binary
 use std::hash::crc32
 use std::time
 
-pub impl member(s: bytes, at: int, most: int) -> Result[Member, Problem]:
+pub impl decompressMember(s: bytes, at: int, most: int) -> Result[Member, Problem]:
     head = try opened(s, at)
     start = head.next
     proof:
         assert all(0 <= b < 256 for b in s)
         openedBounds(s, at)
         assert 0 <= start and start <= len(s)
-    match take flate.read(s[start:], most):
+    match take flate.decompress(s[start:], most):
         case Err(why):
             return Err(problem(why))
         case Ok(whole):
@@ -21,9 +21,9 @@ pub impl member(s: bytes, at: int, most: int) -> Result[Member, Problem]:
                 assert 0 < w.used and w.used <= len(s) - start
             end = start + w.used
             if end + 8 > len(s):
-                return Err(Cut)
-            if binary.little32(s, end) != crc32.sum(data)
-                    or binary.little32(s, end + 4) != len(data) % 0x100000000:
+                return Err(Truncated)
+            if binary.readLittle32(s, end) != crc32.sum(data)
+                    or binary.readLittle32(s, end + 4) != len(data) % 0x100000000:
                 return Err(Damaged)
             mut h = head
             header = h.header.replace(Header("", "", time.epoch))
@@ -34,23 +34,23 @@ lemma openedBounds(s: bytes, at: int):
     require opened(s, at) is Ok
     ensure at < opened(s, at).value.next and opened(s, at).value.next <= len(s)
     if at + 10 > len(s):
-        assert opened(s, at) == Err(Cut)
+        assert opened(s, at) == Err(Truncated)
         assert false
     has = s[at + 3]
     if s[at] != 0x1f or s[at + 1] != 0x8b or s[at + 2] != 8 or has >= 32:
-        assert opened(s, at) == Err(Bad)
+        assert opened(s, at) == Err(Malformed)
         assert false
     if has & 4 != 0 and at + 12 > len(s):
-        assert opened(s, at) == Err(Cut)
+        assert opened(s, at) == Err(Truncated)
         assert false
     if has & 4 != 0:
         binary.fits(s, at + 10, 2)
-        assert 0 <= binary.little(s, at + 10, 2)
-        assert binary.little(s, at + 10, 2) < 0x10000
-    more = at + 10 + (2 + binary.little(s, at + 10, 2) if has & 4 != 0 else 0)
+        assert 0 <= binary.readLittle(s, at + 10, 2)
+        assert binary.readLittle(s, at + 10, 2) < 0x10000
+    more = at + 10 + (2 + binary.readLittle(s, at + 10, 2) if has & 4 != 0 else 0)
     assert at + 10 <= more
     if more > len(s):
-        assert opened(s, at) == Err(Cut)
+        assert opened(s, at) == Err(Truncated)
         assert false
     match textIf(has & 8 != 0, s, more):
         case Err(why):
@@ -69,22 +69,22 @@ lemma openedBounds(s: bytes, at: int):
                         assert opened(s, at)
                             == Ok(
                                 Opened(
-                                    Header(name.text, comment.text, time.ofUnix(binary.little(s, at + 4, 4), time.second)),
+                                    Header(name.text, comment.text, time.fromUnix(binary.readLittle(s, at + 4, 4), time.second)),
                                     comment.next
                                 )
                             )
                     else:
                         if comment.next + 2 > len(s):
-                            assert opened(s, at) == Err(Cut)
+                            assert opened(s, at) == Err(Truncated)
                             assert false
                         if crc32.sum(s[at:comment.next]) % 65536
-                                != binary.little(s, comment.next, 2):
+                                != binary.readLittle(s, comment.next, 2):
                             assert opened(s, at) == Err(Damaged)
                             assert false
                         assert opened(s, at)
                             == Ok(
                                 Opened(
-                                    Header(name.text, comment.text, time.ofUnix(binary.little(s, at + 4, 4), time.second)),
+                                    Header(name.text, comment.text, time.fromUnix(binary.readLittle(s, at + 4, 4), time.second)),
                                     comment.next + 2
                                 )
                             )
@@ -108,24 +108,24 @@ lemma textAtBounds(s: bytes, at: int):
 
 impl opened(s: bytes, at: int) -> Result[Opened, Problem]:
     if at + 10 > len(s):
-        return Err(Cut)
+        return Err(Truncated)
     has = s[at + 3]
     if s[at] != 0x1f or s[at + 1] != 0x8b or s[at + 2] != 8 or has >= 32:
-        return Err(Bad)
+        return Err(Malformed)
     if has & 4 != 0 and at + 12 > len(s):
-        return Err(Cut)
+        return Err(Truncated)
     proof:
         assert all(0 <= b < 256 for b in s)
         if has & 4 != 0:
             assert at + 12 <= len(s)
             binary.fits(s, at + 10, 2)
-            assert 0 <= binary.little(s, at + 10, 2)
-            assert binary.little(s, at + 10, 2) < 0x10000
+            assert 0 <= binary.readLittle(s, at + 10, 2)
+            assert binary.readLittle(s, at + 10, 2) < 0x10000
     mut more = at + 10
     if has & 4 != 0:
-        more += 2 + binary.little16(s, at + 10)
+        more += 2 + binary.readLittle16(s, at + 10)
     if more > len(s):
-        return Err(Cut)
+        return Err(Truncated)
     name = try textIf(has & 8 != 0, s, more)
     proof:
         textIfBounds(has & 8 != 0, s, more)
@@ -139,12 +139,12 @@ impl opened(s: bytes, at: int) -> Result[Opened, Problem]:
     ntext = n.text.replace([])
     ctext = c.text.replace([])
     cnext = c.next
-    header = Header(ntext, ctext, time.ofUnix(binary.little32(s, at + 4), time.second))
+    header = Header(ntext, ctext, time.fromUnix(binary.readLittle32(s, at + 4), time.second))
     if has & 2 == 0:
         return Ok(Opened(header, cnext))
     if cnext + 2 > len(s):
-        return Err(Cut)
-    if crc32.sum(s[at:cnext]) % 65536 != binary.little16(s, cnext):
+        return Err(Truncated)
+    if crc32.sum(s[at:cnext]) % 65536 != binary.readLittle16(s, cnext):
         return Err(Damaged)
     return Ok(Opened(header, cnext + 2))
 
@@ -153,7 +153,7 @@ impl textIf(there: bool, s: bytes, at: int) -> Result[Text, Problem]:
 
 impl textAt(s: bytes, at: int) -> Result[Text, Problem]:
     if at < 0 or at >= len(s):
-        return Err(Cut)
+        return Err(Truncated)
     mut i = at
     mut out: bytes = []
     while i < len(s) and s[i] != 0:
@@ -166,14 +166,14 @@ impl textAt(s: bytes, at: int) -> Result[Text, Problem]:
     if i >= len(s):
         proof:
             textAtEnd(s, at)
-        return Err(Cut)
+        return Err(Truncated)
     proof:
         textAtZeroAt(s, at, i)
     return Ok(Text(out, i + 1))
 
 lemma textAtEnd(s: bytes, at: int):
     require 0 <= at and at <= len(s) and all(s[k] != 0 for k in range(at, len(s)))
-    ensure textAt(s, at) == Err(Cut)
+    ensure textAt(s, at) == Err(Truncated)
     decreases len(s) - at
     pass
 
@@ -185,9 +185,9 @@ lemma textAtZeroAt(s: bytes, at: int, i: int):
     pass
 
 impl problem(why: flate.Problem) -> Problem:
-    return Cut if why is flate.Cut else TooLong if why is flate.TooLong else Bad
+    return Truncated if why is flate.Truncated else TooLong if why is flate.TooLong else Malformed
 
-pub impl read(s: bytes, most: int) -> Result[bytes, Problem]:
+pub impl decompress(s: bytes, most: int) -> Result[bytes, Problem]:
     mut pos = 0
     mut buf: bytes = []
     while true:
@@ -198,7 +198,7 @@ pub impl read(s: bytes, most: int) -> Result[bytes, Problem]:
         proof:
             assert all(0 <= b < 256 for b in s)
             assert 0 <= most - len(buf) and most - len(buf) < 0x1000000000000
-        match take member(s, pos, most - len(buf)):
+        match take decompressMember(s, pos, most - len(buf)):
             case Err(why):
                 proof:
                     assert members(s, pos, buf, most) == Err(why)
@@ -228,8 +228,8 @@ pub impl read(s: bytes, most: int) -> Result[bytes, Problem]:
                     return Ok(buf)
                 if next <= pos:
                     proof:
-                        assert members(s, pos, buf, most) == Err(Bad)
-                    return Err(Bad)
+                        assert members(s, pos, buf, most) == Err(Malformed)
+                    return Err(Malformed)
                 proof:
                     beforeBuf = buf
                 buf.append(data)
@@ -246,30 +246,30 @@ lemma memberFits(s: bytes, at: int, most: int):
         and 0 <= most
         and most < 0x1000000000000
     require all(0 <= b < 256 for b in s)
-    require member(s, at, most) is Ok
-    ensure len(member(s, at, most).value.data) <= most
+    require decompressMember(s, at, most) is Ok
+    ensure len(decompressMember(s, at, most).value.data) <= most
     match opened(s, at):
         case Err(why):
-            assert member(s, at, most) == Err(why)
+            assert decompressMember(s, at, most) == Err(why)
             assert false
         case Ok(head):
             openedBounds(s, at)
-            match flate.read(s[head.next:], most):
+            match flate.decompress(s[head.next:], most):
                 case Err(why):
-                    assert member(s, at, most) == Err(problem(why))
+                    assert decompressMember(s, at, most) == Err(problem(why))
                     assert false
                 case Ok(whole):
                     flate.staysWithin(s[head.next:], most)
                     end = head.next + whole.used
                     if end + 8 > len(s):
-                        assert member(s, at, most) == Err(Cut)
+                        assert decompressMember(s, at, most) == Err(Truncated)
                         assert false
-                    if binary.little(s, end, 4) != crc32.sum(whole.data)
-                            or binary.little(s, end + 4, 4) != len(whole.data) % 0x100000000:
-                        assert member(s, at, most) == Err(Damaged)
+                    if binary.readLittle(s, end, 4) != crc32.sum(whole.data)
+                            or binary.readLittle(s, end + 4, 4) != len(whole.data) % 0x100000000:
+                        assert decompressMember(s, at, most) == Err(Damaged)
                         assert false
-                    assert member(s, at, most) == Ok(Member(head.header, whole.data, end + 8))
-                    assert member(s, at, most).value.data == whole.data
+                    assert decompressMember(s, at, most) == Ok(Member(head.header, whole.data, end + 8))
+                    assert decompressMember(s, at, most).value.data == whole.data
 
 lemma memberBounds(s: bytes, at: int, most: int):
     require 0 <= at
@@ -278,50 +278,50 @@ lemma memberBounds(s: bytes, at: int, most: int):
         and 0 <= most
         and most < 0x1000000000000
     require all(0 <= b < 256 for b in s)
-    require member(s, at, most) is Ok
-    ensure at < member(s, at, most).value.next and member(s, at, most).value.next <= len(s)
+    require decompressMember(s, at, most) is Ok
+    ensure at < decompressMember(s, at, most).value.next and decompressMember(s, at, most).value.next <= len(s)
     match opened(s, at):
         case Err(why):
-            assert member(s, at, most) == Err(why)
+            assert decompressMember(s, at, most) == Err(why)
             assert false
         case Ok(head):
             openedBounds(s, at)
-            match flate.read(s[head.next:], most):
+            match flate.decompress(s[head.next:], most):
                 case Err(why):
-                    assert member(s, at, most) == Err(problem(why))
+                    assert decompressMember(s, at, most) == Err(problem(why))
                     assert false
                 case Ok(whole):
                     flate.staysWithin(s[head.next:], most)
                     assert 0 < whole.used
                     end = head.next + whole.used
                     if end + 8 > len(s):
-                        assert member(s, at, most) == Err(Cut)
+                        assert decompressMember(s, at, most) == Err(Truncated)
                         assert false
-                    if binary.little(s, end, 4) != crc32.sum(whole.data)
-                            or binary.little(s, end + 4, 4) != len(whole.data) % 0x100000000:
-                        assert member(s, at, most) == Err(Damaged)
+                    if binary.readLittle(s, end, 4) != crc32.sum(whole.data)
+                            or binary.readLittle(s, end + 4, 4) != len(whole.data) % 0x100000000:
+                        assert decompressMember(s, at, most) == Err(Damaged)
                         assert false
-                    assert member(s, at, most) == Ok(Member(head.header, whole.data, end + 8))
+                    assert decompressMember(s, at, most) == Ok(Member(head.header, whole.data, end + 8))
 
-pub impl write(data: bytes) -> bytes:
-    return writeWith(data, flate.Usual)
+pub impl compress(data: bytes) -> bytes:
+    return compressWith(data, flate.Default)
 
-pub impl writeWith(data: bytes, effort: flate.Effort) -> bytes:
+pub impl compressWith(data: bytes, effort: flate.Effort) -> bytes:
     n = len(data)
-    comp = flate.writeWith(data, effort)
+    comp = flate.compressWith(data, effort)
     crc = crc32.sum(data)
     mut out: bytes = []
     out.reserve(10 + len(comp) + 8)
     out.append([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff])
     out.append(comp)
-    binary.putLittle32(mut out, crc)
-    binary.putLittle32(mut out, n % 0x100000000)
+    binary.appendLittle32(mut out, crc)
+    binary.appendLittle32(mut out, n % 0x100000000)
     if len(out) >= 0x1000000000000:
         return out
     proof:
-        tail = binary.asLittle(crc, 4) + binary.asLittle(n % 0x100000000, 4)
-        assert len(binary.asLittle(crc, 4)) == 4
-        assert len(binary.asLittle(n % 0x100000000, 4)) == 4
+        tail = binary.toLittle(crc, 4) + binary.toLittle(n % 0x100000000, 4)
+        assert len(binary.toLittle(crc, 4)) == 4
+        assert len(binary.toLittle(n % 0x100000000, 4)) == 4
         assert len(tail) == 8
         assert out == [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff] + comp + tail
         assert len(out) == 10 + len(comp) + 8
@@ -330,25 +330,25 @@ pub impl writeWith(data: bytes, effort: flate.Effort) -> bytes:
         assert 0 <= crc and crc < 0x100000000
         binary.comesBack(crc, 4)
         binary.comesBack(n % 0x100000000, 4)
-        assert binary.little(binary.asLittle(crc, 4), 0, 4) == crc
-        assert binary.little(binary.asLittle(n % 0x100000000, 4), 0, 4) == n % 0x100000000
-        assert flate.read(comp, n) == Ok(flate.Whole(data, len(comp)))
+        assert binary.readLittle(binary.toLittle(crc, 4), 0, 4) == crc
+        assert binary.readLittle(binary.toLittle(n % 0x100000000, 4), 0, 4) == n % 0x100000000
+        assert flate.decompress(comp, n) == Ok(flate.Decompressed(data, len(comp)))
         assert len(comp) + len(tail) < 0x1000000000000
         flate.readsNoMore(comp, tail, n)
-        assert flate.read(comp + tail, n) == Ok(flate.Whole(data, len(comp)))
+        assert flate.decompress(comp + tail, n) == Ok(flate.Decompressed(data, len(comp)))
         assert out[10:] == comp + tail
         assert out[0] == 0x1f and out[1] == 0x8b and out[2] == 8 and out[3] == 0
         assert out[4] == 0 and out[5] == 0 and out[6] == 0 and out[7] == 0
         littleZeros(out, 4, 4)
-        assert binary.little(out, 4, 4) == 0
+        assert binary.readLittle(out, 4, 4) == 0
         assert opened(out, 0) == Ok(Opened(Header("", "", time.epoch), 10))
         assert opened(out, 0) is Ok
         assert opened(out, 0).value.header == Header("", "", time.epoch)
         assert opened(out, 0).value.next == 10
-        assert flate.read(out[10:], n) == Ok(flate.Whole(data, len(comp)))
+        assert flate.decompress(out[10:], n) == Ok(flate.Decompressed(data, len(comp)))
         end = 10 + len(comp)
-        crcB = binary.asLittle(crc, 4)
-        lenB = binary.asLittle(n % 0x100000000, 4)
+        crcB = binary.toLittle(crc, 4)
+        lenB = binary.toLittle(n % 0x100000000, 4)
         assert tail == crcB + lenB
         assert out == (([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff] + comp) + tail)
         assert end == len([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff] + comp)
@@ -384,24 +384,24 @@ pub impl writeWith(data: bytes, effort: flate.Effort) -> bytes:
             assert tail[5] == lenB[1]
         littleSame4(out, end, crcB)
         littleSame4(out, end + 4, lenB)
-        assert binary.little(out, end, 4) == crc
-        assert binary.little(out, end + 4, 4) == n % 0x100000000
+        assert binary.readLittle(out, end, 4) == crc
+        assert binary.readLittle(out, end + 4, 4) == n % 0x100000000
         assert crc32.sum(data) == crc
         assert len(data) == n
         assert end + 8 == len(out)
         assert end + 8 <= len(out) and not (end + 8 > len(out))
         memberWritten(out, data, Header("", "", time.epoch), 10, len(comp), n)
-        assert member(out, 0, n) == Ok(Member(Header("", "", time.epoch), data, len(out)))
-        assert member(out, 0, n).value.next >= len(out)
+        assert decompressMember(out, 0, n) == Ok(Member(Header("", "", time.epoch), data, len(out)))
+        assert decompressMember(out, 0, n).value.next >= len(out)
         membersSingle(out, n)
         assert members(out, 0, "", n) == Ok(data)
-        assert read(out, n) == Ok(data)
+        assert decompress(out, n) == Ok(data)
     return out
 
 lemma littleZeros(s: bytes, at: int, n: int):
     require 0 <= at and 0 <= n and at + n <= len(s)
     require all(s[at + k] == 0 for k in range(n))
-    ensure binary.little(s, at, n) == 0
+    ensure binary.readLittle(s, at, n) == 0
     decreases n
     pass
 
@@ -419,7 +419,7 @@ lemma frontAt(a: bytes, b: bytes, k: int):
 lemma littleSame4(s: bytes, at: int, t: bytes):
     require 0 <= at and at + 4 <= len(s) and 4 <= len(t)
     require s[at] == t[0] and s[at + 1] == t[1] and s[at + 2] == t[2] and s[at + 3] == t[3]
-    ensure binary.little(s, at, 4) == binary.little(t, 0, 4)
+    ensure binary.readLittle(s, at, 4) == binary.readLittle(t, 0, 4)
     binary.littleFront(s, at, 4)
     binary.littleFront(s, at + 1, 3)
     binary.littleFront(s, at + 2, 2)
@@ -428,58 +428,58 @@ lemma littleSame4(s: bytes, at: int, t: bytes):
     binary.littleFront(t, 1, 3)
     binary.littleFront(t, 2, 2)
     binary.littleFront(t, 3, 1)
-    assert binary.little(s, at + 4, 0) == 0 and binary.little(t, 4, 0) == 0
-    assert binary.little(s, at, 4)
+    assert binary.readLittle(s, at + 4, 0) == 0 and binary.readLittle(t, 4, 0) == 0
+    assert binary.readLittle(s, at, 4)
         == s[at] + 256 * (s[at + 1] + 256 * (s[at + 2] + 256 * s[at + 3]))
-    assert binary.little(t, 0, 4) == t[0] + 256 * (t[1] + 256 * (t[2] + 256 * t[3]))
+    assert binary.readLittle(t, 0, 4) == t[0] + 256 * (t[1] + 256 * (t[2] + 256 * t[3]))
 
 lemma memberWritten(s: bytes, data: bytes, header: Header, head: int, used: int, most: int):
     require 0 <= most and most < 0x1000000000000
     require opened(s, 0) == Ok(Opened(header, head))
-    require flate.read(s[head:], most) == Ok(flate.Whole(data, used))
+    require flate.decompress(s[head:], most) == Ok(flate.Decompressed(data, used))
     require head + used + 8 <= len(s)
-    require binary.little(s, head + used, 4) == crc32.sum(data)
-    require binary.little(s, head + used + 4, 4) == len(data) % 0x100000000
-    ensure member(s, 0, most) == Ok(Member(header, data, head + used + 8))
+    require binary.readLittle(s, head + used, 4) == crc32.sum(data)
+    require binary.readLittle(s, head + used + 4, 4) == len(data) % 0x100000000
+    ensure decompressMember(s, 0, most) == Ok(Member(header, data, head + used + 8))
     match opened(s, 0):
         case Err(_):
             assert false
         case Ok(h):
             assert h == Opened(header, head)
             assert h.header == header and h.next == head
-            match flate.read(s[h.next:], most):
+            match flate.decompress(s[h.next:], most):
                 case Err(_):
                     assert false
                 case Ok(whole):
                     assert whole.data == data and whole.used == used
                     end = h.next + whole.used
                     assert end + 8 <= len(s)
-                    assert binary.little(s, end, 4) == crc32.sum(whole.data)
-                    assert binary.little(s, end + 4, 4) == len(whole.data) % 0x100000000
-                    assert member(s, 0, most) == Ok(Member(h.header, whole.data, end + 8))
+                    assert binary.readLittle(s, end, 4) == crc32.sum(whole.data)
+                    assert binary.readLittle(s, end + 4, 4) == len(whole.data) % 0x100000000
+                    assert decompressMember(s, 0, most) == Ok(Member(h.header, whole.data, end + 8))
 
 lemma membersSingle(s: bytes, most: int):
     require 0 <= most and most < 0x1000000000000 and len(s) < 0x1000000000000
-    require member(s, 0, most) is Ok
-    require member(s, 0, most).value.next >= len(s)
-    ensure members(s, 0, "", most) == Ok(member(s, 0, most).value.data)
-    match member(s, 0, most):
+    require decompressMember(s, 0, most) is Ok
+    require decompressMember(s, 0, most).value.next >= len(s)
+    ensure members(s, 0, "", most) == Ok(decompressMember(s, 0, most).value.data)
+    match decompressMember(s, 0, most):
         case Err(_):
             assert false
         case Ok(one):
             assert one.next >= len(s)
             assert members(s, 0, "", most) == Ok("" + one.data)
 
-pub impl writeNamed(header: Header, data: bytes) -> bytes:
+pub impl compressNamed(header: Header, data: bytes) -> bytes:
     n = len(data)
-    comp = flate.write(data)
+    comp = flate.compress(data)
     crc = crc32.sum(data)
     mut out: bytes = []
     out.push(0x1f)
     out.push(0x8b)
     out.push(8)
     out.push(24)
-    out.append(binary.asLittle64(header.modified.seconds, 4))
+    out.append(binary.toLittle64(header.modified.seconds, 4))
     out.push(0)
     out.push(0xff)
     out.append(header.name)
@@ -487,14 +487,14 @@ pub impl writeNamed(header: Header, data: bytes) -> bytes:
     out.append(header.comment)
     out.push(0)
     out.append(comp)
-    out.append(binary.asLittle64(crc, 4))
-    out.append(binary.asLittle64(n % 0x100000000, 4))
+    out.append(binary.toLittle64(crc, 4))
+    out.append(binary.toLittle64(n % 0x100000000, 4))
     if len(out) >= 0x1000000000000:
         return out
     proof:
-        modB = binary.asLittle(header.modified.seconds, 4)
-        crcB = binary.asLittle(crc, 4)
-        lenB = binary.asLittle(n % 0x100000000, 4)
+        modB = binary.toLittle(header.modified.seconds, 4)
+        crcB = binary.toLittle(crc, 4)
+        lenB = binary.toLittle(n % 0x100000000, 4)
         tail = crcB + lenB
         prefix: bytes = [0x1f, 0x8b, 8, 24]
         beforeName = prefix + modB + [0, 0xff]
@@ -510,8 +510,8 @@ pub impl writeNamed(header: Header, data: bytes) -> bytes:
         assert len(tail) == 8
         assert len(crcB) == 4
         assert len(lenB) == 4
-        assert len(binary.asLittle(crc, 4)) == 4
-        assert len(binary.asLittle(n % 0x100000000, 4)) == 4
+        assert len(binary.toLittle(crc, 4)) == 4
+        assert len(binary.toLittle(n % 0x100000000, 4)) == 4
         assert crc == crc32.sum(data)
         assert n == len(data)
         assert out == beforeName + header.name + restName
@@ -523,20 +523,20 @@ pub impl writeNamed(header: Header, data: bytes) -> bytes:
         binary.comesBack(crc, 4)
         binary.comesBack(n % 0x100000000, 4)
         binary.comesBack(header.modified.seconds, 4)
-        assert binary.little(modB, 0, 4) == header.modified.seconds
-        assert binary.little(crcB, 0, 4) == crc
-        assert binary.little(lenB, 0, 4) == n % 0x100000000
-        assert flate.read(comp, n) == Ok(flate.Whole(data, len(comp)))
+        assert binary.readLittle(modB, 0, 4) == header.modified.seconds
+        assert binary.readLittle(crcB, 0, 4) == crc
+        assert binary.readLittle(lenB, 0, 4) == n % 0x100000000
+        assert flate.decompress(comp, n) == Ok(flate.Decompressed(data, len(comp)))
         assert len(comp) + len(tail) < 0x1000000000000
         flate.readsNoMore(comp, tail, n)
-        assert flate.read(comp + tail, n) == Ok(flate.Whole(data, len(comp)))
+        assert flate.decompress(comp + tail, n) == Ok(flate.Decompressed(data, len(comp)))
         assert out[4] == modB[0] and out[5] == modB[1] and out[6] == modB[2] and out[7] == modB[3]:
             inMiddle(prefix, modB, restAll, 0)
             inMiddle(prefix, modB, restAll, 1)
             inMiddle(prefix, modB, restAll, 2)
             inMiddle(prefix, modB, restAll, 3)
         littleSame4(out, 4, modB)
-        assert binary.little(out, 4, 4) == header.modified.seconds
+        assert binary.readLittle(out, 4, 4) == header.modified.seconds
         assert all(out[10 + k] == header.name[k] for k in range(len(header.name))):
             inMiddle(beforeName, header.name, restName, k)
         assert all(out[10 + k] != 0 for k in range(len(header.name))):
@@ -575,7 +575,7 @@ pub impl writeNamed(header: Header, data: bytes) -> bytes:
         assert out == headBytes + (comp + tail)
         sliceAfter(headBytes, comp + tail)
         assert out[headerLen:] == comp + tail
-        assert flate.read(out[headerLen:], n) == Ok(flate.Whole(data, len(comp)))
+        assert flate.decompress(out[headerLen:], n) == Ok(flate.Decompressed(data, len(comp)))
         end = headerLen + len(comp)
         assert len(headBytes) == headerLen
         assert end == len(headBytes + comp)
@@ -618,12 +618,12 @@ pub impl writeNamed(header: Header, data: bytes) -> bytes:
             tailByte4(crcB, lenB, 3)
         littleSame4(out, end, crcB)
         littleSame4(out, end + 4, lenB)
-        assert binary.little(out, end, 4) == crc
-        assert binary.little(out, end + 4, 4) == n % 0x100000000
+        assert binary.readLittle(out, end, 4) == crc
+        assert binary.readLittle(out, end + 4, 4) == n % 0x100000000
         assert crc32.sum(data) == crc and len(data) == n
         assert end + 8 == len(out)
         memberWritten(out, data, header, headerLen, len(comp), n)
-        assert member(out, 0, n) == Ok(Member(header, data, len(out)))
+        assert decompressMember(out, 0, n) == Ok(Member(header, data, len(out)))
     return out
 
 lemma inMiddle(a: bytes, b: bytes, rest: bytes, k: int):
@@ -687,29 +687,29 @@ lemma tailByte4(a: bytes, b: bytes, k: int):
 lemma littleSame0(s: bytes, at: int, t: bytes, n: int):
     require 0 <= n and at + n <= len(s) and n <= len(t)
     require all(s[at + k] == t[k] for k in range(n))
-    ensure binary.little(s, at, n) == binary.little(t, 0, n)
+    ensure binary.readLittle(s, at, n) == binary.readLittle(t, 0, n)
     littleSame(s, at, t, 0, n)
 
 lemma littleSame(s: bytes, at: int, t: bytes, from: int, n: int):
     require 0 <= n and at + n <= len(s) and from + n <= len(t)
     require all(s[at + k] == t[from + k] for k in range(n))
-    ensure binary.little(s, at, n) == binary.little(t, from, n)
+    ensure binary.readLittle(s, at, n) == binary.readLittle(t, from, n)
     decreases n
     pass
 
 lemma sameHeader(h: Header, n: int):
-    require time.isTime(h.modified) and h.modified.nanos == 0 and n == h.modified.seconds
-    ensure Header(h.name, h.comment, time.ofUnix(n, time.second)) == h
+    require h.modified.isValid() and h.modified.nanos == 0 and n == h.modified.seconds
+    ensure Header(h.name, h.comment, time.fromUnix(n, time.second)) == h
     time.unixKeeps(h.modified, time.second)
     assert Header(h.name, h.comment, h.modified) == h
 
 lemma opensAs(s: bytes, h: Header, end: int):
     require 20 <= len(s) and s[0] == 0x1f and s[1] == 0x8b and s[2] == 8 and s[3] == 24
-    require time.isTime(h.modified)
+    require h.modified.isValid()
         and h.modified.nanos == 0
-        and binary.little(s, 4, 4) == h.modified.seconds
+        and binary.readLittle(s, 4, 4) == h.modified.seconds
     require textAt(s, 10) == Ok(Text(h.name, 10 + len(h.name) + 1))
         and textAt(s, 10 + len(h.name) + 1) == Ok(Text(h.comment, end))
     ensure opened(s, 0) == Ok(Opened(h, end))
     assert 24 & 4 == 0 and 24 & 8 != 0 and 24 & 16 != 0 and 24 & 2 == 0
-    sameHeader(h, binary.little(s, 4, 4))
+    sameHeader(h, binary.readLittle(s, 4, 4))

@@ -323,9 +323,9 @@ fn act(n: Notes, r: http.Request) -> http.Step[Notes]:
     return http.Step(Notes(n.count + 1 if n.count < 1000000 else 0, r.body), http.Response(200, http.Plain, [], "noted"))
 
 fn loaded(saved: bytes) -> Option[Notes]:
-    if len(saved) < 4 or not 0 <= binary.big(saved, 0, 4) <= 1000000:
+    if len(saved) < 4 or not 0 <= binary.readBig(saved, 0, 4) <= 1000000:
         return None
-    return Some(Notes(binary.big(saved, 0, 4), saved[4:]))
+    return Some(Notes(binary.readBig(saved, 0, 4), saved[4:]))
 
 fn after(first: Notes, log: List[http.Request]) -> Notes:
     decreases len(log)
@@ -376,7 +376,7 @@ const notesCode = `impl Notebook:
         return http.Response(200, http.Plain, [], "noted")
 
     fn save(self) -> Option[bytes]:
-        mut out = binary.asBig64(self.count, 4)
+        mut out = binary.toBig64(self.count, 4)
         proof:
             number = out
             binary.comesBack(self.count, 4)
@@ -388,7 +388,7 @@ const notesCode = `impl Notebook:
     fn load(saved: bytes) -> Option[Notebook]:
         if len(saved) < 4:
             return None
-        n = binary.big(saved, 0, 4)
+        n = binary.readBig(saved, 0, 4)
         if n < 0 or n > 1000000:
             return None
         return Some(Notebook(n, saved[4:].clone()))
@@ -402,7 +402,7 @@ fn main(args: List[bytes]) -> int:
         case Ok:
             return 0
         case Err(why):
-            _ = os.problems().write(f"{http.text(why)}\n")
+            _ = os.errorOutput().write(f"{http.text(why)}\n")
             return 1
 `
 

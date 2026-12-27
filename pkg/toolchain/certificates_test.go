@@ -21,20 +21,20 @@ use std::crypto::x509
 use std::encoding::pem
 use std::time
 
-fn owner(kind: int, secret: bytes) -> Option[x509.Private]:
+fn owner(kind: int, secret: bytes) -> Option[x509.PrivateKey]:
     require len(secret) == 66
     ensure true
     if kind == 0:
-        return Some(x509.EdOwner(ed25519.owner(secret[:32].clone())))
+        return Some(x509.EdPrivate(ed25519.privateKey(secret[:32].clone())))
     if kind == 1:
-        return Some(x509.EcOwner(try ecdsa.owner(ecdsa.P256, secret[:32].clone())))
+        return Some(x509.EcPrivate(try ecdsa.P256.privateKey(secret[:32].clone())))
     if kind == 2:
-        return Some(x509.EcOwner(try ecdsa.owner(ecdsa.P384, secret[:48].clone())))
+        return Some(x509.EcPrivate(try ecdsa.P384.privateKey(secret[:48].clone())))
     if kind == 3:
         mut own = secret.clone()
         own[0] = own[0] % 2
-        return Some(x509.EcOwner(try ecdsa.owner(ecdsa.P521, own)))
-    return Some(x509.RsaOwner(rsa.make(2048)))
+        return Some(x509.EcPrivate(try ecdsa.P521.privateKey(own)))
+    return Some(x509.RsaPrivate(rsa.newKey(2048)))
 
 fn made(s: bytes) -> Option[bytes]:
     require len(s) == 199
@@ -42,39 +42,39 @@ fn made(s: bytes) -> Option[bytes]:
     root = try owner(s[0], s[3:69])
     site = try owner(s[1], s[69:135])
     number = s[135:151].clone()
-    since = time.ofUnix(1700000000, time.second)
-    until = time.ofUnix(4200000000 if s[2] % 2 == 1 else 2000000000, time.second)
+    since = time.fromUnix(1700000000, time.second)
+    until = time.fromUnix(4200000000 if s[2] % 2 == 1 else 2000000000, time.second)
     mut hosts: List[bytes] = []
     hosts.push("Example.org")
     hosts.push("*.example.org")
-    top = x509.Wanted("A root 根", [], since, until, true)
+    top = x509.Description("A root 根", [], since, until, true)
     mut title: bytes = []
     if s[2] >= 2:
         title.append("site")
-    own = x509.Wanted(title, hosts, since, until, false)
-    if not x509.isPossible(top) or not x509.isPossible(own):
+    own = x509.Description(title, hosts, since, until, false)
+    if not top.isValid() or not own.isValid():
         return None
-    by = x509.itself(top.name, root)
-    rootKey = x509.public(root)
-    siteKey = x509.public(site)
-    if not x509.isWritten(rootKey) or not x509.isWritten(siteKey) or not x509.canSign(by):
+    by = x509.selfIssuer(top.name, root)
+    rootKey = root.publicKey()
+    siteKey = site.publicKey()
+    if not rootKey.isValid() or not siteKey.isValid() or not by.canSign():
         return None
-    first = try x509.make(top, rootKey, by, number, s[151:183])
-    second = try x509.make(own, siteKey, by, s[183:199], s[151:183])
-    mut out = pem.write(first, "CERTIFICATE")
-    out.append(pem.write(second, "CERTIFICATE"))
-    if x509.isOwner(site):
-        out.append(x509.writeKey(site))
+    first = try top.issue(rootKey, by, number, s[151:183])
+    second = try own.issue(siteKey, by, s[183:199], s[151:183])
+    mut out = pem.encode(first, "CERTIFICATE")
+    out.append(pem.encode(second, "CERTIFICATE"))
+    if site.isValid():
+        out.append(site.encode())
     mut gone: List[x509.Revoked] = []
-    gone.push(x509.Revoked(x509.numberText(s[183:199]), since + time.second))
+    gone.push(x509.Revoked(x509.encodeInteger(s[183:199]), since + time.second))
     gone.push(x509.Revoked([5], since + 2 * time.second))
-    list = try x509.makeRevocations(gone, by, since, until, 7, s[151:183])
-    out.append(pem.write(list, "X509 CRL"))
+    list = try x509.issueRevocationList(gone, by, since, until, 7, s[151:183])
+    out.append(pem.encode(list, "X509 CRL"))
     # What this module reads itself.
-    read = try x509.readRevocations(list)
-    a = try x509.read(first)
-    b = try x509.read(second)
-    fits = x509.isListOf(read, a) and not x509.isListOf(read, b) and x509.isRevoked(b, read) and not x509.isRevoked(a, read)
+    read = try x509.decodeRevocationList(list)
+    a = try x509.decode(first)
+    b = try x509.decode(second)
+    fits = read.isFrom(a) and not read.isFrom(b) and b.isRevoked(read) and not a.isRevoked(read)
     out.append("good" if fits else "bad")
     return Some(out)
 

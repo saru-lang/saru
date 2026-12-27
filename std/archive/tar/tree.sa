@@ -45,11 +45,11 @@ pub impl Archive[R: io.ReaderAt]:
                     assert fs.isPath(self.inside.places[i].path)
                 match self.inside.places[i].info.kind:
                     case File:
-                        length = self.inside.places[i].info.length
+                        length = self.inside.places[i].info.size
                         mut out: bytes = []
                         n = try fillAt(self.from, mut out, length, self.inside.places[i].at)
                         if n < length:
-                            return Err(errors.Cut)
+                            return Err(errors.Truncated)
                         return Ok(out)
                     case Directory:
                         return Err(errors.IsDirectory)
@@ -62,16 +62,16 @@ pub impl Archive[R: io.ReaderAt]:
 
 # What can be read of a file lies where its numbers can be added.
 fn isReadable(p: trees.Place) -> bool:
-    return p.info.kind is fs.File implies 0 <= p.at < limit and 0 <= p.info.length < limit
+    return p.info.kind is fs.File implies 0 <= p.at < largest and 0 <= p.info.size < largest
 
 # Reads n bytes from start on, or fewer where the end comes first. The result is
 # how many.
 fn fillAt[R: io.ReaderAt](
     from: R, mut into: bytes, n: int, start: int
 ) -> Result[int, errors.Problem]:
-    require 0 <= n < limit and 0 <= start < 2 * limit
+    require 0 <= n < largest and 0 <= start < 2 * largest
     ensure result is Err or 0 <= result.value <= n and len(into) == len(old(into)) + result.value
-    ensure result is Ok or errors.possible(result.why)
+    ensure result is Ok or result.why.isPossible()
     mut done = 0
     while done < n:
         invariant 0 <= done <= n and len(into) == len(old(into)) + done
@@ -83,9 +83,9 @@ fn fillAt[R: io.ReaderAt](
     return Ok(done)
 
 pub impl open[R: io.ReaderAt](take from: R) -> Result[Archive[R], errors.Problem]:
-    total = try from.length()
-    if total >= limit:
-        return Err(errors.Garbled)
+    total = try from.size()
+    if total >= largest:
+        return Err(errors.Malformed)
     mut places: List[trees.Place] = []
     # Where in places the last member of a path is, for hard links.
     mut seen: Map[bytes, int] = Map[bytes, int].new()
@@ -98,10 +98,10 @@ pub impl open[R: io.ReaderAt](take from: R) -> Result[Archive[R], errors.Problem
         found = try headFrom(from, at)
         match found:
             case Some(one):
-                used = one.start + rounded(one.length)
+                used = one.start + rounded(one.size)
                 if used > total - at:
-                    return Err(errors.Cut)
-                keepMember(mut places, mut seen, one.header, one.length, at + one.start)
+                    return Err(errors.Truncated)
+                keepMember(mut places, mut seen, one.header, one.size, at + one.start)
                 at += used
             case None:
                 break
@@ -112,17 +112,17 @@ pub impl open[R: io.ReaderAt](take from: R) -> Result[Archive[R], errors.Problem
     return Ok(Archive(from, inside))
 
 fn isSoundPlace(p: trees.Place) -> bool:
-    return fs.isPath(p.path) and 0 <= p.info.length and isReadable(p)
+    return fs.isPath(p.path) and 0 <= p.info.size and isReadable(p)
 
 # The head at a place of the archive, with the data ahead of it left where they
 # are. Its numbers count from that place.
-fn headFrom[R: io.ReaderAt](from: R, at: int) -> Result[Option[Head], errors.Problem]:
-    require 0 <= at < limit
-    ensure result is Ok or errors.possible(result.why)
+fn headFrom[R: io.ReaderAt](from: R, at: int) -> Result[Option[Member], errors.Problem]:
+    require 0 <= at < largest
+    ensure result is Ok or result.why.isPossible()
     ensure result is Err
         or result.value is None
         or 0 < result.value.value.start <= mostHeads + 512
-            and 0 <= result.value.value.length < limit
+            and 0 <= result.value.value.size < largest
     mut got: bytes = []
     while true:
         invariant len(got) <= mostHeads
@@ -131,17 +131,17 @@ fn headFrom[R: io.ReaderAt](from: R, at: int) -> Result[Option[Head], errors.Pro
         if n == 0 and len(got) == 0:
             return Ok(None)
         if n < 512:
-            return Err(errors.Cut)
+            return Err(errors.Truncated)
         match aheadOf(got, len(got) - 512):
             case Whole:
                 break
             case Excess:
-                return Err(errors.Garbled)
+                return Err(errors.Malformed)
             case Ahead(size):
                 more = try fillAt(from, mut got, size, at + len(got))
                 if more < size:
-                    return Err(errors.Cut)
-    match headAt(got, 0):
+                    return Err(errors.Truncated)
+    match decodeHeader(got, 0):
         case Ok(found):
             return Ok(found)
         case Err(why):
@@ -156,31 +156,31 @@ fn keepMember(
     length: int,
     start: int
 ):
-    require 0 <= length < limit and 0 <= start < limit
+    require 0 <= length < largest and 0 <= start < largest
     require all(isSoundPlace(p) for p in places)
     require all(0 <= e.value < len(places) for e in seen)
     ensure all(isSoundPlace(p) for p in places)
     ensure all(0 <= e.value < len(places) for e in seen)
-    if path.isAbs(header.name):
+    if path.isAbsolute(header.name):
         return
     match trees.placeOf(header.name):
         case Some(here):
             proof:
                 trees.placesArePaths(header.name)
-            mut info = fs.Info(fs.Directory, 0, header.changed, header.permissions)
+            mut info = fs.Info(fs.Directory, 0, header.modified, header.permissions)
             mut where = -1
             match header.kind:
                 case File:
-                    info = fs.Info(fs.File, length, header.changed, header.permissions)
+                    info = fs.Info(fs.File, length, header.modified, header.permissions)
                     where = start
                 case Directory:
                     pass
-                case Symlink(to):
-                    info = fs.Info(fs.Link, len(to), header.changed, header.permissions)
-                case Special:
-                    info = fs.Info(fs.Special, 0, header.changed, header.permissions)
                 case Link(to):
-                    if path.isAbs(to):
+                    info = fs.Info(fs.Link, len(to), header.modified, header.permissions)
+                case Special:
+                    info = fs.Info(fs.Special, 0, header.modified, header.permissions)
+                case HardLink(to):
+                    if path.isAbsolute(to):
                         return
                     match trees.placeOf(to):
                         case Some(there):

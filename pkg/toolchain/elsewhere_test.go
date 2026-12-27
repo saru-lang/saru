@@ -45,8 +45,8 @@ pub impl Fake:
             self.said = self.said + [driver.Finished(r)]
         return r
 
-    pub impl exec(mut self, command: string, args: List[driver.Value]) -> Result[driver.Done, driver.Problem]:
-        r: Result[driver.Done, driver.Problem] = Ok(driver.Done(1, None))
+    pub impl exec(mut self, command: string, args: List[driver.Value]) -> Result[driver.Changes, driver.Problem]:
+        r: Result[driver.Changes, driver.Problem] = Ok(driver.Changes(1, None))
         proof:
             self.said = self.said + [driver.Executed(command, args, r)]
         return r
@@ -125,7 +125,7 @@ const usesFake = `use fake
 use std::database::sql
 
 fn main(args: List[bytes]) -> int:
-    db = sql.Pool[fake.Fake].new("x", sql.usual())
+    db = sql.Pool[fake.Fake].new("x", sql.defaultLimits())
     r = db.exec("a", [])
     return 0 if r is Ok else 1
 `
@@ -137,7 +137,7 @@ use std::archive::zip
 use std::bufio
 use std::compress::gzip
 use std::container::heap
-use std::container::list
+use std::container::deque
 use std::set
 use std::container::tree
 use std::encoding::json::jsontext
@@ -154,44 +154,44 @@ fn main(args: List[bytes]) -> int:
     return len(args)
 
 fn readers():
-    mut a = bufio.Reader.new(io.Buffer.of("x"))
+    mut a = bufio.Reader.new(io.Buffer.from("x"))
     mut line: bytes = []
     _ = a.readLine(mut line, 10)
-    mut b = gzip.Unpacking.new(io.Buffer.of("x"))
+    mut b = gzip.Reader.new(io.Buffer.from("x"))
     _ = b.read(mut line, 10)
-    mut c = io.Joined.new(io.Buffer.of("x"), bufio.Reader.new(io.Buffer.of("x")))
+    mut c = io.Joined.new(io.Buffer.from("x"), bufio.Reader.new(io.Buffer.from("x")))
     _ = c.read(mut line, 10)
-    mut d = io.Tee.new(io.Buffer.of("x"), io.Buffer.new())
+    mut d = io.Tee.new(io.Buffer.from("x"), io.Buffer.new())
     _ = d.read(mut line, 10)
-    mut e = tar.Unpacking.new(gzip.Unpacking.new(io.Buffer.of("x")))
+    mut e = tar.Reader.new(gzip.Reader.new(io.Buffer.from("x")))
     _ = e.next()
-    mut g = jsontext.Decoder.new(io.Buffer.of("x"), 100)
+    mut g = jsontext.Decoder.new(io.Buffer.from("x"), 100)
     _ = g.readValue()
     _ = io.readAll(mut d, 10)
 
 fn writers():
     mut a = bufio.Writer.new(io.Buffer.new())
     _ = a.flush()
-    mut b = gzip.Packing.new(bufio.Writer.new(io.Buffer.new()))
-    _ = b.finish()
+    mut b = gzip.Writer.new(bufio.Writer.new(io.Buffer.new()))
+    _ = b.close()
     mut c = io.Both.new(io.Buffer.new(), io.Buffer.new())
     _ = c.write("x")
-    mut d = zip.Packing.new(io.Buffer.new())
-    _ = d.finish()
-    mut e = tar.Packing.new(io.Buffer.new())
-    _ = e.finish()
+    mut d = zip.Writer.new(io.Buffer.new())
+    _ = d.close()
+    mut e = tar.Writer.new(io.Buffer.new())
+    _ = e.close()
     mut g = jsontext.Encoder.new(io.Buffer.new())
     _ = g.flush()
 
 fn trees():
-    match take tar.open(io.Buffer.of("x")):
+    match take tar.open(io.Buffer.from("x")):
         case Ok(t):
             _ = t.list("")
             mut w = fs.walk(t, ".")
             _ = w.receive()
         case Err(_):
             pass
-    match take zip.open(io.Buffer.of("x")):
+    match take zip.open(io.Buffer.from("x")):
         case Ok(t):
             _ = t.info("")
         case Err(_):
@@ -209,7 +209,7 @@ fn inOrder():
     assert len(t) == 1
 
 fn queues():
-    mut q: list.Deque[things.Rank] = list.Deque[things.Rank].new()
+    mut q: deque.Deque[things.Rank] = deque.Deque[things.Rank].new()
     q.pushBack(things.Rank.of(3))
     r = q.popFront()
     assert r.n == 3

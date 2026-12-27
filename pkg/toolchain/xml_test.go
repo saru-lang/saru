@@ -17,24 +17,24 @@ const xmlCode = `use std::encoding::xml
 impl f(s: bytes) -> bytes:
     if len(s) >= 0x100000000:
         return []
-    document = xml.read(s)
+    document = xml.parse(s)
     match document:
         case Ok(nodes):
             mut out: bytes = []
             if not xml.isDocument(nodes):
                 return out
             root = xml.root(nodes)
-            match xml.attribute(root, "id"):
+            match root.attribute("id"):
                 case Some(value):
                     out.append(value)
                 case None:
                     out.push('-')
-            named = xml.children(root, "name")
+            named = root.children("name")
             for i in range(len(named)):
                 out.push(' ')
-                out.append(xml.textOf(named[i]))
+                out.append(named[i].innerText())
             out.push(1)
-            again = xml.write(nodes)
+            again = xml.format(nodes)
             out.append(again)
             return out
         case Err(_):
@@ -164,10 +164,10 @@ fn walk(mut out: bytes, s: xml.Scope, n: xml.Node, deep: int):
     decreases deep
     match n:
         case xml.Element(name, attributes, children):
-            here = xml.inner(s, attributes)
-            say(mut out, xml.elementName(here, name))
+            here = s.inner(attributes)
+            say(mut out, here.elementName(name))
             for i in range(len(attributes)):
-                say(mut out, xml.attributeName(here, attributes[i].name))
+                say(mut out, here.attributeName(attributes[i].name))
             if deep > 0:
                 for i in range(len(children)):
                     walk(mut out, here, children[i], deep - 1)
@@ -178,10 +178,10 @@ impl f(s: bytes) -> bytes:
     mut out: bytes = []
     if len(s) >= 0x100000000:
         return out
-    match xml.read(s):
+    match xml.parse(s):
         case Ok(nodes):
             if xml.isDocument(nodes):
-                walk(mut out, xml.outermost(), xml.root(nodes), 100)
+                walk(mut out, xml.outermostScope(), xml.root(nodes), 100)
         case Err(_):
             pass
     return out

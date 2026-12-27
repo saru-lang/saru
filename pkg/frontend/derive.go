@@ -59,7 +59,7 @@ const (
 	truthShape
 	floatShape
 	bytesShape
-	stringShape // the type of the language, which a format without ofString holds as its bytes
+	stringShape // the type of the language, which a format without fromString holds as its bytes
 	timeShape   // a Time of std::time
 	lengthShape // a Duration of it
 	listShape
@@ -140,7 +140,7 @@ func (m *module) holdsItself(d *typeDecl) bool {
 }
 
 // promise lets a type of a file with code have a declaration of its own for promises,
-// as one of spec.sa has. They see a Map as a list, so what ofJson of json.Coded
+// as one of spec.sa has. They see a Map as a list, so what fromJson of json.Coded
 // gives there cannot be the value that is stored.
 func (m *module) promise(d *typeDecl) {
 	logic := &typeDecl{decl: d.decl, TypeDecl: &core.TypeDecl{Pos: d.Pos, Name: d.Name, Struct: d.Struct}, implements: d.implements}
@@ -557,14 +557,14 @@ func (f form) kind(s *shape) string {
 // hasStrings says that s is a string and that a form holds it as one. A form that has
 // no methods for that holds the bytes, and may hold others that are no text.
 func (f form) hasStrings(s *shape) bool {
-	return s.kind == stringShape && (f.method("ofString") != nil || f.method("asString") != nil)
+	return s.kind == stringShape && (f.method("fromString") != nil || f.method("toString") != nil)
 }
 
 const insteadOfBytes = "use string, or for bytes that are no text what base64.encode gives of them"
 
 // onlyText says that a form has something for a string and nothing for bytes.
 func (f form) onlyText() bool {
-	return f.hasStrings(&shape{kind: stringShape}) && f.method("ofBytes") == nil && f.method("asBytes") == nil
+	return f.hasStrings(&shape{kind: stringShape}) && f.method("fromBytes") == nil && f.method("toBytes") == nil
 }
 
 // needs refuses a shape that a form cannot hold.

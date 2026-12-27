@@ -14,10 +14,10 @@ const longest = 0x100000
 # What of a member comes next.
 type Place = Head | Data | Trailer
 
-pub impl Unpacking[R: io.Reader]:
+pub impl Reader[R: io.Reader]:
     from: R
     place: Place
-    data: flate.Unpacking  # the data of the member at hand
+    data: flate.Decompressor  # the data of the member at hand
     pending: bytes  # read, and not yet taken as header, data or trailer
     past: bool  # whether a member has come to its end
     crc: int
@@ -29,8 +29,8 @@ pub impl Unpacking[R: io.Reader]:
     ghost start: int  # where its data begins
     ghost before: bytes  # the data of the members before it
 
-    represents Unpacking(self.from, self.taken, self.given)
-    invariant self.broken is None or errors.possible(self.broken.value)
+    represents Reader(self.from, self.taken, self.given)
+    invariant self.broken is None or self.broken.value.isPossible()
     invariant self.broken is Some or self.place is not Data or self.pending == ""
     invariant self.broken is Some
         or stands(
@@ -47,8 +47,8 @@ pub impl Unpacking[R: io.Reader]:
             self.before
         )
 
-    pub impl new(take from: R) -> Unpacking[R]:
-        return Unpacking(from, Head, flate.Unpacking.new(), "", false, 0, 0, None, "", "", 0, 0, "")
+    pub impl new(take from: R) -> Reader[R]:
+        return Reader(from, Head, flate.Decompressor.new(), "", false, 0, 0, None, "", "", 0, 0, "")
 
     impl read(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
         match self.broken:
@@ -84,8 +84,8 @@ pub impl Unpacking[R: io.Reader]:
                     had = self.data.given
                 match self.data.read(mut out, most):
                     case Err(_):
-                        self.broken = Some(errors.Garbled)
-                        return Err(errors.Garbled)
+                        self.broken = Some(errors.Malformed)
+                        return Err(errors.Malformed)
                     case Ok(n):
                         if n > 0:
                             proof:
@@ -121,10 +121,10 @@ pub impl Unpacking[R: io.Reader]:
                 else:
                     proof:
                         assert all(0 <= b < 256 for b in self.pending)
-                    if binary.little32(self.pending, 0) != self.crc
-                            or binary.little32(self.pending, 4) != self.length:
-                        self.broken = Some(errors.Garbled)
-                        return Err(errors.Garbled)
+                    if binary.readLittle32(self.pending, 0) != self.crc
+                            or binary.readLittle32(self.pending, 4) != self.length:
+                        self.broken = Some(errors.Malformed)
+                        return Err(errors.Malformed)
                     mut after: bytes = []
                     after.append(self.pending[8:])
                     proof:
@@ -146,7 +146,7 @@ pub impl Unpacking[R: io.Reader]:
                                 openedBounds(self.pending, 0)
                                 held = self.pending
                                 was = self
-                            self.data = flate.Unpacking.new()
+                            self.data = flate.Decompressor.new()
                             self.data.add(self.pending[next:])
                             self.pending.clear()
                             self.place = Data
@@ -159,14 +159,14 @@ pub impl Unpacking[R: io.Reader]:
                                 assert opened(self.taken, self.at) is Ok
                                 assert opened(self.taken, self.at).value.next == self.start
                         case Err(why):
-                            if why is Cut:
+                            if why is Truncated:
                                 lacking = true
                             else:
-                                self.broken = Some(errors.Garbled)
-                                return Err(errors.Garbled)
+                                self.broken = Some(errors.Malformed)
+                                return Err(errors.Malformed)
                 if lacking and len(self.pending) > longest:
-                    self.broken = Some(errors.Garbled)
-                    return Err(errors.Garbled)
+                    self.broken = Some(errors.Malformed)
+                    return Err(errors.Malformed)
             if lacking:
                 proof:
                     middle = self
@@ -183,16 +183,16 @@ pub impl Unpacking[R: io.Reader]:
                             if len(self.taken) < 0x1000000000000 and len(self.given) < 0x1000000000000:
                                 leadsAll(self.taken, 0, "", self.given)
                         return Ok(0)
-                    self.broken = Some(errors.Cut)
-                    return Err(errors.Cut)
+                    self.broken = Some(errors.Truncated)
+                    return Err(errors.Truncated)
 
     proof gaveNone(self):
         self.from.gaveNone()
         assert self.taken[len(self.taken):] == ""
         assert self.given + "" == self.given
 
-    proof gaveMore(self, was: Unpacking[R], now: Unpacking[R], a: List[outside.Act], x: bytes, b: List[outside.Act], y: bytes):
-        if now.gave(was, a, x) and self.gave(now, b, y):
+    proof gaveMore(self, was: Reader[R], now: Reader[R], a: List[outside.Act], x: bytes, b: List[outside.Act], y: bytes):
+        if now.hasGiven(was, a, x) and self.hasGiven(now, b, y):
             grewOn(was, now, self, a, b)
             assert was.given + x + y == was.given + (x + y)
 
@@ -205,7 +205,7 @@ pub impl Unpacking[R: io.Reader]:
         require self.broken is None
         ensure self.broken is None and self.given == old(self).given
         ensure self.place == old(self).place and self.past == old(self).past
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         ensure result is Err or 0 <= result.value
         ensure result is Err or self.grew(old(self), acts)
         ensure result is Err or 0 < result.value or self.from.isOver(acts)
@@ -255,10 +255,10 @@ pub impl Unpacking[R: io.Reader]:
             self.pending.clear()
         return Ok(got)
 
-# What always holds of an Unpacking that is not broken.
+# What always holds of an Reader that is not broken.
 fn stands(
     place: Place,
-    data: flate.Unpacking,
+    data: flate.Decompressor,
     pending: bytes,
     past: bool,
     crc: int,
@@ -297,10 +297,10 @@ fn isBytes(s: bytes) -> bool:
     return all(0 <= b < 256 for b in s)
 
 # Whether all the data of a member has come.
-fn isWhole(data: flate.Unpacking) -> bool:
+fn isWhole(data: flate.Decompressor) -> bool:
     return 0 <= data.used <= len(data.seen)
         and (len(data.seen) >= 0x1000000000000 or len(data.given) >= 0x1000000000000
-            or flate.read(data.seen, len(data.given)) == Ok(flate.Whole(data.given, data.used)))
+            or flate.decompress(data.seen, len(data.given)) == Ok(flate.Decompressed(data.given, data.used)))
 
 # Whether the members from at up to to, after those that hold out, make all up to there
 # hold end.
@@ -311,14 +311,14 @@ fn leads(s: bytes, at: int, out: bytes, to: int, end: bytes) -> bool:
         return at == to and out == end
     if len(out) > len(end):
         return false
-    match member(s, at, len(end) - len(out)):
+    match decompressMember(s, at, len(end) - len(out)):
         case Err(_):
             return false
         case Ok(one):
             return at < one.next <= len(s) and leads(s, one.next, out + one.data, to, end)
 
 lemma dataEnds(
-    data: flate.Unpacking,
+    data: flate.Decompressor,
     past: bool,
     crc: int,
     length: int,
@@ -337,7 +337,7 @@ lemma dataEnds(
     assert taken[start + data.used:] == taken[start:][data.used:]
 
 lemma memberEnds(
-    data: flate.Unpacking,
+    data: flate.Decompressor,
     pending: bytes,
     past: bool,
     crc: int,
@@ -349,7 +349,7 @@ lemma memberEnds(
     before: bytes
 ):
     require stands(Trailer, data, pending, past, crc, length, taken, given, at, start, before) and len(pending) >= 8
-    require binary.little(pending, 0, 4) == crc and binary.little(pending, 4, 4) == length
+    require binary.readLittle(pending, 0, 4) == crc and binary.readLittle(pending, 4, 4) == length
     ensure stands(
         Head,
         data,
@@ -372,8 +372,8 @@ lemma memberEnds(
     assert taken[end + 8:] == taken[end:][8:]
 
 lemma dataBegins(
-    last: flate.Unpacking,
-    data: flate.Unpacking,
+    last: flate.Decompressor,
+    data: flate.Decompressor,
     pending: bytes,
     past: bool,
     crc: int,
@@ -409,7 +409,7 @@ lemma dataBegins(
 
 lemma standsOn(
     place: Place,
-    data: flate.Unpacking,
+    data: flate.Decompressor,
     pending: bytes,
     past: bool,
     crc: int,
@@ -450,9 +450,9 @@ lemma endOf(s: bytes, more: bytes, at: int):
     sliceAfter(s[:at], s[at:] + more)
 
 lemma grewOn[R: io.Reader](
-    was: Unpacking[R],
-    now: Unpacking[R],
-    last: Unpacking[R],
+    was: Reader[R],
+    now: Reader[R],
+    last: Reader[R],
     a: List[outside.Act],
     b: List[outside.Act]
 ):
@@ -495,7 +495,7 @@ lemma sameFrom(s: bytes, i: int, t: bytes, j: int, n: int):
 lemma littleMoved(s: bytes, i: int, t: bytes, j: int, from: int, n: int):
     require 0 <= i and 0 <= j and 0 <= from and 0 <= n <= len(s) - i - from and len(s) - i <= len(t) - j
     require all(t[j + k] == s[i + k] for k in range(len(s) - i))
-    ensure binary.little(t, j + from, n) == binary.little(s, i + from, n)
+    ensure binary.readLittle(t, j + from, n) == binary.readLittle(s, i + from, n)
     sameFrom(s, i, t, j, from)
     assert all(t[j + from + k] == s[i + from + k] for k in range(n))
     littleSame(t, j + from, s, i + from, n)
@@ -516,7 +516,7 @@ lemma openedMoved(s: bytes, i: int, t: bytes, j: int):
         assert i + 12 <= len(s)
         binary.fits(s, i + 10, 2)
         littleMoved(s, i, t, j, 10, 2)
-    more = 10 + (2 + binary.little(s, i + 10, 2) if has & 4 != 0 else 0)
+    more = 10 + (2 + binary.readLittle(s, i + 10, 2) if has & 4 != 0 else 0)
     assert 10 <= more and i + more <= len(s)
     sameFrom(s, i, t, j, more)
     assert textIf(has & 8 != 0, s, i + more) is Ok
@@ -535,22 +535,22 @@ lemma openedMoved(s: bytes, i: int, t: bytes, j: int):
             assert s[i:i + c] == s[i:][:c]
 
 # The member that has come when its trailer is right.
-lemma memberCame(s: bytes, at: int, start: int, data: flate.Unpacking, pending: bytes):
+lemma memberCame(s: bytes, at: int, start: int, data: flate.Decompressor, pending: bytes):
     require 0 <= at <= start <= len(s)
     require opened(s, at) is Ok and opened(s, at).value.next == start
     require isWhole(data) and start + data.used <= len(s) and len(data.seen) <= len(s) - start
     require s[start:start + len(data.seen)] == data.seen
     require pending == s[start + data.used:] and len(pending) >= 8
-    require binary.little(pending, 0, 4) == crc32.sum(data.given)
-    require binary.little(pending, 4, 4) == len(data.given) % 0x100000000
+    require binary.readLittle(pending, 0, 4) == crc32.sum(data.given)
+    require binary.readLittle(pending, 4, 4) == len(data.given) % 0x100000000
     ensure len(s) >= 0x1000000000000 or len(data.given) >= 0x1000000000000
-        or member(s, at, len(data.given))
+        or decompressMember(s, at, len(data.given))
             == Ok(Member(opened(s, at).value.header, data.given, start + data.used + 8))
     if len(s) < 0x1000000000000 and len(data.given) < 0x1000000000000:
         n = len(data.given)
         rest = s[start + len(data.seen):]
         assert s[start:] == data.seen + rest
-        assert flate.read(data.seen, n) == Ok(flate.Whole(data.given, data.used))
+        assert flate.decompress(data.seen, n) == Ok(flate.Decompressed(data.given, data.used))
         flate.readsNoMore(data.seen, rest, n)
         end = start + data.used
         assert all(s[end + k] == pending[0 + k] for k in range(4))
@@ -562,21 +562,21 @@ lemma memberCame(s: bytes, at: int, start: int, data: flate.Unpacking, pending: 
 lemma memberStays(s: bytes, more: bytes, at: int, most: int, room: int):
     require isBytes(s)
     require 0 <= at <= len(s) and len(s) + len(more) < 0x1000000000000 and 0 <= most <= room < 0x1000000000000
-    require member(s, at, most) is Ok
-    ensure member(s + more, at, room) == member(s, at, most)
-    ensure member(s, at, most).value.next <= len(s) and len(member(s, at, most).value.data) <= most
+    require decompressMember(s, at, most) is Ok
+    ensure decompressMember(s + more, at, room) == decompressMember(s, at, most)
+    ensure decompressMember(s, at, most).value.next <= len(s) and len(decompressMember(s, at, most).value.data) <= most
     both = s + more
     assert both[at:][:len(s) - at] == s[at:]
     assert opened(s, at) is Ok
     openedMoved(s, at, both, at)
     start = opened(s, at).value.next
     here = s[start:]
-    assert flate.read(here, most) is Ok
+    assert flate.decompress(here, most) is Ok
     flate.staysWithin(here, most)
     flate.leavesRoom(here, most, room)
     flate.readsNoMore(here, more, room)
     endOf(s, more, start)
-    end = start + flate.read(here, most).value.used
+    end = start + flate.decompress(here, most).value.used
     assert end + 8 <= len(s)
     littleSame(both, end, s, end, 4)
     littleSame(both, end + 4, s, end + 4, 4)
@@ -590,7 +590,7 @@ lemma leadsMore(s: bytes, more: bytes, at: int, out: bytes, to: int, end: bytes)
     if at < to:
         room = len(end) - len(out)
         memberStays(s, more, at, room, room)
-        one = member(s, at, room).value
+        one = decompressMember(s, at, room).value
         leadsMore(s, more, one.next, out + one.data, to, end)
 
 # One more member.
@@ -599,15 +599,15 @@ lemma leadsOn(s: bytes, more: bytes, at: int, out: bytes, to: int, end: bytes, d
     require 0 <= at <= to <= len(s) and len(s) + len(more) < 0x1000000000000
     require len(end) + len(data) < 0x1000000000000
     require leads(s, at, out, to, end)
-    require member(s + more, to, len(data)) is Ok and member(s + more, to, len(data)).value.data == data
-    require to < member(s + more, to, len(data)).value.next <= len(s + more)
-    ensure leads(s + more, at, out, member(s + more, to, len(data)).value.next, end + data)
+    require decompressMember(s + more, to, len(data)) is Ok and decompressMember(s + more, to, len(data)).value.data == data
+    require to < decompressMember(s + more, to, len(data)).value.next <= len(s + more)
+    ensure leads(s + more, at, out, decompressMember(s + more, to, len(data)).value.next, end + data)
     decreases to - at
-    last = member(s + more, to, len(data)).value
+    last = decompressMember(s + more, to, len(data)).value
     if at < to:
         room = len(end) - len(out)
         memberStays(s, more, at, room, room + len(data))
-        one = member(s, at, room).value
+        one = decompressMember(s, at, room).value
         leadsOnly(s, one.next, out + one.data, to, end)
         leadsOn(s, more, one.next, out + one.data, to, end, data)
     else:

@@ -55,7 +55,7 @@ fn server(limit: int, rest: int) -> int:
                 _ = time.sleep(rest * time.millisecond)
             return serve(l, limit)
         case Err(why):
-            say(errors.text(why))
+            say(why.text())
             return -1
 fn serve(l: net.Listener, limit: int) -> int:
     quit, asked = channel[int](1)
@@ -112,7 +112,7 @@ fn both(address: bytes, size: int) -> int:
                 n += len(data)
             return n if t.wait() == 0 else -6
         case Err(why):
-            say(errors.text(why))
+            say(why.text())
             return -4
 fn pour(c: net.Conn, size: int) -> int:
     mut data: bytes = []
@@ -195,7 +195,7 @@ fn serveOne(l: net.Listener) -> int:
                     case Ok:
                         pass
                     case Err(why):
-                        say(errors.text(why))
+                        say(why.text())
                         return -500000
             return 1
         case Err(_):
@@ -216,14 +216,14 @@ fn datagrams(address: bytes) -> int:
                         case Ok:
                             pass
                         case Err(why):
-                            say(errors.text(why))
+                            say(why.text())
                             return -300001
                     match a.readFrom(mut got):
                         case Ok(who):
                             if got != "hello" or who.port != to.port:
                                 return -300000
                         case Err(why):
-                            say(errors.text(why))
+                            say(why.text())
                             return -300002
                     a.setReadDeadline(time.now() + 20 * time.millisecond)
                     late = a.readFrom(mut got)
@@ -247,7 +247,7 @@ fn posts(address: bytes) -> int:
                     who = a.readFrom(mut got)
                     return t.wait() if sent is Ok and who is Ok and got == "hello" else -600000
                 case Err(why):
-                    say(errors.text(why))
+                    say(why.text())
                     return -600001
         case Err(_):
             return -600002
@@ -317,7 +317,7 @@ fn asks(address: bytes, i: int, rounds: int) -> int:
                         return 0
             return sum
         case Err(why):
-            say(errors.text(why))
+            say(why.text())
             return -1
 impl sockets(kind: int, a: int, b: int, path: bytes) -> int:
     if kind == 0:

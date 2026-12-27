@@ -50,7 +50,7 @@ impl f(s: bytes) -> bytes:
                         show(mut out, r)
                         out.push(';')
                 case Err(why):
-                    out.append(errors.text(why))
+                    out.append(why.text())
             out.push('\n')
             if name != "example.org":
                 break

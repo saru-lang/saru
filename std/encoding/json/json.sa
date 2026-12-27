@@ -14,22 +14,16 @@ pub impl Value =
     | Text(value: string)
     | Array(items: List[Value])
     | Object(members: List[Member]):
-    pub impl ofBool(b: bool) -> Value:
+    pub impl fromBool(b: bool) -> Value:
         return Bool(b)
 
-    pub impl asBool(self) -> Option[bool]:
-        return asBool(self)
-
-    pub impl ofInt(n: int) -> Value:
+    pub impl fromInt(n: int) -> Value:
         return Number(strconv.formatInt(n, 10))
 
-    pub impl asInt(self) -> Option[int]:
-        return asInt(self)
-
-    pub impl ofFloat(x: f64) -> Value:
+    pub impl fromFloat(x: f64) -> Value:
         return Number(strconv.formatFloat(x))
 
-    pub impl asFloat(self) -> Option[f64]:
+    pub impl toFloat(self) -> Option[f64]:
         match self:
             case Number(digits):
                 match strconv.parseFloat(digits):
@@ -38,48 +32,42 @@ pub impl Value =
             case _: return None
 
     pub impl hasFloat(x: f64) -> bool:
-        v = Value.ofFloat(x)
-        return isSound(v, 0) and v.asFloat() == Some(x)
+        v = Value.fromFloat(x)
+        return v.isValid(0) and v.toFloat() == Some(x)
 
-    pub impl ofString(take s: string) -> Value:
+    pub impl fromString(take s: string) -> Value:
         return Text(s)
 
-    pub impl asString(self) -> Option[view string]:
-        return asText(self)
-
-    pub impl ofTime(t: time.Time) -> Value:
+    pub impl fromTime(t: time.Time) -> Value:
         return Text(t.text())
 
-    pub impl asTime(self) -> Option[time.Time]:
-        return time.parseTime(try self.asString())
+    pub impl toTime(self) -> Option[time.Time]:
+        return time.parseTime(try self.toString())
 
-    pub impl ofDuration(d: time.Duration) -> Value:
+    pub impl fromDuration(d: time.Duration) -> Value:
         return Text(d.text())
 
-    pub impl asDuration(self) -> Option[time.Duration]:
-        return time.parseDuration(try self.asString())
+    pub impl toDuration(self) -> Option[time.Duration]:
+        return time.parseDuration(try self.toString())
 
-    pub impl ofNone() -> Value:
+    pub impl none() -> Value:
         return Null
 
     pub impl isNone(self) -> bool:
         return self is Null
 
-    pub impl ofList(take items: List[Value]) -> Value:
+    pub impl fromList(take items: List[Value]) -> Value:
         return Array(items)
 
-    pub impl asList(self) -> Option[view List[Value]]:
-        return asList(self)
-
-    pub impl ofMembers(take members: List[Member]) -> Value:
+    pub impl fromMembers(take members: List[Member]) -> Value:
         return Object(members)
 
-    pub impl asMembers(self) -> Option[view List[Member]]:
+    pub impl toMembers(self) -> Option[view List[Member]]:
         match self:
             case Object(members): return Some(members)
             case _: return None
 
-    pub impl ofRecord(names: List[string], take parts: List[Option[Value]]) -> Value:
+    pub impl fromRecord(names: List[string], take parts: List[Option[Value]]) -> Value:
         proof:
             given = parts
         mut left = parts
@@ -111,7 +99,7 @@ pub impl Value =
             case _:
                 return Ok(None)
 
-    pub impl ofCase(name: string, take fields: Option[Value]) -> Value:
+    pub impl fromCase(name: string, take fields: Option[Value]) -> Value:
         match take fields:
             case Some(v): return Object([Member(name.clone(), v)])
             case None: return Text(name.clone())
@@ -130,95 +118,171 @@ pub impl Value =
     pub impl toJson(self) -> Value:
         return self.clone()
 
-    pub impl ofJson(v: Value) -> Result[Value, encoding.Mismatch]:
+    pub impl fromJson(v: Value) -> Result[Value, encoding.Mismatch]:
         return Ok(v.clone())
 
     proof jsonComesBack(self):
         pass
 
+    pub impl member(self, name: bytes) -> view Value from self:
+        match self:
+            case Object(members):
+                return memberFrom(members, name, 0)
+            case _:
+                return Null
+
+    # A string that code has is one, so only the numbers and the depth are looked at.
+    pub impl isValid(self, depth: int) -> bool:
+        decreases size(self)
+        match self:
+            case Number(digits):
+                return len(digits.bytes) > 0 and afterNumber(digits, 0) == Some(len(digits.bytes))
+            case Text(value):
+                assert texts.isText(value)
+                return true
+            case Array(items):
+                return depth > 0 and all(x.isValid(depth - 1) for x in items)
+            case Object(members):
+                if depth <= 0:
+                    return false
+                for i, m in members:
+                    invariant all(texts.isText(x.name) and x.value.isValid(depth - 1) for x in members[:i])
+                    assert texts.isText(m.name)
+                    if not m.value.isValid(depth - 1):
+                        return false
+                return true
+            case _:
+                return true
+
+    pub impl text(self) -> string:
+        mut out: bytes = []
+        appendValue(mut out, self)
+        assert out == written(self)
+        return string.ofValid(out)
+
+    pub impl format(self, indent: string) -> string:
+        mut out: bytes = []
+        proof:
+            texts.asciiIsText("\n")
+        appendLined(mut out, self, indent, "\n")
+        assert out == lined(self, indent, "\n")
+        return string.ofValid(out)
+
+    pub impl toBool(self) -> Option[bool]:
+        match self:
+            case Bool(value):
+                return Some(value)
+            case _:
+                return None
+
+    pub impl toInt(self) -> Option[int]:
+        match self:
+            case Number(digits):
+                match strconv.parseInt(digits, 10):
+                    case Ok(n):
+                        return Some(n)
+                    case Err(_):
+                        return None
+            case _:
+                return None
+
+    pub impl toString(self) -> Option[view string]:
+        match self:
+            case Text(value):
+                return Some(value)
+            case _:
+                return None
+
+    pub impl toList(self) -> Option[view List[Value]]:
+        match self:
+            case Array(items):
+                return Some(items)
+            case _:
+                return None
+
 impl int implements Coded:
     impl toJson(self) -> Value:
-        return Value.ofInt(self)
+        return Value.fromInt(self)
 
-    impl ofJson(v: Value) -> Result[int, encoding.Mismatch]:
-        x = try v.asInt() else Err(encoding.Mismatch([], encoding.Unlike("a whole number")))
+    impl fromJson(v: Value) -> Result[int, encoding.Mismatch]:
+        x = try v.toInt() else Err(encoding.Mismatch([], encoding.Unlike("a whole number")))
         return Ok(x)
 
     impl hasJson(self) -> bool:
         return true
 
     proof jsonComesBack(self):
-        assert Value.ofInt(self).asInt() == Some(self)
+        assert Value.fromInt(self).toInt() == Some(self)
 
 impl bool implements Coded:
     impl toJson(self) -> Value:
-        return Value.ofBool(self)
+        return Value.fromBool(self)
 
-    impl ofJson(v: Value) -> Result[bool, encoding.Mismatch]:
-        x = try v.asBool() else Err(encoding.Mismatch([], encoding.Unlike("true or false")))
+    impl fromJson(v: Value) -> Result[bool, encoding.Mismatch]:
+        x = try v.toBool() else Err(encoding.Mismatch([], encoding.Unlike("true or false")))
         return Ok(x)
 
     impl hasJson(self) -> bool:
         return true
 
     proof jsonComesBack(self):
-        assert Value.ofBool(self).asBool() == Some(self)
+        assert Value.fromBool(self).toBool() == Some(self)
 
 impl f64 implements Coded:
     impl toJson(self) -> Value:
-        return Value.ofFloat(self)
+        return Value.fromFloat(self)
 
-    impl ofJson(v: Value) -> Result[f64, encoding.Mismatch]:
-        x = try v.asFloat() else Err(encoding.Mismatch([], encoding.Unlike("a number")))
+    impl fromJson(v: Value) -> Result[f64, encoding.Mismatch]:
+        x = try v.toFloat() else Err(encoding.Mismatch([], encoding.Unlike("a number")))
         return Ok(x)
 
     impl hasJson(self) -> bool:
         return Value.hasFloat(self)
 
     proof jsonComesBack(self):
-        assert Value.ofFloat(self).asFloat() == Some(self)
+        assert Value.fromFloat(self).toFloat() == Some(self)
 
 impl string implements Coded:
     impl toJson(self) -> Value:
-        return Value.ofString(self.clone())
+        return Value.fromString(self.clone())
 
-    impl ofJson(v: Value) -> Result[string, encoding.Mismatch]:
-        x = try v.asString() else Err(encoding.Mismatch([], encoding.Unlike("a text")))
+    impl fromJson(v: Value) -> Result[string, encoding.Mismatch]:
+        x = try v.toString() else Err(encoding.Mismatch([], encoding.Unlike("a text")))
         return Ok(x.clone())
 
     impl hasJson(self) -> bool:
         return true
 
     proof jsonComesBack(self):
-        assert Value.ofString(self).asString() == Some(self)
+        assert Value.fromString(self).toString() == Some(self)
 
 impl time.Time implements Coded:
     impl toJson(self) -> Value:
-        return Value.ofTime(self)
+        return Value.fromTime(self)
 
-    impl ofJson(v: Value) -> Result[time.Time, encoding.Mismatch]:
-        x = try v.asTime() else Err(encoding.Mismatch([], encoding.Unlike("a time such as 2026-12-23T19:04:05Z")))
+    impl fromJson(v: Value) -> Result[time.Time, encoding.Mismatch]:
+        x = try v.toTime() else Err(encoding.Mismatch([], encoding.Unlike("a time such as 2026-12-23T19:04:05Z")))
         return Ok(x)
 
     impl hasJson(self) -> bool:
         return true
 
     proof jsonComesBack(self):
-        assert Value.ofTime(self).asTime() == Some(self)
+        assert Value.fromTime(self).toTime() == Some(self)
 
 impl time.Duration implements Coded:
     impl toJson(self) -> Value:
-        return Value.ofDuration(self)
+        return Value.fromDuration(self)
 
-    impl ofJson(v: Value) -> Result[time.Duration, encoding.Mismatch]:
-        x = try v.asDuration() else Err(encoding.Mismatch([], encoding.Unlike("a length of time such as 1m30s")))
+    impl fromJson(v: Value) -> Result[time.Duration, encoding.Mismatch]:
+        x = try v.toDuration() else Err(encoding.Mismatch([], encoding.Unlike("a length of time such as 1m30s")))
         return Ok(x)
 
     impl hasJson(self) -> bool:
         return true
 
     proof jsonComesBack(self):
-        assert Value.ofDuration(self).asDuration() == Some(self)
+        assert Value.fromDuration(self).toDuration() == Some(self)
 
 impl Option[T: Coded] implements Coded:
     impl toJson(self) -> Value:
@@ -226,10 +290,10 @@ impl Option[T: Coded] implements Coded:
             case Some(x): return x.toJson()
             case None: return Null
 
-    impl ofJson(v: Value) -> Result[Option[T], encoding.Mismatch]:
+    impl fromJson(v: Value) -> Result[Option[T], encoding.Mismatch]:
         if v is Null:
             return Ok(None)
-        x = try T.ofJson(v)
+        x = try T.fromJson(v)
         return Ok(Some(x))
 
     impl hasJson(self) -> bool:
@@ -249,12 +313,12 @@ impl List[T: Coded] implements Coded:
             out.push(self[i].toJson())
         return Array(out)
 
-    impl ofJson(v: Value) -> Result[List[T], encoding.Mismatch]:
-        items = try v.asList() else Err(encoding.Mismatch([], encoding.Unlike("a list")))
+    impl fromJson(v: Value) -> Result[List[T], encoding.Mismatch]:
+        items = try v.toList() else Err(encoding.Mismatch([], encoding.Unlike("a list")))
         mut out: List[T] = []
         for i in range(len(items)):
             invariant itemsOf(items, i, out) == itemsOf(items, 0, [])
-            x = try T.ofJson(items[i]) else why: Err(encoding.within(encoding.Item(i), why))
+            x = try T.fromJson(items[i]) else why: Err(encoding.within(encoding.Item(i), why))
             out.push(x)
         return Ok(out)
 
@@ -266,7 +330,7 @@ impl List[T: Coded] implements Coded:
         itemsComeBack(self, 0)
 
 lemma itemsComeBack[T: Coded](xs: List[T], i: int):
-    require all(x.keepsJson() for x in xs) and 0 <= i <= len(xs)
+    require all(x.isKeptInJson() for x in xs) and 0 <= i <= len(xs)
     ensure itemsOf([x.toJson() for x in xs], i, xs[:i]) == Ok(xs)
     decreases len(xs) - i
     if i < len(xs):
@@ -283,15 +347,15 @@ impl Map[K: keys.StringKey, V: Coded] implements Coded:
             out.push(Member(k.toName(), v.toJson()))
         return Object(out)
 
-    impl ofJson(v: Value) -> Result[Map[K, V], encoding.Mismatch]:
-        members = try v.asMembers() else Err(encoding.Mismatch([], encoding.Unlike("a record")))
+    impl fromJson(v: Value) -> Result[Map[K, V], encoding.Mismatch]:
+        members = try v.toMembers() else Err(encoding.Mismatch([], encoding.Unlike("a record")))
         mut out: Map[K, V] = Map.new()
         for i, m in members:
             invariant entriesOf(members, i, out) == entriesOf(members, 0, [])
             key = K.ofName(m.name)
             if key in out:
                 return Err(encoding.Mismatch([encoding.Field(m.name.clone())], encoding.Twice))
-            x = try V.ofJson(m.value) else why: Err(encoding.within(encoding.Field(m.name.clone()), why))
+            x = try V.fromJson(m.value) else why: Err(encoding.within(encoding.Field(m.name.clone()), why))
             out.add(key, x)
         return Ok(out)
 
@@ -307,7 +371,7 @@ impl Map[K: keys.StringKey, V: Coded] implements Coded:
         entriesComeBack(self, 0)
 
 lemma entriesComeBack[K: keys.StringKey, V: Coded](m: Map[K, V], i: int):
-    require map.unique(m) and all(e.value.keepsJson() for e in m) and 0 <= i <= len(m)
+    require map.unique(m) and all(e.value.isKeptInJson() for e in m) and 0 <= i <= len(m)
     ensure entriesOf([Member(e.key.toName(), e.value.toJson()) for e in m], i, m[:i]) == Ok(m)
     decreases len(m) - i
     if i < len(m):
@@ -320,24 +384,17 @@ lemma entriesComeBack[K: keys.StringKey, V: Coded](m: Map[K, V], i: int):
 
 pub impl encode[T: Coded](x: T) -> string:
     v = x.toJson()
-    return write(v)
+    return v.text()
 
 pub impl decode[T: Coded](s: bytes) -> Result[T, Problem]:
-    v = try read(s) else why: Err(Malformed(why.at))
-    match T.ofJson(v):
+    v = try parse(s) else why: Err(Malformed(why.at))
+    match T.fromJson(v):
         case Ok(x):
             return Ok(x)
         case Err(what):
-            return Err(Unfit(placeOf(s, what.path), what))
+            return Err(Unfit(findPath(s, what.path), what))
 
-pub impl text(p: Problem) -> string:
-    match p:
-        case Malformed(at): return f"at {at}: this is no JSON"
-        case Unfit(at, what):
-            why = encoding.text(what)
-            return f"at {at}: {why}"
-
-pub impl placeOf(s: bytes, path: List[encoding.Step]) -> int:
+pub impl findPath(s: bytes, path: List[encoding.Step]) -> int:
     mut at = afterSpaces(s, 0)
     for step in path:
         invariant 0 <= at <= len(s)
@@ -726,7 +783,7 @@ fn readMembers(s: bytes, start: int, depth: int) -> Result[Found, SyntaxError]:
                             assert membersAt(s, from, depth, before) == Err(SyntaxError(next))
                             return Err(SyntaxError(next))
 
-pub impl read(s: bytes) -> Result[Value, SyntaxError]:
+pub impl parse(s: bytes) -> Result[Value, SyntaxError]:
     match try valueAt(s, 0, deepest):
         case Found(value, end):
             rest = afterSpaces(s, end)
@@ -746,13 +803,6 @@ impl memberFrom(members: List[Member], name: bytes, i: int) -> view Value from m
     if j < len(members):
         return members[j].value
     return Null
-
-pub impl member(v: Value, name: bytes) -> view Value from v:
-    match v:
-        case Object(members):
-            return memberFrom(members, name, 0)
-        case _:
-            return Null
 
 fn appendInString(mut out: bytes, c: int):
     require 0 <= c and c < 256
@@ -781,7 +831,7 @@ fn appendInString(mut out: bytes, c: int):
         return
     out.push(c)
 
-pub impl appendText(mut out: bytes, s: string):
+pub impl appendQuoted(mut out: bytes, s: string):
     b: view bytes = s
     out.push('"')
     for i, c in b:
@@ -805,7 +855,7 @@ fn appendValue(mut out: bytes, v: Value):
         case Number(digits):
             out.append(digits)
         case Text(value):
-            appendText(mut out, value)
+            appendQuoted(mut out, value)
         case Array(items):
             out.push('[')
             appendItems(mut out, items)
@@ -846,7 +896,7 @@ fn appendMembers(mut out: bytes, members: List[Member]):
         decreases len(members) - i
         if i > 0:
             out.push(',')
-        appendText(mut out, members[i].name)
+        appendQuoted(mut out, members[i].name)
         out.push(':')
         appendValue(mut out, members[i].value)
         proof:
@@ -858,7 +908,7 @@ fn appendMembers(mut out: bytes, members: List[Member]):
 
 pub impl quote(s: string) -> string:
     mut out: bytes = []
-    appendText(mut out, s)
+    appendQuoted(mut out, s)
     assert out == quotes(s)
     return string.ofValid(out)
 
@@ -929,7 +979,7 @@ lemma inQuotesOfStart(a: bytes, b: bytes, n: int):
     decreases n
     pass
 
-pub impl appendInside(mut out: bytes, members: List[Member]):
+pub impl appendFields(mut out: bytes, members: List[Member]):
     appendMembers(mut out, members)
 
 lemma inQuotesOfFirst(s: bytes, c: int, n: int):
@@ -970,44 +1020,7 @@ proof insideOfBoth(a: List[Member], b: List[Member]):
 proof objectWritten(members: List[Member]):
     pass
 
-# A string that code has is one, so only the numbers and the depth are looked at.
-pub impl isSound(v: Value, depth: int) -> bool:
-    decreases size(v)
-    match v:
-        case Number(digits):
-            return len(digits.bytes) > 0 and afterNumber(digits, 0) == Some(len(digits.bytes))
-        case Text(value):
-            assert texts.isText(value)
-            return true
-        case Array(items):
-            return depth > 0 and all(isSound(x, depth - 1) for x in items)
-        case Object(members):
-            if depth <= 0:
-                return false
-            for i, m in members:
-                invariant all(texts.isText(x.name) and isSound(x.value, depth - 1) for x in members[:i])
-                assert texts.isText(m.name)
-                if not isSound(m.value, depth - 1):
-                    return false
-            return true
-        case _:
-            return true
-
 pub impl isNumberChar(c: int) -> bool
-
-pub impl write(v: Value) -> string:
-    mut out: bytes = []
-    appendValue(mut out, v)
-    assert out == written(v)
-    return string.ofValid(out)
-
-pub impl writeLines(v: Value, indent: string) -> string:
-    mut out: bytes = []
-    proof:
-        texts.asciiIsText("\n")
-    appendLined(mut out, v, indent, "\n")
-    assert out == lined(v, indent, "\n")
-    return string.ofValid(out)
 
 fn appendLined(mut out: bytes, v: Value, indent: bytes, start: bytes):
     require texts.isText(indent) and texts.isText(start)
@@ -1054,7 +1067,7 @@ fn appendLined(mut out: bytes, v: Value, indent: bytes, start: bytes):
                 if i > 0:
                     out.push(',')
                 out.append(inner)
-                appendText(mut out, m.name)
+                appendQuoted(mut out, m.name)
                 out.append(": ")
                 appendLined(mut out, m.value, indent, inner)
                 proof:
@@ -1346,7 +1359,7 @@ lemma afterNumberStop(digits: bytes, after: bytes):
     afterExponentStop(digits, after, part)
 
 lemma writtenHead(v: Value, depth: int):
-    require isSound(v, depth)
+    require v.isValid(depth)
     ensure len(written(v)) > 0
     ensure not isSpace(written(v)[0])
     ensure written(v)[0] != ']'
@@ -1423,8 +1436,8 @@ lemma membersWrittenCons(m: Member, rest: List[Member]):
             pass
 
 lemma soundHeadValue(xs: List[Value], depth: int):
-    require len(xs) > 0 and all(isSound(x, depth) for x in xs)
-    ensure isSound(xs[0], depth)
+    require len(xs) > 0 and all(x.isValid(depth) for x in xs)
+    ensure xs[0].isValid(depth)
     pass
 
 lemma listConsValue(xs: List[Value]):
@@ -1433,8 +1446,8 @@ lemma listConsValue(xs: List[Value]):
     pass
 
 lemma soundHeadMember(ms: List[Member], depth: int):
-    require len(ms) > 0 and all(texts.isText(m.name) and isSound(m.value, depth) for m in ms)
-    ensure texts.isText(ms[0].name) and isSound(ms[0].value, depth)
+    require len(ms) > 0 and all(texts.isText(m.name) and m.value.isValid(depth) for m in ms)
+    ensure texts.isText(ms[0].name) and ms[0].value.isValid(depth)
     pass
 
 lemma listConsMember(ms: List[Member]):
@@ -1454,7 +1467,7 @@ lemma listCatMemberCongr(a: List[Member], b: List[Member], c: List[Member]):
 
 lemma itemsAtWritten(prefix: bytes, items: List[Value], done: List[Value], after: bytes, depth: int):
     require len(items) > 0
-    require all(isSound(x, depth) for x in items)
+    require all(x.isValid(depth) for x in items)
     ensure itemsAt(prefix + itemsWritten(items, len(items)) + "]" + after, len(prefix), depth, done)
             == Ok(Found(Array(done + items), len(prefix) + len(itemsWritten(items, len(items))) + 1))
     decreases depth, 2, len(items)
@@ -1489,7 +1502,7 @@ lemma itemsAtWritten(prefix: bytes, items: List[Value], done: List[Value], after
 
 lemma membersAtWritten(prefix: bytes, members: List[Member], done: List[Member], after: bytes, depth: int):
     require len(members) > 0
-    require all(texts.isText(m.name) and isSound(m.value, depth) for m in members)
+    require all(texts.isText(m.name) and m.value.isValid(depth) for m in members)
     ensure membersAt(prefix + membersWritten(members, len(members)) + "}" + after, len(prefix), depth, done)
             == Ok(Found(Object(done + members), len(prefix) + len(membersWritten(members, len(members))) + 1))
     decreases depth, 3, len(members)
@@ -1593,7 +1606,7 @@ lemma membersAtWritten(prefix: bytes, members: List[Member], done: List[Member],
         assert Member(first.name, first.value) == first
 
 lemma valueAtWritten(before: bytes, v: Value, after: bytes, depth: int):
-    require isSound(v, depth)
+    require v.isValid(depth)
     require stopsNumber(after)
     ensure valueAt(before + written(v) + after, len(before), depth)
             == Ok(Found(v, len(before) + len(written(v))))
@@ -1924,9 +1937,17 @@ proof durationIsBack(d: time.Duration):
     time.durationComesBack(d)
 
 proof partsAreBack(names: List[string], parts: List[Option[Value]]):
-    assert all(Value.ofRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names))):
+    assert all(Value.fromRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names))):
         namedOfJoined(names, parts, i, len(names))
 
 proof isDecoded[T: Coded](x: T):
     x.jsonComesBack()
     comesBack(x.toJson())
+
+impl Problem:
+    pub impl text(self) -> string:
+        match self:
+            case Malformed(at): return f"at {at}: this is no JSON"
+            case Unfit(at, what):
+                why = what.text()
+                return f"at {at}: {why}"

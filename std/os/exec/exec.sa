@@ -14,8 +14,8 @@ impl Process:
     pub impl takeOutput(mut self) -> Option[os.File]:
         return self.output.replace(None)
 
-    pub impl takeProblems(mut self) -> Option[os.File]:
-        return self.problems.replace(None)
+    pub impl takeErrorOutput(mut self) -> Option[os.File]:
+        return self.errorOutput.replace(None)
 
     pub impl closeInput(mut self):
         self.input = None
@@ -24,13 +24,13 @@ impl Process:
         self.input = None
         if self.end is Some:
             return Ok(self.end.value)
-        end = endOf(try errors.given(syscall.endedProgram(self.id, true)))
+        end = endOf(try errors.toResult(syscall.endedProgram(self.id, true)))
         self.end = Some(end)
         return Ok(end)
 
-    pub impl look(mut self) -> Result[Option[End], errors.Problem]:
+    pub impl poll(mut self) -> Result[Option[End], errors.Problem]:
         if self.end is None:
-            came = try errors.given(syscall.endedProgram(self.id, false))
+            came = try errors.toResult(syscall.endedProgram(self.id, false))
             if came != syscall.running:
                 self.end = Some(endOf(came))
         return Ok(self.end)
@@ -38,24 +38,16 @@ impl Process:
     pub impl signal(self, number: int) -> Result[Void, errors.Problem]:
         if self.end is Some:
             return Ok
-        return errors.done(syscall.signal(self.id, number))
+        return errors.toVoid(syscall.signal(self.id, number))
 
 fn endOf(came: int) -> End:
-    ensure isEnd(result)
+    ensure result.isValid()
     if came <= 256:
         return Code(came if 0 <= came < 256 else 255)
     return Signal(came - 256 if came < 384 else 127)
 
 pub impl command(name: bytes, args: List[bytes]) -> Command:
     return Command(name.clone(), args.clone(), "", None)
-
-pub impl isEnd(e: End) -> bool
-
-pub impl run(c: Command, input: bytes) -> Result[Output, errors.Problem]:
-    return runUntil(c, input, None)
-
-pub impl runWithin(c: Command, input: bytes, limit: time.Duration) -> Result[Output, errors.Problem]:
-    return runUntil(c, input, Some(limit))
 
 # How much is left of a limit, for syscall, or -1 if there is none.
 fn left(begun: time.Duration, limit: Option[time.Duration]) -> int:
@@ -68,13 +60,13 @@ fn left(begun: time.Duration, limit: Option[time.Duration]) -> int:
             return rest.nanos if rest > time.zero else 0
 
 fn runUntil(c: Command, input: bytes, limit: Option[time.Duration]) -> Result[Output, errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
-    ensure result is Err or isEnd(result.value.end)
+    ensure result is Ok or result.why.isPossible()
+    ensure result is Err or result.value.end.isValid()
     begun = time.ticks()
     mut way: Way = Nowhere
     if len(input) > 0:
         way = Pipe
-    mut p = try start(c, way, Pipe, Pipe)
+    mut p = try c.start(way, Pipe, Pipe)
     mut data: bytes = []
     mut problems: bytes = []
     mut sent = 0
@@ -83,7 +75,7 @@ fn runUntil(c: Command, input: bytes, limit: Option[time.Duration]) -> Result[Ou
         toIt = p.input.value.id
         syscall.hurry(toIt)
     mut fromIt = p.output.value.id if p.output is Some else -1
-    mut ofProblems = p.problems.value.id if p.problems is Some else -1
+    mut ofProblems = p.errorOutput.value.id if p.errorOutput is Some else -1
     # Whichever pipe is ready goes on, so that neither side waits for the other.
     while true:
         invariant 0 <= sent <= len(input) and p.end is None
@@ -97,7 +89,7 @@ fn runUntil(c: Command, input: bytes, limit: Option[time.Duration]) -> Result[Ou
                 continue
             why = cutOff(mut p)
             return Err(why)
-        which = try errors.given(came)
+        which = try errors.toResult(came)
         if which == 0:
             data.reserve(piece)
             n = syscall.read(fromIt, mut data, piece)
@@ -119,13 +111,13 @@ fn runUntil(c: Command, input: bytes, limit: Option[time.Duration]) -> Result[Ou
 
 # Waits for the end of a program that has closed its pipes.
 fn endWithin(mut p: Process, begun: time.Duration, limit: Option[time.Duration]) -> Result[End, errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
-    ensure result is Err or isEnd(result.value)
+    ensure result is Ok or result.why.isPossible()
+    ensure result is Err or result.value.isValid()
     p.closeInput()
     while true:
         if limit is None:
             return p.wait()
-        match try p.look():
+        match try p.poll():
             case Some(end):
                 return Ok(end)
             case None:
@@ -138,29 +130,18 @@ fn endWithin(mut p: Process, begun: time.Duration, limit: Option[time.Duration])
 
 # Kills a program for which there is no more time.
 fn cutOff(mut p: Process) -> errors.Problem:
-    ensure errors.possible(result)
+    ensure result.isPossible()
     killed = p.signal(9)
     if killed is Err:
         return killed.why
     ended = p.wait()
     return ended.why if ended is Err else errors.TimedOut
 
-pub impl start(c: Command, input: Way, output: Way, problems: Way) -> Result[Process, errors.Problem]:
-    match find(c.name):
-        case None:
-            return Err(errors.NotFound)
-        case Some(path):
-            match syscall.ended(path):
-                case None:
-                    return Err(errors.Invalid)
-                case Some(ended):
-                    return startAt(ended, c, input, output, problems)
-
 fn startAt(
     path: bytes, c: Command, input: Way, output: Way, problems: Way
 ) -> Result[Process, errors.Problem]:
     require 0 < len(path) and path[len(path) - 1] == 0
-    ensure result is Ok or errors.possible(result.why)
+    ensure result is Ok or result.why.isPossible()
     ensure result is Err or result.value.end is None
     mut args: List[bytes] = [c.name.clone()]
     for arg in c.args:
@@ -180,7 +161,7 @@ fn startAt(
     first = try connected(input, 0, mut theirs, mut toIt)
     second = try connected(output, 1, mut theirs, mut fromIt)
     third = try connected(problems, 2, mut theirs, mut ofProblems)
-    id = try errors.given(syscall.start(path, args, variables, c.directory, [first, second, third]))
+    id = try errors.toResult(syscall.start(path, args, variables, c.directory, [first, second, third]))
     if id == 0:
         return Err(errors.Invalid)
     return Ok(Process(id, toIt, fromIt, ofProblems, None))
@@ -203,10 +184,10 @@ fn isWhole(s: bytes) -> bool:
 fn connected(
     w: Way, to: int, mut theirs: List[os.File], mut ours: Option[os.File]
 ) -> Result[int, errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
+    ensure result is Ok or result.why.isPossible()
     match w:
         case Nowhere:
-            id = try errors.given(syscall.openTo("/dev/null\0", 0 if to == 0 else 1, 0o666))
+            id = try errors.toResult(syscall.openTo("/dev/null\0", 0 if to == 0 else 1, 0o666))
             theirs.push(os.File(id))
             return Ok(id)
         case Same:
@@ -216,7 +197,7 @@ fn connected(
         case Pipe:
             mut ends: List[int] = []
             made = syscall.pipe(mut ends)
-            try errors.done(made)
+            try errors.toVoid(made)
             if len(ends) != 2:
                 return Err(errors.Invalid)
             its = ends[0 if to == 0 else 1]
@@ -246,3 +227,24 @@ pub impl find(name: bytes) -> Option[bytes]:
 fn runnable(path: bytes) -> Option[bytes]:
     ended = try syscall.ended(path)
     return Some(path.clone()) if syscall.isProgram(ended) else None
+
+impl End:
+    pub impl isValid(self) -> bool
+
+impl Command:
+    pub impl run(self, input: bytes) -> Result[Output, errors.Problem]:
+        return runUntil(self, input, None)
+
+    pub impl runWithin(self, input: bytes, limit: time.Duration) -> Result[Output, errors.Problem]:
+        return runUntil(self, input, Some(limit))
+
+    pub impl start(self, input: Way, output: Way, problems: Way) -> Result[Process, errors.Problem]:
+        match find(self.name):
+            case None:
+                return Err(errors.NotFound)
+            case Some(path):
+                match syscall.ended(path):
+                    case None:
+                        return Err(errors.Invalid)
+                    case Some(ended):
+                        return startAt(ended, self, input, output, problems)

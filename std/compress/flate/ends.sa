@@ -1,15 +1,15 @@
 # Reading the same prefix gives the same answer when more bytes follow it.
 
 proof staysWithin(s: bytes, most: int):
-    if read(s, most) is Ok:
+    if decompress(s, most) is Ok:
         assert blocks(s, 0, "", most) is Ok
         blocksBound(s, 0, "", most)
         blocksLen(s, 0, "", most)
-        assert 0 < read(s, most).value.used
-        assert read(s, most).value.used <= len(s)
-        assert len(read(s, most).value.data) <= most
+        assert 0 < decompress(s, most).value.used
+        assert decompress(s, most).value.used <= len(s)
+        assert len(decompress(s, most).value.data) <= most
     else:
-        assert read(s, most) is Err
+        assert decompress(s, most) is Err
 
 lemma blocksBound(s: bytes, at: int, out: bytes, most: int):
     require 0 <= at and at <= 8 * len(s)
@@ -18,7 +18,7 @@ lemma blocksBound(s: bytes, at: int, out: bytes, most: int):
     ensure blocks(s, at, out, most).value.used <= len(s)
     decreases 8 * len(s) - at
     if at + 3 > 8 * len(s):
-        assert blocks(s, at, out, most) == Err(Cut)
+        assert blocks(s, at, out, most) == Err(Truncated)
         assert false
     assert at + 3 <= 8 * len(s)
     match block(s, at, out, most):
@@ -29,7 +29,7 @@ lemma blocksBound(s: bytes, at: int, out: bytes, most: int):
             blockBound(s, at, out, most)
             assert step.next > at and step.next <= 8 * len(s)
             if bit(s, at) == 1:
-                assert blocks(s, at, out, most) == Ok(Whole(step.out, (step.next + 7) // 8))
+                assert blocks(s, at, out, most) == Ok(Decompressed(step.out, (step.next + 7) // 8))
                 assert 0 < (step.next + 7) // 8
                 assert (step.next + 7) // 8 <= len(s)
             else:
@@ -66,7 +66,7 @@ lemma blockBound(s: bytes, at: int, out: bytes, most: int):
         assert block(s, at, out, most).value.next == ownCodes(s, at + 3, out, most).value.next
         assert at < block(s, at, out, most).value.next
     else:
-        assert block(s, at, out, most) == Err(Bad)
+        assert block(s, at, out, most) == Err(Malformed)
         assert false
 
 lemma plainBound(s: bytes, at: int, out: bytes, most: int):
@@ -76,16 +76,16 @@ lemma plainBound(s: bytes, at: int, out: bytes, most: int):
     ensure plain(s, at, out, most).value.next <= 8 * len(s)
     start = (at + 7) // 8
     if start + 4 > len(s):
-        assert plain(s, at, out, most) == Err(Cut)
+        assert plain(s, at, out, most) == Err(Truncated)
         assert false
     assert 0 <= start and start + 4 <= len(s)
     n = s[start] + 256 * s[start + 1]
     if n < 0 or n + s[start + 2] + 256 * s[start + 3] != 0xffff:
-        assert plain(s, at, out, most) == Err(Bad)
+        assert plain(s, at, out, most) == Err(Malformed)
         assert false
     assert 0 <= n
     if start + 4 + n > len(s):
-        assert plain(s, at, out, most) == Err(Cut)
+        assert plain(s, at, out, most) == Err(Truncated)
         assert false
     if len(out) + n > most:
         assert plain(s, at, out, most) == Err(TooLong)
@@ -126,14 +126,14 @@ lemma symbolsBound(
                         s, found.next, lengths, distances, out + [found.symbol], most
                     ).value.next
             elif found.symbol > 285:
-                assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                assert symbols(s, at, lengths, distances, out, most) == Err(Malformed)
                 assert false
             else:
                 assert 257 <= found.symbol and found.symbol <= 285
                 assert lengthMore(found.symbol) >= 0
                 after = found.next + lengthMore(found.symbol)
                 if after > 8 * len(s):
-                    assert symbols(s, at, lengths, distances, out, most) == Err(Cut)
+                    assert symbols(s, at, lengths, distances, out, most) == Err(Truncated)
                     assert false
                 n = lengthBase(found.symbol) + bits(s, found.next, lengthMore(found.symbol))
                 match symbol(distances, s, after):
@@ -143,23 +143,23 @@ lemma symbolsBound(
                     case Ok(far):
                         symbolNext(distances, s, after)
                         if far.symbol > 29:
-                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Malformed)
                             assert false
                         assert distanceMore(far.symbol) >= 0
                         end = far.next + distanceMore(far.symbol)
                         if end > 8 * len(s):
-                            assert symbols(s, at, lengths, distances, out, most) == Err(Cut)
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Truncated)
                             assert false
                         distance = distanceBase(far.symbol)
                             + bits(s, far.next, distanceMore(far.symbol))
                         if distance > len(out):
-                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Malformed)
                             assert false
                         if len(out) + n > most:
                             assert symbols(s, at, lengths, distances, out, most) == Err(TooLong)
                             assert false
                         if end <= at:
-                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Malformed)
                             assert false
                         assert symbols(s, at, lengths, distances, out, most)
                             == symbols(s, end, lengths, distances, copied(out, distance, n), most)
@@ -196,20 +196,20 @@ lemma ownCodesBound(s: bytes, at: int, out: bytes, most: int):
     ensure ownCodes(s, at, out, most).value.next > at
     ensure ownCodes(s, at, out, most).value.next <= 8 * len(s)
     if at + 14 > 8 * len(s):
-        assert ownCodes(s, at, out, most) == Err(Cut)
+        assert ownCodes(s, at, out, most) == Err(Truncated)
         assert false
     n = bits(s, at, 5) + 257
     m = bits(s, at + 5, 5) + 1
     k = bits(s, at + 10, 4) + 4
     if n > 286 or m > 30:
-        assert ownCodes(s, at, out, most) == Err(Bad)
+        assert ownCodes(s, at, out, most) == Err(Malformed)
         assert false
     if at + 14 + 3 * k > 8 * len(s):
-        assert ownCodes(s, at, out, most) == Err(Cut)
+        assert ownCodes(s, at, out, most) == Err(Truncated)
         assert false
     code = third(s, at + 14, k)
     if not isCode(code):
-        assert ownCodes(s, at, out, most) == Err(Bad)
+        assert ownCodes(s, at, out, most) == Err(Malformed)
         assert false
     match sizesFrom(s, at + 14 + 3 * k, code, [], n + m):
         case Err(why):
@@ -219,7 +219,7 @@ lemma ownCodesBound(s: bytes, at: int, out: bytes, most: int):
             sizesFromBound(s, at + 14 + 3 * k, code, [], n + m)
             assert sz.next >= at + 14 + 3 * k and sz.next <= 8 * len(s)
             if sz.sizes[256] == 0 or not isCode(sz.sizes[:n]) or not isCode(sz.sizes[n:]):
-                assert ownCodes(s, at, out, most) == Err(Bad)
+                assert ownCodes(s, at, out, most) == Err(Malformed)
                 assert false
             assert ownCodes(s, at, out, most)
                 == symbols(s, sz.next, sz.sizes[:n], sz.sizes[n:], out, most)
@@ -255,10 +255,10 @@ lemma sizesFromBound(s: bytes, at: int, code: List[int], done: List[int], total:
                 else:
                     morebits = 2 if found.symbol == 16 else 3 if found.symbol == 17 else 7
                     if found.next + morebits > 8 * len(s):
-                        assert sizesFrom(s, at, code, done, total) == Err(Cut)
+                        assert sizesFrom(s, at, code, done, total) == Err(Truncated)
                         assert false
                     if found.symbol == 16 and len(done) == 0:
-                        assert sizesFrom(s, at, code, done, total) == Err(Bad)
+                        assert sizesFrom(s, at, code, done, total) == Err(Malformed)
                         assert false
                     n = bits(s, found.next, morebits) + (11 if found.symbol == 18 else 3)
                     val = done[len(done) - 1] if found.symbol == 16 else 0
@@ -268,7 +268,7 @@ lemma sizesFromBound(s: bytes, at: int, code: List[int], done: List[int], total:
                         assert sizesFrom(
                             s, found.next + morebits, code, repeated(done, val, n), total
                         )
-                            == Err(Bad)
+                            == Err(Malformed)
                         assert false
                     assert sizesFrom(
                         s, found.next + morebits, code, repeated(done, val, n), total
@@ -285,7 +285,7 @@ lemma blocksLen(s: bytes, at: int, out: bytes, most: int):
     ensure len(blocks(s, at, out, most).value.data) <= most
     decreases 8 * len(s) - at
     if at + 3 > 8 * len(s):
-        assert blocks(s, at, out, most) == Err(Cut)
+        assert blocks(s, at, out, most) == Err(Truncated)
         assert false
     assert at + 3 <= 8 * len(s)
     match block(s, at, out, most):
@@ -297,7 +297,7 @@ lemma blocksLen(s: bytes, at: int, out: bytes, most: int):
             blockLen(s, at, out, most)
             assert len(step.out) <= most
             if bit(s, at) == 1:
-                assert blocks(s, at, out, most) == Ok(Whole(step.out, (step.next + 7) // 8))
+                assert blocks(s, at, out, most) == Ok(Decompressed(step.out, (step.next + 7) // 8))
                 assert len(blocks(s, at, out, most).value.data) == len(step.out)
             else:
                 assert blocks(s, at, out, most) == blocks(s, step.next, step.out, most)
@@ -333,7 +333,7 @@ lemma blockLen(s: bytes, at: int, out: bytes, most: int):
         assert len(ownCodes(s, at + 3, out, most).value.out) <= most
         assert block(s, at, out, most).value.out == ownCodes(s, at + 3, out, most).value.out
     else:
-        assert block(s, at, out, most) == Err(Bad)
+        assert block(s, at, out, most) == Err(Malformed)
         assert false
 
 lemma plainLen(s: bytes, at: int, out: bytes, most: int):
@@ -342,16 +342,16 @@ lemma plainLen(s: bytes, at: int, out: bytes, most: int):
     ensure len(plain(s, at, out, most).value.out) <= most
     start = (at + 7) // 8
     if start + 4 > len(s):
-        assert plain(s, at, out, most) == Err(Cut)
+        assert plain(s, at, out, most) == Err(Truncated)
         assert false
     assert 0 <= start and start + 4 <= len(s)
     n = s[start] + 256 * s[start + 1]
     if n < 0 or n + s[start + 2] + 256 * s[start + 3] != 0xffff:
-        assert plain(s, at, out, most) == Err(Bad)
+        assert plain(s, at, out, most) == Err(Malformed)
         assert false
     assert 0 <= n
     if start + 4 + n > len(s):
-        assert plain(s, at, out, most) == Err(Cut)
+        assert plain(s, at, out, most) == Err(Truncated)
         assert false
     if len(out) + n > most:
         assert plain(s, at, out, most) == Err(TooLong)
@@ -389,14 +389,14 @@ lemma symbolsLen(
                         s, found.next, lengths, distances, out + [found.symbol], most
                     ).value.out
             elif found.symbol > 285:
-                assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                assert symbols(s, at, lengths, distances, out, most) == Err(Malformed)
                 assert false
             else:
                 assert 257 <= found.symbol and found.symbol <= 285
                 assert lengthMore(found.symbol) >= 0
                 after = found.next + lengthMore(found.symbol)
                 if after > 8 * len(s):
-                    assert symbols(s, at, lengths, distances, out, most) == Err(Cut)
+                    assert symbols(s, at, lengths, distances, out, most) == Err(Truncated)
                     assert false
                 n = lengthBase(found.symbol) + bits(s, found.next, lengthMore(found.symbol))
                 assert n >= 0
@@ -407,23 +407,23 @@ lemma symbolsLen(
                     case Ok(far):
                         symbolNext(distances, s, after)
                         if far.symbol > 29:
-                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Malformed)
                             assert false
                         assert distanceMore(far.symbol) >= 0
                         end = far.next + distanceMore(far.symbol)
                         if end > 8 * len(s):
-                            assert symbols(s, at, lengths, distances, out, most) == Err(Cut)
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Truncated)
                             assert false
                         distance = distanceBase(far.symbol)
                             + bits(s, far.next, distanceMore(far.symbol))
                         if distance > len(out):
-                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Malformed)
                             assert false
                         if len(out) + n > most:
                             assert symbols(s, at, lengths, distances, out, most) == Err(TooLong)
                             assert false
                         if end <= at:
-                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Malformed)
                             assert false
                         assert symbols(s, at, lengths, distances, out, most)
                             == symbols(s, end, lengths, distances, copied(out, distance, n), most)
@@ -443,20 +443,20 @@ lemma ownCodesLen(s: bytes, at: int, out: bytes, most: int):
     require ownCodes(s, at, out, most) is Ok
     ensure len(ownCodes(s, at, out, most).value.out) <= most
     if at + 14 > 8 * len(s):
-        assert ownCodes(s, at, out, most) == Err(Cut)
+        assert ownCodes(s, at, out, most) == Err(Truncated)
         assert false
     n = bits(s, at, 5) + 257
     m = bits(s, at + 5, 5) + 1
     k = bits(s, at + 10, 4) + 4
     if n > 286 or m > 30:
-        assert ownCodes(s, at, out, most) == Err(Bad)
+        assert ownCodes(s, at, out, most) == Err(Malformed)
         assert false
     if at + 14 + 3 * k > 8 * len(s):
-        assert ownCodes(s, at, out, most) == Err(Cut)
+        assert ownCodes(s, at, out, most) == Err(Truncated)
         assert false
     code = third(s, at + 14, k)
     if not isCode(code):
-        assert ownCodes(s, at, out, most) == Err(Bad)
+        assert ownCodes(s, at, out, most) == Err(Malformed)
         assert false
     match sizesFrom(s, at + 14 + 3 * k, code, [], n + m):
         case Err(why):
@@ -466,7 +466,7 @@ lemma ownCodesLen(s: bytes, at: int, out: bytes, most: int):
             sizesFromBound(s, at + 14 + 3 * k, code, [], n + m)
             assert sz.next >= at + 14 + 3 * k and sz.next <= 8 * len(s)
             if sz.sizes[256] == 0 or not isCode(sz.sizes[:n]) or not isCode(sz.sizes[n:]):
-                assert ownCodes(s, at, out, most) == Err(Bad)
+                assert ownCodes(s, at, out, most) == Err(Malformed)
                 assert false
             assert ownCodes(s, at, out, most)
                 == symbols(s, sz.next, sz.sizes[:n], sz.sizes[n:], out, most)
@@ -478,7 +478,7 @@ lemma ownCodesLen(s: bytes, at: int, out: bytes, most: int):
 proof readsNoMore(s: bytes, more: bytes, most: int):
     assert blocks(s, 0, "", most) is Ok
     blocksMore(s, more, 0, "", most)
-    assert read(s + more, most) == read(s, most)
+    assert decompress(s + more, most) == decompress(s, most)
 
 lemma blocksMore(s: bytes, more: bytes, at: int, out: bytes, most: int):
     require 0 <= at and at <= 8 * len(s)
@@ -486,7 +486,7 @@ lemma blocksMore(s: bytes, more: bytes, at: int, out: bytes, most: int):
     ensure blocks(s + more, at, out, most) == blocks(s, at, out, most)
     decreases 8 * len(s) - at
     if at + 3 > 8 * len(s):
-        assert blocks(s, at, out, most) == Err(Cut)
+        assert blocks(s, at, out, most) == Err(Truncated)
         assert false
     assert at + 3 <= 8 * len(s)
     match block(s, at, out, most):
@@ -501,8 +501,9 @@ lemma blocksMore(s: bytes, more: bytes, at: int, out: bytes, most: int):
             bitMore(s, more, at)
             if bit(s, at) == 1:
                 assert bit(s + more, at) == 1
-                assert blocks(s, at, out, most) == Ok(Whole(step.out, (step.next + 7) // 8))
-                assert blocks(s + more, at, out, most) == Ok(Whole(step.out, (step.next + 7) // 8))
+                assert blocks(s, at, out, most) == Ok(Decompressed(step.out, (step.next + 7) // 8))
+                assert blocks(s + more, at, out, most)
+                    == Ok(Decompressed(step.out, (step.next + 7) // 8))
             else:
                 assert bit(s + more, at) != 1
                 assert blocks(s, at, out, most) == blocks(s, step.next, step.out, most)
@@ -557,7 +558,7 @@ lemma blockMore(s: bytes, more: bytes, at: int, out: bytes, most: int):
         assert block(s + more, at, out, most) == ownCodes(s + more, at + 3, out, most)
         assert block(s + more, at, out, most) == block(s, at, out, most)
     else:
-        assert block(s, at, out, most) == Err(Bad)
+        assert block(s, at, out, most) == Err(Malformed)
         assert false
 
 lemma bitsMore(s: bytes, more: bytes, at: int, n: int):
@@ -573,18 +574,18 @@ lemma plainMore(s: bytes, more: bytes, at: int, out: bytes, most: int):
     ensure plain(s + more, at, out, most) == plain(s, at, out, most)
     start = (at + 7) // 8
     if start + 4 > len(s):
-        assert plain(s, at, out, most) == Err(Cut)
+        assert plain(s, at, out, most) == Err(Truncated)
         assert false
     assert (s + more)[start] == s[start] and (s + more)[start + 1] == s[start + 1]
     assert (s + more)[start + 2] == s[start + 2] and (s + more)[start + 3] == s[start + 3]
     assert 0 <= start and start + 4 <= len(s)
     n = s[start] + 256 * s[start + 1]
     if n < 0 or n + s[start + 2] + 256 * s[start + 3] != 0xffff:
-        assert plain(s, at, out, most) == Err(Bad)
+        assert plain(s, at, out, most) == Err(Malformed)
         assert false
     assert 0 <= n
     if start + 4 + n > len(s):
-        assert plain(s, at, out, most) == Err(Cut)
+        assert plain(s, at, out, most) == Err(Truncated)
         assert false
     if len(out) + n > most:
         assert plain(s, at, out, most) == Err(TooLong)
@@ -638,14 +639,14 @@ lemma symbolsMore(
                 assert symbols(s + more, found.next, lengths, distances, out + [found.symbol], most)
                     == symbols(s, found.next, lengths, distances, out + [found.symbol], most)
             elif found.symbol > 285:
-                assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                assert symbols(s, at, lengths, distances, out, most) == Err(Malformed)
                 assert false
             else:
                 assert 257 <= found.symbol and found.symbol <= 285
                 assert lengthMore(found.symbol) >= 0
                 after = found.next + lengthMore(found.symbol)
                 if after > 8 * len(s):
-                    assert symbols(s, at, lengths, distances, out, most) == Err(Cut)
+                    assert symbols(s, at, lengths, distances, out, most) == Err(Truncated)
                     assert false
                 bitsMore(s, more, found.next, lengthMore(found.symbol))
                 n = lengthBase(found.symbol) + bits(s, found.next, lengthMore(found.symbol))
@@ -661,12 +662,12 @@ lemma symbolsMore(
                         symbolMore(distances, s, more, after)
                         assert symbol(distances, s + more, after) == Ok(far)
                         if far.symbol > 29:
-                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Malformed)
                             assert false
                         assert distanceMore(far.symbol) >= 0
                         end = far.next + distanceMore(far.symbol)
                         if end > 8 * len(s):
-                            assert symbols(s, at, lengths, distances, out, most) == Err(Cut)
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Truncated)
                             assert false
                         bitsMore(s, more, far.next, distanceMore(far.symbol))
                         distance = distanceBase(far.symbol)
@@ -675,13 +676,13 @@ lemma symbolsMore(
                             == distanceBase(far.symbol)
                                 + bits(s + more, far.next, distanceMore(far.symbol))
                         if distance > len(out):
-                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Malformed)
                             assert false
                         if len(out) + n > most:
                             assert symbols(s, at, lengths, distances, out, most) == Err(TooLong)
                             assert false
                         if end <= at:
-                            assert symbols(s, at, lengths, distances, out, most) == Err(Bad)
+                            assert symbols(s, at, lengths, distances, out, most) == Err(Malformed)
                             assert false
                         assert symbols(s, at, lengths, distances, out, most)
                             == symbols(s, end, lengths, distances, copied(out, distance, n), most)
@@ -730,7 +731,7 @@ lemma ownCodesMore(s: bytes, more: bytes, at: int, out: bytes, most: int):
     require ownCodes(s, at, out, most).value.next <= 8 * len(s)
     ensure ownCodes(s + more, at, out, most) == ownCodes(s, at, out, most)
     if at + 14 > 8 * len(s):
-        assert ownCodes(s, at, out, most) == Err(Cut)
+        assert ownCodes(s, at, out, most) == Err(Truncated)
         assert false
     bitsMore(s, more, at, 5)
     bitsMore(s, more, at + 5, 5)
@@ -742,16 +743,16 @@ lemma ownCodesMore(s: bytes, more: bytes, at: int, out: bytes, most: int):
     assert m == bits(s + more, at + 5, 5) + 1
     assert k == bits(s + more, at + 10, 4) + 4
     if n > 286 or m > 30:
-        assert ownCodes(s, at, out, most) == Err(Bad)
+        assert ownCodes(s, at, out, most) == Err(Malformed)
         assert false
     if at + 14 + 3 * k > 8 * len(s):
-        assert ownCodes(s, at, out, most) == Err(Cut)
+        assert ownCodes(s, at, out, most) == Err(Truncated)
         assert false
     thirdMore(s, more, at + 14, k)
     code = third(s, at + 14, k)
     assert code == third(s + more, at + 14, k)
     if not isCode(code):
-        assert ownCodes(s, at, out, most) == Err(Bad)
+        assert ownCodes(s, at, out, most) == Err(Malformed)
         assert false
     match sizesFrom(s, at + 14 + 3 * k, code, [], n + m):
         case Err(why):
@@ -765,7 +766,7 @@ lemma ownCodesMore(s: bytes, more: bytes, at: int, out: bytes, most: int):
             sizesFromMore(s, more, at + 14 + 3 * k, code, [], n + m)
             assert sizesFrom(s + more, at + 14 + 3 * k, code, [], n + m) == Ok(sz)
             if sz.sizes[256] == 0 or not isCode(sz.sizes[:n]) or not isCode(sz.sizes[n:]):
-                assert ownCodes(s, at, out, most) == Err(Bad)
+                assert ownCodes(s, at, out, most) == Err(Malformed)
                 assert false
             assert ownCodes(s, at, out, most)
                 == symbols(s, sz.next, sz.sizes[:n], sz.sizes[n:], out, most)
@@ -820,10 +821,10 @@ lemma sizesFromMore(s: bytes, more: bytes, at: int, code: List[int], done: List[
                 else:
                     morebits = 2 if found.symbol == 16 else 3 if found.symbol == 17 else 7
                     if found.next + morebits > 8 * len(s):
-                        assert sizesFrom(s, at, code, done, total) == Err(Cut)
+                        assert sizesFrom(s, at, code, done, total) == Err(Truncated)
                         assert false
                     if found.symbol == 16 and len(done) == 0:
-                        assert sizesFrom(s, at, code, done, total) == Err(Bad)
+                        assert sizesFrom(s, at, code, done, total) == Err(Malformed)
                         assert false
                     bitsMore(s, more, found.next, morebits)
                     n = bits(s, found.next, morebits) + (11 if found.symbol == 18 else 3)
@@ -840,7 +841,7 @@ lemma sizesFromMore(s: bytes, more: bytes, at: int, code: List[int], done: List[
                         assert sizesFrom(
                             s, found.next + morebits, code, repeated(done, val, n), total
                         )
-                            == Err(Bad)
+                            == Err(Malformed)
                         assert false
                     assert sizesFrom(
                         s, found.next + morebits, code, repeated(done, val, n), total

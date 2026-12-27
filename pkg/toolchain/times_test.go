@@ -18,11 +18,11 @@ fn isFresh(e: Entry, now: time.Time) -> bool:
     return now < e.until
 
 law later(t: time.Time):
-    require time.isTime(t) and t < time.last
+    require t.isValid() and t < time.last
     ensure t < t + patience
 
 law back(t: time.Time, d: time.Duration):
-    require time.isTime(t) and time.isInReach(t.total() + d.nanos) and -time.longest <= d <= time.longest
+    require t.isValid() and time.isInReach(t.total() + d.nanos) and -time.longest <= d <= time.longest
     ensure (t + d) - t == d
 
 law order(a: time.Duration, b: time.Duration):
@@ -34,7 +34,7 @@ law sizes():
     ensure 24 * time.hour == time.day and time.minute // time.second == 60
 
 law texts(t: time.Time, d: time.Duration):
-    require time.isTime(t) and time.isDuration(d)
+    require t.isValid() and time.isDuration(d)
     ensure time.parseTime(t.text()) == Some(t)
     ensure time.parseDuration(d.text()) == Some(d)
 `
@@ -122,7 +122,7 @@ impl run(n: int) -> bytes:
         out.append(t.text())
         out.push('\n')
     out.append((time.last - time.first).text())
-    out.append(f" {time.unix(time.epoch - time.nanosecond, time.second)} {-1 * time.millisecond // time.second}")
+    out.append(f" {(time.epoch - time.nanosecond).toUnix(time.second)} {-1 * time.millisecond // time.second}")
     return out
 `, `2562047h47m16.854775807s
 -2562047h47m16.854775807s
@@ -148,14 +148,14 @@ use std::time
 type Visit(at: time.Time, took: time.Duration, until: Option[time.Time], pauses: List[time.Duration]) implements json.Coded, xml.Coded, fmt.Shown
 
 impl run(n: int) -> bytes:
-    at = time.ofUnix(1790000000123456, time.microsecond) + 789 * time.nanosecond
+    at = time.fromUnix(1790000000123456, time.microsecond) + 789 * time.nanosecond
     v = Visit(at, 1500 * time.millisecond, None, [time.minute, n * time.microsecond])
     mut out: bytes = f"{json.encode(v)}\n"
     match json.decode[Visit](out[:len(out) - 1]):
         case Ok(w):
             out.append("same" if w == v else "another")
         case Err(why):
-            out.append(json.text(why))
+            out.append(why.text())
     out.push('\n')
     out.append(fmt.show(v))
     for text in [
@@ -168,7 +168,7 @@ impl run(n: int) -> bytes:
             case Ok(w):
                 out.append(json.encode(w))
             case Err(why):
-                out.append(json.text(why))
+                out.append(why.text())
     return out
 `, `{"at":"2026-09-21T14:13:20.123456789Z","took":"1.5s","pauses":["1m0s","7µs"]}
 same

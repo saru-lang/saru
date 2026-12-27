@@ -127,7 +127,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 				continue
 			}
 			if found == nil {
-				core.Fail(u.pos, "unknown-module", "there is no module named %s", usePath(u.text))
+				core.Fail(u.pos, "unknown-module", "there is no module named %s%s", usePath(u.text), moduleNow(u.text))
 			}
 			// Modules of several packages may have one short name.
 			m := &module{pkg: pkg, path: path, prefix: short}
@@ -698,7 +698,7 @@ func (c *checker) lawsOfTypes(m *module) {
 // delivers requires a type to have what an interface promises.
 func (c *checker) delivers(d *typeDecl, of *interfaceDecl) {
 	missing := func(what, name string) {
-		core.Fail(d.Pos, "missing-method", "%s implements %s, so it needs %s %s", strings.TrimSuffix(d.Name, stored), of.name, what, name)
+		core.Fail(d.Pos, "missing-method", "%s implements %s, so it needs %s %s%s", strings.TrimSuffix(d.Name, stored), of.name, what, name, c.calledBefore(d, of, name))
 	}
 	if of.open() {
 		for _, f := range of.fns {

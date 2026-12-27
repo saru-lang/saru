@@ -20,11 +20,11 @@ use std::encoding::json
 
 fn asked(s: bytes, data: json.Value) -> bytes:
     ensure true
-    match template.read("main", s):
+    match template.parse("main", s):
         case Err(_):
             return "bad"
         case Ok(pages):
-            match template.run(pages, "main", data):
+            match pages.run("main", data):
                 case Err(_):
                     return "none"
                 case Ok(text):
@@ -34,10 +34,10 @@ fn asked(s: bytes, data: json.Value) -> bytes:
 # items. Each part has its length ahead of it.
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
-    n = binary.big(s, 0, 4)
+    n = binary.readBig(s, 0, 4)
     if n < 0 or n > len(s) - 4:
         return out
-    match json.read(s[4:4 + n]):
+    match json.parse(s[4:4 + n]):
         case Err(_):
             return out
         case Ok(v):
@@ -47,7 +47,7 @@ impl f(s: bytes) -> bytes:
                     while at + 4 <= len(s):
                         invariant 0 <= at <= len(s)
                         decreases len(s) - at
-                        m = binary.big(s, at, 4)
+                        m = binary.readBig(s, at, 4)
                         if m < 0 or m > len(s) - at - 4:
                             return out
                         for i in range(len(items)):

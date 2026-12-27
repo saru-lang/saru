@@ -24,7 +24,7 @@ pub impl Reader[R: io.Reader]:
             invariant 0 <= self.start <= len(self.buffer)
             invariant len(line) <= most
             invariant all(c != '\n' for c in line)
-            invariant self.gave(old(self), acts, line)
+            invariant self.hasGiven(old(self), acts, line)
             proof:
                 was = self
                 had = line
@@ -83,11 +83,13 @@ pub impl Reader[R: io.Reader]:
                             self.from.overAfter(before, acts[len(before):])
                             assert self.ahead == ""
                             assert self.isOver(acts)
-                            assert self.gave(old(self), acts, line)
-                            assert line != "" or self.gave(old(self), acts, "")
+                            assert self.hasGiven(old(self), acts, line)
+                            assert line != "" or self.hasGiven(old(self), acts, "")
                         return Ok(len(line) > 0)
 
-    pub impl readTo(mut self, mut into: bytes, end: int, most: int) -> Result[Void, errors.Problem]:
+    pub impl readUntil(
+        mut self, mut into: bytes, end: int, most: int
+    ) -> Result[Void, errors.Problem]:
         mut added = 0
         proof:
             self.gaveNone()
@@ -98,7 +100,7 @@ pub impl Reader[R: io.Reader]:
             invariant len(into) == len(old(into)) + added
             invariant into[:len(old(into))] == old(into)
             invariant all(c != end for c in into[len(old(into)):])
-            invariant self.gave(old(self), acts, into[len(old(into)):])
+            invariant self.hasGiven(old(self), acts, into[len(old(into)):])
             proof:
                 was = self
                 had = into
@@ -118,7 +120,7 @@ pub impl Reader[R: io.Reader]:
                     advanced(old(self), was, self, acts, had[len(old(into)):], at + 1)
                     addedMore(had, was.ahead[:at + 1], len(old(into)))
                     assert into[len(old(into)):] == had[len(old(into)):] + was.ahead[:at + 1]
-                    assert self.gave(old(self), acts, into[len(old(into)):])
+                    assert self.hasGiven(old(self), acts, into[len(old(into)):])
                     endsWith(had, was.ahead, at, end, len(old(into)), into)
                 return Ok
             else:
@@ -144,7 +146,7 @@ pub impl Reader[R: io.Reader]:
                     middle = self
                 more = try self.fill(1)
                 if not more:
-                    return Err(errors.Cut)
+                    return Err(errors.Truncated)
                 proof:
                     self.gaveMore(old(self), middle, before, got, acts[len(before):], "")
                     assert got + "" == got
@@ -172,7 +174,7 @@ pub impl Reader[R: io.Reader]:
                 invariant 0 <= left <= need
                 invariant into[:len(old(into))] == old(into)
                 invariant len(into) == len(old(into)) + count - left
-                invariant self.ahead == "" and self.gave(old(self), acts, into[len(old(into)):])
+                invariant self.ahead == "" and self.hasGiven(old(self), acts, into[len(old(into)):])
                 decreases left
                 proof:
                     middle = self
@@ -180,7 +182,7 @@ pub impl Reader[R: io.Reader]:
                     had = into
                 n = try self.from.read(mut into, left)
                 if n == 0:
-                    return Err(errors.Cut)
+                    return Err(errors.Truncated)
                 proof:
                     came = into[len(had):]
                     self.taken = self.taken + came
@@ -208,7 +210,7 @@ pub impl Reader[R: io.Reader]:
             into.append(self.buffer[self.start:self.start + second])
             self.start += second
         if not enough:
-            return Err(errors.Cut)
+            return Err(errors.Truncated)
         proof:
             assert second == need
             advanced(old(self), filled, self, acts, had, second)
@@ -216,7 +218,7 @@ pub impl Reader[R: io.Reader]:
             assert into == before + filled.ahead[:second]
             assert len(into) == len(before) + second
             assert into[len(old(into)):] == had + filled.ahead[:second]
-            assert self.gave(old(self), acts, into[len(old(into)):])
+            assert self.hasGiven(old(self), acts, into[len(old(into)):])
         return Ok
 
     pub impl fill(mut self, count: int) -> Result[bool, errors.Problem]:
@@ -227,7 +229,7 @@ pub impl Reader[R: io.Reader]:
             invariant 0 <= self.start <= len(self.buffer)
             invariant self.ahead[:len(old(self).ahead)] == old(self).ahead
             invariant len(self.ahead) >= len(old(self).ahead)
-            invariant self.gave(old(self), acts, "")
+            invariant self.hasGiven(old(self), acts, "")
             proof:
                 was = self
                 before = acts
@@ -256,7 +258,7 @@ pub impl Reader[R: io.Reader]:
                 return Ok(false)
         return Ok(true)
 
-    pub impl peek(self) -> view bytes:
+    pub impl buffered(self) -> view bytes:
         return self.buffer[self.start:]
 
     pub impl len(self) -> int:
@@ -282,7 +284,7 @@ pub impl Reader[R: io.Reader]:
         b: List[outside.Act],
         y: bytes
     ):
-        if now.gave(was, a, x) and self.gave(now, b, y):
+        if now.hasGiven(was, a, x) and self.hasGiven(now, b, y):
             p = now.taken[len(was.taken):]
             q = self.taken[len(now.taken):]
             wentOn(self.taken, now.taken, was.taken)
@@ -355,15 +357,15 @@ lemma lineEnds[R: io.Reader](
     at: int,
     line: bytes
 ):
-    require now.gave(was, did, had) and 0 <= at < len(now.ahead) and now.ahead[at] == '\n'
+    require now.hasGiven(was, did, had) and 0 <= at < len(now.ahead) and now.ahead[at] == '\n'
     require after == now.with(ahead = now.ahead[at + 1:])
     require all(c != '\n' for c in had) and all(now.ahead[k] != '\n' for k in range(at))
     require cut
         == (had[:len(had) - 1] if at == 0 and len(had) > 0 and had[len(had) - 1] == '\r' else had)
     require line == cut + now.ahead[:at - 1 if at > 0 and now.ahead[at - 1] == '\r' else at]
     ensure all(c != '\n' for c in line)
-    ensure after.gave(was, did, line + "\r\n")
-        or after.gave(was, did, line + "\n") and (line == "" or line[len(line) - 1] != '\r')
+    ensure after.hasGiven(was, did, line + "\r\n")
+        or after.hasGiven(was, did, line + "\n") and (line == "" or line[len(line) - 1] != '\r')
     advanced(was, now, after, did, had, at + 1)
     if at > 0 and now.ahead[at - 1] == '\r':
         assert now.ahead[:at + 1] == now.ahead[:at - 1] + "\r\n"
@@ -385,9 +387,9 @@ lemma lineEnds[R: io.Reader](
 lemma advanced[R: io.Reader](
     was: Reader[R], now: Reader[R], after: Reader[R], did: List[outside.Act], got: bytes, n: int
 ):
-    require now.gave(was, did, got) and 0 <= n <= len(now.ahead)
+    require now.hasGiven(was, did, got) and 0 <= n <= len(now.ahead)
     require after == now.with(ahead = now.ahead[n:])
-    ensure after.gave(was, did, got + now.ahead[:n])
+    ensure after.hasGiven(was, did, got + now.ahead[:n])
     assert now.ahead == now.ahead[:n] + now.ahead[n:]
     assert got + (now.ahead[:n] + now.ahead[n:]) == (got + now.ahead[:n]) + now.ahead[n:]
 
@@ -412,15 +414,15 @@ lemma endsWith(had: bytes, ahead: bytes, at: int, end: int, start: int, whole: b
 # What comes from below is given at once.
 lemma passes[R: io.Reader](was: Reader[R], now: Reader[R], did: List[outside.Act], came: bytes):
     require now.taken == was.taken + came and was.ahead == "" and now.ahead == ""
-    require now.from.gave(was.from, did, came)
-    ensure now.gave(was, did, came)
+    require now.from.hasGiven(was.from, did, came)
+    ensure now.hasGiven(was, did, came)
     assert now.taken[len(was.taken):] == came
     assert "" + came == came + ""
 
 # What comes from below is ahead then.
 lemma comes[R: io.Reader](was: Reader[R], now: Reader[R], did: List[outside.Act], came: bytes):
     require now.taken == was.taken + came and now.ahead == was.ahead + came
-    require now.from.gave(was.from, did, came)
-    ensure now.gave(was, did, "")
+    require now.from.hasGiven(was.from, did, came)
+    ensure now.hasGiven(was, did, "")
     assert now.taken[len(was.taken):] == came
     assert "" + now.ahead == now.ahead

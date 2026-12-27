@@ -25,7 +25,7 @@ impl f(s: bytes) -> bytes:
     vars.add("full", 5)
     vars.put("gone", json.Null)
     vars.remove("gone")
-    mut out = json.write(vars.values())
+    mut out = vars.values().text()
     out.append(" nothing" if vars.get("gone") is None else " something")
     return out
 

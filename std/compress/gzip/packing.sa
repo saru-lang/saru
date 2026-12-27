@@ -13,7 +13,7 @@ use std::time
 # How much is held before it is compressed.
 const piece = 0x100000
 
-pub impl Packing[W: io.Writer]:
+pub impl Writer[W: io.Writer]:
     to: W
     held: bytes
     crc: int
@@ -26,7 +26,7 @@ pub impl Packing[W: io.Writer]:
     ghost seen: bytes
     ghost given: bytes
 
-    represents Packing(self.to, self.seen, self.given)
+    represents Writer(self.to, self.seen, self.given)
     invariant len(self.held) < piece
     invariant all(flate.isPart(m.body, m.data) for m in self.finished)
     invariant flate.isPart(self.body, self.bodyData)
@@ -37,21 +37,21 @@ pub impl Packing[W: io.Writer]:
     invariant self.crc == crc32.sum(self.bodyData) and 0 <= self.crc < 0x100000000
     invariant self.length == len(self.bodyData) % 0x100000000
 
-    pub impl new(take to: W) -> Packing[W]:
+    pub impl new(take to: W) -> Writer[W]:
         proof:
             assert flate.isPart("", "")
             assert dataFrom([], 0) == ""
             assert bytesFrom([], 0) == ""
             assert crc32.sum("") == 0
-        return Packing(to, "", 0, 0, false, flate.Usual, [], "", "", "", "")
+        return Writer(to, "", 0, 0, false, flate.Default, [], "", "", "", "")
 
-    pub impl newWith(take to: W, effort: flate.Effort) -> Packing[W]:
+    pub impl newWith(take to: W, effort: flate.Effort) -> Writer[W]:
         proof:
             assert flate.isPart("", "")
             assert dataFrom([], 0) == ""
             assert bytesFrom([], 0) == ""
             assert crc32.sum("") == 0
-        return Packing(to, "", 0, 0, false, effort, [], "", "", "", "")
+        return Writer(to, "", 0, 0, false, effort, [], "", "", "", "")
 
     pub impl inner(self) -> view W:
         return self.to
@@ -142,7 +142,7 @@ pub impl Packing[W: io.Writer]:
             assert data[:n] == data
         return Ok
 
-    pub impl finish(mut self) -> Result[Void, errors.Problem]:
+    pub impl close(mut self) -> Result[Void, errors.Problem]:
         proof:
             self.tookNone()
         if len(self.held) > 0:
@@ -162,8 +162,8 @@ pub impl Packing[W: io.Writer]:
         mut tail: bytes = []
         tail.push(3)
         tail.push(0)
-        tail.append(binary.asLittle64(self.crc, 4))
-        tail.append(binary.asLittle64(self.length, 4))
+        tail.append(binary.toLittle64(self.crc, 4))
+        tail.append(binary.toLittle64(self.length, 4))
         proof:
             done = Finished(self.body, self.bodyData)
             before = self.finished
@@ -208,15 +208,15 @@ pub impl Packing[W: io.Writer]:
         self.to.tookNone()
         assert self.given[len(self.given):] == ""
 
-    proof tookMore(self, was: Packing[W], now: Packing[W], a: List[outside.Act], x: bytes, b: List[outside.Act], y: bytes):
-        if now.took(was, a, x) and self.took(now, b, y):
+    proof tookMore(self, was: Writer[W], now: Writer[W], a: List[outside.Act], x: bytes, b: List[outside.Act], y: bytes):
+        if now.hasTaken(was, a, x) and self.hasTaken(now, b, y):
             passedOn(was, now, self, a, b)
 
     # Compresses a piece and gives it on. What was seen and given counts whether or
     # not the writer takes it, as after a failure nothing is promised about it.
     fn pack(mut self, chunk: bytes) -> Result[Void, errors.Problem]:
         require 0 < len(chunk) <= piece and len(self.held) == 0
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         ensure self.seen == old(self).seen + chunk
         ensure result is Err or self.passed(old(self), acts)
         ensure len(self.held) == 0 and self.finished == old(self).finished
@@ -231,7 +231,7 @@ pub impl Packing[W: io.Writer]:
             self.seen,
             self.given
         )
-        part = flate.writePartWith(chunk, self.effort)
+        part = flate.compressPartWith(chunk, self.effort)
         started = self.started
         proof:
             crc32.goesOn(0, crc32.ieee, self.bodyData, chunk)
@@ -288,7 +288,7 @@ fn bytesFrom(members: List[Finished], i: int) -> bytes:
 fn header() -> bytes:
     return "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff"
 
-# What always holds of a Packing, for after a call that changes it.
+# What always holds of a Writer, for after a call that changes it.
 fn sound(
     finished: List[Finished],
     body: bytes,
@@ -312,8 +312,8 @@ fn sound(
 # What stands after its parts.
 fn trailed(data: bytes) -> bytes:
     return "\x03\x00"
-        + binary.asLittle(crc32.sum(data), 4)
-        + binary.asLittle(len(data) % 0x100000000, 4)
+        + binary.toLittle(crc32.sum(data), 4)
+        + binary.toLittle(len(data) % 0x100000000, 4)
 
 lemma appended(members: List[Finished], more: Finished, i: int):
     require 0 <= i <= len(members)
@@ -347,7 +347,7 @@ lemma readsAll(s: bytes, finished: List[Finished], i: int, out: bytes, most: int
         assert len(trailed(m.data)) == 10
         next = at + len(one)
         memberAt(s, at, m, after, most - len(out))
-        assert member(s, at, most - len(out)) == Ok(Member(Header("", "", time.epoch), m.data, next))
+        assert decompressMember(s, at, most - len(out)) == Ok(Member(Header("", "", time.epoch), m.data, next))
         assert next == len(s) - len(after)
         if next >= len(s):
             assert len(after) == 0
@@ -375,12 +375,12 @@ lemma memberAt(s: bytes, at: int, m: Finished, after: bytes, most: int):
     require 0 <= at <= len(s) and len(s) < 0x1000000000000 and most < 0x1000000000000
     require flate.isPart(m.body, m.data) and len(m.data) <= most
     require s[at:] == header() + m.body + trailed(m.data) + after
-    ensure member(s, at, most)
+    ensure decompressMember(s, at, most)
         == Ok(Member(Header("", "", time.epoch), m.data, at + len(header() + m.body + trailed(m.data))))
     start = at + 10
     end2: bytes = "\x03\x00"
-    crcB = binary.asLittle(crc32.sum(m.data), 4)
-    lenB = binary.asLittle(len(m.data) % 0x100000000, 4)
+    crcB = binary.toLittle(crc32.sum(m.data), 4)
+    lenB = binary.toLittle(len(m.data) % 0x100000000, 4)
     crc32.updateFits(0, crc32.ieee, m.data)
     binary.comesBack(crc32.sum(m.data), 4)
     binary.comesBack(len(m.data) % 0x100000000, 4)
@@ -407,9 +407,9 @@ lemma memberAt(s: bytes, at: int, m: Finished, after: bytes, most: int):
     emptyEnd(most - len(m.data))
     flate.partsEnd(m.body, m.data, end2, most - len(m.data))
     assert m.data + "" == m.data
-    assert flate.read(stream, most) == Ok(flate.Whole(m.data, len(stream)))
+    assert flate.decompress(stream, most) == Ok(flate.Decompressed(m.data, len(stream)))
     flate.readsNoMore(stream, rest, most)
-    assert flate.read(s[start:], most) == Ok(flate.Whole(m.data, len(stream)))
+    assert flate.decompress(s[start:], most) == Ok(flate.Decompressed(m.data, len(stream)))
     end = start + len(stream)
     assert all(s[end + k] == trail[k] for k in range(8)):
         assert s[end + k] == s[start:][len(stream) + k]
@@ -427,18 +427,18 @@ lemma memberAt(s: bytes, at: int, m: Finished, after: bytes, most: int):
 
 lemma emptyEnd(most: int):
     require 0 <= most and most < 0x1000000000000
-    ensure flate.read("\x03\x00", most) == Ok(flate.Whole("", 2))
-    assert flate.read("\x03\x00", most) == Ok(flate.Whole("", 2))
+    ensure flate.decompress("\x03\x00", most) == Ok(flate.Decompressed("", 2))
+    assert flate.decompress("\x03\x00", most) == Ok(flate.Decompressed("", 2))
 
 lemma memberHere(s: bytes, at: int, data: bytes, used: int, most: int):
     require 0 <= at <= len(s) and len(s) < 0x1000000000000
     require 0 <= most < 0x1000000000000 and 0 <= used and at + 10 + used + 8 <= len(s)
     require opened(s, at) == Ok(Opened(Header("", "", time.epoch), at + 10))
-    require flate.read(s[at + 10:], most) == Ok(flate.Whole(data, used))
-    require binary.little(s, at + 10 + used, 4) == crc32.sum(data)
-    require binary.little(s, at + 10 + used + 4, 4) == len(data) % 0x100000000
-    ensure member(s, at, most) == Ok(Member(Header("", "", time.epoch), data, at + 10 + used + 8))
-    assert member(s, at, most) == Ok(Member(Header("", "", time.epoch), data, at + 10 + used + 8))
+    require flate.decompress(s[at + 10:], most) == Ok(flate.Decompressed(data, used))
+    require binary.readLittle(s, at + 10 + used, 4) == crc32.sum(data)
+    require binary.readLittle(s, at + 10 + used + 4, 4) == len(data) % 0x100000000
+    ensure decompressMember(s, at, most) == Ok(Member(Header("", "", time.epoch), data, at + 10 + used + 8))
+    assert decompressMember(s, at, most) == Ok(Member(Header("", "", time.epoch), data, at + 10 + used + 8))
 
 lemma longer(finished: List[Finished], i: int):
     require 0 <= i < len(finished)
@@ -465,9 +465,9 @@ lemma modAdd(a: int, b: int):
 type Finished(body: bytes, data: bytes)
 
 lemma passedOn[W: io.Writer](
-    was: Packing[W],
-    now: Packing[W],
-    last: Packing[W],
+    was: Writer[W],
+    now: Writer[W],
+    last: Writer[W],
     a: List[outside.Act],
     b: List[outside.Act]
 ):

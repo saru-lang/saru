@@ -30,23 +30,23 @@ impl Archive[R: io.ReaderAt]:
             return Err(errors.IsDirectory)
         n = self.inside.places[found.value].at
         if n < 0 or n >= len(self.members):
-            return Err(errors.Garbled)
+            return Err(errors.Malformed)
         m = self.members[n].clone()
-        if m.at < 0 or m.at >= 2 * limit or m.packed < 0 or m.length < 0:
-            return Err(errors.Garbled)
-        total = try self.from.length()
+        if m.at < 0 or m.at >= 2 * largest or m.compressedSize < 0 or m.size < 0:
+            return Err(errors.Malformed)
+        total = try self.from.size()
         if m.at > total - 30:
-            return Err(errors.Garbled)
+            return Err(errors.Malformed)
         head = try exactly(self.from, m.at, 30)
-        begins = headLength(head)
+        begins = dataStart(head)
         if begins is Err:
             return Err(said(begins.why))
-        if m.packed >= 0x1000000000000 or m.length >= 0x1000000000000:
+        if m.compressedSize >= 0x1000000000000 or m.size >= 0x1000000000000:
             return Err(errors.TooLong)
-        if begins.value > total - m.at or m.packed > total - m.at - begins.value:
-            return Err(errors.Garbled)
-        data = try exactly(self.from, m.at + begins.value, m.packed)
-        whole = unpacked(m, data, m.length)
+        if begins.value > total - m.at or m.compressedSize > total - m.at - begins.value:
+            return Err(errors.Malformed)
+        data = try exactly(self.from, m.at + begins.value, m.compressedSize)
+        whole = m.decompress(data, m.size)
         match take whole:
             case Ok(out):
                 return Ok(out)
@@ -55,49 +55,49 @@ impl Archive[R: io.ReaderAt]:
 
 # The n bytes from start on. A read may give fewer than were asked for.
 fn exactly[R: io.ReaderAt](from: R, start: int, n: int) -> Result[bytes, errors.Problem]:
-    require 0 <= start and 0 <= n < limit and start < 4 * limit
+    require 0 <= start and 0 <= n < largest and start < 4 * largest
     ensure result is Err or len(result.value) == n
-    ensure result is Ok or errors.possible(result.why)
+    ensure result is Ok or result.why.isPossible()
     mut out: bytes = []
     while len(out) < n:
         invariant len(out) <= n
         decreases n - len(out)
         got = try from.readAt(mut out, n - len(out), start + len(out))
         if got == 0:
-            return Err(errors.Cut)
+            return Err(errors.Truncated)
     return Ok(out)
 
 fn said(why: Problem) -> p: errors.Problem:
-    ensure errors.possible(p)
+    ensure p.isPossible()
     match why:
-        case Unknown:
+        case Unsupported:
             return errors.Invalid
         case TooLong:
             return errors.TooLong
         case _:
-            return errors.Garbled
+            return errors.Malformed
 
 pub impl open[R: io.ReaderAt](take from: R) -> Result[Archive[R], errors.Problem]:
-    total = try from.length()
-    if total >= limit:
-        return Err(errors.Garbled)
-    most = total if total < tail else tail
+    total = try from.size()
+    if total >= largest:
+        return Err(errors.Malformed)
+    most = total if total < longestEnd else longestEnd
     end = try exactly(from, total - most, most)
-    found = contents(end, total)
+    found = decodeEnd(end, total)
     if found is Err:
         return Err(said(found.why))
     c = found.value
-    directory = try exactly(from, c.start, c.length)
-    read = members(directory, c.count, c.shift)
+    directory = try exactly(from, c.start, c.size)
+    read = decodeDirectory(directory, c.count, c.shift)
     if read is Err:
         return Err(said(read.why))
     mut places: List[trees.Place] = []
     for i in range(len(read.value)):
-        invariant all(fs.isPath(p.path) and 0 <= p.info.length for p in places)
+        invariant all(fs.isPath(p.path) and 0 <= p.info.size for p in places)
         h = read.value[i].header.clone()
         path = trees.placeOf(h.name)
         if path is Some:
-            info = fs.Info(treeKind(h.kind), read.value[i].length, h.changed, h.permissions)
+            info = fs.Info(treeKind(h.kind), read.value[i].size, h.modified, h.permissions)
             places.push(trees.Place(path.value.clone(), info, i))
     return Ok(Archive(from, read.value.clone(), trees.index(places)))
 

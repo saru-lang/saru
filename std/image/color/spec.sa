@@ -1,12 +1,39 @@
-# Colors. a is how much a color covers what is behind it: 0 is nothing at all,
-# and 255 all of it. The other parts do not depend on a.
-pub type Color(red: int, green: int, blue: int, a: int)
+# Colors. opacity is how much a color covers what is behind it: 0 is nothing at all,
+# and 255 all of it. The other parts do not depend on it.
+pub type Color(red: int, green: int, blue: int, opacity: int):
+    fn isValid(self) -> bool:
+        return isPart(self.red) and isPart(self.green) and isPart(self.blue) and isPart(self.opacity)
+
+    fn toDeep(self) -> d: Deep:
+        require self.isValid()
+        ensure d.isValid()
+        return Deep(self.red * 257, self.green * 257, self.blue * 257, self.opacity * 257)
+
+    # How bright an eye sees a color.
+    fn brightness(self) -> n: int:
+        require self.isValid()
+        ensure isPart(n)
+        return (19595 * self.red + 38470 * self.green + 7471 * self.blue + 32768) // 65536
+
+    # What is seen where top lies on below.
+    fn blendOver(self, below: Color) -> c: Color:
+        require self.isValid() and below.isValid()
+        ensure c.isValid()
+        covers = self.opacity * 255
+        shows = below.opacity * (255 - self.opacity)
+        if covers + shows == 0:
+            return clear()
+        return Color(mixed(self.red, covers, below.red, shows), mixed(self.green, covers, below.green, shows),
+            mixed(self.blue, covers, below.blue, shows), within((covers + shows + 127) // 255))
+
+    fn toYcc(self) -> v: Ycc:
+        require self.isValid()
+        ensure isPart(v.y) and isPart(v.cb) and isPart(v.cr)
+        return Ycc(self.brightness(), within((-11056 * self.red - 21712 * self.green + 32768 * self.blue + 8421376) // 65536),
+            within((32768 * self.red - 27440 * self.green - 5328 * self.blue + 8421376) // 65536))
 
 fn isPart(n: int) -> bool:
     return 0 <= n < 256
-
-fn isColor(c: Color) -> bool:
-    return isPart(c.red) and isPart(c.green) and isPart(c.blue) and isPart(c.a)
 
 fn rgb(red: int, green: int, blue: int) -> Color:
     return Color(red, green, blue, 255)
@@ -24,30 +51,18 @@ fn white() -> Color:
     return gray(255)
 
 # A color whose parts have 16 bits, up to 65535.
-pub type Deep(red: int, green: int, blue: int, a: int)
+pub type Deep(red: int, green: int, blue: int, opacity: int):
+    fn isValid(self) -> bool:
+        return 0 <= self.red < 65536 and 0 <= self.green < 65536 and 0 <= self.blue < 65536 and 0 <= self.opacity < 65536
 
-fn isDeep(c: Deep) -> bool:
-    return 0 <= c.red < 65536 and 0 <= c.green < 65536 and 0 <= c.blue < 65536 and 0 <= c.a < 65536
-
-fn deepened(c: Color) -> d: Deep:
-    require isColor(c)
-    ensure isDeep(d)
-    return Deep(c.red * 257, c.green * 257, c.blue * 257, c.a * 257)
-
-fn flattened(d: Deep) -> c: Color:
-    require isDeep(d)
-    ensure isColor(c)
-    return Color(d.red // 256, d.green // 256, d.blue // 256, d.a // 256)
+    fn toColor(self) -> c: Color:
+        require self.isValid()
+        ensure c.isValid()
+        return Color(self.red // 256, self.green // 256, self.blue // 256, self.opacity // 256)
 
 pub law flatAgain(c: Color):
-    require isColor(c)
-    ensure flattened(deepened(c)) == c
-
-# How bright an eye sees a color.
-fn brightness(c: Color) -> n: int:
-    require isColor(c)
-    ensure isPart(n)
-    return (19595 * c.red + 38470 * c.green + 7471 * c.blue + 32768) // 65536
+    require c.isValid()
+    ensure c.toDeep().toColor() == c
 
 fn within(n: int) -> int:
     return 0 if n < 0 else 255 if n > 255 else n
@@ -57,38 +72,20 @@ fn mixed(top: int, covers: int, below: int, shows: int) -> int:
     require 0 <= covers and 0 <= shows and 0 < covers + shows
     return within((top * covers + below * shows + (covers + shows) // 2) // (covers + shows))
 
-# What is seen where top lies on below.
-fn over(top: Color, below: Color) -> c: Color:
-    require isColor(top) and isColor(below)
-    ensure isColor(c)
-    covers = top.a * 255
-    shows = below.a * (255 - top.a)
-    if covers + shows == 0:
-        return clear()
-    return Color(mixed(top.red, covers, below.red, shows), mixed(top.green, covers, below.green, shows),
-        mixed(top.blue, covers, below.blue, shows), within((covers + shows + 127) // 255))
-
 pub law fullCovers(top: Color, below: Color):
-    require isColor(top) and isColor(below) and top.a == 255
-    ensure over(top, below) == top
+    require top.isValid() and below.isValid() and top.opacity == 255
+    ensure top.blendOver(below) == top
 
 pub law clearShows(top: Color, below: Color):
-    require isColor(top) and isColor(below) and top.a == 0 and below.a > 0
-    ensure over(top, below) == below
+    require top.isValid() and below.isValid() and top.opacity == 0 and below.opacity > 0
+    ensure top.blendOver(below) == below
 
 # Brightness and two differences of color, as JPEG and films keep them.
-pub type Ycc(y: int, cb: int, cr: int)
-
-fn toYcc(c: Color) -> v: Ycc:
-    require isColor(c)
-    ensure isPart(v.y) and isPart(v.cb) and isPart(v.cr)
-    return Ycc(brightness(c), within((-11056 * c.red - 21712 * c.green + 32768 * c.blue + 8421376) // 65536),
-        within((32768 * c.red - 27440 * c.green - 5328 * c.blue + 8421376) // 65536))
-
-fn fromYcc(v: Ycc) -> c: Color:
-    require isPart(v.y) and isPart(v.cb) and isPart(v.cr)
-    ensure isColor(c) and c.a == 255
-    y = v.y * 65793
-    cb = v.cb - 128
-    cr = v.cr - 128
-    return Color(within((y + 91881 * cr) // 65536), within((y - 22554 * cb - 46802 * cr) // 65536), within((y + 116130 * cb) // 65536), 255)
+pub type Ycc(y: int, cb: int, cr: int):
+    fn toColor(self) -> c: Color:
+        require isPart(self.y) and isPart(self.cb) and isPart(self.cr)
+        ensure c.isValid() and c.opacity == 255
+        y = self.y * 65793
+        cb = self.cb - 128
+        cr = self.cr - 128
+        return Color(within((y + 91881 * cr) // 65536), within((y - 22554 * cb - 46802 * cr) // 65536), within((y + 116130 * cb) // 65536), 255)

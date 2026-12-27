@@ -345,7 +345,7 @@ func TestFunctionsKeptAreRefused(t *testing.T) {
 		{"another function type", "fn f(take g: fn(bool) -> int) -> fn(int) -> int:\n    return g", "type", "expected"},
 		{"what gives something else each time", "fn now(p: Latest[int]) -> int:\n    return p.now().value\nfn f(take p: Latest[int]) -> fn(int) -> int:\n    return fn(x) = now(p)", "share", "Latest"},
 		{"what waits", "fn wait(p: Receiver[int]) -> int:\n    _ = p.receive()\n    return 1\nfn f(take p: Receiver[int]) -> fn(int) -> int:\n    return fn(x) = wait(p)", "channel", "end of a channel"},
-		{"what does something outside", "use std::os\nfn say(x: int) -> int:\n    _ = os.problems().write(\"x\")\n    return x\nfn f() -> fn(int) -> int:\n    return say", "unknown-name", "say"},
+		{"what does something outside", "use std::os\nfn say(x: int) -> int:\n    _ = os.errorOutput().write(\"x\")\n    return x\nfn f() -> fn(int) -> int:\n    return say", "unknown-name", "say"},
 		{"an end of a channel in a record", "type R(out: Sender[int], n: int)\nfn f(take r: R) -> fn(int) -> int:\n    return fn(x) = g(r)\nfn g(r: R) -> int:\n    return r.n", "type", "end of a channel"},
 		{"a value that is closed", "use std::os\ntype R(file: os.File, n: int)\nfn g(r: R) -> int:\n    return r.n\nfn f(take r: R) -> fn(int) -> int:\n    return fn(x) = g(r)", "type", "closed"},
 		{"a view as the result", "fn f() -> fn(List[int]) -> view List[int]:\n    return fn(x) = x\nimpl go() -> int:\n    return len(f()([1]))", "reference", "view"},
@@ -530,8 +530,8 @@ type Site(files: fs.Tree)
 
 type Kind = One | Two(n: int) | Three
 
-fn folder(path: bytes) -> os.Folder:
-    return os.Folder(path)
+fn folder(path: bytes) -> os.Directory:
+    return os.Directory(path)
 
 law onlyOne(k: Kind):
     require k is Two

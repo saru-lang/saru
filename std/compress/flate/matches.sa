@@ -23,7 +23,7 @@ fn searchFor(effort: Effort) -> Search:
     match effort:
         case Fast:
             return Search(0, 0, 0, 0, 0)
-        case Usual:
+        case Default:
             return Search(2, 8, 16, 0, 8)
         case Best:
             return Search(1024, 258, 258, 258, 62)
@@ -61,7 +61,7 @@ fn findTokens(
         if passed > 0:
             passed -= 1
         elif at + 8 <= n:
-            word = binary.little64(data, at)
+            word = binary.readLittle64(data, at)
             far = head[hash5(word) & (len(head) - 1)]
             if far != 0:
                 next = findMatch(data, at, held.length, far, n, before, search)
@@ -85,7 +85,7 @@ fn findTokens(
             pos += held.length
             mut q = at + 1 if held.length <= search.inside else pos - 1
             if q < pos and q + 8 <= n:
-                mut word = binary.little64(data, q)
+                mut word = binary.readLittle64(data, q)
                 while q < pos and q + 8 <= n:
                     invariant 0 <= q
                     invariant 0 < len(head) and 0 < len(before)
@@ -143,14 +143,14 @@ fn lengthSymbol(n: int) -> int:
         return 285
     if k < 8:
         return 257 + k
-    e = bits.length(k) - 3
+    e = bits.bitLength(k) - 3
     return 257 + 4 * e + k // bits.two(e)
 
 fn distanceSymbol(distance: int) -> int:
     k = distance - 1
     if k < 4:
         return k
-    e = bits.length(k) - 2
+    e = bits.bitLength(k) - 2
     return 2 * e + k // bits.two(e)
 
 fn begin(mut packed: List[u32], mut tally: Tally, ghost data: bytes, ghost start: int):
@@ -191,7 +191,7 @@ fn findMatch(
     mut dist = 0
     if best < maxL:
         # A longer match has the same last four bytes.
-        mut end = binary.little32(data, pos + best - 3)
+        mut end = binary.readLittle32(data, pos + best - 3)
         mut d = (pos + 1 + 0x10000 - far) % 0x10000
         mut left = search.tries
         limit = pos if pos < 32768 else 32768
@@ -202,7 +202,7 @@ fn findMatch(
             if d > limit:
                 break
             c = pos - d
-            if d > 0 and binary.little32(data, c + best - 3) == end:
+            if d > 0 and binary.readLittle32(data, c + best - 3) == end:
                 L = matchLen(data, c, pos, maxL)
                 if L > best:
                     proof:
@@ -212,7 +212,7 @@ fn findMatch(
                         return Match(L, d)
                     best = L
                     dist = d
-                    end = binary.little32(data, pos + best - 3)
+                    end = binary.readLittle32(data, pos + best - 3)
             back = before[c & mask]
             if back == 0:
                 break
@@ -232,11 +232,11 @@ fn matchLen(data: bytes, a: int, b: int, maxL: int) -> int:
         invariant 0 <= L and L <= maxL
         invariant all(data[a + k] == data[b + k] for k in range(L))
         decreases maxL - L
-        x = binary.little64(data, a + L) ^ binary.little64(data, b + L)
+        x = binary.readLittle64(data, a + L) ^ binary.readLittle64(data, b + L)
         if x == 0:
             proof:
-                la = binary.little64(data, a + L)
-                lb = binary.little64(data, b + L)
+                la = binary.readLittle64(data, a + L)
+                lb = binary.readLittle64(data, b + L)
                 binary.fits(data, a + L, 8)
                 binary.fits(data, b + L, 8)
                 assert la ^ lb == 0
@@ -280,7 +280,7 @@ lemma matchEight(data: bytes, a: int, b: int, L: int):
     require 0 <= a and a <= b and L >= 0 and b + L + 8 <= len(data)
     require all(0 <= x < 256 for x in data)
     require all(data[a + k] == data[b + k] for k in range(L))
-    require binary.little64(data, a + L) == binary.little64(data, b + L)
+    require binary.readLittle64(data, a + L) == binary.readLittle64(data, b + L)
     ensure all(data[a + k] == data[b + k] for k in range(L + 8))
     bytesEqualFromLittle(data, data, a + L, b + L, 8)
     assert all(data[a + L + k] == data[b + L + k] for k in range(8))
@@ -295,7 +295,7 @@ lemma matchEight(data: bytes, a: int, b: int, L: int):
 
 lemma bytesEqualFromLittle(s: bytes, t: bytes, at: int, bt: int, n: int):
     require 0 <= at and 0 <= bt and 0 <= n and at + n <= len(s) and bt + n <= len(t)
-    require binary.little(s, at, n) == binary.little(t, bt, n)
+    require binary.readLittle(s, at, n) == binary.readLittle(t, bt, n)
     require all(0 <= b < 256 for b in s) and all(0 <= b < 256 for b in t)
     ensure all(s[at + k] == t[bt + k] for k in range(n))
     a1 = s[at:at + n]
@@ -304,8 +304,8 @@ lemma bytesEqualFromLittle(s: bytes, t: bytes, at: int, bt: int, n: int):
     littleSlice(t, bt, n)
     binary.goesBack(a1)
     binary.goesBack(b1)
-    assert binary.asLittle(binary.little(s, at, n), n) == a1
-    assert binary.asLittle(binary.little(t, bt, n), n) == b1
+    assert binary.toLittle(binary.readLittle(s, at, n), n) == a1
+    assert binary.toLittle(binary.readLittle(t, bt, n), n) == b1
     assert a1 == b1
     assert all(s[at + k] == t[bt + k] for k in range(n)):
         sliceAt(s, at, n, k)
@@ -314,7 +314,7 @@ lemma bytesEqualFromLittle(s: bytes, t: bytes, at: int, bt: int, n: int):
 
 lemma littleSlice(s: bytes, at: int, n: int):
     require 0 <= at and 0 <= n and at + n <= len(s)
-    ensure binary.little(s, at, n) == binary.little(s[at:at + n], 0, n)
+    ensure binary.readLittle(s, at, n) == binary.readLittle(s[at:at + n], 0, n)
     decreases n
     pass
 
@@ -326,13 +326,13 @@ lemma sliceAt(s: bytes, at: int, n: int, i: int):
 lemma matchPrefix(data: bytes, a: int, b: int, L: int, d: int):
     require 0 <= a and a <= b and L >= 0 and d >= 0 and d <= 8 and b + L + 8 <= len(data)
     require all(0 <= x < 256 for x in data)
-    require binary.little64(data, a + L) ^ binary.little64(data, b + L) != 0
+    require binary.readLittle64(data, a + L) ^ binary.readLittle64(data, b + L) != 0
     require d
-        == bits.trailingZeros64(binary.little64(data, a + L) ^ binary.little64(data, b + L)) // 8
+        == bits.trailingZeros64(binary.readLittle64(data, a + L) ^ binary.readLittle64(data, b + L)) // 8
     ensure 0 <= d and d <= 7
     ensure all(data[a + L + k] == data[b + L + k] for k in range(d))
-    la = binary.little64(data, a + L)
-    lb = binary.little64(data, b + L)
+    la = binary.readLittle64(data, a + L)
+    lb = binary.readLittle64(data, b + L)
     binary.fits(data, a + L, 8)
     binary.fits(data, b + L, 8)
     x = la ^ lb
@@ -354,31 +354,31 @@ lemma matchPrefix(data: bytes, a: int, b: int, L: int, d: int):
     binary.fits(data, b + L, d)
     binary.fits(data, a + L, 8)
     binary.fits(data, b + L, 8)
-    assert la % bits.two(8 * d) == binary.little(data, a + L, d):
-        assert binary.little(data, a + L, 8)
-            == binary.little(data, a + L, d)
-                + bits.two(8 * d) * binary.little(data, a + L + d, 8 - d)
-        assert binary.little(data, a + L, d) < bits.two(8 * d)
+    assert la % bits.two(8 * d) == binary.readLittle(data, a + L, d):
+        assert binary.readLittle(data, a + L, 8)
+            == binary.readLittle(data, a + L, d)
+                + bits.two(8 * d) * binary.readLittle(data, a + L + d, 8 - d)
+        assert binary.readLittle(data, a + L, d) < bits.two(8 * d)
         bits.divided(
             la,
             bits.two(8 * d),
-            binary.little(data, a + L + d, 8 - d),
-            binary.little(data, a + L, d)
+            binary.readLittle(data, a + L + d, 8 - d),
+            binary.readLittle(data, a + L, d)
         )
-        assert binary.little(data, a + L, 8) == la
-    assert lb % bits.two(8 * d) == binary.little(data, b + L, d):
-        assert binary.little(data, b + L, 8)
-            == binary.little(data, b + L, d)
-                + bits.two(8 * d) * binary.little(data, b + L + d, 8 - d)
-        assert binary.little(data, b + L, d) < bits.two(8 * d)
+        assert binary.readLittle(data, a + L, 8) == la
+    assert lb % bits.two(8 * d) == binary.readLittle(data, b + L, d):
+        assert binary.readLittle(data, b + L, 8)
+            == binary.readLittle(data, b + L, d)
+                + bits.two(8 * d) * binary.readLittle(data, b + L + d, 8 - d)
+        assert binary.readLittle(data, b + L, d) < bits.two(8 * d)
         bits.divided(
             lb,
             bits.two(8 * d),
-            binary.little(data, b + L + d, 8 - d),
-            binary.little(data, b + L, d)
+            binary.readLittle(data, b + L + d, 8 - d),
+            binary.readLittle(data, b + L, d)
         )
-        assert binary.little(data, b + L, 8) == lb
-    assert binary.little(data, a + L, d) == binary.little(data, b + L, d)
+        assert binary.readLittle(data, b + L, 8) == lb
+    assert binary.readLittle(data, a + L, d) == binary.readLittle(data, b + L, d)
     bytesEqualFromLittle(data, data, a + L, b + L, d)
 
 lemma zerosLt(x: int, m: int):
@@ -438,21 +438,21 @@ lemma differLow(a: int, b: int, n: int):
 
 lemma littleSplit(s: bytes, at: int, n: int, m: int):
     require 0 <= at and 0 <= n and 0 <= m and at + n + m <= len(s)
-    ensure binary.little(s, at, n + m)
-        == binary.little(s, at, n) + bits.two(8 * n) * binary.little(s, at + n, m)
+    ensure binary.readLittle(s, at, n + m)
+        == binary.readLittle(s, at, n) + bits.two(8 * n) * binary.readLittle(s, at + n, m)
     decreases n
     if n == 0:
-        assert binary.little(s, at, 0) == 0
+        assert binary.readLittle(s, at, 0) == 0
         assert bits.two(0) == 1
-        assert binary.little(s, at, m) == 0 + 1 * binary.little(s, at, m)
+        assert binary.readLittle(s, at, m) == 0 + 1 * binary.readLittle(s, at, m)
     else:
         binary.littleFront(s, at, n + m)
         binary.littleFront(s, at, n)
         littleSplit(s, at + 1, n - 1, m)
         bits.twoAdds(8, 8 * (n - 1))
         assert bits.two(8 * n) == 256 * bits.two(8 * (n - 1))
-        assert binary.little(s, at, n + m) == s[at] + 256 * binary.little(s, at + 1, n + m - 1)
-        assert binary.little(s, at, n) == s[at] + 256 * binary.little(s, at + 1, n - 1)
+        assert binary.readLittle(s, at, n + m) == s[at] + 256 * binary.readLittle(s, at + 1, n + m - 1)
+        assert binary.readLittle(s, at, n) == s[at] + 256 * binary.readLittle(s, at + 1, n - 1)
 
 # Where to look for what has come before. near leads from the first four bytes
 # at a place to the last place where they stood, and head does so with five
@@ -594,17 +594,17 @@ lemma lengthSymbolOk(n: int):
         assert bits.two(0) == 1
     else:
         lengthBound(k)
-        assert bits.length(k) <= 8:
-            if bits.length(k) > 8:
-                bits.twoGrows(9, bits.length(k))
+        assert bits.bitLength(k) <= 8:
+            if bits.bitLength(k) > 8:
+                bits.twoGrows(9, bits.bitLength(k))
                 assert bits.two(9) == 512
                 assert k < 512
-        assert bits.length(k) >= 4:
-            if bits.length(k) < 4:
-                bits.twoGrows(bits.length(k), 3)
+        assert bits.bitLength(k) >= 4:
+            if bits.bitLength(k) < 4:
+                bits.twoGrows(bits.bitLength(k), 3)
                 assert bits.two(3) == 8
                 assert k < 8
-        e = bits.length(k) - 3
+        e = bits.bitLength(k) - 3
         assert 1 <= e and e <= 5
         d = bits.two(e)
         q = k // d
@@ -621,18 +621,18 @@ lemma lengthSymbolOk(n: int):
 
 lemma lengthBound(x: int):
     require x > 0
-    ensure bits.two(bits.length(x) - 1) <= x and x < bits.two(bits.length(x))
+    ensure bits.two(bits.bitLength(x) - 1) <= x and x < bits.two(bits.bitLength(x))
     decreases x
     if x > 1:
         lengthBound(x // 2)
-        bits.twoAdds(1, bits.length(x // 2) - 1)
+        bits.twoAdds(1, bits.bitLength(x // 2) - 1)
     else:
         assert x == 1
 
 lemma tailSymbolOk(k: int, e: int, q: int, r: int, symbol: int):
     require 8 <= k
     require 1 <= e and e <= 5
-    require e == bits.length(k) - 3
+    require e == bits.bitLength(k) - 3
     require k == bits.two(e) * q + r and 0 <= r and r < bits.two(e)
     require 4 <= q and q <= 7
     require symbol == 257 + 4 * e + q
@@ -671,12 +671,12 @@ lemma distanceSymbolOk(distance: int):
         assert bits.two(0) == 1
     else:
         lengthBound(k)
-        assert bits.length(k) <= 15:
-            if bits.length(k) > 15:
-                bits.twoGrows(16, bits.length(k))
+        assert bits.bitLength(k) <= 15:
+            if bits.bitLength(k) > 15:
+                bits.twoGrows(16, bits.bitLength(k))
                 assert bits.two(16) == 65536
                 assert k < 65536
-        e = bits.length(k) - 2
+        e = bits.bitLength(k) - 2
         assert 1 <= e and e <= 13
         d = bits.two(e)
         q = k // d
@@ -764,7 +764,7 @@ fn findFast(
     mut misses = 0
     mut word: u64 = 0
     if pos + 8 <= n:
-        word = binary.little64(data, pos)
+        word = binary.readLittle64(data, pos)
     while pos + 8 <= n and len(packed) < mostTokens:
         invariant start <= pos <= n and len(packed) <= mostTokens
         invariant len(head) == mask + 1 and len(head) == len(old(head))
@@ -780,7 +780,7 @@ fn findFast(
         limit = pos if pos < 32768 else 32768
         proof:
             assert 0 <= limit and limit <= 32768 and limit <= pos
-        if 1 <= d and d <= limit and binary.little32(data, pos - d) == word % 0x100000000:
+        if 1 <= d and d <= limit and binary.readLittle32(data, pos - d) == word % 0x100000000:
             rem = n - pos
             length = matchLen(data, pos - d, pos, rem if rem < 258 else 258)
         if length >= 4:
@@ -788,9 +788,9 @@ fn findFast(
             pos += length
             misses = 0
             if pos + 7 <= n:
-                head[hash5(binary.little64(data, pos - 1)) & mask] = (pos - 1) % 0x10000
+                head[hash5(binary.readLittle64(data, pos - 1)) & mask] = (pos - 1) % 0x10000
             if pos + 8 <= n:
-                word = binary.little64(data, pos)
+                word = binary.readLittle64(data, pos)
         else:
             addByte(mut packed, mut tally, data[pos], data, start, pos)
             pos += 1

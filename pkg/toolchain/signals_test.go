@@ -17,7 +17,7 @@ use std::time
 
 fn tell(line: bytes) -> bool:
     c = exec.command("sh", ["-c", line.clone()])
-    out = exec.run(c, "")
+    out = c.run("")
     return out is Ok and out.value.end == exec.Code(0)
 
 fn busy(n: int) -> int:
@@ -58,7 +58,7 @@ fn watched() -> int:
             return 6
     # Other programs do not get what is asked for here.
     c = exec.command("sh", ["-c", "kill -TERM $$"])
-    other = exec.run(c, "")
+    other = c.run("")
     if other is Err or other.value.end != exec.Signal(15):
         return 7
     # Many signals come while coroutines work on small stacks.

@@ -32,16 +32,16 @@ impl run(n: int) -> bytes:
     mut out: string = ""
     out.append(f"{fmt.padLeft("é", 3, '漢')} {fmt.padRight("é", 3, '.')} {fmt.padLeft("abc", 2, ' ')}\n")
     parts: List[view string] = ["ü", "%s"]
-    out.append(f"{fmt.sprintf("é%s%%漢%x%s%", parts)}\n")
+    out.append(f"{fmt.format("é%s%%漢%x%s%", parts)}\n")
     rows: List[List[string]] = [["é", "b"], ["漢字", "d"]]
-    out.append(tabwriter.write(rows, 1))
-    out.append(f"{regexp.quote("é.漢")} {html.escape("é<漢")} {html.unescape("&eacute;é&#28450;&lt")}\n")
-    m = time.moment(time.epoch, time.zero)
+    out.append(tabwriter.format(rows, 1))
+    out.append(f"{regexp.escape("é.漢")} {html.escape("é<漢")} {html.unescape("&eacute;é&#28450;&lt")}\n")
+    m = time.epoch.toMoment(time.zero)
     out.append(f"{m.format("é%Y漢%b 😀%-d")} {time.monthName(5)} {time.weekdayName(0)}\n")
     bad: bytes = "\xff"
     flags = [flag.Flag("name", bad, false, "wér"), flag.Flag(bad, "", true, "")]
     out.append(flag.usage(flags))
-    out.append(f"{flag.text(flag.Unheard(bad))}\n")
+    out.append(f"{flag.NoSuchOption(bad).text()}\n")
     return out
 `
 	runsAlike(t, spec, code, "漢漢é é.. abc\néü%漢%x%s%\né  b\n漢字 d\né\\.漢 é&lt;漢 éé漢<\né1970漢Jan 😀1 May Sunday\n"+
@@ -94,7 +94,7 @@ impl run(n: int) -> bytes:
         case Err(_):
             pass
     said: bytes = "no \xff\r\nbox"
-    out.append(f"{smtp.text(smtp.Refused(550, said))}, {smtp.text(smtp.Lost(errors.Cut))}\n")
+    out.append(f"{smtp.text(smtp.Refused(550, said))}, {smtp.text(smtp.Lost(errors.Truncated))}\n")
     return out
 `
 	runsAlike(t, spec, code, "a%20b%FF%C3%A9 true true\n"+
@@ -120,8 +120,8 @@ fn run(n: int) -> bytes:
     ensure true
 
 fn told(at: time.Moment, name: string) -> string:
-    require time.isMoment(at)
-    return slog.line(slog.Plain, at, slog.Info, name, [slog.text(name.clone(), name.clone())])
+    require at.isValid()
+    return slog.Plain.formatLine(at, slog.Info, name, [slog.text(name.clone(), name.clone())])
 `
 	const code = `use std::encoding::json
 use std::html::template as pages
@@ -130,7 +130,7 @@ use std::text::template
 
 fn filled(source: bytes, name: string) -> string:
     ensure true
-    match template.read("é", source):
+    match template.parse("é", source):
         case Err(why): return f"wrong at {why.at}"
         case Ok(ts):
             match template.run(ts, "é", json.Object([json.Member("é", json.Text(name.clone()))])):
@@ -141,11 +141,11 @@ fn filled(source: bytes, name: string) -> string:
 
 fn page(source: bytes, name: string) -> string:
     ensure true
-    match pages.read("é", source):
+    match pages.parse("é", source):
         case Err(pages.Unsafe(where)): return f"unsafe {where}"
         case Err(_): return "wrong"
         case Ok(ts):
-            match pages.run(ts, "é", json.Text(name.clone())):
+            match ts.run("é", json.Text(name.clone())):
                 case Ok(text): return text
                 case Err(_): return "another"
 
@@ -177,7 +177,7 @@ impl run(n: int) -> bytes:
             text = "aéé漢b漢x😀c"
             out.append(f"{e.replace(text, "[$1ü$2$$]")} {e.replaceBy(text, around)}\n")
             out.append(f"{string.join(e.split(text), "|")}\n")
-    return f"{out}{told(time.moment(time.epoch, time.zero), "é =")}"
+    return f"{out}{told(time.epoch.toMoment(time.zero), "é =")}"
 `
 	runsAlike(t, spec, code, "éü<  ü<|é  |ü<漢\n"+
 		`ü\u003C "ü\u003c" %C3%BC%3C %C3%BC%3C ü&#x3C; "ü&lt;"`+"\n"+

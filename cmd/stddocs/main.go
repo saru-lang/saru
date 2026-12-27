@@ -3,6 +3,7 @@
 // its table of all names.
 //
 //	go run ./cmd/stddocs DIR
+//	go run ./cmd/stddocs -renamed 0.4.0    # the table for the release notes
 package main
 
 import (
@@ -20,8 +21,12 @@ import (
 type word = frontend.Word
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "-renamed" {
+		fmt.Print(changed(os.Args[2]))
+		return
+	}
 	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: stddocs DIR")
+		fmt.Fprintln(os.Stderr, "usage: stddocs DIR, or stddocs -renamed RELEASE")
 		os.Exit(2)
 	}
 	if err := write(os.Args[1]); err != nil {
@@ -70,6 +75,7 @@ type Name struct {
 	Line   int    `json:"line"`
 	Sig    string `json:"sig"`
 	Gives  string `json:"gives"`
+	Was    string `json:"was"` // what it was called before, if something else
 }
 
 func names(all []*Module) []Name {
@@ -85,6 +91,7 @@ func names(all []*Module) []Name {
 			} else if i.Of != "" {
 				n.Name = i.Of + "." + i.Name
 			}
+			n.Was = before(m, i)
 			out = append(out, n)
 		})
 	}

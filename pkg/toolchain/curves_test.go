@@ -13,7 +13,7 @@ import (
 )
 
 const curves = `use std::math
-use std::math::cmplx
+use std::math::complex
 use std::strconv
 use std::strings
 
@@ -41,10 +41,10 @@ impl f(s: bytes) -> bytes:
                 put(mut out, math.besselJ(n.value, x))
                 put(mut out, math.besselY(n.value, x))
             put(mut out, math.erfInverse(y))
-            a = cmplx.Complex(x, y)
-            put(mut out, cmplx.distance(a))
-            put(mut out, cmplx.phase(a))
-            p = cmplx.polar(x, y)
+            a = complex.Complex(x, y)
+            put(mut out, a.abs())
+            put(mut out, a.phase())
+            p = complex.fromPolar(x, y)
             put(mut out, p.re)
             put(mut out, p.im)
             out.push('\n')

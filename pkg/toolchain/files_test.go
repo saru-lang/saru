@@ -42,12 +42,12 @@ impl f(address: bytes, root: bytes, certificate: bytes, key: bytes) -> int:
 fn pages(root: bytes) -> Result[routes.Table, errors.Problem]:
     open = try files.directory(root)
     held = try files.directory(f"{root}/private")
-    fresh = try os.root(root)
+    fresh = try os.openRoot(root)
     return Ok(routes.table([
         routes.below("/d", open),
         routes.below("/d/private", routes.Guarded("private", [http.Login("ann", "b")], held)),
-        routes.below("/t", files.tree(os.Folder(root.clone()))),
-        routes.below("/t/private", routes.Guarded("private", [http.Login("ann", "b")], files.tree(os.Folder(f"{root}/private")))),
+        routes.below("/t", files.tree(os.Directory(root.clone()))),
+        routes.below("/t/private", routes.Guarded("private", [http.Login("ann", "b")], files.tree(os.Directory(f"{root}/private")))),
         routes.get("/rest/{path...}", routes.Page(rest)),
         routes.below("/rest/private", routes.Guarded("private", [], routes.whole(routes.Page(rest)))),
         routes.below("/fresh", files.Directory(fresh, time.hour))
@@ -57,9 +57,9 @@ fn rest(r: http.Request) -> http.Response:
     return http.Response(200, http.Plain, [], http.part(r, "path"))
 
 fn served(address: bytes, take site: routes.Table, certificate: bytes, key: bytes) -> int:
-    match tls.identity(certificate, key):
+    match tls.parseIdentity(certificate, key):
         case Some(id):
-            return 0 if stream.listenAndServeSecure(address, tls.config([id], []), site) is Ok else 1
+            return 0 if stream.listenAndServeSecure(address, tls.newConfig([id], []), site) is Ok else 1
         case None:
             return 0 if stream.listenAndServe(address, site) is Ok else 1
 `

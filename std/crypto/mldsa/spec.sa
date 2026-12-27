@@ -6,7 +6,27 @@
 
 use std::crypto::sha3
 
-pub type Kind = Dsa44 | Dsa65 | Dsa87
+pub type Kind = Dsa44 | Dsa65 | Dsa87:
+    fn publicSize(self) -> int:
+        return 32 + 320 * rows(self)
+
+    fn signatureSize(self) -> int:
+        return markWidth(self) + 32 * maskBits(self) * columns(self) + mostHints(self) + rows(self)
+
+    fn privateKey(self, seed: bytes) -> PrivateKey:
+        require len(seed) == 32
+        return PrivateKey(self, seed)
+
+    # Whether the key with this public part has signed the data for the context.
+    fn verify(self, public: bytes, data: bytes, context: bytes, signature: bytes) -> bool:
+        if len(public) != self.publicSize() or len(context) >= 256 or len(signature) != self.signatureSize():
+            return false
+        mark = signature[:markWidth(self)]
+        answers = [polynomialOfMask(self, signature[markWidth(self) + 32 * maskBits(self) * i:markWidth(self) + 32 * maskBits(self) * (i + 1)]) for i in range(columns(self))]
+        hints = signature[markWidth(self) + 32 * maskBits(self) * columns(self):]
+        if not all(isWithin(z, maskReach(self) - weight(self) * reach(self)) for z in answers) or not areHints(self, hints):
+            return false
+        return mark == sha3.shake256(meaning(public, data, context) + seenRows(self, public, turned(ball(self, mark)), [turned(z) for z in answers], hints, rows(self)), markWidth(self))
 
 # How many polynomials the public part of a key has, and how many the secret that
 # makes most of a signature.
@@ -48,18 +68,12 @@ fn mostHints(k: Kind) -> int:
 fn markWidth(k: Kind) -> int:
     return 32 if k is Dsa44 else 48 if k is Dsa65 else 64
 
-fn publicWidth(k: Kind) -> int:
-    return 32 + 320 * rows(k)
-
-fn signatureWidth(k: Kind) -> int:
-    return markWidth(k) + 32 * maskBits(k) * columns(k) + mostHints(k) + rows(k)
-
 # A key that is ready for use, made from 32 bytes that nobody can foresee.
-type Key(kind: Kind, seed: bytes):
+type PrivateKey(kind: Kind, seed: bytes):
     invariant len(self.seed) == 32
 
     # What others verify signatures with.
-    fn public(self) -> bytes:
+    fn publicKey(self) -> bytes:
         return publicOf(self.kind, self.seed)
 
     # context says what a signature is for, so that it is worth nothing elsewhere,
@@ -69,21 +83,6 @@ type Key(kind: Kind, seed: bytes):
         require len(context) < 256 and len(chance) == 32
         meant = meaning(publicOf(self.kind, self.seed), data, context)
         return signedFrom(self.kind, self.seed, meant, sha3.shake256(grown(self.kind, self.seed)[96:] + chance + meant, 64), 0)
-
-fn key(k: Kind, seed: bytes) -> Key:
-    require len(seed) == 32
-    return Key(k, seed)
-
-# Whether the key with this public part has signed the data for the context.
-fn verify(k: Kind, public: bytes, data: bytes, context: bytes, signature: bytes) -> bool:
-    if len(public) != publicWidth(k) or len(context) >= 256 or len(signature) != signatureWidth(k):
-        return false
-    mark = signature[:markWidth(k)]
-    answers = [polynomialOfMask(k, signature[markWidth(k) + 32 * maskBits(k) * i:markWidth(k) + 32 * maskBits(k) * (i + 1)]) for i in range(columns(k))]
-    hints = signature[markWidth(k) + 32 * maskBits(k) * columns(k):]
-    if not all(isWithin(z, maskReach(k) - weight(k) * reach(k)) for z in answers) or not areHints(k, hints):
-        return false
-    return mark == sha3.shake256(meaning(public, data, context) + seenRows(k, public, turned(ball(k, mark)), [turned(z) for z in answers], hints, rows(k)), markWidth(k))
 
 # Polynomials. Each has 256 numbers from 0 up to prime, and X**256 is -1. Numbers
 # from half of prime on stand for those below 0.
@@ -317,7 +316,7 @@ fn publicRows(k: Kind, seed: bytes, n: int) -> s: bytes:
     return publicRows(k, seed, n - 1) + written([shown(x) for x in publicAt(k, seed, n - 1)], 10)
 
 fn publicOf(k: Kind, seed: bytes) -> s: bytes:
-    ensure len(s) == publicWidth(k)
+    ensure len(s) == k.publicSize()
     return grown(k, seed)[:32] + publicRows(k, seed, rows(k))
 
 # Signatures
@@ -444,7 +443,7 @@ fn isHinted(k: Kind, hints: bytes, i: int, j: int) -> bool:
 # Row i of the table times the answers, less what the ball times the public part
 # brings: close to what the masks gave.
 fn seen(k: Kind, public: bytes, b: List[int], zs: List[List[int]], i: int) -> f: List[int]:
-    require len(public) == publicWidth(k) and 0 <= i < rows(k) and len(b) == 256 and len(zs) == columns(k) and areWhole(zs)
+    require len(public) == k.publicSize() and 0 <= i < rows(k) and len(b) == 256 and len(zs) == columns(k) and areWhole(zs)
     ensure len(f) == 256
     known = [number(public[32 + 320 * i:352 + 320 * i], 10, j) * 8192 % prime for j in range(256)]
     return back(less(across(public[:32], zs, i, columns(k)), product(b, turned(known))))
@@ -462,5 +461,5 @@ fn seenRows(k: Kind, public: bytes, b: List[int], zs: List[List[int]], hints: by
 # which never happens.
 pub law shape(k: Kind, seed: bytes, data: bytes, context: bytes, chance: bytes):
     require len(seed) == 32 and len(context) < 256 and len(chance) == 32
-    ensure len(Key(k, seed).public()) == publicWidth(k)
-    ensure Key(k, seed).sign(data, context, chance) == "" or len(Key(k, seed).sign(data, context, chance)) == signatureWidth(k)
+    ensure len(PrivateKey(k, seed).publicKey()) == k.publicSize()
+    ensure PrivateKey(k, seed).sign(data, context, chance) == "" or len(PrivateKey(k, seed).sign(data, context, chance)) == k.signatureSize()

@@ -8,23 +8,23 @@ impl valueOf(s: bytes, kind: int, at: int) -> Option[view bytes] from s:
     while 0 <= i and i + 4 <= len(s):
         invariant 0 <= i <= len(s) and valueOf(s, kind, at) == valueOf(s, kind, i)
         decreases len(s) - i
-        end = i + 4 + binary.big(s, i + 2, 2)
+        end = i + 4 + binary.readBig(s, i + 2, 2)
         if end < i + 4 or end > len(s):
             return None
-        if binary.big(s, i, 2) == kind:
+        if binary.readBig(s, i, 2) == kind:
             return Some(s[i + 4:end])
         i = end
     return None
 
 impl suiteOf(m: bytes) -> Option[suites.Suite]:
-    if len(m) < 44 or m[0] != 2 or m[4:6] != [3, 3] or m[38] != 0 or m[41] != 0 or binary.big(m, 42, 2) != len(m) - 44:
+    if len(m) < 44 or m[0] != 2 or m[4:6] != [3, 3] or m[38] != 0 or m[41] != 0 or binary.readBig(m, 42, 2) != len(m) - 44:
         return None
     more = m[44:]
     version = valueOf(more, 43, 0)
     match version:
         case Some(v):
             if v == [3, 4]:
-                return suites.numbered(binary.big(m, 39, 2))
+                return suites.numbered(binary.readBig(m, 39, 2))
             return None
         case None:
             return None
@@ -32,9 +32,9 @@ impl suiteOf(m: bytes) -> Option[suites.Suite]:
 impl agreed(m: bytes, asked: Option[groups.Group], secret: bytes) -> Option[bytes]:
     more = m[44:]
     theirs = try valueOf(more, 51, 0)
-    if len(theirs) < 4 or binary.big(theirs, 2, 2) != len(theirs) - 4:
+    if len(theirs) < 4 or binary.readBig(theirs, 2, 2) != len(theirs) - 4:
         return None
-    g = try groups.numbered(binary.big(theirs, 0, 2))
+    g = try groups.numbered(binary.readBig(theirs, 0, 2))
     if not isSent(asked, g):
         return None
     return groups.shared(g, secret, theirs[4:])
@@ -50,10 +50,10 @@ impl certificates(m: bytes, at: int) -> List[bytes]:
     while 0 <= i and i + 3 <= len(m):
         invariant 0 <= i <= len(m) and out + certificates(m, i) == certificates(m, at)
         decreases len(m) - i
-        end = i + 3 + binary.big(m, i, 3)
+        end = i + 3 + binary.readBig(m, i, 3)
         if end < i + 3 or end + 2 > len(m):
             break
-        after = end + 2 + binary.big(m, end, 2)
+        after = end + 2 + binary.readBig(m, end, 2)
         if after < end + 2 or after > len(m):
             break
         out.push(m[i + 3:end].clone())
@@ -73,7 +73,7 @@ impl claim(words: bytes, s: suites.Suite, seen: bytes) -> bytes:
 
 # What a client does with a message.
 
-fn takeHello(mut t: Tls, mut reply: bytes, m: bytes, data: bytes):
+fn takeHello(mut t: Session, mut reply: bytes, m: bytes, data: bytes):
     require isSound(t) and len(m) < longest and (t.stage is Hello or t.stage is Repeat)
     ensure Received(t, reply, data) == answered(Received(old(t), old(reply), data), m)
     match suiteOf(m):
@@ -93,7 +93,7 @@ fn takeHello(mut t: Tls, mut reply: bytes, m: bytes, data: bytes):
                     else:
                         encrypt(mut t, m, s, None, reply, data)
 
-fn encrypt(mut t: Tls, m: bytes, s: suites.Suite, group: Option[groups.Group], reply: bytes, data: bytes):
+fn encrypt(mut t: Session, m: bytes, s: suites.Suite, group: Option[groups.Group], reply: bytes, data: bytes):
     require 44 <= len(m) < longest and len(t.secret) == groups.kept
     ensure Received(t, reply, data) == encrypted(Received(old(t), reply, data), m, s, group)
     match agreed(m, group, t.secret):
@@ -118,7 +118,7 @@ fn encrypt(mut t: Tls, m: bytes, s: suites.Suite, group: Option[groups.Group], r
             t.theirs = side(s, secretFor(s, t.secret, "s hs traffic", t.seen))
             t.stage = Extensions
 
-fn againHello(mut t: Tls, mut reply: bytes, m: bytes, s: suites.Suite, data: bytes):
+fn againHello(mut t: Session, mut reply: bytes, m: bytes, s: suites.Suite, data: bytes):
     require 44 <= len(m) < longest and len(t.secret) == groups.kept and len(t.seen) >= 38
     ensure Received(t, reply, data) == retried(Received(old(t), old(reply), data), m, s)
     more = m[44:]

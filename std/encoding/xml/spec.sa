@@ -18,7 +18,53 @@ pub type Node = Element(name: string, attributes: List[Attribute], children: Lis
     | Text(value: string)
     | Comment(text: string)
     | Instruction(target: string, data: string)  # such as <?xml version="1.0"?>
-    | Directive(text: string)  # what stands between "<!" and ">"
+    | Directive(text: string):  # what stands between "<!" and ">"
+    fn attribute(self, name: bytes) -> Option[string]:
+        match self:
+            case Element(_, attributes, _):
+                return attributeFrom(attributes, name, 0)
+            case _:
+                return None
+
+    # The elements right in this one that have a name.
+    fn children(self, name: bytes) -> List[Node]:
+        match self:
+            case Element(_, _, inside):
+                return [c for c in inside if c is Element and c.name.bytes == name]
+            case _:
+                return []
+
+    # All text in a node, however deep.
+    fn innerText(self) -> string:
+        decreases size(self), 0
+        match self:
+            case Text(value):
+                return value
+            case Element(_, _, inside):
+                return textsOf(inside, len(inside))
+            case _:
+                return ""
+
+    # Whether XML can hold a node, with at most depth levels.
+    fn isValid(self, depth: int) -> bool:
+        decreases size(self)
+        match self:
+            case Element(name, attributes, inside):
+                return depth > 0 and isName(name)
+                    and all(isName(a.name) and isText(a.value) for a in attributes)
+                    and all(all(attributes[i].name != attributes[k].name for k in range(i)) for i in range(len(attributes)))
+                    and all(c.isValid(depth - 1) for c in inside)
+                    and not any(inside[i] is Text and inside[i + 1] is Text for i in range(len(inside) - 1))
+            case Text(value):
+                return value != "" and isText(value)
+            case Comment(value):
+                return isText(value) and not '\r' in value.bytes and not strings.contains(value.bytes + "-", "--")
+            case Instruction(name, data):
+                return isName(name) and isText(data) and not '\r' in data.bytes and not strings.contains(data, "?>")
+                    and (data == "" or not isSpace(data.bytes[0]))
+            case Directive(text):
+                return directiveEnd(text.bytes + ">", 0, 0, 0) == Ok(len(text.bytes))
+                    and text.bytes[:2] != "--" and text.bytes[:7] != "[CDATA["
 
 pub type Attribute(name: string, value: string)
 
@@ -282,7 +328,7 @@ fn isBlank(n: Node) -> bool:
 
 # A document: one element, and comments, instructions and directives around it.
 # Spaces between them are left out.
-fn read(s: bytes) -> Result[List[Node], SyntaxError]:
+fn parse(s: bytes) -> Result[List[Node], SyntaxError]:
     require len(s) < 0x1000000000000
     all_ = try nodesFrom(s, 3 if s[:3] == "\xef\xbb\xbf" else 0, deepest, [])
     if all_.end < len(s):
@@ -300,43 +346,17 @@ fn root(document: List[Node]) -> Node:
     require isDocument(document)
     ensure result in document and result is Element
 
-fn attribute(n: Node, name: bytes) -> Option[string]:
-    match n:
-        case Element(_, attributes, _):
-            return attributeFrom(attributes, name, 0)
-        case _:
-            return None
-
 fn attributeFrom(attributes: List[Attribute], name: bytes, i: int) -> Option[string]:
     decreases len(attributes) - i
     if i < 0 or i >= len(attributes):
         return None
     return Some(attributes[i].value) if attributes[i].name.bytes == name else attributeFrom(attributes, name, i + 1)
 
-# The elements right in this one that have a name.
-fn children(n: Node, name: bytes) -> List[Node]:
-    match n:
-        case Element(_, _, inside):
-            return [c for c in inside if c is Element and c.name.bytes == name]
-        case _:
-            return []
-
-# All text in a node, however deep.
-fn textOf(n: Node) -> string:
-    decreases size(n), 0
-    match n:
-        case Text(value):
-            return value
-        case Element(_, _, inside):
-            return textsOf(inside, len(inside))
-        case _:
-            return ""
-
 fn textsOf(nodes: List[Node], n: int) -> string:
     decreases size(nodes), n
     if n <= 0 or n > len(nodes):
         return ""
-    return textsOf(nodes, n - 1) + textOf(nodes[n - 1])
+    return textsOf(nodes, n - 1) + nodes[n - 1].innerText()
 
 # Writing, without any spaces that are not in the nodes
 
@@ -401,53 +421,39 @@ fn allWritten(nodes: List[Node], n: int) -> bytes:
         return ""
     return allWritten(nodes, n - 1) + written(nodes[n - 1])
 
-fn write(nodes: List[Node]) -> string:
+fn format(nodes: List[Node]) -> string:
     return string.ofValid(allWritten(nodes, len(nodes)))
 
 fn isText(s: bytes) -> bool:
     return utf8.isValid(s) and all(isChar(c) for c in utf8.chars(s))
 
-# Whether XML can hold a node, with at most depth levels.
-fn isSound(n: Node, depth: int) -> bool:
-    decreases size(n)
-    match n:
-        case Element(name, attributes, inside):
-            return depth > 0 and isName(name)
-                and all(isName(a.name) and isText(a.value) for a in attributes)
-                and all(all(attributes[i].name != attributes[k].name for k in range(i)) for i in range(len(attributes)))
-                and all(isSound(c, depth - 1) for c in inside)
-                and not any(inside[i] is Text and inside[i + 1] is Text for i in range(len(inside) - 1))
-        case Text(value):
-            return value != "" and isText(value)
-        case Comment(value):
-            return isText(value) and not '\r' in value.bytes and not strings.contains(value.bytes + "-", "--")
-        case Instruction(name, data):
-            return isName(name) and isText(data) and not '\r' in data.bytes and not strings.contains(data, "?>")
-                and (data == "" or not isSpace(data.bytes[0]))
-        case Directive(text):
-            return directiveEnd(text.bytes + ">", 0, 0, 0) == Ok(len(text.bytes))
-                and text.bytes[:2] != "--" and text.bytes[:7] != "[CDATA["
-
 pub law comesBack(document: List[Node]):
-    require isDocument(document) and all(isSound(n, deepest) for n in document) and len(write(document).bytes) < 0x1000000000000
-    ensure read(write(document)) == Ok(document)
+    require isDocument(document) and all(n.isValid(deepest) for n in document) and len(format(document).bytes) < 0x1000000000000
+    ensure parse(format(document)) == Ok(document)
 
 # Names of several makers, after "Namespaces in XML 1.0"
 
 # What prefixes stand for at a place in a document. Of two for the same prefix the
 # last one counts, and "" is for elements without a prefix.
-pub type Scope(spaces: List[Attribute])
+pub type Scope(spaces: List[Attribute]):
+    # What holds for an element with these attributes, and in it.
+    fn inner(self, attributes: List[Attribute]) -> Scope:
+        return Scope(self.spaces + declared(attributes, len(attributes)))
+
+    fn elementName(self, name: string) -> Option[FullName]:
+        if not strings.contains(name, ":"):
+            return Some(FullName(first(spaceOf(self.spaces, "", len(self.spaces))), name))
+        return withPrefix(self, name)
+
+    fn attributeName(self, name: string) -> Option[FullName]:
+        return withPrefix(self, name) if strings.contains(name, ":") else Some(FullName("", name))
 
 # A name together with the address that says whose it is, or "".
 pub type FullName(space: string, name: string)
 
 # What holds around the whole document.
-fn outermost() -> Scope:
+fn outermostScope() -> Scope:
     return Scope([Attribute("xml", "http://www.w3.org/XML/1998/namespace"), Attribute("xmlns", "http://www.w3.org/2000/xmlns/")])
-
-# What holds for an element with these attributes, and in it.
-fn inner(s: Scope, attributes: List[Attribute]) -> Scope:
-    return Scope(s.spaces + declared(attributes, len(attributes)))
 
 fn declared(attributes: List[Attribute], n: int) -> List[Attribute]:
     decreases n
@@ -473,14 +479,6 @@ fn spaceOf(spaces: List[Attribute], prefix: string, n: int) -> Option[string]:
 # Whose the name of an element or of an attribute is. An attribute without a prefix
 # belongs to its element alone. None if nothing says what the prefix stands for.
 
-fn elementName(s: Scope, name: string) -> Option[FullName]:
-    if not strings.contains(name, ":"):
-        return Some(FullName(first(spaceOf(s.spaces, "", len(s.spaces))), name))
-    return withPrefix(s, name)
-
-fn attributeName(s: Scope, name: string) -> Option[FullName]:
-    return withPrefix(s, name) if strings.contains(name, ":") else Some(FullName("", name))
-
 fn first(space: Option[string]) -> string:
     return space.value if space is Some else ""
 
@@ -494,61 +492,61 @@ fn withPrefix(s: Scope, name: string) -> Option[FullName]:
 # it by their names, and apart from these the elements named "item", which make a
 # list. Comments and the like are left out.
 pub type Content(text: string, fields: List[encoding.Part[string, Content]], items: List[Content]):
-    fn ofInt(n: int) -> Content:
+    fn fromInt(n: int) -> Content:
         return Content(strconv.formatInt(n, 10), [], [])
 
-    fn asInt(self) -> Option[int]:
-        n = strconv.parseInt(try self.asString(), 10)
+    fn toInt(self) -> Option[int]:
+        n = strconv.parseInt(try self.toString(), 10)
         return Some(n.value) if n is Ok else None
 
-    fn ofBool(b: bool) -> Content:
+    fn fromBool(b: bool) -> Content:
         return Content("true" if b else "false", [], [])
 
-    fn asBool(self) -> Option[bool]:
-        s = try self.asString()
+    fn toBool(self) -> Option[bool]:
+        s = try self.toString()
         return Some(s == "true") if s == "true" or s == "false" else None
 
-    fn ofFloat(x: f64) -> Content:
+    fn fromFloat(x: f64) -> Content:
         return Content(strconv.formatFloat(x), [], [])
 
-    fn asFloat(self) -> Option[f64]:
-        x = strconv.parseFloat(try self.asString())
+    fn toFloat(self) -> Option[f64]:
+        x = strconv.parseFloat(try self.toString())
         return Some(x.value) if x is Ok else None
 
     fn hasFloat(x: f64) -> bool:
-        return Content.ofFloat(x).asFloat() == Some(x)
+        return Content.fromFloat(x).toFloat() == Some(x)
 
     # XML has no bytes. What is no text stands in one as what base64.encode gives.
-    fn ofString(s: string) -> Content:
+    fn fromString(s: string) -> Content:
         return Content(s, [], [])
 
-    fn asString(self) -> Option[string]:
+    fn toString(self) -> Option[string]:
         return Some(self.text) if len(self.fields) == 0 and len(self.items) == 0 else None
 
     # A time is a text such as "2026-12-23T19:04:05Z", and a length of time one such as "1m30s".
 
-    fn ofTime(t: time.Time) -> Content:
+    fn fromTime(t: time.Time) -> Content:
         return Content(t.text(), [], [])
 
-    fn asTime(self) -> Option[time.Time]:
-        return time.parseTime(try self.asString())
+    fn toTime(self) -> Option[time.Time]:
+        return time.parseTime(try self.toString())
 
-    fn ofDuration(d: time.Duration) -> Content:
+    fn fromDuration(d: time.Duration) -> Content:
         return Content(d.text(), [], [])
 
-    fn asDuration(self) -> Option[time.Duration]:
-        return time.parseDuration(try self.asString())
+    fn toDuration(self) -> Option[time.Duration]:
+        return time.parseDuration(try self.toString())
 
     # Each is an element named "item".
-    fn ofList(items: List[Content]) -> Content:
+    fn fromList(items: List[Content]) -> Content:
         return Content("", [], items)
 
-    fn asList(self) -> Option[List[Content]]:
+    fn toList(self) -> Option[List[Content]]:
         ensure result is None or size(result.value) < size(self)
         return Some(self.items) if len(self.fields) == 0 and isSpaces(self.text) else None
 
     # An element for each part that is there.
-    fn ofRecord(names: List[string], parts: List[Option[Content]]) -> Content:
+    fn fromRecord(names: List[string], parts: List[Option[Content]]) -> Content:
         require len(parts) == len(names)
         return Content("", encoding.join(names, parts), [])
 
@@ -560,7 +558,7 @@ pub type Content(text: string, fields: List[encoding.Part[string, Content]], ite
         return encoding.find(self.fields, name)
 
     # The name of the case as text, or if that has fields an element with this name.
-    fn ofCase(name: string, record: Option[Content]) -> Content:
+    fn fromCase(name: string, record: Option[Content]) -> Content:
         return Content(name, [], []) if record is None else Content("", [encoding.Part(name, record.value)], [])
 
     fn caseName(self) -> Option[string]:
@@ -572,101 +570,107 @@ pub type Content(text: string, fields: List[encoding.Part[string, Content]], ite
         ensure result is None or size(result.value) < size(self)
         return Some(self.fields[0].value) if len(self.fields) == 1 else None
 
+    fn toNodes(self) -> List[Node]:
+        decreases size(self)
+        return ([] if self.text == "" else [Text(self.text)])
+            + [Element(p.name, [], p.value.toNodes()) for p in self.fields]
+            + [Element("item", [], x.toNodes()) for x in self.items]
+
 fn isSpaces(s: bytes) -> bool:
     return all(isSpace(c) for c in s)
 
-pub law intIsBack(n: int) for Content.ofInt:
-    require encoding.inWord(n)
-    ensure Content.ofInt(n).asInt() == Some(n)
+pub law intIsBack(n: int) for Content.fromInt:
+    require encoding.isInWord(n)
+    ensure Content.fromInt(n).toInt() == Some(n)
 
-pub law timeIsBack(t: time.Time) for Content.ofTime:
-    require time.isTime(t)
-    ensure Content.ofTime(t).asTime() == Some(t)
+pub law timeIsBack(t: time.Time) for Content.fromTime:
+    require t.isValid()
+    ensure Content.fromTime(t).toTime() == Some(t)
 
-pub law durationIsBack(d: time.Duration) for Content.ofDuration:
+pub law durationIsBack(d: time.Duration) for Content.fromDuration:
     require time.isDuration(d)
-    ensure Content.ofDuration(d).asDuration() == Some(d)
+    ensure Content.fromDuration(d).toDuration() == Some(d)
 
-pub law partsAreBack(names: List[string], parts: List[Option[Content]]) for Content.ofRecord:
+pub law partsAreBack(names: List[string], parts: List[Option[Content]]) for Content.fromRecord:
     require encoding.areApart(names) and len(parts) == len(names)
-    ensure all(Content.ofRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names)))
+    ensure all(Content.fromRecord(names, parts).part(names[i]) == Ok(parts[i]) for i in range(len(names)))
 
 # For a type with "implements xml.Coded" the compiler writes all of this, and proves
-# the law. A record has an element for each field, and a choice is what ofCase says.
+# the law. A record has an element for each field, and a choice is what fromCase says.
 # A field that is an Option may be missing, and is None then. What no field has the
 # name of is passed over.
 pub interface Coded by Content:
     fn toXml(self) -> Content
-    fn ofXml(v: Content) -> Result[Self, encoding.Mismatch]
-    ghost fn keepsXml(self) -> bool
+    fn fromXml(v: Content) -> Result[Self, encoding.Mismatch]
+    ghost fn isKeptInXml(self) -> bool
 
     law xmlComesBack(self):
-        require self.keepsXml()
-        ensure Self.ofXml(self.toXml()) == Ok(self)
+        require self.isKeptInXml()
+        ensure Self.fromXml(self.toXml()) == Ok(self)
 
 # The types of the language and those of std::time are Coded too, for what is no field.
 # An Option is not, because an element that is not there cannot be the whole, and a Map
 # is not, because the name of an element is not any text.
 
 pub fn int.toXml(self) -> Content:
-    return Content.ofInt(self)
+    return Content.fromInt(self)
 
-pub fn int.ofXml(v: Content) -> Result[int, encoding.Mismatch]:
-    return Ok(try v.asInt() else Err(encoding.Mismatch([], encoding.Unlike("a whole number"))))
+pub fn int.fromXml(v: Content) -> Result[int, encoding.Mismatch]:
+    return Ok(try v.toInt() else Err(encoding.Mismatch([], encoding.Unlike("a whole number"))))
 
-pub fn int.keepsXml(self) -> bool:
-    return encoding.inWord(self)
+pub fn int.isKeptInXml(self) -> bool:
+    return encoding.isInWord(self)
 
 pub fn bool.toXml(self) -> Content:
-    return Content.ofBool(self)
+    return Content.fromBool(self)
 
-pub fn bool.ofXml(v: Content) -> Result[bool, encoding.Mismatch]:
-    return Ok(try v.asBool() else Err(encoding.Mismatch([], encoding.Unlike("true or false"))))
+pub fn bool.fromXml(v: Content) -> Result[bool, encoding.Mismatch]:
+    return Ok(try v.toBool() else Err(encoding.Mismatch([], encoding.Unlike("true or false"))))
 
-pub fn bool.keepsXml(self) -> bool:
+pub fn bool.isKeptInXml(self) -> bool:
     return true
 
 pub fn f64.toXml(self) -> Content:
-    return Content.ofFloat(self)
+    return Content.fromFloat(self)
 
-pub fn f64.ofXml(v: Content) -> Result[f64, encoding.Mismatch]:
-    return Ok(try v.asFloat() else Err(encoding.Mismatch([], encoding.Unlike("a number"))))
+pub fn f64.fromXml(v: Content) -> Result[f64, encoding.Mismatch]:
+    return Ok(try v.toFloat() else Err(encoding.Mismatch([], encoding.Unlike("a number"))))
 
-pub fn f64.keepsXml(self) -> bool:
+pub fn f64.isKeptInXml(self) -> bool:
     return Content.hasFloat(self)
 
 pub fn string.toXml(self) -> Content:
-    return Content.ofString(self)
+    return Content.fromString(self)
 
-pub fn string.ofXml(v: Content) -> Result[string, encoding.Mismatch]:
-    return Ok(try v.asString() else Err(encoding.Mismatch([], encoding.Unlike("a text"))))
+pub fn string.fromXml(v: Content) -> Result[string, encoding.Mismatch]:
+    return Ok(try v.toString() else Err(encoding.Mismatch([], encoding.Unlike("a text"))))
 
-pub fn string.keepsXml(self) -> bool:
+pub fn string.isKeptInXml(self) -> bool:
     return true
 
 pub fn time.Time.toXml(self) -> Content:
-    return Content.ofTime(self)
+    return Content.fromTime(self)
 
-pub fn time.Time.ofXml(v: Content) -> Result[time.Time, encoding.Mismatch]:
-    return Ok(try v.asTime() else Err(encoding.Mismatch([], encoding.Unlike("a time such as 2026-12-23T19:04:05Z"))))
+pub fn time.Time.fromXml(v: Content) -> Result[time.Time, encoding.Mismatch]:
+    return Ok(try v.toTime() else Err(encoding.Mismatch([], encoding.Unlike("a time such as 2026-12-23T19:04:05Z"))))
 
-pub fn time.Time.keepsXml(self) -> bool:
-    return time.isTime(self)
+pub fn time.Time.isKeptInXml(self) -> bool:
+    return self.isValid()
 
 pub fn time.Duration.toXml(self) -> Content:
-    return Content.ofDuration(self)
+    return Content.fromDuration(self)
 
-pub fn time.Duration.ofXml(v: Content) -> Result[time.Duration, encoding.Mismatch]:
-    return Ok(try v.asDuration() else Err(encoding.Mismatch([], encoding.Unlike("a length of time such as 1m30s"))))
+pub fn time.Duration.fromXml(v: Content) -> Result[time.Duration, encoding.Mismatch]:
+    return Ok(try v.toDuration() else Err(encoding.Mismatch([], encoding.Unlike("a length of time such as 1m30s"))))
 
-pub fn time.Duration.keepsXml(self) -> bool:
+pub fn time.Duration.isKeptInXml(self) -> bool:
     return time.isDuration(self)
 
 pub fn List.toXml[T: Coded](self) -> Content:
-    return Content.ofList([x.toXml() for x in self])
+    return Content.fromList([x.toXml() for x in self])
 
-pub fn List.ofXml[T: Coded](v: Content) -> Result[List[T], encoding.Mismatch]:
-    items = try v.asList() else Err(encoding.Mismatch([], encoding.Unlike("a list")))
+pub fn List.fromXml[T: Coded](v: Content) -> Result[List[T], encoding.Mismatch]:
+    items = try v.toList() else Err(encoding.Mismatch([], encoding.Unlike("a list")))
     return itemsOf(items, 0, [])
 
 # The values that items stand for from place i on, behind those that are done.
@@ -674,17 +678,11 @@ fn itemsOf[T: Coded](items: List[Content], i: int, done: List[T]) -> Result[List
     decreases len(items) - i
     if i < 0 or i >= len(items):
         return Ok(done)
-    x = try T.ofXml(items[i]) else why: Err(encoding.within(encoding.Item(i), why))
+    x = try T.fromXml(items[i]) else why: Err(encoding.within(encoding.Item(i), why))
     return itemsOf(items, i + 1, done + [x])
 
-pub fn List.keepsXml[T: Coded](self) -> bool:
-    return all(x.keepsXml() for x in self)
-
-fn nodesOf(c: Content) -> List[Node]:
-    decreases size(c)
-    return ([] if c.text == "" else [Text(c.text)])
-        + [Element(p.name, [], nodesOf(p.value)) for p in c.fields]
-        + [Element("item", [], nodesOf(x)) for x in c.items]
+pub fn List.isKeptInXml[T: Coded](self) -> bool:
+    return all(x.isKeptInXml() for x in self)
 
 fn textIn(nodes: List[Node], n: int) -> string:
     decreases n
@@ -702,7 +700,7 @@ fn fieldsIn(nodes: List[Node], n: int) -> List[encoding.Part[string, Content]]:
         case Element(name, attributes, inside):
             if name == "item":
                 return fieldsIn(nodes, n - 1)
-            return fieldsIn(nodes, n - 1) + [encoding.Part(name, contentOf(attributes, inside))]
+            return fieldsIn(nodes, n - 1) + [encoding.Part(name, toContent(attributes, inside))]
         case _: return fieldsIn(nodes, n - 1)
 
 fn itemsIn(nodes: List[Node], n: int) -> List[Content]:
@@ -713,11 +711,11 @@ fn itemsIn(nodes: List[Node], n: int) -> List[Content]:
         case Element(name, attributes, inside):
             if name != "item":
                 return itemsIn(nodes, n - 1)
-            return itemsIn(nodes, n - 1) + [contentOf(attributes, inside)]
+            return itemsIn(nodes, n - 1) + [toContent(attributes, inside)]
         case _: return itemsIn(nodes, n - 1)
 
 # What an element with these attributes and nodes has.
-fn contentOf(attributes: List[Attribute], inside: List[Node]) -> Content:
+fn toContent(attributes: List[Attribute], inside: List[Node]) -> Content:
     decreases size(inside), len(inside) + 1
     given = [encoding.Part(a.name, Content(a.value, [], [])) for a in attributes]
     return Content(textIn(inside, len(inside)), given + fieldsIn(inside, len(inside)), itemsIn(inside, len(inside)))
@@ -728,41 +726,41 @@ fn contentFrom(document: List[Node], i: int) -> Content:
     if i < 0 or i >= len(document):
         return Content("", [], [])
     match document[i]:
-        case Element(_, attributes, inside): return contentOf(attributes, inside)
+        case Element(_, attributes, inside): return toContent(attributes, inside)
         case _: return contentFrom(document, i + 1)
 
 # Why a text gives no value of a type. at is the place in the text, and what says at
 # which field that is.
-pub type Problem = Malformed(at: int) | Unfit(at: int, what: encoding.Mismatch)
+pub type Problem = Malformed(at: int) | Unfit(at: int, what: encoding.Mismatch):
+    # For people, such as "at 41: servers[2].port is missing".
+    fn text(self) -> string:
+        match self:
+            case Malformed(at): return f"at {at}: this is no XML"
+            case Unfit(at, what): return f"at {at}: {what.text()}"
 
 fn decode[T: Coded](s: bytes) -> Result[T, Problem]:
     require len(s) < 0x1000000000000
-    document = try read(s) else why: Err(Malformed(why.at))
-    x = try T.ofXml(contentFrom(document, 0)) else what: Err(Unfit(placeOf(s, what.path), what))
+    document = try parse(s) else why: Err(Malformed(why.at))
+    x = try T.fromXml(contentFrom(document, 0)) else what: Err(Unfit(findPath(s, what.path), what))
     return Ok(x)
 
 # A document whose element has this name. None if XML cannot hold it, as with a text
 # that has a NUL, or a name of a field that cannot be that of an element.
 fn encode[T: Coded](x: T, name: string) -> Option[string]:
-    node = Element(name, [], nodesOf(x.toXml()))
-    return Some(write([node])) if isSound(node, deepest) else None
+    node = Element(name, [], x.toXml().toNodes())
+    return Some(format([node])) if node.isValid(deepest) else None
 
 # XML has no way to tell a field named "item" from the item of a list. For all else
-# that types have, contentOf gives again what nodesOf wrote.
+# that types have, toContent gives again what toNodes wrote.
 pub law isDecoded[T: Coded](x: T, name: string):
-    require x.keepsXml() and contentOf([], nodesOf(x.toXml())) == x.toXml()
-    require isSound(Element(name, [], nodesOf(x.toXml())), deepest)
-    require len(write([Element(name, [], nodesOf(x.toXml()))]).bytes) < 0x1000000000000
+    require x.isKeptInXml() and toContent([], x.toXml().toNodes()) == x.toXml()
+    require Element(name, [], x.toXml().toNodes()).isValid(deepest)
+    require len(format([Element(name, [], x.toXml().toNodes())]).bytes) < 0x1000000000000
     ensure encode(x, name) is Some and decode[T](encode(x, name).value) == Ok(x)
 
 # Where in a text the element begins to which a path leads, or if there is none, the
 # last one on the way to it.
-fn placeOf(s: bytes, path: List[encoding.Step]) -> at: int:
+fn findPath(s: bytes, path: List[encoding.Step]) -> at: int:
     require len(s) < 0x1000000000000
     ensure 0 <= at <= len(s)
 
-# For people, such as "at 41: servers[2].port is missing".
-fn text(p: Problem) -> string:
-    match p:
-        case Malformed(at): return f"at {at}: this is no XML"
-        case Unfit(at, what): return f"at {at}: {encoding.text(what)}"

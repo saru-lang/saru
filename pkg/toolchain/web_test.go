@@ -43,7 +43,7 @@ impl Pages:
         if r.path == "/empty":
             return http.Response(204, http.Plain, [], [])
         if r.path == "/new":
-            now = time.ofUnix(1766577600, time.second)
+            now = time.fromUnix(1766577600, time.second)
             crumb = cookiejar.Cookie("crumb", self.name.clone(), "", "/", true, false, Some(now + time.minute))
             hs.push(textproto.Header("Set-Cookie", cookiejar.write(crumb, now)))
             hs.push(textproto.Header("X-Own", "one, two"))
@@ -151,7 +151,7 @@ fn note(mut out: bytes, r: Result[http.Reply, errors.Problem]):
             else:
                 out.append(reply.body)
         case Err(why):
-            out.append(errors.text(why))
+            out.append(why.text())
     out.push('\n')
 
 impl f(s: bytes) -> bytes:

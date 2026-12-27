@@ -18,15 +18,15 @@ impl f(s: bytes) -> bytes:
     mut out: bytes = []
     if len(s) != 32:
         return out
-    k = rsa.make(3072 if s[0] % 2 == 1 else 2048)
+    k = rsa.newKey(3072 if s[0] % 2 == 1 else 2048)
     salt = rand.read(32)
-    match rsa.signPss(k, s, salt):
+    match k.signPss(s, salt):
         case Some(signature):
             part(mut out, signature)
         case None:
             return out
-    part(mut out, k.key.n)
-    part(mut out, k.key.e)
+    part(mut out, k.public.n)
+    part(mut out, k.public.e)
     part(mut out, k.p)
     part(mut out, k.q)
     part(mut out, k.dp)

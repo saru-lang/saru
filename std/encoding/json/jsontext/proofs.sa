@@ -11,10 +11,10 @@ lemma arrayGrows(items: List[json.Value], x: json.Value):
 lemma numberChars(digits: string):
     require isNumber(digits)
     ensure len(digits.bytes) > 0
-    ensure all(not isBetween(c) for c in digits.bytes)
+    ensure all(not isDelimiter(c) for c in digits.bytes)
     json.numberChars(digits)
     s = digits.bytes
-    assert all(not isBetween(s[k]) for k in range(len(s))):
+    assert all(not isDelimiter(s[k]) for k in range(len(s))):
         assert json.isNumberChar(s[k])
 
 # The pieces make the same text as the whole.
@@ -120,7 +120,7 @@ lemma valueWritten(place: Place, v: json.Value, rest: List[Token]):
 
 # A token that is a value of its own.
 lemma scalarWritten(place: Place, t: Token, rest: List[Token]):
-    require not (t is ArrayStart or t is ObjectStart or isEnd(t))
+    require not (t is ArrayStart or t is ObjectStart or t.isEnd())
     ensure allWritten(place, [t] + rest)
         == separator(place) + spelled(t) + ("\n" if len(place) == 0 else "")
             + allWritten(past(place), rest)
@@ -155,7 +155,7 @@ lemma startWritten(place: Place, t: Token):
     assert before(place, t) == separator(place)
 
 lemma endWritten(place: Place, t: Token):
-    require isEnd(t) and len(place) > 0
+    require t.isEnd() and len(place) > 0
     ensure after(place, t) == past(place[:len(place) - 1])
     ensure written(place, t) == spelled(t) + ("\n" if len(place) == 1 else "")
     below = place[:len(place) - 1]
@@ -260,8 +260,8 @@ proof likeTheWhole(v: json.Value):
 
 lemma wordRuns(s: bytes, i: int, end: int):
     require 0 <= i <= end <= len(s)
-    require all(not isBetween(s[k]) for k in range(i, end))
-    require end == len(s) or isBetween(s[end])
+    require all(not isDelimiter(s[k]) for k in range(i, end))
+    require end == len(s) or isDelimiter(s[end])
     ensure wordEnd(s, i) == end
     decreases end - i
     pass
@@ -330,11 +330,11 @@ lemma textCloses(p: bytes, value: bytes, tail: bytes):
     assert s[len(p) + len(w) - 1] == '"'
 
 lemma tokenWritten(p: bytes, t: Token, tail: bytes):
-    require holdsText(t)
+    require t.hasText()
     require t is Number implies isNumber(t.digits)
-    require len(tail) == 0 or isBetween(tail[0])
+    require len(tail) == 0 or isDelimiter(tail[0])
     ensure len(spelled(t)) > 0 and not isSpace(spelled(t)[0])
-    ensure isEnd(t) == (spelled(t)[0] == ']' or spelled(t)[0] == '}')
+    ensure t.isEnd() == (spelled(t)[0] == ']' or spelled(t)[0] == '}')
     ensure spelled(t)[0] != ',' and spelled(t)[0] != ':'
     ensure tokenAt(p + spelled(t) + tail, len(p), true) == Found(t, len(p) + len(spelled(t)))
     w = spelled(t)
@@ -346,25 +346,25 @@ lemma tokenWritten(p: bytes, t: Token, tail: bytes):
     match t:
         case Null:
             assert s[i] == 'n'
-            assert all(not isBetween(s[k]) for k in range(i, e)):
+            assert all(not isDelimiter(s[k]) for k in range(i, e)):
                 assert s[k] == w[k - i]
             wordRuns(s, i, e)
-            assert json.read("null") == Ok(json.Null)
+            assert json.parse("null") == Ok(json.Null)
         case Bool(value):
-            assert all(not isBetween(s[k]) for k in range(i, e)):
+            assert all(not isDelimiter(s[k]) for k in range(i, e)):
                 assert s[k] == w[k - i]
             wordRuns(s, i, e)
             if value:
                 assert s[i] == 't'
-                assert json.read("true") == Ok(json.Bool(true))
+                assert json.parse("true") == Ok(json.Bool(true))
             else:
                 assert s[i] == 'f'
-                assert json.read("false") == Ok(json.Bool(false))
+                assert json.parse("false") == Ok(json.Bool(false))
         case Number(digits):
             numberChars(digits)
-            assert not isBetween(digits.bytes[0])
+            assert not isDelimiter(digits.bytes[0])
             assert s[i] == digits.bytes[0]
-            assert all(not isBetween(s[k]) for k in range(i, e)):
+            assert all(not isDelimiter(s[k]) for k in range(i, e)):
                 assert s[k] == digits.bytes[k - i]
             wordRuns(s, i, e)
         case Text(value):
@@ -372,7 +372,7 @@ lemma tokenWritten(p: bytes, t: Token, tail: bytes):
             assert s[i] == '"'
             json.comesBack(json.Text(value))
             assert json.written(json.Text(value)) == w
-            assert json.read(w) == Ok(json.Text(value))
+            assert json.parse(w) == Ok(json.Text(value))
         case ArrayStart:
             assert s[i] == '['
         case ArrayEnd:
@@ -389,7 +389,7 @@ proof comesBack(place: Place, t: Token, rest: bytes):
     tail = feed + rest
     s = written(place, t) + rest
     assert s == apart + w + tail
-    assert len(tail) == 0 or isBetween(tail[0])
+    assert len(tail) == 0 or isDelimiter(tail[0])
     tokenWritten(apart, t, tail)
     assert len(apart) <= 1
     j = len(apart)
@@ -407,22 +407,22 @@ proof comesBack(place: Place, t: Token, rest: bytes):
         assert afterSpaces(s, 1) == 1
 
 lemma isNumberSound(digits: string):
-    require json.isSound(json.Number(digits), json.deepest)
-    ensure json.read(digits) == Ok(json.Number(digits))
+    require json.Number(digits).isValid(json.deepest)
+    ensure json.parse(digits) == Ok(json.Number(digits))
     json.comesBack(json.Number(digits))
     assert json.written(json.Number(digits)) == digits.bytes
     pass
 
 lemma readTrue():
-    ensure json.read("true") == Ok(json.Bool(true))
+    ensure json.parse("true") == Ok(json.Bool(true))
     pass
 
 lemma readFalse():
-    ensure json.read("false") == Ok(json.Bool(false))
+    ensure json.parse("false") == Ok(json.Bool(false))
     pass
 
 lemma readNull():
-    ensure json.read("null") == Ok(json.Null)
+    ensure json.parse("null") == Ok(json.Null)
     pass
 
 lemma inStringPlain(c: int):

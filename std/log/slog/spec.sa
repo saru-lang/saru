@@ -5,11 +5,66 @@ use std::encoding::json
 use std::errors
 use std::time
 
-pub type Level = Debug | Info | Warn | Error
+pub type Level = Debug | Info | Warn | Error:
+    fn name(self) -> string:
+        match self:
+            case Debug:
+                return "DEBUG"
+            case Info:
+                return "INFO"
+            case Warn:
+                return "WARN"
+            case Error:
+                return "ERROR"
 
 # Plain is time=… level=INFO msg="a new user" id=7, and Json has the same in an
 # object of JSON.
-pub type Form = Plain | Json
+pub type Form = Plain | Json:
+    # What is written, with the fields in their order.
+    fn formatLine(
+        self, at: time.Moment, level: Level, message: string, fields: List[json.Member]
+    ) -> string:
+        require at.isValid()
+        head = [
+            text("time", at.format(time.rfc3339)), text("level", level.name()), text("msg", message)
+        ]
+        if self is Json:
+            return string.ofValid(json.written(json.Object(head + fields)) + "\n")
+        return string.ofValid(
+            "time="
+                + at.format(time.rfc3339).bytes
+                + " level="
+                + level.name().bytes
+                + " msg="
+                + quotedIfNeeded(message)
+                + plainFirst("", fields, len(fields))
+                + "\n"
+        )
+
+# A text that has nothing in it which could end it stands without quotes.
+fn quotedIfNeeded(s: bytes) -> bytes:
+    return s
+        if s != "" and all(c > ' ' and c != '"' and c != '=' and c != 127 for c in s)
+        else json.quotes(s)
+
+fn plainFirst(ahead: string, members: List[json.Member], n: int) -> bytes:
+    decreases size(members), n
+    if n <= 0 or n > len(members):
+        return ""
+    m = members[n - 1]
+    return plainFirst(ahead, members, n - 1) + plain(ahead + m.name, m.value)
+
+# The members of an object come one by one, with the names of both and "."
+# between them. Arrays are texts of JSON.
+fn plain(name: string, v: json.Value) -> bytes:
+    decreases size(v), 0
+    match v:
+        case Text(value):
+            return " " + quotedIfNeeded(name) + "=" + quotedIfNeeded(value)
+        case Object(members):
+            return plainFirst(name + ".", members, len(members))
+        case _:
+            return " " + quotedIfNeeded(name) + "=" + quotedIfNeeded(v.text())
 
 # Writes lines of a level and those above it, each with some fields ahead of its
 # own. A line is written at once, so those of several coroutines do not mix, and
@@ -23,22 +78,22 @@ type Logger(file: int, form: Form, least: Level, fields: List[json.Member]):
     # Adds to the end of a file, which is made if there is none and closed with
     # the logger.
     fn open(path: bytes, form: Form, least: Level) -> Result[Logger, errors.Problem]:
-        ensure result is Ok or errors.possible(result.why)
+        ensure result is Ok or result.why.isPossible()
         ensure result is Err
             or result.value.form == form
                 and result.value.least == least
                 and result.value.fields == []
 
     # One for the same place with more fields, such as the number of a request.
-    fn more(self, fields: List[json.Member]) -> Result[Logger, errors.Problem]:
-        ensure result is Ok or errors.possible(result.why)
+    fn withFields(self, fields: List[json.Member]) -> Result[Logger, errors.Problem]:
+        ensure result is Ok or result.why.isPossible()
         ensure result is Err
             or result.value.form == self.form
                 and result.value.least == self.least
                 and result.value.fields == self.fields + fields
 
     # Whether lines of a level are written, for whoever has work with one.
-    fn writes(self, level: Level) -> bool:
+    fn canPrint(self, level: Level) -> bool:
         return rank(level) >= rank(self.least)
 
     fn print(self, level: Level, message: string, fields: List[json.Member]):
@@ -68,17 +123,6 @@ fn rank(level: Level) -> int:
         case Error:
             return 3
 
-fn nameOf(level: Level) -> string:
-    match level:
-        case Debug:
-            return "DEBUG"
-        case Info:
-            return "INFO"
-        case Warn:
-            return "WARN"
-        case Error:
-            return "ERROR"
-
 # Fields with a text or a number.
 fn text(name: string, value: string) -> json.Member:
     return json.Member(name, json.Text(value))
@@ -88,52 +132,6 @@ fn number(name: string, value: int) -> json.Member:
 
 # Fields that belong together. Plain writes request.method=GET request.path=/, and
 # Json an object with the name. Groups can be within others, and a logger that is
-# made with more can have one ahead of its lines.
+# made with withFields can have one ahead of its lines.
 fn group(name: string, fields: List[json.Member]) -> json.Member:
     return json.Member(name, json.Object(fields))
-
-# What is written, with the fields in their order.
-fn line(
-    form: Form, at: time.Moment, level: Level, message: string, fields: List[json.Member]
-) -> string:
-    require time.isMoment(at)
-    head = [
-        text("time", at.format(time.rfc3339)), text("level", nameOf(level)), text("msg", message)
-    ]
-    if form is Json:
-        return string.ofValid(json.written(json.Object(head + fields)) + "\n")
-    return string.ofValid(
-        "time="
-            + at.format(time.rfc3339).bytes
-            + " level="
-            + nameOf(level).bytes
-            + " msg="
-            + quotedIfNeeded(message)
-            + plainFirst("", fields, len(fields))
-            + "\n"
-    )
-
-# A text that has nothing in it which could end it stands without quotes.
-fn quotedIfNeeded(s: bytes) -> bytes:
-    return s
-        if s != "" and all(c > ' ' and c != '"' and c != '=' and c != 127 for c in s)
-        else json.quotes(s)
-
-fn plainFirst(ahead: string, members: List[json.Member], n: int) -> bytes:
-    decreases size(members), n
-    if n <= 0 or n > len(members):
-        return ""
-    m = members[n - 1]
-    return plainFirst(ahead, members, n - 1) + plain(ahead + m.name, m.value)
-
-# The members of an object come one by one, with the names of both and "."
-# between them. Arrays are texts of JSON.
-fn plain(name: string, v: json.Value) -> bytes:
-    decreases size(v), 0
-    match v:
-        case Text(value):
-            return " " + quotedIfNeeded(name) + "=" + quotedIfNeeded(value)
-        case Object(members):
-            return plainFirst(name + ".", members, len(members))
-        case _:
-            return " " + quotedIfNeeded(name) + "=" + quotedIfNeeded(json.write(v))

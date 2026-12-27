@@ -19,15 +19,15 @@ impl f(s: bytes) -> bytes:
         match t.kind:
             case scanner.Name:
                 out.append("name")
-            case scanner.Whole:
+            case scanner.Integer:
                 out.append("whole")
-            case scanner.Real:
+            case scanner.Float:
                 out.append("real")
-            case scanner.Letter:
+            case scanner.Char:
                 out.append("letter")
-            case scanner.Quoted:
+            case scanner.String:
                 out.append("quoted")
-            case scanner.Raw:
+            case scanner.RawString:
                 out.append("raw")
             case scanner.Comment:
                 out.append("comment")
@@ -45,7 +45,7 @@ impl f(s: bytes) -> bytes:
             out.append(strconv.intText(p.line))
             out.append(":")
             out.append(strconv.intText(p.column))
-        out.append("\n" if t.right else " wrong\n")
+        out.append("\n" if t.isValid else " wrong\n")
     return out
 `
 

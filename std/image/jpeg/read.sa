@@ -59,8 +59,8 @@ impl Scan:
     invariant all(0 <= i < 4 for i in self.dcs) and all(0 <= i < 4 for i in self.acs)
     invariant 0 <= self.ss <= self.se <= 63 and 0 <= self.ah <= 13 and 0 <= self.al <= 13
 
-pub impl read(s: bytes, most: int) -> Result[image.Image, Problem]:
-    match header(s):
+pub impl decode(s: bytes, most: int) -> Result[image.Image, Problem]:
+    match decodeHeader(s):
         case Err(why):
             return Err(why)
         case Ok(h):
@@ -75,7 +75,7 @@ pub impl read(s: bytes, most: int) -> Result[image.Image, Problem]:
             if d.finer:
                 finish(mut d)
             pixels = render(d, h.width, h.height)
-            return Ok(image.Image.of(h.width, h.height, pixels))
+            return Ok(image.Image.fromPixels(h.width, h.height, pixels))
 
 fn newDecoder() -> Decoder:
     mut quants: List[Quant] = []
@@ -113,7 +113,7 @@ fn segments(
                     break
                 n = s[at + 2] * 256 + s[at + 3]
                 if n < 2:
-                    return Err(Bad)
+                    return Err(Malformed)
                 if at + 2 + n > len(s):
                     break
                 seg = s[at + 4:at + 2 + n]
@@ -121,14 +121,14 @@ fn segments(
                 if kind == 0xdb:
                     fine = quantTables(mut d, seg)
                     if not fine:
-                        return Err(Bad)
+                        return Err(Malformed)
                 elif kind == 0xc4:
                     fine = huffTables(mut d, seg)
                     if not fine:
-                        return Err(Bad)
+                        return Err(Malformed)
                 elif kind == 0xdd:
                     if len(seg) != 2:
-                        return Err(Bad)
+                        return Err(Malformed)
                     d.restart = seg[0] * 256 + seg[1]
                 elif kind == 0xc0 or kind == 0xc1 or kind == 0xc2:
                     try frame(mut d, seg, width, height, count, kind == 0xc2)
@@ -143,7 +143,7 @@ fn segments(
                             if stopped > at:
                                 at = stopped
                         case None:
-                            return Err(Bad)
+                            return Err(Malformed)
     d.transform = adobe
     return Ok
 
@@ -206,9 +206,9 @@ fn frame(
 ) -> Result[Void, Problem]:
     require 0 < width < 0x10000 and 0 < height < 0x10000 and 1 <= count <= 4
     if len(d.parts) != 0 or len(seg) != 6 + 3 * count:
-        return Err(Bad)
+        return Err(Malformed)
     if seg[1] * 256 + seg[2] != height or seg[3] * 256 + seg[4] != width or seg[5] != count:
-        return Err(Bad)
+        return Err(Malformed)
     mut hmax = 1
     mut vmax = 1
     for i in range(count):
@@ -217,7 +217,7 @@ fn frame(
         h = x >> 4
         v = x & 15
         if h < 1 or h > 4 or v < 1 or v > 4 or seg[8 + 3 * i] > 3:
-            return Err(Bad)
+            return Err(Malformed)
         if count > 1:
             if h > hmax:
                 hmax = h
@@ -226,7 +226,7 @@ fn frame(
     across = (width + 8 * hmax - 1) // (8 * hmax)
     downward = (height + 8 * vmax - 1) // (8 * vmax)
     if across < 0 or across > 0x2000 or downward < 0 or downward > 0x2000:
-        return Err(Bad)
+        return Err(Malformed)
     mut parts: List[Part] = []
     mut preds: List[int] = []
     mut planes: List[bytes] = []
@@ -238,7 +238,7 @@ fn frame(
         mut v = x & 15
         table = seg[8 + 3 * i]
         if h < 1 or h > 4 or v < 1 or v > 4 or table > 3:
-            return Err(Bad)
+            return Err(Malformed)
         if count == 1:
             h = 1
             v = 1
@@ -257,7 +257,7 @@ fn frame(
                 or ownWide > wide
                 or ownHigh < 0
                 or ownHigh > high:
-            return Err(Bad)
+            return Err(Malformed)
         blocks = area(wide, high)
         plane = filled(blocks * 64, 255 if count == 4 and i == 3 else 128)
         coef = zeros(blocks * 64 if finer else 0)
@@ -329,7 +329,7 @@ fn entropy(mut d: Decoder, s: bytes, at: int, scan: Scan) -> Result[int, Problem
     count = len(scan.which)
     first = scan.which[0]
     if first >= len(d.parts):
-        return Err(Bad)
+        return Err(Malformed)
     alone = count == 1
     across = d.parts[first].ownWide if alone else d.acrossMcus
     downward = d.parts[first].ownHigh if alone else d.downMcus
@@ -338,7 +338,7 @@ fn entropy(mut d: Decoder, s: bytes, at: int, scan: Scan) -> Result[int, Problem
         invariant len(d.preds) == parts
         d.preds[i] = 0
     if across < 0 or across > 0x8000 or downward < 0 or downward > 0x8000:
-        return Err(Bad)
+        return Err(Malformed)
     mut b = Bits(at, 0, 0, 0, false)
     mut eob = 0
     mut f = zeros(64)
@@ -369,7 +369,7 @@ fn entropy(mut d: Decoder, s: bytes, at: int, scan: Scan) -> Result[int, Problem
                 invariant len(t) == 64 and all(-half <= v <= half for v in t)
                 which = scan.which[n]
                 if which >= len(d.parts):
-                    return Err(Bad)
+                    return Err(Malformed)
                 h = 1 if alone else d.parts[which].h
                 v = 1 if alone else d.parts[which].v
                 for vy in range(v):
@@ -401,7 +401,7 @@ fn entropy(mut d: Decoder, s: bytes, at: int, scan: Scan) -> Result[int, Problem
                         if b.over:
                             return Ok(b.pos)
                         if not ok:
-                            return Err(Bad)
+                            return Err(Malformed)
     return Ok(b.pos)
 
 # One block of a scan, the n-th of those in it. eob is how many blocks have

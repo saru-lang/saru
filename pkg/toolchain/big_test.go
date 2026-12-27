@@ -16,7 +16,7 @@ use std::strings
 
 fn say(mut out: bytes, n: big.Int):
     ensure true
-    written = big.text(n, 10)
+    written = big.format(n, 10)
     out.append(written)
     out.push(' ')
 
@@ -26,20 +26,20 @@ fn sums(mut out: bytes, a: big.Int, b: big.Int):
     sum.add(b)
     say(mut out, sum)
     mut less = a.clone()
-    less.sub(b)
+    less.subtract(b)
     say(mut out, less)
     less.shiftLeft(77)
     say(mut out, less)
     less.shiftRight(140)
     say(mut out, less)
-    hex = big.text(a, 16)
+    hex = big.format(a, 16)
     out.append(hex)
     out.push(' ')
     if b.sign() != 0:
-        d = big.divide(a, b)
+        d = a.divide(b)
         say(mut out, d.quotient)
         say(mut out, d.rest)
-    c = big.gcd(a, b)
+    c = a.gcd(b)
     say(mut out, c)
 
 # What needs a number to divide by, which m is.
@@ -47,20 +47,20 @@ fn modulo(mut out: bytes, a: big.Int, b: big.Int, m: big.Int):
     ensure true
     if m.sign() <= 0 or b.sign() < 0:
         return
-    p = big.powerModulo(a, b, m)
+    p = a.powerModulo(b, m)
     say(mut out, p)
-    one = big.Int.of(1)
+    one = big.Int.from(1)
     if one.before(m):
-        found = big.inverse(a, m)
+        found = a.inverse(m)
         match found:
             case Some(x):
                 say(mut out, x)
             case None:
                 out.append("none ")
     if a.sign() >= 0:
-        r = big.root(a)
+        r = a.sqrt()
         say(mut out, r)
-    if big.isProbablyPrime(m, 20):
+    if m.isProbablyPrime(20):
         out.append("prime ")
 
 impl f(s: bytes) -> bytes:
@@ -183,14 +183,14 @@ func TestProductsOfLoopsStaySmall(t *testing.T) {
 	code := `use std::math::big
 
 impl run(n: int) -> int:
-    mut a = big.Int.of(1)
+    mut a = big.Int.from(1)
     for _ in range(n):
         a.scale(1000003, 7)
-    mut b = big.Int.of(1)
+    mut b = big.Int.from(1)
     for _ in range(n // 2 + 1):
         b.scale(999983, 5)
     p = a * b
-    d = big.divide(p, b)
+    d = p.divide(b)
     return d.rest.sign()
 `
 	start := time.Now()

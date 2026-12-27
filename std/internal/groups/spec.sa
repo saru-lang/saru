@@ -40,13 +40,13 @@ fn publicKey(g: Group, secret: bytes) -> Option[bytes]:
     match g:
         case Mixed:
             return Some(
-                mlkem.key(mlkem.Kem768, secret[64:]).public()
-                    + ecdh.publicKey(ecdh.X25519, secret[:32]).value
+                mlkem.Kem768.privateKey(secret[64:]).publicKey()
+                    + ecdh.X25519.publicKey(secret[:32]).value
             )
         case X25519:
-            return ecdh.publicKey(ecdh.X25519, secret[:32])
+            return ecdh.X25519.publicKey(secret[:32])
         case P256:
-            return ecdh.publicKey(ecdh.P256, secret[32:64])
+            return ecdh.P256.publicKey(secret[32:64])
 
 # So one use of X25519 is enough for both.
 pub law mixedEnds(secret: bytes):
@@ -58,13 +58,13 @@ fn shared(g: Group, secret: bytes, answer: bytes) -> Option[bytes]:
     require len(secret) == kept
     match g:
         case Mixed:
-            first = try mlkem.key(mlkem.Kem768, secret[64:]).shared(answer[:sent])
-            second = try ecdh.shared(ecdh.X25519, secret[:32], answer[sent:])
+            first = try mlkem.Kem768.privateKey(secret[64:]).decapsulate(answer[:sent])
+            second = try ecdh.X25519.sharedSecret(secret[:32], answer[sent:])
             return Some(first + second)
         case X25519:
-            return ecdh.shared(ecdh.X25519, secret[:32], answer)
+            return ecdh.X25519.sharedSecret(secret[:32], answer)
         case P256:
-            return ecdh.shared(ecdh.P256, secret[32:64], answer)
+            return ecdh.P256.sharedSecret(secret[32:64], answer)
 
 # secret is 64 bytes that nobody can foresee. None if what the client sent is no
 # key, or if the server has to try another secret.
@@ -72,9 +72,9 @@ fn answer(g: Group, secret: bytes, theirs: bytes) -> Option[Answer]:
     require len(secret) == 64
     match g:
         case Mixed:
-            first = try mlkem.send(mlkem.Kem768, theirs[:open], secret[32:])
+            first = try mlkem.Kem768.encapsulate(theirs[:open], secret[32:])
             second = try simple(ecdh.X25519, secret[:32], theirs[open:])
-            return Some(Answer(first.sent + second.public, first.shared + second.shared))
+            return Some(Answer(first.ciphertext + second.public, first.shared + second.shared))
         case X25519:
             return simple(ecdh.X25519, secret[:32], theirs)
         case P256:
@@ -88,6 +88,6 @@ pub law shape(g: Group, secret: bytes, own: bytes, theirs: bytes):
     ensure answer(g, own, theirs) is None or len(answer(g, own, theirs).value.public) <= 1120
 
 fn simple(k: ecdh.Kind, secret: bytes, theirs: bytes) -> Option[Answer]:
-    require len(secret) == ecdh.width(k)
-    public = try ecdh.publicKey(k, secret)
-    return Some(Answer(public, try ecdh.shared(k, secret, theirs)))
+    require len(secret) == k.size()
+    public = try k.publicKey(secret)
+    return Some(Answer(public, try k.sharedSecret(secret, theirs)))

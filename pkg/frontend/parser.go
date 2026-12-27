@@ -1312,8 +1312,9 @@ func (p *parser) function() *fnDecl {
 		if f.Name = p.peek().text; owned[f.Name] && !(f.Name == optionType && p.ahead(1).text == ".") {
 			p.fresh()
 		}
-		f.Name = p.path().text
-		callable(f.Pos, f.Name)
+		if f.Name = p.path().text; p.self == nil {
+			callable(f.Pos, f.Name)
+		}
 	}
 	lent := p.src.std() && p.spec && self == nil && (p.is(".") || strings.HasPrefix(f.Name, listWord+".") || strings.HasPrefix(f.Name, optionType+".") || strings.HasPrefix(f.Name, mapType+"."))
 	if lent {

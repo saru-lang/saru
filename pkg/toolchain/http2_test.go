@@ -72,7 +72,7 @@ type Pieces(n: int) implements stream.Handler:
                 return Ok
             try talk.write(piece)
 fn run(l: net.Listener, by: tls.Config, pieces: int):
-    require tls.isReady(by)
+    require by.isValid()
     limits = http.Limits(2 * time.second, 5 * time.second, time.second)
     place = Latest(Share(http.secure(by)))
     if pieces == 1:
@@ -80,9 +80,9 @@ fn run(l: net.Listener, by: tls.Config, pieces: int):
     else:
         http.serveSecure(l, place, Whole(1), limits)
 impl f(pieces: int, certificates: bytes, key: bytes) -> int:
-    match tls.identity(certificates, key):
+    match tls.parseIdentity(certificates, key):
         case Some(id):
-            by = tls.config([id], [])
+            by = tls.newConfig([id], [])
             l = net.listen("127.0.0.1:0")
             match l:
                 case Ok(open):
@@ -109,7 +109,7 @@ impl f(addresses: bytes, trusted: bytes, body: bytes) -> bytes:
     mut out: bytes = []
     mut client = http.client()
     mut terms = net.terms(["h2", "http/1.1"])
-    terms.trusted = Some(x509.readAll(trusted))
+    terms.trusted = Some(x509.decodeAll(trusted))
     if not net.areFit(terms):
         return "unfit"
     client.secureBy(terms)

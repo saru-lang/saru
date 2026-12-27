@@ -22,7 +22,7 @@ impl f(s: bytes) -> bytes:
         start = at + 3
         if n < 0 or n > len(s) - start:
             break
-        whole = bzip2.read(s[start:start + n], 2000000)
+        whole = bzip2.decompress(s[start:start + n], 2000000)
         match take whole:
             case Ok(data):
                 out.append("ok ")

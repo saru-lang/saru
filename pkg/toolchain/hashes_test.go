@@ -36,7 +36,7 @@ use std::strings
 # What the kind of hash gives for data in pieces that grow by one, and after it
 # for the same once more.
 fn pieces[H: hash.Hash](kind: H, s: bytes) -> bytes:
-    mut whole = kind.fresh()
+    mut whole = kind.new()
     mut at = 0
     mut out: bytes = []
     for i in range(len(s)):
@@ -83,12 +83,12 @@ impl f(s: bytes) -> bytes:
         broad.read(i, mut out)
     mut code = hmac.new(sha512.new(), s)
     code.add(s[:100])
-    code.restart()
+    code.reset()
     code.add(s[:7])
     code.add(s[7:])
     out.append(code.sum())
     out.append(hkdf.expand(sha1.new(), hkdf.extract(sha1.new(), s[:9], s), s[:50], 99))
-    out.append(pbkdf2.key(sha512.new384(), s[:20], s[20:30], 3, 70))
+    out.append(pbkdf2.deriveKey(sha512.new384(), s[:20], s[20:30], 3, 70))
     return out
 `
 
@@ -195,21 +195,21 @@ impl f(s: bytes) -> bytes:
     mut out: bytes = []
     if len(s) != 700:
         return out
-    a = aes.key(s[:16].clone())
-    b = aes.key(s[:24].clone())
-    c = aes.key(s[:32].clone())
+    a = aes.newKey(s[:16].clone())
+    b = aes.newKey(s[:24].clone())
+    c = aes.newKey(s[:32].clone())
     for i in range(len(s)):
         out.append(a.encrypt(s[i % 80:i % 80 + 16]))
-        out.append(cipher.seal(a, s[40:52], s[:i // 3], s[:i]))
-        out.append(cipher.seal(b, s[41:53], s[:i // 2], s[:i]))
-        z = cipher.seal(c, s[42:54], s[:i], s[:i])
+        out.append(cipher.encryptGcm(a, s[40:52], s[:i // 3], s[:i]))
+        out.append(cipher.encryptGcm(b, s[41:53], s[:i // 2], s[:i]))
+        z = cipher.encryptGcm(c, s[42:54], s[:i], s[:i])
         out.append(z)
-        match cipher.unseal(c, s[42:54], s[:i], z):
+        match cipher.decryptGcm(c, s[42:54], s[:i], z):
             case Some(d):
                 out.append(d)
             case None:
                 out.push(1)
-        match cipher.unseal(c, s[41:53], s[:i], z):
+        match cipher.decryptGcm(c, s[41:53], s[:i], z):
             case Some(_):
                 out.push(2)
             case None:
@@ -261,7 +261,7 @@ use std::crypto::cipher
 fn pieces(key: view bytes, start: view bytes, s: bytes, n: int) -> out: bytes:
     require (len(key) == 16 or len(key) == 24 or len(key) == 32) and len(start) == 16 and n > 0
     ensure true
-    mut c = cipher.Crossing.new(key.clone(), start.clone())
+    mut c = cipher.Ctr.new(key.clone(), start.clone())
     mut done: bytes = []
     mut i = 0
     while i < len(s):
@@ -269,7 +269,7 @@ fn pieces(key: view bytes, start: view bytes, s: bytes, n: int) -> out: bytes:
         decreases len(s) - i
         end = i + n if n < len(s) - i else len(s)
         mut part = s[i:end].clone()
-        c.cross(mut part)
+        c.apply(mut part)
         done.append(part)
         i = end
     return done
@@ -277,19 +277,19 @@ fn pieces(key: view bytes, start: view bytes, s: bytes, n: int) -> out: bytes:
 fn both(key: view bytes, s: bytes, mut out: bytes):
     require (len(key) == 16 or len(key) == 24 or len(key) == 32) and len(s) == 320
     ensure true
-    k = aes.key(key.clone())
+    k = aes.newKey(key.clone())
     first = s[32:48].clone()
     for i in range(1, 60):
         out.append(pieces(key, s[304:], s, i))
-        data = cipher.padded(s[:i].clone())
-        hidden = cipher.chain(k, first, data)
+        data = cipher.pad(s[:i].clone())
+        hidden = cipher.encryptCbc(k, first, data)
         out.append(hidden)
-        match cipher.unpadded(cipher.unchain(k, first, hidden)):
+        match cipher.unpad(cipher.decryptCbc(k, first, hidden)):
             case Some(d):
                 out.append(d)
             case None:
                 out.push(1)
-    out.append(cipher.unchain(k, first, s))
+    out.append(cipher.decryptCbc(k, first, s))
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
@@ -337,8 +337,8 @@ impl f(s: bytes) -> bytes:
     if len(s) != 300:
         return out
     for i in range(100):
-        key = ed25519.owner(s[i:i + 32].clone())
-        mut code = ed25519.sign(key, s[:2 * i])
+        key = ed25519.privateKey(s[i:i + 32].clone())
+        mut code = key.sign(s[:2 * i])
         out.append(key.public)
         out.append(code)
         out.push(1 if ed25519.verify(key.public, s[:2 * i], code) else 0)
@@ -366,21 +366,21 @@ func TestSignaturesAreThoseOfGo(t *testing.T) {
 const agreements = `use std::crypto::ecdh
 
 fn both(mut out: bytes, k: ecdh.Kind, one: bytes, other: bytes):
-    require len(one) == ecdh.width(k) and len(other) == ecdh.width(k)
+    require len(one) == k.size() and len(other) == k.size()
     ensure true
-    a = ecdh.publicKey(k, one)
-    b = ecdh.publicKey(k, other)
+    a = k.publicKey(one)
+    b = k.publicKey(other)
     if a is Some and b is Some:
         out.append(a.value)
-        x = ecdh.shared(k, one, b.value)
-        y = ecdh.shared(k, other, a.value)
+        x = k.sharedSecret(one, b.value)
+        y = k.sharedSecret(other, a.value)
         if x is Some and y is Some:
             out.append(x.value)
             out.push(1 if x.value == y.value else 0)
         mut wrong = b.value.clone()
         if len(wrong) > 40:
             wrong[40] = wrong[40] ^ 1
-        out.push(1 if ecdh.shared(k, one, wrong) is None else 0)
+        out.push(1 if k.sharedSecret(one, wrong) is None else 0)
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
@@ -394,8 +394,8 @@ impl f(s: bytes) -> bytes:
     for i in range(32):
         invariant len(zeros) == i
         zeros.push(0)
-    out.push(1 if ecdh.shared(ecdh.X25519, s[:32], zeros) is None else 0)
-    out.push(1 if ecdh.publicKey(ecdh.P256, zeros) is None else 0)
+    out.push(1 if ecdh.X25519.sharedSecret(s[:32], zeros) is None else 0)
+    out.push(1 if ecdh.P256.publicKey(zeros) is None else 0)
     return out
 `
 
@@ -435,35 +435,35 @@ const enclosures = `use std::crypto::mlkem
 fn both(mut out: bytes, k: mlkem.Kind, seed: bytes, chance: bytes):
     require len(seed) == 64 and len(chance) == 32
     ensure true
-    key = mlkem.key(k, seed.clone())
-    public = key.public()
+    key = k.privateKey(seed.clone())
+    public = key.publicKey()
     out.append(public)
-    match mlkem.send(k, public, chance):
+    match k.encapsulate(public, chance):
         case Some(s):
             out.append(s.shared)
-            out.append(s.sent)
-            mut sent = s.sent.clone()
-            match key.shared(sent):
+            out.append(s.ciphertext)
+            mut sent = s.ciphertext.clone()
+            match key.decapsulate(sent):
                 case Some(x):
                     out.append(x)
                 case None:
                     pass
             if len(sent) > 700:
                 sent[700] = sent[700] ^ 1
-            match key.shared(sent):
+            match key.decapsulate(sent):
                 case Some(x):
                     out.append(x)
                 case None:
                     pass
-            out.push(1 if key.shared(sent[1:]) is None else 0)
+            out.push(1 if key.decapsulate(sent[1:]) is None else 0)
         case None:
             pass
     mut wrong = public.clone()
     if len(wrong) > 2:
         wrong[0] = 0xff
         wrong[1] = 0xff
-    out.push(1 if mlkem.send(k, wrong, chance) is None else 0)
-    out.push(1 if mlkem.send(k, public[1:], chance) is None else 0)
+    out.push(1 if k.encapsulate(wrong, chance) is None else 0)
+    out.push(1 if k.encapsulate(public[1:], chance) is None else 0)
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []

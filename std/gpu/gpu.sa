@@ -12,7 +12,7 @@ pub impl Gpu:
     device: int
     queue: int
 
-    pub impl shader(self, text: bytes, vertex: bytes, fragment: bytes) -> Result[Shader, Problem]:
+    pub impl newShader(self, text: bytes, vertex: bytes, fragment: bytes) -> Result[Shader, Problem]:
         if not isMain():
             return Err(NotMain)
         room = objc.pool()
@@ -20,7 +20,7 @@ pub impl Gpu:
         objc.drain(room)
         return out
 
-    pub impl vertices(self, data: bytes, each: int) -> Result[Vertices, Problem]:
+    pub impl newVertices(self, data: bytes, each: int) -> Result[Vertices, Problem]:
         if syscall.linux or not isMain():
             return Err(NotMain)
         b = filled(
@@ -30,7 +30,7 @@ pub impl Gpu:
             return Err(NoRoom)
         return Ok(Vertices.of(b, len(data) // each))
 
-    pub impl surface(self, w: window.Window) -> Result[Surface, Problem]:
+    pub impl newSurface(self, w: window.Window) -> Result[Surface, Problem]:
         if not isMain():
             return Err(NotMain)
         room = objc.pool()
@@ -52,7 +52,7 @@ pub impl Gpu:
         objc.drain(room)
         return Ok(out)
 
-    pub impl canvas(self, width: int, height: int) -> Result[Canvas, Problem]:
+    pub impl newCanvas(self, width: int, height: int) -> Result[Canvas, Problem]:
         if not isMain():
             return Err(NotMain)
         room = objc.pool()
@@ -193,7 +193,7 @@ pub impl Surface:
     queue: int
     window: int
 
-    pub impl frame(self, background: Color) -> Option[Frame]:
+    pub impl newFrame(self, background: Color) -> Option[Frame]:
         if not isMain():
             return None
         # Bit 1 says that somebody sees the window. The system lets a program draw
@@ -221,7 +221,7 @@ pub impl Surface:
 
 # A frame on a texture. It owns the drawable.
 fn begun(queue: int, texture: int, drawable: int, background: Color) -> Frame:
-    ensure result.open
+    ensure result.isOpen
     how = objc.send(objc.class("MTLRenderPassDescriptor\0"), "renderPassDescriptor\0", 0, 0, 0, 0)
     to = target(how)
     tell(to, "setTexture:\0", texture)
@@ -255,7 +255,7 @@ pub impl Canvas:
     pub width: int
     pub height: int
 
-    pub impl frame(self, background: Color) -> Option[Frame]:
+    pub impl newFrame(self, background: Color) -> Option[Frame]:
         if not isMain():
             return None
         room = objc.pool()
@@ -263,7 +263,7 @@ pub impl Canvas:
         objc.drain(room)
         return Some(out)
 
-    pub impl read(self) -> image.Image:
+    pub impl toImage(self) -> image.Image:
         count = self.width * self.height * 4
         mut out: bytes = []
         out.reserve(count)
@@ -284,7 +284,7 @@ pub impl Canvas:
         for i in range(self.width * self.height):
             invariant len(out) == count
             out.swap(4 * i, 4 * i + 2)
-        return image.Image.of(self.width, self.height, out)
+        return image.Image.fromPixels(self.width, self.height, out)
 
     fn of(texture: int, queue: int, width: int, height: int) -> Canvas:
         require 0 < width < largest and 0 < height < largest
@@ -305,9 +305,9 @@ pub impl Frame:
     commands: int
     encoder: int
     drawable: int  # 0 for a canvas
-    pub open: bool
+    pub isOpen: bool
 
-    pub impl give(self, data: bytes):
+    pub impl setData(self, data: bytes):
         if not syscall.linux:
             handOver(
                 self.encoder, objc.name("setVertexBytes:length:atIndex:\0"), data, len(data), 1
@@ -325,7 +325,7 @@ pub impl Frame:
             self.encoder, "drawPrimitives:vertexStart:vertexCount:\0", 3, first, count, 0
         )
 
-    pub impl finish(mut self):
+    pub impl submit(mut self):
         room = objc.pool()
         tell(self.encoder, "endEncoding\0", 0)
         if self.drawable != 0:
@@ -334,14 +334,14 @@ pub impl Frame:
         if self.drawable == 0:
             tell(self.commands, "waitUntilCompleted\0", 0)
         objc.drain(room)
-        self.open = false
+        self.isOpen = false
 
     fn of(commands: int, encoder: int, drawable: int) -> Frame:
-        ensure result.open
+        ensure result.isOpen
         return Frame(commands, encoder, drawable, true)
 
     fn drop(self):
-        if self.open:
+        if self.isOpen:
             tell(self.encoder, "endEncoding\0", 0)
         release(self.encoder)
         release(self.commands)
@@ -368,12 +368,12 @@ extern fn firstDevice() -> int:
 extern fn moment() -> f64:
     macos-arm64 = "CACurrentMediaTime" in "/System/Library/Frameworks/QuartzCore.framework/QuartzCore"
 
-pub impl floats(xs: List[f64]) -> bytes:
+pub impl encodeFloats(xs: List[f64]) -> bytes:
     mut out: bytes = []
     out.reserve(4 * len(xs))
     for i, x in xs:
         invariant len(out) == 4 * i
-        n = math.float32bits(x)
+        n = math.float32Bits(x)
         for k in range(4):
             invariant len(out) == 4 * i + k
             out.push((n >> (8 * k)) & 255)

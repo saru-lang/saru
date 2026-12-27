@@ -69,8 +69,8 @@ impl f(s: bytes) -> bytes:
     mut out: bytes = []
     if len(s) != %d:
         return out
-    below = image.Image.of(%d, %d, s[0:%d].clone())
-    top = image.Image.of(%d, %d, s[%d:%d].clone())
+    below = image.Image.fromPixels(%d, %d, s[0:%d].clone())
+    top = image.Image.fromPixels(%d, %d, s[%d:%d].clone())
     c = color.Color(200, 10, 60, 190)
 `, w*h*4+pw*ph*4, w, h, w*h*4, pw, ph, w*h*4, w*h*4+pw*ph*4)
 	var want bytes.Buffer
@@ -88,8 +88,8 @@ impl f(s: bytes) -> bytes:
 			try(fmt.Sprintf(call, x, y), func(to raster) { top.onto(to, x, y, how) })
 		}
 		put("copy(%%s, top, %d, %d)", func(to, from []byte) { copy(to, from) })
-		put("over(%%s, top, %d, %d)", laid)
-		put("through(%%s, c, top, %d, %d)", func(to, from []byte) {
+		put("drawOver(%%s, top, %d, %d)", laid)
+		put("fillThrough(%%s, c, top, %d, %d)", func(to, from []byte) {
 			laid(to, []byte{red[0], red[1], red[2], byte((int(red[3])*int(from[3]) + 127) / 255)})
 		})
 		put(fmt.Sprintf("fill(%%%%s, image.Area(%%d, %%d, %d, %d), c)", pw, ph), func(to, from []byte) { copy(to, red) })

@@ -230,13 +230,13 @@ func (l *lowering) bits(name string, in [][]*Value) *Value {
 		return v
 	}
 	switch name {
-	case "len64":
+	case "bitLength64":
 		return l.op(Sub, l.num(64), l.emit(Clear, 0, x))
 	case "leadingZeros64":
 		return l.emit(Clear, 0, x)
 	case "trailingZeros64":
 		return l.emit(Low, 0, x)
-	case "onesCount64":
+	case "countOnes64":
 		return l.emit(Ones, 0, x)
 	case "reverse64":
 		return l.emit(Flip, 0, x)

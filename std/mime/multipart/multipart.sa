@@ -3,10 +3,10 @@ use std::mime
 use std::net::textproto
 use std::strings
 
-pub impl isMark(s: bytes) -> bool:
+pub impl isBoundary(s: bytes) -> bool:
     return 0 < len(s) and len(s) <= 70 and mime.isWord(s)
 
-pub impl mark(chance: bytes) -> string:
+pub impl newBoundary(chance: bytes) -> string:
     return hex.encode(chance)
 
 proof madeMarksAreMarks(chance: bytes):
@@ -16,8 +16,8 @@ proof madeMarksAreMarks(chance: bytes):
         assert hex.value(out[k]) is Some
     assert mime.isWord(out)
 
-pub impl kindOf(mark: string) -> string:
-    return f"multipart/form-data; boundary={mark}"
+pub impl contentType(boundary: string) -> string:
+    return f"multipart/form-data; boundary={boundary}"
 
 impl value(ps: List[mime.Parameter], name: bytes) -> Option[view bytes] from ps:
     mut i = 0
@@ -36,7 +36,7 @@ impl value(ps: List[mime.Parameter], name: bytes) -> Option[view bytes] from ps:
     assert value(ps[len(ps):], name) is None
     return None
 
-pub impl markOf(kind: bytes) -> Option[bytes]:
+pub impl boundaryOf(kind: bytes) -> Option[bytes]:
     match mime.parse(kind):
         case None:
             return None
@@ -49,18 +49,18 @@ pub impl markOf(kind: bytes) -> Option[bytes]:
                 case Some(v):
                     return Some(v.clone())
 
-proof markComesBack(mark: string):
-    m = mime.Media("multipart/form-data", [mime.Parameter("boundary", mark)])
-    assert mime.isSound(m)
+proof markComesBack(boundary: string):
+    m = mime.Media("multipart/form-data", [mime.Parameter("boundary", boundary)])
+    assert m.isValid()
     mime.comesBack(m)
-    assert mime.write(m) == kindOf(mark).bytes
-    assert mime.parse(kindOf(mark)) == Some(m)
-    assert value(m.parameters, "boundary") == Some(mark.bytes)
-    assert markOf(kindOf(mark)) == Some(mark.bytes)
+    assert m.toBytes() == contentType(boundary).bytes
+    assert mime.parse(contentType(boundary)) == Some(m)
+    assert value(m.parameters, "boundary") == Some(boundary.bytes)
+    assert boundaryOf(contentType(boundary)) == Some(boundary.bytes)
 
 pub impl field(name: bytes, value: bytes) -> Part:
     form = mime.Media("form-data", [mime.Parameter("name", name.clone())])
-    return Part([textproto.Header("Content-Disposition", mime.write(form))], value.clone())
+    return Part([textproto.Header("Content-Disposition", form.toBytes())], value.clone())
 
 pub impl file(name: bytes, called: bytes, kind: bytes, data: bytes) -> Part:
     form = mime.Media(
@@ -68,7 +68,7 @@ pub impl file(name: bytes, called: bytes, kind: bytes, data: bytes) -> Part:
     )
     return Part(
         [
-            textproto.Header("Content-Disposition", mime.write(form)),
+            textproto.Header("Content-Disposition", form.toBytes()),
             textproto.Header("Content-Type", kind.clone())
         ],
         data.clone()
@@ -102,29 +102,16 @@ impl formValue(p: Part, name: bytes) -> Option[bytes]:
     assert textproto.get(p.headers[len(p.headers):], "Content-Disposition") is None
     return None
 
-pub impl nameOf(p: Part) -> Option[bytes]:
-    return formValue(p, "name")
-
-pub impl fileOf(p: Part) -> Option[bytes]:
-    match formValue(p, "filename"):
-        case None:
-            return None
-        case Some(called):
-            cut = strings.lastIndexAny(called, "/\\")
-            if cut is Some:
-                return Some(called[cut.value + 1:].clone())
-            return Some(called)
-
 proof fieldComesBack(name: bytes, value: bytes):
     form = mime.Media("form-data", [mime.Parameter("name", name)])
-    assert field(name, value).headers == [textproto.Header("Content-Disposition", mime.write(form))]
+    assert field(name, value).headers == [textproto.Header("Content-Disposition", form.toBytes())]
     assert textproto.isName("Content-Disposition")
-    assert mime.isSound(form)
+    assert form.isValid()
     mime.writtenIsValue(form)
-    assert textproto.isValue(mime.write(form))
-    assert mime.isSound(form)
+    assert textproto.isValue(form.toBytes())
+    assert form.isValid()
     mime.comesBack(form)
-    assert mime.parse(mime.write(form)) == Some(form)
+    assert mime.parse(form.toBytes()) == Some(form)
     assert value(form.parameters, "name") == Some(name)
     assert "name" != "filename"
     assert value([], "filename") is None
@@ -140,22 +127,22 @@ proof fieldComesBack(name: bytes, value: bytes):
     oneHeader(field(name, value), form, "filename")
     assert formValue(field(name, value), "filename") is None
     assert formValue(field(name, value), "name") == Some(name)
-    assert nameOf(field(name, value)) == Some(name)
-    assert fileOf(field(name, value)) is None
+    assert field(name, value).name() == Some(name)
+    assert field(name, value).fileName() is None
 
 proof fileComesBack(name: bytes, called: bytes, kind: bytes, data: bytes):
     form = mime.Media(
         "form-data", [mime.Parameter("name", name), mime.Parameter("filename", called)]
     )
-    assert mime.isSound(form)
+    assert form.isValid()
     mime.writtenIsValue(form)
     mime.comesBack(form)
     p = file(name, called, kind, data)
     assert textproto.isName("Content-Disposition") and textproto.isName("Content-Type")
-    assert textproto.isValue(mime.write(form))
+    assert textproto.isValue(form.toBytes())
     assert p.headers
         == [
-            textproto.Header("Content-Disposition", mime.write(form)),
+            textproto.Header("Content-Disposition", form.toBytes()),
             textproto.Header("Content-Type", kind)
         ]
     assert textproto.isSound(p.headers)
@@ -167,9 +154,9 @@ proof fileComesBack(name: bytes, called: bytes, kind: bytes, data: bytes):
     assert value(form.parameters, "filename") == Some(called)
     assert formValue(p, "filename") == Some(called)
     slashes(called, p)
-    assert nameOf(file(name, called, kind, data)) == Some(name)
+    assert file(name, called, kind, data).name() == Some(name)
     assert all(c != '/' and c != '\\' for c in called)
-        == (fileOf(file(name, called, kind, data)) == Some(called))
+        == (file(name, called, kind, data).fileName() == Some(called))
 
 lemma valueNoneOne(ps: List[mime.Parameter], name: bytes):
     require len(ps) == 1 and ps[0].name != name
@@ -188,18 +175,18 @@ impl blankEnd(s: bytes, i: int) -> int:
     assert blankEnd(s, j) == j
     return j
 
-impl edge(s: bytes, mark: bytes, i: int) -> Option[Edge]:
-    if i < 0 or i > len(s) - 2 - len(mark):
+impl edge(s: bytes, boundary: bytes, i: int) -> Option[Edge]:
+    if i < 0 or i > len(s) - 2 - len(boundary):
         return None
-    start = i + 2 + len(mark)
-    if s[i] != '-' or s[i + 1] != '-' or s[i + 2:start] != mark:
+    start = i + 2 + len(boundary)
+    if s[i] != '-' or s[i + 1] != '-' or s[i + 2:start] != boundary:
         proof:
-            if s[i:start] == "--" + mark:
+            if s[i:start] == "--" + boundary:
                 assert s[i:start][0] == '-' and s[i:start][1] == '-'
                 assert s[i + 2:start] == s[i:start][2:]
-                assert ("--" + mark)[2:] == mark
+                assert ("--" + boundary)[2:] == boundary
         return None
-    assert s[i:start] == "--" + mark
+    assert s[i:start] == "--" + boundary
     if start > len(s) - 2:
         return None
     if s[start] == '-' and s[start + 1] == '-':
@@ -213,26 +200,26 @@ impl edge(s: bytes, mark: bytes, i: int) -> Option[Edge]:
     assert end + 2 > len(s) or s[end:end + 2] != "\r\n"
     return None
 
-impl find(s: bytes, mark: bytes, i: int) -> Option[Found]:
+impl find(s: bytes, boundary: bytes, i: int) -> Option[Found]:
     if i < 0 or i > len(s) - 2:
         return None
     mut j = i
     while j <= len(s) - 2:
         invariant i <= j <= len(s)
-        invariant find(s, mark, j) == find(s, mark, i)
+        invariant find(s, boundary, j) == find(s, boundary, i)
         decreases len(s) - j
         if s[j] == '\r' and s[j + 1] == '\n':
             assert s[j:j + 2] == "\r\n"
-            match edge(s, mark, j + 2):
+            match edge(s, boundary, j + 2):
                 case Some(next):
                     return Some(Found(j, next))
                 case None:
                     pass
         else:
             assert s[j:j + 2] != "\r\n"
-        assert find(s, mark, j) == find(s, mark, j + 1)
+        assert find(s, boundary, j) == find(s, boundary, j + 1)
         j += 1
-    assert find(s, mark, j) is None
+    assert find(s, boundary, j) is None
     return None
 
 fn prepend(done: List[Part], r: Result[List[Part], Problem]) -> Result[List[Part], Problem]:
@@ -242,25 +229,25 @@ fn prepend(done: List[Part], r: Result[List[Part], Problem]) -> Result[List[Part
         case Err(why):
             return Err(why)
 
-impl parts(s: bytes, mark: bytes, e: Edge) -> Result[List[Part], Problem]:
+impl parts(s: bytes, boundary: bytes, e: Edge) -> Result[List[Part], Problem]:
     mut done: List[Part] = []
     mut last = e.last
     mut next = e.next
     while not last:
-        invariant parts(s, mark, e) == prepend(done, parts(s, mark, Edge(last, next)))
+        invariant parts(s, boundary, e) == prepend(done, parts(s, boundary, Edge(last, next)))
         decreases len(s) - next
         if next < 0 or next > len(s):
-            return Err(Bad)
+            return Err(Malformed)
         match take textproto.read(s, next):
             case Err(why):
                 if why is textproto.Cut:
-                    return Err(Cut)
-                return Err(Bad)
+                    return Err(Truncated)
+                return Err(Malformed)
             case Ok(found):
                 mut head = found
-                match find(s, mark, head.next):
+                match find(s, boundary, head.next):
                     case None:
-                        return Err(Cut)
+                        return Err(Truncated)
                     case Some(f):
                         data = s[head.next:f.end].clone()
                         headers = head.headers.replace([])
@@ -268,96 +255,96 @@ impl parts(s: bytes, mark: bytes, e: Edge) -> Result[List[Part], Problem]:
                         proof:
                             before = done
                             e0 = Edge(last, next)
-                            tail = parts(s, mark, f.edge)
+                            tail = parts(s, boundary, f.edge)
                             match tail:
                                 case Ok(more):
-                                    assert parts(s, mark, Edge(last, next)) == Ok([part] + more)
+                                    assert parts(s, boundary, Edge(last, next)) == Ok([part] + more)
                                     assert before + ([part] + more) == (before + [part]) + more
                                 case Err(why):
-                                    assert parts(s, mark, Edge(last, next)) == Err(why)
+                                    assert parts(s, boundary, Edge(last, next)) == Err(why)
                         done.push(part)
                         last = f.edge.last
                         next = f.edge.next
                         proof:
                             assert Edge(last, next) == f.edge
                             assert done == before + [part]
-                            assert prepend(done, tail) == prepend(before, parts(s, mark, e0))
+                            assert prepend(done, tail) == prepend(before, parts(s, boundary, e0))
     return Ok(done)
 
-pub impl read(s: bytes, mark: bytes) -> Result[List[Part], Problem]:
-    match edge(s, mark, 0):
+pub impl decode(s: bytes, boundary: bytes) -> Result[List[Part], Problem]:
+    match edge(s, boundary, 0):
         case Some(first):
-            return parts(s, mark, first)
+            return parts(s, boundary, first)
         case None:
-            match find(s, mark, 0):
+            match find(s, boundary, 0):
                 case Some(f):
-                    return parts(s, mark, f.edge)
+                    return parts(s, boundary, f.edge)
                 case None:
-                    return Err(Cut)
+                    return Err(Truncated)
 
-pub impl write(ps: List[Part], mark: bytes) -> bytes:
+pub impl encode(ps: List[Part], boundary: bytes) -> bytes:
     mut out: bytes = []
     for i, p in ps:
-        invariant out == written(ps, mark, i)
+        invariant out == written(ps, boundary, i)
         out.append("--")
-        out.append(mark)
+        out.append(boundary)
         out.append("\r\n")
         out.append(textproto.write(p.headers))
         out.append(p.data)
         out.append("\r\n")
     out.append("--")
-    out.append(mark)
+    out.append(boundary)
     out.append("--\r\n")
     return out
 
 # The body from the first of these parts on.
-fn body(ps: List[Part], mark: bytes) -> bytes:
+fn body(ps: List[Part], boundary: bytes) -> bytes:
     decreases len(ps)
     if len(ps) == 0:
-        return "--" + mark + "--\r\n"
-    return "--" + mark + "\r\n" + textproto.write(ps[0].headers) + ps[0].data + "\r\n" + body(ps[1:], mark)
+        return "--" + boundary + "--\r\n"
+    return "--" + boundary + "\r\n" + textproto.write(ps[0].headers) + ps[0].data + "\r\n" + body(ps[1:], boundary)
 
-lemma writtenHead(ps: List[Part], mark: bytes, n: int):
+lemma writtenHead(ps: List[Part], boundary: bytes, n: int):
     require 0 < n <= len(ps)
-    ensure written(ps, mark, n)
-        == "--" + mark + "\r\n" + textproto.write(ps[0].headers) + ps[0].data + "\r\n"
-            + written(ps[1:], mark, n - 1)
+    ensure written(ps, boundary, n)
+        == "--" + boundary + "\r\n" + textproto.write(ps[0].headers) + ps[0].data + "\r\n"
+            + written(ps[1:], boundary, n - 1)
     decreases n
     pass
 
-lemma writtenBody(ps: List[Part], mark: bytes):
-    ensure write(ps, mark) == body(ps, mark)
+lemma writtenBody(ps: List[Part], boundary: bytes):
+    ensure encode(ps, boundary) == body(ps, boundary)
     decreases len(ps)
-    stop = "--" + mark + "--\r\n"
+    stop = "--" + boundary + "--\r\n"
     if len(ps) == 0:
-        assert written(ps, mark, 0) == ""
+        assert written(ps, boundary, 0) == ""
     else:
-        writtenHead(ps, mark, len(ps))
-        writtenBody(ps[1:], mark)
-        head = "--" + mark + "\r\n" + textproto.write(ps[0].headers) + ps[0].data + "\r\n"
-        assert head + written(ps[1:], mark, len(ps) - 1) + stop
-            == head + (written(ps[1:], mark, len(ps) - 1) + stop)
+        writtenHead(ps, boundary, len(ps))
+        writtenBody(ps[1:], boundary)
+        head = "--" + boundary + "\r\n" + textproto.write(ps[0].headers) + ps[0].data + "\r\n"
+        assert head + written(ps[1:], boundary, len(ps) - 1) + stop
+            == head + (written(ps[1:], boundary, len(ps) - 1) + stop)
 
 # No edge begins within the data of a part.
-lemma noEdgeInData(s: bytes, mark: bytes, d: int, data: bytes, j: int):
-    require isMark(mark)
+lemma noEdgeInData(s: bytes, boundary: bytes, d: int, data: bytes, j: int):
+    require isBoundary(boundary)
     require 0 <= d <= j < d + len(data) and d + len(data) + 2 <= len(s)
     require s[d:d + len(data)] == data and s[d + len(data)] == '\r'
-    require not strings.contains("\r\n" + data, "\r\n--" + mark)
-    ensure s[j:j + 2] != "\r\n" or edge(s, mark, j + 2) is None
-    if s[j:j + 2] == "\r\n" and edge(s, mark, j + 2) is Some:
-        pat = "\r\n--" + mark
+    require not strings.contains("\r\n" + data, "\r\n--" + boundary)
+    ensure s[j:j + 2] != "\r\n" or edge(s, boundary, j + 2) is None
+    if s[j:j + 2] == "\r\n" and edge(s, boundary, j + 2) is Some:
+        pat = "\r\n--" + boundary
         n = len(pat)
-        assert s[j + 2:j + 4 + len(mark)] == "--" + mark
+        assert s[j + 2:j + 4 + len(boundary)] == "--" + boundary
         assert s[j:j + n] == pat:
-            assert s[j:j + n] == s[j:j + 2] + s[j + 2:j + 4 + len(mark)]
+            assert s[j:j + n] == s[j:j + 2] + s[j + 2:j + 4 + len(boundary)]
         q = d + len(data) - j
         if q < n:
             assert s[j:j + n][q] == pat[q]
             assert s[j + q] == pat[q]
             assert pat[q] != '\r':
                 if q >= 4:
-                    assert pat[q] == mark[q - 4]
+                    assert pat[q] == boundary[q - 4]
         else:
             t = "\r\n" + data
             i = j - d + 2
@@ -368,68 +355,68 @@ lemma noEdgeInData(s: bytes, mark: bytes, d: int, data: bytes, j: int):
             assert strings.contains(t, pat)
 
 # find comes to the first place where an edge is.
-lemma findFirst(s: bytes, mark: bytes, i: int, e: int):
+lemma findFirst(s: bytes, boundary: bytes, i: int, e: int):
     require 0 <= i <= e and e + 2 <= len(s)
-    require s[e:e + 2] == "\r\n" and edge(s, mark, e + 2) is Some
-    require all(s[j:j + 2] != "\r\n" or edge(s, mark, j + 2) is None for j in range(i, e))
-    ensure find(s, mark, i) == Some(Found(e, edge(s, mark, e + 2).value))
+    require s[e:e + 2] == "\r\n" and edge(s, boundary, e + 2) is Some
+    require all(s[j:j + 2] != "\r\n" or edge(s, boundary, j + 2) is None for j in range(i, e))
+    ensure find(s, boundary, i) == Some(Found(e, edge(s, boundary, e + 2).value))
     decreases e - i
     pass
 
-lemma edgeLast(s: bytes, mark: bytes, at: int):
-    require 0 <= at <= len(s) and s[at:] == "--" + mark + "--\r\n"
-    ensure edge(s, mark, at) is Some and edge(s, mark, at).value.last
-    start = at + 2 + len(mark)
-    whole = "--" + mark + "--\r\n"
-    assert s[at:start] == whole[:2 + len(mark)]
-    assert whole[:2 + len(mark)] == "--" + mark
-    assert s[start:start + 2] == whole[2 + len(mark):4 + len(mark)]
+lemma edgeLast(s: bytes, boundary: bytes, at: int):
+    require 0 <= at <= len(s) and s[at:] == "--" + boundary + "--\r\n"
+    ensure edge(s, boundary, at) is Some and edge(s, boundary, at).value.last
+    start = at + 2 + len(boundary)
+    whole = "--" + boundary + "--\r\n"
+    assert s[at:start] == whole[:2 + len(boundary)]
+    assert whole[:2 + len(boundary)] == "--" + boundary
+    assert s[start:start + 2] == whole[2 + len(boundary):4 + len(boundary)]
     assert s[start:start + 2] == "--"
 
-lemma edgeNext(s: bytes, mark: bytes, at: int, rest: bytes):
-    require 0 <= at <= len(s) and s[at:] == "--" + mark + "\r\n" + rest
-    ensure edge(s, mark, at) == Some(Edge(false, at + 4 + len(mark)))
-    start = at + 2 + len(mark)
-    whole = "--" + mark + "\r\n" + rest
-    assert s[at:start] == whole[:2 + len(mark)]
-    assert whole[:2 + len(mark)] == "--" + mark
-    assert s[start:start + 2] == whole[2 + len(mark):4 + len(mark)]
+lemma edgeNext(s: bytes, boundary: bytes, at: int, rest: bytes):
+    require 0 <= at <= len(s) and s[at:] == "--" + boundary + "\r\n" + rest
+    ensure edge(s, boundary, at) == Some(Edge(false, at + 4 + len(boundary)))
+    start = at + 2 + len(boundary)
+    whole = "--" + boundary + "\r\n" + rest
+    assert s[at:start] == whole[:2 + len(boundary)]
+    assert whole[:2 + len(boundary)] == "--" + boundary
+    assert s[start:start + 2] == whole[2 + len(boundary):4 + len(boundary)]
     assert s[start:start + 2] == "\r\n"
     assert s[start] == '\r' and s[start + 1] == '\n'
     assert blankEnd(s, start) == start
     assert len(s) - at == len(whole)
     assert start + 2 <= len(s)
-    lineEdge(s, mark, at)
+    lineEdge(s, boundary, at)
 
-lemma lineEdge(s: bytes, mark: bytes, at: int):
-    require 0 <= at and at + 4 + len(mark) <= len(s)
-    require s[at:at + 2 + len(mark)] == "--" + mark
-    require s[at + 2 + len(mark)] == '\r' and s[at + 3 + len(mark)] == '\n'
-    ensure edge(s, mark, at) == Some(Edge(false, at + 4 + len(mark)))
-    start = at + 2 + len(mark)
+lemma lineEdge(s: bytes, boundary: bytes, at: int):
+    require 0 <= at and at + 4 + len(boundary) <= len(s)
+    require s[at:at + 2 + len(boundary)] == "--" + boundary
+    require s[at + 2 + len(boundary)] == '\r' and s[at + 3 + len(boundary)] == '\n'
+    ensure edge(s, boundary, at) == Some(Edge(false, at + 4 + len(boundary)))
+    start = at + 2 + len(boundary)
     assert s[start:start + 2] == "\r\n"
     assert s[start:start + 2] != "--"
     assert blankEnd(s, start) == start
 
-lemma partsRead(s: bytes, mark: bytes, ps: List[Part], at: int):
-    require isMark(mark)
-    require all(textproto.isSound(p.headers) and not strings.contains("\r\n" + p.data, "\r\n--" + mark) for p in ps)
-    require 0 <= at <= len(s) and s[at:] == body(ps, mark)
-    ensure edge(s, mark, at) is Some
-    ensure parts(s, mark, edge(s, mark, at).value) == Ok(ps)
+lemma partsRead(s: bytes, boundary: bytes, ps: List[Part], at: int):
+    require isBoundary(boundary)
+    require all(textproto.isSound(p.headers) and not strings.contains("\r\n" + p.data, "\r\n--" + boundary) for p in ps)
+    require 0 <= at <= len(s) and s[at:] == body(ps, boundary)
+    ensure edge(s, boundary, at) is Some
+    ensure parts(s, boundary, edge(s, boundary, at).value) == Ok(ps)
     decreases len(ps)
     if len(ps) == 0:
-        edgeLast(s, mark, at)
+        edgeLast(s, boundary, at)
     else:
         p = ps[0]
         others = ps[1:]
         w = textproto.write(p.headers)
-        after = p.data + "\r\n" + body(others, mark)
-        assert s[at:] == "--" + mark + "\r\n" + (w + after)
-        edgeNext(s, mark, at, w + after)
-        n = at + 4 + len(mark)
+        after = p.data + "\r\n" + body(others, boundary)
+        assert s[at:] == "--" + boundary + "\r\n" + (w + after)
+        edgeNext(s, boundary, at, w + after)
+        n = at + 4 + len(boundary)
         assert s[n:] == w + after:
-            assert s[n:] == s[at:][4 + len(mark):]
+            assert s[n:] == s[at:][4 + len(boundary):]
         before = s[:n]
         assert s == before + s[n:]
         assert s == before + w + after
@@ -444,18 +431,18 @@ lemma partsRead(s: bytes, mark: bytes, ps: List[Part], at: int):
         assert s[end:end + 2] == "\r\n":
             assert s[end:end + 2] == after[len(p.data):len(p.data) + 2]
         assert s[end] == '\r'
-        assert s[end + 2:] == body(others, mark):
+        assert s[end + 2:] == body(others, boundary):
             assert s[end + 2:] == after[len(p.data) + 2:]
-        partsRead(s, mark, others, end + 2)
-        assert all(s[j:j + 2] != "\r\n" or edge(s, mark, j + 2) is None for j in range(d, end)):
-            noEdgeInData(s, mark, d, p.data, j)
-        findFirst(s, mark, d, end)
+        partsRead(s, boundary, others, end + 2)
+        assert all(s[j:j + 2] != "\r\n" or edge(s, boundary, j + 2) is None for j in range(d, end)):
+            noEdgeInData(s, boundary, d, p.data, j)
+        findFirst(s, boundary, d, end)
         assert Part(p.headers, p.data) == p
         consTail(ps)
 
 lemma slashes(called: bytes, p: Part):
     require formValue(p, "filename") == Some(called)
-    ensure all(c != '/' and c != '\\' for c in called) == (fileOf(p) == Some(called))
+    ensure all(c != '/' and c != '\\' for c in called) == (p.fileName() == Some(called))
     these: view bytes = "/\\"
     assert len(these) == 2 and these[0] == '/' and these[1] == '\\'
     cut = strings.lastIndexAny(called, these)
@@ -463,7 +450,7 @@ lemma slashes(called: bytes, p: Part):
         k = cut.value
         assert called[k] == '/' or called[k] == '\\'
         assert not all(c != '/' and c != '\\' for c in called)
-        assert fileOf(p) == Some(called[k + 1:])
+        assert p.fileName() == Some(called[k + 1:])
         assert len(called[k + 1:]) < len(called)
     else:
         assert all(called[k] != '/' and called[k] != '\\' for k in range(len(called))):
@@ -471,7 +458,7 @@ lemma slashes(called: bytes, p: Part):
             assert not called[k] in these
             notIn(called[k], these, 0)
             notIn(called[k], these, 1)
-        assert fileOf(p) == Some(called)
+        assert p.fileName() == Some(called)
 
 lemma notIn(c: int, these: bytes, i: int):
     require not c in these and 0 <= i < len(these)
@@ -483,15 +470,15 @@ lemma consTail(ps: List[Part]):
     ensure ps == [ps[0]] + ps[1:]
     pass
 
-proof comesBack(ps: List[Part], mark: bytes):
-    writtenBody(ps, mark)
-    s = write(ps, mark)
-    assert s[0:] == body(ps, mark)
-    partsRead(s, mark, ps, 0)
+proof comesBack(ps: List[Part], boundary: bytes):
+    writtenBody(ps, boundary)
+    s = encode(ps, boundary)
+    assert s[0:] == body(ps, boundary)
+    partsRead(s, boundary, ps, 0)
 
 lemma oneHeader(p: Part, form: mime.Media, name: bytes):
-    require mime.isSound(form) and form.kind == "form-data"
-    require len(p.headers) > 0 and p.headers[0] == textproto.Header("Content-Disposition", mime.write(form))
+    require form.isValid() and form.kind == "form-data"
+    require len(p.headers) > 0 and p.headers[0] == textproto.Header("Content-Disposition", form.toBytes())
     require len(p.headers) == 1 or len(p.headers) == 2 and p.headers[1].name == "Content-Type"
     ensure formValue(p, name) == value(form.parameters, name)
     mime.comesBack(form)
@@ -499,6 +486,20 @@ lemma oneHeader(p: Part, form: mime.Media, name: bytes):
     assert strings.equalFold(p.headers[0].name, wanted)
     assert len("Content-Type") != len(wanted)
     assert len(p.headers) == 1 or not strings.equalFold(p.headers[1].name, wanted)
-    assert textproto.values(p.headers, wanted) == [mime.write(form)]
-    assert textproto.get(p.headers, wanted) == Some(mime.write(form))
-    assert mime.parse(mime.write(form)) == Some(form)
+    assert textproto.values(p.headers, wanted) == [form.toBytes()]
+    assert textproto.get(p.headers, wanted) == Some(form.toBytes())
+    assert mime.parse(form.toBytes()) == Some(form)
+
+impl Part:
+    pub impl name(self) -> Option[bytes]:
+        return formValue(self, "name")
+
+    pub impl fileName(self) -> Option[bytes]:
+        match formValue(self, "filename"):
+            case None:
+                return None
+            case Some(called):
+                cut = strings.lastIndexAny(called, "/\\")
+                if cut is Some:
+                    return Some(called[cut.value + 1:].clone())
+                return Some(called)

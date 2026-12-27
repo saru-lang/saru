@@ -8,8 +8,8 @@ use std::time
 # One more entry at the end.
 lemma dirGrows(hs: List[Header], ps: List[Packed], h: Header, p: Packed, i: int, n: int):
     require 0 <= i <= n == len(hs) and len(hs) == len(ps)
-    require all(isSound(x) for x in hs) and all(isSmallPacked(x) for x in ps)
-    require isSound(h) and isSmallPacked(p)
+    require all(x.isValid() for x in hs) and all(isSmallPacked(x) for x in ps)
+    require h.isValid() and isSmallPacked(p)
     ensure dirFrom(hs + [h], ps + [p], i, n + 1) == dirFrom(hs, ps, i, n) + entryBytes(h, p)
     decreases n - i
     pass
@@ -17,9 +17,9 @@ lemma dirGrows(hs: List[Header], ps: List[Packed], h: Header, p: Packed, i: int,
 fn isSmallPacked(p: Packed) -> bool:
     return (p.method == stored or p.method == deflated)
         and 0 <= p.sum < 0x100000000
-        and 0 <= p.packed < limit
-        and 0 <= p.length < limit
-        and 0 <= p.at < limit
+        and 0 <= p.packed < largest
+        and 0 <= p.length < largest
+        and 0 <= p.at < largest
         and 0 <= p.clock < 0x10000
         and 0 <= p.day < 0x10000
 
@@ -33,11 +33,12 @@ fn dirFrom(hs: List[Header], ps: List[Packed], i: int, n: int) -> bytes:
     return entryBytes(hs[i], ps[i]) + dirFrom(hs, ps, i + 1, n)
 
 lemma keptNew(before: bytes, p: Packed, h: Header, body: bytes, data: bytes):
-    require isSound(h) and isSmallPacked(p) and p.at == len(before)
+    require h.isValid() and isSmallPacked(p) and p.at == len(before)
     require p.packed == len(body) and p.length == len(data) and p.sum == crc32.sum(data)
     require len(data) < 0x1000000000000
     require p.method == stored and body == data
-        or p.method == deflated and flate.read(body, len(data)) == Ok(flate.Whole(data, len(body)))
+        or p.method == deflated
+            and flate.decompress(body, len(data)) == Ok(flate.Decompressed(data, len(body)))
     ensure kept(before + localBytes(h, p) + body, p, h, body, data)
     local = localBytes(h, p)
     both = local + body
@@ -57,7 +58,7 @@ fn kept(out: bytes, p: Packed, h: Header, body: bytes, data: bytes) -> bool:
         and (
             p.method == stored and body == data
                 or p.method == deflated
-                    and flate.read(body, len(data)) == Ok(flate.Whole(data, len(body)))
+                    and flate.decompress(body, len(data)) == Ok(flate.Decompressed(data, len(body)))
         )
 
 # The middle of three parts is where it was put.
@@ -68,7 +69,7 @@ lemma middleIs(a: bytes, t: bytes, b: bytes):
         assert s[len(a) + i] == t[i]
 
 lemma keptStays(before: bytes, more: bytes, p: Packed, h: Header, body: bytes, data: bytes):
-    require isSound(h) and isSmallPacked(p) and kept(before, p, h, body, data)
+    require h.isValid() and isSmallPacked(p) and kept(before, p, h, body, data)
     ensure kept(before + more, p, h, body, data)
     j = p.at + len(localBytes(h, p)) + len(body)
     assert (before + more)[p.at:j] == before[p.at:j]:
@@ -78,7 +79,7 @@ lemma keptStays(before: bytes, more: bytes, p: Packed, h: Header, body: bytes, d
 # The whole archive is read back. out has the files, and the directory follows.
 lemma allRead(
     s: bytes,
-    files: List[Content],
+    files: List[Input],
     hs: List[Header],
     ps: List[Packed],
     bodies: List[bytes],
@@ -87,17 +88,17 @@ lemma allRead(
     require len(files) < 0x100000000 and len(s) < 0x1000000000000
     require len(hs) == len(files) and len(ps) == len(files) and len(bodies) == len(files)
     require all(hs[k] == files[k].header for k in range(len(files)))
-    require all(isSound(x) for x in hs) and all(isSmallPacked(x) for x in ps)
+    require all(x.isValid() for x in hs) and all(isSmallPacked(x) for x in ps)
     require all(kept(out, ps[k], hs[k], bodies[k], files[k].data) for k in range(len(files)))
     require s
         == out
             + dirFrom(hs, ps, 0, len(files))
             + endBytes(len(files), len(dirFrom(hs, ps, 0, len(files))), len(out))
-    ensure read(s) is Ok
-        and len(read(s).value) == len(files)
-        and all(read(s).value[i].header == files[i].header for i in range(len(files)))
+    ensure decode(s) is Ok
+        and len(decode(s).value) == len(files)
+        and all(decode(s).value[i].header == files[i].header for i in range(len(files)))
         and all(
-            dataOf(s, read(s).value[i], len(files[i].data)) == Ok(files[i].data)
+            extract(s, decode(s).value[i], len(files[i].data)) == Ok(files[i].data)
             for i in range(len(files))
         )
     n = len(files)
@@ -110,16 +111,16 @@ lemma allRead(
     assert s == front + end
     assert len(front) == len(out) + len(directory)
     endIsRead(front, n, len(directory), len(out))
-    assert contents(s, len(s)) == Ok(Contents(n, len(directory), len(out), 0))
+    assert decodeEnd(s, len(s)) == Ok(Ending(n, len(directory), len(out), 0))
     assert s == out + directory + end
     middleIs(out, directory, end)
     assert s[len(out):len(out) + len(directory)] == directory
-    assert members(directory, n, 0) == Ok(listed(hs, ps, 0, n))
-    assert read(s) == Ok(listed(hs, ps, 0, n))
+    assert decodeDirectory(directory, n, 0) == Ok(listed(hs, ps, 0, n))
+    assert decode(s) == Ok(listed(hs, ps, 0, n))
     found = listed(hs, ps, 0, n)
     assert all(found[i].header == files[i].header for i in range(n)):
         assert found[i] == memberOf(hs[i], ps[i])
-    assert all(dataOf(s, found[i], len(files[i].data)) == Ok(files[i].data) for i in range(n)):
+    assert all(extract(s, found[i], len(files[i].data)) == Ok(files[i].data) for i in range(n)):
         h = hs[i]
         p = ps[i]
         body = bodies[i]
@@ -138,7 +139,7 @@ lemma allRead(
 
 lemma membersRead(before: bytes, hs: List[Header], ps: List[Packed], i: int, n: int, after: bytes):
     require 0 <= i <= n <= len(hs) and len(hs) == len(ps)
-    require all(isSound(x) for x in hs) and all(isSmallPacked(x) for x in ps)
+    require all(x.isValid() for x in hs) and all(isSmallPacked(x) for x in ps)
     ensure membersFrom(before + dirFrom(hs, ps, i, n) + after, len(before), n - i, 0)
         == Ok(listed(hs, ps, i, n))
     ensure len(dirFrom(hs, ps, i, n)) >= 46 * (n - i)
@@ -164,7 +165,7 @@ lemma membersRead(before: bytes, hs: List[Header], ps: List[Packed], i: int, n: 
         assert membersFrom(s, next, n - i - 1, 0) == Ok(listed(hs, ps, i + 1, n))
 
 lemma entryIsRead(before: bytes, h: Header, p: Packed, after: bytes):
-    require isSound(h) and isSmallPacked(p)
+    require h.isValid() and isSmallPacked(p)
     ensure len(entryBytes(h, p)) == 46 + len(h.name) + len(entryMore(h, p)) + len(h.comment)
     ensure memberAt(before + entryBytes(h, p) + after, len(before), 0) == Ok(memberOf(h, p))
     ensure number(before + entryBytes(h, p) + after, len(before) + 28, 2)
@@ -182,16 +183,16 @@ lemma entryIsRead(before: bytes, h: Header, p: Packed, after: bytes):
     version = 45 if w > 0 else 20
     extra = 9 + (4 + w if w > 0 else 0)
     mode = modeOf(h)
-    sig = binary.asLittle(0x02014b50, 4)
-    made = binary.asLittle(3 * 256 + 45, 2)
-    needs = binary.asLittle(version, 2)
+    sig = binary.toLittle(0x02014b50, 4)
+    made = binary.toLittle(3 * 256 + 45, 2)
+    needs = binary.toLittle(version, 2)
     common = commonBytes(p)
-    sizes = binary.asLittle(low(p.packed), 4) + binary.asLittle(low(p.length), 4)
-    names = binary.asLittle(len(h.name), 2)
-        + binary.asLittle(extra, 2)
-        + binary.asLittle(len(h.comment), 2)
-    attrs = binary.asLittle(0, 4) + binary.asLittle(dosBits(h), 2) + binary.asLittle(mode, 2)
-    place = binary.asLittle(low(p.at), 4)
+    sizes = binary.toLittle(low(p.packed), 4) + binary.toLittle(low(p.length), 4)
+    names = binary.toLittle(len(h.name), 2)
+        + binary.toLittle(extra, 2)
+        + binary.toLittle(len(h.comment), 2)
+    attrs = binary.toLittle(0, 4) + binary.toLittle(dosBits(h), 2) + binary.toLittle(mode, 2)
+    place = binary.toLittle(low(p.at), 4)
     assert head == sig + made + needs + common + sizes + names + attrs + place
     assert len(common) == 12 and len(head) == 46
     assert len(entryBytes(h, p)) == 46 + len(h.name) + len(more) + len(h.comment)
@@ -227,10 +228,10 @@ lemma entryIsRead(before: bytes, h: Header, p: Packed, after: bytes):
         sig + made + needs,
         utf8,
         2,
-        binary.asLittle(p.method, 2)
-            + binary.asLittle(p.clock, 2)
-            + binary.asLittle(p.day, 2)
-            + binary.asLittle(p.sum, 4)
+        binary.toLittle(p.method, 2)
+            + binary.toLittle(p.clock, 2)
+            + binary.toLittle(p.day, 2)
+            + binary.toLittle(p.sum, 4)
             + sizes
             + names
             + attrs
@@ -241,12 +242,12 @@ lemma entryIsRead(before: bytes, h: Header, p: Packed, after: bytes):
         s,
         at,
         head,
-        sig + made + needs + binary.asLittle(utf8, 2),
+        sig + made + needs + binary.toLittle(utf8, 2),
         p.method,
         2,
-        binary.asLittle(p.clock, 2)
-            + binary.asLittle(p.day, 2)
-            + binary.asLittle(p.sum, 4)
+        binary.toLittle(p.clock, 2)
+            + binary.toLittle(p.day, 2)
+            + binary.toLittle(p.sum, 4)
             + sizes
             + names
             + attrs
@@ -257,10 +258,10 @@ lemma entryIsRead(before: bytes, h: Header, p: Packed, after: bytes):
         s,
         at,
         head,
-        sig + made + needs + binary.asLittle(utf8, 2) + binary.asLittle(p.method, 2),
+        sig + made + needs + binary.toLittle(utf8, 2) + binary.toLittle(p.method, 2),
         p.clock,
         2,
-        binary.asLittle(p.day, 2) + binary.asLittle(p.sum, 4) + sizes + names + attrs + place,
+        binary.toLittle(p.day, 2) + binary.toLittle(p.sum, 4) + sizes + names + attrs + place,
         12
     )
     partIs(
@@ -270,12 +271,12 @@ lemma entryIsRead(before: bytes, h: Header, p: Packed, after: bytes):
         sig
             + made
             + needs
-            + binary.asLittle(utf8, 2)
-            + binary.asLittle(p.method, 2)
-            + binary.asLittle(p.clock, 2),
+            + binary.toLittle(utf8, 2)
+            + binary.toLittle(p.method, 2)
+            + binary.toLittle(p.clock, 2),
         p.day,
         2,
-        binary.asLittle(p.sum, 4) + sizes + names + attrs + place,
+        binary.toLittle(p.sum, 4) + sizes + names + attrs + place,
         14
     )
     partIs(
@@ -285,10 +286,10 @@ lemma entryIsRead(before: bytes, h: Header, p: Packed, after: bytes):
         sig
             + made
             + needs
-            + binary.asLittle(utf8, 2)
-            + binary.asLittle(p.method, 2)
-            + binary.asLittle(p.clock, 2)
-            + binary.asLittle(p.day, 2),
+            + binary.toLittle(utf8, 2)
+            + binary.toLittle(p.method, 2)
+            + binary.toLittle(p.clock, 2)
+            + binary.toLittle(p.day, 2),
         p.sum,
         4,
         sizes + names + attrs + place,
@@ -301,14 +302,14 @@ lemma entryIsRead(before: bytes, h: Header, p: Packed, after: bytes):
         sig + made + needs + common,
         low(p.packed),
         4,
-        binary.asLittle(low(p.length), 4) + names + attrs + place,
+        binary.toLittle(low(p.length), 4) + names + attrs + place,
         20
     )
     partIs(
         s,
         at,
         head,
-        sig + made + needs + common + binary.asLittle(low(p.packed), 4),
+        sig + made + needs + common + binary.toLittle(low(p.packed), 4),
         low(p.length),
         4,
         names + attrs + place,
@@ -321,17 +322,17 @@ lemma entryIsRead(before: bytes, h: Header, p: Packed, after: bytes):
         sig + made + needs + common + sizes,
         len(h.name),
         2,
-        binary.asLittle(extra, 2) + binary.asLittle(len(h.comment), 2) + attrs + place,
+        binary.toLittle(extra, 2) + binary.toLittle(len(h.comment), 2) + attrs + place,
         28
     )
     partIs(
         s,
         at,
         head,
-        sig + made + needs + common + sizes + binary.asLittle(len(h.name), 2),
+        sig + made + needs + common + sizes + binary.toLittle(len(h.name), 2),
         extra,
         2,
-        binary.asLittle(len(h.comment), 2) + attrs + place,
+        binary.toLittle(len(h.comment), 2) + attrs + place,
         30
     )
     partIs(
@@ -343,8 +344,8 @@ lemma entryIsRead(before: bytes, h: Header, p: Packed, after: bytes):
             + needs
             + common
             + sizes
-            + binary.asLittle(len(h.name), 2)
-            + binary.asLittle(extra, 2),
+            + binary.toLittle(len(h.name), 2)
+            + binary.toLittle(extra, 2),
         len(h.comment),
         2,
         attrs + place,
@@ -357,17 +358,17 @@ lemma entryIsRead(before: bytes, h: Header, p: Packed, after: bytes):
         sig + made + needs + common + sizes + names,
         0,
         4,
-        binary.asLittle(dosBits(h), 2) + binary.asLittle(mode, 2) + place,
+        binary.toLittle(dosBits(h), 2) + binary.toLittle(mode, 2) + place,
         34
     )
     partIs(
         s,
         at,
         head,
-        sig + made + needs + common + sizes + names + binary.asLittle(0, 4),
+        sig + made + needs + common + sizes + names + binary.toLittle(0, 4),
         dosBits(h),
         2,
-        binary.asLittle(mode, 2) + place,
+        binary.toLittle(mode, 2) + place,
         38
     )
     partIs(
@@ -380,8 +381,8 @@ lemma entryIsRead(before: bytes, h: Header, p: Packed, after: bytes):
             + common
             + sizes
             + names
-            + binary.asLittle(0, 4)
-            + binary.asLittle(dosBits(h), 2),
+            + binary.toLittle(0, 4)
+            + binary.toLittle(dosBits(h), 2),
         mode,
         2,
         place,
@@ -424,39 +425,39 @@ lemma entryIsRead(before: bytes, h: Header, p: Packed, after: bytes):
     assert mode % 4096 == h.permissions
     assert permissionsOf(s, at, name) == number(s, at + 40, 2) % 4096
     assert permissionsOf(s, at, name) == h.permissions
-    seconds = h.changed.seconds
-    known = [1] + binary.asLittle(seconds, 4)
+    seconds = h.modified.seconds
+    known = [1] + binary.toLittle(seconds, 4)
     assert len(known) == 5 and known[0] == 1
     fieldIs(known, [1], seconds, 4, "")
     assert field(more, 0x5455) == Some(known)
-    assert number(known, 1, 4) == seconds and seconds < 0x80000000 and seconds == h.changed.seconds
-    assert seconds == h.changed.seconds and seconds < 0x80000000
+    assert number(known, 1, 4) == seconds and seconds < 0x80000000 and seconds == h.modified.seconds
+    assert seconds == h.modified.seconds and seconds < 0x80000000
     timeWins(s, at, more, seconds)
-    assert changedOf(s, at, more) == h.changed.seconds
+    assert changedOf(s, at, more) == h.modified.seconds
     large = wideEntry(p)[4:4 + w] if w > 0 else ""
     first = 8 if p.length >= wide else 0
     second = first + (8 if p.packed >= wide else 0)
-    one = binary.asLittle(p.length, 8) if p.length >= wide else ""
-    two = binary.asLittle(p.packed, 8) if p.packed >= wide else ""
-    three = binary.asLittle(p.at, 8) if p.at >= wide else ""
+    one = binary.toLittle(p.length, 8) if p.length >= wide else ""
+    two = binary.toLittle(p.packed, 8) if p.packed >= wide else ""
+    three = binary.toLittle(p.at, 8) if p.at >= wide else ""
     data = one + two + three
     assert len(data) == w
     if w > 0:
-        payloadIs(wideEntry(p), binary.asLittle(1, 2), binary.asLittle(w, 2), data, w)
+        payloadIs(wideEntry(p), binary.toLittle(1, 2), binary.toLittle(w, 2), data, w)
     else:
         assert data == ""
     assert large == data
     if p.length >= wide:
         rest1 = two + three
-        assert one == binary.asLittle(p.length, 8)
+        assert one == binary.toLittle(p.length, 8)
         assert large == "" + one + rest1
         fieldIs(large, "", p.length, 8, rest1)
     if p.packed >= wide:
-        assert two == binary.asLittle(p.packed, 8)
+        assert two == binary.toLittle(p.packed, 8)
         assert large == one + two + three
         fieldIs(large, one, p.packed, 8, three)
     if p.at >= wide:
-        assert three == binary.asLittle(p.at, 8)
+        assert three == binary.toLittle(p.at, 8)
         assert large == one + two + three + ""
         fieldIs(large, one + two, p.at, 8, "")
     assert len(one) == first and len(one) + len(two) == second
@@ -484,38 +485,38 @@ lemma entryIsRead(before: bytes, h: Header, p: Packed, after: bytes):
 
 # The extra data of an entry gives the numbers and the time.
 lemma moreIsRead(h: Header, p: Packed):
-    require isSound(h) and isSmallPacked(p)
+    require h.isValid() and isSmallPacked(p)
     ensure len(entryMore(h, p)) == 9 + (4 + wideBytes(p) if wideBytes(p) > 0 else 0)
-    ensure field(entryMore(h, p), 0x5455) == Some([1] + binary.asLittle(h.changed.seconds, 4))
+    ensure field(entryMore(h, p), 0x5455) == Some([1] + binary.toLittle(h.modified.seconds, 4))
     ensure field(entryMore(h, p), 1)
         == (Some(wideEntry(p)[4:4 + wideBytes(p)]) if wideBytes(p) > 0 else None)
     ensure len(wideEntry(p)) == 4 + wideBytes(p)
     w = wideBytes(p)
-    time = timeBytes(h.changed.seconds)
-    known = [1] + binary.asLittle(h.changed.seconds, 4)
+    time = timeBytes(h.modified.seconds)
+    known = [1] + binary.toLittle(h.modified.seconds, 4)
     assert bits.two(16) == 0x10000 and bits.two(0) == 1
     assert len(time) == 9 and len(known) == 5
-    assert time == "" + binary.asLittle(0x5455, 2) + (binary.asLittle(5, 2) + known)
-    fieldIs(time, "", 0x5455, 2, binary.asLittle(5, 2) + known)
-    assert time == binary.asLittle(0x5455, 2) + binary.asLittle(5, 2) + known
-    fieldIs(time, binary.asLittle(0x5455, 2), 5, 2, known)
-    middleIs(binary.asLittle(0x5455, 2) + binary.asLittle(5, 2), known, "")
+    assert time == "" + binary.toLittle(0x5455, 2) + (binary.toLittle(5, 2) + known)
+    fieldIs(time, "", 0x5455, 2, binary.toLittle(5, 2) + known)
+    assert time == binary.toLittle(0x5455, 2) + binary.toLittle(5, 2) + known
+    fieldIs(time, binary.toLittle(0x5455, 2), 5, 2, known)
+    middleIs(binary.toLittle(0x5455, 2) + binary.toLittle(5, 2), known, "")
     assert time[4:9] == known
     assert field(time, 0x5455) == Some(known)
     assert time[9:] == ""
     assert field(time, 1) == None
-    one = binary.asLittle(p.length, 8) if p.length >= wide else ""
-    two = binary.asLittle(p.packed, 8) if p.packed >= wide else ""
-    three = binary.asLittle(p.at, 8) if p.at >= wide else ""
+    one = binary.toLittle(p.length, 8) if p.length >= wide else ""
+    two = binary.toLittle(p.packed, 8) if p.packed >= wide else ""
+    three = binary.toLittle(p.at, 8) if p.at >= wide else ""
     data = one + two + three
     assert len(data) == w
-    assert wideEntry(p) == binary.asLittle(1, 2) + binary.asLittle(w, 2) + data
+    assert wideEntry(p) == binary.toLittle(1, 2) + binary.toLittle(w, 2) + data
     assert len(wideEntry(p)) == 4 + w
     if w > 0:
         more = wideEntry(p) + time
         assert entryMore(h, p) == more
-        tag = binary.asLittle(1, 2)
-        told = binary.asLittle(w, 2)
+        tag = binary.toLittle(1, 2)
+        told = binary.toLittle(w, 2)
         assert wideEntry(p) == tag + told + data
         joinedMore(wideEntry(p), tag, told, data, time)
         fieldIs(more, "", 1, 2, told + data + time)
@@ -543,10 +544,10 @@ lemma partIs(s: bytes, at: int, t: bytes, a: bytes, x: int, n: int, b: bytes, i:
     require 0 <= at and at + len(t) <= len(s) and s[at:at + len(t)] == t
     require 0 <= n
         and 0 <= x < bits.two(8 * n)
-        and t == a + binary.asLittle(x, n) + b
+        and t == a + binary.toLittle(x, n) + b
         and i == len(a)
     ensure number(s, at + i, n) == x
-    y = binary.asLittle(x, n)
+    y = binary.toLittle(x, n)
     assert all(t[len(a) + i] == y[i] for i in range(n)):
         assert (a + y + b)[len(a) + i] == y[i]
     assert t[len(a):len(a) + n] == y
@@ -556,9 +557,9 @@ lemma partIs(s: bytes, at: int, t: bytes, a: bytes, x: int, n: int, b: bytes, i:
 # What was written as n bytes is read back where it stands.
 lemma readBack(s: bytes, at: int, x: int, n: int):
     require 0 <= at and 0 <= n and at + n <= len(s) and 0 <= x < bits.two(8 * n)
-    require s[at:at + n] == binary.asLittle(x, n)
+    require s[at:at + n] == binary.toLittle(x, n)
     ensure number(s, at, n) == x
-    t = binary.asLittle(x, n)
+    t = binary.toLittle(x, n)
     assert all(s[at + i] == t[i] for i in range(n)):
         assert s[at:at + n][i] == s[at + i]
     littleAt(s, at, t, n)
@@ -568,7 +569,7 @@ lemma readBack(s: bytes, at: int, x: int, n: int):
 # Bytes that are the same give the same number.
 lemma littleAt(s: bytes, at: int, t: bytes, n: int):
     require all(s[at + i] == t[i] for i in range(n))
-    ensure binary.little(s, at, n) == binary.little(t, 0, n)
+    ensure binary.readLittle(s, at, n) == binary.readLittle(t, 0, n)
     decreases n
     pass
 
@@ -581,9 +582,9 @@ lemma inside(s: bytes, at: int, t: bytes, i: int, j: int):
 
 # What stands between other bytes is read back.
 lemma fieldIs(s: bytes, a: bytes, x: int, n: int, b: bytes):
-    require 0 <= n and 0 <= x < bits.two(8 * n) and s == a + binary.asLittle(x, n) + b
+    require 0 <= n and 0 <= x < bits.two(8 * n) and s == a + binary.toLittle(x, n) + b
     ensure number(s, len(a), n) == x
-    t = binary.asLittle(x, n)
+    t = binary.toLittle(x, n)
     assert all(s[len(a) + i] == t[i] for i in range(n)):
         assert (a + t + b)[len(a) + i] == t[i]
     assert s[len(a):len(a) + n] == t
@@ -592,9 +593,9 @@ lemma fieldIs(s: bytes, a: bytes, x: int, n: int, b: bytes):
 # The time of Unix is taken where there is one.
 lemma timeWins(s: bytes, at: int, more: bytes, seconds: int):
     require 0 <= seconds < 0x80000000
-    require field(more, 0x5455) == Some([1] + binary.asLittle(seconds, 4))
+    require field(more, 0x5455) == Some([1] + binary.toLittle(seconds, 4))
     ensure changedOf(s, at, more) == seconds
-    known = [1] + binary.asLittle(seconds, 4)
+    known = [1] + binary.toLittle(seconds, 4)
     assert bits.two(32) == 0x100000000
     assert len(known) == 5 and known[0] == 1
     fieldIs(known, [1], seconds, 4, "")
@@ -633,7 +634,7 @@ lemma assembled(
     require n3 <= len(s)
     require s[at + 46:n1] == h.name and s[n1:n2] == more and s[n2:n3] == h.comment
     require field(more, 1) == (Some(large) if len(large) > 0 else None)
-    require 0 <= packed < limit and 0 <= length < limit and 0 <= place < limit
+    require 0 <= packed < largest and 0 <= length < largest and 0 <= place < largest
     require number(s, at + 24, 4) == (length if length < wide else wide)
     require number(s, at + 20, 4) == (packed if packed < wide else wide)
     require number(s, at + 42, 4) == (place if place < wide else wide)
@@ -648,13 +649,13 @@ lemma assembled(
         and number(s, at + 16, 4) == sum
     require kindOf(s, at, h.name) == h.kind
         and permissionsOf(s, at, h.name) == h.permissions
-        and changedOf(s, at, more) == h.changed.seconds
-    require 0 <= h.changed.seconds < 0x80000000 and h.changed.nanos == 0
+        and changedOf(s, at, more) == h.modified.seconds
+    require 0 <= h.modified.seconds < 0x80000000 and h.modified.nanos == 0
     ensure memberAt(s, at, 0) == Ok(Member(h, method, false, sum, packed, length, place))
     assert 0x800 % 2 == 0
-    time.unixKeeps(h.changed, time.second)
-    assert time.ofUnix(h.changed.seconds, time.second) == h.changed
-    assert Header(h.name, h.kind, h.permissions, h.changed, h.comment) == h
+    time.unixKeeps(h.modified, time.second)
+    assert time.fromUnix(h.modified.seconds, time.second) == h.modified
+    assert Header(h.name, h.kind, h.permissions, h.modified, h.comment) == h
 
 lemma listedAt(hs: List[Header], ps: List[Packed], i: int, n: int):
     require 0 <= i <= n <= len(hs) and len(hs) == len(ps)
@@ -666,11 +667,11 @@ lemma listedAt(hs: List[Header], ps: List[Packed], i: int, n: int):
 # The end record stands behind before, which holds the files and the directory.
 lemma endIsRead(before: bytes, count: int, length: int, start: int):
     require 0 <= count and 46 * count <= length and 0 <= start and len(before) == start + length
-    require len(before) + len(endBytes(count, length, start)) < limit
-    ensure contents(
+    require len(before) + len(endBytes(count, length, start)) < largest
+    ensure decodeEnd(
         before + endBytes(count, length, start), len(before + endBytes(count, length, start))
     )
-        == Ok(Contents(count, length, start, 0))
+        == Ok(Ending(count, length, start, 0))
     large = largeBytes(count, length, start)
     short = shortBytes(count, length, start)
     s = before + endBytes(count, length, start)
@@ -686,107 +687,107 @@ lemma endIsRead(before: bytes, count: int, length: int, start: int):
         and bits.two(64) == 0x10000000000000000
     assert bits.two(0) == 1
     assert short
-        == binary.asLittle(0x06054b50, 4)
-            + binary.asLittle(0, 2)
-            + binary.asLittle(0, 2)
-            + binary.asLittle(shown, 2)
-            + binary.asLittle(shown, 2)
-            + binary.asLittle(told, 4)
-            + binary.asLittle(begins, 4)
-            + binary.asLittle(0, 2)
+        == binary.toLittle(0x06054b50, 4)
+            + binary.toLittle(0, 2)
+            + binary.toLittle(0, 2)
+            + binary.toLittle(shown, 2)
+            + binary.toLittle(shown, 2)
+            + binary.toLittle(told, 4)
+            + binary.toLittle(begins, 4)
+            + binary.toLittle(0, 2)
     front = before + large
     fieldIs(
         s,
         front,
         0x06054b50,
         4,
-        binary.asLittle(0, 2)
-            + binary.asLittle(0, 2)
-            + binary.asLittle(shown, 2)
-            + binary.asLittle(shown, 2)
-            + binary.asLittle(told, 4)
-            + binary.asLittle(begins, 4)
-            + binary.asLittle(0, 2)
+        binary.toLittle(0, 2)
+            + binary.toLittle(0, 2)
+            + binary.toLittle(shown, 2)
+            + binary.toLittle(shown, 2)
+            + binary.toLittle(told, 4)
+            + binary.toLittle(begins, 4)
+            + binary.toLittle(0, 2)
     )
     fieldIs(
         s,
-        front + binary.asLittle(0x06054b50, 4),
+        front + binary.toLittle(0x06054b50, 4),
         0,
         2,
-        binary.asLittle(0, 2)
-            + binary.asLittle(shown, 2)
-            + binary.asLittle(shown, 2)
-            + binary.asLittle(told, 4)
-            + binary.asLittle(begins, 4)
-            + binary.asLittle(0, 2)
+        binary.toLittle(0, 2)
+            + binary.toLittle(shown, 2)
+            + binary.toLittle(shown, 2)
+            + binary.toLittle(told, 4)
+            + binary.toLittle(begins, 4)
+            + binary.toLittle(0, 2)
     )
     fieldIs(
         s,
-        front + binary.asLittle(0x06054b50, 4) + binary.asLittle(0, 2),
+        front + binary.toLittle(0x06054b50, 4) + binary.toLittle(0, 2),
         0,
         2,
-        binary.asLittle(shown, 2)
-            + binary.asLittle(shown, 2)
-            + binary.asLittle(told, 4)
-            + binary.asLittle(begins, 4)
-            + binary.asLittle(0, 2)
+        binary.toLittle(shown, 2)
+            + binary.toLittle(shown, 2)
+            + binary.toLittle(told, 4)
+            + binary.toLittle(begins, 4)
+            + binary.toLittle(0, 2)
     )
     fieldIs(
         s,
-        front + binary.asLittle(0x06054b50, 4) + binary.asLittle(0, 2) + binary.asLittle(0, 2),
+        front + binary.toLittle(0x06054b50, 4) + binary.toLittle(0, 2) + binary.toLittle(0, 2),
         shown,
         2,
-        binary.asLittle(shown, 2)
-            + binary.asLittle(told, 4)
-            + binary.asLittle(begins, 4)
-            + binary.asLittle(0, 2)
+        binary.toLittle(shown, 2)
+            + binary.toLittle(told, 4)
+            + binary.toLittle(begins, 4)
+            + binary.toLittle(0, 2)
     )
     fieldIs(
         s,
         front
-            + binary.asLittle(0x06054b50, 4)
-            + binary.asLittle(0, 2)
-            + binary.asLittle(0, 2)
-            + binary.asLittle(shown, 2),
+            + binary.toLittle(0x06054b50, 4)
+            + binary.toLittle(0, 2)
+            + binary.toLittle(0, 2)
+            + binary.toLittle(shown, 2),
         shown,
         2,
-        binary.asLittle(told, 4) + binary.asLittle(begins, 4) + binary.asLittle(0, 2)
+        binary.toLittle(told, 4) + binary.toLittle(begins, 4) + binary.toLittle(0, 2)
     )
     fieldIs(
         s,
         front
-            + binary.asLittle(0x06054b50, 4)
-            + binary.asLittle(0, 2)
-            + binary.asLittle(0, 2)
-            + binary.asLittle(shown, 2)
-            + binary.asLittle(shown, 2),
+            + binary.toLittle(0x06054b50, 4)
+            + binary.toLittle(0, 2)
+            + binary.toLittle(0, 2)
+            + binary.toLittle(shown, 2)
+            + binary.toLittle(shown, 2),
         told,
         4,
-        binary.asLittle(begins, 4) + binary.asLittle(0, 2)
+        binary.toLittle(begins, 4) + binary.toLittle(0, 2)
     )
     fieldIs(
         s,
         front
-            + binary.asLittle(0x06054b50, 4)
-            + binary.asLittle(0, 2)
-            + binary.asLittle(0, 2)
-            + binary.asLittle(shown, 2)
-            + binary.asLittle(shown, 2)
-            + binary.asLittle(told, 4),
+            + binary.toLittle(0x06054b50, 4)
+            + binary.toLittle(0, 2)
+            + binary.toLittle(0, 2)
+            + binary.toLittle(shown, 2)
+            + binary.toLittle(shown, 2)
+            + binary.toLittle(told, 4),
         begins,
         4,
-        binary.asLittle(0, 2)
+        binary.toLittle(0, 2)
     )
     fieldIs(
         s,
         front
-            + binary.asLittle(0x06054b50, 4)
-            + binary.asLittle(0, 2)
-            + binary.asLittle(0, 2)
-            + binary.asLittle(shown, 2)
-            + binary.asLittle(shown, 2)
-            + binary.asLittle(told, 4)
-            + binary.asLittle(begins, 4),
+            + binary.toLittle(0x06054b50, 4)
+            + binary.toLittle(0, 2)
+            + binary.toLittle(0, 2)
+            + binary.toLittle(shown, 2)
+            + binary.toLittle(shown, 2)
+            + binary.toLittle(told, 4)
+            + binary.toLittle(begins, 4),
         0,
         2,
         ""
@@ -795,257 +796,257 @@ lemma endIsRead(before: bytes, count: int, length: int, start: int):
     if count >= many or length >= wide or start >= wide:
         found = len(before)
         assert large
-            == binary.asLittle(0x06064b50, 4)
-                + binary.asLittle(44, 8)
-                + binary.asLittle(3 * 256 + 45, 2)
-                + binary.asLittle(45, 2)
-                + binary.asLittle(0, 8)
-                + binary.asLittle(count, 8)
-                + binary.asLittle(count, 8)
-                + binary.asLittle(length, 8)
-                + binary.asLittle(start, 8)
-                + binary.asLittle(0x07064b50, 4)
-                + binary.asLittle(0, 4)
-                + binary.asLittle(start + length, 8)
-                + binary.asLittle(1, 4)
+            == binary.toLittle(0x06064b50, 4)
+                + binary.toLittle(44, 8)
+                + binary.toLittle(3 * 256 + 45, 2)
+                + binary.toLittle(45, 2)
+                + binary.toLittle(0, 8)
+                + binary.toLittle(count, 8)
+                + binary.toLittle(count, 8)
+                + binary.toLittle(length, 8)
+                + binary.toLittle(start, 8)
+                + binary.toLittle(0x07064b50, 4)
+                + binary.toLittle(0, 4)
+                + binary.toLittle(start + length, 8)
+                + binary.toLittle(1, 4)
         assert len(large) == 76 and at == found + 76
         fieldIs(
             s,
             before,
             0x06064b50,
             4,
-            binary.asLittle(44, 8)
-                + binary.asLittle(3 * 256 + 45, 2)
-                + binary.asLittle(45, 2)
-                + binary.asLittle(0, 8)
-                + binary.asLittle(count, 8)
-                + binary.asLittle(count, 8)
-                + binary.asLittle(length, 8)
-                + binary.asLittle(start, 8)
-                + binary.asLittle(0x07064b50, 4)
-                + binary.asLittle(0, 4)
-                + binary.asLittle(start + length, 8)
-                + binary.asLittle(1, 4)
+            binary.toLittle(44, 8)
+                + binary.toLittle(3 * 256 + 45, 2)
+                + binary.toLittle(45, 2)
+                + binary.toLittle(0, 8)
+                + binary.toLittle(count, 8)
+                + binary.toLittle(count, 8)
+                + binary.toLittle(length, 8)
+                + binary.toLittle(start, 8)
+                + binary.toLittle(0x07064b50, 4)
+                + binary.toLittle(0, 4)
+                + binary.toLittle(start + length, 8)
+                + binary.toLittle(1, 4)
                 + short
         )
         fieldIs(
             s,
-            before + binary.asLittle(0x06064b50, 4),
+            before + binary.toLittle(0x06064b50, 4),
             44,
             8,
-            binary.asLittle(3 * 256 + 45, 2)
-                + binary.asLittle(45, 2)
-                + binary.asLittle(0, 8)
-                + binary.asLittle(count, 8)
-                + binary.asLittle(count, 8)
-                + binary.asLittle(length, 8)
-                + binary.asLittle(start, 8)
-                + binary.asLittle(0x07064b50, 4)
-                + binary.asLittle(0, 4)
-                + binary.asLittle(start + length, 8)
-                + binary.asLittle(1, 4)
+            binary.toLittle(3 * 256 + 45, 2)
+                + binary.toLittle(45, 2)
+                + binary.toLittle(0, 8)
+                + binary.toLittle(count, 8)
+                + binary.toLittle(count, 8)
+                + binary.toLittle(length, 8)
+                + binary.toLittle(start, 8)
+                + binary.toLittle(0x07064b50, 4)
+                + binary.toLittle(0, 4)
+                + binary.toLittle(start + length, 8)
+                + binary.toLittle(1, 4)
                 + short
         )
         fieldIs(
             s,
-            before + binary.asLittle(0x06064b50, 4) + binary.asLittle(44, 8),
+            before + binary.toLittle(0x06064b50, 4) + binary.toLittle(44, 8),
             3 * 256 + 45,
             2,
-            binary.asLittle(45, 2)
-                + binary.asLittle(0, 8)
-                + binary.asLittle(count, 8)
-                + binary.asLittle(count, 8)
-                + binary.asLittle(length, 8)
-                + binary.asLittle(start, 8)
-                + binary.asLittle(0x07064b50, 4)
-                + binary.asLittle(0, 4)
-                + binary.asLittle(start + length, 8)
-                + binary.asLittle(1, 4)
+            binary.toLittle(45, 2)
+                + binary.toLittle(0, 8)
+                + binary.toLittle(count, 8)
+                + binary.toLittle(count, 8)
+                + binary.toLittle(length, 8)
+                + binary.toLittle(start, 8)
+                + binary.toLittle(0x07064b50, 4)
+                + binary.toLittle(0, 4)
+                + binary.toLittle(start + length, 8)
+                + binary.toLittle(1, 4)
                 + short
         )
         fieldIs(
             s,
             before
-                + binary.asLittle(0x06064b50, 4)
-                + binary.asLittle(44, 8)
-                + binary.asLittle(3 * 256 + 45, 2),
+                + binary.toLittle(0x06064b50, 4)
+                + binary.toLittle(44, 8)
+                + binary.toLittle(3 * 256 + 45, 2),
             45,
             2,
-            binary.asLittle(0, 8)
-                + binary.asLittle(count, 8)
-                + binary.asLittle(count, 8)
-                + binary.asLittle(length, 8)
-                + binary.asLittle(start, 8)
-                + binary.asLittle(0x07064b50, 4)
-                + binary.asLittle(0, 4)
-                + binary.asLittle(start + length, 8)
-                + binary.asLittle(1, 4)
+            binary.toLittle(0, 8)
+                + binary.toLittle(count, 8)
+                + binary.toLittle(count, 8)
+                + binary.toLittle(length, 8)
+                + binary.toLittle(start, 8)
+                + binary.toLittle(0x07064b50, 4)
+                + binary.toLittle(0, 4)
+                + binary.toLittle(start + length, 8)
+                + binary.toLittle(1, 4)
                 + short
         )
         fieldIs(
             s,
             before
-                + binary.asLittle(0x06064b50, 4)
-                + binary.asLittle(44, 8)
-                + binary.asLittle(3 * 256 + 45, 2)
-                + binary.asLittle(45, 2),
+                + binary.toLittle(0x06064b50, 4)
+                + binary.toLittle(44, 8)
+                + binary.toLittle(3 * 256 + 45, 2)
+                + binary.toLittle(45, 2),
             0,
             8,
-            binary.asLittle(count, 8)
-                + binary.asLittle(count, 8)
-                + binary.asLittle(length, 8)
-                + binary.asLittle(start, 8)
-                + binary.asLittle(0x07064b50, 4)
-                + binary.asLittle(0, 4)
-                + binary.asLittle(start + length, 8)
-                + binary.asLittle(1, 4)
+            binary.toLittle(count, 8)
+                + binary.toLittle(count, 8)
+                + binary.toLittle(length, 8)
+                + binary.toLittle(start, 8)
+                + binary.toLittle(0x07064b50, 4)
+                + binary.toLittle(0, 4)
+                + binary.toLittle(start + length, 8)
+                + binary.toLittle(1, 4)
                 + short
         )
         fieldIs(
             s,
             before
-                + binary.asLittle(0x06064b50, 4)
-                + binary.asLittle(44, 8)
-                + binary.asLittle(3 * 256 + 45, 2)
-                + binary.asLittle(45, 2)
-                + binary.asLittle(0, 8),
+                + binary.toLittle(0x06064b50, 4)
+                + binary.toLittle(44, 8)
+                + binary.toLittle(3 * 256 + 45, 2)
+                + binary.toLittle(45, 2)
+                + binary.toLittle(0, 8),
             count,
             8,
-            binary.asLittle(count, 8)
-                + binary.asLittle(length, 8)
-                + binary.asLittle(start, 8)
-                + binary.asLittle(0x07064b50, 4)
-                + binary.asLittle(0, 4)
-                + binary.asLittle(start + length, 8)
-                + binary.asLittle(1, 4)
+            binary.toLittle(count, 8)
+                + binary.toLittle(length, 8)
+                + binary.toLittle(start, 8)
+                + binary.toLittle(0x07064b50, 4)
+                + binary.toLittle(0, 4)
+                + binary.toLittle(start + length, 8)
+                + binary.toLittle(1, 4)
                 + short
         )
         fieldIs(
             s,
             before
-                + binary.asLittle(0x06064b50, 4)
-                + binary.asLittle(44, 8)
-                + binary.asLittle(3 * 256 + 45, 2)
-                + binary.asLittle(45, 2)
-                + binary.asLittle(0, 8)
-                + binary.asLittle(count, 8),
+                + binary.toLittle(0x06064b50, 4)
+                + binary.toLittle(44, 8)
+                + binary.toLittle(3 * 256 + 45, 2)
+                + binary.toLittle(45, 2)
+                + binary.toLittle(0, 8)
+                + binary.toLittle(count, 8),
             count,
             8,
-            binary.asLittle(length, 8)
-                + binary.asLittle(start, 8)
-                + binary.asLittle(0x07064b50, 4)
-                + binary.asLittle(0, 4)
-                + binary.asLittle(start + length, 8)
-                + binary.asLittle(1, 4)
+            binary.toLittle(length, 8)
+                + binary.toLittle(start, 8)
+                + binary.toLittle(0x07064b50, 4)
+                + binary.toLittle(0, 4)
+                + binary.toLittle(start + length, 8)
+                + binary.toLittle(1, 4)
                 + short
         )
         fieldIs(
             s,
             before
-                + binary.asLittle(0x06064b50, 4)
-                + binary.asLittle(44, 8)
-                + binary.asLittle(3 * 256 + 45, 2)
-                + binary.asLittle(45, 2)
-                + binary.asLittle(0, 8)
-                + binary.asLittle(count, 8)
-                + binary.asLittle(count, 8),
+                + binary.toLittle(0x06064b50, 4)
+                + binary.toLittle(44, 8)
+                + binary.toLittle(3 * 256 + 45, 2)
+                + binary.toLittle(45, 2)
+                + binary.toLittle(0, 8)
+                + binary.toLittle(count, 8)
+                + binary.toLittle(count, 8),
             length,
             8,
-            binary.asLittle(start, 8)
-                + binary.asLittle(0x07064b50, 4)
-                + binary.asLittle(0, 4)
-                + binary.asLittle(start + length, 8)
-                + binary.asLittle(1, 4)
+            binary.toLittle(start, 8)
+                + binary.toLittle(0x07064b50, 4)
+                + binary.toLittle(0, 4)
+                + binary.toLittle(start + length, 8)
+                + binary.toLittle(1, 4)
                 + short
         )
         fieldIs(
             s,
             before
-                + binary.asLittle(0x06064b50, 4)
-                + binary.asLittle(44, 8)
-                + binary.asLittle(3 * 256 + 45, 2)
-                + binary.asLittle(45, 2)
-                + binary.asLittle(0, 8)
-                + binary.asLittle(count, 8)
-                + binary.asLittle(count, 8)
-                + binary.asLittle(length, 8),
+                + binary.toLittle(0x06064b50, 4)
+                + binary.toLittle(44, 8)
+                + binary.toLittle(3 * 256 + 45, 2)
+                + binary.toLittle(45, 2)
+                + binary.toLittle(0, 8)
+                + binary.toLittle(count, 8)
+                + binary.toLittle(count, 8)
+                + binary.toLittle(length, 8),
             start,
             8,
-            binary.asLittle(0x07064b50, 4)
-                + binary.asLittle(0, 4)
-                + binary.asLittle(start + length, 8)
-                + binary.asLittle(1, 4)
+            binary.toLittle(0x07064b50, 4)
+                + binary.toLittle(0, 4)
+                + binary.toLittle(start + length, 8)
+                + binary.toLittle(1, 4)
                 + short
         )
         fieldIs(
             s,
             before
-                + binary.asLittle(0x06064b50, 4)
-                + binary.asLittle(44, 8)
-                + binary.asLittle(3 * 256 + 45, 2)
-                + binary.asLittle(45, 2)
-                + binary.asLittle(0, 8)
-                + binary.asLittle(count, 8)
-                + binary.asLittle(count, 8)
-                + binary.asLittle(length, 8)
-                + binary.asLittle(start, 8),
+                + binary.toLittle(0x06064b50, 4)
+                + binary.toLittle(44, 8)
+                + binary.toLittle(3 * 256 + 45, 2)
+                + binary.toLittle(45, 2)
+                + binary.toLittle(0, 8)
+                + binary.toLittle(count, 8)
+                + binary.toLittle(count, 8)
+                + binary.toLittle(length, 8)
+                + binary.toLittle(start, 8),
             0x07064b50,
             4,
-            binary.asLittle(0, 4)
-                + binary.asLittle(start + length, 8)
-                + binary.asLittle(1, 4)
+            binary.toLittle(0, 4)
+                + binary.toLittle(start + length, 8)
+                + binary.toLittle(1, 4)
                 + short
         )
         fieldIs(
             s,
             before
-                + binary.asLittle(0x06064b50, 4)
-                + binary.asLittle(44, 8)
-                + binary.asLittle(3 * 256 + 45, 2)
-                + binary.asLittle(45, 2)
-                + binary.asLittle(0, 8)
-                + binary.asLittle(count, 8)
-                + binary.asLittle(count, 8)
-                + binary.asLittle(length, 8)
-                + binary.asLittle(start, 8)
-                + binary.asLittle(0x07064b50, 4),
+                + binary.toLittle(0x06064b50, 4)
+                + binary.toLittle(44, 8)
+                + binary.toLittle(3 * 256 + 45, 2)
+                + binary.toLittle(45, 2)
+                + binary.toLittle(0, 8)
+                + binary.toLittle(count, 8)
+                + binary.toLittle(count, 8)
+                + binary.toLittle(length, 8)
+                + binary.toLittle(start, 8)
+                + binary.toLittle(0x07064b50, 4),
             0,
             4,
-            binary.asLittle(start + length, 8) + binary.asLittle(1, 4) + short
+            binary.toLittle(start + length, 8) + binary.toLittle(1, 4) + short
         )
         fieldIs(
             s,
             before
-                + binary.asLittle(0x06064b50, 4)
-                + binary.asLittle(44, 8)
-                + binary.asLittle(3 * 256 + 45, 2)
-                + binary.asLittle(45, 2)
-                + binary.asLittle(0, 8)
-                + binary.asLittle(count, 8)
-                + binary.asLittle(count, 8)
-                + binary.asLittle(length, 8)
-                + binary.asLittle(start, 8)
-                + binary.asLittle(0x07064b50, 4)
-                + binary.asLittle(0, 4),
+                + binary.toLittle(0x06064b50, 4)
+                + binary.toLittle(44, 8)
+                + binary.toLittle(3 * 256 + 45, 2)
+                + binary.toLittle(45, 2)
+                + binary.toLittle(0, 8)
+                + binary.toLittle(count, 8)
+                + binary.toLittle(count, 8)
+                + binary.toLittle(length, 8)
+                + binary.toLittle(start, 8)
+                + binary.toLittle(0x07064b50, 4)
+                + binary.toLittle(0, 4),
             start + length,
             8,
-            binary.asLittle(1, 4) + short
+            binary.toLittle(1, 4) + short
         )
         fieldIs(
             s,
             before
-                + binary.asLittle(0x06064b50, 4)
-                + binary.asLittle(44, 8)
-                + binary.asLittle(3 * 256 + 45, 2)
-                + binary.asLittle(45, 2)
-                + binary.asLittle(0, 8)
-                + binary.asLittle(count, 8)
-                + binary.asLittle(count, 8)
-                + binary.asLittle(length, 8)
-                + binary.asLittle(start, 8)
-                + binary.asLittle(0x07064b50, 4)
-                + binary.asLittle(0, 4)
-                + binary.asLittle(start + length, 8),
+                + binary.toLittle(0x06064b50, 4)
+                + binary.toLittle(44, 8)
+                + binary.toLittle(3 * 256 + 45, 2)
+                + binary.toLittle(45, 2)
+                + binary.toLittle(0, 8)
+                + binary.toLittle(count, 8)
+                + binary.toLittle(count, 8)
+                + binary.toLittle(length, 8)
+                + binary.toLittle(start, 8)
+                + binary.toLittle(0x07064b50, 4)
+                + binary.toLittle(0, 4)
+                + binary.toLittle(start + length, 8),
             1,
             4,
             short
@@ -1053,7 +1054,7 @@ lemma endIsRead(before: bytes, count: int, length: int, start: int):
         assert largeContents(s, len(s), at - 20) == placed(found, count, length, start)
     else:
         assert len(large) == 0 and at == len(before)
-    assert placed(len(before), count, length, start) == Ok(Contents(count, length, start, 0))
+    assert placed(len(before), count, length, start) == Ok(Ending(count, length, start, 0))
 
 fn listed(hs: List[Header], ps: List[Packed], i: int, n: int) -> List[Member]:
     decreases n - i
@@ -1070,25 +1071,26 @@ fn memberOf(h: Header, p: Packed) -> Member:
 lemma dataIsRead(
     before: bytes, h: Header, p: Packed, body: bytes, after: bytes, data: bytes, m: Member
 ):
-    require isSound(h) and isFit(p) and len(data) < 0x1000000000000
+    require h.isValid() and isFit(p) and len(data) < 0x1000000000000
     require len(before) + len(localBytes(h, p)) + len(body) + len(after) < 0x1000000000000
     require p.method == stored and body == data
-        or p.method == deflated and flate.read(body, len(data)) == Ok(flate.Whole(data, len(body)))
-    require not m.isSecret
+        or p.method == deflated
+            and flate.decompress(body, len(data)) == Ok(flate.Decompressed(data, len(body)))
+    require not m.isEncrypted
         and m.method == p.method
-        and m.sum == crc32.sum(data)
+        and m.checksum == crc32.sum(data)
         and m.at == len(before)
-        and m.packed == len(body)
-        and m.length == len(data)
-    ensure dataOf(before + localBytes(h, p) + body + after, m, len(data)) == Ok(data)
+        and m.compressedSize == len(body)
+        and m.size == len(data)
+    ensure extract(before + localBytes(h, p) + body + after, m, len(data)) == Ok(data)
     large = p.packed >= wide or p.length >= wide
     extra = 29 if large else 9
     head = localStart(h, p)
     local = localBytes(h, p)
     middle = wideLocal(p) if large else ""
-    assert local == head + h.name + middle + timeBytes(h.changed.seconds)
+    assert local == head + h.name + middle + timeBytes(h.modified.seconds)
     assert len(head) == 30
-    assert len(timeBytes(h.changed.seconds)) == 9 and len(middle) == extra - 9
+    assert len(timeBytes(h.modified.seconds)) == 9 and len(middle) == extra - 9
     assert len(local) == 30 + len(h.name) + extra
     s = before + local + body + after
     at = len(before)
@@ -1097,20 +1099,20 @@ lemma dataIsRead(
     version = 45 if large else 20
     packed = wide if large else p.packed
     length = wide if large else p.length
-    first = binary.asLittle(0x04034b50, 4)
-    second = binary.asLittle(version, 2)
+    first = binary.toLittle(0x04034b50, 4)
+    second = binary.toLittle(version, 2)
         + commonBytes(p)
-        + binary.asLittle(packed, 4)
-        + binary.asLittle(length, 4)
-    third = binary.asLittle(len(h.name), 2)
-    fourth = binary.asLittle(extra, 2)
+        + binary.toLittle(packed, 4)
+        + binary.toLittle(length, 4)
+    third = binary.toLittle(len(h.name), 2)
+    fourth = binary.toLittle(extra, 2)
     assert head == first + second + third + fourth
     fieldIs(head, "", 0x04034b50, 4, second + third + fourth)
     fieldIs(head, first + second, len(h.name), 2, fourth)
     fieldIs(head, first + second + third, extra, 2, "")
-    assert headLength(head) == Ok(len(local))
+    assert dataStart(head) == Ok(len(local))
     start = at + len(local)
     assert s[start:start + len(body)] == body
     if p.method == deflated:
         assert inflated(body, len(data)) == Ok(data)
-    assert unpacked(m, body, len(data)) == Ok(data)
+    assert m.decompress(body, len(data)) == Ok(data)

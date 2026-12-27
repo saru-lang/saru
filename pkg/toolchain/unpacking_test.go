@@ -20,7 +20,7 @@ use std::io
 use std::outside
 
 type Drip(data: bytes, at: int, each: int, fails: bool) implements io.Reader:
-    fn gave(self, was: Drip, did: List[outside.Act], got: bytes) -> bool:
+    fn hasGiven(self, was: Drip, did: List[outside.Act], got: bytes) -> bool:
         return self.data == was.data and self.each == was.each and did == [] and self.at == was.at + len(got)
             and (got == "" or 0 <= was.at and self.at <= len(self.data) and self.data[was.at:self.at] == got)
 
@@ -57,7 +57,7 @@ impl f(s: bytes) -> bytes:
         return []
     each = s[0] * s[0] + 1
     most = s[1] * s[1] + 1
-    mut r = gzip.Unpacking[Drip].new(Drip(s[2:].clone(), 0, each, true))
+    mut r = gzip.Reader[Drip].new(Drip(s[2:].clone(), 0, each, true))
     mut out: bytes = []
     while true:
         match r.read(mut out, most):
@@ -67,7 +67,7 @@ impl f(s: bytes) -> bytes:
                     return out
             case Err(why):
                 if not why is TimedOut:
-                    out.append(" cut" if why is Cut else " garbled")
+                    out.append(" cut" if why is Truncated else " garbled")
                     return out
 `
 

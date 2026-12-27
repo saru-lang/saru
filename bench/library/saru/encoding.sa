@@ -18,15 +18,15 @@ fn xmlRead(times: int, b: bytes) -> bytes:
     for _ in range(times):
         invariant 0 <= h < MOD
         mut hh = -1
-        match xml.read(b):
+        match xml.parse(b):
             case Ok(nodes):
                 root = xml.root(nodes)
-                items = xml.children(root, "item")
+                items = root.children("item")
                 hh = mix(0, len(items))
                 for i in range(len(items)):
                     invariant 0 <= hh < MOD
                     mut idv = 0
-                    match xml.attribute(items[i], "id"):
+                    match items[i].attribute("id"):
                         case Some(s):
                             match strconv.parseInt(s, 10):
                                 case Ok(v):
@@ -36,13 +36,13 @@ fn xmlRead(times: int, b: bytes) -> bytes:
                         case None:
                             pass
                     hh = mix(hh, idv)
-                    names = xml.children(items[i], "name")
+                    names = items[i].children("name")
                     if len(names) > 0:
-                        hh = mixBytes(hh, xml.textOf(names[0]))
+                        hh = mixBytes(hh, names[0].innerText())
                     mut pv = 0
-                    prices = xml.children(items[i], "price")
+                    prices = items[i].children("price")
                     if len(prices) > 0:
-                        match strconv.parseInt(xml.textOf(prices[0]), 10):
+                        match strconv.parseInt(prices[0].innerText(), 10):
                             case Ok(v):
                                 pv = v
                             case Err(_):
@@ -60,7 +60,7 @@ fn csvRead(times: int, b: bytes) -> bytes:
     for _ in range(times):
         invariant 0 <= h < MOD
         mut hh = -1
-        match csv.read(b, ','):
+        match csv.parse(b, ','):
             case Ok(rows):
                 hh = 0
                 for i in range(len(rows)):
@@ -76,7 +76,7 @@ fn csvRead(times: int, b: bytes) -> bytes:
 
 fn csvWrite(times: int, b: bytes) -> bytes:
     require 0 <= times <= 1000000000
-    parsed = csv.read(b, ',')
+    parsed = csv.parse(b, ',')
     if parsed is Err:
         return "0 0"
     rows = parsed.value.clone()
@@ -84,7 +84,7 @@ fn csvWrite(times: int, b: bytes) -> bytes:
     mut h = 1
     for _ in range(times):
         invariant 0 <= h < MOD
-        out = csv.write(rows, ',')
+        out = csv.format(rows, ',')
         h = mix(h, mixBytes(0, out))
     return line(micros(start, time.ticks()), h)
 
@@ -145,7 +145,7 @@ fn varintEncode(times: int) -> bytes:
         mut out: bytes = []
         for i in range(4096):
             v = i * 7919 % 1000000000 + 17
-            binary.putVarint(mut out, v)
+            binary.appendVarint(mut out, v)
         h = mix(h, mixBytes(0, out))
     return line(micros(start, time.ticks()), h)
 
@@ -160,17 +160,17 @@ fn varintDecode(times: int, b: bytes) -> bytes:
         while at < len(b):
             invariant 0 <= at <= len(b) and 0 <= sum < MOD
             decreases len(b) - at
-            match binary.varint(b[at:]):
-                case binary.Got(x, read):
+            match binary.readVarint(b[at:]):
+                case binary.Found(x, read):
                     if read <= 0 or read > 1000000 or at > len(b) - read:
                         break
                     if x < 0 or x > 9223372036854775807:
                         break
                     sum = (sum + safeMod(x)) % MOD
                     at += read
-                case binary.More:
+                case binary.Incomplete:
                     break
-                case binary.Bad:
+                case binary.Malformed:
                     break
         h = mix(h, sum)
     return line(micros(start, time.ticks()), h)
@@ -181,18 +181,18 @@ fn pemWrite(times: int, der: bytes) -> bytes:
     mut h = 1
     for _ in range(times):
         invariant 0 <= h < MOD
-        out = pem.write(der, "CERTIFICATE")
+        out = pem.encode(der, "CERTIFICATE")
         h = mix(h, mixBytes(0, out))
     return line(micros(start, time.ticks()), h)
 
 fn pemRead(times: int, der: bytes) -> bytes:
     require 0 <= times <= 1000000000
-    text = pem.write(der, "CERTIFICATE")
+    text = pem.encode(der, "CERTIFICATE")
     start = time.ticks()
     mut h = 1
     for _ in range(times):
         invariant 0 <= h < MOD
-        blocks = pem.read(text, "CERTIFICATE")
+        blocks = pem.decode(text, "CERTIFICATE")
         if len(blocks) > 0:
             h = mix(h, mixBytes(0, blocks[0]))
         else:
@@ -206,7 +206,7 @@ fn asn1Items(times: int, der: bytes) -> bytes:
     for _ in range(times):
         invariant 0 <= h < MOD
         mut hh = -1
-        match asn1.items(der):
+        match asn1.decode(der):
             case Some(items):
                 hh = 0
                 for i in range(len(items)):
@@ -226,7 +226,7 @@ fn x509Read(times: int, der: bytes) -> bytes:
     for _ in range(times):
         invariant 0 <= h < MOD
         mut hh = -1
-        match x509.read(der):
+        match x509.decode(der):
             case Some(cert):
                 hh = mix(0, cert.since.seconds)
                 hh = mix(hh, cert.until.seconds)

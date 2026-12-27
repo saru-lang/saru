@@ -61,9 +61,9 @@ impl f(s: bytes) -> bytes:
             index = suffixarray.Index.new(lines[i].clone())
             out.append(strconv.formatInt(index.count(lines[i + 1]), 10))
             out.push(' ')
-            few = index.places(lines[i + 1], 3)
+            few = index.findAll(lines[i + 1], 3)
             out.append(strconv.formatInt(len(few), 10))
-            mut found = index.places(lines[i + 1], 1000000)
+            mut found = index.findAll(lines[i + 1], 1000000)
             slices.sort(mut found)
             for k in range(len(found)):
                 out.push(' ')

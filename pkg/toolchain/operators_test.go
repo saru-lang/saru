@@ -213,19 +213,19 @@ func TestOperatorsOfLargeValues(t *testing.T) {
 
 fn go(n: int) -> bytes:
     require 0 <= n <= 100
-    ensure result == big.text(((n + 1) * 7 - n) // 3, 10)
+    ensure result == big.format(((n + 1) * 7 - n) // 3, 10)
 `
 	const code = `use std::math::big
 
 impl go(n: int) -> bytes:
-    one = big.Int.of(1)
-    a = big.Int.of(n)
+    one = big.Int.from(1)
+    a = big.Int.from(n)
     mut b = a + one
-    b = b * big.Int.of(7)
+    b = b * big.Int.from(7)
     b -= a
     if b > a and not b <= a:
         b = b // (one + one + one)
-    return big.text(b, 10)
+    return big.format(b, 10)
 `
 	program(t, code, spec, "go")
 	for _, d := range check(t, map[string]string{"a.sa": code, "spec.sa": spec}).Diagnostics {

@@ -2,171 +2,206 @@
 
 use std::strconv
 
-pub impl isSound(h: Header) -> bool:
-    if len(h.name) == 0 or not isText(h.name) or not isText(h.owner) or not isText(h.team):
-        return false
-    if h.permissions < 0 or h.permissions >= 4096 or h.changed.nanos % 1000000 != 0:
-        return false
-    if h.user < 0 or h.user >= 1000000000000000 or h.group < 0 or h.group >= 1000000000000000:
-        return false
-    match h.kind:
-        case Symlink(to):
-            return isText(to)
-        case Link(to):
-            return isText(to)
-        case _:
-            return true
-
-impl isText(s: bytes) -> bool:
-    if len(s) >= 1000000:
-        return false
-    for i, c in s:
-        invariant not 0 in s[:i]
-        if c == 0:
+impl Header:
+    pub impl isValid(self) -> bool:
+        if len(self.name) == 0
+                or not isText(self.name)
+                or not isText(self.userName)
+                or not isText(self.groupName):
             return false
-    return true
+        if self.permissions < 0 or self.permissions >= 4096 or self.modified.nanos % 1000000 != 0:
+            return false
+        if self.user < 0
+                or self.user >= 1000000000000000
+                or self.group < 0
+                or self.group >= 1000000000000000:
+            return false
+        match self.kind:
+            case Link(to):
+                return isText(to)
+            case HardLink(to):
+                return isText(to)
+            case _:
+                return true
 
-# A block holds what it can, in the fields of ustar. What does fit is not said
-# once more, or instead, by records of pax in a block ahead of it.
-pub impl head(h: Header, length: int) -> bytes:
-    mut to: bytes = []
-    mut flag = '0'
-    match h.kind:
-        case File:
-            pass
-        case Directory:
-            flag = '5'
-        case Symlink(target):
-            flag = '2'
-            to.append(target)
-        case Link(target):
-            flag = '1'
-            to.append(target)
-        case Special:
-            flag = '3'
-    proof:
-        assert flag == flagOf(h.kind) and to == targetOf(h.kind)
-        assert to == "" or isText(to)
-        assert all(to[k] != 0 for k in range(len(to)))
-    seconds = millis(h) // 1000 if millis(h) >= 0 else 0
-    cut = nameCut(h.name)
-    mut said: bytes = []
-    proof:
-        assert records(said) == Ok([])
-        none: List[Record] = []
-    longName = len(h.name) > 100 and cut == 0
-    sayIf(mut said, longName, "path", h.name, none)
-    proof:
-        rs1 = maybe(none, longName, "path", h.name)
-    longTo = len(to) > 100
-    sayIf(mut said, longTo, "linkpath", to, rs1)
-    proof:
-        rs2 = maybe(rs1, longTo, "linkpath", to)
-    longOwner = len(h.owner) > 32
-    sayIf(mut said, longOwner, "uname", h.owner, rs2)
-    proof:
-        rs3 = maybe(rs2, longOwner, "uname", h.owner)
-    longTeam = len(h.team) > 32
-    sayIf(mut said, longTeam, "gname", h.team, rs3)
-    proof:
-        rs4 = maybe(rs3, longTeam, "gname", h.team)
-    largeUser = h.user >= 2097152
-    sayNumberIf(mut said, largeUser, "uid", h.user, rs4)
-    proof:
-        rs5 = maybe(rs4, largeUser, "uid", strconv.intText(h.user))
-    largeGroup = h.group >= 2097152
-    sayNumberIf(mut said, largeGroup, "gid", h.group, rs5)
-    proof:
-        rs6 = maybe(rs5, largeGroup, "gid", strconv.intText(h.group))
-    # A record says at most 15 digits. A larger size is in the block alone.
-    largeSize = length >= 8589934592 and length < 1000000000000000
-    sayNumberIf(mut said, largeSize, "size", length, rs6)
-    proof:
-        rs7 = maybe(rs6, largeSize, "size", strconv.intText(length))
-    exactTime = millis(h) < 0 or millis(h) % 1000 != 0 or seconds >= 8589934592
-    sayTimeIf(mut said, exactTime, millis(h), rs7)
-    proof:
-        rs = maybe(rs7, exactTime, "mtime", timeSpec(millis(h)))
-        numberText(h.user)
-        numberText(h.group)
-        if largeSize:
-            numberText(length)
-        digitsRead((millis(h) if millis(h) >= 0 else -millis(h)) // 1000)
-        saidValues(
-            longName,
-            h.name,
-            longTo,
-            to,
-            longOwner,
-            h.owner,
-            longTeam,
-            h.team,
-            largeUser,
-            strconv.intText(h.user),
-            largeGroup,
-            strconv.intText(h.group),
-            largeSize,
-            strconv.intText(length),
-            exactTime,
-            timeSpec(millis(h))
-        )
-
-    proof:
-        assert rs
-            == eight(
+    # A block holds what it can, in the fields of ustar. What does fit is not said
+    # once more, or instead, by records of pax in a block ahead of it.
+    pub impl encode(self, length: int) -> bytes:
+        mut to: bytes = []
+        mut flag = '0'
+        match self.kind:
+            case File:
+                pass
+            case Directory:
+                flag = '5'
+            case Link(target):
+                flag = '2'
+                to.append(target)
+            case HardLink(target):
+                flag = '1'
+                to.append(target)
+            case Special:
+                flag = '3'
+        proof:
+            assert flag == flagOf(self.kind) and to == targetOf(self.kind)
+            assert to == "" or isText(to)
+            assert all(to[k] != 0 for k in range(len(to)))
+        seconds = millis(self) // 1000 if millis(self) >= 0 else 0
+        cut = nameCut(self.name)
+        mut said: bytes = []
+        proof:
+            assert records(said) == Ok([])
+            none: List[Record] = []
+        longName = len(self.name) > 100 and cut == 0
+        sayIf(mut said, longName, "path", self.name, none)
+        proof:
+            rs1 = maybe(none, longName, "path", self.name)
+        longTo = len(to) > 100
+        sayIf(mut said, longTo, "linkpath", to, rs1)
+        proof:
+            rs2 = maybe(rs1, longTo, "linkpath", to)
+        longOwner = len(self.userName) > 32
+        sayIf(mut said, longOwner, "uname", self.userName, rs2)
+        proof:
+            rs3 = maybe(rs2, longOwner, "uname", self.userName)
+        longTeam = len(self.groupName) > 32
+        sayIf(mut said, longTeam, "gname", self.groupName, rs3)
+        proof:
+            rs4 = maybe(rs3, longTeam, "gname", self.groupName)
+        largeUser = self.user >= 2097152
+        sayNumberIf(mut said, largeUser, "uid", self.user, rs4)
+        proof:
+            rs5 = maybe(rs4, largeUser, "uid", strconv.intText(self.user))
+        largeGroup = self.group >= 2097152
+        sayNumberIf(mut said, largeGroup, "gid", self.group, rs5)
+        proof:
+            rs6 = maybe(rs5, largeGroup, "gid", strconv.intText(self.group))
+        # A record says at most 15 digits. A larger size is in the block alone.
+        largeSize = length >= 8589934592 and length < 1000000000000000
+        sayNumberIf(mut said, largeSize, "size", length, rs6)
+        proof:
+            rs7 = maybe(rs6, largeSize, "size", strconv.intText(length))
+        exactTime = millis(self) < 0 or millis(self) % 1000 != 0 or seconds >= 8589934592
+        sayTimeIf(mut said, exactTime, millis(self), rs7)
+        proof:
+            rs = maybe(rs7, exactTime, "mtime", timeSpec(millis(self)))
+            numberText(self.user)
+            numberText(self.group)
+            if largeSize:
+                numberText(length)
+            digitsRead((millis(self) if millis(self) >= 0 else -millis(self)) // 1000)
+            saidValues(
                 longName,
-                h.name,
+                self.name,
                 longTo,
                 to,
                 longOwner,
-                h.owner,
+                self.userName,
                 longTeam,
-                h.team,
+                self.groupName,
                 largeUser,
-                strconv.intText(h.user),
+                strconv.intText(self.user),
                 largeGroup,
-                strconv.intText(h.group),
+                strconv.intText(self.group),
                 largeSize,
                 strconv.intText(length),
                 exactTime,
-                timeSpec(millis(h))
-            )
-        assert exactTime
-            == (millis(h) < 0 or millis(h) % 1000 != 0 or millis(h) // 1000 >= 8589934592)
-        assert valueOf(rs, "path") == kept(longName, h.name)
-        assert valueOf(rs, "linkpath") == kept(len(targetOf(h.kind)) > 100, targetOf(h.kind))
-        assert valueOf(rs, "uname") == kept(len(h.owner) > 32, h.owner)
-        assert valueOf(rs, "gname") == kept(len(h.team) > 32, h.team)
-        assert valueOf(rs, "uid") == kept(h.user >= 2097152, strconv.intText(h.user))
-        assert valueOf(rs, "gid") == kept(h.group >= 2097152, strconv.intText(h.group))
-        assert valueOf(rs, "size")
-            == kept(length >= 8589934592 and length < 1000000000000000, strconv.intText(length))
-        assert valueOf(rs, "mtime")
-            == kept(
-                millis(h) < 0 or millis(h) % 1000 != 0 or millis(h) // 1000 >= 8589934592,
-                timeSpec(millis(h))
+                timeSpec(millis(self))
             )
 
-    mut before = h.name[0:0]
-    mut short = h.name[0:len(h.name)]
-    if cut > 0:
-        before = h.name[0:cut]
-        short = h.name[cut + 1:len(h.name)]
-    proof:
-        assert all(h.name[k] != 0 for k in range(len(h.name)))
-        assert before == beforeOf(h.name, cut)
-        assert short == shortOf(h.name, cut)
-        assert all(before[k] != 0 for k in range(len(before)))
-        assert all(short[k] != 0 for k in range(len(short)))
-        assert all(h.owner[k] != 0 for k in range(len(h.owner)))
-        assert all(h.team[k] != 0 for k in range(len(h.team)))
-    one = headerBlock(
-        short, before, to, flag, h.permissions, h.user, h.group, length, seconds, h.owner, h.team
-    )
-    proof:
-        headerReads(one, rs, h, length, cut)
-    out = assembled(said, one, h, length, rs)
-    return out
+        proof:
+            assert rs
+                == eight(
+                    longName,
+                    self.name,
+                    longTo,
+                    to,
+                    longOwner,
+                    self.userName,
+                    longTeam,
+                    self.groupName,
+                    largeUser,
+                    strconv.intText(self.user),
+                    largeGroup,
+                    strconv.intText(self.group),
+                    largeSize,
+                    strconv.intText(length),
+                    exactTime,
+                    timeSpec(millis(self))
+                )
+            assert exactTime
+                == (
+                    millis(self) < 0
+                        or millis(self) % 1000 != 0
+                        or millis(self) // 1000 >= 8589934592
+                )
+            assert valueOf(rs, "path") == kept(longName, self.name)
+            assert valueOf(rs, "linkpath")
+                == kept(len(targetOf(self.kind)) > 100, targetOf(self.kind))
+            assert valueOf(rs, "uname") == kept(len(self.userName) > 32, self.userName)
+            assert valueOf(rs, "gname") == kept(len(self.groupName) > 32, self.groupName)
+            assert valueOf(rs, "uid") == kept(self.user >= 2097152, strconv.intText(self.user))
+            assert valueOf(rs, "gid") == kept(self.group >= 2097152, strconv.intText(self.group))
+            assert valueOf(rs, "size")
+                == kept(length >= 8589934592 and length < 1000000000000000, strconv.intText(length))
+            assert valueOf(rs, "mtime")
+                == kept(
+                    millis(self) < 0
+                        or millis(self) % 1000 != 0
+                        or millis(self) // 1000 >= 8589934592,
+                    timeSpec(millis(self))
+                )
+
+        mut before = self.name[0:0]
+        mut short = self.name[0:len(self.name)]
+        if cut > 0:
+            before = self.name[0:cut]
+            short = self.name[cut + 1:len(self.name)]
+        proof:
+            assert all(self.name[k] != 0 for k in range(len(self.name)))
+            assert before == beforeOf(self.name, cut)
+            assert short == shortOf(self.name, cut)
+            assert all(before[k] != 0 for k in range(len(before)))
+            assert all(short[k] != 0 for k in range(len(short)))
+            assert all(self.userName[k] != 0 for k in range(len(self.userName)))
+            assert all(self.groupName[k] != 0 for k in range(len(self.groupName)))
+        one = headerBlock(
+            short,
+            before,
+            to,
+            flag,
+            self.permissions,
+            self.user,
+            self.group,
+            length,
+            seconds,
+            self.userName,
+            self.groupName
+        )
+        proof:
+            headerReads(one, rs, self, length, cut)
+        out = assembled(said, one, self, length, rs)
+        return out
+
+    pub impl encodeMember(self, data: bytes) -> bytes:
+        mut out = self.encode(len(data))
+        proof:
+            first = out
+        out.append(data)
+        proof:
+            assert out == first + data
+        zeros(mut out, rounded(len(data)) - len(data))
+        proof:
+            rest = out[len(first) + len(data):]
+            assert out == first + data + rest
+            parted(first, data, rest)
+            assert len(out) - padded(len(data)) == len(first)
+            assert out[len(first):len(first) + len(data)] == data
+            dataAt(out, data, len(first))
+            from_ = dataStart(out, len(data))
+            assert from_ == len(first)
+            sameStart(out, data, from_, len(first))
+        return out
 
 # Where a long name can be taken apart into a prefix of up to 155 bytes and a
 # name of up to 100, or 0 where it need not or cannot be.
@@ -302,10 +337,10 @@ fn headerBlock(
     team: bytes
 ) -> b: bytes:
     require 0 <= flag <= 255
-        and 0 <= permissions < limit
-        and 0 <= user < limit
-        and 0 <= group < limit
-    require 0 <= size < limit and 0 <= seconds < limit
+        and 0 <= permissions < largest
+        and 0 <= user < largest
+        and 0 <= group < largest
+    require 0 <= size < largest and 0 <= seconds < largest
     require all(c != 0 for c in name) and all(c != 0 for c in before) and all(c != 0 for c in to)
     require all(c != 0 for c in owner) and all(c != 0 for c in team)
     ensure len(b) == 512 and b[156] == flag and b[257:265] == "ustar\x0000"
@@ -450,15 +485,6 @@ fn headerBlock(
         assert out[0:512][257] == 'u'
     return out
 
-fn zeros(mut out: bytes, n: int):
-    require 0 <= n <= 1024
-    ensure len(out) == len(old(out)) + n and out[:len(old(out))] == old(out)
-    ensure all(out[k] == 0 for k in range(len(old(out)), len(out)))
-    for i in range(n):
-        invariant len(out) == len(old(out)) + i and out[:len(old(out))] == old(out)
-        invariant all(out[k] == 0 for k in range(len(old(out)), len(out)))
-        out.push(0)
-
 # Sets the bytes from at on, which are zeros, to as much of data as n bytes hold.
 fn putField(mut b: bytes, at: int, n: int, data: bytes):
     require 0 <= at and 0 <= n and at + n <= len(b) and all(b[k] == 0 for k in range(at, at + n))
@@ -475,7 +501,7 @@ fn putField(mut b: bytes, at: int, n: int, data: bytes):
 # n - 1 digits to the base 8 and a zero, or, where they are too few, a byte with
 # the first bit set and the number to the base 256.
 fn putNumber(mut b: bytes, at: int, n: int, x: int):
-    require 0 <= at and 2 <= n <= 12 and at + n <= len(b) and 0 <= x < limit
+    require 0 <= at and 2 <= n <= 12 and at + n <= len(b) and 0 <= x < largest
     require n >= 8 or x < pow8(n - 1)
     ensure len(b) == len(old(b)) and b[:at] == old(b)[:at] and b[at + n:] == old(b)[at + n:]
     ensure numberAt(b[at:at + n], 0, n) == Some(x)
@@ -548,8 +574,8 @@ fn assembled(said: bytes, one: bytes, h: Header, length: int, ghost rs: List[Rec
     require len(one) == 512 and one[156] == flagOf(h.kind) and not all(c == 0 for c in one[0:512])
     require numberAt(one, 148, 8) == Some(sumTo(one, 0, 512))
     require headerAt(one, 0, rs) == Ok(h) and numberOf(rs, "size", one, 124, 12) == Ok(length)
-    require 0 <= length < limit and (h.kind is File or length == 0)
-    ensure headAt(out, 0) == Ok(Some(Head(h, length, len(out), len(out) + padded(length))))
+    require 0 <= length < largest and (h.kind is File or length == 0)
+    ensure decodeHeader(out, 0) == Ok(Some(Member(h, length, len(out), len(out) + padded(length))))
     ensure len(out) % 512 == 0 and len(out) < 0x10000000
     mut out_: bytes = []
     proof:
@@ -606,25 +632,14 @@ lemma manyBlocks(q: int):
     decreases q
     pass
 
-pub impl member(h: Header, data: bytes) -> bytes:
-    mut out = head(h, len(data))
-    proof:
-        first = out
-    out.append(data)
-    proof:
-        assert out == first + data
-    zeros(mut out, rounded(len(data)) - len(data))
-    proof:
-        rest = out[len(first) + len(data):]
-        assert out == first + data + rest
-        parted(first, data, rest)
-        assert len(out) - padded(len(data)) == len(first)
-        assert out[len(first):len(first) + len(data)] == data
-        dataAt(out, data, len(first))
-        from_ = dataStart(out, len(data))
-        assert from_ == len(first)
-        sameStart(out, data, from_, len(first))
-    return out
+fn zeros(mut out: bytes, n: int):
+    require 0 <= n <= 1024
+    ensure len(out) == len(old(out)) + n and out[:len(old(out))] == old(out)
+    ensure all(out[k] == 0 for k in range(len(old(out)), len(out)))
+    for i in range(n):
+        invariant len(out) == len(old(out)) + i and out[:len(old(out))] == old(out)
+        invariant all(out[k] == 0 for k in range(len(old(out)), len(out)))
+        out.push(0)
 
 lemma parted(a: bytes, b: bytes, c: bytes):
     ensure (a + b + c)[:len(a)] == a
@@ -640,7 +655,16 @@ lemma sameStart(w: bytes, data: bytes, a: int, b: int):
     require a == b and w[b:b + len(data)] == data
     ensure w[a:a + len(data)] == data
 
-pub impl ending() -> bytes:
+impl isText(s: bytes) -> bool:
+    if len(s) >= 1000000:
+        return false
+    for i, c in s:
+        invariant not 0 in s[:i]
+        if c == 0:
+            return false
+    return true
+
+pub impl encodeEnd() -> bytes:
     mut out: bytes = []
     zeros(mut out, 1024)
     return out

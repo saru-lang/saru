@@ -90,11 +90,11 @@ fn recordAt(s: bytes, at: int, stop: int, kind: Kind) -> r: Option[Record]:
         case Mail:
             if stop - at < 3:
                 return None
-            return Some(MailServer(binary.big16(s, at), try nameAt(s, at + 2, longest)))
+            return Some(MailServer(binary.readBig16(s, at), try nameAt(s, at + 2, longest)))
         case Services:
             if stop - at < 7:
                 return None
-            return Some(Service(binary.big16(s, at), binary.big16(s, at + 2), binary.big16(s, at + 4), try nameAt(s, at + 6, longest)))
+            return Some(Service(binary.readBig16(s, at), binary.readBig16(s, at + 2), binary.readBig16(s, at + 4), try nameAt(s, at + 6, longest)))
         case Texts:
             return Some(Text(try textAt(s, at, stop)))
         case _:
@@ -115,23 +115,23 @@ fn nameEnd(s: bytes, at: int) -> end: Option[int]:
 # The records of a kind among the count that begin at at, after those in done.
 fn recordsFrom(s: bytes, at: int, count: int, kind: Kind, done: List[Record]) -> r: Result[List[Record], errors.Problem]:
     decreases count
-    ensure r is Ok or errors.possible(r.why)
+    ensure r is Ok or r.why.isPossible()
     if count <= 0:
         return Ok(done)
     match nameEnd(s, at):
         case None:
-            return Err(errors.Garbled)
+            return Err(errors.Malformed)
         case Some(end):
             if end + 10 > len(s):
-                return Err(errors.Garbled)
-            next = end + 10 + binary.big16(s, end + 8)
+                return Err(errors.Malformed)
+            next = end + 10 + binary.readBig16(s, end + 8)
             if next < end + 10 or next > len(s):
-                return Err(errors.Garbled)
-            if binary.big16(s, end) != numberOf(kind) or binary.big16(s, end + 2) != 1:
+                return Err(errors.Malformed)
+            if binary.readBig16(s, end) != numberOf(kind) or binary.readBig16(s, end + 2) != 1:
                 return recordsFrom(s, next, count - 1, kind, done)
             match recordAt(s, end + 10, next, kind):
                 case None:
-                    return Err(errors.Garbled)
+                    return Err(errors.Malformed)
                 case Some(record):
                     return recordsFrom(s, next, count - 1, kind, done + [record])
 
@@ -141,16 +141,16 @@ fn recordsFrom(s: bytes, at: int, count: int, kind: Kind, done: List[Record]) ->
 # one datagram holds.
 fn answer(asked: bytes, reply: bytes, kind: Kind) -> r: Result[List[Record], errors.Problem]:
     require len(asked) >= 12
-    ensure r is Ok or errors.possible(r.why)
+    ensure r is Ok or r.why.isPossible()
     if not isReply(asked, reply):
-        return Err(errors.Garbled)
+        return Err(errors.Malformed)
     if reply[2] // 2 % 2 == 1:
-        return Err(errors.Cut)
+        return Err(errors.Truncated)
     if reply[3] % 16 == 3:
         return Err(errors.UnknownHost)
     if reply[3] % 16 != 0:
         return Err(errors.Refused)
-    return recordsFrom(reply, len(asked), binary.big16(reply, 6), kind, [])
+    return recordsFrom(reply, len(asked), binary.readBig16(reply, 6), kind, [])
 
 fn isReply(asked: bytes, reply: bytes) -> bool:
     return len(reply) >= len(asked) >= 12
@@ -185,9 +185,9 @@ fn servers() -> List[net.Addr]:
 # what goes over the network can change the answer.
 fn ask(server: net.Addr, name: bytes, kind: Kind, limit: time.Duration) -> Result[List[Record], errors.Problem]:
     require len(server.ip) in [4, 16] and 0 < server.port < 65536
-    ensure result is Ok or errors.possible(result.why)
+    ensure result is Ok or result.why.isPossible()
 
 # Asks the servers of this computer, one after the other until one answers.
 # Each has 5 seconds. NotFound says that there is none.
 fn lookUp(name: bytes, kind: Kind) -> Result[List[Record], errors.Problem]:
-    ensure result is Ok or errors.possible(result.why)
+    ensure result is Ok or result.why.isPossible()

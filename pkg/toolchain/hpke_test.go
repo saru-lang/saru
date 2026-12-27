@@ -25,7 +25,7 @@ fn part(s: bytes, n: int) -> view bytes from s:
     while at + 4 <= len(s):
         invariant 0 <= at <= len(s)
         decreases len(s) - at
-        size = binary.big(s, at, 4)
+        size = binary.readBig(s, at, 4)
         if size < 0 or size > len(s) - at - 4:
             return s[0:0]
         if left <= 0:
@@ -36,7 +36,7 @@ fn part(s: bytes, n: int) -> view bytes from s:
 
 fn add(mut out: bytes, x: bytes):
     ensure true
-    out.append(binary.asBig64(len(x), 4))
+    out.append(binary.toBig64(len(x), 4))
     out.append(x)
 
 fn suite(s: bytes) -> hpke.Suite:
@@ -74,7 +74,7 @@ fn suite(s: bytes) -> hpke.Suite:
 fn reads(mut r: hpke.Receiver, message: bytes, mut out: bytes):
     ensure true
     if len(message) < 1000000 and r.count < 100:
-        match r.unseal("open", message):
+        match r.decrypt("open", message):
             case Some(data):
                 add(mut out, data)
             case None:
@@ -85,15 +85,15 @@ impl f(s: bytes) -> bytes:
     its = suite(part(s, 0))
     secret = part(s, 1)
     chance = part(s, 6)
-    needs = hpke.chanceWidth(its.kind)
-    if len(secret) != hpke.keyWidth(its.kind) or len(chance) < needs:
+    needs = its.kind.chanceSize()
+    if len(secret) != its.kind.keySize() or len(chance) < needs:
         return out
-    match hpke.publicKey(its.kind, secret):
+    match its.kind.publicKey(secret):
         case Some(public):
             add(mut out, public)
         case None:
             return out
-    match hpke.receive(its, secret, part(s, 2), "info"):
+    match its.newReceiver(secret, part(s, 2), "info"):
         case Some(got):
             mut r = got
             reads(mut r, part(s, 3), mut out)
@@ -102,15 +102,15 @@ impl f(s: bytes) -> bytes:
             add(mut out, r.export("context", 40))
         case None:
             return out
-    match hpke.send(its, part(s, 5), "info", chance[:needs]):
+    match its.newSender(part(s, 5), "info", chance[:needs]):
         case Some(begun):
             add(mut out, begun.start)
             mut w = begun.sender.clone()
             if w.count < 100:
-                one = w.seal("open", "from Saru")
+                one = w.encrypt("open", "from Saru")
                 add(mut out, one)
             if w.count < 100:
-                two = w.seal("open", "")
+                two = w.encrypt("open", "")
                 add(mut out, two)
             add(mut out, w.export("context", 40))
         case None:

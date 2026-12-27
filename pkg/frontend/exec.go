@@ -106,7 +106,7 @@ func (c *checker) field(e *core.Expr, stored bool) {
 			return
 		}
 	}
-	core.Fail(e.Pos, "type", "%s has no field %s", t, e.Name)
+	core.Fail(e.Pos, "type", "%s has no field %s%s", t, e.Name, c.nowOf(t, e.Name))
 }
 
 // fieldOfCase checks a field that one case of a choice has. It has a value only
@@ -131,7 +131,7 @@ func (c *checker) fieldOfCase(e *core.Expr, d *core.TypeDecl, stored bool) {
 		}
 	}
 	if !found {
-		core.Fail(e.Pos, "type", "no case of %s has a field %s", t, e.Name)
+		core.Fail(e.Pos, "type", "no case of %s has a field %s%s", t, e.Name, c.nowOf(t, e.Name))
 	}
 }
 
@@ -709,7 +709,7 @@ func (c *checker) execMethod(e *core.Expr) {
 		}
 	}
 	if !builtins[e.Name] {
-		core.Fail(e.Pos, "unknown-name", "%s has no method %s%s", t, e.Name, former[e.Name])
+		core.Fail(e.Pos, "unknown-name", "%s has no method %s%s%s", t, e.Name, former[e.Name], c.nowOf(t, e.Name))
 	}
 	unnamed(e)
 	e.Kind = core.Builtin
@@ -729,7 +729,7 @@ func (c *checker) ofType(e *core.Expr, t *core.Type) {
 		f = c.fn(c.fns[of+"."+e.Name], args)
 	}
 	if f == nil || f.Proof || len(f.Params) > 0 && f.Params[0].Name == "self" {
-		core.Fail(e.Pos, "unknown-name", "%s has no fn %s to call without a value", e.Args[0].Name, e.Name)
+		core.Fail(e.Pos, "unknown-name", "%s has no fn %s to call without a value%s", e.Args[0].Name, e.Name, c.nowOf(t, e.Name))
 	}
 	e.Kind, e.Name, e.Index, e.Args = core.Call, f.Name, resolved, e.Args[1:]
 }
@@ -748,7 +748,7 @@ func (c *checker) runs(e *core.Expr, want *core.Type) *core.Fn {
 		if c.defs[c.absolute(e.Name)] != nil {
 			core.Fail(e.Pos, "unknown-name", "%s says what a value is, but nothing makes it when the program runs; it needs an impl", e.Name)
 		}
-		core.Fail(e.Pos, "unknown-name", "there is no fn named %s", e.Name)
+		core.Fail(e.Pos, "unknown-name", "there is no fn named %s%s", e.Name, c.nowOfCall(e))
 	}
 	if e.Index != spelled {
 		c.callable(t.mod, t.Name)

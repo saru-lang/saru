@@ -38,13 +38,13 @@ fn address(mut out: bytes, a: mail.Address):
 
 fn part(mut out: bytes, p: multipart.Part):
     ensure true
-    match multipart.nameOf(p):
+    match p.name():
         case Some(name):
             out.append(name)
         case None:
             out.append("-")
     out.push(1)
-    match multipart.fileOf(p):
+    match p.fileName():
         case Some(name):
             out.append(name)
         case None:
@@ -87,7 +87,7 @@ fn one(mut out: bytes, kind: int, a: bytes, b: bytes):
     elif kind == 'd':
         match mail.parseDate(a):
             case Some(m):
-                strconv.appendInt(mut out, time.unix(time.timeOf(m), time.millisecond))
+                strconv.appendInt(mut out, m.toTime().toUnix(time.millisecond))
                 out.push(1)
                 out.append(mail.formatDate(m))
             case None:
@@ -107,24 +107,24 @@ fn one(mut out: bytes, kind: int, a: bytes, b: bytes):
             case Err(_):
                 out.append("-")
     elif kind == 'p':
-        if multipart.isMark(a):
-            match multipart.read(b, a):
+        if multipart.isBoundary(a):
+            match multipart.decode(b, a):
                 case Ok(ps):
                     for i in range(len(ps)):
                         part(mut out, ps[i])
                 case Err(why):
-                    if why is multipart.Cut:
+                    if why is multipart.Truncated:
                         out.append("cut")
                     else:
                         out.append("bad")
     elif kind == 'q':
         if textproto.isText(a):
             ps = [multipart.field(a, b), multipart.file("photo", a, "text/plain", b)]
-            out.append(multipart.write(ps, "marked"))
+            out.append(multipart.encode(ps, "marked"))
     elif kind == 'k':
         match mime.parse(a):
             case Some(_):
-                match multipart.markOf(a):
+                match multipart.boundaryOf(a):
                     case Some(mark):
                         out.append(mark)
                     case None:
@@ -324,7 +324,7 @@ use std::time
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
     mut jar = cookiejar.new()
-    now = time.ofUnix(1766577600, time.second)
+    now = time.fromUnix(1766577600, time.second)
     lines = strings.split(s, '\n')
     for i in range(len(lines)):
         match strings.cut(lines[i], "\t"):

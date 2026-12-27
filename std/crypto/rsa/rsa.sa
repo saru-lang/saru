@@ -4,81 +4,6 @@ use std::internal::modular
 use std::math::big
 use std::math::bits
 
-pub impl isKey(k: Key) -> bool:
-    if len(k.n) < 128 or len(k.n) > 1024:
-        return false
-    if len(k.e) < 1 or len(k.e) > 8:
-        return false
-    if k.n[0] < 128:
-        return false
-    if k.n[len(k.n) - 1] % 2 != 1:
-        return false
-    return true
-
-pub impl verify(k: Key, digest: bytes, signature: bytes) -> bool:
-    if not isKey(k):
-        return false
-    if len(signature) != len(k.n):
-        return false
-    if not belowBytes(signature, k.n):
-        return false
-    op = openedBytes(k, signature)
-    L = len(k.n)
-    kb = kindBytes(len(digest))
-    proof:
-        kindLen(len(digest))
-    E = len(kb) + len(digest)
-    F = L - 3 - E
-    assert len(digest) <= 64
-    proof:
-        end: bytes = kb + digest
-        assert F == L - 3 - len(kind(len(digest)) + digest)
-        expected: bytes = [0, 1] + [255 for i in range(F)] + [0] + kb + digest
-    assert expected == [0, 1] + [255 for i in range(F)] + [0] + end
-    if op[0] != 0:
-        return false
-    if op[1] != 1:
-        return false
-    mut i = 0
-    while i < F:
-        invariant 0 <= i <= F
-        invariant all(op[2 + j] == 255 for j in range(i))
-        decreases F - i
-        if op[2 + i] != 255:
-            return false
-        i = i + 1
-    if op[2 + F] != 0:
-        return false
-    mut j = 0
-    while j < len(kb):
-        invariant 0 <= j <= len(kb)
-        invariant all(op[3 + F + t] == kb[t] for t in range(j))
-        decreases len(kb) - j
-        if op[3 + F + j] != kb[j]:
-            assert expected[3 + F + j] == end[j]
-            return false
-        j = j + 1
-    mut d = 0
-    while d < len(digest):
-        invariant 0 <= d <= len(digest)
-        invariant all(op[3 + F + len(kb) + t] == digest[t] for t in range(d))
-        decreases len(digest) - d
-        at = 3 + F + len(kb) + d
-        if op[at] != digest[d]:
-            assert expected[at] == end[len(kb) + d]
-            return false
-        d = d + 1
-    assert all(op[t] == expected[t] for t in range(L)):
-        if t == 0:
-            pass
-        elif t == 1:
-            pass
-        elif t < 2 + F:
-            pass
-        elif t == 2 + F:
-            pass
-    return true
-
 fn belowBytes(a: bytes, b: bytes) -> bool:
     require len(a) == len(b)
     ensure result == (modular.number(a) < modular.number(b))
@@ -107,14 +32,14 @@ lemma numberLess(a: bytes, b: bytes, i: int, n: int):
     require all(a[j] == b[j] for j in range(i))
     require a[i] < b[i]
     require all(0 <= a[j] < 256 and 0 <= b[j] < 256 for j in range(n))
-    ensure binary.big(a, 0, n) < binary.big(b, 0, n)
+    ensure binary.readBig(a, 0, n) < binary.readBig(b, 0, n)
     decreases n
     if n == i + 1:
         binary.bigSame(a, 0, b, 0, n - 1)
     else:
         numberLess(a, b, i, n - 1)
 
-fn openedBytes(k: Key, signature: bytes) -> bytes:
+fn openedBytes(k: PublicKey, signature: bytes) -> bytes:
     require isSound(k, signature)
     ensure result == opened(k, signature)
     proof:
@@ -132,8 +57,8 @@ fn openedBytes(k: Key, signature: bytes) -> bytes:
     proof:
         big.bytesAreBig(signature)
         big.bytesAreBig(k.n)
-        assert x == binary.big(signature, 0, len(signature))
-        assert m == binary.big(k.n, 0, len(k.n))
+        assert x == binary.readBig(signature, 0, len(signature))
+        assert m == binary.readBig(k.n, 0, len(k.n))
         assert x == modular.number(signature)
         assert m == modular.number(k.n)
     y = bigPow(x, k.e, m)
@@ -145,17 +70,17 @@ fn openedBytes(k: Key, signature: bytes) -> bytes:
         assert m < bits.two(8 * len(k.n))
         assert y < bits.two(8 * len(k.n))
         assert 0 <= len(k.n) and len(k.n) < 0x100000000
-    out = big.toBytes(y, len(k.n))
+    out = y.toBytes(len(k.n))
     proof:
         binary.goesBack(out)
         big.bytesAreBig(out)
-        assert big.fromBytes(out) == binary.big(out, 0, len(out))
+        assert big.fromBytes(out) == binary.readBig(out, 0, len(out))
         assert len(out) == len(k.n)
         assert big.fromBytes(out) == y
-        assert binary.big(out, 0, len(k.n))
+        assert binary.readBig(out, 0, len(k.n))
             == modular.power(modular.number(signature), modular.number(k.e), modular.number(k.n))
         assert out
-            == binary.asBig(
+            == binary.toBig(
                 modular.power(modular.number(signature), modular.number(k.e), modular.number(k.n)),
                 len(k.n)
             )
@@ -163,12 +88,12 @@ fn openedBytes(k: Key, signature: bytes) -> bytes:
 
 lemma lowBit(s: bytes, n: int):
     require 1 <= n <= len(s)
-    ensure binary.big(s, 0, n) % 2 == s[n - 1] % 2
-    modular.sameRest(binary.big(s, 0, n), s[n - 1], 128 * binary.big(s, 0, n - 1), 2)
+    ensure binary.readBig(s, 0, n) % 2 == s[n - 1] % 2
+    modular.sameRest(binary.readBig(s, 0, n), s[n - 1], 128 * binary.readBig(s, 0, n - 1), 2)
 
 lemma moreThanOne(s: bytes, n: int):
     require 2 <= n <= len(s) and s[0] >= 128 and all(0 <= x < 256 for x in s)
-    ensure binary.big(s, 0, n) > 1
+    ensure binary.readBig(s, 0, n) > 1
     decreases n
     pass
 
@@ -176,16 +101,16 @@ fn bigPow(x: big.Int, e: bytes, m: big.Int) -> big.Int:
     require 0 <= x < m and m > 1 and len(e) <= 8
     ensure 0 <= result < m
     ensure result == modular.power(x, modular.number(e), m)
-    mut r = big.Int.of(1)
+    mut r = big.Int.from(1)
     proof:
         modular.smallRest(1, m)
         assert r == 1 and 1 % m == 1
         assert modular.power(x, 0, m) == 1 % m
     for i, y in e:
         invariant 0 <= i <= len(e) and 0 <= r < m
-        invariant r == modular.power(x, binary.big(e, 0, i), m)
+        invariant r == modular.power(x, binary.readBig(e, 0, i), m)
         proof:
-            before = binary.big(e, 0, i)
+            before = binary.readBig(e, 0, i)
             binary.fits(e, 0, i)
             assert 0 <= before
         mut bit = 8
@@ -205,7 +130,7 @@ fn bigPow(x: big.Int, e: bytes, m: big.Int) -> big.Int:
                 powerDouble(x, done, m)
                 oldR = r
             sq = r * r
-            d = big.divide(sq, m)
+            d = sq.divide(m)
             proof:
                 rest = d.rest
                 assert sq == oldR * oldR
@@ -226,7 +151,7 @@ fn bigPow(x: big.Int, e: bytes, m: big.Int) -> big.Int:
                     assert next == 2 * done + 1
                     oldR2 = r
                 t = r * x
-                d2 = big.divide(t, m)
+                d2 = t.divide(m)
                 proof:
                     rest2 = d2.rest
                     assert t == oldR2 * x
@@ -242,7 +167,7 @@ fn bigPow(x: big.Int, e: bytes, m: big.Int) -> big.Int:
                     assert next == 2 * done
         proof:
             modular.raisedEnd(before, e[i], bit)
-            assert binary.big(e, 0, i + 1) == 256 * before + e[i]
+            assert binary.readBig(e, 0, i + 1) == 256 * before + e[i]
             assert before * bits.two(8 - 0) + e[i] // bits.two(0) == 256 * before + e[i]
     proof:
         assert r == modular.power(x, modular.number(e), m)
@@ -320,48 +245,6 @@ lemma kindLen(sizeOf: int):
     ensure len(kind(sizeOf)) == 19
     pass
 
-pub impl verifyPss(k: Key, digest: bytes, signature: bytes) -> bool:
-    if not isKey(k):
-        return false
-    if len(signature) != len(k.n):
-        return false
-    if not belowBytes(signature, k.n):
-        return false
-    mut m = openedBytes(k, signature)
-    L = len(k.n)
-    assert len(m) == L
-    sizeOf = L - 33
-    blocks = (sizeOf + 31) // 32
-    first = m[0]
-    last = m[L - 1]
-    code = m[sizeOf:L - 1].clone()
-    mk = maskBytes(code, blocks)
-    unmask(mut m, mk, sizeOf)
-    if last != 0xbc:
-        return false
-    if first >= 128:
-        return false
-    if m[0] % 128 != 0:
-        return false
-    mut i = 1
-    while i < sizeOf - 33:
-        invariant 1 <= i <= sizeOf - 33
-        invariant all(m[t] == 0 for t in range(1, i))
-        decreases sizeOf - 33 - i
-        if m[i] != 0:
-            assert m[:sizeOf][i] == m[i]
-            return false
-        i = i + 1
-    if m[sizeOf - 33] != 1:
-        return false
-    salt = m[sizeOf - 32:sizeOf]
-    mut msg: bytes = [0, 0, 0, 0, 0, 0, 0, 0]
-    msg.reserve(72)
-    msg.append(digest)
-    msg.append(salt)
-    h = sha256.sha256(msg)
-    return code == h
-
 fn maskBytes(seed: bytes, count: int) -> bytes:
     require len(seed) <= 1024 and 0 <= count and count < 256
     ensure result == mask(seed, count)
@@ -370,7 +253,7 @@ fn maskBytes(seed: bytes, count: int) -> bytes:
     for j in range(count):
         invariant out == mask(seed, j)
         mut part = seed.clone()
-        part.append(binary.asBig64(j, 4))
+        part.append(binary.toBig64(j, 4))
         out.append(sha256.sha256(part))
     return out
 
@@ -432,10 +315,10 @@ fn raisedPublic(x: List[u64], e: bytes, m: modular.Modulus) -> List[u64]:
     mut started = false
     for i, y in e:
         invariant 0 <= i <= len(e) and modular.below(out, m)
-        invariant modular.inside(out, m) == modular.power(modular.of(x), binary.big(e, 0, i), N)
-        invariant started or binary.big(e, 0, i) == 0
+        invariant modular.inside(out, m) == modular.power(modular.of(x), binary.readBig(e, 0, i), N)
+        invariant started or binary.readBig(e, 0, i) == 0
         proof:
-            before = binary.big(e, 0, i)
+            before = binary.readBig(e, 0, i)
             binary.fits(e, 0, i)
             assert 0 <= before
         mut bit = 8
@@ -493,7 +376,7 @@ fn raisedPublic(x: List[u64], e: bytes, m: modular.Modulus) -> List[u64]:
                 assert started or next == 0
         proof:
             modular.raisedEnd(before, e[i], bit)
-            assert binary.big(e, 0, i + 1) == 256 * before + e[i]
+            assert binary.readBig(e, 0, i + 1) == 256 * before + e[i]
             assert before * bits.two(8 - 0) + e[i] // bits.two(0) == 256 * before + e[i]
     proof:
         assert modular.inside(out, m) == modular.power(modular.of(x), modular.number(e), N)

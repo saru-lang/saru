@@ -5,13 +5,13 @@ use std::math::bits
 use std::strings
 use std::time
 
-pub impl contents(s: bytes, total: int) -> Result[Contents, Problem]:
+pub impl decodeEnd(s: bytes, total: int) -> Result[Ending, Problem]:
     end = endFrom(s, len(s) - 22)
     if end is None:
-        return Err(Bad)
+        return Err(Malformed)
     at = end.value
     if at16(s, at + 4) != at16(s, at + 6) or at16(s, at + 8) != at16(s, at + 10):
-        return Err(Unknown)
+        return Err(Unsupported)
     count = at16(s, at + 10)
     length = at32(s, at + 12)
     start = at32(s, at + 16)
@@ -27,11 +27,11 @@ fn at16(s: bytes, at: int) -> int:
     proof:
         binary.fits(s, at, 2)
         assert bits.two(16) == 0x10000
-        x = binary.little(s, at, 2)
+        x = binary.readLittle(s, at, 2)
         assert 0 <= x < 0x10000
         assert x % 0x10000 == x
         assert number(s, at, 2) == x % bits.two(16)
-    return binary.little16(s, at)
+    return binary.readLittle16(s, at)
 
 fn at32(s: bytes, at: int) -> int:
     require 0 <= at and at + 4 <= len(s)
@@ -39,33 +39,33 @@ fn at32(s: bytes, at: int) -> int:
     proof:
         binary.fits(s, at, 4)
         assert bits.two(32) == 0x100000000
-        x = binary.little(s, at, 4)
+        x = binary.readLittle(s, at, 4)
         assert 0 <= x < 0x100000000
         assert x % 0x100000000 == x
         assert number(s, at, 4) == x % bits.two(32)
-    return binary.little32(s, at)
+    return binary.readLittle32(s, at)
 
-fn largeAt(s: bytes, total: int, at: int) -> Result[Contents, Problem]:
-    require 0 <= at and at + 20 <= len(s) <= total < limit
+fn largeAt(s: bytes, total: int, at: int) -> Result[Ending, Problem]:
+    require 0 <= at and at + 20 <= len(s) <= total < largest
     ensure result == largeContents(s, total, at)
     ahead = total - len(s)
     told = at64(s, at + 8)
     mut found = at - 56
-    if told < limit:
+    if told < largest:
         near: int = told
         place = near - ahead
         if 0 <= place and place + 56 <= at and at32(s, place) == 0x06064b50:
             found = place
     if found < 0 or at32(s, found) != 0x06064b50:
-        return Err(Bad)
+        return Err(Malformed)
     one = at64(s, found + 24)
     count = at64(s, found + 32)
     if one != count:
-        return Err(Unknown)
+        return Err(Unsupported)
     length = at64(s, found + 40)
     start = at64(s, found + 48)
-    if count >= limit or length >= limit or start >= limit:
-        return Err(Bad)
+    if count >= largest or length >= largest or start >= largest:
+        return Err(Malformed)
     return placedAt(ahead + found, count, length, start)
 
 fn at64(s: bytes, at: int) -> u64:
@@ -74,21 +74,21 @@ fn at64(s: bytes, at: int) -> u64:
     proof:
         binary.fits(s, at, 8)
         assert bits.two(64) == 0x10000000000000000
-        x = binary.little(s, at, 8)
+        x = binary.readLittle(s, at, 8)
         assert 0 <= x < 0x10000000000000000
         assert x % 0x10000000000000000 == x
         assert number(s, at, 8) == x % bits.two(64)
-    return binary.little64(s, at)
+    return binary.readLittle64(s, at)
 
-fn placedAt(end: int, count: int, length: int, start: int) -> Result[Contents, Problem]:
-    require 0 <= end < limit and 0 <= count < limit and 0 <= length < 0x10000000000000000
+fn placedAt(end: int, count: int, length: int, start: int) -> Result[Ending, Problem]:
+    require 0 <= end < largest and 0 <= count < largest and 0 <= length < 0x10000000000000000
     require 0 <= start < 0x10000000000000000
     ensure result == placed(end, count, length, start)
     if length > end or start > end - length:
-        return Err(Bad)
+        return Err(Malformed)
     if count > length or 46 * count > length:
-        return Err(Bad)
-    return Ok(Contents(count, length, end - length, end - length - start))
+        return Err(Malformed)
+    return Ok(Ending(count, length, end - length, end - length - start))
 
 impl endFrom(s: bytes, at: int) -> Option[int]:
     if at < 0 or at > len(s) - 22:
@@ -102,7 +102,7 @@ impl endFrom(s: bytes, at: int) -> Option[int]:
         i -= 1
     return None
 
-pub impl members(s: bytes, count: int, shift: int) -> Result[List[Member], Problem]:
+pub impl decodeDirectory(s: bytes, count: int, shift: int) -> Result[List[Member], Problem]:
     mut out: List[Member] = []
     mut i = 0
     mut left = count
@@ -112,7 +112,7 @@ pub impl members(s: bytes, count: int, shift: int) -> Result[List[Member], Probl
         invariant all(isSmall(m) for m in out)
         decreases left
         if i < 0 or i + 46 > len(s):
-            return Err(Cut)
+            return Err(Truncated)
         next = i + 46 + at16(s, i + 28) + at16(s, i + 30) + at16(s, i + 32)
         one = try oneAt(s, i, shift)
         proof:
@@ -130,19 +130,19 @@ fn joined(done: List[Member], rest: Result[List[Member], Problem]) -> Result[Lis
             return Err(why)
 
 fn isSmall(m: Member) -> bool:
-    return 0 <= m.packed < limit and 0 <= m.length < limit and 0 <= m.at < 2 * limit
+    return 0 <= m.compressedSize < largest and 0 <= m.size < largest and 0 <= m.at < 2 * largest
 
 fn oneAt(s: bytes, at: int, shift: int) -> Result[Member, Problem]:
-    require 0 <= at and at + 46 <= len(s) and 0 <= shift < limit
+    require 0 <= at and at + 46 <= len(s) and 0 <= shift < largest
     ensure result == memberAt(s, at, shift) and (result is Err or isSmall(result.value))
     names = at + 46
     extra = names + at16(s, at + 28)
     comment = extra + at16(s, at + 30)
     end = comment + at16(s, at + 32)
     if end > len(s):
-        return Err(Cut)
+        return Err(Truncated)
     if at32(s, at) != 0x02014b50:
-        return Err(Bad)
+        return Err(Malformed)
     name = s[names:extra]
     more = s[extra:comment]
     wide = field(more, 1)
@@ -156,7 +156,7 @@ fn oneAt(s: bytes, at: int, shift: int) -> Result[Member, Problem]:
     second = first + (8 if packed == 0xffffffff else 0)
     third = second + (8 if place == 0xffffffff else 0)
     if len(large) < third:
-        return Err(Bad)
+        return Err(Malformed)
     trueLength = at64(large, 0) if length == 0xffffffff else length
     truePacked = at64(large, first) if packed == 0xffffffff else packed
     truePlace = at64(large, second) if place == 0xffffffff else place
@@ -165,13 +165,13 @@ fn oneAt(s: bytes, at: int, shift: int) -> Result[Member, Problem]:
     assert trueLength == (number(large, 0, 8) if length == 0xffffffff else length)
     assert truePacked == (number(large, first, 8) if packed == 0xffffffff else packed)
     assert truePlace == (number(large, second, 8) if place == 0xffffffff else place)
-    if trueLength >= limit or truePacked >= limit or truePlace >= limit:
-        return Err(Bad)
+    if trueLength >= largest or truePacked >= largest or truePlace >= largest:
+        return Err(Malformed)
     header = Header(
         name.clone(),
         kindAt(s, at, name),
         permissionsAt(s, at, name),
-        time.ofUnix(changedAt(s, at, more), time.second),
+        time.fromUnix(changedAt(s, at, more), time.second),
         s[comment:end].clone()
     )
     secret = at16(s, at + 8) % 2 == 1
@@ -220,7 +220,7 @@ fn changedAt(s: bytes, at: int, more: bytes) -> int:
     clock = at16(s, at + 12)
     day = at16(s, at + 14)
     date = time.Date(1980 + day // 512, day // 32 % 16, day % 32)
-    if not time.isDate(date):
+    if not date.isValid():
         return 0
     return 86400 * time.dayNumber(date) + clock // 2048 * 3600 + clock // 32 % 64 * 60 + clock % 32 * 2
 
@@ -245,42 +245,44 @@ impl field(s: bytes, id: int) -> Option[bytes]:
         rest = rest[end:]
     return None
 
-pub impl headLength(s: bytes) -> Result[int, Problem]:
+pub impl dataStart(s: bytes) -> Result[int, Problem]:
     if at32(s, 0) != 0x04034b50:
-        return Err(Bad)
+        return Err(Malformed)
     return Ok(30 + at16(s, 26) + at16(s, 28))
-
-pub impl unpacked(m: Member, s: bytes, most: int) -> Result[bytes, Problem]:
-    if m.isSecret or m.method != stored and m.method != deflated:
-        return Err(Unknown)
-    if m.length > most:
-        return Err(TooLong)
-    if m.method == deflated:
-        data = try opened(s, m.length)
-        return Ok(data) if len(data) == m.length and crc32.sum(data) == m.sum else Err(Damaged)
-    return Ok(s.clone()) if len(s) == m.length and crc32.sum(s) == m.sum else Err(Damaged)
 
 fn opened(s: bytes, most: int) -> Result[bytes, Problem]:
     require len(s) < 0x1000000000000 and 0 <= most < 0x1000000000000
     ensure result == inflated(s, most)
-    match flate.read(s, most):
+    match flate.decompress(s, most):
         case Ok(whole):
             return Ok(whole.data.clone())
         case Err(why):
-            if why is flate.Cut:
-                return Err(Cut)
+            if why is flate.Truncated:
+                return Err(Truncated)
             return Err(Damaged)
 
-pub impl read(s: bytes) -> Result[List[Member], Problem]:
-    c = try contents(s, len(s))
-    return members(s[c.start:c.start + c.length], c.count, c.shift)
+pub impl decode(s: bytes) -> Result[List[Member], Problem]:
+    c = try decodeEnd(s, len(s))
+    return decodeDirectory(s[c.start:c.start + c.size], c.count, c.shift)
 
-pub impl dataOf(s: bytes, m: Member, most: int) -> Result[bytes, Problem]:
+pub impl extract(s: bytes, m: Member, most: int) -> Result[bytes, Problem]:
     if m.at > len(s) - 30:
-        return Err(Cut)
-    start = m.at + try headLength(s[m.at:m.at + 30])
-    if start > len(s) or m.packed > len(s) - start:
-        return Err(Cut)
-    return unpacked(m, s[start:start + m.packed], most)
+        return Err(Truncated)
+    start = m.at + try dataStart(s[m.at:m.at + 30])
+    if start > len(s) or m.compressedSize > len(s) - start:
+        return Err(Truncated)
+    return m.decompress(s[start:start + m.compressedSize], most)
 
-pub impl isSound(h: Header) -> bool
+impl Member:
+    pub impl decompress(self, s: bytes, most: int) -> Result[bytes, Problem]:
+        if self.isEncrypted or self.method != stored and self.method != deflated:
+            return Err(Unsupported)
+        if self.size > most:
+            return Err(TooLong)
+        if self.method == deflated:
+            data = try opened(s, self.size)
+            return Ok(data) if len(data) == self.size and crc32.sum(data) == self.checksum else Err(Damaged)
+        return Ok(s.clone()) if len(s) == self.size and crc32.sum(s) == self.checksum else Err(Damaged)
+
+impl Header:
+    pub impl isValid(self) -> bool

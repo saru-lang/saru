@@ -201,8 +201,8 @@ type Outer(inner: io.Buffer, n: int)
 type Holder[T](held: T)
 
 impl f(s: bytes) -> bytes:
-    p = Outer(io.Buffer.of(s), 1)
-    h = Holder(io.Buffer.of(s))
+    p = Outer(io.Buffer.from(s), 1)
+    h = Holder(io.Buffer.from(s))
     v = inner(p)
     mut out: bytes = []
     n = heldBy(h).len()
@@ -349,7 +349,7 @@ use std::compress::gzip
 use std::io
 
 impl total(s: bytes) -> int:
-    mut r = bufio.Reader.new(io.Buffer.of(s))
+    mut r = bufio.Reader.new(io.Buffer.from(s))
     match io.readAll(mut r, 1000):
         case Ok(got):
             return len(got)
@@ -357,7 +357,7 @@ impl total(s: bytes) -> int:
             return -1
 
 impl head(s: bytes) -> bytes:
-    mut r = bufio.Reader.new(io.Buffer.of(s))
+    mut r = bufio.Reader.new(io.Buffer.from(s))
     mut out: bytes = []
     match r.readExactly(mut out, 3):
         case Ok:
@@ -385,7 +385,7 @@ impl kept(s: bytes) -> bytes:
     proof:
         w.tookMore(begun, middle, before, s, acts[len(before):], "")
         assert s + "" == s
-        assert w.took(begun, before + acts[len(before):], s)
+        assert w.hasTaken(begun, before + acts[len(before):], s)
         assert w.passed[len(begun.passed):] == w.passed
         assert begun.held + s == s
         assert w.passed + w.held == w.passed
