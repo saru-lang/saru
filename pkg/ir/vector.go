@@ -176,6 +176,7 @@ func (b *builder) induct(l *loop) *induction {
 	if n.latch == nil || n.before == nil || len(n.before.Succs) != 1 {
 		return nil
 	}
+	n.lift()
 	for _, p := range l.head.Phis {
 		next := n.next(p)
 		if d := n.distance(next, p, 0); d != nil {
@@ -183,6 +184,25 @@ func (b *builder) induct(l *loop) *induction {
 		}
 	}
 	return n
+}
+
+// lift moves the constants of the loop ahead of it. What takes the place of the
+// loop, or goes by it, uses them too, and they must have been made on every way
+// there. hoist would do the same, but it can be left out.
+func (n *induction) lift() {
+	for _, x := range n.Blocks {
+		if !n.blocks[x] {
+			continue
+		}
+		x.Values = slices.DeleteFunc(x.Values, func(v *Value) bool {
+			if v.Op != Const {
+				return false
+			}
+			v.Block = n.before
+			n.before.Values = append(n.before.Values, v)
+			return true
+		})
+	}
 }
 
 func (n *induction) first(p *Value) *Value {
@@ -203,7 +223,7 @@ func (n *induction) distance(v, p *Value, sum int64) *int64 {
 	return &sum
 }
 
-func (n *induction) outside(v *Value) bool { return v.Op == Const || !n.blocks[v.Block] }
+func (n *induction) outside(v *Value) bool { return !n.blocks[v.Block] }
 
 // step says by how much v grows in each round, if it does so evenly.
 func (n *induction) step(v *Value) (int64, bool) {
