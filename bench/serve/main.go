@@ -109,7 +109,7 @@ func measure(exe, log string, l load, long time.Duration) result {
 		time.Sleep(5 * time.Millisecond)
 	}
 	for _, body := range []string{"customer,1,1000000", "product,7,0,1000000"} {
-		fmt.Fprintf(c, "POST / HTTP/1.1\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+		fmt.Fprintf(c, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
 		_, err := c.Read(make([]byte, 4096))
 		must(err)
 	}

@@ -1,6 +1,7 @@
 use std::crypto::hmac
 use std::crypto::sha256
 use std::encoding::base64
+use std::internal::httptext
 use std::mime
 use std::net::header
 use std::net::url
@@ -147,27 +148,27 @@ pub impl Request:
 # Reading a request.
 
 impl headEnd(s: bytes, n: int) -> Option[int]:
-    mut from = 0
-    while from < n:
-        invariant 0 <= from <= n and headEnd(s, from) is None
+    mut from = 1
+    while from < n - 2:
+        invariant 1 <= from and headEnd(s, from + 2 if from + 2 < n else n) is None
         decreases n - from
         mut i = from
-        while i < n and s[i] != '\n':
-            invariant from <= i <= n and headEnd(s, i) is None
+        while i + 2 < n and (s[i] != '\n' or s[i + 1] != '\r'):
+            invariant from <= i and i + 2 <= n and headEnd(s, i + 2) is None
             decreases n - i
             proof:
-                notYet(s, i)
+                notYet(s, i + 2)
             i += 1
-        if i == n:
+        if i + 2 >= n:
             return None
-        if i >= 3 and s[i - 1] == '\r' and s[i - 2] == '\n' and s[i - 3] == '\r':
-            assert s[i - 3:i + 1] == "\r\n\r\n"
-            assert headEnd(s, i + 1) == Some(i + 1)
+        if s[i + 2] == '\n' and s[i - 1] == '\r':
+            assert s[i - 1:i + 3] == "\r\n\r\n"
+            assert headEnd(s, i + 3) == Some(i + 3)
             proof:
-                headStays(s, i + 1, n)
-            return Some(i + 1)
+                headStays(s, i + 3, n)
+            return Some(i + 3)
         proof:
-            notYet(s, i)
+            notYet(s, i + 2)
         from = i + 1
     return None
 
@@ -204,12 +205,7 @@ impl isHeader(line: bytes) -> bool:
         return false
     if line[n - 1] != '\r':
         return false
-    mut i = 0
-    while i < n and '!' <= line[i] and line[i] <= '~' and line[i] != ':':
-        invariant 0 <= i <= n and all('!' <= c <= '~' and c != ':' for c in line[:i])
-        decreases n - i
-        i += 1
-    return i > 0 and i < n and line[i] == ':'
+    return httptext.isFieldLine(line[:n - 1])
 
 pub impl isNamed(line: bytes, name: bytes) -> bool:
     if len(name) >= len(line) - 1:
@@ -223,8 +219,7 @@ impl hasOption(list: view bytes, name: bytes) -> bool:
     options = list.split(",")
     return any(option.trim(" \t").isSameIgnoringAsciiCase(name) for option in options)
 
-# What the header lines read so far have in them that says how to go on.
-type Seen(lengths: int, numbers: bool, length: int, te: int, chunked: bool, close: bool, waits: bool)
+type Seen(lengths: int, numbers: bool, length: int, te: int, chunked: bool, close: bool, waits: bool, hosts: int, named: bool)
 
 fn says(h: Seen, lines: List[bytes]) -> bool:
     given = values(lines, "content-length")
@@ -235,10 +230,15 @@ fn says(h: Seen, lines: List[bytes]) -> bool:
         and (len(codings) == 0 or h.chunked == codings[0].isSameIgnoringAsciiCase("chunked"))
         and h.close == any(hasOption(v, "close") for v in values(lines, "connection"))
         and h.waits == any(expectsContinue(line) for line in lines)
+        and h.hosts == len(values(lines, "host")) and h.named == all(isHostValue(v) for v in values(lines, "host"))
 
-fn see(mut h: Seen, line: bytes):
+fn isHostValue(host: bytes) -> bool:
+    return host == "" or httptext.isAuthority(host)
+
+fn see(mut h: Seen, line: bytes, colon: int):
+    require colon == url.find(line, ':', 0)
     require 0 <= h.lengths < 1000000 and 0 <= h.length and (h.lengths > 0 or h.length == 0)
-    require 0 <= h.te < 1000000
+    require 0 <= h.te < 1000000 and 0 <= h.hosts < 1000000
     ensure 0 <= h.length and (h.lengths > 0 or h.length == 0)
     ensure h.lengths == old(h).lengths + (1 if isNamed(line, "content-length") else 0)
     ensure h.numbers == (old(h).numbers and (isNamed(line, "content-length") implies int.areDigits(value(line, "content-length"))))
@@ -249,57 +249,190 @@ fn see(mut h: Seen, line: bytes):
     ensure isNamed(line, "transfer-encoding") implies old(h).te > 0 or h.chunked == value(line, "transfer-encoding").isSameIgnoringAsciiCase("chunked")
     ensure h.close == (old(h).close or isNamed(line, "connection") and hasOption(value(line, "connection"), "close"))
     ensure h.waits == (old(h).waits or expectsContinue(line))
-    if expectsContinue(line):
-        h.waits = true
-    if isNamed(line, "content-length"):
-        given = value(line, "content-length")
-        if not int.areDigits(given):
-            h.numbers = false
-        elif h.lengths == 0:
-            h.length = int.fromDigits(given)
-        h.lengths += 1
-    if isNamed(line, "transfer-encoding"):
-        if h.te == 0:
-            h.chunked = value(line, "transfer-encoding").isSameIgnoringAsciiCase("chunked")
-        h.te += 1
+    ensure h.hosts == old(h).hosts + (1 if isNamed(line, "host") else 0)
+    ensure h.named == (old(h).named and (isNamed(line, "host") implies isHostValue(value(line, "host"))))
+    proof:
+        namesFit(line, colon)
+    match colon:
+        case 4:
+            if isNamed(line, "host"):
+                h.hosts += 1
+                if not isHostValue(value(line, "host")):
+                    h.named = false
+        case 6:
+            if expectsContinue(line):
+                h.waits = true
+        case 10:
+            if isNamed(line, "connection"):
+                if hasOption(value(line, "connection"), "close"):
+                    h.close = true
+        case 14:
+            if isNamed(line, "content-length"):
+                seeLength(mut h, value(line, "content-length"))
+        case 17:
+            if isNamed(line, "transfer-encoding"):
+                if h.te == 0:
+                    h.chunked = value(line, "transfer-encoding").isSameIgnoringAsciiCase("chunked")
+                h.te += 1
+        case _:
+            pass
+
+fn seeLength(mut h: Seen, given: bytes):
+    require 0 <= h.lengths < 1000000 and 0 <= h.length and (h.lengths > 0 or h.length == 0)
+    ensure h == old(h).with(lengths = old(h).lengths + 1, numbers = h.numbers, length = h.length)
+    ensure 0 <= h.length and h.numbers == (old(h).numbers and int.areDigits(given))
+    ensure not h.numbers or old(h).lengths > 0 or h.length == int.fromDigits(given)
+    ensure h.length == old(h).length or old(h).lengths == 0
+    if not int.areDigits(given):
+        h.numbers = false
+    elif h.lengths == 0:
+        proof:
+            int.numberPositive(given, len(given))
+        h.length = int.fromDigits(given)
+    h.lengths += 1
+
+lemma namesFit(line: bytes, colon: int):
+    require colon == url.find(line, ':', 0)
+    ensure isNamed(line, "host") implies colon == 4
+    ensure isNamed(line, "expect") implies colon == 6
+    ensure isNamed(line, "connection") implies colon == 10
+    ensure isNamed(line, "content-length") implies colon == 14
+    ensure isNamed(line, "transfer-encoding") implies colon == 17
+    if isNamed(line, "host"):
+        nameEndsAt(line, "host", 0)
+    if isNamed(line, "expect"):
+        nameEndsAt(line, "expect", 0)
     if isNamed(line, "connection"):
-        if hasOption(value(line, "connection"), "close"):
-            h.close = true
+        nameEndsAt(line, "connection", 0)
+    if isNamed(line, "content-length"):
+        nameEndsAt(line, "content-length", 0)
+    if isNamed(line, "transfer-encoding"):
+        nameEndsAt(line, "transfer-encoding", 0)
+
+lemma nameEndsAt(line: bytes, name: bytes, i: int):
+    require isNamed(line, name) and 0 <= i <= len(name) and all(c != ':' for c in name)
+    ensure url.find(line, ':', i) == len(name)
+    decreases len(name) - i
+    if i < len(name):
+        sameAt(line[:len(name)], name, i)
+        nameEndsAt(line, name, i + 1)
+
+lemma sameAt(a: bytes, b: bytes, i: int):
+    require a.isSameIgnoringAsciiCase(b) and 0 <= i < len(b) and b[i] != ':'
+    ensure a[i] != ':'
+    pass
 
 # What the lines are that a part of the head still holds.
 fn linesIn(rest: bytes, more: bool) -> List[bytes]:
     return rest.split("\n") if more else []
 
-fn readHeaders(rest: bytes, more: bool, mut h: Seen) -> bool:
-    require len(rest) < 100000 and h == Seen(0, true, 0, 0, false, false, false)
+fn readHeaders(rest: bytes, more: bool, mut seen: Seen) -> bool:
+    require len(rest) < 100000 and seen == Seen(0, true, 0, 0, false, false, false, 0, true)
     ensure result == all(isHeader(line) for line in linesIn(rest, more))
-    ensure result implies says(h, linesIn(rest, more))
+    ensure result implies says(seen, linesIn(rest, more))
     proof:
         mut done: List[bytes] = []
     mut left: view bytes = rest
     mut goesOn = more
     while goesOn:
         invariant linesIn(rest, more) == done + linesIn(left, goesOn)
-        invariant all(isHeader(line) for line in done) and says(h, done)
-        invariant 0 <= h.lengths <= len(done) and 0 <= h.te <= len(done) and len(done) + len(left) <= len(rest) + (0 if goesOn else 1)
+        invariant all(isHeader(line) for line in done) and says(seen, done)
+        invariant 0 <= seen.lengths <= len(done) and 0 <= seen.te <= len(done) and 0 <= seen.hosts <= len(done) and len(done) + len(left) <= len(rest) + (0 if goesOn else 1)
         decreases len(left) + (1 if goesOn else 0)
-        end = left.partEnd('\n')
-        line = left[:end]
-        if not isHeader(line):
+        found = firstHeader(left)
+        if found is None:
             proof:
                 oneBad(done, linesIn(left, goesOn))
             return false
+        end = found.value.end + 1
+        line = left[:end]
         proof:
-            before = h
-        see(mut h, line)
+            before = seen
+        see(mut seen, line, found.value.colon)
         proof:
-            saysMore(before, h, done, line)
+            saysMore(before, seen, done, line)
             done = done + [line]
         goesOn = end < len(left)
         if goesOn:
             left = left[end + 1:]
     assert done == linesIn(rest, more)
     return true
+
+fn firstHeader(s: bytes) -> Option[httptext.Field]:
+    ensure len(s.split("\n")) > 0 and (result is Some) == isHeader(s.split("\n")[0])
+    ensure result is Some
+        implies 0 <= result.value.colon < result.value.end < len(s) and result.value.colon == url.find(s, ':', 0)
+            and result.value.colon == url.find(s[:result.value.end + 1], ':', 0)
+            and s.split("\n") == [s[:result.value.end + 1]] + (s[result.value.end + 2:].split("\n") if result.value.end + 1 < len(s) else [])
+    proof:
+        firstLineIs(s)
+    found = httptext.firstField(s)
+    if found is None:
+        proof:
+            if isHeader(s.split("\n")[0]):
+                last = url.find(s, '\n', 0)
+                assert s[:last][:len(s[:last]) - 1] == s[:last - 1] and httptext.isFieldLine(s[:last - 1])
+        return None
+    field = found.value
+    proof:
+        noBreakIn(s, field.end)
+        if isHeader(s.split("\n")[0]):
+            headerEnds(s, field.end)
+    if field.end == len(s):
+        return None
+    if s[field.end] != '\r':
+        return None
+    if field.end + 1 < len(s):
+        if s[field.end + 1] != '\n':
+            return None
+    proof:
+        headerIsThere(s, field.end)
+        findIsWithin(s, ':', 0, field.end + 1)
+    return Some(httptext.Field(field.colon, field.end))
+
+lemma findIsWithin(s: bytes, c: int, i: int, to: int):
+    require 0 <= i <= to <= len(s) and url.find(s, c, i) < to
+    ensure url.find(s[:to], c, i) == url.find(s, c, i)
+    decreases to - i
+    pass
+
+lemma firstLineIs(s: bytes):
+    ensure s.split("\n") == [s[:url.find(s, '\n', 0)]] + (s[url.find(s, '\n', 0) + 1:].split("\n") if url.find(s, '\n', 0) < len(s) else [])
+    noneBefore(s, '\n', 0)
+    bytes.splitAt(s, '\n', url.find(s, '\n', 0))
+
+lemma noneBefore(s: bytes, c: int, i: int):
+    require 0 <= i <= len(s)
+    ensure all(s[k] != c for k in range(i, url.find(s, c, i)))
+    decreases len(s) - i
+    pass
+
+lemma headerEnds(s: bytes, end: int):
+    require isHeader(s.split("\n")[0]) and 0 <= end <= len(s)
+    require end == len(s) or not httptext.isValueChar(s[end])
+    require all(httptext.isValueChar(s[i]) for i in range(end))
+    ensure end < len(s) and s[end] == '\r' and (end + 1 == len(s) or s[end + 1] == '\n')
+    firstLineIs(s)
+    last = url.find(s, '\n', 0)
+    line = s[:last]
+    assert isHeader(line) and line[:len(line) - 1] == s[:last - 1]
+    noBreakIn(s, last - 1)
+    assert end == last - 1
+
+lemma headerIsThere(s: bytes, end: int):
+    require 0 < end < len(s) and httptext.isFieldLine(s[:end]) and s[end] == '\r' and (end + 1 == len(s) or s[end + 1] == '\n')
+    ensure isHeader(s[:end + 1]) and s.split("\n") == [s[:end + 1]] + (s[end + 2:].split("\n") if end + 1 < len(s) else [])
+    noBreakIn(s, end)
+    bytes.splitAt(s, '\n', end + 1)
+    line = s[:end + 1]
+    assert line[:len(line) - 1] == s[:end] and line[len(line) - 1] == '\r'
+
+lemma noBreakIn(s: bytes, end: int):
+    require 0 <= end <= len(s) and httptext.isFieldLine(s[:end])
+    ensure all(httptext.isValueChar(s[i]) and s[i] != '\n' for i in range(end))
+    httptext.fieldIsText(s[:end])
+    assert all(httptext.isValueChar(s[i]) and s[i] != '\n' for i in range(end)):
+        assert s[:end][i] == s[i]
 
 lemma oneBad(done: List[bytes], left: List[bytes]):
     require len(left) > 0 and not isHeader(left[0])
@@ -317,7 +450,10 @@ lemma saysMore(h: Seen, now: Seen, lines: List[bytes], line: bytes):
     require isNamed(line, "transfer-encoding") implies h.te > 0 or now.chunked == value(line, "transfer-encoding").isSameIgnoringAsciiCase("chunked")
     require now.close == (h.close or isNamed(line, "connection") and hasOption(value(line, "connection"), "close"))
     require now.waits == (h.waits or expectsContinue(line))
+    require now.hosts == h.hosts + (1 if isNamed(line, "host") else 0)
+    require now.named == (h.named and (isNamed(line, "host") implies isHostValue(value(line, "host"))))
     ensure says(now, lines + [line])
+    moreHosts(h, now, lines, line)
     oneMoreWait(lines, line)
     moreLengths(h, now, lines, line)
     assert values(lines + [line], "transfer-encoding") == values(lines, "transfer-encoding") + ([value(line, "transfer-encoding")] if isNamed(line, "transfer-encoding") else [])
@@ -328,8 +464,19 @@ lemma saysMore(h: Seen, now: Seen, lines: List[bytes], line: bytes):
     assert now.lengths == len(values(lines + [line], "content-length"))
     assert now.numbers == all(int.areDigits(v) for v in values(lines + [line], "content-length"))
     assert now.lengths == 0 or not now.numbers or now.length == int.fromDigits(values(lines + [line], "content-length")[0])
-    oneMoreClose(values(lines, "connection"), value(line, "connection"))
+    moreCloses(lines, line)
     assert now.close == any(hasOption(v, "close") for v in values(lines + [line], "connection"))
+
+lemma moreCloses(lines: List[bytes], line: bytes):
+    ensure any(hasOption(v, "close") for v in values(lines + [line], "connection"))
+        == (any(hasOption(v, "close") for v in values(lines, "connection"))
+            or isNamed(line, "connection") and hasOption(value(line, "connection"), "close"))
+    before = values(lines, "connection")
+    if isNamed(line, "connection"):
+        assert values(lines + [line], "connection") == before + [value(line, "connection")]
+        oneMoreClose(before, value(line, "connection"))
+    else:
+        assert values(lines + [line], "connection") == before
 
 lemma oneMoreClose(vs: List[bytes], v: bytes):
     ensure any(hasOption(u, "close") for u in vs + [v]) == (any(hasOption(u, "close") for u in vs) or hasOption(v, "close"))
@@ -349,6 +496,16 @@ lemma oneMoreWait(lines: List[bytes], line: bytes):
         assert more[len(lines)] == line
         assert all(more[i] == lines[i] for i in range(len(lines)))
         assert not any(expectsContinue(l) for l in lines)
+
+lemma moreHosts(h: Seen, now: Seen, lines: List[bytes], line: bytes):
+    require h.hosts == len(values(lines, "host")) and h.named == all(isHostValue(v) for v in values(lines, "host"))
+    require now.hosts == h.hosts + (1 if isNamed(line, "host") else 0)
+    require now.named == (h.named and (isNamed(line, "host") implies isHostValue(value(line, "host"))))
+    ensure now.hosts == len(values(lines + [line], "host")) and now.named == all(isHostValue(v) for v in values(lines + [line], "host"))
+    if isNamed(line, "host"):
+        assert values(lines + [line], "host") == values(lines, "host") + [value(line, "host")]
+    else:
+        assert values(lines + [line], "host") == values(lines, "host")
 
 lemma moreLengths(h: Seen, now: Seen, lines: List[bytes], line: bytes):
     require h.lengths == len(values(lines, "content-length")) and h.numbers == all(int.areDigits(v) for v in values(lines, "content-length"))
@@ -383,65 +540,176 @@ lemma moreCodings(h: Seen, now: Seen, lines: List[bytes], line: bytes):
     else:
         assert values(lines + [line], "transfer-encoding") == oldOnes
 
-# The three parts of a request line.
-type First(method: view bytes, path: view bytes, version: view bytes)
+type First(method: view bytes, path: view bytes, version: view bytes, isPath: bool, isNewest: bool)
 
 fn readFirst(line: bytes) -> Option[First]:
     ensure (result is Some) == (len(line.split(" ")) == 3)
     ensure result is None or line.split(" ") == [result.value.method, result.value.path, result.value.version]
     ensure result is None or len(line) == len(result.value.method) + len(result.value.path) + len(result.value.version) + 2
+    ensure result is None or result.value.isNewest == isNewest(result.value.version)
+    ensure result is None or not result.value.isPath or len(result.value.path) > 0 and result.value.path[0] == '/' and all(httptext.isTargetChar(c) for c in result.value.path)
     method = line[:line.partEnd(' ')]
     if len(method) == len(line):
         return None
     rest = line[len(method) + 1:]
-    path = rest[:rest.partEnd(' ')]
-    if len(path) == len(rest):
-        return None
-    version = rest[len(path) + 1:]
-    end = version.partEnd(' ')
-    if end < len(version):
+    mut end = httptext.targetEnd(rest)
+    mut isPath = end > 0
+    if end < len(rest):
+        if rest[end] == ' ':
+            proof:
+                bytes.splitAt(rest, ' ', end)
+        else:
+            isPath = false
+            end = rest.partEnd(' ')
+    else:
         proof:
-            bytes.somePart(version[end + 1:], ' ', len(version) - end - 1)
+            bytes.splitAt(rest, ' ', end)
+    if end == len(rest):
         return None
-    return Some(First(method, path, version))
+    path = rest[:end]
+    if isPath:
+        isPath = path[0] == '/'
+    version = rest[end + 1:]
+    if version == "HTTP/1.1\r":
+        proof:
+            bytes.splitAt(version, ' ', len(version))
+        return Some(First(method, path, version, isPath, true))
+    after = version.partEnd(' ')
+    if after < len(version):
+        proof:
+            bytes.somePart(version[after + 1:], ' ', len(version) - after - 1)
+        return None
+    return Some(First(method, path, version, isPath, false))
 
-# The rest of the head goes from start to end - 3, if there is more than the
-# first line.
 fn readOpening(s: bytes, end: int, start: int, more: bool, first: First, at: time.Time) -> RequestStart from s, first:
     require 4 <= end <= len(s) and end <= headLimit and 0 <= start <= len(s)
     require start == len(first.method) + len(first.path) + len(first.version) + 3 and more == (start <= end - 3)
+    require first.isNewest == isNewest(first.version)
+    require first.isPath implies len(first.path) > 0 and first.path[0] == '/' and all(httptext.isTargetChar(c) for c in first.path)
     ensure result == openingOf(s, end, linesIn(s[start:end - 3], more), [first.method, first.path, first.version], at)
-    if not header.isName(first.method) or len(first.path) == 0 or not url.isClean(first.path):
+    proof:
+        lines = linesIn(s[start:end - 3], more)
+        words = [first.method, first.path, first.version]
+    isGet = first.method == "GET"
+    assert httptext.isToken("GET")
+    if not isGet and not httptext.isToken(first.method):
+        assert not isOpening(words, lines) and refusalOf(words, lines) == 400
         return Refused(400)
-    newest = first.version == "HTTP/1.1\r"
+    newest = first.isNewest
     if not newest and first.version != "HTTP/1.0\r":
+        assert not isOpening(words, lines) and refusalOf(words, lines) == 505
         return Refused(505)
+    if not isGet and first.method == "CONNECT":
+        assert not isOpening(words, lines) and refusalOf(words, lines) == 501
+        return Refused(501)
     mut head: view bytes = ""
     if more:
         head = s[start:end - 3]
-    mut seen = Seen(0, true, 0, 0, false, false, false)
+    mut seen = Seen(0, true, 0, 0, false, false, false, 0, true)
     good = readHeaders(head, more, mut seen)
     if not good:
+        assert not isOpening(words, lines) and refusalOf(words, lines) == 400
         return Refused(400)
     assert head == s[start:end - 3]
-    keep = newest and not seen.close
     proof:
-        header.nameIsText(first.method)
-        string.asciiIsText(first.path)
-    if seen.te > 0:
-        if seen.te > 1 or seen.lengths > 0 or not newest:
-            return Refused(400)
-        if not seen.chunked:
-            return Refused(501)
-        return Opened(Request(string.fromValid(first.method.clone()), string.fromValid(first.path.clone()), head, [], at, []), end, bodies.chunked(), keep, newest, seen.waits)
-    if seen.lengths > 1 or not seen.numbers:
+        seenAll(seen, words, lines)
+    if seen.te == 1 and not seen.chunked and seen.lengths == 0 and newest:
+        return Refused(501)
+    if not isSeenRight(seen, newest):
         return Refused(400)
+    target = try readTarget(first, head, more) else Refused(400)
     proof:
-        lines = linesIn(s[start:end - 3], more)
-        lengths = values(lines, "content-length")
-    assert len(values(lines, "transfer-encoding")) == 0 and all(isHeader(line) for line in lines)
-    assert seen.length == (int.fromDigits(lengths[0]) if len(lengths) > 0 else 0)
-    return Opened(Request(string.fromValid(first.method.clone()), string.fromValid(first.path.clone()), head, [], at, []), end, bodies.sized(seen.length), keep, newest, seen.waits)
+        targetIsSound(first.method, first.path, values(lines, "host"))
+        assert isOpening(words, lines) and target == string.fromValid(targetOf(first.method, first.path, values(lines, "host")).value)
+    request = Request(string.fromValid(first.method.clone()), target, head, [], at, [])
+    mut body = bodies.sized(seen.length)
+    if seen.te > 0:
+        body = bodies.chunked()
+    assert body == bodyOf(values(lines, "transfer-encoding"), values(lines, "content-length"))
+    assert seen.close == any(hasOption(v, "close") for v in values(lines, "connection"))
+    assert seen.waits == any(expectsContinue(line) for line in lines)
+    return Opened(request, end, body, newest and not seen.close, newest, seen.waits)
+
+fn isSeenRight(seen: Seen, new: bool) -> bool:
+    if seen.hosts > 1 or seen.hosts == 0 and new or not seen.named:
+        return false
+    if seen.te > 0:
+        return seen.te == 1 and seen.lengths == 0 and seen.chunked and new
+    return seen.lengths <= 1 and seen.numbers
+
+lemma seenAll(h: Seen, first: List[bytes], lines: List[bytes]):
+    require len(first) == 3 and httptext.isToken(first[0]) and isVersion(first[2]) and first[0] != "CONNECT"
+    require all(isHeader(line) for line in lines) and says(h, lines)
+    ensure isOpening(first, lines) == (isSeenRight(h, isNewest(first[2])) and targetOf(first[0], first[1], values(lines, "host")) is Some)
+    ensure refusalOf(first, lines) == (501 if h.te == 1 and not h.chunked and h.lengths == 0 and isNewest(first[2]) else 400)
+    ensure isOpening(first, lines)
+        implies bodyOf(values(lines, "transfer-encoding"), values(lines, "content-length")) == (bodies.chunked() if h.te > 0 else bodies.sized(h.length))
+    seenHosts(h, lines, isNewest(first[2]))
+    seenLengths(h, lines, isNewest(first[2]))
+
+lemma seenHosts(h: Seen, lines: List[bytes], new: bool):
+    require says(h, lines)
+    ensure areHosts(values(lines, "host"), new) == (h.hosts <= 1 and (h.hosts == 1 or not new) and h.named)
+    hosts = values(lines, "host")
+    assert all(isHostValue(host) for host in hosts) == all(host == "" or httptext.isAuthority(host) for host in hosts)
+
+lemma seenLengths(h: Seen, lines: List[bytes], new: bool):
+    require says(h, lines)
+    ensure areLengths(values(lines, "transfer-encoding"), values(lines, "content-length"), new)
+        == ((new and h.te == 1 and h.lengths == 0 and h.chunked) if h.te > 0 else (h.lengths <= 1 and h.numbers))
+    ensure areLengths(values(lines, "transfer-encoding"), values(lines, "content-length"), new)
+        implies bodyOf(values(lines, "transfer-encoding"), values(lines, "content-length")) == (bodies.chunked() if h.te > 0 else bodies.sized(h.length))
+    pass
+
+fn readTarget(first: First, head: bytes, more: bool) -> Option[string]:
+    require first.isPath implies len(first.path) > 0 and first.path[0] == '/' and all(httptext.isTargetChar(c) for c in first.path)
+    ensure (result is Some) == (targetOf(first.method, first.path, values(linesIn(head, more), "host")) is Some)
+    ensure result is None or result.value.bytes == targetOf(first.method, first.path, values(linesIn(head, more), "host")).value
+    if first.isPath or httptext.isTarget(first.method, first.path):
+        assert httptext.isTarget(first.method, first.path)
+        proof:
+            httptext.targetIsText(first.method, first.path)
+        return Some(string.fromValid(first.path.clone()))
+    if not more:
+        return None
+    path = try targetOf(first.method, first.path, values(head.split("\n"), "host"))
+    return Some(string.fromValid(path))
+
+impl targetOf(method: bytes, written: bytes, hosts: List[bytes]) -> Option[bytes]:
+    if httptext.isTarget(method, written):
+        return Some(written.clone())
+    rest = try afterScheme(written)
+    end = authorityEnd(rest, 0)
+    authority = rest[:end]
+    mut path: bytes = []
+    if end == len(rest) or rest[end] != '/':
+        path.push('/')
+    path.append(rest[end:])
+    assert path == (rest[end:] if rest[end:end + 1] == "/" else "/" + rest[end:])
+    if not httptext.isAuthority(authority) or not httptext.isTarget(method, path) or len(hosts) != 1:
+        return None
+    if not hosts[0].isSameIgnoringAsciiCase(authority):
+        return None
+    return Some(path)
+
+impl afterScheme(address: bytes) -> Option[view bytes]:
+    if len(address) < 7:
+        return None
+    if address[:7].isSameIgnoringAsciiCase("http://"):
+        return Some(address[7:])
+    if len(address) < 8:
+        return None
+    if address[:8].isSameIgnoringAsciiCase("https://"):
+        return Some(address[8:])
+    return None
+
+impl authorityEnd(s: bytes, i: int) -> int:
+    mut at = i
+    while 0 <= at and at < len(s) and s[at] != '/' and s[at] != '?':
+        invariant authorityEnd(s, i) == authorityEnd(s, at) and (0 <= i <= len(s) implies i <= at <= len(s))
+        decreases len(s) - at
+        at += 1
+    return at
 
 impl taken(at: bodies.Stage, s: bytes) -> Taken:
     mut b = bodies.body(at)
@@ -506,26 +774,39 @@ lemma openingByLines(s: bytes, most: int, end: int, lines: List[bytes], line: by
     require most == (len(s) if len(s) < headLimit else headLimit) and headEnd(s, most) == Some(end)
     require s[:end - 3].split("\n") == [line] + lines
     ensure decodeRequestStart(s, at) == openingOf(s, end, lines, line.split(" "), at)
+    assert headSize(s) == Some(end) and headLines(s) == [line] + lines
     assert s[:end - 3].split("\n")[1:] == lines
+
+lemma targetIsSound(method: bytes, written: bytes, hosts: List[bytes]):
+    require targetOf(method, written, hosts) is Some
+    ensure httptext.isTarget(method, targetOf(method, written, hosts).value)
+        and string.isText(targetOf(method, written, hosts).value)
+    httptext.targetIsText(method, targetOf(method, written, hosts).value)
+
+proof requestIsSound(s: bytes, at: time.Time):
+    lines = headLines(s)
+    first = lines[0].split(" ")
+    assert isOpening(first, lines[1:])
+    targetIsSound(first[0], first[1], values(lines[1:], "host"))
 
 lemma openingBounds(s: bytes, at: time.Time):
     require decodeRequestStart(s, at) is Opened
     ensure 4 <= decodeRequestStart(s, at).next <= len(s) and decodeRequestStart(s, at).request.body == ""
     ensure isPositive(decodeRequestStart(s, at).body)
-    head = headEnd(s, len(s) if len(s) < headLimit else headLimit)
-    assert head is Some
-    end = head.value
-    assert 4 <= end <= len(s)
-    lines = s[:end - 3].split("\n")
-    openingIsSound(s, end, lines[1:], lines[0].split(" "), at)
+    lines = headLines(s)
+    openedAt(s, headSize(s).value, lines[1:], lines[0].split(" "), at)
 
-lemma openingIsSound(s: bytes, end: int, lines: List[bytes], first: List[bytes], at: time.Time):
+lemma openedAt(s: bytes, end: int, lines: List[bytes], first: List[bytes], at: time.Time):
     require openingOf(s, end, lines, first, at) is Opened
-    ensure openingOf(s, end, lines, first, at).next == end
-    ensure openingOf(s, end, lines, first, at).request.body == ""
+    ensure openingOf(s, end, lines, first, at).next == end and openingOf(s, end, lines, first, at).request.body == ""
     ensure isPositive(openingOf(s, end, lines, first, at).body)
-    lengths = values(lines, "content-length")
-    if len(lengths) > 0 and int.areDigits(lengths[0]):
+    assert isOpening(first, lines)
+    bodyIsPositive(values(lines, "transfer-encoding"), values(lines, "content-length"), isNewest(first[2]))
+
+lemma bodyIsPositive(codings: List[bytes], lengths: List[bytes], new: bool):
+    require areLengths(codings, lengths, new)
+    ensure isPositive(bodyOf(codings, lengths))
+    if len(codings) == 0 and len(lengths) > 0:
         int.numberPositive(lengths[0], len(lengths[0]))
         assert int.fromDigits(lengths[0]) >= 0
 
@@ -573,16 +854,17 @@ pub impl decodeRequest(s: bytes, at: time.Time) -> Message from s:
                 case Over:
                     proof:
                         sizedTaken(0, rest)
+                        assert body == bodies.sized(0) and taken(body, s[next:]) == All("", 0)
+                        assert opened.body == "" and opened.with(body = "") == opened
                     return Got(r, next, keep)
                 case Rest(left):
                     if left > bodyLimit:
                         return Bad(413)
                     proof:
                         sizedTaken(left, rest)
-                    assert isPositive(body) and left > 0
-                    assert body == bodies.sized(left) and not isTooLong(body)
+                        assert body == bodies.sized(left) and not isTooLong(body)
                     if len(rest) < left:
-                        assert taken(body, s[next:]) == Short
+                        assert taken(body, s[next:]) == Short and len(s) - next < bodyLimit
                         return More
                     mut data: bytes = []
                     data.append(rest[:left])

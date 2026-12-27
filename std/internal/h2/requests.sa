@@ -1,171 +1,25 @@
-# What a request must be, after RFC 9113 section 8, and how the headers of an answer
-# are written.
-
 use std::internal::hpack
+use std::internal::httptext
 use std::net::header
 use std::net::url
 
-type Request(headers: List[header.Header], length: int)
-
-# The request that headers make, if they make one.
-fn requestOf(hs: List[hpack.Field]) -> r: Option[Request]:
-    ensure r is None or isRequest(r.value.headers) and -1 <= r.value.length < 10000000000
-    mut method: bytes = ""
-    mut scheme: bytes = ""
-    mut authority: bytes = ""
-    mut path: bytes = ""
-    mut host: bytes = ""
-    mut cookie: bytes = ""
-    mut hasMethod = false
-    mut hasScheme = false
-    mut hasAuthority = false
-    mut hasPath = false
-    mut hasCookie = false
-    mut length = -1
-    mut rest: List[header.Header] = []
-    mut regular = false
-    for i, x in hs:
-        invariant header.isText(method) and header.isText(scheme)
-        invariant header.isText(authority) and header.isText(path)
-        invariant header.isText(host) and header.isText(cookie)
-        invariant all(header.isText(h.value) and header.isName(h.name) for h in rest)
-        invariant -1 <= length < 10000000000
-        if not header.isText(x.value):
-            return None
-        if len(x.name) > 0 and x.name[0] == ':':
-            if regular:
-                return None
-            if x.name == ":method" and not hasMethod:
-                method = x.value.clone()
-                hasMethod = true
-            elif x.name == ":scheme" and not hasScheme:
-                scheme = x.value.clone()
-                hasScheme = true
-            elif x.name == ":authority" and not hasAuthority:
-                authority = x.value.clone()
-                hasAuthority = true
-            elif x.name == ":path" and not hasPath:
-                path = x.value.clone()
-                hasPath = true
-            else:
-                return None
-        else:
-            regular = true
-            if not header.isName(x.name)
-                    or not isLower(x.name)
-                    or isAboutConnection(x.name):
-                return None
-            if x.name == "te" and x.value != "trailers":
-                return None
-            if x.name == "cookie":
-                if hasCookie:
-                    proof:
-                        before = cookie
-                    cookie.append("; ")
-                    cookie.append(x.value)
-                    proof:
-                        textJoins(before, "; ")
-                        textJoins(before + "; ", hs[i].value)
-                else:
-                    cookie = x.value.clone()
-                    hasCookie = true
-            else:
-                if x.name == "content-length":
-                    n = lengthOf(x.value)
-                    if n < 0 or length >= 0 and length != n:
-                        return None
-                    length = n
-                if x.name == "host":
-                    host = x.value.clone()
-                proof:
-                    header.nameIsText(hs[i].name)
-                rest.push(header.Header(string.fromValid(x.name.clone()), x.value.clone()))
-    if not hasMethod
-            or not hasScheme
-            or not hasPath
-            or not header.isName(method)
-            or path == ""
-            or not url.isClean(path)
-            or method == "CONNECT":
+impl requestOf(fields: List[hpack.Field]) -> Option[Request]:
+    if not isComplete(fields):
         return None
-    if not hasAuthority:
-        authority = host.clone()
-    if hasCookie:
-        proof:
-            assert header.isName("cookie")
-        proof:
-            without = rest
-        rest.push(header.Header("cookie", cookie.clone()))
-        proof:
-            assert rest == without + [header.Header("cookie", cookie)]
-            assert all(
-                header.isText(rest[k].value) and header.isName(rest[k].name)
-                for k in range(len(rest))
-            ):
-                if k < len(without):
-                    assert rest[k] == without[k]
-                else:
-                    assert rest[k] == header.Header("cookie", cookie)
-    mut whole: List[header.Header] = [
-        header.Header(":method", method.clone()),
-        header.Header(":scheme", scheme.clone()),
-        header.Header(":authority", authority.clone()),
-        header.Header(":path", path.clone())
-    ]
-    proof:
-        front = whole
-    whole.append(rest)
-    proof:
-        assert whole == front + rest
-        makesRequest(front, rest)
-    return Some(Request(whole, length))
+    headers = headersOf(fields)
+    lengths = valuesOf(fields, "content-length")
+    if len(lengths) == 0:
+        return Some(Request(headers, None))
+    return Some(Request(headers, Some(int.fromDigits(lengths[0]))))
 
-fn isLower(s: bytes) -> bool:
-    for c in s:
-        if 'A' <= c <= 'Z':
-            return false
-    return true
-
-# Headers that are about a connection, which HTTP/2 does not have.
-fn isAboutConnection(name: bytes) -> bool:
-    return name == "connection"
-        or name == "keep-alive"
-        or name == "proxy-connection"
-        or name == "transfer-encoding"
-        or name == "upgrade"
-
-lemma textJoins(a: bytes, b: bytes):
-    require header.isText(a) and header.isText(b)
-    ensure header.isText(a + b)
-    assert all(
-        (a + b)[k] >= ' ' and (a + b)[k] != 127 or (a + b)[k] == '\t' for k in range(len(a + b))
-    ):
-        if k < len(a):
-            assert (a + b)[k] == a[k]
-        else:
-            assert (a + b)[k] == b[k - len(a)]
-
-# -1 if s is no length.
-fn lengthOf(s: bytes) -> n: int:
-    ensure -1 <= n < 10000000000
-    if len(s) == 0 or len(s) > 10:
-        return -1
-    mut v = 0
-    mut limit = 1
-    for i, c in s:
-        invariant 0 <= v < limit and 1 <= limit <= 10000000000
-        invariant limit == tenTo(i)
-        if c < '0' or c > '9':
-            return -1
-        proof:
-            tenGrows(i + 1, 10)
-            assert tenTo(i + 1) == 10 * tenTo(i)
-        v = v * 10 + (c - '0')
-        limit = limit * 10
-    proof:
-        tenGrows(len(s), 10)
-        assert tenTo(10) == 10000000000
-    return v
+lemma shortNumber(s: bytes, n: int):
+    require int.areDigits(s) and 0 <= n <= len(s) <= 10
+    ensure 0 <= int.numberFirst(s, n) < tenTo(n) and tenTo(n) <= tenTo(10) and tenTo(10) == 10000000000
+    decreases n
+    tenGrows(n, 10)
+    if n > 0:
+        shortNumber(s, n - 1)
+        assert bytes.isDigit(s[n - 1])
 
 fn tenTo(n: int) -> r: int:
     decreases n
@@ -178,37 +32,185 @@ lemma tenGrows(a: int, b: int):
     ensure tenTo(a) <= tenTo(b)
     pass
 
-lemma makesRequest(front: List[header.Header], rest: List[header.Header]):
-    require len(front) == 4 and front[0].name == ":method" and front[1].name == ":scheme"
-    require front[2].name == ":authority" and front[3].name == ":path"
-    require header.isName(front[0].value) and front[3].value != "" and url.isClean(front[3].value)
-    require header.isText(front[0].value) and header.isText(front[1].value)
-    require header.isText(front[2].value) and header.isText(front[3].value)
-    require all(header.isText(h.value) and header.isName(h.name) for h in rest)
-    ensure isRequest(front + rest)
-    whole = front + rest
-    assert whole[4:] == rest
-    assert whole[0] == front[0] and whole[1] == front[1]
-    assert whole[2] == front[2] and whole[3] == front[3]
-    assert all(header.isText(whole[k].value) for k in range(len(whole))):
-        if k >= 4:
-            assert whole[k] == rest[k - 4]
-        elif k == 0:
-            assert whole[k] == front[0]
-        elif k == 1:
-            assert whole[k] == front[1]
-        elif k == 2:
-            assert whole[k] == front[2]
+proof lengthIsShort(fields: List[hpack.Field]):
+    lengths = valuesOf(fields, "content-length")
+    assert areLengths(lengths) and int.areDigits(lengths[0])
+    shortNumber(lengths[0], len(lengths[0]))
+
+proof requestIsReceived(fields: List[hpack.Field]):
+    methods = valuesOf(fields, ":method")
+    schemes = valuesOf(fields, ":scheme")
+    paths = valuesOf(fields, ":path")
+    hosts = valuesOf(fields, ":authority") + valuesOf(fields, "host")
+    cookies = valuesOf(fields, "cookie")
+    valuesAreText(fields, ":method")
+    valuesAreText(fields, ":scheme")
+    valuesAreText(fields, ":path")
+    valuesAreText(fields, ":authority")
+    valuesAreText(fields, "host")
+    valuesAreText(fields, "cookie")
+    othersAreSound(fields)
+    joinIsText(cookies)
+    first = [
+        header.Header(":method", methods[0]), header.Header(":scheme", schemes[0]),
+        header.Header(":authority", hosts[0]), header.Header(":path", paths[0])
+    ]
+    joined = [header.Header("cookie", joinCookies(cookies))] if len(cookies) > 0 else []
+    assert headersOf(fields) == first + othersOf(fields) + joined
+    assert first + othersOf(fields) + joined == first + (othersOf(fields) + joined)
+    assert header.isText(hosts[0]) and httptext.isAuthority(hosts[0])
+    tellsRequest(first, othersOf(fields) + joined)
+
+fn isPlain(field: header.Header) -> bool:
+    return header.isText(field.value) and header.isName(field.name) and field.name != "host"
+
+lemma valuesAreText(fields: List[hpack.Field], name: bytes):
+    require all(isSound(field) for field in fields)
+    ensure all(header.isText(value) for value in valuesOf(fields, name))
+    decreases len(fields)
+    if len(fields) > 0:
+        before = fields[:len(fields) - 1]
+        last = fields[len(fields) - 1]
+        assert fields == before + [last] and isSound(last)
+        valuesAreText(before, name)
+        assert valuesOf(before + [last], name) == valuesOf(before, name) + ([last.value] if last.name == name else [])
+
+fn othersOf(fields: List[hpack.Field]) -> List[header.Header]:
+    return [header.Header(string.fromValid(field.name), field.value) for field in fields if isOther(field)]
+
+lemma othersAreSound(fields: List[hpack.Field]):
+    require all(isSound(field) for field in fields)
+    ensure all(isPlain(h) for h in othersOf(fields))
+    decreases len(fields)
+    if len(fields) > 0:
+        before = fields[:len(fields) - 1]
+        last = fields[len(fields) - 1]
+        assert fields == before + [last] and isSound(last)
+        othersAreSound(before)
+        assert othersOf(before + [last]) == othersOf(before) + othersOf([last])
+        if isOther(last):
+            assert isRegular(last) and httptext.isToken(last.name)
+            httptext.tokenIsText(last.name)
+            assert othersOf([last]) == [header.Header(string.fromValid(last.name), last.value)]
         else:
-            assert k == 3
-            assert header.isText(whole[3].value)
-    assert all(header.isText(h.value) for h in whole)
-    assert len(whole) >= 4
-    assert whole[0].name == ":method" and whole[1].name == ":scheme"
-    assert whole[2].name == ":authority" and whole[3].name == ":path"
-    assert header.isName(whole[0].value) and whole[3].value != "" and url.isClean(whole[3].value)
-    assert all(header.isName(h.name) for h in whole[4:])
-    assert isRequest(whole)
+            assert othersOf([last]) == []
+
+lemma joinIsText(cookies: List[bytes]):
+    require all(header.isText(cookie) for cookie in cookies)
+    ensure header.isText(joinCookies(cookies))
+    decreases len(cookies)
+    if len(cookies) > 1:
+        before = cookies[:len(cookies) - 1]
+        joinIsText(before)
+        textJoins(joinCookies(before), "; ")
+        textJoins(joinCookies(before) + "; ", cookies[len(cookies) - 1])
+
+lemma textJoins(a: bytes, b: bytes):
+    require header.isText(a) and header.isText(b)
+    ensure header.isText(a + b)
+    pass
+
+lemma tellsRequest(first: List[header.Header], rest: List[header.Header]):
+    require len(first) == 4 and all(isPlain(h) for h in rest) and all(header.isText(h.value) for h in first)
+    require first[0].name == ":method" and first[1].name == ":scheme" and first[2].name == ":authority" and first[3].name == ":path"
+    require httptext.isToken(first[0].value) and first[0].value != "CONNECT" and httptext.isTarget(first[0].value, first[3].value)
+    require httptext.isAuthority(first[2].value)
+    ensure isReceived(first + rest)
+    httptext.tokenIsText(first[0].value)
+    httptext.targetIsText(first[0].value, first[3].value)
+    headers = first + rest
+    assert headers[:4] == first and headers[4:] == rest
+    assert header.isName(headers[0].value)
+    assert all(header.isText(headers[i].value) for i in range(len(headers))):
+        if i < 4:
+            assert headers[i] == first[i]
+        else:
+            assert headers[i] == rest[i - 4] and isPlain(rest[i - 4])
+    assert all(header.isName(h.name) and h.name != "host" for h in rest)
+    assert isRequest(headers)
+
+impl headersOf(fields: List[hpack.Field]) -> List[header.Header]:
+    methods = valuesOf(fields, ":method")
+    schemes = valuesOf(fields, ":scheme")
+    paths = valuesOf(fields, ":path")
+    mut hosts = valuesOf(fields, ":authority")
+    others = valuesOf(fields, "host")
+    hosts.append(others)
+    mut headers = [
+        header.Header(":method", methods[0].clone()), header.Header(":scheme", schemes[0].clone()),
+        header.Header(":authority", hosts[0].clone()), header.Header(":path", paths[0].clone())
+    ]
+    headers.reserve(len(fields))
+    proof:
+        first = headers
+    for i, field in fields:
+        invariant headers == first + [header.Header(string.fromValid(f.name), f.value) for f in fields[:i] if isOther(f)]
+        if isOther(field):
+            headers.push(header.Header(string.fromValid(field.name.clone()), field.value.clone()))
+    cookies = valuesOf(fields, "cookie")
+    if len(cookies) > 0:
+        headers.push(header.Header("cookie", joinCookies(cookies)))
+    return headers
+
+impl joinCookies(cookies: List[view bytes]) -> bytes:
+    mut joined: bytes = []
+    for i, cookie in cookies:
+        invariant joined == joinCookies(cookies[:i])
+        proof:
+            assert cookies[:i + 1][:i] == cookies[:i]
+        if i > 0:
+            joined.append("; ")
+        joined.append(cookie)
+    return joined
+
+impl isComplete(fields: List[hpack.Field]) -> bool:
+    if not all(isSound(field) for field in fields) or not isPseudoFirst(fields):
+        return false
+    methods = valuesOf(fields, ":method")
+    paths = valuesOf(fields, ":path")
+    schemes = valuesOf(fields, ":scheme")
+    if len(methods) != 1 or len(paths) != 1 or len(schemes) != 1:
+        return false
+    if not httptext.isToken(methods[0]) or methods[0] == "CONNECT" or not httptext.isTarget(methods[0], paths[0]):
+        return false
+    authorities = valuesOf(fields, ":authority")
+    hosts = valuesOf(fields, "host")
+    lengths = valuesOf(fields, "content-length")
+    return areHosts(authorities, hosts) and areLengths(lengths)
+
+impl areHosts(authorities: List[view bytes], hosts: List[view bytes]) -> bool:
+    if len(authorities) > 1 or len(hosts) > 1 or len(authorities) + len(hosts) == 0:
+        return false
+    if not all(httptext.isAuthority(name) for name in authorities) or not all(httptext.isAuthority(name) for name in hosts):
+        return false
+    return len(authorities) == 0 or len(hosts) == 0 or hosts[0].isSameIgnoringAsciiCase(authorities[0])
+
+impl areLengths(lengths: List[view bytes]) -> bool:
+    return all(int.areDigits(length) and len(length) <= 10 and length == lengths[0] for length in lengths)
+
+impl valuesOf(fields: List[hpack.Field], name: bytes) -> List[view bytes] from fields:
+    mut found: List[view bytes] = []
+    for i, field in fields:
+        invariant found == [f.value for f in fields[:i] if f.name == name]
+        if field.name == name:
+            found.push(field.value)
+    return found
+
+impl isPseudo(field: hpack.Field) -> bool:
+    if len(field.name) == 0:
+        return false
+    if field.name[0] != ':':
+        return false
+    return field.name == ":method" or field.name == ":scheme" or field.name == ":authority" or field.name == ":path"
+
+impl isAboutConnection(name: bytes) -> bool:
+    return name == "connection" or name == "keep-alive" or name == "proxy-connection" or name == "transfer-encoding" or name == "upgrade"
+
+fn isLower(s: bytes) -> bool:
+    for c in s:
+        if 'A' <= c <= 'Z':
+            return false
+    return true
 
 # The headers of an answer as they are written: the status first.
 fn answerHeaders(status: int, hs: List[header.Header]) -> r: List[hpack.Field]:
@@ -262,6 +264,19 @@ pub impl areSendable(hs: List[header.Header]) -> bool:
         if not header.isName(x.name) or not header.isText(x.value):
             ok = false
     return short and ok
+
+pub impl isReceived(headers: List[header.Header]) -> bool:
+    if not isRequest(headers):
+        return false
+    if headers[0].value == "CONNECT" or not httptext.isTarget(headers[0].value, headers[3].value):
+        return false
+    if not httptext.isAuthority(headers[2].value):
+        return false
+    for i in range(4, len(headers)):
+        invariant all(h.name != "host" for h in headers[4:i])
+        if headers[i].name == "host":
+            return false
+    return true
 
 pub impl isRequest(hs: List[header.Header]) -> bool:
     if len(hs) < 4:

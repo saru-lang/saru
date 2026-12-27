@@ -1,4 +1,5 @@
 use std::encoding::hex
+use std::internal::httptext
 use std::math::bits
 
 lemma parts(s: bytes):
@@ -440,6 +441,7 @@ lemma lineRun(line: bytes):
     assert digits(line, 0) <= 15
     assert step(Size(line), '\r') == Size(line + "\r")
     assert step(Size(line + "\r"), '\n') == begun(line)
+    assert line[digits(line, 0):] == "" and isExtension("")
     assert begun(line) == Chunk(hex.number(line, len(line)))
     assert after(Size(line), "\r\n") == Chunk(hex.number(line, len(line)))
     assert given(Size(line), "\r\n") == ""
@@ -549,10 +551,21 @@ impl begun(line: bytes) -> Stage:
         assert all(hex.value(line[k]) is Some for k in range(n))
     if n == 0 or n > 8:
         return Wrong
+    if not isExtension(line[n:]):
+        return Wrong
     proof:
         assert n <= 15
     size = hex.number(line, n)
     return Extra("") if size <= 0 else Chunk(size)
+
+impl isExtension(s: bytes) -> bool:
+    if len(s) == 0:
+        return true
+    rest = s.trimStart(" \t")
+    if len(rest) == 0:
+        return false
+    assert rest[:1] == [rest[0]]
+    return rest[0] == ';' and all(httptext.isValueChar(c) for c in s)
 
 pub impl Body:
     at: Stage
@@ -731,11 +744,12 @@ pub impl Body:
                     if endsLine(self.line, c):
                         if len(self.line) == 1:
                             self.at = Over
-                        else:
+                        elif httptext.isFieldLine(self.line[:len(self.line) - 1]):
                             self.at = Extra("")
+                        else:
+                            self.at = Wrong
                         self.line = ""
                         proof:
-                            assert self.stage == (Over if len(lineBefore) == 1 else Extra(""))
                             assert self.stage == step(Extra(lineBefore), c)
                             assert self.stage == step(before, c)
                             assert self.at == bare(self.at)

@@ -4,6 +4,7 @@
 
 use std::encoding::binary
 use std::internal::hpack
+use std::internal::httptext
 use std::net::header
 use std::net::url
 
@@ -88,6 +89,83 @@ fn isRequest(hs: List[header.Header]) -> bool:
         and header.isName(hs[0].value) and hs[3].value != "" and url.isClean(hs[3].value)
         and all(header.isText(h.value) for h in hs) and all(header.isName(h.name) for h in hs[4:])
 
+# Left out of RFC 9113, 8.3.1 and 8.5: which schemes there are, and tunnels.
+fn isComplete(fields: List[hpack.Field]) -> bool:
+    methods = valuesOf(fields, ":method")
+    paths = valuesOf(fields, ":path")
+    return all(isSound(field) for field in fields) and isPseudoFirst(fields)
+        and len(methods) == 1 and len(paths) == 1 and len(valuesOf(fields, ":scheme")) == 1
+        and httptext.isToken(methods[0]) and methods[0] != "CONNECT" and httptext.isTarget(methods[0], paths[0])
+        and areHosts(valuesOf(fields, ":authority"), valuesOf(fields, "host"))
+        and areLengths(valuesOf(fields, "content-length"))
+
+type Request(headers: List[header.Header], length: Option[int])
+
+fn requestOf(fields: List[hpack.Field]) -> Option[Request]:
+    if not isComplete(fields):
+        return None
+    lengths = valuesOf(fields, "content-length")
+    return Some(Request(headersOf(fields), Some(int.fromDigits(lengths[0])) if len(lengths) > 0 else None))
+
+law requestIsReceived(fields: List[hpack.Field]) for requestOf:
+    require requestOf(fields) is Some
+    ensure isReceived(requestOf(fields).value.headers)
+
+law lengthIsShort(fields: List[hpack.Field]) for requestOf:
+    require requestOf(fields) is Some and requestOf(fields).value.length is Some
+    ensure 0 <= requestOf(fields).value.length.value < 10000000000
+
+fn headersOf(fields: List[hpack.Field]) -> List[header.Header]:
+    require isComplete(fields)
+    hosts = valuesOf(fields, ":authority") + valuesOf(fields, "host")
+    first = [
+        header.Header(":method", valuesOf(fields, ":method")[0]), header.Header(":scheme", valuesOf(fields, ":scheme")[0]),
+        header.Header(":authority", hosts[0]), header.Header(":path", valuesOf(fields, ":path")[0])
+    ]
+    others = [header.Header(string.fromValid(field.name), field.value) for field in fields if isOther(field)]
+    cookies = valuesOf(fields, "cookie")
+    return first + others + ([header.Header("cookie", joinCookies(cookies))] if len(cookies) > 0 else [])
+
+fn joinCookies(cookies: List[bytes]) -> bytes:
+    decreases len(cookies)
+    if len(cookies) <= 1:
+        return cookies[0] if len(cookies) == 1 else ""
+    return joinCookies(cookies[:len(cookies) - 1]) + "; " + cookies[len(cookies) - 1]
+
+fn isOther(field: hpack.Field) -> bool:
+    return not isPseudo(field) and field.name != "host" and field.name != "cookie"
+
+fn isReceived(headers: List[header.Header]) -> bool:
+    return isRequest(headers) and headers[0].value != "CONNECT" and httptext.isTarget(headers[0].value, headers[3].value)
+        and httptext.isAuthority(headers[2].value) and all(h.name != "host" for h in headers[4:])
+
+fn valuesOf(fields: List[hpack.Field], name: bytes) -> List[bytes]:
+    return [field.value for field in fields if field.name == name]
+
+fn isSound(field: hpack.Field) -> bool:
+    return header.isValue(field.value) and (isPseudo(field) or isRegular(field))
+
+fn isPseudo(field: hpack.Field) -> bool:
+    return field.name in [":method", ":scheme", ":authority", ":path"]
+
+fn isRegular(field: hpack.Field) -> bool:
+    return httptext.isToken(field.name) and all(not 'A' <= c <= 'Z' for c in field.name)
+        and not isAboutConnection(field.name) and (field.name != "te" or field.value == "trailers")
+
+fn isAboutConnection(name: bytes) -> bool:
+    return name in ["connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade"]
+
+fn isPseudoFirst(fields: List[hpack.Field]) -> bool:
+    return all(isPseudo(fields[i]) or not isPseudo(fields[i + 1]) for i in range(len(fields) - 1))
+
+fn areHosts(authorities: List[bytes], hosts: List[bytes]) -> bool:
+    return len(authorities) <= 1 and len(hosts) <= 1 and len(authorities) + len(hosts) > 0
+        and all(httptext.isAuthority(name) for name in authorities + hosts)
+        and (authorities == [] or hosts == [] or hosts[0].isSameIgnoringAsciiCase(authorities[0]))
+
+fn areLengths(lengths: List[bytes]) -> bool:
+    return all(int.areDigits(length) and len(length) <= 10 and length == lengths[0] for length in lengths)
+
 # Whether they can go into a message.
 fn areSendable(hs: List[header.Header]) -> bool:
     return areShort(hs) and all(header.isName(h.name) and header.isText(h.value) for h in hs)
@@ -120,9 +198,9 @@ pub fn isAsked(e: Event, whole: bool, asked: int, most: int) -> bool:
         return false
     match e:
         case Asked(_, headers, body):
-            return whole and isRequest(headers) and len(body) <= most
+            return whole and isReceived(headers) and len(body) <= most
         case Begun(_, headers):
-            return not whole and isRequest(headers)
+            return not whole and isReceived(headers)
         case Piece(_, data):
             return not whole and 0 < len(data) <= most
         case Ended(_):

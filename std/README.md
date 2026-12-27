@@ -110,6 +110,7 @@ The path of a module says what it is about to somebody who knows neither Go nor 
 | `internal/objc` | The objects of macOS and the messages that they take, below `window`, `gpu` and `sound` |
 | `internal/entry` | What a program does when its `main` is over |
 | `internal/bodies` | Where the body of an HTTP message ends, whose size is said before or comes in chunks |
+| `internal/httptext` | What the parts of an HTTP message consist of: tokens, fields, hosts and targets |
 | `internal/dns` | Questions and answers of name servers |
 | `internal/sealed` | Encryption that shows any change, from `internal/chacha20` and `internal/poly1305` |
 | `internal/modular`, `internal/field25519`, `internal/scalar25519`, `internal/p256`, `internal/p384` | Arithmetic modulo a large number, any or that of a curve |
