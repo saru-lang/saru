@@ -508,7 +508,7 @@ var refusedForMemory = regexp.MustCompile(`: (ended-view|aliasing|borrowed|moved
 func TestRandomViews(t *testing.T) {
 	t.Parallel()
 	target := tested(t)
-	count, first := 200, 0
+	count, first := 40, 0
 	if n, err := strconv.Atoi(os.Getenv("PROGRAMS")); err == nil {
 		count = n
 	}

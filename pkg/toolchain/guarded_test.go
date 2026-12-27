@@ -538,7 +538,10 @@ func TestTableOfWhatCallsHold(t *testing.T) {
 		"WebSockets":       {talkers, "fn f(address: bytes, certificate: bytes, key: bytes) -> int:\n    ensure true\n", "f", perProcessor, 200},
 		"small":            {guardedStart + guardedCode["choices"], "fn run(n: int) -> int:\n    ensure true\n", "run", Targets, 3},
 	} {
-		for _, target := range c.targets {
+		for _, target := range targets(t) {
+			if !slices.Contains(c.targets, target) {
+				continue
+			}
 			t.Run(name+" "+target, func(t *testing.T) {
 				t.Parallel()
 				prog, d := frontend.Load(&frontend.Package{Files: map[string]string{"a.sa": c.code, "spec.sa": c.spec}, Std: true, Shown: true}, std.Module)

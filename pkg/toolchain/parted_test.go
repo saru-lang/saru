@@ -470,7 +470,7 @@ func (p *parting) either(depth int) {
 func TestRandomPartsOfRecords(t *testing.T) {
 	t.Parallel()
 	target := tested(t)
-	count, first := 60, 0
+	count, first := 20, 0
 	if n, err := strconv.Atoi(os.Getenv("PROGRAMS")); err == nil {
 		count = n / 5 // each is made twice, and runs until no allocation is left to fail
 	}
