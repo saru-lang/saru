@@ -76,6 +76,11 @@ func (v *Value) String() string {
 		parts[i] = p.String()
 	}
 	in := strings.Join(parts, ", ")
+	if v.Name == core.StringName && len(v.Parts) == 1 {
+		if s, ok := v.Parts[0].Bytes(); ok && printable(s) {
+			return fmt.Sprintf("%q", s)
+		}
+	}
 	if v.Kind == core.List {
 		if s, ok := v.Bytes(); ok && len(s) > 0 && printable(s) {
 			return fmt.Sprintf("%q", s)
