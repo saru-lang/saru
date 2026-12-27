@@ -110,6 +110,8 @@ type checker struct {
 	leads  map[string][]string
 	making string
 	anyOf  map[string]string
+	// usedWith has the types that the defs of a module are used with.
+	usedWith map[*module][][]*core.Type
 	// spokenOf has the functions that promises or proofs speak of although nothing
 	// says what they give, and where the first of these is.
 	spokenOf map[string]core.Pos
@@ -871,15 +873,15 @@ func (c *checker) promisedDef(self *core.Type, name string) *core.Def {
 func (c *checker) clauses(f *core.Fn) {
 	c.before = true
 	for i, e := range f.Requires {
-		f.Requires[i] = c.ghost(e, boolean)
+		c.tried(func() { f.Requires[i] = c.ghost(e, boolean) })
 	}
-	c.measure(f.Decreases)
+	c.tried(func() { c.measure(f.Decreases) })
 	c.before = false
 	if f.Result.Kind != core.Unit {
 		c.result = f.Result
 	}
 	for i, e := range f.Ensures {
-		f.Ensures[i] = c.ghost(e, boolean)
+		c.tried(func() { f.Ensures[i] = c.ghost(e, boolean) })
 	}
 	c.result = nil
 }
@@ -925,6 +927,9 @@ func (c *checker) release(pos core.Pos, names []string) []*core.Stmt {
 }
 
 func (c *checker) block(b []*core.Stmt) []*core.Stmt {
+	if c.search != nil {
+		c.search.blocks++
+	}
 	outer, before := c.scope, c.declared
 	c.scope = map[string]*binding{}
 	for k, v := range outer {
@@ -951,7 +956,7 @@ func (c *checker) block(b []*core.Stmt) []*core.Stmt {
 		}
 		pos = s.Pos
 		c.hoisted = nil
-		c.tried(func() { c.stmt(s) })
+		c.triedStatement(s)
 		out = append(append(out, c.hoisted...), s)
 		if !c.done {
 			var names []string

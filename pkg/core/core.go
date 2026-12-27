@@ -520,6 +520,8 @@ type Spec struct {
 	// Decreases is for a spec that computes its answer by recursion.
 	Decreases []*Expr
 	Instance  bool
+	// Public says that other modules know it.
+	Public bool
 	// Met says that an impl for particular types does for all.
 	Met bool
 	// Steady says that a def without a body stands for what it gives.
@@ -730,6 +732,8 @@ type Program struct {
 	Specs []*Spec
 	Fns   []*Fn
 
+	// Uses names the modules that each module uses.
+	Uses map[string][]string
 	// Effects is the type of the list of what a function did outside of the program,
 	// or nil if no code at hand speaks of it.
 	Effects *Type
@@ -1051,6 +1055,8 @@ type Diagnostic struct {
 	Note           string   `json:"note,omitempty"`
 	Facts          []string `json:"facts,omitempty"`
 	Counterexample string   `json:"counterexample,omitempty"`
+	// Weak says that no proof can show it, because of what another function leaves open.
+	Weak string `json:"weak,omitempty"`
 }
 
 func (d *Diagnostic) Error() string { return fmt.Sprintf("%s: %s: %s", d.Pos, d.Code, d.Message) }

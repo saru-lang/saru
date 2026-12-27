@@ -204,62 +204,64 @@ func (m *module) joinTypes() {
 	seen := map[string]bool{}
 	gone := map[*typeDecl]bool{}
 	for _, s := range m.machine {
-		if !s.stores {
-			continue
-		}
-		d := types[s.Name]
-		if d == nil {
-			core.Fail(s.Pos, "unknown-type", "impl %s says how a type is stored, but there is no type %s", s.Name, s.Name)
-		}
-		if seen[s.Name] {
-			core.Fail(s.Pos, "duplicate", "impl %s is declared twice", s.Name)
-		}
-		if len(s.params) != len(d.params) {
-			core.Fail(s.Pos, "type", "an impl has the type parameters of its type: write impl %s", d.head())
-		}
-		seen[s.Name] = true
-		switch {
-		case s.bare && d.alias == nil:
-			gone[s] = true
-			d.implements, d.Always = append(d.implements, s.implements...), append(d.Always, s.Always...)
-		case s.Model != nil:
-			for _, f := range s.Machine[0].Fields {
-				if !f.Private {
-					core.Fail(s.Pos, "syntax", "%s stands for something else than it stores, so only its methods know its field %s, and that cannot have pub", s.Name, f.Name)
-				}
+		m.tried(func() {
+			if !s.stores {
+				return
 			}
-			s.implements = append(slices.Clone(d.implements), s.implements...)
-			m.apart(s)
-			// What always holds of the values of the type holds of what the
-			// impl stands for.
-			for _, x := range d.Always {
-				s.Always = append(s.Always, inPlaceOfSelf(duplicate(x), s.Model))
+			d := types[s.Name]
+			if d == nil {
+				core.Fail(s.Pos, "unknown-type", "impl %s says how a type is stored, but there is no type %s", s.Name, s.Name)
 			}
-			d.Always = nil
-			if d.derived {
-				gone[d] = true
-				for _, l := range m.logic {
-					if l.Name == d.Name {
-						l.implements = d.implements
+			if seen[s.Name] {
+				core.Fail(s.Pos, "duplicate", "impl %s is declared twice", s.Name)
+			}
+			if len(s.params) != len(d.params) {
+				core.Fail(s.Pos, "type", "an impl has the type parameters of its type: write impl %s", d.head())
+			}
+			seen[s.Name] = true
+			switch {
+			case s.bare && d.alias == nil:
+				gone[s] = true
+				d.implements, d.Always = append(d.implements, s.implements...), append(d.Always, s.Always...)
+			case s.Model != nil:
+				for _, f := range s.Machine[0].Fields {
+					if !f.Private {
+						core.Fail(s.Pos, "syntax", "%s stands for something else than it stores, so only its methods know its field %s, and that cannot have pub", s.Name, f.Name)
 					}
 				}
-			}
-		case d.alias != nil:
-			core.Fail(s.Pos, "syntax", "impl %s needs a line represents ... that says which value it stands for", s.Name)
-		default:
-			gone[d] = true
-			s.implements, s.Always = append(d.implements, s.implements...), append(d.Always, s.Always...)
-			if !d.derived {
-				logic := *d
-				t := *d.TypeDecl
-				t.Machine, t.Always = nil, nil
-				for _, v := range d.Machine {
-					t.Logic = append(t.Logic, core.Variant{Name: v.Name, Fields: meantFields(v.Fields)})
+				s.implements = append(slices.Clone(d.implements), s.implements...)
+				m.apart(s)
+				// What always holds of the values of the type holds of what the
+				// impl stands for.
+				for _, x := range d.Always {
+					s.Always = append(s.Always, inPlaceOfSelf(duplicate(x), s.Model))
 				}
-				logic.TypeDecl = &t
-				m.logic = append(m.logic, &logic)
+				d.Always = nil
+				if d.derived {
+					gone[d] = true
+					for _, l := range m.logic {
+						if l.Name == d.Name {
+							l.implements = d.implements
+						}
+					}
+				}
+			case d.alias != nil:
+				core.Fail(s.Pos, "syntax", "impl %s needs a line represents ... that says which value it stands for", s.Name)
+			default:
+				gone[d] = true
+				s.implements, s.Always = append(d.implements, s.implements...), append(d.Always, s.Always...)
+				if !d.derived {
+					logic := *d
+					t := *d.TypeDecl
+					t.Machine, t.Always = nil, nil
+					for _, v := range d.Machine {
+						t.Logic = append(t.Logic, core.Variant{Name: v.Name, Fields: meantFields(v.Fields)})
+					}
+					logic.TypeDecl = &t
+					m.logic = append(m.logic, &logic)
+				}
 			}
-		}
+		})
 	}
 	for _, d := range m.logic {
 		if d.alias != nil && len(d.Always) > 0 {
@@ -311,10 +313,12 @@ func inPlaceOfSelf(e, model *core.Expr) *core.Expr {
 func (m *module) joinFns() {
 	specs := map[string]*specDecl{}
 	for _, s := range m.specs {
-		if specs[s.Name] != nil {
-			core.Fail(s.Pos, "duplicate", "%s is declared twice", s.Name)
-		}
-		specs[s.Name] = s
+		m.tried(func() {
+			if specs[s.Name] != nil {
+				core.Fail(s.Pos, "duplicate", "%s is declared twice", s.Name)
+			}
+			specs[s.Name] = s
+		})
 	}
 	fns := map[string]*fnDecl{}
 	for _, f := range m.fns {
@@ -324,79 +328,85 @@ func (m *module) joinFns() {
 	}
 	contracts := map[string]*fnDecl{}
 	for _, f := range m.contracts {
-		if contracts[f.Name] != nil || specs[f.Name] != nil {
-			core.Fail(f.Pos, "duplicate", "%s is declared twice", f.Name)
-		}
-		contracts[f.Name] = f
+		m.tried(func() {
+			if contracts[f.Name] != nil || specs[f.Name] != nil {
+				core.Fail(f.Pos, "duplicate", "%s is declared twice", f.Name)
+			}
+			contracts[f.Name] = f
+		})
 	}
 	done := map[string]*fnDecl{}
 	gone := map[*fnDecl]bool{}
 	shown := map[string]bool{}
 	for _, f := range m.fns {
-		s := specs[f.Name]
-		if f.Proof {
-			switch law := s != nil && s.Law; {
-			case law && f.lemma:
-				core.Fail(f.Pos, "syntax", "%s is a law, so what shows it is a proof: write proof %s", f.Name, f.Name)
-			case !law && !f.lemma && f.Self == "":
-				core.Fail(f.Pos, "syntax", "there is no law %s for this to prove; write lemma %s for what only other proofs use", f.Name, f.Name)
+		m.tried(func() {
+			s := specs[f.Name]
+			if f.Proof {
+				switch law := s != nil && s.Law; {
+				case law && f.lemma:
+					core.Fail(f.Pos, "syntax", "%s is a law, so what shows it is a proof: write proof %s", f.Name, f.Name)
+				case !law && !f.lemma && f.Self == "":
+					core.Fail(f.Pos, "syntax", "there is no law %s for this to prove; write lemma %s for what only other proofs use", f.Name, f.Name)
+				}
+				if s != nil && s.Law {
+					f.implements = &token{text: f.Name, pos: f.Pos}
+					shown[f.Name] = true
+				}
+				return
 			}
-			if s != nil && s.Law {
+			if !f.carries {
+				return
+			}
+			of := fns[f.Name]
+			if of == nil && f.Self != "" {
+				of = fns[strings.Replace(f.Name, stored, "", 1)]
+			}
+			promise := contracts[strings.Replace(f.Name, stored, "", 1)]
+			if f.echoes {
+				f.echo(of)
+			}
+			switch {
+			case promise != nil:
+				f.carry(f.lentFunction(promise))
+			case s != nil && !s.Law:
 				f.implements = &token{text: f.Name, pos: f.Pos}
-				shown[f.Name] = true
+			case of != nil && of.pure != nil:
+				f.adds()
+				f.defined = f.lentFunction(of)
+				f.Requires, f.Ensures = of.Requires, append([]*core.Expr{f.equals()}, f.Ensures...)
+			case f.Self != "" && m.promised(f):
+				// What an interface asks for says what it does.
+			default:
+				core.Fail(f.Pos, "unknown-spec", "impl %s carries out a fn of that name, and there is none", strings.ReplaceAll(f.Name, stored, ""))
 			}
-			continue
-		}
-		if !f.carries {
-			continue
-		}
-		of := fns[f.Name]
-		if of == nil && f.Self != "" {
-			of = fns[strings.Replace(f.Name, stored, "", 1)]
-		}
-		promise := contracts[strings.Replace(f.Name, stored, "", 1)]
-		if f.echoes {
-			f.echo(of)
-		}
-		switch {
-		case promise != nil:
-			f.carry(f.lentFunction(promise))
-		case s != nil && !s.Law:
-			f.implements = &token{text: f.Name, pos: f.Pos}
-		case of != nil && of.pure != nil:
-			f.adds()
-			f.defined = f.lentFunction(of)
-			f.Requires, f.Ensures = of.Requires, append([]*core.Expr{f.equals()}, f.Ensures...)
-		case f.Self != "" && m.promised(f):
-			// What an interface asks for says what it does.
-		default:
-			core.Fail(f.Pos, "unknown-spec", "impl %s carries out a fn of that name, and there is none", strings.ReplaceAll(f.Name, stored, ""))
-		}
-		if of != nil {
-			of.lazy = true
-			gone[of] = true
-			if !slices.EqualFunc(of.Params, f.Params, func(p, q core.Param) bool { return p.Name == q.Name }) {
-				core.Fail(f.Pos, "signature", "impl %s needs the parameters of the fn that it carries out", f.Name)
+			if of != nil {
+				of.lazy = true
+				gone[of] = true
+				if !slices.EqualFunc(of.Params, f.Params, func(p, q core.Param) bool { return p.Name == q.Name }) {
+					core.Fail(f.Pos, "signature", "impl %s needs the parameters of the fn that it carries out", f.Name)
+				}
 			}
-		}
-		// Several impls of one fn are for several types, and one may be for any.
-		if old := done[f.Name]; old != nil {
-			if len(old.params) == 0 && len(f.params) > 0 {
-				old.Name += "'"
-				done[f.Name] = f
-			} else if len(f.params) > 0 {
-				core.Fail(f.Pos, "duplicate", "there are two impls of %s", f.Name)
-			} else {
-				f.Name += "'"
+			// Several impls of one fn are for several types, and one may be for any.
+			if old := done[f.Name]; old != nil {
+				if len(old.params) == 0 && len(f.params) > 0 {
+					old.Name += "'"
+					done[f.Name] = f
+				} else if len(f.params) > 0 {
+					core.Fail(f.Pos, "duplicate", "there are two impls of %s", f.Name)
+				} else {
+					f.Name += "'"
+				}
+				return
 			}
-			continue
-		}
-		done[f.Name] = f
+			done[f.Name] = f
+		})
 	}
 	for _, f := range m.contracts {
-		if done[f.Name] == nil && done[strings.Replace(f.Name, ".", stored+".", 1)] == nil {
-			core.Fail(f.Pos, "unimplemented-spec", "nothing implements %s", f.Name)
-		}
+		m.tried(func() {
+			if done[f.Name] == nil && done[strings.Replace(f.Name, ".", stored+".", 1)] == nil {
+				core.Fail(f.Pos, unimplemented, "nothing implements %s", f.Name)
+			}
+		})
 	}
 	for _, s := range m.specs {
 		if s.Law && !shown[s.Name] {
@@ -404,6 +414,9 @@ func (m *module) joinFns() {
 			m.fns = append(m.fns, &fnDecl{decl: s.decl, Fn: f, implements: &token{text: s.Name, pos: s.Pos}})
 		}
 		s.plain = s.Returns != nil && done[s.Name] == nil
+		if m.search != nil && m.search.all && s.Returns == nil && !s.Law && done[s.Name] == nil {
+			m.search.passes(&core.Diagnostic{Pos: s.Pos, Code: unimplemented, Message: "nothing implements " + s.Name})
+		}
 	}
 	// The code of a fn that has an impl is never made; what it means stays.
 	for _, f := range m.fns {

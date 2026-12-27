@@ -162,7 +162,7 @@ func TestGuideExamples(t *testing.T) {
 				r := check(t, p.files)
 				var said strings.Builder
 				for _, d := range r.Diagnostics {
-					fmt.Fprintf(&said, "%v\n  goal: %s\n  note: %s\n  counterexample: %s\n", d, d.Goal, d.Note, d.Counterexample)
+					fmt.Fprintf(&said, "%v\n  goal: %s\n  note: %s\n  counterexample: %s\n  too weak: %s\n", d, d.Goal, d.Note, d.Counterexample, d.Weak)
 				}
 				for _, u := range r.Unsaid {
 					fmt.Fprintf(&said, "unsaid: %s promises nothing about %s\n", u.Function, strings.Join(u.About, " and "))

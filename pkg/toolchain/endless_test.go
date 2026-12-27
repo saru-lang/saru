@@ -166,6 +166,32 @@ func numbered(t *testing.T, code string) []string {
 	return strings.Fields(out)
 }
 
+// What an interface promises of a ghost fn holds where its require does, as for any other fn
+// that says its answer.
+func TestRequireOfAGhostFn(t *testing.T) {
+	t.Parallel()
+	const spec = `interface Steps:
+    ghost fn step(self, at: int) -> int:
+        require 0 < at
+        ensure result < at
+type Down(n: int) implements Steps:
+    fn step(self, at: int) -> int:
+        return at - 1 if at > LEAST else 7
+law oneLess[S: Steps](s: S, at: int):
+    require FROM < at
+    ensure s.step(at) < at
+`
+	const code = "proof oneLess[S: Steps](s: S, at: int):\n    pass\n"
+	for _, c := range []struct{ least, from, fails string }{
+		{"0", "3", ""}, {"0", "-3", "a check of spec oneLess"}, {"1", "3", "a check of def Down.step"},
+	} {
+		ds := check(t, map[string]string{"spec.sa": strings.NewReplacer("LEAST", c.least, "FROM", c.from).Replace(spec), "a.sa": code}).Diagnostics
+		if c.fails == "" && len(ds) > 0 || c.fails != "" && (len(ds) != 1 || !strings.Contains(ds[0].Message, c.fails)) {
+			t.Errorf("%v, not %q", ds, c.fails)
+		}
+	}
+}
+
 // A type that says in spec.sa which interface it implements need not say again
 // what that promises.
 func TestPromisesOfAnInterface(t *testing.T) {

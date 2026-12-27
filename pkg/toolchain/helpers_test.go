@@ -236,3 +236,31 @@ func TestKeptProofsKeepToTheOrder(t *testing.T) {
 		t.Error("the two prove each other")
 	}
 }
+
+// A law that a module offers is known where the module is used, and not the other way round.
+//
+// [spec: proving/laws-of-other-modules]
+func TestLawsOfOtherModules(t *testing.T) {
+	t.Parallel()
+	const down = "pub opaque fn down(n: int) -> int:\n    decreases n\n    if n <= 0:\n        return 0\n    return down(n - 1)\n\n"
+	const nothing = "law downIsNothing(n: int):\n    ensure down(n) == 0\n"
+	const shown = "proof downIsNothing(n: int):\n    decreases n\n    if n > 0:\n        downIsNothing(n - 1)\n"
+	const uses = "use stock\n\npub law noneIsLeft(n: int):\n    ensure stock.down(n) == 0\n"
+	const pass = "proof noneIsLeft(n: int):\n    pass\n"
+	for name, c := range map[string]struct {
+		files map[string]string
+		fails string // the file of the claim that stays open
+	}{
+		"a law for others":         {map[string]string{"stock/spec.sa": down + "pub " + nothing, "stock/a.sa": shown, "spec.sa": uses, "a.sa": pass}, ""},
+		"a law of its own":         {map[string]string{"stock/spec.sa": down + nothing, "stock/a.sa": shown, "spec.sa": uses, "a.sa": pass}, "a.sa"},
+		"a law of whoever uses it": {map[string]string{"stock/spec.sa": down + "pub " + nothing, "stock/a.sa": "proof downIsNothing(n: int):\n    pass\n", "spec.sa": uses, "a.sa": pass}, "stock/a.sa"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ds := check(t, c.files).Diagnostics
+			if c.fails == "" && len(ds) > 0 || c.fails != "" && (len(ds) != 1 || ds[0].Pos.File != c.fails) {
+				t.Errorf("%v, not one in %q", ds, c.fails)
+			}
+		})
+	}
+}

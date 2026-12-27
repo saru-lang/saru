@@ -234,6 +234,7 @@ func (j *job) within(most int) error {
 		func() error { return j.try(soon, len(j.claims)) },
 		func() error { return j.with(bySmaller) },
 		func() error { return j.try(helpedSoon, patience) },
+		func() error { return j.try(helpedWithTables, patience) },
 		func() error { return j.with(byRanges) },
 		func() error { return j.try(rest, patience) },
 		func() error { return j.try(helped, patience) },
@@ -280,6 +281,7 @@ func (j *job) end(tooMuch bool) error {
 			Message: "the proofs of " + j.fn + " need more than one check can spend" + j.costliest() + "; move a part of it into a function or a lemma of its own",
 		})
 	}
+	alone := map[*core.Diagnostic]string{} // what each says without limits and advice
 	for _, c := range open {
 		if c.tooMany {
 			continue
@@ -289,6 +291,7 @@ func (j *job) end(tooMuch bool) error {
 			continue
 		}
 		f := failure(c.Obligation)
+		alone[f] = f.Message
 		if c.effort.Left <= 0 || tooMuch {
 			f.Message += within
 		}
@@ -297,14 +300,22 @@ func (j *job) end(tooMuch bool) error {
 		}
 		j.failures = append(j.failures, f)
 	}
-	if len(open) > 0 && j.opt.Wrong != nil {
-		if input := j.opt.Wrong(j.fn); input != "" {
-			for _, f := range j.failures {
-				if f.Code != "too-much" {
-					f.Counterexample = input
-					f.Message = strings.Replace(f.Message, within, "", 1) // it is no matter of steps
-				}
+	if len(j.failures) == 0 || j.opt.Wrong == nil {
+		return j.kept.close(j.claims[0].Obligation)
+	}
+	if input := j.opt.Wrong(j.fn); input != "" {
+		for _, f := range j.failures {
+			if f.Code != "too-much" {
+				f.Counterexample = input
+				f.Message = strings.Replace(f.Message, within, "", 1) // it is no matter of steps
 			}
+		}
+	} else if says, claim := j.opt.Weak(j.fn); says != "" {
+		at := max(0, slices.IndexFunc(j.failures, func(f *core.Diagnostic) bool { return f.Pos.File == claim.File && f.Pos.Line == claim.Line }))
+		f := j.failures[at]
+		f.Weak = says
+		if f.Code != "too-much" {
+			f.Message = alone[f] // no advice helps
 		}
 	}
 	return j.kept.close(j.claims[0].Obligation)
@@ -353,10 +364,11 @@ type search struct {
 }
 
 var (
-	soon       = search{alone: prover.Soon}
-	rest       = search{alone: prover.Rest}
-	helpedSoon = search{with: prover.HelpedSoon}
-	helped     = search{with: prover.Helped}
+	soon             = search{alone: prover.Soon}
+	rest             = search{alone: prover.Rest}
+	helpedSoon       = search{with: prover.HelpedSoon}
+	helped           = search{with: prover.Helped}
+	helpedWithTables = search{with: prover.HelpedWithTables}
 )
 
 func (j *job) settle(c *claim, how search) error {
@@ -395,14 +407,19 @@ const (
 
 // with looks for what the function leaves out, and tries its open claims with it.
 func (j *job) with(what widening) error {
-	from := j.claims[0].from
-	if from == nil || what != byNote && j.loops != nil {
+	// The claims of a def come before those of what computes it.
+	first := slices.IndexFunc(j.claims, func(c *claim) bool { return c.from != nil })
+	if first < 0 || what != byNote && j.loops != nil {
 		return nil
 	}
+	from := j.claims[first].from
 	alone := from.g.alone(from.fn)
 	var noted *note
 	var claims []*claim
 	for _, c := range j.open() {
+		if c.from == nil {
+			continue
+		}
 		switch {
 		case what == byNote && c.noted != nil:
 			noted = c.noted

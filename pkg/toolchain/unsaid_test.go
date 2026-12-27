@@ -1,8 +1,11 @@
 package toolchain
 
 import (
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/saru-lang/saru/pkg/core"
 )
 
 // Promises and proofs can speak of what a fn gives that has only ensure lines,
@@ -263,7 +266,7 @@ impl odd(c: int) -> int:
 				for _, d := range r.Diagnostics {
 					t.Error(d)
 				}
-			} else if len(r.Diagnostics) == 0 || r.Diagnostics[0].Code != c.code {
+			} else if !slices.ContainsFunc(r.Diagnostics, func(d *core.Diagnostic) bool { return d.Code == c.code }) {
 				t.Fatal(r.Diagnostics)
 			}
 		})

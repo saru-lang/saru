@@ -35,11 +35,18 @@ var Budget = 200000
 const maxDepth = 2000
 
 // purse is how many steps some runs may take together, or nil if nobody counts them.
-type purse struct{ left int }
+type purse struct {
+	left int
+	free *answers // what functions may answer, or nil if they give what their code does
+}
 
 // machine gives one that may take so many steps, which pay takes from the purse.
 func (p *purse) machine(prog *core.Program, steps int) *machine {
-	return &machine{prog: prog, steps: steps, given: steps}
+	m := &machine{prog: prog, steps: steps, given: steps}
+	if p != nil {
+		m.free = p.free
+	}
+	return m
 }
 
 func (p *purse) pay(m *machine) {
@@ -55,6 +62,7 @@ type machine struct {
 	depth int
 	// constants has those that were worked out, by their names in code and in promises.
 	constants map[string]*Value
+	free      *answers
 	fixed     bool // whether the value of a constant is worked out, which is the same in each run
 }
 
@@ -271,6 +279,15 @@ func (m *machine) eval(e *core.Expr, in scope) *Value {
 		body := d.Body
 		if body == nil {
 			body = d.Sense
+		}
+		if body == nil && m.free != nil && d.Steady {
+			args := make([]*Value, len(d.Params))
+			for i := range args {
+				args[i] = arg(i)
+			}
+			if v := m.promised(d, args); v != nil {
+				return v
+			}
 		}
 		if body == nil {
 			unknowable(e, "no code says what %s gives", core.Plain(d.Name))

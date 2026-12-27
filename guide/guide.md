@@ -299,7 +299,7 @@ impl longer(a: string, b: string) -> view string from a, b:
 
 ## When a check fails
 
-Each line of `check` names the file, the line and the claim. This `largest` lacks an invariant:
+Each line of `check` names the file, the line and the claim. If the package cannot be read, because of a wrong name or type, it names all such mistakes and proves nothing yet. This `largest` lacks an invariant:
 
 ```python spec.sa
 fn largest(xs: List[int]) -> int:
@@ -322,9 +322,10 @@ largest.sa:6:5: unproved: cannot prove that a check of spec largest (spec.sa:3:2
 ```
 
 1. With a `counterexample`, the code is wrong for that input. Repair the code.
-2. `nothing implements NAME` asks for the `impl` of a function or the `proof` of a law. Begin a proof with `pass`.
-3. `fits in int` asks for a limit, in a `require` or in an `invariant` of the type that holds the number.
-4. Otherwise the proof lacks a step. In the goal, `most@2` is `most` after the loop, and `#1` is any index. What is not known of a variable of a loop is an invariant:
+2. `too weak` shows an answer that a function may give by its promise and that makes the claim false. No proof helps then: its `ensure` has to say more. If that stands in `spec.sa`, tell whoever writes it.
+3. `nothing implements NAME` asks for the `impl` of a function or the `proof` of a law. Begin a proof with `pass`.
+4. `fits in int` asks for a limit, in a `require` or in an `invariant` of the type that holds the number.
+5. Otherwise the proof lacks a step. In the goal, `most@2` is `most` after the loop, and `#1` is any index. What is not known of a variable of a loop is an invariant:
 
    <!-- largest.sa
    impl largest(xs: List[int]) -> int:
@@ -339,7 +340,7 @@ largest.sa:6:5: unproved: cannot prove that a check of spec largest (spec.sa:3:2
            most = x
    ```
 
-5. Write `assert FACT` for each step that you would write on paper, and see which one fails first. `check --only largest DIR` proves one function, and `check --json DIR` lists what is known at each failure. `saru doc guide proofs` has the rest.
+6. Write `assert FACT` for each step that you would write on paper, and see which one fails first. `check --only largest DIR` proves one function, and `check --json DIR` lists what is known at each failure. `saru doc guide proofs` has the rest.
 
 ## Names and length
 

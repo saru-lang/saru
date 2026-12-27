@@ -83,6 +83,11 @@ type growth struct {
 	hyps   []*kernel.Term
 	rounds *kernel.Term // nil if nothing counts them
 	by     map[guessKind]*big.Int
+	// itself says that a round makes the variable from itself, as in x = x * 2, so what
+	// it grows by has no limit but that of its type.
+	itself bool
+	// whole is what a product of it with rest always is, as an invariant says, or "".
+	whole, rest string
 }
 
 // again states the claims of the function once more, in the same order, and
@@ -271,6 +276,7 @@ func (g *gen) keeps(s *core.Stmt, start *state, head heads) []func(env) *kernel.
 	}
 	before := g.loops.known[s]
 	var at env
+	var ends []*state
 	for settled := false; !settled; {
 		if g.loops.effort.Left <= 0 {
 			some = nil
@@ -278,6 +284,7 @@ func (g *gen) keeps(s *core.Stmt, start *state, head heads) []func(env) *kernel.
 		}
 		var rounds []*state
 		at, rounds = r.round(some, head)
+		ends = rounds
 		kept := slices.DeleteFunc(slices.Clone(some), func(x guess) bool {
 			return slices.ContainsFunc(rounds, func(end *state) bool { return !g.holds(end.hyps, r.says(x, end.env)) })
 		})
@@ -304,7 +311,12 @@ func (g *gen) keeps(s *core.Stmt, start *state, head heads) []func(env) *kernel.
 		if at == nil || r.left != nil && counts(r.left, n) {
 			continue
 		}
-		x := &growth{loop: s, name: n, from: start.env[n], hyps: r.start.hyps, by: map[guessKind]*big.Int{}}
+		x := &growth{loop: s, name: n, from: start.env[n], hyps: r.start.hyps, by: map[guessKind]*big.Int{}, itself: itself(n, ints, at, ends)}
+		for _, e := range s.Invariants {
+			if whole, rest := product(n, e); whole != nil {
+				x.whole, x.rest = r.written(whole, at), r.written(rest, at)
+			}
+		}
 		if r.left != nil {
 			x.rounds = g.meaning(r.left, start.env)
 		}
@@ -420,6 +432,17 @@ func (r *ranging) least(n string, kind guessKind, at env, rounds []*state, befor
 	}
 }
 
+// itself says whether a round adds to a variable what depends on that variable.
+func itself(n string, ints []string, at env, ends []*state) bool {
+	return slices.ContainsFunc(ends, func(end *state) bool {
+		now, self := end.env[n].Free(), at[n].Name
+		more := slices.ContainsFunc(kernel.Sub(end.env[n], at[n]).Poly().Parts, func(p kernel.Part) bool { return p.Atom.Free()[self] })
+		return now[self] && more || slices.ContainsFunc(ints, func(m string) bool {
+			return m != n && now[at[m].Name] && end.env[m].Free()[self]
+		})
+	})
+}
+
 // steady gives by how much a variable grows or falls at most if each round changes it
 // by a number that stands in the program, and nil otherwise.
 func steady(from *kernel.Term, n string, kind guessKind, rounds []*state) *big.Int {
@@ -516,6 +539,9 @@ func (l *loops) blame(o *Obligation, of *kernel.Term) string {
 	if x.rounds == nil && by == nil {
 		return fmt.Sprintf("; nothing counts the rounds of the loop in line %d, so an invariant has to limit %s", x.loop.Pos.Line, x.name)
 	}
+	if by == nil && x.itself {
+		return x.limit()
+	}
 	if by == nil {
 		return fmt.Sprintf("; nothing limits how much %s %s %s, so a require or an invariant of a type has to limit the parts", x.name, word, where)
 	}
@@ -527,7 +553,49 @@ func (l *loops) blame(o *Obligation, of *kernel.Term) string {
 	if prover.Glance(o.Env, enough, prover.NewEffort(prover.Limit)) != nil {
 		return l.blame(o, x.from)
 	}
+	if x.itself {
+		return x.limit()
+	}
 	return fmt.Sprintf("; %s %s by up to %s %s, so a require has to limit %s to %s at most", x.name, word, by, where, counted(o.Env, x.rounds), most)
+}
+
+// limit says that only an invariant can limit the variable, and whether one that the loop has
+// is a part of it.
+func (x *growth) limit() string {
+	says := fmt.Sprintf("; each round of the loop in line %d makes %s from itself, so an invariant has to limit %s", x.loop.Pos.Line, x.name, x.name)
+	if x.whole == "" {
+		return says
+	}
+	return says + fmt.Sprintf("; %s == %s * %s does with lemmas that show 1 <= %s and limit %s", x.whole, x.name, x.rest, x.rest, x.whole)
+}
+
+// written writes for a message what an expression says at the head of a loop.
+func (r *ranging) written(e *core.Expr, at env) string {
+	return ofRound.ReplaceAllString(show(r.env, r.meaning(e, at)), "$1")
+}
+
+// product finds a product of a variable with something else that an invariant says the
+// value of.
+func product(n string, e *core.Expr) (whole, rest *core.Expr) {
+	is := func(e *core.Expr) bool { return e.Kind == core.Var && e.Name == n }
+	switch e.Kind {
+	case core.And:
+		if whole, rest = product(n, e.Args[0]); whole != nil {
+			return whole, rest
+		}
+		return product(n, e.Args[1])
+	case core.Eq:
+		for i, m := range e.Args {
+			if m.Kind == core.Mul && !counts(e.Args[1-i], n) {
+				for k, part := range m.Args {
+					if is(part) && !counts(m.Args[1-k], n) {
+						return e.Args[1-i], m.Args[1-k]
+					}
+				}
+			}
+		}
+	}
+	return nil, nil
 }
 
 // counted writes the number of rounds of a loop for a message. A name such as

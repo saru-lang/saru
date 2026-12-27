@@ -149,3 +149,19 @@ func TestOnlyWhatIsWantedIsRead(t *testing.T) {
 		}
 	}
 }
+
+// The steps that are kept with a proof are those of the search that found it, so another
+// one does not count them.
+func TestAnotherSearchFindsNoKeptProofs(t *testing.T) {
+	dir, now := t.TempDir(), time.Now()
+	o := &Obligation{Fn: "f", Env: &kernel.Env{}, Sequent: kernel.Sequent{Goal: kernel.Num(0)}}
+	of := func(search string) print { return (&printer{search: search}).of(o) }
+	put(t, openLibrary(dir, false, now), of("this"))
+	l := openLibrary(dir, false, now)
+	if lost(l, of("this")) {
+		t.Error("the search does not find its own proof")
+	}
+	if !lost(l, of("another")) {
+		t.Error("another search counts steps that are not its own")
+	}
+}

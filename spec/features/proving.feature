@@ -75,3 +75,26 @@ Feature: Proving a package
     When it is checked
     Then the message says to move a part of it into a function or a lemma of its own
     And it names the claim that took the most steps
+
+  @proving/all-mistakes-at-once
+  Scenario: All mistakes that keep a package from being read are named at once
+    Given a package with an unknown name, a wrong type and a syntax error in several functions
+    When it is checked
+    Then each of them is named
+    And nothing is named that only follows from another one
+    And nothing of the package is proved
+
+  @proving/too-weak
+  Scenario: A claim that no proof can show says which promise is too weak
+    Given a law about a function of which the spec only judges the answer
+    And an answer that the function may give for which the law is false
+    When the package is checked
+    Then this answer is shown
+    And it is said that the spec has to say more, which is for whoever writes it
+
+  @proving/laws-of-other-modules
+  Scenario: A law that a module offers helps where the module is used
+    Given a module with a public law and a package that uses the module
+    When a claim of the package follows from the law
+    Then it is proved without a call of the law
+    And what the package itself says proves nothing in the module

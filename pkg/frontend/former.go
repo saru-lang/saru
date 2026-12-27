@@ -35,6 +35,15 @@ type search struct {
 	files map[string]string
 	found []Former
 	left  []*core.Diagnostic // the mistakes that it passed by
+	// all says that these are what it is for, so that a name of before is one of them.
+	all  bool
+	lost []lost
+	// unused has the mistakes of each function that nothing uses, which is read as code, or
+	// for promises if it is among asPromise.
+	unused    map[string][]*core.Diagnostic
+	asPromise map[string][]*core.Diagnostic
+	// blocks counts the blocks that were read.
+	blocks int
 }
 
 func (s *search) finds(f Former) {
@@ -122,7 +131,7 @@ func (c *checker) renews(e *core.Expr, t *core.Type) {
 		e.Name = getsElse
 		return
 	}
-	if c.search == nil || t.Kind != core.Named || c.entry(t) == nil || c.methodOf(c.entry(t), e.Name) != nil {
+	if !c.renewing() || t.Kind != core.Named || c.entry(t) == nil || c.methodOf(c.entry(t), e.Name) != nil {
 		return
 	}
 	if _, r, ok := c.renameOf(t, e.Name); ok && r.Is() == "member" && !strings.ContainsAny(r.New, "( :") {
@@ -137,7 +146,7 @@ func (c *checker) renewsField(e *core.Expr, t *core.Type, fields []core.Param) {
 	has := func(name string) bool {
 		return slices.ContainsFunc(fields, func(f core.Param) bool { return f.Name == name })
 	}
-	if c.search == nil || has(e.Name) {
+	if !c.renewing() || has(e.Name) {
 		return
 	}
 	if _, r, ok := c.renameOf(t, e.Name); ok && r.Is() == "member" {
@@ -151,7 +160,7 @@ func (c *checker) renewsField(e *core.Expr, t *core.Type, fields []core.Param) {
 // renewsCase does it for a case of the type t, which stands behind a place, and gives its name.
 func (c *checker) renewsCase(pos core.Pos, t *core.Type, name string) string {
 	e := c.entry(t)
-	if c.search == nil || e == nil || e.logic == nil || strings.Contains(name, ".") {
+	if !c.renewing() || e == nil || e.logic == nil || strings.Contains(name, ".") {
 		return name
 	}
 	has := func(name string) bool {
@@ -165,14 +174,18 @@ func (c *checker) renewsCase(pos core.Pos, t *core.Type, name string) string {
 	return r.New
 }
 
+// renewing says that names of before are taken for the new ones.
+func (c *checker) renewing() bool { return c.search != nil && !c.search.all }
+
 // tried does a part of the work. Where somebody looks for names of before, a mistake in it ends
-// this part alone, and what comes after it is done as if the part was not there.
-func (c *checker) tried(run func()) {
+// this part alone, and what comes after it is done as if the part was not there. fine says
+// that there was none.
+func (c *checker) tried(run func()) (fine bool) {
 	if c.search == nil {
 		run()
-		return
+		return true
 	}
-	at, scope, declared, hoisted, done, proof := c.at, c.scope, c.declared, c.hoisted, c.done, c.proof
+	at, scope, declared, hoisted, done, proof, loops := c.at, c.scope, c.declared, c.hoisted, c.done, c.proof, c.loops
 	defer func() {
 		r := recover()
 		if r == nil {
@@ -183,9 +196,10 @@ func (c *checker) tried(run func()) {
 		} else if len(c.search.left) == 0 {
 			panic(r) // and not what a part that is missing led to
 		}
-		c.at, c.scope, c.declared, c.hoisted, c.done, c.proof = at, scope, declared, hoisted, done, proof
+		c.at, c.scope, c.declared, c.hoisted, c.done, c.proof, c.loops = at, scope, declared, hoisted, done, proof, loops
 	}()
 	run()
+	return true
 }
 
 // triedAll looks at what nothing in the package uses: as code, and if that has a mistake as
@@ -198,7 +212,7 @@ func (c *checker) triedAll(first *module) {
 			continue
 		}
 		c.at = context{mod: first}
-		before := c.search.left
+		before := slices.Clip(c.search.left)
 		if f := c.fns[first.full(d.Name)]; f != nil {
 			c.tried(func() { c.fn(f, c.anyTypes(d.params, c.at)) })
 			c.work()
@@ -230,7 +244,7 @@ func formerGet(e *core.Expr) bool {
 }
 
 func (c *checker) renamedCall(e *core.Expr, old, now string) {
-	if c.search == nil {
+	if !c.renewing() {
 		core.Fail(e.Pos, "unknown-name", "get of a Map takes the key alone and gives an Option now: write getOr(key, missing) for get(key, missing); saru fmt changes it by itself")
 	}
 	c.search.finds(Former{Pos: core.Pos{File: e.Pos.File, Line: e.Pos.Line, Col: e.Pos.Col}, Old: old, New: now})
@@ -262,7 +276,7 @@ func (c *checker) takesBytes(e *core.Expr, t *core.Type) {
 		}
 		form = `([c]) for b.` + e.Name + `(c)`
 	}
-	if c.search == nil || by.Kind != core.Num && by.Kind != core.Var {
+	if !c.renewing() || by.Kind != core.Num && by.Kind != core.Var {
 		core.Fail(by.Pos, "type", "%s takes bytes and not one byte: write b.%s%s", e.Name, e.Name, form)
 	}
 	c.search.finds(Former{Pos: core.Pos{File: by.Pos.File, Line: by.Pos.Line, Col: by.Pos.Col}})

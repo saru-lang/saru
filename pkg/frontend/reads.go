@@ -28,8 +28,8 @@ func (p *parser) leave() {
 			first = n
 		}
 	}
-	if first != "" {
-		core.Fail(p.names[last][first].pos, "unread", "nothing reads %s; if its value is not wanted, write %s in the place of the name", first, unwanted)
+	if first != "" && !p.broken {
+		p.src.mistake(p.names[last][first].pos, "unread", "nothing reads %s; if its value is not wanted, write %s in the place of the name", first, unwanted)
 	}
 	p.names = p.names[:last]
 }

@@ -50,8 +50,8 @@ type search struct {
 	nonlinear map[int]known
 	thorough  bool
 	// helping says that it uses the helpers, and eager that it also does where it
-	// is not known that what they require holds.
-	helping, eager bool
+	// is not known that what they require holds. laws says that those of other modules count.
+	helping, eager, laws bool
 	// hasty says that no simpler form of a count is worth waiting for.
 	hasty  bool
 	folded bool
@@ -107,6 +107,8 @@ type Effort struct {
 	Left int
 	// long says that it may take more than Limit.
 	long bool
+	// ofTable says that a law of Map or Set said something of the claim.
+	ofTable bool
 	// ended has the lowest limit of each mode with which it saw all there is
 	// to see. More of the same would find nothing new.
 	ended map[mode]int
@@ -154,9 +156,10 @@ var (
 		{folded, 1, 1500000, 0, true}, {plainOnly, 1, 1000000, 0, true}, {usual, 2, 1000000, 0, true}, {folded, 2, 1000000, 0, true}, {thorough, 3, 1000000, 0, true},
 		{usual, 1, 1000000, 0, true}, {thorough, 2, 1000000, 0, true},
 	}
-	glance = []try{{folded, 1, 1000, 0, false}, {usual, 2, 2000, 0, false}}
-	first  = []try{{eagerly, 1, 6000, 0, false}, {withHelpers, 2, 12000, 0, false}}
-	helped = []try{{eagerly, 1, 25000, 0, false}, {eagerly, 2, 25000, 12, false}, {withHelpers, 2, 25000, 0, false}}
+	glance   = []try{{folded, 1, 1000, 0, false}, {usual, 2, 2000, 0, false}}
+	first    = []try{{eagerly, 1, 6000, 0, false}, {withHelpers, 2, 12000, 0, false}, {eagerWithLaws, 1, 6000, 12, false}}
+	ofTables = []try{{withLaws, 2, 34000, 0, false}}
+	helped   = []try{{eagerly, 1, 25000, 0, false}, {eagerly, 2, 25000, 12, false}, {withHelpers, 2, 25000, 0, false}}
 )
 
 // Soon searches in the ways that are enough for nearly all claims that hold.
@@ -197,6 +200,15 @@ func HelpedSoon(env *kernel.Env, sq kernel.Sequent, by []*Helper, e *Effort) *ke
 	return with(by).schedule(env, sq, first, e)
 }
 
+// HelpedWithTables goes on with the helpers if a law of Map or Set says something of the
+// claim. It tells in one step what else takes many, so this comes before all other ways.
+func HelpedWithTables(env *kernel.Env, sq kernel.Sequent, by []*Helper, e *Effort) *kernel.Step {
+	if !e.ofTable {
+		return nil
+	}
+	return with(by).schedule(env, sq, ofTables, e)
+}
+
 // Helped does what mostly helps after HelpedSoon.
 func Helped(env *kernel.Env, sq kernel.Sequent, by []*Helper, e *Effort) *kernel.Step {
 	return with(by).schedule(env, sq, helped, e)
@@ -219,12 +231,23 @@ func (n *notes) schedule(env *kernel.Env, sq kernel.Sequent, tries []try, e *Eff
 		if e.Left <= 0 {
 			return nil
 		}
+		if t.mode >= withLaws && 2*t.near > len(sq.Hyps) {
+			t.near, t.effort = 0, t.effort/6 // these are few, so what a law tells of them is found soon
+		}
 		if limit, ok := e.ended[t.mode]; ok && t.limit >= limit || 2*t.near > len(sq.Hyps) ||
 			slices.Contains(e.done, try{t.mode, t.limit, 0, t.near, t.patient}) {
 			continue
 		}
+		if t.mode >= withHelpers && !slices.ContainsFunc(n.helpers, func(h *Helper) bool {
+			return h.Foreign == (t.mode >= withLaws) && (!h.Foreign || h.about(sq.Goal))
+		}) {
+			continue // no helper is of this kind, or no law about what the claim says
+		}
 		t.effort = min(t.effort, e.Left)
 		p, more, cut, used := attempt(env, sq, n, t)
+		if t.mode >= withHelpers {
+			e.ofTable = e.ofTable || n.ofTable
+		}
 		if e.Left -= used; p != nil {
 			return p
 		}
@@ -260,6 +283,10 @@ const (
 	// what they require is not known to hold.
 	withHelpers
 	eagerly
+	// withLaws and eagerWithLaws have the laws of other modules as helpers too. These are
+	// many, so what the lemmas of the module itself can do is tried first.
+	withLaws
+	eagerWithLaws
 )
 
 func (n *notes) plain(t *kernel.Term) bool {
@@ -283,7 +310,7 @@ func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, t try) (step *kernel.
 		termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
 		arith: newSimplex(), eq: newClasses(), out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, values: map[int]*kernel.Term{}, patient: t.patient, limit: limit, budget: effort, given: map[[3]int]bool{}, reads: map[[2]int]*kernel.Term{}, solved: map[solving]*kernel.Term{}, apart: map[[2]int]int{}, thorough: m == thorough, folded: m == folded || m == sealed,
 	}
-	s.helping, s.eager = m == withHelpers || m == eagerly, m == eagerly
+	s.helping, s.eager, s.laws = m >= withHelpers, m == eagerly || m == eagerWithLaws, m >= withLaws
 	if m == folded {
 		s.goal = map[int]bool{sq.Goal.Key(): true}
 		for _, a := range sq.Goal.Args {

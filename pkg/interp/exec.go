@@ -115,7 +115,27 @@ func (m *machine) run(e *core.Expr, at scope) *Value {
 				args[i] = m.run(a, at)
 			}
 		}
-		return m.call(f, args)
+		if m.free != nil && f != m.free.at && m.free.free(f) {
+			return m.free.answer(f, args, func() *Value {
+				own := make([]*Value, len(args))
+				for i, a := range args {
+					own[i] = a.copy()
+				}
+				return m.call(f, own)
+			})
+		}
+		if m.free == nil || core.Foreign(f.Pos.File) {
+			return m.call(f, args)
+		}
+		before := make([]*Value, len(args))
+		for i, a := range args {
+			if a != nil {
+				before[i] = a.copy()
+			}
+		}
+		out := m.call(f, args)
+		m.free.calls = append(m.free.calls, called{f, before, args, out})
+		return out
 	}
 	switch e.Kind {
 	case core.All, core.Any, core.Each:

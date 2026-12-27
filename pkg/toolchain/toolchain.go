@@ -245,13 +245,19 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	r := &Result{Diagnostics: []*core.Diagnostic{}}
 	start := time.Now()
 	prog, d := frontend.Load(root, std.Module)
-	if r.Took.Loading = time.Since(start); d != nil {
-		r.Diagnostics = append(r.Diagnostics, d)
-		if o.Found != nil {
-			o.Found(d)
+	if d != nil {
+		// Nothing is proved of a package that was not loaded. There is no program, only
+		// what is wrong.
+		r.Diagnostics = frontend.Mistakes(root, std.Module, d)
+		r.Took.Loading = time.Since(start)
+		for _, d := range r.Diagnostics {
+			if o.Found != nil {
+				o.Found(d)
+			}
 		}
 		return r, nil
 	}
+	r.Took.Loading = time.Since(start)
 	r.program = prog
 	if fn != "" && !slices.ContainsFunc(prog.Fns, func(f *core.Fn) bool { return verify.Named(f.Name, fn) }) &&
 		!slices.ContainsFunc(prog.Defs, func(d *core.Def) bool { return verify.Named(d.Name, fn) }) {
@@ -284,6 +290,14 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 			bad, _ := interp.Counterexample(prog, f)
 			return bad
 		},
+		Weak: func(name string) (string, core.Pos) {
+			defer func(start time.Time) { trying.Add(int64(time.Since(start))) }(time.Now())
+			f := prog.Fn(name)
+			if f == nil {
+				return "", core.Pos{}
+			}
+			return tooWeak(root, prog, f)
+		},
 		Found: func(failures []*core.Diagnostic) {
 			explain(prog, failures)
 			tell(failures...)
@@ -299,7 +313,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	tell(report.Empty...)
 	r.Diagnostics = append(append(r.Diagnostics, report.Failures...), report.Empty...)
 	if fn == "" {
-		for _, d := range open(prog) {
+		for _, d := range open(root, prog) {
 			if !own || o.Entry != "" || !core.Foreign(d.Pos.File) {
 				r.Diagnostics = append(r.Diagnostics, d)
 				tell(d)
@@ -385,7 +399,7 @@ func waiting(b []*core.Stmt) *core.Pos {
 }
 
 // open lists what the specs promise and no code or proof delivers.
-func open(prog *core.Program) []*core.Diagnostic {
+func open(root *frontend.Package, prog *core.Program) []*core.Diagnostic {
 	met := map[*core.Spec]bool{}
 	for _, f := range prog.Fns {
 		met[f.Implements] = met[f.Implements] || !f.Missing
@@ -397,7 +411,11 @@ func open(prog *core.Program) []*core.Diagnostic {
 			d := &core.Diagnostic{Pos: s.Pos, Code: "unimplemented-spec", Message: "nothing implements " + s.Name}
 			if s.Law {
 				wg.Go(func() {
-					verify.InTurn(func() { d.Counterexample, _ = interp.Counterexample(prog, interp.Law(s)) })
+					verify.InTurn(func() {
+						if d.Counterexample, _ = interp.Counterexample(prog, interp.Law(s)); d.Counterexample == "" {
+							d.Weak, _ = tooWeak(root, prog, interp.Law(s))
+						}
+					})
 				})
 			}
 			out = append(out, d)

@@ -22,6 +22,7 @@ type notes struct {
 	near    []int              // the facts nearest to the goal, from the goal on
 	moot    map[int]bool       // the facts that no proof needs
 	helpers []*Helper          // the lemmas that may be used though no step names them
+	ofTable bool               // that a law of Map or Set said something
 }
 
 // premise is all that a step of some rules depends on.

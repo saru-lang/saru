@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/saru-lang/saru/pkg"
 	"github.com/saru-lang/saru/pkg/core"
 	"github.com/saru-lang/saru/pkg/kernel"
 )
@@ -62,6 +63,9 @@ type Options struct {
 	// Wrong gives an input that shows that a function is wrong, or "". It is asked
 	// about functions with claims that stay open.
 	Wrong func(fn string) string
+	// Weak says of a function for which Wrong gives nothing why no proof can show a claim
+	// of it, or "", and gives the place of that claim.
+	Weak func(fn string) (says string, claim core.Pos)
 	// Found is told of the failures of each function as soon as they are known. It
 	// is not called twice at once.
 	Found func(failures []*core.Diagnostic)
@@ -115,7 +119,7 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 		settleAll(o.Env, o.Sequent)
 	}
 	w := &work{
-		opt: opt, by: &printer{}, kept: openLibrary(opt.Proofs, opt.Std, time.Now()),
+		opt: opt, by: &printer{search: pkg.Search()}, kept: openLibrary(opt.Proofs, opt.Std, time.Now()),
 		helpers: &helpers{stated: map[*core.Fn]*helper{}, of: map[*way]*help{}},
 	}
 	jobs := w.jobs(todo)

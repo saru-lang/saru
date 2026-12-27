@@ -112,9 +112,19 @@ func trial(left *purse, prog *core.Program, f *core.Fn, args []*Value) (admitted
 	case err != nil:
 		return true, "fails: " + err.Error()
 	}
+	if why, err = outcome(left, prog, f, args, meant, final, out); err != nil {
+		return true, ""
+	}
+	return true, why
+}
+
+// outcome says what is wrong with what a call of f gave and left. It gives an error if that
+// cannot be judged by running it.
+func outcome(left *purse, prog *core.Program, f *core.Fn, args, meant, final []*Value, out *Value) (why string, err error) {
+	s := f.Implements
 	for i, p := range f.Params {
 		if p.Mode == core.MutRef && !f.Private && !sound(left, prog, final[i], p.Type) {
-			return true, "breaks what always holds of " + p.Name + ", which becomes " + final[i].String()
+			return "breaks what always holds of " + p.Name + ", which becomes " + final[i].String(), nil
 		}
 	}
 	gives, as := out, f.Result
@@ -133,15 +143,20 @@ func trial(left *purse, prog *core.Program, f *core.Fn, args []*Value) (admitted
 	}
 	why, err = complaint(holds(left, prog, f.Ensures, at))
 	if why == "" && s != nil {
-		var stands *Value
-		if stands, err = modelled(left, prog, gives, as); err == nil {
-			why, err = judge(left, prog, s, meant, stands)
+		stands, unknown := modelled(left, prog, gives, as)
+		if unknown != nil {
+			return "", unknown
 		}
+		wrong, unknown := judge(left, prog, s, meant, stands)
+		if wrong != "" {
+			err = nil // what the function itself promises does not matter then
+		}
+		why, err = wrong, errors.Join(err, unknown)
 	}
 	if why == "" || err != nil {
-		return true, ""
+		return "", err
 	}
-	return true, "returns " + gives.String() + ", but " + why
+	return "returns " + gives.String() + ", but " + why, nil
 }
 
 // Sampler makes random inputs. Byte strings are pieced together from the

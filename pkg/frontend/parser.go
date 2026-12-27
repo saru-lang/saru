@@ -45,6 +45,8 @@ type parser struct {
 	col int
 	// shown says that proofs were checked before, so that nobody needs their steps.
 	shown bool
+	// broken says that a statement of the function at hand was left out for its mistake.
+	broken bool
 	// out takes note of how the text is built, for whoever writes it anew.
 	out *Outline
 }
@@ -806,6 +808,7 @@ func (p *parser) declaration() {
 		p.declared()
 		return
 	}
+	p.broken = false
 	before := *p
 	var bad *core.Diagnostic
 	func() {
@@ -816,8 +819,12 @@ func (p *parser) declaration() {
 		return
 	}
 	p.src.search.passes(bad)
+	begins := before.at
 	*p = before
 	for p.at++; p.toks[p.at].kind != 'e' && (!p.toks[p.at].newline || p.toks[p.at].col != 1); p.at++ {
+	}
+	if p.src.search.all {
+		p.src.search.loses(bad.Pos, bad.Pos, false, declares(p.toks[begins:p.at])...)
 	}
 }
 
@@ -1163,7 +1170,7 @@ func (p *parser) interfaces() {
 				return
 			}
 			def := f.def()
-			def.Ghost = !p.spec
+			def.Ghost, def.Checks = !p.spec, where(def.requires, def.Checks) // as those of a module
 			d.defs = append(d.defs, def)
 			if !proof {
 				e := f.equals()
@@ -1483,10 +1490,11 @@ func (p *parser) function() *fnDecl {
 		case p.shown && f.Proof && len(f.params) == 0:
 			p.pass(at.col)
 		default:
-			f.Body = append(f.Body, p.stmt()...)
+			f.Body = append(f.Body, p.statement()...)
 		}
 	})
 	p.leave()
+	p.abandons()
 	f.Body = p.tried(f.Body)
 	if p.loose {
 		f.Body = append([]*core.Stmt{crew(at.pos)}, f.Body...)
@@ -1508,7 +1516,7 @@ func (p *parser) function() *fnDecl {
 	if p.spec && f.pure == nil && len(f.Body) > 0 {
 		core.Fail(f.Pos, "syntax", "%s says what a function gives with names, if, match and return; put other code in an impl", specFile)
 	}
-	if !p.spec && !bare && !proof && f.Result.Kind != core.Unit && len(f.Body) == 0 {
+	if !p.broken && !p.spec && !bare && !proof && f.Result.Kind != core.Unit && len(f.Body) == 0 {
 		core.Fail(f.Pos, "missing-return", "%s ends without returning a value", f.Name)
 	}
 	return f
@@ -1720,7 +1728,7 @@ func (p *parser) scope(of int, known ...token) []*core.Stmt {
 		p.know(n, false)
 	}
 	var out []*core.Stmt
-	p.block(of, func() { out = append(out, p.stmt()...) })
+	p.block(of, func() { out = append(out, p.statement()...) })
 	p.leave()
 	return p.tried(out)
 }
@@ -1747,7 +1755,7 @@ func (p *parser) stmt() []*core.Stmt {
 		}
 		p.ghost = true
 		var out []*core.Stmt
-		p.block(t.col, func() { out = append(out, p.stmt()...) })
+		p.block(t.col, func() { out = append(out, p.statement()...) })
 		for _, s := range out {
 			if tries(s.Expr) {
 				misplacedTry(s.Pos)
@@ -1899,7 +1907,7 @@ func (p *parser) loop(s *core.Stmt, of int, known ...token) {
 				s.Decreases = p.exprs()
 			}
 		default:
-			s.Then = append(s.Then, p.stmt()...)
+			s.Then = append(s.Then, p.statement()...)
 		}
 	})
 	s.Then = p.tried(s.Then)
