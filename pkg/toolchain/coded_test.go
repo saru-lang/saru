@@ -437,7 +437,7 @@ type One(n: int) implements sql.Coded
 
 fn said(mut s: sql.Session[Fake], command: string, most: int) -> bytes:
     ensure true
-    match s.records[Fake, One](command, [driver.Null, driver.Null, driver.Null], most):
+    match s.records[Fake, One](command, most, [driver.Null, driver.Null, driver.Null]):
         case Ok(found):
             mut out: bytes = []
             for x in found:
@@ -449,7 +449,7 @@ fn said(mut s: sql.Session[Fake], command: string, most: int) -> bytes:
                 case sql.Unfit(what): return what.text()
 
 impl run(n: int) -> bytes:
-    p = sql.Pool[Fake].new("here", sql.defaultLimits())
+    p = sql.Pool[Fake].new("here")
     match move p.session():
         case Err(_): return "no session"
         case Ok(session):

@@ -9,8 +9,13 @@ use std::time
 # microseconds, and t.floor(time.microsecond) is what such a one makes of t. A
 # time that is too far away comes as Text. A Text has bytes, because not every database
 # sees to it that they are UTF-8. A field of the type string refuses others.
-pub type Value = Null | Bool(value: bool) | Integer(value: int) | Real(value: f64)
-    | Text(value: bytes) | Blob(value: bytes) | Time(at: time.Time):
+pub type Value = Null
+        | Bool(value: bool)
+        | Integer(value: int)
+        | Real(value: f64)
+        | Text(value: bytes)
+        | Blob(value: bytes)
+        | Time(at: time.Time):
     # How it holds what a field of a type has, as sql.Coded asks for it.
 
     fn fromInt(n: int) -> Value:
@@ -79,16 +84,14 @@ pub type Value = Null | Bool(value: bool) | Integer(value: int) | Real(value: f6
     fn caseName(self) -> Option[bytes]:
         return self.toBytes()
 
-# How many rows a command changed, and the key that the database made for the
-# last new one, if it tells.
-pub type Changes(rows: int, key: Option[int])
+pub type Changes(rows: int, lastInsertId: Option[int])
 
 # What a transaction sees of others that go on beside it.
 pub type Level = Default | ReadCommitted | RepeatableRead | Serializable
 
-pub type Problem = Busy  # all connections are in use for too long
-    | Rejected(code: bytes, text: bytes)  # what the database says is wrong, and the connection is still good
-    | Lost(why: errors.Problem, said: Option[Notice]):  # the connection is of no more use
+pub type Problem = PoolExhausted
+        | Rejected(code: bytes, text: bytes)  # what the database says is wrong, and the connection is still good
+        | Lost(why: errors.Problem, said: Option[Notice]):  # the connection is of no more use
     fn isPossible(self) -> bool:
         return self is Lost implies self.why.isPossible()
 
@@ -104,30 +107,6 @@ pub type Step = Queried(command: string, args: List[Value], names: Result[List[b
     | Began(level: Level, readOnly: bool, went: Result[Void, Problem])
     | Committed(went: Result[Void, Problem])
     | RolledBack(went: Result[Void, Problem])
-
-# Whether these steps ask once, get just these rows, and then hear from the
-# database that the command has succeeded.
-pub fn isAnswer(did: List[Step], command: string, args: List[Value], rows: List[List[Value]]) -> bool:
-    return len(did) == len(rows) + 2
-        and asks(did[0], command, args)
-        and all(did[i + 1] == Stepped(rows[i], Ok(true)) for i in range(len(rows)))
-        and saysSuccess(did[len(did) - 1])
-
-fn asks(s: Step, command: string, args: List[Value]) -> bool:
-    match s:
-        case Queried(asked, given, names):
-            return asked == command and given == args and names is Ok
-        case _:
-            return false
-
-fn saysSuccess(s: Step) -> bool:
-    match s:
-        case Stepped(_, Ok(there)):
-            return not there
-        case Finished(went):
-            return went is Ok
-        case _:
-            return false
 
 # A connection to a database, which does one thing after the other. steps has
 # all calls so far but those that ask nothing of the database for the program,
@@ -203,3 +182,29 @@ pub interface Connection:
     # is the last call, and waits for no answer.
     fn close(mut self):
         ensure self.steps() == old(self).steps()
+
+# Whether these steps ask once, get just these rows, and then hear from the
+# database that the command has succeeded.
+pub fn isAnswer(
+    did: List[Step], command: string, args: List[Value], rows: List[List[Value]]
+) -> bool:
+    return len(did) == len(rows) + 2
+        and asks(did[0], command, args)
+        and all(did[i + 1] == Stepped(rows[i], Ok(true)) for i in range(len(rows)))
+        and saysSuccess(did[len(did) - 1])
+
+fn asks(s: Step, command: string, args: List[Value]) -> bool:
+    match s:
+        case Queried(asked, given, names):
+            return asked == command and given == args and names is Ok
+        case _:
+            return false
+
+fn saysSuccess(s: Step) -> bool:
+    match s:
+        case Stepped(_, Ok(there)):
+            return not there
+        case Finished(went):
+            return went is Ok
+        case _:
+            return false

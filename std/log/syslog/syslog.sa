@@ -3,11 +3,8 @@ use std::net
 use std::os
 use std::time
 
-# How lines go. Lost says that there is no connection now.
-type Line = Lost | Datagrams(to: net.DatagramSocket) | Stream(to: net.Connection)
-
-# Where they go. Here is the log of this computer.
-type Goal = Here | Packets(address: bytes) | Connection(address: bytes)
+impl Facility:
+    pub impl priority(self, severity: Severity) -> int
 
 pub impl Writer:
     facility: Facility
@@ -20,13 +17,13 @@ pub impl Writer:
     represents Writer(self.facility, self.tag)
     invariant isTag(self.tag) and isTag(self.host)
 
-    pub impl write(mut self, s: Severity, text: string) -> Result[Void, errors.Problem]:
+    pub impl write(mut self, severity: Severity, text: string) -> Result[Void, errors.Problem]:
         mut out: bytes = []
         if self.goal is Here:
-            out = formatLocal(self.facility, s, self.tag, self.id, text)
+            out = formatLocal(self.facility, severity, self.tag, self.id, text)
         else:
             at = current()
-            out = formatRemote(self.facility, s, at, self.host, self.tag, self.id, text)
+            out = formatRemote(self.facility, severity, at, self.host, self.tag, self.id, text)
         if self.goal is Connection:
             out.push('\n')
         if self.line is not Lost:
@@ -50,9 +47,9 @@ pub impl Writer:
             self.line = Lost
         return done
 
-    fn started(f: Facility, tag: string, move goal: Goal) -> Result[Writer, errors.Problem]:
+    fn started(facility: Facility, tag: string, move goal: Goal) -> Result[Writer, errors.Problem]:
         require isTag(tag)
-        ensure result is Err or result.value == Writer(f, tag)
+        ensure result is Err or result.value == Writer(facility, tag)
         ensure result is Ok or result.why.isPossible()
         ensure isReach(goal, effects, result is Err)
         line = try reach(goal)
@@ -63,29 +60,30 @@ pub impl Writer:
                     host = name
             case Err(_):
                 pass
-        return Ok(Writer(f.clone(), tag.clone(), goal, line, host, os.processId()))
+        return Ok(Writer(facility.clone(), tag.clone(), goal, line, host, os.processId()))
 
-# What it does to get to a goal.
-fn isReach(goal: Goal, did: List[effects.Effect], failed: bool) -> bool:
-    match goal:
-        case Connection(address):
-            return did == effects.connected(effects.plain(address), failed)
-        case _:
-            return all(a is effects.Other for a in did)
+fn current() -> time.Moment:
+    ensure result.isValid()
+    return time.now().floor(time.millisecond).toMoment(time.zero)
 
-lemma reachesOnce(goal: Goal, did: List[effects.Effect], failed: bool):
-    require isReach(goal, did, failed)
-    ensure did.connects() <= 1 and did.sent() == []
-    sendsNone(did)
-    match goal:
-        case Connection(address):
-            place = effects.plain(address)
-            effects.connectsOne(effects.Connected(place))
-            effects.connectsOne(effects.Failed(place))
-            effects.joined([effects.Connected(place)], [effects.Failed(place)])
-            assert did == [effects.Connected(place)] + ([effects.Failed(place)] if failed else [])
-        case _:
-            othersDial(did)
+fn put(l: Line, data: bytes) -> Result[Void, errors.Problem]:
+    ensure effects.connects() == 0 and len(effects.sent()) <= 1 and (l is Lost or effects != [])
+    ensure result is Err or l is not Lost
+    ensure result is Ok or result.why.isPossible()
+    match l:
+        case Lost:
+            return Err(errors.Closed)
+        case Datagrams(to):
+            done = to.send(data)
+            proof:
+                othersDial(effects)
+                sendsNone(effects)
+            return done
+        case Stream(to):
+            done = to.write(data)
+            proof:
+                effects.aboutSaid(to.to, data, done is Err)
+            return done
 
 lemma othersDial(did: List[effects.Effect]):
     require all(a is effects.Other for a in did)
@@ -108,26 +106,8 @@ lemma sendsNone(did: List[effects.Effect]):
         last = did[len(did) - 1]
         assert did == before + [last]
         sendsNone(before)
-        assert (before + [last]).sent() == before.sent() + ([last.data] if last is effects.Sent else [])
-
-fn put(l: Line, data: bytes) -> Result[Void, errors.Problem]:
-    ensure effects.connects() == 0 and len(effects.sent()) <= 1 and (l is Lost or effects != [])
-    ensure result is Err or l is not Lost
-    ensure result is Ok or result.why.isPossible()
-    match l:
-        case Lost:
-            return Err(errors.Closed)
-        case Datagrams(to):
-            done = to.send(data)
-            proof:
-                othersDial(effects)
-                sendsNone(effects)
-            return done
-        case Stream(to):
-            done = to.write(data)
-            proof:
-                effects.aboutSaid(to.to, data, done is Err)
-            return done
+        assert (before + [last]).sent()
+            == before.sent() + ([last.data] if last is effects.Sent else [])
 
 fn reach(goal: Goal) -> Result[Line, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
@@ -149,26 +129,33 @@ fn reach(goal: Goal) -> Result[Line, errors.Problem]:
         case Connection(address):
             return Ok(Stream(try net.connect(address)))
 
-fn current() -> time.Moment:
-    ensure result.isValid()
-    return time.now().floor(time.millisecond).toMoment(time.zero)
+lemma reachesOnce(goal: Goal, did: List[effects.Effect], failed: bool):
+    require isReach(goal, did, failed)
+    ensure did.connects() <= 1 and did.sent() == []
+    sendsNone(did)
+    match goal:
+        case Connection(address):
+            place = effects.plain(address)
+            effects.connectsOne(effects.Connected(place))
+            effects.connectsOne(effects.Failed(place))
+            effects.joined([effects.Connected(place)], [effects.Failed(place)])
+            assert did == [effects.Connected(place)] + ([effects.Failed(place)] if failed else [])
+        case _:
+            othersDial(did)
 
-pub impl open(f: Facility, tag: string) -> Result[Writer, errors.Problem]:
-    return Writer.started(f, tag, Here)
+# What it does to get to a goal.
+fn isReach(goal: Goal, did: List[effects.Effect], failed: bool) -> bool:
+    match goal:
+        case Connection(address):
+            return did == effects.connected(effects.plain(address), failed)
+        case _:
+            return all(a is effects.Other for a in did)
 
-pub impl dial(address: bytes, f: Facility, tag: string) -> Result[Writer, errors.Problem]:
-    return Writer.started(f, tag, Packets(address.clone()))
+# How lines go. Lost says that there is no connection now.
+type Line = Lost | Datagrams(to: net.DatagramSocket) | Stream(to: net.Connection)
 
-pub impl dialStream(address: bytes, f: Facility, tag: string) -> Result[Writer, errors.Problem]:
-    return Writer.started(f, tag, Connection(address.clone()))
-
-fn addPlain(mut out: bytes, text: bytes):
-    ensure out == old(out) + plain(text)
-    for i, x in text:
-        invariant out == old(out) + plain(text[:i])
-        c = x
-        out.push(' ' if c < 32 or c == 127 else c)
-    assert text[:len(text)] == text
+# Where they go. Here is the log of this computer.
+type Goal = Here | Packets(address: bytes) | Connection(address: bytes)
 
 pub impl isTag(s: bytes) -> bool:
     for i, x in s:
@@ -178,9 +165,11 @@ pub impl isTag(s: bytes) -> bool:
     assert s[:len(s)] == s
     return 0 < len(s) <= 48
 
-pub impl formatLocal(f: Facility, s: Severity, tag: string, id: int, text: string) -> bytes:
+pub impl formatLocal(
+    facility: Facility, severity: Severity, tag: string, id: int, text: string
+) -> bytes:
     mut out: bytes = "<"
-    int.appendTo(mut out, f.priority(s))
+    int.appendTo(mut out, facility.priority(severity))
     out.push('>')
     out.append(tag)
     out.push('[')
@@ -189,11 +178,29 @@ pub impl formatLocal(f: Facility, s: Severity, tag: string, id: int, text: strin
     addPlain(mut out, text)
     return out
 
-pub impl formatRemote(f: Facility, s: Severity, at: time.Moment, host: bytes, tag: string, id: int, text: string) -> bytes:
+fn addPlain(mut out: bytes, text: bytes):
+    ensure out == old(out) + plain(text)
+    for i, x in text:
+        invariant out == old(out) + plain(text[:i])
+        c = x
+        out.push(' ' if c < 32 or c == 127 else c)
+    assert text[:len(text)] == text
+
+pub impl formatRemote(
+    facility: Facility,
+    severity: Severity,
+    at: time.Moment,
+    host: bytes,
+    tag: string,
+    id: int,
+    text: string
+) -> bytes:
     mut out: bytes = "<"
-    int.appendTo(mut out, f.priority(s))
+    int.appendTo(mut out, facility.priority(severity))
     out.append(">1 ")
-    whole = time.Moment(at.date, at.hour, at.minute, at.second, at.nanos - at.nanos % 1000, at.offset)
+    whole = time.Moment(
+        at.date, at.hour, at.minute, at.second, at.nanos - at.nanos % 1000, at.offset
+    )
     out.append(whole.format(time.rfc3339))
     out.push(' ')
     out.append(host)
@@ -205,5 +212,13 @@ pub impl formatRemote(f: Facility, s: Severity, at: time.Moment, host: bytes, ta
     addPlain(mut out, text)
     return out
 
-impl Facility:
-    pub impl priority(self, s: Severity) -> int
+pub impl open(facility: Facility, tag: string) -> Result[Writer, errors.Problem]:
+    return Writer.started(facility, tag, Here)
+
+pub impl connectDatagram(
+    address: bytes, facility: Facility, tag: string
+) -> Result[Writer, errors.Problem]:
+    return Writer.started(facility, tag, Packets(address.clone()))
+
+pub impl connect(address: bytes, facility: Facility, tag: string) -> Result[Writer, errors.Problem]:
+    return Writer.started(facility, tag, Connection(address.clone()))

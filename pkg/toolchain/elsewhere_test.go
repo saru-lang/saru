@@ -124,7 +124,7 @@ const usesFake = `use fake
 use std::sql
 
 fn main(args: List[bytes]) -> int:
-    db = sql.Pool[fake.Fake].new("x", sql.defaultLimits())
+    db = sql.Pool[fake.Fake].new("x")
     r = db.exec("a", [])
     return 0 if r is Ok else 1
 `

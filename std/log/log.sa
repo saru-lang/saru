@@ -4,6 +4,8 @@ use std::errors
 use std::internal::syscall
 use std::time
 
+const standardError = 2
+
 impl Level:
     pub impl name(self) -> string:
         match self:
@@ -485,29 +487,30 @@ lemma fieldIsText(name: bytes, value: bytes):
     string.joinedIsText(" " + name + "=", value)
 
 pub impl Logger:
-    pub file: int
-    pub form: Form
-    pub least: Level
-    pub fields: List[json.Member]
+    file: Share[LogFile]
+    form: Form
+    least: Level
+    fields: List[json.Member]
+
+    represents Logger(self.form, self.least, self.fields)
 
     pub impl new(move form: Form, move least: Level) -> Logger:
-        return Logger(2, form, least, [])
+        return Logger(Share(LogFile(standardError)), form, least, [])
 
     pub impl open(
         path: bytes, move form: Form, move least: Level
     ) -> Result[Logger, errors.Problem]:
         name = try named(path)
-        file = try errors.toResult(syscall.openTo(name, 2, 0o644))
-        return Ok(Logger(file, form, least, []))
+        file = LogFile(try errors.toResult(syscall.openTo(name, 2, 0o644)))
+        return Ok(Logger(Share(file), form, least, []))
 
-    pub impl withFields(self, fields: List[json.Member]) -> Result[Logger, errors.Problem]:
-        mut all_ = joined(self.fields, fields)
-        form = sameForm(self.form)
-        least = sameLevel(self.least)
-        mut file = 2
-        if self.file != 2:
-            file = try errors.toResult(syscall.duplicate(self.file))
-        return Ok(Logger(file, form, least, all_))
+    pub impl withFields(self, fields: List[json.Member]) -> Logger:
+        return Logger(
+            self.file.clone(),
+            sameForm(self.form),
+            sameLevel(self.least),
+            joined(self.fields, fields)
+        )
 
     pub impl canPrint(self, level: Level) -> bool
 
@@ -515,10 +518,14 @@ pub impl Logger:
         if self.canPrint(level):
             at = current()
             if len(self.fields) == 0:
-                _ = syscall.put(self.file, self.form.formatLine(at, level, message, fields))
+                _ = syscall.put(
+                    self.file.value.number, self.form.formatLine(at, level, message, fields)
+                )
             else:
-                all_ = joined(self.fields, fields)
-                _ = syscall.put(self.file, self.form.formatLine(at, level, message, all_))
+                every = joined(self.fields, fields)
+                _ = syscall.put(
+                    self.file.value.number, self.form.formatLine(at, level, message, every)
+                )
 
     pub impl debug(self, message: string, fields: List[json.Member]):
         self.print(message, fields, Debug)
@@ -532,10 +539,6 @@ pub impl Logger:
     pub impl error(self, message: string, fields: List[json.Member]):
         self.print(message, fields, Error)
 
-    fn drop(self):
-        if self.file != 2:
-            _ = syscall.close(self.file)
-
 fn named(path: bytes) -> Result[bytes, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure result is Err or 0 < len(result.value) and result.value[len(result.value) - 1] == 0
@@ -544,14 +547,6 @@ fn named(path: bytes) -> Result[bytes, errors.Problem]:
             return Ok(name)
         case None:
             return Err(errors.Invalid)
-
-fn joined(a: List[json.Member], b: List[json.Member]) -> List[json.Member]:
-    ensure result == a + b
-    mut out = a.clone()
-    for i, x in b:
-        invariant out == a + b[:i]
-        out.push(x.clone())
-    return out
 
 fn sameForm(form: Form) -> Form:
     ensure result == form
@@ -575,9 +570,26 @@ fn sameLevel(level: Level) -> Level:
         case Error:
             return Error
 
+fn joined(a: List[json.Member], b: List[json.Member]) -> List[json.Member]:
+    ensure result == a + b
+    mut out = a.clone()
+    for i, x in b:
+        invariant out == a + b[:i]
+        out.push(x.clone())
+    return out
+
 fn current() -> time.Moment:
     ensure result.isValid()
     return time.now().floor(time.millisecond).toMoment(time.zero)
+
+type LogFile(number: int)
+
+impl LogFile:
+    number: int
+
+    fn drop(self):
+        if self.number != standardError:
+            _ = syscall.close(self.number)
 
 proof hasNoControls(
     form: Form, at: time.Moment, level: Level, message: string, fields: List[json.Member]
@@ -740,7 +752,7 @@ impl fitting(v: json.Value) -> json.Value:
 
 pub impl print(message: string, fields: List[json.Member]):
     at = current()
-    _ = syscall.put(2, Plain.formatLine(at, Info, message, fields))
+    _ = syscall.put(standardError, Plain.formatLine(at, Info, message, fields))
 
 pub impl field[T: json.Coded](move name: string, value: T) -> json.Member:
     return json.Member(name, value.toJson())

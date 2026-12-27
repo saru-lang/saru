@@ -31,9 +31,9 @@ impl f(s: bytes) -> bytes:
     lines = s.split('\n')
     if len(lines) < 3:
         return "too little"
-    if not sent(syslog.dial(lines[0], syslog.Daemon, "saru"), "one\nline"):
+    if not sent(syslog.connectDatagram(lines[0], syslog.Daemon, "saru"), "one\nline"):
         return "no datagrams"
-    if not sent(syslog.dialStream(lines[1], syslog.Local(3), "saru"), "one\nline"):
+    if not sent(syslog.connect(lines[1], syslog.Local(3), "saru"), "one\nline"):
         return "no connection"
     match net.connectUnixDatagramSocket(lines[2]):
         case Ok(c):

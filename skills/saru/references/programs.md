@@ -68,7 +68,7 @@ fn main(args: List[bytes]) -> Result[Void, errors.Problem]:
 
 `args` are the arguments after the program's name. A `main` that gives a `Result` ends with 0, or tells why it failed on the standard error and ends with 1. One that gives an `int` chooses the code itself, from 0 to 255, and one that gives nothing ends with 0. [Options](#options) are read from them by `std::cli`.
 
-`log.print("listening", [log.field("port", 8080)])` of `std::log` writes a line with the time and a level to the standard error. A `log.Logger` writes to a file, leaves out the levels below one, or writes `log.Pairs` or `log.Json` for other programs.
+`log.print("listening", [log.field("port", 8080)])` of `std::log` writes a line with the time and a level to the standard error. A `log.Logger` writes to a file, leaves out the levels below one, or writes `log.Pairs` or `log.Json` for other programs. `logger.withFields(fields)` gives another one for the same file, such as one for each request, and opens nothing.
 
 `main` promises nothing, because nobody calls it, so `spec.sa` cannot declare it, and a directory that has no other promises needs no `spec.sa`. It is proved like all code: it has to meet the `require` of whatever it calls. Keep it to reading, calling and writing, and put what matters into functions with promises, as `examples/tasks` does. Its `after` says what tasks there are after a command, and a `law` that none is lost.
 
