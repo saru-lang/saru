@@ -4,28 +4,28 @@ use std::internal::syscall
 use std::net
 use std::time
 
-const large = 65536  # how much is read at once of a request that does not come whole, and answered before it is sent
+const large = 65536  # how much is read at once of a request that does not come whole, and of responses before they are sent
 
 # What was done with the start of some input: how much of it was a request, its
 # answer, and whether the connection goes on.
-type Served(length: int, answer: Response, keep: bool)
+type Served(length: int, response: Response, keep: bool)
 
-pub impl serve[H: Handler](l: net.Listener, h: H):
-    serveWith(l, h, Limits(time.minute, 30 * time.second, 30 * time.second))
+pub impl serve[H: Handler](listener: net.Listener, handler: H):
+    serveWith(listener, handler, Limits(time.minute, 30 * time.second, 30 * time.second))
 
-pub impl serveWith[H: Handler](l: net.Listener, h: H, limits: Limits):
-    for c in l:
+pub impl serveWith[H: Handler](listener: net.Listener, handler: H, limits: Limits):
+    for c in listener:
         invariant effects.areLeft()
-        spawn meet(c, l, h, limits)
+        spawn meet(c, listener, handler, limits)
 
-fn meet[H: Handler](move c: net.Connection, l: net.Listener, h: H, limits: Limits):
+fn meet[H: Handler](move c: net.Connection, listener: net.Listener, handler: H, limits: Limits):
     client = c.remoteAddress()
-    converse(c, client, l, h, limits)
+    converse(c, client, listener, handler, limits)
 
-# Answers what one connection sends. In the proof, es are its requests so far
-# with their answers, read is all that was read, sent all that was written, and
+# Responds to what one connection sends. In the proof, es are its requests so far
+# with their responses, read is all that was read, sent all that was written, and
 # excuse what it says to a request that makes no sense.
-fn converse[C: net.Stream, H: Handler](move given: C, client: net.Address, l: net.Listener, h: H, limits: Limits):
+fn converse[C: net.Stream, H: Handler](move given: C, client: net.Address, listener: net.Listener, handler: H, limits: Limits):
     mut c = given
     mut input: bytes = []
     mut full = false  # whether input may hold a whole request already
@@ -35,7 +35,7 @@ fn converse[C: net.Stream, H: Handler](move given: C, client: net.Address, l: ne
         mut read: bytes = []
         mut sent: bytes = []
     while true:
-        invariant isServed(h, es) and read == inputOf(es) + input and sent == outputOf(es)
+        invariant isServed(handler, es) and read == inputOf(es) + input and sent == outputOf(es)
         proof:
             before = input
         mut n = 0
@@ -43,7 +43,7 @@ fn converse[C: net.Stream, H: Handler](move given: C, client: net.Address, l: ne
             n = 1
         elif len(input) == 0:
             c.setTimeout(limits.idle)
-            some = c.readUnlessStopped(mut input, large, l)
+            some = c.readUnlessStopped(mut input, large, listener)
             n = came(some)
             c.setTimeout(limits.read)
         else:
@@ -65,7 +65,7 @@ fn converse[C: net.Stream, H: Handler](move given: C, client: net.Address, l: ne
             mut excuse: bytes = ""
         while more:
             invariant 0 <= used <= len(input)
-                and isServed(h, es)
+                and isServed(handler, es)
                 and (excuse == "" or not keep)
                 and (keep or not more)
             invariant read == inputOf(es) + input[used:] and sent + out == outputOf(es) + excuse
@@ -74,9 +74,9 @@ fn converse[C: net.Stream, H: Handler](move given: C, client: net.Address, l: ne
                 rest = input[used:]
                 early = out
                 assert sent + early == outputOf(es)
-            now = answerFirst(h, mut out, input[used:], at, client)
+            now = respondFirst(handler, mut out, input[used:], at, client)
             proof:
-                oneMore(h, es, rest, at, now)
+                oneMore(handler, es, rest, at, now)
                 es = grown(es, rest, at, now)
                 excuse = refusalTo(rest, at)
             assert sent + out == sent + early + said(rest, at, now)
@@ -128,12 +128,12 @@ opaque fn came(r: Result[int, errors.Problem]) -> int:
         case Err(_):
             return 0
 
-# Answers the request that s begins with, if there is a whole one.
-fn answerFirst[H: Handler](h: H, mut out: bytes, s: bytes, at: time.Time, client: net.Address) -> Served:
+# Responds to the request that s begins with, if there is a whole one.
+fn respondFirst[H: Handler](handler: H, mut out: bytes, s: bytes, at: time.Time, client: net.Address) -> Served:
     ensure 0 <= result.length <= len(s)
     ensure decodeRequest(s, at) is Got
         implies result.length == decodeRequest(s, at).length and result.keep == decodeRequest(s, at).keep
-    ensure decodeRequest(s, at) is Got implies h.isRight(decodeRequest(s, at).request, result.answer)
+    ensure decodeRequest(s, at) is Got implies handler.isRight(decodeRequest(s, at).request, result.response)
     ensure out == old(out) + said(s, at, result)
     ensure decodeRequest(s, at) is Got or result.length == 0
     ensure refusalTo(s, at) == "" or not result.keep
@@ -147,56 +147,56 @@ fn answerFirst[H: Handler](h: H, mut out: bytes, s: bytes, at: time.Time, client
         case Got(r, length, keep):
             proof:
                 messageBounds(s, at)
-            answer = h.serve(r, client)
-            appendResponse(mut out, answer, keep, r.method == "HEAD")
+            response = handler.serve(r, client)
+            appendResponse(mut out, response, keep, r.method == "HEAD")
             assert out
                 == old(out)
-                    + answer.encode(decodeRequest(s, at).keep, decodeRequest(s, at).request.method == "HEAD")
+                    + response.encode(decodeRequest(s, at).keep, decodeRequest(s, at).request.method == "HEAD")
             proof:
-                replyIs(decodeRequest(s, at), answer)
-            return Served(length, answer, keep)
+                encodesResponse(decodeRequest(s, at), response)
+            return Served(length, response, keep)
 
-lemma replyIs(m: Message, answer: Response):
+lemma encodesResponse(m: Message, response: Response):
     require m is Got
-    ensure reply(m, answer) == answer.encode(m.keep, m.request.method == "HEAD")
+    ensure encodeResponseTo(m, response) == response.encode(m.keep, m.request.method == "HEAD")
         and refusal(m) == ""
     pass
 
-lemma oneMore[H: Handler](h: H, es: List[Exchange], s: bytes, at: time.Time, now: Served):
-    require isServed(h, es) and 0 <= now.length <= len(s)
+lemma oneMore[H: Handler](handler: H, exchanges: List[Exchange], s: bytes, at: time.Time, now: Served):
+    require isServed(handler, exchanges) and 0 <= now.length <= len(s)
     require decodeRequest(s, at) is Got or now.length == 0
     require decodeRequest(s, at) is Got
-        implies now.length == decodeRequest(s, at).length and h.isRight(decodeRequest(s, at).request, now.answer)
-    ensure isServed(h, grown(es, s, at, now))
-    ensure inputOf(grown(es, s, at, now)) + s[now.length:] == inputOf(es) + s
-    ensure outputOf(grown(es, s, at, now)) + refusalTo(s, at) == outputOf(es) + said(s, at, now)
+        implies now.length == decodeRequest(s, at).length and handler.isRight(decodeRequest(s, at).request, now.response)
+    ensure isServed(handler, grown(exchanges, s, at, now))
+    ensure inputOf(grown(exchanges, s, at, now)) + s[now.length:] == inputOf(exchanges) + s
+    ensure outputOf(grown(exchanges, s, at, now)) + refusalTo(s, at) == outputOf(exchanges) + said(s, at, now)
     if decodeRequest(s, at) is Got:
         messageBounds(s, at)
         messageAlone(s, at)
-        e = Exchange(s[:now.length], at, now.answer)
-        assert decodeRequest(e.asked, e.at) == decodeRequest(s, at)
-        assert len(e.asked) == now.length
+        e = Exchange(s[:now.length], at, now.response)
+        assert decodeRequest(e.request, e.at) == decodeRequest(s, at)
+        assert len(e.request) == now.length
         assert refusal(decodeRequest(s, at)) == "" and sentFor(e) == said(s, at, now)
-        addOne(h, es, e)
-        assert e.asked + s[now.length:] == s
+        addOne(handler, exchanges, e)
+        assert e.request + s[now.length:] == s
 
-lemma addOne[H: Handler](h: H, es: List[Exchange], e: Exchange):
-    require isServed(h, es) and isAnswered(h, e)
-    ensure isServed(h, es + [e])
-    ensure inputOf(es + [e]) == inputOf(es) + e.asked
-        and outputOf(es + [e]) == outputOf(es) + sentFor(e)
-    more = es + [e]
-    assert more[:len(more) - 1] == es and more[len(more) - 1] == e
-    assert all(isAnswered(h, more[i]) for i in range(len(more))):
-        assert i == len(es) or more[i] == es[i]
+lemma addOne[H: Handler](handler: H, exchanges: List[Exchange], exchange: Exchange):
+    require isServed(handler, exchanges) and hasRightResponse(handler, exchange)
+    ensure isServed(handler, exchanges + [exchange])
+    ensure inputOf(exchanges + [exchange]) == inputOf(exchanges) + exchange.request
+        and outputOf(exchanges + [exchange]) == outputOf(exchanges) + sentFor(exchange)
+    more = exchanges + [exchange]
+    assert more[:len(more) - 1] == exchanges and more[len(more) - 1] == exchange
+    assert all(hasRightResponse(handler, more[i]) for i in range(len(more))):
+        assert i == len(exchanges) or more[i] == exchanges[i]
 
-fn grown(es: List[Exchange], s: bytes, at: time.Time, now: Served) -> List[Exchange]:
+fn grown(exchanges: List[Exchange], s: bytes, at: time.Time, now: Served) -> List[Exchange]:
     require 0 <= now.length <= len(s)
-    return es + [Exchange(s[:now.length], at, now.answer)] if decodeRequest(s, at) is Got else es
+    return exchanges + [Exchange(s[:now.length], at, now.response)] if decodeRequest(s, at) is Got else exchanges
 
-# What answerFirst adds to the output.
+# What respondFirst adds to the output.
 fn said(s: bytes, at: time.Time, now: Served) -> bytes:
-    return reply(decodeRequest(s, at), now.answer) + refusal(decodeRequest(s, at))
+    return encodeResponseTo(decodeRequest(s, at), now.response) + refusal(decodeRequest(s, at))
 
 # Closing a connection while there is input to read would take back what was
 # written last. So this reads on for a moment.
@@ -211,15 +211,15 @@ fn depart[C: net.Stream](move given: C):
             return
         rest.clear()
 
-pub impl serveAt[H: Handler](address: bytes, h: H) -> Result[Void, errors.Problem]:
+pub impl serveAt[H: Handler](address: bytes, handler: H) -> Result[Void, errors.Problem]:
     l = try net.listen(address)
-    serve(l, h)
+    serve(l, handler)
     return Ok
 
-pub impl serveSecure[H: Handler](l: net.Listener, by: Latest[ServerTls], h: H, limits: Limits):
-    for c in l:
+pub impl serveSecure[H: Handler](listener: net.Listener, by: Latest[ServerTls], handler: H, limits: Limits):
+    for c in listener:
         invariant effects.areLeft()
-        spawn greet(c, l, by, h, limits)
+        spawn greet(c, listener, by, handler, limits)
 
 pub impl newServerTls(by: tls.Config) -> ServerTls:
     mut config = by.clone()
@@ -233,21 +233,21 @@ pub impl acceptTls(move c: net.Connection, by: Latest[ServerTls]) -> Result[net.
     now = by.now()
     return c.acceptTls(now.value.config)
 
-# Agrees on keys with a client and then answers it.
-fn greet[H: Handler](move given: net.Connection, l: net.Listener, by: Latest[ServerTls], h: H, limits: Limits):
+# Agrees on keys with a client and then responds to it.
+fn greet[H: Handler](move given: net.Connection, listener: net.Listener, by: Latest[ServerTls], handler: H, limits: Limits):
     mut c = given
     client = c.remoteAddress()
     c.setTimeout(limits.read)
     match acceptTls(c, by):
         case Ok(safe):
             if safe.protocol() == "h2":
-                serveH2(safe, client, h, limits)
+                serveH2(safe, client, handler, limits)
             else:
-                converse(safe, client, l, h, limits)
+                converse(safe, client, listener, handler, limits)
         case Err(_):
             pass
 
-pub impl serveSecureAt[H: Handler](address: bytes, by: tls.Config, h: H) -> Result[Void, errors.Problem]:
+pub impl serveSecureAt[H: Handler](address: bytes, by: tls.Config, handler: H) -> Result[Void, errors.Problem]:
     l = try net.listen(address)
-    serveSecure(l, Latest(Share(newServerTls(by))), h, Limits(time.minute, 30 * time.second, 30 * time.second))
+    serveSecure(l, Latest(Share(newServerTls(by))), handler, Limits(time.minute, 30 * time.second, 30 * time.second))
     return Ok

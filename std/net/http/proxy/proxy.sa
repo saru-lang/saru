@@ -14,7 +14,7 @@ const piece = 16384  # how much of a body is read at once
 type Idle(client: http.Client):
     invariant isPlain(self.client)
 
-# Whether a client asks the server itself, follows no replies and has no cookies.
+# Whether a client sends to the server itself, follows no redirects and has no cookies.
 fn isPlain(c: http.Client) -> bool:
     return c.mostRedirects == 0 and c.proxy is Direct and c.jar.cookies == []
 
@@ -32,11 +32,11 @@ pub impl Proxy:
     represents Proxy(self.to, self.behind, self.secure, self.limit, self.most)
     invariant isTarget(self.to) and 0 <= self.most < 0x1000000000000
 
-    pub impl serve(self, r: http.Request, client: net.Address) -> http.Response:
-        match move self.toClientRequest(r, client):
+    pub impl serve(self, request: http.Request, client: net.Address) -> http.Response:
+        match move self.toClientRequest(request, client):
             case Some(e):
                 proof:
-                    askedIsReady(self, r, client, e)
+                    requestIsValid(self, request, client, e)
                 return self.passed(e)
             case None:
                 return failed(400)
@@ -53,31 +53,31 @@ pub impl Proxy:
         ensure result == self.secure
         return self.secure
 
-    # What the server answers to a request. A client that failed is not used
+    # The response of the server to a request. A client that failed is not used
     # again, and any other one forgets its cookies, because the next request may
     # be somebody else's.
-    fn passed(self, e: http.ClientRequest) -> http.Response:
-        require e.isValid()
-        ensure result.isSafe() and http.isOneRequest(e, effects)
+    fn passed(self, request: http.ClientRequest) -> http.Response:
+        require request.isValid()
+        ensure result.isSafe() and http.isOneRequest(request, effects)
         ensure http.hasReceivedHttp2(effects)
-            or http.responseIn(e.method, effects) is http.Whole and result == toResponse(http.responseIn(e.method, effects).response)
+            or http.responseIn(request.method, effects) is http.Whole and result == toResponse(http.responseIn(request.method, effects).response)
             or (result == failure(502) or result == failure(504))
-                and (http.hasGoodResponse(e, effects, self.most) implies not 100 <= http.responseIn(e.method, effects).response.status < 1000)
+                and (http.hasGoodResponse(request, effects, self.most) implies not 100 <= http.responseIn(request.method, effects).response.status < 1000)
         mut c = self.taken()
-        match move fetched(mut c, e, self.most):
+        match move fetched(mut c, request, self.most):
             case Ok(response):
                 c.clearCookies()
                 _ = self.back.send(Idle(c), time.zero)
                 if not 100 <= response.status < 1000:
                     return failed(502)
                 proof:
-                    answeredIsSafe(response)
+                    responseIsSafe(response)
                 return toResponse(response)
             case Err(why):
                 return failed(504 if why is TimedOut else 502)
 
     # A client that waits, or a new one. It does not follow redirects, which are
-    # for whoever asked.
+    # for whoever sent it.
     fn taken(self) -> http.Client:
         ensure isPlain(result) and effects == []
         match move self.idle.receive(time.zero):
@@ -94,17 +94,17 @@ pub impl Proxy:
         back, idle = channel[Idle](idleMost)
         return Proxy(to.clone(), behind, secure, limit, most, back, idle)
 
-    pub impl toClientRequest(self, r: http.Request, client: net.Address) -> Option[http.ClientRequest]:
-        target: view bytes = r.target
+    pub impl toClientRequest(self, request: http.Request, client: net.Address) -> Option[http.ClientRequest]:
+        target: view bytes = request.target
         path = pathOf(target)
-        if r.target == ""
+        if request.target == ""
                 or target[:1] != "/"
                 or not url.isClean(target)
                 or hasByte(target, '#')
                 or leadsUp(path)
-                or not header.isName(r.method):
+                or not header.isName(request.method):
             return None
-        hs = r.headers()
+        hs = request.headers()
         lists = header.getAll(hs, "connection")
         mut out: List[header.Header] = []
         for i, x in hs:
@@ -127,7 +127,7 @@ pub impl Proxy:
         base = self.server()
         proof:
             assert url.isClean(query)
-            pathBegins(r.target)
+            pathBegins(request.target)
             joinedIsClean(base.path, path)
             string.asciiIsText(joined(base.path, path))
             string.asciiIsText(query)
@@ -141,28 +141,28 @@ pub impl Proxy:
             ""
         )
         proof:
-            assert base == self.to and path == pathOf(r.target) and hs == r.headers()
-            if len(path) < len(r.target.bytes):
-                assert query == r.target.bytes[len(path) + 1:]
+            assert base == self.to and path == pathOf(request.target) and hs == request.headers()
+            if len(path) < len(request.target.bytes):
+                assert query == request.target.bytes[len(path) + 1:]
             else:
-                assert r.target.bytes[len(path) + 1:] == ""
+                assert request.target.bytes[len(path) + 1:] == ""
                 assert query == ""
-            assert query == r.target.bytes[len(path) + 1:]
+            assert query == request.target.bytes[len(path) + 1:]
             assert out
                 == [h for h in hs if isPassed(h, lists) and not isForwarded(h)]
                     + [h for h in origin(self, hs, client) if http.isAllowedHeader(h)]
-            assert r.target.bytes[:1] == "/" and url.isClean(r.target) and not '#' in r.target.bytes
-            assert not leadsUp(path) and header.isName(r.method)
-            assert self.toClientRequest(r, client)
+            assert request.target.bytes[:1] == "/" and url.isClean(request.target) and not '#' in request.target.bytes
+            assert not leadsUp(path) and header.isName(request.method)
+            assert self.toClientRequest(request, client)
                 == Some(
                     http.ClientRequest(
                         toward(self.to, path, query),
-                        r.method,
+                        request.method,
                         out,
-                        r.body
+                        request.body
                     )
                 )
-        return Some(http.ClientRequest(to, r.method.clone(), out, r.body.clone()))
+        return Some(http.ClientRequest(to, request.method.clone(), out, request.body.clone()))
 
 pub impl isTarget(to: url.Url) -> bool
 
@@ -283,8 +283,8 @@ fn hasByte(s: bytes, c: int) -> bool:
             return true
     return false
 
-pub impl toResponse(move r: http.ClientResponse) -> http.Response:
-    match move r:
+pub impl toResponse(move response: http.ClientResponse) -> http.Response:
+    match move response:
         case ClientResponse(status, headers, body):
             lists = header.getAll(headers, "connection")
             kind = first(header.getAll(headers, "content-type"), "")
@@ -310,31 +310,31 @@ pub impl toResponse(move r: http.ClientResponse) -> http.Response:
 
 # This law has no require that p.to is a target, and a law knows nothing of
 # invariants. For any other p it does not hold.
-proof askedIsReady(p: Proxy, r: http.Request, client: net.Address, e: http.ClientRequest):
-    path = pathOf(r.target)
-    hs = r.headers()
+proof requestIsValid(p: Proxy, request: http.Request, client: net.Address, forwarded: http.ClientRequest):
+    path = pathOf(request.target)
+    hs = request.headers()
     lists = header.getAll(hs, "connection")
     kept = [h for h in hs if isPassed(h, lists) and not isForwarded(h)]
     more = [h for h in origin(p, hs, client) if http.isAllowedHeader(h)]
-    assert r.target.bytes[:1] == "/" and url.isClean(r.target) and header.isName(r.method)
-    assert e
+    assert request.target.bytes[:1] == "/" and url.isClean(request.target) and header.isName(request.method)
+    assert forwarded
         == http.ClientRequest(
-            toward(p.to, path, r.target.bytes[len(path) + 1:]),
-            r.method,
+            toward(p.to, path, request.target.bytes[len(path) + 1:]),
+            request.method,
             kept + more,
-            r.body
+            request.body
         )
     assert p.to.isValid()
-    pathBegins(r.target)
+    pathBegins(request.target)
     joinedIsClean(p.to.path, path)
-    assert url.isClean(r.target.bytes[len(path) + 1:])
+    assert url.isClean(request.target.bytes[len(path) + 1:])
     assert all(http.isAllowedHeader(h) for h in kept)
     assert all(http.isAllowedHeader(h) for h in more)
     assert all(http.isAllowedHeader(h) for h in kept + more)
-    query = r.target.bytes[len(path) + 1:]
-    assert e.url == toward(p.to, path, query)
-    assert e.url.path.bytes == joined(p.to.path, path) and e.url.query.bytes == query
-    assert e.url.isValid()
+    query = request.target.bytes[len(path) + 1:]
+    assert forwarded.url == toward(p.to, path, query)
+    assert forwarded.url.path.bytes == joined(p.to.path, path) and forwarded.url.query.bytes == query
+    assert forwarded.url.isValid()
 
 # The path of a target that begins with "/" does so as well, and is as clean.
 lemma pathBegins(target: bytes):
@@ -355,19 +355,19 @@ lemma joinedIsClean(base: bytes, path: bytes):
     else:
         assert joined(base, path) == base + path
 
-proof askedOfServer(p: Proxy, r: http.Request, client: net.Address, e: http.ClientRequest):
+proof goesToServer(p: Proxy, request: http.Request, client: net.Address, forwarded: http.ClientRequest):
     pass
 
-proof answeredIsSafe(r: http.ClientResponse):
+proof responseIsSafe(response: http.ClientResponse):
     pass
 
 # The response to a request with its body as it was sent.
-fn fetched(mut c: http.Client, e: http.ClientRequest, most: int) -> Result[http.ClientResponse, errors.Problem]:
-    require e.isValid() and 0 <= most < 0x1000000000000 and isPlain(c)
-    ensure http.isOneRequest(e, effects) and c.mostRedirects == 0 and c.proxy is Direct
-    ensure http.hasReceivedHttp2(effects) or result is Err or http.responseIn(e.method, effects) == http.Whole(result.value)
-    ensure http.hasReceivedHttp2(effects) or result is Ok or not http.hasGoodResponse(e, effects, most)
-    opened = c.open(e)
+fn fetched(mut c: http.Client, request: http.ClientRequest, most: int) -> Result[http.ClientResponse, errors.Problem]:
+    require request.isValid() and 0 <= most < 0x1000000000000 and isPlain(c)
+    ensure http.isOneRequest(request, effects) and c.mostRedirects == 0 and c.proxy is Direct
+    ensure http.hasReceivedHttp2(effects) or result is Err or http.responseIn(request.method, effects) == http.Whole(result.value)
+    ensure http.hasReceivedHttp2(effects) or result is Ok or not http.hasGoodResponse(request, effects, most)
+    opened = c.open(request)
     proof:
         jar = old(c).jar
         waits = old(c).openSites
@@ -376,16 +376,16 @@ fn fetched(mut c: http.Client, e: http.ClientRequest, most: int) -> Result[http.
         assert first.reading.connects() == 0
         assert http.requestsIn(first.reading) == []
         assert old(c).proxy == http.Direct and c.proxy == http.Direct
-        assert first.isFor(e, jar, waits, http.Direct, 0)
-        http.sendsOnce(first, e, jar, waits)
+        assert first.isFor(request, jar, waits, http.Direct, 0)
+        http.sendsOnce(first, request, jar, waits)
         assert effects == first.allEffects()
         if opened is Err and not http.hasReceivedHttp2(effects):
-            http.failsForReason(c, e, jar, waits, most)
+            http.failsForReason(c, request, jar, waits, most)
     response = try opened
     mut body: bytes = []
     while true:
         invariant len(body) <= most and c.bodyRead == body and c.mostRedirects == 0 and c.proxy is Direct
-        invariant c.history.isSingle(e, jar, waits) and c.history.roundTrips == first.roundTrips
+        invariant c.history.isSingle(request, jar, waits) and c.history.roundTrips == first.roundTrips
         invariant effects == c.history.allEffects()
         proof:
             before = c
@@ -394,20 +394,20 @@ fn fetched(mut c: http.Client, e: http.ClientRequest, most: int) -> Result[http.
         proof:
             now = effects[len(did):]
             assert effects == did + now
-            goesOn(before.history, c.history, now, e, jar, waits)
-            http.sendsOnce(c.history, e, jar, waits)
+            goesOn(before.history, c.history, now, request, jar, waits)
+            http.sendsOnce(c.history, request, jar, waits)
             if got is Err and not http.hasReceivedHttp2(effects):
-                http.failsForReason(c, e, jar, waits, most)
+                http.failsForReason(c, request, jar, waits, most)
         n = try got
         if n == 0:
             proof:
                 if not http.hasReceivedHttp2(effects):
-                    http.receivesResponse(c, e, jar, waits)
+                    http.receivesResponse(c, request, jar, waits)
             break
         if len(body) > most:
             proof:
                 if not http.hasReceivedHttp2(effects):
-                    http.failsForReason(c, e, jar, waits, most)
+                    http.failsForReason(c, request, jar, waits, most)
             return Err(errors.TooLong)
     match move response:
         case ClientResponse(status, headers, _):
@@ -419,9 +419,9 @@ fn failed(status: int) -> http.Response:
     return http.Response(status, http.Plain, [], "")
 
 # The tour while its last response is read.
-lemma goesOn(a: http.History, b: http.History, did: List[effects.Effect], e: http.ClientRequest, jar: cookie.Jar, open: List[http.Site]):
-    require a.isSingle(e, jar, open) and b == a.with(reading = a.reading + did)
+lemma goesOn(a: http.History, b: http.History, did: List[effects.Effect], request: http.ClientRequest, jar: cookie.Jar, open: List[http.Site]):
+    require a.isSingle(request, jar, open) and b == a.with(reading = a.reading + did)
     require did.connects() == 0 and http.requestsIn(did) == []
-    ensure b.isSingle(e, jar, open) and b.allEffects() == a.allEffects() + did
+    ensure b.isSingle(request, jar, open) and b.allEffects() == a.allEffects() + did
     effects.joined(a.reading, did)
     http.requestsJoined(a.reading, did)

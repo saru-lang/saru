@@ -53,8 +53,8 @@ fn pages(root: bytes) -> Result[routes.Table, errors.Problem]:
         routes.below("/fresh", files.Directory(fresh, time.hour))
     ]))
 
-fn rest(r: http.Request) -> http.Response:
-    return http.Response(200, http.Plain, [], r.part("path"))
+fn rest(request: http.Request) -> http.Response:
+    return http.Response(200, http.Plain, [], request.part("path"))
 
 fn served(address: bytes, move site: routes.Table, certificate: bytes, key: bytes) -> int:
     match tls.parseIdentity(certificate, key):

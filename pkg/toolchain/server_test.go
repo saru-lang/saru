@@ -38,31 +38,31 @@ fn deep(n: int) -> int:
 type Site(seen: Sender[int]) implements http.Handler
 impl Site:
     seen: Sender[int]
-    fn isRight(self, r: http.Request, a: http.Response) -> bool:
-        return a.status == 200
-    fn serve(self, r: http.Request, client: net.Address) -> http.Response:
-        _ = self.seen.send(2 if r.target == "/quit" else 1)
-        if r.target == "/slow":
+    fn isRight(self, request: http.Request, response: http.Response) -> bool:
+        return response.status == 200
+    fn serve(self, request: http.Request, client: net.Address) -> http.Response:
+        _ = self.seen.send(2 if request.target == "/quit" else 1)
+        if request.target == "/slow":
             _ = time.sleep(400 * time.millisecond)
         mut body: bytes = []
-        if r.target == "/large":
+        if request.target == "/large":
             for _ in range(1000000):
                 body.push('x')
-        if r.target == "/deep":
+        if request.target == "/deep":
             int.appendTo(mut body, deep(1000000000))
-        if r.target == "/huge":
+        if request.target == "/huge":
             body.reserve(1 << 55)
-        body.append(r.method)
+        body.append(request.method)
         body.push(' ')
-        body.append(r.target)
+        body.append(request.target)
         body.push(' ')
-        body.append(r.body)
+        body.append(request.body)
         return http.Response(200, http.Plain, [], body)
-fn total(seen: Receiver[int], l: net.Listener) -> int:
+fn total(seen: Receiver[int], listener: net.Listener) -> int:
     mut n = 0
     for one in seen:
         if one == 2:
-            l.stop()
+            listener.stop()
         if n < 1000000000:
             n += 1
     return n

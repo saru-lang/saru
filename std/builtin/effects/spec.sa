@@ -1,7 +1,7 @@
 # What a function does outside of the program. In an ensure line, effects is the list
 # of all that a call did, in order. It needs no use line, as in
 #
-#     fn send(mut self, request: ClientRequest) -> Result[Reply, errors.Problem]:
+#     fn send(mut self, request: ClientRequest) -> Result[ClientResponse, errors.Problem]:
 #         ensure effects.connects() == 0 or not placeOf(request) in old(self).open
 #
 # Only the standard library adds to the list, next to the call of the system that
@@ -24,7 +24,7 @@ pub type Effect = Connected(place: Line)  # Tried to open a connection. To look 
     # Sent data. If Failed comes next, some of it may have stayed here.
     | Sent(to: Line, data: bytes)
     # Something came, which is never "".
-    | Came(by: Line, reply: bytes)
+    | Came(by: Line, received: bytes)
     # The other side has said that no more comes.
     | Ended(line: Line)
     # A connection did not come about, or went wrong, or took too long.
@@ -71,7 +71,7 @@ pub fn received(effects: List[Effect]) -> bytes:
     if len(effects) == 0:
         return ""
     last = effects[len(effects) - 1]
-    return received(effects[:len(effects) - 1]) + (last.reply if last is Came else "")
+    return received(effects[:len(effects) - 1]) + (last.received if last is Came else "")
 
 # All that was sent, joined.
 pub fn delivered(effects: List[Effect]) -> bytes:
@@ -95,7 +95,7 @@ pub fn hasLost(effects: List[Effect]) -> bool:
     return any(a is Failed or a is Ended for a in effects)
 
 # Whether anything came.
-pub fn hasHeard(effects: List[Effect]) -> bool:
+pub fn hasReceived(effects: List[Effect]) -> bool:
     return any(a is Came for a in effects)
 
 pub fn hasSent(effects: List[Effect]) -> bool:
@@ -106,7 +106,7 @@ pub law joined(a: List[Effect], b: List[Effect]):
     ensure connects(a + b) == connects(a) + connects(b) and 0 <= connects(a) and 0 <= connects(b)
     ensure hasLost(a + b) == (hasLost(a) or hasLost(b))
     ensure hasSent(a + b) == (hasSent(a) or hasSent(b))
-    ensure hasHeard(a + b) == (hasHeard(a) or hasHeard(b))
+    ensure hasReceived(a + b) == (hasReceived(a) or hasReceived(b))
 
 # Whether all of this was done with one connection that was open already.
 pub fn isOn(effects: List[Effect], line: Line) -> bool:
@@ -142,7 +142,7 @@ pub fn heard(by: Line, came: bytes, failed: bool) -> List[Effect]:
 
 pub law aboutHeard(by: Line, came: bytes, failed: bool):
     ensure connects(heard(by, came, failed)) == 0 and not hasSent(heard(by, came, failed))
-    ensure hasHeard(heard(by, came, failed)) == (came != "")
+    ensure hasReceived(heard(by, came, failed)) == (came != "")
     ensure hasLost(heard(by, came, failed)) == (failed or came == "")
     ensure isOn(heard(by, came, failed), by)
         and sent(heard(by, came, failed)) == []
@@ -156,7 +156,7 @@ pub fn said(to: Line, data: bytes, failed: bool) -> List[Effect]:
 
 pub law aboutSaid(to: Line, data: bytes, failed: bool):
     ensure connects(said(to, data, failed)) == 0 and hasSent(said(to, data, failed))
-    ensure not hasHeard(said(to, data, failed)) and hasLost(said(to, data, failed)) == failed
+    ensure not hasReceived(said(to, data, failed)) and hasLost(said(to, data, failed)) == failed
     ensure isOn(said(to, data, failed), to) and sent(said(to, data, failed)) == [data]
     ensure isSecret(said(to, data, failed)) == to.isSecure
     ensure received(said(to, data, failed)) == "" and delivered(said(to, data, failed)) == data

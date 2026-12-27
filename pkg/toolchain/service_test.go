@@ -339,11 +339,11 @@ use std::net::http
 
 type Notes(count: int, last: bytes)
 
-fn look(n: Notes, r: http.Request) -> http.Response:
+fn look(n: Notes, request: http.Request) -> http.Response:
     return http.Response(200, http.Plain, [], n.count.decimal() + ":" + n.last)
 
-fn act(n: Notes, r: http.Request) -> http.Step[Notes]:
-    return http.Step(Notes(n.count + 1 if n.count < 1000000 else 0, r.body), http.Response(200, http.Plain, [], "noted"))
+fn act(n: Notes, request: http.Request) -> http.Step[Notes]:
+    return http.Step(Notes(n.count + 1 if n.count < 1000000 else 0, request.body), http.Response(200, http.Plain, [], "noted"))
 
 fn loaded(saved: bytes) -> Option[Notes]:
     if len(saved) < 4 or not 0 <= binary.readBig(saved, 0, 4) <= 1000000:
@@ -362,14 +362,14 @@ type Notebook(notes: Notes) implements http.Server:
             if saved == ""
             else loaded(saved) is Some and self.notes == after(loaded(saved).value, log)
 
-    fn shown(self, r: http.Request) -> http.Response:
-        return look(self.notes, r)
+    fn shown(self, request: http.Request) -> http.Response:
+        return look(self.notes, request)
 
-    fn answers(self, r: http.Request) -> http.Response:
-        return act(self.notes, r).answer
+    fn responseTo(self, request: http.Request) -> http.Response:
+        return act(self.notes, request).response
 
-    fn canFollow(self, was: Notebook, r: http.Request) -> bool:
-        return self.notes == act(was.notes, r).state
+    fn canFollow(self, was: Notebook, request: http.Request) -> bool:
+        return self.notes == act(was.notes, request).state
 `
 
 const notesCode = `impl Notebook:
@@ -383,19 +383,19 @@ const notesCode = `impl Notebook:
         ensure result.isAfter("", [])
         return Notebook(0, [])
 
-    proof goesOn(self, was: Notebook, saved: bytes, log: List[http.Request], r: http.Request):
-        assert (log + [r])[:len(log)] == log
+    proof goesOn(self, was: Notebook, saved: bytes, log: List[http.Request], request: http.Request):
+        assert (log + [request])[:len(log)] == log
 
-    fn look(self, r: http.Request) -> http.Response:
+    fn look(self, request: http.Request) -> http.Response:
         mut body: bytes = []
         int.appendTo(mut body, self.count)
         body.append(":")
         body.append(self.last)
         return http.Response(200, http.Plain, [], body)
 
-    fn act(mut self, r: http.Request) -> http.Response:
+    fn act(mut self, request: http.Request) -> http.Response:
         self.count = self.count + 1 if self.count < 1000000 else 0
-        self.last = r.body.clone()
+        self.last = request.body.clone()
         return http.Response(200, http.Plain, [], "noted")
 
     fn save(self) -> Option[bytes]:

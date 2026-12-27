@@ -48,19 +48,19 @@ type Tells(own: bytes) implements http.Handler
 impl Tells:
     own: bytes
 
-    fn isRight(self, r: http.Request, a: http.Response) -> bool:
+    fn isRight(self, request: http.Request, response: http.Response) -> bool:
         return true
 
-    fn serve(self, r: http.Request, client: net.Address) -> http.Response:
+    fn serve(self, request: http.Request, client: net.Address) -> http.Response:
         mut hs: List[header.Header] = []
         hs.push(header.Header("X-Own", "a"))
         hs.push(header.Header("X-Own", "b"))
         mut body: bytes = []
-        body.append(r.method)
+        body.append(request.method)
         body.push(' ')
-        body.append(r.target)
+        body.append(request.target)
         body.push(' ')
-        match r.header("Host"):
+        match request.header("Host"):
             case Some(host):
                 body.append(host)
             case None:
@@ -69,19 +69,19 @@ impl Tells:
         if len(client.ip) == 4 or len(client.ip) == 16:
             body.append(ip.format(client.ip))
         body.push(' ')
-        match r.header("X-Two"):
+        match request.header("X-Two"):
             case Some(two):
                 body.append(two)
             case None:
                 pass
         body.push(' ')
-        match r.header("Cookie"):
+        match request.header("Cookie"):
             case Some(cookies):
                 body.append(cookies)
             case None:
                 pass
         body.push(' ')
-        body.append(r.body)
+        body.append(request.body)
         return http.Response(201, http.Other("text/x-own"), hs, body)
 
 # The kind of server, its address, and what it needs, each in a line.

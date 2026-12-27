@@ -22,9 +22,9 @@ use std::net::http::stream
 use std::time
 
 type App(n: int) implements stream.Handler:
-    fn serve(self, r: http.Request, client: net.Address, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
+    fn serve(self, request: http.Request, client: net.Address, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
         ok = http.Response(200, http.Plain, [], "")
-        if r.target == "/echo":
+        if request.target == "/echo":
             try talk.begin(ok)
             mut piece: bytes = []
             while true:
@@ -33,19 +33,19 @@ type App(n: int) implements stream.Handler:
                 if n == 0:
                     return Ok
                 try talk.write(piece)
-        if r.target == "/ticks":
+        if request.target == "/ticks":
             try talk.begin(ok)
             for _ in range(4):
                 try talk.write("tick")
                 try time.sleep(100 * time.millisecond)
             return Ok
-        if r.target == "/broken":
+        if request.target == "/broken":
             try talk.begin(ok)
             try talk.write("half")
             return Err(errors.Invalid)
-        if r.target == "/silent":
+        if request.target == "/silent":
             return Ok
-        return talk.answer(http.Response(200, http.Plain, [], "whole"))
+        return talk.respond(http.Response(200, http.Plain, [], "whole"))
 
 impl f(address: bytes) -> int:
     match stream.serveAt(address, App(1)):

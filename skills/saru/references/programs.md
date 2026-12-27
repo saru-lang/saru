@@ -201,29 +201,29 @@ type Hello(greeting: string) implements http.Handler
 impl Hello:
     greeting: string
 
-    fn isRight(self, r: http.Request, a: http.Response) -> bool:
-        return a.status == 200
+    fn isRight(self, request: http.Request, response: http.Response) -> bool:
+        return response.status == 200
 
-    fn serve(self, r: http.Request, client: net.Address) -> http.Response:
-        return http.Response(200, http.Plain, [], f"{self.greeting}{r.target}")
+    fn serve(self, request: http.Request, client: net.Address) -> http.Response:
+        return http.Response(200, http.Plain, [], f"{self.greeting}{request.target}")
 
 impl hello() -> bool:
     return http.serveAt("127.0.0.1:8080", Hello("hello ")) is Ok
 ```
 
-`isRight` says which answers are right for a request, and `serve` is proved to give one. `client` is where the request came from, which `client.text()` writes. Many coroutines call `serve` at once and only read the handler. What changes is read from a `Share[Latest[T]]` in a field if it is [replaced as a whole](coroutines.md#the-latest-value), or else belongs to one coroutine that the handler asks through a `Sender` in a field, as [a server that answers](coroutines.md#the-usual-programs) does; a type with a `Sender` in a field is declared next to its `impl`, because `spec.sa` says nothing of channels. `examples/poll` shows this. `http.serve` takes a listener that can be shut down. `http.serveWith` also takes limits of time.
+`isRight` says which responses are right for a request, and `serve` is proved to give one. `client` is where the request came from, which `client.text()` writes. Many coroutines call `serve` at once and only read the handler. What changes is read from a `Share[Latest[T]]` in a field if it is [replaced as a whole](coroutines.md#the-latest-value), or else belongs to one coroutine that the handler asks through a `Sender` in a field, as [a server that answers](coroutines.md#the-usual-programs) does; a type with a `Sender` in a field is declared next to its `impl`, because `spec.sa` says nothing of channels. `examples/poll` shows this. `http.serve` takes a listener that can be shut down. `http.serveWith` also takes limits of time.
 
-An answer has a status, the kind of its body, more headers and the body. `isSafe` must hold for it, which the literal cases prove by themselves: names and values of headers are plain text, and the headers that say where a message ends are not among them. `r.header(name)` and `r.cookie(name)` read what came with a request.
+A response has a status, the kind of its body, more headers and the body. `isSafe` must hold for it, which the literal cases prove by themselves: names and values of headers are plain text, and the headers that say where a message ends are not among them. `request.header(name)` and `request.cookie(name)` read what came with a request.
 
-`r.method`, `r.target` with the query, and `r.path()` without it are strings of visible ASCII signs, because a request with others gets 400, so they can stand in a log as they are. The body, the values of headers and cookies, and what percent signs stand for, as `r.field` and `r.part` give them, are `bytes`. `string.of` says whether they are text.
+`request.method`, `request.target` with the query, and `request.path()` without it are strings of visible ASCII signs, because a request with others gets 400, so they can stand in a log as they are. The body, the values of headers and cookies, and what percent signs stand for, as `request.field` and `request.part` give them, are `bytes`. `string.of` says whether they are text.
 
-Several pages and more than whole answers are a [web application](#web-applications).
+Several pages and more than whole responses are a [web application](#web-applications).
 
 To send requests to other servers, `http.get(address)` gives the response to a single one. `http.newClient()` makes a client that keeps cookies and connections between requests and uses the proxy that the environment names. What should be different is named, as in `http.newClient(mostRedirects = 0, timeout = time.minute, proxy = http.Direct)`, and `client.setJar(jar)` gives it other cookies. `client.send(request)` takes an `http.ClientRequest`, which `http.newClientRequest("GET", address)` makes, also with the type of a body and the body, and `client.open(request)` leaves the body to be read piece by piece with `client.read`. Forms with files are in `std::mime::multipart`, cookies in `std::net::http::cookie`.
 
 For HTTPS, `tls.parseIdentity` makes an identity from the bytes of a file with certificates and one with their key, both in PEM. `http.serveSecureAt(address, tls.newConfig([id], []), h)` then serves with it, and `http.serveSecure` takes a listener and a `Latest[http.ServerTls]`, which `Latest(Share(http.newServerTls(config)))` makes. When certificates are renewed, `by.set(Share(http.newServerTls(next)))` shows the new ones to all who come from then on, and open connections stay as they are. Clients that know HTTP/2 use it, unless the second argument of `tls.newConfig` names protocols without `h2`. With several identities, a client is shown the one for the host that it asks for. `clients` in a `tls.Config` says which clients have to show a certificate, and with `keys` a client that comes back is known by a ticket. A client that shows a certificate, trusts others than the system does, or comes back with a ticket gives `net.ClientTls` to `net.connectSecureWith`, or to `setTls` of an `http.Client`.
 
-When the state must survive a restart, or laws are to speak of it, the choice is a server [that keeps its state](#servers-that-keep-their-state), which answers one request after the other.
+When the state must survive a restart, or laws are to speak of it, the choice is a server [that keeps its state](#servers-that-keep-their-state), which responds to one request after the other.
 
 ## Web applications
 
@@ -242,30 +242,30 @@ fn pages(asks: Sender[Ask]) -> routes.Table:
         routes.below("/admin", routes.LoginGuard("notes", logins, admin(asks)))
     ])
 
-fn about(r: http.Request) -> http.Response:
+fn about(request: http.Request) -> http.Response:
     return http.Response(200, http.Html, [], "<p>A board of notes")
 ```
 
 `stream.serveAt(address, pages(asks))` serves it. `examples/notes` is a whole application.
 
-- `r.part("id")` is the text for `{id}`, without percent signs. It can be any text, also `..` or one with a `/`. `{rest...}` at the end of a path stands for all that follows, also nothing. Its value is safe as a path below a directory: a request with `..`, `%2F` or the like in there gets 404.
+- `request.part("id")` is the text for `{id}`, without percent signs. It can be any text, also `..` or one with a `/`. `{rest...}` at the end of a path stands for all that follows, also nothing. Its value is safe as a path below a directory: a request with `..`, `%2F` or the like in there gets 404.
 - The order of routes means nothing: a text goes ahead of a name, and a name ahead of the rest. Two routes for the same requests, and paths that make no sense, fail as the `require` of `table`. A proof sees that routes are clear for about eighty in one table. More of them go into tables below a path, each made by a function of its own. Ask `if routes.areClear(list)` where a program computes them.
-- `routes.get`, `post`, `put`, `patch` and `delete` take an `http.Handler`, whose request has its whole body, up to 1 MiB. `routes.Route(method, path, h)` takes a `stream.Handler`, such as `routes.Whole(handler, most)` with another limit, or `routes.TimeLimit(limit, handler)`, which answers 503 after so long.
+- `routes.get`, `post`, `put`, `patch` and `delete` take an `http.Handler`, whose request has its whole body, up to 1 MiB. `routes.Route(method, path, h)` takes a `stream.Handler`, such as `routes.Whole(handler, most)` with another limit, or `routes.TimeLimit(limit, handler)`, which responds with 503 after so long.
 - `static` above is `try files.openDirectory("public")` of `std::net::http::files`, which serves what is below a directory, and `files.newTree(t)` does so for any `tree.Files`, such as `t = try tar.open(io.Buffer.from(embed("assets/")))`. A request for a directory gets its `index.html`. Files that begin with a dot, and links below the directory, are 404. Clients ask each time whether a file has changed; `files.Directory(path, time.hour)` spares them that for an hour. What needs a password lies in a directory of its own, not below one that is open to all.
-- `routes.Page(f)` answers with a function. A [function that is kept](types.md#functions-that-are-kept) cannot wait or ask anybody, so a handler that does is a type with what it asks in a field.
+- `routes.Page(f)` responds with what a function gives. A [function that is kept](types.md#functions-that-are-kept) cannot wait or ask anybody, so a handler that does is a type with what it asks in a field.
 - What runs ahead of a handler, or after it, is a type that holds a `stream.Handler` and calls it. As that may hold another one of these, its `serve` begins with `decreases size(self)`:
 
   ```python
   type Logged(to: stream.Handler) implements stream.Handler:
-      fn serve(self, r: http.Request, client: net.Address, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
+      fn serve(self, request: http.Request, client: net.Address, mut talk: stream.Talk) -> Result[Void, errors.Problem]:
           decreases size(self)
-          served = self.to.serve(r, client, mut talk)
+          served = self.to.serve(request, client, mut talk)
           status = talk.status()
-          log.print(f"{r.method} {r.target} {status.value if status is Some else 0}")
+          log.print(f"{request.method} {request.target} {status.value if status is Some else 0}")
           return served
   ```
 
-- `r.field("text")` is a field of a form or of the query, `r.form()` and `r.query()` give all, and `r.login()` the name and password of basic authentication. Compare that with `r.hasLogin(login)`, which tells nobody by its time how much was right.
+- `request.field("text")` is a field of a form or of the query, `request.form()` and `request.query()` give all, and `request.login()` the name and password of basic authentication. Compare that with `request.hasLogin(login)`, which tells nobody by its time how much was right.
 - `http.redirect("/notes", 303)` sends the browser on. It requires a place without blanks and line breaks, so text from a request goes through `url.encode` first.
 - Put `routes.ForgeryGuard([], h)` around an application that knows its users by cookies or a password. It refuses what a page of another site makes a browser send.
 - What a browser shows as HTML needs `html.escape` for every text that comes from others, or `html.escapeBytes` where it is still `bytes`, or a template of `std::template::pages`.
@@ -278,7 +278,7 @@ A type that `implements websocket.Handler` of `std::net::http::websocket` talks 
 impl Live:
     asks: Sender[Ask]
 
-    fn talk(self, r: http.Request, client: net.Address, socket: websocket.Socket):
+    fn talk(self, request: http.Request, client: net.Address, socket: websocket.Socket):
         if self.asks.send(Watch(socket.speaker())) is Err:
             return
         for m in socket:
@@ -296,9 +296,9 @@ impl Live:
 
 ## Servers that keep their state
 
-`http.serveLogged(address, file, first)` adds each request that may change something to a file, and syncs the file before it sends the answer. When it starts, it takes the state `first`, does the requests in the file again and drops an incomplete one at the end. Both are proved, on the contracts of `std/internal/syscall`. If the file has a whole record that it cannot read, such as a request that an older version took, it does not start: it changes nothing and gives `Err(http.Unreadable(at))` with the byte where that begins. `why.text()` says so in words. The address has a host, [as everywhere](#servers).
+`http.serveLogged(address, file, first)` adds each request that may change something to a file, and syncs the file before it sends the response. When it starts, it takes the state `first`, does the requests in the file again and drops an incomplete one at the end. Both are proved, on the contracts of `std/internal/syscall`. If the file has a whole record that it cannot read, such as a request that an older version took, it does not start: it changes nothing and gives `Err(http.Unreadable(at))` with the byte where that begins. `why.text()` says so in words. The address has a host, [as everywhere](#servers).
 
-The state is a type that `implements http.Server`. `spec.sa` says what its answers are, and which state a list of requests leads to:
+The state is a type that `implements http.Server`. `spec.sa` says what its responses are, and which state a list of requests leads to:
 
 ```python
 fn after(log: List[http.Request]) -> Shop:
@@ -311,16 +311,16 @@ type Online(shop: Shop) implements http.Server:
     fn isAfter(self, saved: bytes, log: List[http.Request]) -> bool:
         return saved == "" and self.shop == after(log)
 
-    fn shown(self, r: http.Request) -> http.Response:
-        return look(self.shop, r)
+    fn shown(self, request: http.Request) -> http.Response:
+        return look(self.shop, request)
 
-    fn answers(self, r: http.Request) -> http.Response:
-        return act(self.shop, r).answer
+    fn responseTo(self, request: http.Request) -> http.Response:
+        return act(self.shop, request).response
 
-    fn canFollow(self, was: Online, r: http.Request) -> bool:
-        return self.shop == act(was.shop, r).state
+    fn canFollow(self, was: Online, request: http.Request) -> bool:
+        return self.shop == act(was.shop, request).state
 ```
 
-Here `look(shop, request)` gives the answer to a `GET` or `HEAD`, which changes nothing, and `act(shop, request)` an `http.Step` with the next state and the answer to any other request. A `law` can then promise something of `after(log)` for every `log`, which holds however often the server starts again. The `impl` has `look` and `act`, which compute the answers, and the proof `goesOn`. `examples/shop` shows all of it.
+Here `look(shop, request)` gives the response to a `GET` or `HEAD`, which changes nothing, and `act(shop, request)` an `http.Step` with the next state and the response to any other request. A `law` can then promise something of `after(log)` for every `log`, which holds however often the server starts again. The `impl` has `look` and `act`, which compute the responses, and the proof `goesOn`. `examples/shop` shows all of it.
 
 The file grows for as long as the server runs, unless the `impl` can save its state. `save(self) -> Option[bytes]` gives a text that stands for the state, and `load(saved: bytes) -> Option[Self]` reads one. `after` then says which states a text and the requests behind it lead to, and now and then the file begins anew with such a text. An `impl` that gives `None` from both keeps all requests.

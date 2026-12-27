@@ -52,24 +52,24 @@ pub impl Table:
                 return WrongMethod(allow)
 
     fn serve(
-        self, r: http.Request, client: net.Address, mut talk: stream.Talk
+        self, request: http.Request, client: net.Address, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
         decreases size(self)
-        path: view bytes = r.target
-        match self.find(r.method, path[:url.findByte(path, '?', 0)]):
+        path: view bytes = request.target
+        match self.find(request.method, path[:url.findByte(path, '?', 0)]):
             case Way(i, parts):
-                mut all_ = r.parts.clone()
+                mut all_ = request.parts.clone()
                 all_.append(parts)
                 asked = http.Request(
-                    r.method.clone(), r.target.clone(), r.head, r.body.clone(), r.at, all_
+                    request.method.clone(), request.target.clone(), request.head, request.body.clone(), request.at, all_
                 )
                 return self.routes[i].to.serve(asked, client, mut talk)
             case WrongMethod(allow):
                 proof:
-                    methodsAreText(self.routes, textsOf(r.path()), len(self.routes))
-                return talk.answer(wrongMethod(allow))
+                    methodsAreText(self.routes, textsOf(request.path()), len(self.routes))
+                return talk.respond(wrongMethod(allow))
             case Nowhere:
-                return talk.answer(statusResponse(404))
+                return talk.respond(statusResponse(404))
 
 fn isBest(rs: List[Route], method: bytes, texts: List[bytes], n: int, best: Option[int]) -> bool:
     if best is None:
@@ -191,10 +191,10 @@ pub impl Below:
     pub to: stream.Handler
 
     fn serve(
-        self, r: http.Request, client: net.Address, mut talk: stream.Talk
+        self, request: http.Request, client: net.Address, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
         decreases size(self)
-        whole: view bytes = r.target
+        whole: view bytes = request.target
         end = url.findByte(whole, '?', 0)
         place = whole[:end]
         rest = whole[end:]
@@ -205,26 +205,26 @@ pub impl Below:
                     goesOnAt(whole, end, self.steps)
                     assert inner == afterSteps(whole[:end], self.steps).value + whole[end:]
                 asked = http.Request(
-                    r.method.clone(),
+                    request.method.clone(),
                     string.fromValid(inner),
-                    r.head,
-                    r.body.clone(),
-                    r.at,
-                    r.parts.clone()
+                    request.head,
+                    request.body.clone(),
+                    request.at,
+                    request.parts.clone()
                 )
                 return self.to.serve(asked, client, mut talk)
             case None:
                 pass
         whole_: bytes = f"{place}/{rest}"
-        if r.isReadOnly() and url.isClean(whole_):
-            return talk.answer(http.redirect(whole_, 308))
+        if request.isReadOnly() and url.isClean(whole_):
+            return talk.respond(http.redirect(whole_, 308))
         inner: bytes = f"/{rest}"
         proof:
             tailIsText(whole, end)
             string.asciiIsText("/")
             string.joinedIsText("/", rest)
         asked = http.Request(
-            r.method.clone(), string.fromValid(inner), r.head, r.body.clone(), r.at, r.parts.clone()
+            request.method.clone(), string.fromValid(inner), request.head, request.body.clone(), request.at, request.parts.clone()
         )
         return self.to.serve(asked, client, mut talk)
 
@@ -269,10 +269,10 @@ lemma tailIsText(s: bytes, at: int):
         string.asciiIsText("")
 
 pub impl Page:
-    pub answer: fn(http.Request) -> http.Response
+    pub respond: fn(http.Request) -> http.Response
 
-    fn serve(self, r: http.Request, client: net.Address) -> http.Response:
-        a = self.answer(r)
+    fn serve(self, request: http.Request, client: net.Address) -> http.Response:
+        a = self.respond(request)
         if a.isSafe():
             return a
         return statusResponse(500)
@@ -282,19 +282,19 @@ pub impl Whole:
     pub most: int
 
     fn serve(
-        self, r: http.Request, client: net.Address, mut talk: stream.Talk
+        self, request: http.Request, client: net.Address, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
         decreases size(self)
         body = readBody(mut talk, self.most)
         match move body:
             case Ok(data):
                 asked = http.Request(
-                    r.method.clone(), r.target.clone(), r.head, data, r.at, r.parts.clone()
+                    request.method.clone(), request.target.clone(), request.head, data, request.at, request.parts.clone()
                 )
-                return talk.answer(self.to.serve(asked, client))
+                return talk.respond(self.to.serve(asked, client))
             case Err(why):
                 if why is errors.TooLong:
-                    return talk.answer(statusResponse(413))
+                    return talk.respond(statusResponse(413))
                 return Err(why)
 
 # The whole body of a request, unless that has more than most bytes.
@@ -315,37 +315,37 @@ pub impl TimeLimit:
     pub to: http.Handler
 
     fn serve(
-        self, r: http.Request, client: net.Address, mut talk: stream.Talk
+        self, request: http.Request, client: net.Address, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
         decreases size(self)
         body = readBody(mut talk, 1048576)
         match move body:
             case Ok(data):
                 asked = http.Request(
-                    r.method.clone(), r.target.clone(), r.head, data, r.at, r.parts.clone()
+                    request.method.clone(), request.target.clone(), request.head, data, request.at, request.parts.clone()
                 )
                 out, back = channel[http.Response](1)
                 t = spawn tell(self.to, asked, client, out)
                 out.close()
-                mut answer = statusResponse(503)
+                mut response = statusResponse(503)
                 match move back.receive(self.limit):
                     case Ok(a):
-                        answer = a
+                        response = a
                     case Err(why):
                         if why is errors.Closed:
-                            answer = statusResponse(500)
-                if not answer.isSafe():
-                    answer = statusResponse(500)
-                sent = talk.answer(answer)
+                            response = statusResponse(500)
+                if not response.isSafe():
+                    response = statusResponse(500)
+                sent = talk.respond(response)
                 _ = t.result()
                 return sent
             case Err(why):
                 if why is errors.TooLong:
-                    return talk.answer(statusResponse(413))
+                    return talk.respond(statusResponse(413))
                 return Err(why)
 
-fn tell(to: http.Handler, r: http.Request, client: net.Address, out: Sender[http.Response]):
-    _ = out.send(to.serve(r, client))
+fn tell(to: http.Handler, request: http.Request, client: net.Address, out: Sender[http.Response]):
+    _ = out.send(to.serve(request, client))
 
 pub impl LoginGuard:
     pub realm: string
@@ -353,15 +353,15 @@ pub impl LoginGuard:
     pub to: stream.Handler
 
     fn serve(
-        self, r: http.Request, client: net.Address, mut talk: stream.Talk
+        self, request: http.Request, client: net.Address, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
         decreases size(self)
         mut known = false
         for one in self.logins:
-            if r.hasLogin(one):
+            if request.hasLogin(one):
                 known = true
         if known:
-            return self.to.serve(r, client, mut talk)
+            return self.to.serve(request, client, mut talk)
         asks = header.Header("WWW-Authenticate", f"Basic realm=\"{self.realm}\", charset=\"UTF-8\"")
         proof:
             start: view bytes = "Basic realm=\""
@@ -370,19 +370,19 @@ pub impl LoginGuard:
             assert header.isText(start) and header.isText(self.realm) and header.isText(end)
             assert header.isText(start + self.realm.bytes) and header.isText(asks.value)
             assert header.isName(asks.name) and http.isAllowedHeader(asks)
-        return talk.answer(http.Response(401, http.Plain, [asks], "Unauthorized\n"))
+        return talk.respond(http.Response(401, http.Plain, [asks], "Unauthorized\n"))
 
 pub impl ForgeryGuard:
     pub trusted: List[string]
     pub to: stream.Handler
 
     fn serve(
-        self, r: http.Request, client: net.Address, mut talk: stream.Talk
+        self, request: http.Request, client: net.Address, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
         decreases size(self)
-        if r.isForged(self.trusted):
-            return talk.answer(statusResponse(403))
-        return self.to.serve(r, client, mut talk)
+        if request.isForged(self.trusted):
+            return talk.respond(statusResponse(403))
+        return self.to.serve(request, client, mut talk)
 
 pub impl newTable(move routes: List[Route]) -> Table:
     mut ways: List[List[Step]] = []

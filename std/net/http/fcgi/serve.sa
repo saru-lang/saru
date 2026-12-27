@@ -10,13 +10,13 @@ const large = 65536  # how much is read at once
 const idle = time.minute
 const slow = 30 * time.second
 
-pub impl serve[H: http.Handler](l: net.Listener, h: H):
-    for c in l:
+pub impl serve[H: http.Handler](listener: net.Listener, handler: H):
+    for c in listener:
         invariant effects.areLeft()
-        spawn converse(c, l, h)
+        spawn converse(c, listener, handler)
 
-# Answers what one connection sends.
-fn converse[C: net.Stream, H: http.Handler](move given: C, l: net.Listener, h: H):
+# Responds to what one connection sends.
+fn converse[C: net.Stream, H: http.Handler](move given: C, listener: net.Listener, handler: H):
     mut c = given
     mut input: bytes = []
     mut cs: List[PendingRequest] = []  # the requests that are still coming
@@ -25,7 +25,7 @@ fn converse[C: net.Stream, H: http.Handler](move given: C, l: net.Listener, h: H
         mut n = 0
         if len(input) == 0 and len(cs) == 0:
             c.setTimeout(idle)
-            some = c.readUnlessStopped(mut input, large, l)
+            some = c.readUnlessStopped(mut input, large, listener)
             n = came(some)
         else:
             c.setTimeout(slow)
@@ -62,7 +62,7 @@ fn converse[C: net.Stream, H: http.Handler](move given: C, l: net.Listener, h: H
                     match move a.whole.replace(None):
                         case Some(q):
                             stays = q.isPersistent
-                            out = respond(h, q)
+                            out = respond(handler, q)
                             match c.write(out):
                                 case Ok:
                                     pass
@@ -86,8 +86,8 @@ fn came(r: Result[int, errors.Problem]) -> int:
         case Err(_):
             return 0
 
-# The records that answer a request that is whole.
-fn respond[H: http.Handler](h: H, move q: PendingRequest) -> bytes:
+# The records that respond to a request that is whole.
+fn respond[H: http.Handler](handler: H, move q: PendingRequest) -> bytes:
     require 0 <= q.id < 65536
     variables = q.toVariables()
     id = q.id
@@ -95,7 +95,7 @@ fn respond[H: http.Handler](h: H, move q: PendingRequest) -> bytes:
     body = whole.body.replace("")
     match decodeRequest(variables):
         case Some(a):
-            told = h.serve(http.Request(a.method.clone(), a.target.clone(), a.head, body, time.now(), []), clientAddress(variables))
+            told = handler.serve(http.Request(a.method.clone(), a.target.clone(), a.head, body, time.now(), []), clientAddress(variables))
             return encodeResponse(id, told)
         case None:
             return encodeResponse(id, http.Response(400, http.Plain, [], http.statusText(400).bytes.clone()))

@@ -28,7 +28,7 @@ use std::time
 type Echo() implements websocket.Handler
 
 impl Echo:
-    fn talk(self, r: http.Request, client: net.Address, socket: websocket.Socket):
+    fn talk(self, request: http.Request, client: net.Address, socket: websocket.Socket):
         for m in socket:
             _ = socket.send(m)
 
@@ -36,14 +36,14 @@ impl Echo:
 type Clock() implements websocket.Handler
 
 impl Clock:
-    fn talk(self, r: http.Request, client: net.Address, socket: websocket.Socket):
+    fn talk(self, request: http.Request, client: net.Address, socket: websocket.Socket):
         mut from: bytes = "nobody"
-        match move r.header("origin"):
+        match move request.header("origin"):
             case Some(origin):
                 from = origin
             case None:
                 pass
-        _ = socket.send(websocket.Text(f"{r.part("name").quote()} {from.quote()} {socket.protocol()}"))
+        _ = socket.send(websocket.Text(f"{request.part("name").quote()} {from.quote()} {socket.protocol()}"))
         t = spawn tick(socket.speaker())
         for m in socket:
             match m:
@@ -64,7 +64,7 @@ fn tick(move to: websocket.Speaker) -> int:
 type Deaf() implements websocket.Handler
 
 impl Deaf:
-    fn talk(self, r: http.Request, client: net.Address, socket: websocket.Socket):
+    fn talk(self, request: http.Request, client: net.Address, socket: websocket.Socket):
         _ = time.sleep(300 * time.millisecond)
         mut n = 0
         for _ in socket:
@@ -80,7 +80,7 @@ type Ask(told: Sender[bytes]) implements websocket.Handler
 impl Ask:
     told: Sender[bytes]
 
-    fn talk(self, r: http.Request, client: net.Address, socket: websocket.Socket):
+    fn talk(self, request: http.Request, client: net.Address, socket: websocket.Socket):
         _ = socket.send(websocket.Text("hello"))
         _ = socket.send(websocket.Binary([0, 255]))
         for m in socket:
@@ -89,13 +89,13 @@ impl Ask:
 type Asks() implements http.Handler
 
 impl Asks:
-    fn isRight(self, r: http.Request, a: http.Response) -> bool:
-        return a.status == 200
+    fn isRight(self, request: http.Request, response: http.Response) -> bool:
+        return response.status == 200
 
-    fn serve(self, r: http.Request, client: net.Address) -> http.Response:
+    fn serve(self, request: http.Request, client: net.Address) -> http.Response:
         told, heard = channel[bytes](100)
         mut all_: bytes = []
-        place = r.field("to")
+        place = request.field("to")
         if place is Some:
             to = url.parse(place.value)
             if to is Some:

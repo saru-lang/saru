@@ -210,5 +210,7 @@ var elsewhere = map[string]bool{
 	"Client.tls":                  true,
 	"Client.history":              true,
 	"Client.bodyRead":             true,
+	"Talk.received":               true,
+	"Talk.bodyRead":               true,
 	"Varint.size":                 true, // a field of a case
 }
