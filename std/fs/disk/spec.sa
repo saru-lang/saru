@@ -23,7 +23,7 @@ use std::path
 
 # How a file is opened.
 pub type How = Reading  # what there is, which may be a directory
-    | Anew  # to write it, with nothing in it
+    | Anew(permissions: int)  # to write it, with nothing in it
     | AtEnd  # to write behind all that is in it
     | Fresh(permissions: int)
     | Editing  # to read and write what there is
@@ -692,13 +692,17 @@ pub fn isWriting(name: bytes, how: How, data: bytes, done: bool, steps: List[Ste
 
 # Whether these steps found something at a path that is no file, such as a terminal, and
 # wrote data to it as it is.
-pub fn isFeeding(name: bytes, data: bytes, done: bool, steps: List[Step]) -> bool:
-    return isNoFile(name, steps) and isWritingAfter(name, data, done, steps)
+pub fn isFeeding(name: bytes, permissions: int, data: bytes, done: bool, steps: List[Step]) -> bool:
+    return isNoFile(name, steps) and isWritingAfter(name, permissions, data, done, steps)
 
-fn isWritingAfter(name: bytes, data: bytes, done: bool, steps: List[Step]) -> bool:
+fn isWritingAfter(
+    name: bytes, permissions: int, data: bytes, done: bool, steps: List[Step]
+) -> bool:
     decreases len(steps)
-    return isWriting(name, Anew, data, done, steps)
-        or len(steps) > 0 and isQuiet(steps[0]) and isWritingAfter(name, data, done, steps[1:])
+    return isWriting(name, Anew(permissions), data, done, steps)
+        or len(steps) > 0
+            and isQuiet(steps[0])
+            and isWritingAfter(name, permissions, data, done, steps[1:])
 
 pub fn isNoFile(name: bytes, steps: List[Step]) -> bool:
     return any(
@@ -706,10 +710,12 @@ pub fn isNoFile(name: bytes, steps: List[Step]) -> bool:
         for s in steps
     )
 
-pub law feedsAfter(name: bytes, data: bytes, done: bool, a: List[Step], b: List[Step]):
+pub law feedsAfter(
+    name: bytes, permissions: int, data: bytes, done: bool, a: List[Step], b: List[Step]
+):
     require all(isQuiet(s) for s in a) and isNoFile(name, a)
-    require isWriting(name, Anew, data, done, b)
-    ensure isFeeding(name, data, done, a + b)
+    require isWriting(name, Anew(permissions), data, done, b)
+    ensure isFeeding(name, permissions, data, done, a + b)
 
 # The same for data at a place.
 pub fn isStoppedAt(file: int, start: int, data: bytes, steps: List[Step]) -> bool:
@@ -774,7 +780,7 @@ pub fn isRemoving(name: bytes, steps: List[Step]) -> bool:
 pub fn isRemovingOne(name: bytes, directories: List[int], s: Step) -> bool:
     match s:
         case Opened(at, how, _):
-            return at == name.trimEnd("/") and how is Unfollowed
+            return isItself(name, at) and how is Unfollowed
         case OpenedIn(parent, child, _):
             return parent in directories and tree.isName(child)
         case RemovedIn(holder, lost):
@@ -829,7 +835,7 @@ pub fn reached(name: bytes, steps: List[Step], leads: List[int]) -> List[int]:
     before = reached(name, steps[:n], leads)
     match steps[n]:
         case Opened(at, how, _):
-            return before + [leads[n]] if at == name.trimEnd("/") and how is Unfollowed else before
+            return before + [leads[n]] if isItself(name, at) and how is Unfollowed else before
         case OpenedIn(parent, _, _):
             node = nodeOf(held(steps[:n], leads), parent)
             return before + [leads[n]] if node is Some and node.value in before else before
@@ -839,3 +845,6 @@ pub fn reached(name: bytes, steps: List[Step], leads: List[int]) -> List[int]:
 pub law removesBelow(name: bytes, steps: List[Step], leads: List[int]):
     require isRemoving(name, steps)
     ensure all(node in reached(name, steps, leads) for node in emptied(name, steps, leads))
+
+pub fn isItself(name: bytes, at: bytes) -> bool:
+    return at == name or at == name.trimEnd("/")

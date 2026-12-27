@@ -138,15 +138,7 @@ pub type Directory(path: bytes) implements tree.Files:
             or not isPlace(self.path, path) and result is Err and effects == []
 
     fn list(self, path: bytes) -> Result[List[tree.Entry], errors.Problem]:
-        ensure effects
-                == did(
-                    disk.Listed(
-                        placeIn(self.path, path),
-                        [e.name for e in result.value] if result is Ok else []
-                    ),
-                    placeIn(self.path, path),
-                    problemOf(result)
-                )
+        ensure isListing(placeIn(self.path, path), result, effects)
             or not isPlace(self.path, path) and result is Err and effects == []
 
 fn hasLooked(
@@ -166,6 +158,18 @@ fn placeIn(directory: bytes, path: bytes) -> bytes:
 fn isPlace(directory: bytes, path: bytes) -> bool:
     return directory != "" and tree.isPath(path)
 
+fn isListing(
+    path: bytes, listed: Result[List[tree.Entry], errors.Problem], did: List[effects.Effect]
+) -> bool:
+    if listed is Err:
+        return did == [effects.Filed(disk.Refused(path, listed.why))]
+    return isByName(listed.value)
+        and all(tree.isName(e.name) for e in listed.value)
+        and did == [effects.Filed(disk.Listed(path, [e.name for e in listed.value]))]
+
+fn isByName(entries: List[tree.Entry]) -> bool:
+    return all(not entries[i].name.before(entries[i - 1].name) for i in range(1, len(entries)))
+
 # What cannot be promised yet: a link on the way to a path or at its end is never followed,
 # whoever makes it and whenever. Opening one fails, and so does opening what is neither a
 # file nor a directory, such as a pipe, with Denied and without waiting for anybody. id stays
@@ -179,10 +183,15 @@ pub type Root(path: bytes, id: int) implements tree.Files:
             self.path, path, result, effects, opened(placeIn(self.path, path), disk.Ready, result)
         )
 
-    fn create(self, path: bytes) -> Result[File, errors.Problem]:
+    fn create(self, path: bytes, permissions: int = 0o666) -> Result[File, errors.Problem]:
+        require 0 <= permissions < 4096
         ensure result is Ok or result.why.isPossible()
         ensure isInside(
-            self.path, path, result, effects, opened(placeIn(self.path, path), disk.Anew, result)
+            self.path,
+            path,
+            result,
+            effects,
+            opened(placeIn(self.path, path), disk.Anew(permissions), result)
         )
 
     fn openToAppend(self, path: bytes) -> Result[File, errors.Problem]:
@@ -191,14 +200,15 @@ pub type Root(path: bytes, id: int) implements tree.Files:
             self.path, path, result, effects, opened(placeIn(self.path, path), disk.AtEnd, result)
         )
 
-    fn createNew(self, path: bytes) -> Result[File, errors.Problem]:
+    fn createNew(self, path: bytes, permissions: int = 0o666) -> Result[File, errors.Problem]:
+        require 0 <= permissions < 4096
         ensure result is Ok or result.why.isPossible()
         ensure isInside(
             self.path,
             path,
             result,
             effects,
-            opened(placeIn(self.path, path), disk.Fresh(0o666), result)
+            opened(placeIn(self.path, path), disk.Fresh(permissions), result)
         )
 
     fn openToEdit(self, path: bytes) -> Result[File, errors.Problem]:
@@ -207,7 +217,8 @@ pub type Root(path: bytes, id: int) implements tree.Files:
             self.path, path, result, effects, opened(placeIn(self.path, path), disk.Editing, result)
         )
 
-    fn createDirectory(self, path: bytes) -> Result[Void, errors.Problem]:
+    fn createDirectory(self, path: bytes, permissions: int = 0o777) -> Result[Void, errors.Problem]:
+        require 0 <= permissions < 4096
         ensure result is Ok or result.why.isPossible()
         ensure isInside(
             self.path,
@@ -215,7 +226,7 @@ pub type Root(path: bytes, id: int) implements tree.Files:
             result,
             effects,
             did(
-                disk.MadeDirectory(placeIn(self.path, path), 0o777),
+                disk.MadeDirectory(placeIn(self.path, path), permissions),
                 placeIn(self.path, path),
                 problemOf(result)
             )
@@ -254,19 +265,41 @@ pub type Root(path: bytes, id: int) implements tree.Files:
             or not isPlace(self.path, path) and result is Err and effects == []
 
     fn list(self, path: bytes) -> Result[List[tree.Entry], errors.Problem]:
-        ensure isInside(
-            self.path,
-            path,
-            result,
-            effects,
-            did(
-                disk.Listed(
-                    placeIn(self.path, path), [e.name for e in result.value] if result is Ok else []
-                ),
-                placeIn(self.path, path),
-                problemOf(result)
-            )
+        ensure isListing(placeIn(self.path, path), result, effects)
+            or not isPlace(self.path, path) and result is Err and effects == []
+
+    fn write(
+        self, path: bytes, data: bytes, permissions: int = 0o666
+    ) -> Result[Void, errors.Problem]:
+        require 0 <= permissions < 4096
+        ensure result is Ok or result.why.isPossible()
+        ensure effects.areFiled()
+                and isReplaced(
+                    placeIn(self.path, path), data, permissions, result is Ok, effects.steps()
+                )
+            or not isPlace(self.path, path) and result is Err and effects == []
+
+    fn append(self, path: bytes, data: bytes) -> Result[Void, errors.Problem]:
+        ensure result is Ok or result.why.isPossible()
+        ensure effects.areFiled()
+                and disk.isWriting(
+                    placeIn(self.path, path), disk.AtEnd, data, result is Ok, effects.steps()
+                )
+            or not isPlace(self.path, path) and result is Err and effects == []
+
+    fn createDirectories(self, path: bytes) -> Result[Void, errors.Problem]:
+        ensure result is Ok or result.why.isPossible()
+        ensure all(
+            a is effects.Filed and onlyMakes(placeIn(self.path, path), a.step) for a in effects
         )
+        ensure result is Err
+            or len(effects) > 0 and hasMade(placeIn(self.path, path), effects[len(effects) - 1])
+
+    fn removeAll(self, path: bytes) -> Result[Void, errors.Problem]:
+        ensure result is Ok or result.why.isPossible()
+        ensure effects.areFiled() and disk.isRemoving(placeIn(self.path, path), effects.steps())
+        ensure result is Err
+            or len(effects) > 0 and isWithout(placeIn(self.path, path), effects[len(effects) - 1])
 
 # Whether a call did this, or nothing for a path that is none below the directory.
 fn isInside[T](
@@ -280,6 +313,39 @@ fn isInside[T](
 
 fn opened(path: bytes, how: disk.How, made: Result[File, errors.Problem]) -> List[effects.Effect]:
     return did(disk.Opened(path, how, made.value.id if made is Ok else 0), path, problemOf(made))
+
+fn isReplaced(
+    place: bytes, data: bytes, permissions: int, done: bool, steps: List[disk.Step]
+) -> bool:
+    if done:
+        return disk.isReplacement(place, data, steps)
+            and disk.isNoLink(place, steps)
+            and isKeeping(place, permissions, steps)
+    return disk.isSparing(place, steps) and isKeeping(place, permissions, steps)
+
+fn isKeeping(place: bytes, permissions: int, steps: List[disk.Step]) -> bool:
+    seen = disk.seenAt(place, steps)
+    if seen is None:
+        return all(s is disk.Opened implies s.how == disk.Fresh(permissions) for s in steps)
+    return disk.isGuarded(seen.value.permissions, steps)
+
+fn onlyMakes(path: bytes, s: disk.Step) -> bool:
+    return s is disk.Looked
+        or s is disk.Refused
+        or s is disk.MadeDirectory and s.made == path[:len(s.made)]
+
+# Whether a directory was made, or was seen to be there.
+fn hasMade(path: bytes, a: effects.Effect) -> bool:
+    if a is not effects.Filed:
+        return false
+    s = a.step
+    return s is disk.MadeDirectory and s.made == path
+        or s is disk.Looked and s.asked == path and s.info.kind is Directory
+
+# Whether something was removed, or was seen to be missing.
+fn isWithout(path: bytes, a: effects.Effect) -> bool:
+    return a == effects.Filed(disk.Removed(path))
+        or a == effects.Filed(disk.Refused(path, errors.NotFound))
 
 # A file for a while. Whoever makes it removes it.
 pub type TemporaryFile(path: bytes, file: File)
@@ -305,9 +371,10 @@ fn open(path: bytes) -> Result[File, errors.Problem]:
     ensure effects == opened(path, disk.Reading, result)
 
 # Makes a file to write it, or empties the one that there is.
-fn create(path: bytes) -> Result[File, errors.Problem]:
+fn create(path: bytes, permissions: int = 0o666) -> Result[File, errors.Problem]:
+    require 0 <= permissions < 4096
     ensure result is Ok or result.why.isPossible()
-    ensure effects == opened(path, disk.Anew, result)
+    ensure effects == opened(path, disk.Anew(permissions), result)
 
 # Opens a file to add to its end, and makes it if there is none.
 fn openToAppend(path: bytes) -> Result[File, errors.Problem]:
@@ -315,9 +382,10 @@ fn openToAppend(path: bytes) -> Result[File, errors.Problem]:
     ensure effects == opened(path, disk.AtEnd, result)
 
 # Makes a file to read and write it, which must not exist yet.
-fn createNew(path: bytes) -> Result[File, errors.Problem]:
+fn createNew(path: bytes, permissions: int = 0o666) -> Result[File, errors.Problem]:
+    require 0 <= permissions < 4096
     ensure result is Ok or result.why.isPossible()
-    ensure effects == opened(path, disk.Fresh(0o666), result)
+    ensure effects == opened(path, disk.Fresh(permissions), result)
 
 # Opens a file to read and write it, and makes it if there is none.
 fn openToEdit(path: bytes) -> Result[File, errors.Problem]:
@@ -333,25 +401,19 @@ fn read(path: bytes) -> Result[bytes, errors.Problem]:
 # Makes the file or replaces all of it. Whatever goes wrong, also with the power, the file
 # What cannot be promised yet: nobody can foresee the name of the new file, and the file
 # keeps neither its owner nor its other names, which stay with the old one.
-fn write(path: bytes, data: bytes) -> Result[Void, errors.Problem]:
+fn write(path: bytes, data: bytes, permissions: int = 0o666) -> Result[Void, errors.Problem]:
+    require 0 <= permissions < 4096
     ensure result is Ok or result.why.isPossible()
     ensure effects.areFiled()
-    ensure isWritten(disk.placeOfLinks(path, effects.steps()), data, result is Ok, effects.steps())
+    ensure isWritten(
+        disk.placeOfLinks(path, effects.steps()), data, permissions, result is Ok, effects.steps()
+    )
 
-fn isWritten(place: bytes, data: bytes, done: bool, steps: List[disk.Step]) -> bool:
-    if disk.isFeeding(place, data, done, steps):
-        return true
-    if done:
-        return disk.isReplacement(place, data, steps)
-            and disk.isNoLink(place, steps)
-            and isKeeping(place, steps)
-    return disk.isSparing(place, steps) and isKeeping(place, steps)
-
-fn isKeeping(place: bytes, steps: List[disk.Step]) -> bool:
-    seen = disk.seenAt(place, steps)
-    if seen is None:
-        return all(s is disk.Opened implies s.how == disk.Fresh(0o666) for s in steps)
-    return disk.isGuarded(seen.value.permissions, steps)
+fn isWritten(
+    place: bytes, data: bytes, permissions: int, done: bool, steps: List[disk.Step]
+) -> bool:
+    return disk.isFeeding(place, permissions, data, done, steps)
+        or isReplaced(place, data, permissions, done, steps)
 
 # Adds data to the end of the file, which is made if there is none.
 fn append(path: bytes, data: bytes) -> Result[Void, errors.Problem]:
@@ -368,15 +430,14 @@ fn rename(path: bytes, to: bytes) -> Result[Void, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure effects == did(disk.Renamed(path, to), "", problemOf(result))
 
-fn createDirectory(path: bytes) -> Result[Void, errors.Problem]:
+fn createDirectory(path: bytes, permissions: int = 0o777) -> Result[Void, errors.Problem]:
+    require 0 <= permissions < 4096
     ensure result is Ok or result.why.isPossible()
-    ensure effects == did(disk.MadeDirectory(path, 0o777), path, problemOf(result))
+    ensure effects == did(disk.MadeDirectory(path, permissions), path, problemOf(result))
 
-# The names in a directory, in no certain order. Those of directories end with "/".
-fn list(path: bytes) -> Result[List[bytes], errors.Problem]:
+fn list(path: bytes) -> Result[List[tree.Entry], errors.Problem]:
     ensure result is Ok or result.why.isPossible()
-    ensure effects
-        == did(disk.Listed(path, result.value if result is Ok else []), path, problemOf(result))
+    ensure isListing(path, result, effects)
 
 # What there is.
 
@@ -432,16 +493,14 @@ fn setModified(path: bytes, at: time.Time) -> Result[Void, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure effects == did(disk.Marked(path), path, problemOf(result))
 
-# Gives a file one more name.
-fn link(path: bytes, to: bytes) -> Result[Void, errors.Problem]:
+fn link(target: bytes, path: bytes) -> Result[Void, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
-    ensure effects == did(disk.Linked(path, to), "", problemOf(result))
+    ensure effects == did(disk.Linked(target, path), "", problemOf(result))
 
-# Makes path a link that says to, which need not exist and counts from where the
-# link is. readLink gives that back.
-fn symlink(to: bytes, path: bytes) -> Result[Void, errors.Problem]:
+# What cannot be promised yet: target counts from where the link is, and need not exist.
+fn symlink(target: bytes, path: bytes) -> Result[Void, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
-    ensure effects == did(disk.Pointed(path, to), path, problemOf(result))
+    ensure effects == did(disk.Pointed(path, target), path, problemOf(result))
 
 fn readLink(path: bytes) -> Result[bytes, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
@@ -454,30 +513,12 @@ fn createDirectories(path: bytes) -> Result[Void, errors.Problem]:
     ensure all(a is effects.Filed and onlyMakes(path, a.step) for a in effects)
     ensure result is Err or len(effects) > 0 and hasMade(path, effects[len(effects) - 1])
 
-fn onlyMakes(path: bytes, s: disk.Step) -> bool:
-    return s is disk.Looked
-        or s is disk.Refused
-        or s is disk.MadeDirectory and s.made == path[:len(s.made)]
-
-# Whether a directory was made, or was seen to be there.
-fn hasMade(path: bytes, a: effects.Effect) -> bool:
-    if a is not effects.Filed:
-        return false
-    s = a.step
-    return s == disk.MadeDirectory(path, 0o777)
-        or s is disk.Looked and s.asked == path and s.info.kind is Directory
-
 # Removes a file, or a directory with all that is in it, or nothing if there is
 # What cannot be promised yet: each directory on the way down is an open file for that time.
 fn removeAll(path: bytes) -> Result[Void, errors.Problem]:
     ensure result is Ok or result.why.isPossible()
     ensure effects.areFiled() and disk.isRemoving(path, effects.steps())
     ensure result is Err or len(effects) > 0 and isWithout(path, effects[len(effects) - 1])
-
-# Whether something was removed, or was seen to be missing.
-fn isWithout(path: bytes, a: effects.Effect) -> bool:
-    return a == effects.Filed(disk.Removed(path))
-        or a == effects.Filed(disk.Refused(path, errors.NotFound))
 
 # What cannot be promised yet: it is in temporaryDirectory().
 fn createTemporaryFile(prefix: bytes) -> Result[TemporaryFile, errors.Problem]:

@@ -19,7 +19,7 @@ impl f(s: bytes) -> bytes:
     if len(s) != 32:
         return out
     k = rsa.newKey(3072 if s[0] % 2 == 1 else 2048)
-    salt = random.generate(32)
+    salt = random.generateBytes(32)
     match k.signPss(s, salt):
         case Some(signature):
             part(mut out, signature)

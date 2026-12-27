@@ -82,7 +82,7 @@ impl f(s: bytes) -> bytes:
         match k.decrypt(some(word), "label"):
             case Some(found):
                 out.append(hex.encode(found.message))
-                match k.public.encrypt(found.message, "label", random.generate(32)):
+                match k.public.encrypt(found.message, "label", random.generateBytes(32)):
                     case Some(again):
                         out.push(' ')
                         out.append(hex.encode(again))
@@ -91,7 +91,7 @@ impl f(s: bytes) -> bytes:
             case None:
                 out.append("none")
         out.push('\n')
-    match k.public.encrypt(some(w[0]), "", random.generate(32)):
+    match k.public.encrypt(some(w[0]), "", random.generateBytes(32)):
         case Some(_):
             out.append("too much")
         case None:
