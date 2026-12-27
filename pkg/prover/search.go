@@ -63,7 +63,7 @@ type search struct {
 	computed map[int]bool
 	telling  bool
 	// values has what became of each term that the kernel was asked to compute.
-	values map[int]*kernel.Term
+	values map[int]computed
 	undo   []func()
 	steps  []pending
 	next   int
@@ -371,7 +371,7 @@ func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, t try) (step *kernel.
 	s := &search{
 		env: env, notes: n, scope: map[int]*kernel.Term{}, gens: map[int]int{}, byKey: map[int]int{},
 		termSeen: map[int]bool{}, closed: map[int]bool{}, lemmas: map[string]bool{},
-		arith: newSimplex(), eq: newClasses(), out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, values: map[int]*kernel.Term{}, patient: t.patient, limit: limit, budget: effort, given: map[[3]int]bool{}, reads: map[[2]int]*kernel.Term{}, solved: map[solving]*kernel.Term{}, apart: map[[2]int]int{}, thorough: m == thorough, folded: m == folded || m == sealed || m == outward, outward: m == outward,
+		arith: newSimplex(), eq: newClasses(), out: map[int]bool{}, nonlinear: map[int]known{}, needed: map[int]bool{}, computed: map[int]bool{}, values: map[int]computed{}, patient: t.patient, limit: limit, budget: effort, given: map[[3]int]bool{}, reads: map[[2]int]*kernel.Term{}, solved: map[solving]*kernel.Term{}, apart: map[[2]int]int{}, thorough: m == thorough, folded: m == folded || m == sealed || m == outward, outward: m == outward,
 	}
 	n.quit = false
 	if s.outward {

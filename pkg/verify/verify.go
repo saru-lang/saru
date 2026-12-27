@@ -156,11 +156,7 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 	if err := w.all(jobs); err != nil {
 		return nil, err
 	}
-	empty, err := founded(doubts)
-	if err != nil {
-		return nil, err
-	}
-	r := &Report{Empty: empty, Over: map[string]int{}, Recalled: map[string]bool{}}
+	r := &Report{Empty: founded(doubts), Over: map[string]int{}, Recalled: map[string]bool{}}
 	for _, j := range jobs {
 		r.Proved, r.Reused, r.Untried, r.Steps = r.Proved+j.proved, r.Reused+j.reused, r.Untried+j.untried, r.Steps+j.spent
 		r.Failures = append(r.Failures, j.failures...)

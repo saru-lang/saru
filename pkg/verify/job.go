@@ -40,6 +40,8 @@ type job struct {
 
 	proved, reused, untried int
 	failures                []*core.Diagnostic
+	// faults says that the kernel refused a proof, for the first claim where it did.
+	faults []*core.Diagnostic
 }
 
 // claim is an obligation and how far its proof is.
@@ -47,6 +49,8 @@ type claim struct {
 	*Obligation
 	name           print
 	proved, reused bool
+	// refused says that the kernel refused a proof of it.
+	refused bool
 	// known is the claim with all that is known there, or nil if that is no more.
 	known *known
 	// allowed is what the search for its proof may take, and effort what is left of
@@ -263,7 +267,7 @@ func (j *job) do() error {
 			return err
 		}
 	}
-	*j = job{work: j.work, fn: j.fn, pos: j.pos, allowed: j.allowed, over: true, claims: first}
+	*j = job{work: j.work, fn: j.fn, pos: j.pos, allowed: j.allowed, over: true, claims: first, faults: j.faults}
 	return j.within(j.allowed)
 }
 
@@ -328,12 +332,14 @@ func (j *job) within(most int) error {
 			return err
 		}
 	}
-	return j.end(j.spent > most)
+	err := j.end(j.spent > most)
+	j.failures = append(j.faults[:len(j.faults):len(j.faults)], j.failures...)
+	return err
 }
 
 func (j *job) open() (out []*claim) {
 	for _, c := range j.claims {
-		if !c.proved {
+		if !c.proved && !c.refused {
 			out = append(out, c)
 		}
 	}
@@ -365,7 +371,7 @@ func (j *job) end(tooMuch bool) error {
 	runs := map[*core.Diagnostic]string{}  // what the first says of code that is written in a spec
 	alone := map[*core.Diagnostic]string{} // what each says without limits and advice
 	for _, c := range open {
-		if c.tooMany {
+		if c.tooMany || c.refused {
 			continue
 		}
 		if tooMuch && c.spent() == 0 && c.plain == nil || len(j.failures) == patience {
@@ -527,21 +533,23 @@ func (j *job) settle(c *claim, how search) error {
 		effort = joined
 	}
 	before := effort.Left
-	var proof *kernel.Step
+	find := func() *kernel.Step { return nil }
 	if how.alone != nil {
-		proof = how.alone(env, sq, effort)
+		find = func() *kernel.Step { return how.alone(env, sq, effort) }
 	} else if h := j.helpers.at(c.from); h != nil {
 		env, name = h.env, withHelp(name)
-		proof = how.with(env, sq, h.by, effort)
+		find = func() *kernel.Step { return how.with(env, sq, h.by, effort) }
 	}
+	proof, err := accepted(env, sq, find)
 	if !how.joins {
 		j.spent += before - effort.Left
 	}
+	if err != nil {
+		c.refused = true
+		j.refuse(c.Obligation, err)
+	}
 	if proof == nil {
 		return nil
-	}
-	if err := kernel.Check(env, sq, proof); err != nil {
-		return fmt.Errorf("the kernel rejected a proof of %q at %s: %w", c.What, c.Pos, err)
 	}
 	c.proved = true
 	j.rests.on(proof)
@@ -551,6 +559,51 @@ func (j *job) settle(c *claim, how search) error {
 		}
 	}
 	return j.kept.store(c.Obligation, name, proof, c.spent())
+}
+
+// refuse says of the first claim of a function for which the kernel refused a proof what
+// happened. The claim stays open, and nothing of the proof is kept.
+func (j *job) refuse(o *Obligation, why error) {
+	if len(j.faults) == 0 {
+		d := failure(o, !j.opt.Quick)
+		fault(d, why)
+		j.faults = append(j.faults, d)
+	}
+}
+
+// Fault is the code of what is wrong with Saru itself.
+const Fault = "fault"
+
+func fault(d *core.Diagnostic, why error) {
+	d.Code = Fault
+	d.Message = "Saru made a proof here that its own kernel refuses, as " + why.Error() + ". That is a fault of Saru and not of this code. " +
+		"The claim counts as not proved; please report it with these files at https://github.com/saru-lang/saru/issues"
+}
+
+// Spoil changes the proofs that the prover finds, for a test of what is done with wrong ones.
+var Spoil func(claim string, proof *kernel.Step) *kernel.Step
+
+// accepted gives the proof that a search finds if the kernel accepts it, and says if it does not.
+func accepted(env *kernel.Env, sq kernel.Sequent, search func() *kernel.Step) (proof *kernel.Step, refused error) {
+	defer func() {
+		switch why := recover().(type) {
+		case nil:
+		case prover.Invalid:
+			proof, refused = nil, why
+		default:
+			panic(why)
+		}
+	}()
+	if proof = search(); proof == nil {
+		return nil, nil
+	}
+	if Spoil != nil {
+		proof = Spoil(sq.Goal.String(), proof)
+	}
+	if err := kernel.Check(env, sq, proof); err != nil {
+		return nil, err
+	}
+	return proof, nil
 }
 
 // widening is what claims are stated again with.
@@ -672,7 +725,7 @@ func (j *job) widened(what widening, found, wider []*claim) (held bool, err erro
 		for _, how := range ways {
 			failed := 0
 			for _, c := range cs {
-				if c.proved || failed == most {
+				if c.proved || c.refused || failed == most {
 					continue
 				}
 				if err := j.settle(c, how); err != nil {
