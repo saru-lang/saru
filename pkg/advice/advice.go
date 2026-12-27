@@ -25,10 +25,12 @@ const (
 // Checker checks packages that are like one that has failed.
 type Checker struct {
 	// Try says what is wrong with a package that has these files. among says whether to
-	// look at the function at a place, and is nil where all count.
-	Try func(files map[string]string, among func(core.Pos) bool) Answer
-	// All and Few are how many steps a try takes at least, for all functions and for a few.
-	All, Few int
+	// look at the function at a place, and is nil where all count. Only if it is whole are
+	// the others loaded too, without which nobody knows whether the package has no mistake.
+	Try func(files map[string]string, among func(core.Pos) bool, whole bool) Answer
+	// Few is how many steps a try takes at least, Whole one that loads everything, and All
+	// one that states what is to prove of everything as well.
+	Few, Whole, All int
 }
 
 // Answer is what a check says, and how much work it was.
@@ -63,11 +65,11 @@ type adviser struct {
 	files map[string]string
 	check Checker
 	left  int // of the budget
-	last  int // what the last try took for proofs
+	last  int // what the last try took
 	bad   map[idea]bool
 	// touched has the declarations that something is wrong with, or that an idea may change.
 	touched map[unit]bool
-	known   bool // whether the package was ever read as far as proofs
+	known   bool // whether what is wrong with all others was ever looked for
 }
 
 // Propose gives what is wrong the lines that repair it, as far as some were found, and says
@@ -75,22 +77,31 @@ type adviser struct {
 func Propose(files map[string]string, wrong []*core.Diagnostic, check Checker) (enough bool) {
 	a := &adviser{files: files, check: check, left: budget, bad: map[idea]bool{}, touched: map[unit]bool{}}
 	var kept []idea
+	sure := 0 // how many of them the whole package was loaded with
 	left := a.placed(wrong, nil)
 	for _, t := range left {
 		a.touched[a.unit(t.file, t.line)] = true
 		a.known = a.known || t.Code == "unproved" || t.Code == "too-much"
 	}
-	for len(left) > 0 && a.pays(1) {
+	for len(left) > 0 {
 		more, now := a.step(kept, left)
-		if len(more) == 0 {
+		if len(more) > 0 {
+			kept, left = append(kept, more...), now
+			continue
+		}
+		if len(kept) == sure {
 			break
 		}
-		kept, left = append(kept, more...), now
+		if kept, left = a.sure(a.fewer(kept, left), left); len(kept) == 0 {
+			return false
+		}
+		sure = len(kept)
 	}
-	if len(kept) == 0 {
-		return false
+	if len(kept) > sure {
+		if kept, left = a.sure(a.fewer(kept, left), left); len(kept) == 0 {
+			return false
+		}
 	}
-	kept = a.fewer(kept, left)
 	for _, x := range kept {
 		d := wrong[0]
 		for _, o := range wrong {
@@ -101,7 +112,7 @@ func Propose(files map[string]string, wrong []*core.Diagnostic, check Checker) (
 		}
 		d.Edits = append(d.Edits, core.Edit{File: x.file, Line: x.line + 1, Text: x.text, Instead: x.instead})
 	}
-	return len(left) == 0
+	return len(left) == 0 && a.known
 }
 
 // trouble is something wrong at a line of the files as they were at first, which counts
@@ -204,32 +215,70 @@ func (a *adviser) placed(ds []*core.Diagnostic, ideas []idea) (out []trouble) {
 	return out
 }
 
-// pays says whether the budget is enough for some tries like the last one.
+// pays says whether the budget is enough for some tries like the last one, and to load the
+// whole package after them.
 func (a *adviser) pays(tries int) bool {
-	each := a.check.Few + a.last
-	if !a.known {
-		each = a.check.All
-	}
-	return a.left >= tries*each
+	return a.left >= tries*max(a.check.Few, a.last)+a.check.Whole
 }
 
-// try checks the package with some ideas. Declarations that these cannot change are left out
-// once it is known what is wrong with them.
+// try checks what some ideas can change, with nothing else but what that needs.
 func (a *adviser) try(ideas []idea) (now []trouble, read bool) {
-	among := func(at core.Pos) bool {
-		t := a.placed([]*core.Diagnostic{{Pos: at}}, ideas)[0]
-		return a.files[t.file] != "" && a.touched[a.unit(t.file, t.line)]
-	}
 	for _, x := range ideas {
 		a.touch(x)
 	}
-	if !a.known {
-		among = nil
+	return a.checked(ideas, a.among(ideas), false)
+}
+
+// among says of a place whether what is there may change with the ideas.
+func (a *adviser) among(ideas []idea) func(core.Pos) bool {
+	return func(at core.Pos) bool {
+		t := a.placed([]*core.Diagnostic{{Pos: at}}, ideas)[0]
+		return a.files[t.file] != "" && (t.by != nil || a.touched[a.unit(t.file, t.line)])
 	}
-	said := a.check.Try(a.with(ideas), among)
+}
+
+// sure gives those ideas that hold in the package as a whole, or none, and what is wrong
+// with them. before is what was wrong with a part of it. What is wrong with others is looked
+// for as well if nobody has done that and there is enough left for it.
+func (a *adviser) sure(ideas []idea, before []trouble) (kept []idea, now []trouble) {
+	open := map[unit]bool{}
+	for _, t := range before {
+		open[a.unit(t.file, t.line)] = true
+	}
+	for len(ideas) > 0 && a.left >= a.check.Whole {
+		among := a.among(ideas)
+		if !a.known && a.left >= a.check.All {
+			among = nil
+		}
+		now, read := a.checked(ideas, among, true)
+		if !read {
+			return nil, nil
+		}
+		a.known = a.known || among == nil
+		wrong := func(x idea) bool {
+			return slices.ContainsFunc(now, func(t trouble) bool {
+				if t.by != nil {
+					return *t.by == x
+				}
+				u := a.unit(t.file, t.line)
+				return x.home == u && (!open[u] || x.of != "" && t.ofEnds())
+			})
+		}
+		if !slices.ContainsFunc(ideas, wrong) {
+			return ideas, now
+		}
+		for _, x := range ideas {
+			a.bad[x] = a.bad[x] || wrong(x)
+		}
+		ideas = slices.DeleteFunc(slices.Clone(ideas), wrong)
+	}
+	return nil, nil
+}
+
+func (a *adviser) checked(ideas []idea, among func(core.Pos) bool, whole bool) (now []trouble, read bool) {
+	said := a.check.Try(a.with(ideas), among, whole)
 	now = a.placed(said.Wrong, ideas)
-	a.left -= said.Steps
-	a.known = a.known || said.Read
+	took := said.Steps
 	busy := map[unit]bool{}
 	for _, t := range now {
 		u := a.unit(t.file, t.line)
@@ -238,12 +287,15 @@ func (a *adviser) try(ideas []idea) (now []trouble, read bool) {
 	for _, x := range ideas {
 		busy[x.home] = true
 	}
-	a.last = 0
-	for _, c := range said.Spent { // what the others took was known before
+	for _, c := range said.Spent {
 		if t := a.placed([]*core.Diagnostic{{Pos: core.Pos{File: c.File, Line: c.Line}}}, ideas)[0]; a.files[t.file] != "" && busy[a.unit(t.file, t.line)] {
-			a.left -= c.Steps
-			a.last += c.Steps
+			took += c.Steps
+		} else if !whole { // in the whole package, what the others took was known before
+			took += c.Steps / 2 // beside the ones that something is wrong with
 		}
+	}
+	if a.left -= took; !whole {
+		a.last = took
 	}
 	return now, said.Read
 }
@@ -361,12 +413,18 @@ func (t trouble) ofEnds() bool {
 	return t.Code == "termination" || strings.HasSuffix(strings.TrimSuffix(t.Message, ", within the limit of steps"), " ends")
 }
 
-// fewer leaves out what is not needed.
+// fewer leaves out what is not needed, many at a time first, since most are not.
 func (a *adviser) fewer(kept []idea, left []trouble) []idea {
-	for i := len(kept) - 1; i >= 0 && len(kept) > 1 && a.pays(1); i-- {
-		without := slices.Delete(slices.Clone(kept), i, i+1)
-		if now, read := a.try(without); read && len(now) <= len(left) {
-			kept = without
+	for n := (len(kept) + 1) / 2; n > 0 && len(kept) > 1; n /= 2 {
+		for to := len(kept); to > 0 && len(kept) > 1 && a.pays(1); to -= n {
+			from := max(0, to-n)
+			without := slices.Delete(slices.Clone(kept), from, to)
+			if len(without) == 0 {
+				continue
+			}
+			if now, read := a.try(without); read && len(now) <= len(left) {
+				kept = without
+			}
 		}
 	}
 	return kept

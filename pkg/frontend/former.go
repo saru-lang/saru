@@ -24,7 +24,7 @@ type Former struct {
 // left has these mistakes, which a person has to repair.
 func Formers(root *Package, lib Library) (found []Former, left []*core.Diagnostic) {
 	s := &search{files: root.Files}
-	if _, _, bad := load(root, lib, nil, s); bad != nil {
+	if _, _, bad := load(root, lib, nil, s, nil); bad != nil {
 		s.left = append(s.left, bad)
 	}
 	return s.found, s.left

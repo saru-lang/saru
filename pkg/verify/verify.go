@@ -65,8 +65,13 @@ type Options struct {
 	Allowed map[string]int
 	// Among says which functions to look at by their place, or is nil for all.
 	Among func(core.Pos) bool
-	// Quick leaves out the ways to search that few claims need.
+	// Quick leaves out the ways to search that few claims need, and what is known where
+	// one failed.
 	Quick bool
+	// Tries learns which proofs are used, or is nil. If this is one of the tries, it is Apart:
+	// it uses no others, and what it finds is only for the next ones.
+	Tries *Tries
+	Apart bool
 	// StdProved says that the claims of the standard library were proved before.
 	StdProved bool
 	// Wrong gives an input that shows that a function is wrong, or "". It is asked
@@ -137,7 +142,7 @@ func Verify(prog *core.Program, opt Options) (*Report, error) {
 		settleAll(o.Env, o.Sequent)
 	}
 	w := &work{
-		opt: opt, by: &printer{search: pkg.Search()}, kept: openLibrary(opt.Proofs, opt.Std, time.Now()),
+		opt: opt, by: &printer{search: pkg.Search()}, kept: openLibrary(opt, time.Now()),
 		helpers: &helpers{stated: map[*core.Fn]*helper{}, of: map[*way]*help{}},
 	}
 	jobs := w.jobs(todo)
@@ -189,10 +194,14 @@ func settleAll(env *kernel.Env, sq kernel.Sequent) {
 	}
 }
 
-func failure(o *Obligation) *core.Diagnostic {
+// failure says what was not proved, and with facts what is known there.
+func failure(o *Obligation, facts bool) *core.Diagnostic {
 	d := &core.Diagnostic{
 		Pos: o.Pos, Code: "unproved", Function: o.Fn, Goal: show(o.Env, o.Sequent.Goal),
 		Message: "cannot prove that " + o.What,
+	}
+	if !facts {
+		return d
 	}
 	for _, h := range o.Sequent.Hyps {
 		d.Facts = append(d.Facts, show(o.Env, h))

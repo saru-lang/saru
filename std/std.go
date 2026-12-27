@@ -4,10 +4,12 @@ package std
 import (
 	"embed"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"slices"
 	"strings"
+	"sync"
 )
 
 //go:embed */*.sa */*/*.sa */*/*/*.sa
@@ -57,8 +59,23 @@ func Public(module string) bool {
 	return !slices.Contains(strings.Split(module, "::"), "internal")
 }
 
-// Module returns the files of the module at a path under std, or nil.
+// read keeps the files of the embedded modules by their path.
+var read sync.Map
+
+// Module returns the files of the module at a path under std, or nil. The map is the
+// caller's own.
 func Module(name string) map[string]string {
+	if !Embedded() {
+		return module(name)
+	}
+	kept, ok := read.Load(name)
+	if !ok {
+		kept, _ = read.LoadOrStore(name, module(name))
+	}
+	return maps.Clone(kept.(map[string]string))
+}
+
+func module(name string) map[string]string {
 	dir, ok := strings.CutPrefix(name, "std/")
 	if !ok {
 		return nil

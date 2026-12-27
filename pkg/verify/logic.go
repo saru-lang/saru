@@ -101,6 +101,8 @@ type gen struct {
 	// returns has what is known at each return of the function at hand.
 	returns []*state
 	doubts  []*doubt
+	// stated is how many claims and doubts there were when env was made.
+	stated int
 	// loops is there while the ranges of loops are looked for.
 	loops *loops
 	// early has the places of proofs that cannot rest on laws for defs, and humble

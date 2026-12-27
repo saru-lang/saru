@@ -95,7 +95,8 @@ func (g *gen) about(visit func(s *core.Spec, by *core.Fn)) {
 // told adds to what is known of each def those laws for it that may be used.
 // Only the module that has the def looks further than these.
 func (g *gen) told(module string, may func(*core.Spec) bool) *kernel.Env {
-	out, kept := g.env, map[core.Pos]bool{}
+	out := &kernel.Env{Defs: maps.Clone(g.env.Defs), Data: g.env.Data, Opaque: g.env.Opaque, Computed: g.env.Computed}
+	kept := map[core.Pos]bool{}
 	g.about(func(s *core.Spec, _ *core.Fn) { kept[s.Pos] = may(s) })
 	for _, s := range g.prog.Specs {
 		if s.About == "" || !kept[s.Pos] {
@@ -110,13 +111,10 @@ func (g *gen) told(module string, may func(*core.Spec) bool) *kernel.Env {
 		if len(s.Requires) > 0 {
 			k.Claim = kernel.Implies(kernel.And(g.meanings(s.Requires, at)...), k.Claim)
 		}
-		out = admit(out, s.About, k)
+		admit(out.Defs, s.About, k)
 	}
 	for _, d := range g.prog.Defs {
 		if of := out.Defs[d.Name]; d.Opaque && d.Module != module && of != nil {
-			if out == g.env {
-				out = &kernel.Env{Defs: maps.Clone(out.Defs), Data: out.Data, Opaque: out.Opaque, Computed: out.Computed}
-			}
 			shut := *of
 			shut.Shut, out.Defs[d.Name] = true, &shut
 		}
@@ -228,23 +226,26 @@ func speaks(d *kernel.Def, of map[string]bool) bool {
 	return in(d.Body) || in(d.Promise) || slices.ContainsFunc(d.Lemmas, func(l *kernel.Lemma) bool { return in(l.Claim) })
 }
 
-// admit gives an environment in which k is known of a def. What terms are
-// computed to be stays the same.
-func admit(e *kernel.Env, name string, k *kernel.Lemma) *kernel.Env {
-	next := &kernel.Env{Defs: maps.Clone(e.Defs), Data: e.Data, Opaque: e.Opaque, Computed: e.Computed}
-	def := *next.Defs[name]
+// admit has k known of a def. The def itself stays as it is for others that have it.
+func admit(defs map[string]*kernel.Def, name string, k *kernel.Lemma) {
+	def := *defs[name]
 	def.Lemmas = append(def.Lemmas[:len(def.Lemmas):len(def.Lemmas)], k)
-	next.Defs[name] = &def
-	return next
+	defs[name] = &def
+}
+
+// apartFromClaims gives g an environment that no claim holds, so that more can be added to
+// it. What terms are computed to be stays the same.
+func (g *gen) apartFromClaims() {
+	if now := len(g.out) + len(g.doubts); now != g.stated {
+		g.env = &kernel.Env{Defs: maps.Clone(g.env.Defs), Data: g.env.Data, Opaque: g.env.Opaque, Computed: g.env.Computed}
+		g.stated = now
+	}
 }
 
 // defs handles functions that call each other. That they end is proved before
 // any of their definitions may be used.
 func (g *gen) defs(ds []*core.Def) {
-	full := &kernel.Env{Defs: map[string]*kernel.Def{}, Data: g.env.Data, Opaque: g.env.Opaque, Computed: g.env.Computed}
-	for n, x := range g.env.Defs {
-		full.Defs[n] = x
-	}
+	made := map[string]*kernel.Def{}
 	for _, d := range ds {
 		g.name, g.count, g.skip = d.Name, 0, d.Instance || !d.Asked && g.shown(d.Pos)
 		params := env{}
@@ -272,7 +273,7 @@ func (g *gen) defs(ds []*core.Def) {
 					def.Promise = kernel.Implies(kernel.And(g.fit(d)...), def.Promise)
 				}
 			}
-			full.Defs[d.Name] = def
+			made[d.Name] = def
 			continue
 		}
 		rank := g.meanings(d.Decreases, params)
@@ -330,9 +331,10 @@ func (g *gen) defs(ds []*core.Def) {
 			def.Out = kernel.Var(d.ResultName, def.Sort)
 			def.Promise = promise(d, params, def.Out)
 		}
-		full.Defs[d.Name] = def
+		made[d.Name] = def
 	}
-	g.env = full
+	g.apartFromClaims()
+	maps.Copy(g.env.Defs, made)
 	for _, d := range ds {
 		for _, l := range d.Lemmas {
 			g.lemma(d, l)
@@ -509,7 +511,8 @@ func (g *gen) lemma(d *core.Def, l *core.Lemma) {
 		k.Params = append(k.Params, at[p.Name])
 	}
 	k.Claim = kernel.Implies(kernel.And(g.meanings(l.Fn.Requires, at)...), kernel.And(g.meanings(l.Fn.Ensures, at)...))
-	g.env = admit(g.env, d.Name, k)
+	g.apartFromClaims()
+	admit(g.env.Defs, d.Name, k)
 }
 
 // lesson is a fact that holds where guard does.

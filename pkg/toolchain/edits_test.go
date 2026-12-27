@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/saru-lang/saru/pkg/core"
+	"github.com/saru-lang/saru/pkg/packages"
+	"github.com/saru-lang/saru/pkg/verify"
 )
 
 // Each line that check proposes was tried, so with all of them the package passes.
@@ -118,4 +120,71 @@ func TestBareOkBesidePatterns(t *testing.T) {
 	const code = "type Why = Bad(text: bytes) | Other\n\nfn code(r: Result[Void, Why]) -> int:\n    match r:\n        case OK:\n            return 0\n        case Err(Bad(_)):\n            return 1\n        case Err(_):\n            return 2\n"
 	accepted(t, map[string]string{"a.sa": strings.Replace(code, "OK", "Ok", 1)})
 	refusedFor(t, map[string]string{"a.sa": strings.Replace(code, "OK", "Ok(x)", 1)}, "type", "write case Ok")
+}
+
+// What holds in a package holds in the part of it that a try loads, with the laws and the
+// meaning of operators that no line there names.
+func TestFunctionsPassWithWhatTheyNeed(t *testing.T) {
+	t.Parallel()
+	for _, dir := range []string{"std/text/columns", "bench/programs/paths/saru", "examples/triangle", "examples/log"} {
+		t.Run(dir, func(t *testing.T) {
+			t.Parallel()
+			root, err := packages.Load("../../" + dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			whole, err := prove(root, false, Options{})
+			if err != nil || !whole.OK {
+				t.Fatal(err, whole.Diagnostics)
+			}
+			for _, f := range whole.program.Fns {
+				if core.Foreign(f.Pos.File) || f.Instance || f.Asked || f.Constant || strings.ContainsAny(f.Name, "'(") {
+					continue
+				}
+				at := f.Pos
+				part, err := prove(root, false, Options{part: true, tries: verify.NewTries(), among: func(p core.Pos) bool { return p == at }})
+				if err != nil || len(part.Diagnostics) > 0 {
+					t.Errorf("%s: %v %v", f.Name, err, part.Diagnostics)
+				}
+				if part.program != nil && part.program.Fn(f.Name) == nil {
+					t.Errorf("%s was left out", f.Name)
+				}
+				if part.loaded*2 > whole.loaded {
+					t.Errorf("%s needs %d of %d functions", f.Name, part.loaded, whole.loaded)
+				}
+			}
+		})
+	}
+}
+
+// What check proposes does not depend on what was checked before.
+func TestSameLinesWhateverIsKept(t *testing.T) {
+	t.Setenv("SARU_CACHE", t.TempDir())
+	root, err := packages.Load("../../bench/programs/fannkuch/saru")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const code = "fannkuch.sa"
+	lines := strings.Split(root.Files[code], "\n")
+	at := slices.Index(lines, "    require len(order) > 0 and below(order, len(order)) and len(counts) == len(order)")
+	if at < 0 {
+		t.Fatal("the program has changed")
+	}
+	root.Files[code] = strings.Join(slices.Delete(lines, at, at+1), "\n")
+	var first []core.Edit
+	for i := range 2 {
+		r, err := checkPackage(root, false, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []core.Edit
+		for _, d := range r.Diagnostics {
+			got = append(got, d.Edits...)
+		}
+		if i == 0 {
+			first = got
+		} else if len(got) == 0 || !slices.Equal(got, first) {
+			t.Errorf("first %v and then %v", first, got)
+		}
+	}
 }
