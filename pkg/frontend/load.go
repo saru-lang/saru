@@ -151,7 +151,11 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 				names[name]++
 				m.prefix = fmt.Sprintf("%s'%d", name, names[name])
 			}
-			m.read(found)
+			if pkg == nil {
+				m.readKept(found)
+			} else {
+				m.read(found)
+			}
 			c.mods[path], order[i].seen[short] = m, m
 			order = append(order, m)
 		}
