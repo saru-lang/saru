@@ -81,11 +81,11 @@ impl run(n: int) -> bytes:
     out.append("\n")
     for a in [mail.Address("Zoë", "z@x.y"), mail.Address("a \"b\"\\", "é \"ü@ö@x.y"), mail.Address("", "")]:
         out.append(f"{a.text()}\n")
-    four: bytes = [192, 0, 2, 1]
-    six: bytes = [32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 171]
-    mixed: bytes = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 192, 0, 2, 1]
-    out.append(f"{ip.format(four)} {ip.format(six)} {ip.format(mixed)} {dns.reverseName(four)}\n")
-    out.append(f"{net.Address(four, 80).text()} {net.Address(six, 65535).text()} ({net.Address("", 1).text()})\n")
+    four = ip.Address([192, 0, 2, 1])
+    six = ip.Address([32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 171])
+    mixed = ip.Address([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 192, 0, 2, 1])
+    out.append(f"{four.text()} {six.text()} {mixed.text()} {dns.reverseName(four)}\n")
+    out.append(f"{net.Address(Some(four.clone()), 80).text()} {net.Address(Some(six.clone()), 65535).text()} ({net.Address(None, 1).text()})\n")
     match header.decode("X-Own: \xff\r\n\r\n", 0):
         case Ok(head):
             for h in head.headers:

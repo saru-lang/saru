@@ -12,7 +12,6 @@ use std::errors
 use std::net
 use std::net::http
 use std::net::http::stream
-use std::net::ip
 
 type Silent(n: int) implements http.Handler
 
@@ -35,9 +34,9 @@ fn said(r: Result[Void, errors.Problem]) -> string:
     return r.why.text()
 
 fn placed(a: net.Address) -> string:
-    if len(a.ip) != 4 and len(a.ip) != 16:
+    if a.ip is None:
         return "nowhere"
-    return ip.format(a.ip)
+    return a.ip.value.text()
 
 # What each function that listens says of an address that has no host, or the two that only
 # open something of one that has.

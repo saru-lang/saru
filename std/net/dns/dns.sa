@@ -10,25 +10,25 @@ use std::time
 impl numberOf(kind: Kind) -> int:
     ensure 0 < result < 256
     match kind:
-        case V4:
+        case A:
             return 1
-        case V6:
+        case Aaaa:
             return 28
-        case Alias:
+        case Cname:
             return 5
-        case Host:
+        case Ptr:
             return 12
-        case Mail:
+        case Mx:
             return 15
-        case Servers:
+        case Ns:
             return 2
-        case Services:
+        case Srv:
             return 33
-        case Texts:
+        case Txt:
             return 16
 
 pub impl encodeQuestion(id: int, name: bytes, kind: Kind) -> Option[bytes]:
-    q = try dns.question(id, name, dns.V4)
+    q = try dns.question(id, name, dns.A)
     mut out = q[:len(q) - 3].clone()
     out.push(numberOf(kind))
     out.push(0)
@@ -77,21 +77,21 @@ impl textAt(s: bytes, at: int, stop: int) -> Option[bytes]:
 
 impl recordAt(s: bytes, at: int, stop: int, kind: Kind) -> Option[Record]:
     match kind:
-        case V4:
-            return Some(Address(s[at:stop].clone())) if stop - at == 4 else None
-        case V6:
-            return Some(Address(s[at:stop].clone())) if stop - at == 16 else None
-        case Mail:
+        case A:
+            return Some(Address(ip.Address(s[at:stop].clone()))) if stop - at == 4 else None
+        case Aaaa:
+            return Some(Address(ip.Address(s[at:stop].clone()))) if stop - at == 16 else None
+        case Mx:
             if stop - at < 3:
                 return None
             name = try nameAt(s, at + 2, longest)
             return Some(MailServer(binary.readBig16(s, at), name))
-        case Services:
+        case Srv:
             if stop - at < 7:
                 return None
             name = try nameAt(s, at + 6, longest)
             return Some(Service(binary.readBig16(s, at), binary.readBig16(s, at + 2), binary.readBig16(s, at + 4), name))
-        case Texts:
+        case Txt:
             return Some(Text(try textAt(s, at, stop)))
         case _:
             return Some(Name(try nameAt(s, at, longest)))
@@ -157,46 +157,50 @@ impl isReply(asked: bytes, reply: bytes) -> bool:
         and reply[4:6] == asked[4:6]
         and reply[12:len(asked)] == asked[12:]
 
-pub impl reverseName(ip: bytes) -> string:
+proof reverseOfVersion4():
+    pass
+
+pub impl reverseName(address: ip.Address) -> string:
+    octets: view bytes = address.octets
     mut out: bytes = []
-    mut n = len(ip)
+    mut n = len(octets)
     while n > 0:
-        invariant 0 <= n <= len(ip) and out + partsBack(ip, n) == partsBack(ip, len(ip))
+        invariant 0 <= n <= len(octets) and out + partsBack(octets, n) == partsBack(octets, len(octets))
         decreases n
-        c = ip[n - 1]
-        if len(ip) == 4:
+        c = octets[n - 1]
+        if len(octets) == 4:
             int.appendTo(mut out, c)
             out.push('.')
         else:
             out.append([digit(c % 16), '.', digit(c // 16), '.'])
         n -= 1
-    assert partsBack(ip, 0) == "" and out == partsBack(ip, len(ip))
-    out.append("in-addr.arpa" if len(ip) == 4 else "ip6.arpa")
+    assert partsBack(octets, 0) == "" and out == partsBack(octets, len(octets))
+    out.append("in-addr.arpa" if len(octets) == 4 else "ip6.arpa")
     proof:
-        partsAreText(ip, len(ip))
+        partsAreText(octets, len(octets))
         string.asciiIsText("in-addr.arpa")
         string.asciiIsText("ip6.arpa")
-        string.joinedIsText(partsBack(ip, len(ip)), "in-addr.arpa" if len(ip) == 4 else "ip6.arpa")
+        string.joinedIsText(partsBack(octets, len(octets)), "in-addr.arpa" if len(octets) == 4 else "ip6.arpa")
     return string.fromValid(out)
 
-lemma partsAreText(ip: bytes, n: int):
-    require all(0 <= b < 256 for b in ip)
-    ensure string.isText(partsBack(ip, n))
+lemma partsAreText(octets: bytes, n: int):
+    require all(0 <= b < 256 for b in octets)
+    ensure string.isText(partsBack(octets, n))
     decreases n
-    if n <= 0 or n > len(ip):
+    if n <= 0 or n > len(octets):
         string.asciiIsText("")
         return
-    c = ip[n - 1]
-    if len(ip) == 4:
+    c = octets[n - 1]
+    if len(octets) == 4:
         string.intIsText(c)
         string.asciiIsText(".")
         string.joinedIsText(c.decimal(), ".")
     else:
         string.asciiIsText([digit(c % 16), '.', digit(c // 16), '.'])
-    partsAreText(ip, n - 1)
+    partsAreText(octets, n - 1)
     string.joinedIsText(
-        c.decimal() + "." if len(ip) == 4 else [digit(c % 16), '.', digit(c // 16), '.'],
-        partsBack(ip, n - 1)
+        c.decimal() + "." if len(octets) == 4 else [digit(c % 16), '.', digit(c // 16), '.'],
+        partsBack(octets, n - 1)
     )
 
 impl digit(n: int) -> int:
@@ -209,19 +213,18 @@ pub impl servers() -> List[net.Address]:
             pass
         case Ok(text):
             for line in text.linesWithEnds():
-                invariant all((len(a.ip) == 4 or len(a.ip) == 16) and a.port == 53 for a in out)
+                invariant all(a.ip is Some and a.port == 53 for a in out)
                 words = line.words()
                 if len(words) > 1:
                     if words[0] == "nameserver":
                         match ip.parse(words[1]):
-                            case Some(ip):
-                                if len(ip) == 4 or len(ip) == 16:
-                                    out.push(net.Address(ip.clone(), 53))
+                            case Some(address):
+                                out.push(net.Address(Some(address.clone()), 53))
                             case None:
                                 pass
     return out
 
-pub impl ask(server: net.Address, name: bytes, kind: Kind, limit: time.Duration) -> Result[List[Record], errors.Problem]:
+pub impl query(server: net.Address, name: bytes, kind: Kind, limit: time.Duration) -> Result[List[Record], errors.Problem]:
     match encodeQuestion(syscall.random() % 65536, name, kind):
         case None:
             return Err(errors.Invalid)
@@ -280,8 +283,8 @@ pub impl lookUp(name: bytes, kind: Kind) -> Result[List[Record], errors.Problem]
     mut last = errors.NotFound
     for server in servers():
         invariant last.isPossible()
-        if (len(server.ip) == 4 or len(server.ip) == 16) and 0 < server.port < 65536:
-            said = ask(server, name, kind, 5 * time.second)
+        if server.ip is Some and 0 < server.port < 65536:
+            said = query(server, name, kind, 5 * time.second)
             match move said:
                 case Ok(found):
                     return Ok(found)

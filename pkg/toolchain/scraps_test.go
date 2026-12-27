@@ -32,22 +32,22 @@ fn address(mut out: bytes, s: bytes):
     if a is None:
         out.append("no address\n")
         return
-    match ip.next(a.value):
+    match a.value.next():
         case None:
             put(mut out, "next ", None)
         case Some(b):
-            put(mut out, "next ", Some(ip.format(b)))
-    match ip.previous(a.value):
+            put(mut out, "next ", Some(b.text()))
+    match a.value.previous():
         case None:
             put(mut out, "prev ", None)
         case Some(b):
-            put(mut out, "prev ", Some(ip.format(b)))
-    put(mut out, "plain ", Some(ip.format(ip.unmap(a.value))))
-    out.push('1' if ip.isLoopback(a.value) else '0')
-    out.push('1' if ip.isPrivate(a.value) else '0')
-    out.push('1' if ip.isLinkLocal(a.value) else '0')
-    out.push('1' if ip.isMulticast(a.value) else '0')
-    out.push('1' if ip.isUnspecified(a.value) else '0')
+            put(mut out, "prev ", Some(b.text()))
+    put(mut out, "plain ", Some(a.value.unmap().text()))
+    out.push('1' if a.value.isLoopback() else '0')
+    out.push('1' if a.value.isPrivate() else '0')
+    out.push('1' if a.value.isLinkLocal() else '0')
+    out.push('1' if a.value.isMulticast() else '0')
+    out.push('1' if a.value.isUnspecified() else '0')
     out.push('\n')
 
 impl f(s: bytes) -> bytes:
@@ -62,7 +62,7 @@ impl f(s: bytes) -> bytes:
         if len(words) == 3 and words[0] == "url":
             u = url.parse(words[1])
             if u is Some and url.isClean(words[2]) and not words[2].contains("?") and not words[2].contains("#"):
-                below = u.value.join(words[2])
+                below = u.value.joinPath(words[2])
                 put(mut out, "url ", Some(below.text()))
     for i in range(140):
         if i <= len(s):
