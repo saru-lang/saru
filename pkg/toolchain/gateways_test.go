@@ -134,6 +134,29 @@ func gateway(t *testing.T, exe, kind, more string) string {
 // ask sends a request and gives the status, some headers and the body.
 func ask(t *testing.T, method, address string, body string, headers ...string) string {
 	t.Helper()
+	got, err := askOnce(t, method, address, body, headers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// askGo asks a server of Go, whose answer is the one to have. Its proxy loses one now and
+// then, when it closes the connection behind it too early, and so it is asked again.
+func askGo(t *testing.T, method, address string, body string, headers ...string) string {
+	t.Helper()
+	got, err := askOnce(t, method, address, body, headers...)
+	for tries := 1; err != nil && tries < 5; tries++ {
+		got, err = askOnce(t, method, address, body, headers...)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func askOnce(t *testing.T, method, address string, body string, headers ...string) (string, error) {
+	t.Helper()
 	r, err := http.NewRequest(method, address, strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
@@ -147,14 +170,14 @@ func ask(t *testing.T, method, address string, body string, headers ...string) s
 	defer client.CloseIdleConnections()
 	a, err := client.Do(r)
 	if err != nil {
-		t.Fatal(err)
+		return "", err
 	}
 	defer a.Body.Close()
 	got, err := io.ReadAll(a.Body)
 	if err != nil {
-		t.Fatal(err)
+		return "", err
 	}
-	return fmt.Sprintf("%d %q %q %q %s", a.StatusCode, a.Header["Content-Type"], a.Header["X-Own"], a.Header["Location"], got)
+	return fmt.Sprintf("%d %q %q %q %s", a.StatusCode, a.Header["Content-Type"], a.Header["X-Own"], a.Header["Location"], got), nil
 }
 
 // Each server stands where one of Go's could, with the same programs or servers
@@ -395,7 +418,7 @@ func proxies(t *testing.T, exe string) {
 			{"GET", "/moved", "", nil},
 			{"PUT", "/x", strings.Repeat("0123456789", 100000), nil},
 		} {
-			got, want := ask(t, a.method, address+a.target, a.body, a.headers...), ask(t, a.method, forGo+a.target, a.body, a.headers...)
+			got, want := ask(t, a.method, address+a.target, a.body, a.headers...), askGo(t, a.method, forGo+a.target, a.body, a.headers...)
 			if got != want {
 				t.Fatalf("%s, %s:\n%.600q, not\n%.600q", kind, a.target, got, want)
 			}
