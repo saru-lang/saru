@@ -23,14 +23,19 @@ func examples(t *testing.T) []string {
 	return slices.DeleteFunc(dirs, func(dir string) bool { return filepath.Ext(dir) == ".md" })
 }
 
-// measured gives the programs of the benchmark.
+// measured gives all packages of the benchmark: its programs, and those that measure the
+// library, the net and coroutines.
 func measured(t *testing.T) []string {
 	t.Helper()
 	dirs, err := filepath.Glob("../../bench/programs/*/saru")
 	if err != nil || len(dirs) < 8 {
 		t.Fatalf("found %d programs: %v", len(dirs), err)
 	}
-	return dirs
+	others, err := filepath.Glob("../../bench/*/saru")
+	if err != nil || len(others) < 3 {
+		t.Fatalf("found %d other packages: %v", len(others), err)
+	}
+	return append(dirs, others...)
 }
 
 func TestExamplesAreProved(t *testing.T) {

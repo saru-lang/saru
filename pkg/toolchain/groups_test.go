@@ -153,7 +153,7 @@ func concerns(file, text string, changed []string) bool {
 
 // ofExamples says whether a changed file can matter to the group examples.
 func ofExamples(p string) bool {
-	return p == examplesTest || strings.HasPrefix(p, "examples/") || strings.HasPrefix(p, "bench/programs/")
+	return p == examplesTest || strings.HasPrefix(p, "examples/") || strings.HasPrefix(p, "bench/")
 }
 
 const examplesTest = "pkg/toolchain/examples_test.go"
@@ -224,6 +224,7 @@ func TestGroups(t *testing.T) {
 		{"examples/notes/assets/style.css", "TestNotes", "TestPoll"},
 		{"examples/notes/assets/style.css", "TestExamplesAreProved", "TestBzip2"},
 		{"bench/programs/json/saru/spec.sa", "TestExamplesAreProved", "TestNotes"},
+		{"bench/library/saru/image.sa", "TestExamplesAreProved", "TestNotes"},
 		{"std/net/http/websocket/spec.sa", "TestWebSocket", "TestExamplesAreProved"},
 	} {
 		got := names("library,examples", "", c.changed)
