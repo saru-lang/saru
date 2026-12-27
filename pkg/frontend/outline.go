@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/saru-lang/saru/pkg/core"
 )
@@ -28,9 +29,8 @@ type Outline struct {
 	// Beside has the words that begin a block of one line, which may stand
 	// behind the colon.
 	Beside map[int]bool
-	// Tree tells what the file means, whatever the order of its declarations.
-	Tree []string
 
+	module *module
 	opened []*Bracket
 	frozen int // how many nameless functions are being read
 }
@@ -76,11 +76,15 @@ func Sketch(file, src string) (o *Outline, diag *core.Diagnostic) {
 	}
 	m := &module{hasText: declaresText(toks), form: true}
 	m.names()
+	o.module = m
 	p := &parser{toks: toks, src: m, spec: isSpec(file), out: o}
 	p.file()
-	o.Tree = m.tree()
 	return o, nil
 }
+
+// Tree tells what the file means, whatever the order of its declarations. It is
+// made each time, because that takes as long as reading the file.
+func (o *Outline) Tree() []string { return o.module.tree() }
 
 // The parser calls what follows. An Outline that is nil takes no notes.
 
@@ -234,6 +238,29 @@ var (
 	tokenType  = reflect.TypeFor[token]()
 )
 
+// told is a field that describe writes down, and what it writes ahead of it.
+type told struct {
+	at   int
+	name string
+}
+
+// toldOf keeps the fields of each type, because reflect makes them anew each time.
+var toldOf sync.Map // of reflect.Type to []told
+
+func fieldsOf(t reflect.Type) []told {
+	if known, ok := toldOf.Load(t); ok {
+		return known.([]told)
+	}
+	var out []told
+	for i := range t.NumField() {
+		if f := t.Field(i); f.Type != posType && (t != tokenType || f.Name == "text") {
+			out = append(out, told{i, " " + f.Name + ":"})
+		}
+	}
+	toldOf.Store(t, out)
+	return out
+}
+
 func describe(b *strings.Builder, v reflect.Value) {
 	switch v.Kind() {
 	case reflect.Pointer:
@@ -246,13 +273,11 @@ func describe(b *strings.Builder, v reflect.Value) {
 		}
 	case reflect.Struct:
 		b.WriteByte('{')
-		for i := range v.NumField() {
-			f := v.Type().Field(i)
-			if f.Type == posType || v.Type() == tokenType && f.Name != "text" || v.Field(i).IsZero() {
-				continue
+		for _, f := range fieldsOf(v.Type()) {
+			if in := v.Field(f.at); !in.IsZero() {
+				b.WriteString(f.name)
+				describe(b, in)
 			}
-			b.WriteString(" " + f.Name + ":")
-			describe(b, v.Field(i))
 		}
 		b.WriteByte('}')
 	case reflect.Slice:

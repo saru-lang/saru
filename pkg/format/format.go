@@ -53,15 +53,17 @@ func Module(files map[string]string) (out []*File, bad []*core.Diagnostic) {
 		return cmp.Compare(a, b)
 	})
 	by := &promises{made: map[string]bool{}}
+	read := map[string]*frontend.Outline{} // the files that were read for what spec.sa asks of them
 	for _, n := range names {
 		if by.spec = isSpec(n); by.spec {
 			for _, code := range names {
 				if o, d := frontend.Sketch(code, renewed[code]); d == nil && !isSpec(code) {
 					newText(o).makes(by.made)
+					read[code] = o
 				}
 			}
 		}
-		f, asks, d := file(n, files[n], renewed[n], by)
+		f, asks, d := file(n, files[n], renewed[n], read[n], by)
 		if d != nil {
 			bad = append(bad, d)
 			if isSpec(n) {
@@ -81,11 +83,14 @@ func Module(files map[string]string) (out []*File, bad []*core.Diagnostic) {
 // unless comments stand where no line can begin.
 const rounds = 5
 
-// file writes the file src, whose text with new forms is renewed.
-func file(name, src, renewed string, by *promises) (*File, *promises, *core.Diagnostic) {
-	first, d := frontend.Sketch(name, renewed)
-	if d != nil {
-		return nil, nil, d
+// file writes the file src, whose text with new forms is renewed. first is the
+// outline of that, or nil.
+func file(name, src, renewed string, first *frontend.Outline, by *promises) (*File, *promises, *core.Diagnostic) {
+	if first == nil {
+		var d *core.Diagnostic
+		if first, d = frontend.Sketch(name, renewed); d != nil {
+			return nil, nil, d
+		}
 	}
 	fail := func(line int, what string) (*File, *promises, *core.Diagnostic) {
 		return nil, nil, &core.Diagnostic{Pos: core.Pos{File: name, Line: line, Col: 1}, Code: "internal",
@@ -108,7 +113,7 @@ func file(name, src, renewed string, by *promises) (*File, *promises, *core.Diag
 		}
 		at, last = next, o
 	}
-	if !slices.Equal(first.Tree, last.Tree) {
+	if last != first && !slices.Equal(first.Tree(), last.Tree()) {
 		return fail(1, "the new text means something else")
 	}
 	if !slices.Equal(remarks(first), remarks(last)) {
