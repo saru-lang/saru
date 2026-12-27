@@ -41,6 +41,13 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 	}
+	if tests, some, err := chosen(os.Getenv("TESTS"), os.Getenv("PART"), os.Getenv("CHANGED")); err != nil {
+		panic(err)
+	} else if some {
+		if err := flag.Set("test.run", "^("+strings.Join(tests, "|")+")$"); err != nil {
+			panic(err)
+		}
+	}
 	os.Exit(func() int {
 		usual, err := cache.Dir()
 		if err != nil {
@@ -1520,7 +1527,8 @@ func TestLawsWithoutAProof(t *testing.T) {
 // Small changes to the code of the examples must be refused, or must leave a
 // program that still meets its spec on every input tried. MUTANTS sets
 // how many changes are tried for each package. Without it, only CI does this, because
-// each change is a check of a whole package.
+// each change is a check of a whole package. MUTANTS_PART=0/2 takes every second one of
+// the packages.
 func TestMutants(t *testing.T) {
 	t.Parallel()
 	sample := 10
@@ -1537,7 +1545,16 @@ func TestMutants(t *testing.T) {
 	}
 	// A check uses all processors by itself, and many at once fill the memory.
 	turns := make(chan bool, 3)
-	for _, dir := range append(examples(t), "../../std/strings", "../../std/strconv", "../../std/map", "../../std/net/url", "testdata/functions", "testdata/mixed", "testdata/coroutines") {
+	part, parts := 0, 1
+	if s := os.Getenv("MUTANTS_PART"); s != "" {
+		if _, err := fmt.Sscanf(s, "%d/%d", &part, &parts); err != nil || parts < 1 {
+			t.Fatalf("MUTANTS_PART is %q: %v", s, err)
+		}
+	}
+	for i, dir := range append(examples(t), "../../std/strings", "../../std/strconv", "../../std/map", "../../std/net/url", "testdata/functions", "testdata/mixed", "testdata/coroutines") {
+		if i%parts != part {
+			continue
+		}
 		t.Run(filepath.Base(dir), func(t *testing.T) {
 			t.Parallel()
 			turns <- true
