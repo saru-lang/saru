@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/saru-lang/saru/pkg/advice"
 	"github.com/saru-lang/saru/pkg/arm64"
 	"github.com/saru-lang/saru/pkg/cache"
 	"github.com/saru-lang/saru/pkg/core"
@@ -40,6 +41,8 @@ type Result struct {
 	// function had failed.
 	Untried     int                `json:"untried"`
 	Diagnostics []*core.Diagnostic `json:"diagnostics"`
+	// Enough says that the package passes with the edits that the diagnostics propose.
+	Enough bool `json:"enough,omitempty"`
 
 	// Steps is what the search for the proofs took, also for those that were kept,
 	// and Costliest has the functions that took the most of it.
@@ -73,6 +76,8 @@ type Result struct {
 	Written []Written `json:"written,omitempty"`
 
 	program *core.Program
+	spent   []verify.Cost // by function
+	loaded  int           // how many functions, with those of the library
 }
 
 // Took says where the time of a check went.
@@ -139,6 +144,51 @@ type Options struct {
 	// Then all that the program uses is proved. A check takes the word of the
 	// other modules of the standard library, which have checks of their own.
 	Entry string
+	// again says that this is about lines that may help, so nobody asks for inputs.
+	again bool
+	among func(core.Pos) bool
+}
+
+// begin says how what a promise asks for begins, if that is what is missing.
+func begin(root *frontend.Package, d *core.Diagnostic) {
+	if d.Code == "unimplemented-spec" {
+		d.Write = advice.Stub(root.Files, d.Pos)
+	}
+}
+
+// What a try takes for each function that is loaded with a package, in steps of a proof, which
+// take about as long: to load it, to look for all mistakes where that fails, and to state
+// what is to prove of all or of a few.
+const (
+	toLoad     = 45
+	toSearch   = 55
+	toState    = 90
+	toStateFew = 40
+)
+
+// propose finds lines that make the package pass.
+func (r *Result) propose(root *frontend.Package) {
+	size := r.loaded
+	try := func(files map[string]string, among func(core.Pos) bool) advice.Answer {
+		now := *root
+		now.Files = files
+		r, err := prove(&now, false, Options{again: true, among: among})
+		if err != nil {
+			return advice.Answer{Wrong: []*core.Diagnostic{{Message: err.Error()}}, Steps: size * (toLoad + toSearch)}
+		}
+		if r.program == nil {
+			return advice.Answer{Wrong: r.Diagnostics, Steps: size * (toLoad + toSearch)}
+		}
+		out := advice.Answer{Wrong: r.Diagnostics, Read: true, Steps: size * (toLoad + toState)}
+		if among != nil {
+			out.Steps = size * (toLoad + toStateFew)
+		}
+		for _, c := range r.spent {
+			out.Spent = append(out.Spent, advice.Spent{File: c.Pos.File, Line: c.Pos.Line, Steps: c.Steps})
+		}
+		return out
+	}
+	r.Enough = advice.Propose(root.Files, r.Diagnostics, advice.Checker{Try: try, All: size * (toLoad + toState), Few: size * (toLoad + toStateFew)})
 }
 
 // modulePath gives the path of a module that is named as in a use line.
@@ -197,6 +247,11 @@ func CheckWith(dir string, o Options) (*Result, error) {
 // checkPackage checks what was loaded. own says that it is a module that saru carries.
 func checkPackage(root *frontend.Package, own bool, o Options) (*Result, error) {
 	r, err := prove(root, own, o)
+	if err == nil && !r.OK && !own && o.Entry == "" && o.Only == "" {
+		start := time.Now()
+		r.propose(root)
+		r.Took.Trying += time.Since(start)
+	}
 	if err == nil {
 		r.Written = writtenFor(root, r.Diagnostics, packages.Version())
 	}
@@ -250,9 +305,10 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	if d != nil {
 		// Nothing is proved of a package that was not loaded. There is no program, only
 		// what is wrong.
-		r.Diagnostics = frontend.Mistakes(root, std.Module, d)
+		r.Diagnostics, r.loaded = frontend.Mistakes(root, std.Module, d)
 		r.Took.Loading = time.Since(start)
 		for _, d := range r.Diagnostics {
+			begin(root, d)
 			if o.Found != nil {
 				o.Found(d)
 			}
@@ -260,7 +316,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		return r, nil
 	}
 	r.Took.Loading = time.Since(start)
-	r.program = prog
+	r.program, r.loaded = prog, len(prog.Fns)
 	if fn != "" && !slices.ContainsFunc(prog.Fns, func(f *core.Fn) bool { return verify.Named(f.Name, fn) }) &&
 		!slices.ContainsFunc(prog.Defs, func(d *core.Def) bool { return verify.Named(d.Name, fn) }) {
 		return nil, fmt.Errorf("there is no function named %s", fn)
@@ -282,11 +338,11 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		}
 	}
 	report, err := verify.Verify(prog, verify.Options{
-		Proofs: cache.Proofs(kept), Std: own, Only: fn, First: o.First, Allowed: o.Allowed, StdProved: stdShown, Begun: o.Begun,
+		Proofs: cache.Proofs(kept), Std: own, Only: fn, First: o.First, Quick: o.again, Among: o.among, Allowed: o.Allowed, StdProved: stdShown, Begun: o.Begun,
 		Wrong: func(name string) string {
 			defer func(start time.Time) { trying.Add(int64(time.Since(start))) }(time.Now())
 			f := prog.Fn(name)
-			if f == nil {
+			if f == nil || o.again {
 				return ""
 			}
 			bad, _ := interp.Counterexample(prog, f)
@@ -295,7 +351,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		Weak: func(name string) (string, core.Pos) {
 			defer func(start time.Time) { trying.Add(int64(time.Since(start))) }(time.Now())
 			f := prog.Fn(name)
-			if f == nil {
+			if f == nil || o.again {
 				return "", core.Pos{}
 			}
 			return tooWeak(root, prog, f)
@@ -311,11 +367,12 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	r.Took.Trying = time.Duration(trying.Load())
 	r.Took.Proving = max(0, time.Since(start)-r.Took.Trying)
 	r.Proved, r.Reused, r.Untried = report.Proved, report.Reused, report.Untried
-	r.Steps, r.Costliest, r.Over, r.Recalled = report.Steps, report.Costliest, report.Over, report.Recalled
+	r.Steps, r.Costliest, r.Over, r.spent, r.Recalled = report.Steps, report.Costliest, report.Over, report.Took, report.Recalled
 	tell(report.Empty...)
 	r.Diagnostics = append(append(r.Diagnostics, report.Failures...), report.Empty...)
 	if fn == "" {
 		for _, d := range open(root, prog) {
+			begin(root, d)
 			if !own || o.Entry != "" || !core.Foreign(d.Pos.File) {
 				r.Diagnostics = append(r.Diagnostics, d)
 				tell(d)

@@ -13,8 +13,9 @@ import (
 // Mistakes gives all mistakes of a package that Load refused, of which first is the one that
 // Load gave. It reads the package once more and goes on past each mistake, so it finds those
 // that do not depend on each other. What it reads is of no use to anybody else and is
-// thrown away: only Load gives a program, and none that has a mistake.
-func Mistakes(root *Package, lib Library, first *core.Diagnostic) []*core.Diagnostic {
+// thrown away: only Load gives a program, and none that has a mistake. read is how many
+// functions that were.
+func Mistakes(root *Package, lib Library, first *core.Diagnostic) (all []*core.Diagnostic, read int) {
 	s := collect(root, lib, nil)
 	if len(s.unused) > 0 {
 		// Nobody knows if these are meant for code or for promises, so they are wrong if
@@ -43,12 +44,12 @@ func Mistakes(root *Package, lib Library, first *core.Diagnostic) []*core.Diagno
 		}
 	}
 	if len(out) == 0 {
-		return []*core.Diagnostic{first}
+		return []*core.Diagnostic{first}, s.read
 	}
 	slices.SortStableFunc(out, func(a, b *core.Diagnostic) int {
 		return cmp.Or(strings.Compare(a.Pos.File, b.Pos.File), a.Pos.Line-b.Pos.Line, a.Pos.Col-b.Pos.Col)
 	})
-	return out
+	return out, s.read
 }
 
 // collect reads a package and goes on past each mistake.
@@ -61,7 +62,11 @@ func collect(root *Package, lib Library, asPromise map[string][]*core.Diagnostic
 			s.passes(d)
 		}
 	}()
-	if _, _, bad := load(root, lib, nil, s); bad != nil {
+	prog, _, bad := load(root, lib, nil, s)
+	if prog != nil {
+		s.read = len(prog.Fns)
+	}
+	if bad != nil {
 		s.passes(bad)
 	}
 	return s

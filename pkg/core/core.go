@@ -357,6 +357,8 @@ const Filtered = 1
 
 // Arm is one case of a match. Binds names the variant's fields, "_" for none.
 type Arm struct {
+	// Drawn says that it comes from patterns within patterns, which leave names out.
+	Drawn   bool
 	Pos     Pos
 	Name    string
 	Variant int
@@ -1057,6 +1059,20 @@ type Diagnostic struct {
 	Counterexample string   `json:"counterexample,omitempty"`
 	// Weak says that no proof can show it, because of what another function leaves open.
 	Weak string `json:"weak,omitempty"`
+	// Write is how what is missing begins, such as the impl of a function.
+	Write string `json:"write,omitempty"`
+	// Edits are lines that make the package pass, together with those of the others.
+	Edits []Edit `json:"edits,omitempty"`
+}
+
+// Edit is text to put ahead of a line, or in its place. Lines count as they are before any
+// edit.
+type Edit struct {
+	File string `json:"file"`
+	Line int    `json:"line"`
+	Text string `json:"text"`
+	// Instead says that the line goes.
+	Instead bool `json:"instead,omitempty"`
 }
 
 func (d *Diagnostic) Error() string { return fmt.Sprintf("%s: %s: %s", d.Pos, d.Code, d.Message) }

@@ -124,7 +124,7 @@ xyz<2><4><8>______
     for x in xs:
         x = 3
 `},
-		{`a.sa:6:13: moved: this is a view, so it cannot be moved; use own`, `type P(name: bytes)
+		{`a.sa:6:13: moved: this is a view, so it cannot be moved; write .clone() behind it to copy the value`, `type P(name: bytes)
 fn eat(move p: P):
     pass
 fn f(xs: List[P]):

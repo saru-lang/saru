@@ -38,6 +38,8 @@ type search struct {
 	// all says that these are what it is for, so that a name of before is one of them.
 	all  bool
 	lost []lost
+	// read is how many functions were read.
+	read int
 	// unused has the mistakes of each function that nothing uses, which is read as code, or
 	// for promises if it is among asPromise.
 	unused    map[string][]*core.Diagnostic

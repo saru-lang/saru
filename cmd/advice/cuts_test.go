@@ -68,8 +68,8 @@ func TestCuts(t *testing.T) {
 
 func TestEdits(t *testing.T) {
 	text := "a\nb\n"
-	got := apply(map[string]string{"x.sa": text}, []edit{{"x.sa", 2, "  one\n"}, {"x.sa", 3, "end"}, {"x.sa", 2, "  one\n"}, {"y.sa", 1, "new"}})
-	if got["x.sa"] != "a\n  one\nb\nend\n" || got["y.sa"] != "new\n" {
+	got := apply(map[string]string{"x.sa": text}, []edit{{File: "x.sa", Line: 2, Text: "  one\n"}, {File: "x.sa", Line: 3, Text: "end"}, {File: "x.sa", Line: 3, Text: "of all"}, {File: "x.sa", Line: 2, Text: "  one\n"}, {File: "y.sa", Line: 1, Text: "new"}, {File: "x.sa", Line: 1, Text: "A", Instead: true}})
+	if got["x.sa"] != "A\n  one\nb\nend\nof all\n" || got["y.sa"] != "new\n" {
 		t.Errorf("got %q", got)
 	}
 }
