@@ -31,6 +31,7 @@ pub type Stage = Hello
     | Broken(why: Problem)
 
 pub type Problem = Refused  # the other side gave up
+    | OtherVersion
     | Wrong  # a message that is not as it must be
     | Forged  # somebody changed or made up what came
     | Untrusted(why: x509.Problem)
@@ -355,11 +356,22 @@ fn agreed(m: bytes, asked: Option[groups.Group], secret: bytes) -> Option[bytes]
     g = try groups.numbered(binary.readBig(theirs, 0, 2))
     return groups.shared(g, secret, theirs[4:]) if isSent(asked, g) else None
 
+fn unfitness(m: bytes) -> Problem:
+    require len(m) < longest
+    return OtherVersion if choosesOlderVersion(m) else Wrong
+
+fn choosesOlderVersion(m: bytes) -> bool:
+    require len(m) < longest
+    if len(m) < 39 or m[0] != 2 or m[4] != 3 or m[5] > 3:
+        return false
+    extensions = 39 + m[38] + 5
+    return extensions > len(m) or valueOf(m[extensions:], 43, 0) is None
+
 fn answered(r: Received, m: bytes) -> Received:
     require len(r.state.secret) == groups.kept and len(m) < longest and (r.state.stage is Hello implies len(r.state.seen) >= 38)
     match suiteOf(m):
         case None:
-            return broken(r, Wrong)
+            return broken(r, unfitness(m))
         case Some(s):
             match r.state.stage:
                 case Repeat(suite, asked):
@@ -568,9 +580,9 @@ fn updated(r: Received, m: bytes) -> Received:
 fn answer(r: Received, m: bytes, isLast: bool, trusted: List[x509.Certificate], now: time.Time) -> Received:
     match r.state.stage:
         case Hello:
-            return answered(r, m) if isLast else broken(r, Wrong)
+            return answered(r, m) if isLast else broken(r, unfitness(m))
         case Repeat(_, _):
-            return answered(r, m) if isLast else broken(r, Wrong)
+            return answered(r, m) if isLast else broken(r, unfitness(m))
         case Extensions:
             return extended(r, m)
         case Certificates:
@@ -614,6 +626,9 @@ fn isFlowing(s: Stage) -> bool:
 
 const closeNotify: List[bytes] = ["\x01\x00", "\x02\x00"]
 
+fn refusalOf(alert: bytes) -> Problem:
+    return OtherVersion if alert[1:] == [otherVersion] else Refused
+
 fn content(r: Received, kind: int, data: bytes, trusted: List[x509.Certificate], now: time.Time) -> Received:
     t = r.state
     if kind == greetingKind and data != "":
@@ -621,7 +636,7 @@ fn content(r: Received, kind: int, data: bytes, trusted: List[x509.Certificate],
     if t.message != "":
         return broken(r, Wrong)
     if kind == alertKind:
-        return r.with(state = t.with(theirs = t.theirs.with(isClosed = true))) if data in closeNotify and isFlowing(t.stage) else broken(r, Refused)
+        return r.with(state = t.with(theirs = t.theirs.with(isClosed = true))) if data in closeNotify and isFlowing(t.stage) else broken(r, refusalOf(data))
     return r.with(data = r.data + data) if kind == dataKind and isFlowing(t.stage) else broken(r, Wrong)
 
 # Old equipment on the way may want to see a record of kind 20, which says nothing.

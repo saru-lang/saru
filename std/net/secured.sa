@@ -7,6 +7,7 @@ use std::time
 # Connections with TLS, for one coroutine each.
 
 const piece = 65536  # how much is encrypted at once
+const otherVersionAlert = 70
 const usualConnectTime = 30 * time.second
 
 pub impl SecureConnection:
@@ -41,6 +42,7 @@ pub impl SecureConnection:
         ensure self.to == old(self).to
         ensure result is Ok implies self.canSend() == old(self).canSend()
         ensure result == Ok(0) implies self.hasHeardEnd()
+        ensure result is Err and self.state.stage is Broken implies result.why == toProblem(self.state.stage.why)
         while true:
             invariant into == old(into) and self.to == old(self).to
             invariant self.canSend() == old(self).canSend()
@@ -49,6 +51,8 @@ pub impl SecureConnection:
             if self.at < len(self.early) or self.state.theirs.isClosed:
                 given = self.taken(mut into, most)
                 return Ok(given)
+            if self.state.stage is Broken:
+                return Err(toProblem(self.state.stage.why))
             mut came: bytes = []
             _ = try self.line.obtain(mut came, piece, listener)
             try self.decrypt(came)
@@ -197,6 +201,9 @@ pub impl SecureConnection:
         ensure result is Ok or result.why.isPossible()
         ensure self.to == old(self).to
         ensure result is Ok implies self.canSend() == old(self).canSend()
+        ensure result is Err and self.state.stage is Broken implies result.why == toProblem(self.state.stage.why)
+        if self.state.stage is Broken:
+            return Err(toProblem(self.state.stage.why))
         if len(came) == 0:
             return Err(errors.Truncated)
         if self.state.stage is not Open:
@@ -209,10 +216,10 @@ pub impl SecureConnection:
             before = self.state
             tls.onlyOursEndsOurs(before, came, trusted, now)
         self.state.receive(came, trusted, now, mut reply, mut data)
+        if self.state.stage is Broken:
+            return Err(toProblem(self.state.stage.why))
         if len(reply) > 0:
             try self.line.put(reply)
-        if self.state.stage is not Open:
-            return Err(errors.Malformed)
         self.early.append(data)
         return Ok
 
@@ -229,6 +236,20 @@ pub impl SecureConnection:
         require tls.isSound(state) and state.stage is Open
         ensure result.to == effects.secret(line.to.address, host, state.protocol) and result.state == state
         return SecureConnection(line, state, early, 0, effects.secret(line.to.address, host, state.protocol))
+
+impl toProblem(why: tls.Problem) -> errors.Problem:
+    ensure result.isPossible()
+    match why:
+        case Refused:
+            return errors.Refused
+        case OtherVersion:
+            return errors.UnknownVersion
+        case Untrusted(_):
+            return errors.Untrusted
+        case NoCertificate:
+            return errors.Untrusted
+        case _:
+            return errors.Malformed
 
 fn trustedOf(clients: tls.Clients) -> List[x509.Certificate]:
     match clients:
@@ -261,7 +282,7 @@ fn greeted(move c: Connection, by: tls.Config) -> Result[SecureConnection, error
                 pass
             case TurnedAway(reply):
                 try c.put(reply)
-                return Err(errors.Malformed)
+                return Err(errors.UnknownVersion if reply.endsWith([otherVersionAlert]) else errors.Malformed)
             case Again(reply, retry, rest):
                 try c.put(reply)
                 before = Some(retry.clone())
@@ -364,9 +385,7 @@ fn agreeServer(move c: Connection, move given: tls.Session, move first: bytes, t
             return Err(errors.Malformed)
         match state.stage:
             case Broken(why):
-                if why is Untrusted:
-                    return Err(errors.Untrusted)
-                return Err(errors.Malformed)
+                return Err(toProblem(why))
             case _:
                 pass
         came = try some(c)
@@ -395,9 +414,7 @@ fn agreeClient(move c: Connection, move given: tls.Session, move first: bytes, t
             return Ok(SecureConnection.of(c, state, data, host))
         match state.stage:
             case Broken(why):
-                if why is Untrusted:
-                    return Err(errors.Untrusted)
-                return Err(errors.Malformed)
+                return Err(toProblem(why))
             case _:
                 pass
         came = try some(c)
