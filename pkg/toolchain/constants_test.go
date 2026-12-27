@@ -220,6 +220,19 @@ fn slow(n: int) -> int:
     decreases n
     return 0 if n <= 0 else slow(n - 1)
 `}},
+		{`a.sa:1:11: constant: the constant a cannot be worked out when the program is built: Seen has a field that only proofs know at a.sa:7:9`, map[string]string{"a.sa": `const a = [f(3)]
+
+type Seen(ghost taken: bytes, n: int)
+
+fn f(n: int) -> int:
+    ensure result == n
+    s = Seen("", n)
+    return s.n
+`}},
+		{`a.sa:3:15: constant: the constant a cannot be worked out when the program is built: a hash is another number in each run at std/map/map.sa:`, map[string]string{"a.sa": `use std::encoding::json
+
+const a = json.encode({"a": 1})
+`}},
 		{`a.sa:1:14: type: the element type of [] is not known here`, map[string]string{"a.sa": `const none = []
 `}},
 		{`a.sa:2:16: type: expected f64, found int`, map[string]string{"a.sa": `const a = 1 if true else 2

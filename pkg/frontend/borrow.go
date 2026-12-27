@@ -618,6 +618,8 @@ func (t *tracker) stmt(s *core.Stmt, inner map[string]bool) bool {
 	case core.Return:
 		if s.Expr != nil {
 			t.walk(s.Expr)
+		}
+		if s.Expr != nil && !t.fn.Constant { // whose value lies in the program and is never freed
 			for x := range t.held(s.Expr) {
 				t.escapes(s.Pos, x, inner)
 			}

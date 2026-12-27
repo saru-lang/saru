@@ -1,6 +1,7 @@
 package interp
 
 import (
+	"errors"
 	"math"
 	"math/big"
 	"math/rand"
@@ -104,7 +105,7 @@ func trial(prog *core.Program, f *core.Fn, args []*Value) (admitted bool, why st
 	}
 	out, final, err := run(prog, f, args)
 	switch {
-	case err == errPromised:
+	case errors.As(err, new(unknown)):
 		return true, ""
 	case err == errBudget:
 		return true, Endless

@@ -134,13 +134,20 @@ func (c *checker) gives(e *core.Expr, k *constant, machine bool) {
 		*e = call
 		return
 	}
-	f := c.codeOf(k)
-	call.Name = f.Name
-	if *e = call; f.Result.IsView() && c.fnc != nil && c.fnc.Constant {
+	f := c.reads(e, k)
+	if f.Result.IsView() && c.fnc != nil && c.fnc.Constant {
 		// One constant holds a copy of what is in another one.
+		call = *e
 		*e = *node(core.Method, e.Pos, &call)
 		e.Name = "clone"
 	}
+}
+
+// reads makes e the call that code reads a constant with.
+func (c *checker) reads(e *core.Expr, k *constant) *core.Fn {
+	f := c.codeOf(k)
+	*e = core.Expr{Kind: core.Call, Pos: e.Pos, Index: resolved, Name: f.Name}
+	return f
 }
 
 // constant says that e is the value of a constant, which is always there.
