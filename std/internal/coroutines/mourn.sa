@@ -122,13 +122,17 @@ fn unwind(state: int, table: int, about: int):
     else:
         machine.put(state, nowAt + stackOf, top)
 
-# Does what a site says for a phase.
-fn act(state: int, table: int, start: int, about: int, phase: int):
-    require -machine.limit < about < machine.limit
-    mut at = about
-    for _ in range(machine.get(table, about)):
-        invariant -machine.limit < at < machine.limit
-        at = step(state, table, start, clip(at + 1), phase)
+# Does the steps of a list for a phase. A link has the place of its step in the low half
+# and that of the next link in the high one, which lies ahead of it, or 0.
+fn act(state: int, table: int, start: int, first: int, phase: int):
+    mut link = natural(first)
+    while link > 0:
+        invariant 0 <= link < machine.limit
+        decreases link
+        both = natural(machine.get(table, link))
+        step(state, table, start, both & 0xffffffff, phase)
+        next = both >> 32
+        link = next if next < link else 0
 
 # Keeps a number within what a word may have.
 fn clip(n: int) -> int:
@@ -147,28 +151,21 @@ const marking = 4
 
 const noStack = 5  # as whyOf has it
 
-# Does one step, and gives the place of its last word.
-fn step(state: int, table: int, start: int, about: int, phase: int) -> int:
-    require -machine.limit < about < machine.limit
-    ensure -machine.limit < result < machine.limit
+fn step(state: int, table: int, start: int, about: int, phase: int):
+    require 0 <= about < machine.limit
     sign = natural(machine.get(table, about))
     kind = sign & 7
     when = sign >> 3 & 3
     size = sign >> 5 & 127
     count = sign >> 12 & 4095
     more = sign >> 24
+    if (kind == releasing or kind == discarding) and when != phase:
+        return
     mut at = about
     mut code = 0
     if kind == releasing:
         at += 1
         code = machine.get(table, at)
-    if (kind == releasing or kind == discarding) and when != phase:
-        for i in range(count):
-            invariant about <= at and at <= about + 1 + 2 * i
-            at += 1
-            if machine.get(table, at) & 7 >= 5:
-                at += 1
-        return clip(at)
     for i in range(count):
         invariant about <= at and at <= about + 1 + 2 * i
         at += 1
@@ -195,7 +192,6 @@ fn step(state: int, table: int, start: int, about: int, phase: int) -> int:
         machine.spill(joined(first, more), joined(machine.get(state, wordsAt + 1), missing), 8)
     else:
         machine.put(state, nextAnswerAt + more, first)
-    return clip(at)
 
 fn joined(a: int, b: int) -> int:
     return a + b if -machine.limit < a < machine.limit and -machine.limit < b < machine.limit else 0

@@ -53,6 +53,7 @@ type Options struct {
 	Target      string   // the system and the processor
 	Without     []string // the ir.Passes to leave out
 	Starve      bool     // have an allocation of coroutines fail, the next time after one more, and so on
+	Held        *Held    // for tests: gets what each call holds, besides the table in the program
 }
 
 // Image is a program before it becomes a file.
@@ -106,7 +107,7 @@ func Program(prog *core.Program, entry *core.Fn, o Options, traits *Traits, proc
 	}
 	c.heeds = c.uses(setSignals)
 	c.HasCoroutines = c.funcs["~coroutines.begin"] != nil
-	c.guarded, c.starves = c.funcs[mourns] != nil, o.Starve
+	c.guarded, c.starves, c.ledger.held = c.funcs[mourns] != nil, o.Starve, o.Held
 	for _, sym := range []string{deep, ".fail", ".again"} {
 		c.harms[sym] = 0
 	}

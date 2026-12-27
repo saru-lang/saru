@@ -41,6 +41,7 @@ var groupOfTest = map[string]string{
 	"TestRandomStrings":            "slow",
 	"TestRandomTables":             "slow",
 	"TestStdByName":                "library",
+	"TestTableOfWhatCallsHold":     "slow",
 	"TestTimesAndLengthsAreApart":  "language",
 }
 
