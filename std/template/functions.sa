@@ -71,6 +71,9 @@ impl inScript(s: bytes, n: int) -> bytes:
             out.push(c)
     return out
 
+impl isWordy(c: int) -> bool:
+    return 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9'
+
 impl scriptText(s: bytes, n: int) -> bytes:
     mut out: bytes = []
     if n <= 0 or n > len(s):
@@ -86,6 +89,16 @@ impl scriptText(s: bytes, n: int) -> bytes:
             out.push(hexDigit(c // 16))
             out.push(hexDigit(c % 16))
     return out
+
+fn among(c: int, these: bytes) -> r: bool:
+    ensure r == (c in these)
+    for i, x in these:
+        invariant not (c in these[:i])
+        assert these[:i + 1] == these[:i] + [these[i]]
+        if x == c:
+            return true
+    assert these[:len(these)] == these
+    return false
 
 impl isStyle(s: bytes) -> bool:
     for i, y in s:
@@ -194,73 +207,6 @@ fn callIt(name: bytes, args: List[Got]) -> r: Option[json.Value]:
     assert vs == [a, b]
     return ofTwo(name, a, b)
 
-# In a text, what stands for its first n signs and those after them are a text too.
-lemma scriptIsText(s: bytes, n: int):
-    require 0 <= n <= len(s) and string.isText(s)
-    ensure string.isText(scriptText(s, n) + s[n:])
-    decreases n
-    if n == 0:
-        assert scriptText(s, 0) + s[0:] == s
-    else:
-        c = s[n - 1]
-        scriptIsText(s, n - 1)
-        string.textIsBytes(s)
-        piece = scriptText(s, n)[len(scriptText(s, n - 1)):]
-        assert scriptText(s, n) == scriptText(s, n - 1) + piece
-        assert c < 128 implies all(0 <= x < 0x80 for x in piece)
-        signChanged(scriptText(s, n - 1), s, n, piece)
-
-lemma bareIsText(s: bytes, n: int):
-    require 0 <= n <= len(s) and string.isText(s)
-    ensure string.isText(bare(s, n) + s[n:])
-    decreases n
-    if n == 0:
-        assert bare(s, 0) + s[0:] == s
-    else:
-        c = s[n - 1]
-        bareIsText(s, n - 1)
-        string.textIsBytes(s)
-        piece = bare(s, n)[len(bare(s, n - 1)):]
-        assert bare(s, n) == bare(s, n - 1) + piece
-        assert c < 128 implies all(0 <= x < 0x80 for x in piece)
-        signChanged(bare(s, n - 1), s, n, piece)
-
-lemma insideIsText(s: bytes, n: int):
-    require 0 <= n <= len(s) and string.isText(s)
-    ensure string.isText(inScript(s, n) + s[n:])
-    decreases n
-    if n == 0:
-        assert inScript(s, 0) + s[0:] == s
-    else:
-        c = s[n - 1]
-        insideIsText(s, n - 1)
-        string.textIsBytes(s)
-        piece = inScript(s, n)[len(inScript(s, n - 1)):]
-        assert inScript(s, n) == inScript(s, n - 1) + piece
-        assert c < 128 implies all(0 <= x < 0x80 for x in piece)
-        signChanged(inScript(s, n - 1), s, n, piece)
-
-# One more sign of s becomes a piece of ASCII or stays as it is.
-lemma signChanged(done: bytes, s: bytes, n: int, piece: bytes):
-    require 0 < n <= len(s) and 0 <= s[n - 1] and string.isText(done + s[n - 1:])
-    require piece == [s[n - 1]] or s[n - 1] < 0x80 and all(0 <= x < 0x80 for x in piece)
-    ensure string.isText(done + piece + s[n:])
-    c = s[n - 1]
-    assert done + [c] + s[n:] == done + s[n - 1:]
-    if piece == [c]:
-        assert done + piece + s[n:] == done + s[n - 1:]
-    else:
-        string.asciiIsText([c])
-        string.asciiIsText(piece)
-        string.swappedIsText(done, [c], s[n:], piece)
-
-lemma linkIsAscii(s: bytes, n: int):
-    require 0 <= n <= len(s) and all(0 <= c < 256 for c in s)
-    ensure all(0 <= x < 0x80 for x in link(s, n))
-    decreases n
-    if n > 0:
-        linkIsAscii(s, n - 1)
-
 fn printedText(args: List[Got]) -> r: string:
     ensure r == printed([at(a) for a in args], len(args))
     proof:
@@ -291,6 +237,58 @@ fn lineText(args: List[Got]) -> r: string:
         appendShown(mut out, shownArg)
         assert vs[i] == at(args[i])
     return out
+
+# In a text, what stands for its first n signs and those after them are a text too.
+lemma scriptIsText(s: bytes, n: int):
+    require 0 <= n <= len(s) and string.isText(s)
+    ensure string.isText(scriptText(s, n) + s[n:])
+    decreases n
+    if n == 0:
+        assert scriptText(s, 0) + s[0:] == s
+    else:
+        c = s[n - 1]
+        scriptIsText(s, n - 1)
+        string.textIsBytes(s)
+        piece = scriptText(s, n)[len(scriptText(s, n - 1)):]
+        assert scriptText(s, n) == scriptText(s, n - 1) + piece
+        assert c < 128 implies all(0 <= x < 0x80 for x in piece)
+        signChanged(scriptText(s, n - 1), s, n, piece)
+
+# One more sign of s becomes a piece of ASCII or stays as it is.
+lemma signChanged(done: bytes, s: bytes, n: int, piece: bytes):
+    require 0 < n <= len(s) and 0 <= s[n - 1] and string.isText(done + s[n - 1:])
+    require piece == [s[n - 1]] or s[n - 1] < 0x80 and all(0 <= x < 0x80 for x in piece)
+    ensure string.isText(done + piece + s[n:])
+    c = s[n - 1]
+    assert done + [c] + s[n:] == done + s[n - 1:]
+    if piece == [c]:
+        assert done + piece + s[n:] == done + s[n - 1:]
+    else:
+        string.asciiIsText([c])
+        string.asciiIsText(piece)
+        string.swappedIsText(done, [c], s[n:], piece)
+
+lemma bareIsText(s: bytes, n: int):
+    require 0 <= n <= len(s) and string.isText(s)
+    ensure string.isText(bare(s, n) + s[n:])
+    decreases n
+    if n == 0:
+        assert bare(s, 0) + s[0:] == s
+    else:
+        c = s[n - 1]
+        bareIsText(s, n - 1)
+        string.textIsBytes(s)
+        piece = bare(s, n)[len(bare(s, n - 1)):]
+        assert bare(s, n) == bare(s, n - 1) + piece
+        assert c < 128 implies all(0 <= x < 0x80 for x in piece)
+        signChanged(bare(s, n - 1), s, n, piece)
+
+lemma linkIsAscii(s: bytes, n: int):
+    require 0 <= n <= len(s) and all(0 <= c < 256 for c in s)
+    ensure all(0 <= x < 0x80 for x in link(s, n))
+    decreases n
+    if n > 0:
+        linkIsAscii(s, n - 1)
 
 fn indexed(args: List[Got]) -> r: Option[json.Value]:
     require len(args) > 0
@@ -396,6 +394,21 @@ fn ofOne(name: bytes, v: json.Value) -> r: Option[json.Value]:
         return Some(json.String(string.fromValid(inScript(written, len(written)))))
     return None
 
+lemma insideIsText(s: bytes, n: int):
+    require 0 <= n <= len(s) and string.isText(s)
+    ensure string.isText(inScript(s, n) + s[n:])
+    decreases n
+    if n == 0:
+        assert inScript(s, 0) + s[0:] == s
+    else:
+        c = s[n - 1]
+        insideIsText(s, n - 1)
+        string.textIsBytes(s)
+        piece = inScript(s, n)[len(inScript(s, n - 1)):]
+        assert inScript(s, n) == inScript(s, n - 1) + piece
+        assert c < 128 implies all(0 <= x < 0x80 for x in piece)
+        signChanged(inScript(s, n - 1), s, n, piece)
+
 fn slicing(args: List[Got]) -> r: Option[json.Value]:
     require len(args) > 1
     ensure r == called("slice", [at(a) for a in args])
@@ -483,16 +496,3 @@ fn ofTwo(name: bytes, a: json.Value, b: json.Value) -> r: Option[json.Value]:
             case None:
                 return None
     return None
-
-impl isWordy(c: int) -> bool:
-    return 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9'
-
-fn among(c: int, these: bytes) -> r: bool:
-    ensure r == (c in these)
-    for i, x in these:
-        invariant not (c in these[:i])
-        assert these[:i + 1] == these[:i] + [these[i]]
-        if x == c:
-            return true
-    assert these[:len(these)] == these
-    return false

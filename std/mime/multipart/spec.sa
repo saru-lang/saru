@@ -21,6 +21,12 @@ pub type Part(headers: List[header.Header], data: bytes):
 pub type Problem = Truncated  # the body ends too early
     | Malformed  # it is something else
 
+# What stands before a part, or at the end. next is where the part begins.
+type Edge(last: bool, next: int)
+
+# The data of a part ends before the line break in front of the edge.
+type Found(end: int, edge: Edge)
+
 # Whether s can be the boundary of a body.
 fn isBoundary(s: bytes) -> bool:
     return 0 < len(s) <= 70 and mime.isWord(s)
@@ -46,18 +52,15 @@ fn boundaryOf(kind: bytes) -> Option[bytes]:
         return None
     return value(m.parameters, "boundary")
 
+pub law markComesBack(boundary: string):
+    require isBoundary(boundary)
+    ensure boundaryOf(contentType(boundary)) == Some(boundary.bytes)
+
 fn value(ps: List[mime.Parameter], name: bytes) -> Option[bytes]:
     decreases len(ps)
     if len(ps) == 0:
         return None
     return Some(ps[0].value) if ps[0].name == name else value(ps[1:], name)
-
-pub law markComesBack(boundary: string):
-    require isBoundary(boundary)
-    ensure boundaryOf(contentType(boundary)) == Some(boundary.bytes)
-
-# What stands before a part, or at the end. next is where the part begins.
-type Edge(last: bool, next: int)
 
 fn blankEnd(s: bytes, i: int) -> at: int:
     decreases len(s) - i
@@ -75,9 +78,6 @@ fn edge(s: bytes, boundary: bytes, i: int) -> e: Option[Edge]:
         return Some(Edge(true, start + 2))
     end = blankEnd(s, start)
     return Some(Edge(false, end + 2)) if end + 2 <= len(s) and s[end:end + 2] == "\r\n" else None
-
-# The data of a part ends before the line break in front of the edge.
-type Found(end: int, edge: Edge)
 
 fn find(s: bytes, boundary: bytes, i: int) -> f: Option[Found]:
     decreases len(s) - i
@@ -114,22 +114,31 @@ fn decode(s: bytes, boundary: bytes) -> Result[List[Part], Problem]:
     f = find(s, boundary, 0)
     return parts(s, boundary, f.value.edge) if f is Some else Err(Truncated)
 
-# The first n parts.
-fn written(ps: List[Part], boundary: bytes, n: int) -> bytes:
-    decreases n
-    require all(header.areSafe(p.headers) for p in ps)
-    if n <= 0:
-        return ""
-    return written(ps, boundary, n - 1) + "--" + boundary + "\r\n" + header.encode(ps[n - 1].headers) + ps[n - 1].data + "\r\n"
-
 fn encode(ps: List[Part], boundary: bytes) -> bytes:
     require all(header.areSafe(p.headers) for p in ps)
     return written(ps, boundary, len(ps)) + "--" + boundary + "--\r\n"
 
 pub law comesBack(ps: List[Part], boundary: bytes):
     require isBoundary(boundary)
-    require all(header.areValid(p.headers) and not ("\r\n" + p.data).contains("\r\n--" + boundary) for p in ps)
+    require all(
+        header.areValid(p.headers) and not ("\r\n" + p.data).contains("\r\n--" + boundary)
+        for p in ps
+    )
     ensure decode(encode(ps, boundary), boundary) == Ok(ps)
+
+# The first n parts.
+fn written(ps: List[Part], boundary: bytes, n: int) -> bytes:
+    decreases n
+    require all(header.areSafe(p.headers) for p in ps)
+    if n <= 0:
+        return ""
+    return written(ps, boundary, n - 1)
+        + "--"
+        + boundary
+        + "\r\n"
+        + header.encode(ps[n - 1].headers)
+        + ps[n - 1].data
+        + "\r\n"
 
 # The parts of a form.
 
@@ -138,23 +147,29 @@ fn field(name: bytes, value: bytes) -> Part:
     form = mime.Media("form-data", [mime.Parameter("name", name)])
     return Part([header.Header("Content-Disposition", form.toBytes())], value)
 
-# kind is what mime.typeByEnding gives, for example.
-fn file(name: bytes, called: bytes, kind: bytes, data: bytes) -> Part:
-    require header.isText(name) and header.isText(called) and header.isValue(kind)
-    form = mime.Media("form-data", [mime.Parameter("name", name), mime.Parameter("filename", called)])
-    return Part([header.Header("Content-Disposition", form.toBytes()), header.Header("Content-Type", kind)], data)
-
-fn formValue(p: Part, name: bytes) -> Option[bytes]:
-    m = try mime.parse(try header.get(p.headers, "Content-Disposition"))
-    return value(m.parameters, name) if m.kind == "form-data" else None
-
 pub law fieldComesBack(name: bytes, value: bytes):
     require header.isText(name)
     ensure header.areValid(field(name, value).headers)
     ensure field(name, value).name() == Some(name) and field(name, value).fileName() is None
 
+# kind is what mime.typeByEnding gives, for example.
+fn file(name: bytes, called: bytes, kind: bytes, data: bytes) -> Part:
+    require header.isText(name) and header.isText(called) and header.isValue(kind)
+    form = mime.Media(
+        "form-data", [mime.Parameter("name", name), mime.Parameter("filename", called)]
+    )
+    return Part(
+        [header.Header("Content-Disposition", form.toBytes()), header.Header("Content-Type", kind)],
+        data
+    )
+
 pub law fileComesBack(name: bytes, called: bytes, kind: bytes, data: bytes):
     require header.isText(name) and header.isText(called) and header.isValue(kind)
     ensure header.areValid(file(name, called, kind, data).headers)
     ensure file(name, called, kind, data).name() == Some(name)
-    ensure all(c != '/' and c != '\\' for c in called) == (file(name, called, kind, data).fileName() == Some(called))
+    ensure all(c != '/' and c != '\\' for c in called)
+        == (file(name, called, kind, data).fileName() == Some(called))
+
+fn formValue(p: Part, name: bytes) -> Option[bytes]:
+    m = try mime.parse(try header.get(p.headers, "Content-Disposition"))
+    return value(m.parameters, name) if m.kind == "form-data" else None

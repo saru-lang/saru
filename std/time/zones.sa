@@ -3,38 +3,249 @@ use std::internal::syscall
 
 const directory: bytes = "/usr/share/zoneinfo/"
 
+impl Zone:
+    pub impl isInOrder(self) -> bool
+
+    pub impl changeAt(self, t: Time) -> Change:
+        last = len(self.changes) - 1
+        if self.rule is Some and (last < 0 or self.changes[last].at <= t):
+            turned = turnedAt(self.rule.value, t)
+            if last < 0:
+                return turned.value.clone() if turned is Some else Change(first, zero, "UTC")
+            return turned.value.clone()
+                if turned is Some and self.changes[last].at < turned.value.at
+                else self.changes[last].clone()
+        if last < 0 or t < self.changes[0].at:
+            proof:
+                if last >= 0:
+                    assert all(self.changes[i].at > t for i in range(len(self.changes))):
+                        sortedLe(self.changes, 0, i)
+                    lastChangeSkip(self.changes, t, 0, len(self.changes))
+            return Change(first, zero, "UTC")
+        return recordedAt(self.changes, t).clone()
+
+    pub impl toMoment(self, t: Time) -> Moment:
+        return moment(t, self.changeAt(t).offset)
+
+    pub impl isShownAt(self, clock: Moment, t: Time) -> bool:
+        shown = self.toMoment(t)
+        return Moment(shown.date, shown.hour, shown.minute, shown.second, shown.nanos, clock.offset)
+            == clock
+
+    pub impl timesOf(self, clock: Moment) -> List[Time]:
+        offsets = offsetsOf(self)
+        mut times: List[Time] = []
+        for i in range(len(offsets)):
+            invariant times == timesAmong(self, clock, offsets, i)
+            t = readWith(clock, offsets[i])
+            if not t in times and self.isShownAt(clock, t):
+                times.push(t)
+                times.sort()
+        return times
+
+    pub impl toTime(self, clock: Moment) -> Time:
+        times = self.timesOf(clock)
+        if len(times) > 0:
+            return times[0]
+        return readWith(clock, self.changeAt(readWith(clock, zero) - day).offset)
+
+fn turnedAt(rule: Rule, t: Time) -> Option[Change]:
+    ensure result == lastTurn(rule, lastYear, t)
+    date = Date.fromDayNumber(t.seconds // daySeconds)
+    from = date.year + 1 if date.year < lastYear else lastYear
+    proof:
+        if date.year < lastYear:
+            dateLater(date)
+        lateYears(rule, from, lastYear, t)
+    return lastTurn(rule, from, t)
+
+lemma dateLater(date: Date):
+    require date.isValid() and date.year < lastYear
+    ensure dayNumber(date) < dayNumber(Date(date.year + 1, 1, 1))
+    earlierYear(date, Date(date.year + 1, 1, 1))
+
+lemma lateYears(rule: Rule, from: int, year: int, t: Time):
+    require 1 <= from <= year <= lastYear and t.isValid() and isRule(rule)
+    require from == lastYear or t.seconds < dayNumber(Date(from, 1, 1)) * daySeconds
+    ensure lastTurn(rule, year, t) == lastTurn(rule, from, t)
+    decreases year - from
+    if from < year:
+        yearsBegin(from, year)
+        turnsLater(rule.begins, year, rule.standard.offset, rule.summer, t)
+        turnsLater(rule.ends, year, rule.summer.offset, rule.standard, t)
+        lateYears(rule, from, year - 1, t)
+
+fn isRule(rule: Rule) -> bool:
+    return rule.standard.offset.isOffset()
+        and rule.summer.offset.isOffset()
+        and rule.begins.day.isValid()
+        and -604800 < rule.begins.seconds < 604800
+        and rule.ends.day.isValid()
+        and -604800 < rule.ends.seconds < 604800
+
+lemma yearsBegin(a: int, b: int):
+    require 1 <= a <= b <= lastYear
+    ensure dayNumber(Date(a, 1, 1)) + 365 * (b - a) <= dayNumber(Date(b, 1, 1))
+    decreases b - a
+    if a < b:
+        yearsBegin(a, b - 1)
+        yearLengthNumber(b - 1)
+
+lemma turnsLater(turn: Turn, year: int, before: Duration, after: Clock, t: Time):
+    require 1 <= year <= lastYear and before.isOffset() and t.isValid()
+    require turn.day.isValid() and -604800 < turn.seconds < 604800
+    require t.seconds < (dayNumber(Date(year, 1, 1)) - 8) * daySeconds
+    ensure t < turnIn(turn, year, before, after).at
+    at = (dayNumber(Date(year, 1, 1)) + indexIn(turn.day, year)) * daySeconds
+        + turn.seconds
+        - before // second
+    indexFits(turn.day, year)
+    assert before // second < daySeconds
+    assert t.seconds < at
+    assert fromUnix(at, second).seconds == within(at, firstSecond, lastSecond)
+
+lemma indexFits(day: YearDay, year: int):
+    require 1 <= year <= lastYear and day.isValid()
+    ensure 0 <= indexIn(day, year)
+    if day is WeekdayOf:
+        daysBeforeGrows(year, 1, day.month)
+        assert monthLength(year, day.month) >= 28
+
+lemma sortedLe(changes: List[Change], i: int, j: int):
+    require Zone("", changes, None).isInOrder()
+    require 0 <= i and i <= j and j < len(changes)
+    ensure changes[i].at <= changes[j].at
+    decreases j - i
+    pass
+
+lemma lastChangeSkip(changes: List[Change], t: Time, a: int, b: int):
+    require 0 <= a and a <= b and b <= len(changes)
+    require all(changes[i].at > t for i in range(a, b))
+    decreases b - a
+    ensure lastChange(changes, t, b) == lastChange(changes, t, a)
+    pass
+
+fn recordedAt(changes: List[Change], t: Time) -> view Change from changes:
+    require len(changes) > 0 and Zone("", changes, None).isInOrder() and changes[0].at <= t
+    ensure result == lastChange(changes, t, len(changes))
+    mut low = 0
+    mut high = len(changes)
+    while high - low > 1:
+        invariant 0 <= low < high <= len(changes) and changes[low].at <= t
+        invariant lastChange(changes, t, len(changes)) == lastChange(changes, t, high)
+        decreases high - low
+        middle = low + (high - low) // 2
+        if changes[middle].at <= t:
+            low = middle
+        else:
+            proof:
+                assert all(changes[i].at > t for i in range(middle, high)):
+                    sortedLe(changes, middle, i)
+                lastChangeSkip(changes, t, middle, high)
+            high = middle
+    return changes[low]
+
+impl YearDay:
+    pub impl isValid(self) -> bool
+
+impl Head:
+    version: u8
+    utcs: u32
+    standards: u32
+    leaps: u32
+    times: u32
+    kinds: u32
+    letters: u32
+
+impl offsetsOf(zone: Zone) -> List[Duration]:
+    ensure all(offset.isOffset() for offset in result)
+    mut offsets = [zero]
+    for i, change in zone.changes:
+        invariant offsets == [zero] + [c.offset for c in zone.changes[:i]]
+        invariant all(offset.isOffset() for offset in offsets)
+        offsets.push(change.offset)
+    match zone.rule:
+        case Some(rule):
+            offsets.push(rule.standard.offset)
+            offsets.push(rule.summer.offset)
+        case None:
+            pass
+    return offsets
+
+proof timesOfAreAll(zone: Zone, clock: Moment, t: Time):
+    offsets = offsetsOf(zone)
+    amongShown(zone, clock, offsets, len(offsets), t)
+    if zone.isShownAt(clock, t):
+        offsetKnown(zone, t)
+        shown = zone.toMoment(t)
+        assert shown.toTime() == t
+        assert shown == clock.with(offset = shown.offset)
+        assert offsets[0] == zero
+        assert shown.offset in offsets
+        assert readWith(clock, shown.offset) == t
+
+lemma amongShown(zone: Zone, clock: Moment, offsets: List[Duration], n: int, t: Time):
+    require zone.isInOrder() and clock.isValid() and all(offset.isOffset() for offset in offsets)
+    require 0 <= n <= len(offsets)
+    ensure t in timesAmong(zone, clock, offsets, n) implies zone.isShownAt(clock, t)
+    ensure zone.isShownAt(clock, t) and any(readWith(clock, offsets[k]) == t for k in range(n))
+        implies t in timesAmong(zone, clock, offsets, n)
+    decreases n
+    if n > 0:
+        amongShown(zone, clock, offsets, n - 1, t)
+        times = timesAmong(zone, clock, offsets, n - 1)
+        List.sortHas(times + [readWith(clock, offsets[n - 1])], t)
+
+lemma offsetKnown(zone: Zone, t: Time):
+    require zone.isInOrder()
+    ensure zone.changeAt(t).offset in offsetsOf(zone)
+    changeKnown(zone.changes, t, len(zone.changes))
+    offsets = offsetsOf(zone)
+    n = len(zone.changes)
+    assert offsets[0] == zero
+    assert all(offsets[k + 1] == zone.changes[k].offset for k in range(n))
+    recorded = lastChange(zone.changes, t, n)
+    assert recorded.offset in offsets:
+        if recorded in zone.changes:
+            k = zone.changes.index(recorded).value
+            assert offsets[k + 1] == recorded.offset
+    if zone.rule is Some:
+        turnKnown(zone.rule.value, lastYear, t)
+        assert offsets[n + 1] == zone.rule.value.standard.offset
+        assert offsets[n + 2] == zone.rule.value.summer.offset
+
+lemma changeKnown(changes: List[Change], t: Time, n: int):
+    require 0 <= n <= len(changes)
+    ensure lastChange(changes, t, n).offset == zero or lastChange(changes, t, n) in changes
+    decreases n
+    pass
+
+lemma turnKnown(rule: Rule, year: int, t: Time):
+    ensure lastTurn(rule, year, t) is None
+        or lastTurn(rule, year, t).value.offset == rule.standard.offset
+        or lastTurn(rule, year, t).value.offset == rule.summer.offset
+    decreases year
+    pass
+
+impl readWith(clock: Moment, offset: Duration) -> Time:
+    return Moment(clock.date, clock.hour, clock.minute, clock.second, clock.nanos, offset).toTime()
+
+impl indexIn(day: YearDay, year: int) -> int:
+    ensure 0 <= result <= 372
+    match day:
+        case WeekdayOf(month, week, weekday):
+            start = Date(year, month, 1).weekday()
+            proof:
+                modShift7(weekday - start, 1)
+            index = (weekday - start + 7) % 7 + 7 * (week - 1)
+            return daysBefore(year, month)
+                + (index if index < monthLength(year, month) else index - 7)
+        case WithoutLeapDay(number):
+            return number if isLeapYear(year) and number >= 60 else number - 1
+        case WithLeapDay(index): return index
+
 pub impl utc() -> Zone:
     return Zone("UTC", [], None)
-
-pub impl isZoneName(name: bytes) -> bool
-
-pub impl decodeRule(text: bytes) -> Option[Zone]
-
-pub impl decodeZone(name: bytes, data: bytes) -> Option[Zone]:
-    early = try headAt(data, 0)
-    head = try headAt(data, headSize + blockSize(early, 4))
-    start = headSize + blockSize(early, 4) + headSize
-    end = start + blockSize(head, 8)
-    if head.version < '2' or end >= len(data) or not isSound(head):
-        return None
-    kind = try clockKind(data, start, head, 0)
-    mut changes = [Change(first, kind.offset, kind.abbreviation.clone())]
-    for i in range(head.times):
-        invariant changesIn(data, start, head, i, changes)
-            == changesIn(data, start, head, 0, [Change(first, kind.offset, kind.abbreviation)])
-        high = signedIn(data, start + 8 * i)
-        low = numberIn(data, start + 8 * i + 4)
-        seconds = high * 0x100000000 + low
-        clock = try clockKind(data, start, head, data[start + 8 * head.times + i])
-        at = fromUnix(seconds, second)
-        if at == first:
-            changes.clear()
-        changes.push(Change(at, clock.offset, clock.abbreviation.clone()))
-    rule = try footerRule(data[end:])
-    found = Zone(name.clone(), changes, rule)
-    if not found.isInOrder():
-        return None
-    return Some(found)
 
 pub impl zone(name: bytes) -> Result[Zone, errors.Problem]:
     if not isZoneName(name):
@@ -60,6 +271,8 @@ fn stored(path: bytes, name: bytes) -> Result[Zone, errors.Problem]:
         return Err(errors.fromNumber(-failure))
     found = try decodeZone(name, data) else Err(errors.Invalid)
     return Ok(found)
+
+pub impl isZoneName(name: bytes) -> bool
 
 pub impl local() -> Result[Zone, errors.Problem]:
     variable = variableOf("TZ")
@@ -108,14 +321,33 @@ fn nameOf(path: bytes) -> bytes:
             pass
     return path.clone()
 
-impl Head:
-    version: u8
-    utcs: u32
-    standards: u32
-    leaps: u32
-    times: u32
-    kinds: u32
-    letters: u32
+pub impl decodeRule(text: bytes) -> Option[Zone]
+
+pub impl decodeZone(name: bytes, data: bytes) -> Option[Zone]:
+    early = try headAt(data, 0)
+    head = try headAt(data, headSize + blockSize(early, 4))
+    start = headSize + blockSize(early, 4) + headSize
+    end = start + blockSize(head, 8)
+    if head.version < '2' or end >= len(data) or not isSound(head):
+        return None
+    kind = try clockKind(data, start, head, 0)
+    mut changes = [Change(first, kind.offset, kind.abbreviation.clone())]
+    for i in range(head.times):
+        invariant changesIn(data, start, head, i, changes)
+            == changesIn(data, start, head, 0, [Change(first, kind.offset, kind.abbreviation)])
+        high = signedIn(data, start + 8 * i)
+        low = numberIn(data, start + 8 * i + 4)
+        seconds = high * 0x100000000 + low
+        clock = try clockKind(data, start, head, data[start + 8 * head.times + i])
+        at = fromUnix(seconds, second)
+        if at == first:
+            changes.clear()
+        changes.push(Change(at, clock.offset, clock.abbreviation.clone()))
+    rule = try footerRule(data[end:])
+    found = Zone(name.clone(), changes, rule)
+    if not found.isInOrder():
+        return None
+    return Some(found)
 
 impl numberIn(data: bytes, at: int) -> int:
     ensure 0 <= result < 0x100000000
@@ -135,229 +367,3 @@ impl nearestMinute(seconds: int) -> Option[Duration]:
         assert -1440 < minutes < 1440
         assert minutes * 60000000000 % 60000000000 == 0
     return Some(Duration(minutes * 60000000000))
-
-impl indexIn(day: YearDay, year: int) -> int:
-    ensure 0 <= result <= 372
-    match day:
-        case WeekdayOf(month, week, weekday):
-            start = Date(year, month, 1).weekday()
-            proof:
-                modShift7(weekday - start, 1)
-            index = (weekday - start + 7) % 7 + 7 * (week - 1)
-            return daysBefore(year, month) + (index if index < monthLength(year, month) else index - 7)
-        case WithoutLeapDay(number): return number if isLeapYear(year) and number >= 60 else number - 1
-        case WithLeapDay(index): return index
-
-lemma indexFits(day: YearDay, year: int):
-    require 1 <= year <= lastYear and day.isValid()
-    ensure 0 <= indexIn(day, year)
-    if day is WeekdayOf:
-        daysBeforeGrows(year, 1, day.month)
-        assert monthLength(year, day.month) >= 28
-
-impl YearDay:
-    pub impl isValid(self) -> bool
-
-lemma sortedLe(changes: List[Change], i: int, j: int):
-    require Zone("", changes, None).isInOrder()
-    require 0 <= i and i <= j and j < len(changes)
-    ensure changes[i].at <= changes[j].at
-    decreases j - i
-    pass
-
-lemma lastChangeSkip(changes: List[Change], t: Time, a: int, b: int):
-    require 0 <= a and a <= b and b <= len(changes)
-    require all(changes[i].at > t for i in range(a, b))
-    decreases b - a
-    ensure lastChange(changes, t, b) == lastChange(changes, t, a)
-    pass
-
-lemma yearsBegin(a: int, b: int):
-    require 1 <= a <= b <= lastYear
-    ensure dayNumber(Date(a, 1, 1)) + 365 * (b - a) <= dayNumber(Date(b, 1, 1))
-    decreases b - a
-    if a < b:
-        yearsBegin(a, b - 1)
-        yearLengthNumber(b - 1)
-
-lemma turnsLater(turn: Turn, year: int, before: Duration, after: Clock, t: Time):
-    require 1 <= year <= lastYear and before.isOffset() and t.isValid()
-    require turn.day.isValid() and -604800 < turn.seconds < 604800
-    require t.seconds < (dayNumber(Date(year, 1, 1)) - 8) * daySeconds
-    ensure t < turnIn(turn, year, before, after).at
-    at = (dayNumber(Date(year, 1, 1)) + indexIn(turn.day, year)) * daySeconds + turn.seconds - before // second
-    indexFits(turn.day, year)
-    assert before // second < daySeconds
-    assert t.seconds < at
-    assert fromUnix(at, second).seconds == within(at, firstSecond, lastSecond)
-
-fn isRule(rule: Rule) -> bool:
-    return rule.standard.offset.isOffset()
-        and rule.summer.offset.isOffset()
-        and rule.begins.day.isValid()
-        and -604800 < rule.begins.seconds < 604800
-        and rule.ends.day.isValid()
-        and -604800 < rule.ends.seconds < 604800
-
-lemma lateYears(rule: Rule, from: int, year: int, t: Time):
-    require 1 <= from <= year <= lastYear and t.isValid() and isRule(rule)
-    require from == lastYear or t.seconds < dayNumber(Date(from, 1, 1)) * daySeconds
-    ensure lastTurn(rule, year, t) == lastTurn(rule, from, t)
-    decreases year - from
-    if from < year:
-        yearsBegin(from, year)
-        turnsLater(rule.begins, year, rule.standard.offset, rule.summer, t)
-        turnsLater(rule.ends, year, rule.summer.offset, rule.standard, t)
-        lateYears(rule, from, year - 1, t)
-
-fn turnedAt(rule: Rule, t: Time) -> Option[Change]:
-    ensure result == lastTurn(rule, lastYear, t)
-    date = Date.fromDayNumber(t.seconds // daySeconds)
-    from = date.year + 1 if date.year < lastYear else lastYear
-    proof:
-        if date.year < lastYear:
-            dateLater(date)
-        lateYears(rule, from, lastYear, t)
-    return lastTurn(rule, from, t)
-
-lemma dateLater(date: Date):
-    require date.isValid() and date.year < lastYear
-    ensure dayNumber(date) < dayNumber(Date(date.year + 1, 1, 1))
-    earlierYear(date, Date(date.year + 1, 1, 1))
-
-fn recordedAt(changes: List[Change], t: Time) -> view Change from changes:
-    require len(changes) > 0 and Zone("", changes, None).isInOrder() and changes[0].at <= t
-    ensure result == lastChange(changes, t, len(changes))
-    mut low = 0
-    mut high = len(changes)
-    while high - low > 1:
-        invariant 0 <= low < high <= len(changes) and changes[low].at <= t
-        invariant lastChange(changes, t, len(changes)) == lastChange(changes, t, high)
-        decreases high - low
-        middle = low + (high - low) // 2
-        if changes[middle].at <= t:
-            low = middle
-        else:
-            proof:
-                assert all(changes[i].at > t for i in range(middle, high)):
-                    sortedLe(changes, middle, i)
-                lastChangeSkip(changes, t, middle, high)
-            high = middle
-    return changes[low]
-
-impl Zone:
-    pub impl isInOrder(self) -> bool
-
-    pub impl changeAt(self, t: Time) -> Change:
-        last = len(self.changes) - 1
-        if self.rule is Some and (last < 0 or self.changes[last].at <= t):
-            turned = turnedAt(self.rule.value, t)
-            if last < 0:
-                return turned.value.clone() if turned is Some else Change(first, zero, "UTC")
-            return turned.value.clone() if turned is Some and self.changes[last].at < turned.value.at else self.changes[last].clone()
-        if last < 0 or t < self.changes[0].at:
-            proof:
-                if last >= 0:
-                    assert all(self.changes[i].at > t for i in range(len(self.changes))):
-                        sortedLe(self.changes, 0, i)
-                    lastChangeSkip(self.changes, t, 0, len(self.changes))
-            return Change(first, zero, "UTC")
-        return recordedAt(self.changes, t).clone()
-
-    pub impl toMoment(self, t: Time) -> Moment:
-        return moment(t, self.changeAt(t).offset)
-
-    pub impl isShownAt(self, clock: Moment, t: Time) -> bool:
-        shown = self.toMoment(t)
-        return Moment(shown.date, shown.hour, shown.minute, shown.second, shown.nanos, clock.offset) == clock
-
-    pub impl timesOf(self, clock: Moment) -> List[Time]:
-        offsets = offsetsOf(self)
-        mut times: List[Time] = []
-        for i in range(len(offsets)):
-            invariant times == timesAmong(self, clock, offsets, i)
-            t = readWith(clock, offsets[i])
-            if not t in times and self.isShownAt(clock, t):
-                times.push(t)
-                times.sort()
-        return times
-
-    pub impl toTime(self, clock: Moment) -> Time:
-        times = self.timesOf(clock)
-        if len(times) > 0:
-            return times[0]
-        return readWith(clock, self.changeAt(readWith(clock, zero) - day).offset)
-
-impl readWith(clock: Moment, offset: Duration) -> Time:
-    return Moment(clock.date, clock.hour, clock.minute, clock.second, clock.nanos, offset).toTime()
-
-impl offsetsOf(zone: Zone) -> List[Duration]:
-    ensure all(offset.isOffset() for offset in result)
-    mut offsets = [zero]
-    for i, change in zone.changes:
-        invariant offsets == [zero] + [c.offset for c in zone.changes[:i]]
-        invariant all(offset.isOffset() for offset in offsets)
-        offsets.push(change.offset)
-    match zone.rule:
-        case Some(rule):
-            offsets.push(rule.standard.offset)
-            offsets.push(rule.summer.offset)
-        case None:
-            pass
-    return offsets
-
-lemma changeKnown(changes: List[Change], t: Time, n: int):
-    require 0 <= n <= len(changes)
-    ensure lastChange(changes, t, n).offset == zero or lastChange(changes, t, n) in changes
-    decreases n
-    pass
-
-lemma turnKnown(rule: Rule, year: int, t: Time):
-    ensure lastTurn(rule, year, t) is None
-        or lastTurn(rule, year, t).value.offset == rule.standard.offset
-        or lastTurn(rule, year, t).value.offset == rule.summer.offset
-    decreases year
-    pass
-
-lemma offsetKnown(zone: Zone, t: Time):
-    require zone.isInOrder()
-    ensure zone.changeAt(t).offset in offsetsOf(zone)
-    changeKnown(zone.changes, t, len(zone.changes))
-    offsets = offsetsOf(zone)
-    n = len(zone.changes)
-    assert offsets[0] == zero
-    assert all(offsets[k + 1] == zone.changes[k].offset for k in range(n))
-    recorded = lastChange(zone.changes, t, n)
-    assert recorded.offset in offsets:
-        if recorded in zone.changes:
-            k = zone.changes.index(recorded).value
-            assert offsets[k + 1] == recorded.offset
-    if zone.rule is Some:
-        turnKnown(zone.rule.value, lastYear, t)
-        assert offsets[n + 1] == zone.rule.value.standard.offset
-        assert offsets[n + 2] == zone.rule.value.summer.offset
-
-lemma amongShown(zone: Zone, clock: Moment, offsets: List[Duration], n: int, t: Time):
-    require zone.isInOrder() and clock.isValid() and all(offset.isOffset() for offset in offsets)
-    require 0 <= n <= len(offsets)
-    ensure t in timesAmong(zone, clock, offsets, n)
-        implies zone.isShownAt(clock, t)
-    ensure zone.isShownAt(clock, t) and any(readWith(clock, offsets[k]) == t for k in range(n))
-        implies t in timesAmong(zone, clock, offsets, n)
-    decreases n
-    if n > 0:
-        amongShown(zone, clock, offsets, n - 1, t)
-        times = timesAmong(zone, clock, offsets, n - 1)
-        List.sortHas(times + [readWith(clock, offsets[n - 1])], t)
-
-proof timesOfAreAll(zone: Zone, clock: Moment, t: Time):
-    offsets = offsetsOf(zone)
-    amongShown(zone, clock, offsets, len(offsets), t)
-    if zone.isShownAt(clock, t):
-        offsetKnown(zone, t)
-        shown = zone.toMoment(t)
-        assert shown.toTime() == t
-        assert shown == clock.with(offset = shown.offset)
-        assert offsets[0] == zero
-        assert shown.offset in offsets
-        assert readWith(clock, shown.offset) == t

@@ -10,16 +10,33 @@
 use std::encoding::hex
 use std::path
 
-pub type Url(scheme: string, user: string, host: string, port: Option[int], path: string, query: string, fragment: string):
+pub type Url(
+    scheme: string,
+    user: string,
+    host: string,
+    port: Option[int],
+    path: string,
+    query: string,
+    fragment: string
+):
     fn text(self) -> string:
         require self.port is None or 0 <= self.port.value < 65536
-        return self.scheme + "://" + (self.user + "@" if self.user != "" else "") + self.host
-            + (f":{self.port.value}" if self.port is Some else "") + self.path
-            + ("?" + self.query if self.query != "" else "") + ("#" + self.fragment if self.fragment != "" else "")
+        return self.scheme
+            + "://"
+            + (self.user + "@" if self.user != "" else "")
+            + self.host
+            + (f":{self.port.value}" if self.port is Some else "")
+            + self.path
+            + ("?" + self.query if self.query != "" else "")
+            + ("#" + self.fragment if self.fragment != "" else "")
 
     # Whether u can be asked for: it has a host and a path.
     fn isValid(self) -> bool:
-        return self.host != "" and isClean(self.host) and self.path != "" and isClean(self.path) and isClean(self.query)
+        return self.host != ""
+            and isClean(self.host)
+            and self.path != ""
+            and isClean(self.path)
+            and isClean(self.query)
             and (self.port is None or 0 <= self.port.value < 65536)
 
     # What an address means in a page or an answer that came from base. It may
@@ -35,27 +52,59 @@ pub type Url(scheme: string, user: string, host: string, port: Option[int], path
         place = before(main, '?')
         if place == "":
             query = after(main, '?') if '?' in main else self.query.bytes
-            return Some(self.with(query = string.fromValid(query), fragment = string.fromValid(after(s, '#'))))
+            return Some(
+                self.with(
+                    query = string.fromValid(query), fragment = string.fromValid(after(s, '#'))
+                )
+            )
         path = place if place[0] == '/' else folder(rooted(self.path)) + place
-        return Some(self.with(path = string.fromValid(withoutDots(path)), query = string.fromValid(after(main, '?')), fragment = string.fromValid(after(s, '#'))))
+        return Some(
+            self.with(
+                path = string.fromValid(withoutDots(path)),
+                query = string.fromValid(after(main, '?')),
+                fragment = string.fromValid(after(s, '#'))
+            )
+        )
 
     fn joinPath(self, way: bytes) -> Url:
         require self.isValid() and isClean(way) and not ('?' in way) and not ('#' in way)
         whole = path.clean("/" + self.path.bytes + "/" + way)
-        return self.with(path = string.fromValid(whole + "/" if way != "" and way[len(way) - 1] == '/' and whole != "/" else whole))
+        return self.with(
+            path = string.fromValid(
+                whole + "/" if way != "" and way[len(way) - 1] == '/' and whole != "/" else whole
+            )
+        )
+
+pub law resolvedIsSound(base: Url, s: bytes, address: Url):
+    require base.isValid() and base.resolve(s) == Some(address)
+    ensure address.isValid()
+
+fn isWritten(s: bytes) -> bool:
+    return all(isAllowed(c) for c in s)
+        and all(
+            s[i] != '%'
+                or i + 2 < len(s) and hex.value(s[i + 1]) is Some and hex.value(s[i + 2]) is Some
+            for i in range(len(s))
+        )
+
+fn isAllowed(byte: int) -> bool:
+    return isPlain(byte) or byte in ":/?#[]@!$&'()*+,;=%"
+
+fn isPlain(byte: int) -> bool:
+    return isLetter(byte)
+        or bytes.isDigit(byte)
+        or byte == '-'
+        or byte == '.'
+        or byte == '_'
+        or byte == '~'
 
 fn isLetter(byte: int) -> bool:
     return 'a' <= byte <= 'z' or 'A' <= byte <= 'Z'
 
-fn isPlain(byte: int) -> bool:
-    return isLetter(byte) or bytes.isDigit(byte) or byte == '-' or byte == '.' or byte == '_' or byte == '~'
-
-pub fn find(s: bytes, byte: int, i: int) -> at: int:
-    decreases len(s) - i
-    ensure at <= len(s) and (i > len(s) or i <= at) and (at == len(s) or i < 0 or s[at] == byte)
-    if i >= len(s):
-        return len(s)
-    return i if s[i] == byte else find(s, byte, i + 1)
+fn isScheme(s: bytes) -> bool:
+    return len(s) > 0
+        and isLetter(s[0])
+        and all(isLetter(c) or bytes.isDigit(c) or c == '+' or c == '-' or c == '.' for c in s)
 
 fn before(s: bytes, byte: int) -> bytes:
     return s[:find(s, byte, 0)]
@@ -63,35 +112,15 @@ fn before(s: bytes, byte: int) -> bytes:
 fn after(s: bytes, byte: int) -> bytes:
     return s[find(s, byte, 0) + 1:] if find(s, byte, 0) < len(s) else ""
 
-fn isAllowed(byte: int) -> bool:
-    return isPlain(byte) or byte in ":/?#[]@!$&'()*+,;=%"
+# The fields of a query such as "name=Ann+Lee&age=30", in order.
+pub type Field(name: bytes, value: bytes)
 
-fn isWritten(s: bytes) -> bool:
-    return all(isAllowed(c) for c in s)
-        and all(s[i] != '%' or i + 2 < len(s) and hex.value(s[i + 1]) is Some and hex.value(s[i + 2]) is Some for i in range(len(s)))
-
-fn isScheme(s: bytes) -> bool:
-    return len(s) > 0 and isLetter(s[0]) and all(isLetter(c) or bytes.isDigit(c) or c == '+' or c == '-' or c == '.' for c in s)
-
-# A host in brackets is an address of version 6, whose colons begin no port.
-fn hostEnd(s: bytes) -> Option[int]:
-    if len(s) > 0 and s[0] == '[':
-        return Some(find(s, ']', 0) + 1) if find(s, ']', 0) < len(s) else None
-    return Some(find(s, ':', 0))
-
-# server is what stands between "//" and the path: [user@]host[:port]
-fn withServer(scheme: bytes, server: bytes, path: bytes, query: bytes, fragment: bytes) -> Option[Url]:
-    user = before(server, '@') if '@' in server else ""
-    place = after(server, '@') if '@' in server else server
-    end = try hostEnd(place)
-    if end == 0 or '@' in place:
-        return None
-    port = place[end:]
-    if port != "" and port != ":" and not (port[0] == ':' and len(port) <= 6 and int.areDigits(port[1:]) and int.fromDigits(port[1:]) < 65536):
-        return None
-    return Some(Url(string.fromValid(scheme.toLowerAscii()), string.fromValid(user), string.fromValid(place[:end].toLowerAscii()),
-        Some(int.fromDigits(port[1:])) if len(port) > 1 else None,
-        string.fromValid("/" if path == "" else path), string.fromValid(query), string.fromValid(fragment)))
+pub fn find(s: bytes, byte: int, i: int) -> at: int:
+    decreases len(s) - i
+    ensure at <= len(s) and (i > len(s) or i <= at) and (at == len(s) or i < 0 or s[at] == byte)
+    if i >= len(s):
+        return len(s)
+    return i if s[i] == byte else find(s, byte, i + 1)
 
 # Only addresses with a host, as those of the web have.
 fn parse(s: bytes) -> Option[Url]:
@@ -107,6 +136,47 @@ fn parse(s: bytes) -> Option[Url]:
     place = before(main, '?')[2:]
     server = before(place, '/')
     return withServer(scheme, server, place[len(server):], query, fragment)
+
+pub law partsAreClean(s: bytes, address: Url):
+    require parse(s) == Some(address)
+    ensure address.isValid()
+
+# server is what stands between "//" and the path: [user@]host[:port]
+fn withServer(
+    scheme: bytes, server: bytes, path: bytes, query: bytes, fragment: bytes
+) -> Option[Url]:
+    user = before(server, '@') if '@' in server else ""
+    place = after(server, '@') if '@' in server else server
+    end = try hostEnd(place)
+    if end == 0 or '@' in place:
+        return None
+    port = place[end:]
+    if port != ""
+            and port != ":"
+            and not (
+                port[0] == ':'
+                    and len(port) <= 6
+                    and int.areDigits(port[1:])
+                    and int.fromDigits(port[1:]) < 65536
+            ):
+        return None
+    return Some(
+        Url(
+            string.fromValid(scheme.toLowerAscii()),
+            string.fromValid(user),
+            string.fromValid(place[:end].toLowerAscii()),
+            Some(int.fromDigits(port[1:])) if len(port) > 1 else None,
+            string.fromValid("/" if path == "" else path),
+            string.fromValid(query),
+            string.fromValid(fragment)
+        )
+    )
+
+# A host in brackets is an address of version 6, whose colons begin no port.
+fn hostEnd(s: bytes) -> Option[int]:
+    if len(s) > 0 and s[0] == '[':
+        return Some(find(s, ']', 0) + 1) if find(s, ']', 0) < len(s) else None
+    return Some(find(s, ':', 0))
 
 # Any bytes as a part of an address: all but plain characters become "%" and two
 # capital hexadecimal digits.
@@ -131,19 +201,20 @@ pub fn decodeFrom(s: bytes, plus: bool, i: int) -> bytes:
     decreases len(s) - i
     if i >= len(s):
         return ""
-    if s[i] == '%' and i + 2 < len(s) and hex.value(s[i + 1]) is Some and hex.value(s[i + 2]) is Some:
-        return [hex.value(s[i + 1]).value * 16 + hex.value(s[i + 2]).value] + decodeFrom(s, plus, i + 3)
+    if s[i] == '%'
+            and i + 2 < len(s)
+            and hex.value(s[i + 1]) is Some
+            and hex.value(s[i + 2]) is Some:
+        return [hex.value(s[i + 1]).value * 16 + hex.value(s[i + 2]).value]
+            + decodeFrom(s, plus, i + 3)
     return [' ' if plus and s[i] == '+' else s[i]] + decodeFrom(s, plus, i + 1)
-
-fn decode(s: bytes, plus: bool) -> bytes:
-    return decodeFrom(s, plus, 0)
 
 pub law comesBack(s: bytes, plus: bool):
     require all(0 <= c < 256 for c in s)
     ensure decodeFrom(encodeFirst(s, len(s)), plus, 0) == s
 
-# The fields of a query such as "name=Ann+Lee&age=30", in order.
-pub type Field(name: bytes, value: bytes)
+fn decode(s: bytes, plus: bool) -> bytes:
+    return decodeFrom(s, plus, 0)
 
 pub fn field(s: bytes) -> Field:
     return Field(decodeFrom(before(s, '='), true, 0), decodeFrom(after(s, '='), true, 0))
@@ -162,9 +233,14 @@ fn get(fs: List[Field], name: bytes) -> Option[bytes]:
 fn isClean(s: bytes) -> bool:
     return all('!' <= c <= '~' for c in s)
 
-pub law partsAreClean(s: bytes, address: Url):
-    require parse(s) == Some(address)
-    ensure address.isValid()
+pub law belowIsSound(address: Url, way: bytes):
+    require address.isValid() and isClean(way) and not ('?' in way) and not ('#' in way)
+    ensure address.joinPath(way).isValid()
+
+# path begins with '/'.
+fn withoutDots(path: bytes) -> bytes:
+    parts = path[1:].split("/")
+    return "/" + bytes.join(walked(parts, len(parts)), "/")
 
 # The first n parts of a path, where "." means the same place and ".." the one
 # above it. A path that ends with one of them ends with '/'.
@@ -179,11 +255,6 @@ fn walked(parts: List[bytes], n: int) -> List[bytes]:
     kept = done if part == "." or len(done) == 0 else done[:len(done) - 1]
     return kept + [""] if n == len(parts) else kept
 
-# path begins with '/'.
-fn withoutDots(path: bytes) -> bytes:
-    parts = path[1:].split("/")
-    return "/" + bytes.join(walked(parts, len(parts)), "/")
-
 # path up to its last '/'.
 fn folder(path: bytes) -> bytes:
     decreases len(path)
@@ -193,14 +264,6 @@ fn folder(path: bytes) -> bytes:
 
 fn rooted(path: bytes) -> bytes:
     return path if path[:1] == "/" else "/" + path
-
-pub law resolvedIsSound(base: Url, s: bytes, address: Url):
-    require base.isValid() and base.resolve(s) == Some(address)
-    ensure address.isValid()
-
-pub law belowIsSound(address: Url, way: bytes):
-    require address.isValid() and isClean(way) and not ('?' in way) and not ('#' in way)
-    ensure address.joinPath(way).isValid()
 
 fn findByte(s: bytes, byte: int, i: int) -> int:
     require 0 <= i <= len(s)

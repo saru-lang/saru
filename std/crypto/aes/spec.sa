@@ -2,52 +2,61 @@
 # the code does, and how long that takes, must not depend on the key or on what
 # is encrypted.
 
-# A byte is a sum of powers of X, with a bit for each, and X**8 is
-# X**4 + X**3 + X + 1. This is x times X, and then x times y.
-fn doubled(x: int) -> int:
-    return (x << 1 ^ 0x1b) % 256 if x >= 128 else x << 1
+# A key that is ready for use, made from its bytes.
+type Key(raw: bytes):
+    invariant len(self.raw) == 16 or len(self.raw) == 24 or len(self.raw) == 32
 
-fn times(x: int, y: int) -> int:
-    decreases y
-    if y <= 0:
-        return 0
-    z = doubled(times(x, y // 2))
-    return z ^ x if y % 2 == 1 else z
+    fn encrypt(self, s: bytes) -> bytes:
+        require len(s) == 16
+        return block(self.raw, s)
 
-fn power(x: int, n: int) -> int:
-    decreases n
-    if n <= 0:
-        return 1
-    half = power(x, n // 2)
-    square = times(half, half)
-    return times(square, x) if n % 2 == 1 else square
+    # The block that sixteen zero bytes encrypt to, which GCM hashes with.
+    fn hashKey(self) -> bytes:
+        return block(self.raw, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
 
-# x turned n places to the left within 8 bits.
-fn turned(x: int, n: int) -> int:
-    return (x << n | x >> 8 - n) % 256
+    # The block that encrypt made s of.
+    fn decrypt(self, s: bytes) -> bytes:
+        require len(s) == 16
+            and all(0 <= b < 256 for b in s)
+            and all(0 <= b < 256 for b in self.raw)
+        ensure len(result) == 16 and all(0 <= b < 256 for b in result)
+        ensure block(self.raw, result) == s
 
-# What takes the place of a byte. 1 is power(x, 255) for all x but 0.
-fn other(x: int) -> int:
-    y = power(x, 254)
-    return y ^ turned(y, 1) ^ turned(y, 2) ^ turned(y, 3) ^ turned(y, 4) ^ 0x63
+    # The same for many blocks, one after the other.
+    fn decryptAll(self, s: bytes) -> bytes:
+        require len(s) % 16 == 0
+            and all(0 <= b < 256 for b in s)
+            and all(0 <= b < 256 for b in self.raw)
+        ensure len(result) == len(s) and all(0 <= b < 256 for b in result)
+        ensure all(
+            block(self.raw, result[16 * k:16 * k + 16]) == s[16 * k:16 * k + 16]
+            for k in range(len(s) // 16)
+        )
 
-# The 16 bytes of a block are the four columns of a table, one after the other.
-# Each byte gives way to another one, and row n moves n places to the left.
-fn moved(s: bytes) -> t: bytes:
+    # Encrypts data, and decrypts what was encrypted, with the blocks that the
+    # nonce gives with the numbers from count on behind it. One key must never
+    # take the same nonce and number twice.
+    fn applyCtr(self, nonce: bytes, count: int, data: bytes) -> bytes:
+        require len(nonce) == 12 and 0 <= count and count + len(data) // 16 < 0x100000000
+        return stream(self.raw, nonce, count, data)
+
+pub fn block(key: bytes, s: bytes) -> t: bytes:
     ensure len(t) == 16
-    return [other(s[(i + 4 * (i % 4)) % 16]) for i in range(16)]
+    w = stretched(key)
+    n = rounds(key)
+    return changed(moved(after(s, w, n - 1)), w, 16 * n)
 
-# The byte n places below the byte i, in the same column.
-fn below(s: bytes, i: int, n: int) -> int:
-    return s[i // 4 * 4 + (i + n) % 4]
+# No two blocks give the same one.
+pub law blockComesBack(key: bytes, s: bytes, t: bytes):
+    require len(key) == 16 or len(key) == 24 or len(key) == 32
+    require len(s) == 16 and len(t) == 16
+    require all(0 <= b < 256 for b in key)
+        and all(0 <= b < 256 for b in s)
+        and all(0 <= b < 256 for b in t)
+    ensure s == t or block(key, s) != block(key, t)
 
-fn mixed(s: bytes) -> t: bytes:
-    ensure len(t) == 16
-    return [times(s[i], 2) ^ times(below(s, i, 1), 3) ^ below(s, i, 2) ^ below(s, i, 3) for i in range(16)]
-
-fn changed(s: bytes, k: bytes, at: int) -> t: bytes:
-    ensure len(t) == 16
-    return [s[i] ^ k[at + i] for i in range(16)]
+fn stretched(key: bytes) -> bytes:
+    return words(key, 4 * rounds(key) + 4)
 
 # The first n words of 4 bytes that a key is stretched to.
 fn words(key: bytes, n: int) -> w: bytes:
@@ -66,16 +75,58 @@ fn words(key: bytes, n: int) -> w: bytes:
     d = w[4 * i - 1]
     j = 4 * (i - size)
     if i % size == 0:
-        return w + [w[j] ^ other(b) ^ power(2, i // size - 1), w[j + 1] ^ other(c), w[j + 2] ^ other(d), w[j + 3] ^ other(a)]
+        return w
+            + [
+                w[j] ^ other(b) ^ power(2, i // size - 1),
+                w[j + 1] ^ other(c),
+                w[j + 2] ^ other(d),
+                w[j + 3] ^ other(a)
+            ]
     if size == 8 and i % size == 4:
         return w + [w[j] ^ other(a), w[j + 1] ^ other(b), w[j + 2] ^ other(c), w[j + 3] ^ other(d)]
     return w + [w[j] ^ a, w[j + 1] ^ b, w[j + 2] ^ c, w[j + 3] ^ d]
 
+# What takes the place of a byte. 1 is power(x, 255) for all x but 0.
+fn other(x: int) -> int:
+    y = power(x, 254)
+    return y ^ turned(y, 1) ^ turned(y, 2) ^ turned(y, 3) ^ turned(y, 4) ^ 0x63
+
+# x turned n places to the left within 8 bits.
+fn turned(x: int, n: int) -> int:
+    return (x << n | x >> 8 - n) % 256
+
+fn power(x: int, n: int) -> int:
+    decreases n
+    if n <= 0:
+        return 1
+    half = power(x, n // 2)
+    square = times(half, half)
+    return times(square, x) if n % 2 == 1 else square
+
+fn times(x: int, y: int) -> int:
+    decreases y
+    if y <= 0:
+        return 0
+    z = doubled(times(x, y // 2))
+    return z ^ x if y % 2 == 1 else z
+
+# A byte is a sum of powers of X, with a bit for each, and X**8 is
+# X**4 + X**3 + X + 1. This is x times X, and then x times y.
+fn doubled(x: int) -> int:
+    return (x << 1 ^ 0x1b) % 256 if x >= 128 else x << 1
+
 fn rounds(key: bytes) -> int:
     return len(key) // 4 + 6
 
-fn stretched(key: bytes) -> bytes:
-    return words(key, 4 * rounds(key) + 4)
+fn changed(s: bytes, k: bytes, at: int) -> t: bytes:
+    ensure len(t) == 16
+    return [s[i] ^ k[at + i] for i in range(16)]
+
+# The 16 bytes of a block are the four columns of a table, one after the other.
+# Each byte gives way to another one, and row n moves n places to the left.
+fn moved(s: bytes) -> t: bytes:
+    ensure len(t) == 16
+    return [other(s[(i + 4 * (i % 4)) % 16]) for i in range(16)]
 
 # The block after n rounds that are not the last one.
 fn after(s: bytes, w: bytes, n: int) -> t: bytes:
@@ -85,61 +136,30 @@ fn after(s: bytes, w: bytes, n: int) -> t: bytes:
         return changed(s, w, 0)
     return changed(mixed(moved(after(s, w, n - 1))), w, 16 * n)
 
-pub fn block(key: bytes, s: bytes) -> t: bytes:
+fn mixed(s: bytes) -> t: bytes:
     ensure len(t) == 16
-    w = stretched(key)
-    n = rounds(key)
-    return changed(moved(after(s, w, n - 1)), w, 16 * n)
+    return [
+        times(s[i], 2) ^ times(below(s, i, 1), 3) ^ below(s, i, 2) ^ below(s, i, 3)
+        for i in range(16)
+    ]
 
-# A key that is ready for use, made from its bytes.
-type Key(raw: bytes):
-    invariant len(self.raw) == 16 or len(self.raw) == 24 or len(self.raw) == 32
-
-    fn encrypt(self, s: bytes) -> bytes:
-        require len(s) == 16
-        return block(self.raw, s)
-
-    # The block that sixteen zero bytes encrypt to, which GCM hashes with.
-    fn hashKey(self) -> bytes:
-        return block(self.raw, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
-
-    # The block that encrypt made s of.
-    fn decrypt(self, s: bytes) -> bytes:
-        require len(s) == 16 and all(0 <= b < 256 for b in s) and all(0 <= b < 256 for b in self.raw)
-        ensure len(result) == 16 and all(0 <= b < 256 for b in result)
-        ensure block(self.raw, result) == s
-
-    # The same for many blocks, one after the other.
-    fn decryptAll(self, s: bytes) -> bytes:
-        require len(s) % 16 == 0 and all(0 <= b < 256 for b in s) and all(0 <= b < 256 for b in self.raw)
-        ensure len(result) == len(s) and all(0 <= b < 256 for b in result)
-        ensure all(block(self.raw, result[16 * k:16 * k + 16]) == s[16 * k:16 * k + 16] for k in range(len(s) // 16))
-
-    # Encrypts data, and decrypts what was encrypted, with the blocks that the
-    # nonce gives with the numbers from count on behind it. One key must never
-    # take the same nonce and number twice.
-    fn applyCtr(self, nonce: bytes, count: int, data: bytes) -> bytes:
-        require len(nonce) == 12 and 0 <= count and count + len(data) // 16 < 0x100000000
-        return stream(self.raw, nonce, count, data)
-
-fn numbered(nonce: bytes, n: int) -> bytes:
-    return nonce[:12] + [n // 0x1000000 % 256, n // 0x10000 % 256, n // 0x100 % 256, n % 256]
+# The byte n places below the byte i, in the same column.
+fn below(s: bytes, i: int, n: int) -> int:
+    return s[i // 4 * 4 + (i + n) % 4]
 
 pub fn stream(key: bytes, nonce: bytes, count: int, data: bytes) -> t: bytes:
     ensure len(t) == len(data)
-    return [data[i] ^ block(key, numbered(nonce, count + i // 16))[i % 16] for i in range(len(data))]
-
-fn newKey(raw: bytes) -> Key:
-    require len(raw) == 16 or len(raw) == 24 or len(raw) == 32
-    return Key(raw)
+    return [
+        data[i] ^ block(key, numbered(nonce, count + i // 16))[i % 16] for i in range(len(data))
+    ]
 
 # What encrypts data also decrypts it.
 pub law crossesBack(key: bytes, nonce: bytes, count: int, data: bytes):
     ensure stream(key, nonce, count, stream(key, nonce, count, data)) == data
 
-# No two blocks give the same one.
-pub law blockComesBack(key: bytes, s: bytes, t: bytes):
-    require len(key) == 16 or len(key) == 24 or len(key) == 32
-    require len(s) == 16 and len(t) == 16
-    require all(0 <= b < 256 for b in key) and all(0 <= b < 256 for b in s) and all(0 <= b < 256 for b in t)
-    ensure s == t or block(key, s) != block(key, t)
+fn numbered(nonce: bytes, n: int) -> bytes:
+    return nonce[:12] + [n // 0x1000000 % 256, n // 0x10000 % 256, n // 0x100 % 256, n % 256]
+
+fn newKey(raw: bytes) -> Key:
+    require len(raw) == 16 or len(raw) == 24 or len(raw) == 32
+    return Key(raw)

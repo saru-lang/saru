@@ -1,157 +1,5 @@
 # What is written of a moment and of a length of time is text.
 
-lemma joinTexts(a: bytes, b: bytes):
-    require string.isText(a) and string.isText(b)
-    ensure string.isText(a + b)
-    string.joinedIsText(a, b)
-
-lemma paddedIsText(n: int, width: int):
-    ensure all(0 <= c < 0x80 for c in padded(n, width)) and string.isText(padded(n, width))
-    decreases width
-    if width > 0:
-        paddedIsText(n // 10, width - 1)
-        assert '0' <= '0' + n % 10 <= '9'
-    string.asciiIsText(padded(n, width))
-
-lemma momentIsText(m: Moment):
-    ensure string.isText(rfcText(m))
-    paddedIsText(m.date.year, 4)
-    paddedIsText(m.date.month, 2)
-    paddedIsText(m.date.day, 2)
-    paddedIsText(m.hour, 2)
-    paddedIsText(m.minute, 2)
-    paddedIsText(m.second, 2)
-    fractionIsText(m.nanos)
-    offsetIsText(m.offset // minute)
-    a = padded(m.date.year, 4) + "-" + padded(m.date.month, 2) + "-" + padded(m.date.day, 2) + "T"
-    b = padded(m.hour, 2) + ":" + padded(m.minute, 2) + ":" + padded(m.second, 2)
-    string.asciiIsText(a)
-    string.asciiIsText(b)
-    joinTexts(a, b)
-    joinTexts(a + b, fraction(m.nanos))
-    joinTexts(a + b + fraction(m.nanos), offsetText(m.offset // minute))
-    assert rfcText(m) == a + b + fraction(m.nanos) + offsetText(m.offset // minute)
-
-lemma fractionIsText(nanos: int):
-    ensure string.isText(fraction(nanos))
-    paddedIsText(nanos // 1000000, 3)
-    paddedIsText(nanos // 1000, 6)
-    paddedIsText(nanos, 9)
-    assert string.isText("") and string.isText(".")
-    joinTexts(".", padded(nanos // 1000000, 3))
-    joinTexts(".", padded(nanos // 1000, 6))
-    joinTexts(".", padded(nanos, 9))
-
-lemma offsetIsText(offset: int):
-    ensure string.isText(offsetText(offset))
-    size = -offset if offset < 0 else offset
-    paddedIsText(size // 60, 2)
-    paddedIsText(size % 60, 2)
-    assert string.isText("Z")
-    if offset != 0:
-        sign: bytes = "-" if offset < 0 else "+"
-        string.asciiIsText(sign + padded(size // 60, 2) + ":" + padded(size % 60, 2))
-
-lemma durationIsText(d: Duration):
-    ensure string.isText(durationText(d))
-    lengthIsText(d.nanos)
-    lengthIsText(-d.nanos)
-    assert string.isText("-")
-    joinTexts("-", lengthText(-d.nanos))
-
-lemma lengthIsText(n: int):
-    ensure string.isText(lengthText(n))
-    seconds = n // giga
-    string.intIsText(n)
-    string.intIsText(seconds // 3600)
-    string.intIsText(seconds % 3600 // 60)
-    assert string.isText("0s") and string.isText("ns") and string.isText("µs") and string.isText("ms")
-    assert string.isText("h") and string.isText("m") and string.isText("s") and string.isText("")
-    amountIsText(n, 1000, 3)
-    amountIsText(n, 1000000, 6)
-    amountIsText(n % (60 * giga), giga, 9)
-    joinTexts(n.decimal(), "ns")
-    joinTexts(amountText(n, 1000, 3), "µs")
-    joinTexts(amountText(n, 1000000, 6), "ms")
-    hours: bytes = (seconds // 3600).decimal() + "h" if seconds >= 3600 else ""
-    minutes: bytes = (seconds % 3600 // 60).decimal() + "m" if seconds >= 60 else ""
-    joinTexts((seconds // 3600).decimal(), "h")
-    joinTexts((seconds % 3600 // 60).decimal(), "m")
-    joinTexts(hours, minutes)
-    joinTexts(hours + minutes, amountText(n % (60 * giga), giga, 9))
-    joinTexts(hours + minutes + amountText(n % (60 * giga), giga, 9), "s")
-
-lemma amountIsText(n: int, unit: int, width: int):
-    ensure string.isText(amountText(n, unit, width))
-    string.intIsText(n // unit)
-    zerosAreText(n % unit, width)
-    assert string.isText(".")
-    joinTexts((n // unit).decimal(), ".")
-    joinTexts((n // unit).decimal() + ".", withoutZeros(n % unit, width))
-
-lemma zerosAreText(n: int, width: int):
-    ensure string.isText(withoutZeros(n, width))
-    decreases width
-    paddedIsText(n, width)
-    if width > 1 and n % 10 == 0:
-        zerosAreText(n // 10, width - 1)
-
-# The direct way to write a moment writes what the layout says.
-lemma rfcIsLayout(m: Moment):
-    require m.isValid()
-    ensure isLayout(rfc3339) and formatFrom(m, rfc3339, 0) == rfcText(m)
-    l: bytes = rfc3339
-    assert formatFrom(m, l, 23) == ""
-    assert pieceAt(l, 20) == "%:Z" and shown(m, "%:Z") == offsetText(m.offset // minute)
-    assert formatFrom(m, l, 20) == offsetText(m.offset // minute) + formatFrom(m, l, 23)
-    assert pieceAt(l, 17) == "%.f" and shown(m, "%.f") == fraction(m.nanos)
-    assert formatFrom(m, l, 17) == fraction(m.nanos) + formatFrom(m, l, 20)
-    assert pieceAt(l, 15) == "%S" and shown(m, "%S") == padded(m.second, 2)
-    assert formatFrom(m, l, 15) == padded(m.second, 2) + formatFrom(m, l, 17)
-    assert pieceAt(l, 14) == ":" and shown(m, ":") == ":"
-    assert formatFrom(m, l, 14) == ":" + formatFrom(m, l, 15)
-    assert pieceAt(l, 12) == "%M" and shown(m, "%M") == padded(m.minute, 2)
-    assert formatFrom(m, l, 12) == padded(m.minute, 2) + formatFrom(m, l, 14)
-    assert pieceAt(l, 11) == ":" and shown(m, ":") == ":"
-    assert formatFrom(m, l, 11) == ":" + formatFrom(m, l, 12)
-    assert pieceAt(l, 9) == "%H" and shown(m, "%H") == padded(m.hour, 2)
-    assert formatFrom(m, l, 9) == padded(m.hour, 2) + formatFrom(m, l, 11)
-    assert pieceAt(l, 8) == "T" and shown(m, "T") == "T"
-    assert formatFrom(m, l, 8) == "T" + formatFrom(m, l, 9)
-    assert pieceAt(l, 6) == "%d" and shown(m, "%d") == padded(m.date.day, 2)
-    assert formatFrom(m, l, 6) == padded(m.date.day, 2) + formatFrom(m, l, 8)
-    assert pieceAt(l, 5) == "-" and shown(m, "-") == "-"
-    assert formatFrom(m, l, 5) == "-" + formatFrom(m, l, 6)
-    assert pieceAt(l, 3) == "%m" and shown(m, "%m") == padded(m.date.month, 2)
-    assert formatFrom(m, l, 3) == padded(m.date.month, 2) + formatFrom(m, l, 5)
-    assert pieceAt(l, 2) == "-" and shown(m, "-") == "-"
-    assert formatFrom(m, l, 2) == "-" + formatFrom(m, l, 3)
-    assert pieceAt(l, 0) == "%Y" and shown(m, "%Y") == padded(m.date.year, 4)
-    assert formatFrom(m, l, 0) == padded(m.date.year, 4) + formatFrom(m, l, 2)
-
-# A layout that is text gives text. done is what is written ahead of the rest of it.
-lemma layoutIsText(m: Moment, layout: bytes, i: int, done: bytes):
-    require m.isValid() and 0 <= i <= len(layout) and string.isText(done + layout[i:]) and isWhole(layout, i)
-    ensure string.isText(done + formatFrom(m, layout, i))
-    decreases len(layout) - i
-    if i < len(layout):
-        piece = pieceAt(layout, i)
-        next = i + len(piece)
-        new = shown(m, piece)
-        assert done + piece + layout[next:] == done + layout[i:]
-        if layout[i] == '%':
-            shownIsPlain(m, piece)
-            assert all(isPlain(p) for p in pieces())
-            string.asciiIsText(piece)
-            string.asciiIsText(new)
-            string.swappedIsText(done, piece, layout[next:], new)
-        else:
-            notPieceShown(m, layout, i)
-        layoutIsText(m, layout, next, done + new)
-        assert done + new + formatFrom(m, layout, next) == done + formatFrom(m, layout, i)
-    else:
-        assert formatFrom(m, layout, i) == layout[i:]
-
 proof plainStays(m: Moment, layout: string):
     plainFrom(m, layout, 0)
     string.asciiIsText(formatFrom(m, layout, 0))
@@ -167,11 +15,6 @@ lemma plainFrom(m: Moment, layout: bytes, i: int):
             notPieceShown(m, layout, i)
         plainFrom(m, layout, i + len(pieceAt(layout, i)))
         plainJoins(shown(m, pieceAt(layout, i)), formatFrom(m, layout, i + len(pieceAt(layout, i))))
-
-lemma plainJoins(a: bytes, b: bytes):
-    require isPlain(a) and isPlain(b)
-    ensure isPlain(a + b)
-    pass
 
 lemma shownIsPlain(m: Moment, piece: bytes):
     require m.isValid() and piece in pieces()
@@ -264,6 +107,18 @@ lemma datesArePlain(m: Moment):
     space: bytes = " " if m.date.day < 10 else ""
     plainJoins(space, m.date.day.decimal())
 
+lemma intIsPlain(n: int):
+    require 0 <= n
+    ensure isPlain(n.decimal())
+    digitsArePlain(n)
+
+lemma digitsArePlain(n: int):
+    require 0 <= n
+    ensure isPlain(n.digits())
+    decreases n
+    if n >= 10:
+        digitsArePlain(n // 10)
+
 lemma namesArePlain(m: Moment):
     require m.isValid()
     ensure isPlain(shown(m, "%B"))
@@ -272,6 +127,16 @@ lemma namesArePlain(m: Moment):
     ensure isPlain(shown(m, "%a"))
     monthIsPlain(m.date.month)
     weekdayIsPlain(m.date.weekday())
+
+lemma monthIsPlain(month: int):
+    require 1 <= month <= 12
+    ensure isPlain(monthName(month).bytes) and isPlain(monthName(month).bytes[:3])
+    assert all(' ' <= c <= '~' for c in monthName(month).bytes)
+
+lemma weekdayIsPlain(day: int):
+    require 0 <= day < 7
+    ensure isPlain(weekdayName(day).bytes) and isPlain(weekdayName(day).bytes[:3])
+    assert all(' ' <= c <= '~' for c in weekdayName(day).bytes)
 
 lemma clocksArePlain(m: Moment):
     require m.isValid()
@@ -307,6 +172,13 @@ lemma restIsPlain(m: Moment):
     paddedIsPlain(m.nanos, 9)
     fractionIsPlain(m.nanos)
 
+lemma fractionIsPlain(nanos: int):
+    require 0 <= nanos < giga
+    ensure isPlain(fraction(nanos))
+    paddedIsPlain(nanos // 1000000, 3)
+    paddedIsPlain(nanos // 1000, 6)
+    paddedIsPlain(nanos, 9)
+
 lemma offsetsArePlain(m: Moment):
     require m.isValid()
     ensure isPlain(shown(m, "%:Z"))
@@ -324,13 +196,6 @@ lemma offsetsArePlain(m: Moment):
     plainJoins(sign + padded(size // 60, 2), ":")
     plainJoins(sign + padded(size // 60, 2) + ":", padded(size % 60, 2))
 
-lemma fractionIsPlain(nanos: int):
-    require 0 <= nanos < giga
-    ensure isPlain(fraction(nanos))
-    paddedIsPlain(nanos // 1000000, 3)
-    paddedIsPlain(nanos // 1000, 6)
-    paddedIsPlain(nanos, 9)
-
 lemma offsetIsPlain(offset: int):
     require -1440 < offset < 1440
     ensure isPlain(offsetText(offset))
@@ -338,24 +203,165 @@ lemma offsetIsPlain(offset: int):
     paddedIsPlain(size // 60, 2)
     paddedIsPlain(size % 60, 2)
 
-lemma intIsPlain(n: int):
-    require 0 <= n
-    ensure isPlain(n.decimal())
-    digitsArePlain(n)
+lemma plainJoins(a: bytes, b: bytes):
+    require isPlain(a) and isPlain(b)
+    ensure isPlain(a + b)
+    pass
 
-lemma digitsArePlain(n: int):
-    require 0 <= n
-    ensure isPlain(n.digits())
-    decreases n
-    if n >= 10:
-        digitsArePlain(n // 10)
+lemma momentIsText(m: Moment):
+    ensure string.isText(rfcText(m))
+    paddedIsText(m.date.year, 4)
+    paddedIsText(m.date.month, 2)
+    paddedIsText(m.date.day, 2)
+    paddedIsText(m.hour, 2)
+    paddedIsText(m.minute, 2)
+    paddedIsText(m.second, 2)
+    fractionIsText(m.nanos)
+    offsetIsText(m.offset // minute)
+    a = padded(m.date.year, 4) + "-" + padded(m.date.month, 2) + "-" + padded(m.date.day, 2) + "T"
+    b = padded(m.hour, 2) + ":" + padded(m.minute, 2) + ":" + padded(m.second, 2)
+    string.asciiIsText(a)
+    string.asciiIsText(b)
+    joinTexts(a, b)
+    joinTexts(a + b, fraction(m.nanos))
+    joinTexts(a + b + fraction(m.nanos), offsetText(m.offset // minute))
+    assert rfcText(m) == a + b + fraction(m.nanos) + offsetText(m.offset // minute)
 
-lemma monthIsPlain(month: int):
-    require 1 <= month <= 12
-    ensure isPlain(monthName(month).bytes) and isPlain(monthName(month).bytes[:3])
-    assert all(' ' <= c <= '~' for c in monthName(month).bytes)
+lemma paddedIsText(n: int, width: int):
+    ensure all(0 <= c < 0x80 for c in padded(n, width)) and string.isText(padded(n, width))
+    decreases width
+    if width > 0:
+        paddedIsText(n // 10, width - 1)
+        assert '0' <= '0' + n % 10 <= '9'
+    string.asciiIsText(padded(n, width))
 
-lemma weekdayIsPlain(day: int):
-    require 0 <= day < 7
-    ensure isPlain(weekdayName(day).bytes) and isPlain(weekdayName(day).bytes[:3])
-    assert all(' ' <= c <= '~' for c in weekdayName(day).bytes)
+lemma fractionIsText(nanos: int):
+    ensure string.isText(fraction(nanos))
+    paddedIsText(nanos // 1000000, 3)
+    paddedIsText(nanos // 1000, 6)
+    paddedIsText(nanos, 9)
+    assert string.isText("") and string.isText(".")
+    joinTexts(".", padded(nanos // 1000000, 3))
+    joinTexts(".", padded(nanos // 1000, 6))
+    joinTexts(".", padded(nanos, 9))
+
+lemma offsetIsText(offset: int):
+    ensure string.isText(offsetText(offset))
+    size = -offset if offset < 0 else offset
+    paddedIsText(size // 60, 2)
+    paddedIsText(size % 60, 2)
+    assert string.isText("Z")
+    if offset != 0:
+        sign: bytes = "-" if offset < 0 else "+"
+        string.asciiIsText(sign + padded(size // 60, 2) + ":" + padded(size % 60, 2))
+
+lemma joinTexts(a: bytes, b: bytes):
+    require string.isText(a) and string.isText(b)
+    ensure string.isText(a + b)
+    string.joinedIsText(a, b)
+
+lemma durationIsText(d: Duration):
+    ensure string.isText(durationText(d))
+    lengthIsText(d.nanos)
+    lengthIsText(-d.nanos)
+    assert string.isText("-")
+    joinTexts("-", lengthText(-d.nanos))
+
+lemma lengthIsText(n: int):
+    ensure string.isText(lengthText(n))
+    seconds = n // giga
+    string.intIsText(n)
+    string.intIsText(seconds // 3600)
+    string.intIsText(seconds % 3600 // 60)
+    assert string.isText("0s")
+        and string.isText("ns")
+        and string.isText("µs")
+        and string.isText("ms")
+    assert string.isText("h") and string.isText("m") and string.isText("s") and string.isText("")
+    amountIsText(n, 1000, 3)
+    amountIsText(n, 1000000, 6)
+    amountIsText(n % (60 * giga), giga, 9)
+    joinTexts(n.decimal(), "ns")
+    joinTexts(amountText(n, 1000, 3), "µs")
+    joinTexts(amountText(n, 1000000, 6), "ms")
+    hours: bytes = (seconds // 3600).decimal() + "h" if seconds >= 3600 else ""
+    minutes: bytes = (seconds % 3600 // 60).decimal() + "m" if seconds >= 60 else ""
+    joinTexts((seconds // 3600).decimal(), "h")
+    joinTexts((seconds % 3600 // 60).decimal(), "m")
+    joinTexts(hours, minutes)
+    joinTexts(hours + minutes, amountText(n % (60 * giga), giga, 9))
+    joinTexts(hours + minutes + amountText(n % (60 * giga), giga, 9), "s")
+
+lemma amountIsText(n: int, unit: int, width: int):
+    ensure string.isText(amountText(n, unit, width))
+    string.intIsText(n // unit)
+    zerosAreText(n % unit, width)
+    assert string.isText(".")
+    joinTexts((n // unit).decimal(), ".")
+    joinTexts((n // unit).decimal() + ".", withoutZeros(n % unit, width))
+
+lemma zerosAreText(n: int, width: int):
+    ensure string.isText(withoutZeros(n, width))
+    decreases width
+    paddedIsText(n, width)
+    if width > 1 and n % 10 == 0:
+        zerosAreText(n // 10, width - 1)
+
+# The direct way to write a moment writes what the layout says.
+lemma rfcIsLayout(m: Moment):
+    require m.isValid()
+    ensure isLayout(rfc3339) and formatFrom(m, rfc3339, 0) == rfcText(m)
+    l: bytes = rfc3339
+    assert formatFrom(m, l, 23) == ""
+    assert pieceAt(l, 20) == "%:Z" and shown(m, "%:Z") == offsetText(m.offset // minute)
+    assert formatFrom(m, l, 20) == offsetText(m.offset // minute) + formatFrom(m, l, 23)
+    assert pieceAt(l, 17) == "%.f" and shown(m, "%.f") == fraction(m.nanos)
+    assert formatFrom(m, l, 17) == fraction(m.nanos) + formatFrom(m, l, 20)
+    assert pieceAt(l, 15) == "%S" and shown(m, "%S") == padded(m.second, 2)
+    assert formatFrom(m, l, 15) == padded(m.second, 2) + formatFrom(m, l, 17)
+    assert pieceAt(l, 14) == ":" and shown(m, ":") == ":"
+    assert formatFrom(m, l, 14) == ":" + formatFrom(m, l, 15)
+    assert pieceAt(l, 12) == "%M" and shown(m, "%M") == padded(m.minute, 2)
+    assert formatFrom(m, l, 12) == padded(m.minute, 2) + formatFrom(m, l, 14)
+    assert pieceAt(l, 11) == ":" and shown(m, ":") == ":"
+    assert formatFrom(m, l, 11) == ":" + formatFrom(m, l, 12)
+    assert pieceAt(l, 9) == "%H" and shown(m, "%H") == padded(m.hour, 2)
+    assert formatFrom(m, l, 9) == padded(m.hour, 2) + formatFrom(m, l, 11)
+    assert pieceAt(l, 8) == "T" and shown(m, "T") == "T"
+    assert formatFrom(m, l, 8) == "T" + formatFrom(m, l, 9)
+    assert pieceAt(l, 6) == "%d" and shown(m, "%d") == padded(m.date.day, 2)
+    assert formatFrom(m, l, 6) == padded(m.date.day, 2) + formatFrom(m, l, 8)
+    assert pieceAt(l, 5) == "-" and shown(m, "-") == "-"
+    assert formatFrom(m, l, 5) == "-" + formatFrom(m, l, 6)
+    assert pieceAt(l, 3) == "%m" and shown(m, "%m") == padded(m.date.month, 2)
+    assert formatFrom(m, l, 3) == padded(m.date.month, 2) + formatFrom(m, l, 5)
+    assert pieceAt(l, 2) == "-" and shown(m, "-") == "-"
+    assert formatFrom(m, l, 2) == "-" + formatFrom(m, l, 3)
+    assert pieceAt(l, 0) == "%Y" and shown(m, "%Y") == padded(m.date.year, 4)
+    assert formatFrom(m, l, 0) == padded(m.date.year, 4) + formatFrom(m, l, 2)
+
+# A layout that is text gives text. done is what is written ahead of the rest of it.
+lemma layoutIsText(m: Moment, layout: bytes, i: int, done: bytes):
+    require m.isValid()
+        and 0 <= i <= len(layout)
+        and string.isText(done + layout[i:])
+        and isWhole(layout, i)
+    ensure string.isText(done + formatFrom(m, layout, i))
+    decreases len(layout) - i
+    if i < len(layout):
+        piece = pieceAt(layout, i)
+        next = i + len(piece)
+        new = shown(m, piece)
+        assert done + piece + layout[next:] == done + layout[i:]
+        if layout[i] == '%':
+            shownIsPlain(m, piece)
+            assert all(isPlain(p) for p in pieces())
+            string.asciiIsText(piece)
+            string.asciiIsText(new)
+            string.swappedIsText(done, piece, layout[next:], new)
+        else:
+            notPieceShown(m, layout, i)
+        layoutIsText(m, layout, next, done + new)
+        assert done + new + formatFrom(m, layout, next) == done + formatFrom(m, layout, i)
+    else:
+        assert formatFrom(m, layout, i) == layout[i:]

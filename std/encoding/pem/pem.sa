@@ -1,5 +1,13 @@
 use std::encoding::base64
 
+impl bare(line: bytes) -> view bytes:
+    mut n = len(line)
+    while n > 0 and (line[n - 1] == ' ' or line[n - 1] == '\r' or line[n - 1] == '\t'):
+        invariant 0 <= n <= len(line) and bare(line[:n]) == bare(line)
+        decreases n
+        n -= 1
+    return line[:n]
+
 impl begins(label: bytes) -> bytes:
     mut out: bytes = []
     out.reserve(16 + len(label))
@@ -15,14 +23,6 @@ impl ends(label: bytes) -> bytes:
     out.append(label)
     out.append("-----")
     return out
-
-impl bare(line: bytes) -> view bytes:
-    mut n = len(line)
-    while n > 0 and (line[n - 1] == ' ' or line[n - 1] == '\r' or line[n - 1] == '\t'):
-        invariant 0 <= n <= len(line) and bare(line[:n]) == bare(line)
-        decreases n
-        n -= 1
-    return line[:n]
 
 impl nextLine(lines: List[view bytes], line: bytes, i: int) -> int:
     if i >= len(lines):
@@ -45,6 +45,11 @@ impl joined(lines: List[view bytes], fromLine: int, to: int) -> bytes:
         out.append(bare(lines[i]))
         i += 1
     return out
+
+pub impl decode(s: bytes, label: string) -> List[bytes]:
+    lines = s.split("\n")
+    res = allBlocks(lines, label)
+    return res
 
 fn allBlocks(lines: List[view bytes], label: bytes) -> List[bytes]:
     ensure result == blocks(lines, label, 0)
@@ -69,11 +74,6 @@ fn allBlocks(lines: List[view bytes], label: bytes) -> List[bytes]:
             case None:
                 i = last + 1
     return out
-
-pub impl decode(s: bytes, label: string) -> List[bytes]:
-    lines = s.split("\n")
-    res = allBlocks(lines, label)
-    return res
 
 pub impl encode(data: bytes, label: string) -> string:
     code = base64.encode(data, base64.Standard, true)
@@ -106,133 +106,6 @@ pub impl encode(data: bytes, label: string) -> string:
         assert out == blockOf(text, label)
     return string.fromValid(out)
 
-fn isAscii(s: bytes) -> bool:
-    return all(0 <= c < 0x80 for c in s)
-
-lemma brokenIsAscii(text: bytes, n: int):
-    require 0 <= n and isAscii(text)
-    ensure isAscii(broken(text, n))
-    decreases n
-    if n > 0:
-        brokenIsAscii(text, n - 1)
-        line = text[lineWidth * (n - 1):lineWidth * n]
-        assert all(0 <= line[k] < 0x80 for k in range(len(line))):
-            assert line[k] == text[lineWidth * (n - 1) + k]
-
-lemma blockIsText(text: bytes, label: bytes):
-    require all('+' <= c <= 'z' for c in text) and string.isText(label)
-    ensure string.isText(blockOf(text, label))
-    lines = broken(text, (len(text) + lineWidth - 1) // lineWidth)
-    assert isAscii(text)
-    brokenIsAscii(text, (len(text) + lineWidth - 1) // lineWidth)
-    around("-----BEGIN ", label, "-----" + "\n" + lines + "-----END ")
-    around("-----BEGIN " + label + ("-----" + "\n" + lines + "-----END "), label, "-----" + "\n")
-    assert blockOf(text, label)
-        == "-----BEGIN " + label + ("-----" + "\n" + lines + "-----END ") + label + ("-----" + "\n")
-
-lemma around(a: bytes, label: bytes, b: bytes):
-    require (isAscii(a) or string.isText(a)) and string.isText(label) and isAscii(b)
-    ensure string.isText(a + label + b)
-    if isAscii(a):
-        string.asciiIsText(a)
-    string.asciiIsText(b)
-    string.joinedIsText(a, label)
-    string.joinedIsText(a + label, b)
-
-# The lines of base64 from the one numbered i on.
-fn linesFrom(text: bytes, i: int, n: int) -> List[bytes]:
-    decreases n - i
-    require 0 <= i
-    ensure len(result) == (0 if i >= n else n - i)
-    if i >= n:
-        return []
-    return [text[lineWidth * i:lineWidth * (i + 1)]] + linesFrom(text, i + 1, n)
-
-fn brokenFrom(text: bytes, i: int, n: int) -> bytes:
-    decreases n - i
-    require 0 <= i
-    if i >= n:
-        return ""
-    return text[lineWidth * i:lineWidth * (i + 1)] + "\n" + brokenFrom(text, i + 1, n)
-
-lemma brokenSplit(text: bytes, i: int, n: int):
-    require 0 <= i <= n
-    ensure broken(text, i) + brokenFrom(text, i, n) == broken(text, n)
-    decreases n - i
-    pass
-
-lemma splitLine(line: bytes, rest: bytes):
-    require all(c != '\n' for c in line)
-    ensure (line + "\n" + rest).split("\n") == [line] + rest.split("\n")
-    s = line + "\n" + rest
-    assert all(s[k] != '\n' for k in range(len(line)))
-    assert s[len(line)] == '\n'
-    bytes.splitAt(s, '\n', len(line))
-    assert s[:len(line)] == line
-    assert s[len(line) + 1:] == rest
-
-lemma splitLines(text: bytes, i: int, n: int, rest: bytes):
-    require 0 <= i <= n and all(c != '\n' for c in text)
-    require n <= 0 or lineWidth * (n - 1) <= len(text)
-    ensure (brokenFrom(text, i, n) + rest).split("\n") == linesFrom(text, i, n) + rest.split("\n")
-    decreases n - i
-    if i < n:
-        splitLines(text, i + 1, n, rest)
-        line = text[lineWidth * i:lineWidth * (i + 1)]
-        piece(text, lineWidth * i, lineWidth * (i + 1), '\n')
-        tail = brokenFrom(text, i + 1, n) + rest
-        assert brokenFrom(text, i, n) + rest == line + "\n" + tail
-        splitLine(line, tail)
-        assert linesFrom(text, i, n) == [line] + linesFrom(text, i + 1, n)
-    else:
-        assert brokenFrom(text, i, n) + rest == rest
-
-lemma nextFinds(lines: List[bytes], line: bytes, i: int, at: int):
-    require 0 <= i <= at < len(lines) and bare(lines[at]) == line
-    require all(bare(lines[j]) != line for j in range(i, at))
-    ensure nextLine(lines, line, i) == at
-    decreases at - i
-    pass
-
-lemma linesAre(text: bytes, i: int, n: int, k: int):
-    require 0 <= i <= k < n
-    ensure linesFrom(text, i, n)[k - i] == text[lineWidth * k:lineWidth * (k + 1)]
-    decreases k - i
-    pass
-
-lemma joinedLines(lines: List[bytes], text: bytes, n: int, m: int):
-    require 0 <= m <= n and n + 1 <= len(lines)
-    require n <= 0 or lineWidth * (n - 1) <= len(text)
-    require all(bare(lines[k + 1]) == text[lineWidth * k:lineWidth * (k + 1)] for k in range(n))
-    ensure joined(lines, 1, 1 + m) == text[:lineWidth * m]
-    decreases m
-    pass
-
-lemma piece(s: bytes, a: int, b: int, c: int):
-    require 0 <= a <= len(s) and a <= b and all(x != c for x in s)
-    ensure all(x != c for x in s[a:b])
-    mut hi = b
-    if len(s) < b:
-        hi = len(s)
-        assert s[a:b] == s[a:hi]
-    assert all(s[a:hi][k] != c for k in range(hi - a)):
-        assert s[a:hi][k] == s[a + k]
-
-# What has '-' in it is no base64.
-lemma noDash(s: bytes):
-    require base64.decode(s, base64.Standard) is Some
-    ensure all(c != '-' for c in s)
-    assert all(s[k] != '-' for k in range(len(s))):
-        if s[k] == '-':
-            mut bare = s
-            if len(s) % 4 == 0 and s[len(s) - 1] == '=':
-                bare = s[:len(s) - 1]
-                if s[len(s) - 2] == '=':
-                    bare = s[:len(s) - 2]
-            assert k < len(bare)
-            assert bare[k] == '-'
-            assert base64.decode(s, base64.Standard) is None
-
 proof comesBack(data: bytes, label: string):
     text = base64.encode(data, base64.Standard, true).bytes
     base64.comesBack(data, base64.Standard, true)
@@ -263,7 +136,10 @@ proof comesBack(data: bytes, label: string):
     assert lines[0] == begin and lines[n + 1] == end and lines[n + 2] == ""
     assert bare(begin) == begin
     assert bare(end) == end
-    assert all(bare(lines[k + 1]) == text[lineWidth * k:lineWidth * (k + 1)] and bare(lines[k + 1]) != end for k in range(n)):
+    assert all(
+        bare(lines[k + 1]) == text[lineWidth * k:lineWidth * (k + 1)] and bare(lines[k + 1]) != end
+        for k in range(n)
+    ):
         linesAre(text, 0, n, k)
         line = text[lineWidth * k:lineWidth * (k + 1)]
         assert lines[k + 1] == line
@@ -284,3 +160,130 @@ proof comesBack(data: bytes, label: string):
     assert nextLine(lines, begin, n + 2) == n + 3
     assert blocks(lines, label, n + 2) == []
     assert blocks(lines, label, 0) == [data]
+
+# What has '-' in it is no base64.
+lemma noDash(s: bytes):
+    require base64.decode(s, base64.Standard) is Some
+    ensure all(c != '-' for c in s)
+    assert all(s[k] != '-' for k in range(len(s))):
+        if s[k] == '-':
+            mut bare = s
+            if len(s) % 4 == 0 and s[len(s) - 1] == '=':
+                bare = s[:len(s) - 1]
+                if s[len(s) - 2] == '=':
+                    bare = s[:len(s) - 2]
+            assert k < len(bare)
+            assert bare[k] == '-'
+            assert base64.decode(s, base64.Standard) is None
+
+lemma brokenSplit(text: bytes, i: int, n: int):
+    require 0 <= i <= n
+    ensure broken(text, i) + brokenFrom(text, i, n) == broken(text, n)
+    decreases n - i
+    pass
+
+fn brokenFrom(text: bytes, i: int, n: int) -> bytes:
+    decreases n - i
+    require 0 <= i
+    if i >= n:
+        return ""
+    return text[lineWidth * i:lineWidth * (i + 1)] + "\n" + brokenFrom(text, i + 1, n)
+
+lemma splitLine(line: bytes, rest: bytes):
+    require all(c != '\n' for c in line)
+    ensure (line + "\n" + rest).split("\n") == [line] + rest.split("\n")
+    s = line + "\n" + rest
+    assert all(s[k] != '\n' for k in range(len(line)))
+    assert s[len(line)] == '\n'
+    bytes.splitAt(s, '\n', len(line))
+    assert s[:len(line)] == line
+    assert s[len(line) + 1:] == rest
+
+lemma splitLines(text: bytes, i: int, n: int, rest: bytes):
+    require 0 <= i <= n and all(c != '\n' for c in text)
+    require n <= 0 or lineWidth * (n - 1) <= len(text)
+    ensure (brokenFrom(text, i, n) + rest).split("\n") == linesFrom(text, i, n) + rest.split("\n")
+    decreases n - i
+    if i < n:
+        splitLines(text, i + 1, n, rest)
+        line = text[lineWidth * i:lineWidth * (i + 1)]
+        piece(text, lineWidth * i, lineWidth * (i + 1), '\n')
+        tail = brokenFrom(text, i + 1, n) + rest
+        assert brokenFrom(text, i, n) + rest == line + "\n" + tail
+        splitLine(line, tail)
+        assert linesFrom(text, i, n) == [line] + linesFrom(text, i + 1, n)
+    else:
+        assert brokenFrom(text, i, n) + rest == rest
+
+lemma piece(s: bytes, a: int, b: int, c: int):
+    require 0 <= a <= len(s) and a <= b and all(x != c for x in s)
+    ensure all(x != c for x in s[a:b])
+    mut hi = b
+    if len(s) < b:
+        hi = len(s)
+        assert s[a:b] == s[a:hi]
+    assert all(s[a:hi][k] != c for k in range(hi - a)):
+        assert s[a:hi][k] == s[a + k]
+
+# The lines of base64 from the one numbered i on.
+fn linesFrom(text: bytes, i: int, n: int) -> List[bytes]:
+    decreases n - i
+    require 0 <= i
+    ensure len(result) == (0 if i >= n else n - i)
+    if i >= n:
+        return []
+    return [text[lineWidth * i:lineWidth * (i + 1)]] + linesFrom(text, i + 1, n)
+
+lemma linesAre(text: bytes, i: int, n: int, k: int):
+    require 0 <= i <= k < n
+    ensure linesFrom(text, i, n)[k - i] == text[lineWidth * k:lineWidth * (k + 1)]
+    decreases k - i
+    pass
+
+lemma nextFinds(lines: List[bytes], line: bytes, i: int, at: int):
+    require 0 <= i <= at < len(lines) and bare(lines[at]) == line
+    require all(bare(lines[j]) != line for j in range(i, at))
+    ensure nextLine(lines, line, i) == at
+    decreases at - i
+    pass
+
+lemma joinedLines(lines: List[bytes], text: bytes, n: int, m: int):
+    require 0 <= m <= n and n + 1 <= len(lines)
+    require n <= 0 or lineWidth * (n - 1) <= len(text)
+    require all(bare(lines[k + 1]) == text[lineWidth * k:lineWidth * (k + 1)] for k in range(n))
+    ensure joined(lines, 1, 1 + m) == text[:lineWidth * m]
+    decreases m
+    pass
+
+lemma blockIsText(text: bytes, label: bytes):
+    require all('+' <= c <= 'z' for c in text) and string.isText(label)
+    ensure string.isText(blockOf(text, label))
+    lines = broken(text, (len(text) + lineWidth - 1) // lineWidth)
+    assert isAscii(text)
+    brokenIsAscii(text, (len(text) + lineWidth - 1) // lineWidth)
+    around("-----BEGIN ", label, "-----" + "\n" + lines + "-----END ")
+    around("-----BEGIN " + label + ("-----" + "\n" + lines + "-----END "), label, "-----" + "\n")
+    assert blockOf(text, label)
+        == "-----BEGIN " + label + ("-----" + "\n" + lines + "-----END ") + label + ("-----" + "\n")
+
+fn isAscii(s: bytes) -> bool:
+    return all(0 <= c < 0x80 for c in s)
+
+lemma brokenIsAscii(text: bytes, n: int):
+    require 0 <= n and isAscii(text)
+    ensure isAscii(broken(text, n))
+    decreases n
+    if n > 0:
+        brokenIsAscii(text, n - 1)
+        line = text[lineWidth * (n - 1):lineWidth * n]
+        assert all(0 <= line[k] < 0x80 for k in range(len(line))):
+            assert line[k] == text[lineWidth * (n - 1) + k]
+
+lemma around(a: bytes, label: bytes, b: bytes):
+    require (isAscii(a) or string.isText(a)) and string.isText(label) and isAscii(b)
+    ensure string.isText(a + label + b)
+    if isAscii(a):
+        string.asciiIsText(a)
+    string.asciiIsText(b)
+    string.joinedIsText(a, label)
+    string.joinedIsText(a + label, b)

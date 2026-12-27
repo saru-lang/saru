@@ -8,6 +8,50 @@ use std::math::bits
 # base at x and y, n times leads back to the start. Numbers have width bytes.
 pub type Curve(p: int, b: int, n: int, x: int, y: int, width: int)
 
+pub type Point = Nowhere | At(x: int, y: int)
+
+# What holds a number modulo another one.
+pub interface Number:
+    ghost fn value(self) -> int
+    ghost fn modulus(self) -> int
+
+    law alike(self, b: Self):
+        ensure self.modulus() == b.modulus()
+
+    fn times(self, b: Self) -> Self:
+        ensure result.value() == self.value() * b.value() % self.modulus()
+
+    fn squared(self) -> Self:
+        ensure result.value() == self.value() * self.value() % self.modulus()
+
+    fn plus(self, b: Self) -> Self:
+        ensure result.value() == (self.value() + b.value()) % self.modulus()
+
+    fn minus(self, b: Self) -> Self:
+        ensure result.value() == (self.value() - b.value()) % self.modulus()
+
+    fn inverse(self) -> Self:
+        ensure result.value() == modular.inverse(self.value(), self.modulus())
+
+    fn isZero(self) -> bool:
+        ensure result == (self.value() == 0)
+
+    # This one if first is 1, and b if it is 0. No branch depends on which.
+    fn chosen(self, b: Self, first: int) -> Self:
+        require 0 <= first <= 1
+        ensure result.value() == (self.value() if first == 1 else b.value())
+
+    # With the largest place first.
+    fn toBytes(self) -> bytes:
+        ensure len(result) <= 66 and modular.number(result) == self.value()
+
+    # The number 1, whatever this one is.
+    fn unit(self) -> Self:
+        ensure result.value() == 1
+
+# A point with coordinates of its own kind.
+pub type Spot[E: Number](x: E, y: E)
+
 pub fn p256() -> Curve:
     return Curve(
         0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff,
@@ -17,6 +61,11 @@ pub fn p256() -> Curve:
         0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5,
         32
     )
+
+# The numbers that the curves count modulo, and the numbers of points they
+# have, are prime.
+pub law p256Primes():
+    ensure modular.prime(p256().p) and modular.prime(p256().n)
 
 pub fn p384() -> Curve:
     return Curve(
@@ -28,6 +77,9 @@ pub fn p384() -> Curve:
         48
     )
 
+pub law p384Primes():
+    ensure modular.prime(p384().p) and modular.prime(p384().n)
+
 pub fn p521() -> Curve:
     return Curve(
         0x1ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,
@@ -37,23 +89,6 @@ pub fn p521() -> Curve:
         0x11839296a789a3bc0045c8a5fb42c7d1bd998f54449579b446817afbd17273e662c97ee72995ef42640c550b9013fad0761353c7086a272c24088be94769fd16650,
         66
     )
-
-# The numbers that the curves count modulo, and the numbers of points they
-# have, are prime.
-pub law p256Primes():
-    ensure modular.prime(p256().p) and modular.prime(p256().n)
-
-pub law p384Primes():
-    ensure modular.prime(p384().p) and modular.prime(p384().n)
-
-pub type Point = Nowhere | At(x: int, y: int)
-
-# The line through two points, or the one that touches a point that is taken
-# twice, meets the curve once more. The sum is on the other side of the x axis
-# from there.
-fn third(c: Curve, slope: int, x: int, y: int, u: int) -> Point:
-    w = (slope * slope - x - u) % c.p
-    return At(w, (slope * (x - w) - y) % c.p)
 
 pub fn sumOf(c: Curve, s: Point, t: Point) -> Point:
     match s:
@@ -70,6 +105,13 @@ pub fn sumOf(c: Curve, s: Point, t: Point) -> Point:
                         return Nowhere
                     return third(c, (3 * x * x - 3) * modular.inverse(2 * y, c.p) % c.p, x, y, u)
 
+# The line through two points, or the one that touches a point that is taken
+# twice, meets the curve once more. The sum is on the other side of the x axis
+# from there.
+fn third(c: Curve, slope: int, x: int, y: int, u: int) -> Point:
+    w = (slope * slope - x - u) % c.p
+    return At(w, (slope * (x - w) - y) % c.p)
+
 # s added k times.
 pub fn times(c: Curve, k: int, s: Point) -> Point:
     decreases k
@@ -78,6 +120,9 @@ pub fn times(c: Curve, k: int, s: Point) -> Point:
     half = times(c, k // 2, s)
     twice = sumOf(c, half, half)
     return sumOf(c, twice, s) if k % 2 == 1 else twice
+
+pub law timesNowhere(c: Curve, k: int):
+    ensure times(c, k, Nowhere) == Nowhere
 
 pub fn isOn(c: Curve, x: int, y: int) -> bool:
     return x < c.p and y < c.p and y * y % c.p == (x * x * x - 3 * x + c.b) % c.p
@@ -131,9 +176,6 @@ pub law timesAdds(c: Curve, m: int, n: int, s: Point):
     require onCurve(c, s) and m >= 0 and n >= 0
     ensure times(c, m + n, s) == sumOf(c, times(c, m, s), times(c, n, s))
 
-pub law timesNowhere(c: Curve, k: int):
-    ensure times(c, k, Nowhere) == Nowhere
-
 # Where n times s is nowhere, only k modulo n counts.
 pub law timesModOrder(c: Curve, k: int, s: Point):
     require grouped(c) and onCurve(c, s) and k >= 0 and c.n > 0 and times(c, c.n, s) == Nowhere
@@ -159,50 +201,9 @@ pub law timesTimes(c: Curve, m: int, n: int, s: Point):
 
 # A public key is a 4 and the two numbers of a point.
 pub fn isKey(c: Curve, key: bytes) -> bool:
-    return len(key) == 1 + 2 * c.width and key[0] == 4
+    return len(key) == 1 + 2 * c.width
+        and key[0] == 4
         and isOn(c, modular.number(key[1:1 + c.width]), modular.number(key[1 + c.width:]))
-
-# What holds a number modulo another one.
-pub interface Number:
-    ghost fn value(self) -> int
-    ghost fn modulus(self) -> int
-
-    law alike(self, b: Self):
-        ensure self.modulus() == b.modulus()
-
-    fn times(self, b: Self) -> Self:
-        ensure result.value() == self.value() * b.value() % self.modulus()
-
-    fn squared(self) -> Self:
-        ensure result.value() == self.value() * self.value() % self.modulus()
-
-    fn plus(self, b: Self) -> Self:
-        ensure result.value() == (self.value() + b.value()) % self.modulus()
-
-    fn minus(self, b: Self) -> Self:
-        ensure result.value() == (self.value() - b.value()) % self.modulus()
-
-    fn inverse(self) -> Self:
-        ensure result.value() == modular.inverse(self.value(), self.modulus())
-
-    fn isZero(self) -> bool:
-        ensure result == (self.value() == 0)
-
-    # This one if first is 1, and b if it is 0. No branch depends on which.
-    fn chosen(self, b: Self, first: int) -> Self:
-        require 0 <= first <= 1
-        ensure result.value() == (self.value() if first == 1 else b.value())
-
-    # With the largest place first.
-    fn toBytes(self) -> bytes:
-        ensure len(result) <= 66 and modular.number(result) == self.value()
-
-    # The number 1, whatever this one is.
-    fn unit(self) -> Self:
-        ensure result.value() == 1
-
-# A point with coordinates of its own kind.
-pub type Spot[E: Number](x: E, y: E)
 
 pub fn place[E: Number](s: Option[Spot[E]]) -> Point:
     match s:
@@ -224,25 +225,37 @@ pub fn within[E: Number](s: Option[Spot[E]], c: Curve) -> bool:
 
 # a times the point at x and y and b times the one at u and v, added up, with the
 # largest place first. How long that takes depends on a and b.
-fn twoMultiples[E: Number](a: bytes, x: E, y: E, b: bytes, u: E, v: E, ghost c: Curve) -> Option[Spot[E]]:
+fn twoMultiples[E: Number](
+    a: bytes, x: E, y: E, b: bytes, u: E, v: E, ghost c: Curve
+) -> Option[Spot[E]]:
     require grouped(c) and len(a) <= 66 and len(b) <= 66
     require fits(x, c) and fits(y, c) and fits(u, c) and fits(v, c)
     require isOn(c, x.value(), y.value()) and isOn(c, u.value(), v.value())
     ensure within(result, c)
     ensure place(result)
-        == sumOf(c, times(c, modular.number(a), At(x.value(), y.value())), times(c, modular.number(b), At(u.value(), v.value())))
+        == sumOf(
+            c,
+            times(c, modular.number(a), At(x.value(), y.value())),
+            times(c, modular.number(b), At(u.value(), v.value()))
+        )
 
 # The point at x and y counted as often as k says, for a k that nobody may learn.
 # What is done, and how long that takes, depends on the length of k alone.
 fn steady[E: Number](k: bytes, x: E, y: E, ghost c: Curve) -> Option[Spot[E]]:
-    require grouped(c) and len(k) <= 66 and fits(x, c) and fits(y, c) and isOn(c, x.value(), y.value())
+    require grouped(c)
+        and len(k) <= 66
+        and fits(x, c)
+        and fits(y, c)
+        and isOn(c, x.value(), y.value())
     ensure within(result, c)
     ensure place(result) == times(c, modular.number(k), At(x.value(), y.value()))
 
 # Whether s is a point with coordinates of c, and m times the base point unless m
 # is 0.
 pub fn isBase[E: Number](s: Spot[E], c: Curve, m: int) -> bool:
-    return fits(s.x, c) and fits(s.y, c) and (m == 0 or At(s.x.value(), s.y.value()) == times(c, m, At(c.x, c.y)))
+    return fits(s.x, c)
+        and fits(s.y, c)
+        and (m == 0 or At(s.x.value(), s.y.value()) == times(c, m, At(c.x, c.y)))
 
 # The sum of 2 ** (s * t) for each place t of the four lowest bits of j that is 1.
 pub fn tooth(j: int, s: int) -> int:
@@ -252,12 +265,19 @@ pub fn tooth(j: int, s: int) -> int:
 # entries for each of m combs: entry 16 * i + j is tooth(j, s) * 2 ** (i * (s // m))
 # times the base. What is done, and how long that takes, depends on the length of
 # k alone.
-fn baseTimes[E: Number](k: bytes, s: int, m: int, table: List[Spot[E]], ghost c: Curve) -> Option[Spot[E]]:
+fn baseTimes[E: Number](
+    k: bytes, s: int, m: int, table: List[Spot[E]], ghost c: Curve
+) -> Option[Spot[E]]:
     require grouped(c) and onCurve(c, At(c.x, c.y))
     require len(k) <= 66 and 1 <= s <= 1024 and 8 * len(k) <= 4 * s
     require 1 <= m and s % m == 0
     require len(table) == 16 * m
-    require all(all(isBase[E](table[16 * i + j], c, tooth(j, s) * bits.two(i * (s // m))) for j in range(16)) for i in range(m))
+    require all(
+        all(
+            isBase[E](table[16 * i + j], c, tooth(j, s) * bits.two(i * (s // m))) for j in range(16)
+        )
+        for i in range(m)
+    )
     ensure within(result, c)
     ensure place(result) == times(c, modular.number(k), At(c.x, c.y))
 

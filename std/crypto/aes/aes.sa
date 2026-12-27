@@ -86,6 +86,133 @@ pub impl Key:
         ensure result == Key(raw)
         return Key(raw, schedule, hashed)
 
+lemma known(key: bytes):
+    require len(key) == 16 or len(key) == 24 or len(key) == 32
+    ensure len(stretched(key)) == 4 * (4 * rounds(key) + 4)
+
+lemma whole(s: bytes):
+    require len(s) == 16 and all(0 <= b < 256 for b in s)
+    ensure numbered(s[:12], binary.readBig(s, 12, 4)) == s
+    ensure 0 <= binary.readBig(s, 12, 4) < 0x100000000
+    lastFour(s)
+    n = binary.readBig(s, 12, 4)
+    a = s[12]
+    b = s[13]
+    c = s[14]
+    d = s[15]
+    bits.divided(n, 0x100, 256 * (256 * a + b) + c, d)
+    bits.divided(n, 0x10000, 256 * a + b, 256 * c + d)
+    bits.divided(n, 0x1000000, a, 256 * (256 * b + c) + d)
+    bits.divided(256 * (256 * a + b) + c, 256, 256 * a + b, c)
+    bits.divided(256 * a + b, 256, a, b)
+    bits.divided(a, 256, 0, a)
+    t = numbered(s[:12], n)
+    assert all(t[i] == s[i] for i in range(16)):
+        if i >= 12:
+            assert t[i] == [a, b, c, d][i - 12]
+
+lemma lastFour(s: bytes):
+    require len(s) == 16
+    ensure binary.readBig(s, 12, 4) == 256 * (256 * (256 * s[12] + s[13]) + s[14]) + s[15]
+    assert binary.readBig(s, 12, 1) == s[12]
+    assert binary.readBig(s, 12, 2) == 256 * s[12] + s[13]
+    assert binary.readBig(s, 12, 3) == 256 * (256 * s[12] + s[13]) + s[14]
+
+# Changes the first n blocks of out as Key.applyCtr does, where the key is
+# stretched already and start has the first number. The compiler puts the
+# instructions of the processor for that in its place, if there are any.
+fn crossBlocks(
+    mut out: view bytes,
+    w: view bytes,
+    start: view bytes,
+    n: int,
+    ghost key: bytes,
+    ghost nonce: bytes,
+    ghost count: int
+):
+    require len(key) == 16 or len(key) == 24 or len(key) == 32
+    require w == stretched(key) and len(w) == 4 * (4 * rounds(key) + 4)
+    require len(start) == 16 and start == numbered(nonce, count) and len(nonce) == 12
+    require 0 <= n and 16 * n <= len(out) and 0 <= count < 0x100000000 and count + n <= 0x100000000
+    ensure len(out) == len(old(out))
+    ensure all(
+        out[i] == old(out)[i] ^ block(key, numbered(nonce, count + i // 16))[i % 16]
+        for i in range(16 * n)
+    )
+    ensure all(out[i] == old(out)[i] for i in range(16 * n, len(out)))
+    ensure n == 0 or all(0 <= b < 256 for b in block(key, start))
+    base = start[:12].clone()
+    first = binary.readBig32(start, 12)
+    proof:
+        numberBack(nonce, count)
+        assert first == count
+    for k in range(n):
+        invariant len(out) == len(old(out))
+        invariant all(
+            out[i] == old(out)[i] ^ block(key, numbered(nonce, count + i // 16))[i % 16]
+            for i in range(16 * k)
+        )
+        invariant all(out[i] == old(out)[i] for i in range(16 * k, len(out)))
+        invariant k == 0 or all(0 <= b < 256 for b in block(key, start))
+        s = numberedC(base, first + k)
+        assert s == numbered(nonce, count + k)
+        t = blockWith(w, s, key)
+        proof:
+            if k == 0:
+                assert s == start
+                assert all(0 <= b < 256 for b in t)
+        for j in range(16):
+            invariant len(out) == len(old(out))
+            invariant all(
+                out[i] == old(out)[i] ^ block(key, numbered(nonce, count + i // 16))[i % 16]
+                for i in range(16 * k + j)
+            )
+            invariant all(out[i] == old(out)[i] for i in range(16 * k + j, len(out)))
+            proof:
+                bits.divided(16 * k + j, 16, k, j)
+            out[16 * k + j] = out[16 * k + j] ^ t[j]
+
+lemma numberBack(nonce: bytes, n: int):
+    require len(nonce) == 12 and 0 <= n < 0x100000000
+    ensure binary.readBig(numbered(nonce, n), 12, 4) == n and numbered(nonce, n)[:12] == nonce
+    s = numbered(nonce, n)
+    lastFour(s)
+    q = n // 256
+    p = q // 256
+    o = p // 256
+    bits.divided(n, 256, q, n % 256)
+    bits.divided(q, 256, p, q % 256)
+    bits.divided(p, 256, o, p % 256)
+    bits.divided(n, 0x10000, p, q % 256 * 256 + n % 256)
+    bits.divided(n, 0x1000000, o, (p % 256 * 256 + q % 256) * 256 + n % 256)
+    bits.divided(o, 256, 0, o)
+    assert s[12] == o and s[13] == p % 256 and s[14] == q % 256 and s[15] == n % 256
+
+fn blockWith(w: view bytes, s: bytes, ghost key: bytes) -> t: bytes:
+    require len(key) == 16 or len(key) == 24 or len(key) == 32
+    require len(s) == 16 and w == stretched(key)
+    ensure len(t) == 16
+    ensure t == block(key, s)
+    n = len(w) // 16 - 1
+    proof:
+        assert len(w) == 4 * (4 * rounds(key) + 4)
+        assert n == rounds(key)
+        assert n == len(key) // 4 + 6
+        assert n >= 10
+        assert len(w) == 4 * (4 * n + 4)
+        assert 16 * (n - 1 + 1) <= len(w)
+    a0 = afterC(s, w, n - 1)
+    proof:
+        assert a0 == after(s, w, n - 1)
+    m = shiftRows(a0)
+    proof:
+        assert m == moved(after(s, w, n - 1))
+    res = addRoundKey(m, w, 16 * n)
+    proof:
+        assert res == changed(moved(after(s, w, n - 1)), w, 16 * n)
+        assert block(key, s) == res
+    return res
+
 fn afterC(s: bytes, w: bytes, n: int) -> t: bytes:
     require len(s) == 16
     require 0 <= n and 16 * (n + 1) <= len(w)
@@ -450,18 +577,60 @@ fn addRoundKey(s: bytes, k: bytes, at: int) -> t: bytes:
             assert all(out[j] == s[j] ^ k[at + j] for j in range(i + 1))
     return out
 
-lemma divAtMost(a: int, b: int, k: int):
-    require 0 <= a and a <= b and k >= 1
-    ensure a // k <= b // k
-    bits.divided(a, k, a // k, a % k)
-    bits.divided(b, k, b // k, b % k)
-    if a // k > b // k:
-        assert a // k >= b // k + 1
-        assert k * (a // k) >= k * (b // k + 1)
-        assert k * (b // k + 1) == k * (b // k) + k
-        assert k * (b // k) + k > b
-        assert a >= k * (a // k)
-        assert a > b
+lemma overZeros(zeros: bytes, t: bytes, out: bytes):
+    require len(zeros) == 16 and len(t) == 16 and len(out) == 16
+    require all(z == 0 for z in zeros) and all(0 <= b < 256 for b in t)
+    require all(out[i] == zeros[i] ^ t[i] for i in range(16))
+    ensure out == t
+    assert all(out[i] == t[i] for i in range(16)):
+        assert zeros[i] == 0
+        zeroGives(t[i])
+    alike(out, t)
+
+lemma zeroGives(x: int):
+    require x >= 0
+    ensure bits.differ(0, x) == x
+    decreases x
+    pass
+
+lemma alike(a: bytes, b: bytes):
+    require len(a) == 16 and len(b) == 16 and all(a[i] == b[i] for i in range(16))
+    ensure a == b
+
+# Decrypts the first n blocks with a key that is stretched already. The compiler does the
+# same with this as with crossBlocks.
+fn openBlocks(mut out: view bytes, w: view bytes, n: int, ghost key: bytes):
+    require len(key) == 16 or len(key) == 24 or len(key) == 32
+    require w == stretched(key) and len(w) == 4 * (4 * rounds(key) + 4)
+    require 0 <= n and len(out) == 16 * n and all(0 <= b < 256 for b in out)
+    ensure len(out) == 16 * n and all(0 <= b < 256 for b in out)
+    ensure all(
+        block(key, out[16 * k:16 * k + 16]) == old(out)[16 * k:16 * k + 16] for k in range(n)
+    )
+    for k in range(n):
+        invariant len(out) == 16 * n and all(0 <= b < 256 for b in out)
+        invariant all(
+            block(key, out[16 * j:16 * j + 16]) == old(out)[16 * j:16 * j + 16] for j in range(k)
+        )
+        invariant all(out[i] == old(out)[i] for i in range(16 * k, 16 * n))
+        proof:
+            before = out
+            assert out[16 * k:16 * k + 16] == old(out)[16 * k:16 * k + 16]
+        t = unblockWith(w, out[16 * k:16 * k + 16].clone(), key)
+        for i in range(16):
+            invariant len(out) == 16 * n and all(0 <= b < 256 for b in out)
+            invariant all(out[j] == before[j] for j in range(16 * k))
+            invariant all(out[16 * k + j] == t[j] for j in range(i))
+            invariant all(out[j] == before[j] for j in range(16 * k + 16, 16 * n))
+            out[16 * k + i] = t[i]
+        proof:
+            assert out[16 * k:16 * k + 16] == t
+            assert all(
+                block(key, out[16 * j:16 * j + 16]) == old(out)[16 * j:16 * j + 16]
+                for j in range(k + 1)
+            ):
+                if j < k:
+                    assert out[16 * j:16 * j + 16] == before[16 * j:16 * j + 16]
 
 fn numberedC(nonce: bytes, n: int) -> s: bytes:
     require len(nonce) == 12 and 0 <= n and n < 0x100000000
@@ -499,12 +668,12 @@ fn numberedC(nonce: bytes, n: int) -> s: bytes:
         assert numbered(nonce, n) == out
     return out
 
-lemma modShift(x: int, k: int):
-    require x >= 0 and k >= 1
-    ensure (x + k) % k == x % k
-    bits.divided(x, k, x // k, x % k)
-    assert x + k == k * (x // k + 1) + x % k
-    bits.divided(x + k, k, x // k + 1, x % k)
+proof crossesBack(key: bytes, nonce: bytes, count: int, data: bytes):
+    hidden = stream(key, nonce, count, data)
+    assert all(stream(key, nonce, count, hidden)[i] == data[i] for i in range(len(data))):
+        b = block(key, numbered(nonce, count + i // 16))[i % 16]
+        assert hidden[i] == data[i] ^ b
+        bits.differTwice(data[i], b)
 
 pub impl newKey(move raw: bytes) -> Key:
     w = stretchedC(raw)
@@ -527,10 +696,6 @@ pub impl newKey(move raw: bytes) -> Key:
         assert h == block(raw, zeroBlock())
         assert h == block(raw, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
     return Key.make(raw, w, h)
-
-fn zeroBlock() -> view List[u8]:
-    ensure result == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 
 fn stretchedC(key: bytes) -> w: bytes:
     require len(key) == 16 or len(key) == 24 or len(key) == 32
@@ -739,179 +904,26 @@ fn pow2(e: int) -> int:
         shiftZero(e)
     return r
 
-fn blockWith(w: view bytes, s: bytes, ghost key: bytes) -> t: bytes:
-    require len(key) == 16 or len(key) == 24 or len(key) == 32
-    require len(s) == 16 and w == stretched(key)
-    ensure len(t) == 16
-    ensure t == block(key, s)
-    n = len(w) // 16 - 1
-    proof:
-        assert len(w) == 4 * (4 * rounds(key) + 4)
-        assert n == rounds(key)
-        assert n == len(key) // 4 + 6
-        assert n >= 10
-        assert len(w) == 4 * (4 * n + 4)
-        assert 16 * (n - 1 + 1) <= len(w)
-    a0 = afterC(s, w, n - 1)
-    proof:
-        assert a0 == after(s, w, n - 1)
-    m = shiftRows(a0)
-    proof:
-        assert m == moved(after(s, w, n - 1))
-    res = addRoundKey(m, w, 16 * n)
-    proof:
-        assert res == changed(moved(after(s, w, n - 1)), w, 16 * n)
-        assert block(key, s) == res
-    return res
+fn zeroBlock() -> view List[u8]:
+    ensure result == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 
-# Changes the first n blocks of out as Key.applyCtr does, where the key is
-# stretched already and start has the first number. The compiler puts the
-# instructions of the processor for that in its place, if there are any.
-fn crossBlocks(
-    mut out: view bytes, w: view bytes, start: view bytes, n: int,
-    ghost key: bytes, ghost nonce: bytes, ghost count: int
-):
-    require len(key) == 16 or len(key) == 24 or len(key) == 32
-    require w == stretched(key) and len(w) == 4 * (4 * rounds(key) + 4)
-    require len(start) == 16 and start == numbered(nonce, count) and len(nonce) == 12
-    require 0 <= n and 16 * n <= len(out) and 0 <= count < 0x100000000 and count + n <= 0x100000000
-    ensure len(out) == len(old(out))
-    ensure all(
-        out[i] == old(out)[i] ^ block(key, numbered(nonce, count + i // 16))[i % 16]
-        for i in range(16 * n)
-    )
-    ensure all(out[i] == old(out)[i] for i in range(16 * n, len(out)))
-    ensure n == 0 or all(0 <= b < 256 for b in block(key, start))
-    base = start[:12].clone()
-    first = binary.readBig32(start, 12)
-    proof:
-        numberBack(nonce, count)
-        assert first == count
-    for k in range(n):
-        invariant len(out) == len(old(out))
-        invariant all(
-            out[i] == old(out)[i] ^ block(key, numbered(nonce, count + i // 16))[i % 16]
-            for i in range(16 * k)
-        )
-        invariant all(out[i] == old(out)[i] for i in range(16 * k, len(out)))
-        invariant k == 0 or all(0 <= b < 256 for b in block(key, start))
-        s = numberedC(base, first + k)
-        assert s == numbered(nonce, count + k)
-        t = blockWith(w, s, key)
-        proof:
-            if k == 0:
-                assert s == start
-                assert all(0 <= b < 256 for b in t)
-        for j in range(16):
-            invariant len(out) == len(old(out))
-            invariant all(
-                out[i] == old(out)[i] ^ block(key, numbered(nonce, count + i // 16))[i % 16]
-                for i in range(16 * k + j)
-            )
-            invariant all(out[i] == old(out)[i] for i in range(16 * k + j, len(out)))
-            proof:
-                bits.divided(16 * k + j, 16, k, j)
-            out[16 * k + j] = out[16 * k + j] ^ t[j]
+lemma divAtMost(a: int, b: int, k: int):
+    require 0 <= a and a <= b and k >= 1
+    ensure a // k <= b // k
+    bits.divided(a, k, a // k, a % k)
+    bits.divided(b, k, b // k, b % k)
+    if a // k > b // k:
+        assert a // k >= b // k + 1
+        assert k * (a // k) >= k * (b // k + 1)
+        assert k * (b // k + 1) == k * (b // k) + k
+        assert k * (b // k) + k > b
+        assert a >= k * (a // k)
+        assert a > b
 
-# Decrypts the first n blocks with a key that is stretched already. The compiler does the
-# same with this as with crossBlocks.
-fn openBlocks(mut out: view bytes, w: view bytes, n: int, ghost key: bytes):
-    require len(key) == 16 or len(key) == 24 or len(key) == 32
-    require w == stretched(key) and len(w) == 4 * (4 * rounds(key) + 4)
-    require 0 <= n and len(out) == 16 * n and all(0 <= b < 256 for b in out)
-    ensure len(out) == 16 * n and all(0 <= b < 256 for b in out)
-    ensure all(block(key, out[16 * k:16 * k + 16]) == old(out)[16 * k:16 * k + 16] for k in range(n))
-    for k in range(n):
-        invariant len(out) == 16 * n and all(0 <= b < 256 for b in out)
-        invariant all(block(key, out[16 * j:16 * j + 16]) == old(out)[16 * j:16 * j + 16] for j in range(k))
-        invariant all(out[i] == old(out)[i] for i in range(16 * k, 16 * n))
-        proof:
-            before = out
-            assert out[16 * k:16 * k + 16] == old(out)[16 * k:16 * k + 16]
-        t = unblockWith(w, out[16 * k:16 * k + 16].clone(), key)
-        for i in range(16):
-            invariant len(out) == 16 * n and all(0 <= b < 256 for b in out)
-            invariant all(out[j] == before[j] for j in range(16 * k))
-            invariant all(out[16 * k + j] == t[j] for j in range(i))
-            invariant all(out[j] == before[j] for j in range(16 * k + 16, 16 * n))
-            out[16 * k + i] = t[i]
-        proof:
-            assert out[16 * k:16 * k + 16] == t
-            assert all(block(key, out[16 * j:16 * j + 16]) == old(out)[16 * j:16 * j + 16] for j in range(k + 1)):
-                if j < k:
-                    assert out[16 * j:16 * j + 16] == before[16 * j:16 * j + 16]
-
-lemma numberBack(nonce: bytes, n: int):
-    require len(nonce) == 12 and 0 <= n < 0x100000000
-    ensure binary.readBig(numbered(nonce, n), 12, 4) == n and numbered(nonce, n)[:12] == nonce
-    s = numbered(nonce, n)
-    lastFour(s)
-    q = n // 256
-    p = q // 256
-    o = p // 256
-    bits.divided(n, 256, q, n % 256)
-    bits.divided(q, 256, p, q % 256)
-    bits.divided(p, 256, o, p % 256)
-    bits.divided(n, 0x10000, p, q % 256 * 256 + n % 256)
-    bits.divided(n, 0x1000000, o, (p % 256 * 256 + q % 256) * 256 + n % 256)
-    bits.divided(o, 256, 0, o)
-    assert s[12] == o and s[13] == p % 256 and s[14] == q % 256 and s[15] == n % 256
-
-lemma lastFour(s: bytes):
-    require len(s) == 16
-    ensure binary.readBig(s, 12, 4) == 256 * (256 * (256 * s[12] + s[13]) + s[14]) + s[15]
-    assert binary.readBig(s, 12, 1) == s[12]
-    assert binary.readBig(s, 12, 2) == 256 * s[12] + s[13]
-    assert binary.readBig(s, 12, 3) == 256 * (256 * s[12] + s[13]) + s[14]
-
-lemma whole(s: bytes):
-    require len(s) == 16 and all(0 <= b < 256 for b in s)
-    ensure numbered(s[:12], binary.readBig(s, 12, 4)) == s
-    ensure 0 <= binary.readBig(s, 12, 4) < 0x100000000
-    lastFour(s)
-    n = binary.readBig(s, 12, 4)
-    a = s[12]
-    b = s[13]
-    c = s[14]
-    d = s[15]
-    bits.divided(n, 0x100, 256 * (256 * a + b) + c, d)
-    bits.divided(n, 0x10000, 256 * a + b, 256 * c + d)
-    bits.divided(n, 0x1000000, a, 256 * (256 * b + c) + d)
-    bits.divided(256 * (256 * a + b) + c, 256, 256 * a + b, c)
-    bits.divided(256 * a + b, 256, a, b)
-    bits.divided(a, 256, 0, a)
-    t = numbered(s[:12], n)
-    assert all(t[i] == s[i] for i in range(16)):
-        if i >= 12:
-            assert t[i] == [a, b, c, d][i - 12]
-
-lemma known(key: bytes):
-    require len(key) == 16 or len(key) == 24 or len(key) == 32
-    ensure len(stretched(key)) == 4 * (4 * rounds(key) + 4)
-
-lemma zeroGives(x: int):
-    require x >= 0
-    ensure bits.differ(0, x) == x
-    decreases x
-    pass
-
-lemma overZeros(zeros: bytes, t: bytes, out: bytes):
-    require len(zeros) == 16 and len(t) == 16 and len(out) == 16
-    require all(z == 0 for z in zeros) and all(0 <= b < 256 for b in t)
-    require all(out[i] == zeros[i] ^ t[i] for i in range(16))
-    ensure out == t
-    assert all(out[i] == t[i] for i in range(16)):
-        assert zeros[i] == 0
-        zeroGives(t[i])
-    alike(out, t)
-
-lemma alike(a: bytes, b: bytes):
-    require len(a) == 16 and len(b) == 16 and all(a[i] == b[i] for i in range(16))
-    ensure a == b
-
-proof crossesBack(key: bytes, nonce: bytes, count: int, data: bytes):
-    hidden = stream(key, nonce, count, data)
-    assert all(stream(key, nonce, count, hidden)[i] == data[i] for i in range(len(data))):
-        b = block(key, numbered(nonce, count + i // 16))[i % 16]
-        assert hidden[i] == data[i] ^ b
-        bits.differTwice(data[i], b)
+lemma modShift(x: int, k: int):
+    require x >= 0 and k >= 1
+    ensure (x + k) % k == x % k
+    bits.divided(x, k, x // k, x % k)
+    assert x + k == k * (x // k + 1) + x % k
+    bits.divided(x + k, k, x // k + 1, x % k)

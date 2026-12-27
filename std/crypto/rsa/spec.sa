@@ -52,61 +52,6 @@ pub type PublicKey(n: bytes, e: bytes):
         whole = block(len(self.n), message, label, seed)
         return Some(opened(self, whole)) if isSound(self, whole) else None
 
-# What the owner of a key knows: the two primes p and q, d % (p - 1) and
-# d % (q - 1), where d undoes e, and the inverse of q modulo p.
-pub type PrivateKey(public: PublicKey, p: bytes, q: bytes, dp: bytes, dq: bytes, inverse: bytes):
-    # A signature as verifyPss takes it. salt is 32 bytes that nobody can foresee.
-    # The result is None if the numbers of the key do not belong together: one
-    # signature that is wrong in one of the primes gives both away, so none leaves
-    # that has not been checked. What the code does, and how long that takes, must
-    # not depend on the primes.
-    fn signPss(self, digest: bytes, salt: bytes) -> Option[bytes]:
-        require len(digest) == 32 and len(salt) == 32
-        ensure result is None or self.public.verifyPss(digest, result.value)
-
-    # A signature as verify takes it, with the same care.
-    fn sign(self, digest: bytes) -> Option[bytes]:
-        require len(digest) == 32 or len(digest) == 48 or len(digest) == 64
-        ensure result is None or self.public.verify(digest, result.value)
-
-    # Finds the message again, or gives None if it was hidden for another key, with
-    # another label, or changed on the way. Nothing says which of these it is.
-    fn decrypt(self, hidden: bytes, label: bytes) -> Option[Plain]:
-        ensure result is None
-            or len(result.value.seed) == 32
-                and self.public.encrypt(result.value.message, label, result.value.seed) == Some(hidden)
-
-    # Whether the numbers of a key belong together. That p and q are primes is another
-    # question.
-    fn isValid(self) -> bool:
-        p = modular.number(self.p)
-        q = modular.number(self.q)
-        e = modular.number(self.public.e)
-        return self.public.isValid()
-            and p > 2
-            and q > 2
-            and p != q
-            and modular.number(self.public.n) == p * q
-            and e * modular.number(self.dp) % (p - 1) == 1
-            and e * modular.number(self.dq) % (q - 1) == 1
-            and q * modular.number(self.inverse) % p == 1
-
-    # The number d that undoes e, as files with keys have it.
-    fn privateExponent(self) -> bytes:
-        require self.isValid()
-        e = modular.number(self.public.e)
-        x = modular.number(self.dp)
-        y = modular.number(self.dq)
-        return binary.toBig(
-            (x + y - e * x * y) % ((modular.number(self.p) - 1) * (modular.number(self.q) - 1)), len(self.public.n)
-        )
-
-# A signature is a number below n in as many bytes.
-pub fn isSound(k: PublicKey, signature: bytes) -> bool:
-    return k.isValid()
-        and len(signature) == len(k.n)
-        and modular.number(signature) < modular.number(k.n)
-
 # What comes before a digest of SHA-256, SHA-384 or SHA-512 and says which it is.
 fn kind(sizeOf: int) -> bytes:
     if sizeOf == 32:
@@ -151,15 +96,56 @@ fn block(size: int, message: bytes, label: bytes, seed: bytes) -> bytes:
     masked = mixed(data, mask(seed, (size - 2) // 32))
     return [0] + mixed(seed, mask(masked, 1)) + masked
 
-# A message that was hidden, and the seed that hid it.
-pub type Plain(message: bytes, seed: bytes)
+# What the owner of a key knows: the two primes p and q, d % (p - 1) and
+# d % (q - 1), where d undoes e, and the inverse of q modulo p.
+pub type PrivateKey(public: PublicKey, p: bytes, q: bytes, dp: bytes, dq: bytes, inverse: bytes):
+    # A signature as verifyPss takes it. salt is 32 bytes that nobody can foresee.
+    # The result is None if the numbers of the key do not belong together: one
+    # signature that is wrong in one of the primes gives both away, so none leaves
+    # that has not been checked. What the code does, and how long that takes, must
+    # not depend on the primes.
+    fn signPss(self, digest: bytes, salt: bytes) -> Option[bytes]:
+        require len(digest) == 32 and len(salt) == 32
+        ensure result is None or self.public.verifyPss(digest, result.value)
 
-# A new key, of 2048, 3072 or 4096 bits. Its primes are chosen by chance, and a
-# number that is none passes for one less than once in 2 to the power of 80.
-fn newKey(bits: int) -> PrivateKey:
-    require bits == 2048 or bits == 3072 or bits == 4096
-    ensure result.isValid() and 8 * len(result.public.n) == bits
-    ensure len(result.p) == bits // 16 and len(result.q) == bits // 16
+    # A signature as verify takes it, with the same care.
+    fn sign(self, digest: bytes) -> Option[bytes]:
+        require len(digest) == 32 or len(digest) == 48 or len(digest) == 64
+        ensure result is None or self.public.verify(digest, result.value)
+
+    # Finds the message again, or gives None if it was hidden for another key, with
+    # another label, or changed on the way. Nothing says which of these it is.
+    fn decrypt(self, hidden: bytes, label: bytes) -> Option[Plain]:
+        ensure result is None
+            or len(result.value.seed) == 32
+                and self.public.encrypt(result.value.message, label, result.value.seed)
+                    == Some(hidden)
+
+    # Whether the numbers of a key belong together. That p and q are primes is another
+    # question.
+    fn isValid(self) -> bool:
+        p = modular.number(self.p)
+        q = modular.number(self.q)
+        e = modular.number(self.public.e)
+        return self.public.isValid()
+            and p > 2
+            and q > 2
+            and p != q
+            and modular.number(self.public.n) == p * q
+            and e * modular.number(self.dp) % (p - 1) == 1
+            and e * modular.number(self.dq) % (q - 1) == 1
+            and q * modular.number(self.inverse) % p == 1
+
+    # The number d that undoes e, as files with keys have it.
+    fn privateExponent(self) -> bytes:
+        require self.isValid()
+        e = modular.number(self.public.e)
+        x = modular.number(self.dp)
+        y = modular.number(self.dq)
+        return binary.toBig(
+            (x + y - e * x * y) % ((modular.number(self.p) - 1) * (modular.number(self.q) - 1)),
+            len(self.public.n)
+        )
 
 pub law undoes(k: PrivateKey):
     require k.isValid() and all(0 <= b < 256 for b in k.public.n)
@@ -167,3 +153,19 @@ pub law undoes(k: PrivateKey):
             * modular.number(k.public.e)
             % ((modular.number(k.p) - 1) * (modular.number(k.q) - 1))
         == 1
+
+# A message that was hidden, and the seed that hid it.
+pub type Plain(message: bytes, seed: bytes)
+
+# A signature is a number below n in as many bytes.
+pub fn isSound(k: PublicKey, signature: bytes) -> bool:
+    return k.isValid()
+        and len(signature) == len(k.n)
+        and modular.number(signature) < modular.number(k.n)
+
+# A new key, of 2048, 3072 or 4096 bits. Its primes are chosen by chance, and a
+# number that is none passes for one less than once in 2 to the power of 80.
+fn newKey(bits: int) -> PrivateKey:
+    require bits == 2048 or bits == 3072 or bits == 4096
+    ensure result.isValid() and 8 * len(result.public.n) == bits
+    ensure len(result.p) == bits // 16 and len(result.q) == bits // 16

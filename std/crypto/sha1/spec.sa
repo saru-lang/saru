@@ -7,15 +7,75 @@ use std::internal::padding
 
 const wordRange = 0x100000000
 
+type State(a: int, b: int, c: int, d: int, e: int)
+
+# The hash of data that comes in pieces.
+type Hash(ghost added: bytes) implements hash.Hash:
+    pub fn seen(self) -> bytes:
+        return self.added
+
+    fn sumOf(self, data: bytes) -> bytes:
+        return sha1(data)
+
+    fn size(self) -> int:
+        return 20
+
+    fn blockSize(self) -> int:
+        return 64
+
+    fn add(mut self, data: bytes):
+        ensure self.added == old(self).added + data
+
+    fn sum(self) -> bytes:
+        return sha1(self.added)
+
+    fn new(self) -> Hash:
+        return Hash("")
+
+fn add(s: State, t: State) -> State:
+    return State(
+        (s.a + t.a) % wordRange,
+        (s.b + t.b) % wordRange,
+        (s.c + t.c) % wordRange,
+        (s.d + t.d) % wordRange,
+        (s.e + t.e) % wordRange
+    )
+
 # x turned n places to the left within 32 bits.
 fn turned(x: int, n: int) -> int:
     require 0 <= x < wordRange and 1 <= n < 32
     return (x << n | x >> 32 - n) % wordRange
 
-type State(a: int, b: int, c: int, d: int, e: int)
+fn sha1(data: bytes) -> d: bytes:
+    ensure len(d) == 20 and all(0 <= b < 256 for b in d)
+    p = padding.padded(data, 64)
+    s = blocks(p, len(p) // 64)
+    return binary.toBig(s.a, 4)
+        + binary.toBig(s.b, 4)
+        + binary.toBig(s.c, 4)
+        + binary.toBig(s.d, 4)
+        + binary.toBig(s.e, 4)
+
+# The state after the first n blocks.
+fn blocks(data: bytes, n: int) -> State:
+    decreases n
+    if n <= 0:
+        return first()
+    s = blocks(data, n - 1)
+    return add(s, steps(s, schedule(data[64 * (n - 1):64 * n], 80), 80))
 
 fn first() -> State:
     return State(0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0)
+
+fn steps(s: State, w: List[int], n: int) -> State:
+    decreases n
+    if n <= 0:
+        return s
+    return step(steps(s, w, n - 1), n - 1, w[n - 1])
+
+fn step(s: State, t: int, word: int) -> State:
+    x = (turned(s.a % wordRange, 5) + mixed(t, s.b, s.c, s.d) + s.e + key(t) + word) % wordRange
+    return State(x, s.a, turned(s.b % wordRange, 30), s.c, s.d)
 
 # How step t mixes three words, and the number that it adds.
 fn mixed(t: int, x: int, y: int, z: int) -> int:
@@ -42,56 +102,6 @@ fn schedule(block: bytes, n: int) -> w: List[int]:
     if n <= 16:
         return w + [binary.readBig(block, 4 * (n - 1), 4)]
     return w + [turned((w[n - 4] ^ w[n - 9] ^ w[n - 15] ^ w[n - 17]) % wordRange, 1)]
-
-fn step(s: State, t: int, word: int) -> State:
-    x = (turned(s.a % wordRange, 5) + mixed(t, s.b, s.c, s.d) + s.e + key(t) + word) % wordRange
-    return State(x, s.a, turned(s.b % wordRange, 30), s.c, s.d)
-
-fn steps(s: State, w: List[int], n: int) -> State:
-    decreases n
-    if n <= 0:
-        return s
-    return step(steps(s, w, n - 1), n - 1, w[n - 1])
-
-fn add(s: State, t: State) -> State:
-    return State((s.a + t.a) % wordRange, (s.b + t.b) % wordRange, (s.c + t.c) % wordRange, (s.d + t.d) % wordRange, (s.e + t.e) % wordRange)
-
-# The state after the first n blocks.
-fn blocks(data: bytes, n: int) -> State:
-    decreases n
-    if n <= 0:
-        return first()
-    s = blocks(data, n - 1)
-    return add(s, steps(s, schedule(data[64 * (n - 1):64 * n], 80), 80))
-
-fn sha1(data: bytes) -> d: bytes:
-    ensure len(d) == 20 and all(0 <= b < 256 for b in d)
-    p = padding.padded(data, 64)
-    s = blocks(p, len(p) // 64)
-    return binary.toBig(s.a, 4) + binary.toBig(s.b, 4) + binary.toBig(s.c, 4) + binary.toBig(s.d, 4) + binary.toBig(s.e, 4)
-
-# The hash of data that comes in pieces.
-type Hash(ghost added: bytes) implements hash.Hash:
-    pub fn seen(self) -> bytes:
-        return self.added
-
-    fn sumOf(self, data: bytes) -> bytes:
-        return sha1(data)
-
-    fn size(self) -> int:
-        return 20
-
-    fn blockSize(self) -> int:
-        return 64
-
-    fn add(mut self, data: bytes):
-        ensure self.added == old(self).added + data
-
-    fn sum(self) -> bytes:
-        return sha1(self.added)
-
-    fn new(self) -> Hash:
-        return Hash("")
 
 fn new() -> Hash:
     return Hash("")

@@ -7,16 +7,48 @@
 use std::encoding::base64
 use std::encoding::hex
 
+const wordLimit = 62  # the most bytes that the code in one word may have
+
 # A value in quotes can have any bytes, so nothing promises that it is text.
 pub type Parameter(name: string, value: bytes)
+
 pub type Media(kind: string, parameters: List[Parameter]):
     fn toBytes(self) -> bytes:
         return self.kind.bytes + written(self.parameters, len(self.parameters))
 
     # Whether toBytes makes something of m that parse can read.
     fn isValid(self) -> bool:
-        return isKind(self.kind) and all(isSmallWord(p.name) for p in self.parameters)
-            and all(all(i == j or self.parameters[i].name != self.parameters[j].name for j in range(len(self.parameters))) for i in range(len(self.parameters)))
+        return isKind(self.kind)
+            and all(isSmallWord(p.name) for p in self.parameters)
+            and all(
+                all(
+                    i == j or self.parameters[i].name != self.parameters[j].name
+                    for j in range(len(self.parameters))
+                )
+                for i in range(len(self.parameters))
+            )
+
+# What toBytes makes of values without control signs can stand as the value of a header.
+pub law writtenIsValue(m: Media):
+    require m.isValid()
+    require all(all(c >= ' ' and c != 127 or c == '\t' for c in p.value) for p in m.parameters)
+    ensure all(c >= ' ' and c != 127 or c == '\t' for c in m.toBytes())
+    ensure m.toBytes().trim(" \t") == m.toBytes()
+
+# The first n parameters.
+fn written(ps: List[Parameter], n: int) -> bytes:
+    decreases n
+    if n <= 0:
+        return ""
+    return written(ps, n - 1) + parameterText(ps[n - 1])
+
+type Mark(start: bytes, kind: string)
+
+type Piece(text: bytes, end: int)
+
+type Found(parameter: Parameter, end: int)
+
+type Word(text: bytes, end: int)
 
 # The kind of a file by what its name ends with, which path.extension gives.
 fn typeByEnding(ending: bytes) -> Option[string]:
@@ -76,37 +108,9 @@ fn guessType(data: bytes) -> string:
     inside = contained(data)
     if inside is Some:
         return inside.value
-    return "application/octet-stream" if any(isControl(c) for c in start) else "text/plain; charset=utf-8"
-
-# So these can stand in a header.
-pub law kindsArePlain(ending: bytes, data: bytes):
-    ensure typeByEnding(ending) is None or isPlainText(typeByEnding(ending).value)
-    ensure isPlainText(guessType(data))
-
-pub fn isPlainText(s: bytes) -> bool:
-    return all(' ' <= c <= '~' for c in s)
-
-fn isPage(text: bytes) -> bool:
-    return any(isTag(text, tag) for tag in tags())
-
-# Formats that say behind a length what they are.
-fn contained(data: bytes) -> Option[string]:
-    if len(data) < 12:
-        return None
-    if data[:4] == "RIFF":
-        return Some("image/webp") if data[8:12] == "WEBP" else Some("audio/wav") if data[8:12] == "WAVE" else None
-    if data[4:8] == "ftyp":
-        return Some("image/avif") if data[8:12] == "avif" else Some("video/mp4")
-    return None
-
-fn tags() -> List[bytes]:
-    return ["<!doctype html", "<html", "<head", "<script", "<iframe", "<h1", "<div", "<font", "<table", "<a", "<style", "<title", "<b", "<body", "<br", "<p"]
-
-fn isTag(text: bytes, tag: bytes) -> bool:
-    n = len(tag)
-    return n < len(text) and text[:n].isSameIgnoringAsciiCase(tag) and (text[n] == ' ' or text[n] == '>') or text[:4] == "<!--"
-
-type Mark(start: bytes, kind: string)
+    return "application/octet-stream"
+        if any(isControl(c) for c in start)
+        else "text/plain; charset=utf-8"
 
 fn marks() -> List[Mark]:
     return [
@@ -129,16 +133,68 @@ fn marks() -> List[Mark]:
         Mark("\xef\xbb\xbf", "text/plain; charset=utf-8")
     ]
 
+# Formats that say behind a length what they are.
+fn contained(data: bytes) -> Option[string]:
+    if len(data) < 12:
+        return None
+    if data[:4] == "RIFF":
+        return Some("image/webp")
+            if data[8:12] == "WEBP"
+            else Some("audio/wav")
+            if data[8:12] == "WAVE"
+            else None
+    if data[4:8] == "ftyp":
+        return Some("image/avif") if data[8:12] == "avif" else Some("video/mp4")
+    return None
+
+# Whether text never has this byte.
+fn isControl(c: int) -> bool:
+    return c < 9 or c == 11 or 14 <= c <= 26 or 28 <= c < 32
+
+pub fn isPlainText(s: bytes) -> bool:
+    return all(' ' <= c <= '~' for c in s)
+
+# So these can stand in a header.
+pub law kindsArePlain(ending: bytes, data: bytes):
+    ensure typeByEnding(ending) is None or isPlainText(typeByEnding(ending).value)
+    ensure isPlainText(guessType(data))
+
+fn isPage(text: bytes) -> bool:
+    return any(isTag(text, tag) for tag in tags())
+
+fn tags() -> List[bytes]:
+    return [
+        "<!doctype html",
+        "<html",
+        "<head",
+        "<script",
+        "<iframe",
+        "<h1",
+        "<div",
+        "<font",
+        "<table",
+        "<a",
+        "<style",
+        "<title",
+        "<b",
+        "<body",
+        "<br",
+        "<p"
+    ]
+
+fn isTag(text: bytes, tag: bytes) -> bool:
+    n = len(tag)
+    return n < len(text)
+            and text[:n].isSameIgnoringAsciiCase(tag)
+            and (text[n] == ' ' or text[n] == '>')
+        or text[:4] == "<!--"
+
 # What the last of the first n marks says that data begins with.
 fn marked(data: bytes, ms: List[Mark], n: int) -> Option[string]:
     decreases n
     if n <= 0 or n > len(ms):
         return None
     return Some(ms[n - 1].kind) if data.startsWith(ms[n - 1].start) else marked(data, ms, n - 1)
-
-# Whether text never has this byte.
-fn isControl(c: int) -> bool:
-    return c < 9 or c == 11 or 14 <= c <= 26 or 28 <= c < 32
 
 # Whether c can be in a word that needs no quotes.
 fn isPlain(c: int) -> bool:
@@ -156,8 +212,6 @@ fn blankEnd(s: bytes, i: int) -> at: int:
     decreases len(s) - i
     ensure i <= at and (at <= len(s) or at == i)
     return blankEnd(s, i + 1) if 0 <= i < len(s) and (s[i] == ' ' or s[i] == '\t') else i
-
-type Piece(text: bytes, end: int)
 
 # What is in quotes that were opened before i. After '\' any character stands
 # for itself.
@@ -179,8 +233,6 @@ fn valueAt(s: bytes, i: int) -> p: Option[Piece]:
     e = wordEnd(s, i)
     return Some(Piece(s[i:e], e)) if e > i else None
 
-type Found(parameter: Parameter, end: int)
-
 fn parameterAt(s: bytes, i: int) -> f: Option[Found]:
     ensure f is None or i < f.value.end <= len(s)
     e = wordEnd(s, i)
@@ -188,6 +240,28 @@ fn parameterAt(s: bytes, i: int) -> f: Option[Found]:
         return None
     v = try valueAt(s, e + 1)
     return Some(Found(Parameter(string.fromValid(s[i:e].toLowerAscii()), v.text), v.end))
+
+# The kind, which is a word or two with a '/' between, and names come in small
+# letters.
+fn parse(s: bytes) -> Option[Media]:
+    start = blankEnd(s, 0)
+    first = wordEnd(s, start)
+    if first == start:
+        return None
+    if first >= len(s) or s[first] != '/':
+        return Some(
+            Media(string.fromValid(s[start:first].toLowerAscii()), try parametersFrom(s, first))
+        )
+    second = wordEnd(s, first + 1)
+    if second == first + 1:
+        return None
+    return Some(
+        Media(string.fromValid(s[start:second].toLowerAscii()), try parametersFrom(s, second))
+    )
+
+pub law comesBack(m: Media):
+    require m.isValid()
+    ensure parse(m.toBytes()) == Some(m)
 
 # What follows the kind. No name may come twice.
 fn parametersFrom(s: bytes, i: int) -> Option[List[Parameter]]:
@@ -204,20 +278,6 @@ fn parametersFrom(s: bytes, i: int) -> Option[List[Parameter]]:
     rest = try parametersFrom(s, f.end)
     return None if any(p.name == f.parameter.name for p in rest) else Some([f.parameter] + rest)
 
-# The kind, which is a word or two with a '/' between, and names come in small
-# letters.
-fn parse(s: bytes) -> Option[Media]:
-    start = blankEnd(s, 0)
-    first = wordEnd(s, start)
-    if first == start:
-        return None
-    if first >= len(s) or s[first] != '/':
-        return Some(Media(string.fromValid(s[start:first].toLowerAscii()), try parametersFrom(s, first)))
-    second = wordEnd(s, first + 1)
-    if second == first + 1:
-        return None
-    return Some(Media(string.fromValid(s[start:second].toLowerAscii()), try parametersFrom(s, second)))
-
 fn escaped(s: bytes) -> bytes:
     decreases len(s)
     if len(s) == 0:
@@ -226,24 +286,17 @@ fn escaped(s: bytes) -> bytes:
     return escaped(s[:len(s) - 1]) + (['\\', c] if c == '"' or c == '\\' else [c])
 
 fn parameterText(p: Parameter) -> bytes:
-    return "; " + p.name.bytes + "=" + (p.value if isWord(p.value) else "\"" + escaped(p.value) + "\"")
-
-# The first n parameters.
-fn written(ps: List[Parameter], n: int) -> bytes:
-    decreases n
-    if n <= 0:
-        return ""
-    return written(ps, n - 1) + parameterText(ps[n - 1])
+    return "; "
+        + p.name.bytes
+        + "="
+        + (p.value if isWord(p.value) else "\"" + escaped(p.value) + "\"")
 
 fn isSmallWord(s: bytes) -> bool:
     return isWord(s) and s.toLowerAscii() == s
 
 fn isKind(s: bytes) -> bool:
-    return isSmallWord(s) or any(s[i] == '/' and isSmallWord(s[:i]) and isSmallWord(s[i + 1:]) for i in range(len(s)))
-
-pub law comesBack(m: Media):
-    require m.isValid()
-    ensure parse(m.toBytes()) == Some(m)
+    return isSmallWord(s)
+        or any(s[i] == '/' and isSmallWord(s[:i]) and isSmallWord(s[i + 1:]) for i in range(len(s)))
 
 # Words with other characters than those of ASCII, as the headers of mail write
 # them after RFC 2047: "Zoë" is "=?utf-8?q?Zo=C3=AB?=".
@@ -256,13 +309,20 @@ fn coded(s: bytes) -> bytes:
     if len(s) == 0:
         return ""
     c = s[len(s) - 1]
-    plain = 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '-' or c == '.' or c == '/'
-    return coded(s[:len(s) - 1]) + ("_" if c == ' ' else [c] if plain else ['=', capital(c // 16), capital(c % 16)])
+    plain = 'a' <= c <= 'z'
+        or 'A' <= c <= 'Z'
+        or '0' <= c <= '9'
+        or c == '-'
+        or c == '.'
+        or c == '/'
+    return coded(s[:len(s) - 1])
+        + ("_" if c == ' ' else [c] if plain else ['=', capital(c // 16), capital(c % 16)])
 
 fn capital(n: int) -> int:
     return '0' + n if 0 <= n < 10 else 'A' + n - 10 if 10 <= n < 16 else '?'
 
-const wordLimit = 62  # the most bytes that the code in one word may have
+fn encodeWords(s: bytes) -> string:
+    return string.fromValid(s if needsNone(s) else "=?utf-8?q?" + codedFrom(s, 0, 0) + "?=")
 
 # What s has from i on, when the word at hand has n bytes of code already.
 fn codedFrom(s: bytes, i: int, n: int) -> bytes:
@@ -274,9 +334,6 @@ fn codedFrom(s: bytes, i: int, n: int) -> bytes:
     if n > 0 and n + len(next) > wordLimit:
         return "?= =?utf-8?q?" + next + codedFrom(s, i + size, len(next))
     return next + codedFrom(s, i + size, n + len(next))
-
-fn encodeWords(s: bytes) -> string:
-    return string.fromValid(s if needsNone(s) else "=?utf-8?q?" + codedFrom(s, 0, 0) + "?=")
 
 # What the code in a word stands for, from i on.
 fn uncoded(s: bytes, i: int) -> Option[bytes]:
@@ -302,8 +359,6 @@ fn inUtf8(charset: bytes, s: bytes) -> Option[bytes]:
     if charset.isSameIgnoringAsciiCase("utf-8") or charset.isSameIgnoringAsciiCase("us-ascii"):
         return Some(s.toUtf8())
     return Some(latin(s)) if charset.isSameIgnoringAsciiCase("iso-8859-1") else None
-
-type Word(text: bytes, end: int)
 
 # Where c is first, looking from i on, or len(s).
 fn find(s: bytes, c: int, i: int) -> at: int:
@@ -352,10 +407,3 @@ fn decodeWords(s: bytes) -> bytes:
 pub law wordsComeBack(s: bytes):
     require all(0 <= c < 256 for c in s) and s.isUtf8()
     ensure decodeWords(encodeWords(s)) == s
-
-# What toBytes makes of values without control signs can stand as the value of a header.
-pub law writtenIsValue(m: Media):
-    require m.isValid()
-    require all(all(c >= ' ' and c != 127 or c == '\t' for c in p.value) for p in m.parameters)
-    ensure all(c >= ' ' and c != 127 or c == '\t' for c in m.toBytes())
-    ensure m.toBytes().trim(" \t") == m.toBytes()

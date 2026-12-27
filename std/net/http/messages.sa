@@ -48,6 +48,74 @@ impl RequestMessage:
         message.headers.append(authorization)
         return message
 
+proof fieldsAreRequest(message: RequestMessage):
+    header.nameIsText(message.method)
+    decimalIsText(len(message.body))
+    lowerIsSendable(message.headers)
+    first = [
+        header.Header(":method", message.method),
+        header.Header(":scheme", "https"),
+        header.Header(":authority", message.host),
+        header.Header(":path", message.target)
+    ]
+    length = [header.Header("content-length", len(message.body).decimal())]
+        if message.hasLength()
+        else []
+    rest = length + lowerFields(message.headers)
+    assert header.isText(":method") and header.isText(":scheme") and header.isText(":authority")
+    assert header.isText(":path") and header.isText("https") and header.isName("content-length")
+    assert all(header.isText(field.value) for field in first)
+    joinsSendable(length, lowerFields(message.headers))
+    fields = message.toHeaders("https")
+    assert fields == first + rest and fields[4:] == rest
+    joinsTexts(first, rest)
+    assert all(header.isText(field.value) for field in fields)
+    assert all(header.isName(field.name) for field in fields[4:])
+    assert header.isName(message.method)
+        and message.target.bytes != ""
+        and url.isClean(message.target)
+
+lemma decimalIsText(n: int):
+    require n >= 0
+    ensure header.isText(n.decimal()) and url.isClean(n.decimal())
+    digitsAreClean(n)
+
+lemma digitsAreClean(n: int):
+    require n >= 0
+    ensure header.isText(n.digits()) and url.isClean(n.digits())
+    decreases n
+    pass
+
+lemma lowerIsSendable(headers: List[header.Header]):
+    require all(isAllowedHeader(field) for field in headers)
+    ensure areSendable(lowerFields(headers))
+    decreases len(headers)
+    if len(headers) > 0:
+        before = headers[:len(headers) - 1]
+        last = headers[len(headers) - 1]
+        assert headers == before + [last]
+        lowerIsSendable(before)
+        lowerName(last.name)
+
+fn areSendable(headers: List[header.Header]) -> bool:
+    return all(header.isName(field.name) and header.isText(field.value) for field in headers)
+
+lemma lowerName(name: bytes):
+    require header.isName(name)
+    ensure header.isName(name.toLowerAscii())
+    assert all(
+        '!' <= bytes.lowerAscii(sign) <= '~' and bytes.lowerAscii(sign) != ':' for sign in name
+    )
+
+lemma joinsSendable(first: List[header.Header], second: List[header.Header]):
+    require areSendable(first) and areSendable(second)
+    ensure areSendable(first + second)
+
+lemma joinsTexts(first: List[header.Header], second: List[header.Header]):
+    require all(header.isText(field.value) for field in first)
+        and all(header.isText(field.value) for field in second)
+    ensure all(header.isText(field.value) for field in first + second)
+
 impl ClientResponse:
     pub impl decompress(self, largestBody: int) -> Result[ClientResponse, errors.Problem]:
         coding = header.get(self.headers, "content-encoding")
@@ -98,6 +166,38 @@ impl ClientRequest:
             return Some(ClientRequest(next, self.method.clone(), headers, self.body.clone()))
         return Some(ClientRequest(next, "GET", withoutHeaders(headers, bodyHeaders), ""))
 
+proof messageIsValid(request: ClientRequest, cookies: bytes):
+    if request.url.port is Some:
+        decimalIsText(request.url.port.value)
+    message = request.toMessage(cookies)
+    assert url.isClean(message.host) and url.isClean(message.target)
+    assert header.isName("Cookie")
+    assert cookies == "" or isAllowedHeader(header.Header("Cookie", cookies))
+
+proof nextIsValid(request: ClientRequest, response: ClientResponse, next: ClientRequest):
+    match request.url.resolve(header.get(response.headers, "location").value):
+        case Some(address):
+            url.resolvedIsSound(
+                request.url, header.get(response.headers, "location").value, address
+            )
+            remainAllowed(request.headers, secretHeaders)
+            remainAllowed(request.headers, bodyHeaders)
+            remainAllowed(withoutHeaders(request.headers, secretHeaders), bodyHeaders)
+            assert header.isName("GET")
+            assert next.url == address and next.url.isValid()
+            assert all(isAllowedHeader(field) for field in next.headers)
+        case None:
+            pass
+
+lemma remainAllowed(headers: List[header.Header], names: List[bytes]):
+    require all(isAllowedHeader(field) for field in headers)
+    ensure all(isAllowedHeader(field) for field in withoutHeaders(headers, names))
+    decreases len(headers)
+    if len(headers) > 0:
+        before = headers[:len(headers) - 1]
+        assert headers == before + [headers[len(headers) - 1]]
+        remainAllowed(before, names)
+
 impl values(lines: List[view bytes], name: bytes) -> List[bytes]:
     return [value(line, name).clone() for line in lines if isNamed(line, name)]
 
@@ -110,10 +210,6 @@ pub impl isAllowedHeader(field: header.Header) -> bool:
         and not field.name.isSameIgnoringAsciiCase("transfer-encoding")
 
 pub impl hasNoBody(status: int) -> bool
-
-pub impl isSafeMethod(method: bytes) -> bool
-
-pub impl isTrusted(current: url.Url, next: url.Url) -> bool
 
 impl withoutHeaders(headers: List[header.Header], names: List[bytes]) -> List[header.Header]:
     return [field.clone() for field in headers if not isOneOf(field, names)]
@@ -205,6 +301,9 @@ pub impl decodeResponse(method: bytes, received: bytes, hasEnded: bool) -> Decod
         case NoResponse:
             return Malformed
 
+pub impl isTrusted(current: url.Url, next: url.Url) -> bool
+pub impl isSafeMethod(method: bytes) -> bool
+
 pub impl newClientRequest(
     method: string, address: bytes, contentType: string, body: bytes
 ) -> Option[ClientRequest]:
@@ -215,106 +314,6 @@ pub impl newClientRequest(
     if contentType != "":
         headers.push(header.Header("Content-Type", contentType.clone()))
     return Some(ClientRequest(to, method.clone(), headers, body.clone()))
-
-proof fieldsAreRequest(message: RequestMessage):
-    header.nameIsText(message.method)
-    decimalIsText(len(message.body))
-    lowerIsSendable(message.headers)
-    first = [
-        header.Header(":method", message.method),
-        header.Header(":scheme", "https"),
-        header.Header(":authority", message.host),
-        header.Header(":path", message.target)
-    ]
-    length = [header.Header("content-length", len(message.body).decimal())]
-        if message.hasLength()
-        else []
-    rest = length + lowerFields(message.headers)
-    assert header.isText(":method") and header.isText(":scheme") and header.isText(":authority")
-    assert header.isText(":path") and header.isText("https") and header.isName("content-length")
-    assert all(header.isText(field.value) for field in first)
-    joinsSendable(length, lowerFields(message.headers))
-    fields = message.toHeaders("https")
-    assert fields == first + rest and fields[4:] == rest
-    joinsTexts(first, rest)
-    assert all(header.isText(field.value) for field in fields)
-    assert all(header.isName(field.name) for field in fields[4:])
-    assert header.isName(message.method)
-        and message.target.bytes != ""
-        and url.isClean(message.target)
-
-lemma decimalIsText(n: int):
-    require n >= 0
-    ensure header.isText(n.decimal()) and url.isClean(n.decimal())
-    digitsAreClean(n)
-
-lemma digitsAreClean(n: int):
-    require n >= 0
-    ensure header.isText(n.digits()) and url.isClean(n.digits())
-    decreases n
-    pass
-
-lemma lowerIsSendable(headers: List[header.Header]):
-    require all(isAllowedHeader(field) for field in headers)
-    ensure areSendable(lowerFields(headers))
-    decreases len(headers)
-    if len(headers) > 0:
-        before = headers[:len(headers) - 1]
-        last = headers[len(headers) - 1]
-        assert headers == before + [last]
-        lowerIsSendable(before)
-        lowerName(last.name)
-
-fn areSendable(headers: List[header.Header]) -> bool:
-    return all(header.isName(field.name) and header.isText(field.value) for field in headers)
-
-lemma lowerName(name: bytes):
-    require header.isName(name)
-    ensure header.isName(name.toLowerAscii())
-    assert all(
-        '!' <= bytes.lowerAscii(sign) <= '~' and bytes.lowerAscii(sign) != ':' for sign in name
-    )
-
-lemma joinsSendable(first: List[header.Header], second: List[header.Header]):
-    require areSendable(first) and areSendable(second)
-    ensure areSendable(first + second)
-
-lemma joinsTexts(first: List[header.Header], second: List[header.Header]):
-    require all(header.isText(field.value) for field in first)
-        and all(header.isText(field.value) for field in second)
-    ensure all(header.isText(field.value) for field in first + second)
-
-proof messageIsValid(request: ClientRequest, cookies: bytes):
-    if request.url.port is Some:
-        decimalIsText(request.url.port.value)
-    message = request.toMessage(cookies)
-    assert url.isClean(message.host) and url.isClean(message.target)
-    assert header.isName("Cookie")
-    assert cookies == "" or isAllowedHeader(header.Header("Cookie", cookies))
-
-proof nextIsValid(request: ClientRequest, response: ClientResponse, next: ClientRequest):
-    match request.url.resolve(header.get(response.headers, "location").value):
-        case Some(address):
-            url.resolvedIsSound(
-                request.url, header.get(response.headers, "location").value, address
-            )
-            remainAllowed(request.headers, secretHeaders)
-            remainAllowed(request.headers, bodyHeaders)
-            remainAllowed(withoutHeaders(request.headers, secretHeaders), bodyHeaders)
-            assert header.isName("GET")
-            assert next.url == address and next.url.isValid()
-            assert all(isAllowedHeader(field) for field in next.headers)
-        case None:
-            pass
-
-lemma remainAllowed(headers: List[header.Header], names: List[bytes]):
-    require all(isAllowedHeader(field) for field in headers)
-    ensure all(isAllowedHeader(field) for field in withoutHeaders(headers, names))
-    decreases len(headers)
-    if len(headers) > 0:
-        before = headers[:len(headers) - 1]
-        assert headers == before + [headers[len(headers) - 1]]
-        remainAllowed(before, names)
 
 proof clientRequestIsValid(method: string, address: bytes, contentType: string, body: bytes):
     match url.parse(address):

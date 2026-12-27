@@ -72,10 +72,14 @@ pub impl Writer[W: io.Writer]:
         self.written += len(head) + size
         self.count += 1
         proof:
-            assert smaller implies flate.decompress(packed, len(data)) == Ok(flate.Decompressed(data, len(packed)))
+            assert smaller
+                implies flate.decompress(packed, len(data))
+                    == Ok(flate.Decompressed(data, len(packed)))
             assert head == localBytes(header, p)
             onceMore(before, self.files, self.packs, self.bodies, p, file, body)
-            assert areKept(before + (head + body), self.files + [file], self.packs + [p], self.bodies + [body])
+            assert areKept(
+                before + (head + body), self.files + [file], self.packs + [p], self.bodies + [body]
+            )
             self.given = before + (head + body)
             assert self.given[len(before):] == head + body
             self.files = self.files + [file]
@@ -103,7 +107,14 @@ pub impl Writer[W: io.Writer]:
             assert before + self.directory + end == before + more
             stillKept(before, more, self.files, self.packs, self.bodies)
             if len(self.given) < 0x1000000000000 and len(self.files) < 0x100000000:
-                allRead(self.given, self.files, [f.header for f in self.files], self.packs, self.bodies, before)
+                allRead(
+                    self.given,
+                    self.files,
+                    [f.header for f in self.files],
+                    self.packs,
+                    self.bodies,
+                    before
+                )
         return Ok
 
 # Whether the head and the data of each file stand in out.
@@ -112,54 +123,16 @@ fn areKept(out: bytes, files: List[Input], packs: List[Packed], bodies: List[byt
         and len(bodies) == len(files)
         and all(f.header.isValid() and len(f.data) < 0x1000000000000 for f in files)
         and all(isSmallPacked(p) for p in packs)
-        and all(kept(out, packs[k], files[k].header, bodies[k], files[k].data) for k in range(len(files)))
+        and all(
+            kept(out, packs[k], files[k].header, bodies[k], files[k].data)
+            for k in range(len(files))
+        )
 
 # The entries of the first n of the files.
 fn dirOf(files: List[Input], packs: List[Packed], n: int) -> bytes:
     require 0 <= n <= len(files) == len(packs)
     require all(isSound(f.header) for f in files) and all(isSmallPacked(p) for p in packs)
     return dirFrom([f.header for f in files], packs, 0, n)
-
-lemma stillKept(before: bytes, more: bytes, files: List[Input], packs: List[Packed], bodies: List[bytes]):
-    require areKept(before, files, packs, bodies)
-    ensure areKept(before + more, files, packs, bodies)
-    assert all(kept(before + more, packs[k], files[k].header, bodies[k], files[k].data) for k in range(len(files))):
-        keptStays(before, more, packs[k], files[k].header, bodies[k], files[k].data)
-
-lemma onceMore(
-    before: bytes,
-    files: List[Input],
-    packs: List[Packed],
-    bodies: List[bytes],
-    p: Packed,
-    file: Input,
-    body: bytes
-):
-    require areKept(before, files, packs, bodies)
-    require file.header.isValid() and len(file.data) < 0x1000000000000
-    require isSmallPacked(p) and p.at == len(before)
-    require p.packed == len(body) and p.length == len(file.data) and p.sum == crc32.sum(file.data)
-    require p.method == stored and body == file.data
-        or p.method == deflated and flate.decompress(body, len(file.data)) == Ok(flate.Decompressed(file.data, len(body)))
-    ensure areKept(before + (localBytes(file.header, p) + body), files + [file], packs + [p], bodies + [body])
-    ensure dirOf(files + [file], packs + [p], len(files) + 1)
-        == dirOf(files, packs, len(files)) + entryBytes(file.header, p)
-    more = localBytes(file.header, p) + body
-    n = len(files)
-    stillKept(before, more, files, packs, bodies)
-    keptNew(before, p, file.header, body, file.data)
-    assert before + localBytes(file.header, p) + body == before + more
-    hs = [f.header for f in files]
-    assert [f.header for f in files + [file]] == hs + [file.header]
-    dirGrows(hs, packs, file.header, p, 0, n)
-    fs = files + [file]
-    ps = packs + [p]
-    bs = bodies + [body]
-    assert all(kept(before + more, ps[k], fs[k].header, bs[k], fs[k].data) for k in range(n + 1)):
-        if k < n:
-            assert ps[k] == packs[k] and fs[k] == files[k] and bs[k] == bodies[k]
-        else:
-            assert ps[k] == p and fs[k] == file and bs[k] == body
 
 # The time of day and the day as DOS writes them, which begins in 1980.
 fn dosClock(changed: int) -> int:
@@ -205,47 +178,6 @@ fn isFit(p: Packed) -> bool:
         and 0 <= p.clock < 0x10000
         and 0 <= p.day < 0x10000
 
-# What putLocal writes.
-fn localBytes(h: Header, p: Packed) -> bytes:
-    require isSound(h) and isFit(p)
-    large = p.packed >= wide or p.length >= wide
-    return localStart(h, p) + h.name + (wideLocal(p) if large else "") + timeBytes(h.modified.seconds)
-
-# The 30 bytes ahead of the name.
-fn localStart(h: Header, p: Packed) -> bytes:
-    require isSound(h) and isFit(p)
-    large = p.packed >= wide or p.length >= wide
-    return binary.toLittle(0x04034b50, 4)
-        + binary.toLittle(45 if large else 20, 2)
-        + commonBytes(p)
-        + binary.toLittle(wide if large else p.packed, 4)
-        + binary.toLittle(wide if large else p.length, 4)
-        + binary.toLittle(len(h.name), 2)
-        + binary.toLittle(29 if large else 9, 2)
-
-# What both heads tell alike.
-fn commonBytes(p: Packed) -> bytes:
-    require isFit(p)
-    return binary.toLittle(utf8, 2)
-        + binary.toLittle(p.method, 2)
-        + binary.toLittle(p.clock, 2)
-        + binary.toLittle(p.day, 2)
-        + binary.toLittle(p.sum, 4)
-
-fn wideLocal(p: Packed) -> bytes:
-    require isFit(p)
-    return binary.toLittle(1, 2)
-        + binary.toLittle(16, 2)
-        + binary.toLittle(p.length, 8)
-        + binary.toLittle(p.packed, 8)
-
-fn timeBytes(changed: int) -> bytes:
-    require 0 <= changed < 0x80000000
-    return binary.toLittle(0x5455, 2)
-        + binary.toLittle(5, 2)
-        + [1]
-        + binary.toLittle(changed, 4)
-
 # What both heads of a member begin with after their versions.
 fn putCommon(mut out: bytes, h: Header, p: Packed):
     require h.isValid() and isFit(p)
@@ -256,6 +188,15 @@ fn putCommon(mut out: bytes, h: Header, p: Packed):
     binary.appendLittle16(mut out, p.day)
     binary.appendLittle32(mut out, p.sum)
 
+# What both heads tell alike.
+fn commonBytes(p: Packed) -> bytes:
+    require isFit(p)
+    return binary.toLittle(utf8, 2)
+        + binary.toLittle(p.method, 2)
+        + binary.toLittle(p.clock, 2)
+        + binary.toLittle(p.day, 2)
+        + binary.toLittle(p.sum, 4)
+
 # The extra data that holds the time of Unix.
 fn putTime(mut out: bytes, changed: int):
     require 0 <= changed < 0x80000000
@@ -264,6 +205,10 @@ fn putTime(mut out: bytes, changed: int):
     binary.appendLittle16(mut out, 5)
     out.push(1)
     binary.appendLittle32(mut out, changed)
+
+fn timeBytes(changed: int) -> bytes:
+    require 0 <= changed < 0x80000000
+    return binary.toLittle(0x5455, 2) + binary.toLittle(5, 2) + [1] + binary.toLittle(changed, 4)
 
 # What the directory says of a member.
 fn putEntry(mut out: bytes, h: Header, p: Packed):
@@ -368,6 +313,73 @@ fn putWide(mut out: bytes, p: Packed):
     if p.at >= wide:
         binary.appendLittle64(mut out, p.at)
 
+# What putLocal writes.
+fn localBytes(h: Header, p: Packed) -> bytes:
+    require isSound(h) and isFit(p)
+    large = p.packed >= wide or p.length >= wide
+    return localStart(h, p)
+        + h.name
+        + (wideLocal(p) if large else "")
+        + timeBytes(h.modified.seconds)
+
+# The 30 bytes ahead of the name.
+fn localStart(h: Header, p: Packed) -> bytes:
+    require isSound(h) and isFit(p)
+    large = p.packed >= wide or p.length >= wide
+    return binary.toLittle(0x04034b50, 4)
+        + binary.toLittle(45 if large else 20, 2)
+        + commonBytes(p)
+        + binary.toLittle(wide if large else p.packed, 4)
+        + binary.toLittle(wide if large else p.length, 4)
+        + binary.toLittle(len(h.name), 2)
+        + binary.toLittle(29 if large else 9, 2)
+
+fn wideLocal(p: Packed) -> bytes:
+    require isFit(p)
+    return binary.toLittle(1, 2)
+        + binary.toLittle(16, 2)
+        + binary.toLittle(p.length, 8)
+        + binary.toLittle(p.packed, 8)
+
+lemma onceMore(
+    before: bytes,
+    files: List[Input],
+    packs: List[Packed],
+    bodies: List[bytes],
+    p: Packed,
+    file: Input,
+    body: bytes
+):
+    require areKept(before, files, packs, bodies)
+    require file.header.isValid() and len(file.data) < 0x1000000000000
+    require isSmallPacked(p) and p.at == len(before)
+    require p.packed == len(body) and p.length == len(file.data) and p.sum == crc32.sum(file.data)
+    require p.method == stored and body == file.data
+        or p.method == deflated
+            and flate.decompress(body, len(file.data))
+                == Ok(flate.Decompressed(file.data, len(body)))
+    ensure areKept(
+        before + (localBytes(file.header, p) + body), files + [file], packs + [p], bodies + [body]
+    )
+    ensure dirOf(files + [file], packs + [p], len(files) + 1)
+        == dirOf(files, packs, len(files)) + entryBytes(file.header, p)
+    more = localBytes(file.header, p) + body
+    n = len(files)
+    stillKept(before, more, files, packs, bodies)
+    keptNew(before, p, file.header, body, file.data)
+    assert before + localBytes(file.header, p) + body == before + more
+    hs = [f.header for f in files]
+    assert [f.header for f in files + [file]] == hs + [file.header]
+    dirGrows(hs, packs, file.header, p, 0, n)
+    fs = files + [file]
+    ps = packs + [p]
+    bs = bodies + [body]
+    assert all(kept(before + more, ps[k], fs[k].header, bs[k], fs[k].data) for k in range(n + 1)):
+        if k < n:
+            assert ps[k] == packs[k] and fs[k] == files[k] and bs[k] == bodies[k]
+        else:
+            assert ps[k] == p and fs[k] == file and bs[k] == body
+
 # The end of a directory of count members in length bytes from start on.
 fn putEnd(mut out: bytes, count: int, length: int, start: int):
     require 0 <= count < largest and 0 <= length < largest and 0 <= start < largest
@@ -427,6 +439,17 @@ fn shortBytes(count: int, length: int, start: int) -> bytes:
         + binary.toLittle(start if start < wide else wide, 4)
         + binary.toLittle(0, 2)
 
+lemma stillKept(
+    before: bytes, more: bytes, files: List[Input], packs: List[Packed], bodies: List[bytes]
+):
+    require areKept(before, files, packs, bodies)
+    ensure areKept(before + more, files, packs, bodies)
+    assert all(
+        kept(before + more, packs[k], files[k].header, bodies[k], files[k].data)
+        for k in range(len(files))
+    ):
+        keptStays(before, more, packs[k], files[k].header, bodies[k], files[k].data)
+
 # What the two heads of a member tell of it, besides its header.
 type Packed(method: int, sum: int, packed: int, length: int, at: int, clock: int, day: int)
 
@@ -469,7 +492,8 @@ pub impl encode(files: List[Input]) -> bytes:
                 out.append(packed)
                 small = true
                 proof:
-                    assert flate.decompress(packed, size) == Ok(flate.Decompressed(files[i].data, len(packed)))
+                    assert flate.decompress(packed, size)
+                        == Ok(flate.Decompressed(files[i].data, len(packed)))
                     body = packed
         if not small:
             putLocal(mut out, y.header, p)

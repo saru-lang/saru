@@ -1,10 +1,10 @@
 use std::errors
 use std::internal::h2
 use std::internal::h2serve
-use std::net
-use std::net::http
-use std::net::header
 use std::internal::syscall
+use std::net
+use std::net::header
+use std::net::http
 use std::time
 
 # One request of an HTTP/2 connection, for the coroutine that responds to it.
@@ -22,6 +22,30 @@ impl H2Answerer:
         job = Job(headers.clone(), line.share())
         _ = self.jobs.send(job)
 
+# Responds to the requests of one HTTP/2 connection, with bodies in pieces.
+fn serveH2[H: Handler](
+    move bodyRead: net.TlsConnection,
+    client: net.Address,
+    listener: net.Listener,
+    handler: H,
+    limits: http.Limits
+):
+    jobsOut, jobsIn = channel[Job](256)
+    _ = spawn dispatch(handler, client, limits, jobsIn)
+    h2serve.run[H2Answerer](
+        bodyRead,
+        false,
+        h2.Limits(250, 65536, 1048576),
+        limits.idle,
+        limits.write,
+        listener,
+        H2Answerer(jobsOut)
+    )
+
+fn dispatch[H: Handler](handler: H, client: net.Address, limits: http.Limits, jobs: Receiver[Job]):
+    for job in jobs:
+        spawn handleJob(handler, client, limits, job)
+
 # Handles one request of an HTTP/2 connection.
 fn handleJob[H: Handler](handler: H, client: net.Address, limits: http.Limits, move job: Job):
     match move job:
@@ -36,13 +60,3 @@ fn handleJob[H: Handler](handler: H, client: net.Address, limits: http.Limits, m
             served = handler.serve(r, client, mut talk)
             talk.h2Finish(served)
             duty.done()
-
-fn dispatch[H: Handler](handler: H, client: net.Address, limits: http.Limits, jobs: Receiver[Job]):
-    for job in jobs:
-        spawn handleJob(handler, client, limits, job)
-
-# Responds to the requests of one HTTP/2 connection, with bodies in pieces.
-fn serveH2[H: Handler](move bodyRead: net.TlsConnection, client: net.Address, listener: net.Listener, handler: H, limits: http.Limits):
-    jobsOut, jobsIn = channel[Job](256)
-    _ = spawn dispatch(handler, client, limits, jobsIn)
-    h2serve.run[H2Answerer](bodyRead, false, h2.Limits(250, 65536, 1048576), limits.idle, limits.write, listener, H2Answerer(jobsOut))

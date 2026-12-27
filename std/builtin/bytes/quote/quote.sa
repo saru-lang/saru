@@ -1,28 +1,3 @@
-fn pushQuoted(mut out: bytes, c: int):
-    require 0 <= c and c < 256
-    ensure out == old(out) + quotedByte(c)
-    if c == '"':
-        out.append("\\\"")
-        return
-    if c == '\\':
-        out.append("\\\\")
-        return
-    if c == '\n':
-        out.append("\\n")
-        return
-    if c == '\r':
-        out.append("\\r")
-        return
-    if c == '\t':
-        out.append("\\t")
-        return
-    if c < 0x20 or c >= 0x7f:
-        out.append("\\x")
-        out.push((c // 16).digitChar())
-        out.push((c % 16).digitChar())
-        return
-    out.push(c)
-
 pub impl quote(s: bytes) -> string:
     mut out: bytes = []
     out.reserve(len(s) + 2)
@@ -53,6 +28,31 @@ pub impl quote(s: bytes) -> string:
         assert out == "\"" + quotedFrom(s, 0) + "\""
     return string.fromValid(out)
 
+fn pushQuoted(mut out: bytes, c: int):
+    require 0 <= c and c < 256
+    ensure out == old(out) + quotedByte(c)
+    if c == '"':
+        out.append("\\\"")
+        return
+    if c == '\\':
+        out.append("\\\\")
+        return
+    if c == '\n':
+        out.append("\\n")
+        return
+    if c == '\r':
+        out.append("\\r")
+        return
+    if c == '\t':
+        out.append("\\t")
+        return
+    if c < 0x20 or c >= 0x7f:
+        out.append("\\x")
+        out.push((c // 16).digitChar())
+        out.push((c % 16).digitChar())
+        return
+    out.push(c)
+
 # A character of several bytes.
 lemma longChar(s: bytes, i: int):
     require 0 <= i < len(s) and s.charAt(i).size > 1
@@ -74,16 +74,6 @@ lemma longChar(s: bytes, i: int):
         assert v // 64 % 64 == s[i + 2] - 0x80 and v % 64 == s[i + 3] - 0x80
         assert b == [s[i], s[i + 1], s[i + 2], s[i + 3]]
 
-lemma quotedByteIsText(c: int):
-    require 0 <= c < 256
-    ensure string.isText(quotedByte(c))
-    b = quotedByte(c)
-    if c < 0x20 or c >= 0x7f:
-        digitIsAscii(c // 16)
-        digitIsAscii(c % 16)
-    assert all(0 <= x < 0x80 for x in b)
-    string.asciiIsText(b)
-
 lemma quotedIsText(s: bytes, i: int):
     require 0 <= i and all(0 <= c < 256 for c in s)
     ensure string.isText(quotedFrom(s, i))
@@ -100,6 +90,21 @@ lemma quotedIsText(s: bytes, i: int):
             longChar(s, i)
             string.charIsText(c.value)
             string.joinedIsText(s[i:i + c.size], quotedFrom(s, i + c.size))
+
+lemma quotedByteIsText(c: int):
+    require 0 <= c < 256
+    ensure string.isText(quotedByte(c))
+    b = quotedByte(c)
+    if c < 0x20 or c >= 0x7f:
+        digitIsAscii(c // 16)
+        digitIsAscii(c % 16)
+    assert all(0 <= x < 0x80 for x in b)
+    string.asciiIsText(b)
+
+lemma digitIsAscii(d: int):
+    require 0 <= d < 36
+    ensure '0' <= d.digitChar() <= 'z'
+    pass
 
 pub impl unquote(s: bytes) -> Option[bytes]:
     if len(s) < 2 or s[0] != '"':
@@ -154,41 +159,11 @@ pub impl unquote(s: bytes) -> Option[bytes]:
                             i += 4
     return None
 
-lemma unquotedByte(t: bytes, i: int, done: bytes, c: int):
-    require 1 <= i and 0 <= c and c < 256
-    require i + len(quotedByte(c)) < len(t)
-    require all(t[i + k] == quotedByte(c)[k] for k in range(len(quotedByte(c))))
-    ensure unquotedFrom(t, i, done) == unquotedFrom(t, i + len(quotedByte(c)), done + [c])
-    if c == '"':
-        pass
-    elif c == '\\':
-        pass
-    elif c == '\n':
-        pass
-    elif c == '\r':
-        pass
-    elif c == '\t':
-        pass
-    elif c < 0x20 or c >= 0x7f:
-        hi = c // 16
-        lo = c % 16
-        assert quotedByte(c) == "\\x" + [hi.digitChar(), lo.digitChar()]
-        worthDigitChar(hi)
-        worthDigitChar(lo)
-    else:
-        assert quotedByte(c) == [c]
-        assert len(quotedByte(c)) == 1
-
-lemma unquotedChar(t: bytes, i: int, n: int, done: bytes):
-    require 1 <= i and 0 <= n and i + n < len(t) and all(t[k] >= 0x80 for k in range(i, i + n))
-    ensure unquotedFrom(t, i, done) == unquotedFrom(t, i + n, done + t[i:i + n])
-    decreases n
-    if n == 0:
-        assert done + t[i:i + n] == done
-    else:
-        assert t[i] >= 0x80
-        unquotedChar(t, i + 1, n - 1, done + [t[i]])
-        assert done + [t[i]] + t[i + 1:i + n] == done + t[i:i + n]
+proof unquoteReadsQuote(s: bytes):
+    t = "\"" + quotedFrom(s, 0) + "\""
+    assert t[1:] == quotedFrom(s, 0) + "\""
+    unquotedRest(s, 0, t, 1)
+    assert s[:0] == ""
 
 # From where the quoted form of what follows i begins.
 lemma unquotedRest(s: bytes, i: int, t: bytes, at: int):
@@ -227,22 +202,47 @@ lemma unquotedRest(s: bytes, i: int, t: bytes, at: int):
             tailOfJoin(b, rest + "\"")
             unquotedRest(s, i + size, t, at + size)
 
-lemma tailOfJoin(a: bytes, b: bytes):
-    ensure (a + b)[len(a):] == b
-    pass
-
-proof unquoteReadsQuote(s: bytes):
-    t = "\"" + quotedFrom(s, 0) + "\""
-    assert t[1:] == quotedFrom(s, 0) + "\""
-    unquotedRest(s, 0, t, 1)
-    assert s[:0] == ""
-
-lemma digitIsAscii(d: int):
-    require 0 <= d < 36
-    ensure '0' <= d.digitChar() <= 'z'
-    pass
+lemma unquotedByte(t: bytes, i: int, done: bytes, c: int):
+    require 1 <= i and 0 <= c and c < 256
+    require i + len(quotedByte(c)) < len(t)
+    require all(t[i + k] == quotedByte(c)[k] for k in range(len(quotedByte(c))))
+    ensure unquotedFrom(t, i, done) == unquotedFrom(t, i + len(quotedByte(c)), done + [c])
+    if c == '"':
+        pass
+    elif c == '\\':
+        pass
+    elif c == '\n':
+        pass
+    elif c == '\r':
+        pass
+    elif c == '\t':
+        pass
+    elif c < 0x20 or c >= 0x7f:
+        hi = c // 16
+        lo = c % 16
+        assert quotedByte(c) == "\\x" + [hi.digitChar(), lo.digitChar()]
+        worthDigitChar(hi)
+        worthDigitChar(lo)
+    else:
+        assert quotedByte(c) == [c]
+        assert len(quotedByte(c)) == 1
 
 lemma worthDigitChar(d: int):
     require 0 <= d and d < 36
     ensure d.digitChar().worth() == d
     pass
+
+lemma tailOfJoin(a: bytes, b: bytes):
+    ensure (a + b)[len(a):] == b
+    pass
+
+lemma unquotedChar(t: bytes, i: int, n: int, done: bytes):
+    require 1 <= i and 0 <= n and i + n < len(t) and all(t[k] >= 0x80 for k in range(i, i + n))
+    ensure unquotedFrom(t, i, done) == unquotedFrom(t, i + n, done + t[i:i + n])
+    decreases n
+    if n == 0:
+        assert done + t[i:i + n] == done
+    else:
+        assert t[i] >= 0x80
+        unquotedChar(t, i + 1, n - 1, done + [t[i]])
+        assert done + [t[i]] + t[i + 1:i + n] == done + t[i:i + n]

@@ -1,17 +1,32 @@
-pub impl typeByEnding(ending: bytes) -> Option[string]
+impl Media:
+    pub impl toBytes(self) -> bytes:
+        mut out = self.kind.clone().toBytes()
+        for i, parameter in self.parameters:
+            invariant out == self.kind.bytes + written(self.parameters, i)
+            out.append(parameterText(parameter))
+        return out
 
-pub impl isWord(s: bytes) -> bool:
-    if len(s) == 0:
-        return false
-    mut i = 0
-    while i < len(s):
-        invariant 0 <= i <= len(s)
-        invariant all(isPlain(c) for c in s[:i])
-        decreases len(s) - i
-        if not isPlain(s[i]):
+    pub impl isValid(self) -> bool:
+        if not isKind(self.kind):
             return false
-        i += 1
-    return true
+        for i, parameter in self.parameters:
+            invariant all(isSmallWord(p.name) for p in self.parameters[:i])
+            if not isSmallWord(parameter.name):
+                return false
+        for i in range(len(self.parameters)):
+            invariant all(
+                all(a == b or self.parameters[a].name != self.parameters[b].name for b in range(i))
+                for a in range(i)
+            )
+            for j in range(i):
+                invariant all(
+                    a == i or self.parameters[a].name != self.parameters[i].name for a in range(j)
+                )
+                if self.parameters[i].name == self.parameters[j].name:
+                    return false
+        return true
+
+pub impl typeByEnding(ending: bytes) -> Option[string]
 
 impl isPlain(c: int) -> bool:
     return 'a' <= c <= 'z'
@@ -32,6 +47,109 @@ impl isPlain(c: int) -> bool:
         or c == '`'
         or c == '|'
         or c == '~'
+
+pub impl isWord(s: bytes) -> bool:
+    if len(s) == 0:
+        return false
+    mut i = 0
+    while i < len(s):
+        invariant 0 <= i <= len(s)
+        invariant all(isPlain(c) for c in s[:i])
+        decreases len(s) - i
+        if not isPlain(s[i]):
+            return false
+        i += 1
+    return true
+
+impl wordEnd(s: bytes, i: int) -> int:
+    if not (0 <= i < len(s)):
+        return i
+    mut j = i
+    while j < len(s) and isPlain(s[j]):
+        invariant i <= j <= len(s)
+        invariant wordEnd(s, j) == wordEnd(s, i)
+        decreases len(s) - j
+        j += 1
+    assert wordEnd(s, j) == j
+    return j
+
+impl blankEnd(s: bytes, i: int) -> int:
+    if not (0 <= i < len(s)):
+        return i
+    mut j = i
+    while j < len(s) and (s[j] == ' ' or s[j] == '\t'):
+        invariant i <= j <= len(s)
+        invariant blankEnd(s, j) == blankEnd(s, i)
+        decreases len(s) - j
+        j += 1
+    assert blankEnd(s, j) == j
+    return j
+
+impl quoted(s: bytes, i: int) -> Option[Piece]:
+    if i < 0 or i >= len(s) or s[i] == '\\' and i + 1 == len(s):
+        return None
+    mut out: bytes = []
+    mut k = i
+    while true:
+        invariant i <= k <= len(s)
+        invariant (quoted(s, k) is None and quoted(s, i) is None)
+            or (
+                quoted(s, k) is Some
+                    and quoted(s, i)
+                        == Some(Piece(out + quoted(s, k).value.text, quoted(s, k).value.end))
+            )
+        decreases len(s) - k
+        if k >= len(s) or (s[k] == '\\' and k + 1 == len(s)):
+            return None
+        if s[k] == '"':
+            return Some(Piece(out, k + 1))
+        at = k + 1 if s[k] == '\\' else k
+        out.push(s[at])
+        k = at + 1
+
+impl valueAt(s: bytes, i: int) -> Option[Piece]:
+    if 0 <= i < len(s) and s[i] == '"':
+        return quoted(s, i + 1)
+    e = wordEnd(s, i)
+    if e > i:
+        return Some(Piece(s[i:e].clone(), e))
+    return None
+
+impl parameterAt(s: bytes, i: int) -> Option[Found]:
+    e = wordEnd(s, i)
+    if e == i or e >= len(s) or s[e] != '=':
+        return None
+    match valueAt(s, e + 1):
+        case None:
+            return None
+        case Some(v):
+            end = v.end
+            proof:
+                wordIsText(s, i)
+            name = string.fromValid(s[i:e].toLowerAscii())
+            text = v.text.clone()
+            return Some(Found(Parameter(name, text), end))
+
+# What is a word, in small letters.
+lemma wordIsText(s: bytes, i: int):
+    require 0 <= i
+    ensure all(isPlain(c) for c in s[i:wordEnd(s, i)])
+    ensure string.isText(s[i:wordEnd(s, i)].toLowerAscii())
+    wordsArePlain(s, i)
+    lowIsText(s[i:wordEnd(s, i)])
+
+lemma wordsArePlain(s: bytes, i: int):
+    require 0 <= i
+    ensure all(isPlain(c) for c in s[i:wordEnd(s, i)])
+    decreases len(s) - i
+    if i < len(s) and isPlain(s[i]):
+        wordsArePlain(s, i + 1)
+        assert s[i:wordEnd(s, i)] == [s[i]] + s[i + 1:wordEnd(s, i)]
+
+lemma lowIsText(w: bytes):
+    require all(0 <= c < 0x80 for c in w)
+    ensure string.isText(w.toLowerAscii())
+    string.asciiIsText(w.toLowerAscii())
 
 pub impl parse(s: bytes) -> Option[Media]:
     start = blankEnd(s, 0)
@@ -178,51 +296,6 @@ pub impl parse(s: bytes) -> Option[Media]:
                             else None
                     )
 
-impl blankEnd(s: bytes, i: int) -> int:
-    if not (0 <= i < len(s)):
-        return i
-    mut j = i
-    while j < len(s) and (s[j] == ' ' or s[j] == '\t'):
-        invariant i <= j <= len(s)
-        invariant blankEnd(s, j) == blankEnd(s, i)
-        decreases len(s) - j
-        j += 1
-    assert blankEnd(s, j) == j
-    return j
-
-impl wordEnd(s: bytes, i: int) -> int:
-    if not (0 <= i < len(s)):
-        return i
-    mut j = i
-    while j < len(s) and isPlain(s[j]):
-        invariant i <= j <= len(s)
-        invariant wordEnd(s, j) == wordEnd(s, i)
-        decreases len(s) - j
-        j += 1
-    assert wordEnd(s, j) == j
-    return j
-
-# What is a word, in small letters.
-lemma wordIsText(s: bytes, i: int):
-    require 0 <= i
-    ensure all(isPlain(c) for c in s[i:wordEnd(s, i)])
-    ensure string.isText(s[i:wordEnd(s, i)].toLowerAscii())
-    wordsArePlain(s, i)
-    lowIsText(s[i:wordEnd(s, i)])
-
-lemma wordsArePlain(s: bytes, i: int):
-    require 0 <= i
-    ensure all(isPlain(c) for c in s[i:wordEnd(s, i)])
-    decreases len(s) - i
-    if i < len(s) and isPlain(s[i]):
-        wordsArePlain(s, i + 1)
-        assert s[i:wordEnd(s, i)] == [s[i]] + s[i + 1:wordEnd(s, i)]
-
-lemma lowIsText(w: bytes):
-    require all(0 <= c < 0x80 for c in w)
-    ensure string.isText(w.toLowerAscii())
-    string.asciiIsText(w.toLowerAscii())
-
 # The two words of a kind with the '/' between them.
 lemma kindIsText(s: bytes, i: int):
     require 0 <= i and wordEnd(s, i) < len(s) and s[wordEnd(s, i)] == '/'
@@ -233,50 +306,15 @@ lemma kindIsText(s: bytes, i: int):
     assert s[i:wordEnd(s, e + 1)] == s[i:e] + "/" + s[e + 1:wordEnd(s, e + 1)]
     lowIsText(s[i:wordEnd(s, e + 1)])
 
-impl parameterAt(s: bytes, i: int) -> Option[Found]:
-    e = wordEnd(s, i)
-    if e == i or e >= len(s) or s[e] != '=':
-        return None
-    match valueAt(s, e + 1):
-        case None:
-            return None
-        case Some(v):
-            end = v.end
-            proof:
-                wordIsText(s, i)
-            name = string.fromValid(s[i:e].toLowerAscii())
-            text = v.text.clone()
-            return Some(Found(Parameter(name, text), end))
-
-impl valueAt(s: bytes, i: int) -> Option[Piece]:
-    if 0 <= i < len(s) and s[i] == '"':
-        return quoted(s, i + 1)
-    e = wordEnd(s, i)
-    if e > i:
-        return Some(Piece(s[i:e].clone(), e))
-    return None
-
-impl quoted(s: bytes, i: int) -> Option[Piece]:
-    if i < 0 or i >= len(s) or s[i] == '\\' and i + 1 == len(s):
-        return None
+impl escaped(s: bytes) -> bytes:
     mut out: bytes = []
-    mut k = i
-    while true:
-        invariant i <= k <= len(s)
-        invariant (quoted(s, k) is None and quoted(s, i) is None)
-            or (
-                quoted(s, k) is Some
-                    and quoted(s, i)
-                        == Some(Piece(out + quoted(s, k).value.text, quoted(s, k).value.end))
-            )
-        decreases len(s) - k
-        if k >= len(s) or (s[k] == '\\' and k + 1 == len(s)):
-            return None
-        if s[k] == '"':
-            return Some(Piece(out, k + 1))
-        at = k + 1 if s[k] == '\\' else k
-        out.push(s[at])
-        k = at + 1
+    for i, x in s:
+        invariant out == escaped(s[:i])
+        c = x
+        if c == '"' or c == '\\':
+            out.push('\\')
+        out.push(c)
+    return out
 
 impl parameterText(p: Parameter) -> bytes:
     mut out: bytes = []
@@ -291,15 +329,11 @@ impl parameterText(p: Parameter) -> bytes:
         out.push('"')
     return out
 
-impl escaped(s: bytes) -> bytes:
-    mut out: bytes = []
-    for i, x in s:
-        invariant out == escaped(s[:i])
-        c = x
-        if c == '"' or c == '\\':
-            out.push('\\')
-        out.push(c)
-    return out
+impl isSmallWord(s: bytes) -> bool:
+    if not isWord(s):
+        return false
+    lowered = s.toLowerAscii()
+    return lowered == s
 
 impl isKind(s: bytes) -> bool:
     if isSmallWord(s):
@@ -315,35 +349,3 @@ impl isKind(s: bytes) -> bool:
             return true
         i += 1
     return false
-
-impl isSmallWord(s: bytes) -> bool:
-    if not isWord(s):
-        return false
-    lowered = s.toLowerAscii()
-    return lowered == s
-
-impl Media:
-    pub impl toBytes(self) -> bytes:
-        mut out = self.kind.clone().toBytes()
-        for i, parameter in self.parameters:
-            invariant out == self.kind.bytes + written(self.parameters, i)
-            out.append(parameterText(parameter))
-        return out
-
-    pub impl isValid(self) -> bool:
-        if not isKind(self.kind):
-            return false
-        for i, parameter in self.parameters:
-            invariant all(isSmallWord(p.name) for p in self.parameters[:i])
-            if not isSmallWord(parameter.name):
-                return false
-        for i in range(len(self.parameters)):
-            invariant all(
-                all(a == b or self.parameters[a].name != self.parameters[b].name for b in range(i))
-                for a in range(i)
-            )
-            for j in range(i):
-                invariant all(a == i or self.parameters[a].name != self.parameters[i].name for a in range(j))
-                if self.parameters[i].name == self.parameters[j].name:
-                    return false
-        return true

@@ -69,7 +69,11 @@ lemma openedBounds(s: bytes, at: int):
                         assert opened(s, at)
                             == Ok(
                                 Opened(
-                                    Header(name.text, comment.text, time.fromUnix(binary.readLittle(s, at + 4, 4), time.second)),
+                                    Header(
+                                        name.text,
+                                        comment.text,
+                                        time.fromUnix(binary.readLittle(s, at + 4, 4), time.second)
+                                    ),
                                     comment.next
                                 )
                             )
@@ -84,7 +88,11 @@ lemma openedBounds(s: bytes, at: int):
                         assert opened(s, at)
                             == Ok(
                                 Opened(
-                                    Header(name.text, comment.text, time.fromUnix(binary.readLittle(s, at + 4, 4), time.second)),
+                                    Header(
+                                        name.text,
+                                        comment.text,
+                                        time.fromUnix(binary.readLittle(s, at + 4, 4), time.second)
+                                    ),
                                     comment.next + 2
                                 )
                             )
@@ -268,7 +276,8 @@ lemma memberFits(s: bytes, at: int, most: int):
                             or binary.readLittle(s, end + 4, 4) != len(whole.data) % 0x100000000:
                         assert decompressMember(s, at, most) == Err(Damaged)
                         assert false
-                    assert decompressMember(s, at, most) == Ok(Member(head.header, whole.data, end + 8))
+                    assert decompressMember(s, at, most)
+                        == Ok(Member(head.header, whole.data, end + 8))
                     assert decompressMember(s, at, most).value.data == whole.data
 
 lemma memberBounds(s: bytes, at: int, most: int):
@@ -279,7 +288,8 @@ lemma memberBounds(s: bytes, at: int, most: int):
         and most < 0x1000000000000
     require all(0 <= b < 256 for b in s)
     require decompressMember(s, at, most) is Ok
-    ensure at < decompressMember(s, at, most).value.next and decompressMember(s, at, most).value.next <= len(s)
+    ensure at < decompressMember(s, at, most).value.next
+        and decompressMember(s, at, most).value.next <= len(s)
     match opened(s, at):
         case Err(why):
             assert decompressMember(s, at, most) == Err(why)
@@ -301,7 +311,8 @@ lemma memberBounds(s: bytes, at: int, most: int):
                             or binary.readLittle(s, end + 4, 4) != len(whole.data) % 0x100000000:
                         assert decompressMember(s, at, most) == Err(Damaged)
                         assert false
-                    assert decompressMember(s, at, most) == Ok(Member(head.header, whole.data, end + 8))
+                    assert decompressMember(s, at, most)
+                        == Ok(Member(head.header, whole.data, end + 8))
 
 pub impl compress(data: bytes) -> bytes:
     return compressWith(data, flate.Default)
@@ -661,6 +672,23 @@ lemma commentAt(
     concatAt(a0, comment, k)
     assert e1[len(a0) + k] == comment[k]
 
+lemma opensAs(s: bytes, h: Header, end: int):
+    require 20 <= len(s) and s[0] == 0x1f and s[1] == 0x8b and s[2] == 8 and s[3] == 24
+    require h.modified.isValid()
+        and h.modified.nanos == 0
+        and binary.readLittle(s, 4, 4) == h.modified.seconds
+    require textAt(s, 10) == Ok(Text(h.name, 10 + len(h.name) + 1))
+        and textAt(s, 10 + len(h.name) + 1) == Ok(Text(h.comment, end))
+    ensure opened(s, 0) == Ok(Opened(h, end))
+    assert 24 & 4 == 0 and 24 & 8 != 0 and 24 & 16 != 0 and 24 & 2 == 0
+    sameHeader(h, binary.readLittle(s, 4, 4))
+
+lemma sameHeader(h: Header, n: int):
+    require h.modified.isValid() and h.modified.nanos == 0 and n == h.modified.seconds
+    ensure Header(h.name, h.comment, time.fromUnix(n, time.second)) == h
+    time.unixKeeps(h.modified, time.second)
+    assert Header(h.name, h.comment, h.modified) == h
+
 lemma sliceAfter(a: bytes, b: bytes):
     ensure (a + b)[len(a):] == b
     pass
@@ -696,20 +724,3 @@ lemma littleSame(s: bytes, at: int, t: bytes, from: int, n: int):
     ensure binary.readLittle(s, at, n) == binary.readLittle(t, from, n)
     decreases n
     pass
-
-lemma sameHeader(h: Header, n: int):
-    require h.modified.isValid() and h.modified.nanos == 0 and n == h.modified.seconds
-    ensure Header(h.name, h.comment, time.fromUnix(n, time.second)) == h
-    time.unixKeeps(h.modified, time.second)
-    assert Header(h.name, h.comment, h.modified) == h
-
-lemma opensAs(s: bytes, h: Header, end: int):
-    require 20 <= len(s) and s[0] == 0x1f and s[1] == 0x8b and s[2] == 8 and s[3] == 24
-    require h.modified.isValid()
-        and h.modified.nanos == 0
-        and binary.readLittle(s, 4, 4) == h.modified.seconds
-    require textAt(s, 10) == Ok(Text(h.name, 10 + len(h.name) + 1))
-        and textAt(s, 10 + len(h.name) + 1) == Ok(Text(h.comment, end))
-    ensure opened(s, 0) == Ok(Opened(h, end))
-    assert 24 & 4 == 0 and 24 & 8 != 0 and 24 & 16 != 0 and 24 & 2 == 0
-    sameHeader(h, binary.readLittle(s, 4, 4))

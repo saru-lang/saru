@@ -15,14 +15,6 @@ pub type Message(headers: List[header.Header], body: bytes):
     fn header(self, name: bytes) -> Option[bytes]:
         return Some(mime.decodeWords(try header.get(self.headers, name)))
 
-fn decodeMessage(s: bytes) -> Result[Message, header.Problem]:
-    head = try header.decode(s, 0)
-    return Ok(Message(head.headers, s[head.next:]))
-
-pub law messageComesBack(m: Message):
-    require header.areValid(m.headers)
-    ensure decodeMessage(m.encode()) == Ok(m)
-
 # Addresses. In
 #
 #   Ann Lee <ann@example.com>
@@ -36,9 +28,23 @@ pub type Address(name: string, email: string):
 
 type Piece(text: bytes, end: int)
 
+type Found(address: Address, end: int)
+
+fn decodeMessage(s: bytes) -> Result[Message, header.Problem]:
+    head = try header.decode(s, 0)
+    return Ok(Message(head.headers, s[head.next:]))
+
+pub law messageComesBack(m: Message):
+    require header.areValid(m.headers)
+    ensure decodeMessage(m.encode()) == Ok(m)
+
 # Whether c can be in a word without quotes.
 fn isPlain(c: int) -> bool:
-    return 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c >= 128 or c in "!#$%&'*+-/=?^_`{|}~."
+    return 'a' <= c <= 'z'
+        or 'A' <= c <= 'Z'
+        or '0' <= c <= '9'
+        or c >= 128
+        or c in "!#$%&'*+-/=?^_`{|}~."
 
 fn isBlank(c: int) -> bool:
     return c == ' ' or c == '\t' or c == '\r' or c == '\n'
@@ -155,13 +161,13 @@ fn nameOf(s: bytes, i: int, p: Piece) -> bytes:
     require 0 <= i <= p.end <= len(s)
     return p.text if '"' in s[i:p.end] else mime.decodeWords(p.text)
 
-type Found(address: Address, end: int)
-
 fn addressAt(s: bytes, i: int) -> f: Option[Found]:
     ensure f is None or i < f.value.end <= len(s)
     bare = bareAt(s, i)
     if bare is Some:
-        return Some(Found(Address("", try string.from(bare.value.text)), try skipped(s, bare.value.end)))
+        return Some(
+            Found(Address("", try string.from(bare.value.text)), try skipped(s, bare.value.end))
+        )
     name = try nameAt(s, i)
     if name.end >= len(s) or s[name.end] != '<':
         return None
@@ -169,11 +175,19 @@ fn addressAt(s: bytes, i: int) -> f: Option[Found]:
     end = try skipped(s, inner.end)
     if end >= len(s) or s[end] != '>':
         return None
-    return Some(Found(Address(try string.from(nameOf(s, i, name)), try string.from(inner.text)), try skipped(s, end + 1)))
+    return Some(
+        Found(
+            Address(try string.from(nameOf(s, i, name)), try string.from(inner.text)),
+            try skipped(s, end + 1)
+        )
+    )
 
 fn parseAddress(s: bytes) -> Option[Address]:
     f = try addressAt(s, try skipped(s, 0))
     return Some(f.address) if f.end == len(s) else None
+
+fn parseAddresses(s: bytes) -> Option[List[Address]]:
+    return addressesAt(s, 0, false)
 
 # Addresses with commas between. Those of a group, as in "Friends: ann@example.com,
 # bob@example.com;", count like all others. grouped says that one is open.
@@ -197,9 +211,6 @@ fn addressesAt(s: bytes, i: int, grouped: bool) -> Option[List[Address]]:
         return None
     return addressesAt(s, name.end + 1, true)
 
-fn parseAddresses(s: bytes) -> Option[List[Address]]:
-    return addressesAt(s, 0, false)
-
 fn escaped(s: bytes) -> bytes:
     decreases len(s)
     if len(s) == 0:
@@ -213,7 +224,12 @@ fn bareText(at: bytes) -> bytes:
     if cut is None:
         return at
     first = at[:cut.value]
-    return (first if isDotted(first) and all(isPlain(c) for c in first) else "\"" + escaped(first) + "\"") + at[cut.value:]
+    return (
+        first
+            if isDotted(first) and all(isPlain(c) for c in first)
+            else "\"" + escaped(first) + "\""
+    )
+        + at[cut.value:]
 
 fn nameText(name: bytes) -> bytes:
     if name == "":
@@ -225,7 +241,11 @@ fn nameText(name: bytes) -> bytes:
 # Whether an address is one that a server can take: a name and a host.
 fn isEmail(at: bytes) -> bool:
     p = bareAt(at, 0)
-    return p is Some and p.value.end == len(at) and p.value.text == at and not '"' in at and string.isText(at)
+    return p is Some
+        and p.value.end == len(at)
+        and p.value.text == at
+        and not '"' in at
+        and string.isText(at)
 
 # So it can stand in a header or a command.
 pub law addressIsOneLine(at: bytes):
@@ -252,11 +272,9 @@ fn monthOf(s: bytes, month: int) -> Option[int]:
     require 1 <= month
     if month > 12:
         return None
-    return Some(month) if s.isSameIgnoringAsciiCase(time.monthName(month).bytes[:3]) else monthOf(s, month + 1)
-
-fn yearOf(s: bytes) -> int:
-    n = int.fromDigits(s)
-    return n if len(s) > 2 else n + 2000 if n < 50 else n + 1900
+    return Some(month)
+        if s.isSameIgnoringAsciiCase(time.monthName(month).bytes[:3])
+        else monthOf(s, month + 1)
 
 fn parseDate(s: bytes) -> Option[time.Moment]:
     ensure result is None or result.value.isValid()
@@ -267,11 +285,26 @@ fn parseDate(s: bytes) -> Option[time.Moment]:
     day = words[start]
     year = words[start + 2]
     clock = words[start + 3].split(":")
-    if not int.areDigits(day) or not int.areDigits(year) or len(year) < 2 or not 2 <= len(clock) <= 3 or not all(int.areDigits(w) for w in clock):
+    if not int.areDigits(day)
+            or not int.areDigits(year)
+            or len(year) < 2
+            or not 2 <= len(clock) <= 3
+            or not all(int.areDigits(w) for w in clock):
         return None
     date = time.Date(yearOf(year), try monthOf(words[start + 1], 1), int.fromDigits(day))
-    m = time.Moment(date, int.fromDigits(clock[0]), int.fromDigits(clock[1]), int.fromDigits(clock[2]) if len(clock) == 3 else 0, 0, (try zoneOf(words[start + 4])) * time.minute)
+    m = time.Moment(
+        date,
+        int.fromDigits(clock[0]),
+        int.fromDigits(clock[1]),
+        int.fromDigits(clock[2]) if len(clock) == 3 else 0,
+        0,
+        (try zoneOf(words[start + 4])) * time.minute
+    )
     return Some(m) if m.isValid() else None
+
+fn yearOf(s: bytes) -> int:
+    n = int.fromDigits(s)
+    return n if len(s) > 2 else n + 2000 if n < 50 else n + 1900
 
 fn formatDate(m: time.Moment) -> string:
     require m.isValid()

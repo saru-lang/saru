@@ -1,15 +1,7 @@
-fn durationString(d: Duration) -> string:
-    ensure result == string.fromValid(durationText(d))
+impl lengthText(n: int) -> bytes:
     mut out: bytes = []
-    out.reserve(28)
-    if d.nanos < 0:
-        out.push('-')
-        appendLength(mut out, -d.nanos)
-    else:
-        appendLength(mut out, d.nanos)
-    proof:
-        durationIsText(d)
-    return string.fromValid(out)
+    appendLength(mut out, n)
+    return out
 
 fn appendLength(mut out: bytes, n: int):
     ensure out == old(out) + lengthText(n)
@@ -37,11 +29,6 @@ fn appendLength(mut out: bytes, n: int):
         out.push('m')
     appendAmount(mut out, n % (60 * giga), giga, 9)
     out.push('s')
-
-impl lengthText(n: int) -> bytes:
-    mut out: bytes = []
-    appendLength(mut out, n)
-    return out
 
 fn appendAmount(mut out: bytes, n: int, unit: int, width: int):
     require 0 <= n and 0 < unit and 0 <= width
@@ -116,28 +103,27 @@ pub impl parseDuration(s: bytes) -> Option[Duration]:
         pos = end + sizeOf(s, end)
     return Some(Duration(-total if negative else total))
 
-lemma sumGoesOn(s: bytes, i: int, sum: int):
-    require 0 <= i < len(s) and lengthAt(s, i) is Some and sum + lengthAt(s, i).value.amount <= mostNanos
-    ensure sumFrom(s, i, sum) == sumFrom(s, lengthAt(s, i).value.end, sum + lengthAt(s, i).value.amount)
-    pass
-
-# So many billionths of a unit.
-fn share(part: int, unit: int) -> int:
-    require 0 <= part < giga and unit in [1, 1000, 1000000, giga, 60 * giga, 3600 * giga]
-    ensure result == part * unit // giga and 0 <= result <= unit
-    if unit < giga:
-        return part * unit // giga
-    proof:
-        assert unit == unit // giga * giga
-        assert part * unit == part * (unit // giga) * giga
-    return part * (unit // giga)
+fn digitsUntil(s: bytes, i: int) -> end: int:
+    require 0 <= i and i <= len(s)
+    ensure i <= end <= len(s) and end == digitsFrom(s, i)
+    ensure all(bytes.isDigit(s[k]) for k in range(i, end))
+    mut j = i
+    while j < len(s) and '0' <= s[j] and s[j] <= '9':
+        invariant i <= j <= len(s) and digitsFrom(s, i) == digitsFrom(s, j)
+        invariant all(bytes.isDigit(s[k]) for k in range(i, j))
+        decreases len(s) - j
+        j += 1
+    return j
 
 # The number from i to end, or None if a length with it cannot fit after total.
 fn wholeOf(s: bytes, i: int, end: int, total: int) -> Option[int]:
     require 0 <= i <= end == digitsFrom(s, i) and end <= len(s) and 0 <= total
     require all(bytes.isDigit(s[k]) for k in range(i, end))
-    ensure result is None or 0 <= result.value <= mostNanos and result.value == firstDigits(s[i:end], end - i)
-    ensure result is Some or lengthAt(s, i) is None or total + lengthAt(s, i).value.amount > mostNanos
+    ensure result is None
+        or 0 <= result.value <= mostNanos and result.value == firstDigits(s[i:end], end - i)
+    ensure result is Some
+        or lengthAt(s, i) is None
+        or total + lengthAt(s, i).value.amount > mostNanos
     mut num = 0
     for k in range(end - i):
         invariant 0 <= num <= mostNanos and num == firstDigits(s[i:end], k)
@@ -160,6 +146,18 @@ fn wholeOf(s: bytes, i: int, end: int, total: int) -> Option[int]:
         num = num * 10 + d
     return Some(num)
 
+lemma growsOn(digits: bytes, a: int, b: int):
+    require 0 <= a <= b <= len(digits) and all(bytes.isDigit(c) for c in digits)
+    ensure firstDigits(digits, a) <= firstDigits(digits, b) and 0 <= firstDigits(digits, a)
+    ensure a == b or 10 * firstDigits(digits, a) <= firstDigits(digits, b)
+    decreases b
+    pass
+
+lemma fitsTimes(n: int, unit: int):
+    require 0 <= n and 1 <= unit
+    ensure n <= n * unit
+    assert n * unit - n == n * (unit - 1)
+
 fn partOf(s: bytes, i: int, end: int) -> int:
     require 0 <= i <= end <= len(s) and all(bytes.isDigit(s[k]) for k in range(i, end))
     ensure result == firstDigits(s[i:end], 9) and 0 <= result < 1000000000
@@ -175,62 +173,6 @@ fn partOf(s: bytes, i: int, end: int) -> int:
             part += s[i + n] - '0'
     assert pow10(9) == 1000000000
     return part
-
-fn unitOf(s: bytes, i: int) -> int:
-    require 0 <= i
-    ensure result == unitAt(s, i) and result in [0, 1, 1000, 1000000, giga, 60 * giga, 3600 * giga]
-    if i >= len(s):
-        return 0
-    if s[i] == 'h':
-        return 3600000000000
-    if s[i] == 'm':
-        return 1000000 if i + 1 < len(s) and s[i + 1] == 's' else 60000000000
-    if s[i] == 'n':
-        return 1 if i + 1 < len(s) and s[i + 1] == 's' else 0
-    if s[i] == 'u':
-        return 1000 if i + 1 < len(s) and s[i + 1] == 's' else 0
-    if s[i] == 0xc2 or s[i] == 0xce:
-        return 1000 if i + 2 < len(s) and s[i + 1] == (0xb5 if s[i] == 0xc2 else 0xbc) and s[i + 2] == 's' else 0
-    return giga if s[i] == 's' else 0
-
-fn sizeOf(s: bytes, i: int) -> int:
-    require 0 <= i < len(s) and unitAt(s, i) != 0
-    ensure result == unitSize(s, i) and i + result <= len(s)
-    if s[i] == 'm' or s[i] == 'u' or s[i] == 'n':
-        return 2 if i + 1 < len(s) and s[i + 1] == 's' else 1
-    return 3 if s[i] == 0xc2 or s[i] == 0xce else 1
-
-lemma growsOn(digits: bytes, a: int, b: int):
-    require 0 <= a <= b <= len(digits) and all(bytes.isDigit(c) for c in digits)
-    ensure firstDigits(digits, a) <= firstDigits(digits, b) and 0 <= firstDigits(digits, a)
-    ensure a == b or 10 * firstDigits(digits, a) <= firstDigits(digits, b)
-    decreases b
-    pass
-
-lemma fitsTimes(n: int, unit: int):
-    require 0 <= n and 1 <= unit
-    ensure n <= n * unit
-    assert n * unit - n == n * (unit - 1)
-
-lemma fitsIn(n: int, unit: int, room: int):
-    require 0 < unit and n <= room // unit
-    ensure n * unit <= room
-
-lemma tooMuch(n: int, unit: int, room: int):
-    require 0 < unit and n > room // unit
-    ensure n * unit > room
-
-fn digitsUntil(s: bytes, i: int) -> end: int:
-    require 0 <= i and i <= len(s)
-    ensure i <= end <= len(s) and end == digitsFrom(s, i)
-    ensure all(bytes.isDigit(s[k]) for k in range(i, end))
-    mut j = i
-    while j < len(s) and '0' <= s[j] and s[j] <= '9':
-        invariant i <= j <= len(s) and digitsFrom(s, i) == digitsFrom(s, j)
-        invariant all(bytes.isDigit(s[k]) for k in range(i, j))
-        decreases len(s) - j
-        j += 1
-    return j
 
 lemma pow10UpTo(n: int):
     require 0 <= n and n <= 9
@@ -267,3 +209,69 @@ lemma pow10To8(n: int):
 lemma pow10Step(n: int):
     require n >= 0
     ensure pow10(n + 1) == 10 * pow10(n)
+
+fn unitOf(s: bytes, i: int) -> int:
+    require 0 <= i
+    ensure result == unitAt(s, i) and result in [0, 1, 1000, 1000000, giga, 60 * giga, 3600 * giga]
+    if i >= len(s):
+        return 0
+    if s[i] == 'h':
+        return 3600000000000
+    if s[i] == 'm':
+        return 1000000 if i + 1 < len(s) and s[i + 1] == 's' else 60000000000
+    if s[i] == 'n':
+        return 1 if i + 1 < len(s) and s[i + 1] == 's' else 0
+    if s[i] == 'u':
+        return 1000 if i + 1 < len(s) and s[i + 1] == 's' else 0
+    if s[i] == 0xc2 or s[i] == 0xce:
+        return 1000
+            if i + 2 < len(s) and s[i + 1] == (0xb5 if s[i] == 0xc2 else 0xbc) and s[i + 2] == 's'
+            else 0
+    return giga if s[i] == 's' else 0
+
+lemma tooMuch(n: int, unit: int, room: int):
+    require 0 < unit and n > room // unit
+    ensure n * unit > room
+
+lemma fitsIn(n: int, unit: int, room: int):
+    require 0 < unit and n <= room // unit
+    ensure n * unit <= room
+
+# So many billionths of a unit.
+fn share(part: int, unit: int) -> int:
+    require 0 <= part < giga and unit in [1, 1000, 1000000, giga, 60 * giga, 3600 * giga]
+    ensure result == part * unit // giga and 0 <= result <= unit
+    if unit < giga:
+        return part * unit // giga
+    proof:
+        assert unit == unit // giga * giga
+        assert part * unit == part * (unit // giga) * giga
+    return part * (unit // giga)
+
+lemma sumGoesOn(s: bytes, i: int, sum: int):
+    require 0 <= i < len(s)
+        and lengthAt(s, i) is Some
+        and sum + lengthAt(s, i).value.amount <= mostNanos
+    ensure sumFrom(s, i, sum)
+        == sumFrom(s, lengthAt(s, i).value.end, sum + lengthAt(s, i).value.amount)
+    pass
+
+fn sizeOf(s: bytes, i: int) -> int:
+    require 0 <= i < len(s) and unitAt(s, i) != 0
+    ensure result == unitSize(s, i) and i + result <= len(s)
+    if s[i] == 'm' or s[i] == 'u' or s[i] == 'n':
+        return 2 if i + 1 < len(s) and s[i + 1] == 's' else 1
+    return 3 if s[i] == 0xc2 or s[i] == 0xce else 1
+
+fn durationString(d: Duration) -> string:
+    ensure result == string.fromValid(durationText(d))
+    mut out: bytes = []
+    out.reserve(28)
+    if d.nanos < 0:
+        out.push('-')
+        appendLength(mut out, -d.nanos)
+    else:
+        appendLength(mut out, d.nanos)
+    proof:
+        durationIsText(d)
+    return string.fromValid(out)

@@ -1,12 +1,93 @@
 use std::encoding::json
 
-# What the module json does not say yet. Both need a law there.
+proof comesBack(place: Place, t: Token, rest: bytes):
+    apart = before(place, t)
+    w = spelled(t)
+    feed: view bytes = "\n" if after(place, t) == [] else ""
+    tail = feed + rest
+    s = written(place, t) + rest
+    assert s == apart + w + tail
+    assert len(tail) == 0 or isDelimiter(tail[0])
+    tokenWritten(apart, t, tail)
+    assert len(apart) <= 1
+    j = len(apart)
+    assert s[j] == w[0]
+    if len(apart) == 0:
+        assert s[0] == w[0]
+        assert afterSpaces(s, 0) == 0
+        assert separator(place) != [s[0]]
+    else:
+        assert apart == separator(place)
+        assert s[0] == apart[0]
+        assert apart[0] == ',' or apart[0] == ':'
+        assert afterSpaces(s, 0) == 0
+        assert separator(place) == [s[0]]
+        assert afterSpaces(s, 1) == 1
+    assert tokenAt(s, j, true) == Found(t, j + len(w))
+    assert scan(s, place, true) == Found(t, j + len(w))
 
-lemma arrayGrows(items: List[json.Value], x: json.Value):
-    ensure json.written(json.Array(items + [x]))
-        == json.written(json.Array(items))[:len(json.written(json.Array(items))) - 1]
-            + ("," if len(items) > 0 else "") + json.written(x) + "]"
-    json.arrayGrows(items, x)
+lemma tokenWritten(p: bytes, t: Token, tail: bytes):
+    require t.hasText()
+    require t is Number implies isNumber(t.digits)
+    require len(tail) == 0 or isDelimiter(tail[0])
+    ensure len(spelled(t)) > 0 and not isSpace(spelled(t)[0])
+    ensure t.isEnd() == (spelled(t)[0] == ']' or spelled(t)[0] == '}')
+    ensure spelled(t)[0] != ',' and spelled(t)[0] != ':'
+    ensure tokenAt(p + spelled(t) + tail, len(p), true) == Found(t, len(p) + len(spelled(t)))
+    w = spelled(t)
+    s = p + w + tail
+    i = len(p)
+    e = len(p) + len(w)
+    assert s[i:e] == w
+    assert e == len(s) or s[e] == tail[0]
+    match t:
+        case Null:
+            assert s[i] == 'n'
+            assert all(not isDelimiter(s[k]) for k in range(i, e)):
+                assert s[k] == w[k - i]
+            wordRuns(s, i, e)
+            assert json.parse("null") == Ok(json.Null)
+        case Bool(value):
+            assert all(not isDelimiter(s[k]) for k in range(i, e)):
+                assert s[k] == w[k - i]
+            wordRuns(s, i, e)
+            if value:
+                assert s[i] == 't'
+                assert json.parse("true") == Ok(json.Bool(true))
+            else:
+                assert s[i] == 'f'
+                assert json.parse("false") == Ok(json.Bool(false))
+        case Number(digits):
+            numberChars(digits)
+            assert not isDelimiter(digits.bytes[0])
+            assert s[i] == digits.bytes[0]
+            assert all(not isDelimiter(s[k]) for k in range(i, e)):
+                assert s[k] == digits.bytes[k - i]
+            wordRuns(s, i, e)
+        case String(value):
+            textCloses(p, value, tail)
+            assert s[i] == '"'
+            json.comesBack(json.String(value))
+            assert json.written(json.String(value)) == w
+            assert json.parse(w) == Ok(json.String(value))
+        case ArrayStart:
+            assert s[i] == '['
+        case ArrayEnd:
+            assert s[i] == ']'
+        case ObjectStart:
+            assert s[i] == '{'
+        case ObjectEnd:
+            assert s[i] == '}'
+
+# What is written is read again.
+
+lemma wordRuns(s: bytes, i: int, end: int):
+    require 0 <= i <= end <= len(s)
+    require all(not isDelimiter(s[k]) for k in range(i, end))
+    require end == len(s) or isDelimiter(s[end])
+    ensure wordEnd(s, i) == end
+    decreases end - i
+    pass
 
 lemma numberChars(digits: string):
     require isNumber(digits)
@@ -17,30 +98,83 @@ lemma numberChars(digits: string):
     assert all(not isDelimiter(s[k]) for k in range(len(s))):
         assert json.isNumberChar(s[k])
 
-# The pieces make the same text as the whole.
+lemma textCloses(p: bytes, value: bytes, tail: bytes):
+    ensure len(json.quotes(value)) >= 2
+    ensure closing(p + json.quotes(value) + tail, len(p) + 1)
+        == Some(len(p) + len(json.quotes(value)) - 1)
+    pastText(p, value, "\"" + tail)
+    w = json.quotes(value)
+    body = w[:len(w) - 1]
+    assert w == body + "\""
+    s = p + w + tail
+    assert s == p + body + ("\"" + tail)
+    assert s[len(p) + len(w) - 1] == '"'
 
-fn inArray(items: List[json.Value]) -> bytes:
-    w = json.written(json.Array(items))
-    return w[1:len(w) - 1]
+lemma pastText(p: bytes, value: bytes, tail: bytes):
+    ensure len(json.quotes(value)) >= 2
+    ensure closing(p + json.quotes(value)[:len(json.quotes(value)) - 1] + tail, len(p) + 1)
+        == closing(
+            p + json.quotes(value)[:len(json.quotes(value)) - 1] + tail,
+            len(p) + len(json.quotes(value)) - 1
+        )
+    decreases len(value)
+    if len(value) == 0:
+        assert value == ""
+        assert json.quotes(value) == "\"\""
+    else:
+        f = value[:len(value) - 1]
+        c = value[len(value) - 1]
+        assert f + [c] == value
+        json.textGrows(f, c)
+        w = json.inString(c)
+        pastText(p, f, w + tail)
+        head = json.quotes(f)[:len(json.quotes(f)) - 1]
+        body = json.quotes(value)[:len(json.quotes(value)) - 1]
+        assert body == head + w
+        s = p + body + tail
+        assert s == p + head + (w + tail)
+        at = len(p) + len(head)
+        assert s[at:at + len(w)] == w
+        pastCharacter(s, at, c)
 
-lemma arrayShape(items: List[json.Value]):
-    ensure json.written(json.Array(items)) == "[" + inArray(items) + "]"
-    pass
+# A character of a string is gone past as a whole.
+lemma pastCharacter(s: bytes, at: int, c: int):
+    require 0 <= at and at + len(json.inString(c)) <= len(s)
+    require s[at:at + len(json.inString(c))] == json.inString(c)
+    ensure closing(s, at) == closing(s, at + len(json.inString(c)))
+    w = json.inString(c)
+    assert all(s[at + k] == w[k] for k in range(len(w))):
+        assert s[at:at + len(w)][k] == s[at + k]
+    if c == '"' or c == '\\' or c == 10 or c == 13 or c == 9:
+        assert len(w) == 2 and w[0] == '\\'
+        assert s[at] == w[0]
+    elif 0 <= c < ' ':
+        assert len(w) == 6 and w[0] == '\\' and w[1] == 'u' and w[2] == '0' and w[3] == '0'
+        assert w[4] != '"' and w[4] != '\\' and w[5] != '"' and w[5] != '\\'
+        assert s[at] == w[0]
+        assert s[at + 2] == w[2]
+        assert s[at + 3] == w[3]
+        assert s[at + 4] == w[4]
+        assert s[at + 5] == w[5]
+        assert closing(s, at) == closing(s, at + 2)
+        assert closing(s, at + 2) == closing(s, at + 3)
+        assert closing(s, at + 3) == closing(s, at + 4)
+        assert closing(s, at + 4) == closing(s, at + 5)
+        assert closing(s, at + 5) == closing(s, at + 6)
+    else:
+        assert w == [c]
+        assert s[at] == w[0]
 
-lemma pastEmpty(place: Place):
-    ensure (past(place) == []) == (len(place) == 0)
-    if len(place) > 0:
-        match place[len(place) - 1]:
-            case Item(_):
-                assert len(past(place)) == len(place)
-            case Name(_):
-                assert len(past(place)) == len(place)
-            case Member:
-                assert len(past(place)) == len(place)
+proof likeTheWhole(v: json.Value):
+    none: List[Token] = []
+    valueWritten([], v, none)
+    assert tokens(v) + none == tokens(v)
 
 lemma valueWritten(place: Place, v: json.Value, rest: List[Token]):
     ensure allWritten(place, tokens(v) + rest)
-        == separator(place) + json.written(v) + ("\n" if len(place) == 0 else "")
+        == separator(place)
+            + json.written(v)
+            + ("\n" if len(place) == 0 else "")
             + allWritten(past(place), rest)
     decreases size(v), 0
     pastEmpty(place)
@@ -118,11 +252,24 @@ lemma valueWritten(place: Place, v: json.Value, rest: List[Token]):
             assert inner == json.inside(members) + ("}" + feed + allWritten(past(place), rest))
             assert allWritten(place, tokens(v) + rest) == sep + "{" + inner
 
+lemma pastEmpty(place: Place):
+    ensure (past(place) == []) == (len(place) == 0)
+    if len(place) > 0:
+        match place[len(place) - 1]:
+            case Item(_):
+                assert len(past(place)) == len(place)
+            case Name(_):
+                assert len(past(place)) == len(place)
+            case Member:
+                assert len(past(place)) == len(place)
+
 # A token that is a value of its own.
 lemma scalarWritten(place: Place, t: Token, rest: List[Token]):
     require not (t is ArrayStart or t is ObjectStart or t.isEnd())
     ensure allWritten(place, [t] + rest)
-        == separator(place) + spelled(t) + ("\n" if len(place) == 0 else "")
+        == separator(place)
+            + spelled(t)
+            + ("\n" if len(place) == 0 else "")
             + allWritten(past(place), rest)
     oneWritten(place, t, rest)
     pastEmpty(place)
@@ -140,36 +287,6 @@ lemma scalarWritten(place: Place, t: Token, rest: List[Token]):
     assert before(place, t) == separator(place)
     feed: bytes = "\n" if len(place) == 0 else ""
     assert written(place, t) == separator(place) + spelled(t) + feed
-
-lemma startWritten(place: Place, t: Token):
-    require t is ArrayStart or t is ObjectStart
-    ensure written(place, t) == separator(place) + spelled(t)
-    match t:
-        case ArrayStart:
-            assert after(place, t) == place + [Item(false)]
-        case ObjectStart:
-            assert after(place, t) == place + [Name(false)]
-        case _:
-            assert false
-    assert after(place, t) != []
-    assert before(place, t) == separator(place)
-
-lemma endWritten(place: Place, t: Token):
-    require t.isEnd() and len(place) > 0
-    ensure after(place, t) == past(place[:len(place) - 1])
-    ensure written(place, t) == spelled(t) + ("\n" if len(place) == 1 else "")
-    below = place[:len(place) - 1]
-    pastEmpty(below)
-    match t:
-        case ArrayEnd:
-            assert after(place, t) == past(below)
-        case ObjectEnd:
-            assert after(place, t) == past(below)
-        case _:
-            assert false
-    assert before(place, t) == ""
-    feed: bytes = "\n" if len(place) == 1 else ""
-    assert written(place, t) == spelled(t) + feed
 
 lemma oneWritten(place: Place, t: Token, rest: List[Token]):
     ensure allWritten(place, [t] + rest) == written(place, t) + allWritten(after(place, t), rest)
@@ -204,8 +321,60 @@ lemma itemsWritten(place: Place, items: List[json.Value], n: int, rest: List[Tok
         assert len(items[:n - 1]) == n - 1
         longer = "[" + inArray(items[:n - 1]) + ("," if n > 1 else "") + json.written(x) + "]"
         assert json.written(json.Array(items[:n])) == longer
-        assert longer[1:len(longer) - 1] == inArray(items[:n - 1]) + ("," if n > 1 else "") + json.written(x)
-        assert inArray(items[:n]) == inArray(items[:n - 1]) + ("," if n > 1 else "") + json.written(x)
+        assert longer[1:len(longer) - 1]
+            == inArray(items[:n - 1]) + ("," if n > 1 else "") + json.written(x)
+        assert inArray(items[:n])
+            == inArray(items[:n - 1]) + ("," if n > 1 else "") + json.written(x)
+
+# What the module json does not say yet. Both need a law there.
+
+lemma arrayGrows(items: List[json.Value], x: json.Value):
+    ensure json.written(json.Array(items + [x]))
+        == json.written(json.Array(items))[:len(json.written(json.Array(items))) - 1]
+            + ("," if len(items) > 0 else "")
+            + json.written(x)
+            + "]"
+    json.arrayGrows(items, x)
+
+lemma arrayShape(items: List[json.Value]):
+    ensure json.written(json.Array(items)) == "[" + inArray(items) + "]"
+    pass
+
+lemma startWritten(place: Place, t: Token):
+    require t is ArrayStart or t is ObjectStart
+    ensure written(place, t) == separator(place) + spelled(t)
+    match t:
+        case ArrayStart:
+            assert after(place, t) == place + [Item(false)]
+        case ObjectStart:
+            assert after(place, t) == place + [Name(false)]
+        case _:
+            assert false
+    assert after(place, t) != []
+    assert before(place, t) == separator(place)
+
+lemma endWritten(place: Place, t: Token):
+    require t.isEnd() and len(place) > 0
+    ensure after(place, t) == past(place[:len(place) - 1])
+    ensure written(place, t) == spelled(t) + ("\n" if len(place) == 1 else "")
+    below = place[:len(place) - 1]
+    pastEmpty(below)
+    match t:
+        case ArrayEnd:
+            assert after(place, t) == past(below)
+        case ObjectEnd:
+            assert after(place, t) == past(below)
+        case _:
+            assert false
+    assert before(place, t) == ""
+    feed: bytes = "\n" if len(place) == 1 else ""
+    assert written(place, t) == spelled(t) + feed
+
+# The pieces make the same text as the whole.
+
+fn inArray(items: List[json.Value]) -> bytes:
+    w = json.written(json.Array(items))
+    return w[1:len(w) - 1]
 
 lemma membersWritten(place: Place, members: List[json.Member], n: int, rest: List[Token]):
     require 0 <= n <= len(members)
@@ -245,165 +414,13 @@ lemma membersWritten(place: Place, members: List[json.Member], n: int, rest: Lis
         assert last == place + [Name(n > 0)]
         tailed = allWritten(last, rest)
         assert allWritten(mid, value) == ":" + json.written(m.value) + tailed
-        assert allWritten(here, next) == sep + json.quotes(m.name) + ":" + json.written(m.value) + tailed
+        assert allWritten(here, next)
+            == sep + json.quotes(m.name) + ":" + json.written(m.value) + tailed
         assert len(members[:n - 1]) == n - 1
         assert json.inside([m]) == json.quotes(m.name) + ":" + json.written(m.value)
         assert json.inside(members[:n]) == json.inside(members[:n - 1]) + sep + json.inside([m])
-        assert allWritten(place + [Name(false)], ofMembers(members, n) + rest) == json.inside(members[:n - 1]) + allWritten(here, next)
-
-proof likeTheWhole(v: json.Value):
-    none: List[Token] = []
-    valueWritten([], v, none)
-    assert tokens(v) + none == tokens(v)
-
-# What is written is read again.
-
-lemma wordRuns(s: bytes, i: int, end: int):
-    require 0 <= i <= end <= len(s)
-    require all(not isDelimiter(s[k]) for k in range(i, end))
-    require end == len(s) or isDelimiter(s[end])
-    ensure wordEnd(s, i) == end
-    decreases end - i
-    pass
-
-# A character of a string is gone past as a whole.
-lemma pastCharacter(s: bytes, at: int, c: int):
-    require 0 <= at and at + len(json.inString(c)) <= len(s)
-    require s[at:at + len(json.inString(c))] == json.inString(c)
-    ensure closing(s, at) == closing(s, at + len(json.inString(c)))
-    w = json.inString(c)
-    assert all(s[at + k] == w[k] for k in range(len(w))):
-        assert s[at:at + len(w)][k] == s[at + k]
-    if c == '"' or c == '\\' or c == 10 or c == 13 or c == 9:
-        assert len(w) == 2 and w[0] == '\\'
-        assert s[at] == w[0]
-    elif 0 <= c < ' ':
-        assert len(w) == 6 and w[0] == '\\' and w[1] == 'u' and w[2] == '0' and w[3] == '0'
-        assert w[4] != '"' and w[4] != '\\' and w[5] != '"' and w[5] != '\\'
-        assert s[at] == w[0]
-        assert s[at + 2] == w[2]
-        assert s[at + 3] == w[3]
-        assert s[at + 4] == w[4]
-        assert s[at + 5] == w[5]
-        assert closing(s, at) == closing(s, at + 2)
-        assert closing(s, at + 2) == closing(s, at + 3)
-        assert closing(s, at + 3) == closing(s, at + 4)
-        assert closing(s, at + 4) == closing(s, at + 5)
-        assert closing(s, at + 5) == closing(s, at + 6)
-    else:
-        assert w == [c]
-        assert s[at] == w[0]
-
-lemma pastText(p: bytes, value: bytes, tail: bytes):
-    ensure len(json.quotes(value)) >= 2
-    ensure closing(p + json.quotes(value)[:len(json.quotes(value)) - 1] + tail, len(p) + 1)
-        == closing(p + json.quotes(value)[:len(json.quotes(value)) - 1] + tail, len(p) + len(json.quotes(value)) - 1)
-    decreases len(value)
-    if len(value) == 0:
-        assert value == ""
-        assert json.quotes(value) == "\"\""
-    else:
-        f = value[:len(value) - 1]
-        c = value[len(value) - 1]
-        assert f + [c] == value
-        json.textGrows(f, c)
-        w = json.inString(c)
-        pastText(p, f, w + tail)
-        head = json.quotes(f)[:len(json.quotes(f)) - 1]
-        body = json.quotes(value)[:len(json.quotes(value)) - 1]
-        assert body == head + w
-        s = p + body + tail
-        assert s == p + head + (w + tail)
-        at = len(p) + len(head)
-        assert s[at:at + len(w)] == w
-        pastCharacter(s, at, c)
-
-lemma textCloses(p: bytes, value: bytes, tail: bytes):
-    ensure len(json.quotes(value)) >= 2
-    ensure closing(p + json.quotes(value) + tail, len(p) + 1) == Some(len(p) + len(json.quotes(value)) - 1)
-    pastText(p, value, "\"" + tail)
-    w = json.quotes(value)
-    body = w[:len(w) - 1]
-    assert w == body + "\""
-    s = p + w + tail
-    assert s == p + body + ("\"" + tail)
-    assert s[len(p) + len(w) - 1] == '"'
-
-lemma tokenWritten(p: bytes, t: Token, tail: bytes):
-    require t.hasText()
-    require t is Number implies isNumber(t.digits)
-    require len(tail) == 0 or isDelimiter(tail[0])
-    ensure len(spelled(t)) > 0 and not isSpace(spelled(t)[0])
-    ensure t.isEnd() == (spelled(t)[0] == ']' or spelled(t)[0] == '}')
-    ensure spelled(t)[0] != ',' and spelled(t)[0] != ':'
-    ensure tokenAt(p + spelled(t) + tail, len(p), true) == Found(t, len(p) + len(spelled(t)))
-    w = spelled(t)
-    s = p + w + tail
-    i = len(p)
-    e = len(p) + len(w)
-    assert s[i:e] == w
-    assert e == len(s) or s[e] == tail[0]
-    match t:
-        case Null:
-            assert s[i] == 'n'
-            assert all(not isDelimiter(s[k]) for k in range(i, e)):
-                assert s[k] == w[k - i]
-            wordRuns(s, i, e)
-            assert json.parse("null") == Ok(json.Null)
-        case Bool(value):
-            assert all(not isDelimiter(s[k]) for k in range(i, e)):
-                assert s[k] == w[k - i]
-            wordRuns(s, i, e)
-            if value:
-                assert s[i] == 't'
-                assert json.parse("true") == Ok(json.Bool(true))
-            else:
-                assert s[i] == 'f'
-                assert json.parse("false") == Ok(json.Bool(false))
-        case Number(digits):
-            numberChars(digits)
-            assert not isDelimiter(digits.bytes[0])
-            assert s[i] == digits.bytes[0]
-            assert all(not isDelimiter(s[k]) for k in range(i, e)):
-                assert s[k] == digits.bytes[k - i]
-            wordRuns(s, i, e)
-        case String(value):
-            textCloses(p, value, tail)
-            assert s[i] == '"'
-            json.comesBack(json.String(value))
-            assert json.written(json.String(value)) == w
-            assert json.parse(w) == Ok(json.String(value))
-        case ArrayStart:
-            assert s[i] == '['
-        case ArrayEnd:
-            assert s[i] == ']'
-        case ObjectStart:
-            assert s[i] == '{'
-        case ObjectEnd:
-            assert s[i] == '}'
-
-
-lemma spacesCut(s: bytes, i: int, end: int):
-    require 0 <= i <= end <= len(s) and afterSpaces(s, i) <= end
-    ensure afterSpaces(s[:end], i) == afterSpaces(s, i)
-    decreases end - i
-    if i < end:
-        assert s[:end][i] == s[i]
-
-lemma wordCut(s: bytes, i: int):
-    require 0 <= i <= len(s)
-    ensure wordEnd(s[:wordEnd(s, i)], i) == wordEnd(s, i)
-    decreases len(s) - i
-    end = wordEnd(s, i)
-    if i < len(s) and not isDelimiter(s[i]):
-        assert s[:end][i] == s[i]
-
-lemma closingCut(s: bytes, i: int):
-    require 0 <= i and closing(s, i) is Some
-    ensure closing(s[:closing(s, i).value + 1], i) == closing(s, i)
-    decreases len(s) - i
-    end = closing(s, i).value + 1
-    assert s[:end][i] == s[i]
+        assert allWritten(place + [Name(false)], ofMembers(members, n) + rest)
+            == json.inside(members[:n - 1]) + allWritten(here, next)
 
 lemma withinCut(s: bytes, place: Place, end: int, most: int):
     require 0 <= end <= len(s) and tokenStart(s, place) < end
@@ -414,6 +431,13 @@ lemma withinCut(s: bytes, place: Place, end: int, most: int):
     if separator(place) == [s[i]]:
         spacesCut(s, i + 1, end)
 
+lemma spacesCut(s: bytes, i: int, end: int):
+    require 0 <= i <= end <= len(s) and afterSpaces(s, i) <= end
+    ensure afterSpaces(s[:end], i) == afterSpaces(s, i)
+    decreases end - i
+    if i < end:
+        assert s[:end][i] == s[i]
+
 lemma plainAfter(place: Place, t: Token):
     require not (t is ArrayStart or t is ObjectStart or t is ArrayEnd or t is ObjectEnd)
     ensure after(place, t) == past(place)
@@ -423,6 +447,26 @@ lemma withinAll(s: bytes, place: Place, end: int, most: int):
     require 0 <= end <= len(s) and end <= most and tokenStart(s, place) < end
     ensure isWithin(s, place, end, most)
     pass
+
+lemma scanEnded(s: bytes, place: Place):
+    ensure scan(s, place, false) is Found implies scan(s, place, true) == scan(s, place, false)
+    if scan(s, place, false) is Found:
+        j = tokenStart(s, place)
+        assert tokenAt(s, j, false) == scan(s, place, false)
+        assert tokenAt(s, j, true) == tokenAt(s, j, false)
+
+lemma scanCut(s: bytes, place: Place, ended: bool):
+    require scan(s, place, ended) is Found
+    ensure tokenStart(s, place) < scan(s, place, ended).end <= len(s)
+    ensure scan(s[:scan(s, place, ended).end], place, true) == scan(s, place, ended)
+    end = scan(s, place, ended).end
+    i = afterSpaces(s, 0)
+    j = tokenStart(s, place)
+    tokenCut(s, j, ended)
+    spacesCut(s, 0, end)
+    assert s[:end][i] == s[i]
+    if separator(place) == [s[i]]:
+        spacesCut(s, i + 1, end)
 
 lemma tokenCut(s: bytes, i: int, ended: bool):
     require 0 <= i < len(s) and tokenAt(s, i, ended) is Found
@@ -450,51 +494,20 @@ lemma tokenCut(s: bytes, i: int, ended: bool):
     else:
         assert t[i] == s[i]
 
-lemma scanEnded(s: bytes, place: Place):
-    ensure scan(s, place, false) is Found implies scan(s, place, true) == scan(s, place, false)
-    if scan(s, place, false) is Found:
-        j = tokenStart(s, place)
-        assert tokenAt(s, j, false) == scan(s, place, false)
-        assert tokenAt(s, j, true) == tokenAt(s, j, false)
-
-lemma scanCut(s: bytes, place: Place, ended: bool):
-    require scan(s, place, ended) is Found
-    ensure tokenStart(s, place) < scan(s, place, ended).end <= len(s)
-    ensure scan(s[:scan(s, place, ended).end], place, true) == scan(s, place, ended)
-    end = scan(s, place, ended).end
-    i = afterSpaces(s, 0)
-    j = tokenStart(s, place)
-    tokenCut(s, j, ended)
-    spacesCut(s, 0, end)
+lemma closingCut(s: bytes, i: int):
+    require 0 <= i and closing(s, i) is Some
+    ensure closing(s[:closing(s, i).value + 1], i) == closing(s, i)
+    decreases len(s) - i
+    end = closing(s, i).value + 1
     assert s[:end][i] == s[i]
-    if separator(place) == [s[i]]:
-        spacesCut(s, i + 1, end)
 
-proof comesBack(place: Place, t: Token, rest: bytes):
-    apart = before(place, t)
-    w = spelled(t)
-    feed: view bytes = "\n" if after(place, t) == [] else ""
-    tail = feed + rest
-    s = written(place, t) + rest
-    assert s == apart + w + tail
-    assert len(tail) == 0 or isDelimiter(tail[0])
-    tokenWritten(apart, t, tail)
-    assert len(apart) <= 1
-    j = len(apart)
-    assert s[j] == w[0]
-    if len(apart) == 0:
-        assert s[0] == w[0]
-        assert afterSpaces(s, 0) == 0
-        assert separator(place) != [s[0]]
-    else:
-        assert apart == separator(place)
-        assert s[0] == apart[0]
-        assert apart[0] == ',' or apart[0] == ':'
-        assert afterSpaces(s, 0) == 0
-        assert separator(place) == [s[0]]
-        assert afterSpaces(s, 1) == 1
-    assert tokenAt(s, j, true) == Found(t, j + len(w))
-    assert scan(s, place, true) == Found(t, j + len(w))
+lemma wordCut(s: bytes, i: int):
+    require 0 <= i <= len(s)
+    ensure wordEnd(s[:wordEnd(s, i)], i) == wordEnd(s, i)
+    decreases len(s) - i
+    end = wordEnd(s, i)
+    if i < len(s) and not isDelimiter(s[i]):
+        assert s[:end][i] == s[i]
 
 lemma isNumberSound(digits: string):
     require json.Number(digits).isValid(json.deepest)
@@ -515,11 +528,6 @@ lemma readNull():
     ensure json.parse("null") == Ok(json.Null)
     pass
 
-lemma inStringPlain(c: int):
-    require ' ' <= c and c != '"' and c != '\\'
-    ensure json.inString(c) == [c]
-    pass
-
 lemma textPlain(value: bytes):
     require all(c >= ' ' and c != '"' and c != '\\' for c in value)
     ensure json.quotes(value) == "\"" + value + "\""
@@ -534,6 +542,11 @@ lemma textPlain(value: bytes):
         inStringPlain(c)
         assert value == f + [c]
         assert json.quotes(value) == "\"" + value + "\""
+
+lemma inStringPlain(c: int):
+    require ' ' <= c and c != '"' and c != '\\'
+    ensure json.inString(c) == [c]
+    pass
 
 lemma closingSkips(s: bytes, i: int, n: int):
     require 0 <= n and 0 <= i and i + n < len(s)
@@ -569,7 +582,11 @@ lemma sliceTrue(s: bytes, j: int):
 
 lemma sliceFalse(s: bytes, j: int):
     require 0 <= j and j + 5 <= len(s)
-    require s[j] == 'f' and s[j + 1] == 'a' and s[j + 2] == 'l' and s[j + 3] == 's' and s[j + 4] == 'e'
+    require s[j] == 'f'
+        and s[j + 1] == 'a'
+        and s[j + 2] == 'l'
+        and s[j + 3] == 's'
+        and s[j + 4] == 'e'
     ensure s[j:j + 5] == "false"
     pass
 

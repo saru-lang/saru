@@ -5,242 +5,42 @@ use std::internal::suites
 use std::math::bits
 use std::time
 
-# What a server answers.
+impl Ticket:
+    pub impl isValid(self) -> bool:
+        key = self.key.clone()
+        suite = self.suite.clone()
+        width = suites.width(suite)
+        other = x509.Other
+        ok = 0 < len(self.host)
+            and len(self.host) <= 253
+            and len(self.secret) == width
+            and 0 < len(self.ticket)
+            and len(self.ticket) <= mostTicket
+            and 0 <= self.more
+            and self.more < 0x100000000
+            and self.at <= self.until
+            and key != other
+        proof:
+            assert suite == self.suite and width == suites.width(self.suite) and key == self.key
+        assert ok == self.isValid()
+        return ok
 
-impl choice(s: suites.Suite, session: bytes, chance: bytes, mine: bytes, again: bool) -> bytes:
-    mut more: bytes = []
-    addExtension(mut more, 43, [3, 4])
-    addExtension(mut more, 51, mine)
-    if again:
-        addExtension(mut more, 41, [0, 0])
-    proof:
-        assert more == extension(43, [3, 4]) + extension(51, mine) + (extension(41, [0, 0]) if again else [])
-    mut body: bytes = [3, 3]
-    body.append(chance)
-    body.push(len(session))
-    body.append(session)
-    body.append(binary.toBig64(suites.number(s), 2))
-    body.push(0)
-    measuredMore = measured(more)
-    body.append(measuredMore)
-    proof:
-        assert measuredMore == binary.toBig(len(more), 2) + more
-    assert body == [3, 3] + chance + [len(session)] + session + binary.toBig(suites.number(s), 2) + [0] + binary.toBig(len(more), 2) + more
-    mut out: bytes = [2]
-    out.append(binary.toBig64(len(body), 3))
-    out.append(body)
-    return out
-
-impl onceMore(s: suites.Suite, group: groups.Group, session: bytes) -> bytes:
-    return choice(s, session, retry, binary.toBig64(groups.number(group), 2), false)
-
-impl listed(chain: List[bytes], n: int) -> bytes:
-    mut out: bytes = []
-    for i in range(n):
-        invariant out == listed(chain, i)
-        out.append(binary.toBig64(len(chain[i]), 3))
-        out.append(chain[i])
-        out.append([0, 0])
-    return out
-
-impl protocolText(protocol: bytes) -> bytes:
-    mut name: bytes = []
-    if len(protocol) > 0:
-        mut inner: bytes = binary.toBig64(len(protocol) + 1, 2)
-        inner.push(len(protocol))
-        inner.append(protocol)
-        addExtension(mut name, 16, inner)
-    mut out: bytes = [8]
-    out.append(binary.toBig64(len(name) + 2, 3))
-    out.append(measured(name))
-    return out
-
-pub impl encodeCertificates(chain: List[bytes]) -> bytes:
-    body = listed(chain, len(chain))
-    mut out: bytes = [11]
-    out.append(binary.toBig64(len(body) + 4, 3))
-    out.push(0)
-    out.append(binary.toBig64(len(body), 3))
-    out.append(body)
-    return out
-
-impl proofText(key: x509.PrivateKey, signature: bytes) -> bytes:
-    mut out: bytes = [15]
-    out.append(binary.toBig64(len(signature) + 4, 3))
-    out.append(binary.toBig64(kindOf(key.publicKey()), 2))
-    out.append(measured(signature))
-    return out
-
-impl shown(c: Choice, asks: bool) -> bytes:
-    mut out = protocolText(c.protocol).clone()
-    if asks:
-        out.append(request)
-    out.append(encodeCertificates(c.id.chain))
-    return out
-
-impl commonOf(o: Offer, secret: bytes, past: Option[Past]) -> Option[Common]:
-    mut made = groups.answer(o.group, secret, o.public)
-    match move made:
-        case None:
-            return None
-        case Some(mine):
-            match move mine:
-                case Answer(public, shared):
-                    return Some(Common(o.clone(), public, shared, past.clone()))
-
-impl answerOf(c: Common, chance: bytes) -> bytes:
-    return choice(c.offer.suite, c.offer.session, chance, share(c.offer.group, c.public), c.past is Some)
-
-impl turnedAway(alert: int) -> Meeting:
-    return TurnedAway([alertKind, 3, 3, 0, 2, 2, alert])
-
-impl welcome(by: Choice, clients: Clients, m: bytes, c: Common, rest: bytes, chance: bytes, signature: bytes) -> Received:
-    s = c.offer.suite
-    first = answerOf(c, chance)
-    mut base = firstSecret(s)
-    if c.past is Some:
-        base = knownSecret(s, c.past.value.secret)
-    before = nextSecret(s, base, c.shared)
-    mut seen = m.clone()
-    seen.append(first)
-    mut ours = side(s, secretFor(s, before, "s hs traffic", seen))
-    theirs = side(s, secretFor(s, before, "c hs traffic", seen))
-    proof:
-        assert first == answerOf(c, chance)
-        assert seen == m + first
-        assert before == nextSecret(s, (firstSecret(s) if c.past is None else knownSecret(s, c.past.value.secret)), c.shared)
-        assert ours.secret == secretFor(s, before, "s hs traffic", m + first)
-        secretShape(s, before, "s hs traffic", seen)
-        sideShape(s, secretFor(s, before, "s hs traffic", seen))
-    mut whole: bytes = []
-    if c.past is Some:
-        whole.append(protocolText(by.protocol))
-    else:
-        whole.append(shown(by, clients is not Anyone))
-        whole.append(proofText(by.id.key, signature))
-    proof:
-        assert whole == (protocolText(by.protocol) if c.past is Some else shown(by, clients is not Anyone) + proofText(by.id.key, signature))
-    seen.append(whole)
-    proof:
-        assert seen == m + first + whole
-    last = finish(s, ours.secret, seen)
-    whole.append(last)
-    seen.append(last)
-    assert seen == m + first + whole
-    after = nextSecret(s, before, zeros(suites.width(s)))
-    mut reply = plain(greetingKind, 3, first)
-    reply.append([20, 3, 3, 0, 1, 1])
-    proof:
-        hidden = pieces(ours, greetingKind, whole, (len(whole) + pieceLimit - 1) // pieceLimit)
-    wrapAll(mut ours, greetingKind, whole, mut reply)
-    assert reply == plain(greetingKind, 3, first) + [20, 3, 3, 0, 1, 1] + hidden
-    next = secretFor(s, after, "c ap traffic", seen)
-    data = side(s, secretFor(s, after, "s ap traffic", seen))
-    mut stage = Confirm
-    if c.past is None and clients is not Anyone:
-        stage = Guest(clients is Named)
-    mut peer: bytes = ""
-    mut until = time.epoch
-    if c.past is Some:
-        peer = c.past.value.peer.clone()
-        until = c.past.value.until
-    host = c.offer.host.clone()
-    proof:
-        assert base == (firstSecret(s) if c.past is None else knownSecret(s, c.past.value.secret))
-        assert stage == (Confirm if (c.past is Some or clients is Anyone) else Guest(clients is Named))
-        assert peer == (c.past.value.peer if c.past is Some else "")
-        assert until == (c.past.value.until if c.past is Some else time.epoch)
-        assert ours.secret == secretFor(s, before, "s hs traffic", m + first)
-        assert whole == (protocolText(by.protocol) if c.past is Some else shown(by, clients is not Anyone) + proofText(by.id.key, signature)) + finish(s, ours.secret, m + first + (protocolText(by.protocol) if c.past is Some else shown(by, clients is not Anyone) + proofText(by.id.key, signature)))
-    state = Session(stage, "", [], by.protocol.clone(), seen, next, x509.Other, data, theirs, rest.clone(), "", after, peer, until, host, None, None)
-    return Received(state, reply, "")
-
-fn replyTo(by: Config, before: Option[Retry], message: bytes, rest: bytes, chance: bytes, secret: bytes, salt: bytes, now: time.Time) -> Meeting:
-    require by.isValid() and 4 <= len(message) < longest and len(rest) < 65540 and (before is None or len(before.value.said) <= 300)
-    require len(chance) == 32 and len(secret) == 64 and len(salt) == 32
-    ensure result is Met implies isSound(result.first.state)
-    ensure result is Again implies before is None and len(result.before.said) <= 300 and len(result.rest) <= len(rest)
-    ensure isReply(by, before, rest, Whole(message, 0), chance, secret, now, result)
-    proof:
-        readingShape(message)
-    match reading(message):
-        case Unfit(alert):
-            return turnedAway(alert)
-        case Without(suite, group, session):
-            if before is Some:
-                return turnedAway(changedMind)
-            again = onceMore(suite, group, session)
-            mut said = hashOnly(suite, message)
-            said.append(again)
-            proof:
-                assert len(said) <= 300
-            return Again(plain(greetingKind, 3, again), Retry(suite, group, said), rest.clone())
-        case Offered(o):
-            if before is Some and (before.value.suite != o.suite or before.value.group != o.group):
-                return turnedAway(changedMind)
-            proof:
-                dealShape(by, o)
-            mut said: bytes = []
-            if before is Some:
-                said.append(before.value.said)
-            saidBefore = said.clone()
-            said.append(message)
-            assert saidBefore == (before.value.said if before is Some else "")
-            past = pastOf(by, o, saidBefore, message, now)
-            proof:
-                pastShape(by, o, saidBefore, message, now)
-                commonShape(o, secret, past)
-            match commonOf(o, secret, past):
-                case None:
-                    return turnedAway(changedMind)
-                case Some(common):
-                    match dealOf(by, o):
-                        case Refusal(alert):
-                            return turnedAway(alert)
-                        case Agreed(choice):
-                            assert said == (before.value.said if before is Some else "") + message
-                            if common.past is Some:
-                                proof:
-                                    welcomeSound(choice, by.clients, said, common, rest, chance, "")
-                                    fitsReply(by, before, rest, message, chance, secret, now, o, choice, common, Met(welcome(choice, by.clients, said, common, rest, chance, "")))
-                                return Met(welcome(choice, by.clients.clone(), said, common, rest, chance, ""))
-                            mut shows = said.clone()
-                            shows.append(answerOf(common, chance))
-                            shows.append(shown(choice, by.clients is not Anyone))
-                            match choice.id.key.sign(claim(serverWords, o.suite, shows), salt):
-                                case None:
-                                    proof:
-                                        fitsReply(by, before, rest, message, chance, secret, now, o, choice, common, turnedAway(inside))
-                                    return turnedAway(inside)
-                                case Some(signature):
-                                    proof:
-                                        welcomeSound(choice, by.clients, said, common, rest, chance, signature)
-                                        signatureStands(choice, by.clients, said, common, rest, chance, signature)
-                                        fitsReply(by, before, rest, message, chance, secret, now, o, choice, common, Met(welcome(choice, by.clients, said, common, rest, chance, signature)))
-                                    return Met(welcome(choice, by.clients.clone(), said, common, rest, chance, signature))
-
-lemma fitsReply(by: Config, before: Option[Retry], rest: bytes, message: bytes, chance: bytes, secret: bytes, now: time.Time, o: Offer, choice: Choice, common: Common, m: Meeting):
-    require by.isValid() and 4 <= len(message) < longest and len(chance) == 32 and len(secret) == 64
-    require reading(message) == Offered(o) and dealOf(by, o) == Agreed(choice)
-    require before is None or before.value.suite == o.suite and before.value.group == o.group
-    require commonOf(o, secret, pastOf(by, o, before.value.said if before is Some else "", message, now)) == Some(common)
-    require m == turnedAway(inside) or m is Met and isWelcome(choice, by.clients, (before.value.said if before is Some else "") + message, common, rest, chance, m.first)
-    ensure isReply(by, before, rest, Whole(message, 0), chance, secret, now, m)
-    assert rest[0:] == rest
-
-impl pastOf(by: Config, o: Offer, said: bytes, m: bytes, now: time.Time) -> Option[Past]:
-    visit = o.visit.clone()
-    v = try visit
-    p = try openedPast(by.keys, v.ticket, len(by.keys))
-    if p.suite != o.suite or p.host != o.host or not p.at <= now < p.until or v.tail > len(m):
-        return None
-    if by.clients is Named and p.peer == "" or by.clients is Anyone and p.peer != "":
-        return None
-    mut before: bytes = said.clone()
-    before.append(m[:len(m) - v.tail])
-    if binder(p.suite, p.secret, before) != v.binder:
-        return None
-    return Some(p)
+impl Past:
+    pub impl isValid(self) -> bool:
+        suite = self.suite.clone()
+        width = suites.width(suite)
+        ok = len(self.secret) == width
+            and isWhole(self.at)
+            and isWhole(self.until)
+            and len(self.host) <= 253
+            and len(self.peer) <= 0x20000
+            and allIn(self.secret)
+            and allIn(self.host)
+            and allIn(self.peer)
+        proof:
+            assert suite == self.suite and width == suites.width(self.suite)
+        assert ok == self.isValid()
+        return ok
 
 fn allIn(s: bytes) -> bool:
     ensure result == all(0 <= b < 256 for b in s)
@@ -302,7 +102,14 @@ impl pastFrom(s: bytes) -> Option[Past]:
         return None
     if at + 1 + s[at] > len(s):
         return None
-    p = Past(suite, s[19:at].clone(), time.fromUnix(binary.readBig(s, 4, 6), time.second), time.fromUnix(binary.readBig(s, 11, 7), time.second), s[at + 1:at + 1 + s[at]].clone(), s[at + 1 + s[at]:].clone())
+    p = Past(
+        suite,
+        s[19:at].clone(),
+        time.fromUnix(binary.readBig(s, 4, 6), time.second),
+        time.fromUnix(binary.readBig(s, 11, 7), time.second),
+        s[at + 1:at + 1 + s[at]].clone(),
+        s[at + 1 + s[at]:].clone()
+    )
     proof:
         bigPeel(s, 2, 8)
         bigPeel(s, 2, 7)
@@ -374,10 +181,15 @@ lemma middle(a: bytes, b: bytes, c: bytes):
 
 # What pastFrom makes of a text whose parts are known.
 lemma fromParts(s: bytes, p: Past):
-    require p.isValid() and len(s) >= 20 and suites.numbered(binary.readBig(s, 0, 2)) == Some(p.suite)
-    require binary.readBig(s, 2, 8) == p.at.seconds and binary.readBig(s, 10, 8) == p.until.seconds and s[18] == len(p.secret)
+    require p.isValid()
+        and len(s) >= 20
+        and suites.numbered(binary.readBig(s, 0, 2)) == Some(p.suite)
+    require binary.readBig(s, 2, 8) == p.at.seconds
+        and binary.readBig(s, 10, 8) == p.until.seconds
+        and s[18] == len(p.secret)
     require 20 + len(p.secret) + len(p.host) <= len(s) and s[19 + len(p.secret)] == len(p.host)
-    require s[19:19 + len(p.secret)] == p.secret and s[20 + len(p.secret):20 + len(p.secret) + len(p.host)] == p.host
+    require s[19:19 + len(p.secret)] == p.secret
+        and s[20 + len(p.secret):20 + len(p.secret) + len(p.host)] == p.host
     require s[20 + len(p.secret) + len(p.host):] == p.peer
     ensure pastFrom(s) == Some(p)
     at = 19 + s[18]
@@ -386,9 +198,58 @@ lemma fromParts(s: bytes, p: Past):
     assert s[19:at] == p.secret
     time.unixKeeps(p.at, time.second)
     time.unixKeeps(p.until, time.second)
-    assert p.at.toUnix(time.second) == p.at.seconds and p.until.toUnix(time.second) == p.until.seconds
+    assert p.at.toUnix(time.second) == p.at.seconds
+        and p.until.toUnix(time.second) == p.until.seconds
     assert s[at + 1:at + 1 + s[at]] == p.host
     assert s[at + 1 + s[at]:] == p.peer
+
+fn byteAt(s: bytes, i: int) -> u8:
+    require 0 <= i < len(s)
+    return s[i]
+
+lemma bigLeading(s: bytes, at: int, n: int):
+    require 0 <= at and 1 <= n <= 8 and at + n <= len(s)
+    require all(0 <= s[at + i] < 256 for i in range(n))
+    ensure binary.readBig(s, at, n) >= s[at] * bits.two(8 * (n - 1))
+    decreases n
+    if n == 1:
+        assert binary.readBig(s, at, 1) == s[at]
+        assert bits.two(0) == 1
+    else:
+        bigLeading(s, at, n - 1)
+        bigNonNeg(s, at + 1, n - 1)
+        bigPeel(s, at, n)
+        assert binary.readBig(s, at, n) >= s[at] * bits.two(8 * (n - 1))
+
+lemma bigNonNeg(s: bytes, at: int, n: int):
+    require 0 <= at and 0 <= n <= 8 and at + n <= len(s)
+    require all(0 <= s[at + i] < 256 for i in range(n))
+    ensure binary.readBig(s, at, n) >= 0
+    decreases n
+    pass
+
+lemma bigPeel(s: bytes, at: int, n: int):
+    require 0 <= at and 1 <= n <= 8 and at + n <= len(s)
+    ensure binary.readBig(s, at, n)
+        == s[at] * bits.two(8 * (n - 1)) + binary.readBig(s, at + 1, n - 1)
+    decreases n
+    if n == 1:
+        assert binary.readBig(s, at, 1) == s[at]
+        assert binary.readBig(s, at + 1, 0) == 0
+        assert bits.two(0) == 1
+    else:
+        bigPeel(s, at, n - 1)
+        assert binary.readBig(s, at, n) == 256 * binary.readBig(s, at, n - 1) + s[at + n - 1]
+        assert binary.readBig(s, at, n - 1)
+            == s[at] * bits.two(8 * (n - 2)) + binary.readBig(s, at + 1, n - 2)
+        bits.twoAdds(8, 8 * (n - 2))
+        assert bits.two(8 * (n - 1)) == 256 * bits.two(8 * (n - 2))
+        assert 256 * (s[at] * bits.two(8 * (n - 2)) + binary.readBig(s, at + 1, n - 2))
+                + s[at + n - 1]
+            == s[at] * bits.two(8 * (n - 1))
+                + (256 * binary.readBig(s, at + 1, n - 2) + s[at + n - 1])
+        assert binary.readBig(s, at + 1, n - 1)
+            == 256 * binary.readBig(s, at + 1, n - 2) + s[at + n - 1]
 
 impl sealedPast(p: Past, key: bytes, chance: bytes) -> bytes:
     if len(pastText(p)) >= 0x100000000 - 16:
@@ -411,69 +272,418 @@ impl openedPast(keys: List[bytes], ticket: bytes, n: int) -> Option[Past]:
         case Some(data):
             return pastFrom(data)
 
-fn byteAt(s: bytes, i: int) -> u8:
-    require 0 <= i < len(s)
-    return s[i]
+impl pastOf(by: Config, o: Offer, said: bytes, m: bytes, now: time.Time) -> Option[Past]:
+    visit = o.visit.clone()
+    v = try visit
+    p = try openedPast(by.keys, v.ticket, len(by.keys))
+    if p.suite != o.suite or p.host != o.host or not p.at <= now < p.until or v.tail > len(m):
+        return None
+    if by.clients is Named and p.peer == "" or by.clients is Anyone and p.peer != "":
+        return None
+    mut before: bytes = said.clone()
+    before.append(m[:len(m) - v.tail])
+    if binder(p.suite, p.secret, before) != v.binder:
+        return None
+    return Some(p)
 
-lemma bigPeel(s: bytes, at: int, n: int):
-    require 0 <= at and 1 <= n <= 8 and at + n <= len(s)
-    ensure binary.readBig(s, at, n) == s[at] * bits.two(8 * (n - 1)) + binary.readBig(s, at + 1, n - 1)
-    decreases n
-    if n == 1:
-        assert binary.readBig(s, at, 1) == s[at]
-        assert binary.readBig(s, at + 1, 0) == 0
-        assert bits.two(0) == 1
+# What a server answers.
+
+impl choice(s: suites.Suite, session: bytes, chance: bytes, mine: bytes, again: bool) -> bytes:
+    mut more: bytes = []
+    addExtension(mut more, 43, [3, 4])
+    addExtension(mut more, 51, mine)
+    if again:
+        addExtension(mut more, 41, [0, 0])
+    proof:
+        assert more
+            == extension(43, [3, 4])
+                + extension(51, mine)
+                + (extension(41, [0, 0]) if again else [])
+    mut body: bytes = [3, 3]
+    body.append(chance)
+    body.push(len(session))
+    body.append(session)
+    body.append(binary.toBig64(suites.number(s), 2))
+    body.push(0)
+    measuredMore = measured(more)
+    body.append(measuredMore)
+    proof:
+        assert measuredMore == binary.toBig(len(more), 2) + more
+    assert body
+        == [3, 3]
+            + chance
+            + [len(session)]
+            + session
+            + binary.toBig(suites.number(s), 2)
+            + [0]
+            + binary.toBig(len(more), 2)
+            + more
+    mut out: bytes = [2]
+    out.append(binary.toBig64(len(body), 3))
+    out.append(body)
+    return out
+
+impl onceMore(s: suites.Suite, group: groups.Group, session: bytes) -> bytes:
+    return choice(s, session, retry, binary.toBig64(groups.number(group), 2), false)
+
+impl listed(chain: List[bytes], n: int) -> bytes:
+    mut out: bytes = []
+    for i in range(n):
+        invariant out == listed(chain, i)
+        out.append(binary.toBig64(len(chain[i]), 3))
+        out.append(chain[i])
+        out.append([0, 0])
+    return out
+
+impl protocolText(protocol: bytes) -> bytes:
+    mut name: bytes = []
+    if len(protocol) > 0:
+        mut inner: bytes = binary.toBig64(len(protocol) + 1, 2)
+        inner.push(len(protocol))
+        inner.append(protocol)
+        addExtension(mut name, 16, inner)
+    mut out: bytes = [8]
+    out.append(binary.toBig64(len(name) + 2, 3))
+    out.append(measured(name))
+    return out
+
+pub impl encodeCertificates(chain: List[bytes]) -> bytes:
+    body = listed(chain, len(chain))
+    mut out: bytes = [11]
+    out.append(binary.toBig64(len(body) + 4, 3))
+    out.push(0)
+    out.append(binary.toBig64(len(body), 3))
+    out.append(body)
+    return out
+
+impl proofText(key: x509.PrivateKey, signature: bytes) -> bytes:
+    mut out: bytes = [15]
+    out.append(binary.toBig64(len(signature) + 4, 3))
+    out.append(binary.toBig64(kindOf(key.publicKey()), 2))
+    out.append(measured(signature))
+    return out
+
+impl shown(c: Choice, asks: bool) -> bytes:
+    mut out = protocolText(c.protocol).clone()
+    if asks:
+        out.append(request)
+    out.append(encodeCertificates(c.id.chain))
+    return out
+
+impl commonOf(o: Offer, secret: bytes, past: Option[Past]) -> Option[Common]:
+    mut made = groups.answer(o.group, secret, o.public)
+    match move made:
+        case None:
+            return None
+        case Some(mine):
+            match move mine:
+                case Answer(public, shared):
+                    return Some(Common(o.clone(), public, shared, past.clone()))
+
+impl answerOf(c: Common, chance: bytes) -> bytes:
+    return choice(
+        c.offer.suite, c.offer.session, chance, share(c.offer.group, c.public), c.past is Some
+    )
+
+impl welcome(
+    by: Choice, clients: Clients, m: bytes, c: Common, rest: bytes, chance: bytes, signature: bytes
+) -> Received:
+    s = c.offer.suite
+    first = answerOf(c, chance)
+    mut base = firstSecret(s)
+    if c.past is Some:
+        base = knownSecret(s, c.past.value.secret)
+    before = nextSecret(s, base, c.shared)
+    mut seen = m.clone()
+    seen.append(first)
+    mut ours = side(s, secretFor(s, before, "s hs traffic", seen))
+    theirs = side(s, secretFor(s, before, "c hs traffic", seen))
+    proof:
+        assert first == answerOf(c, chance)
+        assert seen == m + first
+        assert before
+            == nextSecret(
+                s,
+                firstSecret(s) if c.past is None else knownSecret(s, c.past.value.secret),
+                c.shared
+            )
+        assert ours.secret == secretFor(s, before, "s hs traffic", m + first)
+        secretShape(s, before, "s hs traffic", seen)
+        sideShape(s, secretFor(s, before, "s hs traffic", seen))
+    mut whole: bytes = []
+    if c.past is Some:
+        whole.append(protocolText(by.protocol))
     else:
-        bigPeel(s, at, n - 1)
-        assert binary.readBig(s, at, n) == 256 * binary.readBig(s, at, n - 1) + s[at + n - 1]
-        assert binary.readBig(s, at, n - 1) == s[at] * bits.two(8 * (n - 2)) + binary.readBig(s, at + 1, n - 2)
-        bits.twoAdds(8, 8 * (n - 2))
-        assert bits.two(8 * (n - 1)) == 256 * bits.two(8 * (n - 2))
-        assert 256 * (s[at] * bits.two(8 * (n - 2)) + binary.readBig(s, at + 1, n - 2)) + s[at + n - 1]
-            == s[at] * bits.two(8 * (n - 1)) + (256 * binary.readBig(s, at + 1, n - 2) + s[at + n - 1])
-        assert binary.readBig(s, at + 1, n - 1) == 256 * binary.readBig(s, at + 1, n - 2) + s[at + n - 1]
+        whole.append(shown(by, clients is not Anyone))
+        whole.append(proofText(by.id.key, signature))
+    proof:
+        assert whole
+            == (
+                protocolText(by.protocol)
+                    if c.past is Some
+                    else shown(by, clients is not Anyone) + proofText(by.id.key, signature)
+            )
+    seen.append(whole)
+    proof:
+        assert seen == m + first + whole
+    last = finish(s, ours.secret, seen)
+    whole.append(last)
+    seen.append(last)
+    assert seen == m + first + whole
+    after = nextSecret(s, before, zeros(suites.width(s)))
+    mut reply = plain(greetingKind, 3, first)
+    reply.append([20, 3, 3, 0, 1, 1])
+    proof:
+        hidden = pieces(ours, greetingKind, whole, (len(whole) + pieceLimit - 1) // pieceLimit)
+    wrapAll(mut ours, greetingKind, whole, mut reply)
+    assert reply == plain(greetingKind, 3, first) + [20, 3, 3, 0, 1, 1] + hidden
+    next = secretFor(s, after, "c ap traffic", seen)
+    data = side(s, secretFor(s, after, "s ap traffic", seen))
+    mut stage = Confirm
+    if c.past is None and clients is not Anyone:
+        stage = Guest(clients is Named)
+    mut peer: bytes = ""
+    mut until = time.epoch
+    if c.past is Some:
+        peer = c.past.value.peer.clone()
+        until = c.past.value.until
+    host = c.offer.host.clone()
+    proof:
+        assert base == (firstSecret(s) if c.past is None else knownSecret(s, c.past.value.secret))
+        assert stage
+            == (Confirm if (c.past is Some or clients is Anyone) else Guest(clients is Named))
+        assert peer == (c.past.value.peer if c.past is Some else "")
+        assert until == (c.past.value.until if c.past is Some else time.epoch)
+        assert ours.secret == secretFor(s, before, "s hs traffic", m + first)
+        assert whole
+            == (
+                protocolText(by.protocol)
+                    if c.past is Some
+                    else shown(by, clients is not Anyone) + proofText(by.id.key, signature)
+            )
+                + finish(
+                    s,
+                    ours.secret,
+                    m
+                        + first
+                        + (
+                            protocolText(by.protocol)
+                                if c.past is Some
+                                else shown(by, clients is not Anyone)
+                                    + proofText(by.id.key, signature)
+                        )
+                )
+    state = Session(
+        stage,
+        "",
+        [],
+        by.protocol.clone(),
+        seen,
+        next,
+        x509.Other,
+        data,
+        theirs,
+        rest.clone(),
+        "",
+        after,
+        peer,
+        until,
+        host,
+        None,
+        None
+    )
+    return Received(state, reply, "")
 
-lemma bigNonNeg(s: bytes, at: int, n: int):
-    require 0 <= at and 0 <= n <= 8 and at + n <= len(s)
-    require all(0 <= s[at + i] < 256 for i in range(n))
-    ensure binary.readBig(s, at, n) >= 0
-    decreases n
-    pass
+impl turnedAway(alert: int) -> Meeting:
+    return TurnedAway([alertKind, 3, 3, 0, 2, 2, alert])
 
-lemma bigLeading(s: bytes, at: int, n: int):
-    require 0 <= at and 1 <= n <= 8 and at + n <= len(s)
-    require all(0 <= s[at + i] < 256 for i in range(n))
-    ensure binary.readBig(s, at, n) >= s[at] * bits.two(8 * (n - 1))
-    decreases n
-    if n == 1:
-        assert binary.readBig(s, at, 1) == s[at]
-        assert bits.two(0) == 1
-    else:
-        bigLeading(s, at, n - 1)
-        bigNonNeg(s, at + 1, n - 1)
-        bigPeel(s, at, n)
-        assert binary.readBig(s, at, n) >= s[at] * bits.two(8 * (n - 1))
+fn replyTo(
+    by: Config,
+    before: Option[Retry],
+    message: bytes,
+    rest: bytes,
+    chance: bytes,
+    secret: bytes,
+    salt: bytes,
+    now: time.Time
+) -> Meeting:
+    require by.isValid()
+        and 4 <= len(message) < longest
+        and len(rest) < 65540
+        and (before is None or len(before.value.said) <= 300)
+    require len(chance) == 32 and len(secret) == 64 and len(salt) == 32
+    ensure result is Met implies isSound(result.first.state)
+    ensure result is Again
+        implies before is None and len(result.before.said) <= 300 and len(result.rest) <= len(rest)
+    ensure isReply(by, before, rest, Whole(message, 0), chance, secret, now, result)
+    proof:
+        readingShape(message)
+    match reading(message):
+        case Unfit(alert):
+            return turnedAway(alert)
+        case Without(suite, group, session):
+            if before is Some:
+                return turnedAway(changedMind)
+            again = onceMore(suite, group, session)
+            mut said = hashOnly(suite, message)
+            said.append(again)
+            proof:
+                assert len(said) <= 300
+            return Again(plain(greetingKind, 3, again), Retry(suite, group, said), rest.clone())
+        case Offered(o):
+            if before is Some and (before.value.suite != o.suite or before.value.group != o.group):
+                return turnedAway(changedMind)
+            proof:
+                dealShape(by, o)
+            mut said: bytes = []
+            if before is Some:
+                said.append(before.value.said)
+            saidBefore = said.clone()
+            said.append(message)
+            assert saidBefore == (before.value.said if before is Some else "")
+            past = pastOf(by, o, saidBefore, message, now)
+            proof:
+                pastShape(by, o, saidBefore, message, now)
+                commonShape(o, secret, past)
+            match commonOf(o, secret, past):
+                case None:
+                    return turnedAway(changedMind)
+                case Some(common):
+                    match dealOf(by, o):
+                        case Refusal(alert):
+                            return turnedAway(alert)
+                        case Agreed(choice):
+                            assert said == (before.value.said if before is Some else "") + message
+                            if common.past is Some:
+                                proof:
+                                    welcomeSound(choice, by.clients, said, common, rest, chance, "")
+                                    fitsReply(
+                                        by,
+                                        before,
+                                        rest,
+                                        message,
+                                        chance,
+                                        secret,
+                                        now,
+                                        o,
+                                        choice,
+                                        common,
+                                        Met(
+                                            welcome(
+                                                choice, by.clients, said, common, rest, chance, ""
+                                            )
+                                        )
+                                    )
+                                return Met(
+                                    welcome(
+                                        choice, by.clients.clone(), said, common, rest, chance, ""
+                                    )
+                                )
+                            mut shows = said.clone()
+                            shows.append(answerOf(common, chance))
+                            shows.append(shown(choice, by.clients is not Anyone))
+                            match choice.id.key.sign(claim(serverWords, o.suite, shows), salt):
+                                case None:
+                                    proof:
+                                        fitsReply(
+                                            by,
+                                            before,
+                                            rest,
+                                            message,
+                                            chance,
+                                            secret,
+                                            now,
+                                            o,
+                                            choice,
+                                            common,
+                                            turnedAway(inside)
+                                        )
+                                    return turnedAway(inside)
+                                case Some(signature):
+                                    proof:
+                                        welcomeSound(
+                                            choice,
+                                            by.clients,
+                                            said,
+                                            common,
+                                            rest,
+                                            chance,
+                                            signature
+                                        )
+                                        signatureStands(
+                                            choice,
+                                            by.clients,
+                                            said,
+                                            common,
+                                            rest,
+                                            chance,
+                                            signature
+                                        )
+                                        fitsReply(
+                                            by,
+                                            before,
+                                            rest,
+                                            message,
+                                            chance,
+                                            secret,
+                                            now,
+                                            o,
+                                            choice,
+                                            common,
+                                            Met(
+                                                welcome(
+                                                    choice,
+                                                    by.clients,
+                                                    said,
+                                                    common,
+                                                    rest,
+                                                    chance,
+                                                    signature
+                                                )
+                                            )
+                                        )
+                                    return Met(
+                                        welcome(
+                                            choice,
+                                            by.clients.clone(),
+                                            said,
+                                            common,
+                                            rest,
+                                            chance,
+                                            signature
+                                        )
+                                    )
 
-impl Ticket:
-    pub impl isValid(self) -> bool:
-        key = self.key.clone()
-        suite = self.suite.clone()
-        width = suites.width(suite)
-        other = x509.Other
-        ok = 0 < len(self.host) and len(self.host) <= 253 and len(self.secret) == width and 0 < len(self.ticket) and len(self.ticket) <= mostTicket
-            and 0 <= self.more and self.more < 0x100000000 and self.at <= self.until and key != other
-        proof:
-            assert suite == self.suite and width == suites.width(self.suite) and key == self.key
-        assert ok == self.isValid()
-        return ok
-
-impl Past:
-    pub impl isValid(self) -> bool:
-        suite = self.suite.clone()
-        width = suites.width(suite)
-        ok = len(self.secret) == width and isWhole(self.at) and isWhole(self.until) and len(self.host) <= 253 and len(self.peer) <= 0x20000
-            and allIn(self.secret) and allIn(self.host) and allIn(self.peer)
-        proof:
-            assert suite == self.suite and width == suites.width(self.suite)
-        assert ok == self.isValid()
-        return ok
+lemma fitsReply(
+    by: Config,
+    before: Option[Retry],
+    rest: bytes,
+    message: bytes,
+    chance: bytes,
+    secret: bytes,
+    now: time.Time,
+    o: Offer,
+    choice: Choice,
+    common: Common,
+    m: Meeting
+):
+    require by.isValid() and 4 <= len(message) < longest and len(chance) == 32 and len(secret) == 64
+    require reading(message) == Offered(o) and dealOf(by, o) == Agreed(choice)
+    require before is None or before.value.suite == o.suite and before.value.group == o.group
+    require commonOf(
+        o, secret, pastOf(by, o, before.value.said if before is Some else "", message, now)
+    )
+        == Some(common)
+    require m == turnedAway(inside)
+        or m is Met
+            and isWelcome(
+                choice,
+                by.clients,
+                (before.value.said if before is Some else "") + message,
+                common,
+                rest,
+                chance,
+                m.first
+            )
+    ensure isReply(by, before, rest, Whole(message, 0), chance, secret, now, m)
+    assert rest[0:] == rest

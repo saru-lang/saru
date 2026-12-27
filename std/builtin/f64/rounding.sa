@@ -1,6 +1,8 @@
 use std::math::big
 use std::math::bits
 
+type Words(high: int, middle: int, low: int)
+
 fn sizeOfWords(digits: u64, power: int) -> Option[u64]:
     require 0 < digits and -348 <= power < 348
     ensure result is None
@@ -31,7 +33,8 @@ fn sizeOfWords(digits: u64, power: int) -> Option[u64]:
         assert bits.two(9) == 512 and bits.two(10) == 1024
         assert halfway == 1 << places - 1
     rest = top % (2 * halfway)
-    if rest == halfway and middle.low == 0 or rest == halfway - 1 and middle.low == 0xffffffffffffffff:
+    if rest == halfway and middle.low == 0
+            or rest == halfway - 1 and middle.low == 0xffffffffffffffff:
         return None
     n = top // (2 * halfway) + (1 if rest >= halfway else 0)
     exponent = scaleOf(power) + places - up + 1202
@@ -48,7 +51,16 @@ fn sizeOfWords(digits: u64, power: int) -> Option[u64]:
     size: u64 = exponent * 0x10000000000000 + n
     return Some(size if size < infinite else infinite)
 
-type Words(high: int, middle: int, low: int)
+lemma fillsWord(n: int, places: int):
+    require 0 < n < bits.word and places == bits.leadingZeros64(n)
+    ensure 0 <= places < 64 and 0 < n << places < bits.word
+    bits.len64Bounds(n)
+    size = bits.bitLength64(n)
+    assert bits.two(0) == 1 and bits.two(64) == bits.word
+    assert places == 64 - size and size > 0
+    bits.twoAdds(64 - places, places)
+    assert bits.two(64 - places) == bits.two(size)
+    assert (bits.two(size) - n) * bits.two(places) > 0
 
 fn worthOf(words: Words) -> int:
     return (words.high * bits.word + words.middle) * bits.word + words.low
@@ -64,11 +76,15 @@ fn roundedHigh(words: Words, halfway: int) -> int:
 
 lemma roundsProduct(decimal: Decimal, up: int, words: Words, places: int, halfway: int, n: int):
     require 0 < decimal.digits and -348 <= decimal.power < 348 and 0 <= up < 64
-    require 0 <= words.middle < bits.word and 0 <= words.low < bits.word and decimal.digits << up < bits.word
+    require 0 <= words.middle < bits.word
+        and 0 <= words.low < bits.word
+        and decimal.digits << up < bits.word
     require worthOf(words) == (decimal.digits << up) * wordsOf(decimal.power)
     require places == 10 and 0x4000000000000000 <= words.high < 0x8000000000000000
         or places == 11 and 0x8000000000000000 <= words.high < bits.word
-    require halfway == 1 << places - 1 and isDecided(words, halfway) and n == roundedHigh(words, halfway)
+    require halfway == 1 << places - 1
+        and isDecided(words, halfway)
+        and n == roundedHigh(words, halfway)
     require scaleOf(decimal.power) + places - up + 1202 >= 0
     ensure nearestTo(decimal)
         == min(infinite, (scaleOf(decimal.power) + places - up + 1202) * 0x10000000000000 + n)
@@ -98,19 +114,22 @@ lemma roundsProduct(decimal: Decimal, up: int, words: Words, places: int, halfwa
     assert down + places + 127 == lift + up + power - 53
     nearestByHalves(top, bottom, power, n, lift + up, down + places + 127)
 
-lemma nearestByHalves(top: int, bottom: int, power: int, n: int, more: int, places: int):
-    require 0 < top and 0 < bottom and -1022 <= power and 0 <= more and 0 <= places and places == more + power - 53
-    require 0x10000000000000 <= n <= 0x20000000000000
-    require 0x20000000000000 * (bottom << places) <= top << more
-    require (2 * n - 1) * (bottom << places) < top << more < (2 * n + 1) * (bottom << places)
-    ensure big.nearestBits(top, bottom) == min(infinite, (power + 1022) * 0x10000000000000 + n)
-    big.nearestIsWithin(top, bottom, power, n, more)
+lemma staysWithin(whole: int, over: int, under: int):
+    require 0 < whole < bits.word and 0 < under and 0 < over
+    ensure whole * (over // under) * under <= whole * over
+    ensure whole * over < (whole * (over // under) + bits.word) * under
+    quotient = over // under
+    timesGrows(quotient * under, over, whole)
+    timesGrows(over, (quotient + 1) * under, whole)
+    timesGrows(whole, bits.word, under)
 
 lemma roundsWithin(words: Words, places: int, halfway: int, n: int):
     require 0 <= words.middle < bits.word and 0 <= words.low < bits.word
     require places == 10 and 0x4000000000000000 <= words.high < 0x8000000000000000
         or places == 11 and 0x8000000000000000 <= words.high < bits.word
-    require halfway == 1 << places - 1 and isDecided(words, halfway) and n == roundedHigh(words, halfway)
+    require halfway == 1 << places - 1
+        and isDecided(words, halfway)
+        and n == roundedHigh(words, halfway)
     ensure 0x10000000000000 <= n <= 0x20000000000000
     ensure 0x20000000000000 * bits.two(places + 127) <= worthOf(words)
     ensure (2 * n - 1) * bits.two(places + 127) < worthOf(words)
@@ -123,27 +142,20 @@ lemma roundsWithin(words: Words, places: int, halfway: int, n: int):
         assert bits.two(10) == 1024 and bits.two(places - 1) == 1024
         assert bits.two(places + 127) == 1024 * bits.word * bits.word
 
-lemma staysWithin(whole: int, over: int, under: int):
-    require 0 < whole < bits.word and 0 < under and 0 < over
-    ensure whole * (over // under) * under <= whole * over
-    ensure whole * over < (whole * (over // under) + bits.word) * under
-    quotient = over // under
-    timesGrows(quotient * under, over, whole)
-    timesGrows(over, (quotient + 1) * under, whole)
-    timesGrows(whole, bits.word, under)
-
 lemma timesGrows(a: int, b: int, n: int):
     require a <= b and 0 <= n
     ensure a * n <= b * n
     assert (b - a) * n >= 0
 
-lemma fillsWord(n: int, places: int):
-    require 0 < n < bits.word and places == bits.leadingZeros64(n)
-    ensure 0 <= places < 64 and 0 < n << places < bits.word
-    bits.len64Bounds(n)
-    size = bits.bitLength64(n)
-    assert bits.two(0) == 1 and bits.two(64) == bits.word
-    assert places == 64 - size and size > 0
-    bits.twoAdds(64 - places, places)
-    assert bits.two(64 - places) == bits.two(size)
-    assert (bits.two(size) - n) * bits.two(places) > 0
+lemma nearestByHalves(top: int, bottom: int, power: int, n: int, more: int, places: int):
+    require 0 < top
+        and 0 < bottom
+        and -1022 <= power
+        and 0 <= more
+        and 0 <= places
+        and places == more + power - 53
+    require 0x10000000000000 <= n <= 0x20000000000000
+    require 0x20000000000000 * (bottom << places) <= top << more
+    require (2 * n - 1) * (bottom << places) < top << more < (2 * n + 1) * (bottom << places)
+    ensure big.nearestBits(top, bottom) == min(infinite, (power + 1022) * 0x10000000000000 + n)
+    big.nearestIsWithin(top, bottom, power, n, more)

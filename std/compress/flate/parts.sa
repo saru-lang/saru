@@ -3,59 +3,50 @@
 
 use std::math::bits
 
-proof partsJoin(a: bytes, x: bytes, b: bytes, y: bytes):
-    most = len(x) + len(y)
-    assert part(a, 0, "", len(x)) == Ok(Step(x, 8 * len(a)))
-    assert part(b, 0, "", len(y)) == Ok(Step(y, 8 * len(b)))
-    partGoesOn(a, b, 0, "", len(x), x, most)
-    partShift(a, b, 0, x, "", len(y), most)
-    assert x + "" == x
-    assert len(x + y) == most and 8 * len(a + b) == 8 * len(a) + 8 * len(b)
+proof leavesRoom(s: bytes, most: int, room: int):
+    nothing: bytes = ""
+    assert blocks(s, 0, "", most) is Ok
+    blocksShift("", s, 0, "", "", most, room)
+    assert nothing + s == s
+    assert nothing + blocks(s, 0, "", most).value.data == blocks(s, 0, "", most).value.data
+    assert blocks(s, 0, "", room) == blocks(s, 0, "", most)
 
-lemma partGoesOn(a: bytes, b: bytes, at: int, out: bytes, most: int, data: bytes, bigger: int):
-    require 0 <= at and at <= 8 * len(a) and most <= bigger
-    require part(a, at, out, most) == Ok(Step(data, 8 * len(a)))
-    ensure part(a + b, at, out, bigger) == part(a + b, 8 * len(a), data, bigger)
-    decreases 8 * len(a) - at
-    if at >= 8 * len(a):
-        assert part(a, at, out, most) == Ok(Step(out, at))
-        assert out == data
-    else:
-        partStep(a, b, at, out, most, bigger)
-        step = block(a, at, out, most).value
-        assert part(a + b, at, out, bigger) == part(a + b, step.next, step.out, bigger)
-        partGoesOn(a, b, step.next, step.out, most, data, bigger)
-
-# More input, and more room, changes nothing about the blocks of a part.
-lemma partStep(a: bytes, b: bytes, at: int, out: bytes, most: int, bigger: int):
-    require 0 <= at and at < 8 * len(a) and most <= bigger
-    require part(a, at, out, most) is Ok
-    ensure at + 3 <= 8 * len(a) and block(a, at, out, most) is Ok
-    ensure block(a, at, out, most).value.next > at
-    ensure block(a, at, out, most).value.next <= 8 * len(a)
-    ensure bit(a + b, at) == 0
-    ensure block(a + b, at, out, bigger) == block(a, at, out, most)
-    ensure part(a, at, out, most)
-        == part(a, block(a, at, out, most).value.next, block(a, at, out, most).value.out, most)
-    if at + 3 > 8 * len(a):
-        assert part(a, at, out, most) == Err(Truncated)
+lemma blocksShift(a: bytes, s: bytes, at: int, x: bytes, out: bytes, most: int, bigger: int):
+    require 0 <= at and at <= 8 * len(s) and len(x) + most <= bigger
+    require blocks(s, at, out, most) is Ok
+    ensure blocks(a + s, 8 * len(a) + at, x + out, bigger)
+        == Ok(
+            Decompressed(
+                x + blocks(s, at, out, most).value.data,
+                len(a) + blocks(s, at, out, most).value.used
+            )
+        )
+    decreases 8 * len(s) - at
+    there = 8 * len(a) + at
+    assert len(a + s) == len(a) + len(s)
+    if at + 3 > 8 * len(s):
+        assert blocks(s, at, out, most) == Err(Truncated)
         assert false
-    match block(a, at, out, most):
+    match block(s, at, out, most):
         case Err(why):
-            assert part(a, at, out, most) == Err(why)
+            assert blocks(s, at, out, most) == Err(why)
             assert false
         case Ok(step):
-            if bit(a, at) != 0 or step.next <= at:
-                assert part(a, at, out, most) == Err(Malformed)
-                assert false
-            blockBound(a, at, out, most)
-            blockMore(a, b, at, out, most)
-            bitMore(a, b, at)
-            nothing: bytes = ""
-            assert nothing + (a + b) == a + b
-            assert nothing + out == out
-            blockShift(nothing, a + b, at, nothing, out, most, bigger)
-            assert nothing + step.out == step.out
+            blockBound(s, at, out, most)
+            blockShift(a, s, at, x, out, most, bigger)
+            bitShift(a, s, at)
+            assert there + 3 <= 8 * len(a + s)
+            if bit(s, at) == 1:
+                assert blocks(s, at, out, most) == Ok(Decompressed(step.out, (step.next + 7) // 8))
+                shiftedByte(len(a), step.next + 7)
+                assert (8 * len(a) + step.next + 7) // 8 == len(a) + (step.next + 7) // 8
+                assert blocks(a + s, there, x + out, bigger)
+                    == Ok(Decompressed(x + step.out, len(a) + (step.next + 7) // 8))
+            else:
+                assert blocks(s, at, out, most) == blocks(s, step.next, step.out, most)
+                assert blocks(a + s, there, x + out, bigger)
+                    == blocks(a + s, 8 * len(a) + step.next, x + step.out, bigger)
+                blocksShift(a, s, step.next, x, step.out, most, bigger)
 
 lemma blockShift(a: bytes, s: bytes, at: int, x: bytes, out: bytes, most: int, bigger: int):
     require 0 <= at and at + 3 <= 8 * len(s) and len(x) + most <= bigger
@@ -99,19 +90,6 @@ lemma bitsShift(a: bytes, s: bytes, at: int, n: int):
         bitsShift(a, s, at + 1, n - 1)
         bitShift(a, s, at)
         assert 8 * len(a) + at + 1 == 8 * len(a) + (at + 1)
-
-lemma bitShift(a: bytes, s: bytes, at: int):
-    require 0 <= at and at < 8 * len(s)
-    ensure bit(a + s, 8 * len(a) + at) == bit(s, at)
-    shiftedByte(len(a), at)
-    assert at // 8 < len(s)
-    assert (a + s)[len(a) + at // 8] == s[at // 8]
-
-lemma shiftedByte(n: int, at: int):
-    require 0 <= n and 0 <= at
-    ensure (8 * n + at) // 8 == n + at // 8
-    ensure (8 * n + at) % 8 == at % 8
-    bits.divided(8 * n + at, 8, n + at // 8, at % 8)
 
 lemma plainShift(a: bytes, s: bytes, at: int, x: bytes, out: bytes, most: int, bigger: int):
     require 0 <= at and len(x) + most <= bigger
@@ -314,7 +292,8 @@ lemma symbolFromShift(
         assert symbolFrom(sizes, a + s, there, size, number, first)
             == symbolFrom(sizes, a + s, there + 1, size + 1, 2 * now, 2 * (first + here))
         if size == longest:
-            assert symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here)) == Err(Malformed)
+            assert symbolFrom(sizes, s, at + 1, size + 1, 2 * now, 2 * (first + here))
+                == Err(Malformed)
             assert false
         symbolFromShift(sizes, a, s, at + 1, size + 1, 2 * now, 2 * (first + here))
         assert there + 1 == 8 * len(a) + (at + 1)
@@ -498,6 +477,73 @@ lemma sizesFromShift(a: bytes, s: bytes, at: int, code: List[int], done: List[in
                         assert false
                     sizesFromShift(a, s, found.next + morebits, code, repeated(done, val, n), total)
 
+lemma bitShift(a: bytes, s: bytes, at: int):
+    require 0 <= at and at < 8 * len(s)
+    ensure bit(a + s, 8 * len(a) + at) == bit(s, at)
+    shiftedByte(len(a), at)
+    assert at // 8 < len(s)
+    assert (a + s)[len(a) + at // 8] == s[at // 8]
+
+lemma shiftedByte(n: int, at: int):
+    require 0 <= n and 0 <= at
+    ensure (8 * n + at) // 8 == n + at // 8
+    ensure (8 * n + at) % 8 == at % 8
+    bits.divided(8 * n + at, 8, n + at // 8, at % 8)
+
+proof partsJoin(a: bytes, x: bytes, b: bytes, y: bytes):
+    most = len(x) + len(y)
+    assert part(a, 0, "", len(x)) == Ok(Step(x, 8 * len(a)))
+    assert part(b, 0, "", len(y)) == Ok(Step(y, 8 * len(b)))
+    partGoesOn(a, b, 0, "", len(x), x, most)
+    partShift(a, b, 0, x, "", len(y), most)
+    assert x + "" == x
+    assert len(x + y) == most and 8 * len(a + b) == 8 * len(a) + 8 * len(b)
+
+lemma partGoesOn(a: bytes, b: bytes, at: int, out: bytes, most: int, data: bytes, bigger: int):
+    require 0 <= at and at <= 8 * len(a) and most <= bigger
+    require part(a, at, out, most) == Ok(Step(data, 8 * len(a)))
+    ensure part(a + b, at, out, bigger) == part(a + b, 8 * len(a), data, bigger)
+    decreases 8 * len(a) - at
+    if at >= 8 * len(a):
+        assert part(a, at, out, most) == Ok(Step(out, at))
+        assert out == data
+    else:
+        partStep(a, b, at, out, most, bigger)
+        step = block(a, at, out, most).value
+        assert part(a + b, at, out, bigger) == part(a + b, step.next, step.out, bigger)
+        partGoesOn(a, b, step.next, step.out, most, data, bigger)
+
+# More input, and more room, changes nothing about the blocks of a part.
+lemma partStep(a: bytes, b: bytes, at: int, out: bytes, most: int, bigger: int):
+    require 0 <= at and at < 8 * len(a) and most <= bigger
+    require part(a, at, out, most) is Ok
+    ensure at + 3 <= 8 * len(a) and block(a, at, out, most) is Ok
+    ensure block(a, at, out, most).value.next > at
+    ensure block(a, at, out, most).value.next <= 8 * len(a)
+    ensure bit(a + b, at) == 0
+    ensure block(a + b, at, out, bigger) == block(a, at, out, most)
+    ensure part(a, at, out, most)
+        == part(a, block(a, at, out, most).value.next, block(a, at, out, most).value.out, most)
+    if at + 3 > 8 * len(a):
+        assert part(a, at, out, most) == Err(Truncated)
+        assert false
+    match block(a, at, out, most):
+        case Err(why):
+            assert part(a, at, out, most) == Err(why)
+            assert false
+        case Ok(step):
+            if bit(a, at) != 0 or step.next <= at:
+                assert part(a, at, out, most) == Err(Malformed)
+                assert false
+            blockBound(a, at, out, most)
+            blockMore(a, b, at, out, most)
+            bitMore(a, b, at)
+            nothing: bytes = ""
+            assert nothing + (a + b) == a + b
+            assert nothing + out == out
+            blockShift(nothing, a + b, at, nothing, out, most, bigger)
+            assert nothing + step.out == step.out
+
 lemma partShift(a: bytes, s: bytes, at: int, x: bytes, out: bytes, most: int, bigger: int):
     require 0 <= at and at <= 8 * len(s) and len(x) + most <= bigger
     require part(s, at, out, most) is Ok
@@ -541,14 +587,6 @@ proof partsEnd(a: bytes, x: bytes, b: bytes, most: int):
     blocksShift(a, b, 0, x, "", most, bigger)
     assert x + "" == x
 
-proof leavesRoom(s: bytes, most: int, room: int):
-    nothing: bytes = ""
-    assert blocks(s, 0, "", most) is Ok
-    blocksShift("", s, 0, "", "", most, room)
-    assert nothing + s == s
-    assert nothing + blocks(s, 0, "", most).value.data == blocks(s, 0, "", most).value.data
-    assert blocks(s, 0, "", room) == blocks(s, 0, "", most)
-
 lemma partThenBlocks(a: bytes, b: bytes, at: int, out: bytes, most: int, data: bytes, bigger: int):
     require 0 <= at and at <= 8 * len(a) and most <= bigger
     require part(a, at, out, most) == Ok(Step(data, 8 * len(a)))
@@ -563,40 +601,3 @@ lemma partThenBlocks(a: bytes, b: bytes, at: int, out: bytes, most: int, data: b
         assert at + 3 <= 8 * len(a + b)
         assert blocks(a + b, at, out, bigger) == blocks(a + b, step.next, step.out, bigger)
         partThenBlocks(a, b, step.next, step.out, most, data, bigger)
-
-lemma blocksShift(a: bytes, s: bytes, at: int, x: bytes, out: bytes, most: int, bigger: int):
-    require 0 <= at and at <= 8 * len(s) and len(x) + most <= bigger
-    require blocks(s, at, out, most) is Ok
-    ensure blocks(a + s, 8 * len(a) + at, x + out, bigger)
-        == Ok(
-            Decompressed(
-                x + blocks(s, at, out, most).value.data,
-                len(a) + blocks(s, at, out, most).value.used
-            )
-        )
-    decreases 8 * len(s) - at
-    there = 8 * len(a) + at
-    assert len(a + s) == len(a) + len(s)
-    if at + 3 > 8 * len(s):
-        assert blocks(s, at, out, most) == Err(Truncated)
-        assert false
-    match block(s, at, out, most):
-        case Err(why):
-            assert blocks(s, at, out, most) == Err(why)
-            assert false
-        case Ok(step):
-            blockBound(s, at, out, most)
-            blockShift(a, s, at, x, out, most, bigger)
-            bitShift(a, s, at)
-            assert there + 3 <= 8 * len(a + s)
-            if bit(s, at) == 1:
-                assert blocks(s, at, out, most) == Ok(Decompressed(step.out, (step.next + 7) // 8))
-                shiftedByte(len(a), step.next + 7)
-                assert (8 * len(a) + step.next + 7) // 8 == len(a) + (step.next + 7) // 8
-                assert blocks(a + s, there, x + out, bigger)
-                    == Ok(Decompressed(x + step.out, len(a) + (step.next + 7) // 8))
-            else:
-                assert blocks(s, at, out, most) == blocks(s, step.next, step.out, most)
-                assert blocks(a + s, there, x + out, bigger)
-                    == blocks(a + s, 8 * len(a) + step.next, x + step.out, bigger)
-                blocksShift(a, s, step.next, x, step.out, most, bigger)

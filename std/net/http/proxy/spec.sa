@@ -2,8 +2,8 @@
 
 use std::errors
 use std::net
-use std::net::http
 use std::net::header
+use std::net::http
 use std::net::url
 use std::time
 
@@ -16,7 +16,9 @@ use std::time
 # sent on, and its response given, as toClientRequest and toResponse say. The status is 400 for a
 # request that toClientRequest gives nothing for, 504 when the server takes too long, and
 # 502 when it fails in another way.
-type Proxy(to: url.Url, behind: bool, secure: bool, limit: time.Duration, most: int) implements http.Handler:
+type Proxy(
+    to: url.Url, behind: bool, secure: bool, limit: time.Duration, most: int
+) implements http.Handler:
     invariant isTarget(self.to) and 0 <= self.most < 0x1000000000000
 
     pub fn isRight(self, request: http.Request, response: http.Response) -> bool:
@@ -29,35 +31,84 @@ type Proxy(to: url.Url, behind: bool, secure: bool, limit: time.Duration, most: 
 
     # The request to the server for one that came. None if its path does not begin with "/",
     # or leads out of that of the server.
-    fn toClientRequest(self, request: http.Request, client: net.Address) -> Option[http.ClientRequest]:
+    fn toClientRequest(
+        self, request: http.Request, client: net.Address
+    ) -> Option[http.ClientRequest]:
         path = pathOf(request.target)
-        if request.target.bytes[:1] != "/" or not url.isClean(request.target) or '#' in request.target.bytes or leadsUp(path) or not header.isName(request.method):
+        if request.target.bytes[:1] != "/"
+                or not url.isClean(request.target)
+                or '#' in request.target.bytes
+                or leadsUp(path)
+                or not header.isName(request.method):
             return None
         hs = request.headers()
         lists = header.getAll(hs, "connection")
         kept = [h for h in hs if isPassed(h, lists) and not isForwarded(h)]
         more = [h for h in origin(self, hs, client) if http.isAllowedHeader(h)]
-        return Some(http.ClientRequest(toward(self.to, path, request.target.bytes[len(path) + 1:]), request.method, kept + more, request.body))
+        return Some(
+            http.ClientRequest(
+                toward(self.to, path, request.target.bytes[len(path) + 1:]),
+                request.method,
+                kept + more,
+                request.body
+            )
+        )
+
+# The server and nobody else gets it.
+pub law goesToServer(
+    p: Proxy, request: http.Request, client: net.Address, forwarded: http.ClientRequest
+):
+    require p.toClientRequest(request, client) == Some(forwarded)
+    ensure forwarded.url.scheme == p.to.scheme
+        and forwarded.url.host == p.to.host
+        and forwarded.url.port == p.to.port
 
 # Whether a request was dealt with as it should: nothing is sent for one that toClientRequest
 # gives nothing for. Otherwise the server gets it, once if that changes something, and what the
 # server responds goes back. The proxy says that this failed only if no whole response came, or
 # one that is too long or of no use. What came over HTTP/2 is not looked at.
-fn isPassedOn(p: Proxy, request: http.Request, client: net.Address, did: List[effects.Effect], response: http.Response) -> bool:
+fn isPassedOn(
+    p: Proxy,
+    request: http.Request,
+    client: net.Address,
+    did: List[effects.Effect],
+    response: http.Response
+) -> bool:
     match p.toClientRequest(request, client):
         case Some(e):
             received = http.responseIn(e.method, did)
             return http.isOneRequest(e, did)
-                and (http.hasReceivedHttp2(did) or received is http.Whole and response == toResponse(received.response)
-                    or (response == failure(502) or response == failure(504)) and (http.hasGoodResponse(e, did, p.most) implies not 100 <= received.response.status < 1000))
+                and (
+                    http.hasReceivedHttp2(did)
+                        or received is http.Whole and response == toResponse(received.response)
+                        or (response == failure(502) or response == failure(504))
+                            and (
+                                http.hasGoodResponse(e, did, p.most)
+                                    implies not 100 <= received.response.status < 1000
+                            )
+                )
         case None:
             return did == [] and response == failure(400)
 
 fn failure(status: int) -> http.Response:
     return http.Response(status, http.Plain, [], "")
 
+# The server with a path below its own, and a query.
+fn toward(to: url.Url, path: bytes, query: bytes) -> url.Url:
+    return to.with(
+        path = string.fromValid(joined(to.path, path)),
+        query = string.fromValid(query),
+        fragment = ""
+    )
+
 fn isTarget(to: url.Url) -> bool:
     return to.isValid() and (to.scheme == "http" or to.scheme == "https")
+
+pub law requestIsValid(
+    p: Proxy, request: http.Request, client: net.Address, forwarded: http.ClientRequest
+):
+    require isTarget(p.to) and p.toClientRequest(request, client) == Some(forwarded)
+    ensure forwarded.isValid()
 
 # With 30 seconds and 64 MiB.
 fn new(to: url.Url) -> Proxy:
@@ -72,18 +123,36 @@ fn newWith(to: url.Url, behind: bool, secure: bool, limit: time.Duration, most: 
 
 # These are about one connection, and not for whoever is behind it.
 fn isOfConnection(h: header.Header) -> bool:
-    return any(h.name.isSameIgnoringAsciiCase(name)
-        for name in ["connection", "proxy-connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"])
+    return any(
+        h.name.isSameIgnoringAsciiCase(name)
+        for name in [
+            "connection",
+            "proxy-connection",
+            "keep-alive",
+            "proxy-authenticate",
+            "proxy-authorization",
+            "te",
+            "trailer",
+            "transfer-encoding",
+            "upgrade"
+        ]
+    )
 
 # And so are those that the header Connection names.
 fn isNamed(h: header.Header, lists: List[bytes]) -> bool:
-    return any(any(h.name.bytes.isSameIgnoringAsciiCase(part.trim(" \t")) for part in names.split(",")) for names in lists)
+    return any(
+        any(h.name.bytes.isSameIgnoringAsciiCase(part.trim(" \t")) for part in names.split(","))
+        for names in lists
+    )
 
 fn isPassed(h: header.Header, lists: List[bytes]) -> bool:
     return http.isAllowedHeader(h) and not isOfConnection(h) and not isNamed(h, lists)
 
 fn isForwarded(h: header.Header) -> bool:
-    return any(h.name.isSameIgnoringAsciiCase(name) for name in ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto"])
+    return any(
+        h.name.isSameIgnoringAsciiCase(name)
+        for name in ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto"]
+    )
 
 fn first(values: List[bytes], otherwise: bytes) -> bytes:
     return values[0] if len(values) > 0 else otherwise
@@ -100,32 +169,23 @@ fn origin(p: Proxy, hs: List[header.Header], client: net.Address) -> List[header
     return [
         header.Header("X-Forwarded-For", bytes.join(before + [source], ", ")),
         header.Header("X-Forwarded-Host", claimedHost),
-        header.Header("X-Forwarded-Proto", way)]
+        header.Header("X-Forwarded-Proto", way)
+    ]
 
 # Requests
 
 fn leadsUp(path: bytes) -> bool:
-    return any(any(name == ".." for name in part.split("\\")) for part in url.decode(path, false).split("/"))
+    return any(
+        any(name == ".." for name in part.split("\\"))
+        for part in url.decode(path, false).split("/")
+    )
 
 fn joined(base: bytes, path: bytes) -> bytes:
     return base[:len(base) - 1] + path if base != "" and base[len(base) - 1] == '/' else base + path
 
-# The server with a path below its own, and a query.
-fn toward(to: url.Url, path: bytes, query: bytes) -> url.Url:
-    return to.with(path = string.fromValid(joined(to.path, path)), query = string.fromValid(query), fragment = "")
-
 fn pathOf(target: bytes) -> bytes:
     at = target.find("?")
     return target[:at.value] if at is Some else target
-
-pub law requestIsValid(p: Proxy, request: http.Request, client: net.Address, forwarded: http.ClientRequest):
-    require isTarget(p.to) and p.toClientRequest(request, client) == Some(forwarded)
-    ensure forwarded.isValid()
-
-# The server and nobody else gets it.
-pub law goesToServer(p: Proxy, request: http.Request, client: net.Address, forwarded: http.ClientRequest):
-    require p.toClientRequest(request, client) == Some(forwarded)
-    ensure forwarded.url.scheme == p.to.scheme and forwarded.url.host == p.to.host and forwarded.url.port == p.to.port
 
 # Responses
 
@@ -133,8 +193,20 @@ pub law goesToServer(p: Proxy, request: http.Request, client: net.Address, forwa
 fn toResponse(response: http.ClientResponse) -> http.Response:
     lists = header.getAll(response.headers, "connection")
     kind = string.from(first(header.getAll(response.headers, "content-type"), ""))
-    return http.Response(response.status, http.Other(kind.value if kind is Some and kind.value != "" and header.isText(kind.value) else "application/octet-stream"),
-        [h for h in response.headers if isPassed(h, lists) and not h.name.isSameIgnoringAsciiCase("content-type")], response.body)
+    return http.Response(
+        response.status,
+        http.Other(
+            kind.value
+                if kind is Some and kind.value != "" and header.isText(kind.value)
+                else "application/octet-stream"
+        ),
+        [
+            h
+            for h in response.headers
+            if isPassed(h, lists) and not h.name.isSameIgnoringAsciiCase("content-type")
+        ],
+        response.body
+    )
 
 pub law responseIsSafe(response: http.ClientResponse):
     require 100 <= response.status < 1000

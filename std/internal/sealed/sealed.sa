@@ -3,8 +3,11 @@ use std::internal::chacha20
 use std::internal::poly1305
 use std::math::bits
 
-proof blockLen(key: bytes, nonce: bytes):
-    pass
+pub impl keyOfTag(key: bytes, nonce: bytes) -> bytes:
+    ensure len(result) == 32
+    block = firstBlock(key, nonce)
+    out = block[:32].clone()
+    return out
 
 fn firstBlock(key: bytes, nonce: bytes) -> bytes:
     require len(key) == 32 and len(nonce) == 12
@@ -21,23 +24,11 @@ fn firstBlock(key: bytes, nonce: bytes) -> bytes:
         assert i // 64 == 0 and i % 64 == i
     return block
 
-pub impl keyOfTag(key: bytes, nonce: bytes) -> bytes:
-    ensure len(result) == 32
-    block = firstBlock(key, nonce)
-    out = block[:32].clone()
-    return out
-
-fn appendFilling(mut out: bytes, n: int):
-    require n >= 0
-    ensure out == old(out) + filling(n)
-    pad = (16 - n % 16) % 16
-    for i in range(pad):
-        invariant out == old(out) + [0 for j in range(i)]
-        out.push(0)
-
 pub impl covered(open: bytes, hidden: bytes) -> bytes:
     mut out: bytes = []
-    out.reserve(len(open) + (16 - len(open) % 16) % 16 + len(hidden) + (16 - len(hidden) % 16) % 16 + 16)
+    out.reserve(
+        len(open) + (16 - len(open) % 16) % 16 + len(hidden) + (16 - len(hidden) % 16) % 16 + 16
+    )
     out.append(open)
     appendFilling(mut out, len(open))
     out.append(hidden)
@@ -48,8 +39,13 @@ pub impl covered(open: bytes, hidden: bytes) -> bytes:
     out.append(lh)
     return out
 
-proof tagLen(key: bytes, s: bytes):
-    pass
+fn appendFilling(mut out: bytes, n: int):
+    require n >= 0
+    ensure out == old(out) + filling(n)
+    pad = (16 - n % 16) % 16
+    for i in range(pad):
+        invariant out == old(out) + [0 for j in range(i)]
+        out.push(0)
 
 pub impl tagOf(key: bytes, nonce: bytes, open: bytes, hidden: bytes) -> bytes:
     ensure len(result) == 16
@@ -57,47 +53,6 @@ pub impl tagOf(key: bytes, nonce: bytes, open: bytes, hidden: bytes) -> bytes:
     cov = covered(open, hidden)
     t = poly1305.tag(k, cov)
     return t
-
-lemma cipherMatchesCrossed(key: bytes, nonce: bytes, data: bytes, out: bytes):
-    require len(key) == 32 and len(nonce) == 12 and len(data) < 0x100000000
-    require len(out) == len(data)
-    require all(out[i] == data[i] ^ chacha20.block(key, 1 + i // 64, nonce)[i % 64] for i in range(len(data)))
-    ensure out == crossed(key, nonce, data)
-    pass
-
-lemma differSelf(a: int):
-    require a >= 0
-    ensure bits.differ(a, a) == 0
-    decreases a
-    pass
-
-lemma differZero(a: int, b: int):
-    require a >= 0 and b >= 0
-    ensure (bits.differ(a, b) == 0) == (a == b)
-    if a == b:
-        differSelf(a)
-    if bits.differ(a, b) == 0:
-        bits.differTwice(a, b)
-
-fn differOr(xs: bytes, ys: bytes, n: int) -> int:
-    decreases n
-    if n <= 0:
-        return 0
-    return bits.either(differOr(xs, ys, n - 1), bits.differ(xs[n - 1], ys[n - 1]))
-
-lemma differOrZero(xs: bytes, ys: bytes, n: int):
-    require 0 <= n <= len(xs) and n <= len(ys)
-    require all(0 <= xs[i] and 0 <= ys[i] for i in range(n))
-    ensure differOr(xs, ys, n) >= 0
-    ensure (differOr(xs, ys, n) == 0) == all(xs[i] == ys[i] for i in range(n))
-    decreases n
-    if n <= 0:
-        pass
-    else:
-        differOrZero(xs, ys, n - 1)
-        x = xs[n - 1]
-        y = ys[n - 1]
-        differZero(x, y)
 
 pub impl seal(key: bytes, nonce: bytes, open: bytes, data: bytes) -> bytes:
     hidden = chacha20.cipher(key, 1, nonce, data)
@@ -109,6 +64,16 @@ pub impl seal(key: bytes, nonce: bytes, open: bytes, data: bytes) -> bytes:
     out.append(hidden)
     out.append(tag)
     return out
+
+lemma cipherMatchesCrossed(key: bytes, nonce: bytes, data: bytes, out: bytes):
+    require len(key) == 32 and len(nonce) == 12 and len(data) < 0x100000000
+    require len(out) == len(data)
+    require all(
+        out[i] == data[i] ^ chacha20.block(key, 1 + i // 64, nonce)[i % 64]
+        for i in range(len(data))
+    )
+    ensure out == crossed(key, nonce, data)
+    pass
 
 pub impl unseal(key: bytes, nonce: bytes, open: bytes, s: bytes) -> Option[bytes]:
     if len(s) < 16:
@@ -139,19 +104,6 @@ pub impl unseal(key: bytes, nonce: bytes, open: bytes, s: bytes) -> Option[bytes
         cipherMatchesCrossed(key, nonce, hidden, data)
     return Some(data)
 
-lemma crossedTwice(key: bytes, nonce: bytes, data: bytes):
-    require len(key) == 32 and len(nonce) == 12 and len(data) < 0x100000000
-    ensure crossed(key, nonce, crossed(key, nonce, data)) == data
-    hidden = crossed(key, nonce, data)
-    assert len(hidden) == len(data)
-    assert all(crossed(key, nonce, hidden)[i] == data[i] for i in range(len(data))):
-        b = chacha20.block(key, 1 + i // 64, nonce)[i % 64]
-        assert hidden[i] == data[i] ^ b
-        assert crossed(key, nonce, hidden)[i] == hidden[i] ^ b
-        bits.differTwice(data[i], b)
-        assert (data[i] ^ b) ^ b == data[i]
-    assert crossed(key, nonce, hidden) == data
-
 proof comesBack(key: bytes, nonce: bytes, open: bytes, data: bytes):
     hidden = crossed(key, nonce, data)
     tag = tagOf(key, nonce, open, hidden)
@@ -170,3 +122,56 @@ proof comesBack(key: bytes, nonce: bytes, open: bytes, data: bytes):
     assert unseal(key, nonce, open, whole) == Some(crossed(key, nonce, hidden))
     crossedTwice(key, nonce, data)
     assert unseal(key, nonce, open, whole) == Some(data)
+
+lemma crossedTwice(key: bytes, nonce: bytes, data: bytes):
+    require len(key) == 32 and len(nonce) == 12 and len(data) < 0x100000000
+    ensure crossed(key, nonce, crossed(key, nonce, data)) == data
+    hidden = crossed(key, nonce, data)
+    assert len(hidden) == len(data)
+    assert all(crossed(key, nonce, hidden)[i] == data[i] for i in range(len(data))):
+        b = chacha20.block(key, 1 + i // 64, nonce)[i % 64]
+        assert hidden[i] == data[i] ^ b
+        assert crossed(key, nonce, hidden)[i] == hidden[i] ^ b
+        bits.differTwice(data[i], b)
+        assert (data[i] ^ b) ^ b == data[i]
+    assert crossed(key, nonce, hidden) == data
+
+fn differOr(xs: bytes, ys: bytes, n: int) -> int:
+    decreases n
+    if n <= 0:
+        return 0
+    return bits.either(differOr(xs, ys, n - 1), bits.differ(xs[n - 1], ys[n - 1]))
+
+lemma differOrZero(xs: bytes, ys: bytes, n: int):
+    require 0 <= n <= len(xs) and n <= len(ys)
+    require all(0 <= xs[i] and 0 <= ys[i] for i in range(n))
+    ensure differOr(xs, ys, n) >= 0
+    ensure (differOr(xs, ys, n) == 0) == all(xs[i] == ys[i] for i in range(n))
+    decreases n
+    if n <= 0:
+        pass
+    else:
+        differOrZero(xs, ys, n - 1)
+        x = xs[n - 1]
+        y = ys[n - 1]
+        differZero(x, y)
+
+lemma differZero(a: int, b: int):
+    require a >= 0 and b >= 0
+    ensure (bits.differ(a, b) == 0) == (a == b)
+    if a == b:
+        differSelf(a)
+    if bits.differ(a, b) == 0:
+        bits.differTwice(a, b)
+
+lemma differSelf(a: int):
+    require a >= 0
+    ensure bits.differ(a, a) == 0
+    decreases a
+    pass
+
+proof blockLen(key: bytes, nonce: bytes):
+    pass
+
+proof tagLen(key: bytes, s: bytes):
+    pass

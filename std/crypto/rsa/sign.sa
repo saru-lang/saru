@@ -8,6 +8,68 @@ const limbBase = 0x10000000000000000
 
 type StepS(lo: u64, hi: u64)
 
+proof undoes(k: PrivateKey):
+    p = modular.number(k.p)
+    q = modular.number(k.q)
+    e = modular.number(k.public.e)
+    x = modular.number(k.dp)
+    y = modular.number(k.dq)
+    p1 = p - 1
+    q1 = q - 1
+    M = p1 * q1
+    raw = x + y - e * x * y
+    val = raw % M
+    assert p > 2 and q > 2
+    assert M > 0
+    assert all(0 <= b < 256 for b in k.public.n)
+    binary.fits(k.public.n, 0, len(k.public.n))
+    assert modular.number(k.public.n) < bits.two(8 * len(k.public.n))
+    assert modular.number(k.public.n) == p * q
+    assert M < p * q
+    assert 0 <= val and val < M
+    assert val < bits.two(8 * len(k.public.n))
+    binary.comesBack(val, len(k.public.n))
+    assert modular.number(k.privateExponent()) == val
+    ux = e * x // p1
+    uy = e * y // q1
+    qq = raw // M
+    assert e * x == p1 * ux + 1
+    assert e * y == q1 * uy + 1
+    assert raw == M * qq + val
+    assert e * x % p1 == 1 and e * y % q1 == 1
+    T = ux * uy + e * qq
+    u = raw - M * qq
+    assert val == u
+    assert 1 - e * x == -(p1 * ux)
+    assert 1 - e * y == -(q1 * uy)
+    assert (1 - e * x) * (1 - e * y) == M * (ux * uy)
+    assert 1 - e * raw == 1 - e * x - e * y + e * e * x * y
+    assert 1 - e * raw == (1 - e * x) * (1 - e * y)
+    assert 1 - e * u == 1 - e * raw + e * M * qq
+    assert 1 - e * u == M * (ux * uy) + e * M * qq
+    assert M * (ux * uy) + e * M * qq == M * T
+    assert 1 - e * u == M * T
+    assert e * u == M * (-T) + 1
+    assert M > 1
+    bits.divided(e * u, M, -T, 1)
+    assert e * u % M == 1
+    mulSame(val, u, e)
+    assert val * e == u * e
+    assert e * val == val * e and u * e == e * u
+    assert e * val == e * u
+    modular.sameRest(e * val, e * u, 0, M)
+    assert e * val % M == 1
+    assert val * e == e * val
+    assert modular.number(k.privateExponent()) == val
+    mulSame(modular.number(k.privateExponent()), val, e)
+    assert modular.number(k.privateExponent()) * e == val * e
+    assert modular.number(k.privateExponent()) * e % M == 1
+
+lemma mulSame(a: int, b: int, c: int):
+    require a == b
+    ensure a * c == b * c
+    pass
+
 # What the owner of the key makes of a number: x to the power of d, by way of both
 # primes. Nothing is proved of its value, so whoever calls this checks it.
 fn undone(k: PrivateKey, em: bytes) -> bytes:
@@ -15,7 +77,9 @@ fn undone(k: PrivateKey, em: bytes) -> bytes:
     require 2 <= len(k.p) <= 512 and 2 <= len(k.q) <= 512 and k.p[0] >= 128 and k.q[0] >= 128
     require k.p[len(k.p) - 1] % 2 == 1 and k.q[len(k.q) - 1] % 2 == 1
     require len(k.dp) <= len(k.p) and len(k.dq) <= len(k.q) and len(k.inverse) <= len(k.p)
-    require len(k.p) < len(k.public.n) and len(k.q) < len(k.public.n) and len(k.p) + len(k.q) <= len(k.public.n)
+    require len(k.p) < len(k.public.n)
+        and len(k.q) < len(k.public.n)
+        and len(k.p) + len(k.q) <= len(k.public.n)
     ensure len(result) == len(k.public.n)
     proof:
         lowBit(k.public.n, len(k.public.n))
@@ -91,43 +155,6 @@ fn undone(k: PrivateKey, em: bytes) -> bytes:
         bits.twoGrows(8 * (len(k.p) + len(k.q)), 8 * len(k.public.n))
         assert modular.of(s) < bits.two(8 * len(k.public.n))
     return modular.written(s, len(k.public.n))
-
-fn fits(k: PrivateKey) -> bool:
-    ensure result
-        == (
-            k.public.isValid()
-                and 2 <= len(k.p)
-                and len(k.p) <= 512
-                and 2 <= len(k.q)
-                and len(k.q) <= 512
-                and k.p[0] >= 128
-                and k.q[0] >= 128
-                and k.p[len(k.p) - 1] % 2 == 1
-                and k.q[len(k.q) - 1] % 2 == 1
-                and len(k.dp) <= len(k.p)
-                and len(k.dq) <= len(k.q)
-                and len(k.inverse) <= len(k.p)
-                and len(k.p) < len(k.public.n)
-                and len(k.q) < len(k.public.n)
-                and len(k.p) + len(k.q) <= len(k.public.n)
-        )
-    if not k.public.isValid():
-        return false
-    if len(k.p) < 2 or len(k.p) > 512:
-        return false
-    if len(k.q) < 2 or len(k.q) > 512:
-        return false
-    if k.p[0] < 128 or k.q[0] < 128:
-        return false
-    if k.p[len(k.p) - 1] % 2 != 1 or k.q[len(k.q) - 1] % 2 != 1:
-        return false
-    if len(k.dp) > len(k.p) or len(k.dq) > len(k.q) or len(k.inverse) > len(k.p):
-        return false
-    if len(k.p) >= len(k.public.n) or len(k.q) >= len(k.public.n):
-        return false
-    if len(k.p) + len(k.q) > len(k.public.n):
-        return false
-    return true
 
 lemma bytesLessByLength(a: bytes, b: bytes):
     require len(a) >= 1 and len(b) >= 1 and len(a) < len(b) and b[0] >= 128
@@ -446,6 +473,43 @@ lemma placeGrows(m: int, n: int):
     assert modular.place(m) == bits.two(64 * m)
     assert modular.place(n) == bits.two(64 * n)
 
+fn fits(k: PrivateKey) -> bool:
+    ensure result
+        == (
+            k.public.isValid()
+                and 2 <= len(k.p)
+                and len(k.p) <= 512
+                and 2 <= len(k.q)
+                and len(k.q) <= 512
+                and k.p[0] >= 128
+                and k.q[0] >= 128
+                and k.p[len(k.p) - 1] % 2 == 1
+                and k.q[len(k.q) - 1] % 2 == 1
+                and len(k.dp) <= len(k.p)
+                and len(k.dq) <= len(k.q)
+                and len(k.inverse) <= len(k.p)
+                and len(k.p) < len(k.public.n)
+                and len(k.q) < len(k.public.n)
+                and len(k.p) + len(k.q) <= len(k.public.n)
+        )
+    if not k.public.isValid():
+        return false
+    if len(k.p) < 2 or len(k.p) > 512:
+        return false
+    if len(k.q) < 2 or len(k.q) > 512:
+        return false
+    if k.p[0] < 128 or k.q[0] < 128:
+        return false
+    if k.p[len(k.p) - 1] % 2 != 1 or k.q[len(k.q) - 1] % 2 != 1:
+        return false
+    if len(k.dp) > len(k.p) or len(k.dq) > len(k.q) or len(k.inverse) > len(k.p):
+        return false
+    if len(k.p) >= len(k.public.n) or len(k.q) >= len(k.public.n):
+        return false
+    if len(k.p) + len(k.q) > len(k.public.n):
+        return false
+    return true
+
 fn aboveSmall(a: big.Int, n: int) -> bool:
     require n >= 0
     ensure result == (a > n)
@@ -498,68 +562,6 @@ fn equalSmall(a: big.Int, n: int) -> bool:
         assert ba == (t < a)
         assert (not ab and not ba) == (a == n)
     return not ab and not ba
-
-proof undoes(k: PrivateKey):
-    p = modular.number(k.p)
-    q = modular.number(k.q)
-    e = modular.number(k.public.e)
-    x = modular.number(k.dp)
-    y = modular.number(k.dq)
-    p1 = p - 1
-    q1 = q - 1
-    M = p1 * q1
-    raw = x + y - e * x * y
-    val = raw % M
-    assert p > 2 and q > 2
-    assert M > 0
-    assert all(0 <= b < 256 for b in k.public.n)
-    binary.fits(k.public.n, 0, len(k.public.n))
-    assert modular.number(k.public.n) < bits.two(8 * len(k.public.n))
-    assert modular.number(k.public.n) == p * q
-    assert M < p * q
-    assert 0 <= val and val < M
-    assert val < bits.two(8 * len(k.public.n))
-    binary.comesBack(val, len(k.public.n))
-    assert modular.number(k.privateExponent()) == val
-    ux = e * x // p1
-    uy = e * y // q1
-    qq = raw // M
-    assert e * x == p1 * ux + 1
-    assert e * y == q1 * uy + 1
-    assert raw == M * qq + val
-    assert e * x % p1 == 1 and e * y % q1 == 1
-    T = ux * uy + e * qq
-    u = raw - M * qq
-    assert val == u
-    assert 1 - e * x == -(p1 * ux)
-    assert 1 - e * y == -(q1 * uy)
-    assert (1 - e * x) * (1 - e * y) == M * (ux * uy)
-    assert 1 - e * raw == 1 - e * x - e * y + e * e * x * y
-    assert 1 - e * raw == (1 - e * x) * (1 - e * y)
-    assert 1 - e * u == 1 - e * raw + e * M * qq
-    assert 1 - e * u == M * (ux * uy) + e * M * qq
-    assert M * (ux * uy) + e * M * qq == M * T
-    assert 1 - e * u == M * T
-    assert e * u == M * (-T) + 1
-    assert M > 1
-    bits.divided(e * u, M, -T, 1)
-    assert e * u % M == 1
-    mulSame(val, u, e)
-    assert val * e == u * e
-    assert e * val == val * e and u * e == e * u
-    assert e * val == e * u
-    modular.sameRest(e * val, e * u, 0, M)
-    assert e * val % M == 1
-    assert val * e == e * val
-    assert modular.number(k.privateExponent()) == val
-    mulSame(modular.number(k.privateExponent()), val, e)
-    assert modular.number(k.privateExponent()) * e == val * e
-    assert modular.number(k.privateExponent()) * e % M == 1
-
-lemma mulSame(a: int, b: int, c: int):
-    require a == b
-    ensure a * c == b * c
-    pass
 
 lemma numberZeroFront(s: bytes):
     ensure modular.number([0] + s) == modular.number(s)

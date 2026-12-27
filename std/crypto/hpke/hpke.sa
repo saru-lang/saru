@@ -6,6 +6,56 @@ use std::crypto::sha512
 use std::encoding::binary
 use std::internal::suites
 
+impl Hash:
+    pub impl size(self) -> int
+
+impl Cipher:
+    pub impl suite(self) -> suites.Suite
+
+impl Kind:
+    pub impl keySize(self) -> int:
+        match self:
+            case Curve(kind):
+                return kind.size()
+            case MlKem(_):
+                return 64
+            case _:
+                return 32
+
+    pub impl chanceSize(self) -> int:
+        match self:
+            case Curve(kind):
+                return kind.size()
+            case MlKem(_):
+                return 32
+            case _:
+                return 32 + partOf(self).curve.size()
+
+    pub impl publicKey(self, secret: bytes) -> Option[bytes]:
+        match self:
+            case Curve(kind):
+                return kind.publicKey(secret)
+            case MlKem(kind):
+                return Some(kind.privateKey(secret).publicKey())
+            case _:
+                both = bothOf(self, secret)
+                its = partOf(self)
+                mut out = its.kem.privateKey(both.kem).publicKey()
+                cv = try its.curve.publicKey(both.curve)
+                out.append(cv)
+                return Some(out)
+
+impl Suite:
+    pub impl newSender(self, public: bytes, info: bytes, chance: bytes) -> Option[Opening]:
+        one = try agreed(self.kind, public, chance)
+        start = one.start.clone()
+        shared = one.shared.clone()
+        return Some(Opening(start, Sender(stateOf(self, shared, info), 0)))
+
+    pub impl newReceiver(self, secret: bytes, start: bytes, info: bytes) -> Option[Receiver]:
+        shared = try found(self.kind, secret, start)
+        return Some(Receiver(stateOf(self, shared, info), 0))
+
 pub impl Sender:
     pub state: State
     pub count: int
@@ -30,6 +80,29 @@ pub impl Receiver:
 
     pub impl export(self, context: bytes, length: int) -> bytes:
         return exported(self.state, context, length)
+
+impl State:
+    pub impl nonceAt(self, count: int) -> bytes:
+        mine = binary.toBig64(count, 12)
+        mut out: bytes = []
+        out.reserve(12)
+        for i in range(12):
+            invariant out == [self.nonce[k] ^ mine[k] for k in range(i)]
+            out.push(self.nonce[i] ^ mine[i])
+        return out
+
+impl partOf(k: Kind) -> Mix:
+    match k:
+        case MlKemP256:
+            return Mix(mlkem.Kem768, ecdh.P256, "MLKEM768-P256".clone())
+        case MlKemP384:
+            return Mix(mlkem.Kem1024, ecdh.P384, "MLKEM1024-P384".clone())
+        case _:
+            return Mix(mlkem.Kem768, ecdh.X25519, "\\.//^\\".clone())
+
+impl bothOf(k: Kind, secret: bytes) -> Both:
+    many = sha3.shake256(secret, 64 + partOf(k).curve.size())
+    return Both(many[:64].clone(), many[64:].clone())
 
 impl expanded(h: Hash, its: bytes, key: bytes, label: bytes, info: bytes, length: int) -> bytes:
     ensure len(result) == length and all(0 <= b < 256 for b in result)
@@ -68,18 +141,29 @@ impl name(s: Suite) -> bytes:
     out.append(binary.toBig64(cipherNumber(s.cipher), 2))
     return out
 
-impl partOf(k: Kind) -> Mix:
+impl kindNumber(k: Kind) -> int:
     match k:
+        case Curve(kind):
+            return curveNumber(kind)
+        case MlKem(kind):
+            return 0x41 if kind is mlkem.Kem768 else 0x42
+        case MlKemX25519:
+            return 0x647a
         case MlKemP256:
-            return Mix(mlkem.Kem768, ecdh.P256, "MLKEM768-P256".clone())
+            return 0x50
         case MlKemP384:
-            return Mix(mlkem.Kem1024, ecdh.P384, "MLKEM1024-P384".clone())
-        case _:
-            return Mix(mlkem.Kem768, ecdh.X25519, "\\.//^\\".clone())
+            return 0x51
 
-impl bothOf(k: Kind, secret: bytes) -> Both:
-    many = sha3.shake256(secret, 64 + partOf(k).curve.size())
-    return Both(many[:64].clone(), many[64:].clone())
+impl curveNumber(k: ecdh.Kind) -> int:
+    match k:
+        case ecdh.P256:
+            return 0x10
+        case ecdh.P384:
+            return 0x11
+        case ecdh.P521:
+            return 0x12
+        case ecdh.X25519:
+            return 0x20
 
 impl agreed(k: Kind, public: bytes, chance: bytes) -> Option[Common]:
     match k:
@@ -110,55 +194,6 @@ impl agreed(k: Kind, public: bytes, chance: bytes) -> Option[Common]:
             mut out = first.ciphertext.clone()
             out.append(start)
             return Some(Common(out, sha3.sum256(data)))
-
-impl found(k: Kind, secret: bytes, start: bytes) -> Option[bytes]:
-    match k:
-        case Curve(kind):
-            public = try kind.publicKey(secret)
-            agreed = try kind.sharedSecret(secret, start)
-            return Some(sharedSecret(kind, agreed, start, public))
-        case MlKem(kind):
-            return kind.privateKey(secret).decapsulate(start)
-        case _:
-            its = partOf(k)
-            both = bothOf(k, secret)
-            at = its.kem.ciphertextSize()
-            if len(start) < at:
-                return None
-            theirs = start[at:]
-            public = try its.curve.publicKey(both.curve)
-            first = try its.kem.privateKey(both.kem).decapsulate(start[:at])
-            second = try its.curve.sharedSecret(both.curve, theirs)
-            mut data = first.clone()
-            data.append(second)
-            data.append(theirs)
-            data.append(public)
-            data.append(its.label)
-            return Some(sha3.sum256(data))
-
-impl curveNumber(k: ecdh.Kind) -> int:
-    match k:
-        case ecdh.P256:
-            return 0x10
-        case ecdh.P384:
-            return 0x11
-        case ecdh.P521:
-            return 0x12
-        case ecdh.X25519:
-            return 0x20
-
-impl kindNumber(k: Kind) -> int:
-    match k:
-        case Curve(kind):
-            return curveNumber(kind)
-        case MlKem(kind):
-            return 0x41 if kind is mlkem.Kem768 else 0x42
-        case MlKemX25519:
-            return 0x647a
-        case MlKemP256:
-            return 0x50
-        case MlKemP384:
-            return 0x51
 
 impl stateOf(suite: Suite, shared: bytes, info: bytes) -> State:
     ensure isState(result)
@@ -200,65 +235,30 @@ impl sharedSecret(k: ecdh.Kind, agreed: bytes, start: bytes, public: bytes) -> b
         h, its, extracted(h, its, "", "eae_prk", agreed), "shared_secret", both, h.size()
     )
 
+impl found(k: Kind, secret: bytes, start: bytes) -> Option[bytes]:
+    match k:
+        case Curve(kind):
+            public = try kind.publicKey(secret)
+            agreed = try kind.sharedSecret(secret, start)
+            return Some(sharedSecret(kind, agreed, start, public))
+        case MlKem(kind):
+            return kind.privateKey(secret).decapsulate(start)
+        case _:
+            its = partOf(k)
+            both = bothOf(k, secret)
+            at = its.kem.ciphertextSize()
+            if len(start) < at:
+                return None
+            theirs = start[at:]
+            public = try its.curve.publicKey(both.curve)
+            first = try its.kem.privateKey(both.kem).decapsulate(start[:at])
+            second = try its.curve.sharedSecret(both.curve, theirs)
+            mut data = first.clone()
+            data.append(second)
+            data.append(theirs)
+            data.append(public)
+            data.append(its.label)
+            return Some(sha3.sum256(data))
+
 proof comesBack(a: Sender, open: bytes, data: bytes):
     suites.comesBack(a.state.key, a.state.nonceAt(a.count), open, data)
-
-impl Suite:
-    pub impl newSender(self, public: bytes, info: bytes, chance: bytes) -> Option[Opening]:
-        one = try agreed(self.kind, public, chance)
-        start = one.start.clone()
-        shared = one.shared.clone()
-        return Some(Opening(start, Sender(stateOf(self, shared, info), 0)))
-
-    pub impl newReceiver(self, secret: bytes, start: bytes, info: bytes) -> Option[Receiver]:
-        shared = try found(self.kind, secret, start)
-        return Some(Receiver(stateOf(self, shared, info), 0))
-
-impl Kind:
-    pub impl publicKey(self, secret: bytes) -> Option[bytes]:
-        match self:
-            case Curve(kind):
-                return kind.publicKey(secret)
-            case MlKem(kind):
-                return Some(kind.privateKey(secret).publicKey())
-            case _:
-                both = bothOf(self, secret)
-                its = partOf(self)
-                mut out = its.kem.privateKey(both.kem).publicKey()
-                cv = try its.curve.publicKey(both.curve)
-                out.append(cv)
-                return Some(out)
-
-    pub impl keySize(self) -> int:
-        match self:
-            case Curve(kind):
-                return kind.size()
-            case MlKem(_):
-                return 64
-            case _:
-                return 32
-
-    pub impl chanceSize(self) -> int:
-        match self:
-            case Curve(kind):
-                return kind.size()
-            case MlKem(_):
-                return 32
-            case _:
-                return 32 + partOf(self).curve.size()
-
-impl Hash:
-    pub impl size(self) -> int
-
-impl Cipher:
-    pub impl suite(self) -> suites.Suite
-
-impl State:
-    pub impl nonceAt(self, count: int) -> bytes:
-        mine = binary.toBig64(count, 12)
-        mut out: bytes = []
-        out.reserve(12)
-        for i in range(12):
-            invariant out == [self.nonce[k] ^ mine[k] for k in range(i)]
-            out.push(self.nonce[i] ^ mine[i])
-        return out

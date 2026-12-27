@@ -192,6 +192,45 @@ pub type string(bytes: bytes) implements Ordered, Plus, Written:
         ensure at + result.countBytes() <= len(self.bytes)
         ensure isPlace(self, at + result.countBytes(), nth + 1)
 
+pub law splitComesBack(s: string, by: string):
+    require len(by.bytes) > 0
+    ensure string.join(s.split(by), by) == s
+
+fn spaceEnd(s: bytes, i: int) -> at: int:
+    decreases len(s) - i
+    ensure i <= at and (at == i or at <= len(s))
+    size = spaceAt(s, i)
+    return i if size == 0 else spaceEnd(s, i + size)
+
+fn spaceStart(s: bytes, n: int) -> at: int:
+    decreases n
+    ensure at <= n and (at == n or 0 <= at)
+    size = spaceBefore(s, n)
+    return n if size == 0 else spaceStart(s, n - size)
+
+fn spaceBefore(s: bytes, n: int) -> size: int:
+    ensure size == 0 or 1 <= size <= 3 and size <= n
+    if n <= 0 or n > len(s):
+        return 0
+    if spaceAt(s, n - 1) == 1:
+        return 1
+    if spaceAt(s, n - 2) == 2:
+        return 2
+    return 3 if spaceAt(s, n - 3) == 3 else 0
+
+fn wordsFrom(s: bytes, i: int) -> List[string]:
+    decreases len(s) - i, 1
+    start = spaceEnd(s, i)
+    if start < 0 or start >= len(s):
+        return []
+    end = wordEnd(s, start)
+    return [string(s[start:end])] + (wordsFrom(s, end) if end > start else [])
+
+fn wordEnd(s: bytes, i: int) -> at: int:
+    decreases len(s) - i
+    ensure i <= at and (at == i or at <= len(s))
+    return i if i < 0 or i >= len(s) or spaceAt(s, i) > 0 else wordEnd(s, i + 1)
+
 # Where the compiler begins a text with values.
 fn empty() -> string:
     return string("")
@@ -220,7 +259,9 @@ pub law charIsText(c: int):
 # induction over a text goes by it.
 pub law firstOfText(s: bytes):
     require isText(s) and len(s) > 0
-    ensure 1 <= s.charAt(0).size <= len(s) and isText(s[:s.charAt(0).size]) and isText(s[s.charAt(0).size:])
+    ensure 1 <= s.charAt(0).size <= len(s)
+        and isText(s[:s.charAt(0).size])
+        and isText(s[s.charAt(0).size:])
     ensure 0 <= s[0] and (s[0] < 0x80 implies s.charAt(0).size == 1)
     ensure s[0] >= 0x80 implies all(c >= 0x80 for c in s[:s.charAt(0).size])
 
@@ -235,6 +276,10 @@ pub law textIsBytes(s: bytes):
 
 pub law intIsText(n: int):
     ensure isText(n.decimal())
+
+pub law asciiIsText(s: bytes):
+    require all(0 <= c < 0x80 for c in s)
+    ensure isText(s)
 
 # Whether the character number nth begins at the byte at, or the string ends there.
 pub opaque fn isPlace(s: string, at: int, nth: int) -> bool:
@@ -253,6 +298,14 @@ fn isSpaceCode(code: int) -> bool:
         or 0x2000 <= code <= 0x200a
         or code in [0x20, 0x85, 0xa0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000]
 
+pub law trimIsTrimmed(s: string, c: char):
+    require string.isText(s.bytes) and bytes.isCode(c.code) and isSpaceCode(c.code)
+    ensure not s.trim().startsWith(c.text()) and not s.trim().endsWith(c.text())
+
+pub law wordsHaveNoSpace(s: string, c: char):
+    require string.isText(s.bytes) and bytes.isCode(c.code) and isSpaceCode(c.code)
+    ensure all(not word.contains(c.text()) and len(word.bytes) > 0 for word in s.words())
+
 fn spaceAt(s: bytes, i: int) -> size: int:
     ensure size == 0 or 1 <= size <= 3 and 0 <= i and i + size <= len(s)
     if i < 0 or i >= len(s):
@@ -263,49 +316,6 @@ fn spaceAt(s: bytes, i: int) -> size: int:
 pub law spaceIsOfUnicode(c: char, rest: bytes):
     require bytes.isCode(c.code)
     ensure spaceAt(c.encoded() + rest, 0) == (c.countBytes() if isSpaceCode(c.code) else 0)
-
-fn spaceBefore(s: bytes, n: int) -> size: int:
-    ensure size == 0 or 1 <= size <= 3 and size <= n
-    if n <= 0 or n > len(s):
-        return 0
-    if spaceAt(s, n - 1) == 1:
-        return 1
-    if spaceAt(s, n - 2) == 2:
-        return 2
-    return 3 if spaceAt(s, n - 3) == 3 else 0
-
-fn spaceEnd(s: bytes, i: int) -> at: int:
-    decreases len(s) - i
-    ensure i <= at and (at == i or at <= len(s))
-    size = spaceAt(s, i)
-    return i if size == 0 else spaceEnd(s, i + size)
-
-fn spaceStart(s: bytes, n: int) -> at: int:
-    decreases n
-    ensure at <= n and (at == n or 0 <= at)
-    size = spaceBefore(s, n)
-    return n if size == 0 else spaceStart(s, n - size)
-
-fn wordEnd(s: bytes, i: int) -> at: int:
-    decreases len(s) - i
-    ensure i <= at and (at == i or at <= len(s))
-    return i if i < 0 or i >= len(s) or spaceAt(s, i) > 0 else wordEnd(s, i + 1)
-
-fn wordsFrom(s: bytes, i: int) -> List[string]:
-    decreases len(s) - i, 1
-    start = spaceEnd(s, i)
-    if start < 0 or start >= len(s):
-        return []
-    end = wordEnd(s, start)
-    return [string(s[start:end])] + (wordsFrom(s, end) if end > start else [])
-
-pub law trimIsTrimmed(s: string, c: char):
-    require string.isText(s.bytes) and bytes.isCode(c.code) and isSpaceCode(c.code)
-    ensure not s.trim().startsWith(c.text()) and not s.trim().endsWith(c.text())
-
-pub law wordsHaveNoSpace(s: string, c: char):
-    require string.isText(s.bytes) and bytes.isCode(c.code) and isSpaceCode(c.code)
-    ensure all(not word.contains(c.text()) and len(word.bytes) > 0 for word in s.words())
 
 pub fn withoutEnd(line: bytes) -> bytes:
     return line.trimSuffix("\n").trimSuffix("\r") if line.endsWith("\n") else line
@@ -324,11 +334,3 @@ pub fn joinFirst(parts: List[string], by: string, n: int) -> string:
     if n == 1:
         return parts[0]
     return joinFirst(parts, by, n - 1) + by + parts[n - 1]
-
-pub law splitComesBack(s: string, by: string):
-    require len(by.bytes) > 0
-    ensure string.join(s.split(by), by) == s
-
-pub law asciiIsText(s: bytes):
-    require all(0 <= c < 0x80 for c in s)
-    ensure isText(s)

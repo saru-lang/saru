@@ -7,7 +7,332 @@ pub impl parse(s: bytes) -> Result[Pattern, int]:
     names = st.names.replace([])
     return Ok(Pattern(joined(st), names))
 
-fn readGroup(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, mut st: State) -> r: Result[int, int]:
+proof failsWithin(s: bytes):
+    readsWell(s, 0, Flags(false, false, false, false), 0, false, State([], [], [""]))
+
+lemma readsWell(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State):
+    require 0 <= i and 0 <= depth and (i <= len(s) or depth <= deepest) and areAscii(st.names)
+    ensure readFrom(s, i, f, depth, canRepeat, st) is Ok
+        or 0 <= readFrom(s, i, f, depth, canRepeat, st).why <= len(s)
+    ensure readFrom(s, i, f, depth, canRepeat, st) is Err
+        or areAscii(readFrom(s, i, f, depth, canRepeat, st).value.value.names)
+    decreases len(s) - i, 1
+    if i >= len(s) or depth > deepest or s[i] == ')':
+        return
+    if s[i] == '|':
+        readsWell(s, i + 1, f, depth, false, State(st.ways + [Way(st.nodes)], [], st.names))
+    elif s[i] == '(':
+        opensWell(s, i, f)
+        o = opening(s, i + 1, f)
+        if o is None or o.value.at <= i:
+            return
+        if not o.value.isGroup:
+            readsWell(s, o.value.at, o.value.flags, depth, true, st)
+            return
+        entered = enteredState(s, i, f, st.names)
+        inner = readFrom(s, o.value.at, o.value.flags, depth + 1, false, entered)
+        readsWell(s, o.value.at, o.value.flags, depth + 1, false, entered)
+        if inner is Err or inner.value.at <= i:
+            stepBadGroup(s, i, f, depth, canRepeat, st, entered, inner)
+            return
+        nodes = joined(inner.value.value)
+        node = Group(len(st.names), nodes)
+            if o.value.name is Some
+            else nodes[0]
+            if len(nodes) == 1
+            else Either([Way(nodes)])
+        stepGroup(s, i, f, depth, canRepeat, st, entered, inner.value, node)
+        readsWell(
+            s,
+            inner.value.at,
+            f,
+            depth,
+            true,
+            State(st.ways, st.nodes + [node], inner.value.value.names)
+        )
+    elif isAt(s, i, '\\') and isAt(s, i + 1, 'Q'):
+        stepQuote(s, i, f, depth, canRepeat, st)
+        quoted = quotedFrom(s, i + 2, quoteEnd(s, i + 2), f, st.nodes)
+        if quoted is Some:
+            readsWell(s, quoteEnd(s, i + 2) + 2, f, depth, true, st.with(nodes = quoted.value))
+    elif times(s, i) is Some:
+        countsWell(s, i, f, depth, canRepeat, st)
+    else:
+        one = simple(s, i, f)
+        stepSimple(s, i, f, depth, canRepeat, st, one)
+        if one is Some and i < one.value.at:
+            readsWell(
+                s,
+                one.value.at,
+                f,
+                depth,
+                true,
+                State(st.ways, st.nodes + [one.value.value], st.names)
+            )
+
+fn areAscii(names: List[bytes]) -> bool:
+    return all(all(0 <= c < 0x80 for c in name) for name in names)
+
+lemma opensWell(s: bytes, i: int, f: Flags):
+    require 0 <= i < len(s)
+    ensure opening(s, i + 1, f) is None
+        or opening(s, i + 1, f).value.at <= len(s)
+            and (
+                opening(s, i + 1, f).value.name is None
+                    or all(0 <= c < 0x80 for c in opening(s, i + 1, f).value.name.value)
+            )
+    nameEndsWithin(s, i + 3)
+    nameEndsWithin(s, i + 4)
+    flagsEndWithin(s, i + 2, f, true, false)
+
+lemma nameEndsWithin(s: bytes, i: int):
+    ensure nameEnd(s, i) is None
+        or i <= nameEnd(s, i).value < len(s)
+            and all(0 <= s[k] < 0x80 for k in range(i, nameEnd(s, i).value))
+    decreases len(s) - i
+
+lemma flagsEndWithin(s: bytes, i: int, f: Flags, on: bool, some: bool):
+    ensure flagsFrom(s, i, f, on, some) is None or flagsFrom(s, i, f, on, some).value.at < len(s)
+    decreases len(s) - i
+    if i < 0 or i >= len(s) or s[i] == ')' or s[i] == ':':
+        return
+    if s[i] == '-':
+        flagsEndWithin(s, i + 1, f, false, false)
+        return
+    changed = withFlag(f, s[i], on)
+    if changed is Some:
+        flagsEndWithin(s, i + 1, changed.value, on, true)
+
+# The state that a group at i is read with.
+fn enteredState(s: bytes, i: int, f: Flags, names: List[bytes]) -> State:
+    require 0 <= i < len(s) and opening(s, i + 1, f) is Some
+    name = opening(s, i + 1, f).value.name
+    return State([], [], names + [name.value] if name is Some else names)
+
+lemma stepBadGroup(
+    s: bytes,
+    i: int,
+    f: Flags,
+    depth: int,
+    canRepeat: bool,
+    st: State,
+    entered: State,
+    inner: Result[Read[State], int]
+):
+    require 0 <= i < len(s) and 0 <= depth <= deepest and s[i] == '('
+    require opening(s, i + 1, f) is Some
+    require i < (opening(s, i + 1, f).value).at
+        and (opening(s, i + 1, f).value).isGroup
+        and entered == enteredState(s, i, f, st.names)
+    require inner
+        == readFrom(
+            s,
+            opening(s, i + 1, f).value.at,
+            opening(s, i + 1, f).value.flags,
+            depth + 1,
+            false,
+            entered
+        )
+    require inner is Err or inner.value.at <= i
+    ensure readFrom(s, i, f, depth, canRepeat, st) == Err(inner.why if inner is Err else i)
+
+lemma stepGroup(
+    s: bytes,
+    i: int,
+    f: Flags,
+    depth: int,
+    canRepeat: bool,
+    st: State,
+    entered: State,
+    inner: Read[State],
+    node: Node
+):
+    require 0 <= i < len(s) and 0 <= depth <= deepest and s[i] == '('
+    require opening(s, i + 1, f) is Some
+    require i < (opening(s, i + 1, f).value).at
+        and (opening(s, i + 1, f).value).isGroup
+        and entered == enteredState(s, i, f, st.names)
+    require readFrom(
+        s,
+        (opening(s, i + 1, f).value).at,
+        (opening(s, i + 1, f).value).flags,
+        depth + 1,
+        false,
+        entered
+    )
+        == Ok(inner)
+    require i < inner.at
+    require node
+        == (
+            Group(len(st.names), joined(inner.value))
+                if (opening(s, i + 1, f).value).name is Some
+                else (joined(inner.value))[0]
+                if len(joined(inner.value)) == 1
+                else Either([Way(joined(inner.value))])
+        )
+    ensure readFrom(s, i, f, depth, canRepeat, st)
+        == readFrom(
+            s, inner.at, f, depth, true, State(st.ways, st.nodes + [node], inner.value.names)
+        )
+
+lemma stepQuote(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State):
+    require 0 <= i < len(s) and 0 <= depth <= deepest and s[i] == '\\' and isAt(s, i + 1, 'Q')
+    ensure quotedFrom(s, i + 2, quoteEnd(s, i + 2), f, st.nodes) is Some
+        or (readFrom(s, i, f, depth, canRepeat, st) == Err(i))
+    ensure quotedFrom(s, i + 2, quoteEnd(s, i + 2), f, st.nodes) is None
+        or (
+            readFrom(s, i, f, depth, canRepeat, st)
+                == readFrom(
+                    s,
+                    quoteEnd(s, i + 2) + 2,
+                    f,
+                    depth,
+                    true,
+                    st.with(nodes = quotedFrom(s, i + 2, quoteEnd(s, i + 2), f, st.nodes).value)
+                )
+        )
+    assert s[i] != ')' and s[i] != '|' and s[i] != '('
+    assert isAt(s, i, '\\') and isAt(s, i + 1, 'Q')
+    stop = quoteEnd(s, i + 2)
+    found = quotedFrom(s, i + 2, stop, f, st.nodes)
+    if found is None:
+        assert readFrom(s, i, f, depth, canRepeat, st) == Err(i)
+    else:
+        changed = st.with(nodes = found.value)
+        assert readFrom(s, i, f, depth, canRepeat, st)
+            == readFrom(s, stop + 2, f, depth, true, changed)
+
+lemma countsWell(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State):
+    require 0 <= i < len(s) and 0 <= depth <= deepest and isCount(s, i)
+    require s[i] != ')' and s[i] != '|' and s[i] != '(' and areAscii(st.names)
+    ensure readFrom(s, i, f, depth, canRepeat, st) is Ok
+        or 0 <= readFrom(s, i, f, depth, canRepeat, st).why <= len(s)
+    ensure readFrom(s, i, f, depth, canRepeat, st) is Err
+        or areAscii(readFrom(s, i, f, depth, canRepeat, st).value.value.names)
+    decreases len(s) - i, 0
+    t = times(s, i).value
+    if not canRepeat or len(st.nodes) == 0 or not isAllowed(t.value) or t.at <= i:
+        stepNoRepeat(s, i, f, depth, canRepeat, st)
+        return
+    last = st.nodes[len(st.nodes) - 1]
+    lazy = isAt(s, t.at, '?')
+    node = Repeat([last], t.value.least, t.value.most, lazy != f.lazy)
+    stepRepeat(s, i, f, depth, canRepeat, st, t, node)
+    readsWell(
+        s,
+        t.at + 1 if lazy else t.at,
+        f,
+        depth,
+        false,
+        State(st.ways, st.nodes[:len(st.nodes) - 1] + [node], st.names)
+    )
+
+# Whether what is at i is read as a count.
+fn isCount(s: bytes, i: int) -> bool:
+    return not (s[i] == '\\' and isAt(s, i + 1, 'Q')) and times(s, i) is Some
+
+lemma stepNoRepeat(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State):
+    require 0 <= i < len(s) and 0 <= depth <= deepest
+    require s[i] != ')' and s[i] != '|' and s[i] != '('
+    require isCount(s, i)
+    require canRepeat
+        implies len(st.nodes) == 0
+            or not isAllowed((times(s, i).value).value)
+            or (times(s, i).value).at <= i
+    ensure readFrom(s, i, f, depth, canRepeat, st) == Err(i)
+
+lemma stepRepeat(
+    s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State, t: Read[Times], node: Node
+):
+    require 0 <= i < len(s) and 0 <= depth <= deepest
+    require s[i] != ')' and s[i] != '|' and s[i] != '('
+    require isCount(s, i) and times(s, i) == Some(t)
+    require canRepeat and len(st.nodes) > 0 and isAllowed(t.value) and i < t.at
+    require node
+        == Repeat(
+            [st.nodes[len(st.nodes) - 1]], t.value.least, t.value.most, isAt(s, t.at, '?') != f.lazy
+        )
+    ensure copies(node) <= mostTimes or readFrom(s, i, f, depth, canRepeat, st) == Err(i)
+    ensure copies(node) > mostTimes
+        or readFrom(s, i, f, depth, canRepeat, st)
+            == readFrom(
+                s,
+                t.at + 1 if isAt(s, t.at, '?') else t.at,
+                f,
+                depth,
+                false,
+                State(st.ways, st.nodes[:len(st.nodes) - 1] + [node], st.names)
+            )
+    assert s[i] == '*' or s[i] == '+' or s[i] == '?' or s[i] == '{'
+    assert not isAt(s, i, '\\') and not isAt(s, i, '(') and not isAt(s, i, '|')
+    found = times(s, i)
+    assert found is Some and found.value == t
+    made = Repeat(
+        [st.nodes[len(st.nodes) - 1]],
+        found.value.value.least,
+        found.value.value.most,
+        isAt(s, found.value.at, '?') != f.lazy
+    )
+    assert made == node
+    assert len(st.nodes) != 0 and isAllowed(found.value.value) and found.value.at > i
+    if copies(made) > mostTimes:
+        assert readFrom(s, i, f, depth, canRepeat, st) == Err(i)
+    else:
+        changed = st.with(nodes = st.nodes[:len(st.nodes) - 1] + [made])
+        next = found.value.at + 1 if isAt(s, found.value.at, '?') else found.value.at
+        assert readFrom(s, i, f, depth, canRepeat, st)
+            == readFrom(s, next, f, depth, false, changed)
+
+lemma stepSimple(
+    s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State, one: Option[Read[Node]]
+):
+    require 0 <= i < len(s) and 0 <= depth <= deepest
+    require s[i] != ')' and s[i] != '|' and s[i] != '('
+    require not (s[i] == '\\' and isAt(s, i + 1, 'Q')) and times(s, i) is None
+    require one == simple(s, i, f)
+    ensure one is Some and i < one.value.at or readFrom(s, i, f, depth, canRepeat, st) == Err(i)
+    ensure one is None
+        or one.value.at <= i
+        or readFrom(s, i, f, depth, canRepeat, st)
+            == readFrom(
+                s,
+                one.value.at,
+                f,
+                depth,
+                true,
+                State(st.ways, st.nodes + [one.value.value], st.names)
+            )
+    if one is None:
+        assert readFrom(s, i, f, depth, canRepeat, st) == Err(i)
+    elif one.value.at <= i:
+        assert readFrom(s, i, f, depth, canRepeat, st) == Err(i)
+    else:
+        assert not (isAt(s, i, '\\') and isAt(s, i + 1, 'Q'))
+        assert readFrom(s, i, f, depth, canRepeat, st)
+            == readFrom(
+                s, one.value.at, f, depth, true, st.with(nodes = st.nodes + [one.value.value])
+            )
+        assert State(st.ways, st.nodes + [one.value.value], st.names)
+            == st.with(nodes = st.nodes + [one.value.value])
+        assert readFrom(s, i, f, depth, canRepeat, st)
+            == readFrom(
+                s,
+                one.value.at,
+                f,
+                depth,
+                true,
+                State(st.ways, st.nodes + [one.value.value], st.names)
+            )
+
+proof namesAreText(s: bytes):
+    readsWell(s, 0, Flags(false, false, false, false), 0, false, State([], [], [""]))
+    names = parse(s).value.names
+    assert all(string.isText(name) for name in names):
+        string.asciiIsText(name)
+
+fn readGroup(
+    s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, mut st: State
+) -> r: Result[int, int]:
     decreases len(s) - i
     require 0 <= i and 0 <= depth <= deepest + 1
     ensure r is Err or readFrom(s, i, f, depth, canRepeat, old(st)) == Ok(Read(st, r.value))
@@ -100,132 +425,6 @@ fn readGroup(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, mut st: St
         return Ok(at)
     return Err(len(s))
 
-proof failsWithin(s: bytes):
-    readsWell(s, 0, Flags(false, false, false, false), 0, false, State([], [], [""]))
-
-proof namesAreText(s: bytes):
-    readsWell(s, 0, Flags(false, false, false, false), 0, false, State([], [], [""]))
-    names = parse(s).value.names
-    assert all(string.isText(name) for name in names):
-        string.asciiIsText(name)
-
-fn areAscii(names: List[bytes]) -> bool:
-    return all(all(0 <= c < 0x80 for c in name) for name in names)
-
-lemma readsWell(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State):
-    require 0 <= i and 0 <= depth and (i <= len(s) or depth <= deepest) and areAscii(st.names)
-    ensure readFrom(s, i, f, depth, canRepeat, st) is Ok
-        or 0 <= readFrom(s, i, f, depth, canRepeat, st).why <= len(s)
-    ensure readFrom(s, i, f, depth, canRepeat, st) is Err
-        or areAscii(readFrom(s, i, f, depth, canRepeat, st).value.value.names)
-    decreases len(s) - i, 1
-    if i >= len(s) or depth > deepest or s[i] == ')':
-        return
-    if s[i] == '|':
-        readsWell(s, i + 1, f, depth, false, State(st.ways + [Way(st.nodes)], [], st.names))
-    elif s[i] == '(':
-        opensWell(s, i, f)
-        o = opening(s, i + 1, f)
-        if o is None or o.value.at <= i:
-            return
-        if not o.value.isGroup:
-            readsWell(s, o.value.at, o.value.flags, depth, true, st)
-            return
-        entered = enteredState(s, i, f, st.names)
-        inner = readFrom(s, o.value.at, o.value.flags, depth + 1, false, entered)
-        readsWell(s, o.value.at, o.value.flags, depth + 1, false, entered)
-        if inner is Err or inner.value.at <= i:
-            stepBadGroup(s, i, f, depth, canRepeat, st, entered, inner)
-            return
-        nodes = joined(inner.value.value)
-        node = Group(len(st.names), nodes)
-            if o.value.name is Some
-            else nodes[0]
-            if len(nodes) == 1
-            else Either([Way(nodes)])
-        stepGroup(s, i, f, depth, canRepeat, st, entered, inner.value, node)
-        readsWell(
-            s,
-            inner.value.at,
-            f,
-            depth,
-            true,
-            State(st.ways, st.nodes + [node], inner.value.value.names)
-        )
-    elif isAt(s, i, '\\') and isAt(s, i + 1, 'Q'):
-        stepQuote(s, i, f, depth, canRepeat, st)
-        quoted = quotedFrom(s, i + 2, quoteEnd(s, i + 2), f, st.nodes)
-        if quoted is Some:
-            readsWell(s, quoteEnd(s, i + 2) + 2, f, depth, true, st.with(nodes = quoted.value))
-    elif times(s, i) is Some:
-        countsWell(s, i, f, depth, canRepeat, st)
-    else:
-        one = simple(s, i, f)
-        stepSimple(s, i, f, depth, canRepeat, st, one)
-        if one is Some and i < one.value.at:
-            readsWell(
-                s,
-                one.value.at,
-                f,
-                depth,
-                true,
-                State(st.ways, st.nodes + [one.value.value], st.names)
-            )
-
-lemma countsWell(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State):
-    require 0 <= i < len(s) and 0 <= depth <= deepest and isCount(s, i)
-    require s[i] != ')' and s[i] != '|' and s[i] != '(' and areAscii(st.names)
-    ensure readFrom(s, i, f, depth, canRepeat, st) is Ok
-        or 0 <= readFrom(s, i, f, depth, canRepeat, st).why <= len(s)
-    ensure readFrom(s, i, f, depth, canRepeat, st) is Err
-        or areAscii(readFrom(s, i, f, depth, canRepeat, st).value.value.names)
-    decreases len(s) - i, 0
-    t = times(s, i).value
-    if not canRepeat or len(st.nodes) == 0 or not isAllowed(t.value) or t.at <= i:
-        stepNoRepeat(s, i, f, depth, canRepeat, st)
-        return
-    last = st.nodes[len(st.nodes) - 1]
-    lazy = isAt(s, t.at, '?')
-    node = Repeat([last], t.value.least, t.value.most, lazy != f.lazy)
-    stepRepeat(s, i, f, depth, canRepeat, st, t, node)
-    readsWell(
-        s,
-        t.at + 1 if lazy else t.at,
-        f,
-        depth,
-        false,
-        State(st.ways, st.nodes[:len(st.nodes) - 1] + [node], st.names)
-    )
-
-lemma opensWell(s: bytes, i: int, f: Flags):
-    require 0 <= i < len(s)
-    ensure opening(s, i + 1, f) is None
-        or opening(s, i + 1, f).value.at <= len(s)
-            and (
-                opening(s, i + 1, f).value.name is None
-                    or all(0 <= c < 0x80 for c in opening(s, i + 1, f).value.name.value)
-            )
-    nameEndsWithin(s, i + 3)
-    nameEndsWithin(s, i + 4)
-    flagsEndWithin(s, i + 2, f, true, false)
-
-lemma nameEndsWithin(s: bytes, i: int):
-    ensure nameEnd(s, i) is None
-        or i <= nameEnd(s, i).value < len(s) and all(0 <= s[k] < 0x80 for k in range(i, nameEnd(s, i).value))
-    decreases len(s) - i
-
-lemma flagsEndWithin(s: bytes, i: int, f: Flags, on: bool, some: bool):
-    ensure flagsFrom(s, i, f, on, some) is None or flagsFrom(s, i, f, on, some).value.at < len(s)
-    decreases len(s) - i
-    if i < 0 or i >= len(s) or s[i] == ')' or s[i] == ':':
-        return
-    if s[i] == '-':
-        flagsEndWithin(s, i + 1, f, false, false)
-        return
-    changed = withFlag(f, s[i], on)
-    if changed is Some:
-        flagsEndWithin(s, i + 1, changed.value, on, true)
-
 lemma stepClose(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State):
     require 0 <= i < len(s) and 0 <= depth <= deepest and s[i] == ')'
     ensure readFrom(s, i, f, depth, canRepeat, st) == (Ok(Read(st, i + 1)) if depth > 0 else Err(i))
@@ -250,33 +449,6 @@ lemma stepFlags(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: Sta
             s, opening(s, i + 1, f).value.at, opening(s, i + 1, f).value.flags, depth, true, st
         )
 
-lemma stepBadGroup(
-    s: bytes,
-    i: int,
-    f: Flags,
-    depth: int,
-    canRepeat: bool,
-    st: State,
-    entered: State,
-    inner: Result[Read[State], int]
-):
-    require 0 <= i < len(s) and 0 <= depth <= deepest and s[i] == '('
-    require opening(s, i + 1, f) is Some
-    require i < (opening(s, i + 1, f).value).at
-        and (opening(s, i + 1, f).value).isGroup
-        and entered == enteredState(s, i, f, st.names)
-    require inner == readFrom(
-        s, opening(s, i + 1, f).value.at, opening(s, i + 1, f).value.flags, depth + 1, false, entered
-    )
-    require inner is Err or inner.value.at <= i
-    ensure readFrom(s, i, f, depth, canRepeat, st) == Err(inner.why if inner is Err else i)
-
-# The state that a group at i is read with.
-fn enteredState(s: bytes, i: int, f: Flags, names: List[bytes]) -> State:
-    require 0 <= i < len(s) and opening(s, i + 1, f) is Some
-    name = opening(s, i + 1, f).value.name
-    return State([], [], names + [name.value] if name is Some else names)
-
 fn groupNode(number: int, named: bool, move nodes: List[Node]) -> r: Node:
     ensure r
         == (
@@ -293,45 +465,6 @@ fn groupNode(number: int, named: bool, move nodes: List[Node]) -> r: Node:
         only = rest.pop()
         return only
     return Either([Way(rest)])
-
-lemma stepGroup(
-    s: bytes,
-    i: int,
-    f: Flags,
-    depth: int,
-    canRepeat: bool,
-    st: State,
-    entered: State,
-    inner: Read[State],
-    node: Node
-):
-    require 0 <= i < len(s) and 0 <= depth <= deepest and s[i] == '('
-    require opening(s, i + 1, f) is Some
-    require i < (opening(s, i + 1, f).value).at
-        and (opening(s, i + 1, f).value).isGroup
-        and entered == enteredState(s, i, f, st.names)
-    require readFrom(
-        s,
-        (opening(s, i + 1, f).value).at,
-        (opening(s, i + 1, f).value).flags,
-        depth + 1,
-        false,
-        entered
-    )
-        == Ok(inner)
-    require i < inner.at
-    require node
-        == (
-            Group(len(st.names), joined(inner.value))
-                if (opening(s, i + 1, f).value).name is Some
-                else (joined(inner.value))[0]
-                if len(joined(inner.value)) == 1
-                else Either([Way(joined(inner.value))])
-        )
-    ensure readFrom(s, i, f, depth, canRepeat, st)
-        == readFrom(
-            s, inner.at, f, depth, true, State(st.ways, st.nodes + [node], inner.value.names)
-        )
 
 # What is no ")", "|" or "(": quoted text, a count or a simple node. It gives where
 # the text goes on and whether the last node may be repeated.
@@ -367,15 +500,7 @@ fn atomStep(
             found = quotedFrom(s, i + 2, stop, f, before.nodes)
             assert stop == end and found == said
             sameRead(
-                s,
-                stop + 2,
-                end + 2,
-                f,
-                depth,
-                true,
-                true,
-                before.with(nodes = found.value),
-                st
+                s, stop + 2, end + 2, f, depth, true, true, before.with(nodes = found.value), st
             )
         return Some(Read(true, end + 2))
     t = times(s, i)
@@ -402,33 +527,6 @@ fn atomStep(
     st.nodes.push(one.value.value.clone())
     return Some(Read(true, one.value.at))
 
-lemma stepQuote(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State):
-    require 0 <= i < len(s) and 0 <= depth <= deepest and s[i] == '\\' and isAt(s, i + 1, 'Q')
-    ensure quotedFrom(s, i + 2, quoteEnd(s, i + 2), f, st.nodes) is Some
-        or (readFrom(s, i, f, depth, canRepeat, st) == Err(i))
-    ensure quotedFrom(s, i + 2, quoteEnd(s, i + 2), f, st.nodes) is None
-        or (
-            readFrom(s, i, f, depth, canRepeat, st)
-                == readFrom(
-                    s,
-                    quoteEnd(s, i + 2) + 2,
-                    f,
-                    depth,
-                    true,
-                    st.with(nodes = quotedFrom(s, i + 2, quoteEnd(s, i + 2), f, st.nodes).value)
-                )
-        )
-    assert s[i] != ')' and s[i] != '|' and s[i] != '('
-    assert isAt(s, i, '\\') and isAt(s, i + 1, 'Q')
-    stop = quoteEnd(s, i + 2)
-    found = quotedFrom(s, i + 2, stop, f, st.nodes)
-    if found is None:
-        assert readFrom(s, i, f, depth, canRepeat, st) == Err(i)
-    else:
-        changed = st.with(nodes = found.value)
-        assert readFrom(s, i, f, depth, canRepeat, st)
-            == readFrom(s, stop + 2, f, depth, true, changed)
-
 # readFrom gives the same for the same, said apart because it is costly to find out among other facts.
 # readFrom gives the same for the same. It is said one argument at a time, because the prover does
 # not find this among other facts.
@@ -452,61 +550,6 @@ lemma sameReady(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, again: 
 lemma sameState(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, a: State, b: State):
     require 0 <= depth and a == b
     ensure readFrom(s, i, f, depth, canRepeat, a) == readFrom(s, i, f, depth, canRepeat, b)
-
-lemma stepNoRepeat(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State):
-    require 0 <= i < len(s) and 0 <= depth <= deepest
-    require s[i] != ')' and s[i] != '|' and s[i] != '('
-    require isCount(s, i)
-    require canRepeat
-        implies len(st.nodes) == 0
-        or not isAllowed((times(s, i).value).value)
-        or (times(s, i).value).at <= i
-    ensure readFrom(s, i, f, depth, canRepeat, st) == Err(i)
-
-# Whether what is at i is read as a count.
-fn isCount(s: bytes, i: int) -> bool:
-    return not (s[i] == '\\' and isAt(s, i + 1, 'Q')) and times(s, i) is Some
-
-lemma stepRepeat(
-    s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State, t: Read[Times], node: Node
-):
-    require 0 <= i < len(s) and 0 <= depth <= deepest
-    require s[i] != ')' and s[i] != '|' and s[i] != '('
-    require isCount(s, i) and times(s, i) == Some(t)
-    require canRepeat and len(st.nodes) > 0 and isAllowed(t.value) and i < t.at
-    require node
-        == Repeat(
-            [st.nodes[len(st.nodes) - 1]], t.value.least, t.value.most, isAt(s, t.at, '?') != f.lazy
-        )
-    ensure copies(node) <= mostTimes or readFrom(s, i, f, depth, canRepeat, st) == Err(i)
-    ensure copies(node) > mostTimes
-        or readFrom(s, i, f, depth, canRepeat, st)
-            == readFrom(
-                s,
-                t.at + 1 if isAt(s, t.at, '?') else t.at,
-                f,
-                depth,
-                false,
-                State(st.ways, st.nodes[:len(st.nodes) - 1] + [node], st.names)
-            )
-    assert s[i] == '*' or s[i] == '+' or s[i] == '?' or s[i] == '{'
-    assert not isAt(s, i, '\\') and not isAt(s, i, '(') and not isAt(s, i, '|')
-    found = times(s, i)
-    assert found is Some and found.value == t
-    made = Repeat(
-        [st.nodes[len(st.nodes) - 1]],
-        found.value.value.least,
-        found.value.value.most,
-        isAt(s, found.value.at, '?') != f.lazy
-    )
-    assert made == node
-    assert len(st.nodes) != 0 and isAllowed(found.value.value) and found.value.at > i
-    if copies(made) > mostTimes:
-        assert readFrom(s, i, f, depth, canRepeat, st) == Err(i)
-    else:
-        changed = st.with(nodes = st.nodes[:len(st.nodes) - 1] + [made])
-        next = found.value.at + 1 if isAt(s, found.value.at, '?') else found.value.at
-        assert readFrom(s, i, f, depth, canRepeat, st) == readFrom(s, next, f, depth, false, changed)
 
 # copies, but not counting further than one past what is allowed.
 fn copiesCapped(n: Node) -> r: int:
@@ -563,52 +606,12 @@ lemma atLeastBoth(a: int, b: int):
     assert a * b - a == a * (b - 1)
     assert a * b - b == (a - 1) * b
 
-lemma stepSimple(
-    s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State, one: Option[Read[Node]]
-):
-    require 0 <= i < len(s) and 0 <= depth <= deepest
-    require s[i] != ')' and s[i] != '|' and s[i] != '('
-    require not (s[i] == '\\' and isAt(s, i + 1, 'Q')) and times(s, i) is None
-    require one == simple(s, i, f)
-    ensure one is Some and i < one.value.at or readFrom(s, i, f, depth, canRepeat, st) == Err(i)
-    ensure one is None
-        or one.value.at <= i
-        or readFrom(s, i, f, depth, canRepeat, st)
-            == readFrom(
-                s,
-                one.value.at,
-                f,
-                depth,
-                true,
-                State(st.ways, st.nodes + [one.value.value], st.names)
-            )
-    if one is None:
-        assert readFrom(s, i, f, depth, canRepeat, st) == Err(i)
-    elif one.value.at <= i:
-        assert readFrom(s, i, f, depth, canRepeat, st) == Err(i)
-    else:
-        assert not (isAt(s, i, '\\') and isAt(s, i + 1, 'Q'))
-        assert readFrom(s, i, f, depth, canRepeat, st)
-            == readFrom(
-                s, one.value.at, f, depth, true, st.with(nodes = st.nodes + [one.value.value])
-            )
-        assert State(st.ways, st.nodes + [one.value.value], st.names)
-            == st.with(nodes = st.nodes + [one.value.value])
-        assert readFrom(s, i, f, depth, canRepeat, st)
-            == readFrom(
-                s,
-                one.value.at,
-                f,
-                depth,
-                true,
-                State(st.ways, st.nodes + [one.value.value], st.names)
-            )
-
 # readFrom, unfolded once for each thing that may stand at i.
 
 lemma stepEnd(s: bytes, i: int, f: Flags, depth: int, canRepeat: bool, st: State):
     require len(s) <= i and 0 <= i and 0 <= depth <= deepest
-    ensure readFrom(s, i, f, depth, canRepeat, st) == (Ok(Read(st, i)) if depth == 0 else Err(len(s)))
+    ensure readFrom(s, i, f, depth, canRepeat, st)
+        == (Ok(Read(st, i)) if depth == 0 else Err(len(s)))
 
 impl opening(s: bytes, i: int, f: Flags) -> Option[Opening]:
     if not isAt(s, i, '?'):
@@ -909,15 +912,6 @@ impl namedClass(name: bytes) -> Option[List[Span]]:
         return Some([Span('0', '9'), Span('A', 'F'), Span('a', 'f')])
     return None
 
-impl letterClass(c: int) -> Option[Class]:
-    if c == 'd' or c == 'D':
-        return Some(Class([Span('0', '9')], c == 'D'))
-    if c == 's' or c == 'S':
-        return Some(Class([Span(9, 10), Span(12, 13), Span(' ', ' ')], c == 'S'))
-    if c == 'w' or c == 'W':
-        return Some(Class(wordSpans(), c == 'W'))
-    return None
-
 impl unicodeClass(s: bytes, i: int) -> Option[Read[Option[Class]]]:
     if not isAt(s, i, '\\') or not (isAt(s, i + 1, 'p') or isAt(s, i + 1, 'P')):
         return None
@@ -939,16 +933,6 @@ impl unicodeClass(s: bytes, i: int) -> Option[Read[Option[Class]]]:
                 return Some(Read(unicodeNamed(s[i + 4:end], not others), end + 1))
     return Some(Read(unicodeNamed(s[i + 3:stop.value], others), stop.value + 1))
 
-impl unicodeNamed(name: bytes, others: bool) -> Option[Class]:
-    xs = unicode.spansOf(name)
-    if len(xs) == 0:
-        return None
-    mut spans: List[Span] = []
-    for k in range(len(xs) // 2):
-        invariant spans == [Span(xs[2 * j], xs[2 * j + 1]) for j in range(k)]
-        spans.push(Span(xs[2 * k], xs[2 * k + 1]))
-    return Some(Class(spans, others))
-
 impl braceEnd(s: bytes, i: int) -> Option[int]:
     ensure result is None or 0 <= i <= result.value < len(s)
     if i < 0:
@@ -960,6 +944,25 @@ impl braceEnd(s: bytes, i: int) -> Option[int]:
         if s[at] == '}':
             return Some(at)
         at += 1
+    return None
+
+impl unicodeNamed(name: bytes, others: bool) -> Option[Class]:
+    xs = unicode.spansOf(name)
+    if len(xs) == 0:
+        return None
+    mut spans: List[Span] = []
+    for k in range(len(xs) // 2):
+        invariant spans == [Span(xs[2 * j], xs[2 * j + 1]) for j in range(k)]
+        spans.push(Span(xs[2 * k], xs[2 * k + 1]))
+    return Some(Class(spans, others))
+
+impl letterClass(c: int) -> Option[Class]:
+    if c == 'd' or c == 'D':
+        return Some(Class([Span('0', '9')], c == 'D'))
+    if c == 's' or c == 'S':
+        return Some(Class([Span(9, 10), Span(12, 13), Span(' ', ' ')], c == 'S'))
+    if c == 'w' or c == 'W':
+        return Some(Class(wordSpans(), c == 'W'))
     return None
 
 impl escaped(s: bytes, i: int) -> Option[Read[int]]:

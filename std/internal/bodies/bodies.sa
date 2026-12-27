@@ -2,571 +2,6 @@ use std::encoding::hex
 use std::internal::httptext
 use std::math::bits
 
-lemma parts(s: bytes):
-    require len(s) > 0
-    ensure s == [s[0]] + s[1:]
-    pass
-
-lemma emptyBytes(s: bytes):
-    require len(s) == 0
-    ensure s == ""
-    pass
-
-lemma catAssoc(a: bytes, b: bytes, c: bytes):
-    ensure (a + b) + c == a + (b + c)
-    pass
-
-lemma sliceJoin(s: bytes, n: int):
-    require 0 <= n <= len(s)
-    ensure s == s[:n] + s[n:]
-    pass
-
-lemma sliceLast(s: bytes, n: int):
-    require 1 <= n <= len(s)
-    ensure s[:n] == s[:n - 1] + [s[n - 1]]
-    pass
-
-lemma sliceFirst(s: bytes, n: int):
-    require 1 <= n <= len(s)
-    ensure s[:n] == [s[0]] + s[1:][:n - 1]
-    pass
-
-proof pieces(at: Stage, a: bytes, b: bytes):
-    decreases len(a)
-    if len(a) == 0:
-        emptyBytes(a)
-        assert a == ""
-        assert a + b == b
-        assert given(at, a) == ""
-        assert used(at, a) == 0
-    else:
-        c = a[0]
-        rest = a[1:]
-        parts(a)
-        catAssoc([c], rest, b)
-        assert a + b == [c] + (rest + b)
-        if isDone(at):
-            pass
-        else:
-            assert after(at, [c] + (rest + b)) == after(step(at, c), rest + b)
-            assert after(at, a) == after(step(at, c), rest)
-            pieces(step(at, c), rest, b)
-            assert given(at, [c] + (rest + b))
-                == ([c] if isData(at) else "") + given(step(at, c), rest + b)
-            assert given(at, a) == ([c] if isData(at) else "") + given(step(at, c), rest)
-            catAssoc([c] if isData(at) else "", given(step(at, c), rest), given(after(step(at, c), rest), b))
-            assert used(at, [c] + (rest + b)) == 1 + used(step(at, c), rest + b)
-            assert used(at, a) == 1 + used(step(at, c), rest)
-
-fn bare(at: Stage) -> Stage:
-    match at:
-        case Size(_):
-            return Size("")
-        case Gap(_):
-            return Gap("")
-        case Extra(_):
-            return Extra("")
-        case Chunk(left):
-            return Chunk(left)
-        case Rest(left):
-            return Rest(left)
-        case Endless:
-            return Endless
-        case Over:
-            return Over
-        case Wrong:
-            return Wrong
-
-fn withLine(at: Stage, line: bytes) -> Stage:
-    match at:
-        case Size(_):
-            return Size(line)
-        case Gap(_):
-            return Gap(line)
-        case Extra(_):
-            return Extra(line)
-        case Chunk(left):
-            return Chunk(left)
-        case Rest(left):
-            return Rest(left)
-        case Endless:
-            return Endless
-        case Over:
-            return Over
-        case Wrong:
-            return Wrong
-
-fn isRun(at: Stage, n: int) -> bool:
-    match at:
-        case Chunk(left):
-            return left > 0 and n <= left
-        case Rest(left):
-            return left > 0 and n <= left
-        case Endless:
-            return true
-        case _:
-            return false
-
-fn ran(at: Stage, n: int) -> Stage:
-    match at:
-        case Chunk(left):
-            return Chunk(left - n) if n < left else Gap("")
-        case Rest(left):
-            return Rest(left - n) if n < left else Over
-        case Endless:
-            return Endless
-        case Size(_):
-            return Size("")
-        case Gap(_):
-            return Gap("")
-        case Extra(_):
-            return Extra("")
-        case Over:
-            return Over
-        case Wrong:
-            return Wrong
-
-proof endsThere(at: Stage, s: bytes):
-    decreases len(s)
-    if len(s) == 0 or isDone(at):
-        if len(s) == 0:
-            emptyBytes(s)
-            assert s[:used(at, s)] == ""
-            assert after(at, s) == at and given(at, s) == ""
-            assert used(at, s) == 0
-        else:
-            assert used(at, s) == 0
-            assert s[:used(at, s)] == ""
-            assert after(at, s) == at and given(at, s) == ""
-            assert isDone(after(at, s))
-    else:
-        c = s[0]
-        rest = s[1:]
-        parts(s)
-        u = used(step(at, c), rest)
-        assert used(at, s) == 1 + u
-        assert 0 <= u and u <= len(rest)
-        sliceFirst(s, 1 + u)
-        assert s[:used(at, s)] == [c] + rest[:u]
-        endsThere(step(at, c), rest)
-        assert after(at, s[:used(at, s)]) == after(step(at, c), rest[:u])
-        assert after(step(at, c), rest[:u]) == after(step(at, c), rest)
-        assert after(at, s) == after(step(at, c), rest)
-        assert given(at, s[:used(at, s)])
-            == ([c] if isData(at) else "") + given(step(at, c), rest[:u])
-        assert given(step(at, c), rest[:u]) == given(step(at, c), rest)
-        assert given(at, s) == ([c] if isData(at) else "") + given(step(at, c), rest)
-        assert used(at, s) == len(s) or isDone(after(at, s))
-
-lemma ranStep(at: Stage, n: int, c: int):
-    require 1 <= n and isRun(at, n)
-    ensure after(ran(at, n - 1), [c]) == ran(at, n)
-    ensure given(ran(at, n - 1), [c]) == [c]
-    ensure used(ran(at, n - 1), [c]) == 1
-    match at:
-        case Chunk(left):
-            assert ran(at, n - 1) == Chunk(left - (n - 1))
-            assert ran(at, n) == (Chunk(left - n) if n < left else Gap(""))
-            assert after(Chunk(left - (n - 1)), [c]) == after(step(Chunk(left - (n - 1)), c), "")
-            assert step(Chunk(left - (n - 1)), c) == (Chunk(left - n) if n < left else Gap(""))
-        case Rest(left):
-            assert ran(at, n - 1) == Rest(left - (n - 1))
-            assert ran(at, n) == (Rest(left - n) if n < left else Over)
-            assert after(Rest(left - (n - 1)), [c]) == after(step(Rest(left - (n - 1)), c), "")
-            assert step(Rest(left - (n - 1)), c) == (Rest(left - n) if n < left else Over)
-        case Endless:
-            assert ran(at, n - 1) == Endless
-            assert ran(at, n) == Endless
-        case _:
-            pass
-
-lemma dataRun(at: Stage, s: bytes, n: int):
-    require 0 <= n and n <= len(s) and isRun(at, n)
-    ensure after(at, s[:n]) == ran(at, n)
-    ensure given(at, s[:n]) == s[:n]
-    ensure used(at, s[:n]) == n
-    decreases n
-    if n == 0:
-        assert s[:0] == ""
-        assert ran(at, 0) == at
-        assert after(at, "") == at
-        assert given(at, "") == ""
-        assert used(at, "") == 0
-    else:
-        c = s[n - 1]
-        sliceLast(s, n)
-        assert s[:n] == s[:n - 1] + [c]
-        pieces(at, s[:n - 1], [c])
-        dataRun(at, s[:n - 1], n - 1)
-        assert after(at, s[:n - 1]) == ran(at, n - 1)
-        ranStep(at, n, c)
-        assert after(at, s[:n]) == after(ran(at, n - 1), [c])
-        assert given(at, s[:n]) == given(at, s[:n - 1]) + given(ran(at, n - 1), [c])
-        assert given(at, s[:n - 1]) == s[:n - 1]
-        assert used(at, s[:n]) == used(at, s[:n - 1]) + used(ran(at, n - 1), [c])
-
-lemma bareId(at: Stage):
-    ensure bare(bare(at)) == bare(at)
-    match at:
-        case Size(_):
-            pass
-        case Gap(_):
-            pass
-        case Extra(_):
-            pass
-        case _:
-            pass
-
-lemma withLineSize(line: bytes):
-    ensure withLine(bare(Size(line)), line) == Size(line)
-    pass
-
-lemma withLineGap(line: bytes):
-    ensure withLine(bare(Gap(line)), line) == Gap(line)
-    pass
-
-lemma withLineExtra(line: bytes):
-    ensure withLine(bare(Extra(line)), line) == Extra(line)
-    pass
-
-lemma withLineOther(at: Stage):
-    require at is Chunk or at is Rest or at is Endless or at is Over or at is Wrong
-    ensure withLine(bare(at), "") == at
-    match at:
-        case Chunk(_):
-            pass
-        case Rest(_):
-            pass
-        case Endless:
-            pass
-        case Over:
-            pass
-        case Wrong:
-            pass
-        case _:
-            pass
-
-lemma slicePart(s: bytes, at: int, n: int):
-    require 0 <= at and 0 <= n and at + n <= len(s)
-    ensure s[:at + n] == s[:at] + s[at:at + n]
-    pass
-
-lemma sliceOne(s: bytes, i: int):
-    require 0 <= i and i < len(s)
-    ensure s[i:i + 1] == [s[i]]
-    pass
-
-lemma doneLine(at: Stage, line: bytes):
-    require isDone(at) and (line == "" or at is Size or at is Gap or at is Extra)
-    ensure line == ""
-    match at:
-        case Over:
-            pass
-        case Wrong:
-            pass
-        case _:
-            pass
-
-lemma oneByte(at: Stage, c: int):
-    require not isDone(at)
-    ensure after(at, [c]) == step(at, c)
-    ensure given(at, [c]) == ([c] if isData(at) else "")
-    ensure used(at, [c]) == 1
-    pass
-
-lemma hexDigitValue(n: int):
-    require 0 <= n and n < 16
-    ensure hex.value(hex.digit(n)) == Some(n)
-    pass
-
-lemma digitsFrom(s: bytes, i: int):
-    require 0 <= i <= len(s)
-    require all(hex.value(s[k]) is Some for k in range(i, len(s)))
-    ensure digits(s, i) == len(s) - i
-    decreases len(s) - i
-    if i == len(s):
-        pass
-    else:
-        assert hex.value(s[i]) is Some
-        digitsFrom(s, i + 1)
-
-lemma digitsAllHex(s: bytes):
-    require all(hex.value(c) is Some for c in s)
-    ensure digits(s, 0) == len(s)
-    digitsFrom(s, 0)
-
-lemma sizeTextHex(n: int):
-    require 0 <= n
-    ensure all(hex.value(c) is Some for c in sizeText(n))
-    ensure len(sizeText(n)) >= 1
-    decreases n
-    if n < 16:
-        hexDigitValue(n)
-    else:
-        q = n // 16
-        d = hex.digit(n % 16)
-        sizeTextHex(q)
-        hexDigitValue(n % 16)
-        assert sizeText(n) == sizeText(q) + [d]
-        assert all(hex.value(c) is Some for c in sizeText(q) + [d])
-
-lemma sizeTextFits(n: int, k: int):
-    require 0 <= n and k >= 1 and n < bits.two(4 * k)
-    ensure len(sizeText(n)) <= k
-    decreases n
-    if n < 16:
-        pass
-    else:
-        assert bits.two(4) == 16
-        assert k > 1
-        q = n // 16
-        r = n % 16
-        m = bits.two(4 * (k - 1))
-        bits.twoAdds(4 * (k - 1), 4)
-        assert 4 * (k - 1) + 4 == 4 * k
-        assert bits.two(4 * k) == m * 16
-        bits.divided(n, 16, q, r)
-        assert n == 16 * q + r and 0 <= r and r < 16
-        assert q < m
-        sizeTextFits(q, k - 1)
-        assert sizeText(n) == sizeText(q) + [hex.digit(r)]
-
-lemma numberTake(s: bytes, n: int):
-    require 0 <= n <= len(s) and n <= 15
-    require all(hex.value(s[k]) is Some for k in range(n))
-    ensure hex.number(s, n) == hex.number(s[:n], n)
-    decreases n
-    if n > 0:
-        numberTake(s, n - 1)
-        numberTake(s[:n], n - 1)
-        assert s[:n][n - 1] == s[n - 1]
-        assert s[:n][:n - 1] == s[:n - 1]
-        assert all(hex.value(s[k]) is Some for k in range(n - 1))
-        assert all(hex.value(s[:n][k]) is Some for k in range(n))
-        assert all(hex.value(s[k]) is Some for k in range(n))
-        assert hex.value(s[n - 1]) is Some
-        assert hex.value(s[:n][n - 1]) is Some
-        assert hex.number(s, n) == 16 * hex.number(s, n - 1) + hex.value(s[n - 1]).value
-        assert hex.number(s[:n], n)
-            == 16 * hex.number(s[:n], n - 1) + hex.value(s[:n][n - 1]).value
-
-lemma numberAppend(s: bytes, d: int):
-    require len(s) <= 15 and all(hex.value(c) is Some for c in s)
-    require hex.value(d) is Some
-    ensure hex.number(s + [d], len(s) + 1)
-        == 16 * hex.number(s, len(s)) + hex.value(d).value
-    m = len(s)
-    assert all(hex.value((s + [d])[k]) is Some for k in range(m))
-    numberTake(s + [d], m)
-    assert (s + [d])[:m] == s
-    assert hex.number(s + [d], m) == hex.number(s, m)
-    assert (s + [d])[m] == d
-    assert all(hex.value((s + [d])[k]) is Some for k in range(m + 1))
-    assert hex.value((s + [d])[m]) is Some
-
-lemma sizeTextNumber(n: int):
-    require 0 <= n and n < 0x100000000
-    ensure hex.number(sizeText(n), len(sizeText(n))) == n
-    decreases n
-    sizeTextHex(n)
-    sizeTextFits(n, 8)
-    assert len(sizeText(n)) <= 8
-    assert all(hex.value(c) is Some for c in sizeText(n))
-    if n < 16:
-        hexDigitValue(n)
-        assert sizeText(n) == [hex.digit(n)]
-    else:
-        q = n // 16
-        d = hex.digit(n % 16)
-        sizeTextNumber(q)
-        sizeTextHex(q)
-        sizeTextFits(q, 8)
-        assert sizeText(q) == sizeText(q)
-        assert len(sizeText(q)) <= 8
-        hexDigitValue(n % 16)
-        numberAppend(sizeText(q), d)
-        assert sizeText(n) == sizeText(q) + [d]
-        assert len(sizeText(n)) == len(sizeText(q)) + 1
-
-lemma sameAfter(a: Stage, b: Stage, s: bytes):
-    require a == b
-    ensure after(a, s) == after(b, s)
-    pass
-
-lemma nonEmptyLen(s: bytes):
-    require s != ""
-    ensure len(s) > 0
-    pass
-
-lemma sizeMore(prefix: bytes, line: bytes):
-    require all(hex.value(c) is Some for c in line)
-    require len(prefix) + len(line) <= lineLimit
-    ensure after(Size(prefix), line) == Size(prefix + line)
-    ensure given(Size(prefix), line) == ""
-    ensure used(Size(prefix), line) == len(line)
-    decreases len(line)
-    if len(line) == 0:
-        emptyBytes(line)
-        assert prefix + line == prefix
-    else:
-        c = line[0]
-        rest = line[1:]
-        parts(line)
-        catAssoc(prefix, [c], rest)
-        assert prefix + line == (prefix + [c]) + rest
-        assert hex.value(c) is Some
-        assert c != '\n'
-        assert not endsLine(prefix, c)
-        assert len(prefix) < lineLimit
-        assert step(Size(prefix), c) == Size(prefix + [c])
-        assert after(Size(prefix), line) == after(Size(prefix + [c]), rest)
-        assert given(Size(prefix), line) == given(Size(prefix + [c]), rest)
-        assert used(Size(prefix), line) == 1 + used(Size(prefix + [c]), rest)
-        assert len(prefix + [c]) + len(rest) == len(prefix) + len(line)
-        assert all(hex.value(x) is Some for x in rest)
-        sizeMore(prefix + [c], rest)
-
-lemma lineRun(line: bytes):
-    require 1 <= len(line) and len(line) <= 8
-    require all(hex.value(c) is Some for c in line)
-    require hex.number(line, len(line)) > 0
-    ensure after(Size(""), line + "\r\n") == Chunk(hex.number(line, len(line)))
-    ensure given(Size(""), line + "\r\n") == ""
-    ensure used(Size(""), line + "\r\n") == len(line) + 2
-    sizeMore("", line)
-    digitsAllHex(line)
-    assert len(line) < lineLimit
-    assert digits(line, 0) == len(line)
-    assert all(hex.value(line[k]) is Some for k in range(digits(line, 0)))
-    assert digits(line, 0) <= 15
-    assert step(Size(line), '\r') == Size(line + "\r")
-    assert step(Size(line + "\r"), '\n') == begun(line)
-    assert line[digits(line, 0):] == "" and isExtension("")
-    assert begun(line) == Chunk(hex.number(line, len(line)))
-    assert after(Size(line), "\r\n") == Chunk(hex.number(line, len(line)))
-    assert given(Size(line), "\r\n") == ""
-    assert used(Size(line), "\r\n") == 2
-    pieces(Size(""), line, "\r\n")
-    assert after(Size(""), line + "\r\n")
-        == after(after(Size(""), line), "\r\n")
-    sameAfter(after(Size(""), line), Size(line), "\r\n")
-    assert after(after(Size(""), line), "\r\n") == after(Size(line), "\r\n")
-    assert after(Size(""), line + "\r\n") == Chunk(hex.number(line, len(line)))
-    assert given(Size(""), line + "\r\n")
-        == given(Size(""), line) + given(after(Size(""), line), "\r\n")
-    assert given(Size(""), line + "\r\n") == ""
-    assert used(Size(""), line + "\r\n")
-        == used(Size(""), line) + used(after(Size(""), line), "\r\n")
-
-lemma gapEnd():
-    ensure after(Gap(""), "\r\n") == Size("")
-    ensure given(Gap(""), "\r\n") == ""
-    ensure used(Gap(""), "\r\n") == 2
-    assert step(Gap(""), '\r') == Gap("\r")
-    assert step(Gap("\r"), '\n') == Size("")
-    assert after(Gap(""), "\r\n") == Size("")
-    assert given(Gap(""), "\r\n") == ""
-    assert used(Gap(""), "\r\n") == 2
-
-proof comesBack(data: bytes):
-    if data == "":
-        emptyBytes(data)
-        assert chunk(data) == ""
-        assert after(chunked(), "") == chunked()
-        assert given(chunked(), "") == ""
-    else:
-        nonEmptyLen(data)
-        n = len(data)
-        line = sizeText(n)
-        sizeTextHex(n)
-        sizeTextFits(n, 8)
-        sizeTextNumber(n)
-        assert len(line) >= 1 and len(line) <= 8
-        assert all(hex.value(c) is Some for c in line)
-        assert hex.number(line, len(line)) == n and n > 0
-        lineRun(line)
-        assert after(Size(""), line + "\r\n") == Chunk(n)
-        assert given(Size(""), line + "\r\n") == ""
-        assert used(Size(""), line + "\r\n") == len(line) + 2
-        dataRun(Chunk(n), data, n)
-        assert after(Chunk(n), data) == Gap("")
-        assert given(Chunk(n), data) == data
-        assert used(Chunk(n), data) == n
-        gapEnd()
-        assert after(Gap(""), "\r\n") == Size("")
-        assert given(Gap(""), "\r\n") == ""
-        assert used(Gap(""), "\r\n") == 2
-        catAssoc(line, "\r\n", data)
-        catAssoc(line + "\r\n", data, "\r\n")
-        assert chunk(data) == (line + "\r\n") + (data + "\r\n")
-        pieces(Size(""), line + "\r\n", data + "\r\n")
-        assert after(Size(""), chunk(data))
-            == after(Chunk(n), data + "\r\n")
-        pieces(Chunk(n), data, "\r\n")
-        assert after(Chunk(n), data + "\r\n") == after(Gap(""), "\r\n")
-        assert after(Size(""), chunk(data)) == Size("")
-        assert given(Size(""), chunk(data))
-            == given(Size(""), line + "\r\n")
-                + given(after(Size(""), line + "\r\n"), data + "\r\n")
-        assert given(Chunk(n), data + "\r\n")
-            == given(Chunk(n), data) + given(after(Chunk(n), data), "\r\n")
-        assert given(Size(""), chunk(data)) == data
-        assert after(chunked(), chunk(data)) == chunked()
-        assert given(chunked(), chunk(data)) == data
-
-proof lastEnds():
-    assert after(Size(""), "0\r\n") == Extra("")
-    assert given(Size(""), "0\r\n") == ""
-    assert used(Size(""), "0\r\n") == 3
-    assert after(Extra(""), "\r\n") == Over
-    assert given(Extra(""), "\r\n") == ""
-    assert used(Extra(""), "\r\n") == 2
-    assert last == "0\r\n" + "\r\n"
-    pieces(Size(""), "0\r\n", "\r\n")
-    assert after(Size(""), last) == Over
-    assert given(Size(""), last) == ""
-    assert used(Size(""), last) == 5
-    assert len(last) == 5
-
-lemma digitsValid(s: bytes, i: int):
-    require 0 <= i <= len(s)
-    ensure all(hex.value(s[k]) is Some for k in range(i, i + digits(s, i)))
-    ensure i + digits(s, i) <= len(s)
-    decreases len(s) - i
-    if i < len(s) and hex.value(s[i]) is Some:
-        digitsValid(s, i + 1)
-        assert digits(s, i) == 1 + digits(s, i + 1)
-        assert all(hex.value(s[k]) is Some for k in range(i, i + 1 + digits(s, i + 1))):
-            if k == i:
-                assert hex.value(s[i]) is Some
-            else:
-                assert i + 1 <= k < i + 1 + digits(s, i + 1)
-    else:
-        assert digits(s, i) == 0
-
-impl begun(line: bytes) -> Stage:
-    n = digits(line, 0)
-    proof:
-        digitsValid(line, 0)
-        assert all(hex.value(line[k]) is Some for k in range(n))
-    if n == 0 or n > 8:
-        return Wrong
-    if not isExtension(line[n:]):
-        return Wrong
-    proof:
-        assert n <= 15
-    size = hex.number(line, n)
-    return Extra("") if size <= 0 else Chunk(size)
-
-impl isExtension(s: bytes) -> bool:
-    if len(s) == 0:
-        return true
-    rest = s.trimStart(" \t")
-    if len(rest) == 0:
-        return false
-    assert rest[:1] == [rest[0]]
-    return rest[0] == ';' and all(httptext.isValueChar(c) for c in s)
-
 pub impl Body:
     at: Stage
     line: bytes
@@ -574,42 +9,6 @@ pub impl Body:
     represents Body(withLine(self.at, self.line))
     invariant self.at == bare(self.at)
     invariant self.line == "" or self.at is Size or self.at is Gap or self.at is Extra
-
-    fn build(stage: Stage) -> Body:
-        ensure result.stage == stage
-        match stage:
-            case Size(line):
-                out = Body(Size(""), line.clone())
-                proof:
-                    withLineSize(line)
-                    assert out.stage == Size(line)
-                    assert out.at == bare(out.at)
-                    assert out.line == "" or out.at is Size or out.at is Gap or out.at is Extra
-                return out
-            case Gap(line):
-                out = Body(Gap(""), line.clone())
-                proof:
-                    withLineGap(line)
-                    assert out.stage == Gap(line)
-                    assert out.at == bare(out.at)
-                    assert out.line == "" or out.at is Size or out.at is Gap or out.at is Extra
-                return out
-            case Extra(line):
-                out = Body(Extra(""), line.clone())
-                proof:
-                    withLineExtra(line)
-                    assert out.stage == Extra(line)
-                    assert out.at == bare(out.at)
-                    assert out.line == "" or out.at is Size or out.at is Gap or out.at is Extra
-                return out
-            case _:
-                out = Body(bare(stage), "")
-                proof:
-                    withLineOther(stage)
-                    assert out.stage == stage
-                    assert out.at == bare(out.at)
-                    assert out.line == "" or out.at is Size or out.at is Gap or out.at is Extra
-                return out
 
     pub impl feed(mut self, s: bytes, mut into: bytes) -> int:
         mut taken = 0
@@ -806,8 +205,7 @@ pub impl Body:
                             slicePart(s, at0, n)
                             assert s[:taken] == s[:at0] + b
                             pieces(old(self).stage, s[:at0], b)
-                            assert after(old(self).stage, s[:taken])
-                                == after(before, b)
+                            assert after(old(self).stage, s[:taken]) == after(before, b)
                             assert after(before, b) == ran(before, n)
                             assert self.stage == ran(before, n)
                             assert into == had + b
@@ -871,8 +269,7 @@ pub impl Body:
                             slicePart(s, at0, n)
                             assert s[:taken] == s[:at0] + b
                             pieces(old(self).stage, s[:at0], b)
-                            assert after(old(self).stage, s[:taken])
-                                == after(before, b)
+                            assert after(old(self).stage, s[:taken]) == after(before, b)
                             assert after(before, b) == ran(before, n)
                             assert self.stage == ran(before, n)
                             assert into == had + b
@@ -928,8 +325,7 @@ pub impl Body:
                         assert s[:taken] == s[:at0] + b
                         assert taken == len(s)
                         pieces(old(self).stage, s[:at0], b)
-                        assert after(old(self).stage, s[:taken])
-                            == after(before, b)
+                        assert after(old(self).stage, s[:taken]) == after(before, b)
                         assert after(before, b) == ran(before, rem)
                         assert self.stage == ran(before, rem)
                         assert into == had + b
@@ -975,11 +371,606 @@ pub impl Body:
     pub impl isEndless(self) -> bool:
         return self.at is Endless
 
+    fn build(stage: Stage) -> Body:
+        ensure result.stage == stage
+        match stage:
+            case Size(line):
+                out = Body(Size(""), line.clone())
+                proof:
+                    withLineSize(line)
+                    assert out.stage == Size(line)
+                    assert out.at == bare(out.at)
+                    assert out.line == "" or out.at is Size or out.at is Gap or out.at is Extra
+                return out
+            case Gap(line):
+                out = Body(Gap(""), line.clone())
+                proof:
+                    withLineGap(line)
+                    assert out.stage == Gap(line)
+                    assert out.at == bare(out.at)
+                    assert out.line == "" or out.at is Size or out.at is Gap or out.at is Extra
+                return out
+            case Extra(line):
+                out = Body(Extra(""), line.clone())
+                proof:
+                    withLineExtra(line)
+                    assert out.stage == Extra(line)
+                    assert out.at == bare(out.at)
+                    assert out.line == "" or out.at is Size or out.at is Gap or out.at is Extra
+                return out
+            case _:
+                out = Body(bare(stage), "")
+                proof:
+                    withLineOther(stage)
+                    assert out.stage == stage
+                    assert out.at == bare(out.at)
+                    assert out.line == "" or out.at is Size or out.at is Gap or out.at is Extra
+                return out
+
+fn withLine(at: Stage, line: bytes) -> Stage:
+    match at:
+        case Size(_):
+            return Size(line)
+        case Gap(_):
+            return Gap(line)
+        case Extra(_):
+            return Extra(line)
+        case Chunk(left):
+            return Chunk(left)
+        case Rest(left):
+            return Rest(left)
+        case Endless:
+            return Endless
+        case Over:
+            return Over
+        case Wrong:
+            return Wrong
+
+fn bare(at: Stage) -> Stage:
+    match at:
+        case Size(_):
+            return Size("")
+        case Gap(_):
+            return Gap("")
+        case Extra(_):
+            return Extra("")
+        case Chunk(left):
+            return Chunk(left)
+        case Rest(left):
+            return Rest(left)
+        case Endless:
+            return Endless
+        case Over:
+            return Over
+        case Wrong:
+            return Wrong
+
+lemma withLineSize(line: bytes):
+    ensure withLine(bare(Size(line)), line) == Size(line)
+    pass
+
+lemma oneByte(at: Stage, c: int):
+    require not isDone(at)
+    ensure after(at, [c]) == step(at, c)
+    ensure given(at, [c]) == ([c] if isData(at) else "")
+    ensure used(at, [c]) == 1
+    pass
+
+lemma bareId(at: Stage):
+    ensure bare(bare(at)) == bare(at)
+    match at:
+        case Size(_):
+            pass
+        case Gap(_):
+            pass
+        case Extra(_):
+            pass
+        case _:
+            pass
+
+lemma sliceLast(s: bytes, n: int):
+    require 1 <= n <= len(s)
+    ensure s[:n] == s[:n - 1] + [s[n - 1]]
+    pass
+
+lemma withLineGap(line: bytes):
+    ensure withLine(bare(Gap(line)), line) == Gap(line)
+    pass
+
+lemma withLineExtra(line: bytes):
+    ensure withLine(bare(Extra(line)), line) == Extra(line)
+    pass
+
+fn isRun(at: Stage, n: int) -> bool:
+    match at:
+        case Chunk(left):
+            return left > 0 and n <= left
+        case Rest(left):
+            return left > 0 and n <= left
+        case Endless:
+            return true
+        case _:
+            return false
+
+lemma dataRun(at: Stage, s: bytes, n: int):
+    require 0 <= n and n <= len(s) and isRun(at, n)
+    ensure after(at, s[:n]) == ran(at, n)
+    ensure given(at, s[:n]) == s[:n]
+    ensure used(at, s[:n]) == n
+    decreases n
+    if n == 0:
+        assert s[:0] == ""
+        assert ran(at, 0) == at
+        assert after(at, "") == at
+        assert given(at, "") == ""
+        assert used(at, "") == 0
+    else:
+        c = s[n - 1]
+        sliceLast(s, n)
+        assert s[:n] == s[:n - 1] + [c]
+        pieces(at, s[:n - 1], [c])
+        dataRun(at, s[:n - 1], n - 1)
+        assert after(at, s[:n - 1]) == ran(at, n - 1)
+        ranStep(at, n, c)
+        assert after(at, s[:n]) == after(ran(at, n - 1), [c])
+        assert given(at, s[:n]) == given(at, s[:n - 1]) + given(ran(at, n - 1), [c])
+        assert given(at, s[:n - 1]) == s[:n - 1]
+        assert used(at, s[:n]) == used(at, s[:n - 1]) + used(ran(at, n - 1), [c])
+
+lemma ranStep(at: Stage, n: int, c: int):
+    require 1 <= n and isRun(at, n)
+    ensure after(ran(at, n - 1), [c]) == ran(at, n)
+    ensure given(ran(at, n - 1), [c]) == [c]
+    ensure used(ran(at, n - 1), [c]) == 1
+    match at:
+        case Chunk(left):
+            assert ran(at, n - 1) == Chunk(left - (n - 1))
+            assert ran(at, n) == (Chunk(left - n) if n < left else Gap(""))
+            assert after(Chunk(left - (n - 1)), [c]) == after(step(Chunk(left - (n - 1)), c), "")
+            assert step(Chunk(left - (n - 1)), c) == (Chunk(left - n) if n < left else Gap(""))
+        case Rest(left):
+            assert ran(at, n - 1) == Rest(left - (n - 1))
+            assert ran(at, n) == (Rest(left - n) if n < left else Over)
+            assert after(Rest(left - (n - 1)), [c]) == after(step(Rest(left - (n - 1)), c), "")
+            assert step(Rest(left - (n - 1)), c) == (Rest(left - n) if n < left else Over)
+        case Endless:
+            assert ran(at, n - 1) == Endless
+            assert ran(at, n) == Endless
+        case _:
+            pass
+
+lemma slicePart(s: bytes, at: int, n: int):
+    require 0 <= at and 0 <= n and at + n <= len(s)
+    ensure s[:at + n] == s[:at] + s[at:at + n]
+    pass
+
+fn ran(at: Stage, n: int) -> Stage:
+    match at:
+        case Chunk(left):
+            return Chunk(left - n) if n < left else Gap("")
+        case Rest(left):
+            return Rest(left - n) if n < left else Over
+        case Endless:
+            return Endless
+        case Size(_):
+            return Size("")
+        case Gap(_):
+            return Gap("")
+        case Extra(_):
+            return Extra("")
+        case Over:
+            return Over
+        case Wrong:
+            return Wrong
+
+lemma sliceJoin(s: bytes, n: int):
+    require 0 <= n <= len(s)
+    ensure s == s[:n] + s[n:]
+    pass
+
+lemma emptyBytes(s: bytes):
+    require len(s) == 0
+    ensure s == ""
+    pass
+
+lemma doneLine(at: Stage, line: bytes):
+    require isDone(at) and (line == "" or at is Size or at is Gap or at is Extra)
+    ensure line == ""
+    match at:
+        case Over:
+            pass
+        case Wrong:
+            pass
+        case _:
+            pass
+
+lemma withLineOther(at: Stage):
+    require at is Chunk or at is Rest or at is Endless or at is Over or at is Wrong
+    ensure withLine(bare(at), "") == at
+    match at:
+        case Chunk(_):
+            pass
+        case Rest(_):
+            pass
+        case Endless:
+            pass
+        case Over:
+            pass
+        case Wrong:
+            pass
+        case _:
+            pass
+
 pub impl chunked() -> Stage
 pub impl sized(n: int) -> Stage
 
+impl begun(line: bytes) -> Stage:
+    n = digits(line, 0)
+    proof:
+        digitsValid(line, 0)
+        assert all(hex.value(line[k]) is Some for k in range(n))
+    if n == 0 or n > 8:
+        return Wrong
+    if not isExtension(line[n:]):
+        return Wrong
+    proof:
+        assert n <= 15
+    size = hex.number(line, n)
+    return Extra("") if size <= 0 else Chunk(size)
+
+lemma digitsValid(s: bytes, i: int):
+    require 0 <= i <= len(s)
+    ensure all(hex.value(s[k]) is Some for k in range(i, i + digits(s, i)))
+    ensure i + digits(s, i) <= len(s)
+    decreases len(s) - i
+    if i < len(s) and hex.value(s[i]) is Some:
+        digitsValid(s, i + 1)
+        assert digits(s, i) == 1 + digits(s, i + 1)
+        assert all(hex.value(s[k]) is Some for k in range(i, i + 1 + digits(s, i + 1))):
+            if k == i:
+                assert hex.value(s[i]) is Some
+            else:
+                assert i + 1 <= k < i + 1 + digits(s, i + 1)
+    else:
+        assert digits(s, i) == 0
+
+impl isExtension(s: bytes) -> bool:
+    if len(s) == 0:
+        return true
+    rest = s.trimStart(" \t")
+    if len(rest) == 0:
+        return false
+    assert rest[:1] == [rest[0]]
+    return rest[0] == ';' and all(httptext.isValueChar(c) for c in s)
+
+proof pieces(at: Stage, a: bytes, b: bytes):
+    decreases len(a)
+    if len(a) == 0:
+        emptyBytes(a)
+        assert a == ""
+        assert a + b == b
+        assert given(at, a) == ""
+        assert used(at, a) == 0
+    else:
+        c = a[0]
+        rest = a[1:]
+        parts(a)
+        catAssoc([c], rest, b)
+        assert a + b == [c] + (rest + b)
+        if isDone(at):
+            pass
+        else:
+            assert after(at, [c] + (rest + b)) == after(step(at, c), rest + b)
+            assert after(at, a) == after(step(at, c), rest)
+            pieces(step(at, c), rest, b)
+            assert given(at, [c] + (rest + b))
+                == ([c] if isData(at) else "") + given(step(at, c), rest + b)
+            assert given(at, a) == ([c] if isData(at) else "") + given(step(at, c), rest)
+            catAssoc(
+                [c] if isData(at) else "",
+                given(step(at, c), rest),
+                given(after(step(at, c), rest), b)
+            )
+            assert used(at, [c] + (rest + b)) == 1 + used(step(at, c), rest + b)
+            assert used(at, a) == 1 + used(step(at, c), rest)
+
+lemma parts(s: bytes):
+    require len(s) > 0
+    ensure s == [s[0]] + s[1:]
+    pass
+
+lemma catAssoc(a: bytes, b: bytes, c: bytes):
+    ensure (a + b) + c == a + (b + c)
+    pass
+
+proof endsThere(at: Stage, s: bytes):
+    decreases len(s)
+    if len(s) == 0 or isDone(at):
+        if len(s) == 0:
+            emptyBytes(s)
+            assert s[:used(at, s)] == ""
+            assert after(at, s) == at and given(at, s) == ""
+            assert used(at, s) == 0
+        else:
+            assert used(at, s) == 0
+            assert s[:used(at, s)] == ""
+            assert after(at, s) == at and given(at, s) == ""
+            assert isDone(after(at, s))
+    else:
+        c = s[0]
+        rest = s[1:]
+        parts(s)
+        u = used(step(at, c), rest)
+        assert used(at, s) == 1 + u
+        assert 0 <= u and u <= len(rest)
+        sliceFirst(s, 1 + u)
+        assert s[:used(at, s)] == [c] + rest[:u]
+        endsThere(step(at, c), rest)
+        assert after(at, s[:used(at, s)]) == after(step(at, c), rest[:u])
+        assert after(step(at, c), rest[:u]) == after(step(at, c), rest)
+        assert after(at, s) == after(step(at, c), rest)
+        assert given(at, s[:used(at, s)])
+            == ([c] if isData(at) else "") + given(step(at, c), rest[:u])
+        assert given(step(at, c), rest[:u]) == given(step(at, c), rest)
+        assert given(at, s) == ([c] if isData(at) else "") + given(step(at, c), rest)
+        assert used(at, s) == len(s) or isDone(after(at, s))
+
+lemma sliceFirst(s: bytes, n: int):
+    require 1 <= n <= len(s)
+    ensure s[:n] == [s[0]] + s[1:][:n - 1]
+    pass
+
+proof lastEnds():
+    assert after(Size(""), "0\r\n") == Extra("")
+    assert given(Size(""), "0\r\n") == ""
+    assert used(Size(""), "0\r\n") == 3
+    assert after(Extra(""), "\r\n") == Over
+    assert given(Extra(""), "\r\n") == ""
+    assert used(Extra(""), "\r\n") == 2
+    assert last == "0\r\n" + "\r\n"
+    pieces(Size(""), "0\r\n", "\r\n")
+    assert after(Size(""), last) == Over
+    assert given(Size(""), last) == ""
+    assert used(Size(""), last) == 5
+    assert len(last) == 5
+
 pub impl body(stage: Stage) -> Body:
     return Body.build(stage)
+
+proof comesBack(data: bytes):
+    if data == "":
+        emptyBytes(data)
+        assert chunk(data) == ""
+        assert after(chunked(), "") == chunked()
+        assert given(chunked(), "") == ""
+    else:
+        nonEmptyLen(data)
+        n = len(data)
+        line = sizeText(n)
+        sizeTextHex(n)
+        sizeTextFits(n, 8)
+        sizeTextNumber(n)
+        assert len(line) >= 1 and len(line) <= 8
+        assert all(hex.value(c) is Some for c in line)
+        assert hex.number(line, len(line)) == n and n > 0
+        lineRun(line)
+        assert after(Size(""), line + "\r\n") == Chunk(n)
+        assert given(Size(""), line + "\r\n") == ""
+        assert used(Size(""), line + "\r\n") == len(line) + 2
+        dataRun(Chunk(n), data, n)
+        assert after(Chunk(n), data) == Gap("")
+        assert given(Chunk(n), data) == data
+        assert used(Chunk(n), data) == n
+        gapEnd()
+        assert after(Gap(""), "\r\n") == Size("")
+        assert given(Gap(""), "\r\n") == ""
+        assert used(Gap(""), "\r\n") == 2
+        catAssoc(line, "\r\n", data)
+        catAssoc(line + "\r\n", data, "\r\n")
+        assert chunk(data) == (line + "\r\n") + (data + "\r\n")
+        pieces(Size(""), line + "\r\n", data + "\r\n")
+        assert after(Size(""), chunk(data)) == after(Chunk(n), data + "\r\n")
+        pieces(Chunk(n), data, "\r\n")
+        assert after(Chunk(n), data + "\r\n") == after(Gap(""), "\r\n")
+        assert after(Size(""), chunk(data)) == Size("")
+        assert given(Size(""), chunk(data))
+            == given(Size(""), line + "\r\n") + given(after(Size(""), line + "\r\n"), data + "\r\n")
+        assert given(Chunk(n), data + "\r\n")
+            == given(Chunk(n), data) + given(after(Chunk(n), data), "\r\n")
+        assert given(Size(""), chunk(data)) == data
+        assert after(chunked(), chunk(data)) == chunked()
+        assert given(chunked(), chunk(data)) == data
+
+lemma nonEmptyLen(s: bytes):
+    require s != ""
+    ensure len(s) > 0
+    pass
+
+lemma sizeTextHex(n: int):
+    require 0 <= n
+    ensure all(hex.value(c) is Some for c in sizeText(n))
+    ensure len(sizeText(n)) >= 1
+    decreases n
+    if n < 16:
+        hexDigitValue(n)
+    else:
+        q = n // 16
+        d = hex.digit(n % 16)
+        sizeTextHex(q)
+        hexDigitValue(n % 16)
+        assert sizeText(n) == sizeText(q) + [d]
+        assert all(hex.value(c) is Some for c in sizeText(q) + [d])
+
+lemma hexDigitValue(n: int):
+    require 0 <= n and n < 16
+    ensure hex.value(hex.digit(n)) == Some(n)
+    pass
+
+lemma sizeTextFits(n: int, k: int):
+    require 0 <= n and k >= 1 and n < bits.two(4 * k)
+    ensure len(sizeText(n)) <= k
+    decreases n
+    if n < 16:
+        pass
+    else:
+        assert bits.two(4) == 16
+        assert k > 1
+        q = n // 16
+        r = n % 16
+        m = bits.two(4 * (k - 1))
+        bits.twoAdds(4 * (k - 1), 4)
+        assert 4 * (k - 1) + 4 == 4 * k
+        assert bits.two(4 * k) == m * 16
+        bits.divided(n, 16, q, r)
+        assert n == 16 * q + r and 0 <= r and r < 16
+        assert q < m
+        sizeTextFits(q, k - 1)
+        assert sizeText(n) == sizeText(q) + [hex.digit(r)]
+
+lemma sizeTextNumber(n: int):
+    require 0 <= n and n < 0x100000000
+    ensure hex.number(sizeText(n), len(sizeText(n))) == n
+    decreases n
+    sizeTextHex(n)
+    sizeTextFits(n, 8)
+    assert len(sizeText(n)) <= 8
+    assert all(hex.value(c) is Some for c in sizeText(n))
+    if n < 16:
+        hexDigitValue(n)
+        assert sizeText(n) == [hex.digit(n)]
+    else:
+        q = n // 16
+        d = hex.digit(n % 16)
+        sizeTextNumber(q)
+        sizeTextHex(q)
+        sizeTextFits(q, 8)
+        assert sizeText(q) == sizeText(q)
+        assert len(sizeText(q)) <= 8
+        hexDigitValue(n % 16)
+        numberAppend(sizeText(q), d)
+        assert sizeText(n) == sizeText(q) + [d]
+        assert len(sizeText(n)) == len(sizeText(q)) + 1
+
+lemma numberAppend(s: bytes, d: int):
+    require len(s) <= 15 and all(hex.value(c) is Some for c in s)
+    require hex.value(d) is Some
+    ensure hex.number(s + [d], len(s) + 1) == 16 * hex.number(s, len(s)) + hex.value(d).value
+    m = len(s)
+    assert all(hex.value((s + [d])[k]) is Some for k in range(m))
+    numberTake(s + [d], m)
+    assert (s + [d])[:m] == s
+    assert hex.number(s + [d], m) == hex.number(s, m)
+    assert (s + [d])[m] == d
+    assert all(hex.value((s + [d])[k]) is Some for k in range(m + 1))
+    assert hex.value((s + [d])[m]) is Some
+
+lemma numberTake(s: bytes, n: int):
+    require 0 <= n <= len(s) and n <= 15
+    require all(hex.value(s[k]) is Some for k in range(n))
+    ensure hex.number(s, n) == hex.number(s[:n], n)
+    decreases n
+    if n > 0:
+        numberTake(s, n - 1)
+        numberTake(s[:n], n - 1)
+        assert s[:n][n - 1] == s[n - 1]
+        assert s[:n][:n - 1] == s[:n - 1]
+        assert all(hex.value(s[k]) is Some for k in range(n - 1))
+        assert all(hex.value(s[:n][k]) is Some for k in range(n))
+        assert all(hex.value(s[k]) is Some for k in range(n))
+        assert hex.value(s[n - 1]) is Some
+        assert hex.value(s[:n][n - 1]) is Some
+        assert hex.number(s, n) == 16 * hex.number(s, n - 1) + hex.value(s[n - 1]).value
+        assert hex.number(s[:n], n) == 16 * hex.number(s[:n], n - 1) + hex.value(s[:n][n - 1]).value
+
+lemma lineRun(line: bytes):
+    require 1 <= len(line) and len(line) <= 8
+    require all(hex.value(c) is Some for c in line)
+    require hex.number(line, len(line)) > 0
+    ensure after(Size(""), line + "\r\n") == Chunk(hex.number(line, len(line)))
+    ensure given(Size(""), line + "\r\n") == ""
+    ensure used(Size(""), line + "\r\n") == len(line) + 2
+    sizeMore("", line)
+    digitsAllHex(line)
+    assert len(line) < lineLimit
+    assert digits(line, 0) == len(line)
+    assert all(hex.value(line[k]) is Some for k in range(digits(line, 0)))
+    assert digits(line, 0) <= 15
+    assert step(Size(line), '\r') == Size(line + "\r")
+    assert step(Size(line + "\r"), '\n') == begun(line)
+    assert line[digits(line, 0):] == "" and isExtension("")
+    assert begun(line) == Chunk(hex.number(line, len(line)))
+    assert after(Size(line), "\r\n") == Chunk(hex.number(line, len(line)))
+    assert given(Size(line), "\r\n") == ""
+    assert used(Size(line), "\r\n") == 2
+    pieces(Size(""), line, "\r\n")
+    assert after(Size(""), line + "\r\n") == after(after(Size(""), line), "\r\n")
+    sameAfter(after(Size(""), line), Size(line), "\r\n")
+    assert after(after(Size(""), line), "\r\n") == after(Size(line), "\r\n")
+    assert after(Size(""), line + "\r\n") == Chunk(hex.number(line, len(line)))
+    assert given(Size(""), line + "\r\n")
+        == given(Size(""), line) + given(after(Size(""), line), "\r\n")
+    assert given(Size(""), line + "\r\n") == ""
+    assert used(Size(""), line + "\r\n")
+        == used(Size(""), line) + used(after(Size(""), line), "\r\n")
+
+lemma sizeMore(prefix: bytes, line: bytes):
+    require all(hex.value(c) is Some for c in line)
+    require len(prefix) + len(line) <= lineLimit
+    ensure after(Size(prefix), line) == Size(prefix + line)
+    ensure given(Size(prefix), line) == ""
+    ensure used(Size(prefix), line) == len(line)
+    decreases len(line)
+    if len(line) == 0:
+        emptyBytes(line)
+        assert prefix + line == prefix
+    else:
+        c = line[0]
+        rest = line[1:]
+        parts(line)
+        catAssoc(prefix, [c], rest)
+        assert prefix + line == (prefix + [c]) + rest
+        assert hex.value(c) is Some
+        assert c != '\n'
+        assert not endsLine(prefix, c)
+        assert len(prefix) < lineLimit
+        assert step(Size(prefix), c) == Size(prefix + [c])
+        assert after(Size(prefix), line) == after(Size(prefix + [c]), rest)
+        assert given(Size(prefix), line) == given(Size(prefix + [c]), rest)
+        assert used(Size(prefix), line) == 1 + used(Size(prefix + [c]), rest)
+        assert len(prefix + [c]) + len(rest) == len(prefix) + len(line)
+        assert all(hex.value(x) is Some for x in rest)
+        sizeMore(prefix + [c], rest)
+
+lemma digitsAllHex(s: bytes):
+    require all(hex.value(c) is Some for c in s)
+    ensure digits(s, 0) == len(s)
+    digitsFrom(s, 0)
+
+lemma digitsFrom(s: bytes, i: int):
+    require 0 <= i <= len(s)
+    require all(hex.value(s[k]) is Some for k in range(i, len(s)))
+    ensure digits(s, i) == len(s) - i
+    decreases len(s) - i
+    if i == len(s):
+        pass
+    else:
+        assert hex.value(s[i]) is Some
+        digitsFrom(s, i + 1)
+
+lemma sameAfter(a: Stage, b: Stage, s: bytes):
+    require a == b
+    ensure after(a, s) == after(b, s)
+    pass
+
+lemma gapEnd():
+    ensure after(Gap(""), "\r\n") == Size("")
+    ensure given(Gap(""), "\r\n") == ""
+    ensure used(Gap(""), "\r\n") == 2
+    assert step(Gap(""), '\r') == Gap("\r")
+    assert step(Gap("\r"), '\n') == Size("")
+    assert after(Gap(""), "\r\n") == Size("")
+    assert given(Gap(""), "\r\n") == ""
+    assert used(Gap(""), "\r\n") == 2
 
 pub impl putChunk(mut out: bytes, data: bytes):
     if len(data) == 0:
@@ -999,3 +990,8 @@ fn putSize(mut out: bytes, n: int):
     if n >= 16:
         putSize(mut out, n // 16)
     out.push(hex.digit(n % 16))
+
+lemma sliceOne(s: bytes, i: int):
+    require 0 <= i and i < len(s)
+    ensure s[i:i + 1] == [s[i]]
+    pass

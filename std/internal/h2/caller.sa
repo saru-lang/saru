@@ -3,23 +3,6 @@ use std::net::header
 
 const cancelled = 8
 
-# A stream that this side has called and whose answer is not wholly over.
-# data from off on is the part of the call that still waits for room, requestOpen
-# says that the end of the call has not been sent yet, and sendEnds that it is to be
-# sent with the last of data. gotHeaders says that a final answer has come, gotEnd
-# that its body is whole, and held how many bytes of that body wait for release.
-type Open(
-    id: int,
-    delta: int,
-    data: bytes,
-    off: int,
-    requestOpen: bool,
-    sendEnds: bool,
-    gotHeaders: bool,
-    gotEnd: bool,
-    held: int
-)
-
 pub impl Caller:
     limits: Limits
     ghost sent: bytes
@@ -49,8 +32,10 @@ pub impl Caller:
         self.room,
         self.largest,
         self.called,
-        not self.dead and not self.goneAway
-            and self.called <= 0x7ffffffd and sum(1 for o in self.open if not o.gotEnd) < self.peerStreams
+        not self.dead
+            and not self.goneAway
+            and self.called <= 0x7ffffffd
+            and sum(1 for o in self.open if not o.gotEnd) < self.peerStreams
     )
     invariant 16384 <= self.largest < 0x1000000 and 0 <= self.room < 0x80000000
     invariant 0 <= self.called < 0x80000000
@@ -58,8 +43,10 @@ pub impl Caller:
     invariant 0 <= self.turn and 0 <= self.used and 0 <= self.blockParts
     invariant 0 <= self.blockStream < 0x80000000 and 0 <= self.goLast < 0x80000000
     invariant all(
-        0 < o.id <= self.called and -0x80000000 <= o.delta <= 0x80000000
-        and 0 <= o.off <= len(o.data) and 0 <= o.held <= self.limits.body
+        0 < o.id <= self.called
+            and -0x80000000 <= o.delta <= 0x80000000
+            and 0 <= o.off <= len(o.data)
+            and 0 <= o.held <= self.limits.body
         for o in self.open
     )
 
@@ -126,8 +113,9 @@ pub impl Caller:
                 invariant 0 <= self.blockStream < 0x80000000 and 0 <= self.goLast < 0x80000000
                 invariant all(
                     0 < o.id <= self.called
-                    and -0x80000000 <= o.delta <= 0x80000000
-                    and 0 <= o.off <= len(o.data) and 0 <= o.held <= self.limits.body
+                        and -0x80000000 <= o.delta <= 0x80000000
+                        and 0 <= o.off <= len(o.data)
+                        and 0 <= o.held <= self.limits.body
                     for o in self.open
                 )
                 invariant 0 <= at <= len(data)
@@ -181,10 +169,10 @@ pub impl Caller:
             assert out[:len(mid)] == mid
             assert out[:start] == mid[:start]
             self.sent = old(self).sent + out[start:]
-            assert all(
-                isTold(e, self.called, self.limits.body)
-                for e in events[len(old(events)):]
-            )
+            assert all(isTold(e, self.called, self.limits.body) for e in events[len(old(events)):])
+
+    pub impl isOver(self) -> bool:
+        return self.dead or self.goneAway or self.called > 0x7ffffffd
 
     pub impl isReady(self) -> bool:
         mut busy = 0
@@ -194,18 +182,13 @@ pub impl Caller:
             if not x.gotEnd:
                 busy += 1
         assert self.open[:len(self.open)] == self.open
-        return not self.dead and not self.goneAway
-            and self.called <= 0x7ffffffd and busy < self.peerStreams
-
-    pub impl isOver(self) -> bool:
-        return self.dead or self.goneAway or self.called > 0x7ffffffd
+        return not self.dead
+            and not self.goneAway
+            and self.called <= 0x7ffffffd
+            and busy < self.peerStreams
 
     pub impl call(
-        mut self,
-        headers: List[header.Header],
-        body: bytes,
-        ends: bool,
-        mut out: bytes
+        mut self, headers: List[header.Header], body: bytes, ends: bool, mut out: bytes
     ) -> Option[int]:
         start = len(out)
         proof:
@@ -405,12 +388,7 @@ pub impl Caller:
         return stream == 0 or stream % 2 == 0 or stream > self.called
 
     fn takeData(
-        mut self,
-        flags: int,
-        stream: int,
-        body: bytes,
-        mut events: List[Event],
-        mut w: bytes
+        mut self, flags: int, stream: int, body: bytes, mut events: List[Event], mut w: bytes
     ):
         require 0 <= flags < 256 and 0 <= stream < 0x80000000 and len(body) <= 16384
         ensure self.limits == old(self).limits and self.called == old(self).called
@@ -458,12 +436,7 @@ pub impl Caller:
             )
 
     fn takeHeaders(
-        mut self,
-        flags: int,
-        stream: int,
-        body: bytes,
-        mut events: List[Event],
-        mut w: bytes
+        mut self, flags: int, stream: int, body: bytes, mut events: List[Event], mut w: bytes
     ):
         require 0 <= flags < 256 and 0 <= stream < 0x80000000 and len(body) <= 16384
         ensure self.limits == old(self).limits and self.called == old(self).called
@@ -494,12 +467,7 @@ pub impl Caller:
             self.takeBlock(mut events, mut w)
 
     fn takeContinuation(
-        mut self,
-        flags: int,
-        stream: int,
-        body: bytes,
-        mut events: List[Event],
-        mut w: bytes
+        mut self, flags: int, stream: int, body: bytes, mut events: List[Event], mut w: bytes
     ):
         require 0 <= flags < 256 and 0 <= stream < 0x80000000 and len(body) <= 16384
         ensure self.limits == old(self).limits and self.called == old(self).called
@@ -570,7 +538,9 @@ pub impl Caller:
             assert 0 < stream <= self.called
             assert 200 <= status < 600
             assert streamOf(Replied(stream, status, parsed.value.headers)) == stream
-            assert isTold(Replied(stream, status, parsed.value.headers), self.called, self.limits.body)
+            assert isTold(
+                Replied(stream, status, parsed.value.headers), self.called, self.limits.body
+            )
             assert streamOf(Ended(stream)) == stream
             assert isTold(Ended(stream), self.called, self.limits.body)
             assert all(
@@ -578,13 +548,7 @@ pub impl Caller:
                 for k in range(len(old(events)), len(events))
             )
 
-    fn takeReset(
-        mut self,
-        stream: int,
-        body: bytes,
-        mut events: List[Event],
-        mut w: bytes
-    ):
+    fn takeReset(mut self, stream: int, body: bytes, mut events: List[Event], mut w: bytes):
         require 0 <= stream < 0x80000000 and len(body) <= 16384
         ensure self.limits == old(self).limits and self.called == old(self).called
         ensure events[:len(old(events))] == old(events)
@@ -613,13 +577,7 @@ pub impl Caller:
                 for k in range(len(old(events)), len(events))
             )
 
-    fn takeWindow(
-        mut self,
-        stream: int,
-        body: bytes,
-        mut events: List[Event],
-        mut w: bytes
-    ):
+    fn takeWindow(mut self, stream: int, body: bytes, mut events: List[Event], mut w: bytes):
         require 0 <= stream < 0x80000000 and len(body) <= 16384
         ensure self.limits == old(self).limits and self.called == old(self).called
         ensure events[:len(old(events))] == old(events)
@@ -685,8 +643,9 @@ pub impl Caller:
             invariant 0 <= self.blockStream < 0x80000000 and 0 <= self.goLast < 0x80000000
             invariant all(
                 0 < o.id <= self.called
-                and -0x80000000 <= o.delta <= 0x80000000
-                and 0 <= o.off <= len(o.data) and 0 <= o.held <= self.limits.body
+                    and -0x80000000 <= o.delta <= 0x80000000
+                    and 0 <= o.off <= len(o.data)
+                    and 0 <= o.held <= self.limits.body
                 for o in self.open
             )
             invariant 0 <= at <= len(body)
@@ -723,13 +682,7 @@ pub impl Caller:
                 return true
         return false
 
-    fn takeGoaway(
-        mut self,
-        stream: int,
-        body: bytes,
-        mut events: List[Event],
-        mut w: bytes
-    ):
+    fn takeGoaway(mut self, stream: int, body: bytes, mut events: List[Event], mut w: bytes):
         require 0 <= stream < 0x80000000 and len(body) <= 16384
         ensure self.limits == old(self).limits and self.called == old(self).called
         ensure events[:len(old(events))] == old(events)
@@ -753,14 +706,14 @@ pub impl Caller:
             invariant 0 <= self.blockStream < 0x80000000 and 0 <= self.goLast < 0x80000000
             invariant all(
                 0 < o.id <= self.called
-                and -0x80000000 <= o.delta <= 0x80000000
-                and 0 <= o.off <= len(o.data) and 0 <= o.held <= self.limits.body
+                    and -0x80000000 <= o.delta <= 0x80000000
+                    and 0 <= o.off <= len(o.data)
+                    and 0 <= o.held <= self.limits.body
                 for o in self.open
             )
             invariant events[:len(old(events))] == old(events)
             invariant all(
-                isTold(e, self.called, self.limits.body)
-                for e in events[len(old(events)):]
+                isTold(e, self.called, self.limits.body) for e in events[len(old(events)):]
             )
             decreases len(self.open) - i
             if self.open[i].id > last:
@@ -804,8 +757,9 @@ pub impl Caller:
             invariant 0 <= self.blockStream < 0x80000000 and 0 <= self.goLast < 0x80000000
             invariant all(
                 0 < o.id <= self.called
-                and -0x80000000 <= o.delta <= 0x80000000
-                and 0 <= o.off <= len(o.data) and 0 <= o.held <= self.limits.body
+                    and -0x80000000 <= o.delta <= 0x80000000
+                    and 0 <= o.off <= len(o.data)
+                    and 0 <= o.held <= self.limits.body
                 for o in self.open
             )
             invariant self.limits == old(self).limits and self.called == old(self).called
@@ -858,12 +812,11 @@ pub impl Caller:
             proof:
                 assert out[:start] == before[:start]
 
-type ReplyHead(status: int, headers: List[header.Header])
-
 # The status and headers of an answer, if they are sound.
 fn responseOf(hs: List[hpack.Field]) -> r: Option[ReplyHead]:
-    ensure r is None or 100 <= r.value.status < 1000
-        and all(header.isName(h.name) and header.isText(h.value) for h in r.value.headers)
+    ensure r is None
+        or 100 <= r.value.status < 1000
+            and all(header.isName(h.name) and header.isText(h.value) for h in r.value.headers)
     mut status = -1
     mut regular = false
     mut rest: List[header.Header] = []
@@ -903,3 +856,22 @@ fn statusOf(s: bytes) -> n: int:
     if s[0] < '1' or s[0] > '5' or s[1] < '0' or s[1] > '9' or s[2] < '0' or s[2] > '9':
         return -1
     return (s[0] - '0') * 100 + (s[1] - '0') * 10 + (s[2] - '0')
+
+# A stream that this side has called and whose answer is not wholly over.
+# data from off on is the part of the call that still waits for room, requestOpen
+# says that the end of the call has not been sent yet, and sendEnds that it is to be
+# sent with the last of data. gotHeaders says that a final answer has come, gotEnd
+# that its body is whole, and held how many bytes of that body wait for release.
+type Open(
+    id: int,
+    delta: int,
+    data: bytes,
+    off: int,
+    requestOpen: bool,
+    sendEnds: bool,
+    gotHeaders: bool,
+    gotEnd: bool,
+    held: int
+)
+
+type ReplyHead(status: int, headers: List[header.Header])

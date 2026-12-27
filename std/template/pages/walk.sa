@@ -1,6 +1,10 @@
 use std::encoding::json
 use std::template
 
+impl Pages:
+    pub impl run(self, name: string, data: json.Value) -> Result[string, template.Problem]:
+        return template.run(self.templates, name, data)
+
 # One node as it is to be, and the place after it.
 type Done(node: template.Node, place: Place)
 
@@ -37,30 +41,6 @@ pub impl check(move ts: List[template.Template]) -> Result[Pages, Problem]:
                         return Err(why)
     assert out[:len(out)] == out
     return Ok(Pages(out))
-
-pub impl parse(name: string, s: bytes) -> Result[Pages, Problem]:
-    match move template.parse(name, s):
-        case Ok(ts):
-            return check(ts)
-        case Err(why):
-            return Err(Syntax(why.at))
-
-proof noTags(e: template.Expression):
-    pass
-
-lemma templatesFail(ts: List[template.Template], i: int, n: int):
-    require 0 < i <= n <= len(ts) and guardedFirst(ts, i) is Err
-    ensure guardedFirst(ts, n) == guardedFirst(ts, i)
-    decreases n - i
-    if i < n:
-        templatesFail(ts, i, n - 1)
-
-lemma nodesFail(name: string, nodes: List[template.Node], i: int, n: int, p: Place, loop: Place):
-    require 0 < i <= n <= len(nodes) and walked(name, nodes, i, p, loop) is Err
-    ensure walked(name, nodes, n, p, loop) == walked(name, nodes, i, p, loop)
-    decreases n - i
-    if i < n:
-        nodesFail(name, nodes, i, n - 1, p, loop)
 
 fn walk(
     name: string, move nodes: List[template.Node], move p: Place, loop: Place
@@ -179,47 +159,6 @@ fn walkOne(
             assert one(name, whole, entry, loop) == Ok(Walked([whole], entry))
             return Ok(Done(template.Assign(var, value), p))
 
-fn wrapped(with: string, move e: template.Expression) -> r: template.Expression:
-    ensure r == call(with, e)
-    mut arguments: List[template.Expression] = []
-    proof:
-        inner = e
-    arguments.push(e)
-    assert arguments == [inner]
-    return template.Call(with.clone(), arguments)
-
-fn filled(move p: Place) -> r: Place:
-    ensure r == afterValue(p)
-    match move p:
-        case Before(tag, _):
-            return Filled(tag)
-        case Plain:
-            return Plain
-        case Tag(name):
-            return Tag(name)
-        case Within(tag):
-            return Within(tag)
-        case Naming(tag, name):
-            return Naming(tag, name)
-        case Named(tag, name):
-            return Named(tag, name)
-        case Value(tag, name, mark, start):
-            return Value(tag, name, mark, start)
-        case Filled(tag):
-            return Filled(tag)
-        case Broken:
-            return Broken
-        case Comment(dashes):
-            return Comment(dashes)
-        case Raw(tag, last, script):
-            return Raw(tag, last, script)
-
-fn styled(name: bytes, move e: template.Expression) -> r: template.Expression:
-    ensure r == (call("css", e) if name == "style" else e)
-    if name == "style":
-        return wrapped("css", e)
-    return e
-
 fn shownIn(p: Place, move e: template.Expression) -> r: Option[template.Expression]:
     ensure r == guarded(p, e)
     match p:
@@ -267,15 +206,29 @@ fn shownIn(p: Place, move e: template.Expression) -> r: Option[template.Expressi
         case _:
             return None
 
-fn hasLess(s: bytes) -> r: bool:
-    ensure r == ('<' in s)
-    for i, c in s:
-        invariant not ('<' in s[:i])
-        assert s[:i + 1] == s[:i] + [s[i]]
-        if c == '<':
-            return true
-    assert s[:len(s)] == s
-    return false
+fn wrapped(with: string, move e: template.Expression) -> r: template.Expression:
+    ensure r == call(with, e)
+    mut arguments: List[template.Expression] = []
+    proof:
+        inner = e
+    arguments.push(e)
+    assert arguments == [inner]
+    return template.Call(with.clone(), arguments)
+
+fn styled(name: bytes, move e: template.Expression) -> r: template.Expression:
+    ensure r == (call("css", e) if name == "style" else e)
+    if name == "style":
+        return wrapped("css", e)
+    return e
+
+# What may stand there or not.
+fn settled(name: string, move p: Place) -> r: Result[Place, Problem]:
+    ensure r == joined(name, p, p)
+    match loosened(p):
+        case Some(place):
+            return Ok(place)
+        case None:
+            return Err(Unclear(name.clone()))
 
 fn loosened(move p: Place) -> r: Option[Place]:
     ensure r == loose(p)
@@ -314,14 +267,41 @@ fn uncertain() -> r: Start:
     assert name == "%"
     return Way(name)
 
-# What may stand there or not.
-fn settled(name: string, move p: Place) -> r: Result[Place, Problem]:
-    ensure r == joined(name, p, p)
-    match loosened(p):
-        case Some(place):
-            return Ok(place)
-        case None:
-            return Err(Unclear(name.clone()))
+fn hasLess(s: bytes) -> r: bool:
+    ensure r == ('<' in s)
+    for i, c in s:
+        invariant not ('<' in s[:i])
+        assert s[:i + 1] == s[:i] + [s[i]]
+        if c == '<':
+            return true
+    assert s[:len(s)] == s
+    return false
+
+fn filled(move p: Place) -> r: Place:
+    ensure r == afterValue(p)
+    match move p:
+        case Before(tag, _):
+            return Filled(tag)
+        case Plain:
+            return Plain
+        case Tag(name):
+            return Tag(name)
+        case Within(tag):
+            return Within(tag)
+        case Naming(tag, name):
+            return Naming(tag, name)
+        case Named(tag, name):
+            return Named(tag, name)
+        case Value(tag, name, mark, start):
+            return Value(tag, name, mark, start)
+        case Filled(tag):
+            return Filled(tag)
+        case Broken:
+            return Broken
+        case Comment(dashes):
+            return Comment(dashes)
+        case Raw(tag, last, script):
+            return Raw(tag, last, script)
 
 fn join(name: string, move a: Place, move b: Place) -> r: Result[Place, Problem]:
     ensure r == joined(name, a, b)
@@ -348,6 +328,26 @@ fn startsAs(tag: bytes, attribute: bytes, mark: int, p: Place) -> r: bool:
         case _:
             return false
 
-impl Pages:
-    pub impl run(self, name: string, data: json.Value) -> Result[string, template.Problem]:
-        return template.run(self.templates, name, data)
+lemma nodesFail(name: string, nodes: List[template.Node], i: int, n: int, p: Place, loop: Place):
+    require 0 < i <= n <= len(nodes) and walked(name, nodes, i, p, loop) is Err
+    ensure walked(name, nodes, n, p, loop) == walked(name, nodes, i, p, loop)
+    decreases n - i
+    if i < n:
+        nodesFail(name, nodes, i, n - 1, p, loop)
+
+lemma templatesFail(ts: List[template.Template], i: int, n: int):
+    require 0 < i <= n <= len(ts) and guardedFirst(ts, i) is Err
+    ensure guardedFirst(ts, n) == guardedFirst(ts, i)
+    decreases n - i
+    if i < n:
+        templatesFail(ts, i, n - 1)
+
+proof noTags(e: template.Expression):
+    pass
+
+pub impl parse(name: string, s: bytes) -> Result[Pages, Problem]:
+    match move template.parse(name, s):
+        case Ok(ts):
+            return check(ts)
+        case Err(why):
+            return Err(Syntax(why.at))
