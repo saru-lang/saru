@@ -42,6 +42,7 @@ type Result struct {
 	Diagnostics []*core.Diagnostic `json:"diagnostics"`
 
 	Slowest []verify.Timing `json:"slowest"`
+	Took    Took            `json:"took"`
 
 	// Reminder says that the files have not the layout or the order that Format
 	// gives them, which is no mistake.
@@ -65,6 +66,15 @@ type Result struct {
 	Written []Written `json:"written,omitempty"`
 
 	program *core.Program
+}
+
+// Took says where the time of a check went.
+type Took struct {
+	// Loading is reading the package with all that it uses, Proving the search for
+	// proofs, and Trying the search for inputs that show what is wrong.
+	Loading time.Duration `json:"loading"`
+	Proving time.Duration `json:"proving"`
+	Trying  time.Duration `json:"trying"`
 }
 
 // Written says for which version of Saru a package was written.
@@ -159,11 +169,17 @@ func library(name string) (*frontend.Package, error) {
 }
 
 func CheckWith(dir string, o Options) (*Result, error) {
+	start := time.Now()
 	root, own, err := packageIn(dir)
 	if err != nil {
 		return nil, err
 	}
-	return checkPackage(root, own, o)
+	read := time.Since(start)
+	r, err := checkPackage(root, own, o)
+	if err == nil {
+		r.Took.Loading += read
+	}
+	return r, err
 }
 
 // checkPackage checks what was loaded. own says that it is a module that saru carries.
@@ -217,8 +233,9 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	stdShown := std.Embedded() || o.Entry == ""
 	root.Shown = stdShown && !root.Std
 	r := &Result{Diagnostics: []*core.Diagnostic{}}
+	start := time.Now()
 	prog, d := frontend.Load(root, std.Module)
-	if d != nil {
+	if r.Took.Loading = time.Since(start); d != nil {
 		r.Diagnostics = append(r.Diagnostics, d)
 		return r, nil
 	}
@@ -235,7 +252,9 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 		return nil, err
 	}
 	shown, sure := map[string]string{}, false
+	start = time.Now()
 	report, err := verify.Verify(prog, verify.Options{Proofs: cache.Proofs(kept), Std: own, Only: fn, Quick: o.Quick, First: o.First, StdProved: stdShown, Wrong: func(open map[string]bool) bool {
+		defer func(start time.Time) { r.Took.Trying = time.Since(start) }(time.Now())
 		var wg sync.WaitGroup
 		var mu sync.Mutex
 		for _, f := range prog.Fns {
@@ -258,6 +277,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	r.Took.Proving = time.Since(start) - r.Took.Trying
 	r.Proved, r.Reused, r.Slowest = report.Proved, report.Reused, report.Slowest
 	explain(prog, report.Failures)
 	failed, untried := blame(report.Failures, shown, sure)
