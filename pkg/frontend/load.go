@@ -454,6 +454,9 @@ func (c *checker) settle(pos core.Pos, ps []core.Param) []core.Param {
 
 func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 	from := c.asking(t.Pos)
+	if !strings.Contains(t.Name, stored) { // that would be a method of what is stored, and has its types
+		args = c.meantBy(t.params, args)
+	}
 	args = c.unmarked(t, t.mod, t.params, typesOf(t.Params, t.Result), args)
 	name := instanceName(t.mod.full(t.Name), args)
 	if d := c.prog.Def(name); d != nil {
@@ -717,6 +720,9 @@ func (c *checker) delivers(d *typeDecl, of *interfaceDecl) {
 		if b := builtinTypes[owner]; b != nil {
 			owner = methodsOf(b.Logic(), false)
 		}
+		if d.twin != nil && f.gives(selfType) {
+			owner = strings.TrimSuffix(owner, stored)
+		}
 		if c.defs[d.mod.full(owner+"."+f.Name)] == nil {
 			missing("fn", f.Name)
 		}
@@ -763,7 +769,12 @@ func (c *checker) adoptDef(d *core.Def, t *defDecl, args []*core.Type) {
 			if plainName(short) != p.Name || p.Name != short && !i.operates(p.Name) {
 				continue
 			}
-			self := c.instance(t.Pos, e, args[:len(e.params)], false)
+			self := (*core.Type)(nil)
+			if of == mapType {
+				self = c.mapOf(t.Pos, args[:len(e.params)])
+			} else {
+				self = c.instance(t.Pos, e, args[:len(e.params)], false)
+			}
 			if i.operates(p.Name) {
 				c.adoptSignOf(d, t, self)
 			}

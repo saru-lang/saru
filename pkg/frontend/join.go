@@ -700,6 +700,9 @@ func (e *typeEntry) twins() bool { return e != nil && e.machine != nil && e.mach
 // methodOf finds the code or the proof of a method of a type.
 func (c *checker) methodOf(e *typeEntry, name string) *fnDecl {
 	if f := c.fns[e.name+"."+name]; f != nil || !e.twins() {
+		if f == nil && tableOf(e.name) != "" {
+			f = c.fns[tableOf(e.name)+"."+name] // which a module beside that of the type gives it
+		}
 		return f
 	}
 	return c.fns[e.machine.twin.name+"."+name]
@@ -740,8 +743,8 @@ func (c *checker) selves(mods []*module) {
 						}
 						continue
 					}
-					if means == nil || c.defs[m.full(name)] != nil {
-						continue
+					if means == nil || c.defs[m.full(name)] != nil || d.twin != nil && p.gives(selfType) {
+						continue // withMaps finds the one of the declared type
 					}
 					own, def := *means, *means.Def
 					def.Name, def.Ghost, def.Params = name, true, as(p.Params, def.Params)
@@ -758,6 +761,15 @@ func (c *checker) selves(mods []*module) {
 			})
 		}
 	}
+}
+
+// gives says whether a function gives a value with one of a type in it.
+func (d *defDecl) gives(name string) bool {
+	var in func(t *core.Type) bool
+	in = func(t *core.Type) bool {
+		return t != nil && (t.Kind == core.Named && t.Name == name || in(t.Elem) || slices.ContainsFunc(t.Args, in))
+	}
+	return in(d.Result)
 }
 
 // stored says whether a function speaks of how values are stored, so that it is

@@ -45,7 +45,7 @@ type asked struct {
 type shape struct {
 	kind  shapeKind
 	most  uint64  // of a whole number that is stored in fewer than 64 bits
-	elem  *shape  // of a list or an Option
+	elem  *shape  // of a list, an Option, or the values of a Map
 	mod   *module // of a declared type
 	name  string
 	args  []*shape
@@ -64,6 +64,7 @@ const (
 	lengthShape // a Duration of it
 	listShape
 	maybeShape
+	tableShape // a Map from strings
 	namedShape
 	anyShape // a type parameter
 )
@@ -92,12 +93,62 @@ func (c *checker) derive(order []*module) {
 					continue
 				}
 				a := c.asksOf(of)
+				if !d.spec && !d.derived && m.holdsMap(d) {
+					m.promise(d)
+				}
 				if !m.has(d, a) {
 					c.write(m, d, n, a)
 				}
 			}
 		}
 	}
+}
+
+// holds says that a value of a declared type may have one of a type somewhere in it.
+func (m *module) holds(d *typeDecl, is func(m *module, name string) bool, seen map[*typeDecl]bool) bool {
+	if d == nil || seen[d] {
+		return false
+	}
+	seen[d] = true
+	var in func(t *core.Type) bool
+	in = func(t *core.Type) bool {
+		if t == nil {
+			return false
+		}
+		if in(t.Elem) || slices.ContainsFunc(t.Args, in) {
+			return true
+		}
+		if t.Kind != core.Named {
+			return false
+		}
+		of, name := m.reach(t.Name)
+		if is(of, name) {
+			return true
+		}
+		inner, _ := of.typeNamed(name)
+		return of.holds(inner, is, seen)
+	}
+	return slices.ContainsFunc(d.types(), in)
+}
+
+func (m *module) holdsMap(d *typeDecl) bool {
+	return m.holds(d, func(_ *module, name string) bool { return name == mapType }, map[*typeDecl]bool{})
+}
+
+func (m *module) holdsItself(d *typeDecl) bool {
+	return m.holds(d, func(of *module, name string) bool { return of == m && name == d.Name }, map[*typeDecl]bool{})
+}
+
+// promise lets a type of a file with code have a declaration of its own for promises,
+// as one of spec.sa has. They see a Map as a list, so what ofJson of json.Coded
+// gives there cannot be the value that is stored.
+func (m *module) promise(d *typeDecl) {
+	logic := &typeDecl{decl: d.decl, TypeDecl: &core.TypeDecl{Pos: d.Pos, Name: d.Name, Struct: d.Struct}, implements: d.implements}
+	for _, v := range d.Machine {
+		logic.Logic = append(logic.Logic, core.Variant{Name: v.Name, Fields: meantFields(v.Fields)})
+	}
+	m.logic = append(m.logic, logic)
+	d.derived = true
 }
 
 // reach finds the module and the short name that a name in the text of m means.
@@ -316,6 +367,9 @@ func (c *checker) write(m *module, d *typeDecl, at token, a *asked) {
 	if d.alias != nil || d.Machine == nil || w.impl != nil && w.impl.Model != nil {
 		w.refuse("its impl stores it in another way than it is declared, so it needs methods of its own")
 	}
+	if m.holdsMap(d) && m.holdsItself(d) {
+		w.refuse("it contains itself and a Map, and nothing says what a value that is stored so stands for; a List of a type with a name and a value can have the place of the Map")
+	}
 	c.coded++
 	w.mark = fmt.Sprintf("'%s'%d", d.Name, c.coded)
 	if len(d.params) > 0 {
@@ -406,6 +460,13 @@ func (w *deriver) shapeOf(m *module, t *core.Type, by map[string]*shape, where s
 			out.kind = stringShape
 			return out
 		}
+		if t.Name == mapType && len(t.Args) == 2 {
+			if k := w.shapeOf(m, t.Args[0], by, where); k.kind != stringShape {
+				w.refuse("%s is a Map with keys of the type %s, and only a string can be a name in %s; use Map[string, ...]", where, w.typed(k, inSpec), w.a.form.name)
+			}
+			out.kind, out.elem = tableShape, w.shapeOf(m, t.Args[1], by, where)
+			return out
+		}
 		out.kind = namedShape
 		out.mod, out.name = m.reach(t.Name)
 		if out.mod.path == timePath && len(t.Args) == 0 {
@@ -455,6 +516,8 @@ func (w *deriver) typed(s *shape, part int) string {
 		return stringType
 	case listShape:
 		return "List[" + w.typed(s.elem, part) + "]"
+	case tableShape:
+		return mapType + "[" + stringType + ", " + w.typed(s.elem, part) + "]"
 	case maybeShape:
 		return "Option[" + w.typed(s.elem, part) + "]"
 	case anyShape:
@@ -497,10 +560,17 @@ func (f form) hasStrings(s *shape) bool {
 	return s.kind == stringShape && (f.method("ofString") != nil || f.method("asString") != nil)
 }
 
+const insteadOfBytes = "use string, or for bytes that are no text what base64.encode gives of them"
+
+// onlyText says that a form has something for a string and nothing for bytes.
+func (f form) onlyText() bool {
+	return f.hasStrings(&shape{kind: stringShape}) && f.method("ofBytes") == nil && f.method("asBytes") == nil
+}
+
 // needs refuses a shape that a form cannot hold.
 func (w *deriver) needs(f form, s *shape, what string, write, read string) {
-	if s.kind == bytesShape && f.hasStrings(&shape{kind: stringShape}) && f.method("ofBytes") == nil && f.method("asBytes") == nil {
-		w.refuse("%s is bytes, and %s can hold only text; use string, or for bytes that are no text what base64.encode gives of them", s.where, f.name)
+	if s.kind == bytesShape && f.onlyText() {
+		w.refuse("%s is bytes, and %s can hold only text; %s", s.where, f.name, insteadOfBytes)
 	}
 	for _, n := range []struct {
 		asked, name string
@@ -596,6 +666,8 @@ func (w *deriver) frail(f form, s *shape, seen map[string]bool) bool {
 		return f.method("has"+f.kind(s)) != nil
 	case listShape:
 		return w.frail(*w.itemsOf(f), s.elem, seen)
+	case tableShape:
+		return w.frail(*w.membersOf(f), s.elem, seen)
 	case maybeShape:
 		return w.frail(f, s.elem, seen) || w.empty(f, s.elem)
 	case anyShape:

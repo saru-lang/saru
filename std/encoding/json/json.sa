@@ -1,5 +1,7 @@
 use std::encoding
 use std::encoding::hex
+use std::internal::keys
+use std::map
 use std::strconv
 use std::string as texts
 use std::time
@@ -68,6 +70,14 @@ pub impl Value =
 
     pub impl asList(self) -> Option[view List[Value]]:
         return asList(self)
+
+    pub impl ofMembers(take members: List[Member]) -> Value:
+        return Object(members)
+
+    pub impl asMembers(self) -> Option[view List[Member]]:
+        match self:
+            case Object(members): return Some(members)
+            case _: return None
 
     pub impl ofRecord(names: List[string], take parts: List[Option[Value]]) -> Value:
         proof:
@@ -263,6 +273,50 @@ lemma itemsComeBack[T: Coded](xs: List[T], i: int):
         xs[i].jsonComesBack()
         itemsComeBack(xs, i + 1)
         assert xs[:i + 1] == xs[:i] + [xs[i]]
+
+impl Map[K: keys.StringKey, V: Coded] implements Coded:
+    impl toJson(self) -> Value:
+        mut out: List[Member] = []
+        out.reserve(len(self))
+        for i, k, v in self:
+            invariant out == [Member(e.key.toName(), e.value.toJson()) for e in self[:i]]
+            out.push(Member(k.toName(), v.toJson()))
+        return Object(out)
+
+    impl ofJson(v: Value) -> Result[Map[K, V], encoding.Mismatch]:
+        members = try v.asMembers() else Err(encoding.Mismatch([], encoding.Unlike("a record")))
+        mut out: Map[K, V] = Map.new()
+        for i, m in members:
+            invariant entriesOf(members, i, out) == entriesOf(members, 0, [])
+            key = K.ofName(m.name)
+            if key in out:
+                return Err(encoding.Mismatch([encoding.Field(m.name.clone())], encoding.Twice))
+            x = try V.ofJson(m.value) else why: Err(encoding.within(encoding.Field(m.name.clone()), why))
+            out.add(key, x)
+        return Ok(out)
+
+    impl hasJson(self) -> bool:
+        for i, _, v in self:
+            invariant all(e.value.hasJson() for e in self[:i])
+            if not v.hasJson():
+                return false
+        return true
+
+    proof jsonComesBack(self):
+        assert self[:0] == []
+        entriesComeBack(self, 0)
+
+lemma entriesComeBack[K: keys.StringKey, V: Coded](m: Map[K, V], i: int):
+    require map.unique(m) and all(e.value.keepsJson() for e in m) and 0 <= i <= len(m)
+    ensure entriesOf([Member(e.key.toName(), e.value.toJson()) for e in m], i, m[:i]) == Ok(m)
+    decreases len(m) - i
+    if i < len(m):
+        m[i].key.nameComesBack()
+        m[i].value.jsonComesBack()
+        entriesComeBack(m, i + 1)
+        assert not m[:i].has(m[i].key)
+        assert map.Entry(m[i].key, m[i].value) == m[i]
+        assert m[:i + 1] == m[:i] + [m[i]]
 
 pub impl encode[T: Coded](x: T) -> string:
     v = x.toJson()

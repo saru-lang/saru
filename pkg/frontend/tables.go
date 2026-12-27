@@ -113,6 +113,12 @@ func (c *checker) entriesOf(t *core.Type) []*core.Type {
 	return nil
 }
 
+// mapOf gives the type that a Map is in promises.
+func (c *checker) mapOf(pos core.Pos, args []*core.Type) *core.Type {
+	entry := c.types[c.mods[mapPath].full("Entry")]
+	return &core.Type{Kind: core.List, Elem: c.instance(pos, entry, args, false)}
+}
+
 // writtenTable gives a Map or a Set that is written out. In promises, it is the list
 // of its entries or values. Code makes one of that list, by a function that requires
 // that nothing is there twice.
