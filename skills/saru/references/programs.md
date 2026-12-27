@@ -185,18 +185,16 @@ A coroutine without a name that runs out of memory [ends alone](coroutines.md#wh
 For HTTP, a type `implements http.Handler`:
 
 ```python
-type Hello(greeting: bytes) implements http.Handler
+type Hello(greeting: string) implements http.Handler
 
 impl Hello:
-    greeting: bytes
+    greeting: string
 
     fn right(self, r: http.Request, a: http.Response) -> bool:
         return a.status == 200
 
     fn serve(self, r: http.Request, client: net.Addr) -> http.Response:
-        mut page = self.greeting.clone()
-        page.append(r.path)
-        return http.Response(200, http.Plain, [], page)
+        return http.Response(200, http.Plain, [], f"{self.greeting}{r.path}")
 
 impl hello() -> bool:
     return http.listenAndServe("127.0.0.1:8080", Hello("hello ")) is Ok
@@ -205,6 +203,8 @@ impl hello() -> bool:
 `right` says which answers are right for a request, and `serve` is proved to give one. `client` is where the request came from, which `client.text()` writes. Many coroutines call `serve` at once and only read the handler. What changes is read from a `Share[Latest[T]]` in a field if it is [replaced as a whole](coroutines.md#the-latest-value), or else belongs to one coroutine that the handler asks through a `Sender` in a field, as [a server that answers](coroutines.md#the-usual-programs) does; a type with a `Sender` in a field is declared next to its `impl`, because `spec.sa` says nothing of channels. `examples/poll` shows this together with `http.serve`, which takes a listener that can be shut down. `http.serveWithin` also takes limits of time.
 
 An answer has a status, the kind of its body, more headers and the body. `http.isSafe` must hold for it, which the literal cases prove by themselves: names and values of headers are plain text, and the headers that say where a message ends are not among them. `http.header(r, name)` and `http.cookie(r, name)` read what came with a request.
+
+`r.method`, `r.path` with the query, and `http.place(r)` without it are strings of visible ASCII signs, because a request with others gets 400, so they can stand in a log as they are. The body, the values of headers and cookies, and what percent signs stand for, as in `http.field` and `http.part`, are `bytes`. `string.of` says whether they are text.
 
 Several pages and more than whole answers are a [web application](#web-applications).
 
@@ -250,8 +250,7 @@ fn about(r: http.Request) -> http.Response:
           decreases size(self)
           served = self.to.serve(r, client, mut talk)
           status = talk.status()
-          asked: bytes = f"{r.method} {r.path}"
-          log.print(f"{strconv.quote(asked)} {status.value if status is Some else 0}")
+          log.print(f"{r.method} {r.path} {status.value if status is Some else 0}")
           return served
   ```
 
@@ -286,7 +285,7 @@ impl Live:
 
 ## Servers that keep their state
 
-`http.serveLogged(place, file, first)` adds each request that may change something to a file, and syncs the file before it sends the answer. When it starts, it takes the state `first`, does the requests in the file again and drops an incomplete one at the end. Both are proved, on the contracts of `std/syscall`. The place is a port, which answers this machine only, or an address with a port, such as `0.0.0.0:8080`, which lets others in.
+`http.serveLogged(place, file, first)` adds each request that may change something to a file, and syncs the file before it sends the answer. When it starts, it takes the state `first`, does the requests in the file again and drops an incomplete one at the end. Both are proved, on the contracts of `std/syscall`. If the file has a whole record that it cannot read, such as a request that an older version took, it does not start: it changes nothing and gives `Err(http.Unreadable(at))` with the byte where that begins. `http.text(why)` says so in words. The place is a port, which answers this machine only, or an address with a port, such as `0.0.0.0:8080`, which lets others in.
 
 The state is a type that `implements http.Server`. `spec.sa` says what its answers are, and which state a list of requests leads to:
 

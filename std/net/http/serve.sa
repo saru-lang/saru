@@ -24,7 +24,7 @@ fn turn[S: Server](mut app: S, mut log: bytes, mut out: bytes, s: bytes, at: tim
         case More:
             return Turn(0, true)
         case Bad(status):
-            why = Response(status, Plain, [], reason(status).clone())
+            why = Response(status, Plain, [], reason(status).bytes.clone())
             appendResponse(mut out, why, false, false)
             return Turn(0, false)
         case Got(r, length, keep):
@@ -173,20 +173,28 @@ lemma logsJoin(a: bytes, b: bytes):
         recordStays(a, b)
         logsJoin(a[wholeRecord(a).value:], b)
 
-# Does again what the log says, from the state in saved, and returns how much of it is whole.
-fn replay[S: Server](mut app: S, log: view bytes, ghost saved: bytes) -> int:
+# How much of a log could be done again, and whether what follows is no whole record. If it
+# is one, its request is none that parse takes.
+type Replayed(length: int, ended: bool)
+
+# Does again what the log says, from the state in saved.
+fn replay[S: Server](mut app: S, log: view bytes, ghost saved: bytes) -> Replayed:
     require app.after(saved, [])
-    ensure 0 <= result <= len(log) and intact(log[:result])
-    ensure app.after(saved, logged(log[:result])) and logged(log) == logged(log[:result])
+    ensure 0 <= result.length <= len(log) and intact(log[:result.length])
+    ensure app.after(saved, logged(log[:result.length])) and logged(log) == logged(log[:result.length])
+    ensure result.ended == (wholeRecord(log[result.length:]) is None)
     mut used = 0
+    mut ended = false
     mut more = true
     while more:
         invariant 0 <= used <= len(log) and intact(log[:used]) and app.after(saved, logged(log[:used]))
         invariant logged(log) == logged(log[:used]) + (logged(log[used:]) if more else [])
+        invariant (not more or not ended) and (more or ended == (wholeRecord(log[used:]) is None))
         decreases len(log) - used + (1 if more else 0)
         rest = log[used:]
         record = wholeRecord(rest)
         if record is None:
+            ended = true
             more = false
         else:
             n = record.value
@@ -208,7 +216,7 @@ fn replay[S: Server](mut app: S, log: view bytes, ghost saved: bytes) -> int:
                     more = false
                 case Bad(_):
                     more = false
-    return used
+    return Replayed(used, ended)
 
 lemma oneRecord(log: bytes, n: int):
     require wholeRecord(log) == Some(n) and parse(log[21:n], stamp(fromBytes(log[7:], 7))) is Got
@@ -464,27 +472,27 @@ fn placeOf(s: bytes) -> Option[Place]:
         return None
     return Some(Place(address, number))
 
-pub impl serveLogged[S: Server](place: bytes, file: bytes, take first: S) -> Result[Void, errors.Problem]:
+pub impl serveLogged[S: Server](place: bytes, file: bytes, take first: S) -> Result[Void, Stop]:
     if len(file) == 0 or strings.index(file, "\0") is Some:
-        return Err(errors.Invalid)
+        return Err(Lost(errors.Invalid))
     mut path = file.clone()
     path.push(0)
     return work(place, path, first)
 
 # path ends with a zero.
-fn work[S: Server](place: bytes, path: bytes, take first: S) -> Result[Void, errors.Problem]:
+fn work[S: Server](place: bytes, path: bytes, take first: S) -> Result[Void, Stop]:
     require len(path) > 0 and path[len(path) - 1] == 0 and first.after("", [])
     where = placeOf(place)
     if where is None:
-        return Err(errors.Invalid)
-    mut file = try errors.given(syscall.open(path))
+        return Err(Lost(errors.Invalid))
+    mut file = try errors.given(syscall.open(path)) else why: Err(Lost(why))
     mut held: bytes = []
     held.reserve(1048576)
     failed = syscall.readAll(file, mut held)
-    try errors.done(failed)
+    try errors.done(failed) else why: Err(Lost(why))
     begins = logStart(held)
     if begins is None:
-        return Err(errors.Garbled)
+        return Err(Unreadable(0))
     from = begins.value
     proof:
         mut saved: bytes = held[28:from] if from > 0 else ""
@@ -494,10 +502,13 @@ fn work[S: Server](place: bytes, path: bytes, take first: S) -> Result[Void, err
             case Some(before):
                 app = before
             case None:
-                return Err(errors.Garbled)
-    whole = replay(mut app, held[from:], saved)
+                return Err(Unreadable(0))
+    done = replay(mut app, held[from:], saved)
+    whole = done.length
+    if not done.ended:
+        return Err(Unreadable(from + whole))
     if whole < len(held) - from:
-        try errors.done(syscall.truncate(file, from + whole))
+        try errors.done(syscall.truncate(file, from + whole)) else why: Err(Lost(why))
     proof:
         mut disk: bytes = held[from:][:whole]
     mut left = longest
@@ -508,9 +519,9 @@ fn work[S: Server](place: bytes, path: bytes, take first: S) -> Result[Void, err
 
     proof:
         acts += [outside.Other]
-    listener = try errors.given(syscall.listen(where.value.address, where.value.port))
-    queue = try errors.given(syscall.queue())
-    try errors.done(syscall.watch(queue, listener, 0))
+    listener = try errors.given(syscall.listen(where.value.address, where.value.port)) else why: Err(Lost(why))
+    queue = try errors.given(syscall.queue()) else why: Err(Lost(why))
+    try errors.done(syscall.watch(queue, listener, 0)) else why: Err(Lost(why))
     mut allOf: List[Connection] = []
     mut events: List[int] = []
     events.reserve(1024)
@@ -526,7 +537,7 @@ fn work[S: Server](place: bytes, path: bytes, take first: S) -> Result[Void, err
         invariant log == "" and intact(disk) and app.after(saved, logged(disk)) and all(fine(c) for c in allOf)
         n = syscall.wait(queue, mut events, pause // time.nanosecond)
         if n != syscall.disturbed:
-            try errors.done(n)
+            try errors.done(n) else why: Err(Lost(why))
         # The log counts milliseconds, and a request has the time that it finds there.
         came = time.now()
         at = time.floor(came, time.millisecond)
@@ -545,7 +556,7 @@ fn work[S: Server](place: bytes, path: bytes, take first: S) -> Result[Void, err
             elif 0 <= socket and socket < len(allOf):
                 receive(mut app, mut log, mut out, mut parts, mut inbox, mut allOf[socket], socket, at, saved, disk)
         if len(log) > 0:
-            try save(file, log)
+            try save(file, log) else why: Err(Lost(why))
             proof:
                 disk = disk + log
             left -= len(log)
@@ -557,7 +568,7 @@ fn work[S: Server](place: bytes, path: bytes, take first: S) -> Result[Void, err
                 case None:
                     pass
                 case Some(now):
-                    next = try begin(path, now, at)
+                    next = try begin(path, now, at) else why: Err(Lost(why))
                     if next is Some:
                         proof:
                             saved = now
@@ -569,6 +580,8 @@ fn work[S: Server](place: bytes, path: bytes, take first: S) -> Result[Void, err
         if time.ticks() - swept >= pause:
             hangUpIdle(mut allOf, at)
             swept = time.ticks()
+
+pub impl text(s: Stop) -> string
 
 lemma wholeIsStamp(t: time.Time):
     require time.isTime(t) and time.epoch <= t

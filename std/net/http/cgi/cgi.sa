@@ -7,6 +7,7 @@ use std::net::url
 use std::os
 use std::os::exec
 use std::strconv
+use std::string as texts
 use std::strings
 use std::time
 
@@ -32,7 +33,7 @@ pub impl Script:
                         pass
             case Err(_):
                 pass
-        body = http.reason(502).clone()
+        body = http.reason(502).bytes.clone()
         proof:
             failureIsSafe(body)
         return http.Response(502, http.Plain, [], body)
@@ -143,7 +144,10 @@ pub impl asked(variables: List[bytes]) -> Option[Asked]:
     if len(kind) > 0 and textproto.isValue(kind):
         hs.push(textproto.Header("Content-Type", kind.clone()))
     assert hs == headersOf(variables, len(variables)) + ([textproto.Header("Content-Type", kind)] if kind != "" and textproto.isValue(kind) else [])
-    return Some(Asked(method, target, headOf(hs)))
+    proof:
+        textproto.nameIsText(method)
+        texts.asciiIsText(target)
+    return Some(Asked(string.ofValid(method), string.ofValid(target), headOf(hs)))
 
 pub impl client(variables: List[bytes]) -> net.Addr
 
@@ -151,7 +155,7 @@ pub impl write(r: http.Response) -> bytes:
     mut status = strconv.intText(r.status)
     status.push(' ')
     status.append(http.reason(r.status))
-    mut lines = [textproto.Header("Status", status), textproto.Header("Content-Type", http.kindText(r.kind).clone())]
+    mut lines = [textproto.Header("Status", status), textproto.Header("Content-Type", http.kindText(r.kind).bytes.clone())]
     lines.append(r.headers.clone())
     mut out = textproto.write(lines)
     out.append(r.body)
@@ -166,10 +170,12 @@ pub impl answer(output: bytes) -> Option[http.Response]:
             location = textproto.get(head.headers, "location")
             if kind is None and state is None and location is None:
                 return None
+            mut what: http.Kind = http.Plain
             match kind:
                 case Some(value):
                     if not textproto.isText(value):
                         return None
+                    what = http.Other(try string.of(value.clone()))
                 case None:
                     pass
             mut others: List[textproto.Header] = []
@@ -182,12 +188,6 @@ pub impl answer(output: bytes) -> Option[http.Response]:
                     others.push(h.clone())
                 assert [g for g in head.headers[:i + 1] if http.isFree(g) and not strings.equalFold(g.name, "status") and not strings.equalFold(g.name, "content-type")] == others
             assert head.headers[:len(head.headers)] == head.headers
-            mut what: http.Kind = http.Plain
-            match kind:
-                case Some(value):
-                    what = http.Other(value.clone())
-                case None:
-                    pass
             return Some(http.Response(status, what, others, output[head.next:].clone()))
         case Err(_):
             return None
@@ -208,7 +208,7 @@ pub impl serve[H: http.Handler](h: H) -> Result[Void, errors.Problem]:
                 break
     match asked(told):
         case Some(q):
-            a = h.serve(http.Request(q.method, q.target, q.head, body, time.now(), []), client(told))
+            a = h.serve(http.Request(q.method.clone(), q.target.clone(), q.head, body, time.now(), []), client(told))
             out = os.output()
             try out.write(write(a))
             return Ok
@@ -293,8 +293,9 @@ pub impl variables(s: Script, r: http.Request, client: net.Addr) -> List[bytes]:
     if len(client.ip) == 4 or len(client.ip) == 16:
         from = netip.format(client.ip)
     mut query: bytes = []
-    if len(path) < len(r.path):
-        query = r.path[len(path) + 1:].clone()
+    target: view bytes = r.path
+    if len(path) < len(target):
+        query = target[len(path) + 1:].clone()
     mut info: bytes = path.clone()
     if strings.hasPrefix(path, s.root):
         info = path[len(s.root):].clone()

@@ -1,6 +1,8 @@
 package toolchain
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"math/rand"
@@ -8,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -243,6 +246,9 @@ func TestServiceSpeaksHTTP(t *testing.T) {
 		{"two lengths", []string{"POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx"}, bad},
 		{"a name with a blank", []string{"POST / HTTP/1.1\r\nContent-Length : 1\r\n\r\nx"}, bad},
 		{"lines without a return", []string{"GET / HTTP/1.1\r\nA: b\nHost: x\r\n\r\n"}, bad},
+		{"a path that is no ASCII", []string{"GET /customer/\xc3\xa9 HTTP/1.1\r\n\r\n"}, bad},
+		{"a path with a command to a terminal", []string{"GET /\x1b[2J HTTP/1.1\r\n\r\n"}, bad},
+		{"a method that is no word", []string{"G\xff /customer/1 HTTP/1.1\r\n\r\n"}, bad},
 		{"nonsense", []string{"\x00\x01\r\n\r\n"}, bad},
 	} {
 		if got := s.answer(len(c.out), c.in...); got != c.out {
@@ -388,14 +394,82 @@ const notesCode = `impl Notebook:
         return Some(Notebook(n, saved[4:].clone()))
 `
 
-const notesMain = `use std::errors
-use std::net::http
+const notesMain = `use std::net::http
+use std::os
 
-fn main(args: List[bytes]) -> Result[Void, errors.Problem]:
-    if len(args) != 2:
-        return Err(errors.Invalid)
-    return http.serveLogged(args[0], args[1], Notebook.empty())
+fn main(args: List[bytes]) -> int:
+    match http.serveLogged(args[0], args[1], Notebook.empty()):
+        case Ok:
+            return 0
+        case Err(why):
+            _ = os.problems().write(f"{http.text(why)}\n")
+            return 1
 `
+
+// logRecord is a request as the file of a server holds it.
+func logRecord(request string) []byte {
+	const at = 1_700_000_000_000
+	sum := at % 2147483647
+	for _, c := range []byte(request) {
+		sum = (sum*16807 + int(c)) % 2147483647
+	}
+	var out []byte
+	for _, n := range []int{len(request), at, sum} {
+		for range 7 {
+			out = append(out, byte(n))
+			n >>= 8
+		}
+	}
+	return append(out, request...)
+}
+
+// A record that was cut off ends the file. One that is whole and holds a request that is
+// taken no more, as version 0.3.0 could write it, is no end: the server does not start,
+// says where it is, and leaves the file as it is.
+func TestServiceLosesNoRequestOfItsFile(t *testing.T) {
+	t.Parallel()
+	s := serveFiles(t, map[string]string{"spec.sa": notesSpec, "notes.sa": notesCode, "main.sa": notesMain})
+	s.kill()
+	note := func(path, body string) []byte {
+		return logRecord(fmt.Sprintf("POST %s HTTP/1.1\r\nContent-Length: %d\r\n\r\n%s", path, len(body), body))
+	}
+	good, saved := append(note("/", "one"), note("/a?b", "two")...), append([]byte("saved:\n"), logRecord("\x00\x00\x00\x05five")...)
+	for _, c := range []struct {
+		name string
+		log  []byte
+		at   int // where it stops, or -1
+		says string
+	}{
+		{"whole", good, -1, "2:two"},
+		{"cut off", append(slices.Clone(good), note("/", "three")[:40]...), -1, "2:two"},
+		{"cut off in the request that is taken no more", append(slices.Clone(good), note("/\xe9", "three")[:40]...), -1, "2:two"},
+		{"saved", append(slices.Clone(saved), good...), -1, "7:two"},
+		{"in the middle", slices.Concat(good, note("/\xe9", "x"), good), len(good), ""},
+		{"at the end", slices.Concat(good, note("/\x1b[2J", "x")), len(good), ""},
+		{"behind a saved state", slices.Concat(saved, good, note("/é", "x"), good), len(saved) + len(good), ""},
+	} {
+		if err := os.WriteFile(s.log, c.log, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if c.at < 0 {
+			s.start()
+			if got := s.talk("GET / HTTP/1.1\r\nConnection: close\r\n\r\n"); !strings.HasSuffix(got, "\r\n\r\n"+c.says) {
+				t.Errorf("%s: %q", c.name, got)
+			}
+			s.kill()
+			continue
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		out, err := exec.CommandContext(ctx, s.exe, fmt.Sprint(s.port), s.log).CombinedOutput()
+		cancel()
+		if want := fmt.Sprintf("the file of the server cannot be read from byte %d on, and stays as it is\n", c.at); err == nil || string(out) != want {
+			t.Errorf("%s: %v, %q", c.name, err, out)
+		}
+		if now, err := os.ReadFile(s.log); err != nil || !bytes.Equal(now, c.log) {
+			t.Errorf("%s: the file has changed, %v", c.name, err)
+		}
+	}
+}
 
 // The file of a server that saves its state stays short, and has all that was
 // answered whenever the server is killed.
@@ -463,7 +537,7 @@ func TestServiceSavesItsState(t *testing.T) {
 	}
 	log[30] ^= 1 // what is damaged is not taken for a new beginning
 	os.WriteFile(s.log, log, 0o600)
-	if out, err := exec.Command(s.exe, fmt.Sprint(s.port), s.log).CombinedOutput(); err == nil || !strings.Contains(string(out), "what came is broken") {
+	if out, err := exec.Command(s.exe, fmt.Sprint(s.port), s.log).CombinedOutput(); err == nil || !strings.Contains(string(out), "cannot be read from byte 0 on") {
 		t.Errorf("a damaged file: %v, %s", err, out)
 	}
 }

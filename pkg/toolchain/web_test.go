@@ -161,8 +161,9 @@ impl f(s: bytes) -> bytes:
     for i in range(len(lines)):
         words = strings.splitN(lines[i], " ", 3)
         if len(words) == 3:
-            if textproto.isName(words[0]):
-                match http.errand(words[0], words[1], "text/plain", words[2]):
+            method = string.of(words[0].clone())
+            if method is Some and textproto.isName(method.value):
+                match http.errand(method.value, words[1], "text/plain", words[2]):
                     case Some(e):
                         r = c.send(e)
                         note(mut out, r)

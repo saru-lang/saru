@@ -4,6 +4,7 @@ use std::internal::h2
 use std::net::textproto
 use std::net::url
 use std::strconv
+use std::string as texts
 use std::strings
 use std::time
 
@@ -85,8 +86,8 @@ lemma namesJoin(a: List[textproto.Header], b: List[textproto.Header]):
         assert h in a or h in b
 
 proof fieldsAreRequest(c: Call):
-    assert textproto.isName(c.method) and len(c.host) > 0 and url.isClean(c.host)
-    assert len(c.target) > 0 and url.isClean(c.target)
+    assert textproto.isName(c.method) and c.host != "" and url.isClean(c.host)
+    assert c.target != "" and url.isClean(c.target)
     assert all(isFree(h) for h in c.headers)
     nameIsText(c.method)
     cleanIsText(c.host)
@@ -94,7 +95,7 @@ proof fieldsAreRequest(c: Call):
     assert textproto.isText("https")
     assert textproto.isText(":method") and textproto.isText(":scheme")
     assert textproto.isText(":authority") and textproto.isText(":path")
-    assert len(c.method) > 0 and len(c.target) > 0
+    assert c.target.bytes != ""
     assert all(textproto.isText(h.value) for h in c.headers)
     assert all(textproto.isName(h.name) for h in c.headers)
     intTextIsText(len(c.body))
@@ -125,7 +126,7 @@ proof fieldsAreRequest(c: Call):
     assert callFields(c, "https")[1].name == ":scheme"
     assert callFields(c, "https")[2].name == ":authority"
     assert callFields(c, "https")[3].name == ":path"
-    assert callFields(c, "https")[0].value != "" and callFields(c, "https")[3].value != ""
+    assert textproto.isName(callFields(c, "https")[0].value) and callFields(c, "https")[3].value != "" and url.isClean(callFields(c, "https")[3].value)
     assert len(callFields(c, "https")) >= 4
     assert h2.isRequest(callFields(c, "https"))
 
@@ -200,11 +201,11 @@ lemma freesJoin(a: List[textproto.Header], b: List[textproto.Header]):
 
 proof throughIsSound(c: Call, proxy: url.Url):
     assert textproto.isName(c.method)
-    assert len(c.host) > 0 and url.isClean(c.host)
-    assert len(c.target) > 0 and url.isClean(c.target)
+    assert c.host != "" and url.isClean(c.host)
+    assert c.target != "" and url.isClean(c.target)
     assert all(isFree(h) for h in c.headers)
     assert url.isClean("http://" + c.host + c.target)
-    assert len("http://" + c.host + c.target) > 0
+    assert "http://" + c.host + c.target != ""
     assert callThrough(c, proxy) == c.with(
         target = "http://" + c.host + c.target,
         headers = c.headers + authority(proxy.user)
@@ -261,7 +262,7 @@ pub impl portOf(u: url.Url) -> int:
 pub impl fieldsOf(r: Response, length: Option[int]) -> List[textproto.Header]:
     mut kind: List[textproto.Header] = []
     if not hasNoBody(r.status):
-        kind = [textproto.Header("content-type", kindText(r.kind))]
+        kind = [textproto.Header("content-type", kindText(r.kind).bytes.clone())]
     mut size: List[textproto.Header] = []
     if length is Some and not hasNoBody(r.status):
         size = [textproto.Header("content-length", strconv.intText(length.value))]
@@ -285,12 +286,12 @@ pub impl fieldsOf(r: Response, length: Option[int]) -> List[textproto.Header]:
     out.append(rest)
     return out
 
-pub impl callFields(c: Call, scheme: bytes) -> List[textproto.Header]:
+pub impl callFields(c: Call, scheme: string) -> List[textproto.Header]:
     first = [
-        textproto.Header(":method", c.method.clone()),
-        textproto.Header(":scheme", scheme.clone()),
-        textproto.Header(":authority", c.host.clone()),
-        textproto.Header(":path", c.target.clone())
+        textproto.Header(":method", c.method.bytes.clone()),
+        textproto.Header(":scheme", scheme.bytes.clone()),
+        textproto.Header(":authority", c.host.bytes.clone()),
+        textproto.Header(":path", c.target.bytes.clone())
     ]
     mut size: List[textproto.Header] = []
     if c.body != "" or c.method == "POST" or c.method == "PUT" or c.method == "PATCH":
@@ -369,8 +370,11 @@ pub impl headOf(hs: List[textproto.Header]) -> bytes:
         assert head == strings.join(specHost + specOthers + specCookies, "\n")
     return head
 
-pub impl requestOf(hs: List[textproto.Header], head: bytes, take body: bytes, at: time.Time) -> Request from hs, head:
-    return Request(hs[0].value, hs[3].value, head, body, at, [])
+pub impl requestOf(hs: List[textproto.Header], head: bytes, take body: bytes, at: time.Time) -> Request from head:
+    proof:
+        textproto.nameIsText(hs[0].value)
+        texts.asciiIsText(hs[3].value)
+    return Request(string.ofValid(hs[0].value.clone()), string.ofValid(hs[3].value.clone()), head, body, at, [])
 
 impl authority(user: bytes) -> List[textproto.Header]:
     if user == "":
@@ -381,7 +385,7 @@ impl authority(user: bytes) -> List[textproto.Header]:
     return [textproto.Header("Proxy-Authorization", val)]
 
 pub impl callThrough(c: Call, proxy: url.Url) -> Call:
-    mut target: bytes = "http://"
+    mut target: string = "http://"
     target.append(c.host)
     target.append(c.target)
     mut hs: List[textproto.Header] = []

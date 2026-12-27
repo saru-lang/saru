@@ -4,6 +4,7 @@ use std::net::http
 use std::net::http::stream
 use std::net::textproto
 use std::net::url
+use std::string as texts
 use std::strings
 use std::time
 
@@ -56,11 +57,12 @@ pub impl Table:
         self, r: http.Request, client: net.Addr, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
         decreases size(self)
-        match self.find(r.method, http.place(r)):
+        path: view bytes = r.path
+        match self.find(r.method, path[:url.findByte(path, '?', 0)]):
             case Way(i, parts):
                 mut all_ = r.parts.clone()
                 all_.append(parts)
-                asked = http.Request(r.method, r.path, r.head, r.body.clone(), r.at, all_)
+                asked = http.Request(r.method.clone(), r.path.clone(), r.head, r.body.clone(), r.at, all_)
                 return self.routes[i].to.serve(asked, client, mut talk)
             case WrongMethod(allow):
                 proof:
@@ -194,12 +196,17 @@ pub impl Below:
         self, r: http.Request, client: net.Addr, mut talk: stream.Talk
     ) -> Result[Void, errors.Problem]:
         decreases size(self)
-        place = http.place(r)
-        rest = r.path[len(place):]
+        whole: view bytes = r.path
+        end = url.findByte(whole, '?', 0)
+        place = whole[:end]
+        rest = whole[end:]
         match afterSteps(place, self.steps):
             case Some(path):
                 inner: bytes = f"{path}{rest}"
-                asked = http.Request(r.method, inner, r.head, r.body.clone(), r.at, r.parts.clone())
+                proof:
+                    goesOnAt(whole, end, self.steps)
+                    assert inner == afterSteps(whole[:end], self.steps).value + whole[end:]
+                asked = http.Request(r.method.clone(), string.ofValid(inner), r.head, r.body.clone(), r.at, r.parts.clone())
                 return self.to.serve(asked, client, mut talk)
             case None:
                 pass
@@ -207,8 +214,52 @@ pub impl Below:
         if http.onlyLooks(r) and url.isClean(whole_):
             return talk.answer(http.redirect(whole_, 308))
         inner: bytes = f"/{rest}"
-        asked = http.Request(r.method, inner, r.head, r.body.clone(), r.at, r.parts.clone())
+        proof:
+            tailIsText(whole, end)
+            texts.asciiIsText("/")
+            texts.joinedIsText("/", rest)
+        asked = http.Request(r.method.clone(), string.ofValid(inner), r.head, r.body.clone(), r.at, r.parts.clone())
         return self.to.serve(asked, client, mut talk)
+
+lemma tailIsText(s: bytes, at: int):
+    require texts.isText(s) and at == url.find(s, '?', 0)
+    ensure texts.isText(s[at:])
+    if at < len(s):
+        texts.asciiCutsText(s, at)
+    else:
+        assert s[at:] == ""
+        texts.asciiIsText("")
+
+lemma fromWithin(a: bytes, b: bytes, at: int):
+    require 0 <= at <= len(a)
+    ensure (a + b)[at:] == a[at:] + b
+    pass
+
+# A path stays a text from each "/" on.
+lemma goesOnAt(s: bytes, end: int, n: int):
+    require texts.isText(s) and 0 <= end <= len(s)
+    ensure afterSteps(s[:end], n) is None or texts.isText(afterSteps(s[:end], n).value + s[end:])
+    decreases end
+    p = s[:end]
+    tail = s[end:]
+    at = url.find(p, '/', 0)
+    assert len(p) == end and p + tail == s
+    if at < end:
+        assert p[at] == '/'
+        assert s[at] == p[at]
+        texts.asciiCutsText(s, at)
+        fromWithin(p, tail, at)
+        fromWithin(p, tail, at + 1)
+        rest = s[at + 1:]
+        assert rest == p[at + 1:] + tail
+        assert rest[:end - at - 1] == p[at + 1:] and rest[end - at - 1:] == tail
+        goesOnAt(rest, end - at - 1, n - 1)
+        if n <= 1:
+            assert afterSteps(p, n) == Some(p[at:])
+        else:
+            assert afterSteps(p, n) == afterSteps(p[at + 1:], n - 1)
+    else:
+        assert afterSteps(p, n) is None
 
 pub impl Page:
     pub answer: fn(http.Request) -> http.Response
@@ -230,7 +281,7 @@ pub impl Whole:
         body = readBody(mut talk, self.most)
         match take body:
             case Ok(data):
-                asked = http.Request(r.method, r.path, r.head, data, r.at, r.parts.clone())
+                asked = http.Request(r.method.clone(), r.path.clone(), r.head, data, r.at, r.parts.clone())
                 return talk.answer(self.to.serve(asked, client))
             case Err(why):
                 if why is errors.TooLong:
@@ -261,7 +312,7 @@ pub impl Within:
         body = readBody(mut talk, 1048576)
         match take body:
             case Ok(data):
-                asked = http.Request(r.method, r.path, r.head, data, r.at, r.parts.clone())
+                asked = http.Request(r.method.clone(), r.path.clone(), r.head, data, r.at, r.parts.clone())
                 out, back = channel[http.Response](1)
                 t = spawn tell(self.to, asked, client, out)
                 out.close()
@@ -315,7 +366,7 @@ pub impl Guarded:
         return talk.answer(http.Response(401, http.Plain, [asks], "Unauthorized\n"))
 
 pub impl OwnSite:
-    pub trusted: List[bytes]
+    pub trusted: List[string]
     pub to: stream.Handler
 
     fn serve(
@@ -445,6 +496,6 @@ pub impl whole(take to: http.Handler) -> Whole:
 pub impl isRealm(s: bytes) -> bool
 
 pub impl plain(status: int) -> http.Response:
-    mut body: bytes = http.reason(status).clone()
+    mut body: bytes = http.reason(status).bytes.clone()
     body.push('\n')
     return http.Response(status, http.Plain, [], body)
