@@ -122,8 +122,8 @@ impl f(addresses: bytes, trusted: bytes, body: bytes) -> bytes:
             case Some(asked):
                 if words[0] == "PART":
                     match client.open(asked):
-                        case Ok(reply):
-                            int.appendTo(mut out, reply.status)
+                        case Ok(response):
+                            int.appendTo(mut out, response.status)
                             mut some: bytes = []
                             _ = client.read(mut some, 3)
                             out.append(" ")
@@ -132,10 +132,10 @@ impl f(addresses: bytes, trusted: bytes, body: bytes) -> bytes:
                             out.append("failed")
                 else:
                     match client.send(asked):
-                        case Ok(reply):
-                            int.appendTo(mut out, reply.status)
+                        case Ok(response):
+                            int.appendTo(mut out, response.status)
                             out.append(" ")
-                            out.append(reply.body)
+                            out.append(response.body)
                         case Err(_):
                             out.append("failed")
         out.push('\n')

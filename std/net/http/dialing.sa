@@ -7,7 +7,7 @@ use std::time
 
 # How a client opens its connections, by itself or through a proxy.
 
-const connectLimit = 16384  # the most bytes that the answer of a proxy to CONNECT may have
+const connectLimit = 16384  # the most bytes that the response of a proxy to CONNECT may have
 
 # Opens a connection to a site, through a proxy if there is one.
 fn openConnection(
@@ -20,7 +20,7 @@ fn openConnection(
             and not result.value.hasWaited
             and result.value.site == site
     ensure isDialing(effects)
-        and (proxy is Some or callsIn(effects) == [] and not effects.hasHeard())
+        and (proxy is Some or requestsIn(effects) == [] and not effects.hasHeard())
     ensure proxy is Some or areAt(site, effects) and (result is Err or result.value.isDirect())
     ensure result is Ok
         or result.why.isPossible()
@@ -64,11 +64,11 @@ fn openThrough(
     stream.setTimeout(timeout)
     match server.scheme:
         case "socks5":
-            try askSocks(stream, site.host, site.port, server.user)
+            try connectThroughSocks(stream, site.host, site.port, server.user)
         case "http":
             if site.scheme == "http":
                 return Ok(unsecured(stream, site))
-            try askConnect(stream, site, server)
+            try connectThroughHttp(stream, site, server)
         case "https":
             if site.scheme == "https":
                 return Err(errors.Invalid)
@@ -79,14 +79,14 @@ fn openThrough(
         case _:
             return Err(errors.Invalid)
     proof:
-        asked = effects
+        before = effects
     opened = secureLink(stream, site, tls, timeout)
     proof:
-        effectsJoin(asked, effects[len(asked):])
+        effectsJoin(before, effects[len(before):])
     return opened
 
-# How a SOCKS5 proxy is asked for a connection to a host, after RFC 1928.
-fn askSocks(
+# Gets a connection to a host through a SOCKS5 proxy, after RFC 1928.
+fn connectThroughSocks(
     stream: net.Connection, host: bytes, port: int, user: bytes
 ) -> Result[Void, errors.Problem]:
     require 0 <= port < 65536
@@ -101,10 +101,10 @@ fn askSocks(
         return Err(errors.Malformed)
     if choice[1] == 2:
         proof:
-            heard = effects
+            before = effects
         accepted = logIntoSocks(stream, user)
         proof:
-            effects.joined(heard, effects[len(heard):])
+            effects.joined(before, effects[len(before):])
         try accepted
     elif choice[1] != 0:
         return Err(errors.Refused)
@@ -112,11 +112,11 @@ fn askSocks(
         return Err(errors.Invalid)
     request = socksRequest(host, port)
     try stream.write(request)
-    reply = try readExactly(stream, 4)
-    if reply[0] != 5 or reply[1] != 0:
+    response = try readExactly(stream, 4)
+    if response[0] != 5 or response[1] != 0:
         return Err(errors.Refused)
     # The address from which the proxy connects, whose kind the last byte tells, and a port.
-    match reply[3]:
+    match response[3]:
         case 1:
             _ = try readExactly(stream, 4 + 2)
         case 4:
@@ -141,8 +141,8 @@ fn readExactly(stream: net.Connection, n: int) -> Result[bytes, errors.Problem]:
             and effects.connects() == 0
             and (received == "" or effects.hasHeard())
         decreases n - len(received)
-        came = try stream.read(mut received, n - len(received))
-        if came == 0:
+        count = try stream.read(mut received, n - len(received))
+        if count == 0:
             return Err(errors.Truncated)
     return Ok(received)
 
@@ -162,8 +162,8 @@ fn logIntoSocks(stream: net.Connection, user: bytes) -> Result[Void, errors.Prob
     login.push(len(password))
     login.append(password)
     try stream.write(login)
-    reply = try readExactly(stream, 2)
-    return Ok if reply[0] == 1 and reply[1] == 0 else Err(errors.Refused)
+    response = try readExactly(stream, 2)
+    return Ok if response[0] == 1 and response[1] == 0 else Err(errors.Refused)
 
 # The request for a host, as a number or by its name, and a port.
 fn socksRequest(host: bytes, port: int) -> bytes:
@@ -190,8 +190,10 @@ fn unsecured(move stream: net.Connection, site: Site) -> SiteConnection:
         and result.line == stream.to
     return SiteConnection(site.clone(), Unsecured(stream), None, false, stream.to)
 
-# How any other proxy is asked for a connection, with CONNECT.
-fn askConnect(stream: net.Connection, site: Site, proxy: url.Url) -> Result[Void, errors.Problem]:
+# Gets a connection to a site through any other proxy, with CONNECT.
+fn connectThroughHttp(
+    stream: net.Connection, site: Site, proxy: url.Url
+) -> Result[Void, errors.Problem]:
     require 0 <= site.port < 65536
     ensure effects.connects() == 0
         and (result is Ok or result.why.isPossible() and (effects.hasLost() or effects.hasHeard()))
@@ -211,7 +213,7 @@ fn askConnect(stream: net.Connection, site: Site, proxy: url.Url) -> Result[Void
 
 fn dial(site: Site, timeout: time.Duration) -> Result[net.Connection, errors.Problem]:
     ensure isDialing(effects)
-        and callsIn(effects) == []
+        and requestsIn(effects) == []
         and not effects.hasHeard()
         and areAt(site, effects)
     ensure result.value.to == effects.plain(site.address())
@@ -221,7 +223,7 @@ fn dial(site: Site, timeout: time.Duration) -> Result[net.Connection, errors.Pro
     opened = net.connectWithin(address, timeout)
     proof:
         assert address == site.address()
-        callsNeedSending(effects)
+        requestsNeedSending(effects)
         connectsTo(site, opened is Err)
     return opened
 
@@ -239,7 +241,7 @@ fn secureLink(
             and result.value.isUsable()
             and not result.value.hasWaited
             and result.value.site == site
-    ensure effects.connects() == 0 and callsIn(effects) == [] and not effects.hasHeard()
+    ensure effects.connects() == 0 and requestsIn(effects) == [] and not effects.hasHeard()
     ensure stream.to == effects.plain(site.address()) and site.scheme in ["http", "https"]
         implies areAt(site, effects) and (result is Err or result.value.isDirect())
     ensure result is Ok or result.why.isPossible() and effects.hasLost()
@@ -250,7 +252,7 @@ fn secureLink(
     safe = try open.startTlsWith(site.host, tls)
     proof:
         before = effects
-        callsNeedSending(before)
+        requestsNeedSending(before)
     if safe.protocol() != "h2":
         return Ok(SiteConnection(site.clone(), Secured(safe), None, false, safe.to))
     mut greeting: bytes = []

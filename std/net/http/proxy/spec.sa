@@ -41,16 +41,16 @@ type Proxy(to: url.Url, behind: bool, secure: bool, limit: time.Duration, most: 
         return Some(http.ClientRequest(toward(self.to, path, r.target.bytes[len(path) + 1:]), r.method, kept + more, r.body))
 
 # Whether a request was dealt with as it should: nobody is asked for one that toClientRequest gives
-# nothing for. Otherwise the server is, once if that changes something, and its reply is the
-# answer. The proxy says that this failed only if no whole reply came, or one that is too
+# nothing for. Otherwise the server is, once if that changes something, and its response is the
+# answer. The proxy says that this failed only if no whole response came, or one that is too
 # long or of no use. What came over HTTP/2 is not looked at.
 fn isPassedOn(p: Proxy, r: http.Request, client: net.Address, did: List[effects.Effect], a: http.Response) -> bool:
     match p.toClientRequest(r, client):
         case Some(e):
-            reply = http.replyIn(e.method, did)
-            return http.isOneCall(e, did)
-                and (http.hasHeardHttp2(did) or reply is http.Whole and a == toResponse(reply.reply)
-                    or (a == failure(502) or a == failure(504)) and (http.hasGoodReply(e, did, p.most) implies not 100 <= reply.reply.status < 1000))
+            response = http.responseIn(e.method, did)
+            return http.isOneRequest(e, did)
+                and (http.hasReceivedHttp2(did) or response is http.Whole and a == toResponse(response.response)
+                    or (a == failure(502) or a == failure(504)) and (http.hasGoodResponse(e, did, p.most) implies not 100 <= response.response.status < 1000))
         case None:
             return did == [] and a == failure(400)
 
@@ -131,13 +131,13 @@ pub law askedOfServer(p: Proxy, r: http.Request, client: net.Address, e: http.Cl
 
 # Answers
 
-# The answer that a reply of the server becomes.
-fn toResponse(r: http.Reply) -> http.Response:
+# The answer that a response of the server becomes.
+fn toResponse(r: http.ClientResponse) -> http.Response:
     lists = header.getAll(r.headers, "connection")
     kind = string.from(first(header.getAll(r.headers, "content-type"), ""))
     return http.Response(r.status, http.Other(kind.value if kind is Some and kind.value != "" and header.isText(kind.value) else "application/octet-stream"),
         [h for h in r.headers if isPassed(h, lists) and not h.name.isSameIgnoringAsciiCase("content-type")], r.body)
 
-pub law answeredIsSafe(r: http.Reply):
+pub law answeredIsSafe(r: http.ClientResponse):
     require 100 <= r.status < 1000
     ensure toResponse(r).isSafe()

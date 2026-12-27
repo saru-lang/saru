@@ -3,54 +3,56 @@ use std::internal::h2
 use std::net::header
 use std::net::http::cookie
 
-# What a client does that asks a server once and goes nowhere else.
+# What a client does that sends one request and goes nowhere else.
 
-proof asksOnce(history: History, request: ClientRequest, jar: cookie.Jar, openSites: List[Site]):
-    trip = history.trips[0]
+proof sendsOnce(history: History, request: ClientRequest, jar: cookie.Jar, openSites: List[Site]):
+    roundTrip = history.roundTrips[0]
     site = siteOf(request.url)
-    hasOneTrip(history, request, jar, openSites)
+    hasOneRoundTrip(history, request, jar, openSites)
     isPlacedQuietly(site, history.before)
-    placesJoin(site, history.before + trip.effects, history.reading)
-    sendsNoCookies(jar, request, trip.askedAt)
-    call = request.toCall("")
-    assert trip.isExact() and trip.cookies() == "" and trip.call() == call
+    placesJoin(site, history.before + roundTrip.effects, history.reading)
+    sendsNoCookies(jar, request, roundTrip.sentAt)
+    message = request.toMessage("")
+    assert roundTrip.isExact() and roundTrip.cookies() == "" and roundTrip.message() == message
     done = history.allEffects()
     assert isPlaced(site, done)
-    assert all(sent == call.encode(true) for sent in callsIn(done))
-    assert done.connects() <= (2 if hasHeardHttp2(done) else 1)
+    assert all(sent == message.encode(true) for sent in requestsIn(done))
+    assert done.connects() <= (2 if hasReceivedHttp2(done) else 1)
 
-# What goes ahead of the only round trip and after it asks for nothing.
-lemma hasOneTrip(history: History, request: ClientRequest, jar: cookie.Jar, openSites: List[Site]):
+# What goes ahead of the only round trip and after it sends no request.
+lemma hasOneRoundTrip(
+    history: History, request: ClientRequest, jar: cookie.Jar, openSites: List[Site]
+):
     require history.isSingle(request, jar, openSites)
-    ensure len(history.trips) == 1
-        and history.trips[0].request == request
-        and history.trips[0].jar == jar
-        and history.trips[0].isFair(Direct)
-    ensure history.allEffects() == history.before + history.trips[0].effects + history.reading
-    ensure callsIn(history.allEffects()) == callsIn(history.trips[0].effects)
-    ensure history.allEffects().connects() == history.trips[0].effects.connects()
-    ensure hasHeardHttp2(history.allEffects())
+    ensure len(history.roundTrips) == 1
+        and history.roundTrips[0].request == request
+        and history.roundTrips[0].jar == jar
+        and history.roundTrips[0].isFair(Direct)
+    ensure history.allEffects() == history.before + history.roundTrips[0].effects + history.reading
+    ensure requestsIn(history.allEffects()) == requestsIn(history.roundTrips[0].effects)
+    ensure history.allEffects().connects() == history.roundTrips[0].effects.connects()
+    ensure hasReceivedHttp2(history.allEffects())
         == (
-            hasHeardHttp2(history.before)
-                or hasHeardHttp2(history.trips[0].effects)
-                or hasHeardHttp2(history.reading)
+            hasReceivedHttp2(history.before)
+                or hasReceivedHttp2(history.roundTrips[0].effects)
+                or hasReceivedHttp2(history.reading)
         )
-    ensure callsIn(history.trips[0].effects) == []
-        or answerIn(history.allEffects())
-            == answerIn(history.trips[0].effects) + answerIn(history.reading)
-    asked = history.trips[0].effects
+    ensure requestsIn(history.roundTrips[0].effects) == []
+        or receivedIn(history.allEffects())
+            == receivedIn(history.roundTrips[0].effects) + receivedIn(history.reading)
+    exchanged = history.roundTrips[0].effects
     none: List[effects.Effect] = []
-    assert history.trips[:0] == []
-    assert effectsOf(history.trips[:0]) == none and none + asked == asked
-    assert effectsOf(history.trips) == asked
-    effectsJoin(history.before, asked)
-    effectsJoin(history.before + asked, history.reading)
-    answersJoin(history.before + asked, history.reading)
-    if callsIn(asked) != []:
-        answersAnew(history.before, asked)
+    assert history.roundTrips[:0] == []
+    assert effectsOf(history.roundTrips[:0]) == none and none + exchanged == exchanged
+    assert effectsOf(history.roundTrips) == exchanged
+    effectsJoin(history.before, exchanged)
+    effectsJoin(history.before + exchanged, history.reading)
+    receivedJoins(history.before + exchanged, history.reading)
+    if requestsIn(exchanged) != []:
+        receivedAnew(history.before, exchanged)
 
 lemma isPlacedQuietly(site: Site, done: List[effects.Effect]):
-    require done.connects() == 0 and callsIn(done) == []
+    require done.connects() == 0 and requestsIn(done) == []
     ensure isPlaced(site, done)
     decreases len(done)
     if len(done) > 0:
@@ -59,8 +61,8 @@ lemma isPlacedQuietly(site: Site, done: List[effects.Effect]):
         assert done == before + [last]
         effects.joined(before, [last])
         effects.connectsOne(last)
-        callsJoined(before, [last])
-        callsOf(last)
+        requestsJoined(before, [last])
+        requestsOf(last)
         isPlacedQuietly(site, before)
 
 lemma placesJoin(site: Site, first: List[effects.Effect], second: List[effects.Effect]):
@@ -71,7 +73,7 @@ lemma sendsNoCookies(jar: cookie.Jar, request: ClientRequest, at: time.Time):
     require jar.cookies == []
     ensure jar.header(request.url, at) == ""
 
-# Whether connections were opened to a site only, and calls without HTTP/2 went there.
+# Whether connections were opened to a site only, and requests without HTTP/2 went there.
 fn isPlaced(site: Site, done: List[effects.Effect]) -> bool:
     return all(
         effect.place == effects.plain(site.address())
@@ -84,34 +86,42 @@ fn isPlaced(site: Site, done: List[effects.Effect]) -> bool:
             if effect is effects.Sent and effect.to.protocol != "h2"
         )
 
-proof hearsReply(client: Client, request: ClientRequest, jar: cookie.Jar, openSites: List[Site]):
+proof receivesResponse(
+    client: Client, request: ClientRequest, jar: cookie.Jar, openSites: List[Site]
+):
     history = client.history
-    trip = history.trips[0]
-    hasOneTrip(history, request, jar, openSites)
-    start = trip.start()
-    head = answerIn(trip.effects)
-    whole = head + answerIn(history.reading)
-    assert lastOf(history.trips) == trip and trip.isExact() and callsIn(trip.effects) != []
-    assert trip.hasHead(trip.reply.value) and start is Begun
-    startStays(request.method, head, answerIn(history.reading))
-    assert answerIn(history.allEffects()) == whole
-        and decodeReplyStart(request.method, whole) == start
+    roundTrip = history.roundTrips[0]
+    hasOneRoundTrip(history, request, jar, openSites)
+    start = roundTrip.start()
+    head = receivedIn(roundTrip.effects)
+    whole = head + receivedIn(history.reading)
+    assert lastOf(history.roundTrips) == roundTrip
+        and roundTrip.isExact()
+        and requestsIn(roundTrip.effects) != []
+    assert roundTrip.hasHead(roundTrip.response.value) and start is Begun
+    startStays(request.method, head, receivedIn(history.reading))
+    assert receivedIn(history.allEffects()) == whole
+        and decodeResponseStart(request.method, whole) == start
     assert whole[start.bodyStart:] == history.received()
     assert history.hasBody(client.bodyRead) and history.isWhole()
     assert isComplete(start.body, history.received(), isEnded(history.reading))
     last = bodies.after(start.body, history.received())
     assert last is bodies.Over or last is bodies.Endless and isEnded(history.allEffects())
-    assert decodeReply(request.method, whole, isEnded(history.allEffects()))
-        == Whole(Reply(start.status, start.headers, bodies.given(start.body, history.received())))
+    assert decodeResponse(request.method, whole, isEnded(history.allEffects()))
+        == Whole(
+            ClientResponse(
+                start.status, start.headers, bodies.given(start.body, history.received())
+            )
+        )
 
-# What comes later does not change the head of a reply.
+# What comes later does not change the head of a response.
 lemma startStays(method: bytes, received: bytes, more: bytes):
-    require decodeReplyStart(method, received) is Begun
-    ensure decodeReplyStart(method, received + more) == decodeReplyStart(method, received)
+    require decodeResponseStart(method, received) is Begun
+    ensure decodeResponseStart(method, received + more) == decodeResponseStart(method, received)
     decreases len(received)
     whole = received + more
-    n = len(received) if len(received) < replyLimit else replyLimit
-    most = len(whole) if len(whole) < replyLimit else replyLimit
+    n = len(received) if len(received) < responseHeadLimit else responseHeadLimit
+    most = len(whole) if len(whole) < responseHeadLimit else responseHeadLimit
     sameHead(received, more, n)
     headStays(whole, n, most)
     end = headEnd(received, n).value
@@ -132,27 +142,29 @@ proof failsForReason(
     client: Client, request: ClientRequest, jar: cookie.Jar, openSites: List[Site], largestBody: int
 ):
     history = client.history
-    trip = history.trips[0]
-    hasOneTrip(history, request, jar, openSites)
-    sendsNoCookies(jar, request, trip.askedAt)
-    assert lastOf(history.trips) == trip
-    if callsIn(trip.effects) != []:
-        head = answerIn(trip.effects)
-        start = trip.start()
-        whole = head + answerIn(history.reading)
-        assert answerIn(history.allEffects()) == whole
-        if trip.reply is Err:
-            assert whole == head and trip.hasCause(Direct, trip.reply.why) and header.isText("")
-            assert trip.isUnsendable(Direct, trip.reply.why) or start is not Begun
-            assert start is Begun or not decodeReply(request.method, head, false) is Whole
+    roundTrip = history.roundTrips[0]
+    hasOneRoundTrip(history, request, jar, openSites)
+    sendsNoCookies(jar, request, roundTrip.sentAt)
+    assert lastOf(history.roundTrips) == roundTrip
+    if requestsIn(roundTrip.effects) != []:
+        head = receivedIn(roundTrip.effects)
+        start = roundTrip.start()
+        whole = head + receivedIn(history.reading)
+        assert receivedIn(history.allEffects()) == whole
+        if roundTrip.response is Err:
+            assert whole == head
+                and roundTrip.hasCause(Direct, roundTrip.response.why)
+                and header.isText("")
+            assert roundTrip.isUnsendable(Direct, roundTrip.response.why) or start is not Begun
+            assert start is Begun or not decodeResponse(request.method, head, false) is Whole
         else:
-            assert trip.hasHead(trip.reply.value) and start is Begun
-            startStays(request.method, head, answerIn(history.reading))
-            assert decodeReplyStart(request.method, whole) == start
+            assert roundTrip.hasHead(roundTrip.response.value) and start is Begun
+            startStays(request.method, head, receivedIn(history.reading))
+            assert decodeResponseStart(request.method, whole) == start
                 and whole[start.bodyStart:] == history.received()
             if bodies.after(start.body, history.received()) is bodies.Over:
                 assert history.isWhole()
                 assert bodies.given(start.body, history.received())[:len(client.bodyRead)]
                     == client.bodyRead
             else:
-                assert not decodeReply(request.method, whole, false) is Whole
+                assert not decodeResponse(request.method, whole, false) is Whole

@@ -71,11 +71,11 @@ impl BodyReader:
             invariant self.isSound()
                 and into == old(into)
                 and self.first == old(self).first
-                and self.given() == old(self).given()
+                and self.bodySoFar() == old(self).bodySoFar()
             invariant connection.isAfter(old(connection), effects)
                 and connection.isOpen() == old(connection).isOpen()
             invariant not effects.hasSent() and not isEnded(effects)
-            invariant self.received == old(self).received + answerIn(effects)
+            invariant self.received == old(self).received + receivedIn(effects)
                 and self.hasEnded == old(self).hasEnded
             invariant old(self).hasEnded implies effects == []
             proof:
@@ -83,7 +83,7 @@ impl BodyReader:
             if self.hasEnded or self.decoder.isOver():
                 assert self.hasEnded or self.decoder.stage is Over
                 assert self.isWhole()
-                assert self.given() == bodies.given(self.first, self.received)
+                assert self.bodySoFar() == bodies.given(self.first, self.received)
                 return Ok(0)
             if self.decoder.isWrong():
                 return Err(errors.Malformed)
@@ -101,12 +101,12 @@ impl BodyReader:
                 more = effects[len(before):]
                 goesOn(old(connection), was, connection, before, more)
                 effectsJoin(before, more)
-                answersJoin(before, more)
+                receivedJoins(before, more)
                 restIsNext(self)
-                assert self.received == old(self).received + answerIn(effects)
-                assert self.given() == old(self).given() + into[len(old(into)):]
-            came = try got
-            if came > 0:
+                assert self.received == old(self).received + receivedIn(effects)
+                assert self.bodySoFar() == old(self).bodySoFar() + into[len(old(into)):]
+            count = try got
+            if count > 0:
                 continue
             if not self.decoder.isEndless():
                 return Err(errors.Truncated)
@@ -115,7 +115,7 @@ impl BodyReader:
                 assert self.decoder.stage is Endless and self.used == len(self.buffer)
             self.hasEnded = true
             assert self.decoded() == ending.decoded()
-                and self.given() == ending.given()
+                and self.bodySoFar() == ending.bodySoFar()
                 and self.isWhole()
             return Ok(0)
 
@@ -125,11 +125,11 @@ impl BodyReader:
         before: BodyReader,
         done: List[effects.Effect],
         data: bytes,
-        given: Result[int, errors.Problem]
+        outcome: Result[int, errors.Problem]
     ) -> bool:
         return self.first == before.first
-            and self.received == before.received + answerIn(done)
-            and self.given() == before.given() + data
+            and self.received == before.received + receivedIn(done)
+            and self.bodySoFar() == before.bodySoFar() + data
             and (before.hasEnded implies done == [] and self.hasEnded)
             and (self.hasEnded implies before.hasEnded or isEnded(done))
             and (
@@ -137,15 +137,15 @@ impl BodyReader:
                     implies self.hasEnded
                         or bodies.after(self.first, self.received) is not bodies.Endless
             )
-            and (given is Err implies not self.isWhole())
+            and (outcome is Err implies not self.isWhole())
             and (
-                given is Ok and given.value == 0
+                outcome is Ok and outcome.value == 0
                     implies self.isWhole()
-                        and self.given() == bodies.given(self.first, self.received)
+                        and self.bodySoFar() == bodies.given(self.first, self.received)
             )
 
     # The body so far.
-    fn given(self) -> bytes:
+    fn bodySoFar(self) -> bytes:
         return bodies.given(self.first, self.decoded())
 
     # Whether all of the body has come.
@@ -162,7 +162,7 @@ impl BodyReader:
             and self.received == old(self).received
             and self.buffer == old(self).buffer
             and not self.hasEnded
-        ensure self.given() == old(self).given() + into[len(old(into)):]
+        ensure self.bodySoFar() == old(self).bodySoFar() + into[len(old(into)):]
         ensure self.used == end or bodies.isDone(self.decoder.stage)
         proof:
             next = self.buffer[self.used:end]
@@ -191,7 +191,7 @@ impl BodyReader:
             and connection.isOpen() == (result is Ok and result.value > 0)
         ensure not effects.hasSent() and isEnded(effects) == (result is Ok and result.value == 0)
         ensure self.first == old(self).first
-            and self.received == old(self).received + answerIn(effects)
+            and self.received == old(self).received + receivedIn(effects)
             and not self.hasEnded
         ensure self.decoded() == old(self).decoded()
             and self.decoder == old(self).decoder
@@ -202,7 +202,7 @@ impl BodyReader:
         proof:
             aboutReading(connection.line, self.buffer[0:], got is Err)
             assert effects.isOn(connection.line)
-                and callsIn(effects) == []
+                and requestsIn(effects) == []
                 and effects.connects() == 0
             assert isEnded(effects)
                 == (self.buffer[0:] == "" and got is not Err and old(connection).isOpen())
@@ -229,7 +229,7 @@ lemma restIsNext(reader: BodyReader):
     ensure bodies.after(reader.first, reader.received)
         == bodies.after(reader.decoder.stage, reader.buffer[reader.used:])
     ensure bodies.given(reader.first, reader.received)
-        == reader.given() + bodies.given(reader.decoder.stage, reader.buffer[reader.used:])
+        == reader.bodySoFar() + bodies.given(reader.decoder.stage, reader.buffer[reader.used:])
     ensure bodies.used(reader.first, reader.received)
         == len(reader.decoded()) + bodies.used(reader.decoder.stage, reader.buffer[reader.used:])
     ensure reader.hasEnded or reader.decoder.stage is Over implies reader.isWhole()
@@ -243,10 +243,10 @@ lemma restIsNext(reader: BodyReader):
             == (reader.decoder.stage is Over and reader.used == len(reader.buffer))
     ensure bodies.isDone(reader.decoder.stage)
         implies bodies.after(reader.first, reader.received) == reader.decoder.stage
-            and bodies.given(reader.first, reader.received) == reader.given()
+            and bodies.given(reader.first, reader.received) == reader.bodySoFar()
     ensure reader.used == len(reader.buffer)
         implies bodies.after(reader.first, reader.received) == reader.decoder.stage
-            and bodies.given(reader.first, reader.received) == reader.given()
+            and bodies.given(reader.first, reader.received) == reader.bodySoFar()
     rest = reader.buffer[reader.used:]
     assert reader.received == reader.decoded() + rest
     bodies.pieces(reader.first, reader.decoded(), rest)
@@ -283,34 +283,36 @@ lemma usesAll(stage: bodies.Stage, received: bytes):
     bodies.pieces(stage, received[:used], received[used:])
     assert received == received[:used] + received[used:]
 
-# How a try to get a reply over one connection ended. Retry says that another connection may
-# take the call, because the server has not begun with it or because it does no harm twice.
-type Attempt = Answered(reply: Reply) | Retry | Failed(why: errors.Problem)
+# How a try to get a response over one connection ended. Retry says that another connection may
+# take the request, because the server has not begun with it or because it does no harm twice.
+type Attempt = Received(response: ClientResponse) | Retry | Failed(why: errors.Problem)
 
-# The reply at hand: the connection that it comes over, and where its body is read, over
-# HTTP/1.1 or HTTP/2. isReusable says that the connection can take another call when all of an
-# HTTP/1.1 reply has come and nothing else.
-type OpenReply(connection: SiteConnection, isReusable: bool, body: BodyReader, http2: Http2Reply):
+# The response at hand: the connection that it comes over, and where its body is read, over
+# HTTP/1.1 or HTTP/2. isReusable says that the connection can take another request when all of an
+# HTTP/1.1 response has come and nothing else.
+type ResponseReader(
+    connection: SiteConnection, isReusable: bool, body: BodyReader, http2: Http2Response
+):
     invariant self.isSound()
 
-impl OpenReply:
-    # What has a connection and no reply yet.
-    fn new(move connection: SiteConnection) -> OpenReply:
+impl ResponseReader:
+    # What has a connection and no response yet.
+    fn new(move connection: SiteConnection) -> ResponseReader:
         ensure result.connection == connection and result.isUnread()
-        return OpenReply(connection, false, BodyReader.none(), Http2Reply.none())
+        return ResponseReader(connection, false, BodyReader.none(), Http2Response.none())
 
-    fn none() -> OpenReply:
+    fn none() -> ResponseReader:
         ensure result.isEmpty()
-        return OpenReply.new(SiteConnection.none())
+        return ResponseReader.new(SiteConnection.none())
 
-    # What stays when a connection is given up in the middle of a reply over HTTP/2.
-    fn lost() -> OpenReply:
+    # What stays when a connection is given up in the middle of a response over HTTP/2.
+    fn lost() -> ResponseReader:
         ensure not result.connection.isOpen()
             and result.isReadable()
             and not result.http2.isActive()
             and not result.isReusable
-        return OpenReply(
-            SiteConnection.none(), false, BodyReader.new(bodies.Wrong, [], 0), Http2Reply.none()
+        return ResponseReader(
+            SiteConnection.none(), false, BodyReader.new(bodies.Wrong, [], 0), Http2Response.none()
         )
 
     fn isSound(self) -> bool:
@@ -337,121 +339,132 @@ impl OpenReply:
     fn isReadable(self) -> bool:
         return self.http2.isActive() == self.connection.isHttp2()
 
-    # Whether the head of a reply has come over HTTP/1.1, and nothing of its body is read.
-    fn hasBegun(self, method: bytes, answer: bytes, reply: Reply) -> bool:
-        start = decodeReplyStart(method, answer)
+    # Whether the head of a response has come over HTTP/1.1, and nothing of its body is read.
+    fn hasBegun(self, method: bytes, received: bytes, response: ClientResponse) -> bool:
+        start = decodeResponseStart(method, received)
         return start is Begun
-            and start.status == reply.status
-            and start.headers == reply.headers
+            and start.status == response.status
+            and start.headers == response.headers
             and not self.http2.isActive()
             and self.isReusable == start.isReusable
             and self.body.first == start.body
-            and self.body.received == answer[start.bodyStart:]
+            and self.body.received == received[start.bodyStart:]
             and self.body.decoded() == ""
             and not self.body.hasEnded
 
     # The same for a round trip, over either protocol.
-    fn answers(self, trip: RoundTrip) -> bool:
+    fn isResponseTo(self, roundTrip: RoundTrip) -> bool:
         return self.connection.isOpen()
             and self.isReadable()
-            and self.connection.site == siteOf(trip.request.url)
-            and trip.reply is Ok
-            and (self.http2.isActive() implies hasHeardHttp2(trip.effects))
+            and self.connection.site == siteOf(roundTrip.request.url)
+            and roundTrip.response is Ok
+            and (self.http2.isActive() implies hasReceivedHttp2(roundTrip.effects))
             and (
-                hasHeardHttp2(trip.effects)
-                    or self.hasBegun(trip.request.method, answerIn(trip.effects), trip.reply.value)
+                hasReceivedHttp2(roundTrip.effects)
+                    or self.hasBegun(
+                        roundTrip.request.method,
+                        receivedIn(roundTrip.effects),
+                        roundTrip.response.value
+                    )
             )
 
-    # Whether this is what became of a reply when some of its body was read with these effects.
-    fn isAfter(self, before: OpenReply, done: List[effects.Effect]) -> bool:
+    # Whether this is what became of a response when some of its body was read with these
+    # effects.
+    fn isAfter(self, before: ResponseReader, done: List[effects.Effect]) -> bool:
         return self.connection.isAfter(before.connection, done)
             and self.isReusable == before.isReusable
             and self.http2.isActive() == before.http2.isActive()
             and (
                 self.http2.isActive()
                     or self.body.first == before.body.first
-                        and self.body.received == before.body.received + answerIn(done)
+                        and self.body.received == before.body.received + receivedIn(done)
             )
 
-    # Whether the connection can take another call, over HTTP/1.1.
+    # Whether the connection can take another request, over HTTP/1.1.
     fn isKept(self) -> bool:
         return not self.http2.isActive()
             and self.isReusable
             and isAllUsed(self.body.first, self.body.received)
 
-    # Sends a call and reads the head of its reply. If the connection turns out to be closed
-    # since it waits, it is a Retry for a call that does no harm twice.
-    fn ask(mut self, timeout: time.Duration, call: Call, proxy: Option[url.Url]) -> Attempt:
+    # Sends a request and reads the head of its response. If the connection turns out to be
+    # closed since it waits, it is a Retry for a request that does no harm twice.
+    fn sendRequest(
+        mut self, timeout: time.Duration, message: RequestMessage, proxy: Option[url.Url]
+    ) -> Attempt:
         require self.connection.isOpen()
             and self.connection.isUsable()
             and self.isUnread()
-            and call.isValid()
+            and message.isValid()
         ensure self.connection.isSame(old(self).connection)
-        ensure isExchange(old(self).connection, call, proxy is Some, effects, result)
-        ensure result is Answered
-            implies result.reply.body == ""
+        ensure isExchange(old(self).connection, message, proxy is Some, effects, result)
+        ensure result is Received
+            implies result.response.body == ""
                 and self.connection.isOpen()
                 and (
                     self.http2.isActive()
                         if self.connection.isHttp2()
-                        else self.hasBegun(call.method, answerIn(effects), result.reply)
+                        else self.hasBegun(message.method, receivedIn(effects), result.response)
                 )
-        canRetry = self.connection.hasWaited and isSafeMethod(call.method)
+        canRetry = self.connection.hasWaited and isSafeMethod(message.method)
         if not self.connection.isHttp2():
-            answered = self.askOverHttp1(timeout, call, proxy, canRetry)
+            ended = self.sendOverHttp1(timeout, message, proxy, canRetry)
             proof:
-                asked = old(self).connection
-                assert hasCalled(asked, call, proxy is Some, callsIn(effects))
-                assert answered is Retry implies isUseless(asked, call, effects)
-                assert answered is Failed implies hasBroken(asked, call, effects, answered.why)
-            return answered
-        outcome = askOverHttp2(mut self.connection, timeout, call, mut self.http2)
+                before = old(self).connection
+                assert hasSentRequest(before, message, proxy is Some, requestsIn(effects))
+                assert ended is Retry implies isUseless(before, message, effects)
+                assert ended is Failed implies hasBroken(before, message, effects, ended.why)
+            return ended
+        outcome = sendOverHttp2(mut self.connection, timeout, message, mut self.http2)
         proof:
-            hearsOnlyHttp2(self.connection.line, effects)
-            asked = old(self).connection
-            assert asked.isHttp2()
+            receivesOnlyHttp2(self.connection.line, effects)
+            before = old(self).connection
+            assert before.isHttp2()
                 and effects.connects() == 0
-                and effects.isOn(asked.line)
-                and callsIn(effects) == []
-            assert outcome is Failed implies hasBroken(asked, call, effects, outcome.why)
-            assert outcome is Retry implies isUseless(asked, call, effects)
+                and effects.isOn(before.line)
+                and requestsIn(effects) == []
+            assert outcome is Failed implies hasBroken(before, message, effects, outcome.why)
+            assert outcome is Retry implies isUseless(before, message, effects)
             if not effects.hasHeard():
-                silentHasNoAnswer(effects)
+                silentReceivesNothing(effects)
             if canRetry and outcome is Failed and outcome.why is not TooLong:
-                assert isUseless(asked, call, effects)
+                assert isUseless(before, message, effects)
         if canRetry and outcome is Failed:
             if outcome.why is Closed or outcome.why is Truncated:
                 return Retry
         return outcome
 
-    fn askOverHttp1(
-        mut self, timeout: time.Duration, call: Call, proxy: Option[url.Url], canRetry: bool
+    fn sendOverHttp1(
+        mut self,
+        timeout: time.Duration,
+        message: RequestMessage,
+        proxy: Option[url.Url],
+        canRetry: bool
     ) -> Attempt:
         require self.connection.isOpen()
             and self.isUnread()
-            and call.isValid()
+            and message.isValid()
             and not self.connection.isHttp2()
         ensure self.connection.isSame(old(self).connection)
             and effects.connects() == 0
             and effects.isOn(self.connection.line)
         ensure not self.connection.isHttp2()
-        ensure callsIn(effects) != []
-            and (proxy is None implies callsIn(effects) == [call.encode(true)])
-        ensure result is Answered
-            implies result.reply.body == ""
+        ensure requestsIn(effects) != []
+            and (proxy is None implies requestsIn(effects) == [message.encode(true)])
+        ensure result is Received
+            implies result.response.body == ""
                 and self.connection.isOpen()
                 and effects.hasHeard()
-                and self.hasBegun(call.method, answerIn(effects), result.reply)
-        ensure result is Retry implies effects.hasLost() and canRetry and answerIn(effects) == ""
+                and self.hasBegun(message.method, receivedIn(effects), result.response)
+        ensure result is Retry implies effects.hasLost() and canRetry and receivedIn(effects) == ""
         ensure result is Failed
             implies result.why.isPossible()
                 and (effects.hasLost() or effects.hasHeard())
-                and decodeReplyStart(call.method, answerIn(effects)) is not Begun
-        encoded = encodeFor(call, self.connection.site.scheme, proxy)
+                and decodeResponseStart(message.method, receivedIn(effects)) is not Begun
+        encoded = encodeFor(message, self.connection.site.scheme, proxy)
         wrote = self.connection.write(timeout, encoded)
         proof:
             aboutWriting(self.connection.line, encoded, wrote is Err)
-            noReplyYet(call.method)
+            noResponseYet(message.method)
         if wrote is Err:
             return Retry if canRetry and wrote.why is not TimedOut else Failed(wrote.why)
         mut received: bytes = []
@@ -460,35 +473,35 @@ impl OpenReply:
             invariant self.connection.isSame(old(self).connection)
                 and effects.connects() == 0
                 and effects.isOn(self.connection.line)
-            invariant callsIn(effects) == [encoded]
-                and received == answerIn(effects)
+            invariant requestsIn(effects) == [encoded]
+                and received == receivedIn(effects)
                 and (received == "" or effects.hasHeard())
-            match move decodeReplyStart(call.method, received):
+            match move decodeResponseStart(message.method, received):
                 case Begun(status, headers, bodyStart, stage, isReusable):
                     self.isReusable = isReusable
                     self.body = BodyReader.new(stage, received, bodyStart)
-                    return Answered(Reply(status, headers, ""))
-                case NoReply:
+                    return Received(ClientResponse(status, headers, ""))
+                case NoResponse:
                     return Failed(errors.Malformed)
                 case Unfinished:
-                    # Replies that only say that another one is to come count as well.
-                    if len(received) >= replyLimit:
+                    # Responses that only say that another one is to come count as well.
+                    if len(received) >= responseHeadLimit:
                         return Failed(errors.Malformed)
             proof:
                 before = effects
                 already = received
-                assert decodeReplyStart(call.method, already) is not Begun
+                assert decodeResponseStart(message.method, already) is not Begun
             got = self.connection.read(timeout, mut received, readSize)
             proof:
                 assert self.connection.isSame(old(self).connection)
-                came = received[len(already):]
-                aboutReading(self.connection.line, came, got is Err)
+                added = received[len(already):]
+                aboutReading(self.connection.line, added, got is Err)
                 effectsJoin(before, effects[len(before):])
                 effects.joinedOn(self.connection.line, before, effects[len(before):])
-                answersJoin(before, effects[len(before):])
+                receivedJoins(before, effects[len(before):])
             if not self.connection.isOpen():
-                assert received == already and came == "" and effects.hasLost()
-                assert decodeReplyStart(call.method, answerIn(effects)) is not Begun
+                assert received == already and added == "" and effects.hasLost()
+                assert decodeResponseStart(message.method, receivedIn(effects)) is not Begun
                 why = got.why if got is Err else errors.Truncated
                 assert why.isPossible()
                 if canRetry and received == "" and (why is Closed or why is Truncated):
@@ -514,7 +527,7 @@ impl OpenReply:
                 assert effects == [] and old(self).body.received + "" == old(self).body.received
         return got
 
-    # Reads no more. The connection stays open if it can take another call.
+    # Reads no more. The connection stays open if it can take another request.
     fn finish(mut self, timeout: time.Duration):
         ensure self.connection.isAfter(old(self).connection, effects)
             and (old(self).http2.isActive() or effects == [])
@@ -526,7 +539,7 @@ impl OpenReply:
         if not self.isReusable or not endsHere:
             self.leave()
 
-    # Gives the connection up in the middle of a reply.
+    # Gives the connection up in the middle of a response.
     fn leave(mut self):
         ensure not self.connection.isOpen()
             and not self.isReusable
@@ -541,24 +554,24 @@ impl OpenReply:
         ensure result == old(self).connection and self.isEmpty()
         connection = self.connection.replace(SiteConnection.none())
         self.isReusable = false
-        self.http2 = Http2Reply.none()
+        self.http2 = Http2Response.none()
         self.body = BodyReader.none()
         return connection
 
-# What goes to a server, or to a proxy that passes calls on.
-fn encodeFor(call: Call, scheme: string, proxy: Option[url.Url]) -> bytes:
-    require call.isValid()
-    ensure proxy is Some or result == call.encode(true)
+# What goes to a server, or to a proxy that passes requests on.
+fn encodeFor(message: RequestMessage, scheme: string, proxy: Option[url.Url]) -> bytes:
+    require message.isValid()
+    ensure proxy is Some or result == message.encode(true)
     if scheme == "http":
         match proxy:
             case Some(server) if server.scheme != "socks5":
                 proof:
-                    throughIsValid(call, server)
-                passedOn = call.through(server)
+                    throughIsValid(message, server)
+                passedOn = message.through(server)
                 return passedOn.encode(true)
             case _:
                 pass
-    return call.encode(true)
+    return message.encode(true)
 
-lemma noReplyYet(method: bytes):
-    ensure decodeReplyStart(method, "") is Unfinished
+lemma noResponseYet(method: bytes):
+    ensure decodeResponseStart(method, "") is Unfinished

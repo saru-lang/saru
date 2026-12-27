@@ -7,12 +7,12 @@ use std::net::http::cookie
 use std::net::url
 use std::time
 
-# pool has what the program has set and the connections that wait, and reply is the one
+# pool has what the program has set and the connections that wait, and reader has the response
 # that is being read.
 pub impl Client:
     jar: cookie.Jar
     pool: Pool
-    reply: OpenReply
+    reader: ResponseReader
     ghost history: History
     ghost bodyRead: bytes
 
@@ -23,71 +23,71 @@ pub impl Client:
         self.pool.settings.largestBody,
         self.pool.settings.proxy,
         self.pool.settings.tls,
-        openSites(self.pool, self.reply),
+        openSites(self.pool, self.reader),
         self.history,
         self.bodyRead
     )
-    invariant self.pool.settings.proxy is Direct and self.reply.connection.isOpen()
-        implies self.reply.connection.isDirect()
-    invariant isReading(self.history, self.reply, self.bodyRead)
+    invariant self.pool.settings.proxy is Direct and self.reader.connection.isOpen()
+        implies self.reader.connection.isDirect()
+    invariant isReading(self.history, self.reader, self.bodyRead)
 
-    pub impl send(mut self, request: ClientRequest) -> Result[Reply, errors.Problem]:
+    pub impl send(mut self, request: ClientRequest) -> Result[ClientResponse, errors.Problem]:
         hasOwn = hasOwnCoding(request)
-        asked = withCoding(request, hasOwn)
-        mut reply = try self.follow(asked)
+        accepting = withCoding(request, hasOwn)
+        mut response = try self.follow(accepting)
         proof:
             history = self.history
-            last = lastOf(history.trips)
+            last = lastOf(history.roundTrips)
             site = siteOf(last.request.url)
-            replied = self.reply
+            begun = self.reader
         got = self.readAll()
         proof:
             read = self.history
             if self.pool.settings.proxy is Direct:
-                lineIsAt(replied.connection.line, site, read.reading)
+                lineIsAt(begun.connection.line, site, read.reading)
             if got is Err and read.isWhole():
                 partIsShorter(read, self.bodyRead)
-            answersAs(read, hasOwn, self.pool.settings.largestBody, got)
+            resultIsShown(read, hasOwn, self.pool.settings.largestBody, got)
             staysFor(
                 history,
                 read,
-                asked,
+                accepting,
                 old(self).jar,
-                openSites(old(self).pool, old(self).reply),
+                openSites(old(self).pool, old(self).reader),
                 self.pool.settings.proxy,
                 self.pool.settings.mostRedirects
             )
-        reply.body = try got
+        response.body = try got
         proof:
             before = effects
-            if not hasHeardHttp2(last.effects):
-                assert replied.answers(last) and self.reply.isReusable == replied.isReusable
-                keepsAlike(last, self.reply, answerIn(read.reading))
-            assert self.reply.connection.site == site
+            if not hasReceivedHttp2(last.effects):
+                assert begun.isResponseTo(last) and self.reader.isReusable == begun.isReusable
+                keepsAlike(last, self.reader, receivedIn(read.reading))
+            assert self.reader.connection.site == site
         self.finish()
         proof:
             more = effects[len(before):]
             effectsJoin(read.reading, more)
             sitesJoin(site, read.reading, more)
-            regroups(read.before + effectsOf(read.trips), read.reading, more)
-            if not hasHeardHttp2(last.effects):
+            regroups(read.before + effectsOf(read.roundTrips), read.reading, more)
+            if not hasReceivedHttp2(last.effects):
                 assert more == [] and read.reading + more == read.reading
             self.history = read.with(reading = read.reading + more)
-            self.bodyRead = reply.body
+            self.bodyRead = response.body
             staysFor(
                 history,
                 self.history,
-                asked,
+                accepting,
                 old(self).jar,
-                openSites(old(self).pool, old(self).reply),
+                openSites(old(self).pool, old(self).reader),
                 self.pool.settings.proxy,
                 self.pool.settings.mostRedirects
             )
         if hasOwn:
-            return Ok(reply)
-        return reply.decompress(self.pool.settings.largestBody)
+            return Ok(response)
+        return response.decompress(self.pool.settings.largestBody)
 
-    pub impl open(mut self, request: ClientRequest) -> Result[Reply, errors.Problem]:
+    pub impl open(mut self, request: ClientRequest) -> Result[ClientResponse, errors.Problem]:
         return self.follow(request)
 
     pub impl read(mut self, mut into: bytes, most: int) -> Result[int, errors.Problem]:
@@ -102,14 +102,14 @@ pub impl Client:
     # The connections that wait were made in another way.
     pub impl setTls(mut self, move tls: net.ClientTls):
         proof:
-            before = self.reply
-        # What was left of a reply over HTTP/2 goes with its connection.
-        if self.reply.http2.isActive():
-            self.reply = OpenReply.lost()
+            before = self.reader
+        # What was left of a response over HTTP/2 goes with its connection.
+        if self.reader.http2.isActive():
+            self.reader = ResponseReader.lost()
         else:
-            self.reply.leave()
+            self.reader.leave()
         proof:
-            leavesAlike(self.history, before, self.reply, self.bodyRead)
+            leavesAlike(self.history, before, self.reader, self.bodyRead)
         self.pool.connectWith(tls)
 
     proof gaveNone(self):
@@ -146,43 +146,44 @@ pub impl Client:
                 ""
             )
         return Client(
-            cookie.newJar(), Pool(settings, []), OpenReply.none(), History([], [], []), ""
+            cookie.newJar(), Pool(settings, []), ResponseReader.none(), History([], [], []), ""
         )
 
-    # Gives up the reply before, asks for something and goes where the replies send it.
-    fn follow(mut self, request: ClientRequest) -> Result[Reply, errors.Problem]:
+    # Gives up the response before, sends a request and goes where the responses send it.
+    fn follow(mut self, request: ClientRequest) -> Result[ClientResponse, errors.Problem]:
         require request.isValid()
         ensure result is Ok and result.value.body == "" or result is Err and result.why.isPossible()
         ensure self.pool.settings == old(self).pool.settings
-            and self.jar == lastOf(self.history.trips).jarAfter()
+            and self.jar == lastOf(self.history.roundTrips).jarAfter()
         ensure effects == self.history.allEffects()
             and self.history.reading == []
             and self.bodyRead == ""
         ensure self.history.isFor(
             request,
             old(self).jar,
-            openSites(old(self).pool, old(self).reply),
+            openSites(old(self).pool, old(self).reader),
             self.pool.settings.proxy,
             self.pool.settings.mostRedirects
         )
-        ensure result == lastOf(self.history.trips).reply
-            and (result is Ok implies self.reply.answers(lastOf(self.history.trips)))
+        ensure result == lastOf(self.history.roundTrips).response
+            and (result is Ok implies self.reader.isResponseTo(lastOf(self.history.roundTrips)))
         self.finish()
         proof:
             before = effects
             waiting = self.pool.sites()
-            mut trips: List[RoundTrip] = []
+            mut roundTrips: List[RoundTrip] = []
         mut next = request.clone()
         mut left = self.pool.settings.mostRedirects
         while true:
-            invariant 0 <= left == self.pool.settings.mostRedirects - len(trips) and next.isValid()
+            invariant 0 <= left == self.pool.settings.mostRedirects - len(roundTrips)
+                and next.isValid()
             invariant self.pool.settings == old(self).pool.settings
-                and self.reply.isEmpty()
-                and isReading(self.history, self.reply, self.bodyRead)
-            invariant effects == before + effectsOf(trips)
+                and self.reader.isEmpty()
+                and isReading(self.history, self.reader, self.bodyRead)
+            invariant effects == before + effectsOf(roundTrips)
             invariant leadsTo(
                 self.pool.settings.proxy,
-                trips,
+                roundTrips,
                 request,
                 old(self).jar,
                 waiting,
@@ -192,104 +193,116 @@ pub impl Client:
             )
             decreases left
             proof:
-                asked = effects
-            got = self.ask(next)
+                earlier = effects
+            got = self.sendOnce(next)
             proof:
-                trip = self.history.trips[0]
-                addsTrip(self.pool.settings.proxy, trips, request, old(self).jar, waiting, trip)
-                readsAlike(
-                    self.history, History(before, trips + [trip], []), self.reply, self.bodyRead
+                roundTrip = self.history.roundTrips[0]
+                addsRoundTrip(
+                    self.pool.settings.proxy, roundTrips, request, old(self).jar, waiting, roundTrip
                 )
-                self.history = History(before, trips + [trip], [])
-                assert lastOf(self.history.trips) == trip
-                regroups(before, effectsOf(trips), trip.effects)
-                if isSettled(trips + [trip], self.pool.settings.mostRedirects):
+                readsAlike(
+                    self.history,
+                    History(before, roundTrips + [roundTrip], []),
+                    self.reader,
+                    self.bodyRead
+                )
+                self.history = History(before, roundTrips + [roundTrip], [])
+                assert lastOf(self.history.roundTrips) == roundTrip
+                regroups(before, effectsOf(roundTrips), roundTrip.effects)
+                if isSettled(roundTrips + [roundTrip], self.pool.settings.mostRedirects):
                     endsHistory(
                         self.history,
                         request,
                         old(self).jar,
-                        openSites(old(self).pool, old(self).reply),
+                        openSites(old(self).pool, old(self).reader),
                         self.pool.settings.proxy,
                         self.pool.settings.mostRedirects
                     )
-            reply = try got
-            match move next.followReply(reply):
+            response = try got
+            match move next.followRedirect(response):
                 case None:
-                    return Ok(reply)
+                    return Ok(response)
                 case Some(redirected):
                     if left == 0:
-                        return Ok(reply)
+                        return Ok(response)
                     proof:
-                        nextIsValid(next, reply, redirected)
-                        answered = effects
-                        assert self.reply.answers(trip) and lastOf(self.history.trips) == trip
-                        if not hasHeardHttp2(trip.effects):
-                            keepsAlike(trip, self.reply, "")
-                        site = self.reply.connection.site
+                        nextIsValid(next, response, redirected)
+                        soFar = effects
+                        assert self.reader.isResponseTo(roundTrip)
+                            and lastOf(self.history.roundTrips) == roundTrip
+                        if not hasReceivedHttp2(roundTrip.effects):
+                            keepsAlike(roundTrip, self.reader, "")
+                        site = self.reader.connection.site
                     left -= 1
                     self.finish()
                     proof:
-                        more = effects[len(answered):]
-                        done = trip.with(effects = trip.effects + more)
-                        assert site == siteOf(trip.request.url)
-                            and (more == [] or hasHeardHttp2(trip.effects))
-                        staysFair(self.pool.settings.proxy, trip, more)
-                        addsTrip(
-                            self.pool.settings.proxy, trips, request, old(self).jar, waiting, done
+                        more = effects[len(soFar):]
+                        done = roundTrip.with(effects = roundTrip.effects + more)
+                        assert site == siteOf(roundTrip.request.url)
+                            and (more == [] or hasReceivedHttp2(roundTrip.effects))
+                        staysFair(self.pool.settings.proxy, roundTrip, more)
+                        addsRoundTrip(
+                            self.pool.settings.proxy,
+                            roundTrips,
+                            request,
+                            old(self).jar,
+                            waiting,
+                            done
                         )
-                        regroups(asked, trip.effects, more)
-                        regroups(before, effectsOf(trips), done.effects)
-                        trips = trips + [done]
-                        assert lastOf(trips) == done and self.jar == done.jarAfter()
+                        regroups(earlier, roundTrip.effects, more)
+                        regroups(before, effectsOf(roundTrips), done.effects)
+                        roundTrips = roundTrips + [done]
+                        assert lastOf(roundTrips) == done and self.jar == done.jarAfter()
                     next = redirected
 
-    # Asks a server, follows nothing, and keeps the cookies of the reply.
-    fn ask(mut self, request: ClientRequest) -> Result[Reply, errors.Problem]:
-        require request.isValid() and not self.reply.connection.isOpen()
+    # Sends one request, follows nothing, and keeps the cookies of the response.
+    fn sendOnce(mut self, request: ClientRequest) -> Result[ClientResponse, errors.Problem]:
+        require request.isValid() and not self.reader.connection.isOpen()
         ensure result is Ok and result.value.body == "" or result is Err and result.why.isPossible()
         ensure self.pool.settings == old(self).pool.settings
-            and self.jar == lastOf(self.history.trips).jarAfter()
+            and self.jar == lastOf(self.history.roundTrips).jarAfter()
             and self.bodyRead == ""
-        ensure self.history == History([], [lastOf(self.history.trips)], [])
-            and lastOf(self.history.trips).isFair(self.pool.settings.proxy)
-        ensure lastOf(self.history.trips)
+        ensure self.history == History([], [lastOf(self.history.roundTrips)], [])
+            and lastOf(self.history.roundTrips).isFair(self.pool.settings.proxy)
+        ensure lastOf(self.history.roundTrips)
             == RoundTrip(
                 request,
                 old(self).jar,
-                lastOf(self.history.trips).askedAt,
-                lastOf(self.history.trips).keptAt,
+                lastOf(self.history.roundTrips).sentAt,
+                lastOf(self.history.roundTrips).keptAt,
                 old(self).pool.sites(),
                 effects,
                 result
             )
-        ensure result is Ok implies self.reply.answers(lastOf(self.history.trips))
-        askedAt = time.now()
-        cookies = self.jar.header(request.url, askedAt)
-        mut got: Result[Reply, errors.Problem] = Err(errors.Invalid)
-        mut keptAt = askedAt
+        ensure result is Ok implies self.reader.isResponseTo(lastOf(self.history.roundTrips))
+        sentAt = time.now()
+        cookies = self.jar.header(request.url, sentAt)
+        mut got: Result[ClientResponse, errors.Problem] = Err(errors.Invalid)
+        mut keptAt = sentAt
         if header.isText(cookies):
             proof:
-                callIsValid(request, cookies)
-            call = request.toCall(cookies)
-            got = self.pool.ask(mut self.reply, request.url, call)
+                messageIsValid(request, cookies)
+            message = request.toMessage(cookies)
+            got = self.pool.send(mut self.reader, request.url, message)
             if got is Ok:
                 keptAt = keepCookies(mut self.jar, request.url, got.value.headers)
         else:
-            self.reply = OpenReply.none()
+            self.reader = ResponseReader.none()
         proof:
-            trip = RoundTrip(
-                request, old(self).jar, askedAt, keptAt, old(self).pool.sites(), effects, got
+            roundTrip = RoundTrip(
+                request, old(self).jar, sentAt, keptAt, old(self).pool.sites(), effects, got
             )
-            assert trip.cookies() == cookies and trip.call() == request.toCall(cookies)
+            assert roundTrip.cookies() == cookies
+                and roundTrip.message() == request.toMessage(cookies)
             if got is Ok:
-                assert trip.hasHead(got.value)
-            tripIsFair(self.pool.settings.proxy, trip)
-            self.history = History([], [trip], [])
+                assert roundTrip.hasHead(got.value)
+            roundTripIsFair(self.pool.settings.proxy, roundTrip)
+            self.history = History([], [roundTrip], [])
             self.bodyRead = ""
-            assert lastOf(self.history.trips) == trip
+            assert lastOf(self.history.roundTrips) == roundTrip
             if got is Ok:
-                assert self.reply.answers(trip)
-                beginsReading(self.history, self.reply)
+                assert self.reader.isResponseTo(roundTrip)
+                beginsReading(self.history, self.reader)
         return got
 
     # Reads all of the body that is left. It fails with TooLong if that has too many bytes.
@@ -299,7 +312,7 @@ pub impl Client:
         ensure self.pool.settings == old(self).pool.settings
             and self.jar == old(self).jar
             and self.history == old(self).history.with(reading = effects)
-        ensure self.reply.isAfter(old(self).reply, effects)
+        ensure self.reader.isAfter(old(self).reader, effects)
         ensure self.history.hasBody(self.bodyRead)
                 and result.value == self.bodyRead
                 and len(self.bodyRead) <= self.pool.settings.largestBody
@@ -308,28 +321,28 @@ pub impl Client:
                 or self.history.hasBodyStart(self.bodyRead)
                     and len(self.bodyRead) > self.pool.settings.largestBody
         proof:
-            assert self.reply.body.received + "" == self.reply.body.received
-            assert self.reply.connection.isAfter(self.reply.connection, [])
+            assert self.reader.body.received + "" == self.reader.body.received
+            assert self.reader.connection.isAfter(self.reader.connection, [])
             assert self.history.with(reading = []) == self.history
         mut body: bytes = []
         while true:
             invariant len(body) <= self.pool.settings.largestBody
                 and self.bodyRead == body
-                and isReading(self.history, self.reply, self.bodyRead)
+                and isReading(self.history, self.reader, self.bodyRead)
             invariant self.pool.settings == old(self).pool.settings
                 and self.jar == old(self).jar
                 and self.history == old(self).history.with(reading = effects)
-            invariant self.reply.isAfter(old(self).reply, effects)
-            invariant self.pool.settings.proxy is Direct and self.reply.connection.isOpen()
-                implies self.reply.connection.isDirect()
+            invariant self.reader.isAfter(old(self).reader, effects)
+            invariant self.pool.settings.proxy is Direct and self.reader.connection.isOpen()
+                implies self.reader.connection.isDirect()
             proof:
                 before = effects
-                was = self.reply
+                was = self.reader
             got = self.readMore(
                 mut body, min(readSize, self.pool.settings.largestBody - len(body) + 1)
             )
             proof:
-                replyGoesOn(old(self).reply, was, self.reply, before, effects[len(before):])
+                readerGoesOn(old(self).reader, was, self.reader, before, effects[len(before):])
             n = try got
             if len(body) > self.pool.settings.largestBody:
                 return Err(errors.TooLong)
@@ -343,19 +356,19 @@ pub impl Client:
         ensure result is Err or 0 <= result.value <= most
         ensure self.pool.settings == old(self).pool.settings
             and self.jar == old(self).jar
-            and self.reply.isAfter(old(self).reply, effects)
+            and self.reader.isAfter(old(self).reader, effects)
         ensure self.history == old(self).history.with(reading = old(self).history.reading + effects)
         ensure self.bodyRead == old(self).bodyRead + into[len(old(into)):]
             and self.history.hasBodyStart(self.bodyRead)
         ensure not self.history.isWhole()
             if result is Err
             else result.value > 0 or self.history.hasBody(self.bodyRead)
-        got = self.reply.read(self.pool.settings.timeout, mut into, most)
+        got = self.reader.read(self.pool.settings.timeout, mut into, most)
         proof:
             readsOn(
                 self.history,
-                old(self).reply,
-                self.reply,
+                old(self).reader,
+                self.reader,
                 self.bodyRead,
                 effects,
                 into[len(old(into)):],
@@ -365,53 +378,56 @@ pub impl Client:
             self.bodyRead = self.bodyRead + into[len(old(into)):]
         return got
 
-    # Gives up the reply at hand. Its connection waits for another call if it can take one.
+    # Gives up the response at hand. Its connection waits for another request if it can take one.
     fn finish(mut self):
         ensure self.pool.settings == old(self).pool.settings and self.jar == old(self).jar
-        ensure self.reply.isEmpty() and self.history == History([], [], []) and self.bodyRead == ""
+        ensure self.reader.isEmpty() and self.history == History([], [], []) and self.bodyRead == ""
         ensure effects.connects() == 0
-            and callsIn(effects) == []
-            and (old(self).reply.http2.isActive() or effects == [])
+            and requestsIn(effects) == []
+            and (old(self).reader.http2.isActive() or effects == [])
         ensure self.pool.settings.proxy is Direct
-            implies areAt(old(self).reply.connection.site, effects)
-        ensure old(self).reply.connection.isOpen() or effects == [] and self.pool == old(self).pool
-        ensure old(self).reply.isKept() implies old(self).reply.connection.site in self.pool.sites()
-        self.reply.finish(self.pool.settings.timeout)
+            implies areAt(old(self).reader.connection.site, effects)
+        ensure old(self).reader.connection.isOpen() or effects == [] and self.pool == old(self).pool
+        ensure old(self).reader.isKept()
+            implies old(self).reader.connection.site in self.pool.sites()
+        self.reader.finish(self.pool.settings.timeout)
         proof:
-            if self.pool.settings.proxy is Direct and old(self).reply.connection.isOpen():
-                lineIsAt(old(self).reply.connection.line, old(self).reply.connection.site, effects)
-        connection = self.reply.handOver()
+            if self.pool.settings.proxy is Direct and old(self).reader.connection.isOpen():
+                lineIsAt(
+                    old(self).reader.connection.line, old(self).reader.connection.site, effects
+                )
+        connection = self.reader.handOver()
         if connection.isOpen():
             self.pool.keep(connection)
         proof:
             self.history = History([], [], [])
             self.bodyRead = ""
 
-# The sites to which a connection waits. While a reply is read, that is not told.
-fn openSites(pool: Pool, reply: OpenReply) -> List[Site]:
-    return pool.sites() if not reply.connection.isOpen() else []
+# The sites to which a connection waits. While a response is read, there are none to name.
+fn openSites(pool: Pool, reader: ResponseReader) -> List[Site]:
+    return pool.sites() if not reader.connection.isOpen() else []
 
-# Whether body is what a client has given of the reply that history tells of, or was read by send.
-# After a failure, and over HTTP/2, that is not known.
-fn isReading(history: History, reply: OpenReply, body: bytes) -> bool:
-    if not reply.isReadable():
+# Whether body is what a client has given of the response that history tells of, or was read by
+# send. After a failure, and over HTTP/2, that is not known.
+fn isReading(history: History, reader: ResponseReader, body: bytes) -> bool:
+    if not reader.isReadable():
         return false
-    if len(history.trips) == 0:
-        return reply.isEmpty() and body == ""
-    last = lastOf(history.trips)
-    if reply.connection.isOpen() and reply.connection.site != siteOf(last.request.url):
+    if len(history.roundTrips) == 0:
+        return reader.isEmpty() and body == ""
+    last = lastOf(history.roundTrips)
+    if reader.connection.isOpen() and reader.connection.site != siteOf(last.request.url):
         return false
-    if last.reply is Err or hasHeardHttp2(last.effects):
+    if last.response is Err or hasReceivedHttp2(last.effects):
         return true
-    return not reply.http2.isActive()
-        and (reply.isEmpty() and history.hasBody(body) or isHalfRead(history, reply.body, body))
+    return not reader.http2.isActive()
+        and (reader.isEmpty() and history.hasBody(body) or isHalfRead(history, reader.body, body))
 
 fn isHalfRead(history: History, reader: BodyReader, body: bytes) -> bool:
-    start = lastOf(history.trips).start()
+    start = lastOf(history.roundTrips).start()
     return start is Begun
         and reader.first == start.body
         and reader.received == history.received()
-        and reader.given() == body
+        and reader.bodySoFar() == body
         and (reader.hasEnded implies isEnded(history.reading))
         and (
             isEnded(history.reading)
@@ -421,51 +437,52 @@ fn isHalfRead(history: History, reader: BodyReader, body: bytes) -> bool:
 
 fn withCoding(request: ClientRequest, hasOwn: bool) -> ClientRequest:
     require request.isValid() and hasOwn == hasOwnCoding(request)
-    ensure result == askedFor(request) and result.isValid()
-    mut asked = request.clone()
+    ensure result == acceptingGzip(request) and result.isValid()
+    mut accepting = request.clone()
     if not hasOwn:
-        asked.headers.push(header.Header("Accept-Encoding", "gzip"))
+        accepting.headers.push(header.Header("Accept-Encoding", "gzip"))
         assert isAllowedHeader(header.Header("Accept-Encoding", "gzip"))
-    return asked
+    return accepting
 
 lemma partIsShorter(history: History, part: bytes):
-    require len(history.trips) > 0 and history.isWhole() and history.hasBodyStart(part)
-    ensure len(bodies.given(lastOf(history.trips).start().body, history.received())) >= len(part)
+    require len(history.roundTrips) > 0 and history.isWhole() and history.hasBodyStart(part)
+    ensure len(bodies.given(lastOf(history.roundTrips).start().body, history.received()))
+        >= len(part)
 
-# What send gives is the answer that the history shows.
-lemma answersAs(
-    history: History, hasOwn: bool, largestBody: int, given: Result[bytes, errors.Problem]
+# What send gives is the response that the history shows.
+lemma resultIsShown(
+    history: History, hasOwn: bool, largestBody: int, outcome: Result[bytes, errors.Problem]
 ):
-    require len(history.trips) > 0
-        and lastOf(history.trips).reply is Ok
+    require len(history.roundTrips) > 0
+        and lastOf(history.roundTrips).response is Ok
         and 0 <= largestBody < 0x1000000000000
-    require lastOf(history.trips).hasHead(lastOf(history.trips).reply.value)
-    require history.hasBody(given.value) and len(given.value) <= largestBody
-        if given is Ok
+    require lastOf(history.roundTrips).hasHead(lastOf(history.roundTrips).response.value)
+    require history.hasBody(outcome.value) and len(outcome.value) <= largestBody
+        if outcome is Ok
         else not history.isWhole() or isBeyond(history, largestBody)
-    ensure isAnswer(
-        lastOf(history.trips),
+    ensure isResultOf(
+        lastOf(history.roundTrips),
         history.reading,
         hasOwn,
         largestBody,
-        answerWith(lastOf(history.trips).reply.value, hasOwn, largestBody, given)
+        resultWith(lastOf(history.roundTrips).response.value, hasOwn, largestBody, outcome)
     )
 
 fn isBeyond(history: History, largestBody: int) -> bool:
-    last = lastOf(history.trips)
-    return hasHeardHttp2(last.effects)
+    last = lastOf(history.roundTrips)
+    return hasReceivedHttp2(last.effects)
         or last.start() is Begun
             and len(bodies.given(last.start().body, history.received())) > largestBody
 
-fn answerWith(
-    head: Reply, hasOwn: bool, largestBody: int, given: Result[bytes, errors.Problem]
-) -> Result[Reply, errors.Problem]:
-    if given is Err:
-        return Err(given.why)
-    whole = head.with(body = given.value)
+fn resultWith(
+    head: ClientResponse, hasOwn: bool, largestBody: int, outcome: Result[bytes, errors.Problem]
+) -> Result[ClientResponse, errors.Problem]:
+    if outcome is Err:
+        return Err(outcome.why)
+    whole = head.with(body = outcome.value)
     return Ok(whole) if hasOwn else whole.decompress(largestBody)
 
-# To read the last reply changes nothing about how a client got it.
+# To read the last response changes nothing about how a client got it.
 lemma staysFor(
     before: History,
     now: History,
@@ -477,37 +494,38 @@ lemma staysFor(
 ):
     require before.isFor(request, jar, openSites, proxy, mostRedirects)
         and now == before.with(reading = now.reading)
-    require now.reading.connects() == 0 and callsIn(now.reading) == []
-    require proxy is Direct implies areAt(siteOf(lastOf(now.trips).request.url), now.reading)
+    require now.reading.connects() == 0 and requestsIn(now.reading) == []
+    require proxy is Direct implies areAt(siteOf(lastOf(now.roundTrips).request.url), now.reading)
     ensure now.isFor(request, jar, openSites, proxy, mostRedirects)
 
-# Whether the connection can take another call is the same in the history and in the reply.
-lemma keepsAlike(trip: RoundTrip, reply: OpenReply, more: bytes):
-    require not hasHeardHttp2(trip.effects) and not reply.http2.isActive()
-    require trip.start() is Begun and reply.isReusable == trip.start().isReusable
-    require reply.body.first == trip.start().body
-        and reply.body.received == answerIn(trip.effects)[trip.start().bodyStart:] + more
-    ensure trip.isKept(more) == reply.isKept()
+# Whether the connection can take another request is the same in the history and in the response.
+lemma keepsAlike(roundTrip: RoundTrip, reader: ResponseReader, more: bytes):
+    require not hasReceivedHttp2(roundTrip.effects) and not reader.http2.isActive()
+    require roundTrip.start() is Begun and reader.isReusable == roundTrip.start().isReusable
+    require reader.body.first == roundTrip.start().body
+        and reader.body.received
+            == receivedIn(roundTrip.effects)[roundTrip.start().bodyStart:] + more
+    ensure roundTrip.isKept(more) == reader.isKept()
 
 lemma regroups(
     first: List[effects.Effect], second: List[effects.Effect], third: List[effects.Effect]
 ):
     ensure first + second + third == first + (second + third)
 
-lemma leavesAlike(history: History, before: OpenReply, reply: OpenReply, body: bytes):
+lemma leavesAlike(history: History, before: ResponseReader, reader: ResponseReader, body: bytes):
     require isReading(history, before, body)
-        and not reply.connection.isOpen()
-        and not reply.isReusable
-    require reply.isReadable()
-    require before.http2.isActive() and not reply.http2.isActive()
-        or reply.body == before.body and reply.http2 == before.http2
-    ensure isReading(history, reply, body)
+        and not reader.connection.isOpen()
+        and not reader.isReusable
+    require reader.isReadable()
+    require before.http2.isActive() and not reader.http2.isActive()
+        or reader.body == before.body and reader.http2 == before.http2
+    ensure isReading(history, reader, body)
 
 # What holds of the round trips so far for a request, after which next follows with nextJar, when
 # connections wait to openSites. They began with jar, when connections waited to waiting.
 fn leadsTo(
     proxy: Proxy,
-    trips: List[RoundTrip],
+    roundTrips: List[RoundTrip],
     request: ClientRequest,
     jar: cookie.Jar,
     waiting: List[Site],
@@ -515,46 +533,56 @@ fn leadsTo(
     nextJar: cookie.Jar,
     openSites: List[Site]
 ) -> bool:
-    if len(trips) == 0:
+    if len(roundTrips) == 0:
         return next == request and openSites == waiting and nextJar == jar
-    last = lastOf(trips)
-    return trips[0].request == request
-        and trips[0].jar == jar
-        and trips[0].openSites == waiting
-        and all(trip.isFair(proxy) for trip in trips)
-        and all(trips[i].isFollowedBy(trips[i + 1]) for i in range(len(trips) - 1))
-        and last.reply is Ok
-        and last.request.followReply(last.reply.value) == Some(next)
+    last = lastOf(roundTrips)
+    return roundTrips[0].request == request
+        and roundTrips[0].jar == jar
+        and roundTrips[0].openSites == waiting
+        and all(roundTrip.isFair(proxy) for roundTrip in roundTrips)
+        and all(roundTrips[i].isFollowedBy(roundTrips[i + 1]) for i in range(len(roundTrips) - 1))
+        and last.response is Ok
+        and last.request.followRedirect(last.response.value) == Some(next)
         and nextJar == last.jarAfter()
         and (last.isKept("") implies siteOf(last.request.url) in openSites)
 
-lemma addsTrip(
+lemma addsRoundTrip(
     proxy: Proxy,
-    trips: List[RoundTrip],
+    roundTrips: List[RoundTrip],
     request: ClientRequest,
     jar: cookie.Jar,
     waiting: List[Site],
-    trip: RoundTrip
+    roundTrip: RoundTrip
 ):
-    require leadsTo(proxy, trips, request, jar, waiting, trip.request, trip.jar, trip.openSites)
-        and trip.isFair(proxy)
-    ensure isRoute(proxy, trips + [trip], len(trips)) and lastOf(trips + [trip]) == trip
-    ensure (trips + [trip])[0].request == request
-        and (trips + [trip])[0].jar == jar
-        and (trips + [trip])[0].openSites == waiting
-    ensure effectsOf(trips + [trip]) == effectsOf(trips) + trip.effects
-    whole = trips + [trip]
-    assert whole[:len(whole) - 1] == trips and whole[len(whole) - 1] == trip
-    if len(trips) > 0:
-        assert lastOf(trips).isFollowedBy(trip)
+    require leadsTo(
+        proxy,
+        roundTrips,
+        request,
+        jar,
+        waiting,
+        roundTrip.request,
+        roundTrip.jar,
+        roundTrip.openSites
+    )
+        and roundTrip.isFair(proxy)
+    ensure isRoute(proxy, roundTrips + [roundTrip], len(roundTrips))
+        and lastOf(roundTrips + [roundTrip]) == roundTrip
+    ensure (roundTrips + [roundTrip])[0].request == request
+        and (roundTrips + [roundTrip])[0].jar == jar
+        and (roundTrips + [roundTrip])[0].openSites == waiting
+    ensure effectsOf(roundTrips + [roundTrip]) == effectsOf(roundTrips) + roundTrip.effects
+    whole = roundTrips + [roundTrip]
+    assert whole[:len(whole) - 1] == roundTrips and whole[len(whole) - 1] == roundTrip
+    if len(roundTrips) > 0:
+        assert lastOf(roundTrips).isFollowedBy(roundTrip)
 
 # Only the last round trip counts.
-lemma readsAlike(first: History, second: History, reply: OpenReply, body: bytes):
-    require len(first.trips) > 0
-        and len(second.trips) > 0
-        and lastOf(first.trips) == lastOf(second.trips)
+lemma readsAlike(first: History, second: History, reader: ResponseReader, body: bytes):
+    require len(first.roundTrips) > 0
+        and len(second.roundTrips) > 0
+        and lastOf(first.roundTrips) == lastOf(second.roundTrips)
         and first.reading == second.reading
-    ensure isReading(first, reply, body) == isReading(second, reply, body)
+    ensure isReading(first, reader, body) == isReading(second, reader, body)
 
 lemma endsHistory(
     history: History,
@@ -564,40 +592,43 @@ lemma endsHistory(
     proxy: Proxy,
     mostRedirects: int
 ):
-    require isRoute(proxy, history.trips, mostRedirects)
-        and isSettled(history.trips, mostRedirects)
+    require isRoute(proxy, history.roundTrips, mostRedirects)
+        and isSettled(history.roundTrips, mostRedirects)
         and history.reading == []
-    require history.trips[0].request == request and history.trips[0].jar == jar
-    require openSites == [] or history.before == [] and history.trips[0].openSites == openSites
-    require history.before.connects() == 0 and callsIn(history.before) == []
+    require history.roundTrips[0].request == request and history.roundTrips[0].jar == jar
+    require openSites == [] or history.before == [] and history.roundTrips[0].openSites == openSites
+    require history.before.connects() == 0 and requestsIn(history.before) == []
     ensure history.isFor(request, jar, openSites, proxy, mostRedirects)
 
-# Giving up a reply over HTTP/2 can take some more effects.
-lemma staysFair(proxy: Proxy, trip: RoundTrip, more: List[effects.Effect]):
-    require trip.isFair(proxy) and trip.reply is Ok and more.connects() == 0 and callsIn(more) == []
+# Giving up a response over HTTP/2 can take some more effects.
+lemma staysFair(proxy: Proxy, roundTrip: RoundTrip, more: List[effects.Effect]):
+    require roundTrip.isFair(proxy)
+        and roundTrip.response is Ok
+        and more.connects() == 0
+        and requestsIn(more) == []
     require more == []
-        or hasHeardHttp2(trip.effects)
-            and (proxy is Direct implies areAt(siteOf(trip.request.url), more))
-    ensure trip.with(effects = trip.effects + more).isFair(proxy)
-    ensure trip.with(effects = trip.effects + more).isKept("") == trip.isKept("")
-    now = trip.with(effects = trip.effects + more)
+        or hasReceivedHttp2(roundTrip.effects)
+            and (proxy is Direct implies areAt(siteOf(roundTrip.request.url), more))
+    ensure roundTrip.with(effects = roundTrip.effects + more).isFair(proxy)
+    ensure roundTrip.with(effects = roundTrip.effects + more).isKept("") == roundTrip.isKept("")
+    now = roundTrip.with(effects = roundTrip.effects + more)
     if more == []:
-        assert now == trip
+        assert now == roundTrip
     else:
-        effectsJoin(trip.effects, more)
-        staysOn(trip.effects, more)
-        asksNoMore(trip.effects, more)
-        sitesJoin(siteOf(trip.request.url), trip.effects, more)
-        assert len(trip.effects) > 0 and now.effects[0] == trip.effects[0]
-        assert callsIn(now.effects) == callsIn(trip.effects)
-        assert now.cookies() == trip.cookies() and now.call() == trip.call()
-        assert trip.isExact() implies now.isExact()
+        effectsJoin(roundTrip.effects, more)
+        staysOn(roundTrip.effects, more)
+        sendsNoMore(roundTrip.effects, more)
+        sitesJoin(siteOf(roundTrip.request.url), roundTrip.effects, more)
+        assert len(roundTrip.effects) > 0 and now.effects[0] == roundTrip.effects[0]
+        assert requestsIn(now.effects) == requestsIn(roundTrip.effects)
+        assert now.cookies() == roundTrip.cookies() and now.message() == roundTrip.message()
+        assert roundTrip.isExact() implies now.isExact()
         assert now.usesWaiting():
-            if siteOf(trip.request.url) not in trip.openSites:
+            if siteOf(roundTrip.request.url) not in roundTrip.openSites:
                 assert now.effects[0] is effects.Connected
-        assert now.hasHead(now.reply.value)
+        assert now.hasHead(now.response.value)
 
-# Puts the cookies of a reply into the jar and gives the time at which it did.
+# Puts the cookies of a response into the jar and gives the time at which it did.
 fn keepCookies(mut jar: cookie.Jar, address: url.Url, headers: List[header.Header]) -> time.Time:
     ensure jar == withCookies(old(jar), address, headers, result)
     now = time.now()
@@ -608,93 +639,95 @@ fn keepCookies(mut jar: cookie.Jar, address: url.Url, headers: List[header.Heade
         jar.add(address, lines, now)
     return now
 
-lemma tripIsFair(proxy: Proxy, trip: RoundTrip):
-    require trip.reply == Err(errors.Invalid)
-            and trip.effects == []
-            and not header.isText(trip.cookies())
-        or trip.call().isValid()
-            and (trip.reply is Ok implies trip.hasHead(trip.reply.value))
+lemma roundTripIsFair(proxy: Proxy, roundTrip: RoundTrip):
+    require roundTrip.response == Err(errors.Invalid)
+            and roundTrip.effects == []
+            and not header.isText(roundTrip.cookies())
+        or roundTrip.message().isValid()
+            and (roundTrip.response is Ok implies roundTrip.hasHead(roundTrip.response.value))
             and isDone(
                 proxy,
-                trip.call(),
-                siteOf(trip.request.url),
-                siteOf(trip.request.url) in trip.openSites,
-                trip.effects,
-                trip.reply
+                roundTrip.message(),
+                siteOf(roundTrip.request.url),
+                siteOf(roundTrip.request.url) in roundTrip.openSites,
+                roundTrip.effects,
+                roundTrip.response
             )
-    ensure trip.isFair(proxy)
-    if trip.reply == Err(errors.Invalid) and trip.effects == []:
-        assert trip.isExact() and trip.usesWaiting() and trip.hasCause(proxy, errors.Invalid)
+    ensure roundTrip.isFair(proxy)
+    if roundTrip.response == Err(errors.Invalid) and roundTrip.effects == []:
+        assert roundTrip.isExact()
+            and roundTrip.usesWaiting()
+            and roundTrip.hasCause(proxy, errors.Invalid)
     else:
-        call = trip.call()
-        encoded = call.encode(true)
-        assert isCallAs(encoded, call)
-        assert proxy is Direct implies trip.isExact():
-            if callsIn(trip.effects) == [encoded]:
-                assert all(isCallAs(sent, call) for sent in callsIn(trip.effects))
-            elif callsIn(trip.effects) == [encoded, encoded]:
-                assert all(isCallAs(sent, call) for sent in callsIn(trip.effects))
-        if siteOf(trip.request.url) in trip.openSites:
-            assert not hasNeedlessConnection(trip.effects) and trip.usesWaiting()
+        message = roundTrip.message()
+        encoded = message.encode(true)
+        assert isEncodingOf(encoded, message)
+        assert proxy is Direct implies roundTrip.isExact():
+            if requestsIn(roundTrip.effects) == [encoded]:
+                assert all(isEncodingOf(sent, message) for sent in requestsIn(roundTrip.effects))
+            elif requestsIn(roundTrip.effects) == [encoded, encoded]:
+                assert all(isEncodingOf(sent, message) for sent in requestsIn(roundTrip.effects))
+        if siteOf(roundTrip.request.url) in roundTrip.openSites:
+            assert not hasNeedlessConnection(roundTrip.effects) and roundTrip.usesWaiting()
         else:
-            assert trip.effects[0] is effects.Connected and trip.usesWaiting()
-        assert trip.reply is Err implies trip.hasCause(proxy, trip.reply.why)
+            assert roundTrip.effects[0] is effects.Connected and roundTrip.usesWaiting()
+        assert roundTrip.response is Err implies roundTrip.hasCause(proxy, roundTrip.response.why)
 
-lemma beginsReading(history: History, reply: OpenReply):
-    require len(history.trips) > 0
+lemma beginsReading(history: History, reader: ResponseReader):
+    require len(history.roundTrips) > 0
         and history.reading == []
-        and reply.answers(lastOf(history.trips))
-    ensure isReading(history, reply, "")
-    assert reply.body.received + "" == reply.body.received
+        and reader.isResponseTo(lastOf(history.roundTrips))
+    ensure isReading(history, reader, "")
+    assert reader.body.received + "" == reader.body.received
 
-lemma replyGoesOn(
-    first: OpenReply,
-    second: OpenReply,
-    third: OpenReply,
+lemma readerGoesOn(
+    first: ResponseReader,
+    second: ResponseReader,
+    third: ResponseReader,
     before: List[effects.Effect],
     more: List[effects.Effect]
 ):
     require second.isAfter(first, before) and third.isAfter(second, more)
     ensure third.isAfter(first, before + more)
     goesOn(first.connection, second.connection, third.connection, before, more)
-    answersJoin(before, more)
-    assert first.body.received + answerIn(before) + answerIn(more)
-        == first.body.received + (answerIn(before) + answerIn(more))
+    receivedJoins(before, more)
+    assert first.body.received + receivedIn(before) + receivedIn(more)
+        == first.body.received + (receivedIn(before) + receivedIn(more))
 
 # More of the body was read, with these effects.
 lemma readsOn(
     history: History,
-    before: OpenReply,
-    reply: OpenReply,
+    before: ResponseReader,
+    reader: ResponseReader,
     body: bytes,
     done: List[effects.Effect],
     data: bytes,
-    given: Result[int, errors.Problem]
+    outcome: Result[int, errors.Problem]
 ):
     require isReading(history, before, body)
-        and reply.isAfter(before, done)
-        and reply.isSound()
-        and reply.body.isSound()
-    require reply.http2.isActive() or reply.body.hasRead(before.body, done, data, given)
-    ensure isReading(history.with(reading = history.reading + done), reply, body + data)
+        and reader.isAfter(before, done)
+        and reader.isSound()
+        and reader.body.isSound()
+    require reader.http2.isActive() or reader.body.hasRead(before.body, done, data, outcome)
+    ensure isReading(history.with(reading = history.reading + done), reader, body + data)
     ensure history.with(reading = history.reading + done).hasBodyStart(body + data)
-    ensure given is Err implies not history.with(reading = history.reading + done).isWhole()
-    ensure given is Ok and given.value == 0
+    ensure outcome is Err implies not history.with(reading = history.reading + done).isWhole()
+    ensure outcome is Ok and outcome.value == 0
         implies history.with(reading = history.reading + done).hasBody(body + data)
     now = history.with(reading = history.reading + done)
-    if len(history.trips) > 0:
-        last = lastOf(history.trips)
-        assert lastOf(now.trips) == last
-        if last.reply is Ok and not hasHeardHttp2(last.effects):
+    if len(history.roundTrips) > 0:
+        last = lastOf(history.roundTrips)
+        assert lastOf(now.roundTrips) == last
+        if last.response is Ok and not hasReceivedHttp2(last.effects):
             if isHalfRead(history, before.body, body):
-                bodyReadsOn(history, before.body, reply.body, body, done, data, given)
+                bodyReadsOn(history, before.body, reader.body, body, done, data, outcome)
             else:
-                readsNothing(before.body, reply.body, data, given)
+                readsNothing(before.body, reader.body, data, outcome)
                 assert done == [] and now == history:
                     assert history.reading + [] == history.reading
                 assert body + data == body and body[:len(body)] == body
     else:
-        readsNothing(before.body, reply.body, data, given)
+        readsNothing(before.body, reader.body, data, outcome)
         assert body + data == ""
 
 lemma bodyReadsOn(
@@ -704,22 +737,24 @@ lemma bodyReadsOn(
     body: bytes,
     done: List[effects.Effect],
     data: bytes,
-    given: Result[int, errors.Problem]
+    outcome: Result[int, errors.Problem]
 ):
-    require len(history.trips) > 0 and isHalfRead(history, before, body) and callsIn(done) == []
-    require reader.isSound() and reader.hasRead(before, done, data, given)
+    require len(history.roundTrips) > 0
+        and isHalfRead(history, before, body)
+        and requestsIn(done) == []
+    require reader.isSound() and reader.hasRead(before, done, data, outcome)
     ensure isHalfRead(history.with(reading = history.reading + done), reader, body + data)
     ensure isComplete(reader.first, reader.received, isEnded(history.reading + done))
         == reader.isWhole()
     ensure bodies.given(reader.first, reader.received)[:len(body + data)] == body + data
     now = history.with(reading = history.reading + done)
     effectsJoin(history.reading, done)
-    answersJoin(history.reading, done)
+    receivedJoins(history.reading, done)
     restIsNext(reader)
-    last = lastOf(history.trips)
-    head = answerIn(last.effects)[last.start().bodyStart:]
-    assert head + answerIn(history.reading) + answerIn(done)
-        == head + (answerIn(history.reading) + answerIn(done))
+    last = lastOf(history.roundTrips)
+    head = receivedIn(last.effects)[last.start().bodyStart:]
+    assert head + receivedIn(history.reading) + receivedIn(done)
+        == head + (receivedIn(history.reading) + receivedIn(done))
     assert now.received() == reader.received
     if done == []:
         assert history.reading + done == history.reading
@@ -731,16 +766,16 @@ lemma bodyReadsOn(
         assert isEnded(now.reading)
     assert isEnded(now.reading)
         implies reader.hasEnded or bodies.after(reader.first, reader.received) is not bodies.Endless
-    assert lastOf(now.trips) == last and reader.given() == body + data
+    assert lastOf(now.roundTrips) == last and reader.bodySoFar() == body + data
 
 lemma readsNothing(
-    before: BodyReader, reader: BodyReader, data: bytes, given: Result[int, errors.Problem]
+    before: BodyReader, reader: BodyReader, data: bytes, outcome: Result[int, errors.Problem]
 ):
     require before.first == bodies.Over
         and before.received == ""
-        and reader.hasRead(before, [], data, given)
-    ensure data == "" and given is Ok and reader.received == ""
-    assert "" + answerIn([]) == ""
+        and reader.hasRead(before, [], data, outcome)
+    ensure data == "" and outcome is Ok and reader.received == ""
+    assert "" + receivedIn([]) == ""
 
 pub impl newClient(
     mostRedirects: int, timeout: time.Duration, largestBody: int, proxy: Proxy
@@ -751,28 +786,28 @@ pub impl newClient(
         )
     )
 
-pub impl get(address: bytes) -> Result[Reply, errors.Problem]:
+pub impl get(address: bytes) -> Result[ClientResponse, errors.Problem]:
     match move newClientRequest("GET", address):
         case Some(request):
             proof:
                 clientRequestIsValid("GET", address, "", "", request)
             mut client = newClient()
-            reply = client.send(request)
+            response = client.send(request)
             proof:
-                if reply is Ok:
-                    last = lastOf(client.history.trips)
-                    assert last.reply is Ok
+                if response is Ok:
+                    last = lastOf(client.history.roundTrips)
+                    assert last.response is Ok
                         and last.isFair(client.proxy)
                         and last.effects.hasHeard()
-                    hearsAll(client.history)
-            return reply
+                    receivesAll(client.history)
+            return response
         case None:
             return Err(errors.Invalid)
 
-lemma hearsAll(history: History):
-    require len(history.trips) > 0 and lastOf(history.trips).effects.hasHeard()
+lemma receivesAll(history: History):
+    require len(history.roundTrips) > 0 and lastOf(history.roundTrips).effects.hasHeard()
     ensure history.allEffects().hasHeard()
-    before = effectsOf(history.trips[:len(history.trips) - 1])
-    effects.joined(before, lastOf(history.trips).effects)
-    effects.joined(history.before, effectsOf(history.trips))
-    effects.joined(history.before + effectsOf(history.trips), history.reading)
+    before = effectsOf(history.roundTrips[:len(history.roundTrips) - 1])
+    effects.joined(before, lastOf(history.roundTrips).effects)
+    effects.joined(history.before, effectsOf(history.roundTrips))
+    effects.joined(history.before + effectsOf(history.roundTrips), history.reading)

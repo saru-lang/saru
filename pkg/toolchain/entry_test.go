@@ -129,7 +129,7 @@ func TestFetch(t *testing.T) {
 		t.Errorf("ended with %d and printed %q", code, out)
 	}
 	gone := serveOnce(t, []byte("HTTP/1.1 404 Not Found\r\nContent-Length: 5\r\n\r\nhello"))
-	if out, code := runIn(t, t.TempDir(), exe, "", "http://localhost:"+gone+"/"); out != "the answer is 404\n" || code != 1 {
+	if out, code := runIn(t, t.TempDir(), exe, "", "http://localhost:"+gone+"/"); out != "the status is 404\n" || code != 1 {
 		t.Errorf("ended with %d and printed %q", code, out)
 	}
 	cut := serveOnce(t, []byte("HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nhello"))

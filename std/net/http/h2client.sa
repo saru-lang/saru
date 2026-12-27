@@ -6,15 +6,15 @@ use std::time
 # The side of a client in HTTP/2, after RFC 9113.
 
 const http2Streams = 100  # how many streams a server may begin, which none does
-const http2Head = 65536  # the most bytes that the headers of a reply may have
-const http2Room = 4194304  # how much of a reply may come before somebody reads it
+const http2Head = 65536  # the most bytes that the headers of a response may have
+const http2Room = 4194304  # how much of a response may come before somebody reads it
 const http2Piece = 65536  # how much is read from a connection at once
 
-# What has come of the reply on a stream, whose number is 0 if there is none. status is 0 until
-# the headers are there. Of the body, unread is what came last, used up to a place.
+# What has come of the response on a stream, whose number is 0 if there is none. status is 0
+# until the headers are there. Of the body, unread is what came last, used up to a place.
 # isGivenUp says that the server has ended the stream too early, and isUntouched that it has not
-# looked at the call.
-type Http2Reply(
+# looked at the request.
+type Http2Response(
     stream: int,
     status: int,
     headers: List[header.Header],
@@ -26,9 +26,9 @@ type Http2Reply(
 ):
     invariant 0 <= self.stream and 0 <= self.used <= len(self.unread)
 
-impl Http2Reply:
-    fn none() -> Http2Reply:
-        return Http2Reply(0, 0, [], [], 0, false, false, false)
+impl Http2Response:
+    fn none() -> Http2Response:
+        return Http2Response(0, 0, [], [], 0, false, false, false)
 
     fn isActive(self) -> bool:
         return self.stream > 0
@@ -80,38 +80,41 @@ impl Http2Reply:
             self.used = 0
         return n
 
-# Sends a call on a stream of its own and reads until the headers of its reply are there.
-# Retry says that another connection may take the call, as the server has not looked at it.
-fn askOverHttp2(
-    mut connection: SiteConnection, timeout: time.Duration, call: Call, mut reply: Http2Reply
+# Sends a request on a stream of its own and reads until the headers of its response are there.
+# Retry says that another connection may take the request, as the server has not looked at it.
+fn sendOverHttp2(
+    mut connection: SiteConnection,
+    timeout: time.Duration,
+    message: RequestMessage,
+    mut response: Http2Response
 ) -> Attempt:
     require connection.isHttp2()
         and connection.isOpen()
         and connection.isUsable()
-        and call.isValid()
+        and message.isValid()
     ensure connection.isAfter(old(connection), effects)
-    ensure result is Answered
-        implies result.reply.body == ""
+    ensure result is Received
+        implies result.response.body == ""
             and connection.isOpen()
-            and reply.isActive()
-            and hasHeardHttp2(effects)
-    ensure result is Retry implies hasHeardHttp2(effects)
+            and response.isActive()
+            and hasReceivedHttp2(effects)
+    ensure result is Retry implies hasReceivedHttp2(effects)
     ensure result is Failed
         implies result.why.isPossible()
             and (
                 effects.hasLost()
-                    or hasHeardHttp2(effects)
-                    or result.why is TooLong and not h2.areShort(call.toHeaders("https"))
+                    or hasReceivedHttp2(effects)
+                    or result.why is TooLong and not h2.areShort(message.toHeaders("https"))
             )
-    fields = call.toHeaders("https")
+    fields = message.toHeaders("https")
     proof:
-        fieldsAreRequest(call)
+        fieldsAreRequest(message)
     if not h2.areShort(fields):
         return Failed(errors.TooLong)
     mut frames: bytes = []
-    stream = connection.beginHttp2(fields, call.body, mut frames)
-    reply = Http2Reply(stream, 0, [], [], 0, false, false, false)
-    if not reply.isActive():
+    stream = connection.beginHttp2(fields, message.body, mut frames)
+    response = Http2Response(stream, 0, [], [], 0, false, false, false)
+    if not response.isActive():
         return Retry
     match connection.writeFrames(timeout, frames):
         case Ok:
@@ -122,12 +125,12 @@ fn askOverHttp2(
         invariant connection.isAfter(old(connection), effects)
             and connection.isOpen()
             and connection.isHttp2()
-            and reply.isActive()
+            and response.isActive()
         frames.clear()
         proof:
             before = effects
             was = connection
-        got = connection.receiveFrames(timeout, mut reply, mut frames)
+        got = connection.receiveFrames(timeout, mut response, mut frames)
         proof:
             effectsJoin(before, effects[len(before):])
             goesOn(old(connection), was, connection, before, effects[len(before):])
@@ -135,65 +138,66 @@ fn askOverHttp2(
             return Failed(got.why)
         if got.value == 0:
             return Failed(errors.Truncated)
-        if reply.isUntouched:
+        if response.isUntouched:
             return Retry
-        if reply.isGivenUp:
+        if response.isGivenUp:
             return Failed(errors.Closed)
         proof:
-            heard = effects
-            told = connection
+            soFar = effects
+            current = connection
         wrote = connection.writeFrames(timeout, frames)
         proof:
-            effectsJoin(heard, effects[len(heard):])
-            goesOn(old(connection), told, connection, heard, effects[len(heard):])
+            effectsJoin(soFar, effects[len(soFar):])
+            goesOn(old(connection), current, connection, soFar, effects[len(soFar):])
         if wrote is Err:
             return Failed(wrote.why)
-        if reply.status > 0:
-            headers = reply.takeHeaders()
-            return Answered(Reply(reply.status, headers, ""))
+        if response.status > 0:
+            headers = response.takeHeaders()
+            return Received(ClientResponse(response.status, headers, ""))
 
 # Adds the next bytes of the body to into, at most so many, and gives 0 at its end.
 fn readHttp2(
     mut connection: SiteConnection,
     timeout: time.Duration,
-    mut reply: Http2Reply,
+    mut response: Http2Response,
     mut into: bytes,
     most: int
 ) -> Result[int, errors.Problem]:
-    require 0 < most and connection.isHttp2() and reply.isActive()
+    require 0 < most and connection.isHttp2() and response.isActive()
     ensure into[:len(old(into))] == old(into) and (result is Ok or result.why.isPossible())
     ensure len(into) == len(old(into)) + (result.value if result is Ok else 0)
     ensure result is Err or 0 <= result.value <= most
-    ensure connection.isAfter(old(connection), effects) and reply.stream == old(reply).stream
+    ensure connection.isAfter(old(connection), effects) and response.stream == old(response).stream
     while true:
         invariant into == old(into) and connection.isHttp2()
-        invariant connection.isAfter(old(connection), effects) and reply.stream == old(reply).stream
-        if reply.isGivenUp or reply.isUntouched:
+        invariant connection.isAfter(old(connection), effects)
+            and response.stream == old(response).stream
+        if response.isGivenUp or response.isUntouched:
             return Err(errors.Closed)
-        n = reply.read(mut into, most)
+        n = response.read(mut into, most)
         proof:
             before = effects
             was = connection
         if n > 0:
-            hasRoom = connection.makeRoom(timeout, reply.stream, n)
+            hasRoom = connection.makeRoom(timeout, response.stream, n)
             if not hasRoom:
-                reply.giveUp()
+                response.giveUp()
             proof:
                 goesOn(old(connection), was, connection, before, effects[len(before):])
             return Ok(n)
-        if reply.hasEnded:
+        if response.hasEnded:
             return Ok(0)
         mut frames: bytes = []
-        got = connection.receiveFrames(timeout, mut reply, mut frames)
+        got = connection.receiveFrames(timeout, mut response, mut frames)
         proof:
             goesOn(old(connection), was, connection, before, effects[len(before):])
-            heard = effects
-            told = connection
-        came = try got
-        if came == 0:
+            soFar = effects
+            current = connection
+        count = try got
+        if count == 0:
             return Err(errors.Closed)
         wrote = connection.writeFrames(timeout, frames)
         proof:
-            goesOn(old(connection), told, connection, heard, effects[len(heard):])
+            goesOn(old(connection), current, connection, soFar, effects[len(soFar):])
         if wrote is Err:
             return Err(errors.Closed)

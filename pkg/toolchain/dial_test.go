@@ -63,8 +63,8 @@ impl f(port: int, ms: int, web: int) -> int:
         case Some(e):
             mut client = http.newClient(3, ms * time.millisecond, 1000, http.Direct)
             match client.send(e):
-                case Ok(reply):
-                    return reply.status
+                case Ok(response):
+                    return response.status
                 case Err(why):
                     return 1 if why is TimedOut else 2
         case None:

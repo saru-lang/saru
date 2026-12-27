@@ -58,21 +58,21 @@ pub impl Proxy:
     # be somebody else's.
     fn passed(self, e: http.ClientRequest) -> http.Response:
         require e.isValid()
-        ensure result.isSafe() and http.isOneCall(e, effects)
-        ensure http.hasHeardHttp2(effects)
-            or http.replyIn(e.method, effects) is http.Whole and result == toResponse(http.replyIn(e.method, effects).reply)
+        ensure result.isSafe() and http.isOneRequest(e, effects)
+        ensure http.hasReceivedHttp2(effects)
+            or http.responseIn(e.method, effects) is http.Whole and result == toResponse(http.responseIn(e.method, effects).response)
             or (result == failure(502) or result == failure(504))
-                and (http.hasGoodReply(e, effects, self.most) implies not 100 <= http.replyIn(e.method, effects).reply.status < 1000)
+                and (http.hasGoodResponse(e, effects, self.most) implies not 100 <= http.responseIn(e.method, effects).response.status < 1000)
         mut c = self.taken()
         match move fetched(mut c, e, self.most):
-            case Ok(reply):
+            case Ok(response):
                 c.clearCookies()
                 _ = self.back.send(Idle(c), time.zero)
-                if not 100 <= reply.status < 1000:
+                if not 100 <= response.status < 1000:
                     return failed(502)
                 proof:
-                    answeredIsSafe(reply)
-                return toResponse(reply)
+                    answeredIsSafe(response)
+                return toResponse(response)
             case Err(why):
                 return failed(504 if why is TimedOut else 502)
 
@@ -283,9 +283,9 @@ fn hasByte(s: bytes, c: int) -> bool:
             return true
     return false
 
-pub impl toResponse(move r: http.Reply) -> http.Response:
+pub impl toResponse(move r: http.ClientResponse) -> http.Response:
     match move r:
-        case Reply(status, headers, body):
+        case ClientResponse(status, headers, body):
             lists = header.getAll(headers, "connection")
             kind = first(header.getAll(headers, "content-type"), "")
             mut name: string = "application/octet-stream"
@@ -358,15 +358,15 @@ lemma joinedIsClean(base: bytes, path: bytes):
 proof askedOfServer(p: Proxy, r: http.Request, client: net.Address, e: http.ClientRequest):
     pass
 
-proof answeredIsSafe(r: http.Reply):
+proof answeredIsSafe(r: http.ClientResponse):
     pass
 
-# The reply to a request with its body as it was sent.
-fn fetched(mut c: http.Client, e: http.ClientRequest, most: int) -> Result[http.Reply, errors.Problem]:
+# The response to a request with its body as it was sent.
+fn fetched(mut c: http.Client, e: http.ClientRequest, most: int) -> Result[http.ClientResponse, errors.Problem]:
     require e.isValid() and 0 <= most < 0x1000000000000 and isPlain(c)
-    ensure http.isOneCall(e, effects) and c.mostRedirects == 0 and c.proxy is Direct
-    ensure http.hasHeardHttp2(effects) or result is Err or http.replyIn(e.method, effects) == http.Whole(result.value)
-    ensure http.hasHeardHttp2(effects) or result is Ok or not http.hasGoodReply(e, effects, most)
+    ensure http.isOneRequest(e, effects) and c.mostRedirects == 0 and c.proxy is Direct
+    ensure http.hasReceivedHttp2(effects) or result is Err or http.responseIn(e.method, effects) == http.Whole(result.value)
+    ensure http.hasReceivedHttp2(effects) or result is Ok or not http.hasGoodResponse(e, effects, most)
     opened = c.open(e)
     proof:
         jar = old(c).jar
@@ -374,18 +374,18 @@ fn fetched(mut c: http.Client, e: http.ClientRequest, most: int) -> Result[http.
         first = c.history
         assert first.with(reading = []) == first
         assert first.reading.connects() == 0
-        assert http.callsIn(first.reading) == []
+        assert http.requestsIn(first.reading) == []
         assert old(c).proxy == http.Direct and c.proxy == http.Direct
         assert first.isFor(e, jar, waits, http.Direct, 0)
-        http.asksOnce(first, e, jar, waits)
+        http.sendsOnce(first, e, jar, waits)
         assert effects == first.allEffects()
-        if opened is Err and not http.hasHeardHttp2(effects):
+        if opened is Err and not http.hasReceivedHttp2(effects):
             http.failsForReason(c, e, jar, waits, most)
-    reply = try opened
+    response = try opened
     mut body: bytes = []
     while true:
         invariant len(body) <= most and c.bodyRead == body and c.mostRedirects == 0 and c.proxy is Direct
-        invariant c.history.isSingle(e, jar, waits) and c.history.trips == first.trips
+        invariant c.history.isSingle(e, jar, waits) and c.history.roundTrips == first.roundTrips
         invariant effects == c.history.allEffects()
         proof:
             before = c
@@ -395,33 +395,33 @@ fn fetched(mut c: http.Client, e: http.ClientRequest, most: int) -> Result[http.
             now = effects[len(did):]
             assert effects == did + now
             goesOn(before.history, c.history, now, e, jar, waits)
-            http.asksOnce(c.history, e, jar, waits)
-            if got is Err and not http.hasHeardHttp2(effects):
+            http.sendsOnce(c.history, e, jar, waits)
+            if got is Err and not http.hasReceivedHttp2(effects):
                 http.failsForReason(c, e, jar, waits, most)
         n = try got
         if n == 0:
             proof:
-                if not http.hasHeardHttp2(effects):
-                    http.hearsReply(c, e, jar, waits)
+                if not http.hasReceivedHttp2(effects):
+                    http.receivesResponse(c, e, jar, waits)
             break
         if len(body) > most:
             proof:
-                if not http.hasHeardHttp2(effects):
+                if not http.hasReceivedHttp2(effects):
                     http.failsForReason(c, e, jar, waits, most)
             return Err(errors.TooLong)
-    match move reply:
-        case Reply(status, headers, _):
-            return Ok(http.Reply(status, headers, body))
+    match move response:
+        case ClientResponse(status, headers, _):
+            return Ok(http.ClientResponse(status, headers, body))
 
 fn failed(status: int) -> http.Response:
     require 100 <= status < 1000
     ensure result.isSafe() and result == failure(status)
     return http.Response(status, http.Plain, [], "")
 
-# The tour while its last reply is read.
+# The tour while its last response is read.
 lemma goesOn(a: http.History, b: http.History, did: List[effects.Effect], e: http.ClientRequest, jar: cookie.Jar, open: List[http.Site]):
     require a.isSingle(e, jar, open) and b == a.with(reading = a.reading + did)
-    require did.connects() == 0 and http.callsIn(did) == []
+    require did.connects() == 0 and http.requestsIn(did) == []
     ensure b.isSingle(e, jar, open) and b.allEffects() == a.allEffects() + did
     effects.joined(a.reading, did)
-    http.callsJoined(a.reading, did)
+    http.requestsJoined(a.reading, did)
