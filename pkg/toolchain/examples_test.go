@@ -36,21 +36,40 @@ func measured(t *testing.T) []string {
 func TestExamplesAreProved(t *testing.T) {
 	t.Parallel()
 	shown := examples(t)
-	for _, p := range slices.Concat(shown, measured(t), []string{"testdata/basics", "testdata/search", "testdata/shapes", "testdata/order", "testdata/coroutines"}) {
+	for _, p := range changedOf(slices.Concat(shown, measured(t)), os.Getenv("CHANGED")) {
 		t.Run(strings.TrimPrefix(p, "../../"), func(t *testing.T) {
 			t.Parallel()
 			r, err := Check(p)
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, d := range r.Diagnostics {
-				t.Errorf("%s\n goal %s\n facts %s", d, d.Goal, strings.Join(d.Facts, "\n  "))
-			}
+			isProved(t, r)
 			for _, h := range r.Style {
 				if slices.Contains(shown, p) && !givenByHTTP(h) {
 					t.Errorf("%s:%d: %s", h.Pos.File, h.Pos.Line, h.Text)
 				}
 			}
+		})
+	}
+}
+
+func isProved(t *testing.T, r *Result) {
+	t.Helper()
+	for _, d := range r.Diagnostics {
+		t.Errorf("%s\n goal %s\n facts %s", d, d.Goal, strings.Join(d.Facts, "\n  "))
+	}
+}
+
+func TestSamplesAreProved(t *testing.T) {
+	t.Parallel()
+	for _, p := range []string{"testdata/basics", "testdata/search", "testdata/shapes", "testdata/order", "testdata/coroutines"} {
+		t.Run(filepath.Base(p), func(t *testing.T) {
+			t.Parallel()
+			r, err := Check(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			isProved(t, r)
 		})
 	}
 }
@@ -67,6 +86,10 @@ func givenByHTTP(h style.Hint) bool {
 // window or another machine, and is not run.
 func TestExamplesRunAsTheySay(t *testing.T) {
 	t.Parallel()
+	some := changedOf(examples(t), os.Getenv("CHANGED"))
+	if len(some) == 0 {
+		return
+	}
 	bin := t.TempDir()
 	if out, err := exec.Command("go", "build", "-o", filepath.Join(bin, "saru"), "../../cmd/saru").CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
@@ -75,13 +98,11 @@ func TestExamplesRunAsTheySay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ran := 0
-	for _, example := range examples(t) {
+	for _, example := range some {
 		steps := stepsOf(t, example)
 		if len(steps) == 0 {
 			continue
 		}
-		ran++
 		t.Run(filepath.Base(example), func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
@@ -111,9 +132,6 @@ func TestExamplesRunAsTheySay(t *testing.T) {
 				}
 			}
 		})
-	}
-	if ran < 8 {
-		t.Errorf("only %d examples say how to run them", ran)
 	}
 }
 

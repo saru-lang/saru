@@ -17,12 +17,15 @@ import (
 //     has put into another group is here
 //   - library: whether modules of std do what those of Go do, and serve, ask and keep
 //     as the system expects. What they promise is proved elsewhere
+//   - examples: whether the examples and the programs of the benchmark are proved, and
+//     print what they say
 //   - slow: programs that are written by chance
 //   - mutants: TestMutants, which has jobs of its own
 //
 // TESTS names the groups to run, and all run without it. PART=0/4 takes every fourth of
 // them. CHANGED has the paths of changed files, and then a test of the library runs only
-// if its file is one of them or names a changed module. A test that is split runs in every
+// if its file is one of them or names a changed module, and those of the group examples try
+// only what has a changed file. A test that is split runs in every
 // part, with a share of what it tries.
 var ofLibrary = strings.Fields(`acquainted big bzip2 certificates cmplx curves data database dial disk dns
 	exec expvar files fractions gaps gateways gif goes gpu hashes hpke html http2 https https_server image
@@ -34,6 +37,8 @@ var ofLibrary = strings.Fields(`acquainted big bzip2 certificates cmplx curves d
 var groupOfTest = map[string]string{
 	"TestDeclarations":             "language",
 	"TestEverydayTimes":            "language",
+	"TestExamplesAreProved":        "examples",
+	"TestExamplesRunAsTheySay":     "examples",
 	"TestFetch":                    "library",
 	"TestMutants":                  "mutants",
 	"TestProductsOfLoopsStaySmall": "language",
@@ -77,6 +82,9 @@ func chosen(tests, part, changed string) ([]string, bool, error) {
 		for _, m := range testFunc.FindAllStringSubmatch(string(text), -1) {
 			group := groupOf(file, m[1])
 			if tests != "" && !slices.Contains(groups, group) || group == "library" && len(paths) > 0 && !concerns(file, string(text), paths) {
+				continue
+			}
+			if group == "examples" && len(paths) > 0 && !slices.ContainsFunc(paths, ofExamples) {
 				continue
 			}
 			out = append(out, m[1])
@@ -128,14 +136,35 @@ func concerns(file, text string, changed []string) bool {
 			return true
 		}
 		dir := path.Dir(p)
-		if strings.HasPrefix(dir, "examples/") {
-			return strings.Contains(text, dir)
+		if parts := strings.Split(p, "/"); parts[0] == "examples" && len(parts) > 2 {
+			return regexp.MustCompile(`\bexamples/` + regexp.QuoteMeta(parts[1]) + `\b`).MatchString(text)
 		}
 		if !strings.HasPrefix(dir, "std/") {
 			return false
 		}
 		module := regexp.QuoteMeta(strings.ReplaceAll(dir, "/", "::"))
 		return regexp.MustCompile(module + `\b`).MatchString(text)
+	})
+}
+
+// ofExamples says whether a changed file can matter to the group examples.
+func ofExamples(p string) bool {
+	return p == examplesTest || strings.HasPrefix(p, "examples/") || strings.HasPrefix(p, "bench/programs/")
+}
+
+const examplesTest = "pkg/toolchain/examples_test.go"
+
+// changedOf gives those of some directories that CHANGED has a file of, and all without it
+// or when the test itself has changed.
+func changedOf(dirs []string, changed string) []string {
+	paths := strings.Fields(changed)
+	if len(paths) == 0 || slices.Contains(paths, examplesTest) {
+		return dirs
+	}
+	return slices.DeleteFunc(slices.Clone(dirs), func(dir string) bool {
+		return !slices.ContainsFunc(paths, func(p string) bool {
+			return strings.HasPrefix(p, strings.TrimPrefix(dir, "../../")+"/")
+		})
 	})
 }
 
@@ -153,8 +182,8 @@ func TestGroups(t *testing.T) {
 		}
 		return got
 	}
-	all := names("language,library,slow,mutants", "", "")
-	if slices.Contains(names("language,library,slow", "", ""), "TestMutants") {
+	all := names("language,library,examples,slow,mutants", "", "")
+	if slices.Contains(names("language,library,examples,slow", "", ""), "TestMutants") {
 		t.Error("TestMutants takes minutes and runs beside the other tests")
 	}
 	for name := range groupOfTest {
@@ -162,7 +191,7 @@ func TestGroups(t *testing.T) {
 			t.Errorf("there is no test %s", name)
 		}
 	}
-	joined := slices.Concat(names("language", "0/3", ""), names("language", "1/3", ""), names("language", "2/3", ""), names("library", "", ""), names("slow", "", ""), names("mutants", "", ""))
+	joined := slices.Concat(names("language", "0/3", ""), names("language", "1/3", ""), names("language", "2/3", ""), names("library", "", ""), names("examples", "", ""), names("slow", "", ""), names("mutants", "", ""))
 	slices.Sort(all)
 	slices.Sort(joined)
 	if !slices.Equal(all, joined) {
@@ -187,10 +216,29 @@ func TestGroups(t *testing.T) {
 		{"std/net/http/websocket/spec.sa", "TestWebSocket", "TestBzip2"},
 		{"pkg/toolchain/bzip2_test.go\nREADME.md", "TestBzip2", "TestWebSocket"},
 		{"README.md", "", "TestBzip2"},
+		{"examples/notes/assets/style.css", "TestNotes", "TestPoll"},
+		{"examples/notes/assets/style.css", "TestExamplesAreProved", "TestBzip2"},
+		{"bench/programs/json/saru/spec.sa", "TestExamplesAreProved", "TestNotes"},
+		{"std/net/http/websocket/spec.sa", "TestWebSocket", "TestExamplesAreProved"},
 	} {
-		got := names("library", "", c.changed)
+		got := names("library,examples", "", c.changed)
 		if c.runs != "" && !slices.Contains(got, c.runs) || slices.Contains(got, c.not) {
 			t.Errorf("a change of %q runs %v", c.changed, got)
+		}
+	}
+	dirs := []string{"../../examples/json", "../../bench/programs/json/saru", "../../examples/words"}
+	for _, c := range []struct {
+		changed string
+		want    []string
+	}{
+		{"", dirs},
+		{examplesTest, dirs},
+		{"examples/words/main.sa\nstd/fs/spec.sa", dirs[2:]},
+		{"bench/programs/json/saru/json.sa", dirs[1:2]},
+		{"bench/programs/json/go/main.go\nexamples/README.md", nil},
+	} {
+		if got := changedOf(dirs, c.changed); !slices.Equal(got, c.want) {
+			t.Errorf("a change of %q tries %v", c.changed, got)
 		}
 	}
 	if _, _, err := chosen("", "4/4", ""); err == nil {
