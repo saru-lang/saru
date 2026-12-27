@@ -19,6 +19,7 @@ type work struct {
 	by      *printer
 	kept    *library
 	helpers *helpers
+	rests   rests
 	stop    atomic.Bool
 }
 
@@ -142,6 +143,7 @@ func (w *work) reuse(c *claim) {
 			return false
 		}
 		c.proved, c.reused = true, true
+		w.rests.on(proof)
 		c.effort.Left -= spent
 		return true
 	}
@@ -391,6 +393,7 @@ func (j *job) settle(c *claim, how search) error {
 		return fmt.Errorf("the kernel rejected a proof of %q at %s: %w", c.What, c.Pos, err)
 	}
 	c.proved = true
+	j.rests.on(proof)
 	if c.under != nil {
 		if err := j.kept.storeNote(c.plain, &note{c.under.Ranges, c.under.Search, c.plain.spent()}); err != nil {
 			return err

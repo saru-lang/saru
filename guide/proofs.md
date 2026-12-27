@@ -120,7 +120,7 @@ half.sa:4:1: unproved: cannot prove that a check of spec halfOfTen (spec.sa:6:21
 For a helper outside of `spec.sa`, add to its `ensure` lines what the message shows to be missing. In all other cases:
 
 1. Read the goal, the `note` below it, which is what the library says of the promise, and the facts of `check --json`. A missing fact about a variable of a loop is a missing invariant. A `…` stands for the inner parts of a value that is too long to show. Claims that wait for others that failed are only counted.
-2. Work on one function with `check --only FUNCTION DIR`. Add an `assert` for each step that you would write on paper, and see which fails first.
+2. Work on one function with `check --only FUNCTION DIR`. It takes the lemmas and promises that the proof rests on at their word and names them. Add an `assert` for each step that you would write on paper, and see which fails first.
 3. If a step needs induction, write a lemma. One also helps where many facts are known, because its proof sees only what it requires.
 4. A search ends after a number of steps that is the same on every machine, for each claim and for all claims of a function together. `within the limit of steps` says that a claim may be true, but that its proof is too long to find. An `assert` on the way to it, or a lemma, makes two short proofs of it.
 5. If the proofs of a function `need more than one check can spend`, move a part of it into a function or a lemma of its own, first the claim that the message names. A function with many branches splits best along the functions of its promise. Each path is proved apart, so paths multiply.

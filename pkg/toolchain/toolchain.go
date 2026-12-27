@@ -54,6 +54,10 @@ type Result struct {
 	Recalled map[string]bool `json:"-"`
 	Took     Took            `json:"took"`
 
+	// Trusted has what the function that was asked for alone rests on and what this check
+	// has not proved.
+	Trusted []string `json:"trusted,omitempty"`
+
 	// Reminder says that the files have not the layout or the order that Format
 	// gives them, which is no mistake.
 	Reminder string `json:"reminder,omitempty"`
@@ -391,6 +395,7 @@ func prove(root *frontend.Package, own bool, o Options) (*Result, error) {
 	r.Took.Proving = max(0, time.Since(start)-r.Took.Trying)
 	r.Proved, r.Reused, r.Untried = report.Proved, report.Reused, report.Untried
 	r.Steps, r.Costliest, r.Over, r.spent, r.Recalled = report.Steps, report.Costliest, report.Over, report.Took, report.Recalled
+	r.Trusted = report.Trusted
 	tell(report.Empty...)
 	r.Diagnostics = append(append(r.Diagnostics, report.Failures...), report.Empty...)
 	if fn == "" {
