@@ -1233,11 +1233,14 @@ func (c *checker) invariants() {
 func (c *checker) sortDefs() {
 	c.requirements()
 	c.invariants()
-	order, group := components(len(c.prog.Defs), func(i int) string { return c.prog.Defs[i].Name }, c.calls)
-	if c.together(group) {
-		c.invariants()
-		order, group = components(len(c.prog.Defs), func(i int) string { return c.prog.Defs[i].Name }, c.calls)
+	sort := func() ([]int, map[string]int) {
+		return components(len(c.prog.Defs), func(i int) string { return c.prog.Defs[i].Name }, c.calls)
 	}
+	if _, group := sort(); c.together(group) {
+		c.invariants()
+	}
+	c.meanings()
+	order, group := sort()
 	c.unproved(group)
 	names := make([]string, len(c.prog.Defs))
 	for i, d := range c.prog.Defs {

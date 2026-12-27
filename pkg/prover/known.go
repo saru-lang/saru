@@ -81,12 +81,15 @@ func (s *search) recall(k known, try maker) (all bool, end *result) {
 	for i, l := range s.env.Defs[t.Name].Lemmas {
 		list := t.Args[l.Arg]
 		for _, m := range s.eq.group(s.eq.rootOf(list)) {
-			if l.Whole || m.Op != l.Form || s.whole(m) {
+			if l.Whole || m.Op != l.Form || m.Op == kernel.OpApp && m.Name != l.List || s.whole(m) {
 				continue
 			}
 			args := append([]*kernel.Term{}, t.Args...)
 			args[l.Arg] = m.Args[0]
 			switch {
+			case l.Form == kernel.OpApp: // a list made from the first so many elements of another
+				args[l.Arg] = m.Args[1]
+				args = append(args, m.Args[0])
 			case l.Form == kernel.OpSlice:
 				if m.Args[1].Op != kernel.OpNum || m.Args[1].Num.Sign() != 0 {
 					continue

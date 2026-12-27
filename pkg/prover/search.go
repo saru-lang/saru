@@ -70,6 +70,8 @@ type search struct {
 	limit  int
 	// outward says that defs are taken apart from the goal on.
 	outward bool
+	// around has the values that what the goal measures is a part of.
+	around map[int]bool
 	// bare says that only what lists are put together from matters.
 	bare bool
 	// matched says that a search for joined lists has found some.
@@ -377,6 +379,7 @@ func attempt(env *kernel.Env, sq kernel.Sequent, n *notes, t try) (step *kernel.
 	if s.outward {
 		s.goal = map[int]bool{}
 		s.leadsTo(sq.Goal)
+		s.partOf(sq.Goal)
 	}
 	s.helping, s.eager, s.laws = m >= withHelpers, m == eagerly || m == eagerWithLaws, m >= withLaws
 	if m == folded {
@@ -636,6 +639,30 @@ func (s *search) leadsTo(t *kernel.Term) {
 			s.undo = append(s.undo, func() { delete(s.goal, key) })
 		}
 		return false
+	})
+}
+
+// partOf looks for what the goal says the size of. That a part is smaller follows from what is
+// said of the values that it is in, so the defs that give this are taken apart as well.
+func (s *search) partOf(goal *kernel.Term) {
+	s.around = map[int]bool{}
+	has(goal, func(t *kernel.Term) bool {
+		if t.Op == kernel.OpRank {
+			has(t, func(t *kernel.Term) bool {
+				if t.Op == kernel.OpField || t.Op == kernel.OpAt {
+					s.around[t.Args[0].Key()] = true
+				}
+				return false
+			})
+		}
+		return false
+	})
+}
+
+// isAround says that a call is about such a value.
+func (s *search) isAround(t *kernel.Term) bool {
+	return s.outward && slices.ContainsFunc(t.Args, func(a *kernel.Term) bool {
+		return a.Op != kernel.OpVar && s.around[a.Key()]
 	})
 }
 
