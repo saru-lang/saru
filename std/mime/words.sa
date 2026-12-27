@@ -32,7 +32,7 @@ fn appendCoded(mut out: bytes, s: bytes):
     while k < len(s):
         invariant 0 <= k and out + codedFrom(s, k, used) == old(out) + codedFrom(s, 0, 0)
         decreases len(s) - k
-        size = utf8.charAt(s, k).size
+        size = s.charAt(k).size
         next = coded(s[k:k + size])
         proof:
             codedLen(s[k:k + size])
@@ -55,7 +55,7 @@ pub impl encodeWords(s: bytes) -> string:
     if needsNone(s):
         proof:
             string.asciiIsText(s)
-        return string.ofValid(s.clone())
+        return string.fromValid(s.clone())
     mut out: bytes = "=?utf-8?q?"
     appendCoded(mut out, s)
     out.append("?=")
@@ -65,7 +65,7 @@ pub impl encodeWords(s: bytes) -> string:
         string.asciiIsText("?=")
         string.joinedIsText("=?utf-8?q?", codedFrom(s, 0, 0))
         string.joinedIsText("=?utf-8?q?" + codedFrom(s, 0, 0), "?=")
-    return string.ofValid(out)
+    return string.fromValid(out)
 
 lemma codedFromAscii(s: bytes, i: int, n: int):
     require all(0 <= c < 256 for c in s)
@@ -74,7 +74,7 @@ lemma codedFromAscii(s: bytes, i: int, n: int):
     if i < 0 or i >= len(s):
         string.asciiIsText("")
     else:
-        size = utf8.charAt(s, i).size
+        size = s.charAt(i).size
         next = coded(s[i:i + size])
         codedAscii(s[i:i + size])
         string.asciiIsText("?= =?utf-8?q?")
@@ -140,7 +140,7 @@ impl latin(s: bytes) -> bytes:
     mut out: bytes = []
     for i, c in s:
         invariant out == latin(s[:i])
-        out.append(utf8.encoded(c))
+        out.append(bytes.encoded(c))
     return out
 
 impl find(s: bytes, c: int, i: int) -> int:
@@ -167,12 +167,12 @@ impl inUtf8(charset: bytes, take s: bytes) -> Option[bytes]:
     if len(s) > 0x1000000000000:
         return None
     if charset.isSameIgnoringAsciiCase("utf-8") or charset.isSameIgnoringAsciiCase("us-ascii"):
-        if utf8.isValid(s):
+        if s.isUtf8():
             proof:
-                utf8.validStays(s, "")
-                assert utf8.toValid(s) == s
+                bytes.utf8Stays(s, "")
+                assert s.toUtf8() == s
             return Some(s)
-        return Some(utf8.toValid(s))
+        return Some(s.toUtf8())
     if charset.isSameIgnoringAsciiCase("iso-8859-1"):
         return Some(latin(s))
     return None
@@ -282,7 +282,7 @@ fn chunkEnd(s: bytes, i: int, n: int) -> int:
     decreases len(s) - i
     if i < 0 or i >= len(s):
         return i
-    size = utf8.charAt(s, i).size
+    size = s.charAt(i).size
     next = coded(s[i:i + size])
     if n > 0 and n + len(next) > wordLimit:
         return i
@@ -296,19 +296,19 @@ fn afterChunk(s: bytes, e: int) -> bytes:
 
 lemma chunk(s: bytes, i: int, n: int):
     require 0 <= i <= len(s) and 0 <= n <= wordLimit
-    require utf8.isValid(s[i:])
+    require s[i:].isUtf8()
     ensure i <= chunkEnd(s, i, n) <= len(s)
     ensure n > 0 or i == len(s) or i < chunkEnd(s, i, n)
     ensure codedFrom(s, i, n) == coded(s[i:chunkEnd(s, i, n)]) + afterChunk(s, chunkEnd(s, i, n))
     ensure n + len(coded(s[i:chunkEnd(s, i, n)])) <= wordLimit
-    ensure utf8.isValid(s[i:chunkEnd(s, i, n)]) and utf8.isValid(s[chunkEnd(s, i, n):])
+    ensure s[i:chunkEnd(s, i, n)].isUtf8() and s[chunkEnd(s, i, n):].isUtf8()
     decreases len(s) - i
     if i >= len(s):
         assert s[i:i] == ""
         assert coded("") == ""
     else:
-        size = utf8.charAt(s, i).size
-        assert utf8.charAt(s[i:], 0).size == size
+        size = s.charAt(i).size
+        assert s[i:].charAt(0).size == size
         assert i + size <= len(s)
         first = s[i:i + size]
         next = coded(first)
@@ -319,16 +319,16 @@ lemma chunk(s: bytes, i: int, n: int):
             assert coded("") == ""
             assert codedFrom(s, i, 0) == next + codedFrom(s, i + size, len(next))
         else:
-            assert utf8.charAt(first, 0).size == size
-            assert utf8.isValid(first)
+            assert first.charAt(0).size == size
+            assert first.isUtf8()
             assert s[i:] == first + s[i + size:]
-            utf8.validStays(first, s[i + size:])
+            bytes.utf8Stays(first, s[i + size:])
             chunk(s, i + size, n + len(next))
             e = chunkEnd(s, i, n)
             assert e == chunkEnd(s, i + size, n + len(next))
             assert s[i:e] == first + s[i + size:e]
             codedJoin(first, s[i + size:e])
-            utf8.validStays(first, s[i + size:e])
+            bytes.utf8Stays(first, s[i + size:e])
 
 lemma codedJoin(a: bytes, b: bytes):
     ensure coded(a + b) == coded(a) + coded(b)
@@ -458,7 +458,7 @@ lemma findAt(s: bytes, c: int, i: int, e: int):
 
 # The word that holds the code of x, at the head of a text.
 lemma wordAtHead(x: bytes, rest: bytes):
-    require all(0 <= c < 256 for c in x) and utf8.isValid(x) and len(x) <= wordLimit
+    require all(0 <= c < 256 for c in x) and x.isUtf8() and len(x) <= wordLimit
     ensure wordAt("=?utf-8?q?" + coded(x) + "?=" + rest, 0)
         == Some(Word(x, len("=?utf-8?q?" + coded(x) + "?=")))
     code = coded(x)
@@ -479,7 +479,7 @@ lemma wordAtHead(x: bytes, rest: bytes):
     assert w[2:7] == head[2:7]
     assert head[2:7] == "utf-8"
     uncodedCoded(x)
-    utf8.validStays(x, "")
+    bytes.utf8Stays(x, "")
     assert "q".bytes.isSameIgnoringAsciiCase("q")
     assert "utf-8".bytes.isSameIgnoringAsciiCase("utf-8")
     assert inUtf8("utf-8", x) == Some(x)
@@ -551,7 +551,7 @@ lemma decodedShift(p: bytes, t: bytes, i: int, after: bool):
 
 # What stands for s from k on, in words.
 lemma wordsDecode(s: bytes, k: int, after: bool):
-    require 0 <= k < len(s) and all(0 <= c < 256 for c in s) and utf8.isValid(s[k:])
+    require 0 <= k < len(s) and all(0 <= c < 256 for c in s) and s[k:].isUtf8()
     ensure wordAt("=?utf-8?q?" + codedFrom(s, k, 0) + "?=", 0) is Some
     ensure decodedFrom("=?utf-8?q?" + codedFrom(s, k, 0) + "?=", 0, after) == s[k:]
     decreases len(s) - k

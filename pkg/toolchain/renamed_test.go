@@ -1,6 +1,7 @@
 package toolchain
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -40,11 +41,12 @@ func TestOldNamesOfTheLibrary(t *testing.T) {
 	}
 }
 
-// Each name of the list is told, so none stands there in a form that nobody can read.
+// Each name of the list is told, so none stands there in a form that nobody can read. A
+// name that stayed says something only where its module went, as it needs no use line now.
 func TestRenamesAreRead(t *testing.T) {
 	t.Parallel()
 	for _, r := range std.Renames() {
-		if r.Release == "" || r.Old == r.New || r.Module != "" && !std.Public(r.Module) {
+		if r.Release == "" || r.Old == r.New && !slices.Contains(std.AtHome(), r.Module) || r.Module != "" && !std.Public(r.Module) {
 			t.Errorf("renamed.txt has a line that says nothing: %+v", r)
 		}
 	}

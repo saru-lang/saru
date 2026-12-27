@@ -9,14 +9,11 @@
 # The values are those of JSON. {{break}} and {{continue}} outside of a range end
 # the template that they stand in.
 
-use std::cmp
 use std::encoding::json
 use std::html
 use std::math::big
 use std::net::url
 use std::strconv
-use std::string as texts
-use std::unicode::utf8
 
 pub const deepest = 1000  # templates may use each other, and their parts nest, this far
 
@@ -140,7 +137,7 @@ fn textOf(v: json.Value) -> string:
 # have functions as well: jstext for texts of a script, css for styles, bare for
 # attributes without quotes, and quoted gives an attribute with them.
 fn isFunction(name: bytes) -> bool:
-    ensure result implies texts.isText(name)
+    ensure result implies string.isText(name)
     return name
         in [
             "and",
@@ -288,24 +285,24 @@ fn called(name: bytes, vs: List[json.Value]) -> Option[json.Value]:
         return Some(json.Text(html.escape(printed(vs, len(vs)))))
     if name == "jstext":
         s = printed(vs, len(vs)).bytes
-        return Some(json.Text(string.ofValid(scriptText(s, len(s)))))
+        return Some(json.Text(string.fromValid(scriptText(s, len(s)))))
     if name == "css":
         s = printed(vs, len(vs))
         return Some(json.Text(s if isStyle(s) else "unset"))
     if name == "bare":
         s = printed(vs, len(vs)).bytes
-        return Some(json.Text(string.ofValid(bare(s, len(s)))))
+        return Some(json.Text(string.fromValid(bare(s, len(s)))))
     if name == "quoted":
         return Some(json.Text("\"" + html.escape(printed(vs, len(vs))) + "\""))
     if name == "urlquery":
         return Some(json.Text(url.encode(printed(vs, len(vs)))))
     if name == "link":
         address = printed(vs, len(vs)).bytes
-        return Some(json.Text(string.ofValid(link(address, len(address))) if isHarmless(address) else "#"))
+        return Some(json.Text(string.fromValid(link(address, len(address))) if isHarmless(address) else "#"))
     if len(vs) == 0:
         return None
     if name == "printf":
-        return Some(json.Text(string.ofValid(try formatted(try vs[0].toString(), vs[1:], 0, 0))))
+        return Some(json.Text(string.fromValid(try formatted(try vs[0].toString(), vs[1:], 0, 0))))
     if name == "index":
         return insideAll(vs[0], vs, 1)
     if name == "eq":
@@ -317,7 +314,7 @@ fn called(name: bytes, vs: List[json.Value]) -> Option[json.Value]:
             return Some(number(try lengthOf(vs[0])))
         if name == "json":
             written = vs[0].text().bytes
-            return Some(json.Text(string.ofValid(inScript(written, len(written)))))
+            return Some(json.Text(string.fromValid(inScript(written, len(written)))))
         return None
     if name == "slice":
         if len(vs) > 3:
@@ -388,7 +385,7 @@ fn smallNumber(s: bytes) -> n: Option[int]:
 
 fn padded(h: Hole, v: json.Value) -> Option[bytes]:
     body = try written(h, v)
-    gap = h.width - utf8.count(body)
+    gap = h.width - body.countCodes()
     if gap <= 0:
         return Some(body)
     if h.flag == '-':
@@ -553,7 +550,7 @@ fn sliced(v: json.Value, from: int, to: Option[int]) -> Option[json.Value]:
             end = to.value if to is Some else len(s.bytes)
             if not from <= end <= len(s.bytes):
                 return None
-            return Some(json.Text(try string.of(s.bytes[from:end])))
+            return Some(json.Text(try string.from(s.bytes[from:end])))
         case json.Array(items):
             end = to.value if to is Some else len(items)
             return Some(json.Array(items[from:end])) if from <= end <= len(items) else None
@@ -700,7 +697,7 @@ fn body(
     decreases len(s) - at, 0
     ensure b is Err or b.value.end >= at and (b.value.ending is AtEnd or b.value.end > at)
     l = lead(s, at, trims)
-    nodes = plain(done, try string.of(l.text) else Err(SyntaxError(at)))
+    nodes = plain(done, try string.from(l.text) else Err(SyntaxError(at)))
     if l.open >= len(s):
         return Ok(Body(nodes, more, AtEnd, l.open, false))
     match try tag(s, l.here, depth, nodes, more):
@@ -745,7 +742,7 @@ fn plain(nodes: List[Node], value: string) -> List[Node]:
     return nodes if value == "" else nodes + [Text(value)]
 
 pub law plainStays(name: string, s: string):
-    require s.bytes.find("{{") is None and texts.isText(s.bytes)
+    require s.bytes.find("{{") is None and string.isText(s.bytes)
     ensure parse(name, s) == Ok([Template(name, plain([], s))])
 
 fn tag(
@@ -816,11 +813,11 @@ fn textAt(s: bytes, at: int) -> f: Result[Read, SyntaxError]:
         end = rawEnd(s, at + 1)
         if end >= len(s):
             return Err(SyntaxError(at))
-        return Ok(Read(try string.of(s[at + 1:end]) else Err(SyntaxError(at)), end + 1))
+        return Ok(Read(try string.from(s[at + 1:end]) else Err(SyntaxError(at)), end + 1))
     end = quoteEnd(s, at + 1) + 1
     match strconv.unquote(s[at:end]):
         case Some(value):
-            return Ok(Read(try string.of(value) else Err(SyntaxError(at)), end))
+            return Ok(Read(try string.from(value) else Err(SyntaxError(at)), end))
         case None:
             return Err(SyntaxError(at))
 
@@ -917,7 +914,7 @@ fn command(s: bytes, start: int, depth: int) -> f: Result[Found, SyntaxError]:
     if not isFunction(s[at:end]) or end <= at:
         return operand(s, at, depth)
     f = try operands(s, end, depth, [])
-    return Ok(Found(Call(string.ofValid(s[at:end]), f.values), f.end))
+    return Ok(Found(Call(string.fromValid(s[at:end]), f.values), f.end))
 
 fn operand(s: bytes, at: int, depth: int) -> f: Result[Found, SyntaxError]:
     decreases len(s) - at, 0
@@ -966,7 +963,7 @@ fn fields(s: bytes, at: int, e: Expression) -> f: Result[Found, SyntaxError]:
 
 # A part of a template that has to be text.
 fn textIn(s: bytes, a: int, b: int) -> Result[string, SyntaxError]:
-    return Ok(try string.of(s[a:b]) else Err(SyntaxError(a)))
+    return Ok(try string.from(s[a:b]) else Err(SyntaxError(a)))
 
 fn numberEnd(s: bytes, at: int) -> end: int:
     decreases len(s) - at
@@ -979,7 +976,7 @@ fn word(s: bytes, at: int, end: int) -> Result[Found, SyntaxError]:
         return Ok(Found(Constant(json.Bool(name == "true")), end))
     if name == "nil":
         return Ok(Found(Constant(json.Null), end))
-    return Ok(Found(Call(string.ofValid(name), []), end)) if isFunction(name) else Err(SyntaxError(at))
+    return Ok(Found(Call(string.fromValid(name), []), end)) if isFunction(name) else Err(SyntaxError(at))
 
 fn operands(
     s: bytes, start: int, depth: int, done: List[Expression]

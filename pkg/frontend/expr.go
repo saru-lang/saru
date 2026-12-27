@@ -574,6 +574,7 @@ func (p *parser) primary() *core.Expr {
 			p.src.uses[coroutinesUse] = token{text: coroutinesPath, pos: t.pos}
 		}
 		p.reads(t.text)
+		p.mayMean(t)
 		e := named(core.Call, t.text)
 		p.given(e)
 		e.Targs = targs

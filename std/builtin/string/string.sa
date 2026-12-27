@@ -1,5 +1,4 @@
 use std::strconv
-use std::unicode::utf8
 
 pub impl char:
     pub code: u32
@@ -21,9 +20,9 @@ pub impl char:
             charIsText(self.code)
         return string(self.encoded())
 
-    pub impl of(code: int) -> Option[char]
+    pub impl from(code: int) -> Option[char]
 
-    pub impl ofValid(code: int) -> char
+    pub impl fromValid(code: int) -> char
 
     proof oneWay(self, b: char):
         pass
@@ -51,17 +50,15 @@ impl string:
     pub impl text(self) -> string:
         return self.clone()
 
-    pub impl empty() -> string
-
-    pub impl of(take b: bytes) -> Option[string]:
+    pub impl from(take b: bytes) -> Option[string]:
         if isText(b):
             return Some(string(b))
         return None
 
-    pub impl ofValid(take b: bytes) -> string:
+    pub impl fromValid(take b: bytes) -> string:
         return string(b)
 
-    pub impl intoBytes(take self) -> bytes:
+    pub impl toBytes(take self) -> bytes:
         match take self:
             case string(b): return b
 
@@ -206,15 +203,15 @@ impl string:
     pub impl push(mut self, c: char):
         proof:
             charIsText(c.code)
-            joinTexts(self.bytes, utf8.encoded(c.code))
+            joinTexts(self.bytes, bytes.encoded(c.code))
         if c.code < 0x80:
             proof:
                 before = self.bytes
-                assert utf8.encoded(c.code) == [c.code]
+                assert bytes.encoded(c.code) == [c.code]
             self.bytes.push(c.code)
-            assert self.bytes == before + utf8.encoded(c.code)
+            assert self.bytes == before + bytes.encoded(c.code)
         else:
-            self.bytes.append(utf8.encoded(c.code))
+            self.bytes.append(bytes.encoded(c.code))
 
     pub impl appendInt(mut self, n: int):
         proof:
@@ -228,7 +225,7 @@ impl string:
         first = self.bytes[at]
         if first < 0x80:
             return char(first)
-        return char(utf8.charAt(self.bytes, at).value)
+        return char(self.bytes.charAt(at).value)
 
     proof oneWay(self, b: string):
         self.bytes.oneWay(b.bytes)
@@ -239,26 +236,29 @@ impl string:
     proof decides(self, b: string):
         self.bytes.decides(b.bytes)
 
+impl empty() -> string:
+    return string("")
+
 lemma joinTexts(a: bytes, b: bytes):
     require isText(a) and isText(b)
     ensure isText(a + b)
     joinedIsText(a, b)
 
 proof charIsText(c: int):
-    b = utf8.encoded(c)
-    utf8.decodeReadsEncode(c, "")
+    b = bytes.encoded(c)
+    bytes.charAtReadsEncoded(c, "")
     assert b + "" == b
-    assert utf8.charAt(b, 0) == utf8.Char(c, len(b))
-    assert utf8.isValidFrom(b, len(b))
-    assert utf8.isValidFrom(b, 0)
+    assert b.charAt(0) == bytes.Decoded(c, len(b))
+    assert b.isUtf8From(len(b))
+    assert b.isUtf8From(0)
 
 lemma placeGoesOn(s: string, at: int, nth: int):
     require at < len(s.bytes) and isPlace(s, at, nth)
-    ensure nth < len(s.chars()) and s.chars()[nth] == char(utf8.charAt(s.bytes, at).value)
-    ensure utf8.charAt(s.bytes, at).size == len(utf8.encoded(utf8.charAt(s.bytes, at).value))
-    ensure at + utf8.charAt(s.bytes, at).size <= len(s.bytes)
-    ensure isPlace(s, at + utf8.charAt(s.bytes, at).size, nth + 1)
-    c = utf8.charAt(s.bytes, at)
+    ensure nth < len(s.chars()) and s.chars()[nth] == char(s.bytes.charAt(at).value)
+    ensure s.bytes.charAt(at).size == len(bytes.encoded(s.bytes.charAt(at).value))
+    ensure at + s.bytes.charAt(at).size <= len(s.bytes)
+    ensure isPlace(s, at + s.bytes.charAt(at).size, nth + 1)
+    c = s.bytes.charAt(at)
     cs = s.chars()
     rest = charsFrom(s.bytes, at + c.size)
     assert charsFrom(s.bytes, at) == [char(c.value)] + rest
@@ -269,16 +269,16 @@ lemma placeGoesOn(s: string, at: int, nth: int):
     sizeOfValid(s.bytes, at)
 
 lemma sizeOfValid(s: bytes, at: int):
-    require 0 <= at < len(s) and utf8.isValidFrom(s, at)
-    ensure utf8.charAt(s, at).size == len(utf8.encoded(utf8.charAt(s, at).value))
-    ensure at + utf8.charAt(s, at).size <= len(s)
-    ensure utf8.isValidFrom(s, at + utf8.charAt(s, at).size)
+    require 0 <= at < len(s) and s.isUtf8From(at)
+    ensure s.charAt(at).size == len(bytes.encoded(s.charAt(at).value))
+    ensure at + s.charAt(at).size <= len(s)
+    ensure s.isUtf8From(at + s.charAt(at).size)
     pass
 
 pub impl isText(s: bytes) -> bool
 
 proof joinedIsText(a: bytes, b: bytes):
-    utf8.validJoins(a, b)
+    bytes.utf8Joins(a, b)
 
 proof intIsText(n: int):
     if n < 0:
@@ -330,7 +330,7 @@ proof asciiIsText(s: bytes):
 
 lemma asciiFrom(s: bytes, i: int):
     require 0 <= i <= len(s) and all(0 <= c < 0x80 for c in s)
-    ensure utf8.isValidFrom(s, i)
+    ensure s.isUtf8From(i)
     decreases len(s) - i
     if i < len(s):
         assert 0 <= s[i] < 0x80
@@ -341,7 +341,7 @@ lemma cutIsText(s: bytes, i: int):
     require isText(s) and 0 <= i < len(s) and not 0x80 <= s[i] < 0xc0
     ensure isText(s[:i]) and isText(s[i:])
     decreases len(s)
-    z = utf8.charAt(s, 0).size
+    z = s.charAt(0).size
     sizeOfValid(s, 0)
     if i == 0:
         assert s[:0] == "" and s[0:] == s
@@ -364,20 +364,20 @@ proof asciiCutsText(s: bytes, at: int):
 # The first character by itself.
 lemma firstIsText(s: bytes):
     require len(s) > 0 and isText(s)
-    ensure isText(s[:utf8.charAt(s, 0).size])
-    z = utf8.charAt(s, 0).size
+    ensure isText(s[:s.charAt(0).size])
+    z = s.charAt(0).size
     sizeOfValid(s, 0)
-    assert utf8.charAt(s[:z], 0) == utf8.charAt(s, 0)
-    assert utf8.isValidFrom(s[:z], z)
-    assert utf8.isValidFrom(s[:z], 0)
+    assert s[:z].charAt(0) == s.charAt(0)
+    assert s[:z].isUtf8From(z)
+    assert s[:z].isUtf8From(0)
 
 proof firstOfText(s: bytes):
-    z = utf8.charAt(s, 0).size
+    z = s.charAt(0).size
     sizeOfValid(s, 0)
     firstIsText(s)
     assert s[:z] + s[z:] == s
     joinedIsText(s[:z], s[z:])
-    assert utf8.isValidFrom(s, 0)
+    assert s.isUtf8From(0)
     assert 0 <= s[0]
     headIsHigh(s, z)
     if s[0] >= 0x80:
@@ -392,7 +392,7 @@ lemma allHigh(s: bytes, z: int):
 
 # The bytes of a character of more than one.
 lemma headIsHigh(s: bytes, z: int):
-    require len(s) > 0 and z == utf8.charAt(s, 0).size and utf8.isValidFrom(s, 0)
+    require len(s) > 0 and z == s.charAt(0).size and s.isUtf8From(0)
     ensure 0 <= s[0] < 256 and (s[0] < 0x80) == (z == 1)
     ensure z > 1 implies 0x80 <= s[1] < 0xc0
     ensure z > 2 implies 0x80 <= s[2] < 0xc0
@@ -403,11 +403,11 @@ proof textIsBytes(s: bytes):
     bytesFrom(s, 0)
 
 lemma bytesFrom(s: bytes, i: int):
-    require 0 <= i <= len(s) and utf8.isValidFrom(s, i)
+    require 0 <= i <= len(s) and s.isUtf8From(i)
     ensure all(0 <= s[k] < 256 for k in range(i, len(s)))
     decreases len(s) - i
     if i < len(s):
-        z = utf8.charAt(s, i).size
+        z = s.charAt(i).size
         sizeOfValid(s, i)
         bytesFrom(s, i + z)
 
@@ -600,8 +600,8 @@ fn isLike(a: int, b: int) -> bool:
 # Other letters of ASCII in the same places leave a text a text.
 lemma alikeIsText(s: bytes, t: bytes, i: int):
     require 0 <= i <= len(s) and len(t) == len(s) and all(isLike(t[k], s[k]) for k in range(len(s)))
-    require utf8.isValidFrom(s, i)
-    ensure utf8.isValidFrom(t, i)
+    require s.isUtf8From(i)
+    ensure t.isUtf8From(i)
     decreases len(s) - i
     if i < len(s):
         assert isLike(t[i], s[i])
@@ -609,11 +609,11 @@ lemma alikeIsText(s: bytes, t: bytes, i: int):
         assert i + 2 < len(s) implies isLike(t[i + 2], s[i + 2])
         assert i + 3 < len(s) implies isLike(t[i + 3], s[i + 3])
         sizeOfValid(s, i)
-        z = utf8.charAt(s, i).size
+        z = s.charAt(i).size
         if s[i] < 0x80:
-            assert z == 1 and utf8.charAt(t, i).size == 1
+            assert z == 1 and t.charAt(i).size == 1
         else:
             assert z > 1
-            assert utf8.charAt(t, i) == utf8.charAt(s, i)
+            assert t.charAt(i) == s.charAt(i)
         alikeIsText(s, t, i + z)
 

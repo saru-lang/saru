@@ -24,7 +24,7 @@ impl f(s: bytes) -> bytes:
         a = hex.decode(lines[i])
         if a is None:
             break
-        match string.of(a.value.clone()):
+        match string.from(a.value.clone()):
             case Some(text):
                 out.append(hex.encode(html.unescape(text)))
                 out.push(' ')

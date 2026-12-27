@@ -30,7 +30,7 @@ func TestLanguageExamples(t *testing.T) {
 	}
 	for _, files := range []map[string]string{
 		{"spec.sa": find("const limit"), "a.sa": find("impl sumAll")},
-		{"spec.sa": find("use std::cmp"), "a.sa": "use std::cmp\n" + find("impl Version")},
+		{"spec.sa": find("type Version"), "a.sa": find("impl Version")},
 		{"spec.sa": find("interface Ordered")},
 		{"spec.sa": find("interface Discount"), "a.sa": find("fn offer(") + "fn lent(lent: Minus) -> int:\n    d: Discount = lent.clone()\n    return d.apply(60)\n"},
 		{"spec.sa": find("interface Shape")},

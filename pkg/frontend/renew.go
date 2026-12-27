@@ -129,6 +129,12 @@ func atItsHome(toks []token, i int, module string, text func(from, to int) strin
 	if !ok {
 		return "", 0
 	}
+	if operatorNames[now.New] {
+		if declaresHere(toks, now.New) {
+			return "", 0 // which would be meant then, so a person has to say what goes
+		}
+		return now.New, i + 3
+	}
 	if now.IsOfType() {
 		return strings.TrimSuffix(now.New, "()"), i + 3
 	}
@@ -181,6 +187,16 @@ func atItsHome(toks []token, i int, module string, text func(from, to int) strin
 		rest = text(args[1][0], args[len(args)-1][1])
 	}
 	return part(0) + "." + name + types + "(" + rest + ")", end
+}
+
+// declaresHere says that these words declare a function, a type or an interface of that name.
+func declaresHere(toks []token, name string) bool {
+	for i, t := range toks[1:] {
+		if t.text == name && !t.newline && slices.Contains([]string{"fn", "impl", "type", "interface"}, toks[i].text) {
+			return true
+		}
+	}
+	return false
 }
 
 // argument is a letter that stands for one in renamed.txt.

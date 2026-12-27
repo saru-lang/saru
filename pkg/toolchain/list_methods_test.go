@@ -136,3 +136,46 @@ impl run(n: int) -> bytes:
 		{"cannot prove", "lemma f(b: bytes):\n    ensure b.toLowerAscii() == b\n    pass\n"},
 	})
 }
+
+// Without Ascii in its name, a method knows the letters of all of Unicode.
+//
+// [spec: strings/letters-of-all-kinds]
+func TestLettersOfAllKinds(t *testing.T) {
+	t.Parallel()
+	runsAlike(t, `fn run(n: int) -> bytes:
+    ensure true
+
+law steady(s: string, t: string):
+    require s == t
+    ensure s.toLower() == t.toLower()
+
+fn shout(s: string) -> string:
+    ensure true
+`, `proof steady(s: string, t: string):
+    pass
+
+impl shout(s: string) -> string:
+    mut out: string = ""
+    for c in s:
+        out.push(c.toUpper() if c.isLetter() else c)
+    return out
+
+impl run(n: int) -> bytes:
+    s = "ÉΣ a1"
+    k = "K"
+    mut out: string = f"{s.toLower()} {s.toLowerAscii()} {s.toUpper()} {shout("éa1")}"
+    out.append(f" {k.isSameIgnoringCase("k")} {k.isSameIgnoringAsciiCase("k")}")
+    match char.from(0xe9):
+        case Some(c): out.append(f" {c} {c.toUpper()} {c.isLetter()} {c.isDigit()}")
+        case None: pass
+    match string.from("a\xff"):
+        case Some(t): out.append(t)
+        case None: out.append(" none")
+    return out
+`, "éσ a1 ÉΣ a1 ÉΣ A1 ÉA1 true false é É true false none")
+	refusals(t, []refusal{
+		{"isLetter", "fn f(s: string) -> bool:\n    return s.isLetter()\n"},
+		{"empty", "fn f(s: string) -> string:\n    return string.empty()\n"},
+		{"cannot prove", "lemma f(b: bytes):\n    ensure string.isText(b)\n    pass\n"},
+	})
+}

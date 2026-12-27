@@ -4,7 +4,7 @@ This replaces [0001](0001-text-is-bytes.md). A `string` is always valid UTF-8 an
 
 ## Where the types come from
 
-`std::string` declares both, as records with an invariant. The language gives them their names, which mean the same everywhere, and their literals. The other way was a kind of type beside `bytes` that the verifier knows to be valid. It would have had to assume the validity of each value, show it wherever one is made, and refuse each operation on a list that could break it, in `pkg/verify` and in every place of the frontend that takes a list. With a record all of this is there: an invariant is shown wherever a value is made and known wherever code has one, only the module of the type can change its fields, and a method is found by the name of the type. `pkg/kernel` and `pkg/verify` are unchanged.
+`std/builtin/string` declares both, as records with an invariant. The language gives them their names, which mean the same everywhere, and their literals. The other way was a kind of type beside `bytes` that the verifier knows to be valid. It would have had to assume the validity of each value, show it wherever one is made, and refuse each operation on a list that could break it, in `pkg/verify` and in every place of the frontend that takes a list. With a record all of this is there: an invariant is shown wherever a value is made and known wherever code has one, only the module of the type can change its fields, and a method is found by the name of the type. `pkg/kernel` and `pkg/verify` are unchanged.
 
 `isText`, which the invariant speaks of, is `opaque`. Proofs outside of the module go by its laws, and the prover does not search in the definition of UTF-8.
 

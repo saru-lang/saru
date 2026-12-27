@@ -307,10 +307,8 @@ type random struct {
 // matches, loops over lists and bytes, loops of a few rounds, and words.
 func randomProgram(r *rand.Rand) string {
 	g := &random{Rand: r}
-	g.WriteString(`use std::cmp
-use std::ops
-type Point(x: int, y: int, on: bool)
-type Size(n: int, m: int) implements cmp.Ordered, ops.Minus, ops.Negative, ops.Plus, ops.Times:
+	g.WriteString(`type Point(x: int, y: int, on: bool)
+type Size(n: int, m: int) implements Ordered, Minus, Negative, Plus, Times:
     fn plus(self, b: Size) -> Size:
         return Size((self.n + b.n) % 1001, self.m + b.m)
     fn plus(self, p: Point) -> Point:
@@ -403,7 +401,7 @@ fn wide(n: int, k: int) -> int:
     by = [1, 1000, 12345678, 9007199254740993]
     return n * by[k % 4] + k
 fn textOr(s: bytes) -> string:
-    match string.of(s.clone()):
+    match string.from(s.clone()):
         case Some(t): return t
         case None: return "漢!".clone()
 fn half(n: int) -> int:

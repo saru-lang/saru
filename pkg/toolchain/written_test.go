@@ -71,7 +71,7 @@ impl run(n: int) -> bytes:
     mut out: string = ""
     raw: bytes = "a b\xffé"
     coded = url.encode(raw)
-    out.append(f"{coded} {url.decode(coded, false) == raw} {string.of(url.decode("%FF", false)) is None}\n")
+    out.append(f"{coded} {url.decode(coded, false) == raw} {string.from(url.decode("%FF", false)) is None}\n")
     base = url.Url("http", "", "h", Some(80), "é/ü", "", "")
     for ref in ["x", "../x?q#f", "?q", "/a/./b/..", ""]:
         match base.resolve(ref):

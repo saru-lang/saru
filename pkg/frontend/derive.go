@@ -161,6 +161,9 @@ func (m *module) reach(name string) (*module, string) {
 
 func (m *module) interfaceNamed(name string) *interfaceDecl {
 	of, short := m.reach(name)
+	if own := m.ofLanguage(name); own != nil {
+		of = own
+	}
 	for _, d := range of.interfaces {
 		if d.name == short {
 			return d

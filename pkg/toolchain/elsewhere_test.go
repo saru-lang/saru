@@ -78,10 +78,9 @@ pub impl Fake:
     pub impl close(mut self):
         self.left = 1
 `
-	rankSpec = `use std::cmp
-
+	rankSpec = `
 # Stands for a number, and is stored as two.
-type Rank(n: int) implements cmp.Ordered:
+type Rank(n: int) implements Ordered:
     invariant 0 <= self.n < 1000
 
     fn of(n: int) -> Rank:

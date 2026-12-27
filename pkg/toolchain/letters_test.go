@@ -79,8 +79,8 @@ fn one(mut out: bytes, kind: int, a: bytes, b: bytes):
             case None:
                 out.append("-")
     elif kind == 'f':
-        name = string.of(a.clone())
-        at = string.of(b.clone())
+        name = string.from(a.clone())
+        at = string.from(b.clone())
         if name is Some and at is Some:
             out.append(mail.Address(name.value.clone(), at.value.clone()).text())
     elif kind == 'd':

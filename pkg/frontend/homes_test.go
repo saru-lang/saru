@@ -87,7 +87,7 @@ func TestOneNameIsOneMethod(t *testing.T) {
 		},
 		"what an interface of the library asks of bytes": {
 			map[string]string{list: "pub fn before[T](xs: List[T], b: List[T]) -> bool:\n    return len(xs) > len(b)\n"},
-			"use std::cmp\n\nfn f(xs: List[int]) -> bool:\n    return xs.before(xs)\n\nfn g(b: bytes) -> bytes:\n    return cmp.min(b, b)\n",
+			"fn f(xs: List[int]) -> bool:\n    return xs.before(xs)\n\nfn g(b: bytes) -> bytes:\n    return min(b, b)\n",
 			"before cannot be a method of List, because bytes, which is a List[u8], has one",
 		},
 	} {

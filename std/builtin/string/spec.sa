@@ -4,41 +4,38 @@
 # A string is text: its bytes are always valid UTF-8. A character takes 1 to 4 of
 # these, so a string has no positions. Where bytes are wanted, a string can be given.
 
-use std::cmp
-use std::ops
 use std::strconv
-use std::unicode::utf8
 
 # One character of Unicode, which is a number below 0x110000 that is no surrogate.
-type char(code: int) implements cmp.Ordered, strconv.Written:
-    invariant utf8.isChar(self.code)
+type char(code: int) implements Ordered, strconv.Written:
+    invariant bytes.isCode(self.code)
 
     fn before(self, b: char) -> bool:
         return self.code < b.code
 
     # The bytes that it is in a string, and how many these are.
     fn encoded(self) -> bytes:
-        return utf8.encoded(self.code)
+        return bytes.encoded(self.code)
 
     fn countBytes(self) -> n: int:
         ensure 1 <= n <= 4
-        return len(utf8.encoded(self.code))
+        return len(bytes.encoded(self.code))
 
     fn text(self) -> string:
         return string(self.encoded())
 
     # The character with a number, if there is one.
-    fn of(code: int) -> Option[char]:
-        return Some(char(code)) if utf8.isChar(code) else None
+    fn from(code: int) -> Option[char]:
+        return Some(char(code)) if bytes.isCode(code) else None
 
     # The same where it is known that there is.
-    fn ofValid(code: int) -> char:
-        require utf8.isChar(code)
+    fn fromValid(code: int) -> char:
+        require bytes.isCode(code)
         return char(code)
 
 pub type Cut(before: string, after: string)
 
-pub type string(bytes: bytes) implements cmp.Ordered, ops.Plus, strconv.Written:
+pub type string(bytes: bytes) implements Ordered, Plus, strconv.Written:
     invariant isText(self.bytes)
 
     # In the order of the bytes, which is also that of the characters.
@@ -51,20 +48,17 @@ pub type string(bytes: bytes) implements cmp.Ordered, ops.Plus, strconv.Written:
     fn text(self) -> string:
         return self
 
-    fn empty() -> string:
-        return string("")
-
     # The bytes as text, if they are valid.
-    fn of(b: bytes) -> Option[string]:
+    fn from(b: bytes) -> Option[string]:
         return Some(string(b)) if isText(b) else None
 
     # The same where it is known that they are.
-    fn ofValid(b: bytes) -> string:
+    fn fromValid(b: bytes) -> string:
         require isText(b)
         return string(b)
 
     # The bytes, which the caller owns from then on.
-    fn intoBytes(self) -> bytes:
+    fn toBytes(self) -> bytes:
         return self.bytes
 
     # The two lengths.
@@ -169,10 +163,14 @@ pub type string(bytes: bytes) implements cmp.Ordered, ops.Plus, strconv.Written:
         ensure at + result.countBytes() <= len(self.bytes)
         ensure isPlace(self, at + result.countBytes(), nth + 1)
 
+# Where the compiler begins a text with values.
+fn empty() -> string:
+    return string("")
+
 # Whether bytes are text. How UTF-8 is written stays within this module, and the laws
 # say what else has to be known of it.
 opaque fn isText(s: bytes) -> bool:
-    return utf8.isValid(s)
+    return s.isUtf8()
 
 pub law joinedIsText(a: bytes, b: bytes):
     require isText(a)
@@ -186,16 +184,16 @@ pub law swappedIsText(ahead: bytes, part: bytes, behind: bytes, new: bytes):
     ensure isText(ahead + new + behind)
 
 pub law charIsText(c: int):
-    require utf8.isChar(c)
-    ensure isText(utf8.encoded(c))
+    require bytes.isCode(c)
+    ensure isText(bytes.encoded(c))
 
 # A text begins with a character, and what is left without that one is a text. An
 # induction over a text goes by it.
 pub law firstOfText(s: bytes):
     require isText(s) and len(s) > 0
-    ensure 1 <= utf8.charAt(s, 0).size <= len(s) and isText(s[:utf8.charAt(s, 0).size]) and isText(s[utf8.charAt(s, 0).size:])
-    ensure 0 <= s[0] and (s[0] < 0x80 implies utf8.charAt(s, 0).size == 1)
-    ensure s[0] >= 0x80 implies all(c >= 0x80 for c in s[:utf8.charAt(s, 0).size])
+    ensure 1 <= s.charAt(0).size <= len(s) and isText(s[:s.charAt(0).size]) and isText(s[s.charAt(0).size:])
+    ensure 0 <= s[0] and (s[0] < 0x80 implies s.charAt(0).size == 1)
+    ensure s[0] >= 0x80 implies all(c >= 0x80 for c in s[:s.charAt(0).size])
 
 # A sign of ASCII is no part of another character, so a text can be cut at each one.
 pub law asciiCutsText(s: bytes, at: int):
@@ -214,7 +212,7 @@ pub opaque fn isPlace(s: string, at: int, nth: int) -> bool:
     return 0 <= at <= len(s.bytes)
         and 0 <= nth <= len(s.chars())
         and s.chars()[nth:] == charsFrom(s.bytes, at)
-        and utf8.isValidFrom(s.bytes, at)
+        and s.bytes.isUtf8From(at)
 
 pub law placesGoOn(s: string, at: int, nth: int) for isPlace:
     ensure isText(s.bytes) and at == 0 and nth == 0 implies isPlace(s, at, nth)
@@ -228,7 +226,7 @@ pub fn charsFrom(s: bytes, i: int) -> List[char]:
     decreases len(s) - i
     if i < 0 or i >= len(s):
         return []
-    c = utf8.charAt(s, i)
+    c = s.charAt(i)
     return [char(c.value)] + charsFrom(s, i + c.size)
 
 pub fn joinFirst(parts: List[string], by: string, n: int) -> string:

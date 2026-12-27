@@ -475,24 +475,21 @@ impl nothing(x: int) -> int:
 
 func TestInterfacesInSpecs(t *testing.T) {
 	t.Parallel()
-	const ordered = `use std::cmp
-type Size(n: int) implements cmp.Ordered:
+	const ordered = `type Size(n: int) implements Ordered:
     fn before(self, b: Size) -> bool:
         return self.n <= b.n
 `
 	for name, c := range map[string]struct {
 		spec, impl, code string
 	}{
-		"a law that does not hold": {ordered, `use std::cmp
-impl Size:
+		"a law that does not hold": {ordered, `impl Size:
     proof oneWay(self, b: Size):
         pass
     proof leadsOn(self, b: Size, c: Size):
         pass
     proof decides(self, b: Size):
         pass`, "unproved"},
-		"a law without a proof": {ordered, `use std::cmp
-impl Size:
+		"a law without a proof": {ordered, `impl Size:
     n: int`, "missing-method"},
 		"a type without an order": {`type Size(n: int)
 fn least(xs: List[Size]) -> Size:
@@ -569,8 +566,7 @@ impl size(xs: List[int]) -> int:
 // then speak of its methods. The promises of the package itself cannot.
 func TestTypeOfCodeForAPromise(t *testing.T) {
 	t.Parallel()
-	const version = `use std::cmp
-type Version(n: int) implements cmp.Ordered
+	const version = `type Version(n: int) implements Ordered
 impl Version:
     n: int
     fn before(self, b: Version) -> bool:
@@ -591,8 +587,8 @@ impl top(xs: List[int]) -> int:
 	if ds := check(t, map[string]string{"spec.sa": top, "a.sa": version}).Diagnostics; len(ds) > 0 {
 		t.Error(ds)
 	}
-	const known = "use std::cmp\ntype Version(n: int) implements cmp.Ordered\n" + top
-	hidden := strings.Replace(version, "type Version(n: int) implements cmp.Ordered\n", "", 1)
+	const known = "type Version(n: int) implements Ordered\n" + top
+	hidden := strings.Replace(version, "type Version(n: int) implements Ordered\n", "", 1)
 	for name, more := range map[string]string{
 		"its type":              "",
 		"a method":              "fn first(a: Version, b: Version) -> bool:\n    return a.before(b)\n",
@@ -1195,7 +1191,7 @@ proof wrong(n: int):
 ` + single, `impl go(n: int) -> int:
     s: Shape = Group([Square(n)])
     return s.area()`, "termination", "can lead to itself"},
-		{"two values of one type", "use std::cmp\nfn go(xs: List[cmp.Ordered]) -> int:\n    return len(xs)\n", "", "type", "write a type parameter"},
+		{"two values of one type", "fn go(xs: List[Ordered]) -> int:\n    return len(xs)\n", "", "type", "write a type parameter"},
 		{"a type that does not implement it", shape + square + single, `impl go(n: int) -> int:
     s: Shape = n
     return s.area()`, "type", "expected Shape, found int"},

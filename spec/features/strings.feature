@@ -42,3 +42,9 @@ Feature: Strings and characters
     When it is checked and runs
     Then both give the same, and of the letters only those of ASCII count as alike
     And a place in a text is only to be had of its bytes
+
+  @strings/letters-of-all-kinds
+  Scenario: Small and capital letters are those of all of Unicode, unless the name says ASCII
+    Given a program without a use line
+    When it asks for "s.toLower()", "s.isSameIgnoringCase(t)" and "c.isLetter()", and for the same of ASCII alone
+    Then "É" becomes "é" with the first, and stays with "toLowerAscii"

@@ -33,10 +33,10 @@ func TestExportsOfLibrary(t *testing.T) {
 		}
 	}
 	for of, method := range map[string]string{
-		"std/map Map":       "pub impl get(self, key: K, missing: V) -> view V from self, missing:",
-		"std/set Set":       "pub impl add(mut self, x: T) -> bool:",
-		"std/string string": "pub impl of(take b: bytes) -> Option[string]:",
-		"std/string char":   "pub impl countBytes(self) -> n: int:",
+		"std/map Map":               "pub impl get(self, key: K, missing: V) -> view V from self, missing:",
+		"std/set Set":               "pub impl add(mut self, x: T) -> bool:",
+		"std/builtin/string string": "pub impl from(take b: bytes) -> Option[string]:",
+		"std/builtin/string char":   "pub impl countBytes(self) -> n: int:",
 	} {
 		if !strings.Contains(types[of], "\n    "+method+"\n") {
 			t.Errorf("%s has no line %q:\n%s", of, method, types[of])

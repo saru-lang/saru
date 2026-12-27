@@ -107,12 +107,12 @@ func module(name string) (*Module, error) {
 			}
 		}
 	}
-	r := &reader{Module: &Module{Name: strings.TrimPrefix(name, ofLibrary), Type: frontend.HomeAt(at), Doc: spec.top(), File: at + "/" + specFile}, code: code, ids: map[string]int{}}
+	r := &reader{Module: &Module{Name: strings.TrimPrefix(name, ofLibrary), Type: frontend.TypeAt(at), Doc: spec.top(), File: at + "/" + specFile}, code: code, ids: map[string]int{}}
 	for _, d := range promised {
 		if i := r.item(d); i != nil {
-			if r.Type != "" {
+			if r.Type != "" && !frontend.Reserved(i.Name) {
 				i.Of = r.Type
-				if i.Kind == aFunction && takesFirst.MatchString(plain(i.Sig)) {
+				if i.Kind == aFunction && takesFirst(r.Type, plain(i.Sig)) {
 					i.Kind = aMethod
 				}
 			}
@@ -122,8 +122,13 @@ func module(name string) (*Module, error) {
 	return r.Module, nil
 }
 
-// takesFirst says that a function takes a list first, which makes it a method of List.
-var takesFirst = regexp.MustCompile(`^[^(]*\(\w+: (view )?(List\[|bytes\b)`)
+// takesFirst says that a function takes a value of the type first, which makes it a method.
+func takesFirst(of, sig string) bool {
+	m := firstTaken.FindStringSubmatch(sig)
+	return m != nil && m[1] == of
+}
+
+var firstTaken = regexp.MustCompile(`^[^(]*\((?:mut )?\w+: (?:view )?(\w+)`)
 
 type reader struct {
 	*Module

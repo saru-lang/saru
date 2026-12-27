@@ -33,7 +33,11 @@ const bytesWord = "bytes"
 // programs use and needs much, as coroutines, costs nobody else anything.
 var homes = map[string][]string{
 	listWord:  {"std/builtin/list", "std/builtin/list/parallel"},
-	bytesWord: {"std/builtin/bytes"},
+	bytesWord: {"std/builtin/bytes", "std/builtin/bytes/utf8"},
+	// The module that declares the two has what goes with every program. These have the
+	// tables of Unicode.
+	stringType: {"std/builtin/string/letters"},
+	charType:   {"std/builtin/char"},
 }
 
 // HomeAt gives the type of the language whose home is the module at a path, or "".
@@ -44,6 +48,16 @@ func HomeAt(path string) string {
 		}
 	}
 	return ""
+}
+
+// TypeAt gives the type of the language that has what the module at a path declares, or "".
+// It is HomeAt but for the module that declares string and char, which goes with every
+// program.
+func TypeAt(path string) string {
+	if path == stringPath {
+		return stringType
+	}
+	return HomeAt(path)
 }
 
 // home gives the modules of a type of the language that the program has a use for.
@@ -93,6 +107,11 @@ func (p *parser) mayAsk(t token) {
 func (m *module) needsHomes(lib Library) {
 	if len(m.asked) == 0 {
 		return
+	}
+	for _, name := range []string{"before", "oneWay", "leadsOn", "decides"} { // methods of an order
+		if pos, ok := m.asked[name]; ok {
+			m.uses[operatorsUse] = token{text: operatorsPath, pos: pos}
+		}
 	}
 	for _, parts := range homes {
 		for _, path := range parts {
@@ -163,6 +182,8 @@ func (o *offer) method(word string) bool {
 		return false
 	} else if word == bytesWord {
 		return isBytes(t) || t.Name == bytesWord
+	} else if textTypes[word] {
+		return t.Name == word
 	} else {
 		return t.IsSeq()
 	}
@@ -176,6 +197,10 @@ func homesOf(t *core.Type) []string {
 		return []string{bytesWord, listWord}
 	case t.IsSeq():
 		return []string{listWord}
+	case isString(t):
+		return []string{stringType}
+	case isChar(t):
+		return []string{charType}
 	}
 	return nil
 }
@@ -263,7 +288,7 @@ func (c *checker) meansAtHome(e *core.Expr, t *core.Type) bool {
 // this name, which promises do not know: a reader would take the one for the other.
 func (c *checker) obscures(e *core.Expr, t *core.Type) {
 	m := c.made[t.Name].of
-	if t.Kind != core.Named || m == nil || m.nameless || c.methodOf(m, e.Name) == nil {
+	if t.Kind != core.Named || m == nil || m.nameless || textTypes[t.Name] || c.methodOf(m, e.Name) == nil {
 		return
 	}
 	if to := c.stands(t); len(homesOf(to)) > 0 && c.offeredAtHome(to, e.Name) {
@@ -292,7 +317,9 @@ func (c *checker) noText(e *core.Expr, t *core.Type) {
 func Homes(word string) []string {
 	switch {
 	case textTypes[word]:
-		return []string{stringPath}
+		return append([]string{stringPath}, homes[word]...)
+	case operatorNames[word]:
+		return []string{operatorsPath}
 	case tables[word] != "":
 		return []string{tables[word]}
 	}

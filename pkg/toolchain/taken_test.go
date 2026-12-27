@@ -25,7 +25,7 @@ fn copied(h: Held) -> bytes:
 fn text(s: string) -> bytes:
     ensure result == s.bytes
     c = s.clone()
-    return c.intoBytes()
+    return c.toBytes()
 
 impl run(n: int) -> bytes:
     h = Held(f"number {n}")

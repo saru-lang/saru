@@ -160,7 +160,7 @@ impl f(s: bytes) -> bytes:
     for i in range(len(lines)):
         words = lines[i].splitAtMost(" ", 3)
         if len(words) == 3:
-            method = string.of(words[0].clone())
+            method = string.from(words[0].clone())
             if method is Some and header.isName(method.value):
                 match http.newClientRequest(method.value, words[1], "text/plain", words[2]):
                     case Some(e):

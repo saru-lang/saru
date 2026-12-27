@@ -553,7 +553,7 @@ func (p *parser) typeParams() []typeParam {
 	p.list("[", "]", func() {
 		q := typeParam{name: p.fresh().text}
 		if p.accept(":") {
-			b := p.path()
+			b := p.interfacePath()
 			q.bound = &b
 		}
 		out = append(out, q)
@@ -703,7 +703,7 @@ func (p *parser) use() {
 		short = p.fresh().text
 		as = " as " + short
 	} else if t.text == stringPath {
-		core.Fail(t.pos, "syntax", "string is a type, so its module needs another name here: use std::string as texts")
+		core.Fail(t.pos, "syntax", "what std::builtin::string has belongs to string and char and needs no use line")
 	} else if word := HomeAt(t.text); word != "" {
 		core.Fail(t.pos, "syntax", "what %s has belongs to %s and needs no use line", usePath(t.text), word)
 	}
@@ -882,9 +882,9 @@ func (p *parser) implementing(d *typeDecl) {
 		if d.stores {
 			core.Fail(at.pos, "syntax", "write implements at the declaration of the type %s, which says what it offers", d.Name)
 		}
-		d.implements = append(d.implements, p.path())
+		d.implements = append(d.implements, p.interfacePath())
 		for p.accept(",") {
-			d.implements = append(d.implements, p.path())
+			d.implements = append(d.implements, p.interfacePath())
 		}
 	}
 }
@@ -1071,7 +1071,7 @@ func (p *parser) extend(at token, names []token) {
 		core.Fail(at.pos, "syntax", "only the standard library gives %s methods", names[0].text)
 	}
 	p.expect("implements")
-	of, from := p.path(), p.at
+	of, from := p.interfacePath(), p.at
 	for _, t := range names {
 		p.at = from
 		n := t.text

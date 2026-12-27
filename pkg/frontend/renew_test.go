@@ -33,12 +33,20 @@ func TestRenewed(t *testing.T) {
 			"# a float\nx = \"Bytes\" + s.floatOf + errors.trim(floats) + a.map.Map + map.Mapped\nused.a.b\n",
 		},
 		"methods of lists": {
-			"use std::cmp\nuse std::slices  # for lists\n\nimpl f(mut xs: List[int]):\n    slices.sort(mut xs)\n    ys = slices.map[int, int](a + b, fn(x) = slices.max([x, 1]))\n    if slices.contains(f(xs, 1), y) and slices.count(-x, 2) == slices.min(\n        xs):\n        slices.sortHas(xs, y)\n    z = f\"{slices.index(xs.ys, ',')}\"\n",
-			"use std::cmp\n\nimpl f(mut xs: List[int]):\n    xs.sort()\n    ys = (a + b).map[int, int](fn(x) = [x, 1].max())\n    if (y in f(xs, 1)) and (-x).count(2) == xs.min():\n        List.sortHas(xs, y)\n    z = f\"{xs.ys.index(',')}\"\n",
+			"use std::log\nuse std::slices  # for lists\n\nimpl f(mut xs: List[int]):\n    slices.sort(mut xs)\n    ys = slices.map[int, int](a + b, fn(x) = slices.max([x, 1]))\n    if slices.contains(f(xs, 1), y) and slices.count(-x, 2) == slices.min(\n        xs):\n        slices.sortHas(xs, y)\n    z = f\"{slices.index(xs.ys, ',')}\"\n",
+			"use std::log\n\nimpl f(mut xs: List[int]):\n    xs.sort()\n    ys = (a + b).map[int, int](fn(x) = [x, 1].max())\n    if (y in f(xs, 1)) and (-x).count(2) == xs.min():\n        List.sortHas(xs, y)\n    z = f\"{xs.ys.index(',')}\"\n",
 		},
 		"methods of bytes": {
 			"use std::strings\n\nimpl f(s: bytes) -> bytes:\n    if strings.hasPrefix(s, \"a\") or strings.isSpace(s[0]):\n        return strings.trimSpace(self.bytes)\n    strings.indexAt(s, \"b\")\n    return strings.join(strings.split(s[1:], ','), \";\")\n",
 			"\nimpl f(s: bytes) -> bytes:\n    if s.startsWith(\"a\") or bytes.isSpace(s[0]):\n        return self.bytes.trim()\n    bytes.findAt(s, \"b\")\n    return bytes.join(s[1:].split(','), \";\")\n",
+		},
+		"names of the language": {
+			"use std::cmp\nuse std::ops\n\ntype A(n: int) implements cmp.Ordered, ops.Over\n\nfn f[T: cmp.Ordered](a: T, b: T) -> T:\n    return cmp.min(a, b)\n",
+			"\ntype A(n: int) implements Ordered, Divide\n\nfn f[T: Ordered](a: T, b: T) -> T:\n    return min(a, b)\n",
+		},
+		"names of the language that the file has": {
+			"use std::cmp\n\nfn min(a: int) -> int:\n    return cmp.min(a, 1)\n",
+			"\nfn min(a: int) -> int:\n    return cmp.min(a, 1)\n",
 		},
 		"another module of that name": {
 			"use my::slices\nx = slices.sort(xs) + a.slices.sort(xs)\n",

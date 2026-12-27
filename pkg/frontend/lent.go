@@ -59,7 +59,7 @@ func (p *parser) lend(at token) {
 	d := &typeDecl{decl: decl{mod: p.src, pos: t.pos}, TypeDecl: &core.TypeDecl{Pos: t.pos, Name: t.text}}
 	d.params = p.typeParams()
 	p.expect("implements")
-	d.implements = []token{p.path()}
+	d.implements = []token{p.interfacePath()}
 	p.inside(d.Name, d.params, func() {
 		p.self = lentSelf(d.Name, d.params)
 		p.block(at.col, func() {
