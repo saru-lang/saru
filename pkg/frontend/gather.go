@@ -370,6 +370,11 @@ func (c *checker) meanings() {
 	c.writers = slices.DeleteFunc(c.writers, func(w *writer) bool {
 		return slices.ContainsFunc(callees(w.body), func(n string) bool { return c.elements[n] != "" && !there[n] })
 	})
+	named := map[string][]*writer{}
+	for _, w := range c.writers {
+		named[w.name()] = append(named[w.name()], w)
+	}
+	in := circles{lent: c.lentDefs()}
 	for _, w := range c.writers {
 		for arg, p := range w.d.Params {
 			if arg == 0 || !p.Type.IsSeq() {
@@ -386,21 +391,22 @@ func (c *checker) meanings() {
 			if of.body == nil || w.cond != nil && of.cond == nil {
 				continue
 			}
-			for _, x := range c.writers {
-				if x.over(of, w.d, arg, means.Type) {
+			for _, x := range named[of.name()] {
+				if x.over(w.d, arg, means.Type) {
 					of.d = x.d
-					c.throughMeanings(w, of, arg, c.prog.Def(means.Name))
+					c.throughMeanings(in, w, of, arg, c.prog.Def(means.Name))
 				}
 			}
 		}
 	}
 }
 
-// over says that w does what of does, with a list of type t for the parameter arg of the def d
-// and all else as d has it.
-func (w *writer) over(of *writer, d *core.Def, arg int, t *core.Type) bool {
-	if w.sum != of.sum || gatheredAs(w.body, w.cond, w.sum, false) != gatheredAs(of.body, of.cond, of.sum, false) ||
-		len(w.d.Params) != len(d.Params) || !core.Same(w.d.Result, d.Result) {
+func (w *writer) name() string { return gatheredAs(w.body, w.cond, w.sum, false) }
+
+// over says that w takes a list of type t for the parameter arg of the def d and all else as d
+// has it.
+func (w *writer) over(d *core.Def, arg int, t *core.Type) bool {
+	if len(w.d.Params) != len(d.Params) || !core.Same(w.d.Result, d.Result) {
 		return false
 	}
 	for i, p := range w.d.Params {
@@ -447,10 +453,10 @@ func overMeanings(e *core.Expr, list string, t *core.Type) *core.Expr {
 
 // throughMeanings writes such a lemma: of goes through the list that all gives, and w through
 // the list of code. The last of the three defs has it.
-func (c *checker) throughMeanings(w, of *writer, arg int, all *core.Def) {
+func (c *checker) throughMeanings(in circles, w, of *writer, arg int, all *core.Def) {
 	three := []*core.Def{of.d, w.d, all}
 	home := slices.IndexFunc(three, func(d *core.Def) bool {
-		return !slices.ContainsFunc(three, func(o *core.Def) bool { return o != d && c.needs(o.Name, d.Name) })
+		return !slices.ContainsFunc(three, func(o *core.Def) bool { return o != d && c.needs(in, o.Name, d.Name) })
 	})
 	if home < 0 {
 		return
@@ -509,17 +515,17 @@ func (c *checker) throughMeanings(w, of *writer, arg int, all *core.Def) {
 
 // needs says whether a def is another one or calls it, itself or through others. Whoever makes
 // a nameless function counts as one that calls it.
-func (c *checker) needs(from, to string) bool {
-	seen, made := map[string]bool{}, circles{lent: c.lentDefs()}
-	var in func(n string) bool
-	in = func(n string) bool {
+func (c *checker) needs(in circles, from, to string) bool {
+	seen := map[string]bool{}
+	var leads func(n string) bool
+	leads = func(n string) bool {
 		if n == to || seen[n] {
 			return n == to
 		}
 		seen[n] = true
-		return slices.ContainsFunc(made.made(c.calls[n]), in)
+		return slices.ContainsFunc(in.made(c.calls[n]), leads)
 	}
-	return in(from)
+	return leads(from)
 }
 
 // heavy says that an element of a list takes a lot of room to describe.
