@@ -94,23 +94,23 @@ func TestOtherFormatsUseTheSame(t *testing.T) {
 type A(n: int, xs: List[A], c: C, o: Option[f64]) implements xml.Coded
 
 type C = Red | Mixed(r: u8, name: string) implements xml.Coded`,
-		"rows": `use std::database::sql
+		"rows": `use std::sql
 
 type Color = Red | Green as "green" implements sql.Cell
 
 type User(id: int, mail as "e_mail": Option[bytes], color: Color, other: Option[Color], score: f64, on: bool) implements sql.Coded`,
-		"options": `use std::flag
+		"options": `use std::cli
 
-type Level = Low | High implements flag.Word
+type Level = Low | High implements cli.Word
 
-type Options(count: u16, name as "for": Option[bytes], quiet: bool, level: Level, rate: f64) implements flag.Coded`,
-		"all at once": `use std::database::sql
+type Options(count: u16, name as "for": Option[bytes], quiet: bool, level: Level, rate: f64) implements cli.Coded`,
+		"all at once": `use std::cli
 use std::encoding::json
 use std::encoding::xml
-use std::flag
-use std::fmt
+use std::sql
+use std::text::format
 
-type A(n: int, s: Option[string]) implements json.Coded, xml.Coded, sql.Coded, flag.Coded, fmt.Shown`,
+type A(n: int, s: Option[string]) implements json.Coded, xml.Coded, sql.Coded, cli.Coded, format.Shown`,
 		"a format of a package": `type Line(text: bytes):
     fn fromBool(b: bool) -> Line:
         return Line("+") if b else Line("-")
@@ -157,12 +157,12 @@ func TestTypesThatAFormatCannotHold(t *testing.T) {
 		{"its field at is a time.Date, which does not implement json.Coded", "use std::encoding::json\nuse std::time\n\ntype A(at: time.Date) implements json.Coded\n"},
 		{"its invariant speaks of more than the fields of self", use + "type A(n: int) implements json.Coded:\n    invariant self.good()\n\n    fn good(self) -> bool:\n        return self.n > 0\n"},
 		{"Port implements Coded, so it needs fn fromJson", use + "type Port(n: int) implements json.Coded:\n    fn toJson(self) -> json.Value:\n        return json.Value.fromInt(self.n)\n"},
-		{"its field tags has a list, and Value cannot hold those, because it has no fromList", "use std::database::sql\n\ntype A(tags: List[int]) implements sql.Coded\n"},
+		{"its field tags has a list, and Value cannot hold those, because it has no fromList", "use std::sql\n\ntype A(tags: List[int]) implements sql.Coded\n"},
 		{"its field d is bytes, and Value can hold only text; use string, or for bytes that are no text what base64.encode gives of them", use + "type A(d: bytes) implements json.Coded\n"},
 		{"its field d is bytes, and Value can hold only text", use + "type A(d: Option[List[bytes]]) implements json.Coded\n"},
 		{"its field d is bytes, and Content can hold only text", "use std::encoding::xml\n\ntype A(d: bytes) implements xml.Coded\n"},
-		{"its field b is a B, which does not implement sql.Cell", "use std::database::sql\n\ntype A(b: B) implements sql.Coded\n\ntype B(x: int) implements sql.Coded\n"},
-		{"its case Y has fields, and Setting can hold only cases without them", "use std::flag\n\ntype A = X | Y(n: int) implements flag.Word\n"},
+		{"its field b is a B, which does not implement sql.Cell", "use std::sql\n\ntype A(b: B) implements sql.Coded\n\ntype B(x: int) implements sql.Coded\n"},
+		{"its case Y has fields, and Setting can hold only cases without them", "use std::cli\n\ntype A = X | Y(n: int) implements cli.Word\n"},
 	})
 }
 
@@ -353,12 +353,12 @@ no XML`)
 
 func TestOptionsOfATypeRun(t *testing.T) {
 	t.Parallel()
-	runsAlike(t, codedRun, `use std::flag
-use std::fmt
+	runsAlike(t, codedRun, `use std::cli
+use std::text::format
 
-type Level = Low | High as "high" implements flag.Word, fmt.Shown
+type Level = Low | High as "high" implements cli.Word, format.Shown
 
-type Options(count: int, name as "for": Option[bytes], quiet: bool, level: Level) implements flag.Coded, fmt.Shown
+type Options(count: int, name as "for": Option[bytes], quiet: bool, level: Level) implements cli.Coded, format.Shown
 
 impl run(n: int) -> bytes:
     mut out: bytes = []
@@ -371,12 +371,12 @@ impl run(n: int) -> bytes:
         ["-foo"],
         ["-count"],
     ]
-    for args in lines:
-        match flag.parseAs(usual, args):
-            case Ok(o): out.append(f"{fmt.show(o.value)} {len(o.rest)}\n")
+    for line in lines:
+        match cli.parseAs(usual, line):
+            case Ok(o): out.append(f"{format.show(o.value)} {len(o.rest)}\n")
             case Err(why): out.append(f"{why.text()}\n")
     about: List[string] = ["how often", "for whom", "say less", "how loud"]
-    out.append(flag.help(usual, about))
+    out.append(cli.help(usual, about))
     return out
 `, `Options(count: 3, for: None, quiet: false, level: Low) 0
 Options(count: 5, for: "x", quiet: true, level: Low) 2
@@ -392,14 +392,14 @@ there is no option -foo
 
 func TestRowsOfATypeRun(t *testing.T) {
 	t.Parallel()
-	runsAlike(t, codedRun, `use std::database::sql
-use std::database::sql::driver
-use std::encoding
-use std::fmt
+	runsAlike(t, codedRun, `use std::encoding
+use std::sql
+use std::sql::driver
+use std::text::format
 
-type Color = Red | Green as "green" implements sql.Cell, fmt.Shown
+type Color = Red | Green as "green" implements sql.Cell, format.Shown
 
-type User(id: int, mail as "e_mail": Option[bytes], color: Color, on: bool) implements sql.Coded, fmt.Shown
+type User(id: int, mail as "e_mail": Option[bytes], color: Color, on: bool) implements sql.Coded, format.Shown
 
 impl run(n: int) -> bytes:
     mut out: bytes = []
@@ -412,7 +412,7 @@ impl run(n: int) -> bytes:
         ]:
         if len(row) == len(names):
             match sql.decodeRow[User](names, row):
-                case Ok(u): out.append(f"{fmt.show(u)}\n")
+                case Ok(u): out.append(f"{format.show(u)}\n")
                 case Err(why): out.append(f"{why.text()}\n")
     return out
 `, `User(id: 5, e_mail: None, color: green, on: true)

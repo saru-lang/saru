@@ -362,9 +362,12 @@ impl f(s: bytes) -> bytes:
 
 func TestModulesWithAnotherName(t *testing.T) {
 	t.Parallel()
-	refusedFor(t, map[string]string{"a.sa": "use std::html::template\nuse std::text::template\n"}, "duplicate", "use std::text::template as other")
+	refusedFor(t, map[string]string{"a.sa": "use a::url\nuse std::net::url\n"}, "duplicate", "use std::net::url as other")
+	const hidden = "fn g(path: bytes) -> bytes:\n    ensure true\n    return path.clean(path)\n"
+	refusedFor(t, map[string]string{"a.sa": "use std::path\n" + hidden}, "unknown-name", "path is a value here, which stands ahead of the module std::path")
+	refusedFor(t, map[string]string{"a.sa": hidden}, "unknown-name", "there is no fn named bytes.clean")
 	accepted(t, map[string]string{
-		"spec.sa":         "use std::html::template as pages\nuse std::text::template\nuse a::tools\nuse b::tools as more\nfn f(x: int) -> int:\n    return tools.up(more.up(x)) + more.most\n",
+		"spec.sa":         "use std::net::url as address\nuse std::template\nuse a::tools\nuse b::tools as more\nfn f(x: int) -> int:\n    return tools.up(more.up(x)) + more.most\n",
 		"a/tools/spec.sa": "fn up(x: int) -> int:\n    return x\n",
 		"b/tools/spec.sa": "pub const most = 3\npub type T(x: int)\nfn up(x: int) -> int:\n    return 0 * x\n",
 		"a/tools/a.sa":    "pub impl up(x: int) -> int\n",

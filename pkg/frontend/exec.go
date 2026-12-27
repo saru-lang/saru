@@ -726,7 +726,7 @@ func (c *checker) methodOn(e *core.Expr) (r *core.Expr, fresh *binding) {
 		}
 	}
 	if c.noText(e, t); !builtins[e.Name] {
-		core.Fail(e.Pos, "unknown-name", "%s has no method %s%s%s", t, e.Name, former[e.Name], c.nowOf(t, e.Name))
+		core.Fail(e.Pos, "unknown-name", "%s has no method %s%s%s", t, e.Name, former[e.Name], c.nowOf(t, e.Name)+c.behind(e))
 	}
 	unnamed(e)
 	e.Kind = core.Builtin

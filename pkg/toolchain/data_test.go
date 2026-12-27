@@ -108,13 +108,13 @@ func TestEffortsGiveTheSameData(t *testing.T) {
 }
 
 const unforeseen = `use std::encoding::binary
-use std::math::rand
+use std::random::seeded
 
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
     if len(s) != 32:
         return out
-    mut r = rand.ChaCha8.new(s)
+    mut r = seeded.ChaCha8.new(s)
     for _ in range(1000):
         x = r.next()
         for j in range(8):

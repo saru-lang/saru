@@ -14,14 +14,16 @@ import (
 // it took over from: use std.strings is use std::strings, float is f64, and
 // Bytes is bytes. Map and Set need no module ahead of them, and that of Set is
 // std::set. What went into std/builtin is written as std/renamed.txt has it:
-// slices.sort(xs) is xs.sort(). Nothing else changes, not even a space. A file whose words cannot be
-// read stays as it is.
-func Renewed(file, src string) string {
+// slices.sort(xs) is xs.sort(). A module of the library that has another path now gets it, with
+// the names in it that changed: rand.Rand.unknown() is seeded.Generator.random(). Nothing else
+// changes, not even a space. A file whose words cannot be read stays as it is. beside has the
+// other files of its module, whose use lines count for this one as well.
+func Renewed(file, src string, beside ...string) string {
 	names := map[string]string{}
 	for _, m := range std.AtHome() {
-		names[m[strings.LastIndexByte(m, ':')+1:]] = m
+		names[lastOf(m)] = m
 	}
-	return renewed(file, src, names)
+	return renewed(file, src, names, movesIn(append([]string{src}, beside...)))
 }
 
 // ofLibrary begins the path of a module of the library in a use line.
@@ -29,7 +31,7 @@ const ofLibrary = "std::"
 
 // renewed does it where names has what a file calls the modules of Map and Set, and
 // those that are gone.
-func renewed(file, src string, names map[string]string) (out string) {
+func renewed(file, src string, names map[string]string, moves map[string]*move) (out string) {
 	defer func() {
 		if r := recover(); r != nil {
 			if _, ok := r.(*core.Diagnostic); !ok {
@@ -53,7 +55,8 @@ func renewed(file, src string, names map[string]string) (out string) {
 	}
 	needless := 0 // the words from here on that go
 	offset := func(t token) int { return starts[t.pos.Line-1] + t.pos.Col - 1 }
-	past := 0 // the words before it are written already
+	past := 0                  // the words before it are written already
+	called := map[int]string{} // what some words are called now
 	for i, t := range toks {
 		if i < past {
 			continue
@@ -73,13 +76,33 @@ func renewed(file, src string, names map[string]string) (out string) {
 			}
 			continue
 		}
+		if t.newline && inUse {
+			use := useOf(toks, i)
+			if m := moves[use.short]; m != nil && m.from == use.path {
+				b.WriteString(src[done:offset(toks[i+1])])
+				b.WriteString(m.to)
+				if !use.named && m.short != lastOf(m.to) {
+					b.WriteString(" as " + m.short)
+				}
+				if use.named && use.short == lastOf(m.to) {
+					use.end += 2 // nobody needs "as" for the name that it has
+				}
+				last := toks[use.end-1]
+				done, past = offset(last)+len(last.raw), use.end
+				continue
+			}
+		}
+		if m := moves[t.text]; m != nil && !inUse && t.kind == 'n' && is(1, ".") && (i == 0 || !toks[i-1].is(".")) {
+			called[i] = m.short
+			m.rename(toks[i+2:], i+2, called)
+		}
 		if module := names[t.text]; strings.HasPrefix(module, ofLibrary) && t.kind == 'n' && is(1, ".") && (i == 0 || toks[i-1].text != ".") {
 			if out, end := atItsHome(toks, i, module, func(from, to int) string {
 				if from == to {
 					return ""
 				}
 				last := toks[to-1]
-				return renewed(file, src[offset(toks[from]):offset(last)+len(last.raw)], maps.Clone(names))
+				return renewed(file, src[offset(toks[from]):offset(last)+len(last.raw)], maps.Clone(names), moves)
 			}); end > 0 {
 				b.WriteString(src[done:offset(t)])
 				b.WriteString(out)
@@ -88,6 +111,8 @@ func renewed(file, src string, names map[string]string) (out string) {
 			}
 		}
 		switch {
+		case called[i] != "":
+			text = called[i]
 		case needless > 0:
 			needless--
 			text = ""
@@ -99,7 +124,7 @@ func renewed(file, src string, names map[string]string) (out string) {
 		case t.kind == 'n' && newWord[t.text] != "":
 			text = newWord[t.text]
 		case t.kind == 'w':
-			text = "f\"" + renewedText(t.pos, t.text, names) + "\""
+			text = "f\"" + renewedText(t.pos, t.text, names, moves) + "\""
 		case inUse && t.kind == 's' && t.text == "." && !toks[i+1].newline:
 			text = "::"
 		}
@@ -113,6 +138,105 @@ func renewed(file, src string, names map[string]string) (out string) {
 	b.WriteString(src[done:])
 	return b.String()
 }
+
+// move says that a module of the library has another path now, and what a file calls it then.
+type move struct {
+	from, to, short string
+	shadowed        bool // something else in the files has the name of the module as well
+}
+
+// movesIn finds the modules in the use lines of the files of a module that have another path now,
+// by the name that they have there. This name stays, as in use std::cli as flag, if something
+// else has the new one already or if it means something else in a part of the files.
+func movesIn(texts []string) map[string]*move {
+	moves, taken, alone := map[string]*move{}, map[string]bool{}, map[string]bool{}
+	var order []string
+	for _, src := range texts {
+		toks := words(src)
+		for i := 0; i < len(toks); i++ {
+			t := toks[i]
+			if t.newline && t.kind == 'n' && t.text == "use" {
+				u := useOf(toks, i)
+				if now, ok := std.Now("", u.path); ok && moves[u.short] == nil {
+					moves[u.short] = &move{from: u.path, to: now.New, short: u.short}
+					if !u.named {
+						order = append(order, u.short)
+					}
+				}
+				for taken[u.short] = true; i+1 < len(toks) && toks[i+1].kind != 'e' && !toks[i+1].newline; {
+					i++
+				}
+			} else if t.kind == 'n' && (i == 0 || !toks[i-1].is(".")) && (i+1 == len(toks) || !toks[i+1].is(".")) {
+				alone[t.text] = true
+			}
+		}
+	}
+	for _, short := range order {
+		m := moves[short]
+		if now := lastOf(m.to); !alone[short] && !alone[now] && !taken[now] {
+			m.short, taken[now] = now, true
+		}
+	}
+	for short, m := range moves {
+		m.shadowed = alone[short]
+	}
+	return moves
+}
+
+// words gives the words of a file, or none if they cannot be read.
+func words(src string) (toks []token) {
+	defer func() {
+		if r := recover(); r != nil {
+			if _, ok := r.(*core.Diagnostic); !ok {
+				panic(r)
+			}
+			toks = nil
+		}
+	}()
+	return lex("", src)
+}
+
+// rename notes what the names behind that of the module are called now, which begin at the word
+// with the number at: a function, a type or a constant, and what a type has.
+func (m *move) rename(toks []token, at int, called map[int]string) {
+	if m.shadowed || toks[0].kind != 'n' {
+		return
+	}
+	plain := func(name string) bool { return !strings.ContainsAny(name, "( ") }
+	if len(toks) > 2 && toks[1].is(".") {
+		if r, ok := std.Now(m.to, toks[0].text+"."+toks[2].text); ok && plain(r.New) {
+			if of, name, ok := strings.Cut(r.New, "."); ok {
+				called[at], called[at+2] = of, name
+				return
+			}
+		}
+	}
+	if r, ok := std.Now(m.to, toks[0].text); ok && plain(r.New) && !strings.Contains(r.New, ".") {
+		called[at] = r.New
+	}
+}
+
+// used is what a use line says: the module, as it is written now, and what the file calls it.
+type used struct {
+	path, short string
+	named       bool // whether the line gives it this name
+	end         int  // the first word behind the path
+}
+
+// useOf reads the use line that begins at toks[i].
+func useOf(toks []token, i int) (u used) {
+	for i++; i < len(toks) && !toks[i].newline && toks[i].kind != 'e' && toks[i].text != "as"; i++ {
+		u.path += toks[i].text
+	}
+	u.end, u.path = i, strings.ReplaceAll(strings.ReplaceAll(u.path, "::", "."), ".", "::") // with dots before 0.4.0
+	u.short = lastOf(u.path)
+	if i+1 < len(toks) && toks[i].text == "as" && !toks[i].newline && !toks[i+1].newline {
+		u.named, u.short = true, toks[i+1].text
+	}
+	return u
+}
+
+func lastOf(path string) string { return path[strings.LastIndexByte(path, ':')+1:] }
 
 // formerEffects is what the list of effects was called before 0.4.0.
 const formerEffects = "acts"
@@ -292,7 +416,7 @@ func tablesUsed(toks []token, names map[string]string) {
 }
 
 // renewedText does this for the values within a text.
-func renewedText(pos core.Pos, s string, names map[string]string) string {
+func renewedText(pos core.Pos, s string, names map[string]string, moves map[string]*move) string {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		b.WriteByte(s[i])
@@ -302,7 +426,7 @@ func renewedText(pos core.Pos, s string, names map[string]string) string {
 			b.WriteByte(s[i])
 		case s[i] == '{':
 			end := closing(pos, s, i)
-			b.WriteString(renewed(pos.File, s[i+1:end], names))
+			b.WriteString(renewed(pos.File, s[i+1:end], names, moves))
 			i = end - 1
 		}
 	}

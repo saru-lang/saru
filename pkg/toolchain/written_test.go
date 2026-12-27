@@ -18,11 +18,11 @@ law comesBack(id: bytes):
     require len(id) == 16 and all(0 <= b < 256 for b in id)
     ensure uuid.parse(uuid.format(id)) == Some(id)
 `
-	const code = `use std::flag
-use std::fmt
-use std::html
-use std::regexp
-use std::text::tabwriter
+	const code = `use std::cli
+use std::encoding::html
+use std::regex
+use std::text::columns
+use std::text::format
 use std::time
 
 proof comesBack(id: bytes):
@@ -30,18 +30,18 @@ proof comesBack(id: bytes):
 
 impl run(n: int) -> bytes:
     mut out: string = ""
-    out.append(f"{fmt.padLeft("é", 3, '漢')} {fmt.padRight("é", 3, '.')} {fmt.padLeft("abc", 2, ' ')}\n")
+    out.append(f"{format.padLeft("é", 3, '漢')} {format.padRight("é", 3, '.')} {format.padLeft("abc", 2, ' ')}\n")
     parts: List[view string] = ["ü", "%s"]
-    out.append(f"{fmt.format("é%s%%漢%x%s%", parts)}\n")
+    out.append(f"{format.fill("é%s%%漢%x%s%", parts)}\n")
     rows: List[List[string]] = [["é", "b"], ["漢字", "d"]]
-    out.append(tabwriter.format(rows, 1))
-    out.append(f"{regexp.escape("é.漢")} {html.escape("é<漢")} {html.unescape("&eacute;é&#28450;&lt")}\n")
+    out.append(columns.format(rows, 1))
+    out.append(f"{regex.escape("é.漢")} {html.escape("é<漢")} {html.unescape("&eacute;é&#28450;&lt")}\n")
     m = time.epoch.toMoment(time.zero)
     out.append(f"{m.format("é%Y漢%b 😀%-d")} {time.monthName(5)} {time.weekdayName(0)}\n")
     bad: bytes = "\xff"
-    flags = [flag.Flag("name", bad, false, "wér"), flag.Flag(bad, "", true, "")]
-    out.append(flag.usage(flags))
-    out.append(f"{flag.NoSuchOption(bad).text()}\n")
+    flags = [cli.Flag("name", bad, false, "wér"), cli.Flag(bad, "", true, "")]
+    out.append(cli.usage(flags))
+    out.append(f"{cli.NoSuchOption(bad).text()}\n")
     return out
 `
 	runsAlike(t, spec, code, "漢漢é é.. abc\néü%漢%x%s%\né  b\n漢字 d\né\\.漢 é&lt;漢 éé漢<\né1970漢Jan 😀1 May Sunday\n"+
@@ -123,9 +123,9 @@ fn told(at: time.Moment, name: string) -> string:
     return slog.Plain.formatLine(at, slog.Info, name, [slog.text(name.clone(), name.clone())])
 `
 	const code = `use std::encoding::json
-use std::html::template as pages
-use std::regexp
-use std::text::template
+use std::regex
+use std::template
+use std::template::pages
 
 fn filled(source: bytes, name: string) -> string:
     ensure true
@@ -170,7 +170,7 @@ impl run(n: int) -> bytes:
     for source in sources:
         out.append(f"{filled(source, "ü<")}\n")
     out.append(f"{page("<b title=\"é{{.}}\">{{.}}漢</b>", "ü<")} {page("<{{.}}>", "a")}\n")
-    match regexp.compile("(é|x)+(.)"):
+    match regex.compile("(é|x)+(.)"):
         case None: pass
         case Some(e):
             text = "aéé漢b漢x😀c"

@@ -1,6 +1,6 @@
 package native
 
-// own holds the code of the functions that the declarations of std/syscall name
+// own holds the code of the functions that the declarations of std/internal/syscall name
 // as those of a library, and that are here instead.
 var own = map[string]func(c *Compiler){
 	"saru_places": (*Compiler).places,

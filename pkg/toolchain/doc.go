@@ -19,7 +19,7 @@ type Documented struct {
 
 // Doc lists what other modules can use of the package in dir, or of the module
 // that a use line of it names. In the place of a directory stands the name of a
-// module of the standard library, such as std::unicode, or that of a type of the language,
+// module of the standard library, such as std::uuid, or that of a type of the language,
 // such as List.
 func Doc(dir, module string) (*Documented, error) {
 	if _, none := os.Stat(dir); module == "" && errors.Is(none, fs.ErrNotExist) {

@@ -1,0 +1,185 @@
+# Random numbers for games, simulations and tests. The same seed gives the same
+# numbers on every computer. Whoever knows some of them can compute the others,
+# so secrets come from std::random.
+#
+# The numbers of Generator are those of PCG-DXSM, as of Go's rand.NewPCG.
+
+use std::internal::chacha20
+
+pub const word = 0x10000000000000000
+
+const bigWord = 0x100000000000000000000000000000000
+const factor = 47026247687942121848144207491837523525
+const more = 117397592171526113268558934119004209487
+
+# state has 128 bits.
+type Generator(state: int):
+    # The seed is given in two halves of 64 bits.
+    fn new(high: int, low: int) -> Generator:
+        require 0 <= high < word and 0 <= low < word
+        ensure result.state == high * word + low
+
+    # Begins at a place that nobody knows.
+    fn random() -> Generator:
+        ensure true
+
+    # 64 bits.
+    fn next(mut self) -> int:
+        ensure self.state == stepped(old(self).state) and result == mixed(self.state)
+        ensure 0 <= result < word
+
+    # Each number from 0 to n - 1 is equally likely.
+    fn below(mut self, n: int) -> int:
+        require 0 < n <= 0x7fffffffffffffff
+        ensure 0 <= result < n
+        ensure Drawn(result, self.state) == below(old(self).state, n)
+
+    # From 0.0 up to 1.0, which is never reached.
+    fn unit(mut self) -> f64:
+        ensure result
+            == f64(mixed(stepped(old(self).state)) % 0x20000000000000) * 1.1102230246251565e-16
+        ensure self.state == stepped(old(self).state)
+
+    # Numbers that gather around 0.0 as sizes in nature do around their mean, with
+    # a standard deviation of 1.0.
+    fn normal(mut self) -> f64:
+        ensure true
+
+    # How long it takes until something happens that happens once in a time of 1.0
+    # on average.
+    fn exponential(mut self) -> f64:
+        ensure true
+
+    # Each order of the elements is equally likely.
+    fn shuffle[T](mut self, mut xs: List[T]):
+        ensure len(xs) == len(old(xs))
+        ensure all(xs.count(y) == old(xs).count(y) for y in old(xs) + xs)
+        ensure Shuffled(xs, self.state) == shuffled(old(xs), old(self).state, len(xs) - 1)
+
+    # The numbers from 0 to n - 1 in any order.
+    fn permutation(mut self, n: int) -> List[int]:
+        require 0 <= n <= 0x1000000000000
+        ensure len(result) == n and all(i in result for i in range(n))
+        ensure Shuffled(result, self.state) == shuffled([i for i in range(n)], old(self).state, n - 1)
+
+fn stepped(state: int) -> int:
+    return (state * factor + more) % bigWord
+
+fn mixed(state: int) -> int:
+    high = state // word
+    once = (high ^ high >> 32) * 0xda942042e4dd58b5 % word
+    return (once ^ once >> 48) * (state % word | 1) % word
+
+# What was drawn, and the state after that.
+type Drawn(value: int, state: int)
+
+# After so many numbers without a fair one, which never happens, it gives up.
+const tries = 0x8000000000000000
+
+# x * n // word is one of n numbers for each x of 64 bits. That some of them come up more
+# often is because of these x, which are drawn again.
+fn isFair(x: int, n: int) -> bool:
+    require 0 < n
+    return x * n % word >= word % n
+
+# The first x that is fair and stands for k.
+fn firstFor(k: int, n: int) -> int:
+    require 0 < n
+    return (k * word + word % n + n - 1) // n
+
+# Just word // n of the fair ones stand for each k.
+pub law allAlike(x: int, k: int, n: int):
+    require 0 < n < word and 0 <= k < n and 0 <= x < word
+    ensure (isFair(x, n) and x * n // word == k) == (firstFor(k, n) <= x < firstFor(k, n) + word // n)
+    ensure 0 <= firstFor(k, n) and firstFor(k, n) + word // n <= word
+
+fn below(state: int, n: int) -> d: Drawn:
+    require 0 < n
+    if n & n - 1 == 0:
+        return Drawn(mixed(stepped(state)) & n - 1, stepped(state))
+    return fairBelow(state, n, tries)
+
+fn fairBelow(state: int, n: int, left: int) -> Drawn:
+    require 0 < n
+    decreases left
+    if left <= 0:
+        return Drawn(0, state)
+    after = stepped(state)
+    return Drawn(mixed(after) * n // word, after) if isFair(mixed(after), n) else fairBelow(after, n, left - 1)
+
+type Shuffled[T](xs: List[T], state: int)
+
+# Each of the elements from the one at i down changes places with one that is not after it.
+fn shuffled[T](xs: List[T], state: int, i: int) -> Shuffled[T]:
+    decreases i
+    if i <= 0:
+        return Shuffled(xs, state)
+    d = below(state, i + 1)
+    return shuffled(set(set(xs, i, xs[d.value]), d.value, xs[i]), d.state, i - 1)
+
+# Numbers from 0 to most, where k comes up as often as (first + k) ** -power says
+# next to the others. So words are spread in a text, and visits over sites.
+type Zipf(power: f64, first: f64, most: int):
+    invariant self.power > 1.0 and self.first >= 1.0 and 0 <= self.most < 0x8000000000000000
+
+    fn new(power: f64, first: f64, most: int) -> Zipf:
+        require power > 1.0 and first >= 1.0 and 0 <= most < 0x8000000000000000
+        ensure result == Zipf(power, first, most)
+
+    fn next(self, mut from: Generator) -> int:
+        ensure 0 <= result <= self.most
+
+# Numbers that nobody foresees who does not know the seed, however many they have
+# seen, after C2SP chacha8rand, as of Go's rand.NewChaCha8. A seed is used for 124
+# numbers and then gives the next one.
+type ChaCha8(seed: bytes, used: int):
+    invariant len(self.seed) == 32 and all(0 <= b < 256 for b in self.seed) and 0 <= self.used <= 124
+
+    fn new(seed: bytes) -> ChaCha8:
+        require len(seed) == 32
+        ensure result == ChaCha8(seed, 0)
+
+    # Begins with a seed that nobody knows.
+    fn random() -> ChaCha8:
+        ensure result.used == 0
+
+    # 64 bits.
+    fn next(mut self) -> int:
+        ensure self == ready(old(self)).with(used = ready(old(self)).used + 1)
+        ensure result == numberOf(ready(old(self))) and 0 <= result < word
+
+    # Each number from 0 to n - 1 is equally likely.
+    fn below(mut self, n: int) -> int:
+        require 0 < n <= 0x7fffffffffffffff
+        ensure 0 <= result < n
+        ensure DrawnBy(result, self) == belowBy(old(self), n, tries)
+
+    # So many bytes. Each number gives 8 of them, the lowest first.
+    fn read(mut self, n: int) -> bytes:
+        require 0 <= n < 0x1000000000000
+        ensure len(result) == n and self == after(old(self), (n + 7) // 8)
+        ensure all(result[i] == numberOf(ready(after(old(self), i // 8))) >> 8 * (i % 8) & 255 for i in range(n))
+
+type DrawnBy(value: int, by: ChaCha8)
+
+fn belowBy(r: ChaCha8, n: int, left: int) -> DrawnBy:
+    require 0 < n
+    decreases left
+    if left <= 0:
+        return DrawnBy(0, r)
+    x = numberOf(ready(r))
+    return DrawnBy(x * n // word, after(r, 1)) if isFair(x, n) else belowBy(after(r, 1), n, left - 1)
+
+# The generator after k numbers.
+fn after(r: ChaCha8, k: int) -> ChaCha8:
+    decreases k
+    if k <= 0:
+        return r
+    last = ready(after(r, k - 1))
+    return last.with(used = last.used + 1)
+
+fn numberOf(r: ChaCha8) -> int:
+    return chacha20.drawn(r.seed, r.used // 32 * 4, r.used % 32)
+
+fn ready(r: ChaCha8) -> ChaCha8:
+    return r if r.used < 124 else ChaCha8([chacha20.drawn(r.seed, 12, 28 + i // 8) >> 8 * (i % 8) & 255 for i in range(32)], 0)

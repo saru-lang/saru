@@ -60,9 +60,9 @@ func TestTablesInPieces(t *testing.T) {
 	alike(t, rowByRow, in.Bytes(), bytes.TrimSuffix(want.Bytes(), []byte("\n")))
 }
 
-const hidden = `use std::crypto::rand
-use std::crypto::rsa
+const hidden = `use std::crypto::rsa
 use std::encoding::hex
+use std::random
 
 fn some(word: bytes) -> bytes:
     ensure true
@@ -82,7 +82,7 @@ impl f(s: bytes) -> bytes:
         match k.decrypt(some(word), "label"):
             case Some(found):
                 out.append(hex.encode(found.message))
-                match k.public.encrypt(found.message, "label", rand.read(32)):
+                match k.public.encrypt(found.message, "label", random.generate(32)):
                     case Some(again):
                         out.push(' ')
                         out.append(hex.encode(again))
@@ -91,7 +91,7 @@ impl f(s: bytes) -> bytes:
             case None:
                 out.append("none")
         out.push('\n')
-    match k.public.encrypt(some(w[0]), "", rand.read(32)):
+    match k.public.encrypt(some(w[0]), "", random.generate(32)):
         case Some(_):
             out.append("too much")
         case None:

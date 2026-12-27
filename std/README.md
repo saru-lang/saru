@@ -2,7 +2,7 @@
 
 A common program, such as a network service or a command-line tool, should need little else than the standard library. It covers what Go's does, and this page compares it with that of Go 1.27, package by package. What has many good answers or changes quickly is for packages that anyone can publish: drivers for single databases, web frameworks, clients for single services, formats such as YAML and TOML. When such a package lacks something below it, the standard library gets that part.
 
-A module has the path of the package in Go that does the same. Code calls it by the last part of that path, as in `use std::encoding::json` and `json.parse`, so no two modules share that part. Only the standard library can use `syscall` and what is in `internal`.
+The path of a module says what it is about to somebody who knows neither Go nor this library. Code calls it by the last part of that path, as in `use std::encoding::json` and `json.parse`. No two share that part, apart from what stands below `builtin`. What stands below `builtin` needs no `use` line, and everything else needs one. Only the standard library can use what is in `internal`.
 
 ## What there is
 
@@ -15,19 +15,18 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `string` and `char`, in `builtin/string` and `builtin/char` | The two types, what they can do, and the laws of which bytes are text. Letters are those of all of Unicode, as in `s.toLower()` and `c.isLetter()` |
 | `int`, `f64` and `bool`, in `builtin/int` and so on | Numbers in text and back: `int.parse(s)`, `n.format(16)`, `x.formatFixed(2)` |
 | `effects`, in `builtin/effects` | All that a call did over the network and with files, for promises, such as how many connections it opened and what it sent. `net`, the client of `net/http` and `os` promise it |
-| `unicode` | The characters of a script or a category, by its name |
 | `math` | Functions on floats |
 | `math/big` | Whole numbers of any size, fractions, floats with as many digits as wanted, and prime numbers |
 | `math/complex` | Complex numbers |
 | `math/bits` | What `& \| ^ << >>` mean, laws about them, and counting, turning and reversing bits |
-| `math/rand` | Random numbers that a seed decides, spread evenly or as nature and texts spread them, and `ChaCha8`, whose numbers nobody foresees who does not know the seed |
+| `random/seeded` | Random numbers that a seed decides, spread evenly or as nature and texts spread them, and `ChaCha8`, whose numbers nobody foresees who does not know the seed |
 | `errors` | What files and connections can fail with, as a type with a case for each. Every other module declares such a type for its own failures, so Go's `errors.New` and `errors.Is` have no counterpart |
 | `os` | Programs, files as a whole or open, what is known of them, whom they belong to, locks on parts of open files, links, directories, one that no path leads out of, arguments, the environment and the terminal |
-| `os/exec` | Starting other programs, talking to them and waiting for their end, also for a limited time |
+| `os/process` | Starting other programs, talking to them and waiting for their end, also for a limited time |
 | `os/user` | The users and groups of the computer |
 | `os/signal` | Getting signals, such as that of Ctrl-C, instead of what they do |
 | `net` | Listeners and connections over TCP and Unix sockets, with TLS on either side, UDP, also for groups. The network interfaces of the computer are left out, because each system tells them in another way and few programs need them |
-| `builtin/effects/disk` | What a disk has of files after what a program did to them, and what a loss of power may leave of that. It exists only in proofs |
+| `fs/disk` | What a disk has of files after what a program did to them, and what a loss of power may leave of that. It exists only in proofs |
 | `net/dns` | Asking name servers for addresses, names, mail servers, services and texts. In Go it is a part of `net` |
 | `net/http` | HTTP/1.1, and HTTP/2 over TLS: a server, and a client that follows redirects, keeps cookies and connections, takes compressed bodies and goes through proxies (HTTP, HTTPS, SOCKS5). Also the fields of a query and a form, basic authentication, redirects, and telling what a page of another site has made a browser send |
 | `net/http/routes` | Which handler answers a request, by its method and path with named parts, as `ServeMux` does in Go; and handlers around others: a password, a limit of time, a limit for the body, only the pages of this site. The order of routes means nothing, and two for the same requests are refused by `saru check` |
@@ -46,7 +45,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `log` | Lines with a time for the standard error or a file |
 | `log/slog` | The same with fields and groups of them that other programs can read |
 | `log/syslog` | The same for the log of the system, or for a computer that collects lines |
-| `expvar` | Numbers by which a program shows how it does |
+| `metrics` | Numbers by which a program shows how it does |
 | `crypto/tls` | TLS 1.3, with keys that hold against quantum computers too, the choice of a protocol (ALPN) and of a certificate by the name of the host, certificates of clients, and tickets with which a client comes back faster |
 | `crypto/x509` | Certificates, the files with their keys, and lists of certificates that count no more: reading, checking and making them |
 | `crypto/aes`, `crypto/cipher` | The cipher AES, and encryption with it that shows any change (GCM), and older modes that others may ask for (CTR, CBC) |
@@ -58,7 +57,7 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `crypto/rsa`, `crypto/ecdsa`, `crypto/ed25519` | Signatures, and with RSA also encryption of short messages (OAEP) |
 | `crypto/mldsa` | Signatures that quantum computers cannot forge either |
 | `crypto/hpke` | Messages for the owner of a public key, whom nobody has to talk to first, also with keys that hold against quantum computers |
-| `crypto/rand` | Bytes that nobody can foresee |
+| `random` | Bytes that nobody can foresee |
 | `encoding` | Why a value of a format does not fit a type, and what the formats below need to keep records |
 | `encoding/hex`, `encoding/base32`, `encoding/base64` | Bytes as text, also piece by piece |
 | `encoding/ascii85` | Bytes as text in PostScript and PDF |
@@ -67,26 +66,26 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `encoding/json` | JSON, as values of its own and as those of a type, on one line or for people to read |
 | `encoding/csv` | Tables as text, also row by row |
 | `encoding/json/jsontext` | JSON piece by piece, for texts too long for the memory |
-| `database/sql`, `database/sql/driver` | Databases: connections that coroutines share, rows, also as values of a type, and transactions; what the module of a database has to give. A driver may prepare commands and keep them by their text, so Go's `Stmt` has no counterpart |
+| `sql`, `sql/driver` | Databases: connections that coroutines share, rows, also as values of a type, and transactions; what the module of a database has to give. A driver may prepare commands and keep them by their text, so Go's `Stmt` has no counterpart |
 | `encoding/xml` | XML, as nodes and as values of a type |
 | `io` | What can be read from and written to, as interfaces, also from any place in it, and what joins, cuts and copies such streams |
-| `io/fs` | Trees of files, wherever they are, and walking through them |
-| `bufio` | Reading and writing with few calls of the system: lines, exact numbers of bytes; lines from pieces of input |
+| `fs/tree` | Trees of files, wherever they are, and walking through them |
+| `io/buffered` | Reading and writing with few calls of the system: lines, exact numbers of bytes; lines from pieces of input |
 | `mime` | Which type a file has by its name or data by its first bytes, types with parameters as headers hold them, and words of any language in headers |
-| `mime/quotedprintable` | Text for mail, with short lines and only ASCII |
+| `encoding/quotedprintable` | Text for mail, with short lines and only ASCII |
 | `mime/multipart` | Forms with files, and other bodies of several parts |
-| `flag` | Arguments of a command, also as values of a type |
-| `fmt` | A text with places that values fill, columns, and any value shown to people |
-| `regexp` | Regular expressions, whose time grows only as fast as the text |
-| `html` | Text within HTML |
-| `html/template` | The same as `text/template` for web pages, where no value can add a tag or a script |
-| `text/template` | Texts with places that values of JSON fill |
+| `cli` | Arguments of a command, also as values of a type |
+| `text/format` | A text with places that values fill, columns, and any value shown to people |
+| `regex` | Regular expressions, whose time grows only as fast as the text |
+| `encoding/html` | Text within HTML |
+| `template/pages` | The same as `template` for web pages, where no value can add a tag or a script |
+| `template` | Texts with places that values of JSON fill |
 | `text/scanner` | The words, numbers, texts and signs of small languages |
-| `text/tabwriter` | Columns as wide as their longest cell |
+| `text/columns` | Columns as wide as their longest cell |
 | `path` | Paths with `/`, and patterns for them |
-| `unicode/utf16` | Characters in units of 16 bits |
+| `encoding/utf16` | Characters in units of 16 bits |
 | `uuid` | Names that nobody else gives to anything |
-| `container/heap`, `container/deque`, `container/tree` | The smallest value first; a queue with two ends; a table in the order of its keys |
+| `collections/heap`, `collections/deque`, `collections/sorted` | The smallest value first; a queue with two ends; a table in the order of its keys |
 | `compress/flate`, `compress/gzip`, `compress/zlib` | Compressing and its reverse, and the files that hold such data |
 | `archive/tar` | Archives of files, read and written a piece at a time, or read as a tree |
 | `archive/zip` | Archives of files, read whole or as a tree, and written |
@@ -101,11 +100,12 @@ A module has the path of the package in Go that does the same. Code calls it by 
 | `window` | Windows on the screen, the keys and the mouse in them, and pictures shown there; on macOS. Go has nothing like it |
 | `gpu` | Drawing with the graphics processor, in a window or in memory, with shaders in the language of Metal; on macOS. Go has nothing like it |
 | `sound` | Playing sounds from files or from samples that a program computes; on macOS. Go has nothing like it |
-| `index/suffixarray` | Finding words in a long text that stays as it is |
+| `text/index` | Finding words in a long text that stays as it is |
 | `hash` | What all hashes have in common, so that code can take any of them |
 | `hash/crc32`, `hash/crc64`, `hash/adler32`, `hash/fnv` | Sums that show whether data has changed by accident |
-| `syscall` | System calls, which only the library uses |
 | `internal/coroutines`, `internal/machine` | The scheduler of [coroutines and channels](../skills/saru/references/coroutines.md), and what the processor and the system do for it |
+| `internal/syscall` | The calls of the system, through which all else in the library reaches it |
+| `internal/unicode` | The characters of a script or a category by its name, for regular expressions |
 | `internal/keychain` | The files in which macOS keeps the certificates that it trusts |
 | `internal/objc` | The objects of macOS and the messages that they take, below `window`, `gpu` and `sound` |
 | `internal/entry` | What a program does when its `main` is over |
@@ -183,10 +183,10 @@ These packages have no module of their own, because something else does their wo
 | `iter` | anything with a method `receive` that gives an `Option`, which `for` goes through |
 | Functions that say in one word what an expression says | that expression: `Compare` is `==` and `Ordered`, `ContainsAny` is `findAny(…) is Some`, `ContainsFunc` is `any(…)` |
 | `container/ring` | a list and `%` |
-| `io/ioutil`, `encoding/json/v2`, `math/rand/v2` | `io` and `os`, `encoding/json`, `math/rand`: Go keeps two versions of each |
+| `io/ioutil`, `encoding/json/v2`, `math/rand/v2` | `io` and `os`, `encoding/json`, `random/seeded`: Go keeps two versions of each |
 | `crypto`, `crypto/elliptic`, `crypto/x509/pkix` | the modules below them |
 | `time/tzdata` | `time` |
-| `path/filepath` | `path`, `io/fs` and `os.absolute`: all systems that Saru builds for write paths with `/` |
+| `path/filepath` | `path`, `fs/tree` and `os.absolute`: all systems that Saru builds for write paths with `/` |
 | `hash/maphash` | the function `hash(x)` of the language, which takes a value of any type and changes with each start of a program |
 | `embed` | [`embed("file")`](../skills/saru/references/programs.md#files-in-a-program) in the language |
 | `unsafe` | direct access to memory, in the [roadmap](../ROADMAP.md) |

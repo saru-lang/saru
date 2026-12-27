@@ -1,7 +1,7 @@
 import starlight from '@astrojs/starlight';
 import { defineConfig } from 'astro/config';
 import { headers } from './src/shared/headers';
-import { modules, pathOf } from './src/shared/library';
+import { labelOf, modules, pathOf } from './src/shared/library';
 
 export default defineConfig({
   integrations: [
@@ -27,7 +27,7 @@ export default defineConfig({
           label: 'Library',
           items: [
             { label: 'All modules', link: '/library/' },
-            ...modules.map((m) => ({ label: m.name, link: pathOf(m) })),
+            ...modules.map((m) => ({ label: labelOf(m), link: pathOf(m) })),
           ],
         },
       ],

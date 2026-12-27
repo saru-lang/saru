@@ -630,7 +630,7 @@ func (c *checker) ghostMethod(e *core.Expr) {
 	}
 	name, _ := c.ownerOf(t, e.Name, false)
 	if t.Kind != core.Named && name == "" {
-		core.Fail(e.Pos, "unknown-name", "%s has no method %s in promises and proofs%s", t, e.Name, former[e.Name])
+		core.Fail(e.Pos, "unknown-name", "%s has no method %s in promises and proofs%s", t, e.Name, former[e.Name]+c.behind(e))
 	}
 	if t.Kind == core.Named && c.prog.Type(t.Name).Opaque {
 		p := c.promisedDef(t, e.Name)
@@ -648,7 +648,7 @@ func (c *checker) ghostMethod(e *core.Expr) {
 	}
 	c.offered(e.Pos, t, e.Name, false)
 	if c.defs[name] == nil {
-		core.Fail(e.Pos, "unknown-name", "there is no fn named %s that promises and proofs can use%s%s", name, former[name[strings.LastIndexByte(name, '.')+1:]], c.nowOf(t, e.Name))
+		core.Fail(e.Pos, "unknown-name", "there is no fn named %s that promises and proofs can use%s%s", name, former[name[strings.LastIndexByte(name, '.')+1:]], c.nowOf(t, e.Name)+c.behind(e))
 	}
 	e.Kind, e.Name = core.Call, name
 	// The name is full already, so it is looked up outside every module.

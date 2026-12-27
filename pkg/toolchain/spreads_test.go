@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-const spreads = `use std::math::rand
+const spreads = `use std::random::seeded
 
 fn place(mut counts: List[int], x: f64):
     mut at = 0
@@ -19,11 +19,11 @@ fn place(mut counts: List[int], x: f64):
         counts[at] += 1
 
 impl f(n: int) -> List[int]:
-    mut r = rand.Rand.new(7, 11)
+    mut r = seeded.Generator.new(7, 11)
     mut a = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     mut b = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     mut c = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    words = rand.Zipf.new(1.5, 2.0, 9)
+    words = seeded.Zipf.new(1.5, 2.0, 9)
     for _ in range(n):
         x = r.normal()
         place(mut a, x)

@@ -123,7 +123,7 @@ func modulePath(name string) (string, error) {
 	return strings.ReplaceAll(name, "::", "/"), nil
 }
 
-// packageIn reads the package in dir. A name such as std::unicode stands for a module of
+// packageIn reads the package in dir. A name such as std::uuid stands for a module of
 // the standard library, and own says that it is one.
 func packageIn(dir string) (root *frontend.Package, own bool, err error) {
 	if strings.HasPrefix(dir, "std::") {

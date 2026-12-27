@@ -122,8 +122,8 @@ fn g(xs: List[Map.Entry[string, int]]) -> string:
     return x
 `},
 		{"its field x has a Map, and Content cannot hold those", "use std::encoding::xml\n\ntype A(x: Map[string, int]) implements xml.Coded\n"},
-		{"its field x has a Map, and Setting cannot hold those", "use std::flag\n\ntype A(x: Map[string, int]) implements flag.Coded\n"},
-		{"its field x has a Map, and Value cannot hold those", "use std::database::sql\n\ntype A(x: Map[string, int]) implements sql.Coded\n"},
+		{"its field x has a Map, and Setting cannot hold those", "use std::cli\n\ntype A(x: Map[string, int]) implements cli.Coded\n"},
+		{"its field x has a Map, and Value cannot hold those", "use std::sql\n\ntype A(x: Map[string, int]) implements sql.Coded\n"},
 	} {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			t.Parallel()
@@ -313,10 +313,10 @@ impl f(s: bytes) -> bytes:
 func TestOtherFormatsHoldTypesOfTheLanguage(t *testing.T) {
 	t.Parallel()
 	runsAlike(t, codedRun, `use std::encoding::xml
-use std::fmt
+use std::text::format
 use std::time
 
-type Lamp(on: bool, by: Map[string, List[int]]) implements fmt.Shown
+type Lamp(on: bool, by: Map[string, List[int]]) implements format.Shown
 
 type Page[T: xml.Coded](items: List[T], last: Option[T]) implements xml.Coded
 
@@ -334,9 +334,9 @@ impl run(n: int) -> bytes:
     mut out: bytes = []
     raw: bytes = "\xff"
     numbers: List[Option[int]] = [Some(n), None]
-    out.append(f"{fmt.show([1, 2])} {fmt.show(numbers)} {fmt.show(raw)} {fmt.show("é")} {fmt.show(0.5)}\n")
-    out.append(f"{fmt.show({"b": true, "a\"": false})} {fmt.show(time.second)}\n")
-    out.append(f"{fmt.show([Lamp(true, {"x": [n]})])}\n")
+    out.append(f"{format.show([1, 2])} {format.show(numbers)} {format.show(raw)} {format.show("é")} {format.show(0.5)}\n")
+    out.append(f"{format.show({"b": true, "a\"": false})} {format.show(time.second)}\n")
+    out.append(f"{format.show([Lamp(true, {"x": [n]})])}\n")
     again[List[int]](mut out, "<c><item>1</item><item>2</item></c>")
     again[List[int]](mut out, "<c><item>1</item><item>x</item></c>")
     again[int](mut out, "<c>42</c>")

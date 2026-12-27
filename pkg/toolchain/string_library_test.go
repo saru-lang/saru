@@ -72,15 +72,15 @@ impl run(n: int) -> bytes:
 // [spec: strings/in-the-formats]
 func TestStringsInFormats(t *testing.T) {
 	t.Parallel()
-	const spec = `use std::database::sql
+	const spec = `use std::cli
 use std::encoding::json
 use std::encoding::xml
-use std::flag
-use std::fmt
+use std::sql
+use std::text::format
 
-type Pet(name: string, tags: List[string], nick: Option[string]) implements json.Coded, xml.Coded, fmt.Shown
+type Pet(name: string, tags: List[string], nick: Option[string]) implements json.Coded, xml.Coded, format.Shown
 type Row(id: int, name: string) implements sql.Coded
-type Flags(name: string) implements flag.Coded
+type Flags(name: string) implements cli.Coded
 type Page[T: json.Coded](items: List[T]) implements json.Coded
 type Pages(of: Page[string]) implements json.Coded
 fn run(n: int) -> bytes:
@@ -95,7 +95,7 @@ law listsComeBack(xs: List[string]):
 `
 	const code = `use std::encoding::json
 use std::encoding::xml
-use std::fmt
+use std::text::format
 
 proof comesBack(p: Pet):
     p.jsonComesBack()
@@ -104,7 +104,7 @@ proof listsComeBack(xs: List[string]):
 impl run(n: int) -> bytes:
     p = Pet("Zoë", ["é", "\"漢\""], Some("z"))
     s = json.encode(p)
-    mut out: bytes = f"{s}\n{fmt.show(p)}\n"
+    mut out: bytes = f"{s}\n{format.show(p)}\n"
     if json.decode[Pet](s) == Ok(p):
         out.append("same\n")
     names = json.encode(["a", "é"])
@@ -131,12 +131,12 @@ impl run(n: int) -> bytes:
 // [spec: strings/in-the-formats]
 func TestListsOfStringsInFormats(t *testing.T) {
 	t.Parallel()
-	const uses = `use std::database::sql
-use std::database::sql::driver
+	const uses = `use std::cli
 use std::encoding::json
 use std::encoding::xml
-use std::flag
-use std::fmt
+use std::sql
+use std::sql::driver
+use std::text::format
 
 `
 	for _, c := range []struct{ name, types, body, want string }{
@@ -212,16 +212,16 @@ refused
     if sql.decodeRow[Pet](names, [driver.Integer(1), driver.Text("a"), driver.Text(bad)]) is Err:
         out.append("refused\n")
 `, "same\nsame\nread\nrefused\nrefused\n"},
-		{"flag", `type Choices(name: string, more: Option[string], port: int) implements flag.Coded
+		{"cli", `type Choices(name: string, more: Option[string], port: int) implements cli.Coded
 `, `    for c in [Choices("é", None, 1), Choices("漢", Some("😀"), 2)]:
         if Choices.fromFlags(c.clone().toFlags()) == Ok(c.clone()):
             out.append("same\n")
     bad: bytes = "\xff"
-    if Choices.fromFlags(flag.Settings(["name", "more", "port"], [Some(flag.Setting(bad, false)), None, Some(flag.Setting("1", false))])) is Err:
+    if Choices.fromFlags(cli.Settings(["name", "more", "port"], [Some(cli.Setting(bad, false)), None, Some(cli.Setting("1", false))])) is Err:
         out.append("refused\n")
 `, "same\nsame\nrefused\n"},
-		{"fmt", `type Look(a: List[string], b: List[List[string]], c: Option[string], d: List[Option[string]], e: Option[List[string]]) implements fmt.Shown
-`, `    out.append(fmt.show(Look(["é"], [["漢"], []], None, [Some("a"), None], Some(["😀"]))))
+		{"format", `type Look(a: List[string], b: List[List[string]], c: Option[string], d: List[Option[string]], e: Option[List[string]]) implements format.Shown
+`, `    out.append(format.show(Look(["é"], [["漢"], []], None, [Some("a"), None], Some(["😀"]))))
 `, `Look(a: ["é"], b: [["漢"], []], c: None, d: ["a", None], e: ["😀"])`},
 	} {
 		run := func(name, spec, code string) {
@@ -234,16 +234,16 @@ refused
 		run("in the promises", uses+c.types+"\n", uses)
 	}
 	var list []refusal
-	for _, of := range []string{"json.Coded", "xml.Coded", "sql.Coded", "flag.Coded", "fmt.Shown"} {
+	for _, of := range []string{"json.Coded", "xml.Coded", "sql.Coded", "cli.Coded", "format.Shown"} {
 		list = append(list, refusal{"which does not implement", uses + "type A(c: char) implements " + of + "\n"}, refusal{"which does not implement", uses + "type A(c: Option[char]) implements " + of + "\n"})
 	}
-	for _, of := range []string{"json.Coded", "xml.Coded", "fmt.Shown"} {
+	for _, of := range []string{"json.Coded", "xml.Coded", "format.Shown"} {
 		list = append(list, refusal{"which does not implement", uses + "type A(c: List[char]) implements " + of + "\n"})
 	}
-	for _, of := range []string{"json.Coded", "fmt.Shown"} {
+	for _, of := range []string{"json.Coded", "format.Shown"} {
 		list = append(list, refusal{"which does not implement", uses + "type A(c: List[Option[char]]) implements " + of + "\n"})
 	}
-	for _, of := range []string{"sql.Coded", "flag.Coded"} {
+	for _, of := range []string{"sql.Coded", "cli.Coded"} {
 		list = append(list, refusal{"has a list", uses + "type A(c: List[string]) implements " + of + "\n"})
 	}
 	refusals(t, list)

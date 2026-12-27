@@ -101,7 +101,7 @@ func (c *checker) nowOfCall(e *core.Expr) string {
 
 func moduleNow(path string) string {
 	if r, ok := std.Now("", usePath(path)); ok {
-		return "; it is " + r.New + " now"
+		return "; it is " + r.New + " now, and saru fmt changes it by itself"
 	}
 	return ""
 }

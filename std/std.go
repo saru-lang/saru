@@ -41,7 +41,7 @@ func Modules() []string {
 
 // Public says that programs can use a module.
 func Public(module string) bool {
-	return !slices.Contains(strings.Split(module, "::"), "internal") && module != "std::syscall"
+	return !slices.Contains(strings.Split(module, "::"), "internal")
 }
 
 // Module returns the files of the module at a path under std, or nil.

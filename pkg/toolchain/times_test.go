@@ -143,10 +143,10 @@ func TestTimesInFormats(t *testing.T) {
 	t.Parallel()
 	runsAlike(t, codedRun, `use std::encoding::json
 use std::encoding::xml
-use std::fmt
+use std::text::format
 use std::time
 
-type Visit(at: time.Time, took: time.Duration, until: Option[time.Time], pauses: List[time.Duration]) implements json.Coded, xml.Coded, fmt.Shown
+type Visit(at: time.Time, took: time.Duration, until: Option[time.Time], pauses: List[time.Duration]) implements json.Coded, xml.Coded, format.Shown
 
 impl run(n: int) -> bytes:
     at = time.fromUnix(1790000000123456, time.microsecond) + 789 * time.nanosecond
@@ -158,7 +158,7 @@ impl run(n: int) -> bytes:
         case Err(why):
             out.append(why.text())
     out.push('\n')
-    out.append(fmt.show(v))
+    out.append(format.show(v))
     for text in [
             "{\"at\": \"2026-02-30T00:00:00Z\", \"took\": \"1s\", \"pauses\": []}",
             "{\"at\": \"2026-02-03T04:05:06+01:00\", \"took\": 5, \"pauses\": []}",

@@ -61,7 +61,7 @@ impl ask(place: bytes, data: bytes) -> bool:
 		{"a program that sets the effects", quiet, "use std::net\n\nimpl ask(place: bytes) -> int:\n    _ = net.connect(place)\n    proof:\n        effects = [effects.Began]\n    return 1\n", "effects"},
 		{"a parameter that hides them", "use std::net\n\nfn ask(effects: bytes) -> int:\n    ensure effects == \"\" or effects != \"\"\n", "impl ask(effects: bytes) -> int:\n    return 1 if net.connect(effects) is Ok else 0\n", "effects"},
 		{"a parameter of proofs that hides them", quiet, "use std::net\n\nimpl ask(place: bytes) -> int:\n    return hidden(place, 0)\n\nfn hidden(place: bytes, ghost effects: int) -> int:\n    ensure result >= 0\n    return 1 if net.connect(place) is Ok else 0\n", "effects"},
-		{"a value that acts when it is given up", "use std::database::sql\nuse std::database::sql::driver\n\nfn ask[C: driver.Connection](s: sql.Session[C]) -> int:\n    require s.open\n    ensure effects == []\n", "use std::database::sql\nuse std::database::sql::driver\n\nimpl ask[C: driver.Connection](s: sql.Session[C]) -> int:\n    return 0\n", "effects"},
+		{"a value that acts when it is given up", "use std::sql\nuse std::sql::driver\n\nfn ask[C: driver.Connection](s: sql.Session[C]) -> int:\n    require s.open\n    ensure effects == []\n", "use std::sql\nuse std::sql::driver\n\nimpl ask[C: driver.Connection](s: sql.Session[C]) -> int:\n    return 0\n", "effects"},
 		{"a require", "fn ask() -> int:\n    require effects == []\n    ensure result == 1\n", "impl ask() -> int:\n    return 1\n", "unknown-name"},
 		{"nothing outside, in a program without the network", "fn ask() -> int:\n    ensure effects == []\n", "impl ask() -> int:\n    return 1\n", ""},
 		{"a list of something else", "fn ask(xs: List[int]) -> int:\n    ensure result == xs.connects()\n", "impl ask(xs: List[int]) -> int:\n    return 0\n", "unknown-name"},
@@ -133,9 +133,9 @@ func TestStdTellsOfWhatItDoes(t *testing.T) {
 	// std/builtin/effects/spec.sa says that effects leave these out: what is given to the log,
 	// other programs and signals, the rules of time zones, what the network reads of
 	// the system, such as the keys that it trusts, and what a program shows at its end.
-	apart := []string{"std/log", "std/log/slog", "std/os/exec", "std/os/signal", "std/time", "std/net", "std/internal/entry"}
+	apart := []string{"std/log", "std/log/slog", "std/os/process", "std/os/signal", "std/time", "std/net", "std/internal/entry"}
 	for _, m := range std.Modules() {
-		if m == "std::syscall" || strings.HasPrefix(m, "std::internal::coroutines") {
+		if m == "std::internal::syscall" || strings.HasPrefix(m, "std::internal::coroutines") {
 			continue
 		}
 		t.Run(m, func(t *testing.T) {

@@ -10,7 +10,7 @@ func TestRenewed(t *testing.T) {
 	for name, c := range map[string][2]string{
 		"use lines": {
 			"use std.errors  # not std.maps\nuse std . html.template as pages\nuse toml\n",
-			"use std::errors  # not std.maps\nuse std :: html::template as pages\nuse toml\n",
+			"use std::errors  # not std.maps\nuse std::template::pages\nuse toml\n",
 		},
 		"types": {
 			"fn f(xs: List[Bytes],  x: float) -> view Bytes:\n    return g(float.trunc(x), float(3), Map[Bytes, float].new())\n",
@@ -69,6 +69,26 @@ func TestRenewed(t *testing.T) {
 			"use my::slices\nx = slices.sort(xs) + a.slices.sort(xs)\n",
 		},
 		"the module by another name": {"use std::slices as l\nx = l.sort(xs)\n", "x = xs.sort()\n"},
+		"modules that moved": {
+			"use std::bufio\nuse std.math.rand  # by chance\nuse std::fmt\n\nfn f(r: rand.Rand, x: bufio.Reader[A]) -> string:\n    mut r = rand.Rand.unknown()\n    return fmt.sprintf(\"%s\", [f\"{fmt.show(a.fmt.x)} fmt.show\"])\n",
+			"use std::io::buffered\nuse std::random::seeded  # by chance\nuse std::text::format\n\nfn f(r: seeded.Generator, x: buffered.Reader[A]) -> string:\n    mut r = seeded.Generator.random()\n    return format.fill(\"%s\", [f\"{format.show(a.fmt.x)} fmt.show\"])\n",
+		},
+		"a module that moved and has another name here": {
+			"use std::regexp as re\nfn f(r: re.Regexp) -> string:\n    return re.quote(\"a\")\n",
+			"use std::regex as re\nfn f(r: re.Pattern) -> string:\n    return re.escape(\"a\")\n",
+		},
+		"the new name of a module is taken": {
+			"use std::flag\nfn main(cli: List[bytes]) -> int:\n    return flag.typed(usual, cli).size\n",
+			"use std::cli as flag\nfn main(cli: List[bytes]) -> int:\n    return flag.parseAs(usual, cli).size\n",
+		},
+		"by another module": {
+			"use my::regex\nuse std::container::tree\nuse std::html::template\nuse std::io::fs\nuse std::regexp\nx = regexp.quote(s) + template.read(p, tree.Tree(fs.File))\n",
+			"use my::regex\nuse std::collections::sorted\nuse std::template::pages\nuse std::fs::tree as fs\nuse std::regex as regexp\nx = regexp.escape(s) + pages.parse(p, sorted.Table(fs.File))\n",
+		},
+		"a value with the name of a module that moved": {
+			"use std::flag\nfn f(xs: List[flag.Flag]) -> int:\n    for flag in xs:\n        n += flag.Typed\n",
+			"use std::cli as flag\nfn f(xs: List[flag.Flag]) -> int:\n    for flag in xs:\n        n += flag.Typed\n",
+		},
 		"new forms":                  {"use std::a\nx: f64 = y[1:]\n", "use std::a\nx: f64 = y[1:]\n"},
 		"words that nobody can read": {"use std.a\nx = \"\n", "use std.a\nx = \"\n"},
 		"nothing":                    {"", ""},
@@ -91,7 +111,7 @@ func TestOldFormsAreRefused(t *testing.T) {
 	t.Parallel()
 	for src, want := range map[string]string{
 		"use std.errors\n":                                            "write use std::errors; saru fmt",
-		"use std.html.template as pages\n":                            "write use std::html::template as pages; saru fmt",
+		"use std.html.template as pages\n":                            "write use std::template::pages as pages; saru fmt",
 		"use std::net.http\n":                                         "write use std::net::http; saru fmt",
 		"fn f(x: float) -> int:\n    return 1\n":                      `found "float"; write f64`,
 		"fn f(x: Bytes) -> int:\n    return 1\n":                      `found "Bytes"; write bytes`,
@@ -117,7 +137,7 @@ func TestOldFormsAreRefused(t *testing.T) {
 		}
 	}
 	for _, src := range []string{
-		"use std::html::template as pages\nuse a\n",
+		"use std::template::pages as pages\nuse a\n",
 		"fn f(x: f64, s: bytes) -> int:\n    return f64.trunc(x) + len(s[0:1])\n",
 	} {
 		if _, d := Sketch("spec.sa", src); d != nil {

@@ -13,7 +13,7 @@ import (
 
 // closing has a type whose values say their letter when they are given up.
 const closing = `
-use std::syscall
+use std::internal::syscall
 type Door(name: int, note: bytes)
 impl Door:
     name: int

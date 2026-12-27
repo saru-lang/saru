@@ -48,7 +48,7 @@ After a change to a `saru.toml` by hand, `saru add` brings `saru.lock` up to dat
 
 - Versions with the same first number promise to be compatible, and below 1.0.0 those with the same second number. When several packages need versions of one package that are compatible, all get the newest of these. Versions that are not compatible exist side by side, with types of their own.
 - To publish a version, push a tag such as `v1.2.0`. A package that others fetch cannot need a `../` path.
-- A package uses the network, files and other programs through `std::net`, `std::os` and the rest of the library, as a program does. A driver for a database holds a `net.Stream`, for example. Only `std::syscall` and what is in `std::internal` are closed to it. What it sends can be promised with `std::outside`.
+- A package uses the network, files and other programs through `std::net`, `std::os` and the rest of the library, as a program does. A driver for a database holds a `net.Stream`, for example. Only what is in `std::internal` is closed to it. What it sends can be promised with `effects`.
 
 ## Programs
 
@@ -65,7 +65,7 @@ fn main(args: List[bytes]) -> Result[Void, errors.Problem]:
     return Ok
 ```
 
-`args` are the arguments after the program's name. A `main` that gives a `Result` ends with 0, or tells why it failed on the standard error and ends with 1. One that gives an `int` chooses the code itself, from 0 to 255, and one that gives nothing ends with 0.
+`args` are the arguments after the program's name. A `main` that gives a `Result` ends with 0, or tells why it failed on the standard error and ends with 1. One that gives an `int` chooses the code itself, from 0 to 255, and one that gives nothing ends with 0. `std::cli` reads options from them, as in `cli.parseAs(Options(false), args)`.
 
 `main` promises nothing, because nobody calls it, so `spec.sa` cannot declare it, and a directory that has no other promises needs no `spec.sa`. It is proved like all code: it has to meet the `require` of whatever it calls. Keep it to reading, calling and writing, and put what matters into functions with promises, as `examples/tasks` does. Its `answer` says what the new file has, and a `law` that no coroutine is lost.
 
@@ -119,7 +119,7 @@ A promise that covers reuse or repetition compares `effects` with what was there
 
 ### Data that survives a loss of power
 
-What was done with files is a list of steps, `effects.steps()`, and `std::builtin::effects::disk` says what a disk has after them. The disk is a `ghost` parameter. As `effects` are in order, what holds after each first part of the steps holds whenever the power fails:
+What was done with files is a list of steps, `effects.steps()`, and `std::fs::disk` says what a disk has after them. The disk is a `ghost` parameter. As `effects` are in order, what holds after each first part of the steps holds whenever the power fails:
 
 ```python
 fn add(mut log: Log, record: bytes, ghost before: disk.Disk) -> Result[Void, errors.Problem]:
@@ -246,7 +246,7 @@ fn about(r: http.Request) -> http.Response:
 - `r.part("id")` is the text for `{id}`, without percent signs. It can be any text, also `..` or one with a `/`. `{rest...}` at the end of a path stands for all that follows, also nothing. Its value is safe as a path below a directory: a request with `..`, `%2F` or the like in there gets 404.
 - The order of routes means nothing: a text goes ahead of a name, and a name ahead of the rest. Two routes for the same requests, and paths that make no sense, fail as the `require` of `table`. A proof sees that routes are clear for about eighty in one table. More of them go into tables below a path, each made by a function of its own. Ask `if routes.areClear(list)` where a program computes them.
 - `routes.get`, `post`, `put`, `patch` and `delete` take an `http.Handler`, whose request has its whole body, up to 1 MiB. `routes.Route(method, path, h)` takes a `stream.Handler`, such as `routes.Whole(handler, most)` with another limit, or `routes.TimeLimit(limit, handler)`, which answers 503 after so long.
-- `static` above is `try files.openDirectory("public")` of `std::net::http::files`, which serves what is below a directory, and `files.newTree(t)` does so for an `fs.Tree`, such as `t = try tar.open(io.Buffer.from(embed("assets/")))`. A request for a directory gets its `index.html`. Files that begin with a dot, and links below the directory, are 404. Clients ask each time whether a file has changed; `files.Directory(path, time.hour)` spares them that for an hour. What needs a password lies in a directory of its own, not below one that is open to all.
+- `static` above is `try files.openDirectory("public")` of `std::net::http::files`, which serves what is below a directory, and `files.newTree(t)` does so for any `tree.Files`, such as `t = try tar.open(io.Buffer.from(embed("assets/")))`. A request for a directory gets its `index.html`. Files that begin with a dot, and links below the directory, are 404. Clients ask each time whether a file has changed; `files.Directory(path, time.hour)` spares them that for an hour. What needs a password lies in a directory of its own, not below one that is open to all.
 - `routes.Page(f)` answers with a function. A [function that is kept](types.md#functions-that-are-kept) cannot wait or ask anybody, so a handler that does is a type with what it asks in a field.
 - What runs ahead of a handler, or after it, is a type that holds a `stream.Handler` and calls it. As that may hold another one of these, its `serve` begins with `decreases size(self)`:
 
@@ -263,7 +263,7 @@ fn about(r: http.Request) -> http.Response:
 - `r.field("text")` is a field of a form or of the query, `r.form()` and `r.query()` give all, and `r.login()` the name and password of basic authentication. Compare that with `r.hasLogin(login)`, which tells nobody by its time how much was right.
 - `http.redirect("/notes", 303)` sends the browser on. It requires a place without blanks and line breaks, so text from a request goes through `url.encode` first.
 - Put `routes.ForgeryGuard([], h)` around an application that knows its users by cookies or a password. It refuses what a page of another site makes a browser send.
-- What a browser shows as HTML needs `html.escape` for every text that comes from others, or `html.escapeBytes` where it is still `bytes`, or a template of `std::html::template`.
+- What a browser shows as HTML needs `html.escape` for every text that comes from others, or `html.escapeBytes` where it is still `bytes`, or a template of `std::template::pages`.
 
 ### WebSocket
 
@@ -291,7 +291,7 @@ impl Live:
 
 ## Servers that keep their state
 
-`http.serveLogged(place, file, first)` adds each request that may change something to a file, and syncs the file before it sends the answer. When it starts, it takes the state `first`, does the requests in the file again and drops an incomplete one at the end. Both are proved, on the contracts of `std/syscall`. If the file has a whole record that it cannot read, such as a request that an older version took, it does not start: it changes nothing and gives `Err(http.Unreadable(at))` with the byte where that begins. `why.text()` says so in words. The place is a port, which answers this machine only, or an address with a port, such as `0.0.0.0:8080`, which lets others in.
+`http.serveLogged(place, file, first)` adds each request that may change something to a file, and syncs the file before it sends the answer. When it starts, it takes the state `first`, does the requests in the file again and drops an incomplete one at the end. Both are proved, on the contracts of `std/internal/syscall`. If the file has a whole record that it cannot read, such as a request that an older version took, it does not start: it changes nothing and gives `Err(http.Unreadable(at))` with the byte where that begins. `why.text()` says so in words. The place is a port, which answers this machine only, or an address with a port, such as `0.0.0.0:8080`, which lets others in.
 
 The state is a type that `implements http.Server`. `spec.sa` says what its answers are, and which state a list of requests leads to:
 

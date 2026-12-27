@@ -94,6 +94,20 @@ func (m *module) full(name string) string {
 	return m.prefix + "." + name
 }
 
+// behind says that a value stands ahead of the module that a call means, as a parameter path does
+// ahead of std::path in path.join(path, name).
+func (c *checker) behind(e *core.Expr) string {
+	r := e.Args[0]
+	if r.Kind != core.Var || c.at.mod.seen[r.Name] == nil {
+		return ""
+	}
+	m := c.at.mod.seen[r.Name]
+	if full := m.full(e.Name); c.fns[full] == nil && c.defs[full] == nil && c.variants[full] == (variantRef{}) {
+		return ""
+	}
+	return "; " + r.Name + " is a value here, which stands ahead of the module " + usePath(m.path) + ", so give the value another name"
+}
+
 // absolute gives the full name of what a name in the program text means. Names
 // of a module and names of a type are both written with a dot.
 func (c *checker) absolute(name string) string {

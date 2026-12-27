@@ -183,7 +183,7 @@ fn g(x: int) -> int:
 func TestLayoutOfCode(t *testing.T) {
 	const spec = "type P = Bad | Why(why: Q)\ntype Q = Far\n"
 	const code = `
-use std::html::template   as   pages
+use std::net::url   as   address
 const  mask=(1<<8)-1|0b1111_0000
 fn f(x: int) -> Result[int, P]:
     a = try small( x )   else   _ :Err(Bad)
@@ -207,7 +207,7 @@ fn f(x: int) -> Result[int, P]:
     return Ok(a+b+aLongNameForAValue)
 `
 	const want = `
-use std::html::template as pages
+use std::net::url as address
 
 const mask = (1 << 8) - 1 | 0b1111_0000
 
@@ -276,13 +276,13 @@ fn unused(x: int) -> int:
 
 type Pair(a: int, b: int)
 const limit = 3
-use std::unicode
+use std::uuid
 use std::log
 `
 	expect(t, formatted(t, map[string]string{"spec.sa": src}, "spec.sa").Text, `# What this is.
 
 use std::log
-use std::unicode
+use std::uuid
 
 const limit = 3
 
@@ -492,26 +492,26 @@ type T = A  # why A
 // [spec: formatting/writes-old-forms-anew]
 func TestOldFormsGetTheNewOnes(t *testing.T) {
 	t.Parallel()
-	f := formatted(t, map[string]string{"spec.sa": `use std.unicode
+	f := formatted(t, map[string]string{"spec.sa": `use std.uuid
 use std.net.http
 use std.net
 use std.html.template as pages
 
 # How long a float is.
 fn long(x: float, s: Bytes) -> List[Bytes]:
-    return [f"{float.trunc(x)} Bytes", unicode.lowered(s)]
+    return [f"{float.trunc(x)} Bytes", uuid.lowered(s)]
 `}, "spec.sa")
 	expect(t, f.Text, `
-use std::html::template as pages
 use std::net
 use std::net::http
-use std::unicode
+use std::template::pages
+use std::uuid
 
 # How long a float is.
 fn long(x: f64, s: bytes) -> List[bytes]:
-    return [f"{f64.trunc(x)} Bytes", unicode.lowered(s)]
+    return [f"{f64.trunc(x)} Bytes", uuid.lowered(s)]
 `)
-	if !f.Changed() || f.Lines != 6 || f.First != 1 || len(f.Moved) != 3 || f.Moved[0].What != "use std::net" {
+	if !f.Changed() || f.Lines != 6 || f.First != 1 || len(f.Moved) != 2 || f.Moved[0].What != "use std::net::http" {
 		t.Errorf("got %v, %d lines, the first is %d, and moved %+v", f.Changed(), f.Lines, f.First, f.Moved)
 	}
 }

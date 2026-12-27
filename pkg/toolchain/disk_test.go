@@ -14,13 +14,13 @@ import (
 )
 
 // TestDiskIsThatOfTheSystem does the same random steps with files of the system
-// and in the model of std::builtin::effects::disk. What is read on the way and what the
+// and in the model of std::fs::disk. What is read on the way and what the
 // files have at the end is what the model says. Nothing here compares what is
 // left after a loss of power, which the model takes for granted.
 func TestDiskIsThatOfTheSystem(t *testing.T) {
 	t.Parallel()
 	const runs, steps = 300, 16
-	spec, code, told := "use std::errors\nuse std::builtin::effects::disk\n", "", []string{}
+	spec, code, told := "use std::errors\nuse std::fs::disk\n", "", []string{}
 	claim := func(format string, args ...any) {
 		claimed := fmt.Sprintf(format, args...)
 		spec += fmt.Sprintf("\nlaw claim%d(n: int):\n    require %s\n    ensure n == n\n", len(told), claimed)
@@ -85,7 +85,7 @@ func TestDiskMayLoseWhatWasNotSynced(t *testing.T) {
 		{"it was removed", "a", file("a") + ", " + synced(".") + `, disk.Removed("a")`, false},
 	} {
 		after := fmt.Sprintf("disk.after(disk.Disk([], [], [], [], false), [%s])", c.steps)
-		spec := fmt.Sprintf(`use std::builtin::effects::disk
+		spec := fmt.Sprintf(`use std::fs::disk
 
 law kept(n: int):
     require disk.isKept(%[1]s, %[2]q)

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"regexp/syntax"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode"
@@ -14,9 +15,9 @@ import (
 )
 
 const patterns = `use std::encoding::hex
-use std::regexp
+use std::regex
 
-fn put(mut out: bytes, m: regexp.Match):
+fn put(mut out: bytes, m: regex.Match):
     for i in range(len(m.groups)):
         g = m.groups[i]
         match g:
@@ -41,7 +42,7 @@ impl f(s: bytes) -> bytes:
         c = hex.decode(words[2])
         if a is None or b is None or c is None or len(b.value) > 1000000:
             break
-        made = regexp.compile(a.value)
+        made = regex.compile(a.value)
         match made:
             case None:
                 out.append("wrong")
@@ -178,17 +179,15 @@ func TestExpressionsAreThoseOfGo(t *testing.T) {
 	alike(t, patterns, []byte(in.String()), []byte(strings.TrimSuffix(want.String(), "\n")))
 }
 
-const names = `use std::unicode
+// Ahead of what each name stands for, it gives -1.
+const names = `use std::internal::unicode
 
-impl f(s: bytes) -> bytes:
-    mut out: bytes = []
-    names = s.split('\n')
+impl results() -> List[int]:
+    mut out: List[int] = []
+    names: List[bytes] = [%s]
     for i in range(len(names)):
-        spans = unicode.spansOf(names[i])
-        for k in range(len(spans)):
-            out.append(spans[k].decimal())
-            out.push(' ')
-        out.push('\n')
+        out.push(-1)
+        out.append(unicode.spansOf(names[i]))
     return out
 `
 
@@ -205,8 +204,9 @@ func TestNamesAreThoseOfGo(t *testing.T) {
 		all = append(all, n)
 	}
 	slices.Sort(all)
-	var want strings.Builder
+	var want, listed []string
 	for _, n := range all {
+		listed, want = append(listed, strconv.Quote(n)), append(want, "-1")
 		if re, err := syntax.Parse(`[\p{`+n+`}]`, syntax.Perl); err == nil {
 			runes := re.Rune
 			switch re.Op {
@@ -216,10 +216,11 @@ func TestNamesAreThoseOfGo(t *testing.T) {
 				runes = []rune{re.Rune[0], re.Rune[0]}
 			}
 			for _, c := range runes {
-				fmt.Fprintf(&want, "%d ", c)
+				want = append(want, strconv.Itoa(int(c)))
 			}
 		}
-		want.WriteString("\n")
 	}
-	alike(t, names, []byte(strings.Join(all, "\n")), []byte(strings.TrimSuffix(want.String(), "\n")))
+	if got := numbered(t, fmt.Sprintf(names, strings.Join(listed, ", "))); !slices.Equal(got, want) {
+		t.Errorf("got %d numbers, and Go has %d", len(got), len(want))
+	}
 }

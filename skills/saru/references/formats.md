@@ -40,8 +40,8 @@ This text is a `Config`:
 `json.decode[List[Server]](text)` and `json.encode(servers)` work without a type for the whole, and so do `int`, `bool`, `f64`, `string`, `time.Time`, `time.Duration`, an `Option`, which is `null` if it is `None`, a `Map[string, V]`, and lists of all these. They also stand for a type parameter, as in `Page[int]`.
 
 - `u8`, `u16` and `u32`, a `Map` of them, and a `List` of the last two have to be fields, as in `type Ports(all: List[u16]) implements json.Coded`.
-- `xml.decode[List[Server]](text)` works for the same types but `Option` and `Map`: an element that is missing cannot be the whole, and the name of an element is not any text. `fmt.show(x)` takes them all, and `bytes`.
-- `sql` and `flag` hold types that a program declares, because a column and an option need the name of a field.
+- `xml.decode[List[Server]](text)` works for the same types but `Option` and `Map`: an element that is missing cannot be the whole, and the name of an element is not any text. `format.show(x)` takes them all, and `bytes`.
+- `sql` and `cli` hold types that a program declares, because a column and an option need the name of a field.
 
 ## What no format can hold
 
@@ -69,9 +69,9 @@ proof keeps(c: Config):
 | `implements xml.Coded` | an element for each field, and one named `item` for each element of a list; an attribute is read like an element | `xml.decode[T](text)`, `xml.encode(x, name)` |
 | `implements sql.Coded` | a row, with a column for each field; `NULL` is `None` | `session.records[T](command, args, most)`, `sql.decodeRow[T](names, cells)` |
 | `implements sql.Cell` | a single place of a table, such as a choice without fields | as the type of a field |
-| `implements flag.Coded` | the options of a command, where a `bool` is a switch | `flag.parseAs(usual, args)`, `flag.help(usual, about)` |
-| `implements flag.Word` | a single option, such as a choice without fields | as the type of a field |
-| `implements fmt.Shown` | people, as in `Server(host: "a", port: 80)` | `fmt.show(x)` |
+| `implements cli.Coded` | the options of a command, where a `bool` is a switch | `cli.parseAs(usual, args)`, `cli.help(usual, about)` |
+| `implements cli.Word` | a single option, such as a choice without fields | as the type of a field |
+| `implements format.Shown` | people, as in `Server(host: "a", port: 80)` | `format.show(x)` |
 
 A type can implement several of them.
 
@@ -103,7 +103,7 @@ pub interface Coded by Value:
 
 - A kind without its methods is refused in the types that implement the interface. Only a `string` can do without: a format that has `fromBytes` and no `fromString` holds its bytes.
 - `fromRecord` says by its first parameter whether the names of fields are a `List[string]` or a `List[bytes]`.
-- The interface asks for as much as the format can do. `fmt.Shown` only writes. The compiler knows a function by its types, so the names are free, and an `fn(self) -> bool` without `ghost` is whether the format has all that `self` holds.
+- The interface asks for as much as the format can do. `format.Shown` only writes. The compiler knows a function by its types, so the names are free, and an `fn(self) -> bool` without `ghost` is whether the format has all that `self` holds.
 - `hasFloat(x)` and the like say for which values the format has something. Without them it is all.
 - The types of the parts may be others than that of the whole. A row of a table has cells, and they have no `fromRecord`, so a record within a record is refused there.
 - The proofs use what the methods promise. A `law … for Value.fromInt` that `toInt` gives the number back, and one `for Value.fromRecord` that `part` gives each part back, are what they need. `encoding.join` and `encoding.find` keep the parts of a record as `encoding.Part[string, Value]`, or with `bytes` for the names, and have this law. `toList`, `toMembers`, `part` and `caseFields` have an `ensure` that what they give is of a smaller `size` than `self`, so that types can contain themselves.

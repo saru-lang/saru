@@ -26,9 +26,9 @@ import (
 // It gives how many requests its handler answered, or -1000 if it left a file
 // open.
 const site = `
+use std::internal::syscall
 use std::net
 use std::net::http
-use std::syscall
 use std::time
 fn deep(n: int) -> int:
     decreases n

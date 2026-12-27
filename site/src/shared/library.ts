@@ -31,6 +31,9 @@ export interface Module {
 /** What cmd/stddocs wrote: `npm run data`. */
 export const modules: Module[] = JSON.parse(readFileSync('data/library.json', 'utf8'));
 
+/** What the menu calls a module. An int is stored in several ways, which have one page. */
+export const labelOf = (m: Module) => (m.type === 'int' ? 'int (u8 … u64)' : (m.type ?? m.name));
+
 export const pathOf = (m: Module) => `/library/${m.name.replaceAll('::', '/')}/`;
 
 export const repository = 'https://github.com/saru-lang/saru';

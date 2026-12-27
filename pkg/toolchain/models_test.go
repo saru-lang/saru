@@ -220,10 +220,10 @@ fn heldBy[T](h: Holder[T]) -> view T:
 
 func TestTrees(t *testing.T) {
 	t.Parallel()
-	const code = `use std::container::tree
+	const code = `use std::collections::sorted
 
 impl f(s: bytes) -> bytes:
-    mut t = tree.Tree[int, int].new()
+    mut t = sorted.Table[int, int].new()
     mut out: bytes = []
     mut i = 0
     while i + 2 < len(s):
@@ -253,7 +253,7 @@ impl f(s: bytes) -> bytes:
     for k in range(len(each)):
         number(mut out, each[k].key)
         number(mut out, each[k].value)
-    again = tree.Tree[int, int].from(each)
+    again = sorted.Table[int, int].from(each)
     for k in range(again.len()):
         e = again.at(k)
         number(mut out, e.key)
@@ -339,12 +339,12 @@ fn head(s: bytes) -> bytes:
 fn kept(s: bytes) -> bytes:
     ensure result == s or result == "x"
 `
-	const code = `use std::bufio
-use std::compress::gzip
+	const code = `use std::compress::gzip
 use std::io
+use std::io::buffered
 
 impl total(s: bytes) -> int:
-    mut r = bufio.Reader.new(io.Buffer.from(s))
+    mut r = buffered.Reader.new(io.Buffer.from(s))
     match io.readAll(mut r, 1000):
         case Ok(got):
             return len(got)
@@ -352,7 +352,7 @@ impl total(s: bytes) -> int:
             return -1
 
 impl head(s: bytes) -> bytes:
-    mut r = bufio.Reader.new(io.Buffer.from(s))
+    mut r = buffered.Reader.new(io.Buffer.from(s))
     mut out: bytes = []
     match r.readExactly(mut out, 3):
         case Ok:
@@ -361,7 +361,7 @@ impl head(s: bytes) -> bytes:
             return []
 
 impl kept(s: bytes) -> bytes:
-    mut w = bufio.Writer.new(io.Buffer.new())
+    mut w = buffered.Writer.new(io.Buffer.new())
     proof:
         begun = w
     match w.write(s):
