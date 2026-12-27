@@ -4,8 +4,6 @@ use std::math::bits
 const farPower = 100000000000000000
 
 pub impl parse(s: bytes) -> Result[f64, int.Problem]:
-    if not canParse(s):
-        return Err(int.NotNumber)
     isBelow = len(s) > 0 and s[0] == '-'
     plain = s[1:] if isBelow or len(s) > 0 and s[0] == '+' else s[0:]
     proof:
@@ -15,9 +13,16 @@ pub impl parse(s: bytes) -> Result[f64, int.Problem]:
         return Ok(f64.ofBits(infinite + sign))
     if namesNan(plain):
         return Ok(f64.ofBits(0x7ff8000000000001))
+    whole = digitsEnd(plain, 0)
+    part = partEnd(plain, whole)
+    if whole == 0 and part <= 1:
+        return Err(int.NotNumber)
+    if part < len(plain) and not ((plain[part] == 'e' or plain[part] == 'E') and isExponent(plain[part + 1:])):
+        return Err(int.NotNumber)
     proof:
+        assert canParse(s)
         plainIsDecimal(s)
-    size = sizeOf(plain)
+    size = sizeOf(plain, whole, part)
     if size == infinite:
         return Err(int.TooLarge)
     return Ok(f64.ofBits(size + sign))
@@ -35,11 +40,10 @@ impl partEnd(plain: bytes, whole: int) -> int:
         return digitsEnd(plain, whole + 1)
     return whole
 
-fn sizeOf(plain: bytes) -> u64:
+fn sizeOf(plain: bytes, whole: int, part: int) -> u64:
+    require whole == digitsEnd(plain, 0) and part == partEnd(plain, whole)
     require canParse(plain) and isDecimal(plain) and withoutSign(plain) == plain
     ensure result == nearestTo(decimalOf(plain)) and result <= infinite
-    whole = digitsEnd(plain, 0)
-    part = partEnd(plain, whole)
     places = part - whole - 1 if part > whole else 0
     written = readPower(plain[part + 1:]) if part < len(plain) else 0
     power = written - places
@@ -146,17 +150,12 @@ fn readLong(plain: bytes, whole: int, part: int) -> big.Int:
 fn sizeOfDigits(digits: int, power: int) -> u64:
     require 0 <= digits and -0x4000000000000000 <= power
     ensure result == nearestTo(Decimal(digits, power)) and result <= infinite
-    if -19 <= power < 0:
-        bottom = tenTo(-power)
-        proof:
-            assert nearestTo(Decimal(digits, power)) == big.nearestBits(digits, bottom)
-        return f64.bits(big.nearestFloat(digits, bottom))
-    if 0 <= power <= 18:
-        ten = tenTo(power)
-        if digits <= 0x7fffffffffffffff // ten:
-            proof:
-                assert nearestTo(Decimal(digits, power)) == big.nearestBits(digits * ten, 1)
-            return f64.bits(big.nearestFloat(digits * ten, 1))
+    if digits > 0 and -348 <= power < 348:
+        match sizeOfWords(digits, power):
+            case Some(size):
+                return size
+            case None:
+                pass
     return sizeOfNumber(big.Int.from(digits), power)
 
 fn sizeOfNumber(digits: big.Int, power: int) -> u64:
@@ -166,32 +165,6 @@ fn sizeOfNumber(digits: big.Int, power: int) -> u64:
     if power < 0:
         return f64.bits(digits.nearestFloat(big.power(ten, -power)))
     return f64.bits((digits * big.power(ten, power)).nearestFloat(big.Int.from(1)))
-
-fn tenTo(power: int) -> u64:
-    require 0 <= power < 20
-    ensure result == big.raised(10, power)
-    powers = tens()
-    proof:
-        tensAreRaised(powers, power)
-    return powers[power]
-
-fn tens() -> view List[u64]:
-    ensure len(result) == 20 and result[0] == 1 and all(result[i] == 10 * result[i - 1] for i in range(1, 20))
-    return [
-        1, 10, 100, 1000,
-        10000, 100000, 1000000, 10000000,
-        100000000, 1000000000, 10000000000, 100000000000,
-        1000000000000, 10000000000000, 100000000000000, 1000000000000000,
-        10000000000000000, 100000000000000000, 1000000000000000000, 10000000000000000000
-    ]
-
-lemma tensAreRaised(powers: List[u64], n: int):
-    require len(powers) == 20 and powers[0] == 1
-    require all(powers[i] == 10 * powers[i - 1] for i in range(1, 20)) and 0 <= n < 20
-    ensure powers[n] == big.raised(10, n)
-    decreases n
-    if n > 0:
-        tensAreRaised(powers, n - 1)
 
 lemma digitsAreDigitsUntil(s: bytes, i: int):
     require 0 <= i

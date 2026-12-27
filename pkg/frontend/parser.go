@@ -195,6 +195,7 @@ type module struct {
 	former     map[string]token      // the same for modules that went into std/builtin
 	asked      map[string]core.Pos   // names behind a dot, which may be methods of a type of the language
 	seen       map[string]*module    // what uses names
+	ownNames   map[string]bool       // of the names of the language, whether it declares them itself
 	embedded   map[string]bool       // the paths whose files the module has
 	hasText    bool                  // whether it declares string and char, as far as its form tells
 	form       bool                  // whether only its form is looked at
