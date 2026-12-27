@@ -1,0 +1,76 @@
+name: Proofs
+# Proves the standard library. CI calls this for a pull request that changes what is proved
+# or what proves it. On main it runs by itself, so that its proofs are there for the pull
+# requests soon after a merge: a run of CI waits there for the one before it, and that one
+# for a machine with macOS.
+on:
+  workflow_call:
+  push:
+    branches: [main]
+    paths: [std/**, cmd/provestd/**, pkg/**, go.mod, .github/workflows/proofs.yml]
+
+permissions:
+  contents: read
+
+# The run of an older commit ends, and the next one goes on with the proofs that it has.
+concurrency:
+  group: proofs-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash # it fails when any command of a pipe does
+
+env: # as in ci.yml
+  GOGC: 400
+  GOMEMLIMIT: 10GiB
+
+jobs:
+  std:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+    runs-on: ubuntu-24.04
+    # A module with many new proofs takes long the first time.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.27.x
+          check-latest: true
+          cache-dependency-path: go.mod
+      # The kernel checks each proof from here again. But a proof that an older
+      # prover found would hide that the present one no longer finds it, so a
+      # change to what searches starts from nothing.
+      - name: Take the proofs of earlier runs
+        id: earlier
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/saru/proofs/std
+          key: proofs std ${{ matrix.part }} ${{ hashFiles('pkg/prover/*.go', 'pkg/kernel/*.go', 'pkg/verify/*.go', '!pkg/*/*_test.go') }} ${{ hashFiles('std/**', 'pkg/**/*.go') }}
+          restore-keys: |
+            proofs std ${{ matrix.part }} ${{ hashFiles('pkg/prover/*.go', 'pkg/kernel/*.go', 'pkg/verify/*.go', '!pkg/*/*_test.go') }}
+      - name: Prove
+        run: |
+          # A module stays in its part when others are added, and so near its proofs.
+          modules=$(cd std && find . -name '*.sa' -printf '%h\n' | sort -u | sed 's|^\.|std|; s|/|.|g' | while read -r m; do
+            if (( $(cksum <<< "$m" | cut -d' ' -f1) % 4 == ${{ matrix.part }} )); then echo "${m//./::}"; fi
+          done)
+          test -n "$modules"
+          go run ./cmd/provestd $modules | tee log
+      # Only main keeps them. What a pull request keeps no other one can read, and there is
+      # room for 10 GB, so those of main had to go for it. Also when the run fails or is
+      # ended, so that the next one goes on from there. The name of such a part is its own,
+      # because what is kept under a name cannot be replaced.
+      - name: Keep the proofs
+        if: always() && github.event_name == 'push' && steps.earlier.outcome == 'success' && steps.earlier.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/saru/proofs/std
+          key: ${{ steps.earlier.outputs.cache-primary-key }}${{ job.status != 'success' && format(' {0}-{1}', github.run_id, github.run_attempt) || '' }}
+      - name: Slowest modules
+        if: always()
+        run: |
+          sed -nE 's/^(ok|FAIL) (std[^ ]*) ([0-9.]+)s.*$/\3 \2/p' log | sort -rn | head -20
