@@ -85,6 +85,26 @@ func TestRenewed(t *testing.T) {
 			"use my::regex\nuse std::container::tree\nuse std::html::template\nuse std::io::fs\nuse std::regexp\nx = regexp.quote(s) + template.read(p, tree.Tree(fs.File))\n",
 			"use my::regex\nuse std::collections::sorted\nuse std::template::pages\nuse std::fs::tree as fs\nuse std::regex as regexp\nx = regexp.escape(s) + pages.parse(p, sorted.Table(fs.File))\n",
 		},
+		"a module that became two": {
+			"use std::io::fs\nuse std::os  # both\n\nfn f(a: os.Folder, b: fs.Tree) -> string:\n    return f\"{os.read(os.variable(\"x\"))} {fs.below(a, b)}\"\n",
+			"use std::fs::tree\nuse std::fs\nuse std::os  # both\n\nfn f(a: fs.Directory, b: tree.Files) -> string:\n    return f\"{fs.read(os.variable(\"x\"))} {tree.join(a, b)}\"\n",
+		},
+		"of which only one is left": {
+			"use std::os  # files\nx = os.edit(\"a\")\n",
+			"use std::fs  # files\nx = fs.openToEdit(\"a\")\n",
+		},
+		"by a name of its own": {
+			"use std::os as system\nx = system.File(1)\n",
+			"use std::fs as system\nx = system.File(1)\n",
+		},
+		"both by a name of its own": {
+			"use std::os as system\nfs = system.File(1)\ny = system.input()\n",
+			"use std::fs as fs2\nuse std::os as system\nfs = fs2.File(1)\ny = system.input()\n",
+		},
+		"a module of which the names that moved are not used": {
+			"use std::os\nx = os.input()\n",
+			"use std::os\nx = os.input()\n",
+		},
 		"a value with the name of a module that moved": {
 			"use std::flag\nfn f(xs: List[flag.Flag]) -> int:\n    for flag in xs:\n        n += flag.Typed\n",
 			"use std::cli as flag\nfn f(xs: List[flag.Flag]) -> int:\n    for flag in xs:\n        n += flag.Typed\n",
@@ -102,6 +122,18 @@ func TestRenewed(t *testing.T) {
 				t.Errorf("it changes again:\n%s", got)
 			}
 		})
+	}
+}
+
+// The use lines of all files of a module count for each of them.
+func TestRenewedBeside(t *testing.T) {
+	t.Parallel()
+	spec, code := "use std::os\nfn f(x: os.File) -> int:\n    return 1\n", "x = os.variable(os.read(y))\n"
+	if got := Renewed("spec.sa", spec, code); got != "use std::fs\nuse std::os\nfn f(x: fs.File) -> int:\n    return 1\n" {
+		t.Errorf("got:\n%s", got)
+	}
+	if got := Renewed("code.sa", code, spec); got != "x = os.variable(fs.read(y))\n" {
+		t.Errorf("got:\n%s", got)
 	}
 }
 

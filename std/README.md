@@ -14,14 +14,15 @@ The path of a module says what it is about to somebody who knows neither Go nor 
 | `Plus`, `Ordered` and others, in `builtin/operators` | What makes `+`, `<` and the other operators work for a type of one's own, and `min` and `max`. A name of the program wins over them |
 | `string` and `char`, in `builtin/string` and `builtin/char` | The two types, what they can do, and the laws of which bytes are text. Letters are those of all of Unicode, as in `s.toLower()` and `c.isLetter()` |
 | `int`, `f64` and `bool`, in `builtin/int` and so on | Numbers in text and back: `int.parse(s)`, `n.format(16)`, `x.formatFixed(2)` |
-| `effects`, in `builtin/effects` | All that a call did over the network and with files, for promises, such as how many connections it opened and what it sent. `net`, the client of `net/http` and `os` promise it |
+| `effects`, in `builtin/effects` | All that a call did over the network and with files, for promises, such as how many connections it opened and what it sent. `net`, the client of `net/http`, `fs` and `os` promise it |
 | `math` | Functions on floats |
 | `math/big` | Whole numbers of any size, fractions, floats with as many digits as wanted, and prime numbers |
 | `math/complex` | Complex numbers |
 | `math/bits` | What `& \| ^ << >>` mean, laws about them, and counting, turning and reversing bits |
 | `random/seeded` | Random numbers that a seed decides, spread evenly or as nature and texts spread them, and `ChaCha8`, whose numbers nobody foresees who does not know the seed |
 | `errors` | What files and connections can fail with, as a type with a case for each. Every other module declares such a type for its own failures, so Go's `errors.New` and `errors.Is` have no counterpart |
-| `os` | Programs, files as a whole or open, what is known of them, whom they belong to, locks on parts of open files, links, directories, one that no path leads out of, arguments, the environment and the terminal |
+| `fs` | Files as a whole or open, what is known of them, whom they belong to, locks on parts of open files, links, directories, and one that no path leads out of |
+| `os` | What a program was started with and what is around it: the standard streams, variables, the process, the computer, the current directory and those of the user |
 | `os/process` | Starting other programs, talking to them and waiting for their end, also for a limited time |
 | `os/user` | The users and groups of the computer |
 | `os/signal` | Getting signals, such as that of Ctrl-C, instead of what they do |
@@ -183,10 +184,10 @@ These packages have no module of their own, because something else does their wo
 | `iter` | anything with a method `receive` that gives an `Option`, which `for` goes through |
 | Functions that say in one word what an expression says | that expression: `Compare` is `==` and `Ordered`, `ContainsAny` is `findAny(…) is Some`, `ContainsFunc` is `any(…)` |
 | `container/ring` | a list and `%` |
-| `io/ioutil`, `encoding/json/v2`, `math/rand/v2` | `io` and `os`, `encoding/json`, `random/seeded`: Go keeps two versions of each |
+| `io/ioutil`, `encoding/json/v2`, `math/rand/v2` | `io` and `fs`, `encoding/json`, `random/seeded`: Go keeps two versions of each |
 | `crypto`, `crypto/elliptic`, `crypto/x509/pkix` | the modules below them |
 | `time/tzdata` | `time` |
-| `path/filepath` | `path`, `fs/tree` and `os.absolute`: all systems that Saru builds for write paths with `/` |
+| `path/filepath` | `path`, `fs/tree` and `fs.absolute`: all systems that Saru builds for write paths with `/` |
 | `hash/maphash` | the function `hash(x)` of the language, which takes a value of any type and changes with each start of a program |
 | `embed` | [`embed("file")`](../skills/saru/references/programs.md#files-in-a-program) in the language |
 | `unsafe` | direct access to memory, in the [roadmap](../ROADMAP.md) |

@@ -16,6 +16,9 @@ func (m *module) now(name string) string {
 	if !ok || !m.std() {
 		return ""
 	}
+	if in, name, ok := r.Elsewhere(); ok {
+		return fmt.Sprintf("; it is %s.%s of %s now, and saru fmt changes it by itself", lastOf(in), name, in)
+	}
 	_, last, _ := strings.Cut(r.New, ".")
 	switch r.Is() {
 	case "method":

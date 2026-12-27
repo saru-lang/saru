@@ -26,6 +26,8 @@ func before(m *Module, i *Item) string {
 		switch {
 		case r.Module == ofLibrary+m.Name && r.New == name:
 			add(r.Old)
+		case r.Module != "" && r.New == ofLibrary+m.Name+"."+name:
+			add(strings.TrimPrefix(r.Module, ofLibrary) + "::" + r.Old)
 		case m.Type != "" && strings.TrimSuffix(r.New, "()") == name:
 			add(strings.TrimPrefix(r.Module, ofLibrary) + "::" + r.Old)
 		case r.Module == "" && r.New == ofLibrary+m.Name && (i.Kind == aType || i.Kind == aFunction && i.Of == ""):

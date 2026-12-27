@@ -124,7 +124,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 			u := order[i].uses[short]
 			outside := order[i].pkg != nil && !order[i].pkg.Std
 			if outside && (u.text == syscallPath || u.text == "std/syscall") { // as it was before 0.4.0
-				core.Fail(u.pos, "effect", "only the standard library reaches the operating system; files are in std::os and connections in std::net")
+				core.Fail(u.pos, "effect", "only the standard library reaches the operating system; files are in std::fs and connections in std::net")
 			}
 			pkg, path, found := order[i].pkg.find(u.text, lib)
 			mine := pkg == order[i].pkg || order[i].std() && (pkg == nil || pkg.Std)

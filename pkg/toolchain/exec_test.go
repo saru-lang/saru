@@ -12,8 +12,8 @@ import (
 // others starts programs that each Unix has. It gives 0, or the number of the
 // first check that fails.
 const others = `use std::errors
+use std::fs
 use std::io
-use std::os
 use std::os::process
 use std::time
 
@@ -69,11 +69,11 @@ fn talks() -> Result[int, errors.Problem]:
     killed = try sleeper.wait()
     if killed != process.Signal(15):
         return Ok(4)
-    file = try os.create("out")
+    file = try fs.create("out")
     writerCommand = process.command("echo", ["hello"])
     mut writer = try writerCommand.start(process.Nowhere, process.To(file.id), process.Same)
     _ = try writer.wait()
-    mut back = try os.open("out")
+    mut back = try fs.open("out")
     told = try io.readAll(mut back, 100)
     if told != "hello\n":
         return Ok(5)

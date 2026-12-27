@@ -23,11 +23,11 @@ import (
 
 const filer = `use std::crypto::tls
 use std::errors
+use std::fs
 use std::net::http
 use std::net::http::files
 use std::net::http::routes
 use std::net::http::stream
-use std::os
 use std::time
 
 # With a certificate it speaks HTTPS.
@@ -42,12 +42,12 @@ impl f(address: bytes, root: bytes, certificate: bytes, key: bytes) -> int:
 fn pages(root: bytes) -> Result[routes.Table, errors.Problem]:
     open = try files.openDirectory(root)
     held = try files.openDirectory(f"{root}/private")
-    fresh = try os.openRoot(root)
+    fresh = try fs.openRoot(root)
     return Ok(routes.newTable([
         routes.below("/d", open),
         routes.below("/d/private", routes.LoginGuard("private", [http.Login("ann", "b")], held)),
-        routes.below("/t", files.newTree(os.Directory(root.clone()))),
-        routes.below("/t/private", routes.LoginGuard("private", [http.Login("ann", "b")], files.newTree(os.Directory(f"{root}/private")))),
+        routes.below("/t", files.newTree(fs.Directory(root.clone()))),
+        routes.below("/t/private", routes.LoginGuard("private", [http.Login("ann", "b")], files.newTree(fs.Directory(f"{root}/private")))),
         routes.get("/rest/{path...}", routes.Page(rest)),
         routes.below("/rest/private", routes.LoginGuard("private", [], routes.newWhole(routes.Page(rest)))),
         routes.below("/fresh", files.Directory(fresh, time.hour))

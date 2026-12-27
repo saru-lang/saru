@@ -172,7 +172,7 @@ func TestRenamed(t *testing.T) {
 			if name := strings.TrimSuffix(r.New, "()"); !home[name] && !home[name[strings.LastIndexByte(name, '.')+1:]] && (r.Is() == "method" || r.IsOfType()) {
 				t.Errorf("renamed.txt says that %s of %s is %s now, but there is none", r.Old, r.Module, r.New)
 			}
-		case home[strings.TrimSuffix(r.New, "()")]:
+		case home[strings.TrimSuffix(r.New, "()")], there[r.New]:
 		case there[at+"."+r.Old] && !reused[r.Module+"."+r.Old]:
 			t.Errorf("renamed.txt says that %s of %s is %s now, but it is still there", r.Old, r.Module, r.New)
 		case !there[at+"."+r.New] && !elsewhere[r.New]:

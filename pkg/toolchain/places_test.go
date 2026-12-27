@@ -11,6 +11,7 @@ import (
 )
 
 const places = `use std::errors
+use std::fs
 use std::fs::tree
 use std::io
 use std::os
@@ -34,9 +35,9 @@ fn show(mut out: bytes, path: bytes, kind: tree.Kind):
         case Special:
             out.append(" special")
 
-fn tell(mut out: bytes, site: os.Directory) -> Result[Void, errors.Problem]:
+fn tell(mut out: bytes, site: fs.Directory) -> Result[Void, errors.Problem]:
     ensure true
-    mut all_ = tree.walk(os.Directory(site.path.clone()), ".")
+    mut all_ = tree.walk(fs.Directory(site.path.clone()), ".")
     for step in all_:
         match step:
             case Found(path, kind):
@@ -66,12 +67,12 @@ fn tell(mut out: bytes, site: os.Directory) -> Result[Void, errors.Problem]:
 
 fn change(mut out: bytes) -> Result[Void, errors.Problem]:
     ensure true
-    try os.createDirectories("new/deep/er")
-    try os.createDirectories("new/deep")
-    if os.createDirectories("a/one.txt/x") is Ok:
+    try fs.createDirectories("new/deep/er")
+    try fs.createDirectories("new/deep")
+    if fs.createDirectories("a/one.txt/x") is Ok:
         out.append("a directory below a file\n")
-    mut file = try os.createNew("new/places")
-    if os.createNew("new/places") is Ok:
+    mut file = try fs.createNew("new/places")
+    if fs.createNew("new/places") is Ok:
         out.append("made again\n")
     try file.write("0123456789")
     try file.writeAt("ab", 3)
@@ -86,38 +87,38 @@ fn change(mut out: bytes) -> Result[Void, errors.Problem]:
     out.append(part)
     out.push('\n')
     try file.truncate(8)
-    try os.setPermissions("new/places", 0o640)
-    try os.setModified("new/places", time.fromUnix(1234567890123456, time.microsecond))
-    try os.link("new/places", "new/second")
-    try os.symlink("places", "new/link")
-    out.append(try os.readLink("new/link"))
+    try fs.setPermissions("new/places", 0o640)
+    try fs.setModified("new/places", time.fromUnix(1234567890123456, time.microsecond))
+    try fs.link("new/places", "new/second")
+    try fs.symlink("places", "new/link")
+    out.append(try fs.readLink("new/link"))
     out.push('\n')
-    if try os.isSameFile("new/link", "new/second"):
+    if try fs.isSameFile("new/link", "new/second"):
         out.append("same\n")
-    if try os.isSameFile("a/one.txt", "new/second"):
+    if try fs.isSameFile("a/one.txt", "new/second"):
         out.append("wrongly the same\n")
-    link = try os.linkInfo("new/link")
+    link = try fs.linkInfo("new/link")
     show(mut out, "link is a", link.kind)
     out.push('\n')
     about = try file.info()
     out.append(about.size.decimal())
     out.push('\n')
-    if os.info("none") == Err(errors.NotFound):
+    if fs.info("none") == Err(errors.NotFound):
         out.append("not there\n")
-    try os.removeAll("a")
-    try os.removeAll("a")
-    out.append(try os.absolute("x/../new"))
+    try fs.removeAll("a")
+    try fs.removeAll("a")
+    out.append(try fs.absolute("x/../new"))
     out.push('\n')
-    mut temporary = try os.createTemporaryFile("saru-")
+    mut temporary = try fs.createTemporaryFile("saru-")
     try temporary.file.write("kept")
-    if (try os.read(temporary.path)) == "kept":
+    if (try fs.read(temporary.path)) == "kept":
         out.append("temporary\n")
-    try os.remove(temporary.path)
-    kept = try os.createTemporaryDirectory("saru-")
-    if (try os.info(kept)).permissions == 0o700:
+    try fs.remove(temporary.path)
+    kept = try fs.createTemporaryDirectory("saru-")
+    if (try fs.info(kept)).permissions == 0o700:
         out.append("own directory\n")
-    try os.removeAll(kept)
-    big = try os.open("new/places")
+    try fs.removeAll(kept)
+    big = try fs.open("new/places")
     mut section = io.Section(big, 2, 6)
     rest = try io.readAll(mut section, 100)
     out.append(rest)
@@ -127,7 +128,7 @@ fn change(mut out: bytes) -> Result[Void, errors.Problem]:
 fn all_(mut out: bytes, dir: bytes) -> Result[Void, errors.Problem]:
     ensure true
     try os.setCurrentDirectory(dir)
-    try tell(mut out, os.Directory("."))
+    try tell(mut out, fs.Directory("."))
     try change(mut out)
     return Ok
 

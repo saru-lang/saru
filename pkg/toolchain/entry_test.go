@@ -31,11 +31,12 @@ func began(t *testing.T, dir string, args ...string) (string, int) {
 func TestMainBegins(t *testing.T) {
 	t.Parallel()
 	const cat = `use std::errors
+use std::fs
 use std::os
 
 fn main(args: List[bytes]) -> Result[Void, errors.Problem]:
     for i in range(len(args)):
-        data = try os.read(args[i])
+        data = try fs.read(args[i])
         try os.output().write(data)
     return Ok
 `

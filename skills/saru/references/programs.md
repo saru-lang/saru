@@ -48,7 +48,7 @@ After a change to a `saru.toml` by hand, `saru add` brings `saru.lock` up to dat
 
 - Versions with the same first number promise to be compatible, and below 1.0.0 those with the same second number. When several packages need versions of one package that are compatible, all get the newest of these. Versions that are not compatible exist side by side, with types of their own.
 - To publish a version, push a tag such as `v1.2.0`. A package that others fetch cannot need a `../` path.
-- A package uses the network, files and other programs through `std::net`, `std::os` and the rest of the library, as a program does. A driver for a database holds a `net.Stream`, for example. Only what is in `std::internal` is closed to it. What it sends can be promised with `effects`.
+- A package uses the network, files and other programs through `std::net`, `std::fs` and the rest of the library, as a program does. A driver for a database holds a `net.Stream`, for example. Only what is in `std::internal` is closed to it. What it sends can be promised with `effects`.
 
 ## Programs
 
@@ -56,11 +56,12 @@ A directory with a file `main.sa` is a program, and any other is a library. The 
 
 ```python
 use std::errors
+use std::fs
 use std::os
 
 fn main(args: List[bytes]) -> Result[Void, errors.Problem]:
     for i in range(len(args)):
-        data = try os.read(args[i])
+        data = try fs.read(args[i])
         try os.output().write(data)
     return Ok
 ```
@@ -129,7 +130,7 @@ fn add(mut log: Log, record: bytes, ghost before: disk.Disk) -> Result[Void, err
 ```
 
 - `examples/log` has all of it: a log that adds records, the law that they survive, and how it opens what a loss of power has left.
-- `os.write` replaces a whole file. `disk.replacedWhole` says that the old or the new content is there at any time. The new one is sure to be there once the directory is synced too, by `sync` of a file that `os.open` gives for it, as `disk.directoryKeeps` says. A directory that you made needs the same for the one above it.
+- `fs.write` replaces a whole file. `disk.replacedWhole` says that the old or the new content is there at any time. The new one is sure to be there once the directory is synced too, by `sync` of a file that `fs.open` gives for it, as `disk.directoryKeeps` says. A directory that you made needs the same for the one above it.
 - After a `sync` that failed, a second one proves nothing. Read the file anew.
 - What was read is what the disk has only if nobody else changed the file. A promise about it says so with `disk.canExplain`.
 
