@@ -19,8 +19,15 @@ pub impl Pattern:
     invariant self.need == needByte(patterns.parse(self.text).value)
     invariant len(self.literal) == 0 or literalOk(patterns.parse(self.text).value, self.literal)
 
-    pub impl names(self) -> List[bytes]:
-        return self.groupNames.clone()
+    pub impl names(self) -> List[string]:
+        proof:
+            patterns.namesAreText(self.text)
+        return [string.fromValid(name.clone()) for name in self.groupNames]
+
+    pub impl group(self, name: string) -> Option[int]:
+        if name == "":
+            return None
+        return self.names().index(name)
 
     pub impl matches(self, s: bytes) -> bool:
         if len(self.literal) > 0:
@@ -280,15 +287,15 @@ pub impl Pattern:
         ensure r == Pattern(text)
         parsed = patterns.parse(text)
         proof:
-            assert parsed is Some
+            assert parsed is Ok
         match move parsed:
-            case Some(value):
+            case Ok(value):
                 proof:
                     assert value == patterns.parse(text).value
                 return Pattern(
                     text, names, machine, leadByte(value), needByte(value), literalBytes(value)
                 )
-            case None:
+            case Err(_):
                 proof:
                     assert false
                 return Pattern(text, names, machine, -1, -1, "")
@@ -1734,16 +1741,45 @@ impl nameStop(t: bytes, i: int) -> int:
 impl isNameChar(c: int) -> bool:
     return 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '_'
 
-pub impl compile(text: bytes) -> Option[Pattern]:
+pub impl compile(text: bytes) -> Result[Pattern, Problem]:
     p = patterns.parse(text)
-    if p is None:
-        return None
+    if p is Err:
+        return Err(Malformed(p.why))
     if not building.isShort(p.value):
-        return None
+        return Err(TooLong)
     proof:
         building.stepsFit(p.value)
     machine = matching.machine(building.steps(p.value))
-    return Some(Pattern.of(text.clone(), p.value.names.clone(), machine))
+    return Ok(Pattern.of(text.clone(), p.value.names.clone(), machine))
+
+proof malformedWithin(text: bytes, at: int):
+    patterns.failsWithin(text)
+
+proof groupsAreTexts(pattern: Pattern, s: string, group: int):
+    p = patterns.parse(pattern.text).value
+    found = firstFrom(p, s, 0)
+    textsAreApart(p, s)
+    sameSearch(p, s, 0)
+    foundIsCut(building.steps(p), s, 0, len(p.names))
+    matchIsApart(s, found.value)
+    groupIsText(s, matchOf(found.value), group)
+    span = matchOf(found.value).groups[group]
+    if span is Some:
+        assert isCut(s, span.value.start)
+        assert groupText(s, matchOf(found.value), group) == s.bytes[span.value.start:span.value.end]
+
+impl Match:
+    pub impl text(self, s: string, group: int) -> Option[string]:
+        if group < 0 or group >= len(self.groups):
+            return None
+        match self.groups[group]:
+            case None:
+                return None
+            case Some(span):
+                whole: view bytes = s
+                if not 0 <= span.start <= len(whole):
+                    return None
+                return string.from(part(whole, span.start, span.end).clone())
 
 pub impl escape(s: string) -> string:
     b: view bytes = s

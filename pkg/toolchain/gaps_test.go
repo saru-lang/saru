@@ -83,9 +83,9 @@ fn swapped(groups: List[string]) -> string:
 impl f(s: bytes) -> bytes:
     mut out: bytes = []
     match regex.compile("(a+)|(b)c*|x*"):
-        case None:
+        case Err(_):
             pass
-        case Some(e):
+        case Ok(e):
             for line in s.split("\n"):
                 text = string.from(line.clone())
                 if text is Some and text.value.countBytes() < 1000:

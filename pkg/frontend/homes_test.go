@@ -122,6 +122,8 @@ func TestMethodsOfTypesOfTheLanguage(t *testing.T) {
 		"elements without an order":           {"type P(a: int)\n\nfn f(xs: List[P]) -> List[P]:\n    return xs.sort()\n", "", "P does not implement Ordered"},
 		"any elements":                        {"fn f[T](xs: List[T]) -> List[T]:\n    return xs.sort()\n", "", "T does not implement Ordered"},
 		"a method on the type":                {"fn f(xs: List[int]) -> List[int]:\n    return List.sort(xs)\n", "", "sort is a method: write x.sort(...) for List.sort(x, ...)"},
+		"a law of char":                       {"law f(c: char):\n    ensure c.isSameIgnoringCase(c.nextCase())\n", "proof f(c: char):\n    char.fourCasesAtMost(c)\n", ""},
+		"a law of char on a value":            {"law f(c: char):\n    ensure c.isSameIgnoringCase(c.nextCase())\n", "proof f(c: char):\n    c.fourCasesAtMost()\n", "write char.fourCasesAtMost(...)"},
 		"a law on a value":                    {"law f(xs: List[int]):\n    ensure len(xs.sort()) == len(xs)\n", "proof f(xs: List[int]):\n    xs.sortLen()\n", "sortLen is a law of List and no method: write List.sortLen(...)"},
 		"a law of the type":                   {"law f(xs: List[int]):\n    ensure len(xs.sort()) == len(xs)\n", "proof f(xs: List[int]):\n    List.sortLen(xs)\n", ""},
 		"a helper of the home":                {"fn f(xs: List[int]) -> Option[int]:\n    return xs.indexFrom(1, 0)\n", "", "only the module std::builtin::list can use indexFrom"},

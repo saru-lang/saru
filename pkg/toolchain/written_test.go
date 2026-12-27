@@ -171,8 +171,8 @@ impl run(n: int) -> bytes:
         out.append(f"{filled(source, "ü<")}\n")
     out.append(f"{page("<b title=\"é{{.}}\">{{.}}漢</b>", "ü<")} {page("<{{.}}>", "a")}\n")
     match regex.compile("(é|x)+(.)"):
-        case None: pass
-        case Some(e):
+        case Err(_): pass
+        case Ok(e):
             text = "aéé漢b漢x😀c"
             out.append(f"{e.replace(text, "[$1ü$2$$]")} {e.replaceBy(text, around)}\n")
             out.append(f"{string.join(e.split(text), "|")}\n")

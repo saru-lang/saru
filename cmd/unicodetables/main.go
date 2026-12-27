@@ -84,10 +84,16 @@ func classOf(r rune) uint8 {
 	panic(fmt.Sprintf("unknown property bits %#x at U+%04X", m, r))
 }
 
-// deltasOf gives the differences to the upper, lower and title letters.
-func deltasOf(c int) [3]int {
+// deltasOf gives the differences to the upper, lower and title letters, and to
+// the next of the letters that differ only in their case.
+func deltasOf(c int) [4]int {
 	r := rune(c)
-	return [3]int{int(unicode.ToUpper(r)) - c, int(unicode.ToLower(r)) - c, int(unicode.ToTitle(r)) - c}
+	return [4]int{
+		int(unicode.ToUpper(r)) - c,
+		int(unicode.ToLower(r)) - c,
+		int(unicode.ToTitle(r)) - c,
+		int(unicode.SimpleFold(r)) - c,
+	}
 }
 
 // blocksOf cuts values into blocks of blockSize, and returns the index of the
@@ -206,8 +212,8 @@ func main() {
 	kindLimit := (maxKind/blockSize + 1) * blockSize
 	kindIndex, kindBlocks := blocksOf(classes[:kindLimit])
 
-	deltas := [][3]int{{0, 0, 0}}
-	deltaId := map[[3]int]uint8{{0, 0, 0}: 0}
+	deltas := [][4]int{{}}
+	deltaId := map[[4]int]uint8{{}: 0}
 	ids := make([]uint8, maxRune)
 	maxCase := 0
 	for c := 0; c < maxRune; c++ {
@@ -229,33 +235,12 @@ func main() {
 	caseLimit := (maxCase/blockSize + 1) * blockSize
 	caseIndex, caseBlocks := blocksOf(ids[:caseLimit])
 
-	var upper, lower, title []int
+	var upper, lower, title, next []int
 	for _, d := range deltas {
 		upper = append(upper, d[0])
 		lower = append(lower, d[1])
 		title = append(title, d[2])
-	}
-
-	// The characters whose simple folding is not what lower and upper give.
-	var foldFrom, foldTo []int
-	for c := 0; c < maxRune; c++ {
-		r := rune(c)
-		want := unicode.ToLower(r)
-		if want == r {
-			want = unicode.ToUpper(r)
-		}
-		if c < 128 {
-			want = r
-			if 'A' <= r && r <= 'Z' {
-				want = r + 32
-			} else if 'a' <= r && r <= 'z' {
-				want = r - 32
-			}
-		}
-		if got := unicode.SimpleFold(r); got != want {
-			foldFrom = append(foldFrom, c)
-			foldTo = append(foldTo, int(got))
-		}
+		next = append(next, d[3])
 	}
 
 	fmt.Println("# Tables of Unicode properties and letter case, made by cmd/unicodetables")
@@ -273,6 +258,5 @@ func main() {
 	printList("upperDeltaTable", upper, false)
 	printList("lowerDeltaTable", lower, false)
 	printList("titleDeltaTable", title, false)
-	printList("foldFromTable", foldFrom, false)
-	printList("foldToTable", foldTo, true)
+	printList("nextDeltaTable", next, true)
 }
