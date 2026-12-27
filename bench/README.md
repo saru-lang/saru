@@ -56,6 +56,16 @@ The ratio is to the fastest rival for each program, so a mean of 1 is more than 
 
 `sh bench/hardware.sh` does the same for a release on a Linux machine with an x86-64 processor, and checks for races there.
 
+[speed.yml](../.github/workflows/speed.yml) compares each release with the one before it on x86-64 and on ARM64, and opens an issue if something became clearly slower on both. On one alone it is mostly the place that the code has in the program: `go run ./bench/library -data FILE` and a count of the instructions tell. `gh workflow run speed.yml` does this for `main` before a tag, and `-f new=VERSION -f old=VERSION` for any two versions. The same on your machine, with a checkout of each version:
+
+```sh
+git worktree add ../old v0.3.0
+go run ./bench -old ../old
+go run ./bench/library -old ../old
+```
+
+Each version makes the programs from its own sources and with its own compiler. The two run by turns, and a program counts as slower if it takes more than 1.05 times as long in the middle of all pairs, and more than 1.03 times with a certainty of 98%, in two measurements.
+
 ### Adding a program
 
 A program is a directory in [programs](programs) with one directory for each language: `saru`, `c`, `cpp`, `rust` and `go`. The last four have a `main` file, and what several programs of a language need is in [programs/shared](programs/shared). The Saru version of `shop` is also an example, in [examples/shop](../examples/shop). Each has a line in [programs.go](programs.go). It reads a file or takes a number, and prints a result that is wrong if any part of the work was left out.
