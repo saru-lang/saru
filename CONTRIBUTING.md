@@ -2,6 +2,8 @@
 
 Most of Saru is written by agents, and so are most changes to it. A person decides what the language should do, which happens in [issues](https://github.com/saru-lang/saru/issues). Describe the problem there first, with a program that shows it. [AGENTS.md](AGENTS.md) has what an agent needs to know before it changes this repository, such as which checks to run when.
 
+The spec is what decides. In Saru, code is right because its spec is right and the code is proved, not because tests pass. So a change to the library begins in `spec.sa`, and a mistake in proved code is repaired there first. [What makes the library right](AGENTS.md#what-makes-the-library-right) says how.
+
 ## Building
 
 Building the compiler takes Go:
