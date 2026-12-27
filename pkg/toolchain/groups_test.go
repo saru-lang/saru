@@ -22,7 +22,9 @@ import (
 //   - slow: programs that are written by chance
 //   - mutants: TestMutants, which has jobs of its own
 //
-// TESTS names the groups to run, and all run without it. PART=0/4 takes every fourth of
+// TESTS names the groups to run, and all run without it. With runs among them, only those
+// tests run that start a program on this machine: what the checker says does not depend on
+// the system, so one system is enough for the others. PART=0/4 takes every fourth of
 // them. CHANGED has the paths of changed files, and then a test of the library runs only
 // if its file is one of them or names a changed module, and those of the group examples try
 // only what has a changed file. A test that is split runs in every
@@ -73,15 +75,24 @@ func chosen(tests, part, changed string) ([]string, bool, error) {
 		return nil, false, fmt.Errorf("found no tests: %v", err)
 	}
 	groups, paths := strings.Split(tests, ","), strings.Fields(changed)
-	var out []string
+	texts := map[string]string{}
 	for _, file := range files {
 		text, err := os.ReadFile(file)
 		if err != nil {
 			return nil, false, err
 		}
-		for _, m := range testFunc.FindAllStringSubmatch(string(text), -1) {
+		texts[file] = string(text)
+	}
+	var run map[string]bool
+	if slices.Contains(groups, "runs") {
+		run = thatRun(texts)
+	}
+	var out []string
+	for _, file := range files {
+		text := texts[file]
+		for _, m := range testFunc.FindAllStringSubmatch(text, -1) {
 			group := groupOf(file, m[1])
-			if tests != "" && !slices.Contains(groups, group) || group == "library" && len(paths) > 0 && !concerns(file, string(text), paths) {
+			if tests != "" && !slices.Contains(groups, group) || group == "library" && len(paths) > 0 && !concerns(file, text, paths) || run != nil && !run[m[1]] {
 				continue
 			}
 			if group == "examples" && len(paths) > 0 && !slices.ContainsFunc(paths, ofExamples) {
@@ -106,6 +117,34 @@ func chosen(tests, part, changed string) ([]string, bool, error) {
 		}
 		return in != of
 	}), true, nil
+}
+
+var anyFunc = regexp.MustCompile(`(?ms)^func (?:\([^)]*\) )?(\w+)[\[(].*?^}`)
+
+var called = regexp.MustCompile(`(?:^|[^.\w]|\bexec\.)(\w+)\(`)
+
+// thatRun gives the functions that start a program or call one which asks what this machine
+// can run, be it through others.
+func thatRun(texts map[string]string) map[string]bool {
+	calls := map[string][]string{}
+	for _, text := range texts {
+		for _, m := range anyFunc.FindAllStringSubmatch(text, -1) {
+			_, body, _ := strings.Cut(m[0], "{\n")
+			for _, c := range called.FindAllStringSubmatch(body, -1) {
+				calls[m[1]] = append(calls[m[1]], c[1])
+			}
+		}
+	}
+	out := map[string]bool{"hosted": true, "tested": true, "targets": true, "Command": true, "CommandContext": true, "TestDiskIsThatOfTheSystem": true}
+	for more := true; more; {
+		more = false
+		for f, to := range calls {
+			if !out[f] && slices.ContainsFunc(to, func(n string) bool { return out[n] }) {
+				out[f], more = true, true
+			}
+		}
+	}
+	return out
 }
 
 // partOf reads what PART says, which is all if it says nothing.
@@ -233,6 +272,14 @@ func TestGroups(t *testing.T) {
 		}
 	}
 	dirs := []string{"../../examples/json", "../../bench/programs/json/saru", "../../examples/words"}
+	runs := names("language,library,examples,runs", "", "")
+	for test, want := range map[string]bool{"TestExamplesRunAsTheySay": true, "TestChatter": true, "TestServiceSpeaksHTTP": true, "TestKeychains": true, "TestDiskIsThatOfTheSystem": true, "TestEffects": false, "TestExamplesAreProved": false, "TestRandomPrograms": false} {
+		if slices.Contains(all, test) && slices.Contains(runs, test) != want {
+			t.Errorf("runs has %s: %t", test, !want)
+		} else if !slices.Contains(all, test) {
+			t.Errorf("there is no %s", test)
+		}
+	}
 	for _, c := range []struct {
 		changed string
 		want    []string
