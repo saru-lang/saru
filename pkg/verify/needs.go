@@ -129,6 +129,16 @@ func (g *gen) moves(d *core.Def) map[string]bool {
 	return out
 }
 
+// contains says that part is in t. It looks at each part once, since terms share theirs.
 func contains(t, part *kernel.Term) bool {
-	return t.Key() == part.Key() || slices.ContainsFunc(t.Args, func(a *kernel.Term) bool { return contains(a, part) })
+	been, key := map[*kernel.Term]bool{}, part.Key()
+	var in func(t *kernel.Term) bool
+	in = func(t *kernel.Term) bool {
+		if been[t] {
+			return false
+		}
+		been[t] = true
+		return t.Key() == key || slices.ContainsFunc(t.Args, in)
+	}
+	return in(t)
 }

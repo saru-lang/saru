@@ -1,6 +1,7 @@
 package toolchain
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -369,5 +370,49 @@ lemma readsProduct(before: bytes, operator: Operator, left: Expression, right: E
 		if r := check(t, map[string]string{"a.sa": strings.Replace(source, right, wrong, 1)}); r.OK {
 			t.Errorf("it proves %s", wrong)
 		}
+	}
+}
+
+// What a def says of all elements but the last is shown by itself, and has names for values as
+// the proof around it does. How many facts are known decides which numbers these have, so one
+// program alone would soon not show any more that they stay apart.
+func TestValuesOfAProofWithinAnother(t *testing.T) {
+	t.Parallel()
+	const slots = `type Slot(from: int, to: int)
+
+fn isBusy(busy: List[Slot], minute: int) -> bool:
+    return any(slot.from <= minute < slot.to for slot in busy)
+
+fn isFree(busy: List[Slot], minute: int) -> bool:
+    return all(minute < slot.from or slot.to <= minute for slot in busy)
+
+`
+	for name, code := range map[string]string{
+		"a loop": `fn copied(xs: List[Slot]PARAMS) -> List[Slot]:
+REQUIRES    ensure all(isBusy(result, m) == isBusy(xs, m) for m in range(1440))
+    mut out: List[Slot] = []
+    for i, x in xs:
+        invariant all(isBusy(out, m) == isBusy(xs[:i], m) for m in range(1440))
+        out.push(x)
+    return out
+`,
+		"a lemma": `lemma appends(out: List[Slot], xs: List[Slot], i: intPARAMS):
+REQUIRES    require 0 <= i < len(xs) and all(isFree(out, m) == isFree(xs[:i], m) for m in range(1440))
+    ensure all(isFree(out + [xs[i]], m) == isFree(xs[:i + 1], m) for m in range(1440))
+    pass
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var params, requires strings.Builder
+			for i := range 30 {
+				source := slots + strings.NewReplacer("PARAMS", params.String(), "REQUIRES", requires.String()).Replace(code)
+				if r := check(t, map[string]string{"a.sa": source}); !r.OK {
+					t.Fatalf("with %d more facts: %v", i, r.Diagnostics)
+				}
+				fmt.Fprintf(&params, ", n%d: int", i)
+				fmt.Fprintf(&requires, "    require n%d >= %d\n", i, i)
+			}
+		})
 	}
 }

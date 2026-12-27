@@ -1,6 +1,7 @@
 package toolchain
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -86,5 +87,37 @@ lemma wrong(a: List[int], b: List[int]):
 		if len(r.Diagnostics) != 1 || strings.Contains(r.Diagnostics[0].Note, "induction") {
 			t.Errorf("it says %v", r.Diagnostics)
 		}
+	}
+}
+
+// Each line has the one before it twice, so a goal that is walked through as if it were a tree
+// takes twice as long for each.
+func TestAnInductionOverADeepGoal(t *testing.T) {
+	t.Parallel()
+	var lines strings.Builder
+	last := "power(n)"
+	for i := range 40 {
+		fmt.Fprintf(&lines, "    s%d = pair(%s, %s)\n", i, last, last)
+		last = fmt.Sprintf("s%d", i)
+	}
+	r := check(t, map[string]string{"spec.sa": `fn total(xs: List[int]) -> int:
+    decreases len(xs)
+    if len(xs) == 0:
+        return 0
+    return xs[0] + total(xs[1:])
+
+fn power(n: int) -> int:
+    decreases n
+    return 1 if n <= 0 else 2 * power(n - 1)
+
+fn pair(a: int, b: int) -> r: int:
+    ensure r == a or r == b or r == 0
+
+law deep(xs: List[int], n: int):
+    require total(xs) >= 0
+` + lines.String() + "    ensure " + last + " == pair(1, " + last + ")\n",
+		"a.sa": "impl pair(a: int, b: int) -> int:\n    return a\n\nproof deep(xs: List[int], n: int):\n    pass\n"})
+	if len(r.Diagnostics) != 1 || !strings.Contains(r.Diagnostics[0].Note, "power(n) calls itself") {
+		t.Errorf("it says %v", r.Diagnostics)
 	}
 }
