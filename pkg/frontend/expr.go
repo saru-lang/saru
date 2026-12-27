@@ -451,6 +451,7 @@ func (p *parser) unary() *core.Expr {
 				p.list("(", ")", func() { e.Arms = append(e.Arms, p.field()) })
 				break
 			}
+			p.mayAsk(n)
 			e = node(core.Method, t.pos, e)
 			p.given(e)
 			if e.Name, e.Targs = n.text, targs; n.text == results {
@@ -559,6 +560,8 @@ func (p *parser) primary() *core.Expr {
 	}
 	if textTypes[t.text] && (p.is(".") || p.src.declaresText()) {
 		p.needsText(t.pos)
+	} else if homes[t.text] != nil && t.kind == 'n' && p.is(".") {
+		// List.sortHas(xs, y) names what the home of the type has
 	} else if !t.names() {
 		core.Fail(t.pos, "syntax", "expected an expression, found %q%s", t.text, foreign[t.text])
 	}

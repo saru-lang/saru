@@ -21,6 +21,8 @@ export interface Item {
 
 export interface Module {
   name: string;
+  /** The type of the language whose methods these are. They need no use line. */
+  type?: string;
   doc: string;
   file: string;
   items: Item[];

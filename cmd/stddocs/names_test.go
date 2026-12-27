@@ -17,7 +17,6 @@ var notYet = map[string]string{
 	"map":     "as cmp",
 	"ops":     "as cmp",
 	"set":     "as cmp",
-	"slices":  "as cmp",
 	"strconv": "as cmp",
 	"string":  "as cmp",
 	"strings": "as cmp",
@@ -139,7 +138,7 @@ func (m *Module) declares(name string) bool {
 // still there with the same meaning.
 func TestRenamed(t *testing.T) {
 	t.Parallel()
-	there := map[string]bool{}
+	there, home := map[string]bool{}, map[string]bool{}
 	for _, m := range library(t) {
 		there[ofLibrary+m.Name] = true
 		each(m.Items, func(i *Item) {
@@ -148,6 +147,7 @@ func TestRenamed(t *testing.T) {
 				name = i.Of + "." + name
 			}
 			there[ofLibrary+m.Name+"."+name] = true
+			home[name] = home[name] || m.Type != ""
 		})
 	}
 	moved, reused := map[string]string{}, map[string]bool{}
@@ -165,6 +165,10 @@ func TestRenamed(t *testing.T) {
 		case r.Module == "" && (there[r.Old] || !there[r.New]):
 			t.Errorf("renamed.txt says that %s is %s now", r.Old, r.New)
 		case r.Module == "":
+		case slices.Contains(std.AtHome(), r.Module):
+			if name := strings.TrimSuffix(r.New, "()"); !home[name] && (r.Is() == "method" || r.IsOfType()) {
+				t.Errorf("renamed.txt says that %s of %s is %s now, but there is none", r.Old, r.Module, r.New)
+			}
 		case there[at+"."+r.Old] && !reused[r.Module+"."+r.Old]:
 			t.Errorf("renamed.txt says that %s of %s is %s now, but it is still there", r.Old, r.Module, r.New)
 		case !there[at+"."+r.New] && !elsewhere[r.New]:

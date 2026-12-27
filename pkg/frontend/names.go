@@ -107,6 +107,12 @@ func (c *checker) absolute(name string) string {
 		}
 		return name
 	}
+	if of, rest, ok := strings.Cut(name, "."); ok {
+		if m, _ := c.atHomeOf(of, rest); m != nil {
+			c.shown(m, rest)
+			return m.full(rest)
+		}
+	}
 	if path := tables[tableOf(name)]; path != "" {
 		if m := c.mods[path]; m != nil && strings.Contains(name, ".") {
 			c.shown(m, name)

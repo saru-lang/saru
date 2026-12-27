@@ -384,7 +384,6 @@ func bothWays(t *testing.T, code string) string {
 func TestFunctionsKeptRun(t *testing.T) {
 	t.Parallel()
 	const all = `use std::map
-use std::slices
 interface Shape:
     fn area(self) -> int
     fn seen(self, take f: fn(int) -> int) -> int:
@@ -455,7 +454,7 @@ impl results() -> List[int]:
 `
 	for _, c := range []struct{ name, code, want string }{
 		{"a variable that changes", "    n = 5\n    f = adder(n)\n    out.push(f(1))\n    f = fn(x) = x * n\n    out.push(f(3))\n", "6 15"},
-		{"a list", "    xs = [10, 20]\n    mut fs: List[fn(int) -> int] = [inc, adder(3), fn(x) = xs[x % 2]]\n    fs.push(then(adder(1), adder(2)))\n    for g in fs:\n        out.push(g(4))\n    out.push(fs[2](1))\n    out.push(twice(fs[1], 1))\n    ys = slices.map([1, 2], fs[3])\n    out.push(ys[0] + ys[1])\n", "5 7 10 7 20 7 9"},
+		{"a list", "    xs = [10, 20]\n    mut fs: List[fn(int) -> int] = [inc, adder(3), fn(x) = xs[x % 2]]\n    fs.push(then(adder(1), adder(2)))\n    for g in fs:\n        out.push(g(4))\n    out.push(fs[2](1))\n    out.push(twice(fs[1], 1))\n    ys = [1, 2].map(fs[3])\n    out.push(ys[0] + ys[1])\n", "5 7 10 7 20 7 9"},
 		{"a chain that is copied and given up", "    a = then(then(adder(1), adder(2)), adder(3))\n    b = a.clone()\n    out.push(a(0))\n    f = a\n    out.push(b(1))\n    out.push(f(2))\n", "6 7 8"},
 		{"a function that gives functions", "    g = curried(1)\n    h = g(2)\n    out.push(h(3))\n    out.push(g(4)(5))\n    out.push(curried(6)(7)(8))\n", "123 145 678"},
 		{"one name in two loops", "    for x in range(2):\n        g = adder(x)\n        out.push(twice(g, 1) + applied(g, 1))\n    for x in range(2):\n        g = adder(x)\n        out.push(applied(g, 7))\n", "2 5 7 8"},

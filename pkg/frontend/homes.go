@@ -1,0 +1,358 @@
+package frontend
+
+import (
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/saru-lang/saru/pkg/core"
+	"github.com/saru-lang/saru/std"
+)
+
+// What a type of the language can do is in a module of the library, its home. Nobody
+// writes a use line for it:
+//
+//	xs.sort()               a method: a function of the home that takes a list first
+//	List.sortIsSorted(xs)   anything else that the home offers, such as a law
+//
+// Both are calls of a function with one full name, so nothing after the checker knows
+// of this, and a claim that was proved for every T is one about that function.
+//
+// Which function a name means must not depend on what T is. Code for any T is proved
+// once, but its text is looked at again for each T that it is used with, and there a
+// List[T] may be bytes, or the entries of a Map. So a name that List and one of these
+// have both is refused in the library, unless T can never be that. apartHomes shows it.
+
+// homeUse stands, with a path behind it, for a home.
+const homeUse = "}"
+
+const bytesWord = "bytes"
+
+// homes has the modules that say what the types of the language can do. A home can have
+// several, and only those are loaded of which the program names something. So what few
+// programs use and needs much, as coroutines, costs nobody else anything.
+var homes = map[string][]string{
+	listWord:  {"std/builtin/list", "std/builtin/list/parallel"},
+	bytesWord: {"std/builtin/bytes"},
+}
+
+// HomeAt gives the type of the language whose home is the module at a path, or "".
+func HomeAt(path string) string {
+	for word, parts := range homes {
+		if slices.Contains(parts, path) {
+			return word
+		}
+	}
+	return ""
+}
+
+// home gives the modules of a type of the language that the program has a use for.
+func (c *checker) home(word string) (out []*module) {
+	for _, path := range homes[word] {
+		if m := c.mods[path]; m != nil {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// atHomeOf finds what the home of a type has under a name.
+func (c *checker) atHomeOf(word, name string) (*module, *offer) {
+	for _, m := range c.home(word) {
+		if o := m.offers(name); o != nil {
+			return m, o
+		}
+	}
+	return nil, nil
+}
+
+// sparing says that only what the program uses of a module is looked at. A home is there
+// for one name, or for none if the name was a method of another type, and the library was
+// checked and proved as a whole before.
+func (c *checker) sparing(m *module) bool { return c.stdShown && m.std() && HomeAt(m.path) != "" }
+
+// mayAsk notes a word behind a dot that may be what a home offers.
+func (p *parser) mayAsk(t token) {
+	if _, ok := p.src.asked[t.text]; !ok {
+		p.src.asked[t.text] = t.pos
+	}
+}
+
+// needsHomes has a module use the homes of which it may name something. Nothing is known
+// of types yet, so it goes by the name alone, and reading a home for nothing is no harm.
+func (m *module) needsHomes(lib Library) {
+	if len(m.asked) == 0 {
+		return
+	}
+	for _, parts := range homes {
+		for _, path := range parts {
+			if m.is(path) {
+				continue
+			}
+			for line := range strings.Lines(lib(path)[path+"/"+specFile]) {
+				if pos, ok := m.asked[declaredIn(line)]; ok {
+					m.uses[homeUse+path] = token{text: path, pos: pos}
+					break
+				}
+			}
+		}
+	}
+}
+
+// declaredIn gives the name that a line of spec.sa declares, or "".
+func declaredIn(line string) string {
+	words := strings.Fields(line)
+	for len(words) > 1 && (words[0] == "pub" || words[0] == opaque) {
+		words = words[1:]
+	}
+	if len(words) < 2 || line[0] == ' ' || words[0] != "fn" && words[0] != "law" {
+		return ""
+	}
+	return words[1][:strings.IndexAny(words[1]+"(", "[(")]
+}
+
+// offer is a function or a law of a home.
+type offer struct {
+	first  *core.Type // what it takes first, as it is written
+	takes  int
+	params []typeParam
+	pos    core.Pos
+	law    bool
+}
+
+// offers finds a function or a law that a home declares, also one without pub.
+func (m *module) offers(name string) *offer {
+	of := func(d decl, ps []core.Param, law bool) *offer {
+		o := &offer{takes: len(ps), params: d.params, pos: d.pos, law: law}
+		if len(ps) > 0 {
+			o.first = ps[0].Type
+		}
+		return o
+	}
+	for _, s := range m.specs {
+		if s.Name == name {
+			return of(s.decl, s.Params, s.Law)
+		}
+	}
+	for _, f := range slices.Concat(m.contracts, m.fns) {
+		if f.Name == name {
+			return of(f.decl, f.Params, f.Proof)
+		}
+	}
+	for _, d := range m.defs {
+		if d.Name == name {
+			return of(d.decl, d.Params, false)
+		}
+	}
+	return nil
+}
+
+// method says that a value of the type word is what the function is called on.
+func (o *offer) method(word string) bool {
+	if t := o.first; o.law || t == nil {
+		return false
+	} else if word == bytesWord {
+		return isBytes(t) || t.Name == bytesWord
+	} else {
+		return t.IsSeq()
+	}
+}
+
+// homesOf gives the types whose methods a value of type t has: bytes can do all that a
+// list can.
+func homesOf(t *core.Type) []string {
+	switch {
+	case isBytes(t):
+		return []string{bytesWord, listWord}
+	case t.IsSeq():
+		return []string{listWord}
+	}
+	return nil
+}
+
+// atHome finds the function that a call of a method on a value of type t is, and gives
+// its full name, or "".
+func (c *checker) atHome(e *core.Expr, t *core.Type, code bool) string {
+	if commonly(e) {
+		return ""
+	}
+	for _, word := range homesOf(t) {
+		m, o := c.atHomeOf(word, e.Name)
+		if o == nil {
+			continue
+		}
+		c.here = e.Pos
+		if c.shown(m, e.Name); !o.method(word) {
+			what := "a function"
+			if o.law {
+				what = "a law"
+			}
+			core.Fail(e.Pos, "unknown-name", "%s is %s of %s and no method: write %s.%s(...)", e.Name, what, word, word, e.Name)
+		}
+		if code {
+			c.callable(m, e.Name)
+		}
+		return m.full(e.Name)
+	}
+	return ""
+}
+
+// ofHome finds what TYPE.NAME(...) means, if the home of the type has it. What is a
+// method is called on a value, so that there is one way to write it.
+func (c *checker) ofHome(e *core.Expr, word string) (string, bool) {
+	_, o := c.atHomeOf(word, e.Name)
+	if o == nil {
+		return "", false
+	}
+	if o.method(word) {
+		core.Fail(e.Pos, "syntax", "%s is a method: write x.%s(...) for %s.%s(x, ...)", e.Name, e.Name, word, e.Name)
+	}
+	return word + "." + e.Name, true
+}
+
+// formerly tells the new form of a function of a module that went into std/builtin.
+func (c *checker) formerly(e *core.Expr, short string) {
+	was, ok := c.at.mod.former[short]
+	if !ok {
+		return
+	}
+	old := short + "." + e.Name
+	now, known := std.Now(was.text, e.Name)
+	form := now.New
+	switch {
+	case !known:
+		core.Fail(e.Pos, "unknown-name", "there is no %s, and what %s had belongs to the types of the language", old, was.text)
+	case now.IsOfType():
+		form = strings.Replace(form, "()", "(...)", 1)
+	case now.Is() == "method":
+		_, name, _ := cutLast(form)
+		old, form = old+"(x, ...)", "x."+name+"(...)"
+	default:
+		old += "(a, b)"
+	}
+	core.Fail(e.Pos, "unknown-name", "%s is %s now, which needs no use line; saru fmt changes it by itself", old, form)
+}
+
+// noFormer refuses the use line of such a module where nothing names it.
+func (m *module) noFormer() {
+	for _, short := range slices.Sorted(maps.Keys(m.former)) {
+		core.Fail(m.former[short].pos, "unknown-module", "there is no %s: what it had belongs to the types of the language, as in xs.sort(), and needs no use line; saru fmt changes it by itself", m.former[short].text)
+	}
+}
+
+// meansAtHome turns a call of a method in promises and proofs into one of the function.
+func (c *checker) meansAtHome(e *core.Expr, t *core.Type) bool {
+	name := c.atHome(e, t, false)
+	if name != "" {
+		e.Kind, e.Name, e.Index = core.Call, name, spelled
+	}
+	return name != ""
+}
+
+// obscures refuses a method of what a value stands for if the type of the value has one with
+// this name, which promises do not know: a reader would take the one for the other.
+func (c *checker) obscures(e *core.Expr, t *core.Type) {
+	m := c.made[t.Name].of
+	if t.Kind != core.Named || m == nil || m.nameless || c.methodOf(m, e.Name) == nil {
+		return
+	}
+	if to := c.stands(t); len(homesOf(to)) > 0 && c.offeredAtHome(to, e.Name) {
+		core.Fail(e.Pos, "unknown-name", "to promises and proofs, a %s is a %s, whose %s is another one than that of %s; to use it, name the value first, as in xs: %s = ...", t, to, e.Name, t, to)
+	}
+}
+
+func (c *checker) offeredAtHome(t *core.Type, name string) bool {
+	return slices.ContainsFunc(homesOf(t), func(word string) bool {
+		_, o := c.atHomeOf(word, name)
+		return o != nil
+	})
+}
+
+// noText says that a string has no method because it is no list. Its bytes have one, and
+// whoever wants that one says so: to turn round the bytes of a text gives no text.
+func (c *checker) noText(e *core.Expr, t *core.Type) {
+	if isString(t) && c.offeredAtHome(text, e.Name) {
+		core.Fail(e.Pos, "unknown-name", "a string has no method %s; its bytes have, as in s.bytes.%s(...)", e.Name, e.Name)
+	}
+}
+
+// Homes gives the modules of the library that say what a type of the language can do, or
+// none if there is no such type.
+func Homes(word string) []string {
+	switch {
+	case textTypes[word]:
+		return []string{stringPath}
+	case tables[word] != "":
+		return []string{tables[word]}
+	}
+	return homes[word]
+}
+
+// apartHomes refuses a method in the home of a type if a value that has it could have
+// another one with the same name.
+func (c *checker) apartHomes() {
+	for _, word := range slices.Sorted(maps.Keys(homes)) {
+		for _, m := range c.home(word) {
+			for _, name := range slices.Sorted(maps.Keys(m.open)) {
+				if o := m.offers(name); o != nil && o.method(word) {
+					c.apartAtHome(word, m, name, o)
+				}
+			}
+		}
+	}
+}
+
+func (c *checker) apartAtHome(word string, m *module, name string, o *offer) {
+	twice := func(who string) {
+		core.Fail(o.pos, "duplicate", "%s cannot be a method of %s, because %s has one of this name: what it means would depend on the type at hand", name, word, who)
+	}
+	if n, every := everyValue[name]; builtins[name] && !(every && o.takes != n) {
+		twice("every list")
+	}
+	if c.lentBy(word+"."+name, m) {
+		twice("another module says that " + word)
+	}
+	if word != listWord {
+		return
+	}
+	if _, own := c.atHomeOf(bytesWord, name); (own != nil || c.lentBy(bytesWord+"."+name, m)) && c.reaches(o, m) {
+		twice("bytes, which is a List[u8],")
+	}
+	if (tableMeans[name] || c.lentBy(mapType+"."+name, m)) && c.isAnyList(o) {
+		twice("a Map, which promises see as the list of its entries,")
+	}
+}
+
+// isAnyList says that a method of lists asks nothing of the elements. An entry of a Map
+// implements no interface, as apartFromTexts shows.
+func (c *checker) isAnyList(o *offer) bool {
+	return slices.ContainsFunc(o.params, func(q typeParam) bool {
+		return q.bound == nil && o.first.Elem.Kind == core.Named && q.name == o.first.Elem.Name
+	})
+}
+
+// lentBy says that another module than m gives a type of the language a method.
+func (c *checker) lentBy(name string, m *module) bool {
+	f, d := c.fns[name], c.defs[name]
+	return f != nil && f.mod != m || d != nil && d.mod != m
+}
+
+// reaches says that bytes can be what a method of lists is called on.
+func (c *checker) reaches(o *offer, m *module) bool {
+	elem := o.first.Elem
+	i := slices.IndexFunc(o.params, func(q typeParam) bool { return elem.Kind == core.Named && q.name == elem.Name })
+	if i < 0 {
+		return elem.Kind == core.U8 || elem.Octet
+	}
+	return o.params[i].bound == nil || c.meetsBound(m, o.params[i], octet)
+}
+
+// meetsBound says that a type implements what a type parameter asks for.
+func (c *checker) meetsBound(m *module, q typeParam, t *core.Type) bool {
+	bad := func() (bad *core.Diagnostic) {
+		defer core.Catch(&bad)
+		c.bounds(q.bound.pos, []typeParam{q}, []*core.Type{t}, context{m, nil})
+		return nil
+	}()
+	return bad == nil
+}

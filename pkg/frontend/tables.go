@@ -297,6 +297,9 @@ func (c *checker) hasMeans(e *core.Expr) *core.Expr {
 	return out
 }
 
+// tableMeans has the methods of a Map that promises know.
+var tableMeans = map[string]bool{"get": true, "has": true, "put": true, "remove": true}
+
 // meansOfTable gives the call that a method of a Map is in promises: the function of
 // std::map with its name, which takes the Map and gives what it is then.
 func (c *checker) meansOfTable(e *core.Expr, t *core.Type) bool {
@@ -304,9 +307,7 @@ func (c *checker) meansOfTable(e *core.Expr, t *core.Type) bool {
 	if args == nil {
 		return false
 	}
-	switch e.Name {
-	case "get", "has", "put", "remove":
-	default:
+	if !tableMeans[e.Name] {
 		return false
 	}
 	c.here = e.Pos

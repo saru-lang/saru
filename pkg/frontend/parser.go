@@ -189,6 +189,8 @@ type module struct {
 	cases      map[string]string     // the type of each constructor that the file declares
 	contracts  []*fnDecl             // what that file says of functions that change something
 	uses       map[string]token      // short name to module path
+	former     map[string]token      // the same for modules that went into std/builtin
+	asked      map[string]core.Pos   // names behind a dot, which may be methods of a type of the language
 	seen       map[string]*module    // what uses names
 	embedded   map[string]bool       // the paths whose files the module has
 	hasText    bool                  // whether it declares string and char, as far as its form tells
@@ -693,6 +695,10 @@ func (p *parser) use() {
 	}
 	if dotted {
 		core.Fail(t.pos, "syntax", "write use %s%s; saru fmt does it by itself", usePath(t.text), as)
+	}
+	if goneUse([]token{{text: usePath(t.text)}}) {
+		p.src.former[short] = token{text: usePath(t.text), pos: t.pos}
+		return
 	}
 	if old, ok := p.src.uses[short]; ok && old.text != t.text {
 		core.Fail(t.pos, "duplicate", "two modules are called %s; give one another name, as in use %s as other", short, usePath(t.text))

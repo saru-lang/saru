@@ -413,10 +413,9 @@ fn f() -> int:
 		{"a view of coroutines", `fn f():
     ts = [spawn square(1)]
     _ = ts[0:1] #!`, "coroutine", "only be waited for"},
-		{"read by a nameless function", `use std::slices
-fn f(xs: List[int]) -> List[int]:
+		{"read by a nameless function", `fn f(xs: List[int]) -> List[int]:
     ts = [spawn square(1)]
-    return slices.map(xs, fn(x) = len(ts)) #!`, "coroutine", "nowhere else"},
+    return xs.map(fn(x) = len(ts)) #!`, "coroutine", "nowhere else"},
 		{"no name", `fn f():
     spawn square(1) #!`, "unused-result", ""},
 		{"a change after a coroutine without a name", `fn look(xs: List[int]):

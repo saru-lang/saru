@@ -2,15 +2,19 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/saru-lang/saru/pkg/frontend"
 	"github.com/saru-lang/saru/std"
 )
 
 // Module is what a module of the standard library offers.
 type Module struct {
 	Name string `json:"name"` // as a use line has it, without std
+	// Type is the type of the language whose methods these are, which need no use line.
+	Type string `json:"type,omitempty"`
 	Doc  string `json:"doc"`
 	File string `json:"file"`
 	// Items are in the order of spec.sa.
@@ -103,14 +107,23 @@ func module(name string) (*Module, error) {
 			}
 		}
 	}
-	r := &reader{Module: &Module{Name: strings.TrimPrefix(name, ofLibrary), Doc: spec.top(), File: at + "/" + specFile}, code: code, ids: map[string]int{}}
+	r := &reader{Module: &Module{Name: strings.TrimPrefix(name, ofLibrary), Type: frontend.HomeAt(at), Doc: spec.top(), File: at + "/" + specFile}, code: code, ids: map[string]int{}}
 	for _, d := range promised {
 		if i := r.item(d); i != nil {
+			if r.Type != "" {
+				i.Of = r.Type
+				if i.Kind == aFunction && takesFirst.MatchString(plain(i.Sig)) {
+					i.Kind = aMethod
+				}
+			}
 			r.Items = append(r.Items, i)
 		}
 	}
 	return r.Module, nil
 }
+
+// takesFirst says that a function takes a list first, which makes it a method of List.
+var takesFirst = regexp.MustCompile(`^[^(]*\(\w+: (view )?(List\[|bytes\b)`)
 
 type reader struct {
 	*Module

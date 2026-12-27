@@ -112,6 +112,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 	}
 	names := map[string]int{"bits": 1, "syscall": 1, stringType: 1, "map": 1, "set": 1}
 	for i := 0; i < len(order); i++ {
+		order[i].needsHomes(lib)
 		for _, short := range slices.Sorted(maps.Keys(order[i].uses)) {
 			u := order[i].uses[short]
 			if outside := order[i].pkg != nil && !order[i].pkg.Std; outside && u.text == "std/syscall" {
@@ -137,6 +138,8 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 				m.prefix = "syscall"
 			} else if path == stringPath {
 				m.prefix = stringType
+			} else if word := HomeAt(path); word != "" {
+				m.prefix = word
 			} else if path == mapPath || path == setPath {
 				m.prefix = path[len("std/"):]
 			} else if path == coroutinesPath || path == machinePath || path == entryPath {
@@ -169,6 +172,7 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 		c.apartFromConstants(m)
 	}
 	c.extend(order)
+	c.apartHomes()
 	c.storable(order)
 	for _, m := range order {
 		c.lawsOfTypes(m)
@@ -182,9 +186,14 @@ func load(root *Package, lib Library, proofs map[string]bool) (prog *core.Progra
 		}
 	}
 	for _, m := range order {
-		c.checkAll(m)
+		if !c.sparing(m) {
+			c.checkAll(m)
+		}
 	}
 	c.work()
+	for _, m := range order {
+		m.noFormer()
+	}
 	// What nothing uses is still worth a look.
 	c.unusedConstants(first)
 	c.work()
@@ -245,7 +254,8 @@ func (c *checker) work() {
 func (m *module) names() {
 	m.open, m.runs, m.pubs, m.cases = map[string]bool{}, map[string]bool{}, map[string]core.Pos{}, map[string]string{}
 	m.consts, m.uses, m.seen = map[string]*core.Expr{}, map[string]token{}, map[string]*module{}
-	m.typed, m.made = map[string]*core.Type{}, map[string]*constant{}
+	m.typed, m.made, m.asked = map[string]*core.Type{}, map[string]*constant{}, map[string]core.Pos{}
+	m.former = map[string]token{}
 }
 
 func (m *module) parse(files map[string]string) {
@@ -463,7 +473,7 @@ func (c *checker) def(t *defDecl, args []*core.Type) *core.Def {
 		return d
 	}
 	d := &core.Def{Pos: t.Pos, Name: name, Module: t.mod.path, Ghost: t.Ghost, Steady: t.Steady, Opaque: t.Opaque, ResultName: t.ResultName, Instance: !t.nameless && !c.general(args), Asked: t.lazy || t.nameless}
-	if t.lazy && d.Instance {
+	if (t.lazy || c.sparing(t.mod)) && d.Instance {
 		c.anyOf[name] = c.def(t, c.anyTypes(t.params, context{mod: t.mod})).Name
 	}
 	c.origin(name, t, d.Instance)
@@ -639,8 +649,20 @@ func (c *checker) lawsFor(d *defDecl, args []*core.Type) {
 	for _, t := range d.mod.specs {
 		if t.about != nil && t.about.text == d.Name {
 			c.spec(t, args)
+			if f := d.mod.proofOf(t.Name); f != nil && c.sparing(d.mod) {
+				c.fn(f, c.anyTypes(f.params, context{mod: d.mod})) // or nothing proves it
+			}
 		}
 	}
+}
+
+// proofOf finds what proves a law of the module.
+func (m *module) proofOf(law string) *fnDecl {
+	i := slices.IndexFunc(m.fns, func(f *fnDecl) bool { return f.Proof && f.Self == "" && f.Name == law })
+	if i < 0 {
+		return nil
+	}
+	return m.fns[i]
 }
 
 // specOnly keeps a specification from resting on what the implementer wrote.

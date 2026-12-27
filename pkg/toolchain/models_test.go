@@ -72,10 +72,9 @@ fn zeros(xs: List[int]) -> r: List[int]:
     ensure r == [0 for x in xs] and len([0 for x in xs]) == len(xs)
 `
 	const code = `use std::map
-use std::slices
 
 impl below(xs: List[int], n: int) -> List[int]:
-    return slices.filter(xs, fn(y) = y < n)
+    return xs.filter(fn(y) = y < n)
 
 impl clean(mut m: Map[int, bool]):
     m.removeWhere(fn(e) = e.value)
@@ -92,7 +91,7 @@ lemma oneMore[T](a: List[T], e: T, b: List[T]):
 
 # The x of the nameless function is not the x of the list.
 lemma apart(xs: List[int], ys: List[int]):
-    ensure slices.filter(xs, fn(y) = all(x != y for x in ys)) == [y for y in xs if all(z != y for z in ys)]
+    ensure xs.filter(fn(y) = all(x != y for x in ys)) == [y for y in xs if all(z != y for z in ys)]
 `
 	if r := check(t, map[string]string{"spec.sa": spec, "a.sa": code}); !r.OK {
 		t.Fatal(r.Diagnostics)

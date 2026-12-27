@@ -679,6 +679,13 @@ func (c *checker) execMethod(e *core.Expr) {
 		c.publish(e)
 		return
 	}
+	if name := c.atHome(e, t, true); name != "" {
+		d := c.fns[name]
+		ordered(e, c.asks(d))
+		f := c.fn(d, c.solve(e, d.decl, c.targs(e, true), d.Params, e.Args, d.Result, nil, true))
+		c.callOn(e, r, f)
+		return
+	}
 	if of, args := c.ownerOf(t, e.Name, true); t.Kind == core.Named || c.fns[of+"."+e.Name] != nil {
 		var f *core.Fn
 		if t.Kind != core.Named {
@@ -698,21 +705,26 @@ func (c *checker) execMethod(e *core.Expr) {
 			if len(f.Params) == 0 || f.Params[0].Name != "self" {
 				core.Fail(e.Pos, "type", "%s has no self; call it as %s.%s(...)", f.Name, f.Self, e.Name)
 			}
-			switch f.Params[0].Mode {
-			case core.MutRef:
-				e.Args[0] = &core.Expr{Kind: core.Borrow, Pos: r.Pos, Mut: true, Args: []*core.Expr{r}}
-			case core.Own:
-				c.moves(r) // it was checked as a place, which does not move it
-			}
-			e.Kind, e.Name, e.Index = core.Call, f.Name, resolved
+			c.callOn(e, r, f)
 			return
 		}
 	}
-	if !builtins[e.Name] {
+	if c.noText(e, t); !builtins[e.Name] {
 		core.Fail(e.Pos, "unknown-name", "%s has no method %s%s%s", t, e.Name, former[e.Name], c.nowOf(t, e.Name))
 	}
 	unnamed(e)
 	e.Kind = core.Builtin
+}
+
+// callOn makes the call of a method that e is one of the function f, which takes r first.
+func (c *checker) callOn(e, r *core.Expr, f *core.Fn) {
+	switch f.Params[0].Mode {
+	case core.MutRef:
+		e.Args[0] = &core.Expr{Kind: core.Borrow, Pos: r.Pos, Mut: true, Args: []*core.Expr{r}}
+	case core.Own:
+		c.moves(r) // it was checked as a place, which does not move it
+	}
+	e.Kind, e.Name, e.Index = core.Call, f.Name, resolved
 }
 
 // ofType resolves T.name(...), where T is a type parameter: a function that
@@ -859,6 +871,7 @@ func (c *checker) borrow(a *core.Expr, want *core.Type) {
 	if want != nil {
 		ok := core.Same(t, want) || want.Kind == core.Slice && t.Kind == core.Vec && core.Same(t.Elem, want.Elem)
 		if !ok {
+			c.changes(a.Args[0]) // that it cannot change says more than its type
 			core.Fail(a.Pos, "type", "expected %s, found %s", want, t)
 		}
 		a.Type = want

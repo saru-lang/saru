@@ -93,7 +93,6 @@ impl Total:
 
 ```python
 use std::cmp
-use std::slices
 
 type Version(major: int, minor: int) implements cmp.Ordered:
     fn before(self, b: Version) -> bool:        # a method: v.before(w)
@@ -101,10 +100,10 @@ type Version(major: int, minor: int) implements cmp.Ordered:
 
 fn newest(versions: List[Version]) -> Version:
     require len(versions) > 0
-    return slices.max(versions)
+    return versions.max()
 ```
 
-`slices.max` takes a list of any type `T` that keeps the laws of `cmp.Ordered`. An `interface` states such laws:
+`max` of a `List` takes one of any type `T` that keeps the laws of `cmp.Ordered`. An `interface` states such laws:
 
 ```python
 interface Ordered:
@@ -278,13 +277,11 @@ Such a method begins its `decreases` line with `size(self)`, and so does the `im
 ## Functions as parameters
 
 ```python
-use std::slices
-
 type Person(name: bytes, age: int)
 
 fn adults(people: List[Person], least: int) -> List[bytes]:
-    grown = slices.filter(people, fn(p) = p.age >= least)
-    return slices.map(slices.sortBy(grown, fn(p) = p.age), fn(p) = p.name)
+    grown = people.filter(fn(p) = p.age >= least)
+    return grown.sortBy(fn(p) = p.age).map(fn(p) = p.name)
 
 fn countIf[T](xs: List[T], wanted: fn(T) -> bool) -> int:
     return sum(1 if wanted(x) else 0 for x in xs)
@@ -293,7 +290,7 @@ fn countIf[T](xs: List[T], wanted: fn(T) -> bool) -> int:
 `wanted: fn(T) -> bool` declares such a parameter, and `wanted(x)` calls it. What is given for it is one of three:
 
 - a nameless function, `fn(p) = EXPRESSION`, which can read every variable in reach, such as `least` above
-- the name of a `fn`, as in `slices.map(xs, double)`
+- the name of a `fn`, as in `xs.map(double)`
 - a parameter that is a function itself, which is passed on
 
 Each function that is given gets code of its own, so a call costs what it would in a loop written by hand.

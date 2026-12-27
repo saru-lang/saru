@@ -15,7 +15,7 @@ impl order(xs: List[int]) -> List[int]:
 
 Any function can be started, and none is written differently for it. A coroutine costs little: a million that are started and waited for take about 20 ms, and one that waits takes from a few hundred bytes. The program runs them on all processors. While a coroutine waits for a time, a connection, a message or another coroutine, its processor does something else.
 
-Promises say nothing of coroutines: `spawn` and `wait` belong to code. `slices.mapParallel(xs, f)` gives what `slices.map(xs, f)` does and computes it on all processors.
+Promises say nothing of coroutines: `spawn` and `wait` belong to code. `xs.mapParallel(f)` gives what `xs.map(f)` does and computes it on all processors.
 
 ## What is known of a coroutine
 

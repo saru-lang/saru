@@ -145,7 +145,6 @@ use std::errors
 use std::io
 use std::io::fs
 use std::map
-use std::slices
 use things
 
 type Box[T](one: T, more: Option[List[T]])
@@ -228,7 +227,7 @@ fn single() -> int:
     ensure result == 9
     b = boxed(things.Rank.of(4))
     ranks = [things.Rank.of(3), things.Rank.of(5)]
-    _ = slices.max(ranks)
+    _ = ranks.max()
     return b.one.number() + ranks[1].number()
 
 fn boxed(take r: things.Rank) -> Box[things.Rank]:
