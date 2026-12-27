@@ -1,7 +1,3 @@
-# What the text protocols of the Internet share: the lines "Name: value" at the
-# head of a message, after RFC 5322, and the replies and texts of protocols such
-# as SMTP, after RFC 5321.
-
 # A name is ASCII wherever a head is sound. A value can have any bytes, and string.of says
 # whether it is text.
 pub type Header(name: string, value: bytes)
@@ -20,16 +16,25 @@ fn find(s: bytes, c: int, i: int) -> at: int:
         return len(s)
     return i if s[i] == c else find(s, c, i + 1)
 
-type Line(text: bytes, next: int)
+pub type Line(text: bytes, next: int)
 
-# The line that begins at a place. It ends with '\n', and a '\r' before that is
-# no part of the text.
-fn line(s: bytes, at: int) -> l: Option[Line]:
+fn decodeLine(s: bytes, at: int) -> l: Option[Line]:
     ensure l is None or at < l.value.next <= len(s) and len(l.value.text) < l.value.next - at
     end = find(s, '\n', at)
     if at < 0 or end >= len(s):
         return None
     return Some(Line(s[at:end - 1] if end > at and s[end - 1] == '\r' else s[at:end], end + 1))
+
+pub law lineComesBack(text: bytes, rest: bytes):
+    require all(c != '\r' and c != '\n' for c in text)
+    ensure decodeLine(text + "\r\n" + rest, 0) == Some(Line(text, len(text) + 2))
+
+pub law lineWithin(before: bytes, s: bytes, at: int):
+    require 0 <= at <= len(s)
+    ensure decodeLine(s, at) is None implies decodeLine(before + s, len(before) + at) is None
+    ensure decodeLine(s, at) is Some
+        implies decodeLine(before + s, len(before) + at)
+            == Some(Line(decodeLine(s, at).value.text, len(before) + decodeLine(s, at).value.next))
 
 fn isBlank(c: int) -> bool:
     return c == ' ' or c == '\t'
@@ -42,7 +47,7 @@ fn trimmed(s: bytes) -> bytes:
 fn value(s: bytes, at: int) -> v: Option[Line]:
     decreases len(s) - at
     ensure v is None or at < v.value.next <= len(s)
-    first = try line(s, at)
+    first = try decodeLine(s, at)
     if first.next >= len(s) or not isBlank(s[first.next]):
         return Some(Line(trimmed(first.text), first.next))
     rest = try value(s, first.next)
@@ -65,6 +70,9 @@ fn isText(s: bytes) -> bool:
 fn isValue(s: bytes) -> bool:
     return isText(s) and trimmed(s) == s
 
+fn areSafe(hs: List[Header]) -> bool:
+    return all(isName(h.name) and isText(h.value) for h in hs)
+
 fn areValid(hs: List[Header]) -> bool:
     return all(isName(h.name) and isValue(h.value) for h in hs)
 
@@ -73,7 +81,7 @@ fn decode(s: bytes, at: int) -> r: Result[Head, Problem]:
     decreases len(s) - at
     require 0 <= at <= len(s)
     ensure r is Err or at < r.value.next <= len(s)
-    first = line(s, at)
+    first = decodeLine(s, at)
     if first is None:
         return Err(Truncated)
     if first.value.text == "":
@@ -95,6 +103,7 @@ fn lines(hs: List[Header], n: int) -> bytes:
     return lines(hs, n - 1) + hs[n - 1].name.bytes + ": " + hs[n - 1].value + "\r\n"
 
 fn encode(hs: List[Header]) -> bytes:
+    require areSafe(hs)
     return lines(hs, len(hs)) + "\r\n"
 
 pub law comesBack(hs: List[Header], rest: bytes):
@@ -108,60 +117,6 @@ fn getAll(hs: List[Header], name: bytes) -> List[bytes]:
 # The first of them.
 fn get(hs: List[Header], name: bytes) -> Option[bytes]:
     return Some(getAll(hs, name)[0]) if len(getAll(hs, name)) > 0 else None
-
-# What a server says to a command: a code of three digits and some lines.
-pub type Reply(code: int, lines: List[bytes], next: int)
-
-# The reply that begins at a place. All its lines begin with the code, and all
-# but the last have '-' after it.
-fn decodeReply(s: bytes, at: int) -> r: Result[Reply, Problem]:
-    decreases len(s) - at
-    require 0 <= at <= len(s)
-    ensure r is Err or at < r.value.next <= len(s)
-    first = line(s, at)
-    if first is None:
-        return Err(Truncated)
-    text = first.value.text
-    if len(text) < 3 or not int.areDigits(text[:3]) or text[0] == '0':
-        return Err(Malformed)
-    code = int.fromDigits(text[:3])
-    if len(text) == 3 or text[3] == ' ':
-        return Ok(Reply(code, [text[4:]], first.value.next))
-    if text[3] != '-':
-        return Err(Malformed)
-    rest = try decodeReply(s, first.value.next)
-    return Ok(Reply(code, [text[4:]] + rest.lines, rest.next)) if rest.code == code else Err(Malformed)
-
-# A text among commands ends with a line that is only a dot. So a line of the
-# text that begins with a dot gets another one, and each line ends with "\r\n".
-
-fn dottedLine(s: bytes) -> bytes:
-    return ("." if s[:1] == "." else "") + s + "\r\n"
-
-fn joined(ls: List[bytes], n: int) -> bytes:
-    decreases n
-    if n <= 0:
-        return ""
-    return joined(ls, n - 1) + dottedLine(ls[n - 1])
-
-fn encodeText(ls: List[bytes]) -> bytes:
-    return joined(ls, len(ls)) + ".\r\n"
-
-pub type Text(lines: List[bytes], next: int)
-
-fn decodeText(s: bytes, at: int) -> t: Option[Text]:
-    decreases len(s) - at
-    require 0 <= at <= len(s)
-    ensure t is None or at < t.value.next <= len(s)
-    first = try line(s, at)
-    if first.text == ".":
-        return Some(Text([], first.next))
-    rest = try decodeText(s, first.next)
-    return Some(Text([first.text[1:] if first.text[:1] == "." else first.text] + rest.lines, rest.next))
-
-pub law textComesBack(ls: List[bytes], rest: bytes):
-    require all(all(c != '\r' and c != '\n' for c in l) for l in ls)
-    ensure decodeText(encodeText(ls) + rest, 0) == Some(Text(ls, len(encodeText(ls))))
 
 # A head that stands anywhere comes back as well.
 pub law comesBackWithin(before: bytes, hs: List[Header], rest: bytes):

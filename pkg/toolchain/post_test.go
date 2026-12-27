@@ -62,7 +62,7 @@ impl f(s: bytes) -> bytes:
     mut at: bytes = "localhost:"
     at.append(s[1:])
     if s[0] == 's':
-        talk(mut out, smtp.connectSecure(at, "me.example", 3 * time.second))
+        talk(mut out, smtp.connectTls(at, "me.example", 3 * time.second))
     else:
         talk(mut out, smtp.connect(at, "me.example", 3 * time.second))
     return out

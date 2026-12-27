@@ -44,7 +44,7 @@ impl Clock:
             case None:
                 pass
         _ = socket.send(websocket.Text(f"{request.part("name").quote()} {from.quote()} {socket.protocol()}"))
-        t = spawn tick(socket.speaker())
+        t = spawn tick(socket.sender())
         for m in socket:
             match m:
                 case Text(text):
@@ -53,7 +53,7 @@ impl Clock:
                     socket.close(4000, "no more")
         _ = t.wait()
 
-fn tick(move to: websocket.Speaker) -> int:
+fn tick(move to: websocket.MessageSender) -> int:
     for i in range(3):
         _ = time.sleep(50 * time.millisecond)
         if to.sendWithin(websocket.Text(f"tick {i}"), time.second) is Err:

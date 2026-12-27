@@ -9,45 +9,45 @@ pub impl Jar:
     pub cookies: List[Cookie]
     pub suffixes: Suffixes
 
-    pub impl add(mut self, u: url.Url, lines: List[bytes], at: time.Time):
+    pub impl add(mut self, address: url.Url, lines: List[bytes], at: time.Time):
         proof:
             assert self.suffixes == old(self).suffixes
         for i, line in lines:
-            invariant self.cookies == added(old(self).cookies, old(self).suffixes, u, lines[:i], at)
+            invariant self.cookies == added(old(self).cookies, old(self).suffixes, address, lines[:i], at)
             invariant self.suffixes == old(self).suffixes
-            c = permitted(decode(line, u, at), u.host, self.suffixes)
-            if c is Some:
-                place(mut self.cookies, c.value, at)
-            assert self.cookies == added(old(self).cookies, old(self).suffixes, u, lines[:i + 1], at)
+            cookie = permitted(decode(line, address, at), address.host, self.suffixes)
+            if cookie is Some:
+                place(mut self.cookies, cookie.value, at)
+            assert self.cookies == added(old(self).cookies, old(self).suffixes, address, lines[:i + 1], at)
 
-    pub impl header(self, u: url.Url, at: time.Time) -> bytes:
-        mut cs: List[Cookie] = []
+    pub impl header(self, address: url.Url, at: time.Time) -> bytes:
+        mut chosenCookies: List[Cookie] = []
         for i, cookie in self.cookies:
-            invariant cs == [c for c in self.cookies[:i] if c.isFor(u, at)]
-            if cookie.isFor(u, at):
-                cs.push(cookie.clone())
-        assert cs == [c for c in self.cookies if c.isFor(u, at)]
+            invariant chosenCookies == [c for c in self.cookies[:i] if c.isFor(address, at)]
+            if cookie.isFor(address, at):
+                chosenCookies.push(cookie.clone())
+        assert chosenCookies == [c for c in self.cookies if c.isFor(address, at)]
         proof:
-            chosen = cs
-        cs.sortBy(rank)
+            chosen = chosenCookies
+        chosenCookies.sortBy(rank)
         proof:
-            assert cs == chosen.sortBy(rank)
+            assert chosenCookies == chosen.sortBy(rank)
         mut out: bytes = []
-        for i in range(len(cs)):
-            invariant out == joined(cs, i)
+        for i in range(len(chosenCookies)):
+            invariant out == joined(chosenCookies, i)
             if i > 0:
                 out.append("; ")
-            out.append(cs[i].name)
+            out.append(chosenCookies[i].name)
             out.append("=")
-            out.append(cs[i].value)
-            assert out == joined(cs, i + 1)
+            out.append(chosenCookies[i].value)
+            assert out == joined(chosenCookies, i + 1)
         return out
 
 impl isRule(line: bytes) -> bool:
     return len(line) > 0 and not line.startsWith("//")
 
-impl permitted(c: Option[Cookie], host: string, shared: Suffixes) -> Option[Cookie]:
-    match c:
+impl permitted(cookie: Option[Cookie], host: string, shared: Suffixes) -> Option[Cookie]:
+    match cookie:
         case None:
             return None
         case Some(one):
@@ -55,7 +55,7 @@ impl permitted(c: Option[Cookie], host: string, shared: Suffixes) -> Option[Cook
                 return Some(one.clone())
             return Some(Cookie(one.name.clone(), one.value.clone(), one.domain.clone(), one.path.clone(), true, one.isSecure, one.isHttpOnly, one.sameSite.clone(), one.expires.clone())) if one.domain == host else None
 
-impl isShared(s: Suffixes, domain: bytes) -> bool:
+impl isShared(suffixes: Suffixes, domain: bytes) -> bool:
     at = domain.find(".")
     if at is None:
         return true
@@ -63,7 +63,7 @@ impl isShared(s: Suffixes, domain: bytes) -> bool:
     star.append(domain[at.value:])
     mut bang: bytes = "!"
     bang.append(domain)
-    return (s.contains(domain) or s.contains(star)) and not s.contains(bang)
+    return (suffixes.contains(domain) or suffixes.contains(star)) and not suffixes.contains(bang)
 
 pub impl newJar() -> Jar:
     return Jar([], Suffixes.topLevel())
@@ -202,8 +202,8 @@ impl folder(path: bytes) -> bytes:
         return path[:last.value].clone()
     return "/"
 
-impl isGap(c: int) -> bool:
-    return c == '\t' or ' ' <= c <= '/' or ';' <= c <= '@' or '[' <= c <= '`' or '{' <= c <= '~'
+impl isGap(byte: int) -> bool:
+    return byte == '\t' or ' ' <= byte <= '/' or ';' <= byte <= '@' or '[' <= byte <= '`' or '{' <= byte <= '~'
 
 impl monthOf(word: bytes, month: int) -> Option[int]:
     decreases 13 - month
@@ -313,42 +313,42 @@ impl cookieWith(first: Pair, move domain: string, move path: string, isHostOnly:
         string.asciiIsText(first.name)
     return Cookie(string.fromValid(first.name.clone()), first.value.clone(), domain, path, isHostOnly, hasAttribute(attributes, "secure"), hasAttribute(attributes, "httponly"), sameSiteIn(attributes), end(attributes, at))
 
-impl isSame(a: Cookie, b: Cookie) -> bool:
-    return a.name == b.name and a.domain == b.domain and a.path == b.path and a.isHostOnly == b.isHostOnly
+impl isSame(one: Cookie, other: Cookie) -> bool:
+    return one.name == other.name and one.domain == other.domain and one.path == other.path and one.isHostOnly == other.isHostOnly
 
-impl rank(c: Cookie) -> int:
-    return -c.path.countBytes()
+impl rank(cookie: Cookie) -> int:
+    return -cookie.path.countBytes()
 
-fn place(mut cs: List[Cookie], c: Cookie, at: time.Time):
-    ensure cs == put(old(cs), c, at)
-    if c.expires is Some and c.expires.value <= at:
-        n = len(cs)
+fn place(mut cookies: List[Cookie], cookie: Cookie, at: time.Time):
+    ensure cookies == put(old(cookies), cookie, at)
+    if cookie.expires is Some and cookie.expires.value <= at:
+        n = len(cookies)
         mut kept = 0
         for i in range(n):
-            invariant 0 <= kept <= i <= n and len(cs) == n
-            invariant cs[:kept] == [x for x in old(cs)[:i] if not isSame(x, c)]
-            invariant all(cs[k] == old(cs)[k] for k in range(i, n))
-            if not isSame(cs[i], c):
-                cs.swap(kept, i)
+            invariant 0 <= kept <= i <= n and len(cookies) == n
+            invariant cookies[:kept] == [x for x in old(cookies)[:i] if not isSame(x, cookie)]
+            invariant all(cookies[k] == old(cookies)[k] for k in range(i, n))
+            if not isSame(cookies[i], cookie):
+                cookies.swap(kept, i)
                 kept += 1
-        cs.truncate(kept)
+        cookies.truncate(kept)
     else:
         mut found = false
         mut i = 0
-        while i < len(cs):
-            invariant 0 <= i <= len(cs) and len(cs) == len(old(cs))
-            invariant found == any(isSame(x, c) for x in old(cs)[:i])
-            invariant all(cs[k] == (c if isSame(old(cs)[k], c) else old(cs)[k]) for k in range(i))
-            invariant all(cs[k] == old(cs)[k] for k in range(i, len(cs)))
-            decreases len(cs) - i
-            if isSame(cs[i], c):
-                cs[i] = c.clone()
+        while i < len(cookies):
+            invariant 0 <= i <= len(cookies) and len(cookies) == len(old(cookies))
+            invariant found == any(isSame(x, cookie) for x in old(cookies)[:i])
+            invariant all(cookies[k] == (cookie if isSame(old(cookies)[k], cookie) else old(cookies)[k]) for k in range(i))
+            invariant all(cookies[k] == old(cookies)[k] for k in range(i, len(cookies)))
+            decreases len(cookies) - i
+            if isSame(cookies[i], cookie):
+                cookies[i] = cookie.clone()
                 found = true
             i += 1
         if not found:
-            cs.push(c.clone())
+            cookies.push(cookie.clone())
 
-proof staysHome(c: Cookie, u: url.Url, v: url.Url, line: bytes, at: time.Time):
+proof staysHome(cookie: Cookie, setBy: url.Url, askedFor: url.Url, line: bytes, at: time.Time):
     pass
 
 pub impl get(header: bytes, name: bytes) -> Option[bytes]:
@@ -642,19 +642,19 @@ lemma attributesComeBackByName(cookie: Cookie, at: time.Time):
     if cookie.sameSite is Some:
         sameSiteComesBack(cookie.sameSite.value)
 
-proof writtenComesBack(c: Cookie, address: url.Url, at: time.Time):
-    first = c.name.bytes + "=" + c.value
-    attributes = attributesOf(c, at)
-    line = c.encode(at)
-    nameIsPlain(c.name)
-    pairOf(c.name, c.value)
-    plainText("=", c.value)
-    plainText(c.name, "=" + c.value)
-    assert first == c.name.bytes + ("=" + c.value)
-    bareStays(c.name)
-    if c.expires is Some:
-        ageIsKept(c, at)
-    attributesAreWritten(c, at)
+proof writtenComesBack(cookie: Cookie, address: url.Url, at: time.Time):
+    first = cookie.name.bytes + "=" + cookie.value
+    attributes = attributesOf(cookie, at)
+    line = cookie.encode(at)
+    nameIsPlain(cookie.name)
+    pairOf(cookie.name, cookie.value)
+    plainText("=", cookie.value)
+    plainText(cookie.name, "=" + cookie.value)
+    assert first == cookie.name.bytes + ("=" + cookie.value)
+    bareStays(cookie.name)
+    if cookie.expires is Some:
+        ageIsKept(cookie, at)
+    attributesAreWritten(cookie, at)
     attributesComeBack(first, attributes)
     texts = [" " + attributeText(one) for one in attributes]
     assert line == first + attributesText(attributes)
@@ -662,17 +662,17 @@ proof writtenComesBack(c: Cookie, address: url.Url, at: time.Time):
     assert [pair(part) for part in [first] + texts] == [pair(first)] + [pair(part) for part in texts]
     parts = [pair(part) for part in line.split(";")]
     assert parts == [pair(first)] + attributes
-    assert parts[0] == Pair(c.name, c.value) and parts[1:] == attributes
-    assert line.hasAt("=", len(c.name.bytes))
+    assert parts[0] == Pair(cookie.name, cookie.value) and parts[1:] == attributes
+    assert line.hasAt("=", len(cookie.name.bytes))
     assert line.contains("=")
-    attributesComeBackByName(c, at)
-    if c.expires is Some:
-        endOf(attributes, at, ((c.expires.value - at) // time.second).decimal())
+    attributesComeBackByName(cookie, at)
+    if cookie.expires is Some:
+        endOf(attributes, at, ((cookie.expires.value - at) // time.second).decimal())
     else:
         endless(attributes, at)
-    assert end(parts[1:], at) == c.expires
-    assert string.fromValid(parts[0].name) == c.name
-    decodesTo(line, address, at, parts, c)
+    assert end(parts[1:], at) == cookie.expires
+    assert string.fromValid(parts[0].name) == cookie.name
+    decodesTo(line, address, at, parts, cookie)
 
 pub impl newCookie(name: string, value: bytes) -> Cookie:
     return Cookie(name.clone(), value.clone(), "", "/", true, true, true, Some(Lax), None)

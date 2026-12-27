@@ -16,7 +16,53 @@ pub type Problem = Lost(why: errors.Problem)
             case Refused(code, said):
                 return f"the server says {code} {said.quote()}"
 
-# What the client says, each ended by a line end.
+pub type Reply(code: int, lines: List[bytes], next: int)
+
+fn decodeReply(s: bytes, at: int) -> r: Result[Reply, header.Problem]:
+    decreases len(s) - at
+    require 0 <= at <= len(s)
+    ensure r is Err or at < r.value.next <= len(s)
+    first = header.decodeLine(s, at)
+    if first is None:
+        return Err(header.Truncated)
+    text = first.value.text
+    if len(text) < 3 or not int.areDigits(text[:3]) or text[0] == '0':
+        return Err(header.Malformed)
+    code = int.fromDigits(text[:3])
+    if len(text) == 3 or text[3] == ' ':
+        return Ok(Reply(code, [text[4:]], first.value.next))
+    if text[3] != '-':
+        return Err(header.Malformed)
+    rest = try decodeReply(s, first.value.next)
+    return Ok(Reply(code, [text[4:]] + rest.lines, rest.next)) if rest.code == code else Err(header.Malformed)
+
+fn dottedLine(s: bytes) -> bytes:
+    return ("." if s[:1] == "." else "") + s + "\r\n"
+
+fn dottedLines(ls: List[bytes], n: int) -> bytes:
+    decreases n
+    if n <= 0:
+        return ""
+    return dottedLines(ls, n - 1) + dottedLine(ls[n - 1])
+
+fn encodeText(ls: List[bytes]) -> bytes:
+    return dottedLines(ls, len(ls)) + ".\r\n"
+
+pub type Text(lines: List[bytes], next: int)
+
+fn decodeText(s: bytes, at: int) -> t: Option[Text]:
+    decreases len(s) - at
+    require 0 <= at <= len(s)
+    ensure t is None or at < t.value.next <= len(s)
+    first = try header.decodeLine(s, at)
+    if first.text == ".":
+        return Some(Text([], first.next))
+    rest = try decodeText(s, first.next)
+    return Some(Text([first.text[1:] if first.text[:1] == "." else first.text] + rest.lines, rest.next))
+
+pub law textComesBack(ls: List[bytes], rest: bytes):
+    require all(all(c != '\r' and c != '\n' for c in l) for l in ls)
+    ensure decodeText(encodeText(ls) + rest, 0) == Some(Text(ls, len(encodeText(ls))))
 
 fn hello(name: bytes) -> bytes:
     return "EHLO " + name + "\r\n"
@@ -40,7 +86,7 @@ fn withoutEnd(line: bytes) -> bytes:
 
 # A message as it follows the command DATA. No line of it can end it too early.
 fn encodeMessage(message: bytes) -> bytes:
-    return header.encodeText([withoutEnd(line) for line in message.linesWithEnds()])
+    return encodeText([withoutEnd(line) for line in message.linesWithEnds()])
 
 # A command is one line, so that what is sent as an address or a name cannot be
 # another command.
@@ -113,7 +159,7 @@ type Client(host: bytes, can: List[bytes], secret: bool, limit: time.Duration, g
         ensure effects.sent() == (["QUIT\r\n"] if old(self).open else [])
 
 # Connects to an address such as "mail.example.com:587" and says hello as name,
-# which is that of this computer, or "localhost". connectSecure has TLS from the
+# which is that of this computer, or "localhost". connectTls has TLS from the
 # start, as servers have it at port 465.
 fn connect(address: bytes, name: bytes, limit: time.Duration) -> Result[Client, Problem]:
     require header.isText(name)
@@ -121,7 +167,7 @@ fn connect(address: bytes, name: bytes, limit: time.Duration) -> Result[Client, 
     ensure effects.connects() == (0 if address.cutLast(":") is None else 1)
     ensure result is Err or result.value.host == address.cutLast(":").value.before
 
-fn connectSecure(address: bytes, name: bytes, limit: time.Duration) -> Result[Client, Problem]:
+fn connectTls(address: bytes, name: bytes, limit: time.Duration) -> Result[Client, Problem]:
     require header.isText(name)
     ensure result is Err or result.value.limit == limit and result.value.open and result.value.secret
     ensure effects.connects() == (0 if address.cutLast(":") is None else 1) and effects.isSecret()

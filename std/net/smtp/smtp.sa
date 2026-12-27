@@ -9,7 +9,7 @@ const most = 65536  # how long a reply may be
 const piece = 4096  # how much is read at once
 
 # The connection, if there still is one.
-type Link = Plain(conn: net.Connection) | Safe(safe: net.SecureConnection) | Shut
+type Link = Plain(conn: net.Connection) | Safe(safe: net.TlsConnection) | Shut
 
 # Whether the link is as secret as the client says.
 fn isKept(secret: bool, link: Link) -> bool:
@@ -208,7 +208,7 @@ pub impl Client:
 
     # Writes a command, if there is one, and reads the reply. want is the first
     # digit of the code that says yes.
-    fn ask(mut self, command: bytes, want: int) -> Result[header.Reply, Problem]:
+    fn ask(mut self, command: bytes, want: int) -> Result[Reply, Problem]:
         require 2 <= want <= 3
         ensure self == old(self) and self.name == old(self).name and effects.connects() == 0
         ensure effects.sent() == ([command] if command != "" and self.open else [])
@@ -227,7 +227,7 @@ pub impl Client:
             invariant effects.sent() == ([command] if command != "" and self.open else [])
             invariant self.open or command == ""
             invariant self.secret implies effects.isSecret()
-            match header.decodeReply(self.rest, 0):
+            match decodeReply(self.rest, 0):
                 case Ok(reply):
                     self.rest = self.rest[reply.next:].clone()
                     if not want * 100 <= reply.code < want * 100 + 100:
@@ -326,7 +326,7 @@ pub impl Client:
                 pass
             case Safe(safe):
                 mut s = safe
-                s.sayEnd()
+                s.closeNotify()
             case Shut:
                 pass
 
@@ -370,7 +370,7 @@ pub impl connect(address: bytes, name: bytes, limit: time.Duration) -> Result[Cl
         case Err(why):
             return Err(Lost(why))
 
-pub impl connectSecure(address: bytes, name: bytes, limit: time.Duration) -> Result[Client, Problem]:
+pub impl connectTls(address: bytes, name: bytes, limit: time.Duration) -> Result[Client, Problem]:
     host = try hostOf(address)
     match net.connect(address):
         case Ok(conn):
@@ -458,7 +458,6 @@ impl login(name: bytes, password: bytes) -> bytes:
 impl withoutEnd(line: bytes) -> bytes:
     return line.trimSuffix("\n").trimSuffix("\r").clone()
 
-# header.encodeText takes no views, so each line is copied once on the way.
 pub impl encodeMessage(message: bytes) -> bytes:
     lines = message.linesWithEnds()
     mut bare: List[bytes] = []
@@ -467,7 +466,7 @@ pub impl encodeMessage(message: bytes) -> bytes:
         bare.push(withoutEnd(x))
         assert [withoutEnd(line) for line in lines[:i + 1]] == bare
     assert lines[:len(lines)] == lines
-    return header.encodeText(bare)
+    return encodeText(bare)
 
 pub impl isUnicodeNeeded(from: string, to: List[string]) -> bool
 
