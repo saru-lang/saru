@@ -365,6 +365,7 @@ func (m *module) joinFns() {
 			f.implements = &token{text: f.Name, pos: f.Pos}
 		case of != nil && of.pure != nil:
 			f.adds()
+			f.defined = f.lentFunction(of)
 			f.Requires, f.Ensures = of.Requires, append([]*core.Expr{f.equals()}, f.Ensures...)
 		case f.Self != "" && m.promised(f):
 			// What an interface asks for says what it does.

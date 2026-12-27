@@ -140,6 +140,8 @@ type fnDecl struct {
 	// contract is what the file with the promises says of a function that
 	// changes something.
 	contract *fnDecl
+	// defined is what that file says that it gives, if that is all it says.
+	defined *fnDecl
 	// lazy says that the code is made only when other code needs it.
 	lazy bool
 	// brief says that a promise is only the first line of a method, which

@@ -11,3 +11,9 @@ Feature: Calls
     Given an interface that says what a parameter is if a call leaves it out
     When a type that implements it says another value
     Then the check refuses it and names the interface
+
+  @calls/what-the-promise-gives
+  Scenario: A method takes and gives the types of its promise
+    Given a method whose promise says that it gives a string
+    When its code gives bytes
+    Then the check refuses it and names both types
