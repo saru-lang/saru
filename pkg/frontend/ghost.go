@@ -58,6 +58,9 @@ func (c *checker) abstract(e *core.Expr) *core.Expr {
 	}
 	out := node(core.Model, e.Pos, e)
 	out.Type = t
+	if c.fnc == nil {
+		c.called = append(c.called, c.meets(out, map[string]bool{})...)
+	}
 	return out
 }
 

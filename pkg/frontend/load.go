@@ -103,7 +103,7 @@ func load(root *Package, lib Library, proofs map[string]bool, past *mistakes, am
 		prog: &core.Program{}, spokenOf: map[string]core.Pos{}, declares: map[*core.Spec]*specDecl{}, sought: map[string]bool{}, unmade: map[string]func(){}, leads: map[string][]string{}, anyOf: map[string]string{}, usedWith: map[*module][][]*core.Type{}, mods: map[string]*module{}, types: map[string]*typeEntry{}, variants: map[string]variantRef{},
 		made: map[string]made{}, opaque: map[string]*interfaceDecl{}, interfaces: map[string]*interfaceDecl{},
 		defs: map[string]*defDecl{}, specs: map[string]*specDecl{}, fns: map[string]*fnDecl{},
-		calls: map[string][]string{}, promised: map[string][]string{}, required: map[string][]string{}, gathers: map[string]string{}, listing: map[parameter]bool{}, texts: map[string]*constant{}, brief: map[string]bool{}, mixes: map[string]*mixed{}, lambdas: map[string]*typeEntry{}, over: map[string]string{}, modelling: map[string]bool{}, again: map[string]bool{}, elements: map[string]string{},
+		calls: map[string][]string{}, promised: map[string][]string{}, required: map[string][]string{}, gathers: map[string]string{}, listing: map[parameter]bool{}, texts: map[string]*constant{}, brief: map[string]bool{}, mixes: map[string]*mixed{}, lambdas: map[string]*typeEntry{}, over: map[string]string{}, modelling: map[string]bool{}, again: map[string]bool{}, itself: map[string]bool{}, elements: map[string]string{},
 		source: map[string]any{}, sides: map[string][]string{}, standing: map[string]standing{}, proofOnly: map[string]bool{}, generic: map[any]string{},
 	}
 	c.prog.Index()
@@ -1160,7 +1160,7 @@ func (c *checker) layouts() {
 	}
 	for _, d := range c.prog.Types {
 		if !made[d] {
-			core.Fail(d.Pos, "type", "%s always contains another one, so there is no first; hold it in an Option or a list", d.Name)
+			core.Fail(d.Pos, "type", "%s always contains another one, so there is no first; hold it in an Option, a List or a Map", d.Name)
 		}
 	}
 }
@@ -1195,6 +1195,7 @@ func (c *checker) sortDefs() {
 	}
 	c.smallerDefs(group)
 	c.nested(group)
+	c.unproved(group)
 	sorted := make([]*core.Def, len(order))
 	for at, i := range order {
 		d := c.prog.Defs[i]

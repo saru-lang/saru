@@ -81,6 +81,8 @@ type checker struct {
 	compared   []comparison
 	modelling  map[string]bool       // the structs whose meaning is being worked out
 	again      map[string]bool       // the defs for that being made, and whether they call themselves
+	itself     map[string]bool       // those that do
+	grows      bool                  // whether a type was met that needs itself for ever larger types
 	lambdas    map[string]*typeEntry // nameless functions by what they do
 	// over names the parameter that such a def goes over.
 	over map[string]string
@@ -602,7 +604,7 @@ func (c *checker) carriesEach(t *core.Type) bool {
 	if elem.Kind != core.Named && !elem.IsSeq() {
 		return false
 	}
-	if c.modelling[elem.Name] {
+	if c.modelling[elem.Name] && c.prog.Type(elem.Name).Model == nil {
 		c.endless(elem)
 		return false
 	}
@@ -610,16 +612,22 @@ func (c *checker) carriesEach(t *core.Type) bool {
 	if core.Same(to, elem) {
 		return false
 	}
+	if c.prog.Meaning(t) != nil {
+		return true // an element holds such a list
+	}
 	like := &core.Expr{Pos: c.here}
 	list := &core.Type{Kind: core.List, Elem: elem}
 	self := variable(like, "self", list)
 	g := &gathered{c: c, item: self}
 	// The meaning of one is a def, so that it takes no room in what is said of
-	// the list.
-	one := &core.Def{Pos: like.Pos, Name: "meaning of " + elem.String(), Params: []core.Param{{Name: "x", Type: elem}}, Result: to, ResultName: "result"}
-	one.Body = c.abstract(variable(like, "x", elem))
-	c.calls[one.Name] = c.meets(one.Body, map[string]bool{})
-	c.prog.AddDef(one)
+	// the list. One that holds itself has such a def.
+	x := variable(like, "x", elem)
+	one := &core.Def{Pos: like.Pos, Name: meaningOf(elem), Params: []core.Param{{Name: "x", Type: elem}}, Result: to, ResultName: "result"}
+	if one.Body = c.abstract(x); one.Body.Kind != core.Call || one.Body.Name != one.Name {
+		one.Decreases = []*core.Expr{built(core.Size, like, integer, x)}
+		c.calls[one.Name] = c.meets(one.Body, map[string]bool{})
+		c.prog.AddDef(one)
+	}
 	body := built(core.Call, like, to, built(core.Index, like, elem, g.param(self), variable(like, round, integer)))
 	body.Name, body.Index = one.Name, resolved
 	out := &core.Type{Kind: core.List, Elem: to}
@@ -657,20 +665,22 @@ func (c *checker) carries(t *core.Type) bool {
 	if !changed {
 		return false
 	}
-	to := c.instance(d.Pos, m.of, args, false)
-	like := &core.Expr{Pos: d.Pos}
-	self := variable(like, "self", t.Logic())
-	call := built(core.Call, like, to, self)
-	call.Name, call.Index = "meaning of "+t.Name, resolved
-	d.Model = call // for a part that is of type t again
-	c.parts(d, t.Logic(), to)
+	if d.Model != nil {
+		return true // an argument holds a t
+	}
+	c.parts(d, t.Logic(), c.instance(d.Pos, m.of, args, false))
 	return d.Model != nil
 }
+
+func meaningOf(t *core.Type) string { return core.Meaning + t.String() }
 
 // parts says what a value of type t, which d declares, stands for. If t holds
 // itself, as a tree does, that takes a def that calls itself.
 func (c *checker) parts(d *core.TypeDecl, t, to *core.Type) {
-	call := d.Model
+	like := &core.Expr{Pos: d.Pos}
+	call := built(core.Call, like, to, variable(like, "self", t))
+	call.Name, call.Index = meaningOf(t), resolved
+	d.Model = call // for a part that is of type t again
 	c.again[call.Name] = false
 	defer delete(c.again, call.Name)
 	means := c.piecewise(d, t, to)
@@ -686,6 +696,20 @@ func (c *checker) parts(d *core.TypeDecl, t, to *core.Type) {
 	def.Decreases = []*core.Expr{built(core.Size, self, integer, self)}
 	c.calls[def.Name] = c.meets(means, map[string]bool{})
 	c.prog.AddDef(def)
+	c.itself[def.Name] = true
+}
+
+// unproved lets it be proved at hand that what a value stands for can be told where
+// it holds others of its type. The impls on the way may be those of the library,
+// which was proved without this type.
+func (c *checker) unproved(group map[string]int) {
+	circles := map[int]bool{}
+	for n := range c.itself {
+		circles[group[n]] = true
+	}
+	for _, d := range c.prog.Defs {
+		d.Asked = d.Asked || circles[group[d.Name]]
+	}
 }
 
 // meets gives the defs that e calls, also those in what the values in it stand
@@ -748,6 +772,12 @@ func (c *checker) modelNow(m made, d *core.TypeDecl, t *core.Type) {
 	if c.modelling[t.Name] {
 		c.endless(t)
 	}
+	if !m.of.twins() {
+		c.twinsWithin(t, map[string]bool{})
+		if d.Model != nil {
+			return // one of them holds a t
+		}
+	}
 	c.modelling[t.Name] = true
 	defer delete(c.modelling, t.Name)
 	save := *c
@@ -759,6 +789,28 @@ func (c *checker) modelNow(m made, d *core.TypeDecl, t *core.Type) {
 	work := c.queue
 	*c = save
 	c.queue = work
+}
+
+// twinsWithin settles first what the twins within a value of type t stand for.
+// Each has a def for that, which can lead to itself through the model of an impl
+// such as Map, while a model cannot lead to itself.
+func (c *checker) twinsWithin(t *core.Type, seen map[string]bool) {
+	if t.Elem != nil {
+		c.twinsWithin(t.Elem, seen)
+	}
+	if t.Kind != core.Named || seen[t.Name] {
+		return
+	}
+	seen[t.Name] = true
+	d := c.prog.Type(t.Name)
+	if c.made[t.Name].of.twins() && d.Model == nil && !c.modelling[t.Name] {
+		c.stands(t)
+	}
+	for _, v := range d.Logic {
+		for _, f := range v.Fields {
+			c.twinsWithin(f.Type, seen)
+		}
+	}
 }
 
 // adopt gives a method the contract of each interface its type implements.
